@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import ViewInspector
 import XCTest
 @testable import DesignKit
 @testable import WatchtowerCore
@@ -17,11 +18,11 @@ final class PulsingSymbolTests: XCTestCase {
         windows = []
     }
 
-    private func host(_ view: some View) -> NSHostingView<AnyView> {
+    private func host(_ view: some View, reduceMotion: Bool = false) -> NSHostingView<AnyView> {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 80), styleMask: [.borderless],
                               backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: AnyView(view))
+        let host = NSHostingView(rootView: AnyView(view.environment(\.pulseReduceMotion, reduceMotion)))
         window.contentView = host
         host.layoutSubtreeIfNeeded()
         windows.append(window)
@@ -60,15 +61,35 @@ final class PulsingSymbolTests: XCTestCase {
         host.rootView = AnyView(symbol(active: false))
         host.layoutSubtreeIfNeeded()
         XCTAssertEqual(symbols(in: host).count, 0)
-        host.rootView = AnyView(symbol(active: true))
+        host.rootView = AnyView(symbol(active: true).environment(\.pulseReduceMotion, false))
         host.layoutSubtreeIfNeeded()
         XCTAssertNotNil(symbols(in: host).first.flatMap(pulse))
+    }
+
+    /// The still symbol showing under the fade would hide the pulse.
+    func testTheStillSymbolIsHiddenUnderThePulse() throws {
+        func opacity(_ active: Bool) throws -> Double {
+            let view = symbol(active: active).environment(\.pulseReduceMotion, false)
+            return try view.inspect().find(PulsingSymbolImage.self).opacity()
+        }
+        XCTAssertEqual(try opacity(true), 0)
+        XCTAssertEqual(try opacity(false), 1)
+    }
+
+    /// The preview is a picture: a pulsing dot would be missing from it.
+    func testADraggedSessionRowShowsTheDotStill() {
+        let preview = SessionRowDragPreview(size: nil) { self.symbol(active: true) }
+        XCTAssertEqual(symbols(in: host(preview)).count, 0)
+    }
+
+    func testReduceMotionKeepsItStill() {
+        XCTAssertEqual(symbols(in: host(symbol(active: true), reduceMotion: true)).count, 0)
     }
 
     /// The live line's symbol changes with the agent's tool while it pulses.
     func testAnotherSymbolReplacesTheOldOneAndKeepsPulsing() throws {
         let host = host(symbol("circle.fill", active: true))
-        host.rootView = AnyView(symbol("hammer", active: true))
+        host.rootView = AnyView(symbol("hammer", active: true).environment(\.pulseReduceMotion, false))
         host.layoutSubtreeIfNeeded()
         let view = try XCTUnwrap(symbols(in: host).first)
         XCTAssertEqual(view.rootView.systemName, "hammer")
@@ -96,7 +117,8 @@ final class PulsingSymbolTests: XCTestCase {
     func testPulsingAndStillTakeTheSameSpace() {
         for font in [Font.system(size: IconSize.stateDot), .caption] {
             let still = NSHostingView(rootView: PulsingSymbol("circle.fill", font: font, color: .blue, isActive: false))
-            let pulsing = NSHostingView(rootView: PulsingSymbol("circle.fill", font: font, color: .blue, isActive: true))
+            let pulsing = NSHostingView(rootView: PulsingSymbol("circle.fill", font: font, color: .blue, isActive: true)
+                .environment(\.pulseReduceMotion, false))
             XCTAssertEqual(pulsing.fittingSize, still.fittingSize)
         }
     }

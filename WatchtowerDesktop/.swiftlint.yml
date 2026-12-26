@@ -219,7 +219,7 @@ custom_rules:
     severity: error
   kit_no_symbol_pulse:
     name: 'kit_no_symbol_pulse'
-    regex: '\.symbolEffect\(\s*\.(pulse|variableColor|breathe|rotate|wiggle)'
+    regex: '\.symbolEffect\s*\((?![^)]*\bvalue:)|\.symbolEffect\s*\((?=[^\n]*\.repeat)'
     included: '.*/Sources/.*\.swift'
     match_kinds: [identifier, keyword, typeidentifier, number, parameter]
     message: 'A repeating symbolEffect lays out the window on every frame. Use PulsingSymbol (DesignKit).'

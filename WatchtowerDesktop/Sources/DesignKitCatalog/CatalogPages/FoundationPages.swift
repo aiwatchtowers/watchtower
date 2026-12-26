@@ -482,7 +482,6 @@ struct IconsPage: View {
 struct MotionPage: View {
     @State private var toggled = false
     @State private var panelShown = true
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.hero) {
@@ -502,8 +501,8 @@ struct MotionPage: View {
                 Sample("PulsingSymbol: work goes on (still under Reduce Motion)",
                        usage: "PulsingSymbol(\"circle.fill\", font: .system(size: IconSize.stateDot), color: .purple, isActive: true)") {
                     HStack(spacing: Spacing.medium) {
-                        PulsingSymbol("circle.fill", font: .system(size: IconSize.stateDot), color: .purple, isActive: !reduceMotion)
-                        PulsingSymbol("hammer", font: .caption, color: .secondary, isActive: !reduceMotion)
+                        PulsingSymbol("circle.fill", font: .system(size: IconSize.stateDot), color: .purple, isActive: true)
+                        PulsingSymbol("hammer", font: .caption, color: .secondary, isActive: true)
                         PulsingSymbol("circle.fill", font: .system(size: IconSize.stateDot), color: .green, isActive: false)
                     }
                 }

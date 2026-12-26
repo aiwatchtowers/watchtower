@@ -184,11 +184,10 @@ enum ChatSidebarRowState: Equatable {
 /// Reduce Motion), unread accent, read a grey ring. Its accessibility label names the state.
 struct ChatSidebarStateDot: View {
     let state: ChatSidebarRowState
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         PulsingSymbol(state == .read ? "circle" : "circle.fill", font: .system(size: IconSize.stateDot),
-                      color: state.dotStyle, isActive: state == .answering && !reduceMotion)
+                      color: state.dotStyle, isActive: state == .answering)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(state.accessibilityLabel)
     }

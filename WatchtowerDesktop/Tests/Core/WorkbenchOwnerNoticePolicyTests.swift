@@ -90,28 +90,53 @@ final class WorkbenchOwnerNoticePolicyTests: XCTestCase {
     /// Counted in SQLite VM steps, so the machine's load does not matter.
     func testReadingTheActorsGrowsWithTheBoardNotItsSquare() throws {
         func steps(targets count: Int) throws -> Int {
-            let queue = try TestDatabase.create()
-            return try queue.write { d in
+            try TestDatabase.create().write { d in
                 let p = try TestDatabase.insertWorkbench(d)
                 for i in 0..<count {
                     let id = try TestDatabase.insertWorkbenchTarget(d, projectID: p, text: "Task \(i)")
                     try d.execute(sql: "UPDATE targets SET status = 'in_progress' WHERE id = ?", arguments: [id])
                     try d.execute(sql: "UPDATE targets SET status = 'done', status_actor = 'system' WHERE id = ?", arguments: [id])
                 }
-                let counter = StepCounter()
-                sqlite3_progress_handler(d.sqliteConnection, 100, { context in
-                    if let context { Unmanaged<StepCounter>.fromOpaque(context).takeUnretainedValue().hundreds += 1 }
-                    return 0
-                }, Unmanaged.passUnretained(counter).toOpaque())
-                defer { sqlite3_progress_handler(d.sqliteConnection, 0, nil, nil) }
-                XCTAssertEqual(try WorkbenchQueries.newestStatusActors(d, projectID: p).count, count)
-                return counter.hundreds
+                return try actorSteps(d, projectID: p, expecting: count)
             }
         }
         let small = try steps(targets: 100)
         let large = try steps(targets: 400)
         XCTAssertGreaterThan(small, 0)
         XCTAssertLessThan(large, small * 8, "4x the targets: linear is about 4x the steps, quadratic about 16x")
+    }
+
+    /// `system` closes with no cause beside them (a Jira sync) in a quiet
+    /// workbench must not read a busy workbench's history to look for one.
+    func testReadingTheActorsLeavesAnotherWorkbenchHistoryAlone() throws {
+        func steps(foreignRows: Int) throws -> Int {
+            try TestDatabase.create().write { d in
+                let quiet = try TestDatabase.insertWorkbench(d)
+                let busy = try TestDatabase.insertWorkbench(d, name: "busy", folder: "/tmp/busy")
+                let ids = try (0..<50).map { try TestDatabase.insertWorkbenchTarget(d, projectID: quiet, text: "Task \($0)") }
+                let other = try TestDatabase.insertWorkbenchTarget(d, projectID: busy, text: "Busy")
+                for i in 0..<foreignRows {
+                    try d.execute(sql: "UPDATE targets SET status = ? WHERE id = ?", arguments: [i.isMultiple(of: 2) ? "in_progress" : "todo", other])
+                }
+                for id in ids {
+                    try d.execute(sql: "UPDATE targets SET status = 'done', status_actor = 'system' WHERE id = ?", arguments: [id])
+                }
+                return try actorSteps(d, projectID: quiet, expecting: ids.count)
+            }
+        }
+        XCTAssertLessThan(try steps(foreignRows: 1000), try steps(foreignRows: 10) * 2)
+    }
+
+    /// The SQLite VM steps, in hundreds, that `newestStatusActors` takes.
+    private func actorSteps(_ d: Database, projectID: Int64, expecting count: Int) throws -> Int {
+        let counter = StepCounter()
+        sqlite3_progress_handler(d.sqliteConnection, 100, { context in
+            if let context { Unmanaged<StepCounter>.fromOpaque(context).takeUnretainedValue().hundreds += 1 }
+            return 0
+        }, Unmanaged.passUnretained(counter).toOpaque())
+        defer { sqlite3_progress_handler(d.sqliteConnection, 0, nil, nil) }
+        XCTAssertEqual(try WorkbenchQueries.newestStatusActors(d, projectID: projectID).count, count)
+        return counter.hundreds
     }
 
     func testOnlyTheNewestRowDecides() {

@@ -7,14 +7,16 @@ import SwiftUI
 /// instead of `.symbolEffect(.pulse)`, which lays out the whole window on the
 /// main thread on every frame for as long as it runs.
 ///
-/// The caller switches `isActive` off under Reduce Motion. While it pulses the
-/// symbol is no accessibility element: a caller whose symbol carries meaning
-/// makes its own (`.accessibilityElement(children: .ignore)` and a label).
+/// Reduce Motion keeps it still. It is no accessibility element: a caller whose
+/// symbol carries meaning makes its own (`.accessibilityElement(children:
+/// .ignore)` and a label).
 public struct PulsingSymbol: View {
     private let systemName: String
     private let font: Font
     private let color: Color
     private let isActive: Bool
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.pulseReduceMotion) private var reduceMotionOverride
 
     public init(_ systemName: String, font: Font, color: Color, isActive: Bool) {
         self.systemName = systemName
@@ -24,18 +26,24 @@ public struct PulsingSymbol: View {
     }
 
     public var body: some View {
+        let pulses = isActive && !(reduceMotionOverride ?? systemReduceMotion)
         // The still image keeps the place in both states, so nothing moves
-        // when the pulse starts or stops.
+        // when the pulse starts or stops. It is hidden under the pulse: a dim
+        // copy there would darken a translucent colour.
         image
-            .opacity(isActive ? 0 : 1)
-            .overlay {
-                if isActive {
-                    PulsingLayer(content: image).accessibilityHidden(true)
-                }
-            }
+            .opacity(pulses ? 0 : 1)
+            .overlay { if pulses { PulsingLayer(content: image) } }
+            .accessibilityHidden(true)
     }
 
     private var image: PulsingSymbolImage { PulsingSymbolImage(systemName: systemName, font: font, color: color) }
+}
+
+extension EnvironmentValues {
+    /// Wins over the system's Reduce Motion for the pulsing symbols inside:
+    /// `true` keeps them still where a layer is not drawn (a drag preview),
+    /// `false` lets a test see them pulse on any Mac.
+    @Entry public var pulseReduceMotion: Bool? // swiftlint:disable:this discouraged_optional_boolean
 }
 
 /// The one drawing of the symbol, still or on the pulsing layer. Its font and
@@ -65,6 +73,7 @@ final class PulsingSymbolView: NSHostingView<PulsingSymbolImage> {
         super.init(rootView: rootView)
         // The still image under it sets the size.
         sizingOptions = []
+        safeAreaRegions = []
         wantsLayer = true
     }
 

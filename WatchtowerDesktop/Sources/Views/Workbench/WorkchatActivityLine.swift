@@ -27,8 +27,7 @@ struct WorkchatActivityLine: View {
 
     private func content(_ line: WorkchatActivityPresenter.Line) -> some View {
         HStack(spacing: Spacing.compact) {
-            // Reduce Motion keeps the glyph still.
-            PulsingSymbol(line.symbol, font: .caption, color: .secondary, isActive: !reduceMotion)
+            PulsingSymbol(line.symbol, font: .caption, color: .secondary, isActive: true)
                 .frame(width: IconSize.header)
             Text(line.text)
                 .lineLimit(1)

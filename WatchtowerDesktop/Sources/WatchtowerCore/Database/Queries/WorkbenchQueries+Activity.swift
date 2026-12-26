@@ -109,26 +109,28 @@ extension WorkbenchQueries {
     /// with no row is absent. Relies on `targets_status_history_au` writing
     /// the child's row before the rollup trigger's (trigger creation order,
     /// migration 00143); the rollup tests in WorkbenchOwnerNoticePolicyTests
-    /// pin it. The nearest row is read by walking the ids down and stopping
-    /// at the first match (`CROSS JOIN` keeps the history the outer table):
-    /// a `MAX` over the join read the whole earlier history per target, for
-    /// seconds on a big board, on every 30 s poll.
+    /// pin it. One pass over this workbench's own history (the running `MAX`
+    /// is the nearest earlier non-`system` row): the poll runs every 30 s, and
+    /// a lookup per target read the whole history, or another workbench's,
+    /// again for each one.
     package static func newestStatusActors(_ db: Database, projectID: Int64) throws -> [Int64: String] {
         var actors: [Int64: String] = [:]
         for row in try Row.fetchAll(db, sql: """
-            SELECT t.id,
-                   CASE WHEN h.actor = 'system' AND o.changed_at = h.changed_at THEN o.actor
-                        ELSE h.actor END AS actor
-            FROM targets t
-            JOIN target_status_history h
-              ON h.id = (SELECT MAX(h2.id) FROM target_status_history h2 WHERE h2.target_id = t.id)
-            LEFT JOIN target_status_history o
-              ON h.actor = 'system'
-             AND o.id = (SELECT o2.id FROM target_status_history o2
-                         CROSS JOIN targets t2 ON t2.id = o2.target_id
-                         WHERE o2.id < h.id AND o2.actor != 'system' AND t2.project_id = t.project_id
-                         ORDER BY o2.id DESC LIMIT 1)
-            WHERE t.project_id = ? AND t.status = 'done'
+            WITH history AS (
+                SELECT h.id, h.target_id, h.actor, h.changed_at, t.status,
+                       MAX(CASE WHEN h.actor != 'system' THEN h.id END) OVER (ORDER BY h.id) AS cause_id
+                FROM targets t
+                JOIN target_status_history h ON h.target_id = t.id
+                WHERE t.project_id = ?
+            ), newest AS (
+                SELECT target_id, actor, changed_at, cause_id, MAX(id)
+                FROM history WHERE status = 'done' GROUP BY target_id
+            )
+            SELECT n.target_id AS id,
+                   CASE WHEN n.actor = 'system' AND o.changed_at = n.changed_at THEN o.actor
+                        ELSE n.actor END AS actor
+            FROM newest n
+            LEFT JOIN target_status_history o ON o.id = n.cause_id
             """, arguments: [projectID]) {
             actors[row["id"]] = row["actor"]
         }

@@ -1,3 +1,4 @@
+import DesignKit
 import SwiftUI
 import WatchtowerCore
 
@@ -62,12 +63,14 @@ private struct SessionRowDragModifier: ViewModifier {
 /// The lifted row keeps its layout, state and badges. A preview is hosted
 /// outside the List, so it must supply both the List's width constraint and
 /// an opaque surface; otherwise long titles expand and only text is visible.
+/// A pulsing dot is held still: the preview is a picture, without its layer.
 struct SessionRowDragPreview<Content: View>: View {
     let size: CGSize?
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         content()
+            .environment(\.pulseReduceMotion, true)
             .frame(width: size?.width, height: size?.height, alignment: .leading)
             .background(Surface.window)
             .clipShape(RoundedRectangle(cornerRadius: PanelTab.cornerRadius))
