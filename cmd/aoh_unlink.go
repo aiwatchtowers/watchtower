@@ -20,7 +20,6 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/dpop"
-	"watchtower/internal/externalmcp"
 	"watchtower/internal/hub"
 	"watchtower/internal/hub/transport"
 )
@@ -389,7 +388,8 @@ func aohDropFiles(dir, role string) error {
 }
 
 // aohGrantTimeout bounds one grant's removal in the wipe (Slack's revoke
-// alone takes up to 10 s after its refresh).
+// alone takes up to 10 s after its refresh). Google's revoke comes after the
+// token is gone and may run up to signInRevokeTimeout past it.
 const aohGrantTimeout = 12 * time.Second
 
 // aohRevokeGrants revokes this host's sign-ins through main's removal of
@@ -467,10 +467,7 @@ func aohAccountIDs(ctx context.Context, d *sql.DB) (map[string]int64, error) {
 // aohRemoveConnection revokes and removes an http MCP connection
 // (removeConnection), or changes nothing while its secret cannot be read.
 func aohRemoveConnection(ctx context.Context, cfg *config.Config, database *db.DB, id int64, w io.Writer) error {
-	if err := signInReadable(externalmcp.NewSecretStore(cfg.WorkspaceDir(), id).Item); err != nil {
-		return err
-	}
-	return removeConnection(ctx, cfg.WorkspaceDir(), database, id, w)
+	return removeConnection(ctx, cfg.WorkspaceDir(), database, id, true, w)
 }
 
 // sweepRemoved finishes removed links about once a minute until ctx ends

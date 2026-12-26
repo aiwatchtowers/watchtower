@@ -75,6 +75,7 @@ func TestNoBackendNeverFallsBackToTheOldFile(t *testing.T) {
 		"Save":       i.Save([]byte("x")),
 		"Delete":     i.Delete(),
 		"ImportFile": i.ImportFile(filepath.Join(dir, "slack_token_1.json")),
+		"CopyFile":   i.CopyFile(filepath.Join(dir, "slack_token_1.json")),
 	} {
 		if !errors.Is(err, secretstore.ErrUnavailable) {
 			t.Fatalf("%s = %v", name, err)
@@ -107,6 +108,33 @@ func TestImportFile(t *testing.T) {
 	}
 	if got := fileNames(t, dir); len(got) != 0 {
 		t.Fatalf("files = %v, want none", got)
+	}
+}
+
+// CopyFile saves the value and leaves the file to its caller.
+func TestCopyFile(t *testing.T) {
+	secretstoretest.Install(t)
+	b := secretstoretest.InstallFailing(t)
+	dir := t.TempDir()
+	i := secretstore.Item{Dir: dir, Kind: secretstore.GoogleToken, AccountID: 1}
+	old := filepath.Join(dir, "google_token.json")
+	if err := i.CopyFile(old); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("CopyFile of nothing = %v, want fs.ErrNotExist", err)
+	}
+	writeFile(t, dir, "google_token.json", "acme-sample")
+	b.PutErr = errors.New("disk is full")
+	if err := i.CopyFile(old); !errors.Is(err, b.PutErr) {
+		t.Fatalf("CopyFile = %v, want the backend's error", err)
+	}
+	b.PutErr = nil
+	if err := i.CopyFile(old); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := i.Load(); err != nil || string(got) != "acme-sample" {
+		t.Fatalf("Load = %q, %v", got, err)
+	}
+	if got := fileNames(t, dir); len(got) != 1 {
+		t.Fatalf("files = %v, want the old one", got)
 	}
 }
 

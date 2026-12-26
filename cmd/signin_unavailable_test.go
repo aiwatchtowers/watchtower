@@ -339,7 +339,7 @@ func interruptedMoves() map[string]func(t *testing.T) interruptedMove {
 					orig := slackRevokeAPIURL
 					defer func() { slackRevokeAPIURL = orig }()
 					slackRevokeAPIURL = "://offline/"
-					return removeSlackAccount(ctx, cfg, database, id, io.Discard, io.Discard)
+					return removeSlackAccount(ctx, cfg, database, id, false, io.Discard, io.Discard)
 				},
 				path: configPath, item: store.Item,
 				left:  func() bool { return legacyTokenInConfig(t, configPath) },

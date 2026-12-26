@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	neturl "net/url"
@@ -445,30 +446,54 @@ func runConnectionsRemove(cmd *cobra.Command, args []string) error {
 	}
 	defer database.Close()
 
-	if err := removeConnection(cmd.Context(), cfg.WorkspaceDir(), database, id, cmd.ErrOrStderr()); err != nil {
+	if err := removeConnection(cmd.Context(), cfg.WorkspaceDir(), database, id, false, cmd.ErrOrStderr()); err != nil {
 		return err
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Removed connection %d.\n", id)
 	return nil
 }
 
+// mcpRevoke is a var for the tests.
+var mcpRevoke = mcpoauth.Revoke
+
 // removeConnection revokes connection id's grant (best effort: a failure is a
 // warning and never blocks the removal), deletes its secret, then its row, all
-// under the secret's lock.
-func removeConnection(ctx context.Context, workspaceDir string, database *db.DB, id int64, warnOut io.Writer) error {
+// under the secret's lock. The row is off before the secret goes: a chat launch
+// would mount a connection without its secret as one that needs none. A secret
+// that cannot be deleted leaves the row as it was. A launch that listed the
+// rows earlier may still mount this one, once. strict: strictStop.
+func removeConnection(ctx context.Context, workspaceDir string, database *db.DB, id int64, strict bool, warnOut io.Writer) error {
 	store := externalmcp.NewSecretStore(workspaceDir, id)
 	err := removeSignIn(ctx, store.Lock, func() error {
 		secret, loadErr := store.Load()
+		if err := strictStop(strict, loadErr); err != nil {
+			return err
+		}
+		conn, err := database.GetExternalConnection(id)
+		if err != nil {
+			return err
+		}
+		if conn.Enabled {
+			if err := database.SetExternalConnectionEnabled(id, false); err != nil {
+				return err
+			}
+		}
 		if loadErr != nil {
 			fmt.Fprintf(warnOut, "warning: token revocation failed: %v\n", loadErr)
 		} else if secret != nil && secret.OAuth != nil && secret.OAuth.RevocationEndpoint != "" {
-			if err := mcpoauth.Revoke(ctx, secret.OAuth.RevocationEndpoint,
+			revokeCtx, cancel := revokeContext(ctx)
+			if err := mcpRevoke(revokeCtx, secret.OAuth.RevocationEndpoint,
 				secret.OAuth.ClientID, secret.OAuth.ClientSecret, secret.OAuth.RefreshToken); err != nil {
 				fmt.Fprintf(warnOut, "warning: token revocation failed: %v\n", err)
 			}
+			cancel()
 		}
 		if err := store.Delete(); err != nil {
-			return fmt.Errorf("deleting its sign-in: %w", err)
+			err = fmt.Errorf("deleting its sign-in: %w", err)
+			if conn.Enabled {
+				err = errors.Join(err, database.SetExternalConnectionEnabled(id, true))
+			}
+			return err
 		}
 		return database.RemoveExternalConnection(id)
 	})

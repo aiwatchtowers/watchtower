@@ -239,6 +239,59 @@ func TestSlackRemove_RetryKeepsTheRemovedAccountsPurgeRow(t *testing.T) {
 	assert.Equal(t, "2026-10-24T12:00:00Z", open[0].DueAt)
 }
 
+// A remove that dies in its network calls (a crash, a spent hub tick) leaves
+// no purge at the old due date: the schedule is cancelled before them.
+func TestSlackRemove_CancelsThePurgeBeforeTheRevoke(t *testing.T) {
+	cfg, _, id := setupSlackRemove(t)
+	database, err := db.Open(cfg.DBPath())
+	require.NoError(t, err)
+	defer database.Close()
+	_, err = database.ScheduleAccountPurge("slack", id, "lease", "2026-10-24T12:00:00Z")
+	require.NoError(t, err)
+
+	open := -1
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		purges, err := database.ListAccountPurges(true)
+		assert.NoError(t, err)
+		open = len(purges)
+		_, _ = w.Write([]byte(`{"ok":true,"revoked":true}`))
+	}))
+	defer srv.Close()
+	old := slackRevokeAPIURL
+	slackRevokeAPIURL = srv.URL + "/"
+	defer func() { slackRevokeAPIURL = old }()
+
+	require.NoError(t, removeSlackAccount(context.Background(), cfg, database, id, false, &bytes.Buffer{}, &bytes.Buffer{}))
+	assert.Zero(t, open, "purges scheduled when the revoke was sent (-1: none was sent)")
+}
+
+// Another remove that ends while this one is about to take the lock counts:
+// the due date its account got since stays.
+func TestSlackRemove_ReadsTheStatusUnderTheLock(t *testing.T) {
+	cfg, store, id := setupSlackRemove(t)
+	fake := &revokeFake{}
+	fake.serve(t, store, http.StatusOK, `{"ok":true,"revoked":true}`)
+	database, err := db.Open(cfg.DBPath())
+	require.NoError(t, err)
+	defer database.Close()
+	remove := func(ctx context.Context) error {
+		return removeSlackAccount(ctx, cfg, database, id, false, &bytes.Buffer{}, &bytes.Buffer{})
+	}
+	ctx := &hookedContext{Context: context.Background()}
+	other := func() {
+		assert.NoError(t, remove(context.Background()))
+		_, err := database.ScheduleAccountPurge("slack", id, "lease", "2026-10-24T12:00:00Z")
+		assert.NoError(t, err)
+	}
+	ctx.hook.Store(&other)
+	require.NoError(t, remove(ctx))
+
+	open, err := database.ListAccountPurges(true)
+	require.NoError(t, err)
+	assert.Len(t, open, 1, "the removed account's own purge")
+	assert.Len(t, fake.auths, 1)
+}
+
 // A rotating token whose access token is due is refreshed inside the remove's
 // locked section before the revoke, so Slack revokes a token it still
 // accepts (review m8); a failed refresh still revokes what the file holds.
@@ -273,7 +326,7 @@ func TestSlackRemove_RefreshesADueTokenBeforeRevoke(t *testing.T) {
 			database, err := db.Open(cfg.DBPath())
 			require.NoError(t, err)
 			defer database.Close()
-			require.NoError(t, removeSlackAccount(context.Background(), cfg, database, id, &bytes.Buffer{}, &bytes.Buffer{}))
+			require.NoError(t, removeSlackAccount(context.Background(), cfg, database, id, false, &bytes.Buffer{}, &bytes.Buffer{}))
 			assert.Equal(t, []string{tc.wantRevoked}, fake.auths)
 			assert.False(t, secretstoretest.Has(t, store), "the token file is deleted")
 		})

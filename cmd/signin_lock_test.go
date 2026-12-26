@@ -366,6 +366,162 @@ func TestRemovalWaitsForAStoreItCanRevokeFrom(t *testing.T) {
 	}
 }
 
+// unreadableUnderLock cannot read item while its lock is taken.
+type unreadableUnderLock struct {
+	secretstore.Backend
+	item secretstore.Item
+}
+
+func (b unreadableUnderLock) Get(dir string, k secretstore.Kind, id int64) ([]byte, time.Time, error) {
+	unlock, err := b.item.Lock(doneCtx())
+	if err != nil {
+		return nil, time.Time{}, errKeyLocked
+	}
+	unlock()
+	return b.Backend.Get(dir, k, id)
+}
+
+// The always-on removal decides by what it reads under the lock: a store
+// that stops answering in between still changes nothing.
+func TestHubRemovalReadsTheGrantUnderTheLock(t *testing.T) {
+	for _, command := range []string{"hub google", "hub slack", "hub linear", "hub connection"} {
+		t.Run(command, func(t *testing.T) {
+			f := newRemovalFixture(t, command)
+			slack := f.command.source == "slack"
+			if slack {
+				require.NoError(t, os.WriteFile(flagConfig, []byte(slackTokenConfig), 0o600))
+				_, err := f.database().ScheduleAccountPurge("slack", f.id, "lease", "2026-10-24T12:00:00Z")
+				require.NoError(t, err)
+			}
+			under := secretstore.SetBackend(nil)
+			t.Cleanup(func() { secretstore.SetBackend(under) })
+			secretstore.SetBackend(unreadableUnderLock{under, f.signIn()})
+			require.ErrorIs(t, f.run(context.Background()), secretstore.ErrUnavailable)
+			f.assertUntouched()
+			if slack {
+				assert.True(t, legacyTokenInConfig(t, flagConfig))
+				open, err := f.database().ListAccountPurges(true)
+				require.NoError(t, err)
+				assert.Len(t, open, 1, "the scheduled purge")
+			}
+
+			secretstore.SetBackend(under)
+			require.NoError(t, f.run(context.Background()), f.out.String())
+			f.assertRemoved()
+			assert.EqualValues(t, 1, f.revoked.Load())
+		})
+	}
+}
+
+// A run out context (the hub's tick, Ctrl-C) does not leave the grant alive
+// once its token is deleted: no later run has a token to revoke it with.
+func TestGoogleRemovalRevokesAfterItsContextEnds(t *testing.T) {
+	for _, command := range []string{"google remove", "calendar logout", "gmail logout", "hub google"} {
+		t.Run(command, func(t *testing.T) {
+			f := newRemovalFixture(t, command)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			hookBackend(t).beforeDelete = cancel
+			require.NoError(t, f.run(ctx), f.out.String())
+			require.Error(t, ctx.Err())
+			assert.EqualValues(t, 1, f.revoked.Load(), f.out.String())
+			f.assertRemoved()
+		})
+	}
+}
+
+// A connection whose removal stops part-way is never mounted without its
+// secret, and one that keeps its secret is as it was.
+func TestConnectionRemovalThatStopsPartWay(t *testing.T) {
+	t.Run("the row stays", func(t *testing.T) {
+		f := newRefreshFixture(t, "connections remove")
+		f.exec(`CREATE TRIGGER keep_row BEFORE DELETE ON external_connections BEGIN SELECT RAISE(ABORT, 'kept'); END`)
+		require.Error(t, f.run(context.Background()))
+		assert.Empty(t, f.saved())
+		require.Error(t, f.refresh(), "a connection without its secret was mounted")
+		f.exec(`DROP TRIGGER keep_row`)
+		require.NoError(t, f.run(context.Background()), f.out.String())
+		f.assertRemoved()
+	})
+	for _, enabled := range []bool{true, false} {
+		t.Run("the secret stays, enabled "+strconv.FormatBool(enabled), func(t *testing.T) {
+			f := newRemovalFixture(t, "connections remove")
+			require.NoError(t, f.database().SetExternalConnectionEnabled(f.id, enabled))
+			failing := secretstoretest.InstallFailing(t)
+			failing.DeleteErr = errors.New("disk is full")
+			require.ErrorIs(t, f.run(context.Background()), failing.DeleteErr)
+			conn, err := f.database().GetExternalConnection(f.id)
+			require.NoError(t, err)
+			assert.Equal(t, enabled, conn.Enabled)
+		})
+	}
+	t.Run("off before the secret goes", func(t *testing.T) {
+		f := newRemovalFixture(t, "connections remove")
+		hookBackend(t).beforeDelete = func() {
+			conn, err := f.database().GetExternalConnection(f.id)
+			assert.NoError(t, err)
+			assert.False(t, conn.Enabled)
+		}
+		require.NoError(t, f.run(context.Background()), f.out.String())
+		f.assertRemoved()
+	})
+}
+
+// A server that does not answer the revoke holds the secret's lock, and a
+// chat launch waiting for it, for a bounded time.
+func TestConnectionRemovalBoundsItsRevoke(t *testing.T) {
+	f := newRemovalFixture(t, "connections remove")
+	prev := mcpRevoke
+	t.Cleanup(func() { mcpRevoke = prev })
+	calls := 0
+	mcpRevoke = func(ctx context.Context, _, _, _, _ string) error {
+		calls++
+		deadline, ok := ctx.Deadline()
+		assert.True(t, ok, "no deadline")
+		assert.LessOrEqual(t, time.Until(deadline), signInRevokeTimeout)
+		return nil
+	}
+	require.NoError(t, f.run(context.Background()), f.out.String())
+	assert.Equal(t, 1, calls)
+}
+
+// A move that saved the calendar's token and could not delete Gmail's file
+// keeps both files: the calendar's says the move is unfinished, and the next
+// start deletes the two.
+func TestGoogleMoveDeletesTheCalendarFileLast(t *testing.T) {
+	stubGoogleAccountEmailFetcher(t, noEmailFetcher)
+	cfg, database := tableFixture(t)
+	calFile, gmFile := calendar.LegacyTokenFile(cfg.WorkspaceDir()), gmail.LegacyTokenFile(cfg.WorkspaceDir())
+	require.NoError(t, writeLegacyToken(calFile, "old"))
+	require.NoError(t, os.MkdirAll(filepath.Join(gmFile, "x"), 0o700)) // cannot be deleted
+	id, err := ensureLegacyGoogleAccount(context.Background(), cfg, database, quietTestLogger())
+	require.NoError(t, err)
+	token, err := calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id).Load()
+	require.NoError(t, err)
+	assert.Equal(t, "old", token.RefreshToken)
+	assert.True(t, fileIsThere(t, calFile), "the calendar's file went first")
+	assert.True(t, fileIsThere(t, gmFile))
+
+	require.NoError(t, os.RemoveAll(gmFile))
+	require.NoError(t, os.WriteFile(gmFile, []byte(otherGrant), 0o600))
+	_, err = ensureLegacyGoogleAccount(context.Background(), cfg, database, quietTestLogger())
+	require.NoError(t, err)
+	assert.False(t, fileIsThere(t, calFile))
+	assert.False(t, fileIsThere(t, gmFile))
+}
+
+// The calendar's file changed after it was compared: it is not known to be
+// moved, so Gmail's stays with it.
+func TestInterruptedGoogleMoveRechecksBeforeTheFirstDelete(t *testing.T) {
+	m := interruptedMoves()["google"](t)
+	gmFile := gmail.LegacyTokenFile(filepath.Dir(m.path))
+	require.NoError(t, os.WriteFile(gmFile, []byte(otherGrant), 0o600))
+	hookBackend(t).beforeGet = func() { require.NoError(t, os.WriteFile(m.path, []byte(m.other), 0o600)) }
+	require.NoError(t, m.ensure())
+	assert.Equal(t, m.other, fileText(t, m.path))
+	assert.True(t, fileIsThere(t, gmFile), "Gmail's file was deleted before the recheck")
+}
+
 // The owner's own removal of the other sources works while the key is locked.
 func TestRemovalWithALockedKey(t *testing.T) {
 	for _, command := range []string{"slack remove", "jira remove", "linear remove", "imap remove", "caldav remove", "connections remove"} {
@@ -431,6 +587,15 @@ func TestGoogleRemovalRevokesOnceTheTokenIsGone(t *testing.T) {
 		f := newRemovalFixture(t, "calendar logout")
 		f.exec(`CREATE TRIGGER keep_row BEFORE UPDATE ON google_accounts BEGIN SELECT RAISE(ABORT, 'kept'); END`)
 		require.Error(t, f.run(context.Background()))
+		assert.EqualValues(t, 1, f.revoked.Load())
+		acct, err := f.database().GetGoogleAccount(f.id)
+		require.NoError(t, err)
+		assert.True(t, acct.CalendarEnabled, "the service is off, although the logout failed")
+		assert.Empty(t, f.saved())
+
+		f.exec(`DROP TRIGGER keep_row`)
+		require.NoError(t, f.run(context.Background()), f.out.String())
+		f.assertRemoved()
 		assert.EqualValues(t, 1, f.revoked.Load())
 	})
 }
@@ -561,9 +726,15 @@ func TestRemovalTakesTheOldOneAccountSignIn(t *testing.T) {
 			t.Run(command+", it cannot be deleted", func(t *testing.T) {
 				f := setup(t, command, legacy)
 				unblock := legacy.block(t, f.wsDir)
-				require.Error(t, f.run(context.Background()))
+				err := f.run(context.Background())
+				require.Error(t, err)
 				assert.True(t, f.connected())
 				assert.Contains(t, f.saved(), signInKinds[source][0])
+				assert.Zero(t, f.revoked.Load(), "the grant was revoked, although the account stays")
+				if source == "slack" {
+					assert.ErrorContains(t, err, "config.yaml")
+					assert.ErrorContains(t, err, "make the file writable")
+				}
 				unblock()
 				require.NoError(t, f.run(context.Background()), f.out.String())
 				f.assertRemoved()
@@ -590,10 +761,10 @@ func TestRemovalTakesTheOldOneAccountSignIn(t *testing.T) {
 	}
 }
 
-// hookedBackend runs each hook once, ahead of the first such call.
+// hookedBackend runs each hook once, at the first such call.
 type hookedBackend struct {
 	secretstore.Backend
-	beforeGet, beforePut, beforeDelete func()
+	beforeGet, afterGet, beforePut, beforeDelete func()
 }
 
 func hookBackend(t *testing.T) *hookedBackend {
@@ -614,7 +785,9 @@ func once(hook *func()) {
 
 func (h *hookedBackend) Get(dir string, k secretstore.Kind, id int64) ([]byte, time.Time, error) {
 	once(&h.beforeGet)
-	return h.Backend.Get(dir, k, id)
+	value, at, err := h.Backend.Get(dir, k, id)
+	once(&h.afterGet)
+	return value, at, err
 }
 
 func (h *hookedBackend) Put(dir string, k secretstore.Kind, id int64, value []byte, at time.Time) (bool, error) {
@@ -651,20 +824,56 @@ func TestInterruptedGoogleMoveTakesTheGmailFileToo(t *testing.T) {
 	assert.False(t, fileIsThere(t, gmailFile))
 }
 
-// An old Slack token the owner removed after the import read the config is
-// not saved again.
-func TestRemovalWinsOverTheSlackImport(t *testing.T) {
-	stubSlackIdentityServer(t, "U0OWNER", "T1", "Acme Corp", "acme")
-	cfg, database := tableFixture(t)
-	cfg.Workspaces[cfg.ActiveWorkspace] = &config.WorkspaceConfig{SlackToken: "xoxp-old"}
-	path := writeLegacyConfig(t, "xoxp-old")
-	id, err := database.CreateSlackAccount(db.SlackAccount{TeamID: "T1"})
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(path, []byte(noSlackTokenConfig), 0o600))
+// hookedContext runs its hook once, when a deadline is first put on it after
+// the hook was set: lockSignIn does that right before it takes the lock.
+type hookedContext struct {
+	context.Context
+	hook atomic.Pointer[func()]
+}
 
-	_, err = ensureLegacySlackAccount(context.Background(), cfg, database, quietTestLogger())
+func (c *hookedContext) Deadline() (time.Time, bool) {
+	if hook := c.hook.Swap(nil); hook != nil {
+		(*hook)()
+	}
+	return c.Context.Deadline()
+}
+
+// An old Slack token the owner removes while the import resolves who it
+// belongs to is not saved again.
+func TestRemovalWinsOverTheSlackImport(t *testing.T) {
+	f := newRemovalFixture(t, "slack remove")
+	require.NoError(t, f.signIn().Delete())
+	require.NoError(t, os.WriteFile(flagConfig, []byte(slackTokenConfig), 0o600))
+	cfg, err := config.Load(flagConfig)
 	require.NoError(t, err)
-	assertSignedOut(t, secretstore.Item{Dir: cfg.WorkspaceDir(), Kind: secretstore.SlackToken, AccountID: id})
+
+	ctx := &hookedContext{Context: context.Background()}
+	removals := 0
+	remove := func() {
+		removals++
+		assert.NoError(t, f.run(context.Background()))
+	}
+	// Both answers of the import's network step; the hook is set by the last.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/team.info" {
+			_, _ = io.WriteString(w, `{"ok":true,"user_id":"U0OWNER","team_id":"T1"}`)
+			return
+		}
+		ctx.hook.Store(&remove)
+		_, _ = io.WriteString(w, `{"ok":true,"team":{"id":"T1","name":"Acme Corp"}}`)
+	}))
+	t.Cleanup(srv.Close)
+	prev := newSlackClientForToken
+	t.Cleanup(func() { newSlackClientForToken = prev })
+	newSlackClientForToken = func(token string) *watchtowerslack.Client {
+		return watchtowerslack.NewClientWithAPIURLUnlimited(token, srv.URL+"/")
+	}
+
+	_, err = ensureLegacySlackAccount(ctx, cfg, f.database(), quietTestLogger())
+	require.NoError(t, err)
+	require.Equal(t, 1, removals)
+	assertSignedOut(t, f.signIn())
+	f.assertRemoved()
 }
 
 // A token from the environment is not in the file, and no removal cleared it.
@@ -680,6 +889,7 @@ func TestSlackImportTakesATokenFromTheEnvironment(t *testing.T) {
 	require.NoError(t, err)
 	token, err := watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id).Load()
 	require.NoError(t, err)
+	require.NotNil(t, token, "the token was not imported")
 	assert.Equal(t, "xoxp-env", token.AccessToken)
 }
 

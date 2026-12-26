@@ -165,7 +165,7 @@ func runAuthLogout(cmd *cobra.Command, _ []string) error {
 	}
 
 	id := accounts[0].ID
-	if err := removeSlackAccount(cmd.Context(), cfg, database, id, out, cmd.ErrOrStderr()); err != nil {
+	if err := removeSlackAccount(cmd.Context(), cfg, database, id, false, out, cmd.ErrOrStderr()); err != nil {
 		return fmt.Errorf("removing account: %w", err)
 	}
 

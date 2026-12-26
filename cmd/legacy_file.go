@@ -81,9 +81,10 @@ type comparedFile struct {
 	info fs.FileInfo
 }
 
-// delete removes the file unless it is another one than was compared: an
-// older Watchtower may have signed in there meanwhile.
-func (c *comparedFile) delete() error {
+// unchanged is an error when the file is another one than was compared: an
+// older Watchtower may have signed in there meanwhile. A file that is gone is
+// no error.
+func (c *comparedFile) unchanged() error {
 	now, err := os.Stat(string(c.path))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -93,6 +94,14 @@ func (c *comparedFile) delete() error {
 	}
 	if !os.SameFile(c.info, now) || c.info.Size() != now.Size() || !c.info.ModTime().Equal(now.ModTime()) {
 		return errors.New("it changed meanwhile, so it stays")
+	}
+	return nil
+}
+
+// delete removes the file while it is unchanged.
+func (c *comparedFile) delete() error {
+	if err := c.unchanged(); err != nil {
+		return err
 	}
 	return c.path.Delete()
 }

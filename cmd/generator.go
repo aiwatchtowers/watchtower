@@ -775,7 +775,9 @@ func applyOAuthCredentials(
 
 	now := externalMCPNow()
 	if mcpoauth.RefreshDue(secret.OAuth, now) {
-		// Before the one-use refresh token is spent, not after.
+		// Before the one-use refresh token is spent, not after. Unlike a secret
+		// that cannot be read now, this goes on the row: the saved token is
+		// expired, so the connection is down until the store can save again.
 		if err := store.CheckWritable(); err != nil {
 			return fail("error", "token not refreshed, the new one could not be saved", err)
 		}

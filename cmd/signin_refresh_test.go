@@ -38,6 +38,7 @@ import (
 type refreshFixture struct {
 	*removalFixture
 	refresh  func() error
+	ctx      context.Context // of the Outlook refresh; the others take none
 	requests atomic.Int64
 	during   func()
 }
@@ -48,7 +49,7 @@ var refreshers = []string{"jira remove", "outlook logout", "connections remove"}
 
 func newRefreshFixture(t *testing.T, command string) *refreshFixture {
 	t.Helper()
-	f := &refreshFixture{removalFixture: newRemovalFixture(t, command)}
+	f := &refreshFixture{removalFixture: newRemovalFixture(t, command), ctx: context.Background()}
 	requested := func() {
 		f.requests.Add(1)
 		if f.during != nil {
@@ -96,7 +97,7 @@ func newRefreshFixture(t *testing.T, command string) *refreshFixture {
 		auth, ok := outlookAuthenticator(cfg, database, acct, log.Default()).(imap.RefreshingXOAUTH2Auth)
 		require.True(t, ok)
 		f.refresh = func() error {
-			_, err := auth.RefreshFunc(context.Background())
+			_, err := auth.RefreshFunc(f.ctx)
 			return err
 		}
 	case "mcp":
@@ -180,7 +181,7 @@ func TestOutlookRefreshSaveFailedTwice(t *testing.T) {
 	logged := captureLog(t)
 	secretstoretest.InstallFailing(t).Saves = []error{errors.New("busy"), errors.New("disk is full")}
 	require.NoError(t, f.refresh())
-	assert.Contains(t, logged.String(), "failed to persist rotated refresh token: ")
+	assert.Regexp(t, "failed to persist rotated refresh token: .*disk is full", logged.String(), "the second save's error")
 	assert.Contains(t, f.value(), "rt-old")
 }
 
@@ -242,19 +243,28 @@ func TestRemovalWinsOverARefreshInFlight(t *testing.T) {
 			require.NoError(t, <-removed)
 			f.assertRemoved()
 		})
+		// The whole removal runs right before the refresh takes the lock.
 		t.Run(command+" before a refresh", func(t *testing.T) {
 			f := newRefreshFixture(t, command)
-			refreshed := make(chan error, 1)
-			hookBackend(t).beforeDelete = func() {
-				_, err := f.signIn().Lock(doneCtx())
-				assert.Error(t, err, "the removal does not hold the sign-in's lock")
-				go func() { refreshed <- f.refresh() }()
+			hooks := hookBackend(t)
+			removals := 0
+			remove := func() {
+				hooks.beforeDelete = func() {
+					_, err := f.signIn().Lock(doneCtx())
+					assert.Error(t, err, "the removal does not hold the sign-in's lock")
+				}
+				removals++
+				assert.NoError(t, f.run(context.Background()))
 			}
-			require.NoError(t, f.run(context.Background()))
-			err := <-refreshed
-			if f.command.source != "mcp" {
-				require.Error(t, err)
-			} // a launch between the two deletes mounts a connection that has no sign-in
+			if f.command.source == "imap" {
+				ctx := &hookedContext{Context: context.Background()}
+				ctx.hook.Store(&remove)
+				f.ctx = ctx
+			} else {
+				hooks.afterGet = remove // it has read the old token, without the lock
+			}
+			require.Error(t, f.refresh())
+			require.Equal(t, 1, removals)
 			assert.Zero(t, f.requests.Load(), "a refresh of a removed account")
 			f.assertRemoved()
 		})
@@ -369,18 +379,17 @@ func TestMarkerNeverInErrorsOrLogs(t *testing.T) {
 				f.exec(`DROP TRIGGER no_delete`)
 
 				for _, damaged := range []string{
-					marker, `"` + marker + `"`, value[:len(value)-1], `{"access_token":{"` + marker + `":1},"client_id":["` + marker + `"]}`,
+					marker, `"` + marker + `"`, value[:len(value)-1],
+					strings.ReplaceAll(value, `"`+marker+`"`, `{"`+marker+`":1}`),
 				} {
 					require.NoError(t, item.Save([]byte(damaged)))
-					if err := loadSignIn(kind, f.wsDir, f.id); err != nil {
-						texts = append(texts, "load, damaged: "+err.Error())
-					}
+					failed("load, damaged", loadSignIn(kind, f.wsDir, f.id))
 				}
 
-				// A folder that cannot hold a database: nothing opens.
-				broken := secretstore.Item{Dir: t.TempDir(), Kind: kind, AccountID: f.id}
-				backend := db.NewSecretBackend(fixedTestKey{})
-				_, err = backend.Put(broken.Dir+"/gone", kind, f.id, []byte(value), time.Time{})
+				// A database file that is none.
+				brokenDir := t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(brokenDir, "watchtower.db"), bytes.Repeat([]byte(value), 100), 0o600))
+				_, err = db.NewSecretBackend(fixedTestKey{}).Put(brokenDir, kind, f.id, []byte(value), time.Time{})
 				failed("save, open", err)
 
 				if err := f.run(context.Background()); err != nil {

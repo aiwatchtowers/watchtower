@@ -7,6 +7,7 @@ import (
 	"io"
 	"time"
 
+	"watchtower/internal/calendar"
 	"watchtower/internal/db"
 	"watchtower/internal/externalmcp"
 	"watchtower/internal/imap"
@@ -45,13 +46,38 @@ func removeSignIn(ctx context.Context, lock func(context.Context) (func(), error
 	return del()
 }
 
-// signInReadable is an error only while item cannot be read now
-// (secretstore.ErrUnavailable). An always-on removal checks it first: with no
-// one to see a warning, it waits for the next apply rather than delete a
-// grant it could not revoke.
-func signInReadable(item secretstore.Item) error {
-	if _, err := item.Load(); errors.Is(err, secretstore.ErrUnavailable) {
-		return fmt.Errorf("reading its sign-in, so nothing was removed: %w", err)
+// signInRevokeTimeout bounds a removal's request to revoke the grant. The
+// removal holds the sign-in's lock meanwhile, and a refresh, or a chat launch,
+// waits for it.
+const signInRevokeTimeout = 10 * time.Second
+
+// revokeContext is ctx (nil: none) for at most signInRevokeTimeout.
+func revokeContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithTimeout(ctx, signInRevokeTimeout)
+}
+
+// revokeGoogleGrant revokes a grant whose saved token was just deleted. It
+// runs although ctx has ended: no later run has the token to revoke it with.
+func revokeGoogleGrant(ctx context.Context, refreshToken string) error {
+	if ctx != nil {
+		ctx = context.WithoutCancel(ctx)
+	}
+	ctx, cancel := revokeContext(ctx)
+	defer cancel()
+	return calendar.Revoke(ctx, refreshToken)
+}
+
+// strictStop is an error when a strict removal must stop because of loadErr,
+// what reading the sign-in under its lock gave: it cannot be read now
+// (secretstore.ErrUnavailable). An always-on removal is strict: with no one to
+// see a warning, it waits for the next apply rather than delete a grant it
+// could not revoke. The owner's own command warns and goes on.
+func strictStop(strict bool, loadErr error) error {
+	if strict && errors.Is(loadErr, secretstore.ErrUnavailable) {
+		return fmt.Errorf("reading its sign-in, so its account stays: %w", loadErr)
 	}
 	return nil
 }

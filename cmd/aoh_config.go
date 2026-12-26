@@ -14,8 +14,6 @@ import (
 	"watchtower/internal/aoh/oauth"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
-	"watchtower/internal/linear"
-	"watchtower/internal/slack"
 )
 
 // aohRestartExitCode is the daemon's exit code when the config record
@@ -82,27 +80,21 @@ func aohSettings(cfg *config.Config, database *db.DB, configPath, hubDir string,
 // owner's remove command for that source does, sign-in first: its token,
 // client and credentials go before its row is marked removed (Slack, Jira,
 // Linear) or deleted (Google, mail, calendar), and a failed delete of one
-// stops the removal, as does a grant to revoke that cannot be read now. So a crash part-way never leaves a
-// removed row with a usable credential beside it, and the next apply, which
+// stops the removal, as does a grant to revoke that cannot be read now (the
+// strict removals). So a crash part-way never leaves a removed row with a usable credential beside it, and the next apply, which
 // still finds the account live, finishes it (every step is idempotent).
 func aohRemoveAccount(ctx context.Context, cfg *config.Config, database *db.DB, source string, id int64, w io.Writer) error {
 	ws := cfg.WorkspaceDir()
 	switch source {
 	case "slack":
-		if err := signInReadable(slack.NewTokenStore(ws, id).Item); err != nil {
-			return err
-		}
-		return removeSlackAccount(ctx, cfg, database, id, w, w)
+		return removeSlackAccount(ctx, cfg, database, id, true, w, w)
 	case "jira":
 		return removeJiraAccount(ctx, cfg, database, id)
 	case "google":
 		_, err := removeGoogleAccount(ctx, cfg, database, id, w)
 		return err
 	case "linear":
-		if err := signInReadable(linear.NewTokenStore(ws, id).Item); err != nil {
-			return err
-		}
-		return removeLinearAccount(ctx, ws, database, id, w)
+		return removeLinearAccount(ctx, ws, database, id, true, w)
 	case "imap":
 		return removeEmailAccount(ctx, ws, database, id)
 	case "calendar":

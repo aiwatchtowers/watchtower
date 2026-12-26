@@ -3,6 +3,7 @@ package linear
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -63,6 +64,40 @@ func TestRefreshSaveIsTriedTwice(t *testing.T) {
 
 			require.NoError(t, refresh(c))
 			assert.Equal(t, int32(1), requests.Load())
+			saved, err := store.Load()
+			require.NoError(t, err)
+			assert.Equal(t, "r1", saved.RefreshToken)
+		})
+	}
+}
+
+// Linear rotated the refresh token: a cancel of the caller must not lose the
+// answer. A caller that gave up before the request sends none.
+func TestRefresh_CallerCancelStillSaves(t *testing.T) {
+	for name, refresh := range map[string]func(ctx context.Context, c *Client) error{
+		"expired": func(ctx context.Context, c *Client) error {
+			_, _, err := c.getAccessToken(ctx)
+			return err
+		},
+		"refused": func(ctx context.Context, c *Client) error { return c.refreshIfCurrent(ctx, "a0") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, store, requests := refreshClient(t)
+			gaveUp, cancel := context.WithCancel(context.Background())
+			cancel()
+			require.ErrorIs(t, refresh(gaveUp, c), context.Canceled)
+			assert.Zero(t, requests.Load(), "a request for a caller that gave up")
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				cancel()
+				_, _ = w.Write([]byte(`{"access_token":"a1","refresh_token":"r1","expires_in":86399}`))
+			}))
+			defer srv.Close()
+			c.tokenURL = srv.URL
+			require.NoError(t, refresh(ctx, c))
+			require.Error(t, ctx.Err())
 			saved, err := store.Load()
 			require.NoError(t, err)
 			assert.Equal(t, "r1", saved.RefreshToken)

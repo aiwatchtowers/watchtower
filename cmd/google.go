@@ -456,8 +456,8 @@ func runGoogleRemove(cmd *cobra.Command, args []string) error {
 // now (secretstore.ErrUnavailable: it could not be revoked), nothing changes;
 // a damaged token does not stop the removal. Only the remote revoke runs once
 // the lock is released: as soon as the token was deleted, whatever failed
-// after it, since a second run has no token left to revoke with. A revoke
-// failure is a warning: a stale grant on Google's side never blocks the local
+// after it and also when ctx has ended (revokeGoogleGrant), since a second run
+// has no token left to revoke with. A revoke failure is a warning: a stale grant on Google's side never blocks the local
 // removal.
 func removeGoogleAccount(ctx context.Context, cfg *config.Config, database *db.DB, id int64, warnOut io.Writer) ([]string, error) {
 	tokenStore := calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id)
@@ -511,7 +511,7 @@ func removeGoogleAccount(ctx context.Context, cfg *config.Config, database *db.D
 		return database.DeleteGoogleAccount(id)
 	})
 	if toRevoke != "" {
-		if revokeErr := calendar.Revoke(ctx, toRevoke); revokeErr != nil {
+		if revokeErr := revokeGoogleGrant(ctx, toRevoke); revokeErr != nil {
 			fmt.Fprintf(warnOut, "warning: could not revoke the grant at Google: %v\n", revokeErr)
 		}
 	}
@@ -1494,7 +1494,7 @@ func disconnectGoogleService(cmd *cobra.Command, cfg *config.Config, database *d
 		return nil
 	})
 	if toRevoke != "" {
-		if revokeErr := calendar.Revoke(cmd.Context(), toRevoke); revokeErr != nil {
+		if revokeErr := revokeGoogleGrant(cmd.Context(), toRevoke); revokeErr != nil {
 			fmt.Fprintf(out, "Warning: could not revoke the grant at Google: %v\n", revokeErr)
 		}
 	}

@@ -747,7 +747,7 @@ func runLinearRemove(cmd *cobra.Command, args []string) error {
 	if _, err := database.GetLinearAccount(id); err != nil {
 		return err
 	}
-	if err := removeLinearAccount(cmd.Context(), cfg.WorkspaceDir(), database, id, cmd.ErrOrStderr()); err != nil {
+	if err := removeLinearAccount(cmd.Context(), cfg.WorkspaceDir(), database, id, false, cmd.ErrOrStderr()); err != nil {
 		return err
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Linear account %d removed. Token deleted; synced data kept.\n", id)
@@ -758,14 +758,18 @@ func runLinearRemove(cmd *cobra.Command, args []string) error {
 // the company client that goes with it (adding the workspace again records the
 // client it then signs in with), then marks the account removed. All of it is
 // under the account's lock, so a daemon refresh in flight cannot save the
-// token again after the delete.
-func removeLinearAccount(ctx context.Context, workspaceDir string, database *db.DB, id int64, errOut io.Writer) error {
+// token again after the delete. strict: strictStop.
+func removeLinearAccount(ctx context.Context, workspaceDir string, database *db.DB, id int64, strict bool, errOut io.Writer) error {
 	store := linear.NewTokenStore(workspaceDir, id)
 	return removeSignIn(ctx, store.Lock, func() error {
-		if tok, err := store.Load(); err == nil && tok.IsAPIKey() {
+		tok, err := store.Load()
+		if err := strictStop(strict, err); err != nil {
+			return err
+		}
+		if err == nil && tok.IsAPIKey() {
 			fmt.Fprintln(errOut, "Note: a personal API key can't be revoked from here; revoke it in Linear's settings (Settings > Account > Security & access).")
 		} else if err == nil && tok.AccessToken != "" {
-			revokeCtx, cancelRevoke := context.WithTimeout(ctx, 10*time.Second)
+			revokeCtx, cancelRevoke := revokeContext(ctx)
 			if err := linearRevoke(revokeCtx, tok.AccessToken); err != nil {
 				fmt.Fprintf(errOut, "Warning: revoking token: %v\n", err)
 			}

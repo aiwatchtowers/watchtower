@@ -59,6 +59,40 @@ func TestRefreshNotSentWhenItCannotBeSaved(t *testing.T) {
 	}
 }
 
+// Atlassian rotated the refresh token: a cancel of the caller must not lose
+// the answer. A caller that gave up before the request sends none.
+func TestRefresh_CallerCancelStillSaves(t *testing.T) {
+	for name, refresh := range map[string]func(ctx context.Context, c *Client) error{
+		"expired": func(ctx context.Context, c *Client) error {
+			_, err := c.getAccessToken(ctx)
+			return err
+		},
+		"refused": func(ctx context.Context, c *Client) error { return c.refreshIfCurrent(ctx, "stale") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, store, requests := refreshClient(t)
+			gaveUp, cancel := context.WithCancel(context.Background())
+			cancel()
+			require.ErrorIs(t, refresh(gaveUp, c), context.Canceled)
+			assert.Zero(t, requests.Load(), "a request for a caller that gave up")
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				cancel()
+				_, _ = w.Write([]byte(`{"access_token":"new","refresh_token":"rt2","expires_in":3600}`))
+			}))
+			defer srv.Close()
+			c.tokenURL = srv.URL
+			require.NoError(t, refresh(ctx, c))
+			require.Error(t, ctx.Err())
+			saved, err := store.Load()
+			require.NoError(t, err)
+			assert.Equal(t, "rt2", saved.RefreshToken)
+		})
+	}
+}
+
 // A refreshed token whose first save fails is saved by the second.
 func TestRefreshSaveIsTriedTwice(t *testing.T) {
 	for name, refresh := range refreshPaths {
