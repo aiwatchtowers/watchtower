@@ -266,6 +266,35 @@ func TestLocal_ServerGoneDuringTheLoadIsTheServersTrouble(t *testing.T) {
 	requireWaiting(t, r, err, ServerDown)
 }
 
+// The server has the model and works on it until the load's own time is over.
+func TestLocal_ALoadThatTakesTooLongIsAModelThatDoesNotLoad(t *testing.T) {
+	r := newRig(t, config.LocalOnlySlack)
+	r.d.CheckLocal = func(ctx context.Context, _, _ string) (ollama.State, error) {
+		<-ctx.Done()
+		return ollama.State{Installed: true, OnThisMac: true}, ctx.Err()
+	}
+	g := r.wrap()
+	synctest.Test(t, func(t *testing.T) {
+		_, err := call(background("digest.channel"), g)
+		requireWaiting(t, r, err, ModelNotLoaded)
+
+		ctx, cancel := context.WithCancel(background("digest.channel"))
+		time.AfterFunc(time.Minute, cancel)
+		_, err = call(ctx, g)
+		require.ErrorIs(t, err, context.Canceled, "the caller stopped it, not the model")
+	})
+
+	r.d.CheckLocal = func(ctx context.Context, _, _ string) (ollama.State, error) {
+		<-ctx.Done()
+		return ollama.State{}, ctx.Err()
+	}
+	g = r.wrap()
+	synctest.Test(t, func(t *testing.T) {
+		_, err := call(background("digest.channel"), g)
+		requireWaiting(t, r, err, ServerDown)
+	})
+}
+
 // A lock file that is there and cannot be opened, for a button, for background
 // work and for work that does not queue.
 func TestLocal_UnopenableLockFileIsNotBusy(t *testing.T) {
