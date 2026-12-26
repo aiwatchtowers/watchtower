@@ -445,7 +445,9 @@ var watchmanScanBeforeInsert = func() {}
 // queueWatchmanItemOnce inserts it queued unless (ref_kind, ref_id) already
 // has an item of any kind — one statement, so a writer racing the scan, or
 // an item whose kind changed (a handover), never gets a second row. When
-// one exists, its id (the oldest) is returned with inserted false.
+// one exists, its id (the oldest) is returned with inserted false. A stall
+// does not count: it is a journal line, not a wait point, and shares the ref
+// ('session', S) with the review before the session's first round.
 func (db *DB) queueWatchmanItemOnce(it WatchmanItem) (id int64, inserted bool, err error) {
 	created := it.CreatedAt
 	if created.IsZero() {
@@ -457,7 +459,7 @@ func (db *DB) queueWatchmanItemOnce(it WatchmanItem) (id int64, inserted bool, e
 	}
 	res, err := db.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, not_before, question, created_at)
 		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
-		WHERE NOT EXISTS (SELECT 1 FROM watchman_items WHERE ref_kind = ? AND ref_id = ?)
+		WHERE NOT EXISTS (SELECT 1 FROM watchman_items WHERE ref_kind = ? AND ref_id = ? AND kind != 'stall')
 		ON CONFLICT(ref_kind, ref_id, kind) DO NOTHING`,
 		it.WorkbenchID, wmNullID(it.SessionID), wmNullID(it.TargetID), it.Kind, it.RefKind, it.RefID, wmNullTime(it.NotBefore), string(q), wmTime(created),
 		it.RefKind, it.RefID)
@@ -468,7 +470,7 @@ func (db *DB) queueWatchmanItemOnce(it WatchmanItem) (id int64, inserted bool, e
 		id, err = res.LastInsertId()
 		return id, true, err
 	}
-	err = db.QueryRow(`SELECT id FROM watchman_items WHERE ref_kind = ? AND ref_id = ? ORDER BY id LIMIT 1`, it.RefKind, it.RefID).Scan(&id)
+	err = db.QueryRow(`SELECT id FROM watchman_items WHERE ref_kind = ? AND ref_id = ? AND kind != 'stall' ORDER BY id LIMIT 1`, it.RefKind, it.RefID).Scan(&id)
 	if err != nil {
 		return 0, false, fmt.Errorf("reading queued watchman item %s/%d: %w", it.RefKind, it.RefID, err)
 	}

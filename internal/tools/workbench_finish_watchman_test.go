@@ -93,6 +93,38 @@ func TestProj14_FinishArmedQueuesReviewAndRefuses(t *testing.T) {
 	assert.Equal(t, int32(2), wakes.Load())
 }
 
+// The stall watch journals its park under the ref the review before the first
+// round uses, ('session', S). It is no wait point: the review is still queued
+// (once) and wakes the twin, and a stall parked after that leaves it alone.
+func TestProj14_FinishArmedQueuesReviewBesideStall(t *testing.T) {
+	fx, wb, session, reg, wakes := armedRepoSession(t)
+	stall := func() {
+		t.Helper()
+		require.NoError(t, fx.d.InsertWatchmanStallItem(session, 0, wb, "stopped", time.Now()))
+	}
+	finish := func() {
+		t.Helper()
+		_, err := proposeIn(t, reg, wb, "finish_session", `{"summary":"Done.","reason":"r"}`)
+		assert.Equal(t, watchmanReviewingRefusal, refusal(t, err))
+	}
+	stall()
+	finish()
+	it, err := fx.d.WatchmanItemByRef("session", session, "review_code")
+	require.NoError(t, err)
+	require.NotNil(t, it, "the refusal names a review, so one is queued")
+	assert.Equal(t, "queued", it.State)
+	assert.Equal(t, int32(1), wakes.Load())
+
+	stall()
+	finish()
+	again, err := fx.d.WatchmanItemByRef("session", session, "review_code")
+	require.NoError(t, err)
+	require.NotNil(t, again)
+	assert.Equal(t, it.ID, again.ID)
+	assert.Equal(t, 2, watchmanItemCount(t, fx.d), "the stall and one review")
+	assert.Equal(t, int32(1), wakes.Load(), "no new item, no wake")
+}
+
 func TestProj14_FinishArmedPassesOnApprovedRoundAtHead(t *testing.T) {
 	fx, wb, session, reg, wakes := armedRepoSession(t)
 
