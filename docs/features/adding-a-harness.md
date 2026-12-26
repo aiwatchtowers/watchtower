@@ -254,7 +254,7 @@ change beyond its capability row.
    run's plugin has marked itself and the screen is ready (alternate screen,
    no dialog), and re-reads the row right before the paste. Only the plugin's
    report of a prompt clears it, so a restart in between sends it again. One
-   that could not be sent (60 s after the mark untyped, 10 s after its Return)
+   that could not be sent (60 s after the start untyped, 10 s after its Return)
    goes to the owner as a journal item with the whole text. Other lines wait
    until it is settled. After **Take back** a silent session gets it without
    the plugin, 20 s after the start.
