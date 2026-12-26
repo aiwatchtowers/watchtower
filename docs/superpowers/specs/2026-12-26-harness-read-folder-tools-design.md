@@ -6,7 +6,7 @@
 
 ## Problem
 
-Four features let the AI read the code of a folder: a question in the code viewer, the branch reviewer, the independent spec and plan reviewer, and "Not clear?" on an ask. They run on Claude (its Read, Grep, Glob and LS tools) and Codex (its shell in a read-only sandbox). OpenCode, Copilot and agy have `read_folder: none`: `ai query --read-folder` refuses them, and the spec reviewer judges from the document alone.
+Six features let the AI read the code of a folder. They are listed under "What changes per feature". They run on Claude (its Read, Grep, Glob and LS tools) and Codex (its shell in a read-only sandbox). OpenCode, Copilot and agy have `read_folder: none`: `ai query --read-folder` refuses them, and the spec reviewer judges from the document alone.
 
 Their own file tools cannot be used safely as they are. No capture proves that they stay inside the folder (a link that leads out, an outside path in a glob, an allowed shell).
 
@@ -23,21 +23,38 @@ Their own file tools cannot be used safely as they are. No capture proves that t
 
 | # | Proposal |
 |---|---|
-| P1 | The tools are our own MCP server with exactly three tools, bounded to one folder. The harness's own file and shell tools stay off. |
-| P2 | On these three harnesses a folder turn has **only** the folder tools. It has no Watchtower search, no targets, no Quick Connections. Claude and Codex keep the read-only Watchtower tools beside the folder. Reason: one server with one job is easy to bound and to check. Adding the read-only knowledge tools later is a separate change. |
-| P3 | The tools never return a git-ignored file (a local `.env`, build output), anything under `.git`, or a path on the chat's secret list (`~/.ssh`, `~/.aws` and so on), even inside the folder. This is stricter than Claude and Codex. The refusal says why. |
+| P1 | The tools are our own MCP server, bounded to one folder. The harness's own file and shell tools stay off. |
+| P2 | A folder turn has the folder tools **and** the read-only Watchtower tools, as on Claude and Codex. The spec and plan reviewer has the folder tools only, as today it has no Watchtower tools on any provider. |
+| P3 | The folder tools never return a git-ignored file (a local `.env`, build output), anything under `.git`, or a path on the chat's secret list (`~/.ssh`, `~/.aws` and so on), even inside the folder. **Price:** a question about a local config or a build result gets an answer on Claude and a refusal here. The refusal says why. |
+| P4 | **A loss, the same as on Codex today:** "Not clear?" and the spec review thread on OpenCode and Copilot can now propose actions (for example, create a target) and cannot read code. After this change they read code and cannot propose actions. A folder and write tools never go together on a provider without a chat gate: text in a file could make the model use them. The alternative is to leave these two chats without the folder. |
+
+## What changes per feature
+
+On OpenCode and Copilot now, on agy later:
+
+| Feature | Today | After |
+|---|---|---|
+| Question in the code viewer | the selected code only; read-only Watchtower tools | + folder tools |
+| Branch reviewer | the diff only; read-only Watchtower tools | + folder tools |
+| "Discuss" on a session decision | the decision's text; read-only Watchtower tools | + folder tools |
+| "Not clear?" on an ask | the ask's text; Watchtower tools with proposals | folder tools and read-only Watchtower tools; **no proposals** (P4) |
+| Spec review thread | the documents; Watchtower tools with proposals | the same as the line above (P4) |
+| Spec and plan reviewer (background) | the document and conversation, no tools | folder tools only |
 
 ## The server
 
-`watchtower mcp --read-folder <absolute folder>` serves MCP over stdio. It is a separate mode like `--connect`: it is decided before the config is loaded, opens no database, loads no config and makes no network call. Code: a new package `internal/foldermcp`, on `internal/codewalk` (which files a folder has) and `internal/codesearch` (text search).
+The three tools live in a new package `internal/foldertools`, on `internal/codewalk` (which files a folder has) and `internal/codesearch` (text search). One flag of `watchtower mcp` mounts them, in two forms:
 
-**Flags.** It runs alone. The only other `mcp` flag it accepts is `--ready-file <path>`, with today's meaning: the file is created once the client has confirmed `initialize`. Any other `mcp` flag beside it is refused and named, `--db-path` included. `--connect` and `--targets` refuse `--read-folder`. An empty or relative path, a missing folder or a file gives a non-zero exit and one line on stderr, before the protocol starts.
+- `mcp --read-folder <absolute folder>` is today's read-only server (`--db-path` as now, `query_only`, the read budget) plus the folder tools.
+- `mcp --read-folder <absolute folder> --folder-only` serves the folder tools alone. It is decided before the config is loaded, as `--connect` is: no database, no config, no network.
+
+**Flags.** `--read-folder` is refused beside every mode that can write or act: `--chat`, `--workbench`, `--targets`, `--connect`, an automation run. `--folder-only` needs `--read-folder` and accepts only `--ready-file` beside it. `--ready-file` keeps its meaning: the file is created once the client has confirmed `initialize`. With `--read-folder` the server also holds a shared lock (`flock`) on that file as long as it lives; the kernel drops it when the process dies. An agent CLI can start the server twice, so a second server takes the shared lock on the existing file too. An empty or relative path, a missing folder or a file gives a non-zero exit and one line on stderr, before the protocol starts.
 
 **The folder is opened once**, at start, with `os.OpenRoot`. Every file is opened through that handle, so a link, `..` or a swapped folder component cannot lead a read outside. `codewalk` and git still work by path, so each call first checks that the path is still the opened folder (`os.SameFile`). If not, the call fails with "the folder was moved or replaced".
 
 ### Tools
 
-All three are annotated read-only and have closed schemas (unknown argument = error). Paths are relative to the folder, with `/`.
+A server without `--read-folder` has none of these. All three are annotated read-only and have closed schemas (unknown argument = error). Paths are relative to the folder, with `/`.
 
 | Tool | Arguments | Result |
 |---|---|---|
@@ -58,7 +75,15 @@ The same set for all three tools: what `codewalk.Files` lists, minus the secret 
 3. The resolved path is opened through the root handle, non-blocking (a named pipe cannot hang the call). The opened file must be a regular one, at most 5 MB, with no NUL byte in its first 8 KB. Type, size and content are read from the open handle, never from the path again.
 4. Step 2 is repeated after the open and must give the same file (`os.SameFile`), else "the file changed while it was read; try again".
 
-**Git fails.** Today `codewalk` falls back to a plain directory walk when git fails, which would list ignored files. For these tools `codewalk` gets a strict mode: if the folder is in a git repository and git is missing or fails, the call fails with "git could not list this folder". A folder outside git has no ignore rules and uses the directory walk.
+**What git can answer.** Today `codewalk` falls back to a plain directory walk when git fails or lists nothing, which would show ignored files. For these tools it gets a strict mode:
+
+| Folder | Result |
+|---|---|
+| Not in a git repository | Directory walk; there are no ignore rules |
+| In a repository, git is missing or fails | The call fails: "git could not list this folder" |
+| In a repository, the list is empty, the folder itself is ignored (`git check-ignore`) | The call fails: "this folder is ignored by its git repository, so its files are not shown" |
+| In a repository, the list is empty, the folder is not ignored | An empty list, not an error |
+| Ignored folder with some tracked files | Only the tracked files |
 
 **Known limits.** A tracked `.env` is readable: it is part of the repository. A hard link inside the folder to an outside file is a file of the folder. Step 4 does not stop a process that swaps a file twice within one call; such a process can already write to the folder, and the read still cannot leave it.
 
@@ -66,55 +91,58 @@ The same set for all three tools: what `codewalk.Files` lists, minus the secret 
 
 `llmclient.Options.ReadFolder` exists and the three modules drop it today. Each module's client gets it from both `NewQuerier` and `NewAgentClient`. With a folder set:
 
-- The one MCP server entry is `watchtower mcp --read-folder <folder> --ready-file <file in the call's private folder>`. It is mounted even without a database path and with `NoMCP` (that option is about the Watchtower and owner servers). `MCPArgs`, `MCPEnvVars` and a chat gate are not used.
+- There is still one MCP server entry, with `--read-folder <folder>` and `--ready-file <file in the call's private folder>` added to today's arguments. With `NoMCP` (the reviewer) it is `mcp --read-folder <folder> --folder-only --ready-file …`; the comment of `NoMCP` then says "no server but the folder tools". A chat gate is not used with a folder.
 - The harness keeps its private working folder. It is never started inside the read folder, so the folder's own agent settings, hooks and MCP servers do not load.
 - Permission rules do not change: the server has the name each module already allows, and everything else is denied. In OpenCode the tools fall under `ownPrefix`, in Copilot under `--allow-tool=<server>`, in agy under its guard's `ownCall`.
-- **The tools must really be there.** If the ready file is missing when the turn ends, the turn fails as `transport` ("Watchtower's tools did not start in …"), whatever the answer says. Copilot does this today; OpenCode and agy get the same check for folder turns. Otherwise a review would claim it read code it never opened.
+- **The tools must be there from start to end.** When the harness reports the end of the turn, and before we close it, the client checks the ready file: it must exist and at least one server must still hold its lock (an exclusive try-lock fails). Otherwise the turn fails as `transport` ("Watchtower's tools did not start in …" or "… stopped during the answer"), whatever the answer says. Otherwise a review could look complete after a partial read. Copilot checks the file today; the lock check is new, and shared by all three in `acpkit`.
 
 **Capability.** A new `read_folder` value `folder_tools` in `internal/providers/caps`, set on OpenCode and Copilot here and on agy on its own branch. `ReadsFolder()` is already "anything but none", so the CLI check, tool routing and the Desktop start to accept them with no name branch. Copilot is switched on only after its turn cap (`wt/copilot-turn-cap`) is in the umbrella, because the spec reviewer needs a cap.
 
-**Chat tools with a folder.** `--tools chat` with a folder stays refused for a provider without a chat gate. When the router moves such a turn to one of the three, the chat tools are dropped as for Codex. `toolsDroppedNote` then tells the model that it still has "the read-only Watchtower tools", which would be false (P2), so for `folder_tools` it says "you can still read the folder" only.
+**Chat tools with a folder.** `--tools chat` with a folder stays refused for a provider without a chat gate, and the Desktop already sends such a turn without them (`ChatSurfaceSpec.turnToolMode`), which is where P4's loss comes from. When the router moves such a turn to one of the three, the chat tools are dropped as for Codex; `toolsDroppedNote` says that the folder and the read-only Watchtower tools remain, which is true (P2).
 
-**Spec reviewer.** `specReviewReadFolder` picks Codex by id and sends everything else to the Claude client. It gets a branch on the capability `folder_tools`: the module's `NewAgentClient` with the folder, the model and `specreview.MaxTurns` (40). The 10-minute limit stays. Its rule "no MCP server at all" becomes "no server but the folder tools"; the reviewer still cannot reach the board, knowledge or the owner's servers.
+**Spec reviewer.** `specReviewReadFolder` picks Codex by id and sends everything else to the Claude client. It gets a branch on the capability `folder_tools`: the module's `NewAgentClient` with the folder, `NoMCP`, the model and `specreview.MaxTurns` (40). The 10-minute limit stays. Its rule "no MCP server at all" becomes "no server but the folder tools"; the reviewer still cannot reach the board, knowledge or the owner's servers.
 
-**Prompts.** With `read_folder == "tools"` the Desktop tells the model to use "Read, Grep, Glob and LS", names these harnesses do not have. `CodeQuestionSurface.readingInstructions` (also used by the spec review thread) and `ReviewerSurface.Reader` get a third case that names `folder_list`, `folder_search` and `folder_read`, says that paths are relative to the folder, and does not mention other Watchtower tools. The Go reviewer prompt says "your read tools" and stays.
+**Prompts.** With `read_folder == "tools"` the Desktop tells the model to use "Read, Grep, Glob and LS", names these harnesses do not have. `CodeQuestionSurface.readingInstructions` (also used by the spec review thread) and `ReviewerSurface.Reader` get a third case that names `folder_list`, `folder_search` and `folder_read`, and says that paths are relative to the folder. The Go reviewer prompt says "your read tools" and stays.
 
 ## Failures
 
 | What happens | Result |
 |---|---|
 | The server cannot start (folder gone, bad flag, no binary) | No ready file; the turn fails as `transport` with a "try again" text; the reviewer's run is marked failed as today |
-| The server dies in the middle of a turn | The harness gives the model a tool error. The turn goes on; the model may answer from what it has read. The ready file exists, so the turn is not failed. Same as a failed Claude tool call |
+| The server dies in the middle of a turn | The harness gives the model a tool error and may still finish its answer. No lock is held, so the turn fails as `transport` with Retry; a review is marked failed, never "done". If the harness starts the server again and it is alive at the end, the turn is good: the model saw the failed call and had the tools to repeat it |
+| One tool call fails (file gone, refused path) | The model gets the reason and goes on; the turn does not fail |
 | The harness or Watchtower dies or is restarted | Stdin closes; the server cancels a running search and its git child and exits. It has no state, so nothing is resumed or cleaned up. The ready file is in the call's private folder and goes with it |
 | The turn is cancelled or times out | The harness's process group is stopped as today; the server is in it, and stdin closes too |
 | The folder is deleted or replaced during a turn | Calls fail with "the folder was moved or replaced"; no other folder is read |
 | A file changes between two pages of `folder_read` | Each page is one consistent read; line numbers can shift between pages. Accepted, as with Claude |
 
-**Writers and races.** The server writes nothing but its ready file, which it alone creates (`O_EXCL`). The folder's writers are the owner, the workbench session and git. They always win: a reader takes no lock and returns what was on disk at that moment. Several servers may read one folder at once; they share nothing.
+**Writers and races.** The folder tools write nothing. The server creates only its ready file (`O_EXCL`; a second server of the same call finds it and only locks it). The folder's writers are the owner, the workbench session and git. They always win: a reader takes no lock and returns what was on disk at that moment. Several servers may read one folder at once; they share nothing.
 
-**Untrusted text.** File content can carry instructions for the model. The turn has no tool that writes, sends or opens a network address, so the worst case is a wrong answer. This is the same as today on Claude.
+**Untrusted text.** File content can carry instructions for the model. The turn has no tool that writes, sends or opens a network address, so the worst case is a wrong answer. This is the same as today on Claude and Codex.
 
-**Read budget.** The company-data budget and audit (READ-01, READ-02) do not count these tools: they read the owner's own folder, as Claude's Read does. The inventory gets one sentence saying so.
+**Read budget.** The company-data budget and audit (READ-01, READ-02) do not count the folder tools (the Watchtower tools beside them are counted as now): they read the owner's own folder, as Claude's Read does. The inventory gets one sentence saying so.
 
 ## Contracts and tests
 
-New inventory entry in `docs/inventory/llm-transport.md` (next free number): *the folder tools read only listed files inside the one folder, write nothing, and a folder turn without them fails.*
+New inventory entry in `docs/inventory/llm-transport.md` (next free number): *the folder tools read only listed files inside the one folder, write nothing, and a folder turn that did not have them to its end fails.*
 
 | Promise | Task | Test |
 |---|---|---|
-| Runs alone; no database or config is opened; bad folder refused | T2 | flag table; a run with a broken config and no database |
+| Never beside a mode that writes; `--folder-only` opens no database or config; bad folder refused | T2 | flag table over every mode; a folder-only run with a broken config and no database |
+| Without the flag the server has no folder tool; with it, only read-only tools are added | T2 | tool list of both forms |
 | Outside is unreachable: `../`, absolute path, link leading out, folder component swapped for a link between check and open, folder itself replaced | T1, T2 | one case each; the swap through a test hook between steps 2 and 3 |
 | Ignored, hidden and secret files are refused by all three tools, directly and through a link | T1, T2 | one table run over the three tools |
-| Git failure never widens the list | T1 | a git stub that fails, inside and outside a repository |
+| Git never widens the list | T1 | one case per line of "What git can answer", with real repositories and a failing git stub |
 | Named pipe, binary, 5 MB + 1, file swapped during the read | T2 | one case each, with a deadline on the pipe |
 | Paging returns every item exactly once; 40 KB and long-line cuts | T2 | list, read and search fixtures at the limit and one over |
 | Closed stdin stops a running search and its git child | T2 | subprocess test; process group reaped in cleanup |
 | `code search` unchanged | T1 | existing `codesearch` tests, unedited |
-| Folder turn mounts only the folder server and starts in the private folder | T3, T4 | argv and config tests per module |
-| Missing ready file fails the turn; server death mid-turn does not | T3, T4 | module tests with the fake CLI, one each |
+| Folder turn mounts one server entry (both forms) and starts in the private folder | T3, T4 | argv and config tests per module |
+| Missing ready file or a server dead at the end fails the turn; one failed call does not | T3, T4 | lock helper test in `acpkit`: one server killed, two servers with one killed, both killed; module tests with the fake CLI, one each |
 | Folder turn works through the shared suite | T3, T4 | `llm/stream/read-folder` for both, its declared gaps removed |
 | Spec reviewer uses the module with folder, model and cap 40; empty folder refused | T5 | `cmd` tests per provider |
-| Dropped-tools note is true per provider | T5 | table by capability |
+| A routed turn drops the chat tools and keeps the folder and read-only tools | T5 | routed leaf test on a `folder_tools` provider |
+| Each feature gets the tools of "What changes per feature" | T6 | surface tests for all five chats on a `folder_tools` provider: folder set, tool mode nil; the reviewer in T5 |
 | Prompts name tools the provider has | T6 | surface tests for each `read_folder` value |
 
 ### Existing guard tests
@@ -128,7 +156,7 @@ New inventory entry in `docs/inventory/llm-transport.md` (next free number): *th
 | `TestSpecReview01_RunWritesOnlyItsRow` (SPECREVIEW-01) | Passes; extended with a `folder_tools` provider |
 | `TestSpecReviewCLIAgent_EmptyFolderRefused` | Passes; the new providers are added to its list |
 | `TestHARNESS02_UnwiredProviderRefusedByEveryDispatch`, the LLMTRANSPORT-01 tests | Pass: the unwired check stays first, the new branch is on a capability |
-| `TestAgent02_DevModeRegistersNoWriteTools`, `TestAllToolsAreReadOnly`, tool registry pins | Pass: `internal/mcp` and the registry are not touched |
+| `TestAgent02_DevModeRegistersNoWriteTools`, `TestAllToolsAreReadOnly`, tool registry pins | Pass: the folder tools need the new flag; the registry is not touched |
 | Expected rows in `internal/providers/capabilities_test.go` | **Fails**: two rows get the new value |
 | Goldens: `matrix.golden`, both `cells.golden`, `agents_v1.golden.json`, `module_rows.json`, `routing_catalog.json`, `agent_capabilities.json`, `ai_models_capabilities.json` | **Fail**: regenerated with their own commands, and the diff must show only `read_folder` and the read-folder cells |
 | `internal/harness/guard_test.go`, `internal/llmusage/leaves_test.go` | Pass; no new name branch and no model call in the new package. Re-checked in T2 and T5 |
@@ -138,24 +166,32 @@ New inventory entry in `docs/inventory/llm-transport.md` (next free number): *th
 | Task | What | Depends on |
 |---|---|---|
 | T1 | `codewalk` strict mode and resolved check; `codesearch` filter and opener | none |
-| T2 | `internal/foldermcp` and the `mcp --read-folder` mode | T1 |
-| T3 | OpenCode: folder turn, ready check, suite cell, capability | T2 |
-| T4 | Copilot: the same | T2, the turn cap in the umbrella |
-| T5 | `cmd`: spec reviewer branch, dropped-tools note, refusal text | T2 |
+| T2 | `internal/foldertools`, both forms of `mcp --read-folder`, the lock on the ready file | T1 |
+| T3 | OpenCode: folder turn, the shared ready and lock check, suite cell, capability | T2 |
+| T4 | Copilot: the same | T3, the turn cap in the umbrella |
+| T5 | `cmd`: spec reviewer branch, routed folder turn, refusal text | T2 |
 | T6 | Desktop prompts and generated copies | T3 (the capability value) |
 | T7 | Docs, guide, inventory; one live run | T3–T6 |
+| T8 | agy: the same as T3, on `wt/harness-agy` after it takes the umbrella (step 1b of the agy plan) | T7 merged |
 
-T3 adds the capability value itself; T4 only sets it. T3, T4 and T5 change different files and can run in parallel. A harness is switched on in the umbrella only together with T5 and T6: the whole branch merges at once, never a part of it.
+T3 adds the capability value and the check in `acpkit`; T4 uses them. T5 can run in parallel with T3 and T4. A harness is switched on in the umbrella only together with T5 and T6: the whole branch merges at once, never a part of it.
 
-agy is not in these tasks. After the merge, `wt/harness-agy` takes the umbrella and does the wiring as step 1b of its plan, with the same tests.
+T1–T7 merge into the umbrella first. **#3712 is done only after T8**, when all three harnesses have the tools.
 
-**Live run (T7).** One folder question on each signed-in CLI, on a throw-away repository with a link leading out and an ignored file: the answer must quote a real file, both forbidden files must be refused, and a 40 KB result must arrive whole. If a CLI is not signed in, the report says so and the item stays open. Captures are redacted before they become fixtures.
+**Live run (T7 for OpenCode and Copilot, T8 for agy).** One folder question on each CLI, on a throw-away repository with a link leading out and an ignored file. Captures are redacted before they become fixtures.
 
-**Docs (T7).** Feature notes `code-navigation.md`, `spec-review.md`, `model-provider-registry.md`, `diff-reviewer.md`, `ask-explain-chat.md`, `adding-a-harness.md` and the README summaries. Guide pages that name "Claude or Codex" for reading code: `branch-reviewer.md` (it says OpenCode and Copilot cannot read files), `spec-review.md`, `asks.md`, `ai-chat.md`; the other pages that mention the pair are checked and changed only where they speak of reading code.
+| Outcome | What follows |
+|---|---|
+| A real file is quoted, both forbidden files are refused, a 40 KB result arrives whole | The harness is switched on |
+| The CLI cuts the result | The limit goes down to what arrives whole on every CLI, the tests follow, the run is repeated |
+| A forbidden file is returned | No merge until the cause is fixed |
+| The CLI is not signed in, or the run cannot be done | The code merges, but this harness's row stays `read_folder: none`, so nothing changes for the owner; the task stays open |
+
+**Docs (T7).** Feature notes `code-navigation.md`, `spec-review.md`, `model-provider-registry.md`, `diff-reviewer.md`, `ask-explain-chat.md`, `session-decisions.md`, `adding-a-harness.md` and the README summaries. Guide pages that name "Claude or Codex" for reading code: `branch-reviewer.md` (it says OpenCode and Copilot cannot read files), `spec-review.md`, `asks.md`, `ai-chat.md`; the other pages that mention the pair are checked and changed only where they speak of reading code.
 
 ## Out of scope
 
 - Changes to Claude's or Codex's folder turns, or a folder for Ollama.
 - The harness's own file and shell tools, and any tool that writes.
-- Watchtower knowledge tools in a folder turn on these harnesses (P2).
+- Write tools, proposals or Quick Connections beside a folder (P4).
 - Session agents in the workbench terminal: they use their own tools.
