@@ -263,7 +263,8 @@ final class SessionStarter {
                 do {
                     return try store.reader.read { db in
                         let workbench = try store.payloads(of: .workbench, from: db)
-                            .compactMap { try? Workbench.decode(payload: $0) }.first { $0.id == workbenchID }
+                            .compactMap { try? Workbench.decode(payload: $0) }
+                            .first { $0.id == workbenchID }
                         let targets = try store.payloads(of: .workbenchTarget, from: db)
                             .compactMap { try? WorkbenchTarget.decode(payload: $0) }
                         return WatchmanKept.board(workbenchID, workbench: workbench, targets: targets)

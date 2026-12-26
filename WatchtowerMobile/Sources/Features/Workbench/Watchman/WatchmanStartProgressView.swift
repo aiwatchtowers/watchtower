@@ -82,10 +82,15 @@ struct WatchmanStartProgress: Equatable {
         var session: Int64?
         var warning: String?
         if case let .handedOver(id, _, text) = outcome { (session, warning) = (id, text) }
-        let phase: Phase = if let session, records.contains(where: { $0.sessionID == session && ($0.armed || $0.goal?.text == attempt.params.goal) }) {
+        let isShown = records.contains {
+            $0.sessionID == session && ($0.armed || $0.goal?.text == attempt.params.goal)
+        }
+        let phase: Phase = if let session, isShown {
             .working(session: session)
+        } else if waited {
+            .unconfirmed(session: session)
         } else {
-            waited ? .unconfirmed(session: session) : .handedOver(session: session)
+            .handedOver(session: session)
         }
         self.init(actionID: attempt.actionID, params: attempt.params, phase: phase, row: nil, waitsForMac: false)
         self.warning = warning
@@ -100,8 +105,8 @@ struct WatchmanStartProgress: Equatable {
         let phase: Phase
         switch outcome {
         case .waiting:
-            phase = row.echoStatus == nil ? .sent : .received
-            waits = row.echoStatus == nil && !online
+            phase = row.hubAnswered ? .received : .sent
+            waits = !row.hubAnswered && !online
         case let .sessionStarted(session):
             phase = armed.contains(session) ? .working(session: session) : .handing(session: session)
         case let .handOverRefused(session, reason, code, cause):
@@ -120,7 +125,11 @@ struct WatchmanStartProgress: Equatable {
 
     /// A kept start whose session is known: the newest hand-over sent for that session since tells how it is now.
     private static func kept(
-        _ session: Int64, own: Phase, armed: Set<Int64>, since row: PendingAction, snapshot: WorkbenchReplicaSnapshot,
+        _ session: Int64,
+        own: Phase,
+        armed: Set<Int64>,
+        since row: PendingAction,
+        snapshot: WorkbenchReplicaSnapshot,
         online: Bool
     ) -> (Phase, Bool) {
         if armed.contains(session) { return (.working(session: session), false) }
@@ -129,7 +138,7 @@ struct WatchmanStartProgress: Equatable {
             $0.action.kind == .watchmanHandOver && $0.entityRecordName == entity && $0.createdAt >= row.createdAt
         }
         guard let last = sent.max(by: { $0.createdAt < $1.createdAt }) else { return (own, false) }
-        if last.state == .pending { return (.handing(session: session), last.echoStatus == nil && !online) }
+        if last.state == .pending { return (.handing(session: session), !last.hubAnswered && !online) }
         if last.reason == .outcomeUnknown { return (.notConfirmed(session: session), false) }
         var code: String?
         if case let .string(text)? = last.result?["code"] { code = text }
@@ -300,8 +309,7 @@ struct WatchmanStartProgress: Equatable {
             switch step.state {
             case .done, .current: ToneUse(element: "watchman start step \(step.title)", tone: .green, role: .progress)
             case .failed: ToneUse(element: "watchman start failure", tone: .red, role: .status)
-            case .queued: ToneUse(element: "watchman start waits", tone: .orange, role: .waiting)
-            case .waiting, .todo, .unsure: nil
+            case .queued, .waiting, .todo, .unsure: nil
             }
         }
     }

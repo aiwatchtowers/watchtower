@@ -17,11 +17,12 @@ final class NotDeliveredModelTests: XCTestCase {
         seq: UInt64 = 1,
         at: Date? = nil,
         delivery: Delivery = .undelivered,
-        reason: UndeliveredReason? = .refused
+        reason: UndeliveredReason? = .refused,
+        isAnswered: Bool = false
     ) -> OutboxItem {
         OutboxItem(
             id: id, kind: kind, entityRecordName: entity, params: params, createdAt: at ?? now, seq: seq,
-            delivery: delivery, reason: reason)
+            delivery: delivery, reason: reason, isAnswered: isAnswered)
     }
 
     private func model(
@@ -92,12 +93,37 @@ final class NotDeliveredModelTests: XCTestCase {
         }
     }
 
+    /// A Watchman start the tower answered and never finished (#3675) may run: sent again it would start a second
+    /// session. One the tower never answered started nothing.
+    func testAnsweredWatchmanStartHasNoRetry() async throws {
+        for (status, session) in [(ActionStatus.received, Int64?.none), (.held, nil), (.held, 10)] {
+            let hub = try await WatchmanStartHub()
+            try await hub.giveUp(try await hub.start(), after: status, session: session)
+            let pending = try await hub.pending()
+            let model = try model(OutboxItem.rows(pending, .undelivered))
+            let row = try XCTUnwrap(model.rows.first)
+            XCTAssertFalse(row.canRetry, status.rawValue)
+            XCTAssertTrue(
+                row.detail.hasSuffix("got it but never said how it ended. The session may be running: check Workbench"), row.detail)
+            XCTAssertTrue(model.footer.contains("or it never said how they ended"), model.footer)
+        }
+        let silent = try model([item("a", .watchmanStart, entity: "workbench_target-415", reason: .noAnswer)])
+        XCTAssertEqual(silent.rows.first?.canRetry, true)
+        XCTAssertFalse(silent.footer.contains("never said"), "today's footer")
+        // Another action the tower answered keeps its Retry.
+        let ordinary = try model([item("a", .sessionStart, entity: "workbench_target-415", reason: .noAnswer, isAnswered: true)])
+        XCTAssertEqual(ordinary.rows.first?.canRetry, true)
+    }
+
     func testTheWatchmanModeSummaries() throws {
         let snapshot = try demoSnapshot(now: now)
         let edit: [String: JSONValue] = ["target_id": .integer(415), "goal": .string("g"),
                                          "criteria": .array([.string("c")]), "revision": .integer(1)]
         let cases: [(ActionKind, String?, [String: JSONValue], String)] = [
             (.watchmanHandOver, "terminal_session-10", [:], "Hand “Session report” to Watchman"),
+            (.watchmanStart, "workbench_target-415", [:], "Start Watchman on “Archive Closed Targets Now”"),
+            (.watchmanStart, nil, ["brief": .string("Fix the header")], "Start Watchman on “Fix the header”"),
+            (.watchmanStartDraft, "workbench_target-415", [:], "Draft a goal for “Archive Closed Targets Now”"),
             (.watchmanGoalEdit, "terminal_session-10", edit, "Change Watchman's goal on “Session report”"),
             (.watchmanInstructionEdit, "terminal_session-10", ["instruction": .string("i")],
              "Change Watchman's instruction on “Session report”"),

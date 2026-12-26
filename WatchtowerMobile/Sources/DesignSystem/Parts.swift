@@ -129,7 +129,7 @@ struct StepRowIcon: View {
             case .waiting: Image(systemName: "moon.zzz").foregroundStyle(.secondary)
             case .todo: Image(systemName: "circle").foregroundStyle(.secondary)
             case .failed: Image(systemName: "exclamationmark.circle.fill").foregroundStyle(PhoneTone.red.color)
-            case .queued: Image(systemName: "clock").foregroundStyle(PhoneTone.orange.color)
+            case .queued: Image(systemName: "clock").foregroundStyle(.secondary)
             case .unsure: Image(systemName: "questionmark.circle").foregroundStyle(.secondary)
             }
         }

@@ -96,6 +96,8 @@ final class WatchmanStartModel {
     /// A target's goal is asked for once, when the form first shows.
     @ObservationIgnored private var hasAsked = false
     @ObservationIgnored private var isOpen = true
+    /// The target's goal was reached when last asked about: every later tap drafts a new one, the second one too.
+    @ObservationIgnored private var mayRedraft = false
     @ObservationIgnored var token: AnyObject?
     @ObservationIgnored private let link: Link
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
@@ -152,7 +154,7 @@ final class WatchmanStartModel {
         drop()
         self.targetID = targetID
         (kept, refusal, refusedRow, waitingRefusal) = (nil, nil, nil, nil)
-        (isReached, isClipped, hasAsked) = (false, false, false)
+        (isReached, mayRedraft, isClipped, hasAsked) = (false, false, false, false)
         makeForm()
     }
 
@@ -160,7 +162,7 @@ final class WatchmanStartModel {
     func fill(from params: WatchmanStartParams) {
         drop()
         kept = params
-        (refusal, isReached, isClipped, hasAsked) = (nil, false, false, false)
+        (refusal, isReached, mayRedraft, isClipped, hasAsked) = (nil, false, false, false, false)
         makeForm()
     }
 
@@ -169,7 +171,7 @@ final class WatchmanStartModel {
     /// The owner's Draft goal and criteria.
     func draftTapped(text: String?) {
         if targetID == nil, (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
-        ask(text: text, redraft: isReached)
+        ask(text: text, redraft: mayRedraft)
     }
 
     private func ask(text: String?, redraft: Bool) {
@@ -219,10 +221,11 @@ final class WatchmanStartModel {
 
     func receiveApplied(_ action: ActionRequestPayload) {
         guard isOpen, let request, action.id == request.id else { return }
+        limit?.cancel()
         guard let answer = WatchmanStartDraft.decode(action.result) else { return fail(request.id) }
         self.request = nil
-        limit?.cancel()
         isReached = answer.reached
+        mayRedraft = mayRedraft || answer.reached
         isClipped = answer.clipped
         form?.apply(answer)
     }

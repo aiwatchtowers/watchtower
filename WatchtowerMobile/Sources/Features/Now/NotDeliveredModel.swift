@@ -45,7 +45,7 @@ struct OutboxItem: Equatable, Identifiable {
         self.init(
             id: row.id, kind: row.action.kind, entityRecordName: row.entityRecordName, params: row.action.params,
             createdAt: row.createdAt, seq: seq, delivery: delivery, reason: row.undeliveredReason,
-            isAnswered: row.echoStatus != nil)
+            isAnswered: row.hubAnswered)
     }
 
     /// The ordered rows in `delivery`, oldest (lowest seq) first.

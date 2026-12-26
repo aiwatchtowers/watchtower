@@ -40,7 +40,10 @@ struct StartSessionSheet: View {
     private let openedForWatchman: Bool
 
     init(
-        workbenchID: Int64, target: WorkbenchTarget?, fixed: Bool, runner: SessionRunner = .me,
+        workbenchID: Int64,
+        target: WorkbenchTarget?,
+        fixed: Bool,
+        runner: SessionRunner = .me,
         onOpenSession: @escaping (Int64) -> Void
     ) {
         self.workbenchID = workbenchID
@@ -105,7 +108,7 @@ struct StartSessionSheet: View {
             } message: {
                 Text(shownError ?? "")
             }
-            .sheet(item: $handingOver, onDismiss: { handingOver = nil }) { route in
+            .sheet(item: $handingOver) { route in
                 HandOverKeptSheet(model: env.watchmanSessions.model(sessionID: route.id)) { handingOver = nil }
             }
         }
