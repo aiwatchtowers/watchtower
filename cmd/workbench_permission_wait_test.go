@@ -703,6 +703,7 @@ func TestProj21_WatchmanDenySaysTwin(t *testing.T) {
 func TestProj21_WatchmanSentBackSaysWhatToDo(t *testing.T) {
 	const ownersText = "Watchman (the owner's twin) denied this — the owner decides it in the morning; continue with other work"
 	rewrite := watchman.RewriteText(watchman.Verdict{Class: watchman.ClassRewrite, Why: watchman.WhyPushForm})
+	notWhole := watchman.RewriteText(watchman.Verdict{Class: watchman.ClassRewrite, Why: watchman.WhyNotWhole})
 	require.Contains(t, rewrite, "<remote>", "a text JSON must escape or keep whole")
 	for _, c := range []struct {
 		name, outcome, choice, rationale string
@@ -710,9 +711,14 @@ func TestProj21_WatchmanSentBackSaysWhatToDo(t *testing.T) {
 		want                             string
 	}{
 		{name: "sent back", outcome: "answered", choice: db.GuardRewrite, rationale: rewrite,
-			want: "Denied. Do not wait for the owner's decision. " + rewrite},
+			want: "Denied. The owner was not asked, so do not wait for an answer. " + rewrite},
+		{name: "sent back, needs the owner's yes", outcome: "answered", choice: db.GuardRewrite, rationale: notWhole,
+			want: "Denied. The owner was not asked, so do not wait for an answer. " +
+				"Watchman: this needs the owner's yes, and he cannot see the whole command. Run the step alone, without secrets in the command."},
+		{name: "sent back, not checked", outcome: "answered", choice: db.GuardRewrite, rationale: db.GuardNotChecked,
+			want: "Denied. The owner was not asked, so do not wait for an answer. Watchman could not check this. Do it another way."},
 		{name: "sent back, quotes", outcome: "answered", choice: db.GuardRewrite, rationale: `say "no" \ twice`,
-			want: `Denied. Do not wait for the owner's decision. say "no" \ twice`},
+			want: `Denied. The owner was not asked, so do not wait for an answer. say "no" \ twice`},
 		{name: "sent back, no reason", outcome: "answered", choice: db.GuardRewrite, want: ownersText},
 		{name: "parked for the owner", outcome: "parked", want: ownersText},
 		{name: "handed to the owner", outcome: "handed", choice: "deny", rationale: "his to decide", want: ownersText},

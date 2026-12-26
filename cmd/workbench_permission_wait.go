@@ -55,7 +55,7 @@ const (
 	permissionDeniedByWatchman   = "Watchman (the owner's twin) denied this — the owner decides it in the morning; continue with other work"
 	permissionWatchmanDenyOutput = `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"` +
 		permissionDeniedByWatchman + `"}}}`
-	permissionSentBackPrefix = "Denied. Do not wait for the owner's decision. "
+	permissionSentBackPrefix = "Denied. The owner was not asked, so do not wait for an answer. "
 )
 
 // permissionDecidedByMac is the `decided_by` the Desktop's Workchat writes.
