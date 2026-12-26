@@ -318,25 +318,18 @@ extension WorkbenchesViewModel {
     /// A plain terminal of the workbench (spec 2026-11-27 workbench shell
     /// session): a `shell` row with the workbench's id, never an agent, so
     /// no policy check, no placement, no prompt. `folder` nil (the top entry,
-    /// ⇧⌘T): where the context session works (`contextSession`), else the
-    /// root of ⌘T's context folder; an `in <folder>` entry: that folder's
-    /// root (`NewShellPlace`). The row records the bench folder it starts in.
+    /// ⇧⌘T): the root of ⌘T's context folder, never the context session's
+    /// worktree; an `in <folder>` entry: that folder's root (`NewShellPlace`).
+    /// The row records the bench folder it starts in.
     /// The start notice becomes this start's: a folder that left the bench
     /// says so, anything else clears the notice shown when it began — unless
     /// a later start of the workbench began meanwhile (`setStartNotice`).
     func newShell(projectID: Int64, placement: Placement = .show, folder: NewSessionFolder.Context? = nil) async {
         let ticket = beginSwitch(projectID: projectID)
         guard let project = await project(id: projectID) else { return }
-        let context: NewShellPlace.Context = if let folder {
-            .folder(folder)
-        } else if let session = contextSession(projectID: projectID) {
-            .session(folderPath: session.folderPath, workbenchFolderID: session.workbenchFolderID)
-        } else {
-            .folder(shortcutFolder(projectID: projectID))
-        }
         let place = NewShellPlace.resolve(
-            context: context, workbenchPath: project.folderPath, bench: benchFolders[projectID],
-            fileExists: FileManager.default.fileExists(atPath:)
+            context: folder ?? shortcutFolder(projectID: projectID), workbenchPath: project.folderPath,
+            bench: benchFolders[projectID]
         )
         let row = await createAndStart(
             .init(projectID: projectID, kind: .shell,
@@ -348,8 +341,7 @@ extension WorkbenchesViewModel {
         )
         // A failed insert leaves no notice beside its error.
         setStartNotice(row == nil ? nil : place.notice, projectID: projectID, start: ticket)
-        // Its start folder is its place (an agent's worktree included, board
-        // #1189): read it now, for code navigation and ⌘-click.
+        // Its start folder is its place (board #1189): read it now, for code navigation and ⌘-click.
         if row != nil { sessionPlaces.cwdsMayHaveChanged() }
     }
 

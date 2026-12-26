@@ -1,6 +1,7 @@
 # Workbench: a plain terminal as a session
 
 **Target:** board #1183 (under #533)
+**Changed 2026-12-26 (board #3653, owner):** rule 3's "where the context session works" (ask #1021) is replaced. **New Terminal** and ⇧⌘T open in the root of the bench folder ⌘T would use, never in an agent's worktree: a shell left there kept the finished session's worktree from being cleaned up. The missing-worktree fallback below no longer applies.
 **Mockup:** [docs/design/mockups/workbench-shell-session/states.html](../../design/mockups/workbench-shell-session/states.html).
 It shows the current menus, which are shot in `docs/design/mockups/multi-folder/new-session-menu-{light,dark}.png`, with the new lines highlighted.
 
