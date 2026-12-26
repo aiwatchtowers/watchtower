@@ -224,7 +224,7 @@ func TestBrowserVerbs_KeyErrorShowsTheSentence(t *testing.T) {
 			kc.Fail("GetWrapped", dbkey.ErrLocked)
 			withTestKeyStore(t, dbkey.NewStore(kc))
 		}},
-		{"dev key file missing", keySentenceKeyMissing, func(t *testing.T, w keyWorkspace) {
+		{"dev key file missing", keySentenceKeyFileMissing, func(t *testing.T, w keyWorkspace) {
 			w.writeEncrypted(t, devKeyStore(), "watchtower.db")
 			require.NoError(t, os.Remove(filepath.Join(w.dir, dbkey.DevKeyFile)))
 			withTestKeyStore(t, devKeyStore())
@@ -343,7 +343,7 @@ func TestBrowserVerbs_OldSchemaFormat(t *testing.T) {
 			w.writeEncrypted(t, devKeyStore(), "watchtower.db")
 			require.NoError(t, os.Remove(filepath.Join(w.dir, dbkey.DevKeyFile)))
 			withTestKeyStore(t, devKeyStore())
-		}, 1, browserwire.CodeFailed, keySentenceKeyMissing},
+		}, 1, browserwire.CodeFailed, keySentenceKeyFileMissing},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

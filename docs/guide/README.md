@@ -34,7 +34,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [No briefing or day plan today](troubleshooting/no-briefing-or-day-plan.md) — the gates a daily job waits behind, and how to generate one now
 - [The Claude or Codex tool is not found or not signed in](troubleshooting/ai-tool-not-found-or-not-signed-in.md) — Not installed, "isn't signed in", and Check connection
 - [An account needs attention](troubleshooting/account-needs-attention.md) — red dots, Re-login, and which accounts you must remove and add again
-- [Calendar events are missing](troubleshooting/calendar-events-missing.md) — a hidden Calendar tab, sync banners and unselected calendars
+- [Calendar events are missing](troubleshooting/calendar-events-missing.md) — no meetings on the Meetings tab, sync banners and unselected calendars
 - [Recording or transcript problems](troubleshooting/recording-or-transcript-problems.md) — macOS permissions, no call audio, failed transcription and missing recaps
 - [A Workbench session or ask is stuck](troubleshooting/workbench-session-or-ask-stuck.md) — an answer that did not reach the agent, a session with no state
 - [The iPhone is not syncing](troubleshooting/iphone-not-syncing.md) — "<tower> · offline", pairing across builds, codes and iCloud
@@ -129,7 +129,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 
 ## Meetings & calendar
 
-- [Calendar and meeting prep](features/calendar-and-meeting-prep.md) — one timeline of meetings and recordings, plus an AI brief on the people before you join
+- [Calendar and meeting prep](features/calendar-and-meeting-prep.md) — one timeline of meetings and recordings, a search over recordings, plus an AI brief on the people before you join
 - [Meeting recording](features/meeting-recording.md) — record a call locally and get a transcript, recap, action items and named speakers
 - [Private recordings and transcript export](features/meeting-recording-private-and-export.md) — keep a recording away from AI, and copy or save any transcript as a file
 - [Voice dictation](features/voice-dictation.md) — start macOS dictation from a mic in any text field, or capture an idea from anywhere

@@ -204,7 +204,7 @@ func (db *DB) SetSlackRefreshExpiry(id int64, at time.Time) error {
 // before migration 00196) clientID and returns how many rows it filled. A set
 // id is never overwritten, so it is idempotent and needs no lock (A17). A row
 // tied to a company (#1887) is never filled: it signed in through the
-// company's Slack app, not the shared one clientID names; its token file
+// company's Slack app, not the shared one clientID names; its saved token
 // carries its client and the next token read repairs the column.
 func (db *DB) BackfillSlackClientIDs(clientID string) (int64, error) {
 	res, err := db.Exec(`UPDATE slack_accounts SET client_id = ? WHERE client_id = '' AND company_slug = ''`, clientID)

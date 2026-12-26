@@ -12,6 +12,9 @@ import (
 	"syscall"
 	"testing"
 
+	"watchtower/internal/secretstore"
+	"watchtower/internal/secretstore/secretstoretest"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 )
@@ -145,5 +148,6 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	secretstore.SetBackend(secretstoretest.New())
 	os.Exit(m.Run())
 }

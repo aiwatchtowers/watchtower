@@ -9,6 +9,7 @@ import (
 
 	"watchtower/internal/calendar"
 	"watchtower/internal/db"
+	"watchtower/internal/secretstore/secretstoretest"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -73,9 +74,7 @@ func TestRunCalendarStatus_Connected(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, database.Close())
 
-	// Create the per-account token file so the status check sees it as connected.
-	tokenPath := calendar.NewAccountTokenStore(wsDir, id).Path()
-	require.NoError(t, os.WriteFile(tokenPath, []byte(`{"access_token":"x"}`), 0o600))
+	require.NoError(t, calendar.NewAccountTokenStore(wsDir, id).Item.Save([]byte(`{"access_token":"x"}`)))
 
 	c := &cobra.Command{}
 	var buf bytes.Buffer
@@ -84,7 +83,8 @@ func TestRunCalendarStatus_Connected(t *testing.T) {
 	require.NoError(t, runCalendarStatus(c, nil))
 	out := buf.String()
 	assert.Contains(t, out, "connected")
-	assert.Contains(t, out, tokenPath)
+	assert.NotContains(t, out, "not connected")
+	assert.NotContains(t, out, "Token file")
 }
 
 func TestRunCalendarList_Empty(t *testing.T) {
@@ -433,6 +433,6 @@ func TestRunJiraStatus_Connected(t *testing.T) {
 	assert.Contains(t, out, "[1]")
 	assert.Contains(t, out, "Issues synced:")
 	// The legacy token was migrated to the per-account store (account #1).
-	assert.FileExists(t, filepath.Join(wsDir, "jira_token_1.json"))
+	assert.True(t, secretstoretest.Saved(t, filepath.Join(wsDir, "jira_token_1.json")))
 	assert.NoFileExists(t, tokenPath)
 }

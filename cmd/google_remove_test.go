@@ -13,6 +13,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/gmail"
 	"watchtower/internal/inbox"
+	"watchtower/internal/secretstore/secretstoretest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -52,7 +53,7 @@ func TestRemoveGoogleAccount_RevokesGrantWhenTokenPresent(t *testing.T) {
 
 	assert.Equal(t, 1, callCount, "revoke endpoint must be called exactly once")
 	assert.Equal(t, "rt-123", gotToken)
-	assert.Contains(t, removed, "token file")
+	assert.Contains(t, removed, "sign-in")
 
 	_, getErr := database.GetGoogleAccount(id)
 	assert.Error(t, getErr, "account row must be gone")
@@ -108,7 +109,7 @@ func TestRemoveGoogleAccount_RevokeFailureStillRemovesAccount(t *testing.T) {
 	var warnOut bytes.Buffer
 	removed, err := removeGoogleAccount(context.Background(), cfg, database, id, &warnOut)
 	require.NoError(t, err, "a revoke failure must not fail the removal")
-	assert.Contains(t, removed, "token file")
+	assert.Contains(t, removed, "sign-in")
 	assert.Contains(t, warnOut.String(), "could not revoke")
 
 	_, getErr := database.GetGoogleAccount(id)
@@ -128,14 +129,14 @@ func TestRemoveGoogleAccount_DeletesLegacyTokenLeftovers(t *testing.T) {
 
 	id, err := database.CreateGoogleAccount(db.GoogleAccount{})
 	require.NoError(t, err)
-	require.NoError(t, calendar.NewTokenStore(cfg.WorkspaceDir()).Save(&calendar.OAuthToken{RefreshToken: "legacy-cal"}))
-	require.NoError(t, gmail.NewTokenStore(cfg.WorkspaceDir()).Save(&gmail.OAuthToken{RefreshToken: "legacy-gmail"}))
+	require.NoError(t, writeLegacyToken(calendar.LegacyTokenFile(cfg.WorkspaceDir()), "legacy-cal"))
+	require.NoError(t, writeLegacyToken(gmail.LegacyTokenFile(cfg.WorkspaceDir()), "legacy-gmail"))
 
 	removed, err := removeGoogleAccount(context.Background(), cfg, database, id, &bytes.Buffer{})
 	require.NoError(t, err)
 
-	assert.NoFileExists(t, calendar.NewTokenStore(cfg.WorkspaceDir()).Path())
-	assert.NoFileExists(t, gmail.NewTokenStore(cfg.WorkspaceDir()).Path())
+	assert.NoFileExists(t, calendar.LegacyTokenFile(cfg.WorkspaceDir()))
+	assert.NoFileExists(t, gmail.LegacyTokenFile(cfg.WorkspaceDir()))
 	assert.Contains(t, removed, "legacy calendar token")
 	assert.Contains(t, removed, "legacy gmail token")
 }
@@ -151,8 +152,8 @@ func TestRemoveGoogleAccount_LegacyFilesGoBeforeTheRow(t *testing.T) {
 	id, err := database.CreateGoogleAccount(db.GoogleAccount{CalendarEnabled: true})
 	require.NoError(t, err)
 	require.NoError(t, calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id).Save(&calendar.OAuthToken{RefreshToken: "rt"}))
-	require.NoError(t, calendar.NewTokenStore(cfg.WorkspaceDir()).Save(&calendar.OAuthToken{RefreshToken: "legacy-cal"}))
-	require.NoError(t, gmail.NewTokenStore(cfg.WorkspaceDir()).Save(&gmail.OAuthToken{RefreshToken: "legacy-gmail"}))
+	require.NoError(t, writeLegacyToken(calendar.LegacyTokenFile(cfg.WorkspaceDir()), "legacy-cal"))
+	require.NoError(t, writeLegacyToken(gmail.LegacyTokenFile(cfg.WorkspaceDir()), "legacy-gmail"))
 
 	var revoked bool
 	var rowGone, legacyLeft bool
@@ -160,7 +161,8 @@ func TestRemoveGoogleAccount_LegacyFilesGoBeforeTheRow(t *testing.T) {
 		revoked = true
 		accounts, err := database.ListGoogleAccounts()
 		rowGone = err == nil && len(accounts) == 0
-		legacyLeft = calendar.NewTokenStore(cfg.WorkspaceDir()).Exists() || gmail.NewTokenStore(cfg.WorkspaceDir()).Exists()
+		legacyLeft = secretstoretest.Has(t, legacyFile(calendar.LegacyTokenFile(cfg.WorkspaceDir()))) ||
+			secretstoretest.Has(t, legacyFile(gmail.LegacyTokenFile(cfg.WorkspaceDir())))
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()

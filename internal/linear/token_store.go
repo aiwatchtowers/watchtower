@@ -1,15 +1,12 @@
 package linear
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
-	"watchtower/internal/fsutil"
+	"watchtower/internal/secretstore"
 )
 
 // Token is a Linear OAuth2 token response plus its computed expiry.
@@ -48,27 +45,22 @@ func (t *Token) IsExpired() bool {
 	return time.Now().After(exp.Add(-60 * time.Second))
 }
 
-// TokenStore persists and loads the OAuth2 token of one Linear account.
-type TokenStore struct {
-	path string // <workspace>/linear_token_<accountID>.json
-}
+// TokenStore keeps one Linear account's token; Exists, Delete and
+// CheckWritable are the sign-in store's. Its Lock serializes this account's
+// load→refresh→save across processes: Linear rotates the refresh token on
+// every refresh, so two concurrent refreshes would make the loser's
+// invalid_grant read as a revoked account.
+type TokenStore struct{ secretstore.Item }
 
 // NewTokenStore creates a TokenStore for one Linear account in the given
 // workspace directory.
 func NewTokenStore(workspaceDir string, accountID int64) *TokenStore {
-	return &TokenStore{
-		path: filepath.Join(workspaceDir, fmt.Sprintf("linear_token_%d.json", accountID)),
-	}
+	return &TokenStore{secretstore.Item{Dir: workspaceDir, Kind: secretstore.LinearToken, AccountID: accountID}}
 }
 
-// Path returns the token file path.
-func (s *TokenStore) Path() string {
-	return s.path
-}
-
-// Load reads the token from disk.
+// Load returns an fs.ErrNotExist error when no token is saved.
 func (s *TokenStore) Load() (*Token, error) {
-	data, err := os.ReadFile(s.path)
+	data, err := s.Item.Load()
 	if err != nil {
 		return nil, err
 	}
@@ -79,48 +71,12 @@ func (s *TokenStore) Load() (*Token, error) {
 	return &token, nil
 }
 
-// Save writes the token atomically (fsutil.WriteFileAtomic, 0600), so readers
-// without the lock never see a half-written token mid-refresh.
+// Save replaces the token; a reader without the lock sees the old one or the
+// new one, never a mix.
 func (s *TokenStore) Save(token *Token) error {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return fmt.Errorf("creating token directory: %w", err)
-	}
 	data, err := json.MarshalIndent(token, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshaling token: %w", err)
 	}
-	if err := fsutil.WriteFileAtomic(s.path, data, 0o600); err != nil {
-		return fmt.Errorf("saving token: %w", err)
-	}
-	return nil
-}
-
-// Lock takes the cross-process lock serializing this account's
-// load→refresh→save: Linear rotates the refresh token on every refresh, so two
-// concurrent refreshes would make the loser's invalid_grant read as a revoked
-// account.
-func (s *TokenStore) Lock(ctx context.Context) (func(), error) {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return nil, fmt.Errorf("creating token directory: %w", err)
-	}
-	unlock, err := fsutil.LockFile(ctx, s.path+".lock")
-	if err != nil {
-		return nil, fmt.Errorf("locking linear token: %w", err)
-	}
-	return unlock, nil
-}
-
-// Delete removes the token file; a missing file is not an error.
-func (s *TokenStore) Delete() error {
-	err := os.Remove(s.path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	return err
-}
-
-// Exists checks whether a token file is present.
-func (s *TokenStore) Exists() bool {
-	_, err := os.Stat(s.path)
-	return err == nil
+	return s.Item.Save(data)
 }

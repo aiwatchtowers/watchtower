@@ -11,6 +11,7 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/secretstore/secretstoretest"
 	watchtowerslack "watchtower/internal/slack"
 )
 
@@ -39,7 +40,8 @@ func tableRowCounts(t *testing.T, database *db.DB) map[string]int {
 }
 
 // TestSlack01_RemoveIsNonDestructive guards SLACK-01: `slack remove <id>`
-// deletes only that account's token file and marks its row removed/disabled.
+// deletes only that account's sign-in (its account_secrets row, and an old file if
+// present) and marks its row removed/disabled.
 // The row stays, every synced or derived row stays (no cascade delete, unlike
 // `google remove`), and the other account is untouched.
 func TestSlack01_RemoveIsNonDestructive(t *testing.T) {
@@ -72,13 +74,14 @@ func TestSlack01_RemoveIsNonDestructive(t *testing.T) {
 
 	keepBefore, err := database.GetSlackAccount(keepID)
 	require.NoError(t, err)
-	countsBefore := tableRowCounts(t, database)
-	require.NoError(t, database.Close())
 
 	keepToken := watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), keepID)
 	removeToken := watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), removeID)
 	require.NoError(t, keepToken.Save(&watchtowerslack.Token{AccessToken: "xoxp-keep", TeamID: "T1"}))
 	require.NoError(t, removeToken.Save(&watchtowerslack.Token{AccessToken: "xoxp-remove", TeamID: "T2"}))
+	countsBefore := tableRowCounts(t, database)
+	require.Equal(t, 2, countsBefore["account_secrets"], "both sign-ins are rows")
+	require.NoError(t, database.Close())
 
 	cmd := &cobra.Command{}
 	out := &bytes.Buffer{}
@@ -86,8 +89,8 @@ func TestSlack01_RemoveIsNonDestructive(t *testing.T) {
 	require.NoError(t, runSlackRemove(cmd, []string{"2"}))
 	assert.Contains(t, out.String(), "Its synced data was kept")
 
-	assert.False(t, removeToken.Exists(), "the removed account's token file must be deleted")
-	assert.True(t, keepToken.Exists(), "another account's token file must survive")
+	assert.False(t, secretstoretest.Has(t, removeToken), "the removed account's sign-in must be deleted")
+	assert.True(t, secretstoretest.Has(t, keepToken), "another account's sign-in must survive")
 
 	database, err = db.Open(cfg.DBPath())
 	require.NoError(t, err)
@@ -104,7 +107,8 @@ func TestSlack01_RemoveIsNonDestructive(t *testing.T) {
 	assert.Equal(t, keepBefore, keepAfter)
 
 	countsAfter := tableRowCounts(t, database)
-	assert.Equal(t, countsBefore, countsAfter, "remove must not delete or add a row in any table")
+	countsBefore["account_secrets"]-- // exactly the removed account's sign-in
+	assert.Equal(t, countsBefore, countsAfter, "remove must not delete or add a row in any other table")
 	for _, table := range []string{"channels", "users", "messages", "digests", "tracks", "inbox_items"} {
 		assert.Positive(t, countsAfter[table], "seeded %s rows must survive", table)
 	}
@@ -118,6 +122,9 @@ func TestSlack01_RemoveUnknownAccountChangesNothing(t *testing.T) {
 	writeLegacyConfig(t, "")
 	cfg, err := config.Load(flagConfig)
 	require.NoError(t, err)
+	database, err := db.Open(cfg.DBPath())
+	require.NoError(t, err)
+	require.NoError(t, database.Close())
 
 	token := watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), 7)
 	require.NoError(t, token.Save(&watchtowerslack.Token{AccessToken: "xoxp-orphan"}))
@@ -127,7 +134,7 @@ func TestSlack01_RemoveUnknownAccountChangesNothing(t *testing.T) {
 	err = runSlackRemove(cmd, []string{"7"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "getting slack account 7")
-	assert.True(t, token.Exists(), "a failed remove must not delete a token file")
+	assert.True(t, secretstoretest.Has(t, token), "a failed remove must not delete a sign-in")
 }
 
 // TestSlack01_ConnectRollbackIsSoftRemove: the add-failure rollback uses the

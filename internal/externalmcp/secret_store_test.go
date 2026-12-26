@@ -1,6 +1,7 @@
 package externalmcp
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -9,24 +10,54 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"watchtower/internal/db"
+	"watchtower/internal/dbkey"
+	"watchtower/internal/secretstore"
+	"watchtower/internal/secretstore/secretstoretest"
 )
 
+// fixedKey is a key source with one key for every workspace.
+type fixedKey struct{}
+
+func (fixedKey) Existing(string) ([]byte, error) {
+	return bytes.Repeat([]byte{0x7e}, dbkey.KeyLen), nil
+}
+
+func (k fixedKey) ForNew(dir string) ([]byte, error) { return k.Existing(dir) }
+
+// QC-03: the secret is saved in its account_secrets row, sealed: SQL cannot
+// read it there.
 func TestSecretStore_RoundTrip(t *testing.T) {
 	dir := t.TempDir()
+	database, err := db.Open(filepath.Join(dir, "watchtower.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	prev := secretstore.SetBackend(db.NewSecretBackend(fixedKey{}))
+	defer secretstore.SetBackend(prev)
 	st := NewSecretStore(dir, 7)
 	if got, err := st.Load(); err != nil || got != nil {
 		t.Fatalf("empty load = %v, %v", got, err)
 	}
-	want := &Secret{Env: map[string]string{"TRELLO_TOKEN": "abc"}}
+	const marker = "marker-acme-7f3e"
+	want := &Secret{Env: map[string]string{"TRELLO_TOKEN": marker}}
 	if err := st.Save(want); err != nil {
 		t.Fatal(err)
 	}
-	fi, _ := os.Stat(st.Path())
-	if fi.Mode().Perm() != 0o600 {
-		t.Fatalf("mode = %v", fi.Mode().Perm())
+	secretstoretest.NoFiles(t, dir)
+	var sealed []byte
+	if err := database.QueryRow(`SELECT sealed FROM account_secrets WHERE kind = 'mcp_secret' AND account_id = 7`).Scan(&sealed); err != nil {
+		t.Fatalf("no row for the secret: %v", err)
+	}
+	for _, readable := range []string{marker, "TRELLO_TOKEN"} {
+		if bytes.Contains(sealed, []byte(readable)) {
+			t.Fatalf("the row holds %q readable", readable)
+		}
 	}
 	got, err := st.Load()
-	if err != nil || got.Env["TRELLO_TOKEN"] != "abc" {
+	if err != nil || got.Env["TRELLO_TOKEN"] != marker {
 		t.Fatalf("load = %v, %v", got, err)
 	}
 }
@@ -51,13 +82,7 @@ func TestSecret_OAuthRoundTrip(t *testing.T) {
 	if err := st.Save(want); err != nil {
 		t.Fatal(err)
 	}
-	fi, err := os.Stat(st.Path())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fi.Mode().Perm() != 0o600 {
-		t.Fatalf("mode = %v", fi.Mode().Perm())
-	}
+	secretstoretest.NoFiles(t, dir)
 	got, err := st.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +99,7 @@ func TestSecret_LegacyJSONDecodesWithNilOAuth(t *testing.T) {
 	dir := t.TempDir()
 	st := NewSecretStore(dir, 11)
 	legacy := []byte(`{"headers":{"X":"y"}}`)
-	if err := os.WriteFile(st.Path(), legacy, 0o600); err != nil {
+	if err := st.Item.Save(legacy); err != nil {
 		t.Fatal(err)
 	}
 	got, err := st.Load()
@@ -82,105 +107,36 @@ func TestSecret_LegacyJSONDecodesWithNilOAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.OAuth != nil {
-		t.Fatalf("expected nil OAuth for legacy file, got %+v", got.OAuth)
+		t.Fatalf("expected nil OAuth for a legacy secret, got %+v", got.OAuth)
 	}
 	if got.Headers["X"] != "y" {
 		t.Fatalf("headers not intact: %+v", got.Headers)
 	}
 }
 
-// TestSecretStore_SaveIsAtomic pins Save's temp-file+rename shape: no
-// leftover .tmp file after a successful save, the final file keeps 0600,
-// and its content is exactly what was saved (not a torn write). A second
-// Save (simulating a rotated-token re-save) must leave the store in the
-// same clean state, not accumulate stray temp files.
+// TestSecretStore_SaveIsAtomic: a save (a rotated token's too) replaces the
+// secret whole and writes no file; one that fails says so and leaves the
+// previous secret as it was.
 func TestSecretStore_SaveIsAtomic(t *testing.T) {
 	dir := t.TempDir()
 	st := NewSecretStore(dir, 42)
-
-	first := &Secret{Env: map[string]string{"K": "v1"}}
-	if err := st.Save(first); err != nil {
-		t.Fatal(err)
-	}
-	assertNoTmpFiles(t, dir)
-	assertMode0600(t, st.Path())
-	got, err := st.Load()
-	if err != nil || got.Env["K"] != "v1" {
-		t.Fatalf("load after first save = %+v, %v", got, err)
+	for _, v := range []string{"v1", "v2"} {
+		if err := st.Save(&Secret{Env: map[string]string{"K": v}}); err != nil {
+			t.Fatal(err)
+		}
+		secretstoretest.NoFiles(t, dir)
+		if got, err := st.Load(); err != nil || got.Env["K"] != v {
+			t.Fatalf("load after saving %s = %+v, %v", v, got, err)
+		}
 	}
 
-	second := &Secret{Env: map[string]string{"K": "v2"}}
-	if err := st.Save(second); err != nil {
-		t.Fatal(err)
+	secretstoretest.InstallFailing(t).PutErr = secretstore.ErrUnavailable
+	if err := st.Save(&Secret{Env: map[string]string{"K": "v3"}}); !errors.Is(err, secretstore.ErrUnavailable) {
+		t.Fatalf("a failed save = %v, want ErrUnavailable", err)
 	}
-	assertNoTmpFiles(t, dir)
-	assertMode0600(t, st.Path())
-	got, err = st.Load()
-	if err != nil || got.Env["K"] != "v2" {
-		t.Fatalf("load after second save = %+v, %v", got, err)
-	}
-}
-
-// TestSecretStore_SaveFixesStaleWidePermTempFile pins the I5 fix: a leftover
-// .tmp file from a prior interrupted Save (created, say, under a permissive
-// umask by an older build) must not have its wider permissions carried into
-// the live secret via Rename. os.WriteFile does not chmod an
-// already-existing file, so before the fix a pre-existing 0666 .tmp file
-// would be reused as-is and renamed straight over the destination — this
-// test must fail before the O_EXCL fix and pass after.
-func TestSecretStore_SaveFixesStaleWidePermTempFile(t *testing.T) {
-	dir := t.TempDir()
-	st := NewSecretStore(dir, 99)
-
-	tmpPath := st.Path() + ".tmp"
-	if err := os.WriteFile(tmpPath, []byte("stale leftover"), 0o666); err != nil {
-		t.Fatal(err)
-	}
-	// WriteFile's mode argument only applies at creation time and is itself
-	// subject to umask, so force the wide mode explicitly rather than
-	// relying on the process umask to leave 0666 untouched.
-	if err := os.Chmod(tmpPath, 0o666); err != nil {
-		t.Fatal(err)
-	}
-	fi, err := os.Stat(tmpPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fi.Mode().Perm() != 0o666 {
-		t.Fatalf("precondition: stale temp file mode = %v, want 0666", fi.Mode().Perm())
-	}
-
-	if err := st.Save(&Secret{Env: map[string]string{"K": "v"}}); err != nil {
-		t.Fatal(err)
-	}
-
-	assertNoTmpFiles(t, dir)
-	assertMode0600(t, st.Path())
-	got, err := st.Load()
-	if err != nil || got.Env["K"] != "v" {
-		t.Fatalf("load after save = %+v, %v", got, err)
-	}
-}
-
-func assertNoTmpFiles(t *testing.T, dir string) {
-	t.Helper()
-	matches, err := filepath.Glob(filepath.Join(dir, "*.tmp"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(matches) != 0 {
-		t.Fatalf("leftover temp files after Save: %v", matches)
-	}
-}
-
-func assertMode0600(t *testing.T, path string) {
-	t.Helper()
-	fi, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fi.Mode().Perm() != 0o600 {
-		t.Fatalf("mode = %v, want 0600", fi.Mode().Perm())
+	secretstoretest.NoFiles(t, dir)
+	if got, err := st.Load(); err != nil || got.Env["K"] != "v2" {
+		t.Fatalf("load after a failed save = %+v, %v; want v2", got, err)
 	}
 }
 
@@ -208,31 +164,31 @@ func TestOAuthGrant_Expiring(t *testing.T) {
 }
 
 // TestSecretStore_DeleteAndExists: Delete removes the secret, a second
-// Delete of the missing file is not an error, and a path Delete cannot
+// Delete with nothing saved is not an error, and an old file Delete cannot
 // remove (a non-empty directory) surfaces its error.
 func TestSecretStore_DeleteAndExists(t *testing.T) {
 	dir := t.TempDir()
 	st := NewSecretStore(dir, 3)
-	if st.Exists() {
+	if secretstoretest.Has(t, st) {
 		t.Fatal("Exists before Save = true")
 	}
 	if err := st.Save(&Secret{Env: map[string]string{"K": "v"}}); err != nil {
 		t.Fatal(err)
 	}
-	if !st.Exists() {
+	if !secretstoretest.Has(t, st) {
 		t.Fatal("Exists after Save = false")
 	}
 	if err := st.Delete(); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	if st.Exists() {
+	if secretstoretest.Has(t, st) {
 		t.Error("Exists after Delete = true")
 	}
 	if err := st.Delete(); err != nil {
 		t.Errorf("second Delete: %v, want nil", err)
 	}
 
-	if err := os.MkdirAll(filepath.Join(st.Path(), "child"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "mcp_secret_3.json", "child"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.Delete(); err == nil {

@@ -22,6 +22,7 @@ since: 0.35.0
 - **This database is locked to the signed Watchtower app on this Mac. Use the installed app, or point this build at its own workspace.** with **Quit** only.
 - In a terminal, a `watchtower` command stops with one of:
   - **Watchtower can't unlock its database on this Mac. Enter your recovery phrase or start fresh in Watchtower (watchtower db key recovery unlock / db start-fresh).**
+  - **Watchtower can't unlock its database: its key file (dbkey.dev) is missing. Put the file back in the workspace folder, or start fresh (watchtower db start-fresh).**
   - **Watchtower's database key on this Mac doesn't open its database, and a recovery phrase can't help. Start fresh in Watchtower, or send a report with Report a Problem (watchtower db start-fresh).**
   - **Watchtower's database key is not available until you log in once after a restart.**
   - **This Watchtower build can't open encrypted databases. Use the installed app's watchtower command.**
@@ -43,14 +44,15 @@ Watchtower's database is encrypted with a key that stays in this Mac's Keychain 
 7. **The key on this Mac doesn't open this database**: a recovery phrase can't help here. Use **Report a Problem…** so the error is looked at, or choose **Start fresh** (step 9).
 8. **Locked to the signed Watchtower app**: quit this build and open the installed Watchtower. **This Watchtower build can't open encrypted databases.**: run the installed app's `watchtower` (the one `install.sh` links, `/Applications/Watchtower.app/Contents/Helpers/Watchtower CLI.app/Contents/MacOS/watchtower`), not a build of your own.
 9. No old Mac and no phrase: choose **Start fresh**, then **Start Fresh** in **Start fresh?**. **Cancel** is the default, so one Return never does it.
-10. **Restore Unencrypted Copy…** is there: the encryption after an update stopped half-way and its key is gone for good, so Try Again can't finish it. Choose it, then **Restore** in **Restore the unencrypted copy?** (**Cancel** is the default). Watchtower opens your database as it was before encryption, keeps the encrypted file as `watchtower.db.unreadable-<time>`, and tries encryption again only after the next update.
+10. **Restore Unencrypted Copy…** is there: the encryption after an update stopped half-way and its key is gone for good, so Try Again can't finish it. Choose it, then **Restore** in **Restore the unencrypted copy?** (**Cancel** is the default). Watchtower opens your database as it was before encryption, keeps the encrypted file as `watchtower.db.unreadable-<time>`, and tries encryption again only after the next update. Sign in to each account again: the sign-ins were sealed with the lost key.
 11. On a Mac without the app, run `watchtower sync stop`, then `watchtower db encrypt --restore-plaintext`.
 12. A sentence under the buttons after Restore: **Watchtower can't read its database key right now. Unlock this Mac and try again.** or **Another process still has the database open. Quit it and try again.**: do that, then Restore again. **The unencrypted copy is damaged and can't be restored.** or **Watchtower couldn't run the database command. The details are in the log.**: use **Report a Problem…**.
 13. **This database file is damaged**: a recovery phrase can't help. Use **Report a Problem…**, or choose **Start fresh** (step 9), which sets the damaged file aside without deleting it.
+14. **Its key file (dbkey.dev) is missing** (Linux, where the key is a file): copy `dbkey.dev` back into the workspace folder from the machine or backup the folder came from. There is no recovery phrase for it. Without the file, run `watchtower db start-fresh`.
 
 ## What Start fresh keeps
 
-Start fresh renames `watchtower.db`, `agentlog.db` and the key files in the workspace folder to `<name>.unreadable-<time>`, and each database's `-wal` and `-shm` files to `<name>.unreadable-<time>-wal` and `-shm`. Nothing is deleted: if the old Mac or the phrase turns up later, those files still open with them. Watchtower then starts empty and runs setup again; connect your accounts again. Files outside the database, such as meeting recordings and Memory's notes, stay where they are.
+Start fresh renames `watchtower.db`, `agentlog.db` and the key files in the workspace folder to `<name>.unreadable-<time>`, and each database's `-wal` and `-shm` files to `<name>.unreadable-<time>-wal` and `-shm`. Nothing is deleted: if the old Mac or the phrase turns up later, those files still open with them. Watchtower then starts empty and runs setup again. Your sign-ins were inside the database, so connect your accounts and sign in to each again. Files outside the database, such as meeting recordings, Memory's notes, AI provider keys and chat connectors, stay where they are.
 
 To bring a set-aside database back:
 

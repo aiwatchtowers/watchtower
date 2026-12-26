@@ -319,16 +319,16 @@ func TestAOHSigninMCPPolicyOnTheMac(t *testing.T) {
 }
 
 // TestAOHICSStoreUnreadableFeedRefused: an ICS account whose credentials
-// file cannot be read may be this very feed, so Store fails and adds no
-// second account; one with no credentials file is another feed.
+// cannot be read may be this very feed, so Store fails and adds no
+// second account; one with no credentials is another feed.
 func TestAOHICSStoreUnreadableFeedRefused(t *testing.T) {
 	d := writeActionsConfig(t)
 	env := oauth.Env{DB: d, WorkspaceDir: t.TempDir()}
 	g := aohICSGrant{feed: oauth.ICSFeed{URL: "https://cal.example.com/f.ics", Name: "Team"}}
 	_, id, _, err := g.Store(t.Context(), env)
 	require.NoError(t, err)
-	path := filepath.Join(env.WorkspaceDir, fmt.Sprintf("caldav_credentials_%d.json", id))
-	require.NoError(t, os.WriteFile(path, []byte("{"), 0o600))
+	store := caldav.NewCredentialStore(env.WorkspaceDir, id)
+	require.NoError(t, store.Item.Save([]byte("{")))
 
 	_, _, _, err = g.Store(t.Context(), env)
 	require.Error(t, err)
@@ -336,8 +336,8 @@ func TestAOHICSStoreUnreadableFeedRefused(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, accts, 1, "no second account for a feed that may be the same")
 
-	require.NoError(t, os.Remove(path))
+	require.NoError(t, store.Delete())
 	_, id2, _, err := g.Store(t.Context(), env)
 	require.NoError(t, err)
-	assert.NotEqual(t, id, id2, "an account with no credentials file is another feed")
+	assert.NotEqual(t, id, id2, "an account with no credentials is another feed")
 }

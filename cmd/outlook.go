@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"strconv"
@@ -103,7 +104,7 @@ func runOutlookLogin(cmd *cobra.Command, _ []string) error {
 	}
 	defer database.Close()
 
-	id, err := finishOutlookLogin(database, cfg.WorkspaceDir(), email, token, outlookLoginFlagLabel, slug, msCfg, cmd.ErrOrStderr())
+	id, err := finishOutlookLogin(cmd.Context(), database, cfg.WorkspaceDir(), email, token, outlookLoginFlagLabel, slug, msCfg, cmd.ErrOrStderr())
 	if err != nil {
 		return err
 	}
@@ -119,8 +120,8 @@ func runOutlookLogin(cmd *cobra.Command, _ []string) error {
 // createEmailAccountWithCredentials) is directly testable without driving
 // the real browser-based imap.LoginOutlook flow. A sign-in through company
 // slug ties the row in the same insert and records msCfg, the client the
-// grant was issued to, as the account's outlook_client_<id>.json.
-func finishOutlookLogin(database *db.DB, workspaceDir, email string, token *imap.MicrosoftOAuthToken, label, slug string, msCfg imap.MicrosoftOAuthConfig, warnOut io.Writer) (int64, error) {
+// grant was issued to, as the account's saved client.
+func finishOutlookLogin(ctx context.Context, database *db.DB, workspaceDir, email string, token *imap.MicrosoftOAuthToken, label, slug string, msCfg imap.MicrosoftOAuthConfig, warnOut io.Writer) (int64, error) {
 	if email == "" {
 		return 0, fmt.Errorf("outlook login: could not resolve the connected account's email address")
 	}
@@ -137,37 +138,15 @@ func finishOutlookLogin(database *db.DB, workspaceDir, email string, token *imap
 		return 0, fmt.Errorf("outlook login: %w", err)
 	}
 
-	id, err := createEmailAccountWithCredentials(database, workspaceDir, db.EmailAccount{
+	var client *oauthclient.Client
+	if slug != "" {
+		client = &oauthclient.Client{ClientID: msCfg.ClientID, TenantID: msCfg.TenantID}
+	}
+	return createEmailAccountWithCredentials(ctx, database, workspaceDir, db.EmailAccount{
 		Provider: "outlook", EmailAddress: email,
 		Host: outlookIMAPHost, Port: outlookIMAPPort,
 		Security: "ssl", Folder: "INBOX", Label: label, CompanySlug: slug,
-	}, &imap.Credentials{RefreshToken: token.RefreshToken}, warnOut)
-	if err != nil || slug == "" {
-		return id, err
-	}
-	// The row is new and the daemon wires it only at its next start, so the
-	// client record lands before any refresh can read the pair.
-	if err := oauthclient.NewStore(workspaceDir, outlookClientVendor, id).
-		Save(oauthclient.Client{ClientID: msCfg.ClientID, TenantID: msCfg.TenantID}); err != nil {
-		removeOutlookAccountFiles(workspaceDir, id, warnOut)
-		if delErr := database.DeleteEmailAccount(id); delErr != nil {
-			fmt.Fprintf(warnOut, "warning: failed to roll back account %d: %v\n", id, delErr)
-		}
-		return 0, fmt.Errorf("saving the account's Microsoft client: %w", err)
-	}
-	return id, nil
-}
-
-// removeOutlookAccountFiles deletes an email account's sign-in files: its
-// credentials and its company client record (Outlook only). Failures are
-// warnings: the row is what makes an account.
-func removeOutlookAccountFiles(workspaceDir string, id int64, warnOut io.Writer) {
-	if err := imap.NewCredentialStore(workspaceDir, id).Delete(); err != nil {
-		fmt.Fprintf(warnOut, "warning: failed to remove credentials file: %v\n", err)
-	}
-	if err := oauthclient.NewStore(workspaceDir, outlookClientVendor, id).Delete(); err != nil {
-		fmt.Fprintf(warnOut, "warning: failed to remove the account's Microsoft client file: %v\n", err)
-	}
+	}, &imap.Credentials{RefreshToken: token.RefreshToken}, client, warnOut)
 }
 
 func runOutlookLogout(cmd *cobra.Command, args []string) error {
@@ -193,10 +172,9 @@ func runOutlookLogout(cmd *cobra.Command, args []string) error {
 	}
 	defer database.Close()
 
-	if err := database.DeleteEmailAccount(id); err != nil {
+	if err := removeEmailAccount(cmd.Context(), cfg.WorkspaceDir(), database, id); err != nil {
 		return fmt.Errorf("removing account: %w", err)
 	}
-	removeOutlookAccountFiles(cfg.WorkspaceDir(), id, cmd.ErrOrStderr())
 
 	fmt.Fprintf(cmd.OutOrStdout(), "Removed account %d.\n", id)
 	return nil

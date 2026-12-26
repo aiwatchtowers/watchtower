@@ -297,3 +297,23 @@ func TestEnsureFresh_InvalidGrantReported(t *testing.T) {
 		t.Errorf("changed = true, want false on invalid_grant")
 	}
 }
+
+// RefreshDue is true exactly when EnsureFresh would send a request.
+func TestRefreshDue(t *testing.T) {
+	now := time.Now()
+	for name, tc := range map[string]struct {
+		grant *externalmcp.OAuthGrant
+		want  bool
+	}{
+		"nil":                              {nil, false},
+		"fresh":                            {&externalmcp.OAuthGrant{RefreshToken: "r", ExpiresAt: now.Add(time.Hour)}, false},
+		"expiring":                         {&externalmcp.OAuthGrant{RefreshToken: "r", ExpiresAt: now.Add(30 * time.Second)}, true},
+		"expiring, nothing to refresh":     {&externalmcp.OAuthGrant{ExpiresAt: now.Add(30 * time.Second)}, false},
+		"unknown expiry":                   {&externalmcp.OAuthGrant{RefreshToken: "r"}, true},
+		"unknown expiry, nothing to renew": {&externalmcp.OAuthGrant{}, false},
+	} {
+		if got := RefreshDue(tc.grant, now); got != tc.want {
+			t.Errorf("%s: RefreshDue = %v, want %v", name, got, tc.want)
+		}
+	}
+}

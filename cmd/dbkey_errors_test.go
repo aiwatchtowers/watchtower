@@ -50,6 +50,15 @@ func TestExplainKeyError_EachSentinel(t *testing.T) {
 	require.NotErrorIs(t, unreadable, dbkey.ErrSidecarCorrupt, "the store's raw I/O error, which cmd must classify")
 	require.NotErrorIs(t, unreadable, dbkey.ErrKeyMissing)
 
+	// A key-file workspace without its dbkey.dev, as the real store returns it.
+	dir = t.TempDir()
+	key, err := dbkey.NewStore(nil).ForNew(dir)
+	require.NoError(t, err)
+	clear(key)
+	require.NoError(t, os.Remove(filepath.Join(dir, dbkey.DevKeyFile)))
+	_, keyFileMissing := dbkey.NewStore(nil).Existing(dir)
+	require.ErrorIs(t, keyFileMissing, dbkey.ErrKeyMissing)
+
 	wrap := func(err error) error {
 		return fmt.Errorf("opening database: opening database /x/watchtower.db: %w", err)
 	}
@@ -60,6 +69,7 @@ func TestExplainKeyError_EachSentinel(t *testing.T) {
 	}{
 		{"locked", "ErrLocked", "locked", dbkey.ErrLocked, ""},
 		{"key missing", "ErrKeyMissing", "key_missing", dbkey.ErrKeyMissing, ""},
+		{"key file missing", "ErrKeyFileMissing", "key_missing", keyFileMissing, ""},
 		{"key missing over a damaged sidecar", "ErrKeyMissing", "key_missing",
 			fmt.Errorf("%w: %w", dbkey.ErrKeyMissing, dbkey.ErrSidecarCorrupt), ""},
 		{"unwrap rejected", "ErrKeyMissing", "key_missing",
@@ -102,6 +112,33 @@ func TestExplainKeyError_EachSentinel(t *testing.T) {
 	} {
 		_, ok := explainKeyError(err)
 		assert.False(t, ok, "%v is no key failure", err)
+	}
+}
+
+// TestForNewOnLinuxReplacesAMacSidecar_NoEntitlementSentence: a Mac's
+// encrypted folder where there is no Keychain. The command answers
+// no_entitlement and its sentence, which offers neither the recovery phrase
+// nor Start Fresh, as an unentitled Mac build does.
+func TestForNewOnLinuxReplacesAMacSidecar_NoEntitlementSentence(t *testing.T) {
+	for _, pendingOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pending only %v", pendingOnly), func(t *testing.T) {
+			w := newKeyWorkspace(t)
+			w.macWorkspace(t)
+			if pendingOnly {
+				require.NoError(t, os.Rename(filepath.Join(w.dir, dbkey.SidecarFile), filepath.Join(w.dir, dbkey.PendingFile)))
+			}
+			linux := dbkey.NewStore(nil)
+			withTestKeyStore(t, linux)
+			_, forNew := linux.ForNew(w.dir)
+			_, open := db.OpenExisting(w.dbPath, 0)
+			for what, err := range map[string]error{"ForNew": forNew, "open": open} {
+				require.Error(t, err, what)
+				ke, ok := classifyKeyError(fmt.Errorf("opening database: %w", err))
+				require.True(t, ok, what)
+				assert.Equal(t, "no_entitlement", ke.code, what)
+				assert.Equal(t, keySentenceNoEntitlement, ke.msg, what)
+			}
+		})
 	}
 }
 

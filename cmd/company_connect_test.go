@@ -27,6 +27,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/policy/policytest"
+	"watchtower/internal/secretstore/secretstoretest"
 	"watchtower/internal/slackconnect"
 )
 
@@ -1045,7 +1046,7 @@ func TestCompanyChainServe_HoldsEarlyPurgeCheck(t *testing.T) {
 		h.expectVendor(t, "slack", chainConnected)
 		assert.Equal(t, map[string]any{"slack": "connected"}, h.expect(t, "company_done")["states"])
 		env.requireRebound(t, id, 1, "acme")
-		assert.True(t, env.store(id).Exists())
+		assert.True(t, secretstoretest.Has(t, env.store(id)))
 	})
 }
 
@@ -1078,7 +1079,7 @@ func chainPurgeAfterEarlyCheckRefused(t *testing.T, status string) {
 	failed := h.expectVendor(t, "slack", chainFailed)
 	assert.Equal(t, "Slack data of Acme is being deleted; try again in a minute", failed["message"])
 	assert.Equal(t, map[string]any{"slack": "failed"}, h.expect(t, "company_done")["states"])
-	assert.False(t, env.store(id).Exists(), "no token left after the purge's delete")
+	assert.False(t, secretstoretest.Has(t, env.store(id)), "no token left after the purge's delete")
 	assert.Equal(t, "purged", env.account(t, id).Status)
 }
 
@@ -1124,7 +1125,7 @@ func TestCompanyChainServe_HoldsFirstHiddenRowCheck(t *testing.T) {
 	assert.Contains(t, failed["message"], "is being deleted")
 	assert.Equal(t, map[string]any{"slack": "failed"}, h.expect(t, "company_done")["states"])
 	for _, id := range ids {
-		assert.False(t, env.store(id).Exists(), "account %d", id)
+		assert.False(t, secretstoretest.Has(t, env.store(id)), "account %d", id)
 		assert.Equal(t, "purged", env.account(t, id).Status)
 	}
 }
@@ -1179,7 +1180,7 @@ func TestCompanySlackOnce_PurgePreflight(t *testing.T) {
 		}
 		_, err := companySlackOnce(context.Background(), env.cfg, env.db, deps, "acme", io.Discard)
 		require.ErrorIs(t, err, errLoginDuringPurge)
-		assert.False(t, env.store(id).Exists(), "no token left after the purge's delete")
+		assert.False(t, secretstoretest.Has(t, env.store(id)), "no token left after the purge's delete")
 		assert.Equal(t, "purged", env.account(t, id).Status)
 	})
 	t.Run("purge before the preflight revives", func(t *testing.T) {
@@ -1190,6 +1191,6 @@ func TestCompanySlackOnce_PurgePreflight(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "Acme", label)
 		env.requireRebound(t, id, 1, "acme")
-		assert.True(t, env.store(id).Exists())
+		assert.True(t, secretstoretest.Has(t, env.store(id)))
 	})
 }

@@ -88,6 +88,11 @@ const agentlogDBFile = "agentlog.db"
 // absent file without create opens unkeyed, as before (the OpenExisting*
 // openers then fail on it).
 func keyFor(dbPath string, create bool) (func() ([]byte, error), error) {
+	return keyForFrom(currentKeySource, dbPath, create)
+}
+
+// keyForFrom is keyFor with the key source given.
+func keyForFrom(source func() KeySource, dbPath string, create bool) (func() ([]byte, error), error) {
 	if dbPath == ":memory:" {
 		return nil, nil
 	}
@@ -95,7 +100,7 @@ func keyFor(dbPath string, create bool) (func() ([]byte, error), error) {
 	if err != nil {
 		return nil, err
 	}
-	ks := currentKeySource()
+	ks := source()
 	dir := filepath.Dir(dbPath)
 	existing := func() ([]byte, error) { return ks.Existing(dir) }
 	switch state {
@@ -173,18 +178,25 @@ func reportKeyed(ctx context.Context) {
 // Encrypted now (swapped between the read and the open), retries keyed once;
 // otherwise the original error stands.
 func headerConnector(c *sqlcipher.Connector, path string, create bool) driver.Connector {
+	return headerConnectorFrom(currentKeySource, c, path, create)
+}
+
+// headerConnectorFrom is headerConnector with the key source given.
+func headerConnectorFrom(source func() KeySource, c *sqlcipher.Connector, path string, create bool) driver.Connector {
 	plain := *c
 	plain.Key = nil
 	dir := filepath.Dir(path)
 	keyed := *c
 	keyed.Key = func() ([]byte, error) {
-		ks := currentKeySource()
+		ks := source()
 		if ks == nil {
 			return nil, ErrNoKeySource
 		}
 		return ks.Existing(dir)
 	}
-	return &fileHeaderConnector{plain: &plain, keyed: keyedConnector{base: &keyed, path: path}, path: path, create: create}
+	return &fileHeaderConnector{
+		plain: &plain, keyed: keyedConnector{base: &keyed, path: path}, path: path, create: create, source: source,
+	}
 }
 
 type fileHeaderConnector struct {
@@ -192,6 +204,7 @@ type fileHeaderConnector struct {
 	keyed  keyedConnector
 	path   string
 	create bool
+	source func() KeySource
 }
 
 func (h *fileHeaderConnector) Connect(ctx context.Context) (driver.Conn, error) {
@@ -217,7 +230,7 @@ func (h *fileHeaderConnector) Connect(ctx context.Context) (driver.Conn, error) 
 }
 
 func (h *fileHeaderConnector) connectKeyed(ctx context.Context) (driver.Conn, error) {
-	if currentKeySource() == nil {
+	if h.source() == nil {
 		return nil, ErrNoKeySource
 	}
 	conn, err := h.keyed.Connect(ctx)

@@ -8,12 +8,12 @@ import (
 	"path/filepath"
 )
 
-// readDevKey reads dir/dbkey.dev: missing is ErrKeyMissing, a wrong size is
-// ErrSidecarCorrupt.
+// readDevKey reads dir/dbkey.dev: missing is ErrKeyFileMissing, a wrong size
+// is ErrSidecarCorrupt.
 func readDevKey(dir string) ([]byte, error) {
 	key, err := os.ReadFile(filepath.Join(dir, DevKeyFile))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("%w: no %s", ErrKeyMissing, DevKeyFile)
+		return nil, ErrKeyFileMissing
 	}
 	if err != nil {
 		return nil, fmt.Errorf("dbkey: read %s: %w", DevKeyFile, err)

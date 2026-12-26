@@ -856,8 +856,8 @@ func currentDBPath(t *testing.T) string {
 }
 
 // TestRunSyncDaemon_LogsWhenEncryptionDue (O13 (a)): the daemon's start logs
-// one line when the step is due and the store makes mac keys; none when not
-// due, and none for a dev or unsupported store.
+// one line when the step is due, whatever kind of key the store makes; none
+// when not due or with no store.
 func TestRunSyncDaemon_LogsWhenEncryptionDue(t *testing.T) {
 	logOnce := func(t *testing.T, dir string, store *dbkey.Store) string {
 		t.Helper()
@@ -875,13 +875,8 @@ func TestRunSyncDaemon_LogsWhenEncryptionDue(t *testing.T) {
 		withTestKeyStore(t, dbkey.NewStore(kc))
 		assert.Empty(t, logOnce(t, w.dir, dbkey.NewStore(kc)))
 	})
-	t.Run("dev store", func(t *testing.T) {
+	t.Run("no store", func(t *testing.T) {
 		w, _ := encryptWorkspace(t)
-		assert.Empty(t, logOnce(t, w.dir, devKeyStore()))
-	})
-	t.Run("unsupported store", func(t *testing.T) {
-		w, _ := encryptWorkspace(t)
-		assert.Empty(t, logOnce(t, w.dir, dbkey.NewStore(nil)))
 		assert.Empty(t, logOnce(t, w.dir, nil))
 	})
 	t.Run("capability check fails", func(t *testing.T) {
@@ -891,6 +886,44 @@ func TestRunSyncDaemon_LogsWhenEncryptionDue(t *testing.T) {
 		assert.Equal(t, 1, strings.Count(got, "\n"), "one line: %q", got)
 		assert.Contains(t, got, "keychain unavailable")
 	})
+}
+
+// TestLogEncryptionDueForADevKey: a build that makes key files (Linux, a dev
+// build) logs the same line until the database is encrypted.
+func TestLogEncryptionDueForADevKey(t *testing.T) {
+	for name, store := range map[string]func() *dbkey.Store{
+		"no keychain":    func() *dbkey.Store { return dbkey.NewStore(nil) },
+		"no entitlement": devKeyStore,
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, _ := encryptWorkspace(t)
+			withTestKeyStore(t, store())
+			var buf bytes.Buffer
+			logger := log.New(&buf, "", 0)
+			logEncryptionDue(logger, w.dir, store())
+			assert.Equal(t, encryptionDueLogLine+"\n", buf.String())
+
+			code, stdout, stderr := runDBEncryptCLI(t, "--json")
+			require.Equal(t, 0, code, "stdout %q, stderr %q", stdout, stderr)
+			buf.Reset()
+			logEncryptionDue(logger, w.dir, store())
+			assert.Empty(t, buf.String(), "encrypted: nothing is due")
+		})
+	}
+}
+
+// TestDBEncrypt_NoKeyStore: a process with no key store encrypts nothing; it
+// must never make a key of its own.
+func TestDBEncrypt_NoKeyStore(t *testing.T) {
+	w, _ := encryptWorkspace(t)
+	withTestKeyStore(t, nil)
+	code, _, _ := runDBEncryptCLI(t, "--json")
+	assert.NotEqual(t, 0, code)
+	assert.NoFileExists(t, filepath.Join(w.dir, dbkey.SidecarFile))
+	assert.NoFileExists(t, filepath.Join(w.dir, dbkey.DevKeyFile))
+	state, err := dbfile.Classify(w.dbPath)
+	require.NoError(t, err)
+	assert.Equal(t, dbfile.Plaintext, state)
 }
 
 // TestDBEncrypt_DiskSentence: spec §6.5's disk notice, with the sizes the

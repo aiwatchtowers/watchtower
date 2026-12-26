@@ -44,7 +44,7 @@ type Result struct {
 	// KeyID is the key dbkey.json names, set when Files is not empty.
 	KeyID string `json:"key_id,omitempty"`
 	// Skipped: not_due, restored, busy, in_use, disk, interrupted,
-	// unsupported_fs, no_keychain or gave_up.
+	// unsupported_fs or gave_up (no_keychain is in older answers only).
 	Skipped string `json:"skipped,omitempty"`
 	Reason  string `json:"reason,omitempty"`
 	// Error is the failure's sentence, for a failure that is not a skip.
@@ -68,8 +68,10 @@ var (
 	ErrDisk          = errors.New("not enough free disk space to encrypt the database")
 	ErrInterrupted   = errors.New("the database encryption was interrupted")
 	ErrUnsupportedFS = errors.New("the disk the database is on can't swap files safely")
-	ErrNoKeychain    = errors.New("no Keychain to create the database key on")
-	ErrGaveUp        = errors.New("the database encryption failed too often under this version")
+	// ErrNoKeychain: no run returns it any more, a build with no Keychain
+	// makes a key file. Its name stays in the answer format the app parses.
+	ErrNoKeychain = errors.New("no Keychain to create the database key on")
+	ErrGaveUp     = errors.New("the database encryption failed too often under this version")
 	// ErrRestoreUnfinished: a restore of the unencrypted copy is under way
 	// (a "restoring" marker); the run never encrypts, retires or rolls back
 	// then. Finishing it is the restore's resume (resumeRestore).
@@ -170,7 +172,7 @@ var probeNames = [2]string{"dbencrypt.probe-a", "dbencrypt.probe-b"}
 // (§6.3), then exports each plaintext file to an encrypted copy, verifies
 // it, swaps it in and retires the plaintext. Skips come back as their
 // sentinel (ErrBusy, ErrInUse, ErrDisk, ErrInterrupted, ErrUnsupportedFS,
-// ErrNoKeychain, ErrGaveUp) with Result.Skipped set; a dbkey error is
+// ErrGaveUp) with Result.Skipped set; a dbkey error is
 // returned as it is; any other failure fills Result.Error, and the ones
 // spec O12 (a) counts fill Failures and GaveUp.
 func Run(ctx context.Context, dir string, opts Options) (res Result, err error) {
@@ -507,56 +509,20 @@ func fileSize(path string) (int64, error) {
 }
 
 // key is spec §6.2 step 0, for a workspace with no swapped file: dbkey.json's
-// key; else the pending key a crashed run minted, resumed; else a new key,
-// minted only when the Keychain can hold one (R8). A minted or resumed key
-// is kept uncommitted in r.pending until the first swap.
+// key; else the pending key a crashed run minted, resumed; else a new key. A
+// lost key is replaced while no database is encrypted, by the rule a new
+// sign-in follows (Store.ForEncryption). A minted or resumed key is kept
+// uncommitted in r.pending until the first swap.
 func (r *run) key() ([]byte, error) {
-	sidecar, pending, err := keyFiles(r.dir)
+	key, pending, err := r.opts.Store.ForEncryption(r.dir)
 	if err != nil {
 		return nil, err
 	}
-	if sidecar {
-		return r.opts.Store.Existing(r.dir)
+	if pending != nil {
+		r.pending = pending
+		return pending.Key(), nil
 	}
-	if pending {
-		p, err := r.opts.Store.Resume(r.dir)
-		switch {
-		case err == nil:
-			r.pending = p
-			return p.Key(), nil
-		case errors.Is(err, fs.ErrExist):
-			// Another process committed it meanwhile.
-			return r.opts.Store.Existing(r.dir)
-		case !errors.Is(err, fs.ErrNotExist):
-			return nil, err
-		}
-		// Resume cleared a pending key that is gone: mint afresh.
-	}
-	// A new key never opens a file already encrypted: with one present and
-	// no key file naming its key, that key is lost, not to be replaced.
-	for _, name := range Files {
-		state, err := dbfile.Classify(r.path(name))
-		if err != nil {
-			return nil, err
-		}
-		if state == dbfile.Encrypted {
-			return nil, fmt.Errorf("%w: %s is encrypted and no key file names its key", dbkey.ErrKeyMissing, name)
-		}
-	}
-	switch kind, err := r.opts.Store.Capability(); {
-	case errors.Is(err, dbkey.ErrUnsupported):
-		return nil, fmt.Errorf("%w: %w", ErrNoKeychain, err)
-	case err != nil:
-		return nil, err
-	case kind != dbkey.KindMac:
-		return nil, fmt.Errorf("%w: this build has no Keychain entitlement", ErrNoKeychain)
-	}
-	p, err := r.opts.Store.Mint(r.dir)
-	if err != nil {
-		return nil, err
-	}
-	r.pending = p
-	return p.Key(), nil
+	return key, nil
 }
 
 // source is the plaintext database's connection while its file is

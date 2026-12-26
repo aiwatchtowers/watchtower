@@ -24,6 +24,7 @@ import (
 	"watchtower/internal/llmusage"
 	"watchtower/internal/logredact"
 	"watchtower/internal/repl"
+	"watchtower/internal/secretstore"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -162,17 +163,23 @@ func wireAIConsent() {
 }
 
 // keyStore is the process's one database key store, on the system Keychain
-// (dbkey.SystemKeychain is nil off darwin: no key kind there, new files stay
-// plaintext). A var so tests swap it (withTestKeyStore); nil means no key
-// source.
+// (dbkey.SystemKeychain is nil off darwin: the store then makes dev keys, a
+// file beside the database). A var so tests swap it (withTestKeyStore); nil
+// means no key source.
 var keyStore = sync.OnceValue(func() *dbkey.Store { return dbkey.NewStore(dbkey.SystemKeychain()) })
 
-// wireKeySource installs keyStore as every opener's key source. It runs for
-// every command (cobra.OnInitialize), including the ones whose own
-// PersistentPreRunE replaces the root's (db compact, diagnostics, mcp, the
-// hooks…), and before lookupRunTrigger's first open. internal/* tests never
-// install it, so they stay plaintext.
+// secretBackend builds the store of the accounts' sign-ins, which takes its
+// key from the source wireKeySource installs. A var so tests swap it, as
+// keyStore (withTestKeyStore).
+var secretBackend = func() secretstore.Backend { return db.NewSecretBackend(nil) }
+
+// wireKeySource installs keyStore as every opener's key source, and the
+// sign-in store. It runs for every command (cobra.OnInitialize), including
+// the ones whose own PersistentPreRunE replaces the root's (db compact,
+// diagnostics, mcp, the hooks…), and before lookupRunTrigger's first open.
+// internal/* tests never install it, so they stay plaintext.
 func wireKeySource() {
+	secretstore.SetBackend(secretBackend())
 	if s := keyStore(); s != nil {
 		db.SetKeySource(s)
 		return

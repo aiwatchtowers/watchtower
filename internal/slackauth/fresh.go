@@ -1,7 +1,7 @@
 // Package slackauth keeps Slack user tokens fresh: every token reader goes
 // through LoadFresh, which refreshes a rotated token under the account's
 // per-account flock (slack.TokenStore.Lock) and repairs an account row whose
-// app ids lag behind its token file.
+// app ids lag behind its saved token.
 package slackauth
 
 import (
@@ -88,7 +88,7 @@ func LoadFreshHeld(ctx context.Context, store *slack.TokenStore, database *db.DB
 
 // freshLocked is LoadFresh's slow path: under the lock (taken here unless
 // the caller holds it) it re-reads the file and the row, repairs the row,
-// and refreshes if the token is still due.
+// and refreshes if the token is still due and its successor can be saved.
 func freshLocked(ctx context.Context, store *slack.TokenStore, database *db.DB, accountID int64, refresh Refresher, now func() time.Time, held bool) (*slack.Token, error) {
 	if !held {
 		lockCtx, cancel := context.WithTimeout(ctx, lockWait)
@@ -130,6 +130,10 @@ func freshLocked(ctx context.Context, store *slack.TokenStore, database *db.DB, 
 	// The lock can be taken after the caller gave up: start nothing then.
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	// Before the one-use refresh token is spent: its successor must be savable.
+	if err := store.CheckWritable(); err != nil {
+		return nil, fmt.Errorf("slack account %d is not refreshed, the new token could not be saved: %w", accountID, err)
 	}
 	refreshCtx, cancelRefresh := context.WithTimeout(context.WithoutCancel(ctx), refreshTimeout)
 	defer cancelRefresh()
@@ -248,7 +252,7 @@ func expiryDue(expiry time.Time, ahead time.Duration, refreshedAt, now time.Time
 	return refreshedAt.Before(expiry.Add(-ahead))
 }
 
-// rowNeedsRepair reports whether the token file names an app the row does
+// rowNeedsRepair reports whether the saved token names an app the row does
 // not (the crash window between a connect's token save and its row update,
 // A6). Only non-empty file values count: files written before client and app
 // ids were recorded carry none, and an empty value never overwrites the row.
@@ -259,7 +263,7 @@ func rowNeedsRepair(row db.SlackAccount, tok *slack.Token) bool {
 	return tok.AppID != "" && tok.ClientID == row.ClientID && tok.AppID != row.AppID
 }
 
-// repairRow copies the token file's non-empty client and app ids onto the
+// repairRow copies the saved token's non-empty client and app ids onto the
 // row when they differ (rowNeedsRepair); the file is the truth (A6).
 func repairRow(database *db.DB, row db.SlackAccount, tok *slack.Token) error {
 	if !rowNeedsRepair(row, tok) {

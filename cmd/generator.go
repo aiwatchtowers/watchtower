@@ -27,6 +27,7 @@ import (
 	"watchtower/internal/providers"
 	"watchtower/internal/providers/caps"
 	"watchtower/internal/providers/transport"
+	"watchtower/internal/secretstore"
 	"watchtower/internal/sessions"
 	"watchtower/internal/tools"
 )
@@ -409,7 +410,7 @@ func quickConnectionsOn(surface string) bool {
 // chat: a DB-open error or a ListEnabledExternalConnections error is logged
 // and yields zero external servers (chat keeps working with only its built-in
 // tools); a per-connection secret-load error is logged and just skips that
-// one connection, so one owner's corrupted secret file can't take down every
+// one connection, so one owner's corrupted saved secret can't take down every
 // other connection's tools. An OAuth connection degrades the same way on a
 // refresh failure: the row is marked status="revoked" when only a new
 // sign-in can fix it (ErrInvalidGrant, ErrNoRefreshToken, ErrClientRejected,
@@ -722,8 +723,8 @@ var lockOAuthSecret = func(ctx context.Context, store *externalmcp.SecretStore) 
 // applyOAuthCredentials verifies or refreshes an OAuth connection's grant and
 // puts the resulting bearer token on server. It reports whether the connection
 // may be used for this launch; false means "skip this one" and the reason has
-// already been logged and, unless the grant was removed meanwhile, recorded
-// on the row.
+// already been logged and, unless the grant was removed meanwhile or cannot be read
+// now, recorded on the row.
 //
 // The load→refresh→save runs under the secret's cross-process lock, and the
 // secret is re-read once the lock is held: every chat launch is its own
@@ -759,6 +760,10 @@ func applyOAuthCredentials(
 	}
 	defer unlock()
 	secret, err := store.Load()
+	if errors.Is(err, secretstore.ErrUnavailable) {
+		log.Printf("external connection %d (%s): re-reading secret, skipping: %v", c.ID, c.Name, err)
+		return false // the grant may be fine: nothing on the row
+	}
 	if err != nil {
 		return fail("error", "re-reading secret", err)
 	}
@@ -768,7 +773,16 @@ func applyOAuthCredentials(
 		return false
 	}
 
-	changed, err := mcpoauth.EnsureFresh(context.Background(), secret.OAuth, externalMCPNow())
+	now := externalMCPNow()
+	if mcpoauth.RefreshDue(secret.OAuth, now) {
+		// Before the one-use refresh token is spent, not after. Unlike a secret
+		// that cannot be read now, this goes on the row: the saved token is
+		// expired, so the connection is down until the store can save again.
+		if err := store.CheckWritable(); err != nil {
+			return fail("error", "token not refreshed, the new one could not be saved", err)
+		}
+	}
+	changed, err := mcpoauth.EnsureFresh(context.Background(), secret.OAuth, now)
 	if err != nil {
 		return fail(refreshFailureStatus(err), "token refresh failed", err)
 	}
@@ -778,7 +792,11 @@ func applyOAuthCredentials(
 	headers["Authorization"] = "Bearer " + secret.OAuth.AccessToken
 
 	if changed {
-		if err := store.Save(secret); err != nil {
+		err := store.Save(secret)
+		if err != nil {
+			err = store.Save(secret)
+		}
+		if err != nil {
 			// The server has likely rotated the stored refresh token away, so
 			// this is a sign-in-again state; a server that does not rotate
 			// lets the next launch refresh again and flip the row back to ok.

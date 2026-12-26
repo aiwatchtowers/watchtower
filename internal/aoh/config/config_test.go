@@ -28,6 +28,8 @@ import (
 	"watchtower/internal/hub/transport/memfake"
 	"watchtower/internal/logcanary"
 	"watchtower/internal/prompts"
+	"watchtower/internal/secretstore"
+	"watchtower/internal/secretstore/secretstoretest"
 )
 
 func TestMain(m *testing.M) {
@@ -35,6 +37,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
 		os.Exit(1)
 	}
+	secretstore.SetBackend(secretstoretest.New())
 	os.Exit(m.Run())
 }
 

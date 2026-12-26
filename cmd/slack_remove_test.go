@@ -18,26 +18,27 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/policy/policytest"
+	"watchtower/internal/secretstore/secretstoretest"
 	watchtowerslack "watchtower/internal/slack"
 	"watchtower/internal/slackauth"
 )
 
 // revokeFake is a Slack server that records auth.revoke calls and whether the
-// token file still existed when each one arrived.
+// token still existed when each one arrived.
 type revokeFake struct {
-	mu          sync.Mutex
-	auths       []string
-	fileExisted []bool
+	mu           sync.Mutex
+	auths        []string
+	tokenExisted []bool
 }
 
-func (f *revokeFake) serve(t *testing.T, tokenPath string, status int, body string) {
+func (f *revokeFake) serve(t *testing.T, store *watchtowerslack.TokenStore, status int, body string) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, statErr := os.Stat(tokenPath)
+		existed := secretstoretest.Has(t, store)
 		f.mu.Lock()
 		if r.URL.Path == "/auth.revoke" {
 			f.auths = append(f.auths, r.Header.Get("Authorization"))
-			f.fileExisted = append(f.fileExisted, statErr == nil)
+			f.tokenExisted = append(f.tokenExisted, existed)
 		}
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
@@ -79,7 +80,7 @@ func accountStatus(t *testing.T, cfg *config.Config, id int64) string {
 func TestSlackRemove_RevokesBeforeDelete(t *testing.T) {
 	cfg, store, id := setupSlackRemove(t)
 	fake := &revokeFake{}
-	fake.serve(t, store.Path(), http.StatusOK, `{"ok":true,"revoked":true}`)
+	fake.serve(t, store, http.StatusOK, `{"ok":true,"revoked":true}`)
 
 	out := &bytes.Buffer{}
 	cmd := &cobra.Command{}
@@ -87,8 +88,8 @@ func TestSlackRemove_RevokesBeforeDelete(t *testing.T) {
 	require.NoError(t, runSlackRemove(cmd, []string{"1"}))
 
 	assert.Equal(t, []string{"Bearer xoxp-acme"}, fake.auths, "exactly one auth.revoke with the account's token")
-	assert.Equal(t, []bool{true}, fake.fileExisted, "the token file was still there when Slack was called")
-	assert.False(t, store.Exists())
+	assert.Equal(t, []bool{true}, fake.tokenExisted, "the token was still there when Slack was called")
+	assert.False(t, secretstoretest.Has(t, store))
 	assert.Equal(t, "removed", accountStatus(t, cfg, id))
 	assert.NotContains(t, out.String(), "did not confirm")
 }
@@ -105,7 +106,7 @@ func TestSlackRemove_RevokeFailureStillRemoves(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cfg, store, id := setupSlackRemove(t)
 			fake := &revokeFake{}
-			fake.serve(t, store.Path(), tc.status, tc.body)
+			fake.serve(t, store, tc.status, tc.body)
 
 			out := &bytes.Buffer{}
 			cmd := &cobra.Command{}
@@ -113,7 +114,7 @@ func TestSlackRemove_RevokeFailureStillRemoves(t *testing.T) {
 			require.NoError(t, runSlackRemove(cmd, []string{"1"}))
 
 			assert.Len(t, fake.auths, 1)
-			assert.False(t, store.Exists())
+			assert.False(t, secretstoretest.Has(t, store))
 			assert.Equal(t, "removed", accountStatus(t, cfg, id))
 			assert.Contains(t, out.String(), "Slack did not confirm the token was revoked; it may stay valid until a workspace admin removes the app")
 		})
@@ -122,14 +123,14 @@ func TestSlackRemove_RevokeFailureStillRemoves(t *testing.T) {
 
 func TestSlackRemove_UnreadableTokenFileWarnsAndRemoves(t *testing.T) {
 	cfg, store, id := setupSlackRemove(t)
-	require.NoError(t, os.WriteFile(store.Path(), []byte("{not json"), 0o600))
+	require.NoError(t, store.Item.Save([]byte("{not json")))
 
 	out := &bytes.Buffer{}
 	cmd := &cobra.Command{}
 	cmd.SetOut(out)
 	require.NoError(t, runSlackRemove(cmd, []string{"1"}))
 
-	assert.False(t, store.Exists())
+	assert.False(t, secretstoretest.Has(t, store))
 	assert.Equal(t, "removed", accountStatus(t, cfg, id))
 	assert.Contains(t, out.String(), "Slack did not confirm the token was revoked")
 }
@@ -153,7 +154,7 @@ func TestSlackRemove_NoTokenFileIsSilent(t *testing.T) {
 func TestSlackRemove_CancelsScheduledPurge(t *testing.T) {
 	cfg, store, id := setupSlackRemove(t)
 	fake := &revokeFake{}
-	fake.serve(t, store.Path(), http.StatusOK, `{"ok":true,"revoked":true}`)
+	fake.serve(t, store, http.StatusOK, `{"ok":true,"revoked":true}`)
 	database, err := db.Open(cfg.DBPath())
 	require.NoError(t, err)
 	_, err = database.ScheduleAccountPurge("slack", id, "lease", "2026-10-24T12:00:00Z")
@@ -177,7 +178,7 @@ func TestSlackRemove_CancelsScheduledPurge(t *testing.T) {
 func TestSlackRemove_SaysWhenDataGoesAndLogsRevokeFailure(t *testing.T) {
 	_, store, _ := setupSlackRemove(t)
 	fake := &revokeFake{}
-	fake.serve(t, store.Path(), http.StatusOK, `{"ok":true,"revoked":false}`)
+	fake.serve(t, store, http.StatusOK, `{"ok":true,"revoked":false}`)
 
 	out, errOut := &bytes.Buffer{}, &bytes.Buffer{}
 	cmd := &cobra.Command{}
@@ -215,7 +216,7 @@ func TestSlackRevokeWarning_MatchesDesktopModel(t *testing.T) {
 func TestSlackRemove_RetryKeepsTheRemovedAccountsPurgeRow(t *testing.T) {
 	cfg, store, id := setupSlackRemove(t)
 	fake := &revokeFake{}
-	fake.serve(t, store.Path(), http.StatusOK, `{"ok":true,"revoked":true}`)
+	fake.serve(t, store, http.StatusOK, `{"ok":true,"revoked":true}`)
 	cmd := &cobra.Command{}
 	cmd.SetOut(&bytes.Buffer{})
 	require.NoError(t, runSlackRemove(cmd, []string{"1"}))
@@ -238,6 +239,59 @@ func TestSlackRemove_RetryKeepsTheRemovedAccountsPurgeRow(t *testing.T) {
 	assert.Equal(t, "2026-10-24T12:00:00Z", open[0].DueAt)
 }
 
+// A remove that dies in its network calls (a crash, a spent hub tick) leaves
+// no purge at the old due date: the schedule is cancelled before them.
+func TestSlackRemove_CancelsThePurgeBeforeTheRevoke(t *testing.T) {
+	cfg, _, id := setupSlackRemove(t)
+	database, err := db.Open(cfg.DBPath())
+	require.NoError(t, err)
+	defer database.Close()
+	_, err = database.ScheduleAccountPurge("slack", id, "lease", "2026-10-24T12:00:00Z")
+	require.NoError(t, err)
+
+	open := -1
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		purges, err := database.ListAccountPurges(true)
+		assert.NoError(t, err)
+		open = len(purges)
+		_, _ = w.Write([]byte(`{"ok":true,"revoked":true}`))
+	}))
+	defer srv.Close()
+	old := slackRevokeAPIURL
+	slackRevokeAPIURL = srv.URL + "/"
+	defer func() { slackRevokeAPIURL = old }()
+
+	require.NoError(t, removeSlackAccount(context.Background(), cfg, database, id, false, &bytes.Buffer{}, &bytes.Buffer{}))
+	assert.Zero(t, open, "purges scheduled when the revoke was sent (-1: none was sent)")
+}
+
+// Another remove that ends while this one is about to take the lock counts:
+// the due date its account got since stays.
+func TestSlackRemove_ReadsTheStatusUnderTheLock(t *testing.T) {
+	cfg, store, id := setupSlackRemove(t)
+	fake := &revokeFake{}
+	fake.serve(t, store, http.StatusOK, `{"ok":true,"revoked":true}`)
+	database, err := db.Open(cfg.DBPath())
+	require.NoError(t, err)
+	defer database.Close()
+	remove := func(ctx context.Context) error {
+		return removeSlackAccount(ctx, cfg, database, id, false, &bytes.Buffer{}, &bytes.Buffer{})
+	}
+	ctx := &hookedContext{Context: context.Background()}
+	other := func() {
+		assert.NoError(t, remove(context.Background()))
+		_, err := database.ScheduleAccountPurge("slack", id, "lease", "2026-10-24T12:00:00Z")
+		assert.NoError(t, err)
+	}
+	ctx.hook.Store(&other)
+	require.NoError(t, remove(ctx))
+
+	open, err := database.ListAccountPurges(true)
+	require.NoError(t, err)
+	assert.Len(t, open, 1, "the removed account's own purge")
+	assert.Len(t, fake.auths, 1)
+}
+
 // A rotating token whose access token is due is refreshed inside the remove's
 // locked section before the revoke, so Slack revokes a token it still
 // accepts (review m8); a failed refresh still revokes what the file holds.
@@ -257,7 +311,7 @@ func TestSlackRemove_RefreshesADueTokenBeforeRevoke(t *testing.T) {
 				ExpiresAt: time.Now().Add(-time.Minute), ClientID: "111.222",
 			}))
 			fake := &revokeFake{}
-			fake.serve(t, store.Path(), http.StatusOK, `{"ok":true,"revoked":true}`)
+			fake.serve(t, store, http.StatusOK, `{"ok":true,"revoked":true}`)
 			original := slackTokenRefresher
 			slackTokenRefresher = func() slackauth.Refresher {
 				return func(context.Context, string, string) (slackauth.Refreshed, error) {
@@ -272,9 +326,9 @@ func TestSlackRemove_RefreshesADueTokenBeforeRevoke(t *testing.T) {
 			database, err := db.Open(cfg.DBPath())
 			require.NoError(t, err)
 			defer database.Close()
-			require.NoError(t, removeSlackAccount(context.Background(), cfg, database, id, &bytes.Buffer{}, &bytes.Buffer{}))
+			require.NoError(t, removeSlackAccount(context.Background(), cfg, database, id, false, &bytes.Buffer{}, &bytes.Buffer{}))
 			assert.Equal(t, []string{tc.wantRevoked}, fake.auths)
-			assert.False(t, store.Exists(), "the token file is deleted")
+			assert.False(t, secretstoretest.Has(t, store), "the token file is deleted")
 		})
 	}
 }

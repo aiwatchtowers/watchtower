@@ -5,7 +5,7 @@ Press **Connect with Claude** (or Codex) in **Connections → Quick Connections*
 ## What you get
 
 - The tool's read-only MCP tools in the chat and in automations; a tool the server marks as a write stays off ([Quick Connections](../features/quick-connections.md)).
-- Keys kept in a private file on your Mac, never in the database or on a command line.
+- Keys sealed inside Watchtower's database, never on a command line.
 
 ## Before you start
 

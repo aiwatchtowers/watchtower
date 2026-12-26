@@ -13,7 +13,6 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/dbencrypt"
-	"watchtower/internal/dbkey"
 )
 
 var (
@@ -94,15 +93,6 @@ const (
 	encryptSentenceRestoreUnfinished = "A restore of the unencrypted copy did not finish. Run `watchtower db encrypt --restore-plaintext` to finish it, or open the Watchtower app."
 )
 
-// encryptKeyStore is the process's key store, or one with no Keychain (a
-// build with no key source: nothing is minted, the step reads no_keychain).
-func encryptKeyStore() *dbkey.Store {
-	if s := keyStore(); s != nil {
-		return s
-	}
-	return dbkey.NewStore(nil)
-}
-
 func runDBEncrypt(cmd *cobra.Command, _ []string) error {
 	if dbEncryptFlagRestore {
 		return runDBEncryptRestore(cmd)
@@ -119,7 +109,7 @@ func runDBEncrypt(cmd *cobra.Command, _ []string) error {
 		return encryptSetupFailed(out, err)
 	}
 	dir := filepath.Dir(cfg.DBPath())
-	opts := dbencrypt.Options{Store: encryptKeyStore(), Version: Version, Force: dbEncryptFlagForce}
+	opts := dbencrypt.Options{Store: keyStore(), Version: Version, Force: dbEncryptFlagForce}
 	if dbEncryptFlagCheck {
 		c, err := encryptCheckDir(dir, opts)
 		if err != nil {
@@ -399,7 +389,7 @@ func runDBEncryptRestore(cmd *cobra.Command) error {
 	}
 	ctx, cancel := notifyShutdownContext(cmd.Context(), stderrLogf)
 	defer cancel()
-	opts := dbencrypt.Options{Store: encryptKeyStore(), Version: Version}
+	opts := dbencrypt.Options{Store: keyStore(), Version: Version}
 	res, err := encryptRestore(ctx, filepath.Dir(cfg.DBPath()), opts)
 	if err != nil {
 		return reportRestoreFailure(out, res, classifyRestoreError(res, err))

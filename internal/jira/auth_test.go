@@ -1,10 +1,10 @@
 package jira
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
+
+	"watchtower/internal/secretstore/secretstoretest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -15,7 +15,7 @@ func TestTokenStore_CRUD(t *testing.T) {
 	store := NewTokenStore(dir, 1)
 
 	// Initially does not exist.
-	assert.False(t, store.Exists())
+	assert.False(t, secretstoretest.Has(t, store))
 
 	_, err := store.Load()
 	assert.Error(t, err)
@@ -30,7 +30,7 @@ func TestTokenStore_CRUD(t *testing.T) {
 		Expiry:       time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
 	}
 	require.NoError(t, store.Save(token))
-	assert.True(t, store.Exists())
+	assert.True(t, secretstoretest.Has(t, store))
 
 	// Load.
 	loaded, err := store.Load()
@@ -41,52 +41,10 @@ func TestTokenStore_CRUD(t *testing.T) {
 
 	// Delete.
 	require.NoError(t, store.Delete())
-	assert.False(t, store.Exists())
+	assert.False(t, secretstoretest.Has(t, store))
 
 	// Delete non-existent is OK.
 	require.NoError(t, store.Delete())
-}
-
-func TestTokenStore_Path(t *testing.T) {
-	store := NewTokenStore("/tmp/test-workspace", 1)
-	assert.Equal(t, filepath.Join("/tmp/test-workspace", "jira_token_1.json"), store.Path())
-}
-
-func TestTokenStore_SaveCreatesDirectory(t *testing.T) {
-	dir := t.TempDir()
-	subDir := filepath.Join(dir, "sub", "dir")
-	store := NewTokenStore(subDir, 1)
-
-	token := &OAuthToken{AccessToken: "test"}
-	require.NoError(t, store.Save(token))
-
-	_, err := os.Stat(filepath.Join(subDir, "jira_token_1.json"))
-	assert.NoError(t, err)
-}
-
-// TestTokenStore_SaveIsAtomic: a save replaces the file by rename (a new
-// inode — a reader holding the old file never sees a partial write), keeps
-// it 0600 and leaves no temp file behind.
-func TestTokenStore_SaveIsAtomic(t *testing.T) {
-	dir := t.TempDir()
-	store := NewTokenStore(dir, 1)
-	require.NoError(t, store.Save(&OAuthToken{AccessToken: "first"}))
-	before, err := os.Stat(store.Path())
-	require.NoError(t, err)
-
-	require.NoError(t, store.Save(&OAuthToken{AccessToken: "second"}))
-	after, err := os.Stat(store.Path())
-	require.NoError(t, err)
-
-	assert.False(t, os.SameFile(before, after), "the token file is replaced, not rewritten in place")
-	assert.Equal(t, os.FileMode(0o600), after.Mode().Perm())
-	loaded, err := store.Load()
-	require.NoError(t, err)
-	assert.Equal(t, "second", loaded.AccessToken)
-	entries, err := os.ReadDir(dir)
-	require.NoError(t, err)
-	require.Len(t, entries, 1, "no temp file is left behind")
-	assert.Equal(t, "jira_token_1.json", entries[0].Name())
 }
 
 func TestOAuthToken_IsExpired(t *testing.T) {

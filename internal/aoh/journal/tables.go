@@ -1199,6 +1199,7 @@ var Tables = map[string]TableSpec{
 	"orchestrator_turns":        {Class: Never}, // Watchman orchestrator chat
 	"orchestrator_undo":         {Class: Never}, // Watchman orchestrator chat
 	"orchestrator_answers":      {Class: Never}, // Watchman orchestrator, workbench asks
+	"account_secrets":           {Class: Never}, // sealed sign-ins: the key stays on the Mac
 	"browser_grants":            {Class: Never}, // agent browser, workbench sessions
 	"browser_logins":            {Class: Never}, // agent browser saved cookies: private
 	"browser_sign_ins":          {Class: Never}, // agent browser sign-in asks
@@ -1213,6 +1214,7 @@ var Tables = map[string]TableSpec{
 	"meeting_transcripts":       {Class: Never}, // transcripts, audio paths and chapters (MEETPRIV)
 	"pending_transcripts":       {Class: Never}, // transcripts (MEETPRIV)
 	"transcripts_fts":           {Class: Never}, // transcript search index (MEETPRIV)
+	"transcripts_prefix_fts":    {Class: Never}, // transcript word index, private recordings included (MEETPRIV)
 	"voice_imports":             {Class: Never}, // voice prints (MEETPRIV)
 	"voice_label_queue":         {Class: Never}, // voice prints (MEETPRIV)
 	"voice_prints":              {Class: Never}, // voice prints (MEETPRIV)

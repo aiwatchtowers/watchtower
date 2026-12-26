@@ -25,6 +25,7 @@ import (
 	"watchtower/internal/linear"
 	"watchtower/internal/policy/policytest"
 	"watchtower/internal/purge"
+	"watchtower/internal/secretstore/secretstoretest"
 	watchtowerslack "watchtower/internal/slack"
 	"watchtower/internal/slackconnect"
 )
@@ -63,7 +64,7 @@ func TestSlackLoginDuringPurge_Refused(t *testing.T) {
 		&auth.OAuthResult{AccessToken: "xoxp-new"}, false, "", &bytes.Buffer{})
 	require.ErrorIs(t, err, errLoginDuringPurge)
 	assert.Contains(t, err.Error(), "watchtower accounts purges")
-	assert.False(t, watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id).Exists())
+	assert.False(t, secretstoretest.Has(t, watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id)))
 	acct, err := database.GetSlackAccount(id)
 	require.NoError(t, err)
 	assert.Empty(t, acct.TeamID, "the row is not touched")
@@ -89,7 +90,7 @@ func TestGoogleLoginDuringPurge_Refused(t *testing.T) {
 	cmd.SetContext(context.Background())
 	_, _, err = googleLoginConsent(cmd, cfg, database, id, calendar.GoogleOAuthConfig{}, nil, true, false, false)
 	require.ErrorIs(t, err, errLoginDuringPurge)
-	assert.False(t, calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id).Exists())
+	assert.False(t, secretstoretest.Has(t, calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id)))
 }
 
 func TestJiraLoginDuringPurge_Refused(t *testing.T) {
@@ -106,7 +107,7 @@ func TestJiraLoginDuringPurge_Refused(t *testing.T) {
 	_, err = connectJiraAccount(cmd, cfg, database, id, jira.JiraOAuthConfig{}, false, &jira.OAuthToken{AccessToken: "new"},
 		jira.CloudResource{ID: "c1", URL: "https://acme.example.com", Name: "acme"}, false, "")
 	require.ErrorIs(t, err, errLoginDuringPurge)
-	assert.False(t, jira.NewTokenStore(cfg.WorkspaceDir(), id).Exists())
+	assert.False(t, secretstoretest.Has(t, jira.NewTokenStore(cfg.WorkspaceDir(), id)))
 	acct, err := database.GetJiraAccount(id)
 	require.NoError(t, err)
 	assert.Empty(t, acct.CloudID, "the row is not touched")
@@ -141,7 +142,7 @@ func TestLinearAddDuringPurge_RevivalRefused(t *testing.T) {
 
 	_, _, err = connectLinearAccount(context.Background(), cfg, database, &linear.Token{AccessToken: "new"}, "", linearTie{})
 	require.ErrorIs(t, err, errLoginDuringPurge)
-	assert.False(t, linear.NewTokenStore(cfg.WorkspaceDir(), first).Exists())
+	assert.False(t, secretstoretest.Has(t, linear.NewTokenStore(cfg.WorkspaceDir(), first)))
 	a, err := database.GetLinearAccount(first)
 	require.NoError(t, err)
 	assert.Equal(t, "removed", a.Status)
@@ -149,7 +150,7 @@ func TestLinearAddDuringPurge_RevivalRefused(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, accounts, 2)
 	assert.Equal(t, "removed", accounts[1].Status)
-	assert.False(t, linear.NewTokenStore(cfg.WorkspaceDir(), accounts[1].ID).Exists())
+	assert.False(t, secretstoretest.Has(t, linear.NewTokenStore(cfg.WorkspaceDir(), accounts[1].ID)))
 }
 
 // onLoginPurgeCheck runs fn right after the nth refuseLoginDuringPurge of
@@ -267,7 +268,7 @@ func TestSlackLoginPurgeDeletesBeforeLogin_NoTokenLeft(t *testing.T) {
 	p := openPurge(t, database, "slack", id)
 	_, err = database.FinishAccountPurge(p.ID, "slack", id)
 	require.NoError(t, err)
-	assert.False(t, watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id).Exists(), "no token left")
+	assert.False(t, secretstoretest.Has(t, watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id)), "no token left")
 	assert.Equal(t, "purged", rowStatus(t, database, "slack_accounts", id))
 }
 
@@ -281,14 +282,14 @@ func TestSlackLoginPurgeStartsAfterLockedCheck_Refused(t *testing.T) {
 	_, err := connectSlackAccount(context.Background(), cfg, database, id,
 		&auth.OAuthResult{AccessToken: "xoxp-new"}, false, "", &bytes.Buffer{})
 	require.ErrorIs(t, err, errLoginDuringPurge)
-	assert.False(t, watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id).Exists(), "the login dropped its token")
+	assert.False(t, secretstoretest.Has(t, watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id)), "the login dropped its token")
 	assert.Empty(t, accessOKAt(t, database, "slack_accounts", id), "no access stamped")
 
 	done, err := purge.Run(context.Background(), database, cfg.WorkspaceDir(), openPurge(t, database, "slack", id),
 		purge.Rules(true, func(string) bool { return true }), time.Hour)
 	require.NoError(t, err)
 	require.True(t, done)
-	assert.False(t, watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id).Exists())
+	assert.False(t, secretstoretest.Has(t, watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id)))
 	assert.Equal(t, "purged", rowStatus(t, database, "slack_accounts", id))
 }
 
@@ -306,7 +307,7 @@ func TestSlackLoginPurgeFinishedSinceFirstCheck_RefusedBeforeWrites(t *testing.T
 	_, err := connectSlackAccount(context.Background(), cfg, database, id,
 		&auth.OAuthResult{AccessToken: "xoxp-new"}, false, "", &bytes.Buffer{})
 	require.ErrorIs(t, err, errLoginDuringPurge)
-	assert.False(t, watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id).Exists(), "nothing written")
+	assert.False(t, secretstoretest.Has(t, watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id)), "nothing written")
 	assert.Equal(t, "purged", rowStatus(t, database, "slack_accounts", id))
 }
 
@@ -367,7 +368,7 @@ func TestWriteSlackGrantPurgeStartsAfterCheck_Refused(t *testing.T) {
 	assert.Contains(t, err.Error(), "is being deleted")
 	assert.Equal(t, before, accessOKAt(t, env.db, "slack_accounts", env.id), "no access stamped")
 	assert.Equal(t, "running", openPurge(t, env.db, "slack", env.id).State)
-	assert.False(t, watchtowerslack.NewTokenStore(env.cfg.WorkspaceDir(), env.id).Exists(), "the login dropped its token")
+	assert.False(t, secretstoretest.Has(t, watchtowerslack.NewTokenStore(env.cfg.WorkspaceDir(), env.id)), "the login dropped its token")
 }
 
 // Jira OAuth: a purge that starts and finishes between the check and the ok
@@ -390,7 +391,7 @@ func TestJiraLoginPurgeRunsToDoneAfterCheck_RefusedAndFilesDropped(t *testing.T)
 	_, err = connectJiraAccount(cmd, cfg, database, id, jira.JiraOAuthConfig{}, false, &jira.OAuthToken{AccessToken: "new"},
 		jira.CloudResource{ID: "c1", URL: "https://acme.example.com", Name: "acme"}, false, "")
 	require.ErrorIs(t, err, errLoginDuringPurge)
-	assert.False(t, jira.NewTokenStore(cfg.WorkspaceDir(), id).Exists(), "the refused login dropped its token")
+	assert.False(t, secretstoretest.Has(t, jira.NewTokenStore(cfg.WorkspaceDir(), id)), "the refused login dropped its token")
 	acct, err := database.GetJiraAccount(id)
 	require.NoError(t, err)
 	assert.Equal(t, "purged", acct.Status)
@@ -410,7 +411,7 @@ func TestJiraAPITokenReauthPurgeStartsAfterCheck_Refused(t *testing.T) {
 	cmd, out := newTokenCmd(t, jiraLoginCmd, map[string]string{"api-token-stdin": "true"}, "ATATT-next-token-not-real") // leak-check:allow
 	err := runJiraLogin(cmd, nil)
 	require.ErrorIs(t, err, errLoginDuringPurge, out.String())
-	assert.False(t, jira.NewTokenStore(h.cfg.WorkspaceDir(), a.ID).Exists(), "the refused login dropped the token")
+	assert.False(t, secretstoretest.Has(t, jira.NewTokenStore(h.cfg.WorkspaceDir(), a.ID)), "the refused login dropped the token")
 	assert.Equal(t, before, accessOKAt(t, h.database, "jira_accounts", a.ID), "no access stamped")
 	assert.Equal(t, "running", openPurge(t, h.database, "jira", a.ID).State)
 }
@@ -434,7 +435,7 @@ func TestLinearReloginPurgeStartsAfterCheck_RefusedAndFilesDropped(t *testing.T)
 	require.NoError(t, err)
 	assert.Equal(t, acct.OrgName, after.OrgName, "a refusal leaves the workspace")
 	assert.Equal(t, acct.OwnerUserID, after.OwnerUserID, "a refusal leaves the owner")
-	assert.False(t, linear.NewTokenStore(cfg.WorkspaceDir(), id).Exists(), "the refused login dropped the token")
+	assert.False(t, secretstoretest.Has(t, linear.NewTokenStore(cfg.WorkspaceDir(), id)), "the refused login dropped the token")
 	assert.Equal(t, before, accessOKAt(t, database, "linear_accounts", id), "no access stamped")
 	assert.Equal(t, "running", openPurge(t, database, "linear", id).State)
 }
@@ -453,7 +454,7 @@ func TestLinearRevivePurgeStartsAfterCheck_Refused(t *testing.T) {
 
 	_, _, err = connectLinearAccount(context.Background(), cfg, database, &linear.Token{AccessToken: "new"}, "", linearTie{})
 	require.ErrorIs(t, err, errLoginDuringPurge)
-	assert.False(t, linear.NewTokenStore(cfg.WorkspaceDir(), first).Exists(), "the refused revive dropped the token")
+	assert.False(t, secretstoretest.Has(t, linear.NewTokenStore(cfg.WorkspaceDir(), first)), "the refused revive dropped the token")
 	assert.Equal(t, "removed", rowStatus(t, database, "linear_accounts", first))
 	assert.Equal(t, "running", openPurge(t, database, "linear", first).State)
 }
@@ -470,7 +471,7 @@ func TestGoogleLoginPurgeRunsToDoneAfterCheck_RefusedAndFilesDropped(t *testing.
 
 	err = connectGoogleAccount(cmd, h.cfg, h.database, id, true, true, false)
 	require.ErrorIs(t, err, errLoginDuringPurge)
-	assert.False(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id).Exists(), "the refused login dropped its token")
+	assert.False(t, secretstoretest.Has(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id)), "the refused login dropped its token")
 	assert.Equal(t, "purged", rowStatus(t, h.database, "google_accounts", id), "not revived")
 	acct, err := h.database.GetGoogleAccount(id)
 	require.NoError(t, err)
@@ -492,7 +493,7 @@ func TestGoogleAddClientIDJSON_LatePurgeRefusalIsAResult(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, checkRejected, res.Result)
 	assert.Equal(t, "purge_running", res.Code)
-	assert.False(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id).Exists(), "the refused login dropped its token")
+	assert.False(t, secretstoretest.Has(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id)), "the refused login dropped its token")
 }
 
 // `company check google`: the late purge refusal is a rejected result too.
@@ -506,7 +507,7 @@ func TestCompanyCheckGoogle_LatePurgeRefusalIsAResult(t *testing.T) {
 
 	assert.Equal(t, checkRejected, res.Result)
 	assert.Equal(t, "purge_running", res.Code)
-	assert.False(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id).Exists(), "the refused login dropped its token")
+	assert.False(t, secretstoretest.Has(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id)), "the refused login dropped its token")
 }
 
 // `google add --client-id … --json`: a purge that starts and finishes after
@@ -525,7 +526,7 @@ func TestGoogleAddClientIDJSON_PurgeDoneSincePreflightRefusedBeforeWrites(t *tes
 	require.NoError(t, err)
 	assert.Equal(t, checkRejected, res.Result)
 	assert.Equal(t, "purge_running", res.Code)
-	assert.False(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id).Exists(), "no token written")
+	assert.False(t, secretstoretest.Has(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id)), "no token written")
 	acct, err := h.database.GetGoogleAccount(id)
 	require.NoError(t, err)
 	assert.Equal(t, "purged", acct.Status)
@@ -551,7 +552,7 @@ func TestCompanyCheckAtlassian_LatePurgeRefusalIsAResult(t *testing.T) {
 
 	assert.Equal(t, checkRejected, res.Result, res.Message)
 	assert.Equal(t, "purge_running", res.Code)
-	assert.False(t, jira.NewTokenStore(ws, id).Exists(), "the refused login dropped its token")
+	assert.False(t, secretstoretest.Has(t, jira.NewTokenStore(ws, id)), "the refused login dropped its token")
 }
 
 // Jira API-token re-auth, stale order: login A checks; a purge runs to its
@@ -603,7 +604,7 @@ func TestCompanyCheckAtlassian_PurgeDoneSincePreflightRefused(t *testing.T) {
 
 	assert.Equal(t, checkRejected, res.Result, res.Message)
 	assert.Equal(t, "purge_running", res.Code)
-	assert.False(t, jira.NewTokenStore(ws, id).Exists(), "nothing written")
+	assert.False(t, secretstoretest.Has(t, jira.NewTokenStore(ws, id)), "nothing written")
 	assert.Equal(t, "purged", rowStatus(t, h.database, "jira_accounts", id))
 }
 
@@ -622,7 +623,7 @@ func TestConnectJiraAccount_IdentityFromGrantBeforeSave(t *testing.T) {
 	var askedWith string
 	jiraFetchMyself = func(_ context.Context, token, _ string) (jira.Myself, error) {
 		askedWith = token
-		assert.False(t, jira.NewTokenStore(cfg.WorkspaceDir(), id).Exists(), "nothing saved before /myself")
+		assert.False(t, secretstoretest.Has(t, jira.NewTokenStore(cfg.WorkspaceDir(), id)), "nothing saved before /myself")
 		return jira.Myself{AccountID: "557058:bbbb"}, nil
 	}
 
@@ -664,7 +665,7 @@ func TestConnectJiraAccount_RefusedKeepsOldOwner(t *testing.T) {
 	acct, err := database.GetJiraAccount(id)
 	require.NoError(t, err)
 	assert.Equal(t, "557058:old", acct.OwnerAccountID, "the old owner stays")
-	assert.False(t, jira.NewTokenStore(cfg.WorkspaceDir(), id).Exists(), "the refused login dropped its token")
+	assert.False(t, secretstoretest.Has(t, jira.NewTokenStore(cfg.WorkspaceDir(), id)), "the refused login dropped its token")
 }
 
 // The PKCE connect (Re-login, a connect link or code, the company chain):
@@ -682,7 +683,7 @@ func TestWriteConnectedAccount_PurgeDoneSinceSignInOpenedRefused(t *testing.T) {
 
 	_, _, err := writeConnectedAccount(context.Background(), env.cfg, env.db, tgt, connGrant(connNewID), connectSince("", opened), io.Discard)
 	require.ErrorIs(t, err, errLoginDuringPurge)
-	assert.False(t, env.store(id).Exists(), "nothing written after the purge's delete")
+	assert.False(t, secretstoretest.Has(t, env.store(id)), "nothing written after the purge's delete")
 	assert.Equal(t, "purged", env.account(t, id).Status)
 
 	// A sign-in opened after that purge is a Re-login after it: written.
@@ -710,7 +711,7 @@ func TestRecordGoogleConnection_RefusedKeepsAnotherLoginsToken(t *testing.T) {
 	err = recordGoogleConnection(context.Background(), io.Discard, io.Discard, "", cfg, database, id, "",
 		googleLogin{token: &calendar.OAuthToken{AccessToken: "mine"}}, r)
 	require.ErrorIs(t, err, errLoginDuringPurge)
-	assert.True(t, store.Exists(), "another login's token stays")
+	assert.True(t, secretstoretest.Has(t, store), "another login's token stays")
 	acct, err := database.GetGoogleAccount(id)
 	require.NoError(t, err)
 	assert.Empty(t, acct.Email, "a refused login writes no connection")
@@ -723,7 +724,7 @@ func TestRecordGoogleConnection_RefusedKeepsAnotherLoginsToken(t *testing.T) {
 	err = recordGoogleConnection(context.Background(), io.Discard, io.Discard, "", cfg, database, own, "",
 		googleLogin{token: &calendar.OAuthToken{AccessToken: "mine"}}, r)
 	require.ErrorIs(t, err, errLoginDuringPurge)
-	assert.False(t, ownStore.Exists(), "this login's own token goes")
+	assert.False(t, secretstoretest.Has(t, ownStore), "this login's own token goes")
 }
 
 // googleReloginEnv is an existing Google row (Calendar and Gmail, address on
@@ -791,7 +792,7 @@ func TestGoogleLoginHoldsTokenLock_PurgeDeleteWaits(t *testing.T) {
 	assert.Equal(t, "ok", rowStatus(t, h.database, "google_accounts", id))
 
 	require.NoError(t, purge.DeleteSignInFiles(context.Background(), h.cfg.WorkspaceDir(), "google", id))
-	assert.False(t, store.Exists(), "once the lock is free the delete runs")
+	assert.False(t, secretstoretest.Has(t, store), "once the lock is free the delete runs")
 }
 
 // A refused Re-login of a legacy row not tied to a company drops the token
@@ -807,7 +808,7 @@ func TestGoogleLegacyUntiedReloginRefused_KeepsCredentialsFile(t *testing.T) {
 
 	err := connectGoogleAccount(cmd, h.cfg, h.database, id, true, true, false)
 	require.ErrorIs(t, err, errLoginDuringPurge)
-	assert.False(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id).Exists(), "the login dropped its token")
+	assert.False(t, secretstoretest.Has(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id)), "the login dropped its token")
 	got, err := creds.Load()
 	require.NoError(t, err, "the credentials file this login did not write stays")
 	assert.Equal(t, own, got)
@@ -835,7 +836,7 @@ func TestGoogleGrantCalendarRowPurgedDuringLookup_Refused(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, checkRejected, res.Result)
 	assert.Equal(t, "purge_running", res.Code)
-	assert.False(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), row).Exists(), "no token written")
+	assert.False(t, secretstoretest.Has(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), row)), "no token written")
 	acct, err := h.database.GetGoogleAccount(row)
 	require.NoError(t, err)
 	assert.Equal(t, "purged", acct.Status)
@@ -1016,6 +1017,6 @@ func TestSlackLoginOKWriteFails_NewRowKeepsNoToken(t *testing.T) {
 	_, err = connectSlackAccount(context.Background(), cfg, database, id,
 		&auth.OAuthResult{AccessToken: "xoxp-new"}, true, "", &bytes.Buffer{})
 	require.Error(t, err)
-	assert.False(t, watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id).Exists(), "no token left for the rolled-back row")
+	assert.False(t, secretstoretest.Has(t, watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id)), "no token left for the rolled-back row")
 	assert.Equal(t, "removed", rowStatus(t, database, "slack_accounts", id))
 }

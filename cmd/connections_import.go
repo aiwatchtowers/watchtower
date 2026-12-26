@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -31,7 +32,7 @@ var connectionsImportCmd = &cobra.Command{
 		"and why any of them cannot be imported. A variable a server names is read\n" +
 		"from this environment, else from your login shell's.\n" +
 		"With names, adds each as a Quick Connection — its env vars or headers go to\n" +
-		"the connection's private secret file — and enables it, which lists its tools\n" +
+		"the connection's saved secret — and enables it, which lists its tools\n" +
 		"(a server its config turned off is added disabled). An http server with no\n" +
 		"headers that cannot list its tools needs an OAuth sign-in:\n" +
 		"'watchtower connections oauth <id>'.",
@@ -192,8 +193,8 @@ func importNames(out, errOut io.Writer, cfg *config.Config, database *db.DB, can
 	return results
 }
 
-// importConnection adds c as a connection with its secret in the 0600 file
-// (the file needs the row's id, so the row is removed again when the secret
+// importConnection adds c as a connection with its secret in the sign-in
+// store (which needs the row's id, so both are removed again when the secret
 // cannot be saved), then enables it, which lists its tools — unless its
 // source config turned it off.
 func importConnection(out, errOut io.Writer, cfg *config.Config, database *db.DB, c externalmcp.ImportCandidate) connectionImportResultJSON {
@@ -207,9 +208,16 @@ func importConnection(out, errOut io.Writer, cfg *config.Config, database *db.DB
 	}
 	res.ID = id
 	if c.Secret != nil {
-		if err := externalmcp.NewSecretStore(cfg.WorkspaceDir(), id).Save(c.Secret); err != nil {
+		store := externalmcp.NewSecretStore(cfg.WorkspaceDir(), id)
+		if err := store.Save(c.Secret); err != nil {
 			res.Error = fmt.Sprintf("saving secret: %v", err)
-			if rmErr := database.RemoveExternalConnection(id); rmErr != nil {
+			rmErr := removeSignIn(context.Background(), store.Lock, func() error {
+				if err := store.Delete(); err != nil {
+					return err
+				}
+				return database.RemoveExternalConnection(id)
+			})
+			if rmErr != nil {
 				res.Error += fmt.Sprintf("; connection #%d was left without its secret and could not be removed: %v", id, rmErr)
 				return res
 			}

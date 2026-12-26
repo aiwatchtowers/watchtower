@@ -164,10 +164,10 @@ Entry points: OAuth redirects to loopback callbacks (state, PKCE in
 `internal/auth/pkce.go`); company bundles and setup links; owner-entered API tokens
 and IMAP/CalDAV passwords; MCP server OAuth discovery.
 
-Sinks: token files (0600 by owner decision, not the Keychain); argv and environment
+Sinks: the sealed `account_secrets` table (sign-ins, #994; a key file beside the database on Linux and unsigned builds); 0600 files (AI provider keys, chat connectors, company bundles); argv and environment
 of child processes; logs, crash output and temp files; prompt payloads.
 
-Strongest control: tokens in 0600 files; secrets and prompts passed over inherited
+Strongest control: sign-ins sealed under the database key; secrets and prompts passed over inherited
 pipes (`fsutil.AttachPayloads`, `/dev/fd/N`), never argv (CHAT-04, QC-03); logs carry
 ids and fingerprints only (FILES-01, `logredact`, `logcanary` guard tests).
 

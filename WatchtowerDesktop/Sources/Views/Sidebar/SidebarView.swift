@@ -231,18 +231,9 @@ struct SidebarView: View {
 
     @ViewBuilder
     private func badgeCount(for item: SidebarDestination) -> some View {
-        if item == .calendar {
-            if !connectedSources.calendar {
-                Image(systemName: "exclamationmark.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .help("Google is not connected — open Calendar to connect it")
-            }
-        } else {
-            let count = self.count(for: item)
-            if count > 0 {
-                capsuleBadge(count, color: Self.badgeColor(for: item, overdue: overdueTaskCount > 0))
-            }
+        let count = self.count(for: item)
+        if count > 0 {
+            capsuleBadge(count, color: Self.badgeColor(for: item, overdue: overdueTaskCount > 0))
         }
     }
 
@@ -467,18 +458,9 @@ struct SidebarView: View {
     }
 
     /// The rail's dot for an item, or nil for none — the menu's badge rule
-    /// without the number: Calendar's not-connected indicator, otherwise
-    /// `badgeColor` whenever the count is positive.
-    static func railDotColor(
-        for item: SidebarDestination,
-        count: Int,
-        overdue: Bool,
-        calendarConnected: Bool
-    ) -> Color? {
-        switch item {
-        case .calendar: calendarConnected ? nil : .orange
-        default: count > 0 ? badgeColor(for: item, overdue: overdue) : nil
-        }
+    /// without the number: `badgeColor` whenever the count is positive.
+    static func railDotColor(for item: SidebarDestination, count: Int, overdue: Bool) -> Color? {
+        count > 0 ? badgeColor(for: item, overdue: overdue) : nil
     }
 
     /// A rail icon's tooltip: the title, plus " · <count>" when there is one.
@@ -545,23 +527,14 @@ struct SidebarView: View {
 
     private func railButton(_ item: SidebarDestination) -> some View {
         let count = count(for: item)
-        let dot = Self.railDotColor(
-            for: item,
-            count: count,
-            overdue: overdueTaskCount > 0,
-            calendarConnected: connectedSources.calendar
-        )
-        var help = Self.railHelp(title: item.title, count: count)
-        if item == .calendar, !connectedSources.calendar {
-            help += " · Google is not connected"
-        }
+        let dot = Self.railDotColor(for: item, count: count, overdue: overdueTaskCount > 0)
         return Button {
             select(item)
         } label: {
             railIcon(item.icon, isSelected: selection == item, dot: dot)
         }
         .buttonStyle(.plain)
-        .help(help)
+        .help(Self.railHelp(title: item.title, count: count))
     }
 
     @ViewBuilder

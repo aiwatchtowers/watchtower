@@ -31,6 +31,7 @@ import (
 	"watchtower/internal/gittest"
 	"watchtower/internal/ownerconfirm"
 	"watchtower/internal/policy"
+	"watchtower/internal/secretstore"
 	"watchtower/internal/sessioncleanup"
 	"watchtower/internal/sessionhost"
 )
@@ -81,6 +82,10 @@ func TestMain(m *testing.M) {
 	// Keychain: no key source unless a test installs a fake store
 	// (withTestKeyStore), so every file a test creates stays plaintext.
 	keyStore = func() *dbkey.Store { return nil }
+	// Sign-ins are sealed under a fixed test key instead (testSignIns), on those plaintext
+	// databases.
+	secretBackend = func() secretstore.Backend { return newTestSignIns() }
+	secretstore.SetBackend(secretBackend())
 	// No cmd test runs the real claude or codex through the workbench
 	// install/removal runner: a test that needs them sets its own fake;
 	// one that forgets gets this error instead of the machine's CLI.
@@ -171,6 +176,7 @@ func TestMain(m *testing.M) {
 			kc.Fail("GetWrapped", dbkey.ErrLocked)
 			s := dbkey.NewStore(kc)
 			keyStore = func() *dbkey.Store { return s }
+			secretBackend = func() secretstore.Backend { return db.NewSecretBackend(nil) }
 		}
 		// The chat's leaf moved after compose, before the start commit.
 		if leaf := os.Getenv(composeLeafBeforeStartEnv); leaf != "" {

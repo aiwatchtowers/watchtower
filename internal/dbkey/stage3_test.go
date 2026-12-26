@@ -145,6 +145,19 @@ func TestResume_States(t *testing.T) {
 		}
 	})
 
+	t.Run("damaged dev pending key", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFile(t, dir, dbkey.PendingFile, sidecarJSON(t, stage3PendingID, dbkey.KindDev))
+		writeFile(t, dir, dbkey.DevKeyFile, []byte("short"))
+		writeFile(t, dir, "watchtower.db", plaintextPage)
+		if _, err := newDevStore().Resume(dir); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("Resume = %v, want fs.ErrNotExist: ForNew drops this key too", err)
+		}
+		if exists(t, dir, dbkey.PendingFile) {
+			t.Fatal("the pending file is still there")
+		}
+	})
+
 	t.Run("pending mac without the entitlement", func(t *testing.T) {
 		dir := t.TempDir()
 		writeFile(t, dir, dbkey.PendingFile, sidecarJSON(t, stage3PendingID, dbkey.KindMac))

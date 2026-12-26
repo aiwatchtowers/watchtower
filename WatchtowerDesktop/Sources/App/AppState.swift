@@ -314,6 +314,10 @@ final class AppState {
     /// flow (`GoogleConnectFlow.shared`) and is not covered here.
     private(set) var calendarAccountsViewModel: CalendarAccountsViewModel?
 
+    /// The search in recordings of the Meetings tab: held here so its text and
+    /// filters survive a tab switch.
+    private(set) var recordingSearch: RecordingSearchModel?
+
     /// Google Accounts ViewModel (multi-account Calendar/Gmail): held here so an in-flight OAuth connect survives leaving Settings.
     var googleAccountsViewModel: GoogleAccountsViewModel? // a test may set it
 
@@ -463,6 +467,7 @@ final class AppState {
     /// Set to open a specific calendar event from anywhere in the app;
     /// `CalendarEventsView` consumes and clears it.
     var pendingCalendarEventID: String?
+    var calendarPresence: CalendarPresence = .checking // As `CalendarEventsView` last saw it; only it writes.
 
     /// Set to focus a specific person card from anywhere in the app.
     var pendingPersonUserID: String?
@@ -1667,9 +1672,11 @@ final class AppState {
 
     func initCalendarAccounts(dbPool: DatabasePool) {
         let vm = CalendarAccountsViewModel(dbPool: dbPool)
-        vm.onAccountsChanged = { [weak self] in await self?.refreshConnectedSources() }
+        vm.onAccountsChanged = { [weak self] in try await self?.readConnectedSources() }
         vm.refresh()
         calendarAccountsViewModel = vm
+        // Autoupdating: the day filters follow the Mac's time zone while the app runs.
+        recordingSearch = RecordingSearchModel(readers: .live(dbPool), calendar: .autoupdatingCurrent)
     }
 
     func initSlackAccounts(dbPool: DatabasePool, cliPath: @escaping () -> String? = AppState.slackCLIPath) {
@@ -2002,12 +2009,8 @@ final class AppState {
         vm.onAccountsChanged = { [weak self] in await self?.accountsChanged() }
         vm.refresh()
         googleAccountsViewModel = vm
-        // GoogleConnectFlow.shared is a singleton constructed before any
-        // dbPool exists (Navigation.swift / SidebarView.swift reference its
-        // `calendar` service directly) — wire it here, the same point its
-        // sibling VM above gets its pool, so isConnected reads google_accounts
-        // instead of staying permanently false.
-        GoogleConnectFlow.shared.configure(dbPool: dbPool)
+        // The sidebar reads its `calendar`, so it needs the pool from the start.
+        adopt(.shared, dbPool: dbPool)
     }
 
     @ObservationIgnored private var ownerGeneration = 0
@@ -2035,28 +2038,28 @@ final class AppState {
     /// takes a generation number and writes only if no later-started read
     /// has written yet, so an older read never overwrites a newer one.
     func refreshConnectedSources() async {
+        do { try await readConnectedSources() } catch {
+            print("[AppState] connected sources read failed, keeping the last value: \(error.localizedDescription)")
+        }
+    }
+
+    /// `refreshConnectedSources()` for a caller that reads again after a failure.
+    private func readConnectedSources() async throws {
         guard let pool = databaseManager?.dbPool else { return }
         connectedSourcesGeneration += 1
         let wasOnboarding = needsOnboarding
         let generation = connectedSourcesGeneration
-        do {
-            let sources = try await pool.read { db in try ConnectedSources.fetch(db) }
-            guard generation > appliedConnectedSourcesGeneration else { return }
-            appliedConnectedSourcesGeneration = generation
-            featureVisibility.connectedSources = sources
-            let previous = lastReadConnectedSources
-            lastReadConnectedSources = sources
-            // Onboarding's own connects (before or after the read) pick
-            // their features there.
-            if let previous, !wasOnboarding, !needsOnboarding {
-                let goals = SourceConnectPrompt.goals(newlyConnectedFrom: previous, to: sources)
-                if !goals.isEmpty {
-                    featureSuggestionCheck = Task { await suggestFeatures(for: goals) }
-                }
-            }
-        } catch {
-            print("[AppState] connected sources read failed, keeping the last value: \(error.localizedDescription)")
-        }
+        let sources = try await pool.read { db in try ConnectedSources.fetch(db) }
+        guard generation > appliedConnectedSourcesGeneration else { return }
+        appliedConnectedSourcesGeneration = generation
+        featureVisibility.connectedSources = sources
+        let previous = lastReadConnectedSources
+        lastReadConnectedSources = sources
+        // Onboarding's own connects (before or after the read) pick
+        // their features there.
+        guard let previous, !wasOnboarding, !needsOnboarding else { return }
+        let goals = SourceConnectPrompt.goals(newlyConnectedFrom: previous, to: sources)
+        if !goals.isEmpty { featureSuggestionCheck = Task { await suggestFeatures(for: goals) } }
     }
 
     /// Re-resolves `owner` off the main thread. A failed read keeps the last value (logged):

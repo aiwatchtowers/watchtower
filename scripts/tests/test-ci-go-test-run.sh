@@ -126,7 +126,7 @@ job="$(awk '/^  go-linux-arm64:$/ { on = 1; print; next } on && /^  [a-z][a-z0-9
 wrapped="$(printf '%s\n' "$job" | grep -oE "scripts/ci-go-test-run\.sh '[^']+'( \./[^ ]+)+" || true)"
 want_lines=(
     "scripts/ci-go-test-run.sh '^TestSwapFiles_Exchanges\$' ./internal/fsutil"
-    "scripts/ci-go-test-run.sh 'TestRun_KeyOrigin/unsupported' ./internal/dbencrypt"
+    "scripts/ci-go-test-run.sh 'TestEncryptWithADevKey|TestEncryptReplacesALostKey' ./internal/dbencrypt"
 )
 for w in "${want_lines[@]}"; do
     grep -qxF -- "$w" <<<"$wrapped" && echo "ok: Linux job runs: $w" || note_fail "Linux job lost: $w"

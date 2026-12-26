@@ -9,7 +9,6 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,6 +18,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/policy/policytest"
+	"watchtower/internal/secretstore/secretstoretest"
 )
 
 // A made-up API token (leak-check:allow).
@@ -172,16 +172,15 @@ func TestAPITokenBaseURL(t *testing.T) {
 }
 
 func TestTokenStore_APITokenRoundTripAndMode(t *testing.T) {
-	store := NewTokenStore(t.TempDir(), 7)
+	dir := t.TempDir()
+	store := NewTokenStore(dir, 7)
 	require.NoError(t, store.SaveAPIToken(testCreds(true)))
 	got, err := store.LoadAPIToken()
 	require.NoError(t, err)
 	want := testCreds(true)
 	want.AuthKind = AuthKindAPIToken
 	assert.Equal(t, want, got)
-	fi, err := os.Stat(store.Path())
-	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+	secretstoretest.NoFiles(t, dir)
 
 	// The Confluence access checks read the file as a grant.
 	tok, err := store.Load()

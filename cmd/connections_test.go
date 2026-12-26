@@ -22,6 +22,7 @@ import (
 	"watchtower/internal/externalmcp"
 	"watchtower/internal/mcpoauth"
 	"watchtower/internal/oauthpage"
+	"watchtower/internal/secretstore/secretstoretest"
 )
 
 // writeConnectionsConfig points flagConfig at a temp workspace whose DB path
@@ -257,9 +258,9 @@ func TestConnections_AddListEnableDisableRemove(t *testing.T) {
 	assert.Equal(t, []string{"-y", "some-mcp-server"}, added.Args)
 	assert.False(t, added.Enabled, "add must create the row disabled — owner enables explicitly")
 
-	secretPath := externalmcp.NewSecretStore(cfg.WorkspaceDir(), added.ID).Path()
-	require.FileExists(t, secretPath, "secret-stdin must persist the secret via the SecretStore")
-	sec, err := externalmcp.NewSecretStore(cfg.WorkspaceDir(), added.ID).Load()
+	secretStore := externalmcp.NewSecretStore(cfg.WorkspaceDir(), added.ID)
+	require.True(t, secretstoretest.Has(t, secretStore), "secret-stdin must persist the secret via the SecretStore")
+	sec, err := secretStore.Load()
 	require.NoError(t, err)
 	require.NotNil(t, sec)
 	assert.Equal(t, "s3cr3t", sec.Env["API_KEY"])
@@ -289,14 +290,14 @@ func TestConnections_AddListEnableDisableRemove(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, disabledConn.Enabled)
 
-	// remove: row and secret file both gone
+	// remove: row and secret both gone
 	out, err = runConnections(t, "", "remove", idArg)
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Removed connection")
 
 	_, err = database.GetExternalConnection(added.ID)
 	assert.Error(t, err, "row must be gone after remove")
-	assert.NoFileExists(t, secretPath, "remove must best-effort delete the secret file")
+	assert.False(t, secretstoretest.Has(t, secretStore), "remove must best-effort delete the secret")
 }
 
 func TestConnections_AddRejectsEmptyName(t *testing.T) {
@@ -483,8 +484,11 @@ func TestConnections_AddHTTPWithoutSecretStdinCreatesNoSecretFile(t *testing.T) 
 	require.Len(t, conns, 1)
 	assert.Equal(t, "https://example.com/mcp", conns[0].URL)
 
-	secretPath := externalmcp.NewSecretStore(cfg.WorkspaceDir(), conns[0].ID).Path()
-	assert.NoFileExists(t, secretPath, "no --secret-stdin means no secret file at all")
+	assert.False(t, secretstoretest.Has(t, externalmcp.NewSecretStore(cfg.WorkspaceDir(), conns[0].ID)), "no --secret-stdin means no secret at all")
+	secretstoretest.NoFiles(t, cfg.WorkspaceDir())
+	var rows int
+	require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM account_secrets`).Scan(&rows))
+	assert.Zero(t, rows, "and no row")
 }
 
 // addHTTPConnection is a small test helper: adds an http connection pointed
@@ -712,22 +716,21 @@ func TestConnectionsList_ShowsAuthColumn(t *testing.T) {
 }
 
 // TestConnectionsList_SecretLoadErrorWarnsWithReason pins M2: a connection
-// whose secret file fails to load still renders "?" in the auth column
+// whose secret fails to load still renders "?" in the auth column
 // (never fails the whole listing) but must also emit the failure reason
 // once on stderr as a "warning:" line, rather than swallowing it silently.
 func TestConnectionsList_SecretLoadErrorWarnsWithReason(t *testing.T) {
 	cfg := writeConnectionsConfig(t)
 	conn := addHTTPConnection(t, cfg, "Broken-Tool", "https://example.com/mcp")
 
-	secretPath := externalmcp.NewSecretStore(cfg.WorkspaceDir(), conn.ID).Path()
-	require.NoError(t, os.WriteFile(secretPath, []byte("not valid json"), 0o600))
+	require.NoError(t, externalmcp.NewSecretStore(cfg.WorkspaceDir(), conn.ID).Item.Save([]byte("not valid json")))
 
 	stdout, stderr, err := runConnectionsSplit(t, "", "list")
 	require.NoError(t, err, stdout)
 	assert.Contains(t, stdout, "auth=?")
 	assert.Contains(t, stderr, "warning:")
 	assert.Contains(t, stderr, strconv.FormatInt(conn.ID, 10))
-	assert.NotContains(t, stderr, "not valid json", "warning must never echo the secret file's content")
+	assert.NotContains(t, stderr, "not valid json", "warning must never echo the secret's content")
 }
 
 func TestConnectionsRemove_RevokesBestEffort(t *testing.T) {
@@ -759,7 +762,7 @@ func TestConnectionsRemove_RevokesBestEffort(t *testing.T) {
 	require.Len(t, revoked, 1, "remove must attempt revocation exactly once even though it fails")
 	assert.Equal(t, "refresh-tok", revoked[0], "revocation must post the refresh token")
 
-	assert.NoFileExists(t, store.Path(), "a failed revocation must still remove the secret file")
+	assert.False(t, secretstoretest.Has(t, store), "a failed revocation must still remove the secret")
 
 	database, err := db.Open(cfg.DBPath())
 	require.NoError(t, err)
@@ -861,7 +864,7 @@ func TestConnectionsRemove_RevokesSuccessfully(t *testing.T) {
 	require.Len(t, revoked, 1)
 	assert.Equal(t, "refresh-tok", revoked[0])
 
-	assert.NoFileExists(t, store.Path())
+	assert.False(t, secretstoretest.Has(t, store))
 
 	database, err := db.Open(cfg.DBPath())
 	require.NoError(t, err)
