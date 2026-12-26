@@ -46,7 +46,7 @@ const (
 	daemonEncryptInUse = "Another process has a database file open. Watchtower tries again every 5 seconds, for up to a minute."
 	// daemonEncryptKeyWarning follows the name of a newly encrypted
 	// watchtower.db.
-	daemonEncryptKeyWarning = " The key is in the file dbkey.dev: a backup needs that file together with watchtower.db, and without it the database cannot be opened. Watchtower versions without database encryption cannot open the database."
+	daemonEncryptKeyWarning = " The key is in the file dbkey.dev: a backup needs dbkey.dev and dbkey.json together with watchtower.db, and without them the database cannot be opened. Watchtower versions without database encryption cannot open the database."
 	daemonEncryptFailed     = "Watchtower's encryption did not finish: "
 
 	daemonEncryptNextStart   = "The next start of the background sync tries again."
@@ -57,6 +57,13 @@ const (
 	daemonEncryptNextOtherKey = "Keep every file whose name starts with dbkey as it is. " +
 		"To go on, stop the background sync, move agentlog.db, agentlog.db-wal, agentlog.db-shm and agentlog.db.encrypting (those that are there) out of the folder, and start it again. " +
 		"agentlog.db holds only agent analytics, and a new one is made."
+	// daemonEncryptNewKeyFirst comes before every way with an old key file.
+	// A new key can appear after the line with nobody signing in: an old
+	// sign-in file moves into the database (secretstore.MoveAll), or a start
+	// finds no key file at all.
+	daemonEncryptNewKeyFirst = "Stop the background sync first. " +
+		"If " + dbkey.SidecarFile + " or " + dbkey.DevKeyFile + " was made after this line was logged, " +
+		"or a dbkey file with .stale- in its name has appeared since, a new key is in use: change no dbkey file."
 )
 
 // encryptAtDaemonStart encrypts an old plaintext database when the daemon
@@ -159,8 +166,8 @@ func (s *daemonEncryption) mainState() dbfile.State {
 }
 
 // logEncrypted logs what a run encrypted, also a run that then failed or was
-// stopped: the owner must learn at once that watchtower.db now needs
-// dbkey.dev. The file counts from its swap on, which Result.Files does not
+// stopped: the owner must learn at once that watchtower.db now needs its key
+// files. The file counts from its swap on, which Result.Files does not
 // name yet when the clean-up after it failed.
 func (s *daemonEncryption) logEncrypted(res dbencrypt.Result) {
 	files, main := slices.Clone(res.Files), dbencrypt.Files[0]
@@ -342,7 +349,7 @@ func (k lostKeyState) explain() (reason, next string) {
 		return reason, daemonEncryptNextStart
 	}
 	// The two ways that make a new key rename dbkey.json and dbkey.dev aside.
-	return reason, k.putBack(", or sign in to an account again, or stop the background sync and run `watchtower db encrypt`")
+	return reason, k.putBack(", or sign in to an account again, or run `watchtower db encrypt`")
 }
 
 // explainLoadedKey is explain for a key that loads. Only a proof calls it
@@ -385,8 +392,10 @@ func (k lostKeyState) keyFilesReason() string {
 }
 
 // putBack asks for the old key files, or for the one that is bad, and names
-// the other ways. A file that is there may be the only good half of the key, so
-// the move out of the folder comes before the way that would write over it.
+// the other ways. It first says how to see that a new key was made since the
+// line: that key must not be written over. A file that is there may be the
+// only good half of the key, so it moves out of the folder before the old one
+// comes back.
 func (k lostKeyState) putBack(otherWays string) string {
 	files := "key files"
 	switch {
@@ -395,7 +404,6 @@ func (k lostKeyState) putBack(otherWays string) string {
 	case k.sidecar == "" && k.dev != "":
 		files = dbkey.DevKeyFile
 	}
-	line := "Put the old " + files + " back in the workspace folder" + otherWays + "."
 
 	var bad []string // there, and not good
 	if k.sidecar != "" && k.sidecar != keyFileMissing {
@@ -404,18 +412,18 @@ func (k lostKeyState) putBack(otherWays string) string {
 	if k.dev != "" && k.dev != keyFileMissing {
 		bad = append(bad, dbkey.DevKeyFile)
 	}
-	const leave = " Leave any other dbkey file as it is."
+	move, leave := "", " Leave any other dbkey file as it is."
 	switch {
 	case k.sidecar == "" && k.dev == "":
-		return "First move the dbkey files that are there out of the folder and keep them. " + line
+		move, leave = "move the dbkey files that are there out of the folder and keep them, then ", ""
 	case len(bad) == 2:
-		return "First move the " + joinNames(bad) + " that are there out of the folder and keep them. " + line + leave
+		move = "move the " + joinNames(bad) + " that are there out of the folder and keep them, then "
 	case len(bad) == 1:
-		return "First move the " + bad[0] + " that is there out of the folder and keep it. " + line + leave
+		move = "move the " + bad[0] + " that is there out of the folder and keep it, then "
 	case k.sidecar == keyFileMissing && k.dev == keyFileMissing && !k.pending:
-		return line + " If a dbkey file was made since then, do not overwrite it."
+		leave = "" // there is no other one
 	}
-	return line + leave
+	return daemonEncryptNewKeyFirst + " Otherwise, " + move + "put the old " + files + " back in the workspace folder" + otherWays + "." + leave
 }
 
 // explain is err's reason, a sentence, and what happens next, for any error

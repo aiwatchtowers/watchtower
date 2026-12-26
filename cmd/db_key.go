@@ -226,7 +226,7 @@ func (r dbKeyReport) databaseLine(goos string) string {
 	case r.status.Kind == string(dbkey.KindMac):
 		return "encrypted, key bound to this Mac"
 	case r.status.Kind == string(dbkey.KindDev) && goos != "darwin":
-		return "encrypted, key in the file dbkey.dev (keep it with every backup of the database)"
+		return "encrypted, key in the file dbkey.dev (keep it and dbkey.json with every backup of the database)"
 	case r.status.Kind == string(dbkey.KindDev):
 		return "encrypted, development key (not bound to this Mac)"
 	case r.noSidecar:
