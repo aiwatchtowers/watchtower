@@ -2,7 +2,8 @@
 // passwords, client secrets) in one place: the backend the process installs,
 // which is internal/db's sealed account_secrets table. With no backend every
 // call is an error; nothing falls back to a file. It imports no database
-// code, so every connector package can use it.
+// code, so every connector package can use it. move.go takes over the files
+// the sign-ins were in before.
 package secretstore
 
 import (
@@ -10,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -103,44 +103,57 @@ type Item struct {
 	AccountID int64
 }
 
-// Load returns the saved value, fs.ErrNotExist when there is none.
+// Load returns the saved value, fs.ErrNotExist when there is none. A sign-in
+// still in its old file is moved into the store on the way.
 func (i Item) Load() ([]byte, error) {
 	b, err := current()
 	if err != nil {
 		return nil, err
 	}
-	value, _, err := b.Get(i.Dir, i.Kind, i.AccountID)
-	return value, err
+	return i.load(b)
 }
 
-// Save replaces the saved value. Never call it inside a database write
-// transaction: it writes through its own connection, which would wait for
-// that transaction's lock until it fails.
+// Save replaces the saved value and drops the old file. Never call it inside
+// a database write transaction: it writes through its own connection, which
+// would wait for that transaction's lock until it fails.
 func (i Item) Save(value []byte) error {
 	b, err := current()
 	if err != nil {
 		return err
 	}
-	_, err = b.Put(i.Dir, i.Kind, i.AccountID, value, time.Time{})
-	return err
+	if _, err := b.Put(i.Dir, i.Kind, i.AccountID, value, time.Time{}); err != nil {
+		return err
+	}
+	i.dropOldFile()
+	return nil
 }
 
-// Delete removes the saved value; nil when there is none. As Save, never
-// inside a database write transaction.
+// Delete removes the saved value and the old file; nil when there is none. An
+// error leaves the rest in place, for another try. As Save, never inside a
+// database write transaction.
 func (i Item) Delete() error {
 	b, err := current()
 	if err != nil {
 		return err
 	}
-	return b.Delete(i.Dir, i.Kind, i.AccountID)
+	if err := b.Delete(i.Dir, i.Kind, i.AccountID); err != nil {
+		return err
+	}
+	if err := removeSynced(i.oldPath()); err != nil {
+		return fmt.Errorf("deleting the old file of the %s sign-in of account %d: %w", i.Kind, i.AccountID, err)
+	}
+	return nil
 }
 
-// Exists says whether a value is saved. It does not need the key, so a value
-// that no longer opens still exists.
+// Exists says whether a value is saved, in the store or in the old file. It
+// does not need the key, so a value that no longer opens still exists.
 func (i Item) Exists() (bool, error) {
 	b, err := current()
 	if err != nil {
 		return false, err
+	}
+	if has, err := i.oldFileExists(); err != nil || has {
+		return has, err
 	}
 	return b.Has(i.Dir, i.Kind, i.AccountID)
 }
@@ -154,7 +167,7 @@ func (i Item) Lock(ctx context.Context) (unlock func(), err error) {
 	if err := os.MkdirAll(i.Dir, 0o700); err != nil {
 		return nil, fmt.Errorf("%w: creating the workspace folder: %w", ErrUnavailable, err)
 	}
-	unlock, err = fsutil.LockFile(ctx, filepath.Join(i.Dir, i.Kind.FileName(i.AccountID)+".lock"))
+	unlock, err = fsutil.LockFile(ctx, i.lockPath())
 	if err != nil {
 		return nil, fmt.Errorf("%w: locking the %s sign-in of account %d: %w", ErrUnavailable, i.Kind, i.AccountID, err)
 	}
