@@ -56,6 +56,7 @@ enum LocalOnlyShotFixtures {
         Sample(name: "model-missing", state: "model_missing", text: "Model isn't installed" + since),
         Sample(name: "not-this-mac", state: "not_this_mac", text: "Server or model isn't on this Mac" + since),
         Sample(name: "context", state: "context_too_small", text: "Local model's context is too small" + since),
+        Sample(name: "lock-file", state: "lock_file", text: "Watchtower can't open the local model's lock file" + since),
         Sample(name: "battery", state: "on_battery", text: "Waiting for power" + since),
         Sample(name: "policy-on", state: "policy", text: "Local AI is turned off by your organization" + since, allowed: false),
         Sample(name: "policy-off", state: "managed", text: "Managed by your organization", enabled: false, allowed: false),

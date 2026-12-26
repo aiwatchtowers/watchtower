@@ -75,6 +75,9 @@ func CheckOnThisMac(ctx context.Context, baseURL, model string) (State, error) {
 // CheckLocal is CheckOnThisMac plus the context size. Reading the size loads
 // the model, which can take a minute and a lot of memory, so that happens only
 // for a model that is on this Mac.
+//
+// Reachable and OnThisMac next to an error say that the server answered and
+// could not load the model. When it stopped answering, Reachable is false.
 func CheckLocal(ctx context.Context, baseURL, model string) (State, error) {
 	return newNativeAPI(checkClient, baseURL).checkLocal(ctx, model)
 }
@@ -185,13 +188,29 @@ func (a nativeAPI) checkLocal(ctx context.Context, model string) (State, error) 
 		Error string `json:"error"`
 	}
 	if err := a.call(ctx, http.MethodPost, "/api/generate", map[string]any{"model": model, "stream": false}, &load); err != nil {
+		st.Reachable = refusedLoad(err)
 		return st, err
 	}
 	if load.Error != "" {
 		return st, logredact.Errorf("ollama /api/generate: loading the model failed: %s", logredact.Text(load.Error))
 	}
 	st.ContextTokens, err = a.loadedContext(ctx, model)
+	st.Reachable = err == nil
 	return st, err
+}
+
+// refusedLoad reports whether err is the server's own word that it cannot load
+// the model. One that is gone, has too many requests (503) or lost the model
+// meanwhile (404) says nothing about that.
+func refusedLoad(err error) bool {
+	var answer *statusError
+	return errors.As(err, &answer) && answer.code != http.StatusServiceUnavailable && answer.code != http.StatusNotFound
+}
+
+// statusError is an answer with a status other than 200.
+type statusError struct {
+	code int
+	error
 }
 
 // loadedContext is the context the model runs with now, 0 when it is not
@@ -297,7 +316,7 @@ func (a nativeAPI) call(ctx context.Context, method, path string, in, out any) e
 
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return logredact.Errorf("ollama %s returned HTTP %d: %s", path, resp.StatusCode, logredact.Text(b))
+		return &statusError{resp.StatusCode, logredact.Errorf("ollama %s returned HTTP %d: %s", path, resp.StatusCode, logredact.Text(b))}
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxNativeAnswer))
 	if err != nil {

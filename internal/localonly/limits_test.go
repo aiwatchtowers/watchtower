@@ -3,6 +3,7 @@ package localonly
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -249,6 +250,36 @@ func TestLocal_WhatChangedDuringTheWaitForTheLockCounts(t *testing.T) {
 						assert.True(t, NotSent(err))
 					}
 				})
+			})
+		}
+	}
+}
+
+// The server that went away while it loaded the model is no model that cannot be
+// loaded.
+func TestLocal_ServerGoneDuringTheLoadIsTheServersTrouble(t *testing.T) {
+	r := newRig(t, config.LocalOnlySlack)
+	r.d.CheckLocal = func(context.Context, string, string) (ollama.State, error) {
+		return ollama.State{Installed: true, OnThisMac: true}, errors.New("connection reset")
+	}
+	_, err := call(background("digest.channel"), r.wrap())
+	requireWaiting(t, r, err, ServerDown)
+}
+
+// A lock file that is there and cannot be opened, for a button, for background
+// work and for work that does not queue.
+func TestLocal_UnopenableLockFileIsNotBusy(t *testing.T) {
+	for name, ctx := range map[string]context.Context{
+		"button": button("digest.channel"), "background": background("digest.channel"),
+		"without a queue": WithoutQueue(background("digest.channel")),
+	} {
+		for _, file := range []string{lockFile, ownerLockFile} {
+			t.Run(name+", "+file, func(t *testing.T) {
+				r := newRig(t, config.LocalOnlySlack)
+				require.NoError(t, os.Symlink(file, r.lockPath(file))) // a loop
+				_, err := call(ctx, r.wrap())
+				requireWaiting(t, r, err, LockFileTrouble)
+				assert.Empty(t, r.local.tags())
 			})
 		}
 	}

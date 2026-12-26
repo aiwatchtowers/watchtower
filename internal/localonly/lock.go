@@ -47,7 +47,7 @@ func (g guard) notBusy(ctx context.Context) error {
 		err = errInUse
 	}
 	if err != nil {
-		return g.waiting(ctx, Busy, err)
+		return g.notLocked(ctx, err)
 	}
 	return nil
 }
@@ -108,12 +108,15 @@ func (g guard) lock(run context.Context, left time.Duration) (unlock func(), wai
 }
 
 // notLocked is the error of a call that did not get a lock: its caller's cancel,
-// or a Waiting.
+// or a Waiting. Anything but another holder is trouble with the file itself.
 func (g guard) notLocked(run context.Context, err error) error {
-	if run.Err() != nil {
+	switch {
+	case run.Err() != nil:
 		return run.Err()
+	case errors.Is(err, errInUse) || errors.Is(err, context.DeadlineExceeded):
+		return g.waiting(run, Busy, err)
 	}
-	return g.waiting(run, Busy, err)
+	return g.waiting(run, LockFileTrouble, err)
 }
 
 func (g guard) lockForBackground(run context.Context) (func(), error) {

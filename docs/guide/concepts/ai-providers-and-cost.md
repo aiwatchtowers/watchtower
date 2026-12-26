@@ -119,7 +119,7 @@ You need [Ollama](https://ollama.com) running on this Mac and a model in it that
 
 **Turning it off.** If work is waiting, Watchtower asks first: **Waiting work will go to Claude or Codex.** Choose **Turn Off** or **Cancel**.
 
-**When something is wrong.** **Server or model isn't on this Mac** means the address points to another machine, or Ollama runs that model in the cloud. **Watchtower's settings can't be read** means the settings file is damaged: until you repair it as the line says, all three sources stay on this Mac.
+**When something is wrong.** **Server or model isn't on this Mac** means the address points to another machine, or Ollama runs that model in the cloud. **The local model couldn't be loaded** means Ollama answers and has the model but cannot start it, often for lack of memory: choose a smaller model or quit other apps. **Watchtower can't open the local model's lock file** means Watchtower cannot write in its own folder in your home folder. **Watchtower's settings can't be read** means the settings file is damaged: until you repair it as the line says, all three sources stay on this Mac.
 
 ## What drives cost
 <!-- learn

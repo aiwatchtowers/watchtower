@@ -221,6 +221,9 @@ func (c *localCall) load(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, loadLimit)
 	defer cancel()
 	st, err := c.d.CheckLocal(ctx, c.url, c.model)
+	if err != nil && st.Reachable && st.OnThisMac && c.run.Err() == nil {
+		return c.waiting(c.run, ModelNotLoaded, err)
+	}
 	if err := c.ready(st, err); err != nil {
 		return err
 	}
