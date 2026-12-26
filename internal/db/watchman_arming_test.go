@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"testing"
 	"time"
@@ -226,6 +227,55 @@ func TestWatchmanSessionsUnderArmedTargets(t *testing.T) {
 	got, err = d.WatchmanSessionsUnderArmedTargets()
 	require.NoError(t, err)
 	require.Equal(t, map[int64]int64{10: 1}, got, "the oldest-armed covering target")
+}
+
+// What arming a target would cover is what the armed target covers, whatever
+// is armed already.
+func TestWatchmanTargetSessions_SameAsTheArmedTarget(t *testing.T) {
+	t.Cleanup(agentkind.KeepView())
+	agentkind.SetView(func() []agentkind.Descriptor {
+		return []agentkind.Descriptor{{Kind: "newagent", Label: "new-cli", DisplayName: "New", Unguarded: true}}
+	})
+	d := openTestDB(t)
+	wmTestWorkbench(t, d, 1)
+	wmTestWorkbench(t, d, 2)
+	wmTarget(t, d, 1, nil)
+	wmTarget(t, d, 2, 1)
+	wmTarget(t, d, 3, 2)
+	wmTarget(t, d, 4, nil)
+	wmSession(t, d, 10, 1, "claude", 1, false)
+	wmSession(t, d, 11, 1, "codex", 3, false)
+	wmSession(t, d, 12, 2, "claude", 2, false) // another workbench's
+	wmSession(t, d, 13, 1, "claude", 4, false) // another target
+	wmSession(t, d, 14, 1, "claude", nil, false)
+	wmSession(t, d, 15, 1, "claude", 2, true) // finished
+	wmSession(t, d, 16, 1, "shell", 2, false)
+	wmSession(t, d, 17, 1, "newagent", 2, false)
+	wmSession(t, d, 18, 1, "claude", 2, false) // being deleted
+	_, err := d.Exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-11-01T10:00:00Z' WHERE id = 18`)
+	require.NoError(t, err)
+	ids := func(list []ArmedSession) (out []int64) {
+		for _, s := range list {
+			out = append(out, s.SessionID)
+		}
+		return out
+	}
+	for target, want := range map[int64][]int64{1: {10, 11, 12}, 2: {11, 12}, 4: {13}, 99: nil} {
+		// Another arming changes nothing in the answer.
+		require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: 14, ArmedAt: time.Now(), ArmedBy: "cli"}))
+		would, err := WatchmanTargetSessions(context.Background(), d, target)
+		require.NoError(t, err)
+		require.Equal(t, want, ids(would), target)
+
+		_, err = d.ClearWatchmanArming()
+		require.NoError(t, err)
+		require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "target", RefID: target, ArmedAt: time.Now(), ArmedBy: "cli"}))
+		covered, err := d.WatchmanArmedSessions()
+		require.NoError(t, err)
+		require.Equal(t, covered, would, target)
+		_, err = d.ClearWatchmanArming()
+		require.NoError(t, err)
+	}
 }
 
 // A session of a kind whose tool calls nothing checks is armed neither by its
