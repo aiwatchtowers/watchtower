@@ -82,12 +82,18 @@ struct ThinProgressBar: View {
 struct StepRow: View {
     enum State: Equatable {
         case done, current, waiting, todo, failed
+        /// Queued on this phone: the tower is not there.
+        case queued
+        /// It may have happened: nobody can say.
+        case unsure
 
         /// What VoiceOver reads after the step's text.
         var accessibilityValue: String {
             switch self {
             case .done: "Done"
             case .current, .waiting: "In progress"
+            case .queued: "Waiting"
+            case .unsure: "Not confirmed"
             case .todo: "Not started"
             case .failed: "Failed"
             }
@@ -123,6 +129,8 @@ struct StepRowIcon: View {
             case .waiting: Image(systemName: "moon.zzz").foregroundStyle(.secondary)
             case .todo: Image(systemName: "circle").foregroundStyle(.secondary)
             case .failed: Image(systemName: "exclamationmark.circle.fill").foregroundStyle(PhoneTone.red.color)
+            case .queued: Image(systemName: "clock").foregroundStyle(PhoneTone.orange.color)
+            case .unsure: Image(systemName: "questionmark.circle").foregroundStyle(.secondary)
             }
         }
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)

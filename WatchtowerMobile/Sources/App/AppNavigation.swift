@@ -152,6 +152,16 @@ final class AppNavigation {
         inboxPath = NavigationPath()
     }
 
+    /// Counts `showSessions`: a workbench screen already on the stack goes to its Sessions.
+    private(set) var sessionsAsked = 0
+
+    /// The Workbench tab with one workbench's sessions on top.
+    func showSessions(workbenchID: Int64) {
+        tab = .workbench
+        workbenchPath = NavigationPath([WorkbenchRoute(id: workbenchID)])
+        sessionsAsked += 1
+    }
+
     /// Every stack this object owns back at its root, the tab kept: a hub
     /// switch (multi-hub spec §5.6), which also rebuilds the tab tree.
     func resetStacks() {

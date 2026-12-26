@@ -495,6 +495,8 @@ final class AppEnvironment {
     var watchmanSettings: WatchmanSettingsCenter { activeSession.watchmanSettings }
     var watchmanChat: WatchmanChatClient { activeSession.watchmanChat }
     var watchmanSessions: WatchmanSessionCenter { activeSession.watchmanSessions }
+
+    var watchmanStartForms: WatchmanStartForms { activeSession.watchmanStartForms }
     /// The active hub's Settings → Notifications (`NotificationSettingsCenter`); its inputs come from
     /// `notificationSettingsInputs(now:)`.
     var notificationSettings: NotificationSettingsCenter { activeSession.notificationSettings }

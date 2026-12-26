@@ -14,6 +14,8 @@ struct OutboxItem: Equatable, Identifiable {
     let seq: UInt64
     let delivery: Delivery
     let reason: UndeliveredReason?
+    /// The tower answered it (`received`, `held`) and never said how it ended.
+    let isAnswered: Bool
 
     init(
         id: String,
@@ -23,7 +25,8 @@ struct OutboxItem: Equatable, Identifiable {
         createdAt: Date,
         seq: UInt64,
         delivery: Delivery,
-        reason: UndeliveredReason?
+        reason: UndeliveredReason?,
+        isAnswered: Bool = false
     ) {
         self.id = id
         self.kind = kind
@@ -33,6 +36,7 @@ struct OutboxItem: Equatable, Identifiable {
         self.seq = seq
         self.delivery = delivery
         self.reason = reason
+        self.isAnswered = isAnswered
     }
 
     /// nil for a legacy row.
@@ -40,7 +44,8 @@ struct OutboxItem: Equatable, Identifiable {
         guard let seq = row.actionSeq, let delivery = row.delivery else { return nil }
         self.init(
             id: row.id, kind: row.action.kind, entityRecordName: row.entityRecordName, params: row.action.params,
-            createdAt: row.createdAt, seq: seq, delivery: delivery, reason: row.undeliveredReason)
+            createdAt: row.createdAt, seq: seq, delivery: delivery, reason: row.undeliveredReason,
+            isAnswered: row.echoStatus != nil)
     }
 
     /// The ordered rows in `delivery`, oldest (lowest seq) first.
@@ -90,6 +95,10 @@ enum ActionSummary {
             return "New task \(quoted(text.map(oneLine), or: "on the board"))"
         case .sessionStart:
             return "Start a session for \(target(entity, snapshot))"
+        case .watchmanStart:
+            return "Start Watchman on \(watchmanTask(item, entity: entity, snapshot: snapshot))"
+        case .watchmanStartDraft:
+            return "Draft a goal for \(watchmanTask(item, entity: entity, snapshot: snapshot))"
         case .sessionInput:
             let text = (try? SessionInputParams(wireParams: item.params)).map { clipped(oneLine($0.text)) }
             return "Send \(quoted(text, or: "a message"))"
@@ -152,6 +161,13 @@ enum ActionSummary {
         quoted(id.flatMap { id in snapshot.targets.first { $0.id == id }?.text }, or: "a task")
     }
 
+    /// The target, else the typed task of a start without one (`brief` of the start, `text` of its draft).
+    private static func watchmanTask(_ item: OutboxItem, entity: Int64?, snapshot: WorkbenchReplicaSnapshot) -> String {
+        if entity != nil { return target(entity, snapshot) }
+        guard case let .string(text)? = item.params["brief"] ?? item.params["text"] else { return "a task" }
+        return quoted(clipped(oneLine(text)), or: "a task")
+    }
+
     private static func session(_ id: Int64?, _ snapshot: WorkbenchReplicaSnapshot) -> String {
         quoted(id.flatMap(snapshot.session)?.title, or: "a session")
     }
@@ -206,7 +222,9 @@ struct NotDeliveredModel {
         errors: [String: String]
     ) {
         let mac = TowerText.name(macName)
-        footer = "These actions never reached \(mac). Retry sends them again, after anything you did since."
+        footer = items.contains(where: Self.isUnfinishedStart)
+            ? "These actions never reached \(mac), or it never said how they ended. Retry sends them again, after anything you did since."
+            : "These actions never reached \(mac). Retry sends them again, after anything you did since."
         let format = RecordingsFormat(calendar: calendar, now: now)
         rows = items.map { item in
             NotDeliveredRow(
@@ -239,10 +257,20 @@ struct NotDeliveredModel {
         kind != .sessionClose
     }
 
-    /// Whether Retry may send this row again: not a close, and not an action of the Watchman chat retired with #3058
+    /// The line under a Watchman start the tower answered and never finished, which has no Retry.
+    static func startMayRun(_ sentenceMac: String) -> String {
+        "\(sentenceMac) got it but never said how it ended. The session may be running: check Workbench"
+    }
+
+    /// A Watchman start the tower answered and never finished (#3675): sent again it could start a second session.
+    static func isUnfinishedStart(_ item: OutboxItem) -> Bool {
+        item.kind == .watchmanStart && item.isAnswered
+    }
+
+    /// Whether Retry may send this row again: not a close, not a Watchman start the tower answered, and not an action of the Watchman chat retired with #3058
     /// (a message to it, an undo/confirm/clear/refresh tap) — an older tower would still run it, unseen here.
     static func retries(_ item: OutboxItem) -> Bool {
-        retries(item.kind) && !retiredConsole(item)
+        retries(item.kind) && !retiredConsole(item) && !isUnfinishedStart(item)
     }
 
     /// A row of the retired Watchman chat: a `tune_turn` in its `orchestrator` context, or a `watchman_act` whose
@@ -258,6 +286,7 @@ struct NotDeliveredModel {
     /// A row's sub line: its time, plus why for a withdrawn one; for one the hub's move to Relay left behind (R32),
     /// only that. A close says to close it again.
     private static func detail(_ item: OutboxItem, mac: String, sentenceMac: String, format: RecordingsFormat) -> String {
+        if isUnfinishedStart(item) { return "\(format.when(item.createdAt)) · \(startMayRun(sentenceMac))" }
         let line = reasonLine(item, mac: mac, sentenceMac: sentenceMac, format: format)
         if retiredConsole(item) { return "\(line) · \(consoleGone)" }
         return retries(item.kind) ? line : "\(line) · \(closeAgain)"
@@ -303,7 +332,7 @@ struct NotDeliveredRow: Equatable, Identifiable {
     let detail: String
     let isRetrying: Bool
     let error: String?
-    /// false for a close or a retired Watchman chat action (`NotDeliveredModel.retries`): no Retry on the row, its
+    /// false for a close, a retired Watchman chat action or a Watchman start the tower answered (`NotDeliveredModel.retries`): no Retry on the row, its
     /// own Dismiss instead.
     let canRetry: Bool
 }

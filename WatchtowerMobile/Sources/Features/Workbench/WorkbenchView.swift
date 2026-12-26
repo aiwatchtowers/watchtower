@@ -81,6 +81,7 @@ struct WorkbenchView: View {
         .navigationBarTitleDisplayMode(.inline)
         // Another workbench, or the last automation removed, leaves no Automations segment.
         .onChange(of: segments) { if !segments.contains(segment) { segment = .sessions } }
+        .onChange(of: env.navigation.sessionsAsked) { segment = .sessions }
         .toolbar {
             ToolbarItem(placement: .principal) { switcher }
             // Automations only runs what the Mac has: nothing to add there.

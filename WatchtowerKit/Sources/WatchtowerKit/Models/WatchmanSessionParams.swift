@@ -28,6 +28,16 @@ public struct WatchmanHandOverParams: ActionParams {
     }
 }
 
+extension WatchmanHandOverParams {
+    /// The hand-over a `watchman_start` did not finish, sent again for the session it started. `targetID`: 0 while the
+    /// session has no target.
+    public init(kept: WatchmanStartParams, targetID: Int64) {
+        self.init(
+            targetID: targetID, goal: kept.goal, criteria: kept.criteria, revision: kept.revision, autoMerge: kept.autoMerge,
+            reviews: kept.reviews, draftedFrom: kept.draftedFrom, draftedCriteria: kept.draftedCriteria)
+    }
+}
+
 /// `watchman_goal_edit`, entity: the session: the goal of a session Watchman has, read as a hand-over's. One taken
 /// back meanwhile is refused, never handed over again.
 public struct WatchmanGoalEditParams: ActionParams {

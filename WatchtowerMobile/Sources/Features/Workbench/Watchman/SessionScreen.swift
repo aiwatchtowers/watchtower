@@ -48,7 +48,7 @@ struct SessionScreenContent: View {
                 WorkchatView(
                     replica: replica, sessionID: sessionID, store: store, requester: requester,
                     readingPlaces: env.chats.readingPlaces,
-                    handOver: model.canHandOver ? { model.openHandOver(targetText: targetText) } : nil)
+                    handOver: model.canHandOver ? { openHandOver() } : nil)
             case .watchman:
                 watchmanChat
             }
@@ -132,6 +132,15 @@ struct SessionScreenContent: View {
         return replica.snapshot.targets.first { $0.id == targetID }?.text ?? ""
     }
 
+    /// The hand-over sheet, filled from a start of this phone the tower did not confirm or whose hand-over it refused.
+    private func openHandOver() {
+        let session = replica.snapshot.session(sessionID)
+        let kept = session.flatMap {
+            env.sessionStarts.keptWatchmanStart(forSession: sessionID, target: $0.targetID, workbench: $0.workbenchID)
+        }
+        model.openHandOver(targetText: targetText, kept: kept.flatMap { try? WatchmanStartParams(wireParams: $0.action.params) })
+    }
+
     private func reached(_ action: WatchmanReachedCard.Action) {
         switch action {
         case .finish:
@@ -142,7 +151,7 @@ struct SessionScreenContent: View {
                     finishError = BoardWriteText.sendError(error)
                 }
             }
-        case .newGoal: model.openHandOver(targetText: targetText)
+        case .newGoal: openHandOver()
         case .progress: route = .progress
         }
     }

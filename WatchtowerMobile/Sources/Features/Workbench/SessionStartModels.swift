@@ -109,10 +109,13 @@ enum SessionStartText {
 struct StartGrant: Equatable {
     let typingAllowed: Bool
     let startSessionsAllowed: Bool
+    /// "Allow permission answers": a hand-over to Watchman needs it too.
+    let permissionsAllowed: Bool
 
     init(_ grant: DeviceGrant?) {
         typingAllowed = grant?.typingAllowed ?? false
         startSessionsAllowed = grant?.mayStartSessions ?? false
+        permissionsAllowed = grant?.permissionsAllowed ?? false
     }
 }
 

@@ -102,7 +102,7 @@ public final class WatchmanSessionViewModel {
     /// How long an applied change waits for a record that shows it.
     static let appliedWait: TimeInterval = 60
     /// How long a draft may take: the tower gives the model 90 s.
-    static let draftWait: TimeInterval = 120
+    public static let draftWait: TimeInterval = 120
 
     public let sessionID: Int64
     /// Nil until the tower publishes one; an older tower never does.
@@ -185,10 +185,11 @@ public final class WatchmanSessionViewModel {
 
     // MARK: - The sheets
 
-    /// `targetText`: the goal to start from while the target has none.
-    public func openHandOver(targetText: String) {
+    /// `targetText`: the goal to start from while the target has none. `kept`: a start from the phone that did not end
+    /// in a hand-over; its goal, criteria and picks fill the sheet, and no draft is asked for.
+    public func openHandOver(targetText: String, kept: WatchmanStartParams? = nil) {
         guard canHandOver else { return }
-        open(editing: false, targetText: targetText)
+        open(editing: false, targetText: targetText, kept: kept)
     }
 
     public func openGoal(targetText: String) {
@@ -478,7 +479,7 @@ public final class WatchmanSessionViewModel {
 
     // MARK: - The draft
 
-    private func open(editing: Bool, targetText: String) {
+    private func open(editing: Bool, targetText: String, kept: WatchmanStartParams? = nil) {
         guard let record, let purpose = WatchmanGoalForm.purpose(for: record, editing: editing) else { return }
         let form = WatchmanGoalForm(record: record, purpose: purpose, targetText: targetText)
         self.form = form
@@ -486,6 +487,8 @@ public final class WatchmanSessionViewModel {
             // Taken into the sheet: from now on the sheet keeps it, and a later save carries it.
             form.restore(keptGoal.text)
             self.keptGoal = nil
+        } else if let kept {
+            form.refill(from: kept)
         } else if record.goal == nil {
             startDraft(form)
         }

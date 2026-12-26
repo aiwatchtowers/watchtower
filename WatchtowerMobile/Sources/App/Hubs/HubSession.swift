@@ -612,7 +612,7 @@ final class HubSession {
         reportRequests = SessionReportRequester.sending(through: outbox)
         chatRequests = SessionChatRequester.sending(through: outbox, store: store, timings: openTimings)
         (overlays, boardWriter, askAnswerer) = Self.makeWriters(outbox: outbox, store: store, drafts: askDrafts, hubID: hubID, route: route)
-        sessionStarts = SessionStarter.sending(through: outbox, store: store)
+        sessionStarts = SessionStarter.sending(through: outbox, store: store, now: now)
         sessionInputs = SessionInputSender.sending(through: outbox, store: store)
         let hydrateAfterEcho = Self.hydrateAfterEcho(hydrator)
         (demoSealing, demoChats) = Self.makeDemoChats(

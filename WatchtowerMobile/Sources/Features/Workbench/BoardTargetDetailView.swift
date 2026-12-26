@@ -15,7 +15,7 @@ struct BoardTargetDetailView: View {
     /// The root a reply goes under; nil for a new comment.
     @State private var replyTo: BoardTargetDetailModel.CommentRow?
     @State private var addingSubTarget = false
-    @State private var startingSession = false
+    @State private var starting: StartingRunner?
     /// The session the start sheet's Open session or Open it goes to.
     @State private var openSession: SessionRoute?
     @State private var sendError: String?
@@ -98,7 +98,13 @@ struct BoardTargetDetailView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !detail.isReadOnly {
-                PrimaryActionBar(primary: BarAction(title: "Work on it in a session") { startingSession = true })
+                BottomActionBar {
+                    // Side by side; stacked when a large text size does not fit both.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: Spacing.regular) { startButtons }
+                        VStack(spacing: Spacing.regular) { startButtons }
+                    }
+                }
             }
         }
         .sheet(isPresented: $addingSubTarget) {
@@ -106,12 +112,24 @@ struct BoardTargetDetailView: View {
                 replica: replica, writer: writer, images: env.activeSession.stagedImages(workbenchID: detail.target.workbenchID),
                 parentID: detail.id)
         }
-        .sheet(isPresented: $startingSession) {
-            StartSessionSheet(workbenchID: detail.target.workbenchID, target: detail.target, fixed: true) { openSession = SessionRoute(id: $0) }
+        .sheet(item: $starting) { starting in
+            StartSessionSheet(workbenchID: detail.target.workbenchID, target: detail.target, fixed: true, runner: starting.runner) {
+                openSession = SessionRoute(id: $0)
+            }
         }
         .navigationDestination(item: $openSession) { route in
             SessionScreen(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
         }
+    }
+
+    private struct StartingRunner: Identifiable {
+        let runner: SessionRunner
+        var id: SessionRunner { runner }
+    }
+
+    @ViewBuilder private var startButtons: some View {
+        Button("Work on it in a session") { starting = StartingRunner(runner: .me) }.buttonStyle(ProminentActionStyle())
+        WatchmanActionButton(title: WatchmanPhoneText.watchmanAccessibility) { starting = StartingRunner(runner: .watchman) }
     }
 
     private static let composerID = "comment-composer"
@@ -185,9 +203,18 @@ struct BoardTargetDetailView: View {
     /// The start's stage while a session is on its way.
     @ViewBuilder
     private func startProgress(_ detail: BoardTargetDetailModel) -> some View {
-        if let progress = StartProgressModel.of(
-            targetID: detail.id, attempt: env.sessionStarts.attempts[detail.id], snapshot: replica.snapshot, now: .now
-        ) {
+        let ordinary = StartProgressModel.of(
+            targetID: detail.id, attempt: env.sessionStarts.attempts[detail.id], snapshot: replica.snapshot, now: .now)
+        let subject = StartSubject.target(detail.id)
+        let watchman = WatchmanStartProgress.of(
+            subject, attempt: env.sessionStarts.watchmanAttempts[subject], snapshot: replica.snapshot, now: .now)
+        if let watchman, let caption = watchman.caption, watchman.comesBefore(ordinary) {
+            Text(caption)
+                .font(TypeScale.meta)
+                .foregroundStyle(watchman.isFailed ? PhoneTone.red.color : Color.secondary)
+                .padding(.horizontal, Spacing.small)
+                .accessibilityLabel("Watchman start: \(caption)")
+        } else if let progress = ordinary {
             Text(progress.caption)
                 .font(TypeScale.meta)
                 .foregroundStyle(progress.failure == nil ? Color.secondary : PhoneTone.red.color)
