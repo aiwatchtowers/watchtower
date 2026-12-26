@@ -1,0 +1,114 @@
+{"kind": "note", "run": "typed: one paste, 150 ms, Return; new session, no prompt argument"}
+{"seq": 15, "kind": "event", "data": {"type": "session.created", "data": {"sessionID": "ses_00000000000000000000000000", "projectID": "project", "location": {"directory": "$SCRATCH/repo"}, "subpath": "", "slug": "eager-eagle", "agent": "build", "model": {"id": "script-1", "providerID": "stub"}, "version": "2.5.1"}}}
+{"seq": 16, "kind": "event", "data": {"type": "session.inbox.enqueued", "data": {"sessionID": "ses_00000000000000000000000000", "inboxID": "msg_2b0f3318b001tk41VaQqFR9OOG", "item": {"type": "user", "payload": {"text": "acme first task SCRIPT=go", "files": [], "agents": []}, "delivery": "steer"}}}}
+{"seq": 42, "kind": "event", "data": {"type": "session.execution.succeeded", "data": {"sessionID": "ses_00000000000000000000000000"}}}
+{"seq": 28, "kind": "tool.before", "data": {"tool": "read", "codemode": false, "sessionID": "ses_00000000000000000000000000", "agent": "build", "id": "call_go_0_0", "input": {"path": "notes.txt"}}}
+{"kind": "note", "run": "the same text with the prompt flag"}
+{"seq": 15, "kind": "event", "data": {"type": "session.created", "data": {"sessionID": "ses_00000000000000000000000000", "projectID": "project", "location": {"directory": "$SCRATCH/repo"}, "subpath": "", "slug": "proud-cabin", "agent": "build", "model": {"id": "script-1", "providerID": "stub"}, "version": "2.5.1"}}}
+{"seq": 16, "kind": "event", "data": {"type": "session.inbox.enqueued", "data": {"sessionID": "ses_00000000000000000000000000", "inboxID": "msg_2b0f2ce86001EvxEvpDajJmkkv", "item": {"type": "user", "payload": {"text": "acme first task SCRIPT=go", "files": [], "agents": []}, "delivery": "steer"}}}}
+{"seq": 42, "kind": "event", "data": {"type": "session.execution.succeeded", "data": {"sessionID": "ses_00000000000000000000000000"}}}
+{"seq": 28, "kind": "tool.before", "data": {"tool": "read", "codemode": false, "sessionID": "ses_00000000000000000000000000", "agent": "build", "id": "call_go_0_0", "input": {"path": "notes.txt"}}}
+{"kind": "note", "text": "start-up, seconds from launch; an 80-line prompt was pasted as soon as wait_for was seen; terminal_answers = our side of the pty answered OpenCode's colour, version, cursor and size queries"}
+{"kind": "run", "start": "cold", "wait_for": "hello", "terminal_answers": false, "paste_mode_on": 0.65, "hello": 0.79, "cursor_shown": 1.73, "paste": 0.88, "cr": 1.04, "prompt": "lost", "turn": "none"}
+{"kind": "run", "start": "cold", "wait_for": "hello", "terminal_answers": false, "paste_mode_on": 0.6, "hello": 0.73, "cursor_shown": 1.67, "paste": 0.83, "cr": 0.99, "prompt": "lost", "turn": "none"}
+{"kind": "run", "start": "cold", "wait_for": "hello", "terminal_answers": false, "paste_mode_on": 0.62, "hello": 0.75, "cursor_shown": 1.71, "paste": 0.86, "cr": 1.03, "prompt": "lost", "turn": "none"}
+{"kind": "run", "start": "cold", "wait_for": "hello", "terminal_answers": false, "paste_mode_on": 0.63, "hello": 0.76, "cursor_shown": 1.68, "paste": 0.85, "cr": 1.03, "prompt": "lost", "turn": "none"}
+{"kind": "run", "start": "cold", "wait_for": "hello", "terminal_answers": false, "paste_mode_on": 0.64, "hello": 0.77, "cursor_shown": 1.7, "paste": 0.86, "cr": 1.04, "prompt": "lost", "turn": "none"}
+{"kind": "run", "start": "cold", "wait_for": "hello", "terminal_answers": false, "paste_mode_on": 0.58, "hello": 0.71, "cursor_shown": 1.66, "paste": 0.81, "cr": 0.98, "prompt": "lost", "turn": "none"}
+{"kind": "run", "start": "warm", "wait_for": "hello", "terminal_answers": false, "paste_mode_on": 0.26, "hello": 0.38, "cursor_shown": 1.35, "paste": 0.47, "cr": 0.65, "prompt": "lost", "turn": "none"}
+{"kind": "run", "start": "warm", "wait_for": "hello", "terminal_answers": false, "paste_mode_on": 0.29, "hello": 0.43, "cursor_shown": 1.35, "paste": 0.52, "cr": 0.69, "prompt": "lost", "turn": "none"}
+{"kind": "run", "start": "warm", "wait_for": "hello", "terminal_answers": false, "paste_mode_on": 0.28, "hello": 0.41, "cursor_shown": 1.35, "paste": 0.5, "cr": 0.68, "prompt": "lost", "turn": "none"}
+{"kind": "run", "start": "warm", "wait_for": "hello", "terminal_answers": false, "paste_mode_on": 0.29, "hello": 0.43, "cursor_shown": 1.38, "paste": 0.52, "cr": 0.69, "prompt": "lost", "turn": "none"}
+{"kind": "run", "start": "warm", "wait_for": "hello", "terminal_answers": false, "paste_mode_on": 0.29, "hello": 0.44, "cursor_shown": 1.38, "paste": 0.53, "cr": 0.71, "prompt": "lost", "turn": "none"}
+{"kind": "run", "start": "warm", "wait_for": "hello", "terminal_answers": false, "paste_mode_on": 0.28, "hello": 0.42, "cursor_shown": 1.36, "paste": 0.51, "cr": 0.68, "prompt": "lost", "turn": "none"}
+{"kind": "run", "start": "cold", "wait_for": "hello+cursor shown", "terminal_answers": false, "paste_mode_on": 0.57, "hello": 0.7, "cursor_shown": 1.67, "paste": 1.68, "cr": 1.83, "prompt": "whole, plus one space at the end", "turn": "done"}
+{"kind": "run", "start": "cold", "wait_for": "hello+cursor shown", "terminal_answers": false, "paste_mode_on": 0.69, "hello": 0.84, "cursor_shown": 1.77, "paste": 1.78, "cr": 1.94, "prompt": "whole, plus one space at the end", "turn": "done"}
+{"kind": "run", "start": "cold", "wait_for": "hello+cursor shown", "terminal_answers": false, "paste_mode_on": 0.58, "hello": 0.73, "cursor_shown": 1.68, "paste": 1.69, "cr": 1.84, "prompt": "whole, plus one space at the end", "turn": "done"}
+{"kind": "run", "start": "cold", "wait_for": "hello+cursor shown", "terminal_answers": false, "paste_mode_on": 0.58, "hello": 0.71, "cursor_shown": 1.65, "paste": 1.67, "cr": 1.82, "prompt": "whole, plus one space at the end", "turn": "done"}
+{"kind": "run", "start": "cold", "wait_for": "hello+cursor shown", "terminal_answers": false, "paste_mode_on": 0.58, "hello": 0.72, "cursor_shown": 1.66, "paste": 1.67, "cr": 1.83, "prompt": "whole, plus one space at the end", "turn": "done"}
+{"kind": "run", "start": "cold", "wait_for": "hello+cursor shown", "terminal_answers": false, "paste_mode_on": 0.59, "hello": 0.72, "cursor_shown": 1.63, "paste": 1.65, "cr": 1.8, "prompt": "whole, plus one space at the end", "turn": "done"}
+{"kind": "run", "start": "warm", "wait_for": "hello+cursor shown", "terminal_answers": false, "paste_mode_on": 0.28, "hello": 0.41, "cursor_shown": 1.36, "paste": 1.37, "cr": 1.53, "prompt": "whole, plus one space at the end", "turn": "done"}
+{"kind": "run", "start": "warm", "wait_for": "hello+cursor shown", "terminal_answers": false, "paste_mode_on": 0.27, "hello": 0.39, "cursor_shown": 1.35, "paste": 1.36, "cr": 1.51, "prompt": "whole, plus one space at the end", "turn": "done"}
+{"kind": "run", "start": "warm", "wait_for": "hello+cursor shown", "terminal_answers": false, "paste_mode_on": 0.28, "hello": 0.42, "cursor_shown": 1.37, "paste": 1.38, "cr": 1.55, "prompt": "whole, plus one space at the end", "turn": "done"}
+{"kind": "run", "start": "warm", "wait_for": "hello+cursor shown", "terminal_answers": false, "paste_mode_on": 0.28, "hello": 0.41, "cursor_shown": 1.36, "paste": 1.37, "cr": 1.53, "prompt": "whole, plus one space at the end", "turn": "done"}
+{"kind": "run", "start": "warm", "wait_for": "hello+cursor shown", "terminal_answers": false, "paste_mode_on": 0.28, "hello": 0.41, "cursor_shown": 1.36, "paste": 1.37, "cr": 1.53, "prompt": "whole, plus one space at the end", "turn": "done"}
+{"kind": "run", "start": "warm", "wait_for": "hello+cursor shown", "terminal_answers": false, "paste_mode_on": 0.27, "hello": 0.41, "cursor_shown": 1.36, "paste": 1.37, "cr": 1.53, "prompt": "whole, plus one space at the end", "turn": "done"}
+{"kind": "run", "start": "cold", "wait_for": "hello", "terminal_answers": true, "paste_mode_on": 0.56, "hello": 0.72, "cursor_shown": 0.62, "paste": 0.74, "cr": 0.89, "prompt": "whole, plus one space at the end", "turn": "done"}
+{"kind": "run", "start": "cold", "wait_for": "hello", "terminal_answers": true, "paste_mode_on": 0.59, "hello": 0.74, "cursor_shown": 0.64, "paste": 0.77, "cr": 0.93, "prompt": "whole, plus one space at the end", "turn": "done"}
+{"kind": "run", "start": "warm", "wait_for": "hello", "terminal_answers": true, "paste_mode_on": 0.28, "hello": 0.43, "cursor_shown": 0.34, "paste": 0.46, "cr": 0.62, "prompt": "whole, plus one space at the end", "turn": "done"}
+{"kind": "run", "start": "warm", "wait_for": "hello", "terminal_answers": true, "paste_mode_on": 0.27, "hello": 0.42, "cursor_shown": 0.34, "paste": 0.45, "cr": 0.62, "prompt": "whole, plus one space at the end", "turn": "done"}
+{"kind": "run", "start": "warm", "wait_for": "hello", "terminal_answers": true, "paste_mode_on": 0.28, "hello": 0.44, "cursor_shown": 0.34, "paste": 0.47, "cr": 0.62, "prompt": "whole, plus one space at the end", "turn": "done"}
+{"kind": "run", "start": "cold", "wait_for": "hello+cursor shown", "terminal_answers": true, "paste_mode_on": 0.57, "hello": 0.73, "cursor_shown": 0.62, "paste": 0.75, "cr": 0.92, "prompt": "whole, plus one space at the end", "turn": "done"}
+{"kind": "run", "start": "cold", "wait_for": "hello+cursor shown", "terminal_answers": true, "paste_mode_on": 0.6, "hello": 0.75, "cursor_shown": 0.65, "paste": 0.78, "cr": 0.94, "prompt": "whole, plus one space at the end", "turn": "done"}
+{"kind": "run", "start": "warm", "wait_for": "hello+cursor shown", "terminal_answers": true, "paste_mode_on": 0.27, "hello": 0.43, "cursor_shown": 0.34, "paste": 0.45, "cr": 0.63, "prompt": "whole, plus one space at the end", "turn": "done"}
+{"kind": "run", "start": "warm", "wait_for": "hello+cursor shown", "terminal_answers": true, "paste_mode_on": 0.28, "hello": 0.43, "cursor_shown": 0.35, "paste": 0.46, "cr": 0.62, "prompt": "whole, plus one space at the end", "turn": "done"}
+{"kind": "run", "start": "warm", "wait_for": "hello+cursor shown", "terminal_answers": true, "paste_mode_on": 0.27, "hello": 0.43, "cursor_shown": 0.34, "paste": 0.45, "cr": 0.62, "prompt": "whole, plus one space at the end", "turn": "done"}
+{"kind": "run", "start": "warm", "wait_for": "hello", "terminal_answers": "answers 0.2s late", "paste_mode_on": 0.32, "hello": 0.49, "cursor_shown": 0.66, "paste": 0.56, "cr": 0.72, "prompt": "lost", "turn": "none"}
+{"kind": "run", "start": "warm", "wait_for": "hello+cursor shown", "terminal_answers": "answers 0.2s late", "paste_mode_on": 0.3, "hello": 0.44, "cursor_shown": 0.66, "paste": 0.66, "cr": 0.81, "prompt": "whole", "turn": "done"}
+{"kind": "run", "start": "warm", "wait_for": "hello", "terminal_answers": "answers 0.6s late", "paste_mode_on": 0.29, "hello": 0.43, "cursor_shown": 1.07, "paste": 0.55, "cr": 0.73, "prompt": "lost", "turn": "none"}
+{"kind": "run", "start": "warm", "wait_for": "hello+cursor shown", "terminal_answers": "answers 0.6s late", "paste_mode_on": 0.31, "hello": 0.45, "cursor_shown": 1.11, "paste": 1.12, "cr": 1.28, "prompt": "whole", "turn": "done"}
+{"kind": "screen", "run": "80-line prompt, before Return", "lines": ["[Pasted ~80 lines]"]}
+{"kind": "screen", "run": "80-line prompt, after the turn", "lines": ["78 emoji ... end", "Last line. SCRIPT=go", "+ 1 read", "finished acme"]}
+{"kind": "note", "text": "each prompt by paste and by the prompt flag; got = text of session.inbox.enqueued, null = nothing was sent in 6 s"}
+{"kind": "prompt", "by": "paste", "sent": "/acme is not a command, just say hello", "sent_len": 38, "got": "/acme is not a command, just say hello", "got_len": 38}
+{"kind": "prompt", "by": "flag", "sent": "/acme is not a command, just say hello", "sent_len": 38, "got": "/acme is not a command, just say hello", "got_len": 38}
+{"kind": "prompt", "by": "paste", "sent": "/help", "sent_len": 5, "got": null, "got_len": null}
+{"kind": "prompt", "by": "flag", "sent": "/help", "sent_len": 5, "got": null, "got_len": null}
+{"kind": "prompt", "by": "paste", "sent": "/new start the acme task", "sent_len": 24, "got": "/new start the acme task", "got_len": 24}
+{"kind": "prompt", "by": "flag", "sent": "/new start the acme task", "sent_len": 24, "got": "/new start the acme task", "got_len": 24}
+{"kind": "prompt", "by": "paste", "sent": "/init", "sent_len": 5, "got": null, "got_len": null}
+{"kind": "prompt", "by": "flag", "sent": "/init", "sent_len": 5, "got": null, "got_len": null}
+{"kind": "prompt", "by": "paste", "sent": "!echo acme-shell-ran", "sent_len": 20, "got": "!echo acme-shell-ran", "got_len": 20}
+{"kind": "prompt", "by": "flag", "sent": "!echo acme-shell-ran", "sent_len": 20, "got": "!echo acme-shell-ran", "got_len": 20}
+{"kind": "prompt", "by": "paste", "sent": "! say hello", "sent_len": 11, "got": "! say hello", "got_len": 11}
+{"kind": "prompt", "by": "flag", "sent": "! say hello", "sent_len": 11, "got": "! say hello", "got_len": 11}
+{"kind": "prompt", "by": "paste", "sent": "@notes.txt say hello", "sent_len": 20, "got": "@notes.txt say hello", "got_len": 20}
+{"kind": "prompt", "by": "flag", "sent": "@notes.txt say hello", "sent_len": 20, "got": "@notes.txt say hello", "got_len": 20}
+{"kind": "prompt", "by": "paste", "sent": "read @notes.txt and say hello", "sent_len": 29, "got": "read @notes.txt and say hello", "got_len": 29}
+{"kind": "prompt", "by": "flag", "sent": "read @notes.txt and say hello", "sent_len": 29, "got": "read @notes.txt and say hello", "got_len": 29}
+{"kind": "prompt", "by": "paste", "sent": "read @no/such/file.txt and say hello", "sent_len": 36, "got": "read @no/such/file.txt and say hello", "got_len": 36}
+{"kind": "prompt", "by": "flag", "sent": "read @no/such/file.txt and say hello", "sent_len": 36, "got": "read @no/such/file.txt and say hello", "got_len": 36}
+{"kind": "prompt", "by": "paste", "sent": "say hello @notes.txt", "sent_len": 20, "got": null, "got_len": null}
+{"kind": "prompt", "by": "flag", "sent": "say hello @notes.txt", "sent_len": 20, "got": null, "got_len": null}
+{"kind": "prompt", "by": "paste", "sent": "say hello @build", "sent_len": 16, "got": null, "got_len": null}
+{"kind": "prompt", "by": "flag", "sent": "say hello @build", "sent_len": 16, "got": null, "got_len": null}
+{"kind": "prompt", "by": "paste", "sent": "say hello /help", "sent_len": 15, "got": "say hello /help", "got_len": 15}
+{"kind": "prompt", "by": "flag", "sent": "say hello /help", "sent_len": 15, "got": "say hello /help", "got_len": 15}
+{"kind": "prompt", "by": "paste", "sent": "# say hello", "sent_len": 11, "got": "# say hello", "got_len": 11}
+{"kind": "prompt", "by": "flag", "sent": "# say hello", "sent_len": 11, "got": "# say hello", "got_len": 11}
+{"kind": "prompt", "by": "paste", "sent": "one\ntwo", "sent_len": 7, "got": "one\ntwo", "got_len": 7}
+{"kind": "prompt", "by": "flag", "sent": "one\ntwo", "sent_len": 7, "got": "one\ntwo", "got_len": 7}
+{"kind": "prompt", "by": "paste", "sent": "one\ntwo\nthree", "sent_len": 13, "got": "one\ntwo\nthree ", "got_len": 14}
+{"kind": "prompt", "by": "flag", "sent": "one\ntwo\nthree", "sent_len": 13, "got": "one\ntwo\nthree", "got_len": 13}
+{"kind": "prompt", "by": "paste", "sent": "a\nb\nc\nd\ne\nf", "sent_len": 11, "got": "a\nb\nc\nd\ne\nf ", "got_len": 12}
+{"kind": "prompt", "by": "flag", "sent": "a\nb\nc\nd\ne\nf", "sent_len": 11, "got": "a\nb\nc\nd\ne\nf", "got_len": 11}
+{"kind": "prompt", "by": "paste", "sent": "acme acme acme acme acme acme [cut]e acme acme acme acme acme end", "sent_len": 253, "got": "acme acme acme acme acme acme acme acme acme acme acme acme [cut] acme acme acme acme acme end ", "got_len": 254}
+{"kind": "prompt", "by": "flag", "sent": "acme acme acme acme acme acme [cut]e acme acme acme acme acme end", "sent_len": 253, "got": "acme acme acme acme acme acme acme acme acme acme acme acme [cut]e acme acme acme acme acme end", "got_len": 253}
+{"kind": "prompt", "by": "paste", "sent": "one\ntwo\nthree\nfour\n", "sent_len": 19, "got": "one\ntwo\nthree\nfour ", "got_len": 19}
+{"kind": "prompt", "by": "flag", "sent": "one\ntwo\nthree\nfour\n", "sent_len": 19, "got": "one\ntwo\nthree\nfour\n", "got_len": 19}
+{"kind": "prompt", "by": "paste", "sent": "Acme long task. Проверь каждую[cut]he prompt\nLast line. SCRIPT=go", "sent_len": 4940, "got": "Acme long task. Проверь каждую строку, не меняй порядок.\n01\t[cut]e prompt\nLast line. SCRIPT=go ", "got_len": 4941}
+{"kind": "prompt", "by": "flag", "sent": "Acme long task. Проверь каждую[cut]he prompt\nLast line. SCRIPT=go", "sent_len": 4940, "got": "Acme long task. Проверь каждую строку, не меняй порядок.\n01\t[cut]he prompt\nLast line. SCRIPT=go", "got_len": 4940}
+{"kind": "prompt", "by": "paste", "sent": "say hello @notes.txt ", "sent_len": 21, "got": "say hello @notes.txt ", "got_len": 21}
+{"kind": "prompt", "by": "paste", "sent": "/help ", "sent_len": 6, "got": "/help ", "got_len": 6}
+{"kind": "prompt", "by": "paste", "sent": "say hello @build ", "sent_len": 17, "got": "say hello @build ", "got_len": 17}
+{"kind": "prompt", "by": "paste", "sent": "line one\nline two\nline three\nline four\nsay hello @notes.txt", "sent_len": 59, "got": "line one\nline two\nline three\nline four\nsay hello @notes.txt ", "got_len": 60}
+{"kind": "prompt", "by": "paste", "sent": "line one\nline two\nline three\nline four\nsay hello @notes.txt ", "sent_len": 60, "got": "line one\nline two\nline three\nline four\nsay hello @notes.txt ", "got_len": 60}
+{"kind": "prompt", "by": "paste", "sent": "say hello @no-such-thing-zzz", "sent_len": 28, "got": null, "got_len": null}
+{"kind": "prompt", "by": "paste", "sent": "say hello @no-such-thing-zzz ", "sent_len": 29, "got": "say hello @no-such-thing-zzz ", "got_len": 29}
+{"kind": "prompt", "by": "paste", "sent": "/zzz-no-such", "sent_len": 12, "got": null, "got_len": null}
+{"kind": "prompt", "by": "paste", "sent": "/zzz-no-such ", "sent_len": 13, "got": "/zzz-no-such ", "got_len": 13}
+{"kind": "prompt", "by": "paste", "sent": "say hello @notes.txt", "sent_len": 20, "got": "say hello @notes.txt ", "got_len": 21, "note": "a second Return 1.5 s later"}
+{"kind": "prompt", "by": "paste", "sent": "/goal finish the acme notes ", "sent_len": 28, "got": "A goal is now active for this session. Work toward it across[cut]tep, say so clearly and stop.\n", "got_len": 813}
+{"kind": "prompt", "by": "flag", "sent": "/goal finish the acme notes", "sent_len": 27, "got": "A goal is now active for this session. Work toward it across[cut]tep, say so clearly and stop.\n", "got_len": 813}
+{"kind": "prompt", "by": "paste", "sent": "/cd sub ", "sent_len": 8, "got": null, "got_len": null}
+{"kind": "prompt", "by": "flag", "sent": "/cd sub", "sent_len": 7, "got": null, "got_len": null}
+{"kind": "prompt", "by": "paste", "sent": "/btw what is acme ", "sent_len": 18, "got": null, "got_len": null}
+{"kind": "prompt", "by": "flag", "sent": "/btw what is acme", "sent_len": 17, "got": null, "got_len": null}
+{"kind": "prompt", "by": "paste", "sent": "/goal finish the acme notes\nline two\nline three\nline four ", "sent_len": 58, "got": "A goal is now active for this session. Work toward it across[cut]tep, say so clearly and stop.\n", "got_len": 843}
+{"kind": "prompt", "by": "paste", "sent": "  \n  lead\nmid\ntail  \n\n ", "sent_len": 23, "got": "lead\nmid\ntail ", "got_len": 14}
+{"kind": "prompt", "by": "paste", "sent": "  lead ", "sent_len": 7, "got": "  lead ", "got_len": 7}
+{"kind": "prompt", "by": "paste", "sent": "!echo acme\ntwo\nthree ", "sent_len": 21, "got": "!echo acme\ntwo\nthree ", "got_len": 21}
+{"kind": "prompt", "by": "paste", "sent": " /goal finish the acme notes ", "sent_len": 29, "got": " /goal finish the acme notes ", "got_len": 29}
+{"kind": "prompt", "by": "paste", "sent": " /goal finish\nline two\nline three\nline four ", "sent_len": 44, "got": "A goal is now active for this session. Work toward it across[cut]tep, say so clearly and stop.\n", "got_len": 828}
+{"kind": "prompt", "by": "paste", "sent": "/docs/notes.txt is the file, say hello ", "sent_len": 39, "got": "/docs/notes.txt is the file, say hello ", "got_len": 39}
+{"kind": "prompt", "by": "paste", "sent": "Task: /goal finish\nline two\nline three\nline four ", "sent_len": 49, "got": "Task: /goal finish\nline two\nline three\nline four ", "got_len": 49}
