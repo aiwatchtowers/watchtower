@@ -469,6 +469,13 @@ public final class WatchmanGoalForm: Identifiable {
         return waitsForReviews && record.reviews != nil
     }
 
+    /// Reload would turn the sheet into an edit of the goal of a target above the session.
+    func movesToTargetAbove(_ record: WatchmanSession) -> Bool {
+        guard isStale, reloadedPurpose(record) == .goal else { return false }
+        let target = Self.goalTarget(of: record, purpose: .goal)
+        return target != targetID && target != record.targetID
+    }
+
     /// Goes on from the record. What was typed stays; the rest follows, and a stored goal it would replace is shown.
     func reload(_ record: WatchmanSession) {
         guard canReload(record) else { return }

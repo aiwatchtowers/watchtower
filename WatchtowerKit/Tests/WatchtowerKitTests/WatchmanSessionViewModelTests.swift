@@ -238,7 +238,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
     }
 
     /// The kept goal is never written on an armed target above the session, whenever that one was armed.
-    func testAKeptGoalNeverReachesTheArmedTargetAbove() async throws {
+    func testAKeptHandOverIsNoGoalEditOfTheArmedTargetAbove() async throws {
         let covered = Phone.record(
             armed: true, armedTargetID: 300, revision: 3, goal: "Parent goal", merging: .notSet, goalTargetID: 300)
         let kept = WatchmanStartParams(
@@ -274,7 +274,66 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertEqual(back.model.form?.purpose, .goal)
         back.model.receive(record: covered)
         back.model.reload()
-        XCTAssertNotEqual(back.model.form?.purpose, .handOver)
+        XCTAssertEqual(back.model.form?.purpose, .goal)
+        XCTAssertEqual(back.model.form?.goal, "Parent goal")
+        back.model.closeForm()
+        back.model.openHandOver(targetText: "Export", kept: kept)
+        XCTAssertEqual(back.model.form?.goal, "Kept goal")
+
+        // An ordinary hand-over does the same once a target above is armed.
+        let plain = Phone()
+        plain.model.receive(record: Phone.record(merging: .notSet))
+        plain.model.openHandOver(targetText: "Export")
+        try XCTUnwrap(plain.model.form).goal = "Typed goal"
+        plain.model.receive(record: covered)
+        plain.model.reload()
+        XCTAssertEqual(plain.model.form?.goal, "Parent goal")
+        plain.model.closeForm()
+        plain.model.receive(record: Phone.record(merging: .notSet))
+        plain.model.openHandOver(targetText: "Export")
+        XCTAssertEqual(plain.model.form?.goal, "Typed goal")
+    }
+
+    /// Each target has its own kept text: a goal sheet of the target above, closed as it was or with an edit, leaves
+    /// the text of the hand-over and its link.
+    func testAClosedGoalSheetOfTheTargetAboveLeavesTheHandOverText() async throws {
+        let covered = Phone.record(
+            armed: true, armedTargetID: 300, revision: 3, goal: "Parent goal", merging: .notSet, goalTargetID: 300)
+        let kept = WatchmanStartParams(
+            workbenchID: 1, brief: nil, goal: "Kept goal", criteria: ["Kept criterion"], revision: 0, autoMerge: "off")
+        for edit in [nil, "Edited parent goal"] {
+            let phone = Phone()
+            phone.model.receive(record: covered)
+            var named: [String] = []
+            phone.model.openHandOver(targetText: "Export", kept: kept) { named.append($0) }
+            try XCTUnwrap(phone.model.form).goal = "Edited hand-over"
+            phone.model.closeForm()
+
+            phone.model.openGoal(targetText: "Export")
+            if let edit { try XCTUnwrap(phone.model.form).goal = edit }
+            phone.model.closeForm()
+            phone.model.openGoal(targetText: "Export")
+            XCTAssertEqual(phone.model.form?.goal, edit ?? "Parent goal")
+            phone.model.closeForm()
+
+            phone.model.openHandOver(targetText: "Export", kept: kept)
+            XCTAssertEqual(phone.model.form?.goal, "Edited hand-over")
+            await phone.submit()
+            XCTAssertEqual(phone.last.params["target_id"], .integer(Phone.targetID))
+            XCTAssertEqual(named, [phone.last.id])
+        }
+    }
+
+    /// The session got its target only after the sheet was closed: the text comes back in the goal edit.
+    func testTextTypedBeforeTheSessionHadATargetIsRestored() throws {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(targetID: 0, merging: .notSet))
+        phone.model.openHandOver(targetText: "")
+        try XCTUnwrap(phone.model.form).goal = "Early goal"
+        phone.model.closeForm()
+        phone.model.receive(record: Phone.record(armed: true, revision: 1, goal: "Stored goal"))
+        phone.model.openGoal(targetText: "Export")
+        XCTAssertEqual(phone.model.form?.goal, "Early goal")
     }
 
     /// The caller hears the id of a hand-over sent from the sheet its kept start filled, and of no other.
