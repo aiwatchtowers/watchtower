@@ -12,6 +12,8 @@
 
 The spec's task 3 is split here into Task 3 (how a request is drawn, and when **Allow** is offered) and Task 4 (reading, states and the screen), because each can be reviewed alone. The spec's task 4 is Task 5.
 
+One rule here is not in the spec: a request with no visible text gets no **Allow** (Review Focus 2). It only removes a key; the Mac's card does not change.
+
 ## Global Constraints
 
 - Notification name, key, key id, switch storage and the 4096-byte limit do not change. Versions 1 and 2 do not change.
@@ -137,11 +139,11 @@ The order is spec §4, steps 1–12. The checks before the reads, the nonce stor
 The approved layout (from the mockup's source): room 124 units a line, text at x 12, line height `size * 1.13`, first line at `72 - (rows - 1) * h / 2 + size * 0.34`; the amber mark is a 4 by 24 bar at x 138, the blue mark `#4da3ff` a 4 by 24 bar at x 4, both beside their line. A stored line is split by single spaces; a wrap leaves out exactly one space; a word wider than the room is cut where it stops fitting, without a hyphen. Spaces are drawn as U+00A0.
 
 - [ ] **Step 1:** Write the failing tests.
-  - `every shared case`: all of `WatchtowerKit/Tests/Fixtures/permissions/allow_block_cases.json` give their `block`. If a case needs a symlink, tell the controller.
+  - `every shared case`: all of `WatchtowerKit/Tests/Fixtures/permissions/allow_block_cases.json` give their `block`.
   - `the lines give the request back`: joining the lines (a new line before `starts`, nothing after `cut`, one space else) gives the summary exactly, for one line, several, blank lines in the middle and at the end, runs of spaces, spaces at both ends, a word longer than a key, and a cut word after runs of spaces.
   - `sizes`: the longest text that fits in large letters, one character more, the longest that fits in small ones, one more (`fits` false, `Too long to read here.`). The four texts are made by the test, not typed in.
   - `no line is wider than the key`, over the same texts.
-  - `characters without a width`: a tab, `\r`, U+00A0, a zero-width space, U+202E, an emoji, a Greek letter, a combining accent each give `Read it on your Mac.`; every character of `widths.json` gives null.
+  - `characters without a width`: a tab, `\r`, U+00A0, a zero-width space, U+202E, an emoji, a Greek letter, a combining accent each give `Read it on your Mac.`; a new line (`\n`) does not, because it is drawn as a line break; every character of `widths.json` gives null.
   - `an empty request has no Allow`: `''`, spaces, and newlines only give `Read it on your Mac.`
   - `the first reason wins`: clipped and a settings path; a settings path and an emoji.
   - Snapshots `request-lines.svg` and `request-cut.svg`: compare with `boards.png` and `boards-2.png` by eye and say so in the report.
