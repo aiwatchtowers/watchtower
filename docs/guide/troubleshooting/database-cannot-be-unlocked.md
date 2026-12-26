@@ -77,10 +77,12 @@ Watchtower's database is encrypted with a key that stays in this Mac's Keychain 
 
 Before a backup, and before you move or put back a `dbkey` or database file, stop the background sync, close your agent sessions and end other running `watchtower` commands. Otherwise a write, or a new key, can land between your steps.
 
+When you move files out, put them in a new empty folder, never in the one that holds your backup or an old key: a file of the same name there would be replaced. If a file you moved out is back before you put the old one in its place, something is still running: stop it and start over.
+
 Stop the background sync, and later start it again, like this:
 
 - **Linux service:** `systemctl --user stop watchtower.service`, then `systemctl --user start watchtower.service`.
-- **Mac without the app:** `watchtower service uninstall`, which removes the service and keeps your data, keys and sign-ins, then `watchtower service install`.
+- **Mac without the app:** `watchtower service uninstall`, which removes the service and keeps your data, keys and sign-ins, then `watchtower service install`. If you installed it with `--config` or `--workspace`, give the same flags again.
 - **Mac with the app:** quit the app and run `watchtower sync stop`, then open the app.
 - **No service:** `watchtower sync stop`, then `watchtower sync --daemon --detach`.
 
