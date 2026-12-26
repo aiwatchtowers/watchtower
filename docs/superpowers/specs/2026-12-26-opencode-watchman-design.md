@@ -120,11 +120,11 @@ Launches outside an arming with no held prompt on the row keep the argument: the
 
 **A second launch of a live row** has one window left. Another run of the row started before the store, but its `run-started` has not marked the row yet, so the store passes. The host then refuses the launch and the text is taken back. If the launcher dies between the two, its text stays on the row of the live run: that run types it, or reports it as not sent, and the prompt that was there before is overwritten.
 
-**Watchtower's own lines** (answers to asks, Watchman's reminders) wait behind the first prompt. They wait until `held_prompt` is cleared, or until the host has pasted it and parked "not sent", at most 10 s after the Return, whatever the database answers. From then on they are typed as in any session: only into an empty prompt, so never into our text if it is still there. The report of such a line counts as other words and drops the held prompt; by then either the prompt was sent and only its report was lost, or the owner deleted it. While the prompt is not pasted yet, the lines wait too, and the prompt goes first. That wait ends: a covered session without the mark is stopped, one that is not covered gets its prompt after 20 s, and otherwise only the terminal itself is not ready, so a line could not be typed either.
+**Watchtower's own lines** (answers to asks, Watchman's reminders) wait behind the first prompt. They wait until `held_prompt` is cleared, or until the host has pasted it and parked "not sent", at most 10 s after the Return, whatever the database answers, except in a session that has to stop (below). From then on they are typed as in any session: only into an empty prompt, so never into our text if it is still there. The report of such a line counts as other words and drops the held prompt; by then either the prompt was sent and only its report was lost, or the owner deleted it. While the prompt is not pasted yet, the lines wait too, and the prompt goes first. That wait ends: a covered session without the mark is stopped, one that is not covered gets its prompt after 20 s, and otherwise only the terminal itself is not ready, so a line could not be typed either.
 
 **No line goes into a session that nobody checked.** A line is work for the agent, so until the Return of the first prompt the lines follow the last look at the row that worked:
 
-- No look yet, or the last one said "covered and not marked", or the session has to stop and the stop failed: the lines wait, with a held prompt or without one, however long the database does not answer. The session may be covered and silent.
+- No look yet, or the last one said "covered and not marked", or the session has to stop and the stop failed: the lines wait, with a held prompt or without one, however long the database does not answer. The session may be covered and silent. This also holds for a session that is not covered when the database never opens: nobody knows it then.
 - The last look said "marked" or "not covered", and every look since failed: the lines go in 60 s after that look. The session was safe then, and a broken database must not keep them for ever. Accepted limit: a session that became covered, or lost its guard, since that look.
 
 OpenCode logs a typed first prompt in the same shape as one from the argument (captured), so the feed and the statistics read it as a launch prompt, as today.
@@ -175,6 +175,10 @@ The 20 s is measured: in Task 1 the slowest `hello` came 2.89 s after the launch
 - Between the run's start and the stop (20 s and up to two ticks, longer while the database cannot be read) no prompt of ours runs. Only what the owner types there themself runs unchecked.
 - A session that becomes covered while its plugin is silent may run for one more tick, or until the grace ends if that is later.
 - With a clock set back and no read of the row before the launch, this run's start looks older than the launch: a silent covered session is not stopped, and no prompt or line goes in.
+- With the clock set back between the run's start and the plugin's first report, that report looks older than the run and sets no mark. The next report sets it; a covered session whose clock has not caught up after 20 s is stopped as silent.
+- Another run of the same row that starts and ends while the host prepares a launch can be taken for that launch's run. A covered session is then stopped as silent; a restart works.
+- A `/command` that was pasted, but whose Return was left out, counts as typed: the owner's next words close its "not sent" item, because the host cannot see whether they sent it or deleted it.
+- A prompt that was sent, whose report was lost, on a row that is then deleted or gets another prompt: the owner's lines in it are said a second time.
 - When the guard is lost later, at least three calls, and those of about 12 s, run unchecked before the stop.
 
 ## 4. Handing over a target re-checks its sessions in the write
@@ -234,10 +238,11 @@ The iPhone app needs no change; it reads the capability from the Mac.
 | First prompt | another run of the row starts between the launcher's look and the store | refused as already running, nothing stored | `TestHoldPrompt_OtherRun`, `TestLaunch_HeldPromptAndOwnerLines` |
 | First prompt | a refused second launch has its text on the row while the host clears the one it pasted | nothing cleared; tried on every tick until the pasted text is back | `TestPluginWatch_OtherTextMeanwhile` |
 | First prompt | the launcher dies between storing the prompt and ending the lines | the prompt stays; the lines are said once more later | `TestLaunch_DiesWithOwnerLinesStored` |
-| First prompt | the database cannot be read or written after the Return, or never opens | Watchtower's lines wait 10 s after the Return at most, then go in | `TestDeliver_WaitsForHeldPrompt` |
+| First prompt | the database cannot be read or written after the Return | Watchtower's lines wait 10 s after the Return at most, then go in | `TestDeliver_WaitsForHeldPrompt` |
 | Watchtower's lines | the row was never read, or the last good look said "covered and not marked" | they wait, however long: the session may be silent under an arming | `TestDeliver_WaitsForHeldPrompt` |
 | Watchtower's lines | the last good look said "marked" or "not covered", then every look fails | they go in 60 s after that look | `TestDeliver_WaitsForHeldPrompt` |
-| Watchtower's lines | the session has to stop, the stop fails and so does the database | they wait | `TestPluginWatch_StopFailsLinesWait` |
+| Watchtower's lines | the session has to stop, the stop fails and so does the database | they wait, after a first prompt too | `TestPluginWatch_StopFailsLinesWait` |
+| Watch | a close marks the row for deletion and takes that back, because a new run began | the lines wait meanwhile, then the run is watched as before | `TestPluginWatch_DeletionTakenBack` |
 | Watch | the clock is set back | nothing changes: the run's start is told by being another one than before the launch | `TestPluginWatch_ClockBack` |
 | Watch | the row could not be read before the launch | the start is compared with the launch time | `TestPluginWatch_NoBaseline` |
 | Watch | the run's start is cleared or replaced | the mark does not count; a covered session is stopped after the grace | `TestPluginWatch_StartNotItsOwn` |

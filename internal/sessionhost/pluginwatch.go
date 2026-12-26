@@ -93,6 +93,9 @@ type pluginWatch struct {
 	// marked or not covered.
 	checked  bool
 	lookedAt time.Duration
+	// mustStop: a look found that the session must stop, and it still runs: no
+	// line goes in until a look finds no reason to.
+	mustStop bool
 	// submits is the session's count of Returns, the owner's and ours, at the
 	// last look, sentAt the running() of the look that saw it grow.
 	submits int
@@ -184,8 +187,10 @@ func (w *pluginWatch) tick() (done bool) {
 	w.countSubmits()
 	r, err := w.read()
 	if errors.Is(err, db.ErrTerminalSessionNotFound) {
-		w.setLinesWait(false)
-		return true
+		// Gone, or marked for deletion, which a close takes back when a new run
+		// began meanwhile: the end of the run ends the watch, not this.
+		w.setLinesWait(true)
+		return false
 	}
 	if err != nil {
 		w.logOnce("reading the row", err)
@@ -196,10 +201,11 @@ func (w *pluginWatch) tick() (done bool) {
 		if w.stop(why) {
 			return true
 		}
-		w.checked = false // or taken back meanwhile: the next look says
+		w.mustStop = true // or taken back meanwhile: the next look says
 		w.setLinesWait(true)
 		return false
 	}
+	w.mustStop = false
 	if w.marked(r) && w.guardLost() { // not covered: a hand-over must refuse it
 		if err := w.store.ClearHookPluginMark(w.row, w.start); err != nil {
 			w.logOnce("clearing the plugin's mark", err)
@@ -392,11 +398,15 @@ func (w *pluginWatch) firstPrompt(r db.PluginRun) {
 	w.setLinesWait(!w.reportDue() && (!w.checked || !w.pasted || !w.parked))
 }
 
-// linesUnread says whether our own lines wait after a look that failed. Never
-// longer than heldReportBy behind a prompt typed here. Else only a look that
+// linesUnread says whether our own lines wait after a look that failed. For as
+// long as it lasts when the session must stop; else never longer than
+// heldReportBy behind a prompt typed here. Without one, only a look that
 // found the session checked, or not covered, lets them go, linesUnreadBy later
 // at most: a line sets the agent to work, and nothing may be checking it.
 func (w *pluginWatch) linesUnread() {
+	if w.mustStop {
+		return
+	}
 	if w.reportDue() || w.checked && w.running()-w.lookedAt >= linesUnreadBy {
 		w.setLinesWait(false)
 	}

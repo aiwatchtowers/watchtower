@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"syscall"
 	"testing"
@@ -692,8 +693,6 @@ func TestPluginWatch_PromptAfterTakenBack(t *testing.T) {
 	})
 }
 
-// A host that dies between the two leaves a stopped session, never a running
-// one that reads as stopped.
 // A second launch of the live row puts its own text there for a moment: the
 // text typed here is still taken off once it is back.
 func TestPluginWatch_OtherTextMeanwhile(t *testing.T) {
@@ -745,6 +744,8 @@ func TestPluginWatch_Command(t *testing.T) {
 	})
 }
 
+// A host that dies between the two leaves a stopped session, never a running
+// one that reads as stopped.
 func TestPluginWatch_StopBeforeReason(t *testing.T) {
 	p := newPluginStub(t, true, "")
 	p.runStarted()
@@ -790,19 +791,42 @@ func TestPluginWatch_DatabaseBusy(t *testing.T) {
 // No line goes into a session that must stop, while the stop fails and the
 // database does too.
 func TestPluginWatch_StopFailsLinesWait(t *testing.T) {
+	for _, prompt := range []string{"", firstPrompt} {
+		t.Run("first prompt "+strconv.Quote(prompt), func(t *testing.T) {
+			p := newPluginStub(t, true, prompt)
+			p.runStarted()
+			p.mark()
+			p.draws(drawnScreen)
+			require.False(t, p.tick(time.Second))
+			if prompt != "" {
+				p.report(prompt)
+			}
+			cl, r := p.hub(), p.phoneReq("hi")
+			p.guardLost(time.Now())
+			p.sess.mu.Lock()
+			p.sess.signal = func(int, syscall.Signal) error { return syscall.EPERM }
+			p.sess.mu.Unlock()
+			require.False(t, p.tick(time.Minute))
+			p.store.before["read"] = func() error { return errors.New("database is locked") }
+			require.False(t, p.tick(time.Hour))
+			wantOutcome(t, p.deliver(cl, r, noCheck(t)), OutcomeHeld, HeldPromptHasText)
+		})
+	}
+}
+
+// A close marks the row for deletion and takes the mark back when a new run
+// began meanwhile: that run is still watched.
+func TestPluginWatch_DeletionTakenBack(t *testing.T) {
 	p := newPluginStub(t, true, "")
 	p.runStarted()
-	p.mark()
+	_, err := p.db.Exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-12-26T00:00:00Z' WHERE id = 1`)
+	require.NoError(t, err)
 	require.False(t, p.tick(time.Second))
-	cl, r := p.hub(), p.phoneReq("hi")
-	p.guardLost(time.Now())
-	p.sess.mu.Lock()
-	p.sess.signal = func(int, syscall.Signal) error { return syscall.EPERM }
-	p.sess.mu.Unlock()
-	require.False(t, p.tick(3*time.Second))
-	p.store.before["read"] = func() error { return errors.New("database is locked") }
-	require.False(t, p.tick(time.Hour))
-	wantOutcome(t, p.deliver(cl, r, noCheck(t)), OutcomeHeld, HeldPromptHasText)
+	wantOutcome(t, p.deliver(p.hub(), p.phoneReq("hi"), noCheck(t)), OutcomeHeld, HeldPromptHasText)
+	_, err = p.db.Exec(`UPDATE terminal_sessions SET delete_requested_at = NULL WHERE id = 1`)
+	require.NoError(t, err)
+	require.True(t, p.tick(pluginGrace))
+	p.wantStopped(db.PluginSilentStop)
 }
 
 func TestPluginWatch_StopRetries(t *testing.T) {
