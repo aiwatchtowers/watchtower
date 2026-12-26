@@ -263,7 +263,7 @@ final class HandOverSheetTests: XCTestCase {
 /// The session screen's choices: the workchat or the Watchman chat, the ⋯ entry, the drill-ins and the summaries.
 @MainActor
 final class WatchmanSessionScreenTests: XCTestCase {
-    /// An older Mac publishes no record: the workchat, no ◈ button, no hand-over entry.
+    /// An older Mac publishes no record: the workchat, no shield button, no hand-over entry.
     func testAnOlderMacKeepsTheWorkchatWithoutAnEntry() throws {
         let hub = try WatchmanHub()
         try hub.publish(nil)
@@ -287,7 +287,7 @@ final class WatchmanSessionScreenTests: XCTestCase {
         XCTAssertTrue(hub.model.canTakeBack)
     }
 
-    /// Armed without a goal: the workchat with the ◈ menu's "Goal and criteria…", which never hands over again.
+    /// Armed without a goal: the workchat with the shield menu's "Goal and criteria…", which never hands over again.
     func testAnArmedSessionWithoutAGoalStaysInTheWorkchat() throws {
         let hub = try WatchmanHub()
         try hub.publish(WatchmanHub.record(armed: true))
@@ -316,7 +316,7 @@ final class WatchmanSessionScreenTests: XCTestCase {
         try hub.publish(WatchmanHub.record(goal: true, reachedAt: Date()))
         XCTAssertEqual(hub.model.screen, .workchat)
         XCTAssertNotNil(hub.model.reachedGoal)
-        XCTAssertTrue(WatchmanPhoneText.reached(try XCTUnwrap(hub.model.reachedGoal), progress: nil).hasPrefix("Goal reached. 0/1 criteria"))
+        XCTAssertTrue(WatchmanPhoneText.reached(try XCTUnwrap(hub.model.reachedGoal), progress: nil).hasPrefix("0 of 1 criteria"))
     }
 
     func testEmptyNowSaysNothingRuns() {

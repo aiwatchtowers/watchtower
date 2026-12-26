@@ -5,12 +5,27 @@ import SwiftUI
 /// chips through this, from the phone's DesignSystem (`Card`, `ChatCardButtonStyle`, the chip on `Fill.card`).
 /// Injected once on the conversation screen and its sheets (`ChatConversationView.style`).
 struct PhoneChatStyle: ChatUIStyle {
+    /// The composer's Send: the accent, purple in the Watchman chat.
+    var sendTone: PhoneTone = .accent
+
     func primaryButton(_ title: String, action: @escaping () -> Void) -> AnyView {
         AnyView(Button(title, action: action).buttonStyle(ChatCardButtonStyle(fill: PhoneTone.accent.color, label: .white)))
     }
 
     func secondaryButton(_ title: String, action: @escaping () -> Void) -> AnyView {
         AnyView(Button(title, action: action).buttonStyle(ChatCardButtonStyle(fill: Fill.card, label: .primary)))
+    }
+
+    func sendStopButton(isStreaming: Bool, active: Bool, action: @escaping () -> Void) -> AnyView {
+        if isStreaming {
+            return AnyView(secondaryButton(ChatComposerModel.stopLabel, action: action)
+                .disabled(!active)
+                .accessibilityIdentifier("chat.composer.stop"))
+        }
+        return AnyView(Button(ChatComposerModel.sendLabel, action: action)
+            .buttonStyle(ChatCardButtonStyle(fill: sendTone.color, label: .white))
+            .disabled(!active)
+            .accessibilityIdentifier("chat.composer.send"))
     }
 
     func card<C: View>(@ViewBuilder _ content: () -> C) -> AnyView {

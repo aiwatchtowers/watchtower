@@ -60,7 +60,7 @@ enum WorkchatMenuItem: Hashable {
         case .interrupt: "escape"
         case .report: "chart.bar.doc.horizontal"
         case .openTarget: "square.grid.2x2"
-        case .handToWatchman: "eye"
+        case .handToWatchman: WatchmanShield.symbol
         case .close: "xmark"
         }
     }
@@ -183,6 +183,11 @@ struct WorkchatModel: Equatable {
         if handsOver { items.append(.handToWatchman) }
         if actions.canClose { items.append(.close) }
         return items
+    }
+
+    /// Whether the header has the hand-over's shield button: exactly when ⋯ has its item.
+    static func showsShield(_ items: [WorkchatMenuItem]) -> Bool {
+        items.contains(.handToWatchman)
     }
 
     /// The workbench list's long press on a session row (mockup screen 6).

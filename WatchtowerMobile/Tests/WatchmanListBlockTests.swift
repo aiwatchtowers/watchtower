@@ -1,0 +1,251 @@
+import SwiftUI
+import WatchtowerKit
+import XCTest
+@testable import WatchtowerMobile
+
+/// How a Watchman session looks on the phone (#3675 screens A–D and N): its own block in the workbench's sessions, the
+/// session's panel, the journal before the first message, and the shield that opens the hand-over.
+@MainActor
+final class WatchmanListBlockTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+
+    // MARK: - The With Watchman block
+
+    func testSessionIsInOneSectionOnly() throws {
+        var snapshot = try demoSnapshot(now: now)
+        XCTAssertEqual(try menu(snapshot).watchman, [], "no Watchman record (an older Mac): no block")
+        let plain = try sectionIDs(snapshot)
+        XCTAssertTrue(plain.contains(10))
+
+        snapshot.watchmanSessions = [record(armed: true)]
+        let armed = try menu(snapshot)
+        XCTAssertEqual(armed.watchman.map(\.id), [10])
+        XCTAssertFalse(try sectionIDs(snapshot).contains(10), "never in its state's section too")
+        XCTAssertEqual(try sectionIDs(snapshot).count, plain.count - 1, "the other sessions stay where they were")
+
+        snapshot.watchmanSessions = [record(armed: false)]
+        XCTAssertEqual(try menu(snapshot).watchman, [], "taken back: the block is gone")
+        XCTAssertEqual(try sectionIDs(snapshot), plain)
+    }
+
+    func testARowCarriesTheGoalAndItsCounts() throws {
+        var snapshot = try demoSnapshot(now: now)
+        snapshot.watchmanSessions = [record(armed: true)]
+        let row = try XCTUnwrap(try menu(snapshot).watchman.first)
+        XCTAssertEqual(row.title, "Session report")
+        XCTAssertEqual(row.goal, "Export settings")
+        XCTAssertEqual([row.criteriaMet, row.criteriaTotal, row.tasksMerged, row.tasksTotal], [1, 3, 1, 4])
+        XCTAssertEqual(row.counts, "1 of 3 criteria · 1 of 4 tasks")
+        XCTAssertEqual(row.time, "6 h 25 m")
+        XCTAssertEqual(row.state, [], "a working session needs no state words")
+        XCTAssertEqual(
+            row.spoken, "Session report, With Watchman, Export settings, 1 of 3 criteria met, 1 not met, 1 open, "
+                + "1 of 4 tasks merged, 6 h 25 m")
+
+        // Armed without a goal or a published progress: no made-up counts.
+        snapshot.watchmanSessions = [WatchmanSession(
+            sessionID: 10, targetID: 430, armed: true, since: nil, goal: nil, merging: .notSet)]
+        let bare = try XCTUnwrap(try menu(snapshot).watchman.first)
+        XCTAssertEqual(bare.goal, "")
+        XCTAssertEqual(bare.counts, "")
+        XCTAssertNil(bare.time)
+    }
+
+    /// Review Focus: an armed session that waits for the owner stays in the block, and its row says so.
+    func testWatchmanSessionWaitingForTheOwnerShowsIt() throws {
+        var snapshot = try demoSnapshot(now: now)
+        snapshot.watchmanSessions = [record(session: 11, armed: true), record(session: 12, armed: true)]
+        let menu = try menu(snapshot)
+        XCTAssertEqual(menu.watchman.map(\.id), [11, 12])
+        XCTAssertTrue(Set(try sectionIDs(snapshot)).isDisjoint(with: [11, 12]))
+        XCTAssertEqual(menu.watchman[0].state.first?.text, "Waiting for you · ask #109 · 2 asks")
+        XCTAssertEqual(menu.watchman[0].state.first?.tone, .waitingForYou)
+        XCTAssertTrue(menu.watchman[0].spoken.contains("Waiting for you"))
+        XCTAssertEqual(menu.watchman[1].state.map(\.text), ["Needs approval"])
+        XCTAssertTrue(menu.toneUses.contains { $0.element == "session 12 label" && $0.tone == .waitingForYou })
+    }
+
+    /// A session that ended while armed is not lost: the block keeps it, with its state.
+    func testAnEndedArmedSessionStaysInTheBlock() throws {
+        var snapshot = try demoSnapshot(now: now)
+        snapshot.watchmanSessions = [record(session: 17, armed: true)]
+        let menu = try menu(snapshot)
+        XCTAssertEqual(menu.watchman.map(\.id), [17])
+        XCTAssertFalse(menu.older.contains { $0.id == 17 })
+        XCTAssertEqual(menu.watchman.first?.state.map(\.text), ["Not running"])
+    }
+
+    func testReachedGoalLeavesTheBlock() async throws {
+        var snapshot = try demoSnapshot(now: now)
+        let reached = record(armed: false, reachedAt: now)
+        snapshot.watchmanSessions = [reached]
+        let menu = try menu(snapshot)
+        XCTAssertEqual(menu.watchman, [])
+        XCTAssertTrue(try XCTUnwrap(menu.sections.first { $0.title == "Working" }).rows.contains { $0.id == 10 })
+
+        let root = try await WorkbenchHostedDemo.root(self)
+        HostedStack.setAccessibilityAutomation(true)
+        defer { HostedStack.setAccessibilityAutomation(false) }
+        let host = HostedStack(NavigationStack {
+            SessionScreenContent(
+                model: model(reached), replica: root.env.workbenchReplica, store: root.env.store, requester: root.env.chatRequests)
+        }, env: root.env, linking: root.linking)
+        defer { host.close() }
+        var labels: [String] = []
+        XCTAssertTrue(host.pump {
+            labels = HostedStack.accessibilityLabels(in: host.window)
+            return [WatchmanPhoneText.finish, WatchmanPhoneText.newGoal, WatchmanPhoneText.progress].allSatisfy(labels.contains)
+        }, "Finish, New goal… and Progress: \(labels)")
+        XCTAssertTrue(labels.contains { $0.contains("Goal reached") }, "\(labels)")
+        XCTAssertEqual(WatchmanReachedCard.tone, .green)
+    }
+
+    /// The block over the replica: the seed's armed session is drawn once, under its own header.
+    func testTheBlockIsDrawnAboveTheStateSections() async throws {
+        let root = try await WorkbenchHostedDemo.root(self)
+        let menu = try XCTUnwrap(WorkbenchMenuModel(
+            workbenchID: DemoSeed.acmeID, snapshot: root.env.workbenchReplica.snapshot, now: Date(), asOf: nil))
+        XCTAssertEqual(menu.watchman.map(\.id), [10], "the demo's armed session")
+        XCTAssertNotNil(
+            root.env.workbenchReplica.snapshot.watchmanSessions.first { $0.sessionID == 13 }?.goal?.reachedAt,
+            "the demo's reached goal")
+        HostedStack.setAccessibilityAutomation(true)
+        defer { HostedStack.setAccessibilityAutomation(false) }
+        let host = HostedStack(NavigationStack {
+            WorkbenchView(replica: root.env.workbenchReplica, writer: root.env.boardWriter, workbenchID: DemoSeed.acmeID)
+        }, env: root.env, linking: root.linking)
+        defer { host.close() }
+        let header = SectionHeader.spokenLabel(WatchmanPhoneText.withWatchman, count: 1)
+        let waiting = try XCTUnwrap(menu.sections.first)
+        let next = SectionHeader.spokenLabel(waiting.title, count: waiting.rows.count)
+        var labels: [String] = []
+        XCTAssertTrue(host.pump {
+            labels = HostedStack.accessibilityLabels(in: host.window)
+            return labels.contains(header) && labels.contains(next)
+        }, "\(labels)")
+        XCTAssertLessThan(try XCTUnwrap(labels.firstIndex(of: header)), try XCTUnwrap(labels.firstIndex(of: next)))
+        XCTAssertEqual(labels.filter { $0.hasPrefix("Session report, With Watchman") }.count, 1)
+    }
+
+    // MARK: - The session screen
+
+    func testJournalAbsentAndEmptyDiffer() {
+        XCTAssertEqual(WatchmanLatestJournal(nil), .line("Journal unavailable"))
+        XCTAssertEqual(WatchmanLatestJournal([]), .line("Nothing yet today"))
+        let events = (1...5).map { minute in
+            WatchmanProgress.Event(at: now.addingTimeInterval(Double(minute) * 60), kind: "watchman", text: "Line \(minute)", ref: "")
+        }
+        guard case let .events(shown) = WatchmanLatestJournal(events) else { return XCTFail("lines") }
+        XCTAssertEqual(shown.map(\.text), ["Line 5", "Line 4", "Line 3"], "the newest, whatever order the tower sent")
+    }
+
+    /// The header's shield is a second way to today's ⋯ Hand to Watchman: shown exactly when that item is.
+    func testHeaderShieldFollowsTheMenuItem() throws {
+        let snapshot = try demoSnapshot(now: now)
+        let records: [(String, WatchmanSession?, Bool)] = [
+            ("an older Mac, no record", nil, false),
+            ("not armed", record(armed: false), true),
+            ("armed", record(armed: true), false),
+            ("armed without a goal", WatchmanSession(
+                sessionID: 10, targetID: 430, armed: true, since: now, goal: nil, merging: .notSet), false),
+            ("a reached goal", record(armed: false, reachedAt: now), true)
+        ]
+        for id: Int64 in [10, 15] {
+            let actions = SessionActionsModel(session: try XCTUnwrap(snapshot.session(id)), snapshot: snapshot, inFlight: [], now: now)
+            for (name, record, offered) in records {
+                let model = model(record)
+                let items = WorkchatModel.menu(actions: actions, targetID: 430, handsOver: model.canHandOver)
+                XCTAssertEqual(items.contains(.handToWatchman), offered, name)
+                XCTAssertEqual(WorkchatModel.showsShield(items), offered, "\(name): the header button follows the item")
+            }
+        }
+        XCTAssertEqual(WorkchatMenuItem.handToWatchman.systemImage, WatchmanShield.symbol)
+    }
+
+    /// The hand-over button is on the ordinary session's screen when the tower offers it, and only then.
+    func testTheShieldIsInTheOrdinarySessionsHeader() async throws {
+        let root = try await WorkbenchHostedDemo.root(self)
+        HostedStack.setAccessibilityAutomation(true)
+        defer { HostedStack.setAccessibilityAutomation(false) }
+        for offered in [true, false] {
+            let host = HostedStack(NavigationStack {
+                SessionScreenContent(
+                    model: model(offered ? record(session: 12, armed: false) : nil, session: 12),
+                    replica: root.env.workbenchReplica, store: root.env.store, requester: root.env.chatRequests)
+            }, env: root.env, linking: root.linking)
+            var labels: [String] = []
+            XCTAssertTrue(host.pump {
+                labels = HostedStack.accessibilityLabels(in: host.window)
+                return labels.contains("Session actions") && labels.contains(WatchmanPhoneText.handToWatchman) == offered
+            }, "offered \(offered): \(labels)")
+            host.close()
+        }
+    }
+
+    func testThePanelsBars() {
+        let criteria = record(armed: true).goal?.criteria ?? []
+        XCTAssertEqual(WatchmanPhoneText.criteriaValue(criteria), "1 of 3 criteria met, 1 not met, 1 open")
+        let bar = WatchmanTasksBarModel(progress(items: true))
+        XCTAssertEqual(bar.parts.map(\.text), ["1 merged", "1 review 3", "1 coding"])
+        XCTAssertEqual(bar.parts.map(\.tone), [.green, .red, .blue])
+        XCTAssertEqual(bar.rest, 1)
+        XCTAssertEqual(bar.percent, "25%")
+        XCTAssertEqual(bar.spoken, "1 of 4 tasks merged, 1 review 3, 1 coding")
+        // Rounded towards the truth: some are merged, not all.
+        XCTAssertEqual(WatchmanTasksBarModel(.init(met: 0, total: 1, merged: 1, tasks: 300)).percent, "1%")
+        XCTAssertEqual(WatchmanTasksBarModel(.init(met: 0, total: 1, merged: 299, tasks: 300)).percent, "99%")
+        XCTAssertEqual(WatchmanTasksBarModel(.init(met: 0, total: 1, merged: 0, tasks: 0)).percent, "0%")
+    }
+
+    func testThePanelsStateChip() throws {
+        let snapshot = try demoSnapshot(now: now)
+        let chip = { WatchmanStateChip(snapshot.session($0)) }
+        XCTAssertEqual(chip(10), .init(text: "Working", tone: .purple))
+        XCTAssertEqual(chip(11), .init(text: "Waiting for you", tone: .waitingForYou))
+        XCTAssertEqual(chip(12), .init(text: "Needs approval", tone: .waitingForYou))
+        XCTAssertEqual(chip(16), .init(text: "Error: rate limit", tone: .red))
+        XCTAssertEqual(chip(15), .init(text: "Stopped", tone: .gray))
+    }
+
+    // MARK: - Fixtures
+
+    private func menu(_ snapshot: WorkbenchReplicaSnapshot) throws -> WorkbenchMenuModel {
+        try XCTUnwrap(WorkbenchMenuModel(workbenchID: DemoSeed.acmeID, snapshot: snapshot, now: now, asOf: nil))
+    }
+
+    private func sectionIDs(_ snapshot: WorkbenchReplicaSnapshot) throws -> [Int64] {
+        let menu = try menu(snapshot)
+        return (menu.sections.flatMap(\.rows) + menu.older).map(\.id)
+    }
+
+    private func record(session: Int64 = 10, armed: Bool, reachedAt: Date? = nil) -> WatchmanSession {
+        WatchmanSession(
+            sessionID: session, targetID: 430, armed: armed, since: armed ? now.addingTimeInterval(-385 * 60) : nil,
+            goal: .init(targetID: 430, text: "Export settings", revision: 1, reachedAt: reachedAt, criteria: [
+                .init(id: 1, text: "One file", verdict: .met),
+                .init(id: 2, text: "Older files import", verdict: reachedAt == nil ? .notMet : .met),
+                .init(id: 3, text: "The guide says so", verdict: reachedAt == nil ? .open : .met)
+            ]),
+            merging: .stored(.umbrella), progress: progress(items: false))
+    }
+
+    private func progress(items: Bool) -> WatchmanProgress {
+        let round = { (sentBack: Bool) in WatchmanProgress.Round(start: self.now, end: self.now, sentBack: sentBack) }
+        return WatchmanProgress(met: 1, total: 3, merged: 1, tasks: 4, items: items ? [
+            .init(targetID: 1, title: "Format", stage: .merged),
+            .init(targetID: 2, title: "Apply", stage: .review, sessionID: 10, rounds: [round(true), round(true), round(true)]),
+            .init(targetID: 3, title: "Guide", stage: .code, sessionID: 11),
+            .init(targetID: 4, title: "Menu", stage: .plan, blocked: true)
+        ] : [])
+    }
+
+    private func model(_ record: WatchmanSession?, session: Int64 = 10) -> WatchmanSessionViewModel {
+        let model = WatchmanSessionViewModel(
+            sessionID: record?.sessionID ?? session,
+            link: .init(send: { _, _, _, _ in }, dismiss: { _ in }, withdraw: { _ in }, sendError: { _ in "" }, undelivered: { "" }),
+            now: { Date() },
+            wait: { _ in try await sleepUntilCancelled() })
+        model.receive(record: record)
+        return model
+    }
+}

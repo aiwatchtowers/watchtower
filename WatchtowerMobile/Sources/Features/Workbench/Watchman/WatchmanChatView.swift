@@ -1,7 +1,8 @@
 import SwiftUI
+import ChatWire
 import WatchtowerKit
 
-/// The Watchman chat (mockup 1): the live status card on top, then the chat with Watchman over the hub
+/// The Watchman chat (#3675 screens B and C): Watchman's header, the goal's panel on top, then the chat with Watchman over the hub
 /// (`watchman_chat_start` for this session), its Approve cards and the "Message Watchman…" composer.
 struct WatchmanChatView: View {
     @Environment(AppEnvironment.self) private var env
@@ -30,7 +31,7 @@ struct WatchmanChatView: View {
         }
     }
 
-    /// The chat under the status card, one pane per key: a new key is a new pane, so the old chat leaves the screen
+    /// The chat under the panel, one pane per key: a new key is a new pane, so the old chat leaves the screen
     /// (its subscriptions stop, its draft is kept) and the new one appears, follows the gate and starts.
     static func pane<Header: View>(
         _ chat: InboxTuneSession,
@@ -39,11 +40,13 @@ struct WatchmanChatView: View {
         inbox: InboxCenter,
         shot: InboxTuneShot? = nil,
         accessory: ((Int64) -> AnyView?)? = nil,
+        messageHeader: ((ChatFeed.Message) -> AnyView?)? = nil,
+        intro: AnyView? = nil,
         @ViewBuilder header: @escaping () -> Header
     ) -> some View {
         TuneChatPane(
             session: chat, chats: chats, inbox: inbox, shot: shot, messageAccessory: accessory.map { draw in { draw($0.id) } },
-            takesFiles: true, header: header
+            messageHeader: messageHeader, intro: intro, sendTone: .purple, takesFiles: true, header: header
         ).id(key)
     }
 
@@ -52,17 +55,24 @@ struct WatchmanChatView: View {
             if let chat, let chatKey {
                 Self.pane(
                     chat.session, key: chatKey, chats: chat.chats, inbox: chat.inbox,
-                    accessory: WatchmanJudgeRow.accessory(record: model.record, feedback: feedback)
-                ) { statusCard }
+                    accessory: WatchmanJudgeRow.accessory(record: model.record, feedback: feedback),
+                    messageHeader: WatchmanMessageHeader.header(record: model.record),
+                    intro: AnyView(WatchmanChatIntro(journal: model.record?.journal))
+                ) { statusPanel }
             } else {
                 VStack(spacing: 0) {
-                    statusCard
+                    statusPanel
                     Spacer()
                 }
             }
         }
-        .navigationTitle(title)
+        .navigationTitle(WatchmanPhoneText.watchmanAccessibility)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                WatchmanScreenTitle(session: model.sessionID, title: session?.title, since: model.record?.since)
+            }
+        }
         .onChange(of: model.record.map(ChatKey.init), initial: true) {
             guard let key = Self.newChatKey(current: chatKey, record: model.record) else { return }
             chatKey = key
@@ -79,65 +89,14 @@ struct WatchmanChatView: View {
         return key == current ? nil : key
     }
 
-    private var title: String {
-        let session = replica.snapshot.sessions.first { $0.id == model.sessionID }
-        return session.map { "#\(model.sessionID) \($0.title)" } ?? "#\(model.sessionID)"
-    }
+    private var session: TerminalSessionState? { replica.snapshot.session(model.sessionID) }
 
-    @ViewBuilder private var statusCard: some View {
+    @ViewBuilder private var statusPanel: some View {
         if let record = model.record {
-            Button { open(.progress) } label: {
-                WatchmanStatusCard(record: record)
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, Spacing.large)
-            .padding(.vertical, Spacing.regular)
+            WatchmanStatusPanel(record: record, session: session) { open(.progress) }
+                .padding(.horizontal, Spacing.large)
+                .padding(.vertical, Spacing.regular)
         }
-    }
-}
-
-/// The goal, its criteria bar, the tasks merged of all and what each running task does now.
-struct WatchmanStatusCard: View {
-    let record: WatchmanSession
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.compact) {
-            if let goal = record.goal {
-                Text(goal.text).font(TypeScale.rowEmphasis).lineLimit(2).multilineTextAlignment(.leading)
-                WatchmanCriteriaBar(criteria: goal.criteria)
-            }
-            if let progress = record.progress {
-                HStack {
-                    Text(WatchmanPhoneText.tasks(merged: progress.merged, total: progress.tasks)).font(TypeScale.meta)
-                    Spacer()
-                    Image(systemName: "chevron.right").font(TypeScale.meta).foregroundStyle(.tertiary)
-                }
-                let running = progress.items.filter { $0.stage != .merged && $0.sessionID != 0 }
-                if !running.isEmpty {
-                    Text(running.map { "● #\($0.sessionID) \(WatchmanPhoneText.stage($0))" }.joined(separator: " · "))
-                        .font(TypeScale.meta)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .card(.watchman)
-    }
-}
-
-/// One segment per criterion: green met, red not met, grey open.
-struct WatchmanCriteriaBar: View {
-    let criteria: [WatchmanSession.Criterion]
-
-    var body: some View {
-        HStack(spacing: Spacing.tight) {
-            ForEach(criteria) { criterion in
-                Capsule().fill(WatchmanMark.tone(criterion.verdict).color.opacity(criterion.verdict == .open ? 0.3 : 1))
-            }
-        }
-        .frame(height: PhoneMetrics.progressBar)
-        .accessibilityHidden(true)
     }
 }
 

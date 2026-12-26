@@ -4,7 +4,6 @@ import WatchtowerKit
 /// The Watchman mode's words on the phone (watchman-mode mockup 7); the sheet's own sentences are the Kit's
 /// `WatchmanText`, the Mac's.
 enum WatchmanPhoneText {
-    static let mark = "◈"
     static let placeholder = "Message Watchman…"
     static let handToWatchman = "Hand to Watchman"
     static let progress = "Progress"
@@ -42,12 +41,47 @@ enum WatchmanPhoneText {
     static let noEvents = "Nothing yet today"
     static let journalUnavailable = "Journal unavailable"
     static let watchmanAccessibility = "Watchman"
+    static let withWatchman = "With Watchman"
+    static let latestInJournal = "Latest in the journal"
+    static let chatHint = "Ask Watchman, correct it, or change the goal.\nIt answers the agent for you."
+    static let goalReached = "Goal reached"
+    static let stateWorking = "Working"
+    static let waitingForYou = "Waiting for you"
+    static let needsApproval = "Needs approval"
 
     static func handOverTitle(_ session: Int64) -> String { "Hand #\(session) to Watchman?" }
 
     static func criteria(met: Int, total: Int) -> String { "\(met)/\(total)" }
 
     static func tasks(merged: Int, total: Int) -> String { "\(merged)/\(total) tasks" }
+
+    static func criteriaOf(met: Int, total: Int) -> String { "\(met) of \(total) criteria" }
+
+    static func tasksOf(merged: Int, total: Int) -> String { "\(merged) of \(total) tasks" }
+
+    /// The criteria bar's value for VoiceOver: "2 of 5 criteria met, 1 not met, 2 open".
+    static func criteriaValue(_ criteria: [WatchmanSession.Criterion]) -> String {
+        let met = criteria.filter { $0.verdict == .met }.count
+        let notMet = criteria.filter { $0.verdict == .notMet }.count
+        let open = criteria.count - met - notMet
+        var parts = ["\(criteriaOf(met: met, total: criteria.count)) met"]
+        if notMet > 0 { parts.append("\(notMet) not met") }
+        if open > 0 { parts.append("\(open) open") }
+        return parts.joined(separator: ", ")
+    }
+
+    static func tasksValue(merged: Int, total: Int) -> String { "\(tasksOf(merged: merged, total: total)) merged" }
+
+    /// "#10 Session report · 6 h 25 m": the Watchman screen's second header line.
+    static func sessionLine(_ session: Int64, title: String?, since: Date?, now: Date) -> String {
+        let name = title.map { "#\(session) \($0)" } ?? "#\(session)"
+        return since.map { "\(name) · \(duration(now.timeIntervalSince($0)))" } ?? name
+    }
+
+    /// " · 14:10 · decided", after Watchman's name over a message.
+    static func messageFacts(at: Date, isDecision: Bool) -> String {
+        " · \(at.formatted(date: .omitted, time: .shortened))" + (isDecision ? " · decided" : "")
+    }
 
     static func working(_ since: Date?, criteria: String, tasks: String, now: Date) -> String {
         let parts = [since.map { "Working \(duration(now.timeIntervalSince($0)))" }, "criteria \(criteria)", tasks]
@@ -89,11 +123,12 @@ enum WatchmanPhoneText {
         return "\(number) · \(outcome)"
     }
 
+    /// The reached card's facts: "5 of 5 criteria · 4 tasks · the session is yours again".
     static func reached(_ goal: WatchmanSession.Goal, progress: WatchmanProgress?) -> String {
         let met = goal.criteria.filter { $0.verdict == .met }.count
-        var facts = ["\(met)/\(goal.criteria.count) criteria"]
-        if let progress, progress.tasks > 0 { facts.append("\(progress.tasks) tasks") }
-        return "Goal reached. " + facts.joined(separator: ", ") + "."
+        var facts = [criteriaOf(met: met, total: goal.criteria.count)]
+        if let progress, progress.tasks > 0 { facts.append(progress.tasks == 1 ? "1 task" : "\(progress.tasks) tasks") }
+        return (facts + [reachedHeader]).joined(separator: " · ")
     }
 
     static let reachedHeader = "the session is yours again"

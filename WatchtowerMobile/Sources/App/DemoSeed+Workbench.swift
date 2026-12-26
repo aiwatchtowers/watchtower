@@ -91,6 +91,7 @@ extension DemoSeed {
             + demoAsks(ago).map { (.ownerAsk, $0) }
             + demoTargets(ago).map { (.workbenchTarget, $0) }
             + demoComments(ago).map { (.workbenchComment, $0) }
+            + demoWatchmanSessions(ago).map { (.watchmanSession, $0) }
     }
 
     private static func demoSessions(_ ago: (TimeInterval) -> Date) -> [[String: Any]] {
@@ -257,6 +258,68 @@ extension DemoSeed {
         }
     }
 
+    /// Watchman's side of two sessions: it works on 10's goal and gave 13 back with its goal reached.
+    private static func demoWatchmanSessions(_ ago: (TimeInterval) -> Date) -> [[String: Any]] {
+        func criterion(_ id: Int, _ text: String, _ verdict: String, _ why: String) -> [String: Any] {
+            ["id": id, "text": text, "verdict": verdict, "why": why]
+        }
+        func task(_ id: Int, _ title: String, _ stage: String, _ extra: [String: Any]) -> [String: Any] {
+            ["target_id": id, "title": title, "stage": stage].merging(extra) { $1 }
+        }
+        func event(_ minutes: Double, _ kind: String, _ text: String, _ ref: String) -> [String: Any] {
+            ["at": JSON.stamp(ago(minutes * 60)), "kind": kind, "text": text, "ref": ref]
+        }
+        func round(_ start: Double, _ end: Double) -> [String: Any] {
+            ["start": JSON.stamp(ago(start * 60)), "end": JSON.stamp(ago(end * 60)), "sent_back": true]
+        }
+        let journal = [
+            event(32, "watchman", "Kept the short report header", "criterion:1"),
+            event(38, "status", "Task 432 round 3 sent back", "target:432"),
+            event(130, "criterion", "Criterion 2 met", "criterion:2")
+        ]
+        let working: [String: Any] = [
+            "session_id": Int64(10), "target_id": 430, "armed": true, "since": JSON.stamp(ago(385 * 60)), "armed_target_id": 430,
+            "goal": [
+                "target_id": 430, "text": "Every session shows a report the owner can read in a minute", "revision": 1,
+                "criteria": [
+                    criterion(1, "The report names the target", "met", "The report tests pass."),
+                    criterion(2, "The report counts done targets", "met", "The count tests pass."),
+                    criterion(3, "A session without a PR has no PR line", "not_met", "Review round 3: an empty line is left."),
+                    criterion(4, "The report opens from the session", "open", ""),
+                    criterion(5, "The guide explains the report", "open", "")
+                ]
+            ],
+            "merging": ["value": "umbrella", "source": "project"],
+            "progress": [
+                "met": 2, "total": 5, "merged": 1, "tasks": 4,
+                "items": [
+                    task(433, "Report header", "merged", [:]),
+                    task(432, "PR line", "review", ["session_id": 10, "now": "Dropping the empty line",
+                                                    "rounds": [round(150, 140), round(100, 90), round(40, 38)]]),
+                    task(434, "Guide page", "code", ["session_id": 11, "now": "Writing the page"]),
+                    task(435, "Open from the session", "plan", ["blocked": true])
+                ],
+                "timeline": journal
+            ],
+            "journal": journal
+        ]
+        let reached: [String: Any] = [
+            "session_id": Int64(13), "target_id": 422, "armed": false,
+            "goal": [
+                "target_id": 422, "text": "Done targets fold on every lane", "revision": 1, "reached_at": JSON.stamp(ago(7_200)),
+                "criteria": [
+                    criterion(6, "Each lane folds its done targets", "met", "The lane tests pass."),
+                    criterion(7, "The fold stays after a restart", "met", "The restart test passes.")
+                ]
+            ],
+            "merging": ["value": "umbrella", "source": "project"],
+            "progress": ["met": 2, "total": 2, "merged": 1, "tasks": 1, "items": [task(422, "Per-lane fold", "merged", [:])],
+                         "timeline": [event(120, "criterion", "Criterion 2 met", "criterion:7")]],
+            "journal": []
+        ]
+        return [working, reached]
+    }
+
     private static func demoComments(_ ago: (TimeInterval) -> Date) -> [[String: Any]] {
         [
             JSON.comment(80, workbench: acmeID, target: 415, [
@@ -280,7 +343,7 @@ extension DemoSeed {
     }
 
     private static func recordID(_ json: [String: Any]) throws -> Int64 {
-        guard let id = json["id"] as? Int64 else { throw DemoSeedError.missingID }
+        guard let id = (json["id"] ?? json["session_id"]) as? Int64 else { throw DemoSeedError.missingID }
         return id
     }
 

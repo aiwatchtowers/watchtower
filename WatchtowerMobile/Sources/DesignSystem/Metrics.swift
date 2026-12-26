@@ -58,6 +58,9 @@ enum PhoneMetrics {
     static let chatArtifactIcon: CGFloat = 28
     /// The round + left of a text field (phone images mockups `.plus`).
     static let addButton: CGFloat = 34
+    /// The Watchman shield of a list row and the screen's header, and over a chat message.
+    static let watchmanAvatar: CGFloat = 30
+    static let watchmanMessageAvatar: CGFloat = 26
     /// A staged image above a workbench field (phone images mockups `.th`).
     static let stagedImage: CGFloat = 64
 }

@@ -264,8 +264,8 @@ struct WorkbenchView: View {
         }
     }
 
-    /// Sessions (spec §5.5, mockup 2; #1788): the Watchman's merge cards, one
-    /// card per section, the older fold, then the closed asks. A `ScrollView`,
+    /// Sessions (spec §5.5, mockup 2; #1788): the Watchman's merge cards, the
+    /// asks, With Watchman (#3675), one card per section, the older fold, then the closed asks. A `ScrollView`,
     /// so each row is its own link.
     private func sessions(_ menu: WorkbenchMenuModel) -> some View {
         ScrollView {
@@ -278,14 +278,18 @@ struct WorkbenchView: View {
                     WatchmanMergeCards(rows: merges) { params in Task { await client.tap(params) } }
                 }
                 if !menu.unattachedAsks.isEmpty {
-                    SectionHeader("Asks", count: menu.unattachedAsks.count, tone: .waitingForYou)
+                    SectionHeader("Asks", count: menu.unattachedAsks.count, tone: .waitingForYou, style: .title)
                     WaitingStack(asks: menu.unattachedAsks)
+                }
+                if !menu.watchman.isEmpty {
+                    SectionHeader(WatchmanPhoneText.withWatchman, count: menu.watchman.count, tone: .purple, style: .title)
+                    WatchmanListBlock(rows: menu.watchman, menu: listMenu) { askClose($0) }
                 }
                 if let empty = menu.sessionsEmptyText {
                     Text(empty).foregroundStyle(.secondary).padding(.top, Spacing.large)
                 }
                 ForEach(menu.sections) { section in
-                    SectionHeader(section.title, count: section.rows.count, tone: section.tone)
+                    SectionHeader(section.title, count: section.rows.count, tone: section.tone, style: .title)
                     SessionCard(rows: section.rows, menu: listMenu) { askClose($0) }
                 }
                 if let older = menu.olderLabel {
@@ -342,13 +346,7 @@ private struct SessionCard: View {
                     PhoneStateRow(icon: row.icon, title: row.title, metaItems: row.panelMetaItems, time: row.time)
                 }
                 .buttonStyle(.plain)
-                .contextMenu {
-                    ForEach(menu(row.id), id: \.self) { item in
-                        Button(item.title, systemImage: item.systemImage, role: item.isDestructive ? .destructive : nil) {
-                            if item == .close { onClose(row.id) }
-                        }
-                    }
-                }
+                .contextMenu { SessionRowMenu(id: row.id, menu: menu, onClose: onClose) }
             }
         }
         .card(padding: PhoneStateRow.plateInsets)
