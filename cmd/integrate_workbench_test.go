@@ -9,14 +9,22 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 
-	"watchtower/internal/codex"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
+	"watchtower/internal/harness/codex"
+	"watchtower/internal/harness/harnesstest"
+	"watchtower/internal/harness/opencode"
+	"watchtower/internal/sessionagent"
 )
 
 // fakeWorkbenchClaude keeps the local-scope registrations per cwd and server
@@ -77,6 +85,7 @@ func useFakeWorkbenchClaude(t *testing.T) *fakeWorkbenchClaude {
 	prev := workbenchCommandRunner
 	workbenchCommandRunner = f.run
 	t.Cleanup(func() { workbenchCommandRunner = prev })
+	useCopilotBinary(t, "") // a status asks for every agent, never for this Mac's
 	return f
 }
 
@@ -329,7 +338,7 @@ func useFakeCmdCodex(t *testing.T) *fakeCmdCodex {
 
 func (f *fakeCmdCodex) ListHooks(context.Context, string) ([]codex.HookEntry, error) {
 	var out []codex.HookEntry
-	for i, h := range devpack.CodexHookSet("/usr/local/bin/watchtower") {
+	for i, h := range codex.CodexHookSet("/usr/local/bin/watchtower") {
 		key := fmt.Sprintf("/<session-flags>/config.toml:%d", i)
 		trust := "untrusted"
 		if f.trusted[key] {
@@ -358,6 +367,7 @@ func codexSkillPath(folder string) string {
 func TestIntegrateStatusJSON_HasCodexObjectAndKeepsClaudeKeys(t *testing.T) {
 	useFakeWorkbenchClaude(t)
 	useFakeCmdCodex(t)
+	useCopilotBinary(t, "/opt/acme/bin/copilot")
 	p := testWorkbench(t)
 	var out bytes.Buffer
 	if err := runWorkbenchInstall(context.Background(), &out, p); err != nil {
@@ -372,6 +382,11 @@ func TestIntegrateStatusJSON_HasCodexObjectAndKeepsClaudeKeys(t *testing.T) {
 	}
 	got := strings.ReplaceAll(out.String(), p.FolderPath, "/Users/example/acme")
 	golden := filepath.Join("testdata", "integrate_status_codex.golden.json")
+	if *updateSessionReportGolden {
+		if err := os.WriteFile(golden, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	want, err := os.ReadFile(golden)
 	if err != nil {
 		t.Fatal(err)
@@ -509,7 +524,7 @@ func TestIntegrateCodex_RemoveKeepsTrust(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(p.FolderPath, ".agents")); !os.IsNotExist(err) {
 		t.Fatalf(".agents survived: %v", err)
 	}
-	if len(f.trusted) != len(devpack.CodexHookSet("x")) || f.writes != 1 {
+	if len(f.trusted) != len(codex.CodexHookSet("x")) || f.writes != 1 {
 		t.Fatalf("removal touched the trust: %v", f.trusted)
 	}
 	if !strings.Contains(out.String(), "left in place") {
@@ -720,4 +735,269 @@ func TestIntegrateWorkbenchStatusJSON_PermissionWaitKey(t *testing.T) {
 	if !strings.Contains(out.String(), `"permission_wait": false`) {
 		t.Fatalf("a missing PermissionRequest entry reports false:\n%s", out.String())
 	}
+}
+
+// TestIntegrateStatusCompat: `integrate status --json` keeps every field an
+// older reader decodes (the Claude top level and codex{}) byte for byte —
+// testdata/integrate_status_compat.golden.json is the shape before agents[] (P3,
+// no removal date) — and agents[] agrees with them, one part per agent.
+func TestIntegrateStatusCompat(t *testing.T) {
+	useFakeWorkbenchClaude(t)
+	useFakeCmdCodex(t)
+	useCopilotBinary(t, "/opt/acme/bin/copilot")
+	p := testWorkbench(t)
+	var out bytes.Buffer
+	if err := runWorkbenchInstall(context.Background(), &out, p); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	out.Reset()
+	if err := runWorkbenchStatus(context.Background(), &out, p, true); err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	var full map[string]json.RawMessage
+	if err := json.Unmarshal(out.Bytes(), &full); err != nil {
+		t.Fatal(err)
+	}
+	var parts []harness.WorkbenchPart
+	if err := json.Unmarshal(full["agents"], &parts); err != nil {
+		t.Fatal(err)
+	}
+	var old workbenchStatusJSON
+	if err := json.Unmarshal(out.Bytes(), &old); err != nil {
+		t.Fatal(err)
+	}
+	// An agent set up by its launch flags follows them: ready with its CLI,
+	// with nothing to repair in the folder (its row has no old field).
+	if len(parts) != 4 {
+		t.Fatalf("agents[] = %+v", parts)
+	}
+	for i, id := range []string{"opencode", "copilot"} {
+		flagged := parts[2+i]
+		if flagged.ID != id || !flagged.Found || flagged.State != harness.PartReady || !flagged.Skill || flagged.MCP != nil ||
+			flagged.GroupPrompt != old.GroupPrompt || flagged.Summary == "" || flagged.RepairArgv == nil || len(flagged.RepairArgv) != 0 {
+			t.Fatalf("%s part = %+v", id, flagged)
+		}
+	}
+	parts = parts[:2]
+	if len(parts) != 2 || parts[0].ID != string(devpack.WorkbenchAgent) || parts[1].ID != "codex" {
+		t.Fatalf("agents[] = %+v", parts)
+	}
+	if parts[0].Found != old.ClaudeFound || parts[0].Skill != (old.Skill != "missing") || parts[0].GroupPrompt != old.GroupPrompt ||
+		parts[0].MCP == nil || *parts[0].MCP != old.MCP || parts[0].State != harness.PartReady {
+		t.Fatalf("first part %+v disagrees with the top level %+v", parts[0], old)
+	}
+	if parts[1].Found != old.Codex.Found || parts[1].Skill != old.Codex.Skill || parts[1].State != harness.PartNotSetUp ||
+		parts[1].MCP != nil {
+		t.Fatalf("codex part %+v disagrees with codex{} %+v", parts[1], old.Codex)
+	}
+	for _, part := range parts {
+		if len(part.RepairArgv) != 4 || part.RepairArgv[0] != "integrate" || part.Summary == "" {
+			t.Fatalf("part %s: repair %v summary %q", part.ID, part.RepairArgv, part.Summary)
+		}
+	}
+
+	// The same run with codex set up, minus agents[], is the old shape.
+	if err := runCodexInstall(context.Background(), &out, p); err != nil {
+		t.Fatalf("codex install: %v", err)
+	}
+	out.Reset()
+	if err := runWorkbenchStatus(context.Background(), &out, p, true); err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	got := withoutKey(t, out.Bytes(), "agents")
+	got = strings.ReplaceAll(got, p.FolderPath, "/Users/example/acme")
+	want, err := os.ReadFile(filepath.Join("testdata", "integrate_status_compat.golden.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != string(want) {
+		t.Fatalf("the pre-agents[] shape drifted:\n%s", got)
+	}
+}
+
+// useCopilotBinary makes bin the Copilot CLI this test finds, "" for none;
+// the other agent set up at launch, OpenCode, is found or missing with it.
+// Copilot's home is an empty folder of the test's, returned.
+func useCopilotBinary(t *testing.T, bin string) string {
+	t.Helper()
+	home := t.TempDir()
+	orig := launchArgsOverrides
+	t.Cleanup(func() { launchArgsOverrides = orig })
+	other := ""
+	if bin != "" {
+		other = "/opt/acme/bin/opencode"
+	}
+	launchArgsOverrides = map[harness.ID]harness.Override{
+		"copilot": {
+			Binary: func() (string, error) { return bin, nil },
+			Home:   func() string { return home },
+		},
+		opencode.ID: {Binary: func() (string, error) { return other, nil }},
+	}
+	return home
+}
+
+// signalled runs f, sends this process SIGTERM once the login shell f waits
+// for is up, and returns f's error; f must end well before the lookup's own
+// limit. The test's handler keeps the signal from ending the test binary.
+// On a loaded machine f's own limit can end the shell before it is up: f then
+// runs again, so f starts with its output reset.
+func signalled(t *testing.T, hung *harnesstest.HungShell, f func() error) error {
+	t.Helper()
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGTERM)
+	t.Cleanup(func() { signal.Stop(sig) })
+	var got error
+	var done chan struct{}
+	run := func() {
+		ended := make(chan struct{})
+		done = ended
+		go func() { defer close(ended); got = f() }()
+	}
+	run()
+	up := make(chan error, 1)
+	go func() { up <- hung.Started() }()
+	for waiting := true; waiting; {
+		select {
+		case err := <-up:
+			if err != nil {
+				t.Fatal(err)
+			}
+			waiting = false
+		case <-done:
+			run()
+		}
+	}
+	start := time.Now()
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if err := hung.Join(done); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > harness.LoginShellTimeout/2 {
+		t.Errorf("ended %s after the signal", took)
+	}
+	return got
+}
+
+// SIGTERM ends a status that waits for a hung login shell: an error and no
+// JSON, never a status that says the agent is not there.
+func TestIntegrateStatus_SIGTERMEndsAHungLookup(t *testing.T) {
+	useFakeWorkbenchClaude(t)
+	useFakeCmdCodex(t)
+	launchArgsOverrides = nil // useFakeWorkbenchClaude restores it
+	p := testWorkbench(t)
+	hung := harnesstest.SetHungLoginShell(t)
+	var out bytes.Buffer
+	err := signalled(t, hung, func() error {
+		out.Reset()
+		return runWorkbenchStatus(context.Background(), &out, p, true)
+	})
+	if !errors.Is(err, context.Canceled) || out.Len() != 0 {
+		t.Fatalf("err = %v, output %q", err, out.String())
+	}
+	if err := hung.Gone(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Every session agent has a row, whatever this command knows of it.
+func TestIntegrateStatus_EverySessionAgent(t *testing.T) {
+	useCopilotBinary(t, "")
+	var want, got []string
+	for _, a := range sessionagent.All() {
+		want = append(want, string(a.Kind()))
+	}
+	for _, p := range statusParts(context.Background(), devpack.WorkbenchStatus{}) {
+		got = append(got, p.ID)
+	}
+	if !slices.Equal(got, want) || !slices.Contains(got, "copilot") {
+		t.Fatalf("agents[] = %v, want %v", got, want)
+	}
+}
+
+// The user-level hook file never takes the agent away: a start writes a
+// missing one, and another tool's is a notice.
+func TestIntegrateStatus_LaunchFlagAgentHookFile(t *testing.T) {
+	for name, tc := range map[string]struct{ file, notice string }{
+		"absent":  {},
+		"foreign": {`{"version":1,"hooks":{"sessionStart":[]}}`, "was not written by Watchtower"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			useFakeWorkbenchClaude(t)
+			useFakeCmdCodex(t)
+			file := filepath.Join(useCopilotBinary(t, "/opt/acme/bin/copilot"), "hooks", "watchtower.json")
+			if tc.file != "" {
+				if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, []byte(tc.file), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var out bytes.Buffer
+			if err := runWorkbenchStatus(context.Background(), &out, testWorkbench(t), true); err != nil {
+				t.Fatal(err)
+			}
+			var st workbenchStatusJSON
+			if err := json.Unmarshal(out.Bytes(), &st); err != nil {
+				t.Fatal(err)
+			}
+			p := st.Agents[len(st.Agents)-1]
+			if p.ID != "copilot" || !p.Found || p.State != harness.PartReady ||
+				(p.Notice == "") != (tc.notice == "") || !strings.Contains(p.Notice, tc.notice) {
+				t.Fatalf("copilot part = %+v", p)
+			}
+			if raw, _ := os.ReadFile(file); string(raw) != tc.file {
+				t.Fatalf("status changed the hook file: %q", raw)
+			}
+		})
+	}
+}
+
+// Without its CLI, or the folder's skill, the row says so.
+func TestIntegrateStatus_LaunchFlagAgentAbsent(t *testing.T) {
+	useFakeWorkbenchClaude(t)
+	useFakeCmdCodex(t)
+	useCopilotBinary(t, "")
+	var out bytes.Buffer
+	if err := runWorkbenchStatus(context.Background(), &out, testWorkbench(t), true); err != nil {
+		t.Fatal(err)
+	}
+	var st workbenchStatusJSON
+	if err := json.Unmarshal(out.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	last := st.Agents[len(st.Agents)-1]
+	if last.ID != "copilot" || last.Found || last.Skill || last.State != harness.PartAbsent {
+		t.Fatalf("copilot part = %+v", last)
+	}
+}
+
+// withoutKey re-encodes a status document as runWorkbenchStatus does,
+// minus one top-level key, keeping the struct's field order.
+func withoutKey(t *testing.T, doc []byte, key string) string {
+	t.Helper()
+	var st workbenchStatusJSON
+	if err := json.Unmarshal(doc, &st); err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m[key]; !ok {
+		t.Fatalf("no %q key", key)
+	}
+	// Cut the key's line(s): agents is the struct's last field.
+	i := strings.Index(string(b), ",\n  \""+key+"\"")
+	if i < 0 {
+		t.Fatalf("%q is not the last field", key)
+	}
+	return string(b[:i]) + "\n}\n"
 }

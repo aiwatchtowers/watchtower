@@ -1,0 +1,36 @@
+step UserPromptSubmit/
+stdout: ""
+stderr: ""
+state: "working"
+question: "-"
+
+step Notification/permission_prompt
+stdout: ""
+stderr: ""
+state: "approval"
+question: "-"
+
+step PostToolUse/
+stdout: ""
+stderr: ""
+state: "working"
+question: "-"
+
+step Notification/idle_prompt
+stdout: ""
+stderr: ""
+state: "waiting"
+question: "-"
+
+step SessionEnd/
+stdout: ""
+stderr: ""
+state: "waiting"
+question: "-"
+
+step empty stdin
+stdout: ""
+stderr: ""
+state: "waiting"
+question: "-"
+

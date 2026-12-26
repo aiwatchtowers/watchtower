@@ -536,3 +536,22 @@ func upsertHomePRState(d *db.DB, s db.PRState) error {
 	s.FolderID = home
 	return d.UpsertPRState(s)
 }
+
+// The trailer the Copilot CLI writes is an agent's, in any case; a person
+// whose name or address only contains the word is not one.
+func TestIsAgentCommitCopilot(t *testing.T) {
+	for trailer, want := range map[string]bool{
+		"Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>":     true, // leak-check:allow
+		"  CO-AUTHORED-BY: copilot <223556219+copilot@USERS.noreply.github.com>\r": true, // leak-check:allow
+		"Co-authored-by: Ann Copilot <ann@example.com>":                            false,
+		"Co-authored-by: Copilot <copilot@example.com>":                            false,
+		"Co-authored-by: Ann <1223556219+Copilot@users.noreply.github.com>":        false, // leak-check:allow
+		"Co-authored-by: Ann <1+copilot-fan@users.noreply.github.com>":             false, // leak-check:allow
+		"Signed-off-by: Copilot <223556219+Copilot@users.noreply.github.com>":      false, // leak-check:allow
+		"see Copilot <223556219+Copilot@users.noreply.github.com>":                 false, // leak-check:allow
+	} {
+		if got := isAgentCommit("Fix the export\n\n" + trailer + "\n"); got != want {
+			t.Errorf("%q: agent = %v, want %v", trailer, got, want)
+		}
+	}
+}

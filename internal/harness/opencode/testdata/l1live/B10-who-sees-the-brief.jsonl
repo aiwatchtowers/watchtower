@@ -1,0 +1,7 @@
+{"last_message": "Here is the first message of the conversation:\n\n<message>\nseed SCRIPT=plain\n</message>\n\nReply with only the title.", "system_or_history_has_the_brief": false}
+{"last_message": "seed SCRIPT=plain", "system_or_history_has_the_brief": true}
+{"last_message": "Work for acme SCRIPT=tui", "system_or_history_has_the_brief": true}
+{"last_message": "You are a subagent spawned by another session.\nSCRIPT=child", "system_or_history_has_the_brief": true}
+{"last_message": "<background-result kind=\"subagent\" sessionID=\"ses_child\" state=\"completed\" description=\"look\">\nCHILD-DONE \n</background-result>", "system_or_history_has_the_brief": true}
+{"last_message": "Here is the first message of the conversation:\n\n<message>\nOther chat SCRIPT=plain\n</message>\n\nReply with only the title.", "system_or_history_has_the_brief": false}
+{"last_message": "Other chat SCRIPT=plain", "system_or_history_has_the_brief": true}

@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "requested_provider": "all",
+  "refresh_requested": false,
+  "feature_enabled": true,
+  "providers": [
+    {
+      "provider": "claude",
+      "ok": true,
+      "error": null,
+      "refresh_outcome": "not_requested",
+      "status": {
+        "state": "ok",
+        "reason": "",
+        "plan": "",
+        "fetched_at": "2026-12-14T11:59:00Z",
+        "updated_at": "2026-12-14T11:59:00Z",
+        "last_error": "",
+        "stale": false,
+        "history_available": false,
+        "ordinary_usage_allowed": null,
+        "limits": [
+          {
+            "key": "session",
+            "label": "Session",
+            "group": "",
+            "percent": 40,
+            "window_duration_minutes": null,
+            "resets_at": null,
+            "projection": {
+              "state": "safe",
+              "hit_at": null,
+              "rate_per_hour": 0,
+              "drawable": false,
+              "unavailable_reason": "missing_window_duration",
+              "line": null
+            }
+          },
+          {
+            "key": "weekly_all",
+            "label": "Week",
+            "group": "",
+            "percent": 12,
+            "window_duration_minutes": null,
+            "resets_at": null,
+            "projection": {
+              "state": "safe",
+              "hit_at": null,
+              "rate_per_hour": 0,
+              "drawable": false,
+              "unavailable_reason": "missing_window_duration",
+              "line": null
+            }
+          }
+        ],
+        "breakdown": []
+      }
+    },
+    {
+      "provider": "codex",
+      "ok": true,
+      "error": null,
+      "refresh_outcome": "not_requested",
+      "status": null
+    }
+  ],
+  "menu_bar": "Claude 5h 40% · 7d 12%"
+}

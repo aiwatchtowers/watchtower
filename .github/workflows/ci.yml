@@ -124,6 +124,9 @@ jobs:
               - 'WatchtowerDesktop/Sources/**'
               - 'WatchtowerDesktop/Tests/Core/Fixtures/**'
               - 'WatchtowerDesktop/Tests/Support/TestDatabase+Schema.swift'
+              # make gen-agents' output in a tree the go filter skips: a hand
+              # edit must run the stale check.
+              - 'WatchtowerChatText/Sources/WatchtowerChatText/SignInCommands.generated.swift'
               - 'WatchtowerKit/Sources/WatchtowerKit/Resources/agent_capabilities.json'
               - 'WatchtowerKit/Sources/WatchtowerSync/Link/LinkPayload.swift'
               - 'WatchtowerKit/Sources/WatchtowerSync/Relay/RelayRecordKind.swift'
@@ -160,8 +163,10 @@ jobs:
               - 'docs/guide/reference/keyboard-shortcuts.md'
               - 'docs/mdm/site.json'
               - 'cmd/testdata/**'
-              - 'internal/{agentreport,aiconsent,asks,automations,automations/blocks,automations/builtin,chat,chatengine,chatstore,coach,codewalk,codex,companybundle,config,connectwire,db,dbkey,ideas,inbox,inboxfeed,instructions,jira,notify,orchestrator,planusage,policy,purge,reviewdiff,sessionhost,sessionstart,sessionstate,skills,slackapp,slackconnect,slackmode,specreview,tools,watchman,watchmangoal}/testdata/**'
+              - 'internal/{agentreport,aiconsent,asks,automations,automations/blocks,automations/builtin,chat,chatengine,chatstore,coach,codewalk,companybundle,config,connectwire,db,dbkey,ideas,inbox,inboxfeed,instructions,jira,notify,orchestrator,planusage,policy,purge,reviewdiff,sessionhost,sessionstart,sessionstate,skills,slackapp,slackconnect,slackmode,specreview,tools,watchman,watchmangoal}/testdata/**'
               - 'internal/hub/{identity,secure,slices/sources,transport/cloudkit}/testdata/**'
+              - 'internal/harness/codex/testdata/**'
+              - 'internal/harness/agentsjson/agentsjson.go'
               - 'internal/{agentbrowser,browserwire}/testdata/**'
               - 'internal/tower/api/testdata/**'
               - 'internal/tower/api/envelope.go'
@@ -177,7 +182,7 @@ jobs:
               - 'internal/features/registry.go'
               - 'internal/inboxfolders/icons.json'
               - 'internal/slackmanifest/slack-app-manifest.json'
-              - 'internal/providers/{registry,capabilities,capabilities_test}.go'
+              - 'internal/providers/{registry,capabilities,capabilities_test,fallback}.go'
               - 'internal/sessionagent/agent_capabilities.json'
               - '.github/ISSUE_TEMPLATE/**'
               - '.claude/settings.json'
@@ -199,7 +204,7 @@ jobs:
               # The interop helper GoInteropHelper builds for the Swift
               # interop tests (internal/sqlcipher/cmd/interop) and the
               # packages it links.
-              - 'internal/{agentkind,asks,db,dbfile,dbkey,fsutil,gitdir,llmusage,netsec,oauthclient,pricing,slack}/**'
+              - 'internal/{agentkind,asks,db,dbfile,dbkey,fsutil,gitdir,llmusage,netsec,oauthclient,pricing,providers/caps,slack}/**'
 
       # Only the gate scripts: the job stays a few seconds long.
       - uses: actions/checkout@v4
@@ -408,12 +413,20 @@ jobs:
     # A hang must fail the job, not run to GitHub's 6 h default; the race
     # pass runs in go-test-race.
     timeout-minutes: 60
+    env:
+      # TestOpenCodePluginScript fails instead of skipping without bun, the
+      # runtime OpenCode loads the plugin in.
+      WATCHTOWER_REQUIRE_BUN: "1"
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26.9"
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.5.0"
 
       # internal/sqlcipher links OpenSSL's libcrypto on Linux (the shipped
       # macOS build uses CommonCrypto); install it explicitly so a runner

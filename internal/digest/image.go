@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"watchtower/internal/fsutil"
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/providers"
 )
 
@@ -149,7 +150,7 @@ func parseStreamResult(output []byte) (*cliResponse, error) {
 		}
 		var ev cliResponse
 		if err := json.Unmarshal(line, &ev); err == nil && ev.Type == "result" {
-			ev.limit = providers.ClaudeResultLimit(output)
+			ev.limit = claude.ResultLimit(output)
 			return &ev, nil
 		}
 	}

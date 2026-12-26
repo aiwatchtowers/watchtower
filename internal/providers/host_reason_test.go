@@ -31,7 +31,6 @@ func TestAOHRouteRefusedClassified(t *testing.T) {
 		{"local corporate policy block", WithFailure("codex", Policy, cause), ""},
 		{"local server 403", OllamaFailure(403, "forbidden", cause), ""},
 		{"local server 401", OllamaFailure(401, "unauthorized", cause), ""},
-		{"claude result event with API Error: 403", ClaudeResultFailure("result", "error_during_execution", true, nil, "API Error: 403 {\"type\":\"forbidden\"}", nil, cause), ReasonRouteRefused},
 		{"content filter with 403", TerminalFailure("codex", FailureDetail{Code: "content_filter"}, 403, cause), ""},
 		{"content filter", TerminalFailure("claude", FailureDetail{Code: "content_filter"}, 0, cause), ""},
 		{"quota", TerminalFailure("claude", FailureDetail{Code: "usage_limit_reached"}, 0, cause), ""},

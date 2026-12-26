@@ -436,7 +436,7 @@ func stopStateFixture(t *testing.T, branch string) (database *db.DB, pid, row in
 	}
 	_, err := devpack.InstallStateHooks(folder, "watchtower", pid)
 	require.NoError(t, err)
-	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'claude', 's', '/tmp/acme', ?)`, pid, briefLaunchID)
 	require.NoError(t, err)
 	row, err = res.LastInsertId()
@@ -1165,7 +1165,7 @@ func TestSessionState_ConversationSwitchDropsTheTurnEnd(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, oldEnd, s.TurnEnd.Int64)
 
-	moved, err := database.SetTerminalClaudeSessionID(row, pid, newID)
+	moved, err := database.SwitchTerminalAgentSessionID(row, pid, newID)
 	require.NoError(t, err)
 	require.True(t, moved)
 	fresh := writeTranscript(t, transcriptToolUse("toolu_NEW"), transcriptToolResult("toolu_NEW"),
@@ -2208,7 +2208,7 @@ type cwdTwinStep struct {
 // briefLaunchID, the twin that gets every input without its cwd.
 func twinCwdRow(t *testing.T, database *db.DB, pid int64) int64 {
 	t.Helper()
-	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'claude', 's', '/tmp/acme', ?)`, pid, briefLaunchID)
 	require.NoError(t, err)
 	row, err := res.LastInsertId()

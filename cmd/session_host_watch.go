@@ -50,7 +50,7 @@ func openCodexWatchStore(dbPath string) (sessionhost.CodexWatchStore, error) {
 // Both replace working and take the rollout line's time. Only the host's
 // corroborated failure of the pending approval turn may replace approval.
 // A concurrent new turn wins; the bridge still writes only over working.
-func recordCodexPull(database *db.DB, row db.CodexWatchRow, turn sessionfeed.CodexTurn) error {
+func recordCodexPull(database *db.DB, row db.CodexWatchRow, turn sessionfeed.Turn) error {
 	if turn.At.IsZero() {
 		return nil
 	}
@@ -63,6 +63,15 @@ func recordCodexPull(database *db.DB, row db.CodexWatchRow, turn sessionfeed.Cod
 		return nil
 	}
 	write := agentStateWrite{state: agentStateWaiting, onlyFrom: agentStateWorking, at: turn.At}
+	if turn.Aborted && sessionagent.CapsOf(row.Kind).PullEndsApproval() {
+		// Esc, in the agent's permission dialog too: the abort is the only
+		// signal, so it ends a stored `working` or `approval` — whatever
+		// the watch's snapshot said (a hook may have moved working →
+		// approval since), in one guarded UPDATE. recordAgentState's time
+		// guard keeps the order: a hook newer than the abort wins.
+		write.turn.orFromApproval = true
+		return recordAgentEvent(database, row.ID, row.WorkbenchID, ev, write)
+	}
 	if row.State == agentStateApproval {
 		if !turn.Failed || row.ApprovalTurnID == "" || row.ApprovalTurnID != turn.TurnID {
 			return nil

@@ -40,7 +40,7 @@ package enum TerminalSessionPolicy {
     package static func reopenLabel(_ s: TerminalSession) -> String? {
         if s.kind.isUnsupported { return nil }
         guard let agent = s.kind.agent else { return "Start" }
-        return agent.session.caps.appSessionID || s.claudeSessionID != nil ? "Resume" : "Start"
+        return agent.session.caps.appSessionID || s.agentSessionID != nil ? "Resume" : "Start"
     }
 
     /// `lastActiveAt` is fixed-format ISO, so a string compare orders it; ties go to the higher id.

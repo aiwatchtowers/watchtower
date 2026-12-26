@@ -26,7 +26,8 @@ package struct ProviderCapabilities: Decodable, Equatable, Sendable {
     /// in_turn | kill_turn.
     package let interrupt: String
     package let warmSession: Bool
-    package let claudeAITools: Bool
+    /// The chat can use the account's assistant connectors.
+    package let assistantConnectors: Bool
     /// The provider a fallback pairs this one with; "" = none.
     package let reservePeer: String
     package let quota: Bool
@@ -56,7 +57,7 @@ package struct ProviderCapabilities: Decodable, Equatable, Sendable {
         case turnCap = "turn_cap"
         case interrupt
         case warmSession = "warm_session"
-        case claudeAITools = "claude_ai_tools"
+        case assistantConnectors = "assistant_connectors"
         case reservePeer = "reserve_peer"
         case quota
         case connect
@@ -76,7 +77,7 @@ package struct ProviderCapabilities: Decodable, Equatable, Sendable {
         turnCap: String = "none",
         interrupt: String = "kill_turn",
         warmSession: Bool = false,
-        claudeAITools: Bool = false,
+        assistantConnectors: Bool = false,
         reservePeer: String = "",
         quota: Bool = false,
         connect: String = ConnectCapability.none.rawValue,
@@ -86,7 +87,7 @@ package struct ProviderCapabilities: Decodable, Equatable, Sendable {
         self.tools = tools; self.toolEvents = toolEvents; self.textStream = textStream; self.usage = usage
         self.costReported = costReported; self.images = images; self.pdfs = pdfs; self.webSearch = webSearch
         self.readFolder = readFolder; self.turnCap = turnCap; self.interrupt = interrupt
-        self.warmSession = warmSession; self.claudeAITools = claudeAITools; self.reservePeer = reservePeer
+        self.warmSession = warmSession; self.assistantConnectors = assistantConnectors; self.reservePeer = reservePeer
         self.quota = quota; self.connect = connect; self.chatGate = chatGate; self.chatGateKnown = chatGateKnown
     }
 
@@ -107,7 +108,8 @@ package struct ProviderCapabilities: Decodable, Equatable, Sendable {
             turnCap: row.decode(String.self, forKey: .turnCap),
             interrupt: row.decode(String.self, forKey: .interrupt),
             warmSession: row.decode(Bool.self, forKey: .warmSession),
-            claudeAITools: row.decode(Bool.self, forKey: .claudeAITools),
+            // Only the neutral key; a row without it has none.
+            assistantConnectors: row.decodeIfPresent(Bool.self, forKey: .assistantConnectors) ?? false,
             reservePeer: row.decode(String.self, forKey: .reservePeer),
             quota: row.decode(Bool.self, forKey: .quota),
             connect: row.decodeIfPresent(String.self, forKey: .connect) ?? ConnectCapability.none.rawValue,

@@ -168,12 +168,12 @@ func TestClaudeBackend_NoForwardFlag(t *testing.T) {
 	})
 	t.Run("without the option the refusal is never read", func(t *testing.T) {
 		for _, forwards := range []bool{false, true} {
-			p := &claudeProc{forwards: forwards, binary: cliBinary{path: filepath.Join(t.TempDir(), "claude")},
-				errDone: make(chan struct{}), stderr: &boundedBuffer{limit: 1 << 10}}
+			p := &claudeProc{forwarding: forwarding{forwards: forwards, binary: cliBinary{path: filepath.Join(t.TempDir(), "claude")},
+				errDone: make(chan struct{}), stderr: &boundedBuffer{limit: 1 << 10}}}
 			close(p.errDone)
 			_, err := p.stderr.Write([]byte("error: unknown option '" + forwardFlag + "'"))
 			require.NoError(t, err)
-			assert.Equal(t, forwards, forwardRejected(p))
+			assert.Equal(t, forwards, p.refused())
 			assert.Equal(t, forwards, noForwardFlag.has(p.binary))
 		}
 	})

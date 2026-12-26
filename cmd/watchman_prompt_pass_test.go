@@ -30,7 +30,7 @@ func newPromptChain(t *testing.T) *promptChain {
 	t.Helper()
 	c := &promptChain{guardRepo: newGuardRepo(t), sid: briefLaunchID, head: guardHead}
 	ghAnswers(t, &c.head)
-	_, err := c.d.Exec(`UPDATE terminal_sessions SET claude_session_id = ? WHERE id = ?`, c.sid, c.id)
+	_, err := c.d.Exec(`UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?`, c.sid, c.id)
 	require.NoError(t, err)
 	fastPermissionPoll(t)
 	return c
@@ -52,7 +52,7 @@ func (c *promptChain) prompt(tool string, input any) string {
 		return was(d, id)
 	}
 	var out, errOut bytes.Buffer
-	runPermissionWaitHook(ctx, bytes.NewReader(raw), &out, &errOut, "1")
+	runPermissionWaitHook(ctx, hookModule(c.t, "claude"), bytes.NewReader(raw), &out, &errOut, "1")
 	assert.Contains(c.t, errOut.String(), c.warn)
 	if c.warn == "" {
 		assert.Empty(c.t, errOut.String())
@@ -143,7 +143,7 @@ func TestWATCHMAN01_OwnersYesAnswersOnlyItsPrompt(t *testing.T) {
 		run := p.yes("Bash", bashInput(command))
 		require.Empty(t, p.hook("Bash", run))
 		other, _ := armSession(t, 1, "claude", nil, false)
-		_, err := p.d.Exec(`UPDATE terminal_sessions SET claude_session_id = CASE id WHEN ? THEN ? ELSE 'gone' END`, other, p.sid)
+		_, err := p.d.Exec(`UPDATE terminal_sessions SET agent_session_id = CASE id WHEN ? THEN ? ELSE 'gone' END`, other, p.sid)
 		require.NoError(t, err)
 		t.Setenv(terminalSessionEnv, strconv.FormatInt(other, 10))
 		assert.Empty(t, p.prompt("Bash", run))

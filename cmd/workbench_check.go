@@ -16,10 +16,10 @@ import (
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/agentfiles"
-	"watchtower/internal/agentkind"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/workbenchcheck"
 )
@@ -81,30 +81,41 @@ func init() {
 	workbenchCmd.AddCommand(workbenchCheckCmd)
 }
 
+// userHooksAgent is the display name of agent id when its hooks are a
+// user-level file (harness.UserHooks), else "".
+func userHooksAgent(id string) string {
+	h, err := harness.Lookup(harness.ID(id))
+	if err != nil {
+		return ""
+	}
+	if _, ok := harness.As[harness.UserHooks](h); !ok {
+		return ""
+	}
+	return h.Info().DisplayName
+}
+
 func runWorkbenchCheck(cmd *cobra.Command, _ []string) error {
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	agent, flagErr := hookAgentFor(cmd, workbenchCheckFlagAgent)
 	if workbenchCheckFlagStopHook {
-		if flagErr == nil && launchHooks(agent) {
-			runCodexStopHook(ctx, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), false)
-			return nil
-		}
-		if flagErr != nil {
-			// The hook still exits 0; the reason goes to its log only.
-			fmt.Fprintf(cmd.ErrOrStderr(), "watchtower: board drift check skipped: %v\n", flagErr)
-			return nil
-		}
-		runStopHook(ctx, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), workbenchCheckFlagWorkbench)
+		// The hook exits 0 whatever its flags; a refused one goes to its log only.
+		runLegacyHook(cmd, "check", workbenchCheckFlagAgent, workbenchCheckFlagWorkbench,
+			harness.HookCheck, "board drift check skipped")
 		return nil
 	}
+	h, flagErr := legacyHookModule(cmd, "check", workbenchCheckFlagAgent)
 	if flagErr != nil {
+		if name := userHooksAgent(workbenchCheckFlagAgent); name != "" {
+			return fmt.Errorf("--agent %[1]s: %[2]s's hooks are its user-level file (integrate user-setup --agent %[1]s) "+
+				"and run `workbench hook --agent %[1]s`, never this command; for the drift report run `workbench check --%[3]s N` without --agent",
+				workbenchCheckFlagAgent, name, workbenchFlag)
+		}
 		return flagErr
 	}
-	if launchHooks(agent) {
-		return fmt.Errorf("--agent %s runs only with --stop-hook", agent)
+	if h.Caps().Session.LaunchHooks {
+		return fmt.Errorf("--agent %s runs only with --stop-hook", h.ID())
 	}
 	id, err := parseWorkbenchID(strings.TrimSpace(workbenchCheckFlagWorkbench))
 	if err != nil {
@@ -439,7 +450,7 @@ type stopHookOutput struct {
 // parallel, so only the process that decides the block knows whether the
 // turn really ended. That write comes after the
 // drift output, never changes stdout, and a failure is one stderr line.
-func runStopHook(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, rawID string) {
+func runStopHook(ctx context.Context, h harness.Harness, stdin io.Reader, stdout, stderr io.Writer, rawID string) {
 	defer func() {
 		// A panic would exit 2, which for a Stop hook means "block and feed
 		// stderr to the model" — the opposite of this hook's contract.
@@ -451,7 +462,7 @@ func runStopHook(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer,
 	inCtx, cancelIn := context.WithTimeout(ctx, stopHookStdinWait)
 	// The session state's cap: Stop carries last_assistant_message, and a
 	// cut-off input would lose the "waiting" write.
-	in, err := readHookEvent(inCtx, stdin, sessionStateStdinLimit, agentkind.Claude)
+	in, err := readHookEvent(inCtx, stdin, sessionStateStdinLimit, h)
 	cancelIn()
 	if err != nil {
 		if _, inTerminal := os.LookupEnv(terminalSessionEnv); inTerminal && !errors.Is(err, io.EOF) {
@@ -496,24 +507,27 @@ func runStopHook(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer,
 
 // runCodexStopHook serves the current combined Stop and the drift check
 // still registered on older launches. Only the combined decision owns the
-// session's transition to waiting.
-func runCodexStopHook(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, withAskGuard bool) {
+// session's transition to waiting. ended says it did its part: the row's end
+// was written (or held back by a newer event), or the block was printed. A
+// HookPlugin agent's plugin reads it as the exit code; no other agent does.
+func runCodexStopHook(ctx context.Context, h harness.Harness, stdin io.Reader, stdout, stderr io.Writer, withAskGuard bool) (ended bool) {
 	defer func() {
 		if r := recover(); r != nil {
+			ended = false
 			fmt.Fprintf(stderr, "watchtower: board drift check failed: %v\n", r)
 		}
 	}()
 	at := hookNow()
-	row, in, ok := readCodexHook(stdin, stderr, "board drift check skipped", stopHookStdinWait,
+	row, in, ok := readLaunchHook(h, stdin, stderr, "board drift check skipped", stopHookStdinWait,
 		sessionStateStdinLimit, openHookDB)
 	if !ok {
-		return
+		return false
 	}
 	noteForeignCodexSession(stderr, row, in.SessionID, "Stop state")
 	cfg, database, err := openJiraCmdDB()
 	if err != nil {
 		fmt.Fprintf(stderr, "watchtower: board drift check skipped%s: %s\n", stopStateLost(in.SessionID), hookErrorText(err))
-		return
+		return false
 	}
 	defer database.Close()
 	if !withAskGuard {
@@ -522,14 +536,51 @@ func runCodexStopHook(ctx context.Context, stdin io.Reader, stdout, stderr io.Wr
 		if !in.StopHookActive {
 			stopHookDrift(ctx, stdout, stderr, database, row.WorkbenchID.Int64, driftCacheDir(cfg))
 		}
-		return
+		return true
 	}
-	if codexCombinedStopBlocked(ctx, stdout, stderr, cfg, database, row, in, at) {
-		return
+	if err := storeStopTranscript(h, database, row, in); err != nil {
+		fmt.Fprintf(stderr, "watchtower: transcript path not recorded: %s\n", hookErrorText(err))
+	}
+	out := &printedWriter{w: stdout}
+	if codexCombinedStopBlocked(ctx, out, stderr, cfg, database, row, in, at) {
+		return out.printed // false: interrupted, or the block did not reach the agent
 	}
 	if err := recordCodexStopState(database, row, in, at); err != nil {
 		fmt.Fprintf(stderr, "watchtower: session state not recorded: %s\n", hookErrorText(err))
+		return false
 	}
+	return in.SessionID != "" && in.SessionID == row.AgentSessionID.String // another session's Stop wrote nothing
+}
+
+// printedWriter remembers whether everything written to w got there.
+type printedWriter struct {
+	w       io.Writer
+	printed bool
+}
+
+func (p *printedWriter) Write(b []byte) (int, error) {
+	n, err := p.w.Write(b)
+	p.printed = err == nil
+	return n, err //nolint:wrapcheck // a pass-through
+}
+
+// storeStopTranscript stores the transcript path a Stop reports, for an
+// agent whose SessionStart reports none (harness.StopTranscriptReporter). A
+// Stop of a conversation the row no longer runs writes nothing: the writer
+// checks the id again in its statement. The next Stop repeats a failed write.
+// The Stop checks follow, inside the hook's 10 s: the write waits for the
+// lock no longer than the hooks' other records, and the handle then gets
+// its own timeout back for them.
+func storeStopTranscript(h harness.Harness, database *db.DB, row db.TerminalSession, in hookEvent) error {
+	path := absTranscriptPath(in.TranscriptPath)
+	if _, ok := harness.As[harness.StopTranscriptReporter](h); !ok || path == row.TranscriptPath.String {
+		return nil
+	}
+	if err := database.SetBusyTimeout(sessionRecordBusyTimeout); err != nil {
+		return err
+	}
+	_, err := database.SetTerminalTranscriptPath(row.ID, row.WorkbenchID.Int64, in.SessionID, path)
+	return errors.Join(err, database.SetBusyTimeout(db.DefaultBusyTimeout))
 }
 
 // recordCodexStopState records the Stop's "waiting" on row with the open
@@ -537,14 +588,14 @@ func runCodexStopHook(ctx context.Context, stdin io.Reader, stdout, stderr io.Wr
 // event has no background_tasks to count); a Stop of another session (or of
 // a row with no id yet) writes nothing.
 func recordCodexStopState(database *db.DB, row db.TerminalSession, in hookEvent, at time.Time) error {
-	if in.SessionID == "" || in.SessionID != row.ClaudeSessionID.String {
+	if in.SessionID == "" || in.SessionID != row.AgentSessionID.String {
 		return nil
 	}
 	turns, err := database.TerminalAgentTurns(row.ID)
 	if err != nil {
 		return err
 	}
-	turn := hookTurn{stop: true, cwd: hookCwd("Stop", "", in.Cwd)}
+	turn := hookTurn{stop: true, cwd: launchHookCwd(row, in, "Stop", "")}
 	if n := codexBackgroundCount(turns); n > 0 {
 		turn.background = sql.NullInt64{Int64: n, Valid: true}
 	}

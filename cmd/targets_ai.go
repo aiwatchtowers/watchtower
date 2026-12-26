@@ -69,7 +69,9 @@ func runTargetsExtract(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("--text, --text-file or --from-inbox is required")
 	}
 
-	applyProviderOverride(cfg)
+	if err := applyProviderOverride(cfg); err != nil {
+		return err
+	}
 	gen := cliGenerator(cfg)
 	// Construct resolver with local DB lookups; MCP client stays nil in V1.
 	// URL enrichment (Slack/Jira permalinks) runs through the extract pipeline.
@@ -263,7 +265,9 @@ func runTargetsSuggestLinks(cmd *cobra.Command, args []string) error {
 	}
 	defer database.Close()
 
-	applyProviderOverride(cfg)
+	if err := applyProviderOverride(cfg); err != nil {
+		return err
+	}
 	gen := cliGenerator(cfg)
 	pipe := targets.New(database, &cfg.Targets, gen, nil, cfg.Digest.Language, nil)
 	pipe.SetPromptStore(prompts.New(database, nil))
@@ -416,7 +420,9 @@ func runTargetsGenerate(cmd *cobra.Command, _ []string) error {
 		userMessage += "\n\n=== SOURCE CONTEXT ===\n" + sourceContext
 	}
 
-	applyProviderOverride(cfg)
+	if err := applyProviderOverride(cfg); err != nil {
+		return err
+	}
 	gen := cliGenerator(cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -543,7 +549,9 @@ func runTargetsAIUpdate(cmd *cobra.Command, args []string) error {
 	}
 	systemPrompt := fmt.Sprintf(promptTmpl, now, targetContext)
 
-	applyProviderOverride(cfg)
+	if err := applyProviderOverride(cfg); err != nil {
+		return err
+	}
 	gen := cliGenerator(cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -697,7 +705,9 @@ func runTargetsNextStep(cmd *cobra.Command, args []string) error {
 	}
 	defer database.Close()
 
-	applyProviderOverride(cfg)
+	if err := applyProviderOverride(cfg); err != nil {
+		return err
+	}
 	gen := cliGenerator(cfg)
 	pipe := targets.New(database, &cfg.Targets, gen, nil, cfg.Digest.Language, nil)
 	pipe.SetPromptStore(prompts.New(database, nil))

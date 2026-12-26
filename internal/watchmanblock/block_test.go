@@ -99,7 +99,7 @@ func (b bench) task(step *db.TargetBlock) int64 {
 
 func (b bench) session(target, parent int64) int64 {
 	b.t.Helper()
-	return b.exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, parent_session_id)
+	return b.exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, parent_session_id)
 		VALUES (?, 'claude', 'New session', '/w/a', 'uuid', NULLIF(?, 0), NULLIF(?, 0))`, b.wb, target, parent)
 }
 

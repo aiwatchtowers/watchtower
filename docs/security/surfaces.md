@@ -217,9 +217,8 @@ internal/automations/policy_check.go
 internal/sessionhost/
 internal/sessionstart/
 internal/terminal/
-internal/claude/
-internal/codex/
-internal/claudesession/
+internal/harness/claude/
+internal/harness/codex/
 internal/gitbin/
 internal/workbenchgit/
 internal/workbenchfolders/

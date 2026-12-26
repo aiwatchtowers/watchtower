@@ -8,15 +8,19 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
 
-	"watchtower/internal/claude"
-	"watchtower/internal/codex"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
+	"watchtower/internal/harness/claude"
+	"watchtower/internal/harness/codex"
+	"watchtower/internal/sessionagent"
 	"watchtower/internal/workbenchmethod"
 )
 
@@ -132,7 +136,7 @@ func removeWorkbenchInstall(ctx context.Context, _ *config.Config, p *db.Workben
 	if !isExistingDir(p.FolderPath) { // the Claude removal already said so
 		return err
 	}
-	_, codexErr := devpack.RemoveCodex(ctx, o)
+	_, codexErr := codex.RemoveCodex(ctx, o)
 	_, browserErr := removeOldBrowserEntry(ctx, p)
 	return errors.Join(err, codexErr, browserErr)
 }
@@ -157,7 +161,7 @@ func removeOldBrowserEntry(ctx context.Context, p *db.Workbench) (removed bool, 
 		return false, err
 	}
 	_, removed, err = unregisterOldBrowser(ctx, o)
-	if err != nil && !errors.Is(err, devpack.ErrClaudeNotFound) {
+	if err != nil && !errors.Is(err, devpack.ErrCLINotFound) {
 		return removed, fmt.Errorf("the old agent browser registration: %w", err)
 	}
 	return removed, nil
@@ -178,7 +182,7 @@ func codexShutdownContext(ctx context.Context) (context.Context, context.CancelF
 
 // codexAppServerStart starts codex's app-server for the hook trust step. A
 // seam: cmd's TestMain stubs it out so no test runs a real codex.
-var codexAppServerStart devpack.StartCodexAppServer = codex.StartAppServer
+var codexAppServerStart codex.StartCodexAppServer = codex.StartAppServer
 
 // codexAppServerFor is the app-server factory for o's trust step, with cfg's
 // codex_path (nil: loaded from --config) or else codexFindBinary.
@@ -194,12 +198,12 @@ func codexStatusSources(ctx context.Context, cfg *config.Config, o devpack.Workb
 	if cfg == nil {
 		var err error
 		if cfg, err = config.Load(flagConfig); err != nil {
-			err = fmt.Errorf("%w: loading config: %w", devpack.ErrCodexUnresolved, err)
+			err = fmt.Errorf("%w: loading config: %w", codex.ErrCodexUnresolved, err)
 			return func() error { return err }, func() (codex.AppServer, error) { return nil, err }
 		}
 	}
-	return func() error { return devpack.ResolveCodex(cfg, codexFindBinary) },
-		devpack.CodexAppServer(ctx, cfg, o.Bin, codexFindBinary, codexAppServerStart)
+	return func() error { return codex.ResolveCodex(cfg, codexFindBinary) },
+		codex.CodexAppServer(ctx, cfg, o.Bin, codexFindBinary, codexAppServerStart)
 }
 
 // runCodexInstall is `integrate codex --workbench N`: the skill copy, the
@@ -212,7 +216,7 @@ func runCodexInstall(ctx context.Context, w io.Writer, p *db.Workbench) error {
 	}
 	ctx, cancel := codexShutdownContext(ctx)
 	defer cancel()
-	st, err := devpack.InstallCodex(ctx, o, codexAppServerFor(ctx, nil, o))
+	st, err := codex.InstallCodex(ctx, o, codexAppServerFor(ctx, nil, o))
 	fmt.Fprintf(w, "Workbench %d (%s), codex:\n", p.ID, p.FolderPath)
 	printCodexInstallBody(w, st, err)
 	if err != nil {
@@ -223,7 +227,7 @@ func runCodexInstall(ctx context.Context, w io.Writer, p *db.Workbench) error {
 
 // printCodexInstallBody is the per-piece part of a codex install report
 // (also `workbench resync`'s).
-func printCodexInstallBody(w io.Writer, st devpack.CodexStatus, err error) {
+func printCodexInstallBody(w io.Writer, st codex.CodexStatus, err error) {
 	if st.SkillState != "" {
 		fmt.Fprintf(w, "  skill    %s%s (.agents/skills/%s)\n", st.SkillState, skillStateNote(st.SkillState), devpack.WorkbenchSkillName)
 	}
@@ -239,9 +243,9 @@ func printCodexInstallBody(w io.Writer, st devpack.CodexStatus, err error) {
 	fmt.Fprintf(w, "  trust    %s\n", codexTrustLine(st, err))
 }
 
-func codexTrustLine(st devpack.CodexStatus, err error) string {
+func codexTrustLine(st codex.CodexStatus, err error) string {
 	switch {
-	case !st.Found && errors.Is(err, devpack.ErrCodexUnresolved):
+	case !st.Found && errors.Is(err, codex.ErrCodexUnresolved):
 		return "skipped — could not tell which codex to use (see problems)"
 	case !st.Found:
 		return "skipped — codex not found; install codex and run this again"
@@ -262,7 +266,7 @@ func runCodexRemove(ctx context.Context, w io.Writer, p *db.Workbench) error {
 	if err != nil {
 		return err
 	}
-	sk, rmErr := devpack.RemoveCodex(ctx, o)
+	sk, rmErr := codex.RemoveCodex(ctx, o)
 	fmt.Fprintf(w, "Workbench %d (%s): codex removal ran.\n", p.ID, p.FolderPath)
 	if sk.State == devpack.StateDrifted || sk.State == devpack.StateForeign {
 		fmt.Fprintf(w, "  kept: skill %s %s%s (%s)\n", sk.Name, sk.State, skillStateNote(sk.State), sk.Path)
@@ -496,7 +500,7 @@ func printWorkbenchLeftovers(w io.Writer, st devpack.WorkbenchStatus) {
 		fmt.Fprintf(w, "  still registered: %s\n", devpack.LegacyMCPServerName)
 		left = true
 	}
-	if !st.ClaudeFound {
+	if !st.CLIFound {
 		fmt.Fprintln(w, "  MCP registrations: unknown (claude CLI not found)")
 		left = true
 	}
@@ -564,6 +568,87 @@ type workbenchStatusJSON struct {
 	// could not be asked (not found, no answer, an unknown protocol);
 	// trust_error says why the trust could not be confirmed.
 	Codex codexStatusJSON `json:"codex"`
+	// Agents is every agent's part in one uniform shape (spec "Data to
+	// Swift"), each built by the agent's own workbench setup; the fields
+	// above stay for readers that predate it (P3).
+	Agents []harness.WorkbenchPart `json:"agents"`
+}
+
+// integrateRepairArgv is the argv repairing agent id's part of workbench
+// wb: the integrate subcommand named by the module's id or label.
+func integrateRepairArgv(id harness.ID, wb int64) []string {
+	h, err := harness.Lookup(id)
+	if err != nil {
+		return nil
+	}
+	for _, c := range integrateCmd.Commands() {
+		if n := c.Name(); n == string(h.ID()) || n == h.Info().Label {
+			return []string{"integrate", n, "--workbench", strconv.FormatInt(wb, 10)}
+		}
+	}
+	return nil
+}
+
+// statusParts is the row of every session agent, in the registry's order:
+// one of folder (the agents set up in the folder, by id), or for an agent
+// each start sets up itself a row that is ready as soon as its CLI is there,
+// with nothing to repair. Such an agent reads the folder's .claude/skills.
+func statusParts(ctx context.Context, st devpack.WorkbenchStatus, folder ...harness.WorkbenchPart) []harness.WorkbenchPart {
+	cfg, err := config.Load(flagConfig)
+	if err != nil {
+		cfg = nil // the agent's own lookup, without a configured path
+	}
+	e := launchEnv(cfg)
+	ctx, cancel := context.WithTimeout(ctx, harness.LoginShellTimeout) // for all lookups together
+	defer cancel()
+	e.LoginShell = &harness.LoginShellLimit{Ctx: ctx, Timeout: harness.LoginShellTimeout}
+	var parts []harness.WorkbenchPart
+	for _, a := range sessionagent.All() {
+		id := string(a.Kind())
+		if i := slices.IndexFunc(folder, func(p harness.WorkbenchPart) bool { return p.ID == id }); i >= 0 {
+			parts = append(parts, folder[i])
+			continue
+		}
+		p := harness.WorkbenchPart{ID: id, State: harness.PartAbsent,
+			Skill: st.Skill.State != devpack.StateMissing, GroupPrompt: st.GroupPrompt,
+			RepairArgv: []string{}}
+		if h, err := harness.Lookup(harness.ID(id)); err == nil {
+			p.Summary = h.Info().DisplayName + ": set up at each session start"
+			if bin, _ := h.Setup().Binary(e); bin != "" {
+				p.Found, p.State = true, harness.PartReady
+				p.Notice = foreignHooksNotice(ctx, h, e)
+			}
+		}
+		parts = append(parts, p)
+	}
+	return parts
+}
+
+// foreignHooksNotice is the warning for another tool's file where h's
+// user-level hook file goes; "" otherwise (a start repairs the rest).
+func foreignHooksNotice(ctx context.Context, h harness.Harness, e harness.Env) string {
+	hooks, ok := harness.As[harness.UserHooks](h)
+	if !ok {
+		return ""
+	}
+	if r, ok := hooks.(harness.LaunchHomes); ok {
+		home := r.ResolveLaunchHome(ctx, e)
+		e.LaunchHome = &home
+	}
+	if err := hooks.UserHooksInstalled(e); errors.Is(err, harness.ErrHooksForeign) {
+		return err.Error()
+	}
+	return ""
+}
+
+// legacyNotice is the warning for a folder set up under the old Projects
+// name; "" for any other.
+func legacyNotice(legacy bool, wb int64) string {
+	if !legacy {
+		return ""
+	}
+	return fmt.Sprintf("set up under the old Projects name — its hooks and MCP server no longer run with this Watchtower; "+
+		"run 'watchtower workbench resync %d' (the Desktop's Re-run Setup) or Repair install", wb)
 }
 
 // codexStatusJSON: skill is the copy being there; skill_state says whether
@@ -599,20 +684,29 @@ func runWorkbenchStatus(ctx context.Context, w io.Writer, p *db.Workbench, asJSO
 	if err != nil {
 		return err
 	}
-	codexCtx, cancel := codexShutdownContext(ctx)
+	statusCtx, cancel := codexShutdownContext(ctx)
 	defer cancel()
-	resolve, srv := codexStatusSources(codexCtx, nil, o)
-	cs, err := devpack.StatusCodex(codexCtx, o, resolve, srv)
+	resolve, srv := codexStatusSources(statusCtx, nil, o)
+	cs, err := codex.StatusCodex(statusCtx, o, resolve, srv)
 	if err != nil {
 		return err
 	}
+	parts := []harness.WorkbenchPart{st.Part(legacyNotice(st.Legacy, p.ID)), cs.Part()}
+	for i := range parts {
+		parts[i].RepairArgv = integrateRepairArgv(harness.ID(parts[i].ID), p.ID)
+	}
 	if asJSON {
+		agents := statusParts(statusCtx, st, parts...)
+		if err := statusCtx.Err(); err != nil {
+			return fmt.Errorf("reading the agents' status: %w", err) // a signal: the lookups said nothing
+		}
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
 		return enc.Encode(workbenchStatusJSON{
+			Agents:      agents,
 			WorkbenchID: p.ID, Folder: p.FolderPath,
 			Skill: string(st.Skill.State), SkillPath: st.Skill.Path,
-			Hook: st.Hook, StopHook: st.StopHook, MCP: st.MCP, ClaudeFound: st.ClaudeFound,
+			Hook: st.Hook, StopHook: st.StopHook, MCP: st.MCP, ClaudeFound: st.CLIFound,
 			Legacy: st.Legacy, LegacySkill: legacySkillState(st.LegacySkill),
 			CurrentMCP: st.CurrentMCP, StateHooks: st.StateHooks,
 			AskGuard: st.AskGuard, AskToolBlock: st.AskToolBlock,
@@ -641,14 +735,13 @@ func runWorkbenchStatus(ctx context.Context, w io.Writer, p *db.Workbench, asJSO
 	}
 	fmt.Fprintf(w, "  browser  skill %s%s, allowed %v\n", st.Browser.State, skillStateNote(st.Browser.State), st.BrowserPermission)
 	switch {
-	case !st.ClaudeFound:
+	case !st.CLIFound:
 		fmt.Fprintln(w, "  mcp      unknown — claude CLI not found")
 	default:
 		fmt.Fprintf(w, "  mcp      %v\n", st.MCP)
 	}
 	if st.Legacy {
-		fmt.Fprintf(w, "  legacy   set up under the old Projects name — its hooks and MCP server no longer run with this Watchtower; "+
-			"run 'watchtower workbench resync %d' (the Desktop's Re-run Setup) or Repair install\n", p.ID)
+		fmt.Fprintf(w, "  legacy   %s\n", legacyNotice(true, p.ID))
 	}
 	if s := legacySkillState(st.LegacySkill); s != "" {
 		fmt.Fprintf(w, "  old skill %s %s%s (%s)\n", devpack.LegacySkillName, s, skillStateNote(st.LegacySkill.State), st.LegacySkill.Path)
@@ -657,7 +750,7 @@ func runWorkbenchStatus(ctx context.Context, w io.Writer, p *db.Workbench, asJSO
 	return nil
 }
 
-func codexStatusLine(cs devpack.CodexStatus) string {
+func codexStatusLine(cs codex.CodexStatus) string {
 	trust := "unknown"
 	if cs.HooksTrusted != nil {
 		trust = fmt.Sprint(*cs.HooksTrusted)

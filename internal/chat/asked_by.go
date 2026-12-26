@@ -91,7 +91,7 @@ func (g *gate) waitEvent(turn string, req permissionRequest, id int64) (Event, b
 // helperCall completes c, what is known of req's helper by its agent, with
 // what the running turn's lines say of the call itself. A call that waits is
 // kept in t.waits for helperStepEnd.
-func (t *ClaudeTranslator) helperCall(c helperCall, req permissionRequest, waits bool) helperCall {
+func (t *turnBook) helperCall(c helperCall, req permissionRequest, waits bool) helperCall {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if waits {

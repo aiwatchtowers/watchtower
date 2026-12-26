@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"watchtower/internal/peerorigin"
@@ -86,32 +87,57 @@ type liveReader struct {
 	stepIdx    map[string]int // step id -> index in steps
 	agents     map[string]*LiveAgent
 	codex      bool
+	pulled     bool // agents come whole from the module: no file to inspect
 	sidechain  bool
 	path       string
 	recognized bool
 	cut        bool
 }
 
-// LiveOf reads a bounded tail independently of the dialog cursor. A truncated
-// lifecycle is explicitly unknown. It never writes a transcript or database.
-func LiveOf(c Conversation, sidechain bool, now time.Time) (*Live, error) {
-	st, err := os.Lstat(c.Path)
+// openRegular opens path for reading when it is a regular file. What is
+// checked is what was opened: a link is not followed and a pipe put in the
+// file's place does not block.
+func openRegular(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, syscall.ELOOP) {
+		return nil, errNotRegular
+	}
 	if err != nil {
 		return nil, err
 	}
-	if !st.Mode().IsRegular() {
-		return nil, fmt.Errorf("live transcript is not a regular file")
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, errNotRegular
 	}
-	tail, cut, err := readTailCut(c.Path, liveWindow)
+	return f, nil
+}
+
+var errNotRegular = errors.New("live transcript is not a regular file")
+
+// LiveOf reads a bounded tail independently of the dialog cursor. A truncated
+// lifecycle is explicitly unknown. It never writes a transcript or database.
+func LiveOf(c Conversation, sidechain bool, now time.Time) (*Live, error) {
+	pulled, isPulled := pulledOf(c)
+	dialect := liveDialect(c)
+	if !isPulled && dialect == nil {
+		if err := c.known(); err != nil {
+			return nil, err
+		}
+	}
+	f, err := openRegular(c.Path)
+	if err != nil {
+		return nil, err
+	}
+	tail, cut, err := fileTail(f, liveWindow)
 	if err != nil {
 		return nil, err
 	}
 	live := &Live{ObservedAt: now.UTC(), Conversation: c.AgentSessionID, TurnActive: true, Agents: []LiveAgent{}, AgentsState: "known", Steps: []LiveAction{}}
-	r := liveReader{live: live, agents: map[string]*LiveAgent{}, codex: c.Codex, sidechain: sidechain, path: c.Path}
+	r := liveReader{live: live, agents: map[string]*LiveAgent{}, codex: c.Rollout() && !isPulled, pulled: isPulled, sidechain: sidechain, path: c.Path}
 	// A Claude main session's agents come from its sidecar metadata, which
 	// lists every agent it launched however long the transcript is; Codex and
 	// a sidechain see their agents only in the window.
-	if cut && (c.Codex || sidechain) {
+	if cut && (c.Rollout() || sidechain) {
 		live.AgentsState = "unknown"
 	}
 	r.cut = cut
@@ -121,12 +147,33 @@ func LiveOf(c Conversation, sidechain bool, now time.Time) (*Live, error) {
 	} else {
 		tail = nil
 	}
-	for _, line := range bytes.Split(tail, []byte{'\n'}) {
-		if c.Codex {
-			r.codexLine(line)
-		} else {
-			r.claudeLine(line)
+	read := r.claudeLine
+	switch {
+	case isPulled:
+		next := pulled.LiveLines(c)
+		read = func(line []byte) {
+			var e LiveEvent
+			if err == nil {
+				if e, err = next(line); err == nil {
+					r.event(e)
+				}
+			}
 		}
+	case dialect != nil:
+		live.AgentsState = "unknown" // no dialect tells of sub-agents
+		read = func(line []byte) {
+			if e, ok := dialect.LiveStep(line); ok {
+				r.event(e)
+			}
+		}
+	case c.Rollout():
+		read = r.codexLine
+	}
+	for _, line := range bytes.Split(tail, []byte{'\n'}) {
+		read(line)
+	}
+	if err != nil {
+		return nil, err
 	}
 	if !r.recognized {
 		return nil, fmt.Errorf("no supported activity records")
@@ -153,12 +200,27 @@ func LiveOf(c Conversation, sidechain bool, now time.Time) (*Live, error) {
 	} else {
 		live.Steps = append(live.Steps, r.steps...)
 	}
-	if !c.Codex {
+	if !c.Rollout() {
 		r.claudeAgents()
 	}
 	r.reconcileAgents()
 	return live, nil
 }
+
+// liveDialect is the module's own reader of the live activity; nil for
+// Claude Code, Codex and a module without one.
+func liveDialect(c Conversation) LiveRollouts {
+	if !c.Rollout() {
+		return nil
+	}
+	d, err := rolloutsOf(c.Harness)
+	if err != nil {
+		return nil
+	}
+	l, _ := d.(LiveRollouts)
+	return l
+}
+
 func (r *liveReader) reset(at time.Time) {
 	r.live.TurnAt = at
 	r.live.TurnActive = true
@@ -320,7 +382,7 @@ func (r *liveReader) staleMeta(sessionDir, agentID string) (bool, error) {
 }
 
 func (r *liveReader) codexLine(line []byte) {
-	var l codexLine
+	var l RolloutLine
 	if json.Unmarshal(line, &l) != nil {
 		return
 	}
@@ -642,7 +704,7 @@ func sourceParent(raw json.RawMessage) string {
 // One bounded read for a child's current call and own lifecycle. No nested
 // snapshot/agent traversal happens during a routine poll.
 func codexChildHint(path string) (*LiveAction, string, time.Time, error) {
-	tail, err := readTail(path, activityWindow)
+	tail, err := ReadTail(path, activityWindow)
 	if err != nil {
 		return nil, "", time.Time{}, err
 	}
@@ -660,7 +722,7 @@ func codexChildHint(path string) (*LiveAction, string, time.Time, error) {
 	status := ""
 	var at time.Time
 	for _, line := range bytes.Split(tail, []byte{'\n'}) {
-		var l codexLine
+		var l RolloutLine
 		var p struct {
 			Type string `json:"type"`
 		}
@@ -727,7 +789,7 @@ func (r *liveReader) reconcileAgents() {
 		// Claude main: statuses come from sidecars and finished agents sort
 		// last, so dropping only those leaves the working set complete. A
 		// Codex child can still turn running on inspection.
-		if r.codex || r.sidechain || r.agents[ids[maxLiveAgentCandidates]].Ref.Status != StatusFinished {
+		if r.codex || r.pulled || r.sidechain || r.agents[ids[maxLiveAgentCandidates]].Ref.Status != StatusFinished {
 			r.live.AgentsState = "unknown"
 		}
 		ids = ids[:maxLiveAgentCandidates]
@@ -736,7 +798,7 @@ func (r *liveReader) reconcileAgents() {
 	for _, id := range ids {
 		a := r.agents[id]
 		r.live.inspectedAgents++
-		if path, ok := r.agentPath(a.Ref); ok {
+		if path, ok := r.agentPath(a.Ref); ok && !r.pulled {
 			a.CanOpen = true
 			if !r.codex {
 				claudePaths[id] = path

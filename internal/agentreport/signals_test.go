@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentlog"
 	"watchtower/internal/agentlogdb"
 	"watchtower/internal/db"
 )
@@ -116,7 +117,7 @@ func TestCountSignals_Window(t *testing.T) {
 	after.Since, after.Now = cut, t0.Add(2*time.Hour)
 	b, a := countOf(before), countOf(after)
 	one := func(reads, runs int) SignalCounts {
-		return SignalCounts{Sessions: 1, FactsSessions: 1, RepeatReads: reads, RepeatRuns: runs, Compactions: 1, Interrupts: 1,
+		return SignalCounts{Sessions: 1, FactsSessions: 1, CompactionSessions: 1, DenialSessions: 1, RepeatReads: reads, RepeatRuns: runs, Compactions: 1, Interrupts: 1,
 			Denied: 1, FailStreaks: 3, DeniedByVerb: map[string]int{"git": 1}, DeniedByTool: map[string]int{"Bash": 1}}
 	}
 	assert.Equal(t, one(1, 3), b)
@@ -127,7 +128,10 @@ func TestCountSignals_Window(t *testing.T) {
 	// the session is in both windows' denominators; every count adds up
 	assert.Equal(t, 2, sum.Sessions)
 	assert.Equal(t, 2, sum.FactsSessions)
+	assert.Equal(t, 2, sum.CompactionSessions)
+	assert.Equal(t, 2, sum.DenialSessions)
 	sum.Sessions, sum.FactsSessions = whole.Sessions, whole.FactsSessions
+	sum.CompactionSessions, sum.DenialSessions = whole.CompactionSessions, whole.DenialSessions
 	assert.Equal(t, whole, sum)
 	assert.Equal(t, 7, whole.RepeatRuns)
 
@@ -375,4 +379,48 @@ func TestBuildOverview_SignalsOnFixture(t *testing.T) {
 	assert.Equal(t, SignalRepeatRuns, h1[0].Signal)
 	assert.InDelta(t, float64(ov.Signals.Count(SignalRepeatRuns, ""))/float64(ov.Signals.Sessions), h1[0].Value, 1e-9)
 	assert.InDelta(t, 2.0, h1[0].Value, 1e-9)
+}
+
+// The compaction and denied rates are over the sessions of the agents whose
+// import stores the event; every other rate is over all of them.
+func TestCountSignals_MeasuredAgentsOnly(t *testing.T) {
+	s := evset{}
+	for _, sid := range []string{"cl", "cx", "co", "oc", "new"} {
+		s.add(sid, 0, tl("Read", "a.go", sec, "ok"))
+	}
+	s.add("cl", mn, agentlogdb.AgentReportEvent{Kind: "compaction"})
+	s.add("cl", 2*mn, denied("Bash", "go test", DenialRule, sec))
+	s.add("co", 2*mn, denied("Bash", "go test", DenialRule, sec))
+	s.add("co", 3*mn, denied("Bash", "git push", DenialRule, sec))
+	in := withAgents(eventsInput(s), map[string]string{"cl": agentlog.AgentClaude, "cx": agentlog.AgentCodex,
+		"co": copilot, "oc": openCode, "new": unknown})
+	c := countOf(in)
+	assert.Equal(t, 5, c.Per(SignalRepeatRuns))
+	assert.Equal(t, 5, c.Per(SignalInterrupts))
+	assert.Equal(t, 1, c.Per(SignalCompactions), "Claude Code's session")
+	assert.Equal(t, 1, c.Count(SignalCompactions, ""))
+	assert.Equal(t, 2, c.Per(SignalDenied), "Claude Code's and Copilot's")
+	assert.Equal(t, 3, c.Count(SignalDenied, ""))
+	assert.Equal(t, 2, c.Count(SignalDenied, "go"))
+}
+
+// With no session that can measure the event the hint has no value at all: 0
+// would read as "none happened".
+func TestSignals_NoMeasurableSession(t *testing.T) {
+	s := evset{}
+	s.add("s1", 0, tl("Read", "a.go", sec, "ok"))
+	s.add("s1", mn, agentlogdb.AgentReportEvent{Kind: "compaction"}) // stored for an agent that does not claim it
+	for _, agent := range []string{agentlog.AgentCodex, openCode, copilot, unknown} {
+		in := withAgents(eventsInput(s), map[string]string{"s1": agent})
+		in.Sessions = map[string]SessionView{"s1": {UUID: "s1", CostUSD: 10, Compactions: 2}}
+		c := countOf(in)
+		assert.Equal(t, 0, c.Per(SignalCompactions), agent)
+		assert.Equal(t, 0, c.Count(SignalCompactions, ""), agent)
+		hs := hintsOf(Hints(in), "H6")
+		require.Len(t, hs, 1, agent)
+		assert.Empty(t, hs[0].Signal, agent)
+		js, err := json.Marshal(hs[0])
+		require.NoError(t, err)
+		assert.NotContains(t, string(js), `"value"`, agent)
+	}
 }

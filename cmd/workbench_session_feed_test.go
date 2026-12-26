@@ -14,9 +14,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/agentlog"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/sessionfeed"
 )
 
@@ -56,13 +58,13 @@ func newSessionFeedFx(t *testing.T, convs ...string) sessionFeedFx {
 	t.Cleanup(func() { agentsClaudeDir = prev })
 	fx.dir = filepath.Join(claude, "projects", agentlog.Slug(folder))
 	require.NoError(t, os.MkdirAll(fx.dir, 0o755))
-	res, err := fx.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := fx.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'claude', 'T', ?, ?)`, fx.wb, folder, convs[0])
 	require.NoError(t, err)
 	fx.session, err = res.LastInsertId()
 	require.NoError(t, err)
 	for _, c := range convs[1:] {
-		_, err := fx.database.SetTerminalClaudeSessionID(fx.session, fx.wb, c)
+		_, err := fx.database.SwitchTerminalAgentSessionID(fx.session, fx.wb, c)
 		require.NoError(t, err)
 	}
 	return fx
@@ -166,7 +168,7 @@ func TestSessionFeed_TranscriptDirsPerConversation(t *testing.T) {
 	got := transcriptDirs([]sessionfeed.Conversation{
 		{AgentSessionID: "c1", Path: "/p/-repo/c1.jsonl"},
 		{AgentSessionID: "c2", Path: "/p/-repo-wt/c2.jsonl"},
-		{AgentSessionID: "x1", Path: "/codex/rollout-x1.jsonl", Codex: true},
+		{AgentSessionID: "x1", Path: "/codex/rollout-x1.jsonl", Harness: harness.ID(agentkind.Codex)},
 	})
 	assert.Equal(t, map[string]string{"c1": "/p/-repo", "c2": "/p/-repo-wt"}, got)
 	assert.Nil(t, transcriptDirs(nil))
@@ -291,7 +293,7 @@ func TestSessionFeed_CodexSessionReturnsEntries(t *testing.T) {
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(day, "rollout-2026-10-12T12-00-00-"+id+".jsonl"),
 		[]byte(line("UserMessage", "u1", "hello codex")+line("AgentMessage", "m1", "hi owner")), 0o600))
-	res, err := fx.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := fx.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'codex', 'cx', '/tmp/acme', ?)`, fx.wb, id)
 	require.NoError(t, err)
 	codex, _ := res.LastInsertId()

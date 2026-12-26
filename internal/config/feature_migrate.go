@@ -179,6 +179,23 @@ func ApplyLegacyDigestOff(cfg *Config) {
 // after the sets, so a key named by both ends up absent. The caller holds
 // the write lock and made its decisions from a read inside it.
 func patchConfigYAML(lk *WriteLock, configPath string, sets map[string]bool, deletes []string) error {
+	return patchConfigYAMLWith(lk, configPath, func(root *yaml.Node) error {
+		for key, value := range sets {
+			if err := setYAMLPath(root, strings.Split(key, "."), value); err != nil {
+				return err
+			}
+		}
+		for _, key := range deletes {
+			deleteYAMLPath(root, strings.Split(key, "."))
+		}
+		return nil
+	})
+}
+
+// patchConfigYAMLWith re-reads configPath, lets edit change the root
+// mapping node and writes the result through lk, leaving every node edit
+// does not touch as parsed. An error from edit writes nothing.
+func patchConfigYAMLWith(lk *WriteLock, configPath string, edit func(root *yaml.Node) error) error {
 	raw, err := os.ReadFile(configPath)
 	if err != nil {
 		return fmt.Errorf("reading config: %w", err)
@@ -197,11 +214,8 @@ func patchConfigYAML(lk *WriteLock, configPath string, sets map[string]bool, del
 		return fmt.Errorf("config root at %s is not a mapping", configPath)
 	}
 
-	for key, value := range sets {
-		setYAMLPath(root, strings.Split(key, "."), value)
-	}
-	for _, key := range deletes {
-		deleteYAMLPath(root, strings.Split(key, "."))
+	if err := edit(root); err != nil {
+		return err
 	}
 
 	var buf strings.Builder
@@ -219,11 +233,30 @@ func patchConfigYAML(lk *WriteLock, configPath string, sets map[string]bool, del
 
 // setYAMLPath finds or creates the mapping node at path within root and sets
 // its final segment to a bool scalar, preserving the casing of every key
-// already present and leaving every node off the path untouched.
-func setYAMLPath(root *yaml.Node, path []string, value bool) {
+// already present and leaving every node off the path untouched. A node on
+// the path that cannot hold a key (setYAMLScalar's false) is an error, so
+// patchConfigYAML writes nothing rather than drop the set.
+func setYAMLPath(root *yaml.Node, path []string, value bool) error {
+	if !setYAMLScalar(root, path, "!!bool", boolYAML(value)) {
+		return fmt.Errorf("config key %s: a node on its path is not a mapping; nothing was written", strings.Join(path, "."))
+	}
+	return nil
+}
+
+// setYAMLScalar is setYAMLPath for a scalar of any tag. A null node on the
+// way (`agents:` with no value) becomes a mapping; any other non-mapping
+// node on the way is left alone and setYAMLScalar reports false — it never
+// writes into a node it cannot hold a key.
+func setYAMLScalar(root *yaml.Node, path []string, tag, value string) bool {
 	node := root
 	for i, seg := range path {
 		last := i == len(path)-1
+		if node.Kind == yaml.ScalarNode && node.Tag == "!!null" {
+			node.Kind, node.Tag, node.Value, node.Style = yaml.MappingNode, "!!map", "", 0
+		}
+		if node.Kind != yaml.MappingNode {
+			return false
+		}
 
 		var valNode *yaml.Node
 		for j := 0; j+1 < len(node.Content); j += 2 {
@@ -237,20 +270,21 @@ func setYAMLPath(root *yaml.Node, path []string, value bool) {
 		if valNode == nil {
 			keyNode := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: seg}
 			if last {
-				valNode = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: boolYAML(value)}
+				valNode = &yaml.Node{Kind: yaml.ScalarNode, Tag: tag, Value: value}
 			} else {
 				valNode = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 			}
 			node.Content = append(node.Content, keyNode, valNode)
 		} else if last {
 			valNode.Kind = yaml.ScalarNode
-			valNode.Tag = "!!bool"
-			valNode.Value = boolYAML(value)
+			valNode.Tag = tag
+			valNode.Value = value
 			valNode.Content = nil
 		}
 
 		node = valNode
 	}
+	return true
 }
 
 // deleteYAMLPath removes the key/value pair named by path's last segment

@@ -11,7 +11,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionfeed"
 )
@@ -59,9 +61,9 @@ func TestProj11_HostAndBridgeReportSameFailureOnce(t *testing.T) {
 			host := func() {
 				r, err := store.Row(row)
 				require.NoError(t, err)
-				path, ok := sessionfeed.LocateCodex(home, r.SessionID, r.TranscriptPath)
+				path, ok := codex.LocateRollout(home, r.SessionID, r.TranscriptPath)
 				require.True(t, ok)
-				turn, err := sessionfeed.CodexLastTurn(path)
+				turn, err := codex.LastTurn(path)
 				require.NoError(t, err)
 				require.NoError(t, store.RecordTurn(r, turn))
 			}
@@ -100,7 +102,7 @@ func TestProj11_HostPullEndsAnAbortedTurnAsWaiting(t *testing.T) {
 	storeCodexState(t, database, pid, row, codexTUISession, agentStateWorking)
 	at := time.Now().UTC().Truncate(time.Millisecond)
 	pull := db.CodexWatchRow{ID: row, WorkbenchID: pid, Kind: "codex", SessionID: codexTUISession}
-	require.NoError(t, recordCodexPull(database, pull, sessionfeed.CodexTurn{Aborted: true, At: at}))
+	require.NoError(t, recordCodexPull(database, pull, sessionfeed.Turn{Aborted: true, At: at}))
 	s := codexRow(t, database, row)
 	assert.Equal(t, agentStateWaiting, s.AgentState.String)
 	assert.Nil(t, s.AgentFailure)
@@ -109,7 +111,7 @@ func TestProj11_HostPullEndsAnAbortedTurnAsWaiting(t *testing.T) {
 	_, err := database.Exec(`UPDATE terminal_sessions SET agent_state = 'working', agent_state_at = ? WHERE id = ?`,
 		db.AgentStateStamp(at.Add(time.Minute)), row)
 	require.NoError(t, err)
-	require.NoError(t, recordCodexPull(database, pull, sessionfeed.CodexTurn{Aborted: true, At: at.Add(time.Second)}))
+	require.NoError(t, recordCodexPull(database, pull, sessionfeed.Turn{Aborted: true, At: at.Add(time.Second)}))
 	assert.Equal(t, agentStateWorking, codexRow(t, database, row).AgentState.String)
 }
 
@@ -318,7 +320,7 @@ func TestCodexWatch_PreWatchDatabaseIsRefusedAndNotMigrated(t *testing.T) {
 func TestProj11_PullRecordResolvesTheRowKind(t *testing.T) {
 	database, pid, row := codexRowFixture(t, codexTUISession)
 	storeCodexState(t, database, pid, row, codexTUISession, agentStateWorking)
-	turn := sessionfeed.CodexTurn{Aborted: true, At: time.Now().UTC()}
+	turn := sessionfeed.Turn{Aborted: true, At: time.Now().UTC()}
 	for _, kind := range []string{"claude", ""} {
 		pull := db.CodexWatchRow{ID: row, WorkbenchID: pid, Kind: kind, SessionID: codexTUISession}
 		require.Error(t, recordCodexPull(database, pull, turn), "kind %q", kind)
@@ -333,7 +335,52 @@ func TestProj11_WatchKindsArePulledKinds(t *testing.T) {
 		_, pulls := sessionagent.PullerOf(k)
 		assert.True(t, pulls, k)
 	}
-	assert.Equal(t, []string{"codex"}, sessionagent.RolloutWatchKinds(), "db's testWatchKinds")
+	assert.Equal(t, []string{"codex", "copilot"}, sessionagent.RolloutWatchKinds(), "db's testWatchKinds")
+}
+
+// The stored pair "a hook-plugin kind, a watch issue" means one thing, "its
+// events are lost" (db.EventsLost): the rollout watch writes none for any
+// module of that sort, asked to or not, a hook clears none, and only the next
+// run does.
+func TestLostMarkBelongsToHookPluginsAlone(t *testing.T) {
+	plugins := 0
+	for _, d := range agentkind.Registry() {
+		t.Run(string(d.Kind), func(t *testing.T) {
+			database, _, row := codexRowFixture(t, codexTUISession)
+			_, err := database.Exec(`UPDATE terminal_sessions SET kind = ?, agent_state = 'working', agent_state_at = ? WHERE id = ?`,
+				string(d.Kind), db.AgentStateStamp(time.Now()), row)
+			require.NoError(t, err)
+			issue := func() string {
+				var s string
+				require.NoError(t, database.QueryRow(`SELECT COALESCE(agent_watch_issue, '') FROM terminal_sessions WHERE id = ?`, row).Scan(&s))
+				return s
+			}
+			seen, err := database.GetCodexWatchRow(row)
+			require.NoError(t, err)
+			for _, code := range []string{db.WatchIssueMissing, db.WatchIssuePermission, db.WatchIssueCompressed, db.WatchIssueUnreadable} {
+				set, err := database.SetAgentWatchIssue(seen, code, time.Now(), []string{string(d.Kind)})
+				require.NoError(t, err)
+				assert.Equal(t, !d.HookPlugin, set, code)
+				assert.False(t, db.EventsLost(string(d.Kind), issue()), code)
+			}
+			if !d.HookPlugin {
+				return
+			}
+			plugins++
+			assert.NotContains(t, sessionagent.RolloutWatchKinds(), string(d.Kind))
+			var wb int64
+			require.NoError(t, database.QueryRow(`SELECT project_id FROM terminal_sessions WHERE id = ?`, row).Scan(&wb))
+			require.NoError(t, database.MarkHookPluginLost(row, wb, codexTUISession, time.Now()))
+			require.True(t, db.EventsLost(string(d.Kind), issue()))
+			cleared, err := database.ClearAgentWatchIssue(row)
+			require.NoError(t, err)
+			assert.False(t, cleared)
+			assert.True(t, db.EventsLost(string(d.Kind), issue()), "a hook clears no lost mark")
+			require.NoError(t, database.StartHookPluginRun(row, codexTUISession, time.Now()))
+			assert.Empty(t, issue(), "the next run")
+		})
+	}
+	assert.Positive(t, plugins, "no registered agent runs our hooks through a plugin")
 }
 
 // The bridge mirrors the host's watch on an interrupted turn (spec §3.5):
@@ -374,7 +421,7 @@ func TestCodexDeniedToolThenFailedTurn(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, row.ApprovalTurnID)
 	require.Equal(t, "approval", row.State)
-	ended := sessionfeed.CodexTurn{Failed: true, TurnID: row.ApprovalTurnID, Error: "other", At: row.StateAt.Add(time.Second)}
+	ended := sessionfeed.Turn{Failed: true, TurnID: row.ApprovalTurnID, Error: "other", At: row.StateAt.Add(time.Second)}
 	foreign := ended
 	foreign.TurnID = codexExecSession
 	require.NoError(t, recordCodexPull(database, row, foreign))

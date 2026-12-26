@@ -20,15 +20,15 @@ const (
 )
 
 // BrowserCommand is the command prefix of every browser verb
-// (`<bin> browser`), bin quoted only when it needs it (shellQuote): the text
+// (`<bin> browser`), bin quoted only when it needs it (ShellQuote): the text
 // browserAllowRule matches.
 func BrowserCommand(bin string) string {
-	return shellQuote(bin) + " browser"
+	return ShellQuote(bin) + " browser"
 }
 
 // browserAllowRule is the allow rule for bin: Bash(<BrowserCommand>:*).
 func browserAllowRule(bin string) string {
-	return browserRulePrefix + shellQuote(bin) + browserRuleSuffix
+	return browserRulePrefix + ShellQuote(bin) + browserRuleSuffix
 }
 
 // isOurBrowserRule reports whether rule is a browser allow rule of ours,
@@ -62,7 +62,7 @@ func InstallBrowserPermission(dir, bin string) (bool, error) {
 	return editCleanupRules(dir, func(allow []any) ([]any, bool) {
 		return upsertRule(allow, want, isOurBrowserRule)
 	}, func(_, target string, settings map[string]any, mode os.FileMode) error {
-		return writeSettings(target, settings, mode)
+		return WriteSettings(target, settings, mode)
 	})
 }
 

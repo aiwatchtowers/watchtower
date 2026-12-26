@@ -76,7 +76,7 @@ final class SessionPlaceViewModelTests: XCTestCase {
         (project, sessionID) = try await pool.write { db -> (Workbench, Int64) in
             let id = try TestDatabase.insertWorkbench(db, name: "acme", folder: folder)
             let row = try TerminalSessionQueries.create(db, .init(
-                projectID: id, kind: .claude, title: "s", folderPath: folder, claudeSessionID: "uuid-1"
+                projectID: id, kind: .claude, title: "s", folderPath: folder, agentSessionID: "uuid-1"
             ))
             return (try XCTUnwrap(WorkbenchQueries.fetch(db, id: id)), row.id)
         }
