@@ -69,10 +69,10 @@ func evaluatePermission(h harness.Harness, stdin io.Reader, stderr io.Writer, de
 		return nil
 	}
 	defer func() { _ = store.Close() }()
-	ctx, cancel := context.WithTimeout(context.Background(), watchmanGuardGitWait)
+	ctx, cancel := context.WithTimeout(context.Background(), watchmanGuardGitWait+watchmanGuardRefsWait)
 	defer cancel()
 	choice, verdict, err := watchmanact.EvaluatePermission(ctx, store, row.ID,
-		watchmanact.PermissionQuestion{Tool: in.ToolName, Summary: watchmanGuardSummary(in), Cwd: in.Cwd}, deps.branch, deps.now())
+		watchmanact.PermissionQuestion{Tool: in.ToolName, Summary: watchmanGuardSummary(in), Cwd: in.Cwd}, deps.branch, deps.plainPush, deps.now())
 	if err != nil {
 		fmt.Fprintf(stderr, "watchtower: %s: %v\n", what, err)
 	}

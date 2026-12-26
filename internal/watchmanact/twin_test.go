@@ -414,13 +414,13 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 			for command, armed := range map[string]string{"go test ./...": PermissionAllow, "git push origin main": PermissionDeny} {
 				e.arm()
 				q := PermissionQuestion{Tool: "Bash", Summary: command}
-				if got, _, err := EvaluatePermission(context.Background(), e.db, e.session, q, branch, time.Now()); err != nil || got != armed {
+				if got, _, err := EvaluatePermission(context.Background(), e.db, e.session, q, branch, nil, time.Now()); err != nil || got != armed {
 					t.Fatalf("%s, armed: %q, %v, want %q", command, got, err, armed)
 				}
 				_, err := e.db.Exec(`DELETE FROM watchman_items`)
 				e.must(err)
 				c.unarm(e)
-				got, _, err := EvaluatePermission(context.Background(), e.db, e.session, q, branch, time.Now())
+				got, _, err := EvaluatePermission(context.Background(), e.db, e.session, q, branch, nil, time.Now())
 				var parked int
 				e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_items`).Scan(&parked))
 				if err != nil || got != "" || parked != 0 {

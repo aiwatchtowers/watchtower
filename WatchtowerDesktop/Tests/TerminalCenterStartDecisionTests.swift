@@ -246,7 +246,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
             try TestDatabase.setSessionTarget(db, session: row.id, target: target)
             return target
         }
-        center.codexRolloutExists = { _, _, _ in false }
+        center.rolloutExists = { _, _, _ in false }
         let vm = makeVM()
         vm.resolveAgentHome = { _ in nil }
         vm.onWorkStarted = { _ in XCTFail("nobody works on it") }

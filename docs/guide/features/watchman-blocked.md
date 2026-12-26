@@ -103,7 +103,7 @@ Your Mac shows one notification per block: the task and its question. A click op
 - **The question changed as you pressed.** Something else holds the task now. Nothing was done; read it and press again.
 - **"Watchman cannot check commands: …"** Watchman failed five times in a row, and the agent's unclear commands are refused meanwhile. The text says why, often the AI provider's limit.
 
-**What the guard can't see:** what a script does once it runs, and a command hidden on purpose. Protect main on GitHub as well.
+**What the guard can't see:** what a script does once it runs, what another agent started from the session's shell does, and a command hidden on purpose. Protect main on GitHub as well.
 
 ## Related
 <!-- learn: none -->

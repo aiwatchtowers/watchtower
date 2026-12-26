@@ -43,6 +43,10 @@ type PermissionQuestion struct {
 	Tool, Summary, Cwd string
 }
 
+// PlainPushFunc reads the one push of a call whose text shows no owner's
+// action (ReadPlainPush), made in dir.
+type PlainPushFunc func(ctx context.Context, dir string, r watchman.PermissionAsk) (*GuardPush, error)
+
 // EvaluatePermission answers a permission question of a session handed to
 // Watchman by the class of the call (watchman.Classify). One that passes in
 // whatever directory it runs is allowed (PermissionAllow). One that is stopped
@@ -53,9 +57,11 @@ type PermissionQuestion struct {
 // or a yes was used in this session just now, and the question may be about
 // that very call. A session not armed gets no opinion, after one row read; so
 // does any failed read. An error beside PermissionDeny is a denial that was
-// not journalled. branch is the checked-out branch in a directory.
+// not journalled. A push is allowed only when plainPush says it is no owner's
+// action (OwnersPushLimit): the guard lets one through that git could not read
+// in time. branch is the checked-out branch in a directory.
 func EvaluatePermission(ctx context.Context, store PermissionStore, sessionID int64, q PermissionQuestion,
-	branch func(ctx context.Context, dir string) string, at time.Time) (choice string, verdict watchman.Verdict, err error) {
+	branch func(ctx context.Context, dir string) string, plainPush PlainPushFunc, at time.Time) (choice string, verdict watchman.Verdict, err error) {
 	var none watchman.Verdict
 	session, armed, err := store.WatchmanArmedSession(sessionID)
 	if err != nil || !armed {
@@ -76,6 +82,7 @@ func EvaluatePermission(ctx context.Context, store PermissionStore, sessionID in
 	for _, w := range worktrees {
 		ask.Worktrees = append(ask.Worktrees, w.Root)
 	}
+	ask.UID, ask.TempDir = watchman.UserPlaces()
 	dir := session.Folder
 	if filepath.IsAbs(q.Cwd) {
 		dir = filepath.Clean(q.Cwd)
@@ -90,6 +97,11 @@ func EvaluatePermission(ctx context.Context, store PermissionStore, sessionID in
 	root.Cwd, root.Branch = "/", &watchman.BranchInfo{}
 	inRoot := watchman.Classify(root, extra)
 	if here.Class == watchman.ClassPass && inRoot.Class == watchman.ClassPass {
+		if strings.Contains(q.Summary, "push") {
+			if push, err := plainPush(ctx, dir, ask); err != nil || push == nil || OwnersPushLimit(push) != "" {
+				return "", none, nil
+			}
+		}
 		return PermissionAllow, none, nil
 	}
 	below := watchman.Classify(leastHarm(ask, cmp.Or(session.Folder, session.WorkbenchFolder)), extra)
