@@ -332,8 +332,8 @@ Status endings, only while `SendingAllowed` and not on an always-on host; otherw
 
 | State | Ending |
 |---|---|
-| Missing, row there, no entry of this outage | " · work goes to Claude or Codex from 14:50" |
-| Missing, row there, with an entry | " · work has been going to Claude or Codex since 14:50" |
+| Missing, row there, the 30 minutes are not over | " · work goes to Claude or Codex from 14:50" |
+| Missing, the 30 minutes are over | " · since 14:50 work can go to Claude or Codex" |
 | Missing, no row or `seen` too old | today's, or " · work waits" |
 | Any other reason | " · work has been waiting since 14:20", or " · work waits" |
 

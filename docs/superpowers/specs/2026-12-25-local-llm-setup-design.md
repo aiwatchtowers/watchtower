@@ -361,7 +361,7 @@ download, the worker stops within a minute; it is asked again before the save.
 | Daemon not running, stuck, or cannot write its row | `seen` gets old; the work waits | row 3 minutes old |
 | Sleep, dark wake, login, clock forward or back at minute 29 | Counting starts again | fake clock, one case each |
 | Server comes back for one look | Counting starts again | stub |
-| Connection refused; valid list without the model | Missing: the time counts | one case each |
+| Connection refused; not in the list, and Ollama answers "model … not found" | Missing: the time counts | one case each |
 | Server hangs; connection breaks; another program; HTTP error; unreadable list; model not described; model or address elsewhere; unknown error | Not missing; waits, no row is written; the status line gives the reason of section 3 and says that work waits | one case each: the cloud stub gets no call, the text is compared, with and without waiting work |
 | The model does not load; timeout on one item | Waits or fails as today | one case each: the cloud stub gets no call |
 | Battery, context, busy, policy, images, unread settings, always-on host, with `cloud` chosen and the row old enough | Waits | one case each: the cloud stub gets no call |
@@ -429,7 +429,7 @@ New in the list of exceptions:
 > 7. The owner's choice to send. If the owner set "When the local model is unavailable" to **Send to Claude or Codex**, and
 > the local server or the model has been missing for 30 minutes without a break, a call Watchtower makes itself (background
 > work, a pressed button, an automation's `llm()`) goes to Claude or Codex with its raw text. Missing means that nothing
-> listens at the address or that the server does not list the model. The default is to wait. Each such call is recorded
+> listens at the address or that the server itself says it does not have the model. The default is to wait. Each such call is recorded
 > before it is sent (time, kind of work, sources, provider, no text) and shown to the owner. Chats, agents, their tools,
 > images and the always-on host have no such exception, and an organization can forbid it.
 
