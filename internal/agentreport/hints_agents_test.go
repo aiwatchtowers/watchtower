@@ -20,7 +20,7 @@ const claudeHintsGolden = "claude_hints.golden.json"
 
 // claudeHints is every hint of a period with Claude Code sessions only, in
 // both languages, as the report's JSON.
-func claudeHints(t *testing.T, agents map[string]string) []byte {
+func claudeHints(t *testing.T, explicit bool) []byte {
 	t.Helper()
 	out := map[string][]Hint{}
 	for name, l := range map[string]Lang{"en": English, "ru": Russian} {
@@ -31,6 +31,9 @@ func claudeHints(t *testing.T, agents map[string]string) []byte {
 			"a": {period: periodSpend{agent: agentlog.AgentClaude, bashRead: 20}}, "b": {period: periodSpend{bashRead: 3}}})
 		for _, in := range []HintInput{all, contextRulesInput(), skillsRulesInput(UnusedMinSessions), troubleRulesInput(), spend} {
 			in.Lang = l
+			if explicit {
+				in.Agents = allOf(in.Events, agentlog.AgentClaude)
+			}
 			out[name] = append(out[name], Hints(in)...)
 		}
 	}
@@ -44,13 +47,14 @@ func claudeHints(t *testing.T, agents map[string]string) []byte {
 // before them (#3605). UPDATE_CLAUDE_HINTS=1 rewrites it.
 func TestHints_ClaudeOnlyUnchanged(t *testing.T) {
 	path := filepath.Join("testdata", claudeHintsGolden)
-	got := claudeHints(t, nil)
+	got := claudeHints(t, false)
 	if os.Getenv("UPDATE_CLAUDE_HINTS") != "" {
 		require.NoError(t, os.WriteFile(path, got, 0o644))
 	}
 	want, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, string(want), string(got))
+	assert.Equal(t, string(want), string(claudeHints(t, true)), "the same with every session's agent stored")
 }
 
 const (
