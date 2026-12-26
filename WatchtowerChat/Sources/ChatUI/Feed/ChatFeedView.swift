@@ -262,6 +262,7 @@ public struct ChatFeedView: View {
                 compact: context.compact
             ))
             .modifier(ChatFeedQuoteSupport(onQuote: context.rowActions.quote))
+            .modifier(ChatFeedMenuGate())
             .accessibilityIdentifier("chat.feed")
     }
 
@@ -467,12 +468,7 @@ public struct ChatFeedRows: View {
                 SystemRow(kind: .line(message.text))
             }
         case let .message(message, parts):
-            let folded = ChatFeedLayout.fold(parts, of: message, services: context.partActions.approvals)
-            ChatMessageRow(message: message, parts: folded.parts, context: partContext(message, settled: folded.settled),
-                           rowActions: context.rowActions,
-                           isTurnRunning: context.locksControls, caption: context.caption?(message),
-                           captionView: context.captionView?(message), ownerHeader: context.ownerHeader?(message),
-                           isLast: message.id == (context.lastMessageID ?? messages.last?.id))
+            messageRow(message, parts: parts)
         case .approvals(let actions):
             VStack(alignment: .leading, spacing: Spacing.regular) {
                 ForEach(actions) { action in
@@ -481,6 +477,21 @@ public struct ChatFeedRows: View {
                 }
             }
         }
+    }
+
+    /// The row of an owner's message or a reply.
+    private func messageRow(_ message: ChatFeed.Message, parts: [ChatPart]) -> ChatMessageRow {
+        let folded = ChatFeedLayout.fold(parts, of: message, services: context.partActions.approvals)
+        return ChatMessageRow(message: message, parts: folded.parts, context: partContext(message, settled: folded.settled),
+                              rowActions: context.rowActions,
+                              isTurnRunning: context.locksControls, caption: context.caption?(message),
+                              captionView: context.captionView?(message), ownerHeader: context.ownerHeader?(message),
+                              isLast: message.id == (context.lastMessageID ?? messages.last?.id))
+    }
+
+    /// The row of the message with this id as it is now, for the open menu; nil when the message is gone.
+    func messageRow(id: Int64) -> ChatMessageRow? {
+        messages.first { $0.id == id }.map { messageRow($0, parts: ChatMessageParts.parts(for: $0)) }
     }
 
     /// The one reply of `messages` that may show "Thinking…": the newest message, an assistant reply that follows the

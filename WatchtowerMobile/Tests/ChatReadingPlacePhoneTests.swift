@@ -51,6 +51,8 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         @ObservationIgnored var frames: [Int64: CGRect] = [:]
         /// What earlier pages bring, 60 messages each; none when empty.
         @ObservationIgnored var earlier: [ChatFeed.Message] = []
+        /// The turn that writes the last message.
+        var isTurnRunning = false
         var hasEarlier: Bool { !earlier.isEmpty && messages.first?.id != earlier.first?.id }
 
         func loadEarlier() -> ChatEarlierOutcome {
@@ -66,6 +68,7 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         let source: Source
         let place: ChatReadingPlace
         let clock: ChatPlaceClock
+        var style: any ChatUIStyle = PlainChatUIStyle()
 
         var body: some View {
             var context = ChatFeedContext()
@@ -73,6 +76,7 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
             follow.anchorsBottom = true
             context.follow = follow
             context.readingPlace = place
+            context.isTurnRunning = source.isTurnRunning
             if !source.earlier.isEmpty {
                 context.hasEarlier = source.hasEarlier
                 context.loadEarlierPage = { [source] in source.loadEarlier() }
@@ -83,6 +87,7 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
             }
             return ChatFeedView(messages: source.messages, context: context, reader: ChatReaderSignals(ownSends: 0) { 0 })
                 .environment(\.chatPlaceClock, clock)
+                .environment(\.chatUIStyle, style)
                 .padding(.top, source.lost)
         }
     }
@@ -113,10 +118,14 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
     }
 
     /// The window as it is at its first frame.
-    private func open(_ source: Source, _ messages: [ChatFeed.Message] = messages) throws -> UIScrollView {
+    private func open(
+        _ source: Source,
+        _ messages: [ChatFeed.Message] = messages,
+        style: any ChatUIStyle = PlainChatUIStyle()
+    ) throws -> UIScrollView {
         source.messages = messages
         let view = Chat(source: source, place: ChatReadingPlace(key: "a", store: store),
-                        clock: placeClock)
+                        clock: placeClock, style: style)
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: UIScreen.main.bounds)
         if let scene { window.frame = scene.screen.bounds }
@@ -574,6 +583,202 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         land {}
         XCTAssertEqual(feed.screensAway("m201"), 0)
         XCTAssertEqual(try XCTUnwrap(feed.offset), 0, accuracy: 1)
+    }
+
+    // MARK: - The place inside a reply, with the phone's look
+
+    /// Above every bubble test's reply, so the reader is far from the oldest end too.
+    private static let earlier = Array(messages[100..<199])
+
+    private static func textPart(_ lines: ClosedRange<Int>) -> ChatPart {
+        let text = lines.map { "Line \($0) of the answer." }.joined(separator: "\n\n")
+        return ChatPart(kind: ChatPartKind.text, payload: .object(["text": .string(text)]), fallback: ChatPartFallback(text: text))
+    }
+
+    private static let twelveSteps = ChatPart(
+        kind: ChatPartKind.steps,
+        payload: .object(["steps": .array(Array(repeating: .object(["name": .string("Read"), "ok": .bool(true)]), count: 12))]),
+        fallback: ChatPartFallback(text: "Steps"))
+
+    private static func reply(_ parts: [ChatPart], status: String = "complete") -> ChatFeed.Message {
+        ChatFeed.Message(id: 200, role: "assistant", text: "Text", status: status, errorCode: nil,
+                         createdAt: Date(timeIntervalSince1970: 0), steps: [], parts: parts)
+    }
+
+    /// A line of the feed's text on screen, by its accessibility label.
+    private func frame(_ label: String, in scroll: UIScrollView) -> CGRect? {
+        guard let window = scroll.window else { return nil }
+        return HostedStack.accessibilityFrames(in: window, labelled: label).first { window.bounds.contains($0) }
+    }
+
+    /// A chat with the phone's look, scrolled up from its newest end until `label` is in the middle of the view.
+    private func openPhone(_ source: Source, _ messages: [ChatFeed.Message], at label: String) throws -> UIScrollView {
+        HostedStack.setAccessibilityAutomation(true)
+        addTeardownBlock { @MainActor in HostedStack.setAccessibilityAutomation(false) }
+        let scroll = try open(source, messages, style: PhoneChatStyle())
+        land {}
+        let middle = scroll.bounds.height / 2
+        for _ in 0..<60 where (frame(label, in: scroll)?.minY ?? 0) < middle {
+            scroll.contentOffset.y += 60
+            turn(3)
+        }
+        land {}
+        _ = try XCTUnwrap(frame(label, in: scroll), "the bench: \(label) is in view")
+        return scroll
+    }
+
+    /// How much of the reply is above the view.
+    private func hidden() throws -> CGFloat {
+        let row = try XCTUnwrap(feed.topmost(among: Set(Self.names(1...201)), newest: "m201"))
+        XCTAssertEqual(row.name, "m200", "the bench: the reply is the topmost row")
+        return row.hidden
+    }
+
+    /// The reader is inside the running answer; its open steps, above the text, fold when the turn ends.
+    func testTheStepsFoldingOverTheTextKeepTheReadersLine() throws {
+        let source = Source()
+        source.isTurnRunning = true
+        let parts = [Self.textPart(1...60), Self.twelveSteps]
+        let scroll = try openPhone(source, Self.earlier + [Self.reply(parts, status: "pending")], at: "Line 30 of the answer.")
+        let before = try XCTUnwrap(frame("Line 30 of the answer.", in: scroll))
+        let above = try hidden()
+
+        source.messages = Self.earlier + [Self.reply(parts)]
+        source.isTurnRunning = false
+        land {}
+        XCTAssertLessThan(try hidden(), above - 100, "the bench: the steps folded")
+        XCTAssertEqual(try XCTUnwrap(frame("Line 30 of the answer.", in: scroll)).minY, before.minY, accuracy: 2)
+    }
+
+    func testAnAnswerThatGrowsAtItsEndKeepsTheReadersLine() throws {
+        let source = Source()
+        source.isTurnRunning = true
+        let label = "Line 30 of the answer."
+        let scroll = try openPhone(source, Self.earlier + [Self.reply([Self.textPart(1...60)], status: "pending")], at: label)
+        XCTAssertGreaterThan(try hidden(), 100)
+        let before = try XCTUnwrap(frame(label, in: scroll))
+        let content = scroll.contentSize.height
+
+        for last in [62, 70, 80] {
+            source.messages = Self.earlier + [Self.reply([Self.textPart(1...last)], status: "pending")]
+            land {}
+            XCTAssertEqual(try XCTUnwrap(frame(label, in: scroll)).minY, before.minY, accuracy: 2, "\(last) lines")
+        }
+        XCTAssertGreaterThan(scroll.contentSize.height, content + 200, "the bench: the answer grew")
+    }
+
+    /// The steps' own line is what the reader looks at when they tap it, with an earlier message at the top of the view.
+    func testATapOnTheStepsLeavesTheirLineInPlace() throws {
+        let source = Source()
+        let label = "Worked · 12 steps"
+        let newer = ChatFeed.Message(id: 201, role: "assistant", text: Self.messages[2].text, status: "complete", errorCode: nil,
+                                     createdAt: Date(timeIntervalSince1970: 0), steps: [], parts: nil)
+        let messages = Self.earlier + [Self.reply([Self.textPart(1...20), Self.twelveSteps]), newer]
+        let scroll = try openPhone(source, messages, at: label)
+        let before = try XCTUnwrap(frame(label, in: scroll))
+        func gap() throws -> CGFloat {
+            try XCTUnwrap(frame("Line 1 of the answer.", in: scroll), "the bench: the text is in view too").minY - before.minY
+        }
+        let folded = try gap()
+
+        XCTAssertTrue(WorkbenchHostedDemo.activate(label))
+        land {}
+        XCTAssertGreaterThan(try gap(), folded + 100, "the bench: the steps opened")
+        XCTAssertEqual(try XCTUnwrap(frame(label, in: scroll)).minY, before.minY, accuracy: 2, "opened")
+
+        XCTAssertTrue(WorkbenchHostedDemo.activate(label))
+        land {}
+        XCTAssertEqual(try gap(), folded, accuracy: 2, "the bench: the steps folded")
+        XCTAssertEqual(try XCTUnwrap(frame(label, in: scroll)).minY, before.minY, accuracy: 2, "folded")
+    }
+
+    /// The card goes from between the bubbles into the steps above both.
+    func testACardThatFoldsAboveTheBubblesKeepsTheReadersLine() throws {
+        func parts(_ status: String) -> [ChatPart] {
+            let card = ChatPart(kind: ChatPartKind.approval, payload: .object([
+                "id": .integer(7), "tool": .string("create_target"), "status": .string(status),
+                "args_display": .string(#"{"text":"Write the notes"}"#)
+            ]), fallback: ChatPartFallback(text: "Create a target"))
+            return [Self.textPart(1...20), card, Self.textPart(21...60)]
+        }
+        let source = Source()
+        let label = "Line 45 of the answer."
+        let scroll = try openPhone(source, Self.earlier + [Self.reply(parts("pending"))], at: label)
+        let above = try hidden()
+        let before = try XCTUnwrap(frame(label, in: scroll))
+
+        source.messages = Self.earlier + [Self.reply(parts("applied"))]
+        land {}
+        XCTAssertGreaterThan(abs(try hidden() - above), 40, "the bench: the height above the line changed")
+        XCTAssertEqual(try XCTUnwrap(frame(label, in: scroll)).minY, before.minY, accuracy: 2)
+    }
+
+    /// The place kept names the row, never a bubble in it, and brings the reader back to the same line.
+    func testAPlaceInsideABubbleIsKeptAndReturnedTo() throws {
+        let label = "Line 30 of the answer."
+        let messages = Self.earlier + [Self.reply([Self.textPart(1...60), Self.twelveSteps])]
+        let first = try openPhone(Source(), messages, at: label)
+        let before = try XCTUnwrap(frame(label, in: first))
+        let hidden = try self.hidden()
+        clock.advance(5)
+        let kept = try XCTUnwrap(store.record(for: "a"))
+        XCTAssertEqual(kept.item, "m200")
+        XCTAssertEqual(kept.hidden, hidden, accuracy: 2)
+        first.window?.isHidden = true
+
+        let second = try open(Source(), messages, style: PhoneChatStyle())
+        land {}
+        XCTAssertFalse(first === second)
+        XCTAssertEqual(try XCTUnwrap(frame(label, in: second)).minY, before.minY, accuracy: 2)
+    }
+
+    /// The reader is inside an earlier reply's bubble, and opens and folds the steps of the one under it.
+    func testATapOnTheStepsBelowKeepsTheLineOfTheReplyAbove() throws {
+        let (label, line) = ("Worked · 12 steps", "Line 58 of the answer.")
+        let above = ChatFeed.Message(id: 199, role: "assistant", text: "Text", status: "complete", errorCode: nil,
+                                     createdAt: Date(timeIntervalSince1970: 0), steps: [], parts: [Self.textPart(1...60)])
+        let messages = Array(Self.earlier.dropLast()) + [above, Self.reply([Self.textPart(101...130), Self.twelveSteps])]
+        let scroll = try openPhone(Source(), messages, at: label)
+        let before = try XCTUnwrap(frame(line, in: scroll), "the bench: the reply above is in view")
+        let row = try XCTUnwrap(feed.topmost(among: Set(Self.names(1...200)), newest: "m200"))
+        XCTAssertEqual(row.name, "m199", "the bench: the reader is in the reply above")
+        XCTAssertGreaterThan(row.hidden, 100)
+
+        for state in ["opened", "folded"] {
+            let offset = scroll.contentOffset.y
+            XCTAssertTrue(WorkbenchHostedDemo.activate(label))
+            land {}
+            XCTAssertGreaterThan(abs(scroll.contentOffset.y - offset), 100, "the bench: the steps \(state)")
+            XCTAssertEqual(try XCTUnwrap(frame(line, in: scroll)).minY, before.minY, accuracy: 2, state)
+        }
+    }
+
+    /// Over a plain scroll view: a screen covers the feed, and the steps over the bubble fold meanwhile.
+    func testABubbleIsHeldAcrossACoveringScreen() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        scroll.contentSize = CGSize(width: 100, height: 3_000)
+        window.addSubview(scroll)
+        scroll.contentOffset.y = 480
+        let place = BottomUpPlace()
+        place.scroll = scroll
+        let (row, bubble) = (UUID(), UUID())
+        place.itemAppeared(row, frame: CGRect(x: 0, y: 200, width: 100, height: 700), name: "row")
+        place.bubblePlaced(bubble, row: "row", piece: "text#0", inRow: CGRect(x: 0, y: 100, width: 100, height: 500))
+        turn(3)
+
+        scroll.removeFromSuperview()
+        place.itemDisappeared(row, name: "row")
+        place.bubbleDisappeared(bubble, row: "row", piece: "text#0")
+        window.addSubview(scroll)
+        place.putStartRight()
+        place.itemAppeared(row, frame: CGRect(x: 0, y: 200, width: 100, height: 640), name: "row")
+        place.bubblePlaced(bubble, row: "row", piece: "text#0", inRow: CGRect(x: 0, y: 60, width: 100, height: 500))
+        turn(5)
+        XCTAssertEqual(try XCTUnwrap(place.offset), 460, "the bubble went down by 20 pt, its row's top by 60")
     }
 
     func testTheBackgroundAndBackReturnsToThePlace() async throws {

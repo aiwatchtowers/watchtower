@@ -28,5 +28,6 @@ struct RememberMarkPartView: View {
             .font(.caption)
             .foregroundStyle(.secondary)
             .accessibilityIdentifier("chat.rememberMark")
+            .chatVoiceOverActions()
     }
 }

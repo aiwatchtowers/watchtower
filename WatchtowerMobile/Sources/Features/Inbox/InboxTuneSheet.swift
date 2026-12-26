@@ -289,6 +289,7 @@ struct TuneChatPane<Header: View>: View {
                 ChatComposerView(model: session.composer, field: session.fieldConfig, onSend: send)
             }
         }
+        .chatMessageMenuHost(messages: conversation.messages, context: context)
         .onChange(of: session.composer.draft) { session.keepDraft() }
         .onChange(of: session.composer.quotes) { session.keepDraft() }
         .onChange(of: session.currentHold) { session.updateHold() }
