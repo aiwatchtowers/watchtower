@@ -104,6 +104,17 @@ public struct ChatMessageRow: View {
         "\(artifact.key)#\(artifact.version)"
     }
 
+    /// A reply that draws nothing at all (stopped before its first part): there is nothing to press, so its actions
+    /// stay under it also where they are `inMenu`. Pure.
+    static func isBlank(_ message: ChatFeed.Message, parts: [ChatPart], isTurnRunning: Bool) -> Bool {
+        message.role != "user" && parts.isEmpty && editedCards(of: message).isEmpty
+            && !showsThinking(status: message.status, parts: parts, isTurnRunning: isTurnRunning, role: message.role)
+    }
+
+    private var actionsInMenu: Bool {
+        rowActions.inMenu && !Self.isBlank(message, parts: parts, isTurnRunning: context.isTurnRunning)
+    }
+
     private var isStopped: Bool {
         Self.isStopped(status: message.status, isReplyRunning: context.isTurnRunning, isTurnRunning: isTurnRunning)
     }
@@ -218,14 +229,15 @@ public struct ChatMessageRow: View {
         rowActions.copy(isOwner ? owner.body : ChatQuestionParser.readableText(message.text))
     }
 
-    /// The message with its actions on a long press where the row's actions are `inMenu`. A text selection takes the
-    /// long press for itself, so it is off there.
+    /// The message with its actions on a long press where the row's actions are `inMenu`, and as VoiceOver's actions. A
+    /// text selection takes the long press for itself, so it is off there.
     @ViewBuilder private func menued(@ViewBuilder _ content: () -> some View) -> some View {
-        if rowActions.inMenu {
+        if actionsInMenu {
             content()
                 .environment(\.chatTextSelectable, false)
                 .contentShape(Rectangle())
                 .contextMenu { if actionsShown == .all { menuActions } }
+                .accessibilityActions { if actionsShown == .all { menuActions } }
                 .modifier(ChatQuotePicker(isPresented: $pickingQuote, text: message.text, onQuote: rowActions.quote))
         } else {
             content()
@@ -260,14 +272,14 @@ public struct ChatMessageRow: View {
             }
             .font(.caption)
             .foregroundStyle(.secondary)
-        case .all where rowActions.inMenu && message.siblings.count < 2 && captionView == nil && caption == nil:
+        case .all where actionsInMenu && message.siblings.count < 2 && captionView == nil && caption == nil:
             EmptyView()
         case .all:
             HStack(spacing: style.actionsSpacing) {
                 if message.siblings.count > 1 {
                     branchSwitcher
                 }
-                if !rowActions.inMenu {
+                if !actionsInMenu {
                     if rowActions.allowsCopy { style.copyButton(copy) }
                     if !isOwner, let quote = rowActions.quote {
                         ChatQuoteRowAction(text: message.text, onQuote: quote)

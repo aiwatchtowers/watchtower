@@ -86,7 +86,7 @@ struct SecondaryActionStyle: ButtonStyle {
 }
 
 /// A small secondary action under a line of text (Watchman's OK and Correct…): as wide as its label, on the card fill
-/// under a hairline; the touch area is taller than what is drawn.
+/// under a hairline; the touch area is a full one, taller and for a short label wider than what is drawn.
 struct SmallActionStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: Radius.row, style: .continuous)
@@ -99,7 +99,7 @@ struct SmallActionStyle: ButtonStyle {
             .background(Fill.card, in: shape)
             .overlay { shape.strokeBorder(Stroke.hairlineColor, lineWidth: Stroke.hairline) }
             .opacity(configuration.isPressed ? PhoneOpacity.pressed : 1)
-            .frame(minHeight: PhoneMetrics.minTouch)
+            .frame(minWidth: PhoneMetrics.minTouch, minHeight: PhoneMetrics.minTouch, alignment: .leading)
             .contentShape(Rectangle())
     }
 }

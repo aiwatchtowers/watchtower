@@ -248,6 +248,21 @@ extension DesignSystemTests {
         }
     }
 
+    /// The With Watchman header's white digits reach 4.5:1 on its shaded purple pill, light and dark.
+    func testTheTitleCountIsReadableOnPurple() {
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let fill = UIColor(PhoneTone.purple.color).resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
+            var rgb: (CGFloat, CGFloat, CGFloat) = (0, 0, 0)
+            fill.getRed(&rgb.0, green: &rgb.1, blue: &rgb.2, alpha: nil)
+            func linear(_ c: CGFloat) -> CGFloat {
+                let shaded = c * (1 - SectionHeader.titleBadgeShade)
+                return shaded <= 0.039_28 ? shaded / 12.92 : pow((shaded + 0.055) / 1.055, 2.4)
+            }
+            let ratio = 1.05 / (0.2126 * linear(rgb.0) + 0.7152 * linear(rgb.1) + 0.0722 * linear(rgb.2) + 0.05)
+            XCTAssertGreaterThanOrEqual(ratio, 4.5, "\(style == .light ? "light" : "dark"): \(ratio)")
+        }
+    }
+
     /// Dimming, pending and pressed are named phone values.
     func testTheOpacityTokens() {
         XCTAssertEqual(PhoneOpacity.dimmed, 0.6)

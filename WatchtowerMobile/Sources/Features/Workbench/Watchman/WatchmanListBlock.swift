@@ -11,7 +11,7 @@ struct WatchmanListRow: Equatable, Identifiable {
     let criteria: [WatchmanSession.Criterion]
     let tasksMerged: Int
     let tasksTotal: Int
-    /// The Mac's words of a state that is not plain work (waiting for the owner, failed, ended); empty while it works.
+    /// The Mac's words of its state, less the plain "Working" or "Running": "2 asks open" and "not watched" stay.
     let state: [MetaItem]
     /// The folder it runs in and the session it came from, as on an ordinary row; shown while it works too.
     let labels: [MetaItem]
@@ -31,12 +31,20 @@ struct WatchmanListRow: Equatable, Identifiable {
         criteria = record.goal?.criteria ?? []
         tasksMerged = record.progress?.merged ?? 0
         tasksTotal = record.progress?.tasks ?? 0
-        // Only the plain work states need no words: every other one, a kind this app does not know too, says itself.
-        let isWorking = [.working, .running].contains(session.stateKind)
-        state = isWorking ? [] : row.panelMetaItems.enumerated().filter { $0.offset == 0 || $0.element.role == .ask }.map(\.element)
+        state = Self.stateItems(session, row: row)
         labels = [row.folderLabel, row.fromParent].compactMap { $0 }.map { MetaItem(text: $0, tone: .secondary, role: .info) }
         time = record.since.map { WatchmanPhoneText.duration((asOf ?? now).timeIntervalSince($0)) }
         toneRow = row
+    }
+
+    /// A state in the Mac's words. The Mac joins the parts of its caption with " · " into one text ("Working · not
+    /// watched · 2 asks open"); a working session's first part is left out when it is the plain word, and nothing else.
+    private static func stateItems(_ session: TerminalSessionState, row: SessionRowModel) -> [MetaItem] {
+        let items = row.panelMetaItems.enumerated().filter { $0.offset == 0 || $0.element.role == .ask }.map(\.element)
+        let words = session.stateCaption.components(separatedBy: " · ")
+        guard let caption = items.first, [.working, .running].contains(session.stateKind),
+              ["Working", "Running"].contains(words[0]) else { return items }
+        return words.dropFirst().map { MetaItem(text: $0, tone: caption.tone, role: caption.role) } + items.dropFirst()
     }
 
     /// "2 of 5 criteria · 1 of 4 tasks", whichever of them there are.
@@ -58,7 +66,7 @@ struct WatchmanListRow: Equatable, Identifiable {
         return parts.joined(separator: ", ")
     }
 
-    /// The state words' tones; a working row draws none.
+    /// The state words' tones; a plainly working row draws none.
     var toneUses: [ToneUse] { state.isEmpty ? [] : toneRow.toneUses }
 }
 

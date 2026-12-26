@@ -37,9 +37,9 @@ final class WatchmanListBlockTests: XCTestCase {
         XCTAssertEqual([row.criteriaMet, row.criteriaTotal, row.tasksMerged, row.tasksTotal], [1, 3, 1, 4])
         XCTAssertEqual(row.counts, "1 of 3 criteria · 1 of 4 tasks")
         XCTAssertEqual(row.time, "6 h 25 m")
-        XCTAssertEqual(row.state, [], "a working session needs no state words")
+        XCTAssertEqual(row.state.map(\.text), ["running tests"], "what the Mac says beside the plain word")
         XCTAssertEqual(
-            row.spoken, "Session report, With Watchman, Export settings, 1 of 3 criteria met, 1 not met, 1 open, "
+            row.spoken, "Session report, With Watchman, Export settings, running tests, 1 of 3 criteria met, 1 not met, 1 open, "
                 + "1 of 4 tasks merged, 6 h 25 m")
 
         // Armed without a goal or a published progress: no made-up counts.
@@ -51,16 +51,33 @@ final class WatchmanListBlockTests: XCTestCase {
         XCTAssertNil(bare.time)
     }
 
-    /// Only plain work goes without words: a spec review and a state this app does not know keep the Mac's.
+    /// Only the plain word of a working session is left out: what stands beside it, a spec review and a state this app
+    /// does not know keep the Mac's words, on the row and for VoiceOver.
     func testOnlyPlainWorkHidesTheStateWords() throws {
         for (kind, caption, words) in [
-            ("working", "Working · running tests", []), ("running", "Running", []),
+            ("working", "Working", []), ("running", "Running", []),
+            ("working", "Working · 2 asks open", ["2 asks open"]), ("working", "Working · not watched", ["not watched"]),
+            ("working", "Working · not watched · 1 ask open", ["not watched", "1 ask open"]),
+            ("working", "Working · running tests", ["running tests"]), ("working", "Compacting", ["Compacting"]),
             ("spec_review", "Spec review · round 2", ["Spec review · round 2"]), ("napping", "Napping", ["Napping"])
         ] as [(String, String, [String])] {
             let row = WatchmanListRow(
                 record(armed: true), session: try session(["state_kind": kind, "state_caption": caption]), now: now, asOf: nil)
-            XCTAssertEqual(row.state.map(\.text), words, kind)
-            XCTAssertEqual(row.spoken.contains(caption), !words.isEmpty, kind)
+            XCTAssertEqual(row.state.map(\.text), words, caption)
+            let before = "Session 10, With Watchman, Export settings, "
+            XCTAssertEqual(row.spoken, before + (words + ["1 of 3 criteria met, 1 not met, 1 open, 1 of 4 tasks merged, 6 h 25 m"])
+                .joined(separator: ", "), caption)
+        }
+    }
+
+    /// The Mac's caption counts the open asks itself; one that does not gets the count from the record, never twice.
+    func testAWorkingRowSaysItsOpenAsksOnce() throws {
+        for caption in ["Working · 2 asks open", "Working"] {
+            let row = WatchmanListRow(
+                record(armed: true), session: try session(["state_kind": "working", "state_caption": caption, "open_asks": 2]),
+                now: now, asOf: nil)
+            XCTAssertEqual(row.state.map(\.text), ["2 asks open"], caption)
+            XCTAssertTrue(row.toneUses.allSatisfy { $0.tone != .waitingForYou || $0.isWaitingOrAsk })
         }
     }
 

@@ -637,6 +637,8 @@ final class WatchmanFeedbackPhoneTests: XCTestCase {
         XCTAssertFalse(labels.contains("Copy"), "\(labels)")
         XCTAssertFalse(labels.contains("Ask about this"), "\(labels)")
         XCTAssertEqual(labels.filter { $0 == "Send" }.count, 1)
+        XCTAssertEqual(HostedStack.accessibilityActions(in: host.window, labelled: line), [["Ask about this", "Copy"]])
+        XCTAssertFalse(labels.contains(WatchmanPhoneText.watchmanAccessibility), "the shield is not read beside the name: \(labels)")
     }
 
     /// Serves lists the goal's criteria the task's ids name, in the goal's order; an id the goal lost is left out.

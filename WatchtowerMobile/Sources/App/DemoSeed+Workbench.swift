@@ -66,7 +66,7 @@ extension DemoSeed {
         let workbenches: [[String: Any]] = [
             JSON.workbench(acmeID, [
                 "name": "Acme", "folder_display": "~/Projects/acme", "branch": "main", "changes": 3,
-                "open_asks": 3, "open_targets": 7, "in_progress_targets": 3, "blocked_targets": 1, "done_targets": 1,
+                "open_asks": 3, "open_targets": 9, "in_progress_targets": 5, "blocked_targets": 1, "done_targets": 1,
                 "session_counts": JSON.counts(working: 3, waiting: 1, needsApproval: 1, finished: 2, failed: 1, stopped: 1, notRunning: 1),
                 "last_session_activity": JSON.stamp(ago(30)),
                 "board_columns": ["Backlog", "Todo"],
@@ -136,8 +136,8 @@ extension DemoSeed {
             ]),
             // With Watchman (`demoWatchmanSessions`).
             JSON.session(24, workbench: acmeID, [
-                "title": "Settings export", "state_kind": "working", "state_caption": "Working · running tests",
-                "state_tone": "green", "target_id": 440, "last_active_at": JSON.stamp(ago(40)), "state_at": JSON.stamp(ago(200))
+                "title": "Settings export", "state_kind": "working", "state_caption": "Working", "state_tone": "green",
+                "target_id": 440, "last_active_at": JSON.stamp(ago(40)), "state_at": JSON.stamp(ago(200))
             ]),
             JSON.session(25, workbench: acmeID, [
                 "title": "Sync retries", "state_kind": "working", "state_caption": "Working", "state_tone": "green",
@@ -250,6 +250,8 @@ extension DemoSeed {
             JSON.target(434, workbench: acmeID, [
                 "text": "Search the board from the phone", "priority": "high", "column": "Todo", "branch": "feature/board-search"
             ]),
+            JSON.target(440, workbench: acmeID, ["text": "Settings export", "status": "in_progress", "progress": 0.25, "session_ids": [24]]),
+            JSON.target(445, workbench: acmeID, ["text": "Sync retries", "status": "in_progress", "session_ids": [25]]),
             JSON.target(390, workbench: acmeID, ["text": "Old onboarding", "status": "done", "archived": true, "progress": 1]),
             JSON.target(391, workbench: acmeID, ["text": "Legacy inbox", "status": "dismissed", "archived": true])
         ]

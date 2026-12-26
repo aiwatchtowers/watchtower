@@ -47,7 +47,8 @@ struct WatchmanMessage: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: Spacing.regular) {
-            WatchmanShield(size: PhoneMetrics.watchmanMessageAvatar)
+            // The name beside it says the same to VoiceOver.
+            WatchmanShield(size: PhoneMetrics.watchmanMessageAvatar).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Spacing.tight) {
                 (Text(WatchmanPhoneText.watchmanAccessibility).fontWeight(.semibold).foregroundStyle(PhoneTone.purple.color)
                     + Text(WatchmanPhoneText.messageFacts(at: at, isDecision: isDecision)).foregroundStyle(.secondary))

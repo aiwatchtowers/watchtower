@@ -51,11 +51,10 @@ final class ChatMessageFrameTests: XCTestCase {
         }
     }
 
-    private func draw(_ context: ChatFeedContext, _ drawn: Drawn) {
-        let messages: [ChatFeed.Message] = [
-            .init(id: 1, role: "assistant", text: "Kept the old reader.", createdAt: Date()),
-            .init(id: 2, role: "user", text: "Good.", createdAt: Date())
-        ]
+    private func draw(_ context: ChatFeedContext, _ drawn: Drawn, _ messages: [ChatFeed.Message] = [
+        .init(id: 1, role: "assistant", text: "Kept the old reader.", createdAt: Date()),
+        .init(id: 2, role: "user", text: "Good.", createdAt: Date())
+    ]) {
         let view = NSHostingView(rootView: ChatFeedView(messages: messages, context: context, reader: .none)
             .environment(\.chatUIStyle, SpyStyle(drawn: drawn))
             .frame(width: 400, height: 400))
@@ -72,6 +71,22 @@ final class ChatMessageFrameTests: XCTestCase {
         let inMenu = Drawn()
         draw(context, inMenu)
         XCTAssertEqual(inMenu.copies, 0)
+    }
+
+    /// A reply stopped before its first word draws nothing to press: its actions stay under it.
+    func testABlankStoppedReplyKeepsItsActionsUnderIt() {
+        let reply = { (status: String) in
+            ChatFeed.Message(id: 3, role: "assistant", text: "", status: status, createdAt: Date())
+        }
+        let stopped = reply(ChatMessageStatus.partial)
+        XCTAssertTrue(ChatMessageRow.isBlank(stopped, parts: [], isTurnRunning: false))
+        XCTAssertFalse(ChatMessageRow.isBlank(stopped, parts: [], isTurnRunning: true), "it says Thinking…")
+        XCTAssertFalse(ChatMessageRow.isBlank(stopped, parts: [ChatMessageParts.textPart("hi", cut: false)], isTurnRunning: false))
+        var context = ChatFeedContext()
+        context.rowActions.inMenu = true
+        let drawn = Drawn()
+        draw(context, drawn, [stopped])
+        XCTAssertGreaterThan(drawn.copies, 0)
     }
 
     func testAFrameGetsEachMessageAndMayLeaveOneAlone() {
