@@ -34,8 +34,9 @@ const (
 var ownerConfigFiles = []string{configName, "opencode.jsonc"}
 
 // ownNames are the session folder's own files: an owner's entry of such a
-// name is never linked there. events.jsonl and plugin.log are the plugin's.
-var ownNames = append([]string{pluginsDir, "events.jsonl", "plugin.log", briefName}, ownerConfigFiles...)
+// name is never linked there. events.jsonl, plugin.log and
+// guard-lost are the plugin's.
+var ownNames = append([]string{pluginsDir, "events.jsonl", "plugin.log", guardLostName, briefName}, ownerConfigFiles...)
 
 // ownName compares without case: the Mac's file system does.
 func ownName(name string, own []string) bool {

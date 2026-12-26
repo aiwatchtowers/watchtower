@@ -18,7 +18,8 @@ const CAP = 64 * 1024 * 1024
 
 type Call = { hook: string; pid: number; argv: string; input: any }
 
-// Clock replaces the global timers, which is all the plugin uses.
+// Clock replaces the global timers and performance.now, which is all the
+// plugin uses.
 class Clock {
   now = 0
   next = 1
@@ -46,6 +47,7 @@ class Clock {
   }
   real = { set: globalThis.setTimeout, clear: globalThis.clearTimeout }
   install() {
+    performance.now = () => this.now
     globalThis.setTimeout = ((fn: () => void, ms: number) => {
       const id = this.next++
       const hook = ms === 5_000 || ms === 30_000
@@ -60,6 +62,7 @@ class Clock {
     }) as any
   }
   restore() {
+    delete (performance as any).now // the prototype's is back
     globalThis.setTimeout = this.real.set
     globalThis.clearTimeout = this.real.clear
   }
@@ -362,9 +365,9 @@ test("the captured turn: hooks in order and every durable event logged as receiv
   for (const line of mine(golden("L0-2-plugin-events.jsonl"))) {
     if (line.kind === "event") {
       if (line.data.durable) durable.push(line.data)
-      if (line.data.type === "permission.replied") await w.bell.nth("session-state", 3)
+      if (line.data.type === "permission.replied") await w.bell.nth("session-state", 4)
       await w.push(line.data)
-      if (line.data.type === "session.execution.started") await w.bell.nth("session-state", 2)
+      if (line.data.type === "session.execution.started") await w.bell.nth("session-state", 3)
     }
     if (line.kind === "tool.before") await w.hooks["execute.before"](line.data)
     if (line.kind === "tool.after") await w.hooks["execute.after"](line.data)
@@ -377,7 +380,7 @@ test("the captured turn: hooks in order and every durable event logged as receiv
   await w.clock.drained()
   // No idle: the Go stop handler writes it once the stop passes.
   assert.deepEqual(w.states(), [
-    ["hello", undefined], ["session.execution.started", "working"],
+    ["hello", undefined], ["session.inbox.enqueued", undefined], ["session.execution.started", "working"],
     ["permission.asked", "approval"], ["permission.replied", "working"],
   ])
   assert.equal(durable.length, 20)
@@ -389,7 +392,7 @@ test("the captured turn: hooks in order and every durable event logged as receiv
   assert.deepEqual(Object.keys(guard.payload).sort(), ["agent", "codemode", "id", "input", "messageID", "sessionID", "tool"])
   assert.equal(guard.payload.input.command, "ls -a")
   assert.equal(w.bell.of("ask-guard-pre-tool-use").length, 1)
-  assert.equal(w.bell.of("session-state")[2].input.payload.action, "shell")
+  assert.equal(w.bell.of("session-state")[3].input.payload.action, "shell")
   assert.deepEqual([...new Set(w.bell.calls.map((c) => c.hook))].sort(),
     ["ask-guard-pre-tool-use", "ask-guard-stop", "permission-evaluate", "session-state", "watchman-guard"])
   assert.deepEqual(w.prompts, [])
@@ -590,6 +593,112 @@ test("the guard on a fetch crashes or hangs: the request goes out", async () => 
   await run
   assert.equal(e.effect, "allow")
   assert.match(w.lines("plugin.log").join("\n"), /watchman-guard timed out/)
+})
+
+test("a prompt of the user is reported whole, our own re-prompt is not", async () => {
+  await w.start()
+  await w.bell.nth("session-state")
+  await w.inbox(" Work on\n\ttarget 1. ")
+  const { input } = await w.bell.nth("session-state", 2)
+  assert.deepEqual(input, { event: "session.inbox.enqueued", session_id: OWN, cwd: "/work", tool_guard: true, prompt: " Work on\n\ttarget 1. ", payload: {} })
+  await w.emit("session.inbox.enqueued", { sessionID: OWN, item: { type: "user", payload: { text: "" } } })
+  await w.emit("session.inbox.enqueued", { sessionID: OWN, item: { type: "system", payload: { text: "not the user's" } } })
+  await w.emit("session.inbox.enqueued", { sessionID: "ses_other", item: { type: "user", payload: { text: "another session" } } })
+  w.set("out", "ask-guard-stop", block("ask with ask_owner"))
+  const prompted = w.nextPrompt()
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 1)
+  await prompted
+  await w.inbox("ask  with ask_owner")
+  await w.clock.drained()
+  assert.equal(w.bell.of("session-state").length, 2)
+})
+
+test("a prompt behind a slow hook is not dropped for the states around it, nor by a lost stream", async () => {
+  w.set("hold", "session-state")
+  await w.start()
+  await w.bell.nth("session-state") // hello hangs
+  await w.inbox("Work.")
+  await w.emit("session.execution.started", { sessionID: OWN }, 1)
+  w.subscribeFails = true
+  await w.endStream()
+  for (let i = 0; i < 4; i++) {
+    await w.clock.armed(1_000)
+    w.clock.advance(1_000)
+  }
+  w.unset("hold", "session-state")
+  w.clock.advance(1_000) // the hello's 5 s are over
+  assert.equal((await w.bell.nth("session-state", 2)).input.prompt, "Work.")
+  assert.equal((await w.bell.nth("session-state", 3)).input.state, "lost")
+})
+
+const guardLost = () => fs.existsSync(join(w.dir, "guard-lost"))
+
+test("the guard fails three times in a row over 10 s: guard-lost, until it answers again", async () => {
+  await w.start()
+  await w.bell.nth("session-state")
+  w.set("code", "watchman-guard", "1")
+  const fail = async (ms: number) => {
+    await w.clock.settled()
+    w.clock.advance(ms)
+    await w.before()
+  }
+  await fail(0)
+  await fail(0)
+  await fail(0)
+  await fail(9_999)
+  assert.equal(guardLost(), false, "four failures in less than 10 s: an app update")
+  w.unset("code", "watchman-guard")
+  await w.before()
+  w.set("code", "watchman-guard", "1")
+  await fail(1)
+  await fail(10_000)
+  assert.equal(guardLost(), false, "the good answer began the count again: two failures")
+  await fail(0)
+  assert.equal(guardLost(), true)
+  await fail(0)
+  assert.equal(guardLost(), true)
+  w.unset("code", "watchman-guard")
+  await w.before()
+  assert.equal(guardLost(), false)
+  assert.equal(w.lines("plugin.log").length, 1, "only the hook's own exit")
+})
+
+test("a guard-lost of before the plugin's setup goes with the first good answer", async () => {
+  fs.writeFileSync(join(w.dir, "guard-lost"), "")
+  await w.start()
+  await w.before()
+  assert.equal(guardLost(), false)
+})
+
+test("guard-lost cannot be written: the calls run, plugin.log says so once, and it is tried again", async () => {
+  await w.start(join(w.root, "gone"))
+  fs.mkdirSync(join(w.dir, "guard-lost"))
+  await w.before()
+  await w.before()
+  w.clock.advance(10_000)
+  await w.before()
+  await w.before()
+  const said = w.lines("plugin.log").filter((l) => l.includes("the guard's file could not be written"))
+  assert.equal(said.length, 1)
+  fs.rmdirSync(join(w.dir, "guard-lost"))
+  await w.before()
+  assert.equal(fs.statSync(join(w.dir, "guard-lost")).isFile(), true)
+})
+
+test("the guard stopped by dispose is no failure", async () => {
+  await w.start()
+  await w.bell.nth("session-state")
+  w.set("code", "watchman-guard", "1")
+  await w.before()
+  await w.before()
+  await w.clock.settled()
+  w.clock.advance(10_000)
+  w.hold("watchman-guard")
+  const run = w.before()
+  await w.bell.nth("watchman-guard", 3)
+  w.dispose()
+  await run
+  assert.equal(guardLost(), false)
 })
 
 test("evaluate: allow and deny are set, no opinion leaves ask, a set effect is not reopened", async () => {
