@@ -1,0 +1,4 @@
+# The transport suite rows of the ollama harness: the plain HTTP
+# transport and runtime B, the own tool loop on the same server.
+ollama
+runtime-b

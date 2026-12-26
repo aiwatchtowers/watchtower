@@ -68,7 +68,7 @@ func folderCount(t *testing.T, d *db.DB) int {
 // seedSession inserts an agent session row in folder f (a start would).
 func seedSession(t *testing.T, d *db.DB, f db.WorkbenchFolder) int64 {
 	t.Helper()
-	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, workbench_folder_id)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, workbench_folder_id)
 		VALUES (?, 'claude', 'work', ?, 'sid', ?)`, f.WorkbenchID, f.FolderPath, f.ID)
 	require.NoError(t, err)
 	id, err := res.LastInsertId()

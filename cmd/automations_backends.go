@@ -19,16 +19,17 @@ import (
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/automations"
 	"watchtower/internal/automations/builtin"
-	"watchtower/internal/codex"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/externalmcp"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/providerhealth"
 	"watchtower/internal/providerrouting"
 	"watchtower/internal/providers"
+	"watchtower/internal/providers/transport"
 	"watchtower/internal/tools"
 )
 
@@ -139,8 +140,8 @@ const automationAgentSystemPrompt = "You are one step of an automation script th
 	"A write tool records a proposal the owner reviews later; do not wait for it and do not ask the owner anything."
 
 // newAutomationAgentRunner is agent()'s runner for the configured provider:
-// claude and codex run a headless CLI child bound to the automation-run MCP
-// server (spec §20 D3); any other provider runs the runtime-B loop in
+// one that runs a CLI (providers.RunsChild) gets a headless child bound to the
+// automation-run MCP server (spec §20 D3); any other runs the runtime-B loop in
 // process. configPath is the config file this process loaded (--config):
 // the child's `watchtower mcp` is pointed at it, since the allowlisted env
 // drops WATCHTOWER_CONFIG_PATH.
@@ -149,12 +150,27 @@ func newAutomationAgentRunner(cfg *config.Config, configPath, dbPath string, dat
 	if provider == "" {
 		provider = providers.ByID("").ID
 	}
+	// A registered module no transport builds runs nothing: neither the
+	// default CLI child nor the in-process loop.
+	if transport.Unwired(provider) {
+		return unwiredAgentRunner{provider: provider}
+	}
 	// Not providers.ByID(provider): an unknown id runs the in-process loop,
 	// never the default CLI child.
 	if providers.RunsChild(provider) {
 		return &cliAgentRunner{cfg: cfg, configPath: configPath, dbPath: dbPath, provider: provider, database: database}
 	}
 	return &runtimeBAgentRunner{cfg: cfg, database: database, reg: buildAutomationRegistry(cfg, database)}
+}
+
+// unwiredAgentRunner is agent()'s runner for a provider this build knows
+// but has no transport for: every run fails with transport.ErrUnwired.
+type unwiredAgentRunner struct{ provider string }
+
+func (r unwiredAgentRunner) Name() string { return r.provider }
+
+func (r unwiredAgentRunner) Run(context.Context, automations.AgentRequest) (automations.AgentResult, error) {
+	return automations.AgentResult{}, transport.UnwiredError(r.provider)
 }
 
 // tierModel is the provider's model for an agent() tier.
@@ -166,11 +182,12 @@ func tierModel(cfg *config.Config, provider, tier string) string {
 	return light
 }
 
-// cliAgentRunner runs agent() as one headless claude/codex query whose only
+// cliAgentRunner runs agent() as one headless query of the provider's CLI whose only
 // tools are the `mcp --chat --surface automation --automation-run N` server's
 // (the effective set plus get_action; never a Quick Connection). The child
-// gets only PATH, HOME, LANG, USER and the run marker (codex also CODEX_HOME,
-// a scrubbed per-run home: codexAgentHome), runs in its own
+// gets only automationAgentEnv and PATH (codex also CODEX_HOME, a scrubbed
+// per-run home: codexAgentHome; a module can add the path of its CLI's data
+// folder), runs in its own
 // process group (killed as a group on cancel or deadline), and is metered
 // once: BeforeModelCall before it starts, its usage — or an estimate — after.
 // Its server runs under this process's config and workspace (--config,
@@ -179,7 +196,7 @@ type cliAgentRunner struct {
 	cfg        *config.Config
 	configPath string // "" = the child's default
 	dbPath     string
-	provider   string // "claude" | "codex"
+	provider   string // a registry id whose calls run a CLI child (providers.RunsChild)
 	router     *providerrouting.Router
 	prepared   bool
 	// database is the slack:live bookkeeping's (the Slack Live status the
@@ -194,7 +211,7 @@ func (r *cliAgentRunner) Name() string { return r.provider }
 func (r *cliAgentRunner) Prepare(ctx context.Context, tier string) (automations.AgentRunner, error) {
 	selected := *r
 	selected.prepared = true
-	if !r.cfg.AI.Fallback.Enabled || flagProvider != "" || aiFlagModel != "" || (r.cfg.AI.ConfiguredProvider != "" && r.cfg.AI.Provider != r.cfg.AI.ConfiguredProvider) {
+	if !r.cfg.AI.FallbackOn() || flagProvider != "" || aiFlagModel != "" || (r.cfg.AI.ConfiguredProvider != "" && r.cfg.AI.Provider != r.cfg.AI.ConfiguredProvider) {
 		selected.router = nil
 		return &selected, nil
 	}
@@ -225,7 +242,7 @@ func (r *cliAgentRunner) routingRequest(tier string) providerrouting.Request {
 	if tier == "strong" {
 		t = digest.TierStrong
 	}
-	return providerrouting.Request{Preferred: r.cfg.AI.Provider, Reserve: r.cfg.AI.Fallback.Provider,
+	return providerrouting.Request{Preferred: r.cfg.AI.Provider, Reserve: r.cfg.AI.Fallback.Provider, Peers: r.cfg.AI.Fallback.PeerList(),
 		Mode: providerrouting.PreferredReserve, Profile: providers.ToolPreflight, Retry: providerrouting.BeforeChild,
 		Tier: t, Revision: providers.RoutingRevision(r.cfg), Model: func(p string, _ digest.Tier) string { return tierModel(r.cfg, p, tier) },
 		Capable: func(p string, profile providers.InvocationProfile) bool {
@@ -370,12 +387,12 @@ func (r *cliAgentRunner) mcpArgs(req automations.AgentRequest) []string {
 	return args
 }
 
-// codexAgentServerEnv is what codex passes through to the agent's watchtower
-// server: codex starts MCP servers with a filtered environment, and the
+// automationAgentServerEnv is what reaches the agent's watchtower server
+// where the CLI does not pass its own environment on (Claude Code does): the
 // server refuses to start without the run marker (mcpAutomationOptions); the
 // run's AI origin (automationAgentEnv) goes along so the server's model calls
-// are the run's (#1886). Claude passes its own environment to the server.
-var codexAgentServerEnv = []string{automations.RunEnvMarker, aiconsent.EnvOrigin, aiconsent.EnvAdmitted}
+// are the run's (#1886).
+var automationAgentServerEnv = []string{automations.RunEnvMarker, aiconsent.EnvOrigin, aiconsent.EnvAdmitted}
 
 // codexAgentHome is the CODEX_HOME of one agent() codex child, a fresh 0700
 // temp folder the caller removes after the run (the returned remove), with
@@ -392,7 +409,7 @@ func codexAgentHome(dbPath string, mcpArgs []string) (dir string, remove func(),
 	if err != nil {
 		return "", nil, err
 	}
-	config := "web_search = \"disabled\"\n\n" + codex.WatchtowerServerTOML(dbPath, mcpArgs, codexAgentServerEnv)
+	config := "web_search = \"disabled\"\n\n" + codex.WatchtowerServerTOML(dbPath, mcpArgs, automationAgentServerEnv)
 	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(config), 0o600); err != nil {
 		remove()
 		return "", nil, fmt.Errorf("writing the agent's codex config: %w", err)

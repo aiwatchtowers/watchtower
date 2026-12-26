@@ -12,8 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/codexrun"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/codex/codexrun"
 	"watchtower/internal/sessionhost"
 )
 
@@ -63,7 +63,7 @@ func TestCodexPromptMovesTheRowToTheRouteThread(t *testing.T) {
 			assert.Equal(t, routeToken, <-h.asks)
 		}
 		s := codexRow(t, database, row)
-		assert.Equal(t, codexTUISession, s.ClaudeSessionID.String, "the row moves")
+		assert.Equal(t, codexTUISession, s.AgentSessionID.String, "the row moves")
 		assert.Equal(t, codexTUIRollout, s.TranscriptPath.String, "the resumed thread's transcript path is stored")
 		assert.Equal(t, agentStateWorking, s.AgentState.String, "the prompt is recorded on the resumed thread")
 		assert.Equal(t, []string{""}, watchIssue(t, database, row), "the watch issue is cleared")
@@ -184,7 +184,7 @@ func TestCodexPromptRouteWait(t *testing.T) {
 		assert.Less(t, time.Since(start), promptRouteWait, "it answers as soon as the host has the thread")
 	})
 	s := codexRow(t, database, row)
-	assert.Equal(t, codexTUISession, s.ClaudeSessionID.String)
+	assert.Equal(t, codexTUISession, s.AgentSessionID.String)
 	assert.Equal(t, codexTUIRollout, s.TranscriptPath.String)
 	assert.Less(t, promptRouteWait, registerRouteWait, "a prompt never waits a SessionStart's bound")
 }
@@ -217,7 +217,7 @@ func TestCodexPromptMoveIsOneTransaction(t *testing.T) {
 	assert.Empty(t, errOut)
 	assert.Len(t, h.asks, 2, "the next prompt asks again: the id is still to move")
 	s := codexRow(t, database, row)
-	assert.Equal(t, codexTUISession, s.ClaudeSessionID.String, "the next prompt moves the row")
+	assert.Equal(t, codexTUISession, s.AgentSessionID.String, "the next prompt moves the row")
 	assert.Equal(t, codexTUIRollout, s.TranscriptPath.String, "with its transcript path")
 	assert.Equal(t, agentStateWorking, s.AgentState.String)
 }
@@ -257,9 +257,9 @@ func TestCodexUnchangedCompactionTakesNoWriteLock(t *testing.T) {
 	require.NoError(t, database.SetReadOnly())
 	compact := hookEvent{SessionID: codexTUISession, Source: "compact"}
 
-	require.NoError(t, applyCodexSessionStart(database, row, compact, "", time.Now()))
+	require.NoError(t, applyLaunchSessionStart(database, row, compact, "", time.Now()))
 	assert.Equal(t, before, rowSnapshot(t, database, id))
 
 	compact.TranscriptPath = codexTUIRollout
-	assert.Error(t, applyCodexSessionStart(database, row, compact, "", time.Now()), "a path to store takes the write transaction")
+	assert.Error(t, applyLaunchSessionStart(database, row, compact, "", time.Now()), "a path to store takes the write transaction")
 }

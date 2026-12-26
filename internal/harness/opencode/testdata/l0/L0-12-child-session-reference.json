@@ -1,0 +1,110 @@
+{
+ "child_export_info": {
+  "id": "ses_0001",
+  "parentID": "ses_0000",
+  "projectID": "prj_0000",
+  "agent": "general",
+  "model": {
+   "id": "local-model",
+   "providerID": "ollama",
+   "variant": "default"
+  },
+  "cost": 0,
+  "tokens": {
+   "input": 3804,
+   "output": 364,
+   "reasoning": 0,
+   "cache": {
+    "read": 3771,
+    "write": 0
+   }
+  },
+  "outcome": "succeeded",
+  "time": {
+   "created": 1797275614846,
+   "updated": 1797275630000,
+   "busy": 1797275614925,
+   "idle": 1797275630017
+  },
+  "title": "List files in current directory",
+  "location": {
+   "directory": "$TMP/proj"
+  }
+ },
+ "child_session.created_event": [
+  {
+   "id": "evt_0000",
+   "created": 1797275614846,
+   "type": "session.created",
+   "durable": {
+    "aggregateID": "ses_0001",
+    "seq": 0,
+    "version": 1
+   },
+   "location": {
+    "directory": "$TMP/proj"
+   },
+   "data": {
+    "sessionID": "ses_0001",
+    "projectID": "prj_0000",
+    "location": {
+     "directory": "$TMP/proj"
+    },
+    "subpath": "",
+    "parentID": "ses_0000",
+    "slug": "stellar-comet",
+    "title": "List files in current directory",
+    "agent": "general",
+    "model": {
+     "id": "local-model",
+     "providerID": "ollama"
+    },
+    "version": "2.5.1"
+   }
+  }
+ ],
+ "parent_tool_subagent": [
+  {
+   "type": "tool",
+   "name": "subagent",
+   "state": {
+    "status": "completed",
+    "input": {
+     "agent": "general",
+     "description": "List files in current directory",
+     "model": "ollama/local-model",
+     "prompt": "Please run the shell command 'ls -la' in the current directory and return the output."
+    },
+    "content": [
+     {
+      "type": "text",
+      "text": "The subagent is working in the background (sessionID: ses_0001). You will receive a <background-result kind=\"subagent\"> message when it goes idle, and again after each later round of work.\nDO NOT sleep, poll, proactively check on its progress, or duplicate this subagent's work.\nWork on non-overlapping tasks, or briefly tell the user what you launched and end your response.\nTo send it follow-ups or change its instructions while it runs, call subagent again with this sessionID."
+     }
+    ],
+    "metadata": {
+     "sessionID": "ses_0001",
+     "status": "running",
+     "truncated": false
+    }
+   }
+  }
+ ],
+ "parent_synthetic_message": [
+  {
+   "id": "msg_0000",
+   "metadata": {
+    "source": "subagent",
+    "childID": "ses_0001",
+    "agent": "General",
+    "state": "completed"
+   },
+   "time": {
+    "created": 1797275630318
+   },
+   "text": "<background-result kind=\"subagent\" sessionID=\"ses_0001\" state=\"completed\" description=\"List files in current directory\">\n```\ntotal 24\ndrwxr-xr-x@  6 user  wheel  192 Dec 14 20:06 .\ndrwxr-xr-x@ 19 user  wheel  608 Dec 14 20:12 ..\n-rw-r--r--@  1 user  wheel   24 Dec 14 20:06 .gitignore\n-rw-r--r--@  1 user  wheel    6 Dec 14 19:55 a.txt\n-rw-r--r--@  1 user  wheel  125 Dec 14 20:06 README.md\ndrwxr-xr-x@  3 user  wheel   96 Dec 14 20:06 src\n```\n</background-result>",
+   "description": "List files in current directory",
+   "type": "synthetic"
+  }
+ ],
+ "note": "session list shows only top-level sessions; child is found via parent tool state childID / synthetic message / session.created parentID"
+}

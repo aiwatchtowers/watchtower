@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"watchtower/internal/digest"
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/ollama"
 	"watchtower/internal/sessions"
 )
 

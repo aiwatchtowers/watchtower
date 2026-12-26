@@ -12,7 +12,7 @@ import (
 // TestSessionAgent_OneStateEntryPoint (spec 2026-11-05 §3.5, PROJ-11): a
 // hook's event (push) and an adapter's pull event reach the row's state
 // through one entry point. recordAgentState is called from
-// recordAgentEvent only, and that takes the sessionagent.Event it records.
+// recordAgentEvent only, and that takes the harness.Event it records.
 func TestSessionAgent_OneStateEntryPoint(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
@@ -40,7 +40,7 @@ func TestSessionAgent_OneStateEntryPoint(t *testing.T) {
 						entryTakesEvent = true
 					}
 					if sel, ok := p.Type.(*ast.SelectorExpr); ok && sel.Sel.Name == "Event" {
-						if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "sessionagent" {
+						if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "harness" {
 							entryTakesEvent = true
 						}
 					}
@@ -59,7 +59,7 @@ func TestSessionAgent_OneStateEntryPoint(t *testing.T) {
 		}
 	}
 	if !entryTakesEvent {
-		t.Error("recordAgentEvent must take the sessionagent.Event it records")
+		t.Error("recordAgentEvent must take the harness.Event it records")
 	}
 	for _, c := range callers {
 		if !strings.HasSuffix(c, ":recordAgentEvent") {

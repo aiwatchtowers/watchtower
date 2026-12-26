@@ -321,7 +321,7 @@ func TestWatchmanTurn_AgentLineExecutesOnMacTurn(t *testing.T) {
 // to Watchman.
 func newGoalSession(t *testing.T, fx *orchestratorFx, target int64) int64 {
 	t.Helper()
-	res, err := fx.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+	res, err := fx.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
 		VALUES (?, 'claude', 'New session', '/tmp/acme', 'uuid', ?)`, fx.wb, target)
 	require.NoError(t, err)
 	id, err := res.LastInsertId()

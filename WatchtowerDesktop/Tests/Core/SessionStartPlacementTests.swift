@@ -9,7 +9,7 @@ final class SessionStartPlacementTests: XCTestCase {
     private func row(folderPath: String, worktreeBranch: String? = nil) -> TerminalSession {
         TerminalSession(
             id: 1, projectID: 1, kind: .claude, title: "S", titleSource: .auto, targetID: nil,
-            folderPath: folderPath, claudeSessionID: "uuid", createdAt: "2026-10-14T10:00:00.000Z",
+            folderPath: folderPath, agentSessionID: "uuid", createdAt: "2026-10-14T10:00:00.000Z",
             lastActiveAt: "2026-10-14T10:00:00.000Z", worktreeBranch: worktreeBranch
         )
     }

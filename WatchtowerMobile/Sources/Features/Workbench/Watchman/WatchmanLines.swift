@@ -7,7 +7,7 @@ import WatchtowerKit
 struct WatchmanLines: View {
     let model: WatchmanSessionViewModel
     let feedback: WatchmanFeedbackModel
-    let onReached: (WatchmanReachedCard.Action) -> Void
+    let onReached: (WatchmanSessionViewModel.ReachedAction) -> Void
 
     /// One line over the screen.
     enum Line: Equatable, Identifiable {
@@ -44,7 +44,7 @@ struct WatchmanLines: View {
         VStack(alignment: .leading, spacing: Spacing.compact) {
             ForEach(shown) { draw($0) }
             if let goal = model.reachedGoal {
-                WatchmanReachedCard(goal: goal, progress: model.record?.progress, onAction: onReached)
+                WatchmanReachedCard(goal: goal, progress: model.record?.progress, actions: model.reachedActions, onAction: onReached)
             }
         }
         .padding(.horizontal, Spacing.large)
@@ -86,13 +86,12 @@ struct WatchmanLines: View {
 
 /// Watchman gave the session back with its goal met (#3675 screen N): the composer talks to the agent again.
 struct WatchmanReachedCard: View {
-    enum Action { case finish, newGoal, progress }
-
     static let tone = PhoneTone.green
 
     let goal: WatchmanSession.Goal
     let progress: WatchmanProgress?
-    let onAction: (Action) -> Void
+    let actions: [WatchmanSessionViewModel.ReachedAction]
+    let onAction: (WatchmanSessionViewModel.ReachedAction) -> Void
 
     var body: some View {
         WatchmanPanel(tone: Self.tone) {
@@ -135,10 +134,12 @@ struct WatchmanReachedCard: View {
     }
 
     @ViewBuilder private var buttons: some View {
-        Button(WatchmanPhoneText.finish) { onAction(.finish) }.buttonStyle(ProminentActionStyle())
-        Button(WatchmanPhoneText.newGoal) { onAction(.newGoal) }.buttonStyle(SecondaryActionStyle())
-        if progress != nil {
-            Button(WatchmanPhoneText.progress) { onAction(.progress) }.buttonStyle(SecondaryActionStyle())
+        ForEach(actions, id: \.self) { action in
+            switch action {
+            case .finish: Button(WatchmanPhoneText.finish) { onAction(action) }.buttonStyle(ProminentActionStyle())
+            case .newGoal: Button(WatchmanPhoneText.newGoal) { onAction(action) }.buttonStyle(SecondaryActionStyle())
+            case .progress: Button(WatchmanPhoneText.progress) { onAction(action) }.buttonStyle(SecondaryActionStyle())
+            }
         }
     }
 }

@@ -109,6 +109,8 @@ public final class WatchmanSessionViewModel {
     public let sessionID: Int64
     /// Nil until the tower publishes one; an older tower never does.
     public private(set) var record: WatchmanSession?
+    /// The agent the session runs, from its `terminal_session` record; nil until that is here.
+    public private(set) var agent: TerminalSessionState.Agent?
     /// The open sheet.
     public private(set) var form: WatchmanGoalForm?
     public private(set) var toast: Toast?
@@ -157,11 +159,18 @@ public final class WatchmanSessionViewModel {
     /// A session Watchman has without a goal (handed over before goals) stays in the workchat.
     public var screen: Screen { record?.armed == true && record?.goal != nil ? .watchman : .workchat }
     public var showsWatchmanButton: Bool { record?.armed == true }
-    public var canHandOver: Bool { record?.armed == false && !isWriting(.watchmanHandOver, .watchmanUndoTakeBack) }
+    /// The tower refuses a session whose agent Watchman cannot take, so none is offered for it, nor before the session's
+    /// own record says which agent it runs.
+    private var agentCanBeHandedOver: Bool {
+        agent.map { AgentSessionCapabilities.canBeHandedToWatchman(wireAgent: $0.rawValue) } ?? false
+    }
+    public var canHandOver: Bool {
+        agentCanBeHandedOver && record?.armed == false && !isWriting(.watchmanHandOver, .watchmanUndoTakeBack)
+    }
     /// A kept start's hand-over also goes when Watchman has the session only through a target above it: that is not a
     /// hand-over with the owner's goal.
     public var canHandOverKept: Bool {
-        guard let record else { return false }
+        guard let record, agentCanBeHandedOver else { return false }
         return !record.hasOwnArming && !isWriting(.watchmanHandOver, .watchmanUndoTakeBack)
     }
     public var canEditGoal: Bool { record?.armed == true && !isWriting(.watchmanHandOver, .watchmanGoalSet, .watchmanGoalEdit) }
@@ -179,6 +188,16 @@ public final class WatchmanSessionViewModel {
     public var reachedGoal: WatchmanSession.Goal? {
         guard let record, !record.armed, record.goal?.reachedAt != nil else { return nil }
         return record.goal
+    }
+
+    public enum ReachedAction: Hashable, Sendable { case finish, newGoal, progress }
+
+    /// The goal-reached card's buttons, in order: a new goal is a hand-over, so only when that is offered.
+    public var reachedActions: [ReachedAction] {
+        var actions: [ReachedAction] = [.finish]
+        if canHandOver { actions.append(.newGoal) }
+        if record?.progress != nil { actions.append(.progress) }
+        return actions
     }
 
     /// A task of the progress; nil once it is gone.
@@ -290,6 +309,10 @@ public final class WatchmanSessionViewModel {
     public func dismissNotice() { notice = nil }
 
     // MARK: - What arrives
+
+    public func receive(agent fresh: TerminalSessionState.Agent?) {
+        if fresh != agent { agent = fresh }
+    }
 
     public func receive(record fresh: WatchmanSession?) {
         guard fresh != record else { return }

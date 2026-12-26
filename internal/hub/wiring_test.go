@@ -341,7 +341,7 @@ func (g *gate) open() { g.once.Do(func() { close(g.release) }) }
 func TestRunnerResultsPublishWithoutTheFullDiff(t *testing.T) {
 	bubble(t, func(t *testing.T) {
 		d, project := fileDB(t)
-		res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+		res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 VALUES (?, 'claude', 'Session', '/tmp/hubtest-acme', '00000000-0000-4000-8000-000000000002')`, project)
 		if err != nil {
 			t.Fatal(err)
@@ -532,7 +532,7 @@ func (revokePort) Deliver(context.Context, handlers.DeliverRequest) (handlers.De
 func TestRevokingTypingFailsAHeldLineAtOnce(t *testing.T) {
 	bubble(t, func(t *testing.T) {
 		d, project := fileDB(t)
-		res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+		res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 VALUES (?, 'claude', 'Session', '/tmp/hubtest-acme', '00000000-0000-4000-8000-000000000001')`, project)
 		if err != nil {
 			t.Fatal(err)
@@ -603,7 +603,7 @@ func (p livePort) RunsWithPrompts(context.Context) (map[int64]time.Time, map[int
 func TestSourcesSeeTheSessionHostsLiveness(t *testing.T) {
 	bubble(t, func(t *testing.T) {
 		d, project := fileDB(t)
-		res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+		res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 VALUES (?, 'claude', 'Session', '/tmp/hubtest-acme', '00000000-0000-4000-8000-000000000003')`, project)
 		if err != nil {
 			t.Fatal(err)

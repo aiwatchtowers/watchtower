@@ -1,15 +1,30 @@
 import Foundation
 
-/// Yields until `condition` holds, at most `turns` main-actor turns
-/// (`Task.yield`): true when it held. Bounded by a count, never by a clock,
-/// so a condition that never holds fails its assertion instead of hanging
-/// the run (a view's button runs its press in a Task; a fake's write lands a
-/// few turns later).
+/// Yields until `condition` holds: true when it held. Bounded by a count,
+/// never by a deadline, so a condition that never holds fails its assertion
+/// instead of hanging the run (a view's button runs its press in a Task; a
+/// fake's write lands a few turns later).
+///
+/// The turns alone pass in about two seconds of main-actor spinning, while a
+/// press also waits for work off the main actor. On a loaded machine that
+/// work may get no thread in the meantime, so after the turns come rests:
+/// short sleeps that leave the CPU to it.
 @MainActor
-public func settles(turns: Int = 100_000, _ condition: () -> Bool) async -> Bool {
+public func settles(_ condition: () -> Bool) async -> Bool {
+    await settles(turns: 100_000, rests: 10_000, condition)
+}
+
+/// The same with its own bound, for a condition that is expected not to
+/// hold: at most `turns` yields, then `rests` sleeps of a millisecond.
+@MainActor
+public func settles(turns: Int, rests: Int = 0, _ condition: () -> Bool) async -> Bool {
     for _ in 0..<turns {
         if condition() { return true }
         await Task.yield()
+    }
+    for _ in 0..<rests {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(1))
     }
     return condition()
 }

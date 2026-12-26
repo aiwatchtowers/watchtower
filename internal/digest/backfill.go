@@ -39,6 +39,8 @@ type BackfillWindowResult struct {
 //
 // A channel whose AI call or store fails is not re-sent in later passes of the
 // same call; the call then returns that failure once nothing else is left.
+// A spent AI limit (providers.IsQuota) ends the call at once: the batches not
+// yet started stay undigested for the next cycle.
 // Prompts carry no previous context and no track context (see inBackfill).
 //
 // Lock contention (ErrDigestLocked) returns {0, false} with no error: the
@@ -146,6 +148,9 @@ func (p *Pipeline) runBackfillWindow(ctx context.Context, slackAccountID int64, 
 		}
 		if err != nil {
 			return res, usage, scope.chunkErrors(fmt.Sprintf("digest backfill [%.0f,%.0f]: %v", from, to, err), err)
+		}
+		if scope.limited() { // the next pass would only meet it again
+			return res, usage, scope.failure(from, to)
 		}
 	}
 	p.logger.Printf("digest backfill: [%.0f,%.0f] still has work after %d passes — resuming next cycle", from, to, maxBackfillPasses)

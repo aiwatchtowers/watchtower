@@ -220,7 +220,7 @@ func TestFolderRemoveRefusals(t *testing.T) {
 	f := newFolderFixture(t)
 	hub := f.add(t, repoDir(t, "hub"))
 	for range 2 {
-		_, err := f.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, workbench_folder_id)
+		_, err := f.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, workbench_folder_id)
 			VALUES (?, 'claude', 'w', ?, 's', ?)`, f.pid, hub.Folder.Path, hub.Folder.ID)
 		require.NoError(t, err)
 	}

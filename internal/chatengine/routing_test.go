@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/chatstore"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/harnesstest"
 	"watchtower/internal/policy/policytest"
 	"watchtower/internal/providerhealth"
 	"watchtower/internal/providerrouting"
@@ -255,7 +256,7 @@ func TestChatengine_RoutingCatalogCarriesPairCapsAndStatus(t *testing.T) {
 	require.NotNil(t, claude)
 	require.NotNil(t, codex)
 	assert.Equal(t, RoutingProvider{ID: "claude", DisplayName: "Claude", ReservePeer: "codex", Images: true, PDFs: true,
-		ReadFolder: true, ClaudeAI: true, ChatGate: true}, *claude)
+		ReadFolder: true, AssistantConnectors: true, ChatGate: true}, *claude)
 	assert.Equal(t, RoutingProvider{ID: "codex", DisplayName: "Codex", ReservePeer: "claude", Images: true,
 		ReadFolder: true}, *codex)
 	if ollama := catalogRow(c, "ollama"); ollama != nil {
@@ -323,4 +324,73 @@ func TestChatengine_RoutingCatalogFixture(t *testing.T) {
 	want, err := os.ReadFile(path)
 	require.NoError(t, err, "run with -update to write it")
 	assert.Equal(t, strings.TrimSpace(string(want)), strings.TrimSpace(string(got)))
+}
+
+// TestChatengine_RoutingCatalogFollowsFallbackPeers: each row's reserve_peer
+// comes from the config's ai.fallback.peers. The default list — absent,
+// empty or spelled out — gives the same catalog byte for byte; a list
+// without codex leaves claude with no peer.
+func TestChatengine_RoutingCatalogFollowsFallbackPeers(t *testing.T) {
+	var want []byte
+	for i, peers := range [][]string{nil, {}, {"claude", "codex"}} {
+		cfg := catalogConfig()
+		cfg.AI.Fallback.Peers = peers
+		raw, err := json.Marshal(ReadRoutingCatalog(context.Background(), cfg, quotaRouter(t)))
+		require.NoError(t, err)
+		if i == 0 {
+			want = raw
+			continue
+		}
+		assert.Equal(t, string(want), string(raw), "peers %v", peers)
+	}
+
+	cfg := catalogConfig()
+	cfg.AI.Fallback.Peers = []string{"claude", "ollama"}
+	c := ReadRoutingCatalog(context.Background(), cfg, quotaRouter(t))
+	require.NotNil(t, catalogRow(c, "claude"))
+	assert.Empty(t, catalogRow(c, "claude").ReservePeer, "codex is not in the list")
+	require.NotNil(t, catalogRow(c, "codex"))
+	assert.Empty(t, catalogRow(c, "codex").ReservePeer)
+}
+
+// A registered module no transport builds is never a catalog reserve, even
+// first in the list or named as the reserve: claude ↔ codex stay.
+func TestChatengine_RoutingCatalogSkipsUnwiredPeer(t *testing.T) {
+	id := harnesstest.RegisterUnwiredLLM(t)
+	for _, reserve := range []string{"codex", id} {
+		cfg := catalogConfig()
+		cfg.AI.Fallback.Provider = reserve
+		cfg.AI.Fallback.Peers = []string{id, "claude", "codex"}
+		c := ReadRoutingCatalog(context.Background(), cfg, quotaRouter(t))
+		require.NotNil(t, catalogRow(c, "claude"))
+		assert.Equal(t, "codex", catalogRow(c, "claude").ReservePeer, "reserve %s", reserve)
+		require.NotNil(t, catalogRow(c, "codex"))
+		assert.Equal(t, "claude", catalogRow(c, "codex").ReservePeer, "reserve %s", reserve)
+		assert.Nil(t, catalogRow(c, id), "an unwired module is no catalog row")
+	}
+}
+
+// TestChatEventConnectorKeys: the chat_list record's routing rows carry the
+// neutral assistant_connectors key and the old claude_ai_tools one, same
+// value, for every provider (harness-modules P3 shim).
+func TestChatEventConnectorKeys(t *testing.T) {
+	for _, row := range []RoutingProvider{{ID: "a", AssistantConnectors: true}, {ID: "b"}} {
+		b, err := json.Marshal(row)
+		require.NoError(t, err)
+		var m map[string]any
+		require.NoError(t, json.Unmarshal(b, &m))
+		require.Contains(t, m, "assistant_connectors")
+		require.Contains(t, m, "claude_ai_tools")
+		assert.Equal(t, m["claude_ai_tools"], m["assistant_connectors"], row.ID)
+	}
+	var doc struct {
+		Providers []map[string]any `json:"providers"`
+	}
+	data, err := os.ReadFile(filepath.Join("testdata", "routing_catalog.json"))
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(data, &doc))
+	require.NotEmpty(t, doc.Providers)
+	for _, p := range doc.Providers {
+		assert.Equal(t, p["claude_ai_tools"], p["assistant_connectors"], p["id"])
+	}
 }

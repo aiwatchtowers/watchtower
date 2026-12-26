@@ -95,7 +95,8 @@ package final class ProviderConnection {
 
     package static func arguments(_ selection: Selection) -> [String] {
         var args = ["--config", selection.configPath, "--provider", selection.provider,
-                    "ai", "test", "--model", selection.model]
+                    "ai", "test"]
+        if !selection.model.isEmpty { args += ["--model", selection.model] }
         if !selection.path.isEmpty { args += ["--cli-path", selection.path] }
         return args
     }
@@ -169,7 +170,9 @@ package final class ProviderConnection {
         if let refusal = ConnectionTest.policyRefusal(provider: selected.provider, policy: policy) {
             state = .policy; result = refusal; return
         }
-        guard !selected.model.isEmpty else { state = .notVerified; result = Self.modelRequired; return }
+        // No model is a choice only where the CLI makes it; the answer names it.
+        let asksModel = !selected.model.isEmpty
+        guard asksModel || catalog.picksOwnModel(selected.provider) else { state = .notVerified; result = Self.modelRequired; return }
         testing = true; state = .checking
         let current = operation
         track { [self] in
@@ -177,7 +180,7 @@ package final class ProviderConnection {
                 let response = try await test(selected)
                 guard operation == current, !Task.isCancelled else { return }
                 testing = false
-                guard response.provider == selected.provider, response.model == selected.model else {
+                guard response.provider == selected.provider, !asksModel || response.model == selected.model else {
                     state = .connectionNetworkError; result = Self.mismatchedResult; return
                 }
                 switch response.errorCode {
@@ -186,7 +189,8 @@ package final class ProviderConnection {
                 case "policy": state = .policy
                 default: state = response.ok ? .ready : .notVerified
                 }
-                result = response.ok ? "\(Self.name(selected.provider)) answered using \(response.model)."
+                let using = response.model.isEmpty ? "its default model" : response.model
+                result = response.ok ? "\(Self.name(selected.provider)) answered using \(using)."
                     : Self.testFailureMessage(code: response.errorCode, error: response.error)
             } catch {
                 guard operation == current, !Task.isCancelled else { return }

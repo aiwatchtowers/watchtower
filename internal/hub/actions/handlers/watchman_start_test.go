@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/wire"
 	"watchtower/internal/watchmangoal"
+	"watchtower/internal/workbenchfolders"
 )
 
 // rowPort is the line port whose Start makes the session's row, as the real
@@ -185,7 +186,7 @@ func TestWatchmanStart_HandsOverTheNewSession(t *testing.T) {
 				t.Fatalf("result %v", out.Result)
 			}
 			got := e.port.startCalls()
-			if len(got) != 1 || got[0].Workbench != want.Workbench || got[0].Brief != want.Brief || got[0].PlanFirst || got[0].OpenExisting ||
+			if len(got) != 1 || got[0].Workbench != want.Workbench || got[0].Brief != want.Brief || got[0].PlanFirst || got[0].OpenExisting || !got[0].ForWatchman ||
 				!slices.Equal(got[0].Images, want.Images) || (got[0].Target == nil) != (want.Target == nil) {
 				t.Fatalf("starts %+v, want %+v", got, want)
 			}
@@ -309,7 +310,9 @@ func TestWatchmanStart_LaunchFailureArmsNothing(t *testing.T) {
 	}{
 		"agent missing":   {&AgentNotFoundError{Agent: "claude"}, "claude_not_found"},
 		"already started": {ErrStartInProgress, reasonConflict},
-		"other":           {errors.New("host: secret text"), reasonWriteFailed},
+		"agent Watchman cannot take": {&workbenchfolders.Refusal{Code: workbenchfolders.CodeAgentUnguarded, Agent: "newagent",
+			Detail: "Watchman can't start sessions of New"}, reasonNotSupported},
+		"other": {errors.New("host: secret text"), reasonWriteFailed},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newWatchmanStartEnv(t)
@@ -318,6 +321,10 @@ func TestWatchmanStart_LaunchFailureArmsNothing(t *testing.T) {
 			_, out := e.start(nil, e.startOf("Fix the login", 0))
 
 			wantOutcome(t, out, wire.StatusFailed, c.reason)
+			var refusal *workbenchfolders.Refusal
+			if errors.As(c.err, &refusal) && out.Message != refusal.Detail {
+				t.Fatalf("message %q", out.Message)
+			}
 			if out.Result["session_id"] != nil || strings.Contains(out.Message, "secret") || len(e.nudged) != 0 {
 				t.Fatalf("outcome %+v, nudged %v", out, e.nudged)
 			}

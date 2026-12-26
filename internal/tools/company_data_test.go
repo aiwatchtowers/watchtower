@@ -26,7 +26,7 @@ func allReadCandidates() []*tools.Tool {
 		tools.NewListInboxFolders(),
 		tools.NewListWorkbenches(),
 		tools.NewBrowserRequest(tools.BrowserDeps{}),
-		tools.NewClaudeAIConnectorCall(),
+		tools.NewConnectorCall("claude_ai_connector_call"),
 		tools.NewApplyTrackAction(),
 		authoring.NewDraftAutomation(deps),
 		authoring.NewWorkbenchSkills(deps),

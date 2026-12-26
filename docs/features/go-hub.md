@@ -90,7 +90,7 @@ checked), so the sidecar never has two writers. Refusals print classes only.
 | `hub recording progress --upload <id> --phase transcribing\|diarizing\|summarizing [--percent N]` (tests and the lock-free path; Desktop uses the socket op) | `upload_id`, `status`, `phase`, `percent` |
 | `service install\|uninstall\|status` (phase 2, `cmd/service.go`; install/uninstall are owner verbs) | `manager`, `installed`, `running`, `linger` (null on darwin or without `loginctl`) |
 
-`watchtower workbench session start --workbench N [--target T] [--agent claude|codex] [--place folder|worktree|auto]
+`watchtower workbench session start --workbench N [--target T] [--agent claude|codex|opencode|copilot] [--place folder|worktree|auto]
 [--title T] [--automation-run R] [--brief-stdin] --json` answers at once (instant start, `session_id`, `state`,
 `folder_path`, `worktree_branch`) and a detached hidden `workbench session finish` places and launches the row in
 `session-host`. The first prompt comes on stdin only (`--brief-stdin`) and reaches the finish over an inherited pipe. A
@@ -1341,7 +1341,8 @@ its `Options.Watchman`; without it every kind is `not_supported`.
 - **Start with Watchman (#3675).** `watchman_start` checks in order: a Watchman (`not_supported`), the grants, the
   params, then `startPlace` with `watchmangoal.Preflight` (before any session: the start's own refusals
   `watchman_working` and `goal_reached`, and the hand-over's `stale`, `merge_unset`, `reviews_unset`, `reviews_changed`), then the uploads.
-  It launches without plan-first, checks Take back again, nudges, names an untargeted session from its brief, and
+  It launches with `StartRequest.ForWatchman`: a default agent Watchman cannot take (`Caps.Unguarded`, OpenCode) is
+  refused before any row, `not_supported` with the agent named. It launches without plan-first, checks Take back again, nudges, names an untargeted session from its brief, and
   hands the session over through the hand-over's own path (the phone's origin). The phone's answer: a failed echo
   **with** `session_id` (plus `code` on a `conflict`) means the session runs without Watchman; `outcome_unknown` with
   an id means the hand-over was not confirmed, without one that a session may have started; a failed echo without an

@@ -23,7 +23,7 @@ enum AgentAnalyticsBlockState: Equatable {
 /// baseline parts or skill listing (`AgentSessionCaps.analyticsContext`
 /// false: Codex), so the Context and Skills blocks skip them and say so in
 /// one caption (U4).
-enum AgentAnalyticsCodexShare: Equatable {
+enum AgentAnalyticsUnmeasuredShare: Equatable {
     case none
     case some
     case all
@@ -46,9 +46,9 @@ struct AgentAnalyticsBlock<Content: View, Footer: View, Accessory: View>: View {
     let title: String
     let lead: String?
     let state: AgentAnalyticsBlockState
-    /// Codex sessions in the period: with only them the caption replaces
-    /// the state; beside Claude Code ones it follows the content.
-    let codex: AgentAnalyticsCodexShare
+    /// Sessions with no context breakdown in the period: with only them the caption replaces
+    /// the state; beside measured ones it follows the content.
+    let unmeasured: AgentAnalyticsUnmeasuredShare
     let accessory: Accessory
     let content: Content
     let footer: Footer
@@ -57,7 +57,7 @@ struct AgentAnalyticsBlock<Content: View, Footer: View, Accessory: View>: View {
         title: String,
         lead: String? = nil,
         state: AgentAnalyticsBlockState,
-        codex: AgentAnalyticsCodexShare = .none,
+        unmeasured: AgentAnalyticsUnmeasuredShare = .none,
         @ViewBuilder accessory: () -> Accessory,
         @ViewBuilder content: () -> Content,
         @ViewBuilder footer: () -> Footer
@@ -65,7 +65,7 @@ struct AgentAnalyticsBlock<Content: View, Footer: View, Accessory: View>: View {
         self.title = title
         self.lead = lead
         self.state = state
-        self.codex = codex
+        self.unmeasured = unmeasured
         self.accessory = accessory()
         self.content = content()
         self.footer = footer()
@@ -80,9 +80,9 @@ struct AgentAnalyticsBlock<Content: View, Footer: View, Accessory: View>: View {
                 Spacer(minLength: 0)
                 accessory
             }
-            if codex != .all { stateContent }
-            if codex != .none {
-                Text(AgentAnalyticsCodexShare.notMeasuredLine).font(.caption).foregroundStyle(.secondary)
+            if unmeasured != .all { stateContent }
+            if unmeasured != .none {
+                Text(AgentAnalyticsUnmeasuredShare.notMeasuredLine).font(.caption).foregroundStyle(.secondary)
             }
             footer
         }
@@ -111,11 +111,11 @@ extension AgentAnalyticsBlock where Accessory == EmptyView {
         title: String,
         lead: String? = nil,
         state: AgentAnalyticsBlockState,
-        codex: AgentAnalyticsCodexShare = .none,
+        unmeasured: AgentAnalyticsUnmeasuredShare = .none,
         @ViewBuilder content: () -> Content,
         @ViewBuilder footer: () -> Footer
     ) {
-        self.init(title: title, lead: lead, state: state, codex: codex, accessory: { EmptyView() },
+        self.init(title: title, lead: lead, state: state, unmeasured: unmeasured, accessory: { EmptyView() },
                   content: content, footer: footer)
     }
 }
@@ -125,10 +125,10 @@ extension AgentAnalyticsBlock where Footer == EmptyView, Accessory == EmptyView 
         title: String,
         lead: String? = nil,
         state: AgentAnalyticsBlockState,
-        codex: AgentAnalyticsCodexShare = .none,
+        unmeasured: AgentAnalyticsUnmeasuredShare = .none,
         @ViewBuilder content: () -> Content
     ) {
-        self.init(title: title, lead: lead, state: state, codex: codex, content: content) { EmptyView() }
+        self.init(title: title, lead: lead, state: state, unmeasured: unmeasured, content: content) { EmptyView() }
     }
 }
 

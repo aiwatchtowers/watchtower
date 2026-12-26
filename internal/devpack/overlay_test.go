@@ -92,11 +92,11 @@ func TestInstall_UpgradeCarriesOverlay(t *testing.T) {
 	dir := t.TempDir()
 	lines := []string{"Be brief."}
 	v1 := Render(skillWithDigest("acme", "# Acme v1\n"), lines)
-	if _, err := installSkill(dir, v1); err != nil {
+	if _, err := InstallSkill(dir, v1); err != nil {
 		t.Fatalf("v1: %v", err)
 	}
 	v2 := Render(skillWithDigest("acme", "# Acme v2\n"), lines)
-	st, err := installSkill(dir, v2)
+	st, err := InstallSkill(dir, v2)
 	if err != nil {
 		t.Fatalf("v2: %v", err)
 	}
@@ -272,7 +272,7 @@ func TestRerenderSkill_RepairsAMissingSidecar(t *testing.T) {
 	if _, err := Install(dir, Overlays{name: lines}); err != nil {
 		t.Fatalf("install: %v", err)
 	}
-	if err := os.Remove(filepath.Join(dir, name, shippedDigestFile)); err != nil {
+	if err := os.Remove(filepath.Join(dir, name, ShippedDigestFile)); err != nil {
 		t.Fatal(err)
 	}
 	if st, err := RerenderSkill(dir, name, lines); err != nil || st != StateUnchanged {
@@ -308,13 +308,13 @@ func TestOverlay_PlainCopyWithoutSidecarIsAdopted(t *testing.T) {
 	if _, err := Install(dir, nil); err != nil {
 		t.Fatalf("install: %v", err)
 	}
-	if err := os.Remove(filepath.Join(dir, name, shippedDigestFile)); err != nil {
+	if err := os.Remove(filepath.Join(dir, name, ShippedDigestFile)); err != nil {
 		t.Fatal(err)
 	}
 	if st, err := RerenderSkill(dir, name, []string{"Be brief."}); err != nil || st != StateUpdated {
 		t.Fatalf("rerender: %v %v", st, err)
 	}
-	if err := os.Remove(filepath.Join(dir, name, shippedDigestFile)); err != nil {
+	if err := os.Remove(filepath.Join(dir, name, ShippedDigestFile)); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, name, "SKILL.md"), []byte(Skills()[0].Content), 0o644); err != nil {
@@ -331,7 +331,7 @@ func TestOverlay_PlainCopyWithoutSidecarIsAdopted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("workbench: %v", err)
 	}
-	if err := os.Remove(filepath.Join(filepath.Dir(rep.Skill.Path), shippedDigestFile)); err != nil {
+	if err := os.Remove(filepath.Join(filepath.Dir(rep.Skill.Path), ShippedDigestFile)); err != nil {
 		t.Fatal(err)
 	}
 	o.Overlays = Overlays{WorkbenchSkillName: {"Be brief."}}

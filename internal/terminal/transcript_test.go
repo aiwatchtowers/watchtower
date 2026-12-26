@@ -109,6 +109,26 @@ func TestFindTranscript_EmptyClaudeDirIsAnErrorNotCwd(t *testing.T) {
 	}
 }
 
+func TestOpenClaudeTranscript(t *testing.T) {
+	dir := t.TempDir()
+	id := "3f2a1b4c-0000-4000-8000-0000000000aa"
+	sub := filepath.Join(dir, "projects", "-tmp-acme")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	line := `{"type":"user","message":{"role":"user","content":"fix the login redirect"}}`
+	if err := os.WriteFile(filepath.Join(sub, id+".jsonl"), []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := OpenClaudeTranscript(dir, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := tr.OwnerText(2000); err != nil || got != "fix the login redirect" {
+		t.Errorf("claude OwnerText = %q, %v", got, err)
+	}
+}
+
 // A line another session delivered natively is not the owner's text, meta or not.
 func TestTerminalTranscriptSkipsPeerLines(t *testing.T) {
 	in := strings.Join([]string{

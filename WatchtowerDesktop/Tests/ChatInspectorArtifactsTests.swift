@@ -47,7 +47,7 @@ final class ChatInspectorArtifactsTests: XCTestCase {
         TestDatabase.cleanup(path: path)
     }
 
-    private func makeVM() -> ChatViewModel { ChatViewModel(client: client, dbPool: pool, defaults: defaults) }
+    private func makeVM() -> ChatViewModel { ChatViewModel(client: client, dbPool: pool, provider: .claude, defaults: defaults) }
 
     private func store(_ key: String, _ content: String, answer: Int = 0, edited: Bool = false) throws {
         let draft = ArtifactDraft(key: key, kind: "document", title: key, meta: [:], content: content, isComplete: true)
@@ -141,7 +141,7 @@ final class ChatInspectorArtifactsTests: XCTestCase {
         let (elsewhere, elsewherePath) = try TestDatabase.createPool()
         defer { TestDatabase.cleanup(path: elsewherePath) }
         vm.openArtifact(key: "plan")
-        XCTAssertFalse(ChatViewModel(client: client, dbPool: elsewhere, defaults: defaults).isInspectorOpen)
+        XCTAssertFalse(ChatViewModel(client: client, dbPool: elsewhere, provider: .claude, defaults: defaults).isInspectorOpen)
     }
 
     // MARK: - The place in each chat

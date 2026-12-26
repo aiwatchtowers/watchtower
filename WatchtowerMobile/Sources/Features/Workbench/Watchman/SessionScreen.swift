@@ -143,7 +143,7 @@ struct SessionScreenContent: View {
         env.sessionStarts.openHandOver(model, filledFrom: kept, targetText: targetText)
     }
 
-    private func reached(_ action: WatchmanReachedCard.Action) {
+    private func reached(_ action: WatchmanSessionViewModel.ReachedAction) {
         switch action {
         case .finish:
             Task {

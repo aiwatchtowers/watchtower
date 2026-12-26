@@ -66,7 +66,8 @@ type fakePort struct {
 
 	checks []handlers.CheckAnswer
 	// hostRule answers as session-host's afterPause does: a Check that is
-	// not Fresh leaves the text typed (TypedCheckFailed).
+	// not Fresh, or that allows no Return, leaves the text typed
+	// (TypedCheckFailed, TypedCannotSubmit).
 	hostRule bool
 
 	delivered   []handlers.DeliverRequest
@@ -201,13 +202,13 @@ func (p *fakePort) Deliver(ctx context.Context, r handlers.DeliverRequest) (hand
 	if p.onPaste != nil {
 		p.onPaste()
 	}
-	stale := false
+	stale, noReturn := false, false
 	if r.Check != nil {
 		a := r.Check(ctx)
 		p.mu.Lock()
 		p.checks = append(p.checks, a)
 		p.mu.Unlock()
-		stale = !a.Fresh
+		stale, noReturn = !a.Fresh, !a.CanSubmit
 	}
 	if p.onDel != nil {
 		p.onDel()
@@ -225,6 +226,9 @@ func (p *fakePort) Deliver(ctx context.Context, r handlers.DeliverRequest) (hand
 	p.delivered = append(p.delivered, r)
 	if p.hostRule && stale {
 		return handlers.DeliverResult{Outcome: handlers.DeliverTyped, Reason: sessionhost.TypedCheckFailed}, nil
+	}
+	if p.hostRule && noReturn {
+		return handlers.DeliverResult{Outcome: handlers.DeliverTyped, Reason: sessionhost.TypedCannotSubmit}, nil
 	}
 	if len(p.outcomes) == 0 {
 		return handlers.DeliverResult{Outcome: handlers.DeliverSubmitted}, nil
@@ -316,7 +320,7 @@ func (w *world) session(t *testing.T, title, state string, parent int64) int64 {
 	if parent != 0 {
 		par = parent
 	}
-	res, err := w.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id,
+	res, err := w.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id,
 		parent_session_id, agent_turns) VALUES (?, 'claude', ?, ?, 'c-'||abs(random()), ?, json_object('since', ?))`,
 		w.wb, title, w.folder, par, db.AgentStateStamp(runStart))
 	require.NoError(t, err)
@@ -429,6 +433,39 @@ func TestProj23_NeverIntoAPermissionPromptOrADraft(t *testing.T) {
 	w.del.Tick(t.Context())
 	assert.Len(t, w.port.deliveries(), 2, "retried on the next state read")
 	assert.Equal(t, "delivered", w.row(t, id).state)
+}
+
+// Lost events hold a message and a finish line before any paste, from any
+// state, a permission prompt the mark replaced included; the next run takes
+// them.
+func TestProj23_LostEventsHoldTheLine(t *testing.T) {
+	for _, before := range []string{"waiting", "working", "approval"} {
+		t.Run(before, func(t *testing.T) {
+			w := newWorld(t)
+			from := w.session(t, "Planner", "waiting", 0)
+			to := w.session(t, "Worker", before, 0)
+			_, err := w.d.Exec(`UPDATE terminal_sessions SET kind = 'opencode', agent_session_id = 'ses_1' WHERE id = ?`, to)
+			require.NoError(t, err)
+			require.NoError(t, w.d.MarkHookPluginLost(to, w.wb, "ses_1", runStart.Add(2*time.Minute)))
+			w.port.setRun(to, runStart, true)
+			msg := w.queue(t, sessionmsg.KindMessage, from, to, "hello")
+			fin := w.queue(t, sessionmsg.KindFinished, from, to, "done")
+
+			w.del.Tick(t.Context())
+			w.setState(t, to, "waiting", runStart.Add(3*time.Minute), false) // a hook still under way
+			w.del.Tick(t.Context())
+			assert.Empty(t, w.port.deliveries())
+			assert.Equal(t, "queued", w.row(t, msg).state)
+			assert.Equal(t, "queued", w.row(t, fin).state)
+
+			next := runStart.Add(5 * time.Minute)
+			require.NoError(t, w.d.StartHookPluginRun(to, "ses_1", next))
+			w.setState(t, to, "waiting", next.Add(time.Second), false)
+			w.port.setRun(to, next, true)
+			w.del.Tick(t.Context())
+			assert.NotEmpty(t, w.port.deliveries(), "the next run is heard again")
+		})
+	}
 }
 
 func TestProj23_AtMostOnce(t *testing.T) {
@@ -684,6 +721,35 @@ func TestPromptFlagClearedByUserPromptSubmit(t *testing.T) {
 	w.setState(t, to, "working", sentAt.Add(2*time.Minute), false)
 	w.del.Tick(t.Context())
 	assert.True(t, w.row(t, id).cleared)
+}
+
+// The mark of lost events stores `working` after the paste as well: no proof
+// that the typed line went. The host's own read, or the next run, still
+// clears the flag.
+func TestPromptFlagKeptWhenTheEventsAreLost(t *testing.T) {
+	for name, end := range map[string]func(w *world, to int64){
+		"the host reads an empty prompt": func(w *world, _ int64) {
+			w.port.prompt = func(context.Context) (bool, bool, error) { return false, true, nil }
+		},
+		"a new run": func(w *world, to int64) { w.port.setRun(to, sentAt.Add(time.Hour), true) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+			w.port.setRun(to, runStart, true)
+			id := w.typed(t, from, to)
+			_, err := w.d.Exec(`UPDATE terminal_sessions SET kind = 'opencode', agent_session_id = 'ses_1' WHERE id = ?`, to)
+			require.NoError(t, err)
+			require.NoError(t, w.d.MarkHookPluginLost(to, w.wb, "ses_1", sentAt.Add(time.Minute)))
+
+			w.del.Tick(t.Context())
+			assert.False(t, w.row(t, id).cleared)
+
+			end(w, to)
+			w.del.Tick(t.Context())
+			assert.True(t, w.row(t, id).cleared)
+		})
+	}
 }
 
 // A native line fires UserPromptSubmit (`working`) without touching the

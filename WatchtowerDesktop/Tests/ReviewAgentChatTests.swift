@@ -146,7 +146,7 @@ final class ReviewAgentChatHostedTests: XCTestCase {
             let p = try TestDatabase.insertWorkbench(d, folder: folderPath)
             let s = try TerminalSessionQueries.create(d, .init(
                 projectID: p, kind: .claude, title: "claude", folderPath: folderPath,
-                claudeSessionID: UUID().uuidString.lowercased()
+                agentSessionID: UUID().uuidString.lowercased()
             ))
             return (p, s.id)
         }

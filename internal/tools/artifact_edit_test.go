@@ -613,7 +613,7 @@ func TestApproval01_RefusedArtifactEditNeverWaits(t *testing.T) {
 	e.refused(t, passageArgs(3, "two", "x"), "no longer shown")
 	var total, waiting int
 	require.NoError(t, e.db.QueryRow(`SELECT COUNT(*) FROM agent_actions`).Scan(&total))
-	require.NoError(t, e.db.QueryRow(`SELECT COUNT(*) FROM agent_actions WHERE `+db.AwaitingOwnerClause).Scan(&waiting))
+	require.NoError(t, e.db.QueryRow(`SELECT COUNT(*) FROM agent_actions WHERE `+db.AwaitingOwnerClause()).Scan(&waiting))
 	assert.Equal(t, 6, total)
 	assert.Zero(t, waiting)
 	assert.Len(t, e.versions(t), 1)

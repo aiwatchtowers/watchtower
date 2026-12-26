@@ -23,6 +23,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/gitbin"
+	"watchtower/internal/harness"
 )
 
 // ErrNoGit means no git binary was found outside the macOS shim; nothing
@@ -258,7 +259,7 @@ type Store interface {
 	// session linked (terminal_session_targets, PROJ-14).
 	SessionTargetBranches(ctx context.Context, sessionID int64) ([]string, error)
 	// AgentSessionIDs is every agent session id the row has had (history
-	// plus the current claude_session_id), each with when the row acquired it.
+	// plus the current agent_session_id), each with when the row acquired it.
 	AgentSessionIDs(ctx context.Context, sessionID int64) ([]db.AgentSessionID, error)
 	// AgentSessionIDOwners maps each uuid to every terminal session row
 	// whose history or current id holds it.
@@ -452,8 +453,9 @@ func procInside(p Proc, roots []string) bool {
 }
 
 // protectedExe: Watchtower's CLI, daemon or app, Claude Code (its native
-// install runs from .../claude/versions/<version>) and Codex are never
-// orphans; neither is a process whose executable is unknown (fail closed).
+// install runs from .../claude/versions/<version>), Codex and the CLI of
+// every registered harness (agentCommand) are never orphans; neither is a
+// process whose executable is unknown (fail closed).
 func protectedExe(exe string) bool {
 	if exe == "" {
 		return true
@@ -462,10 +464,26 @@ func protectedExe(exe string) bool {
 	case "watchtower", "claude", "codex":
 		return true
 	}
-	if strings.Contains(exe, "/claude/versions/") {
+	if strings.Contains(exe, "/claude/versions/") || agentCommand(filepath.Base(exe)) {
 		return true
 	}
 	return watchtowerApp(exe)
+}
+
+// agentCommand reports the bare command name of a registered harness's CLI,
+// as its sign-in or its launch recipe runs it (static facts: no lookup).
+func agentCommand(name string) bool {
+	for _, h := range harness.All() {
+		if s := h.Setup(); s != nil {
+			if argv := s.LoginArgv(); len(argv) > 0 && argv[0] == name {
+				return true
+			}
+		}
+		if l, ok := harness.As[harness.Launcher](h); ok && l.LaunchRecipe().Binary == name {
+			return true
+		}
+	}
+	return false
 }
 
 // watchtowerApp: exe is inside a Watchtower*.app bundle.

@@ -55,7 +55,7 @@ func (h *Handlers) watchmanStart(ctx context.Context, r actions.Request) actions
 			if err != nil {
 				return uploadRefusal(err)
 			}
-			o, sessionID := h.launch(ctx, StartRequest{Workbench: req.workbench, Target: req.target, Brief: req.brief, Images: images})
+			o, sessionID := h.launch(ctx, StartRequest{Workbench: req.workbench, Target: req.target, Brief: req.brief, Images: images, ForWatchman: true})
 			if sessionID == 0 {
 				return o
 			}

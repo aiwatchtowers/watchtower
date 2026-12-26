@@ -323,7 +323,7 @@ func assertUpgradeLayout(t *testing.T, fixture, folder string, want State, rep W
 		if rep.Flow.State != StateInstalled || rep.SingleFileLayout {
 			t.Fatalf("%s %s: flow %+v single=%v, want the preset installed", want, fixture, rep.Flow, rep.SingleFileLayout)
 		}
-	} else if exists(filepath.Dir(flowSkillFile(folder))) || !rep.SingleFileLayout {
+	} else if Exists(filepath.Dir(flowSkillFile(folder))) || !rep.SingleFileLayout {
 		t.Fatalf("edited %s: a preset was written beside the single file (single=%v)", fixture, rep.SingleFileLayout)
 	}
 }
@@ -531,8 +531,8 @@ func TestInstallProjectWithoutClaudeStillInstallsTheFilesAndReportsTheCommand(t 
 	f.missing = true
 
 	rep, err := InstallWorkbench(context.Background(), workbenchOpts(folder, f))
-	if !errors.Is(err, ErrClaudeNotFound) {
-		t.Fatalf("expected ErrClaudeNotFound, got %v", err)
+	if !errors.Is(err, ErrCLINotFound) {
+		t.Fatalf("expected ErrCLINotFound, got %v", err)
 	}
 	if rep.MCPRegistered || rep.MCPCommand == "" {
 		t.Fatalf("the report must carry the command to run by hand: %+v", rep)
@@ -576,9 +576,9 @@ func TestProj02_RemoveProjectLeavesNothingInstalled(t *testing.T) {
 	}
 	for _, p := range []string{
 		workbenchSkillFile(folder),
-		filepath.Join(folder, ".claude", "skills", WorkbenchSkillName, shippedDigestFile),
+		filepath.Join(folder, ".claude", "skills", WorkbenchSkillName, ShippedDigestFile),
 		browserSkillFile(folder),
-		filepath.Join(folder, ".claude", "skills", BrowserSkillName, shippedDigestFile),
+		filepath.Join(folder, ".claude", "skills", BrowserSkillName, ShippedDigestFile),
 		settingsFile(folder),
 		filepath.Join(folder, ".claude"),
 	} {
@@ -740,7 +740,7 @@ func TestStatusProjectReportsEachPart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("status: %v", err)
 	}
-	if st.Skill.State != StateMissing || st.Hook || st.MCP || !st.ClaudeFound {
+	if st.Skill.State != StateMissing || st.Hook || st.MCP || !st.CLIFound {
 		t.Fatalf("before install: %+v", st)
 	}
 	if _, err := InstallWorkbench(context.Background(), o); err != nil {
@@ -753,7 +753,7 @@ func TestStatusProjectReportsEachPart(t *testing.T) {
 
 	f.missing = true
 	st, err = StatusWorkbench(context.Background(), o)
-	if err != nil || st.ClaudeFound || st.MCP {
+	if err != nil || st.CLIFound || st.MCP {
 		t.Fatalf("without claude, status must report it rather than fail: %+v err=%v", st, err)
 	}
 }

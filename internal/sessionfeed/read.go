@@ -1,6 +1,7 @@
 package sessionfeed
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -59,8 +60,23 @@ func renderRefusal(err error) string {
 // one-off drill-in: it parses every subagent on the way, correctness over
 // speed.
 func FindSubagent(convs []Conversation, toolUseID string) (*Result, string, error) {
+	return FindSubagentContext(context.Background(), convs, toolUseID)
+}
+
+// FindSubagentContext is FindSubagent under ctx, as BuildContext. The path is
+// "" for a PulledFeed's subagent: it has no transcript file.
+func FindSubagentContext(ctx context.Context, convs []Conversation, toolUseID string) (*Result, string, error) {
 	for _, c := range convs {
-		if c.Codex {
+		if p, ok := pulledOf(c); ok {
+			if res, err := p.ReadSubagent(ctx, c, toolUseID); err != nil || res != nil {
+				return res, "", err
+			}
+			continue
+		}
+		if err := c.known(); err != nil {
+			return nil, "", err
+		}
+		if c.Rollout() {
 			res, path, err := findCodexSubagent(c, toolUseID, 0)
 			if err != nil {
 				return nil, "", err
@@ -71,7 +87,7 @@ func FindSubagent(convs []Conversation, toolUseID string) (*Result, string, erro
 			continue
 		}
 		// Only the subagent list is used: no task results to read.
-		feed, _, err := build([]Conversation{c}, nil, nil)
+		feed, _, err := build(ctx, []Conversation{c}, nil, nil)
 		if err != nil {
 			return nil, "", err
 		}
@@ -134,7 +150,7 @@ func findCodexSubagent(c Conversation, selector string, depth int) (*Result, str
 		if !ok {
 			return nil, "", &selectedCodexSubagentError{fmt.Errorf("subagent transcript unavailable")}
 		}
-		child := Conversation{Path: path, AgentSessionID: a.Ref.AgentID, Codex: true}
+		child := Conversation{Path: path, AgentSessionID: a.Ref.AgentID, Harness: c.Harness}
 		nested, err := LiveOf(child, false, time.Now())
 		if err != nil {
 			return nil, "", &selectedCodexSubagentError{err}
@@ -144,7 +160,7 @@ func findCodexSubagent(c Conversation, selector string, depth int) (*Result, str
 			return nil, "", &selectedCodexSubagentError{err}
 		}
 		defer f.Close()
-		res, err := ParseCodex(f, 0, child.AgentSessionID)
+		res, err := parseRollout(child.Harness, f, 0, child.AgentSessionID)
 		if err != nil {
 			return nil, "", &selectedCodexSubagentError{err}
 		}
@@ -156,7 +172,7 @@ func findCodexSubagent(c Conversation, selector string, depth int) (*Result, str
 		if !ok {
 			continue
 		}
-		child := Conversation{Path: path, AgentSessionID: a.Ref.AgentID, Codex: true}
+		child := Conversation{Path: path, AgentSessionID: a.Ref.AgentID, Harness: c.Harness}
 		res, path, err := findCodexSubagent(child, selector, depth+1)
 		if res != nil {
 			return res, path, err

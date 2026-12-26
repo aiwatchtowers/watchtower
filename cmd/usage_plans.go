@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/planusage"
 )
 
@@ -56,6 +57,25 @@ var openPlansDB = func(_ context.Context, path string, write bool) (*db.DB, erro
 	return db.OpenExisting(path, 2*time.Second)
 }
 var plansProviders = newPlanProviders
+
+// plansNow is the tests' clock seam for the read and the menu-bar text.
+var plansNow = time.Now
+
+// planMenuCopy is a subscription's menu-bar copy from its harness module's
+// presentation row (title, layout); a provider no module presents is left
+// out of the text.
+func planMenuCopy(provider string) (planusage.MenuCopy, bool) {
+	h, err := harness.Lookup(harness.ID(provider))
+	if err != nil {
+		return planusage.MenuCopy{}, false
+	}
+	p, ok := harness.As[harness.Presenter](h)
+	if !ok || !p.Presentation().PlanUsage.HasUsage {
+		return planusage.MenuCopy{}, false
+	}
+	pu := p.Presentation().PlanUsage
+	return planusage.MenuCopy{Title: pu.Title, Layout: pu.Layout}, true
+}
 
 func runUsagePlans(cmd *cobra.Command, _ []string) error {
 	ctx, cancel := context.WithCancel(cmd.Context())
@@ -111,7 +131,7 @@ func runUsagePlans(cmd *cobra.Command, _ []string) error {
 				return nil, err
 			}
 		}
-		return planusage.ReadStatus(database, provider, currentEnabled, time.Now().UTC())
+		return planusage.ReadStatus(database, provider, currentEnabled, plansNow().UTC())
 	}
 	if openErr != nil && flagUsagePlansNow && enabled {
 		for _, name := range planusage.Sources() {
@@ -124,6 +144,7 @@ func runUsagePlans(cmd *cobra.Command, _ []string) error {
 	if received.Load() != 0 && flagUsagePlansNow {
 		maskPlansCancellation(&out, openErr != nil)
 	}
+	out.MenuBar = planusage.MenuBar(out, planMenuCopy, plansNow().UTC())
 	if err := json.NewEncoder(cmd.OutOrStdout()).Encode(out); err != nil {
 		return fmt.Errorf("writing plans JSON: %w", err)
 	}

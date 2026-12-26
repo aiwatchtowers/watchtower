@@ -13,7 +13,7 @@ struct AgentAnalyticsContextView: View {
     }
 
     let context: AgentContextReport?
-    var codex: AgentAnalyticsCodexShare = .none
+    var unmeasured: AgentAnalyticsUnmeasuredShare = .none
     let actions: AgentAnalyticsActions
     @State private var ownUnit: Unit
     /// A caller's unit in place of the block's own (tests drive the switch
@@ -26,14 +26,14 @@ struct AgentAnalyticsContextView: View {
 
     init(
         context: AgentContextReport?,
-        codex: AgentAnalyticsCodexShare = .none,
+        unmeasured: AgentAnalyticsUnmeasuredShare = .none,
         actions: AgentAnalyticsActions,
         unit: Unit = .tokens,
         unitBinding: Binding<Unit>? = nil,
         expandSplit: Bool = false
     ) {
         self.context = context
-        self.codex = codex
+        self.unmeasured = unmeasured
         self.actions = actions
         _ownUnit = State(initialValue: unit)
         self.unitBinding = unitBinding
@@ -47,8 +47,8 @@ struct AgentAnalyticsContextView: View {
     private var unit: Unit { Self.hasCosts(context) ? selection.wrappedValue : .tokens }
 
     var body: some View {
-        AgentAnalyticsBlock(title: "Context", lead: context?.lead, state: state, codex: codex) {
-            if state == .measured, codex != .all, Self.hasCosts(context) {
+        AgentAnalyticsBlock(title: "Context", lead: context?.lead, state: state, unmeasured: unmeasured) {
+            if state == .measured, unmeasured != .all, Self.hasCosts(context) {
                 KitSegmentedPicker(title: "Context unit", selection: selection, segments: [
                     KitSegment(value: Unit.tokens, title: "Tokens"), KitSegment(value: Unit.cost, title: "Cost")
                 ])

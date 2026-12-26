@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"watchtower/internal/agentlog"
 	"watchtower/internal/agentlogdb"
+	"watchtower/internal/harness"
 	"watchtower/internal/pricing"
 )
 
@@ -86,7 +86,7 @@ type DaySpend struct {
 // walk's window, so a session that started before the period counts only
 // what it spent in it.
 type periodSpend struct {
-	codex    bool                // a Codex session's bucket (C4's advice)
+	agent    string              // the session's agent (C4's advice)
 	bashRead float64             // as Tags.BashRead
 	writes   [numReasons]float64 // as writes[i].CostUSD
 	atRead   [numReasons]float64 // each reason's written tokens priced at the cache-read rate
@@ -262,6 +262,9 @@ type spendWalk struct {
 	amounts  []float64 // charge's scratch: one amount per segment kind
 	visits   int       // segment kinds priced, for the scaling test
 	from, to time.Time // the window DaySpend.period counts (zero = open)
+	// listed is harness.AnalyticsReport.ListPriceModel of the agent whose
+	// session is walked.
+	listed func(model string) string
 }
 
 // Spend splits the sessions' stored cost by category and cache-write reason,
@@ -272,7 +275,9 @@ type spendWalk struct {
 // charged to the first segments, its cache writes to the next, the rest at
 // the input rate, its output to Output; the amounts are scaled to the call's
 // cost_usd, so the categories always sum to the stored cost. A model with no
-// rates puts the call's whole cost in Not measured.
+// rates puts the call's whole cost in Not measured; an agent that stores its
+// models under other names than the price tables says which is which
+// (harness.AnalyticsReport.ListPriceModel).
 func Spend(sessions []agentlogdb.AgentReportSession, events map[string][]agentlogdb.AgentReportEvent,
 	parts []agentlogdb.AgentContextPart, skills []agentlogdb.AgentSkillListed, bucket func(ts string) string) map[string]*DaySpend {
 	return spendWalkOf(sessions, events, parts, skills, func(_, ts string) string { return bucket(ts) }, time.Time{}, time.Time{})
@@ -318,7 +323,7 @@ func walkSpend(sessions []agentlogdb.AgentReportSession, events map[string][]age
 		if s.OldFormat {
 			delete(by, s.SessionUUID)
 		} else if d := by[s.SessionUUID]; d != nil {
-			d.period.codex = s.Agent == agentlog.AgentCodex
+			d.period.agent = s.Agent
 		}
 	}
 	return total, all, by
@@ -329,6 +334,7 @@ func spendWalkOf(sessions []agentlogdb.AgentReportSession, events map[string][]a
 	from, to time.Time) map[string]*DaySpend {
 	w := &spendWalk{partsFor: groupParts(parts), wtShare: wtShares(skills), key: key, out: map[string]*DaySpend{}, from: from, to: to}
 	for _, s := range sessions {
+		w.listed = reportRow(s.Agent).ListPriceModel
 		w.session(s.SessionUUID, pauseExpires(s.Agent), events[s.SessionUUID])
 	}
 	for _, d := range w.out {
@@ -418,10 +424,24 @@ func (w *spendWalk) day(sid, ts string) *DaySpend {
 }
 
 // pauseExpires says whether a pause lets the agent's cache expire on the
-// Anthropic TTLs (pause_5m, pause_1h): not for Codex, whose provider keeps
-// its cache on rules of its own, so its writes after a pause are not
-// re-writes.
-func pauseExpires(agent string) bool { return agent != agentlog.AgentCodex }
+// Anthropic TTLs (pause_5m, pause_1h): not for an agent whose provider keeps
+// its cache on rules of its own (harness.AnalyticsReport.PauseKeepsCache), so
+// its writes after a pause are not re-writes.
+func pauseExpires(agent string) bool { return !reportRow(agent).PauseKeepsCache }
+
+// reportRow is agent's row of the report's rules ("" = the default agent, a
+// session from before agents were stored); the zero row for an agent no
+// module registers.
+func reportRow(agent string) harness.AnalyticsReport {
+	h, err := harness.Resolve(harness.ID(agent), nil)
+	if err != nil {
+		return harness.AnalyticsReport{}
+	}
+	if a, ok := harness.As[harness.Analytics](h); ok {
+		return a.AnalyticsReport()
+	}
+	return harness.AnalyticsReport{}
+}
 
 func (w *spendWalk) session(sid string, pauses bool, evs []agentlogdb.AgentReportEvent) {
 	lanes := map[string]*spendLane{}
@@ -639,7 +659,11 @@ func (w *spendWalk) charge(d *DaySpend, e agentlogdb.AgentReportEvent, c *compos
 	if cost == 0 {
 		return
 	}
-	r, known := pricing.Rates(cmp.Or(e.Model, e.Name))
+	model := cmp.Or(e.Model, e.Name)
+	if w.listed != nil {
+		model = w.listed(model)
+	}
+	r, known := pricing.Rates(model)
 	if !known {
 		d.Categories.NotMeasured += cost
 		return
