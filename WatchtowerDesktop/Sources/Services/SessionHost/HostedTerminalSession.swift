@@ -155,6 +155,9 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// `detach` came before the host reported the run's pid, so the app
     /// could not hang it up: it is hung up once the pid arrives.
     private var hangUpOnBind = false
+    /// The current launch's Launch frame has not gone to the host: it still
+    /// starts it, or waits for its answer. Never true for an attach.
+    private(set) var launchUnsent = false
     /// Holds this session while a run is live; released when it ends or
     /// the app lets go of it (`detachFromHost`).
     private var keepAlive: HostedTerminalSession?
@@ -318,6 +321,32 @@ final class HostedTerminalSession: TerminalSessionProcess {
                 watch: watch
             ))
         }
+        launchUnsent = true
+    }
+
+    /// The owner closed the pane, or the app quits: a launch whose Launch has
+    /// not gone out never sends it. Nothing started, so a Start fresh gives
+    /// the row back, and a first prompt stored for the launch stays on the row
+    /// for its next start. A Start fresh retry between its launches sends no
+    /// second one. True when the launch ended here (no exit is reported).
+    @discardableResult
+    func cancelUnsentLaunch() -> Bool {
+        if freshRetry != nil { hangUpOnBind = true }
+        guard launchUnsent, !exited else { return false }
+        takeBackPrompt = nil
+        settleFresh(started: false)
+        exited = true
+        endOutage()
+        closeTransport()
+        keepAlive = nil
+        return true
+    }
+
+    /// The caller waited long enough for an unsent launch: it ends as one
+    /// whose host could not be reached.
+    func giveUpUnsentLaunch() {
+        guard launchUnsent, let transport else { return }
+        runLost(transport, reason: Self.hostNotRunningReason)
     }
 
     /// Attaches to a run the host already holds: the view is reset, the
@@ -326,6 +355,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// replies are dropped until `replayQuietPeriod` after Attached.
     func attach(_ info: SessionHostSessionInfo) {
         fresh = nil
+        hangUpOnBind = false
         newRun()
         markCheck.begin(launching: false)
         neverStarted = true
@@ -529,7 +559,10 @@ final class HostedTerminalSession: TerminalSessionProcess {
         // An exited run's pid may already belong to another process group.
         pid = info.exited ? 0 : pid_t(info.pid)
         let key = SessionHostAttachRequest(row: info.row, run: info.run)
+        // As in `attachLive`: a pane closed before the host answered.
+        let pending = hangUpOnBind
         connect(key) { .json(.attach, key) }
+        hangUpOnBind = pending
     }
 
     /// Drops the view from its host. A run still going keeps its connection
@@ -537,8 +570,10 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// has not reported yet (so `TerminalCenter.close` could not signal it)
     /// is hung up once it does. A disconnected run (#1086) stops
     /// reconnecting and is looked up until it ended (`settleDisconnected`).
+    /// A launch not sent yet is never sent (`cancelUnsentLaunch`).
     func detach() {
         terminal.removeFromSuperview()
+        if cancelUnsentLaunch() { return }
         if !exited, hostHeld, !bound, let key {
             // Disconnected: no more reconnects; the run is looked up until
             // it ended, then forgotten. A Start fresh launch lost before the
@@ -552,6 +587,25 @@ final class HostedTerminalSession: TerminalSessionProcess {
             return
         }
         if !exited, pid == 0 { hangUpOnBind = true }
+        releaseFresh()
+    }
+
+    /// The Start fresh of a pane let go of after its Launch went out is
+    /// settled within `settleWait`, whatever the host does: one that never
+    /// answers must not hold the row until the app restarts. Whether a run
+    /// lives is not known by then, so nothing is undone: the row keeps Start
+    /// fresh's conversation, the host refuses a second run beside a live one
+    /// (`row_running`), and the run's mark tells whether its agent started.
+    /// A retry between its launches ends by itself, with the undo.
+    private func releaseFresh() {
+        guard !exited, unsettledFresh != nil else { return }
+        let released = key
+        Task { [weak self, sleep] in
+            await sleep(Self.settleWait)
+            guard let self, key == released, freshRetry == nil, unsettledFresh != nil else { return }
+            Self.logger.error("the session host did not say whether a closed Start fresh runs; its row is free")
+            settleFresh(started: true)
+        }
     }
 
     /// Lets go of the run without stopping it (an update's quit): the
@@ -732,6 +786,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
             transport.send(.json(.hello, SessionHostHello(version: answered ?? client.hostVersion)))
             transport.send(request())
             requested = true
+            launchUnsent = false
         }
     }
 
@@ -1096,6 +1151,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
         transport?.close()
         transport = nil
         requested = false
+        launchUnsent = false
         bound = false
     }
 

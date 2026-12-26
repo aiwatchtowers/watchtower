@@ -868,7 +868,7 @@ extension WorkbenchesViewModel {
         guard let center = terminalCenter, center.freshStartBlocks(session.id) else { return false }
         placeInLayout(session, fresh: false, placement: placement, ticket: ticket)
         if checkLaunch { throw TargetStartError.inProgress }
-        if center.unsettledFreshStarts[session.id]?.launched == true {
+        if let claim = center.unsettledFreshStarts[session.id], claim.launched || claim.cancelled {
             reportStartError(Self.startFreshEndingReason, projectID: session.projectID, ticket: ticket)
         }
         return true
@@ -883,13 +883,15 @@ extension WorkbenchesViewModel {
     ///
     /// Pressed again while the first still waits for its launch, it does
     /// nothing; after that it stops the first's run and waits until that one
-    /// is settled (`FreshStartClaim`).
+    /// is settled (`FreshStartClaim`). A close, a delete or a quit from here
+    /// until its Launch goes out cancels it: nothing starts, the row keeps
+    /// what it had.
     func startFresh(_ session: TerminalSession, placement: Placement = .show) async {
         guard !cleaningUpSessions.contains(session.id), !preparingSessions.contains(session.id) else { return }
         // A deleted row (board #1716) — queued, in a Resume or Delete Anyway,
         // or Not fully cleaned — never starts fresh: Resume is its way back.
         guard canResume(session.id), notFullyCleaned[session.id] == nil else { return }
-        if let unsettled = terminalCenter?.unsettledFreshStarts[session.id], !unsettled.launched { return }
+        guard terminalCenter?.takesFreshStart(session.id) != false else { return }
         let ticket = beginSwitch(projectID: session.projectID)
         guard let agent = session.kind.agent else {
             await open(session, placement: placement, ticket: ticket)
@@ -901,10 +903,9 @@ extension WorkbenchesViewModel {
         }
         clearSwitchError(projectID: session.projectID, ticket: ticket)
         // Before the first await: from here on nothing else starts the row.
-        // nil while the last Start fresh's run is not settled.
-        var claim = terminalCenter?.claimFreshStart(session.id)
-        await startFresh(session, agent: agent, placement: placement, ticket: ticket, claim: &claim)
-        guard let claim, let center = terminalCenter else { return }
+        let claim = terminalCenter?.beginFreshStart(session.id) ?? FreshStartClaim()
+        await startFresh(session, agent: agent, placement: placement, ticket: ticket, claim: claim)
+        guard let center = terminalCenter else { return }
         do {
             guard try await center.endFreshStart(session.id, claim) else { return }
         } catch {
@@ -916,34 +917,39 @@ extension WorkbenchesViewModel {
 
     /// `startFresh` past its checks: stops the row's runs, replaces its
     /// conversation and launches it. Every return leaves `claim` to the
-    /// caller, which settles it or, when no launch took the hooks, undoes.
+    /// caller, which settles it or, when no launch took the hooks, undoes. A
+    /// cancelled one says nothing: the owner closed the row.
     private func startFresh(
-        _ session: TerminalSession, agent: AgentKind, placement: Placement, ticket: Int, claim: inout FreshStartClaim?
+        _ session: TerminalSession, agent: AgentKind, placement: Placement, ticket: Int, claim: FreshStartClaim
     ) async {
         // An earlier session host that does not answer (#3134) stops
         // nothing, the shown run included: asked before the close.
         if case let .unreachable(reason)? = await terminalCenter?.legacyHostRuns(
             rows: [session.id], patient: TerminalCenter.waitsForHost(session)
         ) {
+            if claim.cancelled { return }
             reportSwitchError("Could not stop this session's earlier run in the session host, so nothing was started: \(reason)",
                               projectID: session.projectID, ticket: ticket)
             return
         }
+        if claim.cancelled { return }
         // A running process would keep its old id: `start` skips a running row.
-        await terminalCenter?.close(sessionID: session.id)
+        await terminalCenter?.close(sessionID: session.id, by: claim)
+        if claim.cancelled { return }
         // A live run the host still holds for the row would run beside the
         // fresh one (#1086): it is stopped, or nothing starts.
-        if let reason = await terminalCenter?.stopLiveHostRuns(of: session.id, session: session) {
+        let unstopped = await terminalCenter?.stopLiveHostRuns(
+            of: session.id, session: session, patient: TerminalCenter.waitsForHost(session)
+        )
+        if claim.cancelled { return }
+        if let reason = unstopped {
             reportSwitchError("Could not stop this session's earlier run in the session host, so nothing was started: \(reason)",
                               projectID: session.projectID, ticket: ticket)
             return
         }
-        if claim == nil, let center = terminalCenter {
-            claim = await center.claimSettledFreshStart(session.id)
-            guard claim != nil else {
-                reportSwitchError(Self.startFreshEndingReason, projectID: session.projectID, ticket: ticket)
-                return
-            }
+        if await terminalCenter?.waitForFreshStart(session.id, claim) == false {
+            if !claim.cancelled { reportSwitchError(Self.startFreshEndingReason, projectID: session.projectID, ticket: ticket) }
+            return
         }
         let uuid = Self.newSessionID(for: agent)
         let row: TerminalSession?
@@ -952,8 +958,10 @@ extension WorkbenchesViewModel {
         let replacedMark: String?
         let replacedPrompt: String?
         let launchGen: Int64?
+        claim.wrote = true
         do {
             (row, replaced, replacedTurns, replacedMark, replacedPrompt, launchGen) = try await dbPool.write { db in
+                if claim.cancelled { throw CancellationError() }
                 guard let current = try TerminalSessionQueries.fetch(db, id: session.id) else {
                     throw TerminalSessionQueryError.notFound(session.id)
                 }
@@ -976,6 +984,8 @@ extension WorkbenchesViewModel {
                 let touched = try TerminalSessionQueries.touch(db, id: session.id)
                 return (try TerminalSessionQueries.fetch(db, id: session.id) ?? current, current, turns, pluginMark, held, touched)
             }
+        } catch is CancellationError {
+            return
         } catch {
             await failed(session, "Could not start the session fresh", error, ticket: ticket)
             return
@@ -996,7 +1006,9 @@ extension WorkbenchesViewModel {
             hooks.claim = claim
             terminalCenter?.freshStartHooks[row.id] = hooks
         }
-        await activate(row, fresh: true, prompt: nil, placement: placement, ticket: ticket)
+        // Cancelled during the write: the caller undoes it.
+        if claim.cancelled { return }
+        await activate(row, fresh: true, prompt: nil, placement: placement, ticket: ticket, claim: claim)
     }
 
     /// An empty name is refused (the title stays as it was).
@@ -1667,13 +1679,17 @@ extension WorkbenchesViewModel {
     /// launch only. Returns why nothing was launched when the session host
     /// could not say whether the row still runs (#1086) or the agent's saved
     /// session could not be checked or reset (`rowToLaunch`), else nil.
+    /// `claim`: the Start fresh this launches for; cancelled, it launches
+    /// nothing and leaves the layout alone.
     @discardableResult
     private func activate(
-        _ row: TerminalSession, fresh: Bool, prompt: String?, placement: Placement, ticket: Int?, setup: String? = nil
+        _ row: TerminalSession, fresh: Bool, prompt: String?, placement: Placement, ticket: Int?, setup: String? = nil,
+        claim: FreshStartClaim? = nil
     ) async -> String? {
         // A row the host still runs is adopted at launch, never relaunched
         // beside it; a launch also waits for the host to take it.
         await hostReattach?.value
+        if claim?.cancelled == true { return nil }
         let isLatest = ticket.map { isLatestSwitch($0, projectID: row.projectID) } ?? false
         let previous = terminalCenter?.focusOrder.last
         if ticket != nil { notYetTitledStreak[row.id] = nil } // the owner is back in it: ask again
@@ -1688,7 +1704,7 @@ extension WorkbenchesViewModel {
             let row = plan.row
             await ensureInstallBeforeLaunch(row)
             let mode = await center.launch(
-                row, fresh: fresh, prompt: prompt, resume: plan.resume, setup: setup
+                row, fresh: fresh, prompt: prompt, resume: plan.resume, setup: setup, claim: claim
             )
             // Keyed by the mode, whatever the agent (spec 2026-10-12 §7).
             switch mode {
@@ -1708,7 +1724,7 @@ extension WorkbenchesViewModel {
             // Asked again: a later switch may have begun during the awaits.
             if let ticket, isLatestSwitch(ticket, projectID: row.projectID) { center.focus(row.id) }
         }
-        placeInLayout(row, fresh: fresh, placement: placement, ticket: ticket)
+        if claim?.cancelled != true { placeInLayout(row, fresh: fresh, placement: placement, ticket: ticket) }
         await loadSessions(projectID: row.projectID)
         if isLatest, let previous, previous != row.id { await refreshTitle(sessionID: previous) }
         switch gate {

@@ -354,6 +354,8 @@ final class TerminalCenter {
     @ObservationIgnored var freshStartHooks: [Int64: FreshStartHooks] = [:]
     /// The Start fresh of each row not yet settled (`FreshStartClaim`).
     @ObservationIgnored var unsettledFreshStarts: [Int64: FreshStartClaim] = [:]
+    /// The press that has each row next.
+    @ObservationIgnored var nextFreshStarts: [Int64: FreshStartClaim] = [:]
     /// `launch_via_cli` launches waiting for their `launch-args`, by row; a close
     /// meanwhile drops the entry, and the launch then starts nothing.
     @ObservationIgnored private var pendingLaunches: [Int64: Int] = [:]
@@ -840,13 +842,14 @@ final class TerminalCenter {
         fresh: Bool,
         prompt: String? = nil,
         resume: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
-        setup: String? = nil
+        setup: String? = nil,
+        claim: FreshStartClaim? = nil
     ) async -> TerminalLaunch.Mode? {
         guard let agent = session.kind.agent, agent.row?.caps.launchViaCLI == true else {
-            return start(session, fresh: fresh, prompt: prompt, setup: setup)
+            return start(session, fresh: fresh, prompt: prompt, setup: setup, claim: claim)
         }
         let id = session.id
-        guard states[id] != .running, pendingLaunches[id] == nil, mayStart(id, fresh: fresh),
+        guard states[id] != .running, pendingLaunches[id] == nil, mayStart(id, claim: claim),
               let (workbenchID, agentLaunchArgs) = launchArgsSource(session, agent: agent) else { return nil }
         let perSession = agent.row?.perSessionLaunch == true
         lastRun += 1
@@ -891,7 +894,9 @@ final class TerminalCenter {
             return nil
         }
         heldLaunches[id] = held
-        let mode = start(session, fresh: fresh, prompt: held == nil ? prompt : nil, launchArgs: args, resume: resume, setup: setup)
+        let mode = start(
+            session, fresh: fresh, prompt: held == nil ? prompt : nil, launchArgs: args, resume: resume, setup: setup, claim: claim
+        )
         await settleHeldLaunch(id)
         if mode != nil { launchNotice[id] = args.notice }
         return mode
@@ -973,10 +978,11 @@ final class TerminalCenter {
         prompt: String? = nil,
         launchArgs: AgentLaunchArgs? = nil,
         resume: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
-        setup: String? = nil
+        setup: String? = nil,
+        claim: FreshStartClaim? = nil
     ) -> TerminalLaunch.Mode? {
         let id = session.id
-        if states[id] == .running || !mayStart(id, fresh: fresh) { return nil }
+        if states[id] == .running || !mayStart(id, claim: claim) { return nil }
         // Recorded before the guards, so an unavailable session is still
         // found — and cleaned up — by its project.
         rows[id] = session
@@ -1005,7 +1011,7 @@ final class TerminalCenter {
             states[id] = .unavailable(Self.noSessionHostReason)
             return nil
         }
-        run(session, process: process, mode: mode, launchArgs: launchArgs, setup: setup)
+        run(session, process: process, mode: mode, launchArgs: launchArgs, setup: setup, claim: claim)
         return mode
     }
 
@@ -1048,10 +1054,12 @@ final class TerminalCenter {
         process: any TerminalSessionProcess,
         mode: TerminalLaunch.Mode,
         launchArgs: AgentLaunchArgs?,
-        setup: String?
+        setup: String?,
+        claim: FreshStartClaim?
     ) {
         wire(process, session: session, startedAt: now())
-        if let hooks = freshStartHooks.removeValue(forKey: session.id) {
+        if let hooks = freshStartHooks[session.id], hooks.claim === claim {
+            freshStartHooks[session.id] = nil
             var prepare: (@MainActor () async throws -> TerminalLaunch)?
             // Another agent's arguments do not depend on the row's conversation.
             if launchArgs != nil, session.kind.agent?.row?.caps.preparesSession == true {
@@ -1148,12 +1156,6 @@ final class TerminalCenter {
         pasteHints.remove(id)
         sentPromptHints[id] = nil
         states[id] = .running
-    }
-
-    /// What the row says of the session's current or last run
-    /// (`TerminalSessionProcess.runRecord`).
-    func runRecord(of sessionID: Int64) -> SessionRunRecord {
-        processes[sessionID]?.runRecord ?? .unknown
     }
 
     /// The session's last run ended without its mark: no agent ran.
@@ -1387,11 +1389,13 @@ final class TerminalCenter {
     /// (hang-up, then kill after the host's grace; its exit is `requested`),
     /// any other one — or a run the host cannot stop — a hang-up from here,
     /// then a kill after `killGrace` while it is still alive. Either way its
-    /// exit is not the session's own (no PROJ-18 cleanup).
-    func close(sessionID: Int64) async {
+    /// exit is not the session's own (no PROJ-18 cleanup). Nothing of the row
+    /// is launched after it (`cancelBeforeLaunch`).
+    func close(sessionID: Int64, by press: FreshStartClaim? = nil) async {
         // A disconnected run's stop may not reach it: the host is asked again below (#1086).
         let wasDisconnected = hostLinks[sessionID] != nil
-        giveBackFreshStart(sessionID)
+        pendingLaunches[sessionID] = nil
+        cancelBeforeLaunch(sessionID, by: press)
         guard let process = processes.removeValue(forKey: sessionID) else {
             if extraHostRuns[sessionID] != nil { await stopOtherRuns(of: sessionID) }
             forget(sessionID)
@@ -1432,12 +1436,13 @@ final class TerminalCenter {
     func closeAll(where predicate: (Int64) -> Bool = { _ in true }) async {
         var ids = Set(processes.keys).union(states.keys).union(pendingLaunches.keys).union(extraHostRuns.keys)
         ids = ids.union(unsettledFreshStarts.keys).filter(predicate)
+        for id in ids { cancelBeforeLaunch(id) }
         await withTaskGroup(of: Void.self) { group in
             for id in ids {
                 group.addTask { @MainActor in await self.close(sessionID: id) }
             }
         }
-        _ = await freshStartsSettled(ids, within: Self.freshStartQuitWait)
+        await freshStartsSettled(ids, within: Self.freshStartQuitWait)
     }
 
     /// Lets go of every session for a quit that keeps them (an update, a
@@ -1446,6 +1451,7 @@ final class TerminalCenter {
     /// it is never signalled — for the next launch to reattach; any other
     /// process is closed as `closeAll` closes it.
     func detachAll() async {
+        for id in unsettledFreshStarts.keys { cancelBeforeLaunch(id) }
         // A row's other live runs keep running too (#1086).
         for id in extraHostRuns.keys { setExtraHostRuns([], row: id) }
         for (id, process) in processes {

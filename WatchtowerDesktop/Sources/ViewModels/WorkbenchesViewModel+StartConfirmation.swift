@@ -9,6 +9,11 @@ extension WorkbenchesViewModel {
     /// running, in looks of `startConfirmationPoll`: Go's launch watch.
     static let startConfirmationPolls = 15
     static let startConfirmationPoll: Duration = .milliseconds(200)
+    /// How many more looks a launch that has not gone out gets: a host slow
+    /// to answer has `SessionHostClient.launchAnswerTimeout`, and the pane's
+    /// connection its own second. After them the launch is given up, never
+    /// left to go out later.
+    static let startSendPolls = 60
 
     /// A launch `TerminalCenter` refused (`.unavailable`: the folder is
     /// gone, no valid Claude session id) or could not make (no center) is
@@ -42,8 +47,9 @@ extension WorkbenchesViewModel {
     /// (`SessionRunRecord`); any other run passes at once. The mark says that
     /// it started; over without one, or `failed`, says that no agent ran. A
     /// run still going unmarked after the last look counts as running (a slow
-    /// login profile), unless the host had listed it as exited. A session closed or
-    /// deleted meanwhile is not a started one.
+    /// login profile), unless the host had listed it as exited; its looks begin
+    /// once its Launch went out, and one that never did is not a started one. Nor
+    /// is a session closed or deleted meanwhile.
     private func confirmStart(
         _ row: TerminalSession,
         listedExited: Bool = false,
@@ -53,9 +59,19 @@ extension WorkbenchesViewModel {
         guard let center = terminalCenter else { return }
         let opened = center.process(for: row.id) != nil
         var record = center.runRecord(of: row.id)
-        for _ in 0..<Self.startConfirmationPolls where record == .pending {
+        var looks = 0, unsent = 0
+        while record == .pending, looks < Self.startConfirmationPolls {
             if await failed() {
                 record = .missing
+                break
+            }
+            if !center.launchIsUnsent(row.id) {
+                looks += 1
+            } else if unsent < Self.startSendPolls {
+                unsent += 1
+            } else {
+                center.giveUpUnsentLaunch(row.id)
+                record = center.runRecord(of: row.id)
                 break
             }
             await sleep(Self.startConfirmationPoll)

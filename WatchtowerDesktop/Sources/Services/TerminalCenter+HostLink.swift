@@ -114,9 +114,14 @@ extension TerminalCenter {
     /// The earlier hosts are listed first: one that listens but does not
     /// answer stops nothing (its reason is returned); its bar goes only once
     /// it no longer lists a live run of the row.
-    func stopLiveHostRuns(of id: Int64, session: TerminalSession? = nil, only: String? = nil) async -> String? {
+    ///
+    /// `patient`: a host slow to answer gets a launch's time, not a request's.
+    /// Only a stop a launch waits for asks for it (Start fresh, its retry); a
+    /// close, a delete and a quit do not wait for a dead host.
+    func stopLiveHostRuns(
+        of id: Int64, session: TerminalSession? = nil, only: String? = nil, patient: Bool = false
+    ) async -> String? {
         var earlier: [LegacyHostRun] = []
-        let patient = Self.waitsForHost(session ?? rows[id])
         if only == nil {
             switch await legacyHostRuns(rows: [id], patient: patient) {
             case let .unreachable(reason):

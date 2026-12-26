@@ -115,9 +115,11 @@ extension TerminalCenter {
     ///
     /// Unlike Go, a look that failed goes on to the store when the mark is
     /// empty, and refuses after it: Go's caller still has the text, this
-    /// one's does not. A run that begins meanwhile marks the row, and `hold`
-    /// refuses. With a mark there is a run the prompt may not belong to, so
-    /// nothing is stored.
+    /// one's does not. Only the prompt of a session Watchman covers is
+    /// stored; any other one goes with its launch, so a refusal does not keep
+    /// it. A run that begins meanwhile marks the row, and `hold` refuses.
+    /// With a mark there is a run the prompt may not belong to, so nothing is
+    /// stored.
     ///
     /// Any other launch asks nothing: a relaunch was looked up by its caller
     /// (`WorkbenchesViewModel.liveHostRunGate`) and stores no prompt, and a
@@ -197,5 +199,11 @@ extension TerminalCenter {
     static func holdRefusal(_ error: any Error) -> String {
         error is HeldPromptError ? error.localizedDescription
             : "The first prompt could not be stored, so the session was not started: \(error.localizedDescription)"
+    }
+
+    /// What the row says of the session's current or last run
+    /// (`TerminalSessionProcess.runRecord`).
+    func runRecord(of sessionID: Int64) -> SessionRunRecord {
+        process(for: sessionID)?.runRecord ?? .unknown
     }
 }
