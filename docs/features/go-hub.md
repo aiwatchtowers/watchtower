@@ -1488,8 +1488,10 @@ sentences for an older hub (pinned by `TestFallbackMessagesMatchThePhone`), and 
   on, so as soon as the launch returns it stores the id in its `running_actions` row and in the begun ledger record
   (one transaction) and answers `held` `{session_id}`; every later outcome carries the id. A launch slower than the
   handler deadline is the exception: `held` has already gone without `session_id`, no second `held` follows, and the
-  phone gets the id with the late final echo (`TestWatchmanStart_LateLaunchKeepsTheSession`). A process that stops
-  then answers `outcome_unknown` with the id. Without a late-echo writer or a stored row there is no early answer,
+  late final echo carries the id, only if the launch made a session
+  (`TestWatchmanStart_LateLaunchKeepsTheSession`). A process that stops after the launch returned answers
+  `outcome_unknown` with the id; one that stops during the launch answers without it
+  (`TestWatchmanStart_RestartAtTheLaunchIsOutcomeUnknown`). Without a late-echo writer or a stored row there is no early answer,
   and a passed deadline is `outcome_unknown` with the id.
 - **Kept until echoed.** From the deadline until that late echo is written the action is kept in sidecar
   `running_actions` (00020: identity columns under the phone's link, never params). `Request.LinkedAt` carries the
