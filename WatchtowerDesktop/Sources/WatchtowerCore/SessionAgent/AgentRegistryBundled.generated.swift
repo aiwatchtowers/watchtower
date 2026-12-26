@@ -760,7 +760,7 @@ enum AgentRegistryBundled {
           "pdfs": false,
           "web_search": false,
           "read_folder": "none",
-          "turn_cap": "none",
+          "turn_cap": "counted",
           "interrupt": "kill_turn",
           "warm_session": false,
           "claude_ai_tools": false,

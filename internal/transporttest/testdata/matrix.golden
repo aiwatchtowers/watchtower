@@ -198,9 +198,9 @@ copilot/stream read-folder unsupported
 copilot/stream timeout-kill pass
 copilot/stream tool-failed pass
 copilot/stream tool-ok pass
-copilot/stream turn-cap-parallel unsupported
-copilot/stream turn-cap-sequential unsupported
-copilot/stream turn-cap-text unsupported
+copilot/stream turn-cap-parallel pass
+copilot/stream turn-cap-sequential pass
+copilot/stream turn-cap-text pass
 copilot/stream two-messages pass
 copilot/stream usage-cache pass
 ollama/batch fail-auth pass

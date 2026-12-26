@@ -19,10 +19,11 @@ func (Module) NewGenerator(o llmclient.Options) digest.Generator {
 // left out: llmCaps has neither.
 func (Module) NewQuerier(o llmclient.Options) ai.Provider { return newClient(o) }
 
-// NewAgentClient implements llmclient.Builder. Copilot has no turn cap; the
-// run's time and token limits bound it (AUTO-08).
+// NewAgentClient implements llmclient.Builder.
 func (Module) NewAgentClient(o llmclient.Options) (ai.Provider, func(), error) {
-	return newClient(o), func() {}, nil
+	c := newClient(o)
+	c.SetMaxTurns(o.MaxTurns)
+	return c, func() {}, nil
 }
 
 func newClient(o llmclient.Options) *Client {

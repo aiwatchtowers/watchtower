@@ -1122,22 +1122,23 @@ func TestACPKitPromptLeavesNoGoroutine(t *testing.T) {
 func TestACPKitWatch(t *testing.T) {
 	s := session(t, startIn(t, "ok"))
 	var got []string
-	s.Watch = func(st Step) { got = append(got, fmt.Sprintf("%d %s", st.Kind, st.ID)) }
+	s.Watch = func(st Step) { got = append(got, fmt.Sprintf("%d %s%s", st.Kind, st.ID, st.Usage)) }
+	const usage = `{"sessionUpdate":"usage_update","used":1,"size":2,"_meta":{"x":1}}`
 	call := func(id, status string) string {
 		return fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":%q}`, id, status)
 	}
 	announce := func(id string) string {
 		return fmt.Sprintf(`{"sessionUpdate":"tool_call","toolCallId":%q,"title":"t","status":"pending"}`, id)
 	}
-	_, _, err := prompt(t.Context(), s,
+	_, _, err := prompt(t.Context(), s, usage,
 		`{"sessionUpdate":"agent_thought_chunk","messageId":"m1:reasoning:0","content":{"type":"text","text":"x"}}`,
-		say("a"), announce("1"), announce("2"),
+		say("a"), usage, announce("1"), announce("2"),
 		call("1", "in_progress"), call("1", "in_progress"), call("1", "completed"), call("1", "completed"),
 		`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":""}}`, endTurn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"0 m1:reasoning:0", "0 m1", "1 1", "1 2", "2 1", "3 1", "0 "}
+	want := []string{"4 " + usage, "0 m1:reasoning:0", "0 m1", "4 " + usage, "1 1", "1 2", "2 1", "3 1", "0 "}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("steps = %q, want %q", got, want)
 	}

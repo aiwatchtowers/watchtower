@@ -70,14 +70,17 @@ const (
 	StepStarted
 	// StepEnded is a tool call that completed or failed.
 	StepEnded
+	// StepUsage is a usage_update, in Usage. It has no ID.
+	StepUsage
 )
 
 // Step is a sign of how far a turn is that a StreamChunk has no place for. ID
 // is the call's for a tool. Calls the kit closes itself, because the turn is
 // over, make none.
 type Step struct {
-	Kind StepKind
-	ID   string
+	Kind  StepKind
+	ID    string
+	Usage json.RawMessage // of a StepUsage: the update as the agent sent it
 }
 
 // turn is one Prompt's inbox, under Conn.mu. The pump puts an update here in
@@ -519,6 +522,9 @@ func (t *translator) update(raw json.RawMessage) {
 		t.tool(u)
 	case "usage_update":
 		t.usage = raw
+		if t.watch != nil {
+			t.watch(Step{Kind: StepUsage, Usage: raw})
+		}
 	case "agent_thought_chunk":
 		t.step(StepMessage, u.MessageID)
 	case "plan", "user_message_chunk", "available_commands_update",

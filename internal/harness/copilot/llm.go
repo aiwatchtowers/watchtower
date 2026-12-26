@@ -2,6 +2,7 @@ package copilot
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -87,7 +88,15 @@ type turnRequest struct {
 	server  *acpkit.MCPServer // ours, still without its name; nil = no tools
 	workDir string            // where the call's folder goes; "" = the temp folder
 	probe   bool              // a connection test: a home in the call's folder, no workspace needed
+
+	maxTurns int // the model turns the call may have (turnMarker); 0 = no limit
 }
+
+// turnMarker: Copilot sends one usage_update ahead of each model response,
+// also of one that only calls tools. In ten recorded turns of 1.0.126 and
+// 1.0.129 there were as many as responses in Copilot's own event log. A
+// version that sends none is counted by the stream (acpkit.TurnLimit).
+func turnMarker(json.RawMessage) bool { return true }
 
 // turnResult is what is known of a call, also of a failed one.
 type turnResult struct {
@@ -168,15 +177,39 @@ func turn(ctx context.Context, r turnRequest, out chan<- ai.StreamChunk) (turnRe
 	if err != nil {
 		return fail(err)
 	}
-	chunks := make(chan ai.StreamChunk)
+	// Steps and chunks go to one goroutine in the order they came, so what
+	// came before the turn past the limit is still shown.
+	chunks, steps := make(chan ai.StreamChunk), make(chan acpkit.Step)
+	if r.maxTurns > 0 {
+		session.Watch = func(s acpkit.Step) {
+			select {
+			case steps <- s:
+			case <-turnCtx.Done(): // nothing is counted any more
+			}
+		}
+	}
+	limit, over := acpkit.TurnLimit{Max: r.maxTurns, Marker: turnMarker}, false
 	var relay sync.WaitGroup
 	relay.Go(func() {
-		for c := range chunks {
-			if c, show := watch.pass(c); show {
-				out <- c
-			}
-			if watch.stop() {
-				cancel()
+		for {
+			select {
+			case s := <-steps:
+				if over = over || limit.Passed(s); over {
+					cancel()
+				}
+			case c, ok := <-chunks:
+				if !ok {
+					return
+				}
+				if over {
+					continue
+				}
+				if c, show := watch.pass(c); show {
+					out <- c
+				}
+				if watch.stop() {
+					cancel()
+				}
 			}
 		}
 	})
@@ -185,6 +218,9 @@ func turn(ctx context.Context, r turnRequest, out chan<- ai.StreamChunk) (turnRe
 	relay.Wait()
 	res.prompted = answer.Sent
 	res.tokens = readUsage(answer.Usage)
+	if over { // also when Copilot was done before the cancel reached it
+		return res, failure(providers.Budget, fmt.Errorf("stopped after %d model turns", r.maxTurns))
+	}
 	if failed := watch.err(); failed != nil && ctx.Err() == nil {
 		return res, failed
 	}
@@ -393,6 +429,7 @@ type Client struct {
 	childEnv   []string
 	noServers  bool
 	toolEvents bool
+	maxTurns   int
 
 	mu     sync.Mutex
 	images []string
@@ -421,6 +458,10 @@ func (c *Client) SetChildEnv(env []string) { c.childEnv = slices.Clone(env) }
 // EmitToolEvents switches Query to the protocol-v2 chat events.
 func (c *Client) EmitToolEvents() { c.toolEvents = true }
 
+// SetMaxTurns ends a call that begins its model turn n+1, as a Budget failure;
+// 0 = no limit.
+func (c *Client) SetMaxTurns(n int) { c.maxTurns = n }
+
 // SetImages sets the images of the next run only.
 func (c *Client) SetImages(paths []string) {
 	c.mu.Lock()
@@ -437,7 +478,7 @@ func (c *Client) takeImages() []string {
 }
 
 func (c *Client) request(system, user string) turnRequest {
-	r := turnRequest{env: c.env, base: c.childEnv, model: c.model, system: system, user: user, images: c.takeImages()}
+	r := turnRequest{env: c.env, base: c.childEnv, model: c.model, system: system, user: user, images: c.takeImages(), maxTurns: c.maxTurns}
 	if c.dbPath != "" && !c.noServers {
 		r.server = c.watchtowerServer()
 	}
