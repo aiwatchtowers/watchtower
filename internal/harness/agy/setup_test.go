@@ -148,15 +148,26 @@ func TestAgyAuthStatusTimeoutBound(t *testing.T) {
 	}
 }
 
+// releaseStalled releases bin when it has not started within a generous
+// bound, so a fake that stalls fails the test instead of hanging it.
+func releaseStalled(t *testing.T, bin *copilottest.Bin) {
+	t.Helper()
+	timer := time.AfterFunc(30*time.Second, bin.Release)
+	t.Cleanup(func() { timer.Stop() })
+}
+
 // A hung probe is unknown once the timeout passes, and its whole process
 // group, child included, is gone. The deadline passes only once the fake
 // has started; one that never starts fails the test.
 func TestAgyAuthStatusTimeout(t *testing.T) {
 	bin := copilottest.Write(t, copilottest.Fake{Hang: true}, true)
+	releaseStalled(t, bin)
 	started := make(chan error, 1)
+	bounded := false
 	prev := withProbeTimeout
 	t.Cleanup(func() { withProbeTimeout = prev })
 	withProbeTimeout = func(ctx context.Context) (context.Context, context.CancelFunc) {
+		bounded = true
 		e := expired{Context: ctx, done: make(chan struct{})}
 		go func() {
 			_, err := bin.Started()
@@ -167,6 +178,9 @@ func TestAgyAuthStatusTimeout(t *testing.T) {
 	}
 	got := (setup{}).AuthStatus(context.Background(), envWith(bin.Path))
 	bin.Release()
+	if !bounded {
+		t.Fatal("the probe asked for no timeout")
+	}
 	if err := <-started; err != nil {
 		t.Fatalf("the probe returned %q before the fake started: %v", got, err)
 	}
@@ -183,6 +197,7 @@ func TestAgyAuthStatusTimeout(t *testing.T) {
 func TestAgyAuthStatusCancel(t *testing.T) {
 	setTimeout(t, time.Hour)
 	bin := copilottest.Write(t, copilottest.Fake{Hang: true}, true)
+	releaseStalled(t, bin)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	started := make(chan error, 1)
@@ -222,6 +237,7 @@ func TestAgyBinaryPrefersConfigPath(t *testing.T) {
 		{"not executable", notExec, ""},
 		{"a folder", filepath.Dir(pinned), onPath},
 		{"missing", filepath.Join(t.TempDir(), "agy"), onPath},
+		{"below a plain file", filepath.Join(notExec, "agy"), onPath},
 		{"empty", "", onPath},
 	} {
 		t.Run(c.name, func(t *testing.T) {

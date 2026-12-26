@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"watchtower/internal/harness"
 )
@@ -18,18 +19,18 @@ type setup struct{}
 // ~/.local/bin (Homebrew on Apple silicon and Intel). Tests replace it.
 var systemBinDirs = []string{"/opt/homebrew/bin", "/usr/local/bin"}
 
-// Binary is agents.agy.path when it names a file ("" when that file cannot
-// be executed or looked at: the owner's choice is not replaced by another
-// binary; only a missing path and a folder fall through), a
-// relative one joined to the working folder without cleaning (the probe runs
-// in another folder, and cleaning would drop a "symlink/.." step), else the
-// Env's finder (findBinary by default); "" when none finds it. It starts no
-// process.
+// Binary is agents.agy.path when it names a file: "" when that file cannot
+// be executed or looked at, as the owner's choice is not replaced by another
+// binary. Only a folder and a missing path (one below a plain file too) fall
+// through to the Env's finder (findBinary by default); "" when it finds none.
+// A relative path is joined to the working folder without cleaning: the probe
+// runs in another folder, and cleaning would drop a "symlink/.." step. It
+// starts no process.
 func (setup) Binary(e harness.Env) (string, string) {
 	if e.Config != nil {
 		if p := e.Config.AgentPath(string(ID)); p != "" {
 			info, err := os.Stat(p)
-			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
 				return "", bare
 			}
 			if err == nil && !info.IsDir() {
