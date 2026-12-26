@@ -26,10 +26,12 @@
 ## Decisions this plan adds to the spec
 
 1. **The early `held` is a sibling of `withLateOutcome`, not an option on it:** `withStartedSession` in `running.go`. Both use the same row, live map and `lateEcho`, so the other kinds' path does not change.
-2. **No row, and the deadline passes with the id known:** the answer is `outcome_unknown` **with** the `session_id` (screen Q). The spec leaves this case open; leaving out a known id would send the owner to R for nothing.
-3. **The phone learns the goal's revision from the draft's answer** (`revision`), also for a stored goal. If the draft failed, the phone sends 0; the tower then refuses with `stale` before the launch when the target has a goal, and the form keeps the typed fields and asks for the goal again.
+2. **No row, and the deadline passes with the id known:** the answer is `outcome_unknown` **with** the `session_id` (screen Q). The spec leaves this case open; leaving out a known id would send the owner to R for nothing. The hand-over may still be running then: if it ends well, its armed record turns Q into the finished J, as §3.2 says; if the owner pressed **Hand to Watchman** first, the first commit wins and the other is refused.
+3. **The phone learns the goal's revision from the draft's answer** (`revision`), also for a stored or reached goal. Those answers need no model, so a failed model call means the target has no goal to clash with, and 0 is right (after a tap on a reached goal the phone keeps the revision it already has). Only when no answer came at all does the phone send 0 without knowing. If the target has a goal, the tower then refuses with `stale` before the launch; the form keeps the typed fields and asks for the goal again.
 4. **The nudge right after the launch** is a new handler dependency, `NudgeSlices func(kinds []string)`, wired to the function that `actions.Config.Nudge` gets. Nil does nothing.
 5. **The sidecar migration is `00023_running_actions_session.sql`.** If the number is taken at merge time, renumber before the PR.
+6. **A kept request whose target is no longer on the loaded board** is shown in that workbench's New session, as the same screen L, Q or R with its Dismiss. Not delivered does not list it: that list is for actions that never reached the Mac, and this one did. No new screen is needed.
+7. **No Retry in Not delivered for a `watchman_start` the tower has answered** (`received` or `held`). Such a row gets there when the final answer does not come for 24 hours, and Retry would start a second session. It has its own Dismiss, as a close has. With a session id it is also shown as Q on its target. A row that was never answered keeps Retry, as `session_start` does.
 
 ## Review Focus
 
@@ -37,7 +39,7 @@
 - **Two quick taps on Start with Watchman:** one request (T5 `testTwoTapsSendOneStart`).
 - **A task text of 4000 emoji of several code points:** accepted as 4000 characters, as `session_start` counts them; 4001 is refused (T2 `TestWatchmanStart_BriefCountsCharacters`).
 - **A Watchman session that waits for the owner:** it stays in the With Watchman block, and its row shows that it waits (T4 `testWatchmanSessionWaitingForTheOwnerShowsIt`).
-- **The target is closed or deleted while a failed request is kept:** the request can still be found and dismissed in Not delivered (T5 `testKeptRequestOfAGoneTargetIsInNotDelivered`).
+- **The target is closed or deleted while a failed request is kept:** New session of that workbench shows it, and it can be dismissed there (T5 `testKeptRequestOfAGoneTargetIsInNewSession`).
 
 ## Branches, lanes and gates
 
@@ -179,12 +181,13 @@ public struct WatchmanStartDraft: Codable, Equatable, Sendable { // the draft's 
 public enum WatchmanStartOutcome: Equatable, Sendable {
     case waiting                                       // no answer yet, or received
     case sessionStarted(Int64)                         // held with an id
-    case handedOver(session: Int64, target: Int64)     // applied
-    case handOverRefused(session: Int64, code: String?) // L
-    case restarted(session: Int64)                     // Q
+    case handedOver(session: Int64, target: Int64, warning: String?) // applied
+    case handOverRefused(session: Int64, reason: String, code: String?) // L
+    case restarted(session: Int64)                     // Q; also a row withdrawn after 24 h that has an id
     case restartedDuringLaunch                         // R
     case notStarted                                    // failed, nothing started
-    public init(_ row: PendingAction)
+    public init(_ row: PendingAction)                  // a kept row
+    public init(applied action: ActionRequestPayload)  // the applied echo, which deletes the row
 }
 // WatchmanGoalForm: init(setup: WatchmanSetup, targetText: String?); mutating func apply(_ draft: WatchmanStartDraft)
 // startParams(workbenchID:brief:uploadIDs:) -> WatchmanStartParams?   (nil while the form is not filled)
@@ -194,7 +197,7 @@ The target id is the action's entity, not a param. A missing key of `WatchmanSta
 
 - [ ] **Step 1: Write the failing tests**
   - Round-trips of both params and results, with snake_case keys and absent optionals left out of the JSON; both kinds in `RelayPayloadTests` and the effects fixture.
-  - `testFailedWithASessionMeansItRuns`: one assertion per row of §4's Result table, against `WatchmanStartOutcome`.
+  - `testFailedWithASessionMeansItRuns`: one assertion per row of §4's Result table, against `WatchmanStartOutcome`, the `warning` included; plus an `undelivered` row whose stored `held` result has an id → `.restarted`.
   - `testHeldResultIsStored`: a `held` echo with `{"session_id": 12}` puts the result on the pending row; a `held` echo without one leaves the row as today.
   - `testFailedWatchmanStartKeepsParamsAcrossReopen`: settle as failed, close the store, open it again: params, reason and result are equal.
   - `testFormFromASetupRecord`: the form asks only for the choices the setup lacks; `apply` sets the revision, fills only untouched fields, and leaves both empty for `reached`.
@@ -255,9 +258,9 @@ func dismissWatchmanStart(actionID: String) async
 
 - [ ] **Step 1: Write the failing form tests** (`WatchmanStartTests`): `testStartOffWithoutGoalAndCriterion`, `testOnlyMissingChoicesAreAsked`, `testWatchmanOffWhileItWorksOnTheTarget`, `testWatchmanChoiceOffWithoutCapability`, `testReachedGoalStartsEmpty` (and no draft request before the tap; the tap sends `redraft: true`), `testClippedDraftSaysSo`, `testDraftKeepsTypedFields` (and an answer for an older text or a closed form is dropped), `testDraftFailureKeepsTheForm`, `testStaleBeforeTheLaunchKeepsTheForm`, `testTwoTapsSendOneStart`.
 - [ ] **Step 2: Implement the form:** entry points E and F, fields G, H and P, choices I, blocks M and O. "Plan first, then ask me" is hidden with `.watchman`. `WatchmanGoalSheet` moves to the shared field views with no change of behaviour.
-- [ ] **Step 3: Write the failing progress and outbox tests** (`WatchmanStartOutboxTests`), each asserting its row of §7 (the store is closed and opened again where the row says the app was killed): `testProgressStepsFollowTheEchoes` (also with no `held` id: two steps turn on together), `testWatchmanStartWaitsForTheTower`, `testRestartOffersTheFilledHandOver`, `testRestartAfterTheHandOverShowsItDone`, `testRestartWithoutHeldStillHasTheSession`, `testRestartWithoutASessionShowsTheList`, `testShieldSheetIsFilledFromTheKeptRequest`, `testTryAgainSendsOnlyTheHandOver`, `testStaleOpensTheFilledSheet`, `testWatchmanStartRebuiltAfterRelaunch`, `testFailedHandOverSurvivesRelaunch` (L, Q, R), `testKeptGoalGoesOnlyAfterTheHandOver`, `testOrdinaryStartKeepsTheTypedGoal`, `testWatchmanStartUnconfirmedAfterTheWait` (injected clock), `testOneStartPerTargetForBothKinds`, `testKeptRequestOfAGoneTargetIsInNotDelivered`.
+- [ ] **Step 3: Write the failing progress and outbox tests** (`WatchmanStartOutboxTests`), each asserting its row of §7 (the store is closed and opened again where the row says the app was killed): `testProgressStepsFollowTheEchoes` (also with no `held` id: two steps turn on together), `testWatchmanStartWaitsForTheTower`, `testRestartOffersTheFilledHandOver`, `testRestartAfterTheHandOverShowsItDone`, `testRestartWithoutHeldStillHasTheSession`, `testRestartWithoutASessionShowsTheList`, `testShieldSheetIsFilledFromTheKeptRequest`, `testTryAgainSendsOnlyTheHandOver`, `testStaleOpensTheFilledSheet`, `testWatchmanStartRebuiltAfterRelaunch`, `testFailedHandOverSurvivesRelaunch` (L, Q, R), `testKeptGoalGoesOnlyAfterTheHandOver`, `testOrdinaryStartKeepsTheTypedGoal`, `testWatchmanStartUnconfirmedAfterTheWait` (injected clock), `testOneStartPerTargetForBothKinds`, `testKeptRequestOfAGoneTargetIsInNewSession` (closed but still on the board: on its target; board not loaded yet: not moved), `testSessionGoneOffersANewFilledStart` (`finished` and `not_found`: no Try again, a new start filled with the kept goal, criteria and choices), `testHandOverWarningIsShown` (J shows the `warning` of the `applied` answer).
 - [ ] **Step 4: Implement the starter and the screens J, K, L, Q, R.** `SessionStarter` filters on both kinds everywhere it filters on `.sessionStart` today. `clear(subject)` skips a Watchman start whose outcome is `.handOverRefused`, `.restarted` or `.restartedDuringLaunch`. The kept request is removed by `dismissWatchmanStart`, an `applied` hand-over of that session, its armed record, or a new `startWatchman` on the same subject.
-- [ ] **Step 5: Words and demo:** `NotDeliveredModel` gets "Start Watchman on …" and "Draft a goal for …" with their tests; the demo seed gets a failed hand-over.
+- [ ] **Step 5: Words and demo:** `NotDeliveredModel` gets "Start Watchman on …" and "Draft a goal for …" with their tests. `OutboxItem` carries whether the row was answered, and `retries(_ item:)` is false for an answered `.watchmanStart` (decision 7): `testAnsweredWatchmanStartHasNoRetry` (`received`, `held` with and without an id; an unanswered row still has Retry) in `NotDeliveredModelTests`. `NotDeliveredView` needs no change: a row without Retry already shows Dismiss. The demo seed gets a failed hand-over.
 - [ ] **Step 6: Run** `make mobile-test` with the filters `WatchmanStartTests`, `WatchmanStartOutboxTests`, `StartSheetWiringTests`, `StartFormSheetModelTests`, `NotDeliveredModelTests` and `WatchmanModeTests`, then `make lint-swift` — expected: pass.
 - [ ] **Step 7: Take the shots** E–M and O–R, dark and light, and compare them with the mockup. Attach them to the hand-back.
 - [ ] **Step 8: Commit** `feat(mobile): start Watchman from the phone (#3675)`
@@ -267,10 +270,10 @@ func dismissWatchmanStart(actionID: String) async
 **Depends on:** Tasks 2–5. **Weight:** mechanical. **Covers:** §9.
 
 **Files:**
-- Modify: `docs/features/{watchman,mobile-companion,go-hub}.md`, `docs/features/README.md`, `docs/guide/features/{watchman-view,iphone-workbench}.md`, `docs/inventory/watchman.md`
+- Modify: `docs/features/{watchman,mobile-companion,go-hub}.md`, `docs/features/README.md`, `docs/guide/features/{watchman-view,watchman-finish,iphone-workbench}.md`, `docs/inventory/watchman.md`
 
 - [ ] **Step 1: Feature notes:** both kinds, the early `held`, `running_actions.session_id`, the capability, the kept failed request and its removal rule; update the README summaries of these notes.
-- [ ] **Step 2: Guide**, per `docs/guide/WRITING.md`: how to tell a Watchman session, how to start one from the phone, what L, Q and R mean and which button to press. A page stays under 8 KB.
+- [ ] **Step 2: Guide**, per `docs/guide/WRITING.md`: how to tell a Watchman session, how to start one from the phone, what L, Q and R mean and which button to press. `watchman-finish.md` names the ◈ button of the iPhone: it becomes the shield. No "◈" for the phone is left in `docs/guide` or `docs/features`.
 - [ ] **Step 3: Inventory:** §9's two notes, additive, on WATCHMAN-04 and WATCHMAN-09, with the approval's source (ask #3143) and the new tests as guards. No existing sentence changes.
 - [ ] **Step 4: Run** `go test ./docs/guide` and `scripts/leak-check.sh` — expected: `ok`, no hit.
 - [ ] **Step 5: Commit** `docs(watchman): starting Watchman from the iPhone (#3675)`
