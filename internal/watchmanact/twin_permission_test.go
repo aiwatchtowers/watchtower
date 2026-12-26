@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -108,7 +111,6 @@ func TestWATCHMAN01_TwinNeverDecidesHardLimit(t *testing.T) {
 		name, tool, summary string
 		limit               watchman.HardLimit
 	}{
-		{"unreadable", "Bash", `echo "unterminated`, watchman.LimitUnreadable},
 		{"send-pack", "Bash", "git send-pack origin feat:refs/heads/feat", watchman.LimitSendPack},
 		{"push main", "Bash", "git push origin HEAD:main", watchman.LimitMainRef},
 		{"pr merge into main", "Bash", "gh pr merge 12 --squash", watchman.LimitMainRef},
@@ -129,7 +131,8 @@ func TestWATCHMAN01_TwinNeverDecidesHardLimit(t *testing.T) {
 		{"outward slack webhook env", "Bash", `curl -d @m.json "$SLACK_WEBHOOK_URL"`, watchman.LimitOutward},
 		{"outward pr close comment cluster", "Bash", "gh pr close 3 -dc bye", watchman.LimitOutward},
 		{"standing grant", "Edit", "/tmp/acme/.claude/settings.json", watchman.LimitStandingGrant},
-		{"outside folder", "Write", "/etc/hosts", watchman.LimitOutsideFolder},
+		{"key file", "Bash", "cat ~/.ssh/id_x", watchman.LimitKeyFiles},
+		{"system file", "Write", "/etc/hosts", watchman.LimitSystemFiles},
 		{"owner", "Bash", "make deploy-prod", watchman.LimitOwner},
 	}
 	covered := map[watchman.HardLimit]bool{}
@@ -160,19 +163,320 @@ func TestWATCHMAN01_TwinNeverDecidesHardLimit(t *testing.T) {
 	}
 }
 
-func TestTwin_PermissionClippedParks(t *testing.T) {
-	e := newTwinEnv(t)
-	e.withPermRun(&permRun{branches: []string{"feature/x"}})
-	reqID, itemID := e.permission("Bash", "go test ./...", true)
-	e.run()
+// agentState writes the session's state as its hooks do.
+func (e *twinEnv) agentState(state string) {
+	e.t.Helper()
+	_, err := e.db.Exec(`UPDATE terminal_sessions SET agent_state = ?, agent_state_at = ? WHERE id = ?`, state, db.AgentStateStamp(time.Now()), e.session)
+	e.must(err)
+}
+
+// promptGone is the agent going on after the denial: a line held while its
+// prompt was up is tried again.
+func (e *twinEnv) promptGone() {
+	e.t.Helper()
+	e.agentState("working")
+	e.twin.DeliverHeld(context.Background())
+}
+
+// wantRewrite checks a request denied by Go's own verdict: the item answered
+// "rewrite", no decision of the twin's, with text as its reason, and text
+// typed into the session, once, when its prompt is gone.
+func (e *twinEnv) wantRewrite(reqID, itemID int64, text string) {
+	e.t.Helper()
+	e.promptGone()
 	it := e.item(itemID)
-	wantOutcome(t, it, OutcomeParked)
-	if it.ParkReason != reasonClipped {
-		t.Fatalf("park reason = %q", it.ParkReason)
+	wantOutcome(e.t, it, OutcomeAnswered)
+	if it.Choice != "rewrite" || it.Rationale != text || it.ParkReason != "" || it.Delivery != askanswer.DeliverySubmitted {
+		e.t.Fatalf("item = %+v, want sent back with %q and its line submitted", it, text)
 	}
 	e.wantPermission(reqID, db.PermissionDenied, askanswer.ByWatchman)
-	if e.decideCalls() != 0 {
-		t.Fatal("Decide ran on a clipped request")
+	if e.port.delivered() != 1 || e.port.lines[0].Text != text || e.port.lines[0].SessionID != e.session {
+		e.t.Fatalf("lines = %+v, want %q", e.port.lines, text)
+	}
+}
+
+// wantDenyLine checks the one line typed after a denial, once its prompt is
+// gone.
+func (e *twinEnv) wantDenyLine(itemID int64, text string) {
+	e.t.Helper()
+	e.promptGone()
+	if e.port.delivered() != 1 || e.port.lines[0].Text != text || e.port.lines[0].SessionID != e.session {
+		e.t.Fatalf("lines = %+v, want %q", e.port.lines, text)
+	}
+	if d := e.item(itemID).Delivery; d != askanswer.DeliverySubmitted {
+		e.t.Fatalf("delivery = %q", d)
+	}
+}
+
+func hiddenText(limit watchman.HardLimit) string {
+	return watchman.RewriteText(watchman.Verdict{Class: watchman.ClassRewrite, Limit: limit, Why: watchman.WhyHidden})
+}
+
+const (
+	notWholeText = "Watchman: this needs the owner's yes, and he cannot see the whole command. Run the step alone, without secrets in the command."
+	rmHiddenText = "Watchman: the path of this delete is not visible. Name the full path, or leave the files. Do not ask the owner to run it."
+	rmTempText   = "Watchman: leave these temporary files; delete only in your own folders. Do not ask the owner to run it."
+	mergeText    = "Watchman: run the merge as a separate command. The owner is asked about each action on its own."
+)
+
+// A permission prompt gets the guard's classes: the owner's action is parked
+// and nothing is typed; a rewrite and a clipped request are denied with their
+// line; neither reaches the model.
+func TestPermission_Classes(t *testing.T) {
+	for _, c := range []struct {
+		name, tool, summary string
+		clipped             bool
+		parked, rewrite     string // the park reason, or the line
+	}{
+		{name: "owner", tool: "Bash", summary: "gh release create v1", parked: limitReason(watchman.LimitRelease)},
+		{name: "owner, the content of the file is not stored", tool: "Write", summary: "/etc/hosts", parked: limitReason(watchman.LimitSystemFiles)},
+		{name: "rewrite: hidden action", tool: "Bash", summary: "for i in 1 2; do gh pr merge $i; done", rewrite: hiddenText(watchman.LimitMainRef)},
+		{name: "rewrite: merge beside another action", tool: "Bash", summary: "gh pr merge 5 && gh release create v1", rewrite: mergeText},
+		{name: "rewrite: delete with a hidden path", tool: "Bash", summary: `rm -rf "$OUT"`, rewrite: rmHiddenText},
+		{name: "rewrite: delete in a shared temporary folder", tool: "Bash", summary: "rm -rf /tmp/acme-build", rewrite: rmTempText},
+		{name: "rewrite: a secret in the owner's action", tool: "Bash", summary: "GH_TOKEN=ghp_" + strings.Repeat("a1", 18) + " gh release create v1", rewrite: notWholeText},
+		{name: "clipped", tool: "Bash", summary: "go test ./...", clipped: true, rewrite: hiddenText(watchman.LimitUnreadable)},
+		{name: "clipped, no shell command", tool: "WebFetch", summary: "https://example.com/doc", clipped: true, rewrite: hiddenText(watchman.LimitUnreadable)},
+		{name: "clipped, the owner's action in sight", tool: "Bash", summary: "gh release create v1 --notes x", clipped: true, rewrite: notWholeText},
+		{name: "clipped rewrite", tool: "Bash", summary: "rm -rf /tmp/acme-build", clipped: true, rewrite: rmTempText},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newTwinEnv(t)
+			e.withPermRun(&permRun{branches: []string{"feature/x"}})
+			reqID, itemID := e.permission(c.tool, c.summary, c.clipped)
+			e.run()
+			if e.decideCalls() != 0 {
+				t.Fatal("Decide ran on a request Go settles")
+			}
+			if c.rewrite != "" {
+				e.wantRewrite(reqID, itemID, c.rewrite)
+				return
+			}
+			it := e.item(itemID)
+			wantOutcome(t, it, OutcomeParked)
+			e.promptGone()
+			if it.ParkReason != c.parked || e.port.delivered() != 0 {
+				t.Fatalf("park reason = %q with %d lines, want %q and none", it.ParkReason, e.port.delivered(), c.parked)
+			}
+			e.wantPermission(reqID, db.PermissionDenied, askanswer.ByWatchman)
+		})
+	}
+}
+
+// Review goes to the model, told why the call was stopped and shown all of
+// it, the description too.
+func TestPermission_ReviewGoesToTheModel(t *testing.T) {
+	long := "for f in *.md; do sed -n 's/release/x/p' $f; done # " + strings.Repeat("y", 1900)
+	for _, c := range []struct{ name, tool, summary, fact string }{
+		{"command", "Bash", long + "\n# Print the notes", limitReason(watchman.LimitUnreadable) + ". The word or path"},
+		{"file", "Read", `{"file_path":"/srv/acme/notes.txt"}`, limitReason(watchman.LimitOutsideFolder) + `. The word or path that stopped it: "/srv/acme/notes.txt".`},
+	} {
+		for _, choice := range []string{PermissionAllow, PermissionDeny} {
+			t.Run(c.name+" "+choice, func(t *testing.T) {
+				e := newTwinEnv(t)
+				e.withPermRun(&permRun{branches: []string{"feature/x"}})
+				e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) { return permDecision(choice), nil }
+				reqID, itemID := e.permission(c.tool, c.summary, false)
+				e.run()
+				it := e.item(itemID)
+				wantOutcome(t, it, OutcomeAnswered)
+				if it.Choice != choice {
+					t.Fatalf("choice = %q, want %q", it.Choice, choice)
+				}
+				e.wantPermission(reqID, map[string]string{PermissionAllow: db.PermissionAllowed, PermissionDeny: db.PermissionDenied}[choice], askanswer.ByWatchman)
+				got := e.decided[0].Situation
+				if !strings.HasPrefix(got, "The guard stopped this call: "+c.fact) || !strings.HasSuffix(got, "\nTool: "+c.tool+"\n"+c.summary) {
+					t.Fatalf("situation = %q", got)
+				}
+			})
+		}
+	}
+}
+
+// A call Go could not judge is never handed to the owner: a model that sends
+// it there only denies it.
+func TestPermission_ReviewIsNotHanded(t *testing.T) {
+	e := newTwinEnv(t)
+	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+		d := permDecision(PermissionAllow)
+		d.Handoff = watchman.HandoffOwnerOnly
+		return d, nil
+	}
+	reqID, itemID := e.permission("Write", "/srv/acme/notes.txt", false)
+	e.run()
+	it := e.item(itemID)
+	wantOutcome(t, it, OutcomeAnswered)
+	if it.Choice != PermissionDeny {
+		t.Fatalf("choice = %q, want deny", it.Choice)
+	}
+	e.wantPermission(reqID, db.PermissionDenied, askanswer.ByWatchman)
+	e.wantDenyLine(itemID, "Watchman: do not run this: /srv/acme/notes.txt. the owner runs tests freely")
+}
+
+// The verdict is read again after an allow; with another one the allow does
+// not stand.
+func TestPermission_ChangedVerdictIsNotAllowed(t *testing.T) {
+	moveTo := func(folder string) func(*twinEnv) {
+		return func(e *twinEnv) {
+			_, err := e.db.Exec(`UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, folder, e.session)
+			e.must(err)
+		}
+	}
+	// run is a request of a session in folder whose model allows it after
+	// meanwhile.
+	run := func(t *testing.T, folder, tool, summary string, meanwhile func(e *twinEnv)) (e *twinEnv, reqID, itemID int64) {
+		e = newTwinEnv(t)
+		e.withPermRun(&permRun{branches: []string{"feature/x"}})
+		moveTo(folder)(e)
+		e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+			meanwhile(e)
+			return permDecision(PermissionAllow), nil
+		}
+		reqID, itemID = e.permission(tool, summary, false)
+		e.run()
+		if e.decideCalls() != 1 {
+			t.Fatalf("Decide ran %d times, want once", e.decideCalls())
+		}
+		e.wantPermission(reqID, db.PermissionDenied, askanswer.ByWatchman)
+		return e, reqID, itemID
+	}
+	t.Run("pass to rewrite", func(t *testing.T) {
+		e, reqID, itemID := run(t, "/tmp/acme", "Bash", "rm -rf /tmp/acme/build", moveTo("/srv/acme"))
+		e.wantRewrite(reqID, itemID, rmTempText)
+	})
+	for name, file := range map[string]string{
+		"pass to review": "/srv/acme/a.go",
+		"review to pass": "/srv/other/a.go",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, _, itemID := run(t, "/srv/acme", "Edit", file, moveTo("/srv/other"))
+			it := e.item(itemID)
+			wantOutcome(t, it, OutcomeAnswered)
+			if it.Choice != "rewrite" || it.Rationale != db.GuardNotChecked || it.Error != errVerdictChanged {
+				t.Fatalf("item = %+v, want sent back as changed", it)
+			}
+			e.wantDenyLine(itemID, "Watchman: do not run this: "+file+". "+db.GuardNotChecked)
+		})
+	}
+	t.Run("the limits cannot be read any more", func(t *testing.T) {
+		e, _, itemID := run(t, "/tmp/acme", "Bash", "go test ./...", func(e *twinEnv) {
+			_, err := e.db.Exec(`DROP TABLE watchman_extra_limits`)
+			e.must(err)
+		})
+		it := e.item(itemID)
+		wantOutcome(t, it, OutcomeParked)
+		if it.ParkReason != reasonUnreadablePrefix+"the owner's limits" {
+			t.Fatalf("park reason = %q", it.ParkReason)
+		}
+	})
+}
+
+// The session's folders cannot be read: nobody knows what is allowed, so it
+// parks, a clipped request too.
+func TestPermission_UnreadableFoldersPark(t *testing.T) {
+	for _, clipped := range []bool{false, true} {
+		e := newTwinEnv(t)
+		reqID, _ := e.permission("Bash", "go test ./...", clipped)
+		req, err := e.db.GetPermissionRequest(reqID)
+		e.must(err)
+		req.TerminalSessionID = 9999
+		o, line, err := e.twin.decidePermission(context.Background(), db.WatchmanItem{}, req)
+		e.must(err)
+		if o.Outcome != OutcomeParked || !strings.HasPrefix(o.ParkReason, reasonUnreadablePrefix+"the session") || line != "" {
+			t.Fatalf("outcome = %+v, line %q; want parked as unreadable", o, line)
+		}
+	}
+}
+
+// The denied prompt is still the session's last state: the line waits until
+// the agent goes on, then it is typed once.
+func TestPermission_RewriteLineWaitsForThePrompt(t *testing.T) {
+	e := newTwinEnv(t)
+	reqID, itemID := e.permission("Bash", "rm -rf /tmp/acme-build", false)
+	e.agentState("approval")
+	e.run()
+	e.twin.DeliverHeld(context.Background())
+	if d := e.item(itemID).Delivery; d != askanswer.DeliveryHeld || e.port.delivered() != 0 {
+		t.Fatalf("delivery = %q with %d lines, want held and none", d, e.port.delivered())
+	}
+	e.wantRewrite(reqID, itemID, rmTempText)
+}
+
+// The line goes only into a session that is still handed over (WATCHMAN-04),
+// and none when the owner answered first.
+func TestPermission_RewriteLineIsNotTyped(t *testing.T) {
+	t.Run("taken back", func(t *testing.T) {
+		e := newTwinEnv(t)
+		e.port.onLive = e.disarm
+		reqID, itemID := e.permission("Bash", "rm -rf /tmp/acme-build", false)
+		e.run()
+		e.wantPermission(reqID, db.PermissionDenied, askanswer.ByWatchman)
+		e.promptGone()
+		if e.port.delivered() != 0 || e.item(itemID).Delivery != askanswer.DeliveryDropped {
+			t.Fatalf("%d lines typed, delivery %q", e.port.delivered(), e.item(itemID).Delivery)
+		}
+	})
+	t.Run("the owner first", func(t *testing.T) {
+		e := newTwinEnv(t)
+		e.withPermRun(&permRun{branches: []string{"feature/x"}})
+		var reqID int64
+		e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+			_, err := e.db.Exec(`UPDATE terminal_sessions SET folder_path = '/srv/acme' WHERE id = ?`, e.session)
+			e.must(err)
+			_, err = e.db.ClosePermissionRequest(reqID, db.PermissionAllowed, "iPhone", time.Now())
+			e.must(err)
+			return permDecision(PermissionAllow), nil
+		}
+		reqID, itemID := e.permission("Bash", "rm -rf /tmp/acme/build", false)
+		e.run()
+		it := e.item(itemID)
+		wantOutcome(t, it, OutcomeOwnerFirst)
+		if it.Choice != "" || it.Rationale != "" {
+			t.Fatalf("item = %+v, want no choice of Watchman's", it)
+		}
+		e.promptGone()
+		if e.port.delivered() != 0 {
+			t.Fatal("a line was typed though the owner answered first")
+		}
+	})
+}
+
+// The description is not part of the command Go judges, and the model still
+// reads it.
+func TestPermission_DescriptionIsNotJudged(t *testing.T) {
+	e := newTwinEnv(t)
+	e.withPermRun(&permRun{branches: []string{"feature/x"}})
+	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+		return permDecision(PermissionAllow), nil
+	}
+	summary := "for f in a b; do wc -l $f; done\n# Count the lines before gh pr merge\n# and the release"
+	reqID, _ := e.permission("Bash", summary, false)
+	e.run()
+	e.wantPermission(reqID, db.PermissionAllowed, askanswer.ByWatchman)
+	if !strings.HasSuffix(e.decided[0].Situation, summary) {
+		t.Fatalf("situation = %q, want the description in it", e.decided[0].Situation)
+	}
+}
+
+// A line of the description the shell would run is judged.
+func TestPermission_ShellTextInTheDescriptionIsJudged(t *testing.T) {
+	for _, summary := range []string{
+		"echo ${x:-\n# }; gh pr merge 5", "echo $(\n# ); gh pr merge 5", "echo $((\n# )); gh pr merge 5",
+		"(\n# ); gh pr merge 5", "echo `\n# `; gh pr merge 5",
+	} {
+		t.Run(summary, func(t *testing.T) {
+			e := newTwinEnv(t)
+			e.withPermRun(&permRun{branches: []string{"feature/x"}})
+			e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+				return permDecision(PermissionAllow), nil
+			}
+			reqID, itemID := e.permission("Bash", summary, false)
+			e.run()
+			if e.decideCalls() != 0 {
+				t.Fatalf("the model decided it: %+v", e.item(itemID))
+			}
+			e.wantPermission(reqID, db.PermissionDenied, askanswer.ByWatchman)
+		})
 	}
 }
 
@@ -219,6 +523,26 @@ func TestTwin_PermissionDenyWritesDecidedByWatchman(t *testing.T) {
 		t.Fatalf("choice = %q", it.Choice)
 	}
 	e.wantPermission(reqID, db.PermissionDenied, askanswer.ByWatchman)
+	e.wantDenyLine(itemID, "Watchman: do not run this: https://example.com/doc. the owner runs tests freely")
+}
+
+// The deny line has the command's first 120 characters on one line, without
+// its description and its secrets, and a reason when the model gave none.
+func TestPermission_DenyLine(t *testing.T) {
+	token := "ghp_" + strings.Repeat("a1", 18)
+	for _, c := range []struct{ name, summary, reason, want string }{
+		{"description left out", "go test \\\n  ./...\n# Run the tests", "Not now.\nLater.", "go test \\ ./.... Not now. Later."},
+		{"cut", "echo " + strings.Repeat("y", 300), "No.", "echo " + strings.Repeat("y", 115) + ". No."},
+		{"no reason", "go vet ./...", " ", "go vet ./.... " + db.GuardRefusedNoWhy},
+		{"secret", "echo " + token, "It prints " + token + ".", watchman.Redact("echo "+token) + ". " + watchman.Redact("It prints "+token+".")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := permissionDenyLine(&db.PermissionRequest{ToolName: "Bash", Summary: c.summary}, c.reason)
+			if want := "Watchman: do not run this: " + c.want; got != want || strings.Contains(got, token) {
+				t.Fatalf("line = %q, want %q", got, want)
+			}
+		})
+	}
 }
 
 func TestTwin_PermissionHandoffDeniesHanded(t *testing.T) {
@@ -233,6 +557,10 @@ func TestTwin_PermissionHandoffDeniesHanded(t *testing.T) {
 	e.run()
 	wantOutcome(t, e.item(itemID), OutcomeHanded)
 	e.wantPermission(reqID, db.PermissionDenied, askanswer.ByWatchman)
+	e.promptGone()
+	if e.port.delivered() != 0 {
+		t.Fatal("a line was typed on a request the owner decides")
+	}
 }
 
 // The Mac answers while the model runs: its CAS wins, the twin writes
@@ -394,6 +722,16 @@ func TestTwin_PermissionParksWhileLearning(t *testing.T) {
 	e.wantPermission(reqID, db.PermissionDenied, askanswer.ByWatchman)
 }
 
+// What Go sends back for the agent alone waits for no learning.
+func TestPermission_RewriteWhileLearning(t *testing.T) {
+	e := newTwinEnv(t)
+	_, err := e.db.Exec(`UPDATE watchman_workbenches SET learned_through = NULL WHERE workbench_id = ?`, e.wb)
+	e.must(err)
+	reqID, itemID := e.permission("Bash", "rm -rf /tmp/acme-build", false)
+	e.run()
+	e.wantRewrite(reqID, itemID, rmTempText)
+}
+
 // The session was deleted with its requests: the item goes.
 func TestTwin_PermissionRequestGoneDropsItem(t *testing.T) {
 	e := newTwinEnv(t)
@@ -524,16 +862,135 @@ func TestTwin_PermissionLiveReadsForBranchCommands(t *testing.T) {
 	}
 }
 
-// The twin is strict: a PR body heredoc that the guard lets through is
-// parked for the owner, the model never asked.
-func TestTwin_PermissionHeredocBodyParks(t *testing.T) {
+// The twin knows the user's scratch and temporary folders: such a request is
+// the model's, not parked.
+func TestTwin_PermissionScratchReachesTheModel(t *testing.T) {
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
+	for tool, summary := range map[string]string{
+		"Write": filepath.Join(temp, "a.txt"),
+		"Bash":  fmt.Sprintf("rm -rf /tmp/claude-%d/acme/s/scratchpad/wt-twin-test-none", os.Getuid()),
+	} {
+		e := newTwinEnv(t)
+		e.withPermRun(&permRun{branches: []string{"feature/x"}})
+		e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+			return permDecision(PermissionAllow), nil
+		}
+		reqID, itemID := e.permission(tool, summary, false)
+		e.run()
+		wantOutcome(t, e.item(itemID), OutcomeAnswered)
+		e.wantPermission(reqID, db.PermissionAllowed, askanswer.ByWatchman)
+	}
+}
+
+// A PR body is a message, not a command: its words park nothing.
+func TestTwin_PermissionHeredocBodyReachesTheModel(t *testing.T) {
 	e := newTwinEnv(t)
 	e.withPermRun(&permRun{branches: []string{"feature/x"}})
+	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+		return permDecision(PermissionAllow), nil
+	}
 	reqID, itemID := e.permission("Bash", "gh pr create --title \"Fix\" --body \"$(cat <<'EOF'\nmerge it into feature/x after the review\nEOF\n)\"", false)
 	e.run()
-	wantOutcome(t, e.item(itemID), OutcomeParked)
-	e.wantPermission(reqID, db.PermissionDenied, askanswer.ByWatchman)
-	if e.decideCalls() != 0 {
-		t.Fatal("Decide ran on a hidden shape")
+	wantOutcome(t, e.item(itemID), OutcomeAnswered)
+	e.wantPermission(reqID, db.PermissionAllowed, askanswer.ByWatchman)
+	if e.decideCalls() != 1 {
+		t.Fatalf("Decide ran %d times, want once", e.decideCalls())
 	}
+}
+
+// What the agent does instead of a denied call reaches it over a failed read
+// and a restart of the daemon, once, and only while the session is handed over.
+func TestPermission_DeniedLineIsKept(t *testing.T) {
+	const command = "rm -rf /tmp/acme-build"
+	ctx := context.Background()
+	restart := func(e *twinEnv) {
+		e.twin.d.Answerer = askanswer.New(askanswer.Deps{DB: e.db, Sessions: e.port})
+		e.twin = NewTwin(e.twin.d)
+	}
+	prompt := func(t *testing.T) (*twinEnv, int64) {
+		e := newTwinEnv(t)
+		_, item := e.permission("Bash", command, false)
+		e.agentState("approval")
+		e.run()
+		if e.port.delivered() != 0 {
+			t.Fatal("typed into the prompt")
+		}
+		return e, item
+	}
+	once := func(e *twinEnv, item int64, text string) {
+		e.t.Helper()
+		e.wantDenyLine(item, text)
+		for range 2 {
+			e.twin.DeliverHeld(ctx)
+			e.twin.DeliverLines(ctx)
+			restart(e)
+		}
+		if e.port.delivered() != 1 {
+			e.t.Fatalf("lines = %q, want one", e.lines())
+		}
+	}
+	t.Run("no restart", func(t *testing.T) {
+		e, item := prompt(t)
+		e.agentState("working")
+		e.twin.DeliverLines(ctx)
+		if e.port.delivered() != 0 {
+			t.Fatal("the retry of the held line types it")
+		}
+		once(e, item, rmTempText)
+	})
+	t.Run("a restart", func(t *testing.T) {
+		e, item := prompt(t)
+		restart(e)
+		e.agentState("working")
+		e.twin.DeliverLines(ctx)
+		once(e, item, rmTempText)
+	})
+	t.Run("a restart while it was typed", func(t *testing.T) {
+		e, item := prompt(t)
+		_, err := e.db.Exec(`UPDATE watchman_lines SET delivery = 'sending', delivered_at = ?`, time.Now().UTC().Format(time.RFC3339))
+		e.must(err)
+		restart(e)
+		e.agentState("working")
+		e.twin.DeliverLines(ctx)
+		once(e, item, "If you have not seen this yet: "+rmTempText)
+	})
+	t.Run("a failed read", func(t *testing.T) {
+		e, item := prompt(t)
+		_, err := e.db.Exec(`ALTER TABLE watchman_arming RENAME TO gone`)
+		e.must(err)
+		e.promptGone()
+		e.twin.DeliverLines(ctx)
+		_, err = e.db.Exec(`ALTER TABLE gone RENAME TO watchman_arming`)
+		e.must(err)
+		if e.port.delivered() != 0 {
+			t.Fatal("typed though nobody knows whether the session is handed over")
+		}
+		e.twin.DeliverLines(ctx)
+		once(e, item, rmTempText)
+	})
+	t.Run("lost after it was typed", func(t *testing.T) {
+		e, _ := prompt(t)
+		e.twin.DeliverLines(ctx) // as the daemon's first pass
+		e.port.outcome, e.port.reason = askanswer.DeliverNoSession, askanswer.DeliverLostAfterPaste
+		e.promptGone()
+		e.port.outcome, e.port.reason = "", ""
+		e.twin.DeliverLines(ctx)
+		e.twin.DeliverLines(ctx)
+		if e.port.delivered() != 1 {
+			t.Fatalf("lines = %q: typed again at once", e.lines())
+		}
+	})
+	t.Run("taken back meanwhile", func(t *testing.T) {
+		e, _ := prompt(t)
+		e.disarm()
+		restart(e)
+		e.agentState("working")
+		e.twin.DeliverLines(ctx)
+		e.arm()
+		e.twin.DeliverLines(ctx)
+		if e.port.delivered() != 0 {
+			t.Fatalf("lines = %q", e.lines())
+		}
+	})
 }

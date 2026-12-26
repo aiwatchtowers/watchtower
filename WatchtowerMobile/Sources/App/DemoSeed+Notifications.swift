@@ -28,6 +28,7 @@ extension DemoSeed {
                      "Stopped, finished, a goal reached or a check-in.", true, true, true),
             DemoKind("agent.session_failed", "agents", "Session failed", "", true, true, true),
             DemoKind("agent.target_done", "agents", "Target done", "", true, true, false),
+            DemoKind("agent.task_needs_you", "agents", "Task needs you", "", true, true, false),
             DemoKind("agent.action_approval", "agents", "Action awaits approval", "", true, true, false),
             DemoKind("agent.chat_answer", "agents", "Chat answer ready", "", false, true, true),
             DemoKind("meeting.reminder", "meetings", "Meeting reminder", "", true, true, false),

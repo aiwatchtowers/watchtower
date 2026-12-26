@@ -349,6 +349,9 @@ final class TerminalCenter {
     /// Every process exit too, by session row id, for a subscriber that
     /// outlives the workbench view model (`AutomationSessionCenter`).
     @ObservationIgnored var onRowExit: ((_ id: Int64) -> Void)?
+    /// A row's process was launched here, or a live run of it adopted from
+    /// the session host. One subscriber.
+    @ObservationIgnored var onRowRunning: ((_ row: TerminalSession) -> Void)?
     /// A ⌘-clicked `path:line` in a workbench session's terminal, resolved
     /// inside its folder (`TerminalPathLinks`): workbench id, session id,
     /// location.
@@ -972,6 +975,7 @@ final class TerminalCenter {
         process.start(.make(shell: shell(), folder: session.folderPath, mode: mode, rowID: session.id, codex: codex, setup: setup,
                             automationRunID: runMarked ? session.automationRunID : nil,
                             originEnvironment: runMarked ? session.agentOriginEnvironment : []))
+        onRowRunning?(session)
     }
 
     /// Registers `process` as the row's current run, `.running` from
@@ -1064,6 +1068,7 @@ final class TerminalCenter {
         // cursor: a saved prompt ending in `\` makes the owner's Return a line break (#2386 N1).
         if !process.hostDelivers { drafts[session.id, default: DraftModel()].markUnknown() }
         process.attach(info)
+        if !info.exited { onRowRunning?(session) }
     }
 
     /// Sorts out what the host listed at launch against the rows that still

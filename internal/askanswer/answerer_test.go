@@ -635,6 +635,34 @@ func TestAnswerer_HeldLineDroppedByItsCheck(t *testing.T) {
 	}
 }
 
+// A held line reports how it ended, once; the first try's end is the
+// caller's return value alone.
+func TestAnswerer_DeliverLineTrackedReportsTheHeldLine(t *testing.T) {
+	e := newEnv(t)
+	s := e.seedAsk()
+	e.port.start(s.session)
+	var got []string
+	done := func(d string) { got = append(got, d) }
+	ctx := context.Background()
+	if d, _ := e.a.DeliverLineTracked(ctx, s.session, "one", nil, done); d != DeliverySubmitted || len(got) != 0 {
+		t.Fatalf("delivery = %q, reported %q; want submitted and nothing reported", d, got)
+	}
+	e.hooksReport(s.session, "approval")
+	if d, _ := e.a.DeliverLineTracked(ctx, s.session, "two", nil, done); d != DeliveryHeld {
+		t.Fatalf("delivery = %q, want held", d)
+	}
+	e.a.DeliverHeld(ctx)
+	if len(got) != 0 {
+		t.Fatalf("reported %q while still held", got)
+	}
+	e.hooksReport(s.session, "waiting")
+	e.a.DeliverHeld(ctx)
+	e.a.DeliverHeld(ctx)
+	if len(got) != 1 || got[0] != DeliverySubmitted {
+		t.Fatalf("reported %q, want one submitted", got)
+	}
+}
+
 // A one-shot line the session cannot take now (a permission prompt) comes
 // back held and is dropped: a later delivery pass sends nothing.
 func TestAnswerer_DeliverLineOnceNeverQueued(t *testing.T) {

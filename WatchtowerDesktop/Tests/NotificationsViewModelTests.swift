@@ -47,7 +47,7 @@ final class NotificationsViewModelTests: XCTestCase {
         XCTAssertEqual(vm.state?.categories.map(\.title), [
             "Agents & Workbench", "Meetings", "Briefing & Decisions", "Automations", "Targets", "Account & System"
         ])
-        XCTAssertEqual(vm.kinds(in: "agents").count, 7)
+        XCTAssertEqual(vm.kinds(in: "agents").count, 8)
         XCTAssertEqual(tower.calls(.notificationsGet).count, 1)
         XCTAssertNil(vm.writeError)
     }

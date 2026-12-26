@@ -17,7 +17,7 @@ import (
 // hiddenStatusRefusal share it.
 var HiddenStatusHints = map[string]string{
 	"in_review": "go straight to done once the review passes",
-	"blocked":   "leave it in_progress; the open ask already shows the owner what waits",
+	"blocked":   "leave it in_progress and send the `blocked` field with it: who can unblock it, the step and why; the owner's panel shows the step",
 }
 
 // hiddenStatusRefusal is the refusal of status on a board that turned it
@@ -51,7 +51,7 @@ func resolveTargetColumn(d *db.DB, t *db.Target, a updateTargetArgs) (*columnMov
 	}
 	if a.Column == nil {
 		if def.IsHidden(a.Status) {
-			return nil, hiddenStatusRefusal(a.Status)
+			return nil, hiddenMoveRefusal(a.Status, a)
 		}
 		return nil, nil
 	}
@@ -73,7 +73,7 @@ func resolveTargetColumn(d *db.DB, t *db.Target, a updateTargetArgs) (*columnMov
 		mv.status, mv.columnID = status, id
 	}
 	if (a.Status != "" || name != "") && def.IsHidden(mv.status) {
-		return nil, hiddenStatusRefusal(mv.status)
+		return nil, hiddenMoveRefusal(mv.status, a)
 	}
 	mv.same = mv.status == t.Status && sameColumn(stored, mv.columnID)
 	return &mv, nil

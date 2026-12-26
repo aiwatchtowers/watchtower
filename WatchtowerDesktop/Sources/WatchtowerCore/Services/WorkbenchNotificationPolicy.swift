@@ -5,6 +5,8 @@ package enum WorkbenchNoticeKind: String, Codable, Sendable {
     /// The agent filed an owner ask (spec 2026-10-03 Part 8).
     case askOpened
     case targetDone
+    /// A blocked task started to need the owner (#1397).
+    case taskNeedsYou
     /// A write the agent proposed from the workbench terminal that only the
     /// owner can approve (a Slack send, DEV-06) — the card is in the Inbox.
     case actionAwaitsApproval
@@ -103,6 +105,23 @@ package enum WorkbenchNotificationPolicy {
         }
     }
 
+    /// A blocked task that needs the owner, as the daemon stamped it
+    /// (`targets.needs_owner_at`): one stamp per block.
+    package struct OwnerNeed: Codable, Equatable, Sendable {
+        package let since: String
+        package let question: String
+        /// The block is from before blocks were stamped (it has no
+        /// `blocked_at`, and no command was stopped on it since): the daemon
+        /// stamps all of those after the update, and none is news.
+        package let isOld: Bool
+
+        package init(since: String, question: String, isOld: Bool = false) {
+            self.since = since
+            self.question = question
+            self.isOld = isOld
+        }
+    }
+
     /// One project's state at a poll. `questions` holds only the agent root
     /// comments past the previous watermark, `pendingActions` only the
     /// pending proposals past `lastActionID`; `ownerTouched` what the owner
@@ -125,6 +144,10 @@ package enum WorkbenchNotificationPolicy {
         /// had seen is unknown, so none is announced from it (the `reviewKnown`
         /// precedent). Not encoded — every snapshot written now knows.
         package var asksKnown: Bool
+        /// The tasks that need the owner, by target. One is announced when
+        /// its stamp first shows; empty in a snapshot persisted before the
+        /// stamps were read, since only old blocks were stamped by then.
+        package var needsOwner: [Int64: OwnerNeed]
         package var ownerTouched: Set<WorkbenchSubject>
 
         package init(
@@ -137,7 +160,8 @@ package enum WorkbenchNotificationPolicy {
             openAsks: [Int64: OpenAsk] = [:],
             asksKnown: Bool = true,
             lastActionID: Int64 = 0,
-            pendingActions: [PendingAction] = []
+            pendingActions: [PendingAction] = [],
+            needsOwner: [Int64: OwnerNeed] = [:]
         ) {
             self.projectID = projectID
             self.projectName = projectName
@@ -148,6 +172,7 @@ package enum WorkbenchNotificationPolicy {
             self.targets = targets
             self.openAsks = openAsks
             self.asksKnown = asksKnown
+            self.needsOwner = needsOwner
             self.ownerTouched = ownerTouched
         }
 
@@ -172,12 +197,15 @@ package enum WorkbenchNotificationPolicy {
             copy.openAsks = openAsks.mapValues {
                 OpenAsk(title: ContentDigest.of($0.title), sessionID: $0.sessionID, kind: $0.kind)
             }
+            copy.needsOwner = needsOwner.mapValues {
+                OwnerNeed(since: $0.since, question: ContentDigest.of($0.question), isOld: $0.isOld)
+            }
             return copy
         }
 
         private enum CodingKeys: String, CodingKey {
             case projectID, projectName, lastAgentCommentID, lastActionID, pendingActions
-            case questions, targets, openAsks, ownerTouched
+            case questions, targets, openAsks, needsOwner, ownerTouched
         }
 
         package init(from decoder: Decoder) throws {
@@ -197,6 +225,7 @@ package enum WorkbenchNotificationPolicy {
             let asks = try c.decodeIfPresent([Int64: OpenAsk].self, forKey: .openAsks)
             openAsks = asks ?? [:]
             asksKnown = asks != nil
+            needsOwner = try c.decodeIfPresent([Int64: OwnerNeed].self, forKey: .needsOwner) ?? [:]
             ownerTouched = try c.decode(Set<WorkbenchSubject>.self, forKey: .ownerTouched)
         }
 
@@ -211,6 +240,7 @@ package enum WorkbenchNotificationPolicy {
             coalesce(questions(previous, current), kind: .agentAsks, in: current),
             coalesce(opened.map(\.notice), kind: .askOpened, in: current, summary: askSummaryTitle(opened.map(\.ask))),
             coalesce(doneTargets(previous, current), kind: .targetDone, in: current),
+            coalesce(ownerNeeds(previous, current), kind: .taskNeedsYou, in: current),
             coalesce(proposedActions(previous, current), kind: .actionAwaitsApproval, in: current)
         ].flatMap { $0 }
     }
@@ -260,6 +290,26 @@ package enum WorkbenchNotificationPolicy {
         }
     }
 
+    /// The most of a task's name in a notice's title.
+    private static let nameLimit = 60
+
+    /// A block whose stamp the previous poll did not see. Go stamps no block
+    /// that is an ask: that has its own notice. The title and the body read
+    /// on as one sentence, "<task> needs you: <question>"; both are an
+    /// agent's text, so what hides in them is shown. A long name is cut, so
+    /// the banner has room for the words after it.
+    private static func ownerNeeds(_ previous: Snapshot, _ current: Snapshot) -> [WorkbenchNotice] {
+        current.needsOwner.sorted { $0.key < $1.key }.compactMap { id, need in
+            guard !need.isOld, previous.needsOwner[id]?.since != need.since, let target = current.targets[id] else { return nil }
+            let name = HiddenCharacters.visible(target.title)
+            return notice(.taskNeedsYou, current,
+                          title: "\(name.count > nameLimit ? name.prefix(nameLimit) + "…" : name) needs you:",
+                          body: String(HiddenCharacters.visible(need.question).prefix(200)),
+                          route: WorkbenchRoute(projectID: current.projectID, pane: .task, subjectID: id),
+                          key: "\(id)-\(need.since)")
+        }
+    }
+
     /// A proposal the workbench session filed since the previous poll that
     /// still waits for the owner. The card lives in the Inbox → Actions strip.
     private static func proposedActions(_ previous: Snapshot, _ current: Snapshot) -> [WorkbenchNotice] {
@@ -294,6 +344,7 @@ package enum WorkbenchNotificationPolicy {
         case .agentAsks: "\(count) agent questions"
         case .askOpened: "Waiting for you (\(count))"
         case .targetDone: "\(count) targets done"
+        case .taskNeedsYou: "\(count) tasks need you"
         case .actionAwaitsApproval: "\(count) proposals await your approval"
         }
     }

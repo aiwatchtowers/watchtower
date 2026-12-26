@@ -475,9 +475,22 @@ var cliNoContentCommands = map[string]bool{
 	"watchman arm":                    true, // arming state and the arm sheet's estimate only
 	"watchman backtest":               true,
 	"watchman disarm":                 true,
+	"watchman block ask":              true, // a status line about the owner's own task
+	"watchman block cant":             true,
+	"watchman block done":             true,
+	"watchman block go-on":            true,
+	"watchman block keep":             true,
+	"watchman block send":             true,
+	"watchman block show":             true, // the board target's step and question, as watchman progress
+	"watchman block unblock":          true,
 	"watchman goal draft":             true, // a draft of the owner's own target or session text; writes nothing
 	"watchman goal get":               true, // the owner's goal and criteria, the judge's verdicts on the session's own work
 	"watchman goal set":               true, // as goal get
+	"watchman guard allow":            true, // a status line about the agent's stopped command
+	"watchman guard deny":             true,
+	"watchman guard push-check":       true, // a verdict for the pre-push hook
+	"watchman guard retry":            true,
+	"watchman guard show":             true, // the agent's stopped command, as watchman progress
 	"watchman instruct":               true, // the owner's own instruction, echoed back
 	"watchman learn":                  true,
 	"watchman limits add":             true, // the owner's own extra limits

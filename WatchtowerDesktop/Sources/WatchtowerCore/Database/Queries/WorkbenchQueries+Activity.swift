@@ -3,9 +3,18 @@ import Foundation
 import GRDB
 
 extension WorkbenchQueries {
+    /// Whether something may hold `target`: it is blocked, or open with a step of its agent (the owner turned the Blocked
+    /// column off). Go's `TargetHeldSQL` decides; this only saves asking it.
+    package static func mayBeBlocked(_ db: Database, target: Int64) throws -> Bool {
+        try Bool.fetchOne(db, sql: """
+            SELECT status = 'blocked' OR (blocked_who != '' AND status NOT IN ('done', 'dismissed')) FROM targets WHERE id = ?
+            """, arguments: [target]) ?? false
+    }
+
     /// What the notification policy compares between polls (spec §6.5).
     /// `questions` = agent root comments on targets with id > the watermark;
     /// `openAsks` = the workbench's `owner_asks` still `open`;
+    /// `needsOwner` = the tasks the daemon stamped as the owner's to unblock;
     /// `ownerTouched` = the done targets the owner's own write closed, read
     /// from the history actor (`WorkbenchOwnerNoticePolicy`).
     package static func activitySnapshot(
@@ -29,8 +38,27 @@ extension WorkbenchQueries {
             )
         }
         var targets: [Int64: WorkbenchNotificationPolicy.TargetState] = [:]
-        for row in try Row.fetchAll(db, sql: "SELECT id, text, status FROM targets WHERE project_id = ?", arguments: [project.id]) {
+        var needsOwner: [Int64: WorkbenchNotificationPolicy.OwnerNeed] = [:]
+        // An old block has no `blocked_at`. A command stopped on it since is news all the same; its guard_key came with
+        // the stamps, so a stop with one is never from before them. By its branch it is the only blocked task's there: of
+        // several blocked before it, it holds none (Go's `ownersOf`).
+        for row in try Row.fetchAll(db, sql: """
+            SELECT t.id, t.text, t.status, t.needs_owner_at, t.needs_owner_text,
+                t.needs_owner_at IS NOT NULL AND t.blocked_at IS NULL AND NOT EXISTS (
+                    SELECT 1 FROM watchman_items i
+                    WHERE i.workbench_id = t.project_id AND i.kind = 'guard' AND i.outcome = 'parked' AND i.guard_key != ''
+                      AND i.owner_done_at IS NULL AND i.pass_used_at IS NULL
+                      AND datetime(i.created_at) <= datetime(t.needs_owner_at)
+                      AND (i.target_id = t.id OR i.guard_branch != '' AND i.guard_branch = t.branch AND NOT EXISTS (
+                          SELECT 1 FROM targets o WHERE o.project_id = t.project_id AND o.id != t.id AND o.branch = t.branch
+                            AND (o.status = 'blocked' OR o.blocked_who != '' AND o.status NOT IN ('done', 'dismissed'))))
+                ) AS is_old
+            FROM targets t WHERE t.project_id = ?
+            """, arguments: [project.id]) {
             targets[row["id"]] = .init(title: row["text"], status: row["status"])
+            if let since: String = row["needs_owner_at"] {
+                needsOwner[row["id"]] = .init(since: since, question: row["needs_owner_text"], isOld: row["is_old"])
+            }
         }
         // Read raw, not as `OwnerAsk`: one undecodable payload must not
         // stop the workbench's notices.
@@ -67,7 +95,7 @@ extension WorkbenchQueries {
                 newestActors: try newestStatusActors(db, projectID: project.id)
             ),
             openAsks: asks,
-            lastActionID: lastAction, pendingActions: pending
+            lastActionID: lastAction, pendingActions: pending, needsOwner: needsOwner
         )
     }
 

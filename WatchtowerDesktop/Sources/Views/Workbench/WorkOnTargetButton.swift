@@ -12,6 +12,8 @@ struct WorkOnTargetButton: View {
     let compact: Bool
     /// A card shows it on hover and when selected; hidden it takes no clicks.
     let isVisible: Bool
+    /// The labelled button is the panel's main one, unless a blocked task's card has that.
+    var isMain = true
     @Environment(AppState.self) private var appState
 
     var body: some View {
@@ -33,6 +35,8 @@ struct WorkOnTargetButton: View {
         Group {
             if compact {
                 button.buttonStyle(.borderless)
+            } else if !isMain {
+                button.buttonStyle(.kitSecondary)
             } else {
                 button.buttonStyle(.borderedProminent)
             }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/watchmangoal"
 )
 
 // EntryKind is what a feed entry shows.
@@ -131,7 +132,7 @@ func feedWatchman(ctx context.Context, d *db.DB, wb int64, cutoff time.Time, sin
 		FROM (
 			SELECT id, 'item' AS source, COALESCE(session_id, 0) AS session_id, COALESCE(target_id, 0) AS target_id,
 				COALESCE(decided_at, created_at) AS at,
-				kind, state, outcome, question, choice, rationale, park_reason, unsure, feedback, '' AS decision, '' AS why
+				kind, state, outcome, question, `+db.WatchmanShownChoiceSQL+` AS choice, rationale, park_reason, unsure, feedback, '' AS decision, '' AS why
 			FROM watchman_items WHERE workbench_id = ?
 			UNION ALL
 			SELECT id, 'decision', COALESCE(session_id, 0), COALESCE(target_id, 0), created_at, '', '', '', '', '', '', '', 0, '', decision, why
@@ -152,6 +153,11 @@ func feedWatchman(ctx context.Context, d *db.DB, wb int64, cutoff time.Time, sin
 		if err := rows.Scan(&it.ID, &it.Source, &session, &target, &title, &at, &it.Kind, &it.State, &it.Outcome, &it.Question,
 			&it.Choice, &it.Rationale, &it.ParkReason, &it.Unsure, &it.Feedback, &it.Decision, &it.Why); err != nil {
 			return nil, fmt.Errorf("reading a twin item of workbench %d: %w", wb, err)
+		}
+		if it.Kind == "guard" {
+			// The phone gets the limit and the tool, never the command, which
+			// the model's reason may quote.
+			it.Question, it.Rationale = watchmangoal.GuardText(it.Question), ""
 		}
 		if it.At, err = parseStamp(at); err != nil {
 			return nil, err

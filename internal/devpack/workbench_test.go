@@ -150,12 +150,13 @@ func TestWorkbenchSkill_AsksReplaceDocuments(t *testing.T) {
 // the order design, spec, plan; v30: spec 2026-12-13 agent bus, channels,
 // claims and wakes; v31: spec 2026-12-17, a short body with rare sections
 // read on demand through load_skill; v32: #3123, the body shrinks to 14,000
-// characters and the full wording joins the on-demand sections).
+// characters and the full wording joins the on-demand sections; v33: #1397, a
+// blocked target names its step).
 func TestWorkbenchSkill_TeachesFinishingASession(t *testing.T) {
 	_, body := WorkbenchSkill()
 	content := string(body)
-	if !strings.Contains(content, "\n"+MarkerKey+": v32\n") {
-		t.Fatalf("the skill must carry %s: v32", MarkerKey)
+	if !strings.Contains(content, "\n"+MarkerKey+": v33\n") {
+		t.Fatalf("the skill must carry %s: v33", MarkerKey)
 	}
 	start := strings.Index(content, "## Finishing a session")
 	if start < 0 {

@@ -36,6 +36,8 @@ package enum WatchmanJournalCopy {
     package static let emptySessionHint = "Pick \(scopeAll) above to see every session."
     package static let loading = "Reading the journal…"
     package static let readFailed = "Couldn't read the journal. The decisions are stored; nothing was lost."
+    /// Decide on a blocked task opened the whole journal instead of its question.
+    package static func questionUnreadable(_ reason: String) -> String { "Could not open the question: \(reason)" }
     package static let retry = "Retry"
 
     package static func deciding(_ question: String) -> String {
@@ -89,6 +91,7 @@ package enum WatchmanJournalCopy {
 
     /// The night list's second line.
     package static func nightListLine(_ night: WatchmanNight, live: Bool) -> String {
+        if night.hasOnlyCommands { return "\(night.items.count) \(night.items.count == 1 ? "command" : "commands")" }
         let counts = WatchmanNightCounts(night)
         if live { return "In progress · \(counts.decided) decided so far" }
         var parts = ["\(counts.decided) decided"]
@@ -150,7 +153,48 @@ package enum WatchmanJournalCopy {
         if item.outcome == "handed" {
             return "Handed to you: \(oneLine(item.rationale.isEmpty ? item.choice : item.rationale))"
         }
+        if item.isGuard { return guardReason(item) }
         return item.parkReason.isEmpty ? "Parked" : "Parked: \(oneLine(item.parkReason))"
+    }
+
+    /// What each limit of the guard is about, by the name `park_reason` stores: Go's `watchmanblock.limitWords`
+    /// (`WatchmanJournalCopyTests` compares them), and the two that are Watchman's own to check.
+    package static let limitWords = [
+        "main_ref": "a change of the main branch or a merge",
+        "tag": "a change of a version tag",
+        "release": "a change of a release",
+        "testflight": "a build sent to TestFlight",
+        "force_push": "a change of a branch's history",
+        "reset_shared": "a change of a branch's history",
+        "send_pack": "a push that skips the checks",
+        "delete_outside": "a delete outside the project",
+        "outward": "something other people see",
+        "standing_grant": "a change of the agent's own permissions",
+        "key_files": "a file with keys or passwords",
+        "system_files": "a change of a system file",
+        "owner": "a command on your stop list",
+        "unreadable": "a command that could not be read",
+        "outside_folder": "a file outside the project"
+    ]
+    package static let stoppedByGuard = "Stopped by the guard"
+
+    /// A stopped command's reason in plain words, never a limit's stored name.
+    private static func guardReason(_ item: WatchmanItem) -> String {
+        let reason = oneLine(item.parkReason)
+        if let words = limitWords[reason] { return "Parked: \(words)" }
+        // A sentence is Watchman's own ("Watchman cannot check commands"), and its title may say it already.
+        guard reason.contains(" ") else { return stoppedByGuard }
+        return oneLine(item.question).hasPrefix(reason) ? stoppedByGuard : "Parked: \(reason)"
+    }
+
+    /// The call of a guard's input it could not read, as Go stores it (`runWatchmanGuard`).
+    package static let unreadInput = "the hook input or the owner's limits could not be read"
+
+    /// A stop that waits, without Go's "<limit> — " before the call.
+    private static func waitingGuardTitle(_ item: WatchmanItem, _ line: String) -> String {
+        guard !item.parkReason.isEmpty, line.hasPrefix("\(item.parkReason) — ") else { return line }
+        let call = String(line.dropFirst(item.parkReason.count + 3))
+        return call.hasSuffix(unreadInput) ? "Watchman could not read a command or your limits" : call
     }
 
     /// A stall card's title (tuning spec §4b): the session, "#41 Ship task 3
@@ -192,6 +236,7 @@ package enum WatchmanJournalCopy {
     /// What became of the decision (phase 2 tracks the decision only, not
     /// a merge: a v1 limit).
     package static func outcome(_ item: WatchmanItem) -> String {
+        if let title = item.guardTitle { return title }
         if item.delivery == "no_session" { return sessionEnded }
         if let line = lineOutcome(item) { return line }
         switch item.outcome {
@@ -207,6 +252,17 @@ package enum WatchmanJournalCopy {
             if item.kind == "relevance" { return closedTask(item) }
             return item.kind == "drive" ? "Target finished" : "Answered in the session"
         }
+    }
+
+    /// The Mac journal's line on a stopped command: what became of it and,
+    /// refused or not checked, why. Only there: the reason may quote the
+    /// command, so the phone, the goal chat and the timeline have the title
+    /// alone.
+    package static func commandNote(_ item: WatchmanItem) -> String {
+        let title = outcome(item)
+        guard item.isGuard, item.choice == "deny" else { return title }
+        let reason = oneLine(item.errorText.isEmpty ? item.rationale : item.errorText)
+        return reason.isEmpty ? title : "\(title): \(reason)"
     }
 
     /// An answer or a review round whose line has not reached the session
@@ -262,7 +318,10 @@ package enum WatchmanJournalCopy {
     /// The card's question line: its first line, or the kind when Watchman stored none.
     package static func question(_ item: WatchmanItem) -> String {
         let line = oneLine(item.question)
-        return line.isEmpty ? kindName(item.kind).capitalizedFirst : line
+        if line.isEmpty { return kindName(item.kind).capitalizedFirst }
+        // A stopped command's names the command.
+        guard item.isGuard else { return line }
+        return HiddenCharacters.visible(item.waitsForOwner ? waitingGuardTitle(item, line) : line)
     }
 
     // MARK: Feedback (OK, Correct…, Open session, check done)
@@ -377,6 +436,9 @@ package enum WatchmanJournalCopy {
     package static func time(_ date: Date, calendar: Calendar) -> String {
         format(date, "HH:mm", calendar)
     }
+
+    /// "9 Dec".
+    package static func day(_ date: Date, calendar: Calendar) -> String { format(date, "d MMM", calendar) }
 
     // MARK: - Private
 

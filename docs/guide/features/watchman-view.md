@@ -43,14 +43,16 @@ On the iPhone the chat needs the phone's grants. Messaging, stopping, closing a 
 Each decision Watchman makes shows in the chat as one line with **OK** and **Correct…**, as in the journal. Press **OK** and the line reads **✓ OK'd** at once. The line under the chat says what the agent is doing now.
 
 ### The side panel
-- **Goal**, with its target's link. The line under it ("Working", the criteria met, the tasks merged) opens Progress.
-- **Done when · 2/5**, with **Edit**: each criterion as met, not met or open. Click one for why, its evidence and its history.
+- **Goal**, with its target's link. Under it are two bars, and a press on either opens Progress. The first has one step per criterion: green met, red not met, grey open. The second has all tasks, coloured by stage, with the counts below: merged, in review, coding, needs you, waiting and planned.
+- **Done when**, with **Edit**: each criterion as met, not met or open. Click one for why, its evidence and its history.
+- **In work**, with **Report**: the tasks that move now, those that need you first. A blocked task shows [what to do](watchman-blocked.md#unblock-a-task). Click a task, here or in the lists below, for what its agent does now, its review rounds and **Diff ›**.
+- **Next**: the first three planned tasks; "15 more ›" shows the rest.
+- **22 merged**: **Show ›** lists the finished tasks.
 - **Decisions**, with **Journal ›**: Watchman's latest decisions, the newest marked "new". Click one for the question, the answer, how sure it was, and **In chat ›**.
-- **Plan**, with **Report ›**: the tasks under the goal, with their stage. Click one for what its agent does now, its review rounds and **Diff ›**.
 - **Merging**: who merges, set per project (**Project ›**).
 
 ### Progress
-The line under the goal opens the whole picture: the counters, a table of tasks by stage (plan, code, review, merged) with each task's review rounds, and today's timeline (status changes, criteria, Watchman's decisions, merges). **‹ Chat** goes back.
+A press on either bar under the goal opens the whole picture: the counters, a table of tasks by stage (plan, code, review, merged) with each task's review rounds, and today's timeline (status changes, criteria, Watchman's decisions, merges). **‹ Chat** goes back.
 
 ### Goal reached
 When every criterion is met, Watchman stops, gives the session back and posts a report in the chat: the criteria, the tasks merged, its decisions, and what is left for you (for example, merging the umbrella into main). **Finish session** cleans the session up, **New goal…** hands it over again, **Progress ›** shows how it got there. The view stays as it is after a restart, so you can read the report before you go back to the terminal.
@@ -79,5 +81,6 @@ A session handed over with a goal opens a Watchman chat on the phone, with the g
 <!-- learn: none -->
 - [Watchman](watchman.md)
 - [Watchman finishes the target](watchman-finish.md)
+- [Stopped commands and blocked tasks](watchman-blocked.md)
 
 For developers: docs/features/watchman.md

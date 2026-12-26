@@ -21,6 +21,7 @@ enum NotificationsShotFixtures {
         .agentSessionStopped: ("Session stopped or finished", "Stopped, finished, a goal reached or a check-in."),
         .agentSessionFailed: ("Session failed", ""),
         .agentTargetDone: ("Target done", ""),
+        .agentTaskNeedsYou: ("Task needs you", ""),
         .agentActionApproval: ("Action awaits approval", ""),
         .agentChatAnswer: ("Chat answer ready", ""),
         .meetingReminder: ("Meeting reminder", ""),

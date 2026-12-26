@@ -97,6 +97,7 @@ var kinds = []Kind{
 	hub("agent.session_stopped", "Session stopped or finished", "Stopped, finished, a goal reached or a check-in."),
 	hub("agent.session_failed", "Session failed", ""),
 	both("agent.target_done", "agents", "Target done", ""),
+	both("agent.task_needs_you", "agents", "Task needs you", ""),
 	both("agent.action_approval", "agents", "Action awaits approval", ""),
 	{ID: "agent.chat_answer", Category: "agents", Title: "Chat answer ready",
 		PhoneCapable: true, DefaultPhone: true, HubNative: true},

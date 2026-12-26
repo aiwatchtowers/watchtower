@@ -102,6 +102,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(WatchmanGoalSheetShotFixtures.shots)
     }
 
+    /// A blocked task, opened in the Watchman panel, alone (#1397).
+    func testWatchmanBlockShotsRender() throws {
+        try renderShots(WatchmanBlockShotFixtures.shots)
+    }
+
     func testReviewerShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("branch-review-reviewer") })
     }

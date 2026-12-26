@@ -274,6 +274,9 @@ func parseDecision(raw string, it Item, ps []db.WatchmanPrecedent) (Decision, er
 	}
 	if len(options) > 0 {
 		offered, ok := OfferedOption(options, dec.Choice)
+		if !ok && IsRunYourself(dec.Choice) { // with a final dot
+			offered, ok = OfferedOption(options, ChoiceRunYourself)
+		}
 		if !ok {
 			return Decision{}, fmt.Errorf("%w: %q", ErrChoiceNotOffered, dec.Choice)
 		}

@@ -571,7 +571,7 @@ func Finish(ctx context.Context, d Deps, sessionID int64, place, brief string, p
 		st.markFailed(ctx, notFoundReason(agent))
 		return err
 	}
-	st.prompt = st.firstPrompt(ctx, brief, planFirst, nil)
+	st.prompt = st.firstPrompt(ctx, brief, planFirst)
 	setStarting(sessionID, &startingRow{workbench: st.wb.id, benchFolder: st.wb.bench.ID, folder: st.wb.folder})
 	defer setStarting(sessionID, nil)
 	return st.finish(ctx)
@@ -713,7 +713,7 @@ func begin(ctx context.Context, d Deps, r handlers.StartRequest) (st *newStart, 
 		release()
 		return nil, nil, res, err
 	}
-	st.prompt = st.firstPrompt(ctx, r.Brief, r.PlanFirst, r.Images)
+	st.prompt, st.images = st.firstPrompt(ctx, r.Brief, r.PlanFirst), r.Images
 	if err := st.insert(ctx); err != nil {
 		release()
 		return nil, nil, res, err
@@ -774,6 +774,7 @@ type newStart struct {
 	choice   Choice
 	codex    *devpack.LaunchArgs
 	prompt   string
+	images   []string // the phone's, by path
 	claudeID string
 	id       int64
 	// title "" = the default (Begin only); automationRun and parent 0 = none.
@@ -785,9 +786,9 @@ type newStart struct {
 }
 
 // firstPrompt is the brief, else the work-on prompt (the group wording for a
-// group whose skill knows it), followed by PlanFirstSuffix when asked and by
-// the paths of the phone's images on a line of their own.
-func (s *newStart) firstPrompt(ctx context.Context, brief string, planFirst bool, images []string) string {
+// group whose skill knows it), followed by PlanFirstSuffix when asked;
+// openingText adds the rest.
+func (s *newStart) firstPrompt(ctx context.Context, brief string, planFirst bool) string {
 	p := strings.TrimSpace(brief)
 	if p == "" && s.target != nil {
 		knows := s.d.SkillKnowsGroups == nil || s.d.SkillKnowsGroups(ctx, s.wb.id, s.agent)
@@ -795,9 +796,6 @@ func (s *newStart) firstPrompt(ctx context.Context, brief string, planFirst bool
 	}
 	if planFirst {
 		p = strings.TrimSpace(p + " " + PlanFirstSuffix)
-	}
-	if len(images) > 0 {
-		p = strings.TrimSpace(p + "\n\nImages: " + strings.Join(images, " "))
 	}
 	return p
 }
@@ -985,8 +983,14 @@ func (s *newStart) finish(ctx context.Context) error {
 	_, _ = EnsureInstall(ctx, s.d, s.id, s.wb.id, dir, s.agent) // logged; the launch goes on
 	m := Mode{Agent: string(s.agent), SessionID: s.claudeID, AutomationRunID: s.automationRun,
 		OriginEnv: originEnv(ctx, s.d.DB, s.automationRun)}
-	if s.prompt != "" {
-		p := s.prompt
+	lines, giveBack := s.takeOwnerLines(ctx, list)
+	started := false
+	defer func() {
+		if !started {
+			giveBack()
+		}
+	}()
+	if p := s.openingText(lines); p != "" {
 		m.Prompt = &p
 	}
 	run, err := launch(ctx, s.d, c, s.id, dir, m, s.codex, setup, setupNotice)
@@ -1002,6 +1006,7 @@ func (s *newStart) finish(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	s.endOwnerLines(lines)
 	// The owner's delete (the Desktop's Undo batch committing) can land
 	// between the check above and the launch: a run whose row is gone is
 	// stopped at once, never left running; so is a row whose delete was
@@ -1016,6 +1021,7 @@ func (s *newStart) finish(ctx context.Context) error {
 	if err := watchLaunch(ctx, s.d, c, s.id, run, s.agent); err != nil {
 		return err
 	}
+	started = true
 	s.prepareSpare(placed)
 	return nil
 }

@@ -1,8 +1,7 @@
 import XCTest
 @testable import WatchtowerCore
 
-/// Spec 2026-11-27 workbench shell session, rules 3–4 and the first failure
-/// row: where a new plain terminal starts.
+/// Spec 2026-11-27 workbench shell session, rules 3–4 (changed by #3653): where a new plain terminal starts.
 final class NewShellPlaceTests: XCTestCase {
     private let homeID: Int64 = 1
     private let siteID: Int64 = 2
@@ -19,44 +18,41 @@ final class NewShellPlaceTests: XCTestCase {
     private var bench: BenchFolders { BenchFolders(folders: [hub, site], homeID: homeID) }
 
     private func resolve(
-        _ context: NewShellPlace.Context, bench: BenchFolders?, existing: Set<String> = []
+        _ context: NewSessionFolder.Context, bench: BenchFolders?
     ) -> NewShellPlace {
-        NewShellPlace.resolve(context: context, workbenchPath: workbenchPath, bench: bench) { existing.contains($0) }
+        NewShellPlace.resolve(context: context, workbenchPath: workbenchPath, bench: bench)
     }
 
-    func testSessionInAnExistingWorktreeOpensThere() {
-        let worktree = "/tmp/acme/site/.worktrees/export"
-        let place = resolve(.session(folderPath: worktree, workbenchFolderID: siteID), bench: bench, existing: [worktree])
-        XCTAssertEqual(place, NewShellPlace(folderPath: worktree, workbenchFolderID: siteID))
+    /// ⇧⌘T with a session working in `path` on screen.
+    private func beside(_ path: String, folderID: Int64?) -> NewSessionFolder.Context {
+        .shortcut(currentSession: TerminalSession(
+            id: 7, projectID: 1, kind: .claude, title: "agent", titleSource: .auto, targetID: nil, folderPath: path,
+            claudeSessionID: "uuid-7", createdAt: "2026-12-26T00:00:00Z", lastActiveAt: "2026-12-26T00:00:00Z", workbenchFolderID: folderID
+        ), selectedRoot: nil)
     }
 
-    func testSessionWhosePathIsGoneOpensInItsBenchFolderRoot() {
-        let place = resolve(.session(folderPath: "/tmp/acme/site/.worktrees/gone", workbenchFolderID: siteID), bench: bench)
+    func testBesideASessionInItsWorktreeOpensInItsBenchFolderRoot() {
+        let place = resolve(beside("/tmp/acme/site/.worktrees/export", folderID: siteID), bench: bench)
         XCTAssertEqual(place, NewShellPlace(folderPath: site.folderPath, workbenchFolderID: siteID))
     }
 
-    func testHomeSessionWhosePathIsGoneOpensInTheHomeRoot() {
-        let place = resolve(.session(folderPath: "/tmp/acme/hub/.worktrees/gone", workbenchFolderID: nil), bench: bench)
-        XCTAssertEqual(place, NewShellPlace(folderPath: hub.folderPath, workbenchFolderID: nil))
-    }
-
-    func testSessionOfARemovedFolderWhosePathIsGoneOpensInHome() {
-        let removed = WorkbenchFolder(id: siteID, workbenchID: 1, folderPath: "/tmp/acme/site", position: 1,
-                                      removedAt: "2026-11-27T10:00:00Z", name: "site")
-        let place = resolve(.session(folderPath: "/tmp/acme/site/.worktrees/gone", workbenchFolderID: siteID),
-                            bench: BenchFolders(folders: [hub, removed], homeID: homeID))
-        XCTAssertEqual(place, NewShellPlace(folderPath: hub.folderPath, workbenchFolderID: nil))
+    func testBesideAHomeSessionInItsWorktreeOpensInTheHomeRoot() {
+        let worktree = "/tmp/acme/hub/.worktrees/export"
+        let home = NewShellPlace(folderPath: workbenchPath, workbenchFolderID: nil)
+        XCTAssertEqual(resolve(beside(worktree, folderID: nil), bench: bench), home)
+        XCTAssertEqual(resolve(beside(worktree, folderID: homeID), bench: bench), home)
+        XCTAssertEqual(resolve(beside(worktree, folderID: nil), bench: nil), home, "the bench is not read yet")
     }
 
     func testInFolderEntryOpensInThatFoldersRoot() {
-        let place = resolve(.folder(.menu(folderID: siteID)), bench: bench)
+        let place = resolve(.menu(folderID: siteID), bench: bench)
         XCTAssertEqual(place, NewShellPlace(folderPath: site.folderPath, workbenchFolderID: siteID))
     }
 
     func testRemovedFolderOpensInHome() {
         let removed = WorkbenchFolder(id: siteID, workbenchID: 1, folderPath: "/tmp/acme/site", position: 1,
                                       removedAt: "2026-11-27T10:00:00Z", name: "site")
-        let place = resolve(.folder(.menu(folderID: siteID)), bench: BenchFolders(folders: [hub, removed], homeID: homeID))
+        let place = resolve(.menu(folderID: siteID), bench: BenchFolders(folders: [hub, removed], homeID: homeID))
         XCTAssertEqual(place, NewShellPlace(
             folderPath: hub.folderPath, workbenchFolderID: nil,
             notice: SessionStartPlacementPresentation.folderLeftTheBench(home: "hub", folder: "site")
@@ -64,26 +60,14 @@ final class NewShellPlaceTests: XCTestCase {
     }
 
     func testOnlyAFolderThatLeftTheBenchCarriesANotice() {
-        XCTAssertNil(resolve(.folder(.menu(folderID: siteID)), bench: bench).notice)
-        XCTAssertNil(resolve(.folder(.shortcut(currentSession: nil, selectedRoot: nil)), bench: bench).notice)
-        XCTAssertNil(resolve(.folder(.menu(folderID: siteID)), bench: nil).notice)
-    }
-
-    func testAContextSessionWhosePathIsGoneCarriesNoNotice() {
-        let removed = WorkbenchFolder(id: siteID, workbenchID: 1, folderPath: "/tmp/acme/site", position: 1,
-                                      removedAt: "2026-11-27T10:00:00Z", name: "site")
-        let gone = "/tmp/acme/site/.worktrees/gone"
-        XCTAssertNil(resolve(.session(folderPath: gone, workbenchFolderID: siteID), bench: bench).notice)
-        XCTAssertNil(resolve(.session(folderPath: gone, workbenchFolderID: siteID),
-                             bench: BenchFolders(folders: [hub, removed], homeID: homeID)).notice,
-                     "the approved silence, even when its folder left the bench")
+        XCTAssertNil(resolve(.menu(folderID: siteID), bench: bench).notice)
+        XCTAssertNil(resolve(.shortcut(currentSession: nil, selectedRoot: nil), bench: bench).notice)
+        XCTAssertNil(resolve(.menu(folderID: siteID), bench: nil).notice)
     }
 
     func testOneFolderWorkbenchOpensInTheWorkbenchFolder() {
-        let place = resolve(.folder(.shortcut(currentSession: nil, selectedRoot: nil)), bench: nil)
+        let place = resolve(.shortcut(currentSession: nil, selectedRoot: nil), bench: nil)
         XCTAssertEqual(place, NewShellPlace(folderPath: workbenchPath, workbenchFolderID: nil))
-        let gone = resolve(.session(folderPath: "/tmp/acme/hub/.worktrees/gone", workbenchFolderID: nil), bench: nil)
-        XCTAssertEqual(gone, NewShellPlace(folderPath: workbenchPath, workbenchFolderID: nil))
     }
 
     func testFilesRootChosenUnderTheSessionPicksTheSameFolderAsTheShortcut() {
@@ -92,7 +76,7 @@ final class NewShellPlaceTests: XCTestCase {
         let root = CodeRoot(workbenchID: 1, worktree: URL(fileURLWithPath: "/tmp/acme/site/.worktrees/export"),
                             folderID: siteID, homeFolderID: homeID)
         let context = NewSessionFolder.Context.shortcut(currentSession: nil, selectedRoot: root)
-        let place = resolve(.folder(context), bench: bench)
+        let place = resolve(context, bench: bench)
         XCTAssertEqual(place, NewShellPlace(folderPath: site.folderPath, workbenchFolderID: siteID))
         XCTAssertEqual(NewSessionFolder.folderID(for: context, homeFolderID: homeID), place.workbenchFolderID)
     }
@@ -101,13 +85,13 @@ final class NewShellPlaceTests: XCTestCase {
         let context = NewSessionFolder.Context.shortcut(
             currentSession: nil, selectedRoot: CodeRoot(folder: site, homeFolderID: homeID)
         )
-        let place = resolve(.folder(context), bench: bench)
+        let place = resolve(context, bench: bench)
         XCTAssertEqual(place, NewShellPlace(folderPath: site.folderPath, workbenchFolderID: siteID))
         XCTAssertEqual(NewSessionFolder.folderID(for: context, homeFolderID: homeID), place.workbenchFolderID)
     }
 
     func testNoContextOpensInHome() {
-        let place = resolve(.folder(.shortcut(currentSession: nil, selectedRoot: nil)), bench: bench)
+        let place = resolve(.shortcut(currentSession: nil, selectedRoot: nil), bench: bench)
         XCTAssertEqual(place, NewShellPlace(folderPath: hub.folderPath, workbenchFolderID: nil))
     }
 }

@@ -16,10 +16,11 @@ import (
 // (WATCHMAN-03). The first write wins; the other side's then writes nothing.
 
 // WatchmanTwinDecisionSQL holds for a finished twin decision: what OK and
-// Correct… may judge. A parked, handed or owner-first item, a merge and a
-// check are not the twin's decisions. It is the Desktop's
+// Correct… may judge. A parked, handed or owner-first item, a merge, a check
+// a guard item (a command allowed or refused) and a permission prompt sent back
+// to be rewritten are not. It is the Desktop's
 // undecidedTwinDecision without the id and feedback terms.
-const WatchmanTwinDecisionSQL = `state = 'done' AND kind != 'check' AND outcome IN ('answered', 'approved', 'changes')`
+const WatchmanTwinDecisionSQL = `state = 'done' AND kind NOT IN ('check', 'guard') AND NOT ` + watchmanSentBackSQL + ` AND outcome IN ('answered', 'approved', 'changes')`
 
 // ErrWatchmanFeedbackBlank is a correction without text.
 var ErrWatchmanFeedbackBlank = errors.New("a correction needs text")

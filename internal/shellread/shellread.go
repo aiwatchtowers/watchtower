@@ -200,15 +200,36 @@ func SplitCommands(line string) []Part {
 // escapes only " \ $ and backtick, inside single quotes nothing escapes.
 // ok is false for an unterminated quote: the command cannot be read.
 func SplitWords(text string) (words []string, ok bool) {
+	spans, ok := SplitSpans(text)
+	for _, s := range spans {
+		words = append(words, s.Text)
+	}
+	return words, ok
+}
+
+// Span is one word as SplitWords reads it and its place in the raw text:
+// text[Start:End] holds the word with its quotes.
+type Span struct {
+	Text       string
+	Start, End int
+}
+
+// SplitSpans is SplitWords with each word's place in text.
+func SplitSpans(text string) (words []Span, ok bool) {
 	var cur strings.Builder
 	var quote byte
-	has := false
-	flush := func() {
-		if has || cur.Len() > 0 {
-			words = append(words, cur.String())
+	start := -1 // the word's first byte; -1 between words
+	begin := func(i int) {
+		if start < 0 {
+			start = i
+		}
+	}
+	flush := func(end int) {
+		if start >= 0 {
+			words = append(words, Span{cur.String(), start, end})
 		}
 		cur.Reset()
-		has = false
+		start = -1
 	}
 	for i := 0; i < len(text); i++ {
 		ch := text[i]
@@ -222,8 +243,8 @@ func SplitWords(text string) (words []string, ok bool) {
 		case ch == '\\' && i+1 < len(text) && (quote == 0 || strings.IndexByte("\"\\$`\n", text[i+1]) >= 0):
 			i++
 			if text[i] != '\n' { // backslash-newline is a line continuation
+				begin(i - 1)
 				cur.WriteByte(text[i])
-				has = true
 			}
 		case quote == '"':
 			if ch == '"' {
@@ -232,17 +253,19 @@ func SplitWords(text string) (words []string, ok bool) {
 				cur.WriteByte(ch)
 			}
 		case ch == '"' || ch == '\'':
-			quote, has = ch, true
+			begin(i)
+			quote = ch
 		case ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n':
-			flush()
+			flush(i)
 		default:
+			begin(i)
 			cur.WriteByte(ch)
 		}
 	}
 	if quote != 0 {
 		return nil, false
 	}
-	flush()
+	flush(len(text))
 	return words, true
 }
 

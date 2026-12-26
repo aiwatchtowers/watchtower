@@ -743,6 +743,13 @@ CREATE INDEX idx_watchman_backtests_wb ON watchman_backtests(workbench_id, id)
 index	idx_watchman_items_created
 CREATE INDEX idx_watchman_items_created ON watchman_items(created_at)
 
+index	idx_watchman_items_guard_key
+CREATE INDEX idx_watchman_items_guard_key ON watchman_items(session_id, guard_key)
+
+index	idx_watchman_items_guard_open
+CREATE UNIQUE INDEX idx_watchman_items_guard_open ON watchman_items(session_id, guard_key)
+WHERE kind = 'guard' AND state != 'done' AND guard_key != ''
+
 index	idx_watchman_items_queue
 CREATE INDEX idx_watchman_items_queue ON watchman_items(state, not_before)
 
@@ -3937,7 +3944,7 @@ next_step_attempts INTEGER NOT NULL DEFAULT 0,
 next_step_attempted_at TEXT NOT NULL DEFAULT '',
 project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
 status_actor TEXT DEFAULT NULL
-CHECK(status_actor IS NULL OR status_actor IN ('agent','owner','system')), branch TEXT NOT NULL DEFAULT '', pr TEXT NOT NULL DEFAULT '', board_column_id INTEGER NULL REFERENCES workbench_board_columns(id) ON DELETE SET NULL, workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, host TEXT NOT NULL DEFAULT '', origin_id INTEGER,
+CHECK(status_actor IS NULL OR status_actor IN ('agent','owner','system')), branch TEXT NOT NULL DEFAULT '', pr TEXT NOT NULL DEFAULT '', board_column_id INTEGER NULL REFERENCES workbench_board_columns(id) ON DELETE SET NULL, workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, blocked_who TEXT NOT NULL DEFAULT '' CHECK (blocked_who IN ('','owner','task','outside')), blocked_on INTEGER, blocked_step TEXT NOT NULL DEFAULT '', blocked_why TEXT NOT NULL DEFAULT '', blocked_until TEXT, blocked_at TEXT, blocked_asked_at TEXT, needs_owner_at TEXT, needs_owner_text TEXT NOT NULL DEFAULT '', host TEXT NOT NULL DEFAULT '', origin_id INTEGER,
 CHECK(status != 'in_review' OR project_id IS NOT NULL)
 )
 
@@ -4469,8 +4476,20 @@ fix_reason TEXT NOT NULL DEFAULT '',
 fix_head TEXT NOT NULL DEFAULT '',
 fix_requests INTEGER NOT NULL DEFAULT 0,
 fix_requested_at TEXT,
-workbench_folder_id INTEGER, owner_merge_since TEXT, owner_merge_card TEXT, owner_merge_ask TEXT CHECK (owner_merge_ask IN ('check', 'settle')), owner_merge_ask_at TEXT, feedback_device TEXT NOT NULL DEFAULT '', correction_problem TEXT NOT NULL DEFAULT '', -- merge: the item's repository, read once at queue time (NULL = the home folder)
+workbench_folder_id INTEGER, owner_merge_since TEXT, owner_merge_card TEXT, owner_merge_ask TEXT CHECK (owner_merge_ask IN ('check', 'settle')), owner_merge_ask_at TEXT, feedback_device TEXT NOT NULL DEFAULT '', correction_problem TEXT NOT NULL DEFAULT '', guard_key TEXT NOT NULL DEFAULT '', guard_text TEXT NOT NULL DEFAULT '', guard_branch TEXT NOT NULL DEFAULT '', pass_until TEXT, pass_used_at TEXT, pass_by TEXT NOT NULL DEFAULT '' CHECK (pass_by IN ('','watchman','owner')), merge_pr TEXT NOT NULL DEFAULT '', push_refs TEXT NOT NULL DEFAULT '', push_used_at TEXT, guard_task INTEGER, prompt_used_at TEXT, -- merge: the item's repository, read once at queue time (NULL = the home folder)
 UNIQUE (ref_kind, ref_id, kind)
+)
+
+table	watchman_lines
+CREATE TABLE watchman_lines (
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
+target_id INTEGER REFERENCES targets(id) ON DELETE CASCADE,
+line TEXT NOT NULL,
+created_at TEXT NOT NULL,
+delivered_at TEXT,
+delivery TEXT NOT NULL DEFAULT '',
+item_id INTEGER
 )
 
 table	watchman_precedents
@@ -4977,6 +4996,19 @@ AND c.project_id IS NEW.project_id
 AND c.status = NEW.status)
 BEGIN
 UPDATE targets SET board_column_id = NULL WHERE id = NEW.id;
+END
+
+trigger	targets_clear_block
+CREATE TRIGGER targets_clear_block AFTER UPDATE OF status ON targets
+WHEN OLD.status IS NOT NEW.status
+BEGIN
+UPDATE targets SET blocked_who = '', blocked_on = NULL, blocked_step = '', blocked_why = '',
+blocked_until = NULL, blocked_at = NULL, blocked_asked_at = NULL,
+needs_owner_at = NULL, needs_owner_text = ''
+WHERE id = NEW.id
+AND (blocked_who != '' OR blocked_on IS NOT NULL OR blocked_step != '' OR blocked_why != ''
+OR blocked_until IS NOT NULL OR blocked_at IS NOT NULL OR blocked_asked_at IS NOT NULL
+OR needs_owner_at IS NOT NULL OR needs_owner_text != '');
 END
 
 trigger	targets_project_status_rollup_ad
@@ -8101,8 +8133,17 @@ GROUP BY up.ancestor
 32	pr	TEXT	notnull=1	dflt=''	pk=0
 33	board_column_id	INTEGER	notnull=0	dflt=NULL	pk=0
 34	workbench_folder_id	INTEGER	notnull=0	dflt=NULL	pk=0
-35	host	TEXT	notnull=1	dflt=''	pk=0
-36	origin_id	INTEGER	notnull=0	dflt=NULL	pk=0
+35	blocked_who	TEXT	notnull=1	dflt=''	pk=0
+36	blocked_on	INTEGER	notnull=0	dflt=NULL	pk=0
+37	blocked_step	TEXT	notnull=1	dflt=''	pk=0
+38	blocked_why	TEXT	notnull=1	dflt=''	pk=0
+39	blocked_until	TEXT	notnull=0	dflt=NULL	pk=0
+40	blocked_at	TEXT	notnull=0	dflt=NULL	pk=0
+41	blocked_asked_at	TEXT	notnull=0	dflt=NULL	pk=0
+42	needs_owner_at	TEXT	notnull=0	dflt=NULL	pk=0
+43	needs_owner_text	TEXT	notnull=1	dflt=''	pk=0
+44	host	TEXT	notnull=1	dflt=''	pk=0
+45	origin_id	INTEGER	notnull=0	dflt=NULL	pk=0
 
 ## terminal_session_agent_sessions
 0	terminal_session_id	INTEGER	notnull=1	dflt=NULL	pk=1
@@ -8598,6 +8639,27 @@ GROUP BY up.ancestor
 43	owner_merge_ask_at	TEXT	notnull=0	dflt=NULL	pk=0
 44	feedback_device	TEXT	notnull=1	dflt=''	pk=0
 45	correction_problem	TEXT	notnull=1	dflt=''	pk=0
+46	guard_key	TEXT	notnull=1	dflt=''	pk=0
+47	guard_text	TEXT	notnull=1	dflt=''	pk=0
+48	guard_branch	TEXT	notnull=1	dflt=''	pk=0
+49	pass_until	TEXT	notnull=0	dflt=NULL	pk=0
+50	pass_used_at	TEXT	notnull=0	dflt=NULL	pk=0
+51	pass_by	TEXT	notnull=1	dflt=''	pk=0
+52	merge_pr	TEXT	notnull=1	dflt=''	pk=0
+53	push_refs	TEXT	notnull=1	dflt=''	pk=0
+54	push_used_at	TEXT	notnull=0	dflt=NULL	pk=0
+55	guard_task	INTEGER	notnull=0	dflt=NULL	pk=0
+56	prompt_used_at	TEXT	notnull=0	dflt=NULL	pk=0
+
+## watchman_lines
+0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	session_id	INTEGER	notnull=0	dflt=NULL	pk=0
+2	target_id	INTEGER	notnull=0	dflt=NULL	pk=0
+3	line	TEXT	notnull=1	dflt=NULL	pk=0
+4	created_at	TEXT	notnull=1	dflt=NULL	pk=0
+5	delivered_at	TEXT	notnull=0	dflt=NULL	pk=0
+6	delivery	TEXT	notnull=1	dflt=''	pk=0
+7	item_id	INTEGER	notnull=0	dflt=NULL	pk=0
 
 ## watchman_precedents
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1

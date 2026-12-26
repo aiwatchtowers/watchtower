@@ -90,8 +90,12 @@ func (t *Twin) decided(ctx context.Context, itemID int64) {
 
 // decisionLine is what the twin decided on it, in one or two lines; "" when
 // it decided nothing (the owner was first, it is the owner's own merge, the
-// item was overtaken, or it parked without a choice).
+// item was overtaken, or it parked without a choice) or the item is a command
+// the guard stopped or a prompt sent back: no line in the chat, which never shows a command.
 func decisionLine(it db.WatchmanItem) string {
+	if it.Kind == "guard" || db.WatchmanSentBack(it) {
+		return ""
+	}
 	choice := strings.TrimSpace(it.Choice)
 	var did string
 	switch it.Outcome {
