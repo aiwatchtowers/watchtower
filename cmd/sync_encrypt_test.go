@@ -788,40 +788,96 @@ func TestDaemonDoesNotEncryptWithAnExposedKeyFile(t *testing.T) {
 	w.openDaemon(t, 1, true)
 }
 
-// F37: a plaintext original beside no database is the only copy of the data.
-// Every start refuses until a person puts the file back.
+// F37: a plaintext original beside no watchtower.db is the only copy of the
+// data. Every start refuses until a person puts the file back.
 func TestDaemonStopsBesideAnOrphanOriginal(t *testing.T) {
+	const name = "watchtower.db"
 	for _, goos := range []string{"linux", "darwin"} {
-		for _, name := range dbencrypt.Files {
-			for _, empty := range []bool{false, true} {
-				t.Run(fmt.Sprintf("%s/%s/empty %v", goos, name, empty), func(t *testing.T) {
-					w := oldLinuxWorkspace(t)
-					setDaemonGOOS(t, goos)
-					require.NoError(t, os.Rename(w.path(name), w.path(name+".encrypting")))
-					if empty {
-						require.NoError(t, os.WriteFile(w.path(name), nil, 0o600))
-					}
-					before := dirContents(t, w.dir)
-					for range 2 {
-						restartKeys(t)
-						var buf bytes.Buffer
-						logger := log.New(&buf, "", 0)
-						database, err := openDaemonDatabase(context.Background(), w.dbPath, logger)
-						require.ErrorIs(t, err, db.ErrOrphanTemp)
-						assert.Nil(t, database)
-						require.Error(t, daemonOpenFailed(logger, err), "exit 1: the service starts it again")
-						assert.Equal(t, 1, strings.Count(buf.String(), "\n"), "one line: %q", buf.String())
-						assert.Contains(t, buf.String(), name+" is missing or empty")
-						assert.Contains(t, buf.String(), "rename "+name+".encrypting to "+name)
-						assert.NotContains(t, buf.String(), w.dir)
-						assert.Equal(t, before, dirContents(t, w.dir))
-					}
+		for _, empty := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/empty %v", goos, empty), func(t *testing.T) {
+				w := oldLinuxWorkspace(t)
+				setDaemonGOOS(t, goos)
+				w.orphan(t, name, empty)
+				before := dirContents(t, w.dir)
+				for range 2 {
+					restartKeys(t)
+					var buf bytes.Buffer
+					logger := log.New(&buf, "", 0)
+					database, err := openDaemonDatabase(context.Background(), w.dbPath, logger)
+					require.ErrorIs(t, err, db.ErrOrphanTemp)
+					assert.Nil(t, database)
+					require.Error(t, daemonOpenFailed(logger, err), "exit 1: the service starts it again")
+					assert.Equal(t, 1, strings.Count(buf.String(), "\n"), "one line: %q", buf.String())
+					assert.Contains(t, buf.String(), name+" is missing or empty")
+					assert.Contains(t, buf.String(), "rename "+name+".encrypting to "+name)
+					assert.NotContains(t, buf.String(), w.dir)
+					assert.Equal(t, before, dirContents(t, w.dir))
+				}
 
-					require.NoError(t, os.Rename(w.path(name+".encrypting"), w.path(name)))
-					w.openDaemon(t, 1, goos == "linux")
-				})
-			}
+				require.NoError(t, os.Rename(w.path(name+".encrypting"), w.path(name)))
+				w.openDaemon(t, 1, goos == "linux")
+			})
 		}
+	}
+}
+
+// F37: agentlog.db holds only agent analytics. Its plaintext original costs
+// the daemon those, not the sync: each start logs once what to do and leaves
+// the original for a person. The calls are runSyncDaemon's, in its order.
+func TestDaemonRunsOnBesideAnOrphanAgentLog(t *testing.T) {
+	const name = "agentlog.db"
+	for _, goos := range []string{"linux", "darwin"} {
+		for _, empty := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/empty %v", goos, empty), func(t *testing.T) {
+				w := oldLinuxWorkspace(t)
+				setDaemonGOOS(t, goos)
+				w.orphan(t, name, empty)
+				before := dirContents(t, w.dir)
+				cfg, err := config.Load(w.cfgPath)
+				require.NoError(t, err)
+				for range 2 {
+					restartKeys(t)
+					var buf bytes.Buffer
+					logger := log.New(&buf, "", 0)
+					database, err := openDaemonDatabase(context.Background(), w.dbPath, logger)
+					require.NoError(t, err)
+					assert.False(t, database.Keyed(), "watchtower.db stays as it is")
+					logEncryptionDue(logger, w.dir, keyStore())
+					assert.Nil(t, openAgentLog(context.Background(), cfg, database, logger))
+					var n int
+					require.NoError(t, database.QueryRow(`SELECT count(*) FROM messages`).Scan(&n))
+					assert.Equal(t, 1, n)
+					require.NoError(t, database.Close())
+
+					assert.Equal(t, 1, strings.Count(buf.String(), "\n"), "one line: %q", buf.String())
+					assert.Contains(t, buf.String(), name+" is missing or empty")
+					assert.Contains(t, buf.String(), "rename "+name+".encrypting to "+name)
+					assert.Contains(t, buf.String(), "analytics are skipped until the next start")
+					assert.NotContains(t, buf.String(), w.dir)
+					assert.Zero(t, w.encryptFailures(t))
+					after := dirContents(t, w.dir)
+					for _, file := range []string{name, name + ".encrypting"} {
+						was, had := before[file]
+						is, has := after[file]
+						assert.Equal(t, had, has, file)
+						assert.Equal(t, was, is, file)
+					}
+				}
+
+				require.NoError(t, os.Rename(w.path(name+".encrypting"), w.path(name)))
+				w.openDaemon(t, 1, goos == "linux")
+			})
+		}
+	}
+}
+
+// orphan leaves name's plaintext original beside no database, or beside an
+// empty file.
+func (w keyWorkspace) orphan(t *testing.T, name string, empty bool) {
+	t.Helper()
+	require.NoError(t, os.Rename(w.path(name), w.path(name+".encrypting")))
+	if empty {
+		require.NoError(t, os.WriteFile(w.path(name), nil, 0o600))
 	}
 }
 

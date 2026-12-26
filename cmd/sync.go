@@ -881,14 +881,14 @@ var errStoppedWaitingForKey = errors.New("stopped while waiting for the database
 // waited for after the open, and a key file others can read fails it.
 // On Linux an old plaintext database is encrypted first, once the schema is
 // current (encryptAtDaemonStart). A plaintext original (`<file>.encrypting`)
-// whose watchtower.db or agentlog.db is missing or empty fails the start
-// before anything opens (db.ErrOrphanTemp): it is the only copy of the data.
+// whose watchtower.db is missing or empty fails the start before anything
+// opens (db.ErrOrphanTemp): it is the only copy of the data. One beside no
+// agentlog.db costs only agent analytics (openAgentLog), and on Linux the
+// encryption step until a person puts the file back.
 func openDaemonDatabase(ctx context.Context, path string, logger *log.Logger) (*db.DB, error) {
 	dir := filepath.Dir(path)
-	for _, name := range dbencrypt.Files {
-		if err := db.CheckOrphanTemp(filepath.Join(dir, name)); err != nil {
-			return nil, err
-		}
+	if err := db.CheckOrphanTemp(path); err != nil {
+		return nil, err
 	}
 	w := keyWait{logger: logger}
 	if schemaUpgradeDeferred.Load() {
@@ -1973,7 +1973,11 @@ func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *to
 func openAgentLog(ctx context.Context, cfg *config.Config, database *db.DB, logger *log.Logger) *agentlogdb.DB {
 	path := agentlogdb.PathFor(cfg.DBPath())
 	al, err := agentlogdb.Open(path)
-	if err != nil {
+	switch {
+	case errors.Is(err, db.ErrOrphanTemp):
+		logger.Printf("%s Agent analytics are skipped until the next start.", orphanTempSentence(err))
+		return nil
+	case err != nil:
 		logger.Printf("agent analytics: %v; analytics are skipped until the next start", err)
 		return nil
 	}
@@ -2988,6 +2992,8 @@ func logEncryptionDue(logger *log.Logger, dir string, store *dbkey.Store) {
 	}
 	c, err := dbencrypt.CheckDir(dir, dbencrypt.Options{Store: store, Version: Version})
 	switch {
+	case errors.Is(err, dbencrypt.ErrOrphanTemp):
+		// openAgentLog says what to do.
 	case err != nil:
 		logger.Printf("database encryption: could not check whether it is due: %v", err)
 	case c.Due:

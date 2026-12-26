@@ -58,9 +58,9 @@ const (
 // replaces a key and never goes back from a swap (Options.KeepLostKey). A step
 // that fails leaves the files as they are and logs one line; the daemon goes
 // on. Its only error is errStoppedWaitingForKey, a stop during the step. Two
-// refusals log nothing, because the open that follows reports them and ends
-// the daemon: a key file others can read, and a plaintext original beside no
-// database.
+// refusals log nothing, because an open that follows reports them: a key file
+// others can read, which ends the daemon, and a plaintext original beside no
+// agentlog.db, which costs it agent analytics (openAgentLog).
 func encryptAtDaemonStart(ctx context.Context, goos, dir string, store *dbkey.Store, logger *log.Logger) error {
 	if goos != "linux" || store == nil {
 		return nil
