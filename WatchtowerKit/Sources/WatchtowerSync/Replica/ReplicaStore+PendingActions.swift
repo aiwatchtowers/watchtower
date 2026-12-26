@@ -243,6 +243,11 @@ public extension PendingAction {
         echoStatus != nil || answeredAt != nil
     }
 
+    /// The phone gave the row up; no final answer came. A legacy row says so by its message only.
+    package var isGivenUp: Bool {
+        delivery == .undelivered || (delivery == nil && errorMessage == ActionOutbox.silentPendingMessage)
+    }
+
     /// The hub's own sentence on a failed row; nil when the echo carried none (stored as
     /// `ActionOutbox.noMessageFallback`) or an empty one, so a screen shows its own text for the reason (#2570).
     var hubMessage: String? {

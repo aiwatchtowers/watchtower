@@ -104,6 +104,9 @@ public final class WatchmanGoalForm: Identifiable {
     private var filledGoal: String
     private var filledCriteria: [String]
     private var filledInstruction: String
+    /// `filledGoal` and `filledCriteria` are a stored goal: the record's, or the last `apply`'s. The revision does not say
+    /// it: a new draft on a reached goal has one too.
+    private var hasStoredGoal = false
 
     init(record: WatchmanSession, purpose: Purpose, targetText: String) {
         self.purpose = purpose
@@ -118,9 +121,29 @@ public final class WatchmanGoalForm: Identifiable {
         filledGoal = goal
         filledCriteria = criteria
         filledInstruction = record.instruction
+        hasStoredGoal = record.goal != nil
         self.goal = goal
         self.criteria = criteria.map { Criterion(text: $0) }
         instruction = record.instruction
+    }
+
+    /// The form of a session that is not started yet (`watchman_start`): it asks for what the project has not stored.
+    /// `targetID`: the board target it is opened for, 0 for a new task; only a target's draft is "drafted from" one.
+    /// The revision is the draft's (`apply`), 0 until then.
+    public init(setup: WatchmanSetup, targetText: String?, targetID: Int64) {
+        purpose = .handOver
+        self.targetID = targetID
+        revision = 0
+        merging = setup.isProjectValue ? .stored(setup.autoMerge) : .notSet
+        reviews = setup.reviews
+        reviewsUnreadable = false
+        let goal = Self.trimmed(targetText ?? "")
+        filledGoal = goal
+        filledCriteria = []
+        filledInstruction = ""
+        self.goal = goal
+        criteria = []
+        instruction = ""
     }
 
     /// What this record lets the sheet do; nil = it has nowhere to write. `editing`: opened for a session Watchman has.
@@ -264,6 +287,17 @@ public final class WatchmanGoalForm: Identifiable {
             draftedCriteria: sentDraftedCriteria)
     }
 
+    /// What a start sends, chosen as a hand-over's; nil while the form is not ready. A blank `brief` is left out.
+    public func startParams(workbenchID: Int64, brief: String?, uploadIDs: [String]) -> WatchmanStartParams? {
+        guard purpose == .handOver, canSubmit else { return nil }
+        let filled = handOverParams
+        let text = Self.trimmed(brief ?? "")
+        return WatchmanStartParams(
+            workbenchID: workbenchID, brief: text.isEmpty ? nil : text, uploadIDs: uploadIDs, goal: filled.goal,
+            criteria: filled.criteria, revision: filled.revision, autoMerge: filled.autoMerge, reviews: filled.reviews,
+            draftedFrom: filled.draftedFrom, draftedCriteria: filled.draftedCriteria)
+    }
+
     /// `draftedFrom` while some criterion sent is still one the draft wrote; nil once the owner retyped them all.
     var sentDraftedFrom: Int64? {
         guard let draftedFrom, !Set(trimmedCriteria).isDisjoint(with: draftedCriteria) else { return nil }
@@ -297,9 +331,9 @@ public final class WatchmanGoalForm: Identifiable {
 
     // MARK: - The draft
 
-    func startDraft() { draft = .running }
+    public func startDraft() { draft = .running }
 
-    func endDraft(_ end: Draft) {
+    public func endDraft(_ end: Draft) {
         if draft == .running { draft = end }
     }
 
@@ -307,6 +341,47 @@ public final class WatchmanGoalForm: Identifiable {
     func fill(goal drafted: String, criteria draftedCriteria: [String], from target: Int64 = 0) {
         guard draft == .running else { return }
         draft = .filled
+        fillUntyped(goal: drafted, criteria: draftedCriteria, from: target)
+    }
+
+    /// Takes the start form's draft: its revision always, its text into the fields the owner left alone. A stored goal
+    /// is not marked as drafted, and a reached one leaves both fields empty. A stored goal that what is typed would
+    /// replace is `savedElsewhere`, whole. The caller matches the action's id: an answer to an older request must not
+    /// come here, its revision would replace the newer one.
+    public func apply(_ answer: WatchmanStartDraft) {
+        guard !isSending else { return }
+        revision = answer.revision
+        draft = answer.stored || answer.reached ? .none : .filled
+        savedElsewhere = nil
+        hasStoredGoal = answer.stored && !answer.reached
+        if answer.reached {
+            fillUntyped(goal: "", criteria: [], from: 0)
+        } else {
+            fillUntyped(goal: answer.goal, criteria: answer.criteria, from: answer.stored ? 0 : targetID)
+            if hasStoredGoal {
+                // What is stored is what typed text is compared with from now on, as `take` does.
+                (filledGoal, filledCriteria) = (answer.goal, answer.criteria)
+                if isTyped { savedElsewhere = (filledGoal, filledCriteria) }
+            }
+        }
+    }
+
+    /// Puts back what a kept `watchman_start` carried, on a form just made for its project: the text counts as typed,
+    /// and the choices fill what is still asked. Its revision is not trusted: the form's own, or the next answer's
+    /// (`apply`), goes. What it drafted from holds only for the same target.
+    public func refill(from kept: WatchmanStartParams) {
+        guard !isSending else { return }
+        if !hasStoredGoal { (filledGoal, filledCriteria) = ("", []) }
+        goal = kept.goal
+        criteria = kept.criteria.map { Criterion(text: $0) }
+        draftedFrom = targetID > 0 && kept.draftedFrom == targetID ? targetID : nil
+        draftedCriteria = draftedFrom == nil ? [] : Set((kept.draftedCriteria ?? []).map(Self.trimmed))
+        if asksMerging { mergePick = kept.autoMerge.flatMap(WatchmanAutoMerge.init(rawValue:)) }
+        reviewPicked = (kept.reviews?.byDoc ?? [:]).filter { reviewRows.contains($0.key) }
+        savedElsewhere = hasStoredGoal && isTyped ? (filledGoal, filledCriteria) : nil
+    }
+
+    private func fillUntyped(goal drafted: String, criteria draftedCriteria: [String], from target: Int64) {
         let (typedGoal, typedCriteria) = (isGoalTyped, areCriteriaTyped)
         if !typedGoal {
             filledGoal = drafted
@@ -463,6 +538,7 @@ public final class WatchmanGoalForm: Identifiable {
         purpose = new
         targetID = Self.goalTarget(of: record, purpose: new)
         revision = Self.revision(of: record, on: targetID)
+        hasStoredGoal = record.goal != nil
         if let stored = record.goal {
             endDraft(.none)
             filledGoal = stored.text
