@@ -46,6 +46,19 @@ final class DatabaseManagerOrphanTests: XCTestCase {
         XCTAssertNoThrow(try DatabaseManager.refuseOrphanOriginal(besideDatabaseAt: dbPath))
     }
 
+    /// Two unencrypted files (D13): only the encryption is refused. The app
+    /// opens the database and leaves the other file alone.
+    func testAPlaintextTempBesideAPlaintextDatabaseOpens() throws {
+        try makeOriginal()
+        try FileManager.default.copyItem(atPath: dbPath + ".encrypting", toPath: dbPath)
+        let before = try contents()["watchtower.db.encrypting"]
+        for _ in 0..<2 {
+            let manager = try DatabaseManager(path: dbPath)
+            try manager.dbPool.close()
+            XCTAssertEqual(try contents()["watchtower.db.encrypting"], before)
+        }
+    }
+
     private func assertRefused(line: UInt = #line) throws {
         try makeOriginal()
         let before = try contents()
@@ -66,8 +79,17 @@ final class DatabaseManagerOrphanTests: XCTestCase {
         guard case WatchtowerDatabaseError.orphanOriginal("watchtower.db") = error else {
             return XCTFail("expected orphanOriginal, got \(error)", line: line)
         }
-        let text = error.localizedDescription
-        XCTAssertTrue(text.contains("rename watchtower.db.encrypting to watchtower.db"), text, line: line)
+        // Go's orphanTempSentence, word for word (cmd/dbkey_errors_test.go).
+        XCTAssertEqual(
+            error.localizedDescription,
+            "Watchtower found watchtower.db.encrypting, an unencrypted copy of its database, "
+                + "but watchtower.db is missing or empty, so it changed nothing. "
+                + "If you moved watchtower.db, put that same file back, not an older copy: "
+                + "Watchtower could then delete watchtower.db.encrypting. "
+                + "If you do not have it, move watchtower.db-wal and watchtower.db-shm out of the folder "
+                + "if they are there, then rename watchtower.db.encrypting to watchtower.db.",
+            line: line
+        )
     }
 
     private func makeOriginal() throws {

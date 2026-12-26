@@ -392,6 +392,41 @@ func TestDBEncrypt_NotRefusedUnderAgent(t *testing.T) {
 	assert.FileExists(t, filepath.Join(w.dir, "watchtower.db.bak-1"))
 }
 
+// F40: the manual command keeps an unencrypted .encrypting file beside an
+// unencrypted database, --force included. Every form gives the one sentence
+// and changes nothing; with one file left the encryption runs.
+func TestDBEncrypt_TwoUnencryptedDatabases(t *testing.T) {
+	for _, name := range dbencrypt.Files {
+		t.Run(name, func(t *testing.T) {
+			w, _ := encryptWorkspace(t)
+			if name != "watchtower.db" {
+				writeSQLiteCopy(t, w.dir, name, 4096)
+			}
+			w.secondPlaintext(t, name)
+			before := dirContents(t, w.dir)
+			for _, args := range [][]string{nil, {"--force"}, {"--check"}, {"--json"}, {"--if-due", "--json"}, {"--check", "--json"}} {
+				code, stdout, stderr := runDBEncryptCLI(t, args...)
+				assert.Equal(t, 1, code, "%q", args)
+				assert.Contains(t, stderr, twoPlaintextText(name), "%q", args)
+				if slices.Contains(args, "--json") {
+					res := decodeEncryptResult(t, lastLineOf(stdout))
+					assert.Equal(t, twoPlaintextText(name), res.Error, "%q", args)
+					assert.Zero(t, res.Failures, "%q", args)
+				}
+				after := dirContents(t, w.dir)
+				delete(after, dbkey.LockFile)
+				delete(after, dbencrypt.LockFile)
+				assert.Equal(t, before, after, "%q", args)
+			}
+			if name == "watchtower.db" {
+				w.moveAway(t, name+".encrypting")
+				code, _, stderr := runDBEncryptCLI(t)
+				assert.Equal(t, 0, code, stderr)
+			}
+		})
+	}
+}
+
 // TestDBEncrypt_ExitCodes: each outcome's exit and skipped (Decision 10);
 // the result line is the last stdout line, after a stray line.
 func TestDBEncrypt_ExitCodes(t *testing.T) {
@@ -416,6 +451,7 @@ func TestDBEncrypt_ExitCodes(t *testing.T) {
 		{"key_missing", dbencrypt.Result{}, fmt.Errorf("%w: watchtower.db is encrypted and no key file names its key", dbkey.ErrKeyMissing), 1, "", keySentenceKeyMissing},
 		{"locked", dbencrypt.Result{}, dbkey.ErrLocked, 1, "", keySentenceLocked},
 		{"orphan_temp", dbencrypt.Result{}, fmt.Errorf("%w: x.encrypting is plaintext", dbencrypt.ErrOrphanTemp), 1, "", encryptSentenceOrphanTemp},
+		{"two_plaintext", dbencrypt.Result{}, &dbencrypt.TwoPlaintextError{Name: "agentlog.db"}, 1, "", twoPlaintextText("agentlog.db")},
 		{"restore_unfinished", dbencrypt.Result{}, dbencrypt.ErrRestoreUnfinished, 1, "", encryptSentenceRestoreUnfinished},
 		{"failed", dbencrypt.Result{Error: "export: disk I/O error", Failures: 1}, errors.New("export: disk I/O error"), 1, "", "export: disk I/O error"},
 	}
@@ -637,6 +673,12 @@ func TestDBEncrypt_Goldens(t *testing.T) {
 		{"locked", nil, 1, encryptGoldenRun(dbencrypt.Result{DurationMS: 4}, dbkey.ErrLocked)},
 		{"orphan_temp", nil, 1, encryptGoldenRun(dbencrypt.Result{DurationMS: 1},
 			fmt.Errorf("%w: watchtower.db.encrypting is plaintext and watchtower.db is missing or empty", dbencrypt.ErrOrphanTemp))},
+		{"two_plaintext", nil, 1, encryptGoldenRun(dbencrypt.Result{DurationMS: 1}, &dbencrypt.TwoPlaintextError{Name: "watchtower.db"})},
+		{"check_two_plaintext", []string{"--check"}, 1, func(t *testing.T) {
+			stubEncryptCheck(t, func(string, dbencrypt.Options) (dbencrypt.Check, error) {
+				return dbencrypt.Check{Files: []string{}}, &dbencrypt.TwoPlaintextError{Name: "watchtower.db"}
+			})
+		}},
 		{"unfinished_restore", nil, 1, encryptGoldenRun(dbencrypt.Result{DurationMS: 1}, dbencrypt.ErrRestoreUnfinished)},
 	}
 	for _, r := range rows {

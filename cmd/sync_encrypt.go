@@ -51,6 +51,8 @@ const (
 	daemonEncryptNextVersion = "The next Watchtower version tries again. To try now, stop the background sync (`watchtower sync stop`, or the service), then run `watchtower db encrypt --force`."
 	daemonEncryptNextInUse   = "Close the other Watchtower processes (agent sessions, `watchtower` commands), then restart the background sync."
 	daemonEncryptNextLostKey = "Put the old key file back in the workspace folder, or sign in to an account again, or stop the background sync and run `watchtower db encrypt`."
+	// daemonEncryptNextOldKey: no key is made while a file is encrypted.
+	daemonEncryptNextOldKey = "Put the old key file back in the workspace folder."
 )
 
 // encryptAtDaemonStart encrypts an old plaintext database when the daemon
@@ -188,6 +190,19 @@ func (s *daemonEncryption) logRestored() {
 // logFailure logs the one line of a run that did not finish: why, which files
 // are still unencrypted, and what happens next.
 func (s *daemonEncryption) logFailure(res dbencrypt.Result, err error) {
+	var two *dbencrypt.TwoPlaintextError
+	if errors.As(err, &two) {
+		line := twoPlaintextSentence(two)
+		switch names := s.unencrypted(); len(names) {
+		case 0:
+		case 1:
+			line += " Until then, " + names[0] + " stays unencrypted."
+		default:
+			line += " Until then, " + joinNames(names) + " stay unencrypted."
+		}
+		s.logger.Println(line)
+		return
+	}
 	reason, next := s.explain(res, err)
 	line := daemonEncryptFailed + reason
 	switch names := s.unencrypted(); {
@@ -218,6 +233,30 @@ func (s *daemonEncryption) unencrypted() []string {
 	return names
 }
 
+// unopened names the encrypted files a run failed to open with the key: those
+// that still have a .encrypting file, because a run that opens a file removes
+// it. Without one it is every encrypted file.
+func (s *daemonEncryption) unopened() []string {
+	states, err := dbencrypt.Inspect(s.dir)
+	if err != nil {
+		return nil
+	}
+	var leftover, encrypted []string
+	for _, f := range states {
+		if f.Main != dbfile.Encrypted {
+			continue
+		}
+		encrypted = append(encrypted, f.Name)
+		if f.TempExists {
+			leftover = append(leftover, f.Name)
+		}
+	}
+	if len(leftover) > 0 {
+		return leftover
+	}
+	return encrypted
+}
+
 // explain is err's reason, a sentence, and what happens next.
 func (s *daemonEncryption) explain(res dbencrypt.Result, err error) (reason, next string) {
 	next = daemonEncryptNextStart
@@ -234,11 +273,19 @@ func (s *daemonEncryption) explain(res dbencrypt.Result, err error) (reason, nex
 		return "another database encryption is running.", next
 	}
 	if lost := lostKeyReason(err); lost != "" {
-		if s.mainState() == dbfile.Encrypted {
+		main, unopened := dbencrypt.Files[0], s.unopened()
+		switch {
+		case s.mainState() != dbfile.Encrypted && len(unopened) > 0:
+			return lost, daemonEncryptNextOldKey
+		case s.mainState() != dbfile.Encrypted:
+			return lost, daemonEncryptNextLostKey
+		case slices.Contains(unopened, main):
 			// The open that follows says what to do.
-			return "the key is missing or does not open the encrypted file.", ""
+			next = ""
+		default:
+			next = daemonEncryptNextOldKey
 		}
-		return lost, daemonEncryptNextLostKey
+		return "the key is missing or does not open " + joinNames(unopened) + ".", next
 	}
 	if res.GaveUp {
 		next = daemonEncryptNextVersion

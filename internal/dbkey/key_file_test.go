@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -381,6 +382,77 @@ func TestMintKeepsALoneKeyFile_FailureAfterTheRename(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A mint that fails while it writes the key takes back what it wrote: a
+// pending file left alone would read as a lost key at every later start. What
+// was there before stays, and the next mint makes a key.
+func TestFailedMintLeavesNoPendingFile(t *testing.T) {
+	for step, arrange := range map[string]func(t *testing.T, s *dbkey.Store, dir string) (lift func()){
+		"random key": func(_ *testing.T, s *dbkey.Store, _ string) func() {
+			s.SetRand(bytes.NewReader(make([]byte, 16))) // the key id only
+			return func() { s.SetRand(bytes.NewReader(bytes.Repeat([]byte("k"), 16+dbkey.KeyLen))) }
+		},
+		"key file cannot be written": func(t *testing.T, _ *dbkey.Store, dir string) func() {
+			obstacle := filepath.Join(dir, dbkey.DevKeyFile+".tmp")
+			if err := os.MkdirAll(filepath.Join(obstacle, "x"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			return func() {
+				// Not this mint's: it is still there.
+				if err := os.Remove(filepath.Join(obstacle, "x")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(obstacle); err != nil {
+					t.Fatal(err)
+				}
+			}
+		},
+		"key file cannot be renamed": func(*testing.T, *dbkey.Store, string) func() {
+			return dbkey.SetRename(func(string, string) error { return errors.New("no space left on device") })
+		},
+	} {
+		for call, mint := range mintCalls {
+			t.Run(call+" "+step, func(t *testing.T) {
+				dir := t.TempDir()
+				writeFile(t, dir, "watchtower.db", plaintextPage)
+				s := newDevStore()
+				lift := arrange(t, s, dir)
+				_, err := mint(s, dir)
+				lift()
+				if err == nil {
+					t.Fatal("no error")
+				}
+				want := map[string]string{"watchtower.db": string(plaintextPage)}
+				if got := dirFiles(t, dir); !maps.Equal(got, want) {
+					t.Fatalf("a failed mint left %q; want only the database", slices.Sorted(maps.Keys(got)))
+				}
+				if key, err := mint(s, dir); err != nil || len(key) != dbkey.KeyLen {
+					t.Fatalf("the next %s = %d bytes, %v; want a new key", call, len(key), err)
+				}
+			})
+		}
+	}
+}
+
+// A pending file another writer made is not this mint's to remove.
+func TestFailedMintKeepsAnotherPendingFile(t *testing.T) {
+	for call, mint := range mintCalls {
+		t.Run(call, func(t *testing.T) {
+			dir := t.TempDir()
+			s := newDevStore()
+			s.SetNow(func() time.Time { // read after the checks, before the write
+				writeFile(t, dir, dbkey.PendingFile, []byte("other"))
+				return fixedNow
+			})
+			if _, err := mint(s, dir); err == nil {
+				t.Fatal("no error")
+			}
+			if got := dirFiles(t, dir); got[dbkey.PendingFile] != "other" {
+				t.Fatalf("pending file = %q; want the other writer's bytes", got[dbkey.PendingFile])
+			}
+		})
 	}
 }
 

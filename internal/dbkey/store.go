@@ -716,22 +716,20 @@ func (s *Store) mintLocked(dir string) (*Pending, error) {
 			return nil, err
 		}
 	}
+	key := make([]byte, KeyLen)
+	if _, err := io.ReadFull(s.rand, key); err != nil {
+		return nil, fmt.Errorf("dbkey: random key: %w", err)
+	}
 	if err := writeNewFile(filepath.Join(dir, PendingFile), data); err != nil {
+		clear(key)
 		return nil, err
 	}
 
 	tag := SETagPrefix + sc.KeyID
 	if kind == KindMac {
-		if err := s.kc.CreateSEKey(group, tag); err != nil {
-			return nil, err
+		if err = s.kc.CreateSEKey(group, tag); err == nil {
+			err = s.wrapAndStore(group, tag, sc.KeyID, key)
 		}
-	}
-	key := make([]byte, KeyLen)
-	if _, err := io.ReadFull(s.rand, key); err != nil {
-		return nil, fmt.Errorf("dbkey: random key: %w", err)
-	}
-	if kind == KindMac {
-		err = s.wrapAndStore(group, tag, sc.KeyID, key)
 	} else {
 		err = s.makeDevKey(dir, key)
 	}
@@ -743,21 +741,23 @@ func (s *Store) mintLocked(dir string) (*Pending, error) {
 }
 
 // makeDevKey writes dbkey.dev and reads it back as an opener will. On a disk
-// that keeps no file permissions no opener would take it, so dbkey.dev and the
-// pending file, both this mint's, go again.
+// that keeps no file permissions no opener would take it. When either fails,
+// dbkey.dev and the pending file, both this mint's, go again: a pending file
+// without its key would read as a lost key at every later start.
 func (s *Store) makeDevKey(dir string, key []byte) error {
-	if err := writeDevKey(dir, key); err != nil {
-		return err
-	}
-	back, err := s.readBack(dir)
-	clear(back)
+	made := []string{PendingFile} // writeDevKey removes its own on an error
+	err := writeDevKey(dir, key)
 	if err == nil {
-		return nil
-	}
-	for _, name := range []string{DevKeyFile, PendingFile} {
-		if rmErr := os.Remove(filepath.Join(dir, name)); rmErr != nil {
-			err = errors.Join(err, fmt.Errorf("dbkey: remove %s: %w", name, rmErr))
+		var back []byte
+		back, err = s.readBack(dir)
+		clear(back)
+		if err == nil {
+			return nil
 		}
+		made = []string{DevKeyFile, PendingFile}
+	}
+	for _, name := range made {
+		err = errors.Join(err, removeMade(filepath.Join(dir, name)))
 	}
 	return errors.Join(err, syncDir(dir))
 }

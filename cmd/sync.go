@@ -1975,7 +1975,13 @@ func openAgentLog(ctx context.Context, cfg *config.Config, database *db.DB, logg
 	al, err := agentlogdb.Open(path)
 	switch {
 	case errors.Is(err, db.ErrOrphanTemp):
-		logger.Printf("%s Agent analytics are skipped until the next start.", orphanTempSentence(err))
+		// The encryption refuses both files over this one, and logs nothing.
+		plaintext := ""
+		if !database.Keyed() {
+			plaintext = " and watchtower.db stays unencrypted"
+		}
+		logger.Printf("%s Until agentlog.db is back and the background sync is restarted, agent analytics are skipped%s.",
+			orphanTempSentence(err), plaintext)
 		return nil
 	case err != nil:
 		logger.Printf("agent analytics: %v; analytics are skipped until the next start", err)
@@ -2994,6 +3000,9 @@ func logEncryptionDue(logger *log.Logger, dir string, store *dbkey.Store) {
 	switch {
 	case errors.Is(err, dbencrypt.ErrOrphanTemp):
 		// openAgentLog says what to do.
+	case errors.Is(err, dbencrypt.ErrTwoPlaintext):
+		s := daemonEncryption{dir: dir, logger: logger}
+		s.logFailure(dbencrypt.Result{}, err)
 	case err != nil:
 		logger.Printf("database encryption: could not check whether it is due: %v", err)
 	case c.Due:

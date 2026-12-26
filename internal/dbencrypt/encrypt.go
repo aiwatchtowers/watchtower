@@ -280,10 +280,16 @@ func (r *run) run() error {
 		return nil
 	}
 
+	if err := refuseTwoPlaintext(states); err != nil {
+		return err
+	}
 	if err := r.repair(states); err != nil {
 		return err
 	}
 	if states, err = Inspect(r.dir); err != nil {
+		return err
+	}
+	if err := refuseTwoPlaintext(states); err != nil {
 		return err
 	}
 	var todo []string
@@ -302,7 +308,8 @@ func (r *run) run() error {
 }
 
 // repair handles what a crashed run left, per file in Files' order (spec
-// §6.3): a temp beside a plaintext file is deleted; a swapped file is
+// §6.3): a temp that is not plaintext beside a plaintext file is deleted (run
+// has refused a plaintext one); a swapped file is
 // retired, or rolled back on positive proof; a non-plaintext temp beside an
 // encrypted file is deleted once the key opens the file; a pending sidecar
 // beside an encrypted watchtower.db is committed.
@@ -316,6 +323,8 @@ func (r *run) repair(states []FileState) error {
 			err = r.finishSwapped(s.Name)
 		case ActionCleanTemp:
 			err = r.cleanTemp(s.Name)
+		case ActionRefuse:
+			err = &TwoPlaintextError{Name: s.Name}
 		case ActionNone, ActionEncrypt, ActionFinishRestore:
 		}
 		if err != nil {
@@ -857,10 +866,18 @@ func (r *run) swapFailed(name string, src *source, srcInfo os.FileInfo, err erro
 // abort undoes a file's steps before its swap (spec §6.1, R11): the copy and
 // its -wal/-shm are removed, the source goes back to journal_mode=WAL when it
 // was switched (a failure there is logged; cause is returned), the source is
-// closed, and a counted cause is counted.
+// closed, and a counted cause is counted. A plaintext temp is not the run's
+// copy (it appeared after run looked): it stays, and the error is
+// ErrTwoPlaintext, not counted.
 func (r *run) abort(name string, src *source, cause error) error {
-	tmp := r.path(name) + SuffixEncrypting
-	removeWithCompanions(tmp)
+	switch err := r.keepPlaintextTemp(name); {
+	case err == nil:
+		removeWithCompanions(r.path(name) + SuffixEncrypting)
+	case errors.Is(err, ErrTwoPlaintext):
+		cause = err
+	default:
+		slog.Warn("dbencrypt: the copy stays, it cannot be read", "file", name+SuffixEncrypting, "err", err)
+	}
 	if src != nil {
 		if src.deleteMode && src.conn != nil {
 			if err := backToWAL(src.conn); err != nil {
@@ -921,8 +938,11 @@ func (r *run) dropPending(keyID string) {
 }
 
 // removeTemp removes name's temp and its companions: a copy a crash left
-// before the swap (spec §6.3 row 1).
+// before the swap (spec §6.3 row 1). It refuses a plaintext temp.
 func (r *run) removeTemp(name string) error {
+	if err := r.keepPlaintextTemp(name); err != nil {
+		return err
+	}
 	tmp := r.path(name) + SuffixEncrypting
 	for _, p := range withCompanions(tmp) {
 		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -931,6 +951,20 @@ func (r *run) removeTemp(name string) error {
 	}
 	r.did = true
 	return fsutil.SyncDir(r.dir)
+}
+
+// keepPlaintextTemp is a *TwoPlaintextError when name's temp is plaintext now,
+// read right before a removal. A temp that cannot be read is an error too: its
+// removal waits for a run that can tell what it is.
+func (r *run) keepPlaintextTemp(name string) error {
+	state, err := dbfile.ClassifyTransient(r.path(name) + SuffixEncrypting)
+	if err != nil {
+		return fmt.Errorf("dbencrypt: %w", err)
+	}
+	if state == dbfile.Plaintext {
+		return &TwoPlaintextError{Name: name}
+	}
+	return nil
 }
 
 // withCompanions is path with its -wal, -shm and -journal.

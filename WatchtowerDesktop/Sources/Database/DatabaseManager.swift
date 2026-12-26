@@ -414,8 +414,11 @@ enum WatchtowerDatabaseError: LocalizedError {
         case .orphanOriginal(let name):
             // Go's orphanTempSentence.
             "Watchtower found \(name).encrypting, an unencrypted copy of its database, "
-                + "but \(name) is missing or empty, so it changed nothing. Put \(name) back in the workspace folder. "
-                + "If you do not have it, rename \(name).encrypting to \(name)."
+                + "but \(name) is missing or empty, so it changed nothing. "
+                + "If you moved \(name), put that same file back, not an older copy: "
+                + "Watchtower could then delete \(name).encrypting. "
+                + "If you do not have it, move \(name)-wal and \(name)-shm out of the folder if they are there, "
+                + "then rename \(name).encrypting to \(name)."
         }
     }
 }

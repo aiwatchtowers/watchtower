@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -852,7 +853,8 @@ func TestDaemonRunsOnBesideAnOrphanAgentLog(t *testing.T) {
 					assert.Equal(t, 1, strings.Count(buf.String(), "\n"), "one line: %q", buf.String())
 					assert.Contains(t, buf.String(), name+" is missing or empty")
 					assert.Contains(t, buf.String(), "rename "+name+".encrypting to "+name)
-					assert.Contains(t, buf.String(), "analytics are skipped until the next start")
+					assert.True(t, strings.HasSuffix(buf.String(), " Until agentlog.db is back and the background sync is restarted, "+
+						"agent analytics are skipped and watchtower.db stays unencrypted.\n"), "%q", buf.String())
 					assert.NotContains(t, buf.String(), w.dir)
 					assert.Zero(t, w.encryptFailures(t))
 					after := dirContents(t, w.dir)
@@ -869,6 +871,169 @@ func TestDaemonRunsOnBesideAnOrphanAgentLog(t *testing.T) {
 			})
 		}
 	}
+}
+
+// F37: watchtower.db was already encrypted when its writer was killed and the
+// file went away, so the -wal beside the plaintext original belongs to the
+// encrypted one. Following the logged line brings every original row back.
+func TestDaemonOrphanAdviceWithAKilledWritersWAL(t *testing.T) {
+	const name = "watchtower.db"
+	w := oldLinuxWorkspace(t)
+	w.swapMainOnly(t)
+	writer, err := db.Open(w.dbPath)
+	require.NoError(t, err)
+	_, err = writer.Exec(`INSERT INTO messages (channel_id, ts, text) VALUES ('acme:C1', '1700000009.000100', 'later')`)
+	require.NoError(t, err)
+	wal, err := os.ReadFile(w.path(name + "-wal"))
+	require.NoError(t, err)
+	require.NotEmpty(t, wal)
+	require.NoError(t, writer.Close())
+	require.NoError(t, os.WriteFile(w.path(name+"-wal"), wal, 0o600))
+	require.NoError(t, os.Remove(w.path(name)))
+
+	restartKeys(t)
+	var buf bytes.Buffer
+	logger := log.New(&buf, "", 0)
+	_, err = openDaemonDatabase(context.Background(), w.dbPath, logger)
+	require.ErrorIs(t, err, db.ErrOrphanTemp)
+	require.Error(t, daemonOpenFailed(logger, err))
+
+	// Only what the line says.
+	aside := t.TempDir()
+	for _, companion := range []string{name + "-wal", name + "-shm"} {
+		if _, err := os.Stat(w.path(companion)); err == nil && strings.Contains(buf.String(), companion) {
+			require.NoError(t, os.Rename(w.path(companion), filepath.Join(aside, companion)))
+		}
+	}
+	require.Contains(t, buf.String(), "rename "+name+".encrypting to "+name)
+	require.NoError(t, os.Rename(w.path(name+".encrypting"), w.path(name)))
+	w.openDaemon(t, 1, true)
+	w.assertStates(t, dbfile.Encrypted, dbfile.Encrypted)
+}
+
+// F40: beside a plaintext database a plaintext .encrypting file is no copy of
+// ours, and either may hold the data. Every start keeps both, says so once and
+// opens the database. The calls are runSyncDaemon's, in its order.
+func TestDaemonKeepsTwoUnencryptedDatabases(t *testing.T) {
+	for _, goos := range []string{"linux", "darwin"} {
+		for _, name := range dbencrypt.Files {
+			t.Run(goos+"/"+name, func(t *testing.T) {
+				w := oldLinuxWorkspace(t)
+				setDaemonGOOS(t, goos)
+				w.secondPlaintext(t, name)
+				w.addMessage(t) // the two files differ
+				cfg, err := config.Load(w.cfgPath)
+				require.NoError(t, err)
+				for range 2 {
+					restartKeys(t)
+					before := dirContents(t, w.dir)
+					require.NoError(t, encryptAtDaemonStart(context.Background(), goos, w.dir, keyStore(), log.New(io.Discard, "", 0)))
+					after := dirContents(t, w.dir)
+					for _, file := range []string{name, name + ".encrypting"} {
+						assert.Equal(t, before[file], after[file], file)
+					}
+					assert.Empty(t, keyFilesIn(t, w), "no key is made")
+
+					var buf bytes.Buffer
+					logger := log.New(&buf, "", 0)
+					database, err := openDaemonDatabase(context.Background(), w.dbPath, logger)
+					require.NoError(t, err)
+					logEncryptionDue(logger, w.dir, keyStore())
+					al := openAgentLog(context.Background(), cfg, database, logger)
+					require.NotNil(t, al)
+					require.NoError(t, al.Close())
+					var n int
+					require.NoError(t, database.QueryRow(`SELECT count(*) FROM messages`).Scan(&n))
+					assert.Equal(t, 2, n)
+					require.NoError(t, database.Close())
+
+					assert.Equal(t, twoPlaintextText(name)+" Until then, watchtower.db and agentlog.db stay unencrypted.\n", buf.String())
+					assert.Zero(t, w.encryptFailures(t))
+					assert.Equal(t, before[name+".encrypting"], dirContents(t, w.dir)[name+".encrypting"])
+				}
+
+				w.moveAway(t, name+".encrypting")
+				w.openDaemon(t, 2, goos == "linux")
+			})
+		}
+	}
+}
+
+// secondPlaintext puts a copy of name's plaintext file at name.encrypting.
+func (w keyWorkspace) secondPlaintext(t *testing.T, name string) {
+	t.Helper()
+	data, err := os.ReadFile(w.path(name))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(w.path(name+".encrypting"), data, 0o600))
+}
+
+// twoPlaintextText is the owner's sentence about name and name.encrypting.
+func twoPlaintextText(name string) string {
+	return strings.ReplaceAll("Watchtower found two unencrypted databases, X and X.encrypting, and cannot tell which one has your data, so it changed nothing. "+
+		"Stop Watchtower, then keep the file with the right data as X and move the other one out of the folder. "+
+		"If the right one is X.encrypting, first move X, X-wal and X-shm out of the folder, then rename X.encrypting to X.", "X", name)
+}
+
+// A first key that cannot be written, as on a full disk, is no lost key: once
+// it can be, the next start encrypts.
+func TestDaemonEncryptsAfterAFailedKeyWrite(t *testing.T) {
+	w := oldLinuxWorkspace(t)
+	obstacle := w.path(dbkey.DevKeyFile + ".tmp")
+	require.NoError(t, os.MkdirAll(filepath.Join(obstacle, "x"), 0o700))
+
+	got := w.openDaemon(t, 1, false)
+
+	assert.Contains(t, got, "The database is still unencrypted (watchtower.db and agentlog.db). "+daemonEncryptNextStart)
+	assert.NoFileExists(t, w.path(dbkey.PendingFile))
+	require.NoError(t, os.RemoveAll(obstacle))
+	w.openDaemon(t, 1, true)
+	w.assertStates(t, dbfile.Encrypted, dbfile.Encrypted)
+}
+
+// F26: with one file encrypted under a lost key, no sign-in makes a new one,
+// so the only advice is the old key file.
+func TestDaemonAsksForTheOldKeyFile(t *testing.T) {
+	// foreignAgentLog leaves agentlog.db encrypted under another workspace's
+	// key, with its plaintext original when leftover.
+	foreignAgentLog := func(t *testing.T, w keyWorkspace, leftover bool) {
+		t.Helper()
+		plain, err := os.ReadFile(w.path("agentlog.db"))
+		require.NoError(t, err)
+		other := oldLinuxWorkspace(t)
+		other.openDaemon(t, 1, true)
+		data, err := os.ReadFile(other.path("agentlog.db"))
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(w.path("agentlog.db"), data, 0o600))
+		if leftover {
+			require.NoError(t, os.WriteFile(w.path("agentlog.db.encrypting"), plain, 0o600))
+		}
+		withTestKeyStore(t, dbkey.NewStore(nil))
+	}
+	t.Run("watchtower.db opens, agentlog.db does not", func(t *testing.T) {
+		w := oldLinuxWorkspace(t)
+		w.swapMainOnly(t)
+		foreignAgentLog(t, w, true)
+		before := dirContents(t, w.dir)
+		for range 2 {
+			got := w.openDaemon(t, 1, true)
+			assert.Contains(t, got, daemonEncryptFailed+"the key is missing or does not open agentlog.db. Put the old key file back in the workspace folder.\n")
+			after := dirContents(t, w.dir)
+			for _, file := range []string{"agentlog.db", "agentlog.db.encrypting", dbkey.DevKeyFile} {
+				assert.Equal(t, before[file], after[file], file)
+			}
+		}
+	})
+	t.Run("watchtower.db is plaintext", func(t *testing.T) {
+		w := oldLinuxWorkspace(t)
+		foreignAgentLog(t, w, false)
+		for range 2 {
+			got := w.openDaemon(t, 1, false)
+			assert.Equal(t, daemonEncryptStart+"\n"+daemonEncryptFailed+"a key file (dbkey.json or dbkey.dev) is missing, and sign-ins may need it."+
+				" The database is still unencrypted (watchtower.db). Put the old key file back in the workspace folder.\n", got)
+			w.assertStates(t, dbfile.Plaintext, dbfile.Encrypted)
+		}
+		assert.Empty(t, keyFilesIn(t, w))
+	})
 }
 
 // orphan leaves name's plaintext original beside no database, or beside an

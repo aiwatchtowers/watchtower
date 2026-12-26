@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"watchtower/internal/db"
+	"watchtower/internal/dbencrypt"
 	"watchtower/internal/dbkey"
 )
 
@@ -98,12 +99,17 @@ func classifyKeyError(err error) (keyError, bool) {
 }
 
 // explainKeyError is the owner's sentence for a key failure anywhere in
-// err's chain, or for an unencrypted original with no database beside it
-// (db.ErrOrphanTemp, no key failure and so no code of its own); ok is false
-// for any other error.
+// err's chain, for an unencrypted original with no database beside it
+// (db.ErrOrphanTemp) or for one beside an unencrypted database
+// (dbencrypt.TwoPlaintextError); those two are no key failures and so have no
+// code of their own. ok is false for any other error.
 func explainKeyError(err error) (msg string, ok bool) {
 	if errors.Is(err, db.ErrOrphanTemp) {
 		return orphanTempSentence(err), true
+	}
+	var two *dbencrypt.TwoPlaintextError
+	if errors.As(err, &two) {
+		return twoPlaintextSentence(two), true
 	}
 	ke, ok := classifyKeyError(err)
 	return ke.msg, ok
@@ -118,7 +124,17 @@ func orphanTempSentence(err error) string {
 	}
 	name := filepath.Base(orphan.Path)
 	return fmt.Sprintf("Watchtower found %[1]s.encrypting, an unencrypted copy of its database, but %[1]s is missing or empty, so it changed nothing. "+
-		"Put %[1]s back in the workspace folder. If you do not have it, rename %[1]s.encrypting to %[1]s.", name)
+		"If you moved %[1]s, put that same file back, not an older copy: Watchtower could then delete %[1]s.encrypting. "+
+		"If you do not have it, move %[1]s-wal and %[1]s-shm out of the folder if they are there, then rename %[1]s.encrypting to %[1]s.", name)
+}
+
+// twoPlaintextSentence is the refusal of an unencrypted .encrypting file
+// beside an unencrypted database. The database's -wal goes with it: beside
+// the other file SQLite would read it as that one's.
+func twoPlaintextSentence(err *dbencrypt.TwoPlaintextError) string {
+	return fmt.Sprintf("Watchtower found two unencrypted databases, %[1]s and %[1]s.encrypting, and cannot tell which one has your data, so it changed nothing. "+
+		"Stop Watchtower, then keep the file with the right data as %[1]s and move the other one out of the folder. "+
+		"If the right one is %[1]s.encrypting, first move %[1]s, %[1]s-wal and %[1]s-shm out of the folder, then rename %[1]s.encrypting to %[1]s.", err.Name)
 }
 
 // hookErrorText is err as a hook's stderr line shows it: a key failure's

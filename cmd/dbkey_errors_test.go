@@ -31,6 +31,17 @@ func loadKeyErrorSentences(t *testing.T) map[string]string {
 	return m
 }
 
+// The Desktop shows the same words (DatabaseManagerOrphanTests.assertOrphan).
+func TestExplainKeyError_OrphanOriginal(t *testing.T) {
+	msg, ok := explainKeyError(fmt.Errorf("opening database: %w", &db.OrphanTempError{Path: "/x/watchtower.db"}))
+	assert.True(t, ok)
+	assert.Equal(t, "Watchtower found watchtower.db.encrypting, an unencrypted copy of its database, "+
+		"but watchtower.db is missing or empty, so it changed nothing. "+
+		"If you moved watchtower.db, put that same file back, not an older copy: Watchtower could then delete watchtower.db.encrypting. "+
+		"If you do not have it, move watchtower.db-wal and watchtower.db-shm out of the folder if they are there, "+
+		"then rename watchtower.db.encrypting to watchtower.db.", msg)
+}
+
 // TestExplainKeyError_EachSentinel: every named key failure, wrapped as an
 // opener wraps it, gives its one sentence, equal to its entry in
 // cmd/testdata/dbkey/key_error_sentences.json; ErrNoKeySource has its own, never
