@@ -376,7 +376,11 @@ func TestOpenCodeNormalizeTools(t *testing.T) {
 	})
 	t.Run("a patch refused for a line of its text", func(t *testing.T) {
 		ev, _ := call(t, `{"tool":"patch","id":"c","input":{"patchText":"*** Update File: a\n@@\n *** a heading\n+x"}}`)
-		assert.Contains(t, ev.UnreadHint, "use `edit` for this file")
+		assert.Contains(t, ev.UnreadHint, "write it as a - line and a + line")
+		for _, advised := range []string{` before\n+x`, `-*** a heading\n+*** a heading\n+x`, `-*** a heading\n+*** another\n+x`} {
+			ev, _ = call(t, `{"tool":"patch","id":"c","input":{"patchText":"*** Update File: a\n@@\n`+advised+`"}}`)
+			assert.Equal(t, []harness.FileChange{{Path: "/w/a"}}, ev.Files, advised)
+		}
 		ev, _ = call(t, `{"tool":"patch","id":"c","input":{"patchText":"*** Update File: "}}`)
 		assert.Empty(t, ev.UnreadHint)
 	})

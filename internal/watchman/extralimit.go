@@ -58,12 +58,11 @@ func ownerTool(r PermissionAsk, extra []db.WatchmanExtraLimit) bool {
 var notFlat = regexp.MustCompile(`[^A-Za-z0-9_-]`)
 
 // flatToolNamed reports a flat name, <server>_<tool>, that an owner's pattern
-// may mean: the tool's name, or both as mcp__<server>__<tool>. It stops too
-// much (a limit post stops blog_post) rather than too little.
+// may mean: the tool's name, or both as <server>__<tool>, with or without
+// mcp__ before it. It stops too much (a limit post stops blog_post) rather
+// than too little.
 func flatToolNamed(flat, pattern string) bool {
-	if both, ok := strings.CutPrefix(pattern, "mcp__"); ok {
-		pattern = strings.Replace(both, "__", "_", 1)
-	}
+	pattern = strings.Replace(strings.TrimPrefix(pattern, "mcp__"), "__", "_", 1)
 	pattern = notFlat.ReplaceAllString(pattern, "_")
 	return flat == pattern || strings.HasSuffix(flat, "_"+pattern)
 }

@@ -208,6 +208,7 @@ func TestClassify_OwnersLimitOnAFlatName(t *testing.T) {
 	}{
 		{"post_note", "mcp__acme__notes_post_note", "acme_notes_post_note", ClassOwner},
 		{"mcp__acme_notes__post_note", "mcp__acme__notes_post_note", "acme_notes_post_note", ClassOwner},
+		{"acme_notes__post_note", "mcp__acme__notes_post_note", "acme_notes_post_note", ClassOwner},
 		{"acme_notes_post_note", "mcp__acme__notes_post_note", "acme_notes_post_note", ClassOwner},
 		{"dot.name", "mcp__c__d_dot_name", "c_d_dot_name", ClassOwner},
 		{"mcp__c.d__dot.name", "mcp__c__d_dot_name", "c_d_dot_name", ClassOwner},
@@ -215,6 +216,7 @@ func TestClassify_OwnersLimitOnAFlatName(t *testing.T) {
 		{"post_note", "mcp__acme__repost_notes", "acme_repost_notes", ClassPass},
 		// Another agent's name says where the server ends.
 		{"note", "mcp__acme__view_note", "", ClassPass},
+		{"acme__view_note", "mcp__my_acme__view_note", "", ClassPass},
 	} {
 		v := Classify(PermissionAsk{Tool: c.tool, FlatTool: c.flat, Summary: "{}"}, []db.WatchmanExtraLimit{{Kind: ExtraLimitTool, Pattern: c.pattern}})
 		assert.Equal(t, c.want, v.Class, "%s on %s", c.pattern, cmp.Or(c.flat, c.tool))

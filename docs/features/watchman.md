@@ -663,6 +663,8 @@ The layers catch what lands at a ref, at GitHub, in a tool call the guard can re
 - OpenCode's MCP names are split by a guess (`mcpToolName`). A server with `_` after the tracker's word (`github_work`) is split too early, so the agent's own `create_pull_request` there is parked, and a contrived `linear_search` server's `save_issue` reads as a read. An owner's tool limit is also matched on the flat name, so it does not depend on the split; it may stop too much (`post` stops `blog_post`).
 - An own tool that OpenCode adds later to the code of `execute`, under a name `ownTool` does not know, reads as an MCP tool.
 - An owner's `OPENCODE_CONFIG_DIR` moved into a worktree is not in the settings row (only `opencode.json[c]` files there are): the guard's process sees the session's own value of the variable.
+- An OpenCode patch that mixes a file for the owner with a delete in a shared temporary folder goes to the owner whole, as a Bash command does.
+- Any path `…/sessions/<N>/opencode/…` counts as our session's config folder, not only the one in the workspace: it only asks the owner more often.
 - Permission rows carry no working directory, so the twin takes every relative-path delete or file write it cannot place as outside (fails closed).
 - The guard blanks a commit or PR heredoc body from its word scan only for an allowlisted plain request; any other shape keeps the body in the scan, so a body that mentions a merge or a push may be sent back as a rewrite (never a pass, and nothing for the owner).
 - A session whose deletion was requested but that still has its own arming row can authorise a handover's next-session start until the daemon's next prune.

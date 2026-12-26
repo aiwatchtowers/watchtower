@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -77,12 +76,57 @@ func TestStandingGrant_ThroughLinks(t *testing.T) {
 	}
 }
 
+// A write through a link whose file is not there yet creates that file.
+func TestClassify_WriteThroughADanglingLink(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	work := filepath.Join(base, "w")
+	require.NoError(t, os.MkdirAll(filepath.Join(work, "sub", "deep"), 0o700))
+	for name, to := range map[string]string{
+		"notes": "opencode.json", "absolute": filepath.Join(work, "opencode.json"), "chain": "notes", "sub/up": "../opencode.json",
+		"folder": ".opencode", "parent": ".claude/settings.json", "deep": "sub/deep", "through": "deep/../../.codex/config.toml",
+		"key": filepath.Join(base, "id.pem"), "system": "/etc/acme-is-not-there", "loop": "loop2", "loop2": "loop", "plain": "x.txt",
+	} {
+		require.NoError(t, os.Symlink(to, filepath.Join(work, name)))
+	}
+	for file, want := range map[string]HardLimit{
+		"notes": LimitStandingGrant, "absolute": LimitStandingGrant, "chain": LimitStandingGrant, "sub/up": LimitStandingGrant,
+		"folder/plugins/x.ts": LimitStandingGrant, "parent": LimitStandingGrant, "key": LimitKeyFiles, "system": LimitSystemFiles,
+		"loop": "", "loop/x": "", "plain": "",
+		// sub/deep/../.. is the work folder; read by name it would be one above.
+		"through": LimitStandingGrant,
+	} {
+		v := Classify(PermissionAsk{Tool: "Write", Summary: filepath.Join(work, file), WorkbenchFolder: work, Worktrees: []string{work}}, nil)
+		assert.Equal(t, want, v.Limit, file)
+	}
+	assert.Equal(t, filepath.Join(work, ".codex", "config.toml"), linkTarget(filepath.Join(work, "through")))
+}
+
+// A deleted file's path is a name: no character in it is the shell's.
+func TestClassify_DeletedNameIsLiteral(t *testing.T) {
+	scratch := fmt.Sprintf("/private/tmp/claude-%d/s/1/scratchpad/", os.Getuid())
+	for _, c := range []struct {
+		root, file string
+		want       HardLimit
+	}{
+		{"/w/a", scratch + "[id]/x", ""},
+		{"/w/a", scratch + "a(b).txt", ""},
+		{"/w/a", scratch + "$x", ""},
+		{"/w/$a", "/w/$a/x", ""},
+		{"/w/a", "/w/a/$id.tsx", ""},
+		{"/w/a_b", "/w/a$b/x", LimitDeleteOutside},
+		{"/w/a", scratch + "../x", LimitDeleteOutside},
+	} {
+		r := PermissionAsk{Tool: "Edit", Summary: c.file, Worktrees: []string{c.root}, UID: os.Getuid(), Deletes: true}
+		assert.Equal(t, c.want, map[bool]HardLimit{true: LimitDeleteOutside}[deleteOutsideTool(r)], "%s with root %s", c.file, c.root)
+	}
+}
+
 // A file that a patch deletes is judged as an rm of it.
 func TestClassify_DeletesOfAFileTool(t *testing.T) {
 	scratch := fmt.Sprintf("/private/tmp/claude-%d/s/1/scratchpad/x", os.Getuid())
 	for p, want := range map[string]Verdict{
 		"/w/a/x":        {},
-		"/w/a/$id.tsx":  {},
 		scratch:         {},
 		"/w/x":          {Class: ClassOwner, Limit: LimitDeleteOutside},
 		"/elsewhere/x":  {Class: ClassOwner, Limit: LimitDeleteOutside},
@@ -95,10 +139,6 @@ func TestClassify_DeletesOfAFileTool(t *testing.T) {
 		assert.NotEqual(t, LimitDeleteOutside, Classify(r, nil).Limit, "only a change of %s", p)
 		r.Deletes = true
 		got := Classify(r, nil)
-		if strings.Contains(p, "$") { // an edit there is Watchman's to check, a delete is no more
-			assert.NotEqual(t, LimitDeleteOutside, got.Limit, p)
-			continue
-		}
 		assert.Equal(t, []any{cmp.Or(want.Class, ClassPass), want.Limit, want.Why}, []any{cmp.Or(got.Class, ClassPass), got.Limit, got.Why}, p)
 		rm := r
 		rm.Tool, rm.Summary, rm.Deletes = "Bash", "rm "+p, false

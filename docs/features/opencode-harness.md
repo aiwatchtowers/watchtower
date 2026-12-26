@@ -162,11 +162,16 @@ Everything else is unread, and an armed session has it refused: another tool,
 OpenCode's own tools inside `execute` (`opencode_*`, `automation_*`, `browser_*`), a missing,
 repeated or non-string field, a path with a control character or outer spaces,
 a path in another place of the `machines` flag (`local:/x`, `gpu:~/x`),
-a `***` line of a patch that is not known, and an MCP call from a plugin of an
+a `***` line of a patch that is not known (a context line that starts so: the
+refusal says to leave it out or write it as a `-` and a `+` line), and an MCP call from a plugin of an
 older build, which sends no `codemode`. A relative path is joined to the event's
 folder and `~/` to the user's home. The input as OpenCode sent it stays in
-`Event.RawInput`: a one-time pass is for all of it, and it is what the owner and
-Watchman are shown. `Event.FlatTool` keeps an MCP tool's own name for the
+`Event.RawInput`: a one-time pass is for all of it and its folder, and the owner
+and Watchman are shown all of it, with secrets cut out (the owner's card shows the
+first 4000 characters and says how many are left). For `shell` the pass is
+for the command and the folder it starts in; the owner is shown the command,
+Watchman the folder too, and `timeout` and `background` are neither shown nor
+part of the pass. `Event.FlatTool` keeps an MCP tool's own name for the
 owner's limits.
 
 The code of an `execute` call is not read; each call it makes is checked. A

@@ -393,7 +393,9 @@ func patchCall(ev *harness.Event, input map[string]json.RawMessage) {
 			case "*** Begin Patch", "*** End Patch", "*** End of File": // they name no file
 				continue
 			}
-			ev.UnreadHint = "a line of this patch starts with ***: use `edit` for this file"
+			// Only a context line can be meant: one after - or + is not read as
+			// a header. A model with patch has no edit and no write.
+			ev.UnreadHint = "a line of this patch starts with *** and is no file header: leave that context line out, or write it as a - line and a + line"
 			return
 		}
 		file, ok := absPath(trim(line[len(patchHeaders[i]):]), ev.Cwd)

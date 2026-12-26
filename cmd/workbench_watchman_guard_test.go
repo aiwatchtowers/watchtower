@@ -781,7 +781,7 @@ func TestWatchmanGuard_OpenCodeUnread(t *testing.T) {
 		{"write", openCodeCall("write", false, map[string]any{"path": 7, "content": "x"}), unreadable},
 		{"opencode_worktree_create", openCodeCall("opencode_worktree_create", true, map[string]any{}), unreadable},
 		{"patch", patchOf("*** Add File: a", "*** Rename File: b"),
-			unreadable + " (a line of this patch starts with ***: use `edit` for this file)"},
+			unreadable + " (a line of this patch starts with *** and is no file header: leave that context line out, or write it as a - line and a + line)"},
 		{"execute.fetch", openCodeCall("execute.fetch", false, map[string]any{"url": "https://example.com", "method": "POST"}),
 			unreadable + " (use `shell` for a request that is not a GET)"},
 	}
@@ -805,6 +805,7 @@ func TestWatchmanGuard_OpenCodeUnread(t *testing.T) {
 				openCodeCall("execute", false, map[string]any{"code": "return 1"}),
 				openCodeCall("execute.fetch", false, map[string]any{"url": "https://example.com", "method": "GET"}),
 				patchOf("*** Add File: a.txt", "*** Add File: b.txt"),
+				patchOf("*** Update File: a.txt", "@@", "-*** x", "+*** x", "+y"), // what the hint above says
 			} {
 				assert.Empty(t, runOpenCodeGuard(t, deps, folder, payload), payload)
 			}
@@ -890,6 +891,24 @@ func TestWatchmanGuard_OpenCodeOwnersToolLimit(t *testing.T) {
 	deps := guardDeps(t, &store)
 	assert.Contains(t, runOpenCodeGuard(t, deps, folder, openCodeCall("acme_notes_post_note", true, map[string]any{})), "Parked for the owner")
 	assert.Empty(t, runOpenCodeGuard(t, deps, folder, openCodeCall("acme_notes_read_note", true, map[string]any{})))
+}
+
+// Both agents' write tools are followed through a link to the settings file it
+// would create.
+func TestWatchmanGuard_WriteCreatesSettingsThroughALink(t *testing.T) {
+	const grant = "Parked for the owner: standing_grant — continue with other work"
+	_, folder := guardSession(t, true)
+	folder, err := filepath.EvalSymlinks(folder)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(folder, 0o700))
+	link := filepath.Join(folder, "notes-link")
+	require.NoError(t, os.Symlink("opencode.json", link))
+	t.Cleanup(func() { _ = os.Remove(link) })
+	var store *countingGuardStore
+	deps := guardDeps(t, &store)
+	assert.Equal(t, grant, runOpenCodeGuard(t, deps, folder, openCodeCall("write", false, map[string]any{"path": "notes-link", "content": "{}"})))
+	out, _ := runGuardHook(deps, guardInput(t, "Write", map[string]string{"file_path": link, "content": "{}"}, folder))
+	assert.Equal(t, grant, guardDenial(t, out))
 }
 
 // reopened is the store on a new handle: the guard closed its own.

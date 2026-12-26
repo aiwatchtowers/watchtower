@@ -1606,12 +1606,14 @@ func (r PermissionAsk) inside(p string, withWorkbench bool) bool {
 	if !path.IsAbs(p) {
 		return p != ".." && !strings.HasPrefix(p, "../")
 	}
-	for _, root := range roots {
-		if p == root || strings.HasPrefix(p, strings.TrimSuffix(root, "/")+"/") {
-			return true
-		}
-	}
-	return false
+	return below(roots, p)
+}
+
+// below reports a clean absolute path that is one of roots or lies in one.
+func below(roots []string, p string) bool {
+	return slices.ContainsFunc(roots, func(root string) bool {
+		return p == root || strings.HasPrefix(p, strings.TrimSuffix(root, "/")+"/")
+	})
 }
 
 // rmPlaces says where the paths of an rm outside the worktrees and the
@@ -1659,35 +1661,31 @@ func rmReader(r PermissionAsk) func(shellCmd) rmPlaces {
 			case r.inside(a, false):
 			case strings.ContainsAny(raw, "$`") || braceRange.MatchString(raw) || relative && base == "":
 				at.hidden = true
+			case scratchOperand(r, raw):
+				at.moved = at.moved || !linksUnchanged()
+			case namedInTemp(r, path.Clean(raw)):
+				at.temp = true
 			default:
-				at.place(r, raw, linksUnchanged)
+				at.outside = true
 			}
 		}
 		return at
 	}
 }
 
-// place sorts p, a deleted path that is not in a worktree.
-func (at *rmPlaces) place(r PermissionAsk, p string, linksUnchanged func() bool) {
-	switch {
-	case scratchOperand(r, p):
-		at.moved = at.moved || !linksUnchanged()
-	case namedInTemp(r, path.Clean(p)):
-		at.temp = true
-	default:
-		at.outside = true
-	}
-}
-
 // deletedFile places the file that a file tool's call takes away. Its path is
-// no shell word: a $ in it is a letter of the name.
+// a name, not a shell word: no character in it stands for anything else.
 func deletedFile(r PermissionAsk) (at rmPlaces) {
 	if !r.Deletes {
 		return at
 	}
 	p, _, placed := filePath(r)
-	if !placed || !r.inside(strings.ReplaceAll(p, "$", "_"), false) {
-		at.place(r, p, func() bool { return true }) // nothing runs before it
+	switch {
+	case placed && path.IsAbs(p) && (below(r.roots(false), path.Clean(p)) || inScratch(r, p)):
+	case namedInTemp(r, path.Clean(p)):
+		at.temp = true
+	default:
+		at.outside = true
 	}
 	return at
 }
