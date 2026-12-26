@@ -270,11 +270,17 @@ change beyond its capability row.
    marked or not covered, they wait 60 s when the database stops answering. A launch refused because
    the session already runs takes its text back (`db.TakeBackHeldPrompt`), and
    the owner's lines in a first message go where the message goes. After **Take back** a silent session gets it without
-   the plugin, 20 s after the run's start.
+   the plugin, 20 s after the run's start. The Desktop's launch follows the
+   same rules: `HeldPromptLaunch` decides, `HeldPromptQueries` is its one
+   writer of the column (launch, take-back, Start fresh and its undo, delete),
+   and `internal/db/testdata/held_prompt_cases.json` pins it to Go. The
+   tooltip and the wire show such a session's stored `missing` as `silent`
+   (`db.WatchIssueCode`, `SessionAgentStateRow.watchIssueCode`).
    Tests: `TestPluginWatch_*`, `TestDeliver_WaitsForHeldPrompt`,
    `TestLaunch_CoveredPromptWaits`, `TestLaunch_HeldPromptAfterRestart`,
    `TestLaunchArgs_HoldPrompt`, `TestStart_HostWithoutPluginWatch`,
-   `TestLaunch_HeldPromptAndOwnerLines`.
+   `TestLaunch_HeldPromptAndOwnerLines`, `TestHeldPrompt_SharedCases`, Swift
+   `HeldPromptQueriesTests`, `SessionAgentTests`, `SessionHostHeldPromptTests`.
    **A plugin that loses its events** says so. Nothing can then tell an idle
    agent from one at a permission dialog, where a Return confirms. OpenCode's
    plugin gives up after five subscriptions in a row (about 4 s) and sends

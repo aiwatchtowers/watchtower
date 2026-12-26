@@ -285,6 +285,7 @@ a session's.
 | Plugin loses the event stream or cannot report it | **Working · not watched**, lines held; the report is retried until stored |
 | Covered session, plugin silent for 20 s or its guard lost | the session host stops the agent, then stores `agent_watch_issue = missing` and a journal item (`TestPluginWatch_StopsSilentArmed`, `TestPluginWatch_GuardLost`) |
 | Host or app closes with the first prompt held | it stays on the row and the next start sends it (`TestLaunch_HeldPromptAfterRestart`) |
+| The Desktop starts a covered session and the host is older, the prompt cannot be stored, or another run began | nothing starts; a stored prompt stays on the row (Swift `SessionHostHeldPromptTests`) |
 | A turn fails and the stop hook records nothing, or its re-prompt fails | the plugin's own `idle` carries the failure (`TestOpenCodeLateFailureLoses`) |
 | Session host closes between a failed turn and its write | the failure is lost; the row keeps its last state until the run ends or a relaunch |
 | Watchtower dies during a call | the prompt stays in OpenCode's database |
