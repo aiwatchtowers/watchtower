@@ -346,7 +346,8 @@ func (k lostKeyState) explain() (reason, next string) {
 }
 
 // explainLoadedKey is explain for a key that loads. Only a proof calls it
-// wrong, and agentlog.db is given up only for a key that is watchtower.db's.
+// wrong, and agentlog.db is given up only for a key that opened watchtower.db,
+// or when watchtower.db is missing or not encrypted.
 func (k lostKeyState) explainLoadedKey() (reason, next string) {
 	main, agentlog := dbencrypt.Files[0], dbencrypt.Files[1]
 	unchecked := func(name string) (string, string) {
@@ -384,7 +385,8 @@ func (k lostKeyState) keyFilesReason() string {
 }
 
 // putBack asks for the old key files, or for the one that is bad, and names
-// the other ways. A file that is there may be the only good half of the key.
+// the other ways. A file that is there may be the only good half of the key, so
+// the move out of the folder comes before the way that would write over it.
 func (k lostKeyState) putBack(otherWays string) string {
 	files := "key files"
 	switch {
@@ -405,11 +407,11 @@ func (k lostKeyState) putBack(otherWays string) string {
 	const leave = " Leave any other dbkey file as it is."
 	switch {
 	case k.sidecar == "" && k.dev == "":
-		return line + " First move the dbkey files that are there out of the folder and keep them."
+		return "First move the dbkey files that are there out of the folder and keep them. " + line
 	case len(bad) == 2:
-		return line + " First move the " + joinNames(bad) + " that are there out of the folder and keep them." + leave
+		return "First move the " + joinNames(bad) + " that are there out of the folder and keep them. " + line + leave
 	case len(bad) == 1:
-		return line + " First move the " + bad[0] + " that is there out of the folder and keep it." + leave
+		return "First move the " + bad[0] + " that is there out of the folder and keep it. " + line + leave
 	case k.sidecar == keyFileMissing && k.dev == keyFileMissing && !k.pending:
 		return line + " If a dbkey file was made since then, do not overwrite it."
 	}
