@@ -122,9 +122,7 @@ done <<<"$checkouts"
 
 # --- Swift builds of merged worktrees ---
 
-worktrees=$(git -C "$ROOT" worktree list --porcelain)
-main_checkout=$(sed -n '1s/^worktree //p' <<<"$worktrees")
-locked=$(awk '/^worktree /{w = substr($0, 10)} /^locked/{print w}' <<<"$worktrees")
+main_checkout=${checkouts%%$'\n'*} # git lists it first
 
 # merged_prs: the last commit of each recently merged pull request; a squash
 # merge leaves no other trace of it. Asked once, and only when needed.
@@ -139,15 +137,20 @@ merged_prs() {
     }
 }
 
-# merged <worktree>: its commit is in main, in another feature/* branch (an
-# umbrella takes its tasks by a local merge), or is what a merged PR ended with.
+# merged <worktree>: its commit is in main, is what a merged PR ended with, or
+# is in a feature/* branch: an umbrella takes its tasks by a local merge. That
+# last one counts only for a task's own branch. A feature branch may just have
+# another one started from it, and a detached checkout may be of that branch.
 merged() {
     local head own refs
     head=$(git -C "$1" rev-parse HEAD) || return 1
     own=$(git -C "$1" symbolic-ref -q HEAD || true)
-    refs=$(git -C "$1" for-each-ref --contains "$head" --format='%(refname)' \
-        refs/remotes/origin/main refs/heads/main refs/heads/feature/) || return 1
-    refs=$(grep -vxF -- "${own:-none}" <<<"$refs" || true)
+    set -- "$1" refs/remotes/origin/main refs/heads/main
+    case "$own" in
+    "" | refs/heads/feature/*) ;;
+    *) set -- "$@" refs/heads/feature/ ;;
+    esac
+    refs=$(git -C "$1" for-each-ref --contains "$head" --format='%(refname)' "${@:2}") || return 1
     [ -z "$refs" ] || return 0
     merged_prs
     grep -qxF -- "$head" <<<"$prs"
@@ -158,21 +161,23 @@ merged() {
 occupied() {
     local cwds commands
     cwds=$(LC_ALL=en_US.UTF-8 lsof -a -u "$(id -u)" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p') || true
-    commands=$(ps -xww -o command=) || return 0
+    commands=$(LC_ALL=en_US.UTF-8 ps -xww -o command=) || return 0
     [ -n "$cwds" ] && [ -n "$commands" ] || return 0
     awk -v w="$1" '$0 == w || index($0, w "/") == 1 {f = 1} END {exit !f}' <<<"$cwds" && return 0
     awk -v w="$1" 'index($0, w "/") || index($0 " ", w " ") {f = 1} END {exit !f}' <<<"$commands"
 }
 
-# idle <build>: nothing in its two upper levels, where every build leaves a
-# trace, is younger than a day.
+# idle <build>: nothing in it, at any depth, is younger than a day.
 idle() {
     local fresh
-    fresh=$(find "$1" -maxdepth 2 -newer "$cutoff" -print -quit) && [ -z "$fresh" ]
+    fresh=$(find "$1" -newer "$cutoff" -print -quit) && [ -z "$fresh" ]
 }
 
 while IFS= read -r checkout; do
-    [ "$checkout" != "$main_checkout" ] && [ -d "$checkout" ] || continue
+    [ "$checkout" != "$main_checkout" ] || continue
+    # A folder without its .git file is no worktree: git would answer for the
+    # checkout around it.
+    [ "$(git -C "$checkout" rev-parse --show-toplevel 2>/dev/null)" = "$checkout" ] || continue
     gitdir=$(git -C "$checkout" rev-parse --absolute-git-dir 2>/dev/null) || continue
     # A build is first moved here, out of the checkout, then removed: a run that
     # stops half way never leaves half a build for the next one to trip over.
@@ -182,27 +187,38 @@ while IFS= read -r checkout; do
     builds=()
     for build in "$checkout"/Watchtower*/.build "$checkout"/WatchtowerMobile/DerivedData; do
         [ -d "$build" ] && [ ! -L "$build" ] && [ ! -L "$(dirname "$build")" ] || continue
-        if idle "$build"; then builds+=("$build"); fi
+        builds+=("$build")
     done
     [ "${#builds[@]}" -gt 0 ] || continue
-    ! grep -qxF -- "$checkout" <<<"$locked" || continue
-    changes=$(GIT_OPTIONAL_LOCKS=0 git -C "$checkout" status --porcelain 2>/dev/null) || continue
+    changes=$(GIT_OPTIONAL_LOCKS=0 git -C "$checkout" status --porcelain --untracked-files=normal 2>/dev/null) || continue
     [ -z "$changes" ] && merged "$checkout" || continue
+    # Before the slow part: looking through gigabytes.
     if occupied "$checkout"; then
         echo "kept the builds of $checkout: a process is in it"
         continue
     fi
     for build in "${builds[@]}"; do
+        idle "$build" 2>/dev/null || continue
         size=$(size_mb "$build")
+        # Measuring this build and removing the last one took a while: look
+        # again right before the move whether somebody came back.
+        [ ! -e "$gitdir/locked" ] || continue
+        if occupied "$checkout"; then
+            echo "kept $build: a process is in the worktree"
+            continue
+        fi
+        idle "$build" 2>/dev/null || continue
         if [ "$DRY_RUN" -eq 1 ]; then
             echo "$build: a build of $size MB to remove"
             continue
         fi
-        if mkdir -p "$trash" && mv -- "$build" "$trash/$(basename "$(dirname "$build")")-$(basename "$build")" &&
+        # No mkdir -p: it would bring back the git folder of a removed worktree.
+        if { [ -d "$trash" ] || mkdir "$trash"; } 2>/dev/null &&
+            mv -- "$build" "$trash/$(basename "$(dirname "$build")")-$(basename "$build")" &&
             rm -rf -- "$trash"; then
             freed=$((freed + size))
             echo "removed $build: $size MB"
-        else
+        elif [ -d "$checkout" ]; then
             rc=1
         fi
     done

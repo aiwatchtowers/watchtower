@@ -60,13 +60,21 @@ printf 'p4242\nfcwd\nn%s\n' "$LINT_CWD"
 STUB
 cat > "$fixture/bin/ps" <<'STUB'
 #!/bin/bash
+[ "${PROC_COMMAND:-}" != broken ] || exit 1
 echo "/sbin/launchd"
 echo "${PROC_COMMAND:-}"
+[ ! -e "${PROC_FILE:-/nonexistent}" ] || cat "$PROC_FILE"
 STUB
 cat > "$fixture/bin/gh" <<'STUB'
 #!/bin/bash
 [ "${GH_HEADS:-}" != broken ] || exit 1
 echo "${GH_HEADS:-}"
+STUB
+cat > "$fixture/bin/du" <<'STUB'
+#!/bin/bash
+# DURING: what happens while the script measures a build in WatchtowerDesktop.
+/usr/bin/du "$@"
+case "$*" in */in-main/WatchtowerDesktop/.build) eval "${DURING:-}" ;; esac
 STUB
 chmod +x "$fixture"/bin/*
 trim() { PATH="$fixture/bin:$PATH" LINT_CWD="${LINT_CWD:-}" bash "$main/scripts/trim-lint-caches.sh" "$@"; }
@@ -148,7 +156,7 @@ chmod 700 "$cache/0a"
 
 # A worktree removed while the script runs is no failure and stops nothing.
 seed
-LINT_VANISH="$cache" trim > /dev/null || note_fail "a cache that went away failed the trim"
+LINT_VANISH="$cache" trim > /dev/null 2>&1 || note_fail "a cache that went away failed the trim"
 gone "$outer" || note_fail "a cache that went away stopped the others"
 
 # A linked cache folder may lead anywhere: never followed.
@@ -173,8 +181,10 @@ tree squashed wt/squashed
 work squashed
 tree open feature/open
 work open
+g branch feature/stacked feature/open
+g worktree add -q --detach "$fixture/detached" feature/open
 squashed=$(git -C "$fixture/squashed" rev-parse HEAD)
-trees="in-main umbrella task squashed open"
+trees="in-main umbrella task squashed open detached"
 
 age() { find "$1" -exec touch -h -t 202001010000 {} +; }
 build_in() { # a day-old build of each kind, and a build/ folder
@@ -212,7 +222,7 @@ expect "dry run" in-main=3 umbrella=3 task=3 squashed=3 open=3 main=3
 grep -qF "$fixture/task/WatchtowerKit/.build: a build of" "$fixture/out" || note_fail "the dry run does not name a build to remove"
 
 GH_HEADS=$squashed trim > /dev/null || note_fail "removing builds failed"
-expect "merged" in-main=0 umbrella=3 task=0 squashed=0 open=3 main=3
+expect "merged" in-main=0 umbrella=3 task=0 squashed=0 open=3 detached=3 main=3
 for t in $trees; do
     [ -e "$fixture/$t/build/out/deep/file" ] || note_fail "the build/ folder of $t was removed"
     [ -z "$(git -C "$fixture/$t" status --porcelain)" ] || note_fail "$t is no longer clean"
@@ -227,7 +237,7 @@ expect "no GitHub" in-main=0 task=0 squashed=3 open=3
 # A build touched within the day stays, alone: also a new worktree's, which is
 # in main because it has no commit yet.
 reseed
-touch "$fixture/in-main/WatchtowerDesktop/.build/out"
+touch "$fixture/in-main/WatchtowerDesktop/.build/out/deep/file"
 trim > /dev/null || note_fail "the trim beside a fresh build failed"
 expect "fresh build" in-main=1 task=0
 
@@ -236,6 +246,10 @@ reseed
 echo x > "$fixture/in-main/new-file"
 trim > /dev/null || note_fail "the trim beside uncommitted work failed"
 expect "uncommitted work" in-main=3 task=0
+g config status.showUntrackedFiles no
+trim > /dev/null || note_fail "the trim beside hidden uncommitted work failed"
+expect "hidden uncommitted work" in-main=3
+g config --unset status.showUntrackedFiles
 rm "$fixture/in-main/new-file"
 reseed
 g worktree lock "$fixture/in-main"
@@ -259,7 +273,33 @@ expect "similar name" in-main=0
 # Processes that cannot be listed: nothing goes.
 reseed
 PROC_CWD=broken trim > /dev/null || note_fail "the trim without a process list failed"
+PROC_COMMAND=broken trim > /dev/null || note_fail "the trim without a command list failed"
 expect "no process list" in-main=3 task=3
+
+# Somebody comes back while the script measures the first build of a worktree:
+# that build and the next ones stay.
+reseed
+DURING="echo swift build $fixture/in-main/WatchtowerKit > '$fixture/proc'" PROC_FILE="$fixture/proc" \
+    trim > /dev/null || note_fail "the trim beside a new process failed"
+expect "a new process" in-main=3 task=0
+rm "$fixture/proc"
+reseed
+DURING="git -C '$main' worktree lock '$fixture/in-main'" trim > /dev/null || note_fail "the trim beside a new lock failed"
+expect "a new lock" in-main=3 task=0
+g worktree unlock "$fixture/in-main"
+reseed
+DURING="touch '$fixture/in-main/WatchtowerDesktop/.build/out/deep/file'" trim > /dev/null || note_fail "the trim beside a new build failed"
+expect "a new build" in-main=1 task=0
+
+# A folder that lost its .git file sits inside the main checkout, which is
+# clean and merged: git answers for that one.
+nested="$main/.claude/worktrees/nested"
+g worktree add -q -b wt/nested "$nested" feature/open
+build_in "$nested"
+mv "$nested/.git" "$fixture/nested.git"
+trim > /dev/null || note_fail "the trim beside a folder without .git failed"
+[ "$(builds "$nested")" -eq 3 ] || note_fail "a folder without .git lost its builds"
+mv "$fixture/nested.git" "$nested/.git"
 
 # A build that cannot be moved is reported, whole, and stops no other.
 reseed
@@ -283,6 +323,19 @@ mv "$fixture/in-main/WatchtowerKit/.build" "$fixture/linked-build"
 ln -s "$fixture/linked-build" "$fixture/in-main/WatchtowerKit/.build"
 trim > /dev/null || note_fail "the trim beside a linked build failed"
 [ -e "$fixture/linked-build/out/deep/file" ] || note_fail "the trim followed a linked build"
+
+# A worktree removed while the script runs is no failure, stops nothing, and its
+# git folder does not come back.
+g worktree remove --force "$fixture/in-main"
+g branch -D -q wt/in-main
+tree in-main wt/in-main
+reseed
+gitdir=$(git -C "$fixture/in-main" rev-parse --absolute-git-dir)
+DURING="git -C '$main' worktree remove --force '$fixture/in-main'" trim > "$fixture/out" 2>&1 ||
+    note_fail "a worktree that went away failed the trim: $(cat "$fixture/out")"
+expect "a removed worktree" task=0
+[ ! -e "$fixture/in-main" ] || note_fail "the fixture did not remove the worktree"
+[ ! -e "$gitdir" ] || note_fail "the git folder of a removed worktree came back"
 
 if [ "$FAILURES" -ne 0 ]; then
     echo "$FAILURES failure(s)"
