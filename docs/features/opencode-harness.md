@@ -137,6 +137,15 @@ order by time; see [adding-a-harness.md](adding-a-harness.md), "plugin of
 ours". A background subagent keeps the session working while it runs
 (`TestOpenCodeIdleWithRunningChildStaysWorking`).
 
+**A failed turn.** The session's own `session.execution.failed` is Claude
+Code's `StopFailure`: the row waits, marked failed, with the error's type name
+as the reason (`provider.free-limit` is stored as `free_limit`); the provider's
+message and response are never stored. The stop guard runs first, as on any end,
+and sends a turn back at most once, so a hard failure is written when the turn
+after the re-prompt fails too (`TestOpenCodeFailedTurnIsSentBackOnce`). A
+subagent's failure and an interrupted turn mark nothing
+(`TestOpenCodeFailedTurnIsAFailure`).
+
 **Events lost.** When the event stream is gone for good the plugin reports
 `lost`: the row reads **Working · not watched**, and every line, Return and Esc
 of Watchtower's is held until a new run (`TestOpenCodeLostStreamHoldsEveryLine`,
@@ -187,6 +196,8 @@ a session's.
 | Run cannot mark itself (no database, busy too long) | exit 119, no agent; the launcher writes `agent_error` |
 | Two launches of one row | the host refuses the second; `prepare.lock` orders the file writes; the plugin file holds no session id |
 | Plugin loses the event stream or cannot report it | **Working · not watched**, lines held; the report is retried until stored |
+| A turn fails and the stop hook records nothing, or its re-prompt fails | the plugin's own `idle` carries the failure (`TestOpenCodeLateFailureLoses`) |
+| Session host closes between a failed turn and its write | the failure is lost; the row keeps its last state until the run ends or a relaunch |
 | Watchtower dies during a call | the prompt stays in OpenCode's database; a finished call deletes its session on best effort |
 | Restart of Watchtower during a chat | a new OpenCode session, the chat so far sent ahead |
 | Analytics import crashes part-way | stored slices keep their cursor; the rest is read next time |
@@ -195,7 +206,9 @@ a session's.
 `events.jsonl` and `plugin.log`: the plugin only (prepare never touches them).
 Call folders: any process, temp and rename, content fixed by the hash. Session
 state: the plugin's hooks and the launcher, by time; a lost mark is cleared only
-by a new run. `llm_calls`: `recordTurn`. Analytics rows: daemon or
+by a new run. A failure (`agent_failed_at`) is written by the same hooks: the one
+that started later wins, the next turn and a relaunch clear it, and a hook of an
+old run is refused. `llm_calls`: `recordTurn`. Analytics rows: daemon or
 `agents scan`, by revision.
 
 ## Guards
@@ -219,8 +232,7 @@ The declared cells are in `conformance.go`.
   calls of one turn can stop a call early.
 - **Watchman** takes no OpenCode session (`Caps.Unguarded`): only the `shell`
   tool is mapped for its guard (#3542).
-- **State:** a failed turn ends like any turn; no idle notice; no state call
-  after a tool; subagents have no hooks.
+- **State:** no idle notice; no state call after a tool; subagents have no hooks.
 - **Phone:** no permission answer and no Interrupt.
 - **The brief** is not refreshed while a session runs, and `instructions` apply to
   the whole OpenCode process: subagents and other conversations opened in the
