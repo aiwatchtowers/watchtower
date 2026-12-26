@@ -285,7 +285,8 @@ change beyond its capability row.
    the coach's and the tuning session's destinations need no code of their
    own; the Desktop's labels and the pinned set of
    `TestCOACH01_HarnessDestinationsArePinned` do), and `Analytics.AnalyticsReport` (the report's
-   per-agent advice text and cache rule).
+   per-agent advice text, cache rule and, when its calls are not stored under
+   the ids of `internal/pricing`, `ListPriceModel`).
 11. **Swift**: the Desktop's `AgentKind` case (in the registry's order) and
    its session adapter (`WatchtowerCore/SessionAgent/`, the one exhaustive
    switch in `AgentKind.session`). Copy the fixture into the Kit's
