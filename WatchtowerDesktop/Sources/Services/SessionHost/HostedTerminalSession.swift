@@ -122,6 +122,11 @@ final class HostedTerminalSession: TerminalSessionProcess {
     }
 
     var freshStart: FreshStart?
+    /// Takes the launch's first prompt back off its row
+    /// (`HeldPromptQueries.takeBack`): run once, when the host answers that
+    /// the row already runs. Set anew for each launch (`TerminalCenter.run`);
+    /// any other end of the launch leaves the prompt for the row's next start.
+    var takeBackPrompt: (@MainActor () async -> Void)?
     /// The mark the row's runs leave before their agent starts; its `read` is
     /// nil for an agent whose runs leave none.
     private var markCheck = SessionRunMarkCheck()
@@ -331,6 +336,10 @@ final class HostedTerminalSession: TerminalSessionProcess {
         terminal.syncMouseReporting()
         terminal.dropsTerminalReplies = true
         pid = 0
+        if let takeBack = takeBackPrompt {
+            takeBackPrompt = nil
+            Task { await takeBack() }
+        }
         // `connect` clears a pending hang-up: a pane closed before the
         // refusal still hangs the attached run up once its pid arrives.
         let pending = hangUpOnBind
@@ -705,6 +714,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
             neverStarted = false
             if let fresh { launchedFresh = fresh.start }
             fresh = nil
+            takeBackPrompt = nil
             attachedAt = now()
             lastRefusal = ""
             refusals = 0
@@ -954,6 +964,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
             // run whose agent never started, `finishRun`).
             if let fresh { launchedFresh = fresh.start }
             fresh = nil
+            takeBackPrompt = nil
             neverStarted = false
             if info.exited {
                 finishRun(code: info.code.map { Int32(clamping: $0) }, forget: true)

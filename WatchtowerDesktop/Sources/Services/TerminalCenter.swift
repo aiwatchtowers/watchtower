@@ -281,7 +281,7 @@ final class TerminalCenter {
     @ObservationIgnored private(set) var processes: [Int64: any TerminalSessionProcess] = [:]
     /// The row each process was started from, so a project's sessions can be
     /// found (and closed) after the project's rows are gone.
-    @ObservationIgnored private var rows: [Int64: TerminalSession] = [:]
+    @ObservationIgnored private(set) var rows: [Int64: TerminalSession] = [:]
     /// Sessions an automation run let go of (a refused launch's row): no
     /// later launch carries the run marker, whatever copy of the row the
     /// caller holds.
@@ -343,6 +343,10 @@ final class TerminalCenter {
     /// The mark a row's latest run left before its agent started
     /// (`TerminalSessionQueries.runMark`), for the agents whose runs do.
     @ObservationIgnored var runMark: ((_ rowID: Int64) throws -> String?)?
+    /// Where a covered session's first prompt waits (`HeldPromptQueries`).
+    @ObservationIgnored var heldPrompts: HeldPromptStore?
+    /// The prompts the launches being started stored, by row, for `run`.
+    @ObservationIgnored private var heldLaunches: [Int64: HeldPromptLaunch.Held] = [:]
     /// Puts what one per-session launch says about the agent's hooks (nil:
     /// they went in) into the row's start notice (`HookNotice.record`),
     /// before the process starts, as Go's start does. A failure is logged and
@@ -434,24 +438,6 @@ final class TerminalCenter {
             agent: { [weak self] row in self?.rows[row]?.kind.agent?.rawValue ?? "" },
             watch: { [weak self] row in self?.watchSpec(row: row) }
         )
-    }
-
-    /// The host's watch request for row `row`'s launch: its agent's kind
-    /// when that agent's turns are read from its rollout, with the
-    /// workspace database; nil otherwise.
-    private func watchSpec(row: Int64) -> SessionHostWatchSpec? {
-        guard !sessionHostDatabase.isEmpty, let agent = rows[row]?.kind.agent,
-              AgentSessionCaps.of(agent).rolloutWatch else { return nil }
-        return SessionHostWatchSpec(agent: agent.rawValue, database: sessionHostDatabase)
-    }
-
-    /// The live sessions the session host watches itself (each run's
-    /// Launched or Attached reply said so): the app's bridge probe leaves
-    /// them alone (spec §3.5, G5). A run the host could not watch (its
-    /// store did not open, no database yet, an older host) stays the
-    /// bridge's.
-    var hostWatchedIDs: Set<Int64> {
-        liveIDs.filter { processes[$0]?.isHostWatched == true }
     }
 
     /// Connects to the session host once per app run: a second call (the
@@ -884,6 +870,8 @@ final class TerminalCenter {
         }
         // The CLI writes files under the session's id: checked before it is asked.
         let perSession = agent.row?.perSessionLaunch == true
+        // Read before the CLI is asked: a run begun later has another mark.
+        let mark = Result { try runMark?(id) ?? "" }
         if agent.session.caps.appSessionID, chosenSessionID(session, agent: agent) == nil { return nil }
         lastRun += 1
         let token = lastRun
@@ -911,10 +899,29 @@ final class TerminalCenter {
             return nil
         }
         guard pendingLaunches[id] == token else { return nil }
+        let hold = await holdBeforeStart(session, agent: agent, args: args, prompt: fresh ? prompt : nil, mark: mark)
+        // Closed meanwhile: a stored prompt stays on the row for its next start.
+        guard pendingLaunches[id] == token else { return nil }
         pendingLaunches[id] = nil
-        let mode = start(session, fresh: fresh, prompt: prompt, launchArgs: args, resume: resume, setup: setup)
+        guard case let .start(held) = hold else {
+            refuseHeldLaunch(id, hold)
+            return nil
+        }
+        heldLaunches[id] = held
+        let mode = start(session, fresh: fresh, prompt: held == nil ? prompt : nil, launchArgs: args, resume: resume, setup: setup)
+        await settleHeldLaunch(id)
         if mode != nil { launchNotice[id] = args.notice }
         return mode
+    }
+
+    private func refuseHeldLaunch(_ id: Int64, _ hold: HoldBeforeStart) {
+        if case let .refused(reason) = hold, states[id] != .running { states[id] = .unavailable(reason) }
+    }
+
+    /// `run` did not take the held prompt: another run of the row came up in
+    /// this app, or `start` refused, and then it waits for the next start.
+    private func settleHeldLaunch(_ id: Int64) async {
+        if let left = heldLaunches.removeValue(forKey: id), states[id] == .running { await takeBack(left, row: id) }
     }
 
     /// The row as `launch-args` is told about it: the same run marker and
@@ -1067,6 +1074,10 @@ final class TerminalCenter {
                 return await stopLiveHostRuns(of: id, only: run)
             }, reclaim: hooks.reclaim, prepare: prepare, undo: hooks.undo)
         }
+        let held = heldLaunches.removeValue(forKey: session.id)
+        (process as? HostedTerminalSession)?.takeBackPrompt = held.map { held in
+            { [weak self, id = session.id] in await self?.takeBack(held, row: id) }
+        }
         process.start(terminalLaunch(session, mode: mode, launchArgs: launchArgs, setup: setup))
         onRowRunning?(session)
     }
@@ -1085,7 +1096,10 @@ final class TerminalCenter {
         guard let agent = session.kind.agent, let workbenchID = session.projectID, let agentLaunchArgs else {
             throw WorkbenchCLIError.refused("the watchtower CLI is not available")
         }
-        return try await agentLaunchArgs(agent, workbenchID, launchSession(session))
+        let args = try await agentLaunchArgs(agent, workbenchID, launchSession(session))
+        // An arming may have come since the first answer: the host is asked again.
+        _ = try await holdPrompt(session, agent: agent, args: args, prompt: nil, mark: .success(""))
+        return args
     }
 
     /// Registers `process` as the row's current run, `.running` from

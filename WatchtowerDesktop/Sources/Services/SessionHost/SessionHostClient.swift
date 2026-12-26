@@ -72,6 +72,10 @@ struct SessionHostHello: Codable, Equatable {
     /// `FeatureNativeLine`, `DeliverReq.AllowNative`): a host without it
     /// never gets `allow_native` and never answers `unknown`.
     static let nativeLineFeature = "native_line"
+    /// The host watches the plugin of a hook-plugin agent and types a held
+    /// first prompt (Go `FeaturePluginWatch`): an older one would run a
+    /// session Watchman covers with nothing checking it.
+    static let pluginWatchFeature = "plugin_watch"
 }
 
 struct SessionHostErrorMessage: Codable, Equatable {
@@ -208,6 +212,11 @@ final class SessionHostClient {
     /// The host announced `native_line` in its last HelloOK.
     var hostSendsNative: Bool {
         hostFeatures?.contains(SessionHostHello.nativeLineFeature) == true
+    }
+
+    /// The host announced `plugin_watch` in its last HelloOK.
+    var watchesPlugins: Bool {
+        hostFeatures?.contains(SessionHostHello.pluginWatchFeature) == true
     }
 
     /// Asks the host to type `request.text` into the session `request`

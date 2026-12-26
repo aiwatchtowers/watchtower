@@ -6,7 +6,8 @@ import WatchtowerInterface
 /// writers of `watchman_items.check_done_at`, `owner_done_at` and
 /// `correction_sent_at`, and with the phone's OK and Correct… (Go
 /// `db.WatchmanItemFeedback`, on this same predicate — whoever judges first
-/// wins) of `feedback`, `feedback_text` and `feedback_at`. Learning reads an OK'd or
+/// wins) of `feedback`, `feedback_text` and `feedback_at`. One more writer of
+/// `owner_done_at`: `HeldPromptQueries.takeBack` closes a "not sent" item. Learning reads an OK'd or
 /// corrected twin decision as a precedent (WATCHMAN-03), so OK and
 /// Correct… take only a finished twin decision; a second tap, or an item
 /// already given feedback, writes nothing. Each returns whether it wrote.

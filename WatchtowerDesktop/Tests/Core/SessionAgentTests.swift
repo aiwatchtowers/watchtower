@@ -120,6 +120,7 @@ final class SessionAgentTests: XCTestCase {
 
     /// An adapter calls only its own lookup, with what its agent reads.
     func testTranscriptLookupIsTheAdaptersOwn() throws {
+        let mark = { "run-1" }
         var calls: [String] = []
         let home = URL(fileURLWithPath: "/Users/example/.codex")
         let lookups = AgentTranscriptLookups(
@@ -156,5 +157,89 @@ final class SessionAgentTests: XCTestCase {
         XCTAssertEqual(copilot.transcriptHome(environment: ["COPILOT_HOME": "/x/cp", "CODEX_HOME": "/x/codex"])?.path, "/x/cp")
         XCTAssertEqual(copilot.transcriptHome(environment: ["COPILOT_HOME": "rel"])?.lastPathComponent, ".copilot",
                        "a relative home is ignored")
+    }
+
+    // MARK: - A covered session's first prompt (Go `TestLaunch_CoveredPromptWaits`)
+
+    /// What one `HeldPromptLaunch.prepare` did, in order.
+    @MainActor
+    private func prepare(
+        hook: Bool = true,
+        hold: Bool = true,
+        prompt: String? = "Work.",
+        stores: Result<String, any Error>? = .success("Before."),
+        watches: Bool = true
+    ) async throws -> (result: Result<HeldPromptLaunch.Held?, any Error>, calls: [String]) {
+        let agent = try XCTUnwrap(AgentKind.allCases.first { ($0.row?.caps.hookPlugin == true) == hook })
+        let args = AgentLaunchArgs(binary: "/opt/acme/agent", pathPrepend: "", args: [], holdPrompt: hold)
+        let mark = { "run-1" }
+        var calls: [String] = []
+        var store: ((String, String) async throws -> String)?
+        if let stores {
+            store = { start, text in
+                calls.append("store \(start) \(text)")
+                return try stores.get()
+            }
+        }
+        do {
+            let held = try await HeldPromptLaunch.prepare(
+                agent: agent, args: args, prompt: prompt, mark: mark, hold: store
+            ) {
+                calls.append("host")
+                return watches
+            }
+            return (.success(held), calls)
+        } catch { return (.failure(error), calls) }
+    }
+
+    @MainActor
+    func testACoveredFirstPromptIsStoredThenTheHostIsAsked() async throws {
+        var done = try await prepare()
+        XCTAssertEqual(try done.result.get(), .init(text: "Work.", before: "Before."))
+        XCTAssertEqual(done.calls, ["store run-1 Work.", "host"])
+
+        done = try await prepare(prompt: nil)
+        XCTAssertNil(try done.result.get(), "a restart leaves the row's own prompt")
+        XCTAssertEqual(done.calls, ["host"])
+    }
+
+    /// Not covered, an older CLI (no field), an agent with no plugin: as today.
+    @MainActor
+    func testAnUncoveredFirstPromptStaysAnArgument() async throws {
+        for (hook, hold) in [(true, false), (false, true)] {
+            let done = try await prepare(hook: hook, hold: hold, stores: nil, watches: false)
+            XCTAssertNil(try done.result.get())
+            XCTAssertEqual(done.calls, [])
+        }
+        let old = try JSONDecoder().decode(AgentLaunchArgs.self, from: Data(#"{"binary":"/a","path_prepend":"","args":[]}"#.utf8))
+        XCTAssertFalse(old.holdPrompt)
+        let new = try JSONDecoder().decode(
+            AgentLaunchArgs.self, from: Data(#"{"binary":"/a","path_prepend":"","args":[],"hold_prompt":true}"#.utf8)
+        )
+        XCTAssertTrue(new.holdPrompt)
+    }
+
+    /// Each refusal: no prompt goes as an argument, nothing is started.
+    @MainActor
+    func testACoveredLaunchIsRefused() async throws {
+        func refusal(_ done: (result: Result<HeldPromptLaunch.Held?, any Error>, calls: [String])) -> String? {
+            guard case let .failure(error) = done.result else { return nil }
+            return error.localizedDescription
+        }
+        let outdated = "Restart Watchtower's terminal host, then start the session."
+        var done = try await prepare(watches: false)
+        XCTAssertEqual(refusal(done), outdated)
+        XCTAssertEqual(done.calls, ["store run-1 Work.", "host"], "the prompt waits on the row for the next start")
+        done = try await prepare(prompt: nil, watches: false)
+        XCTAssertEqual(refusal(done), outdated, "a restart as well")
+        done = try await prepare(stores: .failure(HeldPromptError.otherRun))
+        XCTAssertEqual(refusal(done), "This session is already running.")
+        XCTAssertEqual(done.calls, ["store run-1 Work."])
+        done = try await prepare(stores: .failure(HeldPromptError.notStored))
+        XCTAssertEqual(done.calls, ["store run-1 Work."])
+        XCTAssertNotNil(refusal(done))
+        done = try await prepare(stores: nil)
+        XCTAssertNotNil(refusal(done), "no store")
+        XCTAssertEqual(done.calls, [])
     }
 }
