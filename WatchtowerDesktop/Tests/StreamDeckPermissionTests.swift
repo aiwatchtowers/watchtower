@@ -189,6 +189,8 @@ final class StreamDeckPermissionTests: XCTestCase {
 
     override func tearDown() async throws {
         vm?.asks.stop()
+        // The decision's clock holds `mac`, and `mac` the view model that holds the clock's owner.
+        mac.workbenches = nil
         defaults?.removePersistentDomain(forName: suite)
         if let folder { try? FileManager.default.removeItem(at: folder) }
         if !path.isEmpty { TestDatabase.cleanup(path: path) }
@@ -593,6 +595,7 @@ final class StreamDeckPermissionTests: XCTestCase {
     // MARK: - The card on the Mac
 
     /// The deck's press and the card's click on one request at the same time.
+    /// The UPDATE's `status = 'pending'` guard is pinned by `testARequestDecidedOrReplacedIsClosed`.
     func testDeckAndCardTogetherWriteOnce() async throws {
         // The deck is first: the card's Deny is on its way when the Allow is stored.
         let first = try await fileRequest()
@@ -602,7 +605,8 @@ final class StreamDeckPermissionTests: XCTestCase {
         ) { .claude }
         vm.workchatModels[session] = card
         await card.refreshPermission()
-        XCTAssertEqual(card.permission?.id, first.id)
+        let shown = try XCTUnwrap(card.permission) // stops here: without a card the gate below never opens
+        XCTAssertEqual(shown.id, first.id)
         var (reached, release) = (Gate(), Gate())
         held.beforeAnswer = { [reached, release] in
             reached.open()
@@ -622,7 +626,8 @@ final class StreamDeckPermissionTests: XCTestCase {
         // The card is first: its Deny is stored, its result not back yet.
         let second = try await fileRequest()
         await card.refreshPermission()
-        XCTAssertEqual(card.permission?.id, second.id)
+        let shownNext = try XCTUnwrap(card.permission) // stops here: without a card the gate below never opens
+        XCTAssertEqual(shownNext.id, second.id)
         (reached, release) = (Gate(), Gate())
         held.beforeAnswer = nil
         held.afterAnswer = { [reached, release] in

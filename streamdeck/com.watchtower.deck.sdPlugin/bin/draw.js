@@ -123,7 +123,7 @@ const mark = (x, y, fill) => `<rect x="${x}" y="${n(y - 20)}" width="4" height="
 // The tool's name on one key, whole when request.js finds a size for it; else cut as any other text, and then there is no Allow.
 function tool(name) {
   const { nameLayout } = require('./request.js'), whole = nameLayout(name);
-  if (!whole) return tape(name, 1)[0];
+  if (!whole) return tape(name, 1)[0] || svg(''); // a name of only whitespace has no word to draw
   const { size, lines } = whole, h = size * 1.06, y0 = 72 - (lines.length - 1) * h / 2 + size * 0.34;
   return svg(lines.map((l, i) => {
     const y = y0 + i * h;

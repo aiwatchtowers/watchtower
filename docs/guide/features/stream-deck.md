@@ -81,7 +81,7 @@ The deck shows the command itself for Bash, but only the file's path for Edit, W
 
 - **Too long to read here.** The request or the tool's name doesn't fit, or Watchtower stored only part of it.
 - **It changes agent or shell settings.** An Edit, Write or NotebookEdit of such a file.
-- **Read it on your Mac.** The deck can't show something exactly: a tab, an emoji, accented letters, curly quotes, arrows and most other characters beyond ASCII and Cyrillic, a space at the end of a line, or an empty request.
+- **Read it on your Mac.** The deck can't show something exactly: a tab, an emoji, accented Latin letters, curly quotes, arrows and most other characters beyond ASCII and Cyrillic, a space at the end of a line, or an empty request.
 
 **Deny** still works. A waiting agent with only **Open on Mac**, and no request, has none the deck can answer, such as a Codex session's.
 
@@ -103,8 +103,9 @@ In the macOS dialog, **Allow** lets the deck read the key this once. **Always Al
 
 - **No Stream Deck section in Settings.** Install the plugin and reopen **Settings → General**. If it is installed, update Watchtower.
 - **Turn on in Settings** on the deck. The switch is off, or your Watchtower is too old to have it.
-- **Open on Mac** with no reason beside a review, or no **Allow** or **Deny** for a waiting Claude session. Open it on the Mac. If it always happens, the plugin may be older than this feature: build and install it again.
-- **Not sent** after any press. Look on the Mac before you press again. Check that Watchtower runs from **Applications**, your Mac is unlocked, and **Settings → General** shows no error under the switch. An older Watchtower can't take **Approve**, **Allow** or **Deny**, and a stopped session can't be answered. If **Allow** keeps failing (a settings file reached through a symlink does this), answer on the Mac.
+- **Open on Mac** with no reason beside a review. Open it on the Mac. If it always happens, the plugin may be too old: build and install it again.
+- **No Allow or Deny** for a waiting session. If Workchat shows a permission card, the plugin may be too old: install it again. No card there either: answer in the session's terminal. A Codex session always shows **Open on Mac**.
+- **Not sent** after any press. Look on the Mac before you press again. Check that Watchtower runs from **Applications**, your Mac is unlocked, and **Settings → General** shows no error under the switch. An older Watchtower can't take **Approve**, **Allow** or **Deny**, and a stopped session can't be answered. If **Allow** keeps failing, answer on the Mac. For a settings file reached through a symlink, answer in the session's terminal: the Mac card has no **Allow** for it either.
 - **Not sent** after **Approve**, with **The Stream Deck did not approve this:** above the review's buttons. It says why:
   - **a comment is not finished** or **a comment on the document is not finished.** Save or clear your text, or wait for a Fix comment still being drafted. No comment box? Select the passage again (chapter **Section text**, or **Read the spec**) and press **Comment**: your text comes back.
   - **you have an unsent message in the discussion of “…”.** Send or clear it.

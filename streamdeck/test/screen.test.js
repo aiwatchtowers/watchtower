@@ -924,3 +924,21 @@ test('a long tool name: whole in smaller letters, or no Allow', () => {
   assert.equal(below(cut), 'Too long to read here.');
   assert.deepEqual(live(cut), [23, 26]);
 });
+
+// Names with no word to draw.
+const SPACES = [' '.repeat(200), '\n'.repeat(80), '\t'.repeat(80)];
+
+test('a tool name of only whitespace is a blank key', () => {
+  for (const tool of SPACES) assert.equal(D.tool(tool), D.svg(''), JSON.stringify(tool));
+});
+
+test('a wave runs over the blank key of such a name, and there is no Allow', () => {
+  for (const tool of SPACES) {
+    const item = request(5, { tool, summary: '{}' }), s = card(item);
+    s.update({ ...SNAPSHOT, wait: [item, ask(9)] });
+    const keys = s.keys();
+    assert.match(keys[0].image, /fill="#ffb340" fill-opacity/);
+    assert.equal(said(keys[24]), 'Open on Mac');
+    assert.equal(below(keys), 'Read it on your Mac.');
+  }
+});
