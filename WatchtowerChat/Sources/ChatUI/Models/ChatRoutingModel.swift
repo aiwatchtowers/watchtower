@@ -215,7 +215,25 @@ public final class ChatRoutingModel {
         return lines
     }
 
+    /// Whether `item` is the present choice: the automatic one, or the pinned provider and its model.
+    func isCurrent(_ item: ChatRoutingMenuItem) -> Bool {
+        let now = current
+        return switch item.pick {
+        case .automatic: now.automatic
+        case .provider(let id): !now.automatic && id == now.provider
+        case .model(let model): !now.automatic && model == now.model
+        }
+    }
+
     // MARK: - Picks
+
+    /// Picks `item` only while the menu offers it: the list may change, or a turn may start, under an open menu.
+    /// False: nothing changed.
+    func pickIfOffered(_ item: ChatRoutingMenuItem) -> Bool {
+        guard showsPill, !isBusy, menu.contains(where: { $0.items.contains(item) }) else { return false }
+        pick(item)
+        return true
+    }
 
     public func pick(_ item: ChatRoutingMenuItem) {
         switch item.pick {

@@ -126,6 +126,7 @@ struct ChatConversationView: View {
             if conversation.messages.isEmpty { placeholder(inputs.host, online: gate.online) }
         }
         .toolbar {
+            ChatTitleMenu(routing: routing, composer: composer, offersProject: true)
             if let chip = ChatNavChip(mac: inputs.mac, relayUnreachable: inputs.relayUnreachable) {
                 ToolbarItem(placement: .topBarTrailing) {
                     HStack(spacing: Spacing.small) {
@@ -138,6 +139,10 @@ struct ChatConversationView: View {
                     .accessibilityElement(children: .combine)
                 }
             }
+        }
+        // The list came after the chat was opened: its projects too.
+        .onChange(of: center.snapshot.list?.projects, initial: true) { _, projects in
+            if composer.newChatChoices == nil, let projects { composer.newChatChoices = ChatNewChatChoices(projects: projects) }
         }
         .onChange(of: hold, initial: true) { composer.hold = hold }
         .onChange(of: hasFiles, initial: true) { composer.hasShellAttachments = hasFiles }
