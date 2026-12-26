@@ -29,6 +29,8 @@ final class SessionHostHeldPromptTests: XCTestCase {
     private var asked = 0
     /// Runs inside `launch-args`: what happens meanwhile.
     private var meanwhile: (() async throws -> Void)?
+    /// Runs inside the CLI's install repair before a launch.
+    private var installing: (() async -> Void)?
 
     override func setUpWithError() throws {
         transports = []
@@ -42,6 +44,7 @@ final class SessionHostHeldPromptTests: XCTestCase {
         held = true
         asked = 0
         meanwhile = nil
+        installing = nil
         (pool, path) = try TestDatabase.createPool()
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("wt held \(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -598,8 +601,12 @@ final class SessionHostHeldPromptTests: XCTestCase {
     }
 
     private func viewModel() throws -> WorkbenchesViewModel {
+        let runner = FakeCLIRunner()
+        runner.onRun = { [weak self] args in
+            if args.contains("ensure-install") { await self?.installing?() }
+        }
         let vm = WorkbenchesViewModel(
-            dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()),
+            dbPool: pool, cli: WorkbenchCLI(runner: runner),
             defaults: try XCTUnwrap(UserDefaults(suiteName: "SessionHostHeldPromptTests-\(UUID().uuidString)")), terminalCenter: center
         )
         answerLaunchArgs() // the view model wired its own CLI
@@ -914,7 +921,7 @@ final class SessionHostHeldPromptTests: XCTestCase {
     /// Where a Start fresh can be when the owner closes the row, deletes it
     /// or quits: every step it waits at, from the press to the host's answer.
     private enum Phase: CaseIterable {
-        case stoppingOldRuns, replacingTheRow, beforeLaunch, launchArgs, launchUnsent, launchSent
+        case stoppingOldRuns, replacingTheRow, beforeLaunch, installCheck, launchArgs, launchUnsent, launchSent
     }
 
     private enum Ending: CaseIterable { case close, delete, quit, quitKeepingSessions }
@@ -952,6 +959,20 @@ final class SessionHostHeldPromptTests: XCTestCase {
             var waits = false
             vm.hostReattach = Task {
                 while self.center.freshStartHooks[row.id] == nil { await Task.yield() }
+                waits = true
+                await waitForRelease()
+            }
+            return ({ waits }, release)
+        case .installCheck:
+            // Another workbench's install in the folder: the CLI repairs it.
+            let settings = folder.appendingPathComponent(".claude/settings.local.json")
+            let hook = "wt workbench session-state --workbench 999"
+            XCTAssertNoThrow(try FileManager.default.createDirectory(
+                at: settings.deletingLastPathComponent(), withIntermediateDirectories: true
+            ))
+            XCTAssertNoThrow(try Data(#"{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"\#(hook)"}]}]}}"#.utf8).write(to: settings))
+            var waits = false
+            installing = {
                 waits = true
                 await waitForRelease()
             }
@@ -1054,6 +1075,7 @@ final class SessionHostHeldPromptTests: XCTestCase {
                     XCTAssertTrue(center.nextFreshStarts.isEmpty, name)
                     guard ending == .close else { continue }
                     meanwhile = nil
+                    installing = nil
                     vm.hostReattach = nil
                     await vm.startFresh(row, placement: .inPlace)
                     let (hosted, _) = try await connected(row)
