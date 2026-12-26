@@ -80,6 +80,7 @@ type turnResult struct {
 	prompted bool   // some of the prompt was sent: the turn counts
 	model    string // as the caller asked for it, else the one agy named
 	tokens   *llmusage.Tokens
+	notRun   bool // agy could not run the turn (executorFailure): no tokens to estimate
 }
 
 // agent is one agy process with one session. It serves one call, or one chat
@@ -279,11 +280,11 @@ type opening struct {
 }
 
 func (o *opening) pass(c ai.StreamChunk, show func(ai.StreamChunk)) {
-	if !o.past && c.Tool == nil && !c.ToolBoundary {
+	if !o.past && c.Tool == nil && !c.ToolBoundary && o.text.Len()+len(c.Text)+len(o.held) < maxOpening {
 		o.held = append(o.held, c)
 		o.text.WriteString(c.Text)
 		said := strings.TrimLeft(o.text.String(), "\n")
-		if o.text.Len()+len(o.held) <= maxOpening && (strings.HasPrefix(executorFailure, said) || strings.HasPrefix(said, executorFailure)) {
+		if strings.HasPrefix(executorFailure, said) || strings.HasPrefix(said, executorFailure) {
 			return
 		}
 		o.release(show)
@@ -300,6 +301,7 @@ func (o *opening) release(show func(ai.StreamChunk)) {
 		show(c)
 	}
 	o.held = nil
+	o.text.Reset()
 }
 
 // failed reports whether all of the turn's text is held and is the failure's.
@@ -311,7 +313,8 @@ func (o *opening) failed() bool {
 // to each, from one goroutine. What the guard refused is the turn's failure,
 // also when the answer came before the kill. An executor failure is held back
 // from each and is no answer; its row has no tokens, because agy counted none
-// and no model got the prompt as far as is known.
+// and no model got the prompt as far as is known. A turn that failed in another
+// way behind the same words, a cancelled one say, is estimated as any.
 func (a *agent) turn(ctx context.Context, r turnRequest, start time.Time, blocks []acpkit.ContentBlock, toolsAreAnAnswer bool, each func(ai.StreamChunk)) (string, turnResult, llmusage.Tokens, error) {
 	var got answer
 	show := func(c ai.StreamChunk) {
@@ -332,8 +335,9 @@ func (a *agent) turn(ctx context.Context, r turnRequest, start time.Time, blocks
 	close(chunks)
 	reader.Wait()
 	if first.failed() && res.tokens == nil {
-		a.broken, res.tokens = true, &llmusage.Tokens{}
+		a.broken = true
 		if err == nil {
+			res.notRun = true
 			err = failure(providers.Capability, logredact.Errorf(
 				"Antigravity CLI could not start its agent, so it did not run this call: %s", logredact.Text(first.text.String())))
 		}

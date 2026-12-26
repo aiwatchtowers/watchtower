@@ -22,6 +22,8 @@ import (
 	"watchtower/internal/planusage"
 )
 
+// capturedUsage has the shape and the words of agy 1.5.30; its buckets are
+// synthetic.
 const capturedUsage = "testdata/l0/usage_json_signed_in.golden.json"
 
 func readFile(t *testing.T, path string) []byte {
@@ -50,8 +52,16 @@ func TestAgyPlanUsageParse(t *testing.T) {
 	t.Run("captured", func(t *testing.T) {
 		got, err := parsePlanUsage(readFile(t, capturedUsage))
 		require.NoError(t, err)
+		assert.Equal(t, []harness.UsageBucket{
+			{ID: "agy:5h", Label: "5 hours", Used: 65, Limit: 100, ResetsAt: time.Date(2026, 12, 15, 11, 30, 0, 0, time.UTC)},
+			{ID: "agy:weekly", Label: "Weekly", Used: 40, Limit: 100, ResetsAt: time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)},
+		}, got)
+	})
+	t.Run("one window alone, nothing used", func(t *testing.T) {
+		got, err := parsePlanUsage([]byte(oneBucket(`"window":"weekly","remaining_fraction":1,"reset_time":"2026-12-22T08:00:00Z"`)))
+		require.NoError(t, err)
 		assert.Equal(t, []harness.UsageBucket{{ID: "agy:weekly", Label: "Weekly", Used: 0, Limit: 100,
-			ResetsAt: time.Date(2026, 12, 21, 19, 49, 36, 0, time.UTC)}}, got)
+			ResetsAt: time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)}}, got)
 	})
 	// One bucket per window: the least left, on a tie the later reset, in
 	// whatever order the groups come.
@@ -113,8 +123,9 @@ func TestAgyPlanUsage_Reads(t *testing.T) {
 	bin := writeAgy(t, t.TempDir(), `echo "$@" > '`+args+`'; echo noise >&2; /bin/cat '`+recorded+`'`)
 	got, err := module{}.ReadPlanUsage(context.Background(), envWith(bin))
 	require.NoError(t, err)
-	require.Len(t, got, 1)
-	assert.Equal(t, "agy:weekly", got[0].ID)
+	require.Len(t, got, 2)
+	assert.Equal(t, "agy:5h", got[0].ID)
+	assert.Equal(t, "agy:weekly", got[1].ID)
 	assert.Equal(t, "usage --json\n", string(readFile(t, args)))
 }
 

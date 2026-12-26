@@ -185,12 +185,39 @@ func TestAgyExecutorFailureIsNoAnswer(t *testing.T) {
 		require.NoError(t, old.err)
 		a := ask(t, c, liveTurn(t, "acp_executor_failure"), old.id)
 		check(t, a.text, a.err)
+		assert.Empty(t, a.usages, "agy counted nothing")
 		f.assertGone(t)
 		a = ask(t, c, "three", old.id)
 		require.NoError(t, a.err)
 		assert.Equal(t, "Hello", a.text)
 		assertNewFiles(t, f)
 	})
+}
+
+// The same words in a turn that ended in another way tell nothing of its agent:
+// its row is estimated as any without a count.
+func TestAgyOpeningOfABrokenOffTurnIsEstimated(t *testing.T) {
+	calls := ledger(t)
+	for what, c := range map[string]struct {
+		end  string
+		want providers.ErrorCategory
+	}{
+		"cancelled": {endsWith("cancelled"), providers.Cancelled},
+		"crashed":   {`{"do":"exit"}`, providers.Transport},
+	} {
+		for name, turn := range turns {
+			t.Run(what+" "+name, func(t *testing.T) {
+				before := len(calls())
+				_, err := turn(t, newFakeAgy(t), play(says(executorFailure+" x"), c.end))
+				assert.Equal(t, c.want, failureOf(t, err).Category, logredact.Full(err))
+				require.Len(t, calls(), before+1)
+				row := calls()[before]
+				assert.False(t, row.OK)
+				assert.True(t, row.Estimated)
+				assert.Positive(t, row.Input)
+			})
+		}
+	}
 }
 
 // The words alone are no failure: with a usage they are an answer about it,
@@ -239,7 +266,7 @@ func TestAgyAnswerThatLooksLikeAnExecutorFailure(t *testing.T) {
 // The start of a turn is held back up to a bound: past it, all that was held is
 // shown in its order, before the turn ends.
 func TestAgyOpeningIsBounded(t *testing.T) {
-	for what, piece := range map[string]string{"text": strings.Repeat("y", 100), "empty chunks": ""} {
+	for what, piece := range map[string]string{"text": strings.Repeat("y", 100), "empty chunks": "", "one large chunk": strings.Repeat("z", 2*maxOpening)} {
 		t.Run(what, func(t *testing.T) {
 			var o opening
 			var shown, sent []ai.StreamChunk
@@ -257,6 +284,7 @@ func TestAgyOpeningIsBounded(t *testing.T) {
 				send(piece)
 			}
 			assert.False(t, o.failed())
+			assert.Zero(t, o.text.Cap(), "what was held is let go")
 			send("last")
 			assert.Equal(t, sent, shown)
 		})
