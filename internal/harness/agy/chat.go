@@ -73,7 +73,8 @@ func (c *Client) EmitToolEvents() { c.toolEvents = true }
 
 // KeepSession keeps one process and one session between the turns: a Query
 // with the session id of the last one goes on in it. Any other id, a lost
-// process, a change of the servers or the environment, or a restart of this one
+// process, another origin, a change of the servers or of the environment set
+// with SetChildEnv (agent.serves), or a restart of this one
 // starts a new session with no memory of the old, under a new id: the chat so
 // far then comes from SetReplay, never from agy's own files. session/load of
 // another process's session is UNVERIFIED, so it is not used. The system prompt

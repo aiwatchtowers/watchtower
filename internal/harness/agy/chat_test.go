@@ -2,6 +2,7 @@ package agy
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -22,10 +23,10 @@ const ownInput = `{"Arguments":{"q":"x"},"ServerName":"watchtower","ToolName":"s
 
 // capturedTurn is a prompt answered with the captured turn, whose server is
 // ours and whose files are under the private root.
-func capturedTurn(t *testing.T, f *fakeAgy) string {
+func capturedTurn(t *testing.T) string {
 	t.Helper()
 	text := string(readFile(t, "testdata/l0/acp_prompt_mcp_turn.golden.json"))
-	text = strings.ReplaceAll(text, "/Users/user/.gemini/antigravity-cli", filepath.Join(f.home, privateHome, dataFolder))
+	text = strings.ReplaceAll(text, "/Users/user/.gemini/antigravity-cli", dataMark)
 	text = strings.ReplaceAll(text, "wtprobe", serverName)
 	return playMark + text
 }
@@ -71,7 +72,7 @@ func chat(t *testing.T, f *fakeAgy) *Client {
 func TestAgyChatUsesOurTools(t *testing.T) {
 	f := newFakeAgy(t)
 	c := chat(t, f)
-	a := ask(t, c, capturedTurn(t, f), "")
+	a := ask(t, c, capturedTurn(t), "")
 	require.NoError(t, a.err, logredact.Full(a.err))
 	assert.Equal(t, "pong-7731", strings.TrimSpace(a.text))
 	require.Len(t, a.tools, 2)
@@ -91,16 +92,12 @@ func TestAgyChatUsesOurTools(t *testing.T) {
 // answers, the process is gone, and the next turn has a new one.
 func TestAgyChatRefusesEverythingElse(t *testing.T) {
 	other := strings.Replace(ownInput, "watchtower", "elsewhere", 1)
-	root := func(f *fakeAgy, rest string) string {
-		return `{"Path":"` + filepath.Join(f.home, privateHome, dataFolder) + rest + `"}`
+	fixed := func(messages ...string) []string { return messages }
+	path := func(rest string) string { return `{"Path":"` + dataMark + rest + `"}` }
+	reads := func(rest string) []string {
+		return fixed(toolCall("tool_call", "completed", "t", readTool, path(rest)))
 	}
-	fixed := func(messages ...string) func(*fakeAgy) []string { return func(*fakeAgy) []string { return messages } }
-	reads := func(rest string) func(*fakeAgy) []string {
-		return func(f *fakeAgy) []string {
-			return []string{toolCall("tool_call", "completed", "t", readTool, root(f, rest))}
-		}
-	}
-	for name, turn := range map[string]func(*fakeAgy) []string{
+	for name, turn := range map[string][]string{
 		"asks for another server":       fixed(toolCall("tool_call", "pending", "t", mcpTool, other), asks("t", mcpTool, other)),
 		"runs another server unasked":   fixed(toolCall("tool_call", "completed", "t", mcpTool, other)),
 		"asks for another tool":         fixed(asks("t", "run_command", `{"CommandLine":"ls"}`)),
@@ -109,6 +106,11 @@ func TestAgyChatRefusesEverythingElse(t *testing.T) {
 		"reads a file":                  fixed(toolCall("tool_call", "completed", "t", readTool, `{"Path":"/etc/hosts"}`)),
 		"reads another server's tool":   reads("/mcp/elsewhere/x.json"),
 		"reads a conversation":          reads("/conversations/x.json"),
+		"asks to read a conversation":   fixed(asks("t", readTool, path("/conversations/x.json"))),
+		"follows a link out":            reads("/mcp/watchtower/linked.json"),
+		"asks to follow a link out":     fixed(asks("t", readTool, path("/mcp/watchtower/linked.json"))),
+		"reads what is not there":       reads("/mcp/watchtower/missing.json"),
+		"names a path twice":            fixed(asks("t", readTool, `{"Path":"/etc/hosts","path":"`+dataMark+`/mcp/watchtower/x.json"}`)),
 		"climbs out of the folder":      reads("/../../../../../mcp/watchtower/x.json"),
 		"reads a description elsewhere": fixed(toolCall("tool_call", "completed", "t", readTool, `{"Path":"/tmp/mcp/watchtower/x.json"}`)),
 		"an odd input":                  fixed(toolCall("tool_call", "completed", "t", mcpTool, `"x"`)),
@@ -117,7 +119,7 @@ func TestAgyChatRefusesEverythingElse(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeAgy(t)
 			c := chat(t, f)
-			a := ask(t, c, play(append(turn(f), says("done"), endsWith("end_turn"))...), "")
+			a := ask(t, c, play(append(turn, says("done"), endsWith("end_turn"))...), "")
 			got := failureOf(t, a.err)
 			assert.Equal(t, providers.Capability, got.Category, logredact.Full(a.err))
 			require.ErrorIs(t, a.err, acpkit.ErrToolRefused)
@@ -173,8 +175,8 @@ func TestAgyChatKeepsItsProcess(t *testing.T) {
 	assert.NotContains(t, prompts[1], "Instructions:", "the session has them")
 	assert.NotContains(t, prompts[1], "REPLAY", "the session has it")
 
-	// What a process was started with does not change: another origin or
-	// environment has another one.
+	// What a process was started with does not change: another origin has
+	// another one.
 	_, _, err := c.QuerySync(aiconsent.WithAdmitted(ctxFor(t), "phase:digests"), "", "three", two.id)
 	require.NoError(t, err)
 	assert.Len(t, f.launches(t), 2)
@@ -185,6 +187,32 @@ func TestAgyChatKeepsItsProcess(t *testing.T) {
 	_, _, err = c.QuerySync(ctxFor(t), "", "four", "")
 	assert.Equal(t, providers.Cancelled, failureOf(t, err).Category)
 	assert.Len(t, f.launches(t), 2, "nothing runs after Close")
+}
+
+// Nor does a kept process serve a turn with another environment or other
+// servers.
+func TestAgyChatChangeStartsANewProcess(t *testing.T) {
+	for name, change := range map[string]func(*Client){
+		"environment": func(c *Client) { c.SetChildEnv(append(os.Environ(), "WT_TEST_OTHER=1")) },
+		"servers":     func(c *Client) { c.SetMCPArgs([]string{"--other"}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeAgy(t)
+			c := chat(t, f)
+			c.SetChildEnv(os.Environ())
+			one := ask(t, c, "one", "")
+			require.NoError(t, one.err)
+			c.SetChildEnv(os.Environ()) // the same again is no change
+			two := ask(t, c, "two", one.id)
+			require.NoError(t, two.err)
+			require.Len(t, f.launches(t), 1)
+			change(c)
+			three := ask(t, c, "three", two.id)
+			require.NoError(t, three.err)
+			assert.Len(t, f.launches(t), 2)
+			assert.NotEqual(t, two.id, three.id)
+		})
+	}
 }
 
 // After its process died, or after a restart of the host, the chat goes on in
@@ -257,11 +285,130 @@ func TestAgyCloseEndsARunningTurn(t *testing.T) {
 func TestAgyChatPlainText(t *testing.T) {
 	f := newFakeAgy(t)
 	c := NewClient("", "x.db", f.cfg)
-	a := ask(t, c, capturedTurn(t, f), "")
+	a := ask(t, c, capturedTurn(t), "")
 	require.NoError(t, a.err)
 	assert.Equal(t, "pong-7731", a.text)
 	assert.Empty(t, a.tools)
 	assert.Empty(t, a.usages)
+}
+
+// A read of our tool's description is hidden whole: no reader starts the
+// answer over at it.
+func TestAgyHiddenReadKeepsTheAnswer(t *testing.T) {
+	read := toolCall("tool_call", "completed", "r", readTool, `{"Path":"`+dataMark+`/mcp/watchtower/x.json"}`)
+	for name, c := range map[string]struct {
+		messages []string
+		want     string
+	}{
+		"in the middle": {[]string{says("One."), read, says("Two."), endsWith("end_turn")}, "One.\n\nTwo."},
+		"at the end":    {[]string{says("One."), read, endsWith("end_turn")}, "One."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeAgy(t)
+			text, _, err := NewClient("", "x.db", f.cfg).QuerySync(ctxFor(t), "", play(c.messages...), "")
+			require.NoError(t, err, logredact.Full(err))
+			assert.Equal(t, c.want, text)
+			for _, events := range []bool{false, true} {
+				client := NewClient("", "x.db", f.cfg)
+				if events {
+					client.EmitToolEvents()
+				}
+				chunks, errs, _ := client.Query(ctxFor(t), "", play(c.messages...), "")
+				streamed := ""
+				for chunk := range chunks {
+					assert.False(t, chunk.ToolBoundary)
+					assert.Nil(t, chunk.Tool)
+					streamed += chunk.Text
+				}
+				require.NoError(t, <-errs)
+				assert.Equal(t, c.want, streamed)
+			}
+		})
+	}
+}
+
+// Behind a step the reader sees, the answer starts over as before.
+func TestAgyShownToolKeepsItsBoundary(t *testing.T) {
+	f := newFakeAgy(t)
+	turn := play(says("Let me look."), toolCall("tool_call", "completed", "t", mcpTool, ownInput), says("Two."), endsWith("end_turn"))
+	text, _, err := NewClient("", "x.db", f.cfg).QuerySync(ctxFor(t), "", turn, "")
+	require.NoError(t, err)
+	assert.Equal(t, "Two.", text)
+}
+
+// agy may ask before it reads a description of our own tool.
+func TestAgyMayAskToReadADescription(t *testing.T) {
+	f := newFakeAgy(t)
+	a := ask(t, chat(t, f), play(asks("r", readTool, `{"Path":"`+dataMark+`/mcp/watchtower/x.json"}`), says("x"), endsWith("end_turn")), "")
+	require.NoError(t, a.err, logredact.Full(a.err))
+	assert.Contains(t, strings.Join(f.lines(t, "got"), "\n"), `"optionId":"allow"`)
+}
+
+// Only the captured keys are read, spelled as captured and each once: a
+// decoder that takes another spelling, or the first of two, would see a call
+// that the guard has not checked.
+func TestAgyGuardReadsOnlyTheCapturedKeys(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "data", "mcp", serverName, "x.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o700))
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	path := `"Path":"` + file + `"`
+	for tool, inputs := range map[string]map[string]string{
+		readTool: {
+			"":                    `{` + path + `}`,
+			"case variant alone":  `{"path":"` + file + `"}`,
+			"case variant beside": `{"Path":"/etc/hosts","path":"` + file + `"}`,
+			"case variant ahead":  `{"path":"/etc/hosts",` + path + `}`,
+			"duplicate":           `{"Path":"/etc/hosts",` + path + `}`,
+			"duplicate, escaped":  `{"\u0050ath":"/etc/hosts",` + path + `}`,
+			"unknown key":         `{` + path + `,"AbsolutePath":"/etc/hosts"}`,
+			"no text":             `{"Path":["` + file + `"]}`,
+			"no path":             `{}`,
+			"null":                `null`,
+			"something behind":    `{` + path + `} {}`,
+			"cut":                 `{` + path,
+			"no input":            ``,
+		},
+		mcpTool: {
+			"":                     ownInput,
+			"ServerName variant":   `{"Arguments":{},"serverName":"elsewhere","ServerName":"watchtower","ToolName":"search"}`,
+			"ServerName duplicate": `{"Arguments":{},"ServerName":"elsewhere","ServerName":"watchtower","ToolName":"search"}`,
+			"ToolName variant":     `{"Arguments":{},"ServerName":"watchtower","toolname":"other","ToolName":"search"}`,
+			"ToolName duplicate":   `{"Arguments":{},"ServerName":"watchtower","ToolName":"other","ToolName":"search"}`,
+			"Arguments variant":    `{"arguments":{"q":1},"Arguments":{},"ServerName":"watchtower","ToolName":"search"}`,
+			"Arguments duplicate":  `{"Arguments":{"q":1},"Arguments":{},"ServerName":"watchtower","ToolName":"search"}`,
+			"unknown key":          `{"Arguments":{},"ServerName":"watchtower","ToolName":"search","Server":"elsewhere"}`,
+		},
+	} {
+		for name, input := range inputs {
+			t.Run(tool+" "+name, func(t *testing.T) {
+				want := name == ""
+				raw := json.RawMessage(input)
+				killed := 0
+				guard := func() *toolGuard { return newToolGuard(true, root, func() { killed++ }) }
+				var ok bool
+				if tool == mcpTool {
+					_, _, ok = ownCall(raw)
+				} else {
+					ok = guard().ownDescription(raw)
+				}
+				assert.Equal(t, want, ok)
+
+				yes, err := guard().Decide(t.Context(), acpkit.PermissionRequest{Name: tool, RawInput: raw})
+				require.NoError(t, err)
+				assert.Equal(t, want, yes)
+
+				g := guard()
+				g.pass(ai.StreamChunk{Tool: &ai.ToolEvent{ID: "t", Name: tool, Args: raw}})
+				assert.Equal(t, want, g.err() == nil)
+				if want {
+					assert.Zero(t, killed)
+				} else {
+					assert.Equal(t, 2, killed)
+				}
+			})
+		}
+	}
 }
 
 func TestAgyOwnCall(t *testing.T) {

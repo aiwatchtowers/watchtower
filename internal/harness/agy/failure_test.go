@@ -94,8 +94,8 @@ func TestAgyClassifyFailure(t *testing.T) {
 		}{
 			"captured unknown model": {&acpkit.RPCError{Code: -32602, Message: "Unknown model ID: no-such-model"}, providers.Model},
 			"captured signed out":    {&acpkit.RPCError{Code: -32000, Message: "Authentication required"}, providers.Auth},
-			"bare 429":               {&acpkit.RPCError{Code: 429, Message: "429 Too Many Requests"}, providers.RateLimit},
-			"bare status":            {&acpkit.RPCError{Code: -32603, Message: "RESOURCE_EXHAUSTED"}, providers.RateLimit},
+			"synthetic bare 429":     {&acpkit.RPCError{Code: 429, Message: "429 Too Many Requests"}, providers.RateLimit},
+			"synthetic bare status":  {&acpkit.RPCError{Code: -32603, Message: "RESOURCE_EXHAUSTED"}, providers.RateLimit},
 			"synthetic overload":     {&acpkit.RPCError{Code: -32603, Message: "UNAVAILABLE"}, providers.Overload},
 			"synthetic no plan":      {&acpkit.RPCError{Code: -32000, Message: "No Antigravity plan for this account"}, providers.Capability},
 			"another invalid param":  {&acpkit.RPCError{Code: -32602, Message: "Invalid params"}, providers.Unknown},

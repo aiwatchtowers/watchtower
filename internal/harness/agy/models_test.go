@@ -40,17 +40,28 @@ func TestAgyModels(t *testing.T) {
 		body string
 		want providers.ErrorCategory
 	}{
-		"signed out":  {`echo "Error: Please sign in user@example.com"; exit 1`, providers.Auth},
-		"other exit":  {"echo user@example.com >&2; exit 7", providers.Transport},
-		"too long":    {"exec yes", providers.InvalidOutput},
-		"no list yet": {"exit 0", providers.InvalidOutput},
+		"signed out":            {`echo "Fetching available models..."; echo "Error: Please sign in to view available models. Launch the CLI without arguments to sign in. user@example.com" >&2; exit 1`, providers.Auth},
+		"signed out, on stdout": {`echo "Error: Please sign in to view available models."; exit 1`, providers.Auth},
+		"another exit 1":        {"echo no network, user@example.com >&2; exit 1", providers.Transport},
+		"much on stderr":        {"yes | head -c 200000 >&2; exit 1", providers.Transport},
+		"other exit":            {"echo user@example.com >&2; exit 7", providers.Transport},
+		"too long":              {"exec yes", providers.InvalidOutput},
+		"no list yet":           {"exit 0", providers.InvalidOutput},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := Models(t.Context(), envWith(writeAgy(t, t.TempDir(), c.body)))
 			assert.Equal(t, c.want, failureOf(t, err).Category)
-			assert.NotContains(t, logredact.Full(err), "user@")
+			assert.NotContains(t, err.Error(), "user@")
+			assert.Less(t, len(logredact.Full(err)), 8<<10)
 		})
 	}
+	t.Run("the owner sees why", func(t *testing.T) {
+		_, err := Models(t.Context(), envWith(writeAgy(t, t.TempDir(), "echo no network >&2; exit 1")))
+		require.Error(t, err)
+		assert.Contains(t, logredact.Full(err), "no network")
+		assert.NotContains(t, err.Error(), "no network")
+		assert.NotContains(t, err.Error(), "Sign in")
+	})
 	t.Run("not installed", func(t *testing.T) {
 		_, err := Models(t.Context(), envWith(""))
 		assert.Equal(t, providers.Transport, failureOf(t, err).Category)

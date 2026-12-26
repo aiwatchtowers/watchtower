@@ -1,6 +1,7 @@
 package agy
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -41,16 +42,37 @@ func Models(ctx context.Context, e harness.Env) ([]string, error) {
 	return parseModels(out)
 }
 
-// readModels is what `agy models` printed when it ended with exit 0. Its
-// progress on stderr goes to the null device. A child it left behind is
-// killed.
+// signedOutText is what `agy models` says without a sign-in, ahead of exit 1
+// (capture models_signed_out). The capture does not tell stdout from stderr.
+var signedOutText = regexp.MustCompile(`(?i)\bplease sign in to view available models\b`)
+
+// maxSaidBytes bounds what is kept of agy's words on stderr for the reason of
+// a failure; logredact keeps them out of Error().
+const maxSaidBytes = 4 << 10
+
+// firstBytes keeps the first left bytes written to it and drops the rest.
+type firstBytes struct {
+	data []byte
+	left int
+}
+
+func (b *firstBytes) Write(p []byte) (int, error) {
+	kept := p[:min(len(p), b.left)]
+	b.left -= len(kept)
+	b.data = append(b.data, kept...)
+	return len(p), nil
+}
+
+// readModels is what `agy models` printed when it ended with exit 0. A child
+// it left behind is killed.
 func readModels(ctx context.Context, bin string) (string, error) {
 	ctx, cancel := withModelsTimeout(ctx)
 	defer cancel()
 	out := &cappedOutput{left: maxModelsBytes}
 	cmd := exec.CommandContext(ctx, bin, "models")
 	cmd.Env = append(aiconsent.OwnerEnv(os.Environ()), aiconsent.ChildEnv(ctx)...)
-	cmd.Stdout = out
+	said := &firstBytes{left: maxSaidBytes}
+	cmd.Stdout, cmd.Stderr = out, said
 	err := runGroup(ctx, cmd)
 	killGroup(cmd)
 	var exit *exec.ExitError
@@ -59,10 +81,11 @@ func readModels(ctx context.Context, bin string) (string, error) {
 		return "", typeFailure(ctx.Err(), "")
 	case out.over:
 		return "", errModelsForm()
-	case errors.As(err, &exit) && exit.ExitCode() == 1: // signed out (capture models_signed_out)
+	case errors.As(err, &exit) && exit.ExitCode() == 1 && (signedOutText.Match(said.data) || signedOutText.Match(out.data)):
 		return "", failure(providers.Auth, errors.New("Antigravity CLI gave no list of models. "+signInText)) //nolint:staticcheck // ST1005: sentences for the owner
 	case err != nil && !errors.Is(err, exec.ErrWaitDelay):
-		return "", failure(providers.Transport, logredact.Errorf("Antigravity CLI gave no list of models: %s", logredact.Text(err.Error())))
+		return "", failure(providers.Transport, logredact.Errorf(
+			"Antigravity CLI gave no list of models: %s", logredact.Text(err.Error()+"; stderr: "+string(bytes.TrimSpace(said.data)))))
 	}
 	return string(out.data), nil
 }

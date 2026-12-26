@@ -1,10 +1,12 @@
 package agy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -49,6 +51,8 @@ type toolGuard struct {
 	failed error
 	hidden map[string]bool   // steps the reader does not see
 	names  map[string]string // of our tools, by step
+
+	boundary bool // held back; only the reader's goroutine uses it
 }
 
 var _ acpkit.PermissionGate = (*toolGuard)(nil)
@@ -61,12 +65,18 @@ func newToolGuard(mounted bool, root string, kill func()) *toolGuard {
 	return g
 }
 
-// Decide implements acpkit.PermissionGate: yes to a call of our own server.
+// Decide implements acpkit.PermissionGate: yes to a call of our own server and
+// to a read of the description of one of its tools.
 func (g *toolGuard) Decide(_ context.Context, r acpkit.PermissionRequest) (bool, error) {
-	if r.Name == mcpTool && g.mounted {
-		if _, _, ok := ownCall(r.RawInput); ok {
-			return g.err() == nil, nil
-		}
+	ours := false
+	switch r.Name {
+	case mcpTool:
+		_, _, ours = ownCall(r.RawInput)
+	case readTool:
+		ours = g.ownDescription(r.RawInput)
+	}
+	if g.mounted && ours {
+		return g.err() == nil, nil
 	}
 	g.refuse("it asked for something else than a Watchtower tool")
 	return false, nil
@@ -88,16 +98,36 @@ func (g *toolGuard) err() error {
 	return g.failed
 }
 
-// pass is c as the reader sees it: our tools named as the other providers name
-// them, and no step that reads a description, whose input and result are agy's
-// own business and hold a path of the owner's home.
-func (g *toolGuard) pass(c ai.StreamChunk) (_ ai.StreamChunk, show bool) {
+// pass is what the reader sees of c: our tools named as the other providers
+// name them, and no step that reads a description, whose input and result are
+// agy's own business and hold a path of the owner's home. The kit sends a
+// step's boundary ahead of the step, and a reader starts the answer over at it.
+// So the boundary waits until the step is known: it goes out ahead of a shown
+// one and is dropped with a hidden one.
+func (g *toolGuard) pass(c ai.StreamChunk) []ai.StreamChunk {
 	if g.err() != nil {
-		return c, false
+		return nil
 	}
-	if c.Tool == nil {
-		return c, true
+	if c.ToolBoundary && c.Tool == nil && c.Text == "" {
+		g.boundary = true
+		return nil
 	}
+	held := g.boundary
+	g.boundary = false
+	if c.Tool != nil {
+		var show bool
+		if c, show = g.step(c); !show {
+			return nil
+		}
+	}
+	if held {
+		return []ai.StreamChunk{{ToolBoundary: true}, c}
+	}
+	return []ai.StreamChunk{c}
+}
+
+// step is a tool step as the reader sees it, if it does.
+func (g *toolGuard) step(c ai.StreamChunk) (_ ai.StreamChunk, show bool) {
 	named := *c.Tool
 	c.Tool = &named
 	if named.Done {
@@ -131,39 +161,82 @@ var toolName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 // ownCall reads the input of a mcpTool call; ok only for our own server.
 func ownCall(input json.RawMessage) (tool string, args json.RawMessage, ok bool) {
-	var in struct {
-		ServerName string
-		ToolName   string
-		Arguments  json.RawMessage
-	}
-	if json.Unmarshal(input, &in) != nil || in.ServerName != serverName || !toolName.MatchString(in.ToolName) {
+	in, ok := capturedFields(input, "ServerName", "ToolName", "Arguments")
+	if !ok || text(in["ServerName"]) != serverName || !toolName.MatchString(text(in["ToolName"])) {
 		return "", nil, false
 	}
-	if len(in.Arguments) == 0 || string(in.Arguments) == "null" {
-		in.Arguments = json.RawMessage(`{}`)
+	args = in["Arguments"]
+	if len(args) == 0 || string(args) == "null" {
+		args = json.RawMessage(`{}`)
 	}
-	return in.ToolName, in.Arguments, true
+	return text(in["ToolName"]), args, true
 }
 
 // ownDescription reports whether a readTool call reads the description of one
-// of our tools: <private root>/…/mcp/watchtower/<tool>.json. UNVERIFIED: the
+// of our tools: <private root>/…/mcp/watchtower/<tool>.json, a file that is
+// there and, with its links resolved, still in the root. UNVERIFIED: the
 // capture is of the owner's root, .gemini/antigravity-cli/mcp/<server>/. Were
 // the place another one in a private root, every chat that uses a tool would
 // be stopped here, and nothing more would be let through.
 func (g *toolGuard) ownDescription(input json.RawMessage) bool {
-	var in struct{ Path string }
-	if json.Unmarshal(input, &in) != nil || in.Path != filepath.Clean(in.Path) {
+	in, ok := capturedFields(input, "Path")
+	path := text(in["Path"])
+	if !ok || path != filepath.Clean(path) {
 		return false
 	}
-	dir, file := filepath.Split(in.Path)
+	dir, file := filepath.Split(path)
 	if tool, isJSON := strings.CutSuffix(file, ".json"); !isJSON || !toolName.MatchString(tool) ||
-		!strings.HasSuffix(dir, "/mcp/"+serverName+"/") {
+		!strings.HasSuffix(dir, "/mcp/"+serverName+"/") || !g.inRoot(path) {
 		return false
 	}
+	target, err := filepath.EvalSymlinks(path)
+	return err == nil && g.inRoot(target)
+}
+
+func (g *toolGuard) inRoot(path string) bool {
 	for _, root := range g.roots {
-		if strings.HasPrefix(dir, root+"/") {
+		if strings.HasPrefix(path, root+"/") {
 			return true
 		}
 	}
 	return false
+}
+
+// capturedFields is the fields of a tool's input. The names are matched as
+// they were captured, unlike in encoding/json, which takes any case and the
+// last of two: agy may read another one than that. So a name spelled in
+// another way, a name that comes twice and a name that was not captured
+// (acp_prompt_mcp_turn has no other in either tool) all refuse the input. What
+// is inside Arguments is our own server's to read.
+func capturedFields(input json.RawMessage, names ...string) (map[string]json.RawMessage, bool) {
+	if !json.Valid(input) { // one value, nothing behind it
+		return nil, false
+	}
+	d := json.NewDecoder(bytes.NewReader(input))
+	if open, err := d.Token(); err != nil || open != json.Delim('{') {
+		return nil, false
+	}
+	fields := map[string]json.RawMessage{}
+	for d.More() {
+		token, err := d.Token()
+		name, isName := token.(string)
+		if err != nil || !isName || fields[name] != nil || !slices.Contains(names, name) {
+			return nil, false
+		}
+		var value json.RawMessage
+		if d.Decode(&value) != nil {
+			return nil, false
+		}
+		fields[name] = value
+	}
+	return fields, true
+}
+
+// text is value when it is a JSON string, else "".
+func text(value json.RawMessage) string {
+	var s string
+	if json.Unmarshal(value, &s) != nil {
+		return ""
+	}
+	return s
 }

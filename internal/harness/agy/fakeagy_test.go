@@ -35,6 +35,7 @@ const (
 	signedOut   = "signed-out"
 	refusesRoot = "refuses-root"
 	noMode      = "no-mode" // the session has no mode option
+	locksFiles  = "locks"   // it leaves a folder that cannot be emptied
 )
 
 // installAgy puts an agy that execs argv where the config finds it.
@@ -106,6 +107,36 @@ func (f *fakeAgy) launches(t *testing.T) []string {
 		args = append(args, a)
 	}
 	return args
+}
+
+// roots are the private roots of the starts, relative to HOME. Each start must
+// have one of its own.
+func (f *fakeAgy) roots(t *testing.T) []string {
+	t.Helper()
+	var roots []string
+	for _, args := range f.launches(t) {
+		m := rootFlags.FindStringSubmatch(args)
+		require.NotNil(t, m, args)
+		require.Equal(t, m[1], m[2])
+		require.NotContains(t, roots, m[1])
+		roots = append(roots, m[1])
+	}
+	return roots
+}
+
+// rootsLeft are the private roots on disk, relative to HOME.
+func (f *fakeAgy) rootsLeft(t *testing.T) []string {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(f.home, privateHome))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	require.NoError(t, err)
+	var left []string
+	for _, e := range entries {
+		left = append(left, privateHome+"/"+e.Name())
+	}
+	return left
 }
 
 // assertGone checks that no process the fake started is left.
@@ -191,6 +222,11 @@ func runFakeAgy(dir string) int {
 		fmt.Fprintln(os.Stderr, "error: --gemini-dir "+args[2]+" must not be absolute")
 		return 1
 	}
+	data := filepath.Join(os.Getenv("HOME"), args[4])
+	if err := fillRoot(filepath.Join(os.Getenv("HOME"), args[2]), data, has(locksFiles)); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
 	got, err := os.OpenFile(filepath.Join(dir, "got"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		return 2
@@ -248,7 +284,7 @@ func runFakeAgy(dir string) int {
 			}
 			answer(map[string]any{"configOptions": opened["configOptions"]})
 		case "session/prompt":
-			for _, msg := range messagesOf(m.Params) {
+			for _, msg := range messagesOf(m.Params, data) {
 				if msg["do"] != nil {
 					switch msg["do"] {
 					case "exit":
@@ -281,12 +317,41 @@ func runFakeAgy(dir string) int {
 	}
 }
 
-func messagesOf(params json.RawMessage) []map[string]any {
+// dataMark stands in a prompt for the data folder of the process that gets it.
+const dataMark = "$DATA"
+
+// fillRoot writes what agy keeps in its root: configuration, a conversation,
+// the descriptions of our tools. One of those is a link out of the root.
+func fillRoot(gemini, data string, locked bool) error {
+	tools := filepath.Join(data, "mcp", serverName)
+	for _, dir := range []string{gemini, tools, filepath.Join(data, "conversations"), filepath.Join(data, "mcp", "elsewhere")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+	}
+	for _, file := range []string{
+		filepath.Join(gemini, "settings.json"), filepath.Join(data, "conversations", "x.json"),
+		filepath.Join(tools, "x.json"), filepath.Join(tools, "wt_ping.json"), filepath.Join(data, "mcp", "elsewhere", "x.json"),
+	} {
+		if err := os.WriteFile(file, []byte("prompt"), 0o600); err != nil {
+			return err
+		}
+	}
+	if err := os.Symlink("/etc/hosts", filepath.Join(tools, "linked.json")); err != nil {
+		return err
+	}
+	if locked {
+		return os.Chmod(filepath.Join(data, "conversations"), 0o500)
+	}
+	return nil
+}
+
+func messagesOf(params json.RawMessage, data string) []map[string]any {
 	var p struct{ Prompt []struct{ Text string } }
 	_ = json.Unmarshal(params, &p)
 	order := "[" + says("Hel") + "," + says("lo") + "," + used(10, 5) + "," + endsWith("end_turn") + "]"
 	if i := strings.LastIndex(p.Prompt[0].Text, playMark); i >= 0 {
-		order = p.Prompt[0].Text[i+len(playMark):]
+		order = strings.ReplaceAll(p.Prompt[0].Text[i+len(playMark):], dataMark, data)
 	}
 	var messages []map[string]any
 	if json.Unmarshal([]byte(order), &messages) != nil {

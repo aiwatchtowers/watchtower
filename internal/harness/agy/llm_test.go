@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -114,7 +115,7 @@ func TestAgyNoBrowserFromBackground(t *testing.T) {
 		assert.Equal(t, providers.Auth, failureOf(t, err).Category)
 		assert.Contains(t, err.Error(), "Sign in to Antigravity CLI")
 		assert.Empty(t, f.requests(t, "authenticate"))
-		assert.Equal(t, []string{"acp " + rootFlags}, f.launches(t), "no login command, and no second try")
+		assert.Len(t, f.roots(t), 1, "no login command, and no second try")
 	}
 	for name, call := range callers {
 		t.Run(name, func(t *testing.T) {
@@ -202,7 +203,7 @@ func TestAgyUsageLedgerOneRowPerTurn(t *testing.T) {
 		before := len(calls())
 		f := newFakeAgy(t)
 		c := NewClient("", "x.db", f.cfg)
-		_, usage, err := c.QuerySync(ctxFor(t), "", capturedTurn(t, f), "")
+		_, usage, err := c.QuerySync(ctxFor(t), "", capturedTurn(t), "")
 		require.NoError(t, err, logredact.Full(err))
 		tokens := llmusage.Tokens{Input: 14782, Output: 356, CacheRead: 16779}
 		require.Len(t, calls(), before+1)
@@ -275,6 +276,32 @@ func TestAgyQuotaFailureNamesModel(t *testing.T) {
 	assert.Len(t, f.launches(t), 1)
 }
 
+// With no model configured the limit is of a model the caller never named. Its
+// name must not reach the router, which would take the limit for the whole
+// account's.
+func TestAgyQuotaWithoutAModel(t *testing.T) {
+	var said struct{ Message string }
+	require.NoError(t, json.Unmarshal(readFile(t, "testdata/failures/quota_model_synthetic.txt"), &said))
+	turn := play(fails(-32603, said.Message))
+	for name, call := range map[string]func(f *fakeAgy) error{
+		"generator": func(f *fakeAgy) error { _, err := generateOn(t, f, turn); return err },
+		"client": func(f *fakeAgy) error {
+			_, _, err := NewClient("", "", f.cfg).QuerySync(ctxFor(t), "", turn, "")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := ledger(t)
+			got := failureOf(t, call(newFakeAgy(t)))
+			assert.Equal(t, providers.Unknown, got.Category)
+			assert.Empty(t, got.Scope)
+			assert.Empty(t, got.Bucket)
+			require.Len(t, calls(), 1)
+			assert.Equal(t, "gemini-4-hydrogen", calls()[0].Model, "the ledger has the session's model")
+		})
+	}
+}
+
 // What agy says of the account stays out of the error's text.
 func TestAgyErrorHasNoAccount(t *testing.T) {
 	_, err := generateOn(t, newFakeAgy(t), play(fails(-32603, "no luck, user@example.com")))
@@ -303,6 +330,18 @@ func TestAgyImage(t *testing.T) {
 	require.NoError(t, os.WriteFile(notes, []byte("words"), 0o600))
 	_, _, err = g.GenerateWithImage(digest.WithWorkDir(ctxFor(t), root), "", "what is it", notes, "")
 	assert.Equal(t, providers.Capability, failureOf(t, err).Category)
+
+	launches := len(f.launches(t))
+	pipe := filepath.Join(t.TempDir(), "pipe.png")
+	require.NoError(t, syscall.Mkfifo(pipe, 0o600))
+	large := filepath.Join(t.TempDir(), "large.png")
+	require.NoError(t, os.WriteFile(large, []byte("\x89PNG\r\n\x1a\n0000"), 0o600))
+	require.NoError(t, os.Truncate(large, 1<<30)) // sparse
+	for _, path := range []string{pipe, large, t.TempDir(), filepath.Join(t.TempDir(), "missing.png")} {
+		_, _, err = g.GenerateWithImage(digest.WithWorkDir(ctxFor(t), root), "", "what is it", path, "")
+		assert.Equal(t, providers.Capability, failureOf(t, err).Category, path)
+	}
+	assert.Len(t, f.launches(t), launches, "refused before agy starts")
 }
 
 // The light tier runs the light model.

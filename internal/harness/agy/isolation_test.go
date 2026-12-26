@@ -1,9 +1,13 @@
 package agy
 
 import (
+	"bufio"
+	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -16,7 +20,7 @@ import (
 	"watchtower/internal/providers"
 )
 
-const rootFlags = "--gemini-dir .local/share/watchtower/.agy-home/gemini --app-data-dir .local/share/watchtower/.agy-home/data"
+var rootFlags = regexp.MustCompile(`^acp --gemini-dir (\.local/share/watchtower/\.agy-home/[0-9a-f]{16})/gemini --app-data-dir (\.local/share/watchtower/\.agy-home/[0-9a-f]{16})/data$`)
 
 func mode(t *testing.T, path string) os.FileMode {
 	t.Helper()
@@ -26,77 +30,249 @@ func mode(t *testing.T, path string) os.FileMode {
 }
 
 func TestAgyPrivateRoot(t *testing.T) {
-	// ready is a home whose private root is there with the mode.
-	ready := func(t *testing.T, perm os.FileMode) (home, root string) {
+	// ready is a home whose folder of private roots is there with the mode.
+	ready := func(t *testing.T, perm os.FileMode) (home, base string) {
 		t.Helper()
 		home = t.TempDir()
-		root = filepath.Join(home, privateHome)
-		require.NoError(t, os.MkdirAll(root, 0o700))
-		require.NoError(t, os.Chmod(root, perm))
-		return home, root
+		base = filepath.Join(home, privateHome)
+		require.NoError(t, os.MkdirAll(base, 0o700))
+		require.NoError(t, os.Chmod(base, perm))
+		return home, base
 	}
-	t.Run("made", func(t *testing.T) {
-		home := t.TempDir()
-		root, args, err := privateRoot([]string{"HOME=/nowhere", "HOME=" + home}) // the last one counts
+	made := func(t *testing.T, home string) *privateRoot {
+		t.Helper()
+		r, err := newPrivateRoot([]string{"HOME=" + home})
 		require.NoError(t, err)
-		assert.Equal(t, filepath.Join(home, privateHome), root)
-		assert.Equal(t, rootFlags, strings.Join(args, " "))
-		assert.Equal(t, os.ModeDir|0o700, mode(t, root))
+		return r
+	}
+	left := func(t *testing.T, base string) []string {
+		t.Helper()
+		entries, err := os.ReadDir(base)
+		require.NoError(t, err)
+		names := []string{}
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		return names
+	}
+	t.Run("made and removed", func(t *testing.T) {
+		home := t.TempDir()
+		r, err := newPrivateRoot([]string{"HOME=/nowhere", "HOME=" + home}) // the last one counts
+		require.NoError(t, err)
+		base := filepath.Join(home, privateHome)
+		assert.Equal(t, base, filepath.Dir(r.path))
+		assert.Regexp(t, rootFlags, "acp "+strings.Join(r.flags(), " "))
+		assert.Equal(t, os.ModeDir|0o700, mode(t, r.path))
+		assert.Equal(t, os.ModeDir|0o700, mode(t, base))
+		r.remove()
+		assert.Empty(t, left(t, base))
 	})
 	t.Run("a wrong mode is narrowed", func(t *testing.T) {
-		home, root := ready(t, 0o755)
-		require.NoError(t, os.Mkdir(filepath.Join(root, dataFolder), 0o755))
-		_, _, err := privateRoot([]string{"HOME=" + home})
-		require.NoError(t, err)
-		assert.Equal(t, os.ModeDir|0o700, mode(t, root))
-		assert.Equal(t, os.ModeDir|0o700, mode(t, filepath.Join(root, dataFolder)))
+		home, base := ready(t, 0o755)
+		defer made(t, home).remove()
+		assert.Equal(t, os.ModeDir|0o700, mode(t, base))
 	})
-	t.Run("what a killed run left is used again", func(t *testing.T) {
-		home, root := ready(t, 0o700)
-		left := filepath.Join(root, dataFolder, "conversation")
-		require.NoError(t, os.Mkdir(filepath.Dir(left), 0o700))
-		require.NoError(t, os.WriteFile(left, []byte("half"), 0o600))
-		_, _, err := privateRoot([]string{"HOME=" + home})
-		require.NoError(t, err)
-		assert.Equal(t, "half", string(readFile(t, left)))
+	t.Run("the sweep takes what nobody holds", func(t *testing.T) {
+		home, base := ready(t, 0o700)
+		outside := filepath.Join(home, "outside")
+		require.NoError(t, os.Mkdir(outside, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(outside, "kept"), nil, 0o600))
+		dead := filepath.Join(base, "dead", dataFolder)
+		require.NoError(t, os.MkdirAll(dead, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dead, "conversation"), []byte("prompt"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(base, "file"), nil, 0o600))
+		require.NoError(t, os.Symlink(outside, filepath.Join(base, "link")))
+		require.NoError(t, os.Symlink(outside, filepath.Join(dead, "link")))
+		live := made(t, home)
+		defer live.remove()
+		assert.Equal(t, []string{filepath.Base(live.path)}, left(t, base))
+		second := made(t, home)
+		assert.Len(t, left(t, base), 2, "a held one is not swept")
+		second.remove()
+		assert.Equal(t, []string{filepath.Base(live.path)}, left(t, base))
+		assert.FileExists(t, filepath.Join(outside, "kept"), "a link is not followed")
 	})
-	t.Run("many creators at once", func(t *testing.T) {
+	t.Run("many at once", func(t *testing.T) {
 		home := t.TempDir()
 		start := make(chan struct{})
-		errs := make([]error, 16)
+		errs := make([]error, 8)
 		var all sync.WaitGroup
 		for i := range errs {
 			all.Go(func() {
 				<-start
-				_, _, errs[i] = privateRoot([]string{"HOME=" + home})
+				for range 20 {
+					r, err := newPrivateRoot([]string{"HOME=" + home})
+					if err != nil {
+						errs[i] = err
+						return
+					}
+					err = os.WriteFile(filepath.Join(r.path, "x"), nil, 0o600)
+					r.remove()
+					if err != nil { // another one's sweep took a held root
+						errs[i] = err
+						return
+					}
+				}
 			})
 		}
 		close(start)
 		all.Wait()
 		require.NoError(t, errors.Join(errs...))
-		assert.Equal(t, os.ModeDir|0o700, mode(t, filepath.Join(home, privateHome)))
+		assert.Empty(t, left(t, filepath.Join(home, privateHome)))
 	})
 	t.Run("a link is not followed", func(t *testing.T) {
-		for _, name := range []string{"", geminiFolder, dataFolder} {
-			home, root := ready(t, 0o700)
-			theirs := filepath.Join(home, ".gemini")
-			require.NoError(t, os.Mkdir(theirs, 0o755))
-			at := filepath.Join(root, name)
-			if name == "" {
-				require.NoError(t, os.Remove(root))
-			}
-			require.NoError(t, os.Symlink(theirs, at))
-			_, _, err := privateRoot([]string{"HOME=" + home})
-			require.Error(t, err, "link at %q", name)
-			assert.Equal(t, os.ModeDir|0o755, mode(t, theirs), "the owner's folder is untouched")
+		home, base := ready(t, 0o700)
+		theirs := filepath.Join(home, ".gemini")
+		require.NoError(t, os.Mkdir(theirs, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(theirs, "kept"), nil, 0o600))
+		require.NoError(t, os.Remove(base))
+		require.NoError(t, os.Symlink(theirs, base))
+		_, err := newPrivateRoot([]string{"HOME=" + home})
+		require.Error(t, err)
+		_, err = openBase(base) // the link put there after the first check
+		require.Error(t, err)
+		assert.Equal(t, os.ModeDir|0o755, mode(t, theirs), "the owner's folder is untouched")
+		assert.Equal(t, []string{"kept"}, left(t, theirs))
+	})
+	t.Run("another user's folder", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root owns the system's folder")
 		}
+		assert.ErrorContains(t, narrow("/usr"), "belongs to another user")
 	})
 	t.Run("no usable home", func(t *testing.T) {
 		for _, env := range [][]string{nil, {"HOME="}, {"HOME=here"}} {
-			_, _, err := privateRoot(env)
+			_, err := newPrivateRoot(env)
 			assert.Error(t, err)
 		}
 	})
+}
+
+// However a call ends, its root goes with it, and with it the prompts agy
+// wrote there.
+func TestAgyRootIsRemoved(t *testing.T) {
+	shortGrace(t)
+	check := func(t *testing.T, f *fakeAgy) {
+		t.Helper()
+		require.Len(t, f.roots(t), 1)
+		assert.Empty(t, f.rootsLeft(t))
+		f.assertGone(t)
+	}
+	for name, call := range callers {
+		t.Run("answered "+name, func(t *testing.T) {
+			f := newFakeAgy(t)
+			require.NoError(t, call(t, f))
+			check(t, f)
+		})
+		t.Run("no session "+name, func(t *testing.T) {
+			f := newFakeAgy(t, signedOut)
+			require.Error(t, call(t, f))
+			check(t, f)
+		})
+	}
+	for name, messages := range map[string][]string{
+		"failed":  {fails(-32603, "no")},
+		"crashed": {`{"do":"exit"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeAgy(t)
+			_, err := generateOn(t, f, play(messages...))
+			require.Error(t, err)
+			check(t, f)
+		})
+	}
+	t.Run("the folder of the call cannot be made", func(t *testing.T) {
+		f := newFakeAgy(t)
+		r := NewGenerator("", "", f.cfg).request(ctxFor(t), "", "hi")
+		r.workDir = filepath.Join(f.home, "missing")
+		_, err := open(ctxFor(t), r)
+		require.Error(t, err)
+		assert.Empty(t, f.launches(t))
+		assert.Empty(t, f.rootsLeft(t))
+	})
+	t.Run("cancelled and killed", func(t *testing.T) {
+		f := newFakeAgy(t)
+		ctx, cancel := context.WithCancel(ctxFor(t))
+		defer cancel()
+		err := after(t, f, ctx, `{"do":"hang"}`, func() {
+			assert.Equal(t, f.roots(t), f.rootsLeft(t), "it is there while agy runs")
+			cancel()
+		})
+		assert.Equal(t, providers.Cancelled, failureOf(t, err).Category)
+		check(t, f)
+	})
+}
+
+// A chat's root lives as long as its process, whatever other calls sweep.
+func TestAgyChatKeepsItsRoot(t *testing.T) {
+	f := newFakeAgy(t)
+	one, two := chat(t, f), chat(t, f)
+	first := ask(t, one, "one", "")
+	require.NoError(t, first.err)
+	require.NoError(t, ask(t, two, "one", "").err)
+	_, err := generateOn(t, f, "batch")
+	require.NoError(t, err)
+	roots := f.roots(t)
+	require.Len(t, roots, 3)
+	assert.ElementsMatch(t, roots[:2], f.rootsLeft(t))
+	require.NoError(t, ask(t, one, "two", first.id).err)
+	require.NoError(t, one.Close())
+	assert.Equal(t, roots[1:2], f.rootsLeft(t))
+	require.NoError(t, two.Close())
+	assert.Empty(t, f.rootsLeft(t))
+}
+
+// A root that stays does not cost the answer; the next call's sweep takes it.
+func TestAgyFailedRemoval(t *testing.T) {
+	f := newFakeAgy(t, locksFiles)
+	text, err := generateOn(t, f, "hi")
+	locked := filepath.Join(f.home, f.roots(t)[0], dataFolder, "conversations")
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	require.NoError(t, err)
+	assert.Equal(t, "Hello", text)
+	require.Equal(t, f.roots(t), f.rootsLeft(t))
+
+	require.NoError(t, os.Chmod(locked, 0o700))
+	require.NoError(t, os.Remove(filepath.Join(f.dir, locksFiles)))
+	_, err = generateOn(t, f, "hi")
+	require.NoError(t, err)
+	assert.Empty(t, f.rootsLeft(t))
+}
+
+// envHoldRoot makes this test binary a Watchtower that dies in a call.
+const envHoldRoot = "WT_TEST_HOLD_AGY_ROOT"
+
+func TestAgySweepsAfterAKilledHost(t *testing.T) {
+	if os.Getenv(envHoldRoot) != "" {
+		r, err := newPrivateRoot(os.Environ())
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(r.path, "conversation"), []byte("prompt"), 0o600))
+		_, _ = os.Stdout.WriteString(filepath.Base(r.path) + "\n")
+		_, _ = os.Stdin.Read(make([]byte, 1)) // until killed, or the parent is gone
+		return
+	}
+	f := newFakeAgy(t)
+	host := exec.Command(os.Args[0], "-test.run=^TestAgySweepsAfterAKilledHost$")
+	host.Env = append(os.Environ(), envHoldRoot+"=1")
+	stdin, err := host.StdinPipe()
+	require.NoError(t, err)
+	defer func() { _ = stdin.Close() }()
+	stdout, err := host.StdoutPipe()
+	require.NoError(t, err)
+	require.NoError(t, host.Start())
+	kill := func() { _ = host.Process.Kill(); _ = host.Wait() }
+	t.Cleanup(kill)
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	require.NoError(t, err)
+	theirs := privateHome + "/" + strings.TrimSpace(line)
+
+	_, err = generateOn(t, f, "hi")
+	require.NoError(t, err)
+	assert.Equal(t, []string{theirs}, f.rootsLeft(t), "a live host's root stays")
+	kill()
+	_, err = generateOn(t, f, "hi")
+	require.NoError(t, err)
+	assert.Empty(t, f.rootsLeft(t))
 }
 
 // callers are the two kinds of call; each runs one on f.
@@ -119,7 +295,7 @@ func TestAgyIsolatedRootRequired(t *testing.T) {
 			t.Run("used", func(t *testing.T) {
 				f := newFakeAgy(t)
 				require.NoError(t, call(t, f))
-				assert.Equal(t, []string{"acp " + rootFlags}, f.launches(t))
+				assert.Len(t, f.roots(t), 1)
 				assert.NoDirExists(t, filepath.Join(f.home, ".gemini"))
 			})
 			t.Run("cannot be made", func(t *testing.T) {
@@ -143,7 +319,8 @@ func TestAgyIsolatedRootRequired(t *testing.T) {
 				require.ErrorIs(t, err, ErrTransportCrashed)
 				assert.Contains(t, logredact.Full(err), "must not be absolute", "the owner sees why")
 				assert.NotContains(t, err.Error(), "must not be absolute")
-				assert.Equal(t, []string{"acp " + rootFlags}, f.launches(t), "one start, on the private root")
+				assert.Len(t, f.roots(t), 1, "one start, on the private root")
+				assert.Empty(t, f.rootsLeft(t))
 			})
 		})
 	}

@@ -1,0 +1,227 @@
+package agy
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"os"
+	"path/filepath"
+	"syscall"
+)
+
+// Every LLM call of ours, chat and background alike, runs on a private agy
+// root, never on the owner's ~/.gemini. So none of the owner's settings, MCP
+// servers, hooks or saved approvals reach a call, and our conversations stay
+// out of the owner's list. A call whose root cannot be made, or that agy
+// refuses, fails: it is never repeated on the normal root.
+//
+// Each agy process has a root of its own, a fresh 0700 folder
+// <HOME>/<privateHome>/<random>, removed whole when the process group is gone.
+// So the prompts and answers agy writes there do not outlive the process. That
+// is one call, or a chat for as long as it keeps its process.
+//
+// agy's sign-in works from any root, but not from another HOME. So HOME stays,
+// and the root is given by two flags that must be relative to it (L0 facts).
+//
+// Writers: the agy process started with the root, with its children, writes
+// what is in it. Removers: the Watchtower process that made it, and the sweep
+// that every Watchtower process runs before it makes a new one. The maker holds
+// a flock on the folder itself, and the sweep removes only what it can lock:
+// so a held root always wins over a sweep, and of two removers the one with the
+// lock works while the other passes by. The kernel drops the lock when its
+// process dies, so a killed Watchtower's root goes with the next call. An agy
+// that outlives a killed Watchtower ends with its stdin; it can lose its root
+// before that, which is meant. The same scheme as the Copilot module's home
+// (copilot/private_home.go), whose functions are its own.
+
+// ErrIsolationUnavailable is why a call did not run: agy could not be kept
+// apart from the owner's own root.
+var ErrIsolationUnavailable = errors.New("isolation_unavailable")
+
+// privateHome is the folder of the private roots, relative to HOME. It is under
+// config.DataRoot, which Time Machine passes over with all that is in it; its
+// dot keeps it from being taken for a workspace. Nothing else is kept in it:
+// the sweep removes whatever nobody holds.
+const privateHome = ".local/share/watchtower/.agy-home"
+
+// The two folders agy gets in a private root. It makes them itself.
+const (
+	geminiFolder = "gemini" // --gemini-dir
+	dataFolder   = "data"   // --app-data-dir
+)
+
+// privateRoot is the root of one agy process, held until remove.
+type privateRoot struct {
+	path string
+	name string
+	base *os.Root
+	held *os.File
+}
+
+// maxRootTries bounds the names tried when another call's sweep takes a new
+// folder before its lock is on.
+const maxRootTries = 10
+
+// newPrivateRoot sweeps the roots that nobody holds and makes one in the HOME
+// of env.
+func newPrivateRoot(env []string) (*privateRoot, error) {
+	home := envValue(env, "HOME")
+	if !filepath.IsAbs(home) {
+		return nil, errors.New("HOME is not an absolute path")
+	}
+	path := filepath.Join(home, privateHome)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return nil, err
+	}
+	// Before anything is swept.
+	if err := narrow(path); err != nil {
+		return nil, err
+	}
+	base, err := openBase(path)
+	if err != nil {
+		return nil, err
+	}
+	sweepRoots(base)
+	for range maxRootTries {
+		name := randomName()
+		if err := base.Mkdir(name, 0o700); err != nil {
+			_ = base.Close()
+			return nil, err
+		}
+		if held := holdRoot(base, name); held != nil {
+			return &privateRoot{path: filepath.Join(path, name), name: name, base: base, held: held}, nil
+		}
+	}
+	_ = base.Close()
+	return nil, errors.New("the private folder could not be locked")
+}
+
+// flags puts an agy process on the root.
+func (r *privateRoot) flags() []string {
+	at := privateHome + "/" + r.name + "/"
+	return []string{"--gemini-dir", at + geminiFolder, "--app-data-dir", at + dataFolder}
+}
+
+// remove removes the root. Call it once, when the process group is gone. What
+// cannot be removed is left to the next sweep.
+func (r *privateRoot) remove() {
+	noteLeft(r.base.RemoveAll(r.name))
+	_ = r.held.Close() // drops the lock
+	_ = r.base.Close()
+}
+
+// holdRoot locks the folder name of base; nil when it is no folder, somebody
+// holds it, or it is gone. The caller closes the result.
+func holdRoot(base *os.Root, name string) *os.File {
+	if info, err := base.Lstat(name); err != nil || !info.IsDir() {
+		return nil
+	}
+	f, err := base.Open(name)
+	if err != nil {
+		return nil
+	}
+	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
+		// Still the folder at that name, not one a sweep has just removed.
+		opened, err := f.Stat()
+		if now, nowErr := base.Lstat(name); err == nil && nowErr == nil && os.SameFile(opened, now) {
+			return f
+		}
+	}
+	_ = f.Close()
+	return nil
+}
+
+// sweepRoots removes everything in base but the held roots. A link is removed
+// itself, never followed.
+func sweepRoots(base *os.Root) {
+	entries, err := fs.ReadDir(base.FS(), ".")
+	noteLeft(err)
+	for _, e := range entries {
+		if !e.IsDir() {
+			noteLeft(base.RemoveAll(e.Name()))
+			continue
+		}
+		if held := holdRoot(base, e.Name()); held != nil {
+			noteLeft(base.RemoveAll(e.Name()))
+			_ = held.Close()
+		}
+	}
+}
+
+// openBase opens the folder at path. os.OpenRoot follows a link there, and the
+// folder can be swapped after narrow, so what opened is checked.
+func openBase(path string) (*os.Root, error) {
+	base, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, err
+	}
+	at, err := os.Lstat(path)
+	if err == nil {
+		var opened fs.FileInfo
+		if opened, err = base.Stat("."); err == nil && !os.SameFile(at, opened) {
+			err = errors.New("the private folder was replaced")
+		}
+	}
+	if err != nil {
+		_ = base.Close()
+		return nil, err
+	}
+	return base, nil
+}
+
+// narrow makes the folder at path 0700. It fails on a link, on anything that
+// is no folder and on a folder of another user. All steps are on one open
+// folder, so nothing can be swapped in between them.
+func narrow(path string) error {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if owner, ok := info.Sys().(*syscall.Stat_t); !ok || int(owner.Uid) != os.Geteuid() {
+		return errors.New("the private folder belongs to another user")
+	}
+	if info.Mode().Perm() == 0o700 {
+		return nil
+	}
+	if err := f.Chmod(0o700); err != nil {
+		return err
+	}
+	if info, err = f.Stat(); err != nil {
+		return err
+	}
+	if info.Mode().Perm() != 0o700 { // a volume without modes
+		return fmt.Errorf("the private folder has the mode %o", info.Mode().Perm())
+	}
+	return nil
+}
+
+func randomName() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b) // never fails
+	return hex.EncodeToString(b)
+}
+
+// noteLeft logs why private files stayed. Only the system's reason: the names
+// of the files are agy's own.
+func noteLeft(err error) {
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	reason := "unknown reason"
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		reason = errno.Error()
+	}
+	log.Printf("agy: a call's private files were not removed, the next call tries again: %s", reason)
+}

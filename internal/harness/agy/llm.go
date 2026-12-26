@@ -25,7 +25,7 @@ import (
 )
 
 // The LLM transport (spec 2026-12-13-agy-harness-design): `agy acp` on
-// Watchtower's own private root (privateRoot). A background call is one
+// a private root of its own (private_root.go). A background call is one
 // process with one session and one prompt, killed with its process group when
 // the call returns; a chat can keep its own process (Client.KeepSession). So a
 // crash or a restart of this process loses only what ran, and the next call
@@ -87,9 +87,9 @@ type agent struct {
 	release func()
 }
 
-// serves reports whether the process may run r in ctx. The consent mark, the
-// servers and the environment are those it was started with, so any other
-// needs a new one.
+// serves reports whether the process may run r in ctx: only with the origin,
+// the servers and the caller's environment (turnRequest.base) that it was
+// started with. A change of this process's own environment is not seen.
 func (a *agent) serves(ctx context.Context, r turnRequest) bool {
 	return slices.Equal(a.consent, aiconsent.ChildEnv(ctx)) &&
 		slices.Equal(a.request.base, r.base) && reflect.DeepEqual(a.request.mcp, r.mcp)
@@ -109,20 +109,21 @@ func open(ctx context.Context, r turnRequest) (_ *agent, err error) {
 		return nil, failure(providers.Transport, errNoBinary)
 	}
 	base := r.baseEnv()
-	root, rootArgs, err := privateRoot(base)
+	root, err := newPrivateRoot(base)
 	if err != nil {
 		return nil, isolationError(r.chat, err)
 	}
 	dir, remove, err := callFolder(r.workDir)
 	if err != nil {
+		root.remove()
 		return nil, typeFailure(fmt.Errorf("creating the call's folder: %w", err), r.model)
 	}
 	// The process may outlive ctx: a chat's waits for the next turn. ctx ends
 	// only the start.
 	life, kill := context.WithCancel(context.WithoutCancel(ctx))
 	a := &agent{
-		consent: aiconsent.ChildEnv(ctx), request: r, release: func() { kill(); remove() },
-		guard: newToolGuard(len(r.mcp) > 0, root, kill),
+		consent: aiconsent.ChildEnv(ctx), request: r, release: func() { kill(); remove(); root.remove() },
+		guard: newToolGuard(len(r.mcp) > 0, root.path, kill),
 	}
 	defer func() {
 		if err != nil {
@@ -131,7 +132,7 @@ func open(ctx context.Context, r turnRequest) (_ *agent, err error) {
 	}()
 	started := context.AfterFunc(ctx, kill)
 	a.conn, err = acpkit.Start(life, acpkit.Spec{
-		Argv: append([]string{bin, "acp"}, rootArgs...), Env: callEnv(ctx, base), Dir: dir,
+		Argv: append([]string{bin, "acp"}, root.flags()...), Env: callEnv(ctx, base), Dir: dir,
 		MCPServers: r.mcp, Gate: a.guard, Tools: allowedTools(a.guard.mounted), Grace: agentGrace,
 	})
 	started()
@@ -161,8 +162,8 @@ func open(ctx context.Context, r turnRequest) (_ *agent, err error) {
 	return a, nil
 }
 
-// end kills the process group and removes the agent's folder. The conversation
-// stays under the private root (isolation.go).
+// end kills the process group, and then removes the agent's folder and its
+// private root, the conversation with it.
 func (a *agent) end() {
 	if a.conn != nil {
 		_ = a.conn.Close()
@@ -173,7 +174,10 @@ func (a *agent) end() {
 // prompt runs one turn and sends its answer to out, which stays open.
 func (a *agent) prompt(ctx context.Context, blocks []acpkit.ContentBlock, out chan<- ai.StreamChunk) (turnResult, error) {
 	answer, err := a.session.Prompt(ctx, blocks, out)
-	res := turnResult{prompted: answer.Sent, model: a.request.model, tokens: readUsage(answer.Usage, answer.UsageUpdate)}
+	// The caller's own model string goes into a failure, "" too: the router
+	// compares it with what it asked for. The session's is for the ledger only.
+	asked := a.request.model
+	res := turnResult{prompted: answer.Sent, model: asked, tokens: readUsage(answer.Usage, answer.UsageUpdate)}
 	if res.model == "" {
 		res.model = a.session.Model
 	}
@@ -182,7 +186,7 @@ func (a *agent) prompt(ctx context.Context, blocks []acpkit.ContentBlock, out ch
 			return res, failure(providers.InvalidOutput, logredact.Errorf(
 				"Antigravity CLI ended without finishing its answer: %s", logredact.Text(err.Error())))
 		}
-		return res, typeFailure(err, res.model)
+		return res, typeFailure(err, asked)
 	}
 	return res, stopError(answer.StopReason)
 }
@@ -214,12 +218,9 @@ func promptBlocks(system, user string, images []string) ([]acpkit.ContentBlock, 
 	}
 	blocks := []acpkit.ContentBlock{{Text: text}}
 	for _, path := range images {
-		if err := digest.CheckImageFile(path); err != nil {
-			return nil, failure(providers.Capability, err)
-		}
-		data, err := os.ReadFile(path)
+		data, err := digest.ReadImageFile(path)
 		if err != nil {
-			return nil, failure(providers.Capability, fmt.Errorf("reading the image: %w", err))
+			return nil, failure(providers.Capability, err)
 		}
 		mime := http.DetectContentType(data)
 		if !strings.HasPrefix(mime, "image/") {
@@ -255,7 +256,7 @@ func (a *agent) turn(ctx context.Context, r turnRequest, start time.Time, blocks
 	var reader sync.WaitGroup
 	reader.Go(func() {
 		for c := range chunks {
-			if c, show := a.guard.pass(c); show {
+			for _, c := range a.guard.pass(c) {
 				got.add(c)
 				each(c)
 			}
