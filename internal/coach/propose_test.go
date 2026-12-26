@@ -582,7 +582,9 @@ func TestSignalFits(t *testing.T) {
 
 func TestHintID(t *testing.T) {
 	for ref, want := range map[string][2]string{"hint:T2@wb12": {"T2", "T2@wb12"}, "hint:T2": {"T2", "T2"},
-		"hint:T2@wbX": {"T2", "T2"}, "hint:T2@wb007": {"T2", "T2@wb7"}, "hint:": {"", ""}, "hint:@wb1": {"", ""}} {
+		"hint:T2@wbX": {"T2", "T2"}, "hint:T2@wb007": {"T2", "T2@wb7"}, "hint:": {"", ""}, "hint:@wb1": {"", ""},
+		"hint:T2@wb12:copilot": {"T2", "T2@wb12:copilot"}, "hint:T2@wb007:copilot": {"T2", "T2@wb7:copilot"},
+		"hint:T2@wb12:": {"T2", "T2@wb12"}, "hint:T2@wbX:copilot": {"T2", "T2"}} {
 		id, key, ok := hintID(ref)
 		assert.True(t, ok, ref)
 		assert.Equal(t, want, [2]string{id, key}, ref)
@@ -624,7 +626,8 @@ func TestCoachPrompt_SignalsMatchGo(t *testing.T) {
 
 // The owner's ~/.claude/settings.json gets an allow rule from Claude Code's
 // own hints alone: another agent's blocked or slow calls say nothing of its
-// permissions. A ref several agents' hints share counts when one is its own.
+// permissions. A hint given per agent has a ref of its own (hintRef), so another
+// agent's cannot pass as Claude Code's.
 func TestValidate_SettingsAllowNeedsItsAgentsHints(t *testing.T) {
 	hint := func(id string, agents ...string) Signal {
 		return Signal{Ref: "hint:" + id + "@wb1", Kind: KindHint, WorkbenchID: 1, Text: "x", counter: "denied", agents: agents}
@@ -638,7 +641,6 @@ func TestValidate_SettingsAllowNeedsItsAgentsHints(t *testing.T) {
 		{"claude", []Signal{hint("T2", "claude")}, true},
 		{"agent not known", []Signal{hint("T2")}, true},
 		{"claude among several", []Signal{hint("T2", "claude", "codex")}, true},
-		{"one ref, two hints", []Signal{hint("T2", "copilot"), hint("T2", "claude")}, true},
 		{"copilot", []Signal{hint("T2", "copilot")}, false},
 		{"codex and opencode", []Signal{hint("T2", "codex", "opencode")}, false},
 		{"no module registers it", []Signal{hint("T2", "someone-new")}, false},
@@ -654,13 +656,82 @@ func TestValidate_SettingsAllowNeedsItsAgentsHints(t *testing.T) {
 		assert.Len(t, got, 1, tc.name)
 	}
 
+	// Both agents have a T2 on the workbench: Claude Code's ref backs the edit,
+	// Copilot's does not.
+	both := proposeInputs()
+	co := hint("T2", "copilot")
+	co.Ref = "hint:T2@wb1:copilot"
+	both.Signals = append(both.Signals, co, hint("T2", "claude"))
+	for ref, kept := range map[string]bool{"hint:T2@wb1": true, "hint:T2@wb1:copilot": false} {
+		got, err := Validate(signalReply(signalProposal(DestSettingsAllow, "Bash(go test:*)", "denied", "go", "s1", "s2", ref)), both)
+		require.NoError(t, err, ref)
+		assert.Equal(t, kept, len(got) == 1, ref)
+	}
+	// Two agents' hints of one id are one source: together they never fill
+	// two of the three.
+	got, err := Validate(signalReply(signalProposal(DestSession, "Run one package.", "denied", "go", "s1", "hint:T2@wb1",
+		"hint:T2@wb1:copilot")), both)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+
 	// With enough other sources the proposal stays, without the foreign ref.
 	in := proposeInputs()
 	in.Signals = append(in.Signals, hint("T2", "copilot"))
-	got, err := Validate(signalReply(signalProposal(DestSettingsAllow, "Bash(go test:*)", "denied", "go", "s1", "s2", "s3", "hint:T2@wb1")), in)
+	got, err = Validate(signalReply(signalProposal(DestSettingsAllow, "Bash(go test:*)", "denied", "go", "s1", "s2", "s3", "hint:T2@wb1")), in)
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	for _, e := range got[0].Evidence {
 		assert.NotEqual(t, "hint", e.Kind)
+	}
+}
+
+// The evidence kind and source of a hint ref, with and without the agent
+// part; rows stored before it was added keep the short form.
+func TestSourceOf_HintForms(t *testing.T) {
+	for ref, want := range map[string]string{"hint:T2@wb1": "hint:T2@wb1", "hint:T2@wb1:copilot": "hint:T2@wb1",
+		"hint:T2@wb12:codex": "hint:T2@wb12", "hint:T2": "hint:T2"} {
+		kind, src := sourceOf(ref)
+		assert.Equal(t, "hint", kind, ref)
+		assert.Equal(t, want, src, ref)
+	}
+	ev, n := chatEvidence([]string{"hint:T2@wb1", "hint:T2@wb1:copilot", "s1"})
+	assert.Equal(t, 2, n)
+	assert.Equal(t, []db.CoachEvidence{{Kind: "hint", Ref: "hint:T2@wb1"}, {Kind: "hint", Ref: "hint:T2@wb1:copilot"},
+		{Kind: "session", Ref: "s1"}}, ev, "both stay as cited")
+}
+
+// A hint of an agent that does not store the event backs an edit no signal
+// measures, beside the default agent's hint of the same id, which does not.
+func TestValidate_NoneJudgedPerAgent(t *testing.T) {
+	in := signalInputs()
+	in.Signals = append(in.Signals,
+		Signal{Ref: "hint:H6@wb2", Kind: KindHint, WorkbenchID: 2, Text: "x", counter: "compactions", agents: []string{"claude"}},
+		Signal{Ref: "hint:H6@wb2:codex", Kind: KindHint, WorkbenchID: 2, Text: "y", agents: []string{"codex"}})
+	for ref, keep := range map[string]bool{"hint:H6@wb2": false, "hint:H6@wb2:codex": true} {
+		got, err := Validate(signalReply(signalProposal("session", "Run one package.", "none", "", "s1", "s2", "s3", ref)), in)
+		require.NoError(t, err)
+		assert.Equal(t, keep, len(got) == 1, ref)
+	}
+}
+
+func TestChatHintSignal(t *testing.T) {
+	for key, want := range map[string]string{"T2": "denied", "T2@wb1": "denied", "T2@wb1:copilot": "denied",
+		"T2@wb1:codex": "", "H6@wb1": "compactions", "H6@wb1:codex": "", "H6@wb1:copilot": "", "H1@wb1:codex": "repeat_runs", "S1@wb1": ""} {
+		id, _, _ := strings.Cut(key, "@")
+		assert.Equal(t, want, chatHintSignal(key, id), key)
+	}
+}
+
+func TestHintRef(t *testing.T) {
+	for _, tc := range []struct {
+		h    agentreport.Hint
+		want string
+	}{
+		{agentreport.Hint{ID: "T2", PerAgent: true, Agents: []string{"claude"}}, "hint:T2@wb3"},
+		{agentreport.Hint{ID: "T2", PerAgent: true, Agents: []string{"copilot"}}, "hint:T2@wb3:copilot"},
+		{agentreport.Hint{ID: "H1", Agents: []string{"codex"}}, "hint:H1@wb3"},
+		{agentreport.Hint{ID: "H1", Agents: []string{"claude", "codex"}}, "hint:H1@wb3"},
+	} {
+		assert.Equal(t, tc.want, hintRef(tc.h, 3))
 	}
 }

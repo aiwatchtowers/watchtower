@@ -265,7 +265,7 @@ func Validate(raw string, in Inputs) ([]db.CoachProposal, error) {
 	if slots <= 0 {
 		return nil, nil
 	}
-	// shown is every hint of the inputs by its key (<id>@wb<n>) with its
+	// shown is every hint of the inputs by its key (hintID) with its
 	// counter ("" when it stayed at 0); fired is the ID of each hint whose
 	// counter fired on any workbench. A cited hint shown this period is
 	// judged by its own counter; any other citation (no usable workbench, a
@@ -381,7 +381,8 @@ func noneConflict(cited []string, measured func(key, id string) string) (ref, id
 
 // hintID splits a ref starting "hint:": id is the part before any "@",
 // trimmed ("" when there is none); key is "<id>@wb<n>" when the ref ends in
-// a usable "@wb<n>", else id alone. ok is false for any other ref.
+// a usable "@wb<n>", with ":<agent>" when the ref names one (hintRef), else
+// id alone. ok is false for any other ref.
 func hintID(ref string) (id, key string, ok bool) {
 	rest, ok := strings.CutPrefix(ref, "hint:")
 	if !ok {
@@ -389,9 +390,14 @@ func hintID(ref string) (id, key string, ok bool) {
 	}
 	id, wb, _ := strings.Cut(rest, "@")
 	id = strings.TrimSpace(id)
+	wb, agent, _ := strings.Cut(wb, ":")
 	if n, isWB := strings.CutPrefix(wb, "wb"); isWB {
 		if v, err := strconv.ParseInt(n, 10, 64); err == nil && id != "" {
-			return id, fmt.Sprintf("%s@wb%d", id, v), true
+			key = fmt.Sprintf("%s@wb%d", id, v)
+			if agent = strings.TrimSpace(agent); agent != "" {
+				key += ":" + agent
+			}
+			return id, key, true
 		}
 	}
 	return id, id, true
@@ -462,7 +468,8 @@ func citedEvidence(cited []string, refs map[string]bool) ([]db.CoachEvidence, in
 
 // sourceOf maps a signal ref to its evidence kind and its source: one spec
 // review ("ask:<id>"), session ("s<id>"), chat ("c<id>"), review round
-// ("round:<id>"), hint ("hint:<id>@wb<id>") or folded instruction suggestion
+// ("round:<id>"), hint ("hint:<id>@wb<id>": the hints several agents
+// have of one id are one source, whatever their agent part) or folded instruction suggestion
 // ("sg:<id>", ImportSuggestions). An unknown shape has no kind.
 func sourceOf(ref string) (kind, source string) {
 	switch {
@@ -478,7 +485,12 @@ func sourceOf(ref string) (kind, source string) {
 		src, _, _ := strings.Cut(ref, "#")
 		return "review_round", src
 	case strings.HasPrefix(ref, "hint:"):
-		return "hint", ref
+		id, rest, _ := strings.Cut(ref, "@")
+		wb, _, split := strings.Cut(rest, ":")
+		if !split {
+			return "hint", ref
+		}
+		return "hint", id + "@" + wb
 	case len(ref) > 1 && (ref[0] == 's' || ref[0] == 'c'):
 		if _, err := strconv.ParseInt(ref[1:], 10, 64); err != nil {
 			return "", ""

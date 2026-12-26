@@ -417,7 +417,7 @@ func TestCollect_HintNamesItsAgents(t *testing.T) {
 	require.NoError(t, err)
 	in, err := Collect(context.Background(), d.DB, d.al, noFeed, sigNow)
 	require.NoError(t, err)
-	h := sigByRef(in.Signals)[fmt.Sprintf("hint:T2@wb%d", wb)]
+	h := sigByRef(in.Signals)[fmt.Sprintf("hint:T2@wb%d:copilot", wb)]
 	require.Equal(t, KindHint, h.Kind)
 	assert.Contains(t, h.Text, " Agents: Copilot. Signal: denied, now 3.00 per session.")
 	assert.NotContains(t, h.Text, ".claude")

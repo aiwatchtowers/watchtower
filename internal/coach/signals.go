@@ -78,7 +78,8 @@ const (
 // the model's output is validated against: "ask:<id>#<item key>" (a spec
 // review finding), "s<id>" (a workbench session's owner line), "c<id>" (an AI
 // chat's), "round:<id>#c<comment id>" (a first-round review comment),
-// "hint:<hint id>@wb<workbench id>" (an agentreport hint).
+// "hint:<hint id>@wb<workbench id>" (an agentreport hint; hintRef adds
+// ":<agent>" to one given for another agent than the default).
 type Signal struct {
 	Ref         string
 	Kind        string
@@ -267,7 +268,7 @@ func findingTexts(r specreview.Result) map[string]string {
 }
 
 // hintSignals turns the agentreport hints of each analytics-on workbench that
-// carry an Action into signals (Ref "hint:<id>@wb<workbench>"); a hint whose
+// carry an Action into signals (Ref: hintRef); a hint whose
 // counter fired names its signal and the window's rate.
 func hintSignals(d *db.DB, al *agentlogdb.DB, since, now time.Time) ([]Signal, error) {
 	ids, err := d.AgentAnalyticsWorkbenchIDs()
@@ -293,11 +294,24 @@ func hintSignals(d *db.DB, al *agentlogdb.DB, since, now time.Time) ([]Signal, e
 				// capSignals cuts a long text from the end: keep the tail.
 				text = cutRunes(text, maxSignalRunes-utf8.RuneCountInString(tail)) + tail
 			}
-			out = append(out, Signal{Ref: fmt.Sprintf("hint:%s@wb%d", h.ID, id), Kind: KindHint, WorkbenchID: id,
+			out = append(out, Signal{Ref: hintRef(h, id), Kind: KindHint, WorkbenchID: id,
 				Text: text, at: now, counter: h.Signal, agents: h.Agents})
 		}
 	}
 	return out, nil
+}
+
+// hintRef is a hint's citation key: "hint:<id>@wb<workbench>", with
+// ":<agent>" behind it for a hint given per agent (agentreport.Hint.PerAgent)
+// that is not the default agent's, so that two agents' hints of one id are
+// told apart. The default agent's keeps the short form, as do the refs stored
+// before the agent part was.
+func hintRef(h agentreport.Hint, wb int64) string {
+	ref := fmt.Sprintf("hint:%s@wb%d", h.ID, wb)
+	if h.PerAgent && len(h.Agents) == 1 && h.Agents[0] != string(harness.DefaultID) {
+		ref += ":" + h.Agents[0]
+	}
+	return ref
 }
 
 // agentsNote names the agents of a hint, so that the model does not aim an
