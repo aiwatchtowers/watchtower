@@ -293,30 +293,9 @@ func MissingWatchmanReviews(q Querier, workbenchID int64) ([]string, error) {
 // one is never written, and one that given contradicts is ErrReviewsChanged. A
 // refusal writes nothing.
 func StoreWatchmanReviews(tx *sql.Tx, workbenchID int64, given map[string]string, now time.Time) error {
-	for key, value := range given {
-		if !slices.Contains(watchmanReviewOrder, key) {
-			return fmt.Errorf("%q does not say who approves a document", key)
-		}
-		if err := ValidWatchmanProjectSetting(key, value); err != nil {
-			return err
-		}
-	}
-	stored, err := storedWatchmanReviews(tx, workbenchID)
+	missing, err := CheckWatchmanReviews(tx, workbenchID, given)
 	if err != nil {
 		return err
-	}
-	var missing []string
-	for _, key := range watchmanReviewOrder {
-		was, isStored := stored[key]
-		value, isGiven := given[key]
-		switch {
-		case !isStored && !isGiven:
-			return ErrReviewsUnset
-		case !isStored:
-			missing = append(missing, key)
-		case isGiven && value != was:
-			return ErrReviewsChanged
-		}
 	}
 	for _, key := range missing {
 		if _, err := SetWatchmanProjectSetting(tx, workbenchID, key, given[key], now); err != nil {
@@ -324,6 +303,36 @@ func StoreWatchmanReviews(tx *sql.Tx, workbenchID int64, given map[string]string
 		}
 	}
 	return nil
+}
+
+// CheckWatchmanReviews is StoreWatchmanReviews without the writes: its
+// refusals, or the keys it would store from given.
+func CheckWatchmanReviews(q Querier, workbenchID int64, given map[string]string) (missing []string, err error) {
+	for key, value := range given {
+		if !slices.Contains(watchmanReviewOrder, key) {
+			return nil, fmt.Errorf("%q does not say who approves a document", key)
+		}
+		if err := ValidWatchmanProjectSetting(key, value); err != nil {
+			return nil, err
+		}
+	}
+	stored, err := storedWatchmanReviews(q, workbenchID)
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range watchmanReviewOrder {
+		was, isStored := stored[key]
+		value, isGiven := given[key]
+		switch {
+		case !isStored && !isGiven:
+			return nil, ErrReviewsUnset
+		case !isStored:
+			missing = append(missing, key)
+		case isGiven && value != was:
+			return nil, ErrReviewsChanged
+		}
+	}
+	return missing, nil
 }
 
 // validWatchmanWrite checks a write of value to key; "" (delete the row) needs

@@ -33,6 +33,11 @@ var (
 	// ErrAutoMergeUnset: a new hand-over on a project that has not chosen
 	// who merges, without AutoMerge.
 	ErrAutoMergeUnset = db.ErrAutoMergeUnset
+	// ErrWatchmanWorking: a start on a target Watchman already has an
+	// unfinished session of.
+	ErrWatchmanWorking = errors.New("Watchman already works on this task") //nolint:staticcheck // ST1005: shown to the owner as is
+	// ErrGoalReached: a start whose every criterion is already met.
+	ErrGoalReached = errors.New("This goal is reached. Write a new one.") //nolint:staticcheck // ST1005: shown to the owner as is
 )
 
 // ErrNoArmingSync means the caller did not wire the arming effects; nothing
