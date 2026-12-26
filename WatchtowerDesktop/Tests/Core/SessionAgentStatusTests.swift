@@ -606,6 +606,11 @@ final class SessionAgentStatusTests: XCTestCase {
             SessionStatePresentation.watchIssueHelp(for: lostState),
             "Watchtower lost this agent's events, so it can't tell what the agent is doing. Start the session again."
         )
+        var silent = lost
+        silent.agentWatchIssue = "missing"
+        XCTAssertEqual(silent.watchIssueCode, "silent", "its plugin did not answer")
+        silent.kind = "codex"
+        XCTAssertEqual(silent.watchIssueCode, "missing", "its log")
 
         var asks = watched
         asks.openAsks = 1

@@ -163,6 +163,15 @@ package struct SessionAgentStateRow: Decodable, FetchableRecord, Equatable, Send
         agentWatchIssue == "unreadable" && agent?.row?.caps.hookPlugin == true
     }
 
+    /// The code the row shows (Go `db.WatchIssueCode`): `lost` when its events
+    /// are, `silent` for a hook-plugin agent's `missing` (it has no log to
+    /// miss: the session host stopped the run because its plugin did not
+    /// answer), else the stored one.
+    package var watchIssueCode: String? {
+        if eventsLost { return "lost" }
+        return agentWatchIssue == "missing" && agent?.row?.caps.hookPlugin == true ? "silent" : agentWatchIssue
+    }
+
     package enum CodingKeys: String, CodingKey {
         case id, title
         case projectID = "project_id"
@@ -300,7 +309,7 @@ package struct SessionAgentStatus: Equatable, Sendable {
             oldestAskID: row.openAsks > 0 ? row.oldestOpenAskID : nil,
             backgroundAgents: background?.agents ?? 0, backgroundShells: background?.shells ?? 0,
             openQuestionAsks: row.openQuestionAsks, openReviewAsks: row.openReviewAsks,
-            watchIssue: row.eventsLost ? "lost" : row.agentWatchIssue, specReviewRound: row.specReviewRound,
+            watchIssue: row.watchIssueCode, specReviewRound: row.specReviewRound,
             liveSubSessions: liveChildren, eventsLost: row.eventsLost
         )
     }

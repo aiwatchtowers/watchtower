@@ -18,7 +18,7 @@ import (
 //   - the launch sets it (HoldPrompt), unless another run began on the row
 //     since it looked, and takes it back when the host refuses it because the
 //     session already runs (TakeBackHeldPrompt); a Start fresh clears or
-//     replaces it;
+//     replaces it, and its undo puts it back (the Desktop's only);
 //   - the hook that reports the user's first prompt clears it (ReportHeldPrompt);
 //   - the host clears it only when it typed it without a mark into a session
 //     that is not covered (ClearTypedHeldPrompt).
@@ -26,6 +26,9 @@ import (
 // The second of two that clear finds nothing and does nothing. Whoever deletes
 // the row or replaces an unsent prompt gives back the owner's lines in it
 // (reopenHeldLines).
+//
+// The Desktop's launches, Start fresh and deletes write it by the same rules
+// in HeldPromptQueries.swift; testdata/held_prompt_cases.json pins the two.
 
 // HeldPromptNotSent is the park_reason of the item that says so: the key by
 // which it is found again.

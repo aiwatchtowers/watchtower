@@ -305,8 +305,11 @@ func TestWatchHelpMatchesKitFixture(t *testing.T) {
 	var live []int64
 	for issue := range issues {
 		kind, state, stored := "codex", "working", issue
-		if issue == db.WatchIssueLost { // whatever a late hook wrote beside the mark
+		switch issue {
+		case db.WatchIssueLost: // whatever a late hook wrote beside the mark
 			kind, state, stored = "opencode", "approval", db.WatchIssueUnreadable
+		case db.WatchIssueSilent:
+			kind, stored = "opencode", db.WatchIssueMissing
 		}
 		id := insertSession(t, r.d, project, sessionSeed{kind: kind})
 		r.setState(id, stateSeed{state: ptr(state)})

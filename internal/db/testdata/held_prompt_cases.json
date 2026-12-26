@@ -1,0 +1,327 @@
+[
+  {
+    "name": "a row with nothing held stores the prompt",
+    "op": "hold",
+    "text": "Ours.",
+    "held": "",
+    "want": {
+      "error": false,
+      "returns": "",
+      "held": "Ours.",
+      "waiting": [],
+      "items": []
+    }
+  },
+  {
+    "name": "the prompt it replaces comes back, with its lines",
+    "op": "hold",
+    "held": "Work.\n\nThe owner did it: Sign in.",
+    "since": "2026-12-01T10:00:00.000Z",
+    "start": "2026-12-01T10:00:00.000Z",
+    "text": "Ours.",
+    "lines": [
+      {
+        "line": "The owner did it: Sign in.",
+        "delivery": "opened"
+      },
+      {
+        "line": "Sent before.",
+        "delivery": "opened"
+      },
+      {
+        "line": "Work.",
+        "delivery": "typed"
+      }
+    ],
+    "item": "Work.\n\nThe owner did it: Sign in.",
+    "want": {
+      "error": false,
+      "returns": "Work.\n\nThe owner did it: Sign in.",
+      "held": "Ours.",
+      "waiting": [
+        "The owner did it: Sign in."
+      ],
+      "items": [
+        "The first prompt was not sent.\n\nWork.\n\nThe owner did it: Sign in."
+      ]
+    }
+  },
+  {
+    "name": "the same prompt again keeps its lines",
+    "op": "hold",
+    "held": "Work.\n\nThe owner did it: Sign in.",
+    "since": "2026-12-01T10:00:00.000Z",
+    "start": "2026-12-01T10:00:00.000Z",
+    "text": "Work.\n\nThe owner did it: Sign in.",
+    "lines": [
+      {
+        "line": "The owner did it: Sign in.",
+        "delivery": "opened"
+      },
+      {
+        "line": "Sent before.",
+        "delivery": "opened"
+      },
+      {
+        "line": "Work.",
+        "delivery": "typed"
+      }
+    ],
+    "want": {
+      "error": false,
+      "returns": "Work.\n\nThe owner did it: Sign in.",
+      "held": "Work.\n\nThe owner did it: Sign in.",
+      "waiting": [],
+      "items": []
+    }
+  },
+  {
+    "name": "another run began since the launch looked",
+    "op": "hold",
+    "held": "Work.\n\nThe owner did it: Sign in.",
+    "since": "2026-12-01T10:00:00.000Z",
+    "start": "2026-12-01T09:00:00.000Z",
+    "text": "Ours.",
+    "lines": [
+      {
+        "line": "The owner did it: Sign in.",
+        "delivery": "opened"
+      },
+      {
+        "line": "Sent before.",
+        "delivery": "opened"
+      },
+      {
+        "line": "Work.",
+        "delivery": "typed"
+      }
+    ],
+    "want": {
+      "error": true,
+      "returns": "",
+      "held": "Work.\n\nThe owner did it: Sign in.",
+      "waiting": [],
+      "items": []
+    }
+  },
+  {
+    "name": "a first run began since the launch looked",
+    "op": "hold",
+    "since": "2026-12-01T10:00:00.000Z",
+    "start": "",
+    "text": "Ours.",
+    "held": "",
+    "want": {
+      "error": true,
+      "returns": "",
+      "held": "",
+      "waiting": [],
+      "items": []
+    }
+  },
+  {
+    "name": "a cleared start is no run",
+    "op": "hold",
+    "held": "Theirs.",
+    "start": "2026-12-01T10:00:00.000Z",
+    "text": "Ours.",
+    "want": {
+      "error": false,
+      "returns": "Theirs.",
+      "held": "Ours.",
+      "waiting": [],
+      "items": []
+    }
+  },
+  {
+    "name": "an empty prompt is not held",
+    "op": "hold",
+    "held": "Theirs.",
+    "text": "",
+    "want": {
+      "error": true,
+      "returns": "",
+      "held": "Theirs.",
+      "waiting": [],
+      "items": []
+    }
+  },
+  {
+    "name": "a row being deleted holds nothing new",
+    "op": "hold",
+    "deleting": true,
+    "text": "Ours.",
+    "held": "",
+    "want": {
+      "error": true,
+      "returns": "",
+      "held": "",
+      "waiting": [],
+      "items": []
+    }
+  },
+  {
+    "name": "an agent with no plugin of ours holds nothing",
+    "op": "hold",
+    "no_plugin": true,
+    "text": "Ours.",
+    "held": "",
+    "want": {
+      "error": true,
+      "returns": "",
+      "held": "",
+      "waiting": [],
+      "items": []
+    }
+  },
+  {
+    "name": "taken back, nothing was held before",
+    "op": "take_back",
+    "held": "Ours.",
+    "text": "Ours.",
+    "before": "",
+    "item": "Ours.",
+    "want": {
+      "error": false,
+      "returns": "taken",
+      "held": "",
+      "waiting": [],
+      "items": []
+    }
+  },
+  {
+    "name": "taken back, the live run's own prompt returns",
+    "op": "take_back",
+    "held": "Ours.",
+    "text": "Ours.",
+    "before": "Work.\n\nThe owner did it: Sign in.",
+    "item": "Ours.",
+    "lines": [
+      {
+        "line": "The owner did it: Sign in.",
+        "delivery": ""
+      },
+      {
+        "line": "Sent before.",
+        "delivery": "opened"
+      },
+      {
+        "line": "Another wait.",
+        "delivery": ""
+      }
+    ],
+    "want": {
+      "error": false,
+      "returns": "taken",
+      "held": "Work.\n\nThe owner did it: Sign in.",
+      "waiting": [
+        "Another wait."
+      ],
+      "items": [
+        "The first prompt was not sent.\n\nWork.\n\nThe owner did it: Sign in."
+      ]
+    }
+  },
+  {
+    "name": "another launch's prompt is left",
+    "op": "take_back",
+    "held": "Theirs.",
+    "text": "Ours.",
+    "before": "Work.\n\nThe owner did it: Sign in.",
+    "item": "Theirs.",
+    "lines": [
+      {
+        "line": "The owner did it: Sign in.",
+        "delivery": ""
+      },
+      {
+        "line": "Sent before.",
+        "delivery": "opened"
+      },
+      {
+        "line": "Another wait.",
+        "delivery": ""
+      }
+    ],
+    "want": {
+      "error": false,
+      "returns": "",
+      "held": "Theirs.",
+      "waiting": [
+        "The owner did it: Sign in.",
+        "Another wait."
+      ],
+      "items": [
+        "The first prompt was not sent.\n\nTheirs."
+      ]
+    }
+  },
+  {
+    "name": "a sent prompt is not put back",
+    "op": "take_back",
+    "text": "Ours.",
+    "before": "Theirs.",
+    "held": "",
+    "want": {
+      "error": false,
+      "returns": "",
+      "held": "",
+      "waiting": [],
+      "items": []
+    }
+  },
+  {
+    "name": "a delete gives the unsent lines back",
+    "op": "delete",
+    "held": "Work.\n\nThe owner did it: Sign in.",
+    "lines": [
+      {
+        "line": "The owner did it: Sign in.",
+        "delivery": "opened"
+      },
+      {
+        "line": "Sent before.",
+        "delivery": "opened"
+      },
+      {
+        "line": "Work.",
+        "delivery": "typed"
+      }
+    ],
+    "want": {
+      "error": false,
+      "returns": "",
+      "held": "",
+      "waiting": [
+        "The owner did it: Sign in."
+      ],
+      "items": []
+    }
+  },
+  {
+    "name": "a delete after the prompt was sent gives nothing back",
+    "op": "delete",
+    "lines": [
+      {
+        "line": "The owner did it: Sign in.",
+        "delivery": "opened"
+      },
+      {
+        "line": "Sent before.",
+        "delivery": "opened"
+      },
+      {
+        "line": "Work.",
+        "delivery": "typed"
+      }
+    ],
+    "held": "",
+    "want": {
+      "error": false,
+      "returns": "",
+      "held": "",
+      "waiting": [],
+      "items": []
+    }
+  }
+]

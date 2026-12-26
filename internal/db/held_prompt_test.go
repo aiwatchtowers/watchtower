@@ -2,7 +2,9 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -406,4 +408,95 @@ func TestRecordPluginStop(t *testing.T) {
 	assert.Equal(t, []string{PluginLostStop, PluginSilentStop}, waitingGuards(t, db, id))
 	assert.Equal(t, "Work.", heldPrompt(t, db, id), "a restart types it")
 	assert.True(t, errors.Is(db.RecordPluginStop(id+1, "", PluginSilentStop, now), ErrTerminalSessionNotFound))
+}
+
+// The rules the Desktop's launches and deletes share with these functions
+// (Swift HeldPromptQueriesTests runs the same cases).
+func TestHeldPrompt_SharedCases(t *testing.T) {
+	raw, err := os.ReadFile("testdata/held_prompt_cases.json")
+	require.NoError(t, err)
+	var cases []struct {
+		Name, Op, Held, Since, Start, Text, Before, Item string
+		Deleting                                         bool
+		NoPlugin                                         bool `json:"no_plugin"`
+		Lines                                            []struct{ Line, Delivery string }
+		Want                                             struct {
+			Error          bool
+			Returns, Held  string
+			Waiting, Items []string
+		}
+	}
+	require.NoError(t, json.Unmarshal(raw, &cases))
+	require.NotEmpty(t, cases)
+	ctx := context.Background()
+	for _, c := range cases {
+		t.Run(c.Name, func(t *testing.T) {
+			db, wb, id := hookPluginRow(t)
+			exec := func(q string, args ...any) int64 {
+				t.Helper()
+				res, err := db.Exec(q, args...)
+				require.NoError(t, err)
+				n, err := res.LastInsertId()
+				require.NoError(t, err)
+				return n
+			}
+			now := wmTime(time.Now())
+			target := exec(`INSERT INTO targets (text, period_start, period_end, project_id) VALUES ('Ship it', '2026-01-01', '2026-12-31', ?)`, wb)
+			exec(`UPDATE terminal_sessions SET held_prompt = NULLIF(?, ''), target_id = ?,
+				agent_turns = CASE WHEN ?3 != '' THEN json_object('since', ?3) END WHERE id = ?4`, c.Held, target, c.Since, id)
+			if c.Deleting || c.Op == "delete" {
+				exec(`UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ?`, closeStampA, id)
+			}
+			if c.NoPlugin {
+				exec(`UPDATE terminal_sessions SET kind = 'claude' WHERE id = ?`, id)
+			}
+			for _, l := range c.Lines {
+				exec(`INSERT INTO watchman_lines (session_id, line, created_at, delivered_at, delivery)
+					VALUES (?1, ?2, ?3, CASE WHEN ?4 != '' THEN ?3 END, ?4)`, id, l.Line, now, l.Delivery)
+			}
+			if c.Item != "" {
+				exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, question, park_reason, created_at)
+					VALUES (?, ?, 'guard', 'guard', 1, 'done', 'parked', ?, 'the first prompt was not sent', ?)`,
+					wb, id, "The first prompt was not sent.\n\n"+c.Item, now)
+			}
+
+			var returns string
+			var err error
+			switch c.Op {
+			case "hold":
+				returns, err = db.HoldPrompt(ctx, id, c.Start, c.Text)
+			case "take_back":
+				var taken bool
+				if taken, _, err = db.TakeBackHeldPrompt(ctx, id, c.Text, c.Before); taken {
+					returns = "taken"
+				}
+			case "delete":
+				var gone bool
+				gone, err = db.DeleteMarkedTerminalSession(ctx, id, closeStampA)
+				require.True(t, gone)
+			default:
+				t.Fatalf("unknown op %q", c.Op)
+			}
+			assert.Equal(t, c.Want.Error, err != nil, "%v", err)
+			assert.Equal(t, c.Want.Returns, returns)
+			var held string
+			if c.Op != "delete" {
+				require.NoError(t, db.QueryRow(`SELECT COALESCE(held_prompt, '') FROM terminal_sessions WHERE id = ?`, id).Scan(&held))
+			}
+			assert.Equal(t, c.Want.Held, held)
+			waiting := []string{}
+			rows, err := db.Query(`SELECT line FROM watchman_lines WHERE delivered_at IS NULL AND delivery = ''
+				AND (session_id = ? OR target_id = ?) ORDER BY id`, id, target)
+			require.NoError(t, err)
+			defer rows.Close()
+			for rows.Next() {
+				var l string
+				require.NoError(t, rows.Scan(&l))
+				waiting = append(waiting, l)
+			}
+			require.NoError(t, rows.Err())
+			assert.Equal(t, c.Want.Waiting, waiting)
+			assert.Equal(t, c.Want.Items, append([]string{}, waitingGuards(t, db, id)...))
+		})
+	}
 }
