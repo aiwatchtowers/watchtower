@@ -260,8 +260,7 @@ func modelRefusal(asked, got string) error {
 func (a *agent) prompt(ctx context.Context, blocks []acpkit.ContentBlock, out chan<- ai.StreamChunk) (turnResult, error) {
 	answer, err := a.session.Prompt(ctx, blocks, out)
 	res := turnResult{prompted: answer.Sent, model: a.session.Model, tokens: readUsage(answer.Usage)}
-	// ACP counts the cost over the session, a row is one turn. The captures
-	// have only 0, so that OpenCode counts so too is not proved.
+	// ACP counts the cost over the session (l1live A6), a row is one turn.
 	if total := readCost(answer.UsageUpdate); total != nil {
 		turn := max(*total-a.cost, 0)
 		a.cost, res.cost = *total, &turn
@@ -275,8 +274,10 @@ func (a *agent) prompt(ctx context.Context, blocks []acpkit.ContentBlock, out ch
 	return res, stopError(answer.StopReason)
 }
 
-// end is the last of the agent: it asks OpenCode to delete the session with
-// what it stored of it, then kills the process group. A delete that OpenCode
+// end is the last of the agent: it asks OpenCode to delete the session, then
+// kills the process group. The delete takes the rows; the text can stay in
+// OpenCode's database files until OpenCode writes over it (l1live A5). That
+// database is OpenCode's: we never checkpoint, vacuum or edit it. A delete that OpenCode
 // does not offer, refuses or does not answer changes nothing: the session
 // stays in its database, as it does when this process dies before this point.
 func (a *agent) end(ctx context.Context) {
@@ -336,10 +337,12 @@ func promptBlocks(system, user string, images []string) ([]acpkit.ContentBlock, 
 // message and its thoughts carry one id, so an unseen id is a new turn. A tool
 // carries none and belongs to the turn that announced it, however late it runs:
 // one announced behind a returned tool, with no new id since, is of the next.
-// The same holds for a message without an id. Tools of one turn that are
-// announced one after the other, each behind the return of the last, count as
-// more, so it may stop a call early. It stops one late only when a tool
-// never returned: turns that carry no message id are not counted then.
+// The same holds for a message without an id. OpenCode announces all tools of a
+// message before it runs the first, also when the message comes slowly (l1live
+// A6, seen with one stub provider only). Known limit: were they announced one
+// after the other, each behind the return of the last, they would count as
+// more, and the run could stop early. It stops one late only when a tool never
+// returned: turns that carry no message id are not counted then.
 type turnLimit struct {
 	max      int
 	turns    int

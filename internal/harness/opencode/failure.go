@@ -6,6 +6,7 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"time"
 
 	"watchtower/internal/harness/acpkit"
 	"watchtower/internal/logredact"
@@ -22,36 +23,58 @@ const (
 	invalidParams = -32602
 )
 
-// errorTypes types OpenCode's own error types. Captured: provider.auth and
-// provider.free-limit (L0-1). The others are names found in the CLI, never
-// seen in an answer. One that is not here is Unknown.
+// errorTypes types OpenCode's own error types. Captured: provider.auth (L0-1),
+// provider.free-limit, provider.quota and provider.rate-limit (l1live A7). The
+// others are names found in the text of the CLI's program (2.5.1), never seen
+// in an answer; the two chatgpt ones are there for a ChatGPT plan's limit and
+// the limit a ChatGPT workspace sets for one person. One that is not here is
+// Unknown.
 var errorTypes = map[string]providers.ErrorCategory{
-	"provider.auth":               providers.Auth,
-	"provider.free-limit":         providers.Quota,
-	"provider.quota":              providers.Quota,
-	"provider.go-limit":           providers.Quota,
-	"provider.budget-limit":       providers.Quota,
-	"provider.model-budget-limit": providers.Quota,
-	"provider.rate-limit":         providers.RateLimit,
-	"provider.timeout":            providers.Overload,
-	"provider.transport":          providers.Transport,
+	"provider.auth":                    providers.Auth,
+	"provider.free-limit":              providers.Quota,
+	"provider.quota":                   providers.Quota,
+	"provider.go-limit":                providers.Quota,
+	"provider.budget-limit":            providers.Quota,
+	"provider.model-budget-limit":      providers.Quota,
+	"provider.chatgpt-limit":           providers.Quota,
+	"provider.chatgpt-workspace-limit": providers.Quota,
+	"provider.rate-limit":              providers.RateLimit,
+	"provider.timeout":                 providers.Overload,
+	"provider.transport":               providers.Transport,
 }
 
-// errorType is a type name where an error's text has one.
-var errorType = regexp.MustCompile(`\bprovider\.[a-z][a-z-]*[a-z]`)
+// errorType is a type name that starts an error's text, as a whole word: one
+// inside a sentence can be the name of a config field.
+var errorType = regexp.MustCompile(`^(?:Internal error: )?(provider\.[a-z][a-z-]*)(?:[:\s]|$)`)
 
-// errorData is what is read of a JSON-RPC error's data.
+func typeInWords(texts ...string) string {
+	for _, text := range texts {
+		if m := errorType.FindStringSubmatch(text); m != nil {
+			return m[1]
+		}
+	}
+	return ""
+}
+
+// errorData is what is read of a JSON-RPC error's data. The type's name comes
+// as errorName (l1live A7); type is the name it has in OpenCode's own events.
 type errorData struct {
 	Type       string `json:"type"`
+	ErrorName  string `json:"errorName"`
 	Message    string `json:"message"`
 	Details    string `json:"details"`
 	ProviderID string `json:"providerId"`
 	ModelID    string `json:"modelId"`
+	// RetryAfterMs is raw: an odd one must not cost the type.
+	RetryAfterMs json.RawMessage `json:"retryAfterMs"`
 }
 
 func readErrorData(raw json.RawMessage) errorData {
 	var d errorData
 	if json.Unmarshal(raw, &d) == nil {
+		if !strings.HasPrefix(d.Type, "provider.") && d.ErrorName != "" {
+			d.Type = d.ErrorName
+		}
 		return d
 	}
 	_ = json.Unmarshal(raw, &d.Message)
@@ -63,8 +86,8 @@ func readErrorData(raw json.RawMessage) errorData {
 func categoryOf(e *acpkit.RPCError) providers.ErrorCategory {
 	data := readErrorData(e.Data)
 	name := data.Type
-	if name == "" {
-		name = errorType.FindString(e.Message + " " + data.Message)
+	if !strings.HasPrefix(name, "provider.") { // "unknown" says less than a type in the words
+		name = typeInWords(e.Message, data.Message)
 	}
 	if category, ok := errorTypes[name]; ok {
 		return category
@@ -74,12 +97,27 @@ func categoryOf(e *acpkit.RPCError) providers.ErrorCategory {
 		return providers.Auth
 	case e.Code == invalidParams && strings.Contains(text, "model not found"):
 		return providers.Model
-	// The text of the captured free limit: how ACP carries that error was
-	// not captured, so its type name may be missing there.
+	// The text of the captured free limit, should its type name be missing.
 	case strings.Contains(text, "free usage limit reached"):
 		return providers.Quota
 	}
 	return providers.Unknown
+}
+
+// maxReset is the longest wait that is believed: a plan's window is a month at
+// most, and a wrong one would keep the provider aside for all of it.
+const maxReset = 32 * 24 * time.Hour
+
+// resetAt is when a limit ends that OpenCode says is over in retryAfterMs
+// milliseconds (l1live A7, the free limit), to the next full second. Without a
+// sane number it is the zero time: no reset known. It is part of the failure
+// only: OpenCode has no Caps.Quota, so providerhealth keeps no wait for it.
+func resetAt(retryAfterMs json.RawMessage, now time.Time) time.Time {
+	var ms float64
+	if json.Unmarshal(retryAfterMs, &ms) != nil || ms <= 0 || ms > float64(maxReset.Milliseconds()) {
+		return time.Time{}
+	}
+	return providers.ResetTime(now.Add(time.Duration(ms*float64(time.Millisecond)) + time.Second - 1).Unix())
 }
 
 // ClassifyFailure implements harness.LLM. nil is the zero Failure.
@@ -112,7 +150,12 @@ func typeFailure(err error) error {
 	var rpc *acpkit.RPCError
 	switch {
 	case errors.As(err, &rpc):
-		return described(categoryOf(rpc), rpc.Error()+dataText(rpc))
+		category := categoryOf(rpc)
+		said := described(category, rpc.Error()+dataText(rpc))
+		if category == providers.Quota && errors.As(said, &typed) { // as the other providers: only a spent limit has one
+			typed.ResetAt = resetAt(readErrorData(rpc.Data).RetryAfterMs, time.Now())
+		}
+		return said
 	case errors.Is(err, acpkit.ErrToolRefused): // neither replayed nor given to another provider
 		return failure(providers.Capability, logredact.Errorf(
 			"OpenCode was stopped, because it used a tool that this call does not allow (%w): %s", acpkit.ErrToolRefused, logredact.Text(redact(err.Error()))))
@@ -142,8 +185,9 @@ func typePromptFailure(err error) error {
 }
 
 // stderrRules type the last line OpenCode wrote to stderr, the first match
-// wins. UNVERIFIED: no capture has such an exit, so these are the phrases of
-// the other CLIs.
+// wins. These are the phrases of the other CLIs: OpenCode wrote nothing to
+// stderr in any captured exit: after a turn that was done, failed, cancelled or
+// rejected, each ended by closing stdin (l1live A8). None is of a crash.
 var (
 	stderrRules = []struct {
 		category providers.ErrorCategory

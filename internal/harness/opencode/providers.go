@@ -24,11 +24,15 @@ import (
 type ownerProviders struct {
 	// docs are the copies, one for each of the owner's files and under its
 	// name. A provider that is in both, or under both `provider` and
-	// `providers`, stays so: OpenCode joins them by its own rules (the native
-	// `providers` wins over `provider` for the same value).
+	// `providers`, stays so: OpenCode joins them by its own rules. Of one id
+	// under both in one file only the native `providers` counts, a model that
+	// only `provider` has is not offered; when both files have it under
+	// `providers` the models add up and the key of opencode.jsonc is used (l1live
+	// A7). `provider` in one file and `providers` in the other was not captured.
 	docs []document
 	// refused are the providers that are not copied, by canonicalProvider. A
-	// provider refused in one place is copied from none.
+	// provider refused in one place is copied from none, also when that place is a
+	// left-over `provider` entry that OpenCode itself does not use.
 	refused map[string]refusal
 	// secrets are what may be keys in the variables that the copied definitions
 	// name, for redaction. The child has the variables from its own environment;

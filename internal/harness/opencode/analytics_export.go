@@ -247,7 +247,7 @@ func (d *exportDoc) take(raw json.RawMessage) {
 	}
 	switch e.Type {
 	case "idle":
-		if m.outcome = e.Outcome; e.Outcome == "interrupted" { // the event's name; no capture has the export's
+		if m.outcome = e.Outcome; e.Outcome == "interrupted" { // l1live B11
 			m.trigger = "interrupt"
 		}
 	case "user", "synthetic":
@@ -389,8 +389,8 @@ func orTime(times ...time.Time) time.Time {
 	return time.Time{}
 }
 
-// errorText is a failed tool's message, only to find its class. No capture
-// has one in an export; the shapes are the event's.
+// errorText is a failed tool's message, only to find its class. An
+// export has it as {type, message} (l1live B11), as the event does.
 func errorText(failure, content json.RawMessage) string {
 	var e struct {
 		Message string `json:"message"`
