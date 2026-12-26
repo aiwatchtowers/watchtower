@@ -55,7 +55,7 @@ Cases the spec implies but does not list. Each has a test in the task named.
 | 9. The screensaver and falling asleep | Task 6 | Node, plugin | hard |
 | 10. Label, contracts and docs | Tasks 2, 3, 8, 9 | last | mechanical |
 
-`feature/stream-deck-bench-screens` is the umbrella. Tasks 1, 2 and 4 run in parallel; then 3 and 5; then 6; then 7 → 8 beside 9. Each parallel task has its own locked worktree and branch, and the controller merges it into the umbrella locally. Tasks that run at the same time share no file: Task 9 owns `plugin.js`, Tasks 7 and 8 own `screen.js`.
+`feature/stream-deck-bench-screens` is the umbrella. Tasks 1, 2 and 4 run in parallel; then 3 and 5; then 6; then 7 → 8 beside 9. Each parallel task has its own locked worktree and branch, and the controller merges it into the umbrella locally. Tasks that run at the same time share no file: Task 9 owns `plugin.js`, Tasks 7 and 8 own `screen.js`. What Task 8 needs in `plugin.js` (the fast poll, the answer's read, the log line) is wired in Task 6.
 
 ---
 
@@ -140,7 +140,7 @@ Set it only in the copy of the app that stays: next to `StreamDeckAnswerReceiver
 
 The order is spec §5, "The receiver", steps 1–7. The checks before the switch, the nonce store and `checkAgain` are shared with the other kinds, not copied. An automation press needs `quickRun()` and not `workbenches()`; the other kinds keep their check.
 
-`startFromDeck`: with another start form open it calls `opened()`, brings that form forward and returns `.cancelled`. For a row with a readable form it calls `opened()` just before it starts. It never sets `pendingConfirm` or `pendingOrigin`, and puts `lastError` back to what it was, because the palette and the "Run?" sheet show it. The receiver maps `.refused` to `startFailed`. `.cancelled` is no refusal.
+`startFromDeck`: with another start form open it calls `opened()`, brings that form forward and returns `.cancelled`. For a row with a readable form it calls `opened()` just before it starts. It calls the private `launch`, which the palette, the tray and the keys use too, and turns an error into `.refused` itself. It does not go through `start`, which is only `launch` plus writes of `lastError`: the palette and the "Run?" sheet show that value, and a form can stay open for minutes. So the entry never reads or writes `pendingConfirm`, `pendingOrigin` or `lastError`. The receiver maps `.refused` to `startFailed`. `.cancelled` is no refusal.
 
 The reply: `<nonce>:refused` once for every refusal of a version 4 message whose nonce can be read, also when the switch is off or the signature is wrong. `unreadable` has no reply unless the message parsed. Log: `StreamDeckAnswer: press on automation #N refused: <reason>`, with an SQLite code or an error's type as detail.
 
@@ -161,7 +161,7 @@ The reply: `<nonce>:refused` once for every refusal of a version 4 message whose
 | `testAnotherOpenFormComesForward` | `opened`, no CLI call |
 | `testAnUnreadableFormAndACLIFailureAreRefused` | `startFailed`; a CLI failure inside a form leaves the reply at `opened` |
 | `testNoWorkspaceAndAFailedRead` | `notOpenYet`; a dropped table is `readFailed` |
-| `testTheMacsRunSheetStays` | `pendingConfirm` and `lastError` are the same before and after a start, a refusal and a failure |
+| `testTheMacsRunSheetStays` | `pendingConfirm` and `lastError` are the same before and after a start, a refusal and a failure; an error that the palette sets or clears while the deck's form is open is still so after the form ends |
 | `testAMessageWithoutANonceGetsNoReply` | a broken message |
 
   In `StreamDeckDeliveryTests`: `testAnAutomationFromThePluginsScriptReachesTheApp`, set up as the other three.
@@ -221,9 +221,10 @@ The drawing code is in `docs/design/mockups/stream-deck-bench-screens/index.html
   - `automations: [{ id, bench, where, label, hash, form, asksFirst, runs }] | null`: only startable ones, in the order of the app's quick run; `form` is `none`, `readable` or `unreadable`; `runs` is every active run and the newest five, newest first, each `{ id, status, reason, dry }`; null when this read failed
   - `approvals: [{ key: 'm<run id>', kind: 'run', id, automation, bench, title, at }]`, newest first; `bench` null is personal
   - `automationError: string`, empty when the read worked
+  - `appUp: boolean`: the `pgrep` that `notify` uses, once per poll. Only its exit code 1 is false; another error counts as true, because `post` checks again
   - `reply: { nonce, result } | null`: read only when `wantsReply`; null for a broken value, an unknown result, no key or an error
   - every item of `wait` gains `at` (an ask's `created_at`, a waiting agent's `agent_state_at`) and `id` (the ask's or the session's id)
-- Produces: `limits(run = exec) -> { claude: number | null, codex: number | null }`; `launch(run = exec) -> Promise<void>` (`/usr/bin/open -b com.watchtower.desktop`); `running(run = exec) -> Promise<boolean>` (the `pgrep` of `notify`)
+- Produces: `limits(run = exec) -> { claude: number | null, codex: number | null }`; `launch(run = exec) -> Promise<void>` (`/usr/bin/open -b com.watchtower.desktop`)
 
 `week` stays until Task 6 removes its last caller. The session query loses `LIMIT 60`, and the list loses its 16: a session is read when it is live, was active in the last 12 hours, waits for a permission or has an open ask. The host list is known only after the query starts, so read it first and pass the live ids as numbers. An approval's `at` is the `started_at` of the run's newest step with status `waiting`, else the run's own `started_at`.
 
@@ -237,6 +238,7 @@ The drawing code is in `docs/design/mockups/stream-deck-bench-screens/index.html
   - `the app's answer`: own form, no colon, an unknown result, no key; not read without `wantsReply`.
   - `both limits`: both; one provider; stale; missing; no weekly Codex limit; two of 10080 minutes give the highest; a failed call throws; the call is `usage plans --json --provider all`.
   - `the automations read alone fails`: `automations` null, `approvals` empty, `automationError` without SQL, the rest whole.
+  - `whether the app runs`: found, exit code 1, another error.
   - `a locked Mac reads only the lock`: one command.
 - [ ] **Step 2:** Run `make deck-test`. Expected: the new tests fail.
 - [ ] **Step 3:** Implement. In `data.test.js` change only the assertions on the session limits.
@@ -257,13 +259,18 @@ The drawing code is in `docs/design/mockups/stream-deck-bench-screens/index.html
 - Consumes: Task 4's drawings, Task 5's snapshot
 - Produces, in `follow.js`: `class Follow` with `bench: number | null`, `choose(id)`, `update(published, benches) -> boolean` (true when `bench` changed)
 - Produces, in `screen.js`:
-  - `new Screen(answers, { now })`; `view`: `bench`, `sessions` or `picker`; an open ask or request stays its own state, as today
+  - `new Screen(answers, { now })`; `unsettled`: the answerer's until Task 8 joins the launcher's; `view`: `bench`, `sessions` or `picker`; an open ask or request stays its own state, as today
   - `waits(bench) -> items`: the first row of one workbench, `wait` items in today's order and then its approvals; `waits(null)` is the personal approvals. Tasks 7 and this one count from it
   - `enter(bench)`: chooses the workbench on the deck and shows its screen
   - `wants() -> { watch, requests, reply }` for the next poll; `reply` is false until Task 8
   - `limits({ claude, codex })`
   - a key is `{ image, go?, act?, launch? }`; `launch: true` starts the app when `go` finds it not running. `act()` may return a payload to show, as `go`
-- `plugin.js` calls `data.limits` instead of `data.week`
+- `plugin.js`, for this task and for Task 8:
+  - calls `data.limits` instead of `data.week`
+  - polls every 500 ms while `screen.unsettled`, in `schedule` and after a press, and no longer reads `answers.unsettled`
+  - passes `screen.wants()` to `data.snapshot`, `reply` included
+  - names a failed post by its id: a number is `ask N`, `'r7'` is `request 7`, `'m7'` is `automation 7`
+  - logs `automationError` once until it changes, as `requestError`
 
 The follow table is spec §3; the rows, the picker and the bottom row are spec §4. A view with nothing to show falls back: no workbench gives the picker. The three bands of a screen are built by one function per row, and one `page(items, size, turn)` serves every **More**: it cuts `turn` to the pages there are. The first row's ripple starts only for an item that is new in the workbench on screen; `compare` keeps its old list per workbench, so a switch starts none.
 
@@ -281,7 +288,7 @@ Until Task 8 a press on an automation opens its active run, or does nothing. Unt
   - `the bottom row`: the same on the three views; absent on an open ask; both limits, one missing, none after a failure; the logo `{}` with `launch`.
   - `a failed read`: **No data** in the middle, the logo and the limits stay and work, the workbench is kept. `only the automations fail`: row 3 empty, one log line.
   - `switching starts no wave`, `a new item starts the ripple from its key`.
-  - `plugin.test.js`: the logo without the app calls `launch`; a failed `launch` gives the alert and a log line; a chosen workbench without the app switches the deck and gives the alert; only changed keys are sent.
+  - `plugin.test.js`: the logo without the app calls `launch`; a failed `launch` gives the alert and a log line; a chosen workbench without the app switches the deck and gives the alert; only changed keys are sent; `screen.unsettled` alone makes the poll fast, also after a press; `wants().reply` reaches `snapshot`; a failed post with the id `'m7'` logs `automation 7 not sent: …`.
   - Snapshots `main.svg` (rewritten), `picker.svg`, `all-sessions.svg`: compare with the mockup and say so in the report.
 - [ ] **Step 2:** Run `make deck-test`. Expected: the new tests fail, and the old ones named in spec §11.
 - [ ] **Step 3:** Implement. Rewrite only the tests spec §11 names. "A press does nothing while locked" and "a press between the lock and the next frame does nothing" keep their assertions.
@@ -332,20 +339,24 @@ Rules are spec §4, "Others". Newest first by `at`; on a tie an ask, then an age
 - Produces: `class Launcher({ keys, post, now, random })`:
   - `press(automation) -> payload | undefined`: the press table of spec §5; a returned payload is shown on the Mac
   - `cancel()`: forgets a pending second press; `Screen` calls it on any other press, a new view and a lock
-  - `update(snapshot)`: runs, answer, key id; `tick()`: ends what is over
+  - `update(snapshot)`: runs, answer, key id and `appUp`; `tick()`: ends what is over
   - `look(automation) -> look` of Task 4; `unsettled: boolean`; `wantsReply: boolean`
 - `answer.js` does not change. `Screen` makes the launcher from the answerer's `keys`, `post`, `now` and `random`, and joins both into `unsettled` (polls every 500 ms) and `wants().reply`
+
+Row 4 of the table is `appUp` of the last poll, so it needs no wait and comes before the form and **Run? Press again**. If the app quit after that poll, `post` rejects and the key shows **Not sent** then. If the app started after it, the key says **Not sent** for at most one poll too long.
+
+`post` gets the id `'m' + automation id`. `plugin.js` does not change here: Task 6 wired it.
 
 A press remembers its nonce, the time, and the id of the automation's newest run. A pending second press remembers the automation's id, hash and label. **Failed**, **Done** and **Not sent** last 2 s. A run seen running that is in no later list ended unseen: the key is live again.
 
 - [ ] **Step 1:** Write the failing tests.
-  - `the press table`: seven tests, one per row, each with the later rows true as well, so the order counts. Row 3: nothing is posted and the key is read. Row 4: **Not sent** in the same frame.
+  - `the press table`: seven tests, one per row, each with the later rows true as well, so the order counts. Row 3: nothing is posted and the key is read. Row 4: **Not sent** in the same frame and nothing is posted, for a plain recipe, one with a form and one that asks first (no **Run?**).
   - `the second press`: in time sends `confirmed` 1; at 5 s it is a first press; another key, a new view, a changed hash, a changed label and a lock each cancel it.
   - `the row moves under the finger`: automation B takes A's key between the presses: B is only asked, A is not sent.
   - `two presses at once`: one answer value with the second nonce; the first ends by its run, and in another case by 8 s.
   - `sending`: more presses post nothing; `opened` gives **See Mac** for 2 s; `refused` gives **Not sent**; an active run wins over `refused`; another nonce counts for nothing; 8 s without anything is **Not sent**, with a form too.
   - `runs`: queued and running show running, whoever started them; waiting shows **Waits**; `succeeded` is **Done**; each of `failed`, `budget_exceeded`, `timed_out`, `cancelled` and `expired` is **Failed**; a run that starts and ends between two polls; a dry run's end shows nothing; runs that ended before the plugin started show nothing.
-  - `after the app is gone`: a rejected `post` gives **Not sent** and a log line with the number only.
+  - `the app quits after the poll`: `appUp` is true and `post` rejects: **Not sent**, at a first press and at a second one. `post` got the id `'m7'`.
   - `a lock while sending`: the state is gone after the unlock unless a run is active.
   - In `screen.test.js`: a press on the bench and on the picker gives the same message; a press with the switch off goes to `{}`; `unsettled` while sending; an old answer's tests still pass.
 - [ ] **Step 2:** Run `make deck-test`. Expected: the new tests fail.
@@ -360,8 +371,8 @@ A press remembers its nonce, the time, and the id of the automation's newest run
 **Weight:** hard. **Depends on:** Task 6 (and Task 4 through it).
 
 **Files:**
-- Create: `streamdeck/com.watchtower.deck.sdPlugin/bin/watch.jxa`, `bin/sleep.js`, `streamdeck/test/sleep.test.js`, `streamdeck/test/watch.test.js`
-- Modify: `streamdeck/com.watchtower.deck.sdPlugin/bin/plugin.js`, `streamdeck/test/plugin.test.js`
+- Create: `streamdeck/com.watchtower.deck.sdPlugin/bin/watch.jxa`, `bin/sleep.js`, `streamdeck/test/sleep.test.js`, `WatchtowerDesktop/Tests/StreamDeckWatchScriptTests.swift`
+- Modify: `streamdeck/com.watchtower.deck.sdPlugin/bin/plugin.js`, `streamdeck/test/plugin.test.js`, `.github/workflows/ci.yml` (the `swift` filter gets `bin/watch.jxa` beside `bin/post.jxa`)
 
 **Interfaces:**
 - Consumes: `saver.js` (Task 4), `screen.locked` as today
@@ -382,10 +393,10 @@ A press remembers its nonce, the time, and the id of the automation's newest run
   - `four ways to wake`: `systemDidWakeUp`, the `wake` line, a press (which does nothing else), 240 ticks. For each: no poll before it, one at once after it, and the logo until the answer.
   - `waking after more than 30 minutes locked` gives black.
   - `the helper`: it ends, starts again after 60 s and not before; a failed `spawn` logs once; `stop()` with the plugin.
-  - `watch.test.js`, macOS only (skipped elsewhere): the script starts, prints `lock` for a test notification posted under a test name given as an argument, and ends after its parent is gone. The test waits for the line and for the exit event, not for a time, and kills its process group in its clean-up.
-- [ ] **Step 2:** Run `make deck-test`. Expected: the new tests fail.
+  - `StreamDeckWatchScriptTests`, in the Desktop suite because CI runs the deck's Node tests on Linux and this suite on macOS: `testItPrintsALineForANotification` (the script takes the lock notification's name as an optional argument; the test posts a name of its own) and `testItEndsWithItsParent`. They wait for the output and for the exit, not for a time, and kill the process group in the clean-up, also when they fail.
+- [ ] **Step 2:** Run `make deck-test` and `make test-swift FILTER=StreamDeckWatchScriptTests`. Expected: the new tests fail.
 - [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Run `make deck-test`, then `make deck-plugin`, and check that the package has `saver.js`, `sleep.js` and `watch.jxa`. Expected: PASS, and "a press between the lock and the next frame does nothing" unchanged.
+- [ ] **Step 4:** Run both again and `make lint-swift`, then `make deck-plugin`, and check that the package has `saver.js`, `sleep.js` and `watch.jxa`. Expected: PASS, and "a press between the lock and the next frame does nothing" unchanged.
 - [ ] **Step 5:** Commit: `feat(stream-deck): the logo while the Mac is locked`.
 
 ---
@@ -414,6 +425,6 @@ The controller, once, on the umbrella:
 
 1. Merge `origin/main`. Then a review of the whole branch with `codex-review` beside it, and fixes.
 2. The full gate of `CLAUDE.md` and every CI job by its own command. No phone file changes, so `make mobile-test` is not needed.
-3. One PR into main. Merge it when CI is green and the review has converged, and report the link.
+3. One PR into main. Merge it when CI is green and the review has converged, and report the link: the owner's standing decision for our own PRs (ask #69). The exception is spec §7: a release tag that contains `819e4f9c78`.
 
 The check on the owner's deck follows the release (ask #3080).
