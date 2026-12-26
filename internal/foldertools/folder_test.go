@@ -299,6 +299,55 @@ func TestFolderTools01_OpenedThroughDocuments(t *testing.T) {
 	wantOnlyOK(t, openInHome(t, opened, home), "awscreds", "netrc")
 }
 
+// macOS shows a home's files below /System/Volumes/Data too, and a link may
+// spell them so.
+func TestFolderTools01_LinkThroughTheDataVolume(t *testing.T) {
+	for _, under := range []string{"Documents/proj", "work/proj"} {
+		for _, volume := range []string{"/System/Volumes/Data", "/system/volumes/data"} {
+			t.Run(under+volume, func(t *testing.T) {
+				// Resolved: the data volume has no /var link.
+				home, err := filepath.EvalSymlinks(plainDir(t))
+				must(t, err)
+				dir := filepath.Join(home, under)
+				write(t, dir, "ok.txt", "needle ok\n")
+				write(t, dir, "awscreds", "needle secret\n")
+				write(t, dir, "netrc", "needle secret\n")
+				if !sameFile(dir, volume+dir) {
+					t.Skip("no such spelling of the folder here")
+				}
+				must(t, os.Mkdir(filepath.Join(home, ".aws"), 0o700))
+				must(t, os.Symlink(volume+filepath.Join(dir, "awscreds"), filepath.Join(home, ".aws", "credentials")))
+				must(t, os.Symlink(volume+filepath.Join(dir, "netrc"), filepath.Join(home, ".netrc")))
+				wantOnlyOK(t, openInHome(t, dir, home), "awscreds", "netrc")
+			})
+		}
+	}
+}
+
+func sameFile(a, b string) bool {
+	x, errA := os.Stat(a)
+	y, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(x, y)
+}
+
+// Open itself hides the account's credentials. The homes are compared as
+// names; only a fake one is looked into.
+func TestFolderTools01_OpenHidesTheAccountsSecrets(t *testing.T) {
+	if got, want := accountHomes(), chatsandbox.AccountHomes(); len(want) == 0 || !slices.Equal(got, want) {
+		t.Errorf("Open's homes = %d, want the account's %d", len(got), len(want))
+	}
+	home, dir := plainDir(t), plainDir(t)
+	defer func(homes func() []string) { accountHomes = homes }(accountHomes)
+	accountHomes = func() []string { return []string{home} }
+	write(t, dir, "ok.txt", "needle ok\n")
+	write(t, dir, "netrc", "needle secret\n")
+	must(t, os.Symlink(filepath.Join(dir, "netrc"), filepath.Join(home, ".netrc")))
+	f, err := Open(dir)
+	must(t, err)
+	defer func() { must(t, f.Close()) }()
+	wantOnlyOK(t, f, "netrc")
+}
+
 // Whether a credential is text must not show, neither by its own path nor
 // through a link.
 func TestFolderTools01_BinaryCredential(t *testing.T) {

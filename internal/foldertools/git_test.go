@@ -3,12 +3,15 @@ package foldertools
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -40,9 +43,22 @@ func TestFolderTools01_GitGone(t *testing.T) {
 	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestFolderTools01_GitGone$", "-test.v")
 	child.Env = append(os.Environ(), gitGoneEnv+"="+tools, "DEVELOPER_DIR="+tools,
 		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	out, err := child.CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "--- PASS: TestFolderTools01_GitGone") {
-		t.Errorf("the child process: %v\n%s", err, out)
+	var out bytes.Buffer
+	child.Stdout, child.Stderr = &out, &out
+	// Its own group, so that the git it runs is stopped with it.
+	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	child.Cancel = func() error { return syscall.Kill(-child.Process.Pid, syscall.SIGKILL) }
+	child.WaitDelay = 10 * time.Second
+	must(t, child.Start())
+	wait := sync.OnceValue(child.Wait)
+	t.Cleanup(func() {
+		if err := syscall.Kill(-child.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			t.Errorf("stopping the child's group: %v", err)
+		}
+		_ = wait() // reported below, unless the test ended before
+	})
+	if err := wait(); err != nil || !strings.Contains(out.String(), "--- PASS: TestFolderTools01_GitGone") {
+		t.Errorf("the child process: %v\n%s", err, &out)
 	}
 }
 

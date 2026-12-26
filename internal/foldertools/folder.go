@@ -12,7 +12,8 @@
 // A credential linked into the folder is not recognised when the link is more
 // than one level inside a secret folder, when it spells the name in another
 // Unicode normalisation, or when the target is in a folder macOS protects
-// (~/Documents) and the opened folder is not inside that one.
+// (~/Documents) and the opened folder is not inside that one, or the link
+// passes through another folder there than the opened one.
 package foldertools
 
 import (
@@ -68,10 +69,14 @@ type Folder struct {
 	afterOpen func(rel string)
 }
 
+// accountHomes are the homes whose credentials Open hides; tests put a fake
+// home here.
+var accountHomes = chatsandbox.AccountHomes
+
 // Open opens the folder for the life of the server. path must be absolute
 // and an existing folder.
 func Open(path string) (*Folder, error) {
-	return openWith(path, chatsandbox.AccountHomes())
+	return openWith(path, accountHomes())
 }
 
 // openWith is Open for the credentials of the given homes.
@@ -90,8 +95,15 @@ func openWith(path string, homes []string) (*Folder, error) {
 	return &Folder{
 		root: root,
 		secrets: func(folders []string) []chatsandbox.SecretPath {
-			return append(chatsandbox.WithAliases(secrets, homes, folders...),
+			list := append(chatsandbox.WithAliases(secrets, homes, folders...), // a new slice
 				chatsandbox.MemberAliases(secrets, homes, folders...)...)
+			// A link can spell its target below /System/Volumes/Data, and in
+			// ~/Documents that spelling is kept; MatchSecret folds only the
+			// path it is asked about.
+			for i := range list {
+				list[i].Path = chatsandbox.Lexical(list[i].Path)
+			}
+			return list
 		},
 		afterResolve: func(string) {},
 		afterOpen:    func(string) {},

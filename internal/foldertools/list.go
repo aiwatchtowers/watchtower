@@ -83,9 +83,12 @@ func (f *Folder) files(ctx context.Context, want filter) iter.Seq2[codewalk.File
 				yield(codewalk.File{}, err)
 				return
 			}
+			if !want.covers(file.Rel) {
+				continue
+			}
 			matches := want.matches(file.Rel)
 			// Past the first file below under, only a match needs the check.
-			if !want.covers(file.Rel) || (below && !matches) || secrets.holds(file.Rel) {
+			if (below && !matches) || secrets.holds(file.Rel) {
 				continue
 			}
 			below = true
