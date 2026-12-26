@@ -335,6 +335,26 @@ a new text and comes first, "disk too small" and "test failed" no longer advise 
 | `download` | downloading; the row in Settings and its other states; app was closed; no internet; other failure; testing; test failed (no answer, battery, context); done |
 | `unavailable` | wait; the question; allowed and ready; first 30 minutes; sending; back again; a button at that moment; hanging server; no valid answer; battery; organization; the list; the list cannot be read; the notification, two reasons |
 
+**Texts added while building (2026-12-26, ask #1478).** Where the mockup says something else, these win.
+
+| When | Text |
+|---|---|
+| The model has been missing for 30 minutes and sending is allowed | "Local server isn't running · since 14:50 work can go to Claude or Codex" |
+| **Show** with an empty list | "Nothing was sent to Claude or Codex in the last 30 days." |
+| The Mac is linked to an always-on host | The menu stays on **Wait** and cannot be changed, without a sentence of its own |
+| The organization forbids sending | The menu stays on **Wait** with a lock and "Managed by your organization" |
+| A download that stopped | "The download stopped before it finished. Continue goes on where it was." |
+| A download that failed | "Download failed" and the reason in Ollama's or the command's words |
+| A cancel that failed | "The download couldn't be cancelled."; in Settings "Download not cancelled" |
+| Nobody knows if the download goes on | "The download may still be running" |
+| The model is busy during the test | "The model wasn't tested"; "The local model is busy with other work. Try again in a few minutes." |
+| Another program answers | "Ollama doesn't answer"; "Another program answers at `<address>`."; "Quit that program, or enter Ollama's address under Local server." |
+| Setup cannot go on | "Setup can't go on", the reason, **Check Again** |
+| VoiceOver | The indicators are named "Checking" and "Download" |
+| The organization's rules, new row | "Sending to Claude or Codex when the local model is unavailable" |
+| `ai local pull` | "`<model>` is downloaded"; "Download cancelled"; "Download failed: `<reason>`"; "Download stopped. There is no internet connection."; "`<name>` is not a tested model: use … or …"; with `--cancel` "There is no download to cancel"; refused under an agent |
+| Help | "Download a tested local model with Ollama, or follow its download"; "List what was sent to Claude or Codex while the local model was missing"; for `--when-unavailable` "what happens to ticked data while the local model is unavailable: wait, or cloud to send it to Claude or Codex after 30 minutes" |
+
 With the model missing instead of the server, the status line begins "Model isn't installed". If a policy arrives during a
 download, the worker stops within a minute; it is asked again before the save.
 
