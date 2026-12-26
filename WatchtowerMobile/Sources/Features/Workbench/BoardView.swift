@@ -230,7 +230,7 @@ struct BoardNodeView: View {
     @ViewBuilder
     private var card: some View {
         if node.opensDetail {
-            NavigationLink(value: BoardTargetRoute(id: node.id)) { cardBody }
+            RouteLink(BoardTargetRoute(id: node.id)) { cardBody }
                 .buttonStyle(.plain)
                 .overlay(alignment: .trailing) { chevron }
         } else {

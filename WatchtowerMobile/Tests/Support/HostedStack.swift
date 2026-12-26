@@ -18,18 +18,36 @@ final class HostedStack {
     let window: UIWindow
     private let animationsWereEnabled = UIView.areAnimationsEnabled
 
-    init(_ view: some View, env: AppEnvironment, linking: LinkingViewModel) {
+    convenience init(_ view: some View, env: AppEnvironment, linking: LinkingViewModel) {
+        self.init(view, env: env, linking: linking, size: nil)
+    }
+
+    /// The window at `size` instead of the screen's: the column layout picks its mode by width (iPhone Duo spec
+    /// §10), so a test sets the Duo's sizes on any simulator.
+    convenience init(_ view: some View, env: AppEnvironment, linking: LinkingViewModel, size: CGSize) {
+        self.init(view, env: env, linking: linking, size: Optional(size))
+    }
+
+    private init(_ view: some View, env: AppEnvironment, linking: LinkingViewModel, size: CGSize?) {
         // A push or pop animates on the wall clock, which `pump`'s turns do not wait for: a slow runner found the
         // stack still mid-transition (CI, #2543's PR). With animations off a transition ends within the turns.
         UIView.setAnimationsEnabled(false)
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: UIScreen.main.bounds)
-        if let scene {
+        if let size {
+            window.frame = CGRect(origin: .zero, size: size)
+        } else if let scene {
             window.frame = scene.screen.bounds
         }
         window.rootViewController = UIHostingController(rootView: view.environment(env).environment(linking))
         window.makeKeyAndVisible()
         self.window = window
+    }
+
+    /// The window at another size, as a fold changes it; the next `pump` lays the tree out again.
+    func resize(to size: CGSize) {
+        window.frame = CGRect(origin: .zero, size: size)
+        window.layoutIfNeeded()
     }
 
     /// Turns the main run loop (committing Core Animation first) until `until` holds, at most `maxTurns` times;
@@ -108,6 +126,13 @@ extension HostedStack {
     /// The values of the elements labelled `label` under `root`: not the scroll bar's own percent.
     static func accessibilityValues(in root: UIView, labelled label: String) -> [String] {
         accessibilityStrings(in: root) { $0.accessibilityLabel == label ? $0.accessibilityValue : nil }
+    }
+
+    /// The screen frame of the first element labelled `label` under `root`, nil when there is none.
+    static func accessibilityFrame(labelled label: String, in root: UIView) -> CGRect? {
+        accessibilityStrings(in: root) { element in
+            element.accessibilityLabel == label ? NSCoder.string(for: element.accessibilityFrame) : nil
+        }.first.map { NSCoder.cgRect(for: $0) }
     }
 
     /// Every accessibility identifier under `root`.

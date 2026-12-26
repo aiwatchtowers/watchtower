@@ -23,21 +23,30 @@ struct WorkbenchListView: View {
             content
                 .tabRoot()
                 .hubSwitcher()
-                .navigationDestination(for: WorkbenchRoute.self) { route in
-                    WorkbenchView(replica: replica, writer: env.boardWriter, workbenchID: route.id)
+                .navigationDestination(for: WorkbenchScreen.self) { screen in
+                    destination(screen)
                 }
-                .navigationDestination(for: BoardTargetRoute.self) { route in
-                    BoardTargetDetailView(replica: replica, writer: env.boardWriter, targetID: route.id)
-                }
-                .navigationDestination(for: SessionRoute.self) { route in
-                    SessionScreen(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
-                }
-                .navigationDestination(for: SessionChatRoute.self) { route in
-                    SessionChatView(replica: replica, route: route, store: env.store, requester: env.chatRequests)
-                }
-                .navigationDestination(for: AskRoute.self) { route in
-                    AskView(replica: replica, drafts: env.askDrafts, answerer: env.askAnswerer, askID: route.id)
-                }
+        }
+        // The path is typed: every `RouteLink` on the tab pushes its route as a `WorkbenchScreen`.
+        .environment(\.routeWrap, .workbench)
+    }
+
+    /// Every screen of the tab's typed path (iPhone Duo spec §4).
+    @ViewBuilder
+    private func destination(_ screen: WorkbenchScreen) -> some View {
+        switch screen {
+        case let .workbench(route):
+            WorkbenchView(replica: replica, writer: env.boardWriter, workbenchID: route.id)
+        case let .target(route):
+            BoardTargetDetailView(replica: replica, writer: env.boardWriter, targetID: route.id)
+        case let .session(route):
+            SessionScreen(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
+        case let .sessionChat(route):
+            SessionChatView(replica: replica, route: route, store: env.store, requester: env.chatRequests)
+        case let .ask(route):
+            AskView(replica: replica, drafts: env.askDrafts, answerer: env.askAnswerer, askID: route.id)
+        case let .setup(workbenchID):
+            ProjectSetupScreen(replica: replica, workbenchID: workbenchID)
         }
     }
 
@@ -60,7 +69,7 @@ struct WorkbenchListView: View {
                     header
                     SectionHeader(workbenches.count == 1 ? "1 folder on your tower" : "\(workbenches.count) folders on your tower", style: .title)
                     ForEach(workbenches) { workbench in
-                        NavigationLink(value: WorkbenchRoute(id: workbench.id)) {
+                        RouteLink(WorkbenchRoute(id: workbench.id)) {
                             WorkbenchCardView(card: WorkbenchCardModel(workbench))
                         }
                         .buttonStyle(.plain)

@@ -300,7 +300,7 @@ struct WorkbenchView: View {
                 if let closed = menu.closedLabel {
                     DisclosureGroup(closed, isExpanded: $showClosed) {
                         ForEach(menu.closedAsks) { ask in
-                            NavigationLink(value: AskRoute(id: ask.id)) {
+                            RouteLink(AskRoute(id: ask.id)) {
                                 VStack(alignment: .leading, spacing: Spacing.tight) {
                                     Text(ask.title).font(TypeScale.rowTitle).foregroundStyle(.primary)
                                     Text(AskText.status(ask)).font(TypeScale.meta).foregroundStyle(.secondary)
@@ -338,7 +338,7 @@ private struct SessionCard: View {
                 if index > 0 {
                     CardRowDivider()
                 }
-                NavigationLink(value: SessionRoute(id: row.id)) {
+                RouteLink(SessionRoute(id: row.id)) {
                     PhoneStateRow(icon: row.icon, title: row.title, metaItems: row.panelMetaItems, time: row.time)
                 }
                 .buttonStyle(.plain)

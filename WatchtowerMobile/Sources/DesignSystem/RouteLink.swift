@@ -1,0 +1,42 @@
+import SwiftUI
+
+/// A row's link to a route (iPhone Duo spec §3), for screens that can sit in a tab's list column and shared screens
+/// that also run in the Workbench's stack.
+///
+/// - In a stack (`\.routeColumn == .stack`, the default and every detail column): a `NavigationLink(value:)` —
+///   today's push, chevron, swipe back and accessibility. The value is the route, or `WorkbenchScreen(route)` under
+///   `\.routeWrap == .workbench`, the Workbench's typed path.
+/// - In a list column (`.list`): a button that opens the route as the tab's detail (`AppNavigation.open(_:in:)`),
+///   replacing what is open there and closing the list overlay. The tab is the `TabColumns`' one, else the selected
+///   tab (a row is tapped on the tab on screen).
+struct RouteLink<Route: Hashable, Label: View>: View {
+    @Environment(AppEnvironment.self) private var env
+    @Environment(\.routeColumn) private var column
+    @Environment(\.routeWrap) private var wrap
+    @Environment(\.columnTab) private var columnTab
+
+    private let route: Route
+    private let label: Label
+
+    init(_ route: Route, @ViewBuilder label: () -> Label) {
+        self.route = route
+        self.label = label()
+    }
+
+    var body: some View {
+        switch column {
+        case .list:
+            Button {
+                env.navigation.open(route, in: columnTab ?? env.navigation.tab)
+            } label: {
+                label
+            }
+        case .stack:
+            if wrap == .workbench, let screen = WorkbenchScreen(route) {
+                NavigationLink(value: screen) { label }
+            } else {
+                NavigationLink(value: route) { label }
+            }
+        }
+    }
+}

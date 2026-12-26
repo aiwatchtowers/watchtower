@@ -109,10 +109,10 @@ struct WaitingStack<Header: View>: View {
     private func link(_ ask: WaitingCardModel) -> some View {
         switch ask.destination {
         case let .ask(id):
-            NavigationLink(value: AskRoute(id: id)) { AskRow(ask: ask, showsChevron: true) }
+            RouteLink(AskRoute(id: id)) { AskRow(ask: ask, showsChevron: true) }
                 .buttonStyle(.plain)
         case let .session(id):
-            NavigationLink(value: SessionRoute(id: id)) { AskRow(ask: ask, showsChevron: true) }
+            RouteLink(SessionRoute(id: id)) { AskRow(ask: ask, showsChevron: true) }
                 .buttonStyle(.plain)
         }
     }

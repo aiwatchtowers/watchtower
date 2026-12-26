@@ -79,7 +79,7 @@ struct BoardTargetDetailView: View {
                     if !detail.sessions.isEmpty {
                         SectionHeader("Sessions on it", count: detail.sessions.count)
                         cardRows(detail.sessions) { row in
-                            NavigationLink(value: SessionRoute(id: row.id)) { SessionRowView(row: row, insets: EdgeInsets()) }
+                            RouteLink(SessionRoute(id: row.id)) { SessionRowView(row: row, insets: EdgeInsets()) }
                                 .buttonStyle(.plain)
                         }
                     }
@@ -168,7 +168,7 @@ struct BoardTargetDetailView: View {
         if !detail.breadcrumb.isEmpty {
             HStack(spacing: Spacing.small) {
                 ForEach(detail.breadcrumb) { crumb in
-                    NavigationLink(value: BoardTargetRoute(id: crumb.id)) {
+                    RouteLink(BoardTargetRoute(id: crumb.id)) {
                         Text("\(crumb.title) ›").lineLimit(1)
                             .frame(minHeight: PhoneMetrics.minTouch)
                             .contentShape(Rectangle())
@@ -256,7 +256,7 @@ struct BoardTargetDetailView: View {
                     // A target's open asks: no permission request here.
                     if case let .ask(id) = card.destination {
                         if index > 0 { CardRowDivider(inset: Spacing.large) }
-                        NavigationLink(value: AskRoute(id: id)) { AskRow(ask: card, showsChevron: true) }
+                        RouteLink(AskRoute(id: id)) { AskRow(ask: card, showsChevron: true) }
                             .buttonStyle(.plain)
                     }
                 }
@@ -272,7 +272,7 @@ struct BoardTargetDetailView: View {
             VStack(alignment: .leading, spacing: Spacing.regular) {
                 ShowDoneButton(doneCount: detail.doneChildCount, showDone: $showDone)
                 ForEach(detail.children) { child in
-                    NavigationLink(value: BoardTargetRoute(id: child.id)) {
+                    RouteLink(BoardTargetRoute(id: child.id)) {
                         BoardCard(model: child.card, isDimmed: child.isDimmed)
                     }
                     .buttonStyle(.plain)

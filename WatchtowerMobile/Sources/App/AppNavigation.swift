@@ -22,6 +22,9 @@ enum AppsRoute: Hashable, CaseIterable {
 /// The Usage screen pushed on the Inbox stack from the usage line (the Apps tile pushes `AppsRoute.usage`).
 struct UsageRoute: Hashable {}
 
+/// One of the four tabs, as `AppNavigation` and the column layout name it.
+typealias AppTab = RootTabView.Tab
+
 /// The selected tab and each tab's stack, owned by `AppEnvironment` so a
 /// screen outside the tab (the recorder's "See recordings") can route.
 @MainActor
@@ -33,19 +36,61 @@ final class AppNavigation {
     var chatsPath: [ChatRoute] = []
     /// The Inbox tab's stack: its own screens (`InboxRoute`: a folder, a card, a row's detail, Not delivered) and
     /// the ones Now's stack pushed (`NowStackScreen`: an ask, a session, an event, a recap).
-    var inboxPath = NavigationPath()
+    var inboxPath = NavigationPath() {
+        didSet { if inboxPath.isEmpty { inboxOpened = nil } }
+    }
+    /// The route `open` put on the Inbox stack, kept beside the opaque path so the list column can mark its row
+    /// (iPhone Duo spec §5); gone once the path is empty.
+    private(set) var inboxOpened: AnyHashable?
     /// The Apps tab's stack: a tile's screen (`AppsRoute`) and what it pushes.
     var appsPath = NavigationPath()
     /// The Workbench tab's stack: a tapped alert pushes its screen here.
-    /// Once it is shallower than the alert's screen, that screen is gone for good: a different screen later at the
-    /// same depth must not stand in for it.
-    var workbenchPath = NavigationPath() {
+    /// Once its detail part is shallower than the alert's screen, that screen is gone for good: a different screen
+    /// later at the same depth must not stand in for it.
+    var workbenchPath: [WorkbenchScreen] = [] {
         didSet {
-            if let openedAlert, workbenchPath.count < openedAlert.depth { self.openedAlert = nil }
+            if let openedAlert, workbenchDetailPath.count < openedAlert.depth { self.openedAlert = nil }
         }
     }
-    /// The screen the last alert tap pushed and the stack depth right after, so an alert for the screen still on
-    /// top is not shown again (`AlertDestination.foregroundOptions`).
+
+    /// The Workbench's list column (iPhone Duo spec §2): the workbench at the bottom of the path, or nothing.
+    /// Back to the list (`[]`) and the same workbench written again keep the detail; another workbench empties it.
+    /// A screen pushed above the workbench in the list column goes to the detail.
+    var workbenchListPath: [WorkbenchScreen] {
+        get { workbenchPath.first.map { $0.isWorkbench ? [$0] : [] } ?? [] }
+        set {
+            var screens = newValue[...]
+            let workbench = screens.first?.isWorkbench == true ? screens.removeFirst() : nil
+            let rest: [WorkbenchScreen]
+            if !screens.isEmpty {
+                rest = Array(screens)
+            } else if workbench == nil || workbench == workbenchListPath.first {
+                rest = workbenchDetailPath
+            } else {
+                rest = []
+            }
+            let path = (workbench.map { [$0] } ?? []) + rest
+            if path != workbenchPath { workbenchPath = path }
+        }
+    }
+
+    /// The Workbench's detail column: the path above the workbench. Written, it keeps the workbench read at that
+    /// moment, so a pop that lands after the list column changed cannot bring back the old one.
+    var workbenchDetailPath: [WorkbenchScreen] {
+        get { workbenchListPath.isEmpty ? workbenchPath : Array(workbenchPath.dropFirst()) }
+        set {
+            let path = workbenchListPath + newValue
+            if path != workbenchPath { workbenchPath = path }
+        }
+    }
+
+    /// The tabs whose list is shown over the opened item in `.overlay` (iPhone Duo spec §1): "Show list" adds the
+    /// tab, the backdrop and `open` remove it. Nothing persists it.
+    var listOverlay: Set<AppTab> = []
+
+    /// The screen the last alert tap pushed and the depth of the Workbench's detail right after, so an alert for
+    /// the screen still on top is not shown again (`AlertDestination.foregroundOptions`). The detail's depth, not
+    /// the whole path's: "‹" back to the workbench list keeps the screen on the right.
     private(set) var openedAlert: (destination: AlertDestination, depth: Int)?
     /// The workchat or ask form on screen, however it was opened: the screen sets it when it appears and clears it
     /// when it goes (covered, popped or another tab).
@@ -57,7 +102,7 @@ final class AppNavigation {
     var alertOnScreen: AlertDestination? {
         if let visibleAlertScreen { return visibleAlertScreen }
         guard visibleSessionScreen == nil else { return nil }
-        guard tab == .workbench, let openedAlert, workbenchPath.count == openedAlert.depth else { return nil }
+        guard tab == .workbench, let openedAlert, workbenchDetailPath.count == openedAlert.depth else { return nil }
         return openedAlert.destination
     }
 
@@ -100,13 +145,53 @@ final class AppNavigation {
             return
         }
         tab = .workbench
-        workbenchPath = NavigationPath()
         switch destination {
-        case let .ask(_, askID): workbenchPath.append(AskRoute(id: askID))
-        case let .session(_, sessionID): workbenchPath.append(SessionRoute(id: sessionID))
-        case .chat, .notice: break
+        case let .ask(_, askID): workbenchPath = [.ask(AskRoute(id: askID))]
+        case let .session(_, sessionID): workbenchPath = [.session(SessionRoute(id: sessionID))]
+        case .chat, .notice: workbenchPath = []
         }
-        openedAlert = (destination, workbenchPath.count)
+        openedAlert = (destination, workbenchDetailPath.count)
+    }
+
+    /// Opens `route` as the tab's detail, from a row in its list column (`RouteLink`, iPhone Duo spec §3): the
+    /// detail is replaced, not pushed on, and the tab's list overlay closes. On the Workbench a workbench goes to
+    /// the list column and any other screen above it; a route the tab does not show changes nothing.
+    func open(_ route: some Hashable, in tab: AppTab) {
+        listOverlay.remove(tab)
+        switch tab {
+        case .inbox:
+            inboxPath = NavigationPath([route])
+            inboxOpened = AnyHashable(route)
+        case .chats:
+            if let chat = route as? ChatRoute { chatsPath = [chat] }
+        case .workbench:
+            guard let screen = WorkbenchScreen(route) else { return }
+            if screen.isWorkbench {
+                workbenchListPath = [screen]
+            } else {
+                workbenchDetailPath = [screen]
+            }
+        case .apps:
+            appsPath = NavigationPath([route])
+        }
+    }
+
+    /// Whether `route` is what the tab's detail shows from its list (the row to mark, iPhone Duo spec §5): the
+    /// Inbox's last opened route, the Chats' first conversation (by id: a search hit also names a message), the
+    /// Workbench's workbench or first detail screen. The Apps tab has no list column.
+    func isOpen(_ route: some Hashable, in tab: AppTab) -> Bool {
+        switch tab {
+        case .inbox:
+            return inboxOpened == AnyHashable(route)
+        case .chats:
+            guard let chat = route as? ChatRoute, let first = chatsPath.first else { return false }
+            return chat.id == first.id
+        case .workbench:
+            guard let screen = WorkbenchScreen(route) else { return false }
+            return (screen.isWorkbench ? workbenchListPath.first : workbenchDetailPath.first) == screen
+        case .apps:
+            return false
+        }
     }
 
     /// A tapped notice: its tab at the root, and on the Apps tab its tile's screen on the root. No alert screen is
@@ -117,7 +202,7 @@ final class AppNavigation {
         switch route.tab {
         case .apps: appsPath = route.apps.map { NavigationPath([$0]) } ?? NavigationPath()
         case .inbox: inboxPath = NavigationPath()
-        case .workbench: workbenchPath = NavigationPath()
+        case .workbench: workbenchPath = []
         case .chats: chatsPath = []
         }
     }
@@ -158,7 +243,8 @@ final class AppNavigation {
         chatsPath = []
         inboxPath = NavigationPath()
         appsPath = NavigationPath()
-        workbenchPath = NavigationPath()
+        workbenchPath = []
+        listOverlay = []
         openedAlert = nil
         visibleAlertScreen = nil
         visibleSessionScreen = nil
