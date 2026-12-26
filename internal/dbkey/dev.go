@@ -82,7 +82,8 @@ func requireAbsent(path string) error {
 }
 
 // writeDevKey writes dir/dbkey.dev at 0600 through a temporary file, a
-// rename and a directory fsync, so a crash leaves the old file or the new.
+// rename and a directory fsync, so a crash leaves the old file or the new. An
+// error leaves neither the temporary file nor dbkey.dev when it made them.
 func writeDevKey(dir string, key []byte) error {
 	tmp := filepath.Join(dir, DevKeyFile+".tmp")
 	if err := os.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -91,8 +92,12 @@ func writeDevKey(dir string, key []byte) error {
 	if err := writeNewFile(tmp, key); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, filepath.Join(dir, DevKeyFile)); err != nil {
-		return fmt.Errorf("dbkey: rename %s: %w", DevKeyFile, err)
+	path := filepath.Join(dir, DevKeyFile)
+	if err := renameFile(tmp, path); err != nil {
+		return errors.Join(fmt.Errorf("dbkey: rename %s: %w", DevKeyFile, err), removeMade(tmp))
 	}
-	return syncDir(dir)
+	if err := syncDir(dir); err != nil {
+		return errors.Join(err, removeMade(path))
+	}
+	return nil
 }

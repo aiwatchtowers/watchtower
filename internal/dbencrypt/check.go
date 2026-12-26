@@ -38,7 +38,8 @@ type Check struct {
 	RestoreOffered bool `json:"restore_offered"`
 }
 
-// CheckDir reports whether Run has work in dir, by reads only: file headers
+// CheckDir reports whether Run has work in dir, or the error Run refuses the
+// files with (ErrOrphanTemp, ErrTwoPlaintext), by reads only: file headers
 // and sizes, the volume's free space, the Keychain's capability, and the
 // failure counter (readFailures: an immutable read-only connection keyed
 // with Store.LoadPending, which promotes nothing; unread, as 0, beside a
@@ -58,6 +59,9 @@ func CheckDir(dir string, opts Options) (Check, error) {
 	if marker != nil && marker.State == RestoreRestored && marker.Version == opts.Version {
 		c.Skipped = "restored"
 		return c, nil
+	}
+	if err := refuseTwoPlaintext(states); err != nil {
+		return c, err
 	}
 	sidecar, pending, err := keyFiles(dir)
 	if err != nil {
@@ -90,7 +94,7 @@ func CheckDir(dir string, opts Options) (Check, error) {
 			c.Reason = "leftover"
 		case ActionRetire, ActionCleanTemp, ActionFinishRestore:
 			repair = true
-		case ActionNone:
+		case ActionNone, ActionRefuse: // refused above
 		}
 		if s.Main == dbfile.Plaintext && !s.Restoring {
 			path := filepath.Join(dir, s.Name)

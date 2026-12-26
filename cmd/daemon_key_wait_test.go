@@ -38,6 +38,7 @@ func plaintextKeyWorkspace(t *testing.T) (keyWorkspace, *dbkeytest.FakeKeychain)
 // A key locked at daemon start is waited for on a plaintext database too, so
 // what is wired once at start (Slack, IMAP and CalDAV among it) is wired.
 func TestOpenDaemonDatabase_PlaintextWaitsForALockedKey(t *testing.T) {
+	setDaemonGOOS(t, "darwin") // a plaintext database stays plaintext
 	for _, tc := range signInCases() {
 		if !slices.Contains([]string{"slack", "google", "imap", "caldav"}, tc.name) {
 			continue // the others are wired without their sign-in
@@ -83,6 +84,7 @@ func TestOpenDaemonDatabase_PlaintextWaitsForALockedKey(t *testing.T) {
 
 // A stop while it waits is a clean exit, as on an encrypted database.
 func TestOpenDaemonDatabase_PlaintextWaitStops(t *testing.T) {
+	setDaemonGOOS(t, "darwin") // a plaintext database stays plaintext
 	w, kc := plaintextKeyWorkspace(t)
 	setDaemonKeyRetry(t, time.Hour)
 	kc.Fail("GetWrapped", dbkey.ErrLocked)
@@ -98,6 +100,7 @@ func TestOpenDaemonDatabase_PlaintextWaitStops(t *testing.T) {
 
 // Only a locked key is waited for, and the question never makes a key.
 func TestOpenDaemonDatabase_PlaintextStartsAtOnce(t *testing.T) {
+	setDaemonGOOS(t, "darwin") // a plaintext database stays plaintext
 	for name, setup := range map[string]func(t *testing.T) keyWorkspace{
 		"no key yet": func(t *testing.T) keyWorkspace {
 			w := newKeyWorkspace(t)
