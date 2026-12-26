@@ -215,7 +215,7 @@ Each key failure has one sentence, the same for every command (`cmd/dbkey_errors
 
 **An exposed key file** (`key_file_exposed`) has one sentence (`cmd/dbkey_errors.go`) that names `chmod 600` and, if that does not help, a disk that keeps no file permissions. The daemon exits 1, so systemd's `Restart=on-failure` starts it again and it works after the `chmod`; it does so beside a plaintext database too, and the encryption step stays out of it. The Desktop's key screen shows the sentence with **Try Again**, **Report a Problem…**, **Quit**.
 
-**Refusals by file state, not by key** (#994). An orphan original (D10: `watchtower.db` or `agentlog.db` missing or empty beside a plaintext `<file>.encrypting`, `db.ErrOrphanTemp`): every open refuses to create a database and names both files, on Linux and on a Mac. For `watchtower.db` the daemon exits 1; for `agentlog.db` it goes on without agent analytics and logs the sentence. Two plaintext files (D13) stop only the encryption; the database opens.
+**Refusals by file state, not by key** (#994). An orphan original (D10: `watchtower.db` or `agentlog.db` missing or empty beside a plaintext `<file>.encrypting`, `db.ErrOrphanTemp`): every open refuses to create a database and names both files, on Linux and on a Mac. For `watchtower.db` the daemon exits 1; for `agentlog.db` it goes on without agent analytics and logs the sentence, and an old `watchtower.db` stays unencrypted until `agentlog.db` is back (the encryption refuses both). Two plaintext files (D13) stop only the encryption; the database opens.
 
 ### `cache_size`
 
@@ -395,7 +395,7 @@ Read from the files under `dbencrypt.lock` (`dbencrypt.Inspect`), per file F:
 | encrypted `watchtower.db`, only `dbkey.json.pending` whose key loads | `Pending.Commit` (every opener does the same) |
 | a plaintext `.encrypting` with no database beside it (missing or empty) | refused, `orphan_temp`: it is the only copy, nothing touched. Every open refuses too (D10, `db.CheckOrphanTemp`), so no empty database is made beside it |
 
-The rollback rows apply to the manual command and the Mac app's step, not to the Linux daemon's run (D11): when the database is swapped, its original is still there and no usable current or pending key is there (a usable `dbkey.json.pending` is resumed), that run changes no file and the daemon's open stops it with the key error.
+The rollback rows apply to the manual command and the Mac app's step, not to the Linux daemon's run (D11). When a database is swapped, its original is still there and the key is proven gone (neither `dbkey.json` nor `dbkey.json.pending` exists, or the loaded key does not open the file; the pending key is looked at only when `dbkey.json` is absent), that run stops there and leaves that database, its original and the key files as they are; a file repaired before it stays repaired. For `watchtower.db` the daemon's open then stops with the key error; for `agentlog.db` the daemon goes on without agent analytics.
 
 ### Restoring the unencrypted copy (R13, spec §6.3.1)
 

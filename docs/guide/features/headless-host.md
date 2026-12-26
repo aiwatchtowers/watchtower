@@ -55,11 +55,11 @@ Download `Watchtower-CLI-<version>-arm64.zip` (Apple silicon only), unzip it, li
 
 ### Encrypt an older database
 
-An older Watchtower cannot open an encrypted database. First [stop the sync](../troubleshooting/database-cannot-be-unlocked.md#keys-on-a-linux-host) (Mac: `watchtower sync stop`) and copy `~/.local/share/watchtower/<workspace>/`. After updating, run `watchtower service install`.
+An older Watchtower cannot open an encrypted database. First [stop every writer](../troubleshooting/database-cannot-be-unlocked.md#stop-every-writer) and copy `~/.local/share/watchtower/<workspace>/`. After updating, run `watchtower service install`.
 
-The Linux background sync encrypts an older database at its next start and logs the files (**Encrypted watchtower.db and agentlog.db.**). If it fails, the database stays unencrypted; the log says why. [Back up the whole folder](../troubleshooting/database-cannot-be-unlocked.md#keys-on-a-linux-host) with the sync stopped.
+The Linux background sync encrypts an older database at its next start and logs the files (**Encrypted watchtower.db and agentlog.db.**). If it fails, the log says why and names what is still unencrypted. [Back up the whole folder](../troubleshooting/database-cannot-be-unlocked.md#keys-on-a-linux-host).
 
-A Mac without the app does not (the log says **The database is not encrypted yet.**): stop the sync, run `watchtower db encrypt`, then `watchtower service install`. A Linux host that never runs the sync needs `db encrypt` too.
+A Mac without the app does not (the log says **The database is not encrypted yet.**): run `watchtower service uninstall`, `watchtower db encrypt`, then `watchtower service install`. A Linux host without the sync needs `db encrypt` too.
 
 ### Remove it
 

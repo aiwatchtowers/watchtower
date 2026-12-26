@@ -18,7 +18,7 @@ The Pi keeps its own sign-ins. Its AI runs use its own key or sign-in ([Give the
 
 The Pi gets a copy of your workspace: the last 30 days of synced messages and events, your settings, your own automations and your Memory. Knowledge and workbench automations stay on the Mac.
 
-The Pi's database is encrypted, but its key is a file, `dbkey.dev`, in the same folder, so whoever can read the Pi's disk can open it. Keep the Pi somewhere you trust, or encrypt its disk. To back up, stop the sync and copy the whole workspace folder: it holds `dbkey.dev`, `dbkey.json` and the database's `-wal` file ([Keys on a Linux host](../troubleshooting/database-cannot-be-unlocked.md#keys-on-a-linux-host)).
+The Pi's database is encrypted, but its key is a file, `dbkey.dev`, in the same folder, so whoever can read the Pi's disk can open it. Keep the Pi somewhere you trust, or encrypt its disk. To back up, [stop every writer](../troubleshooting/database-cannot-be-unlocked.md#stop-every-writer) and copy the whole workspace folder: it holds `dbkey.dev`, `dbkey.json` and the database's `-wal` file.
 
 ## Using it
 <!-- learn: none -->
