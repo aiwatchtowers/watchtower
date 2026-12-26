@@ -51,10 +51,6 @@ only, and nothing else becomes writable. 'watchtower integrate claude-code
 --workbench N' registers this mode in the workbench folder; never register it
 by hand for an unrelated client.
 
-With --browser the server is the agent browser: only the browser tools,
-for the terminal session it runs in, whose workbench it takes; 'watchtower
-browser enable --workbench N' registers it.
-
 With --targets the server is for an agent managing the owner's personal
 targets: the read tools above plus create_personal_targets,
 update_personal_target, delete_personal_target and get_action. Each change

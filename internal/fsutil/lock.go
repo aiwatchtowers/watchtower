@@ -89,8 +89,31 @@ func LockFileNoFollow(ctx context.Context, path string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
+	return lockOpened(ctx, f, syscall.LOCK_EX)
+}
+
+// LockFileSharedNoFollow is LockFileNoFollow with a shared lock
+// (LockFileShared); it also refuses anything but a regular file.
+func LockFileSharedNoFollow(ctx context.Context, path string) (func(), error) {
+	f, err := openLockNoFollow(path)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := f.Stat()
+	if err == nil && !fi.Mode().IsRegular() {
+		err = errors.New("not a regular file")
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("checking the lock file: %w", err)
+	}
+	return lockOpened(ctx, f, syscall.LOCK_SH)
+}
+
+// lockOpened waits for the lock on f and closes f when it does not get it.
+func lockOpened(ctx context.Context, f *os.File, how int) (func(), error) {
 	for {
-		unlock, ok, err := tryLockOpened(f)
+		unlock, ok, err := tryLockOpened(f, how)
 		if err != nil {
 			_ = f.Close()
 			return nil, err
@@ -116,14 +139,16 @@ func TryLockFileAt(dir *os.File, name string) (unlock func(), ok bool, err error
 		return nil, false, fmt.Errorf("opening lock file: %w", err)
 	}
 	f := os.NewFile(uintptr(fd), name)
-	if unlock, ok, err = tryLockOpened(f); !ok {
+	if unlock, ok, err = tryLockOpened(f, syscall.LOCK_EX); !ok {
 		_ = f.Close()
 	}
 	return unlock, ok, err
 }
 
+// openLockNoFollow opens with O_NONBLOCK so that a FIFO or a device at path
+// cannot hold the open; a regular file does not notice.
 func openLockNoFollow(path string) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
 	if err != nil {
 		var pe *os.PathError
 		if errors.As(err, &pe) {
@@ -136,8 +161,8 @@ func openLockNoFollow(path string) (*os.File, error) {
 
 // tryLockOpened takes the lock on f when it is free; f stays open unless the
 // returned unlock closes it.
-func tryLockOpened(f *os.File) (unlock func(), ok bool, err error) {
-	err = flockNB(int(f.Fd()), syscall.LOCK_EX)
+func tryLockOpened(f *os.File, how int) (unlock func(), ok bool, err error) {
+	err = flockNB(int(f.Fd()), how)
 	if errors.Is(err, syscall.EWOULDBLOCK) {
 		return nil, false, nil
 	}

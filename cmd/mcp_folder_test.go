@@ -338,6 +338,33 @@ func TestReadyLock(t *testing.T) {
 	})
 }
 
+// startHungSearch is a folder-only server in a folder_search whose git, a
+// stub, does not end: the server, the stub's pid and the ready file.
+func startHungSearch(t *testing.T) (p *mcpProcess, git int, ready string) {
+	t.Helper()
+	tools := t.TempDir()
+	bin, pidFile := filepath.Join(tools, "usr", "bin"), filepath.Join(tools, "pid")
+	require.NoError(t, os.MkdirAll(bin, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"),
+		[]byte("#!/bin/sh\necho $$ >'"+pidFile+".new'\nmv '"+pidFile+".new' '"+pidFile+"'\nexec sleep 600\n"), 0o700))
+	folder := folderWithFile(t)
+	require.NoError(t, os.Mkdir(filepath.Join(folder, ".git"), 0o755))
+	ready = filepath.Join(t.TempDir(), "ready")
+	p = startMCP(t, t.TempDir(), []string{"DEVELOPER_DIR=" + tools, "PATH=" + bin + ":" + os.Getenv("PATH")},
+		"--read-folder", folder, "--folder-only", "--ready-file", ready)
+	p.initialize()
+	p.toolNames()
+	p.request("tools/call", `{"name":"folder_search","arguments":{"query":"needle"}}`)
+	require.Eventually(t, func() bool { _, err := os.Stat(pidFile); return err == nil }, 20*time.Second, 5*time.Millisecond)
+	raw, err := os.ReadFile(pidFile)
+	require.NoError(t, err)
+	git, err = strconv.Atoi(strings.TrimSpace(string(raw)))
+	require.NoError(t, err)
+	require.NoError(t, syscall.Kill(git, 0), "git runs")
+	require.True(t, readyLockHeld(t, ready))
+	return p, git, ready
+}
+
 // A search whose git hangs ends with the client, git with it. SIGTERM too:
 // the server must not die of it and leave git behind.
 func TestMCPFolder_ClosedStdinStopsSearch(t *testing.T) {
@@ -346,36 +373,27 @@ func TestMCPFolder_ClosedStdinStopsSearch(t *testing.T) {
 		"SIGTERM":      func(p *mcpProcess) error { return syscall.Kill(p.pid, syscall.SIGTERM) },
 	} {
 		t.Run(name, func(t *testing.T) {
-			tools := t.TempDir()
-			bin, pidFile := filepath.Join(tools, "usr", "bin"), filepath.Join(tools, "pid")
-			require.NoError(t, os.MkdirAll(bin, 0o755))
-			require.NoError(t, os.WriteFile(filepath.Join(bin, "git"),
-				[]byte("#!/bin/sh\necho $$ >'"+pidFile+".new'\nmv '"+pidFile+".new' '"+pidFile+"'\nexec sleep 600\n"), 0o700))
-			folder := folderWithFile(t)
-			require.NoError(t, os.Mkdir(filepath.Join(folder, ".git"), 0o755))
-			ready := filepath.Join(t.TempDir(), "ready")
-			p := startMCP(t, t.TempDir(), []string{"DEVELOPER_DIR=" + tools, "PATH=" + bin + ":" + os.Getenv("PATH")},
-				"--read-folder", folder, "--folder-only", "--ready-file", ready)
-			p.initialize()
-			p.toolNames()
-			p.request("tools/call", `{"name":"folder_search","arguments":{"query":"needle"}}`)
-			require.Eventually(t, func() bool { _, err := os.Stat(pidFile); return err == nil }, 20*time.Second, 5*time.Millisecond)
-			raw, err := os.ReadFile(pidFile)
-			require.NoError(t, err)
-			git, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-			require.NoError(t, err)
-			require.NoError(t, syscall.Kill(git, 0), "git runs")
+			p, git, ready := startHungSearch(t)
 			t.Cleanup(func() {
 				if t.Failed() { // else git is gone and its pid may be another's
 					_ = syscall.Kill(git, syscall.SIGKILL)
 				}
 			})
-			require.True(t, readyLockHeld(t, ready))
-
 			require.NoError(t, stop(p))
 			require.NoError(t, p.waitExit(3*time.Second), p.stderr.String())
 			assert.ErrorIs(t, syscall.Kill(git, 0), syscall.ESRCH, "git still runs")
 			assert.False(t, readyLockHeld(t, ready))
 		})
 	}
+}
+
+// A git that outlives a killed server does not keep its lock: the lock says
+// that the server lives, not a child of it.
+func TestReadyLock_NotInheritedByGit(t *testing.T) {
+	p, git, ready := startHungSearch(t)
+	t.Cleanup(func() { _ = syscall.Kill(git, syscall.SIGKILL) })
+	require.NoError(t, syscall.Kill(p.pid, syscall.SIGKILL)) // the server alone, not its group
+	require.Error(t, p.waitExit(20*time.Second))
+	assert.False(t, readyLockHeld(t, ready))
+	require.NoError(t, syscall.Kill(git, 0), "git must outlive the check")
 }

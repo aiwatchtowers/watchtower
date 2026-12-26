@@ -150,3 +150,48 @@ func TestLockFileShared(t *testing.T) {
 		t.Fatalf("shared beside an exclusive holder: %v", err)
 	}
 }
+
+func TestLockFileSharedNoFollow(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "x.lock")
+	one, err := LockFileSharedNoFollow(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := LockFileSharedNoFollow(context.Background(), path)
+	if err != nil {
+		t.Fatalf("a second shared holder: %v", err)
+	}
+	one()
+	if _, ok, err := TryLockFile(path); ok || err != nil {
+		t.Fatalf("exclusive beside a shared holder: %v, %v", ok, err)
+	}
+	two()
+	exclusive, ok, err := TryLockFile(path)
+	if !ok || err != nil {
+		t.Fatalf("exclusive on a free lock: %v, %v", ok, err)
+	}
+	defer exclusive()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+	if _, err := LockFileSharedNoFollow(ctx, path); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("shared beside an exclusive holder: %v", err)
+	}
+
+	link, fifo := filepath.Join(dir, "link"), filepath.Join(dir, "fifo")
+	if err := os.Symlink("made", link); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LockFileSharedNoFollow(context.Background(), link); !errors.Is(err, syscall.ELOOP) {
+		t.Fatalf("a link: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "made")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the link was followed: %v", err)
+	}
+	if _, err := LockFileSharedNoFollow(context.Background(), fifo); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("a FIFO: %v", err)
+	}
+}

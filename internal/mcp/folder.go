@@ -3,7 +3,6 @@ package mcp
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"os"
 	"sync"
@@ -28,7 +27,9 @@ func WithFolder(f *foldertools.Folder) ServerOption {
 // WithReadyLock makes the server hold a shared flock on its ready file
 // (WithReadyFile) from the handshake until it stops serving. The kernel drops
 // it with the process, so a held lock says that a server is alive, which the
-// file alone does not.
+// file alone does not: it stays after the server exited. The file appears a
+// moment before its lock is taken, so a caller judges the lock at the end of
+// its turn, not when the file first appears.
 func WithReadyLock() ServerOption {
 	return func(srv *Server) { srv.readyLock.wanted = true }
 }
@@ -70,15 +71,9 @@ func (l *readyLock) take(ctx context.Context, path string) error {
 	if !l.wanted || l.closed || l.unlock != nil {
 		return nil
 	}
-	// Opening the lock follows a link and creates what it names.
-	if fi, err := os.Lstat(path); err != nil {
-		return err
-	} else if !fi.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", path)
-	}
 	ctx, cancel := context.WithTimeout(ctx, readyLockWait)
 	defer cancel()
-	unlock, err := fsutil.LockFileShared(ctx, path)
+	unlock, err := fsutil.LockFileSharedNoFollow(ctx, path)
 	if err != nil {
 		return err
 	}

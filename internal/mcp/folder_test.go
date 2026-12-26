@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -218,6 +219,28 @@ func TestMCPFolder_NotInReadBudget(t *testing.T) {
 	readFile()
 }
 
+// Without a folder a tool that only has a folder tool's name is an ordinary
+// registry tool: its call is not cut when the client leaves.
+func TestEndsWithClient_FolderNameWithoutFolder(t *testing.T) {
+	d := seedDB(t)
+	server := func(opts ...ServerOption) *Server {
+		reg := tools.New(d)
+		for _, name := range folderToolNames {
+			require.NoError(t, reg.Register(&tools.Tool{Name: name, Description: "d", Access: tools.AccessWrite,
+				Surfaces: []string{"main"}, InputSchema: &jsonschema.Schema{Type: "object"},
+				Validate: func(context.Context, *db.DB, json.RawMessage) error { return nil },
+				Execute:  func(context.Context, *db.DB, tools.Call) (any, error) { return "", nil }}))
+		}
+		return NewServer(d, append(opts, WithRegistry(reg, tools.Binding{Surface: "main"}))...)
+	}
+	without, with := server(), server(WithFolder(openTestFolder(t)))
+	for _, name := range folderToolNames {
+		req := &mcpsdk.CallToolRequest{Params: &mcpsdk.CallToolParamsRaw{Name: name}}
+		assert.False(t, without.endsWithClient(req), name)
+		assert.True(t, with.endsWithClient(req), name)
+	}
+}
+
 func lockHeld(t *testing.T, path string) bool {
 	t.Helper()
 	held, err := fsutil.ProbeLockFile(path)
@@ -289,4 +312,29 @@ func TestReadyLock_Failure(t *testing.T) {
 		})
 	}
 	assert.NoFileExists(t, filepath.Join(dir, "nothing"))
+}
+
+// The lock is on the ready path's own regular file: not on what a link names,
+// and a FIFO does not hold the handshake.
+func TestReadyLock_OnlyARegularFile(t *testing.T) {
+	dir := t.TempDir()
+	target, link, fifo := filepath.Join(dir, "target"), filepath.Join(dir, "link"), filepath.Join(dir, "fifo")
+	require.NoError(t, os.WriteFile(target, nil, 0o600))
+	require.NoError(t, os.Symlink(target, link))
+	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
+	for _, ready := range []string{link, fifo} {
+		t.Run(filepath.Base(ready), func(t *testing.T) {
+			var logged bytes.Buffer
+			log.SetOutput(&logged)
+			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+			srv := NewFolderServer(openTestFolder(t), WithReadyFile(ready), WithReadyLock())
+			t.Cleanup(srv.readyLock.release)
+			marked := make(chan struct{})
+			go func() { defer close(marked); srv.markReady(context.Background()) }()
+			recv(t, marked)
+			assert.False(t, lockHeld(t, target))
+			assert.Equal(t, 1, strings.Count(logged.String(), "\n"), logged.String())
+			assert.Contains(t, logged.String(), "locking the ready file")
+		})
+	}
 }
