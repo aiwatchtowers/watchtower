@@ -17,7 +17,9 @@ import (
 // or any later one when the hello was lost) sets it again
 // (RecordHookPluginHeartbeat); ClearTerminalAgentState clears it with the rest
 // of the run, and the session host's watch while the plugin's guard is lost
-// (ClearHookPluginMark). Nothing else writes it: a working folder heard (agent_cwd_at) is
+// (ClearHookPluginMark). The Desktop's Start fresh clears it with the old
+// conversation and its undo puts it back (TerminalSessionQueries). Nothing
+// else writes it: a working folder heard (agent_cwd_at) is
 // no sign of the plugin.
 // NULL is a plugin that did not load, did not get the guard registered, or
 // did not report yet: nothing would check the session's tool calls,
@@ -60,8 +62,8 @@ func (db *DB) StartHookPluginRun(id int64, sessionID string, at time.Time) error
 
 // RecordHookPluginHeartbeat sets the run's mark: the plugin of workbench
 // workbenchID's row id, running conversation sessionID, reported itself at the
-// time at. The first hook wins: nothing for a hook of an earlier run, or when
-// the mark is there. cwd is the folder the hook named ("" = none), kept under
+// time at. The first hook wins: nothing for a hook of an earlier run, when
+// the mark is there, or for a row being deleted. cwd is the folder the hook named ("" = none), kept under
 // SetTerminalAgentCwd's order: the hello names one and writes no state that
 // would carry it.
 func (db *DB) RecordHookPluginHeartbeat(id, workbenchID int64, sessionID string, at time.Time, cwd string) error {
@@ -70,23 +72,23 @@ func (db *DB) RecordHookPluginHeartbeat(id, workbenchID int64, sessionID string,
 		agent_cwd = CASE WHEN `+cwdNewerClause+` THEN ? ELSE agent_cwd END,
 		agent_cwd_at = CASE WHEN `+cwdNewerClause+` THEN ? ELSE agent_cwd_at END
 		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLHookPlugins()+` AND agent_session_id = ?
-		  AND hook_plugin_at IS NULL AND COALESCE(`+runStartExpr+` <= ?, 1)`,
+		  AND hook_plugin_at IS NULL AND `+NotDeletingSQL+` AND COALESCE(`+runStartExpr+` <= ?, 1)`,
 		stamp, cwd, stamp, stamp, cwd, cwd, stamp, stamp, stamp, id, workbenchID, sessionID, stamp); err != nil {
 		return fmt.Errorf("recording the plugin heartbeat of terminal session %d: %w", id, err)
 	}
 	return nil
 }
 
-// HookPluginReported says row id has its run's mark, so a hook need not try to
-// set it. False for a row that is gone or being deleted, which nothing asks
-// about (SilentHookPlugin): its hooks may try again.
-func (db *DB) HookPluginReported(id int64) (bool, error) {
-	var reported bool
-	err := db.QueryRow(`SELECT hook_plugin_at IS NOT NULL FROM terminal_sessions WHERE id = ? AND `+NotDeletingSQL, id).Scan(&reported)
+// HookPluginMarkMissing says row id still waits for its run's mark, so a hook
+// should try to set it. False for a row that has the mark, is gone or is being
+// deleted: there is nothing to write.
+func (db *DB) HookPluginMarkMissing(id int64) (bool, error) {
+	var missing bool
+	err := db.QueryRow(`SELECT hook_plugin_at IS NULL FROM terminal_sessions WHERE id = ? AND `+NotDeletingSQL, id).Scan(&missing)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, fmt.Errorf("reading the plugin heartbeat of terminal session %d: %w", id, err)
 	}
-	return reported, nil
+	return missing, nil
 }
 
 // MarkHookPluginLost records that the plugin of row id's run lost its events

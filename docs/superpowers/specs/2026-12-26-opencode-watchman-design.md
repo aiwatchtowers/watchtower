@@ -53,14 +53,14 @@ An OpenCode session cannot be handed to Watchman today (`Caps.Unguarded`). Two t
 | `skill {id}` | `Skill` | |
 | `todowrite {todos}` | `TodoWrite` | off by default in OpenCode |
 | `patch {patchText}` | one `Edit` per file it names | see below; GPT models get it in place of `edit` and `write` |
-| `<server>_<tool>`, `codemode: true` | `mcp__<server>__<tool>` | see below; OpenCode's own `opencode_*`, `automation_*`, `browser*`, `generate_image`, `generate_video` and `classify` also come this way and are refused |
+| `<server>_<tool>`, `codemode: true` | `mcp__<server>__<tool>` | see below; OpenCode's own `opencode_*`, `automation_*`, `browser`, `browser_*`, `generate_image`, `generate_video` and `classify` also come this way and are refused |
 | `watchtower-workbench_<tool>`, `codemode: false` | `mcp__watchtower-workbench__<tool>` | our own server also works when the owner turned `execute` off. Another server the owner set to `codemode: false` looks like an unknown tool and is refused (P4) |
 | `execute {code}` | its own name, passes | see below |
 | anything else | unread, refused while armed | P4 |
 
-A relative `path` is resolved against the event's folder, never the hook process's, and a leading `~/` against the user's home, as OpenCode does. A missing, empty or non-string field, and a duplicate key, leave the call unread.
+A relative `path` is resolved against the event's folder, never the hook process's, and a leading `~/` against the user's home, as OpenCode does. A missing, empty or non-string field, a duplicate key, and a path or `workdir` in another place of the `machines` flag (`local:/x`, `gpu:~/x`), leave the call unread.
 
-**`patch`.** One call can add, update, move and delete several files, and their names are only in the text (`*** Add File:`, `*** Update File:`, `*** Move to:`, `*** Delete File:`). The module returns every file, both names of a move included. The guard judges each as an `Edit`, and one refusal refuses the call. A text with no file, or with a `***` line the reader does not know, leaves the call unread. Codex's `apply_patch` has the same gap today; it stays as it is (a separate target).
+**`patch`.** One call can add, update, move and delete several files, and their names are only in the text (`*** Add File:`, `*** Update File:`, `*** Move to:`, `*** Delete File:`). The module returns every file, both names of a move included. The guard judges each as an `Edit`, and a deleted file or the old name of a move also as an `rm` of it (`delete_outside`); one refusal refuses the call. A text with no file, or with a `***` line the reader does not know, leaves the call unread. Codex's `apply_patch` has the same gap today; it stays as it is (a separate target).
 
 **Server and tool name.** OpenCode joins them with `_`, and both may contain `_`. The split is after the first part that names a tracker server (the list the limits already have), else at the first `_`. So `my_linear_save_issue` is a tracker write, as `mcp__my_linear__save_issue` is for Claude Code. Rows that match a tool by its ending (Slack, Jira, mail) do not depend on the split.
 
@@ -123,11 +123,13 @@ The plugin's sign of life moves from `agent_cwd_at` to its own column, `terminal
 | Writer of `hook_plugin_at` | When | Value |
 |---|---|---|
 | `StartHookPluginRun` | the run marks itself, before OpenCode starts | null |
-| `RecordHookPluginHeartbeat` | the plugin's `hello` or any later state hook of the row's own conversation, only if the hook says `tool_guard: true`, the mark is null and the hook is not older than the run's start | the hook's time |
-| `ClearTerminalAgentState` | a new conversation on the row | null |
+| `RecordHookPluginHeartbeat` | the plugin's `hello` or any later state or stop hook of the row's own conversation, only if the hook says `tool_guard: true`, the mark is null and the hook is not older than the run's start | the hook's time |
+| `ClearTerminalAgentState` | a session start of a run whose folder has no state hooks | null |
+| the Desktop's Start fresh (`TerminalSessionQueries.conversationResetColumns`) | a new conversation on the row | null |
+| the undo of a Start fresh that launched nothing (`TerminalSessionQueries.restoreConversation`) | the replaced conversation comes back, and its run may still be alive; only while no launch came since | the value Start fresh cleared |
 | the host's watch | each tick while this run's `guard-lost` file is there | null |
 
-`tool_guard` says that OpenCode took the plugin's hook before a tool. A plugin that loaded without it is alive but checks nothing, so it sets no mark, as today, and the watch treats it as silent.
+`tool_guard` says that OpenCode took the plugin's hook before a tool and its permission check, which alone sees a `fetch(…)`. A plugin that loaded without one of them is alive but checks nothing, so it sets no mark, as today, and the watch treats it as silent.
 
 Nobody else writes it. The writers of `agent_cwd_at` (`markAgentRunOn`, `SetTerminalAgentCwd`, state writes, clear) no longer touch the mark.
 
@@ -213,7 +215,7 @@ The iPhone app needs no change; it reads the capability from the Mac.
 | First prompt | the prompt cannot be stored | the launch is refused with the error, on both paths | `TestLaunch_CoveredPromptWaits`, Swift `SessionAgentTests` |
 | First prompt | the session is covered between building the launch and the start | the prompt was an argument; the watch still stops a silent one (accepted limit) | `TestPluginWatch_StopsSilentArmed` |
 | Guard hook | database closed or busy over 500 ms | the arm sidecar decides, now for OpenCode too | `TestWatchmanGuard_SidecarArmsOpenCode` (replaces the re-pinned one below) |
-| Ask guard | database does not open | refused with the "away" text, as for Codex | `TestOpenCodeAskGuard` |
+| Ask guard | database does not open | the question opens, as for Codex: a hook that cannot read never refuses (PROJ-13). In an armed session it then waits for the owner | `TestOpenCodeAskGuard` |
 | Migration 00266 | fails part-way | two `ADD COLUMN` in one transaction: goose rolls both back, the app says the update failed | schema and migration tests |
 | Mark | the plugin loaded, OpenCode refused its tool hook (`tool_guard` false) | no mark: refused at hand-over, stopped when covered | `TestHookPluginMark_NeedsToolGuard` |
 | Mark | hello lost, a later hook gets through | the later hook sets it | `TestHookPluginHeartbeat_AnyHook` |
@@ -261,7 +263,7 @@ Inventory: WATCHMAN-01 gets OpenCode's settings files and the stop of a silent s
 | 1 | Live capture with the stub provider: `glob`, `grep`, `skill`, the todo and patch tools a GPT model gets, `fetch` and `tools.opencode.*` inside `execute`, time from launch to `hello`; second part: a first prompt typed by the host | none | every mapped tool has a captured payload | captures in `testdata/l1live/`, read by `TestOpenCodeNormalizeTools` |
 | 2 | Normalize, `codemode` in the plugin, name split, `patch` files judged one by one, OpenCode's own tools inside `execute`, the guard on `fetch`, settings files, `git branch -D` pin | 1 | an armed session reads, edits and calls MCP within the limits | `TestOpenCodeNormalizeTools`, `TestOpenCodeMCPName`, `TestOpenCodeExecuteFetch`, `TestWatchmanGuard_OpenCodePatchOneRefused` (one file of three, each name of a move), `TestStandingGrant_OpenCode`, `TestWatchmanGuard_BranchDeleteUnknownShared`, `plugin_test.ts` |
 | 3 | `question` and the ask guard | 2 | a `question` is refused by the mode's rules | `TestOpenCodeAskGuard` (strict, soft here/away, off) |
-| 4 | Migration 00266, the mark's three writers, readers of the mark | none | the working folder never counts as the plugin's sign of life; a refused second launch clears nothing; the held prompt's column; a plugin without its tool hook sets no mark | `TestHookPluginMark_CwdIsNotAMark`, `TestHookPluginMark_NeedsToolGuard`, `TestHookPluginMark_LateHook`, `TestHookPluginMark_SecondLaunchRefused` |
+| 4 | Migration 00266, the mark's writers (table in §3), readers of the mark | none | the working folder never counts as the plugin's sign of life; a refused second launch clears nothing; the held prompt's column; a plugin without its tool hook sets no mark | `TestHookPluginMark_CwdIsNotAMark`, `TestHookPluginMark_NeedsToolGuard`, `TestHookPluginMark_LateHook`, `TestHookPluginMark_SecondLaunchRefused` |
 | 5 | The held first prompt, the host's watch, the lost guard, the reason, the host feature, Mac text | 1, 4 | a covered session with a silent plugin is stopped and the owner sees why, for all four ways in: started under an arming, started by Watchman, restarted, moved under one; it gets no first prompt before the plugin answers; the same when the Desktop starts it; a restart still sends the held prompt; a session taken back with a silent plugin gets its prompt; a prompt that was not sent is shown to the owner; the held prompt reads as a launch prompt in the feed and statistics; a guard lost later stops an armed session and refuses the hand-over of another | `TestLaunch_CoveredPromptWaits`, `TestLaunch_HeldPromptAfterRestart`, `TestHeldPrompt_*` (`SameTextClears`, `OtherWordsDropIt`, `WorkingStateIsNoReport`, `Command`, `LateHook`), `TestDeliver_WaitsForHeldPrompt` (waits before the prompt; goes on after a lost report; never into our text left in the prompt), `TestOpenCodeOwnerText_HeldPrompt`, Swift `SessionAgentTests` (held and not held), `TestPluginWatch_*` (one case per way in, `GuardLost`, `PromptNotSent`, `PromptLeftTyped`, `PromptNoTurn`, `PromptWaitsForScreen`, `PromptAfterTakenBack`), `plugin_test.ts`, `TestStart_HostWithoutPluginWatch`, Swift `SessionStatePresentationTests` |
 | 6 | Target re-check in the transaction | 4 | no target is handed over with a silent session under it | `TestWatchmanArmTarget_SessionRestartedMeanwhile` |
 | 7 | Desktop default | none | a missing field shows no button | Swift `AgentRowTests` |

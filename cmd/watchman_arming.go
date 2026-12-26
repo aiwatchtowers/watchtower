@@ -668,10 +668,16 @@ var watchmanArmBeforeWrite = func() {}
 // transaction and returns the ones that finished, are being deleted or moved
 // off the workbenches the arm was prepared for since watchmanArmRows, so the
 // CLI never reports a session armed that no longer runs, and the workbenches
-// of the ones still there.
+// of the ones still there. A target row is refused while a session it would
+// cover has a silent plugin: one may have started, restarted or moved under
+// the target since watchmanArmRows. What comes after the commit is the
+// session host's to watch.
 func watchmanStillArmable(tx *sql.Tx, rows []db.WatchmanArming, workbenches []int64) (gone, kept []int64, err error) {
 	for _, r := range rows {
-		if r.Scope != "session" {
+		if r.Scope == "target" {
+			if err := watchmangoal.TargetEnforced(context.Background(), tx, r.RefID); err != nil {
+				return nil, nil, err
+			}
 			continue
 		}
 		var workbench sql.NullInt64
@@ -811,7 +817,7 @@ func watchmanArmRows(database *db.DB) (rows []db.WatchmanArming, targets, workbe
 		if wb == 0 {
 			return nil, nil, nil, fmt.Errorf("target %d is not on a workbench", watchmanArmFlagTarget)
 		}
-		if err := watchmanTargetEnforced(database, wb, watchmanArmFlagTarget); err != nil {
+		if err := watchmangoal.TargetEnforced(context.Background(), database, watchmanArmFlagTarget); err != nil {
 			return nil, nil, nil, err
 		}
 		return []db.WatchmanArming{{Scope: "target", RefID: watchmanArmFlagTarget}}, []int64{watchmanArmFlagTarget}, []int64{wb}, nil
@@ -861,32 +867,6 @@ func watchmanArmRows(database *db.DB) (rows []db.WatchmanArming, targets, workbe
 		}
 		return nil, nil, nil, fmt.Errorf("session %d is not a running workbench agent session", watchmanArmFlagSession)
 	}
-}
-
-// watchmanTargetEnforced refuses to arm a target while a live session under
-// it is one Watchman's limits would not hold in (watchmangoal.Enforced).
-func watchmanTargetEnforced(database *db.DB, workbench, target int64) error {
-	live, err := database.WatchmanLiveSessions()
-	if err != nil {
-		return err
-	}
-	for _, s := range live {
-		if s.WorkbenchID != workbench || s.TargetID == 0 {
-			continue
-		}
-		silent := watchmangoal.Enforced(context.Background(), database, s.SessionID)
-		if silent == nil {
-			continue
-		}
-		covered, err := database.InTicketSubtree(workbench, target, s.TargetID)
-		if err != nil {
-			return err
-		}
-		if covered {
-			return fmt.Errorf("session %d: %w", s.SessionID, silent)
-		}
-	}
-	return nil
 }
 
 // watchmanTurnedOn follows a committed arm that turned Watchman or Agent

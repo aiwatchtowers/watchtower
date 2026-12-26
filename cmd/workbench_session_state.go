@@ -361,15 +361,16 @@ func recordHookPluginLost(row db.TerminalSession, in hookEvent, at time.Time) er
 
 // lookForPluginMark is readLaunchHookLook's look at the row's plugin mark: it
 // sets *reported to false when h's hooks come from a plugin of ours and the
-// row has no mark yet, or it could not be read (recording it again is
-// harmless). nil for any other agent.
+// row waits for its mark, or it could not be read (recording it again is
+// harmless). It stays true for a row that is gone or being deleted: no second
+// handle is opened for one. nil for any other agent.
 func lookForPluginMark(h harness.Harness, reported *bool) func(*db.DB, db.TerminalSession) {
 	if !h.Caps().HookPlugin {
 		return nil
 	}
 	return func(database *db.DB, row db.TerminalSession) {
-		marked, err := database.HookPluginReported(row.ID)
-		*reported = err == nil && marked
+		missing, err := database.HookPluginMarkMissing(row.ID)
+		*reported = err == nil && !missing
 	}
 }
 

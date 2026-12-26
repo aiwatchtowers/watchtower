@@ -82,6 +82,12 @@ const (
 	HookOutsideTouch       = "outside-touch"          // PostToolUse: repositories outside the bench
 )
 
+// LaunchRowAskTool is the tool name the launch-row ask guard
+// (HookAskGuardPreToolUse) denies: Codex's own ask-the-user tool (spec
+// 2026-10-12 §6.4, C9). A module whose tool has another name (OpenCode's
+// question) reads it as this one in Normalize.
+const LaunchRowAskTool = "request_user_input"
+
 // HookEvents is every generic hook, in a fixed order.
 func HookEvents() []string {
 	return []string{HookBrief, HookCheck, HookAskGuardStop, HookAskGuardPreToolUse, HookWatchmanGuard,

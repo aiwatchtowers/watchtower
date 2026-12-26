@@ -231,7 +231,6 @@ cmd/transport_wiring.go | literal "ollama" | 1
 cmd/tuning_deps.go | ident CodexHome | 1
 cmd/tuning_deps.go | ident CodexHomeFromEnv | 1
 cmd/workbench_askguard.go | ident claudeID | 8
-cmd/workbench_askguard.go | ident codexAskGuardTool | 2
 cmd/workbench_askguard.go | ident runCodexAskGuardHook | 1
 cmd/workbench_askguard_stop.go | ident claude | 2
 cmd/workbench_askguard_stop.go | ident claudeID | 9

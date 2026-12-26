@@ -2945,7 +2945,7 @@ CREATE TABLE IF NOT EXISTS terminal_sessions (
     parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL, -- the session that started this one as a sub-session; NULL = none (00209)
     launch_gen        INTEGER NOT NULL DEFAULT 0, -- bumped by every launch of the row, in the statement or transaction that reads the conversation id it launches (Desktop open, Start fresh, Go reopen); Start fresh's undo writes only while it still holds the value Start fresh got (00237)
     claude_session_id TEXT GENERATED ALWAYS AS (agent_session_id) VIRTUAL, -- read-only alias of agent_session_id for binaries built before 00262 (an adopted session host's watch); never read or written by current code (00262)
-    hook_plugin_at    TEXT, -- when the plugin that runs this agent's hooks first reported in the current run with its pre-tool guard, agent_state_at format; NULL = not in this run (Go only) (00266)
+    hook_plugin_at    TEXT, -- when the plugin that runs this agent's hooks first reported in the current run with its pre-tool guard, agent_state_at format; NULL = not in this run; the Desktop only clears it at Start fresh and puts it back when that is undone (00266)
     held_prompt       TEXT, -- the first prompt a held start waits with; NULL = none (00266)
     CHECK (title != '' AND folder_path != '')
 );

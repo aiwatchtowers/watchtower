@@ -93,11 +93,11 @@ func pluginMark(t *testing.T, db *DB, id int64) string {
 	t.Helper()
 	var mark string
 	require.NoError(t, db.QueryRow(`SELECT COALESCE(hook_plugin_at, '') FROM terminal_sessions WHERE id = ?`, id).Scan(&mark))
-	reported, err := db.HookPluginReported(id)
+	missing, err := db.HookPluginMarkMissing(id)
 	require.NoError(t, err)
 	_, silent, err := SilentHookPlugin(context.Background(), db, id)
 	require.NoError(t, err)
-	assert.Equal(t, mark != "", reported)
+	assert.Equal(t, mark == "", missing)
 	assert.Equal(t, mark == "", silent)
 	return mark
 }
@@ -189,4 +189,40 @@ func TestHookPluginMarkKeepsTheNewerFolder(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "/tmp/acme/newer", cwd.Path)
 	assert.True(t, cwd.At.Equal(start.Add(2*time.Second)))
+}
+
+// A row being deleted gets no mark and no folder, and no hook is told to write
+// one; nor for a row that is gone or already marked.
+func TestHookPluginMarkSkipsARowBeingDeleted(t *testing.T) {
+	db, wb, id := hookPluginRow(t)
+	at := time.Now()
+	missing := func(row int64) bool {
+		t.Helper()
+		m, err := db.HookPluginMarkMissing(row)
+		require.NoError(t, err)
+		return m
+	}
+	stored := func() (mark, cwd string) {
+		t.Helper()
+		require.NoError(t, db.QueryRow(`SELECT COALESCE(hook_plugin_at, ''), COALESCE(agent_cwd, '')
+			FROM terminal_sessions WHERE id = ?`, id).Scan(&mark, &cwd))
+		return mark, cwd
+	}
+	require.True(t, missing(id))
+	assert.False(t, missing(id+1), "gone")
+	require.NoError(t, db.RecordHookPluginHeartbeat(id+1, wb, "ses_1", at, "/tmp/acme"))
+
+	_, err := db.Exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-01-01T00:00:00Z' WHERE id = ?`, id)
+	require.NoError(t, err)
+	assert.False(t, missing(id), "being deleted")
+	require.NoError(t, db.RecordHookPluginHeartbeat(id, wb, "ses_1", at, "/tmp/acme"))
+	mark, cwd := stored()
+	assert.Empty(t, mark+cwd)
+
+	_, err = db.Exec(`UPDATE terminal_sessions SET delete_requested_at = NULL WHERE id = ?`, id)
+	require.NoError(t, err)
+	require.NoError(t, db.RecordHookPluginHeartbeat(id, wb, "ses_1", at, "/tmp/acme"))
+	mark, _ = stored()
+	assert.Equal(t, AgentStateStamp(at), mark)
+	assert.False(t, missing(id), "marked")
 }

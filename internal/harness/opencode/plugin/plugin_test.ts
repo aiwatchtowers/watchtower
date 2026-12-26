@@ -351,8 +351,14 @@ test("the host refuses the hook before a tool: hello and the states go on, and s
   assert.match(w.lines("plugin.log")[0], /refused the execute.before hook: not here/)
 })
 
-test("the host refuses another hook: the guard before a tool stands", async () => {
+test("the host refuses the permission hook: fetch would go unseen, so there is no guard", async () => {
   w.refusedHook = "evaluate"
+  await w.start()
+  assert.equal((await w.bell.nth("session-state")).input.tool_guard, false)
+})
+
+test("the host refuses the hook after a tool: the guard stands", async () => {
+  w.refusedHook = "execute.after"
   await w.start()
   assert.equal((await w.bell.nth("session-state")).input.tool_guard, true)
 })
@@ -525,6 +531,7 @@ test("the guard is told which calls come from the code of an execute call", asyn
   for (const codemode of [true, false, undefined]) {
     await w.hooks["execute.before"]({ tool: "acme_do", codemode, sessionID: OWN, id: "c", input: {} })
   }
+  await w.bell.nth("watchman-guard", 3) // a hook's exit may be seen before its bell
   assert.deepEqual(w.bell.of("watchman-guard").map((c) => c.input.payload.codemode), [true, false, undefined])
 })
 
@@ -541,6 +548,7 @@ test("a fetch in an execute call passes the guard whatever OpenCode's answer; a 
     await w.hooks["evaluate"](e)
     assert.equal(e.effect, effect)
   }
+  await w.bell.nth("watchman-guard", 4)
   const calls = w.bell.of("watchman-guard")
   assert.equal(calls.length, 4)
   assert.equal(calls[1].input.event, "tool.execute.before")
@@ -573,6 +581,7 @@ test("other permission questions are not a fetch: the webfetch tool's, another a
   await w.hooks["evaluate"](fetchAsk({ source: { type: "tool", id: "call_unseen" }, metadata }))
   await w.hooks["evaluate"](fetchAsk({ action: "shell" }))
   await w.hooks["evaluate"]({ sessionID: OWN, action: "webfetch", effect: "allow" })
+  await w.bell.nth("watchman-guard", 2)
   assert.equal(w.bell.of("watchman-guard").length, 2)
 })
 

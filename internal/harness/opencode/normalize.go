@@ -212,7 +212,7 @@ func uniqueKeys(raw []byte) bool {
 
 // unread makes ev a call that cannot be read: only its name and id are left.
 func unread(ev *harness.Event, payload map[string]json.RawMessage) {
-	ev.ToolName, ev.ToolInput, ev.Files = "", nil, nil
+	ev.ToolName, ev.ToolInput, ev.Files, ev.FlatTool, ev.RawInput, ev.UnreadHint = "", nil, nil, "", nil, ""
 	ev.UnreadTool, _ = text(payload, "tool")
 	ev.ToolUseID, _ = text(payload, "id")
 }
@@ -223,6 +223,15 @@ func unread(ev *harness.Event, payload map[string]json.RawMessage) {
 // session's guard refuses it as unreadable, never lets it through.
 func toolCall(ev *harness.Event, payload map[string]json.RawMessage) {
 	unread(ev, payload)
+	tool := ev.UnreadTool
+	readCall(ev, payload)
+	if ev.ToolName != "" {
+		ev.RawInput, ev.FlatTool = payload["input"], tool
+	}
+}
+
+// readCall names the call and its input when all of it reads.
+func readCall(ev *harness.Event, payload map[string]json.RawMessage) {
 	tool := ev.UnreadTool
 	if tool == fetchTool {
 		ev.UnreadHint = "use `shell` for a request that is not a GET"
@@ -242,6 +251,8 @@ func toolCall(ev *harness.Event, payload map[string]json.RawMessage) {
 		return
 	}
 	switch tool {
+	case "question": // the ask guard refuses it by name, whatever it asks
+		setCall(ev, harness.LaunchRowAskTool, payload["input"])
 	case shellTool:
 		shellCall(ev, input)
 	case "patch":
@@ -329,12 +340,21 @@ func trim(s string) string {
 	return strings.TrimFunc(s, func(r rune) bool { return unicode.IsSpace(r) || r == '\uFEFF' })
 }
 
+// otherPlace reports a path with a place before it, local:/etc/hosts or
+// gpu:~/x: with OpenCode's machines flag it is not below the session's folder.
+// Any : before the first / counts; ./a:b names such a file of the folder.
+func otherPlace(p string) bool {
+	first, _, _ := strings.Cut(p, "/")
+	return strings.Contains(first, ":")
+}
+
 // absPath is the file OpenCode means by p: ~ and ~/ are the user's home,
 // anything else that is not absolute starts in the session's folder cwd. ok is
-// false when there is no such folder, and for a path another reader could cut
-// at another place (a space at an end, a control character).
+// false when there is no such folder, for a path in another place, and for one
+// another reader could cut at another place (a space at an end, a control
+// character).
 func absPath(p, cwd string) (abs string, ok bool) {
-	if p == "" || trim(p) != p || strings.ContainsFunc(p, unicode.IsControl) {
+	if p == "" || otherPlace(p) || trim(p) != p || strings.ContainsFunc(p, unicode.IsControl) {
 		return "", false
 	}
 	if rest, home := strings.CutPrefix(p, "~"); home && (rest == "" || rest[0] == '/') {
@@ -348,17 +368,24 @@ func absPath(p, cwd string) (abs string, ok bool) {
 }
 
 // patchHeaders are the lines of a patch that name a file.
-var patchHeaders = []string{"*** Add File: ", "*** Update File: ", "*** Move to: ", "*** Delete File: "}
+var patchHeaders = []string{"*** Add File: ", "*** Update File: ", patchMove, patchDelete}
+
+const (
+	patchMove   = "*** Move to: "
+	patchDelete = "*** Delete File: "
+)
 
 // patchCall reads a patch as one Edit that names every file it touches, both
-// names of a move. A *** line that is none of the known ones, an indented one
-// too, may name a file this reader does not see: the call stays unread.
+// names of a move, whose old one is a delete. A *** line that is none of the
+// known ones, an indented one too, may name a file this reader does not see:
+// the call stays unread.
 func patchCall(ev *harness.Event, input map[string]json.RawMessage) {
 	patch, ok := text(input, "patchText")
 	if !ok {
 		return
 	}
-	var files []string
+	var files []harness.FileChange
+	last := -1 // the file of the header before
 	for line := range strings.SplitSeq(patch, "\n") {
 		line = strings.TrimSuffix(line, "\r")
 		if !strings.HasPrefix(trim(line), "***") {
@@ -370,20 +397,34 @@ func patchCall(ev *harness.Event, input map[string]json.RawMessage) {
 			case "*** Begin Patch", "*** End Patch", "*** End of File": // they name no file
 				continue
 			}
+			// Only a context line can be meant: one after - or + is not read as
+			// a header. A model with patch has no edit and no write.
+			ev.UnreadHint = "a line of this patch starts with *** and is no file header: write that context line as a - line and a + line with the same text"
 			return
 		}
 		file, ok := absPath(trim(line[len(patchHeaders[i]):]), ev.Cwd)
 		if !ok {
 			return
 		}
-		if !slices.Contains(files, file) {
-			files = append(files, file)
+		if patchHeaders[i] == patchMove {
+			if last < 0 { // moves nothing
+				return
+			}
+			files[last].Delete = true
+		}
+		last = slices.IndexFunc(files, func(f harness.FileChange) bool { return f.Path == file })
+		if last < 0 {
+			last = len(files)
+			files = append(files, harness.FileChange{Path: file})
+		}
+		if patchHeaders[i] == patchDelete {
+			files[last].Delete = true
 		}
 	}
 	if len(files) == 0 {
 		return
 	}
-	raw, err := json.Marshal(map[string]string{"file_path": files[0], "patch": patch})
+	raw, err := json.Marshal(map[string]string{"file_path": files[0].Path, "patch": patch})
 	if err != nil {
 		return
 	}
@@ -393,8 +434,8 @@ func patchCall(ev *harness.Event, input map[string]json.RawMessage) {
 
 // ownTool reports a name that OpenCode's own tools have with codemode.
 func ownTool(tool string) bool {
-	return slices.ContainsFunc([]string{"opencode_", "automation_", "browser"}, func(p string) bool { return strings.HasPrefix(tool, p) }) ||
-		slices.Contains([]string{"generate_image", "generate_video", "classify"}, tool)
+	return slices.ContainsFunc([]string{"opencode_", "automation_", "browser_"}, func(p string) bool { return strings.HasPrefix(tool, p) }) ||
+		slices.Contains([]string{"browser", "generate_image", "generate_video", "classify"}, tool)
 }
 
 // mcpToolName is an MCP tool in the form the limits read, mcp__<server>__<tool>,
@@ -426,7 +467,7 @@ func shellCall(ev *harness.Event, input map[string]json.RawMessage) {
 	cwd := ev.Cwd
 	if _, given := input["workdir"]; given {
 		dir, ok := text(input, "workdir")
-		if !ok || strings.HasPrefix(dir, "~") {
+		if !ok || strings.HasPrefix(dir, "~") || otherPlace(dir) {
 			return
 		}
 		switch {

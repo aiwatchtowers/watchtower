@@ -182,7 +182,8 @@ export default {
     }
 
     // payload is OpenCode's own object; everything the plugin adds is beside it.
-    // tool_guard: OpenCode took the hook before a tool. Without it nothing
+    // tool_guard: OpenCode took both hooks of the guard, the one before a tool
+    // and the permission check, which alone sees a fetch. Without them nothing
     // checks this session's tool calls, and Watchtower must not think it does.
     let toolGuard = false
     const envelope = (event: string, payload: Obj, extra: Obj = {}): Obj =>
@@ -628,15 +629,18 @@ export default {
         log("evaluate", `permission check failed: ${errorText(err)}`)
       }
     }
+    const held: string[] = []
     for (const [host, name, fn] of [["tool", "execute.before", before], ["tool", "execute.after", after], ["permission", "evaluate", evaluate]] as const) {
       try {
         await ctx[host].hook(name, fn)
-        if (name === "execute.before") toolGuard = true
+        held.push(name)
       } catch (e) {
         log(`hook:${name}`, `OpenCode refused the ${name} hook: ${errorText(e)}`)
       }
     }
 
+    // evaluate is part of the guard: only it sees the code's fetch calls.
+    toolGuard = held.includes("execute.before") && held.includes("evaluate")
     enqueue({ kind: "hello", run: () => sendState("hello", {}, {}) })
 
     const dispose = () => {

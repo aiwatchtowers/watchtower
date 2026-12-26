@@ -66,6 +66,21 @@ func Enforced(ctx context.Context, q db.Querier, sessionID int64) error {
 	return nil
 }
 
+// TargetEnforced is Enforced for every session arming target would cover
+// (db.WatchmanSessionsTargetWouldCover); the refusal names the first one it finds.
+func TargetEnforced(ctx context.Context, q db.Querier, target int64) error {
+	covered, err := db.WatchmanSessionsTargetWouldCover(ctx, q, target)
+	if err != nil {
+		return err //nolint:wrapcheck // wrapped in db
+	}
+	for _, s := range covered {
+		if err := Enforced(ctx, q, s.SessionID); err != nil {
+			return fmt.Errorf("session %d: %w", s.SessionID, err)
+		}
+	}
+	return nil
+}
+
 // ErrNoArmingSync means the caller did not wire the arming effects; nothing
 // was written.
 var ErrNoArmingSync = errors.New("watchman: arming effects not wired")
