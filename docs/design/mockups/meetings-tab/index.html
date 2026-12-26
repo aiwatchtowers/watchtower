@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="claude:search" content="Mockup of the Watchtower Meetings tab: Calendar renamed, always visible, with a list of all recordings">
+<title>Meetings tab</title>
+<style>
+:root{color-scheme:light dark;--page:#e9e9ec;--win:#fff;--side:#f3f3f5;--text:#1d1d1f;--sec:#6e6e73;--line:#dcdce0;--fill:#8080800d;--sel:#0a6cff1f;--accent:#0a6cff;--chip:#8080801f;--purple:#9b45d6;--ctl:#80808024}
+@media (prefers-color-scheme:dark){:root{--page:#111113;--win:#1e1e20;--side:#28282b;--text:#f2f2f4;--sec:#a0a0a6;--line:#3a3a3e;--fill:#ffffff0d;--sel:#3d8bff33;--accent:#4d97ff;--chip:#ffffff1a;--purple:#c583f2;--ctl:#ffffff1f}}
+*{box-sizing:border-box}
+body{margin:0;padding:28px 20px 48px;background:var(--page);color:var(--text);font:13px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif}
+main{max-width:1160px;margin:0 auto}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:32px 0 8px}
+p{margin:0 0 12px;color:var(--sec);max-width:75ch}
+.scroll{overflow-x:auto}
+.win{display:flex;min-width:1040px;height:610px;background:var(--win);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.short{height:330px}
+.side{width:190px;background:var(--side);border-right:1px solid var(--line);padding:44px 8px 12px;flex:none}
+.nav{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:7px}
+.nav svg,.ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.nav svg{color:var(--sec)}
+.nav.on{background:var(--sel);font-weight:500}.nav.on svg{color:var(--accent)}
+.label{font-size:10px;font-weight:600;color:var(--sec);padding:14px 10px 4px}
+.list{width:370px;flex:none;border-right:1px solid var(--line);display:flex;flex-direction:column}
+.head{display:flex;align-items:center;gap:8px;padding:14px 16px 10px}
+.head .ic{color:var(--accent);width:20px;height:20px}
+.head b{font-size:17px;flex:1}
+.btn{font-size:11px;background:var(--ctl);border-radius:6px;padding:4px 9px;white-space:nowrap}
+.rows{padding:0 12px 12px;overflow:auto}
+.day{font-weight:600;margin:12px 4px 6px}
+.row{display:flex;gap:8px;padding:8px;border-radius:8px;background:var(--fill);margin-bottom:6px}
+.row.on{background:var(--sel)}
+.row>.ic{color:var(--sec);margin-top:1px}
+.row .m{flex:1;min-width:0}
+.sub{font-size:11px;color:var(--sec);display:flex;gap:5px;align-items:center;margin-top:2px}
+.sub .ic{width:11px;height:11px}
+.lang{color:var(--accent);background:var(--sel);border-radius:8px;padding:0 6px;font-size:10px}
+.badges{display:flex;gap:5px;color:var(--sec)}.badges .ic{width:13px;height:13px}.p{color:var(--purple)}
+.det{flex:1;min-width:0;padding:16px 20px;overflow:auto}
+.tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.tools b{font-size:15px;flex:1}
+.seg{display:flex;background:var(--ctl);border-radius:7px;padding:2px;margin:14px 0}
+.seg span{flex:1;text-align:center;padding:3px;border-radius:5px;font-size:12px}
+.seg .on{background:var(--win);font-weight:500}
+.link{color:var(--accent)}
+.det h3{font-size:13px;margin:14px 0 4px}.det ul{margin:0;padding-left:18px}.det li{margin:3px 0}
+.empty{margin:auto;text-align:center;color:var(--sec);padding:20px}
+.time{width:40px;flex:none;color:var(--sec);font-size:11px;padding-top:2px}
+.row>.lang{align-self:flex-start}
+.past{opacity:.55}
+.strip{display:flex;align-items:center;gap:10px;margin:0 16px 8px;padding:8px 10px;border-radius:8px;background:var(--fill)}
+.strip .ic{color:var(--sec)}.strip span:nth-child(2){flex:1}
+.big{display:inline-block;width:290px;padding:8px;border-radius:7px;background:var(--ctl);color:var(--text);margin-top:8px}
+.big.pri{background:#0a6cff;color:#fff}
+.tog{display:flex;padding:4px 7px;border-radius:6px;background:var(--ctl)}.head .tog .ic{width:14px;height:14px;color:var(--sec)}.tog.on{background:var(--sel)}.head .tog.on .ic{color:var(--accent)}
+.find{display:flex;align-items:center;gap:8px;margin:0 16px 6px;padding:6px 10px;border-radius:7px;background:var(--ctl)}.find .ic{color:var(--sec);width:14px;height:14px}.find span{flex:1}.ph{color:var(--sec)}
+.opts{display:flex;justify-content:space-between;margin:0 16px 4px;font-size:11px;color:var(--sec)}
+.hit{font-size:11px;color:var(--sec);margin-top:3px}mark{background:#ffcc0055;color:var(--text);border-radius:3px;padding:0 2px}
+.fl{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.chip{background:var(--sel);color:var(--accent);border-radius:9px;padding:1px 8px}
+.pop{margin:2px 16px 8px;width:330px;background:var(--side);border:1px solid var(--line);border-radius:10px;padding:10px 12px;box-shadow:0 6px 20px #0004;font-size:12px}
+.pop .g{color:var(--sec);font-size:11px;margin:8px 0 4px}.pop .g:first-child{margin-top:0}
+.pop .o{display:flex;gap:6px;flex-wrap:wrap}.pop .o span{background:var(--ctl);border-radius:6px;padding:3px 9px}.pop .o .on{background:var(--sel);color:var(--accent)}
+.pop .in{background:var(--ctl);border-radius:6px;padding:4px 9px}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="wave" viewBox="0 0 16 16"><path d="M2 7v2M5 4.5v7M8 2v12M11 5v6M14 7v2"/></symbol>
+<symbol id="cal" viewBox="0 0 16 16"><path d="M2.5 3.5h11v10h-11zM2.5 6.5h11M5 2v2M11 2v2"/></symbol>
+<symbol id="doc" viewBox="0 0 16 16"><path d="M4 2h5l3 3v9H4zM6 8h4M6 11h4"/></symbol>
+<symbol id="star" viewBox="0 0 16 16"><path d="M8 2l1.5 4.5L14 8l-4.5 1.5L8 14l-1.5-4.5L2 8l4.5-1.5z"/></symbol>
+<symbol id="lock" viewBox="0 0 16 16"><path d="M4 7h8v6H4zM5.5 7V5a2.5 2.5 0 015 0v2"/></symbol>
+<symbol id="home" viewBox="0 0 16 16"><path d="M2 8l6-5 6 5M4 7v6h8V7"/></symbol>
+<symbol id="dot" viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" rx="3"/></symbol>
+<symbol id="trash" viewBox="0 0 16 16"><path d="M3 4.5h10M6 4V2.5h4V4M4.5 4.5l.5 9h6l.5-9"/></symbol>
+<symbol id="x" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M6 6l4 4M10 6l-4 4"/></symbol>
+<symbol id="mag" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></symbol>
+</defs></svg>
+<main>
+<h1>Calendar becomes Meetings</h1>
+<p>No new sidebar item. The Calendar tab gets a new name, is always there, and has a small search button for recordings. Sample data; icons are approximate.</p>
+<h2>1. Schedule: what Calendar shows today</h2>
+<p>The day list does not change. The only addition is a small search button next to Record.</p>
+<div class="scroll"><div class="win short"><nav class="side"><div class="nav"><svg><use href="#home"/></svg>Home</div><div class="nav"><svg><use href="#dot"/></svg>Inbox</div><div class="nav"><svg><use href="#dot"/></svg>Targets</div><div class="nav"><svg><use href="#dot"/></svg>Workbench</div><div class="nav"><svg><use href="#dot"/></svg>Automations</div><div class="nav on"><svg><use href="#cal"/></svg>Meetings</div><div class="nav"><svg><use href="#dot"/></svg>Chats</div></nav><section class="list" style="flex:1;border:0"><div class="head"><svg class="ic"><use href="#cal"/></svg><b>Meetings</b><span class="tog" title="Search recordings"><svg class="ic"><use href="#mag"/></svg></span><span class="btn">Record ▾</span></div><div class="rows"><div class="past"><div class="day">Yesterday</div><div class="row"><div class="time">16:00</div><div class="m">Weekly sync<div class="sub">30 min · 6 people</div></div><span class="lang">1 rec</span></div></div><div class="day">Today</div><div class="row"><div class="time">11:00</div><div class="m">Acme launch review<div class="sub">45 min · 4 people</div></div><span class="lang">1 rec</span></div><div class="row"><div class="time">15:00</div><div class="m">Planning<div class="sub">1 h · 5 people</div></div></div><div class="day">Tomorrow</div><div class="row"><div class="time">10:00</div><div class="m">One-on-one<div class="sub">30 min · 2 people</div></div></div></div></section></div></div>
+<h2>2. Search is open, nothing typed: all recordings, newest first</h2>
+<p>The search button is lit. Pressing it again, or Esc, goes back to the schedule. A row opens the same recording screen as today.</p>
+<div class="scroll"><div class="win "><nav class="side"><div class="nav"><svg><use href="#home"/></svg>Home</div><div class="nav"><svg><use href="#dot"/></svg>Inbox</div><div class="nav"><svg><use href="#dot"/></svg>Targets</div><div class="nav"><svg><use href="#dot"/></svg>Workbench</div><div class="nav"><svg><use href="#dot"/></svg>Automations</div><div class="nav on"><svg><use href="#cal"/></svg>Meetings</div><div class="nav"><svg><use href="#dot"/></svg>Chats</div></nav><section class="list"><div class="head"><svg class="ic"><use href="#cal"/></svg><b>Meetings</b><span class="tog on" title="Search recordings"><svg class="ic"><use href="#mag"/></svg></span><span class="btn">Record ▾</span></div><div class="find"><svg class="ic"><use href="#mag"/></svg><span class="ph">Word, person or title</span><svg class="ic"><use href="#x"/></svg></div><div class="opts"><span class="fl"><span>Filter ▾</span></span><span class="link">Ask AI ↗</span></div><div class="rows"><div class="day">Today</div><div class="row on"><svg class="ic"><use href="#wave"/></svg><div class="m">Acme launch review<div class="sub">14 May 2026 at 11:00 · 42m 10s <span class="lang">EN 38</span></div></div><div class="badges"><svg class="ic"><use href="#doc"/></svg><svg class="ic p"><use href="#star"/></svg></div></div><div class="row"><svg class="ic"><use href="#wave"/></svg><div class="m">Voice note about pricing<div class="sub">14 May 2026 at 09:12 · 3m 05s <span class="lang">EN 3</span></div></div><div class="badges"><svg class="ic"><use href="#lock"/></svg></div></div><div class="day">Yesterday</div><div class="row"><svg class="ic"><use href="#wave"/></svg><div class="m">Hiring debrief<div class="sub"><svg class="ic"><use href="#cal"/></svg>Weekly sync</div><div class="sub">13 May 2026 at 16:30 · 28m 44s <span class="lang">EN 21</span><span class="lang">RU 7</span></div></div><div class="badges"><svg class="ic p"><use href="#star"/></svg></div></div><div class="day">Thursday, 7 May</div><div class="row"><svg class="ic"><use href="#wave"/></svg><div class="m">Design walkthrough<div class="sub">7 May 2026 at 14:00 · 55m 02s <span class="lang">EN 52</span></div></div><div class="badges"><svg class="ic"><use href="#doc"/></svg><svg class="ic p"><use href="#star"/></svg></div></div></div></section><section class="det"><div class="tools"><b>Acme launch review</b><span class="btn">Private ○</span><span class="btn">Export ▾</span><svg class="ic"><use href="#trash"/></svg><svg class="ic"><use href="#x"/></svg></div>
+<div class="sub">Linked to <span class="link">Acme launch review</span> · 14 May 2026 at 11:00 · 42m 10s</div>
+<div class="seg"><span class="on">Recap</span><span>Notes</span><span>Transcript</span><span>Chat</span></div>
+<h3>Summary</h3>The team agreed to launch on Tuesday and to keep the old page for one more week.
+<h3>Decisions</h3><ul><li>Launch moves to Tuesday.</li><li>The old page stays for one week.</li></ul>
+<h3>Action items</h3><ul><li>Update the release notes.</li></ul></section></div></div>
+<h2>3. Typing filters the list</h2>
+<p>Plain search on this Mac, no AI. It looks in the title, the transcript, the notes, the speakers and the people of the meeting. Each row shows where it matched. Private recordings are found too.</p>
+<div class="scroll"><div class="win short"><nav class="side"><div class="nav"><svg><use href="#home"/></svg>Home</div><div class="nav"><svg><use href="#dot"/></svg>Inbox</div><div class="nav"><svg><use href="#dot"/></svg>Targets</div><div class="nav"><svg><use href="#dot"/></svg>Workbench</div><div class="nav"><svg><use href="#dot"/></svg>Automations</div><div class="nav on"><svg><use href="#cal"/></svg>Meetings</div><div class="nav"><svg><use href="#dot"/></svg>Chats</div></nav><section class="list" style="flex:1;border:0"><div class="head"><svg class="ic"><use href="#cal"/></svg><b>Meetings</b><span class="tog on" title="Search recordings"><svg class="ic"><use href="#mag"/></svg></span><span class="btn">Record ▾</span></div><div class="find"><svg class="ic"><use href="#mag"/></svg><span>launch</span><svg class="ic"><use href="#x"/></svg></div><div class="opts"><span class="fl"><span>Filter ▾</span></span><span class="link">Ask AI ↗</span></div><div class="rows"><div class="day">Today</div><div class="row"><svg class="ic"><use href="#wave"/></svg><div class="m"><div>Acme <mark>launch</mark> review</div><div class="sub">14 May 2026 at 11:00 · 42m 10s</div><div class="hit">…so the <mark>launch</mark> moves to Tuesday, and the old page stays…</div></div></div><div class="day">Thursday, 7 May</div><div class="row"><svg class="ic"><use href="#wave"/></svg><div class="m"><div>Design walkthrough</div><div class="sub">7 May 2026 at 14:00 · 55m 02s</div><div class="hit">Notes: check the <mark>launch</mark> banner on small screens</div></div></div></div></section></div></div>
+<h2>4. Filter</h2>
+<p>One button, everything inside it. What is on shows as chips next to the button; × removes one. Filters work with the typed text, or without it. Person suggests names from speakers and meeting people.</p>
+<div class="scroll"><div class="win" style="height:390px"><nav class="side"><div class="nav"><svg><use href="#home"/></svg>Home</div><div class="nav"><svg><use href="#dot"/></svg>Inbox</div><div class="nav"><svg><use href="#dot"/></svg>Targets</div><div class="nav"><svg><use href="#dot"/></svg>Workbench</div><div class="nav"><svg><use href="#dot"/></svg>Automations</div><div class="nav on"><svg><use href="#cal"/></svg>Meetings</div><div class="nav"><svg><use href="#dot"/></svg>Chats</div></nav><section class="list" style="flex:1;border:0"><div class="head"><svg class="ic"><use href="#cal"/></svg><b>Meetings</b><span class="tog on" title="Search recordings"><svg class="ic"><use href="#mag"/></svg></span><span class="btn">Record ▾</span></div><div class="find"><svg class="ic"><use href="#mag"/></svg><span class="ph">Word, person or title</span><svg class="ic"><use href="#x"/></svg></div><div class="opts"><span class="fl"><span>Filter ▾</span><span class="chip">Last 30 days ×</span><span class="chip">Anna Smith ×</span></span><span class="link">Ask AI ↗</span></div><div class="pop"><div class="g">When</div><div class="o"><span>Any time</span><span>7 days</span><span class="on">30 days</span><span>Pick a day…</span></div>
+<div class="g">Person</div><div class="in">Anna Smith</div>
+<div class="g">Only</div><div class="o"><span>With notes</span><span>With recap</span><span>No meeting</span><span>Private</span></div></div><div class="rows"><div class="day">Today</div><div class="row"><svg class="ic"><use href="#wave"/></svg><div class="m"><div>Acme launch review</div><div class="sub">14 May 2026 at 11:00 · 42m 10s</div></div></div></div></section></div></div>
+<h2>5. Nothing found</h2>
+<p>Ask AI opens the normal chat with the text already in the composer. Private recordings stay closed to it.</p>
+<div class="scroll"><div class="win short"><nav class="side"><div class="nav"><svg><use href="#home"/></svg>Home</div><div class="nav"><svg><use href="#dot"/></svg>Inbox</div><div class="nav"><svg><use href="#dot"/></svg>Targets</div><div class="nav"><svg><use href="#dot"/></svg>Workbench</div><div class="nav"><svg><use href="#dot"/></svg>Automations</div><div class="nav on"><svg><use href="#cal"/></svg>Meetings</div><div class="nav"><svg><use href="#dot"/></svg>Chats</div></nav><section class="list" style="flex:1;border:0"><div class="head"><svg class="ic"><use href="#cal"/></svg><b>Meetings</b><span class="tog on" title="Search recordings"><svg class="ic"><use href="#mag"/></svg></span><span class="btn">Record ▾</span></div><div class="find"><svg class="ic"><use href="#mag"/></svg><span>what we decided about pricing</span><svg class="ic"><use href="#x"/></svg></div><div class="opts"><span class="fl"><span>Filter ▾</span></span><span class="link">Ask AI ↗</span></div><div class="empty"><b style="color:var(--text)">No recordings match</b><br>Try fewer words, or ask the chat.<br><span class="btn" style="display:inline-block;margin-top:10px;color:var(--text)">Ask AI</span></div></section></div></div>
+<h2>6. No calendar, but there are recordings</h2>
+<p>There is no schedule to show, so the recordings are the list, with a Connect line on top. The search button opens the same search field.</p>
+<div class="scroll"><div class="win "><nav class="side"><div class="nav"><svg><use href="#home"/></svg>Home</div><div class="nav"><svg><use href="#dot"/></svg>Inbox</div><div class="nav"><svg><use href="#dot"/></svg>Targets</div><div class="nav"><svg><use href="#dot"/></svg>Workbench</div><div class="nav"><svg><use href="#dot"/></svg>Automations</div><div class="nav on"><svg><use href="#cal"/></svg>Meetings</div><div class="nav"><svg><use href="#dot"/></svg>Chats</div></nav><section class="list" style="flex:1;border:0"><div class="head"><svg class="ic"><use href="#cal"/></svg><b>Meetings</b><span class="tog" title="Search recordings"><svg class="ic"><use href="#mag"/></svg></span><span class="btn">Record ▾</span></div><div class="strip"><svg class="ic"><use href="#cal"/></svg><span>Connect a calendar to see your meetings here.</span><span class="btn">Connect ▾</span></div><div class="rows"><div class="day">Today</div><div class="row"><svg class="ic"><use href="#wave"/></svg><div class="m">Acme launch review<div class="sub">14 May 2026 at 11:00 · 42m 10s <span class="lang">EN 38</span></div></div><div class="badges"><svg class="ic"><use href="#doc"/></svg><svg class="ic p"><use href="#star"/></svg></div></div><div class="row"><svg class="ic"><use href="#wave"/></svg><div class="m">Voice note about pricing<div class="sub">14 May 2026 at 09:12 · 3m 05s <span class="lang">EN 3</span></div></div><div class="badges"><svg class="ic"><use href="#lock"/></svg></div></div><div class="day">Yesterday</div><div class="row"><svg class="ic"><use href="#wave"/></svg><div class="m">Hiring debrief<div class="sub"><svg class="ic"><use href="#cal"/></svg>Weekly sync</div><div class="sub">13 May 2026 at 16:30 · 28m 44s <span class="lang">EN 21</span><span class="lang">RU 7</span></div></div><div class="badges"><svg class="ic p"><use href="#star"/></svg></div></div><div class="day">Thursday, 7 May</div><div class="row"><svg class="ic"><use href="#wave"/></svg><div class="m">Design walkthrough<div class="sub">7 May 2026 at 14:00 · 55m 02s <span class="lang">EN 52</span></div></div><div class="badges"><svg class="ic"><use href="#doc"/></svg><svg class="ic p"><use href="#star"/></svg></div></div></div></section></div></div>
+<h2>7. No calendar and no recordings</h2>
+<p>The connect screen that exists today, now reachable from the sidebar, with Record in the header.</p>
+<div class="scroll"><div class="win short"><nav class="side"><div class="nav"><svg><use href="#home"/></svg>Home</div><div class="nav"><svg><use href="#dot"/></svg>Inbox</div><div class="nav"><svg><use href="#dot"/></svg>Targets</div><div class="nav"><svg><use href="#dot"/></svg>Workbench</div><div class="nav"><svg><use href="#dot"/></svg>Automations</div><div class="nav on"><svg><use href="#cal"/></svg>Meetings</div><div class="nav"><svg><use href="#dot"/></svg>Chats</div></nav><section class="list" style="flex:1;border:0"><div class="head"><svg class="ic"><use href="#cal"/></svg><b>Meetings</b><span class="btn">Record ▾</span></div><div class="empty"><b style="color:var(--text)">Connect a calendar</b><br>Your meetings show here once a calendar is connected.<br>You can record without one.<br><br><span class="big pri">Connect Google Calendar</span><br><span class="big">Connect iCloud / CalDAV / ICS calendar</span></div></section></div></div>
+</main>
+</body>
+</html>

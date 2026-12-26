@@ -22,7 +22,7 @@ action: nav:calendar
 
 A private recording is transcribed on your Mac like any other, and saved without a recap or chapters. Where an AI action would be, the recording shows **Private recording — not sent to AI**: no **Generate recap**, chapters, **Follow-up draft**, notes **Generate** or **Chat**.
 
-The assistant never finds it either: chat search, knowledge search, ideas, Catch Up and Memory skip it. Linking it to a calendar event does not copy its text into the event's recap. Another, regular recording of the same event doesn't pass the private one's recap to its chat.
+The assistant never finds it either: chat search, knowledge search, ideas, Catch Up and Memory skip it. Your own search in **Meetings** does find it, also with the **Private** filter. Linking it to a calendar event does not copy its text into the event's recap. Another, regular recording of the same event doesn't pass the private one's recap to its chat.
 
 On the event's page, a recap made from a private recording still shows. Where **Re-generate** would be, it says **Private recording — not sent to AI**. Its action items have no **+ to notes**, and **Recap from text** is off.
 

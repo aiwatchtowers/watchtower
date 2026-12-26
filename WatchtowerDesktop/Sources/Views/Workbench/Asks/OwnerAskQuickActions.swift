@@ -1,4 +1,5 @@
 import AppKit
+import DesignKit
 import SwiftUI
 import WatchtowerCore
 import ChatUI
@@ -139,22 +140,6 @@ struct OwnerAskQuickActions: View {
     /// by navigation would surface as a failed answer.
     private func send(_ answer: OwnerAskAnswer) {
         Task { await vm.answerQuick(ask, with: answer) }
-    }
-}
-
-/// Proposes at most `maxWidth` to its one child, even when its own
-/// proposal is unspecified.
-private struct CappedWidth: Layout {
-    let maxWidth: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let child = subviews.first else { return .zero }
-        let width = min(proposal.width ?? .infinity, maxWidth)
-        return child.sizeThatFits(ProposedViewSize(width: width, height: proposal.height))
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
 

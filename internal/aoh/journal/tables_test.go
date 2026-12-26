@@ -394,7 +394,7 @@ func TestAOH03_NothingPrivateOrWorkbenchJournalled(t *testing.T) {
 		"projects", "owner_asks", "agent_session_tombstones", "coach_proposals", "permission_requests",
 		"session_messages", "session_outside_touches", "instruction_chat_lines", "instruction_suggestions",
 		// transcripts and audio (MEETPRIV)
-		"meeting_transcripts", "pending_transcripts", "transcripts_fts",
+		"meeting_transcripts", "pending_transcripts", "transcripts_fts", "transcripts_prefix_fts",
 		// knowledge links
 		"doc_links",
 		// each host's own ledgers

@@ -1505,6 +1505,38 @@ BEGIN
     WHERE NEW.transcript_text != '';
 END;
 
+-- Unstemmed words of the same transcripts, for the Meetings tab's search of
+-- half-typed words (migration 00260). Contentless: rowid =
+-- meeting_transcripts.id, no text can be read back; "ё" is indexed as "е".
+-- M* keeps combining marks (Hindi, pointed Hebrew) inside a word.
+-- owner-only: includes private recordings; no Go reader (MEETPRIV-02)
+CREATE VIRTUAL TABLE IF NOT EXISTS transcripts_prefix_fts USING fts5(
+    text, content='', contentless_delete=1, detail=none,
+    tokenize="unicode61 remove_diacritics 2 categories 'L* N* Co M*'"
+);
+
+CREATE TRIGGER IF NOT EXISTS meeting_transcripts_prefix_ai AFTER INSERT ON meeting_transcripts
+WHEN NEW.transcript_text != ''
+BEGIN
+    DELETE FROM transcripts_prefix_fts WHERE rowid = NEW.id;
+    INSERT INTO transcripts_prefix_fts(rowid, text)
+    VALUES (NEW.id, replace(replace(NEW.transcript_text, 'ё', 'е'), 'Ё', 'Е'));
+END;
+
+CREATE TRIGGER IF NOT EXISTS meeting_transcripts_prefix_ad AFTER DELETE ON meeting_transcripts
+BEGIN
+    DELETE FROM transcripts_prefix_fts WHERE rowid = OLD.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS meeting_transcripts_prefix_au AFTER UPDATE OF transcript_text ON meeting_transcripts
+WHEN OLD.transcript_text != NEW.transcript_text
+BEGIN
+    DELETE FROM transcripts_prefix_fts WHERE rowid = OLD.id;
+    INSERT INTO transcripts_prefix_fts(rowid, text)
+    SELECT NEW.id, replace(replace(NEW.transcript_text, 'ё', 'е'), 'Ё', 'Е')
+    WHERE NEW.transcript_text != '';
+END;
+
 -- Voice registry (migration 00080, spec
 -- docs/superpowers/specs/2026-09-28-voice-registry-design.md): voice_prints
 -- is one row per known person, learned from manual speaker renames in the

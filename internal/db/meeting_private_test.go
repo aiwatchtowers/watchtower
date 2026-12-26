@@ -1,8 +1,12 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io/fs"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -350,4 +354,38 @@ func TestMeetPriv01_InsertStoresPrivate(t *testing.T) {
 	tr, err := d.GetMeetingTranscript(id)
 	require.NoError(t, err)
 	assert.True(t, tr.Private)
+}
+
+// TestMeetPriv02_NoGoReaderOfThePrefixIndex pins transcripts_prefix_fts as
+// owner-only: it holds the words of private recordings too, and Go's readers
+// feed prompts, so no Go code names it. The one allowed file only lists it as
+// a table the always-on hub never ships.
+func TestMeetPriv02_NoGoReaderOfThePrefixIndex(t *testing.T) {
+	const allowed = "internal/aoh/journal/tables.go"
+	root := repoRootForOwnerScan(t)
+	repo, err := os.OpenRoot(root)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = repo.Close() })
+	read := 0
+	for _, dir := range []string{"internal", "cmd"} {
+		err := fs.WalkDir(repo.FS(), dir, func(path string, e fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if e.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			body, err := fs.ReadFile(repo.FS(), path)
+			if err != nil {
+				return err
+			}
+			read++
+			if path != allowed && bytes.Contains(bytes.ToLower(body), []byte("transcripts_prefix_fts")) {
+				t.Errorf("%s names transcripts_prefix_fts: it includes private recordings, use SearchTranscripts (MEETPRIV-02)", path)
+			}
+			return nil
+		})
+		require.NoError(t, err, "walking %s", dir)
+	}
+	require.GreaterOrEqual(t, read, searchIdxScanMinFiles, "wrong root %q?", root)
 }

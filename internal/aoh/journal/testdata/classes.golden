@@ -239,6 +239,7 @@ track_retry_digests	Journal
 track_states	Journal
 tracks	JournalOwner
 transcripts_fts	Never
+transcripts_prefix_fts	Never
 user_analyses	Journal
 user_checkpoints	HostLocal
 user_interactions	Journal

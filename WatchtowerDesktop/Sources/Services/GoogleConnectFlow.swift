@@ -37,8 +37,36 @@ final class GoogleConnectFlow {
     /// `isRunning` anyway, and let the in-flight Task launch the OAuth
     /// subprocess completely uncancellably — worse, the reset `isRunning`
     /// let a second `connect()` start a second, PARALLEL OAuth flow (N1).
-    private var connectTask: Task<Void, Never>?
+    private(set) var connectTask: Task<Void, Never>?
+    /// What a sign-in asks for: the selected services not connected when it starts.
+    private struct Wanted {
+        let calendar: Bool
+        let gmail: Bool
+    }
+
+    /// Of the run in `connectTask`.
+    @ObservationIgnored private var wanted: Wanted?
+    /// The last daemon restart a sign-in asked for.
+    @ObservationIgnored private(set) var restartTask: Task<Void, Never>?
     private var dbPool: DatabasePool?
+    /// Called after each sign-in, however it ended: a cancelled one may have
+    /// saved its account first. Injected by AppState, which outlives the tab.
+    @ObservationIgnored var onSignInEnded: (() async -> Void)?
+
+    /// A test gives a stand-in CLI and a daemon that is not restarted.
+    @ObservationIgnored private let cliPath: () -> String?
+    @ObservationIgnored private let restartDaemon: @Sendable () async -> Void
+    @ObservationIgnored private let loginEnvironment: @Sendable () async -> [String: String]
+
+    init(
+        cliPath: @escaping () -> String? = Constants.findCLIPath,
+        restartDaemon: @escaping @Sendable () async -> Void = { await DaemonManager.restartLoggingQueued() },
+        loginEnvironment: @escaping @Sendable () async -> [String: String] = { await Constants.resolvedEnvironmentAsync() }
+    ) {
+        self.cliPath = cliPath
+        self.restartDaemon = restartDaemon
+        self.loginEnvironment = loginEnvironment
+    }
 
     var fullyConnected: Bool { calendar.isConnected && gmail.isConnected }
 
@@ -92,13 +120,14 @@ final class GoogleConnectFlow {
     /// the whole selection.
     func connect() {
         guard !isRunning, hasSelection else { return }
-        guard let cliPath = Constants.findCLIPath() else {
+        guard let cliPath = self.cliPath() else {
             error = "Watchtower CLI not found"
             return
         }
 
-        let wantCalendar = includeCalendar && !calendar.isConnected
-        let wantGmail = includeGmail && !gmail.isConnected
+        let wanted = Wanted(
+            calendar: includeCalendar && !calendar.isConnected, gmail: includeGmail && !gmail.isConnected)
+        self.wanted = wanted
 
         isRunning = true
         error = nil
@@ -116,7 +145,7 @@ final class GoogleConnectFlow {
                 accounts = []
             }
 
-            let environment = await Constants.resolvedEnvironmentAsync()
+            let environment = await loginEnvironment()
 
             // cancel() may also have fired during the DB read or the
             // environment await above — the only await points before the
@@ -129,7 +158,7 @@ final class GoogleConnectFlow {
             // loginProcess is set and terminates the live process instead.
             guard !Task.isCancelled else { return }
 
-            let args = Self.connectArgs(accounts: accounts, wantCalendar: wantCalendar, wantGmail: wantGmail)
+            let args = Self.connectArgs(accounts: accounts, wantCalendar: wanted.calendar, wantGmail: wanted.gmail)
 
             let process = Process()
             process.executableURL = URL(fileURLWithPath: cliPath)
@@ -139,23 +168,7 @@ final class GoogleConnectFlow {
             self.loginProcess = process
 
             let result = await Self.runProcess(process)
-            self.loginProcess = nil
-            self.connectTask = nil
-
-            // A cancelled attempt (cancel() already reset isRunning/
-            // loginProcess and, if the process had started, terminated it —
-            // result here is just that termination's exit code, e.g.
-            // SIGTERM) must never reach finishConnect: it restarts the daemon
-            // and would stomp isRunning back to false a second
-            // time on top of whatever a subsequent connect() attempt set it to.
-            guard !Task.isCancelled else { return }
-
-            await self.finishConnect(
-                exitCode: result.exitCode,
-                stderr: result.stderr,
-                wantCalendar: wantCalendar,
-                wantGmail: wantGmail
-            )
+            await self.finishConnect(exitCode: result.exitCode, stderr: result.stderr, wanted: wanted)
         }
     }
 
@@ -165,7 +178,18 @@ final class GoogleConnectFlow {
         // pre-launch DB-read window (see connectTask's doc comment above),
         // not the process-termination below, which only covers the case
         // where a process already exists.
-        connectTask?.cancel()
+        if let run = connectTask, let wanted {
+            run.cancel()
+            // Once the CLI is gone, from a task that is not cancelled. The CLI
+            // may have saved the account first: that is a finished connect.
+            // `isRunning` and `error` may be a newer run's by then.
+            Task {
+                await run.value
+                await readStatus()
+                restartDaemonIfConnected(wanted)
+                await onSignInEnded?()
+            }
+        }
         connectTask = nil
         if let process = loginProcess, process.isRunning {
             process.terminate()
@@ -174,28 +198,44 @@ final class GoogleConnectFlow {
         isRunning = false
     }
 
-    private func finishConnect(exitCode: Int32, stderr: String, wantCalendar: Bool, wantGmail: Bool) async {
-        // Await the DB-derived status directly (not the fire-and-forget
-        // refresh()) so the error/restart decisions below see exactly what
-        // the CLI just wrote — trust the DB, no Swift-side flag inference.
-        await calendar.checkStatusAsync()
-        await gmail.checkStatusAsync()
+    /// The end of a run nobody cancelled. A cancelled one writes nothing: its
+    /// handles, `isRunning` and `error` were reset by `cancel()`, and may belong
+    /// to a newer run. The handles stay until the reads are over, so that a
+    /// Cancel meanwhile still finds this run.
+    private func finishConnect(exitCode: Int32, stderr: String, wanted: Wanted) async {
+        guard !Task.isCancelled else { return }
+        await readStatus()
+        guard !Task.isCancelled else { return }
+        loginProcess = nil
+        connectTask = nil
 
         if exitCode == 15 || exitCode == 9 {
             // SIGTERM/SIGKILL — user cancelled
         } else if exitCode != 0 {
             error = stderr.isEmpty ? "Login failed (exit \(exitCode))" : String(stderr.prefix(200))
-        } else if (wantCalendar && !calendar.isConnected) || (wantGmail && !gmail.isConnected) {
+        } else if (wanted.calendar && !calendar.isConnected) || (wanted.gmail && !gmail.isConnected) {
             // CLI exits 0 on a partial grant — surface what's still missing.
             error = "Some access wasn't granted — approve it on Google's consent screen and retry."
         }
-        // On any granted service (even a partial grant), restart the daemon:
-        // syncers are wired only at daemon startup, and a restart runs an
-        // immediate sync + AI pipeline cycle so data shows up right away.
-        if (wantCalendar && calendar.isConnected) || (wantGmail && gmail.isConnected) {
-            Task { await DaemonManager.restartLoggingQueued() }
-        }
+        restartDaemonIfConnected(wanted)
         isRunning = false
+        await onSignInEnded?()
+    }
+
+    /// Awaits the DB-derived status (not the fire-and-forget `refresh()`), so
+    /// what follows sees exactly what the CLI just wrote — trust the DB, no
+    /// Swift-side flag inference.
+    private func readStatus() async {
+        await calendar.checkStatusAsync()
+        await gmail.checkStatusAsync()
+    }
+
+    /// On any granted service (even a partial grant), restarts the daemon:
+    /// syncers are wired only at daemon startup, and a restart runs an
+    /// immediate sync + AI pipeline cycle so data shows up right away.
+    private func restartDaemonIfConnected(_ wanted: Wanted) {
+        guard (wanted.calendar && calendar.isConnected) || (wanted.gmail && gmail.isConnected) else { return }
+        restartTask = Task { await restartDaemon() }
     }
 
     /// Runs a pre-configured Process, draining stdout and stderr concurrently (`ProcessPipes`, SB3).
