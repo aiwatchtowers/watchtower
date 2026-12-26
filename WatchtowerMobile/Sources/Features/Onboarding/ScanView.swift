@@ -97,6 +97,11 @@ final class QRScannerController: UIViewController, AVCaptureMetadataOutputObject
     /// `startRunning` blocks, so the session runs off the main thread.
     private let sessionQueue = DispatchQueue(label: "WatchtowerMobile.QRScanner")
     private var preview: AVCaptureVideoPreviewLayer?
+    private var camera: AVCaptureDevice?
+    /// Turns the preview with the device while the scanner is on screen: the
+    /// iPhone Duo's inner display ignores the portrait lock.
+    private var rotation: AVCaptureDevice.RotationCoordinator?
+    private var rotationObservation: NSKeyValueObservation?
     private var delivered = false
     private static let logger = Logger(subsystem: "WatchtowerMobile", category: "QRScanner")
 
@@ -124,6 +129,7 @@ final class QRScannerController: UIViewController, AVCaptureMetadataOutputObject
         layer.videoGravity = .resizeAspectFill
         view.layer.addSublayer(layer)
         preview = layer
+        self.camera = camera
     }
 
     override func viewDidLayoutSubviews() {
@@ -133,14 +139,44 @@ final class QRScannerController: UIViewController, AVCaptureMetadataOutputObject
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        startFollowingRotation()
         let session = session
         sessionQueue.async { session.startRunning() }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        stopFollowingRotation()
         let session = session
         sessionQueue.async { session.stopRunning() }
+    }
+
+    private func startFollowingRotation() {
+        guard let camera, let preview else { return }
+        let coordinator = AVCaptureDevice.RotationCoordinator(device: camera, previewLayer: preview)
+        rotation = coordinator
+        rotationObservation = coordinator.observe(
+            \.videoRotationAngleForHorizonLevelPreview,
+            options: [.initial, .new]
+        ) { [weak self] _, _ in
+            Task { @MainActor in self?.applyPreviewRotation() }
+        }
+    }
+
+    private func stopFollowingRotation() {
+        rotationObservation?.invalidate()
+        rotationObservation = nil
+        rotation = nil
+    }
+
+    /// Reads the coordinator's current angle, so a late notification cannot
+    /// put an old one back.
+    private func applyPreviewRotation() {
+        guard let angle = rotation?.videoRotationAngleForHorizonLevelPreview,
+              let connection = preview?.connection,
+              connection.isVideoRotationAngleSupported(angle)
+        else { return }
+        connection.videoRotationAngle = angle
     }
 
     nonisolated func metadataOutput(
