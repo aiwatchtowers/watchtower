@@ -148,7 +148,7 @@ final class ChatMessageMenuPhoneTests: WatchmanBranchHarness {
 
     // MARK: - Messages
 
-    private static let tall = (1...14).map { "Line \($0) of the last answer." }.joined(separator: "\n\n")
+    private static let tall = (1...13).map { "Line \($0) of the last answer." }.joined(separator: "\n\n")
 
     /// Takes the end of the feed, so what is over it has room for a menu under it. Its own target is not the one a test
     /// presses: `text#0` for a reply, `own` for the owner's message.
