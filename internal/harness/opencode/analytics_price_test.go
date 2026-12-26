@@ -99,11 +99,14 @@ func TestOpenCodeAnalyticsSplitOfMixedModels(t *testing.T) {
 		pricedMsg("msg_5", 50, "", "claude-opus-4-6", "16", out),     // no provider named
 		pricedMsg("msg_6", 60, "ollama", "local-model", "0", out),
 		pricedMsg("msg_7", 70, "anthropic", "claude-opus-4-6", "", out),
-		pricedMsg("msg_8", 80, "anthropic", "claude-opus-4-6", "32", tokensOf(100, -50, 0, 0, 0)), // no usage of any answer
+		pricedMsg("msg_8", 80, "anthropic", "claude-opus-4-6", "32", tokensOf(1000, -50, 0, 0, 0)),  // no usage of any answer
+		pricedMsg("msg_9", 90, "anthropic", "claude-opus-4-6", "64", tokensOf(1000, -50, 60, 0, 0)), // nor is this, with a sum above 0
+		pricedMsg("msg_a", 100, "anthropic", "claude-opus-4-6", "-128", out),                        // no cost
+		pricedMsg("msg_b", 110, "", "anthropic/claude-opus-4-6", "256", out),                        // no provider named
 	)
-	assert.InDelta(t, 63, ov.Totals.CostUSD, 1e-9)
+	assert.InDelta(t, 383, ov.Totals.CostUSD, 1e-9)
 	assert.InDelta(t, 3, ov.Spend.Categories.Output, 1e-9)
-	assert.InDelta(t, 60, ov.Spend.Categories.NotMeasured, 1e-9)
+	assert.InDelta(t, 380, ov.Spend.Categories.NotMeasured, 1e-9)
 }
 
 // Reasoning is in the stored output already: it weighs once.
@@ -133,6 +136,7 @@ func TestListPriceModel(t *testing.T) {
 		"claude-opus-4-6":                      "",
 		"unknown":                              "",
 		"/claude-opus-4-6":                     "",
+		"/anthropic/claude-opus-4-6":           "", // an export without a provider
 		"anthropic/":                           "",
 		"":                                     "",
 	} {

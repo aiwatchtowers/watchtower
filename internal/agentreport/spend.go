@@ -664,9 +664,7 @@ func (w *spendWalk) charge(d *DaySpend, e agentlogdb.AgentReportEvent, c *compos
 		model = w.listed(model)
 	}
 	r, known := pricing.Rates(model)
-	// A count or a cost below zero is no answer's usage: split by it, a part
-	// would be negative and the others above the call's cost.
-	if !known || min(cost, float64(min(e.InputTokens, e.OutputTokens, e.CacheReadTokens, e.CacheWrite5mTokens, e.CacheWrite1hTokens))) < 0 {
+	if !known {
 		d.Categories.NotMeasured += cost
 		return
 	}
