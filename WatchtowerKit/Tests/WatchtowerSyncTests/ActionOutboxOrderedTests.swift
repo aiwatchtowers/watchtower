@@ -1252,6 +1252,28 @@ final class ActionOutboxOrderedTests: XCTestCase {
         XCTAssertEqual(row.result, final.result)
     }
 
+    /// The sent row may carry the echo's own version (the first save's reply was lost): the sweep sends no delete for a
+    /// start the hub answered, or it would take the hub's echo away.
+    func testTheSweepSendsNoDeleteForAnAnsweredWatchmanStart() async throws {
+        let phone = try await makePhone()
+        let one = try await insert(phone, kind: .watchmanStart)
+        _ = try await phone.outbox.flush()
+        let received = echo(one.id, seq: 1, status: .received)
+        try await hubWrites(phone, received)
+        try await phone.outbox.applyEcho(received)
+        let written = try await current(phone, try wire(phone, 1))
+        try phone.store.markRewritten(actionID: one.id, recordSeq: XCTUnwrap(written?.recordSeq), at: base)
+        phone.advance(by: day + 1)
+
+        let swept = try await phone.outbox.sweepSilentPending()
+
+        XCTAssertEqual(swept, [one.id])
+        let deletes = await phone.recorder.conditionalDeletes
+        XCTAssertTrue(deletes.isEmpty)
+        let kept = try await current(phone, try wire(phone, 1))
+        XCTAssertNotNil(kept, "the hub's echo stays")
+    }
+
     /// A start nobody answered whose delete is refused may still be read by the hub: it waits for the next sweep.
     func testAnUnansweredWatchmanStartIsNotListedOnARefusedDelete() async throws {
         let phone = try await makePhone()
@@ -1270,7 +1292,7 @@ final class ActionOutboxOrderedTests: XCTestCase {
 
     // MARK: - Retry and Dismiss
 
-    /// #3675: Retry never starts a second session: refused once the hub answered the start or may have run it.
+    /// #3675: Retry never starts a second session: refused while one runs or may run.
     func testRetryOfAWatchmanStartIsRefusedOnceTheHubHadIt() async throws {
         func assertRefused(_ phone: Phone, _ id: String, line: UInt = #line) async throws {
             do {
@@ -1296,6 +1318,63 @@ final class ActionOutboxOrderedTests: XCTestCase {
             late.result = result
             try await phone.outbox.applyEcho(late)
             try await assertRefused(phone, one.id)
+        }
+        let listed = try await sweptAfterAnswer(.watchmanStart, .received)
+        XCTAssertEqual(listed.swept, [listed.id])
+        try await assertRefused(listed.phone, listed.id)
+    }
+
+    /// The hub took the start and then refused it before the launch: nothing runs, so Retry starts it.
+    func testRetryOfAWatchmanStartTheHubRefusedQueuesItAgain() async throws {
+        let phone = try await makePhone()
+        let one = try await insert(phone, kind: .watchmanStart, params: ["goal": .string("G")])
+        _ = try await phone.outbox.flush()
+        try await phone.outbox.applyEcho(echo(one.id, seq: 1, status: .received))
+        try await phone.outbox.applyEcho(echo(one.id, seq: 1, status: .failed, reason: .conflict, message: "No Claude"))
+        XCTAssertEqual(try pending(phone, one.id)?.hubAnswered, true)
+
+        let retried = try await phone.outbox.retry(id: one.id)
+
+        XCTAssertNil(try pending(phone, one.id))
+        XCTAssertEqual(try pending(phone, try XCTUnwrap(retried))?.action.params, ["goal": .string("G")])
+    }
+
+    /// The hub's answer lands while Retry seals the new start: nothing goes in, and the old row stays with the answer.
+    /// The outbox's clock is read between Retry's check and the insert, so the answer lands there.
+    func testAnAnswerWhileAWatchmanStartIsRetriedStopsTheRetry() async throws {
+        let answers: [@Sendable (ReplicaStore, String, Date) throws -> Void] = [
+            { try $0.markAnswered(actionID: $1, status: .held, reason: nil, result: ["session_id": .integer(12)], at: $2) },
+            { store, id, _ in try store.dismissAction(id: id) }
+        ]
+        for (index, answer) in answers.enumerated() {
+            let phone = try await makePhone()
+            let one = try await insert(phone, kind: .watchmanStart)
+            _ = try await phone.outbox.flush()
+            phone.advance(by: day + 1)
+            _ = try await phone.outbox.sweepSilentPending()
+            let (store, date) = (phone.store, base)
+            let landed = OSAllocatedUnfairLock(initialState: false)
+            let outbox = ActionOutbox(transport: phone.secure, store: store, deviceID: device, route: .cloudKit(.private)) {
+                let isFirst = landed.withLock { done in
+                    defer { done = true }
+                    return !done
+                }
+                if isFirst {
+                    do { try answer(store, one.id, date) } catch { XCTFail("\(error)") }
+                }
+                return date
+            }
+            await outbox.setHubID(hubID)
+            do {
+                _ = try await outbox.retry(id: one.id)
+                XCTFail("a session may run")
+            } catch ActionOutboxError.notRetryable {
+                // expected
+            }
+            XCTAssertTrue(landed.withLock { $0 })
+            // An applied echo takes the old row away; it must not bring a second start.
+            XCTAssertEqual(try store.pendingActions().map(\.id), index == 0 ? [one.id] : [])
+            XCTAssertEqual(try store.nextActionSeq(), 2, "the seq was not drawn")
         }
     }
 

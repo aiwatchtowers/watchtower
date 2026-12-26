@@ -149,7 +149,7 @@ public enum WatchmanStartOutcome: Equatable, Sendable {
         switch row.state {
         case .pending:
             self = session.map(Self.sessionStarted) ?? .waiting
-        case .failed where Self.isWithdrawn(row):
+        case .failed where row.isGivenUp:
             self = session.map(Self.restarted) ?? (row.hubAnswered ? .restartedDuringLaunch : .notStarted)
         case .failed where row.reason == .outcomeUnknown:
             self = session.map(Self.restarted) ?? .restartedDuringLaunch
@@ -170,11 +170,6 @@ public enum WatchmanStartOutcome: Equatable, Sendable {
         }
         let target = Self.id(action.result?["target_id"]) ?? action.entityID.flatMap(Int64.init) ?? 0
         self = .handedOver(session: session, target: target, warning: Self.text(action.result?["warning"]))
-    }
-
-    /// The phone gave the row up; no final answer came. A legacy row says so by its message only.
-    private static func isWithdrawn(_ row: PendingAction) -> Bool {
-        row.delivery == .undelivered || (row.delivery == nil && row.errorMessage == ActionOutbox.silentPendingMessage)
     }
 
     private static func id(_ value: JSONValue?) -> Int64? {

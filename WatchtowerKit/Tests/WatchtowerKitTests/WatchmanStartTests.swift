@@ -435,6 +435,12 @@ final class WatchmanStartTests: XCTestCase {
         XCTAssertEqual(form.startParams(workbenchID: 3, brief: params.brief, uploadIDs: params.uploadIDs), expected)
         XCTAssertEqual(form.savedElsewhere?.goal, "Stored")
 
+        // A new draft on a reached goal has its revision, but nothing stored to replace.
+        form.apply(WatchmanStartDraft(goal: "Drafted", criteria: ["D"], revision: 7))
+        form.refill(from: params)
+        XCTAssertNil(form.savedElsewhere)
+        XCTAssertEqual(form.startParams(workbenchID: 3, brief: nil, uploadIDs: [])?.revision, 7)
+
         // The project has stored its choices since, and the form is for another target.
         let other = self.form(target: 35)
         other.refill(from: params)

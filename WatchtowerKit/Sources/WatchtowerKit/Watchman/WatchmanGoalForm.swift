@@ -104,6 +104,9 @@ public final class WatchmanGoalForm: Identifiable {
     private var filledGoal: String
     private var filledCriteria: [String]
     private var filledInstruction: String
+    /// The last `apply` brought a stored goal, now in `filledGoal` and `filledCriteria`. The revision does not say it: a
+    /// new draft on a reached goal has one too.
+    private var hasStoredGoal = false
 
     init(record: WatchmanSession, purpose: Purpose, targetText: String) {
         self.purpose = purpose
@@ -349,11 +352,12 @@ public final class WatchmanGoalForm: Identifiable {
         revision = answer.revision
         draft = answer.stored || answer.reached ? .none : .filled
         savedElsewhere = nil
+        hasStoredGoal = answer.stored && !answer.reached
         if answer.reached {
             fillUntyped(goal: "", criteria: [], from: 0)
         } else {
             fillUntyped(goal: answer.goal, criteria: answer.criteria, from: answer.stored ? 0 : targetID)
-            if answer.stored {
+            if hasStoredGoal {
                 // What is stored is what typed text is compared with from now on, as `take` does.
                 (filledGoal, filledCriteria) = (answer.goal, answer.criteria)
                 if isTyped { savedElsewhere = (filledGoal, filledCriteria) }
@@ -366,15 +370,14 @@ public final class WatchmanGoalForm: Identifiable {
     /// (`apply`), goes. What it drafted from holds only for the same target.
     public func refill(from kept: WatchmanStartParams) {
         guard !isSending else { return }
-        let stored = revision > 0 && !filledCriteria.isEmpty
-        if !stored { (filledGoal, filledCriteria) = ("", []) }
+        if !hasStoredGoal { (filledGoal, filledCriteria) = ("", []) }
         goal = kept.goal
         criteria = kept.criteria.map { Criterion(text: $0) }
         draftedFrom = targetID > 0 && kept.draftedFrom == targetID ? targetID : nil
         draftedCriteria = draftedFrom == nil ? [] : Set((kept.draftedCriteria ?? []).map(Self.trimmed))
         if asksMerging { mergePick = kept.autoMerge.flatMap(WatchmanAutoMerge.init(rawValue:)) }
         reviewPicked = (kept.reviews?.byDoc ?? [:]).filter { reviewRows.contains($0.key) }
-        savedElsewhere = stored && isTyped ? (filledGoal, filledCriteria) : nil
+        savedElsewhere = hasStoredGoal && isTyped ? (filledGoal, filledCriteria) : nil
     }
 
     private func fillUntyped(goal drafted: String, criteria draftedCriteria: [String], from target: Int64) {
