@@ -17,7 +17,7 @@ Spec `docs/superpowers/specs/2026-12-25-tokens-in-db-design.md`. Account sign-in
 - **A lost key loses the sign-ins** (Start fresh, Restore Unencrypted Copy, another Mac without the recovery phrase): sign in to each account again. With the phrase nothing is lost. A database restored from an older copy holds rotated tokens that no longer work.
 - **Going back to an older version means signing in to each account again**: it looks for the files.
 - **Moving to a new Mac** before the database is encrypted loses the sign-ins: a plaintext database has no recovery phrase. Let the encryption finish and make one.
-- **Limits.** With a `dev` key (Linux, unsigned Mac) the key lies beside the database: the seal protects a copied database file, not a copied folder. It does not protect from a program running as the user. An existing Linux database stays readable, sign-ins apart, until `watchtower db encrypt`.
+- **Limits.** With a `dev` key (Linux, unsigned Mac) the key lies beside the database: the seal protects a copied database file, not a copied folder: a `dev`-key workspace copied whole opens elsewhere, sign-ins included (a `mac`-key one only on its Mac). It does not protect from a program running as the user. An existing Linux database stays readable, sign-ins apart, until `watchtower db encrypt`.
 - **Daemon.** It waits at start for a locked key, with a plaintext database too, because most accounts are wired once, at start.
 
 ## Stage 1 — engine

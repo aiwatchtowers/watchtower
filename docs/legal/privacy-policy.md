@@ -87,9 +87,8 @@ OAuth tokens are encrypted and stored inside the App's local database, in the
 user's local application-data directory. On macOS the key is kept in the
 Keychain and bound to that computer. On Linux, or in an unsigned build, the key
 is a file beside the database, so a copy of the whole directory can be read.
-Because the App runs
-locally, the security of the data also depends on the security of the user's own
-device.
+Because the App runs locally, the security of the data also
+depends on the security of the user's own device.
 
 ## Children
 

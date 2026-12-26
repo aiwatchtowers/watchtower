@@ -21,7 +21,7 @@ A headless host does less than the Mac app:
 - **No recordings.** It cannot transcribe, so your recordings stay on the phone.
 - **No clipboard fallback.** A line the session cannot take right now fails with a message instead of going to a clipboard.
 - **Only the workbenches.** Slack, Gmail, Jira and the other sources, digests and briefings are off. For those, set up an [always-on host](../start/always-on-host.md).
-- **A key file on Linux.** The key lies beside the database.
+- **A key file on Linux.** Whoever reads the disk can [open the database](../concepts/privacy.md#on-a-linux-host-or-a-mac-without-the-app).
 - **Always away on Linux.** Work alerts always go to the phone. A Mac without the app sends them only while you are away from it.
 
 ## Using it
@@ -29,7 +29,7 @@ A headless host does less than the Mac app:
 
 ### Set up a Linux box
 
-You need a 64-bit Linux with glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Raspberry Pi OS bookworm), `libssl3` and `git`. A workspace folder copied from a Mac needs each sign-in again; an encrypted one opens only there.
+You need a 64-bit Linux with glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Raspberry Pi OS bookworm), `libssl3` and `git`. A workspace folder copied from a Mac needs each sign-in again; an encrypted one opens only on that Mac.
 
 1. Download `watchtower-<version>-linux-arm64.tar.gz` (or `-linux-amd64`) and its `.sha256` file from the release. Run `sha256sum -c watchtower-<version>-linux-arm64.tar.gz.sha256`, unpack it and put `watchtower` on your `PATH`, for example `install -m 0755 watchtower ~/.local/bin/`.
 2. Install Claude Code or Codex and sign in. Without a browser, `claude` prints a URL: finish the login on another device.
@@ -85,6 +85,5 @@ A database from before encryption stays unencrypted (the log says **The database
 - [iPhone](iphone.md)
 - [Workbench](workbench/README.md)
 - [Command line](../reference/cli.md)
-- [Privacy](../concepts/privacy.md#on-a-linux-host-or-a-mac-without-the-app)
 
 For developers: [docs/features/go-hub.md](../../features/go-hub.md)

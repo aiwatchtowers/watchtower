@@ -2,7 +2,7 @@ import Foundation
 
 /// One connected Linear workspace as `watchtower linear accounts --json`
 /// prints it (`linearAccountJSON` in `cmd/linear.go`). Read from the CLI, not
-/// the table: `auth` (how the account signs in) lives in the token file.
+/// the table: `auth` (how the account signs in) is read from the saved sign-in.
 package struct LinearAccount: Decodable, Equatable, Identifiable, Sendable {
     package let id: Int64
     package let label: String

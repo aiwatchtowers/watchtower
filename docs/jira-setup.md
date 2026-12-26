@@ -78,10 +78,11 @@ tokens and the site identity (`cloud_id`, `site_url`) are both inside
   open elsewhere. Move the whole Mac with a recovery phrase (see
   [Move Watchtower to a new Mac](guide/concepts/privacy.md#move-watchtower-to-a-new-mac)).
 
-An account whose token cannot be read is reported as needing a re-login and
-skipped by sync, without affecting the other sites.
+An account whose token is missing or damaged is reported as needing a re-login
+and skipped by sync, without affecting the other sites. A token that only cannot
+be read right now (a locked Keychain, say) marks nothing.
 
-### 2. Config (if not already set up)
+### 1. Config (if not already set up)
 
 Ensure `~/.config/watchtower/config.yaml` enables the integration:
 
@@ -90,7 +91,7 @@ jira:
   enabled: true
 ```
 
-### 3. Verify
+### 2. Verify
 
 ```bash
 watchtower jira accounts               # Should list the transferred sites
