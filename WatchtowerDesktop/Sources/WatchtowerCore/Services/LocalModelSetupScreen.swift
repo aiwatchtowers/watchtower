@@ -304,6 +304,10 @@ package struct LocalModelSetupScreen: Equatable, Sendable {
             title = LocalOnlyCopy.testBusyTitle
             leading = nil
             lines = [.text(LocalOnlyCopy.testBusy)]
+        case .lockFile:
+            title = LocalOnlyCopy.testBusyTitle
+            leading = nil
+            lines = [.warning(Self.sentence(text))]
         case .contextTooSmall:
             lines = [
                 .warning(Self.sentence(text)),

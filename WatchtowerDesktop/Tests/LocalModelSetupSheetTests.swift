@@ -163,7 +163,7 @@ final class LocalModelSetupSheetTests: XCTestCase {
             .downloading: .downloading(percent: 43), .sizeUnknown: .downloading(percent: 0), .lastMinute: .downloading(percent: 99),
             .cancelling: .downloading(percent: 43), .stopped: .stopped, .offline: .stopped, .failed: .failed, .failedOwnWords: .failed,
             .longMessage: .failed, .scrollingMessage: .failed, .cancelFailed: .cancelFailed,
-            .timedOut: .testFailed, .onBattery: .testFailed, .busy: .testFailed,
+            .timedOut: .testFailed, .onBattery: .testFailed, .busy: .testFailed, .lockFile: .testFailed,
             .contextTooSmall: .testFailed, .testFailed: .testFailed, .saving: .testing, .saveFailed: .saveFailed,
             .saveFailedNoReason: .saveFailed, .serverNotSaved: .saveFailed
         ]

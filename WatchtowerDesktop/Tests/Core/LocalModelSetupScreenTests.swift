@@ -158,6 +158,8 @@ final class LocalModelSetupScreenTests: XCTestCase {
                                "[Cancel] [[Check Again]]"]),
             (.busy, ["Step 3 of 3", "# The model wasn't tested", "The local model is busy with other work. Try again in a few minutes.",
                      "[Cancel] [[Try Again]]"]),
+            (.lockFile, ["Step 3 of 3", "# The model wasn't tested", "! Watchtower can't open the local model's lock file.",
+                         "[Cancel] [[Try Again]]"]),
             (.cancelFailed, ["Step 2 of 3", "# The download may still be running", "! The download couldn't be cancelled.",
                              "[Close] [[Try Again]]"]),
             (.failedOwnWords, ["Step 2 of 3", "# Download failed", "! The download isn't moving.",

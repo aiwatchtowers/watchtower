@@ -136,6 +136,15 @@ func TestAILocalStatus_OtherReasonsWaitWhileSendingIsAllowed(t *testing.T) {
 			aiLocalDeps.CheckLoaded = func(context.Context, string, string) (ollama.State, error) { return state, err }
 		}
 	}
+	const lockTrouble = "Watchtower can't open the local model's lock file"
+	badLock := func(server func(*testing.T)) func(*testing.T) {
+		return func(t *testing.T) {
+			server(t)
+			root, err := config.DataRoot()
+			require.NoError(t, err)
+			require.NoError(t, os.Mkdir(filepath.Join(root, "ai-local.lock"), 0o700))
+		}
+	}
 	for name, tc := range map[string]struct {
 		prepare func(*testing.T)
 		text    string
@@ -151,6 +160,9 @@ func TestAILocalStatus_OtherReasonsWaitWhileSendingIsAllowed(t *testing.T) {
 		"on battery": {func(*testing.T) {
 			aiLocalDeps.OnBattery = func() (bool, error) { return true, nil }
 		}, "Waiting for power"},
+		"lock file":                 {badLock(func(t *testing.T) { localOllama(t, "OK") }), lockTrouble},
+		"lock file, model missing":  {badLock(func(t *testing.T) { pullOllama(t, "", "") }), lockTrouble},
+		"lock file, server stopped": {badLock(func(t *testing.T) { t.Setenv("WATCHTOWER_AI_OLLAMA_URL", "http://127.0.0.1:1") }), lockTrouble},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d, _ := aiLocalFixture(t, sendingSection("slack"))
@@ -168,6 +180,21 @@ func TestAILocalStatus_OtherReasonsWaitWhileSendingIsAllowed(t *testing.T) {
 			}
 		})
 	}
+	// Only waiting work can tell of this one, so it always has a time.
+	t.Run("model does not load", func(t *testing.T) {
+		d, _ := aiLocalFixture(t, sendingSection("slack"))
+		localOllama(t, "OK")
+		now, since := todayAt(15, 20), todayAt(14, 20)
+		aiLocalNow = func() time.Time { return now }
+		saveOutage(t, d, since, now)
+		addSent(t, d, now, since)
+		require.NoError(t, d.MarkLocalWaiting("digest.channel", "", since))
+		require.NoError(t, d.NoteLocalWait("digest.channel", "", string(localonly.ModelNotLoaded), now))
+		st := aiLocalStatus(t)
+		assert.Equal(t, "The local model couldn't be loaded"+waitingSince1420, st.Text)
+		assert.Empty(t, st.CloudFrom)
+		assert.False(t, st.Sending)
+	})
 	t.Run("ready", func(t *testing.T) {
 		d, _ := aiLocalFixture(t, sendingSection("slack"))
 		localOllama(t, "OK")
