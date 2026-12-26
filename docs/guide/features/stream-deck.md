@@ -43,7 +43,7 @@ The deck acts on your Mac only while Watchtower runs from the **Applications** f
 <!-- learn
 id: stream-deck-answer-asks
 title: Answer and approve from Stream Deck
-text: Install the deck plugin, turn it on in **Settings → General**, then answer asks, approve reviews and allow agents.
+text: Install the plugin, turn it on in **Settings → General**; answer asks, approve reviews and answer agents' requests.
 area: development
 level: power
 kind: feature
@@ -75,13 +75,13 @@ since: next
 2. Read all of it. A blue mark on the left starts a new line of the request; a line without one continues the line above. An amber mark on the right means the word is cut and goes on.
 3. Press **Allow** or **Deny**. It decides this one request, as on the Mac's Workchat card, and never makes a rule. An agent you deny is told you denied it at the Mac.
 
-The deck shows the command itself for Bash, but only the file's path for Edit and Write, not the change. A Bash command that changes a settings file still gets **Allow**, and letters that look alike in Latin and Cyrillic aren't told apart, so read before you press.
+The deck shows the command itself for Bash, but only the file's path for Edit, Write and NotebookEdit, not the change. A Bash command that changes a settings file still gets **Allow**, and letters that look alike in Latin and Cyrillic aren't told apart, so read before you press.
 
 **Allow** is missing, and **Open on Mac** takes its place, when the deck says:
 
 - **Too long to read here.** The request or the tool's name doesn't fit, or Watchtower stored only part of it.
 - **It changes agent or shell settings.** An Edit, Write or NotebookEdit of such a file.
-- **Read it on your Mac.** The deck can't show something exactly: a tab, an emoji, other alphabets, a space at the end of a line, or an empty request.
+- **Read it on your Mac.** The deck can't show something exactly: a tab, an emoji, accented letters, curly quotes, arrows and most other characters beyond ASCII and Cyrillic, a space at the end of a line, or an empty request.
 
 **Deny** still works. A waiting agent with only **Open on Mac**, and no request, has none the deck can answer, such as a Codex session's.
 
@@ -103,10 +103,10 @@ In the macOS dialog, **Allow** lets the deck read the key this once. **Always Al
 
 - **No Stream Deck section in Settings.** Install the plugin and reopen **Settings → General**. If it is installed, update Watchtower.
 - **Turn on in Settings** on the deck. The switch is off, or your Watchtower is too old to have it.
-- **Open on Mac** on a review with no reason, or on every waiting agent. The plugin is too old: build and install it again.
-- **Not sent** after any press. Look on the Mac before you press again. Check that Watchtower runs from **Applications**, your Mac is unlocked, and **Settings → General** shows no error under the switch. An older Watchtower can't take **Allow** or **Deny**, and a stopped session can't be answered.
+- **Open on Mac** with no reason beside a review, or no **Allow** or **Deny** for a waiting Claude session. Open it on the Mac. If it always happens, the plugin may be older than this feature: build and install it again.
+- **Not sent** after any press. Look on the Mac before you press again. Check that Watchtower runs from **Applications**, your Mac is unlocked, and **Settings → General** shows no error under the switch. An older Watchtower can't take **Approve**, **Allow** or **Deny**, and a stopped session can't be answered. If **Allow** keeps failing (a settings file reached through a symlink does this), answer on the Mac.
 - **Not sent** after **Approve**, with **The Stream Deck did not approve this:** above the review's buttons. It says why:
-  - **a comment is not finished** or **a comment on the document is not finished.** Save or clear your text. No comment box? Select the passage again (chapter **Section text**, or **Read the spec**) and press **Comment**: your text comes back.
+  - **a comment is not finished** or **a comment on the document is not finished.** Save or clear your text, or wait for a Fix comment still being drafted. No comment box? Select the passage again (chapter **Section text**, or **Read the spec**) and press **Comment**: your text comes back.
   - **you have an unsent message in the discussion of “…”.** Send or clear it.
   - **a Fix comment could not be saved** or **open the review here.** Check the review and press **Approve** on the Mac.
 - **Allow on Mac** again. The dialog was denied, closed or is still open, or the Stream Deck software restarted. If no dialog appears, turn the switch off and on.

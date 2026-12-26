@@ -118,7 +118,7 @@ Sending closes the drawer, so a press is refused while the review has text the o
 - The app refuses the first two itself. The last two are the plugin's: the app cannot know what the deck drew.
 - The settings rule looks only at those three tools. A Bash command that writes to such a file (`echo … >> ~/.zshrc`) gets **Allow**, as on the Mac and the phone; the owner reads the whole command first.
 - Latin and Cyrillic letters that look alone get **Allow**, as on the Mac card.
-- The deck shows what Watchtower stores: the whole command and its description for Bash, the path for Edit and Write (not the change), the address for WebFetch, the input as JSON for other tools.
+- The deck shows what Watchtower stores: the whole command and its description for Bash, the path for Edit, Write and NotebookEdit (not the change), the address for WebFetch, the input as JSON for other tools.
 
 ## Which agents are on the first row
 
@@ -126,7 +126,7 @@ For each session that waits for a permission the plugin takes its newest stored 
 
 | Newest request | First row |
 |---|---|
-| `pending` | The agent waits; its screen has **Allow** and **Deny** |
+| `pending` | The agent waits; its screen has **Deny**, and **Allow** only when it may be offered |
 | `allowed` or `denied`, with `created_at` at or after `agent_state_at` | Not on the first row: it is already answered |
 | None, older than `agent_state_at`, `answered_on_mac` or `expired` | The agent waits; its screen shows only **Open on Mac** |
 | The query failed | As the row above; the rest of the deck works as usual, an open request's screen stays, and the failure is logged |
@@ -163,7 +163,7 @@ A request's screen belongs to one request id. When that request is closed elsewh
 
 - `make deck-test` (Node 24+; CI job "Deck Plugin"). `UPDATE_SNAPSHOTS=1 make deck-test` rewrites the SVG screens in `streamdeck/testdata/`.
 - `make test-swift FILTER='StreamDeck|UnsavedCommentReport'`: messages, key store, receiver, approval, permission requests, unfinished comments, switch, delivery.
-- `StreamDeckDeliveryTests` is the one test that puts a press on the real notification bus, from `post.jxa` to the stored answer. It is **skipped when `CI` is set**, so it must pass on a Mac with a login session: `make test-swift FILTER=StreamDeckDeliveryTests`, and check that it reports as passed, not skipped. It uses its own notification name, so a running Watchtower never hears it.
+- `StreamDeckDeliveryTests` is the one test that puts a press on the real notification bus, from `post.jxa` to the stored answer or decision. It is **skipped when `CI` is set**, so it must pass on a Mac with a login session: `make test-swift FILTER=StreamDeckDeliveryTests`, and check that it reports as passed, not skipped. It uses its own notification name, so a running Watchtower never hears it.
 
 Not checked by hand yet: a real press by the owner on a deck against the installed app, of an option, of **Approve**, or of **Allow** or **Deny**. The owner chose to wait for the release (ask #3080).
 
