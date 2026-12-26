@@ -106,7 +106,7 @@ Open the review ask. The drawer shows three steps, with a step picker on every s
 
 After a finished author loop the order is 1 **Answer**, 2 **Summary**, 3 **Read by chapter**; **Back to Answer →** returns you.
 
-Each chapter's **Section text · N words** opens it as formatted text. Select a passage, then press **Comment**: it is the same comment as in **Read the spec**, in the same one draft, sent once with your answer. **Other** (findings outside the document's chapters) shows no section text. **Discuss** beside a chapter heading (**Ask about this chapter**) opens a thread about it.
+Each chapter's **Section text · N words** opens it as formatted text. Select a passage, then press **Comment**: it is the same draft as in **Read the spec**, sent once with your answer. **Other** (findings outside the document's chapters) shows no section text. **Discuss** beside a chapter heading (**Ask about this chapter**) opens a thread about it.
 
 **Request changes** and **Approve** stay at the bottom of the drawer on every step (⌘⇧↩ and ⌘↩). **Request changes** returns your comments, the margin ones under **Read the spec** included; it stays off until you mark a finding **Fix**, comment or write a note, and shows how many comments go; **Approve** accepts the document, asking once if items are unmarked. The agent's questions, if any, sit above both buttons, which stay off until you answer.
 
