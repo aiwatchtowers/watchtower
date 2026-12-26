@@ -42,12 +42,19 @@ order: `agents` "Agents & Workbench", `meetings` "Meetings", `briefing` "Briefin
 | Group | Kinds |
 |---|---|
 | Hub-native (on for Mac and iPhone) | `agent.ask`, `agent.permission`, `agent.session_stopped`, `agent.session_failed`; `agent.chat_answer` (iPhone only) |
-| Both devices, Mac on / iPhone off | `agent.target_done`, `agent.action_approval`, `meeting.reminder`, `meeting.transcript`, `meeting.voices_to_label`, `briefing.ready`, `briefing.decision`, `automation.run`, `automation.disabled`, `account.plan_limit` |
+| Both devices, Mac on / iPhone off | `agent.target_done`, `agent.task_needs_you`, `agent.action_approval`, `meeting.reminder`, `meeting.transcript`, `meeting.voices_to_label`, `briefing.ready`, `briefing.decision`, `automation.run`, `automation.disabled`, `account.plan_limit` |
 | Locked on the Mac (only Pause silences it), iPhone off | `meeting.still_recording`, `account.purge` |
 | Mac only | `meeting.call_audio_silent`, `targets.extract`, `account.update`, `account.phone_typing`, `account.board_config`, `account.local_sent` |
 
 The defaults reproduce the behaviour before the module (NOTIFY-03): the iPhone gets only the hub-native kinds, the Mac
 gets every kind it can show. The test notification is not a kind and ignores every rule.
+
+**`agent.task_needs_you`** ("Task needs you", 2026-12-25, #1393) says `<task> needs you: <question>` when a held task
+starts to need the owner (`targets.needs_owner_at`, stamped by `watchmanact.CheckBlocks`): once per block, and a click
+opens the task. A block that is an ask has the ask's own notification and gets no second one; blocks from before the
+update send none. It is off for the iPhone until the owner turns it on, so NOTIFY-03's list of kinds that reach the
+iPhone by default is unchanged. The question is answered on the Mac in this version. See
+[watchman.md](watchman.md#blocks-that-end-by-themselves-watchmanactcheckblocks).
 
 ## Storage (migration `00252_notifications.sql`)
 

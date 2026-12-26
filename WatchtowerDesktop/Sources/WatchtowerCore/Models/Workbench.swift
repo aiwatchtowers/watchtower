@@ -12,6 +12,10 @@ package enum WorkbenchPane: String, CaseIterable, Codable, Sendable {
     case review
     /// The workbench's Watchman (Home's Turn On); no `subjectID`.
     case watchman
+    /// A task that needs the owner (#1397), where it is settled: its detail
+    /// in the Watchman panel of the session Watchman has over it, else the
+    /// Board with it open; `subjectID` names the task.
+    case task
 
     package var title: String {
         switch self {
@@ -19,6 +23,7 @@ package enum WorkbenchPane: String, CaseIterable, Codable, Sendable {
         case .board: "Board"
         case .review: "Branch review"
         case .watchman: "Watchman"
+        case .task: "Task"
         }
     }
 }
@@ -30,7 +35,7 @@ package enum WorkbenchSubject: Hashable, Codable, Sendable {
 }
 
 /// Where a notification click or an in-app link lands: a project, a pane and
-/// optionally the target (board pane) or session (terminal pane) to open.
+/// optionally the target (board and task panes) or session (terminal pane) to open.
 /// `askID` names the owner ask a click opens (spec 2026-10-03 Part 8).
 package struct WorkbenchRoute: Equatable, Sendable {
     package let projectID: Int64

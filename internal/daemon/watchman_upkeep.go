@@ -64,6 +64,12 @@ func (d *Daemon) phaseWatchmanUpkeep(ctx context.Context) {
 	} else if n > 0 {
 		d.logger.Printf("watchman upkeep: %d held handover(s) closed", n)
 	}
+	// Nobody waits for a check of a call whose session ended.
+	if n, err := d.db.CloseStaleGuardChecks(time.Now()); err != nil {
+		d.logger.Printf("watchman upkeep: %v", err)
+	} else if n > 0 {
+		d.logger.Printf("watchman upkeep: %d open check(s) of ended sessions closed", n)
+	}
 	// Rows nothing can be decided for any more (the session ended or went,
 	// the target went) go first, so they hold nothing awake.
 	if n, err := d.db.PruneWatchmanArming(); err != nil {

@@ -63,15 +63,15 @@ type WaitingTranscript struct {
 // longest waiting before the others; then the one tried longest ago, so that
 // one that uses up its pass each time does not hold up the rest.
 func (db *DB) WaitingTranscripts() ([]WaitingTranscript, error) {
-	fail := func(err error) ([]WaitingTranscript, error) {
-		return nil, fmt.Errorf("listing the waiting recaps and chapters: %w", err)
+	fail := func(err error) error {
+		return fmt.Errorf("listing the waiting recaps and chapters: %w", err)
 	}
 	rows, err := db.Query(`SELECT w.tag, w.item, CASE WHEN tried.attempts = 0 THEN tried.at END FROM ai_local_state w
 		LEFT JOIN ai_local_state tried ON tried.kind = 'failing' AND tried.tag = w.tag AND tried.item = w.item
 		WHERE w.kind = 'waiting' AND w.tag IN ('meeting.recap', 'meeting.chapters')
 		ORDER BY COALESCE(tried.at, ''), w.tag = 'meeting.chapters', w.at, w.item`)
 	if err != nil {
-		return fail(err)
+		return nil, fail(err)
 	}
 	defer rows.Close()
 	var out []WaitingTranscript
@@ -79,17 +79,17 @@ func (db *DB) WaitingTranscripts() ([]WaitingTranscript, error) {
 		var w WaitingTranscript
 		var tried sql.NullString
 		if err := rows.Scan(&w.Tag, &w.Item, &tried); err != nil {
-			return fail(err)
+			return nil, fail(err)
 		}
 		if tried.Valid {
 			if w.LocalTry, err = time.Parse(time.RFC3339, tried.String); err != nil {
-				return fail(err)
+				return nil, fail(err)
 			}
 		}
 		out = append(out, w)
 	}
 	if err := rows.Err(); err != nil {
-		return fail(err)
+		return nil, fail(err)
 	}
 	return out, nil
 }

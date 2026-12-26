@@ -79,6 +79,7 @@ final class WatchmanSessionViewModel {
     @ObservationIgnored private var reads = 0
     @ObservationIgnored private var ticks = 0
     @ObservationIgnored private var progressInFlight = false
+    @ObservationIgnored private var progressWaiters: [CheckedContinuation<Void, Never>] = []
     /// Moves on every navigation: a decision read that comes back after the owner opened another one, or went back,
     /// is dropped.
     @ObservationIgnored private var selection = 0
@@ -147,6 +148,9 @@ final class WatchmanSessionViewModel {
         defer {
             progressInFlight = false
             progressLoading = false
+            let waiters = progressWaiters
+            progressWaiters = []
+            waiters.forEach { $0.resume() }
         }
         while let panel, let workbench = panel.workbenchID {
             let target = panel.targetID
@@ -164,6 +168,14 @@ final class WatchmanSessionViewModel {
             }
             return
         }
+    }
+
+    /// Reads Progress after a press on a blocked task: a read already under way may hold the state from before it, so
+    /// that one ends first. The line of a failed read; nil once read.
+    func rereadProgress() async -> String? {
+        while progressInFlight { await withCheckedContinuation { progressWaiters.append($0) } }
+        await readProgress()
+        return progressError
     }
 
     /// The item `held` as it is now; nil when it is gone (or none was held).
@@ -196,7 +208,8 @@ final class WatchmanSessionViewModel {
         case .status: true
         case let .criterion(id): criterion(id) != nil
         case let .decision(id): decision(id) != nil
-        case let .task(id): task(id) != nil
+        // The goal's own row stays open once it is held no more: its detail says how the press ended.
+        case let .task(id): task(id) != nil || id == panel?.targetID
         }
     }
 
@@ -207,7 +220,15 @@ final class WatchmanSessionViewModel {
         snapshot?.decisions.items.first { $0.id == id } ?? snapshot?.waiting.first { $0.id == id }
             ?? opened.flatMap { $0.id == id ? $0 : nil }
     }
-    func task(_ id: Int64) -> WatchmanProgress.Item? { progress?.items.first { $0.targetID == id } }
+    func task(_ id: Int64) -> WatchmanProgress.Item? {
+        progress?.items.first { $0.targetID == id } ?? heldGoal.flatMap { $0.targetID == id ? $0 : nil }
+    }
+
+    /// The goal's own target as a row in work, when it is held and has no tasks.
+    var heldGoal: WatchmanProgress.Item? {
+        guard let progress, let block = progress.block else { return nil }
+        return .init(goal: progress.targetID, title: panel?.goal ?? "", block: block)
+    }
 
     /// The tasks the panel lists: Progress's, once read.
     var tasks: [WatchmanProgress.Item] { progress?.items ?? [] }
@@ -263,6 +284,19 @@ final class WatchmanSessionViewModel {
         } catch {
             NSLog("WatchmanSessionViewModel: reading decision %lld: %@", id, error.localizedDescription)
         }
+    }
+
+    /// A notice's press (#1397): the task's detail, with its block read again. The task may be newer than the Progress
+    /// on screen, so it opens after that read at the latest; not when the owner went elsewhere meanwhile. False: it is
+    /// not here, or that read failed and the old Progress does not say what holds it, so the Board is to show it.
+    func reveal(task id: Int64) async -> Bool {
+        open(.task(id))
+        let chosen = selection
+        let failed = await rereadProgress() != nil
+        guard chosen == selection else { return true }
+        if failed, progress?.items.first(where: { $0.targetID == id })?.block == nil { return false }
+        open(.task(id))
+        return routeExists(.task(id))
     }
 
     func back() {

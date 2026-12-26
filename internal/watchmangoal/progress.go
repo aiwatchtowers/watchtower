@@ -14,6 +14,7 @@ import (
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 	"watchtower/internal/textutil"
+	"watchtower/internal/watchmanblock"
 )
 
 const (
@@ -26,8 +27,12 @@ type TaskProgress struct {
 	TargetID int64  `json:"target_id"`
 	Title    string `json:"title"`
 	Stage    string `json:"stage"` // plan|code|review|merged
-	// Blocked marks a blocked task; Stage is then the last one it was in.
+	// Blocked marks a blocked task (db.TargetHeldSQL: its status, or its step
+	// where the board has no Blocked); Stage is then the last one it was in.
 	Blocked bool `json:"blocked"`
+	// Block is what holds a blocked task. It can hold a stopped command, so
+	// the phone's slice does not carry it.
+	Block *watchmanblock.Block `json:"block,omitempty"`
 	// SnoozedUntil is nil unless the task is snoozed until a readable time.
 	SnoozedUntil *time.Time `json:"snoozed_until,omitempty"`
 	// Now is what the task's agent does at the moment, "" unless it works.
@@ -80,6 +85,9 @@ type Progress struct {
 	// active last (where TargetID is 0, the session asked about), 0 without
 	// one. It is no task: Items, Tasks and the totals leave it out.
 	RootSessionID int64 `json:"root_session_id"`
+	// Block is what holds the target itself, when it is blocked and has no
+	// tasks. Like a task's, it does not go to the phone.
+	Block *watchmanblock.Block `json:"block,omitempty"`
 	// RootNow is what that session's agent does at the moment, "" unless it
 	// works.
 	RootNow string `json:"root_now"`
@@ -228,6 +236,7 @@ func readProgress(ctx context.Context, tx *sql.Tx, workbench, root, session int6
 		{"sessions", s.sessions},
 		{"criteria", s.criteria},
 		{"Watchman items", s.items},
+		{"blocks", s.blocks},
 	} {
 		if err := read.run(ctx, &p); err != nil {
 			return Progress{}, nil, fmt.Errorf("%s: %w", read.what, err)
@@ -253,11 +262,13 @@ const subtree = `WITH RECURSIVE sub(id) AS (
 	SELECT t.id FROM targets t JOIN sub ON t.parent_id = sub.id WHERE +t.project_id = ?2 AND t.status <> 'dismissed'
 ) `
 
-// isTask picks the tasks among sub's targets t: the leaves below the root. A
-// parent's status is derived from its children and never enters review.
-const isTask = `t.id <> ?1 AND NOT EXISTS (SELECT 1 FROM targets c WHERE c.parent_id = t.id AND +c.project_id = ?2)`
+// isTask picks the tasks among sub's targets t: the leaves below the root; a
+// dismissed sub-target does not count. A parent's status is derived from its children and never enters review.
+const isTask = `t.id <> ?1 AND NOT EXISTS (SELECT 1 FROM targets c WHERE c.parent_id = t.id AND +c.project_id = ?2
+	AND c.status <> 'dismissed')`
 
-const tasksSQL = subtree + `SELECT t.id, t.text, t.status, t.snooze_until, t.pr, t.branch, COALESCE(t.workbench_folder_id, 0)
+//nolint:gosec // G202: every part is constant SQL of the code
+var tasksSQL = subtree + `SELECT t.id, t.text, t.status, ` + db.TargetHeldSQL("t") + `, t.snooze_until, t.pr, t.branch, COALESCE(t.workbench_folder_id, 0)
 	FROM sub JOIN targets t ON t.id = sub.id WHERE ` + isTask + ` ORDER BY t.id`
 
 // historySQL is joined in this order (CROSS JOIN), not from a scan of every
@@ -276,11 +287,10 @@ func (s snapshot) tasks(ctx context.Context, p *Progress) error {
 		var status, snooze string
 		var ref taskRef
 		it := TaskProgress{Rounds: []Round{}}
-		if err := rows.Scan(&it.TargetID, &it.Title, &status, &snooze, &ref.pr, &ref.branch, &ref.folder); err != nil {
+		if err := rows.Scan(&it.TargetID, &it.Title, &status, &it.Blocked, &snooze, &ref.pr, &ref.branch, &ref.folder); err != nil {
 			return err
 		}
 		s.refs[it.TargetID] = ref
-		it.Blocked = status == "blocked"
 		it.Stage = cmp.Or(stages[status], "plan") // history gives a blocked task its last one
 		if status == "snoozed" {
 			it.SnoozedUntil = snoozedUntil(snooze, s.now.Location())
@@ -356,6 +366,33 @@ func (s snapshot) history(ctx context.Context, p *Progress) error {
 	return rows.Err()
 }
 
+// blocks adds what holds the blocked tasks, or the target itself while it has
+// no tasks.
+func (s snapshot) blocks(ctx context.Context, p *Progress) error {
+	var held []int64
+	for _, it := range p.Items {
+		if it.Blocked {
+			held = append(held, it.TargetID)
+		}
+	}
+	if len(p.Items) == 0 && s.root != 0 {
+		held = append(held, s.root)
+	}
+	blocks, err := watchmanblock.Load(ctx, s.tx, held, s.now)
+	if err != nil {
+		return err
+	}
+	for i := range p.Items {
+		if b, ok := blocks[p.Items[i].TargetID]; ok {
+			p.Items[i].Block = &b
+		}
+	}
+	if b, ok := blocks[s.root]; ok {
+		p.Block = &b
+	}
+	return nil
+}
+
 // sessions counts the live agent sessions, notes the working ones and gives
 // each task the one that was active last (the last row of a target), as
 // sessionstart's latestTargetSession does.
@@ -421,17 +458,19 @@ func (s snapshot) items(ctx context.Context, p *Progress) error {
 		return err
 	}
 	return s.events(ctx, p, subtree+`SELECT id, COALESCE(decided_at, created_at) AS happened,
-		CASE WHEN kind = 'guard' THEN 'guard' WHEN outcome = 'merged' THEN 'merge' ELSE 'watchman' END, COALESCE(NULLIF(question, ''), kind), choice, outcome
+		CASE WHEN kind = 'guard' THEN 'guard' WHEN outcome = 'merged' THEN 'merge' ELSE 'watchman' END, COALESCE(NULLIF(question, ''), kind),
+		`+db.WatchmanShownChoiceSQL+`, outcome
 		FROM watchman_items WHERE state = 'done' AND `+isToday+` AND `+ofProgress+` ORDER BY happened DESC, id DESC`,
 		itemEvent)
 }
 
 // itemEvent sets the Ref and Text of a finished Watchman item's event; Kind
-// comes in as guard, merge or watchman, and a guard leaves as watchman.
+// comes in as guard, merge or watchman, and a guard leaves as watchman. choice
+// is the shown one (db.WatchmanShownChoiceSQL): a guard's title.
 func itemEvent(ev *TimelineEvent, id int64, question, choice, outcome string) {
 	ev.Ref = fmt.Sprintf("item:%d", id)
 	if ev.Kind == "guard" {
-		ev.Kind, question = "watchman", guardText(question)
+		ev.Kind, question = "watchman", GuardText(question)
 	}
 	switch {
 	case ev.Kind == "merge":
@@ -445,10 +484,10 @@ func itemEvent(ev *TimelineEvent, id int64, question, choice, outcome string) {
 
 var guardWord = regexp.MustCompile(`^[\w.-]+$`)
 
-// guardText is the limit and the tool of a guard denial's question, which
+// GuardText is the limit and the tool of a guard item's question, which
 // the guard hook stores as "<limit> — <tool>: <command>". The command, which
 // only Redact has cleaned, goes neither to the phone nor into a prompt.
-func guardText(question string) string {
+func GuardText(question string) string {
 	limit, call, _ := strings.Cut(question, " — ")
 	tool, _, named := strings.Cut(call, ":")
 	switch {

@@ -65,7 +65,9 @@ func TestValidateLimitPattern(t *testing.T) {
 
 func TestBuiltinLimits_ListsTheTable(t *testing.T) {
 	got := BuiltinLimits()
-	assert.Len(t, got, len(hardLimits))
-	assert.Equal(t, LimitUnreadable, got[0])
+	assert.Equal(t, []HardLimit{LimitSendPack, LimitMainRef, LimitTag, LimitRelease, LimitTestFlight, LimitForcePush, LimitResetShared,
+		LimitDeleteOutside, LimitOutward, LimitStandingGrant, LimitKeyFiles, LimitSystemFiles}, got)
+	assert.Equal(t, []HardLimit{LimitUnreadable, LimitOutsideFolder}, CheckedLimits())
+	assert.Len(t, hardLimits, len(got)+len(CheckedLimits()))
 	assert.NotContains(t, got, LimitOwner)
 }

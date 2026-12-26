@@ -20,6 +20,21 @@ extension AppState {
         await openInbox(InboxRoute(entry: .watchman))?.value
     }
 
+    /// Decide on a blocked task: the journal at `item`'s night and session, or whole when the item is gone.
+    func openWatchmanJournal(item: Int64) async {
+        var found: WatchmanItem?
+        var failure: String?
+        do {
+            found = try await watchmanCenter?.readItem?(item)
+        } catch {
+            NSLog("AppState: reading Watchman item %lld: %@", item, error.localizedDescription)
+            failure = WatchmanJournalCopy.questionUnreadable(error.localizedDescription)
+        }
+        await openWatchmanJournal(session: found.flatMap { $0.sessionID > 0 ? $0.sessionID : nil })
+        if let found { watchmanJournal?.show(night: found) }
+        watchmanJournal?.opened(failure: failure)
+    }
+
     /// The scope menu's name of a session's journal: its title, else "Session N".
     static func journalSessionTitle(_ id: Int64, title: String?) -> String {
         if let title, !title.isEmpty { return title }
@@ -37,6 +52,9 @@ extension AppState {
         embeddedChats.chatClient = { [weak self] in self?.chatClient }
         watchmanCenter?.openJournal = { [weak self] session in
             Task { await self?.openWatchmanJournal(session: session) }
+        }
+        watchmanCenter?.openJournalItem = { [weak self] item in
+            Task { await self?.openWatchmanJournal(item: item) }
         }
         wireWatchmanSessionView(dbPool: dbPool)
         watchmanCenter?.sessionTitle = { [weak self] in self?.workbenchesViewModel?.sessionTitle($0) }
@@ -68,6 +86,8 @@ extension AppState {
     /// is off screen.
     func makeWatchmanJournal(pool: DatabasePool) -> WatchmanJournalViewModel {
         let journal = WatchmanJournalViewModel(pool: pool, actions: watchmanJournalActions())
+        journal.blocks = watchmanCenter?.blocks
+        journal.readStopQuestions = { [weak watchmanCenter] in await watchmanCenter?.stopQuestions($0) }
         journal.startCourier()
         return journal
     }
@@ -126,6 +146,11 @@ extension AppState {
                 return try await Self.startCorrectionSession(workbenches, item: item, line: line)
             },
             open: { [weak self] in self?.navigateToWorkbench($0) },
+            startAgain: { [weak self] item in
+                guard let workbenches = self?.workbenchesViewModel else { return WatchmanJournalViewModel.workbenchesNotLoaded }
+                self?.selectedDestination = .workbench
+                return await workbenches.tryWorkOn(targetID: item.targetID, targetText: nil, projectID: item.workbenchID)
+            },
             settled: { [weak self] in self?.sessionLineDelivery?.hostRunsSettled ?? false },
             typingDevices: {
                 let phones = try await MobileHubCLI(runner: ProcessCLIRunner.makeDefault()).phones()

@@ -164,7 +164,8 @@ type WatchmanRelevanceClose struct {
 // unsure) and the verdict with closed_status and the history row the close
 // wrote. False, nothing written, when the target was taken back, the owner
 // keeps the leaf, it is no longer a leaf (a live sub-target), a todo leaf
-// got an open ask, or anything moved it since the caller read it.
+// got an open ask, it is held by a step, or anything moved it since the
+// caller read it.
 func (db *DB) CloseWatchmanLeafForRelevance(ctx context.Context, c WatchmanRelevanceClose) (bool, error) {
 	closed := false
 	err := db.WithTx(func(tx *sql.Tx) error {

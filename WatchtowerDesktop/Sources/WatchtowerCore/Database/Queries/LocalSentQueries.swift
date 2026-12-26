@@ -1,7 +1,7 @@
 import Foundation
 import GRDB
 
-/// Reads of `ai_local_sent` and `ai_local_outage` (migration 00257), which
+/// Reads of `ai_local_sent` and `ai_local_outage` (migration 00262), which
 /// only Go writes: calls of ticked data sent to a provider because the local
 /// model was missing. An outage is named by its `since`, as stored.
 package enum LocalSentQueries {

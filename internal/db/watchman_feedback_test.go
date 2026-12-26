@@ -142,7 +142,7 @@ func TestWatchmanItemFeedback_SamePredicateAsTheDesktop(t *testing.T) {
 	flat := strings.Join(strings.Fields(string(src)), " ")
 	// The Swift builds it through one indirection: the undecided line takes judgeableSQL, and judgeableSQL is the predicate.
 	assert.Contains(t, flat, `undecidedTwinDecision = "id = ? AND feedback = '' AND \(judgeableSQL)"`)
-	assert.Contains(t, flat, `judgeableSQL = "`+WatchmanTwinDecisionSQL+`"`)
+	assert.Contains(t, flat, `judgeableSQL = """ `+WatchmanTwinDecisionSQL+` """`)
 }
 
 // 00229's down drops both columns it adds, and its up brings them back.

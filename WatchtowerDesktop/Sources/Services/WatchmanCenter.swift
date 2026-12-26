@@ -166,6 +166,12 @@ final class WatchmanCenter {
     @ObservationIgnored var readItem: (@Sendable (_ id: Int64) async throws -> WatchmanItem?)?
     /// The app's journal, whose OK and Correct… the session view shares.
     @ObservationIgnored var journal: (() -> WatchmanJournalViewModel?)?
+    /// The presses on blocked tasks, shared by every session's panel and the journal, so leaving a detail loses none.
+    @ObservationIgnored private(set) lazy var blocks = WatchmanBlockDesk { [weak self] action in
+        await self?.settle(action) ?? .failed(WatchmanSessionCopy.replyUnreadable)
+    }
+    /// Opens the journal at one item (`AppState.openWatchmanJournal(item:)`): a blocked task's Decide.
+    @ObservationIgnored var openJournalItem: ((_ item: Int64) -> Void)?
     /// The open goal chats, one per goal; nil: the view shows no chat.
     @ObservationIgnored var chats: WatchmanChats?
     /// The goal's fields as the owner left a sheet for Project settings; the
@@ -1562,6 +1568,48 @@ final class WatchmanCenter {
         } catch {
             // A reply cut off half-way reads as no reply.
             return .failure(EditProblem(line: WatchmanSessionCopy.progressUnreadable))
+        }
+    }
+
+    // MARK: - Blocked tasks (spec 2026-12-25-watchman-fewer-handoffs, part 3)
+
+    /// Runs one button of a blocked task or a stopped command. The runner registers the command as the owner's own
+    /// (`OwnerConfirmGrants`), so the CLI asks for no second confirmation.
+    func settle(_ action: WatchmanBlockAction) async -> WatchmanSettleResult {
+        let (failure, _, stdout) = await call(action.arguments, timeout: Self.editTimeout)
+        if WatchmanSettleResult.isMoved(stdout) { return .moved }
+        if let failure { return .failed(failure) }
+        return WatchmanSettleResult(reply: stdout)
+    }
+
+    /// The most items one `watchman guard show` takes.
+    private static let guardShowLimit = 50
+
+    /// Go's question for each stopped command of the journal (`watchman guard show`, read-only). nil: it could not be
+    /// read, logged; the rows keep what they show.
+    func stopQuestions(_ items: [Int64]) async -> [Int64: WatchmanBlock]? {
+        var found: [Int64: WatchmanBlock] = [:]
+        for start in stride(from: 0, to: items.count, by: Self.guardShowLimit) {
+            let ids = items[start..<min(start + Self.guardShowLimit, items.count)].map(String.init)
+            let (failure, _, stdout) = await call(["watchman", "guard", "show"] + ids + ["--json"], timeout: Self.editTimeout)
+            guard failure == nil, let shown = try? WatchmanBlock.shown(stdout) else {
+                if !Task.isCancelled { NSLog("WatchmanCenter: reading stopped commands: %@", failure ?? "unreadable reply") }
+                return nil
+            }
+            found.merge(shown) { $1 }
+        }
+        return found
+    }
+
+    /// What holds `target` now (`watchman block show`, read-only); nil: nothing does.
+    func taskBlock(_ target: Int64) async -> Result<WatchmanBlock?, EditProblem> {
+        let (failure, _, stdout) = await call(["watchman", "block", "show", String(target), "--json"], timeout: Self.editTimeout)
+        if let failure { return .failure(EditProblem(line: failure)) }
+        do {
+            return .success(try WatchmanBlock.held(stdout, target: target))
+        } catch {
+            NSLog("WatchmanCenter: the block of target %lld does not read: %@", target, String(describing: error))
+            return .failure(EditProblem(line: WatchmanSessionCopy.blockUnreadable))
         }
     }
 

@@ -19,6 +19,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/sqlcipher"
 	"watchtower/internal/watchman"
+	"watchtower/internal/watchmanblock"
 )
 
 // step is one status a task entered, at an RFC 3339 time.
@@ -576,6 +577,66 @@ func TestProgress_GuardDenialHidesTheCommand(t *testing.T) {
 	assert.Equal(t, want, items)
 }
 
+// What became of a stopped command: the timeline, the session's journal and
+// the chat's prompt show the limit, the tool and the title, never the command
+// or a reason that quotes it; none of it is a decision.
+func TestProgress_GuardAnswersShowTheirTitle(t *testing.T) {
+	const command = "deploy --target internal-host -p hunter2"
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	lead := newSession(t, d, wb, "claude", goal)
+	arm(t, d, lead, "cli")
+	call := func(key string) db.GuardCall {
+		return db.GuardCall{WorkbenchID: wb, SessionID: lead, TargetID: goal, Key: key, Text: command,
+			Question: "unreadable — Bash: " + command, Limit: "unreadable"}
+	}
+	answer := func(key string, allow bool, o db.WatchmanOutcome) {
+		t.Helper()
+		id, _, err := d.QueueGuardCheck(call(key), testNow)
+		require.NoError(t, err)
+		it, err := d.LeaseArmedWatchmanItem(testNow, time.Minute, nil)
+		require.NoError(t, err)
+		require.Equal(t, id, it.ID)
+		o.Rationale = "it runs " + command
+		require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+			_, err := d.AnswerGuardCheckTx(tx, id, *it.LeaseUntil, allow, o, testNow)
+			return err
+		}))
+	}
+	answer("k1", true, db.WatchmanOutcome{})
+	answer("k2", false, db.WatchmanOutcome{})
+	answer("k3", false, db.WatchmanOutcome{Error: "model unavailable"})
+	require.NoError(t, d.RecordGuardRewrite(call("k4"), testNow))
+	require.NoError(t, d.ParkWatchmanGuard(db.WatchmanItem{WorkbenchID: wb, SessionID: lead, TargetID: goal,
+		Question: "release — Bash: " + command, ParkReason: "release"}, testNow))
+	want := []string{"unreadable — Bash → Command allowed once", "unreadable — Bash → Command refused",
+		"unreadable — Bash → Command not checked", "unreadable — Bash → Command sent back to rewrite", "release — Bash (parked)"}
+	texts := func(events []TimelineEvent) (out []string) {
+		for _, ev := range events {
+			if strings.HasPrefix(ev.Ref, "item:") {
+				out = append(out, ev.Text)
+			}
+		}
+		slices.Reverse(out) // newest first
+		return out
+	}
+	p := progress(t, d, wb, lead, testNow)
+	assert.Equal(t, want, texts(p.Timeline))
+	assert.Zero(t, p.Decisions)
+	journals, err := LoadJournals(context.Background(), d, []int64{lead}, testNow)
+	require.NoError(t, err)
+	assert.Equal(t, want, texts(journals[lead]))
+
+	_, prompt, _, err := composeAt(context.Background(), d, goalChat(t, d, goal), "t1", "Hi", 0, false, true, testNow, nil, t.Logf)
+	require.NoError(t, err)
+	assert.NotContains(t, prompt, "hunter2")
+	var choices []string
+	for _, it := range dataOf(t, prompt).Items {
+		choices = append(choices, it.Question+" → "+it.Choice)
+	}
+	assert.Equal(t, append(want[:4:4], "release — Bash → "), choices)
+}
+
 // The phone reads by target, the CLI by session.
 func TestProgress_ByTargetIsTheSessionsProgress(t *testing.T) {
 	d, wb := board(t)
@@ -767,3 +828,75 @@ func TestProgress_ChangesStayInTheTasksFolder(t *testing.T) {
 }
 
 func itoa(v int64) string { return strconv.FormatInt(v, 10) }
+
+// Where the board has `blocked` turned off the step alone holds the task: its
+// status and stage stay, and the panel shows the block.
+func TestProgress_BlockedTurnedOff(t *testing.T) {
+	d, wb := board(t)
+	root := newTarget(t, d, wb, 0)
+	held := moves(t, d, wb, root, "held", step{"in_progress", "2026-12-10T07:00:00Z"})
+	free := moves(t, d, wb, root, "free", step{"in_progress", "2026-12-10T07:00:00Z"})
+	at := utc("2026-12-10T08:00:00Z")
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		return d.SetTargetBlockTx(tx, held, &db.TargetBlock{Who: "owner", Step: "Sign in to the test account", Why: "It asks for a code", At: &at})
+	}))
+	newSession(t, d, wb, "claude", held)
+	p := progress(t, d, wb, newSession(t, d, wb, "claude", root), testNow)
+	require.Len(t, p.Items, 2)
+	assert.True(t, p.Items[0].Blocked)
+	assert.Equal(t, "code", p.Items[0].Stage)
+	require.NotNil(t, p.Items[0].Block)
+	assert.NotEmpty(t, p.Items[0].Block.Key)
+	assert.Equal(t, &watchmanblock.Block{Key: p.Items[0].Block.Key, Row: watchmanblock.RowStep, NeedsOwner: true, Lines: []string{"Sign in to the test account"},
+		Buttons: []watchmanblock.Button{watchmanblock.ButtonDone, watchmanblock.ButtonCant}, Since: &at, AgentWords: "It asks for a code"}, p.Items[0].Block)
+	assert.Equal(t, free, p.Items[1].TargetID)
+	assert.False(t, p.Items[1].Blocked)
+	assert.Nil(t, p.Items[1].Block)
+	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM targets WHERE id = ? AND status = 'in_progress'`, held))
+}
+
+// Every blocked task of the plan has its block, one without a step too.
+func TestProgress_EveryBlockedTaskHasABlock(t *testing.T) {
+	d, wb := board(t)
+	root := newTarget(t, d, wb, 0)
+	phase := newTarget(t, d, wb, root)
+	moves(t, d, wb, phase, "a", step{"blocked", "2026-12-10T08:00:00Z"})
+	moves(t, d, wb, root, "b", step{"in_review", "2026-12-10T07:00:00Z"}, step{"blocked", "2026-12-10T08:00:00Z"})
+	p := progress(t, d, wb, newSession(t, d, wb, "claude", root), testNow)
+	require.Len(t, p.Items, 2)
+	for _, it := range p.Items {
+		require.NotNil(t, it.Block, it.Title)
+		assert.NotEmpty(t, it.Block.Lines)
+	}
+}
+
+// A goal with no tasks under it is the task itself: what holds it is on the
+// progress. A task whose sub-targets are all dismissed is a task again.
+func TestProgress_BlockOfTheGoalItself(t *testing.T) {
+	d, wb := board(t)
+	root := newTarget(t, d, wb, 0)
+	lead := newSession(t, d, wb, "claude", root)
+	assert.Nil(t, progress(t, d, wb, lead, testNow).Block)
+	at := utc("2026-12-10T08:00:00Z")
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`UPDATE targets SET status_actor = 'agent', status = 'blocked' WHERE id = ?`, root); err != nil {
+			return err
+		}
+		return d.SetTargetBlockTx(tx, root, &db.TargetBlock{Who: "owner", Step: "Sign in to the test account", At: &at})
+	}))
+	p := progress(t, d, wb, lead, testNow)
+	require.Empty(t, p.Items)
+	require.NotNil(t, p.Block)
+	assert.Equal(t, []string{"Sign in to the test account"}, p.Block.Lines)
+
+	task := newTarget(t, d, wb, root)
+	dropped := newTarget(t, d, wb, task)
+	exec(t, d, `UPDATE targets SET status = 'dismissed' WHERE id = ?`, dropped)
+	exec(t, d, `UPDATE targets SET status_actor = 'agent', status = 'blocked' WHERE id = ?`, task)
+	p = progress(t, d, wb, lead, testNow)
+	require.Len(t, p.Items, 1)
+	assert.Equal(t, task, p.Items[0].TargetID)
+	assert.NotNil(t, p.Items[0].Block)
+	assert.Equal(t, 1, p.Tasks)
+	assert.Nil(t, p.Block, "the goal has a task again")
+}

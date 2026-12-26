@@ -41,6 +41,7 @@ enum WatchmanShotFixtures {
         case journalMerge = "journal-merge"
         case journalRelevance = "journal-relevance"
         case journalDrivePark = "journal-drive-park"
+        case journalCommands = "journal-commands"
         case setupSection = "setup-section"
         case setupSectionNotLearning = "setup-section-not-learning"
         case setupSectionEditing = "setup-section-editing"
@@ -49,7 +50,7 @@ enum WatchmanShotFixtures {
         var size: NSSize {
             switch self {
             case .journalNight, .journalBusy, .journalNotRunning, .journalNightUnsure, .journalMerge, .journalRelevance,
-                 .journalDrivePark: NSSize(width: 1000, height: 0)
+                 .journalDrivePark, .journalCommands: NSSize(width: 1000, height: 0)
             case .journalEmpty, .journalLoading, .journalError: NSSize(width: 1000, height: 420)
             case .journalNarrow: NSSize(width: 360, height: 0)
             case .journalCorrectSheet: NSSize(width: 480, height: 0)
@@ -88,6 +89,9 @@ enum WatchmanShotFixtures {
                 JournalShot(model: JournalFixture.model([JournalFixture.mergeNight], merges: [JournalFixture.ownerMerge]))
             case .journalRelevance: JournalShot(model: JournalFixture.model([JournalFixture.relevanceNight]))
             case .journalDrivePark: JournalShot(model: JournalFixture.model([JournalFixture.drivePark]))
+            case .journalCommands:
+                JournalShot(model: JournalFixture.model([JournalFixture.commandsOnly, JournalFixture.commandsNight],
+                                                        now: JournalFixture.at("2026-11-17T15:00:00Z")))
             case .journalCorrectSheet: CorrectSheetShot()
             case .homeRow: HomeRowShot()
             case .homeMerges:
@@ -269,6 +273,26 @@ private enum JournalFixture {
         ask: "")
     static let relevanceNight = night("2026-11-16T12:00:00Z", decided: [{ var item = relevance; item.undoable = true; return item }()])
     static let drivePark = night("2026-11-16T12:00:00Z", waiting: [driveCap], decided: [])
+    /// A command the guard stopped and what became of it.
+    static func command(_ id: Int64, _ created: String, _ choice: String, reason: String = "", error: String = "") -> WatchmanItem {
+        var command = item(id, created, session: 4, kind: "guard", question: "unreadable — Bash: make deploy ENV=staging",
+                           choice: choice, rationale: reason, unsure: false, parkReason: "unreadable")
+        command.errorText = error
+        return command
+    }
+    /// A night with stopped commands under its decisions, each title once.
+    static let commandsNight = WatchmanNight(
+        date: at("2026-11-16T12:00:00Z"), decided: [unsure1],
+        commands: [
+            command(1860, "2026-11-17T02:20:00Z", "allow"),
+            command(1861, "2026-11-17T02:40:00Z", "deny",
+                    reason: "A deploy changes what others use, and the task asks only for a build. Build it and stop there."),
+            command(1862, "2026-11-17T03:10:00Z", "deny", error: "the model did not answer"),
+            command(1863, "2026-11-17T03:20:00Z", "rewrite")
+        ], costUSD: 0.9)
+    /// The afternoon after: a command alone, which opens no new night.
+    static let commandsOnly = WatchmanNight(date: at("2026-11-17T12:00:00Z"),
+                                            commands: [command(1864, "2026-11-17T14:00:00Z", "rewrite")])
     /// Tonight, still running.
     static let liveNight = night("2026-11-16T12:00:00Z", waiting: [parked], decided: [unsure1] + sure,
                                  pending: [deciding])
@@ -473,6 +497,43 @@ enum WatchmanArmingShotFixture {
         } catch {
             return DesignShotFixtures.failure(error)
         }
+    }
+
+    /// The real `WorkbenchTargetPanel` of a blocked task, nobody's session handed over; `block` nil: Go's reply failed.
+    static func blockedPanel(_ block: WatchmanBlock?, presses: (WatchmanBlockDesk, Int64) async -> Void = { _, _ in }) async throws -> AnyView {
+        let (pool, path) = try TestDatabase.createPool()
+        poolPaths.append(path)
+        let (projectID, task) = try await pool.write { db -> (Int64, Int64) in
+            let pid = try TestDatabase.insertWorkbench(db, name: "acme-api", folder: "/tmp/acme-api")
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: pid, text: "One-week trial run", status: "blocked",
+                                                              priority: "high")
+            try db.execute(sql: "UPDATE targets SET branch = 'feature/trial-run', intent = ? WHERE id = ?",
+                           arguments: ["Run the export for a week on the test account and compare the sizes.", task])
+            return (pid, task)
+        }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: DesignShotFixtures.defaultsSuite))
+        let vm = WorkbenchBoardViewModel(dbPool: pool, projectID: projectID, defaults: defaults)
+        vm.load()
+        vm.select(Int(task))
+        let node = try XCTUnwrap(vm.selectedNode)
+        let watchman = center(statusJSON(armed: false, scope: .target, id: task, sessions: []))
+        kept.append(vm)
+        let hold = WorkbenchTargetHold()
+        await Task {
+            await hold.watch(task, .init(mayBeBlocked: { _ in true }, read: { _ in
+                block.map { .success($0) } ?? .failure(WatchmanCenter.EditProblem(line: "busy"))
+            }, tick: { withUnsafeCurrentTask { $0?.cancel() } }))
+        }.value
+        await presses(watchman.blocks, task)
+        return AnyView(WorkbenchTargetPanel(
+            vm: vm, node: node, findings: [], titleDraft: .constant("One-week trial run"),
+            onShowAsk: { _, _ in false }, askOpenFailure: { nil }, onOpenGroup: { _ in }, onClose: {},
+            watchman: watchman, workbenchName: "acme-api", hold: hold
+        )
+        .environment(\.calendar, JournalFixture.calendar)
+        .environment(AppState())
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .detailBackground())
     }
 
     /// The real `WorkbenchTargetPanel` of a group with four tasks.

@@ -83,7 +83,7 @@ func (r *judgeRun) readPlan(ctx context.Context) (planState, error) {
 		}
 	}
 	for _, t := range p.tasks {
-		if t.Status != "done" && (t.Status != "in_review" || p.mode != mergeModeOff) {
+		if t.Status != "done" && (t.Status != "in_review" || t.Held || p.mode != mergeModeOff) {
 			return p, nil
 		}
 	}
@@ -236,8 +236,8 @@ func (r *judgeRun) prepareEnd(ctx context.Context, marks map[int64]judgeMark, pl
 // reach ends the goal inside the verdicts' transaction: reached_at, the
 // arming rows that are still the goal's and the ones read, and the report in
 // the goal's chat. What can have changed during the model call is read again
-// first: a task reopened, a review round opened, another auto_merge or work
-// the owner took back leaves the goal open and due (false).
+// first: a task reopened or blocked, a review round opened, another
+// auto_merge or work the owner took back leaves the goal open and due (false).
 func (r *judgeRun) reach(tx *sql.Tx, end *goalEnd) (bool, error) {
 	ctx := context.Background() // a few local reads; the commit is not cut short
 	tasks, err := db.WatchmanGoalTasks(ctx, tx, r.goal.TargetID)
@@ -253,7 +253,7 @@ func (r *judgeRun) reach(tx *sql.Tx, end *goalEnd) (bool, error) {
 			continue
 		}
 		head := end.plan.converged[int64(t.ID)]
-		if t.Status != "in_review" || head == "" {
+		if t.Status != "in_review" || t.Held || head == "" {
 			same = false
 			continue
 		}

@@ -199,6 +199,26 @@ final class WatchmanJournalQueriesTests: XCTestCase {
         XCTAssertEqual(live.map(\.question), ["deciding"])
     }
 
+    /// What the row of a stopped command needs to be answered in the journal (#1397).
+    func testWaitingReadsAStoppedCommand() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            let wb = try TestDatabase.insertWorkbench(db)
+            let live = try session(db, workbench: wb)
+            let ended = try session(db, workbench: wb)
+            try db.execute(sql: "UPDATE terminal_sessions SET finished_at = '2026-11-16T02:00:00Z' WHERE id = ?", arguments: [ended])
+            let stop = try item(db, workbench: wb, created: "2026-11-16T01:00:00Z", kind: "guard", outcome: "parked", session: live)
+            try db.execute(sql: "UPDATE watchman_items SET guard_key = 'k', guard_text = 'gh pr merge 48', merge_pr = '{}' WHERE id = ?",
+                           arguments: [stop])
+            try item(db, workbench: wb, created: "2026-11-16T01:10:00Z", kind: "guard", outcome: "parked", session: ended)
+        }
+        let waiting = try XCTUnwrap(nights(queue).first).waiting
+        XCTAssertEqual(waiting.map(\.hasGuardKey), [true, false])
+        XCTAssertEqual(waiting.map(\.guardText), ["gh pr merge 48", ""])
+        XCTAssertEqual(waiting.map(\.mergePR), ["{}", ""])
+        XCTAssertEqual(waiting.map(\.sessionEnded), [false, true])
+    }
+
     /// A check is listed until someone runs it; it never counts as decided.
     func testChecksListUntilDone() throws {
         let queue = try TestDatabase.create()

@@ -51,7 +51,7 @@ final class NotificationsSettingsWiringTests: XCTestCase {
         XCTAssertEqual(screen.quiet.value, "Off")
         XCTAssertEqual(screen.quiet.caption, "In this Mac's time.")
         XCTAssertEqual(screen.sendTo.value, "When away from Mac")
-        XCTAssertEqual(screen.categories.first?.value, "5 of 7", "the last known values still show")
+        XCTAssertEqual(screen.categories.first?.value, "5 of 8", "the last known values still show")
         XCTAssertEqual(screen.categories.map(\.title), [
             "Agents & Workbench", "Meetings", "Briefing & Decisions", "Automations", "Account & System"
         ], "Targets has no kind the iPhone can get")

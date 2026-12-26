@@ -12,7 +12,7 @@ import (
 const localFailureLimit = 3
 
 // LocalStateRow is one piece of work waiting for the local model
-// (ai_local_state, see 00255). Item is "" when the whole tag waits.
+// (ai_local_state, see 00260). Item is "" when the whole tag waits.
 type LocalStateRow struct {
 	Tag  string
 	Item string

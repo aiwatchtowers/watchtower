@@ -50,5 +50,10 @@ final class OrchestratorWatchmanItemTests: XCTestCase {
         XCTAssertFalse(Item(id: 4, kind: "ask", state: "deciding", outcome: "").isDecided)
         XCTAssertFalse(Item(id: 5, kind: "ask", state: "done", outcome: "handed").isDecided)
         XCTAssertFalse(Item(id: 6, kind: "ask", state: "done", outcome: "parked", unsure: true).isUnsure)
+        // A prompt sent back to be rewritten comes with its title; the model's own deny is a decision.
+        let sentBack = Item(id: 7, kind: "permission", state: "done", outcome: "answered", choice: "Command sent back to rewrite", unsure: true)
+        XCTAssertFalse(sentBack.isDecided)
+        XCTAssertFalse(sentBack.isUnsure)
+        XCTAssertTrue(Item(id: 8, kind: "permission", state: "done", outcome: "answered", choice: "deny").isDecided)
     }
 }

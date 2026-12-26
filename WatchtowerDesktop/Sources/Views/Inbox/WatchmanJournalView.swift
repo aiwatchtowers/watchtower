@@ -19,6 +19,9 @@ struct WatchmanJournalView: View {
         WatchmanJournalContent(model: model, scrolls: true, pullRequestURL: pullRequestURL)
             .task { await model.watch(readStatus: readStatus) }
             .task(id: model.merges.map(\.folder)) { await loadRepositories(model.merges) }
+            .task(id: model.stopsToRead) { await model.loadStopQuestions() }
+            // How the last press ended was read, on its row or above the rows.
+            .onDisappear { model.blocks?.dismissJournalNotice() }
             .sheet(item: correcting) { _ in WatchmanCorrectSheet(model: model) }
     }
 
@@ -237,11 +240,12 @@ private struct WatchmanNightPage: View {
                             in: RoundedRectangle(cornerRadius: Radius.row))
             }
             WatchmanWaitingSection(model: model, cards: page.waiting, pullRequestURL: pullRequestURL)
-            if page.decidedCount > 0 || !page.ownerFirst.isEmpty {
+            if page.decidedCount > 0 || !page.ownerFirst.isEmpty || !page.commands.isEmpty {
                 section(model.decidedTitle, count: page.decidedCount, trailing: page.decidedSummary) {
                     ForEach(page.decided) { WatchmanDecisionCard(card: $0, model: model) }
                     if !page.sureLines.isEmpty { lines(page.sureLines, icon: "checkmark.circle.fill", tone: Tone.success) }
                     if !page.ownerFirst.isEmpty { lines(page.ownerFirst, icon: "person.fill.checkmark", tone: .secondary) }
+                    if !page.commands.isEmpty { lines(page.commands, icon: "terminal", tone: .secondary) }
                 }
             }
             if !page.checks.isEmpty {
@@ -337,10 +341,22 @@ private struct WatchmanWaitingSection: View {
 
     var body: some View {
         let merges = model.merges
+        if let desk = model.blocks, let notice = desk.journalNotice(rows: cards.compactMap(\.stop)) {
+            WatchmanBlockNotice(
+                notice: notice,
+                startAgain: notice.start.map { card in
+                    { Task { await desk.startAgain(card) { await model.startAgain(card.block.itemID) } } }
+                },
+                isStarting: notice.start.map(desk.isRunning) ?? false,
+                // The first row that can be answered has the main one.
+                isMain: !cards.contains { $0.stop != nil })
+        }
         if !merges.isEmpty || !cards.isEmpty {
             WatchmanJournalSection(title: model.waitingTitle, count: merges.count + cards.count, trailing: nil) {
                 ForEach(merges) { WatchmanMergeCard(model: model, merge: $0, pullRequestURL: pullRequestURL) }
-                ForEach(cards) { WatchmanWaitingCard(card: $0, model: model) }
+                // One prominent action a screen: the first row that can be answered here has it.
+                let main = cards.first { $0.stop != nil }?.id
+                ForEach(cards) { WatchmanWaitingCard(card: $0, model: model, isMain: $0.id == main) }
             }
         } else if model.allWaiting.isEmpty {
             // As before #3058: only when nothing waits on any night in scope.
@@ -353,14 +369,21 @@ private struct WatchmanWaitingSection: View {
 private struct WatchmanWaitingCard: View {
     let card: WatchmanJournalViewModel.Card
     let model: WatchmanJournalViewModel
+    let isMain: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.compact) {
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
-                Image(systemName: icon).foregroundStyle(Tone.warning)
-                Text(card.question).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+            if let stop = card.stop, let desk = model.blocks {
+                WatchmanBlockCard(
+                    card: stop, desk: desk,
+                    links: .init(startAgain: { await model.startAgain(card.id) }, reread: { await model.reread() }), isMain: isMain)
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
+                    Image(systemName: icon).foregroundStyle(Tone.warning)
+                    Text(card.question).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                }
             }
-            if let reason = card.reason { Text(reason).font(.callout).fixedSize(horizontal: false, vertical: true) }
+            if card.stop == nil, let reason = card.reason { Text(reason).font(.callout).fixedSize(horizontal: false, vertical: true) }
             HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
                 Text(card.place).font(.caption).foregroundStyle(.secondary)
                 Spacer(minLength: Spacing.regular)
