@@ -58,6 +58,7 @@ extension EnvironmentValues {
 /// `hasDetail` is the detail path being non-empty (for the Workbench, `workbenchDetailPath`).
 struct TabColumns<List: View, Detail: View>: View {
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let tab: AppTab
     let hasDetail: Bool
@@ -94,9 +95,11 @@ struct TabColumns<List: View, Detail: View>: View {
                 ZStack(alignment: .leading) {
                     // Covered by the list, the detail is out of VoiceOver's reach as it is out of the finger's.
                     detailColumn.accessibilityHidden(shown)
-                    if shown { overlay }
+                    // Above the detail while it slides out too: a removed ZStack child is otherwise drawn behind it.
+                    if shown { overlay.zIndex(1) }
                 }
-                .animation(Motion.panel, value: shown)
+                // Reduce Motion: the list appears and goes without the slide.
+                .animation(reduceMotion ? nil : Motion.panel, value: shown)
             } else {
                 listColumn(width: nil)
             }
