@@ -225,9 +225,15 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
     /// The hub sends the first-load hint in the phone's heartbeat copy (#3549): "on"; absent from an older hub, which
     /// never sends one.
     public let firstLoad: String?
+    /// The hub serves `watchman_start` and `watchman_start_draft` (#3675): "on"; absent from an older hub, which
+    /// answers both as unknown.
+    public let watchmanStart: String?
 
     /// The hub sends the first-load hint.
     public var firstLoadOn: Bool { firstLoad == "on" }
+
+    /// The hub starts a session for Watchman.
+    public var watchmanStartOn: Bool { watchmanStart == "on" }
 
     /// The hub dedupes Inbox presses by `press_id`.
     public var pressIDsOn: Bool { pressIDs == "on" }
@@ -256,6 +262,7 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
         case builtinAlways
         case pressIDs = "pressIds"
         case firstLoad
+        case watchmanStart
     }
 
     public init(
@@ -268,7 +275,8 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
         inboxTune: String? = nil,
         builtinAlways: String? = nil,
         pressIDs: String? = nil,
-        firstLoad: String? = nil
+        firstLoad: String? = nil,
+        watchmanStart: String? = nil
     ) {
         self.recordings = recordings
         self.chat = chat
@@ -280,6 +288,7 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
         self.builtinAlways = builtinAlways
         self.pressIDs = pressIDs
         self.firstLoad = firstLoad
+        self.watchmanStart = watchmanStart
     }
 }
 
