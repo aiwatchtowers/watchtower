@@ -43,6 +43,56 @@ A permission request has `toolCall {toolCallId, name, title, kind, status, locat
 - An MCP call fires `tool.before` twice: for `execute`, then for `watchtower-workbench_echo_word` with `codemode: true` and an id of its own. Its `permission.evaluate` names the MCP tool, but `source.id` is that of the `execute` call.
 - A child's hooks carry the child's `sessionID` and agent.
 
+## Tools and timing (Task 1 of the Watchman spec)
+
+Spec: `docs/superpowers/specs/2026-12-26-opencode-watchman-design.md`. Line numbers below are lines of the spec at the time of the capture.
+
+**How.** As above, with `stub` only, and more closed: `sandbox-exec` let `opencode` reach only 127.0.0.1 and write only in the scratch folder. The config, the environment and the launch command are made by the Go code of this branch (`PrepareSession`, `LaunchCommand`). Every permission is `allow`; `permission.evaluate` still fires. A small stand-in took the place of the `watchtower` program and answered nothing. A second, scratch plugin wrote the payloads. In the `D-` files `info`, `messageID`, diffs and most events are left out, `$HOME` is the scratch home, and `ses_child` is a subagent. Lines of `kind` `run`, `screen`, `note`, `env`, `offered` and `hooks received` are our notes, not payloads.
+
+| Question | Result | Capture |
+|---|---|---|
+| 1 `glob`, `grep`, `skill`, `websearch`, todo | **Proved.** `glob {pattern, path?}`, `grep {pattern, path?}`, `skill {id}`, `websearch {query}`, all with `codemode: false`. Without `path` the field is absent. The schemas also have `hidden`, `limit` for `glob` and `include`, `literal`, `caseSensitive`, `limit` for `grep`. The todo tool is `todowrite {todos: [{content, status}]}`. It is off by default; it came only with `OPENCODE_FLAGS=todo` and `experimental.todo`. | `D-tools.jsonl` |
+| 2 tools of a GPT model | **Proved: there is a patch tool.** `gpt-5` and `gpt-5-codex` get `patch` in place of `edit` and `write`. `gpt-4.1`, `gpt-oss-120b`, `claude-sonnet-5` and a neutral id get `edit` and `write`. Only these ids were tried. | `D-offered-tools.jsonl` |
+| 2 `patch` payload | `patch {patchText}`, `codemode: false`. One call can add, update, move and delete several files. The paths are only in the text: `*** Add File:`, `*** Update File:`, `*** Move to:`, `*** Delete File:`. They may be relative, absolute or `~/…`. `permission.evaluate` has the action `edit`, and `resources` lists every file, both names of a move. | `D-patch.jsonl` |
+| 2 a tool that is not offered | Forced `write` and `edit` under `gpt-5` fired `tool.before` with **`codemode: true`** and the plain name, then nothing ran. So `codemode: true` alone does not prove an MCP call. | `D-patch.jsonl`, last two lines |
+| 3 `fetch` in `execute` | **No inner `tool.before`.** `permission.evaluate` does fire, with the action `webfetch`, the address, `metadata.method`, and the id of the `execute` call. The same for an alias (`const f = fetch`) and for a POST. `file://` is refused by OpenCode. | `D-execute.jsonl`, `D-execute-refused.jsonl` |
+| 3 `tools.opencode.*`, `tools.automation.*` | **They fire an inner `tool.before`**, `codemode: true`, own id: `opencode_worktree_list`, `opencode_worktree_create`, `opencode_session_rename`, `opencode_session_move`, `automation_list`. No `permission.evaluate` was seen for them here, not even for `opencode_session_move`, which asked over ACP (A2); this move stayed inside the project. The other members were not called. | `D-execute.jsonl`, `D-execute-refused.jsonl`, `D-paths.jsonl` |
+| 3 a throw in the inner `tool.before` | **Refuses the call:** no worktree, no MCP call. The script gets `Error: <text>`; it can catch it and go on to its next call, which has its own `tool.before`. | `D-execute-refused.jsonl` |
+| 3 computed names | **Allowed, and they do not hide the call.** `tools['a-b']['echo-word']`, `tools[n][m]`, destructuring, `const t = tools` and `tools['open'+'code'][…]` all fire the inner `tool.before` with the true name. A server or tool name with `-` can be written only with brackets. | `D-execute.jsonl`, `D-execute-refused.jsonl` |
+| 4 MCP names | **Proved:** `_` and `-` stay, `.` becomes `_`, in the server and in the tool: `my_linear_save_issue`, `a-b_echo-word`, `c_d_dot_name` (server `c.d`, tool `dot.name`). A server with `codemode: false` in the config is offered directly, with the same form of name and `codemode: false`. | `D-mcp-names.jsonl` |
+| 5 paths | **They arrive as written:** relative, `../…`, `~/…` and absolute. OpenCode expands `~` for `read`, `write`, `edit`, `patch`, the `path` of `glob` and `grep`, and the `workdir` of `shell`; not in a `glob` pattern. `permission.evaluate` has the resolved form: relative inside the project; absolute outside it, with an extra `external_directory`. | `D-paths.jsonl`, `D-patch.jsonl` |
+| 5 folder of a relative path | The session's current folder. A subagent has the folder of its parent. `tools.opencode.session.move({directory: 'sub'})` changes it: `aftermove.txt` was written in `sub`, and OpenCode set the plugin up again with `sub` as `ctx.location.directory`. A subagent that was already running stayed in the old folder; a later one ran in `sub`. | `D-paths.jsonl` |
+| 6 time to `hello` | See the table below. | `D-timing.jsonl` |
+| 6 the plugin fails to load | **The session goes on and runs tools with no hook,** for a syntax error and for a throw at the top level. The screen shows `Plugin failed: …`, OpenCode's log has `failed to load plugin`. No hook reached the stand-in, not even `hello`. Another plugin in the same config still loaded (seen in a run that is not in the capture). | `D-plugin-fails.jsonl` |
+| 7 first prompt from the plugin | **Refuted for a new session.** Without a prompt argument the session does not exist until the owner types: `ctx.session.prompt` fails with `Session.NotFoundError`, also 6 s later. After `ctx.session.create({id, location})` the prompt runs a full turn with hooks, **but the screen stays on the empty home page** and shows neither the prompt nor the answer. When the session exists before the launch, the prompt runs and is shown. | `D-first-prompt.jsonl` |
+| 7 events | No event has a field for the origin. With `-p`, `session.created` has `agent` and `model`, and `session.inbox.enqueued` has `files: []` and `agents: []`. A prompt from the plugin has none of these. A prompt typed by hand looks like `-p` (that run is not in the capture). | `D-first-prompt.jsonl` |
+| 7 environment variable | **Proved:** the plugin reads it and deletes it from `process.env`; then the `shell` tool, the hook program and the MCP server do not see it. `workbench run-started`, which runs before `opencode`, does. **Not settled:** whether another process can still read the launch environment through `ps`. | `D-first-prompt.jsonl`, last two lines |
+| 8 the hook program disappears | **The tools run.** After the program was renamed, `write`, `shell` and `read` ran unchecked. `plugin.log` has one line, `hook watchman-guard could not start: ENOENT …`, and nothing for the later calls: it writes each kind of failure once. | `D-hook-lost.jsonl` |
+
+**Timing**, seconds from the start of the shell that runs the launch command. The prompt was given at launch in every run. `hello` and the first tool are the moments when the stand-in started for them.
+
+| Runs | `hello` min / median / max | first `tool.before` min / median / max |
+|---|---|---|
+| 6 cold (new home, data and cache) | 0.73 / 0.77 / 1.08 | 1.78 / 1.82 / 2.08 |
+| 6 warm | 0.40 / 0.42 / 0.43 | 1.43 / 1.47 / 1.52 |
+| 3 cold, network not blocked | 0.86 / 0.90 / 1.01 | 1.72 / 1.75 / 1.82 |
+| slow: CPU overloaded on purpose, 1 cold and 2 warm | 2.13 / 2.21 / 2.89 | 3.85, then none in 90 s, twice |
+| an MCP server that never answers, 1 cold and 1 warm | 0.80, 0.44 | 2.90, 2.51 |
+
+- `hello` came before the first tool in every run. The slowest was 2.89 s, and three times that is 8.7 s, so the grace stays 20 s (spec line 99).
+- Limits of these numbers: a fast Mac with 16 cores, already busy with other work (load 27 to 44). "Cold" is an empty home, not a restart of the Mac. The stand-in starts faster than the real `watchtower`, which also opens the database, so the mark is set later than `hello` here.
+- **Not settled:** in the two warm runs under overload (load about 250) the turn started, but no request reached the model in 90 s. It did not happen in six runs just after, at a load of 150 to 180. The cause was not found.
+
+**Where this differs from the spec.**
+
+- Lines 34 to 51 (the table): `patch` has no row, so an armed session with a GPT model could not change a file with OpenCode's own tools. It needs a reading of its own, because one call names several files. `todowrite` has no row either.
+- Line 48: `codemode: true` also comes with a tool that is not offered, such as `write`. The name must have a server part.
+- Line 48 and 49: a server with `codemode: false` is offered directly, so a `<server>_<tool>` with `codemode: false` is not always our own server.
+- Line 53: `~/…` arrives unexpanded and must be expanded, not joined to the folder.
+- Line 55: `.` is replaced by `_`, so the servers `c.d` and `c_d` cannot be told apart.
+- Line 57: OpenCode's own tools do fire an inner `tool.before`, so that call refuses them. A check for computed names is not needed to see a call, and it would also send back `tools["watchtower-workbench"][…]`, the usual way to write that name. `fetch` is the one call found with no inner `tool.before`; `permission.evaluate` sees it even under another name. **Not settled:** whether a refusal from the plugin in `permission.evaluate` stops the `fetch`; it was not tried.
+- `tools` in `execute` also has `browser`, `generate_image`, `generate_video` and `classify`, which the spec does not name. They were not called.
+
 ## Still open
 
 - A built-in provider's key in the environment and a local Ollama under `opencode acp` with the private config.
