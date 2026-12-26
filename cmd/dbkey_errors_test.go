@@ -38,7 +38,7 @@ func TestExplainKeyError_OrphanOriginal(t *testing.T) {
 	assert.Equal(t, "Watchtower found watchtower.db.encrypting, an unencrypted copy of its database, "+
 		"but watchtower.db is missing or empty, so it changed nothing. "+
 		"If you moved watchtower.db, put that same file back, not an older copy: Watchtower could then delete watchtower.db.encrypting. "+
-		"If you do not have it, move watchtower.db-wal and watchtower.db-shm out of the folder if they are there, "+
+		"If you do not have it, stop Watchtower, move watchtower.db-wal and watchtower.db-shm out of the folder if they are there, "+
 		"then rename watchtower.db.encrypting to watchtower.db.", msg)
 }
 

@@ -95,7 +95,7 @@ const (
 	// orphanTempSentence names the files when the error does.
 	encryptSentenceOrphanTemp = "Watchtower found an unencrypted copy of its database (a .encrypting file), but the database itself is missing or empty, so it changed nothing. " +
 		"If you moved the database file (watchtower.db or agentlog.db), put that same file back, not an older copy: Watchtower could then delete the .encrypting file. " +
-		"If you do not have it, move the database's -wal and -shm files out of the folder if they are there, then rename the .encrypting file to the database's name."
+		"If you do not have it, stop Watchtower, move the database's -wal and -shm files out of the folder if they are there, then rename the .encrypting file to the database's name."
 	// ErrRestoreUnfinished: a restore of the unencrypted copy is under way.
 	encryptSentenceRestoreUnfinished = "A restore of the unencrypted copy did not finish. Run `watchtower db encrypt --restore-plaintext` to finish it, or open the Watchtower app."
 )

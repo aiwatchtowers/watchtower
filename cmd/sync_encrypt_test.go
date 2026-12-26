@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -873,6 +874,37 @@ func TestDaemonRunsOnBesideAnOrphanAgentLog(t *testing.T) {
 	}
 }
 
+// With watchtower.db encrypted, the line says nothing about its encryption.
+func TestDaemonRunsOnBesideAnOrphanAgentLog_EncryptedDatabase(t *testing.T) {
+	const name = "agentlog.db"
+	for _, goos := range []string{"linux", "darwin"} {
+		t.Run(goos, func(t *testing.T) {
+			w := oldLinuxWorkspace(t)
+			w.swapMainOnly(t)
+			require.NoError(t, os.Remove(w.path("watchtower.db.encrypting")))
+			setDaemonGOOS(t, goos)
+			w.orphan(t, name, false)
+			cfg, err := config.Load(w.cfgPath)
+			require.NoError(t, err)
+			for range 2 {
+				restartKeys(t)
+				var buf bytes.Buffer
+				logger := log.New(&buf, "", 0)
+				database, err := openDaemonDatabase(context.Background(), w.dbPath, logger)
+				require.NoError(t, err)
+				assert.True(t, database.Keyed())
+				logEncryptionDue(logger, w.dir, keyStore())
+				assert.Nil(t, openAgentLog(context.Background(), cfg, database, logger))
+				require.NoError(t, database.Close())
+
+				assert.Equal(t, 1, strings.Count(buf.String(), "\n"), "one line: %q", buf.String())
+				assert.True(t, strings.HasSuffix(buf.String(), " agent analytics are skipped.\n"), "%q", buf.String())
+				assert.NotContains(t, buf.String(), "stays unencrypted")
+			}
+		})
+	}
+}
+
 // F37: watchtower.db was already encrypted when its writer was killed and the
 // file went away, so the -wal beside the plaintext original belongs to the
 // encrypted one. Following the logged line brings every original row back.
@@ -990,50 +1022,153 @@ func TestDaemonEncryptsAfterAFailedKeyWrite(t *testing.T) {
 	w.assertStates(t, dbfile.Encrypted, dbfile.Encrypted)
 }
 
-// F26: with one file encrypted under a lost key, no sign-in makes a new one,
-// so the only advice is the old key file.
-func TestDaemonAsksForTheOldKeyFile(t *testing.T) {
-	// foreignAgentLog leaves agentlog.db encrypted under another workspace's
-	// key, with its plaintext original when leftover.
-	foreignAgentLog := func(t *testing.T, w keyWorkspace, leftover bool) {
-		t.Helper()
-		plain, err := os.ReadFile(w.path("agentlog.db"))
-		require.NoError(t, err)
-		other := oldLinuxWorkspace(t)
-		other.openDaemon(t, 1, true)
-		data, err := os.ReadFile(other.path("agentlog.db"))
-		require.NoError(t, err)
-		require.NoError(t, os.WriteFile(w.path("agentlog.db"), data, 0o600))
-		if leftover {
-			require.NoError(t, os.WriteFile(w.path("agentlog.db.encrypting"), plain, 0o600))
-		}
-		withTestKeyStore(t, dbkey.NewStore(nil))
+// swapAgentLog encrypts agentlog.db under another workspace's key, with its
+// plaintext original beside it when leftover. It returns that workspace.
+func (w keyWorkspace) swapAgentLog(t *testing.T, leftover bool) (other keyWorkspace) {
+	t.Helper()
+	plain, err := os.ReadFile(w.path("agentlog.db"))
+	require.NoError(t, err)
+	other = oldLinuxWorkspace(t)
+	other.openDaemon(t, 1, true)
+	data, err := os.ReadFile(other.path("agentlog.db"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(w.path("agentlog.db"), data, 0o600))
+	if leftover {
+		require.NoError(t, os.WriteFile(w.path("agentlog.db.encrypting"), plain, 0o600))
 	}
-	t.Run("watchtower.db opens, agentlog.db does not", func(t *testing.T) {
-		w := oldLinuxWorkspace(t)
-		w.swapMainOnly(t)
-		foreignAgentLog(t, w, true)
-		before := dirContents(t, w.dir)
-		for range 2 {
-			got := w.openDaemon(t, 1, true)
-			assert.Contains(t, got, daemonEncryptFailed+"the key is missing or does not open agentlog.db. Put the old key file back in the workspace folder.\n")
-			after := dirContents(t, w.dir)
-			for _, file := range []string{"agentlog.db", "agentlog.db.encrypting", dbkey.DevKeyFile} {
-				assert.Equal(t, before[file], after[file], file)
+	t.Setenv("HOME", w.home)
+	flagConfig = w.cfgPath
+	restartKeys(t)
+	return other
+}
+
+// F26: with agentlog.db encrypted and no key file, no sign-in makes a key, so
+// the only advice is the old key file. It overwrites nothing.
+func TestDaemonAsksForTheOldKeyFile(t *testing.T) {
+	w := oldLinuxWorkspace(t)
+	other := w.swapAgentLog(t, false)
+	for range 2 {
+		got := w.openDaemon(t, 1, false)
+		assert.Equal(t, daemonEncryptStart+"\n"+daemonEncryptFailed+"a key file (dbkey.json or dbkey.dev) is missing, and sign-ins may need it."+
+			" The database is still unencrypted (watchtower.db). Put the old key file back in the workspace folder.\n", got)
+		w.assertStates(t, dbfile.Plaintext, dbfile.Encrypted)
+	}
+	assert.Empty(t, keyFilesIn(t, w))
+
+	w.takeKeyFiles(t, other)
+	w.openDaemon(t, 1, true)
+}
+
+// takeKeyFiles copies other's key files over w's.
+func (w keyWorkspace) takeKeyFiles(t *testing.T, other keyWorkspace) {
+	t.Helper()
+	for _, name := range []string{dbkey.SidecarFile, dbkey.DevKeyFile} {
+		data, err := os.ReadFile(other.path(name))
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(w.path(name), data, 0o600))
+	}
+}
+
+// F26: the current key loads and only agentlog.db needs another one. That key
+// file in place of the current one would lock watchtower.db and its sign-ins.
+// The test does what the line says and nothing else.
+func TestDaemonAdviceForAnAgentLogUnderAnotherKey(t *testing.T) {
+	for _, encrypted := range []bool{true, false} {
+		t.Run(fmt.Sprintf("watchtower.db encrypted %v", encrypted), func(t *testing.T) {
+			w := oldLinuxWorkspace(t)
+			w.saveSecret(t, keySecretValue)
+			if encrypted {
+				w.swapMainOnly(t)
 			}
-		}
-	})
-	t.Run("watchtower.db is plaintext", func(t *testing.T) {
-		w := oldLinuxWorkspace(t)
-		foreignAgentLog(t, w, false)
-		for range 2 {
-			got := w.openDaemon(t, 1, false)
-			assert.Equal(t, daemonEncryptStart+"\n"+daemonEncryptFailed+"a key file (dbkey.json or dbkey.dev) is missing, and sign-ins may need it."+
-				" The database is still unencrypted (watchtower.db). Put the old key file back in the workspace folder.\n", got)
-			w.assertStates(t, dbfile.Plaintext, dbfile.Encrypted)
-		}
-		assert.Empty(t, keyFilesIn(t, w))
-	})
+			other := w.swapAgentLog(t, true)
+			cfg, err := config.Load(w.cfgPath)
+			require.NoError(t, err)
+			before := dirContents(t, w.dir)
+			ending := ""
+			if !encrypted {
+				ending = " Until then, watchtower.db stays unencrypted."
+			}
+
+			var line string
+			for range 2 {
+				got := w.openDaemon(t, 1, encrypted)
+				_, line, _ = strings.Cut(got, daemonEncryptFailed)
+				assert.Equal(t, "agentlog.db is encrypted with another key, or is damaged. Keep every file whose name starts with dbkey as it is. "+
+					"To go on, stop the background sync, move agentlog.db, agentlog.db-wal, agentlog.db-shm and agentlog.db.encrypting (those that are there) out of the folder, and start it again. "+
+					"agentlog.db holds only agent analytics, and a new one is made."+ending+"\n", line)
+				after := dirContents(t, w.dir)
+				for _, file := range []string{"agentlog.db", "agentlog.db.encrypting", dbkey.SidecarFile, dbkey.DevKeyFile} {
+					assert.Equal(t, before[file], after[file], file)
+				}
+			}
+
+			if strings.Contains(line, "Put the old key file back") {
+				w.takeKeyFiles(t, other)
+			}
+			aside := t.TempDir()
+			for _, name := range []string{"agentlog.db", "agentlog.db-wal", "agentlog.db-shm", "agentlog.db.encrypting"} {
+				if _, err := os.Stat(w.path(name)); err == nil && strings.Contains(line, "move ") && strings.Contains(line, name) {
+					require.NoError(t, os.Rename(w.path(name), filepath.Join(aside, name)))
+				}
+			}
+
+			restartKeys(t)
+			var buf bytes.Buffer
+			logger := log.New(&buf, "", 0)
+			database, err := openDaemonDatabase(context.Background(), w.dbPath, logger)
+			require.NoError(t, err, buf.String())
+			defer database.Close()
+			assert.True(t, database.Keyed())
+			assert.NotContains(t, buf.String(), daemonEncryptFailed)
+			var n int
+			require.NoError(t, database.QueryRow(`SELECT count(*) FROM messages`).Scan(&n))
+			assert.Equal(t, 1, n)
+			got, err := w.secret()
+			require.NoError(t, err)
+			assert.Equal(t, keySecretValue, got)
+			al := openAgentLog(context.Background(), cfg, database, logger)
+			require.NotNil(t, al, buf.String())
+			require.NoError(t, al.QueryRow(`SELECT count(*) FROM agent_log_events`).Scan(&n))
+			require.NoError(t, al.Close())
+			w.assertStates(t, dbfile.Encrypted, dbfile.Encrypted)
+			assert.Equal(t, before[dbkey.DevKeyFile], dirContents(t, w.dir)[dbkey.DevKeyFile])
+		})
+	}
+}
+
+// The current key does not open watchtower.db: the open after the step says
+// what to do, and neither line asks for a file in place of a key that loads.
+func TestDaemonNeverAdvisesOverAKeyThatLoads(t *testing.T) {
+	for _, agentlogOpens := range []bool{false, true} {
+		t.Run(fmt.Sprintf("agentlog.db opens %v", agentlogOpens), func(t *testing.T) {
+			w := oldLinuxWorkspace(t)
+			w.swapMainOnly(t)
+			other := w.swapAgentLog(t, true)
+			if agentlogOpens {
+				w.takeKeyFiles(t, other)
+			} else {
+				third := oldLinuxWorkspace(t)
+				third.saveSecret(t, keySecretValue)
+				w.takeKeyFiles(t, third)
+			}
+			restartKeys(t)
+			before := keyFilesIn(t, w)
+			var buf bytes.Buffer
+			logger := log.New(&buf, "", 0)
+			_, err := openDaemonDatabase(context.Background(), w.dbPath, logger)
+			require.Error(t, err)
+			require.NoError(t, daemonOpenFailed(logger, err))
+
+			t.Log(buf.String())
+			sentence := keySentenceWrongKey
+			if agentlogOpens {
+				sentence = keySentenceDamaged
+			}
+			assert.Equal(t, daemonEncryptStart+"\n"+daemonEncryptFailed+"the key is missing or does not open watchtower.db.\n"+
+				sentence+"\n"+daemonKeyStopHint(runtime.GOOS)+"\n", buf.String())
+			assert.Equal(t, before, keyFilesIn(t, w))
+		})
+	}
 }
 
 // orphan leaves name's plaintext original beside no database, or beside an

@@ -51,8 +51,14 @@ const (
 	daemonEncryptNextVersion = "The next Watchtower version tries again. To try now, stop the background sync (`watchtower sync stop`, or the service), then run `watchtower db encrypt --force`."
 	daemonEncryptNextInUse   = "Close the other Watchtower processes (agent sessions, `watchtower` commands), then restart the background sync."
 	daemonEncryptNextLostKey = "Put the old key file back in the workspace folder, or sign in to an account again, or stop the background sync and run `watchtower db encrypt`."
-	// daemonEncryptNextOldKey: no key is made while a file is encrypted.
+	// daemonEncryptNextOldKey: no key is made while a file is encrypted. Only
+	// with no key that loads: a file put over that one could lose it.
 	daemonEncryptNextOldKey = "Put the old key file back in the workspace folder."
+	// daemonEncryptOtherKey: the key that loads is watchtower.db's or its
+	// sign-ins', and only agentlog.db does not open with it.
+	daemonEncryptOtherKey = "agentlog.db is encrypted with another key, or is damaged. Keep every file whose name starts with dbkey as it is. " +
+		"To go on, stop the background sync, move agentlog.db, agentlog.db-wal, agentlog.db-shm and agentlog.db.encrypting (those that are there) out of the folder, and start it again. " +
+		"agentlog.db holds only agent analytics, and a new one is made."
 )
 
 // encryptAtDaemonStart encrypts an old plaintext database when the daemon
@@ -70,7 +76,7 @@ func encryptAtDaemonStart(ctx context.Context, goos, dir string, store *dbkey.St
 	if ctx.Err() != nil {
 		return errStoppedWaitingForKey
 	}
-	s := daemonEncryption{dir: dir, logger: logger}
+	s := daemonEncryption{dir: dir, store: store, logger: logger}
 	opts := dbencrypt.Options{Store: store, Version: Version, KeepLostKey: true}
 	c, err := encryptCheckDir(dir, opts)
 	switch {
@@ -136,6 +142,7 @@ func keyFileExposed(store *dbkey.Store, dir string) bool {
 // daemonEncryption is one start's step.
 type daemonEncryption struct {
 	dir    string
+	store  *dbkey.Store
 	logger *log.Logger
 	// wasPlaintext: watchtower.db was plaintext before the first run.
 	wasPlaintext bool
@@ -204,6 +211,18 @@ func (s *daemonEncryption) logFailure(res dbencrypt.Result, err error) {
 		return
 	}
 	reason, next := s.explain(res, err)
+	if lost := lostKeyReason(err); lost != "" {
+		loads, unopened := s.tryKey()
+		if loads && slices.Equal(unopened, dbencrypt.Files[1:]) {
+			line := daemonEncryptFailed + daemonEncryptOtherKey
+			if s.mainState() == dbfile.Plaintext {
+				line += " Until then, " + dbencrypt.Files[0] + " stays unencrypted."
+			}
+			s.logger.Println(line)
+			return
+		}
+		reason, next = s.explainLostKey(lost, loads)
+	}
 	line := daemonEncryptFailed + reason
 	switch names := s.unencrypted(); {
 	case slices.Contains(names, dbencrypt.Files[0]):
@@ -233,31 +252,42 @@ func (s *daemonEncryption) unencrypted() []string {
 	return names
 }
 
-// unopened names the encrypted files a run failed to open with the key: those
-// that still have a .encrypting file, because a run that opens a file removes
-// it. Without one it is every encrypted file.
-func (s *daemonEncryption) unopened() []string {
-	states, err := dbencrypt.Inspect(s.dir)
+// tryKey reports whether the workspace's key loads, and which encrypted files
+// it does not open. It changes no file.
+func (s *daemonEncryption) tryKey() (loads bool, unopened []string) {
+	key, err := s.store.LoadPending(s.dir)
 	if err != nil {
-		return nil
+		return false, nil
 	}
-	var leftover, encrypted []string
-	for _, f := range states {
-		if f.Main != dbfile.Encrypted {
-			continue
-		}
-		encrypted = append(encrypted, f.Name)
-		if f.TempExists {
-			leftover = append(leftover, f.Name)
+	defer clear(key)
+	for _, name := range dbencrypt.Files {
+		path := filepath.Join(s.dir, name)
+		state, err := dbfile.Classify(path)
+		if err == nil && state == dbfile.Encrypted && errors.Is(db.VerifyKey(path, key), db.ErrWrongKey) {
+			unopened = append(unopened, name)
 		}
 	}
-	if len(leftover) > 0 {
-		return leftover
-	}
-	return encrypted
+	return true, unopened
 }
 
-// explain is err's reason, a sentence, and what happens next.
+// explainLostKey is explain for a lost key (lostKeyReason): loads says that a
+// key loads now. No advice may put a file over such a key.
+func (s *daemonEncryption) explainLostKey(lost string, loads bool) (reason, next string) {
+	agentlog, err := dbfile.Classify(filepath.Join(s.dir, dbencrypt.Files[1]))
+	switch {
+	case s.mainState() == dbfile.Encrypted:
+		// The open that follows says what to do.
+		return "the key is missing or does not open " + dbencrypt.Files[0] + ".", ""
+	case loads:
+		return lost, daemonEncryptNextStart
+	case err != nil || agentlog == dbfile.Encrypted:
+		return lost, daemonEncryptNextOldKey
+	}
+	return lost, daemonEncryptNextLostKey
+}
+
+// explain is err's reason, a sentence, and what happens next, for any error
+// but a lost key (explainLostKey).
 func (s *daemonEncryption) explain(res dbencrypt.Result, err error) (reason, next string) {
 	next = daemonEncryptNextStart
 	switch {
@@ -271,21 +301,6 @@ func (s *daemonEncryption) explain(res dbencrypt.Result, err error) (reason, nex
 		return strings.TrimPrefix(encryptSentenceUnsupported, encryptFailedPrefix), next
 	case errors.Is(err, dbencrypt.ErrBusy):
 		return "another database encryption is running.", next
-	}
-	if lost := lostKeyReason(err); lost != "" {
-		main, unopened := dbencrypt.Files[0], s.unopened()
-		switch {
-		case s.mainState() != dbfile.Encrypted && len(unopened) > 0:
-			return lost, daemonEncryptNextOldKey
-		case s.mainState() != dbfile.Encrypted:
-			return lost, daemonEncryptNextLostKey
-		case slices.Contains(unopened, main):
-			// The open that follows says what to do.
-			next = ""
-		default:
-			next = daemonEncryptNextOldKey
-		}
-		return "the key is missing or does not open " + joinNames(unopened) + ".", next
 	}
 	if res.GaveUp {
 		next = daemonEncryptNextVersion

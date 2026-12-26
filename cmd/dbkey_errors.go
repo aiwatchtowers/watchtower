@@ -125,7 +125,7 @@ func orphanTempSentence(err error) string {
 	name := filepath.Base(orphan.Path)
 	return fmt.Sprintf("Watchtower found %[1]s.encrypting, an unencrypted copy of its database, but %[1]s is missing or empty, so it changed nothing. "+
 		"If you moved %[1]s, put that same file back, not an older copy: Watchtower could then delete %[1]s.encrypting. "+
-		"If you do not have it, move %[1]s-wal and %[1]s-shm out of the folder if they are there, then rename %[1]s.encrypting to %[1]s.", name)
+		"If you do not have it, stop Watchtower, move %[1]s-wal and %[1]s-shm out of the folder if they are there, then rename %[1]s.encrypting to %[1]s.", name)
 }
 
 // twoPlaintextSentence is the refusal of an unencrypted .encrypting file

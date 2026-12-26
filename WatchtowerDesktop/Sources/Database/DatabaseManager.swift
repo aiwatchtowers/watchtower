@@ -417,7 +417,7 @@ enum WatchtowerDatabaseError: LocalizedError {
                 + "but \(name) is missing or empty, so it changed nothing. "
                 + "If you moved \(name), put that same file back, not an older copy: "
                 + "Watchtower could then delete \(name).encrypting. "
-                + "If you do not have it, move \(name)-wal and \(name)-shm out of the folder if they are there, "
+                + "If you do not have it, stop Watchtower, move \(name)-wal and \(name)-shm out of the folder if they are there, "
                 + "then rename \(name).encrypting to \(name)."
         }
     }
