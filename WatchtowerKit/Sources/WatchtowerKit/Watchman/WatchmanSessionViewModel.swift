@@ -504,9 +504,11 @@ public final class WatchmanSessionViewModel {
         // A kept start is a hand-over even while a target above the session is armed for it: the goal goes on its own.
         let isKeptHandOver = !editing && kept != nil && !record.hasOwnArming
         guard let purpose = isKeptHandOver ? .handOver : WatchmanGoalForm.purpose(for: record, editing: editing) else { return }
-        let form = WatchmanGoalForm(record: record, purpose: purpose, targetText: targetText)
+        let form = WatchmanGoalForm(record: record, purpose: purpose, targetText: targetText, isOfKeptStart: isKeptHandOver)
         self.form = form
-        if let keptGoal {
+        // Text of a hand-over waits for the next one: it is not a goal for the armed target above.
+        let isOfAnotherTarget = purpose == .goal && keptGoal.map { $0.text.targetID != form.targetID } ?? false
+        if let keptGoal, !isOfAnotherTarget {
             // Taken into the sheet: from now on the sheet keeps it, and a later save carries it.
             form.restore(keptGoal.text)
             form.handOverSent = keptGoal.handOverSent

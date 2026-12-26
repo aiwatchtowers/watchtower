@@ -237,6 +237,46 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertEqual(other.model.form?.goal, "Kept goal")
     }
 
+    /// The kept goal is never written on an armed target above the session, whenever that one was armed.
+    func testAKeptGoalNeverReachesTheArmedTargetAbove() async throws {
+        let covered = Phone.record(
+            armed: true, armedTargetID: 300, revision: 3, goal: "Parent goal", merging: .notSet, goalTargetID: 300)
+        let kept = WatchmanStartParams(
+            workbenchID: 1, brief: nil, goal: "Kept goal", criteria: ["Kept criterion"], revision: 0, autoMerge: "off")
+
+        // Armed while the sheet is open.
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(merging: .notSet))
+        phone.model.openHandOver(targetText: "Export", kept: kept)
+        phone.model.receive(record: covered)
+        phone.model.reload()
+        XCTAssertEqual(phone.model.form?.purpose, .handOver)
+        XCTAssertEqual(phone.model.form?.goal, "Kept goal")
+        await phone.submit()
+        XCTAssertEqual(phone.last.kind, .watchmanHandOver)
+        XCTAssertEqual(phone.last.params["target_id"], .integer(Phone.targetID))
+
+        // The sheet was closed, and the goal of the target above is edited next.
+        let closed = Phone()
+        closed.model.receive(record: covered)
+        closed.model.openHandOver(targetText: "Export", kept: kept)
+        closed.model.closeForm()
+        closed.model.openGoal(targetText: "Export")
+        XCTAssertEqual(closed.model.form?.purpose, .goal)
+        XCTAssertEqual(closed.model.form?.goal, "Parent goal")
+
+        // Handed over and taken back elsewhere: a goal edit does not turn into a hand-over again.
+        let back = Phone()
+        back.model.receive(record: covered)
+        back.model.openHandOver(targetText: "Export", kept: kept)
+        back.model.receive(record: Phone.record(armed: true, revision: 1, goal: "Another goal"))
+        back.model.reload()
+        XCTAssertEqual(back.model.form?.purpose, .goal)
+        back.model.receive(record: covered)
+        back.model.reload()
+        XCTAssertNotEqual(back.model.form?.purpose, .handOver)
+    }
+
     /// The caller hears the id of a hand-over sent from the sheet its kept start filled, and of no other.
     func testOnlyTheSheetAKeptStartFilledNamesItsHandOver() async throws {
         let kept = WatchmanStartParams(
