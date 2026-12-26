@@ -117,7 +117,7 @@ Other backup tools may ignore Time Machine's flag: exclude the two folders there
 Most of what Watchtower knows lives in the database; a few things are files beside it.
 
 - **Logs** name channels, people and meetings by id and record counts and errors, never message text, titles or AI answers. Log files from an earlier version may hold text until they rotate out.
-- **AI calls leave no session files.** Watchtower's own Claude, Codex and Copilot calls write nothing to the agent's history folder; a chat picks up again from its saved messages. OpenCode saves every conversation in its own database; Watchtower asks it to delete ours when the call or the chat ends, and one that is cut off can stay there. Workbench sessions are the agent's own and keep their history.
+- **AI calls leave no session files.** Watchtower's own Claude, Codex and Copilot calls write nothing to the agent's history folder; a chat picks up again from its saved messages. OpenCode saves every conversation in its own database; Watchtower asks it to delete ours when the call or the chat ends. The text can still stay in OpenCode's database files until OpenCode writes over it, and a call that is cut off is not deleted. Workbench sessions are the agent's own and keep their history.
 - **Still files:** meeting recordings, chat attachments, target images, Memory's notes and sign-in files, readable only by your user. FileVault protects them at rest; when it is off, Settings → Privacy and Connections → Slack say so and open its settings.
 - **What you paste into a session's Workchat** is deleted when that session ends.
 
