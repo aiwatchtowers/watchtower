@@ -315,7 +315,7 @@ final class StreamDeckApprovalTests: XCTestCase {
         let disputed = try XCTUnwrap(cases.first { $0.name.contains("disputed") })
         let ask = try await fileReview(disputed.docType, review: disputed.row)
         let entries = try await drawer(ask).disputes
-        for entry in entries { await try drawer(ask).pick(entry.item.key, reviewerRight: false) }
+        for entry in entries { _ = await try drawer(ask).pick(entry.item.key, reviewerRight: false).value }
         let left = try await drawer(ask).unpickedDisputeCount
         XCTAssertEqual(entries.count, 1)
         XCTAssertEqual(left, 0)
@@ -651,6 +651,49 @@ final class StreamDeckApprovalTests: XCTestCase {
         try await assertApproved(try press(ask, docType: "spec"), "all finished")
     }
 
+    /// A delivered answer closes the drawer; the words in the composer of another ask are not its to drop.
+    func testAnApprovalKeepsAnotherAsksComposerText() async throws {
+        let kept = try await fileReview("spec", review: Review())
+        for path in ["mac", "deck"] {
+            let answered = try await fileReview("spec", review: Review())
+            await vm.asks.load(projectID: project)
+            let shown = try XCTUnwrap(vm.asks.openAsks[project]?.first { $0.id == answered })
+            let other = try XCTUnwrap(vm.asks.openAsks[project]?.first { $0.id == kept })
+            vm.asks.setComposerText(other, Self.words)
+            vm.asks.openDrawer(shown)
+            if path == "mac" {
+                let result = await try drawer(answered).approve()
+                guard case .delivered = result else { return XCTFail("\(result)") }
+            } else {
+                try await assertApproved(try press(answered, docType: "spec"), path)
+            }
+            XCTAssertNil(vm.asks.drawerAsk(projectID: project), path)
+            XCTAssertEqual(vm.asks.composerText(askID: kept), Self.words, path)
+
+            vm.asks.openDrawer(other)
+            vm.asks.closeDrawer(projectID: project)
+            XCTAssertEqual(vm.asks.composerText(askID: kept), "", "\(path): the owner closed the drawer")
+        }
+    }
+
+    /// Words in the document's composer, which the review screen may have taken the place of: the drawer says how to
+    /// get to them. Only a spec or a plan has **Read the spec**.
+    func testAHiddenComposerTextIsNamed() async throws {
+        let inDocument = "Select a passage in the document (Read the spec, if it is not open) and press Comment to see it."
+        for (docType, way) in [("spec", inDocument), ("plan", inDocument),
+                               ("design", "Select a passage and press Comment to see it.")] {
+            let ask = try await fileReview(docType, review: docType == "design" ? nil : Review())
+            let stored = try await vm.asks.storedAsk(askID: ask, projectID: project)
+            let row = try XCTUnwrap(stored)
+            vm.asks.setComposerText(row, Self.words)
+            try await assertRefused(
+                try press(ask, docType: docType), .commentOpen,
+                sentence: "The Stream Deck did not approve this: a comment on the document is not finished. \(way)", docType)
+            vm.asks.setComposerText(row, "")
+            try await assertApproved(try press(ask, docType: docType), docType)
+        }
+    }
+
     /// Holds database blocks until it is opened; it then lets every one pass.
     private final class Gate: Sendable {
         private let semaphore = DispatchSemaphore(value: 0)
@@ -676,13 +719,11 @@ final class StreamDeckApprovalTests: XCTestCase {
         }
         pool.asyncWriteWithoutTransaction { _ in writer.wait() }
         let saved = expectation(description: "saved")
-        open.keepReported(Self.words) {
-            await open.mark("bs1", .comment, body: Self.words)
-            // Runs after the field's report is taken back.
-            Task { @MainActor in
-                readers.open()
-                saved.fulfill()
-            }
+        let write = open.saveComment("bs1", body: Self.words)
+        Task {
+            _ = await write.value
+            readers.open()
+            saved.fulfill()
         }
         try await assertRefusedAsUnfinished(ask, "the writer is held", gates: [writer, readers])
         XCTAssertTrue(vm.asks.hasUnsavedComment(askID: ask))

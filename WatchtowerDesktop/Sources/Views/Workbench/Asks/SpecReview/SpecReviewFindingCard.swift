@@ -321,17 +321,22 @@ struct SpecReviewMarkComment: View {
         } else if body.isEmpty {
             HStack {
                 Spacer()
-                Button("Add Comment") { text = ""; editing = true }.buttonStyle(.kitQuiet)
+                Button("Add Comment", action: startEditing).buttonStyle(.kitQuiet)
             }
         } else {
             VStack(alignment: .leading, spacing: Spacing.tight) {
                 Text(body).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Spacer()
-                    Button("Edit") { text = body; editing = true }.buttonStyle(.kitQuiet)
+                    Button("Edit", action: startEditing).buttonStyle(.kitQuiet)
                 }
             }
         }
+    }
+
+    private func startEditing() {
+        text = model.commentToEdit(key)
+        editing = true
     }
 
     private func save() {
@@ -502,7 +507,7 @@ struct SpecReviewMarkControls: View {
     }
 
     private func startEditing() {
-        text = savedComment
+        text = model.commentToEdit(key)
         editing = true
     }
 
