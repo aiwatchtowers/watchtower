@@ -83,7 +83,7 @@ func TestOpenCodeReplayFailure(t *testing.T) {
 func TestOpenCodeFailureDataHidesTheEnvironment(t *testing.T) {
 	const secret = "blue-horse-42"
 	t.Setenv("ACME_API_KEY", secret)
-	for _, field := range []string{"message", "details", "type"} {
+	for _, field := range []string{"message", "details", "type", "errorName"} {
 		t.Run(field, func(t *testing.T) {
 			f := scripted(t, map[string]string{"session/prompt": rpcFails("-32603", "Internal error", `{"`+field+`":"key `+secret+` refused"}`)})
 			_, _, err := generateWith(t, f, "")

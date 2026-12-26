@@ -22,9 +22,10 @@ const (
 	invalidParams = -32602
 )
 
-// errorTypes types OpenCode's own error types. Captured: provider.auth and
-// provider.free-limit (L0-1). The others are names found in the CLI, never
-// seen in an answer. One that is not here is Unknown.
+// errorTypes types OpenCode's own error types. Captured: provider.auth (L0-1),
+// provider.free-limit, provider.quota and provider.rate-limit (l1live A7). The
+// others are names found in the CLI, never seen in an answer. One that is not
+// here is Unknown.
 var errorTypes = map[string]providers.ErrorCategory{
 	"provider.auth":               providers.Auth,
 	"provider.free-limit":         providers.Quota,
@@ -40,9 +41,11 @@ var errorTypes = map[string]providers.ErrorCategory{
 // errorType is a type name where an error's text has one.
 var errorType = regexp.MustCompile(`\bprovider\.[a-z][a-z-]*[a-z]`)
 
-// errorData is what is read of a JSON-RPC error's data.
+// errorData is what is read of a JSON-RPC error's data. The type's name comes
+// as errorName (l1live A7); type is the name it has in OpenCode's own events.
 type errorData struct {
 	Type       string `json:"type"`
+	ErrorName  string `json:"errorName"`
 	Message    string `json:"message"`
 	Details    string `json:"details"`
 	ProviderID string `json:"providerId"`
@@ -52,6 +55,9 @@ type errorData struct {
 func readErrorData(raw json.RawMessage) errorData {
 	var d errorData
 	if json.Unmarshal(raw, &d) == nil {
+		if d.Type == "" {
+			d.Type = d.ErrorName
+		}
 		return d
 	}
 	_ = json.Unmarshal(raw, &d.Message)
@@ -74,8 +80,7 @@ func categoryOf(e *acpkit.RPCError) providers.ErrorCategory {
 		return providers.Auth
 	case e.Code == invalidParams && strings.Contains(text, "model not found"):
 		return providers.Model
-	// The text of the captured free limit: how ACP carries that error was
-	// not captured, so its type name may be missing there.
+	// The text of the captured free limit, should its type name be missing.
 	case strings.Contains(text, "free usage limit reached"):
 		return providers.Quota
 	}
@@ -142,8 +147,8 @@ func typePromptFailure(err error) error {
 }
 
 // stderrRules type the last line OpenCode wrote to stderr, the first match
-// wins. UNVERIFIED: no capture has such an exit, so these are the phrases of
-// the other CLIs.
+// wins. These are the phrases of the other CLIs: OpenCode wrote nothing to
+// stderr in any captured exit, failed turns included (l1live A8).
 var (
 	stderrRules = []struct {
 		category providers.ErrorCategory

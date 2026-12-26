@@ -12,8 +12,8 @@ import (
 // readUsage reads the usage of a prompt's answer, nil when it has none. The
 // parts add up to totalTokens (capture L0-1), so inputTokens is fresh input
 // and thoughtTokens are beside outputTokens; reasoning is output like any
-// other. Captured on free models only: that a paid provider's reasoning and
-// cache writes are counted the same way is not proved.
+// other. Reasoning and cached reads were captured with a stub provider (l1live
+// A6); cache writes, and a paid provider's own counts, were not.
 func readUsage(raw json.RawMessage) *llmusage.Tokens {
 	var u *struct {
 		Input      int64 `json:"inputTokens"`

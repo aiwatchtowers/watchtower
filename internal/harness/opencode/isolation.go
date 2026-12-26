@@ -43,7 +43,7 @@ type toolSet int
 const (
 	noTools    toolSet = iota // text only
 	ownTools                  // those of Watchtower's MCP server, and no other
-	gatedTools                // all, each put to the owner
+	gatedTools                // those of gatedActions, each put to the owner
 )
 
 // serverName is Watchtower's MCP server in OpenCode. OpenCode's permission
@@ -67,20 +67,37 @@ var configDirs = map[toolSet]string{
 // exception stands behind the wildcard (opencode.ai/docs/permissions). A tool
 // that is denied for every resource is not offered to the model at all.
 //
-// Without a gate nobody could answer, so all is denied but our own tools.
-// Only the shell tool under `ask` was captured (L0-9); that the wildcard
-// covers every tool under acp is OpenCode's word. The second line behind it is
+// Without a gate nobody could answer, so all is denied but our own tools. That
+// the wildcard refuses every tool under acp is captured (l1live A1).
+//
+// With a gate only the tools of gatedActions are there, each asked about. The
+// wildcard `ask` is not enough: OpenCode runs its own tools (opencode_*,
+// automation_*, execute with plain code) under it without a question (l1live
+// A2), so whatever is not named is denied. The second line behind it is
 // allowedTools, and with a gate acpkit.Spec.MustAsk: OpenCode is killed when a
 // call completed that the owner did not allow. By then it has run once.
 func callPermissions(tools toolSet) []permissionRule {
 	switch tools {
 	case gatedTools:
-		return []permissionRule{{"*", "*", "ask"}}
+		rules := []permissionRule{{"*", "*", "deny"}}
+		for _, action := range gatedActions {
+			rules = append(rules, permissionRule{action, "*", "ask"})
+		}
+		return rules
 	case ownTools:
 		return []permissionRule{{"*", "*", "deny"}, {ownPrefix + "*", "*", "allow"}}
 	case noTools:
 	}
 	return []permissionRule{{"*", "*", "deny"}}
+}
+
+// gatedActions are the permission actions a gated call may ask about: those
+// that OpenCode was seen to ask for (l1live A2). A file is written under edit.
+// Left out: question, which ACP has no way to show, and external_directory,
+// which opens a second request for a call that already has one; the kit answers
+// only one of them, so a file outside the folder is refused instead.
+var gatedActions = []string{
+	"read", "edit", "glob", "grep", "shell", "webfetch", "websearch", "skill", "subagent", ownPrefix + "*",
 }
 
 // allowedTools is acpkit.Spec.Tools for the same set: OpenCode is killed on
@@ -116,13 +133,13 @@ type agentConfig struct {
 //
 // The title agent names a new session: a second model call with the prompt's
 // text, on the provider's small model, which the owner did not choose. Without
-// it a session just has no name. That "disabled" removes a built-in agent is
-// documented (opencode.ai/docs/agents); no capture proves it for this one.
+// it a session just has no name, and OpenCode makes no such call (l1live A4).
 //
 // A stored sign-in works here: it is in OpenCode's data folder and resolves
-// under another config folder (capture L0-7). That a provider of this file, a
-// provider key in the environment and a local Ollama work here too follows
-// from OpenCode's docs; no capture proves it.
+// under another config folder (capture L0-7). A provider of this file works too,
+// with {env:} and {file:} keys (l1live A7). That a built-in provider's key in
+// the environment and a local Ollama do follows from OpenCode's docs; no
+// capture proves it.
 //
 // Writers: every process of ours that makes a call, lists the models or checks
 // the sign-in for a call, by temp file and rename, and only when a file

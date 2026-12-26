@@ -98,7 +98,7 @@ func TestOpenCodeChatToolChangeStartsAnew(t *testing.T) {
 	}
 }
 
-// OpenCode that does not heed the wildcard "ask" is stopped when a call ran
+// OpenCode that does not heed an "ask" rule is stopped when a call ran
 // unasked; one that asked goes on (TestOpenCodeGateShowsTheRequest).
 func TestOpenCodeGateStopsAnUnaskedTool(t *testing.T) {
 	ran := `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed"}}}`
@@ -362,7 +362,12 @@ func TestOpenCodeGateShowsTheRequest(t *testing.T) {
 	assert.JSONEq(t, `{"command":"touch probe.txt","workdir":"/work"}`, string(asked[0].Input))
 	assert.Equal(t, []string{"/work"}, asked[0].Paths)
 
-	assert.JSONEq(t, `{"permissions":[{"action":"*","resource":"*","effect":"ask"}],"agents":{"title":{"disabled":true}}}`,
+	assert.JSONEq(t, `{"permissions":[{"action":"*","resource":"*","effect":"deny"},
+		{"action":"read","resource":"*","effect":"ask"},{"action":"edit","resource":"*","effect":"ask"},
+		{"action":"glob","resource":"*","effect":"ask"},{"action":"grep","resource":"*","effect":"ask"},
+		{"action":"shell","resource":"*","effect":"ask"},{"action":"webfetch","resource":"*","effect":"ask"},
+		{"action":"websearch","resource":"*","effect":"ask"},{"action":"skill","resource":"*","effect":"ask"},
+		{"action":"subagent","resource":"*","effect":"ask"},{"action":"watchtower_*","resource":"*","effect":"ask"}],"agents":{"title":{"disabled":true}}}`,
 		privateConfig(t, f, "opencode-llm-gated"), "apart from the calls without a gate")
 }
 

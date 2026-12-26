@@ -260,8 +260,7 @@ func modelRefusal(asked, got string) error {
 func (a *agent) prompt(ctx context.Context, blocks []acpkit.ContentBlock, out chan<- ai.StreamChunk) (turnResult, error) {
 	answer, err := a.session.Prompt(ctx, blocks, out)
 	res := turnResult{prompted: answer.Sent, model: a.session.Model, tokens: readUsage(answer.Usage)}
-	// ACP counts the cost over the session, a row is one turn. The captures
-	// have only 0, so that OpenCode counts so too is not proved.
+	// ACP counts the cost over the session (l1live A6), a row is one turn.
 	if total := readCost(answer.UsageUpdate); total != nil {
 		turn := max(*total-a.cost, 0)
 		a.cost, res.cost = *total, &turn
@@ -336,9 +335,10 @@ func promptBlocks(system, user string, images []string) ([]acpkit.ContentBlock, 
 // message and its thoughts carry one id, so an unseen id is a new turn. A tool
 // carries none and belongs to the turn that announced it, however late it runs:
 // one announced behind a returned tool, with no new id since, is of the next.
-// The same holds for a message without an id. Tools of one turn that are
-// announced one after the other, each behind the return of the last, count as
-// more, so it may stop a call early. It stops one late only when a tool
+// The same holds for a message without an id. OpenCode announces all tools of a
+// message before it runs the first (l1live A6); were they announced one after
+// the other, each behind the return of the last, they would count as more. It
+// stops one late only when a tool
 // never returned: turns that carry no message id are not counted then.
 type turnLimit struct {
 	max      int
