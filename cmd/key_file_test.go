@@ -127,7 +127,7 @@ func TestEncryptedDatabaseOnADiskWithoutPermissions(t *testing.T) {
 func TestDatabaseLine_DevKey(t *testing.T) {
 	r := dbKeyReport{status: dbkey.Status{Kind: string(dbkey.KindDev)},
 		files: map[string]string{"watchtower.db": "encrypted"}}
-	assert.Equal(t, "encrypted, key in the file dbkey.dev (keep it with every backup of the database)", r.databaseLine("linux"))
+	assert.Equal(t, "encrypted, key in the file dbkey.dev (keep it and dbkey.json with every backup of the database)", r.databaseLine("linux"))
 	assert.Equal(t, "encrypted, development key (not bound to this Mac)", r.databaseLine("darwin"))
 }
 
@@ -136,5 +136,5 @@ func devKeyLine() string {
 	if runtime.GOOS == "darwin" {
 		return "encrypted, development key (not bound to this Mac)"
 	}
-	return "encrypted, key in the file dbkey.dev (keep it with every backup of the database)"
+	return "encrypted, key in the file dbkey.dev (keep it and dbkey.json with every backup of the database)"
 }

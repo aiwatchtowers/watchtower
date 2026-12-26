@@ -212,7 +212,7 @@ func TestDaemonEncryptsAnOldLinuxDatabase(t *testing.T) {
 			got := w.openDaemon(t, 1, true)
 
 			assert.Equal(t, daemonEncryptStart+"\n"+encryptedBothLine+"\n", got)
-			for _, part := range []string{"dbkey.dev", "watchtower.db", "versions without database encryption cannot open"} {
+			for _, part := range []string{"dbkey.dev", "a backup needs dbkey.dev and dbkey.json together with watchtower.db", "versions without database encryption cannot open"} {
 				assert.Contains(t, encryptedBothLine, part)
 			}
 			w.assertStates(t, dbfile.Encrypted, dbfile.Encrypted)
@@ -236,30 +236,41 @@ func TestDaemonEncryptsWithTheKeyThatIsThere(t *testing.T) {
 	assert.Equal(t, id, sidecarOf(t, w).KeyID)
 }
 
-// F22: a Mac leaves the step to the app, whichever kind of key it has.
+// F22: a Mac leaves the step to the app, whichever kind of key it has, and
+// with or without a key file.
 func TestDaemonDoesNotEncryptOnAMac(t *testing.T) {
-	for name, store := range map[string]func() *dbkey.Store{
-		"mac": func() *dbkey.Store { return dbkey.NewStore(newFakeKeychain()) },
-		"dev": devKeyStore,
+	for name, store := range map[string]*dbkey.Store{
+		"mac": dbkey.NewStore(newFakeKeychain()),
+		"dev": devKeyStore(),
 	} {
-		t.Run(name, func(t *testing.T) {
-			w := oldLinuxWorkspace(t)
-			setDaemonGOOS(t, "darwin")
-			withTestKeyStore(t, store())
-			var buf bytes.Buffer
-			logger := log.New(&buf, "", 0)
+		for _, keyFile := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/key file %v", name, keyFile), func(t *testing.T) {
+				w := oldLinuxWorkspace(t)
+				setDaemonGOOS(t, "darwin")
+				withTestKeyStore(t, store)
+				if keyFile {
+					key, err := store.ForNew(w.dir)
+					require.NoError(t, err)
+					clear(key)
+					assert.Equal(t, name, string(sidecarOf(t, w).Kind))
+				}
+				before := keyFilesIn(t, w)
+				var buf bytes.Buffer
+				logger := log.New(&buf, "", 0)
 
-			database, err := openDaemonDatabase(context.Background(), w.dbPath, logger)
-			require.NoError(t, err)
-			defer database.Close()
+				database, err := openDaemonDatabase(context.Background(), w.dbPath, logger)
+				require.NoError(t, err)
+				defer database.Close()
 
-			assert.False(t, database.Keyed())
-			assert.Empty(t, buf.String())
-			w.assertStates(t, dbfile.Plaintext, dbfile.Plaintext)
-			assert.NoFileExists(t, w.path(dbkey.SidecarFile))
-			logEncryptionDue(logger, w.dir, store())
-			assert.Equal(t, encryptionDueLogLine+"\n", buf.String())
-		})
+				assert.False(t, database.Keyed())
+				assert.Empty(t, buf.String())
+				w.assertStates(t, dbfile.Plaintext, dbfile.Plaintext)
+				assert.Equal(t, before, keyFilesIn(t, w))
+				assert.Equal(t, keyFile, len(before) > 0)
+				logEncryptionDue(logger, w.dir, store)
+				assert.Equal(t, encryptionDueLogLine+"\n", buf.String())
+			})
+		}
 	}
 }
 
@@ -668,16 +679,20 @@ func TestDaemonAdviceKeepsTheKeyFileThatIsThere(t *testing.T) {
 		line     string
 	}{
 		{name: "a, dbkey.json gone", file: dbkey.SidecarFile, agentEncrypted: true,
-			line: "dbkey.json is missing" + mayNeedOldKey + stillMainPlain + "Put the old dbkey.json back in the workspace folder." + leaveOthers},
+			line: "dbkey.json is missing" + mayNeedOldKey + stillMainPlain + checkFirst + "move any dbkey.json that is there out of the folder and keep it, then " +
+				"put the old dbkey.json back in the workspace folder." + leaveOthers},
 		{name: "a, dbkey.json gone, agentlog.db beside its original", file: dbkey.SidecarFile, agentEncrypted: true, leftover: true,
-			line: "dbkey.json is missing" + mayNeedOldKey + stillMainPlain + "Put the old dbkey.json back in the workspace folder." + leaveOthers},
+			line: "dbkey.json is missing" + mayNeedOldKey + stillMainPlain + checkFirst + "move any dbkey.json that is there out of the folder and keep it, then " +
+				"put the old dbkey.json back in the workspace folder." + leaveOthers},
 		{name: "a, dbkey.json gone, both plaintext", file: dbkey.SidecarFile,
-			line: "dbkey.json is missing" + mayNeedOldKey + stillBothPlain + "Put the old dbkey.json back in the workspace folder" + orNewKey + "." + leaveOthers},
+			line: "dbkey.json is missing" + mayNeedOldKey + stillBothPlain + checkFirst + "move any dbkey.json that is there out of the folder and keep it, then " +
+				"put the old dbkey.json back in the workspace folder" + orNewKey + "." + leaveOthers},
 		{name: "b, dbkey.json damaged", file: dbkey.SidecarFile, damaged: true, agentEncrypted: true,
-			line: "dbkey.json is damaged" + mayNeedOldKey + stillMainPlain + "First move the dbkey.json that is there out of the folder and keep it. " +
-				"Put the old dbkey.json back in the workspace folder." + leaveOthers},
+			line: "dbkey.json is damaged" + mayNeedOldKey + stillMainPlain + checkFirst + "move any dbkey.json that is there out of the folder and keep it, then " +
+				"put the old dbkey.json back in the workspace folder." + leaveOthers},
 		{name: "c, dbkey.dev gone", file: dbkey.DevKeyFile, agentEncrypted: true,
-			line: "dbkey.dev is missing" + mayNeedOldKey + stillMainPlain + "Put the old dbkey.dev back in the workspace folder." + leaveOthers},
+			line: "dbkey.dev is missing" + mayNeedOldKey + stillMainPlain + checkFirst + "move any dbkey.dev that is there out of the folder and keep it, then " +
+				"put the old dbkey.dev back in the workspace folder." + leaveOthers},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			older := keyWorkspace{dir: t.TempDir()}
@@ -721,8 +736,8 @@ func TestDaemonAdviceKeepsTheKeyFileThatIsThere(t *testing.T) {
 				w.assertStates(t, dbfile.Plaintext, agentState)
 			}
 
-			if strings.Contains(line, "Put the old "+tc.file+" back") {
-				if strings.Contains(line, "First move the "+tc.file+" that is there out") {
+			if strings.Contains(line, "put the old "+tc.file+" back") {
+				if strings.Contains(line, "move the "+tc.file+" that is there out") {
 					w.moveAway(t, tc.file)
 				}
 				restore()
@@ -769,18 +784,21 @@ func TestDaemonKeepsALostKey(t *testing.T) {
 		neverSignedIn bool
 	}{
 		{name: "dbkey.json without dbkey.dev", reason: "dbkey.dev is missing" + mayNeedOldKey,
-			next: "Put the old dbkey.dev back in the workspace folder" + orNewKey + "." + leaveOthers, lose: lose(dbkey.DevKeyFile)},
+			next: checkFirst + "move any dbkey.dev that is there out of the folder and keep it, then " +
+				"put the old dbkey.dev back in the workspace folder" + orNewKey + "." + leaveOthers, lose: lose(dbkey.DevKeyFile)},
 		{name: "dbkey.dev alone", reason: "dbkey.json is missing" + mayNeedOldKey,
-			next: "Put the old dbkey.json back in the workspace folder" + orNewKey + "." + leaveOthers, lose: lose(dbkey.SidecarFile)},
+			next: checkFirst + "move any dbkey.json that is there out of the folder and keep it, then " +
+				"put the old dbkey.json back in the workspace folder" + orNewKey + "." + leaveOthers, lose: lose(dbkey.SidecarFile)},
 		{name: "a pending file whose key is gone", reason: pendingAlone + mayNeedOldKey,
-			next: "Put the old key files back in the workspace folder" + orNewKey + "." + leaveOthers, neverSignedIn: true,
+			next: checkFirst + "move any dbkey.json and dbkey.dev that are there out of the folder and keep them, then " +
+				"put the old key files back in the workspace folder" + orNewKey + "." + leaveOthers, neverSignedIn: true,
 			lose: func(t *testing.T, w keyWorkspace) func() {
 				require.NoError(t, os.Rename(w.path(dbkey.SidecarFile), w.path(dbkey.PendingFile)))
 				return w.moveAway(t, dbkey.DevKeyFile)
 			}},
 		{name: "a pending file beside a damaged dbkey.dev", reason: pendingAlone + mayNeedOldKey,
-			next: "First move the dbkey.dev that is there out of the folder and keep it. " +
-				"Put the old key files back in the workspace folder" + orNewKey + "." + leaveOthers, neverSignedIn: true,
+			next: checkFirst + "move any dbkey.json and dbkey.dev that are there out of the folder and keep them, then " +
+				"put the old key files back in the workspace folder" + orNewKey + "." + leaveOthers, neverSignedIn: true,
 			lose: func(t *testing.T, w keyWorkspace) func() {
 				require.NoError(t, os.Rename(w.path(dbkey.SidecarFile), w.path(dbkey.PendingFile)))
 				back := w.moveAway(t, dbkey.DevKeyFile)
@@ -791,15 +809,16 @@ func TestDaemonKeepsALostKey(t *testing.T) {
 				}
 			}},
 		{name: "a torn pending file", reason: pendingAlone + mayNeedOldKey,
-			next: "Put the old key files back in the workspace folder" + orNewKey + "." + leaveOthers,
+			next: checkFirst + "move any dbkey.json and dbkey.dev that are there out of the folder and keep them, then " +
+				"put the old key files back in the workspace folder" + orNewKey + "." + leaveOthers,
 			lose: func(t *testing.T, w keyWorkspace) func() {
 				back := lose(dbkey.SidecarFile, dbkey.DevKeyFile)(t, w)
 				require.NoError(t, os.WriteFile(w.path(dbkey.PendingFile), []byte(`{"format":`), 0o600))
 				return back
 			}},
 		{name: "a damaged dbkey.json", reason: "dbkey.json is damaged" + mayNeedOldKey,
-			next: "First move the dbkey.json that is there out of the folder and keep it. " +
-				"Put the old dbkey.json back in the workspace folder" + orNewKey + "." + leaveOthers,
+			next: checkFirst + "move any dbkey.json that is there out of the folder and keep it, then " +
+				"put the old dbkey.json back in the workspace folder" + orNewKey + "." + leaveOthers,
 			lose: func(t *testing.T, w keyWorkspace) func() {
 				back := w.moveAway(t, dbkey.SidecarFile)
 				require.NoError(t, os.WriteFile(w.path(dbkey.SidecarFile), []byte(`{"format":`), 0o600))
@@ -809,8 +828,8 @@ func TestDaemonKeepsALostKey(t *testing.T) {
 				}
 			}},
 		{name: "no key file but a sign-in", reason: "dbkey.json and dbkey.dev are missing" + mayNeedOldKey,
-			next: "Put the old key files back in the workspace folder" + orNewKey + "." +
-				" If a dbkey file was made since then, do not overwrite it.", lose: lose(dbkey.SidecarFile, dbkey.DevKeyFile)},
+			next: checkFirst + "move any dbkey.json and dbkey.dev that are there out of the folder and keep them, then " +
+				"put the old key files back in the workspace folder" + orNewKey + "." + leaveOthers, lose: lose(dbkey.SidecarFile, dbkey.DevKeyFile)},
 	} {
 		// lost is the workspace after two starts without the key.
 		lost := func(t *testing.T) (w keyWorkspace, id string, back func()) {
@@ -1201,7 +1220,8 @@ func TestDaemonAsksForTheOldKeyFile(t *testing.T) {
 	for range 2 {
 		got := w.openDaemon(t, 1, false)
 		assert.Equal(t, daemonEncryptStart+"\n"+daemonEncryptFailed+"dbkey.json and dbkey.dev are missing"+mayNeedOldKey+stillMainPlain+
-			"Put the old key files back in the workspace folder. If a dbkey file was made since then, do not overwrite it.\n", got)
+			checkFirst+"move any dbkey.json and dbkey.dev that are there out of the folder and keep them, then "+
+			"put the old key files back in the workspace folder."+leaveOthers+"\n", got)
 		w.assertStates(t, dbfile.Plaintext, dbfile.Encrypted)
 	}
 	assert.Empty(t, keyFilesIn(t, w))
@@ -1251,7 +1271,7 @@ func TestDaemonAdviceForAnAgentLogUnderAnotherKey(t *testing.T) {
 				}
 			}
 
-			if strings.Contains(line, "Put the old ") {
+			if strings.Contains(line, "put the old ") {
 				w.takeKeyFiles(t, other)
 			}
 			aside := t.TempDir()
