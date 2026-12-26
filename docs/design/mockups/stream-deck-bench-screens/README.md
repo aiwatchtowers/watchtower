@@ -11,6 +11,12 @@ Design for target #3730. The [spec](../../../superpowers/specs/2026-12-27-stream
 3. Its automations that can be run now. One that asks for confirmation runs on a second press within five seconds.
 4. The bottom row, the same on every screen except an open ask and the screensaver.
 
+## The states of an automation
+
+![The states of an automation](automation-states.png)
+
+Added with the spec, after the approval of the first drawings. Row 1: a run that waits for the owner, ready to start, running, a personal one, one of another workbench, and **More**. Row 2: what a key shows after a press. The deck has no such screen; it is a sheet of all states.
+
 ## The picker
 
 ![The picker](picker.png)

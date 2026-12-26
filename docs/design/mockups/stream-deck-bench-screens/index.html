@@ -206,7 +206,7 @@ function others(count, t, fresh) {
 }
 const plan = (name, level) => svg(ring('#2a2e38') + arc(level) + text(level + '%', 72, 80, 40, '#fff', 'middle') + text(name, 72, 106, 24, '#9aa1ae', 'middle'));
 const run = (t) => { const x = (t % 14) * 16 - 40; return `<rect y="139" width="144" height="5" fill="#fff" fill-opacity="0.12"/><rect x="${x}" y="139" width="44" height="5" rx="2.5" fill="#fff" fill-opacity="0.85"/>`; };
-const low = (s, y0, max) => { for (const size of [34, 30, 26]) { const l = wrap(s, size); if ((l.length <= max && whole(s, size) && y0 + (l.length - 1) * size * 1.06 <= 132) || size === 26) return l.slice(0, max).map((x, i) => text(x, PAD, y0 + i * size * 1.06, size)).join(''); } };
+const low = (s, y0, max, fill) => { for (const size of [34, 30, 26]) { const l = wrap(s, size); if ((l.length <= max && whole(s, size) && y0 + (l.length - 1) * size * 1.06 <= 132) || size === 26) return l.slice(0, max).map((x, i) => text(x, PAD, y0 + i * size * 1.06, size, fill)).join(''); } };
 function bench(b, t) {
   const c = b.asks.length, work = b.sessions.some((s) => s.face === 'work');
   const badge = c ? `<circle cx="116" cy="29" r="20" fill="${GOLD}"/>` + text(c, 116, 40, 30, INK, 'middle') : '';
@@ -236,7 +236,20 @@ function saver(col, row, t) {
   }
   return svg(body, NIGHT);
 }
-Object.assign(module.exports, { logo, benches, others, plan, bench, auto, all, saver });
+// Every state of an automation's key, on one sheet.
+function states(t) {
+  const play = (fill) => `<path d="M13 16L33 28L13 40Z" fill="${fill}"/>`, name = 'Weekly report';
+  const word = (s, tone) => svg(title(s, 0, '#fff'), [TONE[tone].a, TONE[tone].b]);
+  const waits = svg(play(INK) + text('Waits', 40, 38, 26, INK) + low(name, 78, 2, INK), AMBER);
+  const a = { name, st: '' };
+  return [
+    waits, auto(a, t), auto({ name, st: 'run' }, t), auto(a, t, 'Personal'), auto(a, t, 'Mobile app'), more(3), svg(''), svg(''),
+    word('Turn on in Settings', 'blue'), word('Allow on Mac', 'blue'), svg(title('Run? Press again', 0, INK), AMBER), word('Sending', 'grey'),
+    word('See Mac', 'blue'), word('Done', 'green'), word('Failed', 'red'), word('Not sent', 'red'),
+    ...Array.from({ length: 16 }, (_, i) => svg('')),
+  ];
+}
+Object.assign(module.exports, { states, logo, benches, others, plan, bench, auto, all, saver });
 
 return module.exports})();
 const F={work:['green','work'],wait:['orange','wait'],check:['purple','check'],fin:['blue','finished'],stop:['grey','stopped']};
@@ -253,9 +266,9 @@ autos:[{name:'Release',confirm:1},{name:'New GitHub issues'},{name:'New Linear i
 let mode='bench',cur=0,ask=null,t=0,t0=0,back='bench',fresh=0;
 const $=(i)=>document.getElementById(i);
 const say=(x)=>{$('mac').textContent=x};
-const tabs=[['pick','Выбор бенча'],['bench','Внутри бенча'],['all','Все сессии'],['ask','Открытый аск'],['saver','Скринсейвер']];
+const tabs=[['pick','Выбор бенча'],['bench','Внутри бенча'],['all','Все сессии'],['ask','Открытый аск'],['states','Состояния'],['saver','Скринсейвер']];
 function go(m,x){mode=m;if(m==='saver')t0=t;if(m==='ask'&&!x)ask=[cur,B[cur].asks[0]||(cur=0,B[0].asks[0])];
-say({pick:'На Mac: список воркбенчей.',bench:'На Mac: воркбенч '+B[cur].name+'.',all:'На Mac ничего не меняется, Deck показывает все сессии.',ask:'На Mac открыт этот аск.',saver:'Mac заблокирован. Нажатия ничего не делают.'}[m]);draw()}
+say({pick:'На Mac: список воркбенчей.',bench:'На Mac: воркбенч '+B[cur].name+'.',all:'На Mac ничего не меняется, Deck показывает все сессии.',ask:'На Mac открыт этот аск.',states:'Все состояния автоматизации на одном экране. На Deck такого экрана нет.',saver:'Mac заблокирован. Нажатия ничего не делают.'}[m]);draw()}
 $('nav').innerHTML=tabs.map(([m,x])=>`<button id="t-${m}" data-m="${m}">${x}</button>`).join('');
 $('nav').onclick=(e)=>{const m=e.target.dataset.m;if(m)go(m)};
 $('grid').innerHTML=Array.from({length:32},(_,i)=>`<button data-i="${i}" aria-label="Кнопка ${i+1}"><img alt=""></button>`).join('');
@@ -263,6 +276,7 @@ const openAsk=(b,a)=>{cur=b;ask=[b,a];go('ask',1);say(`На Mac: воркбен�
 function press(a){if(a.st==='run')return;if(a.confirm&&a.st!=='ask'){a.st='ask';a.at=t;return say('Ждёт второго нажатия 5 секунд.')}a.st='run';a.at=t;say('Автоматизация «'+a.name+'» запущена.')}
 function keys(){const o=[];const put=(i,im,act)=>{o[i]=[im,act]};for(let i=0;i<32;i++)put(i,D.svg(''));
 if(mode==='saver'){for(let i=0;i<32;i++)put(i,D.saver(i%8,i>>3,t-t0));return o}
+if(mode==='states'){D.states(t).forEach((x,i)=>put(i,x));return o}
 if(mode==='ask'){const[b,a]=ask;D.tape(a.title,8).forEach((x,i)=>put(i,x));
 a.opts.forEach(([l,d],r)=>{put(8+r*8,D.option(l,t),()=>{B[b].asks=B[b].asks.filter(x=>x!==a);go('bench');say('Ответ «'+l+'» отправлен агенту.')});D.tape(d,6).forEach((x,i)=>put(9+r*8+i,x))});
 put(23,D.button('Back'),()=>go('bench'));put(31,D.button('On Mac',[D.TONE.blue.a,D.TONE.blue.b]),()=>say('На Mac: этот аск на переднем плане.'));return o}

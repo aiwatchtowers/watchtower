@@ -86,7 +86,7 @@ Keys are numbered 0–31 from the top left. The drawings are those of the mockup
 
 | Keys | What | When it does not fit |
 |---|---|---|
-| 0–7 | What waits for the owner in this workbench: asks, reviews, agents that wait for a permission. As today, for one workbench | 7 items and **More**, as today |
+| 0–7 | What waits for the owner in this workbench: asks, reviews, agents that wait for a permission, as today for one workbench; then automations that wait for an approval (§5), newest first | 7 items and **More**, as today |
 | 8–15 | Its sessions: live ones and those active in the last 12 hours, in today's order | 7 sessions and a key with the count of all |
 | 16–23 | Its automations that can be run now (§5) | 7 automations and **More**, which turns the page of this row |
 | 24–31 | The bottom row | |
@@ -118,9 +118,9 @@ Today's limits on the session query (the newest 60 rows, then 16 sessions) go: a
 
 The bottom row is not drawn while an ask or a request is open on the deck, or while the Mac is locked.
 
-**Others** counts what waits for the owner outside the workbench on screen; on the picker, everywhere. It counts exactly what the first row of those workbenches would show, so an agent that waits for a permission counts too. It is amber when the count is not zero and dark at zero, when a press does nothing. It blinks for 30 seconds after a new item arrives there; the first read after a start makes nothing blink.
+**Others** counts what waits for the owner outside the workbench on screen; on the picker, everywhere. It counts exactly what the first row of those workbenches would show, so an agent that waits for a permission and an automation that waits for an approval count too. A personal automation has no workbench: it counts here always, and its amber key is on the picker. **Others** is amber when the count is not zero and dark at zero, when a press does nothing. It blinks for 30 seconds after a new item arrives there; the first read after a start makes nothing blink.
 
-A press takes the newest of these items and does what its own key would do in its workbench: the deck switches to that workbench and opens the item, and the Mac opens its session (or the workbench's board, for an ask without a session). **Newest** is the latest of an ask's `created_at` and an agent's `agent_state_at`; the higher id wins a tie. **Back** then leads to that workbench.
+A press takes the newest of these items and does what its own key would do in its workbench: the deck switches to that workbench and opens the item, and the Mac opens its session (or the workbench's board, for an ask without a session). For an automation the Mac opens its run; for a personal one the deck keeps its screen. **Newest** is the latest of an ask's `created_at`, an agent's `agent_state_at` and the `started_at` of the run's waiting step; a tie goes to the ask, then the agent, then the higher id. **Back** then leads to that workbench.
 
 **Limits.** One call, `usage plans --json --provider all`, every 60 seconds.
 
@@ -153,7 +153,7 @@ The first row that applies decides:
 | 2 | The switch is off | **Turn on in Settings** for 2 seconds, and the app comes to the front |
 | 3 | The plugin has no key yet | **Allow on Mac** while the Keychain dialog is open. Nothing is sent. The owner allows it and presses again, as for an answer |
 | 4 | The app is not running | **Not sent** at once |
-| 5 | It has a start form | Sends the message; **See Mac** for 2 seconds. The form opens on the Mac and is the confirmation, as in the app |
+| 5 | It has a start form | Sends the message. The form opens on the Mac and is the confirmation, as in the app |
 | 6 | It asks first (`confirm: true`) | **Run? Press again** for 5 seconds; nothing is sent. A second press on it sends the message. Any other press, a new screen, a changed recipe or label, or the end of the 5 seconds cancels it |
 | 7 | Otherwise | Sends the message |
 
@@ -165,15 +165,16 @@ The deck shows what the database says about runs, not what it hopes:
 |---|---|---|
 | **Sending** | The message is posted. More presses on this key do nothing | Up to 8 s |
 | Running | A run of it is `queued` or `running`, whoever started it | Until it ends |
+| **See Mac** | The app says that the start form is open | 2 s |
 | **Waits**, amber | A run of it is `waiting` | Until it goes on or ends |
 | **Done** / **Failed** | A run that this deck saw running, or that is newer than the newest one before the press, ended: `succeeded` is **Done**, any other end is **Failed**. The end of a dry run shows nothing | 2 s |
-| **Not sent** | The app is not running (at once), or there is no new and no active run after 8 s | 2 s, then the key is live again |
+| **Not sent** | The app is not running (at once); the app says that it refused; or after 8 s there is no new run, no active run and no answer from the app | 2 s, then the key is live again |
 
-Once a message for an automation with a form is posted, there is no **Not sent**: the owner may close the form, and the deck cannot tell that from a refusal. The log has the refusal.
+**The app's answer.** For each automation message with a readable nonce the app stores one string in its preferences, `streamDeck.automationReply`: `<nonce>:opened` when it is about to show the start form or bring an open one forward, `<nonce>:refused` when it refuses at any step or the CLI fails without a form. The plugin reads it only while a press is **Sending**, and only its own nonce counts. An active run wins over `refused`: the deck shows the run. So every refusal is seen on the deck, with a form too, and **See Mac** is shown only when there is something to see. Closing the form is not a refusal and shows nothing. If the CLI fails after **Run** in the form, the form itself shows the error and stays open, as in the app.
 
 An active run is what the app calls one: `queued`, `running` or `waiting`, dry runs included.
 
-A run that waits for the owner is amber on its own key, but it is not in the first row, **Others** or the picker's counts, unless it also has an open ask in a workbench. Approvals of automations live in the Inbox, which the deck does not show yet (#3589).
+**A run that waits for an approval** (`waiting`, reason `approval`, the rule of the app's own count) is also a thing that waits for the owner. It is an amber key on the first row, with **Waits** and the automation's name, and it counts in **Others** and on the picker. A press opens the run on the Mac; the deck does not approve it. It is there also when the automation can no longer be started. A run that waits for an ask is there already, as that ask. A run that waits for a session or for the app does not wait for the owner: it is only on its own key.
 
 ### The message
 
@@ -203,20 +204,32 @@ The label and the hash are signed but not sent. The app takes them from its data
 
 The new entry takes the row read in step 3. It uses the same private `start` as the palette, the tray and the keys, with a new origin `deck`, so the start form, `automations run <id> --json` and the finish notice are the same. It does not touch `pendingConfirm`, so a "Run?" sheet that is open on the Mac stays as it is. If another start form is open, that form comes forward and nothing starts, as in the app.
 
-A refusal starts nothing and shows nothing on the Mac: a modal alert there could wait unseen. The log has the reason and the automation's id, never its name.
+A refusal starts nothing and shows nothing on the Mac: a modal alert there could wait unseen. The deck shows **Not sent** from the app's answer (above). The log has the reason and the automation's id, never its name.
 
 ## 6. The screensaver
 
 While the Mac is locked and awake, all 32 keys show the animation of the mockup: small logos light up across the deck, go out from the edges, one big logo appears over three columns with a searchlight crossing it, and it starts again. One loop is 88 frames, 22 seconds.
 
-- It starts at the first poll that finds the Mac locked, at most 2 s after the lock. It starts from its first frame each time.
+- It starts when the lock is seen: at once through the watcher below, at the next poll (2 s) without it. It starts from its first frame each time.
+- After 30 minutes locked, all keys go black and the plugin draws nothing until the unlock. So the deck does not shine all night. A lock after that starts the animation again.
 - A press does nothing. This is today's rule for a locked Mac and stays true between the lock and the next frame, and between the unlock and the next poll.
 - It holds only the logo. No name, count or limit is drawn while the Mac is locked, also when the plugin starts on a locked Mac.
 - After the unlock the deck returns to its workbench, or the picker. An open ask is closed, as today.
 - The plugin reads nothing but the lock while the Mac is locked. Today the limits are still read then; that stops, and they are read at once after the unlock. Until the answer the old numbers stay.
 - Each of the 88 × 32 pictures is made once per plugin start.
 
-**When the Mac is fully asleep** the plugin does not run. Elgato documents only a message after waking (`systemDidWakeUp`), so what the keys show then is unknown. On that message the plugin polls at once. What the device does in full sleep, and whether Elgato's own sleep timer turns the keys off over our animation, is checked on the owner's deck after the release and written in the feature note. If the keys freeze or go dark, setting our logo in Elgato's own screensaver is a separate step.
+**Falling asleep.** The Mac can fall asleep before a poll sees the lock, and the last picture could then keep the names of asks and sessions. So the plugin starts one small helper, `watch.jxa` (`osascript`, like `post.jxa`), that listens for macOS notifications and prints a line for each:
+
+| Line | macOS notification | The plugin |
+|---|---|---|
+| `lock`, `unlock` | `com.apple.screenIsLocked`, `com.apple.screenIsUnlocked` | Reads the lock state at once. The line alone changes nothing, because any program can post this notification |
+| `sleep` | `NSWorkspaceWillSleepNotification` | Sends one still picture to all keys, the big logo of frame 62, and draws nothing more until the Mac wakes. If the keys are black already, they stay black |
+
+The Mac waits for a listener of the sleep notification, so the helper holds it for 1 second after the line: time to send the 32 pictures. If the deck keeps its last picture in sleep, that picture is the logo.
+
+After waking, `systemDidWakeUp` or the next poll, whichever is first, ends the still picture: a locked Mac gets the animation, an unlocked one its screen. The helper ends itself within 5 seconds when the plugin is gone. If it stops, the plugin starts it again, at most once a minute; without it only the 2-second poll is left. Listening and printing from such a helper was tried on 2026-12-27 with a test notification (18 MB of memory, no processor time while idle); a real sleep was not.
+
+**When the Mac is fully asleep** the plugin does not run. Elgato documents only a message after waking (`systemDidWakeUp`), so what the keys show then is unknown. On that message the plugin polls at once. What the device does in full sleep, and whether Elgato's own sleep timer turns the keys off over our animation, is checked on the owner's deck after the release and written in the feature note. If the still logo is not what stays there, setting our logo in Elgato's own screensaver is a separate step.
 
 ## 7. The switch
 
@@ -229,6 +242,7 @@ No release tag contains the receiver's merge (`819e4f9c78`); checked on 2026-12-
 | Data | Writers | Who wins |
 |---|---|---|
 | `streamDeck.workbenchID` | The app only: the observer, and the removal for another database. A second copy of the app with the same bundle id also writes it | The last write. It only chooses what is shown |
+| `streamDeck.automationReply` | The app only, one value for the last automation message | The last write. Another message can replace an answer before the plugin reads it; the key then shows the run, or **Not sent** after 8 s. Another program can write a false answer: it changes a picture for 2 s and starts nothing |
 | The deck's workbench (memory) | A press on the deck; a change of the published value | The later one. After a press the Mac opens the same workbench, so both agree. If the owner clicks another workbench on the Mac at the same moment, both end on the one the Mac opened last |
 | `automation_runs`, new rows | `automations run` (the Mac's buttons, the palette, the tray, the keys, now the deck), the scheduler, the event bus, the hub (phone), Inbox replies | `EnqueueAutomationRun` decides, as today: a second manual run joins one that is queued; a run with a form is never joined. If a run starts elsewhere between the receiver's check and the CLI, a second one can be queued, as from the app's own button |
 | `automations` (enable, confirm, edit) | The app, the CLI, the file scan. The deck never writes it | The state at step 3 of the receiver; a recipe changed after the deck read it fails the MAC |
@@ -243,21 +257,23 @@ The plugin writes nothing to the database.
 | The app is not running, an automation is pressed | Nothing is posted; **Not sent** at once |
 | The app is not running, the logo is pressed | The app starts. If `open` fails, the alert mark and a log line |
 | The app quits after a choice, before it opens the workbench | The deck keeps the choice until the app opens a workbench again |
-| The app quits before it runs the CLI | No run; **Not sent** after 8 s |
+| The app quits before it runs the CLI | No run and no answer; **Not sent** after 8 s, with a form too |
+| The app quits while the start form is open | The form is gone and nothing ran. The key is live again |
 | The app quits after the CLI queued the run | The run is in the database: the deck shows it, the daemon runs it |
 | The daemon is not running | The run stays `queued`: the key shows it as running and opens it on the Mac, where the run says it is queued |
-| The CLI refuses or the database is busy | `refused` in the log; **Not sent**, or **See Mac** for one with a form |
-| The automation is disabled, edited or deleted between the poll and the press | Refused; **Not sent** (**See Mac** for one with a form); the next poll removes or redraws the key |
+| The CLI refuses or the database is busy | `refused` in the log and as the answer: **Not sent**. With a form, the form shows the error |
+| The automation is disabled, edited or deleted between the poll and the press | Refused; **Not sent**; the next poll removes or redraws the key |
 | The plugin restarts | Published workbench, no open screen, no pending second press, no key. A run in progress is read from the database |
 | The app restarts | It publishes when it opens a workbench; until then the old value stays. Used nonces are lost: a repeated message is refused by its age |
 | A read of the database fails | **No data** in the middle, the logo and the limits stay and work, the other keys are empty. The chosen workbench is kept |
 | Only the automations read fails | The automations row is empty and the failure is logged; the rest works |
 | The Mac locks while **Run? Press again** or **Sending** is shown | The screensaver. The second press is forgotten. A message already posted is refused if the app sees the lock first |
+| The helper `watch.jxa` does not start or stops | The lock is seen by the poll, the still logo before sleep is not sent. A log line; a new try after a minute |
 | The Mac sleeps in the middle of a press | On waking the message is too old and is refused; **Not sent** |
 
 ## 10. Security and contracts
 
-The protection and its limits are those of the answers spec §10. A program that runs as the owner can already run `automations run`, so the deck gives it nothing new. The two new preference values only choose what is shown.
+The protection and its limits are those of the answers spec §10. A program that runs as the owner can already run `automations run`, so the deck gives it nothing new. The three new preference values only choose what is shown.
 
 **Proposed amendment to AGENT-07** (`docs/inventory/agent-actions.md`), approved with this spec. In "The Stream Deck (off by default)", before "It never requests changes", this is added:
 
@@ -298,9 +314,9 @@ No guard test is relaxed or renamed.
 |---|---|---|---|
 | 1 | Message version 4 in Swift and Node, with shared signed examples (§5) | none | Each example verifies on both sides, with a Cyrillic name; any changed field fails, the label, the hash and `confirmed` included; a button label, a name and a slug as the label; a MAC of one kind fails for the others; a wrong `confirmed`, a missing field and an oversized message are refused; versions 1–3 still parse |
 | 2 | The app publishes the open workbench (§3) | none | Choosing stores the id and the time; the same value again stores nothing; the same workbench in a new view model stores a new time; nil keeps it; deletion of the open one keeps the value (the deck finds it missing); another database removes it, the same one does not; a view model without the closure writes nothing; the plugin's command reads the stored form |
-| 3 | The receiver and the quick-run entry (§5, §8, §9) | 1 | The guard tests of §10; one test per refusal, each with no CLI call; the exact CLI arguments; a recipe edited, disabled or deleted after the press was signed; a built-in id and a `sync` one; an active run, a dry run too; a start form opens and its cancel starts nothing; another form already open; a "Run?" sheet open on the Mac stays; the switch, age and lock changed during the read; the CLI fails; the workspace is not open; the log has no name |
-| 4 | The plugin's data (§3, §4, §5) | none | Sessions beyond the old limits; each reason a session is read; every condition of a runnable automation, one test each; order and labels; personal, built-in and `sync` ones; the newest and the active run, dry runs; the published string: valid, broken; both limits, stale, missing, two weekly Codex limits, one provider only; `defaults`: a value, no key, an error; the automations read alone fails; a locked Mac reads only the lock |
-| 5 | The plugin's screens (§3–§6, §9) | 1, 4 | Each table of §3, §4, §5 and §9 row by row: 8, 9, 23 and 24 sessions, 8 and 9 automations, 16 and 17 workbenches; a deck choice against an old and a changed published value; the workbench deleted; a switch while an ask is open; **Others** at zero, newest first, ties, without a session, blinking for 30 s and not on the first read; each row of the press table before the later ones; **Waits**; the end of a dry run; the second press in time, late, on another key, after a changed recipe, after a lock; **Sending**, **Done**, **Failed**, **Not sent**; a run that ends between two polls; the logo with and without the app; the locked deck from the first poll, its loop, no text in any of its pictures, presses ignored; no limits read while locked and one at the unlock; `systemDidWakeUp` polls; only changed keys are sent; switching starts no wave; plugin restart; snapshots against the mockup |
+| 3 | The receiver and the quick-run entry (§5, §8, §9) | 1 | The guard tests of §10; one test per refusal, each with no CLI call; the exact CLI arguments; a recipe edited, disabled or deleted after the press was signed; a built-in id and a `sync` one; the answer: `opened` before the form shows and for another form already open, `refused` for every refusal, for an unreadable form and for a CLI failure, nothing for a closed form and for a message without a readable nonce; an active run, a dry run too; a start form opens and its cancel starts nothing; another form already open; a "Run?" sheet open on the Mac stays; the switch, age and lock changed during the read; the CLI fails; the workspace is not open; the log has no name |
+| 4 | The plugin's data (§3, §4, §5) | none | Sessions beyond the old limits; each reason a session is read; every condition of a runnable automation, one test each, from a new shared file `streamdeck/testdata/automation-keys.json` that the Swift tests read too: each case is a row of `automations` with the expected runnable or not, form (none, readable, unreadable), asks first or not, and shown label; runs that wait for an approval, an ask, a session and the app, a personal one, one of a disabled automation; the app's answer: own nonce, another one, broken; order and labels; personal, built-in and `sync` ones; the newest and the active run, dry runs; the published string: valid, broken; both limits, stale, missing, two weekly Codex limits, one provider only; `defaults`: a value, no key, an error; the automations read alone fails; a locked Mac reads only the lock |
+| 5 | The plugin's screens (§3–§6, §9) | 1, 4 | Each table of §3, §4, §5 and §9 row by row: 8, 9, 23 and 24 sessions, 8 and 9 automations, 16 and 17 workbenches; a deck choice against an old and a changed published value; the workbench deleted; a switch while an ask is open; **Others** at zero, newest first, ties, without a session, blinking for 30 s and not on the first read; each row of the press table before the later ones; **Waits**; a run that waits for an approval on the first row, in **Others** and on the picker; the end of a dry run; the second press in time, late, on another key, after a changed recipe, after a lock; **Sending**, **See Mac**, **Done**, **Failed**, **Not sent**, with a form: opened, refused, no answer; a run that ends between two polls; the logo with and without the app; the locked deck from the first poll, its loop, no text in any of its pictures, presses ignored; no limits read while locked and one at the unlock; black after 30 minutes and an unlock then; `watch.jxa`: a `lock` line only polls, `sleep` sends the logo to all 32 keys and stops drawing, waking with and without `systemDidWakeUp`, a broken line, its restart at most once a minute, its end with the plugin; `systemDidWakeUp` polls; only changed keys are sent; switching starts no wave; plugin restart; snapshots against the mockup |
 | 6 | The label and the documents (§7, §10) | 3, 5 | `StreamDeckSectionTests`; `go test ./docs/guide`; the leak check; the release check of §7. Documents: AGENT-07, AUTO-09, `docs/features/stream-deck.md` and its summary, the guide pages `features/stream-deck.md`, `reference/settings.md` and the guide's contents |
 
 Tasks 1, 2 and 4 can run in parallel; then 3 and 5.
@@ -315,13 +331,14 @@ The check on a real deck, full sleep included, needs an installed build. It happ
 - The deck and the Mac move together — ask #3198.
 - One switch, off by default; a press on the deck counts as the owner's click on the Mac — ask #3108 and conversation, for the earlier steps.
 - Wait for the release to check on the device — ask #3080.
-- My calls, open to correction:
+- My calls, open to correction. The states missing from the approved mockup are drawn in its `automation-states.png`:
   - **Others** and the amber counts on the picker include agents that wait for a permission, not only asks as the mockup's text says. Those agents are on the first row today; otherwise the deck would hide them (§4).
   - **Others** opens the newest item on the deck as well as its session on the Mac (§4).
   - It blinks for 30 seconds.
   - **Benches** pressed on the picker returns to the workbench.
   - The deck starts automations with a signed message under the same switch, not with the CLI (§2).
-  - An automation that waits for the owner is amber on its own key only (§5).
-  - A refused start is shown only on the deck, not as an alert on the Mac (§5).
+  - An automation that waits for an approval is on the first row and in the counts; the deck only opens it on the Mac (§5).
+  - The animation stops after 30 minutes and the keys go black; before sleep the deck gets a still logo (§6).
+  - A refused start is always shown on the deck as **Not sent**, and not as an alert on the Mac (§5).
   - Personal automations are only on the picker.
   - The amendments to AGENT-07 and AUTO-09 (§10).
