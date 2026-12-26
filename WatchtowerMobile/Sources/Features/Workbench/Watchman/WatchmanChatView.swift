@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerKit
 
@@ -44,7 +45,12 @@ struct WatchmanChatView: View {
         TuneChatPane(
             session: chat, chats: chats, inbox: inbox, shot: shot, messageAccessory: accessory.map { draw in { draw($0.id) } },
             takesFiles: true, header: header
-        ).id(key)
+        )
+        // The model of the next turn, on the title that the screen around the pane sets (#3691).
+        .toolbar {
+            if case .chat = chat.content { ChatTitleMenu(routing: chat.routing, composer: chat.composer, offersProject: false) }
+        }
+        .id(key)
     }
 
     var body: some View {

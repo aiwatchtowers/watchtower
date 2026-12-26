@@ -379,9 +379,8 @@ final class ScreenshotTourTests: XCTestCase {
         return rows
     }
 
-    /// The routing pill shared with the Mac (#1822 T17, ask #1418): its labels and menu are the Mac's, a saved chat's
-    /// pill stays editable between turns, and the fallback card, the capability line and the routing error come from
-    /// the list's `routing` (an older daemon's list has none: the model choice only). On the composer alone.
+    /// The title with its menu's chevron (#3691) and the composer's routing lines, without a feed. The lines come from
+    /// the list's `routing`; an older daemon's list has none.
     private func captureRoutingFrames(host: ScreenshotHost, list: ChatList) async throws -> [ScreenshotHost.IndexRow] {
         func routingList(preferred state: String, error: String? = nil) throws -> ChatList {
             let status = error == nil ? try ChatRoutingStatus.parse(Data("""
@@ -416,12 +415,14 @@ final class ScreenshotTourTests: XCTestCase {
             conversation.reachability = reachability
             let routing = center.routing(model)
             prepare(routing)
-            return AnyView(VStack(spacing: 0) {
-                Spacer()
+            return AnyView(NavigationStack {
                 ChatComposerView(model: model, field: ChatComposerFieldConfig(placeholder: model.placeholder),
                                  attachButton: AnyView(ImageAddMenu(remaining: 4, allowsFiles: true) { _ in }), routing: routing)
+                .frame(maxHeight: .infinity, alignment: .bottom)
+                .background(PhoneSurface.page)
+                .toolbar { ChatTitleMenu(routing: routing, composer: model, offersProject: true) }
+                .pushedTitle(saved ? "Q3 roadmap" : "New chat")
             }
-            .background(PhoneSurface.page)
             .environment(\.chatUIStyle, PhoneChatStyle()))
         }
         let frames: [(String, AnyView)] = [
@@ -441,8 +442,7 @@ final class ScreenshotTourTests: XCTestCase {
         for (name, frame) in frames {
             try await host.captureThree(name, frame)
             rows.append(ScreenshotHost.IndexRow(
-                number: name, view: "ChatRoutingAccessory", source: "WatchtowerChat/Sources/ChatUI/Composer/Routing",
-                reached: "ChatUI routing pill, phone style, light/dark/narrow"
+                number: name, view: "ChatTitleMenu", source: "WatchtowerChat/Sources/ChatUI/Composer/Routing", reached: "light/dark/narrow"
             ))
         }
         return rows
