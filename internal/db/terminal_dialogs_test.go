@@ -91,9 +91,11 @@ func TestTerminalDialog_CloseIsBoundedByTime(t *testing.T) {
 	require.NoError(t, d.CloseTerminalDialogs(row, at.Add(time.Second)))
 	assert.Equal(t, PermissionAnsweredOnMac, requestStatus(t, d, first))
 	assert.Equal(t, PermissionPending, requestStatus(t, d, second))
-	open, err := d.HasTerminalDialog(row)
+	open, err := d.OpenTerminalDialogs(row)
 	require.NoError(t, err)
-	assert.True(t, open)
+	require.Len(t, open, 1)
+	assert.Equal(t, second, open[0].ID)
+	assert.True(t, open[0].At.Equal(at.Add(2*time.Second)))
 
 	_, err = d.SetTerminalAgentState(row, pid, agentStateUUID, "waiting", at.Add(9*time.Second), "", nil, false, AgentOrder{})
 	require.NoError(t, err)
@@ -131,4 +133,63 @@ func TestTerminalDialog_WatchmanScanSkipsIt(t *testing.T) {
 	items, err = d.watchmanMissedWaitPoints(row)
 	require.NoError(t, err)
 	assert.Len(t, items, 1)
+}
+
+// A guard pass (#3700 beside #3672's guard) answers the session's ordinary
+// prompt only: a dialog that is open stays pending, still shown as the
+// approval, and only the older ordinary prompt gives way.
+func TestTerminalDialog_GuardPassLeavesIt(t *testing.T) {
+	for _, by := range []string{GuardByOwner, GuardByWatchman} {
+		t.Run(by, func(t *testing.T) {
+			d, pid, row := openPermissionFixture(t)
+			now := time.Now().UTC().Truncate(time.Second)
+			require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: row, ArmedAt: now, ArmedBy: "cli"}))
+			dialog, err := d.OpenTerminalDialog(dialogAt(row, pid, "toolu_D", now))
+			require.NoError(t, err)
+			older, err := d.OpenPermissionRequest(row, pid, agentStateUUID, "Bash", "a", false, now.Add(time.Second), AgentOrder{})
+			require.NoError(t, err)
+			_, err = d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, question, created_at,
+				guard_key, pass_by, pass_used_at) VALUES (?, ?, 'guard', 'guard', 1, 'done', 'q', ?, 'k', ?, ?)`, pid, row, wmTime(now), by, wmTime(now))
+			require.NoError(t, err)
+
+			at := now.Add(5 * time.Second)
+			req := PermissionRequest{TerminalSessionID: row, WorkbenchID: pid, ToolName: "Bash", Summary: "b"}
+			var taken bool
+			if by == GuardByOwner {
+				taken, err = d.AnswerPromptByOwnersPass(req, []string{"k"}, at)
+			} else {
+				taken, err = d.AnswerPromptByWatchmansPass(req, "k", nil, at)
+			}
+			require.NoError(t, err)
+			require.True(t, taken)
+			assert.Equal(t, PermissionPending, requestStatus(t, d, dialog))
+			assert.Equal(t, PermissionAnsweredOnMac, requestStatus(t, d, older))
+			ts, err := d.GetTerminalSession(row)
+			require.NoError(t, err)
+			assert.Equal(t, "approval", ts.AgentState.String)
+			assert.True(t, ts.AgentStateAt.Equal(at), "clients read the card again")
+		})
+	}
+}
+
+// A Stop's close leaves the dialogs of the subagents that work on.
+func TestTerminalDialog_CloseKeepsRunningSubagents(t *testing.T) {
+	d, pid, row := openPermissionFixture(t)
+	at := time.Now().UTC().Truncate(time.Millisecond)
+	ids := map[string]int64{}
+	for _, agent := range []string{"", "a", "b"} {
+		dlg := dialogAt(row, pid, "toolu_"+agent, at)
+		dlg.AgentID = agent
+		id, err := d.OpenTerminalDialog(dlg)
+		require.NoError(t, err)
+		ids[agent] = id
+	}
+	require.NoError(t, d.CloseTerminalDialogs(row, at, "a", "c"))
+	open, err := d.OpenTerminalDialogs(row)
+	require.NoError(t, err)
+	assert.Equal(t, []OpenDialog{{ID: ids["a"], AgentID: "a", At: at}}, open)
+	require.NoError(t, d.CloseTerminalDialogs(row, at))
+	open, err = d.OpenTerminalDialogs(row)
+	require.NoError(t, err)
+	assert.Empty(t, open)
 }

@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -18,13 +19,18 @@ import (
 //     (EndTerminalDialog). The hooks are async and may run in either order: a
 //     result that comes first leaves a closed row the late open finds;
 //   - the turn's end closes it (CloseTerminalDialogs): Stop, StopFailure, a
-//     prompt, the idle notice, an interrupted main-thread tool, SessionStart;
+//     prompt, the idle notice, an interrupted main-thread tool, SessionStart.
+//     A Stop keeps the dialogs of the subagents it says still run;
+//   - the Watchman guard hook ends the dialog of a call it denied
+//     (EndTerminalDialog): that call never runs, so it has no result;
 //   - the hub's expiry (hub/slices/sources expirePermissionRequests) closes
 //     one whose session is not live, or that is older than a day.
 //
-// The permission-wait hook's newer request closes ordinary rows only, and no
-// client answers one (askanswer.ClosePermission and the Desktop's
-// SessionControl refuse it).
+// The permission-wait hook's newer request, and the row a guard pass answers a
+// prompt with (answerPromptByPass), close ordinary rows only (closeOlderPrompts).
+// No client answers one: askanswer.ClosePermission and the Desktop's
+// SessionControl (its card and the Stream Deck's keys) refuse it, and no
+// Watchman path queues, decides or learns from it.
 
 // dialogOpenSQL, closed by a ")" and perhaps more conditions, says whether the
 // session row being updated has an open dialog.
@@ -37,6 +43,7 @@ type TerminalDialog struct {
 	SessionRowID, WorkbenchID int64
 	SessionID                 string // the conversation; a row on another one takes no dialog
 	CallID, ToolName, Summary string
+	AgentID                   string // the subagent that made the call, "" = the main agent
 	SummaryClipped            bool
 	At                        time.Time
 }
@@ -45,10 +52,11 @@ type TerminalDialog struct {
 // d's conversation and the call has no row yet; decidedAt "" stores NULL.
 func insertTerminalDialog(ex txExecer, d TerminalDialog, status, decidedAt, extraWhere string, extra ...any) (sql.Result, error) {
 	args := append([]any{d.ToolName, d.Summary, d.SummaryClipped, status, AgentStateStamp(d.At),
-		sql.NullString{String: decidedAt, Valid: decidedAt != ""}, d.CallID, d.SessionRowID, d.WorkbenchID, d.SessionID}, extra...)
+		sql.NullString{String: decidedAt, Valid: decidedAt != ""}, d.CallID, d.AgentID, d.SessionRowID, d.WorkbenchID, d.SessionID}, extra...)
 	return ex.Exec(`INSERT INTO permission_requests
-		(terminal_session_id, workbench_id, tool_name, summary, summary_clipped, status, created_at, decided_at, terminal_call_id)
-		SELECT id, project_id, ?, ?, ?, ?, ?, ?, ? FROM terminal_sessions
+		(terminal_session_id, workbench_id, tool_name, summary, summary_clipped, status, created_at, decided_at,
+		 terminal_call_id, terminal_agent_id)
+		SELECT id, project_id, ?, ?, ?, ?, ?, ?, ?, ? FROM terminal_sessions
 		WHERE id = ? AND project_id = ? AND kind = 'claude' AND claude_session_id = ?`+extraWhere+`
 		ON CONFLICT DO NOTHING`, args...)
 }
@@ -86,24 +94,49 @@ func (db *DB) EndTerminalDialog(d TerminalDialog) error {
 	})
 }
 
-// HasTerminalDialog reports whether a terminal dialog of the session is open.
-func (db *DB) HasTerminalDialog(sessionRowID int64) (bool, error) {
-	var open bool
-	err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM permission_requests
-		WHERE terminal_session_id = ? AND status = 'pending' AND terminal_call_id <> '')`, sessionRowID).Scan(&open)
+// OpenDialog is a terminal dialog that is open: its request, the subagent that
+// made the call ("" = the main agent) and when the call started.
+type OpenDialog struct {
+	ID      int64
+	AgentID string
+	At      time.Time
+}
+
+// OpenTerminalDialogs lists the session's open dialogs, oldest first.
+func (db *DB) OpenTerminalDialogs(sessionRowID int64) (open []OpenDialog, err error) {
+	rows, err := db.Query(`SELECT id, terminal_agent_id, created_at FROM permission_requests
+		WHERE terminal_session_id = ? AND status = 'pending' AND terminal_call_id <> '' ORDER BY id`, sessionRowID)
 	if err != nil {
-		return false, fmt.Errorf("reading terminal dialogs of session %d: %w", sessionRowID, err)
+		return nil, fmt.Errorf("reading terminal dialogs of session %d: %w", sessionRowID, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var d OpenDialog
+		var at string
+		if err := rows.Scan(&d.ID, &d.AgentID, &at); err != nil {
+			return nil, fmt.Errorf("reading terminal dialogs of session %d: %w", sessionRowID, err)
+		}
+		d.At, _ = ParseAgentStateStamp(at) // unreadable = long ago
+		open = append(open, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading terminal dialogs of session %d: %w", sessionRowID, err)
 	}
 	return open, nil
 }
 
 // CloseTerminalDialogs closes the session's open dialogs created at or before
-// at: their turn is over. A dialog opened later stays.
-func (db *DB) CloseTerminalDialogs(sessionRowID int64, at time.Time) error {
+// at: their turn is over. A dialog opened later stays, and so does one of the
+// subagents in running.
+func (db *DB) CloseTerminalDialogs(sessionRowID int64, at time.Time, running ...string) error {
 	stamp := AgentStateStamp(at)
+	args := []any{PermissionAnsweredOnMac, stamp, sessionRowID, PermissionPending, stamp}
+	for _, id := range running {
+		args = append(args, id)
+	}
 	if _, err := db.Exec(`UPDATE permission_requests SET status = ?, decided_at = ?
-		WHERE terminal_session_id = ? AND status = ? AND terminal_call_id <> '' AND created_at <= ?`,
-		PermissionAnsweredOnMac, stamp, sessionRowID, PermissionPending, stamp); err != nil {
+		WHERE terminal_session_id = ? AND status = ? AND terminal_call_id <> '' AND created_at <= ?
+		  AND terminal_agent_id NOT IN (`+strings.TrimSuffix(strings.Repeat("?,", len(running)), ",")+`)`, args...); err != nil {
 		return fmt.Errorf("closing terminal dialogs of session %d: %w", sessionRowID, err)
 	}
 	return nil

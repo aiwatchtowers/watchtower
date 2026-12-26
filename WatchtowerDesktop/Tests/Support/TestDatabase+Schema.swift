@@ -1833,7 +1833,7 @@ CREATE TABLE IF NOT EXISTS permission_requests (
   created_at          TEXT NOT NULL,
   decided_at          TEXT,
   decided_by          TEXT
-, terminal_call_id TEXT NOT NULL DEFAULT '');
+, terminal_call_id TEXT NOT NULL DEFAULT '', terminal_agent_id TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS reaction_events (
     account_id INTEGER NOT NULL,
     channel_id TEXT    NOT NULL,

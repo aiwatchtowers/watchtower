@@ -27,7 +27,7 @@ var terminalDialogPause = time.Sleep
 func terminalDialogOf(rowID, workbenchID int64, in hookEvent, at time.Time) db.TerminalDialog {
 	summary, clipped := permissionSummary(in.ToolName, in.ToolInput)
 	return db.TerminalDialog{SessionRowID: rowID, WorkbenchID: workbenchID, SessionID: in.SessionID,
-		CallID: in.ToolUseID, ToolName: in.ToolName, Summary: summary, SummaryClipped: clipped,
+		CallID: in.ToolUseID, AgentID: in.AgentID, ToolName: in.ToolName, Summary: summary, SummaryClipped: clipped,
 		At: at.Truncate(time.Millisecond)}
 }
 
@@ -75,19 +75,72 @@ func endTerminalDialog(database *db.DB, rowID, workbenchID int64, in hookEvent, 
 }
 
 // closeTerminalDialogs closes row's dialogs opened up to at: the turn they
-// belong to is over. Read first, so the common case never waits for the
-// write lock.
-func closeTerminalDialogs(database *db.DB, row *db.TerminalSession, at time.Time, lock hookLockWait) error {
-	open, err := database.HasTerminalDialog(row.ID)
-	if err != nil || !open {
-		return err
+// belong to is over. The dialogs of the subagents runs names (nil = none) stay
+// and are returned. Read first, so the common case never waits for the write
+// lock.
+func closeTerminalDialogs(database *db.DB, row *db.TerminalSession, at time.Time, runs func(agentID string) bool,
+	lock hookLockWait) (kept []db.OpenDialog, err error) {
+	open, err := database.OpenTerminalDialogs(row.ID)
+	if err != nil {
+		return nil, err
 	}
-	return lock.write(database, func() error { return database.CloseTerminalDialogs(row.ID, at) })
+	var running []string
+	for _, d := range open {
+		if runs != nil && d.AgentID != "" && runs(d.AgentID) {
+			kept, running = append(kept, d), append(running, d.AgentID)
+		}
+	}
+	if len(kept) == len(open) {
+		return kept, nil
+	}
+	return kept, lock.write(database, func() error { return database.CloseTerminalDialogs(row.ID, at, running...) })
 }
 
 // overTerminalDialogs runs a turn end's state write between two closes of the
 // session's dialogs: the first keeps a delayed `approval` from landing over
-// the state, the second closes a request whose hook ran in between.
-func overTerminalDialogs(database *db.DB, row *db.TerminalSession, at time.Time, lock hookLockWait, write func() error) error {
-	return errors.Join(closeTerminalDialogs(database, row, at, lock), write(), closeTerminalDialogs(database, row, at, lock))
+// the state, the second closes a request whose hook ran in between. A Stop
+// (runs, runningSubagents) keeps the dialogs of the background subagents that
+// work on: they are still on the screen, so Needs approval comes back over the
+// Stop's `waiting`, stamped at.
+func overTerminalDialogs(database *db.DB, row *db.TerminalSession, at time.Time, runs func(agentID string) bool,
+	lock hookLockWait, write func() error) error {
+	_, before := closeTerminalDialogs(database, row, at, runs, lock)
+	stateErr := write()
+	kept, after := closeTerminalDialogs(database, row, at, runs, lock)
+	return errors.Join(before, stateErr, after, showKeptDialog(database, row, kept, at, lock))
+}
+
+// showKeptDialog writes `approval` for the first of kept that is past
+// terminalDialogDelay and still open. A younger one's own hook has not written
+// yet and lands over the `waiting` by itself.
+func showKeptDialog(database *db.DB, row *db.TerminalSession, kept []db.OpenDialog, at time.Time, lock hookLockWait) error {
+	for _, d := range kept {
+		if hookNow().Sub(d.At) < terminalDialogDelay {
+			continue
+		}
+		var shown bool
+		if err := lock.write(database, func() (err error) {
+			shown, err = setTerminalAgentState(database, row.ID, row.WorkbenchID.Int64, row.ClaudeSessionID.String,
+				agentStateApproval, at, "", nil, false, db.AgentOrder{Dialog: d.ID})
+			return err
+		}); err != nil || shown {
+			return err
+		}
+	}
+	return nil
+}
+
+// runningSubagents says which subagents a Stop's task list has at work: one it
+// lists, or one launched under such, whose turn has not ended. The dialog of
+// any other (a foreground one the owner stopped with Esc) is over.
+func runningSubagents(tasks backgroundTasks, turns db.AgentTurns, parents agentParents) func(agentID string) bool {
+	listed := map[string]bool{}
+	for _, task := range tasks.List {
+		if task.Type == "subagent" {
+			listed[task.ID] = true
+		}
+	}
+	return func(id string) bool {
+		return !turns.Closed(id) && (listed[id] || launchedUnder(id, listed, parents))
+	}
 }

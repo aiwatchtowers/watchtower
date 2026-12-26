@@ -72,6 +72,12 @@ func (f *dialogFixture) stop(sec int) {
 	hookStep(f.t, f.database, f.pid, f.row, f.at, sec, stopPayload(f.transcript))
 }
 
+// stopWith is a Stop whose input lists the background tasks field.
+func (f *dialogFixture) stopWith(sec int, field string) {
+	f.t.Helper()
+	hookStep(f.t, f.database, f.pid, f.row, f.at, sec, stopWithBackground(field))
+}
+
 // dialogPayload is a tool hook's input of a computer-use dialog call.
 func (f *dialogFixture) dialogPayload(event, tool, id, agentID string) string {
 	p := strings.Replace(toolEventPayload(event, id, f.transcript, agentID), `"tool_name":"Bash"`, `"tool_name":"`+tool+`"`, 1)
@@ -331,4 +337,74 @@ func TestTerminalDialog_LostApprovalWrite(t *testing.T) {
 	f.hook(9, f.dialogPayload("PostToolUse", accessTool, "toolu_D", ""))
 	assert.Equal(t, db.PermissionAnsweredOnMac, f.status("toolu_D"))
 	assert.Equal(t, agentStateWorking, f.state())
+}
+
+// The main agent's Stop leaves the dialog of a background subagent that works
+// on: Needs approval comes back over the Stop's `waiting`. Every other dialog
+// ends with the turn.
+func TestTerminalDialog_StopKeepsARunningSubagents(t *testing.T) {
+	const running = `[{"id":"agent-1","type":"subagent"}]`
+	f := newDialogFixture(t)
+	f.open(2, "toolu_M")
+	f.hook(3, f.dialogPayload("PreToolUse", accessTool, "toolu_D", "agent-1"))
+	f.hook(4, f.dialogPayload("PreToolUse", accessTool, "toolu_X", "agent-2"))
+	f.stopWith(20, running)
+	f.requireOpen("toolu_D")
+	assert.Equal(t, db.PermissionAnsweredOnMac, f.status("toolu_M"), "the main agent's")
+	assert.Equal(t, db.PermissionAnsweredOnMac, f.status("toolu_X"), "a subagent the Stop does not list")
+
+	f.hook(30, f.dialogPayload("PostToolUse", accessTool, "toolu_D", "agent-1"))
+	assert.Equal(t, db.PermissionAnsweredOnMac, f.status("toolu_D"))
+	assert.NotEqual(t, agentStateApproval, f.state())
+}
+
+// Such a dialog ends with a later Stop that no longer lists its subagent, and
+// with the idle notice, which Claude Code holds back while subagents work.
+func TestTerminalDialog_KeptDialogEnds(t *testing.T) {
+	for name, end := range map[string]func(f *dialogFixture){
+		"a later Stop": func(f *dialogFixture) { f.stopWith(40, `[]`) },
+		"idle notice": func(f *dialogFixture) {
+			f.hook(40, statePayload("Notification", briefLaunchID, "idle_prompt"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDialogFixture(t)
+			f.hook(3, f.dialogPayload("PreToolUse", accessTool, "toolu_D", "agent-1"))
+			f.stopWith(20, `[{"id":"agent-1","type":"subagent"}]`)
+			f.requireOpen("toolu_D")
+			end(f)
+			assert.Equal(t, db.PermissionAnsweredOnMac, f.status("toolu_D"))
+			assert.Equal(t, agentStateWaiting, f.state())
+		})
+	}
+}
+
+// A Stop inside the delay shows nothing yet: the dialog's own hook does.
+func TestTerminalDialog_StopInsideASubagentsDelay(t *testing.T) {
+	f := newDialogFixture(t)
+	f.during = func() {
+		f.stopWith(4, `[{"id":"agent-1","type":"subagent"}]`)
+		assert.Equal(t, agentStateWaiting, f.state(), "no flash")
+		assert.Equal(t, db.PermissionPending, f.status("toolu_D"))
+	}
+	f.hook(3, f.dialogPayload("PreToolUse", accessTool, "toolu_D", "agent-1"))
+	f.requireOpen("toolu_D")
+}
+
+// A start's hook of the ended run that lands between SessionStart's first
+// close and its writes leaves no open request behind.
+func TestTerminalDialog_StartBesideSessionStart(t *testing.T) {
+	f := newDialogFixture(t)
+	orig := setTerminalClaudeSessionID
+	t.Cleanup(func() { setTerminalClaudeSessionID = orig })
+	setTerminalClaudeSessionID = func(d *db.DB, id, workbenchID int64, sessionID string) (bool, error) {
+		f.open(5, "toolu_D")
+		f.requireOpen("toolu_D")
+		f.at(6)
+		return orig(d, id, workbenchID, sessionID)
+	}
+	f.at(5)
+	runBriefHook(t, f.pid, `{"session_id":"`+briefClearedID+`","source":"resume","hook_event_name":"SessionStart"}`)
+	assert.Equal(t, db.PermissionAnsweredOnMac, f.status("toolu_D"))
+	assert.NotEqual(t, agentStateApproval, f.state())
 }

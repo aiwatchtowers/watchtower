@@ -728,12 +728,15 @@ func recordAgentState(database *db.DB, rowID, workbenchID int64, sessionID, stat
 		// What the write keeps: the shells, with the agents ended.
 		turn.background, turn.shells = sql.NullInt64{Int64: 0, Valid: true}, row.BackgroundShells
 	}
+	var runs func(agentID string) bool // the subagents that work on past a Stop
 	if turn.stop && turn.tasks.Present {
 		turns, err := readTerminalAgentTurns(database, row.ID)
 		if err != nil {
 			return err
 		}
-		n, _ := backgroundAgents(turn.tasks, turns, "", subagentParents(turn.stopTranscript))
+		parents := subagentParents(turn.stopTranscript)
+		runs = runningSubagents(turn.tasks, turns, parents)
+		n, _ := backgroundAgents(turn.tasks, turns, "", parents)
 		if shells := backgroundShells(turn.tasks); n > 0 || shells > 0 {
 			turn.background = sql.NullInt64{Int64: n, Valid: true}
 			turn.shells = sql.NullInt64{Int64: shells, Valid: true}
@@ -746,7 +749,7 @@ func recordAgentState(database *db.DB, rowID, workbenchID int64, sessionID, stat
 	}
 	var stateErr error
 	if endsTurn := state == agentStateWaiting || prompt; endsTurn && !interruptOfEndedTurn(row, turn) {
-		stateErr = overTerminalDialogs(database, row, at, turn.lock, write)
+		stateErr = overTerminalDialogs(database, row, at, runs, turn.lock, write)
 	} else {
 		stateErr = write()
 	}

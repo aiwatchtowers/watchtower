@@ -101,6 +101,7 @@ type watchmanGuardStore interface {
 	QueueGuardCheck(c db.GuardCall, now time.Time) (id int64, inserted bool, err error)
 	RecordGuardRewrite(c db.GuardCall, now time.Time) error
 	ParkWatchmanGuard(it db.WatchmanItem, at time.Time) error
+	EndTerminalDialog(d db.TerminalDialog) error
 	Close() error
 }
 
@@ -315,6 +316,7 @@ func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, agent agentkind
 		return
 	}
 	stop := guardStop{run: g, deps: deps, read: read, in: in, session: rowID, dir: dir}
+	defer stop.endDialog()
 	if !inputOK || unreadable {
 		if inErr != nil {
 			g.warn("the hook input: %v", inErr)
@@ -332,6 +334,18 @@ func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, agent agentkind
 	}
 	if stop.verdict.Class != watchman.ClassPass {
 		stop.answer()
+	}
+}
+
+// endDialog ends the terminal dialog (#3700) of a call the guard denied: the
+// call never runs, so no result of it comes, and the state hook of the same
+// call may already have opened one. Without the database the turn's end does.
+func (s guardStop) endDialog() {
+	if !s.run.denied || s.read.err != nil || !s.in.OpensTerminalDialog() {
+		return
+	}
+	if err := s.read.store.EndTerminalDialog(terminalDialogOf(s.session, s.read.session.WorkbenchID, s.in, s.deps.now())); err != nil {
+		s.run.warn("the denied call's dialog was not closed: %v", err)
 	}
 }
 

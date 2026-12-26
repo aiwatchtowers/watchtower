@@ -3749,7 +3749,8 @@ CREATE TABLE IF NOT EXISTS permission_requests (
     created_at          TEXT NOT NULL,                       -- agent-state stamp layout
     decided_at          TEXT,
     decided_by          TEXT,                                -- the phone's name, or 'watchman'; NULL otherwise
-    terminal_call_id    TEXT NOT NULL DEFAULT ''             -- 00267: tool_use_id of a dialog only the terminal answers; '' = an ordinary prompt
+    terminal_call_id    TEXT NOT NULL DEFAULT '',            -- 00267: tool_use_id of a dialog only the terminal answers; '' = an ordinary prompt
+    terminal_agent_id   TEXT NOT NULL DEFAULT ''             -- 00267: the subagent that made that call; '' = the main agent
 );
 CREATE INDEX IF NOT EXISTS idx_permission_requests_session ON permission_requests(terminal_session_id, status);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_permission_requests_terminal_call
