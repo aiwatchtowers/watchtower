@@ -26,6 +26,13 @@ type Event struct {
 	// UnreadTool is the agent's own name of a tool whose call the module
 	// cannot read (ToolName is then empty). It is only shown, never decided on.
 	UnreadTool string `json:"-"`
+	// UnreadHint is another way to do what an unread call wanted, for the
+	// agent that is refused it; "" when the module knows none.
+	UnreadHint string `json:"-"`
+	// Files are the files of one call that changes several (OpenCode's
+	// patch): the guard judges each one as a ToolName call with that
+	// file_path. nil for a call whose ToolInput names all it touches.
+	Files []string `json:"-"`
 	// ToolGuard: a HookPlugin agent's plugin says its pre-tool guard is
 	// registered in this run. Only such a hook is the plugin's heartbeat
 	// (db.RecordHookPluginHeartbeat); false for every other agent.

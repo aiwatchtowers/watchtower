@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"maps"
+	"os"
 	"path"
 	"regexp"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"unicode"
 
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/shellread"
 )
 
@@ -1693,12 +1695,11 @@ var outwardTools = []string{
 	"createConfluencePage", "updateConfluencePage", "createConfluenceFooterComment", "createConfluenceInlineComment",
 }
 
-// trackerServers are fragments of MCP server names for shared trackers and
-// wikis: a tool of theirs whose name holds a write verb (trackerWriteVerbs)
-// and does not start with a read verb changes what others see. The
-// workbench's own server (add_comment stays inside it) is none of them.
+// A tool of a shared tracker's or wiki's MCP server (harness.TrackerServer)
+// whose name holds a write verb (trackerWriteVerbs) and does not start with a
+// read verb changes what others see. The workbench's own server (add_comment
+// stays inside it) is none of them.
 var (
-	trackerServers    = []string{"atlassian", "jira", "confluence", "linear", "github"}
 	trackerWriteVerbs = []string{"create", "update", "add", "edit", "transition", "save", "post", "submit", "write", "delete", "merge", "push", "comment", "reply", "publish"}
 	trackerReadVerbs  = []string{"get", "list", "search", "fetch", "read", "lookup"}
 	// trackerOwnWorkflow are the tools that open or edit the agent's own PR,
@@ -1751,7 +1752,7 @@ func outwardRow(_ PermissionAsk) func(shellCmd) bool {
 	}
 }
 
-// trackerWrite: an MCP tool of a trackerServers server whose name words
+// trackerWrite: an MCP tool of a tracker server whose name words
 // (snake_case or camelCase) hold a write verb, unless the first is a read
 // verb (getConfluenceCommentChildren reads).
 func trackerWrite(tool string) bool {
@@ -1769,7 +1770,7 @@ func trackerWrite(tool string) bool {
 	return slices.ContainsFunc(words, func(w string) bool { return slices.Contains(trackerWriteVerbs, w) })
 }
 
-// trackerTool splits the name of a trackerServers server's tool, the server's
+// trackerTool splits the name of a tracker server's tool, the server's
 // part in lower case; ok is false for any other tool.
 func trackerTool(tool string) (server, name string, ok bool) {
 	rest, ok := strings.CutPrefix(tool, "mcp__")
@@ -1778,7 +1779,7 @@ func trackerTool(tool string) (server, name string, ok bool) {
 		return "", "", false
 	}
 	server, name = strings.ToLower(rest[:i]), rest[i+2:]
-	return server, name, slices.ContainsFunc(trackerServers, func(f string) bool { return strings.Contains(server, f) })
+	return server, name, harness.TrackerServer(server)
 }
 
 // nameWords splits a tool name at _, - and lower-to-upper case changes,
@@ -1936,8 +1937,9 @@ func filePath(r PermissionAsk) (p string, isFileTool, placed bool) {
 // the standing-grant row (a read-mostly shell line would over-park).
 var writeTools = map[string]bool{"Write": true, "Edit": true, "MultiEdit": true, "NotebookEdit": true}
 
-// matchStandingGrant: a file write to the agent's own settings, Claude's
-// .claude/settings*.json or Codex's .codex/config.toml. A read is not one.
+// matchStandingGrant: a file write to an agent's own settings, Claude's
+// .claude/settings*.json, Codex's .codex/config.toml or OpenCode's
+// (pluginAgentSettings), in a session of any agent. A read is not one.
 func matchStandingGrant(r PermissionAsk) bool {
 	if !writeTools[r.Tool] {
 		return false
@@ -1946,10 +1948,26 @@ func matchStandingGrant(r PermissionAsk) bool {
 	if !placed {
 		return false
 	}
-	p = path.Clean(p)
+	p = path.Clean(homeWord(p))
 	dir, base := path.Base(path.Dir(p)), path.Base(p)
 	settings, _ := path.Match("settings*.json", base)
-	return (dir == ".claude" && settings) || (dir == ".codex" && base == "config.toml")
+	return (dir == ".claude" && settings) || (dir == ".codex" && base == "config.toml") || pluginAgentSettings(p)
+}
+
+// pluginAgentSettings reports a file OpenCode takes its settings, plugins,
+// agents or commands from: opencode.json or opencode.jsonc in any folder,
+// everything in a .opencode folder and in the opencode folder below the
+// user's config folder. In any case: the Mac's file system finds them so.
+func pluginAgentSettings(p string) bool {
+	p = strings.ToLower(p)
+	if base := path.Base(p); base == "opencode.json" || base == "opencode.jsonc" {
+		return true
+	}
+	if strings.Contains("/"+p+"/", "/.opencode/") || strings.Contains(p+"/", "/.config/opencode/") {
+		return true
+	}
+	config := os.Getenv("XDG_CONFIG_HOME")
+	return path.IsAbs(config) && strings.HasPrefix(p+"/", strings.ToLower(path.Clean(config))+"/opencode/")
 }
 
 // matchOutsideFolder: a file tool whose path is outside the workbench

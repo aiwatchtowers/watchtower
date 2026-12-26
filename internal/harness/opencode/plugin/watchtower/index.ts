@@ -4,7 +4,7 @@
 // `watchtower workbench hook --agent opencode <hook>` calls.
 //
 // Rules: nothing thrown here reaches OpenCode but the deliberate refusal of a
-// tool call; a hook that cannot start, hangs, fails or prints garbage decides
+// tool call or of a fetch in an execute call; a hook that cannot start, hangs, fails or prints garbage decides
 // nothing (the tool runs, the turn ends, the permission stays "ask"), as a
 // Claude Code or Codex hook does; no buffer grows without a limit.
 import { spawn, type ChildProcess } from "node:child_process"
@@ -252,7 +252,7 @@ export default {
     // ---- background children ----
 
     const children = new Map<string, Child>()
-    const openTools = new Map<string, Set<string>>() // by session, any session
+    const openTools = new Map<string, Map<string, string>>() // call id to tool, by session, any session
     const ours = (id: unknown) => id === SESSION_ID || (text(id) && children.has(id))
     const childRunning = () => [...children.values()].some((c) => c.running)
 
@@ -281,9 +281,9 @@ export default {
       child.running = false
       clearTimeout(child.timer)
     }
-    function openTool(sessionID: string, id: string) {
-      const open = openTools.get(sessionID) ?? new Set()
-      openTools.set(sessionID, open.add(id))
+    function openTool(sessionID: string, id: string, tool: string) {
+      const open = openTools.get(sessionID) ?? new Map()
+      openTools.set(sessionID, open.set(id, tool))
       watchSilence(sessionID)
     }
     function closeTool(sessionID: string, id: string) {
@@ -512,24 +512,44 @@ export default {
 
     // ---- hooks ----
 
-    const toolPayload = (e: any): Obj => ({ tool: e.tool, sessionID: e.sessionID, agent: e.agent, messageID: e.messageID, id: e.id, input: e.input })
+    const toolPayload = (e: any): Obj => ({ tool: e.tool, sessionID: e.sessionID, agent: e.agent, messageID: e.messageID, id: e.id, codemode: e.codemode, input: e.input })
+
+    // refused is the reason of a hook that refuses a call, if it does.
+    function refused(a: Obj | undefined): string | undefined {
+      if (a?.refused) return a.refused
+      const o = a?.hookSpecificOutput
+      if (o?.permissionDecision !== "deny") return undefined
+      return text(o.permissionDecisionReason) ? o.permissionDecisionReason : "Refused by Watchtower"
+    }
+    // Every call of Watchman's guard goes through here, so its outcome is
+    // known in one place: undefined when the hook did not run to its end.
+    const watchmanGuard = (input: Obj) => answer("watchman-guard", input, HOOK_MS)
 
     // Every session of this process is guarded: the limits belong to the
     // terminal row, not to the conversation open in it.
     async function refusal(e: any): Promise<string | undefined> {
       const input = envelope("tool.execute.before", toolPayload(e))
-      const answers = await Promise.all(["watchman-guard", "ask-guard-pre-tool-use"].map((hook) => answer(hook, input, HOOK_MS)))
-      for (const a of answers) {
-        if (a?.refused) return a.refused
-        const o = a?.hookSpecificOutput
-        if (o?.permissionDecision === "deny") return text(o.permissionDecisionReason) ? o.permissionDecisionReason : "Refused by Watchtower"
-      }
-      return undefined
+      const answers = await Promise.all([watchmanGuard(input), answer("ask-guard-pre-tool-use", input, HOOK_MS)])
+      return answers.map(refused).find((reason) => reason)
+    }
+    // A fetch in an execute call fires no hook before a tool, only this
+    // question, with the id of the execute call. A plugin set up again during
+    // that call (session.move) does not know the id; the question of the
+    // webfetch tool, checked before it ran, has no method.
+    function isFetch(e: any): boolean {
+      if (e.action !== "webfetch") return false
+      const tool = openTools.get(e.sessionID)?.get(e.source?.id)
+      return tool === "execute" || (tool === undefined && typeof e.metadata?.method === "string")
+    }
+    async function fetchRefusal(e: any): Promise<string | undefined> {
+      const { url, method } = e.metadata ?? {}
+      const call = { tool: "execute.fetch", sessionID: e.sessionID, agent: e.agent, id: e.source?.id, input: { url, method } }
+      return refused(await watchmanGuard(envelope("tool.execute.before", call)))
     }
     async function before(e: any) {
       let reason: string | undefined
       try {
-        openTool(e.sessionID, e.id)
+        openTool(e.sessionID, e.id, e.tool)
         reason = await refusal(e)
         if (reason) closeTool(e.sessionID, e.id)
       } catch (err) {
@@ -550,6 +570,13 @@ export default {
     }
     // OpenCode reads the answer from the event itself: effect and message.
     async function evaluate(e: any) {
+      let reason: string | undefined
+      try {
+        if (isFetch(e)) reason = await fetchRefusal(e) // whatever OpenCode's own answer is
+      } catch (err) {
+        log("fetch", `fetch guard failed: ${errorText(err)}`)
+      }
+      if (reason) throw new Error(reason) // the request is not sent, the script gets this error
       try {
         if (e.effect !== "ask" || !ours(e.sessionID)) return
         const { sessionID, agent, action, resources, source } = e

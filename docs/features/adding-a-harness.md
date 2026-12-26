@@ -163,8 +163,9 @@ change beyond its capability row.
    capture shows; an unknown one sets `harness.Event.UnreadTool`, which an
    armed session is denied. `Caps.Unguarded` stands beside `HookPlugin` until
    the tools an agent needs are mapped, and its refusal comes first, since a
-   restart would not help. OpenCode is there today: only its `shell` tool is
-   mapped (#3542). The state writes of such an agent order by time: the
+   restart would not help. OpenCode is there today (#3542). `Event.UnreadHint`
+   may tell the agent another way to do an unread call; `Event.Files` lists
+   the files of a call that changes several, each judged on its own. The state writes of such an agent order by time: the
    run marks itself before its agent starts (`workbench run-started` in
    `harness.LaunchExportsEnv`, `db.StartHookPluginRun`, which clears the
    state and the heartbeat and refuses a row that is gone, being deleted or on another
