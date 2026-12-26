@@ -289,7 +289,6 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// the pane attaches that run instead (its pid comes with Attached).
     private func attachLive(_ key: SessionHostAttachRequest) {
         terminal.resetToInitialState()
-        terminal.syncMouseReporting()
         terminal.dropsTerminalReplies = true
         pid = 0
         // `connect` clears a pending hang-up: a pane closed before the
@@ -379,7 +378,6 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// `attach` within the current run (`lookUp`).
     private func reattach(_ info: SessionHostSessionInfo) {
         terminal.resetToInitialState()
-        terminal.syncMouseReporting()
         terminal.dropsTerminalReplies = true
         // An exited run's pid may already belong to another process group.
         pid = info.exited ? 0 : pid_t(info.pid)
@@ -609,7 +607,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
                 endReplayQuiet(after: transport, thenReportSize: sizeLater)
             }
         case .output:
-            terminal.feedOutput(frame.payload[...])
+            terminal.feed(byteArray: frame.payload[...])
         case .exit:
             neverStarted = false // the host ran it
             let exit = try? frame.decoded(SessionHostExit.self)

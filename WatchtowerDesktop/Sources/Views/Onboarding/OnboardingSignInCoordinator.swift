@@ -24,7 +24,7 @@ final class OnboardingSignInCoordinator {
     typealias Agent = OnboardingAgentChoice.Agent
     typealias MakeSession = @MainActor (
         _ environment: [String: String],
-        _ onExit: @escaping (Int32) -> Void
+        _ onExit: @escaping (Int32?) -> Void
     ) -> any OnboardingSignInRunning
 
     /// Choose the executable… could not write the config.
@@ -173,7 +173,7 @@ final class OnboardingSignInCoordinator {
 
     /// The recheck after an exit can take seconds: a stop in the meantime
     /// (the step left, Cancel, quit, another tile) means no new terminal.
-    private func exited(_ code: Int32) {
+    private func exited(_ code: Int32?) {
         let run = generation
         exitHandling = Task { [weak self, model] in
             await model.signInEnded(exitCode: code)

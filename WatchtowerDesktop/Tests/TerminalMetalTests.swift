@@ -82,7 +82,7 @@ final class TerminalMetalTests: XCTestCase {
         view.removeFromSuperview()
         XCTAssertTrue(view.isUsingMetalRenderer)
 
-        view.feedOutput(Array("moved".utf8)[...])
+        view.feed(byteArray: Array("moved".utf8)[...])
         host.contentView?.addSubview(view)
         XCTAssertTrue(view.isUsingMetalRenderer)
         XCTAssertEqual(view.subviews.filter(PalettedTerminalView.isMetalSurface).count, 1)
@@ -270,7 +270,7 @@ final class TerminalMetalTests: XCTestCase {
     /// is laid out, a frame with the text is drawn at a real size.
     func testReplayedTextDrawsOnceLaidOut() throws {
         let view = terminal()
-        view.feedOutput(Array("replayed".utf8)[...])
+        view.feed(byteArray: Array("replayed".utf8)[...])
         let container = TerminalContainerView(frame: .zero)
         let host = window()
         host.contentView?.addSubview(container)
@@ -299,7 +299,7 @@ final class TerminalMetalTests: XCTestCase {
         let hostSize = NSSize(width: 600, height: 450)
         let inset = TerminalHostAttachment.contentFrame(in: NSRect(origin: .zero, size: hostSize))
         let view = PalettedTerminalView(frame: inset)
-        view.feedOutput(Array("replayed".utf8)[...])
+        view.feed(byteArray: Array("replayed".utf8)[...])
         let container = TerminalContainerView(frame: .zero)
         window().contentView?.addSubview(container)
         TerminalHostAttachment.attach(view, to: container)

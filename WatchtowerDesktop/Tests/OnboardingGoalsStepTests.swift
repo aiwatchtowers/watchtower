@@ -12,12 +12,12 @@ final class OnboardingGoalsStepTests: XCTestCase {
     /// A terminal that records what it was asked to do.
     @MainActor
     private final class FakeSession: OnboardingSignInRunning {
-        let onExit: (Int32) -> Void
+        let onExit: (Int32?) -> Void
         var commands: [String] = []
         var stops = 0
         var isRunning = false
 
-        init(onExit: @escaping (Int32) -> Void) { self.onExit = onExit }
+        init(onExit: @escaping (Int32?) -> Void) { self.onExit = onExit }
 
         func start(command: String) {
             commands.append(command)

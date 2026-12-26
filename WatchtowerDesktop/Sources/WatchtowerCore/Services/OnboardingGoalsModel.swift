@@ -181,7 +181,7 @@ package final class OnboardingGoalsModel {
 
     /// Exit 0 checks again. A check already in flight started before the
     /// login and may miss it: it is awaited, then a fresh one runs.
-    package func signInEnded(exitCode: Int32) async {
+    package func signInEnded(exitCode: Int32?) async {
         agentChoice.signInEnded(exitCode: exitCode)
         guard exitCode == 0 else { return }
         if let cliCheckTask { await cliCheckTask.value }

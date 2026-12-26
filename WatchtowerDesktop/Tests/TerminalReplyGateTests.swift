@@ -1,5 +1,5 @@
 import AppKit
-import SwiftTerm
+@testable import SwiftTerm
 import XCTest
 @testable import WatchtowerCore
 @testable import WatchtowerDesktop
@@ -65,6 +65,50 @@ final class TerminalReplyGateTests: XCTestCase {
         await drainMainQueueTurn()
         XCTAssertEqual(sent.map(\.owner), [true, false])
         XCTAssertEqual(sent.first?.text, "x")
+    }
+
+    /// A view whose Paste reads a pasteboard of the test's own.
+    private func makeView(pasting text: String) -> PalettedTerminalView {
+        let view = makeView()
+        let pasteboard = NSPasteboard.withUniqueName()
+        addTeardownBlock { pasteboard.releaseGlobally() }
+        pasteboard.setString(text, forType: .string)
+        view.selectionPasteboard = pasteboard
+        return view
+    }
+
+    /// PROJ-12: a paste is the owner's draft. SwiftTerm 1.99 sends it down the
+    /// path of the terminal's replies. It keeps its place before the next key.
+    func testAPasteIsTheOwnersAndKeepsItsOrder() async {
+        let view = makeView(pasting: "half a line")
+        var reported: [[UInt8]] = []
+        view.onOwnerInput = { reported.append($0) }
+        view.paste(self)
+        view.send(txt: "x")
+        await drainMainQueueTurn()
+        XCTAssertEqual(sent.map(\.text), ["half a line", "x"])
+        XCTAssertEqual(sent.map(\.owner), [true, true])
+        XCTAssertEqual(reported.count, 2)
+    }
+
+    /// A replay drops the terminal's replies, never what the owner pastes.
+    func testAPasteDuringAReplayIsNotDropped() async {
+        let view = makeView(pasting: "kept")
+        view.dropsTerminalReplies = true
+        view.paste(self)
+        view.dropsTerminalReplies = false
+        await drainMainQueueTurn()
+        XCTAssertEqual(sent.map(\.text), ["kept"])
+        XCTAssertEqual(sent.map(\.owner), [true])
+    }
+
+    /// The reply after a paste is a reply again.
+    func testAReplyAfterAPasteIsNotTheOwners() async {
+        let view = makeView(pasting: "a")
+        view.paste(self)
+        ask(view)
+        await drainMainQueueTurn()
+        XCTAssertEqual(sent.map(\.owner), [true, false])
     }
 
     /// A grid resized outside `setFrameSize` (SwiftTerm's live resize) is

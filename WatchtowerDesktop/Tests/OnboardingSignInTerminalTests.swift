@@ -121,13 +121,13 @@ final class OnboardingSignInTerminalTests: XCTestCase {
         XCTAssertEqual(log.codes, [3], "no second run, no second exit")
     }
 
-    /// A shell a signal killed is a failure, never a success.
+    /// A shell a signal killed is a failure, never a success, and has no exit code to show.
     func testAKilledShellIsAFailure() async {
         let exited = expectation(description: "exit")
         let (session, log) = makeSession(exited: exited)
         session.start(command: "kill -KILL $$")
         await fulfillment(of: [exited], timeout: 10)
-        XCTAssertEqual(log.codes, [1])
+        XCTAssertEqual(log.codes, [nil])
         XCTAssertFalse(session.isRunning)
     }
 
@@ -143,19 +143,11 @@ final class OnboardingSignInTerminalTests: XCTestCase {
         XCTAssertTrue(session.view.rowTexts.contains("got-yes"), "\(session.view.rowTexts)")
     }
 
-    func testMouseReportingFollowsTheProcessOutput() async {
-        let exited = expectation(description: "exit")
-        let (session, _) = makeSession(exited: exited)
-        session.start(command: "printf '\\033[?1002h'")
-        await fulfillment(of: [exited], timeout: 10)
-        XCTAssertTrue(session.view.allowMouseReporting)
-    }
-
     // MARK: Helpers
 
     @MainActor
     private final class ExitLog {
-        var codes: [Int32] = []
+        var codes: [Int32?] = []
     }
 
     private static func poll(timeout: TimeInterval, _ condition: () -> Bool) async -> Bool {

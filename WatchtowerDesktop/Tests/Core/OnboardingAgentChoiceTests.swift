@@ -211,6 +211,8 @@ final class OnboardingAgentChoiceTests: XCTestCase {
         let failed = try XCTUnwrap(signedOut.setup)
         XCTAssertEqual(failed.signInNote, "Sign-in stopped before it finished (exit code 1).")
         XCTAssertTrue(failed.signInNoteWarns)
+        signedOut.signInEnded(exitCode: nil)
+        XCTAssertEqual(signedOut.setup?.signInNote, "Sign-in stopped before it finished.")
         signedOut.signInStopped()
         XCTAssertEqual(signedOut.setup?.signInNote, "Sign-in stopped before it finished.")
         signedOut.signInEnded(exitCode: 0)

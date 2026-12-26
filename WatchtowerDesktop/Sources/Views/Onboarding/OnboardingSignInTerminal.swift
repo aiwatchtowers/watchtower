@@ -19,7 +19,7 @@ import SwiftUI
 @MainActor
 final class OnboardingSignInSession {
     private let environment: [String: String]
-    private let onExit: (Int32) -> Void
+    private let onExit: (Int32?) -> Void
     private let shell: String
     private let terminal: PalettedTerminalView
     /// The process's delegate, held weakly by it.
@@ -38,7 +38,7 @@ final class OnboardingSignInSession {
     private var generation = 0
 
     /// `shell` is a test seam; the app always runs the login zsh.
-    init(environment: [String: String], onExit: @escaping (Int32) -> Void, shell: String = "/bin/zsh") {
+    init(environment: [String: String], onExit: @escaping (Int32?) -> Void, shell: String = "/bin/zsh") {
         self.environment = environment
         self.onExit = onExit
         self.shell = shell
@@ -66,7 +66,7 @@ final class OnboardingSignInSession {
     }
 
     fileprivate func feed(_ bytes: ArraySlice<UInt8>) {
-        terminal.feedOutput(bytes)
+        terminal.feed(byteArray: bytes)
     }
 
     /// Runs `<shell> -lc <command>` in the terminal, once per session: a
@@ -116,15 +116,15 @@ final class OnboardingSignInSession {
     }
 
     /// SwiftTerm reaped the shell. `nil` = a signal killed it, or its status
-    /// was lost; SwiftTerm does not say which, so it is a plain failure.
+    /// was lost; SwiftTerm does not say which: a failure without a number.
     fileprivate func processTerminated(exitCode: Int32?) {
         guard isRunning else { return }
         isRunning = false
         pid = 0
-        finish(run: generation, code: exitCode ?? 1)
+        finish(run: generation, code: exitCode)
     }
 
-    private func finish(run: Int, code: Int32) {
+    private func finish(run: Int, code: Int32?) {
         guard run == generation else { return }
         generation += 1
         onExit(code)

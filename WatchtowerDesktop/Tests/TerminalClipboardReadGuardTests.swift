@@ -85,17 +85,38 @@ final class TerminalClipboardReadGuardTests: XCTestCase {
         guardDelegate.programStatusChanged(source: terminal, records: [])
         guardDelegate.selectionFinished(source: terminal)
         guardDelegate.notification(source: terminal, title: "t", body: "b")
+        guardDelegate.bell(source: terminal, style: .sound)
+        guardDelegate.progressReport(source: terminal, report: .init(state: .set, progress: 5))
         XCTAssertNil(guardDelegate.clipboardRead(source: terminal))
-        XCTAssertTrue(guardDelegate.kittyClipboardCapabilities(source: terminal).isEmpty)
-        for location in [KittyClipboardLocation.standard, .primary] {
-            XCTAssertNil(guardDelegate.kittyClipboardAvailableMimeTypes(source: terminal, location: location))
-            XCTAssertNil(guardDelegate.kittyClipboardRead(source: terminal, location: location, mimeType: "text/plain"))
-        }
         XCTAssertEqual(spy.calls, [
             "sizeChanged", "setTerminalTitle", "hostCurrentDirectoryUpdate", "send", "scrolled",
             "requestOpenLink", "bell", "clipboardCopy", "iTermContent", "rangeChanged",
-            "programStatusChanged", "selectionFinished", "notification"
+            "programStatusChanged", "selectionFinished", "notification", "bell style", "progressReport"
         ])
+    }
+
+    /// The kitty clipboard protocol (OSC 5522) is refused at every step. `nil`
+    /// or `.unsupported` would not refuse: SwiftTerm then goes to the platform
+    /// pasteboard itself.
+    func testTheKittyClipboardIsRefused() {
+        let terminal = makeTerminal()
+        let spy = SpyDelegate()
+        let guardDelegate = TerminalClipboardReadGuard(view: spy)
+        XCTAssertTrue(guardDelegate.kittyClipboardCapabilities(source: terminal).isEmpty)
+        for location in [KittyClipboardLocation.standard, .primary] {
+            XCTAssertEqual(guardDelegate.kittyClipboardAvailableMimeTypes(source: terminal, location: location), [])
+            XCTAssertEqual(
+                guardDelegate.kittyClipboardRead(source: terminal, location: location, mimeType: "text/plain"), .denied
+            )
+            let permission = guardDelegate.kittyClipboardRequestPermission(source: terminal, request: .init(
+                direction: .read, location: location, name: "x", mimeTypes: ["text/plain"], canRememberPassword: true
+            ))
+            guard case .deny = permission else { return XCTFail("\(permission)") }
+            XCTAssertEqual(guardDelegate.kittyClipboardWrite(
+                source: terminal, location: location, content: .init(representations: [])
+            ), .denied)
+        }
+        XCTAssertEqual(spy.calls, [])
     }
 
     /// Through a real terminal: an OSC 52 query (`ESC ] 52 ; c ; ? BEL`) gets

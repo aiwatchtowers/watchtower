@@ -1482,15 +1482,17 @@ final class TerminalClipboardReadGuard: TerminalViewDelegate {
 
     func kittyClipboardCapabilities(source: TerminalView) -> KittyClipboardCapabilities { [] }
 
-    func kittyClipboardAvailableMimeTypes(source: TerminalView, location: KittyClipboardLocation) -> [String]? { nil }
+    // `nil` and `.unsupported` are no refusal: SwiftTerm then goes to the
+    // platform pasteboard itself.
+    func kittyClipboardAvailableMimeTypes(source: TerminalView, location: KittyClipboardLocation) -> [String]? { [] }
 
     func kittyClipboardRead(
         source: TerminalView, location: KittyClipboardLocation, mimeType: String
-    ) -> KittyClipboardReadResult? { nil }
+    ) -> KittyClipboardReadResult? { .denied }
 
     func kittyClipboardWrite(
         source: TerminalView, location: KittyClipboardLocation, content: KittyClipboardWriteContent
-    ) -> KittyClipboardWriteResult { .unsupported }
+    ) -> KittyClipboardWriteResult { .denied }
 
     func kittyClipboardRequestPermission(
         source: TerminalView, request: KittyClipboardPermissionRequest
@@ -1590,7 +1592,6 @@ final class PalettedTerminalView: TerminalView, TerminalViewDelegate {
         selectedTextBackgroundColor = TerminalPalette.selectionBackground
         selectedTextForegroundColor = TerminalPalette.selectionForeground
         applyBackground()
-        syncMouseReporting()
     }
 
     @available(*, unavailable)
@@ -1611,28 +1612,6 @@ final class PalettedTerminalView: TerminalView, TerminalViewDelegate {
     /// Metal started once for this view; off again later means SwiftTerm
     /// itself fell back to Core Graphics.
     var metalStarted = false
-
-    // MARK: Selection under streaming output
-
-    /// SwiftTerm clears the selection on every feed and line feed while
-    /// `allowMouseReporting` is on, whether or not the program asked for
-    /// the mouse — so Claude Code's spinner wiped an owner's selection
-    /// within a fraction of a second. Every mouse report SwiftTerm sends
-    /// also needs `mouseMode` on, so tying the flag to it changes nothing
-    /// else. SwiftTerm's `mouseModeChanged` is not open, so the flag is
-    /// synced after each output chunk (and after a reset): a chunk that
-    /// turns mouse tracking on is read with the old flag, the next one
-    /// with the new. While a program tracks the mouse, a shift-drag
-    /// selection is still cleared by its output — SwiftTerm's own rule.
-    func syncMouseReporting() {
-        allowMouseReporting = currentMouseMode != .off
-    }
-
-    /// The process's output, as the session host sends it.
-    func feedOutput(_ bytes: ArraySlice<UInt8>) {
-        feed(byteArray: bytes)
-        syncMouseReporting()
-    }
 
     // MARK: Owner input (board #364)
 
@@ -1661,11 +1640,35 @@ final class PalettedTerminalView: TerminalView, TerminalViewDelegate {
     /// is dropped is decided here, not at delivery: a replay's reply would
     /// otherwise arrive after `dropsTerminalReplies` went off, and any reply
     /// would be taken for the owner's input.
+    ///
+    /// An owner's paste comes this way too, on the main thread inside
+    /// `paste(_:)`: those bytes are kept for it.
     override nonisolated func send(source: Terminal, data: ArraySlice<UInt8>) {
+        let pasted = Thread.isMainThread && MainActor.assumeIsolated {
+            guard ownerPaste != nil else { return false }
+            ownerPaste?.append(contentsOf: data)
+            return true
+        }
+        guard !pasted else { return }
         let gate = replyGate.withLock { $0 }
         guard !gate.drops else { return }
         let bytes = Array(data)
         DispatchQueue.main.async { [weak self] in self?.deliverReply(bytes, epoch: gate.epoch) }
+    }
+
+    /// The bytes of the owner's paste in progress; nil outside `paste(_:)`.
+    private var ownerPaste: [UInt8]?
+
+    /// The owner's paste. SwiftTerm 1.99 sends it down the path of the
+    /// terminal's replies, with the terminal locked, so the bytes are
+    /// collected there and sent here as the owner's, before the next key.
+    override func paste(_ sender: Any) {
+        ownerPaste = []
+        super.paste(sender)
+        let bytes = ownerPaste ?? []
+        ownerPaste = nil
+        guard !bytes.isEmpty else { return }
+        terminalDelegate?.send(source: self, data: bytes[...])
     }
 
     private func deliverReply(_ bytes: [UInt8], epoch: Int) {
@@ -1701,9 +1704,9 @@ final class PalettedTerminalView: TerminalView, TerminalViewDelegate {
 
     // MARK: Session host (board #496)
 
-    /// Set for a hosted session: the bytes for the process go here, not
-    /// to the (never started) local process. `owner` is false for the
-    /// terminal's own replies and the app's input (`forwardingAppInput`).
+    /// Where the bytes for the process go: the session host, or the sign-in
+    /// session's own process. `owner` is false for the terminal's own
+    /// replies and the app's input (`forwardingAppInput`).
     var hostInput: ((_ bytes: [UInt8], _ owner: Bool) -> Void)?
     /// Set for a hosted session: the terminal's new columns and rows.
     var hostResize: ((_ cols: Int, _ rows: Int) -> Void)?
@@ -1753,6 +1756,10 @@ final class PalettedTerminalView: TerminalView, TerminalViewDelegate {
     private var pathLinkFolderCache: (folder: String, realPath: String?)?
     private var openPathLink: ((TerminalPathLinks.Location) -> Void)?
     private var openedLinkThisClick = false
+    /// The link under the pointer and what it does: SwiftTerm asks on every
+    /// pointer update, and resolving a path reads the disk. A click resolves
+    /// the link again.
+    private var hoveredLink: (link: String, folder: String?, action: TerminalPathLinks.LinkAction)?
 
     func setPathLinks(folder: @escaping () -> String, open: @escaping (TerminalPathLinks.Location) -> Void) {
         pathLinkFolderSource = folder
@@ -1783,7 +1790,15 @@ final class PalettedTerminalView: TerminalView, TerminalViewDelegate {
 
     /// The hand and the ⌘-hover preview show for what a ⌘-click opens.
     override func pointerShowsHand(overLink link: String, isExplicit: Bool) -> Bool {
-        switch linkAction(for: link) {
+        let folder = pathLinkFolderSource?()
+        let action: TerminalPathLinks.LinkAction
+        if let hoveredLink, hoveredLink.link == link, hoveredLink.folder == folder {
+            action = hoveredLink.action
+        } else {
+            action = linkAction(for: link)
+            hoveredLink = (link, folder, action)
+        }
+        return switch action {
         case .open: true
         case .systemHandler: super.pointerShowsHand(overLink: link, isExplicit: isExplicit)
         case .none: false
@@ -1870,7 +1885,7 @@ final class PalettedTerminalView: TerminalView, TerminalViewDelegate {
     private func clickedAskLink(_ askID: Int64, event: NSEvent) {
         let click = OwnerAskTerminalLinks.click(
             clickCount: event.clickCount, command: event.modifierFlags.contains(.command), selectionActive: selectionActive,
-            mouseReporting: allowMouseReporting && currentMouseMode != .off
+            mouseReporting: currentMouseMode != .off
         )
         switch click {
         case .openNow:

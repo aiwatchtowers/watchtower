@@ -1395,7 +1395,7 @@ final class TerminalCenterTests: XCTestCase {
     func testCursorRowTextIsTheLiveScreensAndNoneWhenScrolledBack() throws {
         let view = PalettedTerminalView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
         let history = (1...80).map { "line \($0)\r\n" }.joined()
-        view.feedOutput(Array((history + "> look at the window").utf8)[...])
+        view.feed(byteArray: Array((history + "> look at the window").utf8)[...])
 
         XCTAssertEqual(view.cursorRowText(), "> look at the window")
         view.scrollUp(lines: 10)

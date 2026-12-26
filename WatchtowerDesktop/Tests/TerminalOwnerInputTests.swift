@@ -33,9 +33,9 @@ final class TerminalOwnerInputTests: XCTestCase {
         }
 
         session.sendInput(Array("\u{1B}[200~Ask #1 answered\u{1B}[201~".utf8))
-        terminal.feedOutput(Array("\u{1B}[?1004h".utf8)[...])
+        terminal.feed(byteArray: Array("\u{1B}[?1004h".utf8)[...])
         XCTAssertTrue(window.makeFirstResponder(terminal))
-        terminal.feedOutput(Array("\u{1B}[c".utf8)[...])
+        terminal.feed(byteArray: Array("\u{1B}[c".utf8)[...])
         await drainMainQueueTurn()
         let sent = String(bytes: replies, encoding: .utf8) ?? ""
         XCTAssertTrue(sent.contains("\u{1B}[I"), "the focus report was sent: \(sent.debugDescription)")
