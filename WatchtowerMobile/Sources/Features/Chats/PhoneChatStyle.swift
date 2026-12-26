@@ -67,7 +67,7 @@ extension PhoneChatStyle {
     }
 
     func replyBubble(_ content: AnyView) -> AnyView {
-        AnyView(Self.bubble(HuggingWidth { content }, fill: Fill.rest).padding(.trailing, Spacing.hero))
+        AnyView(Self.bubble(HuggingWidth { content }, fill: PhoneSurface.replyBubble).padding(.trailing, Spacing.hero))
     }
 
     private static func bubble(_ content: some View, fill: Color) -> some View {
@@ -79,6 +79,7 @@ extension PhoneChatStyle {
 
     /// What the tower did is a quiet line over its answer.
     var stepsFirst: Bool { true }
+    var stepsHeaderColor: Color? { PhoneTone.secondary.color }
 
     /// The error's words and buttons without a card of their own: the reply's bubble is around them.
     func errorCard(_ content: ChatErrorCardContent) -> AnyView? {
@@ -89,18 +90,25 @@ extension PhoneChatStyle {
             if let detail = content.detail {
                 Text(detail).font(.caption).foregroundStyle(PhoneTone.secondary.color).textSelection(.enabled)
             }
-            HStack(spacing: Spacing.regular) {
-                if let retry = content.retry {
-                    secondaryButton("Retry", action: retry).accessibilityIdentifier("chat.error.retry")
-                }
-                if let continueStopped = content.continueStopped {
-                    secondaryButton("Continue", action: continueStopped)
-                }
-                if let reviewActions = content.reviewActions {
-                    secondaryButton("Review actions", action: reviewActions)
-                }
+            // Under each other where the text is too large for one line.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Spacing.regular) { errorButtons(content) }
+                VStack(alignment: .leading, spacing: Spacing.regular) { errorButtons(content) }
             }
         })
+    }
+
+    @ViewBuilder
+    private func errorButtons(_ content: ChatErrorCardContent) -> some View {
+        if let retry = content.retry {
+            secondaryButton(ErrorPartView.retryLabel, action: retry).accessibilityIdentifier("chat.error.retry")
+        }
+        if let continueStopped = content.continueStopped {
+            secondaryButton(ErrorPartView.continueLabel, action: continueStopped)
+        }
+        if let reviewActions = content.reviewActions {
+            secondaryButton(ErrorPartView.reviewActionsLabel, action: reviewActions)
+        }
     }
 }
 

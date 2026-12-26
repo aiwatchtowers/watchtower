@@ -33,7 +33,7 @@ struct StepsPartView: View {
                 } label: {
                     Text(Self.header(count: payload.steps.count, actions: actions.count, running: running, steps: payload.steps))
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(style.stepsHeaderColor.map(AnyShapeStyle.init) ?? AnyShapeStyle(.secondary))
                 }
                 .accessibilityIdentifier("chat.steps")
             }

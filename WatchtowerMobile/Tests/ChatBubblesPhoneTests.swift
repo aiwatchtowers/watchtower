@@ -38,7 +38,7 @@ final class ChatBubblesPhoneTests: XCTestCase {
 
     func testReplyPartsStayInSight() async throws {
         let parts = [Self.text("I looked."), Self.steps, Self.sources, Self.approval, Self.error]
-        _ = try await open([reply(parts: parts, status: "partial", errorCode: "timeout")])
+        let picture = try await open([reply(parts: parts, status: "partial", errorCode: "timeout")])
         for label in ["Worked · 1 step", "I looked.", "1 source, mostly #general. Show sources", "Create a target",
                       "Something went wrong while answering.", "Retry", "Continue"] {
             let frame = try XCTUnwrap(frame(label), label)
@@ -48,6 +48,36 @@ final class ChatBubblesPhoneTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(frame.minY, 0, label)
             XCTAssertLessThanOrEqual(frame.maxY, Self.size.height, label)
         }
+        let bubbles = picture.boxes(.reply)
+        XCTAssertEqual(bubbles.count, 2, "the text and the error")
+        for label in ["Worked · 1 step", "1 source, mostly #general. Show sources", "Create a target"] {
+            let frame = try XCTUnwrap(frame(label), label)
+            XCTAssertFalse(bubbles.contains { $0.intersects(frame) }, "\(label) at \(frame) crosses \(bubbles)")
+        }
+    }
+
+    /// The steps' line is grey, not the accent.
+    func testStepsLineIsGrey() async throws {
+        let picture = try await open([reply(parts: [Self.text("Done."), Self.steps])])
+        let steps = try XCTUnwrap(frame("Worked · 1 step"))
+        let line = CGRect(x: 0, y: steps.minY, width: Self.size.width, height: steps.height)
+        // The words, without the system's arrow at the far end: neither missing (white) nor black.
+        let words = picture.darkest(in: CGRect(x: steps.minX, y: steps.minY, width: steps.width / 2, height: steps.height))
+        XCTAssertTrue((100..<200).contains(words), "\(words)")
+        XCTAssertLessThan(picture.mostColour(in: line), 20)
+    }
+
+    /// The buttons go under each other when they do not fit beside each other.
+    func testFailedReplyAtLargestTextSize() async throws {
+        let picture = try await open([reply(parts: [Self.error], status: "partial", errorCode: "timeout")], textSize: .accessibility5)
+        let bubble = try XCTUnwrap(picture.box(.reply))
+        XCTAssertLessThanOrEqual(bubble.maxX, Self.size.width - Self.margin + 1)
+        let retry = try XCTUnwrap(frame("Retry"))
+        let continueStopped = try XCTUnwrap(frame("Continue"))
+        for button in [retry, continueStopped] {
+            XCTAssertTrue(bubble.insetBy(dx: -1, dy: -1).contains(button), "\(button) in \(bubble)")
+        }
+        XCTAssertGreaterThanOrEqual(continueStopped.minY, retry.maxY)
     }
 
     func testWideTableAndCodeKeepTheBubbleInside() async throws {
@@ -104,7 +134,8 @@ final class ChatBubblesPhoneTests: XCTestCase {
             attachments: [ChatFeed.Attachment(id: 1, name: "plan.pdf", mime: "application/pdf", size: 120_000)]
         )
         let picture = try await open([message])
-        for label in ["plan.pdf", "120 KB", "/notes"] {
+        let size = ByteCountFormatter.string(fromByteCount: 120_000, countStyle: .file)
+        for label in ["plan.pdf", size, "/notes"] {
             XCTAssertGreaterThan(picture.lightest(in: try XCTUnwrap(frame(label), label)), 215, label)
         }
     }
@@ -167,7 +198,7 @@ final class ChatBubblesPhoneTests: XCTestCase {
         let feed = ChatFeedView(messages: messages, context: context, reader: ChatReaderSignals(ownSends: 0) { 0 })
             .environment(\.chatUIStyle, PhoneChatStyle())
             .environment(\.dynamicTypeSize, textSize)
-            .background(Color.white)
+            .background(Color(.systemBackground))
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         window = UIWindow(windowScene: scene)
         window.frame = CGRect(origin: .zero, size: Self.size)
@@ -190,8 +221,8 @@ private struct Picture {
 
     /// The shortest run of one fill that counts: a letter's soft edge is a pixel or two.
     private static let shortestRun = 8
-    /// `Fill.rest` over white.
-    private static let grey = 245
+    /// `PhoneSurface.replyBubble` in light.
+    private static let grey = (red: 233, green: 233, blue: 235)
 
     private let width: Int
     private let height: Int
@@ -217,28 +248,52 @@ private struct Picture {
 
     /// The smallest rectangle around every run of this fill; nil when the picture has none.
     func box(_ ink: Ink) -> CGRect? {
-        var box: CGRect?
+        boxes(ink).reduce(nil) { $0?.union($1) ?? $1 }
+    }
+
+    /// One rectangle per bubble, from the top: a line of the picture without the fill parts two of them. A lower one is
+    /// a card's outline.
+    func boxes(_ ink: Ink) -> [CGRect] {
+        var boxes: [CGRect] = []
         for y in 0..<height {
             var start = 0
             for x in 0...width {
                 if x < width, has(ink, x, y) { continue }
                 if x - start >= Self.shortestRun {
                     let run = CGRect(x: start, y: y, width: x - start, height: 1)
-                    box = box?.union(run) ?? run
+                    if let last = boxes.last, last.maxY >= run.minY {
+                        boxes[boxes.count - 1] = last.union(run)
+                    } else {
+                        boxes.append(run)
+                    }
                 }
                 start = x + 1
             }
         }
-        return box
+        return boxes.filter { $0.height >= CGFloat(Self.shortestRun) }
     }
 
     /// The most red a pixel of `frame` has: 255 in white letters, far less in dimmed ones over the accent.
     func lightest(in frame: CGRect) -> Int {
+        colours(in: frame).map(\.red).max() ?? 0
+    }
+
+    func darkest(in frame: CGRect) -> Int { colours(in: frame).map(\.red).min() ?? 255 }
+
+    /// How far a pixel of `frame` is from grey at most: 0 in black, white and grey.
+    func mostColour(in frame: CGRect) -> Int {
+        colours(in: frame).map { max($0.red, $0.green, $0.blue) - min($0.red, $0.green, $0.blue) }.max() ?? 0
+    }
+
+    private func colours(in frame: CGRect) -> [(red: Int, green: Int, blue: Int)] {
         let inside = frame.integral.intersection(CGRect(x: 0, y: 0, width: width, height: height))
-        guard !inside.isEmpty else { return 0 }
+        guard !inside.isEmpty else { return [] }
         return (Int(inside.minY)..<Int(inside.maxY)).flatMap { y in
-            (Int(inside.minX)..<Int(inside.maxX)).map { x in Int(pixels[(y * width + x) * 4]) }
-        }.max() ?? 0
+            (Int(inside.minX)..<Int(inside.maxX)).map { x in
+                let at = (y * width + x) * 4
+                return (Int(pixels[at]), Int(pixels[at + 1]), Int(pixels[at + 2]))
+            }
+        }
     }
 
     /// The accent is blue, also dimmed as a pending bubble; the reply's fill is the exact grey.
@@ -247,7 +302,7 @@ private struct Picture {
         let (red, green, blue) = (Int(pixels[at]), Int(pixels[at + 1]), Int(pixels[at + 2]))
         switch ink {
         case .own: return blue - red > 90
-        case .reply: return [red, green, blue].allSatisfy { abs($0 - Self.grey) <= 1 }
+        case .reply: return abs(red - Self.grey.red) <= 1 && abs(green - Self.grey.green) <= 1 && abs(blue - Self.grey.blue) <= 1
         }
     }
 }

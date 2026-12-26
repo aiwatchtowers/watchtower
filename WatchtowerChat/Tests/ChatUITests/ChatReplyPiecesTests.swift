@@ -16,33 +16,45 @@ final class ChatReplyPiecesTests: XCTestCase {
         ]))
     }
 
+    private func split(_ parts: [ChatPart]) -> [ChatReplyPiece] {
+        ChatReplyPieces.split(parts, context: ChatPartContext(message: ChatUIFixtures.message(1)))
+    }
+
     private let text = ChatMessageParts.textPart("Done.", cut: false)
 
     func testTextIsOneBubble() {
-        let pieces = ChatReplyPieces.split([text])
+        let pieces = split([text])
         XCTAssertEqual(pieces.map(\.kind), [.bubble])
         XCTAssertEqual(pieces.map(\.part), [text])
     }
 
     func testTextCardTextKeepsOrder() {
         let parts = [text, approval(7), ChatMessageParts.textPart("And more.", cut: false)]
-        let pieces = ChatReplyPieces.split(parts)
+        let pieces = split(parts)
         XCTAssertEqual(pieces.map(\.kind), [.bubble, .page, .bubble])
         XCTAssertEqual(pieces.map(\.id), ["text#0", "a7", "text#1"])
         XCTAssertEqual(pieces.map(\.part), parts)
     }
 
     func testErrorIsABubble() {
-        XCTAssertEqual(ChatReplyPieces.split([part(ChatPartKind.error)]).map(\.kind), [.bubble])
+        XCTAssertEqual(split([part(ChatPartKind.error, .object(["code": .string("timeout")]))]).map(\.kind), [.bubble])
+    }
+
+    /// Its fallback is a bordered card: a card inside a bubble is two frames.
+    func testAPartThatDrawsItsFallbackStandsOnThePage() {
+        let unreadable = part(ChatPartKind.error, .object(["code": .integer(7)]))
+        for part in [part(ChatPartKind.error), unreadable, part(ChatPartKind.text)] {
+            XCTAssertEqual(split([part]).map(\.kind), [.page], part.kind)
+        }
     }
 
     func testCardsAloneStandOnThePage() {
-        let pieces = ChatReplyPieces.split([part(ChatPartKind.question), part(ChatPartKind.artifact)])
+        let pieces = split([part(ChatPartKind.question), part(ChatPartKind.artifact)])
         XCTAssertEqual(pieces.map(\.kind), [.page, .page])
     }
 
     func testUnknownKindStandsOnThePage() {
-        XCTAssertEqual(ChatReplyPieces.split([part("from_a_newer_tower")]).map(\.kind), [.page])
+        XCTAssertEqual(split([part("from_a_newer_tower")]).map(\.kind), [.page])
     }
 
     /// A card's unsent edits live in its view: the id must not move when an earlier card folds into the steps.
@@ -51,7 +63,7 @@ final class ChatReplyPiecesTests: XCTestCase {
         let folded = ChatFeedLayout.fold(running, final: true, resolve: { ChatAgentAction(payload: $0) },
                                          keepsCard: { _ in false })
         XCTAssertEqual(folded.settled.map(\.id), [1], "the settled card folds")
-        XCTAssertEqual(ChatReplyPieces.split(running).map(\.id).last, "a2")
-        XCTAssertEqual(ChatReplyPieces.split(folded.parts).map(\.id).last, "a2")
+        XCTAssertEqual(split(running).map(\.id).last, "a2")
+        XCTAssertEqual(split(folded.parts).map(\.id).last, "a2")
     }
 }

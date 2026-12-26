@@ -57,7 +57,7 @@ public struct ChatMessageRow: View {
                 ownerBubble
             } else {
                 VStack(alignment: .leading, spacing: Spacing.regular) {
-                    ForEach(ChatReplyPieces.split(replyParts)) { pieceView($0) }
+                    ForEach(ChatReplyPieces.split(replyParts, context: context)) { pieceView($0) }
                     ForEach(Self.editedCards(of: message).map { (Self.editedCardID($0), $0) }, id: \.0) { _, artifact in
                         EditedArtifactCard(artifact: artifact, stopped: isStopped, context: context)
                     }

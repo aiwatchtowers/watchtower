@@ -68,7 +68,7 @@ public struct ChatPartRegistry {
         table[part.kind]?.render(part, context) ?? AnyView(FallbackPartView(fallback: part.fallback, actions: context.actions))
     }
 
-    /// The view type `view(for:context:)` draws for `part` (tests).
+    /// The view type `view(for:context:)` draws for `part`.
     public static func viewType(for part: ChatPart, context: ChatPartContext) -> Any.Type {
         guard let entry = table[part.kind], entry.render(part, context) != nil else { return FallbackPartView.self }
         return entry.type
