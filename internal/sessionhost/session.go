@@ -52,7 +52,7 @@ type session struct {
 	// ringWritten is closed by the next output written to the ring; nil
 	// until a waiter (a test) asks for it. Guarded by mu.
 	ringWritten chan struct{}
-	stopWatch   func() // ends the codex rollout watch; nil = none
+	stopWatch   func() // ends the run's watches (rollout, plugin)
 	watched     bool   // a rollout watch runs for this session (SessionInfo.Watched)
 
 	// wmu orders writes to the PTY: an owner's Input (with its prompt
@@ -73,9 +73,12 @@ type session struct {
 	// requested: a Stop request's SIGHUP reached the group; the Exit says so.
 	requested bool
 	// prompt: what the agent's prompt holds not submitted (Deliver's input).
-	prompt   promptState
-	native   nativeState
-	killTime *time.Timer
+	prompt promptState
+	// linesWait: the row holds, or may hold, a first prompt that goes before
+	// every line of ours (pluginwatch.go).
+	linesWait bool
+	native    nativeState
+	killTime  *time.Timer
 }
 
 // startSession launches req under a fresh PTY with exactly req.Env.
@@ -270,6 +273,23 @@ func killGroup(pgid int, sig syscall.Signal) error { return syscall.Kill(-pgid, 
 func (s *session) stop() (alreadyExited bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.stopLocked()
+}
+
+// stopByWatch is stop for the host's own watch. ours false without an error:
+// the run was over, or somebody else's stop is under way, so the watch has
+// nothing to explain.
+func (s *session) stopByWatch() (ours bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.killTime != nil {
+		return false, nil
+	}
+	already, err := s.stopLocked()
+	return !already && err == nil, err
+}
+
+func (s *session) stopLocked() (alreadyExited bool, err error) {
 	if s.reaped || s.exited {
 		return true, nil
 	}

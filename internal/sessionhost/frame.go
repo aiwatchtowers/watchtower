@@ -107,7 +107,8 @@ type HelloMsg struct {
 	// Features names the optional requests the host answers
 	// (FeaturePromptState, FeatureNativeLine, FeatureRouteThread) and the
 	// guards it keeps
-	// (FeatureRowGuard); absent from an older host's HelloOK.
+	// (FeatureRowGuard, FeaturePluginWatch); absent from an older host's
+	// HelloOK.
 	Features []string `json:"features,omitempty"`
 }
 
@@ -132,6 +133,12 @@ const ErrorRowRunning = "row_running"
 // live run of a row (ErrorRowRunning). An older host, alive across an app
 // update, launches it: the deliverer's wake does not run against one.
 const FeatureRowGuard = "row_guard"
+
+// FeaturePluginWatch is the HelloOK feature of a host that watches a session
+// whose hooks a plugin of ours runs (pluginwatch.go): it types the first prompt
+// the row holds and stops a covered session nothing checks. A launch that needs
+// either is refused on a host without it.
+const FeaturePluginWatch = "plugin_watch"
 
 // LaunchReq starts a session for a terminal row.
 type LaunchReq struct {
@@ -158,8 +165,9 @@ type LaunchReq struct {
 }
 
 // WatchSpec names what a launch's watch reads: the agent kind (one whose
-// sessionagent.Caps.RolloutWatch() is set) and the workspace database the row lives
-// in (never logged).
+// sessionagent.Caps.RolloutWatch() is set, or whose hooks a plugin of ours
+// runs: agentkind.Kind.HookPlugin) and the workspace database the row lives in
+// (never logged).
 type WatchSpec struct {
 	Agent    string `json:"agent"`
 	Database string `json:"database"`
