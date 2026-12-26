@@ -10,13 +10,13 @@
 | Ready file there | yes | yes |
 | Lock held at the end of the turn | yes | yes |
 | Servers started | 1 | 1 |
-| From the start of the CLI to the end of the turn | 24.5 s | 20.0 s |
+| From the start of the CLI to the end of the turn (first run; the second counted a `--version` call too) | 16.6 s | 16.0 s |
 | Answer | what `folder_read` returned, with the word that only the file has, then 500 filler words | 446 words, with the word that only the file has |
 
 **Limits.**
 
 - OpenCode on its own free model gave no answer: "Free usage limit reached". So the stub called `folder_read` and streamed for ten seconds; OpenCode, its launch flags and our server were the real ones. A turn with a real model was not seen.
-- One tool call per turn, turns of 16 to 25 s, no cancelled turn: a limit on an idle or an old server would not show. The server was gone within 10 s of closing the agent; when it ends otherwise is not known.
+- One tool call per turn, turns of about 16 s, no cancelled turn: a limit on an idle or an old server would not show. The server was gone within 10 s of closing the agent; when it ends otherwise is not known.
 - `copilot --version` alone can name a newer version than the calls run: they have `--no-auto-update`, and so does the version above.
 
 **Again:** `WATCHTOWER_LIVE_FOLDER=opencode go test ./internal/harness/opencode -run TestFolderLive_ServerLifetime -v -count=1`, and the same with `copilot` for `./internal/harness/copilot` (one request on the account's quota).

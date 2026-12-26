@@ -72,7 +72,8 @@ func NewFolderLive(t *testing.T, id string) *FolderLive {
 	return f
 }
 
-// Version logs what version of the CLI runs with env.
+// Version logs what version of the CLI runs with env. The time of Report starts
+// after it.
 func (f *FolderLive) Version(env []string, argv ...string) {
 	f.t.Helper()
 	cmd := exec.Command(argv[0], argv[1:]...)
@@ -83,6 +84,7 @@ func (f *FolderLive) Version(env []string, argv ...string) {
 	}
 	line, _, _ := strings.Cut(string(out), "\n")
 	f.t.Logf("version: %s", line)
+	f.begun = time.Now()
 }
 
 // Closed fails the test when the server outlives its agent, which has been
