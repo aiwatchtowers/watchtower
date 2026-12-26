@@ -1530,6 +1530,8 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row, gen int
 	if shell == "" {
 		shell = os.Getenv("SHELL")
 	}
+	// Built before anything is stored: a launch that cannot be leaves the row
+	// as it was. Built again below when the prompt is held.
 	spec, err := Launch(m, row, dir, shell, codex, setup)
 	if err != nil {
 		failed("the launch could not be built")
@@ -1546,6 +1548,22 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row, gen int
 		}
 		if info, ok := findRun(list, d.scope(), row); ok && !info.Exited {
 			return run, fmt.Errorf("session %d is already running: %w", row, sessionhost.ErrRowRunning)
+		}
+	}
+	held, err := holdPrompt(ctx, d, c, row, m)
+	if err != nil {
+		reason := err.Error()
+		if refusal := (*workbenchfolders.Refusal)(nil); errors.As(err, &refusal) {
+			reason = refusal.Detail
+		}
+		failed(reason)
+		return run, fmt.Errorf("session %d did not launch: %w", row, err)
+	}
+	if held {
+		m.Prompt = nil
+		if spec, err = Launch(m, row, dir, shell, codex, setup); err != nil {
+			failed("the launch could not be built")
+			return run, err
 		}
 	}
 	in := harness.PrepareInput{Workspace: filepath.Dir(d.DBPath), DBPath: d.DBPath, Row: row,
@@ -1585,12 +1603,61 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row, gen int
 	return run, nil
 }
 
+// HoldsPrompt reports whether a launch of row, a session of agent, keeps its
+// first prompt on the row and so needs a host with the plugin watch: an arming
+// covers it, or it still holds a prompt. False for an agent with no plugin of
+// ours and a row that is gone meanwhile.
+func HoldsPrompt(d *db.DB, agent string, row int64) (bool, error) {
+	if !agentkind.Kind(agent).HookPlugin() {
+		return false, nil
+	}
+	now, err := d.PluginRunOf(row)
+	if errors.Is(err, db.ErrTerminalSessionNotFound) {
+		return false, nil
+	}
+	return now.Covered || now.HeldPrompt != "", err //nolint:wrapcheck // the db names the row
+}
+
+// holdPrompt takes m's first prompt out of the launch of a session an arming
+// covers and stores it on the row: the session host types it once the agent's
+// plugin has answered (spec 2026-12-26-opencode-watchman-design §3, P7). true:
+// stored, so the launch must leave it out; a prompt that cannot be stored
+// refuses the launch. A launch only a host with the plugin watch can serve (a
+// covered one, Watchman's own, one of a row that still holds a prompt) is
+// refused on an older host. The prompt is stored before that refusal: the next
+// launch of the row sends it. Nothing for an agent with no plugin of ours.
+//
+// The writers of held_prompt besides this one are named in db/held_prompt.go.
+// A launch the host then refuses because the row runs leaves the prompt to
+// that live run's host, which types it there.
+func holdPrompt(ctx context.Context, d Deps, c *sessionhost.Client, row int64, m Mode) (held bool, err error) {
+	if !agentkind.Kind(m.Agent).HookPlugin() {
+		return false, nil
+	}
+	needsWatch, err := HoldsPrompt(d.DB, m.Agent, row)
+	if err != nil {
+		return false, err
+	}
+	if m.Prompt != nil && needsWatch {
+		if err := d.DB.HoldPrompt(context.WithoutCancel(ctx), row, *m.Prompt); err != nil {
+			return false, err //nolint:wrapcheck // the db names the row
+		}
+		held = true
+	}
+	if (needsWatch || IsWatchmanStart(ctx)) && !c.Supports(sessionhost.FeaturePluginWatch) {
+		return held, &workbenchfolders.Refusal{Code: workbenchfolders.CodeHostOutdated, Agent: m.Agent,
+			Detail: "Restart Watchtower's terminal host, then start the session."}
+	}
+	return held, nil
+}
+
 // watchSpec is the host's watch request for a launch of agent
 // (TerminalCenter.watchSpec's twin, spec 2026-11-05 §3.5): an agent whose
-// failed and interrupted turns are read from its rollout, with the
-// workspace database; nil otherwise (a shell, Claude Code, no database).
+// failed and interrupted turns are read from its rollout, or whose hooks a
+// plugin of ours runs, with the workspace database; nil otherwise (a shell,
+// Claude Code, no database).
 func watchSpec(d Deps, agent string) *sessionhost.WatchSpec {
-	if d.DBPath == "" || !sessionagent.CapsOf(agent).RolloutWatch() {
+	if d.DBPath == "" || (!sessionagent.CapsOf(agent).RolloutWatch() && !agentkind.Kind(agent).HookPlugin()) {
 		return nil
 	}
 	return &sessionhost.WatchSpec{Agent: agent, Database: d.DBPath}
