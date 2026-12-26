@@ -11,16 +11,15 @@ Ollama and pick it from a menu. And when Ollama is not running, work waits for a
 **Setup.** A button **Set Up Local Model…** opens a small window with three steps:
 
 1. **Ollama.** You install it yourself from its site. Watchtower sees when it is there and can open it.
-2. **The model.** One or two models, with one picked for you. Watchtower downloads it and shows the progress. You can
+2. **The model.** Two models, with one picked for you. Watchtower downloads it and shows the progress. You can
    close the window; the download goes on while Watchtower is open and can be continued later.
 3. **A test.** One made-up question. Only if the model answers does it become your local model.
 
 Setup never turns the main switch on and never ticks a source.
 
-**Which Macs.** From 48 GB of memory: **Muse Glimmer 1.5**, recommended, the most accurate in our tests. From 64 GB also
-Qwen 4, the fastest. Below 48 GB setup offers nothing and says why: the two small models we tried missed too much. You can
-still add a model in Ollama yourself and pick it in the menu. Muse has run on 64 GB only; if it fails our test on a 48 GB
-Mac, or we find no such Mac before release, setup starts at 64 GB.
+**Which Macs.** From 64 GB of memory: **Muse Glimmer 1.5**, recommended, the most accurate in our tests, and Qwen 4, the
+fastest. Below 64 GB setup offers nothing and says why: the two small models we tried missed too much. You can still add a
+model in Ollama yourself and pick it in the menu. Muse has run on 64 GB only: we found no 48 GB Mac to test it on.
 
 **When the local model is unavailable.** A new menu with two choices:
 
@@ -61,8 +60,8 @@ than 30 minutes, a choice per source.
 | D3 | Sending only when the owner allowed it and the server or the model has been missing for 30 minutes without a break | ask #1382 (1) |
 | D4 | Battery, too small a context, a busy model, an organization's ban: wait | ask #1382 (2) |
 | D5 | Chats and agents' tools get no raw text; the always-on host always waits | ask #1382 (3) |
-| D6 | 48 GB and more: Muse recommended; Qwen 4 stays in the list for 64 GB | ask #1382 (4) |
-| D7 | Small models only if they pass our test, else setup starts at 48 GB. **Outcome: they failed, setup starts at 48 GB** | ask #1382 (5); test of 2026-12-25, section 2 |
+| D6 | 48 GB and more: Muse recommended; Qwen 4 stays in the list for 64 GB. **Outcome (2026-12-26): no 48 GB Mac was found, setup starts at 64 GB** | ask #1382 (4) |
+| D7 | Small models only if they pass our test, else setup starts at 48 GB. **Outcome: they failed, setup starts at 48 GB**. **Outcome (2026-12-26): no 48 GB Mac was found, setup starts at 64 GB** | ask #1382 (5); test of 2026-12-25, section 2 |
 | D8 | LOCAL-01 gets the exception of D3 | ask #1382 (6); exact text in section 6, **for the owner's review** |
 | D9 | "Missing" is narrow: nothing listens at the address, or Ollama does not list the model. A server that hangs or another program at the address is not missing: the work waits | this spec, **for the owner's review** |
 | D10 | The background service alone counts the 30 minutes, from the moment sending is allowed at the earliest. If it does not run, nothing is sent | this spec, **for the owner's review** |
@@ -76,7 +75,7 @@ than 30 minutes, a choice per source.
 | D18 | The list of what was sent is kept for 30 days | this spec, **for the owner's review** |
 | D19 | A notification that was held back (paused, not allowed) is not sent later | this spec, **for the owner's review** |
 | D20 | A cloud call of ticked data has 10 minutes in all, also when a button started it. Today a button's cloud call has no limit | this spec, **for the owner's review** |
-| D21 | If Muse cannot be tested on a 48 GB Mac before release, setup starts at 64 GB | this spec, **for the owner's review** |
+| D21 | If Muse cannot be tested on a 48 GB Mac before release, setup starts at 64 GB. **Outcome (2026-12-26): no 48 GB Mac was found, setup starts at 64 GB** | this spec, **for the owner's review** |
 
 If refused: **D8**: section 3 is not built, setup ships alone. **D9**: a hanging server also counts, and a slow Mac may
 send data although its model works. **D10**: the time counts from the first failed call, and a first call after login may
@@ -114,7 +113,7 @@ daemon: the download belongs to a window the owner opened. Not Swift: the termin
   state over the old one. A late cancel for an old id matches nothing. In `done` and `cancelled` the app shows no
   download.
 - **Quitting or crashing the app** closes the pipe, and the worker ends at its next line. Ollama continues a stopped
-  download from where it was, but may start over after its own restart (notes, section 1).
+  download from where it was; after its own restart it also goes on where it was (checked with Ollama 0.40.26).
 - **Limits.** None on the whole download. No progress for 5 minutes ends it as failed.
 
 **The app** keeps the steps in a model on `AppState`, so closing the sheet or Settings loses nothing. After the download
@@ -132,11 +131,11 @@ Ollama" until the server runs, then goes on. An address that is not on this Mac 
 (`internal/ollama/local.go:117-124`); **Use This Mac** saves the default address with `ai local set --server ""`.
 
 **The list** is a JSON file in the Go binary: name, tag, download size, minimum memory, smallest Ollama version, one line of
-text. Two entries: `muse-glimmer-1.5:30b` (19 GB, from 48 GB of memory) and `qwen4:35b-a3b-nvfp4` (36 GB, from 64 GB).
+text. Two entries: `muse-glimmer-1.5:30b` (19 GB) and `qwen4:35b-a3b-nvfp4` (36 GB), both from 64 GB of memory.
 Nothing is fetched. "Recommended" is the first that fits. Free space needed is the download plus 10 GB, on the disk of the
 home folder. The menu shows the list's names for its models and Ollama's tags for others.
 
-**Below 48 GB** the screen "No tested model fits this Mac" comes first, before Ollama is asked for. `pull` refuses with the
+**Below 64 GB** the screen "No tested model fits this Mac" comes first, before Ollama is asked for. `pull` refuses with the
 same words. A model the owner adds in Ollama is picked in the menu and gets today's checks.
 
 **Why no small models.** Facts found in made-up texts on a 64 GB Mac, 2026-12-25 (digest, email, meeting, exact message
@@ -186,7 +185,7 @@ gets distinct results:
 | Result | Missing? |
 |---|---|
 | Refused: nothing listens at the loopback address. If a name stands for two addresses, both refuse | **yes** |
-| Ollama gives a valid model list without the model | **yes** |
+| Ollama's list lacks the model, and Ollama answers "model … not found" when asked for it | **yes** |
 | No answer in time, or a connection that breaks | no |
 | An answer that is not Ollama's, an HTTP error, a list that cannot be read | no |
 | The model is listed but cannot be described, or runs elsewhere; the address is not loopback | no |
@@ -207,8 +206,8 @@ that work waits: today's "· work has been waiting since 14:20", or "· work wai
 the "slow" line has no such ending (`cmd/ai_local.go:160`).
 
 - One database row holds two times: `since` and `seen` (the last look that found it missing). Only the daemon writes it;
-  the CLI and the guard read it. The status line says "from 14:50" (`since` plus 30 minutes) until the outage has its first
-  list entry, then "since 14:50".
+  the CLI and the guard read it. The status line says "from 14:50" (`since` plus 30 minutes) until the 30 minutes
+  are over, then "since 14:50 work can go to Claude or Codex".
 - Any result that is not missing, a restart of the daemon, or a change that ends the conditions above deletes the row.
 - The clock is the wall clock. If more than 2 minutes lie between two looks, or time ran backwards, `since` starts
   again. That one rule covers sleep, dark wakes, login and a changed clock.
@@ -283,7 +282,8 @@ guard there ignores the key if its own file has one. `ai local set --when-unavai
 **Organization.** New managed key `AllowCloudWhenLocalUnavailable`, boolean, default true; a wrong type counts as false
 (POLICY-01). False: the menu shows Wait and is locked, `set` refuses `cloud`, and the guard waits. The saved choice is kept
 and comes back with the policy (POLICY-03). An organization that forbids local AI never causes sending. One that forbids
-Claude and Codex is obeyed by the existing check in the leaf.
+Claude and Codex is obeyed by the existing check in the leaf. Sending needs the main provider to be allowed by the
+organization. With only the reserve allowed, work waits.
 
 **Older and newer versions.** An older version does not know the key, ignores it and waits; its writes keep the key in the
 file (`internal/config/local_only_write.go:68-88`). So going back to an older version is safe.
@@ -320,18 +320,18 @@ so an account purge has nothing to delete.
 
 Every state has a shot. Texts are in the mockup.
 
-**Changed in the mockup since ask #1382.** Added: Ollama has models but none is chosen; a Mac with less than 48 GB; the
+**Changed in the mockup since ask #1382.** Added: Ollama has models but none is chosen; a Mac with less than 64 GB; the
 download row's other states; test failed on battery; test failed for the context; the local model is back; the organization
 forbids sending; the list cannot be read; the notification when the model is missing. After the review: a hanging server
 and one without a valid answer while sending is
 allowed; a button pressed when the local model is just back. Then, after the test of the small
-models: the lists for 32 and 16 GB are gone, one for 48 GB is new, the small models left the other lists, "less than 48 GB" has
+models: the lists for 32 and 16 GB are gone, the small models left the other lists, "less than 64 GB" has
 a new text and comes first, "disk too small" and "test failed" no longer advise a smaller model, and "Done" has the cache sentence.
 
 | Shot | States |
 |---|---|
 | `ollama` | no model yet; models but none chosen; not found; not running; did not start in 30 s; another computer; another program; organization, before and during setup |
-| `models` | 64 GB; 48 GB; under 48 GB; disk too small; installed; Ollama too old |
+| `models` | 64 GB; under 64 GB; disk too small; installed; Ollama too old |
 | `download` | downloading; the row in Settings and its other states; app was closed; no internet; other failure; testing; test failed (no answer, battery, context); done |
 | `unavailable` | wait; the question; allowed and ready; first 30 minutes; sending; back again; a button at that moment; hanging server; no valid answer; battery; organization; the list; the list cannot be read; the notification, two reasons |
 
@@ -347,7 +347,7 @@ download, the worker stops within a minute; it is asked again before the save.
 | Worker killed | Lock is free, the file says stopped | kill the worker |
 | Two copies, same model; different models | One downloads, one follows and takes over; refused | two-process test |
 | The organization forbids local AI in the middle | The worker stops, nothing is saved, the screen says why | policy set between two progress lines, and before the save |
-| Ollama does not start in 30 s; is too old; memory or disk too small | The screens in `ollama` and `models`; no download starts, from the terminal either | model test, stub versions, fake memory (47, 48, 63, 64 GB) and free space |
+| Ollama does not start in 30 s; is too old; memory or disk too small | The screens in `ollama` and `models`; no download starts, from the terminal either | model test, stub versions, fake memory (63, 64 GB) and free space |
 | The owner's context setting is too small | The test fails and names the slider; nothing saved | stub reports 8k |
 | Text too long, on a server that does not enforce its context | Not sent; skipped as too long, as today | the stub accepts everything and must get no call |
 | Cancel from the other copy, at the same moment as a progress write | The worker stops, the state ends as `cancelled`, both show the model list | two-process test, many rounds |
@@ -383,8 +383,7 @@ download, the worker stops within a minute; it is asked again before the save.
 and sending open the marker arrives, exactly once, with a list entry; one minute earlier it does not. The chat, tool, agent,
 image and host cases run again with sending open and must not find it.
 
-**Before release.** Muse is tested on our tasks on a 48 GB Mac; so far it ran on 64 GB only. If it fails there, or no such Mac
-is available, setup starts at 64 GB: the number in the list and in the texts changes, nothing else.
+**Before release.** Muse ran on our tasks on 64 GB only. No 48 GB Mac was found to test it on, so setup starts at 64 GB (D21).
 
 ## 6. Changes to what exists
 
@@ -423,11 +422,11 @@ is available, setup starts at 64 GB: the number in the list and in the texts cha
 
 > There is no silent fallback: a model that runs in the cloud, too small a context, battery power, an organization policy
 > or settings that cannot be read never send the call to Claude or Codex, and a missing server or model does so only under
-> exception 6.
+> exception 7.
 
 New in the list of exceptions:
 
-> 6. The owner's choice to send. If the owner set "When the local model is unavailable" to **Send to Claude or Codex**, and
+> 7. The owner's choice to send. If the owner set "When the local model is unavailable" to **Send to Claude or Codex**, and
 > the local server or the model has been missing for 30 minutes without a break, a call Watchtower makes itself (background
 > work, a pressed button, an automation's `llm()`) goes to Claude or Codex with its raw text. Missing means that nothing
 > listens at the address or that the server does not list the model. The default is to wait. Each such call is recorded
@@ -446,6 +445,6 @@ If a guard test turns out to need a change, the plan stops and asks the owner.
 
 ## 7. Order of work
 
-1. Setup: list, `models`, `pull`, `test --model`, then the window. 2. Muse on a 48 GB Mac. 3. Sending: setting,
+1. Setup: list, `models`, `pull`, `test --model`, then the window. 2. Muse on a 48 GB Mac (none was found, D21). 3. Sending: setting,
 policy key, migration, counting, guard with the last check, the list. 4. Menu row, question, status, notification. 5. Guide and
 contracts. Setup and sending do not depend on each other. The menu row ships only when step 3 is complete.

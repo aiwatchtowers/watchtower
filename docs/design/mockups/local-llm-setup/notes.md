@@ -2,8 +2,9 @@
 
 Mockup: `index.html` (`#dark` for dark), shots beside it. Extends the spec of 2026-12-24 (its D6). Owner's decision: ask #1380.
 *Proposal* = not decided yet. **Since 2026-12-25 the spec `docs/superpowers/specs/2026-12-25-local-llm-setup-design.md` decides;
-where these notes differ, it wins.** Out since the test of 2026-12-25: the two small models (setup starts at 48 GB) and the
+where these notes differ, it wins.** Out since the test of 2026-12-25: the two small models (setup starts at 64 GB, because no 48 GB Mac was found to test Muse on) and the
 named copy; what is said about them below is history. Added with the spec: new states, and the names of work in the list as the Usage screen has them.
+The shots `models-*.png`, `download-*.png` and `unavailable-*.png` were drawn before the changes of 2026-12-26 (64 GB, two texts); `index.html` is newer.
 
 ## 1. Setup
 
@@ -21,12 +22,12 @@ are skipped. The model is saved only after the test passes. Setup never turns on
 | Disk too small | free < download + 10 GB (*proposal*) | Check Again | another model |
 | Already installed | Ollama's list | Use This Model | goes to the test |
 | Downloading | `/api/pull` progress | Close, Cancel Download | rows below |
-| Watchtower was closed | app remembers model and progress | Continue | may start over |
+| Watchtower was closed | app remembers model and progress | Continue | goes on where it was |
 | No internet, other failure | Ollama's error | Try Again, Choose Another Model | Ollama's words shown |
 | Test failed | today's Test, up to 5 min | Try Again, Choose Another Model | nothing saved |
 | Organization's policy | today's check, again before download and save | Close | locked as today |
 
-- Closing the sheet keeps the download; quitting the app stops it. Ollama resumes a cancelled download, but may clear old partial files when it restarts.
+- Closing the sheet keeps the download; quitting the app stops it. Ollama resumes a cancelled download, and after a restart it goes on where it was (checked with Ollama 0.40.26).
 - No macOS prompts: other computers are never called, and only the home disk is checked. If Ollama keeps models on another disk, the owner downloads there and uses the menu.
 - **Context trap.** Ollama picks the context by graphics memory: 4k below 24 GiB, 32k up to 48 [1]. We need 32,000, so Macs with up to about 32 GB
   would fail right after the download, and our call API cannot set it [2]. *Proposal:* make a named copy in Ollama with a fixed context
@@ -39,7 +40,7 @@ The list is a JSON file built into the Go binary and changes with app releases; 
 
 | Model (Ollama tag) | Download | Memory: min / comfortable | Max context | Our tests |
 |---|---|---|---|---|
-| `muse-glimmer-1.5:30b` [3] | 19 GB | 32 / 48 GB | 1M | 64 GB: most accurate, slower. Ollama 0.40.25+ [7] |
+| `muse-glimmer-1.5:30b` [3] | 19 GB | 64 / 64 GB | 1M | 64 GB: most accurate, slower. Ollama 0.40.25+ [7] |
 | `qwen4:35b-a3b-nvfp4` [4] | 36 GB | 64 / 64 GB | 1M | 64 GB: fastest, sometimes Chinese characters. Ollama 0.40.21+ [7] |
 | `gemma4:12b` [5] | 8 GB | 16 / 24 GB | 256K | **untested** |
 | `qwen3.5:9b` [6] | 7 GB | 16 / – | 256K | **untested** |
@@ -50,7 +51,7 @@ All four are Apache 2.0. Memory figures are our estimates, except that Muse's pu
 |---|---|
 | 16 GB | none; the two small ones with a warning, **untested** |
 | 24, 32 GB | Gemma 4 12B, "Fits this Mac", **untested**; on 32 GB also Muse, "Tight on this Mac", **untested** there |
-| 48 GB | Muse, **untested** on 48 GB |
+| 48 GB | none: no such Mac was found to test Muse on |
 | 64 GB and more | Muse; Qwen 4 as the fast choice. Tested on 64 GB only |
 
 - Ollama enforces reply schemas in the local server and publishes no per-model list [8]. Test both small models with our schemas, in the owner's languages, before release.
