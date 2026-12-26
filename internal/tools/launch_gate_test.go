@@ -32,3 +32,13 @@ func TestStartSessionRefusesNotLaunchableAgent(t *testing.T) {
 	require.Len(t, w.args, 1)
 	assert.NotContains(t, w.args[0], "--agent", "the default agent, not the parent's")
 }
+
+// The agent argument's schema text does not offer an agent whose launch is
+// not built yet.
+func TestStartSessionSchemaOmitsNotLaunchableAgent(t *testing.T) {
+	pending := harnesstest.RegisterLaunchPending(t)
+	require.Contains(t, agentkind.Choices("or"), pending, "the fixture kind must be registered")
+	got := NewStartSession(nil, SessionDeps{}).InputSchema.Properties["agent"].Description
+	assert.Contains(t, got, "claude, codex")
+	assert.NotContains(t, got, pending)
+}

@@ -141,7 +141,9 @@ change beyond its capability row.
    Watchman's limits then do not take them for system files), and its command name
    (`Setup.LoginArgv` or the launch recipe) keeps cleanup from ending its
    processes. Until the launch is built the
-   module implements `harness.LaunchPending` and every start refuses it.
+   module implements `harness.LaunchPending` and every start refuses it;
+   its row of `integrate status` is then never `ready` (`not_set_up` with its
+   CLI there, the reason as the summary, no `repair_argv`).
    `internal/harness/copilot/cli_launch.go` is the example.
    `harness.PerSessionLaunch` is false for a `SessionPreparer`: such an
    agent's flags are the same for every session (Go and the Desktop ask for

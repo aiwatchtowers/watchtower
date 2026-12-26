@@ -72,7 +72,7 @@ func TestAgyGoldensRedacted(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !regexp.MustCompile(`^\d+\.\d+\.\d+$`).MatchString(strings.TrimSpace(string(v))) {
-		t.Errorf("testdata/l0/VERSION = %q, want the agy version the captures were taken from", v)
+		t.Error("testdata/l0/VERSION: want only the agy version the captures were taken from, as MAJOR.MINOR.PATCH")
 	}
 }
 

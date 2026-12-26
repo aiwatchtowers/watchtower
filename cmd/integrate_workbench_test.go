@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/harness"
@@ -768,13 +769,18 @@ func TestIntegrateStatusCompat(t *testing.T) {
 		t.Fatal(err)
 	}
 	// An agent set up by its launch flags follows them: ready with its CLI,
-	// with nothing to repair in the folder (its row has no old field).
+	// with nothing to repair in the folder (its row has no old field). One
+	// whose launch is not built yet is not (TestIntegrateStatus_LaunchPendingAgent).
 	if len(parts) != 5 {
 		t.Fatalf("agents[] = %+v", parts)
 	}
 	for i, id := range []string{"opencode", "agy", "copilot"} {
 		flagged := parts[2+i]
-		if flagged.ID != id || !flagged.Found || flagged.State != harness.PartReady || !flagged.Skill || flagged.MCP != nil ||
+		wantState := harness.PartReady
+		if agentkind.Kind(id).LaunchError() != nil {
+			wantState = harness.PartNotSetUp
+		}
+		if flagged.ID != id || !flagged.Found || flagged.State != wantState || !flagged.Skill || flagged.MCP != nil ||
 			flagged.GroupPrompt != old.GroupPrompt || flagged.Summary == "" || flagged.RepairArgv == nil || len(flagged.RepairArgv) != 0 {
 			t.Fatalf("%s part = %+v", id, flagged)
 		}
@@ -975,6 +981,48 @@ func TestIntegrateStatus_LaunchFlagAgentAbsent(t *testing.T) {
 	last := st.Agents[len(st.Agents)-1]
 	if last.ID != "copilot" || last.Found || last.Skill || last.State != harness.PartAbsent {
 		t.Fatalf("copilot part = %+v", last)
+	}
+}
+
+// An agent whose launch is not built yet is never ready: found says only
+// that its CLI is there, the summary says why no session starts, and with
+// no repair argv the Desktop offers neither a setup nor a repair.
+func TestIntegrateStatus_LaunchPendingAgent(t *testing.T) {
+	pending := harnesstest.RegisterLaunchPending(t)
+	launchErr := agentkind.Kind(pending).LaunchError()
+	if launchErr == nil {
+		t.Fatal("the fixture kind must be registered and not launchable")
+	}
+	for name, tc := range map[string]struct {
+		bin   string
+		state string
+	}{
+		"found":     {"/opt/acme/bin/pending", harness.PartNotSetUp},
+		"not found": {"", harness.PartAbsent},
+	} {
+		t.Run(name, func(t *testing.T) {
+			useFakeWorkbenchClaude(t)
+			useFakeCmdCodex(t)
+			useCopilotBinary(t, "")
+			launchArgsOverrides[harness.ID(pending)] = harness.Override{Binary: func() (string, error) { return tc.bin, nil }}
+			var out bytes.Buffer
+			if err := runWorkbenchStatus(context.Background(), &out, testWorkbench(t), true); err != nil {
+				t.Fatal(err)
+			}
+			var st workbenchStatusJSON
+			if err := json.Unmarshal(out.Bytes(), &st); err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(st.Agents, func(p harness.WorkbenchPart) bool { return p.ID == pending })
+			if i < 0 {
+				t.Fatalf("no row of the fake agent in %+v", st.Agents)
+			}
+			p := st.Agents[i]
+			if p.Found != (tc.bin != "") || p.State != tc.state || p.Summary != launchErr.Error() || p.Notice != "" ||
+				p.RepairArgv == nil || len(p.RepairArgv) != 0 {
+				t.Fatalf("part = %+v", p)
+			}
+		})
 	}
 }
 

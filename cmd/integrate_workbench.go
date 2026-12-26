@@ -593,6 +593,8 @@ func integrateRepairArgv(id harness.ID, wb int64) []string {
 // one of folder (the agents set up in the folder, by id), or for an agent
 // each start sets up itself a row that is ready as soon as its CLI is there,
 // with nothing to repair. Such an agent reads the folder's .claude/skills.
+// One whose launch is not built yet is never ready: with its CLI there it is
+// not set up, with the reason as its summary and no argv to set it up with.
 func statusParts(ctx context.Context, st devpack.WorkbenchStatus, folder ...harness.WorkbenchPart) []harness.WorkbenchPart {
 	cfg, err := config.Load(flagConfig)
 	if err != nil {
@@ -613,10 +615,19 @@ func statusParts(ctx context.Context, st devpack.WorkbenchStatus, folder ...harn
 			Skill: st.Skill.State != devpack.StateMissing, GroupPrompt: st.GroupPrompt,
 			RepairArgv: []string{}}
 		if h, err := harness.Lookup(harness.ID(id)); err == nil {
-			p.Summary = h.Info().DisplayName + ": set up at each session start"
-			if bin, _ := h.Setup().Binary(e); bin != "" {
-				p.Found, p.State = true, harness.PartReady
-				p.Notice = foreignHooksNotice(ctx, h, e)
+			bin, _ := h.Setup().Binary(e)
+			p.Found = bin != ""
+			if launchErr := a.Kind().LaunchError(); launchErr != nil {
+				p.Summary = launchErr.Error()
+				if p.Found {
+					p.State = harness.PartNotSetUp
+				}
+			} else {
+				p.Summary = h.Info().DisplayName + ": set up at each session start"
+				if p.Found {
+					p.State = harness.PartReady
+					p.Notice = foreignHooksNotice(ctx, h, e)
+				}
 			}
 		}
 		parts = append(parts, p)

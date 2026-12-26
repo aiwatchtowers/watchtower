@@ -73,8 +73,8 @@
       "skill": true,
       "mcp": null,
       "group_prompt": true,
-      "state": "ready",
-      "summary": "Antigravity: set up at each session start",
+      "state": "not_set_up",
+      "summary": "Antigravity sessions are not available yet in this version: its terminal launch is not built yet",
       "repair_argv": []
     },
     {

@@ -44,11 +44,11 @@ type startArgs struct {
 	Reason          string `json:"reason"`
 }
 
-// startProjectSessionTool names the registered agents in the agent
+// startProjectSessionTool names the agents a start may pick in the agent
 // argument's description, which a struct tag cannot.
 func startProjectSessionTool(deps ToolDeps) *tools.Tool {
 	t := startProjectSession(deps)
-	t.InputSchema.Properties["agent"].Description = agentkind.Choices("or") + "; empty = the default agent"
+	t.InputSchema.Properties["agent"].Description = agentkind.LaunchChoices("or") + "; empty = the default agent"
 	return t
 }
 
@@ -71,8 +71,8 @@ func startProjectSession(deps ToolDeps) *tools.Tool {
 				return errors.New("parent_session_id must be positive")
 			}
 			if a.Agent != "" {
-				if _, err := agentkind.ParseOrRefuse(a.Agent); err != nil {
-					return err
+				if _, err := agentkind.ParseLaunchable(a.Agent); err != nil {
+					return agentkind.LaunchRefusal("agent", a.Agent, err)
 				}
 			}
 			return nil

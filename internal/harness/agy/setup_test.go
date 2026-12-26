@@ -122,18 +122,56 @@ func TestAgyAuthStatusDropsOutput(t *testing.T) {
 	}
 }
 
-// A hung probe is unknown once the timeout passes, and its whole process
-// group is gone.
-func TestAgyAuthStatusTimeout(t *testing.T) {
-	setTimeout(t, 200*time.Millisecond)
-	bin := copilottest.Write(t, copilottest.Fake{Hang: true}, true)
-	if got := (setup{}).AuthStatus(context.Background(), envWith(bin.Path)); got != harness.AuthUnknown {
-		t.Fatalf("AuthStatus = %q", got)
+// expired is a context whose deadline passes when done closes.
+type expired struct {
+	context.Context
+	done chan struct{}
+}
+
+func (e expired) Done() <-chan struct{} { return e.done }
+func (e expired) Err() error {
+	select {
+	case <-e.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
 	}
+}
+
+// The probe is bounded by authStatusTimeout.
+func TestAgyAuthStatusTimeoutBound(t *testing.T) {
+	setTimeout(t, 0)
+	ctx, cancel := withProbeTimeout(context.Background())
+	defer cancel()
+	if err := ctx.Err(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a zero timeout leaves Err = %v", err)
+	}
+}
+
+// A hung probe is unknown once the timeout passes, and its whole process
+// group, child included, is gone. The deadline passes only once the fake
+// has started; one that never starts fails the test.
+func TestAgyAuthStatusTimeout(t *testing.T) {
+	bin := copilottest.Write(t, copilottest.Fake{Hang: true}, true)
+	started := make(chan error, 1)
+	prev := withProbeTimeout
+	t.Cleanup(func() { withProbeTimeout = prev })
+	withProbeTimeout = func(ctx context.Context) (context.Context, context.CancelFunc) {
+		e := expired{Context: ctx, done: make(chan struct{})}
+		go func() {
+			_, err := bin.Started()
+			started <- err
+			close(e.done)
+		}()
+		return e, func() {}
+	}
+	got := (setup{}).AuthStatus(context.Background(), envWith(bin.Path))
 	bin.Release()
-	if _, err := bin.Started(); err != nil {
-		t.Logf("fake killed before it started: %v", err)
-		return
+	if err := <-started; err != nil {
+		t.Fatalf("the probe returned %q before the fake started: %v", got, err)
+	}
+	if got != harness.AuthUnknown {
+		t.Fatalf("AuthStatus = %q", got)
 	}
 	if err := bin.Exited(); err != nil {
 		t.Fatal(err)
@@ -168,7 +206,8 @@ func TestAgyAuthStatusCancel(t *testing.T) {
 
 // agents.agy.path wins over the lookup when it names a file, one that
 // cannot be executed reads as not installed, and a folder or a missing file
-// falls back to the lookup.
+// falls back to the lookup. One that cannot be looked at is not replaced by
+// another binary either.
 func TestAgyBinaryPrefersConfigPath(t *testing.T) {
 	isolateLookup(t)
 	pinned := writeAgy(t, t.TempDir(), "exit 0")
@@ -191,6 +230,20 @@ func TestAgyBinaryPrefersConfigPath(t *testing.T) {
 			}
 		})
 	}
+	t.Run("unreadable folder", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root reads a mode-000 folder")
+		}
+		locked := writeAgy(t, t.TempDir(), "exit 0")
+		dir := filepath.Dir(locked)
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		if err := os.Chmod(dir, 0); err != nil {
+			t.Fatal(err)
+		}
+		if p, b := (setup{}).Binary(harness.Env{Config: cfg(locked)}); p != "" || b != "agy" {
+			t.Fatalf("Binary = (%q, %q), want none", p, b)
+		}
+	})
 	t.Run("relative", func(t *testing.T) {
 		t.Chdir(filepath.Dir(pinned))
 		e := harness.Env{Config: cfg("agy")}

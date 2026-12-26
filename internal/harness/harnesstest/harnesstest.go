@@ -4,6 +4,7 @@
 package harnesstest
 
 import (
+	"context"
 	"testing"
 
 	"watchtower/internal/harness"
@@ -83,7 +84,7 @@ func (launchPending) ID() harness.ID { return LaunchPendingID }
 func (launchPending) Info() harness.Info {
 	return harness.Info{Label: LaunchPendingID, DisplayName: "Pending Agent", WireAgent: pendingWireAgent}
 }
-func (launchPending) Setup() harness.Setup                        { return nil }
+func (launchPending) Setup() harness.Setup                        { return pendingSetup{} }
 func (launchPending) Caps() harness.Caps                          { return harness.Caps{Session: pendingCaps} }
 func (launchPending) LaunchPending() string                       { return "its terminal launch is not built yet" }
 func (launchPending) Normalize(raw []byte) (harness.Event, error) { return harness.DecodeEvent(raw) }
@@ -94,6 +95,25 @@ func (launchPending) NotFoundMessage() string                     { return "Pend
 func (launchPending) StoresTranscriptPath() bool                  { return false }
 func (launchPending) LegacyHookCommands() []harness.LegacyHook    { return nil }
 func (launchPending) SessionAdapter() sessionagent.Adapter        { return pendingAdapter{} }
+
+// pendingSetup finds the binary a test puts in the Env's overrides, else
+// none; it has no install recipe, login or sign-in state.
+type pendingSetup struct{}
+
+func (pendingSetup) InstallRecipe() harness.Install { return harness.Install{} }
+func (pendingSetup) LoginArgv() []string            { return nil }
+func (pendingSetup) AuthStatus(context.Context, harness.Env) harness.AuthState {
+	return harness.AuthUnknown
+}
+
+func (pendingSetup) Binary(e harness.Env) (string, string) {
+	if o, ok := e.Overrides[LaunchPendingID]; ok && o.Binary != nil {
+		if p, err := o.Binary(); err == nil {
+			return p, LaunchPendingID
+		}
+	}
+	return "", LaunchPendingID
+}
 
 // pendingAdapter answers what a listing asks. The embedded nil interface
 // makes every other call, a launch above all, panic: nothing may get there.

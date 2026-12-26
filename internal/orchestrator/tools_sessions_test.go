@@ -12,6 +12,7 @@ import (
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 	_ "watchtower/internal/harness/all" // the registry's agents
+	"watchtower/internal/harness/harnesstest"
 	"watchtower/internal/tools"
 )
 
@@ -465,9 +466,27 @@ func TestRestart_StartFailsAfterStop(t *testing.T) {
 	assert.Len(t, fx.fake.stops, 1, "nothing stopped twice")
 }
 
-// The agent argument's description names every registered session agent.
+// The agent argument's description names every agent a start may pick.
 func TestStartProjectSession_SchemaNamesTheAgents(t *testing.T) {
 	got := startProjectSessionTool(ToolDeps{}).InputSchema.Properties["agent"].Description
-	assert.Equal(t, agentkind.Choices("or")+"; empty = the default agent", got)
+	assert.Equal(t, agentkind.LaunchChoices("or")+"; empty = the default agent", got)
 	assert.Contains(t, got, "claude, codex")
+}
+
+// An agent whose launch is not built yet is neither offered nor started:
+// the call is refused in validation, before the start dependency, as is an
+// unknown one.
+func TestStartProjectSession_RefusesNotLaunchableAgent(t *testing.T) {
+	pending := harnesstest.RegisterLaunchPending(t)
+	require.Contains(t, agentkind.Choices("or"), pending, "the fixture kind must be registered")
+	assert.NotContains(t, startProjectSessionTool(ToolDeps{}).InputSchema.Properties["agent"].Description, pending)
+
+	fx := newGoalFx(t)
+	for _, agent := range []string{pending, "gpt"} {
+		_, launchErr := agentkind.ParseLaunchable(agent)
+		require.Error(t, launchErr)
+		fx.refusedOnGoal("start_project_session", map[string]any{"prompt": "look at the logs", "agent": agent},
+			agentkind.LaunchRefusal("agent", agent, launchErr).Error())
+	}
+	assert.Empty(t, fx.fake.starts, "nothing started")
 }

@@ -2,6 +2,8 @@ package agy
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,7 +19,8 @@ type setup struct{}
 var systemBinDirs = []string{"/opt/homebrew/bin", "/usr/local/bin"}
 
 // Binary is agents.agy.path when it names a file ("" when that file cannot
-// be executed: the owner's choice is not replaced by another binary), a
+// be executed or looked at: the owner's choice is not replaced by another
+// binary; only a missing path and a folder fall through), a
 // relative one joined to the working folder without cleaning (the probe runs
 // in another folder, and cleaning would drop a "symlink/.." step), else the
 // Env's finder (findBinary by default); "" when none finds it. It starts no
@@ -25,7 +28,11 @@ var systemBinDirs = []string{"/opt/homebrew/bin", "/usr/local/bin"}
 func (setup) Binary(e harness.Env) (string, string) {
 	if e.Config != nil {
 		if p := e.Config.AgentPath(string(ID)); p != "" {
-			if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			info, err := os.Stat(p)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return "", bare
+			}
+			if err == nil && !info.IsDir() {
 				if !runnable(p) {
 					return "", bare
 				}
