@@ -88,7 +88,7 @@ public final class WatchmanGoalForm: Identifiable {
     private(set) var revision: Int
     /// The action that carries this form; nil = not on its way.
     private(set) var writeID: String?
-    /// Hears the id of each hand-over sent from this form; set when a kept start filled it.
+    /// Hears the id of each hand-over sent from this form; set when a kept start filled it, or the text it was opened with.
     @ObservationIgnored var handOverSent: (@MainActor (String) -> Void)?
     /// The last refused one, whose reason is `problem`.
     @ObservationIgnored private(set) var refusedID: String?

@@ -70,6 +70,8 @@ public final class WatchmanSessionViewModel {
         let text: Text
         /// The action that carries it; nil when it was never sent or came back.
         let writeID: String?
+        /// The sheet's `handOverSent`: text a kept start filled keeps its link while the sheet is closed.
+        var handOverSent: (@MainActor (String) -> Void)?
     }
 
     private struct Failure {
@@ -187,8 +189,8 @@ public final class WatchmanSessionViewModel {
 
     /// `targetText`: the goal to start from while the target has none. `kept`: a start from the phone that did not end
     /// in a hand-over; its goal, criteria and picks fill the sheet, and no draft is asked for. `sent` hears the id of
-    /// each hand-over sent from the sheet `kept` filled; text of an earlier closed sheet goes before `kept`, and then
-    /// it hears nothing.
+    /// each hand-over sent from the sheet `kept` filled, also once that sheet was closed and opened again. Text of an
+    /// earlier closed sheet goes before `kept`: then `sent` hears nothing, and the `sent` that text came with does.
     public func openHandOver(
         targetText: String,
         kept: WatchmanStartParams? = nil,
@@ -218,7 +220,7 @@ public final class WatchmanSessionViewModel {
         if form.purpose == .instruction {
             keptInstruction = form.typedInstruction.map { Kept(text: $0, writeID: form.writeID) }
         } else {
-            keptGoal = form.typed.map { Kept(text: $0, writeID: form.writeID) }
+            keptGoal = form.typed.map { Kept(text: $0, writeID: form.writeID, handOverSent: form.handOverSent) }
         }
         self.form = nil
         if let seen = failures.first(where: { $0.id == form.refusedID }) { forget(seen) }
@@ -480,7 +482,7 @@ public final class WatchmanSessionViewModel {
             let asked = (try? WatchmanHandOverParams(wireParams: params))?.reviews?.byDoc.keys
             kept.reviewsCheck = .init(
                 id: action.id, text: text, asked: WatchmanReviewDoc.allCases.filter { asked?.contains($0) == true })
-            keptGoal = Kept(text: kept, writeID: nil)
+            keptGoal = Kept(text: kept, writeID: nil, handOverSent: keptGoal?.handOverSent)
         }
     }
 
@@ -498,6 +500,7 @@ public final class WatchmanSessionViewModel {
         if let keptGoal {
             // Taken into the sheet: from now on the sheet keeps it, and a later save carries it.
             form.restore(keptGoal.text)
+            form.handOverSent = keptGoal.handOverSent
             self.keptGoal = nil
         } else if let kept {
             form.refill(from: kept)

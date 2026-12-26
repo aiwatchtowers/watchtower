@@ -206,17 +206,46 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         await phone.submit()
         XCTAssertEqual(named, [phone.last.id])
 
-        // Closed with text in it: that text fills the sheet the next time, not the kept start.
+        // The owner's own text, from a sheet no kept start filled: it fills the sheet the next time, not the kept start.
         let typed = Phone()
-        typed.model.receive(record: Phone.record())
-        typed.model.openHandOver(targetText: "Export", kept: kept) { named.append($0) }
-        try XCTUnwrap(typed.model.form).goal = "Typed goal"
+        _ = try await typed.openFilled()
         typed.model.closeForm()
         typed.model.openHandOver(targetText: "Export", kept: kept) { named.append($0) }
         XCTAssertEqual(typed.model.form?.goal, "Typed goal")
         await typed.submit()
         XCTAssertEqual(typed.last.kind, .watchmanHandOver)
         XCTAssertEqual(named.count, 1)
+    }
+
+    /// What the sheet a kept start filled had typed keeps its link while the sheet is closed, whatever closed it.
+    func testAReopenedSheetStillNamesItsHandOver() async throws {
+        let kept = WatchmanStartParams(
+            workbenchID: 1, brief: nil, goal: "Kept goal", criteria: ["Kept criterion"], revision: 0, autoMerge: nil)
+        enum Closed: CaseIterable { case unsent, refused, beforeTheRefusal, beforeTheReviewsRefusal }
+        for closed in Closed.allCases {
+            let phone = Phone()
+            let set = Phone.reviews([.me, .me, .watchman])
+            phone.model.receive(record: Phone.record(reviews: set))
+            var named: [String] = []
+            phone.model.openHandOver(targetText: "Export", kept: kept) { named.append($0) }
+            try XCTUnwrap(phone.model.form).goal = "Edited"
+            if closed != .unsent { await phone.submit() }
+            let code = closed == .beforeTheReviewsRefusal ? "reviews_changed" : nil
+            if closed == .refused { phone.model.receive(rows: [phone.row(nil, .failed, message: "No")]) }
+            phone.model.closeForm()
+            if closed == .beforeTheRefusal || closed == .beforeTheReviewsRefusal {
+                phone.model.receive(rows: [phone.row(nil, .failed, message: "No", code: code)])
+            }
+            let before = named.count
+            XCTAssertEqual(before, closed == .unsent ? 0 : 1, "\(closed): closing names nothing")
+
+            phone.model.openHandOver(targetText: "Export")
+            XCTAssertEqual(phone.model.form?.goal, "Edited", "\(closed)")
+            if phone.model.canReload { phone.model.reload() }
+            await phone.submit()
+            XCTAssertEqual(named.count, before + 1, "\(closed)")
+            XCTAssertEqual(named.last, phone.last.id, "\(closed)")
+        }
     }
 
     /// A drafted hand-over or goal edit refused while nobody looked, after a relaunch: the sheet opened again still

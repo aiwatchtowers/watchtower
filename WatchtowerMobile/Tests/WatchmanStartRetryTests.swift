@@ -218,6 +218,94 @@ final class WatchmanStartRetryTests: XCTestCase {
         }
     }
 
+    /// The tower's late refusal of an old ordinary start lands while the new one is being queued: it ran nothing, so it
+    /// goes. Left there, its Retry could run a second session.
+    func testAnOrdinaryStartRefusedWhileTheNewOneIsQueuedGoes() async throws {
+        for subject in subjects {
+            for new in NewStart.allCases {
+                let hub = try await Hub()
+                var late: PendingAction?
+                var refusedNow = false
+                let answerLate = { @MainActor in
+                    guard let row = late else { return }
+                    late = nil
+                    try await hub.answer(row, .received)
+                    try await hub.answer(row, .failed, reason: .conflict, message: "No")
+                    refusedNow = try hub.rows(.sessionStart).contains { $0.id == row.id && $0.state == .failed && $0.hubAnswered }
+                }
+                let starter = SessionStarter(
+                    enqueue: { kind, entity, params in
+                        try await answerLate()
+                        return try await hub.outbox.enqueue(kind: kind, entityRecordName: entity, params: params)
+                    },
+                    remove: { try hub.store.dismissAction(id: $0) },
+                    allRows: { try hub.store.pendingActions() })
+                try await start(starter, .ordinary, subject)
+                let old = try hub.row(.sessionStart)
+                let undelivered = try await silent(hub, .watchmanStart, subject)
+                try hub.store.markUndelivered(actionIDs: [old.id], reason: .noAnswer, message: "No answer")
+                late = try XCTUnwrap(try hub.rows(.sessionStart).first { $0.id == old.id })
+
+                if new == .retry {
+                    try await starter.retryUndelivered(undelivered.id) {
+                        try await answerLate()
+                        return try await hub.outbox.retry(id: undelivered.id)
+                    }
+                } else {
+                    try await start(starter, new, subject)
+                }
+                XCTAssertTrue(refusedNow, "\(new) on \(subject): the refusal landed")
+                XCTAssertFalse(try starts(hub).contains { $0.id == old.id }, "\(new) on \(subject): the refused start stayed")
+                XCTAssertNotEqual(starter.attempt(subject)?.actionID, old.id, "no sheet follows it")
+                XCTAssertEqual(try starts(hub).map(\.state), [.pending])
+            }
+        }
+    }
+
+    /// The rows cannot be read once the new start is queued: what the tower had answered before goes all the same, and
+    /// only the start it never answered waits, as it may be kept by now.
+    func testWithoutASecondReadOnlyTheUnansweredStartWaits() async throws {
+        struct Locked: Error {}
+        for subject in subjects {
+            for new in [NewStart.ordinary, .watchman] {
+                let hub = try await Hub()
+                var isLocked = false
+                let starter = SessionStarter(
+                    enqueue: { kind, entity, params in
+                        isLocked = true
+                        return try await hub.outbox.enqueue(kind: kind, entityRecordName: entity, params: params)
+                    },
+                    remove: { try hub.store.dismissAction(id: $0) },
+                    failedRows: { kind, _ in try hub.rows(kind).filter { $0.state == .failed }.map(\.id) },
+                    failedUntargeted: { _ in try hub.rows(.sessionStart).filter { $0.state == .failed }.map(\.id) },
+                    allRows: {
+                        if isLocked { throw Locked() }
+                        return try hub.store.pendingActions()
+                    })
+                let answered = try await silent(hub, new == .watchman ? .watchmanStart : .sessionStart, subject)
+                try await hub.answer(answered, .received)
+                try await hub.answer(
+                    answered, .failed, reason: new == .watchman ? .outcomeUnknown : .conflict, message: "No")
+                let unanswered = try await silent(hub, .watchmanStart, subject)
+                try await start(starter, new, subject)
+                XCTAssertTrue(isLocked)
+                let left = try starts(hub)
+                XCTAssertFalse(left.contains { $0.id == answered.id }, "\(new) on \(subject)")
+                XCTAssertTrue(left.contains { $0.id == unanswered.id }, "\(new) on \(subject)")
+                XCTAssertEqual(left.filter { $0.state == .pending }.count, 1)
+            }
+        }
+    }
+
+    /// The Start button of `new`'s kind.
+    private func start(_ starter: SessionStarter, _ new: NewStart, _ subject: StartSubject) async throws {
+        switch (new, subject) {
+        case (.watchman, _): await starter.startWatchman(subject, params: Hub.params)
+        case let (_, .target(id)): _ = try await starter.start(targetID: id, params: ordinaryParams())
+        case (_, .untargeted): _ = try await starter.startUntargeted(params: ordinaryParams())
+        }
+    }
+
     /// A start sent behind the starter's back that nobody answered.
     private func silent(_ hub: Hub, _ kind: ActionKind, _ subject: StartSubject) async throws -> PendingAction {
         let params = kind == .watchmanStart ? try Hub.params.wireParams() : try ordinaryParams().wireParams()
@@ -302,6 +390,33 @@ final class WatchmanStartRetryTests: XCTestCase {
             XCTAssertEqual(model.form?.goal, Hub.params.goal)
             try await send(hub, from: model, goal: "The board exports as TSV")
             try await poll({ (try? hub.rows().isEmpty) == true }, "the kept start settled")
+        }
+    }
+
+    /// The sheet the kept start filled, closed and opened again with the edited text: its hand-over settles that start.
+    /// Closing settles nothing.
+    func testASheetOpenedAgainStillSettlesTheStartThatFilledIt() async throws {
+        for wasRefused in [false, true] {
+            let hub = try await Hub()
+            let kept = try await unnamed(hub, Hub.target)
+            try hub.publish(armed: false, goal: nil)
+            let model = hub.center.model(sessionID: session)
+            hub.starter.openHandOver(model, filledFrom: kept, targetText: "")
+            model.form?.goal = "The board exports as TSV"
+            if wasRefused {
+                model.submit()
+                try await poll({ (try? hub.rows(.watchmanHandOver).count) == 1 }, "the hand-over sent")
+                try await hub.answer(try hub.row(.watchmanHandOver), .failed, reason: .conflict, message: "No")
+                try await poll({ model.form?.problem != nil }, "the refusal in the sheet")
+            }
+            model.closeForm()
+            XCTAssertEqual(try hub.rows().map(\.id), [kept.id], "closed, refused: \(wasRefused)")
+
+            hub.starter.openHandOver(model, filledFrom: kept, targetText: "")
+            XCTAssertEqual(model.form?.goal, "The board exports as TSV")
+            try await send(hub, from: model, goal: "The board exports as XLSX")
+            try await poll({ model.form == nil }, "the hand-over applied")
+            XCTAssertEqual(try hub.rows().map(\.id), [], "refused: \(wasRefused)")
         }
     }
 

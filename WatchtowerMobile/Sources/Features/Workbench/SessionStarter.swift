@@ -475,20 +475,23 @@ final class SessionStarter {
     }
 
     /// The new start is queued: the rows it replaces go, `chosen` as they were read before it was, and the `refused`
-    /// ordinary ones. The tower can answer one meanwhile, so each is read again: one that is kept now, or no longer
-    /// never answered, stays, and its sheet with it. A row that could not be removed is no failure of the start:
-    /// `receiveApplied` tries again.
+    /// ordinary ones. The tower can answer one meanwhile, so each is read again, and one that may not go now stays, with
+    /// its sheet (`isStillReplaced`). If they cannot be read, only what needs no second look goes: the refused, and the
+    /// ones already kept at the tap. A row left behind is no failure of the start: `receiveApplied` tries again for one
+    /// the tower never answered, the next start or Dismiss removes any other.
     private func removeReplaced(_ chosen: [PendingAction], refused: [String] = []) {
-        let rows: [String: PendingAction]
+        var rows: [String: PendingAction]?
         do {
             rows = Dictionary(try allRows().map { ($0.id, $0) }) { first, _ in first }
         } catch {
             Self.logger.warning("replaced starts not read: \(error.localizedDescription, privacy: .public)")
-            return
         }
-        let stayed = Set(chosen.filter { was in rows[was.id].map { !Self.isStillReplaced(was, now: $0) } ?? false }.map(\.id))
+        let stayed = chosen.filter { was in
+            guard let rows else { return !WatchmanKept.isKept(was) }
+            return rows[was.id].map { !Self.isStillReplaced(was, now: $0) } ?? false
+        }
         var gone: Set<String> = []
-        for id in Set(chosen.map(\.id) + refused).subtracting(stayed) {
+        for id in Set(chosen.map(\.id) + refused).subtracting(stayed.map(\.id)) {
             do {
                 try remove(id)
                 gone.insert(id)
@@ -499,8 +502,10 @@ final class SessionStarter {
         forget(gone)
     }
 
-    /// Whether a row chosen as `was` may still go: a kept one was the owner's to replace when he tapped.
+    /// Whether a row chosen as `was` may still go. An ordinary start goes while it is failed: refused meanwhile, it ran
+    /// nothing, and its Retry could run a second session. A Watchman start kept at the tap was the owner's to replace.
     private static func isStillReplaced(_ was: PendingAction, now row: PendingAction) -> Bool {
+        if row.action.kind == .sessionStart { return row.state == .failed }
         if isNeverAnswered(was) { return isNeverAnswered(row) }
         return WatchmanKept.isKept(was) || !WatchmanKept.isKept(row)
     }
@@ -598,7 +603,8 @@ final class SessionStarter {
 
     /// Asks the tower to start a session and hand it to Watchman; nothing while a start of either kind on `subject` is
     /// on its way. Once it is queued, `subject`'s own older failed Watchman starts go, kept ones too: this one replaces
-    /// them, but not one that is kept only since the owner's tap. Ordinary starts the tower never answered go too. A failure to queue it is `watchmanSendError`.
+    /// them, but not one that is kept only since the owner's tap. Ordinary starts the tower never answered go too. A
+    /// failure to queue it is `watchmanSendError`.
     func startWatchman(_ subject: StartSubject, params: WatchmanStartParams) async {
         do {
             guard try !hasUnansweredStart(on: subject) else { return }
@@ -725,7 +731,8 @@ final class SessionStarter {
     }
 
     /// Opens `model`'s hand-over sheet, filled from the kept start `row` unless it has text of its own: the hand-over sent
-    /// from the sheet `row` filled settles that start. A sheet closed without sending leaves no link.
+    /// from the sheet `row` filled settles that start, also when it was closed and opened again in between.
+    /// Closing alone settles nothing.
     func openHandOver(_ model: WatchmanSessionViewModel, filledFrom row: PendingAction?, targetText: String) {
         let kept = row.flatMap { try? WatchmanStartParams(wireParams: $0.action.params) }
         model.openHandOver(targetText: targetText, kept: kept) { [weak self] in self?.filledHandOvers[$0] = row?.id }
