@@ -491,7 +491,7 @@ final class LocalOnlySettingsFormTests: XCTestCase {
         cli.answer("status", status()
             .replacingOccurrences(of: #""state":"ready","text":"Ready""#, with: #""state":"model_not_loaded","text":"\#(line)""#))
         let model = await openedModel()
-        XCTAssertNoThrow(try LocalOnlySettingsForm(model: model).inspect().find(text: line))
+        XCTAssertNoThrow(try LocalOnlySettingsForm(model: model, setup: stage.setup).inspect().find(text: line))
         XCTAssertEqual(LocalOnlySettingsForm.statusColor(try XCTUnwrap(model.status)), Tone.warning)
     }
 
@@ -504,10 +504,10 @@ final class LocalOnlySettingsFormTests: XCTestCase {
             .replacingOccurrences(of: #""state":"ready","text":"Ready""#, with: #""state":"lock_file","text":"\#(lock)""#))
         cli.answer("test", #"{"ok":false,"text":"\#(load)"}"#)
         let model = await openedModel()
-        XCTAssertNoThrow(try LocalOnlySettingsForm(model: model).inspect().find(text: lock))
+        XCTAssertNoThrow(try LocalOnlySettingsForm(model: model, setup: stage.setup).inspect().find(text: lock))
         XCTAssertEqual(LocalOnlySettingsForm.statusColor(try XCTUnwrap(model.status)), Tone.warning)
-        try LocalOnlySettingsForm(model: model).inspect().find(button: "Test").tap()
+        try LocalOnlySettingsForm(model: model, setup: stage.setup).inspect().find(button: "Test").tap()
         await settled(model, reads: 2)
-        XCTAssertNoThrow(try LocalOnlySettingsForm(model: model).inspect().find(text: load))
+        XCTAssertNoThrow(try LocalOnlySettingsForm(model: model, setup: stage.setup).inspect().find(text: load))
     }
 }
