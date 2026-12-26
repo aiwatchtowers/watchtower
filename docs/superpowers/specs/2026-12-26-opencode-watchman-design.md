@@ -215,7 +215,7 @@ The iPhone app needs no change; it reads the capability from the Mac.
 | First prompt | the prompt cannot be stored | the launch is refused with the error, on both paths | `TestLaunch_CoveredPromptWaits`, Swift `SessionAgentTests` |
 | First prompt | the session is covered between building the launch and the start | the prompt was an argument; the watch still stops a silent one (accepted limit) | `TestPluginWatch_StopsSilentArmed` |
 | Guard hook | database closed or busy over 500 ms | the arm sidecar decides, now for OpenCode too | `TestWatchmanGuard_SidecarArmsOpenCode` (replaces the re-pinned one below) |
-| Ask guard | database does not open | refused with the "away" text, as for Codex | `TestOpenCodeAskGuard` |
+| Ask guard | database does not open | the question opens, as for Codex: a hook that cannot read never refuses (PROJ-13). In an armed session it then waits for the owner | `TestOpenCodeAskGuard` |
 | Migration 00266 | fails part-way | two `ADD COLUMN` in one transaction: goose rolls both back, the app says the update failed | schema and migration tests |
 | Mark | the plugin loaded, OpenCode refused its tool hook (`tool_guard` false) | no mark: refused at hand-over, stopped when covered | `TestHookPluginMark_NeedsToolGuard` |
 | Mark | hello lost, a later hook gets through | the later hook sets it | `TestHookPluginHeartbeat_AnyHook` |

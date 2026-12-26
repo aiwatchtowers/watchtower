@@ -151,9 +151,10 @@ func writeToolDenial(stdout io.Writer, h harness.Harness, reason string) {
 }
 
 // runCodexAskGuardHook is runAskGuardHook for an agent with launch-row hooks
-// (Codex, OpenCode): on its row, a harness.LaunchRowAskTool call is denied by the ask guard mode (askToolReasonFor), with
-// the present or the away reason by the owner's presence in this session (read within
-// askGuardReadBudget). Another tool, no row, or a failure before the denial
+// (Codex, OpenCode): on its row, a harness.LaunchRowAskTool call is denied by
+// the ask guard mode (askToolReasonFor), with the present or the away reason by
+// the owner's presence in this session (read within askGuardReadBudget).
+// Another tool, no row, or a failure before the denial
 // (a missing, locked or unreadable database, a bad row, unreadable input)
 // prints nothing on stdout or stderr, so the tool runs (PROJ-13). The Stop
 // path (runCodexStopHook) keeps its stderr lines.

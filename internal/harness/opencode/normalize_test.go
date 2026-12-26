@@ -338,8 +338,9 @@ func TestOpenCodeNormalizeTools(t *testing.T) {
 		{"todowrite", `{"todos":"x"}`, ""},
 		{"execute", `{}`, ""},
 		{"question", `{"questions":[]}`, `request_user_input {"questions":[]}`},
-		{"question", `{}`, ""},
-		{"question", `{"questions":"Which one?"}`, ""},
+		{"question", `{}`, `request_user_input {}`}, // asked by name, whatever the input
+		{"question", `{"questions":"Which one?"}`, `request_user_input {"questions":"Which one?"}`},
+		{"question", `{"questions":[],"questions":[]}`, ""},
 		{"a_tool_of_tomorrow", `{}`, ""},
 		{"patch", `{"patchText":""}`, ""},
 		{"patch", `{"patchText":"*** Begin Patch\n*** End Patch"}`, ""},
@@ -425,6 +426,7 @@ func TestOpenCodeQuestionNormalize(t *testing.T) {
 		ev, err := adapter{}.Normalize(raw)
 		require.NoError(t, err)
 		assert.Equal(t, harness.LaunchRowAskTool, ev.ToolName)
+		assert.Equal(t, "question", ev.FlatTool)
 		assert.Empty(t, ev.UnreadTool)
 		input, err := json.Marshal(l.Data["input"])
 		require.NoError(t, err)

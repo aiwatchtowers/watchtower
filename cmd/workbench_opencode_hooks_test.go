@@ -521,15 +521,33 @@ func TestOpenCodeAskGuard(t *testing.T) {
 }
 
 // An armed session's Watchman guard reads a question as it reads Codex's
-// request_user_input: no limit applies, so it parks nothing. The ask guard's
-// mode is what refuses it.
-func TestOpenCodeQuestionIsNoWatchmanLimit(t *testing.T) {
-	database, _, row := openCodeRow(t)
+// request_user_input: no limit of ours applies, so it parks nothing. The ask
+// guard refuses it with the owner here too, since an armed session reads them
+// as away; only the mode off lets it through.
+func TestOpenCodeQuestionOfAnArmedSession(t *testing.T) {
+	database, pid, row := openCodeRow(t)
 	armOpenCode(t, database, row)
-	out, _, err := runOpenCodeHook(t, "watchman-guard", envelope(t, "tool.execute.before", "", openCodeQuestion))
-	require.NoError(t, err)
-	assert.Empty(t, out)
+	setOwnerPresence(t, database, row, time.Now())
+	hook := func(name string) string {
+		t.Helper()
+		out, _, err := runOpenCodeHook(t, name, envelope(t, "tool.execute.before", "", openCodeQuestion))
+		require.NoError(t, err)
+		return out
+	}
+	for mode, want := range map[string]string{
+		workbenchmethod.AskGuardStrict: denialWith(t, askToolDenialReasonAway),
+		workbenchmethod.AskGuardSoft:   denialWith(t, askToolDenialReasonAway),
+		workbenchmethod.AskGuardOff:    "",
+	} {
+		require.NoError(t, database.SetWorkbenchMethodology(pid, db.WorkbenchMethodology{AskGuard: mode}))
+		assert.Equal(t, want, hook("ask-guard-pre-tool-use"), mode)
+		assert.Empty(t, hook("watchman-guard"), mode)
+	}
 	assert.Empty(t, guardItems(t))
+
+	_, _, err := database.AddWatchmanExtraLimit("tool", "question", "cli")
+	require.NoError(t, err)
+	assert.NotEmpty(t, hook("watchman-guard"), "the owner's limit names OpenCode's own tool")
 }
 
 // permissionBehavior is the decision the hook printed, "" for no opinion.
