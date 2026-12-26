@@ -2,8 +2,10 @@ package agy
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -134,6 +136,51 @@ func TestAgyPrivateRoot(t *testing.T) {
 		assert.Equal(t, os.ModeDir|0o755, mode(t, theirs), "the owner's folder is untouched")
 		assert.Equal(t, []string{"kept"}, left(t, theirs))
 	})
+	// The owner's folder is where the sweep would find it.
+	for name, owner := range map[string]string{
+		"is the base":       privateHome,
+		"lies in the base":  privateHome + "/theirs",
+		"contains the base": ".local/share",
+	} {
+		t.Run("the owner's folder "+name, func(t *testing.T) {
+			home, base := ready(t, 0o755)
+			theirs := filepath.Join(home, owner)
+			require.NoError(t, os.MkdirAll(theirs, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(theirs, "kept"), nil, 0o600))
+			require.NoError(t, os.Symlink(theirs, filepath.Join(home, ".gemini")))
+			_, err := newPrivateRoot([]string{"HOME=" + home})
+			require.ErrorContains(t, err, "are not apart")
+			assert.FileExists(t, filepath.Join(theirs, "kept"))
+			assert.Equal(t, os.ModeDir|0o755, mode(t, base), "refused before anything is changed")
+		})
+	}
+	t.Run("the owner's folder cannot be resolved", func(t *testing.T) {
+		home, _ := ready(t, 0o700)
+		require.NoError(t, os.Symlink(".gemini", filepath.Join(home, ".gemini")))
+		_, err := newPrivateRoot([]string{"HOME=" + home})
+		assert.Error(t, err)
+	})
+	t.Run("the sweep says what it could not open", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root opens every folder")
+		}
+		home, base := ready(t, 0o700)
+		held := made(t, home)
+		defer held.remove()
+		var logged bytes.Buffer
+		log.SetOutput(&logged)
+		defer log.SetOutput(os.Stderr)
+		made(t, home).remove()
+		assert.Empty(t, logged.String(), "a held one is no failure")
+
+		shut := filepath.Join(base, "a-shut")
+		require.NoError(t, os.Mkdir(shut, 0o000))
+		require.NoError(t, os.Mkdir(filepath.Join(base, "b-dead"), 0o700))
+		made(t, home).remove()
+		assert.Equal(t, 1, strings.Count(logged.String(), "permission denied"), logged.String())
+		assert.NotContains(t, logged.String(), "a-shut")
+		assert.ElementsMatch(t, []string{"a-shut", filepath.Base(held.path)}, left(t, base), "the sweep went on")
+	})
 	t.Run("another user's folder", func(t *testing.T) {
 		if os.Geteuid() == 0 {
 			t.Skip("root owns the system's folder")
@@ -224,6 +271,9 @@ func TestAgyChatKeepsItsRoot(t *testing.T) {
 
 // A root that stays does not cost the answer; the next call's sweep takes it.
 func TestAgyFailedRemoval(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes files from a folder of any mode")
+	}
 	f := newFakeAgy(t, locksFiles)
 	text, err := generateOn(t, f, "hi")
 	locked := filepath.Join(f.home, f.roots(t)[0], dataFolder, "conversations")
@@ -311,6 +361,18 @@ func TestAgyIsolatedRootRequired(t *testing.T) {
 				assert.ErrorIs(t, err, digest.ErrAICall)
 				assert.NotContains(t, err.Error(), f.home)
 				assert.Empty(t, f.launches(t))
+			})
+			t.Run("not apart from the owner's", func(t *testing.T) {
+				f := newFakeAgy(t)
+				theirs := filepath.Join(f.home, privateHome, "theirs")
+				require.NoError(t, os.MkdirAll(theirs, 0o700))
+				require.NoError(t, os.Symlink(theirs, filepath.Join(f.home, ".gemini")))
+				err := call(t, f)
+				assert.Equal(t, providers.Capability, failureOf(t, err).Category)
+				require.ErrorIs(t, err, ErrIsolationUnavailable)
+				assert.NotContains(t, err.Error(), f.home)
+				assert.Empty(t, f.launches(t))
+				assert.DirExists(t, theirs)
 			})
 			t.Run("refused by agy", func(t *testing.T) {
 				f := newFakeAgy(t, refusesRoot)

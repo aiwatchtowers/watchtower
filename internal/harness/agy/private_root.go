@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -73,6 +74,10 @@ func newPrivateRoot(env []string) (*privateRoot, error) {
 		return nil, errors.New("HOME is not an absolute path")
 	}
 	path := filepath.Join(home, privateHome)
+	// Before anything is created, chmod-ed or swept.
+	if err := apartFromOwner(path, filepath.Join(home, ".gemini")); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
@@ -94,7 +99,13 @@ func newPrivateRoot(env []string) (*privateRoot, error) {
 			_ = base.Close()
 			return nil, err
 		}
-		if held := holdRoot(base, name); held != nil {
+		held, err := holdRoot(base, name)
+		if err != nil {
+			noteLeft(base.RemoveAll(name))
+			_ = base.Close()
+			return nil, err
+		}
+		if held != nil {
 			return &privateRoot{path: filepath.Join(path, name), name: name, base: base, held: held}, nil
 		}
 	}
@@ -116,29 +127,44 @@ func (r *privateRoot) remove() {
 	_ = r.base.Close()
 }
 
-// holdRoot locks the folder name of base; nil when it is no folder, somebody
-// holds it, or it is gone. The caller closes the result.
-func holdRoot(base *os.Root, name string) *os.File {
+// holdRoot locks the folder name of base. It is nil without an error when
+// somebody holds the folder, it is gone or it is no folder; an error is of a
+// folder that could not be opened or locked. The caller closes the result.
+func holdRoot(base *os.Root, name string) (*os.File, error) {
 	if info, err := base.Lstat(name); err != nil || !info.IsDir() {
-		return nil
+		return nil, unlessGone(err)
 	}
 	f, err := base.Open(name)
 	if err != nil {
-		return nil
+		return nil, unlessGone(err)
 	}
-	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
+	err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if err == nil {
 		// Still the folder at that name, not one a sweep has just removed.
-		opened, err := f.Stat()
-		if now, nowErr := base.Lstat(name); err == nil && nowErr == nil && os.SameFile(opened, now) {
-			return f
+		var opened, now fs.FileInfo
+		if opened, err = f.Stat(); err == nil {
+			now, err = base.Lstat(name)
+		}
+		if err == nil && os.SameFile(opened, now) {
+			return f, nil
 		}
 	}
 	_ = f.Close()
-	return nil
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return nil, nil
+	}
+	return nil, unlessGone(err)
+}
+
+func unlessGone(err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // sweepRoots removes everything in base but the held roots. A link is removed
-// itself, never followed.
+// itself, never followed. What cannot be opened is logged and left.
 func sweepRoots(base *os.Root) {
 	entries, err := fs.ReadDir(base.FS(), ".")
 	noteLeft(err)
@@ -147,9 +173,64 @@ func sweepRoots(base *os.Root) {
 			noteLeft(base.RemoveAll(e.Name()))
 			continue
 		}
-		if held := holdRoot(base, e.Name()); held != nil {
+		held, err := holdRoot(base, e.Name())
+		noteLeft(err)
+		if held != nil {
 			noteLeft(base.RemoveAll(e.Name()))
 			_ = held.Close()
+		}
+	}
+}
+
+// apartFromOwner refuses a base that is, holds or lies in the owner's own agy
+// folder, links resolved: the sweep would delete the owner's files. A folder
+// that is not there is apart. As in the Copilot module, with its two helpers.
+func apartFromOwner(base, owner string) error {
+	ours, err := resolvePath(base)
+	if err != nil {
+		return err
+	}
+	theirs, err := resolvePath(owner)
+	if err != nil {
+		return err
+	}
+	if within(ours, theirs) || within(theirs, ours) {
+		return errors.New("the private folder and the owner's own Antigravity folder are not apart")
+	}
+	return nil
+}
+
+// resolvePath is path with its links followed; what does not exist yet stays
+// as it is spelled.
+func resolvePath(path string) (string, error) {
+	rest := ""
+	for p := filepath.Clean(path); ; p = filepath.Dir(p) {
+		target, err := filepath.EvalSymlinks(p)
+		if err == nil {
+			return filepath.Join(target, rest), nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) || filepath.Dir(p) == p {
+			return "", fmt.Errorf("resolving a folder: %w", err)
+		}
+		rest = filepath.Join(filepath.Base(p), rest)
+	}
+}
+
+// within tells whether child is parent or lies in it. Names that differ only
+// in case count as one: most Macs' disks do not tell them apart.
+func within(child, parent string) bool {
+	info, err := os.Stat(parent)
+	for p := child; ; p = filepath.Dir(p) {
+		if strings.EqualFold(p, parent) {
+			return true
+		}
+		if err == nil {
+			if at, atErr := os.Stat(p); atErr == nil && os.SameFile(at, info) {
+				return true
+			}
+		}
+		if filepath.Dir(p) == p {
+			return false
 		}
 	}
 }

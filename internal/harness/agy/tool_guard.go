@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -173,29 +174,36 @@ func ownCall(input json.RawMessage) (tool string, args json.RawMessage, ok bool)
 }
 
 // ownDescription reports whether a readTool call reads the description of one
-// of our tools: <private root>/…/mcp/watchtower/<tool>.json, a file that is
-// there and, with its links resolved, still in the root. UNVERIFIED: the
-// capture is of the owner's root, .gemini/antigravity-cli/mcp/<server>/. Were
-// the place another one in a private root, every chat that uses a tool would
-// be stopped here, and nothing more would be let through.
+// of our tools: <private root>/…/mcp/watchtower/<tool>.json, that is there and,
+// with its links resolved, is still a file directly in such a folder.
+// UNVERIFIED: the capture is of the owner's root,
+// .gemini/antigravity-cli/mcp/<server>/. Were the place another one in a
+// private root, every chat that uses a tool would be stopped here, and nothing
+// more would be let through.
 func (g *toolGuard) ownDescription(input json.RawMessage) bool {
 	in, ok := capturedFields(input, "Path")
 	path := text(in["Path"])
 	if !ok || path != filepath.Clean(path) {
 		return false
 	}
-	dir, file := filepath.Split(path)
-	if tool, isJSON := strings.CutSuffix(file, ".json"); !isJSON || !toolName.MatchString(tool) ||
-		!strings.HasSuffix(dir, "/mcp/"+serverName+"/") || !g.inRoot(path) {
+	tool, isJSON := strings.CutSuffix(filepath.Base(path), ".json")
+	if !isJSON || !toolName.MatchString(tool) || !g.inDescriptions(path) {
 		return false
 	}
 	target, err := filepath.EvalSymlinks(path)
-	return err == nil && g.inRoot(target)
+	if err != nil || !g.inDescriptions(target) {
+		return false
+	}
+	info, err := os.Lstat(target)
+	return err == nil && info.Mode().IsRegular()
 }
 
-func (g *toolGuard) inRoot(path string) bool {
+// inDescriptions reports whether path is directly in a folder of the root that
+// agy keeps our tools' descriptions in.
+func (g *toolGuard) inDescriptions(path string) bool {
+	dir, _ := filepath.Split(path)
 	for _, root := range g.roots {
-		if strings.HasPrefix(path, root+"/") {
+		if rest, in := strings.CutPrefix(dir, root); in && strings.HasSuffix(rest, "/mcp/"+serverName+"/") {
 			return true
 		}
 	}

@@ -321,7 +321,8 @@ func runFakeAgy(dir string) int {
 const dataMark = "$DATA"
 
 // fillRoot writes what agy keeps in its root: configuration, a conversation,
-// the descriptions of our tools. One of those is a link out of the root.
+// the descriptions of our tools. Beside those are a link out of the root, one to
+// the conversation and a folder.
 func fillRoot(gemini, data string, locked bool) error {
 	tools := filepath.Join(data, "mcp", serverName)
 	for _, dir := range []string{gemini, tools, filepath.Join(data, "conversations"), filepath.Join(data, "mcp", "elsewhere")} {
@@ -337,7 +338,11 @@ func fillRoot(gemini, data string, locked bool) error {
 			return err
 		}
 	}
-	if err := os.Symlink("/etc/hosts", filepath.Join(tools, "linked.json")); err != nil {
+	if err := errors.Join(
+		os.Symlink("/etc/hosts", filepath.Join(tools, "linked.json")),
+		os.Symlink(filepath.Join(data, "conversations", "x.json"), filepath.Join(tools, "conversation.json")),
+		os.Mkdir(filepath.Join(tools, "folder.json"), 0o700),
+	); err != nil {
 		return err
 	}
 	if locked {
