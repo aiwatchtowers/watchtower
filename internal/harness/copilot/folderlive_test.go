@@ -27,8 +27,10 @@ func TestFolderLive_ServerLifetime(t *testing.T) {
 
 	name := serverName()
 	watch := &toolWatch{tools: name, mounted: true}
+	env := append(childEnv(ctx, os.Environ()), homeVar+"="+home, tempVar+"="+tmp)
+	live.Version(env, bin, "--no-auto-update", "--version")
 	conn, err := acpkit.Start(ctx, acpkit.Spec{
-		Argv: launchArgs(bin, "", name, true), Env: append(childEnv(ctx, os.Environ()), homeVar+"="+home, tempVar+"="+tmp),
+		Argv: launchArgs(bin, "", name, true), Env: env,
 		Dir: work, Gate: watch, MCPServers: []acpkit.MCPServer{{Name: name, Command: live.Command, Args: live.Args}},
 	})
 	require.NoError(t, err)
@@ -54,5 +56,8 @@ func TestFolderLive_ServerLifetime(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, watch.err())
 	t.Logf("model=%s, stop=%s", session.Model, res.StopReason)
+	require.NoError(t, stopError(res.StopReason))
 	live.Report(answer)
+	_ = conn.Close()
+	live.Closed()
 }

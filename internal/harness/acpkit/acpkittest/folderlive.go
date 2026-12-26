@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -61,7 +62,9 @@ func NewFolderLive(t *testing.T, id string) *FolderLive {
 		}
 	}
 	for _, argv := range [][]string{{"git", "init", "-q", repo}, {"go", "build", "-o", bin, "watchtower"}} {
-		if out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput(); err != nil {
+		cmd := exec.Command(argv[0], argv[1:]...)
+		cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GIT_") }) // GIT_DIR would win over repo
+		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("%s: %v\n%s", argv[0], err, out)
 		}
 	}
@@ -69,8 +72,40 @@ func NewFolderLive(t *testing.T, id string) *FolderLive {
 	return f
 }
 
+// Version logs what version of the CLI runs with env.
+func (f *FolderLive) Version(env []string, argv ...string) {
+	f.t.Helper()
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env = env
+	out, err := cmd.Output()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	line, _, _ := strings.Cut(string(out), "\n")
+	f.t.Logf("version: %s", line)
+}
+
+// Closed fails the test when the server outlives its agent, which has been
+// closed: "held" then says nothing about the agent.
+func (f *FolderLive) Closed() {
+	f.t.Helper()
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		held, err := fsutil.ProbeLockFile(f.ready)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		if !held {
+			return
+		}
+		if time.Now().After(end) {
+			f.t.Fatal("the server is still there after its agent was closed")
+		}
+	}
+}
+
 // Report logs the server's state when the turn is over, before the agent is
-// closed, and fails the test when the server is gone or was not used.
+// closed, and fails the test when the server is gone, was started anew or was
+// not used.
 func (f *FolderLive) Report(answer string) {
 	f.t.Helper()
 	held, err := fsutil.ProbeLockFile(f.ready)
@@ -78,11 +113,15 @@ func (f *FolderLive) Report(answer string) {
 		f.t.Error(err)
 	}
 	_, missing := os.Stat(f.ready)
-	starts, _ := os.ReadFile(f.starts)
+	log, _ := os.ReadFile(f.starts)
+	starts := bytes.Count(log, []byte("\n"))
 	f.t.Logf("turn over: ready file=%t, lock held=%t, servers started=%d, seconds=%.1f, answer=%d words",
-		missing == nil, held, bytes.Count(starts, []byte("\n")), time.Since(f.begun).Seconds(), len(strings.Fields(answer)))
+		missing == nil, held, starts, time.Since(f.begun).Seconds(), len(strings.Fields(answer)))
 	if !held {
 		f.t.Error("the server was gone at the end of the turn")
+	}
+	if starts != 1 {
+		f.t.Error("not one server: the one there at the end may not be the one that answered")
 	}
 	if !strings.Contains(answer, liveWord) {
 		f.t.Error("the answer lacks the file's code word: the tool was not used")

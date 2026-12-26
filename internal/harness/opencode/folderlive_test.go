@@ -87,8 +87,10 @@ func TestFolderLive_ServerLifetime(t *testing.T) {
 
 	base := []string{"HOME=" + home, "TMPDIR=" + home, "XDG_DATA_HOME=" + home + "/data", "XDG_CONFIG_HOME=" + home + "/config",
 		"XDG_STATE_HOME=" + home + "/state", "XDG_CACHE_HOME=" + home + "/cache"}
+	env := callEnv(ctx, base, bin, config)
+	live.Version(env, bin, "--version")
 	conn, err := acpkit.Start(ctx, acpkit.Spec{
-		Argv: []string{bin, "acp"}, Env: callEnv(ctx, base, bin, config), Dir: work, Tools: allowedTools(ownTools),
+		Argv: []string{bin, "acp"}, Env: env, Dir: work, Tools: allowedTools(ownTools),
 		MCPServers: []acpkit.MCPServer{{Name: serverName, Command: live.Command, Args: live.Args}},
 	})
 	require.NoError(t, err)
@@ -111,5 +113,8 @@ func TestFolderLive_ServerLifetime(t *testing.T) {
 	answer := <-text
 	require.NoError(t, err)
 	t.Logf("model=%s, stop=%s", session.Model, res.StopReason)
+	require.NoError(t, stopError(res.StopReason))
 	live.Report(answer)
+	_ = conn.Close()
+	live.Closed()
 }
