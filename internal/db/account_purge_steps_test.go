@@ -15,6 +15,7 @@ var purgeSources = []string{"slack", "google", "jira", "linear"}
 var purgeKeptTables = map[string]string{
 	"imap_messages":   "IMAP is not a purge source (no revocation signal; spec, Sources)",
 	"account_purges":  "the purge ledger itself",
+	"account_secrets": "the runner deletes sign-ins through their stores, under the account lock, not in the chunked steps",
 	"jira_user_map":   "an identity map keyed by the Atlassian user id, not by a Jira account row",
 	"linear_user_map": "an identity map keyed by the Linear user id, not by a Linear account row",
 }

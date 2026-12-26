@@ -16,13 +16,26 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/dbkey"
 	"watchtower/internal/dbkey/dbkeytest"
+	"watchtower/internal/secretstore"
 )
+
+// fixedTestKey is the key source of the sign-in store in cmd tests: one key
+// for every workspace. Each call returns a new slice, which the caller
+// clears.
+type fixedTestKey struct{}
+
+func (fixedTestKey) Existing(string) ([]byte, error) {
+	return bytes.Repeat([]byte{0x7e}, dbkey.KeyLen), nil
+}
+
+func (k fixedTestKey) ForNew(dir string) ([]byte, error) { return k.Existing(dir) }
 
 // withTestKeyStore makes s the process's key store until the test ends: the
 // keyStore the root's wiring installs (wireKeySource) and the key source the
-// openers use now. nil means no key source. Both are put back in t.Cleanup,
-// which runs on a failure too. A test using it never calls t.Parallel(): the
-// key source is process-wide.
+// openers use now, and the sign-in store on that source, as in the shipped
+// binary. nil means no key source. All are put back in t.Cleanup, which runs
+// on a failure too. A test using it never calls t.Parallel(): the key source
+// is process-wide.
 func withTestKeyStore(t *testing.T, s *dbkey.Store) {
 	t.Helper()
 	prevStore := keyStore
@@ -33,9 +46,14 @@ func withTestKeyStore(t *testing.T, s *dbkey.Store) {
 	} else {
 		prevSource = db.SetKeySource(nil)
 	}
+	prevSecrets := secretBackend
+	secretBackend = func() secretstore.Backend { return db.NewSecretBackend(nil) }
+	prevBackend := secretstore.SetBackend(secretBackend())
 	t.Cleanup(func() {
 		keyStore = prevStore
 		db.SetKeySource(prevSource)
+		secretBackend = prevSecrets
+		secretstore.SetBackend(prevBackend)
 	})
 }
 

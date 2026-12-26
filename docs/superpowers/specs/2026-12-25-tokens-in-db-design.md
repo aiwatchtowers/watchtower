@@ -93,7 +93,7 @@ The value is the same JSON the file held.
 ### 3. The code
 
 - `internal/secretstore` (new, imports only `fsutil`): `Item{Dir, Kind, AccountID, File}` with `Load`, `Save`, `Delete`, `Exists`, `Lock`, `CheckWritable`, and `SetBackend`. With no backend installed every call is an error; it never falls back to a file.
-- `internal/db/secrets.go` (new): the backend, installed in `cmd/root.go` beside `db.SetKeySource`. Each call opens the existing database, does one statement or one short transaction, and closes it. No handle is cached, so none goes stale when `db encrypt` replaces the file. Writes use `PRAGMA synchronous = FULL`, so a saved token survives a power cut.
+- `internal/db/secrets.go` (new): the backend, installed in `cmd/root.go` beside `db.SetKeySource`. Each call opens the existing database, does one statement or one short transaction, and closes it. No handle is cached, so none goes stale when `db encrypt` replaces the file. Writes use `PRAGMA synchronous = FULL` and `PRAGMA fullfsync = ON`, so a saved token survives a power cut.
 - The stores in `slack`, `calendar`, `gmail`, `jira`, `linear`, `imap`, `caldav`, `externalmcp` and `oauthclient` keep their constructors and other methods and call an `Item`. `Path()` goes away; its few users change.
 - `Lock` keeps today's lock file, `<old file name>.lock`. An older process that is still running therefore excludes a new one.
 - A store must not save inside a database write transaction: it would wait on itself. No direct caller does so today, and the doc comment forbids it.
