@@ -197,7 +197,7 @@ Keep each store's answer for "nothing saved": Slack and MCP `(nil, nil)`; `oauth
   | Caller of `Exists` | On an error |
   |---|---|
   | Sync start, Jira and Linear (`cmd/sync.go`) | log it and wire the account anyway: its client loads the token in each pass, so the next pass tries again; the row does not change |
-  | Sync start, Google (`cmd/sync.go`) | log it, leave the row, and wire the account at a later cycle (below the table) |
+  | Sync start, Google (`cmd/sync.go`) | log it and leave the row; the account waits for the next start (below the table) |
   | `rollbackNewGoogleRow` (`cmd/google.go`) | keep the row, print a warning |
   | `googleCredentialsFile` (`cmd/oauth_resolve.go`), `replaceGoogleCredentials`, the two callers of `company.IsOwnProject` | return the error; never fall back to another client |
   | `deleteFileStore` (`cmd/google.go`) | return the error, as for a failed delete; Task 3 stops the removal on it |
@@ -381,7 +381,7 @@ Keep each store's answer for "nothing saved": Slack and MCP `(nil, nil)`; `oauth
 - [ ] **Step 4: Commit.** `docs: an old Linux database is encrypted by itself (#994)`
 - [ ] **Step 5: Full gate** once, after a Claude review and `codex-review` of the range of Tasks 7–9: every job of the CI workflows by its own command.
 - [ ] **Step 6: Push and update the text of PR #1334.** The text gets an "Upgrade note" paragraph for the release notes: on Linux the first start encrypts the database, an older version cannot open it afterwards, copy the folder first. The PR is not merged (the owner's words). If a hook parks the push, tell the owner.
-- [ ] **Step 7: Wait for green CI on GitHub** at the pushed head, in the background. The new work is for Linux and this Mac cannot run it, so the task is not done before `go-build-linux`, `go-test` and `go-test-race` have passed there (`linux-build.yml` runs only when its own files change). Read each job's conclusion, and check in the `go-test` log or by its package list that `internal/dbkey`, `internal/dbencrypt` and `cmd` ran and were not skipped. A red job is fixed at its cause and pushed again.
+- [ ] **Step 7: Wait for green CI on GitHub** at the pushed head, in the background. The new work is for Linux and this Mac cannot run it, so the task is not done before `go-build-linux` and all three shards of `go-test` have passed there. A skipped job is not a pass. `go-test-race` does not run for a push or a PR (nightly or by hand only): the race pass is `make test-race` in Step 5, on the Mac. `linux-build.yml` runs only when its own files change. Read each job's conclusion, and check in the `go-test` log or by its package list that `internal/dbkey`, `internal/dbencrypt` and `cmd` ran and were not skipped. A red job is fixed at its cause and pushed again.
 
 ## Coverage
 
