@@ -199,42 +199,42 @@ struct WatchmanStartFields: View {
     private func fields(_ form: WatchmanGoalForm) -> some View {
         if let refusal = model.refusal { problem(refusal) }
         if model.isReached { note(WatchmanPhoneText.reachedGoal) }
-        if offersDraft(form) {
-            let isOff = form.draft == .running || (model.targetID == nil && isBlank(task))
-            Button { model.draftTapped(text: task) } label: {
-                Label(WatchmanPhoneText.draftGoal, systemImage: WatchmanShield.symbol)
-                    .foregroundStyle(isOff ? PhoneTone.secondary.color : PhoneTone.purple.color)
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(SecondaryActionStyle())
-            .disabled(isOff)
-            .accessibilityIdentifier("start.draft")
-        }
+        // Under the task it is written from (mockup H); a target's is under the criteria (mockup P).
+        if model.targetID == nil { draftButton(form) }
         if let saved = form.savedElsewhere {
             WatchmanSavedElsewhere(goal: saved.goal, criteria: saved.criteria).card()
         }
         goal(form)
         criteria(form)
+        if model.targetID != nil, model.isReached || form.draft == .failed { draftButton(form) }
         choices(form)
         if let text = form.problem { problem(text) }
         note(WatchmanPhoneText.startFooter)
     }
 
     /// Without a target, for a reached goal, or after a draft that failed; else the target's draft came by itself.
-    private func offersDraft(_ form: WatchmanGoalForm) -> Bool {
-        model.targetID == nil || model.isReached || form.draft == .failed
+    private func draftButton(_ form: WatchmanGoalForm) -> some View {
+        let isOff = form.draft == .running || (model.targetID == nil && isBlank(task))
+        return Button { model.draftTapped(text: task) } label: {
+            Label(WatchmanPhoneText.draftGoal, systemImage: WatchmanShield.symbol)
+                .foregroundStyle(isOff ? PhoneTone.secondary.color : PhoneTone.purple.color)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(SecondaryActionStyle())
+        .disabled(isOff)
+        .accessibilityIdentifier("start.draft")
     }
 
     private func isBlank(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     @ViewBuilder
     private func goal(_ form: WatchmanGoalForm) -> some View {
-        if let target = form.draftedFrom {
-            Pill(text: WatchmanPhoneText.startDraftedFrom(target), tone: .blue)
+        let source = form.draftedFrom.map { PillItem(text: WatchmanPhoneText.startDraftedFrom($0), tone: .purple) }
+        SheetField(label: WatchmanPhoneText.goal, badge: source) {
+            WatchmanGoalTextField(form: form, placeholder: WatchmanPhoneText.goalPlaceholder)
         }
-        SheetField(label: WatchmanPhoneText.goal) { WatchmanGoalTextField(form: form, placeholder: WatchmanPhoneText.goalPlaceholder) }
         WatchmanDraftLine(draft: form.draft).padding(.horizontal, Spacing.small)
-        if model.isClipped { note(WatchmanPhoneText.clippedDraft) }
+        if let line = model.draftNote { note(line) }
         if let text = form.goalProblem { problem(text) }
     }
 
@@ -272,6 +272,7 @@ struct WatchmanStartFields: View {
         }
         if !form.reviewRows.isEmpty {
             SheetField(label: WatchmanText.reviewsBlockTitle) { WatchmanReviewFields(form: form) }
+            note(WatchmanText.reviewsCardCaption)
             WatchmanReviewNotes(form: form).font(TypeScale.meta).foregroundStyle(.secondary).padding(.horizontal, Spacing.small)
         } else if let line = form.reviewsUnreadableLine {
             problem(line)

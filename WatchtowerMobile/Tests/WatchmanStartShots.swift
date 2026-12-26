@@ -53,12 +53,17 @@ extension ScreenshotTourTests {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
         func shoot(
-            _ name: String, _ root: AppRoot, target: Int64? = Seed.targetID, _ runner: SessionRunner = .watchman, atEnd: Bool = false
+            _ name: String,
+            _ root: AppRoot,
+            target: Int64? = Seed.targetID,
+            _ runner: SessionRunner = .watchman,
+            task: String = "",
+            atEnd: Bool = false
         ) async throws {
             let target = root.env.workbenchReplica.snapshot.targets.first { $0.id == target }
             try await ScreenshotHost(directory: dir, env: root.env, linking: root.linking).capture(
                 name, Color(.systemGroupedBackground).ignoresSafeArea().sheet(isPresented: .constant(true)) {
-                    StartSessionSheet(workbenchID: DemoSeed.acmeID, target: target, fixed: target != nil, runner: runner) { _ in }
+                    StartSessionSheet(workbenchID: DemoSeed.acmeID, target: target, fixed: target != nil, runner: runner, task: task) { _ in }
                 }, settle: .milliseconds(1_800), startsAtEnd: atEnd)
         }
         func load(_ root: AppRoot, _ stage: Seed.Stage, target: Int64? = Seed.targetID) async throws {
@@ -74,7 +79,7 @@ extension ScreenshotTourTests {
                 BoardTargetDetailView(replica: ready.env.workbenchReplica, writer: ready.env.boardWriter, targetID: Seed.targetID)
             })
         try await shoot("watchman-start-F-me", ready, .me)
-        try await shoot("watchman-start-H-no-target", ready, target: nil)
+        try await shoot("watchman-start-H-no-target", ready, target: nil, task: "Archive closed targets in one tap")
         try await shoot("watchman-start-O-working", ready, target: 440)
         var tower = answeringDrafts(ready.env, reached: false)
         try await shoot("watchman-start-G-goal", ready)

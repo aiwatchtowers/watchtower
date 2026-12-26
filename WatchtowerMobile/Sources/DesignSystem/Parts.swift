@@ -130,7 +130,7 @@ struct StepRowIcon: View {
             case .todo: Image(systemName: "circle").foregroundStyle(.secondary)
             case .failed: Image(systemName: "exclamationmark.circle.fill").foregroundStyle(PhoneTone.red.color)
             case .queued: Image(systemName: "clock").foregroundStyle(.secondary)
-            case .unsure: Image(systemName: "questionmark.circle").foregroundStyle(.secondary)
+            case .unsure: Image(systemName: "questionmark.circle").foregroundStyle(PhoneTone.red.color)
             }
         }
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)

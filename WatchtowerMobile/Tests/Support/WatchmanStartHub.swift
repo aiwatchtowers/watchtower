@@ -31,6 +31,7 @@ final class WatchmanStartHub {
     private(set) var forms: WatchmanStartForms
     /// The board as the phone shows it.
     var targetsGone: Set<Int64> = []
+    var targetsArchived: Set<Int64> = []
     private(set) var records: [Int64: WatchmanSession] = [:]
     private let path: String
     private let inner = InMemoryCloudTransport()
@@ -144,10 +145,10 @@ final class WatchmanStartHub {
     }
 
     /// Watchman's record of a session, as the observation hands it in.
-    func publish(session: Int64 = sessionID, target: Int64 = targetID, armed: Bool, goal: String? = params.goal) throws {
+    func publish(session: Int64 = sessionID, target: Int64 = targetID, armed: Bool, goal: String? = params.goal, reachedAt: Date? = nil) throws {
         records[session] = WatchmanSession(
             sessionID: session, targetID: target, armed: armed, since: armed ? clock.now : nil,
-            goal: goal.map { .init(targetID: target, text: $0, revision: 1, reachedAt: nil, criteria: [], decisions: []) },
+            goal: goal.map { .init(targetID: target, text: $0, revision: 1, reachedAt: reachedAt, criteria: [], decisions: []) },
             merging: .stored(.umbrella), reviews: nil, progress: nil)
         try refresh()
     }
@@ -171,6 +172,10 @@ final class WatchmanStartHub {
     ) throws -> WorkbenchReplicaSnapshot {
         var snapshot = try demoSnapshot(now: clock.now)
         snapshot.targets.removeAll { targetsGone.contains($0.id) }
+        snapshot.targets = try snapshot.targets.map { target in
+            guard targetsArchived.contains(target.id) else { return target }
+            return try mirror(WorkbenchTarget.self, DemoSeed.JSON.target(target.id, workbench: target.workbenchID, ["archived": true]))
+        }
         snapshot.pending = try store.pendingActions()
         snapshot.watchmanSessions = Array(records.values)
         let at = clock.now.addingTimeInterval(-heartbeatAge)
@@ -200,14 +205,39 @@ final class WatchmanStartHub {
         return try XCTUnwrap(try rows().first { $0.id == id })
     }
 
-    /// The board in the replica, `gone` left out.
-    func hydrateBoard(gone: Set<Int64> = []) async throws {
-        targetsGone = gone
+    /// Retry and Dismiss in Not delivered, as `HubSession` does them.
+    func retry(_ row: PendingAction) async throws {
+        try await starter.retryUndelivered(row.id) { [outbox] in try await outbox.retry(id: row.id) }
+        try refresh()
+    }
+
+    func dismiss(_ row: PendingAction) throws {
+        XCTAssertTrue(try starter.dismissing { try store.dismissUndelivered(id: row.id) })
+        try refresh()
+    }
+
+    /// A session's record, by id.
+    struct Session {
+        var id: Int64 = WatchmanStartHub.sessionID
+        var target: Int64?
+        var workbench = DemoSeed.acmeID
+    }
+
+    /// The board in the replica, `gone` left out. Once per hub: a second fetch starts at another cursor.
+    func hydrateBoard(gone: Set<Int64> = [], archived: Set<Int64> = [], sessions: [Session] = []) async throws {
+        (targetsGone, targetsArchived) = (gone, archived)
         let transport = InMemoryCloudTransport()
-        let records = try DemoSeed.workbenchSlices(now: clock.now).compactMap { kind, json -> CloudRecord? in
+        var records = try DemoSeed.workbenchSlices(now: clock.now).compactMap { kind, json -> CloudRecord? in
             guard let id = json["id"] as? Int64, kind == .workbench || kind == .workbenchTarget else { return nil }
             if kind == .workbenchTarget, gone.contains(id) { return nil }
+            var json = json
+            if kind == .workbenchTarget, archived.contains(id) { json["archived"] = true }
             return try DemoSeed.record(kind: kind, id: id, json: json, modifiedAt: clock.now)
+        }
+        for session in sessions {
+            var json = DemoSeed.JSON.session(session.id, workbench: session.workbench, [:])
+            json["target_id"] = session.target
+            records.append(try DemoSeed.record(kind: .terminalSession, id: session.id, json: json, modifiedAt: clock.now))
         }
         try await TestPhone.hub(over: transport).save(records)
         _ = try await ReplicaHydrator(transport: transport, store: store).hydrateOnce()

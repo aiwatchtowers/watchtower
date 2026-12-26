@@ -72,9 +72,11 @@ final class WatchmanStartTests: XCTestCase {
         XCTAssertEqual(form.reviewRows, [.spec, .plan])
         (form.goal, form.criteria) = ("The board exports as CSV", [.init(text: "Tests pass")])
         XCTAssertFalse(model.canStart(hasTask: true), "nobody chose who merges")
+        XCTAssertEqual(model.startCaption(hasTask: true), "Choose who merges on this project.")
         form.mergePick = .umbrella
         form.pickReview(.plan, .me)
         XCTAssertTrue(model.canStart(hasTask: true))
+        XCTAssertNil(model.startCaption(hasTask: true))
         let params = try XCTUnwrap(model.params(brief: nil, uploadIDs: []))
         XCTAssertEqual(params.autoMerge, "umbrella")
         XCTAssertEqual(params.reviews, WatchmanReviewChoices([.spec: .me, .plan: .me]))
@@ -154,7 +156,61 @@ final class WatchmanStartTests: XCTestCase {
         try await poll({ model.isClipped }, "the clipped draft")
         XCTAssertEqual(model.form?.goal, "The board exports")
         XCTAssertEqual(model.form?.draftedFrom, WatchmanStartHub.targetID)
-        XCTAssertEqual(Text.clippedDraft, "Drafted from the first part of the text")
+        XCTAssertEqual(model.draftNote, "Drafted from the first part of the text")
+        model.draftTapped(text: nil)
+        XCTAssertNil(model.draftNote, "gone with the next draft")
+    }
+
+    /// A kept start fills the fields; the goal's revision is asked for, and its goal is reached: nothing stands empty.
+    func testReachedGoalUnderFilledFieldsSaysNothing() async throws {
+        let hub = try await WatchmanStartHub()
+        let model = model(hub)
+        var params = WatchmanStartHub.params
+        params.revision = 2
+        model.fill(from: params)
+        model.show()
+        try await answer(hub, try await sentDraft(hub), revision: 3, reached: true)
+        try await poll({ !model.isDrafting }, "the revision")
+        XCTAssertEqual(model.form?.goal, params.goal)
+        XCTAssertFalse(model.isReached, "'Write a new one.' over a goal that is written")
+    }
+
+    /// While Watchman cannot be chosen nothing is asked for on its behalf; once it can, the draft is.
+    func testABlockedFormAsksForNoDraft() async throws {
+        let hub = try await WatchmanStartHub()
+        let fresh = model(hub)
+        fresh.holdsDrafts = true
+        fresh.show()
+        XCTAssertFalse(fresh.isDrafting)
+        // A refusal that needs the goal's revision again, seen meanwhile.
+        let refused = model(hub)
+        refused.holdsDrafts = true
+        let row = try await hub.start()
+        try await hub.answer(row, .failed, code: "stale", reason: .conflict, message: "Stale")
+        XCTAssertTrue(refused.refused(try hub.row()))
+        XCTAssertFalse(refused.isDrafting)
+        XCTAssertEqual(try hub.rows(.watchmanStartDraft), [])
+
+        for model in [fresh, refused] {
+            model.holdsDrafts = false
+            model.show()
+            XCTAssertTrue(model.isDrafting)
+        }
+        try await poll({ (try? hub.rows(.watchmanStartDraft).count) == 2 }, "one draft each")
+    }
+
+    /// The tower no longer has them: a next start with the same ids would be refused as well.
+    func testMissingImagesAreNotSentAgain() async throws {
+        let hub = try await WatchmanStartHub()
+        let model = model(hub)
+        var params = WatchmanStartHub.params
+        params.uploadIDs = ["a", "b"]
+        let row = try await hub.start(params: params)
+        try await hub.answer(row, .failed, reason: .attachmentMissing, message: "Images missing")
+        XCTAssertTrue(model.refused(try hub.row()))
+        XCTAssertEqual(model.kept?.uploadIDs ?? [], [])
+        XCTAssertEqual(model.refusedUploads, ["a", "b"])
+        XCTAssertEqual(model.params(brief: "x", uploadIDs: ["a", "b", "c"])?.uploadIDs, ["c"], "the strip still holds them")
     }
 
     func testDraftKeepsTypedFields() async throws {

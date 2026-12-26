@@ -75,6 +75,8 @@ final class WatchmanStartModel {
     /// The target's goal is reached: the form starts empty and drafts only on the owner's tap.
     private(set) var isReached = false
     private(set) var isClipped = false
+    /// The line under a drafted goal.
+    var draftNote: String? { isClipped ? WatchmanPhoneText.clippedDraft : nil }
     /// Why the tower did not start it; the form keeps what was typed.
     private(set) var refusal: String?
 
@@ -95,6 +97,12 @@ final class WatchmanStartModel {
     @ObservationIgnored private var waitingRefusal: PendingAction?
     /// A target's goal is asked for once, when the form first shows.
     @ObservationIgnored private var hasAsked = false
+    /// Watchman is not chosen, or something blocks it: no draft goes out by itself until `show()` without it.
+    @ObservationIgnored var holdsDrafts = false
+    /// A refusal seen while `holdsDrafts` needs the goal's revision asked for again.
+    @ObservationIgnored private var mustAsk = false
+    /// Images the tower said it no longer has: they are never sent again from this form.
+    @ObservationIgnored private(set) var refusedUploads: Set<String> = []
     @ObservationIgnored private var isOpen = true
     /// The target's goal was reached when last asked about: every later tap drafts a new one, the second one too.
     @ObservationIgnored private var mayRedraft = false
@@ -142,9 +150,10 @@ final class WatchmanStartModel {
     /// The sheet shows Watchman's fields: a target's goal is asked for by itself, once. A kept start fills them already;
     /// then only a goal the target had is asked for, to learn its revision now.
     func show() {
-        guard form != nil, !hasAsked, let targetID, targetID > 0 else { return }
-        hasAsked = true
-        if let kept, kept.revision == 0 { return }
+        guard form != nil, !holdsDrafts, !hasAsked || mustAsk, let targetID, targetID > 0 else { return }
+        let isWanted = mustAsk || kept?.revision != 0
+        (hasAsked, mustAsk) = (true, false)
+        guard isWanted else { return }
         ask(text: nil, redraft: false)
     }
 
@@ -154,7 +163,7 @@ final class WatchmanStartModel {
         drop()
         self.targetID = targetID
         (kept, refusal, refusedRow, waitingRefusal) = (nil, nil, nil, nil)
-        (isReached, mayRedraft, isClipped, hasAsked) = (false, false, false, false)
+        (isReached, mayRedraft, isClipped, hasAsked, mustAsk) = (false, false, false, false, false)
         makeForm()
     }
 
@@ -162,7 +171,8 @@ final class WatchmanStartModel {
     func fill(from params: WatchmanStartParams) {
         drop()
         kept = params
-        (refusal, isReached, mayRedraft, isClipped, hasAsked) = (nil, false, false, false, false)
+        (isReached, mayRedraft, isClipped, hasAsked, mustAsk) = (false, false, false, false, false)
+        refusal = nil
         makeForm()
     }
 
@@ -224,7 +234,9 @@ final class WatchmanStartModel {
         limit?.cancel()
         guard let answer = WatchmanStartDraft.decode(action.result) else { return fail(request.id) }
         self.request = nil
-        isReached = answer.reached
+        // Over fields a kept start filled, "Write a new one." has nothing to say.
+        let typed = form.map { [$0.goal] + $0.criteria.map(\.text) } ?? []
+        isReached = answer.reached && typed.allSatisfy { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         mayRedraft = mayRedraft || answer.reached
         isClipped = answer.clipped
         form?.apply(answer)
@@ -249,7 +261,10 @@ final class WatchmanStartModel {
               var params = try? WatchmanStartParams(wireParams: row.action.params)
         else { return false }
         // Images the tower no longer has would refuse every next start as well.
-        if row.reason == .attachmentMissing { params.uploadIDs = [] }
+        if row.reason == .attachmentMissing {
+            refusedUploads.formUnion(params.uploadIDs)
+            params.uploadIDs = []
+        }
         drop()
         kept = params
         guard setup != nil else {
@@ -262,7 +277,8 @@ final class WatchmanStartModel {
         makeForm()
         hasAsked = true
         guard targetID != nil, isStale || params.revision > 0 else { return true }
-        ask(text: nil, redraft: false)
+        mustAsk = true
+        show()
         return true
     }
 
@@ -277,11 +293,12 @@ final class WatchmanStartModel {
     func startCaption(hasTask: Bool) -> String? {
         guard let form else { return setupUnreadable ? nil : WatchmanPhoneText.waitingForSetup }
         if !form.isFilled { return WatchmanPhoneText.needsGoalAndCriterion }
+        if form.asksMerging, form.mergePick == nil { return WatchmanPhoneText.chooseMerging }
         return targetID == nil && !hasTask ? SessionStartText.describeTask : nil
     }
 
     func params(brief: String?, uploadIDs: [String]) -> WatchmanStartParams? {
-        form?.startParams(workbenchID: workbenchID, brief: brief, uploadIDs: uploadIDs)
+        form?.startParams(workbenchID: workbenchID, brief: brief, uploadIDs: uploadIDs.filter { !refusedUploads.contains($0) })
     }
 
     /// The sheet is gone: nothing that comes later is taken.

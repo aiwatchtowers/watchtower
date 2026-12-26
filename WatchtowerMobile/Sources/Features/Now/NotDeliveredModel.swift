@@ -205,6 +205,7 @@ struct NotDeliveredModel {
     static let dismissAllTitle = "Dismiss All"
     static let dismissTitle = "Dismiss"
     static let lockedRetryError = "Unlock your iPhone to retry."
+    static let startOnItsWayError = "A start is already on its way."
     static let otherRetryError = "Couldn't retry. Try again."
     static let dismissErrorText = "Couldn't dismiss. Try again."
 
@@ -305,11 +306,12 @@ struct NotDeliveredModel {
         rows.count == 1 ? "Dismiss 1 action? It won't be sent." : "Dismiss \(rows.count) actions? They won't be sent."
     }
 
-    /// A failed Retry's message: the keychain locked, or anything else.
+    /// A failed Retry's message: the keychain locked, another start on its way, or anything else.
     static func retryErrorText(_ error: Error) -> String {
         if case KeyStoreError.locked? = error as? KeyStoreError {
             return lockedRetryError
         }
+        if error as? StartRetryError == .onItsWay { return startOnItsWayError }
         return otherRetryError
     }
 

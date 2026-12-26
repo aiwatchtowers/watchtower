@@ -1676,21 +1676,22 @@ final class HubSession {
     }
 
     /// Retry on a failed or Not delivered action: a new action with its kind, entity and params at the end of the
-    /// queue, then the old row's Dismiss.
+    /// queue, then the old row's Dismiss. A start of a session goes by `SessionStarter`'s rule: never a second one
+    /// beside one on its way (`StartRetryError`).
     func retry(actionID: String) async throws {
-        _ = try await outbox.retry(id: actionID)
+        try await sessionStarts.retryUndelivered(actionID) { [outbox] in try await outbox.retry(id: actionID) }
     }
 
     /// Dismiss on one Not delivered row (one without Retry): only while it is still Not delivered — a row the
     /// hub's late echo settled keeps its answer, and a row gone already is a no-op (both false).
     @discardableResult
     func dismissUndelivered(actionID: String) throws -> Bool {
-        try store.dismissUndelivered(id: actionID)
+        try sessionStarts.dismissing { try store.dismissUndelivered(id: actionID) }
     }
 
     /// Dismiss All on the Not delivered list.
     func dismissAllUndelivered() throws {
-        try store.dismissAllUndelivered()
+        _ = try sessionStarts.dismissing { try store.dismissAllUndelivered() }
     }
 
     /// The transport the link flow writes this phone's hello and `device`

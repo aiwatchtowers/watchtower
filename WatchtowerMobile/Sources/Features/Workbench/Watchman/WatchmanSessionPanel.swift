@@ -94,7 +94,7 @@ private struct WatchmanStateChipView: View {
             .foregroundStyle(chip.tone == .waitingForYou ? SectionHeader.titleBadgeInk(on: chip.tone) : .white)
             .padding(.horizontal, Spacing.regular)
             .padding(.vertical, Spacing.tight)
-            .background(chip.tone.color, in: Capsule())
+            .background(SectionHeader.titleBadgeFill(chip.tone), in: Capsule())
     }
 }
 

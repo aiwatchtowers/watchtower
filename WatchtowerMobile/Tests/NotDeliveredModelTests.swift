@@ -311,6 +311,48 @@ final class NotDeliveredDismissTests: XCTestCase {
         XCTAssertEqual(row.errorMessage, "refused")
     }
 
+    /// The list's Retry and Dismiss on a start of a session reach the starter: never a second start, and an open start
+    /// sheet follows (#3675).
+    func testAStartsRetryAndDismissReachTheStarter() async throws {
+        let bed = try await Bed.make(self, on: .cloudKit)
+        let session = try await bed.orderedSession()
+        let starter = session.sessionStarts
+        let subject = StartSubject.untargeted(workbenchID: DemoSeed.acmeID)
+        func undeliveredStart() async throws -> String {
+            await starter.startWatchman(subject, params: WatchmanStartHub.params)
+            let id = try XCTUnwrap(starter.watchmanAttempts[subject]?.actionID)
+            _ = try? await session.outbox.flush()
+            try session.store.markUndelivered(actionIDs: [id], reason: .noAnswer, message: "No answer")
+            return id
+        }
+        let first = try await undeliveredStart()
+        try await session.retry(actionID: first)
+        let second = try XCTUnwrap(starter.watchmanAttempts[subject]?.actionID)
+        XCTAssertNotEqual(second, first, "the sheet follows the new action")
+        _ = try? await session.outbox.flush()
+        try session.store.markUndelivered(actionIDs: [second], reason: .noAnswer, message: "No answer")
+
+        let ordinary = SessionStartParams(
+            workbenchID: DemoSeed.acmeID, mode: .new, planFirst: false, bringForward: false, brief: "Fix the header")
+        let other = try await session.outbox.enqueue(
+            kind: .sessionStart, entityRecordName: nil, params: try ordinary.wireParams())
+        do {
+            try await session.retry(actionID: second)
+            XCTFail("a second start was sent")
+        } catch {
+            XCTAssertEqual(NotDeliveredModel.retryErrorText(error), "A start is already on its way.")
+        }
+        XCTAssertEqual(Set(try session.store.pendingActions().map(\.id)), [second, other])
+
+        XCTAssertTrue(try session.dismissUndelivered(actionID: second))
+        XCTAssertNil(starter.watchmanAttempts[subject], "the form is back")
+        try session.store.settleFailedAction(id: other, errorMessage: "refused", reason: .conflict, result: nil)
+        XCTAssertTrue(try session.store.dismissAction(id: other), "nothing is on its way")
+        _ = try await undeliveredStart()
+        try session.dismissAllUndelivered()
+        XCTAssertNil(starter.watchmanAttempts[subject])
+    }
+
     func testAFailedDismissKeepsTheRowWithTheError() async throws {
         let bed = try await Bed.make(self, on: .cloudKit)
         let (session, ids) = try await listed(bed)

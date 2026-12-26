@@ -138,7 +138,7 @@ struct SessionScreenContent: View {
         let kept = session.flatMap {
             env.sessionStarts.keptWatchmanStart(forSession: sessionID, target: $0.targetID, workbench: $0.workbenchID)
         }
-        model.openHandOver(targetText: targetText, kept: kept.flatMap { try? WatchmanStartParams(wireParams: $0.action.params) })
+        env.sessionStarts.openHandOver(model, filledFrom: kept, targetText: targetText)
     }
 
     private func reached(_ action: WatchmanReachedCard.Action) {

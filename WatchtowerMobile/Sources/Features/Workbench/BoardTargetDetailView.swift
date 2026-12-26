@@ -101,8 +101,15 @@ struct BoardTargetDetailView: View {
                 BottomActionBar {
                     // Side by side; stacked when a large text size does not fit both.
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: Spacing.regular) { startButtons }
-                        VStack(spacing: Spacing.regular) { startButtons }
+                        // Equal shares would wrap the longer label.
+                        HStack(spacing: Spacing.regular) {
+                            sessionButton.lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                            watchmanButton.lineLimit(1)
+                        }
+                        VStack(spacing: Spacing.regular) {
+                            sessionButton
+                            watchmanButton
+                        }
                     }
                 }
             }
@@ -127,8 +134,11 @@ struct BoardTargetDetailView: View {
         var id: SessionRunner { runner }
     }
 
-    @ViewBuilder private var startButtons: some View {
+    private var sessionButton: some View {
         Button("Work on it in a session") { starting = StartingRunner(runner: .me) }.buttonStyle(SecondaryActionStyle())
+    }
+
+    private var watchmanButton: some View {
         WatchmanActionButton(title: WatchmanPhoneText.watchmanAccessibility) { starting = StartingRunner(runner: .watchman) }
     }
 

@@ -82,8 +82,10 @@ struct WatchmanStartProgress: Equatable {
         var session: Int64?
         var warning: String?
         if case let .handedOver(id, _, text) = outcome { (session, warning) = (id, text) }
+        // Armed, or done so fast that the armed record was never seen. The goal alone is no hand-over.
         let isShown = records.contains {
-            $0.sessionID == session && ($0.armed || $0.goal?.text == attempt.params.goal)
+            $0.sessionID == session
+                && ($0.armed || ($0.goal?.reachedAt != nil && $0.goal?.text == attempt.params.goal))
         }
         let phase: Phase = if let session, isShown {
             .working(session: session)
@@ -222,6 +224,23 @@ struct WatchmanStartProgress: Equatable {
         if case .notHanded(_, _, _, true) = phase { true } else { false }
     }
 
+    /// What the purple button does. Never a second start while the session of the first one may run.
+    enum Retry: Equatable {
+        /// The same hand-over again, from this row.
+        case handOver(PendingAction)
+        /// The hand-over sheet of the session, filled.
+        case filledSheet(session: Int64)
+        /// The session is over: the start form, filled.
+        case newStart
+    }
+
+    var retry: Retry? {
+        if offersNewStart { return .newStart }
+        if opensSheet { return sessionID.map { .filledSheet(session: $0) } }
+        guard case .notHanded = phase else { return nil }
+        return row.map { .handOver($0) }
+    }
+
     /// The tower's reason of a hand-over it refused.
     var reason: String? {
         if case let .notHanded(_, reason, _, _) = phase { reason } else { nil }
@@ -316,8 +335,8 @@ struct WatchmanStartProgress: Equatable {
         steps.compactMap { step in
             switch step.state {
             case .done, .current: ToneUse(element: "watchman start step \(step.title)", tone: .green, role: .progress)
-            case .failed: ToneUse(element: "watchman start failure", tone: .red, role: .status)
-            case .queued, .waiting, .todo, .unsure: nil
+            case .failed, .unsure: ToneUse(element: "watchman start failure", tone: .red, role: .status)
+            case .queued, .waiting, .todo: nil
             }
         }
     }

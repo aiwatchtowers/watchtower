@@ -36,6 +36,21 @@ enum StartSubject: Hashable {
         Self(watchman: action) == self
     }
 
+    /// What a start of either kind was sent on; nil for another kind or unreadable params.
+    init?(start action: ActionRequestPayload) {
+        guard action.kind == .sessionStart else {
+            self.init(watchman: action)
+            return
+        }
+        if let entity = action.entityID {
+            guard let id = Int64(entity) else { return nil }
+            self = .target(id)
+        } else {
+            guard let params = try? SessionStartParams(wireParams: action.params) else { return nil }
+            self = .untargeted(workbenchID: params.workbenchID)
+        }
+    }
+
     /// What a `watchman_start` was sent on; nil for another kind or unreadable params.
     init?(watchman action: ActionRequestPayload) {
         guard action.kind == .watchmanStart else { return nil }
@@ -107,9 +122,16 @@ enum WatchmanKept {
     /// and shows none is still loading, and no kept start moves off a target for that.
     static func board(_ workbenchID: Int64, workbench: Workbench?, targets: [WorkbenchTarget]) -> Set<Int64>? {
         guard let workbench else { return nil }
-        let ids = Set(targets.filter { $0.workbenchID == workbenchID }.map(\.id))
-        return ids.isEmpty && workbench.openTargets + workbench.doneTargets > 0 ? nil : ids
+        let own = targets.filter { $0.workbenchID == workbenchID }
+        if own.isEmpty, workbench.openTargets + workbench.doneTargets > 0 { return nil }
+        return Set(own.filter { !$0.archived }.map(\.id))
     }
+}
+
+/// Why Retry on a Not delivered start sent nothing.
+enum StartRetryError: Error, Equatable {
+    /// A start of either kind on the same subject is on its way: a second one would run a second session.
+    case onItsWay
 }
 
 /// One start the phone sent this run (`session_start`), as far as the Mac
@@ -187,6 +209,9 @@ final class SessionStarter {
     /// Keys (`BoardWriter.key`) of the sends still waiting for the outbox.
     var inFlight: Set<String> { sendGuard.inFlight }
 
+    /// Session id → the kept start (action id) that last filled its hand-over sheet: that hand-over settles it, whatever
+    /// goal the owner sent. Not kept over a relaunch: then only the same goal settles a start nobody named.
+    @ObservationIgnored private var filledSheets: [Int64: String] = [:]
     @ObservationIgnored private let sendGuard = SendGuard()
     @ObservationIgnored private let enqueue: Enqueue
     @ObservationIgnored private let remove: (String) throws -> Void
@@ -200,6 +225,8 @@ final class SessionStarter {
     @ObservationIgnored private let allRows: () throws -> [PendingAction]
     /// `WatchmanKept.board` as the replica holds it.
     @ObservationIgnored private let board: (Int64) -> Set<Int64>?
+    /// The workbench of a session the replica holds.
+    @ObservationIgnored private let sessionWorkbench: (Int64) -> Int64?
     /// Stamps an applied echo (`StartAttempt.appliedAt`).
     @ObservationIgnored private let now: () -> Date
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "SessionStarter")
@@ -212,6 +239,7 @@ final class SessionStarter {
         targetSessions: @escaping (Int64) -> [TerminalSessionState] = { _ in [] },
         allRows: @escaping () throws -> [PendingAction] = { [] },
         board: @escaping (Int64) -> Set<Int64>? = { _ in nil },
+        sessionWorkbench: @escaping (Int64) -> Int64? = { _ in nil },
         now: @escaping () -> Date = { Date() }
     ) {
         self.enqueue = enqueue
@@ -221,6 +249,7 @@ final class SessionStarter {
         self.targetSessions = targetSessions
         self.allRows = allRows
         self.board = board
+        self.sessionWorkbench = sessionWorkbench
         self.now = now
     }
 
@@ -275,6 +304,18 @@ final class SessionStarter {
                     return nil
                 }
             },
+            sessionWorkbench: { sessionID in
+                do {
+                    let payloads = try store.reader.read { db in try store.payloads(of: .terminalSession, from: db) }
+                    return payloads
+                        .compactMap { try? TerminalSessionState.decode(payload: $0) }
+                        .first { $0.id == sessionID }?.workbenchID
+                } catch {
+                    // Read as not known: `settleKept` says what that means.
+                    logger.warning("session record not read: \(error.localizedDescription, privacy: .public)")
+                    return nil
+                }
+            },
             now: now
         )
     }
@@ -315,15 +356,16 @@ final class SessionStarter {
     }
 
     /// Asks the Mac to start (or, with `open_existing`, resume) a session
-    /// on the target; nothing (false) while a start for it is on its way.
-    /// Once it is queued, the target's older refused starts go, so the
-    /// sheet follows the new one.
+    /// on the target; nothing (false) while a start of either kind for it is
+    /// on its way. Once it is queued, the target's older refused starts go,
+    /// so the sheet follows the new one, and so do its Watchman starts the
+    /// tower never answered: their Retry would run a second session.
     @discardableResult
     func start(targetID: Int64, params: SessionStartParams) async throws -> Bool {
-        guard try !hasUnansweredStart(on: .target(targetID), kinds: [.watchmanStart]) else { return false }
+        guard try !hasUnansweredStart(on: .target(targetID)) else { return false }
         let entity = Self.targetRecordName(targetID)
         let wire = try params.wireParams()
-        let stale = try failedRows(.sessionStart, entity)
+        let stale = try failedRows(.sessionStart, entity) + neverAnswered(on: .target(targetID))
         // Read before the send: whatever lands after it may already be the
         // Mac's work on this start.
         let baseline = Self.byID(targetSessions(targetID))
@@ -333,9 +375,7 @@ final class SessionStarter {
         }
         guard sent, let actionID else { return false }
         attempts[targetID] = StartAttempt(actionID: actionID, targetID: targetID, params: params, baseline: baseline)
-        for id in stale {
-            try remove(id)
-        }
+        removeReplaced(stale)
         return true
     }
 
@@ -345,18 +385,17 @@ final class SessionStarter {
     @discardableResult
     func startUntargeted(params: SessionStartParams) async throws -> Bool {
         let workbenchID = params.workbenchID
-        guard try !hasUnansweredStart(on: .untargeted(workbenchID: workbenchID), kinds: [.watchmanStart]) else { return false }
+        let subject = StartSubject.untargeted(workbenchID: workbenchID)
+        guard try !hasUnansweredStart(on: subject) else { return false }
         let wire = try params.wireParams()
-        let stale = try failedUntargeted(workbenchID)
+        let stale = try failedUntargeted(workbenchID) + neverAnswered(on: subject)
         var actionID: String?
-        let sent = try await sendGuard.run(Self.startKey(.untargeted(workbenchID: workbenchID))) {
+        let sent = try await sendGuard.run(Self.startKey(subject)) {
             actionID = try await enqueue(.sessionStart, nil, wire)
         }
         guard sent, let actionID else { return false }
         untargetedAttempts[workbenchID] = StartAttempt(actionID: actionID, targetID: nil, params: params)
-        for id in stale {
-            try remove(id)
-        }
+        removeReplaced(stale)
         return true
     }
 
@@ -371,10 +410,98 @@ final class SessionStarter {
         return try await start(targetID: targetID, params: params)
     }
 
+    /// Retry on a Not delivered row: `resend` queues it again under a new id (nil: that one is already on its way). A
+    /// start of either kind goes under the same rule as a new start: one per subject, and the older failed ones it replaces go. Two
+    /// quick taps, on one row or on two of the same subject, send one.
+    func retryUndelivered(_ rowID: String, resend: () async throws -> String?) async throws {
+        guard let row = try allRows().first(where: { $0.id == rowID }), let subject = StartSubject(start: row.action) else {
+            _ = try await resend()
+            return
+        }
+        guard try !hasUnansweredStart(on: subject) else { throw StartRetryError.onItsWay }
+        let stale = try neverAnswered(on: subject)
+        var actionID: String?
+        guard try await sendGuard.run(Self.startKey(subject), { actionID = try await resend() }) else {
+            throw StartRetryError.onItsWay
+        }
+        guard let actionID else { return }
+        follow(actionID, as: row.action, on: subject)
+        removeReplaced(stale.filter { $0 != row.id })
+    }
+
+    /// The sheet of `subject` follows `actionID`, a start with the params of `action`.
+    private func follow(_ actionID: String, as action: ActionRequestPayload, on subject: StartSubject) {
+        if action.kind == .watchmanStart {
+            guard let params = try? WatchmanStartParams(wireParams: action.params) else { return }
+            watchmanAttempts[subject] = WatchmanStartAttempt(actionID: actionID, params: params)
+            return
+        }
+        guard let params = try? SessionStartParams(wireParams: action.params) else { return }
+        switch subject {
+        case let .target(id):
+            attempts[id] = StartAttempt(
+                actionID: actionID, targetID: id, params: params, baseline: Self.byID(targetSessions(id)))
+        case let .untargeted(workbenchID):
+            untargetedAttempts[workbenchID] = StartAttempt(actionID: actionID, targetID: nil, params: params)
+        }
+    }
+
+    /// Dismiss in Not delivered: a sheet that follows a row `body` removed goes back to its form.
+    func dismissing<T>(_ body: () throws -> T) rethrows -> T {
+        let failed = Set(readRows().filter { $0.state == .failed }.map(\.id))
+        let result = try body()
+        // Not read: the sheet waits for its row as before.
+        if let left = try? allRows() { forget(failed.subtracting(left.map(\.id))) }
+        return result
+    }
+
+    /// No sheet waits for these removed rows. One the tower applied keeps its outcome.
+    private func forget(_ ids: Set<String>) {
+        attempts = attempts.filter { $0.value.applied || !ids.contains($0.value.actionID) }
+        untargetedAttempts = untargetedAttempts.filter { $0.value.applied || !ids.contains($0.value.actionID) }
+        watchmanAttempts = watchmanAttempts.filter { $0.value.outcome != nil || !ids.contains($0.value.actionID) }
+    }
+
+    /// The failed starts of either kind on `subject` the tower never answered. A kept one (screens L, Q, R) is not of
+    /// them.
+    private func neverAnswered(on subject: StartSubject) throws -> [String] {
+        try allRows()
+            .filter { Self.isNeverAnswered($0) && StartSubject(start: $0.action) == subject }
+            .map(\.id)
+    }
+
+    private static func isNeverAnswered(_ row: PendingAction) -> Bool {
+        row.state == .failed && !row.hubAnswered && !WatchmanKept.isKept(row)
+    }
+
+    /// The new start is queued: a row it replaces that stays is no failure of the start. `receiveApplied` tries again.
+    private func removeReplaced(_ ids: [String]) {
+        for id in Set(ids) {
+            do {
+                try remove(id)
+            } catch {
+                Self.logger.warning("replaced start not removed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        forget(Set(ids))
+    }
+
+    /// The tower ran `action`: starts from before it that never reached the tower go. `start` removes them when it
+    /// queues the new one; this is for an app killed between the two.
+    private func removeOvertaken(by action: ActionRequestPayload) {
+        guard let subject = StartSubject(start: action) else { return }
+        let overtaken = readRows().filter { row in
+            Self.isNeverAnswered(row) && row.id != action.id && row.action.createdAt < action.createdAt
+                && StartSubject(start: row.action) == subject
+        }
+        removeReplaced(overtaken.map(\.id))
+    }
+
     /// An `applied` echo of a start: keeps its session id. One this run did
     /// not send (sent before a relaunch) is followed too. A close's goes to
     /// `receiveClose`. Other kinds are not ours.
     func receiveApplied(_ action: ActionRequestPayload) {
+        removeOvertaken(by: action)
         if action.kind == .sessionClose { return receiveClose(action) }
         if action.kind == .watchmanStart { return receiveWatchmanApplied(action) }
         if action.kind == .watchmanHandOver { return receiveHandOverApplied(action) }
@@ -445,29 +572,26 @@ final class SessionStarter {
         try allRows().filter { subject.matchesWatchman($0.action) }
     }
 
-    /// A start of one of `kinds` on `subject` the tower has not finished answering.
-    private func hasUnansweredStart(on subject: StartSubject, kinds: Set<ActionKind>) throws -> Bool {
-        try allRows().contains { row in
-            guard row.state == .pending, kinds.contains(row.action.kind) else { return false }
-            return subject.matchesWatchman(row.action) || subject.matches(row.action, entityRecordName: row.entityRecordName)
-        }
+    /// A start of either kind on `subject` the tower has not finished answering.
+    private func hasUnansweredStart(on subject: StartSubject) throws -> Bool {
+        try allRows().contains { $0.state == .pending && StartSubject(start: $0.action) == subject }
     }
 
     /// Asks the tower to start a session and hand it to Watchman; nothing while a start of either kind on `subject` is
     /// on its way. Once it is queued, `subject`'s own older failed Watchman starts go, kept ones too: this one replaces
-    /// them. A failure to queue it is `watchmanSendError`.
+    /// them. Ordinary starts the tower never answered go too. A failure to queue it is `watchmanSendError`.
     func startWatchman(_ subject: StartSubject, params: WatchmanStartParams) async {
         do {
-            guard try !hasUnansweredStart(on: subject, kinds: [.sessionStart, .watchmanStart]) else { return }
+            guard try !hasUnansweredStart(on: subject) else { return }
             let wire = try params.wireParams()
-            let stale = try watchmanRows(on: subject).filter { $0.state == .failed }.map(\.id)
+            let stale = try watchmanRows(on: subject).filter { $0.state == .failed }.map(\.id) + neverAnswered(on: subject)
             var actionID: String?
             let sent = try await sendGuard.run(Self.startKey(subject)) {
                 actionID = try await enqueue(.watchmanStart, subject.entityRecordName, wire)
             }
             guard sent, let actionID else { return }
             watchmanAttempts[subject] = WatchmanStartAttempt(actionID: actionID, params: params)
-            for id in stale { try remove(id) }
+            removeReplaced(stale)
         } catch {
             watchmanSendError = BoardWriteText.sendError(error)
         }
@@ -533,12 +657,15 @@ final class SessionStarter {
             actionID: action.id, params: params, outcome: WatchmanStartOutcome(applied: action), appliedAt: now())
     }
 
-    /// A hand-over the tower applied settles the kept start of its session, or the one that filled its sheet when the
-    /// tower never named the session.
+    /// A hand-over the tower applied settles the kept start of its session, or the one that filled its sheet, or the one
+    /// it matches when the tower never named the session (`isNamed`).
     private func receiveHandOverApplied(_ action: ActionRequestPayload) {
         guard let session = action.entityID.flatMap(Int64.init) else { return }
         let params = try? WatchmanHandOverParams(wireParams: action.params)
-        settleKept(session: session, target: params?.targetID, goal: params?.goal, warning: Self.warning(action))
+        settleKept(
+            session: session, target: params?.targetID, goal: params?.goal, filledBy: filledSheets[session],
+            warning: Self.warning(action))
+        filledSheets[session] = nil
     }
 
     private static func warning(_ action: ActionRequestPayload) -> String? {
@@ -549,21 +676,20 @@ final class SessionStarter {
     /// done.
     func receive(watchmanSessions records: some Sequence<WatchmanSession>) {
         for record in records where record.armed {
-            settleKept(session: record.sessionID, target: record.targetID, goal: record.goal?.text, warning: nil)
+            settleKept(session: record.sessionID, target: record.targetID, goal: record.goal?.text, filledBy: nil, warning: nil)
         }
     }
 
-    /// `goal` tells whether a session is the one of a start the tower never named: the same target and the same goal.
-    private func settleKept(session: Int64, target: Int64?, goal: String?, warning: String?) {
+    private func settleKept(session: Int64, target: Int64?, goal: String?, filledBy: String?, warning: String?) {
         for row in readRows() where WatchmanKept.isKept(row) {
             guard let subject = StartSubject(watchman: row.action),
                   let params = try? WatchmanStartParams(wireParams: row.action.params)
             else { continue }
             if let own = WatchmanKept.session(row) {
                 guard own == session else { continue }
-            } else {
-                guard goal == params.goal else { continue }
-                if case let .target(id) = subject, id != target { continue }
+            } else if row.id != filledBy {
+                guard goal == params.goal, isSamePlace(session: session, target: target, as: subject, in: params.workbenchID)
+                else { continue }
             }
             do {
                 try remove(row.id)
@@ -576,6 +702,23 @@ final class SessionStarter {
             watchmanAttempts[subject] = WatchmanStartAttempt(
                 actionID: row.id, params: params,
                 outcome: .handedOver(session: session, target: target ?? 0, warning: warning), appliedAt: now())
+        }
+    }
+
+    /// Opens `model`'s hand-over sheet, filled from the kept start `row`: the hand-over sent from it settles that start.
+    func openHandOver(_ model: WatchmanSessionViewModel, filledFrom row: PendingAction?, targetText: String) {
+        guard model.canHandOver else { return }
+        model.openHandOver(targetText: targetText, kept: row.flatMap { try? WatchmanStartParams(wireParams: $0.action.params) })
+        filledSheets[model.sessionID] = row?.id
+    }
+
+    /// Whether a session with `target` may be the one of a start on `subject` that nobody named: the same target, and the
+    /// same workbench. A session the phone has no record of is told by its target alone; without one it is not told.
+    private func isSamePlace(session: Int64, target: Int64?, as subject: StartSubject, in workbenchID: Int64) -> Bool {
+        let workbench = sessionWorkbench(session)
+        switch subject {
+        case let .target(id): return id == target && (workbench == nil || workbench == workbenchID)
+        case .untargeted: return workbench == workbenchID
         }
     }
 

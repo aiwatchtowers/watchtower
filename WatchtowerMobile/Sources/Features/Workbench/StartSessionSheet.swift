@@ -44,6 +44,7 @@ struct StartSessionSheet: View {
         target: WorkbenchTarget?,
         fixed: Bool,
         runner: SessionRunner = .me,
+        task: String = "",
         onOpenSession: @escaping (Int64) -> Void
     ) {
         self.workbenchID = workbenchID
@@ -52,7 +53,9 @@ struct StartSessionSheet: View {
         _runner = State(initialValue: runner)
         self.onOpenSession = onOpenSession
         // The header's New session is New Session on the Mac: no target.
-        _draft = State(initialValue: StartSessionDraft(target: target, untargeted: !fixed && target == nil))
+        var draft = StartSessionDraft(target: target, untargeted: !fixed && target == nil)
+        if !task.isEmpty { draft.brief = task }
+        _draft = State(initialValue: draft)
     }
 
     private var starter: SessionStarter { env.sessionStarts }
@@ -116,13 +119,15 @@ struct StartSessionSheet: View {
             if images == nil { images = env.activeSession.stagedImages(workbenchID: workbenchID) }
             if watchman == nil { watchman = env.watchmanStartForms.make(workbenchID: workbenchID, targetID: draft.targetID) }
             // The rows are read before the form is told to draft: a kept start fills it.
+            watchman?.holdsDrafts = !showsWatchman
             follow(env.workbenchReplica.snapshot.pending)
-            if runner == .watchman { watchman?.show() }
+            updateShown()
         }
         .onChange(of: env.workbenchReplica.snapshot.pending) { _, rows in follow(rows) }
-        .onChange(of: runner) { if runner == .watchman { watchman?.show() } }
+        // Chosen, or the tower lifted what blocked it.
+        .onChange(of: showsWatchman) { updateShown() }
         // The project's settings came after the sheet opened.
-        .onChange(of: watchman?.form == nil) { if runner == .watchman { watchman?.show() } }
+        .onChange(of: watchman?.form == nil) { updateShown() }
         .onChange(of: draft.targetID) { retarget() }
         .onChange(of: draft.brief) { _, text in watchman?.textChanged(text) }
         // Cancelled, swiped away or done: the images go with the draft.
@@ -318,7 +323,7 @@ struct StartSessionSheet: View {
                     Button("Open it") { openIt(model) }
                         .buttonStyle(ProminentActionStyle())
                         .disabled(!existing.isLive && !model.canStart)
-                        .accessibilityHint(existing.isLive ? "Opens the running session" : "Resumes the session on the tower")
+                        .accessibilityHint(Self.openItHint(existing))
                     secondaryButton("Start a new one") { start(.new, model) }
                         .disabled(!model.canStart)
                 } else {
@@ -389,6 +394,10 @@ struct StartSessionSheet: View {
         }
         .background(Color(.systemBackground))
         .safeAreaInset(edge: .bottom, spacing: 0) { progressButtons(progress, model) }
+    }
+
+    fileprivate static func openItHint(_ existing: StartSessionFormModel.ExistingSession) -> String {
+        existing.isLive ? "Opens the running session" : "Resumes the session on the tower"
     }
 
     private static func stepValue(_ state: StartProgressModel.Step.State) -> String {
@@ -520,14 +529,29 @@ private extension StartSessionSheet {
             subject, attempt: starter.watchmanAttempts[subject] ?? ended, snapshot: env.workbenchReplica.snapshot, now: now)
     }
 
+    /// Watchman is chosen and nothing blocks it: the runner the form resolves (`StartSessionFormModel.runner`).
+    var showsWatchman: Bool {
+        let snapshot = env.workbenchReplica.snapshot
+        return runner == .watchman && WatchmanStartBlock.of(
+            targetID: draft.targetID, snapshot: snapshot, grant: snapshot.grant(for: env.linkedDevice?.deviceID),
+            startsTurnedOn: env.deviceSettings.startSessions) == nil
+    }
+
+    /// The form drafts for Watchman only while its fields are on the sheet.
+    func updateShown() {
+        watchman?.holdsDrafts = !showsWatchman
+        watchman?.show()
+    }
+
     /// The images of an earlier start that fills this form, unless this sheet sent it: then its own images say.
-    var keptUploads: [String] { followed == nil && runner == .watchman ? watchman?.kept?.uploadIDs ?? [] : [] }
+    var keptUploads: [String] { followed == nil && showsWatchman ? watchman?.kept?.uploadIDs ?? [] : [] }
 
     /// The outbox changed: a draft may have failed, or the tower refused the start before it ran anything.
     func follow(_ rows: [PendingAction]) {
         watchman?.receive(rows: rows)
         guard let progress = currentWatchman(now: .now), progress.phase == .notStarted, let row = progress.row, let watchman else { return }
         guard watchman.refused(row) else { return }
+        for id in watchman.refusedUploads { images?.remove(id: id) }
         if followed == nil, let brief = progress.params.brief { draft.brief = brief }
         if followed == progress.actionID { runner = .watchman }
     }
@@ -535,8 +559,9 @@ private extension StartSessionSheet {
     func retarget() {
         watchman?.pick(targetID: draft.targetID)
         (followed, startsAnew, retried) = (nil, false, nil)
+        watchman?.holdsDrafts = !showsWatchman
         follow(env.workbenchReplica.snapshot.pending)
-        if runner == .watchman { watchman?.show() }
+        updateShown()
     }
 
     @ViewBuilder
@@ -570,6 +595,11 @@ private extension StartSessionSheet {
                 WatchmanActionButton(title: WatchmanPhoneText.startWithWatchman) { startWatchman(model) }
                     .disabled(!model.canStart || watchman?.canStart(hasTask: hasTask) != true)
                     .accessibilityIdentifier("start.watchman")
+                if let existing = model.existing {
+                    secondaryButton("Open it") { openIt(model) }
+                        .disabled(!existing.isLive && !model.canStart)
+                        .accessibilityHint(Self.openItHint(existing))
+                }
             }
         }
     }
@@ -619,7 +649,7 @@ private extension StartSessionSheet {
                 },
                 dismiss: { Task { await starter.dismissWatchmanStart(actionID: progress.actionID) } }
             ),
-            canRetry: progress.offersNewStart
+            canRetry: progress.retry == .newStart
                 ? model.watchmanBlock == nil
                 : progress.sessionID.map { env.watchmanSessions.model(sessionID: $0).canHandOver } ?? false
         )
@@ -627,18 +657,21 @@ private extension StartSessionSheet {
 
     /// Try again never sends a second start: the same hand-over, the filled sheet, or — the session is over — the form.
     func retryWatchman(_ progress: WatchmanStartProgress) {
-        if progress.offersNewStart {
+        switch progress.retry {
+        case .newStart?:
             if followed == nil, let brief = progress.params.brief { draft.brief = brief }
             watchman?.fill(from: progress.params)
             (runner, startsAnew) = (.watchman, true)
-            watchman?.show()
-        } else if progress.opensSheet, let session = progress.sessionID {
-            env.watchmanSessions.model(sessionID: session).openHandOver(targetText: "", kept: progress.params)
+            updateShown()
+        case let .filledSheet(session)?:
+            starter.openHandOver(env.watchmanSessions.model(sessionID: session), filledFrom: progress.row, targetText: "")
             handingOver = SessionRoute(id: session)
             retried = progress.actionID
-        } else if let row = progress.row {
+        case let .handOver(row)?:
             retried = progress.actionID
             Task { await starter.handOverKept(row) }
+        case nil:
+            break
         }
     }
 

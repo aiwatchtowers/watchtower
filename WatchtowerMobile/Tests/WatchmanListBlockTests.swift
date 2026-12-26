@@ -132,10 +132,10 @@ final class WatchmanListBlockTests: XCTestCase {
         }, env: root.env, linking: root.linking)
         defer { host.close() }
         var labels: [String] = []
-        XCTAssertTrue(host.pump {
+        try await host.settle {
             labels = HostedStack.accessibilityLabels(in: host.window)
             return [WatchmanPhoneText.finish, WatchmanPhoneText.newGoal, WatchmanPhoneText.progress].allSatisfy(labels.contains)
-        }, "Finish, New goal… and Progress: \(labels)")
+        }
         XCTAssertTrue(labels.contains { $0.contains("Goal reached") }, "\(labels)")
         XCTAssertEqual(WatchmanReachedCard.tone, .green)
     }
@@ -159,10 +159,10 @@ final class WatchmanListBlockTests: XCTestCase {
         let waiting = try XCTUnwrap(menu.sections.first)
         let next = SectionHeader.spokenLabel(waiting.title, count: waiting.rows.count)
         var labels: [String] = []
-        XCTAssertTrue(host.pump {
+        try await host.settle {
             labels = HostedStack.accessibilityLabels(in: host.window)
             return labels.contains(header) && labels.contains(next)
-        }, "\(labels)")
+        }
         XCTAssertLessThan(try XCTUnwrap(labels.firstIndex(of: header)), try XCTUnwrap(labels.firstIndex(of: next)))
         XCTAssertEqual(labels.filter { $0.hasPrefix("Settings export, With Watchman") }.count, 1)
     }
@@ -214,10 +214,10 @@ final class WatchmanListBlockTests: XCTestCase {
                     replica: root.env.workbenchReplica, store: root.env.store, requester: root.env.chatRequests)
             }, env: root.env, linking: root.linking)
             var labels: [String] = []
-            XCTAssertTrue(host.pump {
+            try await host.settle {
                 labels = HostedStack.accessibilityLabels(in: host.window)
                 return labels.contains("Session actions") && labels.contains(WatchmanPhoneText.handToWatchman) == offered
-            }, "offered \(offered): \(labels)")
+            }
             host.close()
         }
     }
@@ -249,7 +249,8 @@ final class WatchmanListBlockTests: XCTestCase {
         XCTAssertEqual(bar.parts.map(\.tone), [.red, .blue, .blue])
     }
 
-    /// Open asks never hide the state the Mac resolved, and a session the replica does not have has no chip.
+    /// Open asks are added to a working chip only; every other state the Mac resolved keeps its own words. A session the
+    /// replica does not have has no chip.
     func testOpenAsksDoNotChangeTheChip() throws {
         for (kind, caption, tone, chip) in [
             ("working", "Working", "green", WatchmanStateChip(text: "Working · 2 asks open", tone: .purple)),

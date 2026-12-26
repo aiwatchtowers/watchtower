@@ -14,6 +14,7 @@ enum WatchmanPhoneText {
     static let task = "Task"
     static let startWithWatchman = "Start with Watchman"
     static let draftGoal = "Draft goal and criteria"
+    static let chooseMerging = "Choose who merges on this project."
     static let needsGoalAndCriterion = "Hand over needs a goal and a criterion"
     static let startFooter =
         "Watchman answers for you until you take it back. Merging to main, messages to people and releases stay yours."
