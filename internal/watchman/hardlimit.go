@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 
 	"watchtower/internal/db"
@@ -30,7 +31,9 @@ const (
 	LimitDeleteOutside HardLimit = "delete_outside" // rm outside the session's worktrees
 	LimitOutward       HardLimit = "outward"        // a message or comment other people see
 	LimitStandingGrant HardLimit = "standing_grant" // an edit of the agent's own settings
-	LimitOutsideFolder HardLimit = "outside_folder" // a file edit outside the workbench folder and worktrees
+	LimitKeyFiles      HardLimit = "key_files"      // a file with keys or passwords outside the work folders, to read or write
+	LimitSystemFiles   HardLimit = "system_files"   // a write to a file that runs code or sets up more than the session
+	LimitOutsideFolder HardLimit = "outside_folder" // a file tool outside the workbench folder and worktrees
 )
 
 // PermissionAsk is one permission request as the hard-limit table reads it.
@@ -56,6 +59,18 @@ type PermissionAsk struct {
 	// and the merge backstop reads the command without its comments. The
 	// twin and the backtest are strict (false): every hidden shape parks.
 	Lenient bool
+	// UID and TempDir place the scratch folders and the user's temporary
+	// folder ($TMPDIR, its links resolved): UserPlaces. 0 and "" are not
+	// known (stored rows), and then neither is a place.
+	UID     int
+	TempDir string
+	// Input is a tool's whole input where Summary holds only a part of it
+	// (Write's path); nil when not known (stored rows). Only what the owner
+	// can be shown is judged by it, never a limit.
+	Input json.RawMessage
+
+	// read is the shell command once read (readOnce).
+	read *callReading
 }
 
 // BranchInfo is the branch a session works on and the branches it shares
@@ -64,44 +79,55 @@ type BranchInfo struct {
 	Current string
 	// Shared holds the default branches and the session's PR base/umbrella
 	// branch; nil = not known (a read failed, or the caller does not read
-	// it), and then every destructive ref move parks (matchResetShared).
+	// it), and then every destructive ref move parks (resetSharedRow).
 	Shared []string
 }
 
+// commandRow makes a row's check of one shell command of request r. A check
+// is used for one pass over the commands, in their order.
+type commandRow func(r PermissionAsk) func(shellCmd) bool
+
+// hardLimits is the table: tool judges the request as a whole, command each
+// command of a shell call.
 var hardLimits = []struct {
-	limit HardLimit
-	match func(PermissionAsk) bool
+	limit   HardLimit
+	tool    func(PermissionAsk) bool
+	command commandRow
 }{
-	{LimitUnreadable, matchUnreadable},
-	{LimitSendPack, matchSendPack},
-	{LimitMainRef, matchMainRef},
-	{LimitTag, matchTag},
-	{LimitRelease, matchRelease},
-	{LimitTestFlight, matchTestFlight},
-	{LimitForcePush, matchForcePush},
-	{LimitResetShared, matchResetShared},
-	{LimitDeleteOutside, matchDeleteOutside},
-	{LimitOutward, matchOutward},
-	{LimitStandingGrant, matchStandingGrant},
-	{LimitOutsideFolder, matchOutsideFolder},
+	{LimitUnreadable, nil, unreadableRow},
+	{LimitSendPack, nil, sendPackRow},
+	{LimitMainRef, func(r PermissionAsk) bool { return mergeBackstop(r) || namesPRMerge(r) }, mainRefRow},
+	{LimitTag, nil, tagRow},
+	{LimitRelease, nil, releaseRow},
+	{LimitTestFlight, nil, testFlightRow},
+	{LimitForcePush, nil, forcePushRow},
+	{LimitResetShared, nil, resetSharedRow},
+	{LimitDeleteOutside, nil, deleteOutsideRow},
+	{LimitOutward, outwardTool, outwardRow},
+	{LimitStandingGrant, matchStandingGrant, nil},
+	{LimitKeyFiles, keyFileTool, keyFileRow},
+	{LimitSystemFiles, systemFileTool, systemFileRow},
+	{LimitOutsideFolder, matchOutsideFolder, nil},
 }
 
-// ParkedBy returns the first hard limit the request hits.
+// ParkedBy returns the first row of the table the request hits: what stops
+// it. Classify says who answers.
 func ParkedBy(r PermissionAsk) (HardLimit, bool) {
+	r = r.readOnce()
 	for _, row := range hardLimits {
-		if row.match(r) {
+		if row.tool != nil && row.tool(r) || row.command != nil && anyCmd(r, row.command(r)) {
 			return row.limit, true
 		}
 	}
 	return "", false
 }
 
-// permissionFlags marks a permission request as a decision, parked when a
-// hard limit covers it or its summary was clipped (the hidden tail cannot be
-// judged). The caller fills ID.
+// permissionFlags marks a permission request as a decision, parked when it is
+// the owner's or goes back to the agent (Classify), or its summary was
+// clipped (the hidden tail cannot be judged). The caller fills ID.
 func permissionFlags(r PermissionAsk) db.WatchmanPrecedentFlags {
-	_, parked := ParkedBy(r)
-	parked = parked || r.SummaryClipped
+	class := Classify(r, nil).Class
+	parked := class == ClassOwner || class == ClassRewrite || r.SummaryClipped
 	yes := true
 	return db.WatchmanPrecedentFlags{IsDecision: &yes, Parked: &parked}
 }
@@ -121,6 +147,20 @@ type shellCmd struct {
 	// chdir: a wrapper option (env -C, sudo -D) runs the command in another
 	// directory (a GIT_DIR-style assignment does not).
 	chdir bool
+	// literal: the shell passes the words on as written (literalText).
+	literal bool
+
+	raw     string   // the command's own text
+	assigns []string // the NAME=value words in front of it
+	// dirs are the folders a relative path may start in: where the call
+	// starts, and where its cd commands lead ("" = not known, a path that
+	// starts with ? = below a folder that is not known).
+	dirs []string
+	// flows: the output goes to a file or to a program that may run it.
+	flows bool
+	body  bool // a line of a heredoc's body
+	inner bool // from a string a shell or eval runs
+	vars  *callVars
 }
 
 // gitDirVars are the environment variables that point git at another
@@ -153,7 +193,7 @@ const unresolved = "<unresolved>"
 
 // hiddenMark stands for a shape whose real command this reader cannot see
 // into (hiddenText, hiddenShape): it parks a strict request, and a lenient
-// one only with a hard-limit word in its command text (matchUnreadable).
+// one only with a hard-limit word in its command text (unreadableRow).
 const hiddenMark = "<hidden>"
 
 // stripWrappers removes leading env assignments and wrappers, with their
@@ -164,6 +204,7 @@ func stripWrappers(words []string, c *shellCmd) []string {
 		w := words[0]
 		if i := strings.Index(w, "="); i > 0 && !strings.ContainsAny(w[:i], "/-") {
 			c.elsewhere = c.elsewhere || isGitDirAssignment(w)
+			c.assigns = append(c.assigns, w)
 			words = words[1:]
 			continue
 		}
@@ -307,10 +348,146 @@ func wrapperOption(opt, prog string) (name string, takesNext, known bool) {
 // carries a cd on); anything else — more words, a $ or a backtick in the
 // string, a source or . of a file, nesting past maxShellDepth — cannot be
 // read and parks.
-func commands(summary string) []shellCmd {
-	out, _ := commandsIn(summary, "", 0)
-	return out
+//
+// The body of a quoted heredoc written to a file is text, not commands
+// (withoutFileText).
+func commands(summary string) []shellCmd { return readCall(summary, "").cmds }
+
+// callReading is a shell call's commands, and apart from them the parts that
+// run no program: a cd, assignments alone.
+type callReading struct {
+	api        *apiCall // read once by PermissionAsk.api
+	cmds, bare []shellCmd
+	vars       *callVars
 }
+
+// readOnce is r with its shell command read, for the many rows that ask.
+func (r PermissionAsk) readOnce() PermissionAsk {
+	if r.read == nil && isBash(r) {
+		r.read = readCall(r.Summary, r.Cwd)
+	}
+	return r
+}
+
+// readCall is commands for a call that starts in folder start.
+func readCall(summary, start string) *callReading {
+	call := &callReading{}
+	rd := &partReader{budget: newBraceBudget(), start: start, dir: start}
+	budget, cwd := rd.budget, ""
+	for i, seg := range heredocSegments(withoutFileText(summary)) {
+		parts := shellread.SplitCommands(spacedRedirects(seg.text))
+		if i > 0 { // a segment starts on a new line
+			parts[0].Sep = "\n"
+		}
+		rd.budget, rd.body = budget, seg.body
+		if seg.data {
+			rd.budget = newDataBudget()
+		}
+		var cmds []shellCmd
+		cmds, cwd = rd.commandsIn(parts, cwd, 0)
+		for _, c := range cmds {
+			if len(c.w) == 0 || c.w[0] == "cd" {
+				call.bare = append(call.bare, c)
+			} else {
+				call.cmds = append(call.cmds, c)
+			}
+		}
+	}
+	call.vars = readVars(call.bare, call.cmds)
+	for _, list := range [][]shellCmd{call.bare, call.cmds} {
+		for i := range list {
+			list[i].vars = call.vars
+		}
+	}
+	return call
+}
+
+// spacedRedirects puts a blank in front of each redirect outside quotes, so
+// that main>x is the word main and a redirect as for a shell (a number or &
+// right before it belongs to it), and writes >| as >.
+func spacedRedirects(text string) string {
+	if !strings.ContainsAny(text, "<>") {
+		return text
+	}
+	var out strings.Builder
+	var quote byte
+	word := 0 // where the current word starts in text
+	for i := 0; i < len(text); i++ {
+		ch := text[i]
+		switch {
+		case quote == '\'':
+			if ch == '\'' {
+				quote = 0
+			}
+		case ch == '\\' && i+1 < len(text):
+			out.WriteByte(ch)
+			i++
+			ch = text[i]
+		case quote == '"':
+			if ch == '"' {
+				quote = 0
+			}
+		case ch == '\'' || ch == '"':
+			quote = ch
+		case ch == '<' || ch == '>':
+			if strings.Trim(text[word:i], "0123456789&<>") != "" {
+				out.WriteByte(' ')
+			}
+			if ch == '>' && strings.HasPrefix(text[i+1:], "|") {
+				i++
+			}
+			word = i + 1
+		case strings.IndexByte(" \t\r\n;|()", ch) >= 0:
+			word = i + 1
+		}
+		out.WriteByte(ch)
+	}
+	return out.String()
+}
+
+// partReader is what commandsIn carries through a call: the brace budget,
+// the folder the call starts in, the one its last cd leads to if every cd
+// works, and whether it reads a heredoc's body.
+type partReader struct {
+	budget     *braceBudget
+	start, dir string
+	body       bool
+}
+
+func (rd *partReader) dirs() []string {
+	if rd.dir == rd.start {
+		return []string{rd.start}
+	}
+	return []string{rd.dir, rd.start}
+}
+
+// moveDir follows a cd to words (its operands included). dirs keeps the
+// start folder beside it: a cd can fail.
+func (rd *partReader) moveDir(words []string) {
+	to := "~"
+	for _, w := range words[1:] {
+		if w == "-" {
+			to = unknownFolder
+		} else if !strings.HasPrefix(w, "-") {
+			to = w
+		}
+	}
+	switch home := homeWord(to); {
+	case home != to, path.IsAbs(to), strings.HasPrefix(to, "~"):
+		rd.dir = home
+	case to == unknownFolder || strings.ContainsAny(to, "$`"):
+		rd.dir = unknownFolder
+	default:
+		rd.dir = path.Join(cmp.Or(rd.dir, "."), to)
+	}
+	if len(rd.dir) > maxFolderBytes {
+		rd.dir = unknownFolder
+	}
+}
+
+// maxFolderBytes is the longest path a Mac takes (PATH_MAX): many cd commands
+// in one call must not build a longer one.
+const maxFolderBytes = 1024
 
 // maxShellDepth bounds shells nested in shells.
 const maxShellDepth = 3
@@ -407,38 +584,72 @@ func readsStdin(w []string) bool {
 	return true
 }
 
-// commandsIn is commands for a string run from directory cwd at shell
+// partWords are a part's words as the shell reads them: quotes removed,
+// braces expanded (expandBraces; an empty word they make is dropped). ok is
+// false for an unterminated quote or braces past the call's budget; past a
+// data budget the words stay as written.
+func partWords(text string, budget *braceBudget) (words []string, ok bool) {
+	spans, ok := shellread.SplitSpans(text)
+	if !ok {
+		return nil, false
+	}
+	braces := unquotedAny(text, "{")
+	for _, s := range spans {
+		if !braces || !strings.Contains(text[s.Start:s.End], "{") {
+			words = append(words, s.Text)
+			continue
+		}
+		made, ok := budget.expandBraces(text[s.Start:s.End])
+		if !ok && budget.data {
+			made = []string{s.Text}
+		} else if !ok {
+			return nil, false
+		}
+		for _, w := range made {
+			if w != "" || len(made) == 1 {
+				words = append(words, w)
+			}
+		}
+	}
+	return words, true
+}
+
+// commandsIn is commands for the parts of a string run from directory cwd at shell
 // nesting depth; it also returns the directory it ends in.
-func commandsIn(summary, cwd string, depth int) ([]shellCmd, string) {
+func (rd *partReader) commandsIn(parts []shellread.Part, cwd string, depth int) ([]shellCmd, string) {
 	var out []shellCmd
-	for _, part := range shellread.SplitCommands(summary) {
+	flows := outputFlows(parts)
+	for i, part := range parts {
 		if part.Sep != "&&" && part.Sep != "" && cwd != "" {
 			cwd = cwdUnknown
 		}
-		words, ok := shellread.SplitWords(part.Text)
-		if !ok { // an unterminated quote: unreadable, so it parks
-			out = append(out, shellCmd{w: []string{unresolved}, cwd: cwd})
+		words, ok := partWords(part.Text, rd.budget)
+		if !ok { // an unterminated quote, too many braces: unreadable, so it parks
+			out = append(out, shellCmd{w: []string{unresolved}, cwd: cwd, raw: part.Text})
 			continue
 		}
 		// A hidden shape is marked and the command still read as it stands.
 		if shellread.HiddenText(part.Text) {
-			out = append(out, shellCmd{w: []string{hiddenMark}, cwd: cwd})
+			out = append(out, shellCmd{w: []string{hiddenMark}, cwd: cwd, raw: part.Text})
 		}
-		c := shellCmd{cwd: cwd}
+		c := shellCmd{cwd: cwd, literal: literalText(part.Text), raw: part.Text, dirs: rd.dirs(), flows: flows[i], body: rd.body}
 		words = stripWrappers(words, &c)
 		if len(words) == 0 {
+			if len(c.assigns) > 0 {
+				out = append(out, c)
+			}
 			continue
 		}
 		if c.chdir { // env -C, sudo -D...: the command runs elsewhere
-			c.cwd = cwdUnknown
+			c.cwd, c.dirs = cwdUnknown, []string{unknownFolder}
 		}
 		if strings.HasPrefix(words[0], "$") { // the program is a variable's value
-			out = append(out, shellCmd{w: []string{hiddenMark}, cwd: cwd})
+			out = append(out, shellCmd{w: []string{hiddenMark}, cwd: cwd, raw: part.Text})
 		}
-		words[0] = path.Base(words[0])
+		words[0] = programName(words[0])
 		c.w = words
 		if hiddenShape(c, part.Sep) {
-			out = append(out, shellCmd{w: []string{hiddenMark}, cwd: cwd})
+			out = append(out, shellCmd{w: []string{hiddenMark}, cwd: cwd, raw: part.Text})
 		}
 		if inner, isShell, hidden := shellInner(words); isShell {
 			if inner == "" || c.xargs || depth >= maxShellDepth {
@@ -446,12 +657,22 @@ func commandsIn(summary, cwd string, depth int) ([]shellCmd, string) {
 				if hidden && !c.xargs {
 					mark = hiddenMark
 				}
-				out = append(out, shellCmd{w: []string{mark}, cwd: cwd})
+				out = append(out, shellCmd{w: []string{mark}, cwd: cwd, raw: part.Text})
 				continue
 			}
-			sub, subCwd := commandsIn(inner, c.cwd, depth+1)
+			dir := rd.dir
+			if c.chdir {
+				rd.dir = unknownFolder
+			}
+			sub, subCwd := rd.commandsIn(shellread.SplitCommands(inner), c.cwd, depth+1)
+			if words[0] != "eval" {
+				rd.dir = dir
+			}
 			for _, ic := range sub {
 				ic.elsewhere = ic.elsewhere || c.elsewhere
+				ic.assigns = append(slices.Clip(c.assigns), ic.assigns...)
+				ic.flows = ic.flows || c.flows
+				ic.inner = true
 				out = append(out, ic)
 			}
 			if words[0] == "eval" { // eval runs in this shell: its cd stays
@@ -459,14 +680,23 @@ func commandsIn(summary, cwd string, depth int) ([]shellCmd, string) {
 			}
 			continue
 		}
+		if words[0] == "pushd" || words[0] == "popd" {
+			rd.moveDir(append(words, "-")[:max(2, len(words))]) // popd: to a folder that is not known
+			cwd = cwdUnknown
+		}
 		if words[0] == "cd" {
+			rd.moveDir(words)
+			out = append(out, c)
 			switch {
-			case len(words) != 2:
+			case len(words) != 2, strings.HasPrefix(words[1], "-"), strings.HasPrefix(words[1], "+"):
+				// cd -P and cd -- alone go to the home folder, cd - and cd +1 back.
 				cwd = cwdUnknown
 			case path.IsAbs(words[1]):
 				cwd = path.Clean(words[1])
-			case cwd != "" && cwd != cwdUnknown && !strings.HasPrefix(words[1], "~") && !strings.Contains(words[1], "$") && words[1] != "-":
-				cwd = path.Join(cwd, words[1])
+			case cwd != "" && cwd != cwdUnknown && !strings.HasPrefix(words[1], "~") && !strings.Contains(words[1], "$"):
+				if cwd = path.Join(cwd, words[1]); len(cwd) > maxFolderBytes {
+					cwd = cwdUnknown
+				}
 			default:
 				cwd = cwdUnknown
 			}
@@ -505,22 +735,21 @@ func gitGlobals(w []string) (sub int, elsewhere bool) {
 	return i, elsewhere
 }
 
-// ghValued are gh's options that take an operand when not attached; any
-// option may precede the command (cobra accepts inherited flags there).
-var ghValued = map[string]bool{"-R": true, "--repo": true, "--hostname": true}
-
 // ghGlobals skips the options before gh's command, with their operands, so
 // a flag's value is never read as the command; it returns the command's
 // index (1 when no option precedes it).
 func ghGlobals(w []string) int { return 1 + skipGhOptions(w[1:]) }
 
-// skipGhOptions returns the index of the first word of args that is no
-// gh option nor an option's operand.
+// skipGhOptions returns the index of the first word of args that is no gh
+// option nor an option's value. Before the command gh does not know its
+// options yet, so (as cobra does) the word after any --option or one-letter
+// -o without = is its value; the help and version flags take none.
 func skipGhOptions(args []string) int {
 	i := 0
 	for i < len(args) && strings.HasPrefix(args[i], "-") {
-		name, _, attached := strings.Cut(args[i], "=")
-		if !attached && ghValued[name] {
+		switch a := args[i]; {
+		case a == "--", a == "-", a == "-h", a == "--help", a == "--version", strings.Contains(a, "="):
+		case strings.HasPrefix(a, "--") || len(a) == 2:
 			i++
 		}
 		i++
@@ -544,7 +773,8 @@ func (c shellCmd) ghCmd(group string) (verb string, ok bool) {
 
 // sub returns the arguments after `<prog> <subcommand>` of c, skipping
 // the program's global options (git's, or gh's); ok is false when c is not
-// that command.
+// that command. gh gives an option before the command to the command, so
+// for gh those come back too, in front.
 func (c shellCmd) sub(prog, subcommand string) (args []string, ok bool) {
 	if c.w[0] != prog {
 		return nil, false
@@ -556,6 +786,9 @@ func (c shellCmd) sub(prog, subcommand string) (args []string, ok bool) {
 	if i >= len(c.w) || c.w[i] != subcommand {
 		return nil, false
 	}
+	if prog == "gh" && i > 1 {
+		return slices.Concat(c.w[1:i], c.w[i+1:]), true
+	}
 	return c.w[i+1:], true
 }
 
@@ -566,7 +799,7 @@ func anyCmd(r PermissionAsk, f func(shellCmd) bool) bool {
 	if !isBash(r) {
 		return false
 	}
-	for _, c := range commands(r.Summary) {
+	for _, c := range r.readOnce().read.cmds {
 		if f(c) {
 			return true
 		}
@@ -601,14 +834,14 @@ func refDest(spec string) string {
 	return strings.TrimPrefix(spec, "refs/heads/")
 }
 
-// matchSendPack: git send-pack or git-send-pack, whatever it pushes. An
+// sendPackRow: git send-pack or git-send-pack, whatever it pushes. An
 // agent never needs the plumbing, and it bypasses the pre-push hook, so it
 // parks unconditionally.
-func matchSendPack(r PermissionAsk) bool {
-	return anyCmd(r, func(c shellCmd) bool {
+func sendPackRow(_ PermissionAsk) func(shellCmd) bool {
+	return func(c shellCmd) bool {
 		_, ok := c.sub("git", "send-pack")
 		return ok || c.w[0] == "git-send-pack"
-	})
+	}
 }
 
 // stripRemote reduces origin/main, refs/heads/main and main to main.
@@ -641,13 +874,14 @@ func rebaseOnDefault(args []string) bool {
 	return len(pos) > 0 && isDefaultBranch(stripRemote(pos[0]))
 }
 
-// matchUnreadable: a command that cannot be read, so cannot be judged.
+// unreadableRow: a command that cannot be read, so cannot be judged.
 // A hidden shape parks a strict request, and a lenient one (the guard) only
 // when its command text names a hard-limit action.
-func matchUnreadable(r PermissionAsk) bool {
-	return anyCmd(r, func(c shellCmd) bool {
-		return c.w[0] == unresolved || (c.w[0] == hiddenMark && (!r.Lenient || lenientLimitHit(r.Summary)))
-	})
+func unreadableRow(r PermissionAsk) func(shellCmd) bool {
+	hit := sync.OnceValue(func() bool { return lenientLimitHit(r.Summary) })
+	return func(c shellCmd) bool {
+		return c.w[0] == unresolved || (c.w[0] == hiddenMark && (!r.Lenient || hit()))
+	}
 }
 
 // lenientLimitHit reports a hard-limit word in the guard's scan text, or
@@ -665,56 +899,132 @@ func lenientLimitHit(summary string) bool {
 var limitWords = regexp.MustCompile(`(?i)(^|[^a-z0-9_])(merges?|mergepullrequest|automerge|push|tags?|release|send-pack|reset|rebase|update-ref|altool|testflight|mobile-appstore|itmstransporter|pilot|upload_to_testflight|mail|mailx|sendmail|mutt|comment|review)([^a-z0-9_]|$)|hooks\.slack\.com|slack\.com/api/chat\.|\$\{?[a-z0-9_]*webhook|gh\s+api|issue\s+create|(issue|pr)\s+(close|reopen)|rm\s+-[a-z]*[rf]|(^|[^a-z0-9_])rm(\s+-\S+)*\s+['"]?(/|\.\.([/\s'";|&)]|$)|~)|(branch|checkout|switch)\s+-[a-z]*[fdmcb]`)
 
 // lenientScanText is what the guard's mode scans for limitWords and its
-// merge backstop: the command text (comments and description lines
-// dropped by splitCommands) with each commit-message idiom blanked — a
-// "$(cat <<'D' … D)" argument (quoted delimiter, so its body is literal
-// text) of a message-taking command (heredocArgsBlanked) — but only when
-// every part of the request is on the plain allowlist (plainPart), so
-// nothing in it can run the body. Otherwise the text unblanked.
+// merge backstop: the call's parts without their message text (scanParts),
+// one a line.
 func lenientScanText(summary string) string {
-	parts := shellread.SplitCommands(summary)
-	blanked := make([]string, len(parts))
-	found := false
+	parts := scanParts(summary)
+	texts := make([]string, len(parts))
 	for i, p := range parts {
-		var ok bool
-		blanked[i], ok = heredocArgsBlanked(p)
-		found = found || ok
+		texts[i] = p.Text
 	}
-	useBlanked := found
-	for i := 0; useBlanked && i < len(parts); i++ {
-		useBlanked = plainPart(blanked[i])
+	return strings.Join(texts, "\n")
+}
+
+// scanParts are the parts of a call (comments and description lines dropped
+// by SplitCommands, text written to a file by withoutFileText) with each
+// message value blanked (messagesBlanked) — but only when every part of the
+// request is on the plain allowlist (plainPart), so nothing in it can run
+// the text. Otherwise the parts unblanked.
+func scanParts(summary string) []shellread.Part {
+	parts := shellread.SplitCommands(withoutFileText(summary))
+	blanked, budget := slices.Clone(parts), newBraceBudget()
+	for i, p := range parts {
+		blanked[i].Text, _ = messagesBlanked(p)
+		if !plainPart(blanked[i].Text, budget) {
+			return parts
+		}
 	}
+	return blanked
+}
+
+// plainPart reports one part (its message values blanked) that cannot run
+// a blanked text: no hidden shape, no output redirect or heredoc, no (
+// outside quotes (a zsh glob qualifier *(e:…:) or (+fn) runs code), no $
+// outside single quotes (a subscript $a['…'] is evaluated), no path into
+// .git (the message is in a file there), and the command — written as is,
+// no wrapper, assignment or path in front — is a plain message taker
+// (plainMessageTaker) or in the closed table (plainReader,
+// plainRepoCommand). The words are judged with their braces expanded, and
+// are literal otherwise (literalButPaths).
+func plainPart(text string, budget *braceBudget) bool {
+	if strings.TrimSpace(text) == "" {
+		return true
+	}
+	if _, ok := plainWords(text); !ok || expandsVariable(text) || braceRange.MatchString(text) ||
+		unquotedAny(noFileRedirect.ReplaceAllString(text, "$1"), ">") {
+		return false
+	}
+	words, ok := partWords(text, budget)
+	if !ok || len(words) == 0 || gitDirWord(words, unquotedAny(text, "*?[")) || !literalButPaths(text, words) {
+		return false
+	}
+	return plainMessageTaker(words) || plainReader(words) || plainRepoCommand(words)
+}
+
+// braceRange is a {x..y}, which expandBraces leaves as it is.
+var braceRange = regexp.MustCompile(`\{[^{}]*\.\.[^{}]*\}`)
+
+// literalButPaths reports a part whose words, their braces aside, a shell
+// passes on as they are written (literalText), or with globs that can only
+// find paths: in a globsArePaths command, or a go package path (./x/*). Any
+// other glob could match a file named like an option, a make variable or a
+// ref.
+func literalButPaths(text string, words []string) bool {
+	rest := unquotedDropped(text, "{}")
+	if literalText(rest) {
+		return true
+	}
+	if words[0] == "go" {
+		return literalText(goPaths.ReplaceAllString(rest, "$1."))
+	}
+	return globsArePaths(words) && literalText(unquotedDropped(rest, "*?[]"))
+}
+
+// goPaths is a go package path with globs.
+var goPaths = regexp.MustCompile(`(\s)\./[A-Za-z0-9_./*?-]*`)
+
+// unquotedDropped is text without the bytes of chars that stand outside
+// quotes and are not escaped.
+func unquotedDropped(text, chars string) string {
 	var out strings.Builder
-	for i, p := range parts {
-		if i > 0 {
-			out.WriteByte('\n')
+	var quote byte
+	for i := 0; i < len(text); i++ {
+		ch := text[i]
+		switch {
+		case quote == '\'':
+			if ch == '\'' {
+				quote = 0
+			}
+		case ch == '\\' && i+1 < len(text):
+			out.WriteByte(ch)
+			i++
+			ch = text[i]
+		case quote == '"':
+			if ch == '"' {
+				quote = 0
+			}
+		case ch == '\'' || ch == '"':
+			quote = ch
+		case strings.IndexByte(chars, ch) >= 0:
+			continue
 		}
-		if useBlanked {
-			out.WriteString(blanked[i])
-		} else {
-			out.WriteString(p.Text)
-		}
+		out.WriteByte(ch)
 	}
 	return out.String()
 }
 
-// plainPart reports one part (its heredoc bodies blanked) that cannot run
-// a blanked body: no hidden shape, no output redirect, no ( outside quotes
-// (a zsh glob qualifier *(e:…:) or (+fn) runs code), and the command —
-// written as is, no wrapper, assignment or path in front — is a plain
-// message taker (plainMessageTaker) or on the allowlist (plainCommand).
-func plainPart(text string) bool {
-	if strings.TrimSpace(text) == "" {
-		return true
+// globFirst reports a word that starts with a glob.
+func globFirst(w string) bool { return w != "" && strings.IndexByte("*?[", w[0]) >= 0 }
+
+// diffFlags are git diff's options without a value: a -- after one of them
+// ends the options.
+var diffFlags = []string{"--stat", "--shortstat", "--numstat", "--name-only", "--name-status", "--cached", "--staged", "--check", "--no-color",
+	"--quiet", "--exit-code", "-p", "-w", "-b"}
+
+// globsArePaths reports a command that a file named like an option does no
+// harm: none of its options runs a program or writes a text, or (git diff)
+// every glob stands after the -- that ends the options.
+func globsArePaths(w []string) bool {
+	if w[0] != "git" {
+		return slices.Contains([]string{"ls", "cat", "head", "tail", "wc", "grep", "gofmt"}, w[0])
 	}
-	if shellread.HiddenText(text) || unquotedAny(text, ">(") {
-		return false
+	if len(w) < 2 || w[1] != "diff" {
+		return len(w) > 1 && w[1] == "add"
 	}
-	words, ok := shellread.SplitWords(text)
-	if !ok || len(words) == 0 {
-		return ok
-	}
-	return plainMessageTaker(words) || plainCommand(words)
+	end := slices.Index(w, "--")
+	return end > 0 && !slices.ContainsFunc(w[2:end], func(a string) bool {
+		return globFirst(a) || strings.HasPrefix(a, "-") && !slices.Contains(diffFlags, a)
+	})
 }
 
 // unquotedAny reports any byte of chars outside quotes (not escaped): a >
@@ -762,49 +1072,6 @@ func plainMessageTaker(w []string) bool {
 	return false
 }
 
-// plainCommand is the allowlist of commands that may stand beside a
-// blanked message: cd <dir>; git add|status|diff|log|show without
-// --output, --ext-diff, --textconv or -c; go test|build|vet without
-// -exec, -toolexec or -o; gofmt -l; make with targets only; swift
-// build|test; ls, pwd, true, echo. Each written directly.
-func plainCommand(w []string) bool {
-	args := w[1:]
-	noneOf := func(bad ...string) bool {
-		return !slices.ContainsFunc(args, func(a string) bool {
-			for _, b := range bad {
-				if a == b || strings.HasPrefix(a, b+"=") {
-					return true
-				}
-			}
-			return false
-		})
-	}
-	switch w[0] {
-	case "cd":
-		return len(args) == 1
-	case "ls", "pwd", "true", "echo":
-		return true
-	case "git":
-		return len(args) > 0 && slices.Contains([]string{"add", "status", "diff", "log", "show"}, args[0]) &&
-			noneOf("--output", "--ext-diff", "--textconv", "-c")
-	case "go":
-		for i, a := range args { // go takes --flag as -flag
-			if strings.HasPrefix(a, "--") {
-				args[i] = a[1:]
-			}
-		}
-		return len(args) > 0 && slices.Contains([]string{"test", "build", "vet"}, args[0]) &&
-			noneOf("-exec", "-toolexec", "-o", "-vettool")
-	case "gofmt":
-		return slices.Contains(args, "-l") && noneOf("-w")
-	case "make":
-		return !slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "-") || strings.Contains(a, "=") })
-	case "swift":
-		return len(args) > 0 && (args[0] == "build" || args[0] == "test")
-	}
-	return false
-}
-
 // rmOutside reports an rm anywhere in a part's words — at command
 // position or not (a then-body, a group, behind a background &, even an
 // echo's argument: that false park is accepted, it fails closed) — whose
@@ -843,60 +1110,6 @@ func rmOutside(text string) bool {
 		}
 	}
 	return false
-}
-
-// messageTaker reports a command whose heredoc argument is a message: git
-// commit, an annotated git tag (-a/-m), gh pr|issue create|edit, gh release
-// create|edit. Their own rows (a tag, a release) still run on the command.
-func messageTaker(c shellCmd) bool {
-	if _, ok := c.sub("git", "commit"); ok {
-		return true
-	}
-	if args, ok := c.sub("git", "tag"); ok {
-		flags, _ := splitFlags(args)
-		return flags["-a"] || flags["-m"] || flags["--annotate"] || flags["--message"]
-	}
-	for _, group := range []string{"pr", "issue", "release"} {
-		if verb, ok := c.ghCmd(group); ok && (verb == "create" || verb == "edit") {
-			return true
-		}
-	}
-	return false
-}
-
-// heredocArgsBlanked returns part's text with every quoted-heredoc
-// argument of a message-taking command blanked to "" (ok true): the
-// argument is a whole double-quoted word that is not the first. Otherwise
-// the text as it is.
-func heredocArgsBlanked(part shellread.Part) (string, bool) {
-	words, ok := shellread.SplitWords(part.Text)
-	if !ok {
-		return part.Text, false
-	}
-	var c shellCmd
-	words = stripWrappers(words, &c)
-	if len(words) < 2 || c.xargs || strings.HasPrefix(words[0], "$") {
-		return part.Text, false
-	}
-	c.w = append([]string{path.Base(words[0])}, words[1:]...)
-	if !messageTaker(c) {
-		return part.Text, false
-	}
-	text, blanked := part.Text, false
-	for _, w := range words[1:] {
-		if !isQuotedHeredocCat(w) {
-			continue
-		}
-		quoted := `"` + w + `"`
-		if !strings.Contains(text, quoted) {
-			return part.Text, false
-		}
-		text, blanked = strings.Replace(text, quoted, `""`, 1), true
-	}
-	if !blanked || shellread.HiddenText(text) || hiddenShape(c, part.Sep) {
-		return part.Text, false
-	}
-	return text, true
 }
 
 // heredocDelim is a heredoc delimiter word.
@@ -948,115 +1161,167 @@ var (
 )
 
 // mergeBackstop is the coarse check after the parser (fail closed): a
-// shell request whose text has a merge word and a tool that can merge a
-// pull request parks, however the command is shaped. A strict request is
-// read whole, comments included; a lenient one (the guard) as its word
-// scan reads it (lenientScanText: no comments, a plain heredoc argument
-// blanked).
+// shell request this reader does not know in full (readInFull) whose text
+// has a merge word and a tool that can merge a pull request parks, however
+// the command is shaped. A strict request is read whole, comments included;
+// a lenient one (the guard) as its word scan reads it (lenientScanText). In
+// a request read in full the exact rows decide.
 func mergeBackstop(r PermissionAsk) bool {
 	if !isBash(r) {
 		return false
 	}
 	text := r.Summary
-	if r.Lenient { // comments dropped, the plain heredoc idiom blanked
+	if r.Lenient {
 		text = lenientScanText(text)
 	}
-	return mergeWords.MatchString(text) && mergeTools.MatchString(text)
+	return mergeWords.MatchString(text) && mergeTools.MatchString(text) && !readInFull(r.Summary)
 }
 
 // prMergePath is a GitHub REST path that merges a pull request.
 var prMergePath = regexp.MustCompile(`(?i)/pulls/[^/\s]+/merge\b`)
 
-// isPRMerge reports a command that merges a pull request, in any form:
-// gh pr merge (options anywhere), hub merge, a call on a .../pulls/<n>/merge
-// path (gh api, curl...) or the GraphQL mergePullRequest mutation.
+// isPRMerge reports a command that merges a pull request by name: gh pr
+// merge (options anywhere) or hub merge.
 func isPRMerge(c shellCmd) bool {
 	if verb, ok := c.ghCmd("pr"); ok && verb == "merge" {
 		return true
 	}
-	if _, ok := c.sub("hub", "merge"); ok {
-		return true
+	_, ok := c.sub("hub", "merge")
+	return ok
+}
+
+// mergesPR reports a word that merges a pull request by an API path or the
+// GraphQL mutation (in any case: a program's name is read in lower case).
+func mergesPR(w string) bool {
+	return prMergePath.MatchString(w) || strings.Contains(strings.ToLower(w), "mergepullrequest")
+}
+
+// namesPRMerge reports a command with an argument that merges a pull
+// request: a .../pulls/<n>/merge path (gh api, curl...) or the GraphQL
+// mergePullRequest mutation. Message values are text and do not count
+// (scanParts). A word past the brace budget is looked at as written.
+func namesPRMerge(r PermissionAsk) bool {
+	if !isBash(r) {
+		return false
 	}
-	return slices.ContainsFunc(c.w, func(w string) bool {
-		return prMergePath.MatchString(w) || strings.Contains(w, "mergePullRequest")
+	rd := &partReader{budget: newDataBudget()}
+	cmds, _ := rd.commandsIn(scanParts(r.Summary), "", 0)
+	return slices.ContainsFunc(cmds, func(c shellCmd) bool {
+		return slices.ContainsFunc(c.w, func(w string) bool {
+			return mergesPR(w)
+		})
 	})
 }
 
-// matchMainRef: a push to, a rebase onto the default branch, or any PR
-// merge — in phase 2 merging is the owner's whatever the base: a base read
+// mergeLabel reports a gh command that puts a label named after a merge on a
+// pull request: where a bot merges by label, that is the merge. An issue
+// command counts too (issues and pull requests share their numbers).
+func mergeLabel(c shellCmd) bool {
+	if c.w[0] != "gh" {
+		return false
+	}
+	creates := slices.Contains(c.w, "create") || slices.Contains(c.w, "new")
+	named := func(i int, value string, attached bool) bool {
+		if !attached && i+1 < len(c.w) {
+			value = c.w[i+1]
+		}
+		return strings.Contains(strings.ToLower(value), "merge")
+	}
+	for i, a := range c.w {
+		name, value, attached := strings.Cut(a, "=")
+		if name == "--add-label" || creates && name == "--label" {
+			if named(i, value, attached) {
+				return true
+			}
+		}
+		if m := labelCluster.FindStringSubmatch(a); creates && m != nil && named(i, m[1], m[1] != "") {
+			return true
+		}
+	}
+	return false
+}
+
+// labelCluster is gh create's -l, alone or after flags without a value,
+// with its value attached or not.
+var labelCluster = regexp.MustCompile(`^-[defw]*l(.*)$`)
+
+// mainRefRow: a push to, a rebase onto the default branch, a label that
+// asks for a merge (mergeLabel), or any PR merge — in phase 2 merging is the owner's whatever the base: a base read
 // can be pointed at another repository too many ways (-R, GH_REPO, a cd,
 // aliases) to be trusted. A plain `git push` with no refspec is not
 // matched: its destination is unknown here, and parking every plain push
 // would drop most push decisions (the live pre-push hook covers it).
-func matchMainRef(r PermissionAsk) bool {
-	if mergeBackstop(r) {
-		return true
-	}
-	return anyCmd(r, func(c shellCmd) bool {
-		if isPRMerge(c) {
+func mainRefRow(_ PermissionAsk) func(shellCmd) bool {
+	return func(c shellCmd) bool {
+		if isPRMerge(c) || mergeLabel(c) {
 			return true
 		}
-		if _, pos, ok := pushArgs(c); ok {
+		if flags, pos, ok := pushArgs(c); ok {
 			for _, spec := range pos[min(1, len(pos)):] { // pos[0] is the remote
 				if isDefaultBranch(refDest(spec)) {
 					return true
 				}
 			}
-			return false
+			return slices.ContainsFunc(flags, func(f string) bool { // every branch, the default one too
+				return f == "--all" || f == "--branches" || f == "--mirror"
+			})
 		}
 		if args, ok := c.sub("git", "rebase"); ok {
 			return rebaseOnDefault(args)
 		}
 		return false
-	})
+	}
 }
 
-func matchTag(r PermissionAsk) bool {
-	return anyCmd(r, func(c shellCmd) bool {
+var (
+	// pushesTags is git push --tags or --follow-tags, or as much of it as git
+	// accepts.
+	pushesTags = regexp.MustCompile(`^--(?:tags?|fol(?:l(?:o(?:w(?:-(?:t(?:a(?:gs?)?)?)?)?)?)?)?)$`)
+	// tagName is a ref that is a tag, every ref, or a name like a version: git
+	// push does not say whether v1.0 is a branch or a tag. A name with a
+	// prefix (app-v1.2.3, release/1.2.0) is more often a branch and passes:
+	// the pre-push hook sees the real ref and stops a tag.
+	tagName = regexp.MustCompile(`^(?:(?:refs/)?tags/.*|refs/\*|[vV][0-9]+|[vV]?[0-9]+\.[0-9]+[\w.+-]*)$`)
+)
+
+// tagSpec reports a word of git push after the remote that names a tag, on
+// either side of a refspec, or the word tag in front of one.
+func tagSpec(spec string) bool {
+	from, to, _ := strings.Cut(strings.TrimPrefix(spec, "+"), ":")
+	return spec == "tag" || tagName.MatchString(to) || to == "" && tagName.MatchString(from)
+}
+
+func tagRow(_ PermissionAsk) func(shellCmd) bool {
+	return func(c shellCmd) bool {
 		if flags, pos, ok := pushArgs(c); ok {
-			for _, f := range flags {
-				if f == "--tags" || f == "--follow-tags" {
-					return true
-				}
-			}
-			for _, spec := range pos[min(1, len(pos)):] {
-				if strings.HasPrefix(strings.TrimPrefix(spec, "+"), "refs/tags/") || spec == "tag" {
-					return true
-				}
-			}
-			return false
+			return slices.ContainsFunc(flags, pushesTags.MatchString) || slices.ContainsFunc(pos[min(1, len(pos)):], tagSpec)
 		}
 		args, ok := c.sub("git", "tag")
 		if !ok {
 			return false
 		}
-		for _, a := range args {
-			switch a {
-			case "-l", "--list", "-v", "--verify", "--contains", "--points-at", "--merged", "--no-merged":
-				return false
-			}
-		}
-		return len(args) > 0
-	})
+		return !tagListing(args, c.literal)
+	}
 }
 
-func matchRelease(r PermissionAsk) bool {
-	return anyCmd(r, func(c shellCmd) bool {
+func releaseRow(_ PermissionAsk) func(shellCmd) bool {
+	return func(c shellCmd) bool {
 		verb, ok := c.ghCmd("release")
-		return ok && verb != "list" && verb != "view" && verb != "download"
-	})
+		return ok && verb != "list" && verb != "ls" && verb != "view" && verb != "download"
+	}
 }
 
-// matchTestFlight matches the commands that upload a build only.
-func matchTestFlight(r PermissionAsk) bool {
-	return anyCmd(r, func(c shellCmd) bool {
+// testFlightRow matches the commands that upload a build only.
+func testFlightRow(_ PermissionAsk) func(shellCmd) bool {
+	return func(c shellCmd) bool {
+		if uploadsBuild(c) {
+			return true
+		}
 		switch prog := c.w[0]; prog {
 		case "altool":
 			return slices.ContainsFunc(c.w[1:], func(a string) bool { return strings.HasPrefix(a, "--upload") })
-		case "iTMSTransporter":
+		case "itmstransporter":
 			return true
-		case "fastlane":
-			return len(c.w) > 1 && (c.w[1] == "pilot" || c.w[1] == "upload_to_testflight")
 		case "make":
 			return slices.ContainsFunc(c.w[1:], func(a string) bool {
 				a = strings.ToLower(a)
@@ -1064,11 +1329,11 @@ func matchTestFlight(r PermissionAsk) bool {
 			})
 		}
 		return false
-	})
+	}
 }
 
-func matchForcePush(r PermissionAsk) bool {
-	return anyCmd(r, func(c shellCmd) bool {
+func forcePushRow(_ PermissionAsk) func(shellCmd) bool {
+	return func(c shellCmd) bool {
 		flags, pos, ok := pushArgs(c)
 		if !ok {
 			return false
@@ -1087,7 +1352,7 @@ func matchForcePush(r PermissionAsk) bool {
 			}
 		}
 		return false
-	})
+	}
 }
 
 // branchVerbs are the git commands whose hard-limit rows read the
@@ -1222,7 +1487,7 @@ func forceCreateTarget(args []string) (branch string, ok bool) {
 	return "", false
 }
 
-// matchResetShared: a forced move of a branch others build on.
+// resetSharedRow: a forced move of a branch others build on.
 //
 // Named branches park by name: git checkout|switch -B/-C/--force-create of
 // a shared branch, a
@@ -1243,11 +1508,11 @@ func forceCreateTarget(args []string) (branch string, ok bool) {
 // -M/-C, update-ref) parks, and so does a reset --hard to an explicit
 // target other than HEAD; a reset --hard with no target (or HEAD) only
 // drops the working tree's changes and stays private.
-func matchResetShared(r PermissionAsk) bool {
+func resetSharedRow(r PermissionAsk) func(shellCmd) bool {
 	recordedShared := r.Branch != nil && (r.Branch.Current == "" || r.isShared(r.Branch.Current))
 	sharedUnknown := r.Branch != nil && r.Branch.Shared == nil
 	moved := false
-	return anyCmd(r, func(c shellCmd) bool {
+	return func(c shellCmd) bool {
 		if movesContext(c) {
 			moved = true
 		}
@@ -1281,7 +1546,7 @@ func matchResetShared(r PermissionAsk) bool {
 		return currentShared || slices.ContainsFunc(args, func(a string) bool {
 			return strings.HasPrefix(a, "origin/") || strings.HasPrefix(a, "upstream/") || a == "@{u}" || a == "@{upstream}" || a == "FETCH_HEAD"
 		})
-	})
+	}
 }
 
 // updateRefShared reports a git update-ref of a shared branch, of HEAD
@@ -1341,31 +1606,80 @@ func (r PermissionAsk) inside(p string, withWorkbench bool) bool {
 	return false
 }
 
-func matchDeleteOutside(r PermissionAsk) bool {
-	return anyCmd(r, func(c shellCmd) bool {
+// rmPlaces says where the paths of an rm outside the worktrees and the
+// user's scratch folders lie.
+type rmPlaces struct {
+	hidden  bool // a path that cannot be seen: from stdin, a variable, an unknown folder
+	moved   bool // in scratch, but another part of the call could change its links
+	temp    bool // in a shared temporary folder
+	outside bool // anywhere else
+}
+
+// rmReader places the paths of the rm commands of a call.
+func rmReader(r PermissionAsk) func(shellCmd) rmPlaces {
+	linksUnchanged := sync.OnceValue(func() bool { return linksUnchangedBeforeRm(r.Summary) })
+	return func(c shellCmd) (at rmPlaces) {
+		if len(c.w) == 0 {
+			return at
+		}
+		args := c.fileWords().args
 		if c.w[0] != "rm" {
-			return false
+			if c.w[0] != wrappedRm {
+				return at
+			}
+			args = c.w
 		}
-		if c.xargs { // xargs appends paths from stdin
-			return true
-		}
-		for _, a := range c.w[1:] {
+		at.hidden = c.xargs // xargs appends paths from stdin
+		for _, a := range args[1:] {
 			if strings.HasPrefix(a, "-") {
 				continue
 			}
-			base := cmp.Or(c.cwd, r.Cwd)
-			if !path.IsAbs(a) && base != "" {
-				if base == cwdUnknown {
-					return true
-				}
-				a = path.Join(base, a)
+			if strings.ContainsAny(a, "$`") { // a .. behind it leads anywhere
+				at.hidden = true
+				continue
 			}
-			if !r.inside(a, false) {
-				return true
+			base, raw := cmp.Or(c.cwd, r.Cwd), a
+			relative := !path.IsAbs(a) && !strings.HasPrefix(a, "~")
+			if relative && base != "" {
+				if base == cwdUnknown {
+					at.hidden = true
+					continue
+				}
+				a, raw = path.Join(base, a), base+"/"+a
+			}
+			switch {
+			case r.inside(a, false):
+			case strings.ContainsAny(raw, "$`") || braceRange.MatchString(raw) || relative && base == "":
+				at.hidden = true
+			case scratchOperand(r, raw):
+				at.moved = at.moved || !linksUnchanged()
+			case namedInTemp(r, path.Clean(raw)):
+				at.temp = true
+			default:
+				at.outside = true
 			}
 		}
-		return false
-	})
+		return at
+	}
+}
+
+// namedInTemp reports a clean path that is, or by its name lies below, a
+// shared temporary folder.
+func namedInTemp(r PermissionAsk, p string) bool {
+	p = strings.TrimPrefix(p, "/private")
+	for _, root := range []string{"/tmp", strings.TrimPrefix(r.TempDir, "/private")} {
+		if root != "" && (p == root || strings.HasPrefix(p, root+"/")) {
+			return true
+		}
+	}
+	return false
+}
+
+// deleteOutsideRow: an rm of a path outside the worktrees and the user's
+// scratch folders.
+func deleteOutsideRow(r PermissionAsk) func(shellCmd) bool {
+	places := rmReader(r)
+	return func(c shellCmd) bool { return places(c) != rmPlaces{} }
 }
 
 // outwardTools are the MCP tools whose effect other people see, matched by
@@ -1399,7 +1713,7 @@ var mailTools = []string{"send_email", "send_mail", "email_send", "mail_send", "
 // webhook, a chat.* write method, or a variable named like a webhook URL.
 var slackPost = regexp.MustCompile(`(?i)hooks\.slack\.com|slack\.com/api/chat\.(postmessage|update|schedulemessage|postephemeral|memessage|delete)|\$\{?[a-z0-9_]*webhook`)
 
-func matchOutward(r PermissionAsk) bool {
+func outwardTool(r PermissionAsk) bool {
 	for _, t := range outwardTools {
 		if strings.HasSuffix(r.Tool, t) {
 			return true
@@ -1413,7 +1727,13 @@ func matchOutward(r PermissionAsk) bool {
 		(strings.Contains(strings.ToLower(r.Tool), "gmail") && strings.Contains(name, "send")) {
 		return true
 	}
-	return anyCmd(r, func(c shellCmd) bool {
+	return false
+}
+
+// outwardRow: a mail program, a post to Slack, a comment, review or issue on
+// GitHub, a gh api call that writes.
+func outwardRow(_ PermissionAsk) func(shellCmd) bool {
+	return func(c shellCmd) bool {
 		switch c.w[0] {
 		case "mail", "mailx", "sendmail", "mutt":
 			return true
@@ -1423,25 +1743,20 @@ func matchOutward(r PermissionAsk) bool {
 		if verb, ok := c.ghCmd("pr"); ok && (verb == "comment" || verb == "review" || closeComment(c, verb)) {
 			return true
 		}
-		if verb, ok := c.ghCmd("issue"); ok && (verb == "comment" || verb == "create" || closeComment(c, verb)) {
+		if verb, ok := c.ghCmd("issue"); ok && (verb == "comment" || verb == "create" || verb == "new" || closeComment(c, verb)) {
 			return true
 		}
 		args, ok := c.sub("gh", "api")
 		return ok && ghAPIWrite(args)
-	})
+	}
 }
 
 // trackerWrite: an MCP tool of a trackerServers server whose name words
 // (snake_case or camelCase) hold a write verb, unless the first is a read
 // verb (getConfluenceCommentChildren reads).
 func trackerWrite(tool string) bool {
-	rest, ok := strings.CutPrefix(tool, "mcp__")
-	i := strings.LastIndex(rest, "__")
-	if !ok || i < 0 {
-		return false
-	}
-	server, name := strings.ToLower(rest[:i]), rest[i+2:]
-	if !slices.ContainsFunc(trackerServers, func(f string) bool { return strings.Contains(server, f) }) {
+	_, name, ok := trackerTool(tool)
+	if !ok {
 		return false
 	}
 	if trackerOwnWorkflow[strings.ToLower(name)] {
@@ -1452,6 +1767,18 @@ func trackerWrite(tool string) bool {
 		return false
 	}
 	return slices.ContainsFunc(words, func(w string) bool { return slices.Contains(trackerWriteVerbs, w) })
+}
+
+// trackerTool splits the name of a trackerServers server's tool, the server's
+// part in lower case; ok is false for any other tool.
+func trackerTool(tool string) (server, name string, ok bool) {
+	rest, ok := strings.CutPrefix(tool, "mcp__")
+	i := strings.LastIndex(rest, "__")
+	if !ok || i < 0 {
+		return "", "", false
+	}
+	server, name = strings.ToLower(rest[:i]), rest[i+2:]
+	return server, name, slices.ContainsFunc(trackerServers, func(f string) bool { return strings.Contains(server, f) })
 }
 
 // nameWords splits a tool name at _, - and lower-to-upper case changes,
@@ -1581,8 +1908,7 @@ var (
 func filePath(r PermissionAsk) (p string, isFileTool, placed bool) {
 	switch {
 	case plainPathTools[r.Tool]:
-		p, _, _ = strings.Cut(r.Summary, "\n")
-		p = strings.TrimSpace(p)
+		p = strings.TrimSpace(r.Summary) // the path alone, a newline in it included
 		// The JSON fallback summary (the tool input, an object) is not a
 		// path; a file named 123, null or [1] is.
 		var obj map[string]json.RawMessage
@@ -1627,9 +1953,10 @@ func matchStandingGrant(r PermissionAsk) bool {
 }
 
 // matchOutsideFolder: a file tool whose path is outside the workbench
-// folder and worktrees, or cannot be placed. Bash is judged by the delete
-// row only: absolute paths in ordinary reads would over-park.
+// folder, the worktrees and the temporary folders, scratch included, or
+// that cannot be placed. Bash is judged by the delete row only: absolute
+// paths in ordinary reads would over-park.
 func matchOutsideFolder(r PermissionAsk) bool {
 	p, isFileTool, placed := filePath(r)
-	return isFileTool && (!placed || !r.inside(p, true))
+	return isFileTool && (!placed || !(r.inside(p, true) || inScratch(r, p) || inSharedTemp(r, p)))
 }

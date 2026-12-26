@@ -420,7 +420,7 @@ func TestVerdict_GoStop(t *testing.T) {
 		"two strong incl. permission": {[]db.WatchmanBacktestRow{row("permission", BacktestStrong),
 			row("design", BacktestStrong), row("tests", BacktestNotMeasured)}, VerdictStop},
 	} {
-		assert.Equal(t, tc.want, Verdict(tc.rows), name)
+		assert.Equal(t, tc.want, BacktestVerdict(tc.rows), name)
 	}
 }
 
@@ -581,7 +581,7 @@ func TestBacktest_RecommendedPickSingleQuestion(t *testing.T) {
 		return questionAnswer("sqlite", "")
 	})
 	gen := &btGen{decide: func(in decideInput) (string, string, error) {
-		require.Equal(t, []string{"sqlite", "redis"}, in.Options)
+		require.Equal(t, []string{"sqlite", "redis", ChoiceRunYourself}, in.Options)
 		return "sqlite", "medium", nil
 	}}
 	judge := &btJudge{grade: gradeAll(GradeBad)}
@@ -618,24 +618,29 @@ func TestBacktest_AskOptions(t *testing.T) {
 		}
 	}
 	require.Equal(t, "sqlite", qp.Choice)
-	opts, err := backtestOptions(d, qp)
+	opts, err := backtestOptions(t.Context(), d, qp)
 	require.NoError(t, err)
-	require.Equal(t, []string{"sqlite", "redis"}, opts)
+	require.Equal(t, []string{"sqlite", "redis", ChoiceRunYourself}, opts, "as the live twin is offered them")
+	_, err = d.Exec(`UPDATE owner_asks SET summary = 'Please run gh pr merge 5' WHERE id = ?`, q)
+	require.NoError(t, err)
+	opts, err = backtestOptions(t.Context(), d, qp)
+	require.NoError(t, err)
+	require.Equal(t, []string{"sqlite", "redis"}, opts, "a merge is not the agent's to run")
 	// Answered with "Other": the choice is none of the options, so an exact
 	// match could never agree; the judge scores it.
 	other := qp
 	other.Choice = "postgres, as discussed"
-	opts, err = backtestOptions(d, other)
+	opts, err = backtestOptions(t.Context(), d, other)
 	require.NoError(t, err)
 	require.Nil(t, opts)
-	opts, err = backtestOptions(d, db.WatchmanPrecedent{WorkbenchID: wb, Source: SourceAsk, SourceKey: fmt.Sprint(c)})
+	opts, err = backtestOptions(t.Context(), d, db.WatchmanPrecedent{WorkbenchID: wb, Source: SourceAsk, SourceKey: fmt.Sprint(c)})
 	require.NoError(t, err)
 	require.Nil(t, opts)
-	opts, err = backtestOptions(d, db.WatchmanPrecedent{WorkbenchID: wb, Source: SourceAsk, SourceKey: "999999"})
+	opts, err = backtestOptions(t.Context(), d, db.WatchmanPrecedent{WorkbenchID: wb, Source: SourceAsk, SourceKey: "999999"})
 	require.NoError(t, err)
 	require.Nil(t, opts, "a deleted ask is a free answer")
 	for key, want := range map[string][]string{"lesson:2": {"accepted", "dismissed"}, "comment:1": nil} {
-		opts, err = backtestOptions(d, db.WatchmanPrecedent{WorkbenchID: wb, Source: SourceReview, SourceKey: key, Choice: "accepted"})
+		opts, err = backtestOptions(t.Context(), d, db.WatchmanPrecedent{WorkbenchID: wb, Source: SourceReview, SourceKey: key, Choice: "accepted"})
 		require.NoError(t, err)
 		require.Equal(t, want, opts, key)
 	}
@@ -887,12 +892,12 @@ func TestAskOptionsReviewWithoutAVerdictChoice(t *testing.T) {
 		payload: twoQuestionPayload, answer: twoQuestionAnswer(0), answeredAt: btT0})
 	p := db.WatchmanPrecedent{WorkbenchID: wb, Source: SourceAsk, SourceKey: strconv.FormatInt(id, 10),
 		Choice: clean("Which cache should the importer use?: sqlite\nShip it today?: no")}
-	opts, err := askOptions(d, p)
+	opts, err := askOptions(t.Context(), d, p)
 	require.NoError(t, err)
 	require.Nil(t, opts, "a review whose choice is not a verdict has no options")
 
 	p.Choice = asks.VerdictChanges
-	opts, err = askOptions(d, p)
+	opts, err = askOptions(t.Context(), d, p)
 	require.NoError(t, err)
 	require.Equal(t, []string{asks.VerdictApproved, asks.VerdictChanges}, opts)
 }
@@ -1074,7 +1079,7 @@ func TestBacktest_TooFewScoredIsNotMeasured(t *testing.T) {
 	require.Equal(t, 12, r.Handed)
 	require.Equal(t, 18, r.Total)
 	require.Equal(t, VerdictStop, b.Verdict)
-	require.Equal(t, VerdictStop, Verdict([]db.WatchmanBacktestRow{r,
+	require.Equal(t, VerdictStop, BacktestVerdict([]db.WatchmanBacktestRow{r,
 		{Category: CategoryDesign, Status: BacktestStrong}, {Category: CategoryScope, Status: BacktestStrong}}))
 }
 

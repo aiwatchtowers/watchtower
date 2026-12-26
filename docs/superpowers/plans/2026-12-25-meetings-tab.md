@@ -53,7 +53,7 @@
 
 | File | Role |
 |---|---|
-| `internal/db/migrations/00255_transcripts_prefix_fts.sql` | table, triggers, backfill |
+| `internal/db/migrations/00260_transcripts_prefix_fts.sql` | table, triggers, backfill |
 | `WatchtowerDesktop/Sources/WatchtowerCore/Services/RecordingSearch.swift` | words, fold, match, place (pure) |
 | `WatchtowerDesktop/Sources/WatchtowerCore/Database/Queries/RecordingSearchQueries.swift` | fields, transcript ids, people, one transcript |
 | `WatchtowerDesktop/Sources/ViewModels/RecordingSearchFilters.swift` | filters, their labels, the Ask AI line |
@@ -69,7 +69,7 @@
 **Depends on:** none. **Weight:** hard. **Promise:** half-typed words; the index follows its row; safe to stop; no Go reader.
 
 **Files:**
-- Create: `internal/db/migrations/00255_transcripts_prefix_fts.sql` (take the next free number at start; rename everywhere if it moved)
+- Create: `internal/db/migrations/00260_transcripts_prefix_fts.sql` (take the next free number at start; rename everywhere if it moved)
 - Modify: `internal/db/schema.sql` (after the `transcripts_fts` triggers), `internal/db/db_test.go` (`TestAllTablesExist`), `internal/aoh/journal/tables.go:1206`, `internal/aoh/journal/tables_test.go:397`, `docs/inventory/meetings.md` (MEETPRIV-02 and changelog), `docs/inventory/search-indexes.md` (SEARCHIDX-01 text and changelog)
 - Regenerate: the schema snapshot and `WatchtowerDesktop/Tests/Support/TestDatabase+Schema.swift`
 - Test: create `internal/db/transcripts_prefix_fts_test.go`; add to `internal/db/meeting_private_test.go` and `internal/dbencrypt/encrypt_test.go`

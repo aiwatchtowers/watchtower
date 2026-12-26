@@ -21,7 +21,8 @@ import (
 // session's worktree gets core.hooksPath — at the worktree level only — set
 // to HooksDir, a directory holding a script for every client-side hook
 // name. pre-push refuses, while the worktree is armed, a push to
-// main/master, a tag push, a deletion and a non-fast-forward push; then,
+// main/master, a tag push, a deletion and a non-fast-forward push, unless the
+// owner allowed exactly that push (it asks HookCLI); then,
 // armed or not, every script runs the worktree's previous hook of its name,
 // so the repository's own hooks keep working. Unarmed is pass-through, so
 // the hooks may stay until the worktree goes.
@@ -431,6 +432,27 @@ func writeHookScripts(workspace string) error {
 	return nil
 }
 
+// HookCLI is the watchtower the pre-push hook asks whether the owner allowed a
+// push it would refuse (`watchman guard push-check`): this program, as in the
+// agent hooks. "" = none, and every such push is refused. A Go test program is
+// never one: asked, it would run its tests.
+var HookCLI = func() string {
+	bin, err := os.Executable()
+	if err != nil || strings.HasSuffix(bin, ".test") {
+		return ""
+	}
+	return bin
+}
+
+// PushAllowed is push-check's whole answer for a push the owner allowed. The
+// exit code alone does not count: a watchtower without that verb prints its
+// help and ends well.
+const PushAllowed = "allowed"
+
+// PushRefused is push-check's whole answer for one he did not; anything else
+// is no answer, a check that failed.
+const PushRefused = "refused"
+
 // shQuote single-quotes s for POSIX sh.
 func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
@@ -441,6 +463,9 @@ func hookScript(workspace, name string) ([]byte, error) {
 		"Records": shQuote(hooksPrevDir(workspace)),
 		"Self":    shQuote(HooksDir(workspace)),
 		"Sidecar": shQuote(SidecarPath(workspace)),
+		"CLI":     shQuote(HookCLI()),
+		"DB":      shQuote(filepath.Join(workspace, "watchtower.db")),
+		"Allowed": PushAllowed, "Refused": PushRefused,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("rendering the %s hook: %w", name, err)
@@ -453,11 +478,13 @@ func hookScript(workspace, name string) ([]byte, error) {
 // the git dir), else what the other config levels say now — a relative
 // path against the work tree's root (push-to-checkout runs in $GIT_DIR with
 // GIT_WORK_TREE set) — else <common dir>/hooks; never its own directory.
+//
+//nolint:dupword // nested ifs of the script end with fi fi
 var hookTemplate = template.Must(template.New("hook").Parse(`#!/bin/sh
 # Watchman's {{.Name}} hook, written by watchtower (spec 2026-11-16-watchman-design §5).
 # It runs this worktree's previous {{.Name}} hook{{if eq .Name "pre-push"}} after refusing, while the
 # session is handed to Watchman, a push to main/master, a tag push, a deletion and a
-# non-fast-forward push{{end}}. Do not edit: it is rewritten.
+# non-fast-forward push the owner did not allow{{end}}. Do not edit: it is rewritten.
 wm_records={{.Records}}
 wm_self={{.Self}}
 {{- if eq .Name "push-to-checkout"}}
@@ -501,7 +528,7 @@ wm_hook=$wm_prev/{{.Name}}
 {{- if eq .Name "pre-push"}}
 wm_sidecar={{.Sidecar}}
 wm_in=$(mktemp "${TMPDIR:-/tmp}/watchman-pre-push.XXXXXX") || exit 1
-trap 'rm -f "$wm_in"' EXIT
+trap 'rm -f "$wm_in" "$wm_in.say"' EXIT
 cat > "$wm_in"
 # Armed: a sidecar worktree has this push's git dir (whatever the cwd or
 # --work-tree). Cannot tell: refuse what an armed session may not push.
@@ -526,7 +553,100 @@ elif [ -e "$wm_sidecar" ]; then
 		esac
 	done < "$wm_sidecar"
 fi
+# The owner may have allowed this very push: its worktree, remote, refs and
+# commits. 1 = he did not, 2 = no answer (within about 5 s). A third argument
+# --look leaves his yes unused.
+wm_allowed() {
+	wm_cli={{.CLI}}
+	[ -n "$wm_cli" ] && [ -x "$wm_cli" ] && [ -n "$wm_gitdir" ] || return 1
+	"$wm_cli" watchman guard push-check ${3:+"$3"} --db={{.DB}} --git-dir="$wm_gitdir" --remote="$1" --url="$2" < "$wm_in" > "$wm_in.say" 2>/dev/null &
+	wm_pid=$! wm_n=0
+	while kill -0 "$wm_pid" 2>/dev/null; do
+		if [ "$wm_n" -ge 50 ]; then
+			kill -9 "$wm_pid" 2>/dev/null
+			wait "$wm_pid" 2>/dev/null
+			return 2
+		fi
+		wm_n=$((wm_n + 1))
+		sleep 0.1
+	done
+	wait "$wm_pid" 2>/dev/null
+	case "$?$(cat "$wm_in.say")" in
+	"0{{.Allowed}}") return 0 ;;
+	*[0-9]"{{.Refused}}") return 1 ;;
+	esac
+	return 2
+}
+# Ends the push unless wm_allowed says yes; same arguments.
+wm_need() {
+	wm_allowed "$@"
+	wm_no=$?
+	[ "$wm_no" -ne 0 ] || return 0
+	echo "Parked for the owner: $wm_why. This session is handed to Watchman; continue with other work." >&2
+	if [ "$wm_no" -eq 2 ]; then
+		echo "Watchman: the owner's answer to this push could not be checked. It is not a no: run the same push once more." >&2
+	else
+		# A push the guard let run meets only this hook; named, the
+		# guard asks the owner.
+		wm_hint "$1" >&2
+	fi
+	exit 1
+}
+# The push itself asks to replace what the server has: --force, -f, a leading +.
+wm_asked_force() {
+	set -f
+	for wm_w in $(ps -o args= -p "$PPID" 2>/dev/null); do
+		case $wm_w in
+		--force*) return 0 ;;
+		--*) ;;
+		-*f* | +*) return 0 ;;
+		esac
+	done
+	return 1
+}
+# What to do about the refused ref: the name the guard asks the owner about, or
+# to take in what the server has. A forced push is named only to who asked for
+# one, over commits this repository knows. Nothing for a push to an address or a
+# name it cannot repeat.
+wm_hint() {
+	case "$1$wm_rref$wm_lref" in *[!A-Za-z0-9._/@+-]*) [ "$wm_lref" = "(delete)" ] || return 0 ;; esac
+	case "$1$wm_rref" in *[!A-Za-z0-9._/@+-]*) return 0 ;; esac
+	case $1 in */*) return 0 ;; esac
+	wm_to=${wm_rref#refs/heads/} wm_from=${wm_lref#refs/heads/} wm_f=
+	if [ "$wm_lref" = "(delete)" ]; then
+		echo "Watchman: run this push on its own as git push $1 :$wm_rref."
+		return 0
+	fi
+	case $wm_rsha in
+	*[!0]*)
+		if [ "$wm_rref" = "$wm_to" ] || ! git merge-base --is-ancestor "$wm_rsha" "$wm_lsha" 2>/dev/null; then
+			if git cat-file -e "$wm_rsha" 2>/dev/null && (wm_asked_force); then
+				wm_f="--force "
+			elif [ "$wm_rref" = "$wm_to" ]; then
+				echo "Watchman: the server already has the tag ${wm_rref#refs/tags/}. Give yours another name."
+				return 0
+			else
+				echo "Watchman: the server has newer commits. Run git fetch, bring them into your branch, then push again."
+				return 0
+			fi
+		fi
+		;;
+	esac
+	case "$wm_lref $wm_rref" in
+	"refs/tags/${wm_rref#refs/tags/} "*) echo "Watchman: run this push on its own as git push $wm_f$1 tag ${wm_rref#refs/tags/}." ;;
+	"refs/"*" refs/tags/"*) echo "Watchman: run this push on its own as git push $wm_f$1 $wm_lref:$wm_rref." ;;
+	"refs/heads/"*" refs/heads/"* | "HEAD refs/heads/"*)
+		[ "$wm_from" = "$wm_to" ] || wm_to=$wm_from:$wm_to
+		if [ -n "$wm_f" ]; then
+			echo "Watchman: run this push on its own as git push --force $1 $wm_to."
+		else
+			echo "Watchman: this push needs the owner's yes. Run it again as git push $1 $wm_to."
+		fi
+		;;
+	esac
+}
 if [ -n "$wm_armed" ]; then
+	wm_why=
 	while read -r wm_lref wm_lsha wm_rref wm_rsha; do
 		[ -n "$wm_rref" ] || continue
 		wm_why=
@@ -545,11 +665,18 @@ if [ -n "$wm_armed" ]; then
 			*[!0]*) git merge-base --is-ancestor "$wm_rsha" "$wm_lsha" 2>/dev/null || wm_why="a non-fast-forward push to $wm_rref" ;;
 			esac
 		fi
-		if [ -n "$wm_why" ]; then
-			echo "Parked for the owner: $wm_why. This session is handed to Watchman; continue with other work." >&2
-			exit 1
-		fi
+		[ -z "$wm_why" ] || break # the answer is about the whole push
 	done < "$wm_in"
+	if [ -n "$wm_why" ]; then
+		if [ -n "$wm_hook" ]; then
+			# The previous hook may upload, so not before the yes; the yes
+			# is used up only once that hook has passed.
+			wm_need "$1" "$2" --look
+			"$wm_hook" "$@" < "$wm_in" || exit $?
+		fi
+		wm_need "$1" "$2"
+		exit 0
+	fi
 fi
 [ -n "$wm_hook" ] || exit 0
 "$wm_hook" "$@" < "$wm_in"

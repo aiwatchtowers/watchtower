@@ -811,6 +811,7 @@ enum DesignShotCatalog {
             + InboxListShotFixtures.shots // The Inbox list and card pane (#2427).
             + AutoCleanupShotFixtures.shots
             + ClosedAsksShotFixtures.shots
+            + SpecReviewFailedCommentsShotFixtures.shots // Comments whose write failed (#3642).
             + ReviewQuestionsShotFixtures.shots // Send answer on a review with questions (#1260, spec 2026-12-11 §5.1).
             + TuningSessionShotFixtures.shots // The tuning session panel beside the Analytics pane (#2425).
             + CoachRepoPRsShotFixtures.shots // Coach repository edits as pull requests (spec 2026-11-19 §4.6).
@@ -837,6 +838,7 @@ enum DesignShotCatalog {
             + BackgroundAIConsentShotFixtures.shots // Background AI consent spec (#1886), design only.
             + WatchmanShotFixtures.shots // Watchman spec (#1824), design only.
             + WatchmanGoalSheetShotFixtures.shots // Hand over with a goal (#2732, mockup §3).
+            + WatchmanBlockShotFixtures.shots // A blocked task, opened (#1397, mockup watchman-panel-progress).
             + WatchmanSessionShotFixtures.shots // The session's Watchman view (#2732, mockup §4–§7).
             + WatchmanTuningShotFixtures.shots // Watchman tuning spec (#2134), design only.
             + WorkchatAgentsMockShotFixtures.shots // Workchat agents list and live steps spec (#2065), design only.
@@ -918,6 +920,7 @@ enum DesignShotFixtures {
         ChatArtifactsShotFixtures.cleanUp()
         ChatHelperShotFixtures.cleanUp()
         ReviewQuestionsShotFixtures.cleanUp()
+        SpecReviewFailedCommentsShotFixtures.cleanUp()
         WatchmanArmingShotFixture.cleanUp()
         WatchmanSessionShotFixtures.cleanUp()
         WorkbenchShellShotFixtures.cleanUp()

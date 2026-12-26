@@ -32,6 +32,11 @@ const ask = (id = 1, extra = {}) => ({
   ],
   ...extra
 });
+// A finished review, with the sample title of docs/design/mockups/stream-deck-reviews/boards.png.
+const review = (id = 1, extra = {}) => ({
+  key: 'a' + id, ask: id, kind: 'review', title: 'Search spec: results on every keystroke', question: '', questionID: '1', options: [], quick: false,
+  bench: 1, project: 1, session: 3, live: true, docType: 'spec', review: 'ready', ...extra
+});
 const snapshot = (extra = {}) => ({ locked: false, hostUp: true, sessions: [], wait: [ask()], keyID: KEY_ID, watched: new Map(), ...extra });
 
 // An Answerer over fakes: a clock that moves by hand, posts that are kept, a Keychain read the test ends.
@@ -52,4 +57,4 @@ function rig({ post } = {}) {
     async ready() { answers.update(snapshot()); answers.press(ask(), 0); await this.allow(); }
   };
 }
-module.exports = { BIN, FIXTURE, KEY_ID, OTHER_KEY_ID, fakeSpawn, settle, option, ask, snapshot, rig };
+module.exports = { BIN, FIXTURE, KEY_ID, OTHER_KEY_ID, fakeSpawn, settle, option, ask, review, snapshot, rig };

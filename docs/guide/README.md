@@ -103,6 +103,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Watchman](features/watchman.md) — learns how you decide in a workbench and tests, on your own past decisions, how often a stand-in would choose as you did, then answers for the sessions you hand it
 - [Watchman finishes the target](features/watchman-finish.md) — in a session or target you handed over, Watchman merges approved work (or leaves merging to you), closes tasks that main already covers, starts the next task and tells you when the target is finished
 - [The session's Watchman view](features/watchman-view.md) — in place of the terminal of a session handed over with a goal: a chat with Watchman, the goal's side panel with criteria, decisions and tasks, Progress, and the report when the goal is reached
+- [Stopped commands and blocked tasks](features/watchman-blocked.md) — what Watchman decides alone in a session you handed to it, which commands wait for your **Allow**, what each blocked task waits for and which button moves it on
 
 ## Automations & AI
 
@@ -149,7 +150,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [iPhone: delete your Relay account](features/iphone-relay-delete.md) — erasing the account from the phone, and cancelling the subscription in Apple's subscriptions
 - [Headless host](features/headless-host.md) — run your workbenches on a Linux box or a Mac without the app, as a service; a host links a phone only over Relay
 - [Menu bar and updates](features/menu-bar-and-updates.md) — what the menu shows, what closing and quitting do, and how updates arrive
-- [Stream Deck](features/stream-deck.md) — see what waits for you on an Elgato Stream Deck XL and answer short asks with a key press
+- [Stream Deck](features/stream-deck.md) — see what waits for you on an Elgato Stream Deck XL, answer short asks and approve finished reviews with a key press
 - [Notifications](features/notifications.md) — choose where each kind of notification goes, Mac, iPhone or both, with pause, quiet hours and when the iPhone gets them
 - [Claude Code integration](features/claude-code-integration.md) — let your coding agent query Watchtower through a read-only MCP server and three skills, and propose changes to your targets for your Approve
 

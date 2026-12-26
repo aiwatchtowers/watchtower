@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - One storage mechanism. Nothing writes a sign-in file any more. With no backend installed every call is an error; there is no fallback to a file.
-- Table `account_secrets(kind, account_id, sealed, updated_at)`, primary key `(kind, account_id)`, no foreign key, no CHECK, journal class `Never`. Migration number: 00256, or the next free one at start.
+- Table `account_secrets(kind, account_id, sealed, updated_at)`, primary key `(kind, account_id)`, no foreign key, no CHECK, journal class `Never`. Migration number: 00261, or the next free one at start.
 - Seal: version byte `1`, random 12-byte nonce, AES-256-GCM ciphertext with its tag. Key: HKDF-SHA256 of the database key, info `watchtower/account-secrets/v1`. Associated data: `watchtower/account-secrets/v1`, kind, decimal account id, joined by zero bytes.
 - Reading uses `KeySource.Existing` and never creates a key. Writing uses `KeySource.ForNew`.
 - A key is gone only on `ErrKeyMissing` or `ErrSidecarCorrupt`. A locked Keychain, a missing entitlement or an unreadable file changes no file. The one addition is decision 5.
@@ -61,7 +61,7 @@
 | `internal/secretstore/secretstore.go` | kinds, `Item`, errors, backend registration |
 | `internal/secretstore/move.go` | the move of old files, `ImportFile`, `MoveAll` |
 | `internal/secretstore/secretstoretest/memory.go` | in-memory backend, keyed by folder |
-| `internal/db/migrations/00256_account_secrets.sql` | the table |
+| `internal/db/migrations/00261_account_secrets.sql` | the table |
 | `internal/db/secrets.go` | seal and backend |
 | `cmd/signin_lock.go` | removal under the account lock |
 
@@ -72,7 +72,7 @@
 **Depends on:** none. **Weight:** hard. **Promise:** a value is stored sealed, opens only for its kind and account, and a lost key does not block a new sign-in.
 
 **Files:**
-- Create: `internal/secretstore/secretstore.go`, `internal/secretstore/secretstoretest/memory.go`, `internal/db/secrets.go`, `internal/db/migrations/00256_account_secrets.sql`
+- Create: `internal/secretstore/secretstore.go`, `internal/secretstore/secretstoretest/memory.go`, `internal/db/secrets.go`, `internal/db/migrations/00261_account_secrets.sql`
 - Modify: `internal/db/schema.sql`, `internal/db/db_test.go` (`TestAllTablesExist`), `internal/aoh/journal/tables.go` and its test, `internal/dbkey/store.go` (`replaceStale`), `cmd/root.go` (`wireKeySource`), `cmd/testmain_test.go`, the table list behind `TestPurge02_EveryAccountTableCovered` (`internal/db/account_purge_steps_test.go`)
 - Regenerate: `go test ./internal/db/ -run 'TestSchemaGolden|TestDesktopTestSchema' -update`
 - Test: `internal/secretstore/secretstore_test.go`, `internal/db/secrets_test.go`, `internal/dbkey/store_test.go`

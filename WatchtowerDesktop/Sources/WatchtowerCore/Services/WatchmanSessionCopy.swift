@@ -12,23 +12,60 @@ package enum WatchmanSessionCopy {
     package static let reached = "Goal reached"
     package static let edit = "Edit"
     package static let journal = "Journal ›"
-    package static let report = "Report ›"
+    package static let report = "Report"
     package static let merging = "Merging"
     package static let project = "Project ›"
     package static let status = "Status"
     package static let chat = "Chat"
     package static let progress = "Progress ›"
 
-    /// "2/5" and, once Progress was read, "· 4/7 tasks".
-    package static func counts(met: Int, total: Int, merged: Int?, tasks: Int?) -> String {
-        var parts = ["\(met)/\(total)"]
-        if let merged, let tasks, tasks > 0 { parts.append("\(merged)/\(tasks) tasks") }
-        return parts.joined(separator: " · ")
+    package static func criteriaCount(met: Int, total: Int) -> String { "\(met) of \(total) criteria" }
+    package static func tasksCount(merged: Int, total: Int) -> String { "\(merged) of \(total) tasks" }
+
+    /// The share of merged tasks; 0% and 100% only when none or every one is.
+    package static func percent(_ merged: Int, of total: Int) -> String {
+        guard total > 0, merged > 0 else { return "0%" }
+        guard merged < total else { return "100%" }
+        return "\(min(99, max(1, Int((Double(merged) / Double(total) * 100).rounded()))))%"
     }
 
-    package static func doneWhen(met: Int, total: Int) -> String {
-        "\(WatchmanArmingCopy.criteriaLabel) · \(met)/\(total)"
+    /// A stage in the legend and on a row's chip.
+    package static func stageLabel(_ stage: WatchmanPanelStage) -> String {
+        switch stage {
+        case .merged: "merged"
+        case .review: "in review"
+        case .coding: "coding"
+        case .needsYou: "needs you"
+        case .waiting: "waiting"
+        case .planned: "planned"
+        }
     }
+
+    /// The criteria bar for VoiceOver: "1 of 4 criteria met, 1 not met, 2 open".
+    package static func criteriaSentence(_ criteria: [WatchmanGoalPanel.Criterion]) -> String {
+        func count(_ verdict: WatchmanGoalPanel.Verdict) -> Int { criteria.count { $0.verdict == verdict } }
+        let rest = [(count(.notMet), "not met"), (count(.open), "open")].filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
+        return (["\(criteriaCount(met: count(.met), total: criteria.count)) met"] + rest).joined(separator: ", ")
+    }
+
+    /// The task bar for VoiceOver: "22 of 46 tasks merged, 1 in review, 3 coding, …".
+    package static func tasksSentence(_ plan: WatchmanPanelPlan) -> String {
+        let rest = WatchmanPanelStage.allCases.filter { $0 != .merged }.compactMap { stage -> String? in
+            guard let count = plan.counts[stage], count > 0 else { return nil }
+            return "\(count) \(stageLabel(stage))"
+        }
+        return (["\(tasksCount(merged: plan.merged.count, total: plan.total)) merged"] + rest).joined(separator: ", ")
+    }
+
+    /// "In work · 6"; without the number until Progress was read.
+    package static func inWork(_ count: Int?) -> String { count.map { "In work · \($0)" } ?? "In work" }
+    package static let nothingInWork = "Nothing in work"
+    package static func next(_ count: Int) -> String { "Next · \(count)" }
+    package static func more(_ count: Int) -> String { "\(count) more ›" }
+    package static let showLess = "Show less"
+    package static func mergedCount(_ count: Int) -> String { "\(count) merged" }
+    package static let show = "Show ›"
+    package static let hide = "Hide ›"
 
     /// "Decisions · 9 · 2 new"; the new part left out at 0.
     package static func decisions(total: Int, new: Int) -> String {
@@ -36,13 +73,6 @@ package enum WatchmanSessionCopy {
     }
 
     package static let noDecisions = "Nothing decided yet"
-
-    /// "Plan · 4/7"; "Plan" until Progress was read.
-    /// The Plan header, which opens Progress (spec §6, "from the bar or Plan ›").
-    package static func plan(merged: Int?, tasks: Int?) -> String {
-        guard let merged, let tasks else { return "Plan ›" }
-        return "Plan · \(merged)/\(tasks) ›"
-    }
 
     package static let noTasks = "No tasks under the goal yet"
 
@@ -55,10 +85,10 @@ package enum WatchmanSessionCopy {
         }
     }
 
-    /// A criterion row's trailing meta: what the judge last said.
+    /// A criterion row's trailing meta: the verdict alone; its evidence is in the detail.
     package static func criterionMeta(_ criterion: WatchmanGoalPanel.Criterion) -> String {
         switch criterion.verdict {
-        case .met: criterion.evidence?.first?.label ?? "met"
+        case .met: "met"
         case .notMet: "not met"
         case .open: "open"
         }
@@ -81,11 +111,11 @@ package enum WatchmanSessionCopy {
     package static let okGiven = "✓ OK'd"
     package static let corrected = "✎ corrected"
 
-    /// A task row's trailing meta: "merged", "#412 · review 3", "coding".
+    /// A task's line in its detail: "merged", "#412 · review 3", "blocked".
     package static func taskMeta(_ item: WatchmanProgress.Item) -> String {
         if item.stage == .merged { return "merged" }
         let stage = item.blocked ? "blocked" : stageName(item.stage)
-        let round = item.rounds.count > 1 && item.stage == .review ? " \(item.rounds.count)" : ""
+        let round = item.rounds.count > 1 && item.stage == .review && !item.blocked ? " \(item.rounds.count)" : ""
         return item.sessionID > 0 ? "#\(item.sessionID) · \(stage)\(round)" : "\(stage)\(round)"
     }
 
@@ -156,6 +186,89 @@ package enum WatchmanSessionCopy {
     package static func roundLine(_ round: WatchmanProgress.Round, number: Int, calendar: Calendar) -> String {
         let span = [round.start, round.end].map { $0.map { WatchmanJournalCopy.time($0, calendar: calendar) } ?? "…" }
         return "Round \(number)\(round.sentBack ? " · sent back" : "") · \(span.joined(separator: "–"))"
+    }
+
+    // MARK: A blocked task
+
+    package static let blockUnreadable = "Could not read what this task waits for."
+    package static let runThisCommand = "Run this command?"
+    package static let noPullRequest = "The agent did not say which pull request."
+    package static let namePullRequest = "Name the pull request."
+    package static let readingPullRequest = "Reading the pull request…"
+    package static let sessionEndedNote = "The agent's session has ended. A new one will ask again."
+    package static func pullRequestUnread(_ number: Int64, _ reason: String) -> String {
+        "Could not read pull request #\(number): \(reason)"
+    }
+    package static func pullRequestMoved(_ number: Int64) -> String {
+        "Pull request #\(number) has new commits. Merge it as it is now?"
+    }
+
+    package static func button(_ button: WatchmanBlock.Button) -> String {
+        switch button {
+        case .allow: "Allow"
+        case .deny: "Don't allow…"
+        case .answer: "Answer"
+        case .decide: "Decide"
+        case .done: "Done"
+        case .cant: "Can't do it…"
+        case .ask: "Ask the agent"
+        case .goOn: "Go on"
+        case .keep: "Keep waiting"
+        case .send: "Send"
+        case .retry: tryAgain
+        case .unblock: "Unblock…"
+        case .startAgain: "Start the agent again"
+        }
+    }
+
+    /// The second press of a button that asks first.
+    package static func confirm(_ button: WatchmanBlock.Button) -> String {
+        switch button {
+        case .allow: "Allow once"
+        case .deny: "Don't allow"
+        case .cant: "Can't do it"
+        case .unblock: "Unblock"
+        default: self.button(button)
+        }
+    }
+
+    package static let tryAgain = "Try again"
+    package static let cancel = "Cancel"
+    package static let allowOnce = "The agent may do this once."
+    package static let doInstead = "What should it do instead? (optional)"
+    package static let writeToAgent = "Write to the agent"
+    package static let writeToAgentOptional = "Write to the agent (optional)"
+    package static let details = "Details"
+    package static let copy = "Copy"
+    package static let unblockAnyway = "Unblock anyway…"
+    package static let saved = "Saved."
+    package static let readLater = "The agent reads it when its session runs."
+    package static let replyUnreadable = "no answer from the command line tool"
+    package static let alreadySettled = "Already settled."
+
+    /// A command with several questions; nil for one.
+    package static func several(_ lines: Int) -> String? {
+        switch lines {
+        case ...1: nil
+        case 2: "One command does both."
+        default: "One command does all of them."
+        }
+    }
+
+    /// "Could not do it: the database is busy"; what Go words for the panel about a pull request stands as it is.
+    package static func actionFailed(_ reason: String) -> String {
+        let isWhole = reason == noPullRequest || reason.hasPrefix("Could not read pull request")
+            || reason.hasPrefix("Could not read the pull request")
+        return isWhole ? reason : "Could not do it: \(reason)"
+    }
+
+    package static func agentWrote(_ words: String) -> String { "The agent wrote: “\(words)”" }
+
+    /// "Blocked since 00:35", with the day when it is not today.
+    package static func blockedSince(_ date: Date, now: Date, calendar: Calendar) -> String {
+        let time = WatchmanJournalCopy.time(date, calendar: calendar)
+        if calendar.isDate(date, inSameDayAs: now) { return "Blocked since \(time)" }
+        return "Blocked since \(WatchmanJournalCopy.day(date, calendar: calendar)), \(time)"
     }
 
     // MARK: Progress

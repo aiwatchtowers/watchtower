@@ -47,9 +47,14 @@ type heldLine struct {
 	notAfter time.Time
 	// once marks a line that is never kept for later (DeliverLineOnce).
 	once bool
+	// noCopy keeps the line off the owner's clipboard (Hooks.NoPasteMode).
+	noCopy bool
 	// still, when set, is asked right before every try to type the line:
 	// false drops it (DeliverLineUnsure).
 	still func() bool
+	// done, when set, hears the final outcome of the held line
+	// (DeliverLineTracked).
+	done func(delivery string)
 }
 
 // heldRecord is a held answer as Held keeps it. Sending marks one a retry
@@ -347,6 +352,9 @@ func (a *Answerer) retryOne(ctx context.Context, line heldLine) {
 		return
 	case DeliveryCannotType:
 		log.Printf("askanswer: ask %d: held line cannot be typed", line.askID)
+	}
+	if line.done != nil {
+		line.done(delivery)
 	}
 	if a.d.OnHeldDone != nil && (line.askID != 0 || line.roundID != 0) {
 		a.d.OnHeldDone(HeldDone{AskID: line.askID, RoundID: line.roundID, Delivery: delivery})

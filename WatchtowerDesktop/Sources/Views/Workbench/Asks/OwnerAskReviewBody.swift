@@ -29,7 +29,6 @@ struct OwnerAskReviewBody: View {
     /// Where N / P scrolled; a later `scrollTarget` (a focus link) wins.
     @State private var commentScroll: DocumentScrollTarget?
     @State private var selection = DocumentSelectionCarry.none
-    @State private var composerText = ""
     @State private var rects: [NSRange: CGRect] = [:]
     @State private var extent: CGRect?
     @State private var activeComment: String?
@@ -114,7 +113,7 @@ struct OwnerAskReviewBody: View {
                     text: text,
                     contentID: "owner-ask/\(askID)",
                     selection: $selection,
-                    composerText: $composerText,
+                    composerText: Binding(get: { asks.composerText(askID: askID) }, set: { asks.setComposerText(ask, $0) }),
                     horizontalInset: inset,
                     scrollTarget: commentScroll ?? scrollTarget,
                     trackedRanges: placed + focus,
@@ -130,6 +129,8 @@ struct OwnerAskReviewBody: View {
                         activeComment = margin[index].id
                     }
                 )
+                // An open composer goes with its ask.
+                .id(askID)
                 // Boxes are looked up by the range they were measured for:
                 // a pass before the next report shows nothing, never a
                 // box of another passage.

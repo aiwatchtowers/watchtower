@@ -57,7 +57,7 @@ func judgeWorthy(from, to string) bool {
 // MarkWatchmanGoalsDueAtIdle makes the judge due for the goals over targetID
 // when its agent stopped at stoppedAt. Each goal is checked over its own plan
 // (WatchmanGoalTasks): with a task left to do there (todo, in progress,
-// blocked or snoozed), the agent's own one included, it waits. A goal without
+// blocked or snoozed, or in review and held by a step), the agent's own one included, it waits. A goal without
 // tasks has only the agent's stop to go by. One stop gives one run: a goal
 // that is already due, or was judged after the stop, is left alone.
 func (db *DB) MarkWatchmanGoalsDueAtIdle(ctx context.Context, targetID int64, stoppedAt, now time.Time) error {
@@ -71,7 +71,7 @@ func (db *DB) MarkWatchmanGoalsDueAtIdle(ctx context.Context, targetID int64, st
 		  AND (judged_at IS NULL OR judged_at <= ?3)
 		  AND NOT EXISTS (SELECT 1 FROM tree JOIN targets ON targets.id = tree.id
 			WHERE tree.root = watchman_goals.target_id AND tree.id <> tree.root
-			  AND targets.status IN ('todo', 'in_progress', 'blocked', 'snoozed') AND `+watchmanLeafSQL+`)`,
+			  AND (targets.status IN ('todo', 'in_progress', 'blocked', 'snoozed') OR `+TargetHeldSQL("targets")+`) AND `+watchmanLeafSQL+`)`,
 		targetID, wmTime(now.Add(WatchmanJudgeDelay)), wmTime(stoppedAt)); err != nil {
 		return fmt.Errorf("making the judge due for the idle session of target %d: %w", targetID, err)
 	}

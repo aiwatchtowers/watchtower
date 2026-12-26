@@ -20,3 +20,22 @@ extension StreamDeckMessage {
         String(bytes: try JSONEncoder().encode(self), encoding: .utf8) ?? ""
     }
 }
+
+extension StreamDeckReviewMessage {
+    /// This approval with the MAC the plugin would put on it (spec 2026-12-25
+    /// Stream Deck reviews §3), written apart from the app's own signing.
+    /// `key` is the 32 decoded bytes.
+    func signed(key bytes: Data, docType: String, title: String) -> StreamDeckReviewMessage {
+        let fields = [
+            "watchtower-deck-review", "\(v)", key, "\(ask)", "\(project)", docType, title, verdict, nonce, "\(at)"
+        ].map { "\($0.utf8.count):\($0)" }.joined()
+        let code = HMAC<SHA256>.authenticationCode(for: Data(fields.utf8), using: SymmetricKey(data: bytes))
+        return StreamDeckReviewMessage(
+            v: v, key: key, ask: ask, project: project, verdict: verdict, nonce: nonce, at: at,
+            mac: code.map { String(format: "%02x", $0) }.joined())
+    }
+
+    func json() throws -> String {
+        String(bytes: try JSONEncoder().encode(self), encoding: .utf8) ?? ""
+    }
+}

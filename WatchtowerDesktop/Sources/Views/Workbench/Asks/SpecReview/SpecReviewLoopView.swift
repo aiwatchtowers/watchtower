@@ -156,6 +156,7 @@ struct SpecReviewDisputeCard: View {
     @ViewBuilder
     private var pick: some View {
         let key = entry.item.key
+        let writing = writingComment(key)
         Group {
             switch model.marks[key]?.state {
             case .comment:
@@ -192,12 +193,15 @@ struct SpecReviewDisputeCard: View {
             case .viewed, nil:
                 VStack(alignment: .leading, spacing: Spacing.small) {
                     CommentTextEditor(
-                        text: $comment,
+                        text: Binding(get: { writing ?? comment }, set: { comment = $0 }),
                         placeholder: unanswered ? "Comment for the author (optional, goes with Fix)"
                             : "Comment for the author (optional, goes with Reviewer is right)",
                         minHeight: CommentTextEditor.formMinHeight,
                         maxHeight: CommentTextEditor.formMaxHeight
                     )
+                    .disabled(writing != nil)
+                    // A pick's own words count until they are stored (`SpecReviewMarkWrites`).
+                    .reportsUnsavedComment(writing == nil ? comment : "", askID: model.ask.id, to: model.asks)
                     HStack(spacing: Spacing.regular) {
                         ForEach(SpecReviewCardActions.buttons(for: unanswered ? .unanswered : .dispute), id: \.self) {
                             button($0, key: key)
@@ -208,6 +212,13 @@ struct SpecReviewDisputeCard: View {
         }
         .controlSize(.small)
         .disabled(model.isAnswering)
+        // The words of a pick that could not be stored are in the drawer's list now.
+        .onChange(of: model.failedComment(key) != nil) { _, failed in if failed { comment = model.cardText(key, typed: comment) } }
+    }
+
+    /// The pick's words while they are written: the field waits with them.
+    private func writingComment(_ key: String) -> String? {
+        model.failedComment(key) == nil ? model.keptComment(key)?.text : nil
     }
 
     @ViewBuilder
@@ -216,13 +227,14 @@ struct SpecReviewDisputeCard: View {
         case .reviewerRight, .fix:
             Button(button == .fix ? "Fix" : "Reviewer is right") {
                 ComposedText.commit()
-                Task { await model.pick(key, reviewerRight: true, body: comment) }
+                comment = writingComment(key) ?? comment
+                model.pick(key, reviewerRight: true, body: comment)
             }
             .buttonStyle(.kitSecondary)
             .help("The author must fix it")
         case .authorRight, .skip:
             Button(button == .skip ? "Skip" : "Author is right") {
-                Task { await model.pick(key, reviewerRight: false) }
+                model.pick(key, reviewerRight: false)
             }
             .buttonStyle(.kitSecondary)
             .help("Keep the document as it is")
@@ -289,7 +301,7 @@ struct SpecReviewFixRow: View {
                     ForEach(SpecReviewCardActions.buttons(for: .fixedByAuthor), id: \.self) { button in
                         switch button {
                         case .reopen:
-                            Button("Reopen") { text = ""; editing = true }
+                            Button("Reopen") { text = model.commentToEdit(key); editing = true }
                                 .buttonStyle(.kitQuiet)
                                 .help("Send it back to the author with your comment")
                         case .discuss where threads != nil:
@@ -321,6 +333,7 @@ struct SpecReviewFixRow: View {
                 maxHeight: CommentTextEditor.formMaxHeight,
                 onSubmit: save
             ) { editing = false }
+            .reportsUnsavedComment(text, saved: model.marks[entry.item.key]?.body ?? "", askID: model.ask.id, to: model.asks)
             HStack(spacing: Spacing.regular) {
                 Spacer()
                 Button("Cancel") { editing = false }.buttonStyle(.kitQuiet)
@@ -334,8 +347,8 @@ struct SpecReviewFixRow: View {
 
     private func save() {
         ComposedText.commit()
-        let body = text
-        let key = entry.item.key
-        Task { if await model.reopen(key, body: body) { editing = false } }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        model.reopen(entry.item.key, body: text)
+        editing = false
     }
 }

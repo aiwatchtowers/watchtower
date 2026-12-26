@@ -62,7 +62,10 @@ final class WatchmanSessionViewModel {
     var focusMessage: Int64?
     /// A decision's OK refused or not saved, by item.
     private(set) var feedbackLines: [Int64: String] = [:]
-    private(set) var savingOK: Set<Int64> = []
+    /// Decisions OK'd in this view, from the press on: the chat and the panel hold their own copies of a decision,
+    /// and a copy not reread yet must not offer OK again. A refused or failed save takes the id out; a stored OK is
+    /// never taken back, so it stays.
+    private var okPressed: Set<Int64> = []
     /// A decision opened by id that neither list holds (an older line of
     /// the chat), reread with the panel while its drill-in is open.
     private(set) var opened: WatchmanItem?
@@ -76,6 +79,7 @@ final class WatchmanSessionViewModel {
     @ObservationIgnored private var reads = 0
     @ObservationIgnored private var ticks = 0
     @ObservationIgnored private var progressInFlight = false
+    @ObservationIgnored private var progressWaiters: [CheckedContinuation<Void, Never>] = []
     /// Moves on every navigation: a decision read that comes back after the owner opened another one, or went back,
     /// is dropped.
     @ObservationIgnored private var selection = 0
@@ -128,8 +132,9 @@ final class WatchmanSessionViewModel {
             await load()
             ticks += 1
             let moved = snapshot != before
-            if moved || ticks.isMultiple(of: Self.progressEvery) { await readProgress() }
+            // The chat first: Progress runs the CLI, and a decision judged meanwhile would keep its buttons until then.
             if moved || ticks.isMultiple(of: Self.followEvery) { await follow?() }
+            if moved || ticks.isMultiple(of: Self.progressEvery) { await readProgress() }
         }
     }
 
@@ -143,6 +148,9 @@ final class WatchmanSessionViewModel {
         defer {
             progressInFlight = false
             progressLoading = false
+            let waiters = progressWaiters
+            progressWaiters = []
+            waiters.forEach { $0.resume() }
         }
         while let panel, let workbench = panel.workbenchID {
             let target = panel.targetID
@@ -160,6 +168,14 @@ final class WatchmanSessionViewModel {
             }
             return
         }
+    }
+
+    /// Reads Progress after a press on a blocked task: a read already under way may hold the state from before it, so
+    /// that one ends first. The line of a failed read; nil once read.
+    func rereadProgress() async -> String? {
+        while progressInFlight { await withCheckedContinuation { progressWaiters.append($0) } }
+        await readProgress()
+        return progressError
     }
 
     /// The item `held` as it is now; nil when it is gone (or none was held).
@@ -192,7 +208,8 @@ final class WatchmanSessionViewModel {
         case .status: true
         case let .criterion(id): criterion(id) != nil
         case let .decision(id): decision(id) != nil
-        case let .task(id): task(id) != nil
+        // The goal's own row stays open once it is held no more: its detail says how the press ended.
+        case let .task(id): task(id) != nil || id == panel?.targetID
         }
     }
 
@@ -203,7 +220,15 @@ final class WatchmanSessionViewModel {
         snapshot?.decisions.items.first { $0.id == id } ?? snapshot?.waiting.first { $0.id == id }
             ?? opened.flatMap { $0.id == id ? $0 : nil }
     }
-    func task(_ id: Int64) -> WatchmanProgress.Item? { progress?.items.first { $0.targetID == id } }
+    func task(_ id: Int64) -> WatchmanProgress.Item? {
+        progress?.items.first { $0.targetID == id } ?? heldGoal.flatMap { $0.targetID == id ? $0 : nil }
+    }
+
+    /// The goal's own target as a row in work, when it is held and has no tasks.
+    var heldGoal: WatchmanProgress.Item? {
+        guard let progress, let block = progress.block else { return nil }
+        return .init(goal: progress.targetID, title: panel?.goal ?? "", block: block)
+    }
 
     /// The tasks the panel lists: Progress's, once read.
     var tasks: [WatchmanProgress.Item] { progress?.items ?? [] }
@@ -219,7 +244,12 @@ final class WatchmanSessionViewModel {
 
     /// A decision OK and Correct… are offered on: a real choice, not yet answered.
     func offersFeedback(_ item: WatchmanItem) -> Bool {
-        item.isJudgeable && item.feedback.isEmpty && !item.isAutofinish
+        item.isJudgeable && item.feedback.isEmpty && !item.isAutofinish && !isOKd(item)
+    }
+
+    /// The owner's OK stands on it, from the press on: a refused or failed save takes it back.
+    func isOKd(_ item: WatchmanItem) -> Bool {
+        item.feedback == "ok" || (item.feedback.isEmpty && okPressed.contains(item.id))
     }
 
     /// What waits for the owner under the goal (parked, handed back, a failed step): the report's "Left for you".
@@ -256,6 +286,19 @@ final class WatchmanSessionViewModel {
         }
     }
 
+    /// A notice's press (#1397): the task's detail, with its block read again. The task may be newer than the Progress
+    /// on screen, so it opens after that read at the latest; not when the owner went elsewhere meanwhile. False: it is
+    /// not here, or that read failed and the old Progress does not say what holds it, so the Board is to show it.
+    func reveal(task id: Int64) async -> Bool {
+        open(.task(id))
+        let chosen = selection
+        let failed = await rereadProgress() != nil
+        guard chosen == selection else { return true }
+        if failed, progress?.items.first(where: { $0.targetID == id })?.block == nil { return false }
+        open(.task(id))
+        return routeExists(.task(id))
+    }
+
     func back() {
         selection += 1
         route = .status
@@ -272,14 +315,18 @@ final class WatchmanSessionViewModel {
     // MARK: - Feedback
 
     func ok(_ item: WatchmanItem) async {
-        guard offersFeedback(item), savingOK.insert(item.id).inserted else { return }
-        defer { savingOK.remove(item.id) }
-        if let line = await deps.ok(item) {
-            feedbackLines[item.id] = line
-        } else {
-            feedbackLines[item.id] = nil
+        guard offersFeedback(item) else { return }
+        okPressed.insert(item.id)
+        feedbackLines[item.id] = nil
+        let line = await deps.ok(item)
+        feedbackLines[item.id] = line
+        if line == nil {
             await load()
+        } else {
+            okPressed.remove(item.id)
         }
+        // The chat has its own copy of the decision, and `watch` sees no move after the reread above.
+        await follow?()
     }
 
     func correct(_ item: WatchmanItem) {
