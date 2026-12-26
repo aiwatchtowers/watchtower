@@ -97,7 +97,7 @@ Under a handed-over target, a stopped agent that does not react to 3 nudges is r
 1. Hand a session or target to Watchman. From the menu bar, sessions without a goal or in a project with no merge choice are skipped and counted: hand those over from their own strip. It reviews, merges and starts tasks; pushes to main, tags, releases, TestFlight and force pushes stay yours ([full list](watchman.md)). Changes to behavior contracts and guard tests are Watchman's to decide; to keep them, say so in the workbench's **Goal** or a session's or target's instruction.
 2. Read **Inbox → Watchman**: merges, closed tasks and finished targets.
 3. Press **Take back** at any time. If a handed-over target also covers the session, take that back too, or Watchman keeps working on it.
-4. On the iPhone, **Hand to Watchman** (session **⋯**) asks for a goal, **Done when** lines and, if unset, who approves, who merges; **◈** opens **Progress**, goal, instruction, journal, **Take back**, and **Finish** / **New goal…** when reached. Chat decisions take **OK** / **Correct…**. Needs your Mac on and the phone allowed to decide.
+4. On the iPhone, **Hand to Watchman** (session **⋯**) asks for a goal and **Done when** lines; the shield in the toolbar then has **Take back** and the rest. See [iPhone: Watchman](iphone-watchman.md).
 
 ## When it's empty or wrong
 <!-- learn: none -->

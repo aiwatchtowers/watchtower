@@ -91,6 +91,10 @@ Two modes read the same table: the twin and the backtest are **strict** (every s
 - `internal/watchmanact/goal_reached_test.go::TestWATCHMAN04_GoalReachedHandsBack` (a reached goal takes the hand-over away: the session's next question is not leased, its ask stays open and no model is called to decide it)
 - supporting: `internal/watchman/mode_test.go::TestMode`, `TestMode_ReadsNothingElse`; `internal/watchmanact/twin_test.go::TestTwin_ActsWhileOwnerPresent` (D47), `TestTwin_DisarmLeavesQueued`, `TestTwin_ArmingReadErrorLeavesQueued`, `TestTwin_DecidingItemFinishesAfterDisarm`, `TestTwin_HandoverStartStopsWhenDisarmed`, `TestTwin_HandoverStartNeedsTheDestinationArmed`; `internal/watchmanact/githooks_test.go::TestPrePush_UnarmedPassesThrough`; `cmd/workbench_watchman_guard_test.go::TestWatchmanGuard_UnarmedReadsOneRow`; `cmd/watchman_arming_test.go::TestWatchmanArm_RefusedUnderAgent`; `internal/watchmanact/stall_test.go::TestStall_DisarmBeforeDeliveryNoPing` (the stall watch re-reads the arming right before each ping); the iPhone's path (ask #2337): `internal/hub/actions/handlers/watchman_test.go::TestWatchmanActGrant` (every kind against every grant), `TestWatchmanActGrant_EarlierLink`, `TestHubWatchmanHandOver_NoGrantNotPermitted`, `TestHubWatchman_GrantReadAgainBeforeWrite`, `TestHubWatchmanTakeBack_StoresUndoCopy` (Take back without a grant), `TestHubWatchmanTakeBack_SupersedesHeldHandOver`, `TestHubWatchmanTakeBack_SupersedesHeldUndo`; `cmd/ai_query_compose_watchman_test.go::TestWatchmanGoalTools_NotOnOtherServers` (the goal chat's write tools are on no session, main-chat or automation server; it took over the console's `TestWATCHMAN04_OrchestratorToolsNotOnSessionMCP`, #3058)
 
+**Added 2026-12-26 (#3675, owner approval ask #3143, additive):** the owner's iPhone also arms through `watchman_start` (a session started with Watchman), with the start grants **and** `permissions`, by the same `HandOver` and origin: no new kind of writer. Guards:
+- `internal/hub/actions/handlers/watchman_start_test.go::TestWatchmanStart_RefusalsStartNothing` (grants and refusals: no session, no arming)
+- `internal/hub/actions/handlers/watchman_start_test.go::TestWatchmanStart_GrantRemovedAfterLaunch`, `::TestWatchmanStart_TakenBackAfterLaunch` (the session runs, nothing is armed)
+
 **Locked since:** 2026-11-18
 
 ## WATCHMAN-05 — the guard hook is installed only through `integrate` with the other workbench hooks
@@ -169,6 +173,10 @@ Two modes read the same table: the twin and the backtest are **strict** (every s
 - `internal/watchmangoal/handover_test.go::TestHandOver_WithoutMergeChoice`
 - `internal/hub/actions/handlers/watchman_test.go::TestHubWatchmanHandOver_MergeUnset`
 - `cmd/watchman_reviews_test.go::TestWatchmanArm_NoHandOverBeforeWhoMerges`
+
+**Added 2026-12-26 (#3675, owner approval ask #3143, additive):** `watchman_start` checks the merge and review choices before a session starts (with the hand-over's own exceptions), and again in the hand-over's transaction. Guards:
+- `internal/watchmangoal/preflight_test.go::TestPreflight_MatchesHandOver` (the check before the start refuses what `HandOver` refuses)
+- `internal/hub/actions/handlers/watchman_start_test.go::TestWatchmanStart_RefusalsStartNothing`
 
 **Locked since:** 2026-12-10
 

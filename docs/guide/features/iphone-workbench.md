@@ -4,7 +4,7 @@ On the iPhone, a Workbench session opens as its chat: what you and the agent sai
 
 ## Why use it
 
-Follow an agent away from your desk, add a line, answer its question.
+Follow an agent, write to it, answer it.
 
 ## How it works
 <!-- learn
@@ -167,6 +167,7 @@ Not syncing? See [The iPhone is not syncing](../troubleshooting/iphone-not-synci
 ## Related
 
 - [iPhone](iphone.md)
+- [iPhone: Watchman](iphone-watchman.md)
 - [iPhone: permission prompts and interrupts](iphone-agent-prompts.md)
 - [Sessions](workbench/sessions.md)
 - [iPhone: work alerts](iphone-alerts.md)

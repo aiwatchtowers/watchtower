@@ -303,7 +303,7 @@ Both are idempotent and check the caller themselves: a socket caller must be the
   `WatchmanSessionCenter` on the phone) and `WatchmanGoalForm` hold the screen. `SessionScreen` replaces the bare
   workchat everywhere a session opens: the **Watchman chat** (`WatchmanChatView`: a status card over the target's
   `watchman_goal` chat on the Tune path, composer "Message Watchman…") while the session is armed with a goal, else
-  the workchat. The workchat's **⋯** gets **Hand to Watchman** while the session is not armed; the toolbar's **◈**
+  the workchat. The workchat's **⋯** gets **Hand to Watchman** while the session is not armed; the toolbar's shield
   (while armed) opens **Progress**, **Goal and criteria…**, **Instruction…**, **Journal for this session** (the record's
   `journal`: today's finished items this session raised itself, merges left out, 50 per session —
   `watchmangoal.LoadJournals`, one query per build; the progress timeline is the goal's, shared by its sessions,
@@ -320,6 +320,17 @@ Both are idempotent and check the caller themselves: a socket caller must be the
   target's goal. The chat pane is keyed on the shown goal's target, so a move starts the new chat. After **Take
   back**, a session still held through a target above gets the Mac's "#N is still handed over…" line instead of the
   **Undo** toast; the toast shows 8 s, its Undo only until 30 s after the applied Take back (the tower keeps it 38 s); later, none.
+- **The look and the start on the iPhone** (#3675). Watchman always has the shield (`shield.lefthalf.filled`), never
+  colour alone: a workbench lists its armed sessions in a **With Watchman** block below **Asks**, the workchat header
+  has a shield button exactly when **⋯** has **Hand to Watchman**, and a board target has a **Watchman** button beside
+  **Work on it in a session**; **New session** has **Who runs it** (**Me** / **Watchman**). **Start with Watchman**
+  sends `watchman_start`, and the form's draft is `watchman_start_draft` (wire in go-hub.md). The tower answers `held`
+  with the session as soon as it runs, so the screen follows the steps to **Watchman works on it**.
+- **A start that did not finish** (the session runs without Watchman, the hand-over is unconfirmed, or a session may
+  have started) is kept on the phone with its goal and criteria, on its target or in **New session**. Only **Dismiss**,
+  an armed record or applied hand-over that matches it, or a new Watchman start of the same target or workbench removes
+  it; an ordinary start removes only starts the tower never answered. **Not delivered** gives no **Retry** to a start
+  the tower answered and never finished, and the 24 h sweep lists such a start there.
 - **Merging on the phone's hand-over.** The sheet never arms past a merging choice nobody made: `merging` unset →
   the sheet asks **Who merges on this project** and sends `auto_merge`, no pick means no **Hand over**; `merging`
   stored → read-only, nothing sent; no `merging` (an older Mac, unreadable) → no **Hand over**, one line says why.

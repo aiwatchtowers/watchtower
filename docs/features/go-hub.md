@@ -163,6 +163,8 @@ through the handlers' guarded writes. Migrations (`internal/hub/state/migrations
   cycle, and `Config.Contact(device, at)` feeds it. A re-link keeps the phone's stored grants unless the confirm carries `grants` ("Grants chosen before Link" below).
 - `00022_device_notifications_off` (#2837) — `devices.notifications_off INTEGER NOT NULL DEFAULT 0`, written only from the
   phone's `device` record.
+- `00023_running_actions_session` (#3675) — nullable `running_actions.session_id`: the session an action still running
+  has started (`watchman_start`), still never its params.
 
 New columns hold ids, counters, timestamps and error classes only, except 00021's `devices.model`, `devices.app_version` and `pending_devices.app_version`: unsealed TEXT device labels the phone's hello and record carry (payload content stays sealed). The only plaintext the
 sidecar keeps is today's: `held_session_lines.line` (a phone line held behind the owner's draft) and the Swift
@@ -1333,7 +1335,19 @@ its `Options.Watchman`; without it every kind is `not_supported`.
   | `watchman_goal_draft` | session | none | `target_id`, `goal`, `criteria`; writes nothing |
   | `watchman_chat_start` | session; `target_id` | `chat` | `conversation_id` |
   | `watchman_feedback` | `watchman_item-<id>`; `verdict` (`ok`/`corrected`), `text` (the correction) | `permissions` | `feedback`, `feedback_text` |
+| `watchman_start` (#3675) | target or none; `workbench_id`, `brief`, `upload_ids`, `goal`, `criteria`, `revision`, optional `auto_merge`, `reviews`, `drafted_from`, `drafted_criteria` | start grants (typing included) and `permissions` | `session_id`, `target_id`, `warning` |
+| `watchman_start_draft` (#3675) | target or none; `workbench_id`, `text` without a target, optional `redraft` | the same | `goal`, `criteria`, `revision`, `stored`, `reached`, `clipped`, or `{reached: true, revision}`; writes nothing |
 
+- **Start with Watchman (#3675).** `watchman_start` checks in order: a Watchman (`not_supported`), the grants, the
+  params, then `startPlace` with `watchmangoal.Preflight` (the refusals a hand-over would make, before any session:
+  `stale`, `watchman_working`, `goal_reached`, `merge_unset`, `reviews_unset`, `reviews_changed`), then the uploads.
+  It launches without plan-first, checks Take back again, nudges, names an untargeted session from its brief, and
+  hands the session over through the hand-over's own path (the phone's origin). The phone's answer: a failed echo
+  **with** `session_id` (plus `code` on a `conflict`) means the session runs without Watchman; `outcome_unknown` with
+  an id means the hand-over was not confirmed, without one that a session may have started; a failed echo without an
+  id means nothing started. It is claimed begun (`NonIdempotentKinds`), echoes `received`, and both kinds expire
+  after 24 h (`sessionRequestKinds`). The heartbeat carries `capabilities.watchman_start: "on"` when the hub has a
+  Watchman; without it the phone says "Update Watchtower on your Mac".
 - **`watchman_feedback`** (Task 10b) is the phone's **OK** / **Correct…** on a decision line: `db.WatchmanItemFeedback`,
   the compare-and-set the Desktop's `WatchmanFeedbackQueries` runs (same predicate, `TestWatchmanItemFeedback_SamePredicateAsTheDesktop`),
   so the first judgement wins wherever it was made. The same judgement again is `applied` (a replay after a lost echo);
@@ -1470,6 +1484,11 @@ sentences for an older hub (pinned by `TestFallbackMessagesMatchThePhone`), and 
   replacing the ledger's stored `held`. A late `applied` nudges the kind's `NudgeTable` slices first, as a pass does.
   Before, the deadline answered `outcome_unknown` while the start went on, and the phone's Try again started a
   second session.
+- **Early `held` with the session (`withStartedSession`, #3675).** `watchman_start` starts a session and then goes
+  on, so as soon as the launch returns it stores the id in its `running_actions` row and in the begun ledger record
+  (one transaction) and answers `held` `{session_id}`; every later outcome carries the id. A process that stops
+  then answers `outcome_unknown` with the id. Without a late-echo writer or a stored row there is no early answer,
+  and a passed deadline is `outcome_unknown` with the id.
 - **Kept until echoed.** From the deadline until that late echo is written the action is kept in sidecar
   `running_actions` (00020: identity columns under the phone's link, never params). `Request.LinkedAt` carries the
   link: `LateEcho` refuses (`ErrNotDecided`) an action of an earlier link, so after a re-link old work never settles
@@ -1490,7 +1509,7 @@ sentences for an older hub (pinned by `TestFallbackMessagesMatchThePhone`), and 
   `stopHub` holds no `hubMu` there, but the supervisor's loop waits for the stop); a write still under way stays
   live, so the next hub leaves it alone, and if it fails it is tried again through the hub attached since. A row
   whose ledger never committed `held` (the hub stopped between the deadline and the apply's commit: the next pass
-  answers the begun action `outcome_unknown` itself) gets `ErrNotDecided` and is dropped silently. A late echo that
+  answers the begun action with its stored echo itself, `outcome_unknown`, with a started session's id) gets `ErrNotDecided` and is dropped silently. A late echo that
   fails otherwise keeps its row; while the hub stays attached it is tried again by `Running.RetryDone` on the
   `DeliverHeld` passes after a 1 s → 5 min backoff, else at the next `StartRunning`.
 - **Who wins.** One echo replaces a `held` ledger entry (`decideLate` under `Processor.mu`, and the ledger read again
