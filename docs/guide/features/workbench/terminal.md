@@ -20,13 +20,15 @@ It lives as long as a session does. Updating Watchtower or **Keep Sessions and Q
 
 ### Open a terminal
 <!-- learn
-id: terminal-new-terminal
+id: terminal-new-in-bench-folder
 title: Open a terminal with ⇧⌘T
 text: Press ⇧⌘T on a workbench page to open a shell in the workbench's folder.
+replaces: [terminal-new-terminal]
+changed: It opens in the bench folder's root, no longer in an agent's worktree.
 area: development
 level: next
 kind: shortcut
-since: 0.29.9
+since: next
 action: nav:projects
 -->
 
