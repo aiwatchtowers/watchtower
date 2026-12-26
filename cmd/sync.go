@@ -2825,27 +2825,20 @@ func liveSessions(port *sessionstart.Port) func(context.Context) (map[int64]bool
 }
 
 // encryptionDueLogLine is the daemon's start line while the database is
-// due for encryption on a Mac (O13 (a)).
+// due for encryption (O13 (a)).
 const encryptionDueLogLine = "The database is not encrypted yet. Stop the background sync and run `watchtower db encrypt` to encrypt it."
 
 // logEncryptionDue logs encryptionDueLogLine once when dbencrypt.CheckDir
-// says the step is due and store makes mac keys; nothing for a dev or
-// unsupported store (Linux, a dev build) or when not due. A capability
+// says the step is due, on a Mac and with a key file (Linux, a dev build)
+// alike; nothing when not due or with no store. A capability
 // check that fails (the Keychain unreadable) logs one line instead. The check reads
 // only: it takes no lock and writes nothing beside the daemon's open file.
 func logEncryptionDue(logger *log.Logger, dir string, store *dbkey.Store) {
 	if store == nil {
 		return
 	}
-	kind, err := store.Capability()
-	if errors.Is(err, dbkey.ErrUnsupported) {
-		return
-	}
-	if err != nil {
+	if _, err := store.Capability(); err != nil {
 		logger.Printf("database encryption: could not read this build's key capability: %v", err)
-		return
-	}
-	if kind != dbkey.KindMac {
 		return
 	}
 	c, err := dbencrypt.CheckDir(dir, dbencrypt.Options{Store: store, Version: Version})
