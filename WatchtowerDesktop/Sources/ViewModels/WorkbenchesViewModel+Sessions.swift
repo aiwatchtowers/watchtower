@@ -922,35 +922,7 @@ extension WorkbenchesViewModel {
     private func startFresh(
         _ session: TerminalSession, agent: AgentKind, placement: Placement, ticket: Int, claim: FreshStartClaim
     ) async {
-        // An earlier session host that does not answer (#3134) stops
-        // nothing, the shown run included: asked before the close.
-        if case let .unreachable(reason)? = await terminalCenter?.legacyHostRuns(
-            rows: [session.id], patient: TerminalCenter.waitsForHost(session)
-        ) {
-            if claim.cancelled { return }
-            reportSwitchError("Could not stop this session's earlier run in the session host, so nothing was started: \(reason)",
-                              projectID: session.projectID, ticket: ticket)
-            return
-        }
-        if claim.cancelled { return }
-        // A running process would keep its old id: `start` skips a running row.
-        await terminalCenter?.close(sessionID: session.id, by: claim)
-        if claim.cancelled { return }
-        // A live run the host still holds for the row would run beside the
-        // fresh one (#1086): it is stopped, or nothing starts.
-        let unstopped = await terminalCenter?.stopLiveHostRuns(
-            of: session.id, session: session, patient: TerminalCenter.waitsForHost(session)
-        )
-        if claim.cancelled { return }
-        if let reason = unstopped {
-            reportSwitchError("Could not stop this session's earlier run in the session host, so nothing was started: \(reason)",
-                              projectID: session.projectID, ticket: ticket)
-            return
-        }
-        if await terminalCenter?.waitForFreshStart(session.id, claim) == false {
-            if !claim.cancelled { reportSwitchError(Self.startFreshEndingReason, projectID: session.projectID, ticket: ticket) }
-            return
-        }
+        guard await stopRunsBeforeStartFresh(session, ticket: ticket, claim: claim) else { return }
         let uuid = Self.newSessionID(for: agent)
         let row: TerminalSession?
         let replaced: TerminalSession?
@@ -1009,6 +981,42 @@ extension WorkbenchesViewModel {
         // Cancelled during the write: the caller undoes it.
         if claim.cancelled { return }
         await activate(row, fresh: true, prompt: nil, placement: placement, ticket: ticket, claim: claim)
+    }
+
+    /// Stops every run of the row, in the hosts and in its pane, then waits
+    /// for an earlier Start fresh to settle. False: a run could not be
+    /// stopped (reported), or `claim` was cancelled meanwhile.
+    private func stopRunsBeforeStartFresh(_ session: TerminalSession, ticket: Int, claim: FreshStartClaim) async -> Bool {
+        // An earlier session host that does not answer (#3134) stops
+        // nothing, the shown run included: asked before the close.
+        if case let .unreachable(reason)? = await terminalCenter?.legacyHostRuns(
+            rows: [session.id], patient: TerminalCenter.waitsForHost(session)
+        ) {
+            if claim.cancelled { return false }
+            reportSwitchError("Could not stop this session's earlier run in the session host, so nothing was started: \(reason)",
+                              projectID: session.projectID, ticket: ticket)
+            return false
+        }
+        if claim.cancelled { return false }
+        // A running process would keep its old id: `start` skips a running row.
+        await terminalCenter?.close(sessionID: session.id, by: claim)
+        if claim.cancelled { return false }
+        // A live run the host still holds for the row would run beside the
+        // fresh one (#1086): it is stopped, or nothing starts.
+        let unstopped = await terminalCenter?.stopLiveHostRuns(
+            of: session.id, session: session, patient: TerminalCenter.waitsForHost(session)
+        )
+        if claim.cancelled { return false }
+        if let reason = unstopped {
+            reportSwitchError("Could not stop this session's earlier run in the session host, so nothing was started: \(reason)",
+                              projectID: session.projectID, ticket: ticket)
+            return false
+        }
+        if await terminalCenter?.waitForFreshStart(session.id, claim) == false {
+            if !claim.cancelled { reportSwitchError(Self.startFreshEndingReason, projectID: session.projectID, ticket: ticket) }
+            return false
+        }
+        return true
     }
 
     /// An empty name is refused (the title stays as it was).
@@ -1683,7 +1691,12 @@ extension WorkbenchesViewModel {
     /// nothing and leaves the layout alone.
     @discardableResult
     private func activate(
-        _ row: TerminalSession, fresh: Bool, prompt: String?, placement: Placement, ticket: Int?, setup: String? = nil,
+        _ row: TerminalSession,
+        fresh: Bool,
+        prompt: String?,
+        placement: Placement,
+        ticket: Int?,
+        setup: String? = nil,
         claim: FreshStartClaim? = nil
     ) async -> String? {
         // A row the host still runs is adopted at launch, never relaunched

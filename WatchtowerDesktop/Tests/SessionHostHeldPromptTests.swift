@@ -14,6 +14,8 @@ final class SessionHostHeldPromptTests: XCTestCase {
     /// only what the test pushes, or one with these runs.
     private var hostGone = false
     private var hostSilent = false
+    /// Connections past this many answer only what the test pushes.
+    private var silentAfter: Int?
     private var listsFail = false
     /// The host is gone for every connection past this many.
     private var goneAfter: Int?
@@ -33,6 +35,7 @@ final class SessionHostHeldPromptTests: XCTestCase {
         hostFeatures = [SessionHostHello.pluginWatchFeature]
         hostGone = false
         hostSilent = false
+        silentAfter = nil
         listsFail = false
         goneAfter = nil
         hostRuns = []
@@ -46,7 +49,7 @@ final class SessionHostHeldPromptTests: XCTestCase {
             let transport = FakeSessionHostTransport()
             if let self {
                 transport.helloFeatures = hostFeatures
-                transport.autoReply = !hostSilent
+                transport.autoReply = !hostSilent && transports.count < silentAfter ?? .max
                 transport.listed = hostRuns
                 if listsFail { transport.failedLists = .max }
                 if hostGone || transports.count >= goneAfter ?? .max { transport.openError = SessionHostError.disconnected }
@@ -904,5 +907,341 @@ final class SessionHostHeldPromptTests: XCTestCase {
         let after = try await contents(row)
         XCTAssertEqual(after, before)
         hosted.detachFromHost()
+    }
+
+    // MARK: Closed on its way out (#3664)
+
+    /// Where a Start fresh can be when the owner closes the row, deletes it
+    /// or quits: every step it waits at, from the press to the host's answer.
+    private enum Phase: CaseIterable {
+        case stoppingOldRuns, replacingTheRow, beforeLaunch, launchArgs, launchUnsent, launchSent
+    }
+
+    private enum Ending: CaseIterable { case close, delete, quit, quitKeepingSessions }
+
+    /// Holds the next press of Start fresh at `phase`: `reached` once it is
+    /// there, `goOn` lets it go.
+    private func hold(
+        _ phase: Phase, _ row: TerminalSession, _ vm: WorkbenchesViewModel
+    ) async -> (reached: @MainActor () -> Bool, goOn: @MainActor () async -> Void) {
+        var released = false
+        let release: @MainActor () async -> Void = { released = true }
+        let waitForRelease: @MainActor () async -> Void = { while !released { await Task.yield() } }
+        switch phase {
+        case .stoppingOldRuns:
+            hostSilent = true
+            return ({ self.transports.last?.sent(.hello).isEmpty == false }, {
+                self.hostSilent = false
+                for question in self.transports where !question.sent(.hello).isEmpty {
+                    question.push(self.hello([SessionHostHello.pluginWatchFeature]))
+                    question.push(.json(.listed, SessionHostListResponse(sessions: [])))
+                }
+            })
+        case .replacingTheRow:
+            let gate = DispatchSemaphore(value: 0), pool: DatabasePool = pool
+            let entered = expectation(description: "the database is busy")
+            Task.detached {
+                try await pool.write { _ in
+                    entered.fulfill()
+                    _ = gate.wait(timeout: .now() + 60)
+                }
+            }
+            await fulfillment(of: [entered], timeout: 60)
+            return ({ self.center.unsettledFreshStarts[row.id]?.wrote == true }, { gate.signal() })
+        case .beforeLaunch:
+            var waits = false
+            vm.hostReattach = Task {
+                while self.center.freshStartHooks[row.id] == nil { await Task.yield() }
+                waits = true
+                await waitForRelease()
+            }
+            return ({ waits }, release)
+        case .launchArgs:
+            var waits = false
+            meanwhile = {
+                waits = true
+                await waitForRelease()
+            }
+            return ({ waits }, release)
+        case .launchUnsent:
+            silenceThePane()
+            return ({ self.paneAsks }, { self.answerThePane() })
+        case .launchSent:
+            return ({
+                guard let hosted = self.center.process(for: row.id) as? HostedTerminalSession, hosted.key != nil,
+                      self.transports.contains(where: { !$0.sent(.launch).isEmpty }) else { return false }
+                hosted.sleep = { _ in await waitForRelease() }
+                return true
+            }, release)
+        }
+    }
+
+    /// After `launch-args` the host answers what the launch asks, then no
+    /// more: the pane's own question waits.
+    private func silenceThePane() {
+        meanwhile = { self.silentAfter = self.transports.count + 1 }
+    }
+
+    private var paneAsks: Bool {
+        guard let silentAfter, transports.count > silentAfter, let last = transports.last else { return false }
+        return !last.sent(.hello).isEmpty
+    }
+
+    private func answerThePane() {
+        transports.last?.push(hello([SessionHostHello.pluginWatchFeature]))
+        silentAfter = nil
+    }
+
+    private func end(_ ending: Ending, _ row: TerminalSession, _ vm: WorkbenchesViewModel) async {
+        switch ending {
+        case .close: await center.close(sessionID: row.id)
+        case .delete: await vm.delete(row)
+        case .quit: await center.closeAll()
+        case .quitKeepingSessions: await center.detachAll()
+        }
+    }
+
+    private func launchGen(_ row: TerminalSession) async throws -> Int64? {
+        try await pool.read { try Int64.fetchOne($0, sql: "SELECT launch_gen FROM terminal_sessions WHERE id = ?", arguments: [row.id]) }
+    }
+
+    /// Until its Launch goes out, whatever ends the row's pane or the app ends
+    /// the Start fresh: nothing starts, and the row is as it was.
+    func testAStartFreshIsCancelledInEveryPhaseBeforeItsLaunch() async throws {
+        for otherAgent in [false, true] {
+            for phase in Phase.allCases where phase != .launchSent {
+                // Another agent's pane asks nothing of the host by itself.
+                if otherAgent, phase == .launchUnsent { continue }
+                for ending in Ending.allCases {
+                    let name = "\(phase), \(ending), another agent: \(otherAgent)"
+                    try tearDownAndSetUp()
+                    held = !otherAgent
+                    let row = otherAgent ? try await otherAgentsRow() : try await usedRow()
+                    let before = try await contents(row), gen = try await launchGen(row)
+                    let vm = try viewModel()
+                    let step = await hold(phase, row, vm)
+                    let press = Task { await vm.startFresh(row, placement: .inPlace) }
+                    await wait(for: "\(name): the phase", step.reached)
+                    let claim = try XCTUnwrap(center.unsettledFreshStarts[row.id], name)
+                    let pane = center.process(for: row.id) as? HostedTerminalSession
+                    let ended = Task { await self.end(ending, row, vm) }
+                    if phase == .replacingTheRow {
+                        await wait(for: "\(name): the cancel") { claim.cancelled }
+                        await step.goOn()
+                        await ended.value
+                    } else {
+                        await ended.value
+                        if ending == .quit || ending == .quitKeepingSessions {
+                            let atQuit = try await contents(row)
+                            XCTAssertEqual(atQuit, before, "\(name): before the app goes")
+                        }
+                        await step.goOn()
+                    }
+                    await press.value
+                    await pane?.connecting?.value
+                    await (center.process(for: row.id) as? HostedTerminalSession)?.connecting?.value
+                    await settled(row)
+
+                    XCTAssertTrue(try launches.isEmpty, name)
+                    let after = try await contents(row)
+                    XCTAssertEqual(after, before, name)
+                    if phase == .stoppingOldRuns || phase == .replacingTheRow {
+                        let now = try await launchGen(row)
+                        XCTAssertEqual(now, gen, "\(name): the row was not written")
+                    }
+                    XCTAssertNil(center.process(for: row.id), name)
+                    XCTAssertTrue(center.freshStartHooks.isEmpty, name)
+                    XCTAssertTrue(center.nextFreshStarts.isEmpty, name)
+                    guard ending == .close else { continue }
+                    meanwhile = nil
+                    vm.hostReattach = nil
+                    await vm.startFresh(row, placement: .inPlace)
+                    let (hosted, _) = try await connected(row)
+                    XCTAssertEqual(try launches.count, 1, "\(name): the next press starts it")
+                    hosted.detachFromHost()
+                }
+            }
+        }
+    }
+
+    /// Once its Launch went out a run may live: the row keeps Start fresh's
+    /// conversation, and is free again in bounded time.
+    func testAStartFreshClosedAfterItsLaunchKeepsTheRow() async throws {
+        for ending in Ending.allCases {
+            try tearDownAndSetUp()
+            let row = try await usedRow(), before = try await contents(row)
+            let vm = try viewModel()
+            let step = await hold(.launchSent, row, vm)
+            await vm.startFresh(row, placement: .inPlace)
+            await wait(for: "\(ending): the launch", step.reached)
+            let sent = try await contents(row)
+            XCTAssertNotEqual(sent, before)
+            await end(ending, row, vm)
+            XCTAssertEqual(center.unsettledFreshStarts.isEmpty, ending == .quitKeepingSessions, "\(ending)")
+            await step.goOn()
+            await settled(row)
+            let after = try await contents(row)
+            XCTAssertEqual(after, sent, "\(ending)")
+            XCTAssertEqual(try launches.count, 1, "\(ending)")
+        }
+    }
+
+    /// The host has a closed Start fresh's Launch and never answers: a reopen
+    /// says that it still ends, then the row is free without an app restart.
+    /// A run that comes after all is hung up.
+    func testAClosedStartFreshTheHostNeverAnswersFreesTheRow() async throws {
+        let row = try await usedRow(), project = try XCTUnwrap(row.projectID)
+        let vm = try viewModel()
+        var signals: [String] = []
+        client.signalGroup = { pid, signal in signals.append("\(pid) \(signal)") }
+        let step = await hold(.launchSent, row, vm)
+        await vm.startFresh(row, placement: .inPlace)
+        await wait(for: "the launch", step.reached)
+        let (hosted, transport) = try await connected(row)
+        await center.close(sessionID: row.id)
+        await vm.open(row, placement: .inPlace)
+        XCTAssertEqual(vm.sessionErrors[project], WorkbenchesViewModel.startFreshEndingReason)
+        XCTAssertEqual(try launches.count, 1)
+
+        await step.goOn()
+        await settled(row)
+        await vm.open(row, placement: .inPlace)
+        let (second, _) = try await connected(row)
+        XCTAssertEqual(try launches.count, 2, "the owner can start it again")
+        XCTAssertNil(vm.sessionErrors[project])
+
+        let key = try XCTUnwrap(hosted.key)
+        transport.push(.json(.launched, SessionHostSessionInfo(
+            row: key.row, run: key.run, pid: 5150, startedAtMs: 1, exited: false, code: nil, launch: 3
+        )))
+        XCTAssertEqual(signals, ["5150 \(SIGHUP)"])
+        second.detachFromHost()
+    }
+
+    /// Its run is up, unmarked, and does not end when it is stopped.
+    func testAClosedStartFreshWhoseRunDoesNotEndFreesTheRow() async throws {
+        let row = try await usedRow()
+        let vm = try viewModel()
+        await vm.startFresh(row, placement: .inPlace)
+        let (hosted, transport) = try await connected(row)
+        let key = try XCTUnwrap(hosted.key)
+        transport.push(.json(.launched, SessionHostSessionInfo(
+            row: key.row, run: key.run, pid: 0, startedAtMs: 1, exited: false, code: nil, launch: 3
+        )))
+        await wait(for: "the run is up") { hosted.launch == 3 }
+        let started = try await contents(row)
+        hosted.sleep = { _ in await Task.yield() }
+        await center.close(sessionID: row.id)
+        await settled(row)
+        let after = try await contents(row)
+        XCTAssertEqual(after, started)
+    }
+
+    /// A second press waits for the first one's run to end: a close cancels it.
+    func testAPressThatWaitsForTheLastOneIsCancelledToo() async throws {
+        for ending in Ending.allCases {
+            try tearDownAndSetUp()
+            let row = try await usedRow()
+            let vm = try viewModel()
+            let step = await hold(.launchSent, row, vm)
+            await vm.startFresh(row, placement: .inPlace)
+            await wait(for: "\(ending): the launch", step.reached)
+            let first = try await contents(row)
+            let again = Task { await vm.startFresh(row, placement: .inPlace) }
+            await wait(for: "\(ending): the second press") {
+                self.center.nextFreshStarts[row.id] != nil && self.center.process(for: row.id) == nil
+            }
+            await end(ending, row, vm)
+            await step.goOn()
+            await again.value
+            await settled(row)
+            let after = try await contents(row)
+            XCTAssertEqual(after, first, "\(ending)")
+            XCTAssertEqual(try launches.count, 1, "\(ending)")
+            XCTAssertTrue(center.nextFreshStarts.isEmpty)
+        }
+    }
+
+    /// A pane closed while its launch still waits for the host launches
+    /// nothing; its stored first prompt waits for the next start.
+    func testAnOrdinaryLaunchClosedBeforeItIsSentKeepsItsPrompt() async throws {
+        for ending in Ending.allCases {
+            try tearDownAndSetUp()
+            let row = try await row()
+            let vm = try viewModel()
+            silenceThePane()
+            _ = await center.launch(row, fresh: true, prompt: "Fix the build.")
+            await wait(for: "\(ending): the pane asks") { self.paneAsks }
+            let pane = try XCTUnwrap(center.process(for: row.id) as? HostedTerminalSession)
+            await end(ending, row, vm)
+            answerThePane()
+            await pane.connecting?.value
+            XCTAssertTrue(try launches.isEmpty, "\(ending)")
+            var prompt = try await stored(row)
+            XCTAssertEqual(prompt, "Fix the build.", "\(ending)")
+
+            meanwhile = nil
+            _ = await center.launch(row, fresh: false)
+            let (hosted, _) = try await connected(row)
+            XCTAssertEqual(try launches.count, 1, "\(ending)")
+            prompt = try await stored(row)
+            XCTAssertEqual(prompt, "Fix the build.", "\(ending): for the host to type")
+            hosted.detachFromHost()
+        }
+    }
+
+    /// Only a launch, and the stop a launch waits for, give a slow host more
+    /// than a request's time.
+    func testAStopWaitsForASlowHostOnlyBeforeALaunch() async throws {
+        let row = try await usedRow()
+        var waits: [Duration] = []
+        client.answerSleep = { limit in
+            waits.append(limit)
+            while !Task.isCancelled { await Task.yield() }
+        }
+        let plain = await center.stopLiveHostRuns(of: row.id, session: row)
+        XCTAssertNil(plain)
+        XCTAssertEqual(waits, [])
+        let patient = await center.stopLiveHostRuns(of: row.id, session: row, patient: true)
+        XCTAssertNil(patient)
+        XCTAssertEqual(waits, [SessionHostClient.launchAnswerTimeout])
+    }
+
+    /// A background start is a success only once its Launch went out; one that
+    /// does not go out in time is given up and never does.
+    func testABackgroundStartIsNoSuccessBeforeItsLaunchIsSent() async throws {
+        for answers in [true, false] {
+            try tearDownAndSetUp()
+            let row = try await usedRow()
+            let vm = try viewModel()
+            silenceThePane()
+            var looks = 0
+            vm.startConfirmationSleep = { _ in
+                looks += 1
+                if looks == 1 { await self.wait(for: "the pane asks") { self.paneAsks } }
+                guard answers, looks == 20 else { return }
+                self.answerThePane()
+                await self.wait(for: "the launch") { self.transports.contains { !$0.sent(.launch).isEmpty } }
+            }
+            var thrown: WorkbenchesViewModel.TargetStartError?
+            do {
+                _ = try await vm.resume(row, placement: .background)
+            } catch let error as WorkbenchesViewModel.TargetStartError {
+                thrown = error
+            }
+            if answers {
+                XCTAssertNil(thrown)
+                XCTAssertEqual(looks, 20 + WorkbenchesViewModel.startConfirmationPolls)
+                XCTAssertEqual(try launches.count, 1)
+            } else {
+                XCTAssertEqual(thrown, .failed(GoSessionStartWait.noReason))
+                XCTAssertEqual(looks, WorkbenchesViewModel.startSendPolls)
+                let pane = try XCTUnwrap(center.process(for: row.id) as? HostedTerminalSession)
+                answerThePane()
+                await pane.connecting?.value
+                XCTAssertTrue(try launches.isEmpty, "a start reported as failed does not come later")
+            }
+            (center.process(for: row.id) as? HostedTerminalSession)?.detachFromHost()
+        }
     }
 }

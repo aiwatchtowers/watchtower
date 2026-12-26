@@ -23,7 +23,7 @@ import WatchtowerCore
 /// does neither and what it wrote is undone.
 @MainActor
 final class FreshStartClaim {
-    private nonisolated let cancelFlag = OSAllocatedUnfairLock(initialState: false)
+    nonisolated private let cancelFlag = OSAllocatedUnfairLock(initialState: false)
     /// Read inside the write of the row too, on the database's queue.
     nonisolated var cancelled: Bool { cancelFlag.withLock { $0 } }
     /// The press has begun the write that replaces the row's conversation: a
