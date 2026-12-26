@@ -85,6 +85,9 @@ type dbKeyReport struct {
 	// osStatus is the Keychain's status when status.Keychain is "error"
 	// and one is known.
 	osStatus *int32
+	// keyFileExposed: status.Keychain is "error" because others can read
+	// dbkey.dev. The text says so; the JSON keeps "error".
+	keyFileExposed bool
 	// encrypted: watchtower.db or agentlog.db is encrypted.
 	encrypted bool
 	// noSidecar: an encrypted file with no dbkey.json beside it.
@@ -137,8 +140,8 @@ func readDBKeyReport(store *dbkey.Store, dir string) (dbKeyReport, error) {
 }
 
 // refineError reads the failure behind a Keychain state of "error" again: a
-// key file that exists but cannot be read is a damaged one (corrupt), and an
-// OSStatus is kept for the text.
+// key file that exists but cannot be read is a damaged one (corrupt); an
+// exposed key file and an OSStatus are kept for the text.
 func (r *dbKeyReport) refineError(store *dbkey.Store, dir string) {
 	var err error
 	switch _, serr := dbkey.ReadSidecar(dir); {
@@ -155,6 +158,7 @@ func (r *dbKeyReport) refineError(store *dbkey.Store, dir string) {
 		r.status.Keychain = "corrupt"
 		return
 	}
+	r.keyFileExposed = errors.Is(err, dbkey.ErrKeyFileExposed)
 	var ose *dbkey.OSStatusError
 	if errors.As(err, &ose) {
 		st := ose.Status
@@ -293,6 +297,9 @@ func (r dbKeyReport) keychainLine() string {
 		return "not available on this platform"
 	case "corrupt":
 		return "damaged key file (dbkey.json)"
+	}
+	if r.keyFileExposed {
+		return keySentenceKeyFileExposed
 	}
 	if r.osStatus != nil {
 		return fmt.Sprintf("error (OSStatus %d)", *r.osStatus)

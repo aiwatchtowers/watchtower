@@ -190,6 +190,10 @@ final class DatabaseKeyStoreTests: XCTestCase {
         XCTAssertEqual(mkfifo(devKeyURL.path, 0o600), 0)
         assertExposed("a FIFO")
         try files.removeItem(at: devKeyURL)
+        let socket = try bindSocketAsDevKey()
+        defer { close(socket) }
+        assertExposed("a socket")
+        try files.removeItem(at: devKeyURL)
 
         for mode in [0o600, 0o400] {
             try writeDevKey(dbKey, mode: mode)
@@ -347,6 +351,28 @@ final class DatabaseKeyStoreTests: XCTestCase {
         try? FileManager.default.removeItem(at: devKeyURL)
         try key.write(to: devKeyURL)
         try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: devKeyURL.path)
+    }
+
+    /// A Unix socket (0600) as `dbkey.dev`; the caller closes it. A socket's
+    /// path is limited to about 104 bytes: it is bound at a short one, then moved.
+    private func bindSocketAsDevKey() throws -> Int32 {
+        let short = "/tmp/wtk-\(UUID().uuidString.prefix(8))"
+        defer { unlink(short) }
+        let descriptor = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(descriptor, 0)
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: Array(short.utf8)) }
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        XCTAssertEqual(bound, 0)
+        XCTAssertEqual(rename(short, devKeyURL.path), 0)
+        XCTAssertEqual(chmod(devKeyURL.path, 0o600), 0)
+        return descriptor
     }
 
     private func writePlaintextDatabase(at path: String? = nil) throws {

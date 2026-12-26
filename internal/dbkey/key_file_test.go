@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -92,6 +93,40 @@ func TestReadDevKeyRefusesAnExposedFile(t *testing.T) {
 			requireExposed(t, "Existing", err)
 		})
 	}
+	t.Run("socket", func(t *testing.T) {
+		dir := t.TempDir()
+		seedDev(t, dir)
+		// A socket's path is limited to about 104 bytes: bind a short one, then move it.
+		short, err := os.MkdirTemp("/tmp", "wtk")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(short) })
+		l, err := net.Listen("unix", filepath.Join(short, "s"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+		if err := os.Rename(filepath.Join(short, "s"), filepath.Join(dir, dbkey.DevKeyFile)); err != nil {
+			t.Fatal(err)
+		}
+		chmod(t, dir, dbkey.DevKeyFile, 0o600)
+		_, err = newDevStore().Existing(dir)
+		requireExposed(t, "Existing", err)
+	})
+	// A regular file that cannot be opened is a read error, not an exposed file.
+	t.Run("0000", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root opens every file")
+		}
+		dir := t.TempDir()
+		seedDev(t, dir)
+		chmod(t, dir, dbkey.DevKeyFile, 0)
+		_, err := newDevStore().Existing(dir)
+		if !errors.Is(err, fs.ErrPermission) || errors.Is(err, dbkey.ErrKeyFileExposed) {
+			t.Fatalf("Existing = %v, want the read error", err)
+		}
+	})
 	for _, mode := range []fs.FileMode{0o600, 0o400} {
 		t.Run(fmt.Sprintf("%#o loads", mode), func(t *testing.T) {
 			dir := t.TempDir()
@@ -218,6 +253,48 @@ func TestMintRefusesADiskWithoutPermissions(t *testing.T) {
 				if key, err := mint(s, dir); err != nil || len(key) != dbkey.KeyLen {
 					t.Fatalf("%s on a good disk = %d bytes, %v", call, len(key), err)
 				}
+			})
+		}
+	}
+}
+
+// Two replacements of a lost key in the same second: the second one fails
+// before it renames anything, so the first one's files keep their bytes.
+func TestReplaceStaleKeepsAnEarlierSetAsideFile(t *testing.T) {
+	loseKey := func(t *testing.T, dir, damaged string) {
+		writeFile(t, dir, dbkey.SidecarFile, sidecarJSON(t, testKeyID, dbkey.KindDev))
+		writeFile(t, dir, dbkey.RecoveryFile, []byte("recovery"))
+		writeFile(t, dir, dbkey.DevKeyFile, []byte(damaged))
+	}
+	requireRefused := func(t *testing.T, dir string, mint func(s *dbkey.Store, dir string) ([]byte, error)) {
+		before := dirState(t, dir)
+		if _, err := mint(newDevStore(), dir); !errors.Is(err, fs.ErrExist) {
+			t.Fatalf("second replacement = %v, want fs.ErrExist", err)
+		}
+		if after := dirState(t, dir); !maps.Equal(before, after) {
+			t.Fatalf("dir changed: %q -> %q", before, after)
+		}
+	}
+	for call, mint := range mintCalls {
+		t.Run(call+" twice", func(t *testing.T) {
+			dir := t.TempDir()
+			loseKey(t, dir, "first")
+			if _, err := mint(newDevStore(), dir); err != nil {
+				t.Fatal(err)
+			}
+			loseKey(t, dir, "second")
+			requireRefused(t, dir, mint)
+			if got := dirFiles(t, dir)[loneAside]; got != "first" {
+				t.Fatalf("%s = %q, want the first key file's bytes", loneAside, got)
+			}
+		})
+		// One taken name is enough, the last one too.
+		for _, name := range []string{dbkey.SidecarFile, dbkey.RecoveryFile, dbkey.DevKeyFile} {
+			t.Run(call+" "+name+" taken", func(t *testing.T) {
+				dir := t.TempDir()
+				loseKey(t, dir, "damaged")
+				writeFile(t, dir, name+".stale-"+fixedStamp, []byte("older"))
+				requireRefused(t, dir, mint)
 			})
 		}
 	}

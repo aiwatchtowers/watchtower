@@ -81,6 +81,22 @@ func TestDaemonOpenRetriesAnExposedKeyFile(t *testing.T) {
 	}
 }
 
+// The status text says what to do about an exposed key file; the JSON state
+// stays "error".
+func TestDBKeyStatus_ExposedKeyFile(t *testing.T) {
+	w := keyFileWorkspace(t, true)
+	w.chmodKeyFile(t, 0o644)
+
+	text := runDBKeyStatusCLI(t, false)
+	assert.Contains(t, text, "Keychain: "+keySentenceKeyFileExposed+"\n")
+	assert.NotContains(t, text, "Keychain: error")
+
+	sc := sidecarOf(t, w)
+	assert.Equal(t, `{"kind":"dev","key_id":"`+sc.KeyID+`","created_at":"`+sc.CreatedAt+`",`+
+		`"files":{"agentlog.db":"absent","watchtower.db":"encrypted"},"keychain":"error","other_keys":[],`+
+		`"recovery":"absent","recovery_created_at":"","restored_at":""}`+"\n", runDBKeyStatusCLI(t, true))
+}
+
 // F32: an encrypted workspace whose disk keeps no file permissions: chmod
 // changes nothing there, so the sentence names the way out, which works.
 func TestEncryptedDatabaseOnADiskWithoutPermissions(t *testing.T) {

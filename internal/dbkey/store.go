@@ -418,8 +418,9 @@ func (s *Store) currentOrNew(dir string) (key []byte, pending *Pending, err erro
 // replaceStale handles a sidecar whose key failed with cause. A lost key
 // (lostKey) sets the sidecar (a recovery file and a dev key file with it)
 // aside, then uses a pending key that loads or mints: only sign-ins sealed
-// under the lost key go with it. Any other cause, and a pending key that
-// cannot be read now, is returned with every file in place.
+// under the lost key go with it. Any other cause, a pending key that cannot
+// be read now, and a taken set-aside name (fs.ErrExist) are returned with
+// every file in place.
 func (s *Store) replaceStale(dir string, cause error) (*Pending, error) {
 	if err := lostKey(dir, cause); err != nil {
 		return nil, err
@@ -436,6 +437,14 @@ func (s *Store) replaceStale(dir string, cause error) (*Pending, error) {
 		aside = aside[:2] // dbkey.dev is the pending key's
 	}
 	stamp := s.now().UTC().Format(SetAsideStampLayout)
+	// All names before the first rename: one replacement in the same second
+	// must not overwrite another's files.
+	for _, name := range aside {
+		if err := requireAbsent(filepath.Join(dir, name+".stale-"+stamp)); err != nil {
+			pending.discard()
+			return nil, fmt.Errorf("dbkey: set aside %s: %w", name, err)
+		}
+	}
 	for _, name := range aside {
 		err := os.Rename(filepath.Join(dir, name), filepath.Join(dir, name+".stale-"+stamp))
 		if err != nil && (name == SidecarFile || !errors.Is(err, fs.ErrNotExist)) {

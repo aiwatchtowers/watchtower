@@ -12,16 +12,22 @@ import (
 
 // readDevKey reads dir/dbkey.dev: missing is ErrKeyFileMissing, a wrong size
 // is ErrSidecarCorrupt. It loads only a regular file that nobody but its owner
-// can read or write (no symlink, FIFO or folder), and checks the open file, so
-// no other one can take its place in between; else it is ErrKeyFileExposed.
+// can read or write (no symlink, FIFO, socket or folder), and checks the open
+// file, so no other one can take its place in between; else it is
+// ErrKeyFileExposed. A regular file that cannot be opened is a read error.
 func readDevKey(dir string) ([]byte, error) {
-	f, err := os.OpenFile(filepath.Join(dir, DevKeyFile), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	path := filepath.Join(dir, DevKeyFile)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil, ErrKeyFileMissing
 	case errors.Is(err, syscall.ELOOP):
 		return nil, fmt.Errorf("%w: it is a symlink", ErrKeyFileExposed)
 	case err != nil:
+		// A socket cannot be opened at all.
+		if info, lerr := os.Lstat(path); lerr == nil && !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("%w: its mode is %v", ErrKeyFileExposed, info.Mode())
+		}
 		return nil, fmt.Errorf("dbkey: read %s: %w", DevKeyFile, err)
 	}
 	defer func() { _ = f.Close() }()

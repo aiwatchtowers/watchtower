@@ -318,8 +318,8 @@ package final class DatabaseKeyStore: Sendable {
     /// Go's `readDevKey`: a missing file is key loss, a wrong size is a
     /// damaged sidecar; an unreadable file is a damaged sidecar too (Try
     /// Again, never Start fresh). It loads only a regular file that nobody but
-    /// its owner can read or write (no symlink, FIFO or folder), and checks
-    /// the open file, so no other one can take its place in between.
+    /// its owner can read or write (no symlink, FIFO, socket or folder), and
+    /// checks the open file, so no other one can take its place in between.
     private static func readDevKey(in directory: URL) throws -> Data {
         let path = directory.appendingPathComponent(devKeyFileName).path
         let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
@@ -327,7 +327,11 @@ package final class DatabaseKeyStore: Sendable {
             switch errno {
             case ENOENT: throw DatabaseKeyFailure.keyMissing
             case ELOOP: throw DatabaseKeyFailure.keyFileExposed
-            default: throw DatabaseKeyFailure.sidecarCorrupt
+            default:
+                // A socket cannot be opened at all.
+                var info = stat()
+                let refused = lstat(path, &info) == 0 && info.st_mode & S_IFMT != S_IFREG
+                throw refused ? DatabaseKeyFailure.keyFileExposed : .sidecarCorrupt
             }
         }
         defer { close(descriptor) }
