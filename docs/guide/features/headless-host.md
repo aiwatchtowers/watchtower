@@ -2,42 +2,42 @@
 
 A headless host links a phone only over [Relay](iphone-relay.md).
 
-A headless host runs your workbenches on a Linux box or on a Mac without the Watchtower app, and you drive them from your iPhone. It suits a small screenless machine, like a Raspberry Pi.
+A headless host runs your workbenches on a Linux box or a Mac without the Watchtower app; you drive them from your iPhone. It suits a small screenless machine, like a Raspberry Pi.
 
 ## Why use it
 <!-- learn: none -->
 
-You start a Claude Code session on the Pi's workbench from your phone before you leave. The agent works meanwhile; its asks, permission prompts and chat reach the phone, and you answer them there.
+Start a Claude Code session on the Pi from your phone before you leave. Its asks, permission prompts and chat reach the phone for you to answer.
 
 ## How it works
 <!-- learn: none -->
 
 The host runs the Watchtower daemon as a user service, which holds the workbenches and the link to your phone. Your sessions survive a daemon restart, such as an update.
 
-The host reaches your phone only through the relay: outbound connections only, no listening port. Everything it sends is end-to-end encrypted, as on the Mac. There is no iCloud path, so only a phone with a Relay subscription can link it, and the host takes one of that subscription's relay slots.
+The host reaches your phone only through the relay: outbound connections, no listening port, end-to-end encrypted as on the Mac. There is no iCloud path, so only a phone with a Relay subscription can link it, and the host takes one of its relay slots.
 
 A headless host does less than the Mac app:
 
 - **No recordings.** It cannot transcribe, so your recordings stay on the phone.
-- **No clipboard fallback.** A line the session cannot take right now fails with a message instead of going to a clipboard.
+- **No clipboard fallback.** A line the session cannot take now fails with a message.
 - **Only the workbenches.** Slack, Gmail, Jira and the other sources, digests and briefings are off. For those, set up an [always-on host](../start/always-on-host.md).
 - **A key file on Linux.** Whoever reads the disk can [open the database](../concepts/privacy.md#on-a-linux-host-or-a-mac-without-the-app).
-- **Always away on Linux.** Work alerts always go to the phone. A Mac without the app sends them only while you are away from it.
+- **Always away on Linux.** Work alerts always go to the phone; a Mac sends them only while you are away.
 
 ## Using it
 <!-- learn: none -->
 
 ### Set up a Linux box
 
-You need a 64-bit Linux with glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Raspberry Pi OS bookworm), `libssl3` and `git`. A folder copied from the Mac app needs each sign-in again; an encrypted one opens only on that Mac.
+You need a 64-bit Linux with glibc 2.35+ (Ubuntu 22.04+, Debian 12+, Raspberry Pi OS bookworm), `libssl3` and `git`. A folder copied from the Mac app needs each sign-in again; an encrypted one opens only on that Mac.
 
-1. Download `watchtower-<version>-linux-arm64.tar.gz` (or `-linux-amd64`) and its `.sha256` file from the release. Run `sha256sum -c watchtower-<version>-linux-arm64.tar.gz.sha256`, unpack it and put `watchtower` on your `PATH`, for example `install -m 0755 watchtower ~/.local/bin/`.
-2. Install Claude Code or Codex and sign in. Without a browser, `claude` prints a URL: finish the login on another device.
+1. Download `watchtower-<version>-linux-arm64.tar.gz` (or `-linux-amd64`) and its `.sha256` file from the release. Check it with `sha256sum -c` on the `.sha256`, unpack it and put `watchtower` on your `PATH`, for example `install -m 0755 watchtower ~/.local/bin/`.
+2. Install Claude Code or Codex and sign in. Without a browser, `claude` prints a URL: log in on another device.
 3. Run `watchtower service install`. It creates the workspace with only the core features on, turns the hub on, starts the daemon as a systemd user service and ends with **Next: watchtower hub pair**.
 4. If it prints **Run `sudo loginctl enable-linger <user>` so Watchtower starts at boot and keeps running after you log out.**, run that command once. Watchtower never runs `sudo` itself.
 5. Only if you were told to use another relay: `watchtower config set hub.relay_origin <origin>`, then `systemctl --user restart watchtower.service`.
 6. Make a workbench: `watchtower workbench create --folder ~/code/acme`, then `watchtower integrate claude-code` (or `codex`).
-7. Run `watchtower ai background allow` to let Watchtower run AI on its own (digests, inbox, briefings). Until then background AI is paused; your sessions still run. `watchtower status` shows a **Background AI:** line.
+7. Run `watchtower ai background allow` to let Watchtower run AI on its own (digests, inbox, briefings). Until then it is paused (your sessions still run); see **Background AI:** in `watchtower status`.
 
 ### Link your phone
 
@@ -45,17 +45,23 @@ You need a 64-bit Linux with glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Ras
 2. Scan the code with the Watchtower app on your iPhone, or open the link on the phone.
 3. The terminal shows **"<phone>" wants to link.** and **Confirm code 1234 on your phone? [y/N]**. Check the phone shows the same four digits and type `y`.
 4. **Linked "<phone>".** means you are done. Any other answer refuses the link; **Ctrl-C** prints **Cancelled. Not linked.**
-5. To let the phone type into sessions, start them or answer permission prompts, run `watchtower hub allow <device>` with `typing`, `start_sessions` or `permissions`. `watchtower hub phones` lists the device ids; once the phone has its grant, it shows the command with its own id where it waits for one.
+5. To let the phone type into sessions, start them or answer permission prompts, run `watchtower hub allow <device>` with `typing`, `start_sessions` or `permissions`. `watchtower hub phones` lists the device ids; a phone waiting for a grant shows the command with its id.
 
 `hub pair`, `hub allow`, `hub unlink` and `service install` are yours alone: a coding agent's shell is refused, and `hub pair` needs a real terminal.
 
 ### On a Mac without the app
 
-Download `Watchtower-CLI-<version>-arm64.zip` (Apple silicon only), unzip it, link `Watchtower CLI.app/Contents/MacOS/watchtower` onto your `PATH` and follow the same steps. `service install` writes a LaunchAgent instead of a systemd unit. The daemon starts only at login, so a Mac at the login window runs no hub. If the daemon stops because it can't unlock its database, fix the key and run `watchtower service install`.
+Download `Watchtower-CLI-<version>-arm64.zip` (Apple silicon only), unzip it, link `Watchtower CLI.app/Contents/MacOS/watchtower` onto your `PATH` and follow the same steps. `service install` writes a LaunchAgent instead of a systemd unit. The daemon starts only at login, so a Mac at the login window runs no hub. If it can't unlock its database, fix the key, then run `watchtower service install`.
+
+### Before you update
+
+A Watchtower without database encryption cannot open an encrypted database. Run `watchtower sync stop` and copy `~/.local/share/watchtower/<workspace>/` first.
 
 ### Encrypt an older database
 
-A database from before encryption stays unencrypted (the log says **The database is not encrypted yet.**). `watchtower db encrypt --check` says whether it is due. Run `watchtower sync stop`, `watchtower db encrypt` once, then `watchtower service install`.
+On Linux the background sync does this at its next start, and the log says **Encrypted watchtower.db and agentlog.db.** Back up `watchtower.db`, `dbkey.dev` and `dbkey.json` together ([Keys on a Linux host](../troubleshooting/database-cannot-be-unlocked.md#keys-on-a-linux-host)). Use `watchtower db shell` instead of `sqlite3`.
+
+A Mac without the app does not (the log says **The database is not encrypted yet.**). There, or by hand, run `watchtower sync stop`, `watchtower db encrypt` once, then `watchtower service install`. `db encrypt --check` says whether it is due.
 
 ### Remove it
 
@@ -66,17 +72,16 @@ A database from before encryption stays unencrypted (the log says **The database
 
 `watchtower hub status` prints the state, with any reason in parentheses.
 
-- **The phone stops getting updates; `hub status` shows `paused (needs_relay)`.** No linked phone has an active Relay subscription. Renew it: the host resumes within 5 minutes. Meanwhile it publishes nothing and keeps its sessions and work; linking still works.
-- **The terminal said Linked, but the phone shows nothing from the host; `hub status` shows `paused (not_vouched)` and `hub phones` shows the phone as `pending`.** The relay has not let the host in yet: your phone vouches for it right after you confirm the code. Keep the app open until it shows the host. If the phone showed an error, do what it says (update the app, renew Relay, or unlink a computer: an account holds three), then run `watchtower hub pair` again. The host checks again about once a minute.
-- **The phone stopped getting updates; `hub status` shows `paused (vouch_revoked)`.** The host is in no phone's account any more: it was removed on the phone, or the subscription moved to another account. It publishes nothing but keeps its data and sessions. Run `watchtower hub pair` and link a phone again.
+- **The phone stops getting updates; `hub status` shows `paused (needs_relay)`.** No linked phone has an active Relay subscription. Renew it: the host resumes within 5 minutes. Meanwhile it publishes nothing but keeps its work; linking works.
+- **The terminal said Linked, but the phone shows nothing from the host; `hub status` shows `paused (not_vouched)` and `hub phones` shows the phone as `pending`.** Your phone vouches for the host right after you confirm the code. Keep the app open until it shows the host. If the phone showed an error, do what it says (update the app, renew Relay, or unlink a computer: an account holds three), then run `watchtower hub pair` again. The host checks again about once a minute.
+- **The phone stopped getting updates; `hub status` shows `paused (vouch_revoked)`.** The host was removed on the phone, or the subscription moved to another account. It publishes nothing but keeps its data and sessions. Run `watchtower hub pair` and link a phone again.
 - **`hub status` shows `off (no_relay_origin)`.** This build names no relay. Run the line `hub status` prints under it: `watchtower config set hub.relay_origin <origin>`.
 - **Nothing new shows up on its own (no digests, no inbox items); `watchtower status` says Background AI is paused.** A host without the app never asked you. Run `watchtower ai background allow` (add `--yes` without a terminal).
 - **`hub status` shows `off (disabled)`.** Run `watchtower hub enable`, or `watchtower service install` again.
 - **The `hub` commands say "Mobile on this Mac is run by the Watchtower app." (`desktop_host`).** This Mac has the Watchtower app, which links phones itself: use **Settings → Mobile** there. `service install` refuses on it too, with **This Mac has the Watchtower app, which runs the daemon itself.**
-- **`hub status` shows `off (run_dir_unusable)`.** The session host cannot use its folder (`/run/user/<uid>`, else `~/.local/share/watchtower/.run`). Make it yours, writable by nobody else.
-- **A session from the phone fails with "the session host is not running: no systemd user manager".** The daemon cannot reach your systemd user manager. Log in through a console or SSH (not `su` or `sudo -u`), or turn on linger as in setup step 4.
-- **`service install` says Watchtower needs a systemd user manager.** Same cause, same fix; then run it again.
-- **The terminal says "Widen this window to at least N columns to see the QR code."** Widen it and rerun `watchtower hub pair`, or open the link on the phone.
+- **`hub status` shows `off (run_dir_unusable)`.** Make `/run/user/<uid>` (else `~/.local/share/watchtower/.run`) yours, writable by nobody else.
+- **A session from the phone fails with "the session host is not running: no systemd user manager", or `service install` says Watchtower needs one.** Log in through a console or SSH (not `su` or `sudo -u`), or turn on linger as in setup step 4; then try again.
+- **The terminal says "Widen this window to at least N columns to see the QR code."** Widen it and rerun, or open the link on the phone.
 - **"This code expired." or "This code was already used."** Run `watchtower hub pair` for a new code.
 - **"The phone sent a new code."** The phone asked again, sometimes with the same digits. Compare the codes and answer again.
 

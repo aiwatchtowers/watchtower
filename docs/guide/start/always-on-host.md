@@ -18,7 +18,7 @@ The Pi keeps its own sign-ins. Its AI runs use its own key or sign-in ([Give the
 
 The Pi gets a copy of your workspace: the last 30 days of synced messages and events, your settings, your own automations and your Memory. Knowledge and workbench automations stay on the Mac.
 
-Watchtower does not encrypt the Pi's database with a key of its own. The file is protected only by the Pi's disk, so keep the Pi somewhere you trust, or encrypt its disk.
+The Pi's database is encrypted, but its key is a file, `dbkey.dev`, in the same folder, so whoever can read the Pi's disk can open it. Keep the Pi somewhere you trust, or encrypt its disk. A backup needs `watchtower.db`, `dbkey.dev` and `dbkey.json` together ([Keys on a Linux host](../troubleshooting/database-cannot-be-unlocked.md#keys-on-a-linux-host)).
 
 ## Using it
 <!-- learn: none -->

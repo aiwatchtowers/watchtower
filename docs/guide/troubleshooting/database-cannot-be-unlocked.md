@@ -27,6 +27,8 @@ since: 0.35.0
   - **Watchtower's database key is not available until you log in once after a restart.**
   - **This Watchtower build can't open encrypted databases. Use the installed app's watchtower command.**
   - **The database file is damaged and can't be opened.**
+  - **Watchtower won't use its key file (dbkey.dev), because other users of this computer can read or replace it. …**
+  - **Watchtower found watchtower.db.encrypting, an unencrypted copy of its database, but watchtower.db is missing or empty, so it changed nothing. …** The app shows this too.
   - from `watchtower db start-fresh`: **Encryption of this database did not finish and its unencrypted copy is still beside it. …**
 
 ## Why
@@ -40,7 +42,7 @@ Watchtower's database is encrypted with a key that stays in this Mac's Keychain 
 3. No recovery file, a damaged one, or another database's: if the old Mac still works, open Watchtower there, choose **Settings → System → Database** → **Prepare to move to a new Mac…** and create a phrase. Under the phrase, choose **Save Recovery File…** (it is also in **Settings → System → Database**) and bring the file here, for example with AirDrop. Choose **Choose recovery file…**, pick it, and type the phrase: step 1. **This isn't a Watchtower recovery file, or it's damaged.** or **This recovery file belongs to a different Watchtower database.** means another file was picked; nothing was changed.
 4. **Not available yet** (in a terminal, **not available until you log in once after a restart**): log in to the Mac once after a restart, then **Try Again** or run the command again.
 5. **Couldn't read its database key**: **Try Again**. After an update, Try Again also finishes an encryption that stopped half-way. If it stays, use **Report a Problem…**; the report names the key error without any of your data.
-6. **Its key file (dbkey.json) is damaged** (in a terminal, or in the report): quit Watchtower, move `dbkey.json` out of the workspace folder (`~/.local/share/watchtower/<workspace>/`), and open Watchtower again. It then asks for your recovery phrase: step 1.
+6. **Its key file (dbkey.json) is damaged** (in a terminal, or in the report; on Linux see [Keys on a Linux host](#keys-on-a-linux-host) instead): quit Watchtower, stop the background sync, move `dbkey.json` out of the workspace folder (`~/.local/share/watchtower/<workspace>/`), and open Watchtower again. It then asks for your recovery phrase: step 1.
 7. **The key on this Mac doesn't open this database**: a recovery phrase can't help here. Use **Report a Problem…** so the error is looked at, or choose **Start fresh** (step 9).
 8. **Locked to the signed Watchtower app**: quit this build and open the installed Watchtower. **This Watchtower build can't open encrypted databases.**: run the installed app's `watchtower` (the one `install.sh` links, `/Applications/Watchtower.app/Contents/Helpers/Watchtower CLI.app/Contents/MacOS/watchtower`), not a build of your own.
 9. No old Mac and no phrase: choose **Start fresh**, then **Start Fresh** in **Start fresh?**. **Cancel** is the default, so one Return never does it.
@@ -48,7 +50,34 @@ Watchtower's database is encrypted with a key that stays in this Mac's Keychain 
 11. On a Mac without the app, run `watchtower sync stop`, then `watchtower db encrypt --restore-plaintext`.
 12. A sentence under the buttons after Restore: **Watchtower can't read its database key right now. Unlock this Mac and try again.** or **Another process still has the database open. Quit it and try again.**: do that, then Restore again. **The unencrypted copy is damaged and can't be restored.** or **Watchtower couldn't run the database command. The details are in the log.**: use **Report a Problem…**.
 13. **This database file is damaged**: a recovery phrase can't help. Use **Report a Problem…**, or choose **Start fresh** (step 9), which sets the damaged file aside without deleting it.
-14. **Its key file (dbkey.dev) is missing** (Linux, where the key is a file): copy `dbkey.dev` back into the workspace folder from the machine or backup the folder came from. There is no recovery phrase for it. Without the file, run `watchtower db start-fresh`.
+14. **Its key file (dbkey.dev) is missing** (Linux, where the key is a file): [stop the background sync](#keys-on-a-linux-host), then copy `dbkey.dev` back into the workspace folder from the machine or backup the folder came from. There is no recovery phrase: without the file nobody can open the database, and `watchtower db start-fresh` starts empty.
+15. **Won't use its key file (dbkey.dev)**: run `chmod 600` on `dbkey.dev` in the workspace folder, then try again. The background sync service retries by itself. `chmod` does not help when `dbkey.dev` is a socket, a symlink or a directory: stop the background sync, move it out of the folder, keep it, and put the key file itself there, readable only by you. If the disk keeps no file permissions, move the workspace folder to one that does.
+16. **Found watchtower.db.encrypting … watchtower.db is missing or empty**: the `.encrypting` file may be your only copy, so Watchtower makes no empty database, on Linux and Mac. Stop the background sync and quit the app. If you moved `watchtower.db`, put that same file back with its `-wal` and `-shm` files, not an older copy. If you do not have it, move `watchtower.db-wal` and `watchtower.db-shm` out of the folder if they are there, keep them, and rename `watchtower.db.encrypting` to `watchtower.db`. The same goes for `agentlog.db`; meanwhile the background sync runs without agent analytics.
+17. **Watchtower found two unencrypted databases, watchtower.db and watchtower.db.encrypting, and cannot tell which one has your data, so it changed nothing.** You see this in the terminal or the log; on a Mac the app shows nothing and it is only in the log. Watchtower keeps both files and encrypts nothing until you choose. Stop the background sync and quit the app, keep the file with the right data as `watchtower.db`, and move the other one out of the folder. If the right one is `watchtower.db.encrypting`, first move `watchtower.db`, `watchtower.db-wal` and `watchtower.db-shm` out together, then rename it to `watchtower.db`. The same goes for `agentlog.db`.
+
+## Keys on a Linux host
+<!-- learn: none -->
+
+On Linux the database key is the file `dbkey.dev`, and `dbkey.json` holds its id. A backup needs both together with `watchtower.db`. Without `dbkey.dev` nobody can open an encrypted database.
+
+Stop the background sync before you move a `dbkey` file or put one back (`watchtower sync stop`, or `systemctl --user stop watchtower.service`): otherwise it may make a new key between your two steps. Start it again with `watchtower service install`.
+
+`watchtower db key status` shows **Database: encrypted, key in the file dbkey.dev (keep it with every backup of the database)**.
+
+### The key is lost before the database is encrypted
+
+The background sync runs on the unencrypted database and logs why, for example:
+
+```
+Watchtower's encryption did not finish: dbkey.dev is missing, and sign-ins may need the old key. The database is still unencrypted (watchtower.db and agentlog.db). Put the old dbkey.dev back in the workspace folder, or sign in to an account again, or stop the background sync and run `watchtower db encrypt`. Leave any other dbkey file as it is.
+```
+
+The line names what is missing or damaged. You have these ways:
+
+- **Put the old key files back.** If the line says to move a damaged file out first, do that and keep it. Do not overwrite a `dbkey` file made since the loss.
+- **Sign in to an account again, or run `watchtower db encrypt`** with the background sync stopped. Both make a new key and rename `dbkey.json` and `dbkey.dev` to end in `.stale-<time>`. Sign in to your other accounts again.
+
+While `watchtower.db` or `agentlog.db` is encrypted, only the old key files help. If the line says **agentlog.db is encrypted with another key, or is damaged.**, put no key file back: keep every `dbkey` file and move the `agentlog.db` files out as the line says.
 
 ## What Start fresh keeps
 
@@ -57,7 +86,7 @@ Start fresh renames `watchtower.db`, `agentlog.db` and the key files in the work
 To bring a set-aside database back:
 
 1. Quit Watchtower.
-2. Move the current files out of the workspace folder: `watchtower.db` and `agentlog.db` with their `-wal` and `-shm` files, `dbkey.json`, `dbkey.recovery` and `dbkey.json.pending`. Leaving one behind mixes the new database's key with the old one's.
+2. Move the current files out of the workspace folder: `watchtower.db` and `agentlog.db` with their `-wal` and `-shm` files, `dbkey.json`, `dbkey.dev`, `dbkey.recovery` and `dbkey.json.pending`. Leaving one behind mixes the new database's key with the old one's.
 3. Rename every file that ends in that Start fresh's `.unreadable-<time>` back by dropping that ending, `dbkey.recovery.unreadable-<time>` included. A `-wal` or `-shm` file keeps its ending: `watchtower.db.unreadable-<time>-wal` becomes `watchtower.db-wal`. Rename each database with its `-wal` file: the newest changes live there.
 4. Open Watchtower. On the Mac that made the database it opens; on another Mac, enter the recovery phrase.
 
