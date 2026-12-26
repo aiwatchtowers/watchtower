@@ -59,7 +59,7 @@ struct WatchmanStatusPanel: View {
     }
 }
 
-/// The session's state on the panel: Working in purple, a wait for the owner in the waiting tone, else the Mac's words.
+/// The session's state on the panel: Working in purple with what stands beside it, a wait for the owner in the waiting tone, else the Mac's words.
 struct WatchmanStateChip: Equatable {
     let text: String
     let tone: PhoneTone
@@ -74,7 +74,7 @@ struct WatchmanStateChip: Equatable {
         switch session.stateKind {
         case .needsApproval: self.init(text: WatchmanPhoneText.needsApproval, tone: .waitingForYou)
         case .waitingOnAsk: self.init(text: WatchmanPhoneText.waitingForYou, tone: .waitingForYou)
-        case .working, .running: self.init(text: WatchmanPhoneText.stateWorking, tone: .purple)
+        case .working, .running: self.init(text: WatchmanListRow.workingWords(session).joined(separator: " · "), tone: .purple)
         default:
             let tone = PhoneTone(session.stateTone)
             self.init(text: session.stateCaption.components(separatedBy: " · ")[0], tone: tone == .secondary ? .gray : tone)
@@ -91,7 +91,7 @@ private struct WatchmanStateChipView: View {
             .fontWeight(.semibold)
             .lineLimit(1)
             // Black on the waiting tone, as the section pills: white on system orange is about 2:1.
-            .foregroundStyle(chip.tone == .waitingForYou ? SectionHeader.titleBadgeInk : .white)
+            .foregroundStyle(chip.tone == .waitingForYou ? SectionHeader.titleBadgeInk(on: chip.tone) : .white)
             .padding(.horizontal, Spacing.regular)
             .padding(.vertical, Spacing.tight)
             .background(chip.tone.color, in: Capsule())

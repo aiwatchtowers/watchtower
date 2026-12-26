@@ -104,8 +104,9 @@ public final class WatchmanGoalForm: Identifiable {
     private var filledGoal: String
     private var filledCriteria: [String]
     private var filledInstruction: String
-    /// `filledGoal` and `filledCriteria` are a stored goal: the record's, or the last `apply`'s. The revision does not say
-    /// it: a new draft on a reached goal has one too.
+    /// `filledGoal` and `filledCriteria` are the goal stored on `targetID`: the record's, or the last `apply`'s; an
+    /// ancestor's, which a hand-over does not replace, is not one. The revision does not say it: a new draft on a reached
+    /// goal has one too.
     private var hasStoredGoal = false
 
     init(record: WatchmanSession, purpose: Purpose, targetText: String) {
@@ -121,7 +122,7 @@ public final class WatchmanGoalForm: Identifiable {
         filledGoal = goal
         filledCriteria = criteria
         filledInstruction = record.instruction
-        hasStoredGoal = record.goal != nil
+        hasStoredGoal = record.goal?.targetID == targetID
         self.goal = goal
         self.criteria = criteria.map { Criterion(text: $0) }
         instruction = record.instruction
@@ -538,14 +539,14 @@ public final class WatchmanGoalForm: Identifiable {
         purpose = new
         targetID = Self.goalTarget(of: record, purpose: new)
         revision = Self.revision(of: record, on: targetID)
-        hasStoredGoal = record.goal != nil
+        hasStoredGoal = record.goal?.targetID == targetID
         if let stored = record.goal {
             endDraft(.none)
             filledGoal = stored.text
             filledCriteria = stored.criteria.map(\.text)
             if !typedGoal { goal = filledGoal }
             if !typedCriteria { criteria = filledCriteria.map { Criterion(text: $0) } }
-            savedElsewhere = new != .instruction && isTyped ? (filledGoal, filledCriteria) : nil
+            savedElsewhere = new != .instruction && hasStoredGoal && isTyped ? (filledGoal, filledCriteria) : nil
         } else {
             savedElsewhere = nil
         }

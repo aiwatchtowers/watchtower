@@ -252,7 +252,7 @@ final class WatchmanListBlockTests: XCTestCase {
     /// Open asks never hide the state the Mac resolved, and a session the replica does not have has no chip.
     func testOpenAsksDoNotChangeTheChip() throws {
         for (kind, caption, tone, chip) in [
-            ("working", "Working", "green", WatchmanStateChip(text: "Working", tone: .purple)),
+            ("working", "Working", "green", WatchmanStateChip(text: "Working · 2 asks open", tone: .purple)),
             ("failed", "Error: rate limit", "red", .init(text: "Error: rate limit", tone: .red)),
             ("ready_to_check", "Ready to check", "blue", .init(text: "Ready to check", tone: .blue)),
             ("waiting_on_ask", "Waiting", "orange", .init(text: "Waiting for you", tone: .waitingForYou))
@@ -264,10 +264,36 @@ final class WatchmanListBlockTests: XCTestCase {
         XCTAssertFalse(WatchmanStatusPanel(record: record(armed: true), session: nil) {}.spoken.contains("Working"))
     }
 
+    /// A working session's chip keeps what the list row keeps beside the plain word: open asks, "not watched".
+    func testAWorkingChipKeepsTheRowsWords() throws {
+        for (kind, caption, asks, text) in [
+            ("working", "Working", 0, "Working"), ("running", "Running", 0, "Working"),
+            ("working", "Working · 2 asks open", 2, "Working · 2 asks open"),
+            ("working", "Working · not watched", 0, "Working · not watched"),
+            ("running", "Running · not watched · 1 ask open", 1, "Working · not watched · 1 ask open"),
+            ("working", "Compacting", 0, "Compacting")
+        ] {
+            let session = try session(["state_kind": kind, "state_caption": caption, "open_asks": asks])
+            XCTAssertEqual(WatchmanStateChip(session), .init(text: text, tone: .purple), caption)
+        }
+    }
+
+    /// The row's words on the purple panel: a wait for the owner is a pill of its own, the rest plain words.
+    func testARowsWaitingWordsAreDrawnApart() throws {
+        let waiting = MetaItem(text: "Needs approval", tone: .waitingForYou, role: .session(isWaiting: true))
+        let working = MetaItem(text: "running tests", tone: .green, role: .session(isWaiting: false))
+        let folder = MetaItem(text: "site", tone: .secondary, role: .info)
+        let words = WatchmanStateWords(state: [working, waiting], labels: [folder])
+        XCTAssertEqual(words.waiting, "Needs approval")
+        XCTAssertEqual(words.items.map(\.text), ["running tests", "site"])
+        XCTAssertEqual(words.items.map(\.tone), [.primary, .secondary])
+        XCTAssertNil(WatchmanStateWords(state: [working], labels: []).waiting)
+    }
+
     func testThePanelsStateChip() throws {
         let snapshot = try demoSnapshot(now: now)
         let chip = { snapshot.session($0).map(WatchmanStateChip.init) }
-        XCTAssertEqual(chip(10), .init(text: "Working", tone: .purple))
+        XCTAssertEqual(chip(10), .init(text: "Working · running tests", tone: .purple))
         XCTAssertEqual(chip(11), .init(text: "Waiting for you", tone: .waitingForYou))
         XCTAssertEqual(chip(12), .init(text: "Needs approval", tone: .waitingForYou))
         XCTAssertEqual(chip(16), .init(text: "Error: rate limit", tone: .red))

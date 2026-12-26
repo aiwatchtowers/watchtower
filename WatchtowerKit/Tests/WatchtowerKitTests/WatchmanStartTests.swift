@@ -484,6 +484,34 @@ final class WatchmanStartTests: XCTestCase {
         XCTAssertNil(gone.savedElsewhere)
     }
 
+    /// A child session shows an ancestor's goal, which its hand-over does not replace: nothing is "saved elsewhere".
+    @MainActor
+    func testAnAncestorsGoalIsNotSavedElsewhereOnAHandOver() {
+        typealias Phone = WatchmanSessionTestPhone
+        let ancestor = WatchmanSession.Goal(
+            targetID: 99, text: "The parent's", revision: 5, reachedAt: nil, criteria: [.init(id: 1, text: "P", verdict: .open)])
+        let child = WatchmanSession(sessionID: 12, targetID: 34, armed: false, since: nil, goal: ancestor, merging: .notSet)
+        let form = WatchmanGoalForm(record: child, purpose: .handOver, targetText: "")
+        form.refill(from: params)
+        XCTAssertNil(form.savedElsewhere)
+        XCTAssertEqual(form.handOverParams.revision, 0)
+
+        // The same while the sheet is open: typed text stays, and the ancestor's goal is not shown as replaced.
+        let open = WatchmanGoalForm(record: Phone.record(revision: 3, goal: "Own", criteria: ["A"]), purpose: .handOver, targetText: "")
+        open.goal = "Typed"
+        open.follow(child)
+        open.reload(child)
+        XCTAssertEqual(open.goal, "Typed")
+        XCTAssertNil(open.savedElsewhere)
+        open.refill(from: params)
+        XCTAssertNil(open.savedElsewhere)
+
+        // A goal edit writes the goal it shows, the ancestor's too: that one is stored.
+        let edit = WatchmanGoalForm(record: child, purpose: .goal, targetText: "")
+        edit.refill(from: params)
+        XCTAssertEqual(edit.savedElsewhere?.goal, "The parent's")
+    }
+
     @MainActor
     func testAReachedGoalLeavesTheFormEmpty() throws {
         let form = form(text: "Export the settings", target: 34)
