@@ -35,7 +35,6 @@ struct LiveWorkLine: View {
     /// An optional clock anchor also lets the registered visual fixtures
     /// compare current/last/stale at the same deterministic instant.
     var referenceDate: Date?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var agentsOpen = false
     /// The last conversation a snapshot named: the popover closes only when
     /// it changes, not when the snapshot goes away at turn end.
@@ -114,9 +113,9 @@ struct LiveWorkLine: View {
                     .frame(width: IconSize.header)
             }
             if let symbol = row.symbol {
-                Image(systemName: symbol)
+                PulsingSymbol(symbol, font: .caption, color: row.warning ? Tone.warning : .secondary,
+                              isActive: row.pulse)
                     .frame(width: IconSize.header)
-                    .symbolEffect(.pulse, isActive: row.pulse && !reduceMotion)
             }
             if finished == nil || row.stepSummary == nil {
                 Text(row.text)

@@ -577,10 +577,31 @@ func TestOpenCodeTurnLimit(t *testing.T) {
 		}, 2},
 		"a call that never ran": {[]acpkit.Step{announce("a"), announce("b"), end("a"), message("2")}, 2},
 	} {
-		var l turnLimit
+		l := turnLimit(0)
 		for _, s := range tc.steps {
-			assert.False(t, l.passed(s), "%s: 0 is no limit", name)
+			assert.False(t, l.Passed(s), "%s: 0 is no limit", name)
 		}
-		assert.Equal(t, tc.want, l.turns, name)
+		assert.Equal(t, tc.want, l.Turns(), name)
 	}
+}
+
+// OpenCode's usage_update marks no model turn: wherever it comes, it neither
+// begins nor ends one.
+func TestOpenCodeMaxTurns_UsageIsNoTurn(t *testing.T) {
+	const usage = `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"usage_update","used":10,"size":100}}}` + "\n"
+	noisy := usage
+	for line := range strings.Lines(toolTurns(12)) {
+		noisy += line + usage + usage
+	}
+	c := scripted(t, map[string]string{"session/prompt": noisy + stops("end_turn")}).client(t, "", "x.db")
+	c.SetMaxTurns(12)
+	text, _, err := c.QuerySync(t.Context(), "", "hi", "")
+	require.NoError(t, err)
+	assert.Equal(t, "Hello", text)
+
+	quickGrace(t)
+	c = scripted(t, map[string]string{"session/prompt": noisy + stops("end_turn")}).client(t, "", "x.db")
+	c.SetMaxTurns(11)
+	_, _, err = c.QuerySync(t.Context(), "", "hi", "")
+	assert.Equal(t, providers.Budget, failureOf(t, err).Category, "still counted by the stream")
 }

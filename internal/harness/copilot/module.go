@@ -48,7 +48,7 @@ func (Module) Info() harness.Info {
 // cannot be narrowed to the owner's list. No ReservePeer: never a default
 // fallback. No Connect: Copilot has no browser of the owner's to drive.
 var llmCaps = caps.Capabilities{Tools: caps.ToolsWatchtower, ToolEvents: true, TextStream: "token", Usage: "split",
-	Images: true, ReadFolder: caps.ReadFolderNone, TurnCap: "none", Interrupt: "kill_turn", Connect: caps.ConnectNone}
+	Images: true, ReadFolder: caps.ReadFolderNone, TurnCap: "counted", Interrupt: "kill_turn", Connect: caps.ConnectNone}
 
 // Caps implements harness.Harness.
 func (Module) Caps() harness.Caps {
@@ -97,9 +97,6 @@ var unsupported = map[string]string{
 	"llm/stream/fail-quota":                 "Copilot tells no plan quota apart from a rate limit (no quota capability)",
 	"llm/stream/quick-connection-tool":      "ACP cannot limit a mounted server to the allowed tools, so quick connections are not mounted (no quick_connections capability)",
 	"llm/stream/read-folder":                "a one-shot call reads no folder (no read_folder capability)",
-	"llm/stream/turn-cap-parallel":          "Copilot has no turn limit (no turn_cap capability)",
-	"llm/stream/turn-cap-sequential":        "Copilot has no turn limit (no turn_cap capability)",
-	"llm/stream/turn-cap-text":              "Copilot has no turn limit (no turn_cap capability)",
 	"session/session-compressed-transcript": "Copilot writes no compressed transcript (no compressed_transcript capability)",
 	"session/session-failure":               "a failed turn is not pulled from the transcript (no transcript_watch capability)",
 	"session/session-idle-notice":           "Copilot gives no idle signal (no idle_signal capability)",

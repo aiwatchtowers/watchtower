@@ -333,61 +333,15 @@ func promptBlocks(system, user string, images []string) ([]acpkit.ContentBlock, 
 	return blocks, nil
 }
 
-// turnLimit counts the model turns of a call by its steps; ACP tells none. A
-// message and its thoughts carry one id, so an unseen id is a new turn. A tool
-// carries none and belongs to the turn that announced it, however late it runs:
-// one announced behind a returned tool, with no new id since, is of the next.
-// The same holds for a message without an id. OpenCode announces all tools of a
-// message before it runs the first, also when the message comes slowly (l1live
-// A6, seen with one stub provider only). Known limit: were they announced one
-// after the other, each behind the return of the last, they would count as
-// more, and the run could stop early. It stops one late only when a tool never
-// returned: turns that carry no message id are not counted then.
-type turnLimit struct {
-	max      int
-	turns    int
-	seen     map[string]bool // message ids
-	named    bool            // the turn has its id
-	running  map[string]bool // tools that started and did not return
-	returned bool            // a tool of the turn did
-}
-
-func (l *turnLimit) next(named bool) {
-	l.turns, l.named, l.returned = l.turns+1, named, false
-}
-
-// passed counts s and reports whether the call is over its limit.
-func (l *turnLimit) passed(s acpkit.Step) bool {
-	if l.seen == nil {
-		l.seen, l.running = map[string]bool{}, map[string]bool{}
-	}
-	behind := l.turns == 0 || l.returned && len(l.running) == 0
-	switch s.Kind {
-	case acpkit.StepMessage:
-		id, _, _ := strings.Cut(s.ID, thoughtMark)
-		switch {
-		case id == "":
-			if behind {
-				l.next(false)
-			}
-		case l.seen[id]:
-		case l.turns > 0 && !l.named && !l.returned: // the id of the turn that is on
-			l.named = true
-		default:
-			l.next(true)
-		}
-		l.seen[id] = true
-	case acpkit.StepAnnounced:
-		if behind {
-			l.next(false)
-		}
-	case acpkit.StepStarted:
-		l.running[s.ID] = true
-	case acpkit.StepEnded:
-		delete(l.running, s.ID)
-		l.returned = true
-	}
-	return l.max > 0 && l.turns > l.max
+// turnLimit counts the model turns of a call from the stream: a usage_update
+// of OpenCode marks none. OpenCode announces all tools of a message before it
+// runs the first, also when the message comes slowly (l1live A6, seen with one
+// stub provider only), so they count as one turn.
+func turnLimit(maxTurns int) *acpkit.TurnLimit {
+	return &acpkit.TurnLimit{Max: maxTurns, MessageID: func(id string) string {
+		id, _, _ = strings.Cut(id, thoughtMark)
+		return id
+	}}
 }
 
 // thoughtMark follows the message's id in the id of its thoughts (captures
@@ -461,11 +415,11 @@ func oneShot(ctx context.Context, r turnRequest, toolsAreAnAnswer bool, each fun
 // when OpenCode was done before the cancel reached it.
 func (a *agent) turn(ctx context.Context, r turnRequest, start time.Time, blocks []acpkit.ContentBlock, toolsAreAnAnswer bool, each func(ai.StreamChunk)) (string, turnResult, llmusage.Tokens, error) {
 	var got answer
-	limit, over := turnLimit{max: r.maxTurns}, false
+	limit, over := turnLimit(r.maxTurns), false
 	limited, stop := context.WithCancel(ctx)
 	defer stop()
 	res, err := a.stream(limited, blocks, func(s acpkit.Step) {
-		if over = over || limit.passed(s); over {
+		if over = over || limit.Passed(s); over {
 			stop()
 		}
 	}, func(c ai.StreamChunk) {
