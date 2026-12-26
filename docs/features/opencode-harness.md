@@ -163,7 +163,7 @@ OpenCode's own tools inside `execute` (`opencode_*`, `automation_*`, `browser_*`
 repeated or non-string field, a path with a control character or outer spaces,
 a path in another place of the `machines` flag (`local:/x`, `gpu:~/x`),
 a `***` line of a patch that is not known (a context line that starts so: the
-refusal says to leave it out or write it as a `-` and a `+` line), and an MCP call from a plugin of an
+refusal says to write it as a `-` and a `+` line), and an MCP call from a plugin of an
 older build, which sends no `codemode`. A relative path is joined to the event's
 folder and `~/` to the user's home. The input as OpenCode sent it stays in
 `Event.RawInput`: a one-time pass is for all of it and its folder, and the owner

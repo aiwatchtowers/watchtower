@@ -395,7 +395,7 @@ func patchCall(ev *harness.Event, input map[string]json.RawMessage) {
 			}
 			// Only a context line can be meant: one after - or + is not read as
 			// a header. A model with patch has no edit and no write.
-			ev.UnreadHint = "a line of this patch starts with *** and is no file header: leave that context line out, or write it as a - line and a + line"
+			ev.UnreadHint = "a line of this patch starts with *** and is no file header: write that context line as a - line and a + line with the same text"
 			return
 		}
 		file, ok := absPath(trim(line[len(patchHeaders[i]):]), ev.Cwd)

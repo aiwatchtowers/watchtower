@@ -781,7 +781,7 @@ func TestWatchmanGuard_OpenCodeUnread(t *testing.T) {
 		{"write", openCodeCall("write", false, map[string]any{"path": 7, "content": "x"}), unreadable},
 		{"opencode_worktree_create", openCodeCall("opencode_worktree_create", true, map[string]any{}), unreadable},
 		{"patch", patchOf("*** Add File: a", "*** Rename File: b"),
-			unreadable + " (a line of this patch starts with *** and is no file header: leave that context line out, or write it as a - line and a + line)"},
+			unreadable + " (a line of this patch starts with *** and is no file header: write that context line as a - line and a + line with the same text)"},
 		{"execute.fetch", openCodeCall("execute.fetch", false, map[string]any{"url": "https://example.com", "method": "POST"}),
 			unreadable + " (use `shell` for a request that is not a GET)"},
 	}

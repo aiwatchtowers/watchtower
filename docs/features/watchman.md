@@ -665,6 +665,7 @@ The layers catch what lands at a ref, at GitHub, in a tool call the guard can re
 - An owner's `OPENCODE_CONFIG_DIR` moved into a worktree is not in the settings row (only `opencode.json[c]` files there are): the guard's process sees the session's own value of the variable.
 - An OpenCode patch that mixes a file for the owner with a delete in a shared temporary folder goes to the owner whole, as a Bash command does.
 - Any path `…/sessions/<N>/opencode/…` counts as our session's config folder, not only the one in the workspace: it only asks the owner more often.
+- Whether a deleted file is inside the session's folders is judged by its name: a delete through a linked folder there (`link/x`) passes, by `rm` and by a file tool alike. A file whose own name holds a `$` goes to a check, though it is inside.
 - Permission rows carry no working directory, so the twin takes every relative-path delete or file write it cannot place as outside (fails closed).
 - The guard blanks a commit or PR heredoc body from its word scan only for an allowlisted plain request; any other shape keeps the body in the scan, so a body that mentions a merge or a push may be sent back as a rewrite (never a pass, and nothing for the owner).
 - A session whose deletion was requested but that still has its own arming row can authorise a handover's next-session start until the daemon's next prune.
