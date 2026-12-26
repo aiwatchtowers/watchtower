@@ -4,6 +4,9 @@ import WatchtowerChatText
 
 /// One action of a message's menu (a long press on the phone, and VoiceOver's actions).
 enum ChatMessageMenuItem: Hashable {
+    /// The menu's, the phone's sheet's and the Mac chip's title for quoting a passage.
+    static let askLabel = "Ask about this"
+
     case copy, ask, edit, regenerate
     /// The version shown when the item is chosen, by its message id.
     case previousVersion(Int64), nextVersion(Int64)
@@ -11,11 +14,11 @@ enum ChatMessageMenuItem: Hashable {
     var title: String {
         switch self {
         case .copy: ChatMessageRow.copyLabel
-        case .ask: "Ask about this"
+        case .ask: Self.askLabel
         case .edit: ChatMessageRow.editLabel
         case .regenerate: ChatMessageRow.regenerateLabel
-        case .previousVersion: "Previous version"
-        case .nextVersion: "Next version"
+        case .previousVersion: ChatBranchSwitcher.previousLabel
+        case .nextVersion: ChatBranchSwitcher.nextLabel
         }
     }
 }
@@ -72,11 +75,13 @@ enum ChatMessageMenu {
         return ChatErrorText.detail(payload.message)
     }
 
-    /// The text of a part drawn as its fallback card. The kinds made from the reply's text are in it already.
+    /// The text of a part drawn as its fallback card. Words the reply's text has already are not
+    /// taken again: an artifact and a question are made from it, an unreadable text part may repeat it.
     private static func fallbackText(_ part: ChatPart, of message: ChatFeed.Message) -> String? {
-        guard ![ChatPartKind.text, ChatPartKind.artifact, ChatPartKind.question].contains(part.kind),
+        guard ![ChatPartKind.artifact, ChatPartKind.question].contains(part.kind),
               ChatPartRegistry.viewType(for: part, context: ChatPartContext(message: message)) == FallbackPartView.self
         else { return nil }
+        if part.kind == ChatPartKind.text, message.text.contains(part.fallback.text) { return nil }
         return part.fallback.text
     }
 

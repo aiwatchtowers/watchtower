@@ -81,4 +81,14 @@ final class ChatMenuPlacementTests: XCTestCase {
         XCTAssertEqual(placed.bubble.height, 0)
         XCTAssertTrue(area.contains(placed.menu))
     }
+
+    /// A menu higher than the free area (the largest text, landscape with the keyboard) is cut to it and scrolls.
+    func testPlacementCutsAMenuHigherThanTheArea() {
+        let area = CGRect(x: 0, y: 40, width: 844, height: 120)
+        let placed = ChatMenuPlacement.place(bubble: CGRect(x: 60, y: 90, width: 600, height: 60), menu: menu, area: area,
+                                             trailing: false)
+        XCTAssertEqual(placed.menu, CGRect(x: 60, y: 40, width: 200, height: 120))
+        XCTAssertEqual(placed.bubble.height, 0)
+        XCTAssertTrue(area.contains(placed.bubble))
+    }
 }

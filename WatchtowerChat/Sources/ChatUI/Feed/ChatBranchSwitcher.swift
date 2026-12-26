@@ -4,6 +4,9 @@ import WatchtowerDesign
 /// The `‹ 2/3 ›` switcher between a message's versions (branch siblings): the main chat's row and the Watchman goal
 /// chat draw it (#3014 D7b). `index` is 1-based; `onSelect` gets the 1-based index an arrow steps to.
 public struct ChatBranchSwitcher: View {
+    static let previousLabel = "Previous version"
+    static let nextLabel = "Next version"
+
     public let index: Int
     public let count: Int
     /// Both arrows off (a turn is running: a select would move the branch under it).
@@ -25,9 +28,9 @@ public struct ChatBranchSwitcher: View {
 
     public var body: some View {
         HStack(spacing: Spacing.small) {
-            arrow(-1, systemImage: "chevron.left", label: "Previous version")
+            arrow(-1, systemImage: "chevron.left", label: Self.previousLabel)
             Text("\(index)/\(count)").monospacedDigit()
-            arrow(1, systemImage: "chevron.right", label: "Next version")
+            arrow(1, systemImage: "chevron.right", label: Self.nextLabel)
         }
     }
 

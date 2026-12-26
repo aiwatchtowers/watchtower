@@ -176,6 +176,9 @@ final class ChatMessageMenuTests: XCTestCase {
         let unreadable = ChatPart(kind: ChatPartKind.sources, payload: nil, fallback: ChatPartFallback(text: "Sources: a page"))
         let bareText = ChatPart(kind: ChatPartKind.text, payload: nil, fallback: ChatPartFallback(text: "Half"))
         XCTAssertEqual(ChatMessageMenu.copyText(message(text: "Half", parts: [bareText, unreadable])), "Half\n\nSources: a page")
+        // Words that only the fallback card has are taken, once.
+        XCTAssertEqual(ChatMessageMenu.copyText(message(text: "Other words", parts: [text, bareText])), "Other words\n\nHalf")
+        XCTAssertEqual(ChatMessageMenu.copyText(message(text: "", parts: [bareText])), "Half")
     }
 
     func testCopyOfACompleteReplyIsTheRowsText() {
@@ -227,10 +230,10 @@ final class ChatMessageMenuTests: XCTestCase {
         client.respond { _ in throw FakeChatClient.Dropped() }
         client.respond { _ in throw FakeChatClient.Dropped() }
         XCTAssertTrue(choose(.regenerate, 11))
-        while clock.pendingSleeps == 0 { await Task.yield() }
+        await until("the send waits before its retry") { clock.pendingSleeps > 0 }
         XCTAssertTrue(conversation.isReconnecting)
         clock.fire()
-        while conversation.notice == nil { await Task.yield() }
+        await until("the lost Regenerate says so") { conversation.notice != nil }
         XCTAssertEqual(conversation.notice, ChatConversationModel.unreachableSendLine)
         let requests = client.ops.compactMap { op in if case .turn(let request) = op { request } else { nil } }
         XCTAssertEqual(client.ops.count, 2, "one call, sent again once with its key")
@@ -243,13 +246,19 @@ final class ChatMessageMenuTests: XCTestCase {
             let before = client.ops.count
             client.respond { _ in throw FakeChatClient.Dropped() }
             XCTAssertTrue(choose(item, 11))
-            while conversation.notice == nil { await Task.yield() }
+            await until("the refused version pick says so") { conversation.notice != nil }
             XCTAssertEqual(conversation.notice, ChatConversationModel.couldNotSend)
             XCTAssertEqual(client.ops.count, before + 1)
             guard case .branchSelect(let id)? = client.ops.last else { return XCTFail("chat_branch_select") }
             XCTAssertEqual(id, version)
         }
         XCTAssertEqual(conversation.messages, [own, reply], "the shown version is as it was")
+    }
+
+    /// Yields until `condition` holds, a bounded number of times; `state` names what did not come.
+    private func until(_ state: String, _ condition: () -> Bool) async {
+        for _ in 0..<1_000 where !condition() { await Task.yield() }
+        XCTAssertTrue(condition(), state)
     }
 
     // MARK: - State
