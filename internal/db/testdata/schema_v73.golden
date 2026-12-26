@@ -3998,7 +3998,7 @@ delete_requested_at TEXT,
 workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL,
 parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
 launch_gen INTEGER NOT NULL DEFAULT 0,
-claude_session_id TEXT GENERATED ALWAYS AS (agent_session_id) VIRTUAL,
+claude_session_id TEXT GENERATED ALWAYS AS (agent_session_id) VIRTUAL, hook_plugin_at TEXT, held_prompt TEXT,
 CHECK (title != '' AND folder_path != '')
 )
 
@@ -8183,6 +8183,8 @@ GROUP BY up.ancestor
 38	workbench_folder_id	INTEGER	notnull=0	dflt=NULL	pk=0
 39	parent_session_id	INTEGER	notnull=0	dflt=NULL	pk=0
 40	launch_gen	INTEGER	notnull=1	dflt=0	pk=0
+41	hook_plugin_at	TEXT	notnull=0	dflt=NULL	pk=0
+42	held_prompt	TEXT	notnull=0	dflt=NULL	pk=0
 
 ## tool_trust
 0	tool	TEXT	notnull=1	dflt=NULL	pk=1

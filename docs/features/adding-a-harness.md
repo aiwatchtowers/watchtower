@@ -156,7 +156,10 @@ change beyond its capability row.
    came in since the launch (`db.SilentHookPlugin`). That heartbeat counts
    only with `harness.Event.ToolGuard`, the plugin's word that its hook
    before a tool is registered; the state is recorded without it too. The
-   heartbeat is written once per run. Its `Normalize` maps only the tools a
+   heartbeat is `terminal_sessions.hook_plugin_at` (migration 00266), written
+   once per run by the first state or stop hook that carries it, so a lost
+   hello costs nothing; a working folder heard (`agent_cwd_at`) is no
+   heartbeat. Its `Normalize` maps only the tools a
    capture shows; an unknown one sets `harness.Event.UnreadTool`, which an
    armed session is denied. `Caps.Unguarded` stands beside `HookPlugin` until
    the tools an agent needs are mapped, and its refusal comes first, since a
@@ -164,7 +167,7 @@ change beyond its capability row.
    mapped (#3542). The state writes of such an agent order by time: the
    run marks itself before its agent starts (`workbench run-started` in
    `harness.LaunchExportsEnv`, `db.StartHookPluginRun`, which clears the
-   state and refuses a row that is gone, being deleted or on another
+   state and the heartbeat and refuses a row that is gone, being deleted or on another
    conversation than `--session`; `--db` is the launcher's database, since
    the run's environment does not name its config) and the launcher writes
    only for a start that never ran; a plugin's hook stamped before

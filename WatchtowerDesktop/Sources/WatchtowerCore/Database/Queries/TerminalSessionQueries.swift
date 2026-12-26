@@ -455,12 +455,16 @@ package enum TerminalSessionQueries {
     /// a conversation switch (the row's run goes on); Start fresh hands the
     /// row a conversation no run has opened yet, so the mark goes until
     /// that conversation's first run sets it (`MarkTerminalAgentRun`).
+    /// The plugin's mark (`hook_plugin_at`, migration 00266) goes where the
+    /// column exists: no plugin has reported on the new conversation. The undo
+    /// puts it back (`restoreConversation`).
     private static func conversationResetColumns(_ db: Database) throws -> String {
         let shells = try hasColumn(db, "agent_background_shells") ? "agent_background_shells = NULL, " : ""
+        let plugin = try hasColumn(db, "hook_plugin_at") ? "hook_plugin_at = NULL, " : ""
         return """
             agent_turn_end = NULL, agent_tool_run = 0,
             agent_background = NULL, agent_background_at = NULL, \(shells)chat_question = NULL, chat_question_at = NULL,
-            agent_turns = NULL
+            \(plugin)agent_turns = NULL
             """
     }
 
@@ -515,6 +519,15 @@ package enum TerminalSessionQueries {
         )
     }
 
+    /// The row's plugin mark (`hook_plugin_at`), read by Start fresh for its
+    /// undo as `agentTurns` is; nil also before migration 00266.
+    package static func hookPluginMark(_ db: Database, id: Int64) throws -> String? {
+        guard try hasColumn(db, "hook_plugin_at") else { return nil }
+        return try String.fetchOne(
+            db, sql: "SELECT hook_plugin_at FROM terminal_sessions WHERE id = ? AND delete_requested_at IS NULL", arguments: [id]
+        )
+    }
+
     /// The mark the row's latest marked run left before its agent started
     /// (Go's `StartHookPluginRun`; `SessionRunMark` is its reader there); nil
     /// when there is none or the row is gone. Only a new run writes another
@@ -529,7 +542,9 @@ package enum TerminalSessionQueries {
     /// Undoes a Start fresh that never launched (#2965): the replaced
     /// conversation id, transcript path and `agent_turns` (the run mark the
     /// agent bus reads as "this conversation ran", so a message to the row
-    /// still wakes it) come back, only while the row still holds the id
+    /// still wakes it) come back, and so does the plugin's mark
+    /// (`pluginMark`): the replaced run may still be alive, and without it a
+    /// working plugin would read as silent. All only while the row still holds the id
     /// Start fresh wrote (`replaced`; nil for Codex) and has not been
     /// launched since (`launch_gen` still `launchGen`, the generation Start
     /// fresh's `touch` returned, or its retry's `reclaimFreshConversation`).
@@ -545,14 +560,21 @@ package enum TerminalSessionQueries {
         launchGen: Int64,
         sessionID: String?,
         transcriptPath: String?,
-        agentTurns: String?
+        agentTurns: String?,
+        pluginMark: String? = nil
     ) throws -> Bool {
+        var arguments: StatementArguments = [sessionID, transcriptPath, agentTurns]
+        var plugin = ""
+        if try hasColumn(db, "hook_plugin_at") {
+            plugin = ", hook_plugin_at = ?"
+            arguments += [pluginMark]
+        }
         try db.execute(
             sql: """
-                UPDATE terminal_sessions SET agent_session_id = ?, agent_transcript_path = ?, agent_turns = ?
+                UPDATE terminal_sessions SET agent_session_id = ?, agent_transcript_path = ?, agent_turns = ?\(plugin)
                 WHERE id = ? AND agent_session_id IS ? AND launch_gen = ?
                 """,
-            arguments: [sessionID, transcriptPath, agentTurns, id, replaced, launchGen]
+            arguments: arguments + [id, replaced, launchGen]
         )
         return db.changesCount > 0
     }

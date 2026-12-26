@@ -438,7 +438,8 @@ func (db *DB) SetTerminalSessionAITitle(id int64, title string) (bool, error) {
 // (agent_turns' since) stay: the same process switched conversations, it
 // did not move or start a new run (the agent bus reads the mark as "the
 // row ran", agentbus.ReasonNotStarted). The Desktop's Start fresh drops
-// the mark too: its conversation has not run yet.
+// the mark too: its conversation has not run yet. The plugin's mark
+// (hook_plugin_at) stays here for the same reason, and goes there.
 func (db *DB) SwitchTerminalAgentSessionID(id, workbenchID int64, sessionID string) (bool, error) {
 	return switchAgentSessionIDOn(db, id, workbenchID, sessionID)
 }
@@ -581,7 +582,8 @@ func markAgentRunOn(db txExecer, id, workbenchID int64, sessionID string, at tim
 // run, which the Desktop does not trust. A new run starts with no error, no
 // background agent count (agent_background, agent_background_at), no agent
 // turns (agent_turns), no chat question (chat_question, chat_question_at), no
-// working directory (agent_cwd, agent_cwd_at: no hook will report one) and
+// working directory (agent_cwd, agent_cwd_at: no hook will report one), no
+// plugin mark (hook_plugin_at: no plugin will report) and
 // no turn order either (the Desktop's Start fresh moves the id without
 // resetting it, so a row with no state but a turn order, or with only a chat
 // question or agent turns, is cleared too).
@@ -592,10 +594,11 @@ func (db *DB) ClearTerminalAgentState(id, workbenchID int64, sessionID string) (
 		agent_failed_at = NULL, agent_error = '', agent_turn_end = NULL, agent_tool_run = 0,
 		agent_background = NULL, agent_background_at = NULL, agent_background_shells = NULL,
 		chat_question = NULL, chat_question_at = NULL,
-		agent_turns = NULL, agent_cwd = NULL, agent_cwd_at = NULL
+		agent_turns = NULL, agent_cwd = NULL, agent_cwd_at = NULL, hook_plugin_at = NULL
 		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND agent_session_id = ?
 		  AND (agent_state IS NOT NULL OR agent_state_at IS NOT NULL OR agent_turn_end IS NOT NULL OR agent_tool_run != 0
-		       OR chat_question IS NOT NULL OR agent_turns IS NOT NULL OR agent_cwd IS NOT NULL OR agent_cwd_at IS NOT NULL)`,
+		       OR chat_question IS NOT NULL OR agent_turns IS NOT NULL OR agent_cwd IS NOT NULL OR agent_cwd_at IS NOT NULL
+		       OR hook_plugin_at IS NOT NULL)`,
 		id, workbenchID, sessionID)
 	if err != nil {
 		return false, fmt.Errorf("clearing terminal session %d agent state: %w", id, err)
