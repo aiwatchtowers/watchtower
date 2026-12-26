@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/harness/llmclient"
+	"watchtower/internal/llmusage"
 	"watchtower/internal/providers"
 )
 
@@ -106,6 +107,49 @@ func TestCopilotMaxTurns(t *testing.T) {
 	}
 }
 
+// A call stopped at the limit keeps the tokens Copilot tells in its answer to
+// the cancel.
+func TestCopilotMaxTurns_KeepsTheTokens(t *testing.T) {
+	calls := ledger(t)
+	f, got := scripted(t, map[string]string{
+		"session/prompt": goesOn(responses(13, responseMark)),
+		"session/cancel": `{"jsonrpc":"2.0","id":%ASK%,"result":{"stopReason":"cancelled","usage":{"inputTokens":7,"outputTokens":20,"cachedReadTokens":1000,"totalTokens":1027}}}`,
+	})
+	c := NewClient("m", "x.db", f.cfg)
+	c.SetMaxTurns(12)
+	_, _, err := c.QuerySync(ctxFor(t), "", "hi", "")
+	assert.Equal(t, providers.Budget, failureOf(t, err).Category)
+	raw, err := os.ReadFile(got)
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(string(raw), `"method":"session/cancel"`))
+	require.Len(t, calls(), 1)
+	row := calls()[0]
+	assert.False(t, row.Estimated)
+	assert.False(t, row.OK)
+	assert.Equal(t, llmusage.Tokens{Input: 7, Output: 20, CacheRead: 1000}, row.Tokens)
+}
+
+// A refusal in the last turn allowed stays the reason, though Copilot's notice
+// of it reads as one more turn when nothing marks the responses.
+func TestCopilotMaxTurns_RefusalIsNoBudget(t *testing.T) {
+	asks := `{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"t11","title":"bash","kind":"execute","status":"pending"},"options":[{"optionId":"allow_once","name":"Allow","kind":"allow_once"},{"optionId":"reject_once","name":"Reject","kind":"reject_once"}]}}`
+	f, got := scripted(t, map[string]string{
+		"server": "fast",
+		"session/prompt": strings.TrimSuffix(goesOn(responses(12, "")), "\n") + "\n" +
+			strings.SplitAfter(toolLines("t11"), "\n")[0] + asks,
+		"refused": `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"t11","status":"failed"}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Info: Operation cancelled by user"}}}}`,
+		"session/cancel": `{"jsonrpc":"2.0","id":%ASK%,"result":{"stopReason":"end_turn"}}`,
+	})
+	c := NewClient("m", "x.db", f.cfg)
+	c.SetMaxTurns(12)
+	_, _, err := c.QuerySync(ctxFor(t), "", "hi", "")
+	assert.ErrorIs(t, err, ErrToolRefused)
+	raw, rerr := os.ReadFile(got)
+	require.NoError(t, rerr)
+	assert.Contains(t, string(raw), `"method":"session/cancel"`, "the notice passed the limit")
+}
+
 // The owner's cancel stays a cancel under a limit that was not reached.
 func TestCopilotMaxTurns_CancelIsNoBudget(t *testing.T) {
 	f, _ := scripted(t, map[string]string{"session/prompt": goesOn(responses(2, responseMark))})
@@ -120,5 +164,7 @@ func TestCopilotMaxTurns_CancelIsNoBudget(t *testing.T) {
 			cancel()
 		}
 	}
-	assert.Equal(t, providers.Cancelled, failureOf(t, <-errs).Category)
+	err := <-errs
+	assert.Equal(t, providers.Cancelled, failureOf(t, err).Category)
+	assert.NotContains(t, err.Error(), "model turns")
 }

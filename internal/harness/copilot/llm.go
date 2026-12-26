@@ -188,14 +188,20 @@ func turn(ctx context.Context, r turnRequest, out chan<- ai.StreamChunk) (turnRe
 			}
 		}
 	}
+	// The limit ends the prompt alone: Copilot gets the kit's grace to answer
+	// the cancel with its tokens, then conn.Close ends it.
+	limited, stopPrompt := context.WithCancel(turnCtx)
+	defer stopPrompt()
 	limit, over := acpkit.TurnLimit{Max: r.maxTurns, Marker: turnMarker}, false
+	var refused error // as it was at the limit: our cancel makes notices of its own
 	var relay sync.WaitGroup
 	relay.Go(func() {
 		for {
 			select {
 			case s := <-steps:
-				if over = over || limit.Passed(s); over {
-					cancel()
+				if !over && limit.Passed(s) {
+					over, refused = true, watch.err()
+					stopPrompt()
 				}
 			case c, ok := <-chunks:
 				if !ok {
@@ -213,12 +219,15 @@ func turn(ctx context.Context, r turnRequest, out chan<- ai.StreamChunk) (turnRe
 			}
 		}
 	})
-	answer, err := session.Prompt(turnCtx, blocks, chunks)
+	answer, err := session.Prompt(limited, blocks, chunks)
 	close(chunks)
 	relay.Wait()
 	res.prompted = answer.Sent
 	res.tokens = readUsage(answer.Usage)
 	if over { // also when Copilot was done before the cancel reached it
+		if refused != nil && ctx.Err() == nil {
+			return res, refused
+		}
 		return res, failure(providers.Budget, fmt.Errorf("stopped after %d model turns", r.maxTurns))
 	}
 	if failed := watch.err(); failed != nil && ctx.Err() == nil {
