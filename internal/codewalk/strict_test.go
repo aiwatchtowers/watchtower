@@ -1,0 +1,579 @@
+package codewalk
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"watchtower/internal/gitbin"
+)
+
+// openRoot opens dir as the folder of a strict call.
+func openRoot(t *testing.T, dir string) *os.Root {
+	t.Helper()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	return root
+}
+
+// plainDir is a temporary folder outside any repository.
+func plainDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if gitbin.InsideRepository(dir) {
+		t.Skip("the temp dir is inside a repository")
+	}
+	return dir
+}
+
+// gitStub is a locateGit whose git is the shell script body.
+func gitStub(t *testing.T, body string) func() (string, bool) {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "git")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return func() (string, bool) { return bin, true }
+}
+
+func mkfifo(t *testing.T, path string) {
+	t.Helper()
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// strictList is StrictFiles' sorted paths and the error that ended it.
+func strictList(root *os.Root, locateGit func() (string, bool)) ([]string, error) {
+	out := []string{}
+	for f, err := range strictFiles(context.Background(), root, locateGit) {
+		if err != nil {
+			return out, err
+		}
+		out = append(out, f.Rel)
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+func wantStrictList(t *testing.T, dir string, want ...string) {
+	t.Helper()
+	got, err := strictList(openRoot(t, dir), gitbin.Locate)
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("StrictFiles = %q, %v; want %q", got, err, want)
+	}
+}
+
+func TestStrictFiles_WhatGitCanAnswer(t *testing.T) {
+	repo := t.TempDir()
+	git := gitInit(t, repo)
+	write(t, repo, ".gitignore", []byte("ignored/\n*.log\n"))
+	write(t, repo, "a.go", []byte("package a\n"))
+	write(t, repo, "debug.log", []byte("ignored\n"))
+	write(t, repo, "ignored/x.go", []byte("package x\n"))
+	write(t, repo, "ignored/part/kept.go", []byte("package x\n"))
+	write(t, repo, "ignored/part/other.go", []byte("package x\n"))
+	git("add", ".gitignore", "a.go")
+	git("add", "-f", "ignored/part/kept.go")
+	write(t, repo, "ignored/none/x.go", []byte("package x\n"))
+
+	empty := t.TempDir()
+	gitInit(t, empty)
+
+	plain := plainDir(t)
+	write(t, plain, ".gitignore", []byte("*.log\n"))
+	write(t, plain, "debug.log", []byte("no ignore rules here\n"))
+	write(t, plain, "src/a.go", []byte("package a\n"))
+	write(t, plain, "node_modules/x.js", []byte("var x\n"))
+	write(t, plain, "Node_Modules2/x.js", []byte("var x\n"))
+
+	const ignoreFails = `case "$*" in *check-ignore*) exit 128;; *--get-regexp*) exit 1;; esac; exit 0`
+	cases := []struct {
+		name, dir string
+		git       func() (string, bool)
+		want      []string
+		wantErr   error
+	}{
+		{"no repository", plain, gitbin.Locate, []string{".gitignore", "Node_Modules2/x.js", "debug.log", "src/a.go"}, nil},
+		{"no repository, no git", plain, noGit, []string{".gitignore", "Node_Modules2/x.js", "debug.log", "src/a.go"}, nil},
+		{"repository", repo, gitbin.Locate, []string{".gitignore", "a.go", "ignored/part/kept.go"}, nil},
+		{"git missing", repo, noGit, nil, ErrGit},
+		{"git exit 128", repo, gitStub(t, "echo 'fatal: no' >&2; exit 128\n"), nil, ErrGit},
+		{"empty list, check-ignore fails", repo, gitStub(t, ignoreFails), nil, ErrGit},
+		{"ignored folder", filepath.Join(repo, "ignored", "none"), gitbin.Locate, nil, ErrFolderIgnored},
+		{"empty repository", empty, gitbin.Locate, nil, nil},
+		{"ignored folder, one tracked file", filepath.Join(repo, "ignored", "part"), gitbin.Locate, []string{"kept.go"}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := strictList(openRoot(t, tc.dir), tc.git)
+			if !errors.Is(err, tc.wantErr) || !slices.Equal(got, tc.want) {
+				t.Errorf("StrictFiles = %q, %v; want %q, %v", got, err, tc.want, tc.wantErr)
+			}
+		})
+	}
+
+	// Reading one path gives the same refusal as the list.
+	for _, tc := range []struct {
+		name, dir, rel string
+		git            func() (string, bool)
+		wantErr        error
+	}{
+		{"git missing", repo, "a.go", noGit, ErrGit},
+		{"git exit 128", repo, "a.go", gitStub(t, "exit 128\n"), ErrGit},
+		{"ignored folder", filepath.Join(repo, "ignored", "none"), "x.go", gitbin.Locate, ErrFolderIgnored},
+		{"ignored folder, one tracked file", filepath.Join(repo, "ignored", "part"), "other.go", gitbin.Locate, ErrNotListed},
+	} {
+		if got, err := strictResolve(context.Background(), openRoot(t, tc.dir), tc.rel, tc.git); got != "" || !errors.Is(err, tc.wantErr) {
+			t.Errorf("%s: StrictResolve(%q) = %q, %v; want %v", tc.name, tc.rel, got, err, tc.wantErr)
+		}
+	}
+}
+
+func TestStrictFiles_NoLinksNoHiddenNames(t *testing.T) {
+	outside := t.TempDir()
+	write(t, outside, "secret.txt", []byte("secret\n"))
+	repo := t.TempDir()
+	git := gitInit(t, repo)
+	write(t, repo, ".gitignore", []byte("*.log\n"))
+	write(t, repo, "src/a.txt", []byte("a\n"))
+	write(t, repo, "debug.log", []byte("ignored\n"))
+	write(t, repo, "node_modules/x.js", []byte("var x\n"))
+	write(t, repo, "gone.txt", []byte("tracked, then deleted\n"))
+	write(t, repo, "moved/x.txt", []byte("tracked under a folder that becomes a link\n"))
+	symlink(t, "src/a.txt", filepath.Join(repo, "to-listed"))
+	symlink(t, "debug.log", filepath.Join(repo, "to-ignored"))
+	symlink(t, filepath.Join(outside, "secret.txt"), filepath.Join(repo, "to-outside"))
+	symlink(t, "src", filepath.Join(repo, "to-folder"))
+	git("add", "-A")
+	if err := os.Remove(filepath.Join(repo, "gone.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(repo, "moved"), filepath.Join(repo, ".build")); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, ".build", filepath.Join(repo, "moved"))
+
+	wantStrictList(t, repo, ".gitignore", "src/a.txt")
+}
+
+func TestStrictFiles_SubfolderAndLinkedRoot(t *testing.T) {
+	repo := t.TempDir()
+	git := gitInit(t, repo)
+	write(t, repo, ".gitignore", []byte("*.log\n"))
+	write(t, repo, "top.go", []byte("package top\n"))
+	write(t, repo, "app/main.go", []byte("package main\n"))
+	write(t, repo, "app/sub/new.go", []byte("package sub\n"))
+	write(t, repo, "app/debug.log", []byte("ignored\n"))
+	git("add", "app/main.go")
+	link := filepath.Join(plainDir(t), "link")
+	symlink(t, filepath.Join(repo, "app"), link)
+
+	for _, dir := range []string{filepath.Join(repo, "app"), link} {
+		wantStrictList(t, dir, "main.go", "sub/new.go")
+		root := openRoot(t, dir)
+		if got, err := StrictResolve(context.Background(), root, "sub/new.go"); got != "sub/new.go" || err != nil {
+			t.Errorf("StrictResolve(sub/new.go) = %q, %v", got, err)
+		}
+		if got, err := StrictResolve(context.Background(), root, "debug.log"); !errors.Is(err, ErrNotListed) {
+			t.Errorf("StrictResolve(debug.log) = %q, %v; want ErrNotListed", got, err)
+		}
+	}
+}
+
+func TestStrictResolve(t *testing.T) {
+	outside := t.TempDir()
+	write(t, outside, "secret.txt", []byte("secret\n"))
+	repo := t.TempDir()
+	git := gitInit(t, repo)
+	write(t, repo, ".gitignore", []byte("*.log\ndist/\n"))
+	names := []string{"src/a.txt", "w[1]/a*.txt", "a b.txt", "é.txt", ":(glob)x.txt"}
+	for _, n := range names {
+		write(t, repo, n, []byte("text\n"))
+	}
+	// Names the special ones would match if git read them as patterns.
+	write(t, repo, "w1/abc.txt", []byte("text\n"))
+	write(t, repo, "debug.log", []byte("ignored\n"))
+	write(t, repo, "dist/new.js", []byte("var x\n"))
+	write(t, repo, "dist/kept.js", []byte("var x\n"))
+	write(t, repo, "blob.bin", []byte("a\x00b"))
+	git("add", "-f", "dist/kept.js")
+	link := func(target, name string) { symlink(t, target, filepath.Join(repo, name)) }
+	link("src/a.txt", "to-a")
+	link("to-a", "to-a-twice")
+	link("src", "to-src")
+	link(filepath.Join(repo, "src"), "abs-src")
+	link("debug.log", "to-log")
+	link("dist/new.js", "to-new")
+	link(".git/config", "to-config")
+	link(filepath.Join(outside, "secret.txt"), "to-secret")
+	link(outside, "to-outside")
+	link("..", "to-parent")
+	link(".", "to-self")
+	link("loop", "loop")
+	link("missing", "dangling")
+
+	root := openRoot(t, repo)
+	cases := []struct {
+		rel, want string
+		wantErr   error
+	}{
+		{"../x", "", ErrOutside},
+		{"src/../../x", "", ErrOutside},
+		{"/etc/hosts", "", ErrOutside},
+		{filepath.Join(repo, "src/a.txt"), "", ErrOutside},
+		{".", "", ErrOutside},
+		{"", "", ErrOutside},
+		{"to-self", "", ErrOutside},
+		{"to-secret", "", ErrOutside},
+		{"to-outside/secret.txt", "", ErrOutside},
+		{"to-parent/x", "", ErrOutside},
+		{"debug.log", "", ErrNotListed},
+		{"dist/new.js", "", ErrNotListed},
+		{".git/config", "", ErrNotListed},
+		{"to-log", "", ErrNotListed},
+		{"to-new", "", ErrNotListed},
+		{"to-config", "", ErrNotListed},
+		{"loop", "", ErrNotListed},
+		{"src", "", ErrSkipped},
+		{"blob.bin", "", ErrSkipped},
+		{"missing", "", fs.ErrNotExist},
+		{"src/a.txt/x", "", fs.ErrNotExist},
+		{"dangling", "", fs.ErrNotExist},
+		{"a\x00b", "", fs.ErrNotExist},
+		{"to-a", "src/a.txt", nil},
+		{"to-a-twice", "src/a.txt", nil},
+		{"to-src/a.txt", "src/a.txt", nil},
+		{"abs-src/a.txt", "src/a.txt", nil},
+		{"./src//a.txt", "src/a.txt", nil},
+		{"dist/kept.js", "dist/kept.js", nil},
+	}
+	for _, n := range names {
+		cases = append(cases, struct {
+			rel, want string
+			wantErr   error
+		}{n, n, nil})
+	}
+	for _, tc := range cases {
+		got, err := StrictResolve(context.Background(), root, tc.rel)
+		if got != tc.want || !errors.Is(err, tc.wantErr) {
+			t.Errorf("StrictResolve(%q) = %q, %v; want %q, %v", tc.rel, got, err, tc.want, tc.wantErr)
+		}
+	}
+}
+
+func TestStrictResolve_OtherSpellingIsRefused(t *testing.T) {
+	fill := func(dir string) {
+		write(t, dir, "local.env", []byte("KEY=1\n"))
+		write(t, dir, "node_modules/x.js", []byte("var x\n"))
+		write(t, dir, "src/a.txt", []byte("a\n"))
+	}
+	repo := t.TempDir()
+	gitInit(t, repo)
+	write(t, repo, ".gitignore", []byte("local.env\n"))
+	fill(repo)
+	// git told that the disk tells letter cases apart, whatever it does.
+	sensitive := t.TempDir()
+	git := gitInit(t, sensitive)
+	git("config", "core.ignorecase", "false")
+	write(t, sensitive, ".gitignore", []byte("local.env\nprivate/\n"))
+	fill(sensitive)
+	plain := plainDir(t)
+	fill(plain)
+	for _, dir := range []string{repo, sensitive, plain} {
+		write(t, dir, "private/key.txt", []byte("key\n"))
+	}
+
+	for name, dir := range map[string]string{"repository": repo, "case-sensitive repository": sensitive, "no repository": plain} {
+		root := openRoot(t, dir)
+		for _, rel := range []string{"LOCAL.ENV", ".GIT/config", "Node_Modules/x.js", "SRC/a.txt", "src/A.TXT", "PRIVATE/key.txt"} {
+			if got, err := StrictResolve(context.Background(), root, rel); err == nil {
+				t.Errorf("%s: StrictResolve(%q) = %q, want an error", name, rel, got)
+			}
+		}
+		if got, err := StrictResolve(context.Background(), root, "src/a.txt"); got != "src/a.txt" || err != nil {
+			t.Errorf("%s: StrictResolve(src/a.txt) = %q, %v", name, got, err)
+		}
+	}
+
+	// A hidden folder that the disk itself spells another way.
+	odd := plainDir(t)
+	write(t, odd, "Node_Modules/x.js", []byte("var x\n"))
+	write(t, odd, "a.txt", []byte("a\n"))
+	wantStrictList(t, odd, "a.txt")
+	if got, err := StrictResolve(context.Background(), openRoot(t, odd), "Node_Modules/x.js"); !errors.Is(err, ErrNotListed) {
+		t.Errorf("StrictResolve(Node_Modules/x.js) = %q, %v; want ErrNotListed", got, err)
+	}
+}
+
+func TestStrictResolve_NestedRepository(t *testing.T) {
+	module := t.TempDir()
+	git := gitInit(t, module)
+	write(t, module, "in.txt", []byte("in\n"))
+	git("add", "-A")
+	git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "in")
+
+	repo := t.TempDir()
+	git = gitInit(t, repo)
+	write(t, repo, "a.txt", []byte("a\n"))
+	git("-c", "protocol.file.allow=always", "submodule", "add", "-q", module, "sub")
+	plain := plainDir(t)
+	write(t, plain, "a.txt", []byte("a\n"))
+	for _, dir := range []string{repo, plain} {
+		write(t, dir, "nested/own.txt", []byte("own\n"))
+		gitInit(t, filepath.Join(dir, "nested"))
+	}
+
+	wantStrictList(t, repo, ".gitmodules", "a.txt")
+	wantStrictList(t, plain, "a.txt")
+	for _, tc := range []struct{ dir, rel string }{{repo, "sub/in.txt"}, {repo, "nested/own.txt"}, {plain, "nested/own.txt"}} {
+		if got, err := StrictResolve(context.Background(), openRoot(t, tc.dir), tc.rel); !errors.Is(err, ErrNotListed) {
+			t.Errorf("StrictResolve(%q) = %q, %v; want ErrNotListed", tc.rel, got, err)
+		}
+	}
+}
+
+func TestStrictAgree(t *testing.T) {
+	const decomposed = "o\u0308.txt" // git on macOS prints it composed
+	fill := func(t *testing.T, dir string) {
+		outside := t.TempDir()
+		write(t, outside, "secret.txt", []byte("secret\n"))
+		for _, n := range []string{
+			"a.txt", "src/a.txt", "src/deep/b.go", "w[1]/a*.txt", "a b.txt", "é.txt", decomposed, "line\nbreak.txt",
+			"debug.log", "dist/new.js", "dist/kept.js", "node_modules/x.js", "src/Node_Modules/y.js", ".build/z.o",
+			"nested/own.txt",
+		} {
+			write(t, dir, n, []byte("text\n"))
+		}
+		write(t, dir, ".gitignore", []byte("*.log\ndist/\n"))
+		write(t, dir, "empty.txt", nil)
+		write(t, dir, "blob.bin", []byte{0})
+		write(t, dir, "big.txt", bytes.Repeat([]byte("a"), MaxSearchBytes+1))
+		mkfifo(t, filepath.Join(dir, "pipe"))
+		symlink(t, "src", filepath.Join(dir, "to-src"))
+		symlink(t, filepath.Join(outside, "secret.txt"), filepath.Join(dir, "to-secret"))
+		gitInit(t, filepath.Join(dir, "nested"))
+	}
+	agree := func(t *testing.T, dir string, wantListed, wantRefused []string) {
+		root := openRoot(t, dir)
+		listed, err := strictList(root, gitbin.Locate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, p := range listed {
+			if i > 0 && listed[i-1] == p {
+				t.Errorf("%q is listed twice", p)
+			}
+			if got, err := StrictResolve(context.Background(), root, p); got != p || err != nil {
+				t.Errorf("listed %q, but StrictResolve = %q, %v", p, got, err)
+			}
+		}
+		for _, p := range wantListed {
+			if !slices.Contains(listed, p) {
+				t.Errorf("%q is not listed", p)
+			}
+		}
+		var refused []string
+		err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(dir, p)
+			if err != nil || d.Type()&fs.ModeSymlink != 0 || slices.Contains(listed, rel) {
+				return err
+			}
+			refused = append(refused, rel)
+			if got, err := StrictResolve(context.Background(), root, rel); err == nil {
+				t.Errorf("%q is not listed, but StrictResolve = %q", rel, got)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range wantRefused {
+			if !slices.Contains(refused, p) {
+				t.Errorf("%q is on disk and was not refused", p)
+			}
+		}
+	}
+	both := []string{"a.txt", "src/deep/b.go", "w[1]/a*.txt", "a b.txt", "é.txt", "line\nbreak.txt", "empty.txt", "dist/kept.js"}
+	never := []string{"node_modules/x.js", "src/Node_Modules/y.js", ".build/z.o", "nested/own.txt", "blob.bin", "big.txt", "pipe", "src"}
+
+	t.Run("repository", func(t *testing.T) {
+		repo := t.TempDir()
+		git := gitInit(t, repo)
+		fill(t, repo)
+		write(t, repo, "gone.txt", []byte("deleted\n"))
+		write(t, repo, "Renamed.txt", []byte("tracked in another letter case\n"))
+		git("add", "-f", "a.txt", "gone.txt", "Renamed.txt", "dist/kept.js", "node_modules/x.js", "to-src")
+		if err := os.Remove(filepath.Join(repo, "gone.txt")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(filepath.Join(repo, "Renamed.txt"), filepath.Join(repo, "renamed.txt")); err != nil {
+			t.Fatal(err)
+		}
+		agree(t, repo, both, append([]string{"debug.log", "dist/new.js", ".git/config"}, never...))
+	})
+	t.Run("no repository", func(t *testing.T) {
+		plain := plainDir(t)
+		fill(t, plain)
+		agree(t, plain, append([]string{"debug.log", "dist/new.js", decomposed}, both...), never)
+	})
+}
+
+// A cancelled call returns at once and leaves no git behind, also when
+// something git started still holds its output.
+func TestStrictFiles_CancelStopsGit(t *testing.T) {
+	for name, hang := range map[string]string{
+		"git hangs":          "echo $$ > '%s'; exec sleep 60\n",
+		"its output is held": "sleep 60 & echo $! > '%s'; wait\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := t.TempDir()
+			write(t, repo, ".git/HEAD", []byte("ref: refs/heads/main\n"))
+			write(t, repo, "a.txt", []byte("a\n"))
+			fifo := filepath.Join(t.TempDir(), "pid")
+			mkfifo(t, fifo)
+			// Exit 1 for the filter listing: no filter driver configured.
+			stub := gitStub(t, `case "$*" in *--get-regexp*) exit 1;; esac`+"\n"+fmt.Sprintf(hang, fifo))
+			root := openRoot(t, repo)
+			// O_RDWR: neither end waits for the other to open.
+			pids, err := os.OpenFile(fifo, os.O_RDWR, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pids.Close()
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				var last error
+				for _, err := range strictFiles(ctx, root, stub) {
+					last = err
+				}
+				done <- last
+			}()
+			started := make(chan int, 1)
+			go func() {
+				var pid int
+				if _, err := fmt.Fscanln(pids, &pid); err == nil {
+					started <- pid
+				}
+			}()
+			var pid int
+			select {
+			case pid = <-started:
+			case err := <-done:
+				t.Fatalf("ended before the stub hung: %v", err)
+			case <-time.After(20 * time.Second):
+				t.Fatal("the stub did not start")
+			}
+			t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+
+			cancel()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) || errors.Is(err, ErrGit) {
+					t.Errorf("err = %v, want context.Canceled", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("still running 2 s after the cancel")
+			}
+			if strings.HasPrefix(hang, "echo $$") {
+				if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+					t.Errorf("git is still there: kill(pid, 0) = %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestOpenText(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "a.txt", []byte("text\n"))
+	write(t, dir, "empty.txt", nil)
+	write(t, dir, "max.txt", bytes.Repeat([]byte("a"), MaxSearchBytes))
+	write(t, dir, "over.txt", bytes.Repeat([]byte("a"), MaxSearchBytes+1))
+	nulAt := func(i int) []byte {
+		b := bytes.Repeat([]byte("a"), headBytes+10)
+		b[i] = 0
+		return b
+	}
+	write(t, dir, "nul-in.txt", nulAt(8191))
+	write(t, dir, "nul-after.txt", nulAt(8192))
+	write(t, dir, "sub/a.txt", []byte("inside\n"))
+	mkfifo(t, filepath.Join(dir, "pipe"))
+	root := openRoot(t, dir)
+
+	for _, tc := range []struct {
+		rel     string
+		size    int64
+		wantErr error
+	}{
+		{"a.txt", 5, nil},
+		{"empty.txt", 0, nil},
+		{"max.txt", MaxSearchBytes, nil},
+		{"nul-after.txt", headBytes + 10, nil},
+		{"over.txt", 0, ErrSkipped},
+		{"nul-in.txt", 0, ErrSkipped},
+		{"sub", 0, ErrSkipped},
+		{"missing", 0, fs.ErrNotExist},
+	} {
+		f, info, err := OpenText(root, tc.rel)
+		if !errors.Is(err, tc.wantErr) {
+			t.Errorf("OpenText(%q) err = %v, want %v", tc.rel, err, tc.wantErr)
+		}
+		if err != nil {
+			if f != nil || info != nil {
+				t.Errorf("OpenText(%q) returned a handle with an error", tc.rel)
+			}
+			continue
+		}
+		n, err := io.Copy(io.Discard, f)
+		if err != nil || n != tc.size || info.Size() != tc.size {
+			t.Errorf("OpenText(%q): read %d bytes from the handle, info says %d, %v; want %d", tc.rel, n, info.Size(), err, tc.size)
+		}
+		f.Close()
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := OpenText(root, "pipe")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrSkipped) {
+			t.Errorf("OpenText(pipe) err = %v, want ErrSkipped", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("OpenText hangs on a named pipe")
+	}
+
+	// The folder of a checked path is swapped for a link leading out.
+	outside := t.TempDir()
+	write(t, outside, "a.txt", []byte("outside\n"))
+	if err := os.Rename(filepath.Join(dir, "sub"), filepath.Join(dir, "was-sub")); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, outside, filepath.Join(dir, "sub"))
+	if f, _, err := OpenText(root, "sub/a.txt"); err == nil {
+		f.Close()
+		t.Error("OpenText followed a link out of the folder")
+	}
+}

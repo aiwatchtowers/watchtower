@@ -68,7 +68,7 @@ A server without `--read-folder` has none of these. All three are annotated read
 
 - **Size of one result:** at most 40 KB of text. A result over that is cut at a whole item or line and says how to go on (`next_after`, `truncated`, `next_line`). A line over 2,000 characters is cut and marked. 40 KB is our choice; the live check below confirms that neither CLI cuts it again.
 - **Search order:** `codesearch` stops at the first `max` matches found, in no fixed order. When `truncated` is true the set is "some matches", and the tool description says so. The server sorts what it got.
-- **Search filter:** `codesearch.Options` gets an optional `Keep func(rel string) bool`, applied before a file is read, and an optional opener, so its reads go through the root handle. Without them, `watchtower code search` behaves as today.
+- **Search filter:** `codesearch.Options` gets an optional `Files` (the sequence of files to search, already filtered: the strict list below) and an optional `Read func(rel string) ([]byte, error)` (the opener), so its reads go through the root handle. A filter over the normal list would not do: that list falls back to a directory walk. Without them, `watchtower code search` behaves as today.
 
 ### Which files
 

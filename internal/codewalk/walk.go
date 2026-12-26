@@ -9,6 +9,9 @@
 // that skips the Desktop's CodeFileTree.hiddenNames. Either
 // way it never lists a symlink that leaves the folder, a file larger than
 // MaxSearchBytes, or a file whose first 8 KB hold a NUL byte.
+//
+// StrictFiles and StrictResolve (strict.go) are a narrower set with no
+// fallback, for a reader that must not see an ignored or hidden file.
 package codewalk
 
 import (
@@ -24,6 +27,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"watchtower/internal/gitbin"
 )
@@ -37,6 +41,9 @@ const (
 	MaxSearchBytes = 5 << 20
 	// headBytes is how much of a file is checked for a NUL byte.
 	headBytes = 8 << 10
+	// gitWaitDelay bounds the wait for a git command's output after it
+	// ended or was killed.
+	gitWaitDelay = time.Second
 )
 
 // hiddenNames is a copy of the Desktop's CodeFileTree.hiddenNames, pinned
@@ -55,8 +62,8 @@ type File struct {
 	Size int64
 }
 
-// ErrSkipped is Lookup's answer for a path that exists but is not one the
-// walk lists: a directory, a symlink leaving the folder, a binary file, a
+// ErrSkipped is the answer of Lookup and OpenText for a path that exists
+// but is not one the walk lists: a directory, a symlink leaving the folder, a binary file, a
 // file larger than MaxSearchBytes, or a path outside the folder.
 var ErrSkipped = errors.New("not a listed file")
 
@@ -212,7 +219,7 @@ func (w *walker) check(rel string) (f File, realPath string, isLink bool, err er
 	if err != nil {
 		return File{}, "", isLink, err
 	}
-	if !info.Mode().IsRegular() || info.Size() > MaxSearchBytes {
+	if !listable(info) {
 		return File{}, "", isLink, ErrSkipped
 	}
 	binary, err := hasNUL(realPath)
@@ -223,6 +230,11 @@ func (w *walker) check(rel string) (f File, realPath string, isLink bool, err er
 		return File{}, "", isLink, ErrSkipped
 	}
 	return File{Rel: filepath.ToSlash(clean), Size: info.Size()}, realPath, isLink, nil
+}
+
+// listable reports whether the walk lists a file of this type and size.
+func listable(info fs.FileInfo) bool {
+	return info.Mode().IsRegular() && info.Size() <= MaxSearchBytes
 }
 
 // Lookup checks one path relative to root the way the walk checks every
@@ -297,23 +309,12 @@ func checkIgnoreInput(rels []string) (in []byte, asked map[string][]string) {
 // paths of stdin and returns the ignored ones, NUL-separated. Its exit 1
 // (none ignored) is not a failure.
 func gitCheckIgnore(ctx context.Context, bin, root string, stdin []byte) ([]byte, error) {
-	argv, err := gitbin.ReadArgsIn(ctx, bin, root, "check-ignore", "--stdin", "-z")
-	if err != nil {
-		return nil, fmt.Errorf("git check-ignore: %w", err)
-	}
-	c := exec.CommandContext(ctx, bin, argv...)
-	c.Dir = root
-	c.Env = gitEnv()
-	c.Stdin = bytes.NewReader(stdin)
-	out, err := c.Output()
+	out, err := gitOutput(ctx, bin, root, bytes.NewReader(stdin), "check-ignore", "--stdin", "-z")
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.ExitCode() == 1 {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, gitError("git check-ignore", err)
-	}
-	return out, nil
+	return out, err
 }
 
 func inside(root, path string) bool {
@@ -328,9 +329,14 @@ func hasNUL(path string) (bool, error) {
 		return false, err
 	}
 	defer f.Close()
+	return headHasNUL(f)
+}
+
+// headHasNUL is hasNUL for an open file; it does not move the offset.
+func headHasNUL(f io.ReaderAt) (bool, error) {
 	buf := make([]byte, headBytes)
-	n, err := io.ReadFull(f, buf)
-	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+	n, err := f.ReadAt(buf, 0)
+	if err != nil && !errors.Is(err, io.EOF) {
 		return false, err
 	}
 	return bytes.IndexByte(buf[:n], 0) >= 0, nil
@@ -398,19 +404,37 @@ func gitEnv() []string {
 	return append(env, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 }
 
-// gitListFiles runs ls-files from the folder, so the paths come back
-// relative to it and limited to it.
-func gitListFiles(ctx context.Context, bin, root string) ([]string, error) {
-	argv, err := gitbin.ReadArgsIn(ctx, bin, root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+// gitOutput runs one git read (subcommand first) from the folder and
+// returns its stdout. A cancelled one returns within gitWaitDelay even if
+// something still holds its output.
+func gitOutput(ctx context.Context, bin, root string, stdin io.Reader, args ...string) ([]byte, error) {
+	what := "git " + args[0]
+	argv, err := gitbin.ReadArgsIn(ctx, bin, root, args...)
 	if err != nil {
-		return nil, fmt.Errorf("git ls-files: %w", err)
+		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	c := exec.CommandContext(ctx, bin, argv...)
 	c.Dir = root
 	c.Env = gitEnv()
+	c.Stdin = stdin
+	c.WaitDelay = gitWaitDelay
 	out, err := c.Output()
 	if err != nil {
-		return nil, gitError("git ls-files", err)
+		return nil, gitError(what, err)
+	}
+	return out, nil
+}
+
+// gitListFiles runs ls-files from the folder, so the paths come back
+// relative to it and limited to it — and to the pathspecs, if any.
+func gitListFiles(ctx context.Context, bin, root string, pathspecs ...string) ([]string, error) {
+	return gitLsFiles(ctx, bin, root, append([]string{"--cached", "--others", "--exclude-standard", "--"}, pathspecs...)...)
+}
+
+func gitLsFiles(ctx context.Context, bin, root string, args ...string) ([]string, error) {
+	out, err := gitOutput(ctx, bin, root, nil, append([]string{"ls-files", "-z"}, args...)...)
+	if err != nil {
+		return nil, err
 	}
 	names := []string{}
 	for name := range bytes.SplitSeq(out, []byte{0}) {

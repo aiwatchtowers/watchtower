@@ -1,0 +1,447 @@
+package codewalk
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"iter"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+
+	"golang.org/x/text/unicode/norm"
+
+	"watchtower/internal/gitbin"
+)
+
+// The strict file set is what a caller may show of a folder to someone who
+// must never see its ignored, hidden or outside files. Names come from git
+// or the directory walk by path; every check and open goes through the
+// folder's os.Root, so a file swapped meanwhile cannot lead outside it.
+
+var (
+	// ErrOutside: the path, or a link in it, leaves the folder.
+	ErrOutside = errors.New("outside the folder")
+	// ErrGit: the folder is in a repository and git is missing or failed.
+	ErrGit = errors.New("git could not list this folder")
+	// ErrFolderIgnored: the folder's repository ignores all of it.
+	ErrFolderIgnored = errors.New("this folder is ignored by its git repository, so its files are not shown")
+	// ErrNotListed: the path is there, but StrictFiles does not list it.
+	ErrNotListed = errors.New("not one of the folder's files: it is hidden, ignored by git, or in another repository")
+)
+
+// maxLinks is how many links one path may go through (a loop never ends).
+const maxLinks = 40
+
+// StrictFiles is Files with no fallback: ErrGit or ErrFolderIgnored ends
+// it. It lists no path through a link, no hidden name (in any letter case)
+// and nothing in a nested repository. Checks go through root.
+func StrictFiles(ctx context.Context, root *os.Root) iter.Seq2[File, error] {
+	return strictFiles(ctx, root, gitbin.Locate)
+}
+
+func strictFiles(ctx context.Context, root *os.Root, locateGit func() (string, bool)) iter.Seq2[File, error] {
+	return func(yield func(File, error) bool) {
+		names, err := strictNames(ctx, root, locateGit)
+		if err != nil {
+			yield(File{}, err)
+			return
+		}
+		s := newStrictSet(root)
+		seen := map[string]bool{} // git names an unmerged file once per version
+		for rel := range names {
+			if ctx.Err() != nil {
+				break
+			}
+			if seen[rel] {
+				continue
+			}
+			seen[rel] = true
+			f, err := s.check(rel)
+			if err != nil {
+				continue // gone, unreadable or not to be listed, as in Files
+			}
+			if !yield(f, nil) {
+				return
+			}
+		}
+		// The walk ends early, without an error, on a cancel.
+		if err := ctx.Err(); err != nil {
+			yield(File{}, err)
+		}
+	}
+}
+
+// StrictResolve is the listed file that rel names, links resolved: its real
+// path relative to root, with "/". Errors: ErrOutside, ErrNotListed, ErrGit,
+// ErrFolderIgnored, fs.ErrNotExist, and OpenText's ErrSkipped for what is
+// not a text file (a directory, a pipe, a binary or too large file); any
+// other error is a failed read. Another spelling of a listed path (letter case) is not listed.
+func StrictResolve(ctx context.Context, root *os.Root, rel string) (string, error) {
+	return strictResolve(ctx, root, rel, gitbin.Locate)
+}
+
+func strictResolve(ctx context.Context, root *os.Root, rel string, locateGit func() (string, bool)) (string, error) {
+	realRel, err := resolveLinks(root, rel)
+	if err != nil {
+		return "", err
+	}
+	if _, err := newStrictSet(root).check(realRel); err != nil {
+		return "", err
+	}
+	if err := checkMember(ctx, root, realRel, locateGit); err != nil {
+		return "", err
+	}
+	return realRel, nil
+}
+
+// OpenText opens rel through root without blocking and checks the open
+// handle: regular, at most MaxSearchBytes, no NUL in the first 8 KB, else
+// ErrSkipped. The handle stands at offset 0. It does not ask whether rel is
+// listed, and follows a link that stays inside root.
+func OpenText(root *os.Root, rel string) (*os.File, fs.FileInfo, error) {
+	f, err := root.OpenFile(filepath.FromSlash(rel), os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := statText(f)
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	return f, info, nil
+}
+
+// statText is the open file's info, or ErrSkipped when it is not a text
+// file the walk lists.
+func statText(f *os.File) (fs.FileInfo, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !listable(info) {
+		return nil, ErrSkipped
+	}
+	binary, err := headHasNUL(f)
+	if err != nil {
+		return nil, err
+	}
+	if binary {
+		return nil, ErrSkipped
+	}
+	return info, nil
+}
+
+// strictSet holds the checks that need no git, the same for a listed name
+// and a resolved path.
+type strictSet struct {
+	root *os.Root
+	// dirs is checkDir's answer for each folder already checked.
+	dirs map[string]error
+}
+
+func newStrictSet(root *os.Root) *strictSet {
+	return &strictSet{root: root, dirs: map[string]error{}}
+}
+
+// check is the text file at rel, reached through no link, no hidden name
+// and no nested repository.
+func (s *strictSet) check(rel string) (File, error) {
+	if hasHiddenName(rel) {
+		return File{}, ErrNotListed
+	}
+	if err := s.checkDir(path.Dir(rel)); err != nil {
+		return File{}, err
+	}
+	f, opened, err := OpenText(s.root, rel)
+	if err != nil {
+		return File{}, err
+	}
+	defer f.Close()
+	named, err := s.root.Lstat(filepath.FromSlash(rel))
+	if err != nil {
+		return File{}, err
+	}
+	if !os.SameFile(named, opened) {
+		return File{}, ErrNotListed // rel is a link
+	}
+	return File{Rel: rel, Size: opened.Size()}, nil
+}
+
+// checkDir refuses a folder below root that is, or is under, a link or
+// another repository.
+func (s *strictSet) checkDir(dir string) error {
+	if dir == "." {
+		return nil
+	}
+	if err, done := s.dirs[dir]; done {
+		return err
+	}
+	err := s.checkDir(path.Dir(dir))
+	if err == nil {
+		err = s.checkOneDir(dir)
+	}
+	s.dirs[dir] = err
+	return err
+}
+
+func (s *strictSet) checkOneDir(dir string) error {
+	info, err := s.root.Lstat(filepath.FromSlash(dir))
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return ErrNotListed
+	}
+	_, err = s.root.Lstat(filepath.Join(filepath.FromSlash(dir), ".git"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return ErrNotListed
+}
+
+// hasHiddenName reports whether a component of rel is one of hiddenNames
+// in any letter case: on a case-insensitive disk .GIT is .git.
+func hasHiddenName(rel string) bool {
+	for name := range strings.SplitSeq(rel, "/") {
+		for hidden := range hiddenNames {
+			if strings.EqualFold(name, hidden) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// strictRepository is the folder's real path and, when it is in a
+// repository, the git to ask; bin is "" outside one.
+func strictRepository(root *os.Root, locateGit func() (string, bool)) (w *walker, bin string, err error) {
+	abs, err := filepath.Abs(root.Name())
+	if err != nil {
+		return nil, "", fmt.Errorf("reading folder: %w", err)
+	}
+	if w, err = newWalker(abs); err != nil {
+		return nil, "", err
+	}
+	// The real path: the parents of a link are not the folder's.
+	if !gitbin.InsideRepository(w.realRoot) {
+		return w, "", nil
+	}
+	bin, ok := locateGit()
+	if !ok {
+		return nil, "", fmt.Errorf("%w: %w", ErrGit, gitbin.ErrUnavailable)
+	}
+	return w, bin, nil
+}
+
+// strictNames are the names to check: git's in a repository, the directory
+// walk's elsewhere.
+func strictNames(ctx context.Context, root *os.Root, locateGit func() (string, bool)) (iter.Seq[string], error) {
+	w, bin, err := strictRepository(root, locateGit)
+	if err != nil {
+		return nil, err
+	}
+	if bin == "" {
+		return w.walkNames(ctx), nil
+	}
+	names, err := strictGitNames(ctx, bin, w.realRoot)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Values(names), nil
+}
+
+// strictGitNames is git's list of the folder. An empty one is an answer
+// unless the repository ignores the folder itself.
+func strictGitNames(ctx context.Context, bin, dir string) ([]string, error) {
+	names, err := gitListFiles(ctx, bin, dir)
+	if err != nil {
+		return nil, strictGitError(ctx, err)
+	}
+	if len(names) > 0 {
+		return names, nil
+	}
+	folder, _ := checkIgnoreInput(nil)
+	ignored, err := gitCheckIgnore(ctx, bin, dir, folder)
+	if err != nil {
+		return nil, strictGitError(ctx, err)
+	}
+	if len(ignored) > 0 {
+		return nil, ErrFolderIgnored
+	}
+	return nil, nil
+}
+
+// strictGitError is ErrGit with its cause, or ctx's error when that is what
+// ended git.
+func strictGitError(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return fmt.Errorf("%w: %w", ErrGit, err)
+}
+
+// checkMember reports whether strictNames would name rel, a path without
+// links, in exactly this spelling: nil or the reason it would not.
+func checkMember(ctx context.Context, root *os.Root, rel string, locateGit func() (string, bool)) error {
+	w, bin, err := strictRepository(root, locateGit)
+	if err != nil {
+		return err
+	}
+	if bin == "" {
+		return checkSpelling(root, rel, func(name, onDisk string) bool { return name == onDisk })
+	}
+	pathspec := ":(literal)" + rel
+	names, err := gitListFiles(ctx, bin, w.realRoot, pathspec)
+	if err != nil {
+		return strictGitError(ctx, err)
+	}
+	if !slices.Contains(names, rel) {
+		// The list itself may be refused, with a better reason.
+		if _, err := strictGitNames(ctx, bin, w.realRoot); err != nil {
+			return err
+		}
+		return ErrNotListed
+	}
+	// For an untracked file git repeats the folders as the pathspec spells
+	// them, and may then miss the ignore rule of a folder in another letter
+	// case. The disk's spelling decides; only a tracked name may differ.
+	misspelled := checkSpelling(root, rel, sameComposed)
+	if misspelled == nil {
+		return nil
+	}
+	tracked, err := gitLsFiles(ctx, bin, w.realRoot, "--cached", "--", pathspec)
+	if err != nil {
+		return strictGitError(ctx, err)
+	}
+	if slices.Contains(tracked, rel) {
+		return nil
+	}
+	return misspelled
+}
+
+// sameComposed compares names in one Unicode normalisation: git on macOS
+// prints a decomposed name of the disk composed.
+func sameComposed(name, onDisk string) bool {
+	return norm.NFC.String(name) == norm.NFC.String(onDisk)
+}
+
+// checkSpelling refuses rel unless each folder on its way holds a name that
+// is the same as the next component.
+func checkSpelling(root *os.Root, rel string, same func(name, onDisk string) bool) error {
+	dir := "."
+	for name := range strings.SplitSeq(rel, "/") {
+		names, err := readNames(root, dir)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(names, func(onDisk string) bool { return same(name, onDisk) }) {
+			return ErrNotListed
+		}
+		dir = path.Join(dir, name)
+	}
+	return nil
+}
+
+func readNames(root *os.Root, dir string) ([]string, error) {
+	d, err := root.Open(filepath.FromSlash(dir))
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	return d.Readdirnames(-1)
+}
+
+// resolveLinks is rel with every link and ".." resolved through root. It
+// leaves the folder at no step: a link out and back in is ErrOutside too.
+func resolveLinks(root *os.Root, rel string) (string, error) {
+	if path.IsAbs(rel) {
+		return "", ErrOutside
+	}
+	todo := strings.Split(rel, "/")
+	var at []string
+	for links := 0; len(todo) > 0; {
+		name := todo[0]
+		todo = todo[1:]
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			if len(at) == 0 {
+				return "", ErrOutside
+			}
+			at = at[:len(at)-1]
+			continue
+		}
+		at = append(at, name)
+		here := filepath.Join(at...)
+		info, err := root.Lstat(here)
+		if err != nil {
+			return "", resolveError(err)
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			continue
+		}
+		if links++; links > maxLinks {
+			return "", fmt.Errorf("%w: too many links", ErrNotListed)
+		}
+		target, err := root.Readlink(here)
+		if err != nil {
+			return "", resolveError(err)
+		}
+		at = at[:len(at)-1]
+		if filepath.IsAbs(target) {
+			if target, err = belowRoot(root, target); err != nil {
+				return "", err
+			}
+			at = nil
+		}
+		todo = append(strings.Split(filepath.ToSlash(target), "/"), todo...)
+	}
+	if len(at) == 0 {
+		return "", ErrOutside // the folder itself
+	}
+	return path.Join(at...), nil
+}
+
+// resolveError is the answer for a component that cannot be looked at. A
+// path below a file and a name no file can have are not there.
+func resolveError(err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENAMETOOLONG) {
+		return fmt.Errorf("%w: %w", fs.ErrNotExist, err)
+	}
+	return fmt.Errorf("%w: %w", ErrNotListed, err)
+}
+
+// belowRoot is the part of target, an absolute link's, that follows the
+// folder, however target names the folder; ErrOutside when it does not go
+// through it.
+func belowRoot(root *os.Root, target string) (string, error) {
+	folder, err := root.Stat(".")
+	if err != nil {
+		return "", fmt.Errorf("reading folder: %w", err)
+	}
+	for i := 1; i <= len(target); i++ {
+		if i < len(target) && target[i] != filepath.Separator {
+			continue
+		}
+		info, err := os.Stat(target[:i])
+		if err != nil {
+			return "", ErrOutside
+		}
+		if os.SameFile(info, folder) {
+			return target[i:], nil
+		}
+	}
+	return "", ErrOutside
+}
