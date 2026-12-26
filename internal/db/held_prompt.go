@@ -96,13 +96,12 @@ func (db *DB) HoldPrompt(ctx context.Context, id int64, text string) error {
 // Nothing for a hook of an earlier run or with no prompt held.
 func (db *DB) ReportHeldPrompt(id, workbenchID int64, sessionID, text string, at time.Time) error {
 	stamp := AgentStateStamp(at)
-	const own = ` WHERE id = ? AND project_id = ? AND agent_session_id = ? AND held_prompt IS NOT NULL AND ` + NotDeletingSQL +
-		` AND COALESCE(` + runStartExpr + ` <= ?, 1)`
+	const own = ` AND id = ? AND project_id = ? AND agent_session_id = ? AND held_prompt IS NOT NULL AND COALESCE(` + runStartExpr + ` <= ?, 1)`
 	args := []any{id, workbenchID, sessionID, stamp}
 	// Read outside the transaction first: nearly every prompt finds nothing,
 	// and must not wait for the write lock.
 	var held string
-	err := db.QueryRow(`SELECT held_prompt FROM terminal_sessions`+own, args...).Scan(&held)
+	err := db.QueryRow(`SELECT held_prompt FROM terminal_sessions WHERE `+NotDeletingSQL+own, args...).Scan(&held)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -110,7 +109,7 @@ func (db *DB) ReportHeldPrompt(id, workbenchID int64, sessionID, text string, at
 		return fmt.Errorf("reading the held prompt of terminal session %d: %w", id, err)
 	}
 	err = db.WithTx(func(tx *sql.Tx) error {
-		err := tx.QueryRow(`SELECT held_prompt FROM terminal_sessions`+own, args...).Scan(&held)
+		err := tx.QueryRow(`SELECT held_prompt FROM terminal_sessions WHERE `+NotDeletingSQL+own, args...).Scan(&held)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -203,7 +202,7 @@ func parkHeldPrompt(tx *sql.Tx, id int64, held, why string, at time.Time) error 
 // parkSessionItem parks a guard item about session id itself, no call of its.
 func parkSessionItem(tx *sql.Tx, id int64, question, reason string, at time.Time) error {
 	it := WatchmanItem{SessionID: id, Question: question, ParkReason: reason}
-	if err := tx.QueryRow(`SELECT project_id, COALESCE(target_id, 0) FROM terminal_sessions WHERE id = ?`, id).
+	if err := tx.QueryRow(`SELECT project_id, COALESCE(target_id, 0) FROM terminal_sessions WHERE id = ? AND `+NotDeletingSQL, id).
 		Scan(&it.WorkbenchID, &it.TargetID); err != nil {
 		return err
 	}

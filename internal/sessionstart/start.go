@@ -1532,7 +1532,8 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row, gen int
 	}
 	// Built before anything is stored: a launch that cannot be leaves the row
 	// as it was. Built again below when the prompt is held.
-	spec, err := Launch(m, row, dir, shell, codex, setup)
+	build := func() (Spec, error) { return Launch(m, row, dir, shell, codex, setup) }
+	spec, err := build()
 	if err != nil {
 		failed("the launch could not be built")
 		return run, err
@@ -1550,22 +1551,6 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row, gen int
 			return run, fmt.Errorf("session %d is already running: %w", row, sessionhost.ErrRowRunning)
 		}
 	}
-	held, err := holdPrompt(ctx, d, c, row, m)
-	if err != nil {
-		reason := err.Error()
-		if refusal := (*workbenchfolders.Refusal)(nil); errors.As(err, &refusal) {
-			reason = refusal.Detail
-		}
-		failed(reason)
-		return run, fmt.Errorf("session %d did not launch: %w", row, err)
-	}
-	if held {
-		m.Prompt = nil
-		if spec, err = Launch(m, row, dir, shell, codex, setup); err != nil {
-			failed("the launch could not be built")
-			return run, err
-		}
-	}
 	in := harness.PrepareInput{Workspace: filepath.Dir(d.DBPath), DBPath: d.DBPath, Row: row,
 		SessionID: m.SessionID, HookBinary: d.CLIPath, LoginEnv: d.LoginEnv, Brief: brief}
 	env, err := PrepareSession(ctx, m.Agent, dir, in, wb)
@@ -1573,7 +1558,6 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row, gen int
 		failed("the session's files could not be prepared: " + err.Error())
 		return run, fmt.Errorf("session %d did not launch: %w", row, err)
 	}
-	spec.Env = append(spec.Env, env...)
 	// Nothing of the run is written here, neither before the host answers (a
 	// launch it refuses as row_running would wipe the state of the live run)
 	// nor after (the run's first hooks may already have written): the run
@@ -1586,6 +1570,25 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row, gen int
 			return run, err //nolint:wrapcheck // the db names the row
 		}
 	}
+	// Last, so an arming of this moment counts; a launch that failed above
+	// left no prompt on the row.
+	held, err := holdPrompt(ctx, d, c, row, m)
+	if err != nil {
+		reason := err.Error()
+		if refusal := (*workbenchfolders.Refusal)(nil); errors.As(err, &refusal) {
+			reason = refusal.Detail
+		}
+		failed(reason)
+		return run, fmt.Errorf("session %d did not launch: %w", row, err)
+	}
+	if held {
+		m.Prompt = nil
+		if spec, err = build(); err != nil {
+			failed("the launch could not be built")
+			return run, err
+		}
+	}
+	spec.Env = append(spec.Env, env...)
 	_, err = c.Launch(ctx, sessionhost.LaunchReq{
 		Row: row, Run: run.id, Executable: spec.Executable, Args: spec.Args,
 		Env: append(baseEnv(spec.Executable), spec.Env...), Cwd: spec.Dir, Cols: launchCols, Rows: launchRows,
