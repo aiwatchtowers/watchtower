@@ -27,7 +27,7 @@
 
 1. **What is lifted from a card is its title line**, drawn as text in a reply bubble. A copy of the whole card would be a new view with empty picks and edits. So `chatPressTarget(_:id:)` passes the title's text beside the id and the frame. This is the one addition to "holds nothing else".
 2. **The host gets the feed's data**: `chatMessageMenuHost(messages:context:)`. It reads the current message on each draw, as the spec asks.
-3. **One modifier gives a piece its press and its VoiceOver actions**, so the two cannot differ. VoiceOver actions sit on each pressable piece, because custom actions on a container are not read out with its children.
+3. **The press sits on the whole bubble, the VoiceOver actions on the texts inside it.** Custom actions on a container are not sure to be offered with its children, and an error's bubble holds a text and buttons. Both read the same `ChatPressAction.items`, so they cannot differ.
 4. **The "Version N of M" line comes with the menu** (Task 4). Until then the row's switcher shows the same words.
 5. **Selection is set back to on inside `AgentActionCard`**, so it covers approval cards and the open details in "Worked".
 6. **"Another provider than the one asked for"** compares the reply's provider with the saved chat's own routing (automatic: the preferred provider). A pick for the next turn is not used: it says nothing about the last reply.
@@ -136,7 +136,7 @@ enum ChatMenuPlacement {
   - `testActionIsCheckedAgain`: `.regenerate` performed while a turn runs → false, no closure called; the same for an unknown message id.
   - `testVersionThatMovedIsNotSelected`: `.nextVersion(12)` when the current list gives `.nextVersion(13)` → false.
   - `testCopyTakesTheTextOfNow`: text changed after the press → the new text. `testCopyOfFailedReplyAndFallback` (T24): readable text, then the error's detail, then the fallback card's text, joined with a blank line, empty ones left out; own message → body without the skill and REFERENCED lines.
-  - `testNoMacWritesNothing`: a disconnected `FakeChatClient` with the real screen closures: Copy and Ask send nothing; Regenerate goes once through `ChatConversationModel`'s present call and ends in today's notice.
+  - `testNoMacWritesNothing`: a disconnected `FakeChatClient` with the real screen closures: Copy and Ask send nothing; Edit fills the field and sends nothing; Regenerate and both version items each go once through `ChatConversationModel`'s present call and end in today's notice, with the shown version unchanged.
 - [ ] **Step 2: Write the failing tests for state and place** (T3, T5, T6, T8, T11)
   - `testMessageGoneCloses`, `testNewMessagesKeepItOpen` (the frame does not change), `testSizeChangeCloses` (the first size does not), `testSameSizeKeepsItOpen`, `testNewModelHasNoMenu`.
   - Area 390×700, menu 200×180, gap `Spacing.compact`: `testPlacementShort` (bubble does not move, menu under it), `testPlacementNearBottom` (both move up, menu whole), `testPlacementNearTop` (bubble under the area's top), `testPlacementTallIsCut` (bubble height = area − menu − gap, its top at the area's top), `testPlacementKeyboardUp` (area height 350), `testPlacementLandscape` (area 844×300), `testPlacementTrailing` (menu's maxX = bubble's maxX; both inside the area).
@@ -150,7 +150,7 @@ enum ChatMenuPlacement {
 
 **Files:**
 - Create: `WatchtowerChat/Sources/ChatUI/Feed/ChatPressTarget.swift` (both environment values and both modifiers; add it to the CHAT-05 list)
-- Modify, under `WatchtowerChat/Sources/ChatUI/`: `Parts/QuestionPartView.swift` (question text), `Parts/Approval/AgentActionCard.swift` (both header paths, selection back on), `Parts/StepsPartView.swift` (label), `Parts/ActionRow.swift` (headline), `Parts/ErrorPartView.swift`, `Parts/FallbackPartView.swift`, `Platform/iOS/MarkdownRuns.swift` (selection)
+- Modify, under `WatchtowerChat/Sources/ChatUI/`: `Parts/QuestionPartView.swift` (question text), `Parts/Approval/AgentActionCard.swift` (both header paths, selection back on), `Parts/StepsPartView.swift` (label), `Parts/ActionRow.swift` (headline), `Parts/ErrorPartView.swift`, `Parts/FallbackPartView.swift`, `Platform/iOS/MarkdownRuns.swift` (selection); `chatVoiceOverActions()` on the main text of every part kind: `Parts/TextPartView.swift`, the error's and the fallback's text, the names in `ArtifactPartView`, `EditedArtifactCard`, `AttachmentPartView` and `PublishedLinkPartView`, the lines of `SourcesPartView`, `RememberMarkPartView`, `KnowledgeMarkPartView` and `RoutingNotePartView`
 - Test: `WatchtowerChat/Tests/ChatUITests/ChatPressTargetTests.swift`, `WatchtowerMobile/Tests/ChatPressZonesPhoneTests.swift`
 
 **Interfaces (produces):**
@@ -159,6 +159,7 @@ struct ChatPressAction { let press: (_ pieceID: String, _ title: String?, _ fram
 extension EnvironmentValues { var chatPressAction: ChatPressAction? /* nil */; var chatTextSelectable: Bool /* true */ }
 extension View {
     func chatPressTarget(_ title: String?, id: String) -> some View   // no action or no items: the view as it is
+    func chatVoiceOverActions() -> some View                          // one named action per item; no action: the view as it is
     func chatSelectableText() -> some View                            // .textSelection by chatTextSelectable
 }
 ```
@@ -167,11 +168,12 @@ extension View {
 - [ ] **Step 1: Write the failing tests** (T24, zones and selection)
   - `testNoActionLeavesTheTitleAsItIs`: a question, an approval, "Worked" and an `ActionRow` without the environment value have the same size as before, and the host's gesture list is empty.
   - `testEachTitleReportsItself`: with an action, the registered targets are: question → its text; approval → the header's title; steps → "Worked · 3 steps"; each `ActionRow` → its headline. One target each.
+  - `testVoiceOverActionsSitOnTexts` (T17, phone): with accessibility on in the hosted tree, for every part kind an element with text, not a container, has custom actions named as the items; the Retry button in an error has none.
   - `testFieldsOptionsAndButtonsAreNoTargets` (phone): the target's frame does not cross "Other…", an option, an approval's editor or any button.
   - `testOpenFailedActionKeepsItsDetails` (phone): a failed action, open from the start: the target is the headline only; the details' frame is outside it.
   - `testSelectionByPlace`: with `chatTextSelectable = false`, own text, reply text, code, the error's detail and the fallback card read false, and an approval card and an open action's details read true; without it all read true.
 - [ ] **Step 2:** `make chat-test FILTER=ChatPressTargetTests` and `make mobile-test MOBILE_FILTER=ChatPressZonesPhoneTests`. Expected: does not compile.
-- [ ] **Step 3: Implement.** `chatPressTarget` measures its frame in `.global` with `onGeometryChange`, adds the 0.4 s simultaneous gesture and one VoiceOver action per item, titled `item.title`. On a title that is a button (`ActionRow`, the `DisclosureGroup` label) the tap must still work and the finger's lift after a long press must not also toggle it. `chatSelectableText` is a `@ViewBuilder` branch, because `.enabled` and `.disabled` are different types.
+- [ ] **Step 3: Implement.** `chatPressTarget` measures its frame in `.global` with `onGeometryChange`, adds the 0.4 s simultaneous gesture and, when it has a title, `chatVoiceOverActions()`, whose actions are named `item.title`. On a title that is a button (`ActionRow`, the `DisclosureGroup` label) the tap must still work and the finger's lift after a long press must not also toggle it. `chatSelectableText` is a `@ViewBuilder` branch, because `.enabled` and `.disabled` are different types.
 - [ ] **Step 4:** Both commands, then the guards `make chat-test FILTER='CompactActionCardsTests|AgentActionCardDecisionTests|BuiltinCallCardTests|BrowserCardTests|ChatPartRegistryTests|ChatUISourceScanTests'`, `make mobile-test MOBILE_FILTER='ChatAgentActionInboxTests|InboxApprovalStateTests|InboxApprovalServicesTests|ChatApprovalCardModelTests'`, `make test-swift FILTER='ChatQuestionPartMacTests|AgentActionCard|ApprovalTextParityTests|StepsSummaryTests|MacBuiltinCallRowTests'` (T22), `make lint-swift`. Expected: PASS. Commit `feat(chatui): press targets on card titles and selectable text by place (#3689)`.
 
 ### Task 4: The menu on the screen
@@ -179,7 +181,7 @@ extension View {
 **Depends on:** Task 1, Task 2, Task 3. **Weight:** hard. **Target:** #3689
 
 **Files:**
-- Create: `WatchtowerChat/Sources/ChatUI/Feed/ChatMessageMenuHost.swift`, `Feed/ChatMessageMenuLayer.swift` (both in the CHAT-05 list), `Platform/iOS/ChatPassageSheet+Phone.swift`, `Platform/macOS/ChatPassageSheet+Mac.swift`
+- Create: `WatchtowerChat/Sources/ChatUI/Feed/ChatMessageMenuHost.swift`, `Feed/ChatMessageMenuLayer.swift`, `Feed/ChatOwnerMessageBubble.swift` (all in the CHAT-05 list), `Platform/iOS/ChatPassageSheet+Phone.swift`, `Platform/macOS/ChatPassageSheet+Mac.swift`
 - Modify: `Style/ChatUIStyle.swift`, `Feed/ChatMessageRow.swift`, `Feed/ChatConversationView.swift`, `WatchtowerMobile/Sources/Features/Chats/PhoneChatStyle.swift`, `WatchtowerMobile/Sources/Features/Inbox/InboxTuneSheet.swift` (`TuneChatPane.chat`)
 - Test: `WatchtowerChat/Tests/ChatUITests/ChatMessageMenuHostTests.swift`, `WatchtowerMobile/Tests/ChatMessageMenuPhoneTests.swift`
 
@@ -200,10 +202,11 @@ extension View {
   - `testBackgroundKeepsTheMenu` (T7): the app's background and foreground notifications → still up, the fake client got no call.
   - `testLeavingDropsTheMenu` (T8): remove the screen → `leave()` and `keepDraft()` ran as before; a new screen has no menu, and the draft's text is back.
   - `testPassageSheetOutlivesItsMessage` (T10): Ask about this, then remove the message → the sheet has the old text, and its quote reaches the composer.
+  - `testOwnMessageIsLifted`: press on an own message with text, a skill chip and an attachment → the lifted copy is the own bubble at the pressed frame, the menu is right-aligned and has Copy and Edit; the same for an own message that is an attachment only.
   - `testTheMenuIsInTheTuneChat`: `TuneChatPane` has the host; Watchman's OK and Correct row stays.
 - [ ] **Step 3:** `make chat-test FILTER=ChatMessageMenuHostTests` and `make mobile-test MOBILE_FILTER=ChatMessageMenuPhoneTests`. Expected: does not compile.
-- [ ] **Step 4: Implement the host and the layer.** The host owns the model and the passage text. It puts the layer over the feed and composer, inside the safe area that the keyboard leaves, and turns global frames into its own space. The layer: `Rectangle().fill(.ultraThinMaterial)` (a tap closes), the lifted piece at `ChatMenuPlacement`'s frame with hit testing off, the menu. The piece is drawn from the current message through `ChatFeedLayout`, `ChatReplyPieces` and `ChatPartRegistry`; with a `title`, that text in `style.replyBubble`. `.accessibilityAddTraits(.isModal)` and `.accessibilityAction(.escape)`. A choice closes the menu, then calls `ChatMessageMenu.perform`.
-- [ ] **Step 5: Implement the row.** With `style.actionsInMenu` and a host: no buttons, the version line and captions stay, `chatTextSelectable` is false, and every piece except question, approval and steps gets `chatPressTarget(nil, id: piece.id)`. The titles inside those three get their action from the environment. `PhoneChatStyle.actionsInMenu = true`.
+- [ ] **Step 4: Implement the host and the layer.** The host owns the model and the passage text. It puts the layer over the feed and composer, inside the safe area that the keyboard leaves, and turns global frames into its own space. The layer: `Rectangle().fill(.ultraThinMaterial)` (a tap closes), the lifted piece at `ChatMenuPlacement`'s frame with hit testing off, the menu. The piece is drawn from the current message through `ChatFeedLayout`, `ChatReplyPieces` and `ChatPartRegistry`; with a `title`, that text in `style.replyBubble`; with the piece id `own`, the own bubble, a view that the row and the layer share (`ChatOwnerMessageBubble`, taken out of `ChatMessageRow.ownerBubble`). `.accessibilityAddTraits(.isModal)` and `.accessibilityAction(.escape)`. A choice closes the menu, then calls `ChatMessageMenu.perform`.
+- [ ] **Step 5: Implement the row.** With `style.actionsInMenu` and a host: no buttons, the version line and captions stay, `chatTextSelectable` is false, and every piece except question, approval and steps gets `chatPressTarget(nil, id: piece.id)`. The titles inside those three get their action from the environment. An own message is not split: its whole bubble is one piece, `chatPressTarget(nil, id: "own")`. `PhoneChatStyle.actionsInMenu = true`.
 - [ ] **Step 6:** Both commands. Expected: PASS. Then the guards `make chat-test FILTER='ChatBranchSwitcherTests|ChatConversationModelTests|ChatFeedGestureTests|BottomUpGestureTests|ChatFeedOnePathTests|ChatFeedScrollCostTests|ChatUISourceScanTests|SelectionQuoteWiringTests'`, `make mobile-test MOBILE_FILTER='WatchmanQuoteTests|TuneChatClientBranchTests|InboxTuneSheetTests|ChatOfflineCopyTests|ChatReadingPlacePhoneTests|BottomUpScrollBarEdgeTests'`, `make test-swift FILTER='ChatUIMacRowTests'` (T22), `make lint-swift`.
 - [ ] **Step 7: Check what the prototype did not prove**, on a simulator: VoiceOver actions and the modal layer (Accessibility Inspector), dark mode, the largest text size, landscape, keyboard up. Write each result in the target's comment. A failed one is fixed in this task.
 - [ ] **Step 8:** Commit `feat(mobile): message actions in a long-press menu (#3689)`.
@@ -281,12 +284,12 @@ public struct ChatTitleMenu: ToolbarContent { public init(routing: ChatRoutingMo
 - Modify: `WatchtowerMobile/Sources/App/DemoChatHub.swift` (messages get siblings, an error and parts), `WatchtowerMobile/Sources/App/DemoSeed+Chat.swift` (`listPayload`)
 - Test: `WatchtowerMobile/Tests/DemoChatHubTests.swift`, `DemoTourFrameTests.swift`
 
-**Interfaces (produces):** a demo chat "Release notes" with own and reply messages, a reply with two versions, a failed reply, a wide table, a question card and a failed action in "Worked"; `routing` in the list with providers `claude` and `codex`, two models each, healthy status. The JSON shape is the one in `ScreenshotTourTests.routingList`.
+**Interfaces (produces):** a demo chat "Release notes" with own and reply messages, a reply with two versions, a failed reply, a wide table, a code block, a reply taller than the screen, a question card and a failed action in "Worked"; `routing` in the list with providers `claude` and `codex`, two models each, healthy status. The JSON shape is the one in `ScreenshotTourTests.routingList`.
 
 - [ ] **Step 1: Write the failing tests** (T25)
   - `testDemoOffersProvidersAndModels`: the list decodes; the title menu has both providers and their models; `phoneLines == []`.
   - `testDemoPickReachesTheNextTurn`: pick `codex`, send → the new reply's `actual_provider` is `codex`, `phoneLines == []`.
-  - `testDemoChatHasEveryPiece`: the feed decodes with siblings of count 2 with ids, a status `error`, and the kinds `steps`, `question`, `text` with a table.
+  - `testDemoChatHasEveryPiece`: the feed decodes with siblings of count 2 with ids, a status `error`, and the kinds `steps`, `question`, `text` with a table and with code; another demo chat still has an open `approval`.
   - `testDemoVersionSwitch`: selecting the other sibling changes the text.
 - [ ] **Step 2:** `make mobile-test MOBILE_FILTER='DemoChatHubTests|DemoTourFrameTests'`. Expected: FAIL.
 - [ ] **Step 3: Implement**, neutral names only. **Step 4:** Same command, then `make lint-swift`. Expected: PASS. Commit `feat(mobile): demo chat shows the new look (#3692)`.
@@ -300,6 +303,11 @@ public struct ChatTitleMenu: ToolbarContent { public init(routing: ChatRoutingMo
 
 - [ ] **Step 1: Docs.** The guide says: press and hold a message for Copy, Ask about this, Edit, Regenerate and versions; tap the title for model and project; which line can show over the field. The feature note records the style members, the press rule for cards, the host, and the hooks in the background. Run `go test ./docs/guide`. Expected: PASS.
 - [ ] **Step 2: Pictures.** `make mobile-shots SHOTS_ONLY=chat SHOTS_DIR=<dir>`, light and dark: the chat, the menu over a reply, the menu over an own message, the title menu. Compare with the mockup and put them in the guide.
-- [ ] **Step 3: Gestures in the real app.** Run the prototype's XCUITests, kept outside the repo, once against the app in demo mode on iOS 26.4 and once on iOS 27.2. A press on: own text, reply text, a link (the browser does not open), the table, the failed reply, the question's title, "Worked", the failed action's headline → the menu. A press in "Other…", on an option, in the failed action's details → no menu. A tap on a link, an option and Retry works. A scroll that starts on a bubble scrolls. Write the results in #3692's comment. A failure goes back to its owning task.
+- [ ] **Step 3: Gestures in the real app.** Run the prototype's XCUITests, kept outside the repo, once against the app in demo mode on iOS 26.4 and once on iOS 27.2. The cases:
+  - The menu opens on a press on: own text, reply text, a link (the browser does not open), code, a wide table, a tall reply (its top shows, the menu is whole), an error's detail, a question's text, an approval's header, "Worked", an answered action's headline.
+  - No menu on a press: in "Other…" (Paste is offered), on an option, on an approval's button, on an approval's text (it is selected), on the error text of a failed action open in "Worked" (it is selected).
+  - A tap works as before on a link, an option, Retry, "Worked" and an action's headline. A drag that starts on a bubble scrolls.
+
+  The approval cases use the demo chat that has an approval card; code and a tall reply come from Task 7.   Write the results in #3692's comment. A failure goes back to its owning task.
 - [ ] **Step 4: Gate.** `git fetch`, merge `origin/main`, then every CI job locally, `make mobile-test` whole (iOS 26.4) included; `bash scripts/leak-check.sh origin/main..HEAD`. Independent commands run at the same time where they do not share a build folder or a simulator. Expected: all PASS; a job that cannot run locally is named.
 - [ ] **Step 5:** Commit `docs(mobile): the chat's new look (#3692)`, whole-branch review with `codex-review` beside it, one PR into main.
