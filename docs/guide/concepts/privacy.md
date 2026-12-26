@@ -5,12 +5,12 @@ Watchtower has no account, no cloud service and no analytics of its own. Three t
 ## What stays on your Mac
 
 - **All synced data and AI results.** The database lives in `~/.local/share/watchtower/<workspace>/watchtower.db`, encrypted ([below](#your-database-is-locked-to-this-mac)), next to Memory's notes and the search index. Meeting recordings are in `~/Library/Application Support/Watchtower/recordings`.
-- **Sign-ins.** OAuth tokens for Slack, Google, Jira and Linear, and Atlassian API tokens, are stored as separate files in that folder, readable only by your user. Quick Connection secrets are the same, and so are [company setups](../start/company-setup.md) (folder `company/`), which hold your company's app ids and the Google and Atlassian app secrets but no one's sign-in.
+- **Sign-ins.** Your sign-ins to Slack, Google, Jira, Linear and mail, calendar passwords and Quick Connection secrets are sealed inside the database, with its key. AI provider keys and chat connectors stay files, readable only by your user. So do [company setups](../start/company-setup.md) (folder `company/`), which hold your company's app ids and the Google and Atlassian app secrets but no one's sign-in.
 - **Meeting transcription.** Audio is captured and transcribed on the Mac. The speech models are downloaded once, on first use, then run locally. Recording audio is deleted after 30 days (**Settings → Meetings → Delete audio after N days**); transcript text is kept.
 - **Knowledge search.** The index is local; only its image descriptions use AI (below).
 - **Mechanical features.** Attention detection and Subscription plan limits make no AI calls.
 
-Removing an account deletes its sign-in file. **Delete an account's data when its access ends** (**Settings → System**, under **Privacy**) is off by default. Turned on, a revoked account's synced data is deleted after a notice (72 hours unless your organization sets another), and so is a removed Slack workspace's. Turned off, synced data stays on this Mac until you delete it with **Reset All Data…**. Either way, briefings, recaps, ideas, memory, chats and meeting transcripts are kept: they mix several sources. See [Revoked access deletes an account's data](revoked-access.md).
+Removing an account deletes its sign-in. **Delete an account's data when its access ends** (**Settings → System**, under **Privacy**) is off by default. Turned on, a revoked account's synced data is deleted after a notice (72 hours unless your organization sets another), and so is a removed Slack workspace's. Turned off, synced data stays on this Mac until you delete it with **Reset All Data…**. Either way, briefings, recaps, ideas, memory, chats and meeting transcripts are kept: they mix several sources. See [Revoked access deletes an account's data](revoked-access.md).
 
 In **Settings → System**, **Reset & Regenerate…** deletes the AI-generated data (raw Slack data, config and profile stay) and **Reset All Data…** removes the config, the database folder, preferences and caches, then quits.
 
@@ -30,8 +30,8 @@ since: 0.35.0
 Your database is encrypted, `watchtower.db` and `agentlog.db` alike: a new one from the start, one from an earlier version once, at the first launch after the update ([below](#your-existing-database-is-encrypted-once)). The key lives in this Mac's Keychain, wrapped by the Mac's Secure Enclave: it never leaves the Mac, is not in iCloud, and Watchtower keeps no copy. **Settings → System → Database** says **Encrypted · the key stays on this Mac**.
 
 - **What a copy shows.** A copy of the folder on a USB stick, in a synced folder, in a support bundle or made by an agent is ciphertext; `sqlite3` cannot open it either. To look inside on this Mac, use `watchtower db shell` ([Command line](../reference/cli.md#database-and-its-key)).
-- **What it does not cover.** Until that first launch, a database from an earlier version stays unencrypted (**Not encrypted yet.**). Files beside the database, such as logs, recordings and Memory's notes, are as [below](#what-watchtower-keeps-outside-its-database), and copies made earlier, such as backups or folders you copied, keep what they held.
-- **Getting it back.** The only way to open the database on another Mac is a **recovery phrase**, and only if you made one. There is no escrow, no iCloud copy and no key file Watchtower writes on its own. A copy of the folder **with** the phrase is readable, so keep the phrase like a password. Without one, a lost key (a new Mac, an erased macOS, a deleted Keychain item) means starting fresh: see [Watchtower can't unlock its database](../troubleshooting/database-cannot-be-unlocked.md).
+- **What it does not cover.** Until that first launch, a database from an earlier version stays unencrypted (**Not encrypted yet.**), though its sign-ins are already sealed. Files beside the database, such as logs, recordings and Memory's notes, are as [below](#what-watchtower-keeps-outside-its-database), and copies made earlier, such as backups or folders you copied, keep what they held.
+- **Getting it back.** The only way to open the database on another Mac is a **recovery phrase**, and only if you made one. There is no escrow, no iCloud copy and no key file Watchtower writes on its own. A copy of the folder **with** the phrase is readable, so keep the phrase like a password. Without one, a lost key (a new Mac, an erased macOS, a deleted Keychain item) means starting fresh and signing in to each account again: see [Watchtower can't unlock its database](../troubleshooting/database-cannot-be-unlocked.md).
 
 ### Your existing database is encrypted once
 <!-- learn
@@ -46,14 +46,14 @@ since: 0.35.0
 
 The first time the app opens after this update, it encrypts a database an earlier version made. The splash says **Encrypting your database — <size>, <m:ss>** and **This happens once, after this update.** Watchtower writes an encrypted copy, checks it, and swaps it in; the unencrypted file is made unreadable and deleted only after the copy opens with its key.
 
-**Skip for now** appears after 15 seconds: Watchtower opens unencrypted and tries again at the next launch. Once the database is encrypted, older versions of Watchtower can't read it.
+**Skip for now** appears after 15 seconds: Watchtower opens unencrypted and tries again at the next launch. Once the database is encrypted, older versions of Watchtower can't read it. Going back to an older version also means signing in to each account again.
 
 When it is done, a notice at the top of the window says **Your database is now encrypted, and its key stays on this Mac. Before you replace this Mac, prepare to move to the new one.** **Prepare to move to a new Mac…** opens the recovery phrase sheet ([Move Watchtower to a new Mac](#move-watchtower-to-a-new-mac)). The notice comes back at each launch until you choose it or close it with ✕.
 
 - **Plaintext backups.** Older unencrypted copies of the database in its folder, such as a `watchtower.db.bak-…` you made, stay readable. The notice lists them (**Older unencrypted copies of your database are still in its folder: …**) and offers **Delete N plaintext backups (<size>)…**, which asks first (**Cancel** is the default) and deletes them from this Mac for good. In a terminal: `watchtower db plaintext-copies` lists them, `watchtower db plaintext-copies --delete <name>` deletes one.
 - **History is not scrubbed.** Time Machine backups made earlier, APFS local snapshots, freed disk blocks and copies of the folder you made keep the unencrypted data they held. To delete Time Machine's copies, see [Watchtower stays out of Time Machine](#watchtower-stays-out-of-time-machine).
 - **When it can't finish**, the app opens unencrypted and a notice says why: not enough free disk space (**… it needs <N> free, <M> available.**), **Some Claude Code sessions started before this update keep the database open; restart them to finish encryption.**, a disk that **can't swap files safely**, or a failure, which it tries again at the next launch (after 3 failed attempts, after the next update).
-- **On a Mac without the app**, run `watchtower db encrypt` once yourself: see [Headless host](../features/headless-host.md#on-a-mac-without-the-app). A Linux host stays unencrypted.
+- **On a Mac without the app**, run `watchtower db encrypt` once yourself: see [Headless host](../features/headless-host.md#encrypt-an-older-database). A Linux host works the same way.
 
 ### The recovery phrase card on Home
 <!-- learn: none -->
@@ -80,7 +80,7 @@ kind: feature
 since: 0.35.2
 -->
 
-Migration Assistant carries your Watchtower data and sign-ins; the recovery phrase carries the key.
+Migration Assistant carries your Watchtower data, sign-ins included; the recovery phrase carries the key. Before you move, let the encryption finish: **Settings → System → Database** says **Encrypted · the key stays on this Mac**. An unencrypted database has no recovery phrase, and its sign-ins don't open on the new Mac.
 
 1. On the old Mac, open **Settings → System → Database**, choose **Prepare to move to a new Mac…**, then **Create Recovery Phrase**. Write the phrase down or save it in your password manager: Watchtower shows it once. **Copy** marks it private on the clipboard and clears it after two minutes if it is still there.
 2. Move with Migration Assistant, Mac to Mac. It carries the recovery file too. If you copy the Watchtower folder another way and the new Mac says it has no recovery file, choose **Save Recovery File…** on the old Mac and **Choose recovery file…** on the new one. Keep the file apart from the phrase. Not from a Time Machine backup: it holds no Watchtower data.
@@ -118,7 +118,7 @@ Most of what Watchtower knows lives in the database; a few things are files besi
 
 - **Logs** name channels, people and meetings by id and record counts and errors, never message text, titles or AI answers. Log files from an earlier version may hold text until they rotate out.
 - **AI calls leave no session files.** Watchtower's own Claude and Codex calls write nothing to the agent's history folder; a chat picks up again from its saved messages. Workbench sessions are the agent's own and keep their history.
-- **Still files:** meeting recordings, chat attachments, target images, Memory's notes and sign-in files, readable only by your user. FileVault protects them at rest; when it is off, Settings → Privacy and Connections → Slack say so and open its settings.
+- **Still files:** meeting recordings, chat attachments, target images, Memory's notes, AI provider keys and chat connectors, readable only by your user. FileVault protects them at rest; when it is off, Settings → Privacy and Connections → Slack say so and open its settings.
 - **What you paste into a session's Workchat** is deleted when that session ends.
 
 ## What goes to your AI provider
@@ -229,10 +229,10 @@ A company's configuration profile can restrict sources, iPhone sync, Quick Conne
 A [headless host](../features/headless-host.md) keeps the same promise: everything it sends your phone is end-to-end encrypted, and the relay carries only ciphertext. Its key is a file in `~/.local/share/watchtower/.hub`, readable only by your user, as on the Mac: keep the box's disk and your account to yourself. A few things differ from the Mac app.
 
 - **No audit line in a system log on Linux.** There the content-free read line described above is not written. The read limits still hold.
-- **No database encryption on Linux.** The database is a plain file: keep the box's disk to yourself.
+- **The database key is a file on Linux.** The database is encrypted, but its key lies beside it, so a copied folder is readable: keep the box's disk to yourself. A database from an earlier version is encrypted when you [run the command](../features/headless-host.md#encrypt-an-older-database).
 - **No organization policy on Linux.** A configuration profile exists only on macOS, so nothing is managed on a Linux host.
 - **The service holds no secret.** Its logs carry ids, counts and errors, as Watchtower's logs do on the Mac.
-- **An always-on host holds a copy of your workspace.** An [always-on host](../start/always-on-host.md) keeps its own sign-ins; no token is copied from the Mac. Watchtower does not encrypt its database with a key of its own, so keep the machine somewhere you trust, or encrypt its disk. Removing it erases its keys and sign-ins, not the data it synced.
+- **An always-on host holds a copy of your workspace.** An [always-on host](../start/always-on-host.md) keeps its own sign-ins; no token is copied from the Mac. On Linux the database key is a file beside the database, so keep the machine somewhere you trust, or encrypt its disk. Removing it erases its keys and sign-ins, not the data it synced.
 
 ## Related
 

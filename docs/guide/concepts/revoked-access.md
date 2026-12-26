@@ -53,7 +53,7 @@ Deleted, for that account only:
 - **Google:** its mail and mail digests; its calendar events, except events tied to a meeting recording or recap.
 - **Jira:** its issues, comments, history, boards and sprints, its Jira digests, and the Confluence spaces synced through that Atlassian sign-in.
 - **Linear:** its issues, comments, history, cycles and projects, and its digests.
-- **Everywhere:** the account's inbox items and learned rules, its entries in the search index, and its sign-in files.
+- **Everywhere:** the account's inbox items and learned rules, its entries in the search index, and its sign-ins.
 
 Kept: briefings, Catch Up recaps, ideas and decisions, memory notes, chats, automation outputs and meeting transcripts, which mix several sources. A digest or track that spans two accounts is kept too. IMAP and Outlook mail and CalDAV calendars are not covered.
 

@@ -12,7 +12,7 @@ package struct LinearAccount: Decodable, Equatable, Identifiable, Sendable {
     package let status: String
     package let enabled: Bool
     package let error: String
-    /// "oauth" | "api_key" | "" (no token file) | "error" (unreadable token file)
+    /// "oauth" | "api_key" | "" (no saved sign-in) | "error" (the saved sign-in cannot be read)
     package let auth: String
     /// The company bundle whose OAuth client this account signed in with
     /// (`company_slug`, migration 00210); "" = our shared client. Go writes
