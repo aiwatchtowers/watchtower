@@ -114,9 +114,9 @@ struct LiveWorkLine: View {
                     .frame(width: IconSize.header)
             }
             if let symbol = row.symbol {
-                Image(systemName: symbol)
+                PulsingSymbol(symbol, font: .caption, color: row.warning ? Tone.warning : .secondary,
+                              isActive: row.pulse && !reduceMotion)
                     .frame(width: IconSize.header)
-                    .symbolEffect(.pulse, isActive: row.pulse && !reduceMotion)
             }
             if finished == nil || row.stepSummary == nil {
                 Text(row.text)

@@ -287,11 +287,12 @@ struct SessionLiveDot: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Image(systemName: SessionStatePresentation.isRing(state) ? "circle" : "circle.fill")
-            .font(.system(size: IconSize.stateDot))
-            .foregroundStyle(SessionStatePresentation.color(for: state).color)
-            // Background agents run: the dot pulses; Reduce Motion keeps it still.
-            .symbolEffect(.pulse, isActive: SessionStatePresentation.pulses(state) && !reduceMotion)
+        // Background agents run: the dot pulses; Reduce Motion keeps it still.
+        PulsingSymbol(SessionStatePresentation.isRing(state) ? "circle" : "circle.fill",
+                      font: .system(size: IconSize.stateDot),
+                      color: SessionStatePresentation.color(for: state).color,
+                      isActive: SessionStatePresentation.pulses(state) && !reduceMotion)
+            .accessibilityElement(children: .ignore)
             .accessibilityLabel(SessionStatePresentation.caption(for: state))
     }
 }

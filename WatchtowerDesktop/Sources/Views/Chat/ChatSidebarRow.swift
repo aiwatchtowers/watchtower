@@ -187,10 +187,9 @@ struct ChatSidebarStateDot: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Image(systemName: state == .read ? "circle" : "circle.fill")
-            .font(.system(size: IconSize.stateDot))
-            .foregroundStyle(state.dotStyle)
-            .symbolEffect(.pulse, isActive: state == .answering && !reduceMotion)
+        PulsingSymbol(state == .read ? "circle" : "circle.fill", font: .system(size: IconSize.stateDot),
+                      color: state.dotStyle, isActive: state == .answering && !reduceMotion)
+            .accessibilityElement(children: .ignore)
             .accessibilityLabel(state.accessibilityLabel)
     }
 }

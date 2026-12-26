@@ -217,6 +217,13 @@ custom_rules:
     included: '.*/Sources/(Views|App)/.*\.swift'
     message: 'Use semantic system colours.'
     severity: error
+  kit_no_symbol_pulse:
+    name: 'kit_no_symbol_pulse'
+    regex: '\.symbolEffect\(\s*\.(pulse|variableColor|breathe|rotate|wiggle)'
+    included: '.*/Sources/.*\.swift'
+    match_kinds: [identifier, keyword, typeidentifier, number, parameter]
+    message: 'A repeating symbolEffect lays out the window on every frame. Use PulsingSymbol (DesignKit).'
+    severity: error
   kit_no_bound_placeholder:
     name: 'kit_no_bound_placeholder'
     regex: '\.isEmpty\s*\{\s*Text\([^\n]*\)(\s*\.[^\n]*)*?\s*\.allowsHitTesting\(false\)'
