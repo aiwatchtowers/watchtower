@@ -12,14 +12,14 @@ struct ScrollingTable: View {
             Grid(alignment: .leading, horizontalSpacing: Spacing.medium, verticalSpacing: Spacing.compact) {
                 GridRow {
                     ForEach(Array(table.header.enumerated()), id: \.offset) { _, cell in
-                        Text(MarkdownRuns.inline(cell)).font(.callout.weight(.semibold))
+                        Text(MarkdownRuns.inline(cell)).font(.callout.weight(.semibold)).chatVoiceOverActions()
                     }
                 }
                 Divider()
                 ForEach(Array(table.rows.enumerated()), id: \.offset) { _, row in
                     GridRow {
                         ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                            Text(MarkdownRuns.inline(cell)).font(.callout)
+                            Text(MarkdownRuns.inline(cell)).font(.callout).chatVoiceOverActions()
                         }
                     }
                 }

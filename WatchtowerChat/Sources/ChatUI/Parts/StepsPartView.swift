@@ -31,9 +31,12 @@ struct StepsPartView: View {
                 DisclosureGroup(isExpanded: Binding(get: { open }, set: { expanded = $0 })) {
                     lines(actions).padding(.top, Spacing.small)
                 } label: {
-                    Text(Self.header(count: payload.steps.count, actions: actions.count, running: running, steps: payload.steps))
+                    let header = Self.header(count: payload.steps.count, actions: actions.count, running: running,
+                                             steps: payload.steps)
+                    Text(header)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .chatPressTarget(header, id: "steps") { withAnimation { expanded = !open } }
                 }
                 .accessibilityIdentifier("chat.steps")
             }

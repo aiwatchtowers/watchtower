@@ -61,6 +61,8 @@ final class ChatUISourceScanTests: XCTestCase {
             "Feed/ChatMessageRow.swift",
             // The phone's message menu: it calls the row's closures only.
             "Feed/ChatMessageMenu.swift", "Feed/ChatMessageMenuModel.swift", "Feed/ChatMenuPlacement.swift",
+            // The press targets on the parts: they call the action the row sets.
+            "Feed/ChatPressTarget.swift",
             "Parts/QuestionPartView.swift",
             "Artifacts/ArtifactViewer.swift",
             // The phone's artifact viewer controls and the sources list (final review M2).

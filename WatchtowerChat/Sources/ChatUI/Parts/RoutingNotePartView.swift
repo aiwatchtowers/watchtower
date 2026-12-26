@@ -10,6 +10,7 @@ struct RoutingNotePartView: View {
             .font(.caption)
             .foregroundStyle(.secondary)
             .accessibilityIdentifier("chat.routingNote")
+            .chatVoiceOverActions()
     }
 
     /// "Current provider: codex · gpt-x" (the Go fallback's words).

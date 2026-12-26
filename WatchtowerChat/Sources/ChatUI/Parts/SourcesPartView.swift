@@ -37,6 +37,7 @@ struct SourcesPartView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(Self.accessibilityLabel(summary))
             .accessibilityIdentifier("chat.sources")
+            .chatVoiceOverActions()
         }
     }
 

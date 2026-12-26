@@ -50,11 +50,13 @@ struct ErrorPartView: View {
                       systemImage: "exclamationmark.triangle")
                     .font(.callout)
                     .foregroundStyle(Tone.error)
+                    .chatVoiceOverActions()
                 if let detail = ChatErrorText.detail(payload.message) {
                     Text(detail)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
+                        .chatSelectableText()
+                        .chatVoiceOverActions()
                 }
                 HStack(spacing: Spacing.regular) {
                     if let retry {
