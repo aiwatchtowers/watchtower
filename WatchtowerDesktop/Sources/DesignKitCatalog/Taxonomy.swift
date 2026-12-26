@@ -73,7 +73,7 @@ public enum CatalogPage: String, CaseIterable, Identifiable {
         case .strokes: "The hairline between panes and the accent selection outline."
         case .typography: "The text roles screens use: system text styles with a weight, never a size."
         case .icons: "Glyph sizes for chevrons, headers and the composer."
-        case .motion: "The two standard animations and the one shadow (floating buttons only)."
+        case .motion: "The two standard animations, the pulsing symbol and the one shadow (floating buttons only)."
         case .actions: "Buttons: one prominent action per screen, soft buttons for the rest."
         case .selection: "Pick one of a few values, or toggle independent views, in the header capsule."
         case .inputs: "The kit's single-line field, at rest, focused and over a popover."
@@ -99,7 +99,7 @@ public enum CatalogPage: String, CaseIterable, Identifiable {
         case .strokes: ["Stroke"]
         case .typography: ["Tracking"]
         case .icons: ["IconSize"]
-        case .motion: ["Motion", "FloatingShadow"]
+        case .motion: ["Motion", "PulsingSymbol", "FloatingShadow"]
         case .actions: ["kitPrimary", "kitSecondary", "kitQuiet", "kitDestructive", "kitIcon",
                         "FloatingButtonLabel"]
         case .selection: ["SegmentedToggleStyle", "KitSegmentedPicker", "KitSegment", "segmentCapsule",
