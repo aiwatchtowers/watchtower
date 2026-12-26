@@ -443,6 +443,19 @@ func TestStrictAgree(t *testing.T) {
 			t.Errorf("the other spelling of an ignored file: StrictResolve = %q", got)
 		}
 	})
+	for _, below := range []string{".", "src"} {
+		t.Run("sparse checkout, root "+below, func(t *testing.T) {
+			dir := filepath.Join(sparseRepo(t), below)
+			a, _ := filepath.Rel(below, "src/a.txt")
+			key, _ := filepath.Rel(below, "src/my.key")
+			agree(t, dir, []string{a}, []string{key})
+		})
+	}
+	t.Run("folder in another letter case than tracked", func(t *testing.T) {
+		agree(t, recasedRepo(t), []string{"Src/a.txt", "src/new.txt"}, []string{"src/a.txt", "src/my.key"})
+		// Below the folder git has no name for the tracked file.
+		agree(t, filepath.Join(recasedRepo(t), "src"), []string{"new.txt"}, []string{"a.txt", "my.key"})
+	})
 	t.Run("no repository", func(t *testing.T) {
 		plain := plainDir(t)
 		fill(t, plain)
@@ -450,11 +463,139 @@ func TestStrictAgree(t *testing.T) {
 	})
 }
 
-// hangingGit is a git stub that hangs in a process group of its own, running
-// body; it answers the filter listing (exit 1: no filter driver configured).
+// commitRules makes dir a repository whose committed .gitignore files ignore
+// *.key everywhere and *.pem in src, with one text file in src and in lib.
+func commitRules(t *testing.T, dir string) (git func(args ...string)) {
+	t.Helper()
+	git = gitInit(t, dir)
+	write(t, dir, ".gitignore", []byte("*.key\n"))
+	write(t, dir, "src/.gitignore", []byte("*.pem\n"))
+	write(t, dir, "src/a.txt", []byte("a\n"))
+	write(t, dir, "lib/b.txt", []byte("b\n"))
+	git("add", "-A")
+	git("-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-q", "-m", "x")
+	return git
+}
+
+// sparseRepo has its root .gitignore only in the index: the sparse checkout
+// leaves it off the disk. src/my.key is ignored by it.
+func sparseRepo(t *testing.T) string {
+	t.Helper()
+	repo := t.TempDir()
+	git := commitRules(t, repo)
+	git("sparse-checkout", "set", "--no-cone", "/src/")
+	if _, err := os.Lstat(filepath.Join(repo, ".gitignore")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf(".gitignore is still on disk (%v)", err)
+	}
+	write(t, repo, "src/my.key", []byte("key\n"))
+	return repo
+}
+
+// recasedRepo tracks Src/a.txt while the disk's folder is src.
+func recasedRepo(t *testing.T) string {
+	t.Helper()
+	repo := t.TempDir()
+	git := gitInit(t, repo)
+	write(t, repo, ".gitignore", []byte("*.key\n"))
+	write(t, repo, "Src/a.txt", []byte("a\n"))
+	if _, err := os.Lstat(filepath.Join(repo, "src")); err != nil {
+		t.Skip("the disk tells letter case apart")
+	}
+	git("config", "core.ignorecase", "true")
+	git("add", "-A")
+	if err := os.Rename(filepath.Join(repo, "Src"), filepath.Join(repo, "src")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, repo, "src/new.txt", []byte("new\n"))
+	write(t, repo, "src/my.key", []byte("key\n"))
+	return repo
+}
+
+// Ignore rules that a sparse checkout keeps only in the index still hide
+// files, whichever folder of the repository is asked about.
+func TestStrict_RulesOnlyInTheIndex(t *testing.T) {
+	check := func(t *testing.T, dir, ignored string, want ...string) {
+		t.Helper()
+		wantStrictList(t, dir, want...)
+		root := openRoot(t, dir)
+		if got, err := StrictResolve(context.Background(), root, ignored); !errors.Is(err, ErrNotListed) {
+			t.Errorf("StrictResolve(%q) = %q, %v; want ErrNotListed", ignored, got, err)
+		}
+		for _, rel := range want {
+			if got, err := StrictResolve(context.Background(), root, rel); got != rel || err != nil {
+				t.Errorf("StrictResolve(%q) = %q, %v", rel, got, err)
+			}
+		}
+	}
+	checkBoth := func(t *testing.T, repo string) {
+		t.Helper()
+		check(t, repo, "src/my.key", "src/.gitignore", "src/a.txt")
+		check(t, filepath.Join(repo, "src"), "my.key", ".gitignore", "a.txt")
+	}
+	t.Run("repository", func(t *testing.T) { checkBoth(t, sparseRepo(t)) })
+	t.Run("linked worktree", func(t *testing.T) {
+		repo := t.TempDir()
+		commitRules(t, repo)("worktree", "add", "-q", "wt", "-b", "wt")
+		wt := filepath.Join(repo, "wt")
+		inWorktree(t, wt)("sparse-checkout", "set", "--no-cone", "/src/")
+		write(t, wt, "src/my.key", []byte("key\n"))
+		checkBoth(t, wt)
+	})
+	t.Run("submodule", func(t *testing.T) {
+		from, super := t.TempDir(), t.TempDir()
+		commitRules(t, from)
+		gitInit(t, super)("-c", "protocol.file.allow=always", "submodule", "add", "-q", from, "sub")
+		sub := filepath.Join(super, "sub")
+		inWorktree(t, sub)("sparse-checkout", "set", "--no-cone", "/src/")
+		write(t, sub, "src/my.key", []byte("key\n"))
+		checkBoth(t, sub)
+	})
+	t.Run("a folder's own rules", func(t *testing.T) {
+		repo := t.TempDir()
+		commitRules(t, repo)("sparse-checkout", "set", "--no-cone", "/src/a.txt")
+		write(t, repo, "src/deep/x.pem", []byte("key\n"))
+		write(t, repo, "src/deep/new.txt", []byte("new\n"))
+		check(t, repo, "src/deep/x.pem", "src/a.txt", "src/deep/new.txt")
+		check(t, filepath.Join(repo, "src/deep"), "x.pem", "new.txt")
+	})
+	t.Run("sparse index", func(t *testing.T) {
+		repo := t.TempDir()
+		commitRules(t, repo)("sparse-checkout", "set", "--cone", "--sparse-index", "lib")
+		write(t, repo, "src/deep/x.pem", []byte("key\n"))
+		write(t, repo, "src/deep/new.txt", []byte("new\n"))
+		check(t, repo, "src/deep/x.pem", ".gitignore", "lib/b.txt", "src/deep/new.txt")
+		check(t, filepath.Join(repo, "src/deep"), "x.pem", "new.txt")
+	})
+}
+
+// inWorktree is a git runner for a folder that is already a checkout.
+func inWorktree(t *testing.T, dir string) func(args ...string) {
+	t.Helper()
+	info, err := os.Lstat(filepath.Join(dir, ".git"))
+	if err != nil || !info.Mode().IsRegular() {
+		t.Fatalf(".git of %s is not a file: %v", dir, err)
+	}
+	return gitInit(t, dir) // git init on a checkout changes nothing
+}
+
+// A folder whose letter case changed on disk since it was tracked: git lists
+// its files under the tracked name, and only that name resolves.
+func TestStrict_FolderInAnotherLetterCase(t *testing.T) {
+	repo := recasedRepo(t)
+	wantStrictList(t, repo, ".gitignore", "Src/a.txt", "src/new.txt")
+	root := openRoot(t, repo)
+	for rel, want := range map[string]error{"Src/a.txt": nil, "src/new.txt": nil, "src/a.txt": ErrNotListed, "Src/new.txt": ErrNotListed, "src/my.key": ErrNotListed} {
+		if _, err := StrictResolve(context.Background(), root, rel); !errors.Is(err, want) {
+			t.Errorf("StrictResolve(%q) err = %v, want %v", rel, err, want)
+		}
+	}
+}
+
+// hangingGit is a git stub that hangs in a process group of its own: it runs
+// start, reports that it is ready, then runs hang; it answers the filter listing (exit 1: no filter driver configured).
 // started yields its pid, also its group's id, and gone is closed when no
 // process of the group is left. The cleanup kills the group and waits for it.
-func hangingGit(t *testing.T, body string) (stub func() (string, bool), started <-chan int, gone <-chan struct{}) {
+func hangingGit(t *testing.T, start, hang string) (stub func() (string, bool), started <-chan int, gone <-chan struct{}) {
 	t.Helper()
 	fifo := filepath.Join(t.TempDir(), "alive")
 	mkfifo(t, fifo)
@@ -462,8 +603,9 @@ func hangingGit(t *testing.T, body string) (stub func() (string, bool), started 
 	stub = gitStub(t, `case "$*" in *--get-regexp*) exit 1;; esac
 if [ -z "$STUB_GROUP" ]; then STUB_GROUP=1 exec perl -e 'setpgrp(0, 0); exec @ARGV' "$0" "$@"; fi
 exec 9> '`+fifo+`'
+`+start+`
 echo $$ >&9
-`+body+"\n")
+`+hang+"\n")
 	pids, ended := make(chan int, 1), make(chan struct{})
 	var group atomic.Int64
 	go func() {
@@ -501,17 +643,17 @@ echo $$ >&9
 // something git started still holds its output.
 func TestStrictFiles_CancelStopsGit(t *testing.T) {
 	for _, tc := range []struct {
-		name, body string
-		leftover   bool
+		name, start, hang string
+		leftover          bool
 	}{
-		{"git hangs", "exec sleep 60", false},
-		{"its output is held", "sleep 60 & wait", true},
+		{"git hangs", "", "exec sleep 60", false},
+		{"its output is held", "sleep 60 &", "wait", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := t.TempDir()
 			write(t, repo, ".git/HEAD", []byte("ref: refs/heads/main\n"))
 			write(t, repo, "a.txt", []byte("a\n"))
-			stub, started, gone := hangingGit(t, tc.body)
+			stub, started, gone := hangingGit(t, tc.start, tc.hang)
 			root := openRoot(t, repo)
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
@@ -567,9 +709,13 @@ func TestStrictResolve_OtherNormalisation(t *testing.T) {
 				} else {
 					git("config", "core.precomposeunicode", precompose)
 				}
-				write(t, repo, ".gitignore", []byte(onDisk+"/\n"))
+				write(t, repo, ".gitignore", []byte(onDisk+"/\n"+onDisk+".log\n"))
 				write(t, repo, onDisk+"/key.txt", []byte("key\n"))
 				write(t, repo, onDisk+"-open/a.txt", []byte("a\n"))
+				write(t, repo, "src/"+onDisk+".txt", []byte("a\n"))
+				write(t, repo, "src/"+onDisk+".log", []byte("a\n"))
+				write(t, repo, onDisk+"-tracked/"+onDisk+".txt", []byte("a\n"))
+				git("add", onDisk+"-tracked")
 				root := openRoot(t, repo)
 				listed, err := strictList(root, gitbin.Locate)
 				if err != nil {
@@ -577,14 +723,17 @@ func TestStrictResolve_OtherNormalisation(t *testing.T) {
 				}
 				// git told to compose names may miss a decomposed rule: then
 				// the file is not ignored, for the list and for one path.
-				if (precompose != "true" || onDisk == composed) && slices.ContainsFunc(listed, func(p string) bool { return strings.HasSuffix(p, "/key.txt") }) {
+				if (precompose != "true" || onDisk == composed) && slices.ContainsFunc(listed, func(p string) bool { return strings.HasSuffix(p, "/key.txt") || strings.HasSuffix(p, ".log") }) {
 					t.Errorf("StrictFiles lists the ignored file: %+q", listed)
 				}
-				if len(listed) < 2 {
-					t.Errorf("StrictFiles = %+q, want .gitignore and the open folder's file", listed)
+				if len(listed) < 4 {
+					t.Errorf("StrictFiles = %+q, want .gitignore and the three files not ignored", listed)
 				}
 				for _, dir := range []string{composed, decomposed} {
-					for _, rel := range []string{dir + "/key.txt", dir + "-open/a.txt"} {
+					for _, rel := range []string{
+						dir + "/key.txt", dir + "-open/a.txt", "src/" + dir + ".txt", "src/" + dir + ".log",
+						dir + "-tracked/" + composed + ".txt", dir + "-tracked/" + decomposed + ".txt",
+					} {
 						got, err := StrictResolve(context.Background(), root, rel)
 						if slices.Contains(listed, rel) {
 							if got != rel || err != nil {
@@ -663,6 +812,29 @@ func TestStrictResolve_RefusalListsOnePath(t *testing.T) {
 	}
 	if listings != 1 {
 		t.Errorf("%d listings, want 1:\n%s", listings, log)
+	}
+}
+
+// A pipe in a folder's place fails the read instead of blocking it.
+func TestReadNames_PipeDoesNotBlock(t *testing.T) {
+	dir := t.TempDir()
+	mkfifo(t, filepath.Join(dir, "pipe"))
+	root := openRoot(t, dir)
+	done := make(chan error, 1)
+	go func() {
+		_, err := readNames(root, "pipe")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a pipe was read as a folder")
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("the open blocks on the pipe")
+		if w, err := os.OpenFile(filepath.Join(dir, "pipe"), os.O_RDWR, 0); err == nil {
+			w.Close()
+		}
 	}
 }
 

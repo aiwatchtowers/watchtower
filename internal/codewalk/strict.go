@@ -78,9 +78,10 @@ func strictFiles(ctx context.Context, root *os.Root, locateGit func() (string, b
 
 // StrictResolve is the listed file that rel names, links resolved: its real
 // path relative to root, with "/". Errors: ErrOutside, ErrNotListed, ErrGit,
-// ErrFolderIgnored, fs.ErrNotExist, and ErrSkipped for a path that is not
-// ignored but is no text file (a folder of listed files, a binary or too
-// large file); any other error is a failed read. Another spelling of a
+// ErrFolderIgnored, fs.ErrNotExist, and ErrSkipped for a binary or too large
+// file that is not ignored and for a folder that holds a file git names. A
+// pipe or any other folder is ErrNotListed in a repository and ErrSkipped
+// outside one; any other error is a failed read. Another spelling of a
 // listed path (letter case, Unicode normalisation) is not listed. The caller
 // compares the folder at root's path with root as for StrictFiles.
 func StrictResolve(ctx context.Context, root *os.Root, rel string) (string, error) {
@@ -270,10 +271,22 @@ func strictNames(ctx context.Context, root *os.Root, locateGit func() (string, b
 	return slices.Values(names), nil
 }
 
+// wholeIndex is a pathspec that matches nothing: git never lists .git. It
+// shares no folder with any other pathspec, and that makes ls-files use the
+// whole index. Otherwise git first drops the entries outside the folder all
+// pathspecs share, and with them the ignore rules a sparse checkout keeps
+// only in the index and the tracked names in another letter case.
+const wholeIndex = ":(top,literal).git"
+
+// strictLsFiles is gitListFiles for one pathspec, judged by the whole index.
+func strictLsFiles(ctx context.Context, bin, dir, pathspec string) ([]string, error) {
+	return gitListFiles(ctx, bin, dir, pathspec, wholeIndex)
+}
+
 // strictGitNames is git's list of the folder. An empty one is an answer
 // unless the repository ignores the folder itself.
 func strictGitNames(ctx context.Context, bin, dir string) ([]string, error) {
-	names, err := gitListFiles(ctx, bin, dir)
+	names, err := strictLsFiles(ctx, bin, dir, ".")
 	if err != nil {
 		return nil, strictGitError(ctx, err)
 	}
@@ -337,7 +350,7 @@ func checkMember(ctx context.Context, root *os.Root, rel string, locateGit func(
 		}
 		return checkNamed(names, rel)
 	}
-	names, err := gitListFiles(ctx, bin, w.realRoot, ":(literal)"+rel)
+	names, err := strictLsFiles(ctx, bin, w.realRoot, ":(literal)"+rel)
 	if err != nil {
 		return strictGitError(ctx, err)
 	}
@@ -389,7 +402,8 @@ func spelledAsOnDisk(root *os.Root, rel string) (bool, error) {
 }
 
 func readNames(root *os.Root, dir string) ([]string, error) {
-	d, err := root.Open(filepath.FromSlash(dir))
+	// Without blocking, should a pipe have taken the folder's place.
+	d, err := root.OpenFile(filepath.FromSlash(dir), os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
