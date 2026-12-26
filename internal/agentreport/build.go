@@ -166,6 +166,7 @@ type SessionDetail struct {
 type built struct {
 	rows     []SessionRow
 	views    map[string]SessionView
+	agents   map[string]string                        // each session's agent
 	events   map[string][]agentlogdb.AgentReportEvent // sessions with a time model only
 	segments map[string][]Segment
 	time     map[string]TimeSplit
@@ -181,11 +182,12 @@ type built struct {
 func assemble(sessions []agentlogdb.AgentReportSession, allEvents map[string][]agentlogdb.AgentReportEvent, from, to time.Time) built {
 	w := spendWalk{from: from, to: to}
 	b := built{
-		rows: []SessionRow{}, views: map[string]SessionView{}, events: map[string][]agentlogdb.AgentReportEvent{},
+		rows: []SessionRow{}, views: map[string]SessionView{}, agents: map[string]string{}, events: map[string][]agentlogdb.AgentReportEvent{},
 		segments: map[string][]Segment{}, time: map[string]TimeSplit{}, subs: map[string]Subagents{}, lanes: map[string][]Lane{},
 	}
 	for _, s := range sessions {
 		evs := allEvents[s.SessionUUID]
+		b.agents[s.SessionUUID] = s.Agent
 		row := SessionRow{UUID: s.SessionUUID, Agent: s.Agent, StartedAt: s.StartedAt, EndedAt: s.EndedAt, Model: s.Model,
 			Branch: s.GitBranch, OldFormat: s.OldFormat, PRs: []string{}, ReportedNanoAIU: s.ReportedNanoAIU}
 		var in, out, read, w5m, w1h int64
@@ -385,7 +387,7 @@ func BuildOverview(main *db.DB, al *agentlogdb.DB, workbenchID int64, since, now
 		ov.TasksAgentMS += r.AgentMS
 		ov.TasksCostUSD += r.CostUSD
 	}
-	hin := HintInput{Lang: lang, Context: ov.Context, Skills: ov.Skills, Trouble: ov.Trouble, Sessions: b.views,
+	hin := HintInput{Lang: lang, Context: ov.Context, Skills: ov.Skills, Trouble: ov.Trouble, Sessions: b.views, Agents: b.agents,
 		Tasks:   tasks,
 		Targets: targets, Events: b.events, Since: since, Now: now, Spend: spend}
 	ov.Signals = CountSignals(hin, hintSessions(hin))
@@ -511,7 +513,7 @@ func BuildSession(main *db.DB, al *agentlogdb.DB, workbenchID int64, sessionUUID
 	}
 	ctx.Lead, skills.Lead, trouble.Lead = leads(lang, ctx, skills, trouble)
 	tasks := Tasks(targets, b.segments, b.events, now)
-	det.Hints = nonNil(Hints(HintInput{Lang: lang, Context: ctx, Skills: skills, Trouble: trouble, Sessions: b.views, Tasks: tasks,
+	det.Hints = nonNil(Hints(HintInput{Lang: lang, Context: ctx, Skills: skills, Trouble: trouble, Sessions: b.views, Agents: b.agents, Tasks: tasks,
 		Targets: targets, Events: b.events, Now: now, Spend: spend, WholeSession: true}))
 	return det, nil
 }

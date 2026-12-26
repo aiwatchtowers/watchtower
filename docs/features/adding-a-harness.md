@@ -284,9 +284,13 @@ change beyond its capability row.
    `AGENTS.md` and `skills/<name>/SKILL.md` in its own folders: name them, and
    the coach's and the tuning session's destinations need no code of their
    own; the Desktop's labels and the pinned set of
-   `TestCOACH01_HarnessDestinationsArePinned` do), and `Analytics.AnalyticsReport` (the report's
-   per-agent advice text, cache rule and, when its calls are not stored under
-   the ids of `internal/pricing`, `ListPriceModel`).
+   `TestCOACH01_HarnessDestinationsArePinned` do), and `Analytics.AnalyticsReport` (`TextVariant`,
+   the suffix of the report's texts that name the agent's own files and tools:
+   add a wording only for a setting that exists, the neutral `.any` one covers
+   the rest; `CountsCompactions` and `CountsDenials`, on only when the import
+   stores those events, else the agent stays out of their rates; the cache rule
+   and, when its calls are not stored under the ids of `internal/pricing`,
+   `ListPriceModel`). `TestAnalyticsReport_MeasuredEvents` pins the flags.
 11. **Swift**: the Desktop's `AgentKind` case (in the registry's order) and
    its session adapter (`WatchtowerCore/SessionAgent/`, the one exhaustive
    switch in `AgentKind.session`). Copy the fixture into the Kit's

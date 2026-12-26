@@ -38,10 +38,10 @@ const analyticsParserVersion = 3
 func (Module) AnalyticsRoots(harness.Env) []string { return nil }
 
 // AnalyticsReport implements harness.Analytics. Copilot talks to many vendors, and none of their cache
-// rules is known here. The report picks ShellReadText by dollars, which a Copilot call has none of
-// (usage), so its texts wait for a price; without them the report would fall back to Claude Code's.
+// rules is known here. The log import stores a call its permission rules denied (permission.completed),
+// and no compaction.
 func (Module) AnalyticsReport() harness.AnalyticsReport {
-	return harness.AnalyticsReport{ShellReadText: ".copilot", PauseKeepsCache: true}
+	return harness.AnalyticsReport{TextVariant: ".copilot", PauseKeepsCache: true, CountsDenials: true}
 }
 
 // SessionLogFile is the session's events.jsonl under the Copilot home e

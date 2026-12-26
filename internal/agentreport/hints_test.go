@@ -504,7 +504,7 @@ func TestHintsC5_CodexPauses(t *testing.T) {
 	_, _, by = walkSpend(codex, s, nil, nil, time.Time{}, time.Time{})
 	hs := hintsOf(Hints(weekInput(7, by)), "C5")
 	require.Len(t, hs, 1)
-	assert.Equal(t, English.f("c5.action.compaction"), hs[0].Action)
+	assert.Equal(t, English.f("c5.action.compaction.any"), hs[0].Action, "no wording of Codex's own: the neutral one")
 	assert.Contains(t, hs[0].Finding, "after compactions")
 	assert.NotContains(t, hs[0].Finding, "pause", "compactions only: the finding names no pauses")
 }
