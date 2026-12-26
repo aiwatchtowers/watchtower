@@ -750,6 +750,58 @@ func TestHookPluginHeartbeat_AnyHook(t *testing.T) {
 	}
 }
 
+// The Stop hook could not write the mark: its end, its block and its exit code
+// are what they were, stderr says so, and the next hook of the run sets it.
+func TestHookPluginHeartbeat_FailedAtTheStop(t *testing.T) {
+	for name, extra := range map[string][]string{"ends": nil, "blocked": {"last_assistant_message", e1Message}} {
+		t.Run(name, func(t *testing.T) {
+			database, _, row := openCodeRow(t)
+			stepClock(t)
+			useAskGuardGen(t, &stubAskGuardGen{reply: e1Verdict})
+			_, err := database.Exec(`CREATE TRIGGER fail_mark BEFORE UPDATE OF hook_plugin_at ON terminal_sessions
+				BEGIN SELECT RAISE(ABORT, 'database is locked'); END`)
+			require.NoError(t, err)
+			out, errOut, err := runOpenCodeHook(t, "ask-guard-stop",
+				envelope(t, "session.execution.succeeded", "", ownEvent, extra...))
+			require.NoError(t, err, "the exit code")
+			assert.Contains(t, errOut, "plugin heartbeat not recorded")
+			if extra != nil {
+				assert.Contains(t, out, `"decision":"block"`)
+				assert.Empty(t, storedAgentState(t, database, row), "the turn goes on")
+			} else {
+				assert.Empty(t, out)
+				assert.Equal(t, "waiting", storedAgentState(t, database, row))
+			}
+			assert.True(t, silentPlugin(t, database, row))
+
+			_, err = database.Exec(`DROP TRIGGER fail_mark`)
+			require.NoError(t, err)
+			openCodeState(t, "session.execution.started", "working", ownEvent)
+			assert.False(t, silentPlugin(t, database, row))
+		})
+	}
+}
+
+// The hooks of a row being deleted open nothing for the mark.
+func TestHookPluginHeartbeat_RowBeingDeleted(t *testing.T) {
+	database, _, row := openCodeRow(t)
+	stepClock(t)
+	open, opens := openHeartbeatDB, 0
+	t.Cleanup(func() { openHeartbeatDB = open })
+	openHeartbeatDB = func() (*db.DB, error) { opens++; return open() }
+	_, err := database.Exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-01-01T00:00:00Z' WHERE id = ?`, row)
+	require.NoError(t, err)
+	openCodeState(t, "hello", "", "")
+	_, errOut, err := runOpenCodeHook(t, "ask-guard-stop", envelope(t, "session.execution.succeeded", "", ownEvent))
+	require.NoError(t, err, errOut)
+	assert.Zero(t, opens)
+	_, err = database.Exec(`UPDATE terminal_sessions SET delete_requested_at = NULL WHERE id = ?`, row)
+	require.NoError(t, err)
+	assert.True(t, silentPlugin(t, database, row))
+	openCodeState(t, "hello", "", "")
+	assert.Equal(t, 1, opens)
+}
+
 // A run that has its heartbeat opens nothing more for it; the next run does.
 func TestOpenCodeHeartbeatIsWrittenOnce(t *testing.T) {
 	database, _, row := openCodeRow(t)

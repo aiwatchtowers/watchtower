@@ -123,8 +123,9 @@ The plugin's sign of life moves from `agent_cwd_at` to its own column, `terminal
 | Writer of `hook_plugin_at` | When | Value |
 |---|---|---|
 | `StartHookPluginRun` | the run marks itself, before OpenCode starts | null |
-| `RecordHookPluginHeartbeat` | the plugin's `hello` or any later state hook of the row's own conversation, only if the hook says `tool_guard: true`, the mark is null and the hook is not older than the run's start | the hook's time |
-| `ClearTerminalAgentState` | a new conversation on the row | null |
+| `RecordHookPluginHeartbeat` | the plugin's `hello` or any later state or stop hook of the row's own conversation, only if the hook says `tool_guard: true`, the mark is null and the hook is not older than the run's start | the hook's time |
+| `ClearTerminalAgentState` | a session start of a run whose folder has no state hooks | null |
+| the Desktop's Start fresh (`TerminalSessionQueries.conversationResetColumns`) | a new conversation on the row | null |
 | the host's watch | each tick while this run's `guard-lost` file is there | null |
 
 `tool_guard` says that OpenCode took the plugin's hook before a tool. A plugin that loaded without it is alive but checks nothing, so it sets no mark, as today, and the watch treats it as silent.

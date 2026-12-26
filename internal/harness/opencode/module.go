@@ -86,9 +86,10 @@ func (module) ProviderRow() caps.ModuleRow {
 
 // Caps marks the sessions Unguarded: Normalize maps only the `shell` tool, so
 // the guard of an armed session would refuse every other tool as unread. The
-// plugin gate (HookPlugin) waits behind it. Before Unguarded goes, that gate
-// (db.SilentHookPlugin) must compare the heartbeat with the current run's
-// start: until a new run marks itself, the run before's heartbeat counts.
+// plugin gate (HookPlugin, db.SilentHookPlugin) waits behind it. A run clears
+// the plugin's mark when it starts; until then the run before's mark counts.
+// Before Unguarded goes, the session host's watch must be there to catch a
+// session armed in that gap (#3542).
 func (module) Caps() harness.Caps {
 	return harness.Caps{LLM: llmCaps, LaunchViaCLI: true, Session: adapter{}.Caps(), Unsupported: maps.Clone(unsupported),
 		Unguarded: true, HookPlugin: true}
