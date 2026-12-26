@@ -111,7 +111,7 @@ final class StreamDeckAnswerReceiver {
         } catch {
             // The reason and the ask's number only: never a text of the ask.
             // An answer of a version this app does not know still names its ask.
-            let ask = press.map { Envelope($0).ask } ?? StreamDeckMessage.parse(raw)?.ask
+            let ask = press.flatMap { Envelope($0)?.ask } ?? StreamDeckMessage.parse(raw)?.ask
             let line = ask.map { "press on ask #\($0) refused" } ?? "press refused"
             let detail = error.detail.map { " (\($0))" } ?? ""
             environment.log("StreamDeckAnswer: \(line): \(error.refusal.rawValue)\(detail)")
@@ -127,12 +127,15 @@ final class StreamDeckAnswerReceiver {
         let nonce: String
         let at: Int64
 
-        init(_ press: StreamDeckPress) {
+        /// Nil for a permission press, which names no ask and is not handled yet.
+        init?(_ press: StreamDeckPress) {
             switch press {
             case .answer(let message):
                 (key, ask, project, nonce, at) = (message.key, message.ask, message.project, message.nonce, message.at)
             case .review(let message):
                 (key, ask, project, nonce, at) = (message.key, message.ask, message.project, message.nonce, message.at)
+            case .permission:
+                return nil
             }
         }
     }
@@ -141,8 +144,7 @@ final class StreamDeckAnswerReceiver {
     /// as stored, then the MAC, which covers what the ask stores.
     private func handle(_ press: StreamDeckPress?) async throws(Refused) {
         guard let keyID = keys.keyID else { throw Refused(.off) }
-        guard let press else { throw Refused(.unreadable) }
-        let envelope = Envelope(press)
+        guard let press, let envelope = Envelope(press) else { throw Refused(.unreadable) }
         guard envelope.key == keyID else { throw Refused(.otherKey) }
         try checkAge(envelope)
         guard !isUsed(envelope.nonce) else { throw Refused(.repeated) }
@@ -151,6 +153,7 @@ final class StreamDeckAnswerReceiver {
         switch press {
         case .answer(let message): try await answer(message, envelope, in: workbenches)
         case .review(let message): try await approve(message, envelope, in: workbenches)
+        case .permission: throw Refused(.unreadable)
         }
     }
 
