@@ -49,6 +49,9 @@ type Event struct {
 	// state of this run can be known any more (db.MarkHookPluginLost). Such a
 	// hook names no Event.
 	StateLost bool `json:"-"`
+	// SentPrompt is the text of a prompt of the user that a HookPlugin agent
+	// took, as the agent logged it (db.ReportHeldPrompt); "" for any other hook.
+	SentPrompt string `json:"-"`
 	// ToolUseID with TranscriptPath places a PostToolUse against the last
 	// Stop (board #368).
 	ToolUseID string `json:"tool_use_id"`

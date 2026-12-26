@@ -151,6 +151,8 @@ type Deps struct {
 	wake *WakeGuard
 	// beforeWatchPoll runs before each look of watchLaunch, for tests.
 	beforeWatchPoll func(row int64)
+	// beforeHost runs right before the host is asked for a launch, for tests.
+	beforeHost func(row int64)
 	// gitRun runs the placement's git (nil = a real process); the tests'
 	// recorder.
 	gitRun workbenchcheck.Runner
@@ -1095,9 +1097,13 @@ func (s *newStart) finish(ctx context.Context) error {
 	m := Mode{Agent: string(s.agent), SessionID: s.claudeID, AutomationRunID: s.automationRun,
 		OriginEnv: originEnv(ctx, s.d.DB, s.automationRun)}
 	lines, giveBack := s.takeOwnerLines(ctx, list)
-	started := false
+	started, held := false, false
 	defer func() {
-		if !started {
+		switch {
+		case started:
+		case held && s.rowKept(ctx): // the row's next run sends them
+			s.endOwnerLines(lines)
+		default:
 			giveBack()
 		}
 	}()
@@ -1109,6 +1115,7 @@ func (s *newStart) finish(ctx context.Context) error {
 		return err
 	}
 	run, err := launch(ctx, s.d, c, s.wb.id, s.id, newRowGen, dir, m, flags, brief(), setup, setupNotice)
+	held = run.held
 	release()
 	if errors.Is(err, sessionhost.ErrRowRunning) {
 		// Another client (the Desktop) launched the row between the list
@@ -1121,6 +1128,9 @@ func (s *newStart) finish(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// Only now: a process that died since the lines were taken leaves them for
+	// the next start (db.WatchmanOpeningLostAfter), so what the row or the run
+	// already has is said once more, never lost.
 	s.endOwnerLines(lines)
 	// The owner's delete (the Desktop's Undo batch committing) can land
 	// between the check above and the launch: a run whose row is gone is
@@ -1139,6 +1149,14 @@ func (s *newStart) finish(ctx context.Context) error {
 	started = true
 	s.prepareSpare(placed)
 	return nil
+}
+
+// rowKept: the row is there and nobody asked for its delete. An unreadable one
+// is not: lines said twice are better than lines lost.
+func (s *newStart) rowKept(ctx context.Context) bool {
+	var one int
+	return s.d.DB.QueryRowContext(context.WithoutCancel(ctx), `SELECT 1 FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL,
+		s.id).Scan(&one) == nil
 }
 
 // prepareSpare asks for the workbench's next spare once a start's launch
@@ -1185,6 +1203,9 @@ type launchedRun struct {
 	id   string // the host's run token
 	of   db.SessionLaunch
 	mark string // the run mark on the row right before (db.SessionRunMark)
+	// held: the first message is the row's to send, whether this launch passed
+	// or not (terminal_sessions.held_prompt).
+	held bool
 }
 
 // watchLaunch is SessionStartStopHandlers.exitedNotFound: for d.LaunchWatch
@@ -1530,12 +1551,23 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row, gen int
 	if shell == "" {
 		shell = os.Getenv("SHELL")
 	}
-	spec, err := Launch(m, row, dir, shell, codex, setup)
+	// Built before anything is stored: a launch that cannot be leaves the row
+	// as it was. Built again below when the prompt is held.
+	build := func() (Spec, error) { return Launch(m, row, dir, shell, codex, setup) }
+	spec, err := build()
 	if err != nil {
 		failed("the launch could not be built")
 		return run, err
 	}
 	if preparesSession(agentkind.Kind(m.Agent)) {
+		// Before the look at the host, so a run that begins after it shows as
+		// another mark. A row gone meanwhile launches and is stopped by the
+		// caller.
+		run.mark, err = d.DB.SessionRunMark(context.WithoutCancel(ctx), row)
+		if err != nil && !errors.Is(err, db.ErrTerminalSessionNotFound) {
+			failed("the session could not be read before its launch")
+			return run, err //nolint:wrapcheck // the db names the row
+		}
 		// Asked again right before the files are written: the caller's look is
 		// as old as the place and the brief took. A run that comes up after
 		// this one is refused by the host below, its files already ours.
@@ -1555,18 +1587,37 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row, gen int
 		failed("the session's files could not be prepared: " + err.Error())
 		return run, fmt.Errorf("session %d did not launch: %w", row, err)
 	}
-	spec.Env = append(spec.Env, env...)
 	// Nothing of the run is written here, neither before the host answers (a
 	// launch it refuses as row_running would wipe the state of the live run)
 	// nor after (the run's first hooks may already have written): the run
 	// marks itself, in env's LaunchExportsEnv.
-	if preparesSession(agentkind.Kind(m.Agent)) {
-		// A row gone meanwhile launches and is stopped by the caller.
-		run.mark, err = d.DB.SessionRunMark(context.WithoutCancel(ctx), row)
-		if err != nil && !errors.Is(err, db.ErrTerminalSessionNotFound) {
-			failed("the session could not be read before its launch")
-			return run, err //nolint:wrapcheck // the db names the row
+	//
+	// Last, so an arming of this moment counts; a launch that failed above
+	// left no prompt on the row.
+	var before string
+	run.held, before, err = holdPrompt(ctx, d, c, row, run.mark, m)
+	if errors.Is(err, db.ErrHeldPromptOtherRun) { // begun since the look at the host
+		return run, fmt.Errorf("session %d is already running: %w", row, sessionhost.ErrRowRunning)
+	}
+	if err != nil {
+		reason := err.Error()
+		if refusal := (*workbenchfolders.Refusal)(nil); errors.As(err, &refusal) {
+			reason = refusal.Detail
 		}
+		failed(reason)
+		return run, fmt.Errorf("session %d did not launch: %w", row, err)
+	}
+	text := m.Prompt
+	if run.held {
+		m.Prompt = nil
+		if spec, err = build(); err != nil {
+			failed("the launch could not be built")
+			return run, err
+		}
+	}
+	spec.Env = append(spec.Env, env...)
+	if d.beforeHost != nil {
+		d.beforeHost(row)
 	}
 	_, err = c.Launch(ctx, sessionhost.LaunchReq{
 		Row: row, Run: run.id, Executable: spec.Executable, Args: spec.Args,
@@ -1576,6 +1627,9 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row, gen int
 	if errors.Is(err, sessionhost.ErrRowRunning) {
 		// Another client launched the row first (the host keeps one live
 		// run per row): no failure of the row; the caller answers its run.
+		if run.held {
+			run.held = d.keepsPrompt(ctx, row, *text, before)
+		}
 		return run, fmt.Errorf("session %d is already running: %w", row, err)
 	}
 	if err != nil {
@@ -1585,12 +1639,73 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row, gen int
 	return run, nil
 }
 
+// HoldsPrompt reports whether a launch of row, a session of agent, keeps its
+// first prompt on the row and so needs a host with the plugin watch: an arming
+// covers it, or it still holds a prompt. False for an agent with no plugin of
+// ours and a row that is gone meanwhile.
+func HoldsPrompt(d *db.DB, agent string, row int64) (bool, error) {
+	if !agentkind.Kind(agent).HookPlugin() {
+		return false, nil
+	}
+	now, err := d.PluginRunOf(row)
+	if errors.Is(err, db.ErrTerminalSessionNotFound) {
+		return false, nil
+	}
+	return now.Covered || now.HeldPrompt != "", err //nolint:wrapcheck // the db names the row
+}
+
+// holdPrompt takes m's first prompt out of the launch of a session an arming
+// covers and stores it on the row: the session host types it once the agent's
+// plugin has answered (spec 2026-12-26-opencode-watchman-design §3, P7). held:
+// stored, so the launch must leave it out; before is what the row held until
+// then. A prompt that cannot be stored refuses the launch. A launch only a host
+// with the plugin watch can serve (a covered one, Watchman's own, one of a row
+// that still holds a prompt) is refused on an older host. The prompt is stored
+// before that refusal: the next launch of the row sends it. Nothing for an
+// agent with no plugin of ours. db.ErrHeldPromptOtherRun: a run other than the
+// one that wrote mark has begun on the row; nothing is stored.
+//
+// The writers of held_prompt besides this one are named in db/held_prompt.go.
+func holdPrompt(ctx context.Context, d Deps, c *sessionhost.Client, row int64, mark string, m Mode) (held bool, before string, err error) {
+	if !agentkind.Kind(m.Agent).HookPlugin() {
+		return false, "", nil
+	}
+	needsWatch, err := HoldsPrompt(d.DB, m.Agent, row)
+	if err != nil {
+		return false, "", err
+	}
+	if m.Prompt != nil && needsWatch {
+		if before, err = d.DB.HoldPrompt(context.WithoutCancel(ctx), row, mark, *m.Prompt); err != nil {
+			return false, "", err //nolint:wrapcheck // the db names the row
+		}
+		held = true
+	}
+	if (needsWatch || IsWatchmanStart(ctx)) && !c.Supports(sessionhost.FeaturePluginWatch) {
+		return held, before, &workbenchfolders.Refusal{Code: workbenchfolders.CodeHostOutdated, Agent: m.Agent,
+			Detail: "Restart Watchtower's terminal host, then start the session."}
+	}
+	return held, before, nil
+}
+
+// keepsPrompt takes text back from a row whose live run belongs to another
+// launch, and gives that run what the row held before. true: too late, text is
+// the live run's: it was sent or dropped there, or could not be taken back.
+func (d Deps) keepsPrompt(ctx context.Context, row int64, text, before string) bool {
+	taken, left, err := d.DB.TakeBackHeldPrompt(context.WithoutCancel(ctx), row, text, before)
+	if err != nil {
+		log.Printf("sessionstart: session %d: %v", row, err)
+		return !errors.Is(err, db.ErrTerminalSessionNotFound)
+	}
+	return !taken && left == ""
+}
+
 // watchSpec is the host's watch request for a launch of agent
 // (TerminalCenter.watchSpec's twin, spec 2026-11-05 §3.5): an agent whose
-// failed and interrupted turns are read from its rollout, with the
-// workspace database; nil otherwise (a shell, Claude Code, no database).
+// failed and interrupted turns are read from its rollout, or whose hooks a
+// plugin of ours runs, with the workspace database; nil otherwise (a shell,
+// Claude Code, no database).
 func watchSpec(d Deps, agent string) *sessionhost.WatchSpec {
-	if d.DBPath == "" || !sessionagent.CapsOf(agent).RolloutWatch() {
+	if d.DBPath == "" || (!sessionagent.CapsOf(agent).RolloutWatch() && !agentkind.Kind(agent).HookPlugin()) {
 		return nil
 	}
 	return &sessionhost.WatchSpec{Agent: agent, Database: d.DBPath}

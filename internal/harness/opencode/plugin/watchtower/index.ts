@@ -29,11 +29,13 @@ const EVENT_LOG_CAP = 64 * 1024 * 1024
 const OUTPUT_CAP = 1024 * 1024
 const TEXT_CAP = 64 * 1024 // the last assistant message, a hook's stderr
 const LOG_LINES = 200
+const GUARD_FAILURES = 3 // in a row, over GUARD_LOST_MS: the guard is lost
+const GUARD_LOST_MS = 10_000 // an app update replaces the program in less
 const TRUNCATED = '{"truncated":true}\n'
 
 type Obj = Record<string, any>
 type Result = { code: number; stdout: string; stderr: string }
-type Job = { kind: "hello" | "state" | "stop" | "lost"; run: () => Promise<void> }
+type Job = { kind: "hello" | "state" | "prompt" | "stop" | "lost"; run: () => Promise<void> }
 type Child = { running: boolean; silent: boolean; timer?: any }
 
 const text = (v: unknown): v is string => typeof v === "string" && v !== ""
@@ -210,6 +212,12 @@ export default {
 
     const sendState = async (type: string, data: Obj, extra: Obj) => void (await answer("session-state", envelope(type, data, extra), HOOK_MS))
     const setState = (type: string, data: Obj, state: "working" | "approval" | "idle") => enqueue({ kind: "state", run: () => sendState(type, data, { state }) })
+
+    // Every prompt of the user is reported whole: it is the only sign that a
+    // first prompt the terminal typed was sent.
+    const sendPrompt = (type: string, prompt: unknown) => {
+      if (text(prompt)) enqueue({ kind: "prompt", run: () => sendState(type, {}, { prompt }) })
+    }
 
     let retry: any // the one pause under way: the subscription's, then the lost report's
     const pause = (ms: number) => new Promise<void>((next) => {
@@ -447,7 +455,10 @@ export default {
         }
         case "session.inbox.enqueued":
           // The host may have changed the whitespace of our re-prompt.
-          if (id === SESSION_ID && data.item?.type === "user" && words(data.item.payload?.text) !== words(reprompted?.text)) reprompted = undefined
+          if (id === SESSION_ID && data.item?.type === "user" && words(data.item.payload?.text) !== words(reprompted?.text)) {
+            reprompted = undefined
+            sendPrompt(type, data.item.payload?.text)
+          }
           break
         case "session.step.started":
         case "session.text.ended":
@@ -524,7 +535,35 @@ export default {
     }
     // Every call of Watchman's guard goes through here, so its outcome is
     // known in one place: undefined when the hook did not run to its end.
-    const watchmanGuard = (input: Obj) => answer("watchman-guard", input, HOOK_MS)
+    async function watchmanGuard(input: Obj): Promise<Obj | undefined> {
+      const a = await answer("watchman-guard", input, HOOK_MS)
+      if (!stop.signal.aborted) countGuard(a !== undefined)
+      return a
+    }
+    // guard-lost tells the terminal's host that nothing checks the calls any
+    // more: no hook can say it. This plugin alone writes the file. After a
+    // start it may be there from before (session.move sets the plugin up
+    // again), so the first good answer always takes it away.
+    const guardLost = join(DIR, "guard-lost")
+    let failures = 0
+    let failingSince = 0
+    let lostFile: boolean | undefined // undefined: not known
+    function countGuard(answered: boolean) {
+      try {
+        if (answered) {
+          failures = 0
+          if (lostFile !== false) fs.rmSync(guardLost, { force: true })
+          lostFile = false
+          return
+        }
+        if (failures++ === 0) failingSince = performance.now()
+        if (lostFile || failures < GUARD_FAILURES || performance.now() - failingSince < GUARD_LOST_MS) return
+        fs.writeFileSync(guardLost, `${new Date().toISOString()}\n`, { mode: 0o600 })
+        lostFile = true
+      } catch (e) {
+        log("guard-lost", `the guard's file could not be ${answered ? "removed" : "written"}: ${errorText(e)}`)
+      }
+    }
 
     // Every session of this process is guarded: the limits belong to the
     // terminal row, not to the conversation open in it.

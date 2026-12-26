@@ -1564,7 +1564,10 @@ sends it there. The owner's own keys are not touched. Only a new run clears
 the mark (`db.StartHookPluginRun`), never a late hook of the lost run. **Before
 the mark:** the plugin gives up after five subscriptions in a row, about 4 s;
 in that window, and until its report is stored, the row keeps its last state
-and a line can still be submitted by it.
+and a line can still be submitted by it. The session host's typing of a held
+first prompt (#3542, `internal/sessionhost/pluginwatch.go`) is one more such
+path: it reads the row before the paste and again before the Return
+(`internal/sessionhost/pluginwatch_test.go::TestPluginWatch_LostEvents`).
 
 Codex v1 limits: the Error state comes from the rollout, not a hook, so it
 shows up to 2 s after the turn failed (the host's tick). The app's bridge
@@ -3387,6 +3390,7 @@ owner never saw.
 
 ## Changelog
 
+- 2026-12-26 (OpenCode under Watchman, board #3542): additive, no guard relaxed or renamed. **PROJ-12**'s rule for a session whose plugin lost its events covers one more path, the session host's typing of a held first prompt (`TestPluginWatch_LostEvents`).
 - 2026-12-26 (OpenCode under Watchman, board #3542): additive, no guard relaxed or renamed. **PROJ-13**: an `opencode` session's `question` tool is denied by the same ask guard, mode and reasons as Codex's `request_user_input` (`cmd/workbench_opencode_hooks_test.go::TestOpenCodeAskGuard`).
 - 2026-12-26 (OpenCode checked live, board #3621): wording only, no guard changed. The limit on who sees an OpenCode session's brief is now captured, not presumed (`internal/harness/opencode/testdata/l1live` B10).
 - 2026-12-25 (OpenCode harness, board #3394): strengthening, no guard relaxed or renamed. **PROJ-12 / PROJ-16 / PROJ-23**: a session whose plugin lost its events is held by every pre-paste and pre-Return check, like an approval prompt, until a new run starts (see "events lost" in the session states above); before, only the checks that also hold on `working` did. Hand to Session and the Workchat Stop read the state themselves before the paste and the Esc, for every agent; before, they used the last poll.

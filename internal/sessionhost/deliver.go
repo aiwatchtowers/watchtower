@@ -66,7 +66,8 @@ const MaxSettle = CheckTimeout
 
 // HeldPromptHasText is the one hold the host decides: under
 // HoldIfPromptText the prompt held the owner's draft, a line in its pause or
-// a line left typed.
+// a line left typed. Every line gets it, HoldIfPromptText or not, while the
+// row's first prompt has yet to go in (pluginwatch.go).
 const HeldPromptHasText = "prompt_has_text"
 
 // HeldDialog is the hold reason when, under HoldIfPromptText, a permission dialog was up when the
@@ -224,6 +225,10 @@ func (s *Server) runDelivery(c *conn, req DeliverReq, replies <-chan DeliverChec
 	sess := s.lookup(req.Row, req.Run)
 	if sess == nil || sess.launch != req.Launch {
 		return DeliveredMsg{Outcome: OutcomeNoSession}
+	}
+	if sess.heldPromptFirst() {
+		// The reason every caller knows and tries again after.
+		return heldFor(HeldPromptHasText)
 	}
 	text := PasteText(req.Text, req.KeepLineBreaks, req.KeepFormat)
 	// A run its hooks have not reported goes no other way than the paste.

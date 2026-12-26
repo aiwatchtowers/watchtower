@@ -343,11 +343,37 @@ func (db *DB) WorkbenchSessionIDs(ctx context.Context, workbenchID int64) ([]int
 // while it still carries the close's stamp. False when the mark was cleared
 // or replaced meanwhile (a Mac Resume), or the row is gone.
 func (db *DB) DeleteMarkedTerminalSession(ctx context.Context, id int64, stamp string) (bool, error) {
-	res, err := db.ExecContext(ctx, `DELETE FROM terminal_sessions WHERE id = ? AND delete_requested_at = ?`, id, stamp)
+	return db.deleteMarkedSession(ctx, id, `DELETE FROM terminal_sessions WHERE id = ? AND delete_requested_at = ?`, stamp)
+}
+
+// deleteMarkedSession runs del, which deletes row id while it carries stamp, and
+// gives back the owner's lines in a first prompt that was never sent.
+func (db *DB) deleteMarkedSession(ctx context.Context, id int64, del, stamp string) (gone bool, err error) {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("deleting closed terminal session %d: %w", id, err)
 	}
-	return rowsChanged(res, fmt.Sprintf("deleting closed terminal session %d", id))
+	defer func() { _ = tx.Rollback() }()
+	lines, err := openedLinesOf(ctx, tx, id) // the delete unties them from the row
+	if err != nil {
+		return false, err
+	}
+	var held string
+	var target int64
+	err = tx.QueryRowContext(ctx, del+` RETURNING COALESCE(held_prompt, ''), COALESCE(target_id, 0)`, id, stamp).Scan(&held, &target)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("deleting closed terminal session %d: %w", id, err)
+	}
+	if err := reopenHeldLines(ctx, tx, lines, held, target); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("deleting closed terminal session %d: %w", id, err)
+	}
+	return true, nil
 }
 
 // DeleteMarkedChildlessTerminalSession is DeleteMarkedTerminalSession for
@@ -359,12 +385,8 @@ func (db *DB) DeleteMarkedTerminalSession(ctx context.Context, id int64, stamp s
 // was cleared or replaced, or the row is gone. The phone close keeps
 // DeleteMarkedTerminalSession: its semantics do not change.
 func (db *DB) DeleteMarkedChildlessTerminalSession(ctx context.Context, id int64, stamp string) (bool, error) {
-	res, err := db.ExecContext(ctx, `DELETE FROM terminal_sessions WHERE id = ? AND delete_requested_at = ?
-		AND NOT EXISTS (SELECT 1 FROM terminal_sessions c WHERE c.parent_session_id = terminal_sessions.id AND c.kind <> 'shell')`, id, stamp)
-	if err != nil {
-		return false, fmt.Errorf("deleting closed terminal session %d: %w", id, err)
-	}
-	return rowsChanged(res, fmt.Sprintf("deleting closed terminal session %d", id))
+	return db.deleteMarkedSession(ctx, id, `DELETE FROM terminal_sessions WHERE id = ? AND delete_requested_at = ?
+		AND NOT EXISTS (SELECT 1 FROM terminal_sessions c WHERE c.parent_session_id = terminal_sessions.id AND c.kind <> 'shell')`, stamp)
 }
 
 // runStartExpr is the row's run mark stamp, agent_turns' since; NULL when

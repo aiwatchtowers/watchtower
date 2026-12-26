@@ -106,6 +106,15 @@ type SessionPreparer interface {
 	PrepareSession(ctx context.Context, s PrepareInput) (env []string, err error)
 }
 
+// GuardLossReporter is a HookPlugin module whose plugin says, in a file of the
+// session's own folder, that the pre-tool guard no longer answers: no hook can
+// say it. The file is there while that lasts. The session host reads it and
+// ignores one older than its launch.
+type GuardLossReporter interface {
+	// GuardLostFile is that file's path in rowDir (SessionDir).
+	GuardLostFile(rowDir string) string
+}
+
 // LaunchNoticeEnv is a PrepareSession entry for the person, not the agent: a
 // line the start command prints before the agent runs and then unsets.
 const LaunchNoticeEnv = "WATCHTOWER_LAUNCH_NOTICE"

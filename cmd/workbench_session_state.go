@@ -337,6 +337,7 @@ func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stderr io.Writ
 	if !reported {
 		err = errors.Join(err, recordHookPluginHeartbeat(row, in, at))
 	}
+	err = errors.Join(err, recordSentPrompt(row, in, at))
 	reportStateHookError(stderr, err)
 }
 
@@ -393,6 +394,23 @@ func recordHookPluginHeartbeat(row db.TerminalSession, in hookEvent, at time.Tim
 		return err
 	}
 	return database.RecordHookPluginHeartbeat(row.ID, row.WorkbenchID.Int64, in.SessionID, at, hookCwd(in.Event, in.AgentID, in.Cwd))
+}
+
+// recordSentPrompt records that the agent took a prompt of the user, which ends
+// the row's held first prompt (db.ReportHeldPrompt).
+func recordSentPrompt(row db.TerminalSession, in hookEvent, at time.Time) error {
+	if in.SentPrompt == "" || in.SessionID == "" || in.SessionID != row.AgentSessionID.String {
+		return nil
+	}
+	database, err := openHookDB()
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	if err := database.SetBusyTimeout(sessionRecordBusyTimeout); err != nil {
+		return err
+	}
+	return database.ReportHeldPrompt(row.ID, row.WorkbenchID.Int64, in.SessionID, in.SentPrompt, at)
 }
 
 // promptRouteWait bounds a prompt's ask for the route thread, the dial

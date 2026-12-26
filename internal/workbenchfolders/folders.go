@@ -35,6 +35,9 @@ const (
 	// tool calls nothing checks against its limits. It is asked again on
 	// every pass and counts as no failed start (watchmanact's canStartUnder).
 	CodeAgentUnguarded = "agent_unguarded"
+	// CodeHostOutdated refuses a launch the running session host is too old
+	// for: it lives on across an app update.
+	CodeHostOutdated = "host_outdated"
 	// CodeGoalTooLong refuses a merge whose two Watchman goals together
 	// are over the goal limit (spec #2727 §2).
 	CodeGoalTooLong = "goal_too_long"
@@ -50,7 +53,7 @@ type Refusal struct {
 	Code, Detail string
 	Folder       *db.WorkbenchFolder
 	OtherBench   *db.Workbench
-	// Agent is the refused agent's kind (agent_unguarded only).
+	// Agent is the refused agent's kind (agent_unguarded and host_outdated only).
 	Agent string
 }
 

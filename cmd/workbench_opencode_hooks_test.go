@@ -72,9 +72,9 @@ func runOpenCodeHook(t *testing.T, hook, input string) (stdout, stderr string, e
 	return runWorkbench(t, "hook", "--agent", string(opencode.ID), hook)
 }
 
-func openCodeState(t *testing.T, event, state, payload string) {
+func openCodeState(t *testing.T, event, state, payload string, extra ...string) {
 	t.Helper()
-	out, errOut, err := runOpenCodeHook(t, "session-state", envelope(t, event, state, payload))
+	out, errOut, err := runOpenCodeHook(t, "session-state", envelope(t, event, state, payload, extra...))
 	require.NoError(t, err)
 	assert.Empty(t, out)
 	assert.Empty(t, errOut)
@@ -849,6 +849,31 @@ func TestHookPluginHeartbeat_AnyHook(t *testing.T) {
 			assert.False(t, silentPlugin(t, database, row))
 		})
 	}
+}
+
+// The plugin's report of a prompt ends the row's held first prompt; a state, a
+// working one too, says nothing about it: the plugin also writes it when it
+// loses OpenCode's events.
+func TestHeldPrompt_WorkingStateIsNoReport(t *testing.T) {
+	database, _, row := openCodeRow(t)
+	base, at := hookClock(t)
+	_, err := database.HoldPrompt(context.Background(), row, "", "Work on target 1.")
+	require.NoError(t, err)
+	require.NoError(t, database.StartHookPluginRun(row, openCodeSession, base))
+	held := func() string {
+		r, err := database.PluginRunOf(row)
+		require.NoError(t, err)
+		return r.HeldPrompt
+	}
+	at(1)
+	openCodeState(t, "hello", "", "")
+	openCodeState(t, "session.execution.started", "working", ownEvent)
+	openCodeState(t, "event.stream.lost", "lost", "")
+	openCodeState(t, "session.inbox.enqueued", "", "", "prompt", "")
+	assert.Equal(t, "Work on target 1.", held())
+	at(2)
+	openCodeState(t, "session.inbox.enqueued", "", "", "prompt", "Work on target 1. ")
+	assert.Empty(t, held())
 }
 
 // The Stop hook could not write the mark: its end, its block and its exit code

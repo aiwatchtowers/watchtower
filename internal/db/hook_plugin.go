@@ -16,8 +16,10 @@ import (
 // first state hook of that run whose plugin has its pre-tool guard (its hello,
 // or any later one when the hello was lost) sets it again
 // (RecordHookPluginHeartbeat); ClearTerminalAgentState clears it with the rest
-// of the run. The Desktop's Start fresh clears it with the old conversation
-// and its undo puts it back (TerminalSessionQueries). Nothing else writes it: a working folder heard (agent_cwd_at) is
+// of the run, and the session host's watch while the plugin's guard is lost
+// (ClearHookPluginMark). The Desktop's Start fresh clears it with the old
+// conversation and its undo puts it back (TerminalSessionQueries). Nothing
+// else writes it: a working folder heard (agent_cwd_at) is
 // no sign of the plugin.
 // NULL is a plugin that did not load, did not get the guard registered, or
 // did not report yet: nothing would check the session's tool calls,

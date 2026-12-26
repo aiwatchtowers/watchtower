@@ -2927,7 +2927,7 @@ CREATE TABLE IF NOT EXISTS terminal_sessions (
     agent_background_shells INTEGER CHECK (agent_background_shells IS NULL OR agent_background_shells >= 0), -- in-flight background shells (run_in_background Bash) at the last Stop of this run, lowered by a SubagentStop's snapshot; set and NULLed with agent_background; NULL = none / unknown
     chat_question     TEXT, -- a question the Stop ask guard let through and recorded for escalation: strict, a short one while the owner was present; soft, any chat question or full request, present or away: JSON {"question": "...", "options": [{"label","recommended"}], "level": "full"} (level only for a full request soft recorded with the message's own text); NULL = none (written by Go; the Desktop's Start fresh clears it)
     chat_question_at  TEXT, -- the guard's Stop time, agent_state_at format; NULL with chat_question
-    agent_turns       TEXT, -- JSON {"since": run mark, "turns": {"<agent_id>": {"start": stamp, "stop": stamp}}}: the last SubagentStart/SubagentStop per subagent or teammate of this run, open while start > stop; a stamp before since writes nothing; NULL = none (written by Go; the Desktop's Start fresh clears it)
+    agent_turns       TEXT, -- JSON {"since": run mark, "turns": {"<agent_id>": {"start": stamp, "stop": stamp}}, "held_typed": the first prompt the session host typed}: the last SubagentStart/SubagentStop per subagent or teammate of this run, open while start > stop; a stamp before since writes nothing; NULL = none (written by Go; the Desktop's Start fresh clears it)
     agent_transcript_path TEXT, -- the transcript path the agent's SessionStart hook reported (00109); NULL = none (written by Go; the Desktop's Start fresh clears it)
     agent_cwd         TEXT, -- the main agent's working directory as the last main-thread hook reported it (absolute; Go only); NULL = unknown
     agent_cwd_at      TEXT, -- that report's event time, agent_state_at format; NULL with agent_cwd
@@ -4288,7 +4288,7 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     attempts      INTEGER NOT NULL DEFAULT 0,
     lease_until   TEXT,
     not_before    TEXT,
-    question      TEXT NOT NULL DEFAULT '',  -- redacted, at most 2048 runes
+    question      TEXT NOT NULL DEFAULT '',  -- redacted, at most 2048 runes; a first prompt that was not sent is whole and as written
     choice        TEXT NOT NULL DEFAULT '',
     rationale     TEXT NOT NULL DEFAULT '',
     precedent_ids TEXT NOT NULL DEFAULT '[]',  -- JSON array of watchman_precedents ids

@@ -123,6 +123,19 @@ func TestOpenCodeNormalizeFailureReason(t *testing.T) {
 	assert.Empty(t, got, "no error on the event")
 }
 
+// The report of a prompt names no event, so it changes no state; one that is no
+// text is no error: the hook still carries the heartbeat.
+func TestOpenCodeNormalizeSentPrompt(t *testing.T) {
+	for extra, want := range map[string]string{
+		`"prompt":" Work on\n1 "`: " Work on\n1 ", `"prompt":""`: "", `"prompt":7`: "", `"prompt":null`: "", `"Prompt":"x"`: "",
+	} {
+		ev := input(t, "session.inbox.enqueued", `"tool_guard":true,`+extra, `{}`)
+		assert.Equal(t, want, ev.SentPrompt, extra)
+		assert.True(t, ev.ToolGuard, extra)
+		assert.Empty(t, ev.Event, extra)
+	}
+}
+
 // Only a literal true says the pre-tool guard is registered; anything else is
 // no error, so the state still counts.
 func TestOpenCodeNormalizeToolGuard(t *testing.T) {

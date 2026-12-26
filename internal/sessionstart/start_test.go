@@ -58,6 +58,14 @@ type world struct {
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
+	return newWorldOn(t, func(w *world) sessionhost.Options {
+		return sessionhost.Options{CodexWatch: w.codexWatch, PluginWatch: w.pluginWatch}
+	})
+}
+
+// newWorldOn is a world over a host with these options.
+func newWorldOn(t *testing.T, host func(w *world) sessionhost.Options) *world {
+	t.Helper()
 	w := &world{t: t, db: db.OpenTestDB(t)}
 	dir, err := os.MkdirTemp("", "ss")
 	require.NoError(t, err)
@@ -82,7 +90,7 @@ func newWorld(t *testing.T) *world {
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- sessionhost.NewServer(sessionhost.Options{CodexWatch: w.codexWatch}).Serve(ctx, l) }()
+	go func() { done <- sessionhost.NewServer(host(w)).Serve(ctx, l) }()
 	t.Cleanup(func() {
 		cancel()
 		<-done
@@ -105,6 +113,16 @@ func (w *world) codexWatch(dbPath string) (sessionhost.CodexWatchStore, error) {
 	w.watched = append(w.watched, dbPath)
 	return goneWatchStore{}, nil
 }
+
+// pluginWatch opens the host's plugin watch over the test's own database.
+func (w *world) pluginWatch(string) (sessionhost.PluginWatchStore, error) {
+	return openWatchStore{w.db}, nil
+}
+
+// openWatchStore stays open when its watch ends.
+type openWatchStore struct{ *db.DB }
+
+func (openWatchStore) Close() error { return nil }
 
 func (w *world) watchRequests() []string {
 	w.mu.Lock()

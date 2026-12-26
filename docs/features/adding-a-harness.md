@@ -238,6 +238,43 @@ change beyond its capability row.
    `TestOpenCodeRelaunchStoresTheFirstState`,
    `TestOpenCodeLaunchErrorAndHooksOrderByTime`; among the hooks
    `TestOpenCodeLateStateHookLoses`).
+   **The session host watches such a run** (`internal/sessionhost/pluginwatch.go`,
+   host feature `plugin_watch`; both launchers send the row and its database
+   with the launch, and refuse a host without the feature, code
+   `host_outdated`, before anything runs). Every 2 s it reads
+   `db.PluginRunOf`. A session covered by an arming whose plugin has not marked
+   itself 20 s after the run's start is stopped, and so is one whose guard is
+   lost (the watch's clocks count from the first look that sees this run's own
+   `run-started`, told by being another start than the one the host read before
+   the launch, so neither a setup command nor a clock set back matters):
+   first the program, then the reason on the row (`agent_watch_issue =
+   missing`) and an item in the journal. A mark counts only when this run
+   marked itself (`PluginRun.MarkedIn`): until `run-started` ran, the row
+   shows the run before. A session no arming covers is never stopped
+   (WATCHMAN-04). A module whose plugin can report a lost guard implements
+   `harness.GuardLossReporter`: the plugin writes a file in the session's
+   folder, since a hook that fails cannot carry its own failure.
+   **Its first prompt is held** when the session is covered: it is no launch
+   argument but `terminal_sessions.held_prompt`, stored before the launch
+   (`launch-args` answers `hold_prompt: true`). The host types it once this
+   run's plugin has marked itself and the screen is ready (alternate screen,
+   no dialog), and re-reads the row right before the paste and right before the
+   Return: a plugin that lost its events stops both. For 10 s after any other Return,
+   the owner's or Watchtower's, it pastes nothing, since the report of their words drops the
+   prompt. Only the plugin's
+   report of a prompt clears it, so a restart in between sends it again. One
+   that could not be sent (60 s after the run's start untyped, 10 s after its Return)
+   goes to the owner as a journal item with the whole text. Other lines wait
+   until it is settled, 10 s after the Return at most, and never enter a session
+   whose row was not read yet or was last seen covered and unmarked; last seen
+   marked or not covered, they wait 60 s when the database stops answering. A launch refused because
+   the session already runs takes its text back (`db.TakeBackHeldPrompt`), and
+   the owner's lines in a first message go where the message goes. After **Take back** a silent session gets it without
+   the plugin, 20 s after the run's start.
+   Tests: `TestPluginWatch_*`, `TestDeliver_WaitsForHeldPrompt`,
+   `TestLaunch_CoveredPromptWaits`, `TestLaunch_HeldPromptAfterRestart`,
+   `TestLaunchArgs_HoldPrompt`, `TestStart_HostWithoutPluginWatch`,
+   `TestLaunch_HeldPromptAndOwnerLines`.
    **A plugin that loses its events** says so. Nothing can then tell an idle
    agent from one at a permission dialog, where a Return confirms. OpenCode's
    plugin gives up after five subscriptions in a row (about 4 s) and sends
