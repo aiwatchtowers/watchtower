@@ -7,10 +7,10 @@ const send = (m) => ws.readyState === 1 && ws.send(JSON.stringify(m));
 const log = (message) => send({ event: 'logMessage', payload: { message } });
 const keys = new KeyReader({ log });
 const answers = new Answerer({
-  keys, post: (json, ask) => data.post(json).catch((e) => { log(`ask ${ask} not sent: ${e.message}`); throw e; })
+  keys, post: (json, id) => data.post(json).catch((e) => { log(`${typeof id === 'number' ? 'ask ' + id : 'request ' + id.slice(1)} not sent: ${e.message}`); throw e; })
 });
 const screen = new Screen(answers);
-let failing = '', timer = null, fast = false;
+let failing = '', unread = '', timer = null, fast = false;
 function frame() {
   screen.tick();
   if (!cells.size) return;
@@ -29,7 +29,14 @@ function schedule() {
 }
 async function poll() {
   timer = null;
-  try { screen.update(await data.snapshot(answers.watch)); failing = ''; }
+  try {
+    const got = await data.snapshot(answers.watch, undefined, screen.requests);
+    screen.update(got); failing = '';
+    if (!got.locked) { // a locked read says nothing of the requests
+      if (got.requestError && got.requestError !== unread) log('requests not read: ' + got.requestError);
+      unread = got.requestError || '';
+    }
+  }
   catch (e) { screen.error = 'x'; if (failing !== e.message) log('read failed: ' + (failing = e.message)); }
   schedule();
 }
