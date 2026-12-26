@@ -410,6 +410,22 @@ func TestRecordPluginStop(t *testing.T) {
 	assert.True(t, errors.Is(db.RecordPluginStop(id+1, "", PluginSilentStop, now), ErrTerminalSessionNotFound))
 }
 
+// heldErrorKind names err the way the shared cases do.
+func heldErrorKind(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, ErrHeldPromptOtherRun):
+		return "other_run"
+	case errors.Is(err, ErrTerminalSessionNotFound):
+		return "not_found"
+	case strings.Contains(err.Error(), "empty first prompt"):
+		return "empty"
+	default:
+		return err.Error()
+	}
+}
+
 // The rules the Desktop's launches and deletes share with these functions
 // (Swift HeldPromptQueriesTests runs the same cases).
 func TestHeldPrompt_SharedCases(t *testing.T) {
@@ -419,11 +435,15 @@ func TestHeldPrompt_SharedCases(t *testing.T) {
 		Name, Op, Held, Since, Start, Text, Before, Item string
 		Deleting                                         bool
 		NoPlugin                                         bool `json:"no_plugin"`
-		Lines                                            []struct{ Line, Delivery string }
-		Want                                             struct {
-			Error          bool
+		Lines                                            []struct {
+			Line, Delivery string
+			OtherTarget    bool `json:"other_target"` // the line has a target of its own, not the row's
+		}
+		Want struct {
+			Error          string // the kind of the error, "" for none
 			Returns, Held  string
 			Waiting, Items []string
+			OtherWaiting   []string `json:"other_waiting"`
 		}
 	}
 	require.NoError(t, json.Unmarshal(raw, &cases))
@@ -442,6 +462,7 @@ func TestHeldPrompt_SharedCases(t *testing.T) {
 			}
 			now := wmTime(time.Now())
 			target := exec(`INSERT INTO targets (text, period_start, period_end, project_id) VALUES ('Ship it', '2026-01-01', '2026-12-31', ?)`, wb)
+			other := exec(`INSERT INTO targets (text, period_start, period_end, project_id) VALUES ('Sail it', '2026-01-01', '2026-12-31', ?)`, wb)
 			exec(`UPDATE terminal_sessions SET held_prompt = NULLIF(?, ''), target_id = ?,
 				agent_turns = CASE WHEN ?3 != '' THEN json_object('since', ?3) END WHERE id = ?4`, c.Held, target, c.Since, id)
 			if c.Deleting || c.Op == "delete" {
@@ -451,8 +472,12 @@ func TestHeldPrompt_SharedCases(t *testing.T) {
 				exec(`UPDATE terminal_sessions SET kind = 'claude' WHERE id = ?`, id)
 			}
 			for _, l := range c.Lines {
-				exec(`INSERT INTO watchman_lines (session_id, line, created_at, delivered_at, delivery)
-					VALUES (?1, ?2, ?3, CASE WHEN ?4 != '' THEN ?3 END, ?4)`, id, l.Line, now, l.Delivery)
+				var own any
+				if l.OtherTarget {
+					own = other
+				}
+				exec(`INSERT INTO watchman_lines (session_id, line, created_at, delivered_at, delivery, target_id)
+					VALUES (?1, ?2, ?3, CASE WHEN ?4 != '' THEN ?3 END, ?4, ?5)`, id, l.Line, now, l.Delivery, own)
 			}
 			if c.Item != "" {
 				exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, question, park_reason, created_at)
@@ -477,25 +502,29 @@ func TestHeldPrompt_SharedCases(t *testing.T) {
 			default:
 				t.Fatalf("unknown op %q", c.Op)
 			}
-			assert.Equal(t, c.Want.Error, err != nil, "%v", err)
+			assert.Equal(t, c.Want.Error, heldErrorKind(err), "%v", err)
 			assert.Equal(t, c.Want.Returns, returns)
 			var held string
 			if c.Op != "delete" {
 				require.NoError(t, db.QueryRow(`SELECT COALESCE(held_prompt, '') FROM terminal_sessions WHERE id = ?`, id).Scan(&held))
 			}
 			assert.Equal(t, c.Want.Held, held)
-			waiting := []string{}
-			rows, err := db.Query(`SELECT line FROM watchman_lines WHERE delivered_at IS NULL AND delivery = ''
-				AND (session_id = ? OR target_id = ?) ORDER BY id`, id, target)
-			require.NoError(t, err)
-			defer rows.Close()
-			for rows.Next() {
-				var l string
-				require.NoError(t, rows.Scan(&l))
-				waiting = append(waiting, l)
+			waiting := func(where string, args ...any) []string {
+				t.Helper()
+				rows, err := db.Query(`SELECT line FROM watchman_lines WHERE delivered_at IS NULL AND delivery = '' AND `+where+` ORDER BY id`, args...)
+				require.NoError(t, err)
+				defer rows.Close()
+				out := []string{}
+				for rows.Next() {
+					var l string
+					require.NoError(t, rows.Scan(&l))
+					out = append(out, l)
+				}
+				require.NoError(t, rows.Err())
+				return out
 			}
-			require.NoError(t, rows.Err())
-			assert.Equal(t, c.Want.Waiting, waiting)
+			assert.Equal(t, c.Want.Waiting, waiting(`(session_id = ? OR target_id = ?)`, id, target))
+			assert.Equal(t, append([]string{}, c.Want.OtherWaiting...), waiting(`target_id = ?`, other))
 			assert.Equal(t, c.Want.Items, append([]string{}, waitingGuards(t, db, id)...))
 		})
 	}

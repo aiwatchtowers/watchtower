@@ -940,7 +940,7 @@ extension WorkbenchesViewModel {
             )
         }
         await activate(row, fresh: true, prompt: nil, placement: placement, ticket: ticket)
-        terminalCenter?.freshStartHooks[row.id] = nil
+        if let launchGen { await undoUnstartedFresh(row, launchGen: launchGen, ticket: ticket) }
     }
 
     /// Start fresh's row hooks (#2965) for row `replaced` (as read before
@@ -1051,7 +1051,8 @@ extension WorkbenchesViewModel {
                           replaced.id, error.localizedDescription)
                     throw error
                 }
-            }
+            },
+            launchGen: launchGen
         )
     }
 
@@ -1797,7 +1798,7 @@ extension WorkbenchesViewModel {
             if let ticket, isLatestSwitch(ticket, projectID: row.projectID) { center.focus(row.id) }
             return .shown
         case let .unknown(reason):
-            let message = "Could not ask the session host whether this session still runs, so nothing was started: \(reason)"
+            let message = TerminalCenter.unknownRunRefusal(reason)
             reportStartError(message, projectID: row.projectID, ticket: ticket)
             return .unknown(message)
         case let .elsewhere(socket):

@@ -188,6 +188,24 @@ extension WorkbenchesViewModel {
         }
         sessionActionErrors[projectID] = message
     }
+
+    /// Start fresh's launch is over. A run takes the row's hooks as it
+    /// starts (`TerminalCenter.freshStartHooks`), so hooks still there mean
+    /// that nothing started, whatever refused it: the row gets its replaced
+    /// conversation and unsent prompt back. The undo itself leaves a row
+    /// that was launched since (`launch_gen`), and the hooks of a later
+    /// Start fresh are its own to take.
+    func undoUnstartedFresh(_ row: TerminalSession, launchGen: Int64, ticket: Int) async {
+        guard let hooks = terminalCenter?.freshStartHooks[row.id], hooks.launchGen == launchGen else { return }
+        terminalCenter?.freshStartHooks[row.id] = nil
+        do {
+            try await hooks.undo()
+        } catch {
+            reportSwitchError("Could not give this session its earlier conversation back: \(error.localizedDescription)",
+                              projectID: row.projectID, ticket: ticket)
+        }
+        await loadSessions(projectID: row.projectID)
+    }
 }
 
 /// A session's launch sentences and the workbench whose start notice has them

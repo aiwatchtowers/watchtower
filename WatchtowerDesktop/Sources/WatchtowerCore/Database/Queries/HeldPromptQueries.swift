@@ -57,7 +57,8 @@ package enum HeldPromptQueries {
             throw HeldPromptError.otherRun
         }
         let before = try held(db, id: id) ?? ""
-        if before != text { try reopenLines(db, id: id, in: before) }
+        // As bytes, like Go and the column: `==` also takes another composition.
+        if !before.utf8.elementsEqual(text.utf8) { try reopenLines(db, id: id, in: before) }
         try db.execute(sql: "UPDATE terminal_sessions SET held_prompt = ? WHERE id = ?", arguments: [text, id])
         return before
     }

@@ -55,8 +55,9 @@ extension TerminalCenter {
     /// answer: `.unknown`. With none there, a live run of the row in an
     /// earlier session host (#3134) is `.elsewhere`, one that does not
     /// answer `.unknown`. Only with no client at all and no such run may
-    /// the launch go ahead (it then says why in its pane).
-    func adoptLiveHostRun(_ session: TerminalSession) async -> LiveHostRun {
+    /// the launch go ahead (it then says why in its pane). A caller that no
+    /// longer wants the row (`wanted`) once the host answered adopts nothing.
+    func adoptLiveHostRun(_ session: TerminalSession, wanted: () -> Bool = { true }) async -> LiveHostRun {
         if states[session.id] == .running { return .shown }
         switch await liveHostRuns(of: session.id) {
         case .noClient:
@@ -65,7 +66,7 @@ extension TerminalCenter {
             return .unknown(reason)
         case let .listed(_, runs):
             if states[session.id] == .running { return .shown }
-            guard let newest = runs.first else { return await legacyHostRun(of: session.id) }
+            guard wanted(), let newest = runs.first else { return await legacyHostRun(of: session.id) }
             adopt(session, info: newest)
             setExtraHostRuns(Array(runs.dropFirst()), row: session.id)
             return .shown

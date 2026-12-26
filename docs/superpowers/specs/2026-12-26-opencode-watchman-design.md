@@ -179,6 +179,7 @@ The 20 s is measured: in Task 1 the slowest `hello` came 2.89 s after the launch
 - Another run of the same row that starts and ends while the host prepares a launch can be taken for that launch's run. A covered session is then stopped as silent; a restart works.
 - A `/command` that was pasted, but whose Return was left out, counts as typed: the owner's next words close its "not sent" item, because the host cannot see whether they sent it or deleted it.
 - A prompt that was sent, whose report was lost, on a row that is then deleted or gets another prompt: the owner's lines in it are said a second time.
+- The undo of a Start fresh can bring back a prompt with an owner's line that another session took meanwhile: that line is said twice, never lost.
 - When the guard is lost later, at least three calls, and those of about 12 s, run unchecked before the stop.
 
 ## 4. Handing over a target re-checks its sessions in the write
@@ -248,6 +249,8 @@ The iPhone app needs no change; it reads the capability from the Mac.
 | Watch | the run's start is cleared or replaced | the mark does not count; a covered session is stopped after the grace | `TestPluginWatch_StartNotItsOwn` |
 | First prompt | the row holds a prompt and the host is an older build | the launch is refused with the reason, outside an arming too | `TestStart_HostWithoutPluginWatch` |
 | First prompt | the prompt cannot be stored | the launch is refused with the error, on both paths | `TestLaunch_CoveredPromptWaits`, Swift `SessionAgentTests`, `SessionHostHeldPromptTests` |
+| First prompt | another run marked itself before the Desktop's launch looked | the Desktop reads the mark, then the host's list: the live run is attached, nothing is stored; a list that fails refuses the launch | Swift `SessionHostHeldPromptTests` |
+| First prompt | Start fresh replaced the conversation, and its launch started nothing (older host, no host, launch error, pane closed) | the row gets its conversation, prompt, marks and lines back, unless a newer launch owns it | Swift `SessionHostHeldPromptTests` |
 | First prompt | the session is covered between building the launch and the start | the prompt was an argument; the watch still stops a silent one (accepted limit) | `TestPluginWatch_StopsSilentArmed` |
 | Guard hook | database closed or busy over 500 ms | the arm sidecar decides, now for OpenCode too | `TestWatchmanGuard_SidecarArmsOpenCode` (replaces the re-pinned one below) |
 | Ask guard | database does not open | the question opens, as for Codex: a hook that cannot read never refuses (PROJ-13). In an armed session it then waits for the owner | `TestOpenCodeAskGuard` |

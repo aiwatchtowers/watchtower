@@ -6,11 +6,16 @@ import XCTest
 /// `HeldPromptQueries` and what Start fresh and the deletes do through it.
 final class HeldPromptQueriesTests: XCTestCase {
     private struct Case: Decodable {
-        struct Line: Decodable { let line, delivery: String }
+        struct Line: Decodable {
+            let line, delivery: String
+            /// The line has a target of its own, not the row's.
+            let otherTarget: Bool? // swiftlint:disable:this discouraged_optional_boolean
+        }
         struct Want: Decodable {
-            let error: Bool
-            let returns, held: String
+            /// The kind of the error, "" for none.
+            let error, returns, held: String
             let waiting, items: [String]
+            let otherWaiting: [String]? // swiftlint:disable:this discouraged_optional_collection
         }
 
         let name, op, held: String
@@ -46,11 +51,11 @@ final class HeldPromptQueriesTests: XCTestCase {
         try db.execute(sql: "UPDATE terminal_sessions SET held_prompt = NULLIF(?, '') WHERE id = ?", arguments: [text, id])
     }
 
-    private func addLine(_ db: Database, _ id: Int64, _ line: String, _ delivery: String) throws {
+    private func addLine(_ db: Database, _ id: Int64, _ line: String, _ delivery: String, target: Int64? = nil) throws {
         try db.execute(sql: """
-            INSERT INTO watchman_lines (session_id, line, created_at, delivered_at, delivery)
-            VALUES (?1, ?2, ?3, CASE WHEN ?4 != '' THEN ?3 END, ?4)
-            """, arguments: [id, line, stamp, delivery])
+            INSERT INTO watchman_lines (session_id, line, created_at, delivered_at, delivery, target_id)
+            VALUES (?1, ?2, ?3, CASE WHEN ?4 != '' THEN ?3 END, ?4, ?5)
+            """, arguments: [id, line, stamp, delivery, target])
     }
 
     private func addItem(_ db: Database, _ id: Int64, _ text: String) throws {
@@ -103,10 +108,17 @@ final class HeldPromptQueriesTests: XCTestCase {
         if item.noPlugin == true {
             try db.execute(sql: "UPDATE terminal_sessions SET kind = 'claude' WHERE id = ?", arguments: [id])
         }
-        for line in item.lines ?? [] { try addLine(db, id, line.line, line.delivery) }
+        try db.execute(sql: """
+            INSERT INTO targets (text, period_start, period_end, project_id)
+            SELECT 'Sail it', '2026-01-01', '2026-12-31', project_id FROM terminal_sessions WHERE id = ?
+            """, arguments: [id])
+        let other = db.lastInsertedRowID
+        for line in item.lines ?? [] {
+            try addLine(db, id, line.line, line.delivery, target: line.otherTarget == true ? other : nil)
+        }
         if let text = item.item { try addItem(db, id, text) }
 
-        var returns = "", failed = false
+        var returns = "", failed = ""
         do {
             switch item.op {
             case "hold":
@@ -118,12 +130,29 @@ final class HeldPromptQueriesTests: XCTestCase {
             default:
                 XCTFail("unknown op \(item.op)")
             }
-        } catch { failed = true }
+        } catch { failed = errorKind(error) }
         XCTAssertEqual(failed, item.want.error, item.name)
-        XCTAssertEqual(returns, item.want.returns, item.name)
-        XCTAssertEqual(try HeldPromptQueries.held(db, id: id) ?? "", item.want.held, item.name)
-        XCTAssertEqual(try waiting(db, id, target), item.want.waiting, item.name)
-        XCTAssertEqual(try openItems(db, id), item.want.items, item.name)
+        // As bytes, like Go: two Swift strings are equal when only their
+        // composition differs.
+        func same(_ got: [String], _ want: [String], line: UInt = #line) {
+            XCTAssertEqual(got.map { Array($0.utf8) }, want.map { Array($0.utf8) }, "\(item.name): \(got)", line: line)
+        }
+        same([returns], [item.want.returns])
+        same([try HeldPromptQueries.held(db, id: id) ?? ""], [item.want.held])
+        same(try waiting(db, id, target), item.want.waiting)
+        same(try String.fetchAll(db, sql: """
+            SELECT line FROM watchman_lines WHERE delivered_at IS NULL AND delivery = '' AND target_id = ? ORDER BY id
+            """, arguments: [other]), item.want.otherWaiting ?? [])
+        same(try openItems(db, id), item.want.items)
+    }
+
+    private func errorKind(_ error: any Error) -> String {
+        switch error {
+        case HeldPromptError.otherRun: "other_run"
+        case HeldPromptError.notStored: "empty"
+        case TerminalSessionQueryError.notFound: "not_found"
+        default: "\(error)"
+        }
     }
 
     /// A delete of another mark leaves the row, its prompt and its lines; the

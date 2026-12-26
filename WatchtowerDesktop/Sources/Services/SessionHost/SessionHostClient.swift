@@ -162,7 +162,7 @@ final class SessionHostClient {
     /// `spawnRetryStep` for up to `spawnWait`. Concurrent calls share one
     /// attempt.
     func ensureRunning() async -> Bool {
-        if control != nil { return true }
+        if control != nil, connecting == nil { return true }
         if let starting { return await starting.value }
         let task = Task { await self.connectOrSpawn() }
         starting = task
@@ -214,9 +214,11 @@ final class SessionHostClient {
         hostFeatures?.contains(SessionHostHello.nativeLineFeature) == true
     }
 
-    /// The host announced `plugin_watch` in its last HelloOK.
-    var watchesPlugins: Bool {
-        hostFeatures?.contains(SessionHostHello.pluginWatchFeature) == true
+    /// `hostFeatures` of the host this control connection reached: nil while
+    /// there is none or its hello is under way. For a decision that must not
+    /// rest on an earlier host's answer.
+    var connectedFeatures: [String]? {
+        control == nil || connecting != nil ? nil : hostFeatures
     }
 
     /// Asks the host to type `request.text` into the session `request`
@@ -301,15 +303,18 @@ final class SessionHostClient {
     }
 
     /// The control connection, opened when there is none; concurrent
-    /// callers share one attempt.
+    /// callers share one attempt, its hello included (`replyTimeout` ends a
+    /// hello with no answer).
     private func connectOnce() async -> Bool {
-        if control != nil { return true }
         if let connecting { return await connecting.value }
-        let task = Task { await self.connect() }
+        if control != nil { return true }
+        // Over before any of its callers goes on, in whatever order they do.
+        let task = Task {
+            defer { self.connecting = nil }
+            return await self.connect()
+        }
         connecting = task
-        let connected = await task.value
-        connecting = nil
-        return connected
+        return await task.value
     }
 
     /// The protocol version the connected host speaks: `protocolVersion`
@@ -327,7 +332,9 @@ final class SessionHostClient {
 
     /// The connected host's optional requests from its last HelloOK; nil
     /// until a control connection said Hello. Kept when the connection
-    /// drops: the host that answered last is still the one running.
+    /// drops: the host that answered last is still the one running, and a
+    /// native delivery goes over a connection of its own. A launch reads
+    /// `connectedFeatures`.
     private(set) var hostFeatures: [String]?
 
     /// The host is known to lack `PromptState` (spec 2026-11-18 §5): an

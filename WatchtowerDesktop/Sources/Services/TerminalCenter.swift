@@ -337,16 +337,14 @@ final class TerminalCenter {
     /// the files the row's session needs; `session` names its id only for an
     /// agent launched per session (`AgentRow.perSessionLaunch`). Nil when
     /// there is no CLI to ask.
-    @ObservationIgnored var agentLaunchArgs: ((
-        _ agent: AgentKind, _ workbenchID: Int64, _ session: AgentLaunchSession
-    ) async throws -> AgentLaunchArgs)?
+    @ObservationIgnored var agentLaunchArgs: LaunchArgsCall?
     /// The mark a row's latest run left before its agent started
     /// (`TerminalSessionQueries.runMark`), for the agents whose runs do.
     @ObservationIgnored var runMark: ((_ rowID: Int64) throws -> String?)?
     /// Where a covered session's first prompt waits (`HeldPromptQueries`).
     @ObservationIgnored var heldPrompts: HeldPromptStore?
     /// The prompts the launches being started stored, by row, for `run`.
-    @ObservationIgnored private var heldLaunches: [Int64: HeldPromptLaunch.Held] = [:]
+    @ObservationIgnored var heldLaunches: [Int64: HeldPromptLaunch.Held] = [:]
     /// Puts what one per-session launch says about the agent's hooks (nil:
     /// they went in) into the row's start notice (`HookNotice.record`),
     /// before the process starts, as Go's start does. A failure is logged and
@@ -357,12 +355,13 @@ final class TerminalCenter {
     /// holds the row (`stillOwns`), that launch stops the run, `reclaim`s
     /// the conversation and goes once more, and a second refusal runs the
     /// `undo` (`HostedTerminalSession.FreshStart`).
-    /// The caller drops an entry no launch took.
+    /// The caller undoes an entry no launch took (`undoUnstartedFresh`).
     @ObservationIgnored var freshStartHooks: [Int64: FreshStartHooks] = [:]
     struct FreshStartHooks {
         let stillOwns: @MainActor () async throws -> Bool
         let reclaim: @MainActor () async throws -> Bool
         let undo: @MainActor () async throws -> Void
+        var launchGen: Int64 = 0 // tells one Start fresh of a row from the next
     }
     /// `launch_via_cli` launches waiting for their `launch-args`, by row; a close
     /// meanwhile drops the entry, and the launch then starts nothing.
@@ -856,26 +855,19 @@ final class TerminalCenter {
             return start(session, fresh: fresh, prompt: prompt, setup: setup)
         }
         let id = session.id
-        guard states[id] != .running, pendingLaunches[id] == nil else { return nil }
-        rows[id] = session
-        missingAgent[id] = nil
-        launchNotice[id] = nil
-        guard let workbenchID = session.projectID else {
-            states[id] = .unavailable("\(agent.displayName) sessions run in a workbench.")
-            return nil
-        }
-        guard let agentLaunchArgs else {
-            states[id] = .unavailable("\(agent.displayName) cannot be launched: the watchtower CLI is not available.")
-            return nil
-        }
-        // The CLI writes files under the session's id: checked before it is asked.
+        guard states[id] != .running, pendingLaunches[id] == nil,
+              let (workbenchID, agentLaunchArgs) = launchArgsSource(session, agent: agent) else { return nil }
         let perSession = agent.row?.perSessionLaunch == true
-        // Read before the CLI is asked: a run begun later has another mark.
-        let mark = Result { try runMark?(id) ?? "" }
-        if agent.session.caps.appSessionID, chosenSessionID(session, agent: agent) == nil { return nil }
         lastRun += 1
         let token = lastRun
         pendingLaunches[id] = token
+        let prompt = Self.firstPrompt(fresh ? prompt : nil)
+        let mark = await lookBeforeLaunch(session, agent: agent, fresh: fresh, prompt: prompt) { self.pendingLaunches[id] == token }
+        guard pendingLaunches[id] == token else { return nil }
+        guard let mark else {
+            pendingLaunches[id] = nil
+            return nil
+        }
         var args: AgentLaunchArgs
         do {
             var asked: AgentLaunchSession
@@ -899,12 +891,12 @@ final class TerminalCenter {
             return nil
         }
         guard pendingLaunches[id] == token else { return nil }
-        let hold = await holdBeforeStart(session, agent: agent, args: args, prompt: fresh ? prompt : nil, mark: mark)
+        let hold = await holdBeforeStart(session, agent: agent, args: args, prompt: prompt, mark: mark)
         // Closed meanwhile: a stored prompt stays on the row for its next start.
         guard pendingLaunches[id] == token else { return nil }
         pendingLaunches[id] = nil
         guard case let .start(held) = hold else {
-            refuseHeldLaunch(id, hold)
+            if case let .refused(reason) = hold { refuseLaunch(session, reason: reason) }
             return nil
         }
         heldLaunches[id] = held
@@ -914,14 +906,24 @@ final class TerminalCenter {
         return mode
     }
 
-    private func refuseHeldLaunch(_ id: Int64, _ hold: HoldBeforeStart) {
-        if case let .refused(reason) = hold, states[id] != .running { states[id] = .unavailable(reason) }
-    }
-
-    /// `run` did not take the held prompt: another run of the row came up in
-    /// this app, or `start` refused, and then it waits for the next start.
-    private func settleHeldLaunch(_ id: Int64) async {
-        if let left = heldLaunches.removeValue(forKey: id), states[id] == .running { await takeBack(left, row: id) }
+    /// What `launch` asks for the row's launch arguments; nil, the row
+    /// `.unavailable`, when it cannot.
+    private func launchArgsSource(_ session: TerminalSession, agent: AgentKind) -> (Int64, LaunchArgsCall)? {
+        let id = session.id
+        rows[id] = session
+        missingAgent[id] = nil
+        launchNotice[id] = nil
+        guard let workbenchID = session.projectID else {
+            states[id] = .unavailable("\(agent.displayName) sessions run in a workbench.")
+            return nil
+        }
+        guard let agentLaunchArgs else {
+            states[id] = .unavailable("\(agent.displayName) cannot be launched: the watchtower CLI is not available.")
+            return nil
+        }
+        // The CLI writes files under the session's id: checked before it is asked.
+        if agent.session.caps.appSessionID, chosenSessionID(session, agent: agent) == nil { return nil }
+        return (workbenchID, agentLaunchArgs)
     }
 
     /// The row as `launch-args` is told about it: the same run marker and

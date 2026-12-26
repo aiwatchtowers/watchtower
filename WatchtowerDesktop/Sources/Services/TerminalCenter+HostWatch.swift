@@ -26,6 +26,10 @@ extension HeldPromptStore {
 /// What the session host watches in a row's run, and the first prompt it
 /// types there.
 extension TerminalCenter {
+    typealias LaunchArgsCall = (
+        _ agent: AgentKind, _ workbenchID: Int64, _ session: AgentLaunchSession
+    ) async throws -> AgentLaunchArgs
+
     /// The host's watch request for row `row`'s launch: its agent's kind
     /// when that agent's turns are read from its rollout or its hooks are a
     /// plugin of ours, with the workspace database; nil otherwise (Go
@@ -61,9 +65,55 @@ extension TerminalCenter {
             mark: mark.get,
             hold: heldPrompts.map { store in { try await store.hold(row, $0, $1) } }
         ) {
-            guard let host = await self.connectedSessionHost() else { throw HeldPromptError.noHost(Self.noSessionHostReason) }
-            return host.watchesPlugins
+            guard let host = await self.connectedSessionHost(), let features = host.connectedFeatures else {
+                throw HeldPromptError.noHost(Self.noSessionHostReason)
+            }
+            return features.contains(SessionHostHello.pluginWatchFeature)
         }
+    }
+
+    /// A launch's first prompt; a blank one is none (Go `openingText`).
+    static func firstPrompt(_ prompt: String?) -> String? {
+        prompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? prompt : nil
+    }
+
+    /// What a fresh launch of a hook-plugin agent reads before anything is
+    /// written for it, in Go's order (`sessionstart.launch`): the row's run
+    /// mark, then whether the session host already runs the row. A run that
+    /// marked itself before is thus in the host's list, and one that marks
+    /// itself later has another mark, which `hold` refuses. Returns the mark;
+    /// nil when nothing may be launched: the live run is attached, or the
+    /// row says why the host could not tell. `wanted`: the pane is still
+    /// open; a closed one attaches nothing.
+    ///
+    /// Any other launch asks nothing: a relaunch was looked up by its caller
+    /// (`WorkbenchesViewModel.liveHostRunGate`) and stores no prompt, and a
+    /// Start fresh with no prompt has just stopped the row's runs, so one
+    /// that came up since is the host's refusal to report, which stops it and
+    /// goes once more (#2965).
+    func lookBeforeLaunch(
+        _ session: TerminalSession, agent: AgentKind, fresh: Bool, prompt: String?, wanted: () -> Bool
+    ) async -> Result<String, any Error>? {
+        let id = session.id
+        guard fresh, agent.row?.caps.hookPlugin == true, prompt != nil || freshStartHooks[id] == nil else { return .success("") }
+        let mark: Result<String, any Error> = prompt == nil ? .success("") : Result { try runMark?(id) ?? "" }
+        switch await adoptLiveHostRun(session, wanted: wanted) {
+        case .none:
+            return mark
+        case .shown:
+            return nil
+        case let .unknown(reason):
+            if wanted() { refuseLaunch(session, reason: Self.unknownRunRefusal(reason)) }
+            return nil
+        case let .elsewhere(socket):
+            if wanted() { refuseLaunch(session, reason: WorkbenchesViewModel.earlierHostRefusal(socket: socket)) }
+            return nil
+        }
+    }
+
+    /// Why a launch is refused when the host could not say whether its row runs.
+    static func unknownRunRefusal(_ reason: String) -> String {
+        "Could not ask the session host whether this session still runs, so nothing was started: \(reason)"
     }
 
     enum HoldBeforeStart {
@@ -84,6 +134,12 @@ extension TerminalCenter {
         } catch {
             return .refused(Self.holdRefusal(error))
         }
+    }
+
+    /// `run` did not take the held prompt: another run of the row came up in
+    /// this app, or `start` refused, and then it waits for the next start.
+    func settleHeldLaunch(_ id: Int64) async {
+        if let left = heldLaunches.removeValue(forKey: id), states[id] == .running { await takeBack(left, row: id) }
     }
 
     /// The host refused the launch because the row already runs. A failure is
