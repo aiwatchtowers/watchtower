@@ -28,13 +28,15 @@ case "${1:-}" in
 esac
 
 # lint_dirs: the working folder of every running golangci-lint, one per line.
-# Fails when a lint runs but its folder cannot be read.
+# Fails unless it can name the folder of every one of them.
 lint_dirs() {
     local pids dirs
-    pids=$(pgrep -U "$(id -u)" -x golangci-lint | paste -sd, -) || true
-    [ -n "$pids" ] || return 0
-    dirs=$(lsof -a -d cwd -Fn -p "$pids" 2>/dev/null | sed -n 's/^n//p') || true
-    [ -n "$dirs" ] || return 1
+    # pgrep exits 1 when nothing matched, more on an error.
+    pids=$(pgrep -U "$(id -u)" -x golangci-lint) || { [ $? -eq 1 ] && return 0 || return 1; }
+    dirs=$(lsof -a -d cwd -Fn -p "$(paste -sd, - <<<"$pids")" 2>/dev/null | sed -n 's/^n//p') || true
+    [ "$(grep -c . <<<"$dirs")" -eq "$(grep -c . <<<"$pids")" ] || return 1
+    # Without a UTF-8 locale lsof writes other letters as \xNN: no path to compare.
+    case "$dirs" in *\\x*) return 1 ;; esac
     printf '%s\n' "$dirs"
 }
 
@@ -92,11 +94,12 @@ while IFS= read -r checkout; do
         continue
     fi
     before=$(size_mb "$cache")
-    # A file is checked and removed in one step, so an entry a lint has just
-    # started to use stays.
+    # A lint may still start now. Go refreshes an entry's time when it uses it,
+    # and find looks at the time just before it removes a file, so at worst the
+    # lint misses an entry and builds it again.
     failed=0
     old_entries "$cache" ! -type d -delete || failed=1
-    old_entries "$cache" -type d -exec rm -rf -- {} \; || failed=1
+    old_entries "$cache" -type d -exec rm -rf -- {} + || failed=1
     # find on macOS exits 0 even when a removal failed: look at what is left.
     [ -z "$(old_entries "$cache" -print || true)" ] || failed=1
     if [ ! -d "$cache" ]; then

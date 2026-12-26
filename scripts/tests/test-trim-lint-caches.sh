@@ -37,7 +37,9 @@ cat > "$fixture/bin/pgrep" <<'STUB'
 # LINT_VANISH: a folder that goes away while the script is running.
 [ ! -d "${LINT_VANISH:-}" ] || mv "$LINT_VANISH" "$LINT_VANISH.gone"
 [ -n "${LINT_CWD:-}" ] || exit 1
+[ "$LINT_CWD" != broken ] || exit 3
 echo 4242
+[ "$LINT_CWD" != partial ] || echo 4243
 STUB
 cat > "$fixture/bin/lsof" <<'STUB'
 #!/bin/bash
@@ -94,8 +96,12 @@ LINT_CWD="$main" trim > /dev/null || note_fail "the trim beside a lint in the ma
 kept "$main" || note_fail "the trim ran under a lint in the main checkout"
 gone "$inner" || note_fail "a lint in the main checkout kept a worktree from being trimmed"
 seed
-LINT_CWD=unknown trim > /dev/null || note_fail "the trim beside an unreadable lint failed"
-for c in "$main" "$inner" "$outer"; do kept "$c" || note_fail "the trim ran in $c with a lint it could not place"; done
+# A lint it cannot place: pgrep fails, lsof names no folder, or only that of one
+# lint of two, or one it had to escape.
+for cwd in broken unknown partial '/caf\xc3\xa9'; do
+    LINT_CWD=$cwd trim > /dev/null || note_fail "the trim beside an unreadable lint ($cwd) failed"
+    for c in "$main" "$inner" "$outer"; do kept "$c" || note_fail "the trim ran in $c with a lint it could not place ($cwd)"; done
+done
 
 # A trim that stops part way in one checkout reports it and still does the
 # others; the next run finishes it.
@@ -108,6 +114,15 @@ chmod 700 "$cache/0a"
 if [ -e "$cache/0a/old-d" ]; then old "$cache/0a/old-d"; fi
 trim > /dev/null || note_fail "the trim after an incomplete one failed"
 gone "$main" || note_fail "the trim did not finish after an incomplete one"
+
+# The same with nothing but a directory left: emptied, it no longer looks old.
+seed
+rm "$cache/0a/old-a" "$cache/0a/data-d"
+chmod 500 "$cache/0a"
+status=0
+trim > /dev/null 2>&1 || status=$?
+[ "$status" -eq 1 ] || note_fail "a directory that stayed returned $status"
+chmod 700 "$cache/0a"
 
 # A worktree removed while the script runs is no failure and stops nothing.
 seed
