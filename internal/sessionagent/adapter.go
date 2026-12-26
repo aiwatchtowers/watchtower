@@ -114,6 +114,9 @@ type Row struct {
 	TranscriptPath string
 	// Home is the agent's home directory (Adapter.Home).
 	Home string
+	// Dir is Watchtower's own folder of the row (harness.SessionDir), where an
+	// agent that writes its chat there keeps it; "" when the caller has none.
+	Dir string
 }
 
 // Transcript is one session's transcript.

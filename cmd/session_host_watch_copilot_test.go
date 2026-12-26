@@ -209,7 +209,8 @@ func TestSessionProbe_CopilotLaunchHome(t *testing.T) {
 	assert.Equal(t, agentStateWorking, codexRow(t, database, pull.ID).AgentState.String, "no record: not found")
 
 	recordCopilotHome(t, database, copilotSession, home)
-	owner, err := readTerminalOwnerText(database, agentkind.Kind(copilot.ID), copilotSession, "")
+	owner, err := readTerminalOwnerText(database, agentkind.Kind(copilot.ID),
+		&db.TerminalSession{ID: pull.ID, AgentSessionID: sql.NullString{String: copilotSession, Valid: true}})
 	require.NoError(t, err)
 	assert.NotEmpty(t, owner)
 	a, ok := sessionagent.Of(string(copilot.ID))

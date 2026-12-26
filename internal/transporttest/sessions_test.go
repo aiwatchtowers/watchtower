@@ -389,7 +389,7 @@ var opencodeSession = &sessionAgent{
 }
 
 // writeOpenCodeLog writes the session's event log as the plugin does: the
-// module's recorded log, under the suite's conversation id. OpenCode never
+// module's recorded log, under the suite's conversation id and prompt. OpenCode never
 // compresses it, so "zstd" puts the same log, compressed, where it belongs.
 func writeOpenCodeLog(t *testing.T, path, kind string) {
 	t.Helper()
@@ -402,6 +402,7 @@ func writeOpenCodeLog(t *testing.T, path, kind string) {
 		t.Fatal(err)
 	}
 	raw = bytes.ReplaceAll(raw, []byte(`"conformance"`), []byte(`"`+opencodeSessionID+`"`))
+	raw = bytes.ReplaceAll(raw, []byte(`"Check the acme build."`), []byte(`"please add a flag"`)) // the suite's prompt
 	if kind == "zstd" {
 		enc, err := zstd.NewWriter(nil)
 		if err != nil {
@@ -901,7 +902,7 @@ func (e *sessionEnv) title(ag *sessionAgent) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("no session adapter for %s", ag.kind)
 	}
-	row := sessionagent.Row{SessionID: e.sessionID, TranscriptPath: e.transcript, Home: ag.agentHome(e)}
+	row := sessionagent.Row{SessionID: e.sessionID, TranscriptPath: e.transcript, Home: ag.agentHome(e), Dir: harness.SessionDir(e.db.Path(), e.row)}
 	return a.Transcript(row).OwnerText(400)
 }
 

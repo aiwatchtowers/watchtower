@@ -313,7 +313,11 @@ change beyond its capability row.
    Desktop has for the agent's conversations; `"none"` means "not known",
    never "no conversation": after a session host restart such a row is
    relaunched with its valid stored id (`TerminalCenter.hasConversation`,
-   `testAnAgentWithoutATranscriptLookupIsRelaunched`).
+   `testAnAgentWithoutATranscriptLookupIsRelaunched`). The AI title of such
+   a row is asked for once its hooks reported a turn
+   (`TerminalCenter.mayHaveOwnerText`); the module's `Transcript(row).OwnerText`
+   gives the owner's words, from `Row.Dir` (`harness.SessionDir`) when the
+   agent's chat is kept in Watchtower's own folder of the row.
 
 ## An LLM transport
 

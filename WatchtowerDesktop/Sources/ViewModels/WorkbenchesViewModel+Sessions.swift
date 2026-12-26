@@ -1104,19 +1104,22 @@ extension WorkbenchesViewModel {
     /// (no owner message yet) cost no AI call and must not use the budget up
     /// before the owner has typed; `maxNotYetTitledPolls` of those in a row
     /// pause the poll for that session until the owner switches back to it. A session with no transcript yet cannot
-    /// have one, so it spawns no CLI at all. Failures are logged, never shown.
+    /// have one, so it spawns no CLI at all (`TerminalCenter.mayHaveOwnerText`). Failures are logged, never shown.
     func refreshTitle(sessionID: Int64) async {
         guard let titleService else { return }
         let row: TerminalSession?
+        let reportedState: Bool
         do {
-            row = try await dbPool.read { try TerminalSessionQueries.fetch($0, id: sessionID) }
+            (row, reportedState) = try await dbPool.read {
+                (try TerminalSessionQueries.fetch($0, id: sessionID), try TerminalSessionQueries.hasReportedState($0, id: sessionID))
+            }
         } catch {
             NSLog("WorkbenchesViewModel: could not read session %lld for its title: %@", sessionID, error.localizedDescription)
             return
         }
         guard let row, TerminalSessionPolicy.needsTitle(row, attempts: titleAttempts[sessionID, default: 0]),
               notYetTitledStreak[sessionID, default: 0] < Self.maxNotYetTitledPolls,
-              row.agentSessionID != nil, terminalCenter?.hasTranscript(row) ?? true else { return }
+              row.agentSessionID != nil, terminalCenter?.mayHaveOwnerText(row, reportedState: reportedState) ?? true else { return }
         do {
             if try await titleService(row).written {
                 notYetTitledStreak[sessionID] = nil

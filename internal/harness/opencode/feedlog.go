@@ -230,7 +230,7 @@ func (p *logPos) scan(ctx context.Context, f *os.File, m *mapper, lines *atomic.
 		}
 		switch {
 		case p.seq < 0:
-			p.owed = p.owed || (seq != 0 && (seq > headSeq || l.Type != "session.inbox.enqueued"))
+			p.owed = p.owed || (seq != 0 && (seq > headSeq || l.Type != inboxEnqueued))
 		case seq > p.seq+1:
 			p.owed = true
 		}

@@ -13,7 +13,7 @@ Everything here was captured on OpenCode 2.5.1 with no provider signed in
 |---|---|
 | Watchtower's own AI calls | text and images, tools over MCP, token usage and reported cost |
 | Not in calls | PDF, web search, folder reading, Quick Connections, an approval gate for OpenCode's own tools (Watchtower's write proposals still wait for approval), reserve provider, plan limits |
-| Workbench sessions | the workbench brief as a file, state, board, asks, comments, resume, Workchat, analytics, coach and tuning |
+| Workbench sessions | the workbench brief as a file, state, board, asks, comments, resume, Workchat, AI title, analytics, coach and tuning |
 | Not in sessions | permission answers and Interrupt from the phone, idle notices, Watchman |
 
 ## Key files
@@ -175,6 +175,16 @@ neither log nor export and keeps its cache in memory. A failure shows
 **Couldn't read OpenCode's transcript** and is retried. Watchtower never opens
 OpenCode's database.
 
+**AI title.** `watchtower terminal title` reads the owner's words from the same
+log with the feed's own mapping (`eventLog.OwnerText`): only prompts typed in the
+TUI, in the row's current conversation. Texts sent through the API, Watchtower's
+own lines, subagent chats, tool output and attached files are left out. It never
+runs an export. With no log, no owner text yet, an unreadable log or one over
+80 MiB there is no title and no error shown. The Desktop asks once the plugin
+reported a turn (`TerminalCenter.mayHaveOwnerText`), as for the other agents:
+every 2 minutes until there is a title, within the same limits. A title the
+owner set wins at any moment, and an AI title is written once.
+
 **Analytics.** A conversation is exported once it is idle, ended or replaced,
 never inside a transaction, and stored without content (AGENTLOG-09). Cost is
 the one OpenCode reports. The daemon and `agents scan` can both import: the row
@@ -200,6 +210,7 @@ a session's.
 | Session host closes between a failed turn and its write | the failure is lost; the row keeps its last state until the run ends or a relaunch |
 | Watchtower dies during a call | the prompt stays in OpenCode's database; a finished call deletes its session on best effort |
 | Restart of Watchtower during a chat | a new OpenCode session, the chat so far sent ahead |
+| App or host closes between the first prompt and its title | the log is still there; the poll asks again after the next turn of the resumed session |
 | Analytics import crashes part-way | stored slices keep their cursor; the rest is read next time |
 
 **Writers of shared data.** Session folder: `PrepareSession` under its lock;
@@ -239,7 +250,8 @@ The declared cells are in `conformance.go`.
   same TUI may see it (not proven). A conversation switched inside the TUI is
   not followed. Work in repositories outside the workbench is not reported.
 - **Undo** in the TUI has no handling in the feed.
-- **No transcript file** is stored for a session; the feed reads the event log.
+- **No transcript file** is stored for a session; the feed and the AI title read
+  the event log.
 
 ## Not proven against a live OpenCode (#3621)
 

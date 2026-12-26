@@ -185,7 +185,7 @@ and the history as a replay. The one-shot `watchtower chat title` call is covere
 its user message (the owner's first exchange) always travels on the
 claude/codex child's stdin, whatever its size, and so is `watchtower
 terminal title`, whose user message is the owner's typed messages from an
-embedded Claude Code session's transcript. Since board #566 the same holds
+embedded agent session's transcript or event log. Since board #566 the same holds
 for every one-shot claude/codex call — the `digest`/`codex` generators
 behind the daemon pipelines and `ai.Client`/`codex.Client` behind
 `ai query` and automations: the user message always goes on stdin, the
