@@ -188,7 +188,7 @@ func TestInboxTuneCompose_OrderOutcomesTurnReplayText(t *testing.T) {
 		{Role: "system", Status: "complete", Text: "Moved the brief"},
 		{Role: "user", Status: "complete", Text: "Hi"},
 		{Role: "assistant", Status: "complete", Text: "Hello"},
-	}, "Quieter?", false)
+	}, "Quieter?", false, false)
 	require.NotEmpty(t, replay)
 	assert.Equal(t, outcomes+"\n\n"+TurnBlock("3", true)+"\n\n"+replay+"Quieter?", prompt)
 }

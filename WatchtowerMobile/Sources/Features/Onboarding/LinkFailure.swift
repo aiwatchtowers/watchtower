@@ -19,8 +19,12 @@ enum LinkFailure: Equatable {
     case tooManyMacs
     /// A hub that works over Relay only (a headless host), and this iPhone cannot use Relay.
     case needsRelay(macName: String)
-    /// The relay did not answer whether this iPhone may use it (unreachable, an attestation backoff).
+    /// The relay did not answer whether this iPhone may use it.
     case relayUnreachable
+    /// App Attest did not vouch for this iPhone, so the relay was not asked.
+    case relayNotVerified
+    /// The relay answered something this app does not act on, or this iPhone failed before the call.
+    case relayFailed
     /// The Mac runs over Relay and this iPhone cannot use Relay: an iCloud link would get no updates from it.
     case macOnRelay(macName: String)
     /// `NOT_FOUND` at `open_pairing`: the Mac has not registered on the relay yet (ask #914, proposed default).
@@ -43,6 +47,8 @@ enum LinkFailure: Equatable {
         case .tooManyMacs: "You can link up to \(HubRegistry.limit) towers"
         case let .needsRelay(macName): "\(macName) works over Relay only"
         case .relayUnreachable: "Couldn't reach Relay"
+        case .relayNotVerified: "Couldn't verify this iPhone with Apple"
+        case .relayFailed: "Something went wrong with Relay"
         case let .macOnRelay(macName): "\(macName) runs over Relay"
         case let .macNotOnRelay(macName): "\(macName) isn't on Relay yet"
         case .expiredButLinked: "This code expired"
@@ -59,6 +65,7 @@ enum LinkFailure: Equatable {
         case .tooManyMacs: "Unlink one in Settings → Towers, then scan again"
         case .needsRelay: "Relay isn't available on this iPhone"
         case .relayUnreachable: "Check your connection and scan again"
+        case .relayNotVerified, .relayFailed: "Wait a few minutes and scan again"
         case .macOnRelay: Self.macOnRelayHint
         case .macNotOnRelay: "Open Watchtower on the tower and try again"
         case let .expiredButLinked(macName): "This iPhone is already linked to \(macName)"

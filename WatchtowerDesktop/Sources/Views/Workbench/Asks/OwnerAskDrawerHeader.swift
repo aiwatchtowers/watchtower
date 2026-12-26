@@ -61,19 +61,19 @@ struct OwnerAskDrawerHeader: View {
 /// keep the keystrokes.
 struct OwnerAskDrawerExpandButton: View {
     let asks: OwnerAsksViewModel
+    @Environment(\.askDrawerExpansion) private var shared
 
     var body: some View {
+        let drawer = shared ?? OwnerAskDrawerExpansion(asks: asks)
         Button {
             // Only the terminal's focus goes; a note field keeps its caret.
-            if !asks.drawerExpanded, TerminalHostAttachment.terminalHasFocus(in: NSApp.keyWindow) {
-                NSApp.keyWindow?.makeFirstResponder(nil)
-            }
-            asks.drawerExpanded.toggle()
+            if !drawer.isExpanded { TerminalHostAttachment.releaseKeyboard(in: NSApp.keyWindow) }
+            drawer.toggle()
         } label: {
-            Image(systemName: asks.drawerExpanded
+            Image(systemName: drawer.isExpanded
                   ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
         }
-        .help(asks.drawerExpanded ? "Back beside the terminal" : "Expand")
-        .accessibilityLabel(asks.drawerExpanded ? "Collapse" : "Expand")
+        .help(drawer.isExpanded ? "Back beside the terminal" : "Expand")
+        .accessibilityLabel(drawer.isExpanded ? "Collapse" : "Expand")
     }
 }

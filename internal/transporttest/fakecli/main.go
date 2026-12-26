@@ -1,7 +1,7 @@
 // Command fakecli is the one fake CLI of the transport contract suite
 // (internal/transporttest). The suite builds it once and installs it under
-// the names `claude` and `codex`; a fixture file named by the environment
-// tells it what to do.
+// the names of the CLIs it stands in for; a fixture file named by the
+// environment tells it what to do.
 //
 // Environment:
 //
@@ -10,6 +10,9 @@
 //	                    is appended here: {"pid","pgid","argv"} /
 //	                    {"grandchild"} / {"fake_error"}
 //	WT_FAKECLI_VERSION  what `--version` prints (default "fakecli 0.0.0")
+//	WT_FAKECLI_ANSWERS  a JSON object from a command line ("name arg ...") to
+//	                    what it prints: a question a transport asks before
+//	                    its call, neither logged nor counted
 //	WT_FAKECLI_HANG     set: a FIFO the fake writes "hang" to when it
 //	                    reaches a hang directive (the suite's deadline
 //	                    passes on it, not on a clock)
@@ -56,6 +59,7 @@ const (
 	envFixture    = "WT_FAKECLI_FIXTURE"
 	envLog        = "WT_FAKECLI_LOG"
 	envVersion    = "WT_FAKECLI_VERSION"
+	envAnswers    = "WT_FAKECLI_ANSWERS"
 	envGrandchild = "WT_FAKECLI_GRANDCHILD"
 	envHang       = "WT_FAKECLI_HANG"
 
@@ -63,6 +67,9 @@ const (
 	exitStdin   = 98
 	exitFixture = 96
 )
+
+// readyFileRE finds `watchtower mcp --ready-file` in a session/new request.
+var readyFileRE = regexp.MustCompile(`"session/new".*"--ready-file","([^"]+)"`)
 
 var padRE = regexp.MustCompile(`\{\{pad:(\d+)\}\}`)
 
@@ -72,6 +79,10 @@ func main() {
 		sleepForever()
 	}
 	args := os.Args[1:]
+	if answer, ok := fixedAnswer(strings.Join(append([]string{filepath.Base(os.Args[0])}, args...), " ")); ok {
+		fmt.Println(answer)
+		return
+	}
 	if len(args) == 1 && args[0] == "--version" {
 		v := os.Getenv(envVersion)
 		if v == "" {
@@ -89,6 +100,21 @@ func main() {
 		fail(exitFixture, "fakecli: %v", err)
 	}
 	run(section, args)
+}
+
+// fixedAnswer is the suite's answer to the command line cmd under
+// WT_FAKECLI_ANSWERS, if it has one.
+func fixedAnswer(cmd string) (string, bool) {
+	raw := os.Getenv(envAnswers)
+	if raw == "" {
+		return "", false
+	}
+	var answers map[string]string
+	if err := json.Unmarshal([]byte(raw), &answers); err != nil {
+		fail(exitFixture, "fakecli: %s: %v", envAnswers, err)
+	}
+	answer, ok := answers[cmd]
+	return answer, ok
 }
 
 // invocationIndex counts the invocations logged before this one.
@@ -256,6 +282,12 @@ func appendRollout(line string) {
 func waitStdin(r *bufio.Reader, want string) {
 	for {
 		line, err := r.ReadString('\n')
+		if m := readyFileRE.FindStringSubmatch(line); m != nil {
+			// The watchtower server of this ACP session came up.
+			if err := os.WriteFile(m[1], nil, 0o600); err != nil {
+				fail(exitFixture, "fakecli: ready file: %v", err)
+			}
+		}
 		if strings.Contains(line, want) {
 			return
 		}

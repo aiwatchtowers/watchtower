@@ -2,6 +2,7 @@ package sessioncleanup
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"testing"
 
@@ -19,6 +20,13 @@ import (
 // It installs the db schema template cache too: the DBStore tests open
 // in-memory databases.
 func TestMain(m *testing.M) {
+	// A copy started by startEnvChild: it says it runs, then lives until its
+	// stdin closes.
+	if os.Getenv(envChildMode) != "" {
+		fmt.Println("up")
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
+	}
 	for k, v := range map[string]string{
 		"GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1",
 		"GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.com",

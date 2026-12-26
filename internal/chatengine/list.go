@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/inboxfeed"
 	"watchtower/internal/providers"
+	"watchtower/internal/tools"
 	"watchtower/internal/wiretime"
 )
 
@@ -107,6 +109,19 @@ type ListConversation struct {
 	// PendingTool is the tool of the oldest pending approval ("" when none
 	// waits): the panel's "Waiting for approval: <tool's title>".
 	PendingTool string `json:"pending_tool,omitempty"`
+	// PendingAt and PendingTitle are the oldest pending approval's creation
+	// time and one-line title (the approval card's title, else its tool's;
+	// empty when the tool has no title, never its raw id): the panel's Waiting
+	// card. Absent when nothing waits, as from an older engine.
+	PendingAt    *wiretime.Time `json:"pending_at,omitempty"`
+	PendingTitle string         `json:"pending_title,omitempty"`
+	// ArtifactCount is the number of artifacts with a current version on the
+	// visible branch (db.CurrentChatArtifacts' length).
+	ArtifactCount int `json:"artifact_count,omitempty"`
+	// AgentsRunning counts the helpers of the running answer: their row runs
+	// and the turn holds a live lease (a row can stay running after a failed
+	// final write, the lease tells the truth).
+	AgentsRunning int `json:"agents_running,omitempty"`
 	// Unread: a complete answer the owner has not seen, whatever State
 	// shows first (the panel's title is semibold while unread).
 	Unread bool `json:"unread,omitempty"`
@@ -122,17 +137,14 @@ type List struct {
 	Error   *string         `json:"error,omitempty"`
 }
 
-// chatListRows is the Chats panel's read (ChatHistoryQueries.panelRows)
-// for the phone: the main chat's conversations, not archived, pinned first
-// then newest, at most 200, each with its state and its last answer's first
-// line. The last answer is the newest complete assistant message on the
-// active branch (every message when there is no leaf). waiting = a
-// pending agent_actions row of the conversation, the oldest one's tool
-// carried as pending_tool (panelRows' pending_tool); answering = a lease with a heartbeat in the last
-// 60 s.
-func chatListRows(ctx context.Context, tx *sql.Tx, now time.Time) ([]ListConversation, error) {
-	rows, err := tx.QueryContext(ctx, `
-WITH RECURSIVE listed AS (
+// chatListSQL is chatListRows' query: its arguments are the list cap and the
+// oldest heartbeat (Unix ms) a live lease may have (liveLease's bound). The
+// counts are grouped once over the listed chats and reached by their indexes
+// (chat_artifacts' UNIQUE(conversation_id, …), chat_turn_helpers'
+// UNIQUE(message_id, …)), never scanned. MATERIALIZED: the planner otherwise
+// runs listed's scan and sort of every chat again for one of its readers.
+const chatListSQL = `
+WITH RECURSIVE listed AS MATERIALIZED (
     SELECT id, title, pinned, updated_at, project_id, read_at, active_leaf_message_id
     FROM chat_conversations WHERE context_type IS NULL AND archived_at IS NULL
     ORDER BY pinned DESC, updated_at DESC, id DESC LIMIT ?
@@ -142,7 +154,7 @@ path(conversation_id, message_id) AS (
     UNION
     SELECT path.conversation_id, m.parent_id FROM path
     JOIN chat_messages m ON m.id = path.message_id
-    WHERE m.parent_id IS NOT NULL
+    WHERE m.parent_id IS NOT NULL AND m.parent_id < m.id
 ),
 branch_answer(conversation_id, message_id) AS (
     SELECT path.conversation_id, MAX(m.id) FROM path
@@ -158,19 +170,71 @@ last_answer(conversation_id, message_id) AS (
         ELSE (SELECT b.message_id FROM branch_answer b WHERE b.conversation_id = c.id)
     END
     FROM listed c
+),
+-- Keys with a version on the visible branch (db.onActiveBranch): the path's
+-- messages, or every message of a chat with no leaf or whose leaf is gone.
+artifact_counts(conversation_id, n) AS (
+    SELECT conversation_id, COUNT(DISTINCT artifact_key) FROM (
+        SELECT chat_artifacts.conversation_id, chat_artifacts.artifact_key FROM listed c
+        CROSS JOIN chat_artifacts ON chat_artifacts.conversation_id = c.id
+        WHERE c.active_leaf_message_id IS NOT NULL AND (chat_artifacts.conversation_id, chat_artifacts.message_id) IN (SELECT conversation_id, message_id FROM path)
+        UNION ALL
+        SELECT chat_artifacts.conversation_id, chat_artifacts.artifact_key FROM listed c
+        JOIN chat_artifacts ON chat_artifacts.conversation_id = c.id
+        WHERE c.active_leaf_message_id IS NULL
+           OR NOT EXISTS (SELECT 1 FROM chat_messages leaf
+                          WHERE leaf.id = c.active_leaf_message_id AND leaf.conversation_id = c.id)
+    ) GROUP BY conversation_id
+),
+-- Running helpers of the turn that holds a live lease. CROSS JOIN keeps the
+-- order: lease, its answer, its helpers by message_id (never a scan of the helpers).
+helper_counts(conversation_id, n) AS (
+    SELECT l.conversation_id, COUNT(*) FROM chat_turn_leases l
+    CROSS JOIN chat_messages ans ON ans.conversation_id = l.conversation_id AND ans.turn_id = l.turn_id AND ans.role = 'assistant'
+    CROSS JOIN chat_turn_helpers ON chat_turn_helpers.message_id = ans.id AND chat_turn_helpers.status = 'running'
+    WHERE l.heartbeat_at_ms >= ?2
+    GROUP BY l.conversation_id
+),
+-- The oldest pending action of each listed chat. The pending rows are few and
+-- idx_agent_actions_status reaches them without walking the settled ones;
+-- the grouped key is only created_at and id (never args_json), and the row's
+-- text is read by id afterwards. INDEXED BY keeps the planner off
+-- idx_agent_actions_conversation, which has no status.
+oldest_key(conversation_id, key) AS (
+    SELECT conversation_id, MIN(created_at || '|' || printf('%020d', id))
+    FROM agent_actions INDEXED BY idx_agent_actions_status
+    WHERE status = 'pending' AND conversation_id IN (SELECT id FROM listed)
+    GROUP BY conversation_id
+),
+oldest_pending(conversation_id, tool, args_json, created_at) AS (
+    SELECT x.conversation_id, x.tool, x.args_json, x.created_at FROM oldest_key k
+    CROSS JOIN agent_actions x ON x.id = CAST(substr(k.key, instr(k.key, '|') + 1) AS INTEGER)
 )
 SELECT c.id, c.title, c.pinned, c.updated_at, c.project_id, p.name, c.read_at,
        answer.created_at, substr(answer.text, 1, 2000),
-       (SELECT x.tool FROM agent_actions x
-        WHERE x.conversation_id = c.id AND x.status = 'pending'
-        ORDER BY x.created_at, x.id LIMIT 1),
-       l.owner, l.heartbeat_at_ms, l.turn_id
+       op.tool, op.args_json, op.created_at,
+       l.owner, l.heartbeat_at_ms, l.turn_id,
+       COALESCE(ac.n, 0), COALESCE(hc.n, 0)
 FROM listed c
 LEFT JOIN chat_projects p ON p.id = c.project_id
 LEFT JOIN last_answer la ON la.conversation_id = c.id
 LEFT JOIN chat_messages answer ON answer.id = la.message_id
 LEFT JOIN chat_turn_leases l ON l.conversation_id = c.id
-ORDER BY c.pinned DESC, c.updated_at DESC, c.id DESC`, MaxListConversations)
+LEFT JOIN oldest_pending op ON op.conversation_id = c.id
+LEFT JOIN artifact_counts ac ON ac.conversation_id = c.id
+LEFT JOIN helper_counts hc ON hc.conversation_id = c.id
+ORDER BY c.pinned DESC, c.updated_at DESC, c.id DESC`
+
+// chatListRows is the Chats panel's read (ChatHistoryQueries.panelRows)
+// for the phone: the main chat's conversations, not archived, pinned first
+// then newest, at most 200, each with its state and its last answer's first
+// line. The last answer is the newest complete assistant message on the
+// active branch (every message when there is no leaf). waiting = a
+// pending agent_actions row of the conversation, the oldest one's tool
+// carried as pending_tool (panelRows' pending_tool); answering = a lease with a heartbeat in the last
+// 60 s.
+func chatListRows(ctx context.Context, tx *sql.Tx, now time.Time) ([]ListConversation, error) {
+	rows, err := tx.QueryContext(ctx, chatListSQL, MaxListConversations, now.UnixMilli()-db.ChatLeaseStaleMS)
 	if err != nil {
 		return nil, fmt.Errorf("reading the chat list: %w", err)
 	}
@@ -186,12 +250,15 @@ ORDER BY c.pinned DESC, c.updated_at DESC, c.id DESC`, MaxListConversations)
 			answeredAt sql.NullFloat64
 			answer     sql.NullString
 			pending    sql.NullString
+			pendArgs   sql.NullString
+			pendAt     sql.NullString
 			owner      sql.NullString
 			heartbeat  sql.NullInt64
 			turnID     sql.NullString
 		)
 		if err := rows.Scan(&c.ID, &c.Title, &c.Pinned, &updated, &projectID, &project, &readAt,
-			&answeredAt, &answer, &pending, &owner, &heartbeat, &turnID); err != nil {
+			&answeredAt, &answer, &pending, &pendArgs, &pendAt, &owner, &heartbeat, &turnID,
+			&c.ArtifactCount, &c.AgentsRunning); err != nil {
 			return nil, fmt.Errorf("reading the chat list: %w", err)
 		}
 		c.Title, _ = clipText(c.Title, maxLabel)
@@ -210,6 +277,13 @@ ORDER BY c.pinned DESC, c.updated_at DESC, c.id DESC`, MaxListConversations)
 		c.State = chatRowState(pending.Valid, live, unread)
 		c.Unread = unread
 		c.PendingTool, _ = clipText(pending.String, maxLabel)
+		if pending.Valid {
+			c.PendingTitle = pendingTitle(pending.String, pendArgs.String)
+			if at, err := time.Parse(time.RFC3339, pendAt.String); err == nil {
+				w := wiretime.Time{Time: at.UTC()}
+				c.PendingAt = &w
+			}
+		}
 		if answeredAt.Valid {
 			at := secondsTime(answeredAt.Float64)
 			c.LastAnswerAt = &at
@@ -218,6 +292,31 @@ ORDER BY c.pinned DESC, c.updated_at DESC, c.id DESC`, MaxListConversations)
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+// pendingTitle is the title of a pending approval on one line, clipped by
+// maxLabel: the approval card's (inboxfeed.ApprovalTextOf), else its tool's.
+// A builtin_tool_call row is titled by the built-in it runs
+// (inboxfeed.BuiltinCallTitle). The result is "" when the title would be the
+// tool's raw id: the Mac then shows its own line.
+func pendingTitle(tool, argsJSON string) string {
+	var title string
+	if tool == tools.BuiltinToolCallTool {
+		// ToolTitle has no name for it: the card's own, by the built-in it runs.
+		title = inboxfeed.BuiltinCallTitle(argsJSON)
+	} else {
+		title = inboxfeed.ApprovalTextOf(tool, argsJSON, "", "pending", func(int64) string { return "" }).Title
+		if strings.TrimSpace(title) == "" {
+			title = inboxfeed.ToolTitle(tool)
+		}
+	}
+	title = strings.Join(strings.Fields(title), " ")
+	if title == tool {
+		// No title of its own: never the raw id; the Mac falls back to its own.
+		return ""
+	}
+	title, _ = clipText(title, maxLabel)
+	return title
 }
 
 // chatRowState is ChatPanelRowState's precedence: waiting > answering >

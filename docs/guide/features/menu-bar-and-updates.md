@@ -34,6 +34,10 @@ Installing replaces the app in place and restarts it. Before it swaps anything, 
 
 The first launch of a new version opens the **Software Update** window once more, on **What's New in Watchtower <version>**, so you see what changed.
 
+After an update from version 0.34 or older, press **Re-run Setup** once in each workbench's header ⋯ menu: its agents get the new [agent browser](workbench/agent-browser.md) only then.
+
+The first launch after an update from a version without database encryption also encrypts your database once ([what happens](../concepts/privacy.md#your-existing-database-is-encrypted-once)). After that, those older versions cannot open it, so you cannot go back to one with the same data.
+
 Some releases are required: older versions stop working with the services Watchtower connects to. Then the window title reads **Update required: Watchtower <version>**, it opens at every launch and every check, and it has no **Later**. Its close button is off; **Quit Watchtower** still works.
 
 ## Using it
@@ -62,7 +66,7 @@ action: nav:automations
 - **Sync Now** asks the running daemon to sync immediately. It is greyed out when no daemon runs, and a sync already in progress finishes first.
 - **Pause Sync** stops syncing but keeps the daemon running: the Inbox, the iPhone and every write keep working, and the pause survives a restart. **Resume Sync** takes its place and syncs at once.
 - **Run automation** lists your recipes with their last result; clicking one runs it without opening the window. **Open Automations…** opens the tab.
-- **New Voice Idea** opens Quick Capture and starts dictating. The shortcut is **⌃⌥D** from anywhere.
+- **New Voice Idea** opens Quick Capture, and starts macOS dictation when it is on. The shortcut is **⌃⌥D** from anywhere.
 - **Voices to label (N)** shows while the queue is not empty. **Review voices** and **Train voices** open the Voices window.
 - **Open Watchtower** brings back the window and the Dock icon. **Settings…** opens Settings without the main window.
 - **Quit Watchtower** is the one full exit.

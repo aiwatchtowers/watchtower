@@ -26,6 +26,8 @@ func workbenchSkillByName(name string) (Skill, bool) {
 		return workbenchSkill(), true
 	case FlowSkillName:
 		return flowSkill(), true
+	case BrowserSkillName:
+		return BrowserPackSkill(), true
 	case LegacySkillName:
 		return legacySkill(), true
 	}

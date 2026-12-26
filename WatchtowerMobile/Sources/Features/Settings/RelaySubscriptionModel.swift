@@ -67,6 +67,9 @@ struct RelaySubscriptionModel: Equatable {
     /// Without it they offer **Load the Price** in S22's shape: no price is written in code. `updateRequired`: the center's latch.
     /// `entitlementPending`: the relay entitled a press and no later answer settled it (`pendingEntitlementSince != nil`):
     /// S26 over any finished press, never **Subscribe**, and its **Try Again** only checks the account (#1752).
+    /// `buysBlocked`: a deletion of the account runs or waits for its answer (`RelayCardModel.buysBlocked`, #3349):
+    /// **Subscribe** and **Restore Purchases** stay in place, dimmed.
+    /// `readNoAnswer`, `pressNoAnswer` (the center's): why the account is `.unknown`, and why S46 and S46b stopped.
     init(
         purchase: RelayAccountCenter.PurchaseState,
         unconfirmed: RelayAccountCenter.UnconfirmedPurchase?,
@@ -74,27 +77,34 @@ struct RelaySubscriptionModel: Equatable {
         config: RelayConfig,
         product: RelayProduct? = nil,
         updateRequired: Bool = false,
-        entitlementPending: Bool = false
+        entitlementPending: Bool = false,
+        buysBlocked: Bool = false,
+        readNoAnswer: RelayNoAnswer = .unreachable,
+        pressNoAnswer: RelayNoAnswer = .unreachable
     ) {
         let shown = Self.shown(purchase, unconfirmed, phase, updateRequired: updateRequired, entitlementPending: entitlementPending)
-        var own = Self.frame(of: shown, product: product)
+        var own = Self.frame(of: shown, product: product, pressNoAnswer: pressNoAnswer)
         if entitlementPending, own.primary?.action == .retryConfirm {
             own.primary = Button(title: "Try Again", action: .refreshAccount)
         }
         let frame: Frame
         switch phase {
-        case .unknown: frame = Self.unchecked(shown, own, with: Self.retryCheck)
-        case .checking: frame = Self.unchecked(shown, own, with: Self.checking)
+        case .unknown: frame = Self.unchecked(shown, own, with: Self.retryCheck, noAnswer: readNoAnswer)
+        case .checking: frame = Self.unchecked(shown, own, with: Self.checking, noAnswer: readNoAnswer)
         default: frame = own
         }
         lead = frame.sells ? Self.leadLine : nil
         bullets = frame.sells ? Self.pitchBullets : []
-        primary = frame.primary
+        if buysBlocked, let button = frame.primary, button.action == .subscribe || button.action == .retryAccount {
+            primary = Button(title: button.title, action: nil)
+        } else {
+            primary = frame.primary
+        }
         line = frame.line
         lineIsError = frame.isError
         switch purchase {
         case .buying, .confirming, .restoring: showsRestore = false
-        default: showsRestore = true
+        default: showsRestore = !buysBlocked
         }
         restoreTone = showsRestore ? .accent : .secondary
         manageSubscriptionURL = frame.primary?.action == .manageSubscription ? Self.manageSubscriptionPage : nil
@@ -165,11 +175,14 @@ struct RelaySubscriptionModel: Equatable {
 
     /// An account with no answer yet (`.unknown`, or `.checking` while the first read is out): nothing sells, nothing
     /// says Relay is on, and a Buy's retry opens no payment sheet. `button` is **Retry**, or the check's progress label.
-    private static func unchecked(_ shown: RelayAccountCenter.PurchaseState, _ own: Frame, with button: Button) -> Frame {
+    private static func unchecked(
+        _ shown: RelayAccountCenter.PurchaseState, _ own: Frame, with button: Button, noAnswer: RelayNoAnswer
+    ) -> Frame {
         switch shown {
         case .idle, .loadingProduct, .ready, .productFailed, .done:
             guard button.action != nil else { return Frame(primary: button) }
-            return Frame(primary: button, line: "Couldn't check your subscription. Check your connection.", isError: true)
+            let line = noAnswer == .unreachable ? "Couldn't check your subscription. Check your connection." : noAnswer.line
+            return Frame(primary: button, line: line, isError: true)
         case .noSubscriptionFound, .storeFailed, .accountFailed:
             return Frame(primary: button, line: own.line, isError: own.isError)
         default:
@@ -187,7 +200,9 @@ struct RelaySubscriptionModel: Equatable {
     /// S45 and S57 with no price: a Restore ended there, so "Retry" would not say what the press does.
     private static let loadPrice = Button(title: "Load the Price", action: .reloadProduct)
 
-    private static func frame(of state: RelayAccountCenter.PurchaseState, product: RelayProduct?) -> Frame {
+    private static func frame(
+        of state: RelayAccountCenter.PurchaseState, product: RelayProduct?, pressNoAnswer: RelayNoAnswer
+    ) -> Frame {
         func subscribe(_ product: RelayProduct?) -> Button? {
             product.map { Button(title: "Subscribe — \($0.displayPrice) / month", action: .subscribe) }
         }
@@ -216,12 +231,12 @@ struct RelaySubscriptionModel: Equatable {
             )
         case .productFailed, .accountFailed, .restoreFailed, .pending, .boughtNotConfirmed, .refused, .transferLimit, .notImplemented,
              .updateRequired, .done:
-            return answer(state)
+            return answer(state, pressNoAnswer: pressNoAnswer)
         }
     }
 
     /// The frames that answer one question and sell nothing. The selling states never reach it.
-    private static func answer(_ state: RelayAccountCenter.PurchaseState) -> Frame {
+    private static func answer(_ state: RelayAccountCenter.PurchaseState, pressNoAnswer: RelayNoAnswer) -> Frame {
         func manage(_ line: String) -> Frame {
             Frame(primary: Button(title: "Manage Subscription", action: .manageSubscription), line: line, isError: true)
         }
@@ -234,11 +249,11 @@ struct RelaySubscriptionModel: Equatable {
         case .accountFailed:
             return Frame(
                 primary: Button(title: "Try Again", action: .retryAccount),
-                line: "Couldn't reach Relay. You weren't charged.", isError: true
+                line: "\(pressNoAnswer.line) You weren't charged.", isError: true
             )
         case .restoreFailed:
             return Frame(
-                primary: Button(title: "Try Again", action: .retryAccount), line: RelayCardModel.unreachable, isError: true
+                primary: Button(title: "Try Again", action: .retryAccount), line: pressNoAnswer.line, isError: true
             )
         case .pending:
             return Frame(line: "Waiting for approval. Relay turns on when it's approved.")
@@ -263,12 +278,28 @@ struct RelaySubscriptionModel: Equatable {
     }
 }
 
+/// The deletion's confirmation as shown (D2): its message and the relay ids it lists as unlinked, one value, so Delete
+/// tells the Macs of the dialog on screen (H4).
+struct RelayDeletionConfirmation: Equatable {
+    let message: String
+    let unlinkedIDs: [String]
+}
+
 /// A press on the Relay card, apart from the view; Now's banner (Task 10) restores the same way. Returns the work it started,
-/// for a test to await.
+/// for a test to await. `confirmDeletion` asks before the deletion (D2); **Try Again** goes on with a set marker's Macs at
+/// once, and with none set asks again (`RelayAccountDeletion.tryAgainAsks`, H1). A Restore ends the Deleted card's message (`dismissDeleted`).
 @MainActor
 enum RelaySubscriptionPress {
     @discardableResult
-    static func card(_ action: RelayCardModel.Action, center: RelayAccountCenter?, open: () -> Void) -> Task<Void, Never>? {
+    static func card(
+        _ action: RelayCardModel.Action,
+        center: RelayAccountCenter?,
+        deletion: RelayAccountDeletion? = nil,
+        open: () -> Void,
+        confirmDeletion: () -> Void = {},
+        manage: () -> Void = {},
+        manageTowers: () -> Void = {}
+    ) -> Task<Void, Never>? {
         switch action {
         case .openSubscription:
             open()
@@ -276,14 +307,58 @@ enum RelaySubscriptionPress {
         case .retry:
             return Task { await center?.recheck() }
         case .restore:
-            return restore(center: center, open: open)
+            return restore(center: center, deletion: deletion, open: open)
+        case .deleteAccount:
+            confirmDeletion()
+            return nil
+        case .retryDeletion:
+            guard let deletion else { return nil }
+            guard !deletion.tryAgainAsks else {
+                confirmDeletion()
+                return nil
+            }
+            return Task { await deletion.retry() }
+        case .manageSubscription:
+            manage()
+            return nil
+        case .manageTowers:
+            manageTowers()
+            return nil
         }
     }
 
-    /// The restore starts and the screen opens at once, so its S44 and then its result show there. The product's load goes
-    /// first: the restore takes over the state and the load only keeps the price, which S45 and S57 sell with.
+    /// The deletion's confirmation (D2) for the Macs as they read now.
+    static func confirmation(_ deletion: RelayAccountDeletion) async -> RelayDeletionConfirmation {
+        let macs = await deletion.confirmationMacs()
+        return RelayDeletionConfirmation(
+            message: RelayAccountDeletionCopy.message(unlinked: macs.unlinked, onICloud: macs.onICloud),
+            unlinkedIDs: macs.unlinkedIDs
+        )
+    }
+
+    /// Delete in the confirmation on screen: the deletion tells the Macs that one lists, never a later read (H4).
     @discardableResult
-    static func restore(center: RelayAccountCenter?, open: () -> Void) -> Task<Void, Never> {
+    static func delete(_ shown: RelayDeletionConfirmation, deletion: RelayAccountDeletion?) -> Task<Void, Never>? {
+        guard let deletion else { return nil }
+        return Task { await deletion.start(confirmed: shown.unlinkedIDs) }
+    }
+
+    /// Every Buy and Restore asks first (#3349): false while a deletion runs or waits (`RelayCardModel.buysBlocked`), as a
+    /// purchase then would make the account the deletion's retry deletes; otherwise a finished deletion's Deleted message
+    /// ends (`dismissDeleted`) and the press goes on.
+    static func mayBuy(_ deletion: RelayAccountDeletion?) -> Bool {
+        guard let deletion else { return true }
+        guard !RelayCardModel.buysBlocked(deletion.state) else { return false }
+        deletion.dismissDeleted()
+        return true
+    }
+
+    /// The restore starts and the screen opens at once, so its S44 and then its result show there. The product's load goes
+    /// first: the restore takes over the state and the load only keeps the price, which S45 and S57 sell with. nil, with
+    /// nothing started or opened, while `deletion` blocks it (`mayBuy`).
+    @discardableResult
+    static func restore(center: RelayAccountCenter?, deletion: RelayAccountDeletion? = nil, open: () -> Void) -> Task<Void, Never>? {
+        guard mayBuy(deletion) else { return nil }
         let load = Task { await center?.loadProduct() }
         let restore = Task { await center?.restore() }
         open()

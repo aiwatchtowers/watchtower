@@ -10,6 +10,8 @@ public enum RelayDirection: String, Sendable, CaseIterable {
 /// The byte layouts here are frozen by `Fixtures/e2e/kdf.json`.
 public enum KeyDerivation {
     public static let zoneByte: [CloudZoneID: UInt8] = [.data: 1, .relay: 2]
+    /// The peer zone's byte (Go `secure.ZonePeer`): the always-on hub's zone is no `CloudZoneID`.
+    public static let peerZoneByte: UInt8 = 3
 
     /// HKDF-SHA256(ikm: X25519(own, peer), salt: linkNonce,
     /// info: "wt/relay/v1/" ‖ dir ‖ 0x00 ‖ hub_id(16) ‖ device_id(16) ‖ epoch u32 BE), 32 bytes.

@@ -184,6 +184,20 @@ func TestTightenVaultPermsEmptyVault(t *testing.T) {
 	assert.Empty(t, entries, "tightening must not create anything")
 }
 
+// TestTightenVaultPermsLeavesSymlinkTargets: a symlink in the vault is not
+// followed: the directory it points to keeps its mode.
+func TestTightenVaultPermsLeavesSymlinkTargets(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "vault")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	outside := t.TempDir()
+	require.NoError(t, os.Chmod(outside, 0o755))
+	require.NoError(t, os.Symlink(outside, filepath.Join(dir, "link")))
+
+	tightenVaultPerms(dir)
+
+	assertPerm(t, outside, 0o755)
+}
+
 func TestOpenVaultInitializesRepo(t *testing.T) {
 	dir := t.TempDir()
 

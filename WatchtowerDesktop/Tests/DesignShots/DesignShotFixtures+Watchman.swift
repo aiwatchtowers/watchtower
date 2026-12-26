@@ -27,6 +27,8 @@ enum WatchmanShotFixtures {
         case journalNarrow = "journal-narrow"
         case journalCorrectSheet = "journal-correct-sheet"
         case homeRow = "home-row"
+        case homeMerges = "home-merges"
+        case legacyJournal = "legacy-journal"
         case stripArmed = "strip-armed"
         case stripUnarmed = "strip-unarmed"
         case stripArmedDouble = "strip-armed-double"
@@ -39,9 +41,7 @@ enum WatchmanShotFixtures {
         case journalMerge = "journal-merge"
         case journalRelevance = "journal-relevance"
         case journalDrivePark = "journal-drive-park"
-        case setupCard = "setup-card"
-        case setupCardArmed = "setup-card-armed"
-        case setupCardNarrow = "setup-card-narrow"
+        case journalCommands = "journal-commands"
         case setupSection = "setup-section"
         case setupSectionNotLearning = "setup-section-not-learning"
         case setupSectionEditing = "setup-section-editing"
@@ -50,15 +50,16 @@ enum WatchmanShotFixtures {
         var size: NSSize {
             switch self {
             case .journalNight, .journalBusy, .journalNotRunning, .journalNightUnsure, .journalMerge, .journalRelevance,
-                 .journalDrivePark: NSSize(width: 1000, height: 0)
+                 .journalDrivePark, .journalCommands: NSSize(width: 1000, height: 0)
             case .journalEmpty, .journalLoading, .journalError: NSSize(width: 1000, height: 420)
             case .journalNarrow: NSSize(width: 360, height: 0)
             case .journalCorrectSheet: NSSize(width: 480, height: 0)
             case .homeRow: NSSize(width: 420, height: 0)
+            // Home's narrow column at the 900 pt two-column breakpoint: the line wraps.
+            case .homeMerges: NSSize(width: 352, height: 0)
+            case .legacyJournal: NSSize(width: 420, height: 240)
             case .stripArmed, .stripUnarmed, .stripArmedDouble: NSSize(width: 760, height: 0)
             case .armFirstTime: NSSize(width: 460, height: 0)
-            case .setupCard, .setupCardArmed: NSSize(width: 760, height: 0)
-            case .setupCardNarrow: NSSize(width: 480, height: 0)
             case .setupSection, .setupSectionNotLearning,
                  .setupSectionEditing: NSSize(width: 640, height: 0)
             case .trayMenu: NSSize(width: 340, height: 0)
@@ -84,11 +85,23 @@ enum WatchmanShotFixtures {
                                                         daemon: .stopped))
             case .journalNightUnsure:
                 JournalShot(model: JournalFixture.model([JournalFixture.unsureNight] + JournalFixture.older))
-            case .journalMerge: JournalShot(model: JournalFixture.model([JournalFixture.mergeNight]))
+            case .journalMerge:
+                JournalShot(model: JournalFixture.model([JournalFixture.mergeNight], merges: [JournalFixture.ownerMerge]))
             case .journalRelevance: JournalShot(model: JournalFixture.model([JournalFixture.relevanceNight]))
             case .journalDrivePark: JournalShot(model: JournalFixture.model([JournalFixture.drivePark]))
+            case .journalCommands:
+                JournalShot(model: JournalFixture.model([JournalFixture.commandsOnly, JournalFixture.commandsNight],
+                                                        now: JournalFixture.at("2026-11-17T15:00:00Z")))
             case .journalCorrectSheet: CorrectSheetShot()
             case .homeRow: HomeRowShot()
+            case .homeMerges:
+                HomeRowShot(counts: {
+                    var counts = WatchmanNightCounts(start: JournalFixture.at("2026-11-16T12:00:00Z"),
+                                                     decided: 4, unsure: 1, waiting: 0)
+                    counts.merges = 2
+                    return counts
+                }())
+            case .legacyJournal: LegacyJournalShot()
             case .stripArmed: WatchmanArmingShotFixture.strip(armed: true)
             case .stripUnarmed: WatchmanArmingShotFixture.strip(armed: false)
             case .stripArmedDouble: WatchmanArmingShotFixture.strip(armed: true, goal: .init(met: 2, total: 5))
@@ -96,20 +109,6 @@ enum WatchmanShotFixtures {
             case .trayMenu: TrayMenuShot()
             case .targetPanelArmed: WatchmanArmingShotFixture.targetPanel(armed: true)
             case .targetPanelUnarmed: WatchmanArmingShotFixture.targetPanel(armed: false)
-            case .setupCard, .setupCardNarrow:
-                WatchmanSetupShot(settings: WatchmanSetupFixtures.settings(reviews: [:]),
-                                  rows: WatchmanSetupFixtures.rows(reviews: [:])) {
-                    WatchmanProjectSetupCardContent(model: $0)
-                }
-            case .setupCardArmed:
-                WatchmanSetupShot(
-                    settings: WatchmanSetupFixtures.settings(
-                        armed: true, preFill: "all", hint: WatchmanSetupFixtures.armedHint, reviews: [:],
-                        reviewPreFill: WatchmanSetupFixtures.allWatchman, reviewHint: WatchmanSetupFixtures.reviewArmedHint),
-                    rows: WatchmanSetupFixtures.rows(reviews: [:])
-                ) {
-                    WatchmanProjectSetupCardContent(model: $0)
-                }
             case .setupSection: WatchmanSetupShot.section(WatchmanStatusFixtures.results)
             case .setupSectionNotLearning: WatchmanSetupShot.section(WatchmanStatusFixtures.notLearned)
             case .setupSectionEditing:
@@ -262,9 +261,38 @@ private enum JournalFixture {
     static let unsureNight = night(
         "2026-11-16T12:00:00Z", waiting: [parked], checks: [check],
         decided: [unsure1, unsure2] + sure.map { var item = $0; item.unsure = true; return item })
-    static let mergeNight = night("2026-11-16T12:00:00Z", decided: [merged])
+    /// A merge Watchman made, the merge that waits for the owner first under
+    /// Waiting for you (#3058) and a parked question after it.
+    static let mergeNight = night("2026-11-16T12:00:00Z", waiting: [parked], decided: [merged])
+    /// A merge that is the owner's on this project: approved, green, into main.
+    static let ownerMerge = WatchmanOwnerMerge(
+        itemID: 1850, sessionID: 4, targetID: 0, workbenchID: 1, folder: "/repo/acme-api",
+        since: at("2026-11-17T05:10:00Z"),
+        card: .init(pr: 12, prURL: "https://github.com/acme/acme-api/pull/12", base: "main",
+                    branch: "feature/store-window", title: "Store window", hasCI: true, notLandedAt: nil),
+        ask: "")
     static let relevanceNight = night("2026-11-16T12:00:00Z", decided: [{ var item = relevance; item.undoable = true; return item }()])
     static let drivePark = night("2026-11-16T12:00:00Z", waiting: [driveCap], decided: [])
+    /// A command the guard stopped and what became of it.
+    static func command(_ id: Int64, _ created: String, _ choice: String, reason: String = "", error: String = "") -> WatchmanItem {
+        var command = item(id, created, session: 4, kind: "guard", question: "unreadable — Bash: make deploy ENV=staging",
+                           choice: choice, rationale: reason, unsure: false, parkReason: "unreadable")
+        command.errorText = error
+        return command
+    }
+    /// A night with stopped commands under its decisions, each title once.
+    static let commandsNight = WatchmanNight(
+        date: at("2026-11-16T12:00:00Z"), decided: [unsure1],
+        commands: [
+            command(1860, "2026-11-17T02:20:00Z", "allow"),
+            command(1861, "2026-11-17T02:40:00Z", "deny",
+                    reason: "A deploy changes what others use, and the task asks only for a build. Build it and stop there."),
+            command(1862, "2026-11-17T03:10:00Z", "deny", error: "the model did not answer"),
+            command(1863, "2026-11-17T03:20:00Z", "rewrite")
+        ], costUSD: 0.9)
+    /// The afternoon after: a command alone, which opens no new night.
+    static let commandsOnly = WatchmanNight(date: at("2026-11-17T12:00:00Z"),
+                                            commands: [command(1864, "2026-11-17T14:00:00Z", "rewrite")])
     /// Tonight, still running.
     static let liveNight = night("2026-11-16T12:00:00Z", waiting: [parked], decided: [unsure1] + sure,
                                  pending: [deciding])
@@ -275,13 +303,14 @@ private enum JournalFixture {
         deciding: [WatchmanItem] = [],
         failed: Bool = false,
         daemon: WatchmanDaemonState = .unknown,
-        scope: Int64? = nil
+        scope: Int64? = nil,
+        merges: [WatchmanOwnerMerge] = []
     ) -> WatchmanJournalViewModel {
         let vm = WatchmanJournalViewModel(read: { throw CancellationError() }, now: { now }, calendar: calendar)
         if failed {
             vm.apply(.failure(CocoaError(.fileReadUnknown)))
         } else if let nights {
-            vm.apply(.success(.init(nights: nights, deciding: deciding, precedents: precedents)))
+            vm.apply(.success(.init(nights: nights, deciding: deciding, precedents: precedents, merges: merges)))
         }
         vm.daemon = daemon
         vm.scope = scope
@@ -335,11 +364,24 @@ private struct CorrectSheetShot: View {
 
 /// The real Home row (`WatchmanHomeRow`) on last night's counts.
 private struct HomeRowShot: View {
+    var counts = WatchmanNightCounts(JournalFixture.fullNight)
+
     var body: some View {
-        WatchmanHomeRow(counts: WatchmanNightCounts(JournalFixture.fullNight)) {}
+        WatchmanHomeRow(counts: counts) {}
             .controlSize(.small)
             .padding(Spacing.large)
             .frame(maxWidth: .infinity, alignment: .topLeading)
+            .detailBackground()
+    }
+}
+
+/// The real goal-less session pane (`WatchmanLegacyPane`) with its Journal ›
+/// to the Inbox's journal (#3058).
+private struct LegacyJournalShot: View {
+    var body: some View {
+        WatchmanLegacyPane(state: WatchmanArmedState(arming: .viaTarget(since: JournalFixture.morning), targets: [412]),
+                           openJournal: {}, showTarget: { _ in })
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .detailBackground()
     }
 }
@@ -457,6 +499,43 @@ enum WatchmanArmingShotFixture {
         }
     }
 
+    /// The real `WorkbenchTargetPanel` of a blocked task, nobody's session handed over; `block` nil: Go's reply failed.
+    static func blockedPanel(_ block: WatchmanBlock?, presses: (WatchmanBlockDesk, Int64) async -> Void = { _, _ in }) async throws -> AnyView {
+        let (pool, path) = try TestDatabase.createPool()
+        poolPaths.append(path)
+        let (projectID, task) = try await pool.write { db -> (Int64, Int64) in
+            let pid = try TestDatabase.insertWorkbench(db, name: "acme-api", folder: "/tmp/acme-api")
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: pid, text: "One-week trial run", status: "blocked",
+                                                              priority: "high")
+            try db.execute(sql: "UPDATE targets SET branch = 'feature/trial-run', intent = ? WHERE id = ?",
+                           arguments: ["Run the export for a week on the test account and compare the sizes.", task])
+            return (pid, task)
+        }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: DesignShotFixtures.defaultsSuite))
+        let vm = WorkbenchBoardViewModel(dbPool: pool, projectID: projectID, defaults: defaults)
+        vm.load()
+        vm.select(Int(task))
+        let node = try XCTUnwrap(vm.selectedNode)
+        let watchman = center(statusJSON(armed: false, scope: .target, id: task, sessions: []))
+        kept.append(vm)
+        let hold = WorkbenchTargetHold()
+        await Task {
+            await hold.watch(task, .init(mayBeBlocked: { _ in true }, read: { _ in
+                block.map { .success($0) } ?? .failure(WatchmanCenter.EditProblem(line: "busy"))
+            }, tick: { withUnsafeCurrentTask { $0?.cancel() } }))
+        }.value
+        await presses(watchman.blocks, task)
+        return AnyView(WorkbenchTargetPanel(
+            vm: vm, node: node, findings: [], titleDraft: .constant("One-week trial run"),
+            onShowAsk: { _, _ in false }, askOpenFailure: { nil }, onOpenGroup: { _ in }, onClose: {},
+            watchman: watchman, workbenchName: "acme-api", hold: hold
+        )
+        .environment(\.calendar, JournalFixture.calendar)
+        .environment(AppState())
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .detailBackground())
+    }
+
     /// The real `WorkbenchTargetPanel` of a group with four tasks.
     static func targetPanel(armed: Bool) -> AnyView {
         do {
@@ -511,7 +590,7 @@ private struct ArmSheetShot: View {
 
 // MARK: - Project setup
 
-/// The real setup card or Watchman section on a model that has read acme-web.
+/// The real Watchman section on a model that has read acme-web.
 private struct WatchmanSetupShot<Content: View>: View {
     let model: WatchmanProjectSetupModel
     let content: (WatchmanProjectSetupModel) -> Content

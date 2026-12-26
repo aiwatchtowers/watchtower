@@ -54,6 +54,8 @@ func TestInboxAct_OwnerGesturesNeedTheSignedDesktop(t *testing.T) {
 		{"approve", "a1", api.ActApproval, api.ActParams{ApprovalVerb: api.ApprovalApprove, ArgsSHA256: tools.ArgsSHA256(pendingArgs)}},
 		{"retry", "a1", api.ActApproval, api.ActParams{ApprovalVerb: api.ApprovalRetry}},
 		{"dismiss", "a1", api.ActApproval, api.ActParams{ApprovalVerb: api.ApprovalDismiss}},
+		{"approve_all", "a1", api.ActApproval, api.ActParams{ApprovalVerb: api.ApprovalApproveAll,
+			Items: []api.ApproveAllItem{{ID: 1, ArgsSHA256: tools.ArgsSHA256(pendingArgs)}}}},
 		{"press_reply", "o1", api.ActPress, api.ActParams{ContentHash: "h1", Index: &index, ActionKind: "reply"}},
 		{"press_target", "o1", api.ActPress, api.ActParams{ContentHash: "h1", Index: new(1), ActionKind: "target"}},
 		{"reply_propose", "messages", api.ActReplyPropose, api.ActParams{RefKind: api.RefInboxItem, RefID: 1, Text: "On it"}},

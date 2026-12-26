@@ -14,17 +14,17 @@ import (
 )
 
 type listPeopleArgs struct {
-	Limit int `json:"limit,omitempty" jsonschema:"max results, 0 = default (50), capped at 200"`
+	Limit int `json:"limit,omitempty" jsonschema:"0 = default (50), at most 200"`
 }
 
 type listTracksArgs struct {
 	Priority  string `json:"priority,omitempty" jsonschema:"filter by priority: high|medium|low"`
 	Ownership string `json:"ownership,omitempty" jsonschema:"filter by ownership: mine|delegated|watching"`
-	Limit     int    `json:"limit,omitempty" jsonschema:"max results, 0 = default (50), capped at 200"`
+	Limit     int    `json:"limit,omitempty" jsonschema:"0 = default (50), at most 200"`
 }
 
 type getPersonArgs struct {
-	Query string `json:"query" jsonschema:"Slack user id, raw (U…) or namespaced (1:U…), or a person's name (username, display or real name, partial match). A raw id with a people card in several workspaces is ambiguous — pass the namespaced id"`
+	Query string `json:"query" jsonschema:"Slack user id, raw (U…) or namespaced (1:U…; needed when the raw id has a card in several workspaces), or a name (username, display or real name, partial)"`
 }
 
 type getTrackArgs struct {
@@ -33,7 +33,7 @@ type getTrackArgs struct {
 
 type listUpcomingEventsArgs struct {
 	Hours int `json:"hours,omitempty" jsonschema:"look-ahead window in hours, default 48"`
-	Limit int `json:"limit,omitempty" jsonschema:"max results, 0 = default (50), capped at 200"`
+	Limit int `json:"limit,omitempty" jsonschema:"0 = default (50), at most 200"`
 }
 
 // personOutput is what list_people and get_person return for a people card:

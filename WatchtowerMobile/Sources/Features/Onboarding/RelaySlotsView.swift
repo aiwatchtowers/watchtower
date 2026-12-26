@@ -1,20 +1,25 @@
 import SwiftUI
 
 /// The three-slots screen (`RelaySlotsModel`): inline on the link screen before the owner confirmed the code, or
-/// from a finishing link's **Manage Macs** in Settings → Macs. Remove asks first (an unlink, or a finishing link's
+/// from a finishing link's **Manage Macs** in Settings → Macs, or from the Relay card's towers row (#3548). Remove asks first (an unlink, or a finishing link's
 /// cancel), shows "Removing…" with the other rows disabled, and a failure turns the title and the row's action into
 /// "Try Again". After a removal the link goes on by itself.
 struct RelaySlotsView: View {
     @Environment(LinkingViewModel.self) private var linking
     @Environment(\.dynamicTypeSize) private var typeSize
     let onClose: () -> Void
+    /// After each removal, done or failed.
+    private let onRemoved: () async -> Void
     @State private var asking: RelaySlotsModel.Ask?
 
     /// `asking`: a Remove's confirmation already open (the screenshot tour's frame).
     /// Opened once the screen is on (an alert set before it has a window is not presented).
     private let initialAsk: RelaySlotsModel.Ask?
 
-    init(asking: RelaySlotsModel.Ask? = nil, onClose: @escaping () -> Void) {
+    init(
+        asking: RelaySlotsModel.Ask? = nil, onRemoved: @escaping () async -> Void = {}, onClose: @escaping () -> Void
+    ) {
+        self.onRemoved = onRemoved
         self.onClose = onClose
         initialAsk = asking
     }
@@ -32,6 +37,11 @@ struct RelaySlotsView: View {
                             .frame(maxWidth: .infinity)
                             .macsListRow()
                     }
+                    if let retry = model.retryTitle {
+                        Button(retry) { Task { await linking.reloadSlots() } }
+                            .buttonStyle(BannerButtonStyle())
+                            .macsListRow()
+                    }
                     ForEach(model.rows) { row in
                         slotRow(row)
                             .macsListRow()
@@ -43,15 +53,17 @@ struct RelaySlotsView: View {
                 }
             }
             .macsList()
-            .navigationTitle(RelaySlotsModel.navigationTitle)
+            .navigationTitle(model.navigationTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(RelaySlotsModel.cancelTitle, action: onClose)
+                    Button(model.closeTitle, action: onClose)
                         .disabled(linking.relaySlots.removing != nil)
                 }
             }
         }
+        // As the close button: a swipe would drop the running removal's answer.
+        .interactiveDismissDisabled(linking.relaySlots.removing != nil)
         .task {
             if let initialAsk { asking = initialAsk }
         }
@@ -61,13 +73,20 @@ struct RelaySlotsView: View {
             presenting: asking
         ) { ask in
             Button(ask.confirm, role: .destructive) {
-                Task { await linking.removeFromSlots(ask.mac) }
+                remove(ask.mac, confirmed: ask.kind)
             }
             Button(ask.keep, role: .cancel) {}
         } message: { ask in
             if let message = ask.message {
                 Text(message)
             }
+        }
+    }
+
+    private func remove(_ mac: String, confirmed: RelaySlotsModel.Kind) {
+        Task {
+            await linking.removeFromSlots(mac, confirmed: confirmed)
+            await onRemoved()
         }
     }
 
@@ -106,10 +125,10 @@ struct RelaySlotsView: View {
             .fixedSize()
         } else {
             Button(row.action.title) {
-                if let ask = RelaySlotsModel.ask(for: row) {
+                if let ask = RelaySlotsModel.ask(for: row, managing: linking.relaySlots.managing) {
                     asking = ask
                 } else {
-                    Task { await linking.removeFromSlots(row.id) }
+                    remove(row.id, confirmed: row.kind)
                 }
             }
             .buttonStyle(BannerButtonStyle())

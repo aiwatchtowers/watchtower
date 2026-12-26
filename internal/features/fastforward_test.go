@@ -405,3 +405,17 @@ func TestFastForward_KnowledgeSearchMovesMediaStart(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, ffTS)
 }
+
+// TestFastForward_Ideas_FreshDB: a fresh install has no workspace row, and
+// SetIdeasFloors refuses a missing one (IDEA-01); enabling Ideas there must
+// still land its floors.
+func TestFastForward_Ideas_FreshDB(t *testing.T) {
+	database, err := db.Open(":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { database.Close() })
+
+	require.NoError(t, FastForward("ideas", database, time.Now(), Deps{}))
+	d, s, tr, err := database.GetIdeasFloors()
+	require.NoError(t, err)
+	assert.Zero(t, d+s+tr, "empty tables: the floors land at their tops, 0")
+}

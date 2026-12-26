@@ -16,6 +16,14 @@ extension AskFormModel {
                 online ? BoardWriteText.sending : BoardWriteText.waitingForMac, answer: overlay?.answerLabel))
         }
         guard let row = snapshot.answerRow(ask.id) else {
+            // P25: the tower marks an answered ask whose line went unconfirmed; that replaces the echo's
+            // caption ("Held until the session is free") and outlives a restart, which forgets the echo.
+            if ask.lineUnknown == true { return .applied(AskDelivery.unknown.text) }
+            // The agent read the answer (`delivered`): an echo's "may not have reached", "held" or "queued" is
+            // over, and the ask's own status says so.
+            if ask.status == .delivered, let delivery = applied?.delivery, Self.waitingDeliveries.contains(delivery) {
+                return .none
+            }
             if let applied { return .applied(applied.text) }
             // The echo removed the row and its delivery has not reached the answerer yet: still on its way.
             return overlay == nil ? .none : sending()
@@ -30,6 +38,9 @@ extension AskFormModel {
             return .failed(row.hubMessage ?? AskText.genericFailure, rowID: row.id)
         }
     }
+
+    /// The echoes that say the line has not reached the agent yet; a `delivered` ask outdates them.
+    private static let waitingDeliveries: Set<AskDelivery> = [.unknown, .held, .queued]
 
     /// The newest round of a review chain after `askID` (`previous_ask_id`
     /// links), when it is open.

@@ -256,7 +256,7 @@ struct MemoryNodeEditorSheet: View {
                 Spacer()
                 Button("Cancel") { vm.cancelEditing() }
                     .keyboardShortcut(.cancelAction)
-                Button("Save") { Task { await vm.saveEdit() } }
+                Button("Save") { ComposedText.commit { Task { await vm.saveEdit() } } }
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.borderedProminent)
             }
@@ -299,7 +299,7 @@ struct MemoryFocusEditorSheet: View {
                 Button("Cancel") { vm.cancelFocusEditing() }
                     .keyboardShortcut(.cancelAction)
                     .disabled(vm.isSavingFocus)
-                Button("Save") { Task { await vm.saveFocusRaw(vm.focusEditorText) } }
+                Button("Save") { ComposedText.commit { Task { await vm.saveFocusRaw(vm.focusEditorText) } } }
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.borderedProminent)
                     .disabled(vm.isSavingFocus)

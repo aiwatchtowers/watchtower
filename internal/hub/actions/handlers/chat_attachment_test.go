@@ -176,3 +176,39 @@ func TestFILES01_ChatAsyncPanic(t *testing.T) {
 	}
 	sink.AssertClean(t)
 }
+
+// TestChatAttachment_WatchmanChatUpload: the phone attaches to a Watchman
+// goal chat as to a main chat (#3001); a meeting chat stays not_found, and a
+// cut upload into the Watchman chat writes nothing.
+func TestChatAttachment_WatchmanChatUpload(t *testing.T) {
+	c := newChatEnv(t, false)
+	chat := func(contextType string) int64 {
+		res, err := c.db.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+			VALUES ('', ?, '1', 1, 1)`, contextType)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, _ := res.LastInsertId()
+		return id
+	}
+	goal, meeting := chat("watchman_goal"), chat("meeting")
+
+	cut := c.h.IntakeChatAttachment(context.Background(), c.upload(goal, "log.txt", bytes.Repeat([]byte("a"), 3000), 1500))
+	wantOutcome(t, cut, wire.StatusFailed, reasonNotFound)
+	if n := c.count(`SELECT COUNT(*) FROM chat_attachments`); n != 0 || len(c.leftovers()) != 0 {
+		t.Fatalf("a cut upload left %d rows, files %v", n, c.leftovers())
+	}
+
+	out := c.h.IntakeChatAttachment(context.Background(), c.upload(goal, "notes.md", []byte("# plan"), -1))
+	wantOutcome(t, out, wire.StatusApplied, "")
+	id, _ := out.Result["attachment_id"].(int64)
+	if c.count(`SELECT COUNT(*) FROM chat_attachments WHERE id = ? AND conversation_id = ? AND message_id IS NULL`, id, goal) != 1 {
+		t.Fatalf("no pending row %d in the Watchman chat", id)
+	}
+
+	refused := c.h.IntakeChatAttachment(context.Background(), c.upload(meeting, "notes.md", []byte("# plan"), -1))
+	wantOutcome(t, refused, wire.StatusFailed, reasonNotFound)
+	if refused.Message != chatGoneMessage {
+		t.Fatalf("meeting chat: %q", refused.Message)
+	}
+}

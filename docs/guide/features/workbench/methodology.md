@@ -48,15 +48,17 @@ level: power
 kind: feature
 since: 0.26.0
 replaces: [methodology-agent-settings]
-changed: Agent Settings became the Workflow section of **Project Setup…**, behind the gear of the **Watchman** tab.
+changed: Agent Settings became the Workflow section of **Project Setup…**, in the workbench's **…** menu.
 action: nav:projects
 -->
-1. Open the **…** menu in the workbench's title row and choose **Project Setup…** (or the gear in the **Watchman** tab). **Project setup** opens in place of the workspace; these settings are its **Workflow** section.
+1. Open the **…** menu in the workbench's title row and choose **Project Setup…**. **Project setup** opens in place of the workspace; these settings are its **Workflow** section.
 2. Pick a value for **Methodology**, **Ask guard** and **Finish check**. **From folder file** (for **Methodology**) and **Default** (for the checks) mean "do not override", and show the current value and where it comes from.
 3. **Create workflow.md** writes a template with every key commented out. Edit it, and commit it. The button reads **Open workflow.md** once the file exists.
-4. Each change is saved at once. Press **✕** (**Back to the feed**) or Esc to go back to the **Watchman** tab.
+4. Each change is saved at once. Press **✕** or Esc to go back to the workspace.
 
 A methodology change reinstalls the folder's skills. A session worktree takes the change when it is next set up.
+
+The `watchtower-workbench` skill keeps only what nearly every session needs. The full text of each step (first setup, tool notes, asking you, document reviews, review rounds, finishing a session, working with other agents, fixing the board after a merge, images) is served on demand: the agent reads one through `load_skill` when it reaches that step. A skill you edited keeps its old full text.
 
 ## When it's empty or wrong
 

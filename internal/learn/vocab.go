@@ -32,7 +32,7 @@ var Signals = []string{
 var navScreens = []string{
 	"home", "chat", "catchUp", "inbox", "calendar", "targets", "projects",
 	"automations", "digests", "people", "memory", "statistics",
-	"connections", "usage", "mcpServer",
+	"connections", "usage", "mcpServer", "notifications",
 	// InboxRoute.aliasHosts
 	"briefings", "dayPlan", "day-plan", "tracks", "ideas",
 }

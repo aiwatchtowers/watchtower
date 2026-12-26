@@ -1,0 +1,12 @@
+<!doctype html><title>Acme</title>
+<style>#open { position: fixed; inset: 0; width: 100%; height: 100%; }</style>
+<button id="open" onclick="document.body.dataset.clicks = Number(document.body.dataset.clicks || 0) + 1;
+  if (window.next) window.signin = window.open(window.next, '_blank');
+  fetch('/clicked-' + document.body.dataset.clicks)">Sign in with Example</button>
+<script>
+  window.heard = [];
+  addEventListener('message', event => {
+    window.heard.push(String(event.data));
+    fetch('/heard-' + encodeURIComponent(event.data));
+  });
+</script>

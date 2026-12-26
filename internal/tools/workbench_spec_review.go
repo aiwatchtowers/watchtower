@@ -29,7 +29,7 @@ const errOwnerHasReview = "review_replies: the owner has this review now — wai
 // reviewReply is one review_replies entry; its JSON is specreview.Reply's.
 type reviewReply struct {
 	Key   string `json:"key" jsonschema:"the finding's key from get_spec_review"`
-	Reply string `json:"reply" jsonschema:"fixed (you changed the document) or disagree (you keep it, note says why)"`
+	Reply string `json:"reply" jsonschema:"fixed or disagree"`
 	Note  string `json:"note,omitempty" jsonschema:"fixed: what changed (optional); disagree: the reason (required); at most 500 characters"`
 }
 
@@ -228,9 +228,9 @@ type specReviewView struct {
 func NewGetSpecReview() *Tool {
 	return &Tool{
 		Name: "get_spec_review",
-		Description: "Read the independent review of a spec or plan ask you filed. While the reviewer and you are " +
-			"looping (loop author), a finished round's findings are in items: fix each in the document or disagree " +
-			"with a reason, then file the next round with ask_owner (previous_ask_id and review_replies).",
+		Description: "Read the independent review of a spec or plan ask you filed; in an author loop (loop author) " +
+			"a finished round's findings are in items: fix each or disagree, and answer them in the next round's ask_owner " +
+			"(previous_ask_id, review_replies).",
 		InputSchema: mustSchema[getSpecReviewArgs]("get_spec_review"),
 		Access:      AccessRead,
 		Surfaces:    workbenchSurfaces,

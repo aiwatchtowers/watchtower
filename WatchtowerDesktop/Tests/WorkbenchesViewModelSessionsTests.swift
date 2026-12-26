@@ -47,12 +47,14 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
     private var path: String!
     private var defaults: UserDefaults!
     var folder: URL!
-    private var processes: [FakeTerminalSession] = []
-    private var center: TerminalCenter!
+    var processes: [FakeTerminalSession] = []
+    /// What the row says of a new process's run.
+    var newRunRecord = SessionRunRecord.unknown
+    var center: TerminalCenter!
     private var transcripts = true
     private var titleCalls: [Int64] = []
     private var titleResult: Result<TerminalTitleResult, Error> = .success(.init(title: "", written: false))
-    private var clock = Date(timeIntervalSince1970: 1_000_000)
+    var clock = Date(timeIntervalSince1970: 1_000_000)
 
     override func setUpWithError() throws {
         (pool, path) = try TestDatabase.createPool()
@@ -65,6 +67,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         titleResult = .success(.init(title: "", written: false))
         center = TerminalCenter { [weak self] in
             let process = FakeTerminalSession(pid: 0)
+            process.runRecord = self?.newRunRecord ?? .unknown
             self?.processes.append(process)
             return process
         }
@@ -408,8 +411,8 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
                                       defaults: defaults, terminalCenter: center)
         vm.titleService = { _ in .init(title: "", written: false) }
         vm.resolveAgentHome = { _ in URL(fileURLWithPath: "/Users/example/.codex") }
-        center.codexLaunchArgs = { _ in
-            CodexLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "/Users/example/bin", args: [])
+        center.agentLaunchArgs = { _, _, _ in
+            AgentLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "/Users/example/bin", args: [])
         }
         vm.readDefaultAgent = { .codex }
         await vm.reload()
@@ -698,6 +701,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         let p = try await workbenchWithFolder()
         let target = try await pool.write { try TestDatabase.insertWorkbenchTarget($0, projectID: p) }
         let vm = makeVM()
+        vm.onWorkStarted = { _ in XCTFail("nobody works on it") }
         await vm.reload()
 
         try await pool.write { db in
@@ -706,21 +710,23 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
                 BEGIN SELECT RAISE(ABORT, 'insert refused'); END
                 """)
         }
-        await vm.workOn(targetID: target, targetText: "Feature", projectID: p)
+        let notCreated = await vm.tryWorkOn(targetID: target, targetText: "Feature", projectID: p)
         try await pool.write { try $0.execute(sql: "DROP TRIGGER temp.refuse_session_insert") }
         let error = try XCTUnwrap(vm.sessionErrors[p])
         XCTAssertTrue(error.hasPrefix("Could not create a terminal session"), error)
+        XCTAssertEqual(notCreated, error, "Watchman's notice says it too")
         let afterFailedCreate = try await status(target)
         XCTAssertEqual(afterFailedCreate, "todo", "a failed create")
         XCTAssertTrue(launches.isEmpty)
 
         try FileManager.default.removeItem(atPath: acme)
-        await vm.workOn(targetID: target, targetText: "Feature", projectID: p)
+        let refused = await vm.tryWorkOn(targetID: target, targetText: "Feature", projectID: p)
         let stored = try await rows(p)
         let row = try XCTUnwrap(stored.first { $0.targetID == target })
         guard case .unavailable? = center.states[row.id] else {
             return XCTFail("got \(String(describing: center.states[row.id]))")
         }
+        XCTAssertNotNil(refused)
         let afterRefusedLaunch = try await status(target)
         XCTAssertEqual(afterRefusedLaunch, "todo", "a refused launch")
         XCTAssertNil(vm.boardReloads[p])
@@ -1440,7 +1446,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         vm.drill(into: p)
 
         vm.toggleSplit(projectID: p)
-        XCTAssertEqual(vm.layout.visiblePanes, [.board, .console], "no live session: the Watchman tab, never an empty Files (#2731)")
+        XCTAssertEqual(vm.layout.visiblePanes, [.board, .analytics], "no live session: Analytics, never an empty Files (#2731, #3058)")
         vm.toggleSplit(projectID: p)
         XCTAssertEqual(vm.layout.visiblePanes, [.board])
 
@@ -1756,16 +1762,16 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         vm.drill(into: p)
         vm.toggleSplit(projectID: p)
 
-        vm.toggleExpand(.console, projectID: p)
+        vm.toggleExpand(.analytics, projectID: p)
         vm.setDividerFraction(0.95, projectID: p)
         let relaunched = makeVM()
         relaunched.selectedWorkbenchID = p
-        XCTAssertEqual(relaunched.layout.visiblePanes, [.console])
+        XCTAssertEqual(relaunched.layout.visiblePanes, [.analytics])
         XCTAssertEqual(relaunched.layout.dividerFraction, 0.8)
 
-        vm.toggleExpand(.console, projectID: p)
+        vm.toggleExpand(.analytics, projectID: p)
         vm.closePane(.board, projectID: p)
-        XCTAssertEqual(vm.layout.visiblePanes, [.console])
+        XCTAssertEqual(vm.layout.visiblePanes, [.analytics])
     }
 
     /// A layout saved in an earlier run can name a session that is gone:
@@ -2057,40 +2063,5 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
             }
             await Task.yield()
         }
-    }
-
-    // MARK: - Workchat attachment sweep
-
-    /// The launch sweep of pasted Workchat files waits for the session
-    /// host's reattach: a run it adopts keeps its files, however old.
-    func testAttachmentSweepKeepsSessionsTheReattachAdopts() async throws {
-        let p = try await workbenchWithFolder()
-        let adopted = try await insertSession(.init(
-            projectID: p, kind: .claude, title: "adopted", folderPath: acme, agentSessionID: UUID().uuidString.lowercased()
-        ))
-        let root = folder.appendingPathComponent("workchat-attachments", isDirectory: true)
-        let old = Date().addingTimeInterval(-30 * 86_400)
-        for id: Int64 in [adopted.id, 9_999] {
-            let dir = root.appendingPathComponent(String(id), isDirectory: true)
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let file = dir.appendingPathComponent("old.png")
-            try Data("png".utf8).write(to: file)
-            try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: file.path)
-        }
-        let vm = makeVM()
-        vm.attachmentStore = WorkchatAttachmentStore(root: root)
-        // Stands in for the host's reattach: the run becomes live only then.
-        vm.hostReattach = Task { [center] in
-            await Task.yield()
-            center?.start(adopted, fresh: false)
-        }
-
-        await vm.sweepAttachmentsAfterReattach()
-
-        XCTAssertTrue(center.liveIDs.contains(adopted.id))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("\(adopted.id)/old.png").path),
-                      "a run adopted by the reattach keeps its files")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("9999").path),
-                       "a session not running loses its old files")
     }
 }

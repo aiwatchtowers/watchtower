@@ -15,8 +15,9 @@ import (
 // struct timeval (epoch-relative seconds+microseconds, so it also carries
 // no local-wall-clock DST ambiguity), and p_comm is the kernel's own
 // recorded process name (not merely argv[0], which a process can change).
-// This is the reader watchtower actually ships and runs its daemon under;
-// see procident_other.go for the portable (non-darwin, CI-only) fallback.
+// This is the reader the Mac daemon runs under;
+// procident_linux.go is the always-on hub's reader, procident_other.go the
+// portable fallback elsewhere.
 func readProcessIdentityOS(pid int) (processIdentity, error) {
 	info, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
 	if err != nil {

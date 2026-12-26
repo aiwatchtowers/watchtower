@@ -34,7 +34,7 @@ func TestNewDaemonAutomations_IndexesPersonalFolder(t *testing.T) {
 
 	database := db.OpenTestDB(t)
 	gen := &automationstest.FakeGenerator{}
-	sched, exec := newDaemonAutomations(cfg, database, gen, log.New(io.Discard, "", 0))
+	sched, exec := newDaemonAutomations(cfg, database, gen, log.New(io.Discard, "", 0), nil, nil, nil)
 
 	require.NoError(t, sched.Tick(context.Background(), time.Now()))
 	list, err := database.ListAutomations(db.AutomationFilter{})

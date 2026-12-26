@@ -154,6 +154,62 @@ func TestVouchHubTakesVouchNonce(t *testing.T) {
 	}
 }
 
+// TestDeleteAccount: DeleteAccount sends one delete_account; Ok returns nil, FORBIDDEN and
+// ACCOUNT_DELETED return the typed error with that code.
+func TestDeleteAccount(t *testing.T) {
+	tests := []struct {
+		name string
+		code relayv1.ErrorCode // unspecified: the server answers Ok
+	}{
+		{"ok", relayv1.ErrorCode_ERROR_CODE_UNSPECIFIED},
+		{"forbidden", relayv1.ErrorCode_ERROR_CODE_FORBIDDEN},
+		{"already deleted", relayv1.ErrorCode_ERROR_CODE_ACCOUNT_DELETED},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var ops []*relayv1.Request
+			s := newFakeServer(t)
+			s.op = func(w http.ResponseWriter, req *relayv1.Request) bool {
+				ops = append(ops, req)
+				if tc.code == relayv1.ErrorCode_ERROR_CODE_UNSPECIFIED {
+					return false
+				}
+				writeResponse(w, &relayv1.Response{Result: &relayv1.Response_Error{Error: &relayv1.Error{Code: tc.code}}})
+				return true
+			}
+			err := newClient(t, s).DeleteAccount(t.Context())
+			if tc.code == relayv1.ErrorCode_ERROR_CODE_UNSPECIFIED {
+				if err != nil {
+					t.Fatalf("err = %v, want nil", err)
+				}
+			} else {
+				var e *client.Error
+				if !errors.As(err, &e) || e.E.GetCode() != tc.code {
+					t.Fatalf("err = %v, want a *client.Error with %v", err, tc.code)
+				}
+			}
+			if len(ops) != 1 || ops[0].GetDeleteAccount() == nil {
+				t.Fatalf("requests = %v, want one delete_account", ops)
+			}
+		})
+	}
+}
+
+// TestDeleteAccountWithoutResultIsNotConfirmed: an answer that is neither Ok nor an error does not
+// count as a deletion, and carries no protocol code.
+func TestDeleteAccountWithoutResultIsNotConfirmed(t *testing.T) {
+	s := newFakeServer(t)
+	s.op = func(w http.ResponseWriter, _ *relayv1.Request) bool {
+		writeResponse(w, &relayv1.Response{})
+		return true
+	}
+	err := newClient(t, s).DeleteAccount(t.Context())
+	var e *client.Error
+	if err == nil || errors.As(err, &e) {
+		t.Fatalf("err = %v, want an error that is not a *client.Error", err)
+	}
+}
+
 // TestLoginUnsupportedVersion: a server that answers UNSUPPORTED_VERSION over HTTPS stops the client
 // with ErrUnsupportedVersion.
 func TestLoginUnsupportedVersion(t *testing.T) {

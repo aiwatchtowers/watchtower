@@ -86,9 +86,10 @@ func desktopRequirement(team string) string {
 	return "=" + appRequirement(team)
 }
 
-// CLIIdentifier is the watchtower CLI's code-signing identifier (the binary's
-// name; scripts/build-app.sh signs Contents/MacOS/watchtower without its
-// own --identifier).
+// CLIIdentifier is the watchtower CLI's code-signing identifier: the
+// binary's name, which scripts/build-app.sh passes as --identifier when it
+// signs the CLI helper bundle (Contents/Helpers/Watchtower CLI.app), whose
+// bundle id differs.
 const CLIIdentifier = "watchtower"
 
 // appRequirement is the Watchtower app's code requirement: its identifier,

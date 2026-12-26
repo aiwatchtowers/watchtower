@@ -73,7 +73,9 @@ existing control are in `docs/security/surfaces.md` in the target. In brief:
 - **`auth-secrets`** — OAuth state and PKCE, token files (0600), secrets on argv, in
   the environment, logs and temp files. Control: secrets over inherited pipes, never
   argv; logs carry no names or text (FILES-01).
-- **`crypto-sync`** — the SQLCipher engine (Stage 1: no key yet, files are plaintext),
+- **`crypto-sync`** — the SQLCipher engine (the signed Mac app encrypts new and existing
+  databases, `internal/dbencrypt`; key in the Keychain wrapped by the Secure Enclave,
+  `internal/dbkey`; Linux and unsigned builds stay plaintext),
   phone pairing and end-to-end sealing, the relay client, the Go hub, the live link,
   CloudKit. Control: one sealing choke point per side, ordered exactly-once actions.
 - **`exec-sandbox`** — the goja automation sandbox, `shell()`/`session()`, child process

@@ -86,7 +86,10 @@ final class ProviderConnectionTests: XCTestCase {
         XCTAssertFalse(model.testing)
     }
     func testMetadataAndTestErrorsHaveDifferentRetryDetailsAndNoFalseSuccess() async {
-        let model = ProviderConnection(metadata: { _ in throw URLError(.cannotConnectToHost) },
+        // Its own catalog: another class's fixture rows in the shared one
+        // carry no default models.
+        let catalog = AIModelCatalog(providers: [row("codex", kind: "cli", strong: "sol")])
+        let model = ProviderConnection(catalog: catalog, metadata: { _ in throw URLError(.cannotConnectToHost) },
                                        test: { _ in throw URLError(.timedOut) })
         await model.check(selected(), policy: .init())
         XCTAssertEqual(model.result, ProviderConnection.metadataFailure)
@@ -96,6 +99,49 @@ final class ProviderConnectionTests: XCTestCase {
         model.startTest(selected(model: ""), policy: .init())
         XCTAssertEqual(model.result, ProviderConnection.modelRequired)
         XCTAssertFalse(model.testing)
+    }
+    private func row(_ id: String, kind: String, strong: String) -> AIModelCatalog.Provider {
+        .init(id: id, displayName: id, kind: kind, defaultLight: strong, defaultStrong: strong, liveModels: false,
+              resolvedLight: strong, resolvedStrong: strong)
+    }
+    /// A CLI without a default of ours picks its model itself: with none
+    /// chosen the test runs and names the one that answered. Any other
+    /// provider, an unread catalog included, still needs one.
+    func testNoModelIsTestedOnlyWhereTheCLIPicksIt() async {
+        let rows = [row("opencode", kind: "cli", strong: ""), row("codex", kind: "cli", strong: "gpt"), row("ollama", kind: "http", strong: "")]
+        for (catalog, provider, runs) in [(rows, "opencode", true), (rows, "codex", false), (rows, "ollama", false), ([], "opencode", false)] {
+            var tests = 0
+            let model = ProviderConnection(catalog: AIModelCatalog(providers: catalog), metadata: { _ in .notVerified }, test: { selection in
+                tests += 1
+                return .init(ok: true, provider: selection.provider, model: "acme/large")
+            })
+            model.startTest(selected(provider, model: ""), policy: .init())
+            await settle(model)
+            XCTAssertEqual(tests, runs ? 1 : 0, provider)
+            XCTAssertEqual(model.state, runs ? .ready : .notVerified, provider)
+            if runs {
+                XCTAssertTrue(model.result?.hasSuffix("answered using acme/large.") == true)
+            } else {
+                XCTAssertEqual(model.result, ProviderConnection.modelRequired, provider)
+            }
+        }
+        XCTAssertEqual(ProviderConnection.arguments(selected("opencode", model: "")), [
+            "--config", "/fixture/config", "--provider", "opencode", "ai", "test", "--cli-path", "/fixture/cli"
+        ])
+    }
+    func testTheAnswerIsStillComparedWhereTheCLIPicksTheModel() async {
+        let catalog = AIModelCatalog(providers: [row("opencode", kind: "cli", strong: "")])
+        for (asked, provider, answered, state) in [
+            ("", "opencode", "", ProviderFallbackPreview.State.ready), ("", "codex", "acme/large", .connectionNetworkError),
+            ("acme/small", "opencode", "acme/large", .connectionNetworkError), ("acme/small", "opencode", "acme/small", .ready)
+        ] {
+            let model = ProviderConnection(catalog: catalog, metadata: { _ in .notVerified },
+                                           test: { _ in .init(ok: true, provider: provider, model: answered) })
+            model.startTest(selected("opencode", model: asked), policy: .init())
+            await settle(model)
+            XCTAssertEqual(model.state, state, "\(asked) \(provider) \(answered)")
+            if answered.isEmpty { XCTAssertTrue(model.result?.hasSuffix("answered using its default model.") == true) }
+        }
     }
     /// A CLI message that names its own next step (codex ignoring the probe's
     /// system prompt: update the CLI or its config, then test again) is never

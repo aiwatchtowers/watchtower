@@ -60,6 +60,9 @@ func (s *Switcher) carryOut(ctx context.Context) error {
 				if p := s.procs[r.From]; p != nil {
 					p.ResumeFor(pauseReason) // not rotated: the old side is still the hub's
 				}
+				if s.c.OnKept != nil {
+					s.c.OnKept()
+				}
 				if err != nil {
 					return err
 				}

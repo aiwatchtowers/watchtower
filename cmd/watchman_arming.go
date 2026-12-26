@@ -6,18 +6,23 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/agentlogdb"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
@@ -268,12 +273,13 @@ func watchmanGuardWarnings(ctx context.Context, repos []string, text *string) {
 // session started before a Repair still runs without the hook — the line
 // says to restart it (a file-time check is no proof: Claude Code itself
 // rewrites the file when the owner allows a tool for good).
-func watchmanGuardHookWarnings(database *db.DB, rows []db.WatchmanArming, text *string) error {
+func watchmanGuardHookWarnings(ctx context.Context, database *db.DB, rows []db.WatchmanArming, text *string) error {
 	live, err := database.WatchmanLiveSessions()
 	if err != nil {
 		return err
 	}
-	seen := map[string]bool{}
+	seen, said := map[string]bool{}, map[string]bool{}
+	homes := map[string]*harness.LaunchHome{} // by agent kind: the login shell is asked once
 	for _, s := range live {
 		covered := false
 		for _, r := range rows {
@@ -293,8 +299,51 @@ func watchmanGuardHookWarnings(database *db.DB, rows []db.WatchmanArming, text *
 		// An agent whose hooks arrive with its launch flags (Caps.LaunchHooks:
 		// Codex's CodexLaunchArgs always carries the hook set, the
 		// watchman-guard row included) gets the guard from them, never from
-		// a settings file; only a folder-installed hook set is checked here.
-		if !covered || seen[folder] || sessionagent.CapsOf(s.Kind).LaunchHooks {
+		// a settings file. One whose hooks are a user-level file
+		// (harness.UserHooks) has the guard only while that file is
+		// Watchtower's in the home that session uses: said once per problem.
+		if !covered {
+			continue
+		}
+		if sessionagent.CapsOf(s.Kind).LaunchHooks {
+			hooks, name := userHooks(s.Kind)
+			if hooks == nil {
+				continue
+			}
+			row, err := database.GetTerminalSession(s.SessionID)
+			if errors.Is(err, db.ErrTerminalSessionNotFound) {
+				continue // deleted since the list was read
+			}
+			if err != nil {
+				return err
+			}
+			e := sessionEnv(launchEnv(nil), database, row.AgentSessionID.String)
+			if r, ok := hooks.(harness.LaunchHomes); ok {
+				if homes[s.Kind] == nil {
+					// The login shell is in a group of its own: a signal has
+					// to end it here. Nothing is armed yet.
+					lookup, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+					home := r.ResolveLaunchHome(lookup, e)
+					err := lookup.Err()
+					stop()
+					if err != nil {
+						return fmt.Errorf("finding %s's folder: %w", name, err)
+					}
+					homes[s.Kind] = &home
+				}
+				e.LaunchHome = homes[s.Kind]
+			}
+			if err := hooks.UserHooksInstalled(e); err != nil {
+				line := fmt.Sprintf("%s: the Watchman guard hook is not installed (%v) — run `watchtower integrate user-setup --agent %s`, then restart the session",
+					name, err, s.Kind)
+				if !said[line] {
+					said[line] = true
+					addLine(text, line)
+				}
+			}
+			continue
+		}
+		if seen[folder] {
 			continue
 		}
 		seen[folder] = true
@@ -303,6 +352,20 @@ func watchmanGuardHookWarnings(database *db.DB, rows []db.WatchmanArming, text *
 		}
 	}
 	return nil
+}
+
+// userHooks is agent kind's user-level hooks and the agent's name; nil when
+// its hooks do not live in a user-level file, or it has no module.
+func userHooks(kind string) (harness.UserHooks, string) {
+	h, err := harness.Lookup(harness.ID(kind))
+	if err != nil {
+		return nil, ""
+	}
+	hooks, ok := harness.As[harness.UserHooks](h)
+	if !ok {
+		return nil, ""
+	}
+	return hooks, h.Info().DisplayName
 }
 
 // sidecarWarning is the text form of a failed sidecar rewrite.
@@ -481,7 +544,7 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 	}
 	out.ProtectionWarning = watchmanProtectionWarning(cmd.Context(), repos)
 	watchmanGuardWarnings(cmd.Context(), repos, &out.HooksWarning)
-	if err := watchmanGuardHookWarnings(database, rows, &out.HooksWarning); err != nil {
+	if err := watchmanGuardHookWarnings(cmd.Context(), database, rows, &out.HooksWarning); err != nil {
 		return err
 	}
 
@@ -613,7 +676,7 @@ func watchmanStillArmable(tx *sql.Tx, rows []db.WatchmanArming, workbenches []in
 		}
 		var workbench sql.NullInt64
 		err = tx.QueryRow(`SELECT project_id FROM terminal_sessions
-			WHERE id = ? AND finished_at IS NULL AND kind <> 'shell' AND `+db.NotDeletingSQL, r.RefID).Scan(&workbench)
+			WHERE id = ? AND finished_at IS NULL AND kind <> 'shell' AND `+db.NotDeletingSQL+agentkind.SQLGuarded("kind"), r.RefID).Scan(&workbench)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			gone = append(gone, r.RefID)
@@ -622,6 +685,15 @@ func watchmanStillArmable(tx *sql.Tx, rows []db.WatchmanArming, workbenches []in
 		case !workbench.Valid || !slices.Contains(workbenches, workbench.Int64):
 			gone = append(gone, r.RefID)
 		default:
+			// Restarted since the preparation, and its plugin is not there yet.
+			err := watchmangoal.Enforced(context.Background(), tx, r.RefID)
+			if errors.Is(err, watchmangoal.ErrSilentAgent) && watchmanArmFlagAllRunning {
+				gone = append(gone, r.RefID)
+				continue
+			}
+			if err != nil {
+				return nil, nil, err
+			}
 			kept = append(kept, workbench.Int64)
 		}
 	}
@@ -739,18 +811,31 @@ func watchmanArmRows(database *db.DB) (rows []db.WatchmanArming, targets, workbe
 		if wb == 0 {
 			return nil, nil, nil, fmt.Errorf("target %d is not on a workbench", watchmanArmFlagTarget)
 		}
+		if err := watchmanTargetEnforced(database, wb, watchmanArmFlagTarget); err != nil {
+			return nil, nil, nil, err
+		}
 		return []db.WatchmanArming{{Scope: "target", RefID: watchmanArmFlagTarget}}, []int64{watchmanArmFlagTarget}, []int64{wb}, nil
 	}
 	live, err := database.WatchmanLiveSessions()
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	var silent error
 	for _, s := range live {
 		if !watchmanArmFlagAllRunning && s.SessionID != watchmanArmFlagSession {
 			continue
 		}
 		if len(watchmanArmFlagOnly) > 0 && !slices.Contains(watchmanArmFlagOnly, s.SessionID) {
 			continue
+		}
+		// --all-running takes the sessions it can, as with a kind Watchman
+		// cannot take; a named one is refused with the reason.
+		if err := watchmangoal.Enforced(context.Background(), database, s.SessionID); err != nil {
+			if watchmanArmFlagAllRunning && errors.Is(err, watchmangoal.ErrSilentAgent) {
+				silent = err
+				continue
+			}
+			return nil, nil, nil, err
 		}
 		rows = append(rows, db.WatchmanArming{Scope: "session", RefID: s.SessionID})
 		targets = append(targets, s.TargetID)
@@ -766,11 +851,42 @@ func watchmanArmRows(database *db.DB) (rows []db.WatchmanArming, targets, workbe
 	case watchmanArmFlagAllRunning && watchmanArmFlagCheck:
 		// --check only reads: no running session is an answer (sessions: []).
 		return nil, nil, nil, nil
+	case watchmanArmFlagAllRunning && silent != nil:
+		return nil, nil, nil, silent
 	case watchmanArmFlagAllRunning:
 		return nil, nil, nil, errors.New("no running workbench agent session to hand to Watchman")
 	default:
+		if row, err := database.GetTerminalSession(watchmanArmFlagSession); err == nil && agentkind.Kind(row.Kind).Unguarded() {
+			return nil, nil, nil, watchmangoal.ErrUnguarded
+		}
 		return nil, nil, nil, fmt.Errorf("session %d is not a running workbench agent session", watchmanArmFlagSession)
 	}
+}
+
+// watchmanTargetEnforced refuses to arm a target while a live session under
+// it is one Watchman's limits would not hold in (watchmangoal.Enforced).
+func watchmanTargetEnforced(database *db.DB, workbench, target int64) error {
+	live, err := database.WatchmanLiveSessions()
+	if err != nil {
+		return err
+	}
+	for _, s := range live {
+		if s.WorkbenchID != workbench || s.TargetID == 0 {
+			continue
+		}
+		silent := watchmangoal.Enforced(context.Background(), database, s.SessionID)
+		if silent == nil {
+			continue
+		}
+		covered, err := database.InTicketSubtree(workbench, target, s.TargetID)
+		if err != nil {
+			return err
+		}
+		if covered {
+			return fmt.Errorf("session %d: %w", s.SessionID, silent)
+		}
+	}
+	return nil
 }
 
 // watchmanTurnedOn follows a committed arm that turned Watchman or Agent

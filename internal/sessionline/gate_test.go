@@ -29,6 +29,37 @@ func row(kind, state string, at time.Time) sessionstate.Row {
 	return r
 }
 
+// lost is row's session after its plugin lost its events.
+func lost(state string) sessionstate.Row {
+	r := row("opencode", state, runStart.Add(time.Minute))
+	r.AgentWatchIssue = db.WatchIssueUnreadable
+	return r
+}
+
+// Lost events hold the line whatever state is stored beside the mark, for an
+// agent that takes lines while it works too, and refuse the Return.
+func TestGate_LostEventsHoldEveryState(t *testing.T) {
+	claude := sessionagent.CapsOf("claude")
+	if !claude.TakesLineWhileWorking() {
+		t.Fatal("claude takes no line while working: pick another row")
+	}
+	for _, state := range []string{"", "waiting", "working", "approval"} {
+		r := lost(state)
+		if hold, busy := GateWith(r, gateNow, claude); hold != HoldAgentBusy || busy {
+			t.Errorf("%q: GateWith = (%q, %v), want held", state, hold, busy)
+		}
+		s := sessionstate.Resolve(r, gateNow)
+		if fresh, submit, dialog := Vouch(r, s, true); !fresh || submit || !dialog {
+			t.Errorf("%q: Vouch = (%v, %v, %v), want no submit into a possible dialog", state, fresh, submit, dialog)
+		}
+	}
+	codex := row("codex", "waiting", runStart.Add(time.Minute))
+	codex.AgentWatchIssue = db.WatchIssueUnreadable // the rollout watch's own `unreadable`
+	if hold, _ := Gate(codex, gateNow); hold != "" {
+		t.Errorf("codex unreadable: hold = %q, want none", hold)
+	}
+}
+
 type gateCase struct {
 	name      string
 	row       sessionstate.Row
@@ -87,12 +118,72 @@ func TestGate_CodexOnlyWhenIdle(t *testing.T) {
 	}
 }
 
+// An OpenCode session takes the line only when idle. What is typed into its
+// composer mid-turn is a steer message (L0-6: typed bytes, not a paste), but a
+// form it opens mid-turn may raise no state, so the hold is Watchtower's.
+func TestGate_OpenCodeOnlyWhenIdle(t *testing.T) {
+	c := sessionagent.CapsOf("opencode")
+	if !c.MidturnInput || !c.PhoneInput || c.TakesLineWhileWorking() {
+		t.Fatalf("opencode caps = %+v", c)
+	}
+	at := runStart.Add(time.Minute)
+	runGate(t, []gateCase{
+		{"working", row("opencode", "working", at), HoldAgentBusy, false},
+		{"stopped", row("opencode", "waiting", at), "", false},
+		{"marked idle", row("opencode", "", at), "", false},
+		{"no hook this run", row("opencode", "working", runStart.Add(-time.Minute)), HoldAgentBusy, false},
+	})
+}
+
+// A Copilot session takes the line only at the end of a turn: its run mark
+// comes with the first prompt, so a marked row has a turn starting, and it is
+// not known to take a line mid-turn (no MidturnInput). The rule is the
+// capability's: a row with MidturnInput takes the line at the mark.
+func TestGate_CopilotOnlyAfterATurnEnded(t *testing.T) {
+	if _, ok := sessionagent.For(sessionagent.Kind("copilot")); !ok {
+		t.Fatal("the copilot adapter is not registered: the cases below would read zero caps")
+	}
+	at := runStart.Add(time.Minute)
+	started := row("copilot", "", at)
+	started.AgentStateAt = nil
+	runGate(t, []gateCase{
+		{"started, no prompt yet", started, HoldAgentBusy, false},
+		{"the mark of an earlier run", row("copilot", "", runStart.Add(-time.Minute)), HoldAgentBusy, false},
+		{"idle in an earlier run", row("copilot", "waiting", runStart.Add(-time.Minute)), HoldAgentBusy, false},
+		{"the mark, a turn is starting", row("copilot", "", at), HoldAgentBusy, false},
+		{"working", row("copilot", "working", at), HoldAgentBusy, false},
+		{"needs approval", row("copilot", "approval", at), HoldNeedsApproval, false},
+		{"stopped", row("copilot", "waiting", at), "", false},
+	})
+	if hold, _ := GateWith(row("copilot", "", at), gateNow, sessionagent.Caps{MidturnInput: true}); hold != "" {
+		t.Fatalf("a marked row that takes mid-turn input = %q, want the line", hold)
+	}
+}
+
+// The Return after a paste: an agent with no mid-turn input gets it only
+// while the row still reads idle; any other keeps Vouch's word alone.
+func TestMayReturn_OnlyAnIdleRowWithoutMidturnInput(t *testing.T) {
+	at := runStart.Add(time.Minute)
+	for _, c := range []struct {
+		kind, state string
+		want        bool
+	}{
+		{"copilot", "waiting", true}, {"copilot", "", false}, {"copilot", "working", false}, {"copilot", "approval", false},
+		{"codex", "working", true}, {"claude", "working", true},
+	} {
+		if got := MayReturn(row(c.kind, c.state, at), gateNow, sessionagent.CapsOf(c.kind)); got != c.want {
+			t.Errorf("MayReturn(%s, %q) = %v, want %v", c.kind, c.state, got, c.want)
+		}
+	}
+}
+
 // A permission prompt holds the line for every agent.
 func TestGate_PermissionPromptHolds(t *testing.T) {
 	at := runStart.Add(time.Minute)
 	runGate(t, []gateCase{
 		{"claude", row("claude", "approval", at), HoldNeedsApproval, false},
 		{"codex", row("codex", "approval", at), HoldNeedsApproval, false},
+		{"opencode", row("opencode", "approval", at), HoldNeedsApproval, false},
 	})
 }
 

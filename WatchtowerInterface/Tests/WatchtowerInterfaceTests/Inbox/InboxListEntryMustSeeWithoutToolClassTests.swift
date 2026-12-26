@@ -67,12 +67,28 @@ final class InboxListEntryMustSeeWithoutToolClassTests: XCTestCase {
     }
 
     /// The bootstrap found a bundle with no connector-call names (an empty
-    /// set): only the stored names are connector calls, so an unclassed
-    /// ordinary tool is decided inline again.
+    /// set): an unclassed ordinary tool is decided inline again; the stored
+    /// floor is still a connector call (Go `db.ConnectorCallTools`).
     func testEmptyNamesKeepOrdinaryToolsInline() throws {
         InboxListEntry.setConnectorCallToolNames([])
         XCTAssertTrue(try entry { $0.toolClass = nil }.canDecideInline)
-        XCTAssertTrue(try entry { $0.tool = "claude_ai_connector_call"; $0.toolClass = nil }.canDecideInline)
+        XCTAssertFalse(try entry { $0.tool = "claude_ai_connector_call"; $0.toolClass = nil }.canDecideInline)
+    }
+
+    /// The stored floor `claude_ai_connector_call` is a connector call with or
+    /// without names, as Go's `db.ConnectorCallTools` and ChatWire's
+    /// `ConnectorCallProposal.isConnectorCall` count it: an older tower's
+    /// failed row of it is never retried, a session-ended one is dismissed.
+    func testStoredFloorIsAConnectorCallWithoutNames() throws {
+        func floor(_ edit: @escaping (inout Approval) -> Void) throws -> InboxListEntry {
+            try entry { $0.tool = "claude_ai_connector_call"; $0.toolClass = nil; $0.status = "failed"; edit(&$0) }
+        }
+        let card = try Fix.approval("a5", folder: 1) { $0.tool = "claude_ai_connector_call"; $0.toolClass = nil }
+        XCTAssertTrue(InboxListEntry.isConnectorCall(try XCTUnwrap(card.approval)))
+        XCTAssertNil(try floor { $0.error = "stopped" }.nextStep)
+        XCTAssertEqual(try floor { $0.error = InboxListEntry.sessionEndedWhileRunning }.nextStep, "Dismiss")
+        InboxListEntry.setConnectorCallToolNames(["other_connector_call"])
+        XCTAssertTrue(InboxListEntry.isConnectorCall(try XCTUnwrap(card.approval)), "names only add to the floor")
     }
 
     func testNamesSetClassifyAnOldTowersRow() throws {

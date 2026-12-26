@@ -16,6 +16,21 @@ public enum WatchmanAutoMerge: String, CaseIterable, Hashable, Sendable {
     }
 }
 
+/// How often Watchman reports on a handed-over goal in its chat (`checkin_every`), in the menu's order.
+public enum WatchmanCheckinEvery: String, CaseIterable, Codable, Hashable, Sendable {
+    case off
+    case every1h = "1h"
+    case every2h = "2h"
+    case every3h = "3h"
+    case every4h = "4h"
+    case every6h = "6h"
+
+    /// A value this build does not know reads as `off`, as the tower reads it.
+    init(wire: String) {
+        self = Self(rawValue: wire) ?? .off
+    }
+}
+
 /// A command Watchman always leaves to the owner, in every project.
 public struct WatchmanLimit: Equatable, Identifiable, Sendable {
     public let id: Int64
@@ -44,6 +59,11 @@ public struct WatchmanSetup: Equatable, Sendable {
     /// Who approves the design, the spec and the plan; nil = the record does not carry them (an older tower), so
     /// nothing is shown or saved for them.
     public var reviews: WatchmanReviews?
+    /// How often Watchman reports on a goal; nil = the record does not carry it (an older tower), so the row is not
+    /// shown and nothing is saved for it.
+    public var checkinEvery: WatchmanCheckinEvery?
+    /// The project saved its own report interval.
+    public var isProjectCheckin: Bool
 
     public init(
         goal: String = "",
@@ -54,7 +74,9 @@ public struct WatchmanSetup: Equatable, Sendable {
         armed: Bool = false,
         limits: [WatchmanLimit] = [],
         learningLine: String = "",
-        reviews: WatchmanReviews? = nil
+        reviews: WatchmanReviews? = nil,
+        checkinEvery: WatchmanCheckinEvery? = nil,
+        isProjectCheckin: Bool = false
     ) {
         self.goal = goal
         self.autoMerge = autoMerge
@@ -65,10 +87,15 @@ public struct WatchmanSetup: Equatable, Sendable {
         self.limits = limits
         self.learningLine = learningLine
         self.reviews = reviews
+        self.checkinEvery = checkinEvery
+        self.isProjectCheckin = isProjectCheckin
     }
 
     /// The project's own merge value; nil while the default is in force.
     var ownMerge: WatchmanAutoMerge? { isProjectValue ? autoMerge : nil }
+
+    /// The project's own report interval; nil while the default is in force or the record does not carry it.
+    var ownCheckin: WatchmanCheckinEvery? { isProjectCheckin ? checkinEvery : nil }
 
     /// Throws when the record has no merge setting to show: a guessed one would misstate what Watchman may do.
     public static func decode(payload: Data) throws -> Self {
@@ -84,7 +111,9 @@ public struct WatchmanSetup: Equatable, Sendable {
             armed: wire.watchman.armed,
             limits: (wire.watchman.limits ?? []).map { WatchmanLimit(id: $0.id, pattern: $0.pattern) },
             learningLine: wire.watchman.learningLine ?? "",
-            reviews: wire.reviews
+            reviews: wire.reviews,
+            checkinEvery: wire.watchman.settings.checkinEvery.map { WatchmanCheckinEvery(wire: $0.value) },
+            isProjectCheckin: wire.watchman.settings.checkinEvery?.source == "project"
         )
     }
 
@@ -107,6 +136,7 @@ public struct WatchmanSetup: Equatable, Sendable {
             let reviewDesign: Setting?
             let reviewSpec: Setting?
             let reviewPlan: Setting?
+            let checkinEvery: Setting?
         }
 
         struct ReviewPreFill: Decodable {
@@ -149,7 +179,8 @@ public protocol WatchmanSetupReading: AnyObject {
 }
 
 /// `watchman_act` carrying `watchman.settings_set`. A nil `goal` leaves the goal alone; "" clears it. `settings`
-/// carries who approves, only the keys being saved, all in the same transaction as the merge value and the goal.
+/// carries who approves and the report interval, only the keys being saved, all in the same transaction as the merge
+/// value and the goal.
 public struct WatchmanSettingsSetParams: ActionParams {
     public static let actionKind = ActionKind.watchmanAct
     public static let commandName = "watchman.settings_set"
@@ -173,17 +204,20 @@ public struct WatchmanSettingsSetParams: ActionParams {
         }
     }
 
-    /// The review keys by name (`review_design`, …): a struct, so the relay coder's key conversion cannot rename them.
+    /// The keys by name (`review_design`, …, `checkin_every`): a struct, so the relay coder's key conversion cannot
+    /// rename them.
     public struct Settings: Codable, Hashable, Sendable {
         public let reviewDesign: WatchmanReviewer?
         public let reviewSpec: WatchmanReviewer?
         public let reviewPlan: WatchmanReviewer?
+        public let checkinEvery: WatchmanCheckinEvery?
 
-        init?(_ reviews: [WatchmanReviewDoc: WatchmanReviewer]) {
-            guard !reviews.isEmpty else { return nil }
+        init?(_ reviews: [WatchmanReviewDoc: WatchmanReviewer], checkinEvery: WatchmanCheckinEvery?) {
+            guard !reviews.isEmpty || checkinEvery != nil else { return nil }
             reviewDesign = reviews[.design]
             reviewSpec = reviews[.spec]
             reviewPlan = reviews[.plan]
+            self.checkinEvery = checkinEvery
         }
 
         var reviews: [WatchmanReviewDoc: WatchmanReviewer] {
@@ -196,13 +230,14 @@ public struct WatchmanSettingsSetParams: ActionParams {
         workbenchID: Int64,
         autoMerge: WatchmanAutoMerge?,
         reviews: [WatchmanReviewDoc: WatchmanReviewer] = [:],
+        checkinEvery: WatchmanCheckinEvery? = nil,
         goal: String?
     ) {
         command = Self.commandName
         params = Params(
             requestID: requestID, workbenchID: workbenchID,
             key: autoMerge == nil ? nil : Self.autoMergeKey, value: autoMerge?.rawValue, goal: goal,
-            settings: Settings(reviews)
+            settings: Settings(reviews, checkinEvery: checkinEvery)
         )
     }
 
@@ -218,4 +253,6 @@ public struct WatchmanSettingsSetParams: ActionParams {
     }
 
     var reviews: [WatchmanReviewDoc: WatchmanReviewer] { params.settings?.reviews ?? [:] }
+
+    var checkinEvery: WatchmanCheckinEvery? { params.settings?.checkinEvery }
 }

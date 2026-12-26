@@ -19,7 +19,7 @@ import (
 // submit, as the PROJ-12 guards pin.
 // Only keys whose effect on the prompt is certain keep it exact: printable
 // runes and a single-line bracketed paste add their runes, Backspace takes
-// one (Claude Code's profile only, ExactDraft), a submitting Return (a CR
+// one (under a profile with ExactDraft), a submitting Return (a CR
 // ending its write; Claude Code 2.1.331 submits `text\r` written at once)
 // empties it and Shift+Tab changes nothing. Everything else — cursor and
 // word-edit keys, Ctrl+U (in 2.1.331 it erases only the last screen row of a

@@ -8,15 +8,13 @@ import Foundation
 package protocol ChatArtifactWriting: AnyObject {
     func keep(conversationID: Int64, key: String, version: Int) async throws
     func unkeep(conversationID: Int64, key: String) async throws
-    /// The edited text of `version` as a new version.
-    func edit(conversationID: Int64, key: String, version: Int, content: String) async throws
+    /// The edited text of `version` as a new version; its number.
+    func edit(conversationID: Int64, key: String, version: Int, content: String) async throws -> Int
     /// A new comment on `version`; its id.
     func addComment(conversationID: Int64, key: String, version: Int, anchor: CommentAnchor, body: String) async throws
         -> Int64
     func deleteComment(conversationID: Int64, id: Int64) async throws
     func resolveComment(conversationID: Int64, id: Int64) async throws
-    /// The panel's re-anchoring plan for `version`: comments found on it, and comments whose quote is gone.
-    func reanchor(conversationID: Int64, key: String, version: Int, moved: [Int64], lost: [Int64]) async throws
 }
 
 /// An `artifact_manage` the engine refused.
@@ -52,9 +50,9 @@ package final class ChatArtifactWriter: ChatArtifactWriting {
         _ = try await apply(ChatArtifactRequest(op: .unkeep, conversationID: conversationID, key: key))
     }
 
-    package func edit(conversationID: Int64, key: String, version: Int, content: String) async throws {
-        _ = try await apply(ChatArtifactRequest(op: .edit, conversationID: conversationID, key: key, version: version,
-                                                content: content))
+    package func edit(conversationID: Int64, key: String, version: Int, content: String) async throws -> Int {
+        Int(try await apply(ChatArtifactRequest(op: .edit, conversationID: conversationID, key: key, version: version,
+                                                content: content)))
     }
 
     package func addComment(
@@ -72,11 +70,6 @@ package final class ChatArtifactWriter: ChatArtifactWriting {
 
     package func resolveComment(conversationID: Int64, id: Int64) async throws {
         _ = try await apply(ChatArtifactRequest(op: .commentResolve, conversationID: conversationID, commentID: id))
-    }
-
-    package func reanchor(conversationID: Int64, key: String, version: Int, moved: [Int64], lost: [Int64]) async throws {
-        _ = try await apply(ChatArtifactRequest(op: .commentReanchor, conversationID: conversationID, key: key,
-                                                version: version, moved: moved, lost: lost))
     }
 
     /// The written row's id (0 when the op writes none).

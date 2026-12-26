@@ -22,6 +22,22 @@ final class WatchmanJournalViewModel {
         /// Queued items waiting for their workbench's learning to end, by
         /// workbench id (`WatchmanJournalQueries.waitingForLearningByWorkbench`).
         var waitingForLearning: [Int64: Int] = [:]
+        /// The merges that wait for the owner (`WatchmanJournalQueries.ownerMerges`), read with the nights.
+        var merges: [WatchmanOwnerMerge] = []
+    }
+
+    /// One entry of every Waiting for you: a merge that waits for the owner,
+    /// or a night's card.
+    enum WaitingEntry: Identifiable, Equatable {
+        case merge(WatchmanOwnerMerge)
+        case card(Card)
+
+        var id: String {
+            switch self {
+            case .merge(let merge): "merge-\(merge.itemID)"
+            case .card(let card): "card-\(card.id)"
+            }
+        }
     }
 
     enum Phase: Equatable { case loading, empty, failed, journal }
@@ -69,6 +85,8 @@ final class WatchmanJournalViewModel {
         /// Its Undo is under way (the press and the reread after it): the
         /// button is off, so a second click sends nothing.
         var undoing = false
+        /// A stopped command the owner can answer here; nil on every other card.
+        var stop: WatchmanBlockDesk.Card?
     }
 
     /// A one-line decision (sure) or a check nobody ran.
@@ -131,7 +149,9 @@ final class WatchmanJournalViewModel {
     /// into a session (`SessionLineDelivery`, PROJ-12) and reports a held
     /// line's later tries; `startSession` starts a new session with the
     /// line as its first instruction (the target's start path, never armed)
-    /// and returns its id; `open` puts a workbench pane on screen.
+    /// and returns its id; `open` puts a workbench pane on screen; `merged`
+    /// sends a merge card's I merged it / Check again / Settle anyway
+    /// (`watchman.merged`; `anyway` settles on the owner's word).
     struct Actions {
         var write: @Sendable (WatchmanFeedbackWrite) async throws -> Bool
         var undo: @Sendable (_ item: WatchmanItem) async throws -> Bool
@@ -140,6 +160,8 @@ final class WatchmanJournalViewModel {
                                  _ onHeld: @escaping (SessionLineDelivery.HeldEvent) -> Void) async -> SessionLineDelivery.Delivery
         var startSession: @MainActor (_ item: WatchmanItem, _ line: String) async throws -> Int64
         var open: @MainActor (WorkbenchRoute) -> Void
+        /// Start the agent again on a stop whose session ended: the board's Work on It for its task.
+        var startAgain: @MainActor (_ item: WatchmanItem) async -> String? = { _ in nil }
         /// The courier's (#2732 H1–H3): the launch's reattach of the session host's runs is done
         /// (`SessionLineDelivery.hostRunsSettled`); the phones that may type into sessions now (PROJ-16's grant, by
         /// hub device id); and its line into a live session — never the clipboard, never a new session, and a held
@@ -157,6 +179,9 @@ final class WatchmanJournalViewModel {
         /// The session's current run (`TerminalCenter.runs`); nil = none. A line held in one run never goes into
         /// another (PROJ-16's held-line rule, #2732 J3).
         var sessionRun: @MainActor (_ sessionID: Int64) -> Int? = { _ in nil }
+        var merged: @Sendable (_ itemID: Int64, _ anyway: Bool) async throws -> Void = { _, _ in
+            throw WatchmanCorrectionError(reason: "the journal is read-only here")
+        }
 
         /// Nothing reachable (the design shots): every write and send fails.
         static var none: Self {
@@ -196,6 +221,8 @@ final class WatchmanJournalViewModel {
         let sureLines: [Line]
         /// Items the owner answered before the twin: lines, never counted.
         let ownerFirst: [Line]
+        /// Stopped commands and what became of them: lines, never counted.
+        let commands: [Line]
         let decidedCount: Int
         let decidedSummary: String
         let checks: [Line]
@@ -209,7 +236,7 @@ final class WatchmanJournalViewModel {
 
     private(set) var phase: Phase = .loading
     private(set) var snapshot = Snapshot(nights: [], deciding: [])
-    /// The night the pane shows; nil = the newest.
+    /// The night the pane shows; nil = the newest with more than commands.
     var selectedNight: Date?
     /// The workbench the journal is narrowed to; nil = all.
     var scope: Int64?
@@ -229,8 +256,8 @@ final class WatchmanJournalViewModel {
     /// An OK or Mark done that could not be saved.
     private(set) var actionError: String?
     /// Corrections sent (or not) this run, by item id — the app's store, so
-    /// a console closed and reopened mid-send (or the Inbox's journal) sees
-    /// Sending, not Not sent with a second Retry.
+    /// a journal closed and reopened mid-send (or a session's Watchman view)
+    /// sees Sending, not Not sent with a second Retry.
     private(set) var sends: [Int64: Send] {
         get { correctionSends.states }
         set { correctionSends.states = newValue }
@@ -248,19 +275,59 @@ final class WatchmanJournalViewModel {
     @ObservationIgnored private var undoReads: [Int64: Int] = [:]
     /// Items whose Undo is off: pressed, and no snapshot read since the write applied.
     private(set) var undoing: Set<Int64> = []
+    /// Decisions OK'd here: judged from the press on, before the reread shows it. A refused or failed save takes
+    /// the id out; a stored OK is never taken back, so it stays.
+    private var okPressed: Set<Int64> = []
+    /// Items whose Mark done is under way: the button is off meanwhile. A reread overtaken by a newer one can give
+    /// it back a moment before the item leaves; a press then writes nothing.
+    private(set) var markingDone: Set<Int64> = []
     @ObservationIgnored private let actions: Actions
+    /// Allow and Don't allow… on a stopped command (`WatchmanCenter.blocks`); nil: its row has no buttons.
+    var blocks: WatchmanBlockDesk?
+    /// Go's question for each of these stops (`WatchmanCenter.stopQuestions`); nil = not read.
+    @ObservationIgnored var readStopQuestions: (_ items: [Int64]) async -> [Int64: WatchmanBlock]? = { _ in nil }
+    /// Go's question for a stop, and the row it was read for: it says nothing about a row that changed since.
+    private var stopQuestions: [Int64: (row: StopRow, block: WatchmanBlock)] = [:]
+    /// The last read of Go's questions failed: the journal's next read tries it again.
+    @ObservationIgnored private var stopQuestionsFailed = false
+    private var stopReadTries = 0
 
     /// Reads the nights of one session, or of all.
     @ObservationIgnored private let read: @Sendable (_ session: Int64?) async throws -> Snapshot
     /// Decisions a session's Watchman view shows, which the nights read here
     /// may lack (older than `nightLimit`, or outside the filter).
     @ObservationIgnored private var known: [Int64: WatchmanItem] = [:]
+    /// The items whose agent did not start: their rows may leave the list.
+    @ObservationIgnored private var starting: [Int64: WatchmanItem] = [:]
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let calendar: Calendar
     @ObservationIgnored private let pool: DatabasePool?
     @ObservationIgnored private let tick: @Sendable (Duration) async -> Void
-    /// Bumped by every read: an older reply never overwrites a newer one.
-    @ObservationIgnored private var readToken = 0
+    /// Bumped by every read, and by a new session filter: an older reply
+    /// never overwrites a newer one. Readable for tests only.
+    @ObservationIgnored private(set) var readToken = 0
+    /// Reads that are out, and who waits for one to end (`reread`).
+    @ObservationIgnored private(set) var loads = 0
+    @ObservationIgnored private var loadWaiters: [CheckedContinuation<Void, Never>] = []
+    /// The read behind the snapshot on screen, nil while none has applied:
+    /// its token (`readToken`'s numbering; a merge press trusts the snapshot
+    /// only once a read started after it did) and its session filter (nil =
+    /// every session; a read for another session lacks a merge only because
+    /// it is out of scope). `filter` clears it with the snapshot.
+    @ObservationIgnored private var applied: (token: Int, session: Int64?)?
+
+    /// The applied read saw every merge a press under `pressSession` saw: an
+    /// All read covers any session, a session's read only its own; no read
+    /// covers nothing.
+    private func appliedReadCovers(_ pressSession: Int64?) -> Bool {
+        guard let applied else { return false }
+        return applied.session == nil || applied.session == pressSession
+    }
+    /// The merge whose failed press `actionError` holds, and the session
+    /// filter it was pressed under: a read under that filter that no longer
+    /// lists it clears the line (it was settled elsewhere). The line shows on
+    /// that merge's card (`mergeError`), never on the journal's line.
+    private var mergeErrorItem: (id: Int64, session: Int64?)?
     /// Corrections stored this run, by item id (Retry's text before the
     /// reread has it).
     @ObservationIgnored private var storedCorrections: [Int64: String] = [:]
@@ -329,7 +396,8 @@ final class WatchmanJournalViewModel {
                 let ids = Set(nights.flatMap { $0.items.flatMap(\.precedentIDs) })
                 return Snapshot(nights: nights, deciding: try WatchmanJournalQueries.liveDeciding(db),
                                 precedents: try WatchmanJournalQueries.precedentTitles(db, ids: ids),
-                                waitingForLearning: try WatchmanJournalQueries.waitingForLearningByWorkbench(db))
+                                waitingForLearning: try WatchmanJournalQueries.waitingForLearningByWorkbench(db),
+                                merges: try WatchmanJournalQueries.ownerMerges(db, workbench: nil, session: session))
             }
         }, calendar: calendar, pool: pool, actions: actions, correctionSends: correctionSends, readUnsent: readUnsent)
     }
@@ -337,21 +405,109 @@ final class WatchmanJournalViewModel {
     // MARK: - Reads
 
     func load() async {
+        loads += 1
+        defer {
+            loads -= 1
+            let waiters = loadWaiters
+            loadWaiters = []
+            waiters.forEach { $0.resume() }
+        }
         readToken += 1
         let token = readToken
+        let readSession = session?.id
         let result: Result<Snapshot, Error>
         do {
-            result = .success(try await read(session?.id))
+            result = .success(try await read(readSession))
         } catch {
             result = .failure(error)
         }
         guard token == readToken else { return }
         if case .failure(let error) = result, error is CancellationError { return }
+        if case .success = result {
+            applied = (token, readSession)
+            if stopQuestionsFailed {
+                stopQuestionsFailed = false
+                stopReadTries += 1
+            }
+        }
         apply(result)
         if case .success = result, !undoReads.isEmpty {
             undoReads = undoReads.filter { token < $0.value }
             undoing = Set(undoReads.keys)
         }
+    }
+
+    /// Reads after a press on a stopped command; the line of a failed read, nil once a read that began after the
+    /// press is on screen.
+    func reread() async -> String? {
+        let wanted = readToken + 1
+        await load()
+        // A newer read may have overtaken this one, which says nothing by itself: that one began after the press too.
+        while (applied?.token ?? 0) < wanted, loads > 0 { await withCheckedContinuation { loadWaiters.append($0) } }
+        return (applied?.token ?? 0) >= wanted ? nil : WatchmanJournalCopy.readFailed
+    }
+
+    /// What a stop's question depends on; a renamed session or a new place is no other question.
+    private struct StopRow: Equatable, Hashable {
+        let id: Int64
+        let target: Int64
+        let text: String
+        let pull: String
+        let ended: Bool
+
+        init(_ item: WatchmanItem) {
+            (id, target, text) = (item.id, item.targetID, item.guardText)
+            (pull, ended) = (item.mergePR, item.sessionEnded)
+        }
+    }
+
+    /// Changes when Go's questions are to be read: a stop on screen changed, or the last read of them failed and the
+    /// journal was read again since.
+    var stopsToRead: AnyHashable { [AnyHashable(stopReadTries), AnyHashable(openStops.map(StopRow.init))] }
+
+    /// The stopped commands on screen the owner can answer.
+    var openStops: [WatchmanItem] {
+        blocks == nil ? [] : (shownNight?.waiting ?? []).filter { WatchmanBlock(stopped: $0) != nil }
+    }
+
+    /// Reads Go's questions for the stops on screen, so a row asks what the panel asks.
+    func loadStopQuestions() async {
+        let stops = openStops
+        guard !stops.isEmpty else { return }
+        let read = await readStopQuestions(stops.map(\.id))
+        guard !Task.isCancelled else { return }
+        guard let read else {
+            stopQuestionsFailed = true
+            return
+        }
+        stopQuestions = Dictionary(stops.compactMap { item in read[item.id].map { (item.id, (StopRow(item), $0)) } }) { $1 }
+    }
+
+    /// What a stopped command's row asks: Go's question once read for the row as it is, else the general one.
+    private func stop(_ item: WatchmanItem) -> WatchmanBlockDesk.Card? {
+        guard blocks != nil, let general = WatchmanBlock(stopped: item) else { return nil }
+        let read = stopQuestions[item.id].flatMap { $0.row == StopRow(item) ? $0.block : nil }
+        let block = read ?? general
+        return .init(block: item.targetID > 0 ? block : block.withoutStartAgain(), target: item.targetID, inJournal: true)
+    }
+
+    /// Decide could not read its item, so the journal opened whole; nil: it opened at the item.
+    func opened(failure: String?) {
+        actionError = failure
+        mergeErrorItem = nil
+    }
+
+    /// Puts `item`'s night on screen.
+    func show(night item: WatchmanItem) { selectedNight = WatchmanNight.start(of: item.createdAt, calendar: calendar) }
+
+    /// Start the agent again on a stopped command's row, or from the notice of one that is gone by now; why nobody
+    /// started.
+    func startAgain(_ itemID: Int64) async -> String? {
+        guard let item = item(itemID) ?? starting[itemID] else { return Self.workbenchesNotLoaded }
+        starting[itemID] = item
+        let line = await actions.startAgain(item)
+        if line == nil { starting[itemID] = nil }
+        return line
     }
 
     /// Takes one read's outcome. A failure while a night is on screen
@@ -360,8 +516,16 @@ final class WatchmanJournalViewModel {
         switch result {
         case .success(let next):
             snapshot = next
+            if let error = mergeErrorItem, appliedReadCovers(error.session),
+               !next.merges.contains(where: { $0.itemID == error.id }) {
+                actionError = nil
+                mergeErrorItem = nil
+            }
+            // A workbench gone from the read (its last merge settled) is no
+            // scope any more: the journal shows every workbench again.
+            if let scope, !scopeOptions.contains(where: { $0.id == scope }) { self.scope = nil }
             pruneKnown()
-            phase = next.nights.isEmpty ? .empty : .journal
+            phase = next.nights.isEmpty && next.merges.isEmpty ? .empty : .journal
         case .failure(let error):
             NSLog("WatchmanJournal: reading the journal: %@", error.localizedDescription)
             if phase != .journal { phase = .failed }
@@ -462,7 +626,11 @@ final class WatchmanJournalViewModel {
         scope = nil
         selectedNight = nil
         snapshot = Snapshot(nights: [], deciding: [])
+        applied = nil
         phase = .loading
+        // A read for the old filter still out is dropped now, even before
+        // the new read starts.
+        readToken += 1
         Task { await load() }
     }
 
@@ -480,11 +648,14 @@ final class WatchmanJournalViewModel {
         return scope.flatMap { id in scopeOptions.first { $0.id == id }?.name } ?? WatchmanJournalCopy.scopeAll
     }
 
-    /// Every workbench with an item in the nights read, by name.
+    /// Every workbench with an item in the nights read or a merge that
+    /// waits (a merge has no night limit), by name.
     var scopeOptions: [(id: Int64, name: String)] {
         var names: [Int64: String] = [:]
-        for item in snapshot.nights.flatMap(\.items) where names[item.workbenchID] == nil {
-            names[item.workbenchID] = item.workbenchName.isEmpty ? "#\(item.workbenchID)" : item.workbenchName
+        let entries = snapshot.nights.flatMap(\.items).map { ($0.workbenchID, $0.workbenchName) }
+            + snapshot.merges.map { ($0.workbenchID, $0.workbenchName) }
+        for (id, name) in entries where names[id] == nil {
+            names[id] = name.isEmpty ? "#\(id)" : name
         }
         return names.map { (id: $0.key, name: $0.value) }.sorted { $0.name < $1.name }
     }
@@ -496,11 +667,30 @@ final class WatchmanJournalViewModel {
         snapshot.nights.map { $0.scoped(to: scope) }.filter { !$0.items.isEmpty }
     }
 
-    /// Every Waiting for you card of the nights in scope, newest night
-    /// first: the Inbox's Watchman entry after the journal moved to the
-    /// project console (spec 2026-12-09 §4.4).
-    var allWaiting: [Card] {
-        nights.flatMap { $0.waiting.map(waitingCard) }
+    /// The journal's action line: a failed merge press shows on its own card
+    /// instead (`mergeError`), so a scope without that card never shows it.
+    var journalActionError: String? { mergeErrorItem == nil ? actionError : nil }
+
+    /// A failed merge press's line and its merge: only that card shows it,
+    /// and only while it is in scope (an out-of-scope card is not drawn).
+    var mergeError: (itemID: Int64, line: String)? {
+        guard let item = mergeErrorItem, let actionError else { return nil }
+        return (item.id, actionError)
+    }
+
+    /// Merge cards name their workbench while the journal shows every
+    /// workbench; a workbench scope or a session filter already names it.
+    var mergesNameTheirWorkbench: Bool { scope == nil && session == nil }
+
+    /// The merges that wait for the owner in scope, oldest first.
+    var merges: [WatchmanOwnerMerge] {
+        snapshot.merges.filter { scope == nil || $0.workbenchID == scope }
+    }
+
+    /// Everything that waits for the owner in scope: the merges first, then
+    /// every night's Waiting for you cards, newest night first.
+    var allWaiting: [WaitingEntry] {
+        merges.map(WaitingEntry.merge) + nights.flatMap { $0.waiting.map { WaitingEntry.card(waitingCard($0)) } }
     }
 
     var nightRows: [NightRow] {
@@ -534,6 +724,7 @@ final class WatchmanJournalViewModel {
             decided: unsure.map(decidedCard),
             sureLines: sure.map(sureLine),
             ownerFirst: night.ownerFirst.map(ownerFirstLine),
+            commands: night.commands.map(commandLine),
             decidedCount: night.decided.count,
             decidedSummary: WatchmanJournalCopy.decidedSummary(unsure: night.decided.filter(\.unsure).count,
                                                                sure: night.decided.filter { !$0.unsure }.count),
@@ -546,20 +737,60 @@ final class WatchmanJournalViewModel {
     /// OK: the twin's decision stands and becomes a precedent (WATCHMAN-03).
     /// Returns this press's failure (nil = saved), for a caller that shows
     /// it under the item: `actionError` is the last press's, whichever item.
+    /// An OK refused because the decision was judged elsewhere is a failure
+    /// too. A press on one already OK'd is ignored (nil).
     @discardableResult
     func ok(_ itemID: Int64) async -> String? {
-        await save(.ok(itemID))
+        guard okPressed.insert(itemID).inserted else { return nil }
+        let write = actions.write
+        let error = await save(notWritten: WatchmanJournalCopy.judgedElsewhere) { try await write(.ok(itemID)) }.error
+        if error != nil { okPressed.remove(itemID) }
+        return error
     }
 
     /// Mark done on a check nobody ran (it was run), or on a waiting item
     /// (the owner dealt with it): either leaves its list.
-    /// Returns the failed write's line; nil when it saved.
+    /// Returns the failed write's line; nil when it saved, or when the press
+    /// was ignored because one is under way.
     @discardableResult
     func markDone(_ itemID: Int64) async -> String? {
+        guard markingDone.insert(itemID).inserted else { return nil }
+        defer { markingDone.remove(itemID) }
         // Every Waiting for you item (parked, handed, a failed handover start)
         // is cleared with owner_done_at; only a check takes check_done_at.
         let waiting = item(itemID).map { $0.isWaitingKind || $0.hasFailedStep } == true
         return await save(waiting ? .ownerDone(itemID) : .checkDone(itemID))
+    }
+
+    /// A merge card's I merged it / Check again (`anyway` false: Go checks
+    /// the base) or Settle anyway (true), through `watchman.merged`. Every
+    /// press rereads: a merge settled elsewhere (the phone, Go — whose late
+    /// tap Go refuses as changed) leaves quietly; a failure is the action
+    /// line unless a read started after the press shows the card gone (a
+    /// superseded or failed reread proves nothing, so the line stays; the
+    /// next read that drops the card clears it).
+    func merged(itemID: Int64, anyway: Bool) async {
+        actionError = nil
+        mergeErrorItem = nil
+        // A read that starts once the press is under way is fresh: one that
+        // applies while the request is in flight and shows the card gone counts.
+        let pressRead = readToken + 1
+        let pressSession = session?.id
+        var line: String?
+        do {
+            try await actions.merged(itemID, anyway)
+        } catch {
+            NSLog("WatchmanJournal: settling merge %lld: %@", itemID, error.localizedDescription)
+            line = Self.reason(error)
+        }
+        await load()
+        guard let line else { return }
+        // Fresh only for a read that covers the press's session filter:
+        // another session's read misses the merge because it is out of scope.
+        let fresh = (applied?.token ?? 0) >= pressRead && appliedReadCovers(pressSession)
+        if fresh && !snapshot.merges.contains(where: { $0.itemID == itemID }) { return }
+        actionError = line
+        mergeErrorItem = (itemID, pressSession)
     }
 
     /// Undo: reopens a task Watchman closed, through Go. A close that no
@@ -805,6 +1036,10 @@ final class WatchmanJournalViewModel {
             await courierFailed(item.id, WatchmanJournalCopy.noPaste)
         case .noSession:
             await courierFailed(item.id, WatchmanJournalCopy.sessionNotRunning)
+        case .unknown:
+            // A correction always pastes (`LineKey.goesNative`); an unconfirmed line is a cut-off one: never
+            // stamped sent, never sent again (P25).
+            await courierFailed(item.id, WatchmanJournalCopy.cutOff(item.sessionID))
         }
     }
 
@@ -888,16 +1123,23 @@ final class WatchmanJournalViewModel {
         notWritten: String? = nil, beforeReread: () -> Void = {}, _ write: () async throws -> Bool
     ) async -> (landed: Bool, error: String?) {
         actionError = nil
+        mergeErrorItem = nil
         var line: String?
         do {
             if try await write() == false, let notWritten { line = notWritten }
         } catch {
             NSLog("WatchmanJournal: saving feedback: %@", error.localizedDescription)
             line = WatchmanJournalCopy.saveFailed(Self.reason(error))
+            // This write's line now: a merge failure that landed meanwhile
+            // must not let a read that drops its merge clear it.
             actionError = line
+            mergeErrorItem = nil
             return (false, line)
         }
-        if let line { actionError = line }
+        if let line {
+            actionError = line
+            mergeErrorItem = nil
+        }
         beforeReread()
         await load()
         return (true, line)
@@ -907,7 +1149,7 @@ final class WatchmanJournalViewModel {
     private func deliver(_ item: WatchmanItem, text: String) async {
         let line = WatchmanJournalCopy.correctionLine(item, text: text)
         if item.sessionID > 0 {
-            // The held line may go after this journal is gone (its console
+            // The held line may go after this journal is gone (its screen
             // closed): the app's store and the write are held, not the journal.
             let store = correctionSends
             let write = actions.write
@@ -958,13 +1200,15 @@ final class WatchmanJournalViewModel {
 
     /// A held correction was tried again — into the app's store, so a
     /// journal opened later reads Sent (or Not sent with Retry), never a
-    /// Held left over from a console that closed.
+    /// Held left over from a screen that closed.
     private static func heldLineTried(
         _ event: SessionLineDelivery.HeldEvent,
         item: WatchmanItem,
         store: WatchmanCorrectionSends,
         write: @escaping @Sendable (WatchmanFeedbackWrite) async throws -> Bool
     ) {
+        // Not on a permission prompt anybody can see: only that it waits.
+        if event == .eventsLost { store.states[item.id] = .done(WatchmanJournalCopy.waitingForSession(item.sessionID)) }
         guard case let .tried(delivery) = event else { return }
         if let sent = sentText(delivery, sessionID: item.sessionID) {
             store.states[item.id] = .done(sent)
@@ -1000,7 +1244,7 @@ final class WatchmanJournalViewModel {
         case .typed: WatchmanJournalCopy.typedIntoSession(sessionID)
         case .copied: WatchmanJournalCopy.copiedForSession(sessionID)
         case .held, .queued: WatchmanJournalCopy.heldForSession(sessionID)
-        case .noSession: nil
+        case .noSession, .unknown: nil
         }
     }
 
@@ -1017,40 +1261,12 @@ final class WatchmanJournalViewModel {
         case let .unsupportedAgent(kind): "this version cannot start a \(kind) session"
         case .cleaningUp: "the session is being deleted"
         case .closingElsewhere: "the session is being closed from the iPhone"
-        case .closedElsewhere: "the session was closed from the iPhone"
+        case .closedElsewhere: "the session was closed"
         }
     }
 
     private static func reason(_ error: Error) -> String {
         (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-    }
-
-    /// A twin item as the project console's session group draws it (spec
-    /// 2026-12-09 §4.2): the decided card's OK / Correct…, the correction's
-    /// delivery (with Retry) and a relevance close's Undo.
-    struct FeedState: Equatable {
-        /// OK / Correct… are offered: an unsure decision nobody judged yet.
-        var canJudge = false
-        var unsure = false
-        var feedbackLine: String?
-        var sendLine: String?
-        var sendFailed = false
-        var canUndo = false
-        var undoing = false
-        /// Mark done is offered: a check Watchman passed on that nobody ran.
-        var canMarkDone = false
-    }
-
-    /// The item's feed state; nil when the journal does not hold the item.
-    func feedState(_ itemID: Int64) -> FeedState? {
-        guard let item = item(itemID) else { return nil }
-        let card = decidedCard(item)
-        return FeedState(
-            canJudge: item.unsure && card.canJudge
-                && WatchmanTwinDecision.isDecision(state: item.state, kind: item.kind, outcome: item.outcome),
-            unsure: item.unsure, feedbackLine: card.feedbackLine,
-            sendLine: card.sendLine, sendFailed: card.sendFailed, canUndo: card.canUndo, undoing: card.undoing,
-            canMarkDone: item.isCheckNobodyRan)
     }
 
     /// An item of the nights read, one being decided, or one a session's view shows.
@@ -1062,7 +1278,7 @@ final class WatchmanJournalViewModel {
 
     private var shownNight: WatchmanNight? {
         let nights = nights
-        return nights.first { $0.date == selectedNight } ?? nights.first
+        return nights.first { $0.date == selectedNight } ?? nights.first { !$0.hasOnlyCommands } ?? nights.first
     }
 
     /// "Waiting for learning (42%): 3 questions" over the workbenches in
@@ -1104,6 +1320,11 @@ final class WatchmanJournalViewModel {
              icon: item.outcome == "superseded" ? Self.supersededIcon : nil)
     }
 
+    private func commandLine(_ item: WatchmanItem) -> Line {
+        Line(id: item.id, title: WatchmanJournalCopy.question(item), note: WatchmanJournalCopy.commandNote(item),
+             meta: WatchmanJournalCopy.place(item, calendar: calendar))
+    }
+
     private func checkLine(_ item: WatchmanItem) -> Line {
         Line(id: item.id, title: WatchmanJournalCopy.question(item), note: WatchmanJournalCopy.checkLine,
              meta: WatchmanJournalCopy.place(item, calendar: calendar), canMarkDone: true)
@@ -1111,11 +1332,12 @@ final class WatchmanJournalViewModel {
 
     private func waitingCard(_ item: WatchmanItem) -> Card {
         if item.isStall { return stallCard(item) }
+        let stop = stop(item)
         return Card(id: item.id, place: WatchmanJournalCopy.place(item, calendar: calendar),
                     question: WatchmanJournalCopy.question(item), badge: nil,
                     reason: WatchmanJournalCopy.waitingReason(item), choice: nil, rationale: nil, precedents: [],
                     meta: WatchmanJournalCopy.meta(item), outcome: nil, handed: item.outcome == "handed",
-                    canOpen: item.sessionID > 0 && item.sessionExists, canMarkDone: true)
+                    canOpen: item.sessionID > 0 && item.sessionExists, canMarkDone: stop == nil, stop: stop)
     }
 
     /// A stalled session: titled by the session, the stored reason, Open
@@ -1138,7 +1360,8 @@ final class WatchmanJournalViewModel {
              rationale: item.rationale.isEmpty ? nil : item.rationale,
              precedents: item.precedentIDs.compactMap { snapshot.precedents[$0] },
              meta: WatchmanJournalCopy.meta(item), outcome: WatchmanJournalCopy.outcome(item), handed: false,
-             canJudge: item.feedback.isEmpty && !item.isAutofinish, feedbackLine: feedbackLine(item), sendLine: sendLine(item),
+             canJudge: item.feedback.isEmpty && !item.isAutofinish && !okPressed.contains(item.id),
+             feedbackLine: feedbackLine(item), sendLine: sendLine(item),
              sendFailed: sendState(item).map { if case .failed = $0 { true } else { false } } ?? false,
              canOpen: startedSessions[item.id] != nil || (item.sessionID > 0 && item.sessionExists),
              canUndo: item.canUndo, undoing: undoing.contains(item.id))
@@ -1149,7 +1372,7 @@ final class WatchmanJournalViewModel {
         switch item.feedback {
         case "ok": return WatchmanJournalCopy.okGiven
         case "corrected": return WatchmanJournalCopy.corrected(item.feedbackText)
-        default: return nil
+        default: return okPressed.contains(item.id) ? WatchmanJournalCopy.okGiven : nil
         }
     }
 
@@ -1162,8 +1385,8 @@ final class WatchmanJournalViewModel {
     }
 }
 
-/// Corrections on their way, app-wide (#2731): every journal instance — the
-/// Inbox's and each project console's — reads and writes this one store, so
+/// Corrections on their way, app-wide (#2731): every journal instance and
+/// each session's Watchman view read and write this one store, so
 /// a send outlives the screen that started it and Retry is offered only
 /// once it failed.
 @MainActor @Observable

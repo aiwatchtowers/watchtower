@@ -14,6 +14,10 @@ var ErrParentOtherBoard = errors.New("a parent and its child must be on the same
 // its descendants (board #186).
 var ErrParentCycle = errors.New("a target cannot be nested under itself or its own sub-target")
 
+// ErrNotPersonalTarget is returned when a personal-board operation meets a
+// target that lives on a workbench board (project_id set).
+var ErrNotPersonalTarget = errors.New("not a personal target")
+
 func boardName(workbenchID sql.NullInt64) string {
 	if !workbenchID.Valid {
 		return "the personal board"
@@ -90,6 +94,47 @@ func checkParentCycle(q targetsQuerier, id int64, parentID sql.NullInt64) error 
 	}
 	if cycle {
 		return fmt.Errorf("target #%d under #%d: %w", id, parentID.Int64, ErrParentCycle)
+	}
+	return nil
+}
+
+// checkPersonalTarget refuses id when it is missing (sql.ErrNoRows) or lives
+// on a workbench board (ErrNotPersonalTarget).
+func checkPersonalTarget(q targetsQuerier, id int64) error {
+	var workbenchID sql.NullInt64
+	err := q.QueryRow(`SELECT project_id FROM targets WHERE id = ?`, id).Scan(&workbenchID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return fmt.Errorf("target #%d does not exist: %w", id, err)
+	case err != nil:
+		return fmt.Errorf("checking target #%d: %w", id, err)
+	case workbenchID.Valid:
+		return fmt.Errorf("target #%d is on a workbench board: %w", id, ErrNotPersonalTarget)
+	}
+	return nil
+}
+
+// reparentTargetOn sets id's parent_id to parent and recomputes the old and
+// the new parent's progress on q; an unchanged parent writes nothing. The
+// caller has already validated the board and the cycle rules.
+func reparentTargetOn(q targetsQuerier, id int64, parent sql.NullInt64) error {
+	var oldParent sql.NullInt64
+	if err := q.QueryRow(`SELECT parent_id FROM targets WHERE id = ?`, id).Scan(&oldParent); err != nil {
+		return fmt.Errorf("loading target %d's parent: %w", id, err)
+	}
+	if parent == oldParent {
+		return nil
+	}
+	if _, err := q.Exec(`UPDATE targets SET parent_id = ?,
+		updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?`, parent, id); err != nil {
+		return fmt.Errorf("moving target %d: %w", id, err)
+	}
+	for _, p := range []sql.NullInt64{oldParent, parent} {
+		if p.Valid {
+			if err := recomputeParentProgressOn(q, p.Int64); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

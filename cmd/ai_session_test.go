@@ -88,7 +88,7 @@ func TestAISession_PromptOptionsMemoryChatGate(t *testing.T) {
 		cfg := &config.Config{ActiveWorkspace: "ws"}
 		cfg.Memory.Enabled = c.enabled
 		cfg.Memory.Surfaces.Chat = c.chat
-		o := sessionPromptOptions(cfg, "target", 4, now, chat.ClaudeAIPrompt{})
+		o := sessionPromptOptions(cfg, "target", 4, now, chat.ClaudeAIPrompt{}, nil)
 		assert.Equal(t, c.want, o.MemoryChat, "enabled=%v chat=%v", c.enabled, c.chat)
 		assert.Equal(t, "target", o.Surface)
 		assert.Equal(t, int64(4), o.ProjectID)
@@ -105,7 +105,7 @@ func TestAISession_PromptOptionsWebSearchFollowsCapability(t *testing.T) {
 	for p, want := range map[string]bool{"": true, "claude": true, "codex": true, "ollama": false} {
 		cfg := &config.Config{ActiveWorkspace: "ws"}
 		cfg.AI.Provider = p
-		assert.Equal(t, want, sessionPromptOptions(cfg, "main", 0, time.Now(), chat.ClaudeAIPrompt{}).WebSearch, "provider %q", p)
+		assert.Equal(t, want, sessionPromptOptions(cfg, "main", 0, time.Now(), chat.ClaudeAIPrompt{}, nil).WebSearch, "provider %q", p)
 	}
 }
 
@@ -313,7 +313,7 @@ func TestCodexTurn_WebSearchFlagMatchesPrompt(t *testing.T) {
 		c, err := codexSessionClient(sessionWiring{cfg: cfg, database: database, dbPath: dbPath, model: "m",
 			mcpArgs: sessionMCPArgs(surface, conv, filepath.Join(t.TempDir(), "turn"), 0)})
 		require.NoError(t, err)
-		require.True(t, sessionPromptOptions(cfg, surface, 0, time.Now(), chat.ClaudeAIPrompt{}).WebSearch, surface)
+		require.True(t, sessionPromptOptions(cfg, surface, 0, time.Now(), chat.ClaudeAIPrompt{}, nil).WebSearch, surface)
 		assert.Equal(t, []string{`web_search="cached"`}, webSearchValues(c.ArgsForTest("sys", "msg")), surface)
 	}
 }
@@ -375,7 +375,7 @@ func TestCodexAgentClient_WebSearchOff(t *testing.T) {
 func TestCodexSessionPrompt_HasTheWebSearchRules(t *testing.T) {
 	cfg := &config.Config{ActiveWorkspace: "ws", AI: config.AIConfig{Provider: "codex"}}
 	got, err := chat.BuildSystemPrompt(context.Background(), db.OpenTestDB(t), cfg,
-		sessionPromptOptions(cfg, "main", 0, time.Now(), chat.ClaudeAIPrompt{}))
+		sessionPromptOptions(cfg, "main", 0, time.Now(), chat.ClaudeAIPrompt{}, nil))
 	require.NoError(t, err)
 	assert.Contains(t, got, "=== WEB SEARCH ===")
 	assert.Contains(t, got, "Never put private data from the owner's sources into a search query")

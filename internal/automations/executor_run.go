@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"watchtower/internal/aiconsent"
+	"watchtower/internal/automations/blocks"
 	"watchtower/internal/db"
 )
 
@@ -35,6 +36,21 @@ type claimKind struct {
 	// owner: the inline caller's ctx serves the owner's gesture (D3), so the
 	// run is owner-started whatever its trigger.
 	owner bool
+	// epoch is the writer-lease epoch the run was claimed (or resumed)
+	// under; its wait leaves without a write once the lease is held under
+	// another one (leaseMovedLeave), and a running journalled run stops
+	// once the lease is lost or moves (fenceLive).
+	epoch uint64
+	// voidMark is db.HandbackSkipMark read before the claim (0 with no
+	// barrier, -1 when unreadable: every void counts): the barrier before
+	// the run's External effects refuses a fenced void above it
+	// (beforeEffect), one that dropped this attempt's changes.
+	voidMark int64
+	// effectEpoch is ExecutorOptions.EffectLease's epoch when an inline run
+	// was claimed (effectFenced); 0 without EffectLease.
+	effectEpoch uint64
+	// aoh: claimed on the always-on host (HostLease.AOH): Env.AOHHost.
+	aoh bool
 }
 
 // runClaimed executes a run this executor claimed and finishes it. Every
@@ -43,33 +59,43 @@ type claimKind struct {
 // (writeFinish); only when that fails too does the run stay active until the
 // next daemon start ends it as interrupted. The exception is a run that
 // waits when the daemon stops and can resume (AUTO-08, board #795): it is
-// left waiting, and the next daemon resumes it.
+// left waiting, and the next daemon resumes it. So is a journalled run the
+// writer lease left (fenceLive, leaseMovedLeave): it writes nothing more,
+// its row is the holder's. The caller (goRun, runInline) wakes the poll
+// once the run is no longer live.
 func (e *Executor) runClaimed(ctx context.Context, runID int64, a *db.Automation, how claimKind) {
-	defer e.Wake() // a finished run frees a slot: claim the next queued run, resume a waiting one
 	run, err := e.db.GetAutomationRun(runID)
 	if errors.Is(err, db.ErrAutomationRunNotFound) {
 		return // deleted with its workbench (cascade): nothing left to finish
 	}
 	if err != nil {
 		e.logger.Printf("automations: run %d: reading the claimed run: %v", runID, err)
-		e.finish(ctx, runID, a, db.RunFinish{Status: db.RunFailed, ErrorKind: db.ErrKindBackend, Error: err.Error()}, nil, false)
+		e.finish(ctx, runID, a, how, db.RunFinish{Status: db.RunFailed, ErrorKind: db.ErrKindBackend, Error: err.Error()}, nil, false)
 		return
 	}
 	ctx = runOrigin(ctx, run, how)
 	env, sb, end := e.prepare(ctx, run, a, how)
 	if end != nil {
-		e.finish(ctx, runID, a, db.RunFinish{Status: end.status, ErrorKind: end.kind, Error: end.msg}, nil, false)
+		e.finish(ctx, runID, a, how, db.RunFinish{Status: end.status, ErrorKind: end.kind, Error: end.msg}, nil, false)
 		return
 	}
 	v, runErr := e.runSandbox(env, sb)
 	if e.runGone(runID) {
 		return
 	}
+	if e.leaseMoved(runID) {
+		if rw, _ := env.Ctx.Value(runWaitKey{}).(*runWait); rw != nil && rw.left.Load() {
+			e.logger.Printf("automations: run %d left: the writer lease moved while it waited; the holder resumes it", runID)
+		} else {
+			e.logger.Printf("automations: run %d stopped: the writer lease moved while it ran; the holder ends it", runID)
+		}
+		return
+	}
 	if e.leftWaiting(ctx, env, how) {
 		return
 	}
 	f, commit, abandoned := e.outcome(ctx, env, v, runErr, how.inline)
-	e.finish(ctx, runID, a, f, commit, abandoned)
+	e.finish(ctx, runID, a, how, f, commit, abandoned)
 }
 
 // runOrigin marks the run's ctx for the per-call consent check (spec §4.3):
@@ -91,14 +117,24 @@ func runOrigin(ctx context.Context, run *db.AutomationRun, how claimKind) contex
 // was left so.
 func (e *Executor) leftWaiting(ctx context.Context, env *Env, how claimKind) bool {
 	rw, _ := env.Ctx.Value(runWaitKey{}).(*runWait)
+	left := rw != nil && rw.left.Load()
+	resumedReplay := how.resumeReason != "" && ctx.Err() != nil && env.Replay != nil && !env.Replay.Live()
+	if (left || resumedReplay) && e.fenced(env.Automation, how, e.writer.lease) {
+		// Not marked moved (markLeaseMoved): both cases are reached only
+		// while the executor stops (stayWaiting needs its stopping signal,
+		// resumedReplay a stopped run ctx), so no later poll of this
+		// executor exists to sweep it; the next start's sweep does.
+		e.logger.Printf("automations: run %d left: the writer lease moved; the holder resumes or ends it", env.Run.ID)
+		return true
+	}
 	switch {
-	case rw != nil && rw.left.Load():
+	case left:
 		if err := e.db.AddAutomationRunUsage(env.Run.ID, db.RunUsage{ActiveMS: env.Meter.ActiveMS()}); err != nil {
 			e.logger.Printf("automations: run %d: recording its active time: %v", env.Run.ID, err)
 		}
 		e.logger.Printf("automations: run %d stays waiting; the next daemon start resumes it", env.Run.ID)
 		return true
-	case how.resumeReason != "" && ctx.Err() != nil && env.Replay != nil && !env.Replay.Live():
+	case resumedReplay:
 		if err := e.db.SetAutomationRunWaiting(env.Run.ID, how.resumeReason); err != nil {
 			e.logger.Printf("automations: run %d: returning it to waiting: %v", env.Run.ID, err)
 			return false
@@ -123,7 +159,8 @@ func (e *Executor) runGone(runID int64) bool {
 
 // prepare re-parses the run's snapshot (never the file) and builds its
 // sandbox. A non-nil runEnd ends the run before any script code runs: a
-// snapshot that does not parse (failed/not_runnable), a malformed event payload or an unreadable
+// snapshot that does not parse (failed/not_runnable), start-form values the
+// snapshot's form refuses (failed/input), a malformed event payload or an unreadable
 // store (failed/backend), a script that does not compile (failed/script).
 func (e *Executor) prepare(ctx context.Context, run *db.AutomationRun, a *db.Automation, how claimKind) (*Env, *Sandbox, *runEnd) {
 	b := e.b
@@ -149,7 +186,11 @@ func (e *Executor) prepare(ctx context.Context, run *db.AutomationRun, a *db.Aut
 		}
 	}
 	trig, err := triggerInfo(run, a, r)
-	if err != nil {
+	var ie *inputError
+	switch {
+	case errors.As(err, &ie):
+		return nil, nil, failedEnd(db.ErrKindInput, err)
+	case err != nil:
 		return nil, nil, failedEnd(db.ErrKindBackend, err)
 	}
 	meter := e.newMeter(run, r)
@@ -159,7 +200,8 @@ func (e *Executor) prepare(ctx context.Context, run *db.AutomationRun, a *db.Aut
 	}
 	dry := run.Trigger == db.TriggerDryRun
 	journal := NewJournal(e.db, run.ID, dry).UseClock(e.clock)
-	rw := &runWait{runID: run.ID, meter: meter, pauseTimeout: pauseTimeout(r), journal: journal}
+	rw := &runWait{runID: run.ID, meter: meter, pauseTimeout: pauseTimeout(r), journal: journal, local: localRun(*run, a),
+		journalled: a.Scope != string(ScopeWorkbench), epoch: how.epoch}
 	if !how.inline {
 		rw.stopping = ctx.Done()
 	}
@@ -168,6 +210,11 @@ func (e *Executor) prepare(ctx context.Context, run *db.AutomationRun, a *db.Aut
 		Run: run, Automation: a, Recipe: r, Manifest: m, DryRun: dry,
 		Journal: journal,
 		Meter:   meter, Buffer: NewCommitBuffer(state), Wait: e.Waiter(), Trigger: trig,
+		AOHHost: how.aoh,
+	}
+	if !dry {
+		env.beforeEffect = e.beforeEffect(a, run.ID, how)
+		env.effectFence = e.effectFence(a, how)
 	}
 	if !dry {
 		env.Replay = newRecorder()
@@ -237,10 +284,21 @@ func pauseTimeout(r *Recipe) time.Duration {
 // so must a dry run's, when it carries one (the events an event recipe's dry
 // run plays). A reply run's must decode as db.ReplyPayload. Every run of a
 // slot automation (RunsAtSlot) carries its input instead, {"builtin": …}.
+// A recipe with a start form gets trigger.input first, from the run's
+// input_json checked against the snapshot's form (runInput); values that do
+// not fit, values queued for a form the snapshot no longer has included,
+// are an *inputError.
 func triggerInfo(run *db.AutomationRun, a *db.Automation, r *Recipe) (TriggerInfo, error) {
 	t := TriggerInfo{
-		Kind: run.Trigger, RunID: run.ID, ScheduledFor: run.ScheduledFor,
+		Kind: run.Trigger, RunID: run.ID, OriginRunID: run.OriginRunID(), ScheduledFor: run.ScheduledFor,
 		CatchUp: run.Trigger == db.TriggerCatchUp, DryRun: run.Trigger == db.TriggerDryRun,
+	}
+	if len(r.Inputs) > 0 || run.InputJSON != nil {
+		in, err := runInput(run, a, r)
+		if err != nil {
+			return t, err
+		}
+		t.Input = in
 	}
 	if a.RunsAtSlot() {
 		in, err := builtinInputOf(run.EventJSON)
@@ -274,6 +332,38 @@ func triggerInfo(run *db.AutomationRun, a *db.Automation, r *Recipe) (TriggerInf
 	return t, nil
 }
 
+// inputChangedMsg ends a run whose queued values no longer fit the form of
+// the snapshot it claimed (the recipe changed between queue and claim).
+const inputChangedMsg = "the start form changed after this run was queued; run it again"
+
+// inputError is a run's start-form values the snapshot's form refuses; the
+// run ends failed/input before its script.
+type inputError struct{ msg string }
+
+func (e *inputError) Error() string { return e.msg }
+
+// runInput is trigger.input for a run of a recipe with a start form, or of
+// a row that carries values: the row's values validated against the
+// snapshot's form, or its defaults when the row has none (a schedule,
+// event, sync or reply run). A NULL row whose required field has no default
+// gets "<name> needs its start form: <label>" (D12); stored values that no
+// longer fit, or that a snapshot without a form cannot take, get
+// inputChangedMsg. A snapshot without a form and a NULL row is nil, nil.
+func runInput(run *db.AutomationRun, a *db.Automation, r *Recipe) (map[string]any, error) {
+	var raw []byte
+	if run.InputJSON != nil {
+		raw = append([]byte{}, *run.InputJSON...) // non-nil even for "": stored, so not "no values"
+	}
+	in, err := ValidateInput(r.Inputs, raw)
+	switch {
+	case err == nil:
+		return in, nil
+	case raw == nil:
+		return nil, &inputError{msg: a.Name + " " + err.Error()}
+	}
+	return nil, &inputError{msg: inputChangedMsg}
+}
+
 // replyCardChangedMsg is the error of a reply run cancelled because its card
 // changed between the press and the run's start.
 const replyCardChangedMsg = "The card changed after the button was pressed; nothing ran. Press the button on the updated card."
@@ -283,7 +373,8 @@ const replyCardChangedMsg = "The card changed after the button was pressed; noth
 // living rewrite changed it, or output.remove deleted the row. The run ends
 // cancelled/cancelled; a payload without content_hash (a card from before
 // content hashes, a press from before this check) runs as before. Every
-// start passes here, a resumed one too.
+// start passes here, a resumed one too. The card is found by
+// ReplyOutputLocalID: a run the peer queued names it by the peer's id.
 func (e *Executor) replyCardChanged(run *db.AutomationRun) *runEnd {
 	var p db.ReplyPayload
 	if err := json.Unmarshal([]byte(run.EventJSON), &p); err != nil {
@@ -292,7 +383,11 @@ func (e *Executor) replyCardChanged(run *db.AutomationRun) *runEnd {
 	if p.Reply.ContentHash == "" {
 		return nil
 	}
-	o, err := e.db.GetAutomationOutput(p.Reply.OutputID)
+	id, err := e.db.ReplyOutputLocalID(run, p.Reply)
+	var o *db.AutomationOutput
+	if err == nil {
+		o, err = e.db.GetAutomationOutput(id)
+	}
 	switch {
 	case errors.Is(err, db.ErrOutputNotFound):
 	case err != nil:
@@ -403,11 +498,75 @@ func (e *Executor) outcome(ctx context.Context, env *Env, v any, runErr error, i
 		return f, env.Buffer.Commit(), false
 	}
 	end := classifyRunError(runErr)
+	if u := env.unavailable.Load(); u != nil && interruptedFor(runErr, InterruptConnectionUnavailable) {
+		end.msg = fmt.Sprintf("%sQuick Connection %q is not available on the always-on host", ConnectionUnavailablePrefix, u.name)
+		if u.cause != "" {
+			end.msg += ": " + u.cause
+		}
+		end.msg = clipUTF8(end.msg, SummaryClipBytes)
+		if !env.DryRun {
+			f.Card = unavailableCard(env, u.name)
+		}
+	}
 	if end.status == db.RunCancelled && ctx.Err() != nil {
 		end.status, end.kind, end.msg = db.RunFailed, db.ErrKindInterrupted, stoppedMessage(inline, env.DryRun)
 	}
 	f.Status, f.ErrorKind, f.Error = end.status, end.kind, end.msg
 	return f, nil, end.abandoned
+}
+
+// interruptedFor reports whether err is an interrupt for reason.
+func interruptedFor(err error, reason InterruptReason) bool {
+	var ri *RunInterrupted
+	return errors.As(err, &ri) && ri.Reason == reason
+}
+
+// Text of the card a connection_unavailable end leaves in the Inbox (owner
+// ask #2590, AUTO-04 amendment). The phone line goes in the body: a card
+// has no phone-only text.
+const (
+	unavailableCardTitle = "%s is not signed in on the always-on host"
+	unavailableCardBody  = "%s ran on the always-on host and could not reach %s.\n\n" +
+		"Sign in on the always-on host from Watchtower on your tower: Settings → Mobile."
+	// UnavailableCardOpen is the card's Sign In link: the always-on host
+	// section of Settings → Mobile on the tower.
+	UnavailableCardOpen = "watchtower-nav://settings/mobile#always-on-host"
+)
+
+// UnavailableCardKey is the living key of the connection_unavailable card
+// of connection: one card per (automation, connection), in the reserved
+// system namespace (db.SystemOutputKeyPrefix) no recipe key can reach.
+func UnavailableCardKey(connection string) string {
+	return db.SystemOutputKeyPrefix + "connection_unavailable:" + connection
+}
+
+// unavailableCard is the system Inbox card of a run that ended
+// connection_unavailable for connection: written with the run's end in one
+// transaction (RunFinish.Card), so it lands once or not at all, and
+// journalled with the run's other outputs. The recipe's buffered outputs
+// are not part of it (AUTO-04). Done and Dismiss are every card's own.
+//
+// It is a living card under UnavailableCardKey, so a recipe that keeps
+// running into the same missing connection (every 15 minutes, say) keeps
+// one card instead of flooding the Inbox: each end rewrites it, with the
+// latest run. A repeat while the card is open keeps it as it is (read
+// state included). A card the owner closed (Done or Dismiss) before the
+// run started comes back open, unread and at the top of the feed
+// (db.reopenSystemCardTx), so a sign-in that expires again is never
+// silent; one closed while the run was going stays closed.
+func unavailableCard(env *Env, connection string) *db.AutomationOutput {
+	name := env.Automation.Name
+	if name == "" {
+		name = env.Automation.Slug
+	}
+	o := db.AutomationOutput{Kind: outputKindInbox, AutomationID: env.Automation.ID, RunID: env.Run.ID,
+		OutputKey: UnavailableCardKey(connection),
+		Title:     fmt.Sprintf(unavailableCardTitle, connection),
+		Body:      fmt.Sprintf(unavailableCardBody, name, connection),
+		Actions: []db.InboxAction{{Kind: db.InboxActionLink, Label: "Sign In on the Always-on Host",
+			Open: UnavailableCardOpen, Primary: true}}}
+	o.ContentHash = blocks.ContentHash(o.Title, o.Body, nil, o.Priority, o.Link, o.Actions)
+	return &o
 }
 
 // ranDifferently reports whether a resumed run's replay ended because its
@@ -467,6 +626,8 @@ func interruptEnd(r InterruptReason) *runEnd {
 		return &runEnd{status: db.RunExpired, kind: db.ErrKindExpired}
 	case InterruptMemory:
 		return &runEnd{status: db.RunFailed, kind: db.ErrKindScript}
+	case InterruptConnectionUnavailable:
+		return &runEnd{status: db.RunFailed, kind: db.ErrKindBackend}
 	default:
 		return &runEnd{status: db.RunCancelled, kind: db.ErrKindCancelled}
 	}
@@ -489,19 +650,39 @@ func runSummary(b *CommitBuffer, returned any) string {
 // by someone else (a CLI cancel, the stale-dry-run sweep) refuses with
 // ErrRunNotActive: that is the expected end of a cancelled run, not an
 // error. An abandoned script disables its automation.
-func (e *Executor) finish(ctx context.Context, runID int64, a *db.Automation, f db.RunFinish, commit *db.RunCommit, abandoned bool) {
+//
+// A journalled run's finish is fenced by the writer lease (spec §6.1,
+// Task 21): the lease is asked once more before the write (the probe,
+// which may run the daemon's deferred built-in sweep, so outside the
+// transaction) and again inside it, under the write lock (finishFence:
+// the in-memory LeaseNow). Not held, or held under another epoch than the
+// run was claimed under: nothing is written — no end, no commit, no
+// active time, no runaway disable — and the holder ends the row. What is
+// left is the lease lapsing between the in-transaction check and the
+// COMMIT: the lease lives in memory, not in the database, so the two are
+// never one atomic step.
+func (e *Executor) finish(ctx context.Context, runID int64, a *db.Automation, how claimKind, f db.RunFinish, commit *db.RunCommit, abandoned bool) {
+	if e.fenced(a, how, e.writer.lease) {
+		e.leaseMovedBeforeEnd(runID)
+		return
+	}
 	now := e.clock.Now()
 	f.Now = now
+	f.Fence = e.finishFence(a, how)
 	if abandoned {
 		f.Error += "; the automation was disabled: " + runawayDisabledReason
 	}
 	err := e.writeFinish(ctx, runID, f, commit)
 	switch {
+	case errors.Is(err, errLeaseMoved):
+		e.leaseMovedBeforeEnd(runID)
+		return
 	case errors.Is(err, db.ErrAutomationRunNotFound):
 		return // deleted with its workbench meanwhile (runGone): nothing to record or disable
 	case errors.Is(err, db.ErrRunNotActive):
-		// Ended by someone else; still record the active time measured here.
-		if f.ActiveMS > 0 {
+		// Ended by someone else; still record the active time measured
+		// here — unless the lease moved meanwhile: the other host ended it.
+		if f.ActiveMS > 0 && !e.fenced(a, how, e.writer.lease) {
 			if err := e.db.AddAutomationRunUsage(runID, db.RunUsage{ActiveMS: f.ActiveMS}); err != nil {
 				e.logger.Printf("automations: run %d: recording its active time: %v", runID, err)
 			}
@@ -516,6 +697,43 @@ func (e *Executor) finish(ctx context.Context, runID int64, a *db.Automation, f 
 		runID, a.Slug, runawayDisabledReason)
 	if err := e.db.DisableRunawayAutomation(a.ID, runawayDisabledReason, now); err != nil {
 		e.logger.Printf("automations: disabling runaway automation %q: %v", a.Slug, err)
+	}
+}
+
+// leaseMovedBeforeEnd records a finish the writer-lease fence refused: the
+// row stays active, and it is marked moved so that untrack has the next
+// poll holding the lease sweep it — also when the lease comes back under
+// the same epoch (a brief loss: a format block, a voided pending, a
+// sleep's slack), where no new-epoch sweep would ever end it and it would
+// hold a MaxConcurrent slot until a restart.
+func (e *Executor) leaseMovedBeforeEnd(runID int64) {
+	e.markLeaseMoved(runID)
+	e.logger.Printf("automations: run %d: the writer lease moved before its end; the holder ends it", runID)
+}
+
+// fenced reports whether a's run claimed under how may no longer write:
+// a journalled (non-workbench) run while lease says the writer lease is
+// not held, or held under another epoch than the run's.
+func (e *Executor) fenced(a *db.Automation, how claimKind, lease func() HostLease) bool {
+	if a.Scope == string(ScopeWorkbench) {
+		return false
+	}
+	l := lease()
+	return !l.Held || l.Epoch != how.epoch
+}
+
+// finishFence is RunFinish.Fence for a's run claimed under how: nil for a
+// workbench recipe's run (never journalled), else errLeaseMoved once the
+// in-memory lease (leaseNow) says the run is fenced.
+func (e *Executor) finishFence(a *db.Automation, how claimKind) func() error {
+	if a.Scope == string(ScopeWorkbench) {
+		return nil
+	}
+	return func() error {
+		if e.fenced(a, how, e.leaseNow) {
+			return errLeaseMoved
+		}
+		return nil
 	}
 }
 
@@ -538,11 +756,13 @@ func finishRetryPause(ctx context.Context, attempt int) {
 }
 
 // retryableFinish reports whether a finish error may pass on a retry: not a
-// run that is gone or already ended, and not a finish the database refused
-// before writing anything (db.ErrInvalidRunFinish: the same every time).
+// run that is gone or already ended, not a finish the database refused
+// before writing anything (db.ErrInvalidRunFinish: the same every time),
+// and not one the writer-lease fence refused (errLeaseMoved: the run is
+// the holder's now, so neither a retry nor the fallback end is written).
 func retryableFinish(err error) bool {
 	return err != nil && !errors.Is(err, db.ErrAutomationRunNotFound) && !errors.Is(err, db.ErrRunNotActive) &&
-		!errors.Is(err, db.ErrInvalidRunFinish)
+		!errors.Is(err, db.ErrInvalidRunFinish) && !errors.Is(err, errLeaseMoved)
 }
 
 // writeFinish writes f (and commit), retrying a refused write finishRetries
@@ -550,8 +770,10 @@ func retryableFinish(err error) bool {
 // sweep). When a finish with a commit still fails, the run is ended
 // failed/backend without the commit, so it does not hold its concurrency
 // slots until the daemon restarts (AUTO-08); its state and outputs stay
-// uncommitted (AUTO-04). A finish without a commit is already that minimal
-// write and keeps its own status and error.
+// uncommitted (AUTO-04). So is a finish carrying a system card
+// (RunFinish.Card, the connection_unavailable card): it ends failed/backend
+// without the card. A finish without either is already that minimal write
+// and keeps its own status and error.
 func (e *Executor) writeFinish(ctx context.Context, runID int64, f db.RunFinish, commit *db.RunCommit) error {
 	err := e.db.FinishAutomationRun(runID, f, commit)
 	for attempt := 1; attempt <= finishRetries && retryableFinish(err) && ctx.Err() == nil; attempt++ {
@@ -559,12 +781,12 @@ func (e *Executor) writeFinish(ctx context.Context, runID int64, f db.RunFinish,
 		e.finishPause(ctx, attempt)
 		err = e.db.FinishAutomationRun(runID, f, commit)
 	}
-	if commit == nil || !retryableFinish(err) {
+	if (commit == nil && f.Card == nil) || !retryableFinish(err) {
 		return err
 	}
 	e.logger.Printf("automations: run %d: finishing as %s failed (%v); ending it failed without its commit",
 		runID, f.Status, err)
-	fallback := db.RunFinish{Status: db.RunFailed, ErrorKind: db.ErrKindBackend, ActiveMS: f.ActiveMS, Now: f.Now,
+	fallback := db.RunFinish{Status: db.RunFailed, ErrorKind: db.ErrKindBackend, ActiveMS: f.ActiveMS, Now: f.Now, Fence: f.Fence,
 		Error: clipUTF8(fmt.Sprintf("the run could not be finished as %s: %v", f.Status, err), SummaryClipBytes)}
 	return e.db.FinishAutomationRun(runID, fallback, nil)
 }

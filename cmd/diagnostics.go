@@ -267,9 +267,22 @@ func startDBRead(ctx context.Context, in diagInputs, path string) *dbFuture {
 				f.parts = diagnostics.FailedParts(diagnostics.UnknownInternal)
 			}
 		}()
-		f.parts = in.readDB(ctx, in.budgets, path, in.opener(in.budgets.Busy))
+		f.parts = in.readDB(ctx, in.budgets, path, keyClassedOpener(in.opener(in.budgets.Busy)))
 	}()
 	return f
+}
+
+// keyClassedOpener hands a key failure on as a diagnostics.KeyError carrying
+// only its code (classifyKeyError's), so the report names it without the
+// error's text (DIAG-01); any other error passes through unchanged.
+func keyClassedOpener(open diagnostics.OpenFunc) diagnostics.OpenFunc {
+	return func(ctx context.Context, path string) (diagnostics.DBReader, error) {
+		d, err := open(ctx, path)
+		if ke, ok := classifyKeyError(err); ok {
+			return nil, diagnostics.KeyError{Code: ke.code}
+		}
+		return d, err
+	}
 }
 
 // dbPart waits for the up-front work and the database read, then picks one

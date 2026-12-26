@@ -46,13 +46,26 @@ type ReplyPayload struct {
 // ContentHash is the card's content_hash the press resolved against (empty on
 // a card from before content hashes, and in a payload from before this
 // field): the executor cancels the run when the card no longer has it.
+//
+// OutputID is the card's id on the host that pressed it. The run ships to
+// the peer as it is (AOH, Task 21), where that id names another row:
+// OutputOriginID is the card's origin_id when the pressed row was itself a
+// copy of the peer's card (0 for the pressing host's own card), and
+// ReplyOutputLocalID resolves the pair on either host. OutputKey is a
+// living card's key (empty for a feed card): ReplyOutputLocalID resolves a
+// keyed card by (automation, key) first, since a living card's id is not
+// stable across hosts (output.remove then a rewrite re-creates the row,
+// the journal merges two hosts' rows on the key). The script sees OutputID
+// on both, so a resumed run replays alike.
 type ReplyTrigger struct {
-	OutputID    int64           `json:"output_id"`
-	Action      int             `json:"action"`
-	Value       string          `json:"value"`
-	Data        json.RawMessage `json:"data"`
-	Card        ReplyCard       `json:"card"`
-	ContentHash string          `json:"content_hash,omitempty"`
+	OutputID       int64           `json:"output_id"`
+	OutputOriginID int64           `json:"output_origin_id,omitempty"`
+	OutputKey      string          `json:"output_key,omitempty"`
+	Action         int             `json:"action"`
+	Value          string          `json:"value"`
+	Data           json.RawMessage `json:"data"`
+	Card           ReplyCard       `json:"card"`
+	ContentHash    string          `json:"content_hash,omitempty"`
 }
 
 // ReplyCard is the pressed card's title and link.
@@ -134,6 +147,8 @@ type pressTarget struct {
 	closed, runnable bool
 	pressedRunID     sql.NullInt64
 	pressed          bool
+	originID         sql.NullInt64 // the card's origin_id when it is a peer's copy
+	outputKey        string        // a living card's key, "" for a feed card
 }
 
 func readPressTargetTx(tx *sql.Tx, outputID int64) (pressTarget, error) {
@@ -143,10 +158,11 @@ func readPressTargetTx(tx *sql.Tx, outputID int64) (pressTarget, error) {
 	err := tx.QueryRow(`SELECT o.automation_id, o.title, o.link, o.actions_json, o.blocks_json, o.content_hash,
 			o.done_at IS NOT NULL OR o.dismissed_at IS NOT NULL,
 			`+runnableAutomationSQL+`,
-			o.pressed_at IS NOT NULL, o.pressed_run_id
+			o.pressed_at IS NOT NULL, o.pressed_run_id, CASE WHEN o.host != '' THEN o.origin_id END,
+			COALESCE(o.output_key, '')
 		FROM automation_outputs o JOIN automations a ON a.id = o.automation_id
 		WHERE o.id = ? AND o.kind = 'inbox'`, outputID).Scan(&p.automationID, &p.title, &p.link, &p.actions,
-		&p.blocks, &p.contentHash, &p.closed, &p.runnable, &p.pressed, &p.pressedRunID)
+		&p.blocks, &p.contentHash, &p.closed, &p.runnable, &p.pressed, &p.pressedRunID, &p.originID, &p.outputKey)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, fmt.Errorf("inbox card %d: %w", outputID, ErrOutputNotFound)
 	}
@@ -228,7 +244,7 @@ func PressInboxOutputActionTx(tx *sql.Tx, outputID int64, actionIndex int, conte
 	if len(data) == 0 {
 		data = json.RawMessage(`null`)
 	}
-	payload, err := json.Marshal(ReplyPayload{Reply: ReplyTrigger{OutputID: outputID, Action: actionIndex,
+	payload, err := json.Marshal(ReplyPayload{Reply: ReplyTrigger{OutputID: outputID, OutputOriginID: p.originID.Int64, OutputKey: p.outputKey, Action: actionIndex,
 		Value: action.Reply, Data: data, Card: ReplyCard{Title: p.title, Link: p.link}, ContentHash: p.contentHash}})
 	if err != nil {
 		return 0, fmt.Errorf("pressing inbox card %d: encoding the reply: %w", outputID, err)
@@ -277,4 +293,49 @@ func pressRaceErrorTx(tx *sql.Tx, outputID int64, cause error) error {
 		return &AlreadyPressedError{RunID: p.pressedRunID.Int64}
 	}
 	return fmt.Errorf("recording the press of inbox card %d: no row updated", outputID)
+}
+
+// ReplyOutputLocalID is this host's id of the card the reply run was
+// pressed on (r its payload). A run queued here names the card by this
+// host's id, exactly: a card output.remove deleted and a later run
+// re-created under the same key (and content) is another card, so the
+// reply is cancelled (AUTO-06, fix round 4). A run the peer queued
+// (run.Host set) names it by the peer's id: a living card (OutputKey set)
+// is looked up by (automation, key) first — across hosts the key is the
+// card's identity, the ids are not (the journal merges two hosts' rows on
+// the key) — falling back to the ids when no row holds the key here (a
+// removed card: the caller's hash check then finds what the ids name, or
+// nothing). For the ids, OutputOriginID set means the peer's card was a
+// copy of this host's own, whose id it is (a workspace pairs one primary
+// with one always-on host, so a copy's origin on the peer is this host);
+// otherwise the card is the peer's own, here the row (host, origin_id) =
+// (run.Host, OutputID). ErrOutputNotFound when this host holds no such
+// card.
+func (db *DB) ReplyOutputLocalID(run *AutomationRun, r ReplyTrigger) (int64, error) {
+	if run.Host == "" {
+		return r.OutputID, nil
+	}
+	if r.OutputKey != "" {
+		var id int64
+		err := db.QueryRow(`SELECT id FROM automation_outputs WHERE automation_id = ? AND output_key = ?`,
+			run.AutomationID, r.OutputKey).Scan(&id)
+		if err == nil {
+			return id, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return 0, fmt.Errorf("resolving automation output %q of automation %d: %w", r.OutputKey, run.AutomationID, err)
+		}
+	}
+	if r.OutputOriginID != 0 {
+		return r.OutputOriginID, nil
+	}
+	var id int64
+	err := db.QueryRow(`SELECT id FROM automation_outputs WHERE host = ? AND origin_id = ?`, run.Host, r.OutputID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("automation output %d of host %s: %w", r.OutputID, run.Host, ErrOutputNotFound)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("resolving automation output %d of host %s: %w", r.OutputID, run.Host, err)
+	}
+	return id, nil
 }

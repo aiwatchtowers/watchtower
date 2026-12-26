@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -27,7 +28,7 @@ func (p goldenOrphanProcs) Scan(context.Context) ([]sessioncleanup.Proc, error) 
 	return []sessioncleanup.Proc{{PID: 501, PPID: 1, UID: os.Getuid(), Start: "Mon Oct 12 10:00:00 2026",
 		Exe: filepath.Join(p.root, ".build", "stub"), Cwd: p.root}}, nil
 }
-func (goldenOrphanProcs) Terminate(sessioncleanup.Proc) error { return nil }
+func (goldenOrphanProcs) Terminate(sessioncleanup.Proc, ...syscall.Signal) error { return nil }
 
 // goldenLS lists one bundle in every worktree.
 type goldenLS struct{}

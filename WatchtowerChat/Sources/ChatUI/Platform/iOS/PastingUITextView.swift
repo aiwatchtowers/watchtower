@@ -8,7 +8,7 @@ import WatchtowerChatText
 /// edit menu offers Paste when the pasteboard has an image or text — `hasImages`/`hasStrings` read no content, so no
 /// paste prompt. Paste follows the Mac's rule (`PasteClassifier`): text wins over an image unless it is blank or only
 /// a link; an image paste hands each image's bytes to `onPasteImages` and inserts no text.
-public final class PastingUITextView: UITextView {
+public class PastingUITextView: UITextView {
     /// The general pasteboard; tests set a named one.
     public var pasteboard: UIPasteboard = .general
     /// Nil: images are not taken, Paste pastes text only.
@@ -52,6 +52,11 @@ public final class PastingUITextView: UITextView {
     }
 
     @objc private func textChanged() {
+        placeholderChanged()
+    }
+
+    /// Shows the placeholder only over an empty text (a text storage edit posts no change notification).
+    func placeholderChanged() {
         placeholderLabel.isHidden = !text.isEmpty
     }
 
@@ -67,7 +72,12 @@ public final class PastingUITextView: UITextView {
             let images = pastedImages()
             if !images.isEmpty { return onPasteImages(images) }
         }
-        if let text { insertText(text) }
+        if let text { insertPastedText(text) }
+    }
+
+    /// Inserts a pasted text (no image won): as it is here; the composer's view turns a long one into a chip.
+    func insertPastedText(_ text: String) {
+        insertText(text)
     }
 
     /// Each pasteboard item's image bytes: a known type's data as stored, any other image decoded and sent as PNG.
@@ -155,10 +165,16 @@ public struct PastingTextField: UIViewRepresentable {
     }
 
     public func sizeThatFits(_ proposal: ProposedViewSize, uiView view: PastingUITextView, context: Context) -> CGSize? {
+        Self.fittingSize(proposal, view: view, lines: lineLimit, minHeight: minHeight)
+    }
+
+    /// The height for `view`'s text between `lines` lines (and at least `minHeight`); past the top it scrolls.
+    static func fittingSize(_ proposal: ProposedViewSize, view: UITextView, lines: ClosedRange<Int>, minHeight: CGFloat)
+        -> CGSize? {
         guard let width = proposal.width, width > 0 else { return nil }
         let line = view.font?.lineHeight ?? UIFont.preferredFont(forTextStyle: .body).lineHeight
-        let low = max(minHeight, (line * CGFloat(lineLimit.lowerBound)).rounded(.up))
-        let high = max(low, (line * CGFloat(lineLimit.upperBound)).rounded(.up))
+        let low = max(minHeight, (line * CGFloat(lines.lowerBound)).rounded(.up))
+        let high = max(low, (line * CGFloat(lines.upperBound)).rounded(.up))
         let fitted = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         view.isScrollEnabled = fitted > high
         return CGSize(width: width, height: min(max(fitted, low), high))

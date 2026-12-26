@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 )
 
 // GitRunner runs git with args in dir and returns its stdout.
@@ -258,8 +259,14 @@ func (s gitSource) commits(ctx context.Context, dir string, extra ...string) ([]
 }
 
 // isAgentCommit reports whether a commit body has a Co-Authored-By trailer
-// (any case) naming Claude, Codex, Anthropic's noreply address or OpenAI.
+// (any case) naming Claude, Codex, Anthropic's noreply address or OpenAI, or
+// with the exact address a harness module signs with (harness.CommitCoAuthor).
 func isAgentCommit(body string) bool {
+	var addresses []string
+	for _, h := range harness.With[harness.CommitCoAuthor]() {
+		signer, _ := harness.As[harness.CommitCoAuthor](h)
+		addresses = append(addresses, "<"+strings.ToLower(signer.CommitCoAuthorEmail())+">")
+	}
 	for _, l := range strings.Split(body, "\n") {
 		l = strings.ToLower(strings.TrimSpace(l))
 		if !strings.HasPrefix(l, "co-authored-by:") {
@@ -267,6 +274,11 @@ func isAgentCommit(body string) bool {
 		}
 		for _, w := range []string{"claude", "codex", "noreply@anthropic.com", "openai"} {
 			if strings.Contains(l, w) {
+				return true
+			}
+		}
+		for _, a := range addresses {
+			if strings.HasSuffix(l, a) {
 				return true
 			}
 		}

@@ -2,7 +2,7 @@ import Foundation
 
 /// Whether Watchtower downloads the meeting transcription model on its own,
 /// ahead of any recording (#744). Pure: `AppState` gathers the inputs and
-/// acts on the verdict. A recording or a dictation never asks this — first
+/// acts on the verdict. A recording never asks this — first
 /// use always downloads what it needs, with the same progress.
 package enum TranscriptionModelAutoDownload {
     /// How long the download waits for the very first sync before it starts
@@ -19,9 +19,8 @@ package enum TranscriptionModelAutoDownload {
     }
 
     /// Only the Meetings goal downloads ahead of use — it is the goal that
-    /// records. Without it the model waits for the first recording or
-    /// dictation. `waited` is how long this verdict has been
-    /// `.waitForFirstSync` in a row.
+    /// records. Without it the model waits for the first recording.
+    /// `waited` is how long this verdict has been `.waitForFirstSync` in a row.
     package static func decide(
         goals: Set<OnboardingGoal>,
         onboardingComplete: Bool,

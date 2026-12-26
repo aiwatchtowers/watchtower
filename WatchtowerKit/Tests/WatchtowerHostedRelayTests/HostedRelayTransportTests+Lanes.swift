@@ -147,12 +147,7 @@ extension HostedRelayTransportTests {
         try await macSave(mac, mailboxZone, "m1")
         let store = try TransportStore.inMemory()
         let (transport, _) = try await makeTransport(phone, mac: mac, store: store)
-        await transport.start()
-        await waitUntilLive(await transport.session)
-        await settle("the connect's first reads ended") {
-            await transport.pullTask == nil
-                && (try? self.names(store, .data)) == ["d1"] && (try? self.names(store, .relay)) == ["m1"]
-        }
+        await startPastTheConnectsReads(transport)
         let pages = await recordPageZones(transport)
 
         // The data pull's page waits on its attachment's download: a long data-zone read.

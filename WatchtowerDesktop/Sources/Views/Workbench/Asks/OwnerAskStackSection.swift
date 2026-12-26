@@ -230,6 +230,12 @@ private struct SpecReviewLoopStackRow: View {
                 Text("ask #\(loop.askID) · \(loop.docType == "plan" ? "plan" : "spec") · round \(loop.round)")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                // The round's line was not confirmed: it is not sent again (P25).
+                if vm.specReviewLoop?.unknownAsks.contains(loop.askID) == true {
+                    Text(SessionLineDelivery.reviewUnknownNote)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
             }
             Spacer(minLength: Spacing.small)
             if showing {

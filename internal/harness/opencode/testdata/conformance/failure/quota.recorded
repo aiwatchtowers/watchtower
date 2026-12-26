@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":4,"error":{"code":-32603,"message":"Internal error: Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.","data":{"type":"provider.free-limit","message":"Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models."}}}

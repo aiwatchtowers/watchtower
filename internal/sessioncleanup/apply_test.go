@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -111,7 +112,7 @@ func (p *dyingProcs) Scan(context.Context) ([]Proc, error) {
 	return slices.Clone(p.list), nil
 }
 
-func (p *dyingProcs) Terminate(pr Proc) error {
+func (p *dyingProcs) Terminate(pr Proc, _ ...syscall.Signal) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.terminated = append(p.terminated, pr)

@@ -391,3 +391,51 @@ func TestSetYAMLScalarRefusesNonMapping(t *testing.T) {
 		t.Fatal("wrote into a scalar")
 	}
 }
+
+// A YAML merge key, alias or anchor on the way to agents.<id>.path can
+// supply or share the agents map: a literal agents map written there would
+// shadow the inherited one. The migration writes nothing and says why; the
+// legacy key is still read (#2850).
+func TestConfigAgentPathMigrationSkipsMergeKeys(t *testing.T) {
+	for name, body := range map[string]string{
+		"root merge supplies agents": "base: &base\n  agents:\n    claude:\n      path: /opt/inherited\n<<: *base\ncodex_path: /opt/old-codex\n",
+		"agents merges a map":        "base: &base\n  claude:\n    path: /opt/inherited\nagents:\n  <<: *base\ncodex_path: /opt/old-codex\n",
+		"agents is an alias":         "base: &base\n  claude:\n    path: /opt/inherited\nagents: *base\ncodex_path: /opt/old-codex\n",
+		"agents is anchored":         "agents: &base\n  claude:\n    path: /opt/inherited\nother: *base\ncodex_path: /opt/old-codex\n",
+		// yaml.v3 resolves a plain << under the non-specific ! tag as a merge too.
+		"agents merges through a ! <<": "base: &base\n  claude:\n    path: /opt/inherited\nagents:\n  ! <<: *base\ncodex_path: /opt/old-codex\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writeAgentConfig(t, body)
+			wrote, err := MigrateAgentPaths(path)
+			if wrote || !errors.Is(err, ErrAgentPathsShared) {
+				t.Fatalf("migration = %v, %v; want ErrAgentPathsShared", wrote, err)
+			}
+			if got := readFileString(t, path); got != body {
+				t.Fatalf("file changed:\n%s", got)
+			}
+			cfg := mustLoad(t, path)
+			if cfg.AgentPath("codex") != "/opt/old-codex" || cfg.AgentPath("claude") != "/opt/inherited" {
+				t.Fatalf("codex %q, claude %q", cfg.AgentPath("codex"), cfg.AgentPath("claude"))
+			}
+		})
+	}
+	// An anchor or alias off the agents path does not stop the migration,
+	// nor does a quoted "<<" key: a plain string (yaml.v3 tags only a plain
+	// << as !!merge).
+	for name, body := range map[string]string{
+		"migrates: anchor and alias elsewhere": "base: &b {x: 1}\nother: *b\ncodex_path: /opt/old-codex\n",
+		"migrates: quoted << at the root":      "\"<<\": {x: 1}\ncodex_path: /opt/old-codex\n",
+		"migrates: quoted << in agents":        "agents:\n  '<<': {x: 1}\ncodex_path: /opt/old-codex\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writeAgentConfig(t, body)
+			if wrote, err := MigrateAgentPaths(path); err != nil || !wrote {
+				t.Fatalf("migration = %v, %v; want a write", wrote, err)
+			}
+			if got := fileKeys(t, path).GetString(AgentPathKey("codex")); got != "/opt/old-codex" {
+				t.Fatalf("agents.codex.path = %q\n%s", got, readFileString(t, path))
+			}
+		})
+	}
+}

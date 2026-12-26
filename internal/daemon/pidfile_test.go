@@ -133,7 +133,7 @@ func TestReadPIDWithStart(t *testing.T) {
 	// Untagged two-field format: PID + timestamp
 	require.NoError(t, os.WriteFile(path, []byte("12345 1700000000"), 0o600))
 
-	pid, startTime, tagged, err := readPIDWithStart(path)
+	pid, startTime, tagged, _, err := readPIDWithStart(path)
 	require.NoError(t, err)
 	assert.Equal(t, 12345, pid)
 	assert.False(t, startTime.IsZero())
@@ -145,7 +145,7 @@ func TestReadPIDWithStart_Tagged(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "daemon.pid")
 	require.NoError(t, os.WriteFile(path, []byte("12345 1700000000 kstart"), 0o600))
 
-	pid, startTime, tagged, err := readPIDWithStart(path)
+	pid, startTime, tagged, _, err := readPIDWithStart(path)
 	require.NoError(t, err)
 	assert.Equal(t, 12345, pid)
 	assert.Equal(t, int64(1700000000), startTime.Unix())
@@ -159,7 +159,7 @@ func TestReadPIDWithStart_UnknownThirdFieldIsNotTagged(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "daemon.pid")
 	require.NoError(t, os.WriteFile(path, []byte("12345 1700000000 somethingelse"), 0o600))
 
-	_, _, tagged, err := readPIDWithStart(path)
+	_, _, tagged, _, err := readPIDWithStart(path)
 	require.NoError(t, err)
 	assert.False(t, tagged)
 }
@@ -170,7 +170,7 @@ func TestReadPIDWithStart_LegacyFormat(t *testing.T) {
 	// Oldest legacy format: just PID
 	require.NoError(t, os.WriteFile(path, []byte("12345"), 0o600))
 
-	pid, startTime, tagged, err := readPIDWithStart(path)
+	pid, startTime, tagged, _, err := readPIDWithStart(path)
 	require.NoError(t, err)
 	assert.Equal(t, 12345, pid)
 	assert.True(t, startTime.IsZero())
@@ -180,7 +180,7 @@ func TestReadPIDWithStart_LegacyFormat(t *testing.T) {
 func TestReadPIDWithStart_MissingFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "nonexistent.pid")
 
-	pid, startTime, tagged, err := readPIDWithStart(path)
+	pid, startTime, tagged, _, err := readPIDWithStart(path)
 	require.NoError(t, err)
 	assert.Equal(t, 0, pid)
 	assert.True(t, startTime.IsZero())
@@ -191,7 +191,7 @@ func TestReadPIDWithStart_InvalidPID(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "daemon.pid")
 	require.NoError(t, os.WriteFile(path, []byte("abc"), 0o600))
 
-	_, _, _, err := readPIDWithStart(path)
+	_, _, _, _, err := readPIDWithStart(path)
 	assert.Error(t, err)
 }
 
@@ -199,7 +199,7 @@ func TestReadPIDWithStart_EmptyFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "daemon.pid")
 	require.NoError(t, os.WriteFile(path, []byte("   "), 0o600))
 
-	_, _, _, err := readPIDWithStart(path)
+	_, _, _, _, err := readPIDWithStart(path)
 	assert.Error(t, err)
 }
 
@@ -215,7 +215,14 @@ func TestWritePID_AtomicWrite(t *testing.T) {
 	require.NoError(t, err)
 
 	parts := strings.Fields(string(data))
-	require.Len(t, parts, 3, "a successful identity read must tag the pid file (pidFileFormatTag)")
+	ident, identErr := readProcessIdentity(os.Getpid())
+	require.NoError(t, identErr)
+	if ident.bootKey == "" {
+		require.Len(t, parts, 3, "a successful identity read must tag the pid file (pidFileFormatTag)")
+	} else {
+		require.Len(t, parts, 4, "a reader with a boot key adds the boot= field after the tag")
+		assert.Equal(t, pidFileBootPrefix+ident.bootKey, parts[3])
+	}
 
 	pid, err := strconv.Atoi(parts[0])
 	require.NoError(t, err)
@@ -229,8 +236,6 @@ func TestWritePID_AtomicWrite(t *testing.T) {
 	// long test run, could be arbitrarily later than the process's actual
 	// start. So the correct pin is "matches what the identity reader
 	// itself reports," not "close to time.Now()".
-	ident, identErr := readProcessIdentity(os.Getpid())
-	require.NoError(t, identErr)
 	assert.Equal(t, ident.startTime.Unix(), ts)
 
 	assert.Equal(t, pidFileFormatTag, parts[2])
@@ -262,7 +267,7 @@ func TestWritePID_FallsBackToWallClockOnIdentityReadFailure(t *testing.T) {
 
 func TestReadProcessIdentityOS_ReturnsPlausibleData(t *testing.T) {
 	// Exercises the REAL, unstubbed GOOS-specific reader directly (the
-	// darwin sysctl path or the non-darwin ps-fallback path), so a bug in
+	// darwin sysctl path, the linux procfs path or the ps-fallback path), so a bug in
 	// either implementation shows up here even though every behavioral
 	// test below stubs readProcessIdentity for determinism.
 	ident, err := readProcessIdentityOS(os.Getpid())
@@ -278,7 +283,7 @@ func TestIdentifyProcess_MatchingTimeAndComm(t *testing.T) {
 		return processIdentity{startTime: stored, comm: "watchtower"}, nil
 	})
 
-	assert.Equal(t, processConfirmedSame, identifyProcess(os.Getpid(), stored, true))
+	assert.Equal(t, processConfirmedSame, identifyProcess(os.Getpid(), stored, true, ""))
 }
 
 func TestIdentifyProcess_EmptyCommSkipsCommFactor(t *testing.T) {
@@ -290,7 +295,7 @@ func TestIdentifyProcess_EmptyCommSkipsCommFactor(t *testing.T) {
 		return processIdentity{startTime: stored, comm: ""}, nil
 	})
 
-	assert.Equal(t, processConfirmedSame, identifyProcess(os.Getpid(), stored, true))
+	assert.Equal(t, processConfirmedSame, identifyProcess(os.Getpid(), stored, true, ""))
 }
 
 func TestIdentifyProcess_MismatchedStartTime(t *testing.T) {
@@ -299,7 +304,7 @@ func TestIdentifyProcess_MismatchedStartTime(t *testing.T) {
 	})
 
 	stale := time.Now().Add(-24 * time.Hour)
-	assert.Equal(t, processReused, identifyProcess(os.Getpid(), stale, true))
+	assert.Equal(t, processReused, identifyProcess(os.Getpid(), stale, true, ""))
 }
 
 func TestIdentifyProcess_MismatchedComm(t *testing.T) {
@@ -312,7 +317,7 @@ func TestIdentifyProcess_MismatchedComm(t *testing.T) {
 		return processIdentity{startTime: stored, comm: "some-other-process"}, nil
 	})
 
-	assert.Equal(t, processReused, identifyProcess(os.Getpid(), stored, true))
+	assert.Equal(t, processReused, identifyProcess(os.Getpid(), stored, true, ""))
 }
 
 func TestIdentifyProcess_ReaderErrorIsUnknownNotReused(t *testing.T) {
@@ -320,7 +325,7 @@ func TestIdentifyProcess_ReaderErrorIsUnknownNotReused(t *testing.T) {
 		return processIdentity{}, errors.New("simulated ps/sysctl failure")
 	})
 
-	assert.Equal(t, processUnknown, identifyProcess(os.Getpid(), time.Now(), true))
+	assert.Equal(t, processUnknown, identifyProcess(os.Getpid(), time.Now(), true, ""))
 }
 
 // TestIdentifyProcess_Tagged_WithinToleranceEitherDirection pins the
@@ -333,7 +338,7 @@ func TestIdentifyProcess_Tagged_WithinToleranceEitherDirection(t *testing.T) {
 		stubProcessIdentity(t, func(pid int) (processIdentity, error) {
 			return processIdentity{startTime: actual, comm: "watchtower"}, nil
 		})
-		assert.Equal(t, processConfirmedSame, identifyProcess(os.Getpid(), base, true))
+		assert.Equal(t, processConfirmedSame, identifyProcess(os.Getpid(), base, true, ""))
 	}
 }
 
@@ -343,7 +348,7 @@ func TestIdentifyProcess_Tagged_BeyondToleranceEitherDirection(t *testing.T) {
 		stubProcessIdentity(t, func(pid int) (processIdentity, error) {
 			return processIdentity{startTime: actual, comm: "watchtower"}, nil
 		})
-		assert.Equal(t, processReused, identifyProcess(os.Getpid(), base, true))
+		assert.Equal(t, processReused, identifyProcess(os.Getpid(), base, true, ""))
 	}
 }
 
@@ -362,7 +367,7 @@ func TestIdentifyProcess_Legacy_SlowStartupWithinOneSidedTolerance(t *testing.T)
 		return processIdentity{startTime: realStart, comm: "watchtower"}, nil
 	})
 
-	assert.Equal(t, processConfirmedSame, identifyProcess(os.Getpid(), stored, false))
+	assert.Equal(t, processConfirmedSame, identifyProcess(os.Getpid(), stored, false, ""))
 }
 
 // TestIdentifyProcess_Legacy_ReusedAfterFileWasWritten pins the other side:
@@ -376,7 +381,7 @@ func TestIdentifyProcess_Legacy_ReusedAfterFileWasWritten(t *testing.T) {
 		return processIdentity{startTime: realStart, comm: "watchtower"}, nil
 	})
 
-	assert.Equal(t, processReused, identifyProcess(os.Getpid(), stored, false))
+	assert.Equal(t, processReused, identifyProcess(os.Getpid(), stored, false, ""))
 }
 
 func TestIdentifyProcess_Legacy_CommMismatchIsReusedRegardlessOfTiming(t *testing.T) {
@@ -388,7 +393,7 @@ func TestIdentifyProcess_Legacy_CommMismatchIsReusedRegardlessOfTiming(t *testin
 		return processIdentity{startTime: time.Now(), comm: "some-other-process"}, nil
 	})
 
-	assert.Equal(t, processReused, identifyProcess(os.Getpid(), stored, false))
+	assert.Equal(t, processReused, identifyProcess(os.Getpid(), stored, false, ""))
 }
 
 func TestResolveProcess_LegacyFormatRecentFileIsConfirmed(t *testing.T) {
@@ -641,4 +646,104 @@ func TestWritePID_CreatesPrivateDirectories(t *testing.T) {
 	info, err := os.Stat(dir)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+}
+
+// TestRemoveOwnPID: the file goes only while it names this process; a file
+// another daemon claimed, or none at all, is left as it is.
+func TestRemoveOwnPID(t *testing.T) {
+	t.Run("names us", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "daemon.pid")
+		if err := WritePID(path); err != nil {
+			t.Fatal(err)
+		}
+		RemoveOwnPID(path)
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("pid file still there: %v", err)
+		}
+	})
+	t.Run("names another pid", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "daemon.pid")
+		other := fmt.Sprintf("%d %d %s", os.Getpid()+1, time.Now().Unix(), pidFileFormatTag)
+		if err := os.WriteFile(path, []byte(other), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		RemoveOwnPID(path)
+		data, err := os.ReadFile(path)
+		if err != nil || string(data) != other {
+			t.Fatalf("a successor's pid file was touched: %q, %v", data, err)
+		}
+	})
+	t.Run("no file", func(t *testing.T) {
+		RemoveOwnPID(filepath.Join(t.TempDir(), "daemon.pid")) // no panic, nothing created
+	})
+}
+
+func TestReadPIDWithStart_BootField(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "daemon.pid")
+	cases := map[string]struct {
+		content string
+		want    string
+	}{
+		"tagged with boot":        {"12345 1700000000 kstart boot=b-1:500", "b-1:500"},
+		"unknown fourth field":    {"12345 1700000000 kstart other", ""},
+		"boot without the tag":    {"12345 1700000000 boot=b-1:500", ""},
+		"tagged, no fourth field": {"12345 1700000000 kstart", ""},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(path, []byte(c.content), 0o600))
+			_, _, _, bootKey, err := readPIDWithStart(path)
+			require.NoError(t, err)
+			assert.Equal(t, c.want, bootKey)
+		})
+	}
+}
+
+// WritePID records the reader's boot key; resolveProcess then judges by it
+// alone, so a wall-clock step of hours between the write and the check (a Pi
+// with no RTC taking its first NTP step) keeps the daemon confirmed.
+func TestBootKeySurvivesWallClockStep(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "daemon.pid")
+	start := time.Now().Add(-time.Minute)
+	stubProcessIdentity(t, func(int) (processIdentity, error) {
+		return processIdentity{startTime: start, comm: "watchtower", bootKey: "b-1:500"}, nil
+	})
+	require.NoError(t, WritePID(path))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.True(t, strings.HasSuffix(strings.TrimSpace(string(data)), " kstart boot=b-1:500"), string(data))
+
+	// The clock steps three hours forward: the same process now reads as
+	// started three hours later.
+	stubProcessIdentity(t, func(int) (processIdentity, error) {
+		return processIdentity{startTime: start.Add(3 * time.Hour), comm: "watchtower", bootKey: "b-1:500"}, nil
+	})
+	pid, err := FindProcess(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.Getpid(), pid)
+	_, err = os.Stat(path)
+	require.NoError(t, err, "the live daemon's pid file must stay")
+}
+
+func TestIdentifyProcess_BootKey(t *testing.T) {
+	start := time.Now()
+	cases := map[string]struct {
+		live, stored string
+		liveStart    time.Time
+		want         processState
+	}{
+		"same boot key, clock stepped":     {"b-1:500", "b-1:500", start.Add(3 * time.Hour), processConfirmedSame},
+		"other start ticks, same time":     {"b-1:501", "b-1:500", start, processReused},
+		"pid file from an earlier boot":    {"b-2:500", "b-1:500", start, processReused},
+		"no stored key: the time decides":  {"b-1:500", "", start.Add(3 * time.Hour), processReused},
+		"no live key: unknown, not judged": {"", "b-1:500", start.Add(3 * time.Hour), processUnknown},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			stubProcessIdentity(t, func(int) (processIdentity, error) {
+				return processIdentity{startTime: c.liveStart, comm: "watchtower", bootKey: c.live}, nil
+			})
+			assert.Equal(t, c.want, identifyProcess(os.Getpid(), start, true, c.stored))
+		})
+	}
 }

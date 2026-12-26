@@ -30,6 +30,7 @@ import (
 	"strings"
 	"testing"
 
+	"watchtower/internal/agentlog"
 	"watchtower/internal/harness"
 )
 
@@ -115,6 +116,20 @@ func evaluate(h harness.Harness, fx Fixtures, tmp string) (*result, error) {
 	if _, ok := harness.As[harness.PlanUsage](h); ok {
 		cells, gs := planUsageCells(h, fx)
 		r.cells, r.goldens = append(r.cells, cells...), append(r.goldens, gs...)
+	} else if _, declared := h.Caps().Unsupported[planUsageCell]; declared {
+		// A module that says why it has no plan limits keeps the cell in its row.
+		r.cells = append(r.cells, cell{id: planUsageCell, status: "the module has no PlanUsage facet"})
+	}
+	if p, ok := harness.As[agentlog.AnalyticsPuller](h); ok {
+		cells, gs := pulledAnalyticsCells(h.ID(), p, fx, tmp)
+		r.cells, r.goldens = append(r.cells, cells...), append(r.goldens, gs...)
+	}
+	if d, ok := harness.As[agentlog.SessionLogs](h); ok {
+		cells, gs := analyticsCells(d, fx)
+		r.cells, r.goldens = append(r.cells, cells...), append(r.goldens, gs...)
+	}
+	if c, ok := harness.As[harness.Coach](h); ok {
+		r.cells = append(r.cells, coachCells(c)...)
 	}
 	r.cells = append(r.cells, setupCells(h, fx, tmp)...)
 	slices.SortFunc(r.cells, func(a, b cell) int { return strings.Compare(a.id, b.id) })

@@ -46,6 +46,9 @@ func runInboxApprovalsChanged(_ *cobra.Command, _ []string) error {
 	if _, _, err := db.ParseApprovalRef(ref); err != nil {
 		return err
 	}
+	if err := aohWriterRefusal(); err != nil {
+		return err
+	}
 	cfg, err := workspaceConfigFromFlags()
 	if err != nil {
 		return err
@@ -94,6 +97,15 @@ func installApprovalHook(cfg *config.Config, database *db.DB) {
 	if database == nil || database.HasApprovalHook() {
 		return
 	}
-	database.SetApprovalHook(builtin.ApprovalHook(database, approvalWake(cfg),
-		func(format string, args ...any) { approvalHookLogf(format, args...) }))
+	fire := builtin.ApprovalHook(database, approvalWake(cfg),
+		func(format string, args ...any) { approvalHookLogf(format, args...) })
+	database.SetApprovalHook(func(ref string) {
+		// On a linked host without the writer lease the Needs approval run
+		// is the holder's (AOH spec §6.1); its approval sweep redraws.
+		if err := aohWriterRefusal(); err != nil {
+			approvalHookLogf("approval hook: %s: %v", ref, err)
+			return
+		}
+		fire(ref)
+	})
 }

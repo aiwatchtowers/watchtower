@@ -24,9 +24,9 @@ type Profile struct {
 	// SubmitSettle is the same pause for an ask's answer.
 	SubmitSettle time.Duration
 	// ExactDraft: the owner's Backspace is known to erase one typed rune,
-	// so an erased draft frees the prompt (draftModel). Only Claude Code's;
-	// a shell's, an unknown agent's and Codex's draft stays inexact after
-	// any key until a submit.
+	// so an erased draft frees the prompt (draftModel). The agent's own
+	// fact (Claude Code and OpenCode have it); a shell's, an unknown
+	// agent's and Codex's draft stays inexact after any key until a submit.
 	ExactDraft bool
 }
 

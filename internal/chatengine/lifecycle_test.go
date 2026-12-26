@@ -374,6 +374,75 @@ func TestChatengine_ShutdownReapsSessions(t *testing.T) {
 	})
 }
 
+// TestChatengine_HelpersAtTheEndOfATurn: only the owner's Stop leaves a
+// running helper `stopped`. A shutdown (the app quits, a wipe, a purge) and
+// a stopping engine fail it with the reason of a lost session; its open step
+// ends with it and the answer stays `partial` with no error.
+func TestChatengine_HelpersAtTheEndOfATurn(t *testing.T) {
+	shutdown := func(t *testing.T, g *rig, _ chatstore.Started) {
+		require.NoError(t, g.r.Shutdown(context.Background()))
+	}
+	stop := func(t *testing.T, g *rig, st chatstore.Started) {
+		ok, err := g.r.Cancel(st.ConversationID, st.TurnID)
+		require.NoError(t, err)
+		require.True(t, ok)
+		synctest.Wait()
+	}
+	const lost = "the chat stopped before it finished"
+	for name, tc := range map[string]struct {
+		opts           fakeOpts
+		end            func(*testing.T, *rig, chatstore.Started)
+		status, reason string
+	}{
+		"shutdown":            {fakeOpts{}, shutdown, "failed", lost},
+		"shutdown, no answer": {fakeOpts{ignoreCancel: true, ignoreClose: true}, shutdown, "failed", lost},
+		"engine closes": {fakeOpts{closeInterrupts: true}, func(t *testing.T, g *rig, _ chatstore.Started) {
+			require.NoError(t, g.r.Close(context.Background()))
+		}, "failed", lost},
+		"engine closes, next start": {fakeOpts{}, func(t *testing.T, g *rig, _ chatstore.Started) {
+			require.NoError(t, g.r.Close(context.Background()))
+			require.NoError(t, g.newEngine().Start(context.Background()))
+		}, "failed", lost},
+		"owner's stop": {fakeOpts{}, stop, "stopped", ""},
+		"owner's stop, no answer": {fakeOpts{ignoreCancel: true}, func(t *testing.T, g *rig, st chatstore.Started) {
+			stop(t, g, st)
+			time.Sleep(CancelGrace)
+			synctest.Wait()
+		}, "stopped", ""},
+		"owner's stop, then shutdown": {fakeOpts{ignoreCancel: true}, func(t *testing.T, g *rig, st chatstore.Started) {
+			stop(t, g, st)
+			shutdown(t, g, st)
+		}, "stopped", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				tc.opts.block = true
+				tc.opts.events = []chat.Event{{Type: chat.EventHelperStart, HelperID: "h1"},
+					{Type: chat.EventHelperToolStart, HelperID: "h1", ID: "a", Name: "search_knowledge"}}
+				g := newRig(t, tc.opts)
+				st := g.send(t, newConversation(t, g.d), "q", nil)
+				synctest.Wait()
+				read := func() (status, reason string, stepEnded bool) {
+					require.NoError(t, g.d.QueryRow(`SELECT h.status, h.error, e.ended_at IS NOT NULL FROM chat_turn_helpers h
+						JOIN chat_turn_helper_events e ON e.helper_id = h.id WHERE h.message_id = ?`, st.AssistantMessageID).
+						Scan(&status, &reason, &stepEnded))
+					return
+				}
+				status, _, _ := read()
+				require.Equal(t, "running", status)
+				tc.end(t, g, st)
+				status, reason, stepEnded := read()
+				assert.Equal(t, tc.status, status)
+				assert.Equal(t, tc.reason, reason)
+				assert.True(t, stepEnded)
+				r, _ := readRow(t, g.d, st.AssistantMessageID)
+				assert.Equal(t, chatstore.StatusPartial, r.status)
+				assert.Equal(t, name == "engine closes, next start", r.errorCode.Valid)
+			})
+		})
+	}
+}
+
 // TestChatengine_ShutdownOpRefusesRelayClients: chat_shutdown is the Mac
 // app's and the CLI's only.
 func TestChatengine_ShutdownOpRefusesRelayClients(t *testing.T) {

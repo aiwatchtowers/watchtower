@@ -154,6 +154,7 @@ struct ReviewToolbar: View {
         case .typed: "Line pasted — press Return in the terminal"
         case .copied: "Copied — paste it into the terminal"
         case .held: "Will be sent when the agent's turn ends"
+        case .unknown: SessionLineDelivery.reviewUnknownNote
         default: nil
         }
     }

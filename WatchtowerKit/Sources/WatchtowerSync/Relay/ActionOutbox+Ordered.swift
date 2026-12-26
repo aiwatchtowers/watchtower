@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import os
 
 /// What one flush pass did: records written (controls and actions), the refusal it stopped on (the next pass starts
@@ -70,7 +71,8 @@ extension ActionOutbox {
         entityRecordName: String?,
         params: [String: JSONValue],
         deviceID: String,
-        id: String = UUID().uuidString
+        id: String = UUID().uuidString,
+        alongside: (@Sendable (Database) throws -> Void)? = nil
     ) async throws -> String {
         guard let device = UUID(uuidString: deviceID) else { throw ActionOutboxError.notLinked }
         let action = ActionRequestPayload(
@@ -88,7 +90,7 @@ extension ActionOutbox {
                 for: action, actionSeq: seq, deviceID: device, modifiedAt: action.createdAt))
             let epoch = try Envelope.parse(sealed.payload).header.epoch
             if try store.insertOrderedAction(
-                action, entityRecordName: entityRecordName, sealed: sealed, epoch: epoch, seq: seq) {
+                action, entityRecordName: entityRecordName, sealed: sealed, epoch: epoch, seq: seq, alongside: alongside) {
                 requestFlush()
                 return action.id
             }
@@ -355,6 +357,25 @@ extension ActionOutbox {
         flushesHeld = false
     }
 
+    /// Lifts the hold this outbox started with (`heldUntilListed`) once its owed actions were listed, after the operation
+    /// in flight on the chain. A `holdFlushes()` hold stays.
+    public func releaseListedHold() async {
+        _ = try? await onChain { await self.clearHeldUntilListed() }.value
+    }
+
+    private func clearHeldUntilListed() {
+        heldUntilListed = false
+    }
+
+    /// Starts the hold `releaseListedHold()` lifts, for an outbox whose actions became owed a listing after it was made.
+    public func holdUntilListed() async {
+        _ = try? await onChain { await self.setHeldUntilListed() }.value
+    }
+
+    private func setHeldUntilListed() {
+        heldUntilListed = true
+    }
+
     /// Rule 13: every ordered action without a final echo (`queued` or `sent`) is `queued` again with no known
     /// version, on the chain after any flush in flight: the next flush, on the session of `onNewTransport`, writes
     /// the same envelope bytes, in order, with `.absent` (a resend: never resealed). Legacy rows are not touched.
@@ -367,10 +388,11 @@ extension ActionOutbox {
     }
 
     /// R32: every ordered action without a final echo (`queued` or `sent`) is listed as Not delivered with `reason`,
-    /// on the chain after any flush in flight. Legacy rows are not touched. Returns how many rows it listed.
+    /// on the chain after any flush in flight; with `below`, only those whose `action_seq` is lower (the ones queued
+    /// before a cutoff). Legacy rows are not touched. Returns how many rows it listed.
     @discardableResult
-    public func listUnechoedAsUndelivered(reason: UndeliveredReason) async throws -> Int {
-        try await onChain { try await self.listUnechoed(reason: reason) }.value
+    public func listUnechoedAsUndelivered(reason: UndeliveredReason, below: UInt64? = nil) async throws -> Int {
+        try await onChain { try await self.listUnechoed(reason: reason, below: below) }.value
     }
 
     private func requeueForNewTransport() throws -> Int {
@@ -380,8 +402,9 @@ extension ActionOutbox {
         return try store.requeueForNewTransport()
     }
 
-    private func listUnechoed(reason: UndeliveredReason) throws -> Int {
-        let ids = try store.outboxRows([.queued, .sent]).map(\.actionID)
+    private func listUnechoed(reason: UndeliveredReason, below: UInt64?) throws -> Int {
+        let rows = try store.outboxRows([.queued, .sent])
+        let ids = rows.filter { row in below.map { row.actionSeq < $0 } ?? true }.map(\.actionID)
         for id in ids { stampLatency { try self.store.latencyDrop(actionID: id) } }
         try store.markUndelivered(actionIDs: ids, reason: reason, message: Self.message(for: reason))
         return ids.count
@@ -479,7 +502,7 @@ extension ActionOutbox {
     /// hub asked for gets its `skip_to` in the same pass.
     func performFlush() async throws -> OutboxFlushReport {
         var report = OutboxFlushReport()
-        guard transport.isConditional, !flushesHeld else { return report }
+        guard transport.isConditional, !flushesHeld, !heldUntilListed else { return report }
         await closeAskedGap()
         guard try await writeQueuedControls(&report) else { return report }
         for row in try store.outboxRows([.queued]) {

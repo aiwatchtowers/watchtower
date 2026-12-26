@@ -969,7 +969,7 @@ struct TargetDetailView: View {
                 isStreaming: false,
                 config: ChatComposerFieldConfig(
                     placeholder: "Ask the assistant about this target…",
-                    dictationTargetID: "chat.target-assistant.\(target.id)"
+                    chipsKey: "chat.target-assistant.\(target.id)"
                 )
             ) { submitAssistantInput() })
             .macComposerStyle()
@@ -1206,12 +1206,11 @@ struct TargetDetailView: View {
             Text("Intent")
                 .font(.headline)
             ZStack(alignment: .topLeading) {
-                if editingIntent.isEmpty {
+                EditorPlaceholder(isEmpty: editingIntent.isEmpty) {
                     Text("Why this target matters…")
                         .foregroundStyle(.tertiary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 10)
-                        .allowsHitTesting(false)
                 }
                 TextEditor(text: $editingIntent)
                     .font(.body)

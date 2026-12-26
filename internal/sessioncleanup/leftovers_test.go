@@ -656,7 +656,7 @@ func TestLeftovers_BuildTrashIsNotALeftoverTrash(t *testing.T) {
 	t.Parallel()
 	f, dir := newLeftoverFixture(t)
 	build := filepath.Join(dir, ".build"+trashInfix+"abc")
-	writeFile(t, filepath.Join(build, trashMarker), trashMarkerOf(buildKinds[0]))
+	writeFile(t, filepath.Join(build, trashMarker), trashMarkerOf(cacheKinds[0]))
 	setMtime(t, build, leftoverNow.Add(-time.Minute))
 	wantLeftover(t, sweepPlan(t, f), filepath.Base(build), ActionKeep, ReasonLeftoverRecent, leftoverDir)
 

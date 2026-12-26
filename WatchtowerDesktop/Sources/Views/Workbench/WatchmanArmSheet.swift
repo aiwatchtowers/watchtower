@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -23,7 +24,7 @@ struct WatchmanArmSheet: View {
     var onReload: () -> Void = {}
     /// Reads who approves again after it failed.
     var onRetryReviews: () -> Void = {}
-    /// Leaves for the project's Watchman pane with the instruction typed so
+    /// Leaves for the project's Project setup at Watchman with the instruction typed so
     /// far; nil: no link.
     var onProjectSettings: ((String) -> Void)?
     let onCancel: () -> Void
@@ -124,7 +125,7 @@ struct WatchmanArmSheet: View {
     }
 
     private var confirmButton: some View {
-        Button(action: confirm) {
+        Button { ComposedText.commit(then: confirm) } label: {
             HStack(spacing: Spacing.small) {
                 if busy { ProgressView().controlSize(.mini) }
                 Text(content.confirm)
@@ -182,14 +183,11 @@ struct WatchmanArmSheet: View {
                     .focused($focus, equals: .instruction)
                     .onSubmit(confirm)
                     .disabled(busy)
-                if text.isEmpty {
-                    Text(content.placeholder)
-                        .font(.body)
-                        .foregroundStyle(.tertiary)
-                        .padding(.horizontal, Spacing.compact)
-                        .padding(.vertical, Spacing.small)
-                        .allowsHitTesting(false)
-                }
+                EditorPlaceholder(content.placeholder, isEmpty: text.isEmpty)
+                    .font(.body)
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, Spacing.compact)
+                    .padding(.vertical, Spacing.small)
             }
             if let counter = WatchmanArmingCopy.counter(for: text) {
                 Text(counter)

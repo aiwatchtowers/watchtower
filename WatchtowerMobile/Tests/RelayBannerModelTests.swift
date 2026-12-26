@@ -119,6 +119,21 @@ final class RelayBannerModelTests: XCTestCase {
         XCTAssertEqual(RelayBannerModel.sheetClose, "Close")
     }
 
+    /// #3349: while a relay account deletion runs or waits nothing may restore (a restore would make the new account the
+    /// deletion's retry then deletes), so the banner drops Restore; a Refused deletion gives it back.
+    func testRestoreGoesWhileADeletionRunsOrWaits() throws {
+        let s33 = try XCTUnwrap(try banner(phase: .moved, wasPaying: true))
+        let s53 = try XCTUnwrap(try banner(phase: .moved, route: relayRoute, relayOnly: true))
+        for state in [RelayAccountDeletion.State.deleting, .waiting] {
+            let blocked = RelayCardModel.buysBlocked(state)
+            XCTAssertEqual(s33.blockingBuys(blocked).actions, [.ok], "\(state)")
+            XCTAssertEqual(s53.blockingBuys(blocked).actions, [], "\(state)")
+            XCTAssertEqual(s33.blockingBuys(blocked).text, s33.text, "only the press goes")
+        }
+        XCTAssertEqual(s33.blockingBuys(RelayCardModel.buysBlocked(.refused(unlinked: []))).actions, [.restore, .ok])
+        XCTAssertEqual(s33.blockingBuys(false), s33)
+    }
+
     func testTheFirstMatchWins() throws {
         // Everything holds at once: each row gives way only when the one above it stops holding.
         let all = (phase: RelayAccountCenter.Phase.moved, at: now)

@@ -11,7 +11,7 @@
 /// stays Esc and a submit, as the PROJ-12 guards pin.
 /// Only keys whose effect on the prompt is certain keep it exact: printable
 /// characters and a single-line bracketed paste add theirs, Backspace takes
-/// one (Claude Code's profile only, `exactDraft`), a submitting Return (a CR
+/// one (under a profile with `exactDraft`), a submitting Return (a CR
 /// ending its write; Claude Code 2.1.331 submits `text\r` written at once)
 /// empties it and Shift+Tab changes nothing. Everything else — cursor and
 /// word-edit keys, Ctrl+U (in 2.1.331 it erases only the last screen row of a

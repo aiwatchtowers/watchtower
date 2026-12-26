@@ -363,7 +363,7 @@ func TestQuestionsContract(t *testing.T) {
 }
 
 func TestArtifactsContract(t *testing.T) {
-	c := ArtifactsContract()
+	c := ArtifactsContract(false)
 	assert.Contains(t, c, `:::artifact key="`)
 	for _, kind := range []string{"document", "table", "email", "slack", "event", "code"} {
 		assert.Contains(t, c, kind)
@@ -584,4 +584,35 @@ func TestBuildSystemPrompt_SlackLive(t *testing.T) {
 	got, err = BuildSystemPrompt(context.Background(), d, cfg, o)
 	require.NoError(t, err)
 	assert.NotContains(t, got, "Live Slack", "the main chat only")
+}
+
+// artifact_edit is taught exactly where the tool is offered: the main surface,
+// no context type, Watchtower tools listed.
+func TestBuildSystemPrompt_ArtifactEditOnlyOnMain(t *testing.T) {
+	cases := map[string]struct {
+		change func(*PromptOptions)
+		want   bool
+	}{
+		"main with tools":               {func(*PromptOptions) {}, true},
+		"main without tools":            {func(o *PromptOptions) { o.ToolsAvailable = false }, false},
+		"main with a context type":      {func(o *PromptOptions) { o.ContextChat = true }, false},
+		"target":                        {func(o *PromptOptions) { o.Surface = "target" }, false},
+		"target without tools":          {func(o *PromptOptions) { o.Surface = "target"; o.ToolsAvailable = false }, false},
+		"main with a context, no tools": {func(o *PromptOptions) { o.ContextChat = true; o.ToolsAvailable = false }, false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			d, cfg, o := promptFixture(t)
+			tc.change(&o)
+			got, err := BuildSystemPrompt(context.Background(), d, cfg, o)
+			require.NoError(t, err)
+			if tc.want {
+				assert.Contains(t, got, ArtifactsContract(true))
+				assert.Contains(t, got, "artifact_edit")
+				return
+			}
+			assert.Contains(t, got, ArtifactsContract(false))
+			assert.NotContains(t, got, "artifact_edit")
+		})
+	}
 }

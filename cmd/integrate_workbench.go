@@ -6,9 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -20,6 +20,7 @@ import (
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/claude"
 	"watchtower/internal/harness/codex"
+	"watchtower/internal/sessionagent"
 	"watchtower/internal/workbenchmethod"
 )
 
@@ -125,9 +126,8 @@ var installPreset = func(id int64, folder string) string {
 // removeWorkbenchInstall is `workbench delete`'s folder cleanup (PROJ-02),
 // assigned to workbenchRemoveInstall in integrate.go's init: the Claude Code
 // install, then the codex part (the hook trust in ~/.codex is shared by
-// every folder and stays), then the agent browser's registration when no
-// other live folder maps to the same place.
-func removeWorkbenchInstall(ctx context.Context, cfg *config.Config, p *db.Workbench) error {
+// every folder and stays), then what the agent browser's first engine left.
+func removeWorkbenchInstall(ctx context.Context, _ *config.Config, p *db.Workbench) error {
 	o, err := workbenchInstallOptions(p)
 	if err != nil {
 		return err
@@ -137,85 +137,34 @@ func removeWorkbenchInstall(ctx context.Context, cfg *config.Config, p *db.Workb
 		return err
 	}
 	_, codexErr := codex.RemoveCodex(ctx, o)
-	return errors.Join(err, codexErr, removeWorkbenchBrowser(ctx, cfg, p, false))
+	_, browserErr := removeOldBrowserEntry(ctx, p)
+	return errors.Join(err, codexErr, browserErr)
 }
 
-// removeWorkbenchBrowser takes the browser registration out of the place
-// of p's folder (devpack.BrowserPlace) unless another live folder row of
-// any workbench maps to the same place: the entry names no workbench, so
-// it serves them all. p's own row of that folder never counts, and none of
-// p's rows count when wholeWorkbench (a workbench delete, whose rows are
-// still live until the row delete). A folder gone from disk is skipped: its
-// place (a linked worktree's main checkout) cannot be read any more, and a
-// leftover entry only refuses its tools.
-func removeWorkbenchBrowser(ctx context.Context, cfg *config.Config, p *db.Workbench, wholeWorkbench bool) error {
-	if cfg == nil || !isExistingDir(p.FolderPath) {
-		return nil
-	}
-	o, err := browserOptions("", p)
-	if err != nil {
-		return err
-	}
-	live, err := liveFolderRows(ctx, cfg.DBPath())
-	if err != nil {
-		return fmt.Errorf("the browser registration was left (listing the live folders: %w)", err)
-	}
-	place := devpack.BrowserPlace(p.FolderPath)
-	for _, r := range live {
-		if r.WorkbenchID == p.ID && (wholeWorkbench || strings.EqualFold(r.FolderPath, p.FolderPath)) {
-			continue
-		}
-		if devpack.BrowserPlace(r.FolderPath) == place {
-			return nil
-		}
-	}
-	_, _, err = devpack.UnregisterBrowserMCP(ctx, o)
-	return err
-}
+// unregisterOldBrowser is devpack.UnregisterBrowserMCP; a var so a test can
+// count and fail the calls.
+var unregisterOldBrowser = devpack.UnregisterBrowserMCP
 
-// removeDeletedWorkbenchBrowser is the browser step of a workbench delete
-// over all its folders at once (removeWorkbenchBrowser with
-// wholeWorkbench): the per-folder pass keeps an entry while the workbench's
-// other folders at the same place are still live rows. Failures are warned
-// on stderr and joined.
-func removeDeletedWorkbenchBrowser(ctx context.Context, stderr io.Writer, cfg *config.Config, paths []string, p *db.Workbench) error {
-	var errs []error
-	for _, path := range paths {
-		in := *p
-		in.FolderPath = path
-		if err := workbenchRemoveDeletedBrowser(ctx, cfg, &in); err != nil {
-			fmt.Fprintf(stderr, "warning: removing the agent browser's registration for %s failed: %v (the delete continues)\n", path, err)
-			errs = append(errs, err)
-		}
+// removeOldBrowserEntry takes the `watchtower-browser` MCP entry the agent
+// browser's first engine registered (up to v0.34) out of p's folder. Nothing
+// can use the entry any more, so it goes even when another folder maps to
+// the same place. A folder gone from disk is skipped: its place (a linked
+// worktree's main checkout) cannot be read any more. No claude CLI is no
+// failure either: the install or removal around this one reports it. removed
+// is false when there was none.
+func removeOldBrowserEntry(ctx context.Context, p *db.Workbench) (removed bool, err error) {
+	if !isExistingDir(p.FolderPath) {
+		return false, nil
 	}
-	return errors.Join(errs...)
-}
-
-// liveFolderRows is every live folder row of every workbench (workbench id
-// and path only); no database file is no folders (never created here).
-func liveFolderRows(ctx context.Context, dbPath string) ([]db.WorkbenchFolder, error) {
-	if _, err := os.Stat(dbPath); errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	database, err := db.Open(dbPath)
+	o, err := workbenchInstallOptions(p)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	defer database.Close()
-	rows, err := database.QueryContext(ctx, `SELECT workbench_id, folder_path FROM workbench_folders WHERE removed_at IS NULL`)
-	if err != nil {
-		return nil, err
+	_, removed, err = unregisterOldBrowser(ctx, o)
+	if err != nil && !errors.Is(err, devpack.ErrCLINotFound) {
+		return removed, fmt.Errorf("the old agent browser registration: %w", err)
 	}
-	defer rows.Close()
-	var out []db.WorkbenchFolder
-	for rows.Next() {
-		var f db.WorkbenchFolder
-		if err := rows.Scan(&f.WorkbenchID, &f.FolderPath); err != nil {
-			return nil, err
-		}
-		out = append(out, f)
-	}
-	return out, rows.Err()
+	return removed, nil
 }
 
 func isExistingDir(p string) bool {
@@ -409,6 +358,10 @@ func printWorkbenchInstallBody(w io.Writer, rep devpack.WorkbenchInstallReport, 
 	}
 	fmt.Fprintf(w, "  hook     %s\n", hookReportLine(rep.HookChanged, err))
 	fmt.Fprintf(w, "  cleanup  allow rule %s\n", hookReportLine(rep.CleanupPermissionChanged, err))
+	if rep.Browser.Path != "" {
+		fmt.Fprintf(w, "  browser  %s %s%s\n", devpack.BrowserSkillName, rep.Browser.State, skillStateNote(rep.Browser.State))
+	}
+	fmt.Fprintf(w, "  browser  allow rule %s\n", hookReportLine(rep.BrowserPermissionChanged, err))
 	fmt.Fprintf(w, "  exclude  %d line(s) added\n", len(rep.Excluded))
 	if rep.MCPRegistered {
 		fmt.Fprintf(w, "  mcp      registered (%s, local scope)\n", devpack.WorkbenchMCPServerName)
@@ -501,7 +454,7 @@ func runWorkbenchRemove(ctx context.Context, w io.Writer, p *db.Workbench) error
 // so it never claims that nothing is left.
 func printWorkbenchLeftovers(w io.Writer, st devpack.WorkbenchStatus) {
 	left := false
-	for _, s := range []devpack.SkillStatus{st.Skill, st.LegacySkill} {
+	for _, s := range []devpack.SkillStatus{st.Skill, st.Flow, st.Browser, st.LegacySkill} {
 		if s.State != devpack.StateMissing {
 			fmt.Fprintf(w, "  kept: skill %s %s%s (%s)\n", s.Name, s.State, skillStateNote(s.State), s.Path)
 			left = true
@@ -533,6 +486,10 @@ func printWorkbenchLeftovers(w io.Writer, st devpack.WorkbenchStatus) {
 	}
 	if st.CleanupPermission {
 		fmt.Fprintln(w, "  still present: cleanup permission")
+		left = true
+	}
+	if st.BrowserPermission {
+		fmt.Fprintln(w, "  still present: browser permission")
 		left = true
 	}
 	if st.CurrentMCP {
@@ -632,6 +589,58 @@ func integrateRepairArgv(id harness.ID, wb int64) []string {
 	return nil
 }
 
+// statusParts is the row of every session agent, in the registry's order:
+// one of folder (the agents set up in the folder, by id), or for an agent
+// each start sets up itself a row that is ready as soon as its CLI is there,
+// with nothing to repair. Such an agent reads the folder's .claude/skills.
+func statusParts(ctx context.Context, st devpack.WorkbenchStatus, folder ...harness.WorkbenchPart) []harness.WorkbenchPart {
+	cfg, err := config.Load(flagConfig)
+	if err != nil {
+		cfg = nil // the agent's own lookup, without a configured path
+	}
+	e := launchEnv(cfg)
+	ctx, cancel := context.WithTimeout(ctx, harness.LoginShellTimeout) // for all lookups together
+	defer cancel()
+	e.LoginShell = &harness.LoginShellLimit{Ctx: ctx, Timeout: harness.LoginShellTimeout}
+	var parts []harness.WorkbenchPart
+	for _, a := range sessionagent.All() {
+		id := string(a.Kind())
+		if i := slices.IndexFunc(folder, func(p harness.WorkbenchPart) bool { return p.ID == id }); i >= 0 {
+			parts = append(parts, folder[i])
+			continue
+		}
+		p := harness.WorkbenchPart{ID: id, State: harness.PartAbsent,
+			Skill: st.Skill.State != devpack.StateMissing, GroupPrompt: st.GroupPrompt,
+			RepairArgv: []string{}}
+		if h, err := harness.Lookup(harness.ID(id)); err == nil {
+			p.Summary = h.Info().DisplayName + ": set up at each session start"
+			if bin, _ := h.Setup().Binary(e); bin != "" {
+				p.Found, p.State = true, harness.PartReady
+				p.Notice = foreignHooksNotice(ctx, h, e)
+			}
+		}
+		parts = append(parts, p)
+	}
+	return parts
+}
+
+// foreignHooksNotice is the warning for another tool's file where h's
+// user-level hook file goes; "" otherwise (a start repairs the rest).
+func foreignHooksNotice(ctx context.Context, h harness.Harness, e harness.Env) string {
+	hooks, ok := harness.As[harness.UserHooks](h)
+	if !ok {
+		return ""
+	}
+	if r, ok := hooks.(harness.LaunchHomes); ok {
+		home := r.ResolveLaunchHome(ctx, e)
+		e.LaunchHome = &home
+	}
+	if err := hooks.UserHooksInstalled(e); errors.Is(err, harness.ErrHooksForeign) {
+		return err.Error()
+	}
+	return ""
+}
+
 // legacyNotice is the warning for a folder set up under the old Projects
 // name; "" for any other.
 func legacyNotice(legacy bool, wb int64) string {
@@ -675,10 +684,10 @@ func runWorkbenchStatus(ctx context.Context, w io.Writer, p *db.Workbench, asJSO
 	if err != nil {
 		return err
 	}
-	codexCtx, cancel := codexShutdownContext(ctx)
+	statusCtx, cancel := codexShutdownContext(ctx)
 	defer cancel()
-	resolve, srv := codexStatusSources(codexCtx, nil, o)
-	cs, err := codex.StatusCodex(codexCtx, o, resolve, srv)
+	resolve, srv := codexStatusSources(statusCtx, nil, o)
+	cs, err := codex.StatusCodex(statusCtx, o, resolve, srv)
 	if err != nil {
 		return err
 	}
@@ -687,10 +696,14 @@ func runWorkbenchStatus(ctx context.Context, w io.Writer, p *db.Workbench, asJSO
 		parts[i].RepairArgv = integrateRepairArgv(harness.ID(parts[i].ID), p.ID)
 	}
 	if asJSON {
+		agents := statusParts(statusCtx, st, parts...)
+		if err := statusCtx.Err(); err != nil {
+			return fmt.Errorf("reading the agents' status: %w", err) // a signal: the lookups said nothing
+		}
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
 		return enc.Encode(workbenchStatusJSON{
-			Agents:      parts,
+			Agents:      agents,
 			WorkbenchID: p.ID, Folder: p.FolderPath,
 			Skill: string(st.Skill.State), SkillPath: st.Skill.Path,
 			Hook: st.Hook, StopHook: st.StopHook, MCP: st.MCP, ClaudeFound: st.CLIFound,
@@ -717,6 +730,10 @@ func runWorkbenchStatus(ctx context.Context, w io.Writer, p *db.Workbench, asJSO
 	fmt.Fprintf(w, "  asks     guard %v, AskUserQuestion block %v\n", st.AskGuard, st.AskToolBlock)
 	fmt.Fprintf(w, "  watchman guard %v\n", st.WatchmanGuard)
 	fmt.Fprintf(w, "  cleanup  allowed %v\n", st.CleanupPermission)
+	if st.Flow.State != devpack.StateMissing {
+		fmt.Fprintf(w, "  preset   %s%s\n", st.Flow.State, skillStateNote(st.Flow.State))
+	}
+	fmt.Fprintf(w, "  browser  skill %s%s, allowed %v\n", st.Browser.State, skillStateNote(st.Browser.State), st.BrowserPermission)
 	switch {
 	case !st.CLIFound:
 		fmt.Fprintln(w, "  mcp      unknown — claude CLI not found")

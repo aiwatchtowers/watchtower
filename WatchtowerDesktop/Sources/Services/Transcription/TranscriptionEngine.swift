@@ -36,7 +36,7 @@ protocol WhisperWindowEngine: Sendable {
     func transcribeWindow(_ samples: [Float], language: String, prompt: String?) async throws -> [TranscribedSegment]
     /// The same, with L3 (spec D3: drop the segments the model itself doubts)
     /// on or off. The transcribers pass `config.speechGate`, so the kill switch
-    /// and the dictation lane keep today's decode. Also returns what the
+    /// keeps today's decode. Also returns what the
     /// engine dropped from THIS decode (L3 confidence, phrase filter), counts
     /// only: the caller's run adds them up, so two runs sharing one engine
     /// (a live tail and a batch job) never report each other's drops (board
@@ -111,18 +111,10 @@ struct TranscriptionConfig: Equatable {
     /// clusters, queue the rest for labeling, self-train). Off = clusters
     /// keep "Speaker N" and nothing is queued or learned.
     var voiceRecognition: Bool = true
-    /// Notify when a saved recording queued voices to label.
-    var voiceNotifications: Bool = true
-    /// Explicit engine model for factories that honor it — stamped by the
-    /// dictation lane from its resolved `dictation.model` choice and consumed
-    /// by `DictationCenter.dictationEngineFactory`. nil (the default, and
-    /// always the meeting path) = the factory resolves the model from its own
-    /// Settings keys; `fromDefaults` never sets this.
-    var model: String?
     /// Skip windows with no detected speech and drop decoded segments that
     /// lie outside it (spec D1/D2, board #554) — the defence against text
     /// invented over silence. A hidden kill switch (`transcription.speechGate`,
-    /// absent = on) with no Settings UI; the dictation lane stamps it off.
+    /// absent = on) with no Settings UI.
     var speechGate: Bool = true
     /// A recording started without an explicit choice (the plain Record
     /// button, Join's auto-record, a phone recording) is private: never sent
@@ -184,7 +176,6 @@ extension TranscriptionConfig {
             ("transcription.liveTranscription", \.liveTranscription),
             ("transcription.diarization", \.diarization),
             ("transcription.voiceRecognition", \.voiceRecognition),
-            ("transcription.voiceNotifications", \.voiceNotifications),
             ("transcription.speechGate", \.speechGate),
             (Self.privateByDefaultKey, \.privateByDefault)
         ]
@@ -274,7 +265,7 @@ struct ContextPromptState {
     /// and can resurface as text the speaker never said. Language stickiness
     /// is separate and deliberately unbounded.
     static let silenceLimit = 1
-    /// The limit with the gate off (kill switch, dictation): today's three,
+    /// The limit with the gate off (kill switch): today's three,
     /// bounding the prompt+retry tax over a long pause.
     static let ungatedSilenceLimit = 3
 

@@ -3,9 +3,11 @@ import ChatWire
 import DesignKit
 import Foundation
 import GRDB
+import ViewInspector
 @testable import WatchtowerDesktop
 import WatchtowerCore
 import WatchtowerTestSupport
+import os
 import XCTest
 
 /// The session's Watchman view model (spec 2026-12-09-watchman-mode §4): what the side panel lists, where its rows
@@ -44,6 +46,8 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         var progress: [Result<WatchmanProgress, WatchmanCenter.EditProblem>] = []
         var oks: [Int64] = []
         var okLine: String?
+        /// Runs while an OK is being saved.
+        var duringOK: (() async -> Void)?
         var corrected: [Int64] = []
         /// Runs once inside the next Progress read, before it answers.
         var during: (() async -> Void)?
@@ -61,10 +65,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
     private func panel(
         criteria: [WatchmanGoalPanel.Criterion]? = nil,
         reachedAt: Date? = nil,
-        judgeDue: Bool = false,
-        judgeFailures: Int = 0,
-        judgeRunsDay: String = "",
-        judgeRuns: Int = 0
+        judgeFailures: Int = 0
     ) -> WatchmanGoalPanel {
         WatchmanGoalPanel(
             session: 42, workbenchID: 1, targetID: 4, goal: "Ship the cache layer", revision: 2,
@@ -74,8 +75,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
                 .init(id: 2, text: "No stale reads", verdict: .notMet, why: "One stale read in the soak"),
                 .init(id: 3, text: "Docs updated")
             ],
-            reachedAt: reachedAt, judgeDue: judgeDue, judgeFailures: judgeFailures, judgeRunsDay: judgeRunsDay,
-            judgeRuns: judgeRuns, autoMerge: "off"
+            reachedAt: reachedAt, judgeFailures: judgeFailures, autoMerge: "off"
         )
     }
 
@@ -103,7 +103,51 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         return try JSONDecoder().decode(WatchmanProgress.self, from: json)
     }
 
-    private func model(_ reads: Reads, _ recorder: Recorder) -> WatchmanSessionViewModel {
+    // MARK: - A notice's task (#1397)
+
+    /// The task may be newer than the Progress on screen: its detail opens once a fresh one has it.
+    func testANoticeOpensItsTaskOnceItIsRead() async throws {
+        let recorder = Recorder()
+        recorder.progress = [.success(try progress(target: 4))]
+        let model = model(Reads([.success(snapshot())]), recorder)
+        await model.load()
+        let opened = await model.reveal(task: 6)
+        XCTAssertTrue(opened)
+        XCTAssertEqual(model.route, .task(6))
+        model.back()
+        let gone = await model.reveal(task: 99)
+        XCTAssertFalse(gone, "a task the goal no longer has is the Board's")
+        XCTAssertEqual(model.route, .status)
+    }
+
+    /// The old Progress has the task, not what holds it: a detail with no question is no answer to the notice.
+    func testANoticeWhoseTaskCannotBeReadIsTheBoards() async throws {
+        let recorder = Recorder()
+        recorder.progress = [.success(try progress(target: 4)), .failure(.init(line: "busy"))]
+        let model = model(Reads([.success(snapshot())]), recorder)
+        await model.load()
+        await model.readProgress()
+        let opened = await model.reveal(task: 6)
+        XCTAssertFalse(opened)
+    }
+
+    /// The owner went on while it was read: his row stands.
+    func testANoticeDoesNotTakeTheOwnersRowAway() async throws {
+        let recorder = Recorder()
+        recorder.progress = [.success(try progress(target: 4))]
+        let model = model(Reads([.success(snapshot())]), recorder)
+        await model.load()
+        recorder.during = { _ = model.open(.criterion(1)) }
+        let settled = await model.reveal(task: 6)
+        XCTAssertTrue(settled, "the Board does not take his row away either")
+        XCTAssertEqual(model.route, .criterion(1))
+    }
+
+    private func model(
+        _ reads: Reads,
+        _ recorder: Recorder,
+        tick: @escaping @Sendable (Duration) async throws -> Void = { _ in throw CancellationError() }
+    ) -> WatchmanSessionViewModel {
         WatchmanSessionViewModel(sessionID: 42, deps: .init(
             read: { _ in try reads.next() },
             progress: { _, _, target in
@@ -118,10 +162,11 @@ final class WatchmanSessionViewModelTests: XCTestCase {
             },
             ok: { item in
                 recorder.oks.append(item.id)
+                await recorder.duringOK?()
                 return recorder.okLine
             },
             correct: { recorder.corrected.append($0.id) },
-            tick: { _ in throw CancellationError() },
+            tick: tick,
             now: { [now] in now },
             calendar: utc
         ))
@@ -140,6 +185,19 @@ final class WatchmanSessionViewModelTests: XCTestCase {
     }
 
     // MARK: - The panel
+
+    /// "New goal…" opens the arm sheet, which a session Watchman takes none of cannot have: no button for it.
+    func testTheReachedCardShowsNewGoalOnlyWhenItCanBeOpened() async throws {
+        let (model, _, _) = try await ready(snapshot(panel(reachedAt: now)))
+        let report = WatchmanReachedReport(note: "", handedAt: nil, reachedAt: now, state: .unarmed)
+        for newGoal in [nil, {}] as [(() -> Void)?] {
+            let card = WatchmanReachedCard(model: model, actions: WatchmanSessionActions(newGoal: newGoal), at: now, report: report)
+            let inspected = try card.inspect()
+            XCTAssertEqual((try? inspected.find(button: WatchmanSessionCopy.newGoal)) != nil, newGoal != nil)
+            XCTAssertNoThrow(try inspected.find(button: WatchmanSessionCopy.finish))
+            XCTAssertNoThrow(try inspected.find(button: WatchmanSessionCopy.progress))
+        }
+    }
 
     func testPanelRowsFromGoal() async throws {
         let (model, _, recorder) = try await ready()
@@ -165,7 +223,8 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         let (model, _, _) = try await ready(progress: .success(progress))
         XCTAssertEqual(model.liveLine, WatchmanSessionCopy.liveLine("writing the plan"))
         XCTAssertEqual(model.tasks.map(\.targetID), [5], "the root is no task")
-        XCTAssertEqual(WatchmanSessionCopy.plan(merged: model.progress?.merged, tasks: model.progress?.tasks), "Plan · 0/1 ›")
+        let plan = WatchmanPanelPlan(tasks: model.tasks)
+        XCTAssertEqual(WatchmanSessionCopy.tasksCount(merged: plan.merged.count, total: plan.total), "0 of 1 tasks")
     }
 
     // MARK: - Read from the database
@@ -413,9 +472,10 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertEqual(model.progress?.timeline.first?.ref, .criterion(1))
         model.closeProgress()
         XCTAssertFalse(model.showsProgress)
-        // The Plan header reads as the way in too (spec §6, "from the bar or Plan ›").
-        XCTAssertEqual(WatchmanSessionCopy.plan(merged: model.progress?.merged, tasks: model.progress?.tasks), "Plan · 1/2 ›")
-        XCTAssertEqual(WatchmanSessionCopy.plan(merged: nil, tasks: nil), "Plan ›")
+        // The task bar is a way in (spec 2026-12-25, part 2); its count is Progress's own.
+        let plan = WatchmanPanelPlan(tasks: model.tasks)
+        XCTAssertEqual(plan.merged.count, model.progress?.merged)
+        XCTAssertEqual(WatchmanSessionCopy.tasksCount(merged: plan.merged.count, total: plan.total), "1 of 2 tasks")
     }
 
     // MARK: - Failures under the view
@@ -430,6 +490,39 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         await model.readProgress()
         XCTAssertNil(model.progressError, "a good read clears the error")
         XCTAssertNil(model.liveLine, "an empty Now shows nothing")
+    }
+
+    /// A read already under way may hold the state from before a press on a blocked task: another one follows it (#1397).
+    func testRereadAfterAPressIsAFreshRead() async throws {
+        let (model, _, recorder) = try await ready()
+        let before = recorder.progressReads
+        var reread: Task<String?, Never>?
+        recorder.during = {
+            reread = Task { await model.rereadProgress() }
+            await Task.yield()
+        }
+        await model.readProgress()
+        let line = try await XCTUnwrap(reread).value
+        XCTAssertNil(line)
+        XCTAssertEqual(recorder.progressReads, before + 2)
+    }
+
+    /// A held goal without tasks opens like a task, and its detail stays when it is held no more: it says how the
+    /// press ended (#1397).
+    func testHeldGoalOpensAsATask() async throws {
+        let held = try JSONDecoder().decode(WatchmanProgress.self, from: Data("""
+            {"target_id":4,"met":0,"total":3,"merged":0,"tasks":0,"running":0,"rounds_today":0,"decisions":0,
+            "corrections":0,"items":[],"timeline":[],"block":{"row":4,"needs_owner":true,"lines":["Sign in."],
+            "buttons":["done","cant"]}}
+            """.utf8))
+        let (model, _, recorder) = try await ready(progress: .success(held))
+        XCTAssertEqual(model.heldGoal?.title, "Ship the cache layer")
+        XCTAssertEqual(model.task(4)?.block?.lines, ["Sign in."])
+        model.open(.task(4))
+        recorder.progress = [try .success(progress())]
+        await model.readProgress()
+        XCTAssertNil(model.heldGoal)
+        XCTAssertEqual(model.route, .task(4))
     }
 
     func testFirstProgressReadFailsShowsTheLine() async throws {
@@ -491,18 +584,64 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertEqual(reads.count, before + 1, "a stored OK reads the panel again")
         await model.ok(item(9, feedback: "ok"))
         XCTAssertEqual(recorder.oks, [7], "a decision already judged offers no OK")
-        model.correct(item(7))
-        XCTAssertEqual(recorder.corrected, [7])
+        model.correct(item(10))
+        XCTAssertEqual(recorder.corrected, [10])
+    }
+
+    /// The chat's line holds its own copy of the decision: it reads OK'd from the press, a second press on the stale
+    /// copy writes nothing, and the chat is read again at once.
+    func testOKShowsAtOnceAndIsPressedOnce() async throws {
+        let (model, _, recorder) = try await ready()
+        let stale = item(7)
+        var follows = 0
+        model.follow = { follows += 1 }
+        recorder.duringOK = { [weak model] in
+            // Once: a broken guard fails below instead of calling itself.
+            recorder.duringOK = nil
+            guard let model else { return XCTFail("the model is gone") }
+            XCTAssertTrue(model.isOKd(stale), "shown while the save is under way")
+            XCTAssertFalse(model.offersFeedback(stale))
+            await model.ok(stale)
+        }
+        await model.ok(stale)
+        XCTAssertTrue(model.isOKd(stale), "the copy not reread yet")
+        XCTAssertFalse(model.offersFeedback(stale))
+        XCTAssertEqual(follows, 1, "the chat rereads its decisions")
+        await model.ok(stale)
+        model.correct(stale)
+        XCTAssertEqual(recorder.oks, [7])
+        XCTAssertEqual(recorder.corrected, [])
+    }
+
+    /// A decision judged elsewhere: the chat rereads before Progress, which runs the CLI.
+    func testAMovedPanelRereadsTheChatBeforeProgress() async throws {
+        let reads = Reads([.success(snapshot()), .success(snapshot(items: [item(7, feedback: "ok")]))])
+        let recorder = Recorder()
+        recorder.progress = [try .success(progress())]
+        let ticks = OSAllocatedUnfairLock(initialState: 0)
+        let model = model(reads, recorder) { _ in
+            let count = ticks.withLock { $0 += 1; return $0 }
+            if count > 1 { throw CancellationError() }
+        }
+        var progressReadsAtFollow: [Int] = []
+        model.follow = { progressReadsAtFollow.append(recorder.progressReads) }
+        await model.watch()
+        XCTAssertEqual(progressReadsAtFollow, [1], "after the first Progress only")
+        XCTAssertEqual(recorder.progressReads, 2)
     }
 
     func testOKRefusedOrNotSavedShowsItsLine() async throws {
         let (model, reads, recorder) = try await ready()
         recorder.okLine = WatchmanJournalCopy.judgedElsewhere
         let before = reads.count
+        var follows = 0
+        model.follow = { follows += 1 }
         await model.ok(item(7))
+        XCTAssertEqual(follows, 1, "the chat's copy may be the stale one")
         XCTAssertEqual(model.feedbackLines[7], WatchmanJournalCopy.judgedElsewhere)
         XCTAssertEqual(reads.count, before, "nothing stored, nothing to read again")
-        XCTAssertTrue(model.savingOK.isEmpty, "the button comes back")
+        XCTAssertTrue(model.offersFeedback(item(7)), "the button comes back")
+        XCTAssertFalse(model.isOKd(item(7)))
         recorder.okLine = WatchmanJournalCopy.saveFailed("disk full")
         await model.ok(item(7))
         XCTAssertEqual(model.feedbackLines[7], WatchmanJournalCopy.saveFailed("disk full"))
@@ -512,28 +651,18 @@ final class WatchmanSessionViewModelTests: XCTestCase {
 
     // MARK: - Banners and the report
 
-    func testJudgingPausedBanner() async throws {
-        let paused = panel(judgeDue: true, judgeRunsDay: "2026-12-10", judgeRuns: WatchmanGoalPanel.maxJudgeRuns)
-        let (model, _, _) = try await ready(snapshot(paused))
-        XCTAssertEqual(model.judgeTrouble, .paused)
-        XCTAssertEqual(WatchmanSessionCopy.judgingPaused, "Judging paused until tomorrow")
-        let yesterday = panel(judgeDue: true, judgeRunsDay: "2026-12-09", judgeRuns: WatchmanGoalPanel.maxJudgeRuns)
-        let (fresh, _, _) = try await ready(snapshot(yesterday))
-        XCTAssertNil(fresh.judgeTrouble, "yesterday's runs do not pause today")
-    }
-
     func testCouldntJudgeBanner() async throws {
         let (model, _, _) = try await ready(snapshot(panel(judgeFailures: WatchmanGoalPanel.failuresShown)))
-        XCTAssertEqual(model.judgeTrouble, .failing)
+        XCTAssertTrue(model.judgeFailing)
         XCTAssertEqual(WatchmanSessionCopy.couldntJudge, "Couldn't judge · retry")
         let (fine, _, _) = try await ready(snapshot(panel(judgeFailures: WatchmanGoalPanel.failuresShown - 1)))
-        XCTAssertNil(fine.judgeTrouble)
+        XCTAssertFalse(fine.judgeFailing)
     }
 
     func testGoalReachedShowsReport() async throws {
         let (model, _, _) = try await ready(snapshot(panel(reachedAt: now, judgeFailures: 5)))
         XCTAssertTrue(model.isReached)
-        XCTAssertNil(model.judgeTrouble, "a reached goal shows no judging trouble")
+        XCTAssertFalse(model.judgeFailing, "a reached goal shows no judging trouble")
         let messages = [10, 11, 12, 13].map {
             ChatFeed.Message(id: $0, role: "assistant", text: "note \($0)", createdAt: now)
         }

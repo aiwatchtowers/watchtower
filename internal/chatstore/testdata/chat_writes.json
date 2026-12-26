@@ -266,6 +266,80 @@
       ]
     },
     {
+      "name": "select_branch_of_a_watchman_goal_chat",
+      "command": "chat.select_branch",
+      "swift": "EmbeddedChatEngine.selectBranch",
+      "seed": [
+        "INSERT INTO chat_conversations (id, title, context_type, context_id, created_at, updated_at) VALUES (1, 'w', 'watchman_goal', '7', 1, 1)",
+        "INSERT INTO chat_messages (id, conversation_id, role, text, created_at) VALUES (10, 1, 'user', 'q', 1)",
+        "INSERT INTO chat_messages (id, conversation_id, parent_id, role, text, created_at) VALUES (11, 1, 10, 'assistant', 'a1', 2)",
+        "INSERT INTO chat_messages (id, conversation_id, parent_id, role, text, created_at) VALUES (12, 1, 10, 'assistant', 'a2', 3)",
+        "UPDATE chat_conversations SET active_leaf_message_id = 12 WHERE id = 1"
+      ],
+      "params": {
+        "conversation_id": 1,
+        "message_id": 11
+      },
+      "check": [
+        {
+          "sql": "SELECT active_leaf_message_id FROM chat_conversations",
+          "rows": [
+            [
+              11
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "select_branch_of_a_main_chat_is_refused",
+      "command": "chat.select_branch",
+      "swift": "EmbeddedChatEngine.selectBranch",
+      "seed": [
+        "INSERT INTO chat_conversations (id, title, created_at, updated_at) VALUES (1, 'A', 1, 1)",
+        "INSERT INTO chat_messages (id, conversation_id, role, text, created_at) VALUES (10, 1, 'user', 'q', 1)"
+      ],
+      "params": {
+        "conversation_id": 1,
+        "message_id": 10
+      },
+      "refusal": "not_permitted",
+      "check": [
+        {
+          "sql": "SELECT active_leaf_message_id FROM chat_conversations",
+          "rows": [
+            [
+              null
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "select_branch_of_an_inbox_tune_chat_is_refused",
+      "command": "chat.select_branch",
+      "swift": "EmbeddedChatEngine.selectBranch",
+      "seed": [
+        "INSERT INTO chat_conversations (id, title, context_type, context_id, created_at, updated_at) VALUES (1, 't', 'inbox_tuning', '1', 1, 1)",
+        "INSERT INTO chat_messages (id, conversation_id, role, text, created_at) VALUES (10, 1, 'user', 'q', 1)"
+      ],
+      "params": {
+        "conversation_id": 1,
+        "message_id": 10
+      },
+      "refusal": "not_found",
+      "check": [
+        {
+          "sql": "SELECT active_leaf_message_id FROM chat_conversations",
+          "rows": [
+            [
+              null
+            ]
+          ]
+        }
+      ]
+    },
+    {
       "name": "context_moves_a_draft_chat_over_an_empty_one",
       "command": "chat.context",
       "swift": "DatabaseEmbeddedChatStore.rekeyConversation",

@@ -178,7 +178,12 @@ fi
 
 # --- CLI symlink ---
 
-CLI_PATH="$INSTALL_DIR/$APP_NAME.app/Contents/MacOS/watchtower"
+# BEGIN cli-link (extracted verbatim by scripts/tests/test-build-app-cli-helper.sh)
+# The CLI is the app's helper bundle's executable (it carries the keychain
+# access group the database key needs). A link made by an older installer to
+# Contents/MacOS/watchtower keeps working: that path is a symlink into the
+# helper.
+CLI_PATH="$INSTALL_DIR/$APP_NAME.app/Contents/Helpers/Watchtower CLI.app/Contents/MacOS/watchtower"
 if [ -f "$CLI_PATH" ]; then
     info "Setting up CLI..."
     # Ensure /usr/local/bin exists
@@ -194,6 +199,7 @@ if [ -f "$CLI_PATH" ]; then
             || warn "Could not create symlink at $CLI_LINK. Add $CLI_PATH to your PATH manually."
     fi
 fi
+# END cli-link
 
 # --- Done ---
 

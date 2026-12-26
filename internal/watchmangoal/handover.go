@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 	"watchtower/internal/watchman"
 )
@@ -86,7 +87,7 @@ type HandOverRequest struct {
 	// has no choice for. One still missing is ErrReviewsUnset, one that
 	// differs from the stored choice ErrReviewsChanged.
 	Reviews  map[string]string
-	Origin   string // owner_ui | owner_phone | orchestrator | cli
+	Origin   string // owner_ui | owner_phone | cli
 	Revision int    // of the goal the caller read; 0 = none
 	// OnlyArmed: a goal for a session Watchman already has. Without an arming
 	// row of its own by the write it is ErrTakenBack, so an edit never arms.
@@ -130,10 +131,9 @@ type TakeBackResult struct {
 // origins maps who asked to watchman_arming.armed_by and
 // watchman_goals.updated_by (which has no value for the terminal).
 var origins = map[string]struct{ armedBy, updatedBy string }{
-	"owner_ui":     {"desktop", "owner_ui"},
-	"owner_phone":  {"phone", "owner_phone"},
-	"orchestrator": {"orchestrator", "orchestrator"},
-	"cli":          {"cli", "owner_ui"},
+	"owner_ui":    {"desktop", "owner_ui"},
+	"owner_phone": {"phone", "owner_phone"},
+	"cli":         {"cli", "owner_ui"},
 }
 
 // write runs fn in one transaction between the read of the armed worktrees
@@ -197,6 +197,8 @@ func readSession(tx *sql.Tx, id int64) (session, error) {
 		return session{}, ErrSessionNotAgent
 	case finished:
 		return session{}, ErrSessionFinished
+	case agentkind.Kind(kind).Unguarded():
+		return session{}, ErrUnguarded
 	}
 	s.workbench = workbench.Int64
 	return s, nil
@@ -301,6 +303,15 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 				return err
 			}
 		}
+		// A session without a row of its own gets one below, under an armed
+		// target as well: Watchman's limits must hold in it.
+		if own, err := hasOwnArming(tx, r.SessionID); err != nil {
+			return err
+		} else if !own {
+			if err := Enforced(ctx, tx, r.SessionID); err != nil {
+				return err
+			}
+		}
 		if res.TurnedOn, err = plan.WriteTx(tx, now); err != nil {
 			return err
 		}
@@ -384,15 +395,19 @@ func SetSessionInstruction(deps Deps, sessionID int64, text string) error {
 // ownArming is ErrTakenBack when sessionID has no arming row of its own; an
 // armed target above it does not count.
 func ownArming(tx *sql.Tx, sessionID int64) error {
-	var own bool
-	err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM watchman_arming WHERE scope = 'session' AND ref_id = ?)`, sessionID).Scan(&own)
-	if err != nil {
-		return fmt.Errorf("reading the arming of session %d: %w", sessionID, err)
-	}
-	if !own {
+	own, err := hasOwnArming(tx, sessionID)
+	if err == nil && !own {
 		return ErrTakenBack
 	}
-	return nil
+	return err
+}
+
+func hasOwnArming(tx *sql.Tx, sessionID int64) (own bool, err error) {
+	err = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM watchman_arming WHERE scope = 'session' AND ref_id = ?)`, sessionID).Scan(&own)
+	if err != nil {
+		return false, fmt.Errorf("reading the arming of session %d: %w", sessionID, err)
+	}
+	return own, nil
 }
 
 // ownArmedAt is the armed_at of sessionID's own arming row, read in tx.
@@ -447,11 +462,7 @@ func handOverTarget(d *db.DB, tx *sql.Tx, s session, r HandOverRequest) (id int6
 	if s.target.Valid {
 		return s.target.Int64, false, nil
 	}
-	actor := db.ActorOwner
-	if r.Origin == "orchestrator" {
-		actor = db.ActorAgent
-	}
-	ids, err := d.CreateWorkbenchTargetsTx(tx, s.workbench, actor, []db.WorkbenchTargetInput{{Title: strings.TrimSpace(r.Goal), FolderID: s.folderID}})
+	ids, err := d.CreateWorkbenchTargetsTx(tx, s.workbench, db.ActorOwner, []db.WorkbenchTargetInput{{Title: strings.TrimSpace(r.Goal), FolderID: s.folderID}})
 	if err != nil {
 		return 0, false, fmt.Errorf("making a target from the goal: %w", err)
 	}
@@ -585,35 +596,11 @@ func mergeChosen(tx *sql.Tx, workbench int64) error {
 // in the same transaction, then runs the arming effects. The goal, the
 // criteria and the instruction stay.
 func TakeBack(ctx context.Context, deps Deps, sessionID int64, origin string) (TakeBackResult, error) {
-	return takeBack(ctx, deps, sessionID, nil, origin)
-}
-
-// TakeBackIf is TakeBack only while the session's own arming row is the one
-// armed at armedAt, read in the same transaction: another armed_at (the
-// owner handed it over again since) is ErrStale, no own row ErrNotArmed;
-// either writes nothing. An undo of a hand-over takes back only its own.
-func TakeBackIf(ctx context.Context, deps Deps, sessionID int64, armedAt time.Time, origin string) (TakeBackResult, error) {
-	return takeBack(ctx, deps, sessionID, &armedAt, origin)
-}
-
-func takeBack(ctx context.Context, deps Deps, sessionID int64, armedAt *time.Time, origin string) (TakeBackResult, error) {
 	if _, ok := origins[origin]; !ok {
 		return TakeBackResult{}, fmt.Errorf("unknown take back origin %q", origin)
 	}
 	var res TakeBackResult
 	sync, err := deps.write(ctx, func(tx *sql.Tx) error {
-		if armedAt != nil {
-			at, err := ownArmedAt(tx, sessionID)
-			if errors.Is(err, sql.ErrNoRows) {
-				return fmt.Errorf("session %d %w", sessionID, ErrNotArmed)
-			}
-			if err != nil {
-				return err
-			}
-			if !at.Equal(*armedAt) {
-				return ErrStale
-			}
-		}
 		a, err := db.DeleteWatchmanArmingTx(tx, "session", sessionID)
 		if err != nil {
 			return err
@@ -634,7 +621,7 @@ func takeBack(ctx context.Context, deps Deps, sessionID int64, armedAt *time.Tim
 		}
 		if _, err := readSession(tx, sessionID); err == nil {
 			res.Undoable = true
-		} else if !errors.Is(err, ErrSessionFinished) && !errors.Is(err, ErrSessionNotAgent) && !errors.Is(err, sql.ErrNoRows) {
+		} else if !errors.Is(err, ErrSessionFinished) && !errors.Is(err, ErrSessionNotAgent) && !errors.Is(err, ErrUnguarded) && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 		return db.SaveWatchmanTakebackTx(tx, sessionID, db.WatchmanTakeback{Scope: a.Scope, RefID: a.RefID, ArmedBy: a.ArmedBy, TakenAt: res.TakenAt})
@@ -662,6 +649,9 @@ func coveringTarget(ctx context.Context, tx *sql.Tx, sessionID int64) (int64, er
 func UndoTakeBack(ctx context.Context, deps Deps, sessionID int64, takenAt time.Time) (SyncResult, error) {
 	return deps.write(ctx, func(tx *sql.Tx) error {
 		if _, err := readSession(tx, sessionID); err != nil {
+			return err
+		}
+		if err := Enforced(ctx, tx, sessionID); err != nil {
 			return err
 		}
 		b, err := db.TakeWatchmanTakebackTx(tx, sessionID)

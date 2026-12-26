@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -54,7 +55,7 @@ struct WatchmanCorrectSheet: View {
                     .buttonStyle(.kitSecondary)
                     .keyboardShortcut(.cancelAction)
                     .disabled(!draft.canCancel)
-                Button(model.sendTitle) { Task { await model.sendCorrection() } }
+                Button(model.sendTitle) { ComposedText.commit { Task { await model.sendCorrection() } } }
                     .buttonStyle(.kitPrimary)
                     .keyboardShortcut(.defaultAction)
                     .disabled(!draft.canSend)

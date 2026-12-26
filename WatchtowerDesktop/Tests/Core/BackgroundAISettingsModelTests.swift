@@ -72,8 +72,10 @@ final class BackgroundAISettingsModelTests: XCTestCase {
     func testNilModelReloadsWithoutCLI() async {
         let settings = BackgroundAISettingsModel()
         var reloads = 0
-        await settings.pause(make: { nil }, reload: { reloads += 1 })
+        var answers = 0
+        await settings.pause(make: { nil }, answered: { answers += 1 }, reload: { reloads += 1 })
         XCTAssertEqual(reloads, 1)
+        XCTAssertEqual(answers, 0, "nothing was written: a pending consent opening stays")
         XCTAssertNil(settings.consent)
         XCTAssertNil(settings.errorLine)
         XCTAssertFalse(settings.isSaving)
@@ -83,9 +85,11 @@ final class BackgroundAISettingsModelTests: XCTestCase {
         let runner = PauseRunner()
         let settings = BackgroundAISettingsModel()
         var reloads = 0
-        await settings.pause(make: { self.consent(runner) }, reload: { reloads += 1 })
+        var answers = 0
+        await settings.pause(make: { self.consent(runner) }, answered: { answers += 1 }, reload: { reloads += 1 })
         XCTAssertEqual(runner.calls, [["--config", "/tmp/acme/config.yaml", "ai", "background", "pause"]])
-        XCTAssertEqual(reloads, 1)
+        XCTAssertEqual(answers, 1, "a written answer is an answer given elsewhere")
+        XCTAssertEqual(reloads, 0)
         XCTAssertNil(settings.consent)
     }
 
@@ -95,7 +99,7 @@ final class BackgroundAISettingsModelTests: XCTestCase {
         let runner = PauseRunner(stderr: "Error: disk full")
         let settings = BackgroundAISettingsModel()
         var reloads = 0
-        await settings.pause(make: { self.consent(runner) }, reload: { reloads += 1 })
+        await settings.pause(make: { self.consent(runner) }, answered: { reloads += 1 }, reload: { reloads += 1 })
         XCTAssertEqual(reloads, 0)
         XCTAssertEqual(settings.errorLine, BackgroundAIConsentCopy.pauseFailed("disk full"))
         settings.storedStateChanged()
@@ -108,7 +112,7 @@ final class BackgroundAISettingsModelTests: XCTestCase {
     func testStoredChangeWhileBusyDropsTheOutcome() async {
         let runner = PauseRunner(stderr: "Error: disk full", holds: true)
         let settings = BackgroundAISettingsModel()
-        let pause = Task { await settings.pause(make: { self.consent(runner) }, reload: {}) }
+        let pause = Task { await settings.pause(make: { self.consent(runner) }, answered: {}, reload: {}) }
         await runner.waitForStart()
         XCTAssertTrue(settings.isSaving)
         settings.storedStateChanged()
@@ -123,10 +127,10 @@ final class BackgroundAISettingsModelTests: XCTestCase {
     func testPauseWhileBusyIsIgnored() async {
         let runner = PauseRunner(holds: true)
         let settings = BackgroundAISettingsModel()
-        let first = Task { await settings.pause(make: { self.consent(runner) }, reload: {}) }
+        let first = Task { await settings.pause(make: { self.consent(runner) }, answered: {}, reload: {}) }
         await runner.waitForStart()
         var made = 0
-        await settings.pause(make: { made += 1; return nil }, reload: {})
+        await settings.pause(make: { made += 1; return nil }, answered: {}, reload: {})
         XCTAssertEqual(made, 0)
         await runner.release()
         await first.value

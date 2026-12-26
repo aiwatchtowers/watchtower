@@ -1,0 +1,139 @@
+{
+ "totalPremiumRequestCost": 0,
+ "totalUserRequests": 0,
+ "totalNanoAiu": 0,
+ "aiCreditsStatus": "complete",
+ "tokenDetails": {
+  "input": {
+   "tokenCount": 0
+  },
+  "cache_read": {
+   "tokenCount": 0
+  },
+  "cache_write": {
+   "tokenCount": 0
+  },
+  "output": {
+   "tokenCount": 0
+  }
+ },
+ "totalApiDurationMs": 0,
+ "sessionStartTime": "2026-01-01T00:00:00.000Z",
+ "codeChanges": {
+  "linesAdded": 0,
+  "linesRemoved": 0,
+  "filesModifiedCount": 0,
+  "filesModified": []
+ },
+ "modelMetrics": {
+  "mai-code-2-flash": {
+   "requests": {
+    "count": 0,
+    "cost": 0
+   },
+   "usage": {
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 0,
+    "reasoningTokens": 0
+   },
+   "cacheExpiresAt": "2026-01-01T00:00:00.000Z",
+   "totalNanoAiu": 0,
+   "aiCreditsStatus": "complete",
+   "tokenDetails": {
+    "input": {
+     "tokenCount": 0
+    },
+    "cache_read": {
+     "tokenCount": 0
+    },
+    "cache_write": {
+     "tokenCount": 0
+    },
+    "output": {
+     "tokenCount": 0
+    }
+   }
+  }
+ },
+ "agentMetrics": {
+  "main": {
+   "totalApiDurationMs": 0,
+   "totalNanoAiu": 0,
+   "modelMetrics": {
+    "mai-code-2-flash": {
+     "requests": {
+      "count": 0,
+      "cost": 0
+     },
+     "usage": {
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "cacheReadTokens": 0,
+      "cacheWriteTokens": 0,
+      "reasoningTokens": 0
+     },
+     "totalNanoAiu": 0,
+     "tokenDetails": {
+      "input": {
+       "tokenCount": 0
+      },
+      "cache_read": {
+       "tokenCount": 0
+      },
+      "cache_write": {
+       "tokenCount": 0
+      },
+      "output": {
+       "tokenCount": 0
+      }
+     }
+    }
+   }
+  }
+ },
+ "providerModelMetrics": [
+  {
+   "provider": {
+    "id": "example",
+    "label": "GitHub Copilot",
+    "kind": "copilot"
+   },
+   "modelId": "example",
+   "metrics": {
+    "requests": {
+     "count": 0,
+     "cost": 0
+    },
+    "usage": {
+     "inputTokens": 0,
+     "outputTokens": 0,
+     "cacheReadTokens": 0,
+     "cacheWriteTokens": 0,
+     "reasoningTokens": 0
+    },
+    "totalNanoAiu": 0,
+    "aiCreditsStatus": "complete",
+    "tokenDetails": {
+     "input": {
+      "tokenCount": 0
+     },
+     "cache_read": {
+      "tokenCount": 0
+     },
+     "cache_write": {
+      "tokenCount": 0
+     },
+     "output": {
+      "tokenCount": 0
+     }
+    }
+   },
+   "modelDisplayName": "example"
+  }
+ ],
+ "currentModel": "example",
+ "lastCallInputTokens": 0,
+ "lastCallOutputTokens": 0
+}

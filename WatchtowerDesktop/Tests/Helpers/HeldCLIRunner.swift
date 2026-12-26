@@ -6,8 +6,7 @@ import WatchtowerCore
 /// it, recording each invocation and signalling when the first one has
 /// started — lets a test park a long CLI call "in flight", navigate away and
 /// back (re-read the AppState-owned VM), and prove a second click starts no
-/// parallel run. Built on `AsyncGate` (DictationTestSupport.swift), so the
-/// ordering is deterministic, never timer-based.
+/// parallel run. Built on `AsyncGate`, so the ordering is deterministic, never timer-based.
 final class HeldCLIRunner: CLIRunnerProtocol, @unchecked Sendable {
     /// Released once the first `run` has been entered.
     let started = AsyncGate()

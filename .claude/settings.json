@@ -1,5 +1,6 @@
 {
   "env": {
-    "GOFLAGS": "-trimpath"
+    "GOFLAGS": "-trimpath",
+    "GOMAXPROCS": "4"
   }
 }

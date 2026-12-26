@@ -132,6 +132,19 @@ package enum SpecReviewLoop {
         !["settled", ""].contains(row.loopEnd)
     }
 
+    /// The reviewer left nothing for the owner to decide, so the Stream Deck
+    /// may approve the review (spec 2026-12-25 Stream Deck reviews §1, rule
+    /// 3; the plugin's SQL holds the same rule, and
+    /// `streamdeck/testdata/review-ready.json` keeps the two equal). A spec or
+    /// a plan needs a settled loop with every finding resolved, whatever the
+    /// owner marked since; any other document has no reviewer.
+    package static func readyForDeck(docType: String, row: SpecReviewRow?) -> Bool {
+        guard ["spec", "plan"].contains(docType) else { return row == nil }
+        guard let row else { return false }
+        return row.status == .done && row.loop == .owner && row.loopEnd == "settled"
+            && !row.loopUnreadable && row.ledger.allSatisfy { $0.verdict == "resolved" }
+    }
+
     package static func endLine(_ row: SpecReviewRow) -> String? {
         switch row.loopEnd {
         case "stalled": return "The reviewer and the author stopped making progress: these are still open."

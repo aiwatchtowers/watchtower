@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -130,6 +131,47 @@ func TestPropose_InvalidJSONWritesNoRow(t *testing.T) {
 	rows, _ := database.ListAgentActions(db.AgentActionFilter{})
 	assert.Empty(t, rows)
 	assert.Empty(t, executed)
+}
+
+// Go reads the last of two equal keys, the app's card the first, and the row
+// stores the bytes as sent: such a call is refused for every tool and trust.
+func TestPropose_DuplicateKeyWritesNoRow(t *testing.T) {
+	for name, args := range map[string]string{
+		"top":       `{"text":"a","text":"b","reason":"r"}`,
+		"reason":    `{"text":"a","reason":"r","reason":"s"}`,
+		"escaped":   `{"text":"a","te\u0078t":"b","reason":"r"}`,
+		"in object": `{"text":"a","more":{"x":1,"y":{},"x":2},"reason":"r"}`,
+		"in array":  `{"text":"a","more":[[],{"x":[1],"x":2}],"reason":"r"}`,
+	} {
+		for _, trust := range []Trust{TrustAsk, TrustExecute} {
+			t.Run(name+"/"+string(trust), func(t *testing.T) {
+				database := openDB(t)
+				var executed []Call
+				tool := newEchoTool(t, false, &executed)
+				tool.InputSchema = &jsonschema.Schema{Type: "object"}
+				reg := New(database)
+				require.NoError(t, reg.Register(tool))
+				require.NoError(t, reg.SetTrust("echo", "main", trust))
+				_, err := reg.Propose(context.Background(), "echo", json.RawMessage(args), Binding{Surface: "main"})
+				var verr *ValidationError
+				assert.ErrorAs(t, err, &verr)
+				rows, err := database.ListAgentActions(db.AgentActionFilter{})
+				require.NoError(t, err)
+				assert.Empty(t, rows)
+				assert.Empty(t, executed)
+			})
+		}
+	}
+	// The same key in two objects, and a key equal to a value, are no repeat.
+	database := openDB(t)
+	var executed []Call
+	tool := newEchoTool(t, false, &executed)
+	tool.InputSchema = &jsonschema.Schema{Type: "object"}
+	reg := New(database)
+	require.NoError(t, reg.Register(tool))
+	_, err := reg.Propose(context.Background(), "echo",
+		json.RawMessage(`{"text":"reason","more":[{"x":"x"},{"x":{"x":["x","x"]}}],"reason":"r"}`), Binding{Surface: "main"})
+	require.NoError(t, err)
 }
 
 func TestPropose_MissingReasonWritesNoRow(t *testing.T) {
@@ -982,59 +1024,68 @@ func TestApproveSeen_ArgsChangedIsBothErrors(t *testing.T) {
 	assert.Equal(t, "pending", row.Status)
 }
 
-// TestDeliversHere_RefusedBeforeTheRowChanges: a process that does not
-// deliver refuses to approve or run the marked tool's row and applies no
-// trust, and the row stays as it was; it may still reject and dismiss. The
-// process that delivers then runs the same rows.
-func TestDeliversHere_RefusedBeforeTheRowChanges(t *testing.T) {
-	ctx := context.Background()
-	database := db.OpenTestDB(t)
-	var executed []Call
-	here := false
-	tool := newEchoTool(t, false, &executed)
-	tool.DeliversHere = func() bool { return here }
-	reg := New(database)
-	require.NoError(t, reg.Register(tool))
-	require.NoError(t, reg.SetTrust("echo", "main", TrustExecute))
-	status := func(id int64) string {
-		row, err := database.GetAgentAction(id)
-		require.NoError(t, err)
-		return row.Status
-	}
-	propose := func(b Binding) int64 {
-		b.Surface = "main"
-		rc, err := reg.Propose(ctx, "echo", json.RawMessage(`{"text":"hi","reason":"r"}`), b)
-		require.NoError(t, err)
-		require.Equal(t, "pending", rc.Status, "no trust applies it here")
-		return rc.ActionID
-	}
+type orchArgs struct {
+	WorkbenchID int64  `json:"workbench_id,omitempty"`
+	Text        string `json:"text"`
+	Reason      string `json:"reason,omitempty"`
+}
 
-	id, direct, rejected := propose(Binding{}), propose(Binding{DirectApply: true}), propose(Binding{})
-	ok, err := reg.Approve(ctx, id, nil)
-	require.ErrorIs(t, err, ErrNoDelivery)
-	var shown *ValidationError
-	require.ErrorAs(t, err, &shown)
-	assert.Contains(t, shown.Msg, "only Watchtower's daemon")
-	assert.False(t, ok)
-	assert.Equal(t, "pending", status(id))
-	ok, err = reg.Reject(rejected)
+// TestTools_AskFirstHoldsATrustedWrite: a tool's AskFirst answering true, or
+// failing, records the call pending although its trust is execute, and
+// nothing runs; false runs it at once. NormalizeBound's args, read with the
+// binding, are what is stored and asked about.
+func TestTools_AskFirstHoldsATrustedWrite(t *testing.T) {
+	d := openDB(t)
+	wb := seedWorkbench(t, d, "acme-web")
+	target := seedTargetOn(t, d, wb)
+	schema, err := jsonschema.For[orchArgs](nil)
 	require.NoError(t, err)
-	assert.True(t, ok)
-
-	here = true
-	ok, err = reg.Approve(ctx, id, nil)
-	require.NoError(t, err)
+	reg := New(d)
+	var ran []Binding
+	require.NoError(t, reg.Register(&Tool{Name: "stop_session", Description: "x", InputSchema: schema,
+		Access: AccessWrite, Surfaces: []string{SurfaceWatchman},
+		Execute:  func(_ context.Context, _ *db.DB, c Call) (any, error) { ran = append(ran, c.Binding); return "ok", nil },
+		Validate: func(context.Context, *db.DB, json.RawMessage) error { return nil }}))
+	tl, ok := reg.Get("stop_session")
 	require.True(t, ok)
-	here = false // the delivery went away between the approve and the run
-	_, err = reg.Apply(ctx, id)
-	require.ErrorIs(t, err, ErrNoDelivery)
-	assert.Equal(t, "approved", status(id))
-	assert.Empty(t, executed)
+	var answer bool
+	var askErr error
+	var seen []string
+	tl.NormalizeBound = func(_ context.Context, _ *db.DB, raw json.RawMessage, b Binding) (json.RawMessage, error) {
+		var a orchArgs
+		require.NoError(t, json.Unmarshal(raw, &a))
+		a.Text = "pinned in " + strconv.FormatInt(b.WorkbenchID, 10)
+		return json.Marshal(a)
+	}
+	tl.AskFirst = func(_ context.Context, _ *db.DB, raw json.RawMessage, _ Binding) (bool, error) {
+		seen = append(seen, string(raw))
+		return answer, askErr
+	}
+	b := goalBinding(d, target, wb)
+	b.TurnGate = func(string, json.RawMessage) error { return nil }
+	ctx := context.Background()
+	args := json.RawMessage(`{"text":"x","reason":"r"}`)
+	pinned := `{"text":"pinned in ` + strconv.FormatInt(wb, 10) + `","reason":"r"}`
 
-	here = true
-	row, err := reg.Apply(ctx, id)
+	answer = true
+	rc, err := reg.Propose(ctx, "stop_session", args, b)
 	require.NoError(t, err)
-	assert.Equal(t, "applied", row.Status)
-	assert.Equal(t, "pending", status(direct))
-	assert.Len(t, executed, 1)
+	assert.Equal(t, "pending", rc.Status)
+	row, err := d.GetAgentAction(rc.ActionID)
+	require.NoError(t, err)
+	assert.JSONEq(t, pinned, row.ArgsJSON, "the bound normalize's args are stored")
+
+	answer, askErr = false, errors.New("cannot read")
+	rc, err = reg.Propose(ctx, "stop_session", args, b)
+	require.NoError(t, err)
+	assert.Equal(t, "pending", rc.Status, "an error asks too")
+	assert.Empty(t, ran)
+
+	askErr = nil
+	rc, err = reg.Propose(ctx, "stop_session", args, b)
+	require.NoError(t, err)
+	assert.Equal(t, "applied", rc.Status)
+	assert.Len(t, ran, 1)
+	require.Len(t, seen, 3)
+	assert.JSONEq(t, pinned, seen[0], "AskFirst sees the normalized args")
 }

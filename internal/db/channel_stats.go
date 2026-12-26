@@ -1,8 +1,10 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	watchtowerslack "watchtower/internal/slack"
@@ -40,25 +42,43 @@ type ChannelValueSignals struct {
 	PendingInboxCount int
 }
 
-// GetChannelStats returns per-channel statistics for the current user.
-// Counts are over all synced messages (not windowed).
-func (db *DB) GetChannelStats(currentUserID string) ([]ChannelStatRow, error) {
-	if currentUserID == "" {
-		return nil, fmt.Errorf("currentUserID is required")
+// tsUnixExpr is messages.ts_unix's generated-column expression, copied
+// verbatim from the messages DDL (TestChannelStats_TSUnixExprIsTheDDL): a
+// query reading the generated column itself counts as reading every column
+// (SQLite), so no index covers it, while this expression over ts is covered
+// by an index holding ts. The Desktop twin uses the same text.
+const tsUnixExpr = `CASE WHEN INSTR(ts, '.') > 0 THEN CAST(SUBSTR(ts, 1, INSTR(ts, '.') - 1) AS REAL) ELSE CAST(ts AS REAL) END`
+
+// channelStatsSQL is GetChannelStats's query; channelStatsArgs binds it.
+//
+// Counts and times come from idx_messages_channel_user_live alone (00245,
+// partial on is_deleted = 0, so the inner WHERE must keep that term
+// literally; times as tsUnixExpr over ts, never the ts_unix column, which
+// would make the index non-covering): one aggregate per (channel, author),
+// the users join once per pair, folded to one row per channel. Mentions are today's exact tests;
+// with ftsPrefilter they run only over the messages_fts candidates holding
+// the owner's raw id as a token (a superset of every `<@ID>` / `<@ID|`
+// message: the index's tokenizer is `porter unicode61`, unicode61 splits on
+// `<`, `@`, `|`, `>`, and porter stems the indexed token and the MATCH term
+// alike, so an id still matches itself and the candidates may include other
+// ids with the same stem, which the exact tests drop; the index is keyed by
+// rowid, SEARCHIDX-01), without it over every live message.
+func channelStatsSQL(ftsPrefilter bool) string {
+	mentions := `
+			SELECT m.channel_id, COUNT(*) AS mention_count, MAX(m.ts_unix) AS last_mention
+			FROM messages m
+			WHERE m.is_deleted = 0 AND m.channel_id LIKE ? || '%' AND (m.text LIKE ? OR m.text LIKE ?)
+			GROUP BY m.channel_id`
+	if ftsPrefilter {
+		mentions = `
+			SELECT m.channel_id, COUNT(*) AS mention_count, MAX(m.ts_unix) AS last_mention
+			FROM messages_fts
+			JOIN messages m ON m.rowid = messages_fts.rowid
+			WHERE messages_fts MATCH ?
+				AND m.is_deleted = 0 AND m.channel_id LIKE ? || '%' AND (m.text LIKE ? OR m.text LIKE ?)
+			GROUP BY m.channel_id`
 	}
-
-	// currentUserID may be namespaced (e.g. "1:U123"); reduce to the raw form
-	// for the LIKE patterns since messages.text carries Slack's markup
-	// untouched — both the strict `<@U123>` and resolved `<@U123|Display>`
-	// forms must be counted, not just the strict one.
-	strictPattern, pipePattern := watchtowerslack.MentionPatterns(currentUserID)
-
-	// A raw mention is account-blind, so scope the mention count to channels in
-	// currentUserID's own account (accountPrefixOf, "" → unscoped as before) —
-	// otherwise another account's mention of a colliding raw id counts here.
-	accountPrefix := accountPrefixOf(currentUserID)
-
-	rows, err := db.Query(`
+	return `
 		SELECT
 			c.id,
 			c.name,
@@ -69,10 +89,10 @@ func (db *DB) GetChannelStats(currentUserID string) ([]ChannelStatRow, error) {
 			COALESCE(ms.total_msgs, 0),
 			COALESCE(ms.user_msgs, 0),
 			COALESCE(ms.bot_msgs, 0),
-			COALESCE(ms.mention_count, 0),
+			COALESCE(mn.mention_count, 0),
 			ms.last_activity,
 			ms.last_user_activity,
-			ms.last_mention,
+			mn.last_mention,
 			COALESCE(cs.is_muted_for_llm, 0),
 			CAST(strftime('%s', NULLIF(cs.muted_at, '')) AS REAL),
 			COALESCE(cs.is_favorite, 0),
@@ -82,29 +102,131 @@ func (db *DB) GetChannelStats(currentUserID string) ([]ChannelStatRow, error) {
 		FROM channels c
 		LEFT JOIN (
 			SELECT
-				m.channel_id,
-				COUNT(*) AS total_msgs,
-				SUM(CASE WHEN m.user_id = ? THEN 1 ELSE 0 END) AS user_msgs,
-				SUM(CASE WHEN m.user_id = '' OR COALESCE(u.is_bot_override, u.is_bot) = 1 THEN 1 ELSE 0 END) AS bot_msgs,
-				SUM(CASE WHEN m.channel_id LIKE ? || '%' AND (m.text LIKE ? OR m.text LIKE ?) THEN 1 ELSE 0 END) AS mention_count,
-				MAX(m.ts_unix) AS last_activity,
-				MAX(CASE WHEN m.user_id = ? THEN m.ts_unix END) AS last_user_activity,
-				MAX(CASE WHEN m.channel_id LIKE ? || '%' AND (m.text LIKE ? OR m.text LIKE ?) THEN m.ts_unix END) AS last_mention
-			FROM messages m
-			LEFT JOIN users u ON u.id = m.user_id
-			WHERE m.is_deleted = 0
-			GROUP BY m.channel_id
+				p.channel_id,
+				SUM(p.n) AS total_msgs,
+				SUM(CASE WHEN p.user_id = ? THEN p.n ELSE 0 END) AS user_msgs,
+				SUM(CASE WHEN p.user_id = '' OR COALESCE(u.is_bot_override, u.is_bot) = 1 THEN p.n ELSE 0 END) AS bot_msgs,
+				MAX(p.last) AS last_activity,
+				MAX(CASE WHEN p.user_id = ? THEN p.last END) AS last_user_activity
+			FROM (
+				SELECT channel_id, user_id, COUNT(*) AS n, MAX(` + tsUnixExpr + `) AS last
+				FROM messages
+				WHERE is_deleted = 0
+				GROUP BY channel_id, user_id
+			) p
+			LEFT JOIN users u ON u.id = p.user_id
+			GROUP BY p.channel_id
 		) ms ON ms.channel_id = c.id
+		LEFT JOIN (` + mentions + `
+		) mn ON mn.channel_id = c.id
 		LEFT JOIN channel_settings cs ON cs.channel_id = c.id
 		LEFT JOIN watch_list w ON w.entity_type = 'channel' AND w.entity_id = c.id
-		ORDER BY COALESCE(ms.total_msgs, 0) DESC, c.name`,
-		currentUserID, accountPrefix, strictPattern, pipePattern, currentUserID,
-		accountPrefix, strictPattern, pipePattern)
+		ORDER BY COALESCE(ms.total_msgs, 0) DESC, c.name`
+}
+
+// channelStatsArgs binds channelStatsSQL(ftsPrefilter) for currentUserID.
+func channelStatsArgs(currentUserID string, ftsPrefilter bool) []any {
+	// currentUserID may be namespaced (e.g. "1:U123"); reduce to the raw form
+	// for the LIKE patterns since messages.text carries Slack's markup
+	// untouched — both the strict `<@U123>` and resolved `<@U123|Display>`
+	// forms must be counted, not just the strict one.
+	strictPattern, pipePattern := watchtowerslack.MentionPatterns(currentUserID)
+
+	// A raw mention is account-blind, so scope the mention count to channels in
+	// currentUserID's own account (accountPrefixOf, "" → unscoped as before) —
+	// otherwise another account's mention of a colliding raw id counts here.
+	accountPrefix := accountPrefixOf(currentUserID)
+	args := []any{currentUserID, currentUserID}
+	if ftsPrefilter {
+		_, rawID, _ := watchtowerslack.SplitAccountID(currentUserID)
+		args = append(args, mentionMatchTerm(rawID))
+	}
+	return append(args, accountPrefix, strictPattern, pipePattern)
+}
+
+// mentionMatchTerm is the messages_fts query for rawID as one token of the
+// text column, quoted as an FTS5 string. Built from the id only, never from
+// user text.
+func mentionMatchTerm(rawID string) string {
+	return `text:"` + strings.ReplaceAll(rawID, `"`, `""`) + `"`
+}
+
+// rawIDIsToken reports whether rawID is one unicode61 token ([A-Za-z0-9]+),
+// so every `<@rawID>` / `<@rawID|` message holds it as a token.
+func rawIDIsToken(rawID string) bool {
+	if rawID == "" {
+		return false
+	}
+	for _, r := range rawID {
+		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// mentionPrefilterOK reports whether the mention count may read messages_fts
+// as its candidate set: rawID is one token and the search index is not
+// pending a rebuild or fill (messagesSearchPending, the check compact and
+// the fill use).
+//
+// The Swift twin (ChannelStatsQueries.mentionPrefilterOK) also requires
+// messages_fts to exist, since the Desktop can read a file no Go build has
+// migrated (and its test schemas may lack the table). Go needs no such
+// guard: every Go handle reads a migrated file, messages_fts comes from the
+// first migration, and the one migration that moves it aside
+// (00147_fts_rowid, to messages_fts_legacy) creates the new table in the
+// same step, so the check could never fire here.
+func mentionPrefilterOK(q queryRower, rawID string) (bool, error) {
+	if !rawIDIsToken(rawID) {
+		return false, nil
+	}
+	pending, _, err := messagesSearchPending(q)
 	if err != nil {
-		return nil, fmt.Errorf("querying channel stats: %w", err)
+		return false, err
+	}
+	return !pending, nil
+}
+
+// GetChannelStats returns per-channel statistics for the current user.
+// Counts are over all synced messages (not windowed).
+func (db *DB) GetChannelStats(currentUserID string) ([]ChannelStatRow, error) {
+	stats, _, err := db.channelStats(currentUserID)
+	return stats, err
+}
+
+// channelStats is GetChannelStats, also reporting whether the mention count
+// took the search-index prefilter.
+func (db *DB) channelStats(currentUserID string) (_ []ChannelStatRow, ftsPrefilter bool, err error) {
+	if currentUserID == "" {
+		return nil, false, fmt.Errorf("currentUserID is required")
+	}
+
+	// One read snapshot for the readiness check and the query: a rebuild
+	// starting in between cannot leave the prefilter on an emptied index.
+	tx, err := db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, false, fmt.Errorf("beginning channel stats read: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	_, rawID, _ := watchtowerslack.SplitAccountID(currentUserID)
+	ftsPrefilter, err = mentionPrefilterOK(tx, rawID)
+	if err != nil {
+		return nil, false, fmt.Errorf("checking the messages search index: %w", err)
+	}
+
+	rows, err := tx.Query(channelStatsSQL(ftsPrefilter), channelStatsArgs(currentUserID, ftsPrefilter)...)
+	if err != nil {
+		return nil, false, fmt.Errorf("querying channel stats: %w", err)
 	}
 	defer rows.Close()
+	stats, err := scanChannelStats(rows)
+	return stats, ftsPrefilter, err
+}
 
+// scanChannelStats reads channelStatsSQL's rows.
+func scanChannelStats(rows *sql.Rows) ([]ChannelStatRow, error) {
 	var stats []ChannelStatRow
 	for rows.Next() {
 		var s ChannelStatRow

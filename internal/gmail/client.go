@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"watchtower/internal/dpop"
 	"watchtower/internal/oauthclient"
 )
 
@@ -37,7 +38,7 @@ type Client struct {
 // It uses the refresh token to obtain a fresh access token.
 func NewClient(ctx context.Context, refreshToken string, cfg GoogleOAuthConfig) (*Client, error) {
 	c := &Client{
-		hc:           &http.Client{Timeout: 30 * time.Second},
+		hc:           &http.Client{Timeout: 30 * time.Second, Transport: dpop.For(cfg.DPoP).Transport(nil)},
 		refreshToken: refreshToken,
 		oauthCfg:     cfg,
 	}

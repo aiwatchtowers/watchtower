@@ -219,7 +219,7 @@ func specReviewFeed(database *db.DB) func(context.Context, int64) ([]sessionfeed
 		if err != nil {
 			return nil, fmt.Errorf("session %d conversations: %w", id, err)
 		}
-		feed, err := sessionfeed.Build(convs, nil, sessionFeedAskLookup(database, sess.WorkbenchID))
+		feed, err := sessionfeed.BuildContext(ctx, convs, nil, sessionFeedAskLookup(database, sess.WorkbenchID))
 		if err != nil {
 			return nil, fmt.Errorf("session %d feed: %w", id, err)
 		}

@@ -1,0 +1,49 @@
+{
+ "cwd": "example",
+ "session_id": "00000000-0000-4000-8000-000000000033",
+ "session_name": "example",
+ "transcript_path": "example",
+ "model": {
+  "id": "example",
+  "display_name": "example",
+  "auto_tier": null,
+  "pending_auto_tier": null
+ },
+ "workspace": {
+  "current_dir": "example"
+ },
+ "username": null,
+ "remote": {
+  "connected": false
+ },
+ "version": "1.0.125",
+ "cost": {
+  "total_api_duration_ms": 0,
+  "total_lines_added": 0,
+  "total_lines_removed": 0,
+  "total_duration_ms": 0,
+  "total_premium_requests": 0
+ },
+ "context_window": {
+  "total_input_tokens": 0,
+  "total_output_tokens": 0,
+  "total_cache_read_tokens": 0,
+  "total_cache_write_tokens": 0,
+  "total_tokens": 0,
+  "context_window_size": null,
+  "used_percentage": null,
+  "remaining_percentage": null,
+  "remaining_tokens": null,
+  "last_call_input_tokens": 0,
+  "last_call_output_tokens": 0,
+  "total_reasoning_tokens": 0,
+  "current_context_tokens": 0,
+  "displayed_context_limit": 0,
+  "current_context_used_percentage": 0
+ },
+ "ai_used": {
+  "total_nano_aiu": 0,
+  "formatted": "example"
+ },
+ "allow_all_enabled": false
+}

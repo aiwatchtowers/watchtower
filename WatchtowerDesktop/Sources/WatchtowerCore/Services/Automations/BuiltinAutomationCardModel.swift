@@ -58,10 +58,14 @@ package final class BuiltinAutomationCardModel {
     private var runNowError: String?
 
     @ObservationIgnored private let cli: AutomationsCLI
+    /// The start-form gate (`AutomationRunLauncher.bringOpenFormForward`):
+    /// true while a form is up, which then comes forward (D15).
+    @ObservationIgnored private let formIsUp: @MainActor () -> Bool
 
-    package init(automation: Automation, cli: AutomationsCLI) {
+    package init(automation: Automation, cli: AutomationsCLI, formIsUp: @escaping @MainActor () -> Bool = { false }) {
         self.automation = automation
         self.cli = cli
+        self.formIsUp = formIsUp
     }
 
     /// The recipe description under the header: the last `show`'s, else the row's.
@@ -251,8 +255,11 @@ package final class BuiltinAutomationCardModel {
     /// Queues a manual run; it runs at the built-in's slot in the next sync
     /// cycle (the CLI wakes the daemon). `.busy` while another card write
     /// runs (nothing sent); `.failed` with the text `loadError` also keeps.
+    /// A built-in has no start form, but while another automation's form is
+    /// up that form comes forward and nothing is queued (D15).
     @discardableResult
     package func runNow() async -> AutomationCallResult {
+        if formIsUp() { return .done }
         guard !isWorking else { return .busy }
         isWorking = true
         defer { isWorking = false }

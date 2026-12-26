@@ -17,6 +17,7 @@ private final class WatchmanHub {
     let outbox: ActionOutbox
     let center: WatchmanSessionCenter
     private var records: [Int64: WatchmanSession] = [:]
+    static let agents: [Int64: TerminalSessionState.Agent] = [sessionID: .claudeCode]
 
     init() throws {
         store = try TestPhone.replica()
@@ -33,7 +34,7 @@ private final class WatchmanHub {
 
     /// What the observation hands the center after the store changed.
     func refresh() throws {
-        center.receive(.init(records: records, rows: try store.pendingActions()))
+        center.receive(.init(records: records, agents: Self.agents, rows: try store.pendingActions()))
     }
 
     func row(_ kind: ActionKind) throws -> PendingAction? {
@@ -253,7 +254,8 @@ final class HandOverSheetTests: XCTestCase {
         hub.model.submit()
         try await pollBounded({ (try? hub.row(.watchmanHandOver)) != nil }, "the hand-over queued")
         let restarted = WatchmanSessionCenter(store: hub.store, outbox: hub.outbox, now: { Date() }, sleep: { _ in await untilCancelled() })
-        restarted.receive(.init(records: [WatchmanHub.sessionID: WatchmanHub.record()], rows: try hub.store.pendingActions()))
+        restarted.receive(.init(
+            records: [WatchmanHub.sessionID: WatchmanHub.record()], agents: WatchmanHub.agents, rows: try hub.store.pendingActions()))
         let model = restarted.model(sessionID: WatchmanHub.sessionID)
         XCTAssertEqual(model.waitingText, WatchmanText.sentWaits)
         XCTAssertFalse(model.canHandOver, "no second hand-over while one is on its way")
@@ -277,6 +279,25 @@ final class WatchmanSessionScreenTests: XCTestCase {
         try hub.publish(WatchmanHub.record())
         XCTAssertTrue(hub.model.canHandOver)
         XCTAssertFalse(hub.model.showsWatchmanButton)
+    }
+
+    /// The agent comes from the replica's `terminal_session` record; without one the hand-over is not offered.
+    func testTheReplicasAgentDecidesTheOffer() async throws {
+        let transport = InMemoryCloudTransport()
+        let store = try makePoolStore(.demo)
+        try await DemoSeed.load(into: TestPhone.hub(over: transport, .demo), now: Date())
+        _ = try await ReplicaHydrator(transport: transport, store: store).hydrateOnce()
+        let state = try await store.reader.read { db in try WatchmanSessionCenter.read(store: store, from: db) }
+        XCTAssertEqual(state.agents[11], .claudeCode)
+
+        let hub = try WatchmanHub()
+        let records = [WatchmanHub.sessionID: WatchmanHub.record()]
+        hub.center.receive(.init(records: records))
+        XCTAssertFalse(hub.model.canHandOver, "no terminal_session record")
+        hub.center.receive(.init(records: records, agents: [WatchmanHub.sessionID: .init(rawValue: "newer")]))
+        XCTAssertFalse(hub.model.canHandOver, "a newer Mac's agent")
+        hub.center.receive(.init(records: records, agents: WatchmanHub.agents))
+        XCTAssertTrue(hub.model.canHandOver)
     }
 
     func testAnArmedSessionWithAGoalOpensTheWatchmanChat() throws {

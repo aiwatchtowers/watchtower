@@ -654,3 +654,49 @@ VALUES (?, ?, 'Bash', ?, 'pending', ?)`, session, project, summary, time.Now().U
 		}
 	})
 }
+
+// A changed session state (the lane's changedSessions) and an applied phone
+// line (the handlers' OnSessionInputApplied) both reach the session chat
+// source's Kick: a watched chat inside its Every reads again at once.
+func TestChatKicksAreWired(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		d, project := fileDB(t)
+		// A shell session: the chat read fails at once on its kind, never
+		// touching a transcript folder, and still counts as a read begun.
+		res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path) VALUES (?, 'shell', 'Session', '/tmp/hubtest-acme')`, project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		session, _ := res.LastInsertId()
+		_, w := wiringRig(t, Options{DB: d})
+		chat := w.set.Chat
+		deps := handlerDeps(Options{DB: d}, nil, w.set, nil, nil, nil, nil)
+		if deps.OnSessionInputApplied == nil || len(w.lane.changedSessions) == 0 {
+			t.Fatalf("kicks not wired: applied %v, lane %d", deps.OnSessionInputApplied != nil, len(w.lane.changedSessions))
+		}
+		ctx := context.Background()
+		chat.RequestWatches().Watch(handlers.ChatWatch{SessionID: session, Expires: time.Now().Add(time.Minute)})
+		if got := chat.RunDue(ctx); len(got) != 1 {
+			t.Fatalf("the open read %v, want one", got)
+		}
+
+		kicks := map[string]func(){
+			"applied line": func() { deps.OnSessionInputApplied(session) },
+			"state change": func() {
+				for _, f := range w.lane.changedSessions {
+					f([]int64{session})
+				}
+			},
+		}
+		for _, name := range []string{"applied line", "state change"} {
+			time.Sleep(time.Second) // the bubble's clock: past MinGap, inside Every
+			if got := chat.RunDue(ctx); len(got) != 0 {
+				t.Fatalf("%s: read %v without a kick", name, got)
+			}
+			kicks[name]()
+			if got := chat.RunDue(ctx); len(got) != 1 {
+				t.Fatalf("%s: the kick read %v, want one", name, got)
+			}
+		}
+	})
+}

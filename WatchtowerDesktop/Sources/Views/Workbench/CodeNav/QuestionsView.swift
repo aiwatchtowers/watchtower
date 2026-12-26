@@ -127,7 +127,6 @@ private struct QuestionConversationView: View {
                 ContentUnavailableView("This question can't be opened", systemImage: "exclamationmark.triangle")
             }
         }
-        .environment(\.dictationCenter, questions.dictation)
         .codeAnswerLinks { [questions, question] url in
             Task { await questions.openLink(url, project: question.project, root: question.root) }
         }

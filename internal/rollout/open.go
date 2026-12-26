@@ -55,6 +55,16 @@ func open(path string, limit int64) (io.ReadCloser, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
+	return openFile(f, limit)
+}
+
+// OpenFile is Open of a file the caller opened (and checked); it owns f, also
+// on an error.
+func OpenFile(f *os.File) (rc io.ReadCloser, compressed bool, err error) {
+	return openFile(f, MaxDecompressed)
+}
+
+func openFile(f *os.File, limit int64) (io.ReadCloser, bool, error) {
 	head := make([]byte, len(magic))
 	n, err := f.ReadAt(head, 0)
 	if err != nil && !errors.Is(err, io.EOF) {

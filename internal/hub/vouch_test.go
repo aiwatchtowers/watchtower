@@ -207,8 +207,15 @@ type linkedPhone struct {
 
 func (r *vouchRig) link() linkedPhone {
 	r.t.Helper()
+	eventually(r.t, "the hub up, not vouched", func() bool { return r.rec.last().Reason == ReasonNotVouched })
+	return r.linkUp()
+}
+
+// linkUp is link for a hub that is up already (a desktop host says running,
+// not not_vouched, until a phone slots it).
+func (r *vouchRig) linkUp() linkedPhone {
+	r.t.Helper()
 	t := r.t
-	eventually(t, "the hub up, not vouched", func() bool { return r.rec.last().Reason == ReasonNotVouched })
 	c := r.dial()
 	t.Cleanup(func() { _ = c.Close() })
 	next := func(event string) ControlAnswer {

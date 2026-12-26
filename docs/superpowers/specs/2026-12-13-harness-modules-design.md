@@ -71,7 +71,7 @@ internal/harness/ollama/     Ollama: internal/ollama + agentloop wiring (LLM fac
 internal/harness/acpkit/     shared ACP client (not a harness; imported only by ACP-based modules)
 ```
 
-`cmd` and every other package import `internal/harness` (the interface) and, in `main` only, `internal/harness/all`. Shared non-harness helpers that today sit in `internal/ai`, `internal/chat`, `internal/digest` stay there (the generic `ai.Provider`, `chat.Backend`, `chat.NewTurnBackend`, `digest.Generator`); only their Claude-specific implementations move.
+Every package imports `internal/harness` (the interface). `internal/harness/all` is imported only by `main`, by `cmd` (its `--agent` flag help lists the registered agents and is built in `init`, so the modules must be registered when `cmd` initialises, its test binary included) and by test mains that need the real set. Shared non-harness helpers that today sit in `internal/ai`, `internal/chat`, `internal/digest` stay there (the generic `ai.Provider`, `chat.Backend`, `chat.NewTurnBackend`, `digest.Generator`); only their Claude-specific implementations move.
 
 ### The interface
 
@@ -110,7 +110,7 @@ Rules:
 
 ### The registry
 
-- Each module has `func init() { harness.Register(New()) }`. `internal/harness/all` blank-imports every module; `main` (and test mains that need the real set) import `all`.
+- Each module has `func init() { harness.Register(New()) }`. `internal/harness/all` blank-imports every module; `main`, `cmd` and test mains that need the real set import `all`.
 - `Register` panics on a duplicate id, an id not matching `^[a-z][a-z0-9-]{1,31}$`, or a module whose `Caps` promise a facet it does not implement (and vice versa). Panics are caught by a unit test before shipping.
 - Order: registration order is the display order; `all` lists claude, codex, ollama first (today's order, D7).
 - `agentkind` and `providers` registries become views over `harness` (kept as thin packages during the move so the existing completeness tests keep their entry points; deleted at the end of phase 0 or kept as views — plan decides by test churn).

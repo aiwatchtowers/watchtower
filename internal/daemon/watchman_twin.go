@@ -18,7 +18,9 @@ import (
 type WatchmanTwin interface {
 	RunOnce(ctx context.Context) int
 	Wait()
-	DeliverHeld(ctx context.Context)
+	// RetryHeld retries the held lines; a native one runs in the background
+	// (Wait waits for it), so a blocked delivery never stops the loop.
+	RetryHeld(ctx context.Context)
 	// CheckStalls is the stall watch's tick (spec 2026-11-21-watchman-tuning
 	// §4b): a stopped handed agent is pinged, at most 3 times, then parked.
 	CheckStalls(ctx context.Context)
@@ -30,6 +32,14 @@ type WatchmanTwin interface {
 	// the next session of an armed target, its umbrella's final merge and
 	// "Target #N finished".
 	Drive(ctx context.Context)
+	// ReadGuardPRs reads the pull requests of the owner's stopped merges
+	// that are due, in the background (Wait waits for it).
+	ReadGuardPRs(ctx context.Context)
+	// DeliverLines types the lines the owner's buttons left for the agents.
+	DeliverLines(ctx context.Context)
+	// CheckBlocks ends the blocks of tasks whose reason is gone, asks the
+	// agents about the others and stamps those that need the owner.
+	CheckBlocks(ctx context.Context)
 }
 
 // watchmanStallTick is how often the twin worker checks the armed sessions
@@ -48,12 +58,14 @@ const watchmanRelevanceTick = 60 * time.Second
 // reads the session's review place (LiveReviewPlace) and its PR's base
 // through gh (GHPRBase). live reads a session's live run from the same
 // session port the Answerer delivers through (the stall watch; nil = off).
+// checkAgent refuses an agent Watchman may not start (TwinDeps.CheckAgent).
 func (d *Daemon) SetWatchmanTwin(a *askanswer.Answerer, live func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error),
 	start func(ctx context.Context, workbenchID, targetID int64, brief string) (int64, error),
 	stop func(ctx context.Context, sessionID int64, launch uint64) error,
 	startIn func(ctx context.Context, p watchmanact.StartPlace) (int64, error),
+	checkAgent func(ctx context.Context, agent string) error,
 	feed func(ctx context.Context, sessionID int64, n int) ([]string, error)) {
-	d.watchmanTwin = watchmanact.NewTwin(d.watchmanTwinDeps(a, live, start, stop, startIn, feed))
+	d.watchmanTwin = watchmanact.NewTwin(d.watchmanTwinDeps(a, live, start, stop, startIn, checkAgent, feed))
 }
 
 // watchmanTwinDeps is SetWatchmanTwin's wiring, apart from the Twin it feeds
@@ -62,6 +74,7 @@ func (d *Daemon) watchmanTwinDeps(a *askanswer.Answerer, live func(ctx context.C
 	start func(ctx context.Context, workbenchID, targetID int64, brief string) (int64, error),
 	stop func(ctx context.Context, sessionID int64, launch uint64) error,
 	startIn func(ctx context.Context, p watchmanact.StartPlace) (int64, error),
+	checkAgent func(ctx context.Context, agent string) error,
 	feed func(ctx context.Context, sessionID int64, n int) ([]string, error)) watchmanact.TwinDeps {
 	return watchmanact.TwinDeps{
 		DB:       d.db,
@@ -77,6 +90,7 @@ func (d *Daemon) watchmanTwinDeps(a *askanswer.Answerer, live func(ctx context.C
 		StartSession:   start,
 		StopSession:    stop,
 		StartSessionIn: startIn,
+		CheckAgent:     checkAgent,
 		AIAllowed: func() bool {
 			read := d.consent
 			if read == nil {
@@ -132,11 +146,6 @@ func (d *Daemon) watchmanTwinGenerator(ctx context.Context) digest.Generator {
 	return digest.WithCallTimeout(watchmanGeneratorFactory(config.RoutingSnapshot(ctx, d.config)), digest.DaemonAICallTimeout)
 }
 
-// WatchmanTwinRunning reports whether the twin worker runs, so a line its
-// Answerer holds is tried again: false before Run starts it, once it stops,
-// and in a daemon without one.
-func (d *Daemon) WatchmanTwinRunning() bool { return d.watchmanTwinOn.Load() }
-
 // startWatchmanTwin runs the twin worker beside the sync loop: once at start,
 // then on every Watchman wake (a wait point's writer) and every cycle's
 // nudge, without waiting for the cycle; and every watchmanStallTick the
@@ -172,9 +181,7 @@ func (d *Daemon) startWatchmanTwin(ctx context.Context) (stop func()) {
 			}
 		}
 	}()
-	d.watchmanTwinOn.Store(true)
 	return func() {
-		d.watchmanTwinOn.Store(false)
 		cancel()
 		<-done
 		<-relDone
@@ -231,11 +238,12 @@ func (d *Daemon) wakeWatchmanRelevance() {
 }
 
 // awaitWatchmanTwinPass waits for the next pass's reason — a Watchman wake
-// or a cycle's nudge — and on each tick meanwhile tries the held lines again
-// and runs the stall watch. A paused sync runs no cycle and an agent that
-// left its prompt wakes nothing, so the tick is all a held line has then.
-// Neither calls the model, so background AI does not gate them. False once
-// ctx ends.
+// or a cycle's nudge — and on each tick meanwhile tries the held lines again,
+// types the lines of the owner's buttons, checks the blocked tasks, runs the
+// stall watch and reads the stopped merges that are due. A paused sync runs no
+// cycle and an agent that left its prompt wakes nothing, so the tick is all a
+// held line has then. None calls the model, so background AI does not gate
+// them. False once ctx ends.
 func (d *Daemon) awaitWatchmanTwinPass(ctx context.Context, tick <-chan time.Time) bool {
 	for {
 		select {
@@ -246,8 +254,11 @@ func (d *Daemon) awaitWatchmanTwinPass(ctx context.Context, tick <-chan time.Tim
 		case <-d.watchmanTwinCycle:
 			return true
 		case <-tick:
-			d.watchmanTwin.DeliverHeld(ctx)
+			d.watchmanTwin.RetryHeld(ctx)
+			d.watchmanTwin.DeliverLines(ctx)
+			d.watchmanTwin.CheckBlocks(ctx)
 			d.watchmanTwin.CheckStalls(ctx)
+			d.watchmanTwin.ReadGuardPRs(ctx)
 		}
 	}
 }
@@ -278,7 +289,11 @@ func (d *Daemon) phaseWatchmanTwin(ctx context.Context) {
 	} else if n > 0 {
 		d.logger.Printf("watchman twin: queued %d missed wait points", n)
 	}
-	d.watchmanTwin.DeliverHeld(ctx)
+	d.watchmanTwin.RetryHeld(ctx)
+	// None calls the model, so background AI does not gate them.
+	d.watchmanTwin.DeliverLines(ctx)
+	d.watchmanTwin.CheckBlocks(ctx)
+	d.watchmanTwin.ReadGuardPRs(ctx)
 	// Deciding is background AI (BGAI-01): while it is paused the items stay
 	// queued, as in Off or Away, and the next allowed pass takes them. The
 	// reader is called directly (not consentNow, whose log state belongs to

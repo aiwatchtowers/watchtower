@@ -147,11 +147,30 @@ type HeartbeatAccount struct {
 }
 
 // HeartbeatStamp is the heartbeat's copy in a relay phone's mailbox (#2771,
-// record and kind "heartbeat", sealed hub → phone): only the stamp of the
-// data zone's Heartbeat, so a phone that reads its mailbox's tail first learns
-// the Mac is alive before it catches the data tail up.
+// record and kind "heartbeat", sealed hub → phone): the stamp of the data
+// zone's Heartbeat, so a phone that reads its mailbox's tail first learns the
+// Mac is alive before it catches the data tail up, and the first-load hint.
 type HeartbeatStamp struct {
 	UpdatedAt Time `json:"updated_at"`
+	// FirstLoad is absent from an older hub (HeartbeatCapabilities.FirstLoad),
+	// and when the hub could not tell.
+	FirstLoad *FirstLoad `json:"first_load,omitempty"`
+}
+
+// FirstLoad tells a newly linked phone how much the data zone will hold and
+// when all of it is there (#3549).
+type FirstLoad struct {
+	// Link is the phone's link nonce: a hint of an earlier link is not this one's.
+	Link string `json:"link"`
+	// Epoch is the hub's key epoch the hint is about; a rotation starts anew.
+	Epoch uint32 `json:"epoch"`
+	// Ready: every record is in the zone, but for the kinds in Missing.
+	Ready bool `json:"ready"`
+	// Kinds is the number of records to expect per kind; absent before the
+	// hub counted them.
+	Kinds map[string]int `json:"kinds,omitempty"`
+	// Missing names the kinds Ready did not wait for.
+	Missing []string `json:"missing,omitempty"`
 }
 
 // Heartbeat is the hub's liveness record (record name "heartbeat").
@@ -181,6 +200,29 @@ type Heartbeat struct {
 	// (BackgroundAI* values, #1886); absent from an older hub and when the
 	// hub reports none.
 	BackgroundAI string `json:"background_ai,omitempty"`
+	// AOHReason is why the always-on hub needs the owner (the first reason
+	// of its status block, AOH Task 26: format_mismatch, relay_unavailable,
+	// clock_unsynced, llm_route_refused, llm_login_expired, needs_relay,
+	// account_unmapped, reseeding, removed_suspected); absent when none and
+	// from a hub with no always-on link.
+	AOHReason string `json:"aoh_reason,omitempty"`
+	// AOHLink is the hub's finished always-on link (AOH Task 31): what the
+	// phone pairs its two hubs into one workspace by; absent with no
+	// finished link and from an older hub.
+	AOHLink *HeartbeatAOHLink `json:"aoh_link,omitempty"`
+}
+
+// HeartbeatAOHLink is the heartbeat's aoh_link. HostID and PeerHostID are
+// the link's host ids (aoh.json's hub_id: the ids the peer zone's lease
+// names its holder and last writer by), not the heartbeat's hub_id. The
+// phone forms a workspace only from two of its hubs that name each other
+// under one WorkspaceLinkID, one primary and one aoh.
+type HeartbeatAOHLink struct {
+	WorkspaceLinkID string `json:"workspace_link_id"`
+	// Role is this hub's role in the link: primary | aoh.
+	Role       string `json:"role"`
+	HostID     string `json:"host_id"`
+	PeerHostID string `json:"peer_host_id"`
 }
 
 // The heartbeat's background_ai values: allowed runs; paused is the owner's
@@ -223,7 +265,23 @@ type HeartbeatCapabilities struct {
 	// `always`, while chat or the Inbox is on; absent from an older hub,
 	// whose phone then offers only Allow and Deny.
 	BuiltinAlways string `json:"builtin_always,omitempty"`
+	// PressIDs says the hub's inbox.act honours the phone's press_id (#3277):
+	// PressIDsOn while the Inbox is on; absent otherwise and from an older
+	// hub, whose phone then does not resend a press under the same id.
+	PressIDs string `json:"press_ids,omitempty"`
+	// FirstLoad says the hub sends the first-load hint in the phone's
+	// heartbeat copy (#3549): FirstLoadOn; absent from an older hub, whose
+	// phone then does not wait for a hint.
+	FirstLoad string `json:"first_load,omitempty"`
 }
+
+// FirstLoadOn is the first_load capability of a hub that sends the first-load
+// hint.
+const FirstLoadOn = "on"
+
+// PressIDsOn is the press_ids capability of a hub that dedupes Inbox presses
+// by press_id.
+const PressIDsOn = "on"
 
 // BuiltinAlwaysOn is the builtin_always capability of a hub that takes
 // Allow always.
@@ -287,6 +345,10 @@ type DevicePayload struct {
 	// WorkAlertsOff is the phone's "When work stops" switch being off (true or
 	// absent, protocol §5.5): the hub sends this phone no relay alert.
 	WorkAlertsOff *bool `json:"work_alerts_off,omitempty"`
+	// NotificationsOff is the phone's iOS notification permission being off
+	// (true; absent means on or unknown): the hub stores it and serves it
+	// through `hub phones`, it never gates a push on it.
+	NotificationsOff *bool `json:"notifications_off,omitempty"`
 }
 
 // DeviceHello is the plain payload of a hello, sealed to the hub's key.

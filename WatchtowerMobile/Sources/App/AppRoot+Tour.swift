@@ -21,15 +21,16 @@ extension AppRoot {
 
     /// A fresh tour: an earlier one's leftovers are removed first, so the
     /// seed always lands on empty replicas. Never while another tour's
-    /// sessions are open (`DemoTour` waits for the last `endTour`).
-    static func tour() throws -> AppRoot {
+    /// sessions are open (`DemoTour` waits for the last `endTour`). `live`
+    /// lends the tour its Relay subscription (`AppEnvironment.demo`).
+    static func tour(over live: AppEnvironment? = nil) throws -> AppRoot {
         let directory = try tourDirectory()
         clearTour(directory: directory)
         try FileProtection.protectDirectory(directory)
         guard let defaults = UserDefaults(suiteName: tourDefaultsSuite) else {
             throw CocoaError(.featureUnsupported)
         }
-        let env = try AppEnvironment.demo(sandbox: directory, defaults: defaults) { _ in }
+        let env = try AppEnvironment.demo(sandbox: directory, defaults: defaults, subscription: live) { _ in }
         return try demo(env, defaults: defaults)
     }
 
@@ -80,11 +81,11 @@ final class DemoTour {
     private(set) var root: AppRoot?
     private(set) var failure: String?
 
-    @ObservationIgnored private let make: @MainActor () throws -> AppRoot
+    @ObservationIgnored private let make: @MainActor (AppRoot) throws -> AppRoot
     /// The last `endTour` running: the next `start` waits for it.
     @ObservationIgnored private(set) var ending: Task<Void, Never>?
 
-    init(make: @escaping @MainActor () throws -> AppRoot = { try AppRoot.tour() }) {
+    init(make: @escaping @MainActor (AppRoot) throws -> AppRoot = { try AppRoot.tour(over: $0.env) }) {
         self.make = make
     }
 
@@ -95,7 +96,7 @@ final class DemoTour {
         await ending?.value
         guard root == nil else { return }
         do {
-            let tour = try make()
+            let tour = try make(live)
             tour.forwardsLinks = { [weak self, weak live] url in
                 self?.exit()
                 Task { await live?.open(url) }

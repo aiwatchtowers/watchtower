@@ -33,6 +33,10 @@ package struct QuickRunRow: Identifiable, Equatable, Sendable {
     package let lastRun: AutomationRun?
     /// The recipe description's first paragraph, for the "Run “<name>”?" sheet.
     package let descriptionLead: String
+    /// The start form a run opens first (spec §3.1); `[]` runs without one.
+    package let inputs: [StartFormField]
+    /// The recipe has a form this build cannot read: it is never run without it.
+    package let formUnreadable: Bool
 
     package init(
         id: Int64,
@@ -42,7 +46,9 @@ package struct QuickRunRow: Identifiable, Equatable, Sendable {
         asksFirst: Bool,
         state: State,
         lastRun: AutomationRun?,
-        descriptionLead: String = ""
+        descriptionLead: String = "",
+        inputs: [StartFormField] = [],
+        formUnreadable: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -52,6 +58,24 @@ package struct QuickRunRow: Identifiable, Equatable, Sendable {
         self.state = state
         self.lastRun = lastRun
         self.descriptionLead = descriptionLead
+        self.inputs = inputs
+        self.formUnreadable = formUnreadable
+    }
+
+    /// A `confirm: true` recipe asks "Run …?" first only without a start
+    /// form: a form is the confirmation, and one this build cannot read is
+    /// refused up front (no question before a refusal).
+    package var confirmsFirst: Bool {
+        asksFirst && !AutomationRunLauncher.formIsConfirmation(inputs) && !formUnreadable
+    }
+
+    /// It opens a form (or would, were it readable) before it runs.
+    package var hasForm: Bool { !inputs.isEmpty || formUnreadable }
+
+    /// What the launcher runs: this row's name, lead and form.
+    package var startFormSubject: StartFormSubject {
+        StartFormSubject(id: id, name: name, lead: descriptionLead, inputs: inputs, mode: .run,
+                         formUnreadable: formUnreadable)
     }
 
     /// Why a dimmed row does not run; nil for a runnable or running row.
@@ -151,6 +175,27 @@ package enum QuickRunCatalog {
 
     private static func row(_ item: AutomationListItem, workbenchNames: [Int64: String]) -> QuickRunRow {
         let a = item.automation
+        let group: QuickRunRow.Group = if a.scope == .workbench, let projectID = a.projectID {
+            .workbench(id: projectID, name: workbenchNames[projectID] ?? "Workbench #\(projectID)")
+        } else {
+            .personal
+        }
+        return make(a, group: group, state: state(item), lastRun: item.lastRun)
+    }
+
+    /// `row` as its automation `a` is now: quick run decides "ask first" and
+    /// the start form at activation from this, never from the list it built
+    /// earlier (a form added or removed since). Group, state and last run stay.
+    package static func current(_ row: QuickRunRow, automation a: Automation) -> QuickRunRow {
+        make(a, group: row.group, state: row.state, lastRun: row.lastRun)
+    }
+
+    private static func make(
+        _ a: Automation,
+        group: QuickRunRow.Group,
+        state: QuickRunRow.State,
+        lastRun: AutomationRun?
+    ) -> QuickRunRow {
         let trigger = RecipeFrontmatter.trigger(kind: a.triggerKind, specJSON: a.triggerSpecJSON)
         let kind: QuickRunRow.Kind
         var asksFirst = false
@@ -163,20 +208,19 @@ package enum QuickRunCatalog {
         default:
             kind = .manual
         }
-        let group: QuickRunRow.Group = if a.scope == .workbench, let projectID = a.projectID {
-            .workbench(id: projectID, name: workbenchNames[projectID] ?? "Workbench #\(projectID)")
-        } else {
-            .personal
-        }
+        // A built-in or a watch recipe takes no start form (the subject's rule).
+        let form = StartFormSubject(automation: a)
         return QuickRunRow(
             id: a.id,
-            name: a.name.isEmpty ? a.slug : a.name,
+            name: form.name,
             group: group,
             kind: kind,
             asksFirst: asksFirst,
-            state: state(item),
-            lastRun: item.lastRun,
-            descriptionLead: descriptionLead(a.recipeText)
+            state: state,
+            lastRun: lastRun,
+            descriptionLead: form.lead,
+            inputs: form.inputs,
+            formUnreadable: form.formUnreadable
         )
     }
 

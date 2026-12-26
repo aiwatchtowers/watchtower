@@ -25,7 +25,7 @@ import (
 
 // codexExcludeLines are the folder-relative paths the codex install makes
 // git-invisible: the skill copies, nothing else.
-var codexExcludeLines = []string{".agents/skills/" + devpack.WorkbenchSkillName + "/", devpack.CodexFlowExcludeLine}
+var codexExcludeLines = []string{".agents/skills/" + devpack.WorkbenchSkillName + "/", devpack.CodexFlowExcludeLine, ".agents/skills/" + devpack.BrowserSkillName + "/"}
 
 // ErrCodexHooksNotEditable means a folder's .codex/config.toml holds our
 // imported hooks in a shape the installer does not rewrite in place (an
@@ -89,6 +89,30 @@ func CodexFound(cfg *config.Config, find func() (string, error)) bool {
 	return err == nil
 }
 
+// installsFor reports whether a folder made for agent gets codex's part: one
+// for codex, or for no registered agent (none named). Another agent's does
+// not, whatever hooks that agent takes.
+func installsFor(agent string) bool {
+	h, err := harness.Lookup(harness.ID(agent))
+	return err != nil || h.ID() == ID
+}
+
+// FoundFor is CodexFound for a folder made for agent (installsFor): the
+// lookup runs only for a folder that gets codex's part.
+func FoundFor(agent string, cfg *config.Config, find func() (string, error)) bool {
+	return installsFor(agent) && CodexFound(cfg, find)
+}
+
+// InstallFilesFor is InstallCodex without its trust step (no app-server
+// starts) for a folder made for agent (installsFor), else nothing.
+func InstallFilesFor(ctx context.Context, o devpack.WorkbenchInstallOptions, agent string) error {
+	if !installsFor(agent) {
+		return nil
+	}
+	_, err := InstallCodex(ctx, o, func() (AppServer, error) { return nil, devpack.ErrCodexNotFound })
+	return err
+}
+
 // CodexSkillInstalled reports whether folder holds the workbench skill's
 // codex copy, in any state (a resync then refreshes it even without codex).
 func CodexSkillInstalled(folder string) bool {
@@ -148,7 +172,7 @@ func InstallCodex(ctx context.Context, o devpack.WorkbenchInstallOptions, srv fu
 		errs = append(errs, err)
 	}
 	var sk devpack.SkillStatus
-	if err := devpack.SkillDirsInside(o.Folder, o.CodexSkillsDir(), o.CoreSkill(), o.FlowSkill()); err != nil {
+	if err := devpack.SkillDirsInside(o.Folder, o.CodexSkillsDir(), o.CoreSkill(), o.FlowSkill(), devpack.BrowserPackSkill()); err != nil {
 		errs = append(errs, err)
 	} else {
 		var flow devpack.SkillStatus
@@ -156,6 +180,9 @@ func InstallCodex(ctx context.Context, o devpack.WorkbenchInstallOptions, srv fu
 		sk, flow, st.SingleFileLayout, pairErrs = devpack.InstallSkillPair(o.CodexSkillsDir(), o)
 		st.FlowState = flow.State
 		errs = append(errs, pairErrs...)
+		if _, err := devpack.InstallSkill(o.CodexSkillsDir(), devpack.BrowserPackSkill()); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	st.SkillState, st.Skill = sk.State, sk.Path != "" // the core copy went in, whatever became of the preset
 	var err error
@@ -185,12 +212,15 @@ func RemoveCodex(ctx context.Context, o devpack.WorkbenchInstallOptions) (devpac
 	}
 	var errs []error
 	var sk devpack.SkillStatus
-	err := devpack.SkillDirsInside(o.Folder, o.CodexSkillsDir(), o.CoreSkill(), o.FlowSkill())
+	err := devpack.SkillDirsInside(o.Folder, o.CodexSkillsDir(), o.CoreSkill(), o.FlowSkill(), devpack.BrowserPackSkill())
 	if err == nil {
 		if sk, err = devpack.RemoveSkill(o.CodexSkillsDir(), o.CoreSkill()); err != nil {
 			errs = append(errs, err)
 		}
 		if _, err := devpack.RemoveSkill(o.CodexSkillsDir(), o.FlowSkill()); err != nil {
+			errs = append(errs, err)
+		}
+		if _, err := devpack.RemoveSkill(o.CodexSkillsDir(), devpack.BrowserPackSkill()); err != nil {
 			errs = append(errs, err)
 		}
 		devpack.RemoveIfEmpty(o.CodexSkillsDir())

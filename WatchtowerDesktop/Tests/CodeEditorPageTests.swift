@@ -70,6 +70,85 @@ final class CodeEditorPageTests: XCTestCase {
         XCTAssertNil(handlers.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)), "an inline event handler")
     }
 
+    // MARK: - Dictation: the page reports whether its focus takes text
+
+    @MainActor
+    func testFocusInTheEditorReportsEditable() async throws {
+        let page = try await stubPage()
+        try await page.run("wt.focus()")
+        XCTAssertEqual(page.editable, [true], "once, although show() focuses it too")
+    }
+
+    @MainActor
+    func testAReadOnlyEditorReportsNothing() async throws {
+        let page = CodeEditorStubPage()
+        addTeardownBlock { await page.close() }
+        try await page.load(then: "wt.setReadOnly(true); wt.show(\(CodeEditorStubPage.file)); wt.focus()")
+        XCTAssertEqual(page.editable, [])
+    }
+
+    @MainActor
+    func testTurningReadOnlyWhileFocusedReportsOff() async throws {
+        let page = try await stubPage()
+        try await page.run("wt.setReadOnly(true)")
+        XCTAssertEqual(page.editable, [true, false])
+        try await page.run("wt.setReadOnly(false)")
+        XCTAssertEqual(page.editable, [true, false, true], "unlocked with the focus still in it")
+    }
+
+    @MainActor
+    func testBlurReportsOff() async throws {
+        let page = try await stubPage()
+        try await page.run("document.activeElement.blur()")
+        XCTAssertEqual(page.editable, [true, false])
+    }
+
+    /// The last file closed: the focus may stay in an editor with nothing to type into.
+    @MainActor
+    func testAnEditorWithoutAFileReportsOff() async throws {
+        let page = try await stubPage()
+        try await page.run("wt.show(null)")
+        XCTAssertEqual(page.editable, [true, false])
+    }
+
+    /// The mic's own popover takes the keyboard and gives it back: the mic
+    /// must not go meanwhile. Whether the web view has the keyboard is the app's to know.
+    @MainActor
+    func testThePageLosingTheKeyboardKeepsTheReport() async throws {
+        let page = try await stubPage()
+        try await page.loseTheKeyboard()
+        XCTAssertEqual(page.editable, [true])
+    }
+
+    /// Monaco's find field takes text too, also over a read-only file.
+    @MainActor
+    func testOnlyAFieldThatTakesTextCounts() async throws {
+        let page = try await stubPage()
+        try await page.run("document.activeElement.blur()")
+        for (html, takesText) in [
+            ("<textarea></textarea>", true), ("<input>", true), ("<div contenteditable='true'>x</div>", true),
+            ("<textarea readonly></textarea>", false), ("<input readonly>", false),
+            ("<input type='checkbox'>", false), ("<input type='password'>", false), ("<button>x</button>", false)
+        ] {
+            let before = page.editable.count
+            try await page.run("""
+            document.getElementById("missing").style.display = "block";
+            document.getElementById("missing").innerHTML = "\(html)";
+            document.getElementById("missing").firstChild.focus();
+            document.activeElement.blur()
+            """)
+            XCTAssertEqual(Array(page.editable.dropFirst(before)), takesText ? [true, false] : [], html)
+        }
+    }
+
+    @MainActor
+    private func stubPage() async throws -> CodeEditorStubPage {
+        let page = CodeEditorStubPage()
+        addTeardownBlock { await page.close() }
+        try await page.load(then: "wt.show(\(CodeEditorStubPage.file))")
+        return page
+    }
+
     private static let page = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()
         .deletingLastPathComponent()

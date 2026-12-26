@@ -66,6 +66,12 @@ func newAutoFixture(t *testing.T) *autoFixture {
 				return nil, errors.New("the remote side refused")
 			}
 		}),
+		f.tool(t, "ext_gone", func(tl *tools.Tool) {
+			tl.External = true
+			tl.Execute = func(context.Context, *db.DB, tools.Call) (any, error) {
+				return nil, tools.Permanent(errors.New("the workspace is gone"))
+			}
+		}),
 	} {
 		require.NoError(t, f.reg.Register(tl))
 	}

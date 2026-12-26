@@ -53,7 +53,7 @@ final class OwnerAsksMovedSessionTests: XCTestCase {
         center.shell = { "/bin/zsh" }
         center.copyToClipboard = { _ in }
         center.start(old, fresh: true)
-        center.start(replacement, fresh: true, codex: CodexLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "", args: []))
+        center.start(replacement, fresh: true, launchArgs: AgentLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "", args: []))
         XCTAssertEqual(center.states[replacement.id], .running)
         let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults,
                                       terminalCenter: center)

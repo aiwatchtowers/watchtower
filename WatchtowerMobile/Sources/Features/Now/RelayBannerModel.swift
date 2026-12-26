@@ -64,6 +64,16 @@ struct RelayBannerModel: Equatable {
         toneUses = uses
     }
 
+    /// The banner while a relay account deletion runs or waits (`blocked`, `RelayCardModel.buysBlocked`, #3349): Restore
+    /// goes, as no purchase may make the account the deletion's retry then deletes. Everything else stays.
+    func blockingBuys(_ blocked: Bool) -> Self {
+        guard blocked, actions.contains(.restore) else { return self }
+        return Self(
+            text: text, secondLine: secondLine, secondLineTone: secondLineTone, actions: actions.filter { $0 != .restore },
+            busy: busy, speaksOfTerm: speaksOfTerm, macName: macName
+        )
+    }
+
     func title(for action: Action) -> String {
         switch action {
         case .switchToICloud: "Switch \(macName) to iCloud"
@@ -339,6 +349,7 @@ enum RelayBannerPress {
         _ action: RelayBannerModel.Action,
         session: HubSession?,
         center: RelayAccountCenter?,
+        deletion: RelayAccountDeletion? = nil,
         open: () -> Void,
         forget: () -> Void = {}
     ) -> Task<TransportRequestRefusal?, Never>? {
@@ -350,7 +361,7 @@ enum RelayBannerPress {
             open()
             return nil
         case .restore:
-            let restore = RelaySubscriptionPress.restore(center: center, open: open)
+            guard let restore = RelaySubscriptionPress.restore(center: center, deletion: deletion, open: open) else { return nil }
             return Task {
                 await restore.value
                 return nil

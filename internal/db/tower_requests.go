@@ -52,6 +52,16 @@ VALUES (?, ?, 'begun', '', ?) ON CONFLICT(request_id) DO NOTHING`,
 	return requireOneRow(res, "begin tower request")
 }
 
+// DropBegunTowerRequestTx deletes id's row while it is still begun (a
+// command that wrote nothing and must run afresh on a resend); a done row
+// is kept.
+func DropBegunTowerRequestTx(tx *sql.Tx, id string) error {
+	if _, err := tx.Exec(`DELETE FROM tower_requests WHERE request_id = ? AND state = 'begun'`, id); err != nil {
+		return fmt.Errorf("drop tower request: %w", err)
+	}
+	return nil
+}
+
 // FinishTowerRequestTx marks id done with the command's marshalled result
 // inside the caller's transaction: it inserts the row, or moves a begun row
 // to done. An id that is already done fails with ErrTowerRequestExists, so a

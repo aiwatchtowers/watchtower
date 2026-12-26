@@ -6,8 +6,8 @@ import WatchtowerChatText
 /// (`EmbeddedChatEngine`, `ai query --events v2`) and only their drawing moves onto ChatUI. The adapter builds no
 /// parts: it maps the text, status, steps, sources, attachments and error field by field and leaves `parts` nil, so
 /// `ChatFeed.Message.resolvedParts` builds them from those fields and ChatUI derives the artifacts and the question card
-/// from the text with the shared parsers (D14, D22). The branch position is left out: an embedded chat shows its
-/// active path and has no branch switcher.
+/// from the text with the shared parsers (D14, D22). A row's branch position goes along when it has siblings (only a
+/// chat with `ChatSurfaceSpec.branches` reads them, #3014 D7b); every other embedded chat shows its active path alone.
 package enum EmbeddedChatFeedAdapter {
     /// `rows` in order; the row `live` streams into shows the live turn's text and steps, `pending` while it runs.
     /// `runningElsewhere` is a stored reply another process is still writing (the Tune chat's turn lock held by
@@ -39,6 +39,9 @@ package enum EmbeddedChatFeedAdapter {
             errorCode: record.errorCode,
             errorMessage: record.errorMessage,
             createdAt: record.createdDate,
+            siblings: item.siblingIDs.count > 1
+                ? ChatFeed.Siblings(index: item.siblingIndex, count: item.siblingCount, ids: item.siblingIDs)
+                : ChatFeed.Siblings(),
             attachments: item.attachments.map { ChatFeed.Attachment(id: $0.id, name: $0.name, mime: $0.mime, size: $0.size) },
             steps: steps.map(step)
         )

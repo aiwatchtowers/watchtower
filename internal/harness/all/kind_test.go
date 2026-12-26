@@ -21,6 +21,7 @@ func (c capsOverride) ID() harness.ID { return c.id }
 func (c capsOverride) Caps() harness.Caps {
 	session := c.Harness.Caps().Session
 	session.AppSessionID = c.appID
+	session.NativeRoute = "" // the fake implements no NativeLines
 	return harness.Caps{Session: session}
 }
 
@@ -67,5 +68,22 @@ func TestValidKind_AppSessionIDByCapability(t *testing.T) {
 		if want := h.Caps().Session.AppSessionID; (err != nil) != want {
 			t.Errorf("%s with no id: err = %v, AppSessionID = %v", h.ID(), err, want)
 		}
+	}
+}
+
+// TestCopilotKindAccepted: copilot's session agent (plan
+// 2026-12-14-copilot-harness, Task C2) makes kind copilot a valid
+// terminal_sessions row kind.
+func TestCopilotKindAccepted(t *testing.T) {
+	if _, err := harness.Lookup("copilot"); err != nil {
+		t.Fatal(err)
+	}
+	if err := validKind("copilot", "s-1"); err != nil {
+		t.Fatalf("validKind(copilot, s-1) = %v, want nil", err)
+	}
+	// The app chooses copilot's session id (--session-id), so a row
+	// without one is refused like every AppSessionID agent's.
+	if err := validKind("copilot", ""); err == nil {
+		t.Fatal(`validKind(copilot, "") = nil, want a refusal`)
 	}
 }

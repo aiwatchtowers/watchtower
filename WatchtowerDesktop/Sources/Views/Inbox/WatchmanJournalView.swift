@@ -1,17 +1,27 @@
 import SwiftUI
 import WatchtowerCore
 
-/// The Inbox's Watchman entry (spec §10, mockups §11a): the nights on the
-/// left, the selected night on the right; one column with menus below
-/// `splitWidth`. Reads while on screen (`WatchmanJournalViewModel.watch`).
+/// The Inbox's Watchman entry (spec §10, mockups §11a; back whole with the
+/// merge cards, #3058): the nights on the left, the selected night on the
+/// right, the merges that wait for the owner first under Waiting for you;
+/// one column with menus below `splitWidth`. Reads while on screen
+/// (`WatchmanJournalViewModel.watch`).
 struct WatchmanJournalView: View {
     @Bindable var model: WatchmanJournalViewModel
     /// Rereads `watchman status` (the daemon line) with the journal.
     var readStatus: () async -> Void = {}
+    /// A merge card's Open PR from its checkout's `origin` (`WorkbenchesViewModel.pullRequestURL`).
+    var pullRequestURL: (_ folder: String, _ number: Int) -> URL? = { _, _ in nil }
+    /// Reads the `origin` of each merge card's folder (`WorkbenchesViewModel.loadMergeRepositories`).
+    var loadRepositories: ([WatchmanOwnerMerge]) async -> Void = { _ in }
 
     var body: some View {
-        WatchmanJournalContent(model: model, scrolls: true)
+        WatchmanJournalContent(model: model, scrolls: true, pullRequestURL: pullRequestURL)
             .task { await model.watch(readStatus: readStatus) }
+            .task(id: model.merges.map(\.folder)) { await loadRepositories(model.merges) }
+            .task(id: model.stopsToRead) { await model.loadStopQuestions() }
+            // How the last press ended was read, on its row or above the rows.
+            .onDisappear { model.blocks?.dismissJournalNotice() }
             .sheet(item: correcting) { _ in WatchmanCorrectSheet(model: model) }
     }
 
@@ -21,84 +31,12 @@ struct WatchmanJournalView: View {
     }
 }
 
-/// The Inbox's Watchman entry since the journal moved to the project
-/// console (spec 2026-12-09 §4.4): only the Waiting for you cards of every
-/// night stay here; what Watchman decided, with OK / Correct…, is in each
-/// project's Watchman tab (`AppState.openWatchmanConsole`).
-struct WatchmanWaitingView: View {
-    @Bindable var model: WatchmanJournalViewModel
-    var readStatus: () async -> Void = {}
-    /// Opens the project console (the journal's new home).
-    var openConsole: () -> Void = {}
-
-    static let movedLine = "What Watchman decided is in each project's Watchman tab."
-    static let openConsoleTitle = "Open the journal"
-    static let nothingWaiting = "Nothing waits for you."
-
-    var body: some View {
-        WatchmanWaitingContent(model: model, openConsole: openConsole)
-            .task { await model.watch(readStatus: readStatus) }
-    }
-}
-
-/// `WatchmanWaitingView`'s layout without its reads (tests, shots).
-struct WatchmanWaitingContent: View {
-    let model: WatchmanJournalViewModel
-    var openConsole: () -> Void = {}
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Spacing.regular) {
-                HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
-                    Text(model.waitingTitle.uppercased())
-                        .font(.caption.weight(.semibold))
-                        .tracking(Tracking.caps)
-                        .foregroundStyle(.secondary)
-                    CountBadge(text: "\(model.allWaiting.count)")
-                    Spacer(minLength: Spacing.regular)
-                }
-                if let error = model.actionError {
-                    WatchmanJournalNotice(icon: "exclamationmark.triangle.fill", tone: Tone.warning, text: error)
-                }
-                switch model.phase {
-                case .loading:
-                    HStack(spacing: Spacing.regular) {
-                        ProgressView().controlSize(.small)
-                        Text(model.loadingText).font(.caption).foregroundStyle(.secondary)
-                    }
-                case .failed:
-                    HStack(spacing: Spacing.regular) {
-                        Text(model.readFailedText).font(.callout).foregroundStyle(.secondary)
-                        Button(model.retryTitle) { Task { await model.retry() } }.buttonStyle(.kitQuiet)
-                    }
-                case .empty, .journal:
-                    // "Nothing waits" only once a read said so, never before or after a failed one.
-                    if model.allWaiting.isEmpty {
-                        Text(WatchmanWaitingView.nothingWaiting).font(.callout).foregroundStyle(.secondary)
-                    }
-                }
-                ForEach(model.allWaiting) { WatchmanWaitingCard(card: $0, model: model) }
-                HStack(spacing: Spacing.regular) {
-                    Text(WatchmanWaitingView.movedLine).font(.caption).foregroundStyle(.secondary)
-                    Button(WatchmanWaitingView.openConsoleTitle, action: openConsole).buttonStyle(.kitQuiet)
-                }
-                .padding(.top, Spacing.regular)
-            }
-            .padding(Spacing.page)
-            .frame(maxWidth: ReadableColumn.maxLineWidth, alignment: .topLeading)
-            .frame(maxWidth: .infinity, alignment: .top)
-        }
-        .controlSize(.small)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .detailBackground()
-    }
-}
-
 /// The journal's layout without its reads; `scrolls: false` lays every
 /// column out at its full height (the design shots).
 struct WatchmanJournalContent: View {
     @Bindable var model: WatchmanJournalViewModel
     var scrolls = true
+    var pullRequestURL: (_ folder: String, _ number: Int) -> URL? = { _, _ in nil }
 
     /// The least width the nights list and the night side by side need.
     static let splitWidth = PaneWidth.sideListIdeal + PaneWidth.narrowPage
@@ -236,7 +174,7 @@ struct WatchmanJournalContent: View {
             if let line = model.daemonLine {
                 WatchmanJournalNotice(icon: "exclamationmark.triangle.fill", tone: Tone.warning, text: line)
             }
-            if let error = model.actionError {
+            if let error = model.journalActionError {
                 WatchmanJournalNotice(icon: "exclamationmark.triangle.fill", tone: Tone.warning, text: error)
             }
             switch model.phase {
@@ -270,7 +208,12 @@ struct WatchmanJournalContent: View {
                 )
                 .frame(maxHeight: .infinity)
             case .journal:
-                if let page = model.page { WatchmanNightPage(model: model, page: page) }
+                if let page = model.page {
+                    WatchmanNightPage(model: model, page: page, pullRequestURL: pullRequestURL)
+                } else {
+                    // Merges wait with no night in scope: Waiting for you alone.
+                    WatchmanWaitingSection(model: model, cards: [], pullRequestURL: pullRequestURL)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: model.phase == .journal ? nil : .infinity, alignment: .topLeading)
@@ -281,6 +224,7 @@ struct WatchmanJournalContent: View {
 private struct WatchmanNightPage: View {
     let model: WatchmanJournalViewModel
     let page: WatchmanJournalViewModel.Page
+    let pullRequestURL: (_ folder: String, _ number: Int) -> URL?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.large) {
@@ -295,18 +239,13 @@ private struct WatchmanNightPage: View {
                 .background(WatchmanJournalStyle.tone.opacity(ChipTint.fillOpacity),
                             in: RoundedRectangle(cornerRadius: Radius.row))
             }
-            if !page.waiting.isEmpty {
-                section(model.waitingTitle, count: page.waiting.count, trailing: nil) {
-                    ForEach(page.waiting) { card in
-                        WatchmanWaitingCard(card: card, model: model)
-                    }
-                }
-            }
-            if page.decidedCount > 0 || !page.ownerFirst.isEmpty {
+            WatchmanWaitingSection(model: model, cards: page.waiting, pullRequestURL: pullRequestURL)
+            if page.decidedCount > 0 || !page.ownerFirst.isEmpty || !page.commands.isEmpty {
                 section(model.decidedTitle, count: page.decidedCount, trailing: page.decidedSummary) {
                     ForEach(page.decided) { WatchmanDecisionCard(card: $0, model: model) }
                     if !page.sureLines.isEmpty { lines(page.sureLines, icon: "checkmark.circle.fill", tone: Tone.success) }
                     if !page.ownerFirst.isEmpty { lines(page.ownerFirst, icon: "person.fill.checkmark", tone: .secondary) }
+                    if !page.commands.isEmpty { lines(page.commands, icon: "terminal", tone: .secondary) }
                 }
             }
             if !page.checks.isEmpty {
@@ -336,18 +275,7 @@ private struct WatchmanNightPage: View {
     private func section(
         _ title: String, count: Int, trailing: String?, @ViewBuilder content: () -> some View
     ) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.regular) {
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
-                Text(title.uppercased())
-                    .font(.caption.weight(.semibold))
-                    .tracking(Tracking.caps)
-                    .foregroundStyle(.secondary)
-                CountBadge(text: "\(count)")
-                Spacer(minLength: Spacing.regular)
-                if let trailing, !trailing.isEmpty { Text(trailing).font(.caption).foregroundStyle(.secondary) }
-            }
-            content()
-        }
+        WatchmanJournalSection(title: title, count: count, trailing: trailing, content: content)
     }
 
     private func lines(_ lines: [WatchmanJournalViewModel.Line], icon: String, tone: Color) -> some View {
@@ -362,8 +290,7 @@ private struct WatchmanNightPage: View {
                     }
                     Spacer(minLength: Spacing.regular)
                     if line.canMarkDone {
-                        Button(model.markDoneTitle) { Task { await model.markDone(line.id) } }
-                            .buttonStyle(.kitSecondary)
+                        WatchmanMarkDoneButton(model: model, itemID: line.id)
                     }
                 }
             }
@@ -374,18 +301,89 @@ private struct WatchmanNightPage: View {
     }
 }
 
+/// A section of a night: its title in caps, its count, an optional note on the right.
+private struct WatchmanJournalSection<Content: View>: View {
+    let title: String
+    let count: Int
+    let trailing: String?
+    let content: Content
+
+    init(title: String, count: Int, trailing: String?, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.count = count
+        self.trailing = trailing
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.regular) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
+                Text(title.uppercased())
+                    .font(.caption.weight(.semibold))
+                    .tracking(Tracking.caps)
+                    .foregroundStyle(.secondary)
+                CountBadge(text: "\(count)")
+                Spacer(minLength: Spacing.regular)
+                if let trailing, !trailing.isEmpty { Text(trailing).font(.caption).foregroundStyle(.secondary) }
+            }
+            content
+        }
+    }
+}
+
+/// Waiting for you: the merges that wait for the owner first (any night's),
+/// then the shown night's cards; "Nothing waits for you." only when nothing
+/// waits on any night in scope (a read said so: the journal phase only).
+private struct WatchmanWaitingSection: View {
+    let model: WatchmanJournalViewModel
+    let cards: [WatchmanJournalViewModel.Card]
+    let pullRequestURL: (_ folder: String, _ number: Int) -> URL?
+
+    var body: some View {
+        let merges = model.merges
+        if let desk = model.blocks, let notice = desk.journalNotice(rows: cards.compactMap(\.stop)) {
+            WatchmanBlockNotice(
+                notice: notice,
+                startAgain: notice.start.map { card in
+                    { Task { await desk.startAgain(card) { await model.startAgain(card.block.itemID) } } }
+                },
+                isStarting: notice.start.map(desk.isRunning) ?? false,
+                // The first row that can be answered has the main one.
+                isMain: !cards.contains { $0.stop != nil })
+        }
+        if !merges.isEmpty || !cards.isEmpty {
+            WatchmanJournalSection(title: model.waitingTitle, count: merges.count + cards.count, trailing: nil) {
+                ForEach(merges) { WatchmanMergeCard(model: model, merge: $0, pullRequestURL: pullRequestURL) }
+                // One prominent action a screen: the first row that can be answered here has it.
+                let main = cards.first { $0.stop != nil }?.id
+                ForEach(cards) { WatchmanWaitingCard(card: $0, model: model, isMain: $0.id == main) }
+            }
+        } else if model.allWaiting.isEmpty {
+            // As before #3058: only when nothing waits on any night in scope.
+            Text(WatchmanJournalCopy.nothingWaiting).font(.callout).foregroundStyle(.secondary)
+        }
+    }
+}
+
 /// A parked, handed or stalled item: what the owner has to do.
 private struct WatchmanWaitingCard: View {
     let card: WatchmanJournalViewModel.Card
     let model: WatchmanJournalViewModel
+    let isMain: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.compact) {
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
-                Image(systemName: icon).foregroundStyle(Tone.warning)
-                Text(card.question).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+            if let stop = card.stop, let desk = model.blocks {
+                WatchmanBlockCard(
+                    card: stop, desk: desk,
+                    links: .init(startAgain: { await model.startAgain(card.id) }, reread: { await model.reread() }), isMain: isMain)
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
+                    Image(systemName: icon).foregroundStyle(Tone.warning)
+                    Text(card.question).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                }
             }
-            if let reason = card.reason { Text(reason).font(.callout).fixedSize(horizontal: false, vertical: true) }
+            if card.stop == nil, let reason = card.reason { Text(reason).font(.callout).fixedSize(horizontal: false, vertical: true) }
             HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
                 Text(card.place).font(.caption).foregroundStyle(.secondary)
                 Spacer(minLength: Spacing.regular)
@@ -393,7 +391,7 @@ private struct WatchmanWaitingCard: View {
                     Button(model.openSessionTitle) { model.openSession(card.id) }.buttonStyle(.kitQuiet)
                 }
                 if card.canMarkDone {
-                    Button(model.markDoneTitle) { Task { await model.markDone(card.id) } }.buttonStyle(.kitSecondary)
+                    WatchmanMarkDoneButton(model: model, itemID: card.id)
                 }
             }
         }
@@ -405,6 +403,22 @@ private struct WatchmanWaitingCard: View {
     private var icon: String {
         if card.stall { return WatchmanJournalViewModel.stallIcon }
         return card.handed ? "person.fill.questionmark" : "hand.raised.fill"
+    }
+}
+
+/// Mark done, with a spinner and off while it is being saved.
+private struct WatchmanMarkDoneButton: View {
+    let model: WatchmanJournalViewModel
+    let itemID: Int64
+
+    var body: some View {
+        let saving = model.markingDone.contains(itemID)
+        HStack(spacing: Spacing.compact) {
+            if saving { ProgressView().controlSize(.mini) }
+            Button(model.markDoneTitle) { Task { await model.markDone(itemID) } }
+                .buttonStyle(.kitSecondary)
+                .disabled(saving)
+        }
     }
 }
 
@@ -513,7 +527,7 @@ extension WatchmanDecisionCard {
 }
 
 /// A line above the journal that says why it may be stale.
-private struct WatchmanJournalNotice: View {
+struct WatchmanJournalNotice: View {
     let icon: String
     let tone: Color
     let text: String

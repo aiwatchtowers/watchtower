@@ -67,7 +67,7 @@ final class TerminalCenterSubmitTests: XCTestCase {
             let ask = try TestDatabase.insertOwnerAsk(d, projectID: p, sessionID: s.id, payload: Self.questions)
             return (p, s, ask)
         }
-        center.start(seeded.1, fresh: true, codex: CodexLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "", args: []))
+        center.start(seeded.1, fresh: true, launchArgs: AgentLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "", args: []))
         return seeded
     }
 
@@ -172,6 +172,26 @@ final class TerminalCenterSubmitTests: XCTestCase {
         XCTAssertEqual(slept, [AgentInputProfile.codex.pasteSettle])
     }
 
+    /// GitHub Copilot CLI drops a Return that comes with the paste: its
+    /// registry row puts 150 ms between them.
+    func testAnotherAgentsPasteWaitsItsOwnSettleTime() async throws {
+        let acme = folder.path
+        let row = try await pool.write { d in
+            try TerminalSessionQueries.create(d, .init(
+                projectID: TestDatabase.insertWorkbench(d, folder: acme), kind: .init(rawValue: "copilot"), title: "c",
+                folderPath: acme, agentSessionID: "00000000-0000-4000-8000-000000000031"
+            ))
+        }
+        center.start(row, fresh: true, launchArgs: AgentLaunchArgs(binary: "/Users/example/bin/copilot", pathPrepend: "", args: []))
+        processes[0].hostDelivers = false
+
+        let delivery = await center.deliver("Fix the flaky test", sessionID: row.id) { true }
+
+        XCTAssertEqual(delivery, .submitted)
+        XCTAssertEqual(typed, [paste("Fix the flaky test"), [0x0D]])
+        XCTAssertEqual(slept, [.milliseconds(150)])
+    }
+
     /// A multi-line hand-off keeps its line breaks inside the one paste and
     /// goes as one prompt (one CR); an answer's line breaks are dropped.
     func testCodexMultilineAnswerOnePrompt() async throws {
@@ -249,6 +269,43 @@ final class TerminalCenterSubmitTests: XCTestCase {
         XCTAssertEqual(typed.count, 1)
         XCTAssertFalse(typed[0].contains(0x0D))
         XCTAssertEqual(center.answerHints[s.id], .typed)
+    }
+
+    /// The events were lost between an answer's paste and its Return: the
+    /// drawer and the pane's bar say to look at the terminal first, and the
+    /// owner's Return ends the bar although every key there may answer a
+    /// dialog. At an approval prompt a Return is the prompt's: the bar stays.
+    func testATypedAnswersBarWithLostEventsSaysToLookAndEndsOnTheReturn() async throws {
+        let (p, s, askID) = try await runningCodexSession()
+        let vm = makeVM()
+        var lost = false
+        var approval = false
+        vm.asks.eventsLost = { _ in lost }
+        center.eventsLost = { _ in lost }
+        center.inputAnswersDialog = { _ in lost || approval }
+        processes[0].host.pause = { _ in lost = true }
+        let ask = try await pickedAsk(vm, project: p, id: askID)
+
+        let delivery = await vm.asks.answer(ask)
+
+        XCTAssertEqual(delivery, .typed)
+        let notice = try XCTUnwrap(vm.asks.answerNotices[askID])
+        let look = "Answer typed, not sent. \(WorkchatOutgoing.lookFirst)"
+        XCTAssertEqual(vm.asks.noticeText(notice, ask: ask), look)
+        let hint = SessionLineHint(center: center, session: s, asks: vm.asks)
+        XCTAssertNoThrow(try hint.inspect().find(text: look))
+        XCTAssertEqual(OwnerAsksViewModel.pastedNote(into: .codex, besideText: false, eventsLost: true),
+                       "Pasted into Codex, not sent. \(WorkchatOutgoing.lookFirst)")
+
+        (lost, approval) = (false, true)
+        processes[0].onOwnerInput?([0x0D])
+        XCTAssertEqual(center.answerHints[s.id], .typed, "the Return answered the approval prompt")
+
+        (lost, approval) = (true, false)
+        processes[0].onOwnerInput?([0x1B, 0x5B, 0x42])
+        XCTAssertEqual(center.answerHints[s.id], .typed, "an arrow key submits nothing")
+        processes[0].onOwnerInput?([0x0D])
+        XCTAssertNil(center.answerHints[s.id])
     }
 
     // MARK: - Owner-draft tracking

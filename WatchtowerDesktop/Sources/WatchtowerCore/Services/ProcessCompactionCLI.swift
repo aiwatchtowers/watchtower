@@ -49,7 +49,9 @@ package struct ProcessCompactionCLI: CompactionCLI {
         // `check()` ran first and resolved the login-shell environment, so
         // this never blocks the caller on the shell probe.
         process.environment = Constants.resolvedEnvironmentIfReady()
-        return try ProcessCompactionChild(process, onPhase: onPhase)
+        return try ProcessLaunchStepChild(process) { name in
+            CompactionRunPhase(rawValue: name).map(onPhase)
+        }
     }
 
     package func chatShutdown() async {
@@ -65,15 +67,17 @@ package struct ProcessCompactionCLI: CompactionCLI {
     }
 }
 
-/// A launched `db compact --if-due` child; both streams drain from launch on
-/// (SB3, see `ProcessPipes`), stdout through a phase scanner.
-private final class ProcessCompactionChild: CompactionChild, @unchecked Sendable {
+/// A launched launch-step child (`db compact --if-due`, `db encrypt
+/// --if-due`); both streams drain from launch on (SB3, see `ProcessPipes`),
+/// stdout through a phase scanner that hands each `{"phase":…}` line's name
+/// to `onPhase` as it arrives.
+package final class ProcessLaunchStepChild: CompactionChild, @unchecked Sendable {
     private let process: Process
     private let stdoutRead: Task<Data, Never>
     private let stderrRead: Task<Data, Never>
 
     /// Launches `process`; throws when it cannot start.
-    init(_ process: Process, onPhase: @escaping @Sendable (CompactionRunPhase) -> Void) throws {
+    package init(_ process: Process, onPhase: @escaping @Sendable (String) -> Void) throws {
         let stdoutPipe = Pipe()
         let stderrPipe = Pipe()
         process.standardOutput = stdoutPipe
@@ -84,20 +88,20 @@ private final class ProcessCompactionChild: CompactionChild, @unchecked Sendable
         // Sendable.
         let scanner = OSAllocatedUnfairLock(initialState: CompactionPhaseScanner())
         stdoutRead = ProcessPipes.drain(stdoutPipe) { chunk in
-            scanner.withLock { $0.feed(chunk) }.forEach(onPhase)
+            scanner.withLock { $0.feedNames(chunk) }.forEach(onPhase)
         }
         stderrRead = ProcessPipes.drain(stderrPipe)
     }
 
-    func terminate() {
+    package func terminate() {
         if process.isRunning { process.terminate() }
     }
 
-    func kill() {
+    package func kill() {
         if process.isRunning { Darwin.kill(process.processIdentifier, SIGKILL) }
     }
 
-    func waitForExit() async -> CompactionExit {
+    package func waitForExit() async -> CompactionExit {
         let stdout = await stdoutRead.value
         let stderr = await stderrRead.value
         await ProcessPipes.offPool { [process] in process.waitUntilExit() }

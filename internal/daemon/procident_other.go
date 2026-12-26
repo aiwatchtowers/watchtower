@@ -1,4 +1,4 @@
-//go:build !darwin
+//go:build !darwin && !linux
 
 package daemon
 
@@ -12,22 +12,21 @@ import (
 )
 
 // readProcessIdentityOS is the portable fallback used on any OS without a
-// dedicated reader. Watchtower ships a daemon only for macOS
-// (procident_darwin.go); this path exists purely so `go build`/`go test`
-// still succeed elsewhere (this repo's own CI runs `go test`/lint on
-// ubuntu-latest). It shells out to `ps` for both the start time and the
-// command name, forcing LC_ALL=C so the locale-formatted `lstart` string is
-// always in the fixed layout below regardless of the calling environment —
-// an un-forced `ps` call inherits the caller's locale (ru_RU, en_GB, ...)
-// and fails to parse, which is exactly the bug this package used to have.
+// dedicated reader. Watchtower's daemon runs on macOS (procident_darwin.go)
+// and, as the always-on hub, on Linux (procident_linux.go); this path exists
+// purely so `go build`/`go test` still succeed elsewhere. It shells out to
+// `ps` for both the start time and the command name, forcing LC_ALL=C so the
+// locale-formatted `lstart` string is always in the fixed layout below
+// regardless of the calling environment — an un-forced `ps` call inherits
+// the caller's locale (ru_RU, en_GB, ...) and fails to parse, which is
+// exactly the bug this package used to have.
 //
 // Known limitation: `lstart` is a local wall-clock string with no UTC
 // offset, so a process that started during a repeated local hour (a
 // "fall back" DST transition) can be misread by up to one hour — the
 // darwin reader avoids this entirely by reading an epoch-relative
-// struct timeval instead of a formatted string. Since no real watchtower
-// daemon runs this reader, this only affects test assertions executed
-// under GOOS != darwin, never production behavior.
+// struct timeval instead of a formatted string. No shipped watchtower
+// daemon runs this reader.
 func readProcessIdentityOS(pid int) (processIdentity, error) {
 	start, err := psStartTime(pid)
 	if err != nil {

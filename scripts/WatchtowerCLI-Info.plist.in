@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Watchtower CLI.app, embedded at Watchtower.app/Contents/Helpers/ and shipped alone as the
+         CLI-only Mac download. scripts/build-app.sh's cli-helper block writes it with the two
+         version placeholders replaced by this build's version. -->
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleExecutable</key>
+    <string>watchtower</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.watchtower.desktop.cli</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>Watchtower CLI</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>@VERSION@</string>
+    <key>CFBundleVersion</key>
+    <string>@VERSION@</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <!-- A command-line tool: no Dock icon, no menu bar. -->
+    <key>LSUIElement</key>
+    <true/>
+</dict>
+</plist>

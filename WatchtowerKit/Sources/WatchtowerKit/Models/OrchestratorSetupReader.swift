@@ -94,7 +94,7 @@ public final class OrchestratorSetupReader: WatchmanSetupReading {
         observe(.orchestratorSetup, workbenchID: workbenchID, onChange: onChange)
     }
 
-    /// Any of the three orchestrator records of a workbench (`<kind>-<workbench id>`), the same way.
+    /// Either orchestrator record of a workbench (`orchestrator_setup`, `orchestrator_feed`) (`<kind>-<workbench id>`), the same way.
     public func observe(
         _ kind: SliceKind, workbenchID: Int64, onChange: @escaping @MainActor (Data?) -> Void
     ) -> AnyObject {
@@ -134,18 +134,13 @@ public final class OrchestratorSetupReader: WatchmanSetupReading {
     }
 }
 
-/// `watchman_act` carrying one of the console's taps (orchestrator spec §6.6, D21): the undo link
-/// (`orchestrator.undo`), a Confirm card's answer (`orchestrator.confirm`, pinned to the hash the phone showed),
-/// Clear chat (`orchestrator.clear`), Refresh on the Now card (`orchestrator.now_refresh`) and the merge card's
-/// "I merged it" / "Settle anyway" (`watchman.merged`).
+/// `watchman_act` carrying the merge card's "I merged it" / "Check again" / "Settle anyway" (`watchman.merged`).
+/// The console's taps (`orchestrator.undo`, `.confirm`, `.clear`, `.now_refresh`) went with it in #3058: an outbox
+/// row of one reads as no tap.
 public struct OrchestratorActParams: ActionParams {
     public static let actionKind = ActionKind.watchmanAct
 
     public enum Command: String, Sendable {
-        case undo = "orchestrator.undo"
-        case confirm = "orchestrator.confirm"
-        case clear = "orchestrator.clear"
-        case nowRefresh = "orchestrator.now_refresh"
         case merged = "watchman.merged"
     }
 
@@ -154,64 +149,17 @@ public struct OrchestratorActParams: ActionParams {
 
     public struct Params: Codable, Hashable, Sendable {
         public let requestID: String
-        public let workbenchID: Int64?
-        public let actionID: Int64?
-        public let decision: String?
-        public let argsSha256: String?
-        public let item: Int64?
-        public let anyway: Bool? // swiftlint:disable:this discouraged_optional_boolean
+        public let item: Int64
+        public let anyway: Bool
 
         enum CodingKeys: String, CodingKey {
             case requestID = "requestId"
-            case workbenchID = "workbenchId"
-            case actionID = "actionId"
-            case decision, argsSha256, item, anyway
+            case item, anyway
         }
-
-        init(
-            requestID: String,
-            workbenchID: Int64? = nil,
-            actionID: Int64? = nil,
-            decision: String? = nil,
-            argsSha256: String? = nil,
-            item: Int64? = nil,
-            anyway: Bool? = nil // swiftlint:disable:this discouraged_optional_boolean
-        ) {
-            self.requestID = requestID
-            self.workbenchID = workbenchID
-            self.actionID = actionID
-            self.decision = decision
-            self.argsSha256 = argsSha256
-            self.item = item
-            self.anyway = anyway
-        }
-    }
-
-    private init(_ command: Command, _ params: Params) {
-        self.command = command.rawValue
-        self.params = params
-    }
-
-    public static func undo(requestID: String, workbenchID: Int64, actionID: Int64) -> Self {
-        Self(.undo, Params(requestID: requestID, workbenchID: workbenchID, actionID: actionID))
-    }
-
-    public static func confirm(requestID: String, actionID: Int64, approve: Bool, argsSHA256: String) -> Self {
-        Self(.confirm, Params(
-            requestID: requestID, actionID: actionID, decision: approve ? "approve" : "reject", argsSha256: argsSHA256
-        ))
-    }
-
-    public static func clear(requestID: String, workbenchID: Int64) -> Self {
-        Self(.clear, Params(requestID: requestID, workbenchID: workbenchID))
-    }
-
-    public static func nowRefresh(requestID: String, workbenchID: Int64) -> Self {
-        Self(.nowRefresh, Params(requestID: requestID, workbenchID: workbenchID))
     }
 
     public static func merged(requestID: String, item: Int64, anyway: Bool) -> Self {
-        Self(.merged, Params(requestID: requestID, item: item, anyway: anyway))
+        Self(command: Command.merged.rawValue, params: Params(requestID: requestID, item: item, anyway: anyway))
     }
 
     /// The tap in a queued or echoed action; nil for any other action.
@@ -219,6 +167,11 @@ public struct OrchestratorActParams: ActionParams {
         guard action.kind == Self.actionKind, let read = try? Self(wireParams: action.params),
               Command(rawValue: read.command) != nil else { return nil }
         self = read
+    }
+
+    private init(command: String, params: Params) {
+        self.command = command
+        self.params = params
     }
 
     public var kind: Command? { Command(rawValue: command) }

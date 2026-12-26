@@ -9,8 +9,10 @@ package chatengine
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"watchtower/internal/chatstore"
@@ -25,6 +27,15 @@ type TuneProposal struct {
 	Tool      string `json:"tool"`
 	Status    string `json:"status"`
 	MessageID int64  `json:"message_id"`
+	// Line is a goal chat row's outcome line ("Closed #12: worktree
+	// removed"), which the phone's strip shows under a row the Inbox does
+	// not hold; omitted for any other row.
+	Line string `json:"line,omitempty"`
+	// Previous is what an applied goal chat watchman_goal_set or
+	// watchman_instruction_set replaced, as the Mac card's "Was:" row shows
+	// it (clipped to maxResultValueBytes, a cut one ending "…"); omitted for
+	// any other row and when nothing was replaced.
+	Previous string `json:"previous,omitempty"`
 }
 
 // TuneFeed is a Tune chat read in one snapshot: its newest PageSize messages
@@ -34,6 +45,24 @@ type TuneProposal struct {
 type TuneFeed struct {
 	Feed      Feed
 	Proposals []TuneProposal
+	// Branches says this tower handles the chat as a tree: tune_turn's
+	// edit/regenerate modes and tune_branch_select (#3014 D6b). Only a
+	// Watchman goal chat sets it. An older tower already sent siblings
+	// {1,1} on every row, so siblings alone cannot tell the phone.
+	Branches bool
+	// Routing and Models are a Watchman goal chat's model pick and what it
+	// may pick (#3014 D-M5): Routing is "auto" or "pinned" with the stored
+	// provider and model (a stored provider no longer offered reads as auto,
+	// as the turn runs it); Models are the registry's chat models whose
+	// provider runs a child (providers.RunsChild). nil for any other chat.
+	Routing *FeedRouting
+	Models  []ChatModel
+	// Notes are the ids of the shown rows that are Watchman notes — a
+	// decision line or a goal report (db.NotWatchmanNoteSQL), no turn's
+	// answer: the phone offers them no Regenerate or Retry, and a trailing
+	// one does not hide Retry on the newest failed reply. Only a Watchman
+	// goal chat sets it; nil when none is shown.
+	Notes []int64
 }
 
 // ReadTuneFeed reads composed conversation conv (an Inbox Tune or a Watchman
@@ -44,7 +73,8 @@ func ReadTuneFeed(ctx context.Context, d *db.DB, conv int64, maxProposals int, n
 	err := readTx(ctx, d, func(tx *sql.Tx) error {
 		var meta FeedConversation
 		var ok bool
-		for _, contextType := range chatstore.ComposedContextTypes {
+		var contextType string
+		for _, contextType = range chatstore.ComposedContextTypes {
 			var err error
 			if meta, _, ok, err = chatFeedConversationTx(ctx, tx, conv, contextType, now); err != nil {
 				return err
@@ -56,7 +86,12 @@ func ReadTuneFeed(ctx context.Context, d *db.DB, conv int64, maxProposals int, n
 		if !ok {
 			return chatstore.ErrConversationGone
 		}
-		path, more, err := tuneWindowTx(ctx, tx, conv)
+		window := tuneWindowTx
+		if contextType == db.WatchmanGoalContextType {
+			window, out.Branches = goalWindowTx, true
+			out.Routing, out.Models = pickRouting(meta.Routing), PickableModels()
+		}
+		path, more, err := window(ctx, tx, conv)
 		if err != nil {
 			return err
 		}
@@ -74,6 +109,11 @@ func ReadTuneFeed(ctx context.Context, d *db.DB, conv int64, maxProposals int, n
 			}
 		}
 		fillParts(msgs, meta, nil)
+		if out.Branches {
+			if out.Notes, err = goalNotesTx(ctx, tx, conv, msgs); err != nil {
+				return err
+			}
+		}
 		out.Feed = Feed{Conversation: meta, Messages: msgs, HasMore: more,
 			Artifacts: []FeedArtifact{}, Actions: []FeedAction{}}
 		out.Proposals, err = tuneProposalsTx(ctx, tx, conv, maxProposals)
@@ -82,8 +122,92 @@ func ReadTuneFeed(ctx context.Context, d *db.DB, conv int64, maxProposals int, n
 	return out, err
 }
 
+// goalNotesTx are the ids among msgs of goal chat conv's Watchman notes
+// (db.NotWatchmanNoteSQL), in msgs' order; nil when none. It reads only the
+// shown window's rows (one page, PageSize at most).
+func goalNotesTx(ctx context.Context, tx *sql.Tx, conv int64, msgs []FeedMessage) ([]int64, error) {
+	if len(msgs) == 0 {
+		return nil, nil
+	}
+	args := make([]any, 0, len(msgs)+1)
+	args = append(args, conv)
+	for _, m := range msgs {
+		args = append(args, m.ID)
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(msgs)), ",")
+	//nolint:gosec // G202: NotWatchmanNoteSQL is a constant clause and marks only placeholders; every value is bound.
+	rows, err := tx.QueryContext(ctx, `SELECT m.id FROM chat_messages m
+		WHERE m.conversation_id = ? AND m.id IN (`+marks+`) AND NOT `+db.NotWatchmanNoteSQL, args...)
+	if err != nil {
+		return nil, fmt.Errorf("goal chat notes: %w", err)
+	}
+	defer rows.Close()
+	notes := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("goal chat notes: %w", err)
+		}
+		notes[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("goal chat notes: %w", err)
+	}
+	var out []int64
+	for _, m := range msgs {
+		if notes[m.ID] {
+			out = append(out, m.ID)
+		}
+	}
+	return out, nil
+}
+
+// pickRouting is a Watchman goal chat's pick as the next turn runs it
+// (chatstore.ReadModelPick): pinned on an offered provider, else auto.
+func pickRouting(stored FeedRouting) *FeedRouting {
+	if stored.Provider == nil || !chatstore.OffersPick(*stored.Provider) {
+		return &FeedRouting{Mode: "auto"}
+	}
+	return &FeedRouting{Mode: "pinned", Provider: stored.Provider, Model: stored.Model}
+}
+
+// PickableModels are the chat models a Watchman goal chat may pick: the
+// registry's (RegistryChatModels, policy applied) whose provider runs a
+// child, filtered on the capability, never a name (LLMTRANSPORT-01).
+func PickableModels() []ChatModel {
+	return slices.DeleteFunc(RegistryChatModels(), func(m ChatModel) bool { return !chatstore.OffersPick(m.Provider) })
+}
+
+// RunningReply is the id of the reply turn turnID of composed chat conv
+// is writing, for the phone to mark live (#3014 F-485-1): turnID is the
+// turn lock's holder (chatstore.TurnLockHolder), so a reply is named only
+// when it provably belongs to the turn that holds the lock, on whichever
+// branch. 0 when turnID is "" (no known holder), its reply is not written
+// yet, or it has ended.
+func RunningReply(ctx context.Context, d *db.DB, conv int64, turnID string) (int64, error) {
+	if turnID == "" {
+		return 0, nil
+	}
+	var id int64
+	err := readTx(ctx, d, func(tx *sql.Tx) error {
+		err := tx.QueryRowContext(ctx, `SELECT m.id FROM chat_messages m
+			WHERE m.conversation_id = ? AND m.turn_id = ? AND m.role = 'assistant' AND m.status = 'partial' AND `+db.NotWatchmanNoteSQL+`
+			ORDER BY m.id DESC LIMIT 1`, conv, turnID).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			id = 0
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("chatengine: reading chat %d's running reply: %w", conv, err)
+		}
+		return nil
+	})
+	return id, err
+}
+
 // tuneWindowTx is a Tune chat's newest PageSize messages, oldest first, and
-// whether older ones exist: a Tune chat is linear (each composed turn
+// whether older ones exist (a Watchman goal chat reads goalWindowTx): an
+// Inbox Tune chat is linear (each composed turn
 // appends its rows, no branches), so only the newest PageSize+1 ids are
 // read, never the whole tree.
 func tuneWindowTx(ctx context.Context, tx *sql.Tx, conv int64) (chatBranch, bool, error) {
@@ -110,6 +234,143 @@ func tuneWindowTx(ctx context.Context, tx *sql.Tx, conv int64) (chatBranch, bool
 	}
 	slices.Reverse(b.nodes)
 	return b, more, nil
+}
+
+// goalWindowTx is a Watchman goal chat's window (#3014 D6b): the newest
+// PageSize messages of its effective path (db.ChatPathTx: the active branch,
+// plus the unlinked tail an older binary appended), oldest first, each with
+// its siblings — the children of its parent, a root's the chat's other
+// roots. A tail row has none: it reads as chained, not as a branch.
+func goalWindowTx(ctx context.Context, tx *sql.Tx, conv int64) (chatBranch, bool, error) {
+	p, err := db.ChatPathTx(ctx, tx, conv, 0)
+	if err != nil {
+		return chatBranch{}, false, err
+	}
+	b := chatBranch{siblings: map[int64]FeedSiblings{}}
+	if p.End == 0 {
+		return b, false, nil
+	}
+	if b.nodes, err = goalPathNodesTx(ctx, tx, conv, p); err != nil {
+		return chatBranch{}, false, err
+	}
+	more := len(b.nodes) > PageSize
+	if more {
+		b.nodes = b.nodes[:PageSize]
+	}
+	slices.Reverse(b.nodes)
+	byParent, err := goalSiblingsTx(ctx, tx, conv, b.nodes, p)
+	if err != nil {
+		return chatBranch{}, false, err
+	}
+	for _, n := range b.nodes {
+		sibs := []int64{n.id}
+		switch {
+		case n.parent.Valid:
+			sibs = byParent[n.parent.Int64]
+		case !p.Unlinked(n.id):
+			sibs = byParent[0]
+		}
+		if !slices.Contains(sibs, n.id) {
+			sibs = []int64{n.id}
+		}
+		sib := FeedSiblings{Index: slices.Index(sibs, n.id) + 1, Count: len(sibs)}
+		if len(sibs) > 1 {
+			sib.IDs = sibs
+		}
+		b.siblings[n.id] = sib
+	}
+	// A check-in's trigger row is the tower's own note: the phone never sees
+	// it, and the page (more, the siblings) is the same with it counted.
+	b.nodes = slices.DeleteFunc(b.nodes, func(n chatNode) bool { return n.hidden })
+	return b, more, nil
+}
+
+// goalPathNodesTx reads the newest PageSize+1 rows of a Watchman goal
+// chat's effective path p, newest first.
+func goalPathNodesTx(ctx context.Context, tx *sql.Tx, conv int64, p db.ChatPath) ([]chatNode, error) {
+	on, args := p.OnPathSQL()
+	//nolint:gosec // G202: on is OnPathSQL's fixed condition with placeholders
+	rows, err := tx.QueryContext(ctx, `SELECT m.id, m.parent_id, m.role = 'user' AND substr(COALESCE(m.client_key, ''), 1, ?) = ? FROM chat_messages m
+		WHERE m.conversation_id = ? AND `+on+` ORDER BY m.id DESC LIMIT ?`,
+		append(append([]any{len(db.CheckinTriggerKeyPrefix), db.CheckinTriggerKeyPrefix, conv}, args...), PageSize+1)...)
+	if err != nil {
+		return nil, fmt.Errorf("reading a Watchman chat's path: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var nodes []chatNode
+	for rows.Next() {
+		var n chatNode
+		if err := rows.Scan(&n.id, &n.parent, &n.hidden); err != nil {
+			return nil, fmt.Errorf("reading a Watchman chat's path: %w", err)
+		}
+		nodes = append(nodes, n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading a Watchman chat's path: %w", err)
+	}
+	return nodes, nil
+}
+
+// goalSiblingsTx is the children of every parent the path nodes name, by
+// parent id, in id order, in one read; key 0 holds the chat's roots outside
+// p's unlinked tail, read only when a node on the path is such a root.
+func goalSiblingsTx(ctx context.Context, tx *sql.Tx, conv int64, nodes []chatNode, p db.ChatPath) (map[int64][]int64, error) {
+	var parents []int64
+	roots := false
+	for _, n := range nodes {
+		switch {
+		case n.parent.Valid:
+			if !slices.Contains(parents, n.parent.Int64) {
+				parents = append(parents, n.parent.Int64)
+			}
+		case !p.Unlinked(n.id):
+			roots = true
+		}
+	}
+	out := map[int64][]int64{}
+	if len(parents) == 0 && !roots {
+		return out, nil
+	}
+	q, args := goalSiblingsSQL(conv, parents, roots)
+	rows, err := tx.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("reading a Watchman chat's branches: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id, parent int64
+		if err := rows.Scan(&id, &parent); err != nil {
+			return nil, fmt.Errorf("reading a Watchman chat's branches: %w", err)
+		}
+		if parent == 0 && p.Unlinked(id) {
+			continue
+		}
+		out[parent] = append(out[parent], id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading a Watchman chat's branches: %w", err)
+	}
+	return out, nil
+}
+
+// goalSiblingsSQL is goalSiblingsTx's read: the parents' children through
+// idx_chat_messages_parent (the unary + keeps the conversation index from
+// driving it: with a plain conversation_id = ? SQLite walks the whole chat,
+// TestGoalSiblingsSQL_UsesTheParentIndex), and with roots the chat's rows
+// with no parent, through the conversation index, in one UNION ALL.
+func goalSiblingsSQL(conv int64, parents []int64, roots bool) (string, []any) {
+	var parts []string
+	var args []any
+	if len(parents) > 0 {
+		in, ids := inList(parents)
+		parts = append(parts, `SELECT id, parent_id FROM chat_messages WHERE parent_id IN (`+in+`) AND +conversation_id = ?`)
+		args = append(ids, conv)
+	}
+	if roots {
+		parts = append(parts, `SELECT id, 0 FROM chat_messages WHERE conversation_id = ? AND parent_id IS NULL`)
+		args = append(args, conv)
+	}
+	return strings.Join(parts, " UNION ALL ") + " ORDER BY 1", args
 }
 
 // rememberOutcomesTx is each owner message's recorded remember outcome
@@ -151,7 +412,7 @@ func rememberOutcomesTx(ctx context.Context, tx *sql.Tx, msgs []FeedMessage) (ma
 // tuneProposalsTx is conv's newest limit agent_actions rows, oldest first,
 // each with the reply of the turn that proposed it.
 func tuneProposalsTx(ctx context.Context, tx *sql.Tx, conv int64, limit int) ([]TuneProposal, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT a.id, a.tool, a.status,
+	rows, err := tx.QueryContext(ctx, `SELECT a.id, a.tool, a.status, a.surface, a.result_json,
 		       COALESCE((SELECT MIN(m.id) FROM chat_messages m
 		                 WHERE a.turn_id <> '' AND m.conversation_id = a.conversation_id AND m.turn_id = a.turn_id AND m.role = 'assistant'), 0)
 		FROM agent_actions a
@@ -165,8 +426,13 @@ func tuneProposalsTx(ctx context.Context, tx *sql.Tx, conv int64, limit int) ([]
 	out := []TuneProposal{}
 	for rows.Next() {
 		var p TuneProposal
-		if err := rows.Scan(&p.ActionID, &p.Tool, &p.Status, &p.MessageID); err != nil {
+		var surface, result string
+		if err := rows.Scan(&p.ActionID, &p.Tool, &p.Status, &surface, &result, &p.MessageID); err != nil {
 			return nil, fmt.Errorf("reading Tune proposals: %w", err)
+		}
+		if p.Status == "applied" {
+			p.Line = ResultLine(p.Tool, surface, result)
+			p.Previous = ResultPrevious(p.Tool, surface, result)
 		}
 		out = append(out, p)
 	}

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,9 @@ import (
 	"watchtower/internal/agentreport"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	// Every session agent is registered before the flags below name them.
+	_ "watchtower/internal/harness/all"
+	"watchtower/internal/sessionhost"
 )
 
 var agentsCmd = &cobra.Command{Use: "agents", Short: "Analytics of the coding-agent sessions run in a workbench"}
@@ -24,8 +28,13 @@ var (
 	flagAgentsWorkbench int64
 	flagAgentsJSON      bool
 	flagAgentsAgent     string
+	flagAgentsBy        string
 	// agentsClaudeDir is a test seam; ~/.claude, never CLAUDE_CONFIG_DIR.
 	agentsClaudeDir = agentlog.DefaultClaudeDir
+	// agentsHistoryNow is `agents history`'s clock, a test seam.
+	agentsHistoryNow = time.Now
+	// agentsHistoryZone is the zone of its days, weeks and months, a test seam.
+	agentsHistoryZone = func() *time.Location { return time.Local }
 )
 
 func init() {
@@ -46,10 +55,17 @@ func init() {
 	report.Flags().StringVar(&flagAgentsSince, "since", "", "first day of the period (YYYY-MM-DD, UTC)")
 	report.Flags().IntVar(&flagAgentsDays, "days", 7, "period length in days (0 = all)")
 	report.Flags().StringVar(&flagAgentsSession, "session", "", "one session's drill-down")
-	report.Flags().StringVar(&flagAgentsAgent, "agent", agentreport.AgentAll, "the agent's sessions only: all, claude or codex")
+	report.Flags().StringVar(&flagAgentsAgent, "agent", agentreport.AgentAll, "the agent's sessions only: "+agentreport.AgentChoices())
 	report.MarkFlagsMutuallyExclusive("since", "days")
 	_ = report.MarkFlagRequired("workbench")
 	agentsCmd.AddCommand(report)
+	history := &cobra.Command{Use: "history", Short: "Agent spend per day, week or month, with the tuning markers", RunE: runAgentsHistory}
+	history.Flags().Int64Var(&flagAgentsWorkbench, "workbench", 0, "workbench id (0 = every workbench)")
+	history.Flags().StringVar(&flagAgentsBy, "by", "", "bucket: day (30), week (26, from Monday) or month (12)")
+	history.Flags().StringVar(&flagAgentsAgent, "agent", agentreport.AgentAll, "the agent's sessions only: "+agentreport.AgentChoices())
+	history.Flags().BoolVar(&flagAgentsJSON, "json", false, "print JSON")
+	_ = history.MarkFlagRequired("by")
+	agentsCmd.AddCommand(history)
 	rootCmd.AddCommand(agentsCmd)
 }
 
@@ -203,11 +219,12 @@ func runAgentsScan(cmd *cobra.Command, _ []string) error {
 	if err := moveAgentLogRows(cmd, database, al, path); err != nil {
 		return err
 	}
-	return printAgentsScan(cmd, database, al)
+	return printAgentsScan(cmd, cfg, database, al)
 }
 
-func printAgentsScan(cmd *cobra.Command, database *db.DB, al *agentlogdb.DB) error {
-	res, err := agentlog.Scan(cmd.Context(), database, al, flagAgentsWorkbench, agentlog.Options{ClaudeDir: agentsClaudeDir()})
+func printAgentsScan(cmd *cobra.Command, cfg *config.Config, database *db.DB, al *agentlogdb.DB) error {
+	res, err := agentlog.Scan(cmd.Context(), database, al, flagAgentsWorkbench, agentlog.Options{ClaudeDir: agentsClaudeDir(),
+		Env: agentsEnv(cfg), LiveRows: sessionhost.LiveRows(cfg.DBPath())})
 	if err != nil {
 		if res != nil && res.FailedFiles > 0 { // a failed progress write still returns what the scan did
 			fmt.Fprintf(cmd.ErrOrStderr(), "%d files failed (retried next scan); first: %v\n", res.FailedFiles, res.FirstFailure)
@@ -264,7 +281,7 @@ func runAgentsStats(cmd *cobra.Command, _ []string) error {
 
 func runAgentsReport(cmd *cobra.Command, _ []string) error {
 	if !agentreport.ValidAgent(flagAgentsAgent) {
-		return errors.New("--agent must be all, claude or codex")
+		return fmt.Errorf("--agent must be %s", agentreport.AgentChoices())
 	}
 	now := time.Now().UTC()
 	var since time.Time
@@ -284,7 +301,8 @@ func runAgentsReport(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	ov, det, err := agentsReportValue(cfg, flagAgentsWorkbench, since, now, flagAgentsSession, flagAgentsAgent)
+	// Only the JSON carries the spend block; the plain text never prints it.
+	ov, det, err := agentsReportValue(cfg, flagAgentsWorkbench, since, now, flagAgentsSession, flagAgentsAgent, flagAgentsJSON)
 	if err != nil {
 		return err
 	}
@@ -293,8 +311,13 @@ func runAgentsReport(cmd *cobra.Command, _ []string) error {
 		if flagAgentsJSON {
 			return writeJSON(out, det)
 		}
+		if det.NoData {
+			fmt.Fprintf(out, "%s · no imported data\n", det.Session.UUID)
+			return nil
+		}
 		fmt.Fprintf(out, "%s · $%.2f · active %s\n", det.Session.UUID, det.Session.CostUSD, reportDur(det.Time.ActiveMS))
 		printReportTime(out, det.Time)
+		printTokensNotes(out, []agentreport.SessionRow{det.Session})
 		printReportHints(out, det.Hints)
 		return nil
 	}
@@ -304,21 +327,57 @@ func runAgentsReport(cmd *cobra.Command, _ []string) error {
 	fmt.Fprintf(out, "%d sessions · $%.2f · active %s · away %s\n", ov.Totals.Sessions, ov.Totals.CostUSD,
 		reportDur(ov.Totals.ActiveMS), reportDur(ov.Totals.AwayMS))
 	printReportTime(out, ov.Time)
+	printTokensNotes(out, ov.Sessions)
 	printReportHints(out, ov.Hints)
+	return nil
+}
+
+// runAgentsHistory prints the agents' spend per bucket in the local zone.
+// It reads only: no move of the analytics rows, no rollup (the daemon
+// writes the daily tables), so a finished day the daemon has not rolled up
+// yet shows as empty until it does.
+func runAgentsHistory(cmd *cobra.Command, _ []string) error {
+	cfg, err := workspaceConfigFromFlags()
+	if err != nil {
+		return err
+	}
+	database, al, _, err := openAgentsDBs(cfg)
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	defer al.Close()
+	h, err := agentreport.BuildHistory(database, al, flagAgentsWorkbench, flagAgentsBy, flagAgentsAgent, agentsHistoryNow(), agentsHistoryZone())
+	if err != nil {
+		return err
+	}
+	out := cmd.OutOrStdout()
+	if flagAgentsJSON {
+		return writeJSON(out, h)
+	}
+	for _, b := range h.Buckets {
+		c := b.Cost
+		fmt.Fprintf(out, "%s  %d sessions  $%.2f", b.Start, b.Sessions, c.Work+c.Instructions+c.Tooling+c.Output+c.NotMeasured)
+		if b.OwnAIUSD != nil {
+			fmt.Fprintf(out, "  own AI $%.2f", *b.OwnAIUSD)
+		}
+		fmt.Fprintln(out)
+	}
 	return nil
 }
 
 // agentsReportValue is `agents report`'s value: one session's detail when
 // session is set, else the workbench's overview from since (zero = the whole
-// retention) for agent (all, claude or codex), over the workspace's database.
-func agentsReportValue(cfg *config.Config, wb int64, since, now time.Time, session, agent string) (*agentreport.Overview, *agentreport.SessionDetail, error) {
+// retention) for agent (agentreport.AgentAll or an agent kind), over the
+// workspace's database; spend says whether the overview gets its spend block (AddSpend).
+func agentsReportValue(cfg *config.Config, wb int64, since, now time.Time, session, agent string, spend bool) (*agentreport.Overview, *agentreport.SessionDetail, error) {
 	database, al, _, err := openAgentsDBs(cfg)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer database.Close()
 	defer al.Close()
-	return agentsReportFrom(cfg, database, al, wb, since, now, session, agent)
+	return agentsReportFrom(cfg, database, al, wb, since, now, session, agent, spend)
 }
 
 // agentsReportOn is agentsReportValue over database — a handle the caller
@@ -327,24 +386,39 @@ func agentsReportValue(cfg *config.Config, wb int64, since, now time.Time, sessi
 // path it opened (agentlogdb.PathFor), as `agents report` does from the
 // configured one. The tuning session's report reads (tuningDeps) call it
 // with their tool's own database, so both read the same JSON from the same
-// files.
+// files. It always adds the spend block: get_agent_report returns every
+// section, spend included, when none is asked.
 func agentsReportOn(cfg *config.Config, database *db.DB, alPath string, wb int64, since, now time.Time, session, agent string) (*agentreport.Overview, *agentreport.SessionDetail, error) {
 	al, err := agentlogdb.Open(alPath)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer al.Close()
-	return agentsReportFrom(cfg, database, al, wb, since, now, session, agent)
+	return agentsReportFrom(cfg, database, al, wb, since, now, session, agent, true)
 }
 
-func agentsReportFrom(cfg *config.Config, database *db.DB, al *agentlogdb.DB, wb int64, since, now time.Time, session, agent string) (*agentreport.Overview, *agentreport.SessionDetail, error) {
+// agentsReportFrom builds the report; spend adds the overview's spend block,
+// whose reads (8 weeks of events, every workbench's cost, llm_calls) only the
+// paths that emit it pay for, and whose failure only they see.
+func agentsReportFrom(cfg *config.Config, database *db.DB, al *agentlogdb.DB, wb int64, since, now time.Time, session, agent string, spend bool) (*agentreport.Overview, *agentreport.SessionDetail, error) {
 	lang := agentreport.LangOf(cfg.Digest.Language)
 	if session != "" {
 		det, err := agentreport.BuildSession(database, al, wb, session, now, lang)
 		return nil, det, err
 	}
 	ov, err := agentreport.BuildOverview(database, al, wb, since, now, lang, agent)
-	return ov, nil, err
+	if err != nil {
+		return nil, nil, err
+	}
+	if !spend {
+		return ov, nil, nil
+	}
+	// The spend block is the report's own (the coach's overviews skip it);
+	// its weeks and the own-AI cutoff follow the owner's local midnight.
+	if err := ov.AddSpend(context.Background(), database, al, since, now, time.Local); err != nil {
+		return nil, nil, err
+	}
+	return ov, nil, nil
 }
 
 func reportDur(ms int64) string {
@@ -355,6 +429,19 @@ func printReportTime(w io.Writer, t agentreport.TimeSplit) {
 	fmt.Fprintf(w, "model %s · tools %s · background %s · owner %s · away %s\n",
 		reportDur(t.ModelMS), reportDur(t.Tools.Total()),
 		reportDur(t.BackgroundMS), reportDur(t.OwnerMS), reportDur(t.AwayMS))
+}
+
+// printTokensNotes prints each distinct TokensNote of rows once, so the text
+// report says what the JSON's tokens_note does: a session whose agent
+// reports no token counts shows zero tokens without them being measured.
+func printTokensNotes(w io.Writer, rows []agentreport.SessionRow) {
+	seen := map[string]bool{}
+	for _, r := range rows {
+		if r.TokensNote != "" && !seen[r.TokensNote] {
+			seen[r.TokensNote] = true
+			fmt.Fprintf(w, "note: %s\n", r.TokensNote)
+		}
+	}
 }
 
 func printReportHints(w io.Writer, hints []agentreport.Hint) {

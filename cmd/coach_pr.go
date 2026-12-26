@@ -268,7 +268,8 @@ func coachPublish(ctx context.Context, g coachGitHubCalls, o workbenchgit.Option
 	}
 	res, err := g.publish(ctx, o, workbenchgit.PublishRequest{
 		ID: req.ID, Rel: req.Rel, Before: req.Before, After: req.After, Branch: branch,
-		Title: req.Title, Body: req.Body, MayCreate: req.MayCreate, Delete: req.Delete, BaseBranch: base, BaseSHA: sha,
+		Title: req.Title, Body: req.Body, MayCreate: req.MayCreate, ParentMustExist: req.ParentMustExist,
+		Delete: req.Delete, BaseBranch: base, BaseSHA: sha,
 	})
 	if err != nil {
 		return "", "", coachGitHubErr(err, nil)
@@ -298,6 +299,8 @@ func coachGitHubErr(err, other error) error {
 		return fmt.Errorf("%w: %v", coach.ErrPushFailed, err)
 	case errors.Is(err, workbenchgit.ErrPRFailed):
 		return fmt.Errorf("%w: %v", coach.ErrPRFailed, err)
+	case errors.Is(err, workbenchgit.ErrParentMissing):
+		return fmt.Errorf("%w: %v", coach.ErrParentMissing, err)
 	case other != nil:
 		return fmt.Errorf("%w: %v", other, err)
 	}

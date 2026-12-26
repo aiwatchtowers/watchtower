@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -174,6 +175,7 @@ struct WorkbenchPanelComposer: View {
     }
 
     private func send() {
+        ComposedText.commit()
         guard canSend else { return }
         // Cleared only once the comment is saved: a failed write keeps the text.
         Task { await vm.sendCommentDraft() }
@@ -185,7 +187,7 @@ struct WorkbenchPanelComposer: View {
             // Return is a new line; ⌘↩ or ⌃↩ sends, and only while this
             // field has focus: a window-wide shortcut would also fire from a
             // terminal in the other split pane and post a stale draft.
-            CommentTextEditor(text: draft, placeholder: "Comment or answer the agent…",
+            CommentTextEditor(text: draft, draftKey: vm.selectedTargetID, placeholder: "Comment or answer the agent…",
                               minHeight: 34, maxHeight: 140, cornerRadius: 16, onSubmit: send)
             Button(action: send) {
                 Image(systemName: "arrow.up.circle.fill")

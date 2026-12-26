@@ -17,6 +17,12 @@ const (
 	SignalNone = harness.SignalNone
 )
 
+// The kinds of Caps.NativeRoute.
+const (
+	RouteMessagingSocket = harness.RouteMessagingSocket
+	RouteAppServer       = harness.RouteAppServer
+)
+
 // CapsOf is the row of the stored kind s (terminal_sessions.kind); a kind
 // that is not an agent offers nothing.
 func CapsOf(s string) Caps {

@@ -16,6 +16,7 @@ private final class AgentStates: @unchecked Sendable {
     private var backgrounds: [Int64: (count: Int, at: String)] = [:]
     private var stamp = "2999-01-01T00:00:00.000Z"
     private var failing = false
+    private var lost: Set<Int64> = []
 
     func storeAgentState(_ id: Int64, _ state: String, at stamp: String? = nil) {
         lock.withLock {
@@ -39,6 +40,9 @@ private final class AgentStates: @unchecked Sendable {
         lock.withLock { backgrounds[id] = (count, at) }
     }
 
+    /// The session's plugin lost its events (Go `MarkHookPluginLost`).
+    func loseEvents(_ id: Int64) { lock.withLock { _ = lost.insert(id) } }
+
     func failReads() { lock.withLock { failing = true } }
 
     func agentStateRows(_ asked: [Int64]) throws -> [SessionAgentStateRow] {
@@ -46,9 +50,11 @@ private final class AgentStates: @unchecked Sendable {
             if failing { throw ReadFailed() }
             return asked.compactMap { id in
                 states[id].map {
-                    SessionAgentStateRow(id: id, projectID: nil, title: "s", agentState: $0,
-                                         agentStateAt: stamp, workbenchName: nil,
-                                         agentBackground: backgrounds[id]?.count, agentBackgroundAt: backgrounds[id]?.at)
+                    var row = SessionAgentStateRow(id: id, projectID: nil, title: "s", agentState: $0,
+                                                   agentStateAt: stamp, workbenchName: nil,
+                                                   agentBackground: backgrounds[id]?.count, agentBackgroundAt: backgrounds[id]?.at)
+                    if lost.contains(id) { (row.kind, row.agentWatchIssue) = ("opencode", "unreadable") }
+                    return row
                 }
             }
         }
@@ -69,6 +75,10 @@ final class CodeHandoffCenterTests: XCTestCase {
     private var stored = AgentStates()
     /// Runs inside the paste→Return pause.
     private var duringPause: (@MainActor () async -> Void)?
+    /// Runs inside every state read.
+    private var duringRead: (@MainActor () -> Void)?
+    /// The center holds its view model weakly: kept for a test's length.
+    private var keptModel: WorkbenchesViewModel?
     private var agentStates: SessionAgentStateCenter!
     private var beeps = 0
 
@@ -81,6 +91,8 @@ final class CodeHandoffCenterTests: XCTestCase {
         beeps = 0
         stored = AgentStates()
         duringPause = nil
+        duringRead = nil
+        keptModel = nil
         terminals = TerminalCenter(
             makeProcess: { [weak self] in
                 let process = FakeTerminalSession(pid: 0)
@@ -95,8 +107,11 @@ final class CodeHandoffCenterTests: XCTestCase {
         terminals.transcriptExists = { _ in false }
         let stored = stored
         agentStates = SessionAgentStateCenter(
-            dbPool: pool, terminalCenter: terminals, notifier: RecordingSessionNotifier(), defaults: defaults
-        ) { try stored.agentStateRows($0) }
+            dbPool: pool, terminalCenter: terminals, notifier: RecordingSessionNotifier()
+        ) { [weak self] ids in
+            await self?.runDuringRead()
+            return try stored.agentStateRows(ids)
+        }
     }
 
     override func tearDown() {
@@ -256,6 +271,29 @@ final class CodeHandoffCenterTests: XCTestCase {
         XCTAssertTrue(terminals.pasteHints.contains(session.id))
     }
 
+    /// Lost events: a permission prompt may be up unseen, so the session is
+    /// not the default and gets no paste; lost during the pause, no Return.
+    func testASessionWithLostEventsGetsNoPasteAndNoReturn() async throws {
+        let (handoff, vm, project) = try await makeHandoffFixture()
+        let session = try await runningSession(vm, project)
+        stored.storeAgentState(session.id, "waiting")
+        await agentStates.poll()
+        handoff.handQuery("why", project: project, origin: CodeQuestionOrigin(path: "", line: 0, selection: nil))
+        let text = try XCTUnwrap(handoff.requests[project.id]?.text)
+        duringPause = { [self] in stored.loseEvents(session.id) }
+
+        await handoff.send(to: .session(session.id), workbenchID: project.id)
+        XCTAssertEqual(processes[0].inputs, [bracketedPasteBytes(text)], "no 0x0D once the events are lost")
+
+        handoff.handQuery("why", project: project, origin: CodeQuestionOrigin(path: "", line: 0, selection: nil))
+        XCTAssertNotEqual(handoff.defaultTarget(workbenchID: project.id), .session(session.id))
+        let sent = await handoff.send(to: .session(session.id), workbenchID: project.id)
+
+        XCTAssertFalse(sent)
+        XCTAssertEqual(processes[0].inputs.count, 1, "nothing pasted")
+        XCTAssertEqual(handoff.errors[project.id]?.hasPrefix("Watchtower lost that agent's events"), true)
+    }
+
     /// The state is polled again after the pause: a permission prompt the
     /// hook stored during it stops the Return although no 1 s poll ran.
     func testTheStateIsRefreshedAfterThePause() async throws {
@@ -395,7 +433,7 @@ final class CodeHandoffCenterTests: XCTestCase {
     /// each across such a move, still gets the answer its Return.
     func testProj12_ACompactWhileIdleKeepsTheReturn() async throws {
         agentStates = SessionAgentStateCenter(
-            dbPool: pool, terminalCenter: terminals, notifier: RecordingSessionNotifier(), defaults: defaults
+            dbPool: pool, terminalCenter: terminals, notifier: RecordingSessionNotifier()
         )
         let (_, vm, project) = try await makeHandoffFixture()
         let session = try await runningSession(vm, project)
@@ -557,6 +595,7 @@ final class CodeHandoffCenterTests: XCTestCase {
         let sent = await handoff.send(to: .newSession(.claude), workbenchID: project.id)
 
         XCTAssertTrue(sent)
+        await handoff.newSessionStart?.value
         let launch = try XCTUnwrap(processes.first?.launches.first)
         XCTAssertEqual(launch.environment.last, "\(TerminalLaunch.firstPromptEnv)=\(text)")
         XCTAssertFalse(launch.args.joined().contains("why save"))
@@ -566,6 +605,137 @@ final class CodeHandoffCenterTests: XCTestCase {
         XCTAssertEqual(vm.layout(projectID: project.id), expected)
         XCTAssertEqual(vm.layout(projectID: project.id).visiblePanes, [.files, .session(row.id)], "beside the editor")
         XCTAssertTrue(processes[0].inputs.isEmpty, "nothing is typed into a new session")
+    }
+
+    /// A new session of an agent no registry row has (an unknown configured
+    /// default) is refused by name: the sheet stays with the refusal, the
+    /// request is not closed as sent, nothing starts (spec P1, #2850).
+    func testANewSessionOfAnUnknownAgentKeepsTheSheetWithTheRefusal() async throws {
+        let (handoff, vm, project) = try await makeHandoffFixture()
+        handoff.handQuery("why", project: project, origin: CodeQuestionOrigin(path: "", line: 0, selection: nil))
+        let unknown = AgentKind(registryID: "sample-agent")
+
+        let sent = await handoff.send(to: .newSession(unknown), workbenchID: project.id)
+
+        XCTAssertFalse(sent)
+        XCTAssertNil(handoff.newSessionStart, "nothing starts")
+        XCTAssertNotNil(handoff.requests[project.id], "the sheet stays")
+        XCTAssertEqual(handoff.errors[project.id], AgentChoicePresentation.unknownDefaultAgentRefusal(unknown))
+        XCTAssertTrue(processes.isEmpty)
+        XCTAssertTrue(vm.terminalSessions[project.id]?.isEmpty ?? true, "no session row")
+    }
+
+    /// A pending or unknown default has no row in the sheet: the sheet opens
+    /// with its refusal and Send off, preselects no other agent, and lets the
+    /// owner's own pick through (#3578).
+    func testADefaultAgentTheSheetDoesNotListIsRefusedUntilTheOwnerPicks() async throws {
+        let saved = AgentRegistry.shared.snapshot
+        defer { AgentRegistry.shared.replace(saved) }
+        AgentRegistry.shared.replace(.bundled(adding: "sample-agent", displayName: "Sample", launchPending: "not built yet"))
+        let (handoff, vm, project) = try await makeHandoffFixture()
+        let unknown = AgentKind(registryID: "no-such-agent")
+        let cases: [(AgentKind, String)] = [
+            (AgentKind(registryID: "sample-agent"), "Sample sessions are not available yet in this version: not built yet"),
+            (unknown, AgentChoicePresentation.unknownDefaultAgentRefusal(unknown))
+        ]
+        for (agent, refusal) in cases {
+            vm.readDefaultAgent = { agent }
+            await vm.reload()
+            handoff.handQuery("why", project: project, origin: CodeQuestionOrigin(path: "", line: 0, selection: nil))
+            let preselected = handoff.defaultTarget(workbenchID: project.id)
+            XCTAssertEqual(preselected, .newSession(agent), "never another agent")
+            XCTAssertEqual(handoff.unlistedRefusal(preselected, workbenchID: project.id), refusal)
+            XCTAssertNil(handoff.unlistedRefusal(.newSession(.codex), workbenchID: project.id), "the owner's pick")
+        }
+        // A session that ended while it was picked has no row either.
+        XCTAssertEqual(handoff.unlistedRefusal(.session(999), workbenchID: project.id),
+                       "That session is no longer running. Pick another or start a new one.")
+        // A running session is listed, whatever the default is.
+        await vm.newSession(projectID: project.id, agent: .claude)
+        let running = try XCTUnwrap(vm.terminalSessions[project.id]?.first)
+        XCTAssertNil(handoff.unlistedRefusal(.session(running.id), workbenchID: project.id))
+    }
+
+    /// A start the organization's policy refuses (#608) keeps the sheet with
+    /// the policy's refusal: the request closes only when the start produced
+    /// a session (#2850).
+    func testANewSessionThePolicyRefusesKeepsTheSheetWithTheRefusal() async throws {
+        let (handoff, vm, project) = try await makeHandoffFixture()
+        let policy = ManagedPolicy.normalize(["AllowedAIProviders": ["claude"]])
+        let refusal = try XCTUnwrap(ConnectionTest.policyRefusal(provider: "codex", policy: policy),
+                                    "the fixture policy refuses codex")
+        vm.managedPolicy = { policy }
+        handoff.handQuery("why", project: project, origin: CodeQuestionOrigin(path: "", line: 0, selection: nil))
+
+        let sent = await handoff.send(to: .newSession(.codex), workbenchID: project.id)
+
+        XCTAssertFalse(sent)
+        XCTAssertNil(handoff.newSessionStart, "nothing starts")
+        XCTAssertNotNil(handoff.requests[project.id], "the sheet stays")
+        XCTAssertEqual(handoff.errors[project.id], refusal)
+        XCTAssertTrue(processes.isEmpty)
+        XCTAssertTrue(vm.terminalSessions[project.id]?.isEmpty ?? true, "no session row")
+    }
+
+    /// An accepted new session closes the sheet at once: the start (up to
+    /// Go's whole start wait) runs after it, never behind a modal sheet; its
+    /// later failures show in the session's own pane (#2850).
+    func testAnAcceptedNewSessionClosesTheSheetBeforeTheStartCompletes() async throws {
+        let (handoff, vm, project) = try await makeHandoffFixture()
+        vm.setLayout(filesAlone, projectID: project.id)
+        handoff.handQuery("why", project: project, origin: CodeQuestionOrigin(path: "", line: 0, selection: nil))
+        // Another start of this workbench holds the placement lock: the
+        // start can write and list its row, then waits on the lock and
+        // launches nothing until the test releases it.
+        let held = await PlacementLock.acquire(
+            path: GoSessionStartContract.lockPath(databasePath: pool.path, workbenchID: project.id), waitingUpTo: .zero)
+        let lock = try XCTUnwrap(held)
+        let sent = SentFlag()
+
+        let sending = Task { sent.value = await handoff.send(to: .newSession(.claude), workbenchID: project.id) }
+        // The start has gone as far as the held lock lets it: its row is
+        // listed and still preparing (the step before the lock). A Send that
+        // awaited the start would still be running here — no time wait.
+        // A refused Send ends the wait too, and fails below, never hangs.
+        await untilObserved {
+            (vm.terminalSessions[project.id]?.count == 1 && !vm.preparingSessions.isEmpty)
+                || handoff.errors[project.id] != nil
+        }
+        let returnedFirst = sent.value
+        let launchedUnderLock = !processes.isEmpty
+        lock.release()
+        await sending.value
+
+        XCTAssertTrue(returnedFirst, "Send returned true before the start reached the lock")
+        XCTAssertFalse(launchedUnderLock, "the held lock keeps the start from launching")
+        XCTAssertNil(handoff.requests[project.id], "the sheet closed")
+        XCTAssertNil(handoff.errors[project.id])
+        let start = try XCTUnwrap(handoff.newSessionStart)
+        await start.value
+        XCTAssertEqual(processes.count, 1, "one start")
+        XCTAssertEqual(vm.terminalSessions[project.id]?.count, 1, "one session row")
+    }
+
+    /// Send takes its switch ticket before the sheet closes: a session the
+    /// owner selects after Send, before the start ran, stays on screen —
+    /// the last action wins (#2850).
+    func testASelectionAfterSendWinsOverTheNewSession() async throws {
+        let (handoff, vm, project) = try await makeHandoffFixture()
+        let other = try await runningSession(vm, project)
+        vm.setLayout(filesAlone, projectID: project.id)
+        handoff.handQuery("why", project: project, origin: CodeQuestionOrigin(path: "", line: 0, selection: nil))
+
+        let sent = await handoff.send(to: .newSession(.claude), workbenchID: project.id)
+        // Its ticket is taken before its first await, before the start runs.
+        await vm.open(other)
+        let start = try XCTUnwrap(handoff.newSessionStart)
+        await start.value
+
+        XCTAssertTrue(sent)
+        let new = try XCTUnwrap(vm.terminalSessions[project.id]?.first { $0.id != other.id }, "the start ran")
+        let visible = vm.layout(projectID: project.id).visiblePanes
+        XCTAssertTrue(visible.contains(.session(other.id)), "the later selection stays: \(visible)")
+        XCTAssertFalse(visible.contains(.session(new.id)), "the earlier Send does not take the screen: \(visible)")
     }
 
     /// A session waiting on a permission prompt is never sent a Return —
@@ -586,6 +756,85 @@ final class CodeHandoffCenterTests: XCTestCase {
         XCTAssertNotNil(handoff.requests[project.id], "the sheet stays")
         XCTAssertEqual(handoff.errors[project.id],
                        "That session is waiting for a permission answer. Answer it in the terminal first.")
+    }
+
+    private func runDuringRead() { duringRead?() }
+
+    /// An idle session as the last poll saw it, and a request for it.
+    private func handedAfterAPoll() async throws -> (CodeHandoffCenter, Workbench, TerminalSession) {
+        let (handoff, vm, project) = try await makeHandoffFixture()
+        keptModel = vm
+        let session = try await runningSession(vm, project)
+        stored.storeAgentState(session.id, "waiting")
+        await agentStates.poll()
+        handoff.handQuery("why", project: project, origin: CodeQuestionOrigin(path: "", line: 0, selection: nil))
+        return (handoff, project, session)
+    }
+
+    private func assertNothingSent(
+        _ handoff: CodeHandoffCenter, _ project: Workbench, _ session: TerminalSession, error: String, line: UInt = #line
+    ) async {
+        let sent = await handoff.send(to: .session(session.id), workbenchID: project.id)
+        XCTAssertFalse(sent, line: line)
+        XCTAssertTrue(processes.allSatisfy { $0.inputs.isEmpty }, "nothing pasted", line: line)
+        XCTAssertNotNil(handoff.requests[project.id], "the sheet stays", line: line)
+        XCTAssertEqual(handoff.errors[project.id], error, line: line)
+    }
+
+    /// The states are read at Send, not taken from the last poll.
+    func testEventsLostSinceTheLastPollGetNoPaste() async throws {
+        let (handoff, project, session) = try await handedAfterAPoll()
+        stored.loseEvents(session.id)
+
+        await assertNothingSent(handoff, project, session, error: "Watchtower lost that agent's events, so a permission prompt "
+            + "may be open. Start the session again, or pick another.")
+    }
+
+    func testAnApprovalSinceTheLastPollGetsNoPaste() async throws {
+        let (handoff, project, session) = try await handedAfterAPoll()
+        stored.storeAgentState(session.id, "approval")
+
+        await assertNothingSent(handoff, project, session,
+                                error: "That session is waiting for a permission answer. Answer it in the terminal first.")
+    }
+
+    func testAFailedStateReadBeforeThePasteGetsNoPaste() async throws {
+        let (handoff, project, session) = try await handedAfterAPoll()
+        stored.failReads()
+
+        await assertNothingSent(handoff, project, session,
+                                error: "Watchtower could not read that session's state, so nothing was sent. Try again.")
+    }
+
+    /// The text was meant for the run Send was pressed for, not the next one.
+    func testARelaunchDuringTheStateReadGetsNoPaste() async throws {
+        let (handoff, project, session) = try await handedAfterAPoll()
+        duringRead = { [weak self] in
+            self?.duringRead = nil
+            self?.processes[0].exit(0)
+            self?.terminals.start(session, fresh: false)
+        }
+
+        await assertNothingSent(handoff, project, session,
+                                error: "That session is no longer running. Pick another or start a new one.")
+        XCTAssertTrue(terminals.liveIDs.contains(session.id), "the next run is up")
+    }
+
+    /// Cancel during the read: nothing pasted, and no error for a closed sheet.
+    func testCancelDuringTheStateReadStopsThePaste() async throws {
+        let (handoff, project, session) = try await handedAfterAPoll()
+        var cancelled = false
+        duringRead = {
+            handoff.cancel(workbenchID: project.id)
+            cancelled = true
+        }
+
+        let sent = await handoff.send(to: .session(session.id), workbenchID: project.id)
+
+        XCTAssertTrue(cancelled, "Send read the states")
+        XCTAssertFalse(sent)
+        XCTAssertTrue(processes[0].inputs.isEmpty)
+        XCTAssertNil(handoff.errors[project.id])
     }
 
     func testASessionThatEndedKeepsTheSheetWithAnError() async throws {
@@ -630,19 +879,20 @@ final class CodeHandoffCenterTests: XCTestCase {
     /// with Codex the default a new session is Codex's.
     func testHandToSessionListsBothAgents() async throws {
         let (handoff, vm, project) = try await makeHandoffFixture()
-        terminals.codexLaunchArgs = { _ in CodexLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "", args: []) }
+        terminals.agentLaunchArgs = { _, _, _ in AgentLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "", args: []) }
         await vm.newSession(projectID: project.id, agent: .claude)
         await vm.newSession(projectID: project.id, agent: .codex)
         let kinds = handoff.choices(workbenchID: project.id).map(\.session.kind)
         XCTAssertEqual(Set(kinds), [.claude, .codex], "both agents' running sessions are offered")
         XCTAssertEqual(handoff.newSessionChoices(workbenchID: project.id).map(\.title),
-                       ["New Claude Code session", "New Codex session"])
+                       ["New Claude Code session", "New Codex session", "New OpenCode session", "New Copilot session"])
 
         vm.readDefaultAgent = { .codex }
         await vm.reload()
         handoff.handQuery("why", project: project, origin: CodeQuestionOrigin(path: "", line: 0, selection: nil))
         let sent = await handoff.send(to: .newSession(.codex), workbenchID: project.id)
         XCTAssertTrue(sent)
+        await handoff.newSessionStart?.value
         let rows = try await pool.read { try TerminalSessionQueries.fetchForWorkbench($0, projectID: project.id) }
         XCTAssertEqual(rows.filter { $0.kind == .codex }.count, 2, "the hand-off started a Codex session")
     }
@@ -657,7 +907,76 @@ final class CodeHandoffCenterTests: XCTestCase {
         let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: runner), defaults: defaults)
         handoff.workbenches = vm
         await vm.refreshInstallStatus(projectID: project.id)
-        XCTAssertEqual(handoff.newSessionChoices(workbenchID: project.id).map(\.isAvailable), [true, false])
+        let choices = handoff.newSessionChoices(workbenchID: project.id)
+        XCTAssertEqual(choices.map(\.title), [
+            "New Claude Code session", "New Codex session (not installed)", "New OpenCode session (not installed)",
+            "New Copilot session (not installed)"
+        ])
+        XCTAssertEqual(choices.map(\.isAvailable), [true, false, false, false],
+                       "a CLI whose status does not name an agent cannot start it")
         XCTAssertEqual(handoff.defaultTarget(workbenchID: project.id), .newSession(.claude))
     }
+
+    /// The status the CLI really prints (Go's golden, and its row for an
+    /// agent that is not installed) decides Copilot's entry in the three
+    /// places that start a session: the New session menus, Work on It's menu
+    /// and Hand to session.
+    func testTheCLIsStatusDecidesCopilotInEveryMenu() async throws {
+        let (handoff, _, project) = try await makeHandoffFixture()
+        let targetID = try await pool.write { db -> Int64 in
+            let id = try TestDatabase.insertTarget(db)
+            try db.execute(sql: "UPDATE targets SET project_id = ? WHERE id = ?", arguments: [project.id, id])
+            return id
+        }
+        let fetched = try await pool.read { try TargetQueries.fetchByID($0, id: Int(targetID)) }
+        let target = try XCTUnwrap(fetched)
+        for found in [true, false] {
+            let runner = FakeCLIRunner(stdout: try Self.goStatus(copilotFound: found))
+            let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: runner), defaults: defaults)
+            handoff.workbenches = vm
+            await vm.refreshInstallStatus(projectID: project.id)
+            let status = try XCTUnwrap(vm.installStatus[project.id])
+            XCTAssertEqual(status.agents.map(\.id), ["claude", "codex", "opencode", "copilot"])
+            XCTAssertFalse(status.needsRepair, "a missing Copilot asks for no Repair")
+
+            let expected: [AgentKind: Bool] = [.claude: true, .codex: true, .opencode: true, .copilot: found]
+            let menu = AgentChoicePresentation.newSessionAgentChoices { vm.agentAvailable($0, projectID: project.id) }
+            XCTAssertEqual(availability(menu), expected, "New session")
+            XCTAssertEqual(availability(handoff.newSessionChoices(workbenchID: project.id)), expected, "Hand to session")
+
+            let others = WorkOnTargetButton.otherAgents(target, vm: vm)
+            XCTAssertEqual(availability(others), expected.filter { $0.key != vm.defaultAgent }, "Work on It")
+            XCTAssertEqual(others.first { $0.agent == .copilot }?.hint == nil, found, "a missing agent says why")
+        }
+    }
+
+    private func availability(_ choices: [AgentChoice]) -> [AgentKind: Bool] {
+        Dictionary(uniqueKeysWithValues: choices.map { ($0.agent, $0.isAvailable) })
+    }
+
+    /// `integrate status --json` from Go's golden; not found is the row
+    /// `statusParts` (`cmd/integrate_workbench.go`) gives without a binary.
+    private static func goStatus(copilotFound: Bool) throws -> Data {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // CodeNav
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // WatchtowerDesktop
+            .deletingLastPathComponent() // repo root
+            .appendingPathComponent("cmd/testdata/integrate_status_codex.golden.json")
+        let data = try Data(contentsOf: url)
+        guard !copilotFound else { return data }
+        var object = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var agents = try XCTUnwrap(object["agents"] as? [[String: Any]])
+        let index = try XCTUnwrap(agents.firstIndex { $0["id"] as? String == "copilot" })
+        agents[index]["found"] = false
+        agents[index]["state"] = "absent"
+        object["agents"] = agents
+        return try JSONSerialization.data(withJSONObject: object)
+    }
+}
+
+/// Whether a Send returned true, read while its task may still run.
+@MainActor
+private final class SentFlag {
+    var value = false
 }

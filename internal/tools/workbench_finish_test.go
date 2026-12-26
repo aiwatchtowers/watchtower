@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentbus"
 	"watchtower/internal/db"
 )
 
@@ -266,7 +267,7 @@ func TestSessionLinks_AFailedLinkKeepsTheWriteAndWarns(t *testing.T) {
 	require.NoError(t, err)
 	reg := askRegistry(t, fx.d, strconv.FormatInt(session, 10))
 
-	out := mustApply(t, reg, fx.a, "update_target", fmt.Sprintf(`{"target_id":%d,"status":"blocked","reason":"r"}`, fx.aTarget))
+	out := mustApply(t, reg, fx.a, "update_target", fmt.Sprintf(`{"target_id":%d,"status":"blocked","blocked":%s,"reason":"r"}`, fx.aTarget, ownerBlock))
 	assert.Contains(t, out["session_link_warning"], "link store is broken")
 	target, err := fx.d.GetTargetByID(int(fx.aTarget))
 	require.NoError(t, err)
@@ -315,4 +316,18 @@ func decisionsJSON(t *testing.T, out map[string]any, want string) {
 	got, err := json.Marshal(out["decisions"])
 	require.NoError(t, err)
 	assert.JSONEq(t, want, string(got))
+}
+
+func TestFinishSession_ResultCarriesHint(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	session := seedTerminalSession(t, fx.d, fx.a)
+	reg := askRegistry(t, fx.d, strconv.FormatInt(session, 10))
+
+	out := mustApply(t, reg, fx.a, "finish_session", `{"summary":"Done.","reason":"r"}`)
+	assert.NotContains(t, out, "channels_hint", "nothing unread: no key")
+
+	_, err := agentbus.Post(t.Context(), fx.d, fx.a, 0, agentbus.Channel{Name: agentbus.BenchChannel}, "TOP-SECRET text")
+	require.NoError(t, err)
+	out = mustApply(t, reg, fx.a, "finish_session", `{"summary":"Done again.","reason":"r"}`)
+	assert.Equal(t, "Unread in channels: bench 1 — read_channel", out["channels_hint"])
 }

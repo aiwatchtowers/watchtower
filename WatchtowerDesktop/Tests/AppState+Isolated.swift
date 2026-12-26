@@ -15,13 +15,17 @@ extension AppState {
     /// process, emptied per instance, so a run leaves no per-test plist
     /// behind. Readiness reads a fake environment, never the live config,
     /// workspace directory or stamps; Home's Getting ready memory lives in
-    /// the same suite. The launch's migration is a no-op and its compaction
-    /// step checks a fake CLI that reports not due, unless a test passes its
-    /// own.
+    /// the same suite. The launch's migration is a no-op and its encryption
+    /// and compaction steps check fake CLIs that report not due, unless a
+    /// test passes its own; the key screen's restore runs a CLI that refuses,
+    /// and the done notice's `db plaintext-copies` one that finds nothing.
     static func isolated(
         migrateDatabase: @escaping @Sendable () -> Void = {},
         openDatabase: @escaping @Sendable () throws -> DatabaseManager = { throw CocoaError(.fileNoSuchFile) },
         databaseCompaction: DatabaseCompactionStep? = nil,
+        databaseEncryption: (@MainActor () -> DatabaseEncryptionStep)? = nil,
+        databaseRestoreCLI: (any DatabaseRestoreCLI)? = nil,
+        encryptionDoneCLI: (any PlaintextCopiesCLI)? = nil,
         peopleRosterRun: @escaping PeopleRosterLoad.Run = { _, _ in (0, "") },
         featuresRunner: any CLIRunnerProtocol = FakeCLIRunner(stdout: Data(#"{"features":[]}"#.utf8)),
         managedPolicy: [String: Any] = [:],
@@ -37,12 +41,19 @@ extension AppState {
             databaseCompaction: databaseCompaction ?? DatabaseCompactionStep(
                 cli: NotDueCompactionCLI(), stopDaemon: {}, sleep: { _ in }, log: { _ in }
             ),
+            databaseEncryption: databaseEncryption ?? {
+                // Not due: the ticker never starts, so the sleep never runs.
+                DatabaseEncryptionStep(cli: NotDueEncryptionCLI(), stopDaemon: {}, sleep: { _ in }, log: { _ in })
+            },
+            databaseRestoreCLI: databaseRestoreCLI ?? NoRestoreCLI(),
+            encryptionDoneCLI: encryptionDoneCLI ?? NoCopiesCLI(),
             peopleRosterRun: peopleRosterRun,
             featureManager: FeatureManagerService(runner: featuresRunner),
             onboardingGoals: onboardingGoals?(defaults)
         ) { managedPolicy } // never this Mac's managed preferences
         appState.daemonControlOverride = FakeDaemon()
         appState.modelCatalogLaunchOverride = {} // never runs the CLI
+        appState.consentCatalogReloadOverride = { true } // the seeded catalog stands for the read
         let wipe = FakeCLIRunner()
         appState.findWipeLLMRunner = { wipe } // never wipes a real workspace
         appState.daemonStartQueue = DaemonStartQueue()
@@ -50,7 +61,13 @@ extension AppState {
         appState.chatShutdownCLI = {} // never `watchtower chat shutdown` on this Mac
         appState.readinessEnvironmentOverride = FakeReadinessEnvironment()
         appState.homeDefaultsOverride = defaults
-        appState.compactionDBPathOverride = { "/isolated/watchtower.db" }
+        appState.welcomeTourDefaults = defaults // never this Mac's tour flag
+        appState.launchStepsDBPathOverride = { "/isolated/watchtower.db" }
+        // Never reads this Mac's recovery file nor runs its CLI.
+        appState.databaseKeyRecovery.readFile = { .absent }
+        appState.databaseKeyRecovery.cli = { nil }
+        // The Home card reads no live sidecar; its memory is in Home's suite.
+        appState.databaseKeyRecovery.readSidecar = { nil }
         // The banner Start's wait for the daemon runs on a clock that moves
         // only when slept on: its bound is a count of polls, not real time.
         let startClock = SleptOnClock()
@@ -234,6 +251,45 @@ struct NotDueCompactionCLI: CompactionCLI {
     func chatShutdown() async {}
 
     func startCompact(onPhase: @escaping @Sendable (CompactionRunPhase) -> Void) throws -> any CompactionChild {
+        throw Unexpected()
+    }
+}
+
+/// `db encrypt --check` on a workspace with nothing to encrypt.
+struct NotDueEncryptionCLI: EncryptionCLI {
+    struct Unexpected: Error {}
+
+    func check() async throws -> EncryptionCheck {
+        EncryptionCheck(
+            due: false, reason: "", files: [], dbBytes: 0, walBytes: 0, freeDiskBytes: 0, needsDiskBytes: 0,
+            diskOk: true, skipped: "", failures: 0, swapped: false, restoreOffered: false
+        )
+    }
+
+    func chatShutdown() async {}
+
+    func startEncrypt(onPhase: @escaping @Sendable () -> Void) throws -> any CompactionChild {
+        throw Unexpected()
+    }
+}
+
+/// The key screen's restore in tests that do not script it: never this
+/// Mac's CLI.
+struct NoRestoreCLI: DatabaseRestoreCLI {
+    struct Unexpected: Error {}
+
+    func restorePlaintext() async throws -> RestoreAnswer {
+        throw Unexpected()
+    }
+}
+
+/// `db plaintext-copies` that finds nothing and never deletes.
+struct NoCopiesCLI: PlaintextCopiesCLI {
+    struct Unexpected: Error {}
+
+    func listCopies() async throws -> [PlaintextCopy] { [] }
+
+    func deleteCopies(_ names: [String]) async throws -> PlaintextCopiesDeleteAnswer {
         throw Unexpected()
     }
 }

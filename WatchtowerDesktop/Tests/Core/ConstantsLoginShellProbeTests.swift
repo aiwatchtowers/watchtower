@@ -10,21 +10,25 @@ final class ConstantsLoginShellProbeTests: XCTestCase {
             Welcome back!
             WATCHTOWER_PROBE_PATH=/opt/homebrew/bin:/usr/bin
             WATCHTOWER_PROBE_CODEX_HOME=/Users/example/.codex-work
+            WATCHTOWER_PROBE_COPILOT_HOME=/Users/example/.copilot-work
             """
         let probed = Constants.parseLoginShellProbe(output)
         XCTAssertEqual(probed.path, "/opt/homebrew/bin:/usr/bin")
         XCTAssertEqual(probed.codexHome, "/Users/example/.codex-work")
+        XCTAssertEqual(probed.sessionStateHome, "/Users/example/.copilot-work")
     }
 
     func testEmptyOrMissingValuesAreNil() {
-        let unset = Constants.parseLoginShellProbe("WATCHTOWER_PROBE_PATH=/usr/bin\nWATCHTOWER_PROBE_CODEX_HOME=\n")
+        let unset = Constants.parseLoginShellProbe("WATCHTOWER_PROBE_PATH=/usr/bin\nWATCHTOWER_PROBE_CODEX_HOME=\nWATCHTOWER_PROBE_COPILOT_HOME=\n")
         XCTAssertEqual(unset.path, "/usr/bin")
         XCTAssertNil(unset.codexHome, "an unset CODEX_HOME leaves the app's own")
+        XCTAssertNil(unset.sessionStateHome)
 
         for output in ["", "\n", "/usr/bin\n", "garbage"] {
             let probed = Constants.parseLoginShellProbe(output)
             XCTAssertNil(probed.path, output)
             XCTAssertNil(probed.codexHome, output)
+            XCTAssertNil(probed.sessionStateHome, output)
         }
     }
 
@@ -35,7 +39,8 @@ final class ConstantsLoginShellProbeTests: XCTestCase {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: shell)
             process.arguments = [flag, Constants.loginShellProbe]
-            process.environment = ["PATH": "/usr/bin:/bin:/Users/example/my tools", "CODEX_HOME": "/Users/example/codex home"]
+            process.environment = ["PATH": "/usr/bin:/bin:/Users/example/my tools", "CODEX_HOME": "/Users/example/codex home",
+                                   "COPILOT_HOME": "/Users/example/copilot home"]
             let pipe = Pipe()
             process.standardOutput = pipe
             try process.run()
@@ -44,6 +49,7 @@ final class ConstantsLoginShellProbeTests: XCTestCase {
             let probed = Constants.parseLoginShellProbe(output)
             XCTAssertEqual(probed.path, "/usr/bin:/bin:/Users/example/my tools", shell)
             XCTAssertEqual(probed.codexHome, "/Users/example/codex home", shell)
+            XCTAssertEqual(probed.sessionStateHome, "/Users/example/copilot home", shell)
         }
     }
 

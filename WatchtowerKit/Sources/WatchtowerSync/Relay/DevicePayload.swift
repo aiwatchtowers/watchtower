@@ -62,6 +62,11 @@ public struct DevicePayload: Codable, Equatable, Sendable {
     /// absent. An older hub ignores it.
     let workAlertsOffFlag: Bool? // swiftlint:disable:this discouraged_optional_boolean
 
+    /// iOS notifications are off for Watchtower on the phone (the permission is denied), so no alert can show; wire
+    /// `notifications_off`. nil is unknown (the phone was not asked yet, or an older build): the key is absent. An older
+    /// hub ignores it.
+    public let notificationsOff: Bool? // swiftlint:disable:this discouraged_optional_boolean
+
     public var workAlertsOff: Bool { workAlertsOffFlag ?? false }
     public var recordName: String { "device-\(deviceID)" }
     public var permissionsRequested: Bool { permissionsAsked ?? false }
@@ -86,6 +91,7 @@ public struct DevicePayload: Codable, Equatable, Sendable {
         case relayAuthPub
         case relayIDSig = "relayIdSig"
         case workAlertsOffFlag = "workAlertsOff"
+        case notificationsOff
     }
 
     public init(
@@ -105,7 +111,8 @@ public struct DevicePayload: Codable, Equatable, Sendable {
         relayDeviceID: String? = nil,
         relayAuthPub: String? = nil,
         relayIDSig: String? = nil,
-        workAlertsOff: Bool = false
+        workAlertsOff: Bool = false,
+        notificationsOff: Bool? = nil // swiftlint:disable:this discouraged_optional_boolean
     ) {
         self.deviceID = deviceID
         self.name = name
@@ -124,6 +131,7 @@ public struct DevicePayload: Codable, Equatable, Sendable {
         self.relayAuthPub = relayAuthPub
         self.relayIDSig = relayIDSig
         workAlertsOffFlag = workAlertsOff ? true : nil
+        self.notificationsOff = notificationsOff
     }
 
     public init(from decoder: Decoder) throws {
@@ -145,6 +153,7 @@ public struct DevicePayload: Codable, Equatable, Sendable {
         relayAuthPub = try values.decodeIfPresent(String.self, forKey: .relayAuthPub)
         relayIDSig = try values.decodeIfPresent(String.self, forKey: .relayIDSig)
         workAlertsOffFlag = try values.decodeIfPresent(Bool.self, forKey: .workAlertsOffFlag) == true ? true : nil
+        notificationsOff = try values.decodeIfPresent(Bool.self, forKey: .notificationsOff)
     }
 
     /// This record naming `relayDeviceID` with its proof (`RelayIDProof.sign`), every other field kept.
@@ -153,7 +162,8 @@ public struct DevicePayload: Codable, Equatable, Sendable {
             deviceID: deviceID, name: name, model: model, appVersion: appVersion, scope: scope,
             userRecordName: userRecordName, linkNonce: linkNonce, unlinked: unlinked, typingRequested: typingRequested,
             startSessions: startSessions, permissionsRequested: permissionsRequested, seenAt: seenAt, updatedAt: updatedAt,
-            relayDeviceID: relayDeviceID, relayAuthPub: authPub, relayIDSig: sig, workAlertsOff: workAlertsOff
+            relayDeviceID: relayDeviceID, relayAuthPub: authPub, relayIDSig: sig, workAlertsOff: workAlertsOff,
+            notificationsOff: notificationsOff
         )
     }
 }

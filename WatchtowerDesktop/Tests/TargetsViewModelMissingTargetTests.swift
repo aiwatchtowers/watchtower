@@ -38,6 +38,24 @@ final class TargetsViewModelMissingTargetTests: XCTestCase {
         XCTAssertFalse((vm.todayTargets + vm.allTargets).contains { $0.id == id })
     }
 
+    // MARK: - Move to… (final review m2)
+
+    /// A failed read of the move candidates answers nil (no sheet over the
+    /// banner saying "No other targets") and says why in `errorMessage`.
+    func testMoveCandidatesReadFailureOpensNoSheet() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        _ = try await manager.dbPool.write { db in
+            try TargetQueries.create(db, text: "one", periodStart: "2026-09-01", periodEnd: "2026-09-30")
+        }
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
+        XCTAssertEqual(vm.moveCandidates()?.count, 1)
+
+        try await manager.dbPool.write { db in try db.execute(sql: "ALTER TABLE targets RENAME TO targets_gone") }
+        XCTAssertNil(vm.moveCandidates())
+        XCTAssertNotNil(vm.errorMessage)
+    }
+
     // MARK: - Missing parent / link endpoint (#145)
 
     func testCreateChildUnderAParentDeletedElsewhere_NamesTheParent() async throws {

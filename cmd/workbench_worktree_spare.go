@@ -21,7 +21,6 @@ import (
 	"watchtower/internal/devpack"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/harness/codex"
-	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionstart"
 	"watchtower/internal/workbenchcheck"
 	"watchtower/internal/workbenchgit"
@@ -761,7 +760,8 @@ func spareFailureClass(err error) string {
 // install in a claimed spare, with no claude or codex process. The MCP
 // registration is the main checkout's, which the spare's prep made (devpack
 // runs no claude when it is there already); codex's skill copy goes in
-// without its hook trust (made in the prep: one trust serves every folder).
+// without its hook trust (made in the prep: one trust serves every folder),
+// for codex and for no named agent.
 func installWorktreeFiles(ctx context.Context, id int64, folder string, agent agentkind.Kind) error {
 	o, err := workbenchSetupOptions(&db.Workbench{ID: id, FolderPath: folder})
 	if err != nil {
@@ -769,12 +769,7 @@ func installWorktreeFiles(ctx context.Context, id int64, folder string, agent ag
 	}
 	o.NewFolder = true
 	_, err = devpack.InstallWorkbench(ctx, o)
-	if a, known := sessionagent.For(agent); !known || a.Caps().LaunchHooks {
-		noServer := func() (codex.AppServer, error) { return nil, devpack.ErrCodexNotFound }
-		_, codexErr := codex.InstallCodex(ctx, o, noServer)
-		err = errors.Join(err, codexErr)
-	}
-	return err //nolint:wrapcheck // devpack's own errors
+	return errors.Join(err, codex.InstallFilesFor(ctx, o, string(agent))) //nolint:wrapcheck // devpack's own errors
 }
 
 // workbenchSpareSpawn starts `workbench worktree spare` for the workbench

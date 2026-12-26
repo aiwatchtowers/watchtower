@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -55,7 +57,7 @@ func judgeWorthy(from, to string) bool {
 // MarkWatchmanGoalsDueAtIdle makes the judge due for the goals over targetID
 // when its agent stopped at stoppedAt. Each goal is checked over its own plan
 // (WatchmanGoalTasks): with a task left to do there (todo, in progress,
-// blocked or snoozed), the agent's own one included, it waits. A goal without
+// blocked or snoozed, or in review and held by a step), the agent's own one included, it waits. A goal without
 // tasks has only the agent's stop to go by. One stop gives one run: a goal
 // that is already due, or was judged after the stop, is left alone.
 func (db *DB) MarkWatchmanGoalsDueAtIdle(ctx context.Context, targetID int64, stoppedAt, now time.Time) error {
@@ -69,7 +71,7 @@ func (db *DB) MarkWatchmanGoalsDueAtIdle(ctx context.Context, targetID int64, st
 		  AND (judged_at IS NULL OR judged_at <= ?3)
 		  AND NOT EXISTS (SELECT 1 FROM tree JOIN targets ON targets.id = tree.id
 			WHERE tree.root = watchman_goals.target_id AND tree.id <> tree.root
-			  AND targets.status IN ('todo', 'in_progress', 'blocked', 'snoozed') AND `+watchmanLeafSQL+`)`,
+			  AND (targets.status IN ('todo', 'in_progress', 'blocked', 'snoozed') OR `+TargetHeldSQL("targets")+`) AND `+watchmanLeafSQL+`)`,
 		targetID, wmTime(now.Add(WatchmanJudgeDelay)), wmTime(stoppedAt)); err != nil {
 		return fmt.Errorf("making the judge due for the idle session of target %d: %w", targetID, err)
 	}
@@ -295,6 +297,41 @@ const NotWatchmanNoteSQL = `(m.client_key IS NULL OR m.client_key NOT LIKE '` + 
 // line.
 func WatchmanItemChatKey(itemID int64) string {
 	return fmt.Sprintf("%sitem:%d", WatchmanChatKeyPrefix, itemID)
+}
+
+// CheckinTriggerText is the text of a Watchman check-in's trigger row: the
+// owner message the check-in's reply answers (#3048 §3).
+const CheckinTriggerText = "Плановая проверка"
+
+// CheckinTriggerKey is the client_key of the trigger row of goal goalID's
+// check-in for slot: one per slot (the key is unique per conversation), and a
+// Watchman note, so no replay reads it as the owner's words.
+func CheckinTriggerKey(goalID int64, slot time.Time) string {
+	return fmt.Sprintf("%s%d:%s", CheckinTriggerKeyPrefix, goalID, slot.UTC().Format(time.RFC3339))
+}
+
+// CheckinTriggerKeyPrefix starts every check-in trigger's client_key.
+const CheckinTriggerKeyPrefix = WatchmanChatKeyPrefix + "checkin:"
+
+// ParseCheckinTriggerKey reads the goal and the slot back from a check-in
+// trigger's key (CheckinTriggerKey); ok is false for any other key.
+func ParseCheckinTriggerKey(key string) (goalID int64, slot time.Time, ok bool) {
+	rest, found := strings.CutPrefix(key, CheckinTriggerKeyPrefix)
+	if !found {
+		return 0, time.Time{}, false
+	}
+	goal, at, found := strings.Cut(rest, ":")
+	if !found {
+		return 0, time.Time{}, false
+	}
+	id, err := strconv.ParseInt(goal, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, time.Time{}, false
+	}
+	if slot, err = time.Parse(time.RFC3339, at); err != nil {
+		return 0, time.Time{}, false
+	}
+	return id, slot.UTC(), true
 }
 
 // roundFolderSQL is the workbench folder of round alias's session (0 = the

@@ -12,7 +12,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/config"
-	"watchtower/internal/daemon"
 	"watchtower/internal/db"
 )
 
@@ -57,13 +56,7 @@ stdout line.`,
 // as not running). A live pid whose identity cannot be confirmed reads as
 // running: fail safe, --force overrides. A pid file that cannot be read or
 // parsed names no process, so it reads as not running. A seam for tests.
-var daemonRunningForCompact = func(cfg *config.Config) bool {
-	pid, err := daemon.FindConfirmedProcess(pidFilePath(cfg))
-	if err != nil {
-		return errors.Is(err, daemon.ErrIdentityUnconfirmed)
-	}
-	return pid != 0
-}
+var daemonRunningForCompact = daemonPIDAlive
 
 func runDBCompact(cmd *cobra.Command, _ []string) error {
 	out := cmd.OutOrStdout()

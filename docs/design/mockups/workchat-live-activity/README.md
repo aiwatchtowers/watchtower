@@ -1,8 +1,8 @@
 # Workchat live activity
 
 The approved proposal images sit beside this file. The implementation snapshots
-in `implemented/` use the production `WorkchatLiveLine` and its 👥 agents
-popover (`WorkchatAgentsPopover`), with the same composer scaffold as the
+in `implemented/` use the production `LiveWorkLine` and its 👥 agents
+popover (`LiveAgentsList`), with the same composer scaffold as the
 proposal.
 All fixture data is synthetic. Both sets are registered in `DesignShotCatalog`.
 

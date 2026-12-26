@@ -265,9 +265,10 @@ struct OnboardingConnectStepView: View {
     }
 
     /// The database launch could not open on a fresh install; Goals'
-    /// Continue opened it, this covers a relaunch that failed to.
+    /// Continue opened it, this covers a relaunch that failed to. A key
+    /// failure shows the key screen instead, with no text here.
     private func openDatabase() async {
-        databaseError = await appState.openDatabaseForOnboarding()
+        databaseError = await appState.openDatabaseForOnboarding()?.message
     }
 
     @ViewBuilder

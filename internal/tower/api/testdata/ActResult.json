@@ -3,5 +3,12 @@
   "status": "failed",
   "error": "the channel is archived",
   "run_id": 7,
-  "note": "Start watching it from your Mac."
+  "note": "Start watching it from your Mac.",
+  "applied": 2,
+  "failed": 1,
+  "results": [
+    {"id": 12, "status": "applied"},
+    {"id": 13, "status": "failed", "error": "the target changed since the proposal"},
+    {"id": 14, "status": "applying"}
+  ]
 }

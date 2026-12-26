@@ -167,6 +167,14 @@ func (s *Sandbox) installTrigger() error {
 	if err != nil {
 		return fmt.Errorf("automation sandbox: building trigger: %w", err)
 	}
+	// trigger.input has no prototype, so a form field the owner left out
+	// reads undefined even when named like an Object.prototype member
+	// (constructor, toString).
+	if in, ok := obj.ToObject(s.rt).Get("input").(*goja.Object); ok && s.env.Trigger.Input != nil {
+		if err := in.SetPrototype(nil); err != nil {
+			return fmt.Errorf("automation sandbox: building trigger.input: %w", err)
+		}
+	}
 	if obj, err = s.freeze(goja.Undefined(), obj); err != nil {
 		return fmt.Errorf("automation sandbox: freezing trigger: %w", err)
 	}

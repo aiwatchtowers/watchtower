@@ -56,16 +56,10 @@ type Goal struct {
 	JudgedAt      *time.Time  `json:"judged_at"`
 	ReachedAt     *time.Time  `json:"reached_at"`
 	JudgeFailures int         `json:"judge_failures"`
-	JudgeRuns     int         `json:"judge_runs"`
-	// JudgePaused: a run is due and today's runs are used up ("Judging paused
-	// until tomorrow").
-	JudgePaused bool `json:"judge_paused"`
+	JudgeRuns     int         `json:"judge_runs"` // a count only: nothing limits the runs
 
 	judgeRunsDay string // the local date JudgeRuns counts
 }
-
-// MaxJudgeRuns is how many judge runs a goal gets on one local day.
-const MaxJudgeRuns = 12
 
 // JudgeDay is now's local date, as judge_runs_day keeps it.
 func JudgeDay(now time.Time) string { return now.Local().Format(time.DateOnly) }
@@ -76,11 +70,6 @@ func (g Goal) JudgeRunsOn(now time.Time) int {
 		return 0
 	}
 	return g.JudgeRuns
-}
-
-// JudgePausedAt is JudgePaused at now.
-func (g Goal) JudgePausedAt(now time.Time) bool {
-	return g.JudgeDueAt != nil && g.ReachedAt == nil && g.JudgeRunsOn(now) >= MaxJudgeRuns
 }
 
 // SetRequest replaces a target's goal and its whole criteria list. Revision
@@ -181,7 +170,6 @@ func readGoal(ctx context.Context, tx *sql.Tx, targetID int64) (Goal, error) {
 		}
 	}
 	g.judgeRunsDay = day.String
-	g.JudgePaused = g.JudgePausedAt(time.Now())
 	rows, err := tx.QueryContext(ctx, `SELECT id, pos, text, verdict, why, evidence, judged_at
 		FROM watchman_criteria WHERE target_id = ? ORDER BY pos`, targetID)
 	if err != nil {
@@ -323,9 +311,8 @@ func setGoal(tx *sql.Tx, r SetRequest, goal string, now time.Time) error {
 		_, err = tx.Exec(`INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by, revision) VALUES (?1, ?2, ?3, ?4,
 				1 + COALESCE((SELECT revision FROM watchman_cleared_goals WHERE target_id = ?1), 0))
 			ON CONFLICT(target_id) DO UPDATE SET goal = excluded.goal, updated_at = excluded.updated_at,
-				updated_by = excluded.updated_by, revision = revision + 1, reached_at = NULL,
-				judge_runs = CASE WHEN ?5 THEN MIN(judge_runs, ?6) ELSE judge_runs END`,
-			r.TargetID, goal, stamp(now), r.By, strings.HasPrefix(r.By, "owner_"), MaxJudgeRuns-1)
+				updated_by = excluded.updated_by, revision = revision + 1, reached_at = NULL`,
+			r.TargetID, goal, stamp(now), r.By)
 	}
 	if err != nil {
 		return fmt.Errorf("setting the goal of target %d: %w", r.TargetID, err)
@@ -343,25 +330,27 @@ func setGoal(tx *sql.Tx, r SetRequest, goal string, now time.Time) error {
 // has whole seconds, so a chat opened in that second just before counts as
 // the goal's). An older chat (opened before any goal: watchman_chat_start, a
 // session armed without one) is not the goal's and stays whole, with its
-// drafts.
-func ClearTx(ctx context.Context, tx *sql.Tx, targetID int64, revision int) error {
+// drafts. It answers the ids of the chats it deleted: the caller removes
+// their file folders after its commit (#3014 F1; this package cannot reach
+// chatstore).
+func ClearTx(ctx context.Context, tx *sql.Tx, targetID int64, revision int) (convs []int64, err error) {
 	var updated string
-	err := tx.QueryRowContext(ctx, `DELETE FROM watchman_goals WHERE target_id = ? AND revision = ? RETURNING updated_at`,
+	err = tx.QueryRowContext(ctx, `DELETE FROM watchman_goals WHERE target_id = ? AND revision = ? RETURNING updated_at`,
 		targetID, revision).Scan(&updated)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ErrStale
+		return nil, ErrStale
 	}
 	if err != nil {
-		return fmt.Errorf("clearing the goal of target %d: %w", targetID, err)
+		return nil, fmt.Errorf("clearing the goal of target %d: %w", targetID, err)
 	}
 	born, err := time.Parse(time.RFC3339, updated)
 	if err != nil {
-		return fmt.Errorf("clearing the goal of target %d: %w", targetID, err)
+		return nil, fmt.Errorf("clearing the goal of target %d: %w", targetID, err)
 	}
-	// Its messages cascade (chat_messages.conversation_id ON DELETE CASCADE).
-	if _, err := tx.ExecContext(ctx, `DELETE FROM chat_conversations WHERE context_type = ? AND context_id = CAST(? AS TEXT)
-		AND created_at >= ?`, db.WatchmanGoalContextType, targetID, float64(born.Unix())); err != nil {
-		return fmt.Errorf("ending the chat of target %d's goal: %w", targetID, err)
+	// Its messages and attachment rows cascade (conversation_id ON DELETE
+	// CASCADE); the files stay on disk for the caller.
+	if convs, err = deleteGoalChatsTx(ctx, tx, targetID, born); err != nil {
+		return nil, err
 	}
 	// The drafts of every chat but the older ones kept (a draft's key ends
 	// in its conversation id).
@@ -370,13 +359,39 @@ func ClearTx(ctx context.Context, tx *sql.Tx, targetID int64, revision int) erro
 		AND substr(surface_key, length('watchman_goal.' || ?1 || '.') + 1) NOT IN (
 			SELECT CAST(id AS TEXT) FROM chat_conversations WHERE context_type = ?2 AND context_id = CAST(?1 AS TEXT))`,
 		targetID, db.WatchmanGoalContextType); err != nil {
-		return fmt.Errorf("ending the chat of target %d's goal: %w", targetID, err)
+		return nil, fmt.Errorf("ending the chat of target %d's goal: %w", targetID, err)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO watchman_cleared_goals (target_id, revision) VALUES (?, ?)
 		ON CONFLICT(target_id) DO UPDATE SET revision = excluded.revision`, targetID, revision); err != nil {
-		return fmt.Errorf("keeping the revision of target %d's goal: %w", targetID, err)
+		return nil, fmt.Errorf("keeping the revision of target %d's goal: %w", targetID, err)
 	}
-	return nil
+	return convs, nil
+}
+
+// deleteGoalChatsTx deletes target's Watchman chats opened at or after born
+// and answers their ids.
+func deleteGoalChatsTx(ctx context.Context, tx *sql.Tx, targetID int64, born time.Time) ([]int64, error) {
+	rows, err := tx.QueryContext(ctx, `DELETE FROM chat_conversations WHERE context_type = ? AND context_id = CAST(? AS TEXT)
+		AND created_at >= ? RETURNING id`, db.WatchmanGoalContextType, targetID, float64(born.Unix()))
+	if err != nil {
+		return nil, fmt.Errorf("ending the chat of target %d's goal: %w", targetID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var convs []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("ending the chat of target %d's goal: %w", targetID, err)
+		}
+		convs = append(convs, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("ending the chat of target %d's goal: %w", targetID, err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("ending the chat of target %d's goal: %w", targetID, err)
+	}
+	return convs, nil
 }
 
 // setCriteria replaces the list; a new criterion's owner_edit event carries

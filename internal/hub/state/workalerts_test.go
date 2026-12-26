@@ -195,7 +195,7 @@ func TestWipeSyncStateBumpsGenerationAndKeepsPublishedRows(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := s.WipeSyncState(ctx, t0.Add(-time.Hour), "relay/r/*"); err != nil {
+	if err := s.WipeSyncState(ctx, t0.Add(-time.Hour), t0.Add(-5*time.Minute), "relay/r/*"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -237,10 +237,95 @@ func TestWipeSyncStateBumpsGenerationAndKeepsPublishedRows(t *testing.T) {
 	if err := s.SetZoneToken("relay/r/*", 5); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.WipeSyncState(ctx, t0); err != nil {
+	if err := s.WipeSyncState(ctx, t0, t0); err != nil {
 		t.Fatal(err)
 	}
 	if v, err := s.ZoneToken("relay/r/*"); err != nil || v != 5 {
 		t.Fatalf("a zone reset moved the mailbox token: %d, %v", v, err)
+	}
+}
+
+// An alert the notification rules dropped (muted-<key>) stays dropped after
+// a CloudKit reset: its row is not forgotten with the unconfirmed ones.
+func TestWipeSyncStateKeepsMutedMarks(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	t0 := time.Unix(1_800_000_000, 0).UTC()
+	if _, _, err := s.NoteWorkAlerts(ctx, []string{"ask-1", "muted-ask-1"}, nil, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WipeSyncState(ctx, t0.Add(-time.Hour), t0.Add(-5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	_, marks, err := s.NoteWorkAlerts(ctx, nil, nil, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := marks["muted-ask-1"]; !ok {
+		t.Fatalf("the muted mark was forgotten: %+v", marks)
+	}
+	if _, ok := marks["ask-1"]; ok {
+		t.Fatalf("an unconfirmed row of the wiped generation is kept: %+v", marks)
+	}
+}
+
+// A notice is never noted again, so a reset keeps its rows: pushed within
+// the freshness cutoff and unpublished moves to the new generation (it
+// publishes into the new zone), pushed before the cutoff and unpublished
+// stays in its generation (saved into the new zone it would alert as new),
+// pushed and published keeps its generation, seen-only stays.
+func TestWipeSyncStateKeepsNoticeMarks(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	t0 := time.Unix(1_800_000_000, 0).UTC()
+	if _, _, err := s.NoteWorkAlerts(ctx, []string{"ntc-old"}, map[string]bool{"ntc-old": true}, t0.Add(-10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.NoteWorkAlerts(ctx, []string{"ntc-pub", "ntc-unpub", "ntc-seen"},
+		map[string]bool{"ntc-pub": true, "ntc-unpub": true}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		return SetSliceState(tx, "ask_alert-ntc-pub", "w1", "h", t0)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WipeSyncState(ctx, t0.Add(-time.Hour), t0.Add(-5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	gen, marks, err := s.WorkAlertMarks(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gen != 1 {
+		t.Fatalf("generation %d, want 1", gen)
+	}
+	if m, ok := marks["ntc-unpub"]; !ok || m.Generation != 1 || !m.Pushed() {
+		t.Fatalf("unpublished notice %+v (%v), want pushed in generation 1", m, ok)
+	}
+	if m, ok := marks["ntc-pub"]; !ok || m.Generation != 0 {
+		t.Fatalf("published notice %+v (%v), want generation 0", m, ok)
+	}
+	if m, ok := marks["ntc-seen"]; !ok || m.Pushed() {
+		t.Fatalf("seen-only notice %+v (%v), want kept unpushed", m, ok)
+	}
+	if m, ok := marks["ntc-old"]; !ok || m.Generation != 0 || !m.Pushed() {
+		t.Fatalf("notice pushed before the cutoff %+v (%v), want kept pushed in generation 0", m, ok)
+	}
+}
+
+func TestWorkAlertMarks_ReadsTheLedgerAndGeneration(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	t0 := time.Unix(1_800_000_000, 0).UTC()
+	if _, _, err := s.NoteWorkAlerts(ctx, []string{"ntc-k1", "ntc-k2"}, map[string]bool{"ntc-k1": true}, t0); err != nil {
+		t.Fatal(err)
+	}
+	gen, marks, err := s.WorkAlertMarks(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gen != 0 || len(marks) != 2 || !marks["ntc-k1"].PushedAt.Equal(t0) || marks["ntc-k2"].Pushed() {
+		t.Fatalf("gen %d marks %+v", gen, marks)
 	}
 }

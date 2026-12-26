@@ -18,7 +18,7 @@ import (
 
 // LinearWriteClient is what the five Linear write tools need: the name
 // lookups, the three mutations, the syncer's one-issue refresh and the
-// lookup by id a create retry makes — a seam so tests inject a fake.
+// lookups by id a retry or a settle makes — a seam so tests inject a fake.
 type LinearWriteClient interface {
 	FetchTeamStates(ctx context.Context, teamID string) ([]linear.WorkflowState, error)
 	FetchLabels(ctx context.Context, teamID string) ([]linear.Label, error)
@@ -26,8 +26,10 @@ type LinearWriteClient interface {
 	CreateIssue(ctx context.Context, in linear.IssueCreateInput) (linear.IssueRef, error)
 	UpdateIssue(ctx context.Context, issueID string, in linear.IssueUpdateInput) error
 	CreateComment(ctx context.Context, issueID, body string) (string, error)
+	CreateCommentWithID(ctx context.Context, id, issueID, body string) (string, error)
 	RefreshIssue(ctx context.Context, issueID string) error
 	FetchIssueRef(ctx context.Context, id string) (linear.IssueRef, bool, error)
+	FetchCommentRef(ctx context.Context, id string) (linear.CommentRef, bool, error)
 }
 
 // LinearWriteClientFactory builds a write client for one connected account.
@@ -383,11 +385,11 @@ type createLinearIssueArgs struct {
 }
 
 // newUUIDv4 is a random RFC 4122 version-4 UUID, the form Linear accepts as
-// a client-chosen issue id.
+// a client-chosen issue or comment id (and the Jira writes' effect key).
 func newUUIDv4() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
-		return "", fmt.Errorf("generating an issue id: %w", err)
+		return "", fmt.Errorf("generating a client id: %w", err)
 	}
 	b[6] = b[6]&0x0f | 0x40
 	b[8] = b[8]&0x3f | 0x80
@@ -513,6 +515,26 @@ func NewCreateLinearIssue(factory LinearWriteClientFactory) *Tool {
 			}
 			return linearIssueResult(ctx, client, ref.ID, ref.Identifier, ref.URL, "Created "+ref.Identifier), nil
 		},
+		// The issue was created under the pinned issue_uuid, so it is looked
+		// up by that id. A row from before the pin has none: not landed.
+		Settle: func(ctx context.Context, d *db.DB, call Call) (any, bool, error) {
+			var a createLinearIssueArgs
+			if err := json.Unmarshal(call.Args, &a); err != nil {
+				return nil, false, fmt.Errorf("decoding create_linear_issue args: %w", err)
+			}
+			if a.IssueUUID == "" {
+				return nil, false, nil
+			}
+			_, client, err := pinnedLinearClient(d, factory, "create_linear_issue", a.AccountID, a.TeamID, a.IssueUUID)
+			if err != nil {
+				return nil, false, err
+			}
+			ref, found, err := client.FetchIssueRef(ctx, a.IssueUUID)
+			if err != nil || !found {
+				return nil, false, err
+			}
+			return settledLinearResult(ref.Identifier, ref.URL, "Created "+ref.Identifier), true, nil
+		},
 	}
 }
 
@@ -524,6 +546,9 @@ type addLinearCommentArgs struct {
 	Body      string `json:"body" jsonschema:"markdown comment, at most 32000 characters"`
 	Reason    string `json:"reason" jsonschema:"one sentence: why you propose this, shown to the owner"`
 	IssueID   string `json:"issue_id,omitempty" jsonschema:"do not set; filled in automatically when the proposal is recorded"`
+	// CommentUUID is the comment's client-chosen id (ask #2639): a retry
+	// and a settle look the comment up by it.
+	CommentUUID string `json:"comment_uuid,omitempty" jsonschema:"do not set; filled in automatically when the proposal is recorded"`
 }
 
 // pinLinearIssue resolves the issue now and bakes the choice into the
@@ -568,7 +593,12 @@ func NewAddLinearComment(factory LinearWriteClientFactory) *Tool {
 			if err != nil {
 				return nil, err
 			}
-			return pinLinearIssue(raw, issue, nil)
+			// A fresh id per proposal, whatever the model sent.
+			id, err := newUUIDv4()
+			if err != nil {
+				return nil, err
+			}
+			return pinLinearIssue(raw, issue, map[string]any{"comment_uuid": id})
 		},
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			var a addLinearCommentArgs
@@ -579,11 +609,51 @@ func NewAddLinearComment(factory LinearWriteClientFactory) *Tool {
 			if err != nil {
 				return nil, err
 			}
+			url, label := linearIssueURL(account, a.Key), "Comment on "+a.Key
+			lookup, err := effectMayHaveLanded(d, call)
+			if err != nil {
+				return nil, err
+			}
+			if lookup && a.CommentUUID != "" {
+				// An earlier attempt may have posted it anyway (even when
+				// the last one was refused "not made: "; only a row no
+				// attempt ever reached skips this); a lookup that
+				// cannot tell fails the retry rather than post twice. A row
+				// from before the pin has no id and posts as before.
+				_, found, err := client.FetchCommentRef(ctx, a.CommentUUID)
+				if err != nil {
+					return nil, linearWriteFailed(d, account.ID, err)
+				}
+				if found {
+					result := linearIssueResult(ctx, client, a.IssueID, a.Key, url, label)
+					result["reused"] = true
+					return result, nil
+				}
+			}
 			// Validate checked the cap on the trimmed body; send that one.
-			if _, err := client.CreateComment(ctx, a.IssueID, strings.TrimSpace(a.Body)); err != nil {
+			if _, err := client.CreateCommentWithID(ctx, a.CommentUUID, a.IssueID, strings.TrimSpace(a.Body)); err != nil {
 				return nil, linearWriteFailed(d, account.ID, err)
 			}
-			return linearIssueResult(ctx, client, a.IssueID, a.Key, linearIssueURL(account, a.Key), "Comment on "+a.Key), nil
+			return linearIssueResult(ctx, client, a.IssueID, a.Key, url, label), nil
+		},
+		// Looked up by the pinned comment_uuid; a row without one: not landed.
+		Settle: func(ctx context.Context, d *db.DB, call Call) (any, bool, error) {
+			var a addLinearCommentArgs
+			if err := json.Unmarshal(call.Args, &a); err != nil {
+				return nil, false, fmt.Errorf("decoding add_linear_comment args: %w", err)
+			}
+			if a.CommentUUID == "" {
+				return nil, false, nil
+			}
+			account, client, err := pinnedLinearClient(d, factory, "add_linear_comment", a.AccountID, a.IssueID)
+			if err != nil {
+				return nil, false, err
+			}
+			_, found, err := client.FetchCommentRef(ctx, a.CommentUUID)
+			if err != nil || !found {
+				return nil, false, err
+			}
+			return settledLinearResult(a.Key, linearIssueURL(account, a.Key), "Comment on "+a.Key), true, nil
 		},
 	}
 }
@@ -663,6 +733,21 @@ func NewTransitionLinearIssue(factory LinearWriteClientFactory) *Tool {
 			label := a.Key + " → " + firstNonEmpty(a.StateName, a.State, a.StateType)
 			return linearIssueResult(ctx, client, a.IssueID, a.Key, linearIssueURL(account, a.Key), label), nil
 		},
+		// Landed when the issue is in the pinned state.
+		Settle: func(ctx context.Context, d *db.DB, call Call) (any, bool, error) {
+			var a transitionLinearIssueArgs
+			if err := json.Unmarshal(call.Args, &a); err != nil {
+				return nil, false, fmt.Errorf("decoding transition_linear_issue args: %w", err)
+			}
+			if a.StateID == "" {
+				return nil, false, fmt.Errorf("transition_linear_issue: the target was not resolved when this was proposed")
+			}
+			return settleLinearIssueField(ctx, d, factory, "transition_linear_issue", a.AccountID, a.IssueID,
+				func(ref linear.IssueRef) bool { return ref.StateID == a.StateID },
+				func(account db.LinearAccount) map[string]any {
+					return settledLinearResult(a.Key, linearIssueURL(account, a.Key), a.Key+" → "+firstNonEmpty(a.StateName, a.State, a.StateType))
+				})
+		},
 	}
 }
 
@@ -736,6 +821,18 @@ func NewAssignLinearIssue(factory LinearWriteClientFactory) *Tool {
 			}
 			label := a.Key + " → " + firstNonEmpty(a.AssigneeName, a.AssigneeID, "nobody")
 			return linearIssueResult(ctx, client, a.IssueID, a.Key, linearIssueURL(account, a.Key), label), nil
+		},
+		// Landed when the issue's assignee is the pinned one ("" unassigned).
+		Settle: func(ctx context.Context, d *db.DB, call Call) (any, bool, error) {
+			var a assignLinearIssueArgs
+			if err := json.Unmarshal(call.Args, &a); err != nil {
+				return nil, false, fmt.Errorf("decoding assign_linear_issue args: %w", err)
+			}
+			return settleLinearIssueField(ctx, d, factory, "assign_linear_issue", a.AccountID, a.IssueID,
+				func(ref linear.IssueRef) bool { return ref.AssigneeID == a.AssigneeID },
+				func(account db.LinearAccount) map[string]any {
+					return settledLinearResult(a.Key, linearIssueURL(account, a.Key), a.Key+" → "+firstNonEmpty(a.AssigneeName, a.AssigneeID, "nobody"))
+				})
 		},
 	}
 }

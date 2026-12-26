@@ -183,11 +183,11 @@ test_ldflags_carry_version() {
     for want in "-X watchtower/cmd.Version=dev-abc123" "-X watchtower/cmd.Commit=" "-X watchtower/cmd.BuildDate=" ; do
         case "$args" in *"$want"*) ;; *) note_fail "ldflags: '$want' missing: $args"; return ;; esac
     done
-    if ! printf '%s\n' "$args" | grep -qx -- '-tags'; then
+    if ! grep -qx -- '-tags' <<<"$args"; then
         note_fail "ldflags: no -tags argument: $args"
         return
     fi
-    if ! printf '%s\n' "$args" | grep -qx 'codegrammars'; then
+    if ! grep -qx 'codegrammars' <<<"$args"; then
         note_fail "ldflags: not built with -tags codegrammars: $args"
         return
     fi

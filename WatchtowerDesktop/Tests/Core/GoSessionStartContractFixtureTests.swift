@@ -30,12 +30,14 @@ final class GoSessionStartContractFixtureTests: XCTestCase {
         let moveFailedPrefix: String
         let setupNotRunPrefix: String
         let agentNotFoundExit: Exit
+        let runNotMarked: Exit
         enum CodingKeys: String, CodingKey {
             case lock
             case agentNotFound = "agent_not_found"
             case moveFailedPrefix = "move_failed_prefix"
             case setupNotRunPrefix = "setup_not_run_prefix"
             case agentNotFoundExit = "agent_not_found_exit"
+            case runNotMarked = "run_not_marked"
         }
     }
 
@@ -58,6 +60,8 @@ final class GoSessionStartContractFixtureTests: XCTestCase {
         XCTAssertEqual(GoSessionStartContract.moveFailedPrefix, fixture.moveFailedPrefix)
         XCTAssertEqual(GoSessionStartContract.setupNotRunPrefix, fixture.setupNotRunPrefix)
         XCTAssertEqual(GoSessionStartContract.agentNotFoundExit, fixture.agentNotFoundExit.code)
+        XCTAssertEqual(GoSessionStartContract.runNotMarkedExit, fixture.runNotMarked.code)
+        XCTAssertEqual(GoSessionStartContract.runNotMarkedReason, fixture.runNotMarked.error)
     }
 
     /// The lock is exclusive: a second holder waits, then gets it once the

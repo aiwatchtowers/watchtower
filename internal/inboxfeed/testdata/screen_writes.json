@@ -3098,6 +3098,463 @@
     "race": "both"
   },
   {
+    "name": "targets_move",
+    "seed": [
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type) VALUES (1, 'Team', 'week', 'in_progress', 0.5, '2026-12-14', '2026-12-20', 'manual')",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type) VALUES (2, 'Personal', 'week', 'todo', 0, '2026-12-14', '2026-12-20', 'manual')",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type, parent_id) VALUES (3, 'Hiring', 'week', 'done', 1, '2026-12-14', '2026-12-20', 'manual', 1)",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type, parent_id) VALUES (4, 'Offer letter', 'week', 'in_progress', 0.5, '2026-12-14', '2026-12-20', 'manual', 1)"
+    ],
+    "now": "2026-12-20T10:00:00Z",
+    "command": "targets.move",
+    "call": {
+      "request_id": "00000000-0000-4000-8000-000000000089",
+      "id": 4,
+      "parent_id": 2
+    },
+    "expect": {
+      "status": "ok",
+      "rows": {
+        "targets": [
+          {
+            "id": 1,
+            "parent_id": null,
+            "CAST(progress * 100 AS INTEGER)": 100
+          },
+          {
+            "id": 2,
+            "parent_id": null,
+            "CAST(progress * 100 AS INTEGER)": 50
+          },
+          {
+            "id": 3,
+            "parent_id": 1,
+            "CAST(progress * 100 AS INTEGER)": 100
+          },
+          {
+            "id": 4,
+            "parent_id": 2,
+            "CAST(progress * 100 AS INTEGER)": 50
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "targets_move_to_top",
+    "seed": [
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type) VALUES (1, 'Team', 'week', 'in_progress', 0.5, '2026-12-14', '2026-12-20', 'manual')",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type) VALUES (2, 'Personal', 'week', 'todo', 0, '2026-12-14', '2026-12-20', 'manual')",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type, parent_id) VALUES (3, 'Hiring', 'week', 'done', 1, '2026-12-14', '2026-12-20', 'manual', 1)",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type, parent_id) VALUES (4, 'Offer letter', 'week', 'in_progress', 0.5, '2026-12-14', '2026-12-20', 'manual', 1)"
+    ],
+    "now": "2026-12-20T10:00:00Z",
+    "command": "targets.move",
+    "call": {
+      "request_id": "00000000-0000-4000-8000-000000000090",
+      "id": 4,
+      "parent_id": null
+    },
+    "expect": {
+      "status": "ok",
+      "rows": {
+        "targets": [
+          {
+            "id": 1,
+            "parent_id": null,
+            "CAST(progress * 100 AS INTEGER)": 100
+          },
+          {
+            "id": 2,
+            "parent_id": null,
+            "CAST(progress * 100 AS INTEGER)": 0
+          },
+          {
+            "id": 3,
+            "parent_id": 1,
+            "CAST(progress * 100 AS INTEGER)": 100
+          },
+          {
+            "id": 4,
+            "parent_id": null,
+            "CAST(progress * 100 AS INTEGER)": 50
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "targets_move_under_closed_parent",
+    "seed": [
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type) VALUES (1, 'Team', 'week', 'in_progress', 0.5, '2026-12-14', '2026-12-20', 'manual')",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type) VALUES (2, 'Personal', 'week', 'done', 1, '2026-12-14', '2026-12-20', 'manual')",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type, parent_id) VALUES (3, 'Hiring', 'week', 'done', 1, '2026-12-14', '2026-12-20', 'manual', 1)",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type, parent_id) VALUES (4, 'Offer letter', 'week', 'in_progress', 0.5, '2026-12-14', '2026-12-20', 'manual', 1)"
+    ],
+    "now": "2026-12-20T10:00:00Z",
+    "command": "targets.move",
+    "call": {
+      "request_id": "00000000-0000-4000-8000-000000000091",
+      "id": 4,
+      "parent_id": 2
+    },
+    "expect": {
+      "status": "ok",
+      "rows": {
+        "targets": [
+          {
+            "id": 1,
+            "parent_id": null,
+            "CAST(progress * 100 AS INTEGER)": 100
+          },
+          {
+            "id": 2,
+            "parent_id": null,
+            "CAST(progress * 100 AS INTEGER)": 50
+          },
+          {
+            "id": 3,
+            "parent_id": 1,
+            "CAST(progress * 100 AS INTEGER)": 100
+          },
+          {
+            "id": 4,
+            "parent_id": 2,
+            "CAST(progress * 100 AS INTEGER)": 50
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "targets_move_unchanged",
+    "seed": [
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type) VALUES (1, 'Team', 'week', 'in_progress', 0.5, '2026-12-14', '2026-12-20', 'manual')",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type) VALUES (2, 'Personal', 'week', 'todo', 0, '2026-12-14', '2026-12-20', 'manual')",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type, parent_id) VALUES (3, 'Hiring', 'week', 'done', 1, '2026-12-14', '2026-12-20', 'manual', 1)",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type, parent_id) VALUES (4, 'Offer letter', 'week', 'in_progress', 0.5, '2026-12-14', '2026-12-20', 'manual', 1)"
+    ],
+    "now": "2026-12-20T10:00:00Z",
+    "command": "targets.move",
+    "call": {
+      "request_id": "00000000-0000-4000-8000-000000000092",
+      "id": 4,
+      "parent_id": 1
+    },
+    "expect": {
+      "status": "ok",
+      "already": true,
+      "rows": {
+        "targets": [
+          {
+            "id": 1,
+            "parent_id": null,
+            "CAST(progress * 100 AS INTEGER)": 50
+          },
+          {
+            "id": 2,
+            "parent_id": null,
+            "CAST(progress * 100 AS INTEGER)": 0
+          },
+          {
+            "id": 3,
+            "parent_id": 1,
+            "CAST(progress * 100 AS INTEGER)": 100
+          },
+          {
+            "id": 4,
+            "parent_id": 1,
+            "CAST(progress * 100 AS INTEGER)": 50
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "targets_move_cycle",
+    "seed": [
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type) VALUES (1, 'Team', 'week', 'in_progress', 0.5, '2026-12-14', '2026-12-20', 'manual')",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type) VALUES (2, 'Personal', 'week', 'todo', 0, '2026-12-14', '2026-12-20', 'manual')",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type, parent_id) VALUES (3, 'Hiring', 'week', 'done', 1, '2026-12-14', '2026-12-20', 'manual', 1)",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type, parent_id) VALUES (4, 'Offer letter', 'week', 'in_progress', 0.5, '2026-12-14', '2026-12-20', 'manual', 1)"
+    ],
+    "now": "2026-12-20T10:00:00Z",
+    "command": "targets.move",
+    "call": {
+      "request_id": "00000000-0000-4000-8000-000000000093",
+      "id": 1,
+      "parent_id": 4
+    },
+    "expect": {
+      "status": "refused",
+      "code": "unsupported",
+      "sentence": "Couldn't move it: a target cannot be nested under itself or its own sub-target.",
+      "rows": {
+        "targets": [
+          {
+            "id": 1,
+            "parent_id": null,
+            "CAST(progress * 100 AS INTEGER)": 50
+          },
+          {
+            "id": 2,
+            "parent_id": null,
+            "CAST(progress * 100 AS INTEGER)": 0
+          },
+          {
+            "id": 3,
+            "parent_id": 1,
+            "CAST(progress * 100 AS INTEGER)": 100
+          },
+          {
+            "id": 4,
+            "parent_id": 1,
+            "CAST(progress * 100 AS INTEGER)": 50
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "targets_move_under_itself",
+    "seed": [
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type) VALUES (1, 'Team', 'week', 'in_progress', 0.5, '2026-12-14', '2026-12-20', 'manual')",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type) VALUES (2, 'Personal', 'week', 'todo', 0, '2026-12-14', '2026-12-20', 'manual')",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type, parent_id) VALUES (3, 'Hiring', 'week', 'done', 1, '2026-12-14', '2026-12-20', 'manual', 1)",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type, parent_id) VALUES (4, 'Offer letter', 'week', 'in_progress', 0.5, '2026-12-14', '2026-12-20', 'manual', 1)"
+    ],
+    "now": "2026-12-20T10:00:00Z",
+    "command": "targets.move",
+    "call": {
+      "request_id": "00000000-0000-4000-8000-000000000094",
+      "id": 4,
+      "parent_id": 4
+    },
+    "expect": {
+      "status": "refused",
+      "code": "unsupported",
+      "sentence": "Couldn't move it: a target cannot be nested under itself or its own sub-target.",
+      "rows": {
+        "targets": [
+          {
+            "id": 1,
+            "parent_id": null,
+            "CAST(progress * 100 AS INTEGER)": 50
+          },
+          {
+            "id": 2,
+            "parent_id": null,
+            "CAST(progress * 100 AS INTEGER)": 0
+          },
+          {
+            "id": 3,
+            "parent_id": 1,
+            "CAST(progress * 100 AS INTEGER)": 100
+          },
+          {
+            "id": 4,
+            "parent_id": 1,
+            "CAST(progress * 100 AS INTEGER)": 50
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "targets_move_workbench",
+    "seed": [
+      "INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme', '/tmp/acme-board')",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type) VALUES (1, 'Team', 'week', 'in_progress', 0.5, '2026-12-14', '2026-12-20', 'manual')",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type) VALUES (2, 'Personal', 'week', 'todo', 0, '2026-12-14', '2026-12-20', 'manual')",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type, parent_id) VALUES (3, 'Hiring', 'week', 'done', 1, '2026-12-14', '2026-12-20', 'manual', 1)",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type, parent_id) VALUES (4, 'Offer letter', 'week', 'in_progress', 0.5, '2026-12-14', '2026-12-20', 'manual', 1)",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type, project_id) VALUES (5, 'Board task', 'week', 'todo', 0, '2026-12-14', '2026-12-20', 'manual', 1)"
+    ],
+    "now": "2026-12-20T10:00:00Z",
+    "command": "targets.move",
+    "call": {
+      "request_id": "00000000-0000-4000-8000-000000000095",
+      "id": 5,
+      "parent_id": 2
+    },
+    "expect": {
+      "status": "refused",
+      "code": "unsupported",
+      "sentence": "Couldn't move it: only a personal target moves here, not a workbench one.",
+      "rows": {
+        "targets": [
+          {
+            "id": 1,
+            "parent_id": null,
+            "CAST(progress * 100 AS INTEGER)": 50
+          },
+          {
+            "id": 2,
+            "parent_id": null,
+            "CAST(progress * 100 AS INTEGER)": 0
+          },
+          {
+            "id": 3,
+            "parent_id": 1,
+            "CAST(progress * 100 AS INTEGER)": 100
+          },
+          {
+            "id": 4,
+            "parent_id": 1,
+            "CAST(progress * 100 AS INTEGER)": 50
+          },
+          {
+            "id": 5,
+            "parent_id": null,
+            "CAST(progress * 100 AS INTEGER)": 0
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "targets_move_under_workbench",
+    "seed": [
+      "INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme', '/tmp/acme-board')",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type) VALUES (1, 'Team', 'week', 'in_progress', 0.5, '2026-12-14', '2026-12-20', 'manual')",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type) VALUES (2, 'Personal', 'week', 'todo', 0, '2026-12-14', '2026-12-20', 'manual')",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type, parent_id) VALUES (3, 'Hiring', 'week', 'done', 1, '2026-12-14', '2026-12-20', 'manual', 1)",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type, parent_id) VALUES (4, 'Offer letter', 'week', 'in_progress', 0.5, '2026-12-14', '2026-12-20', 'manual', 1)",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type, project_id) VALUES (5, 'Board task', 'week', 'todo', 0, '2026-12-14', '2026-12-20', 'manual', 1)"
+    ],
+    "now": "2026-12-20T10:00:00Z",
+    "command": "targets.move",
+    "call": {
+      "request_id": "00000000-0000-4000-8000-000000000096",
+      "id": 4,
+      "parent_id": 5
+    },
+    "expect": {
+      "status": "refused",
+      "code": "unsupported",
+      "sentence": "Couldn't move it: only a personal target moves here, not a workbench one.",
+      "rows": {
+        "targets": [
+          {
+            "id": 1,
+            "parent_id": null,
+            "CAST(progress * 100 AS INTEGER)": 50
+          },
+          {
+            "id": 2,
+            "parent_id": null,
+            "CAST(progress * 100 AS INTEGER)": 0
+          },
+          {
+            "id": 3,
+            "parent_id": 1,
+            "CAST(progress * 100 AS INTEGER)": 100
+          },
+          {
+            "id": 4,
+            "parent_id": 1,
+            "CAST(progress * 100 AS INTEGER)": 50
+          },
+          {
+            "id": 5,
+            "parent_id": null,
+            "CAST(progress * 100 AS INTEGER)": 0
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "targets_move_missing",
+    "seed": [
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type) VALUES (1, 'Team', 'week', 'in_progress', 0.5, '2026-12-14', '2026-12-20', 'manual')",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type) VALUES (2, 'Personal', 'week', 'todo', 0, '2026-12-14', '2026-12-20', 'manual')",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type, parent_id) VALUES (3, 'Hiring', 'week', 'done', 1, '2026-12-14', '2026-12-20', 'manual', 1)",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type, parent_id) VALUES (4, 'Offer letter', 'week', 'in_progress', 0.5, '2026-12-14', '2026-12-20', 'manual', 1)"
+    ],
+    "now": "2026-12-20T10:00:00Z",
+    "command": "targets.move",
+    "call": {
+      "request_id": "00000000-0000-4000-8000-000000000097",
+      "id": 9,
+      "parent_id": 2
+    },
+    "expect": {
+      "status": "refused",
+      "code": "not_found",
+      "sentence": "Couldn't move it: it's no longer on the Mac.",
+      "rows": {
+        "targets": [
+          {
+            "id": 1,
+            "parent_id": null,
+            "CAST(progress * 100 AS INTEGER)": 50
+          },
+          {
+            "id": 2,
+            "parent_id": null,
+            "CAST(progress * 100 AS INTEGER)": 0
+          },
+          {
+            "id": 3,
+            "parent_id": 1,
+            "CAST(progress * 100 AS INTEGER)": 100
+          },
+          {
+            "id": 4,
+            "parent_id": 1,
+            "CAST(progress * 100 AS INTEGER)": 50
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "targets_move_missing_parent",
+    "seed": [
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type) VALUES (1, 'Team', 'week', 'in_progress', 0.5, '2026-12-14', '2026-12-20', 'manual')",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type) VALUES (2, 'Personal', 'week', 'todo', 0, '2026-12-14', '2026-12-20', 'manual')",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type, parent_id) VALUES (3, 'Hiring', 'week', 'done', 1, '2026-12-14', '2026-12-20', 'manual', 1)",
+      "INSERT INTO targets (id, text, level, status, progress, period_start, period_end, source_type, parent_id) VALUES (4, 'Offer letter', 'week', 'in_progress', 0.5, '2026-12-14', '2026-12-20', 'manual', 1)"
+    ],
+    "now": "2026-12-20T10:00:00Z",
+    "command": "targets.move",
+    "call": {
+      "request_id": "00000000-0000-4000-8000-000000000098",
+      "id": 4,
+      "parent_id": 9
+    },
+    "expect": {
+      "status": "refused",
+      "code": "not_found",
+      "sentence": "Couldn't move it: it's no longer on the Mac.",
+      "rows": {
+        "targets": [
+          {
+            "id": 1,
+            "parent_id": null,
+            "CAST(progress * 100 AS INTEGER)": 50
+          },
+          {
+            "id": 2,
+            "parent_id": null,
+            "CAST(progress * 100 AS INTEGER)": 0
+          },
+          {
+            "id": 3,
+            "parent_id": 1,
+            "CAST(progress * 100 AS INTEGER)": 100
+          },
+          {
+            "id": 4,
+            "parent_id": 1,
+            "CAST(progress * 100 AS INTEGER)": 50
+          }
+        ]
+      }
+    }
+  },
+  {
     "name": "watchman_undo_relevance",
     "seed": [
       "INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme', '/tmp/acme-board')",

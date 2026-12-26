@@ -52,8 +52,7 @@ final class WorkchatComposerTests: XCTestCase {
                        "Paste 1 file")
         XCTAssertEqual(ComposerPasteMenu.title(for: .attachFiles([]), fileCount: 3), "Paste 3 files")
         XCTAssertEqual(ComposerPasteMenu.title(for: .attachFiles([]), fileCount: 0), "Paste files")
-        XCTAssertEqual(ComposerPasteMenu.title(for: .insertText(offerAsFile: false), fileCount: 0), "Paste text")
-        XCTAssertEqual(ComposerPasteMenu.title(for: .insertText(offerAsFile: true), fileCount: 0), "Paste text")
+        XCTAssertEqual(ComposerPasteMenu.title(for: .insertText, fileCount: 0), "Paste text")
         XCTAssertEqual(ComposerPasteMenu.title(for: .attachPDF, fileCount: 0), "Paste PDF")
         XCTAssertNil(ComposerPasteMenu.title(for: nil, fileCount: 0))
         XCTAssertEqual(ComposerPasteMenu.unavailableTitle, "Paste from clipboard")
@@ -86,12 +85,12 @@ final class WorkchatComposerTests: XCTestCase {
     func testPasteMenuActionFromAdvertisedTypes() {
         XCTAssertNil(ComposerPasteMenu.action(advertised: AdvertSpy([])), "empty: nothing usable")
         XCTAssertEqual(ComposerPasteMenu.action(advertised: AdvertSpy(["public.utf8-plain-text"])),
-                       .insertText(offerAsFile: false))
+                       .insertText)
         XCTAssertEqual(ComposerPasteMenu.action(advertised: AdvertSpy(["public.png"])), .attachImage)
         XCTAssertEqual(ComposerPasteMenu.action(advertised: AdvertSpy(["com.compuserve.gif"])), .attachImage)
         XCTAssertEqual(ComposerPasteMenu.action(advertised: AdvertSpy(["com.adobe.pdf"])), .attachPDF)
         XCTAssertEqual(ComposerPasteMenu.action(advertised: AdvertSpy(["public.utf8-plain-text", "public.png"])),
-                       .insertText(offerAsFile: false), "text beside an image: the text")
+                       .insertText, "text beside an image: the text")
         XCTAssertEqual(
             ComposerPasteMenu.action(advertised: AdvertSpy(["public.utf8-plain-text", "public.url", "public.png"])),
             .attachImage, "a link beside an image (Copy Image): the image"

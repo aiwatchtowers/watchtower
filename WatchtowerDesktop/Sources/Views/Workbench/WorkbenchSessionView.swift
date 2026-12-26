@@ -21,7 +21,7 @@ struct WorkbenchSessionView: View {
             let waiting = vm.asks.stack(projectID: projectID).asks.filter { $0.sessionID == sessionID }
             let notices = vm.asks.quickNotices(projectID: projectID).filter { $0.ask.sessionID == sessionID }
             let closedList = vm.asks.drawerClosedList(projectID: projectID).flatMap { $0.sessionID == sessionID ? $0 : nil }
-            OwnerAskDrawerHost(vm: vm, ask: drawerAsk, closedList: closedList) {
+            OwnerAskDrawerHost(vm: vm, ask: drawerAsk, closedList: closedList, browser: vm.browserPanel(sessionID, projectID: projectID)) {
                 VStack(spacing: 0) {
                     if drawerAsk == nil, closedList == nil, !waiting.isEmpty || !notices.isEmpty {
                         OwnerAskBanner(asks: waiting, notices: notices, vm: vm)
@@ -165,7 +165,8 @@ struct TerminalSessionPane<NotStarted: View>: View {
                 host(center)
                 Divider()
                 HStack {
-                    Text(TerminalLaunch.exitMessage(code: code, agent: session?.kind.agent))
+                    let recorded = session.map { !center.endedUnmarked($0.id) } ?? true
+                    Text(TerminalLaunch.exitMessage(code: code, agent: session?.kind.agent, recorded: recorded))
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     // A failed resume fails again on Restart: only a new id gets out.
@@ -182,9 +183,11 @@ struct TerminalSessionPane<NotStarted: View>: View {
             case nil:
                 notStarted().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            if let session, center.extraHostRuns[session.id] != nil {
+            if let session, center.extraHostRuns[session.id] != nil || center.earlierHostRows.contains(session.id) {
                 Divider()
-                OtherHostRunBar { await center.stopLiveHostRuns(of: session.id) }
+                OtherHostRunBar(earlier: center.extraHostRuns[session.id] == nil) {
+                    await center.stopLiveHostRuns(of: session.id)
+                }
             }
         }
     }
@@ -241,6 +244,8 @@ private struct HostDisconnectedBar: View {
 /// the session's transcript and folder, so the owner can stop it. Stop
 /// leaves the shown run alone; a failure says why and keeps the bar.
 private struct OtherHostRunBar: View {
+    /// The run is in an earlier session host (#3134), not this one.
+    var earlier = false
     /// Stops the other runs; the reason when it could not.
     let stop: () async -> String?
     @State private var failure: String?
@@ -249,7 +254,8 @@ private struct OtherHostRunBar: View {
     var body: some View {
         HStack(spacing: Spacing.regular) {
             Text(failure.map { "Could not stop the other run: \($0)" }
-                ?? "Another run of this session is still running in the session host.")
+                ?? (earlier ? "This session still runs in an earlier session host."
+                    : "Another run of this session is still running in the session host."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -279,6 +285,8 @@ struct SessionLineHint: View {
     let asks: OwnerAsksViewModel?
     /// How Watchman has the session; nil over its terminal.
     var heldBy: WatchmanArmedState?
+    /// The agent's events are lost: a line left typed says to look first.
+    private var eventsLost: Bool { center.eventsLost(session.id) }
 
     var body: some View {
         let shared = center.sharedPrompts.contains(session.id)
@@ -286,7 +294,7 @@ struct SessionLineHint: View {
         if center.states[session.id] != .running {
             EmptyView()
         } else if let hint = center.answerHints[session.id] {
-            AnswerReturnHint(hint: hint, shared: shared, agent: session.kind.agent, heldBy: heldBy) {
+            AnswerReturnHint(hint: hint, shared: shared, eventsLost: eventsLost, agent: session.kind.agent, heldBy: heldBy) {
                 // A held answer's Dismiss cancels its typing: the brief lists it.
                 if hint.isHeld, let asks {
                     asks.cancelHeldAnswers(sessionID: session.id)
@@ -312,10 +320,8 @@ struct SessionLineHint: View {
         let agent = session.kind.agent
         let note = if copied {
             OwnerAsksViewModel.copiedNote
-        } else if shared {
-            OwnerAsksViewModel.sentBesideTextNote(into: agent)
         } else {
-            OwnerAsksViewModel.sentNote(into: agent)
+            OwnerAsksViewModel.pastedNote(into: agent, besideText: shared, eventsLost: eventsLost)
         }
         return heldBy.map { WatchmanArmingCopy.takeBackFirst($0, note: note) } ?? note
     }
@@ -333,6 +339,7 @@ struct SessionLineHint: View {
 private struct AnswerReturnHint: View {
     let hint: TerminalCenter.AnswerHint
     let shared: Bool
+    let eventsLost: Bool
     /// The session's agent, named in the held text.
     let agent: AgentKind?
     let heldBy: WatchmanArmedState?
@@ -361,23 +368,24 @@ private struct AnswerReturnHint: View {
         switch hint {
         case .typed: "return"
         case .copied: "doc.on.clipboard"
-        case .held, .stillHeld, .queued: "hourglass"
+        case .held, .stillHeld, .heldEventsLost, .queued: "hourglass"
         }
     }
 
     private var text: String {
         switch hint {
         case .typed, .copied: heldBy.map { WatchmanArmingCopy.takeBackFirst($0, note: note) } ?? note
-        case .held, .stillHeld, .queued: note
+        case .held, .stillHeld, .heldEventsLost, .queued: note
         }
     }
 
     private var note: String {
         switch hint {
-        case .typed: shared ? OwnerAsksViewModel.answerTypedBesideTextNote : OwnerAsksViewModel.answerTypedNote
+        case .typed: OwnerAsksViewModel.answerTypedNote(besideText: shared, eventsLost: eventsLost)
         case .copied: OwnerAsksViewModel.answerCopiedNote
         case .held: OwnerAsksViewModel.answerHeldNote(for: agent)
         case .stillHeld: OwnerAsksViewModel.answerStillHeldNote
+        case .heldEventsLost: OwnerAsksViewModel.answerEventsLostNote(for: agent)
         case .queued: OwnerAsksViewModel.answerQueuedNote
         }
     }
@@ -547,6 +555,12 @@ enum TerminalHostAttachment {
         } else if keptOff {
             container.cancelFocus()
         }
+    }
+
+    /// The terminal of `window` gives up the keyboard when it has it; a field keeps its caret.
+    @MainActor
+    static func releaseKeyboard(in window: NSWindow?) {
+        if terminalHasFocus(in: window) { window?.makeFirstResponder(nil) }
     }
 
     /// Whether the keyboard is in a session's terminal (a view inside a

@@ -189,6 +189,8 @@ func writeCodexLayout(t *testing.T, folder string) {
 	writeAt(t, folder, "sub/.codex/x.md", "a nested codex folder")
 	writeAt(t, folder, ".agents/skills/watchtower-workbench/SKILL.md", "the installed skill")
 	writeAt(t, folder, ".agents/skills/watchtower-flow/SKILL.md", "the installed preset")
+	writeAt(t, folder, ".agents/skills/watchtower-browser/SKILL.md", "the installed browser skill")
+	writeAt(t, folder, ".claude/skills/watchtower-browser/SKILL.md", "the installed browser skill, Claude's copy")
 	writeAt(t, folder, ".agents/skills/own/SKILL.md", "the owner's own skill")
 	writeAt(t, folder, ".agents/notes.md", "the owner's own note")
 	writeAt(t, folder, "docs/.codex-notes.md", "a file, not the .codex folder")

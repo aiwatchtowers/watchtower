@@ -139,17 +139,22 @@ package struct CompactionPhaseScanner: Sendable {
     package init() {}
 
     package mutating func feed(_ chunk: Data) -> [CompactionRunPhase] {
+        feedNames(chunk).compactMap(CompactionRunPhase.init(rawValue:))
+    }
+
+    /// The `phase` value of every complete `{"phase":…}` line, known or not
+    /// (`db encrypt` prints its own phase names).
+    package mutating func feedNames(_ chunk: Data) -> [String] {
         partial.append(chunk)
-        var phases: [CompactionRunPhase] = []
+        var names: [String] = []
         while let newline = partial.firstIndex(of: UInt8(ascii: "\n")) {
             let line = partial[partial.startIndex..<newline]
             partial.removeSubrange(partial.startIndex...newline)
-            if let decoded = try? JSONDecoder().decode(PhaseLine.self, from: line),
-               let phase = CompactionRunPhase(rawValue: decoded.phase) {
-                phases.append(phase)
+            if let decoded = try? JSONDecoder().decode(PhaseLine.self, from: line) {
+                names.append(decoded.phase)
             }
         }
-        return phases
+        return names
     }
 }
 

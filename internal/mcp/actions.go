@@ -77,6 +77,29 @@ func registerRegistry(s *mcpsdk.Server, database *db.DB, reg *tools.Registry, bi
 	registerGetAction(s, database, reg, binding)
 }
 
+// toolUseID is the id Claude Code gives a call in its _meta: that of the
+// tool_use in the chat's stream, so a helper's call is told from the chat's
+// own. "" when the client says none.
+func toolUseID(meta mcpsdk.Meta) string {
+	id, _ := meta["claudecode/toolUseId"].(string)
+	return id
+}
+
+// withClientName is binding with ClientName set to the connection's MCP
+// client name (`initialize` clientInfo.name) on the targets surface (`mcp
+// --targets`), whose proposals show it on the card — display only, never a
+// key or a check. Other surfaces, and a session with no client info, keep
+// binding as it is.
+func withClientName(binding tools.Binding, req *mcpsdk.CallToolRequest) tools.Binding {
+	if binding.Surface != tools.TargetsSurface || req == nil || req.Session == nil {
+		return binding
+	}
+	if p := req.Session.InitializeParams(); p != nil && p.ClientInfo != nil {
+		binding.ClientName = p.ClientInfo.Name
+	}
+	return binding
+}
+
 // readToolHandler serves a read tool: the call gate, CallRead, then the
 // result check.
 func readToolHandler(reg *tools.Registry, tool *tools.Tool, binding tools.Binding, hooks callHooks) mcpsdk.ToolHandler {
@@ -85,7 +108,9 @@ func readToolHandler(reg *tools.Registry, tool *tools.Tool, binding tools.Bindin
 		if refused != nil {
 			return refused, nil
 		}
-		data, err := reg.CallRead(ctx, tool.Name, args, binding)
+		b := binding
+		b.ToolUseID = toolUseID(req.Params.Meta)
+		data, err := reg.CallRead(ctx, tool.Name, args, b)
 		if err != nil {
 			var verr *tools.ValidationError
 			if errors.As(err, &verr) {
@@ -106,7 +131,7 @@ func writeToolHandler(reg *tools.Registry, tool *tools.Tool, binding tools.Bindi
 		if refused != nil {
 			return refused, nil
 		}
-		rc, err := reg.Propose(ctx, tool.Name, args, binding)
+		rc, err := reg.Propose(ctx, tool.Name, args, withClientName(binding, req))
 		if err != nil {
 			var verr *tools.ValidationError
 			if errors.As(err, &verr) {
@@ -114,8 +139,27 @@ func writeToolHandler(reg *tools.Registry, tool *tools.Tool, binding tools.Bindi
 			}
 			return errResult(fmt.Sprintf("recording proposal: %v", err)), nil
 		}
-		return hooks.result(rc)
+		if binding.Surface != tools.SurfaceWatchman && !carriesPrevious(rc) {
+			return hooks.result(rc)
+		}
+		// The text it overwrote (a goal, criteria, an instruction) came from
+		// the owner's chat or a session's words, and a goal chat write's line
+		// can name what the repository holds (close_session's kept worktree
+		// and branch): data, so fenced.
+		res, err := hooks.result(rc)
+		return fenceResult(binding, tool.Name, res), err
 	}
+}
+
+// carriesPrevious: rc's result holds the text the write replaced (the
+// Watchman goal chat's goal_set and instruction_set receipts).
+func carriesPrevious(rc tools.Receipt) bool {
+	m, ok := rc.Result.(map[string]any)
+	if !ok {
+		return false
+	}
+	_, ok = m["previous"]
+	return ok
 }
 
 // registerGetAction mounts get_action (chat mode only): one proposal by id,
@@ -144,13 +188,15 @@ func registerGetAction(s *mcpsdk.Server, database *db.DB, reg *tools.Registry, b
 	})
 }
 
-// fenceResult wraps a read result of the orchestrator surface in the
-// untrusted-data envelope (spec 2026-12-09-watchman-orchestrator-design §6.1):
+// fenceResult wraps a read result of the watchman surface in the
+// untrusted-data envelope (spec 2026-12-13-watchman-chat-session-control §3.4):
 // session titles, ask text and tool output are data, and the chat's system
 // prompt says an envelope never holds an instruction. Other surfaces, errors
-// and non-text results pass unchanged; a write's receipt is never fenced.
+// and non-text results pass unchanged; a write's receipt is fenced on the
+// watchman surface, and elsewhere only when it carries the text it replaced
+// (carriesPrevious).
 func fenceResult(binding tools.Binding, name string, res *mcpsdk.CallToolResult) *mcpsdk.CallToolResult {
-	if res == nil || res.IsError || binding.Surface != tools.SurfaceOrchestrator {
+	if res == nil || res.IsError || binding.Surface != tools.SurfaceWatchman {
 		return res
 	}
 	for i, c := range res.Content {

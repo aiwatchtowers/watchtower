@@ -20,9 +20,45 @@
 // not yet in the phone's slots consume it or answer HUB_NOT_VOUCHED. A hub
 // newly put into a slot gets Control{SLOT_ADDED, detail: the phone's device
 // id}, best effort: only on an open socket, dropped otherwise. No quotas (only
-// the relay's size limits, MaxRecordBytes and MaxBodyBytes) and no zone
-// access rules beyond that: every device that may write a zone
-// reads and writes every zone.
+// the relay's size limits, MaxRecordBytes and MaxBodyBytes).
+//
+// Zone access: peer zones (peer/<workspace link>) keep the relay's rules
+// (zone/peer.ts, device/ops.ts), after the vouch gate: no peer op is open to
+// an unvouched hub but delete_peer_zone, so the creator frees its zone after
+// its slot went away. Every peer op answers FORBIDDEN for a name ParseZone
+// does not read as peer/<id>. create_peer_zone, invite_peer_host,
+// join_peer_zone, remove_peer_host, demote_peer_host and delete_peer_zone
+// are hub ops (FORBIDDEN for anyone else); the zone's creator alone invites
+// (a single-use token living InviteTTL of the relay clock, at most
+// MaxOpenInvites unexpired at once — RATE_LIMITED past it), removes (never
+// itself, never a phone reader), demotes (never itself; NOT_FOUND for a
+// non-member) and deletes it; host members save, delete, run delete_by_tag
+// and add or remove phone readers (add_peer_reader: NOT_FOUND for an
+// unregistered device, FORBIDDEN for a hub; remove_peer_reader: FORBIDDEN
+// for a hub member); host members, demoted hubs and phone readers read it
+// (changes, get_download, subscribe — all of a subscribe's zones or none)
+// and hear its ZoneChanged. A hub member reads and hears it only with a
+// standing: some phone holding it in a slot pays, or stopped paying
+// (SetPaying false) less than PostExpiryReadWindow of the relay clock ago;
+// a hub no slot holds, or held only by a canned SetAccountState holder that
+// does not pay, has the relay's standing "none". After the FORBIDDEN
+// checks, a hub that does not pay gets ENTITLEMENT_INACTIVE on create,
+// invite, join, remove, demote, the reader ops, delete_by_tag, save, delete
+// and create_upload — never on delete_peer_zone nor on a read. Anyone
+// else, and everyone once the zone is deleted, gets FORBIDDEN, a whole save
+// naming it too; a deleted name is never created again. A peer zone takes
+// no attachment (create_upload: the write check, then FORBIDDEN; a save
+// naming one: NOT_FOUND for the whole save, nothing written); nor does a
+// pairing zone (the same answers). delete_by_tag checks access first, then
+// refuses a bad tag UNSPECIFIED "invalid request", spares the link's own
+// records (lease, config, applied/…, kb/…) and removes in batches of name
+// order (SetDeleteByTagBatch, CutNextDeleteByTag). Every other zone has
+// no access rules beyond the vouch gate and EnforceMailboxRead: every device
+// that may write a zone reads and writes every zone.
+//
+// Time: every answer, errors and subscribe included, carries relay_now_ms
+// from SetNow's clock, and a save stamps server_saved_at_ms with it (Put
+// does not: its records look saved by a relay before the field).
 //
 // Pushes (relay push.ts/ops.ts at the pinned commit): register_push keeps a
 // phone's token (FORBIDDEN for a non-phone, UNSPECIFIED "invalid request" for
@@ -134,12 +170,22 @@ type Server struct {
 	pairings map[string]pairing            // open pairing slots by id
 	slots    map[string][]string           // phone → the hubs (Macs) its account holds, sorted
 	paying   map[string]bool               // phone → paying; a phone not here pays
+	pushFail map[string]pushFailure        // phone → APNs refusal in its slot holder
+	expired  map[string]time.Time          // phone → when SetPaying(false) ended its payment
+	deleted  map[string]bool               // phone → its account was deleted (delete_account)
+	holds    map[string]*hold              // op → the gate its requests wait at (Hold)
 	nextSlot int
 
 	vouches     map[string]map[string]time.Time // phone → hub → when its pending vouch expires
 	vouchNonces map[string]string               // unused VOUCH nonce → the phone it was issued to
 	nextNonce   int
 	now         func() time.Time
+
+	peers    map[string]*peerZone           // peer zone → its membership
+	invites  int                            // invite tokens minted
+	answers  map[string][]*relayv1.Response // op → scripted whole answers (AnswerNext)
+	tagBatch int                            // delete_by_tag batch size (SetDeleteByTagBatch)
+	cutTag   int                            // delete_by_tag calls to cut after one batch
 
 	conns      map[string]*conn   // device → its current WebSocket
 	all        []*conn            // every WebSocket accepted (closed at cleanup)
@@ -178,8 +224,9 @@ func start(t testing.TB, inMemory bool) *Server {
 		blobs: map[string][]byte{}, attZone: map[string]string{},
 		pageLimit: 500, ready: make(chan struct{}), opSeen: make(chan struct{}),
 		kinds: map[string]relayv1.DeviceKind{}, pairings: map[string]pairing{},
-		slots: map[string][]string{}, paying: map[string]bool{}, conns: map[string]*conn{}, pending: map[string][]frame{},
+		slots: map[string][]string{}, paying: map[string]bool{}, pushFail: map[string]pushFailure{}, expired: map[string]time.Time{}, deleted: map[string]bool{}, holds: map[string]*hold{}, conns: map[string]*conn{}, pending: map[string][]frame{},
 		vouches: map[string]map[string]time.Time{}, vouchNonces: map[string]string{}, now: time.Now, dropAfter: map[string]int{}, mute: map[string]int{},
+		peers: map[string]*peerZone{}, answers: map[string][]*relayv1.Response{},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/op", s.serveOp)
@@ -230,6 +277,19 @@ func (s *Server) FailNextWith(op string, e *relayv1.Error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.fail[op] = append(s.fail[op], proto.Clone(e).(*relayv1.Error))
+}
+
+// AnswerNext makes the next call of op answer resp as it is (any result, a
+// malformed one included), before FailNext's errors and every check; the
+// relay clock is stamped on it. A socket subscribe never reads it, so op
+// "subscribe" panics.
+func (s *Server) AnswerNext(op string, resp *relayv1.Response) {
+	if op == "subscribe" {
+		panic("relaytest: AnswerNext(\"subscribe\"): a socket subscribe never reads scripted answers")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.answers[op] = append(s.answers[op], proto.Clone(resp).(*relayv1.Response))
 }
 
 // Alert is one send_alert the fake accepted.
@@ -480,14 +540,120 @@ func (s *Server) DropSockets() {
 // phone's device id} to every hub the phone holds in a slot.
 func (s *Server) SetPaying(phone string, paying bool) {
 	s.mu.Lock()
+	s.setPayingLocked(phone, paying)
+	s.mu.Unlock()
+}
+
+func (s *Server) setPayingLocked(phone string, paying bool) {
 	was := s.pays(phone)
 	s.paying[phone] = paying
+	if paying {
+		delete(s.expired, phone)
+	} else if was {
+		s.expired[phone] = s.now()
+	}
 	if was && !paying {
 		for _, mac := range s.slots[phone] {
 			s.controlLocked(mac, relayv1.ControlKind_CONTROL_KIND_ENTITLEMENT_EXPIRED, phone)
 		}
 	}
+}
+
+// hold is the gate Hold puts in front of an op.
+type hold struct {
+	open   chan struct{}
+	parked chan struct{} // closed when the first request parks
+	once   sync.Once
+}
+
+// Hold makes every request of op (over HTTPS or the WebSocket) wait before
+// it is served, until the returned release runs; Parked says when the first
+// one waits. A test that has to do something between a hub's request and its
+// answer uses it. No clock moves meanwhile: a waiting request is parked on
+// a channel. One Hold of an op at a time: a second panics.
+func (s *Server) Hold(op string) (release func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.holds[op] != nil {
+		panic("relaytest: Hold(" + op + ") while a Hold of it is active; release the first")
+	}
+	h := &hold{open: make(chan struct{}), parked: make(chan struct{})}
+	s.holds[op] = h
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.holds[op] == h {
+			delete(s.holds, op)
+			close(h.open)
+		}
+	}
+}
+
+// Parked is closed once a request of op waits at the active Hold's gate. It
+// needs no clock, so a test waits on it with a select that also has a
+// deadline. No Hold of op active: nil (blocks forever).
+func (s *Server) Parked(op string) <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if h := s.holds[op]; h != nil {
+		return h.parked
+	}
+	return nil
+}
+
+// waitHold parks the caller at op's gate while one stands; s.mu is not held.
+func (s *Server) waitHold(op string) {
+	s.mu.Lock()
+	h := s.holds[op]
 	s.mu.Unlock()
+	if h == nil {
+		return
+	}
+	h.once.Do(func() { close(h.parked) })
+	<-h.open
+}
+
+// AccountStateOf is the account state the relay answers device now.
+func (s *Server) AccountStateOf(device string) *relayv1.AccountState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.accountState(device)
+}
+
+// EndReadWindow ends the 7 days after phone's account was deleted (erase
+// step 6): its slots go and each hub that held it gets Control{SLOT_REMOVED,
+// detail: phone}, as RemoveSlot sends it. A hub left in no slot is unvouched.
+func (s *Server) EndReadWindow(phone string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, mac := range s.slots[phone] {
+		s.controlLocked(mac, relayv1.ControlKind_CONTROL_KIND_SLOT_REMOVED, phone)
+	}
+	delete(s.slots, phone)
+}
+
+// pushFailure is a phone's APNs refusal as the account state carries it.
+type pushFailure struct {
+	reason string
+	atMs   int64
+}
+
+// SetPushFailure sets the APNs refusal the account state lists for phone
+// ("" clears it); no control goes out (NotifyPushHealth sends it).
+func (s *Server) SetPushFailure(phone, reason string, atMs int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pushFail[phone] = pushFailure{reason: reason, atMs: atMs}
+}
+
+// NotifyPushHealth sends Control{PUSH_HEALTH_CHANGED} to every hub the phone
+// holds in a slot.
+func (s *Server) NotifyPushHealth(phone string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, mac := range s.slots[phone] {
+		s.controlLocked(mac, relayv1.ControlKind_CONTROL_KIND_PUSH_HEALTH_CHANGED, phone)
+	}
 }
 
 // DropAfterNext makes the next WebSocket request of op run as usual and then
@@ -593,6 +759,7 @@ func (s *Server) serveOp(w http.ResponseWriter, r *http.Request) {
 	if tok, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); found {
 		caller = deviceOfToken(tok)
 	}
+	s.waitHold(OpName(&req))
 	s.mu.Lock()
 	s.noteRequestLocked(OpName(&req), &req, body)
 	resp := s.answerLocked(caller, &req, len(body))
@@ -619,17 +786,27 @@ func (s *Server) noteRequestLocked(logged string, req *relayv1.Request, raw []by
 // then handle; s.mu is held.
 func (s *Server) answerLocked(caller string, req *relayv1.Request, size int) *relayv1.Response {
 	op := OpName(req)
+	if q := s.answers[op]; len(q) > 0 {
+		s.answers[op] = q[1:]
+		return s.stampLocked(q[0])
+	}
 	if q := s.fail[op]; len(q) > 0 {
 		s.fail[op] = q[1:]
-		return &relayv1.Response{Result: &relayv1.Response_Error{Error: q[0]}}
+		return s.stampLocked(&relayv1.Response{Result: &relayv1.Response_Error{Error: q[0]}})
 	}
 	if code, found := s.failSaveInLocked(caller, req); found {
-		return errResp(code)
+		return s.stampLocked(errResp(code))
 	}
 	if size > MaxBodyBytes || recordTooLarge(req) {
-		return errResp(relayv1.ErrorCode_ERROR_CODE_RECORD_TOO_LARGE)
+		return s.stampLocked(errResp(relayv1.ErrorCode_ERROR_CODE_RECORD_TOO_LARGE))
 	}
-	return s.handle(caller, req)
+	return s.stampLocked(s.handle(caller, req))
+}
+
+// stampLocked sets the relay's clock on resp; s.mu is held.
+func (s *Server) stampLocked(resp *relayv1.Response) *relayv1.Response {
+	resp.RelayNowMs = s.now().UnixMilli()
+	return resp
 }
 
 // handle answers one op of caller (a device id, "" before login) and queues
@@ -638,7 +815,12 @@ func (s *Server) handle(caller string, req *relayv1.Request) *relayv1.Response {
 	if s.isHub(caller) && !s.vouched(caller) && !unvouchedAllowed(req) {
 		return errResp(relayv1.ErrorCode_ERROR_CODE_HUB_NOT_VOUCHED)
 	}
+	if s.answersAccountDeleted(caller, req) {
+		return errResp(relayv1.ErrorCode_ERROR_CODE_ACCOUNT_DELETED)
+	}
 	switch op := req.GetOp().(type) {
+	case *relayv1.Request_DeleteAccount:
+		return s.deleteAccount(caller)
 	case *relayv1.Request_Challenge:
 		nonce := []byte("nonce")
 		if op.Challenge.GetPurpose() == relayv1.ChallengePurpose_CHALLENGE_PURPOSE_VOUCH {
@@ -665,11 +847,30 @@ func (s *Server) handle(caller string, req *relayv1.Request) *relayv1.Response {
 			s.saveOverride = nil
 			return &relayv1.Response{Result: &relayv1.Response_Save{Save: o}}
 		}
+		for _, it := range op.Save.GetItems() {
+			if e := s.peerWriteErr(caller, it.GetRecord().GetZone()); e != nil {
+				return e
+			}
+		}
+		// A peer or pairing zone never holds a committed attachment, so a
+		// record naming one fails the whole save, nothing written, as the
+		// relay's attachment_not_found rolls the call back.
+		for _, it := range op.Save.GetItems() {
+			if z := it.GetRecord().GetZone(); it.GetRecord().GetAttachmentId() != "" && (isPeer(z) || strings.HasPrefix(z, "pair/")) {
+				return errResp(relayv1.ErrorCode_ERROR_CODE_NOT_FOUND)
+			}
+		}
 		return s.save(caller, op.Save)
 	case *relayv1.Request_Delete:
+		if e := s.peerWriteErr(caller, op.Delete.GetZone()); e != nil {
+			return e
+		}
 		return s.del(caller, op.Delete)
 	case *relayv1.Request_Changes:
 		if s.enforceMailboxRead && !s.mailboxReadable(caller, op.Changes.GetZone()) {
+			return errResp(relayv1.ErrorCode_ERROR_CODE_FORBIDDEN)
+		}
+		if !s.peerReadable(caller, op.Changes.GetZone()) {
 			return errResp(relayv1.ErrorCode_ERROR_CODE_FORBIDDEN)
 		}
 		return s.changes(op.Changes)
@@ -704,6 +905,14 @@ func (s *Server) handle(caller string, req *relayv1.Request) *relayv1.Response {
 		}
 		return ok()
 	case *relayv1.Request_CreateUpload:
+		// The write check first (membership, then standing), then the ban:
+		// a peer zone carries only small records, never attachments.
+		if e := s.peerWriteErr(caller, op.CreateUpload.GetZone()); e != nil {
+			return e
+		}
+		if z := op.CreateUpload.GetZone(); isPeer(z) || strings.HasPrefix(z, "pair/") {
+			return errResp(relayv1.ErrorCode_ERROR_CODE_FORBIDDEN)
+		}
 		id := "att-" + strconv.Itoa(len(s.uploads)+1)
 		s.uploads = append(s.uploads, op.CreateUpload)
 		s.attZone[id] = op.CreateUpload.GetZone()
@@ -713,7 +922,7 @@ func (s *Server) handle(caller string, req *relayv1.Request) *relayv1.Response {
 		}}}
 	case *relayv1.Request_GetDownload:
 		id := op.GetDownload.GetAttachmentId()
-		if s.attZone[id] != op.GetDownload.GetZone() {
+		if s.attZone[id] != op.GetDownload.GetZone() || !s.peerReadable(caller, op.GetDownload.GetZone()) {
 			return errResp(relayv1.ErrorCode_ERROR_CODE_FORBIDDEN)
 		}
 		base := s.downloadBase
@@ -721,9 +930,43 @@ func (s *Server) handle(caller string, req *relayv1.Request) *relayv1.Response {
 			base = s.URL
 		}
 		return &relayv1.Response{Result: &relayv1.Response_Download{Download: &relayv1.Download{Url: base + "/blob/" + id + "?X-Sig=get"}}}
+	case *relayv1.Request_CreatePeerZone, *relayv1.Request_InvitePeerHost, *relayv1.Request_JoinPeerZone,
+		*relayv1.Request_RemovePeerHost, *relayv1.Request_DemotePeerHost, *relayv1.Request_AddPeerReader,
+		*relayv1.Request_RemovePeerReader, *relayv1.Request_DeletePeerZone, *relayv1.Request_DeleteByTag:
+		return s.peerOp(caller, req)
 	default:
 		return errResp(relayv1.ErrorCode_ERROR_CODE_UNSPECIFIED)
 	}
+}
+
+// answersAccountDeleted: req comes from a deleted phone (any op, a repeat of
+// delete_account included), or is the login challenge or the register of one.
+func (s *Server) answersAccountDeleted(caller string, req *relayv1.Request) bool {
+	switch op := req.GetOp().(type) {
+	case *relayv1.Request_Challenge:
+		if op.Challenge.GetPurpose() == relayv1.ChallengePurpose_CHALLENGE_PURPOSE_LOGIN && s.deleted[op.Challenge.GetDeviceId()] {
+			return true
+		}
+	case *relayv1.Request_Register:
+		if s.deleted[client.DeviceID(op.Register.GetAuthPub())] {
+			return true
+		}
+	}
+	return s.deleted[caller]
+}
+
+// deleteAccount is a phone's delete_account: its account stops paying (every
+// hub holding it gets ENTITLEMENT_EXPIRED, as at a subscription end), its
+// slots stay until EndReadWindow, and every later op of it answers
+// ACCOUNT_DELETED, a repeat of it too (answersAccountDeleted). A Mac or a hub
+// gets FORBIDDEN and nothing changes.
+func (s *Server) deleteAccount(caller string) *relayv1.Response {
+	if s.kinds[caller] != relayv1.DeviceKind_DEVICE_KIND_PHONE {
+		return errResp(relayv1.ErrorCode_ERROR_CODE_FORBIDDEN)
+	}
+	s.deleted[caller] = true
+	s.setPayingLocked(caller, false)
+	return ok()
 }
 
 // accountState is a phone's (its hubs and entitlement) or a hub's (the
@@ -750,7 +993,7 @@ func (s *Server) accountState(caller string) *relayv1.AccountState {
 	sort.Strings(phones)
 	for _, phone := range phones {
 		if slices.Contains(s.slots[phone], caller) {
-			st.Phones = append(st.Phones, &relayv1.SlotHolder{PhoneDeviceId: phone, Paying: s.pays(phone)})
+			st.Phones = append(st.Phones, &relayv1.SlotHolder{PhoneDeviceId: phone, Paying: s.pays(phone), PushFailure: s.pushFail[phone].reason, PushFailureAt: s.pushFail[phone].atMs})
 		}
 	}
 	return st
@@ -901,6 +1144,23 @@ func (s *Server) vouched(hub string) bool {
 	return false
 }
 
+// subscribeLocked adds every zone to c or none, as the relay's subscribe:
+// each peer zone must pass its read check (a member), or the whole call
+// answers FORBIDDEN; s.mu is held.
+func (s *Server) subscribeLocked(c *conn, zones []string) *relayv1.Response {
+	for _, z := range zones {
+		if kind, _, err := relayv1.ParseZone(z); isPeer(z) && (err != nil || kind != relayv1.ZonePeer || !s.peerReadable(c.device, z)) {
+			return errResp(relayv1.ErrorCode_ERROR_CODE_FORBIDDEN)
+		}
+	}
+	s.subscribed = append(s.subscribed, zones...)
+	for _, z := range zones {
+		c.zones[z] = true
+	}
+	s.lastDevice = c.device
+	return ok()
+}
+
 // unvouchedAllowed is what an unvouched hub may run (the relay's list): its
 // sign-in, its account state, subscribe, close_pairing, vouch_hub (which
 // answers a hub FORBIDDEN) and zone ops on pair/ zones only.
@@ -909,7 +1169,10 @@ func unvouchedAllowed(req *relayv1.Request) bool {
 	switch op := req.GetOp().(type) {
 	case *relayv1.Request_Challenge, *relayv1.Request_Register, *relayv1.Request_Login,
 		*relayv1.Request_GetAccountState, *relayv1.Request_Subscribe, *relayv1.Request_ClosePairing,
-		*relayv1.Request_VouchHub:
+		*relayv1.Request_VouchHub, *relayv1.Request_DeletePeerZone, *relayv1.Request_DeleteAccount:
+		// delete_peer_zone: the creator frees its peer zone even after its
+		// slot went away. delete_account: the worker refuses a hub FORBIDDEN, not
+		// HUB_NOT_VOUCHED.
 		return true
 	case *relayv1.Request_Save:
 		if len(op.Save.GetItems()) == 0 {
@@ -968,6 +1231,7 @@ func (s *Server) save(caller string, sv *relayv1.Save) *relayv1.Response {
 		z.seq++
 		stored := proto.Clone(rec).(*relayv1.Record)
 		stored.RecordSeq = z.seq
+		stored.ServerSavedAtMs = s.now().UnixMilli()
 		z.recs[rec.GetName()] = stored
 		meta := proto.Clone(stored).(*relayv1.Record)
 		meta.Envelope = nil
@@ -1149,7 +1413,7 @@ func (s *Server) liveControlLocked(device string, kind relayv1.ControlKind, deta
 // held.
 func (s *Server) zoneChangedLocked(_, zoneName string, seq uint64, rec *relayv1.Record, records []*relayv1.Record) {
 	for _, c := range s.conns {
-		if !c.closed && c.zones[zoneName] {
+		if !c.closed && c.zones[zoneName] && s.peerReadable(c.device, zoneName) {
 			c.enqueueLocked(frame{b: eventFrame(&relayv1.Event{Kind: &relayv1.Event_ZoneChanged{
 				ZoneChanged: &relayv1.ZoneChanged{Zone: zoneName, Seq: seq, Record: rec, Records: records}}})})
 		}
@@ -1169,9 +1433,10 @@ const (
 )
 
 // frameBytes is what a record of zone costs in an event (relay
-// recordFrameBytes): envelope, name, zone and attachment id, plus 32.
+// recordFrameBytes): envelope, name, zone and attachment id, plus a fixed
+// 40 per record (relay fanout.ts RECORD_OVERHEAD_BYTES).
 func frameBytes(zone string, r *relayv1.Record) int {
-	return len(r.GetEnvelope()) + len(r.GetName()) + len(zone) + len(r.GetAttachmentId()) + 32
+	return len(r.GetEnvelope()) + len(r.GetName()) + len(zone) + len(r.GetAttachmentId()) + 40
 }
 
 // changed collects one write call's changes per zone, in zone order of
@@ -1355,18 +1620,14 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 		}
 		req := fr.GetRequest()
 		op := OpName(req)
+		s.waitHold(op)
 		s.mu.Lock()
 		s.noteRequestLocked("ws:"+op, req, b)
 		var answer *relayv1.Response
 		first := false
 		if sub := req.GetSubscribe(); sub != nil {
-			s.subscribed = append(s.subscribed, sub.GetZones()...)
-			for _, z := range sub.GetZones() {
-				c.zones[z] = true
-			}
+			answer = s.stampLocked(s.subscribeLocked(c, sub.GetZones())) // an unvouched hub may subscribe too
 			first = len(s.subscribed) > 0
-			s.lastDevice = c.device
-			answer = ok() // an unvouched hub may subscribe too
 		} else {
 			// Every other op is served as over HTTPS, the vouch gate
 			// included: it holds on a socket opened while the hub was

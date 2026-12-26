@@ -21,6 +21,11 @@ func (db *DB) WatchmanArmedAncestor(targetID int64) (int64, error) {
 	return watchmanArmedAncestorOn(context.Background(), db, targetID)
 }
 
+// WatchmanArmedAncestorIn is WatchmanArmedAncestor read through q.
+func WatchmanArmedAncestorIn(ctx context.Context, q Querier, targetID int64) (int64, error) {
+	return watchmanArmedAncestorOn(ctx, q, targetID)
+}
+
 // watchmanArmedAncestorOn is WatchmanArmedAncestor read through q (a write
 // transaction re-reads it in its own snapshot). The walk has no fixed depth:
 // it carries the ids it visited (",id,id,") and stops, flagged, on the first
@@ -159,7 +164,8 @@ type WatchmanRelevanceClose struct {
 // unsure) and the verdict with closed_status and the history row the close
 // wrote. False, nothing written, when the target was taken back, the owner
 // keeps the leaf, it is no longer a leaf (a live sub-target), a todo leaf
-// got an open ask, or anything moved it since the caller read it.
+// got an open ask, it is held by a step, or anything moved it since the
+// caller read it.
 func (db *DB) CloseWatchmanLeafForRelevance(ctx context.Context, c WatchmanRelevanceClose) (bool, error) {
 	closed := false
 	err := db.WithTx(func(tx *sql.Tx) error {

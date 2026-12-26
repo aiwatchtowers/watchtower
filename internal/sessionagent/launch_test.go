@@ -100,6 +100,6 @@ func TestSessionAgent_NotFound(t *testing.T) {
 	assert.Equal(t, "codex_not_found", MustFor(agentkind.Codex).NotFoundReason())
 	assert.Equal(t, "Claude Code was not found on your login-shell PATH. Install it, or add it to PATH, then Restart.",
 		MustFor(agentkind.Claude).NotFoundMessage())
-	assert.Equal(t, "Codex was not found. Install it, or set codex_path in Watchtower's config, then try again.",
+	assert.Equal(t, "Codex was not found. Install it, or set agents.codex.path in Watchtower's config, then try again.",
 		MustFor(agentkind.Codex).NotFoundMessage())
 }

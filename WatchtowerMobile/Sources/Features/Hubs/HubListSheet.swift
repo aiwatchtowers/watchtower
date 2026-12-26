@@ -20,9 +20,9 @@ struct HubListSheet: View {
     var body: some View {
         // Online turns asleep by the clock alone.
         TimelineView(.periodic(from: .now, by: 30)) { context in
+            let items = env.hubListItems(linking.links, unreadable: linking.unreadableHubIDs, now: context.date)
             HubListSheetContent(
-                rows: env.hubListItems(linking.links, unreadable: linking.unreadableHubIDs, now: context.date)
-                    .map { HubSwitcherRowModel($0, now: context.date) },
+                rows: HubListModel.switcherItems(items).map { HubSwitcherRowModel($0, now: context.date) },
                 add: !MacsView.offersAdd(backend: env.backend) ? .hidden
                     : HubListModel.canAddMac(rows: linking.links, unreadable: linking.unreadableHubIDs) ? .on : .atLimit,
                 choose: choose
@@ -102,14 +102,16 @@ struct HubSwitcherRow: View {
 
     var body: some View {
         FlatRow(
-            icon: .symbol("laptopcomputer", tone: .secondary),
+            icon: .symbol(row.isHost ? "server.rack" : "laptopcomputer", tone: .secondary),
             title: row.name,
             titleLineLimit: 2,
             insets: EdgeInsets()
         ) {
             VStack(alignment: .leading, spacing: Spacing.tight) {
                 HStack(spacing: Spacing.compact) {
-                    Circle().fill(row.dotTone.color).frame(width: PhoneMetrics.macDot, height: PhoneMetrics.macDot)
+                    if row.showsDot {
+                        Circle().fill(row.dotTone.color).frame(width: PhoneMetrics.macDot, height: PhoneMetrics.macDot)
+                    }
                     Text(row.status)
                     if let flavor = row.flavor {
                         Text("·")
@@ -145,14 +147,14 @@ struct HubListRow: View {
 
     var body: some View {
         FlatRow(
-            icon: .symbol("laptopcomputer", tone: .secondary),
+            icon: .symbol(item.workspaceRole == .none ? "laptopcomputer" : "server.rack", tone: .secondary),
             title: item.name,
             titleLineLimit: 1,
             insets: EdgeInsets()
         ) {
             VStack(alignment: .leading, spacing: Spacing.tight) {
                 HStack(spacing: Spacing.compact) {
-                    if !item.removedByMac {
+                    if item.showsDot {
                         Circle().fill(item.dotTone.color).frame(width: PhoneMetrics.macDot, height: PhoneMetrics.macDot)
                     }
                     Text(item.statusText)
@@ -160,6 +162,9 @@ struct HubListRow: View {
                         Text("·")
                         Text(flavor)
                     }
+                }
+                if let workspace = item.workspaceLine {
+                    Text(workspace)
                 }
                 if let transport = item.transportLine {
                     Text(transport)

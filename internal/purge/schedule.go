@@ -29,6 +29,9 @@ type Actions struct {
 	Schedule []ScheduleItem
 	Cancel   []int64           // ledger ids of scheduled rows to cancel
 	Due      []db.AccountPurge // rows to run now: running ones (resume) and due scheduled ones
+	// Withheld (Apply, ApplyIf only): the lease rows the plan would
+	// schedule that the pass did not write, as its leases or allow said.
+	Withheld []ScheduleItem
 }
 
 type accountKey struct {
@@ -352,6 +355,15 @@ func parseTime(s string) (time.Time, bool) {
 // did — Schedule holds only the rows actually inserted, Cancel only the rows
 // actually cancelled — and the Due rows for Run.
 func Apply(d *db.DB, rules func(db.PurgeAccount) Rule, leases bool, now time.Time) (Actions, error) {
+	return ApplyIf(d, rules, func(ScheduleItem) bool { return leases }, now)
+}
+
+// ApplyIf is Apply with the lease rows decided one by one: allow says
+// whether a lease row the plan schedules is written (the daemon of a
+// linked host without the writer lease withholds its live accounts' until
+// the holder's access stamps are in). Every other row is written as Apply
+// writes it; the refused lease rows come back in Withheld.
+func ApplyIf(d *db.DB, rules func(db.PurgeAccount) Rule, allow func(ScheduleItem) bool, now time.Time) (Actions, error) {
 	accounts, err := d.ListPurgeAccounts()
 	if err != nil {
 		return Actions{}, err
@@ -380,7 +392,8 @@ func Apply(d *db.DB, rules func(db.PurgeAccount) Rule, leases bool, now time.Tim
 		}
 	}
 	for _, s := range plan.Schedule {
-		if s.Reason == ReasonLease && !leases {
+		if s.Reason == ReasonLease && !allow(s) {
+			done.Withheld = append(done.Withheld, s)
 			continue
 		}
 		ok, err := d.ScheduleAccountPurge(s.Source, s.AccountID, s.Reason, s.DueAt.UTC().Format(time.RFC3339))

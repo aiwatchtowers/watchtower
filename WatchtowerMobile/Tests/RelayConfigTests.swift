@@ -98,12 +98,29 @@ final class RelayConfigTests: XCTestCase {
         }
     }
 
-    func testBuildSettingsCarryTheProductAndEmptyLinks() throws {
+    func testBuildSettingsCarryTheProductAndTheLinks() throws {
         let base = try Self.read("Base.xcconfig")
         XCTAssertEqual(Self.settingLines(base, key: "WT_RELAY_PRODUCT_ID"),
                        ["WT_RELAY_PRODUCT_ID = com.aiwatchtowers.watchtower.relay.monthly"])
-        XCTAssertEqual(Self.settingLines(base, key: "WT_TERMS_URL"), ["WT_TERMS_URL ="])
-        XCTAssertEqual(Self.settingLines(base, key: "WT_PRIVACY_URL"), ["WT_PRIVACY_URL ="])
+        // Guideline 3.1.2: the paywall links both. The `$()` keeps an xcconfig from reading `//` as a comment;
+        // the expanded value must still pass RelayConfig.url, or the link would hide.
+        let links = [("WT_TERMS_URL", "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/"),
+                     ("WT_PRIVACY_URL", "https://aiwatchtowers.com/privacy/")]
+        for (key, expanded) in links {
+            let raw = expanded.replacingOccurrences(of: "https://", with: "https:/$()/")
+            XCTAssertEqual(Self.settingLines(base, key: key), ["\(key) = \(raw)"], key)
+            XCTAssertEqual(RelayConfig.url(expanded)?.absoluteString, expanded, key)
+        }
+        // No configuration (Release included) overrides them back to empty.
+        for config in ["Debug", "Release"] {
+            for (key, _) in links {
+                XCTAssertNil(try Self.configSetting("WatchtowerMobile", config: config, key: key), "\(config) \(key)")
+            }
+        }
+        // The built app (this test's host) carries the expanded links: the `$()` trick and no include overrides them.
+        let built = RelayConfig.from(bundle: .main)
+        XCTAssertEqual(built.termsURL?.absoluteString, links[0].1)
+        XCTAssertEqual(built.privacyURL?.absoluteString, links[1].1)
         let info = try Self.read("Info.plist")
         for (key, setting) in [("WTRelayProductID", "WT_RELAY_PRODUCT_ID"), ("WTTermsURL", "WT_TERMS_URL"),
                                ("WTPrivacyURL", "WT_PRIVACY_URL")] {

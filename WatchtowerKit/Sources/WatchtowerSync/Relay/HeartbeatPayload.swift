@@ -49,6 +49,11 @@ public struct HeartbeatPayload: Codable, Equatable, Sendable {
     /// Whether background AI runs on the hub's Mac (#1886); nil from an older hub and for a value this build does
     /// not know.
     public let backgroundAI: BackgroundAIStatus?
+    /// Why the always-on host needs the owner (AOH Task 26: `llm_route_refused`, `reseeding`, …); nil when none and
+    /// from a hub with no always-on link. Kept as the hub wrote it: the phone maps the values it knows.
+    public let aohReason: String?
+    /// The hub's finished always-on link (AOH Task 31); nil with none and from an older hub.
+    public let aohLink: HeartbeatAOHLink?
 
     /// Whether the phone offers recording: on unless the hub says `off` (an older hub, an absent key and an
     /// unknown value read as on).
@@ -82,6 +87,8 @@ public struct HeartbeatPayload: Codable, Equatable, Sendable {
         case capabilities
         case stuckSince
         case backgroundAI = "backgroundAi"
+        case aohReason
+        case aohLink
     }
 
     public init(
@@ -101,7 +108,9 @@ public struct HeartbeatPayload: Codable, Equatable, Sendable {
         capabilities: HeartbeatCapabilities? = nil,
         stuckSince: Date? = nil,
         backgroundAI: BackgroundAIStatus? = nil,
-        dataUpdatedAt: Date? = nil
+        dataUpdatedAt: Date? = nil,
+        aohReason: String? = nil,
+        aohLink: HeartbeatAOHLink? = nil
     ) {
         self.updatedAt = updatedAt
         self.dataUpdatedAt = dataUpdatedAt ?? updatedAt
@@ -120,6 +129,8 @@ public struct HeartbeatPayload: Codable, Equatable, Sendable {
         self.capabilities = capabilities
         self.stuckSince = stuckSince
         self.backgroundAI = backgroundAI
+        self.aohReason = aohReason
+        self.aohLink = aohLink
     }
 
     public init(from decoder: Decoder) throws {
@@ -142,6 +153,38 @@ public struct HeartbeatPayload: Codable, Equatable, Sendable {
         stuckSince = try c.decodeIfPresent(Date.self, forKey: .stuckSince)
         // A value a newer hub adds reads as absent, never as a failed heartbeat.
         backgroundAI = (try? c.decodeIfPresent(String.self, forKey: .backgroundAI)).flatMap(BackgroundAIStatus.init(rawValue:))
+        aohReason = try? c.decodeIfPresent(String.self, forKey: .aohReason)
+        // A damaged or partial link reads as none: the hub then shows alone, never a failed heartbeat.
+        aohLink = try? c.decodeIfPresent(HeartbeatAOHLink.self, forKey: .aohLink)
+    }
+}
+
+/// The heartbeat's `aoh_link` (AOH Task 31): what the phone pairs two of its hubs into one workspace by. `hostID`
+/// and `peerHostID` are the link's host ids — the ids the peer zone's lease names its holder and last writer by —
+/// not the heartbeat's `hub_id`.
+public struct HeartbeatAOHLink: Codable, Equatable, Sendable {
+    public enum Role: String, Codable, Equatable, Sendable {
+        case primary
+        case aoh
+    }
+
+    public let workspaceLinkID: String
+    public let role: Role
+    public let hostID: String
+    public let peerHostID: String
+
+    enum CodingKeys: String, CodingKey {
+        case workspaceLinkID = "workspaceLinkId"
+        case role
+        case hostID = "hostId"
+        case peerHostID = "peerHostId"
+    }
+
+    public init(workspaceLinkID: String, role: Role, hostID: String, peerHostID: String) {
+        self.workspaceLinkID = workspaceLinkID
+        self.role = role
+        self.hostID = hostID
+        self.peerHostID = peerHostID
     }
 }
 
@@ -176,6 +219,18 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
     /// Allow always on a chat's built-in call card (#2595): "on" from a hub whose `chat_action_answer` and
     /// `inbox.act` take `always`; absent from an older hub, whose phone offers only Allow and Deny.
     public let builtinAlways: String?
+    /// The hub's `inbox.act` honours the phone's `press_id` (#3277): "on" while the Inbox is on; absent from an older
+    /// hub, whose phone does not resend a press under the same id.
+    public let pressIDs: String?
+    /// The hub sends the first-load hint in the phone's heartbeat copy (#3549): "on"; absent from an older hub, which
+    /// never sends one.
+    public let firstLoad: String?
+
+    /// The hub sends the first-load hint.
+    public var firstLoadOn: Bool { firstLoad == "on" }
+
+    /// The hub dedupes Inbox presses by `press_id`.
+    public var pressIDsOn: Bool { pressIDs == "on" }
 
     /// The hub takes Allow always.
     public var builtinAlwaysOn: Bool { builtinAlways == "on" }
@@ -189,6 +244,20 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
     /// `chatReason` as a typed value; nil while absent.
     public var chatOffReason: ChatOffReason? { chatReason.map(ChatOffReason.init(rawValue:)) }
 
+    // convertFromSnakeCase maps "press_ids" -> "pressIds", so the CodingKey stringValue must be that to round-trip.
+    enum CodingKeys: String, CodingKey {
+        case recordings
+        case chat
+        case chatReason
+        case inbox
+        case inboxReason
+        case chatActions
+        case inboxTune
+        case builtinAlways
+        case pressIDs = "pressIds"
+        case firstLoad
+    }
+
     public init(
         recordings: String? = nil,
         chat: String? = nil,
@@ -197,7 +266,9 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
         inboxReason: String? = nil,
         chatActions: String? = nil,
         inboxTune: String? = nil,
-        builtinAlways: String? = nil
+        builtinAlways: String? = nil,
+        pressIDs: String? = nil,
+        firstLoad: String? = nil
     ) {
         self.recordings = recordings
         self.chat = chat
@@ -207,6 +278,8 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
         self.chatActions = chatActions
         self.inboxTune = inboxTune
         self.builtinAlways = builtinAlways
+        self.pressIDs = pressIDs
+        self.firstLoad = firstLoad
     }
 }
 

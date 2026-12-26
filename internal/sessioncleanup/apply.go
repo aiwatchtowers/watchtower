@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"watchtower/internal/db"
@@ -78,8 +79,11 @@ type Result struct {
 	// (--no-size, or the walk ran over): RemovedBytes is then a lower bound.
 	RemovedBytesKnown bool   `json:"removed_bytes_known"`
 	Summary           string `json:"summary"`
-	ResultSaved       bool   `json:"result_saved"`
-	ResultError       string `json:"result_error"`
+	// Stopped is what became of each process the owner confirmed
+	// (Request.StopProcesses); absent when none was.
+	Stopped     []StoppedProcess `json:"stopped,omitempty"`
+	ResultSaved bool             `json:"result_saved"`
+	ResultError string           `json:"result_error"`
 }
 
 // Apply evaluates the request afresh and removes what is eligible now and,
@@ -135,6 +139,11 @@ func Apply(ctx context.Context, d Deps, r Request, only []string) (Result, error
 	// Undo an unlock an interrupted apply left (#2402 §3), under the
 	// repository locks taken above, before any fact is loaded.
 	restored := restoreScope(ctx, d, r)
+	if len(r.StopProcesses) > 0 && !r.NoTerminate {
+		if res.Stopped, r, err = stopConfirmed(ctx, d, r); err != nil {
+			return res, err
+		}
+	}
 	parts, err := evaluationBuilders(ctx, d, r)
 	if err != nil {
 		return res, err
@@ -164,6 +173,7 @@ func Apply(ctx context.Context, d Deps, r Request, only []string) (Result, error
 	if len(parts) > 1 {
 		res.Items = dropForeignNotInPlan(res.Items)
 	}
+	settleRefused(res.Stopped, res.Items)
 	res.RemovedBytes, res.RemovedBytesKnown = removedBytes(res.Items)
 	res.Summary = Summarize(res.Items)
 	a.save(ctx, &res) // a session's apply has one part; a sweep saves nothing
@@ -455,11 +465,16 @@ type applier struct {
 	// evidence is the plan's observed.evidence: which worktrees showed a
 	// branch was the session's (§2a, §2b, §2c).
 	evidence map[string][]string
+	// caches is the evaluation's cache set of a worktree (builder.cacheSet):
+	// where the prune looks for cache folders. Each folder found is checked
+	// again against the fresh builder's set right before it goes.
+	caches func(worktree) CacheSet
 }
 
 func newApplier(b *builder, p Plan, only []string) *applier {
 	a := &applier{deps: b.deps, req: b.req, git: b.repo.git, folder: b.repo.folder, items: p.Items,
-		tips: map[string]string{}, self: b.self, walked: b.walked, report: b.report, evidence: b.seen.evidence}
+		tips: map[string]string{}, self: b.self, walked: b.walked, report: b.report, evidence: b.seen.evidence,
+		caches: b.cacheSet}
 	a.req.NoSize, a.req.Observer, a.req.recheck = true, nil, true
 	for _, br := range b.repo.branches {
 		a.tips[br.Name] = br.Sha
@@ -630,6 +645,18 @@ func (a *applier) fresh(ctx context.Context) (*builder, error) {
 		return nil, fmt.Errorf("re-checking: %w", err)
 	}
 	r := a.req
+	// A worktree this apply removed is listed no more, but its branch
+	// follows its owner's mode (branchMode): that owner's settings are read
+	// too, or the branch would fall back to leave (#2987 fix round 1).
+	// Only a worktree this applier removed: a not_in_plan placeholder (a
+	// worktree of another repository the owner named) is no business of
+	// this repository's re-check (fix round 2).
+	r.settingsRoots = nil
+	for _, w := range a.items {
+		if w.Kind == KindWorktree && w.Done {
+			r.settingsRoots = append(r.settingsRoots, strings.TrimPrefix(w.Key, "worktree:"))
+		}
+	}
 	if r.liveNow != nil {
 		live, err := r.liveNow(ctx)
 		if err != nil {
@@ -752,13 +779,20 @@ func (a *applier) recheckWorktree(ctx context.Context, it *Item, root string, wa
 			return nil, false
 		}
 		ev := b.evaluateWorktree(ctx, w)
+		if ev.Reason == ReasonCleanupSetting {
+			// The mode no longer lets an automatic apply remove (spec
+			// §3.1): this step and the rest stop; the next pass runs
+			// under the new setting.
+			a.fail(it, errSettingChanged)
+			return nil, false
+		}
 		if ev.Action != ActionRemove {
 			keepItem(it, ev.Reason, ev.Detail)
 			return nil, false
 		}
 		// The repository pass took the worktree for being idle: right
 		// before the removal it still must be (#2402 §2).
-		if admin := b.repo.adminDirs[root]; walk && a.req.repoPass && (admin == "" || !isIdle(ctx, a.deps, root, admin)) {
+		if admin := b.repo.adminDirs[root]; walk && a.req.repoPass && (admin == "" || !isIdle(ctx, a.deps, b.cacheSet(w), root, admin)) {
 			keepItem(it, reasonNotIdle, "active again since the pass chose it")
 			return nil, false
 		}
@@ -787,7 +821,7 @@ func (a *applier) clearOrphans(ctx context.Context, it *Item, root string) bool 
 	if !ok {
 		return false
 	}
-	orphans, _ := OrphansIn(b.procs, []string{root}, a.self)
+	orphans, _ := a.req.orphansIn(b.procs, root, a.self)
 	if len(orphans) == 0 {
 		a.markGone(root, b.procs)
 		return true
@@ -814,7 +848,7 @@ func (a *applier) recheckClear(ctx context.Context, it *Item, root, prefix strin
 	if !ok {
 		return nil, false
 	}
-	if orphans, _ := OrphansIn(b.procs, []string{root}, a.self); len(orphans) > 0 {
+	if orphans, _ := a.req.orphansIn(b.procs, root, a.self); len(orphans) > 0 {
 		keepItem(it, ReasonProcessRunning, prefix+procText(orphans[0]))
 		return nil, false
 	}
@@ -825,7 +859,7 @@ func (a *applier) recheckClear(ctx context.Context, it *Item, root, prefix strin
 // awaitExit re-runs the process scan alone each poll step until no orphan
 // of root is left (true) or the grace runs out (kept, false).
 func (a *applier) awaitExit(ctx context.Context, it *Item, root string) bool {
-	deadline := time.Now().Add(a.grace())
+	deadline := time.Now().Add(a.deps.grace())
 	for {
 		if !a.pause(ctx, it) {
 			return false
@@ -835,7 +869,7 @@ func (a *applier) awaitExit(ctx context.Context, it *Item, root string) bool {
 			a.fail(it, fmt.Errorf("re-scanning processes: %w", err))
 			return false
 		}
-		orphans, _ := OrphansIn(procs, []string{root}, a.self)
+		orphans, _ := a.req.orphansIn(procs, root, a.self)
 		if len(orphans) == 0 {
 			return true
 		}
@@ -846,9 +880,9 @@ func (a *applier) awaitExit(ctx context.Context, it *Item, root string) bool {
 	}
 }
 
-func (a *applier) grace() time.Duration {
-	if a.deps.OrphanGrace > 0 {
-		return a.deps.OrphanGrace
+func (d Deps) grace() time.Duration {
+	if d.OrphanGrace > 0 {
+		return d.OrphanGrace
 	}
 	return defaultOrphanGrace
 }
@@ -878,7 +912,7 @@ func (a *applier) terminate(it *Item, orphans []Proc) bool {
 		}
 	}
 	for _, p := range orphans {
-		if err := a.deps.Procs.Terminate(p); err != nil && !errors.Is(err, errPidReused) {
+		if err := a.deps.Procs.Terminate(p, syscall.SIGTERM); err != nil && !errors.Is(err, errPidReused) {
 			a.find(procKey(p)).Error = err.Error()
 			keepItem(it, ReasonProcessRunning, "stopping "+procText(p)+": "+err.Error())
 			return false
@@ -1071,7 +1105,19 @@ func (a *applier) recheckBranch(ctx context.Context, it *Item) (string, bool) {
 			b.checkedOutIn[w.Branch], b.checkedOutStaying[w.Branch] = w.Root, w.Root
 		}
 	}
+	// A branch whose worktree this apply removed follows that worktree's
+	// mode, as it did in the plan (branchMode).
+	b.removedRoots = map[string]string{}
+	for _, w := range a.items {
+		if w.Kind == KindWorktree && w.Branch != "" {
+			b.removedRoots[w.Branch] = strings.TrimPrefix(w.Key, "worktree:")
+		}
+	}
 	ev := b.evaluateBranch(ctx, branchRef{Name: it.Name, Sha: tip})
+	if ev.Reason == ReasonCleanupSetting {
+		a.fail(it, errSettingChanged) // as recheckWorktree
+		return "", false
+	}
 	if ev.Action != ActionRemove {
 		keepItem(it, ev.Reason, ev.Detail)
 		return "", false

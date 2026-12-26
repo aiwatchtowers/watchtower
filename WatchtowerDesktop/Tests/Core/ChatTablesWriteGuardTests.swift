@@ -65,6 +65,8 @@ final class ChatTablesWriteGuardTests: XCTestCase {
             #"try db.execute(sql: "insert or replace into chat_queued_drafts (k) VALUES (?)")"#,
             #"try db.execute(sql: "INSERT OR IGNORE INTO chat_turn_leases (a) VALUES (1)")"#,
             #"try db.execute(sql: "REPLACE INTO chat_artifacts (a) VALUES (1)")"#,
+            #"try db.execute(sql: "UPDATE chat_turn_helpers SET status = 'done'")"#,
+            #"try db.execute(sql: "INSERT INTO chat_turn_helper_events (helper_id) VALUES (1)")"#,
             "try db.execute(sql: \"\"\"\n    UPDATE\n    chat_conversations SET pinned = 1\n    \"\"\")",
             #"try db.execute(sql: "delete from chat_project_sources WHERE id = ?")"#,
             "try ChatConversation(id: 1).insert(db)",

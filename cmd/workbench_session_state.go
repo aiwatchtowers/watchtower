@@ -210,7 +210,7 @@ func reportStateHookError(stderr io.Writer, err error) {
 		case errors.As(e, &cwd):
 			fmt.Fprintf(stderr, "watchtower: %v\n", cwd)
 		default:
-			fmt.Fprintf(stderr, "watchtower: session state not recorded: %v\n", e)
+			fmt.Fprintf(stderr, "watchtower: session state not recorded: %s\n", hookErrorText(e))
 		}
 	}
 }
@@ -281,7 +281,7 @@ func recordHookAgentState(h harness.Harness, stdin io.Reader, stderr io.Writer, 
 	default:
 		err = recordAgentEvent(database, rowID, workbenchID, in, agentStateWrite{state: state, at: at, turn: turn})
 	}
-	recordSessionLedger(database, stderr, rowID, workbenchID, in.SessionID, in.Cwd, at, turn.lock)
+	recordSessionLedger(database, stderr, rowID, workbenchID, h.ID(), in.SessionID, in.Cwd, at, turn.lock)
 	return err
 }
 
@@ -304,10 +304,10 @@ func recordSubagentToolRun(database *db.DB, rowID, workbenchID int64, in hookEve
 // §6.3) other than SessionStart and Stop, which its brief and its drift
 // check serve. For Codex that is UserPromptSubmit, PermissionRequest,
 // PostToolUse, SubagentStart, SubagentStop and Interrupt (the owner's Esc,
-// ending the turn as a Stop does, with no drift check); Codex has no
-// Notification or StopFailure, so a payload naming one records nothing (a
-// hook never sets a codex row's agent_failed_at: `workbench session-probe`
-// reads a failed turn from the rollout, board #959).
+// ending the turn as a Stop does, with no drift check), and Copilot adds
+// Notification, OpenCode StopFailure; Codex has neither, so a payload naming
+// one records nothing (a hook never sets a codex row's agent_failed_at:
+// `workbench session-probe` reads a failed turn from the rollout, board #959).
 func launchStateEvent(h harness.Harness, event string) bool {
 	return event != "SessionStart" && event != "Stop" && slices.Contains(h.Caps().Session.StateEvents, event)
 }
@@ -323,15 +323,128 @@ func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stderr io.Writ
 		}
 	}()
 	at := hookNow()
-	row, in, ok := readCodexHook(h, stdin, stderr, "session state not recorded", sessionStateInputWait,
-		sessionStateStdinLimit, openHookDB)
+	plugin, reported := h.Caps().HookPlugin, false
+	row, in, ok := readLaunchHookLook(h, stdin, stderr, "session state not recorded", sessionStateInputWait,
+		sessionStateStdinLimit, openHookDB, func(database *db.DB, row db.TerminalSession) {
+			if plugin {
+				cwd, err := database.TerminalAgentCwd(row.ID)
+				reported = err == nil && !cwd.At.IsZero() // unread: record it (again)
+			}
+		})
 	if !ok {
 		return
 	}
+	row = followRouteThread(stderr, row, in, at, os.Getenv, openHookDB)
 	if launchStateEvent(h, in.Event) {
 		noteForeignCodexSession(stderr, row, in.SessionID, in.Event)
 	}
-	reportStateHookError(stderr, recordCodexHookState(h, stderr, row, in, at))
+	err := recordCodexHookState(h, stderr, row, in, at)
+	if plugin && !reported {
+		err = errors.Join(err, recordHookPluginHeartbeat(row, in, at))
+	}
+	reportStateHookError(stderr, err)
+}
+
+// recordHookPluginLost records that the plugin of the row's own session no
+// longer hears the agent (db.MarkHookPluginLost). The plugin sends the hook
+// again after an error.
+func recordHookPluginLost(row db.TerminalSession, in hookEvent, at time.Time) error {
+	if in.SessionID == "" || in.SessionID != row.AgentSessionID.String {
+		return nil
+	}
+	database, err := openHookDB()
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	if err := database.SetBusyTimeout(sessionRecordBusyTimeout); err != nil {
+		return err
+	}
+	return database.MarkHookPluginLost(row.ID, row.WorkbenchID.Int64, in.SessionID, at)
+}
+
+// openHeartbeatDB is a variable so a test can count the opens.
+var openHeartbeatDB = openHookDB
+
+// recordHookPluginHeartbeat records that the session's plugin is there
+// (db.RecordHookPluginHeartbeat), from any state hook of the row's own
+// session, its state-less hello included, that says the plugin's pre-tool
+// guard is registered. A state write that carried the folder has already set
+// it. Another session's hook says nothing.
+func recordHookPluginHeartbeat(row db.TerminalSession, in hookEvent, at time.Time) error {
+	if !in.ToolGuard || in.SessionID == "" || in.SessionID != row.AgentSessionID.String {
+		return nil
+	}
+	database, err := openHeartbeatDB()
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	if err := database.SetBusyTimeout(sessionRecordBusyTimeout); err != nil {
+		return err
+	}
+	return database.RecordHookPluginHeartbeat(row.ID, row.WorkbenchID.Int64, in.SessionID, at, hookPath(in.Cwd))
+}
+
+// launchHookCwd is the folder a state write of a launch-hook agent carries.
+// The write stamps agent_cwd_at with it, a HookPlugin agent's heartbeat: a
+// hook of a plugin without its pre-tool guard carries none.
+func launchHookCwd(row db.TerminalSession, in hookEvent, event, agentID string) string {
+	if agentkind.Kind(row.Kind).HookPlugin() && !in.ToolGuard {
+		return ""
+	}
+	return hookCwd(event, agentID, in.Cwd)
+}
+
+// promptRouteWait bounds a prompt's ask for the route thread, the dial
+// included. A prompt comes after the screen shows its thread, so the relay
+// has already registered it; only the session host's taking that
+// registration (codex-run's local dial) may still be under way. A SessionStart
+// waits the whole registerRouteWait instead: it runs before the relay sees
+// the thread's reply. The short bound keeps a prompt whose thread the route
+// never shows (a nested codex under the same run, a relay that ended) from
+// paying a full second on each prompt; one that misses the take, under heavy
+// load, leaves the row where it was, and the next prompt asks again.
+const promptRouteWait = 300 * time.Millisecond
+
+// followRouteThread moves row onto a main-thread UserPromptSubmit's
+// session when that session is the thread codex-run's relay registered: an
+// in-screen /resume runs no SessionStart, so the resumed thread's first
+// prompt is where the row learns it (spec 2026-12-21 P32). The move is the
+// SessionStart's onto the route thread, through the same path (a startup of
+// that id): the id, the run's mark, the transcript path, the watch clear.
+// The host is asked only when the row stores another id (askRouteThread
+// compares first). The run's mark is stamped 1 ms before the prompt's at
+// (stamps are milliseconds, a newer state needs a later one), so the
+// prompt's working lands on the moved row. The row is returned as stored after the move; unchanged
+// when nothing moves, and on a failure (one stderr line, the hook goes on).
+func followRouteThread(stderr io.Writer, row db.TerminalSession, in hookEvent, at time.Time,
+	getenv func(string) string, open func() (*db.DB, error)) db.TerminalSession {
+	if in.Event != "UserPromptSubmit" || in.AgentID != "" {
+		return row
+	}
+	thread := askRouteThread(stderr, "session state", row, in.SessionID, promptRouteWait, getenv)
+	if thread == "" || thread != in.SessionID {
+		return row
+	}
+	start := in
+	start.Source = "startup"
+	database, err := open()
+	if err != nil {
+		fmt.Fprintf(stderr, "watchtower: session state: row not moved to the resumed thread: %s\n", hookErrorText(err))
+		return row
+	}
+	defer database.Close()
+	if err := applyLaunchSessionStart(database, row, start, thread, at.Add(-time.Millisecond)); err != nil {
+		fmt.Fprintf(stderr, "watchtower: session state: row not moved to the resumed thread: %v\n", err)
+		return row
+	}
+	moved, err := sessionagent.LoadSession(database, row.ID)
+	if err != nil {
+		fmt.Fprintf(stderr, "watchtower: session state: moved row not read again: %v\n", err)
+		return row
+	}
+	return *moved
 }
 
 // recordCodexHookState records a Codex state event of row's session (spec
@@ -342,8 +455,12 @@ func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stderr io.Writ
 // the transcript turn order is not needed. An event of another session (a
 // foreign id, or a row with no id yet: spec I6) writes nothing. After the
 // state write comes the session's worktree ledger, as for Claude Code. Every
-// event clears the row's watch issue (spec 2026-11-05 §3.5).
+// event clears the row's watch issue (spec 2026-11-05 §3.5), except the one
+// that says a plugin lost its events: it sets one.
 func recordCodexHookState(h harness.Harness, stderr io.Writer, row db.TerminalSession, in hookEvent, at time.Time) error {
+	if in.StateLost {
+		return recordHookPluginLost(row, in, at)
+	}
 	if !launchStateEvent(h, in.Event) || in.SessionID == "" || in.SessionID != row.AgentSessionID.String ||
 		(in.AgentTurnEvent() && in.AgentID == "") {
 		return nil
@@ -354,9 +471,15 @@ func recordCodexHookState(h harness.Harness, stderr io.Writer, row db.TerminalSe
 	}
 	defer database.Close()
 	rowID, workbenchID := row.ID, row.WorkbenchID.Int64
-	state, _ := agentStateFor(in.Event, "")
+	// Codex sends no Notification; Copilot's names its type, and a type
+	// with no state (anything but permission_prompt, elicitation_dialog or
+	// idle_prompt) records nothing.
+	state, known := agentStateFor(in.Event, in.NotificationType)
+	if in.Event == "Notification" && !known {
+		return nil
+	}
 	turn, subagentToolRun := toolRunTurnOf(in)
-	turn.cwd = hookCwd(in.Event, in.AgentID, in.Cwd)
+	turn.cwd = launchHookCwd(row, in, in.Event, in.AgentID)
 	turn.transcriptPath = ""
 	if in.Event == "PermissionRequest" {
 		turn.codexPermissionRequest = true
@@ -377,11 +500,12 @@ func recordCodexHookState(h harness.Harness, stderr io.Writer, row db.TerminalSe
 		err = recordAgentEvent(database, rowID, workbenchID, in, agentStateWrite{state: state, at: at, turn: turn})
 	}
 	// Any hook event of the row's session says the agent is heard again: a
-	// not-watched mark goes and the session host's watch re-arms (§3.5).
+	// not-watched mark goes and the session host's watch re-arms (§3.5). The
+	// mark of a plugin that lost its events stays (db.ClearAgentWatchIssue).
 	if _, clearErr := database.ClearAgentWatchIssue(rowID); clearErr != nil {
 		err = errors.Join(err, clearErr)
 	}
-	recordSessionLedger(database, stderr, rowID, workbenchID, in.SessionID, in.Cwd, at, turn.lock)
+	recordSessionLedger(database, stderr, rowID, workbenchID, h.ID(), in.SessionID, in.Cwd, at, turn.lock)
 	return err
 }
 
@@ -414,7 +538,7 @@ func recordCodexPrompt(database *db.DB, rowID, workbenchID int64, in hookEvent, 
 // (codexBackgroundCount) and its SubagentStart records the turn only.
 func recordAgentTurn(database *db.DB, rowID, workbenchID int64, in hookEvent, at time.Time, agent agentkind.Kind,
 	lock hookLockWait) error {
-	if !terminal.IsSessionID(in.SessionID) {
+	if !harness.ValidSessionID(harness.ID(agent), in.SessionID) {
 		return fmt.Errorf("the hook input carries no session id (%q)", briefClip(in.SessionID, 40))
 	}
 	start := in.Event == "SubagentStart"
@@ -485,7 +609,10 @@ type hookTurn struct {
 	// approval" (board #988, ask #525): only a tool that ran — PostToolUse
 	// or PostToolUseFailure — says the dialog was answered.
 	notOverApproval bool
-	stop            bool // the sync Stop hook
+	// orFromApproval: onlyFrom also admits a stored `approval`
+	// (db.AgentOrder.OrFromApproval).
+	orFromApproval bool
+	stop           bool // the sync Stop hook
 	// interrupt marks a main-thread tool the owner interrupted: its
 	// `waiting` also ends the turn (board #1019, writeAgentState).
 	interrupt                 bool
@@ -695,7 +822,8 @@ func recordAgentStateOver(database *db.DB, row *db.TerminalSession, workbenchID 
 			reportErr = writeBackgroundReport(database, rowID, workbenchID, sessionID, at, nil, nil, turn.lock)
 		}
 		return errors.Join(reportErr, recordCwdAlone(database, row.ID, workbenchID, sessionID, turn.cwd, at, turn.lock))
-	case onlyFrom != "" && row.AgentState.String != onlyFrom,
+	case onlyFrom != "" && row.AgentState.String != onlyFrom &&
+		!(turn.orFromApproval && row.AgentState.String == agentStateApproval),
 		turn.notOverApproval && row.AgentState.String == agentStateApproval,
 		!row.AgentStateAt.IsZero() && !at.After(row.AgentStateAt) && !stopEndsToolRun(row, turn):
 		return recordCwdAlone(database, row.ID, workbenchID, sessionID, turn.cwd, at, turn.lock)
@@ -709,7 +837,7 @@ func recordAgentStateOver(database *db.DB, row *db.TerminalSession, workbenchID 
 func writeAgentState(database *db.DB, row *db.TerminalSession, workbenchID int64, sessionID, state, onlyFrom string,
 	failure *db.AgentFailure, prompt bool, at time.Time, turn hookTurn) error {
 	order := db.AgentOrder{Stop: turn.stop, Background: turn.background, Shells: turn.shells, KeepShells: turn.idle, Cwd: turn.cwd, NotOverApproval: turn.notOverApproval,
-		ToolRun: turn.toolRun, Interrupt: turn.interrupt, ApprovalTurnID: turn.approvalTurnID, FailedApproval: turn.failedApproval}
+		OrFromApproval: turn.orFromApproval, ToolRun: turn.toolRun, Interrupt: turn.interrupt, ApprovalTurnID: turn.approvalTurnID, FailedApproval: turn.failedApproval}
 	var noteErr error
 	if turn.toolRun || turn.interrupt {
 		order.SeenTurnEnd = row.TurnEnd
@@ -869,19 +997,28 @@ func stopEndsToolRun(row *db.TerminalSession, turn hookTurn) bool {
 // `claude -p` the agent starts inherits the env var but has its own session
 // id, and must not move the row. nil, nil when the row is gone (deleted while
 // its terminal ran) or belongs to another workbench, kind or conversation;
-// a codex row with no id yet matches no conversation (spec I6).
+// a codex row with no id yet matches no conversation (spec I6). An id that is
+// no session id at all — neither a UUID nor, for the row's agent, its own
+// format — is an error.
 func hookSessionRow(database *db.DB, rowID, workbenchID int64, sessionID string) (*db.TerminalSession, error) {
-	if !terminal.IsSessionID(sessionID) {
-		return nil, fmt.Errorf("the hook input carries no session id (%q)", briefClip(sessionID, 40))
+	noID := func() error {
+		return fmt.Errorf("the hook input carries no session id (%q)", briefClip(sessionID, 40))
 	}
 	row, err := database.GetTerminalSession(rowID)
 	if errors.Is(err, db.ErrTerminalSessionNotFound) {
+		if !slices.ContainsFunc(harness.All(), func(h harness.Harness) bool { return harness.ValidSessionID(h.ID(), sessionID) }) {
+			return nil, noID()
+		}
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if row.WorkbenchID.Int64 != workbenchID || !agentkind.IsAgent(row.Kind) || row.AgentSessionID.String != sessionID {
+	own := harness.ValidSessionID(harness.ID(row.Kind), sessionID)
+	if !own && !terminal.IsSessionID(sessionID) {
+		return nil, noID()
+	}
+	if !own || row.WorkbenchID.Int64 != workbenchID || !agentkind.IsAgent(row.Kind) || row.AgentSessionID.String != sessionID {
 		return nil, nil
 	}
 	return row, nil

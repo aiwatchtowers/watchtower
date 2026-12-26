@@ -157,6 +157,48 @@ final class SharedAlertWiringTests: XCTestCase {
         XCTAssertTrue(posted.requests.isEmpty, "off posts nothing, and turning it on does not post what came while off")
     }
 
+    private func notice(_ key: String) -> WorkAlertPayload {
+        WorkAlertPayload(
+            event: .notice, key: key, workbenchID: 0, workbenchName: "", sessionID: nil, askID: nil, requestID: nil,
+            title: "Briefing", body: "Your briefing is ready", quick: false,
+            kindID: "briefing.ready", category: "briefing", deeplink: "tab:inbox")
+    }
+
+    func testNoticePostedOnSharedHub() async throws {
+        let transport = InMemoryCloudTransport()
+        let posted = Posted()
+        let env = try await session(transport: transport, route: .cloudKit(.shared(ownerName: "_owner")), posted: posted)
+        keepWorkAlerts(env.deviceSettings)
+        env.deviceSettings.workAlerts = true
+        _ = await env.refresh(.pull)
+
+        try await publish(notice("ntc-briefing-1"), id: "ntc-briefing-1", into: transport)
+        _ = await env.refresh(.pull)
+        XCTAssertEqual(posted.requests.map(\.identifier), [SharedAlertPoster.identifier(hubID: hubID, key: "ntc-briefing-1")])
+        let content = try XCTUnwrap(posted.requests.first?.content)
+        XCTAssertEqual(content.threadIdentifier, "notice-briefing")
+        XCTAssertEqual(content.title, "Briefing")
+        XCTAssertEqual(
+            AlertDestination.destination(userInfo: content.userInfo), .notice(hubID: hubID, deeplink: "tab:inbox"),
+            "a tap routes as a push's")
+    }
+
+    func testNoticeNotPostedWhenSwitchOff() async throws {
+        let transport = InMemoryCloudTransport()
+        let posted = Posted()
+        let env = try await session(transport: transport, route: .cloudKit(.shared(ownerName: "_owner")), posted: posted)
+        keepWorkAlerts(env.deviceSettings)
+        env.deviceSettings.workAlerts = true
+        _ = await env.refresh(.pull)
+
+        env.deviceSettings.workAlerts = false
+        try await publish(notice("ntc-briefing-1"), id: "ntc-briefing-1", into: transport)
+        _ = await env.refresh(.pull)
+        env.deviceSettings.workAlerts = true
+        _ = await env.refresh(.pull)
+        XCTAssertTrue(posted.requests.isEmpty, "off posts no notice, and turning it on does not post what came while off")
+    }
+
     func testAPrivateHubPostsNothingLocally() async throws {
         let transport = InMemoryCloudTransport()
         try await publish(payload("ask-42", ask: 42), id: "42", into: transport)

@@ -155,6 +155,10 @@ package enum SessionStatePresentation {
     /// does not know reads as `unreadable`.
     package static func watchIssueHelp(for state: State) -> String? {
         guard let issue = state.watchIssue else { return nil }
+        // No next prompt brings a lost stream back, only a new run does.
+        if issue == "lost" {
+            return "Watchtower lost this agent's events, so it can't tell what the agent is doing. Start the session again."
+        }
         let reason = switch issue {
         case "missing": "Watchtower can't find this session's log."
         case "permission": "Watchtower isn't allowed to read this session's log."

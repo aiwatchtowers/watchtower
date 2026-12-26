@@ -7,7 +7,7 @@ extension PlanUsageCenter {
         var errors: [PlanUsageProvider: PlansOperationError] = [:]
         for provider in PlanUsageProvider.allCases { errors[provider] = providerError(provider) }
         let loading = Set(PlanUsageProvider.allCases.filter { !loadedProviders.contains($0) })
-        return PlansScreenPresentation(claude: status, codex: codexStatus, errors: errors,
+        return PlansScreenPresentation(statuses: snapshots, errors: errors,
                                        refreshing: refreshingProviders.union(loading),
                                        now: presentationNow, enabled: featureEnabled)
     }

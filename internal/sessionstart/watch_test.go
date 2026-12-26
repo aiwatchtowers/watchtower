@@ -23,7 +23,7 @@ func (w *world) codexDeps() Deps {
 	writeScript(w.t, codexBin, "printf ran > '"+w.stub+"/codex.'\"$"+SessionRowEnv+"\"\nexec cat > /dev/null\n")
 	d := w.deps()
 	d.DefaultAgent = func() agentkind.Kind { return agentkind.Codex }
-	d.CodexArgs = func(context.Context, int64) (devpack.LaunchArgs, error) {
+	d.LaunchArgs = func(context.Context, agentkind.Kind, int64) (devpack.LaunchArgs, error) {
 		return devpack.LaunchArgs{Binary: codexBin}, nil
 	}
 	return d

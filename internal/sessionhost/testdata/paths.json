@@ -4,6 +4,17 @@
     {"bundle_id": "com.watchtower.desktop", "temp_dir": "/var/folders/xx/T", "want": "/var/folders/xx/T/watchtower-sh-0e9113c5.sock"},
     {"bundle_id": "com.example.app", "temp_dir": "/tmp", "want": "/tmp/watchtower-sh-8a464e05.sock"}
   ],
+  "host_dir": [
+    {"user_temp": "/var/folders/xx/T/", "tmpdir": "", "want": "/var/folders/xx/T/"},
+    {"user_temp": "/var/folders/xx/T/", "tmpdir": "/custom/tmp/", "want": "/var/folders/xx/T/"},
+    {"user_temp": "", "tmpdir": "/custom/tmp/", "want": "/tmp"}
+  ],
+  "legacy": [
+    {"bundle_id": "com.watchtower.desktop", "primary": "/var/folders/xx/T/watchtower-sh-0e9113c5.sock", "process_temp": "/var/folders/xx/T/", "want": ["/tmp/watchtower-sh-0e9113c5.sock"]},
+    {"bundle_id": "com.watchtower.desktop", "primary": "/var/folders/xx/T/watchtower-sh-0e9113c5.sock", "process_temp": "/tmp", "want": ["/tmp/watchtower-sh-0e9113c5.sock"]},
+    {"bundle_id": "com.watchtower.desktop", "primary": "/var/folders/xx/T/watchtower-sh-0e9113c5.sock", "process_temp": "/custom/tmp/", "want": ["/tmp/watchtower-sh-0e9113c5.sock", "/custom/tmp/watchtower-sh-0e9113c5.sock"]},
+    {"bundle_id": "com.watchtower.desktop", "primary": "/tmp/watchtower-sh-0e9113c5.sock", "process_temp": "/tmp/", "want": []}
+  ],
   "scope": [
     {"db_path": "/wt-fixture/acme/watchtower.db", "want": "c7c13c98dbd3bd43"},
     {"db_path": "/wt-fixture/acme/./watchtower.db", "want": "c7c13c98dbd3bd43"},

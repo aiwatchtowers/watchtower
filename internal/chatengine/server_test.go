@@ -2,6 +2,7 @@ package chatengine
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -330,9 +331,9 @@ func TestServer_OversizeLineRefused(t *testing.T) {
 	// Exactly MaxRequestBytes is read (and refused only as bad JSON).
 	c = dialSocket(t, path)
 	c.hello()
-	line = line[:MaxRequestBytes+1]
-	line[len(line)-1] = '\n'
-	go func() { _, _ = c.conn.Write(line) }()
+	// A buffer of its own: the first connection's Write may still be reading line.
+	atCap := append(bytes.Clone(line[:MaxRequestBytes]), '\n')
+	go func() { _, _ = c.conn.Write(atCap) }()
 	f = c.mustNext()
 	require.NotNil(t, f.Error)
 	assert.Equal(t, "invalid", f.Error.Code)

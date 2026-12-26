@@ -143,6 +143,24 @@ final class LinkRoutePolicyTests: XCTestCase {
         readGate.open()
     }
 
+    /// The Deleted card's read (#3349): a caller whose bound runs out reads "unknown" (nil), not "no subscription";
+    /// StoreKit's own answer comes through as it is, a definite none included.
+    func testTheAnswerIsUnknownOnATimeoutAndStoreKitsOwnOtherwise() async {
+        let readGate = Gate()
+        let shared = SharedEntitlementRead(clock: FakeLinkClock(now: now)) {
+            await readGate.wait()
+            return false
+        }
+        let timedOut = await shared.answer {}
+        XCTAssertEqual(timedOut, .unknown, "a read that did not answer in time is unknown")
+        let late = Task { await shared.answer { await Gate().wait() } }
+        readGate.open()
+        let none = await late.value
+        XCTAssertEqual(none, .inactive, "StoreKit's definite none")
+        let held = await SharedEntitlementRead(clock: FakeLinkClock(now: now)) { true }.answer { await Gate().wait() }
+        XCTAssertEqual(held, .active)
+    }
+
     /// A caller already cancelled starts no read (review round 3).
     func testAnAlreadyCancelledCallerStartsNoRead() async {
         let shared = SharedEntitlementRead(clock: FakeLinkClock(now: now)) { true }
@@ -248,10 +266,14 @@ final class LinkRoutePolicyTests: XCTestCase {
         XCTAssertTrue(oldCancelled.value, "the replaced read's task was cancelled")
     }
 
-    func testAnUnknownPayingAnswerWithAnEntitlementIsRelayUnreachable() async {
-        for answer in [Result<Bool, HostedRelayPairing.Refusal>.failure(.unreachable), .failure(.attestationBackoff(until: now))] {
-            let (route, _, entitlementAsked) = await decide(code(.cloudKit), relay: available, entitled: true, paying: answer)
-            XCTAssertEqual(route, .refuse(.relayUnreachable), "\(answer)")
+    func testAnUnknownPayingAnswerWithAnEntitlementIsRefusedWithItsReason() async {
+        for (refusal, failure) in [
+            (HostedRelayPairing.Refusal.unreachable, LinkFailure.relayUnreachable), (.attestationBackoff(until: now), .relayNotVerified)
+        ] {
+            let (route, _, entitlementAsked) = await decide(
+                code(.cloudKit), relay: available, entitled: true, paying: .failure(refusal)
+            )
+            XCTAssertEqual(route, .refuse(failure), "\(refusal)")
             XCTAssertEqual(entitlementAsked, 1)
         }
     }
@@ -365,14 +387,25 @@ final class LinkRoutePolicyTests: XCTestCase {
         XCTAssertEqual(route, .refuse(.updateApp))
     }
 
-    func testAnUnknownPayingAnswerIsRelayUnreachableNeverICloud() async {
-        for answer in [
-            Result<Bool, HostedRelayPairing.Refusal>.failure(.unreachable),
-            .failure(.attestationBackoff(until: now)),
-            .failure(.slotsFull(macs: []))
+    func testAnUnknownPayingAnswerIsRefusedWithItsReasonNeverICloud() async {
+        for (refusal, failure) in [
+            (HostedRelayPairing.Refusal.unreachable, LinkFailure.relayUnreachable),
+            (.attestationBackoff(until: now), .relayNotVerified),
+            (.slotsFull(macs: []), .relayFailed)
         ] {
-            let (route, _) = await decide(code(.relay), relay: available, paying: answer)
-            XCTAssertEqual(route, .refuse(.relayUnreachable), "\(answer)")
+            let (route, _) = await decide(code(.relay), relay: available, paying: .failure(refusal))
+            XCTAssertEqual(route, .refuse(failure), "\(refusal)")
+        }
+    }
+
+    /// #3529: an answer the pairing does not map, and a phone that failed before the call, are not "unreachable".
+    func testAnUnmappedAccountErrorIsRelayFailed() async {
+        for error in [HostedRelayError.server(code: .forbidden, retryAfter: nil), RelayRegistrationFailed(refusal: nil)] as [any Error] {
+            let answer = await LinkRoutePolicy.account { throw error }
+            let route = await LinkRoutePolicy.route(
+                code(.relay), relay: available, entitled: { false }, iCloudUsable: { true }, account: { answer }
+            )
+            XCTAssertEqual(route, .refuse(.relayFailed), "\(error)")
         }
     }
 
@@ -393,7 +426,8 @@ final class LinkRoutePolicyTests: XCTestCase {
 
     func testNoRelayFailureOffersLinkOverICloud() {
         let failures: [LinkFailure] = [
-            .needsRelay(macName: "build-box"), .relayUnreachable, .macOnRelay(macName: "Work Mac"), .macNotOnRelay(macName: "build-box")
+            .needsRelay(macName: "build-box"), .relayUnreachable, .relayNotVerified, .relayFailed, .macOnRelay(macName: "Work Mac"),
+            .macNotOnRelay(macName: "build-box")
         ]
         for failure in failures {
             XCTAssertTrue(failure.offersScan || failure.retryTitle != nil, "\(failure)")

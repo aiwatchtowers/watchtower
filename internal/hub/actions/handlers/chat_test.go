@@ -97,6 +97,13 @@ type chatEnv struct {
 // with the chat grant (on by default) and permissions.
 func newChatEnv(t *testing.T, server bool) *chatEnv {
 	t.Helper()
+	return newChatEnvHolder(t, server, nil)
+}
+
+// newChatEnvHolder is newChatEnv on a tower whose writer-lease probe is
+// holder (nil: no lease check, an unlinked install).
+func newChatEnvHolder(t *testing.T, server bool, holder func() bool) *chatEnv {
+	t.Helper()
 	e := &env{t: t, db: db.OpenTestDB(t), port: newFakePort(), disp: actions.NewDispatcher()}
 	st, err := state.Open(t.TempDir())
 	if err != nil {
@@ -139,7 +146,7 @@ func newChatEnv(t *testing.T, server bool) *chatEnv {
 	chatstore.RegisterCommands(&towerCommands)
 	e.h = Register(e.disp, Deps{
 		DB: e.db, Store: st, Sessions: e.port, ServerHost: server, Clock: func() time.Time { return c.now },
-		Tower: tower.New(e.db, tower.Options{Registry: &towerCommands, Now: func() time.Time { return c.now }}),
+		Tower: tower.New(e.db, tower.Options{Registry: &towerCommands, Holder: holder, Now: func() time.Time { return c.now }}),
 		Chat: &ChatDeps{
 			Available: func() (bool, string) { return c.on, c.reason },
 			Engine:    c.runner, Requests: c.requests, Tools: c.reg, FilesDir: c.files, Tune: c.tune,

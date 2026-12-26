@@ -30,10 +30,12 @@ import (
 	"watchtower/internal/digest"
 	"watchtower/internal/gmail"
 	"watchtower/internal/guide"
+	"watchtower/internal/harness/copilot"
 	"watchtower/internal/historybackfill"
 	"watchtower/internal/ideas"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/memory"
+	"watchtower/internal/providers"
 	watchtowerslack "watchtower/internal/slack"
 	"watchtower/internal/sync"
 )
@@ -568,6 +570,23 @@ func TestHistoryBackfill_SlackRollupLockContentionIsHold(t *testing.T) {
 	assert.NoError(t, backfillErr(nil))
 }
 
+// installationFault is a harness module's failure that hits every call alike,
+// as the daemon's bounded generator returns it: here a call with no workspace
+// to put the private home in.
+func installationFault(t *testing.T) error {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "copilot")
+	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nexit 1\n"), 0o700))
+	cfg := &config.Config{Agents: map[string]config.AgentConfig{"copilot": {Path: bin}}}
+	gen := digest.WithCallTimeout(copilot.NewGenerator("", "", cfg), time.Minute)
+	_, _, _, err := gen.Generate(context.Background(), "s", "u", "")
+	require.ErrorIs(t, err, copilot.ErrIsolationUnavailable)
+	var failure *providers.Failure
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, providers.Capability, failure.Category)
+	return err
+}
+
 // #580: transport-level failures map to the runner's hold (retried, no
 // strike); errors about the chunk's data pass through as a strike, and a
 // chunk failure mixing both is a strike.
@@ -578,7 +597,14 @@ func TestHistoryBackfill_TransientErrorsAreHolds(t *testing.T) {
 	parse := errors.New("parsing ideas.digest_email JSON: unexpected end")
 	busy := busyErr(t)
 
+	// As the generator's decorator passes it on: no transport marker, and no
+	// stored wait for a provider without plan numbers.
+	_, _, _, quotaErr := digest.WithCallTimeout(errGenerator{providers.WithFailure("opencode", providers.Quota, errors.New("free usage limit reached"))},
+		time.Minute).Generate(context.Background(), "s", "u", "")
+	require.NotErrorIs(t, quotaErr, digest.ErrAICall)
+
 	holds := map[string]error{
+		"spent limit":     fmt.Errorf("drain: %w", quotaErr),
 		"ai transport":    fmt.Errorf("drain: %w", aiErr),
 		"timeout":         fmt.Errorf("x: %w", context.DeadlineExceeded),
 		"dial":            fmt.Errorf("listing: %w", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("no route to host")}),
@@ -593,6 +619,7 @@ func TestHistoryBackfill_TransientErrorsAreHolds(t *testing.T) {
 		"gmail quota 403": &gmail.StatusError{Op: "gmail GET /users/me/messages", Code: 403, Body: `{"error":{"errors":[{"reason":"userRateLimitExceeded"}]}}`},
 		"refresh 502":     fmt.Errorf("token refresh on 401: %w", &gmail.StatusError{Op: "token refresh failed", Code: 502}),
 		"chunk all ai":    &digest.ChunkErrors{Msg: "2 channel(s) failed", Errs: []error{aiErr, fmt.Errorf("x: %w", context.DeadlineExceeded)}},
+		"no private home": fmt.Errorf("drain: %w", installationFault(t)),
 		"already a hold":  fmt.Errorf("x: %w", historybackfill.ErrHold),
 	}
 	for name, err := range holds {
@@ -606,6 +633,7 @@ func TestHistoryBackfill_TransientErrorsAreHolds(t *testing.T) {
 		"gmail 400":       &gmail.StatusError{Op: "gmail GET /users/me/messages", Code: 400},
 		"gmail plain 403": &gmail.StatusError{Op: "gmail GET /users/me/messages", Code: 403, Body: `{"error":{"errors":[{"reason":"forbidden"}]}}`},
 		"chunk mixed":     &digest.ChunkErrors{Msg: "2 channel(s) failed", Errs: []error{aiErr, parse}},
+		"limit and parse": &digest.ChunkErrors{Msg: "2 channel(s) failed", Errs: []error{quotaErr, parse}},
 	}
 	for name, err := range strikes {
 		assert.Equal(t, err, backfillErr(err), name)

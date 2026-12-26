@@ -2,7 +2,9 @@ package ai
 
 import (
 	"context"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -121,6 +123,19 @@ func TestQuery_StreamJSONWithoutSandboxRefused(t *testing.T) {
 	assert.ErrorIs(t, got, ErrStreamJSONNoSandbox)
 }
 
+// TestQuery_ConcurrentQueriesWithoutFilesDoNotRace: a Client shared by
+// concurrent queries that hand no files never writes userBlocks (run with
+// -race).
+func TestQuery_ConcurrentQueriesWithoutFilesDoNotRace(t *testing.T) {
+	cl := NewClient("m", "", "")
+	cl.claudeCmd = writeReapedMockClaude(t, "exit 1")
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() { _, _ = drain(cl.Query(context.Background(), "", "hi", "")) })
+	}
+	wg.Wait()
+}
+
 // writeReapedMockClaude is writeMockClaude whose process group (the stub
 // leads it: ConfigureChild) is killed when the test ends, with a bounded
 // wait for it to go: a stub left blocked on its input never outlives its
@@ -131,6 +146,14 @@ func writeReapedMockClaude(t *testing.T, script string) string {
 	pidFile := filepath.Join(dir, "pid")
 	path := filepath.Join(dir, "claude")
 	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho $$ > '"+pidFile+"'\n"+script), 0o755))
+	reapGroup(t, pidFile)
+	return path
+}
+
+// reapGroup kills the process group whose id a stub writes to pidFile when
+// the test ends, with a bounded wait for it to go.
+func reapGroup(t *testing.T, pidFile string) {
+	t.Helper()
 	t.Cleanup(func() {
 		raw, err := os.ReadFile(pidFile)
 		if err != nil {
@@ -149,7 +172,6 @@ func writeReapedMockClaude(t *testing.T, script string) string {
 		}
 		t.Errorf("stub process group %d survived its test", pid)
 	})
-	return path
 }
 
 // runGatedQuery runs cl.Query to its end under a deadline (a hung stub
@@ -209,6 +231,188 @@ sleep 60
 	text, err := runGatedQuery(t, cl, "hi")
 	require.NoError(t, err)
 	assert.Contains(t, text, "done")
+}
+
+// heldOutputStub is a stream-json CLI that prints lines and exits on the
+// cut's SIGINT, while a descendant in a process group of its own holds its
+// stdout and stderr: killing the CLI's group never ends the output, so what
+// ends the read is always os/exec closing the pipe, WaitDelay after the
+// cancel. The descendant is in its group, its id recorded, before the first
+// line is printed.
+func heldOutputStub(t *testing.T, lines ...string) string {
+	t.Helper()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 is needed to hold the output from a group of its own")
+	}
+	pidFile := filepath.Join(t.TempDir(), "holder")
+	reapHolder(t, pidFile)
+	return writeReapedMockClaude(t, `read -r msg
+python3 -c 'import os, time
+pid = os.fork()
+if pid == 0:
+    time.sleep(60)
+    os._exit(0)
+with open("`+pidFile+`.tmp", "w") as f:
+    f.write(str(pid))
+os.rename("`+pidFile+`.tmp", "`+pidFile+`")
+os.setpgid(pid, pid)' || exit 3
+printf '%s\n' '`+strings.Join(lines, "' '")+`'
+exec sleep 60
+`)
+}
+
+// reapHolder ends the descendant of heldOutputStub, whose pid the stub
+// records before the descendant leaves the stub's own group (which the
+// stub's reaper kills): until then no file means no group of its own. It is
+// the stub's child, re-parented to init once the stub dies, so the test
+// cannot Wait for it; the cleanup kills its pid and group until the pid no
+// longer exists, within a bound.
+func reapHolder(t *testing.T, pidFile string) {
+	t.Helper()
+	t.Cleanup(func() {
+		raw, err := os.ReadFile(pidFile)
+		if err != nil {
+			return // never recorded: still in the stub's group, which is reaped
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+		if err != nil || pid <= 1 {
+			return
+		}
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			if syscall.Kill(pid, 0) == syscall.ESRCH {
+				return
+			}
+		}
+		t.Errorf("holder process %d survived its test", pid)
+	})
+}
+
+const (
+	stubDoneText    = `{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}`
+	stubDoneResult  = `{"type":"result","subtype":"success","result":"done","session_id":"s1"}`
+	stubErrorResult = `{"type":"result","subtype":"error_during_execution","is_error":true,"result":"it broke","session_id":"s1"}`
+)
+
+// setStreamDrainGrace replaces the drain bound for one test.
+func setStreamDrainGrace(t *testing.T, d time.Duration) {
+	t.Helper()
+	prev := streamDrainGrace
+	streamDrainGrace = d
+	t.Cleanup(func() { streamDrainGrace = prev })
+}
+
+// The drain bound's cut can end the output by os/exec closing the pipe
+// under the read instead of by EOF: the result read before it stands, on
+// both gated paths.
+func TestQuery_GatedResultSurvivesTheCutClosingThePipe(t *testing.T) {
+	setStreamDrainGrace(t, 10*time.Millisecond)
+	setGroupKillGrace(t, 50*time.Millisecond)
+	cl := gatedChatClient(t, "")
+	cl.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: unwrapped})
+	cl.claudeCmd = heldOutputStub(t, stubDoneText, stubDoneResult)
+	text, err := runGatedQuery(t, cl, "hi")
+	require.NoError(t, err)
+	assert.Contains(t, text, "done")
+}
+
+func TestQuerySync_GatedResultSurvivesTheCutClosingThePipe(t *testing.T) {
+	setStreamDrainGrace(t, 10*time.Millisecond)
+	setGroupKillGrace(t, 50*time.Millisecond)
+	cl := gatedChatClient(t, "")
+	cl.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: unwrapped})
+	cl.claudeCmd = heldOutputStub(t, stubDoneText, stubDoneResult)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	text, _, err := cl.QuerySync(ctx, "sys", "hi", "")
+	require.NoError(t, err)
+	assert.Equal(t, "done", text)
+}
+
+// A result that is itself an error, cut the same way, fails with claude's
+// own message.
+func TestQuery_GatedErrorResultSurvivesTheCutClosingThePipe(t *testing.T) {
+	setStreamDrainGrace(t, 10*time.Millisecond)
+	setGroupKillGrace(t, 50*time.Millisecond)
+	cl := gatedChatClient(t, "")
+	cl.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: unwrapped})
+	cl.claudeCmd = heldOutputStub(t, stubErrorResult)
+	_, err := runGatedQuery(t, cl, "hi")
+	require.ErrorContains(t, err, "claude returned error (subtype=error_during_execution)")
+	assert.NotErrorIs(t, err, os.ErrClosed)
+}
+
+// A pipe closed under the read still fails the run when it is the caller's
+// cancel that ended it: before any result, after a result the drain bound
+// has not cut yet, and when that bound fires after the cancel.
+func TestQuery_GatedClosedPipeAfterACancelStillFails(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		lines []string
+		drain time.Duration
+		grace time.Duration
+	}{
+		{"no result", []string{stubDoneText}, time.Hour, 50 * time.Millisecond},
+		{"result, not cut", []string{stubDoneText, stubDoneResult}, time.Hour, 50 * time.Millisecond},
+		// The cut fires 50 ms after the result, before or after the cancel
+		// as the machine happens to run; either way the close comes a grace
+		// later, and the grace is far longer than any stall that would put
+		// the cancel after it.
+		{"result, cancelled and then cut", []string{stubDoneText, stubDoneResult}, 50 * time.Millisecond, 5 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setStreamDrainGrace(t, tc.drain)
+			setGroupKillGrace(t, tc.grace)
+			cl := gatedChatClient(t, "")
+			cl.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: unwrapped})
+			cl.claudeCmd = heldOutputStub(t, tc.lines...)
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			textCh, errCh, sidCh := cl.Query(ctx, "sys", "hi", "")
+			<-textCh
+			if len(tc.lines) > 1 {
+				<-sidCh // the result was read
+			}
+			cancel()
+			for range textCh {
+			}
+			err := <-errCh
+			require.ErrorIs(t, err, context.Canceled)
+			assert.ErrorIs(t, err, os.ErrClosed, "the read ended by the closed pipe")
+		})
+	}
+}
+
+// closedByCut needs all of it: a result, the drain bound's cut, a live
+// caller and the closed pipe's own error.
+func TestTurnEnd_ClosedByCutIsNarrow(t *testing.T) {
+	closed := &os.PathError{Op: "read", Path: "|0", Err: os.ErrClosed}
+	result := &streamEvent{Type: "result"}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		cut  bool
+		err  error
+		last *streamEvent
+		want bool
+	}{
+		{"cut after its result", context.Background(), true, closed, result, true},
+		{"no result", context.Background(), true, closed, nil, false},
+		{"not cut", context.Background(), false, closed, result, false},
+		{"cancelled by the caller", cancelled, true, closed, result, false},
+		{"another read error", context.Background(), true, syscall.EIO, result, false},
+		{"no error", context.Background(), true, nil, result, false},
+	} {
+		end := &turnEnd{}
+		end.cut.Store(tc.cut)
+		assert.Equal(t, tc.want, end.closedByCut(tc.ctx, tc.err, tc.last), tc.name)
+		// outputEnded adds EOF, whatever the cut and the result.
+		assert.Equal(t, tc.want, end.outputEnded(tc.ctx, tc.err, tc.last), tc.name)
+		assert.True(t, end.outputEnded(tc.ctx, io.EOF, tc.last), tc.name+": EOF")
+	}
 }
 
 // The same on the synchronous gated path (QuerySync's stream-json run).
@@ -331,5 +535,78 @@ func TestChildEnviron_GatedChatKeepsTheStartFolder(t *testing.T) {
 		c.SetStreamJSONInput(true)
 		c.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: passWrap})
 		assert.Contains(t, c.childEnviron(), claude.KeepStartFolderEnv, "SetChildEnv=%v", set)
+	}
+}
+
+// TestChildEnviron_GatedChatDropsCDPATH (#2874 T2 round 2): the Bash gate
+// places the folder after a leading `cd` itself, so a gated run's shell must
+// not search an inherited CDPATH for it; a run without the gate keeps it.
+func TestChildEnviron_GatedChatDropsCDPATH(t *testing.T) {
+	SetChatBuiltinsForTest(t, true)
+	t.Setenv("CDPATH", t.TempDir())
+	lastCDPATH := func(env []string) string {
+		got := ""
+		for _, e := range env {
+			if strings.HasPrefix(e, "CDPATH=") {
+				got = e
+			}
+		}
+		return got
+	}
+	plain := NewClient("m", "", "claude")
+	assert.NotEmpty(t, lastCDPATH(plain.childEnviron()))
+	for _, set := range []bool{false, true} {
+		c := NewClient("m", "", "claude")
+		if set {
+			c.SetChildEnv([]string{"A=1", "CDPATH=" + t.TempDir()})
+		}
+		c.SetStreamJSONInput(true)
+		c.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: passWrap})
+		assert.Empty(t, lastCDPATH(c.childEnviron()), "SetChildEnv=%v", set)
+	}
+}
+
+// #2874 review round 5: a gated chat child gets only absolute PATH entries
+// and an empty GREP_OPTIONS; an ungated child keeps the rich PATH as is.
+func TestChildEnviron_GatedChatAbsolutePATHAndNoGrepOptions(t *testing.T) {
+	SetChatBuiltinsForTest(t, true)
+	claude.SetRichPATHForTest(t, ".:/usr/bin:node_modules/.bin:/bin")
+	for _, v := range claude.GatedChildEnvDrop {
+		t.Setenv(v, "x")
+	}
+	last := func(env []string, key string) string {
+		got := ""
+		for _, e := range env {
+			if strings.HasPrefix(e, key+"=") {
+				got = e
+			}
+		}
+		return got
+	}
+	t.Setenv("GIT_OPTIONAL_LOCKS", "1")
+	plain := NewClient("m", "", "claude")
+	assert.Equal(t, "PATH=.:/usr/bin:node_modules/.bin:/bin", last(plain.childEnviron(), "PATH"))
+	assert.Equal(t, "GIT_OPTIONAL_LOCKS=1", last(plain.childEnviron(), "GIT_OPTIONAL_LOCKS"))
+	assert.Equal(t, "MAGIC=x", last(plain.childEnviron(), "MAGIC"))
+	for _, set := range []bool{false, true} {
+		c := NewClient("m", "", "claude")
+		if set {
+			c.SetChildEnv([]string{"A=1", "GREP_OPTIONS=-r", "MAGIC=magic", "POSIXLY_CORRECT=1", "CDPATH=/x", "PATH=.",
+				"GIT_OPTIONAL_LOCKS=1"})
+		}
+		c.SetStreamJSONInput(true)
+		c.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: passWrap})
+		env := c.childEnviron()
+		assert.Equal(t, "PATH=/usr/bin:/bin", last(env, "PATH"), "SetChildEnv=%v", set)
+		for _, v := range []string{"CDPATH", "GREP_OPTIONS", "MAGIC", "POSIXLY_CORRECT"} {
+			assert.Empty(t, last(env, v), "SetChildEnv=%v: child env has %s", set, v)
+		}
+		var locks []string
+		for _, e := range env {
+			if strings.HasPrefix(e, "GIT_OPTIONAL_LOCKS=") {
+				locks = append(locks, e)
+			}
+		}
+		assert.Equal(t, []string{"GIT_OPTIONAL_LOCKS=0"}, locks, "SetChildEnv=%v", set)
 	}
 }

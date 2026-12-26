@@ -51,6 +51,15 @@ public actor HostedRelaySession {
     private var order: [ObjectIdentifier] = []
     private(set) var connection: HostedRelayConnection?
     private var opening = false
+    /// `end()` ran: no socket opens again.
+    private var ended = false
+    /// The ending of the session this one replaces: the first dial waits for it, so the old socket is closed first.
+    private var previous: Task<Void, Never>?
+    /// The dial in flight (`open`): `end()` waits for it, so a connection made as the session ends is closed first.
+    private var dialing: Task<Void, Never>?
+    /// The socket closes in flight, by connection: `end()` waits for them all, so a close a detach started has
+    /// finished when `end()` returns.
+    private var closing: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var socketReader: Task<Void, Never>?
     private var accountRead: Task<Void, Never>?
     /// The zone set last handed to the connection, and whether a hand-over is in flight.
@@ -61,16 +70,44 @@ public actor HostedRelaySession {
     private var reachabilityKnown = false
     /// The open connection's last `.connected` / `.disconnected`: nil before its first `connected`.
     private var socketState: HostedRelayClientEvent?
-    /// The wake in flight, fired when it ends: every hub's return to the foreground joins it.
-    private var waking: Latch?
+    /// The wake in flight on the open connection, fired when it ends: every hub's return to the foreground joins it.
+    /// Cleared when that connection goes (`close`, `.stopped`), so a wake after a new attach probes the new socket.
+    private var waking: WakeRun?
+    /// How a wake probes a connection: `HostedRelayConnection.wake`; a test holds it to keep a wake in flight.
+    private let probe: @Sendable (HostedRelayConnection) async -> RelayWakeVerdict
+
+    /// One wake of one connection and, once it ended, what it found.
+    private final class WakeRun: @unchecked Sendable {
+        let connection: HostedRelayConnection
+        let done = Latch()
+        /// Set on the session's actor before `done` fires; read only after it fired.
+        var verdict: RelayWakeVerdict?
+
+        init(connection: HostedRelayConnection) {
+            self.connection = connection
+        }
+    }
 
     public init(client: HostedRelayClient) {
         self.init(client: client, mirror: nil)
     }
 
-    init(client: HostedRelayClient, mirror: AsyncStream<HostedRelayEvent>.Continuation?) {
+    /// A session that replaces an ended one: it dials only once `previous` (the old session's `end()`) finished, so
+    /// the device never has the old socket and the new one at once.
+    public init(client: HostedRelayClient, after previous: Task<Void, Never>?) {
+        self.init(client: client, mirror: nil, after: previous)
+    }
+
+    init(
+        client: HostedRelayClient,
+        mirror: AsyncStream<HostedRelayEvent>.Continuation?,
+        after previous: Task<Void, Never>? = nil,
+        probe: @escaping @Sendable (HostedRelayConnection) async -> RelayWakeVerdict = { await $0.wake() }
+    ) {
         self.client = client
+        self.previous = previous
         self.mirror = mirror
+        self.probe = probe
         (events, sink) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(Self.eventBuffer))
     }
 
@@ -108,6 +145,7 @@ public actor HostedRelaySession {
             }
         }
         owners[id] = Owner(zones: zones, inbox: inbox, waiting: waiting, reader: reader)
+        if ended { return stopOwners(.unreachable) }
         // A late owner learns the open socket's state at once.
         if connection != nil, let socketState { inbox.yield(socketState) }
         if connection == nil {
@@ -129,6 +167,17 @@ public actor HostedRelaySession {
         } else {
             await syncZones()
         }
+    }
+
+    /// Ends the session for good (`SharedRelaySession.reset()` before the phone's account deletion wipes its identity):
+    /// the socket closes, every owner gets `.stopped(.unreachable)` and is detached, and an owner attaching later is
+    /// stopped the same way at once. No socket opens again; an op still goes over HTTPS on `client`.
+    public func end() async {
+        ended = true
+        stopOwners(.unreachable)
+        await dialing?.value
+        await close()
+        for close in closing.values { await close.value }
     }
 
     /// Subscribes `owner`'s `zones` again: a zone the socket refused (dropped from the union at the refusal) that
@@ -163,12 +212,14 @@ public actor HostedRelaySession {
     }
 
     /// Publishes an error that stops the relay (`.unsupportedVersion`, an App Attest
-    /// `.notSupported`/`.updateRequired`); false for any other.
+    /// `.notSupported`/`.updateRequired`, `ACCOUNT_DELETED`); false for any other.
     @discardableResult
     nonisolated func publishStop(_ error: HostedRelayError) -> Bool {
         switch error {
         case .unsupportedVersion:
             publish(.unsupportedVersion)
+        case .server(code: .accountDeleted, _):
+            publish(.accountDeleted)
         case .attestation(.notSupported), .attestation(.updateRequired):
             if case .attestation(let outcome) = error { publish(.attestation(outcome)) }
         default:
@@ -195,35 +246,63 @@ public actor HostedRelaySession {
     /// `HostedRelayConnection.wakePingDeadline` it is dropped at once (the reads go over HTTPS) and a second socket is
     /// dialled in the background; a connection waiting out a reconnect backoff dials at once. Returns at most the ping
     /// deadline later; a wake already in flight is joined. Nothing without a connection (nobody wants the socket).
-    public func wake() async {
+    ///
+    /// Returns what the wake this call ran or joined found (board #3119): nil without a connection, or when this
+    /// caller's wait was cancelled before it ended. Each caller gets its own wake's answer, never a later one's.
+    /// Only a wake of the open connection is joined: one still running on a connection closed since (the last owner
+    /// left, then a new one attached) answers only its own callers.
+    @discardableResult
+    public func wake() async -> RelayWakeVerdict? {
+        guard let connection else { return nil }
         // Each caller's wait is cancellable on its own (the app left): the shared wake goes on for the others.
-        if let waking { return await waking.wait() }
-        guard let connection else { return }
-        let done = Latch()
-        waking = done
+        if let waking, waking.connection === connection { return await Self.outcome(of: waking) }
+        let run = WakeRun(connection: connection)
+        waking = run
+        let probe = probe
         Task {
-            await connection.wake()
-            await self.wakeEnded(done)
+            let verdict = await probe(connection)
+            await self.wakeEnded(run, verdict)
         }
-        await done.wait()
+        return await Self.outcome(of: run)
     }
 
-    private func wakeEnded(_ done: Latch) {
-        if waking === done { waking = nil }
-        done.fire()
+    private static func outcome(of run: WakeRun) async -> RelayWakeVerdict? {
+        await run.done.wait()
+        return Task.isCancelled ? nil : run.verdict
+    }
+
+    private func wakeEnded(_ run: WakeRun, _ verdict: RelayWakeVerdict) {
+        run.verdict = verdict
+        if waking === run { waking = nil }
+        run.done.fire()
     }
 
     // MARK: - The socket
 
-    /// Dials with the union; an attach while dialing only adds its zones, handed over after.
+    /// Dials with the union; an attach while dialing only adds its zones, handed over after. Behind the ending of a
+    /// session this one replaces, only the dial waits for it: the caller returns at once (its HTTPS work goes on).
     private func open() async {
         guard !opening else { return }
         opening = true
+        let dial = Task { await self.dial() }
+        dialing = dial
+        if previous == nil { await dial.value }
+    }
+
+    private func dial() async {
+        if let previous {
+            await previous.value
+            self.previous = nil
+        }
+        guard !ended, !owners.isEmpty else {
+            opening = false
+            return
+        }
         let zones = union()
         let connection = await client.connect(zones: zones)
         opening = false
-        guard !owners.isEmpty, self.connection == nil else {
-            await connection.close()
+        guard !ended, !owners.isEmpty, self.connection == nil else {
+            await closeTracked(connection)
             return
         }
         self.connection = connection
@@ -245,9 +324,19 @@ public actor HostedRelaySession {
         accountRead = nil
         sentZones = []
         socketState = nil
-        let connection = connection
+        waking = nil
+        guard let connection else { return }
         self.connection = nil
-        await connection?.close()
+        await closeTracked(connection)
+    }
+
+    /// Closes `connection`, listed in `closing` until it finished.
+    private func closeTracked(_ connection: HostedRelayConnection) async {
+        let id = ObjectIdentifier(connection)
+        let close = Task { await connection.close() }
+        closing[id] = close
+        await close.value
+        closing[id] = nil
     }
 
     /// Hands the union to the connection until it has the current one; one hand-over at a time,
@@ -305,17 +394,23 @@ public actor HostedRelaySession {
             accountRead?.cancel()
             accountRead = nil
             self.connection = nil
+            waking = nil
             socketState = nil
             sentZones = []
             setReachable(false)
             publishStop(error)
-            let stopped = order.compactMap { owners[$0] }
-            owners = [:]
-            order = []
-            for owner in stopped {
-                owner.inbox.yield(event)
-                owner.inbox.finish()
-            }
+            stopOwners(error)
+        }
+    }
+
+    /// Hands `.stopped(error)` to every owner, last, and detaches them all.
+    private func stopOwners(_ error: HostedRelayError) {
+        let stopped = order.compactMap { owners[$0] }
+        owners = [:]
+        order = []
+        for owner in stopped {
+            owner.inbox.yield(.stopped(error))
+            owner.inbox.finish()
         }
     }
 

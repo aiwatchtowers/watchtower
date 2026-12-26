@@ -26,6 +26,25 @@ final class CalendarViewModel {
     /// Non-nil when the daemon has detected that the Google refresh token is revoked or failing.
     /// The Desktop shows a reconnect popup while this is present.
     var authState: CalendarQueries.AuthState?
+    /// The revocation (its `updatedAt`) the owner already answered the
+    /// reconnect popup for; kept across launches.
+    private(set) var dismissedAuthAt: String
+    @ObservationIgnored private let defaults: UserDefaults
+    private static let dismissedAuthKey = "dismissedCalendarAuthAt"
+
+    /// The reconnect popup is due: the auth is flagged revoked and this
+    /// revocation was not answered yet.
+    var reconnectDue: Bool {
+        guard let authState, authState.status == "revoked" else { return false }
+        return authState.updatedAt != dismissedAuthAt
+    }
+
+    /// Later or Reconnect: this revocation is answered.
+    func dismissReconnect() {
+        guard let authState else { return }
+        dismissedAuthAt = authState.updatedAt
+        defaults.set(authState.updatedAt, forKey: Self.dismissedAuthKey)
+    }
 
     private let dbPool: DatabasePool
     private var observationTask: Task<Void, Never>?
@@ -50,8 +69,11 @@ final class CalendarViewModel {
     private var pinnedDate: Date?
 
     /// `historyDays` is injectable for tests; nil reads the config file.
-    init(dbPool: DatabasePool, historyDays: Int? = nil) {
+    /// `defaults` keeps the answered revocation.
+    init(dbPool: DatabasePool, historyDays: Int? = nil, defaults: UserDefaults = .standard) {
         self.dbPool = dbPool
+        self.defaults = defaults
+        dismissedAuthAt = defaults.string(forKey: Self.dismissedAuthKey) ?? ""
         self.historyDays = max(1, historyDays ?? ConfigService().calendarHistoryDays)
         loadEvents()
         startObserving()

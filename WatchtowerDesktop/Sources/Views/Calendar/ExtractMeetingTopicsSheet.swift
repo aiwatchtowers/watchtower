@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -189,7 +190,7 @@ struct ExtractMeetingTopicsSheet: View {
             Spacer()
             if result == nil {
                 Button {
-                    Task { await runExtract() }
+                    ComposedText.commit { Task { await runExtract() } }
                 } label: {
                     if isExtracting {
                         HStack(spacing: 6) {

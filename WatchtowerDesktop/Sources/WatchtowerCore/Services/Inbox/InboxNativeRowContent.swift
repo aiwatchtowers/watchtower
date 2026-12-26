@@ -72,13 +72,15 @@ package struct InboxRowActionsContent: Equatable {
         case approve, reject, edit, openDraft, retry, dismiss
         /// **View full call** on a chat's built-in call: opens the native card read-only (it takes no edits).
         case viewCall
+        /// **Answer…** on an agent browser card (#3215): opens the native card, which has its options.
+        case openCard
 
         /// The press it makes.
         package var press: InboxRowPress {
             switch self {
             case .approve: .approve
             case .reject: .reject
-            case .edit, .viewCall: .edit
+            case .edit, .viewCall, .openCard: .edit
             case .openDraft: .openDraft
             case .retry: .retry
             case .dismiss: .dismiss

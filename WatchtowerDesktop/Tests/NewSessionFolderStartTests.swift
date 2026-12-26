@@ -120,7 +120,11 @@ final class NewSessionFolderStartTests: XCTestCase {
 
         // Work on It: the target's folder; none → home.
         let inHub = try await target(folder: hub)
-        await vm.workOn(targetID: inHub, targetText: "Export", projectID: projectID)
+        var started: [Int64] = []
+        vm.onWorkStarted = { started.append($0) }
+        let failure = await vm.tryWorkOn(targetID: inHub, targetText: "Export", projectID: projectID)
+        XCTAssertNil(failure)
+        XCTAssertEqual(started, [inHub])
         XCTAssertEqual(lastFolder, String(hub))
         let inNone = try await target(folder: nil)
         await vm.workOn(targetID: inNone, targetText: "Export", projectID: projectID)

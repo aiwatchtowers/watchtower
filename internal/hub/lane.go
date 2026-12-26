@@ -38,8 +38,9 @@ type sessionFacts struct {
 // session half): it reads every session's hook facts when the data_version
 // watch saw a write (kick) and every laneBackstop, and on a change tells
 // the timeline (a milestone at its own time), the report runner and the git
-// refresher, and nudges the kinds a state change moves. After each read it
-// delivers what the handlers hold for a session (PROJ-12/16). The first
+// refresher, the changed sessions' watchers (the session chat), and nudges
+// the kinds a state change moves. After each read it delivers what the
+// handlers hold for a session (PROJ-12/16). The first
 // read only takes the baseline: the publisher's start cycle and the report
 // runner's seed cover what changed while the hub was off.
 type stateLane struct {
@@ -51,6 +52,10 @@ type stateLane struct {
 	clock    func() time.Time
 	backstop time.Duration
 	kickc    chan struct{}
+
+	// changedSessions is told the ids of the sessions whose facts changed
+	// (or that are gone), sorted, once per read that saw a change.
+	changedSessions []func(sessionIDs []int64)
 
 	last map[int64]sessionFacts
 	read bool
@@ -93,19 +98,21 @@ func (l *stateLane) once(ctx context.Context) {
 		return
 	}
 	if l.read {
-		var workbenches []int64
+		var workbenches, sessions []int64
 		for id, f := range facts {
 			if old, ok := l.last[id]; !ok || old != f {
 				workbenches = append(workbenches, f.workbench)
+				sessions = append(sessions, id)
 			}
 		}
 		for id, old := range l.last {
 			if _, ok := facts[id]; !ok {
 				workbenches = append(workbenches, old.workbench)
+				sessions = append(sessions, id)
 			}
 		}
 		if len(workbenches) > 0 {
-			l.stateChanged(ctx, workbenches)
+			l.stateChanged(ctx, workbenches, sessions)
 		}
 	}
 	l.last, l.read = facts, true
@@ -114,9 +121,9 @@ func (l *stateLane) once(ctx context.Context) {
 	}
 }
 
-// stateChanged tells the timeline, the runners of each changed workbench
-// and the publisher.
-func (l *stateLane) stateChanged(ctx context.Context, workbenches []int64) {
+// stateChanged tells the timeline, the runners of each changed workbench,
+// the watchers of the changed sessions and the publisher.
+func (l *stateLane) stateChanged(ctx context.Context, workbenches, sessions []int64) {
 	if l.observe != nil {
 		if err := l.observe(ctx, l.clock()); err != nil {
 			log.Printf("hub: recording the state milestones failed (%s)", errClass(err))
@@ -127,6 +134,11 @@ func (l *stateLane) stateChanged(ctx context.Context, workbenches []int64) {
 		for _, fn := range l.changed {
 			fn(wb)
 		}
+	}
+	slices.Sort(sessions)
+	sessions = slices.Compact(sessions)
+	for _, fn := range l.changedSessions {
+		fn(sessions)
 	}
 	if l.nudge != nil {
 		l.nudge(stateChangeKinds...)

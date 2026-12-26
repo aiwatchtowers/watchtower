@@ -239,12 +239,24 @@ func (c *Client) streamControl(ev *streamEvent, line string, in *streamInput) bo
 	return false
 }
 
-// streamUserLine is one user message in the stream-json input protocol.
-func streamUserLine(text string) string {
-	b, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{
-		"role": "user", "content": []map[string]string{{"type": "text", "text": text}}}})
+// streamUserLine is one user message in the stream-json input protocol:
+// the file content blocks (SetUserBlocks), then the text.
+func streamUserLine(text string, blocks ...json.RawMessage) string {
+	content := make([]any, 0, len(blocks)+1)
+	for _, b := range blocks {
+		content = append(content, b)
+	}
+	content = append(content, map[string]string{"type": "text", "text": text})
+	b, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": content}})
 	return string(b)
 }
+
+// SetUserBlocks hands the next Query, and only it, the user message's file
+// content blocks (an attachment's image/document/text blocks, as the chat
+// builds them): the message then goes as one stream-json input line, the
+// blocks before the text. The prompt and the files travel on stdin, never
+// on argv (CHAT-04).
+func (c *Client) SetUserBlocks(blocks []json.RawMessage) { c.userBlocks = blocks }
 
 // queryStreamJSON is QuerySync in stream-json mode: start the child, let
 // WaitReady settle the connectors, send the message, answer control

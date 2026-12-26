@@ -43,6 +43,7 @@ struct WorkchatAgentsSheet: View {
     @Binding var disclosure: WorkchatAgents.DoneDisclosure
     let onOpen: (SessionChatRoute) -> Void
     let onClose: () -> Void
+    @State private var detent = PresentationDetent.medium
     private var doneOpen: Bool { agents.doneIsOpen(disclosure) }
 
     /// The rows line up with the section header's text (its `Spacing.small` inset), not with the page.
@@ -78,7 +79,8 @@ struct WorkchatAgentsSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium, .large], selection: $detent)
+        .coversChat(while: detent == .large)
     }
 
     private var doneHeader: some View {

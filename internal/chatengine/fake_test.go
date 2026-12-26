@@ -20,6 +20,9 @@ type fakeOpts struct {
 	ignoreClose  bool
 	ignoreTerm   bool
 	noRead       bool // never reads stdin: a write to it blocks
+	// closeInterrupts: a turn cut by close ends with turn_done interrupted, as `ai session` does.
+	closeInterrupts bool
+	events          []chat.Event // sent after the delta, as the turn's
 }
 
 // fakeStarter is the Start seam's in-process twin of `watchtower ai
@@ -172,6 +175,10 @@ func (p *fakeProc) run(n int) {
 				turn = c.TurnID
 				p.emit(chat.Event{Type: chat.EventTurnStart, TurnID: turn})
 				p.emit(chat.Event{Type: chat.EventTextDelta, TurnID: turn, Text: text})
+				for _, ev := range o.events {
+					ev.TurnID = turn
+					p.emit(ev)
+				}
 				if !o.block {
 					p.emit(chat.Event{Type: chat.EventTurnDone, TurnID: turn, Status: chat.StatusComplete})
 					turn = ""
@@ -182,6 +189,10 @@ func (p *fakeProc) run(n int) {
 					turn = ""
 				}
 			case chat.CommandClose:
+				if o.closeInterrupts && turn != "" {
+					p.emit(chat.Event{Type: chat.EventTurnDone, TurnID: turn, Status: chat.StatusInterrupted})
+					turn = ""
+				}
 				if !o.ignoreClose {
 					return
 				}

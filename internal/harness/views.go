@@ -14,6 +14,16 @@ import (
 func init() {
 	agentkind.SetView(func() []agentkind.Descriptor { return global.sessionKinds() })
 	providers.SetCapsView(func(id string) (caps.Capabilities, bool) { return global.llmCaps(id) })
+	providers.SetAccountView(providers.AccountView{
+		IDs: func() []string {
+			var ids []string
+			for _, h := range with[Account](global) {
+				ids = append(ids, string(h.ID()))
+			}
+			return ids
+		},
+		Row: func(id string) (providers.Account, bool) { return global.account(id) },
+	})
 	caps.SetRegistryView(caps.RegistryView{
 		IDs: func() []string { return global.llmIDs() },
 		Row: func(id string) (caps.Capabilities, bool) { return global.llmCaps(id) },
@@ -27,7 +37,8 @@ func (r *registry) sessionKinds() []agentkind.Descriptor {
 	for _, e := range r.entries() {
 		if _, ok := As[SessionAgent](e.h); ok {
 			out = append(out, agentkind.Descriptor{
-				Kind: agentkind.Kind(e.h.ID()), Label: e.info.Label, DisplayName: e.info.DisplayName,
+				Kind: agentkind.Kind(e.h.ID()), Label: e.info.Label, DisplayName: e.info.DisplayName, Unguarded: e.caps.Unguarded,
+				HookPlugin: e.caps.HookPlugin, NotLaunchable: notLaunchable(e.h),
 			})
 		}
 	}
@@ -48,4 +59,32 @@ func (r *registry) llmCaps(id string) (caps.Capabilities, bool) {
 		}
 	}
 	return caps.Capabilities{}, false
+}
+
+// LaunchPending is the facet of a session agent whose launch is not built
+// yet: the registry knows the kind (rows, hooks, feeds), but every start,
+// default agent and agent flag refuses it with the reason
+// (agentkind.Kind.LaunchError).
+type LaunchPending interface {
+	LaunchPending() string
+}
+
+func notLaunchable(h Harness) string {
+	if p, ok := As[LaunchPending](h); ok {
+		return p.LaunchPending()
+	}
+	return ""
+}
+
+// account is the registered module id's account, false when it has none.
+func (r *registry) account(id string) (providers.Account, bool) {
+	h, err := r.lookup(ID(id))
+	if err != nil {
+		return providers.Account{}, false
+	}
+	a, ok := As[Account](h)
+	if !ok {
+		return providers.Account{}, false
+	}
+	return a.Account(), true
 }

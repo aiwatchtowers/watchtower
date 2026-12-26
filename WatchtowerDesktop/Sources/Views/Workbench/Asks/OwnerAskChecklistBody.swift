@@ -8,6 +8,7 @@ import ChatUI
 /// Read-only for a closed ask. From the keyboard (board #412) the drawer's
 /// cursor outlines a step, 1–3 mark it and Return goes into its note.
 struct OwnerAskChecklistBody: View {
+    var askID: Int64?
     let items: [OwnerAskCheckItem]
     let marks: [String: OwnerAskAnswer.CheckState]
     let notes: [String: String]
@@ -97,6 +98,7 @@ struct OwnerAskChecklistBody: View {
         if editable {
             CommentTextEditor(
                 text: Binding(get: { notes[item.id] ?? "" }, set: { setNote(item.id, $0) }),
+                draftKey: "\(askID ?? 0)/\(item.id)",
                 placeholder: "What happened?",
                 minHeight: CommentTextEditor.formMinHeight,
                 maxHeight: CommentTextEditor.formMaxHeight,

@@ -33,11 +33,37 @@ final class FakeLapseTarget: RelayLapseTarget {
         slotLosses += 1
     }
 
+    /// The lapses before each `relaySlotLostByDeletion` (#3349), and the reason each got.
+    private(set) var deletionMoves: [Int] = []
+    private(set) var deletionReasons: [String] = []
+    /// Runs inside `lapseRelay`, after it counted: a test's step while the deletion awaits this target (C5).
+    var onLapse: (@MainActor () -> Void)?
+
+    func relaySlotLostByDeletion(by reason: String) async {
+        deletionMoves.append(lapses)
+        deletionReasons.append(reason)
+    }
+
     /// Every answered account read the center told this target of (relay client Phase 5, Task 17).
     private(set) var answers: [(paying: Bool, macs: [String])] = []
 
+    /// `relayAccountAnswered` waits until `releaseAnswer()`: a slow hub write while an answer is applied.
+    var parksAnswer = false
+    private(set) var answerParked = false
+    private var parkedAnswer: CheckedContinuation<Void, Never>?
+
     func relayAccountAnswered(paying: Bool, macs: [String]) async {
         answers.append((paying, macs))
+        if parksAnswer {
+            answerParked = true
+            await withCheckedContinuation { parkedAnswer = $0 }
+        }
+    }
+
+    func releaseAnswer() {
+        parksAnswer = false
+        parkedAnswer?.resume()
+        parkedAnswer = nil
     }
 
     func releaseEnd() {
@@ -54,6 +80,7 @@ final class FakeLapseTarget: RelayLapseTarget {
 
     func lapseRelay() async {
         lapses += 1
+        onLapse?()
         if parksLapse {
             await withCheckedContinuation { parkedLapse = $0; lapseParked = true }
         }
@@ -103,6 +130,21 @@ final class SubmitGateHTTP: RelayHTTP, @unchecked Sendable {
     }
 
     private static let readKey = "get_account_state"
+    private static let registerKey = "register"
+
+    /// Registers are answered by the fake at once and wait with that answer until `releaseRegisters()`: a register in
+    /// flight whose answer lands late.
+    func holdRegisterAnswers() {
+        hold(Self.registerKey)
+    }
+
+    var isHoldingRegister: Bool {
+        isHolding(Self.registerKey)
+    }
+
+    func releaseRegisters() {
+        release(Self.registerKey)
+    }
 
     /// Reads wait until `releaseReads()`.
     func holdReads() {
@@ -183,6 +225,11 @@ final class SubmitGateHTTP: RelayHTTP, @unchecked Sendable {
             }
             let answer = try await inner.post(url, body: body, headers: headers)
             await waitIfHeld(Self.readKey)
+            return answer
+        }
+        if case .register? = request?.op {
+            let answer = try await inner.post(url, body: body, headers: headers)
+            await waitIfHeld(Self.registerKey)
             return answer
         }
         if case .submitTransaction(let submit)? = request?.op {
@@ -303,26 +350,84 @@ final class AccountBed {
     let relay: SharedRelaySession
     let store = FakeSubscriptionStore()
     let defaults: UserDefaults
+    private let keychain: any KeychainBackend
     var targets: [FakeLapseTarget] = []
     private var sink: AsyncStream<HostedRelayEvent>.Continuation?
     /// Times the events stream was asked for.
     private(set) var eventStreams = 0
     /// `hasIdentity` throws, as on a locked Keychain at launch.
     var identityLocked = false
+    /// The deletion marker's read throws, as on a locked Keychain.
+    var markerLocked = false
+    /// The center's flags belong to the relay (as in the app). Off, a test plants flags with no relay named.
+    var boundToOrigin = false
+    /// The deletion marker's write throws, as on a locked Keychain (#3349).
+    var markerWriteFails = false
+    /// The identity's wipe throws with nothing removed, as on a locked Keychain.
+    var wipeFails = false
 
     private struct KeychainLocked: Error {}
 
-    init(sharing other: AccountBed? = nil) {
-        let clock = other?.clock ?? ManualRelayClock(now: Date())
+    /// `movedFrom`: the same phone (Keychain, defaults) in a build that talks to another relay (#3357). `relaunching`:
+    /// the same phone and relay in a new process; `reinstall` also starts its defaults empty, as iOS does (#3349).
+    init(
+        sharing other: AccountBed? = nil,
+        movedFrom old: AccountBed? = nil,
+        relaunching prior: AccountBed? = nil,
+        reinstall: Bool = false
+    ) {
+        let clock = other?.clock ?? old?.clock ?? prior?.clock ?? ManualRelayClock(now: Date())
         self.clock = clock
-        fake = other?.fake ?? FakeHostedRelay(attest: .off, clock: clock)
+        fake = other?.fake ?? prior?.fake ?? FakeHostedRelay(
+            origin: old == nil ? "https://relay.example.com" : "https://production.example.com", attest: .off, clock: clock)
+        let keychain = old?.keychain ?? prior?.keychain ?? InMemoryKeychainBackend()
+        self.keychain = keychain
         let http = SubmitGateHTTP(inner: fake.http)
         self.http = http
         let parts = RelayParts(
-            attest: attest, keychain: InMemoryKeychainBackend(), keychainGroup: nil, http: http, sockets: fake.sockets, clock: clock
+            attest: attest, keychain: keychain, keychainGroup: nil, http: http, sockets: fake.sockets, clock: clock
         )
-        relay = SharedRelaySession(config: RelayConfig.parse(fake.origin)) { parts }
-        defaults = UserDefaults(suiteName: "relay-account-\(UUID().uuidString)") ?? .standard
+        let kept = reinstall ? nil : prior?.defaults
+        let defaults = old?.defaults ?? kept ?? UserDefaults(suiteName: "relay-account-\(UUID().uuidString)") ?? .standard
+        self.defaults = defaults
+        relay = SharedRelaySession(
+            config: RelayConfig.parse(fake.origin),
+            deletedHere: { RelayAccountDeletion.wipedHere(defaults) },
+            wipeOwedTo: { defaults.string(forKey: RelayAccountDeletion.wipeOwedKey) },
+            parts: { parts }
+        )
+    }
+
+    /// The account's deletion over this phone (#3349), on the relay's origin and the bed's clock.
+    func makeDeletion(towers: any RelayDeletionTowers) -> RelayAccountDeletion {
+        let live = RelayAccountLink.live(relay)
+        let link = RelayAccountLink(
+            origin: live.origin, hasIdentity: live.hasIdentity, account: live.account, events: { nil },
+            deletionMarker: { [weak self] in
+                if self?.markerLocked == true { throw KeychainLocked() }
+                return try live.deletionMarker()
+            },
+            setDeletionMarker: { [weak self] marker in
+                if marker != nil, self?.markerWriteFails == true { throw KeyStoreError.locked }
+                try live.setDeletionMarker(marker)
+            },
+            wipe: { [weak self] in
+                if self?.wipeFails == true { throw KeyStoreError.locked }
+                try live.wipe()
+            },
+            reset: live.reset)
+        let clock = clock
+        return RelayAccountDeletion(link: link, towers: towers, defaults: defaults) { clock.now() }
+    }
+
+    /// Writes bytes that do not parse into the Keychain item `account` (`relay.auth`, `relay.account`).
+    func corrupt(_ account: String) throws {
+        try keychain.write(Data([1, 2, 3]), account: account, access: .afterFirstUnlock, group: nil, dataProtection: true)
+    }
+
+    /// Removes the Keychain item `account`, as a wipe killed part-way leaves it.
+    func removeItem(_ account: String) throws {
+        try keychain.delete(account: account, group: nil)
     }
 
     /// A center over this phone. A new one is a relaunch: its refused set and its state start empty.
@@ -334,10 +439,19 @@ final class AccountBed {
             if self?.identityLocked == true { throw KeychainLocked() }
             return try live.hasIdentity()
         }
-        let link = RelayAccountLink(hasIdentity: hasIdentity, account: live.account) { [weak self] in
-            self?.eventStreams += 1
-            return stream
-        }
+        let link = RelayAccountLink(
+            origin: boundToOrigin ? live.origin : nil, hasIdentity: hasIdentity, account: live.account,
+            pressAccount: live.pressAccount,
+            events: { [weak self] in
+                self?.eventStreams += 1
+                return stream
+            },
+            deletionMarker: { [weak self] in
+                if self?.markerLocked == true { throw KeychainLocked() }
+                return try live.deletionMarker()
+            },
+            setDeletionMarker: live.setDeletionMarker, wipe: live.wipe, reset: live.reset, speaker: live.speaker,
+            owesWipe: live.owesWipe)
         let clock = clock
         return RelayAccountCenter(
             link: link, store: store, defaults: defaults, now: { clock.now() }, targets: { [weak self] in self?.targets ?? [] }
@@ -348,10 +462,16 @@ final class AccountBed {
         sink?.yield(event)
     }
 
+    /// The Keychain item `account` of this phone (`relay.auth`, `relay.account`, …); nil when absent.
+    func item(_ account: String) -> Data? {
+        try? keychain.read(account: account, group: nil)
+    }
+
     /// Gives this phone its identity and account id, as an earlier use of the relay did.
     @discardableResult
     func register() async throws -> UUID {
-        guard let account = try relay.account() else { throw HostedRelayPairing.Refusal.unreachable }
+        // The owner's own hand (Buy, Restore): a new key even after the account was deleted here.
+        guard let account = try relay.account(press: true) else { throw HostedRelayPairing.Refusal.unreachable }
         return try await account.accountID()
     }
 
@@ -420,4 +540,12 @@ final class AccountBed {
 
 struct AccountBedTimeout: Error {
     let what: String
+}
+
+extension RelayAccountDeletion {
+    /// Delete Account as the owner sees it: the confirmation read now, then its Delete (a marker already set keeps its
+    /// own Macs, as **Try Again** does).
+    func start() async {
+        await start(confirmed: await confirmationMacs().unlinkedIDs)
+    }
 }

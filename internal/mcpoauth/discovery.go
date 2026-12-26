@@ -234,6 +234,10 @@ func requireSecureEndpoints(meta *Metadata, metaURL string) error {
 	return nil
 }
 
+// RequireSecureURL is requireSecure for a URL another host handed over
+// (the AOH's authorization endpoint, which the Mac opens in the browser).
+func RequireSecureURL(rawURL string) error { return requireSecure(rawURL) }
+
 // requireSecure rejects any scheme but https and http, and leaves the http
 // decision to netsec's one rule: plain http only to a loopback host
 // (127.0.0.1, ::1, localhost) — the shape a local httptest server or a

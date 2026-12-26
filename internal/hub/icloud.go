@@ -12,6 +12,7 @@ import (
 	"log"
 
 	"watchtower/internal/hub/actions"
+	"watchtower/internal/hub/alerts"
 	"watchtower/internal/hub/slices/sources"
 	"watchtower/internal/hub/transport"
 )
@@ -132,12 +133,13 @@ func (h *hubRuntime) resetCloudKit(ctx context.Context, account bool) {
 	account = h.ckResetAccount
 	onCloudKit := h.tr.Kind() == transport.KindCloudKit
 	mailbox := transport.SharedMailboxZone(h.relayID)
+	now := h.sup.o.Clock()
 	var err error
 	switch {
 	case onCloudKit && account:
-		err = h.st.WipeSyncState(ctx, h.sup.o.Clock().Add(-sources.WorkAlertLifetime), mailbox)
+		err = h.st.WipeSyncState(ctx, now.Add(-sources.WorkAlertLifetime), now.Add(-alerts.Freshness), mailbox)
 	case onCloudKit:
-		err = h.st.WipeSyncState(ctx, h.sup.o.Clock().Add(-sources.WorkAlertLifetime))
+		err = h.st.WipeSyncState(ctx, now.Add(-sources.WorkAlertLifetime), now.Add(-alerts.Freshness))
 	case account:
 		err = h.st.SetZoneToken(mailbox, 0)
 	}

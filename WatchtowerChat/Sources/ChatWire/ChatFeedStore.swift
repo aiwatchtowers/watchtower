@@ -18,6 +18,8 @@ public final class ChatFeedStore {
     @ObservationIgnored public var onApply: (@MainActor () -> Void)?
     /// The last update was a snapshot: the whole feed from one read, so its lease and its messages agree.
     @ObservationIgnored public private(set) var lastWasSnapshot = false
+    /// The feed is the client's kept copy, not yet one the tower sent since the opening.
+    public private(set) var isKeptCopy = false
     /// Called with the feed a snapshot is about to replace and the snapshot (the conversation model keeps or drops
     /// its older pages by it).
     @ObservationIgnored package var willReplace: ((_ current: ChatFeed?, _ snapshot: ChatFeed) -> Void)?
@@ -28,13 +30,17 @@ public final class ChatFeedStore {
 
     public func apply(_ update: ChatFeedUpdate) {
         defer { onApply?() }
-        if case .snapshot = update { lastWasSnapshot = true } else { lastWasSnapshot = false }
         switch update {
-        case .snapshot(let snapshot):
+        case .snapshot, .keptCopy: lastWasSnapshot = true
+        default: lastWasSnapshot = false
+        }
+        switch update {
+        case .snapshot(let snapshot), .keptCopy(let snapshot):
             willReplace?(feed, snapshot)
             feed = snapshot
             isStale = false
             isGone = false
+            if case .keptCopy = update { isKeptCopy = true } else { isKeptCopy = false }
         case .messageUpsert(let message):
             guard let feed else { return }
             var messages = feed.messages
@@ -53,6 +59,7 @@ public final class ChatFeedStore {
             feed = nil
             isStale = false
             isGone = true
+            isKeptCopy = false
         }
     }
 }

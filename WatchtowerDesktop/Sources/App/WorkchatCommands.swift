@@ -8,6 +8,8 @@ import WatchtowerCore
 /// shows a session (the Workbench menu's scene value, `WorkbenchMenuContext`).
 struct WorkchatCommands: Commands {
     @FocusedValue(\.workbenchMenu) private var context
+    /// Off while the welcome tour covers the main window.
+    let appState: AppState
 
     /// The terminal or Workchat pane ⌃` swaps out (`workchatTogglePane`);
     /// nil without one, while the Go to… palette is open, or when ⌃` would
@@ -31,7 +33,7 @@ struct WorkchatCommands: Commands {
                 context.vm.toggleWorkchat(projectID: projectID)
             }
             .keyboardShortcut("`", modifiers: .control)
-            .disabled(sessionPane == nil)
+            .disabled(sessionPane == nil || !appState.mainCommandsEnabled)
             .help(heldHelp)
         }
     }

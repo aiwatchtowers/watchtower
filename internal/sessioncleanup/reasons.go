@@ -1,5 +1,11 @@
 package sessioncleanup
 
+// ReasonCleanupSetting is the keep of a worktree or branch an automatic
+// apply would remove while the workbench's cleanup mode keeps it
+// (caches_only, or a switch mid-pass; #2987): its caches still go. The mode
+// is in detail.
+const ReasonCleanupSetting = "cleanup_setting"
+
 // allReasonCodes is every reason code an item can carry, in declaration
 // order (catches, ownership, apply, leftovers). The Desktop sorts each into a group
 // of the background cleanup's outcome (WatchtowerCore
@@ -43,6 +49,8 @@ func allReasonCodes() []string {
 		ReasonWorktreeKept,
 		ReasonBundleExists,
 		ReasonBundleUnreadable,
+		// The workbench's cleanup mode (plan.go).
+		ReasonCleanupSetting,
 		// Leftovers (leftovers.go).
 		ReasonLeftover,
 		ReasonLeftoverSymlink,

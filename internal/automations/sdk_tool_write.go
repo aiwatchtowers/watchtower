@@ -29,6 +29,8 @@ const (
 	actionApplied  = "applied"
 	actionRejected = "rejected"
 	actionFailed   = "failed"
+	// actionExecuting: an inline apply whose end was not written.
+	actionExecuting = "executing"
 )
 
 // toolOptWait is the one option tool(name, args, opts) takes.
@@ -121,6 +123,17 @@ func writeTool(env *Env, b Backends, step *Step, t *tools.Tool, args json.RawMes
 	if err != nil {
 		return nil, registryError(t, err)
 	}
+	if rc.Status == actionExecuting {
+		// The inline apply ran but its end was not written (the run's
+		// lease moved, Binding.Fence, or the write failed): nothing decides
+		// the row while this run lives, so it is not waited for, and the
+		// script is not told it is proposed (a ToolError instead); the lease
+		// holder settles it, or on an unlinked install the owner's `actions
+		// apply --force` (AGENT-05).
+		err := &SDKError{Name: ErrNameTool, Message: fmt.Sprintf("%s: action #%d: its outcome was not recorded", t.Name, rc.ActionID)}
+		step.Finish(db.StepFinish{Status: StepError, ActionID: rc.ActionID, Error: err.Error()})
+		return nil, err
+	}
 	if wait && !actionDecided(rc.Status) {
 		return waitForAction(env, b, step, rc.ActionID)
 	}
@@ -136,7 +149,9 @@ func actionDecided(status string) bool {
 
 // finishWrite closes the step with rc's outcome and returns what the script
 // sees: {status:"applied", id, result}, {status:"rejected", id},
-// {status:"failed", id, error} or, while undecided, {status:"proposed", id}.
+// {status:"failed", id, error} or, while undecided (pending or approved),
+// {status:"proposed", id}; an executing receipt never reaches it (writeTool
+// throws a ToolError: the apply ran and its end was not written).
 // The step is auto=1 only for an auto write (rc.Auto: a grant decided and the
 // inline apply landed).
 func finishWrite(step *Step, rc tools.Receipt) map[string]any {

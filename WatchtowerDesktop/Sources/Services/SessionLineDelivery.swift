@@ -10,7 +10,11 @@ import Foundation
 ///
 /// One queue per session: while a line is going to a session (paste,
 /// pause, Return) another one for it waits, so two lines never share a
-/// prompt. Held lines live in memory only, and go on the next read of the
+/// prompt. On a host with `native_line` the lines that go through the
+/// session's own channel (`LineKey.goesNative`) take a guard of their own:
+/// a paste does not wait for a native send's confirmation, and native lines
+/// still go one at a time, each after a paste going now (P9); a line with no
+/// conversation to go to is a paste. Held lines live in memory only, and go on the next read of the
 /// session states that succeeds (`deliverHeld`, wired to
 /// `SessionAgentStateCenter.onChange`/`onRead`) or once the owner erased the
 /// session's draft (`draftChanged`) — never on a timer.
@@ -39,7 +43,16 @@ final class SessionLineDelivery {
         /// No session running (or a new run started since): the session's
         /// next brief has it.
         case noSession
+        /// It went through the session's own channel (`goesNative`), which
+        /// did not confirm it, or its delivery broke after the request went
+        /// out: it may have reached the session. Never typed, never sent
+        /// again, never queued (P25); the answer or review stays saved.
+        case unknown
     }
+
+    /// Under a review round or a spec review line whose delivery is
+    /// `.unknown` (P25): it is not sent again; the round is stored.
+    nonisolated static let reviewUnknownNote = "May not have reached the session. The review is saved."
 
     /// Whose line it is: an owner ask's answer, or another line (the
     /// phone's input, by its action id).
@@ -68,6 +81,9 @@ final class SessionLineDelivery {
         case stateReadFailed
         /// The session waits on a permission prompt.
         case needsApproval
+        /// Watchtower lost the agent's events: a permission prompt may be up
+        /// with nobody to tell.
+        case eventsLost
         /// The line's own gate held it.
         case gate
     }
@@ -76,6 +92,8 @@ final class SessionLineDelivery {
     enum HeldEvent: Equatable {
         /// Its session still waits on a permission prompt: not tried.
         case awaitingApproval
+        /// Watchtower lost its session's events: not tried, for this run.
+        case eventsLost
         /// Tried: where it went (`.held`/`.queued`: still held).
         case tried(Delivery)
     }
@@ -88,6 +106,10 @@ final class SessionLineDelivery {
 
     /// A line's own condition only an async read can tell (`deliverLine`'s `freshCheck`): false drops it.
     typealias FreshCheck = @MainActor () async -> Bool
+
+    /// A line's own condition for its Return on top of PROJ-12's (`mayReturn`): asked with them right before the
+    /// paste and again after the pause, on the states read then. False leaves the line typed.
+    typealias ReturnCheck = @MainActor (_ sessionID: Int64) -> Bool
 
     enum GateAnswer {
         /// Paste it.
@@ -103,6 +125,11 @@ final class SessionLineDelivery {
     /// `SessionAgentStatus` is `needsApproval`): a line is held, never
     /// typed into the prompt.
     var needsApproval: (_ sessionID: Int64) -> Bool = { _ in false }
+    /// Whether Watchtower lost the session's events in this run
+    /// (`SessionAgentStatus.eventsLost`): a permission prompt may be up with
+    /// nobody to tell, so a line is held as for `needsApproval`, and no
+    /// Return follows a paste made before the loss was known.
+    var eventsLost: (_ sessionID: Int64) -> Bool = { _ in false }
     /// Whether the session's hooks reported during its current run — a
     /// state, or the mark of a run the agent has not turned to yet
     /// (`SessionAgentStatus.hooksReported`, board #396): only then may a
@@ -113,6 +140,10 @@ final class SessionLineDelivery {
     /// after the paste's pause (the poll may be up to 1 s stale); returns
     /// whether the read succeeded — a Return needs both reads.
     var refreshStates: () async -> Bool = { false }
+    /// The conversation id the session's row holds now (Go reads
+    /// `terminal_sessions.agent_session_id` the same way): the host sends a
+    /// native line only into that conversation's channel. nil or "": paste.
+    var conversation: (_ sessionID: Int64) async -> String? = { _ in nil }
     /// The clock of `submittedAt`.
     var now: () -> Date = Date.init
 
@@ -121,6 +152,9 @@ final class SessionLineDelivery {
     private var queues: [Int64: [HeldLine]] = [:]
     /// Sessions a line is going to right now (paste, pause, Return).
     private var delivering: Set<Int64> = []
+    /// Sessions a native line is going to right now (`goesNative` on a host
+    /// with `native_line`): its own guard, beside `delivering` (P9).
+    private var nativeDelivering: Set<Int64> = []
     private var heldCount = 0
     /// State reads a delivery is making right now: a read a line's own try
     /// made is not a read that tries the held lines again (PROJ-16: retried
@@ -170,6 +204,8 @@ final class SessionLineDelivery {
     /// courier's phone grant, #2811). `copyingWithoutPaste: false` (the Watchman
     /// courier's line, #2732): a session without bracketed paste gets nothing
     /// and the clipboard is left alone — `.copied` says it did not go.
+    /// `returnCheck`, when given, may withhold the Return (`.typed`), on the
+    /// first try and on each held retry.
     func deliverLine(
         _ line: String,
         key: LineKey,
@@ -177,15 +213,16 @@ final class SessionLineDelivery {
         gate: Gate? = nil,
         freshCheck: FreshCheck? = nil,
         copyingWithoutPaste: Bool = true,
+        returnCheck: ReturnCheck? = nil,
         onHeldEvent: @escaping (HeldEvent) -> Void
     ) async -> Delivery {
         let delivery = await deliver(line, key: key, sessionID: sessionID, gate: gate, freshCheck: freshCheck,
-                                     copying: copyingWithoutPaste)
+                                     copying: copyingWithoutPaste, returnCheck: returnCheck)
         if delivery == .held || delivery == .queued {
             heldCount += 1
             queueHeldLine(HeldLine(order: heldCount, key: key, sessionID: sessionID, line: line,
                                    run: terminalCenter?.runs[sessionID], gate: gate, freshCheck: freshCheck,
-                                   copying: copyingWithoutPaste,
+                                   copying: copyingWithoutPaste, returnCheck: returnCheck,
                                    behindAnother: delivery == .queued, onEvent: onHeldEvent))
         }
         return delivery
@@ -201,9 +238,16 @@ final class SessionLineDelivery {
         let held = queues.values.joined().sorted {
             ($0.key.askID ?? .max, $0.order) < ($1.key.askID ?? .max, $1.order)
         }
-        for line in held {
+        // Native lines go in a sweep of their own: a paste never waits for a
+        // native send's confirmation (P9). Without `native_line` none is.
+        let native = held.filter { goesNative($0.key, sessionID: $0.sessionID) }
+        let nativeSweep = native.isEmpty ? nil : Task { [weak self] in
+            for line in native { await self?.retryHeldLine(line) }
+        }
+        for line in held where !native.contains(where: { $0.order == line.order }) {
             await retryHeldLine(line)
         }
+        await nativeSweep?.value
     }
 
     /// Follows `agentStates`: the permission-prompt hold, the Return's hook
@@ -211,6 +255,7 @@ final class SessionLineDelivery {
     /// reads and changes that no delivery made itself (the app's wiring).
     func follow(_ agentStates: SessionAgentStateCenter?) {
         needsApproval = { [weak agentStates] id in agentStates?.statuses[id]?.state.kind == .needsApproval }
+        eventsLost = { [weak agentStates] id in agentStates?.statuses[id]?.eventsLost == true }
         hasHookState = { [weak agentStates] id in agentStates?.statuses[id]?.hooksReported == true }
         // A failed read (or no states at all) vouches for nothing: no Return.
         refreshStates = { [weak agentStates] in await agentStates?.poll() ?? false }
@@ -286,7 +331,7 @@ final class SessionLineDelivery {
         let sameRun = terminalCenter?.runs[sessionID] == held.run
         let delivery = sameRun
             ? await deliver(held.line, key: key, sessionID: sessionID, gate: gate, freshCheck: held.freshCheck,
-                            copying: held.copying)
+                            copying: held.copying, returnCheck: held.returnCheck)
             : .noSession
         if delivery == .held || delivery == .queued {
             held.behindAnother = delivery == .queued
@@ -315,9 +360,15 @@ final class SessionLineDelivery {
     /// live queue holds it now — gone, or with the gate a `retryHeld` set since.
     private func retryHeldLine(_ snapshot: HeldLine) async {
         guard let held = queues[snapshot.sessionID]?.first(where: { $0.order == snapshot.order }),
-              !delivering.contains(held.sessionID) else { return }
+              !isGoing(held.key, sessionID: held.sessionID) else { return }
         if needsApproval(held.sessionID) {
             held.onEvent(.awaitingApproval)
+            return
+        }
+        // The run it was held for may be over: then it goes the way of any
+        // held line of an ended run, below.
+        if eventsLost(held.sessionID), terminalCenter?.runs[held.sessionID] == held.run {
+            held.onEvent(.eventsLost)
             return
         }
         // Taken before any wait, so an overlapping call never sends it twice.
@@ -325,7 +376,7 @@ final class SessionLineDelivery {
         let sameRun = terminalCenter?.runs[held.sessionID] == held.run
         let delivery = sameRun
             ? await deliver(held.line, key: held.key, sessionID: held.sessionID, gate: held.gate,
-                            freshCheck: held.freshCheck, copying: held.copying)
+                            freshCheck: held.freshCheck, copying: held.copying, returnCheck: held.returnCheck)
             : .noSession
         if delivery == .held || delivery == .queued {
             var again = held
@@ -349,22 +400,59 @@ final class SessionLineDelivery {
     /// the line is copied, never typed. A line's `gate` that holds it holds
     /// it before the paste; `copying: false` leaves the clipboard alone.
     private func deliver(
-        _ line: String, key: LineKey, sessionID: Int64, gate: Gate?, freshCheck: FreshCheck? = nil, copying: Bool = true
+        _ line: String,
+        key: LineKey,
+        sessionID: Int64,
+        gate: Gate?,
+        freshCheck: FreshCheck? = nil,
+        copying: Bool = true,
+        returnCheck: ReturnCheck? = nil
     ) async -> Delivery {
         holdCauses[key] = nil
         cutOff.remove(key)
         guard let center = terminalCenter, center.liveIDs.contains(sessionID),
               let run = center.runs[sessionID] else { return .noSession }
-        guard !delivering.contains(sessionID) else { return .queued }
+        let nativeKind = goesNative(key, sessionID: sessionID)
+        // A native-kind paste waits for a native send too: the host may be
+        // pasting that one (no usable channel), and the app cannot tell.
+        guard !isGoing(native: nativeKind, sessionID: sessionID) else { return .queued }
+        // Reserved before the conversation read, with nothing awaited since
+        // the guard, so a line that comes during the read queues behind this
+        // one (#3436). A native-kind line holds both slots over the read: with
+        // no conversation the host pastes it, under the paste's guard.
+        var holdsPaste = true
+        var holdsNative = nativeKind
         delivering.insert(sessionID)
+        if nativeKind { nativeDelivering.insert(sessionID) }
         defer {
-            delivering.remove(sessionID)
-            // The lines queued behind this one go next. Lines held for a
-            // reason of their own wait for the next state read: retrying
-            // them here would only hold them again, and again after that.
-            if queues[sessionID]?.contains(where: \.behindAnother) == true {
+            if holdsPaste { delivering.remove(sessionID) }
+            if holdsNative { nativeDelivering.remove(sessionID) }
+            // The lines queued behind this one go next — only those whose
+            // guard is free now: one still behind a native send waits for
+            // that send's end. Lines held for a reason of their own wait for
+            // the next state read: retrying them here would only hold them
+            // again, and again after that.
+            if queues[sessionID]?.contains(where: { $0.behindAnother && !isGoing($0.key, sessionID: sessionID) }) == true {
                 deliverHeldLater()
             }
+        }
+        let conversation = nativeKind ? await self.conversation(sessionID) ?? "" : ""
+        // The session may have started a new run during the read: the line
+        // was meant for the one before (PROJ-12), and must not queue under
+        // the new run's stamp.
+        guard center.liveIDs.contains(sessionID), center.runs[sessionID] == run else { return .noSession }
+        let native = !conversation.isEmpty
+        if native {
+            // A native send holds no paste (P9): the pastes queued during the
+            // read go now.
+            delivering.remove(sessionID)
+            holdsPaste = false
+            if queues[sessionID]?.contains(where: { $0.behindAnother && !isGoing($0.key, sessionID: sessionID) }) == true {
+                deliverHeldLater()
+            }
+        } else if holdsNative {
+            nativeDelivering.remove(sessionID)
+            holdsNative = false
         }
         // A failed read leaves the last good state, which may miss a
         // permission prompt shown since: hold, and try again on the next
@@ -395,8 +483,9 @@ final class SessionLineDelivery {
                                           delay: center.inputProfile(sessionID).submitSettle,
                                           holdIfPromptText: key.holdsOverPromptText,
                                           copyingWithoutPaste: copying,
+                                          allowNative: native, conversation: conversation,
                                           refresh: reread) { [weak self] in
-            self?.mayReturn(key: key, sessionID: sessionID) ?? false
+            self?.mayReturn(key: key, sessionID: sessionID, returnCheck: returnCheck) ?? false
         }
         return settled(result, key: key, sessionID: sessionID)
     }
@@ -416,6 +505,8 @@ final class SessionLineDelivery {
             return .typed
         case .copied: return .copied
         case .held: return .held
+        // No paste hint, not cut off: nobody asks for a Return (P25).
+        case .unknown: return .unknown
         case .noSession: return .noSession
         }
     }
@@ -427,23 +518,53 @@ final class SessionLineDelivery {
         guard let center = terminalCenter, center.liveIDs.contains(sessionID), center.runs[sessionID] == run else {
             return .noSession
         }
-        if !fresh || needsApproval(sessionID) {
-            NSLog("%@: session %lld: %@ held — %@", key.logSource, sessionID, key.logNoun,
-                  fresh ? "permission prompt (needsApproval)" : "state read failed")
-            holdCauses[key] = fresh ? .needsApproval : .stateReadFailed
+        let cause: HoldCause? = if !fresh {
+            .stateReadFailed
+        } else if needsApproval(sessionID) {
+            .needsApproval
+        } else if eventsLost(sessionID) {
+            .eventsLost
+        } else {
+            nil
+        }
+        if let cause {
+            NSLog("%@: session %lld: %@ held — %@", key.logSource, sessionID, key.logNoun, cause.logReason)
+            holdCauses[key] = cause
             return .held
         }
         switch gate?(sessionID) ?? .go {
         case .go:
             return nil
         case .hold:
-            NSLog("%@: session %lld: %@ held — its own condition", key.logSource, sessionID, key.logNoun)
+            NSLog("%@: session %lld: %@ held — %@", key.logSource, sessionID, key.logNoun, HoldCause.gate.logReason)
             holdCauses[key] = .gate
             return .held
         case .drop:
             NSLog("%@: session %lld: %@ dropped — it is over", key.logSource, sessionID, key.logNoun)
             return .noSession
         }
+    }
+
+    /// The line goes through the session's own channel: a line of that
+    /// kind (`goesNative`) to a host that announced `native_line`.
+    private func goesNative(_ key: LineKey, sessionID: Int64) -> Bool {
+        key.goesNative && terminalCenter?.nativeLine(sessionID) == true
+    }
+
+    /// A line of `key`'s kind is going to the session right now.
+    private func isGoing(_ key: LineKey, sessionID: Int64) -> Bool {
+        isGoing(native: goesNative(key, sessionID: sessionID), sessionID: sessionID)
+    }
+
+    /// A paste waits only for a paste, never for a native send's
+    /// confirmation (P9). A line of a native kind waits for a native one —
+    /// whether it goes natively or, with no conversation, as a paste: the
+    /// line in flight may be a fallback the host is pasting — and for a
+    /// paste going now too: should the host paste it after all (no usable
+    /// channel), it would land in that paste's pause, and both would stay
+    /// in the prompt unsent.
+    private func isGoing(native: Bool, sessionID: Int64) -> Bool {
+        delivering.contains(sessionID) || native && nativeDelivering.contains(sessionID)
     }
 
     /// A delivery's own fresh read of the states.
@@ -455,11 +576,15 @@ final class SessionLineDelivery {
 
     /// Whether the line's Return may follow after the pause; the condition
     /// that withholds it is logged.
-    private func mayReturn(key: LineKey, sessionID: Int64) -> Bool {
-        let withheld: String? = if !hasHookState(sessionID) {
+    private func mayReturn(key: LineKey, sessionID: Int64, returnCheck: ReturnCheck?) -> Bool {
+        let withheld: String? = if eventsLost(sessionID) {
+            HoldCause.eventsLost.logReason
+        } else if !hasHookState(sessionID) {
             "no hook state this run"
         } else if needsApproval(sessionID) {
-            "permission prompt (needsApproval)"
+            HoldCause.needsApproval.logReason
+        } else if returnCheck?(sessionID) == false {
+            "the agent is not idle any more and takes no input mid-turn"
         } else {
             nil
         }
@@ -484,10 +609,34 @@ final class SessionLineDelivery {
     }
 }
 
+extension SessionLineDelivery.HoldCause {
+    /// The app log's words for it.
+    fileprivate var logReason: String {
+        switch self {
+        case .stateReadFailed: "state read failed"
+        case .needsApproval: "permission prompt (needsApproval)"
+        case .eventsLost: "the agent's events are lost, a permission prompt may be up"
+        case .gate: "its own condition"
+        }
+    }
+}
+
 extension SessionLineDelivery.LineKey {
     /// The ask an answer's line is for; nil for another line.
     var askID: Int64? {
         if case let .ask(id) = self { id } else { nil }
+    }
+
+    /// The line may go through the session's own channel (`allowNative`,
+    /// P17): an answer, a review round and the spec review's lines — the
+    /// app's own words. The owner's own words — the phone's input (a
+    /// Watchman correction typed as input too), the Workchat's and a
+    /// Watchman correction — always paste.
+    var goesNative: Bool {
+        switch self {
+        case .ask, .review, .specReview, .specReviewQuestion: true
+        case .input, .workchat, .watchmanCorrection: false
+        }
     }
 
     /// The owner's own text — the phone's, the Workchat's and a Watchman
@@ -549,6 +698,7 @@ private struct HeldLine {
     let freshCheck: SessionLineDelivery.FreshCheck?
     /// False: without bracketed paste it is not put on the clipboard (`deliverLine`'s `copyingWithoutPaste`).
     let copying: Bool
+    let returnCheck: SessionLineDelivery.ReturnCheck?
     /// Its last try found another line going to the session (`.queued`):
     /// that line's end tries it again.
     var behindAnother: Bool

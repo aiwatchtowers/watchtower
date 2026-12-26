@@ -23,9 +23,10 @@ import (
 var workbenchMessageCmd = &cobra.Command{
 	Use:   "message",
 	Short: "Agent messages between the sessions of a workbench",
-	Long: "send queues a message from this terminal session ($WATCHTOWER_TERMINAL_SESSION_ID) to another live\n" +
+	Long: "send queues a message from this terminal session ($WATCHTOWER_TERMINAL_SESSION_ID) to another\n" +
 		"agent session of its workbench, as the MCP tool send_to_session does (agents use the tool; the CLI is\n" +
-		"for tests); the daemon types it in. dismiss is the app's Dismiss of the notice for an agent message\n" +
+		"for tests); the daemon types it in, waking a stopped receiver when it may (state: delivering, waking\n" +
+		"or waiting_for_next_run with its reason). dismiss is the app's Dismiss of the notice for an agent message\n" +
 		"left typed in a session's prompt: it records the prompt as cleared, only when nothing cleared it yet,\n" +
 		"and is refused inside a terminal session or under an AI agent.",
 }
@@ -42,7 +43,7 @@ var (
 const maxMessageBytes = 64 << 10
 
 func init() {
-	send := &cobra.Command{Use: "send", Short: "Queue a message to another live session of the workbench", Args: cobra.NoArgs,
+	send := &cobra.Command{Use: "send", Short: "Queue a message to another session of the workbench", Args: cobra.NoArgs,
 		RunE: runWorkbenchMessageSend}
 	send.Flags().Int64Var(&messageFlagTo, "to", 0, "the receiving terminal session id")
 	send.Flags().BoolVar(&messageFlagTextStdin, "text-stdin", false, "read the message from stdin (required)")
@@ -60,6 +61,7 @@ func init() {
 type messageSendOutput struct {
 	MessageID int64  `json:"message_id"`
 	State     string `json:"state"`
+	Reason    string `json:"reason,omitempty"`
 	Warning   string `json:"warning,omitempty"`
 }
 
@@ -117,11 +119,11 @@ func runWorkbenchMessageSend(cmd *cobra.Command, _ []string) error {
 	}
 	defer database.Close()
 	deps := workbenchSessionDeps(cfg)
-	id, state, err := sessionmsg.Send(cmdContext(cmd), database, deps.Live, from, messageFlagTo, string(b))
+	res, err := sessionmsg.Send(cmdContext(cmd), database, deps.Runs, from, messageFlagTo, string(b))
 	if err != nil {
 		return messageRefused(cmd, err)
 	}
-	out := messageSendOutput{MessageID: id, State: state}
+	out := messageSendOutput{MessageID: res.ID, State: res.State, Reason: res.Reason}
 	if running, err := deps.DaemonRunning(); err != nil || !running {
 		out.Warning = sessionmsg.DaemonNotRunningWarning
 	} else {
@@ -131,6 +133,9 @@ func runWorkbenchMessageSend(cmd *cobra.Command, _ []string) error {
 		return writeJSON(cmd.OutOrStdout(), out)
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "message: %d\nstate: %s\n", out.MessageID, out.State)
+	if out.Reason != "" {
+		fmt.Fprintf(cmd.OutOrStdout(), "reason: %s\n", out.Reason)
+	}
 	if out.Warning != "" {
 		fmt.Fprintln(cmd.ErrOrStderr(), "warning: "+out.Warning)
 	}
@@ -199,17 +204,13 @@ func runWorkbenchMessageDismiss(cmd *cobra.Command, _ []string) error {
 }
 
 // workbenchSessionDeps is how this process reaches the session host, the
-// daemon and the CLI for agent messages and sub-sessions: liveness from the
+// daemon and the CLI for agent messages and sub-sessions: the runs from the
 // host's list (never starting a host), the daemon by its pid file alone
 // (never the sync lock), its wake signal when it advertises the messages
 // wake, and `workbench session start` as a child process (the one start
 // path).
 func workbenchSessionDeps(cfg *config.Config) tools.SessionDeps {
 	return tools.SessionDeps{
-		Live: func(ctx context.Context, sessionID int64) (bool, error) {
-			runs, err := hostRuns(ctx, cfg)
-			return runs[sessionID], err
-		},
 		Runs:          func(ctx context.Context) (map[int64]bool, error) { return hostRuns(ctx, cfg) },
 		DaemonRunning: func() (bool, error) { return daemon.DaemonRunning(cfg.WorkspaceDir()) },
 		Wake:          func() { wakeSessionMessages(cfg) },

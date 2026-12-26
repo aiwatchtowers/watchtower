@@ -23,7 +23,7 @@ enum AutomationEditorChatSurface {
     /// Why the Chat segment is off: a provider without tools, or a catalog
     /// that could not be read (then the provider may well be Claude).
     @MainActor static func unavailableHelp(catalog: AIModelCatalog = .shared) -> String {
-        catalog.unreadReason ?? "Needs Claude or Codex"
+        catalog.unreadReason ?? "Needs \(catalog.toolProviderNames)"
     }
     static let sendRefusedNote = "The assistant is still answering — try again when the reply finishes."
 
@@ -76,6 +76,7 @@ enum AutomationEditorChatSurface {
         skillsDir: String? = SkillsCatalog.defaultDir()
     ) -> ChatSurfaceSpec {
         let tools = toolsAvailable(provider: provider)
+        let toolProviders = AIModelCatalog.shared.toolProviderNames
         let context = contextBlock(automation: automation, defaultPrompts: defaultPrompts)
         return ChatSurfaceSpec(
             key: EmbeddedChatKey(contextType: contextType, contextID: String(automation.id),
@@ -83,7 +84,7 @@ enum AutomationEditorChatSurface {
             persistence: .database(conversationID: conversationID),
             toolAccess: tools ? .actions(surface: surface) : .draftOnly,
             ownerInstructions: true,
-            systemPrompt: { systemPrompt(context: context, tools: tools, skillsDir: skillsDir) },
+            systemPrompt: { systemPrompt(context: context, tools: tools, toolProviders: toolProviders, skillsDir: skillsDir) },
             turnPrompt: { input in
                 let recipe = currentRecipeBlock(automationID: automation.id, dbPool: dbPool)
                 let panel = panelDraftBlock(panelDraft(), conversationID: conversationID, dbPool: dbPool)
@@ -113,13 +114,14 @@ enum AutomationEditorChatSurface {
         skillsDir: String? = SkillsCatalog.defaultDir()
     ) -> ChatSurfaceSpec {
         let tools = toolsAvailable(provider: provider)
+        let toolProviders = AIModelCatalog.shared.toolProviderNames
         let context = newContextBlock(workbench: workbench)
         return ChatSurfaceSpec(
             key: EmbeddedChatKey(contextType: draftContextType, contextID: contextID, conversationID: conversationID),
             persistence: .database(conversationID: conversationID),
             toolAccess: tools ? .actionsWithoutContext(surface: surface, workbenchID: workbench?.id) : .draftOnly,
             ownerInstructions: true,
-            systemPrompt: { systemPrompt(context: context, tools: tools, skillsDir: skillsDir) },
+            systemPrompt: { systemPrompt(context: context, tools: tools, toolProviders: toolProviders, skillsDir: skillsDir) },
             turnPrompt: { input in
                 let panel = panelDraftBlock(panelDraft(), conversationID: conversationID, dbPool: dbPool)
                 return compose(outcomes(input.previousOwnerMessageAt), panel, input.text)
@@ -188,11 +190,12 @@ enum AutomationEditorChatSurface {
     }
 
     /// Who the assistant is and the rules; repeated on a resumed turn, whose
-    /// CLI call drops the system prompt.
-    static func rulesBlock(context: String, tools: Bool) -> String {
+    /// CLI call drops the system prompt. `toolProviders`: the catalog's
+    /// `toolProviderNames`, said when this provider has no tools.
+    static func rulesBlock(context: String, tools: Bool, toolProviders: String) -> String {
         guard tools else {
             return context + "\n\nThis provider has no tools: you can talk the automation through, but you cannot "
-                + "draft, dry-run or save it here. Tell the owner it needs Claude or Codex."
+                + "draft, dry-run or save it here. Tell the owner it needs \(toolProviders)."
         }
         return context + "\n\n"
             + "Load the `create-automation` skill with `load_skill` before drafting.\n"
@@ -203,11 +206,11 @@ enum AutomationEditorChatSurface {
             + AgentToolsContract.promptBlock(surface: .automationEditor)
     }
 
-    static func systemPrompt(context: String, tools: Bool, skillsDir: String?) -> String {
+    static func systemPrompt(context: String, tools: Bool, toolProviders: String, skillsDir: String?) -> String {
         // The skills are listed whatever the chat's context type: the editor
         // needs `create-automation`, which is a shipped skill.
         let skills = SkillsCatalog.promptBlock(dir: skillsDir).map { "\n\n" + $0 } ?? ""
-        return rulesBlock(context: context, tools: tools) + skills + "\n\n" + ChatQuestionsContract.promptBlock
+        return rulesBlock(context: context, tools: tools, toolProviders: toolProviders) + skills + "\n\n" + ChatQuestionsContract.promptBlock
     }
 
     static let goneRecipeBlock = "=== CURRENT RECIPE ===\nThis automation is no longer in the index (its file may be gone)."

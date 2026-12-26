@@ -1,0 +1,8 @@
+{
+  "request_id": "6f1c2d3e-0000-4000-8000-0000000000c5",
+  "key": "briefing-2026-12-20",
+  "kind_id": "briefing.ready",
+  "title": "Briefing ready",
+  "body": "Your acme briefing for today is ready.",
+  "deeplink": "tab:home"
+}

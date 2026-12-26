@@ -38,7 +38,7 @@ import (
 // in process (the app restarts it after a settings change), so the runner's
 // on/off and hour reads are the daemon's.
 func wireBuiltins(d *daemon.Daemon, cfg *config.Config, database *db.DB, gen digest.Generator, logger *log.Logger) *builtin.Runner {
-	exec := automations.NewExecutor(database, slotBackends(d, cfg, database, gen), automations.ExecutorOptions{Logger: logger})
+	exec := automations.NewExecutor(database, slotBackends(d, cfg, database, gen), slotExecutorOptions(d, logger))
 	gates := map[string]builtin.Gate{
 		"morning-brief":    d.MorningBriefGate(),
 		"track-my-threads": d.TrackMyThreadsGate(),
@@ -65,6 +65,18 @@ func wireBuiltins(d *daemon.Daemon, cfg *config.Config, database *db.DB, gen dig
 	// legacy phases this run.
 	d.SetBuiltins(runner, activeBuiltins(synced, upgradeBuiltins(cfg, database, now, logger)))
 	return runner
+}
+
+// slotExecutorOptions are the slot executor's options: the daemon logger,
+// the host runner's ship barrier (Task 20), so an External effect of a slot
+// run (a built-in's or a watch recipe's, ExecuteBuiltinInline) waits for its
+// begun record to ship like the daemon executor's, and the in-memory lease
+// as EffectLease, so that effect and its result write are refused once the
+// lease is lost or moves after the run was claimed. No Lease: a slot run is
+// claimed inline at epoch 0 and the daemon's built-in gate decides whether
+// it runs on this host (Task 21), so the run fence would end every one.
+func slotExecutorOptions(d *daemon.Daemon, logger *log.Logger) automations.ExecutorOptions {
+	return automations.ExecutorOptions{Logger: logger, ShipThrough: d.AutomationsShipThrough(), EffectLease: d.AutomationsLeaseNow()}
 }
 
 // activeBuiltins is the daemon's active set: a built-in whose row synced and

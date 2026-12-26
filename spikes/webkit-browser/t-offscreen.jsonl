@@ -1,0 +1,9 @@
+{"cmd":"offscreen"}
+{"cmd":"navigate","url":"https://the-internet.herokuapp.com/login"}
+{"cmd":"eval","js":"const t0 = performance.now(); let n = 0; await new Promise(r => { const f = () => { n++; if (performance.now() - t0 < 1000) requestAnimationFrame(f); else r(); }; requestAnimationFrame(f); setTimeout(r, 1500); }); const t1 = performance.now(); await new Promise(r => setTimeout(r, 100)); return {raf_per_s: n, hidden: document.hidden, vis: document.visibilityState, timeout100: Math.round(performance.now() - t1)};"}
+{"cmd":"type","ref":"css=#username","text":"tomsmith"}
+{"cmd":"type","ref":"css=#password","text":"SuperSecretPassword!"}
+{"cmd":"click","ref":"css=button[type=submit]"}
+{"cmd":"url"}
+{"cmd":"screenshot"}
+{"cmd":"events"}

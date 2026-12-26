@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -252,8 +253,8 @@ func TestHubContractFixture_RecordingSwitch(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &f))
 	require.ElementsMatch(t, []string{"capabilities_on", "capabilities_off", "capabilities_absent",
 		"capabilities_unknown_value", "unknown_capability_key",
-		"hub_kind_mac", "hub_kind_server", "hub_kind_unknown_value", "chat_on", "chat_actions_retry_dismiss", "builtin_always_on", "chat_off_runner_down",
-		"inbox_on", "inbox_policy_off", "stuck_since", "background_ai_organization"}, names(f.Heartbeat))
+		"hub_kind_mac", "hub_kind_server", "hub_kind_unknown_value", "chat_on", "chat_actions_retry_dismiss", "builtin_always_on", "first_load_on", "chat_off_runner_down",
+		"inbox_on", "inbox_policy_off", "stuck_since", "background_ai_organization", "aoh_link_and_reason"}, names(f.Heartbeat))
 	require.ElementsMatch(t, []string{"failed_not_supported", "failed_expired", "received",
 		"failed_legacy_no_reason"}, names(f.UploadEcho))
 	for _, c := range f.Heartbeat {
@@ -275,6 +276,15 @@ func TestHubContractFixture_RecordingSwitch(t *testing.T) {
 			// #1886: background_ai is optional and travels as the fixture wrote it.
 			bgAI, _ := c.Kit["background_ai"].(string)
 			require.Equal(t, bgAI, hb.BackgroundAI)
+			// AOH Task 31: aoh_reason and aoh_link are optional and travel as written.
+			reason, _ := c.Kit["aoh_reason"].(string)
+			require.Equal(t, reason, hb.AOHReason)
+			if want, ok := c.Kit["aoh_link"].([]any); ok {
+				require.NotNil(t, hb.AOHLink)
+				require.Equal(t, want, []any{hb.AOHLink.WorkspaceLinkID, hb.AOHLink.Role, hb.AOHLink.HostID, hb.AOHLink.PeerHostID})
+			} else {
+				require.Nil(t, hb.AOHLink)
+			}
 			if want, ok := c.Kit["chat"]; ok {
 				// iPhone chat §4.8: the phone shows chat only on an explicit "on".
 				require.NotNil(t, hb.Capabilities)
@@ -291,6 +301,17 @@ func TestHubContractFixture_RecordingSwitch(t *testing.T) {
 				// #2595: Allow always on a chat's built-in call card.
 				require.NotNil(t, hb.Capabilities)
 				require.Equal(t, want, hb.Capabilities.BuiltinAlways)
+			}
+			if want, ok := c.Kit["press_ids"]; ok {
+				// #3277: the hub honours the phone's press_id on an Inbox press.
+				require.NotNil(t, hb.Capabilities)
+				require.Equal(t, want, hb.Capabilities.PressIDs)
+			}
+			if want, ok := c.Kit["first_load"]; ok {
+				// #3549: the hub sends the first-load hint in the heartbeat copy.
+				require.NotNil(t, hb.Capabilities)
+				require.Equal(t, want, hb.Capabilities.FirstLoad)
+				require.Equal(t, wire.FirstLoadOn, hb.Capabilities.FirstLoad)
 			}
 			if want, ok := c.Kit["inbox"]; ok {
 				// Mobile Inbox §6: "on", or "policy_off" with the reason.
@@ -625,7 +646,7 @@ func TestHubContractFixture_ActionControl(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &f))
 	require.Equal(t, []string{"ordered_pending", "legacy_pending", "ordered_echo_applied",
 		"session_start_with_images", "unknown_future_key", "session_input_images",
-		"board_target_create_uploads"}, names(f.Action))
+		"board_target_create_uploads", "automation_run_with_input"}, names(f.Action))
 	require.Equal(t, []string{"skip_to", "resend_from", "transport_switch_rejected",
 		"transport_switched_with_keybox", "unknown_kind"}, names(f.Control))
 	for _, c := range f.Action {
@@ -646,4 +667,28 @@ func TestHubContractFixture_ActionControl(t *testing.T) {
 			require.JSONEq(t, string(c.Expect), string(out))
 		})
 	}
+}
+
+// The heartbeat copy's first_load (#3549) is the record the phone's decoder
+// reads: the fixture is shared with the Kit. Without a hint the stamp is what
+// an older hub sends.
+func TestFirstLoadStamp_MatchesTheSharedFixture(t *testing.T) {
+	want, err := os.ReadFile("../../../WatchtowerKit/Tests/Fixtures/link/first_load_stamp.json")
+	require.NoError(t, err)
+	stamp := wire.HeartbeatStamp{
+		UpdatedAt: wire.Time{Time: time.Unix(1_798_106_400, 0)},
+		FirstLoad: &wire.FirstLoad{
+			Link: "bGluay1ub25jZQ", Epoch: 3, Ready: true,
+			Kinds:   map[string]int{"inbox_card": 240, "workbench": 3},
+			Missing: []string{"calendar_event"},
+		},
+	}
+	got, err := wire.Marshal(stamp)
+	require.NoError(t, err)
+	require.JSONEq(t, string(want), string(got))
+
+	stamp.FirstLoad = nil
+	got, err = wire.Marshal(stamp)
+	require.NoError(t, err)
+	require.Equal(t, `{"updated_at":1798106400}`, string(got))
 }

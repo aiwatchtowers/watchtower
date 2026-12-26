@@ -1,4 +1,5 @@
 import AppKit
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -491,7 +492,7 @@ private struct ReviewNewCommentSheet: View {
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .disabled(isSaving)
-                Button("Add", action: add)
+                Button("Add") { ComposedText.commit { add() } }
                     .keyboardShortcut(.defaultAction)
                     .disabled(isSaving || !request.allowsEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }

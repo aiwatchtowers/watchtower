@@ -35,6 +35,12 @@ public struct AgentSessionCapabilities: Decodable, Equatable, Sendable {
     /// the scratchpad) that the session's cleanup reads to adopt what the
     /// session's agents made. Go's `Caps.ClaudeSessionFiles`.
     public let claudeSessionFiles: Bool
+    /// A direct message may resume a stopped session of this agent (agent
+    /// bus). Go's `Caps.Wake`.
+    public let wake: Bool
+    /// The channel the session host sends a line through past the terminal;
+    /// "" = none. Go's `Caps.NativeRoute`.
+    public let nativeRoute: String
 
     enum CodingKeys: String, CodingKey {
         case stateEvents = "state_events"
@@ -54,6 +60,8 @@ public struct AgentSessionCapabilities: Decodable, Equatable, Sendable {
         case appSessionID = "app_session_id"
         case analyticsContext = "analytics_context"
         case claudeSessionFiles = "claude_session_files"
+        case wake
+        case nativeRoute = "native_route"
     }
 
     /// A line may go into the session while its agent works: mid-turn input,
@@ -65,7 +73,8 @@ public struct AgentSessionCapabilities: Decodable, Equatable, Sendable {
     public var takesInterrupt: Bool { permissionWait && elicitation }
 
     /// A failed or interrupted turn is read from the transcript, not a hook.
-    public var rolloutWatch: Bool { failureSignal == "pull" }
+    /// Go's `SessionCaps.RolloutWatch`.
+    public var rolloutWatch: Bool { failureSignal == "pull" || interruptSignal == "pull" }
 
     /// One entry of Go's agent kind registry (`agentkind`, the fixture's
     /// `kinds`, in its order): every key is required, so a row Go grows
@@ -120,22 +129,32 @@ public struct AgentSessionCapabilities: Decodable, Equatable, Sendable {
     /// One harness row of the file: only what the Kit reads.
     public struct Harness: Decodable, Equatable, Sendable {
         public let id: String
+        /// The `terminal_session` record's `agent`; empty for a harness that runs no sessions.
+        public let wireAgent: String?
         public let caps: Caps?
         /// A stored tool name → its neutral class (`connector_call`, …).
         public let toolClasses: [String: String]?
 
         public struct Caps: Decodable, Equatable, Sendable {
             public let assistantConnectors: Bool
-            enum CodingKeys: String, CodingKey { case assistantConnectors = "assistant_connectors" }
+            /// Watchman takes no session of this agent (Go's `harness.Caps.Unguarded`); a row that does not say reads
+            /// as one it does not take.
+            public let unguarded: Bool
+            enum CodingKeys: String, CodingKey {
+                case assistantConnectors = "assistant_connectors"
+                case unguarded
+            }
 
             public init(from decoder: Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
                 assistantConnectors = try c.decodeIfPresent(Bool.self, forKey: .assistantConnectors) ?? false
+                unguarded = try c.decodeIfPresent(Bool.self, forKey: .unguarded) ?? true
             }
         }
 
         enum CodingKeys: String, CodingKey {
             case id, caps
+            case wireAgent = "wire_agent"
             case toolClasses = "tool_classes"
         }
     }
@@ -171,6 +190,15 @@ public struct AgentSessionCapabilities: Decodable, Equatable, Sendable {
 
     /// The bundled registry list, in Go's order.
     public static var bundledKinds: [Kind] { bundledTable.kinds }
+
+    /// Whether the hand-over to Watchman is offered for a record's wire agent, by the registry's `caps.unguarded` as
+    /// on the Mac (`TerminalSession.Kind.canBeHandedToWatchman`). An agent this build does not know (a newer Mac's) is
+    /// not offered: nothing here says that Watchman can check its tool calls, and the Mac answers the same for a kind
+    /// it does not know. The entry comes with the app's update; a session already handed over shows as such.
+    public static func canBeHandedToWatchman(wireAgent: String) -> Bool {
+        guard !wireAgent.isEmpty else { return false }
+        return bundledTable.harnesses?.first { $0.wireAgent == wireAgent }?.caps?.unguarded == false
+    }
 
     /// `kind`'s row (a stored `terminal_sessions.kind`); nil for a kind that
     /// is not an agent.

@@ -319,9 +319,9 @@ func (t *Twin) handleMerge(parent context.Context, it db.WatchmanItem) {
 
 // unfinishedBesidesMine counts the umbrella target's leaves not done or
 // dismissed, other than the ones this item's merge closes itself (the
-// session's in-progress and in-review leaves): any other leaf — another
-// lane's in review, a blocked one, one waiting on an ask — keeps the
-// umbrella out of main.
+// session's leaves mergeCloses names): any other leaf — another lane's in
+// review, a blocked or held one, one waiting on an ask — keeps the umbrella
+// out of main.
 func (j *job) unfinishedBesidesMine(ctx context.Context, p mergePlace) (int, error) {
 	leaves, err := j.t.d.DB.WatchmanUnfinishedLeaves(p.umbrellaTarget)
 	if err != nil {
@@ -334,7 +334,7 @@ func (j *job) unfinishedBesidesMine(ctx context.Context, p mergePlace) (int, err
 			return 0, err
 		}
 		for _, l := range own {
-			if l.Status == "in_progress" || l.Status == "in_review" {
+			if mergeCloses(l) {
 				mine[l.ID] = true
 			}
 		}
@@ -1316,11 +1316,23 @@ func (j *job) waitFix(ctx context.Context, p mergePlace) {
 			return
 		}
 	}
+	awaits := j.fixAwaitsAgent(ctx)
 	asked := j.it.CreatedAt
 	if j.it.FixRequestedAt != nil {
 		asked = *j.it.FixRequestedAt
 	}
-	if j.now().Sub(asked) >= fixWaitMax {
+	// A fix session a retry started since then has its own wait.
+	if j.it.TargetID != 0 {
+		made, at, err := j.t.d.DB.WatchmanFixStartMade(j.it.TargetID, j.it.ID, asked)
+		if err != nil {
+			j.fail(ctx, err)
+			return
+		}
+		if made {
+			asked = at
+		}
+	}
+	if j.now().Sub(asked) >= fixWaitMax && !awaits {
 		reason := j.it.FixReason
 		if strings.HasPrefix(j.it.Error, placeCardPrefix) {
 			reason = j.it.Error // the latest retry could not make its place
@@ -1403,6 +1415,7 @@ func (t *Twin) requestFix(ctx context.Context, j *job, p mergePlace, reason, hea
 	// new created_at), so its own refusals and starts since this cycle
 	// began are this request's — never an earlier cycle's fix start, nor one
 	// from before a dropped request was taken back (fix_requested_at).
+	awaits := j.fixAwaitsAgent(ctx)
 	since := j.it.CreatedAt
 	if j.it.FixRequestedAt != nil {
 		since = *j.it.FixRequestedAt
@@ -1429,7 +1442,7 @@ func (t *Twin) requestFix(ctx context.Context, j *job, p mergePlace, reason, hea
 	}
 	// Without a start, a refusal on earlier passes ends like a wait that never
 	// saw a push — naming the place error when the last refusal was one.
-	if !delivered && j.it.FixRequestedAt != nil && j.now().Sub(since) >= fixWaitMax {
+	if !delivered && j.it.FixRequestedAt != nil && j.now().Sub(since) >= fixWaitMax && !awaits {
 		if strings.HasPrefix(j.it.FixReason, placeCardPrefix) {
 			reason = j.it.FixReason
 		}
@@ -1478,6 +1491,28 @@ func (t *Twin) requestFix(ctx context.Context, j *job, p mergePlace, reason, hea
 	default:
 		t.wakeAt(notBefore)
 	}
+}
+
+// fixAwaitsAgent reports whether the item's fix waits for the owner to set
+// another default agent (its refusal card, not closed by him): the 6 h
+// deadline does not end that wait. Once the check lets the default agent
+// start, the wait is over whatever else blocks the fix: the card is closed
+// and the deadline counts from now. What cannot be read or written counts as
+// still waiting: the next pass asks again.
+func (j *job) fixAwaitsAgent(ctx context.Context) bool {
+	open, err := j.t.d.DB.WatchmanFixRefusalOpen(ctx, j.it.ID)
+	if err == nil && open && j.t.d.CheckAgent != nil && j.t.d.CheckAgent(ctx, "") == nil {
+		now := j.now()
+		var ok bool
+		if ok, err = j.t.d.DB.RestartWatchmanFixDeadline(ctx, j.it.ID, j.it.TargetID, j.lease, now); ok {
+			j.it.FixRequestedAt = &now
+		}
+		open = false // else the owner closed the card since the read, or the lease is gone
+	}
+	if err != nil {
+		log.Printf("watchman twin: %v", err)
+	}
+	return open || err != nil
 }
 
 // What deliverFix did with the fix line.
@@ -1607,9 +1642,9 @@ func (t *Twin) fixStartReady(ctx context.Context, j *job, p mergePlace, reason s
 	}
 	// Nothing started and nothing failed: the start path settled the item
 	// (cap card, disarm) or refused for now (another live session, a start
-	// under way). A settled item has no lease left, so the defer writes
-	// nothing; a refused one is asked again, its 6 h counting from the first
-	// refusal.
+	// under way, a default agent nothing guards: that one has its card). A
+	// settled item has no lease left, so the defer writes nothing; a refused
+	// one is asked again, its 6 h counting from the first refusal.
 	now := j.now()
 	notBefore := now.Add(StartRetryAfter)
 	switch ok, err := t.d.DB.DeferFixStartWatchmanItem(j.it.ID, j.lease, notBefore, deferReason, now, j.it.OwnerMergeAsk, now); {
@@ -1622,37 +1657,39 @@ func (t *Twin) fixStartReady(ctx context.Context, j *job, p mergePlace, reason s
 }
 
 // startFixSession starts a fix session on the item's target for reason, in
-// the item's place (fixPlace). A session that is to make the merge is started
-// only while the merge is still Watchman's (mergeStillOurs).
+// the item's place, of the item's agent (fixAgent). A session that is to make
+// the merge is started only while the merge is still Watchman's
+// (mergeStillOurs).
 func (t *Twin) startFixSession(ctx context.Context, j *job, p mergePlace, reason string) (bool, error) {
 	r := StartReq{WorkbenchID: j.it.WorkbenchID, TargetID: j.it.TargetID, ItemID: j.it.ID,
 		Cause: db.WatchmanStartFix, Brief: reason + " " + fixSuffix(p.branch), CapCause: reason, FailPark: fixParkPrefix + reason}
 	if isMergeRequest(reason) {
 		r.Wanted = j.mergeStillOurs
 	}
+	// The agent comes first: canStart asks whether it may be started at all.
+	if err := t.fixAgent(j.it, &r); err != nil {
+		return false, err
+	}
 	// A start the start path would refuse anyway makes no worktree.
 	if ok, err := t.canStart(ctx, r); err != nil || !ok {
 		return false, err
 	}
-	if err := t.fixPlace(ctx, j.it, p, &r); err != nil {
+	// On the item's branch itself: in the checkout that has it checked out,
+	// else in a worktree made for it; a failure is errPlaceDeferred.
+	dir, err := t.branchCheckout(ctx, p.dir, p.branch)
+	if err != nil {
 		return false, err
 	}
+	r.Dir = dir
 	started, _, err := t.startForTarget(ctx, r)
 	return started, noStaleErr(err)
 }
 
-// fixPlace places a fix session on the item's branch itself: in the
-// checkout that has it checked out, else in a worktree made for it
-// (branchCheckout; a failure is errPlaceDeferred), for the workbench folder
-// and of the agent kind of the item's session; with no session row (none,
-// or deleted), for the target's folder — an umbrella's final item (ref
-// target) for the folder it was queued for, as its place.
-func (t *Twin) fixPlace(ctx context.Context, it db.WatchmanItem, p mergePlace, r *StartReq) error {
-	dir, err := t.branchCheckout(ctx, p.dir, p.branch)
-	if err != nil {
-		return err
-	}
-	r.Dir = dir
+// fixAgent sets whose fix session r starts: of the agent kind and for the
+// workbench folder of the item's session; with no session row (none, or
+// deleted), of the default agent for the target's folder — an umbrella's
+// final item (ref target) for the folder it was queued for, as its place.
+func (t *Twin) fixAgent(it db.WatchmanItem, r *StartReq) error {
 	if it.SessionID != 0 {
 		s, err := t.d.DB.GetTerminalSession(it.SessionID)
 		switch {
@@ -1815,7 +1852,7 @@ func (t *Twin) landingColumn(workbenchID int64, into string) (string, error) {
 }
 
 // sessionLeafMoves are the moves of the leaves the session of item it worked on
-// branch that are still in progress or in review (none without a session).
+// branch that its merge closes (mergeCloses; none without a session).
 func (t *Twin) sessionLeafMoves(ctx context.Context, it db.WatchmanItem, branch, into string) ([]leafMove, error) {
 	if it.SessionID == 0 {
 		return nil, nil
@@ -1830,11 +1867,18 @@ func (t *Twin) sessionLeafMoves(ctx context.Context, it db.WatchmanItem, branch,
 	}
 	var moves []leafMove
 	for _, l := range leaves {
-		if l.Status == "in_progress" || l.Status == "in_review" {
+		if mergeCloses(l) {
 			moves = append(moves, leafMove{id: int64(l.ID), from: l.Status, column: column})
 		}
 	}
 	return moves, nil
+}
+
+// mergeCloses reports whether the merge of a session's work closes its leaf l:
+// one in progress or in review that nothing holds (a blocked task's step is
+// still to be taken).
+func mergeCloses(l db.Target) bool {
+	return !l.Held && (l.Status == "in_progress" || l.Status == "in_review")
 }
 
 // doneColumn is name when it resolves to a done column of the board, else ""

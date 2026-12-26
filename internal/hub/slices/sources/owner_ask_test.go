@@ -23,7 +23,7 @@ var askOptional = []string{
 	"session_id", "target_id", "withdrawn_reason", "previous_ask_id", "answered_at", "delivered_at",
 	"title_clipped", "summary_clipped", "changes_clipped", "payload", "payload_clipped", "doc_path_clipped",
 	"doc_snapshot", "doc_clipped", "doc_bytes", "answer", "quick", "spec_review",
-	"verdict_optional",
+	"verdict_optional", "line_unknown",
 }
 
 func questionPayload(options [][2]any, multi bool, questions int) string {
@@ -415,5 +415,33 @@ func TestOwnerAskPhoneLineForLoopRow(t *testing.T) {
 		loop_end = 'cap' WHERE ask_id = ?`, id)
 	if got := line(); got != "1 fixed by the author" {
 		t.Fatalf("a changed loop_end: %v", got)
+	}
+}
+
+// P25: an answer whose line may have reached the session unconfirmed is
+// echoed to the phone while the ask stays answered; once delivered, or
+// without the mark, the key is absent.
+func TestOwnerAskCarriesLineUnknown(t *testing.T) {
+	answer := `{"verdict":"","answers":[],"checklist":[],"comments":[],"note":"ok"}`
+	d := openDB(t)
+	project := seedWorkbench(t, d, "acme")
+	unknown := seedAsk(t, d, askSpec{project: project, kind: "question", status: "answered", answer: answer})
+	plain := seedAsk(t, d, askSpec{project: project, kind: "question", status: "answered", answer: answer})
+	delivered := seedAsk(t, d, askSpec{project: project, kind: "question", status: "answered", answer: answer})
+	execID(t, d, `UPDATE owner_asks SET line_unknown = 1 WHERE id IN (?, ?)`, unknown, delivered)
+	execID(t, d, `UPDATE owner_asks SET status = 'delivered', delivered_at = '2026-10-25T10:00:00Z' WHERE id = ?`, delivered)
+
+	all := payloadsByKey(t, OwnerAsk(d, nil))
+	if v := all[askID(unknown)]["line_unknown"]; v != true {
+		t.Errorf("answered, line unknown: line_unknown %v, want true", v)
+	}
+	for name, id := range map[string]int64{"answered": plain, "delivered": delivered} {
+		p, published := all[askID(id)]
+		if !published {
+			t.Fatalf("%s: not published", name)
+		}
+		if v, ok := p["line_unknown"]; ok {
+			t.Errorf("%s: line_unknown %v, want the key absent", name, v)
+		}
 	}
 }

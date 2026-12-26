@@ -78,10 +78,30 @@ extension ActionStripViewModel {
     }
 
     /// The owner picked a filter or a row, Home opened again, or the Inbox
-    /// left the screen.
+    /// left the screen: a pending Watchman route goes too.
     func cancelHomeOpen() {
         clearHomeOpen()
         homeShowsAll = false
+        dropWatchmanRoute()
+    }
+
+    /// Another navigation: a pending Watchman route ends, and one still
+    /// awaiting its read (`open(folder:select:)`) will not wait on resuming.
+    func dropWatchmanRoute() {
+        watchmanPending = false
+        watchmanRoutes &+= 1
+    }
+
+    /// A pending Watchman route (`open(folder:select:)` before a read listed
+    /// the entry, the tower's feed or the local read): the entry is listed
+    /// now, so the route finishes as `open` does when it is listed at once.
+    func settleWatchmanRoute() {
+        guard watchmanPending else { return }
+        let id = InboxFolderEntry.watchman.id
+        guard folderEntries.contains(where: { $0.id == id }) else { return }
+        watchmanPending = false
+        entrySelection = id
+        showRouteInList()
     }
 
     private func clearHomeOpen() {

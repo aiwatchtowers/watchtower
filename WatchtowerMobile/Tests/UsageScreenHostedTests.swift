@@ -7,7 +7,7 @@ import XCTest
 
 /// The Usage screen live on the demo (iPhone usage spec): the Inbox's usage line is drawn and its route pushes the
 /// screen on the Inbox stack, the Apps tile's route pushes it on the Apps stack, and the period shows its own total.
-/// A `HostedStack`; no wall-clock wait, only bounded run-loop turns.
+/// A `HostedStack`; the waits are `pollBounded`'s: run-loop turns first, real sleeps only if those run out.
 @MainActor
 final class UsageScreenHostedTests: XCTestCase {
     override func setUp() {

@@ -10,6 +10,7 @@ import (
 
 	"watchtower/internal/ai"
 	"watchtower/internal/aiconsent"
+	"watchtower/internal/chat"
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
 	"watchtower/internal/providerhealth"
@@ -27,6 +28,9 @@ type toolRouteProvider struct {
 	capable         func(string) (bool, error)
 	mu              sync.Mutex
 	nativeProviders map[string]toolNativeSession
+	// files are the turn's files, handed to each attempt's leaf
+	// (handTurnFiles).
+	files []chat.Attachment
 }
 
 type toolNativeSession struct{ provider, model string }
@@ -157,7 +161,12 @@ func (p *toolRouteProvider) Query(ctx context.Context, system, user, sid string)
 			case <-callCtx.Done():
 				return providerrouting.Result{}, callCtx.Err()
 			}
-			textCh, errCh, idCh := leaf.Query(callCtx, system, user, sid)
+			message, release, err := handTurnFiles(leaf, user, p.files)
+			if err != nil {
+				return providerrouting.Result{}, err
+			}
+			defer release()
+			textCh, errCh, idCh := leaf.Query(callCtx, system, message, sid)
 			for c := range textCh {
 				select {
 				case chunks <- c:

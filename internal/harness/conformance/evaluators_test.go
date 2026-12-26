@@ -2,10 +2,15 @@ package conformance
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"watchtower/internal/agentlog"
+	"watchtower/internal/agentlogdb"
+	"watchtower/internal/db"
 	"watchtower/internal/harness"
 	"watchtower/internal/providers"
 	"watchtower/internal/sessionfeed"
@@ -119,5 +124,116 @@ func TestConformance_PlanUsageCellCatchesABucketWithNoLimit(t *testing.T) {
 	cells, _ := planUsageCells(bucketsOf{buckets: []harness.UsageBucket{{ID: "week", Used: 3, Limit: 10}}}, fx)
 	if cells[0].status != statusPass {
 		t.Errorf("a good bucket: %s", cells[0].status)
+	}
+}
+
+// puller is a module's analytics with one step replaced.
+type puller struct {
+	agentlog.AnalyticsPuller
+	pick     func(agentlog.AnalyticsPuller, []db.AgentConversation, map[string]agentlogdb.AgentLogCursor) []agentlog.ImportCandidate
+	change   func(*agentlog.ImportRequest)
+	swallows bool
+}
+
+func (p puller) SessionsToImport(rows []db.AgentConversation, cursors map[string]agentlogdb.AgentLogCursor, now time.Time, live func(int64) bool) []agentlog.ImportCandidate {
+	if p.pick != nil {
+		return p.pick(p.AnalyticsPuller, rows, cursors)
+	}
+	return p.AnalyticsPuller.SessionsToImport(rows, cursors, now, live)
+}
+
+func (p puller) Import(ctx context.Context, r agentlog.ImportRequest) (*agentlog.ImportResult, error) {
+	if p.change != nil {
+		p.change(&r)
+	}
+	res, err := p.AnalyticsPuller.Import(ctx, r)
+	if err != nil && p.swallows {
+		return &agentlog.ImportResult{}, nil
+	}
+	return res, err
+}
+
+func TestConformance_AnalyticsCellsCatchABrokenImporter(t *testing.T) {
+	h, err := harness.Lookup("opencode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	module, ok := harness.As[agentlog.AnalyticsPuller](h)
+	if !ok {
+		t.Fatal("opencode has no importer")
+	}
+	fx := Fixtures{Dir: filepath.Join("..", "opencode", "testdata", "conformance")}
+	for _, c := range []struct {
+		name string
+		p    puller
+		fail string // the one cell that fails
+	}{
+		{"the working importer", puller{}, ""},
+		{"picks what it read", puller{pick: func(p agentlog.AnalyticsPuller, rows []db.AgentConversation, _ map[string]agentlogdb.AgentLogCursor) []agentlog.ImportCandidate {
+			return p.SessionsToImport(rows, nil, analyticsIdle, func(int64) bool { return true })
+		}}, "analytics/sessions-to-import"},
+		{"ignores the cursor", puller{change: func(r *agentlog.ImportRequest) { r.Cursors = nil }}, "analytics/import-again"},
+		{"hides a failed export", puller{swallows: true}, "analytics/export-failure"},
+	} {
+		c.p.AnalyticsPuller = module
+		cells, _ := pulledAnalyticsCells(h.ID(), c.p, fx, t.TempDir())
+		if len(cells) != 4 {
+			t.Fatalf("%s: %d cells", c.name, len(cells))
+		}
+		for _, got := range cells {
+			if (got.status != statusPass) != (got.id == c.fail) {
+				t.Errorf("%s: %s is %q", c.name, got.id, got.status)
+			}
+		}
+	}
+}
+
+// badCoach is a Coach facet with one table entry broken per case.
+type badCoach struct {
+	files, folders []string
+	dests          map[string]string
+}
+
+func (b badCoach) InstructionFiles() []string                { return b.files }
+func (b badCoach) SkillFolders(func(string) string) []string { return b.folders }
+func (b badCoach) CoachDestinations() map[string]string      { return b.dests }
+
+func TestConformance_CoachCellsCatchABadTable(t *testing.T) {
+	good := badCoach{files: []string{".github/x.md"}, folders: []string{".x/skills", "~/.x/skills"},
+		dests: map[string]string{"skill_user": "skill_user:x", "skill_repo": "skill_repo:x", "instructions_repo": "instructions_repo:x"}}
+	for _, c := range coachCells(good) {
+		if c.status != statusPass {
+			t.Fatalf("a good table fails %s: %s", c.id, c.status)
+		}
+	}
+	cases := map[string]func(b *badCoach){
+		"coach/instruction-files": func(b *badCoach) { b.files = []string{"../escape.md"} },
+		"coach/skill-folders":     func(b *badCoach) { b.folders = []string{".x/skills", "~/../skills"} },
+		"coach/destinations":      func(b *badCoach) { b.files = nil },
+	}
+	for id, breakIt := range cases {
+		b := good
+		breakIt(&b)
+		for _, c := range coachCells(b) {
+			if c.id == id && c.status == statusPass {
+				t.Errorf("%s passes a broken table", id)
+			}
+		}
+	}
+	for name, dests := range map[string]map[string]string{
+		"unknown destination": {"skill_maybe": "n"},
+		"empty name":          {"skill_user": ""},
+		"shared name":         {"skill_user": "n", "skill_repo": "n"},
+	} {
+		b := good
+		b.dests = dests
+		if s := destinationsStatus(b); s == statusPass {
+			t.Errorf("%s passes", name)
+		}
+	}
+	b := good
+	b.folders = []string{"~/.x/skills"}
+	if s := destinationsStatus(b); s == statusPass {
+		t.Error("skill_repo without a folder skill folder passes")
 	}
 }

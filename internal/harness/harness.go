@@ -57,6 +57,17 @@ type Caps struct {
 	// LaunchViaCLI: the Desktop asks the CLI for the session's launch argv
 	// (`launch-args`) instead of filling a recipe itself.
 	LaunchViaCLI bool
+	// Unguarded: the harness's sessions run without Watchman's guard on
+	// their tool calls, so Watchman can never be armed for one, neither
+	// itself nor under an armed target (db.WatchmanArmedSessions).
+	Unguarded bool
+	// HookPlugin: a plugin of ours, loaded into each session, runs the
+	// harness's hooks. It is the only thing that asks HookPermissionEvaluate,
+	// it reads the stop hook's exit code (non-zero = the turn's end was not
+	// recorded), and Watchman takes a session only once its plugin reported
+	// after the launch (db.SilentHookPlugin): a plugin that did not load
+	// checks no tool call.
+	HookPlugin bool
 	// AssistantConnectors: the harness reaches the owner's claude.ai-style
 	// assistant connectors (Slack Live, chat connectors).
 	AssistantConnectors bool
@@ -91,7 +102,8 @@ type Setup interface {
 	// first; nil when the harness needs no sign-in. It is static: no
 	// binary lookup, so the bundled registry is the same on every host.
 	LoginArgv() []string
-	// AuthStatus reads whether the owner is signed in.
+	// AuthStatus reads whether the owner is signed in; a probe that runs a
+	// process ends with ctx, as AuthUnknown.
 	AuthStatus(ctx context.Context, e Env) AuthState
 }
 
@@ -120,12 +132,23 @@ const (
 )
 
 // LaunchRecipe is a session agent's argv with placeholders the launcher
-// fills (plan 2026-12-13-harness-modules-phase0, Task 3): Binary is the
-// command name, Args its arguments in order.
+// fills (plan 2026-12-13-harness-modules-phase0, Tasks 3 and 10): Binary is
+// the command name, Args a new session's arguments in order, ResumeArgs a
+// resumed one's ({resume_id}), and Prompt how a first prompt reaches the
+// agent ("" when the recipe takes none).
 type LaunchRecipe struct {
-	Binary string
-	Args   []string
+	Binary     string
+	Args       []string
+	ResumeArgs []string
+	Prompt     string
 }
+
+// PromptPositional passes a first prompt as the last argument, through the
+// environment so no shell quoting touches it: the launcher runs
+// `exec /bin/sh -c 'exec env -u <ENV> <binary> <args> "$<ENV>"'` with the
+// prompt in <ENV> (sessionagent.FirstPromptEnv), a leading "-" spaced so
+// the agent never reads it as a flag.
+const PromptPositional = "positional"
 
 // LaunchRecipe placeholders.
 const (

@@ -483,7 +483,8 @@ func normJSON(t *testing.T, s string) json.RawMessage {
 }
 
 // TestChatstore_SaveVersionMatchesSwiftFixture pins the saveVersion rule
-// (overwrite the same message's unedited latest version, else MAX+1).
+// (overwrite the key's highest version while it is the same message's and
+// nothing was done to it — db.CanReplaceChatArtifact —, else MAX+1).
 func TestChatstore_SaveVersionMatchesSwiftFixture(t *testing.T) {
 	f := loadFixture(t)
 	require.NotEmpty(t, f.SaveVersion)

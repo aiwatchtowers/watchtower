@@ -20,8 +20,7 @@ private enum FeatureManagerApplyError: LocalizedError {
 /// top, the pointer to Automations → Built in (Briefing and Day Plan moved
 /// there in C2; Tracks, Ideas and Reaction commands in C3, the ideas
 /// interval with them), then the Digest tuning while Slack Digests is on,
-/// plus notification
-/// preferences. Save runs the ordinary config.yaml save AND replays any
+/// plus the pointer to the Notifications rail item. Save runs the ordinary config.yaml save AND replays any
 /// staged Feature Manager changes through the CLI, restarting the daemon
 /// once — see `ConfigSaveBar.extraSave`.
 struct FeaturesSettings: View {
@@ -38,7 +37,10 @@ struct FeaturesSettings: View {
             if slackDigestsEnabled {
                 digestSection
             }
-            NotificationSettings()
+            NotificationSettings {
+                appState.selectedDestination = .notifications
+                appState.bringMainWindowForward()
+            }
         }
         .formStyle(.grouped)
         .padding(.horizontal)

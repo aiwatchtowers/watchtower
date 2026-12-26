@@ -1458,7 +1458,7 @@ func readExclude(file string) (excludeDoc, error) {
 }
 
 // writeExclude writes the owner's lines first, verbatim and in order, then
-// our block — or no block at all once it is empty. Like writeSettings, a
+// our block — or no block at all once it is empty. Like WriteSettings, a
 // symlinked exclude file is written through to its target, atomically, and
 // its existing permission bits (or 0o644 for a brand-new file) are kept. It
 // is not held to the folder (ResolveSymlinkInside): info/exclude lives in the

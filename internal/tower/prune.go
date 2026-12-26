@@ -12,10 +12,18 @@ import (
 // PruneInterval is how often RunPrune prunes the request ledger.
 const PruneInterval = time.Hour
 
-// Prune deletes the request ledger rows of both states older than the hub's
-// ledger window (actions.LedgerRetention), so both ledgers keep one window.
+// Prune deletes the request ledger rows of both states, and both hosts'
+// press records (owner_presses), older than the hub's ledger window
+// (actions.LedgerRetention), so the ledgers keep one window. It returns how
+// many rows it deleted in all.
 func Prune(ctx context.Context, d *db.DB, now time.Time) (int64, error) {
-	return d.PruneTowerRequests(ctx, now.Add(-actions.LedgerRetention))
+	cutoff := now.Add(-actions.LedgerRetention)
+	n, err := d.PruneTowerRequests(ctx, cutoff)
+	if err != nil {
+		return n, err
+	}
+	m, err := d.PrunePressRecords(ctx, cutoff)
+	return n + m, err
 }
 
 // RunPrune prunes at start and then every PruneInterval until ctx ends. The

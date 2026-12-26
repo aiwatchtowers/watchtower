@@ -54,13 +54,13 @@ final class ScriptedSessionStartRunner: CLIRunnerProtocol, @unchecked Sendable {
             args.firstIndex(of: flag).flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
         }
         let workbench = Int64(value("--workbench") ?? "") ?? 0
-        let agent = value("--agent") == "codex" ? TerminalSession.Kind.codex : .claude
+        let agent = value("--agent").flatMap { TerminalSession.Kind(rawValue: $0) } ?? .claude
         let row = try await pool.write { db -> TerminalSession in
             let folder = try String.fetchOne(db, sql: "SELECT folder_path FROM projects WHERE id = ?", arguments: [workbench]) ?? ""
             return try TerminalSessionQueries.create(db, .init(
                 projectID: workbench, kind: agent, title: value("--title") ?? "s",
                 targetID: value("--target").flatMap { Int64($0) }, folderPath: folder,
-                agentSessionID: agent == .claude ? UUID().uuidString.lowercased() : nil,
+                agentSessionID: agent.agent?.session.newSessionID(),
                 automationRunID: value("--automation-run").flatMap { Int64($0) },
                 workbenchFolderID: value("--folder").flatMap { Int64($0) }
             ))

@@ -36,6 +36,10 @@ public nonisolated enum Relay_V1_ControlKind: SwiftProtobuf.Enum, Swift.CaseIter
 
   /// To a hub: a phone put it into a slot (detail: the phone's device id). Best effort, not retried.
   case slotAdded // = 6
+
+  /// To a hub: the last final APNs outcome of a phone's alert pushes changed (detail: the phone's
+  /// device id); re-read get_account_state. Best effort.
+  case pushHealthChanged // = 7
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -51,6 +55,7 @@ public nonisolated enum Relay_V1_ControlKind: SwiftProtobuf.Enum, Swift.CaseIter
     case 4: self = .pairingOpened
     case 5: self = .sessionExpired
     case 6: self = .slotAdded
+    case 7: self = .pushHealthChanged
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -64,6 +69,7 @@ public nonisolated enum Relay_V1_ControlKind: SwiftProtobuf.Enum, Swift.CaseIter
     case .pairingOpened: return 4
     case .sessionExpired: return 5
     case .slotAdded: return 6
+    case .pushHealthChanged: return 7
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -77,6 +83,7 @@ public nonisolated enum Relay_V1_ControlKind: SwiftProtobuf.Enum, Swift.CaseIter
     .pairingOpened,
     .sessionExpired,
     .slotAdded,
+    .pushHealthChanged,
   ]
 
 }
@@ -113,6 +120,10 @@ public nonisolated enum Relay_V1_ErrorCode: SwiftProtobuf.Enum, Swift.CaseIterab
   /// A hub in no slot: it may only log in, subscribe, read its account state and use its pairing slot.
   /// From add_slot / promote_pairing: the hub has no unexpired vouch from this phone.
   case hubNotVouched // = 22
+
+  /// To a phone: its account is deleted (by delete_account, whose answer it may never have received).
+  /// Besides Ok to delete_account, the only answer that means so.
+  case accountDeleted // = 23
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -144,6 +155,7 @@ public nonisolated enum Relay_V1_ErrorCode: SwiftProtobuf.Enum, Swift.CaseIterab
     case 20: self = .attestationRequired
     case 21: self = .attestationFailed
     case 22: self = .hubNotVouched
+    case 23: self = .accountDeleted
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -173,6 +185,7 @@ public nonisolated enum Relay_V1_ErrorCode: SwiftProtobuf.Enum, Swift.CaseIterab
     case .attestationRequired: return 20
     case .attestationFailed: return 21
     case .hubNotVouched: return 22
+    case .accountDeleted: return 23
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -202,6 +215,7 @@ public nonisolated enum Relay_V1_ErrorCode: SwiftProtobuf.Enum, Swift.CaseIterab
     .attestationRequired,
     .attestationFailed,
     .hubNotVouched,
+    .accountDeleted,
   ]
 
 }
@@ -663,6 +677,87 @@ public nonisolated struct Relay_V1_Request: Sendable {
     set {op = .vouchHub(newValue)}
   }
 
+  /// peer/<workspace_link_id> zones (see "Peer zones" in proto/README.md).
+  public var createPeerZone: Relay_V1_CreatePeerZone {
+    get {
+      if case .createPeerZone(let v)? = op {return v}
+      return Relay_V1_CreatePeerZone()
+    }
+    set {op = .createPeerZone(newValue)}
+  }
+
+  public var invitePeerHost: Relay_V1_InvitePeerHost {
+    get {
+      if case .invitePeerHost(let v)? = op {return v}
+      return Relay_V1_InvitePeerHost()
+    }
+    set {op = .invitePeerHost(newValue)}
+  }
+
+  public var joinPeerZone: Relay_V1_JoinPeerZone {
+    get {
+      if case .joinPeerZone(let v)? = op {return v}
+      return Relay_V1_JoinPeerZone()
+    }
+    set {op = .joinPeerZone(newValue)}
+  }
+
+  public var removePeerHost: Relay_V1_RemovePeerHost {
+    get {
+      if case .removePeerHost(let v)? = op {return v}
+      return Relay_V1_RemovePeerHost()
+    }
+    set {op = .removePeerHost(newValue)}
+  }
+
+  public var demotePeerHost: Relay_V1_DemotePeerHost {
+    get {
+      if case .demotePeerHost(let v)? = op {return v}
+      return Relay_V1_DemotePeerHost()
+    }
+    set {op = .demotePeerHost(newValue)}
+  }
+
+  public var addPeerReader: Relay_V1_AddPeerReader {
+    get {
+      if case .addPeerReader(let v)? = op {return v}
+      return Relay_V1_AddPeerReader()
+    }
+    set {op = .addPeerReader(newValue)}
+  }
+
+  public var removePeerReader: Relay_V1_RemovePeerReader {
+    get {
+      if case .removePeerReader(let v)? = op {return v}
+      return Relay_V1_RemovePeerReader()
+    }
+    set {op = .removePeerReader(newValue)}
+  }
+
+  public var deletePeerZone: Relay_V1_DeletePeerZone {
+    get {
+      if case .deletePeerZone(let v)? = op {return v}
+      return Relay_V1_DeletePeerZone()
+    }
+    set {op = .deletePeerZone(newValue)}
+  }
+
+  public var deleteByTag: Relay_V1_DeleteByTag {
+    get {
+      if case .deleteByTag(let v)? = op {return v}
+      return Relay_V1_DeleteByTag()
+    }
+    set {op = .deleteByTag(newValue)}
+  }
+
+  public var deleteAccount: Relay_V1_DeleteAccount {
+    get {
+      if case .deleteAccount(let v)? = op {return v}
+      return Relay_V1_DeleteAccount()
+    }
+    set {op = .deleteAccount(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Op: Equatable, Sendable {
@@ -686,6 +781,17 @@ public nonisolated struct Relay_V1_Request: Sendable {
     case submitTransaction(Relay_V1_SubmitTransaction)
     case getAccountState(Relay_V1_GetAccountState)
     case vouchHub(Relay_V1_VouchHub)
+    /// peer/<workspace_link_id> zones (see "Peer zones" in proto/README.md).
+    case createPeerZone(Relay_V1_CreatePeerZone)
+    case invitePeerHost(Relay_V1_InvitePeerHost)
+    case joinPeerZone(Relay_V1_JoinPeerZone)
+    case removePeerHost(Relay_V1_RemovePeerHost)
+    case demotePeerHost(Relay_V1_DemotePeerHost)
+    case addPeerReader(Relay_V1_AddPeerReader)
+    case removePeerReader(Relay_V1_RemovePeerReader)
+    case deletePeerZone(Relay_V1_DeletePeerZone)
+    case deleteByTag(Relay_V1_DeleteByTag)
+    case deleteAccount(Relay_V1_DeleteAccount)
 
   }
 
@@ -805,6 +911,26 @@ public nonisolated struct Relay_V1_Response: Sendable {
     set {result = .accountState(newValue)}
   }
 
+  public var peerInvite: Relay_V1_PeerInvite {
+    get {
+      if case .peerInvite(let v)? = result {return v}
+      return Relay_V1_PeerInvite()
+    }
+    set {result = .peerInvite(newValue)}
+  }
+
+  public var deleteByTag: Relay_V1_DeleteByTagResult {
+    get {
+      if case .deleteByTag(let v)? = result {return v}
+      return Relay_V1_DeleteByTagResult()
+    }
+    set {result = .deleteByTag(newValue)}
+  }
+
+  /// The relay's clock when it answered, Unix ms; set on every answer, errors included. Clients
+  /// measure their skew against it (a record's age is relay_now_ms - server_saved_at_ms).
+  public var relayNowMs: Int64 = 0
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Result: Equatable, Sendable {
@@ -821,6 +947,8 @@ public nonisolated struct Relay_V1_Response: Sendable {
     case error(Relay_V1_Error)
     case delete(Relay_V1_DeleteResult)
     case accountState(Relay_V1_AccountState)
+    case peerInvite(Relay_V1_PeerInvite)
+    case deleteByTag(Relay_V1_DeleteByTagResult)
 
   }
 
@@ -857,6 +985,10 @@ public nonisolated struct Relay_V1_Record: Sendable {
   public var attachmentID: String = String()
 
   public var deleted: Bool = false
+
+  /// The relay's clock when the record was last written, Unix ms; set by the relay, ignored on input.
+  /// Unlike client_modified_at_ms it does not depend on the writer's clock.
+  public var serverSavedAtMs: Int64 = 0
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -930,8 +1062,8 @@ public nonisolated struct Relay_V1_SaveResult: Sendable {
   // methods supported on all messages.
 
   /// Stored records with server-assigned record_seq, in request order. They carry metadata only
-  /// (zone, name, client_modified_at_ms, record_seq, attachment_id, deleted): envelope is always
-  /// empty, the client already has the bytes it sent.
+  /// (zone, name, client_modified_at_ms, record_seq, attachment_id, deleted, server_saved_at_ms):
+  /// envelope is always empty, the client already has the bytes it sent.
   public var saved: [Relay_V1_Record] = []
 
   /// Items whose precondition failed; the other items of the batch were still written.
@@ -1141,7 +1273,7 @@ public nonisolated struct Relay_V1_ZoneChanged: Sendable {
   public var writer: String = String()
 
   /// The records of the writes up to seq, oldest first, when they fit the frame budget: the sum over
-  /// the records of envelope + name + zone + attachment id bytes + 32 is at most 256 KiB. A larger
+  /// the records of envelope + name + zone + attachment id bytes + 40 is at most 256 KiB. A larger
   /// save comes as several events, split by record. Empty when they do not fit, for a deletion, or
   /// over a phone's traffic budget. The records are contiguous and the last one is at seq: a client
   /// whose cursor is seq minus their count applies them without a `changes` read; any other client
@@ -1671,6 +1803,196 @@ public nonisolated struct Relay_V1_SlotHolder: Sendable {
   /// The phone's account is active or in grace: the Mac may write for it.
   public var paying: Bool = false
 
+  /// The last final APNs outcome of an alert push to the phone: "" when APNs accepted it (or none is
+  /// known), otherwise APNs' reason (at most 64 characters), or "status_<code>" when its answer had
+  /// none.
+  public var pushFailure: String = String()
+
+  /// Since when: the time APNs first gave the current push_failure (repeats of it keep it), Unix ms;
+  /// 0 when none is known.
+  public var pushFailureAt: Int64 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// delete_account (phone only): deletes the session phone's account. Ok once the deletion is
+/// committed; a repeat is Ok or ACCOUNT_DELETED, never a second deletion. FORBIDDEN (a Mac, a hub or
+/// the probe account): nothing was deleted. See "Deleting an account" in proto/README.md.
+public nonisolated struct Relay_V1_DeleteAccount: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// create_peer_zone (hub): creates the zone with the caller as its creator and first host member.
+/// Idempotent for the creator; FORBIDDEN when another hub created it or it was deleted.
+public nonisolated struct Relay_V1_CreatePeerZone: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var zone: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// invite_peer_host (creator): a one-time token another hub presents to join_peer_zone within 15 min.
+public nonisolated struct Relay_V1_InvitePeerHost: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var zone: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Relay_V1_PeerInvite: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var token: String = String()
+
+  public var expiresAtMs: Int64 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// join_peer_zone (hub): the caller becomes a host member; the token is consumed. FORBIDDEN for a
+/// used, expired or unknown token.
+public nonisolated struct Relay_V1_JoinPeerZone: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var zone: String = String()
+
+  public var token: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// remove_peer_host (creator): the hub is no longer a member (host member or demoted reader). The
+/// creator cannot remove itself (delete the zone instead). Ok when it is not a member.
+public nonisolated struct Relay_V1_RemovePeerHost: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var zone: String = String()
+
+  public var hubDeviceID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// demote_peer_host (creator): the host member becomes a reader: its saves and deletes are refused,
+/// it still reads. Ok when it already is a reader; NOT_FOUND when it is no member.
+public nonisolated struct Relay_V1_DemotePeerHost: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var zone: String = String()
+
+  public var hubDeviceID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// add_peer_reader (host member): a registered phone becomes a reader. Ok when it already is one.
+public nonisolated struct Relay_V1_AddPeerReader: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var zone: String = String()
+
+  public var phoneDeviceID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// remove_peer_reader (host member): the phone is no longer a reader; its next read is FORBIDDEN and
+/// it gets no further ZoneChanged. Ok when it is not a member.
+public nonisolated struct Relay_V1_RemovePeerReader: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var zone: String = String()
+
+  public var phoneDeviceID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// delete_peer_zone (creator): every member loses access at once and the zone's records are dropped;
+/// the zone name can never be created again. Idempotent for the creator.
+public nonisolated struct Relay_V1_DeletePeerZone: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var zone: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// delete_by_tag (host member of a peer zone): every live record whose name ends in "/" + tag becomes
+/// a tombstone, whoever wrote it, but the link's own (lease, config, applied/..., kb/...); members see
+/// the deletions as after delete. The tag is non-empty, at most 256 bytes and holds no "/" or control
+/// character (UNSPECIFIED otherwise); the match is exact, case-sensitive and byte-wise ("x" does not
+/// match ".../xy"). Batches of 1000 commit one by one: a call cut off part way is sent again and
+/// removes the rest. Readers and outsiders get FORBIDDEN; a hub not paying ENTITLEMENT_INACTIVE, one
+/// not vouched HUB_NOT_VOUCHED.
+public nonisolated struct Relay_V1_DeleteByTag: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var zone: String = String()
+
+  public var tag: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// The answer to delete_by_tag: how many live records became tombstones.
+public nonisolated struct Relay_V1_DeleteByTagResult: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var removed: UInt32 = 0
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -1681,11 +2003,11 @@ public nonisolated struct Relay_V1_SlotHolder: Sendable {
 fileprivate nonisolated let _protobuf_package = "relay.v1"
 
 nonisolated extension Relay_V1_ControlKind: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0CONTROL_KIND_UNSPECIFIED\0\u{1}CONTROL_KIND_ENTITLEMENT_EXPIRED\0\u{1}CONTROL_KIND_SUBSCRIPTION_MOVED\0\u{1}CONTROL_KIND_SLOT_REMOVED\0\u{1}CONTROL_KIND_PAIRING_OPENED\0\u{1}CONTROL_KIND_SESSION_EXPIRED\0\u{1}CONTROL_KIND_SLOT_ADDED\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0CONTROL_KIND_UNSPECIFIED\0\u{1}CONTROL_KIND_ENTITLEMENT_EXPIRED\0\u{1}CONTROL_KIND_SUBSCRIPTION_MOVED\0\u{1}CONTROL_KIND_SLOT_REMOVED\0\u{1}CONTROL_KIND_PAIRING_OPENED\0\u{1}CONTROL_KIND_SESSION_EXPIRED\0\u{1}CONTROL_KIND_SLOT_ADDED\0\u{1}CONTROL_KIND_PUSH_HEALTH_CHANGED\0")
 }
 
 nonisolated extension Relay_V1_ErrorCode: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0ERROR_CODE_UNSPECIFIED\0\u{1}ERROR_CODE_UNSUPPORTED_VERSION\0\u{1}ERROR_CODE_UNAUTHENTICATED\0\u{1}ERROR_CODE_FORBIDDEN\0\u{1}ERROR_CODE_NOT_FOUND\0\u{1}ERROR_CODE_CONFLICT\0\u{1}ERROR_CODE_TOKEN_EXPIRED\0\u{1}ERROR_CODE_RECORD_TOO_LARGE\0\u{1}ERROR_CODE_ATTACHMENT_TOO_LARGE\0\u{1}ERROR_CODE_HUB_QUOTA_EXCEEDED\0\u{1}ERROR_CODE_MAILBOX_QUOTA_EXCEEDED\0\u{1}ERROR_CODE_TRAFFIC_LIMIT_EXCEEDED\0\u{1}ERROR_CODE_RATE_LIMITED\0\u{1}ERROR_CODE_SLOT_LIMIT\0\u{1}ERROR_CODE_SLOT_REPLACEMENT_LIMIT\0\u{1}ERROR_CODE_TRANSFER_LIMIT\0\u{1}ERROR_CODE_PAIRING_EXPIRED\0\u{1}ERROR_CODE_ENTITLEMENT_INACTIVE\0\u{1}ERROR_CODE_INVALID_TRANSACTION\0\u{1}ERROR_CODE_UNAVAILABLE\0\u{1}ERROR_CODE_ATTESTATION_REQUIRED\0\u{1}ERROR_CODE_ATTESTATION_FAILED\0\u{1}ERROR_CODE_HUB_NOT_VOUCHED\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0ERROR_CODE_UNSPECIFIED\0\u{1}ERROR_CODE_UNSUPPORTED_VERSION\0\u{1}ERROR_CODE_UNAUTHENTICATED\0\u{1}ERROR_CODE_FORBIDDEN\0\u{1}ERROR_CODE_NOT_FOUND\0\u{1}ERROR_CODE_CONFLICT\0\u{1}ERROR_CODE_TOKEN_EXPIRED\0\u{1}ERROR_CODE_RECORD_TOO_LARGE\0\u{1}ERROR_CODE_ATTACHMENT_TOO_LARGE\0\u{1}ERROR_CODE_HUB_QUOTA_EXCEEDED\0\u{1}ERROR_CODE_MAILBOX_QUOTA_EXCEEDED\0\u{1}ERROR_CODE_TRAFFIC_LIMIT_EXCEEDED\0\u{1}ERROR_CODE_RATE_LIMITED\0\u{1}ERROR_CODE_SLOT_LIMIT\0\u{1}ERROR_CODE_SLOT_REPLACEMENT_LIMIT\0\u{1}ERROR_CODE_TRANSFER_LIMIT\0\u{1}ERROR_CODE_PAIRING_EXPIRED\0\u{1}ERROR_CODE_ENTITLEMENT_INACTIVE\0\u{1}ERROR_CODE_INVALID_TRANSACTION\0\u{1}ERROR_CODE_UNAVAILABLE\0\u{1}ERROR_CODE_ATTESTATION_REQUIRED\0\u{1}ERROR_CODE_ATTESTATION_FAILED\0\u{1}ERROR_CODE_HUB_NOT_VOUCHED\0\u{1}ERROR_CODE_ACCOUNT_DELETED\0")
 }
 
 nonisolated extension Relay_V1_DeviceKind: SwiftProtobuf._ProtoNameProviding {
@@ -1930,7 +2252,7 @@ nonisolated extension Relay_V1_GoingAway: SwiftProtobuf.Message, SwiftProtobuf._
 
 nonisolated extension Relay_V1_Request: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Request"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}register\0\u{1}challenge\0\u{1}login\0\u{1}save\0\u{1}delete\0\u{1}changes\0\u{1}subscribe\0\u{3}add_slot\0\u{3}remove_slot\0\u{3}open_pairing\0\u{3}close_pairing\0\u{3}promote_pairing\0\u{3}set_hub_readers\0\u{3}create_upload\0\u{3}get_download\0\u{3}register_push\0\u{3}send_alert\0\u{3}submit_transaction\0\u{3}get_account_state\0\u{3}vouch_hub\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}register\0\u{1}challenge\0\u{1}login\0\u{1}save\0\u{1}delete\0\u{1}changes\0\u{1}subscribe\0\u{3}add_slot\0\u{3}remove_slot\0\u{3}open_pairing\0\u{3}close_pairing\0\u{3}promote_pairing\0\u{3}set_hub_readers\0\u{3}create_upload\0\u{3}get_download\0\u{3}register_push\0\u{3}send_alert\0\u{3}submit_transaction\0\u{3}get_account_state\0\u{3}vouch_hub\0\u{3}create_peer_zone\0\u{3}invite_peer_host\0\u{3}join_peer_zone\0\u{3}remove_peer_host\0\u{3}demote_peer_host\0\u{3}add_peer_reader\0\u{3}remove_peer_reader\0\u{3}delete_peer_zone\0\u{3}delete_by_tag\0\u{3}delete_account\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2199,6 +2521,136 @@ nonisolated extension Relay_V1_Request: SwiftProtobuf.Message, SwiftProtobuf._Me
           self.op = .vouchHub(v)
         }
       }()
+      case 22: try {
+        var v: Relay_V1_CreatePeerZone?
+        var hadOneofValue = false
+        if let current = self.op {
+          hadOneofValue = true
+          if case .createPeerZone(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.op = .createPeerZone(v)
+        }
+      }()
+      case 23: try {
+        var v: Relay_V1_InvitePeerHost?
+        var hadOneofValue = false
+        if let current = self.op {
+          hadOneofValue = true
+          if case .invitePeerHost(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.op = .invitePeerHost(v)
+        }
+      }()
+      case 24: try {
+        var v: Relay_V1_JoinPeerZone?
+        var hadOneofValue = false
+        if let current = self.op {
+          hadOneofValue = true
+          if case .joinPeerZone(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.op = .joinPeerZone(v)
+        }
+      }()
+      case 25: try {
+        var v: Relay_V1_RemovePeerHost?
+        var hadOneofValue = false
+        if let current = self.op {
+          hadOneofValue = true
+          if case .removePeerHost(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.op = .removePeerHost(v)
+        }
+      }()
+      case 26: try {
+        var v: Relay_V1_DemotePeerHost?
+        var hadOneofValue = false
+        if let current = self.op {
+          hadOneofValue = true
+          if case .demotePeerHost(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.op = .demotePeerHost(v)
+        }
+      }()
+      case 27: try {
+        var v: Relay_V1_AddPeerReader?
+        var hadOneofValue = false
+        if let current = self.op {
+          hadOneofValue = true
+          if case .addPeerReader(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.op = .addPeerReader(v)
+        }
+      }()
+      case 28: try {
+        var v: Relay_V1_RemovePeerReader?
+        var hadOneofValue = false
+        if let current = self.op {
+          hadOneofValue = true
+          if case .removePeerReader(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.op = .removePeerReader(v)
+        }
+      }()
+      case 29: try {
+        var v: Relay_V1_DeletePeerZone?
+        var hadOneofValue = false
+        if let current = self.op {
+          hadOneofValue = true
+          if case .deletePeerZone(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.op = .deletePeerZone(v)
+        }
+      }()
+      case 30: try {
+        var v: Relay_V1_DeleteByTag?
+        var hadOneofValue = false
+        if let current = self.op {
+          hadOneofValue = true
+          if case .deleteByTag(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.op = .deleteByTag(v)
+        }
+      }()
+      case 31: try {
+        var v: Relay_V1_DeleteAccount?
+        var hadOneofValue = false
+        if let current = self.op {
+          hadOneofValue = true
+          if case .deleteAccount(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.op = .deleteAccount(v)
+        }
+      }()
       default: break
       }
     }
@@ -2293,6 +2745,46 @@ nonisolated extension Relay_V1_Request: SwiftProtobuf.Message, SwiftProtobuf._Me
       guard case .vouchHub(let v)? = self.op else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 21)
     }()
+    case .createPeerZone?: try {
+      guard case .createPeerZone(let v)? = self.op else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 22)
+    }()
+    case .invitePeerHost?: try {
+      guard case .invitePeerHost(let v)? = self.op else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 23)
+    }()
+    case .joinPeerZone?: try {
+      guard case .joinPeerZone(let v)? = self.op else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 24)
+    }()
+    case .removePeerHost?: try {
+      guard case .removePeerHost(let v)? = self.op else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 25)
+    }()
+    case .demotePeerHost?: try {
+      guard case .demotePeerHost(let v)? = self.op else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 26)
+    }()
+    case .addPeerReader?: try {
+      guard case .addPeerReader(let v)? = self.op else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 27)
+    }()
+    case .removePeerReader?: try {
+      guard case .removePeerReader(let v)? = self.op else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 28)
+    }()
+    case .deletePeerZone?: try {
+      guard case .deletePeerZone(let v)? = self.op else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 29)
+    }()
+    case .deleteByTag?: try {
+      guard case .deleteByTag(let v)? = self.op else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 30)
+    }()
+    case .deleteAccount?: try {
+      guard case .deleteAccount(let v)? = self.op else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 31)
+    }()
     case nil: break
     }
     try unknownFields.traverse(visitor: &visitor)
@@ -2308,7 +2800,7 @@ nonisolated extension Relay_V1_Request: SwiftProtobuf.Message, SwiftProtobuf._Me
 
 nonisolated extension Relay_V1_Response: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Response"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}ok\0\u{1}registered\0\u{1}challenge\0\u{1}session\0\u{1}save\0\u{1}changes\0\u{3}pairing_slot\0\u{1}upload\0\u{1}download\0\u{1}entitlement\0\u{1}error\0\u{1}delete\0\u{3}account_state\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}ok\0\u{1}registered\0\u{1}challenge\0\u{1}session\0\u{1}save\0\u{1}changes\0\u{3}pairing_slot\0\u{1}upload\0\u{1}download\0\u{1}entitlement\0\u{1}error\0\u{1}delete\0\u{3}account_state\0\u{3}peer_invite\0\u{3}relay_now_ms\0\u{3}delete_by_tag\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2486,6 +2978,33 @@ nonisolated extension Relay_V1_Response: SwiftProtobuf.Message, SwiftProtobuf._M
           self.result = .accountState(v)
         }
       }()
+      case 15: try {
+        var v: Relay_V1_PeerInvite?
+        var hadOneofValue = false
+        if let current = self.result {
+          hadOneofValue = true
+          if case .peerInvite(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.result = .peerInvite(v)
+        }
+      }()
+      case 16: try { try decoder.decodeSingularInt64Field(value: &self.relayNowMs) }()
+      case 17: try {
+        var v: Relay_V1_DeleteByTagResult?
+        var hadOneofValue = false
+        if let current = self.result {
+          hadOneofValue = true
+          if case .deleteByTag(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.result = .deleteByTag(v)
+        }
+      }()
       default: break
       }
     }
@@ -2552,14 +3071,25 @@ nonisolated extension Relay_V1_Response: SwiftProtobuf.Message, SwiftProtobuf._M
       guard case .accountState(let v)? = self.result else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 14)
     }()
-    case nil: break
+    case .peerInvite?: try {
+      guard case .peerInvite(let v)? = self.result else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 15)
+    }()
+    default: break
     }
+    if self.relayNowMs != 0 {
+      try visitor.visitSingularInt64Field(value: self.relayNowMs, fieldNumber: 16)
+    }
+    try { if case .deleteByTag(let v)? = self.result {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 17)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Relay_V1_Response, rhs: Relay_V1_Response) -> Bool {
     if lhs.id != rhs.id {return false}
     if lhs.result != rhs.result {return false}
+    if lhs.relayNowMs != rhs.relayNowMs {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -2586,7 +3116,7 @@ nonisolated extension Relay_V1_Ok: SwiftProtobuf.Message, SwiftProtobuf._Message
 
 nonisolated extension Relay_V1_Record: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Record"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}zone\0\u{1}name\0\u{1}envelope\0\u{3}client_modified_at_ms\0\u{3}record_seq\0\u{3}attachment_id\0\u{1}deleted\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}zone\0\u{1}name\0\u{1}envelope\0\u{3}client_modified_at_ms\0\u{3}record_seq\0\u{3}attachment_id\0\u{1}deleted\0\u{3}server_saved_at_ms\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2601,6 +3131,7 @@ nonisolated extension Relay_V1_Record: SwiftProtobuf.Message, SwiftProtobuf._Mes
       case 5: try { try decoder.decodeSingularUInt64Field(value: &self.recordSeq) }()
       case 6: try { try decoder.decodeSingularStringField(value: &self.attachmentID) }()
       case 7: try { try decoder.decodeSingularBoolField(value: &self.deleted) }()
+      case 8: try { try decoder.decodeSingularInt64Field(value: &self.serverSavedAtMs) }()
       default: break
       }
     }
@@ -2628,6 +3159,9 @@ nonisolated extension Relay_V1_Record: SwiftProtobuf.Message, SwiftProtobuf._Mes
     if self.deleted != false {
       try visitor.visitSingularBoolField(value: self.deleted, fieldNumber: 7)
     }
+    if self.serverSavedAtMs != 0 {
+      try visitor.visitSingularInt64Field(value: self.serverSavedAtMs, fieldNumber: 8)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -2639,6 +3173,7 @@ nonisolated extension Relay_V1_Record: SwiftProtobuf.Message, SwiftProtobuf._Mes
     if lhs.recordSeq != rhs.recordSeq {return false}
     if lhs.attachmentID != rhs.attachmentID {return false}
     if lhs.deleted != rhs.deleted {return false}
+    if lhs.serverSavedAtMs != rhs.serverSavedAtMs {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -4267,7 +4802,7 @@ nonisolated extension Relay_V1_AccountState: SwiftProtobuf.Message, SwiftProtobu
 
 nonisolated extension Relay_V1_SlotHolder: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SlotHolder"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}phone_device_id\0\u{1}paying\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}phone_device_id\0\u{1}paying\0\u{3}push_failure\0\u{3}push_failure_at\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -4277,6 +4812,8 @@ nonisolated extension Relay_V1_SlotHolder: SwiftProtobuf.Message, SwiftProtobuf.
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularStringField(value: &self.phoneDeviceID) }()
       case 2: try { try decoder.decodeSingularBoolField(value: &self.paying) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.pushFailure) }()
+      case 4: try { try decoder.decodeSingularInt64Field(value: &self.pushFailureAt) }()
       default: break
       }
     }
@@ -4289,12 +4826,404 @@ nonisolated extension Relay_V1_SlotHolder: SwiftProtobuf.Message, SwiftProtobuf.
     if self.paying != false {
       try visitor.visitSingularBoolField(value: self.paying, fieldNumber: 2)
     }
+    if !self.pushFailure.isEmpty {
+      try visitor.visitSingularStringField(value: self.pushFailure, fieldNumber: 3)
+    }
+    if self.pushFailureAt != 0 {
+      try visitor.visitSingularInt64Field(value: self.pushFailureAt, fieldNumber: 4)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Relay_V1_SlotHolder, rhs: Relay_V1_SlotHolder) -> Bool {
     if lhs.phoneDeviceID != rhs.phoneDeviceID {return false}
     if lhs.paying != rhs.paying {return false}
+    if lhs.pushFailure != rhs.pushFailure {return false}
+    if lhs.pushFailureAt != rhs.pushFailureAt {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Relay_V1_DeleteAccount: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".DeleteAccount"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Relay_V1_DeleteAccount, rhs: Relay_V1_DeleteAccount) -> Bool {
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Relay_V1_CreatePeerZone: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".CreatePeerZone"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}zone\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.zone) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.zone.isEmpty {
+      try visitor.visitSingularStringField(value: self.zone, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Relay_V1_CreatePeerZone, rhs: Relay_V1_CreatePeerZone) -> Bool {
+    if lhs.zone != rhs.zone {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Relay_V1_InvitePeerHost: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".InvitePeerHost"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}zone\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.zone) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.zone.isEmpty {
+      try visitor.visitSingularStringField(value: self.zone, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Relay_V1_InvitePeerHost, rhs: Relay_V1_InvitePeerHost) -> Bool {
+    if lhs.zone != rhs.zone {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Relay_V1_PeerInvite: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".PeerInvite"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}token\0\u{3}expires_at_ms\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.token) }()
+      case 2: try { try decoder.decodeSingularInt64Field(value: &self.expiresAtMs) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.token.isEmpty {
+      try visitor.visitSingularStringField(value: self.token, fieldNumber: 1)
+    }
+    if self.expiresAtMs != 0 {
+      try visitor.visitSingularInt64Field(value: self.expiresAtMs, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Relay_V1_PeerInvite, rhs: Relay_V1_PeerInvite) -> Bool {
+    if lhs.token != rhs.token {return false}
+    if lhs.expiresAtMs != rhs.expiresAtMs {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Relay_V1_JoinPeerZone: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".JoinPeerZone"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}zone\0\u{1}token\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.zone) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.token) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.zone.isEmpty {
+      try visitor.visitSingularStringField(value: self.zone, fieldNumber: 1)
+    }
+    if !self.token.isEmpty {
+      try visitor.visitSingularStringField(value: self.token, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Relay_V1_JoinPeerZone, rhs: Relay_V1_JoinPeerZone) -> Bool {
+    if lhs.zone != rhs.zone {return false}
+    if lhs.token != rhs.token {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Relay_V1_RemovePeerHost: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RemovePeerHost"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}zone\0\u{3}hub_device_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.zone) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.hubDeviceID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.zone.isEmpty {
+      try visitor.visitSingularStringField(value: self.zone, fieldNumber: 1)
+    }
+    if !self.hubDeviceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.hubDeviceID, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Relay_V1_RemovePeerHost, rhs: Relay_V1_RemovePeerHost) -> Bool {
+    if lhs.zone != rhs.zone {return false}
+    if lhs.hubDeviceID != rhs.hubDeviceID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Relay_V1_DemotePeerHost: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".DemotePeerHost"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}zone\0\u{3}hub_device_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.zone) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.hubDeviceID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.zone.isEmpty {
+      try visitor.visitSingularStringField(value: self.zone, fieldNumber: 1)
+    }
+    if !self.hubDeviceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.hubDeviceID, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Relay_V1_DemotePeerHost, rhs: Relay_V1_DemotePeerHost) -> Bool {
+    if lhs.zone != rhs.zone {return false}
+    if lhs.hubDeviceID != rhs.hubDeviceID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Relay_V1_AddPeerReader: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".AddPeerReader"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}zone\0\u{3}phone_device_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.zone) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.phoneDeviceID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.zone.isEmpty {
+      try visitor.visitSingularStringField(value: self.zone, fieldNumber: 1)
+    }
+    if !self.phoneDeviceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.phoneDeviceID, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Relay_V1_AddPeerReader, rhs: Relay_V1_AddPeerReader) -> Bool {
+    if lhs.zone != rhs.zone {return false}
+    if lhs.phoneDeviceID != rhs.phoneDeviceID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Relay_V1_RemovePeerReader: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RemovePeerReader"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}zone\0\u{3}phone_device_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.zone) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.phoneDeviceID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.zone.isEmpty {
+      try visitor.visitSingularStringField(value: self.zone, fieldNumber: 1)
+    }
+    if !self.phoneDeviceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.phoneDeviceID, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Relay_V1_RemovePeerReader, rhs: Relay_V1_RemovePeerReader) -> Bool {
+    if lhs.zone != rhs.zone {return false}
+    if lhs.phoneDeviceID != rhs.phoneDeviceID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Relay_V1_DeletePeerZone: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".DeletePeerZone"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}zone\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.zone) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.zone.isEmpty {
+      try visitor.visitSingularStringField(value: self.zone, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Relay_V1_DeletePeerZone, rhs: Relay_V1_DeletePeerZone) -> Bool {
+    if lhs.zone != rhs.zone {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Relay_V1_DeleteByTag: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".DeleteByTag"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}zone\0\u{1}tag\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.zone) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.tag) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.zone.isEmpty {
+      try visitor.visitSingularStringField(value: self.zone, fieldNumber: 1)
+    }
+    if !self.tag.isEmpty {
+      try visitor.visitSingularStringField(value: self.tag, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Relay_V1_DeleteByTag, rhs: Relay_V1_DeleteByTag) -> Bool {
+    if lhs.zone != rhs.zone {return false}
+    if lhs.tag != rhs.tag {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Relay_V1_DeleteByTagResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".DeleteByTagResult"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}removed\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.removed) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.removed != 0 {
+      try visitor.visitSingularUInt32Field(value: self.removed, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Relay_V1_DeleteByTagResult, rhs: Relay_V1_DeleteByTagResult) -> Bool {
+    if lhs.removed != rhs.removed {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

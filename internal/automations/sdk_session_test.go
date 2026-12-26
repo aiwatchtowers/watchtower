@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/automations"
 	"watchtower/internal/automations/automationstest"
 	"watchtower/internal/db"
@@ -390,6 +391,12 @@ func TestSession_AgentDefaultAndPermission(t *testing.T) {
 // default agent is claude.
 func sessDryRun(t *testing.T, perms []string, script string, scope func(wb int64) automations.Scope) *automations.DryRunReport {
 	t.Helper()
+	return sessDryRunDefault(t, "claude", perms, script, scope)
+}
+
+// sessDryRunDefault is sessDryRun with workbench.default_agent agent.
+func sessDryRunDefault(t *testing.T, agent string, perms []string, script string, scope func(wb int64) automations.Scope) *automations.DryRunReport {
+	t.Helper()
 	d := db.OpenTestDB(t)
 	wb, _ := newWorkbench(t, d)
 	r, err := automations.ParseRecipe("review", []byte(sessRecipeText(perms, "", script)), scope(wb))
@@ -397,7 +404,7 @@ func sessDryRun(t *testing.T, perms []string, script string, scope func(wb int64
 		t.Fatalf("ParseRecipe: %v", err)
 	}
 	b := automations.Backends{DB: d, Registry: fakeTools(), Clock: automationstest.NewFakeClock(exStart),
-		Workbench: automations.NewWorkbenchResolver(d, func() string { return "claude" }, func(string) bool { return false })}
+		Workbench: automations.NewWorkbenchResolver(d, func() string { return agent }, func(string) bool { return false })}
 	rep, err := automations.DryRunInMemory(context.Background(), b, r, automations.DryRunOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -593,6 +600,32 @@ func TestSessionWait_NotWatchedEndsAtOnceWithReason(t *testing.T) {
 		}
 		if len(logs) != 1 || !strings.Contains(logs[0], "not watched") || !strings.Contains(logs[0], "compressed") {
 			t.Fatalf("log steps = %v; want one line naming the reason", logs)
+		}
+	})
+}
+
+// A session whose plugin lost its events ends the wait too, as `lost`,
+// whatever state a hook still under way wrote beside the mark.
+func TestSessionWait_LostEventsEndAsNotWatched(t *testing.T) {
+	// Only this test needs a hook-plugin kind; the package's others read the
+	// registry without the harness modules.
+	t.Cleanup(agentkind.KeepView())
+	agentkind.SetView(func() []agentkind.Descriptor {
+		return []agentkind.Descriptor{{Kind: "opencode", Label: "opencode", DisplayName: "OpenCode", HookPlugin: true}}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		s := newSessFixture(t, "codex")
+		runID, p := s.startSession(t, s.seedSession(t, []string{"session:start"}, "", sessScript))
+		sess := s.launch(t, runID, p.StepID)
+		s.waitReason(t, runID, db.WaitSession)
+		s.setSession(t, sess, `kind = 'opencode', agent_state = 'waiting', agent_state_at = '2026-10-14T12:30:00.000Z',
+			agent_watch_issue = 'unreadable', agent_watch_issue_at = '2026-10-14T12:30:02.000Z'`)
+		if done, err := automations.SessionReady(s.d, runID, p.StepID); err != nil || !done {
+			t.Fatalf("ready = (%v, %v) on a session with lost events; want the wait over", done, err)
+		}
+		out := summaryObject(t, s.finish(t, runID, db.RunSucceeded, ""))
+		if out["status"] != "not_watched" || out["reason"] != db.WatchIssueLost {
+			t.Fatalf("script got %v; want status not_watched, reason lost", out)
 		}
 	})
 }

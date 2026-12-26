@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -28,6 +29,7 @@ struct OwnerAskClosedButton: View {
 struct OwnerAskClosedListPane: View {
     let vm: WorkbenchesViewModel
     let key: OwnerAsksViewModel.ClosedListKey
+    @Environment(\.askDrawerExpansion) private var sharedExpansion
     @FocusState private var searchFocused: Bool
 
     private typealias Copy = ClosedAskListCopy
@@ -72,7 +74,7 @@ struct OwnerAskClosedListPane: View {
                 return vm.pressInClosedList(action, key: key, visibleIDs: ids)
             },
             onMouseDown: { [asks, projectID = key.projectID] inside in asks.setDrawerKeysActive(inside, projectID: projectID) },
-            resizeEdge: asks.drawerExpanded ? 0 : PanelResizeHandle.thickness,
+            resizeEdge: (sharedExpansion?.isExpanded ?? asks.drawerExpanded) ? 0 : PanelResizeHandle.thickness,
             canHandBack: { [asks, projectID = key.projectID] in asks.drawerIsEmpty(projectID: projectID) },
             loan: asks.keyboardLoan(projectID: key.projectID)
         ))
@@ -131,9 +133,8 @@ struct OwnerAskClosedListPane: View {
                 .accessibilityLabel(Copy.searchPlaceholder)
                 // The placeholder in the tertiary style the kit's fields use.
                 .background(alignment: .leading) {
-                    if query.wrappedValue.isEmpty {
-                        Text(Copy.searchPlaceholder).foregroundStyle(.tertiary).allowsHitTesting(false)
-                    }
+                    EditorPlaceholder(Copy.searchPlaceholder, isEmpty: query.wrappedValue.isEmpty)
+                        .foregroundStyle(.tertiary)
                 }
                 .focused($searchFocused)
                 // Return leaves the field: ↑/↓ and Return then work in the list.

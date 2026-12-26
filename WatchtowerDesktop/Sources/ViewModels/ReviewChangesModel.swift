@@ -9,13 +9,25 @@ import WatchtowerCore
 /// the app, a recorder in tests.
 @MainActor
 protocol ReviewLineSink {
-    func deliverLine(_ line: String, key: SessionLineDelivery.LineKey, sessionID: Int64) async -> SessionLineDelivery.Delivery
+    /// `onRetry`: where a held or queued line went on each later try
+    /// (`.held`/`.queued`: still waiting), so the pane follows it (P29).
+    func deliverReviewLine(
+        _ line: String,
+        key: SessionLineDelivery.LineKey,
+        sessionID: Int64,
+        onRetry: @escaping @MainActor (SessionLineDelivery.Delivery) -> Void
+    ) async -> SessionLineDelivery.Delivery
 }
 
 extension SessionLineDelivery: ReviewLineSink {
-    /// A held line is delivered later by `deliverHeld`; the pane does not follow it.
-    func deliverLine(_ line: String, key: LineKey, sessionID: Int64) async -> Delivery {
-        await deliverLine(line, key: key, sessionID: sessionID, gate: nil) { _ in }
+    /// A held line is delivered later by `deliverHeld`; each try's result
+    /// reaches `onRetry`.
+    func deliverReviewLine(
+        _ line: String, key: LineKey, sessionID: Int64, onRetry: @escaping @MainActor (Delivery) -> Void
+    ) async -> Delivery {
+        await deliverLine(line, key: key, sessionID: sessionID, gate: nil) { event in
+            if case let .tried(delivery) = event { onRetry(delivery) }
+        }
     }
 }
 
@@ -772,7 +784,7 @@ final class ReviewChangesModel {
             if env.sent == true {
                 round?.outcome = ReviewOutcome.changes
                 if let line = env.line, !line.isEmpty {
-                    lastSend = await lineDelivery.deliverLine(line, key: .review(info.id), sessionID: sessionID)
+                    lastSend = await deliverRoundLine(line, roundID: info.id)
                 }
             } else {
                 lastError = Self.alreadySentMessage
@@ -804,7 +816,7 @@ final class ReviewChangesModel {
                 approvedAt = Date()
                 lastSend = nil
                 if let line = env.line, !line.isEmpty {
-                    lastSend = await lineDelivery.deliverLine(line, key: .review(info.id), sessionID: sessionID)
+                    lastSend = await deliverRoundLine(line, roundID: info.id)
                 }
                 try reloadComments()
             } else {
@@ -812,6 +824,15 @@ final class ReviewChangesModel {
             }
         } catch {
             lastError = Self.message(error)
+        }
+    }
+
+    /// Types the round's line; a held one's later tries replace `lastSend`
+    /// while the pane still shows that round (P29: held, then `unknown`).
+    private func deliverRoundLine(_ line: String, roundID: Int64) async -> SessionLineDelivery.Delivery {
+        await lineDelivery.deliverReviewLine(line, key: .review(roundID), sessionID: sessionID) { [weak self] delivery in
+            guard let self, round?.id == roundID else { return }
+            lastSend = delivery
         }
     }
 

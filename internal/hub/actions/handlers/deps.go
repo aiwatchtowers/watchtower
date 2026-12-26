@@ -220,9 +220,9 @@ type Deps struct {
 	// Unfinished is the typed phone lines whose end was not stored, shared
 	// by every hub of the process; nil = a set of this hub's own.
 	Unfinished *Unfinished
-	// Tower is the daemon's tower that inbox_act and watchman_act call (as
-	// the Mac does over the socket); nil = this hub has no Inbox, and both
-	// are refused not_supported.
+	// Tower is the daemon's tower that inbox_act, watchman_act and
+	// notifications_act call (as the Mac does over the socket); nil = this
+	// hub has no Inbox, and all three are refused not_supported.
 	Tower *tower.Tower
 	// NameSession names a session started from the phone without a target
 	// after its brief (#2720): fire and forget — the hub runs it on its
@@ -241,6 +241,11 @@ type Deps struct {
 	// SessionClosed (nil = none) is told the workbench and the session a
 	// session_close deleted: the Desktop drops the row from memory.
 	SessionClosed func(workbenchID, sessionID int64)
+	// OnSessionInputApplied (nil = none) is told the session a phone line
+	// was submitted or typed into, first try or held retry: the session
+	// chat reads that session's feed soon. Called on the try's goroutine;
+	// it must not block.
+	OnSessionInputApplied func(sessionID int64)
 }
 
 // CloseRequest is one session_close's cleanup. Live is the session host's
@@ -383,6 +388,9 @@ func Register(d *actions.Dispatcher, deps Deps) *Handlers {
 	d.Register(inboxActKind, h.inboxAct, inboxActOptions())
 	// Watchman's commands from the phone: idempotent or not per command.
 	d.Register(watchmanActKind, h.watchmanAct, watchmanActOptions())
+	// The notification settings from the phone: the phone's routes and the
+	// global rules (notifications_act).
+	d.Register(notificationsActKind, h.notificationsAct, notificationsActOptions())
 	return h
 }
 

@@ -171,7 +171,7 @@ final class TargetChatViewTests: XCTestCase {
         XCTAssertThrowsError(try proposals.find(button: "Approve all"), "the Slack send is not bulk-approved")
         let action = try XCTUnwrap(chat.actionFeed.rows.first { $0.tool == SlackSendProposal.tool })
         let found = try proposals.find(MacAgentActionCard.self) { (try? $0.actualView().action.id) == action.id }
-        XCTAssertNoThrow(try found.find(ViewType.TextEditor.self), "the message editor")
+        XCTAssertNoThrow(try found.find(viewWithAccessibilityIdentifier: "agentAction.slackText"), "the message editor")
         XCTAssertNoThrow(try found.find(ViewType.Picker.self), "the Send from workspace picker")
         let card = try found.actualView()
         XCTAssertTrue(MacAgentActionCard.targetChat(action, feed: chat.actionFeed).services.approveEdited,

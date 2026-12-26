@@ -1,7 +1,8 @@
-// Package orchestrator is the Watchman tab's project console (spec
-// 2026-12-09-watchman-orchestrator-design.md): the chat's state brief, the
-// feed and the Project setup read models. It never imports the acting code of
-// internal/watchman (WATCHMAN-06).
+// Package orchestrator holds the Watchman goal chat's session tools and their
+// grants, the untrusted-data fence its tool results go through, the settling
+// of its interrupted turns, and the feed and Project setup read models (the
+// project console it began as went in #3058). It never imports the acting
+// code of internal/watchman (WATCHMAN-06).
 package orchestrator
 
 import (

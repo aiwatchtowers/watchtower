@@ -1049,14 +1049,12 @@ final class WatchmanCenterTests: XCTestCase {
 
     // MARK: - Project setup (#2730)
 
-    /// The same model on every call, so a draft outlives the view; another
+    /// The same model on every call, so a running save outlives the view; another
     /// workbench has its own.
     func testSetupKeepsOneModelPerWorkbench() {
         let center = WatchmanCenter(runner: ScriptedWatchmanRunner(status: Fixtures.results))
         let model = center.setup(workbench: 1)
-        model.setGoal("typed")
         XCTAssertTrue(center.setup(workbench: 1) === model)
-        XCTAssertEqual(center.setup(workbench: 1).goalText, "typed")
         XCTAssertFalse(center.setup(workbench: 2) === model)
         XCTAssertEqual(center.setup(workbench: 2).workbenchID, 2)
     }
@@ -1068,13 +1066,12 @@ final class WatchmanCenterTests: XCTestCase {
         let model = center.setup(workbench: 7)
         await model.load()
         XCTAssertEqual(model.readError, WatchmanSetupCopy.readFailed(WatchmanCenter.goalStoreMissing))
-        XCTAssertFalse(model.needsSetup)
+        XCTAssertNil(model.rows)
 
         center.readProjectRows = { WatchmanProjectRows(name: "acme-\($0)", autoMerge: nil, goal: "", limits: []) }
         await model.load()
         XCTAssertNil(model.readError)
         XCTAssertEqual(model.rows?.name, "acme-7")
-        XCTAssertTrue(model.needsSetup)
     }
 
     // MARK: - Progress (spec 2026-12-09-watchman-mode §4)

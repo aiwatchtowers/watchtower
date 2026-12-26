@@ -14,6 +14,11 @@ enum AgentAnalyticsFormat {
 
     static func cost(_ usd: Double) -> String { String(format: "$%.2f", usd) }
 
+    /// A money figure is shown only when it is priced: rows whose cost sums
+    /// to $0 while their tokens do not came from a model with no price, so
+    /// they read in tokens, never "$0.00".
+    static func isUnpriced(cost: Double, tokens: Int64) -> Bool { cost <= 0 && tokens > 0 }
+
     /// A session's cost cell when its model has no price (U4).
     static let noPrice = "no price"
 
@@ -22,9 +27,36 @@ enum AgentAnalyticsFormat {
         session.costUSD == 0 && session.costEstimatedCalls > 0
     }
 
-    /// A session's cost in a line of text: "$1.80" or "no price".
+    /// A session's cost in a line of text: "$1.80" or "no price"; for one
+    /// whose agent reports no tokens, that agent's own units (never money)
+    /// and the reason.
     static func sessionCost(_ session: AgentSessionRow) -> String {
-        hasNoPrice(session) ? noPrice : cost(session.costUSD)
+        guard let note = session.tokensNote else { return hasNoPrice(session) ? noPrice : cost(session.costUSD) }
+        return [reportedUnits(session), note].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    /// The same for the table's narrow cell; the note is its tooltip.
+    static func sessionCostCell(_ session: AgentSessionRow) -> String {
+        guard session.tokensNote != nil else { return sessionCost(session) }
+        return reportedUnits(session) ?? noPrice
+    }
+
+    /// Why the cost cell shows no dollars; nil when it does.
+    static func sessionCostHelp(_ session: AgentSessionRow) -> String? {
+        if let note = session.tokensNote { return note.prefix(1).uppercased() + note.dropFirst() }
+        return hasNoPrice(session) ? "Watchtower has no price for these calls; their tokens still count" : nil
+    }
+
+    /// What the agent itself reported, in GitHub's billing unit: "1.5 AI
+    /// credits". Copilot's SDK documents its nano-AIU count as the AI credit
+    /// cost, 1e9 of them to one credit.
+    static func reportedUnits(_ session: AgentSessionRow) -> String? {
+        guard let nano = session.reportedNanoAIU, nano > 0 else { return nil }
+        let units = Double(nano) / 1_000_000_000
+        let text = units < 0.01 ? "<0.01" : units.formatted(
+            .number.precision(.fractionLength(0...2)).locale(Locale(identifier: "en_US_POSIX"))
+        )
+        return "\(text) AI \(text == "1" ? "credit" : "credits")"
     }
 
     /// The session's agent as its tag reads: "Claude Code", "Codex", or the
@@ -40,12 +72,15 @@ enum AgentAnalyticsFormat {
         return "All"
     }
 
-    /// The agent filter's tooltip: a Codex session started elsewhere has no
-    /// terminal row and is never read (D57, ask #1144).
-    static let agentHelp = "Codex sessions count when they were started from a Watchtower workbench terminal"
+    /// The agent filter's tooltip: a session of these kinds started elsewhere
+    /// has no terminal row and is never read (D57, ask #1144).
+    static var agentHelp: String {
+        let names = AgentKind.allCases.filter(\.countsTerminalSessionsOnly).map(\.displayName)
+        return "\(AgentKind.nameList(names)) sessions count when they were started from a Watchtower workbench terminal"
+    }
 
-    /// The picker shows when both agents have sessions in the unfiltered
-    /// period, or a filter other than All is chosen (so it can be undone).
+    /// The picker shows when more than one agent has sessions in the
+    /// unfiltered period, or a filter other than All is chosen (so it can be undone).
     static func showsAgentPicker(_ overview: AgentReportOverview, filter: AgentAnalyticsCenter.Agent) -> Bool {
         overview.agentFilter != nil || filter != .all
     }
@@ -112,11 +147,20 @@ enum AgentAnalyticsFormat {
     }
 
     /// A context growth source's name (`internal/agentreport/context.go`):
-    /// a tool name as sent, `owner`/`model`/`reminders` named.
+    /// a tool name as sent, the non-tool sources (`Growth*`) named.
     static func label(growthSource raw: String) -> String {
         [
-            "owner": "Your turns", "model": "Model output", "reminders": "System reminders & other"
+            "owner": "Your turns", "model": "Model output", "thinking": "Kept thinking",
+            "instructions": "Instructions & skills loaded", "tool_lists": "Tool & agent lists",
+            "hooks": "Hooks", "notifications": "Notifications & messages",
+            "reminders": "Other reminders", "unmeasured": "Not measured"
         ][raw] ?? toolName(raw)
+    }
+
+    /// A part of the Bash growth row (`context.growth[].split`); an unknown
+    /// one as sent.
+    static func label(bashSplit raw: String) -> String {
+        ["code_read": "code read (cat, sed, grep, …)", "other": "tests, builds, git"][raw] ?? raw
     }
 
     /// An error class's name (`internal/agentlog/claude_tools.go`); an

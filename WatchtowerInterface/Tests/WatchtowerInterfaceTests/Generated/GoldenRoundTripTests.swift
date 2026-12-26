@@ -82,6 +82,10 @@ final class GoldenRoundTripTests: XCTestCase {
         try assertRoundTrip(ChatReviewerThreadRequest.self, golden: "ChatReviewerThreadRequest")
     }
 
+    func testChatSelectBranchRequestRoundTrip() throws {
+        try assertRoundTrip(ChatSelectBranchRequest.self, golden: "ChatSelectBranchRequest")
+    }
+
     func testChatSetModelRequestRoundTrip() throws {
         try assertRoundTrip(ChatSetModelRequest.self, golden: "ChatSetModelRequest")
     }
@@ -166,44 +170,32 @@ final class GoldenRoundTripTests: XCTestCase {
         try assertRoundTrip(MeetingsDeleteResponse.self, golden: "MeetingsDeleteResponse")
     }
 
-    func testOrchestratorClearRequestRoundTrip() throws {
-        try assertRoundTrip(OrchestratorClearRequest.self, golden: "OrchestratorClearRequest")
+    func testNotificationsEmitRequestRoundTrip() throws {
+        try assertRoundTrip(NotificationsEmitRequest.self, golden: "NotificationsEmitRequest")
     }
 
-    func testOrchestratorConfirmRequestRoundTrip() throws {
-        try assertRoundTrip(OrchestratorConfirmRequest.self, golden: "OrchestratorConfirmRequest")
+    func testNotificationsResetRequestRoundTrip() throws {
+        try assertRoundTrip(NotificationsResetRequest.self, golden: "NotificationsResetRequest")
     }
 
-    func testOrchestratorFeedRoundTrip() throws {
-        try assertRoundTrip(OrchestratorFeed.self, golden: "OrchestratorFeed")
+    func testNotificationsSetCategoryRequestRoundTrip() throws {
+        try assertRoundTrip(NotificationsSetCategoryRequest.self, golden: "NotificationsSetCategoryRequest")
     }
 
-    func testOrchestratorFeedRequestRoundTrip() throws {
-        try assertRoundTrip(OrchestratorFeedRequest.self, golden: "OrchestratorFeedRequest")
+    func testNotificationsSetRouteRequestRoundTrip() throws {
+        try assertRoundTrip(NotificationsSetRouteRequest.self, golden: "NotificationsSetRouteRequest")
     }
 
-    func testOrchestratorNowRefreshRequestRoundTrip() throws {
-        try assertRoundTrip(OrchestratorNowRefreshRequest.self, golden: "OrchestratorNowRefreshRequest")
+    func testNotificationsSetSettingsRequestRoundTrip() throws {
+        try assertRoundTrip(NotificationsSetSettingsRequest.self, golden: "NotificationsSetSettingsRequest")
     }
 
-    func testOrchestratorNowRefreshResultRoundTrip() throws {
-        try assertRoundTrip(OrchestratorNowRefreshResult.self, golden: "OrchestratorNowRefreshResult")
+    func testNotificationsStateRoundTrip() throws {
+        try assertRoundTrip(NotificationsState.self, golden: "NotificationsState")
     }
 
-    func testOrchestratorSetupRoundTrip() throws {
-        try assertRoundTrip(OrchestratorSetup.self, golden: "OrchestratorSetup")
-    }
-
-    func testOrchestratorSetupRequestRoundTrip() throws {
-        try assertRoundTrip(OrchestratorSetupRequest.self, golden: "OrchestratorSetupRequest")
-    }
-
-    func testOrchestratorUndoRequestRoundTrip() throws {
-        try assertRoundTrip(OrchestratorUndoRequest.self, golden: "OrchestratorUndoRequest")
-    }
-
-    func testOrchestratorUndoResultRoundTrip() throws {
-        try assertRoundTrip(OrchestratorUndoResult.self, golden: "OrchestratorUndoResult")
+    func testNotificationsWriteResultRoundTrip() throws {
+        try assertRoundTrip(NotificationsWriteResult.self, golden: "NotificationsWriteResult")
     }
 
     func testOutputMarkRequestRoundTrip() throws {
@@ -260,6 +252,10 @@ final class GoldenRoundTripTests: XCTestCase {
 
     func testTargetColumnRequestRoundTrip() throws {
         try assertRoundTrip(TargetColumnRequest.self, golden: "TargetColumnRequest")
+    }
+
+    func testTargetMoveRequestRoundTrip() throws {
+        try assertRoundTrip(TargetMoveRequest.self, golden: "TargetMoveRequest")
     }
 
     func testTargetSnoozeRequestRoundTrip() throws {

@@ -53,6 +53,12 @@ type ignoredJudge struct {
 	// entry): a DerivedData folder by content counts as a cache only there
 	// or below, never a tracked source folder above it (fix round 1, F4).
 	ignoredFrom int
+	// caches is the worktree's cache set; the zero value is the default
+	// (every kind on, nothing added).
+	caches CacheSet
+	// protectedFree caches, per kind and folder (an added, new-kind or
+	// renamed-DerivedData one), whether it holds no protected name (holdsNoProtected).
+	protectedFree map[string]bool
 }
 
 // ignoredWork is the first git-ignored path in the worktree at root that a
@@ -62,13 +68,15 @@ type ignoredJudge struct {
 // 64 KiB compared and every nestedClockEvery walked entries); over it, or on
 // any git or read failure, the result is an error, so the catch keeps the
 // worktree (check_failed).
-func (b *builder) ignoredWork(ctx context.Context, root string, budget time.Duration) (string, error) {
+func (b *builder) ignoredWork(ctx context.Context, w worktree, budget time.Duration) (string, error) {
+	root := w.Root
 	out, err := b.repo.git.output(ctx, root, "status", "--porcelain", "-z", "--ignored=matching",
 		"--untracked-files=all", "--ignore-submodules=all")
 	if err != nil {
 		return "", fmt.Errorf("listing the ignored files of %s: %w", root, err)
 	}
 	j := b.newIgnoredJudge(ctx, root, budget)
+	j.caches = b.cacheSet(w)
 	for _, rec := range bytes.Split(out, []byte{0}) {
 		entry, ok := bytes.CutPrefix(rec, []byte("!! "))
 		if !ok || len(entry) == 0 {
@@ -172,10 +180,10 @@ func (j *ignoredJudge) entry(rel string) (string, error) {
 		}
 		r = filepath.ToSlash(r)
 		if d.IsDir() {
-			if j.cacheName(r) {
-				return fs.SkipDir
+			if ok, err := j.cacheName(r); err != nil || !ok {
+				return err
 			}
-			return nil
+			return fs.SkipDir
 		}
 		if found, fileErr = j.file(r); fileErr != nil || found != "" {
 			return errStopWalk
@@ -233,40 +241,96 @@ var errStopWalk = errors.New("stop")
 
 func (j *ignoredJudge) abs(rel string) string { return filepath.Join(j.root, filepath.FromSlash(rel)) }
 
-// cacheAt reports whether parts[i] names a cache: one of W9's at any depth,
-// a DerivedData folder of any name by its content within derivedDataDepth
-// of the root (#2402 §4) that git ignores as a whole (ignoredFrom), or
-// `build` directly at a root.
-func (j *ignoredJudge) cacheAt(parts []string, i int) bool {
-	if regenerableCaches[parts[i]] {
-		return true
+// cacheAt reports whether parts[i] names a cache of the judge's set
+// (spec §3.2): an added path, exactly there, that holds no protected name
+// (holdsNoProtected); one of W9's names at any depth (the silent
+// built-ins: .build, node_modules, DerivedData by name, Pods, .swiftpm)
+// unless its kind is switched off; a kind of cacheKinds the set leaves on,
+// git ignores as a whole (ignoredFrom), beside its marker
+// (cacheKindProven: target beside Cargo.toml) and holding no protected
+// name; a DerivedData folder of any name by its content within
+// derivedDataDepth of the root (#2402 §4) that git ignores as a whole and,
+// unless its name is a silent built-in, holds no protected name (fix
+// round 2), unless DerivedData or the folder's own name's kind is off; or
+// `build` directly at a root (silent, never switched off). A protected scan
+// that cannot finish is an error, so the worktree's check fails (fix
+// round 3).
+func (j *ignoredJudge) cacheAt(parts []string, i int) (bool, error) {
+	name := parts[i]
+	rel := strings.Join(parts[:i+1], "/")
+	if j.caches.isAdded(rel) {
+		if free, err := j.holdsNoProtected(rel, addedKind); err != nil || free {
+			return free, err
+		}
 	}
-	if i < derivedDataDepth && j.ignoredFrom >= 0 && i >= j.ignoredFrom &&
-		derivedDataAt(j.abs(strings.Join(parts[:i+1], "/"))) {
-		return true
+	if regenerableCaches[name] && j.caches.kindOn(name) {
+		return true, nil
 	}
-	if parts[i] != topLevelBuild {
-		return false
+	// A new kind (guardsProtected): the folder itself is ignored (a tracked
+	// lib/build beside build.gradle holding one ignored file is not), its
+	// marker is beside it, and nothing protected is inside.
+	ignoredDir := j.ignoredFrom >= 0 && i >= j.ignoredFrom
+	if !regenerableCaches[name] && ignoredDir && j.caches.kindOn(name) {
+		if k, ok := cacheKindProven(j.abs(strings.Join(parts[:i], "/")), name); ok {
+			if free, err := j.holdsNoProtected(rel, k); err != nil || free {
+				return free, err
+			}
+		}
+	}
+	if i < derivedDataDepth && ignoredDir && j.caches.kindOn(derivedDataKind.Name) && j.caches.kindOn(name) &&
+		derivedDataAt(j.abs(rel)) {
+		if regenerableCaches[name] {
+			return true, nil
+		}
+		if free, err := j.holdsNoProtected(rel, derivedDataKind); err != nil || free {
+			return free, err
+		}
+	}
+	if name != topLevelBuild {
+		return false, nil
 	}
 	parent := strings.Join(parts[:i], "/")
 	for _, base := range j.baseList() {
 		if parent == base {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
+}
+
+// holdsNoProtected: the folder at rel, of kind k (an added folder, a new
+// kind's or a DerivedData of another name), holds no protected name (.git,
+// .superpowers, .env*, …) anywhere inside, so it is a cache; one that does, or that cannot be walked, is
+// not, and what it holds is judged file by file (a ledger in it keeps the
+// worktree). Walked once per judge, without following symlinks.
+func (j *ignoredJudge) holdsNoProtected(rel string, k CacheKind) (bool, error) {
+	key := k.Name + "\x00" + rel
+	if ok, seen := j.protectedFree[key]; seen {
+		return ok, nil
+	}
+	if j.protectedFree == nil {
+		j.protectedFree = map[string]bool{}
+	}
+	dir := j.abs(rel)
+	f := foundBuild{path: dir, name: filepath.Base(dir), kind: k, guarded: true}
+	foreign, err := holdsForeignGit(j.ctx, f, time.Until(j.deadline))
+	if err != nil {
+		return false, err // not remembered: the worktree's check fails
+	}
+	j.protectedFree[key] = foreign == ""
+	return foreign == "", nil
 }
 
 // cacheName: some component of rel names a cache (the walk only meets real
 // folders, so a name is enough there).
-func (j *ignoredJudge) cacheName(rel string) bool {
+func (j *ignoredJudge) cacheName(rel string) (bool, error) {
 	parts := strings.Split(rel, "/")
 	for i := range parts {
-		if j.cacheAt(parts, i) {
-			return true
+		if ok, err := j.cacheAt(parts, i); err != nil || ok {
+			return ok, err
 		}
 	}
-	return false
+	return false, nil
 }
 
 // cached reports whether rel lies in a real cache folder: a component that
@@ -275,7 +339,9 @@ func (j *ignoredJudge) cacheName(rel string) bool {
 func (j *ignoredJudge) cached(rel string, selfIsDir bool) (bool, error) {
 	parts := strings.Split(rel, "/")
 	for i := range parts {
-		if !j.cacheAt(parts, i) {
+		if ok, err := j.cacheAt(parts, i); err != nil {
+			return false, err
+		} else if !ok {
 			continue
 		}
 		if i == len(parts)-1 {

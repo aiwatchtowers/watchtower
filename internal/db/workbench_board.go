@@ -214,23 +214,5 @@ func (db *DB) MoveWorkbenchTargetTx(tx *sql.Tx, workbenchID, id int64, parent sq
 			return err
 		}
 	}
-	var oldParent sql.NullInt64
-	if err := tx.QueryRow(`SELECT parent_id FROM targets WHERE id = ?`, id).Scan(&oldParent); err != nil {
-		return fmt.Errorf("loading target %d's parent: %w", id, err)
-	}
-	if parent == oldParent {
-		return nil
-	}
-	if _, err := tx.Exec(`UPDATE targets SET parent_id = ?,
-		updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?`, parent, id); err != nil {
-		return fmt.Errorf("moving target %d: %w", id, err)
-	}
-	for _, p := range []sql.NullInt64{oldParent, parent} {
-		if p.Valid {
-			if err := recomputeParentProgressOn(tx, p.Int64); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return reparentTargetOn(tx, id, parent)
 }

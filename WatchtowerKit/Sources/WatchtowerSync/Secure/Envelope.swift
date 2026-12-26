@@ -113,20 +113,33 @@ public struct EnvelopeHeader: Equatable, Sendable {
 
 /// The out-of-band AAD (spec §2.4): which zone and which wire record name the envelope belongs to.
 public struct EnvelopeContext: Equatable, Sendable {
-    public let zone: CloudZoneID
+    /// nil: the always-on hub's peer zone `peer/<workspace link>` (`peer(wireName:)`), which is no CloudKit zone.
+    public let zone: CloudZoneID?
     public let wireName: String
+    /// The AAD's zone byte (Go `secure.Zone`): data 1, relay 2, peer 3.
+    let zoneByte: UInt8
 
     public init(zone: CloudZoneID, wireName: String) {
         self.zone = zone
         self.wireName = wireName
+        self.zoneByte = KeyDerivation.zoneByte[zone] ?? 0
     }
+
+    private init(peerWireName: String) {
+        self.zone = nil
+        self.wireName = peerWireName
+        self.zoneByte = KeyDerivation.peerZoneByte
+    }
+
+    /// A record of the always-on hub's peer zone (Go `secure.ZonePeer`): its keyboxes `kb/<member>/<epoch>`.
+    public static func peer(wireName: String) -> Self { Self(peerWireName: wireName) }
 
     /// header ‖ zone u8 ‖ name_len u16 ‖ name utf8
     /// Throws `.frameMalformed` for a name above 65 535 UTF-8 bytes (it cannot be length-prefixed).
     func aad(header: EnvelopeHeader) throws -> Data {
         let name = Data(wireName.utf8)
         var out = header.encoded()
-        out.append(KeyDerivation.zoneByte[zone] ?? 0)
+        out.append(zoneByte)
         guard let nameLength = UInt16(exactly: name.count) else { throw EnvelopeError.frameMalformed }
         WireBytes.append(nameLength, to: &out)
         out.append(name)

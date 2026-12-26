@@ -182,22 +182,27 @@ extension InboxListEntry {
     }
 
     /// The approval records one assistant connector call: its `tool_class`
-    /// says so (a current tower); without one, its stored name is among the
-    /// registry's connector-call names; false when neither is known
-    /// (`connectorCallKnown`).
+    /// says so (a current tower); without one, its stored name is the floor
+    /// (`connectorCallFloor`) or among the registry's connector-call names;
+    /// false when neither is known (`connectorCallKnown`).
     static func isConnectorCall(_ approval: Approval) -> Bool {
         if let toolClass = approval.toolClass { return toolClass == connectorCallClass }
-        return connectorCallToolNames()?.contains(approval.tool) ?? false
+        return approval.tool == connectorCallFloor || connectorCallToolNames()?.contains(approval.tool) == true
     }
 
-    /// Whether `isConnectorCall` can tell: the approval carries a class, or
-    /// the names are set.
+    /// Whether `isConnectorCall` can tell: the approval carries a class, its
+    /// tool is the floor, or the names are set.
     static func connectorCallKnown(_ approval: Approval) -> Bool {
-        approval.toolClass != nil || connectorCallToolNames() != nil
+        approval.toolClass != nil || approval.tool == connectorCallFloor || connectorCallToolNames() != nil
     }
 
     /// The neutral class of a connector call's tool (Go's `harness.ToolClassConnectorCall`).
     static let connectorCallClass = "connector_call"
+
+    /// The stored tool name every connector-call row keeps whatever the
+    /// registry says: Go's floor in `db.ConnectorCallTools` (ChatWire's
+    /// `ConnectorCallProposal.tool`; WatchtowerChat is not a dependency here).
+    static let connectorCallFloor = "claude_ai_connector_call"
 
     private static let namesLock = NSLock()
     nonisolated(unsafe) private static var names: Set<String>?

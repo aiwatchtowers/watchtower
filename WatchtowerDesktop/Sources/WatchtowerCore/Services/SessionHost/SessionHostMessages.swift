@@ -207,6 +207,13 @@ package struct DeliverRequest: Codable, Equatable, Sendable {
     package let submitIf: Bool
     /// Write nothing while the prompt holds text (PROJ-16's phone lines).
     package let holdIfPromptText: Bool
+    /// Go `AllowNative`: the host may send the line through the run's own
+    /// channel when it has one for `conversation`; the paste otherwise. Sent
+    /// only when true, and only to a host that announces `native_line`
+    /// (`SessionHostClient.deliver` drops it for an older one).
+    package var allowNative: Bool
+    /// Go `Conversation`: the conversation id the row holds; "" pastes.
+    package var conversation: String
 
     package init(
         id: String = "",
@@ -218,7 +225,9 @@ package struct DeliverRequest: Codable, Equatable, Sendable {
         keepFormat: Bool = false,
         settleMs: Int = 0,
         submitIf: Bool,
-        holdIfPromptText: Bool = false
+        holdIfPromptText: Bool = false,
+        allowNative: Bool = false,
+        conversation: String = ""
     ) {
         self.id = id
         self.row = row
@@ -230,6 +239,42 @@ package struct DeliverRequest: Codable, Equatable, Sendable {
         self.settleMs = settleMs
         self.submitIf = submitIf
         self.holdIfPromptText = holdIfPromptText
+        self.allowNative = allowNative
+        self.conversation = conversation
+    }
+
+    package init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        row = try container.decode(Int64.self, forKey: .row)
+        run = try container.decode(String.self, forKey: .run)
+        launch = try container.decode(UInt64.self, forKey: .launch)
+        text = try container.decode(String.self, forKey: .text)
+        keepLineBreaks = try container.decode(Bool.self, forKey: .keepLineBreaks)
+        keepFormat = try container.decode(Bool.self, forKey: .keepFormat)
+        settleMs = try container.decode(Int.self, forKey: .settleMs)
+        submitIf = try container.decode(Bool.self, forKey: .submitIf)
+        holdIfPromptText = try container.decode(Bool.self, forKey: .holdIfPromptText)
+        allowNative = try container.decodeIfPresent(Bool.self, forKey: .allowNative) ?? false
+        conversation = try container.decodeIfPresent(String.self, forKey: .conversation) ?? ""
+    }
+
+    /// Go's `omitempty` on `allow_native` and `conversation`: a request
+    /// without them reads to any host as today's paste.
+    package func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(row, forKey: .row)
+        try container.encode(run, forKey: .run)
+        try container.encode(launch, forKey: .launch)
+        try container.encode(text, forKey: .text)
+        try container.encode(keepLineBreaks, forKey: .keepLineBreaks)
+        try container.encode(keepFormat, forKey: .keepFormat)
+        try container.encode(settleMs, forKey: .settleMs)
+        try container.encode(submitIf, forKey: .submitIf)
+        try container.encode(holdIfPromptText, forKey: .holdIfPromptText)
+        if allowNative { try container.encode(true, forKey: .allowNative) }
+        if !conversation.isEmpty { try container.encode(conversation, forKey: .conversation) }
     }
 
     enum CodingKeys: String, CodingKey {
@@ -239,7 +284,17 @@ package struct DeliverRequest: Codable, Equatable, Sendable {
         case settleMs = "settle_ms"
         case submitIf = "submit_if"
         case holdIfPromptText = "hold_if_prompt_text"
+        case allowNative = "allow_native"
+        case conversation
     }
+}
+
+/// The limits of a delivery with `allowNative`, shared with Go
+/// (`internal/sessionhost/testdata/native_limits.json`, P22): the host takes
+/// at most 25 s (`HostLongestNative`), the app waits 30 s; a paste keeps 15 s.
+package enum SessionHostDeliverLimits {
+    package static let nativeTimeout: Duration = .seconds(30)
+    package static let pasteTimeout: Duration = .seconds(15)
 }
 
 /// Go `DeliverCheckMsg`: after the pause the host asks for a re-check.
@@ -312,6 +367,11 @@ package enum DeliverOutcome: Equatable, Sendable {
     /// answer in time) after the host took the request, so the line may
     /// have been typed, submitted or not.
     case interrupted
+    /// Go `DeliverUnknown`: the line went through the run's own channel,
+    /// which did not confirm it; or a request that carried `allowNative`
+    /// lost its connection or its answer. It may have arrived, so it is
+    /// never sent again and never reads as typed.
+    case unknown
 
     /// The host's outcome; an unknown one reads as no session (nothing is
     /// known to be typed).
@@ -321,6 +381,7 @@ package enum DeliverOutcome: Equatable, Sendable {
         case "typed": self = .typed
         case "held": self = .held(message.reason ?? "")
         case "no_paste_mode": self = .noPasteMode
+        case "unknown": self = .unknown
         default: self = .noSession
         }
     }

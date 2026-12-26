@@ -41,6 +41,7 @@ extension HubSession {
 
     func noteLoadProgress() {
         loadProgressAt = now()
+        noteFirstLoadMoved()
     }
 
     /// A page the relay pull stored while it may still read more: the load moved; a data page reaches the screens
@@ -72,6 +73,7 @@ extension HubSession {
             // The app may have left or the session stopped during the peek: the screens are not touched then.
             guard isActive, !stopped else { return }
             readHeartbeat()
+            refreshFirstLoad()
         } while heartbeatPeekOwed
     }
 }

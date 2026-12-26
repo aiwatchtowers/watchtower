@@ -1,0 +1,2 @@
+{"when": "after the turn, before session/delete", "rows_of_the_session": {"event_sequence": 1, "event": 0, "instruction_state": 1, "session_message": 4, "session_part": 1, "session_v2": 1}}
+{"when": "after session/delete", "rows_of_the_session": {"event_sequence": 0, "event": 0, "instruction_state": 0, "session_message": 0, "session_part": 0, "session_v2": 0}}

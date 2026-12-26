@@ -1,6 +1,11 @@
 package tools
 
-import "watchtower/internal/db"
+import (
+	"slices"
+	"sync"
+
+	"watchtower/internal/db"
+)
 
 // ReadTools returns every read tool that has been migrated into the registry,
 // in a stable registration order. It is the single list the MCP server (dev and
@@ -82,4 +87,25 @@ func DependentReadTools(deps ReadDeps) []*Tool {
 		NewMemoryRecall(deps.MemoryVaultPath, deps.RetrieveShadowDB),
 		NewLoadSkill(deps.SkillsDir),
 	}
+}
+
+// plainReadToolNames is the names of the tools plain `watchtower mcp` mounts:
+// ReadTools and DependentReadTools (NewReadRegistry plus what NewServer adds).
+var plainReadToolNames = sync.OnceValue(func() map[string]bool {
+	names := map[string]bool{}
+	for _, t := range append(ReadTools(), DependentReadTools(ReadDeps{})...) {
+		names[t.Name] = true
+	}
+	return names
+})
+
+// TargetsModeTool reports whether `watchtower mcp --targets` mounts t (spec
+// 2026-12-20-personal-target-hierarchy, AGENT-08): a read tool of the plain
+// `watchtower mcp` surface, or a write tool of TargetsSurface. get_action is
+// mounted past the registry, so it is not asked here.
+func TargetsModeTool(t *Tool) bool {
+	if t.Access == AccessRead {
+		return plainReadToolNames()[t.Name]
+	}
+	return slices.Contains(t.Surfaces, TargetsSurface)
 }

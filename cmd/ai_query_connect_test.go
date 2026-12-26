@@ -262,6 +262,9 @@ func TestAIQueryConnect_RefusesNoneCapability(t *testing.T) {
 	require.NotNil(t, ev, "a v2 error: %v", stdout)
 	assert.Equal(t, "required_capability_missing", ev.Reason)
 	assert.False(t, ev.Retryable)
+	_, err := connectRunMode("copilot")
+	require.ErrorContains(t, err, "or pick Claude or Codex", "only the providers that can guide")
+	assert.Contains(t, aiQueryCmd.Long, "(Claude, Codex, Ollama / Local, OpenCode or GitHub Copilot)")
 
 	// The zero row (Connect "") cannot guide either; the leaf refuses too.
 	assert.False(t, connectGuides(providers.Capabilities{}))

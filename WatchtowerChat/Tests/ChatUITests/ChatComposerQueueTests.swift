@@ -170,6 +170,26 @@ final class ChatComposerQueueTests: XCTestCase {
         await until(composer.queued.isEmpty, "applied")
     }
 
+    /// An applied send takes out only the quotes it carried: one added while it was on its way stays for the next.
+    func testQuoteAddedWhileASendIsOnItsWayStays() async {
+        composer.addQuote("the plan")
+        composer.draft = "Why?"
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return Self.started(6)
+        }
+        let send = Task { await composer.send() }
+        _ = await client.nextOp()
+        composer.addQuote("the budget")
+        await gate.release()
+        let sent = await send.value
+        XCTAssertTrue(sent)
+        XCTAssertFalse(turnRequests().first?.text.contains("the budget") ?? true, "it was not in the sent turn")
+        XCTAssertEqual(composer.quotes.map(\.quote), ["the budget"], "the sent quote left, the new one stayed")
+        XCTAssertEqual(composer.draft, "")
+    }
+
     func testQueuedMessageCarriesItsQuotesAttachmentsMentionsSkillAndRouting() async {
         client.respond { _ in .applied(.attachment(id: 41)) }
         await composer.attach(.path("/tmp/notes.txt"))

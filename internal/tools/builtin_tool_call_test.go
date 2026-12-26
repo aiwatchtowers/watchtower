@@ -379,3 +379,65 @@ func TestBuiltinCall_CredentialsNeverGetARule(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "pending", row.Status)
 }
+
+// proposeBuiltinRaw proposes a built-in card from its raw args JSON.
+func proposeBuiltinRaw(t *testing.T, reg *Registry, args string) int64 {
+	t.Helper()
+	rc, err := reg.ProposeSessionCall(context.Background(), BuiltinToolCallTool, json.RawMessage(args),
+		Binding{Surface: "main", ConversationID: 7, SessionToken: sessionToken, TurnID: "t1"})
+	require.NoError(t, err)
+	return rc.ActionID
+}
+
+func rulesSaved(t *testing.T, database *db.DB) []string {
+	t.Helper()
+	rules, err := database.ListChatToolRules()
+	require.NoError(t, err)
+	var got []string
+	for _, r := range rules {
+		got = append(got, r.Tool+" "+r.Pattern)
+	}
+	return got
+}
+
+// A compound card offers every missing part's rule: Allow always saves them
+// all with the approve (#2874).
+func TestApproveSeenAlways_SavesEveryKey(t *testing.T) {
+	reg, database := newBuiltinRegistry(t)
+	id := proposeBuiltinRaw(t, reg, `{"tool":"Bash","input":{"command":"git log | head"},"cwd":"/work/acme",`+
+		`"turn_id":"t1","always_key":"Bash\u0000git log","always_keys":["Bash\u0000git log","Bash\u0000head"],`+
+		`"always_label":"Allow always “git log”, “head”","touches_credentials":false,"reason":"runs a command"}`)
+	row, err := database.GetAgentAction(id)
+	require.NoError(t, err)
+	assert.True(t, AlwaysRuleOffered(row))
+	ok, ruleErr, err := reg.ApproveSeenAlways(context.Background(), id, nil, "")
+	require.NoError(t, err)
+	require.NoError(t, ruleErr)
+	assert.True(t, ok)
+	assert.Equal(t, []string{"Bash git log", "Bash head"}, rulesSaved(t, database))
+}
+
+// A row written by an older binary carries only always_key: its one rule is
+// still saved (Review Focus 5).
+func TestApproveSeenAlways_LegacyRowSavesOneRule(t *testing.T) {
+	reg, database := newBuiltinRegistry(t)
+	id := proposeBuiltinRaw(t, reg, builtinCallArgsJSON)
+	ok, ruleErr, err := reg.ApproveSeenAlways(context.Background(), id, nil, "")
+	require.NoError(t, err)
+	require.NoError(t, ruleErr)
+	assert.True(t, ok)
+	assert.Equal(t, []string{"Bash curl"}, rulesSaved(t, database))
+}
+
+// One malformed key among several saves none; the call is still approved.
+func TestApproveSeenAlways_MalformedKeySavesNone(t *testing.T) {
+	reg, database := newBuiltinRegistry(t)
+	id := proposeBuiltinRaw(t, reg, `{"tool":"Bash","input":{"command":"git log | head"},"cwd":"/work/acme",`+
+		`"turn_id":"t1","always_key":"Bash\u0000git log","always_keys":["Bash\u0000git log","head"],`+
+		`"always_label":"x","touches_credentials":false,"reason":"runs a command"}`)
+	ok, ruleErr, err := reg.ApproveSeenAlways(context.Background(), id, nil, "")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.ErrorIs(t, ruleErr, db.ErrMalformedRule)
+	assert.Empty(t, rulesSaved(t, database))
+}

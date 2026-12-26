@@ -46,6 +46,11 @@ var (
 	// ErrPushOff: the relay has no push provider configured (send_alert's
 	// UNSPECIFIED "not implemented").
 	ErrPushOff = errors.New("transport: relay pushes are off")
+	// ErrNotFound: a peer zone op named a member or device the relay does
+	// not know there (NOT_FOUND).
+	ErrNotFound = errors.New("transport: not found")
+	// ErrInvalidTag: a DeleteByTag tag the relay does not take (CheckTag).
+	ErrInvalidTag = errors.New("transport: invalid tag")
 	// ErrWatchQueued: a zone subscription the transport only queued for its
 	// next connect (it is disconnected). The zone is watched from then on,
 	// but nothing was heard from the relay: no sign it is reachable.

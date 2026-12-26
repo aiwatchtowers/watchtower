@@ -1,0 +1,1 @@
+copilot: failed to list remote sessions: proxied request failed: request failed: error sending request for url (https://api.github.com/cmc_internal/api/agents/tasks?is_archived=false&per_page=50&page=1)

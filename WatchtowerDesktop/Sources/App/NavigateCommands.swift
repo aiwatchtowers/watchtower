@@ -22,22 +22,22 @@ struct NavigateCommands: Commands {
             let shownRoot = appState.openQuicklyCenter.keyRoot
             Button("Open Quickly…") { appState.openQuicklyCenter.present(scope: .all) }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
-                .disabled(shown == nil)
+                .disabled(shown == nil || !appState.mainCommandsEnabled)
             Button("Find in Workbench…") { appState.openQuicklyCenter.present(scope: .text) }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
-                .disabled(shown == nil)
+                .disabled(shown == nil || !appState.mainCommandsEnabled)
             Divider()
             Button("Go to Definition") {
                 if let shownRoot { Task { await navigation.goToDefinitionAtCursor(root: shownRoot) } }
             }
             .keyboardShortcut("j", modifiers: [.control, .command])
-            .disabled(shown == nil)
+            .disabled(shown == nil || !appState.mainCommandsEnabled)
             Button("Show All Usages") {
                 let usages = appState.codeUsagesCenter
                 if let shownRoot { Task { await usages.showUsagesAtCursor(root: shownRoot) } }
             }
             .keyboardShortcut("u", modifiers: [.shift, .command])
-            .disabled(shown == nil)
+            .disabled(shown == nil || !appState.mainCommandsEnabled)
             // ⌘I typed in the editor never reaches here: the page
             // consumes it and posts `askAI` itself.
             Button("Ask AI") {
@@ -45,16 +45,16 @@ struct NavigateCommands: Commands {
                 if let shown { Task { await questions.askAIFromMenu(project: shown) } }
             }
             .keyboardShortcut("i", modifiers: .command)
-            .disabled(shown == nil)
+            .disabled(shown == nil || !appState.mainCommandsEnabled)
             Button("File Symbols…") { if let shownRoot { navigation.showFileSymbols(root: shownRoot) } }
                 .keyboardShortcut("6", modifiers: .control)
-                .disabled(shown == nil)
+                .disabled(shown == nil || !appState.mainCommandsEnabled)
             Button("Back") { if let shownRoot { navigation.goBack(root: shownRoot) } }
                 .keyboardShortcut(.leftArrow, modifiers: [.control, .command])
-                .disabled(!navigation.canGoBack(root: shownRoot))
+                .disabled(!navigation.canGoBack(root: shownRoot) || !appState.mainCommandsEnabled)
             Button("Forward") { if let shownRoot { navigation.goForward(root: shownRoot) } }
                 .keyboardShortcut(.rightArrow, modifiers: [.control, .command])
-                .disabled(!navigation.canGoForward(root: shownRoot))
+                .disabled(!navigation.canGoForward(root: shownRoot) || !appState.mainCommandsEnabled)
         }
     }
 }

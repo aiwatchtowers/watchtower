@@ -80,3 +80,19 @@ func SetLiveCadenceZone(t interface{ Cleanup(func()) }, zone *time.Location) {
 
 // ShellEnv exposes shellEnv to the external tests.
 var ShellEnv = shellEnv
+
+// SetExecutorOthersUnswept marks the journalled runs unswept, as a start
+// without the writer lease leaves them (tests).
+func SetExecutorOthersUnswept(e *Executor) { e.othersUnswept.Store(true) }
+
+// ForgetProcessLive drops d's live runs from the process-wide set, as a new
+// process starts with none: a test's "crashed" executor still has its hung
+// run tracked.
+func ForgetProcessLive(d *db.DB) {
+	processLive.mu.Lock()
+	defer processLive.mu.Unlock()
+	delete(processLive.runs, d)
+}
+
+// SettleRetryGap is settleRetryGap.
+const SettleRetryGap = settleRetryGap

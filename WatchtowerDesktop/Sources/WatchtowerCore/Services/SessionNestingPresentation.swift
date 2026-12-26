@@ -88,6 +88,12 @@ package enum SessionNestingPresentation {
     /// The pane's notice for the same.
     package static let promptNotice = "An agent's message is in the prompt. Press Return in the terminal to send it."
 
+    /// `promptNotice`, or, with the agent's events lost, the advice to look at
+    /// the terminal first (`WorkchatOutgoing.lookFirst`).
+    package static func promptNotice(eventsLost: Bool) -> String {
+        eventsLost ? "An agent's message is in the prompt, not sent. \(WorkchatOutgoing.lookFirst)" : promptNotice
+    }
+
     package static let showInTerminal = "Show in Terminal"
 
     /// Only for a session host without the `prompt_state` request (spec §5,

@@ -406,3 +406,82 @@ func TestSetGoogleAccountLoginOK_OneStatement(t *testing.T) {
 		t.Fatalf("row = %+v, want ok with the connection", a)
 	}
 }
+
+// ApplyPeerAccessStamp (AOH P12, Task 19): forward only, capped at now,
+// never on a purged or removed row, never over a live local revocation.
+func TestApplyPeerAccessStamp(t *testing.T) {
+	ctx := t.Context()
+	old := "2026-01-01T00:00:00Z"
+	stamp := time.Date(2026, 2, 1, 12, 30, 45, 600_000_000, time.FixedZone("x", 3600))
+	want := "2026-02-01T11:30:45Z" // UTC, second precision: the column's format
+
+	type tc struct {
+		name, status, access, revoked string
+		at                            time.Time
+		moved                         bool
+		access2                       string // access_ok_at after; "" = unchanged
+	}
+	cases := []tc{
+		{name: "moves forward", status: "ok", access: old, at: stamp, moved: true, access2: want},
+		{name: "empty clock takes the stamp", status: "error", at: stamp, moved: true, access2: want},
+		{name: "never backward", status: "ok", access: "2026-03-01T00:00:00Z", at: stamp},
+		{name: "equal is no move", status: "ok", access: want, at: stamp},
+		{name: "purged refused", status: "purged", access: old, at: stamp},
+		{name: "removed refused", status: "removed", access: old, at: stamp},
+		{name: "revoked refused", status: "revoked", access: old, revoked: "2026-01-02T00:00:00Z", at: stamp},
+		{name: "revoked status without revoked_at refused", status: "revoked", access: old, at: stamp},
+		{name: "live revoked_at under error refused", status: "error", access: old, revoked: "2026-01-02T00:00:00Z", at: stamp},
+		{name: "revocation equal to access is live", status: "error", access: old, revoked: old, at: stamp},
+		{name: "revocation older than access is over", status: "error", access: "2026-01-03T00:00:00Z", revoked: "2026-01-02T00:00:00Z", at: stamp, moved: true, access2: want},
+		{name: "zero stamp is no evidence", status: "ok", access: old},
+	}
+	for _, s := range accessSources {
+		for _, c := range cases {
+			t.Run(s.source+"/"+c.name, func(t *testing.T) {
+				d := OpenTestDB(t)
+				seedAccessAccounts(t, d)
+				if _, err := d.Exec(`UPDATE `+s.table+` SET status = ?, access_ok_at = ?, revoked_at = ? WHERE id = 1`, c.status, c.access, c.revoked); err != nil {
+					t.Fatal(err)
+				}
+				moved, err := ApplyPeerAccessStamp(ctx, d, s.source, 1, c.at)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := readAccess(t, d, s.table, 1)
+				wantAccess := c.access
+				if c.access2 != "" {
+					wantAccess = c.access2
+				}
+				if moved != c.moved || got.AccessOKAt != wantAccess || got.RevokedAt != c.revoked || got.Status != c.status {
+					t.Fatalf("moved %v (want %v), row %+v, want access_ok_at %q", moved, c.moved, got, wantAccess)
+				}
+			})
+		}
+	}
+}
+
+func TestApplyPeerAccessStampCappedAtNow(t *testing.T) {
+	d := OpenTestDB(t)
+	seedAccessAccounts(t, d)
+	if _, err := ApplyPeerAccessStamp(t.Context(), d, "slack", 1, time.Now().Add(48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := time.Parse(time.RFC3339, readAccess(t, d, "slack_accounts", 1).AccessOKAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.After(time.Now().Add(time.Second)) {
+		t.Fatalf("a stamp from the future must be capped at now, got %s", got)
+	}
+}
+
+func TestApplyPeerAccessStampErrors(t *testing.T) {
+	d := OpenTestDB(t)
+	if _, err := ApplyPeerAccessStamp(t.Context(), d, "imap", 1, time.Now()); !errors.Is(err, ErrUnknownAccountSource) {
+		t.Fatalf("unknown source: %v", err)
+	}
+	moved, err := ApplyPeerAccessStamp(t.Context(), d, "jira", 42, time.Now())
+	if err != nil || moved {
+		t.Fatalf("a missing row is no error and no move: %v %v", moved, err)
+	}
+}

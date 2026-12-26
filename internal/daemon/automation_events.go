@@ -76,11 +76,12 @@ func (d *Daemon) observePhase(ctx context.Context, src automations.EventSource, 
 // flushAutomationEvents queues the cycle's event runs, cycle id = syncStart
 // in RFC 3339 UTC with nanoseconds (two cycles in one second never share an
 // id), and ends the cycle's events. The bus logs each
-// automation's error itself; this logs one summary line.
+// automation's error itself; this logs one summary line. Without the
+// writer lease (aoh_gate.go) the cycle's events are dropped unqueued.
 func (d *Daemon) flushAutomationEvents(syncStart time.Time) {
 	ev := d.cycleEvents
 	d.cycleEvents = nil
-	if ev == nil {
+	if ev == nil || !d.leaseAllows("automation-events") {
 		return
 	}
 	cycleID := syncStart.UTC().Format(time.RFC3339Nano)

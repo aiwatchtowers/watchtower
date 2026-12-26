@@ -658,3 +658,16 @@ func (w *world) strangerIn(t *testing.T, hub secure.ID) *hubtest.Phone {
 	t.Helper()
 	return w.phoneIn(hub, w.phone.Zone())
 }
+
+func TestRelinkClearsNotificationsOff(t *testing.T) {
+	w := onRelay(t)
+	on := true
+	w.rewrite(wire.DevicePayload{NotificationsOff: &on})
+	if !w.device(w.phone).NotificationsOff {
+		t.Fatal("off not stored")
+	}
+	w.relink(w.phone)
+	if w.device(w.phone).NotificationsOff {
+		t.Fatal("a re-link kept the old permission")
+	}
+}

@@ -81,6 +81,7 @@ struct SpecReviewChapterDocument: View {
             }
         }
         .task(id: ask.id) { await asks.reviewDocuments.renderSnapshot(ask) }
+        .reportsUnsavedComment(composerText, askID: ask.id, to: asks)
     }
 
     @ViewBuilder

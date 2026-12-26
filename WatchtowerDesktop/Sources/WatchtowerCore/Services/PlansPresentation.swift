@@ -147,7 +147,7 @@ package enum PlansPresentation {
         if refreshing && status == nil { return "Loading \(provider.title) limits…" }
         guard let status else { return "No \(provider.title) plan data yet. Refresh to load limits." }
         if status.state == "disabled" { return reasonText("disabled") }
-        if status.ordinaryUsageAllowed == false { return "Codex usage is currently restricted" }
+        if status.ordinaryUsageAllowed == false { return "\(provider.title) usage is currently restricted" }
         if status.state != "ok" { return errorText(status.reason, provider: provider) }
         if stale { return "Saved limits are out of date. Refresh to update." }
         if provider.subscription.scopedIdentity && !status.identityKnown { return reasonText("identity_unknown") }
@@ -178,23 +178,32 @@ package enum PlansPresentation {
         }
     }
 
-    package static func menuBar(claude: PlanUsageStatus?, codex: PlanUsageStatus?, show: Bool, now: Date) throws -> String? {
+    /// The menu-bar label over every provider read so far, in the registry's
+    /// order: a compact card shows its 5 h and 7 d numbers, a grouped one its
+    /// most restrictive limit; "⚠︎ " leads when any is near its limit.
+    package static func menuBar(
+        _ statuses: [PlanUsageProvider: PlanUsageStatus], show: Bool, now: Date
+    ) throws -> String? {
         guard show else { return nil }
         var parts: [String] = []
         var warning = false
-        if let text = PlanUsagePresentation.menuBarText(claude) {
-            parts.append("Claude \(text)")
-            if let claude, !isStale(claude, now: now) {
-                for limit in visibleLimits(claude, now: now) where ["session", "weekly_all"].contains(limit.key) {
-                    let forecast = try claude.forecast(for: limit, now: now)
+        for provider in PlanUsageProvider.allCases {
+            guard let status = statuses[provider] else { continue }
+            switch provider.subscription.layout {
+            case .compact:
+                guard let text = PlanUsagePresentation.menuBarText(status) else { continue }
+                parts.append("\(provider.title) \(text)")
+                guard !isStale(status, now: now) else { continue }
+                for limit in visibleLimits(status, now: now) where ["session", "weekly_all"].contains(limit.key) {
+                    let forecast = try status.forecast(for: limit, now: now)
                     warning = warning || limit.percent >= 70 || (forecast.drawable && forecast.state == "will_hit")
                 }
+            case .grouped:
+                guard let chosen = try mostRestrictive(status, now: now) else { continue }
+                parts.append("\(provider.title) \(duration(chosen.windowDurationMinutes)) \(Int(chosen.percent.rounded()))%")
+                let forecast = try status.forecast(for: chosen, now: now)
+                warning = warning || chosen.percent >= 100 || (forecast.drawable && forecast.state == "will_hit")
             }
-        }
-        if let codex, let chosen = try mostRestrictive(codex, now: now) {
-            parts.append("Codex \(duration(chosen.windowDurationMinutes)) \(Int(chosen.percent.rounded()))%")
-            let forecast = try codex.forecast(for: chosen, now: now)
-            warning = warning || chosen.percent >= 100 || (forecast.drawable && forecast.state == "will_hit")
         }
         guard !parts.isEmpty else { return nil }
         return (warning ? "⚠︎ " : "") + parts.joined(separator: " · ")

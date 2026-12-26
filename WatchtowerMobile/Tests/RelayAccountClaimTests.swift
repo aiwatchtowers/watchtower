@@ -32,6 +32,53 @@ final class RelayAccountClaimTests: XCTestCase {
         try await bed.fake.setEntitlement(accountID: token.uuidString.lowercased(), state: "active", for: .seconds(86_400 * 30))
     }
 
+    // MARK: - The app moved to another relay (#3357)
+
+    /// TestFlight's relay said paying; the App Store build talks to another one. The purchase carries the new relay's
+    /// account, and the old relay's claim and "was paying" are gone.
+    func testAnotherRelayStartsWithNoClaimAndItsOwnToken() async throws {
+        let old = AccountBed()
+        old.boundToOrigin = true
+        let oldToken = try await old.register()
+        try await paying(old, oldToken)
+        _ = await started(old)
+        XCTAssertTrue(old.defaults.bool(forKey: RelayAccountCenter.wasPayingKey))
+        XCTAssertEqual(old.defaults.object(forKey: RelayAccountCenter.holdsSubscriptionKey) as? Bool, true)
+
+        let bed = AccountBed(movedFrom: old)
+        bed.boundToOrigin = true
+        let center = await started(bed)
+
+        XCTAssertEqual(center.phase, .free(ended: false), "the first read registers the phone at the new relay")
+        XCTAssertFalse(bed.defaults.bool(forKey: RelayAccountCenter.wasPayingKey))
+        XCTAssertNil(bed.defaults.object(forKey: RelayAccountCenter.holdsSubscriptionKey))
+        let token = try await bed.register()
+        XCTAssertNotEqual(token, oldToken)
+        bed.sell(bed.row(token: token))
+        await center.buy()
+        XCTAssertEqual(bed.store.accountTokens, [token])
+        XCTAssertEqual(center.purchase, .done)
+        XCTAssertEqual(center.phase, .paying(grace: false, macs: []))
+    }
+
+    /// The same relay keeps the flags over a relaunch; an older build's, with no relay named, are cleared once.
+    func testTheFlagsStayOnTheSameRelayAndGoWithoutOne() async throws {
+        let bed = AccountBed()
+        bed.boundToOrigin = true
+        bed.defaults.set(true, forKey: RelayAccountCenter.wasPayingKey)
+        bed.defaults.set(true, forKey: RelayAccountCenter.holdsSubscriptionKey)
+
+        _ = bed.makeCenter()
+        XCTAssertNil(bed.defaults.object(forKey: RelayAccountCenter.wasPayingKey))
+        XCTAssertNil(bed.defaults.object(forKey: RelayAccountCenter.holdsSubscriptionKey))
+
+        bed.defaults.set(true, forKey: RelayAccountCenter.wasPayingKey)
+        bed.defaults.set(true, forKey: RelayAccountCenter.holdsSubscriptionKey)
+        _ = bed.makeCenter()
+        XCTAssertTrue(bed.defaults.bool(forKey: RelayAccountCenter.wasPayingKey))
+        XCTAssertTrue(bed.defaults.bool(forKey: RelayAccountCenter.holdsSubscriptionKey))
+    }
+
     /// Two phones on one Apple ID over one relay: `a` bought the subscription, `b` has an identity and never held it.
     private func twoPhones() async throws -> (a: AccountBed, b: AccountBed, token: UUID, centerA: RelayAccountCenter) {
         let (a, token) = try await registeredBed()
@@ -415,5 +462,34 @@ final class RelayAccountClaimTests: XCTestCase {
 
         await foreground(center, bed)
         XCTAssertEqual(bed.submitted, [renewal.jws])
+    }
+
+    // MARK: - A pending account deletion (#3349)
+
+    /// While a deletion is pending nothing goes to the relay: no register on a new phone, no read, no claim sweep, no
+    /// purchase's account id, no `register_push`, on a registered phone as on a new one.
+    func testMarkerBlocksPressSweepAndPush() async throws {
+        for registered in [false, true] {
+            let bed = AccountBed()
+            let token = registered ? try await bed.register() : UUID()
+            try bed.relay.setDeletionMarker(RelayDeletionMarker(pressedAt: Date(), origin: bed.fake.origin, toldMacs: []))
+            let row = bed.row(token: token)
+            bed.sell(row)
+            let before = bed.ops.count
+
+            let center = await started(bed)
+            await foreground(center, bed)
+            await center.buy()
+            await center.restore()
+            let push = RelayPushRegistrar.live(relay: bed.relay, environment: .sandbox)
+            push.foreground()
+            push.tokenArrived(Data([0x01, 0x02]))
+            await push.sending?.value
+
+            XCTAssertEqual(Array(bed.ops.dropFirst(before)), [], "registered \(registered)")
+            XCTAssertEqual(bed.store.accountTokens, [], "registered \(registered)")
+            XCTAssertEqual(push.state, .idle, "registered \(registered)")
+            XCTAssertEqual(bed.item("relay.account") != nil, registered, "registered \(registered)")
+        }
     }
 }

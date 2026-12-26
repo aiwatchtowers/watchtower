@@ -45,6 +45,7 @@ final class FakeHostDeliveryDraftFixtureTests: XCTestCase {
             host.profile = switch c.profile {
             case "claude": .claude
             case "codex": .codex
+            case "opencode": .for(.opencode)
             default: .unidentified
             }
             host.dialog = { c.dialog }

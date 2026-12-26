@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"watchtower/internal/db"
@@ -35,20 +36,47 @@ type purgeKey struct {
 // A row given no notice (purge.NoNotice: a PurgeGraceHours of 0) is never
 // run here, before this cycle's syncs: phaseAccountPurgeLeases runs it once
 // a cycle's syncs that started after it was scheduled are done.
+//
+// On a host with a workspace link but without the writer lease a due lease
+// row of a live account is held (leaseGate) unless the holder's access
+// stamps landed after this phase began, the cycle's start (P12, PURGE-01
+// amendment), and its source has no stamped account unmapped here: a Mac
+// back after weeks away never purges before the holder's stamps did. The
+// gate is asked (a runner tick) only when such a row is due; revoke and
+// removal rows run as before.
 func (d *Daemon) phaseAccountPurge(ctx context.Context) {
+	d.aoh.mu.Lock()
+	d.aoh.cycleRefreshErr = nil // this cycle's first phase: no refresh tried yet
+	d.aoh.mu.Unlock()
 	if d.db == nil || ctx.Err() != nil {
 		return
 	}
+	cycleStart := time.Now()
 	rules := d.purgeRules()
-	actions := d.applyPurgeSchedule(rules, false)
+	due := d.duePurges(rules)
+	if g := d.newLeaseGate(); g != nil && slices.ContainsFunc(due, g.waitsRow) {
+		d.askLeaseGate(ctx, g, cycleStart, gateDueLeases)
+		if g.open {
+			// The refresh may have moved the clocks the plan read: plan
+			// again, so a row a fresh stamp cancels is cancelled, not tried.
+			due = d.duePurges(rules)
+		}
+		due = slices.DeleteFunc(due, g.waitsRow)
+	}
+	d.runPurges(ctx, rules, due)
+	d.refreshPurgeHold()
+}
+
+// duePurges runs this phase's scheduling pass (no lease rows scheduled)
+// and returns its due rows given their notice.
+func (d *Daemon) duePurges(rules func(db.PurgeAccount) purge.Rule) []db.AccountPurge {
 	var due []db.AccountPurge
-	for _, p := range actions.Due {
+	for _, p := range d.applyPurgeSchedule(rules, noLeases).Due {
 		if !purge.NoNotice(p) {
 			due = append(due, p)
 		}
 	}
-	d.runPurges(ctx, rules, due)
-	d.refreshPurgeHold()
+	return due
 }
 
 // runPurges runs due rows within purgeCycleBudget and logs each outcome.
@@ -79,22 +107,49 @@ func (d *Daemon) runPurges(ctx context.Context, rules func(db.PurgeAccount) purg
 // scheduled before this cycle's syncs started at syncStart
 // (purge.SyncedSince): a sync had its chance to prove access, and that
 // proof cancels the row in this very pass. Other due rows run next cycle.
+//
+// On a host with a workspace link but without the writer lease the lease
+// rows of live accounts — scheduled and run alike — wait (leaseGate) until
+// the holder's access stamps landed after syncStart and for the sources
+// with a stamped account unmapped here (aoh_gate.go; P12, PURGE-01
+// amendment): this host's own syncs did not run, so its clocks are only as
+// fresh as those stamps. Everything else in the pass — revoke rows given
+// no notice, removed accounts' lease rows, the cancels — goes as on main.
+// The gate is asked (a runner tick) only when such a lease row would be
+// scheduled or run: never with the purge off or nothing lease-related.
 func (d *Daemon) phaseAccountPurgeLeases(ctx context.Context, syncStart time.Time) {
 	if d.db == nil || ctx.Err() != nil {
 		return
 	}
 	rules := d.purgeRules()
-	actions := d.applyPurgeSchedule(rules, true)
-	var due []db.AccountPurge
-	for _, p := range actions.Due {
-		if purge.NoNotice(p) && purge.SyncedSince(p, syncStart) {
-			due = append(due, p)
+	g := d.newLeaseGate()
+	actions := d.applyPurgeSchedule(rules, g.allows)
+	due := syncedDue(actions.Due, syncStart)
+	if g != nil && (len(actions.Withheld) > 0 || slices.ContainsFunc(due, g.waitsRow)) {
+		d.askLeaseGate(ctx, g, syncStart, gateLeasePass)
+		if g.open {
+			// The refresh may have moved the clocks: plan again.
+			due = syncedDue(d.applyPurgeSchedule(rules, g.allows).Due, syncStart)
 		}
+		due = slices.DeleteFunc(due, g.waitsRow)
 	}
 	if len(due) > 0 {
 		d.runPurges(ctx, rules, due)
 		d.refreshPurgeHold()
 	}
+}
+
+// syncedDue is the due rows the lease pass runs: those given no notice
+// (purge.NoNotice) scheduled before this cycle's syncs started
+// (purge.SyncedSince).
+func syncedDue(rows []db.AccountPurge, syncStart time.Time) []db.AccountPurge {
+	var due []db.AccountPurge
+	for _, p := range rows {
+		if purge.NoNotice(p) && purge.SyncedSince(p, syncStart) {
+			due = append(due, p)
+		}
+	}
+	return due
 }
 
 // purgeRules is the per-account purge rule of this pass (#1769, A21): the
@@ -120,9 +175,13 @@ func AccountSyncAllowed(a db.PurgeAccount) bool {
 	return a.AuthKind != jira.AuthKindAPIToken || p.AtlassianAPITokenAllowed()
 }
 
-// applyPurgeSchedule runs one scheduling pass and logs what it wrote.
-func (d *Daemon) applyPurgeSchedule(rules func(db.PurgeAccount) purge.Rule, leases bool) purge.Actions {
-	actions, err := purge.Apply(d.db, rules, leases, time.Now())
+// noLeases schedules no lease row (phaseAccountPurge, before the syncs).
+func noLeases(purge.ScheduleItem) bool { return false }
+
+// applyPurgeSchedule runs one scheduling pass, the lease rows allow lets
+// through (purge.ApplyIf), and logs what it wrote.
+func (d *Daemon) applyPurgeSchedule(rules func(db.PurgeAccount) purge.Rule, allow func(purge.ScheduleItem) bool) purge.Actions {
+	actions, err := purge.ApplyIf(d.db, rules, allow, time.Now())
 	if err != nil {
 		d.logger.Printf("account purge: scheduling: %v", err)
 	}

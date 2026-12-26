@@ -6,7 +6,7 @@ import WatchtowerCore
 /// the very first sync runs, asks again every `recheck` until it may start
 /// or the cap runs out. An `askAndDownload()` while one is waiting is a no-op, so the
 /// cap counts from the first trigger. Without the goal nothing downloads
-/// until the first recording or dictation.
+/// until the first recording.
 @MainActor
 final class TranscriptionModelAutoDownloader {
     /// What the verdict reads, fresh on every ask — a re-run that drops the
@@ -62,7 +62,7 @@ final class TranscriptionModelAutoDownloader {
                 )
                 switch decision {
                 case .download:
-                    provisioner.ensureDownloaded(key, purpose: .meetings)
+                    provisioner.ensureDownloaded(key)
                     return
                 case .skip:
                     return

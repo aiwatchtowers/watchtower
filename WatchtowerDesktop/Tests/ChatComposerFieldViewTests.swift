@@ -1,10 +1,12 @@
+import AppKit
 import XCTest
 import SwiftUI
 import ViewInspector
+@testable import ChatUI
 @testable import WatchtowerDesktop
 import WatchtowerCore
+import WatchtowerDesign
 import WatchtowerTestSupport
-import ChatUI
 
 @MainActor
 final class ChatComposerFieldViewTests: XCTestCase {
@@ -16,22 +18,17 @@ final class ChatComposerFieldViewTests: XCTestCase {
         isStreaming: Bool = false,
         onSend: @escaping () -> Void = {},
         onStop: (() -> Void)? = nil,
-        placeholder: String = "Ask about your workspace...",
-        dictationTargetID: String? = nil
+        placeholder: String = "Ask about your workspace..."
     ) -> some View {
         var stored = text
         return ChatComposerField(
             text: Binding(get: { stored }, set: { stored = $0 }),
             isStreaming: isStreaming,
-            config: ChatComposerFieldConfig(placeholder: placeholder, dictationTargetID: dictationTargetID),
+            config: ChatComposerFieldConfig(placeholder: placeholder),
             onSend: onSend,
             onStop: onStop
         )
         .macComposerStyle()
-    }
-
-    private func hasMicButton(_ view: some View) throws -> Bool {
-        (try? view.inspect().find(ViewType.Image.self) { try $0.actualImage().name() == "mic.fill" }) != nil
     }
 
     // MARK: - Tests
@@ -92,55 +89,6 @@ final class ChatComposerFieldViewTests: XCTestCase {
 
         XCTAssertEqual(stopped, 1)
         XCTAssertEqual(sent, 0)
-    }
-
-    // MARK: - Dictation mic button
-
-    /// dictationTargetID nil (the default) → no mic button, regardless of environment.
-    func testNoMicButtonWhenDictationTargetIDNil() throws {
-        let view = makeView(dictationTargetID: nil)
-        XCTAssertFalse(try hasMicButton(view))
-    }
-
-    /// dictationTargetID set but no DictationCenter in the environment (the
-    /// test-harness default) → still no mic button — DictationButton itself
-    /// renders nothing without a center, but ChatComposerField's own guard should
-    /// already keep it out of the hierarchy.
-    func testNoMicButtonWhenDictationCenterAbsentFromEnvironment() throws {
-        let view = makeView(dictationTargetID: "chat.workspace")
-        XCTAssertFalse(try hasMicButton(view))
-    }
-
-    /// The positive control for the two guards above: targetID set AND a
-    /// DictationCenter present → the mic button IS in the hierarchy (the
-    /// Mac's dictation service with an explicit center — ViewInspector
-    /// cannot inject custom `@Environment` values into the service's view).
-    func testMicButtonShownWhenTargetIDSetAndCenterPresent() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "ChatComposerFieldViewTests-\(UUID().uuidString)"))
-        // Pin the whisper lane (absent key → Apple on macOS 26) so the
-        // center stays on the injectable engineFactory path.
-        defaults.set("small", forKey: DictationEngineChoice.defaultsKey)
-        let center = DictationCenter(
-            recorderFactory: { FakeMicRecorder() },
-            engineFactory: { _ in TestTranscriber(ScriptedEngine(texts: []), supportsLive: true) },
-            runnerResolver: { nil },
-            defaults: defaults,
-            engineIdleTTL: .seconds(900)
-        )
-        var stored = ""
-        let view = ChatComposerField(
-            text: Binding(get: { stored }, set: { stored = $0 }),
-            isStreaming: false,
-            config: ChatComposerFieldConfig(placeholder: "Type here…", dictationTargetID: "chat.workspace"),
-            onSend: {},
-            onStop: nil
-        )
-        .environment(\.chatUIStyle, DesignKitChatStyle())
-        .environment(\.chatComposerServices, .mac(center: center))
-        let found = (try? view.inspect().find(ViewType.Image.self) {
-            try $0.actualImage().name() == "mic.fill"
-        }) != nil
-        XCTAssertTrue(found, "with a target id and a center, the mic button must render")
     }
 
     /// A pending quote batch is sendable content even with an empty field.
@@ -207,31 +155,236 @@ extension ChatComposerFieldViewTests {
         let clip = try field.inspect().find(ViewType.Button.self) { try $0.accessibilityLabel().string() == "Attach files" }
         XCTAssertEqual(try clip.help().string(), "Attach images or text files. " + pdfReason)
     }
+}
 
-    /// C7: the dictation hook gets the field's target and a binding that writes into the draft; a field with no
-    /// target never calls it.
-    func testDictationHookGetsTargetIDAndText() throws {
-        var stored = ""
-        var targets: [String] = []
-        var binding: Binding<String>?
-        let services = ChatComposerServices { field, text, id in
-            targets.append(id)
-            binding = text
-            return field
+/// The field hosted in a window that is never put on screen: the app's one mic at it, and the chips of its drafts.
+extension ChatComposerFieldViewTests {
+    private func hosted(_ view: some View) -> (NSWindow, NSHostingView<AnyView>) {
+        let host = NSHostingView(rootView: AnyView(view))
+        host.frame = NSRect(x: 0, y: 0, width: 480, height: 200)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        settle(host)
+        return (window, host)
+    }
+
+    private func settle(_ view: NSView) {
+        for _ in 0..<5 {
+            view.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date())
         }
-        let field = ChatComposerField(text: Binding(get: { stored }, set: { stored = $0 }), isStreaming: false,
-                                      config: ChatComposerFieldConfig(placeholder: "Ask", dictationTargetID: "chat.workspace")) {}
-            .environment(\.chatComposerServices, services)
-        _ = try field.inspect().find(ViewType.Button.self)
-        XCTAssertEqual(targets.last, "chat.workspace")
-        binding?.wrappedValue = "spoken words"
-        XCTAssertEqual(stored, "spoken words")
+    }
 
-        targets = []
-        let silent = ChatComposerField(text: Binding(get: { stored }, set: { stored = $0 }), isStreaming: false,
-                                       config: ChatComposerFieldConfig(placeholder: "Ask")) {}
-            .environment(\.chatComposerServices, services)
-        _ = try silent.inspect().find(ViewType.Button.self)
-        XCTAssertTrue(targets.isEmpty, "no target: no dictation")
+    private func textView(in view: NSView) -> PastingTextView? {
+        if let text = view as? PastingTextView { return text }
+        return view.subviews.lazy.compactMap { self.textView(in: $0) }.first
+    }
+
+    /// 16 pt right of the scrolled text, level with its first line: inside the room kept for the mic.
+    private func stripPoint(of text: NSTextView) throws -> NSPoint {
+        let scroll = try XCTUnwrap(text.enclosingScrollView)
+        let firstLine = NSPoint(x: scroll.bounds.maxX + 16, y: scroll.isFlipped ? 8 : scroll.bounds.maxY - 8)
+        return scroll.convert(firstLine, to: nil)
+    }
+
+    private func hit(_ window: NSWindow, inTheStripOf text: NSTextView) throws -> NSView? {
+        let content = try XCTUnwrap(window.contentView)
+        let point = try stripPoint(of: text)
+        return content.hitTest(content.superview?.convert(point, from: nil) ?? point)
+    }
+
+    private func click(inTheStripOf text: NSTextView, _ window: NSWindow, on view: NSView? = nil) throws {
+        let point = try stripPoint(of: text)
+        func event(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                             context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        let target = try XCTUnwrap(view ?? hit(window, inTheStripOf: text))
+        // The text view's tracking loop ends on this mouse-up.
+        NSApp.postEvent(try event(.leftMouseUp), atStart: false)
+        target.mouseDown(with: try event(.leftMouseDown))
+        while NSApp.nextEvent(matching: .leftMouseUp, until: nil, inMode: .eventTracking, dequeue: true) != nil {}
+    }
+
+    private func strip(in view: NSView) -> NSView? {
+        if String(describing: type(of: view)) == "DictationMicStrip" { return view }
+        return view.subviews.lazy.compactMap { self.strip(in: $0) }.first
+    }
+
+    private func composer(_ text: String, chipsKey: String) -> some View {
+        ChatComposerField(
+            text: .constant(text),
+            isStreaming: false,
+            config: ChatComposerFieldConfig(placeholder: "Ask", chipsKey: chipsKey)
+        ) {}
+        .macComposerStyle()
+    }
+
+    func testTheMicNeverCoversTheText() throws {
+        try assertTheMicIsClear(of: String(repeating: "full line of text ", count: 10), fills: true)
+    }
+
+    func testTheMicStaysInsideAOneLineField() throws {
+        try assertTheMicIsClear(of: "short", fills: false)
+    }
+
+    private func assertTheMicIsClear(of words: String, fills: Bool) throws {
+        var turns: [@MainActor () -> Void] = []
+        let schedule: (@escaping @MainActor () -> Void) -> Void = { turns.append($0) }
+        func runTurns() {
+            while !turns.isEmpty { turns.removeFirst()() }
+        }
+        let suite = "ChatComposerFieldViewTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let dictation = MacDictation(isAvailable: { true }, send: { true }, preference: { nil }, openSettings: { true })
+        let controller = DictationMicController(dictation: dictation, defaults: defaults, schedule: schedule)
+        let screen = CGRect(x: -2000, y: -2000, width: 6000, height: 6000)
+        let presenter = DictationMicPresenter(
+            controller: controller,
+            displays: { .init(all: [.init(frame: screen, usable: screen)], haveSeparateSpaces: true) },
+            schedule: schedule
+        )
+        presenter.start()
+        let (window, host) = hosted(composer(words, chipsKey: "test.\(UUID().uuidString)"))
+        defer {
+            controller.stop()
+            window.close()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let text = try XCTUnwrap(textView(in: host))
+        let scroll = try XCTUnwrap(text.enclosingScrollView)
+
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        XCTAssertTrue(window.makeFirstResponder(text))
+        runTurns()
+        settle(host)
+        runTurns()
+
+        guard case .panel(let panel) = try XCTUnwrap(presenter.host) else { return XCTFail("the mic is not in its panel") }
+        let mic = panel.frame
+        let anchor = window.convertToScreen(scroll.convert(scroll.bounds, to: nil))
+        let visible = window.convertToScreen(text.convert(text.visibleRect, to: nil))
+        let glyphs: [CGRect] = (0..<text.string.utf16.count).compactMap { index in
+            let rect = text.firstRect(forCharacterRange: NSRange(location: index, length: 1), actualRange: nil)
+                .intersection(visible)
+            return rect.isEmpty ? nil : rect
+        }
+        XCTAssertFalse(glyphs.isEmpty)
+        if fills { XCTAssertGreaterThan(glyphs.map(\.maxX).max() ?? 0, anchor.maxX - 60, "the lines are full") }
+        XCTAssertFalse(glyphs.contains { $0.intersects(mic) })
+        // Inside the field, in the room it keeps: not outside it, and not on Send.
+        XCTAssertGreaterThanOrEqual(mic.minX, anchor.maxX)
+        XCTAssertEqual(mic.maxX, anchor.maxX + DictationMicMetrics.room - DictationMicMetrics.inset)
+        let send = NSHostingView(rootView: DesignKitChatStyle().sendStopButton(isStreaming: false, active: true) {})
+        let fieldEdge = window.convertToScreen(host.convert(host.bounds, to: nil)).maxX
+            - ComposerMetrics.rowInset - send.fittingSize.width - ComposerMetrics.rowSpacing
+        XCTAssertEqual(anchor.maxX + DictationMicMetrics.room + Spacing.regular, fieldEdge, accuracy: 1,
+                       "the room is inside the field's background")
+        XCTAssertEqual(mic.maxX, fieldEdge - Spacing.regular - DictationMicMetrics.inset, accuracy: 1)
+        XCTAssertLessThan(mic.maxX, fieldEdge + ComposerMetrics.rowSpacing, "left of Send")
+        XCTAssertGreaterThanOrEqual(mic.minY, anchor.minY)
+        XCTAssertLessThanOrEqual(mic.maxY, anchor.maxY)
+    }
+
+    /// The room kept for the mic looks like part of the field: a click there puts the caret at the end of its line,
+    /// and a disabled composer takes none.
+    func testAClickInTheMicsStripPutsTheCaretInTheText() throws {
+        try WindowServerTestGate.skipIfAbsent()
+        let (window, host) = hosted(composer("first\nsecond", chipsKey: "test.\(UUID().uuidString)"))
+        defer { window.close() }
+        let text = try XCTUnwrap(textView(in: host))
+        text.setSelectedRange(NSRange(location: 0, length: 0))
+        try click(inTheStripOf: text, window)
+        XCTAssertTrue(window.firstResponder === text)
+        XCTAssertEqual(text.selectedRange(), NSRange(location: 5, length: 0))
+
+        let (lockedWindow, lockedHost) = hosted(composer("first", chipsKey: "test.\(UUID().uuidString)").disabled(true))
+        defer { lockedWindow.close() }
+        let locked = try XCTUnwrap(textView(in: lockedHost))
+        try click(inTheStripOf: locked, lockedWindow)
+        XCTAssertFalse(lockedWindow.firstResponder === locked)
+        // SwiftUI keeps the click from a disabled strip; the strip refuses it too.
+        try click(inTheStripOf: locked, lockedWindow, on: try XCTUnwrap(strip(in: lockedHost)))
+        XCTAssertFalse(lockedWindow.firstResponder === locked)
+    }
+
+    func testTheWheelOverTheMicsStripScrollsTheText() throws {
+        try WindowServerTestGate.skipIfAbsent()
+        let (window, host) = hosted(composer(String(repeating: "line\n", count: 40), chipsKey: "test.\(UUID().uuidString)"))
+        defer { window.close() }
+        let text = try XCTUnwrap(textView(in: host))
+        let scroll = try XCTUnwrap(text.enclosingScrollView)
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -40, wheel2: 0, wheel3: 0)
+        let wheel = try XCTUnwrap(NSEvent(cgEvent: XCTUnwrap(event)))
+        try XCTUnwrap(hit(window, inTheStripOf: text)).scrollWheel(with: wheel)
+        settle(host)
+        XCTAssertEqual(scroll.contentView.bounds.minY, 40)
+    }
+
+    func testAChipsKeyKeepsTheDraftsChips() throws {
+        let first = "test.a.\(UUID().uuidString)"
+        let second = "test.b.\(UUID().uuidString)"
+        addTeardownBlock {
+            ComposerChipsCache.shared.remove(first)
+            ComposerChipsCache.shared.remove(second)
+        }
+        let long = (1...20).map { "line \($0)" }.joined(separator: "\n")
+        let label = "[Pasted text #1 +20 lines]"
+        var drafts = [first: "", second: ""]
+        func field(_ key: String) -> AnyView {
+            AnyView(ChatComposerField(
+                text: Binding(get: { drafts[key] ?? "" }, set: { drafts[key] = $0 }),
+                isStreaming: false,
+                config: ChatComposerFieldConfig(placeholder: "Ask", chipsKey: key)
+            ) {}.macComposerStyle())
+        }
+        let (window, host) = hosted(field(first))
+        defer { window.close() }
+        let text = try XCTUnwrap(textView(in: host))
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("wt-test-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.setString(long, forType: .string)
+        text.pasteboard = pasteboard
+        text.paste(nil)
+        settle(host)
+        XCTAssertEqual(text.string, label)
+
+        host.rootView = field(second)
+        settle(host)
+        XCTAssertEqual(text.string, "", "another draft's field has none of its chips")
+
+        host.rootView = field(first)
+        settle(host)
+        XCTAssertEqual(text.string, label)
+        XCTAssertEqual(drafts[first], long)
+        XCTAssertFalse(text.tokenPillRects().isEmpty, "a live chip, not the label as text")
+    }
+
+    /// The key a host gives the whole embedded chat reaches its composer: the draft's chips live under it.
+    func testTheEmbeddedChatKeepsItsChipsUnderItsKey() throws {
+        let key = "test.embedded.\(UUID().uuidString)"
+        addTeardownBlock { ComposerChipsCache.shared.remove(key) }
+        let spec = ChatSurfaceSpec(
+            key: EmbeddedChatKey(contextType: "test", contextID: UUID().uuidString, conversationID: nil),
+            persistence: .memory, toolAccess: .draftOnly, ownerInstructions: false, systemPrompt: { "S" },
+            emptyHint: "Ask", starterPrompts: [])
+        let engine = EmbeddedChatEngine(spec: spec, store: MemoryEmbeddedChatStore(), aiService: ScriptedAIService(),
+                                        gate: EmbeddedStreamGate(limit: 1))
+        let (window, host) = hosted(EmbeddedChatView(engine: engine, placeholder: "Ask", chipsKey: key))
+        defer { window.close() }
+        let text = try XCTUnwrap(textView(in: host))
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("wt-test-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.setString((1...20).map { "line \($0)" }.joined(separator: "\n"), forType: .string)
+        text.pasteboard = pasteboard
+        text.paste(nil)
+        settle(host)
+        XCTAssertNotNil(ComposerChipsCache.shared.chips(for: key))
     }
 }

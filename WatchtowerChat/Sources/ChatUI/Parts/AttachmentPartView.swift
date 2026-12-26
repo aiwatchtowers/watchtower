@@ -3,11 +3,15 @@ import SwiftUI
 import WatchtowerDesign
 
 /// A file the owner attached to the message (the `attachment` part).
-struct AttachmentPartView: View {
+public struct AttachmentPartView: View {
     let attachment: ChatFeed.Attachment
     @Environment(\.chatUIStyle) private var style
 
-    var body: some View {
+    public init(attachment: ChatFeed.Attachment) {
+        self.attachment = attachment
+    }
+
+    public var body: some View {
         HStack(spacing: Spacing.compact) {
             Image(systemName: Self.icon(attachment.mime)).foregroundStyle(.secondary)
             Text(attachment.name).lineLimit(1).truncationMode(.middle)

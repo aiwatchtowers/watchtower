@@ -5,7 +5,7 @@ import WatchtowerCore
 
 /// Native-push seam (the `MeetingReminderNotifying` shape), so the center is
 /// testable without `UNUserNotificationCenter`.
-protocol WorkbenchNotifying {
+protocol WorkbenchNotifying: NoticeEmitOnly {
     func sendWorkbenchNotice(_ notice: WorkbenchNotice)
 }
 
@@ -30,10 +30,8 @@ struct DefaultWorkbenchActivityReader: WorkbenchActivityReading {
 @MainActor
 @Observable
 final class WorkbenchNotificationCenter {
-    /// `@AppStorage` key of the Settings toggle; absent = on. The `projects.`
-    /// prefix here and in `snapshotKey` predates the Workbench rename;
-    /// persisted, so kept (spec 2026-10-02 A1).
-    static let enabledKey = "projects.notifications"
+    /// The `projects.` prefix of `snapshotKey` predates the Workbench
+    /// rename; persisted, so kept (spec 2026-10-02 A1).
     static let pollInterval: Duration = .seconds(30)
 
     static func snapshotKey(_ projectID: Int64) -> String { "projects.notificationSnapshot.\(projectID)" }
@@ -51,17 +49,23 @@ final class WorkbenchNotificationCenter {
     private let notifier: WorkbenchNotifying
     private let activityReader: WorkbenchActivityReading
     private let defaults: UserDefaults
+    private let routes: NotificationRouting
+    private let now: () -> Date
 
     init(
         dbPool: DatabasePool,
         notifier: WorkbenchNotifying = NotificationService.shared,
         activityReader: WorkbenchActivityReading = DefaultWorkbenchActivityReader(),
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        routes: NotificationRouting = NotificationRoutesStore.shared,
+        now: @escaping () -> Date = Date.init
     ) {
         self.dbPool = dbPool
         self.notifier = notifier
         self.activityReader = activityReader
         self.defaults = defaults
+        self.routes = routes
+        self.now = now
     }
 
     func start() {
@@ -95,14 +99,17 @@ final class WorkbenchNotificationCenter {
         save(.empty(projectID: project.id, projectName: project.name))
     }
 
-    private var sending: Bool { Self.sending(defaults) }
-
-    /// Workbench notifications are on (the Settings toggle, absent = on) and
-    /// not paused — shared with the session notices. What happens meanwhile
-    /// is consumed, never replayed.
-    static func sending(_ defaults: UserDefaults) -> Bool {
-        let enabled = defaults.object(forKey: enabledKey) == nil || defaults.bool(forKey: enabledKey)
-        return enabled && !NotificationPreferences.isPaused(defaults)
+    /// One notice through the routes' Mac decision: delivered, it is posted
+    /// (and emitted); refused, it is emitted for the phone only. Either way
+    /// it is consumed: what happens while the routes refuse it is never
+    /// replayed.
+    private func announce(_ notice: WorkbenchNotice) {
+        let kind = notice.kind.notificationKind
+        if routes.decision(kind, .mac, now: now()).deliver {
+            notifier.sendWorkbenchNotice(notice)
+        } else {
+            notifier.emitOnly(kind: kind, request: NotificationService.workbenchRequest(notice))
+        }
     }
 
     func poll() async {
@@ -151,9 +158,9 @@ final class WorkbenchNotificationCenter {
         // The reader filled what the history says the owner wrote (the phone
         // through the hub carries no `onOwnerWrite`); add this process's own.
         current.ownerTouched.formUnion(inProcess)
-        if let previous, sending {
+        if let previous {
             for notice in WorkbenchNotificationPolicy.decide(previous: previous, current: current) {
-                notifier.sendWorkbenchNotice(notice)
+                announce(notice)
             }
         }
         save(current.persisted)

@@ -185,19 +185,50 @@ final class AgentActionCardDecisionTests: XCTestCase {
             XCTAssertNil(AgentActionCard.bodyLineLimit(for: whole), tool)
             XCTAssertEqual(AgentActionCard.pendingApproval(for: whole, editsSlack: false), .plain, tool)
             XCTAssertEqual(AgentActionCard.pendingApproval(for: proposal(tool, complete: false), editsSlack: false), .none, tool)
-            XCTAssertTrue(AgentActionCard.watchmanCut(proposal(tool, complete: false)), "the card says why")
+            XCTAssertTrue(AgentActionCard.wholeTextCut(proposal(tool, complete: false)), "the card says why")
             let row = proposal(tool, stored: true, complete: true)
             XCTAssertEqual(AgentActionCard.pendingApproval(for: row, editsSlack: false), .plain, tool)
         }
         let jira = proposal("create_jira_issue", complete: false)
         XCTAssertEqual(AgentActionCard.bodyLineLimit(for: jira), AgentActionCard.payloadLineLimit)
         XCTAssertEqual(AgentActionCard.pendingApproval(for: jira, editsSlack: false), .plain)
-        XCTAssertFalse(AgentActionCard.watchmanCut(jira))
+        XCTAssertFalse(AgentActionCard.wholeTextCut(jira))
+    }
+
+    /// An artifact edit changes the owner's document: its card follows the same rule, every passage whole or no Approve.
+    func testArtifactEditIsShownWholeOrNotApproved() {
+        let whole = proposal("artifact_edit", complete: true)
+        XCTAssertNil(AgentActionCard.bodyLineLimit(for: whole))
+        XCTAssertEqual(AgentActionCard.pendingApproval(for: whole, editsSlack: false), .plain)
+        let cut = proposal("artifact_edit", complete: false)
+        XCTAssertEqual(AgentActionCard.pendingApproval(for: cut, editsSlack: false), .none)
+        XCTAssertTrue(AgentActionCard.wholeTextCut(cut), "the card says why")
+        let row = proposal("artifact_edit", stored: true, complete: true)
+        XCTAssertEqual(AgentActionCard.pendingApproval(for: row, editsSlack: false), .plain)
+    }
+
+    /// A personal-target change is approved as its card shows it: never cut, and one cut on its way here offers no
+    /// Approve. It stays out of `wholeTextTools`, so the Inbox row's Approve and the bulk approves still cover it.
+    func testPersonalTargetChangeIsShownWholeOrNotApproved() {
+        XCTAssertEqual(ChatAgentAction.personalTargetTools.count, 3)
+        for tool in ChatAgentAction.personalTargetTools {
+            XCTAssertTrue(ChatAgentAction.approvedAsShownTools.contains(tool), tool)
+            XCTAssertFalse(ChatAgentAction.wholeTextTools.contains(tool), tool)
+            let whole = proposal(tool, complete: true)
+            XCTAssertNil(AgentActionCard.bodyLineLimit(for: whole), tool)
+            XCTAssertEqual(AgentActionCard.pendingApproval(for: whole, editsSlack: false), .plain, tool)
+            let cut = proposal(tool, complete: false)
+            XCTAssertEqual(AgentActionCard.pendingApproval(for: cut, editsSlack: false), .none, tool)
+            XCTAssertTrue(AgentActionCard.wholeTextCut(cut), "the card says why")
+            let row = proposal(tool, stored: true, complete: true)
+            XCTAssertEqual(AgentActionCard.pendingApproval(for: row, editsSlack: false), .plain, tool)
+        }
+        XCTAssertTrue(ChatAgentAction.wholeTextTools.isSubset(of: ChatAgentAction.approvedAsShownTools))
     }
 
     func testDismissNoteNamesTheToolsChat() {
         for tool in ChatAgentAction.watchmanTools {
-            XCTAssertEqual(AgentActionCard.dismissNote(for: action(tool: tool)), "Ask Watchman to propose it again.", tool)
+            XCTAssertEqual(AgentActionCard.dismissNote(for: action(tool: tool)), "Ask Watchman to do it again.", tool)
         }
         XCTAssertEqual(AgentActionCard.dismissNote(for: action(tool: "propose_inbox_route")), "Ask Tune to propose it again.")
     }

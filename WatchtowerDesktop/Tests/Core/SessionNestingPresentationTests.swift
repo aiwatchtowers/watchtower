@@ -117,6 +117,13 @@ final class SessionNestingPresentationTests: XCTestCase {
         XCTAssertEqual(Copy.dismiss, "Dismiss")
     }
 
+    func testPromptNoticeWithLostEventsSaysToLookFirst() {
+        XCTAssertEqual(Copy.promptNotice(eventsLost: false), Copy.promptNotice)
+        let lost = Copy.promptNotice(eventsLost: true)
+        XCTAssertTrue(lost.hasSuffix(WorkchatOutgoing.lookFirst), lost)
+        XCTAssertFalse(lost.contains(Copy.promptNotice))
+    }
+
     func testDismissOnlyWithAnOldHost() {
         XCTAssertTrue(Copy.offersDismiss(hostHasPromptState: false))
         XCTAssertFalse(Copy.offersDismiss(hostHasPromptState: true))

@@ -135,6 +135,87 @@ final class ChatAutoScrollPolicyTests: XCTestCase {
         XCTAssertTrue(tracker.following)
     }
 
+    /// Near the end by guessed row heights, with the newest row not laid out, is not at the bottom: the rows between
+    /// are then measured taller, and that growth must not throw the reader to the end (#3251).
+    func testNearAGuessedEndDoesNotFollowUntilTheEndIsKnown() {
+        var tracker = tracker(following: false, seen: Metrics(contentTop: -1426, contentHeight: 2000, viewportHeight: 500))
+        let near = Metrics(contentTop: -1466, contentHeight: 2000, viewportHeight: 500)
+        XCTAssertFalse(tracker.observeMeasurement(near, endIsKnown: false))
+        XCTAssertFalse(tracker.following)
+        let measured = Metrics(contentTop: -1466, contentHeight: 2890, viewportHeight: 500)
+        XCTAssertFalse(tracker.observeMeasurement(measured, endIsKnown: false))
+        XCTAssertFalse(tracker.following)
+        let guessedEnd = Metrics(contentTop: -2390, contentHeight: 2890, viewportHeight: 500)
+        XCTAssertFalse(tracker.observeMeasurement(guessedEnd, endIsKnown: false))
+        XCTAssertFalse(tracker.following)
+    }
+
+    /// A reader who turned back up near a guessed end is not on the way to it.
+    func testTurningBackNearAGuessedEndDoesNotFollow() {
+        var tracker = tracker(following: false, seen: Metrics(contentTop: -1420, contentHeight: 2000, viewportHeight: 500))
+        func at(_ distance: CGFloat) -> Metrics {
+            Metrics(contentTop: distance - 1500, contentHeight: 2000, viewportHeight: 500)
+        }
+        for distance: CGFloat in [10, 10.8, 11.6, 12.4, 30] {
+            XCTAssertFalse(tracker.observeMeasurement(at(distance), endIsKnown: false))
+        }
+        XCTAssertFalse(tracker.observeMeasurement(at(30)))
+        XCTAssertFalse(tracker.following)
+        XCTAssertFalse(tracker.observeMeasurement(at(20)))
+        XCTAssertTrue(tracker.following, "down again")
+    }
+
+    /// The guess may change on the way: near, then not, then near and known. The way down still counts.
+    func testAGuessThatChangesKeepsTheWayDown() {
+        var tracker = tracker(following: false, seen: Metrics(contentTop: -1420, contentHeight: 2000, viewportHeight: 500))
+        func at(_ distance: CGFloat, top: CGFloat) -> Metrics {
+            Metrics(contentTop: top, contentHeight: 500 + distance - top, viewportHeight: 500)
+        }
+        XCTAssertFalse(tracker.observeMeasurement(at(34, top: -1466), endIsKnown: false))
+        XCTAssertFalse(tracker.observeMeasurement(at(45, top: -1466), endIsKnown: false))
+        XCTAssertFalse(tracker.following)
+        _ = tracker.observeMeasurement(at(36, top: -1466))
+        XCTAssertTrue(tracker.following)
+    }
+
+    /// The same, but the reader slowly goes back up while the guess says far: small moves still add up.
+    func testASlowWayBackUpUnderAGuessThatChangedDoesNotFollow() {
+        var tracker = tracker(following: false, seen: Metrics(contentTop: -1420, contentHeight: 2000, viewportHeight: 500))
+        func at(_ distance: CGFloat, top: CGFloat) -> Metrics {
+            Metrics(contentTop: top, contentHeight: 500 + distance - top, viewportHeight: 500)
+        }
+        XCTAssertFalse(tracker.observeMeasurement(at(34, top: -1466), endIsKnown: false))
+        for step in 1...5 {
+            let up = CGFloat(step) * 0.8
+            XCTAssertFalse(tracker.observeMeasurement(at(45 + up, top: -1466 + up), endIsKnown: false))
+        }
+        _ = tracker.observeMeasurement(at(38, top: -1462))
+        XCTAssertFalse(tracker.following)
+    }
+
+    /// A jump took a following view to a guessed end: the next scroll up from there is a scroll away.
+    func testAScrollUpFromAGuessedEndStopsFollowing() {
+        var tracker = tracker(following: false, seen: Metrics(contentTop: -600, contentHeight: 2000, viewportHeight: 500))
+        tracker.repinToLatest()
+        XCTAssertFalse(tracker.observeMeasurement(atBottom, endIsKnown: false))
+        XCTAssertTrue(tracker.following)
+        let up = Metrics(contentTop: -1400, contentHeight: 2000, viewportHeight: 500)
+        XCTAssertFalse(tracker.observeMeasurement(up, endIsKnown: false))
+        XCTAssertFalse(tracker.following)
+    }
+
+    /// The newest row comes into view with no further scrolling: the way down there still counts.
+    func testTheEndBecomingKnownFollowsAReaderWhoIsThere() {
+        for distance: CGFloat in [0, 34] {
+            var tracker = tracker(following: false, seen: Metrics(contentTop: -1400, contentHeight: 2000, viewportHeight: 500))
+            let near = Metrics(contentTop: distance - 1500, contentHeight: 2000, viewportHeight: 500)
+            XCTAssertFalse(tracker.observeMeasurement(near, endIsKnown: false))
+            XCTAssertFalse(tracker.following)
+            XCTAssertFalse(tracker.observeMeasurement(near), "nothing grew: no pull")
+            XCTAssertTrue(tracker.following, "\(distance)")
+        }
+    }
+
     func testScrollDownStillFarAboveStaysUnpinned() {
         var tracker = tracker(seen: atBottom)
         let run = [

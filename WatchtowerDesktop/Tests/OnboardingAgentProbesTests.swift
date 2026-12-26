@@ -1,4 +1,5 @@
 import Darwin
+import WatchtowerTestSupport
 import XCTest
 @testable import WatchtowerCore
 @testable import WatchtowerDesktop
@@ -32,6 +33,74 @@ final class OnboardingAgentProbesTests: XCTestCase {
             watchtower: watchtower,
             helpTimeout: helpTimeout
         )
+    }
+
+    private struct WriteFailed: Error {}
+
+    /// Continue writes the default agent, then the provider. A failure
+    /// between the two leaves `ai.provider` as it was; the next Continue
+    /// writes what is missing.
+    func testSaveAgentWritesTheProviderLast() async throws {
+        var calls: [[String]] = []
+        try await OnboardingGoalsModel.saveAgent("copilot", defaultAgent: "claude") { calls.append($0) }
+        XCTAssertEqual(calls, [["config", "set", "workbench.default_agent", "copilot"], ["config", "set", "ai.provider", "copilot"]])
+
+        calls = []
+        do {
+            try await OnboardingGoalsModel.saveAgent("copilot", defaultAgent: "claude") {
+                calls.append($0)
+                throw WriteFailed()
+            }
+            XCTFail("the failure must reach Continue")
+        } catch is WriteFailed {}
+        XCTAssertEqual(calls, [["config", "set", "workbench.default_agent", "copilot"]])
+
+        calls = []
+        try await OnboardingGoalsModel.saveAgent("copilot", defaultAgent: "copilot") { calls.append($0) }
+        XCTAssertEqual(calls, [["config", "set", "ai.provider", "copilot"]])
+    }
+
+    /// OpenCode picked: the provider write failing leaves `ai.provider` as
+    /// it was, after the default agent's.
+    func testSaveOpenCodeFailingOnTheProviderLeavesItUnwritten() async {
+        var calls: [[String]] = []
+        do {
+            try await OnboardingGoalsModel.saveAgent("opencode", defaultAgent: "claude") {
+                calls.append($0)
+                if $0.contains("ai.provider") { throw WriteFailed() }
+            }
+            XCTFail("the failure must reach Continue")
+        } catch is WriteFailed {
+        } catch {
+            XCTFail("\(error)")
+        }
+        XCTAssertEqual(calls, [
+            ["config", "set", "workbench.default_agent", "opencode"],
+            ["config", "set", "ai.provider", "opencode"]
+        ])
+    }
+
+    func testOpenCodeProbesAskForOpenCode() async throws {
+        let argvFile = dir.appendingPathComponent("argv").path
+        let stub = try script("watchtower", "echo \"$@\" >> \"\(argvFile)\"; "
+            + "echo '{\"ok\":true,\"provider\":\"opencode\",\"model\":\"m\",\"path\":\"/x/opencode\",\"found\":true}'")
+        let echo = try script("agent", "echo \"args: $@\"")
+        let probes = probes(watchtower: stub)
+
+        let located = await probes.locate(.opencode)
+        let result = await probes.test("opencode", "/x/opencode")
+        let help = await probes.help(.opencode, echo)
+
+        XCTAssertEqual(located, .found("/x/opencode"))
+        XCTAssertTrue(result.ok)
+        XCTAssertEqual(try String(contentsOfFile: argvFile, encoding: .utf8),
+                       "ai which --provider opencode --json\nai test --json --provider opencode --cli-path /x/opencode\n")
+        XCTAssertEqual(help, "args: auth login --help\n")
+        let forbidding = OnboardingAgentProbes.production(
+            config: ConfigService(configPath: dir.appendingPathComponent("config.yaml").path),
+            policy: ManagedPolicy.normalize(["AllowedAIProviders": ["claude"]])
+        )
+        XCTAssertFalse(forbidding.allowed(.opencode))
     }
 
     func testResolveFollowsSymlinks() throws {
@@ -100,6 +169,18 @@ final class OnboardingAgentProbesTests: XCTestCase {
         XCTAssertEqual(claude?.contains("args: auth --help"), true)
         XCTAssertEqual(claude?.contains("err"), true, "stderr is captured too")
         XCTAssertEqual(codex?.contains("args: login --help"), true)
+    }
+
+    /// #3572: a pipe numbered `OPEN_MAX` or above still reaches the child.
+    func testHelpIsReadThroughAHighDescriptor() async throws {
+        let echo = try script("agent", "echo out; echo err >&2")
+        let high = try HighDescriptors()
+        defer { high.release() }
+        try high.occupyTheLowOnes()
+
+        let text = await OnboardingAgentProbes.helpText(.claude, executable: echo, environment: [:], timeout: 5)
+
+        XCTAssertEqual(text, "out\nerr\n")
     }
 
     func testHelpProbeTimesOutAndReapsItsGroup() async throws {

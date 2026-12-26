@@ -187,7 +187,7 @@ func TestPoolConnectionOpenRecordsBusy(t *testing.T) {
 	}
 
 	// The engine waits out the busy timeout for real: keep it at 1 ms.
-	fresh := openPoolWith(metricsConnector(path + "?_busy_timeout=1"))
+	fresh := openPoolWith(metricsConnector(path+"?_busy_timeout=1", path, nil))
 	t.Cleanup(func() { _ = fresh.Close() })
 	if err := pingFresh(fresh); !IsBusy(err) {
 		t.Fatalf("open under an exclusive lock: want a busy error, got %v", err)

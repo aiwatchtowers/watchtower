@@ -47,6 +47,12 @@ func fileDests() []fileDest {
 			return filepath.Join(a.Home, ".agents", "skills", "a", "SKILL.md")
 		}},
 		{DestCodexAgentsMDUser, "", func(a *Applier) string { return codexAgentsMDPath(a.env()) }},
+		{"skill_user:opencode", "a", func(a *Applier) string {
+			return filepath.Join(a.Home, ".config", "opencode", "skills", "a", "SKILL.md")
+		}},
+		{"instructions_user:opencode", "", func(a *Applier) string {
+			return filepath.Join(a.Home, ".config", "opencode", "AGENTS.md")
+		}},
 	}
 }
 
@@ -301,9 +307,14 @@ func TestBudgetOf_NewDestinations(t *testing.T) {
 	assert.Equal(t, 400, BudgetOf(DestCodexAgentsMDUser, ""))
 	assert.Equal(t, 1000, BudgetOf(DestPackOverlay, ""))
 	assert.Equal(t, 0, BudgetOf(DestCodexRulesAllow, ""))
+	assert.Equal(t, 400, BudgetOf("instructions_user:opencode", ""))
+	for _, dest := range []string{"skill_user:opencode", "skill_repo:opencode", "instructions_repo:opencode"} {
+		assert.Equal(t, 2100, BudgetOf(dest, strings.Repeat("a", 100)), dest)
+	}
 
-	// ValidateAfter holds the three file destinations to their budget.
-	for _, dest := range []string{DestClaudeSkillUser, DestCodexSkillUser, DestCodexAgentsMDUser} {
+	// ValidateAfter holds the file destinations to their budget.
+	for _, dest := range []string{DestClaudeSkillUser, DestCodexSkillUser, DestCodexAgentsMDUser,
+		"instructions_user:opencode", "skill_user:opencode", "instructions_repo:opencode", "skill_repo:opencode"} {
 		cur := CurrentText{Destination: dest, Text: "a", Budget: BudgetOf(dest, "a")}
 		require.NoError(t, ValidateAfter(cur, "ab"), dest)
 		require.Error(t, ValidateAfter(cur, strings.Repeat("b", cur.Budget+1)), dest)

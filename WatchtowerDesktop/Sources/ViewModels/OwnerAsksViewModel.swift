@@ -50,11 +50,14 @@ final class OwnerAsksViewModel {
         /// Written; the line went as the delivery says. An ask without a
         /// session counts as `.noSession`.
         case delivered(Delivery)
+        /// Written; the line is held (`.held`) because Watchtower lost the
+        /// agent's events (`SessionLineDelivery.HoldCause.eventsLost`).
+        case heldEventsLost
         /// Not written: the ask was no longer open (withdrawn, superseded).
         case withdrawn
 
-        /// The text for a Claude Code session (`text(agent:)`).
-        var text: String { text(agent: .claude) }
+        /// The text for a session of the primary agent (`text(agent:)`).
+        var text: String { text(agent: .primary) }
 
         /// The text, naming the agent the line went to (nil: not known).
         func text(agent: AgentKind?) -> String {
@@ -65,19 +68,22 @@ final class OwnerAsksViewModel {
             case .delivered(.held): OwnerAsksViewModel.answerHeldNote(for: agent)
             case .delivered(.queued): OwnerAsksViewModel.answerQueuedNote
             case .delivered(.noSession): OwnerAsksViewModel.noSessionNote
+            case .delivered(.unknown): OwnerAsksViewModel.answerUnknownNote
+            case .heldEventsLost: OwnerAsksViewModel.answerEventsLostNote(for: agent)
             case .withdrawn: OwnerAsksViewModel.withdrawnNote
             }
         }
     }
 
-    /// The agent's name in the notes that name it (board #399): Codex by its
-    /// display name; Claude Code — or an agent not known — as "Claude", the
-    /// notes' wording before Codex.
+    /// The agent's name in the notes that name it (board #399): its row's
+    /// short tag ("Claude" for Claude Code, the notes' wording before
+    /// Codex). No agent named (nil) reads as the primary agent's, as before;
+    /// an id no session row has is "unknown agent <id>", never another's.
     nonisolated static func agentNoteName(_ agent: AgentKind?) -> String {
-        switch agent {
-        case .codex?: AgentKind.codex.displayName
-        case .claude?, nil: "Claude"
+        guard let agent else {
+            return AgentKind.primary.row.map { $0.tag.isEmpty ? $0.displayName : $0.tag } ?? "the agent"
         }
+        return agent.row.map { $0.tag.isEmpty ? $0.displayName : $0.tag } ?? AgentKind.unknownLabel(agent.rawValue)
     }
 
     /// The session pane's paste and clipboard hints of a comment's Send or a
@@ -85,32 +91,51 @@ final class OwnerAsksViewModel {
     nonisolated static func sentNote(into agent: AgentKind?) -> String {
         "Pasted into \(agentNoteName(agent)) — press Return to send"
     }
-    nonisolated static let sentNote = sentNote(into: .claude)
+    nonisolated static let sentNote = sentNote(into: .primary)
     /// The paste hint when the line shares the prompt with other text not
     /// sent — an answer left typed, a draft (`TerminalCenter.sharedPrompts`).
     nonisolated static func sentBesideTextNote(into agent: AgentKind?) -> String {
         "Pasted into \(agentNoteName(agent)) next to text not sent yet — press Return to send them together"
     }
-    nonisolated static let sentBesideTextNote = sentBesideTextNote(into: .claude)
+    nonisolated static let sentBesideTextNote = sentBesideTextNote(into: .primary)
+    /// The pane's bar of a pasted line. `eventsLost`: it says to look at the
+    /// terminal first, for the reason `WorkchatOutgoing.lookFirst` gives.
+    nonisolated static func pastedNote(into agent: AgentKind?, besideText: Bool, eventsLost: Bool) -> String {
+        guard eventsLost else { return besideText ? sentBesideTextNote(into: agent) : sentNote(into: agent) }
+        let place = besideText ? " next to text not sent yet" : ""
+        return "Pasted into \(agentNoteName(agent))\(place), not sent. \(WorkchatOutgoing.lookFirst)"
+    }
     nonisolated static let copiedNote = "Prompt copied — press ⌘V in the terminal"
     nonisolated static func answerSentNote(to agent: AgentKind?) -> String {
         "Answer sent to \(agentNoteName(agent))"
     }
-    nonisolated static let answerSentNote = answerSentNote(to: .claude)
+    nonisolated static let answerSentNote = answerSentNote(to: .primary)
     /// An answer's line not sent yet (boards #364, #379): the drawer's
     /// notice and the session pane's hint (`TerminalCenter.answerHints`).
     nonisolated static func answerHeldNote(for agent: AgentKind?) -> String {
         "Answer saved — it goes to \(agentNoteName(agent)) once the permission prompt is resolved"
     }
-    nonisolated static let answerHeldNote = answerHeldNote(for: .claude)
+    nonisolated static let answerHeldNote = answerHeldNote(for: .primary)
+    /// Held for the rest of this run: the next one's brief has the answer.
+    nonisolated static func answerEventsLostNote(for agent: AgentKind?) -> String {
+        "Answer saved — not typed: Watchtower lost \(agentNoteName(agent))'s events. Start the session again to give it the answer"
+    }
     nonisolated static let answerStillHeldNote =
         "Still waiting for the permission prompt — Dismiss to send the answer through the session's brief instead"
     nonisolated static let answerQueuedNote = "Answer saved — sending after the previous answer"
+    /// The session's channel did not confirm the line (`.unknown`, P25):
+    /// it is not sent again; the answer is in the session's next brief.
+    nonisolated static let answerUnknownNote = "May not have reached the session. The answer is saved."
     nonisolated static let answerTypedNote = "Answer typed into the terminal — press Return to send"
     /// `answerTypedNote` when the prompt holds other text not sent too, such
     /// as a hand-off that crossed the answer (`TerminalCenter.sharedPrompts`).
     nonisolated static let answerTypedBesideTextNote =
         "Answer typed next to text not sent yet — press Return to send them together"
+    /// The same for an answer left typed (the drawer's notice, the pane's bar).
+    nonisolated static func answerTypedNote(besideText: Bool, eventsLost: Bool) -> String {
+        guard eventsLost else { return besideText ? answerTypedBesideTextNote : answerTypedNote }
+        return "Answer typed\(besideText ? " next to text not sent yet" : ""), not sent. \(WorkchatOutgoing.lookFirst)"
+    }
     nonisolated static let answerCopiedNote = "Answer copied — paste it into the terminal and press Return"
     nonisolated static let noSessionNote = "Answer saved — it goes to the session's brief when it starts"
     /// An automation's ask (spec §13.3): its run reads the answer, no session does.
@@ -135,6 +160,17 @@ final class OwnerAsksViewModel {
 
     /// Never written to the DB; answering is what persists a draft.
     let drafts = OwnerAskDrafts()
+    /// The comment fields that hold unsaved text, each with its ask
+    /// (`reportUnsavedComment`). Not observed: read when an answer comes from
+    /// outside the drawer, never drawn.
+    @ObservationIgnored private var unsavedComments: [UUID: Int64] = [:]
+    /// The review marks being written, and the comments no write has stored.
+    let markWrites = SpecReviewMarkWrites()
+    /// The text in the comment composer of each ask's document, by ask: it stays with its ask while the drawer shows
+    /// another one, and goes when the owner closes the drawer (`closeDrawer`) or with the ask's answer.
+    private var composerTexts: [Int64: (projectID: Int64, text: String)] = [:]
+    /// The review screens whose discussions had unsent text (`trackDiscussionDrafts`).
+    @ObservationIgnored private let discussionModels = NSHashTable<SpecReviewModel>.weakObjects()
     /// Review snapshots rendered for the drawer.
     let reviewDocuments = OwnerAskReviewDocuments()
     /// Each workbench's open asks, oldest first, as last read.
@@ -147,8 +183,10 @@ final class OwnerAsksViewModel {
     /// The session each of those answers went to: a stall restart may have
     /// moved the ask after its card was read.
     private(set) var answeredSessions: [Int64: Int64] = [:]
-    /// The asks answered (or found withdrawn) from a Quick ask's row, as
-    /// they were, until their notice is dismissed (`quickNotices`).
+    /// The asks answered (or found withdrawn) from a Quick ask's row, and
+    /// any answer whose line may not have reached the session (`.unknown`:
+    /// the drawer closed, and no pane bar asks for a Return), as they were,
+    /// until their notice is dismissed (`quickNotices`).
     private(set) var quickAnswered: [Int64: OwnerAsk] = [:]
     /// Why the last read of a workbench's asks failed; the next read clears it.
     private(set) var loadErrors: [Int64: String] = [:]
@@ -321,6 +359,10 @@ final class OwnerAsksViewModel {
         get { lineDelivery.needsApproval }
         set { lineDelivery.needsApproval = newValue }
     }
+    var eventsLost: (_ sessionID: Int64) -> Bool {
+        get { lineDelivery.eventsLost }
+        set { lineDelivery.eventsLost = newValue }
+    }
     var hasHookState: (_ sessionID: Int64) -> Bool {
         get { lineDelivery.hasHookState }
         set { lineDelivery.hasHookState = newValue }
@@ -367,6 +409,14 @@ final class OwnerAsksViewModel {
         self.lineDelivery = lineDelivery
         self.defaults = defaults
         drawerWidth = Self.clampDrawerWidth(defaults.object(forKey: Self.drawerWidthKey) as? Double ?? Self.defaultDrawerWidth)
+        // Each sentence goes with its own cause. A comment being saved again counts: it may fail again.
+        markWrites.onSettled = { [weak self] askID in
+            guard let self, let error = answerErrors[askID] else { return }
+            if (error == Self.commentNotSavedMessage && !markWrites.holdsComment(askID: askID))
+                || (error == Self.markNotSavedMessage && !markWrites.holdsFailure(askID: askID)) {
+                answerErrors[askID] = nil
+            }
+        }
     }
 
     func stack(projectID: Int64) -> OwnerAskStack {
@@ -442,7 +492,13 @@ final class OwnerAsksViewModel {
     /// Writes no state.
     func linkedAsk(askID: Int64, projectID: Int64) async throws -> OwnerAsk? {
         if let ask = openAsks[projectID]?.first(where: { $0.id == askID }) { return ask }
-        return try await dbPool.read { try OwnerAskQueries.visibleAsk($0, id: askID, projectID: projectID) }
+        return try await storedAsk(askID: askID, projectID: projectID)
+    }
+
+    /// `linkedAsk` as the database has it now, never from the open list, which
+    /// may be behind: what a press on the Stream Deck is checked against.
+    func storedAsk(askID: Int64, projectID: Int64) async throws -> OwnerAsk? {
+        try await dbPool.read { try OwnerAskQueries.visibleAsk($0, id: askID, projectID: projectID) }
     }
 
     /// "⚙ <automation> · run #N" for an ask an automation run filed, as the
@@ -703,12 +759,23 @@ final class OwnerAsksViewModel {
         drawerAskIDs[ask.projectID] = ask.id
     }
 
-    /// "Later", the drawer's close and a delivered answer: the drafts stay.
-    /// The drawer's session's open asks count as seen — none of them opens
-    /// the drawer by itself again (board #364).
+    /// "Later" and the drawer's close: the drafts stay, the text in the
+    /// comment composers of the workbench's asks goes.
     func closeDrawer(projectID: Int64) {
+        putDrawerAway(projectID: projectID)
+        dropComposerTexts(projectID: projectID)
+    }
+
+    /// The owner's close and a delivered answer. The drawer's session's open
+    /// asks count as seen — none of them opens the drawer by itself again
+    /// (board #364).
+    private func putDrawerAway(projectID: Int64) {
         dismissShownOpenAsk(projectID: projectID)
         hideDrawer(projectID: projectID)
+    }
+
+    private func dropComposerTexts(projectID: Int64) {
+        composerTexts = composerTexts.filter { $0.value.projectID != projectID }
     }
 
     /// The owner moved off the drawer's open ask (closed it, or put a
@@ -991,7 +1058,9 @@ final class OwnerAsksViewModel {
     func noticeText(_ notice: AnswerNotice, ask: OwnerAsk) -> String {
         if ask.automationRunID != nil, notice == .delivered(.noSession) { return Self.automationAnswerNote }
         let sessionID = answeredSessions[ask.id] ?? ask.sessionID
-        let text = notice.text(agent: sessionID.flatMap { terminalCenter?.agent(of: $0) })
+        let lost = notice == .delivered(.typed) && sessionID.map(lineDelivery.eventsLost) == true
+        let text = lost ? Self.answerTypedNote(besideText: false, eventsLost: true)
+            : notice.text(agent: sessionID.flatMap { terminalCenter?.agent(of: $0) })
         guard notice == .delivered(.typed) || notice == .delivered(.copied),
               let state = sessionID.flatMap(heldState) else { return text }
         return WatchmanArmingCopy.takeBackFirst(state, note: text)
@@ -1001,6 +1070,72 @@ final class OwnerAsksViewModel {
         answerNotices[askID] = nil
         answeredSessions[askID] = nil
         quickAnswered[askID] = nil
+    }
+
+    // MARK: - Unsaved comment text
+
+    /// One comment field's report (`View.reportsUnsavedComment`): it holds
+    /// text for `askID` that nobody saved, or no longer does. A field is on
+    /// one ask at a time, so its last report replaces the one before.
+    func reportUnsavedComment(askID: Int64, field: UUID, holdsText: Bool) {
+        unsavedComments[field] = holdsText ? askID : nil
+    }
+
+    /// A review screen whose discussions may hold unsent text
+    /// (`SpecReviewModel.setThreadDraft`). Held weakly: once the drawer lets
+    /// the screen's model go, its texts are gone and count no more.
+    func trackDiscussionDrafts(of model: SpecReviewModel) {
+        discussionModels.add(model)
+    }
+
+    func composerText(askID: Int64) -> String { composerTexts[askID]?.text ?? "" }
+
+    func setComposerText(_ ask: OwnerAsk, _ text: String) {
+        guard composerText(askID: ask.id) != text else { return }
+        composerTexts[ask.id] = text.isEmpty ? nil : (ask.projectID, text)
+    }
+
+    /// The ask's review screen holds text the owner typed and did not save
+    /// or send: in a comment field, in a comment whose write runs or failed,
+    /// or in a discussion, hidden or on another page too.
+    func hasUnsavedComment(askID: Int64) -> Bool {
+        holdsCommentText(askID: askID) || unsentDiscussion(askID: askID) != nil
+    }
+
+    private func holdsCommentText(askID: Int64) -> Bool {
+        unsavedComments.values.contains(askID) || markWrites.holdsComment(askID: askID)
+            || holdsComposerText(askID: askID)
+    }
+
+    /// The composer of the ask's document holds words, in view or not: the review screen has no such field.
+    func holdsComposerText(askID: Int64) -> Bool {
+        !composerText(askID: askID).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// The title of the discussion that holds such text (of several, the one
+    /// whose item key sorts first), so the owner can find a hidden one. Nil
+    /// while a comment field holds text too: a discussion is then not the
+    /// one place to look.
+    func unsentDiscussionTitle(askID: Int64) -> String? {
+        guard !holdsCommentText(askID: askID), let found = unsentDiscussion(askID: askID) else { return nil }
+        return found.model.threadTitle(found.key)
+    }
+
+    /// Why a press on the owner's Stream Deck did not approve `askID`, above
+    /// the drawer's buttons; the next answer that saves clears it.
+    func reportDeckRefusal(askID: Int64, _ sentence: String) {
+        answerErrors[askID] = sentence
+    }
+
+    private func unsentDiscussion(askID: Int64) -> (model: SpecReviewModel, key: String)? {
+        discussionModels.allObjects
+            .filter { $0.ask.id == askID }
+            .flatMap { model in
+                model.threadDrafts
+                    .filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                    .map { (model: model, key: $0.key) }
+            }
+            .min { $0.key < $1.key }
     }
 
     // MARK: - Answering
@@ -1087,7 +1222,8 @@ final class OwnerAsksViewModel {
     /// into the session the row names at the write (not the card's).
     /// Nothing is written while an answer to it is running (`busy`), for an
     /// answer Go's reader would refuse (`invalid`, the reason in
-    /// `answerErrors`), for an ask no longer open (`notOpen`: the
+    /// `answerErrors`), for a review with a comment that could not be stored
+    /// (`invalid` too), for an ask no longer open (`notOpen`: the
     /// `withdrawn` notice, the list reloaded) or when the write fails
     /// (`failed`). A success discards the ask's draft; otherwise it is kept.
     /// An automation's ask (spec §13.3) is never delivered to a session —
@@ -1101,9 +1237,18 @@ final class OwnerAsksViewModel {
         let (askID, projectID) = (ask.id, ask.projectID)
         answering.insert(askID)
         defer { answering.remove(askID) }
-        let answer: OwnerAskAnswer
+        let began = markWrites.activity(askID: askID)
+        var answer: OwnerAskAnswer
+        var read: Int
         do {
-            answer = try await specReviewAnswer(ask, given).normalized(for: ask)
+            repeat {
+                if let problem = await unstoredMarks(ask, given, since: began) {
+                    answerErrors[askID] = problem
+                    return .invalid(problem)
+                }
+                read = markWrites.activity(askID: askID)
+                answer = try await specReviewAnswer(ask, given).normalized(for: ask)
+            } while sendsMarks(ask, given) && markWrites.activity(askID: askID) != read // One began after the wait.
         } catch {
             let reason = "Could not read the spec review's comments: \(error.localizedDescription)"
             answerErrors[askID] = reason
@@ -1117,7 +1262,7 @@ final class OwnerAsksViewModel {
         // restart may have carried the ask to its replacement meanwhile.
         let sessionAtWrite: Int64?
         do {
-            sessionAtWrite = try await dbPool.write { db in
+            sessionAtWrite = try await dbPool.write { [answer] db in
                 try OwnerAskQueries.answer(db, askID: askID, projectID: projectID, with: answer)
             }
         } catch AskAnswerError.notOpen {
@@ -1131,26 +1276,50 @@ final class OwnerAsksViewModel {
         }
         answerErrors[askID] = nil
         drafts.discard(askID)
+        markWrites.discard(askID: askID)
+        composerTexts[askID] = nil
         let line = OwnerAskPrompt.line(id: askID, kind: ask.kind, answer: answer)
         var delivery = Delivery.noSession
         // Never typed, held or queued for an automation's ask, whatever
         // session it names (Go files it with none).
         if let sessionID = sessionAtWrite, ask.automationRunID == nil {
             delivery = await lineDelivery.deliverLine(line, key: .ask(askID), sessionID: sessionID) { [weak self] event in
-                self?.heldAnswerTried(event, askID: askID, sessionID: sessionID)
+                self?.heldAnswerTried(event, ask: ask, sessionID: sessionID)
             }
         }
-        answerNotices[askID] = .delivered(delivery)
+        answerNotices[askID] = answerNotice(delivery, askID: askID)
+        if delivery == .unknown { quickAnswered[askID] = ask }
         answeredSessions[askID] = sessionAtWrite
         if delivery != .noSession, let sessionID = sessionAtWrite {
-            showHint(delivery, sessionID: sessionID)
-            if drawerAskIDs[projectID] == askID { closeDrawer(projectID: projectID) }
+            showHint(delivery, askID: askID, sessionID: sessionID)
+            if drawerAskIDs[projectID] == askID { putDrawerAway(projectID: projectID) }
             onDelivered?(projectID, sessionID, delivery)
         }
         await load(projectID: projectID)
         await onAnswered?()
         if ask.automationRunID != nil { await wakeAutomationRun(askID: askID) }
         return .delivered(delivery)
+    }
+
+    /// Why an answer stops at a comment whose write failed.
+    static let commentNotSavedMessage = "A comment could not be saved, so nothing was sent. Save it again or cancel it."
+    /// The same for a mark without the owner's words, which nothing keeps.
+    static let markNotSavedMessage = "A mark could not be saved, so nothing was sent. Check your marks and try again."
+
+    static func isNotSavedMessage(_ message: String) -> Bool { [commentNotSavedMessage, markNotSavedMessage].contains(message) }
+
+    /// The answer carries the ask's review marks (`specReviewAnswer`).
+    private func sendsMarks(_ ask: OwnerAsk, _ answer: OwnerAskAnswer) -> Bool {
+        ask.kind == .review && !answer.dismissed
+    }
+
+    /// Waits for the ask's mark writes under way. Why the answer cannot go: one of them failed since the answer
+    /// `began`, or a comment is kept from a failed one. Nil: every mark is stored.
+    private func unstoredMarks(_ ask: OwnerAsk, _ answer: OwnerAskAnswer, since began: Int) async -> String? {
+        guard sendsMarks(ask, answer) else { return nil }
+        let stored = await markWrites.finishWriting(askID: ask.id, since: began)
+        if !markWrites.failedKeys(askID: ask.id).isEmpty { return Self.commentNotSavedMessage }
+        return stored ? nil : Self.markNotSavedMessage
     }
 
     /// `answer` with the comments of the ask's spec review marks
@@ -1163,7 +1332,7 @@ final class OwnerAsksViewModel {
     /// (the loop screen's Approve is `approved`). Any other
     /// ask, a dismissal, or an ask without comment marks is unchanged.
     private func specReviewAnswer(_ ask: OwnerAsk, _ answer: OwnerAskAnswer) async throws -> OwnerAskAnswer {
-        guard ask.kind == .review, !answer.dismissed else { return answer }
+        guard sendsMarks(ask, answer) else { return answer }
         let askID = ask.id
         let (row, marks, threadFindings) = try await dbPool.read { db in
             (try SpecReviewQueries.row(db, askID: askID), try SpecReviewQueries.marks(db, askID: askID),
@@ -1390,11 +1559,14 @@ final class OwnerAsksViewModel {
     /// Whether an answer to `askID` was written (its notice says where the
     /// line went): a Quick ask's row takes no more taps.
     func isAnswered(_ askID: Int64) -> Bool {
-        if case .delivered = answerNotices[askID] { return true }
-        return false
+        switch answerNotices[askID] {
+        case .delivered?, .heldEventsLost?: true
+        case .withdrawn?, nil: false
+        }
     }
 
-    /// What became of the workbench's Quick answers, oldest ask first, for
+    /// What became of the workbench's Quick answers (and of any answer that
+    /// may not have reached its session), oldest ask first, for
     /// the banner and the stack (the drawer shows its own): every notice
     /// but "sent" — a line held, queued, typed or copied, an answer left
     /// for the brief, an ask withdrawn under the tap. Until dismissed.
@@ -1419,7 +1591,8 @@ final class OwnerAsksViewModel {
 
     /// A held answer's line was tried again: its notice and the session's
     /// hint follow.
-    private func heldAnswerTried(_ event: SessionLineDelivery.HeldEvent, askID: Int64, sessionID: Int64) {
+    private func heldAnswerTried(_ event: SessionLineDelivery.HeldEvent, ask: OwnerAsk, sessionID: Int64) {
+        let askID = ask.id
         switch event {
         case .awaitingApproval:
             // Queued behind a line that went meanwhile, and now a
@@ -1427,15 +1600,32 @@ final class OwnerAsksViewModel {
             // session's hint may be the earlier answer's by now.
             guard answerNotices[askID] == .delivered(.queued) else { return }
             answerNotices[askID] = .delivered(.held)
-            showHint(.held, sessionID: sessionID)
+            showHint(.held, askID: askID, sessionID: sessionID)
+        case .eventsLost:
+            // A prompt it waited for may still be up, but nobody can see its
+            // end now. Set once, and never over a notice the owner dismissed.
+            guard [.delivered(.held), .delivered(.queued)].contains(answerNotices[askID]) else { return }
+            answerNotices[askID] = .heldEventsLost
+            show(.heldEventsLost, sessionID: sessionID)
         case let .tried(delivery):
             // Dismissing the held notice forgot where the answer went.
             answeredSessions[askID] = sessionID
-            answerNotices[askID] = .delivered(delivery)
-            // Sent: its Quick notice, if any, has nothing left to say.
+            answerNotices[askID] = answerNotice(delivery, askID: askID)
+            // Sent: its Quick notice, if any, has nothing left to say. Not
+            // confirmed: the notice says so wherever the answer was given.
             if delivery == .submitted { quickAnswered[askID] = nil }
-            showHint(delivery, sessionID: sessionID)
+            if delivery == .unknown { quickAnswered[askID] = ask }
+            showHint(delivery, askID: askID, sessionID: sessionID)
         }
+    }
+
+    /// The notice of an answer whose last try came to `delivery`.
+    private func answerNotice(_ delivery: Delivery, askID: Int64) -> AnswerNotice {
+        isHeldForLostEvents(delivery, askID: askID) ? .heldEventsLost : .delivered(delivery)
+    }
+
+    private func isHeldForLostEvents(_ delivery: Delivery, askID: Int64) -> Bool {
+        delivery == .held && lineDelivery.holdCause(.ask(askID)) == .eventsLost
     }
 
     /// The held bar's Dismiss: the session's held answers are not typed
@@ -1450,15 +1640,21 @@ final class OwnerAsksViewModel {
     /// The pane's hint for a line not sent yet. A submitted one needs none
     /// (the paste already cleared the session's hints), and an undelivered
     /// one has no running session to show it over.
-    private func showHint(_ delivery: Delivery, sessionID: Int64) {
+    private func showHint(_ delivery: Delivery, askID: Int64, sessionID: Int64) {
         let hint: TerminalCenter.AnswerHint? = switch delivery {
         case .typed: .typed
         case .copied: .copied
-        case .held: .held
+        case .held: isHeldForLostEvents(delivery, askID: askID) ? .heldEventsLost : .held
         case .queued: .queued
-        case .submitted, .noSession: nil
+        // An unknown line asks for no Return: it may have arrived (P25).
+        case .submitted, .noSession, .unknown: nil
         }
-        guard let hint, let center = terminalCenter else { return }
+        guard let hint else { return }
+        show(hint, sessionID: sessionID)
+    }
+
+    private func show(_ hint: TerminalCenter.AnswerHint, sessionID: Int64) {
+        guard let center = terminalCenter else { return }
         center.showAnswerHint(hint, sessionID: sessionID)
         if hint == .held { watchHold(sessionID: sessionID) }
     }
@@ -1561,6 +1757,7 @@ extension OwnerAsksViewModel {
     /// A deleted workbench: its lists, their state and its drawer go.
     func forgetClosedLists(projectID: Int64) {
         hideDrawer(projectID: projectID)
+        dropComposerTexts(projectID: projectID)
         // Every key any list state holds, a first read still running included.
         var keys = Set(closedLists.keys)
         keys.formUnion(closedErrors.keys)

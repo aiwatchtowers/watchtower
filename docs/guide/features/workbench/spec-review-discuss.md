@@ -16,7 +16,7 @@ A thread belongs to its card, not to one ask. When the agent files the document 
 
 ### When the assistant asks the agent
 
-When only the agent can answer (what it meant, what it plans), the assistant asks it. The question is typed into the agent's session the way the reviewer's findings are: never in the middle of a turn, and never over text you typed there. The thread shows **Asked the author…**, then the agent's answer, and the assistant carries on from it.
+When only the agent can answer (what it meant, what it plans), the assistant asks it. The question reaches the agent's session the way the reviewer's findings do: never into a permission prompt, and without touching text you typed there. The thread shows **Asked the author…**, then the agent's answer, and the assistant carries on from it.
 
 If the agent does not answer within 30 minutes, the thread says **The author did not answer** and the assistant goes on without it. A question still waiting when you quit the app is not typed again; it runs out the same way, and the thread says **The question may not have reached the author**. If the question was typed but not sent, or only copied, the thread tells you to press Return in the agent's session, or to paste it there. A thread asks one question at a time. Answers that land while the Mac app is closed are picked up when you open the thread again.
 

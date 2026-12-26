@@ -1,6 +1,6 @@
 # Reviewing a spec or plan
 
-When an agent asks you to review a spec or a plan, a second, independent agent has already read it against what you actually said. The agent fixes what the reviewer finds before you see the ask, so you open it with the corrections already made and only the real disagreements left. It is for anyone who wants to approve a plan without rereading the whole conversation.
+When an agent asks you to review a spec or a plan, a second, independent agent has already read it against what you actually said. The agent fixes what the reviewer finds before you see the ask, so you open it with the corrections already made and only the real disagreements left. You can approve a plan without rereading the whole conversation.
 
 ## Why use it
 
@@ -106,21 +106,22 @@ Open the review ask. The drawer shows three steps, with a step picker on every s
 
 After a finished author loop the order is 1 **Answer**, 2 **Summary**, 3 **Read by chapter**; **Back to Answer →** returns you.
 
-Each chapter's **Section text · N words** opens it as formatted text. Select a passage, then press **Comment**: it is the same comment as in **Read the spec**, in the same one draft, sent once with your answer. A long chapter scrolls in its own box; an empty chapter says **No text in this section**. **Other** (findings outside the document's chapters) shows no section text. **Discuss** beside a chapter heading (**Ask about this chapter**) opens a thread about it.
+Each chapter's **Section text · N words** opens it as formatted text. Select a passage, then press **Comment**: it is the same draft as in **Read the spec**, sent once with your answer. **Other** (findings outside the document's chapters) shows no section text. **Discuss** beside a chapter heading (**Ask about this chapter**) opens a thread about it.
 
 **Request changes** and **Approve** stay at the bottom of the drawer on every step (⌘⇧↩ and ⌘↩). **Request changes** returns your comments, the margin ones under **Read the spec** included; it stays off until you mark a finding **Fix**, comment or write a note, and shows how many comments go; **Approve** accepts the document, asking once if items are unmarked. The agent's questions, if any, sit above both buttons, which stay off until you answer.
 
-**Read the spec** always opens the classic document view with margin comments. Its **Request changes** and **Approve** also send your comments on findings, so nothing you wrote is lost.
+**Read the spec** always opens the classic document view with margin comments. Its **Request changes** and **Approve** also send your comments on findings.
 
 **Re-run reviewer** starts a fresh review of the same document. **Run reviewer** appears instead when the reviewer failed or was skipped.
 
 ## When it's empty or wrong
 
 - **No findings yet.** While the reviewer works, the drawer shows its progress with **Read the spec**, and the findings open there when it is done. If you opened the ask before the reviewer started, you stay in the classic view and a banner offers the findings when they are ready.
-- **A closed ask shows the classic read-only view.** The spec screen opens only for open asks.
+- **A closed ask shows the classic read-only view.**
+- **Comments not saved** above the buttons. They could not be stored, and nothing is sent while one is listed. Press **Save** to try again, or **Cancel** to drop it. If the ask has closed meanwhile, copy the text you need and press **Remove**. Quitting Watchtower loses them.
 - **Only the classic view, with a reason above it.** The reviewer failed or was skipped. Press **Run reviewer** to start it.
-- **Nothing about the code.** With Ollama the reviewer cannot read files, so it judges from the document and the conversation alone, and says so.
-- **"The reviewer and the author stopped making progress".** The agent stopped fixing: it disputed the rest, or its fixes did not hold. Decide them yourself, or **Discuss** one.
+- **Nothing about the code.** With Ollama the reviewer cannot read files, so it judges from the document and the conversation, and says so.
+- **"The reviewer and the author stopped making progress".** Decide the open findings yourself, or **Discuss** one.
 - **On the iPhone** you see a one-line reviewer summary above the classic review. The findings screen and threads are on the Mac.
 
 ## Related

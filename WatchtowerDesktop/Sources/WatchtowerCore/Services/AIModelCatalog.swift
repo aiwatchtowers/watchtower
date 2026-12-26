@@ -107,6 +107,8 @@ package final class AIModelCatalog {
 
     @ObservationIgnored private let fetch: Fetch
     @ObservationIgnored private var loadTask: Task<Void, Never>?
+    /// Reads started so far; the one in `loadTask` is number `readsStarted`.
+    @ObservationIgnored private var readsStarted = 0
 
     package init(fetch: @escaping Fetch = AIModelCatalog.fetchFromCLI) {
         self.fetch = fetch
@@ -141,14 +143,21 @@ package final class AIModelCatalog {
 
     /// The display name shown before the catalog is read: a presentation
     /// fallback only, pinned to the Go catalog's `display_name` by
-    /// `ProviderCatalogRegistryTests`; an id it does not know shows as itself.
+    /// `ProviderCatalogRegistryTests`. An agent not named here shows its
+    /// row's product name without the "CLI"; an id nothing knows shows as
+    /// itself.
     nonisolated package static func fallbackDisplayName(_ id: String) -> String {
         switch id {
         case "claude": "Claude"
         case "codex": "Codex"
         case "ollama": "Ollama / Local"
-        default: id
+        default: AgentKind(rawValue: id)?.row.map(providerName) ?? id
         }
+    }
+
+    nonisolated private static func providerName(_ row: AgentRow) -> String {
+        let suffix = " CLI"
+        return row.productName.hasSuffix(suffix) ? String(row.productName.dropLast(suffix.count)) : row.productName
     }
 
     /// Provider id's plan facts; nil for a provider with no plan of the
@@ -190,11 +199,28 @@ package final class AIModelCatalog {
         provider(id)?.kind == "http"
     }
 
+    /// Whether provider id's CLI picks a model itself while none is chosen:
+    /// the registry has no default for it. False for a server (it needs a
+    /// chosen model) and for an unknown id.
+    package func picksOwnModel(_ id: String) -> Bool {
+        guard let row = provider(id) else { return false }
+        return row.kind == "cli" && row.defaultStrong.isEmpty
+    }
+
     /// Whether provider id is known to run as a CLI child (the registry's
     /// `kind`): false for a local server, an unknown id or a catalog not read
     /// yet, so AGENT-04's tool surfaces fail closed.
     package func isKnownCLI(_ id: String) -> Bool {
         provider(id)?.kind == "cli"
+    }
+
+    /// The providers whose chats get tools (`isKnownCLI`), as a sentence
+    /// names them: "Claude, Codex, OpenCode or GitHub Copilot". A neutral phrase before
+    /// the catalog is read.
+    package var toolProviderNames: String {
+        let names = providers.filter { isKnownCLI($0.id) }.map(\.displayName)
+        guard let last = names.last else { return "a provider with tools" }
+        return names.count == 1 ? last : names.dropLast().joined(separator: ", ") + " or " + last
     }
 
     /// Whether the catalog has been read (a row for any provider).
@@ -224,15 +250,26 @@ package final class AIModelCatalog {
 
     /// Fetch the registry from the CLI. Safe to call repeatedly: a call
     /// while a read runs waits for that read instead of starting another.
-    package func load() async {
-        if let loadTask {
-            await loadTask.value
-            return
+    /// `fresh` is satisfied only by a read that started after the call: it
+    /// waits for one that started before and then makes its own, or joins
+    /// one another fresh caller started meanwhile, so the rows it leaves
+    /// were read after the call (the consent sheet's reserve pairs follow
+    /// the config as saved when it opens).
+    package func load(fresh: Bool = false) async {
+        let startedBefore = readsStarted
+        while let running = loadTask {
+            let number = readsStarted
+            await running.value
+            if !fresh || number > startedBefore { return }
+            if loadTask == running { break } // finished; its caller has not cleared it yet
         }
+        // A read that started after the call finished while this one waited.
+        if fresh, readsStarted > startedBefore, loadTask == nil { return }
+        readsStarted += 1
         let task = Task { await performLoad() }
         loadTask = task
         await task.value
-        loadTask = nil
+        if loadTask == task { loadTask = nil }
     }
 
     /// Returns when the read in flight, if any, has finished; starts none.

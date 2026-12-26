@@ -27,7 +27,7 @@ The app is MVVM over GRDB: **Model → Queries → ViewModel → View**, reading
 
 6a. **See it** — register the screen in `DesignShotCatalog` (`Tests/DesignShots/`) on fixture data, run `make desktop-shots`, and look at both the light and dark PNGs before asking for review. A new window goes to the owner as a review ask with its shots.
 
-7. **Verify:** `cd WatchtowerDesktop && swift build && swift test`, plus `make lint-swift` and `make desktop-shots`.
+7. **Verify:** `make test-swift FILTER=<TestClass>` (the full run is the gate's), plus `make lint-swift` and `make desktop-shots`.
 
 ## Gotchas
 

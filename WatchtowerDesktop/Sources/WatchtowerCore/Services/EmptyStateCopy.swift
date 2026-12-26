@@ -86,8 +86,8 @@ package enum EmptyStateCopyTable {
 
     /// Raw values with intentionally no shared empty state (usage,
     /// mcpServer, chat keep theirs; home is never empty; connections always
-    /// shows a card per service).
-    package static let exempt: Set<String> = ["usage", "mcpServer", "chat", "home", "connections"]
+    /// shows a card per service; notifications always lists the catalog).
+    package static let exempt: Set<String> = ["usage", "mcpServer", "chat", "home", "connections", "notifications"]
 
     private static let rows: [String: EmptyStateCopy] = [
         "catchUp": EmptyStateCopy(

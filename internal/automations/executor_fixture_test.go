@@ -39,12 +39,17 @@ func exRecipeText(script, extra string) string {
 type exOpts struct {
 	gen           digest.Generator // nil = a FakeGenerator replying "done" with 10+5 tokens
 	maxConcurrent int
-	modules       func(f *exFixture) []automations.Module     // appended to DefaultModules
-	fileDB        bool                                        // a file database instead of :memory:
-	registry      func(d *db.DB) automations.ToolRegistry     // nil = fakeTools()
-	backends      func(f *exFixture, b *automations.Backends) // adjusts the executor's backends
-	fullWake      func() (uint32, bool)                       // ExecutorOptions.FullWake; nil = always awake
-	consent       aiconsent.Reader                            // ExecutorOptions.Consent; nil = aiconsent.Current
+	modules       func(f *exFixture) []automations.Module             // appended to DefaultModules
+	fileDB        bool                                                // a file database instead of :memory:
+	registry      func(d *db.DB) automations.ToolRegistry             // nil = fakeTools()
+	backends      func(f *exFixture, b *automations.Backends)         // adjusts the executor's backends
+	fullWake      func() (uint32, bool)                               // ExecutorOptions.FullWake; nil = always awake
+	consent       aiconsent.Reader                                    // ExecutorOptions.Consent; nil = aiconsent.Current
+	writer        func() bool                                         // ExecutorOptions.Writer; nil = always the writer
+	lease         func() automations.HostLease                        // ExecutorOptions.Lease; wins over writer
+	leaseNow      func() automations.HostLease                        // ExecutorOptions.LeaseNow; nil = lease
+	shipThrough   func(context.Context, []db.JournalRow, int64) error // ExecutorOptions.ShipThrough
+	effectLease   func() automations.HostLease                        // ExecutorOptions.EffectLease
 }
 
 type exFixture struct {
@@ -59,10 +64,16 @@ type exFixture struct {
 	// mk builds the fixture's executor; restart replaces e with a fresh one
 	// over the same database, as a daemon restart would.
 	mk func() *automations.Executor
+	// opts are the options mk reads: a test may change them before mk to
+	// build a second, differently wired executor over the same database.
+	opts *exOpts
 }
 
 // restart replaces the executor with a fresh one (a new daemon process).
-func (f *exFixture) restart() { f.e = f.mk() }
+func (f *exFixture) restart() {
+	automations.ForgetProcessLive(f.d) // the old process is gone, its runs with it
+	f.e = f.mk()
+}
 
 // syncBuffer is a log sink safe for the executor's goroutines.
 type syncBuffer struct {
@@ -111,11 +122,17 @@ func newExFixture(t *testing.T, o exOpts) *exFixture {
 					}
 					return mods
 				},
-				Logger:   log.New(f.logs, "", 0),
-				FullWake: o.fullWake,
-				Consent:  o.consent,
+				Logger:      log.New(f.logs, "", 0),
+				FullWake:    o.fullWake,
+				Writer:      o.writer,
+				Lease:       o.lease,
+				LeaseNow:    o.leaseNow,
+				ShipThrough: o.shipThrough,
+				EffectLease: o.effectLease,
+				Consent:     o.consent,
 			})
 	}
+	f.opts = &o
 	f.e = f.mk()
 	return f
 }
@@ -429,4 +446,11 @@ func stepStatusesOf(steps []db.AutomationRunStep) string {
 		parts[i] = fmt.Sprintf("%s:%s", s.Kind, s.Status)
 	}
 	return strings.Join(parts, ",")
+}
+
+func mustNotContain(t *testing.T, what, got, unwanted string) {
+	t.Helper()
+	if strings.Contains(got, unwanted) {
+		t.Fatalf("%s = %q; want it without %q", what, got, unwanted)
+	}
 }

@@ -78,7 +78,6 @@ final class CodeQuestionCenter {
     /// The chat writes (the tower); set by the app with `dbPool`.
     @ObservationIgnored var chatWrites: ChatWrites = .notReady
     @ObservationIgnored var modelSuggestions: (AIProvider) -> [String] = { _ in [] }
-    @ObservationIgnored weak var dictation: DictationCenter?
     /// The Files pane inspector, which Pin to inspector opens on Questions.
     @ObservationIgnored weak var usages: CodeUsagesCenter?
     /// Hand to Claude Code (⌥⌘↩, spec §9.5).

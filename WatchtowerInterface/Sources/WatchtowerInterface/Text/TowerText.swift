@@ -241,7 +241,7 @@ public extension TowerText {
             }
         case .approval:
             switch request.params.approvalVerb {
-            case .approve?, .retry?: return approving
+            case .approve?, .retry?, .approveAll?: return approving
             case .reject?: return rejecting
             default: return nil
             }

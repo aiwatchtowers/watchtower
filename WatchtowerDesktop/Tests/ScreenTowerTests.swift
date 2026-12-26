@@ -433,46 +433,6 @@ final class CatchUpViewModelTowerTests: XCTestCase {
     }
 }
 
-// MARK: - Quick capture
-
-@MainActor
-final class QuickCaptureTowerTests: XCTestCase {
-    func testRefusalShowsTheSentenceAndRetry() async throws {
-        let vm = QuickCaptureViewModel()
-        vm.result = DictationCleanResult(title: "Ship it", text: "ship the weekly digest")
-        let tower = FakeScreenTower()
-        let sentence = "Couldn't save the idea: the database is busy."
-        tower.next(.ideasCreate, .refused(sentence))
-        tower.next(.ideasCreate, .ok(#"{"id":4}"#))
-
-        await vm.save(tower: tower)
-
-        XCTAssertNil(vm.savedIdeaID)
-        XCTAssertEqual(vm.error, "Failed to save idea: \(sentence)")
-
-        await vm.save(tower: tower)
-
-        XCTAssertEqual(vm.savedIdeaID, 4)
-        XCTAssertNil(vm.error)
-    }
-
-    func testRetryAfterNoAnswerResendsTheSameRequestID() async throws {
-        let vm = QuickCaptureViewModel()
-        vm.result = DictationCleanResult(title: "Ship it", text: "ship the weekly digest")
-        let tower = FakeScreenTower()
-        tower.next(.ideasCreate, .failed(TowerText.daemonDown))
-        tower.next(.ideasCreate, .ok(#"{"id":4}"#))
-
-        await vm.save(tower: tower)
-        await vm.save(tower: tower)
-
-        let ids = requestIDs(tower, .ideasCreate)
-        XCTAssertEqual(ids.count, 2)
-        XCTAssertEqual(ids.first, ids.last, "Save again re-sends the same request_id: one idea, never two")
-        XCTAssertEqual(vm.savedIdeaID, 4)
-    }
-}
-
 // MARK: - Targets
 
 @MainActor
@@ -580,6 +540,46 @@ final class TargetsViewModelTowerTests: XCTestCase {
         let call = try XCTUnwrap(tower.calls(.targetsSnooze).first)
         XCTAssertEqual(call.params["id"] as? Int, target.id)
         XCTAssertEqual(call.params["until"] as? String, TargetsViewModel.snoozeDay(until), "the owner's picked day")
+    }
+
+    /// Move to… is `targets.move`: Go nests the target and the list re-reads.
+    func testMoveSendsTargetsMoveAndRereads() async throws {
+        let folder = try target()
+        let moved = try target()
+        let tower = manager.fakeTower
+        let vm = TargetsViewModel(dbManager: manager, tower: tower)
+
+        let wrote = await vm.move(moved.id, under: folder.id)
+
+        XCTAssertTrue(wrote)
+        let call = try XCTUnwrap(tower.calls(.targetsMove).first)
+        XCTAssertEqual(call.params["id"] as? Int, moved.id)
+        XCTAssertEqual(call.params["parent_id"] as? Int, folder.id)
+        XCTAssertEqual((vm.todayTargets + vm.allTargets).first { $0.id == moved.id }?.parentId, folder.id,
+                       "the list re-read after Go's write")
+
+        let lifted = await vm.move(moved.id, under: nil)
+
+        XCTAssertTrue(lifted)
+        XCTAssertNil(tower.calls(.targetsMove).last?.params["parent_id"] as? Int, "Move to Top Level sends no parent")
+        XCTAssertNil((vm.todayTargets + vm.allTargets).first { $0.id == moved.id }?.parentId)
+    }
+
+    /// A move Go refuses (a cycle) leaves the tree as it was and names Go's
+    /// reason.
+    func testMoveRefusedShowsGosSentence() async throws {
+        let folder = try target()
+        let child = try target()
+        let tower = manager.fakeTower
+        let vm = TargetsViewModel(dbManager: manager, tower: tower)
+        _ = await vm.move(child.id, under: folder.id)
+
+        let wrote = await vm.move(folder.id, under: child.id)
+
+        XCTAssertFalse(wrote)
+        XCTAssertEqual(vm.errorMessage, "Couldn't move it: a target cannot be nested under itself or its own sub-target.")
+        let parent = try await manager.dbPool.read { try TargetQueries.fetchByID($0, id: folder.id) }?.parentId
+        XCTAssertNil(parent)
     }
 }
 

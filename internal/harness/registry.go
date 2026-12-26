@@ -28,12 +28,15 @@ type registry struct {
 	// first read and after any change to list; gen counts those changes, so
 	// a map built from an older list is never stored.
 	classes map[string]string
-	gen     uint64
+	// settings is the settings-directory set settingsDirs built from list,
+	// kept as classes is.
+	settings map[string]bool
+	gen      uint64
 }
 
 // changed drops the views built from list. Call it with mu held.
 func (r *registry) changed() {
-	r.classes = nil
+	r.classes, r.settings = nil, nil
 	r.gen++
 }
 
@@ -185,7 +188,7 @@ func (r *registry) lookup(id ID) (Harness, error) {
 			return e.h, nil
 		}
 	}
-	return nil, unknown(id)
+	return nil, Unknown(id)
 }
 
 func (r *registry) resolve(id ID, cfg *config.Config) (Harness, error) {
@@ -215,6 +218,9 @@ func (r *registry) all() []Harness {
 func checkFacets(h Harness, c Caps) error {
 	_, llm := As[LLM](h)
 	_, session := As[SessionAgent](h)
+	_, lines := As[NativeLines](h)
+	_, gated := As[GatedChild](h)
+	_, row := As[ProviderRow](h)
 	hasLLM := c.LLM != (caps.Capabilities{})
 	hasSession := !reflect.ValueOf(c.Session).IsZero()
 	switch {
@@ -222,6 +228,8 @@ func checkFacets(h Harness, c Caps) error {
 		return fmt.Errorf("Caps.LLM is set but the module does not implement LLM")
 	case llm && !hasLLM:
 		return fmt.Errorf("the module implements LLM but Caps.LLM is zero")
+	case row && !llm:
+		return fmt.Errorf("the module implements ProviderRow but not LLM")
 	case c.Quota && !llm:
 		return fmt.Errorf("Caps.Quota is set but the module does not implement LLM")
 	case hasSession && !session:
@@ -230,6 +238,10 @@ func checkFacets(h Harness, c Caps) error {
 		return fmt.Errorf("the module implements SessionAgent but Caps.Session is zero")
 	case c.LaunchViaCLI && !session:
 		return fmt.Errorf("Caps.LaunchViaCLI is set but the module does not implement SessionAgent")
+	case lines != (c.Session.NativeRoute != ""):
+		return fmt.Errorf("Caps.Session.NativeRoute is %q but NativeLines implemented is %v", c.Session.NativeRoute, lines)
+	case gated != c.LLM.ChatGate:
+		return fmt.Errorf("Caps.LLM.ChatGate is %v but GatedChild implemented is %v (the gate reads the child's PATH from it)", c.LLM.ChatGate, gated)
 	case c.Quota != c.LLM.Quota:
 		return fmt.Errorf("Caps.Quota disagrees with Caps.LLM.Quota (the fallback reads one, the quota status the other)")
 	}

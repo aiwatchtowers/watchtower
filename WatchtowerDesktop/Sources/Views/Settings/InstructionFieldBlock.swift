@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -41,7 +42,7 @@ struct InstructionFieldBlock: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(count > limit ? .red : .secondary)
                 Spacer()
-                Button("Save") { onSave(shown) }
+                Button("Save") { ComposedText.commit { onSave(draft ?? stored) } }
                     .disabled(!unsavedEdit || busy)
             }
             if let error {

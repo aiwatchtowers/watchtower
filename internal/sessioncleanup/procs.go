@@ -175,9 +175,17 @@ func (s SystemProcs) lsofArgs() []string {
 	return append(args, "-p", joinPids(s.pids))
 }
 
-// Terminate sends SIGTERM to p after re-reading its start time and uid: a
-// pid reused by another process (or gone) is never signalled.
-func (s SystemProcs) Terminate(p Proc) error {
+// Terminate sends sigs to p in order, SIGTERM when none is given, after
+// re-reading its start time and uid: a pid reused by another process (or
+// gone) is never signalled. A process that is gone after the first signal
+// needs no other.
+func (s SystemProcs) Terminate(p Proc, sigs ...syscall.Signal) error {
+	if p.PID <= 1 {
+		return fmt.Errorf("pid %d is not a process to signal", p.PID) // kill(2) takes 0 and below for groups
+	}
+	if len(sigs) == 0 {
+		sigs = []syscall.Signal{syscall.SIGTERM}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	out, err := s.runner()(ctx, psBinary, "-o", psColumns, "-p", strconv.Itoa(p.PID))
@@ -191,7 +199,14 @@ func (s SystemProcs) Terminate(p Proc) error {
 	if len(now) != 1 || now[0].PID != p.PID || now[0].Start != p.Start || now[0].UID != p.UID {
 		return fmt.Errorf("pid %d: %w", p.PID, errPidReused)
 	}
-	return s.signal(p.PID, syscall.SIGTERM)
+	for i, sig := range sigs {
+		if err := s.signal(p.PID, sig); i > 0 && errors.Is(err, syscall.ESRCH) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s SystemProcs) signal(pid int, sig syscall.Signal) error {

@@ -1,9 +1,9 @@
 # Adding a harness
 
 A harness is either an **LLM transport** (a provider Watchtower calls for
-text, tools and chat: today claude, codex, ollama) or a **Workbench session
-agent** (a coding agent a terminal session runs: today Claude Code and
-Codex CLI). Each starts from one registry entry. The checklist below is
+text, tools and chat: today claude, codex, ollama, opencode, copilot) or a **Workbench session
+agent** (a coding agent a terminal session runs: today Claude Code,
+Codex CLI, OpenCode and GitHub Copilot CLI). Each starts from one registry entry. The checklist below is
 short on purpose: its executable form is the completeness tests, which
 name the harness and exactly what it lacks (`harness X: …`), in both
 directions — a registered harness missing a piece, and a row somewhere
@@ -59,9 +59,214 @@ change beyond its capability row.
    per-verb lines; switching them to the generic argv waits on the owner
    (guard WATCHMAN-05, the Desktop's install check and the Codex trust
    hashes read the exact lines).
+   **Typing into its terminal** is data of the module, never a check of its
+   name: `ComposerNewline`, `ComposerExactBackspace` and the `session.input`
+   row (`sessionhost.ProfileFor`, the Desktop's `AgentInputProfile`), with
+   its cases in `internal/sessionhost/testdata/draft_cases.json`, which Go
+   and Swift both run. Every line Watchtower types (an ask's answer, a phone
+   or Workchat line, `send_to_session`, bus and finish lines) goes through
+   the one host delivery: a bracketed paste, a pause, a Return. Over the
+   owner's draft it adds no Return, and a queued line is held with nothing
+   written. `MidturnInput` says that the agent takes a line while it works;
+   Watchtower sends one then only with `Elicitation` too (every form that
+   can open mid-turn raises a state), else the line waits for idle. OpenCode
+   has the first and not the second, as Codex. For OpenCode the paste is
+   assumed: the capture (L0-6) sent raw typed bytes, where CR submits and LF
+   breaks the line, and no bracketed paste. The tests prove the bytes the
+   host writes, not what OpenCode does with them.
 5. **Start**: a launch command, a not-found reason and message, and a wire
    value for the phone.
-6. **Schema**: nothing. Since migration 00232 `terminal_sessions.kind`
+   An agent whose session id is not a UUID declares its format
+   (`SessionProfile.SessionID`, a prefix and a count of characters): every
+   check (`harness.ValidSessionID`) and every new id, Go and Swift, follow
+   it. An agent that needs files of its own before it starts implements
+   `harness.SessionPreparer`: `sessionstart` and `workbench launch-args
+   --row N` (the Desktop's starts) both call it for a start and a resume,
+   under the row's lock (`<workspace>/sessions/<row>/prepare.lock`), and the
+   entries it returns join the process's environment, never its command
+   line. The Desktop's Start fresh that the session host refused asks
+   `launch-args` again after it took the row back, so the retry runs with
+   files made for the id it launches
+   (`testAStartFreshRetryAsksForItsLaunchArgsAgain`). A refused prepare starts nothing: the row keeps its id and gets
+   the refusal as its `agent_error`. A Go path that deletes a row removes
+   its folder right after the delete commits
+   (`sessionstart.RemoveSessionDirs`); the daemon sweeps the folders of
+   deleted rows at its start and every 10 minutes
+   (`sessionstart.SweepSessionDirs`), which covers the Desktop's deletes. A
+   running session's folder is never removed. Until its hooks map tool
+   calls for the guard, the module sets `Caps.Unguarded`: Watchman takes
+   none of its sessions and refuses to start one (`agent_unguarded`). The
+   agent the start would run is asked on every pass, before anything is
+   claimed: a refusal is no failed start, and writes one card per (target,
+   cause, item, agent) or parks the requesting item. A request that runs the
+   default agent (a drive, an umbrella session, a handover's next session)
+   starts on the pass after the owner sets another default agent, unless
+   its reason ended meanwhile. A fix or a stall restart runs its own
+   session's agent: another default does not start it, and it stays parked
+   for the owner. A fix with no such agent (the session's kind is not
+   known, its row is gone, or an umbrella's final merge item) runs the
+   default one: it waits with one card and starts after the switch
+   (`docs/features/watchman.md`, "One start path").
+   An agent whose flags name a file of the one session
+   (its id is the app's choice, `AppSessionID`) also sets `LaunchViaCLI` and
+   implements `harness.CLILauncher`: `sessionstart` and `workbench
+   launch-args --session --row` then make its flags right before each start
+   and resume (`harness.PerSessionLaunch`), and call the module's
+   `WorkbenchSetup.InstallUser` for hooks that live in the agent's user
+   folder. `RemoveUser` is `integrate remove`'s, `CleanupFiles` is
+   `workbench cleanup`'s and the daemon's. Such a module also implements
+   `harness.UserHooks`, which answers whether those hooks are really in
+   place (Watchman's arming and the ask guard ask it), and keeps every
+   shape of the file it ever shipped recognisable as its own. When the
+   agent's home can differ from this process's, the launch puts it in
+   `LaunchArgs.Env`; `NeverRan` makes a reopen start the session instead of
+   resuming one the agent never created. It stays false when the row knows
+   a run (`SessionLaunch.Ran`), whatever the agent's folders hold;
+   `Unchecked` gives the reason for a notice when they could not be asked.
+   If finding that home may run a login
+   shell, implement `harness.LaunchHomes`: the caller resolves it once,
+   before its locks and with its own context, and hands it on as
+   `Env.LaunchHome`; nothing after that may ask again. A reader gets the
+   session and the launch folder (`Env.Session`, `Env.LaunchDir`) and looks
+   in the home that launch recorded. The rules of such a record: keep it
+   under a name of your own, since a child session would take the agent's
+   own variable for the owner's choice; a lookup with no answer changes
+   nothing; a home that is not there is not created; a record is no sign
+   that the session ran, only what the agent itself writes in a turn is. An
+   agent whose transcript path comes with Stop, not SessionStart, says so
+   (`harness.StopTranscriptReporter`): the stored path is what keeps a
+   session whose home was lost on resume. An agent that signs commits states its
+   trailer's address (`harness.CommitCoAuthor`), one that keeps notes of its
+   own in the owner's home says which files they are (`harness.OwnNotes`:
+   Watchman's limits then do not take them for system files), and its command name
+   (`Setup.LoginArgv` or the launch recipe) keeps cleanup from ending its
+   processes. Until the launch is built the
+   module implements `harness.LaunchPending` and every start refuses it.
+   `internal/harness/copilot/cli_launch.go` is the example.
+   `harness.PerSessionLaunch` is false for a `SessionPreparer`: such an
+   agent's flags are the same for every session (Go and the Desktop ask for
+   them with `--row`), and what is its session's own comes from
+   `PrepareSession`.
+   An agent whose hooks run in a plugin of ours, loaded into each session,
+   sets `Caps.HookPlugin` (with `LaunchHooks`). Three things follow: a stop
+   hook that recorded nothing exits non-zero, never 2, so the plugin can
+   retry (every other agent's hook exits 0 as before); only such an agent
+   may call `permission-evaluate`, whose silence means "ask the owner"; and
+   Watchman takes a session only after a `session-state` hook of its plugin
+   came in since the launch (`db.SilentHookPlugin`). That heartbeat counts
+   only with `harness.Event.ToolGuard`, the plugin's word that its hook
+   before a tool is registered; the state is recorded without it too. The
+   heartbeat is written once per run. Its `Normalize` maps only the tools a
+   capture shows; an unknown one sets `harness.Event.UnreadTool`, which an
+   armed session is denied. `Caps.Unguarded` stands beside `HookPlugin` until
+   the tools an agent needs are mapped, and its refusal comes first, since a
+   restart would not help. OpenCode is there today: only its `shell` tool is
+   mapped (#3542). The state writes of such an agent order by time: the
+   run marks itself before its agent starts (`workbench run-started` in
+   `harness.LaunchExportsEnv`, `db.StartHookPluginRun`, which clears the
+   state and refuses a row that is gone, being deleted or on another
+   conversation than `--session`; `--db` is the launcher's database, since
+   the run's environment does not name its config) and the launcher writes
+   only for a start that never ran; a plugin's hook stamped before
+   either loses to it, a later one wins. The launcher never marks the run:
+   of two launchers of one row the session host starts one, and the refused
+   one leaves the live run's state and files usable, since the plugin file
+   holds no session id (it is in the run's environment). A run that cannot
+   mark itself says so and starts no agent, exit 119
+   (`harness.RunNotMarkedExit`). A start is confirmed by the mark on the
+   row, never by the code: `db.SessionRunMark` (`agent_turns.$.since`, the
+   Desktop's `TerminalSessionQueries.runMark`) is read right before the
+   launch and again after the host's answer about the run. A new mark: the
+   agent started, and any later exit, 119 too, is its own. The run over, or
+   gone from the host's list whoever forgot it, without a new mark: a failed
+   start, whatever its code. The Go launchers' watch (3 s) then answers an
+   error and writes `agent_error` "Watchtower could not record the session's
+   launch" on the row, only while the row is still on that launch and its
+   conversation (`db.SetSessionLaunchError`); a wake is failed. The Desktop
+   applies the rule to the run of its pane (`SessionRunRecord`): the pane
+   says so, a Start fresh gives the replaced conversation back, the end is no
+   failed resume. An automation's or a target's start, and a background
+   reopen, wait up to 3 s for the mark, the pane's end or Go's answer on the
+   row (`confirmStart`). A row that cannot be read is asked again until the
+   run or the watch ends; then
+   exit 119 alone says that no agent ran. Only a launch of the app's own can
+   be answered as never reached: an attach that fails says nothing of its
+   run, and a launch whose answer was lost has run when the row has a new
+   mark (a Start fresh then undoes nothing). A session closed or deleted
+   while its start is confirmed is not started ("This session was closed").
+   The mark waits at most 1.5 s for the
+   database, below the watch.
+   A Desktop attach during Go's watch starts a newer launch of the row: Go
+   still answers the error, but writes no `agent_error`.
+   Limits: a run still going unmarked at the end of the watch (a slow login
+   profile) is answered as running; if its mark then fails, the session is
+   stopped, its pane ends with the reason, and the next open or wake starts
+   it again. A changed mark means started whatever launch wrote it: the mark
+   of a newer run may be taken for that of the run asked for, by Go and by
+   the Desktop, and nothing is undone. A Desktop launch refused for another
+   client's live run attaches that run and compares its mark with the one
+   read at the open: a run that marked itself before the open is answered as
+   running at the end of the watch, and its end, but for exit 119, as an
+   ordinary one. An app that opens on
+   a run it did not launch has no mark from before it: a marked row says
+   nothing and its end is an ordinary exit. The rule covers only an agent
+   whose module prepares its sessions (`harness.SessionPreparer`,
+   `caps.prepares_session` of `agents --json`), which is also what makes the
+   Desktop's Start fresh retry ask `launch-args` again
+   (`TestALostLaunchLeavesTheLiveRunAsItIs`, `TestTheFirstHookOfARunIsKept`,
+   `TestARunThatCannotMarkItselfStartsNoAgent`,
+   `TestRunStartedMarksTheLaunchersDatabase`,
+   `TestStartHookPluginRunMarksItsOwnRowOnly`,
+   `TestAStartOverABusyDatabaseIsAFailedStart`, `TestAnOpenKeepsAHostedRunAndItsState`,
+   `TestAnUnmarkedRunForgottenBeforeTheNextLookIsAFailedStart`,
+   `TestAMarkedRunsOwnExitIsNoFailedStart`, `TestWatchLaunchAsksTheMark`,
+   `TestAnUnreadableMarkIsAskedAgain`, `TestTheMarkBeforeALaunchThatCannotBeRead`,
+   `TestAFailedLaunchLeavesTheNewerOnesRowAlone`,
+   `testAStartFreshWhoseRunLeftNoMarkUndoes`,
+   `testAStartIsConfirmedByTheRunsMark`,
+   `testABackgroundReopenIsConfirmedByTheRunsMark`,
+   `testALostStartFreshWhoseRunMarkedItselfUndoesNothing`,
+   `testAFailedAttachIsNoFailedStart`, `testARunAttachedInsteadWaitsForItsMark`,
+   `testASessionClosedDuringTheConfirmationIsNotStarted`,
+   `TestOpenCodeRelaunchStoresTheFirstState`,
+   `TestOpenCodeLaunchErrorAndHooksOrderByTime`; among the hooks
+   `TestOpenCodeLateStateHookLoses`).
+   **A plugin that loses its events** says so. Nothing can then tell an idle
+   agent from one at a permission dialog, where a Return confirms. OpenCode's
+   plugin gives up after five subscriptions in a row (about 4 s) and sends
+   one last `session-state` hook, state `lost` (`harness.Event.StateLost`):
+   `db.MarkHookPluginLost` stores `working` with `agent_watch_issue =
+   unreadable`. On a hook-plugin kind that pair means "events lost" and
+   nothing else (`unreadable` is the stored code because the column's CHECK
+   has no other that fits; `SetAgentWatchIssue` and `ClearAgentWatchIssue`
+   skip those kinds). Never compare the pair yourself: ask `db.EventsLost` /
+   `sessionstate.EventsLost` in Go, `SessionAgentStateRow.eventsLost` in
+   Swift, or `MayShowDialog` where a check already asks for an approval
+   prompt. The wire and the tooltip use their own code, `lost`. Every line of
+   Watchtower's is held, before the paste and before the Return, and so is
+   the Esc of Interrupt; an automation's `session()` wait ends as
+   `not_watched`, and the row reads "Working · not watched" with its own
+   reason: start the session again. The owner's own
+   typing is untouched. The plugin reports no state after it, and only the
+   next run clears it (`StartHookPluginRun`); the paths:
+   - lost while idle, or before the first event: the row goes to the lost
+     state all the same;
+   - lost while working: the silent-child timers and a running stop guard are
+     stopped, so none says "idle" later; one already past its kill writes an
+     older stamp and loses;
+   - the report fails (a busy database, a hook that cannot start): it is sent
+     again, 1 s to 60 s apart, until it is stored. Until then, and during the
+     4 s of retries, the row keeps its last state and a line can still go;
+   - the agent or its plugin is killed: the run is over, nothing is typed into
+     it;
+   - the app or the hub starts again: the state is in the row, lines stay
+     held; the session host starts again: the run is gone with it, and the
+     next one clears the mark.
+   Tests: `plugin_test.ts` ("stream lost …", "the lost report fails …"),
+   `TestOpenCodeLostStreamHoldsEveryLine`,
+   `TestOpenCodeLostStreamHoldsThePhoneLine`,
+   `TestStartHookPluginRunMarksItsOwnRowOnly`.
+6. **Schema**: nothing. Since migration 00262 `terminal_sessions.kind`
    names no agent; the kind validator that `internal/harness/all` installs
    (`db.ValidateKind`) admits every registered module with a session and
    refuses the rest, so no migration is written for a new harness.
@@ -71,11 +276,36 @@ change beyond its capability row.
    with `Session`, including `installed`), then
    `go test ./internal/transporttest -update`. Every session scenario
    resolves to pass, unsupported (asserted, never skipped) or an open gap.
-9. **Swift**: the Desktop's `AgentKind` case (in the registry's order) and
+9. **Native route** (optional; none means every line is pasted): set `Caps.NativeRoute` in the adapter (and its `native_route` in `agent_capabilities.json`, with the Kit copy) (`""`, `claude_socket` or `codex_appserver`; today's kinds are in `internal/sessionagent/caps.go`). A new kind of route adds a constant there, and the module implements the `harness.NativeLines` facet: `LineAddressComplete` and `NewLineRoute`, whose `harness.LineRoute` has `Send(ctx, to, text)` returning sent, not-sent or unknown, and `LateConfirmed() bool` (`internal/harness/lineroute.go`; `Register` refuses a module with one of the two alone). The host finds the module by the kind (`routeFor` in `internal/sessionhost/native.go`) and hands it a `Dial` that opens only a socket of the same user. The agent's address reaches the host through `RegisterRoute` with the run's `WATCHTOWER_RUN_TOKEN` and `WATCHTOWER_RUN_HOST_SOCKET`: from its SessionStart hook (`registerRoute` in `cmd/workbench_register_route.go`), or from a wrapper like `workbench codex-run` when the hook cannot know the address. The route's conversation must be the row's conversation, or the line pastes. The route's tests follow the two modules' `line_route_test.go`: confirmation, refusal before any byte, an unconfirmed line (`unknown`), and the late confirmation. Spec and live checks: `docs/features/workbench.md`, "Native session delivery".
+10. **Smaller facets** (`internal/harness/`; implement one only when the
+   agent has the thing): `Account` (the API key variable and how to read a
+   sign-in without a run), `ScreenRelay` (its screen starts behind
+   `workbench <verb>`; hooks ask `Active`), `GatedChild` (the PATH of a chat
+   child the permission gate answers for; required with `Caps.LLM.ChatGate`), `UserMCP` (its CLI registers MCP
+   servers for the user), `CoachFolders` (a `Coach` whose files are plain
+   `AGENTS.md` and `skills/<name>/SKILL.md` in its own folders: name them, and
+   the coach's and the tuning session's destinations need no code of their
+   own; the Desktop's labels and the pinned set of
+   `TestCOACH01_HarnessDestinationsArePinned` do), and `Analytics.AnalyticsReport` (`TextVariant`,
+   the suffix of the report's texts that name the agent's own files and tools:
+   add a wording only for a setting that exists, the neutral `.any` one covers
+   the rest; `CountsCompactions` and `CountsDenials`, on only when the import
+   stores those events, else the agent stays out of their rates; the cache rule
+   and, when its calls are not stored under the ids of `internal/pricing`,
+   `ListPriceModel`). `TestAnalyticsReport_MeasuredEvents` pins the flags.
+11. **Swift**: the Desktop's `AgentKind` case (in the registry's order) and
    its session adapter (`WatchtowerCore/SessionAgent/`, the one exhaustive
-   switch in `AgentKind.session`), and the Kit's
-   `TerminalSessionState.Agent.knownValues` (the `wire_agent`). Copy the
-   fixture into the Kit's Resources. `AgentKindRegistryTests` (Desktop) and
+   switch in `AgentKind.session`). Copy the fixture into the Kit's
+   Resources: `TerminalSessionState.Agent.knownValues` reads its
+   `wire_agent` values from there. An agent with `launch_via_cli` needs no
+   Swift launch code: the Desktop calls `workbench launch-args` before each
+   start and resume (`AgentRow.perSessionLaunch`), and its two sentences in
+   `start_notice` (its hooks did not go in; an earlier conversation could not
+   be checked for) are a Go/Swift pair (`withHookNotice`, `HookNotice.swift`).
+   Every launch removes all copies of both, then adds its own; a sentence's
+   head without its ending is kept as someone else's text. Both sides run one
+   table, `internal/sessionstart/testdata/start_notice.json`.
+   `AgentKindRegistryTests` (Desktop) and
    `AgentSessionCapabilitiesTests` (Kit) fail until the kind, its
    `display_name` and `wire_agent` match the fixture both ways. An older
    app that meets the new kind shows its sessions as not supported
@@ -86,18 +316,60 @@ change beyond its capability row.
    executable, the installer's folders and the update per install kind),
    so onboarding's AI agent section offers the kind without naming it
    (LLMTRANSPORT-01); `AgentKindRegistryTests.testEveryKindHasSetup` fails
-   until it is filled.
+   until it is filled. `session.transcript_lookup` names the lookup the
+   Desktop has for the agent's conversations; `"none"` means "not known",
+   never "no conversation": after a session host restart such a row is
+   relaunched with its valid stored id (`TerminalCenter.hasConversation`,
+   `testAnAgentWithoutATranscriptLookupIsRelaunched`). The AI title of such
+   a row is asked for once its hooks reported a turn
+   (`TerminalCenter.mayHaveOwnerText`); the module's `Transcript(row).OwnerText`
+   gives the owner's words, from `Row.Dir` (`harness.SessionDir`) when the
+   agent's chat is kept in Watchtower's own folder of the row.
 
 ## An LLM transport
 
-1. **Register the provider** in `internal/providers`' `registry`.
+A new LLM harness writes nothing by hand in `internal/providers`,
+`internal/providers/transport` or `cmd/transport_wiring.go`: HARNESS-03 keeps
+its name out of them. (The rows of `claude`, `codex` and `ollama` there are
+older than the mechanism below.)
+
+1. **Provider row**: the module implements `harness.ProviderRow` (display
+   name, kind, default models, report names, subscription). `make gen-agents`
+   writes the rows of all such modules, each with the module's id and its
+   `Caps().LLM`, into `internal/providers/caps/module_rows.json`. The provider
+   registry and the capability table embed that file, because they sit below
+   the modules and must know every provider in a binary that links none. A
+   stale file fails `TestGenAgentsUpToDate` and `make gen-interface-check`; a
+   broken row, or a second row for an id, stops the program at start. In a
+   merge conflict take either side whole and run `make gen-agents` again.
+   Generated rows come after the older ones and have `RevisionWhenUsed`.
    A provider whose runs draw on the owner's own plan fills `Subscription`
    (agent name, plan, usage limits): the background-AI consent text
    (`watchtower ai background allow`) reads it; a model server leaves it nil.
-2. **Capabilities**: its row in `internal/providers/caps`.
-3. **Factory**: constructors in `internal/providers/transport`
-   (`constructors`) and cmd's wiring in `cmd/transport_wiring.go`
-   (`wirings`).
+2. **Capabilities**: `Caps().LLM` as a literal in the module, never read back
+   from `internal/providers/caps` (its table is generated from it).
+3. **Factory**: the module implements `llmclient.Builder`
+   (`internal/harness/llmclient`): `NewGenerator`, `NewQuerier` (also behind
+   the chat's turns) and `NewAgentClient` (an automation's `agent()`, always a
+   background role), each from the neutral `llmclient.Options`. The factory
+   (`transport.constructors`) and cmd's wiring (`wirings`, through
+   `moduleWiring`) take every registered builder. Two transports for one id
+   panic at start; a module without a builder stays `ErrUnwired`.
+   `internal/harness/copilot/clients.go` and
+   `internal/harness/opencode/clients.go` are the examples. An LLM call must
+   not take in the owner's own MCP servers, hooks or saved approvals of that
+   CLI, nor leave its prompt on disk: Copilot gives every call a home of
+   its own and removes it (`private_home.go`). A permission request gets a
+   refusal, and a refused turn is an error, never an empty or half answer.
+   Our MCP server may run unasked, since its write tools only file a proposal
+   for the owner's card (AGENT-01). A CLI can answer without our tools when
+   that server did not start: `watchtower mcp --ready-file <path>` creates the
+   file at the MCP handshake, and Copilot fails a call without it
+   (`tools_not_started`). What a CLI
+   keeps in a cache of its own counts too: Copilot's tool cache is turned off
+   (`childEnv`, [files-outside-db.md](files-outside-db.md)).
+   `Options.ConnectionTest` marks `ai test`, which runs before a workspace
+   exists.
 4. **Failures**: a classifier that types its failures
    (`providers.Failure` categories, each mapped by `chat.CodeForFailure`);
    the suite's `fail-*` cells prove it.
@@ -107,11 +379,49 @@ change beyond its capability row.
    whose levels together cover every LLM scenario at batch, stream and
    chat, then `-update` the golden.
 7. **Desktop**: `ai models --json` carries the row, so Settings' picker,
-   the chat's menu and the display names follow; add the case to
-   `AIProvider` and the name to `AIModelCatalog.fallbackDisplayName`
+   the chat's menu and the display names follow. `AIProvider` has no case
+   to add: its values are the registry's `roles.llm` rows
+   (`AgentRegistry.llmRows`, from `agents --json`), and the tests' named
+   constants (`AIProvider.<id>`, `AgentFixtures.llmProviders`) come from
+   the generated `AgentFixtures.generated.swift` (`make gen-agents`). Add
+   the name to `AIModelCatalog.fallbackDisplayName`
    (`ProviderCatalogRegistryTests` and `AIProviderTests` fail until
    they match the Go-written `ai_models_capabilities.json`, regenerated by
    `go test ./cmd -run TestAIModels_JSONCarriesCapabilities -update`).
+
+## Lessons from Copilot
+
+What the third session agent taught ([copilot-harness.md](copilot-harness.md)). Check
+each point against a live CLI before the module is designed.
+
+- **A user-level hook file is shared.** It fires in every session of that CLI,
+  ours or not: outside a Watchtower terminal each hook must do nothing, and a
+  hook that fails must let the agent go on (`|| true` and a time limit). Own
+  one file by name, replace only the shapes we shipped (keep the list,
+  `earlierHookFiles`), and leave any other content alone with
+  `harness.ErrHooksForeign`. Publish it with a hard link, not a rename: a
+  file that another tool made meanwhile then wins.
+- **A foreign harness can fire Claude's hooks.** Copilot also runs the hooks of a
+  trusted folder's `.claude/settings.json`, so each event came twice. The
+  module says so (`RunsForeignHooks`); the launch puts its row id in
+  `WATCHTOWER_FOREIGN_HOOK_ROW`, and the other modules' handlers do nothing for
+  that row. The CLI's own variable (`COPILOT_CLI`) is no such marker: a
+  Claude Code session started from inside Copilot inherits it.
+- **A session folder is no proof of a session.** Copilot makes it at startup,
+  before any prompt, and then refuses to resume it. Find the file that only a
+  real turn writes (`events.jsonl`).
+- **Our own run mark decides resume.** The mark a hook leaves on the row
+  (`agent_turns.since`, or a stored transcript path) comes before anything on
+  disk: a home can be moved, not mounted or unreadable. The disk only
+  answers for a row with no mark, and "could not read" is not "never ran".
+- **The CLI has caches of its own.** Copilot keeps the tool lists of MCP servers
+  on disk; session launches turn that off as LLM calls do
+  (`COPILOT_MCP_TOOL_CACHE=false`). List the CLI's home before and after a run.
+- **The app does not see the owner's shell variables.** A home set in a shell
+  profile is known only to a login shell. Ask it once per launch, with a time
+  limit, and print the value between two marks, since a profile can print
+  too. No answer pins nothing. Inside one of our own sessions the
+  variable is our pin, not the owner's choice, so ignore it there.
 
 ## The conformance row
 
@@ -122,16 +432,22 @@ contract suite's own result, read from its `matrix.golden` (`llm/<level>/…`,
 `session/…`; a module whose suite rows carry other names lists them in
 `testdata/conformance/transport_rows`; a row belongs to one module only).
 Phase 0 reads that result rather than re-running the scenarios through the
-module, because the LLM facet carries no transport constructor yet; the
-transport suite pins the golden. Around it the suite runs typed
+module, because three of the modules build no clients of their own
+(`llmclient.Builder`); the transport suite pins the golden. Around it the suite runs typed
 failures from recorded output (`failure/<kind>`, through the module's
 `ReplayFailure`), the session feed on a recorded transcript (`feed/…`:
 whole, cut mid-line, an unknown record; `feed/format-version` is a gap
-every module declares, since the feed has no transcript format version
-and an "unsupported format" entry would be a visible change outside phase 0), recorded plan usage
+every module whose transcript `internal/sessionfeed` parses declares, since
+that feed has no transcript format version and an "unsupported format"
+entry would be a visible change outside phase 0; a module that reads its
+chats itself, `sessionfeed.PulledFeed`, must pass it on
+`feed/newer-format.jsonl`, and has `feed/cursor-resume` and `feed/seq-gap`
+too, the lost record fetched from a CLI that prints `feed/export.json`), recorded plan usage
 (`planusage/buckets`, through `ReplayPlanUsage`) and setup (`setup/…`).
 A cell either passes or is named in `Caps.Unsupported` with a reason; an
 undeclared gap, a declared cell that passes and an unknown name all fail.
+A module without the `PlanUsage` facet has no plan-usage cell, but may declare
+`planusage/buckets` with the reason it has no plan limits (OpenCode does).
 
 1. Add `func TestConformance_<id>(t *testing.T) { runModule(t) }` to
    `internal/harness/conformance/conformance_test.go`
@@ -145,18 +461,46 @@ undeclared gap, a declared cell that passes and an unknown name all fail.
 
 `watchtower agents --json` (`internal/harness/agentsjson`, `cmd/agents_registry.go`;
 spec "Data to Swift") prints one document `{v, default_agent, default_provider,
-harnesses[]}` built from the registered modules only: descriptive row, roles, caps,
-`setup`, session profile, launch recipe, plan-usage row, copy and `tool_classes`
+primary_agent, primary_provider, harnesses[]}` built from the registered modules only.
+`default_agent`/`default_provider` are the owner's configured defaults (`workbench.default_agent`,
+`ai.provider`; an unknown configured id stays as written, refused where it would start);
+`primary_agent`/`primary_provider` are the registry's first session agent and first LLM
+provider, whatever is configured — what the Desktop reads where it once named Claude Code
+(`AgentKind.primary`, `AgentRegistry.primaryProvider`). Each row: descriptive row, roles, caps,
+`setup`, session profile, `launch_pending`, launch recipe, plan-usage row, copy and `tool_classes`
 (tool name → neutral class). The bare `agents` command skips the root's schema check
 and opens no database. `setup` is `{found, path, version, install {brew_cask, npm,
 native}, login {argv}, auth {state, detail}}`: `install` comes from `Setup.InstallRecipe`
 (null for a way the module does not offer), `login.argv` is `Setup.LoginArgv` as the
 module declares it, command name first, with no binary lookup; `version` and
 `auth.detail` are null (nothing probes them yet). `found`, `path` and `auth` are the
-live document's only: one `Setup.Binary` and one `AuthStatus` per module. The same
+live document's only: every module's `Setup.Binary` first, all of them at once, then one
+`AuthStatus` each, at once too (so both read the `Env` only and are safe to call from several
+goroutines), under
+one shared 10 s budget (`authBudget`), which the lookups spend nothing of: a probe past it
+reads `unknown` and the other rows stay. The `agents` command alone caps the login shells of
+its lookups, through `Env.LoginShell`: a module whose lookup runs one passes that limit to
+`harness.LoginShellPATH` or `LoginShellWhich`, which kill the shell with its process group after
+`harness.LoginShellTimeout` (5 s) or when the command's context ends; it then reads as a failed
+lookup, and the module keeps no answer of a limited lookup. Without a limit (the daemon, every
+start) Claude Code's and Codex's lookups wait for the shell however slow the profile is;
+Copilot's and OpenCode's have the 5 s everywhere. The login shells of one document's lookups take at most
+`lookupLimit` (30 s: five, one after another; the lookups run at once, and OpenCode's `--version`
+calls come on top, see the constant's comment); a module that adds a login shell raises it, and the Desktop's
+`AgentRegistryLoader.timeout` (45 s) stays above both sums.
+`AuthStatus` may start the module's CLI; `--skip-auth` leaves out that sign-in question
+(`auth`), the rest of the document unchanged. The lookup `Setup.Binary` may still ask a
+CLI its `--version` (OpenCode does, to skip v1), so `--skip-auth` is not "starts no CLI". The
+Desktop loads the registry with `--skip-auth` (`AgentRegistryLoader`): it reads no sign-in
+state from here. `launch_pending` is the reason of
+`harness.LaunchPending`, `""` for an agent that can start: the Desktop's choice lists offer
+only `AgentKind.launchable`, and a configured default that is pending is refused with the
+reason, never run as another agent. The same
 document without them is bundled as `agent_capabilities.json`
 (`make gen-agents`; `TestGenAgentsUpToDate` and `make gen-interface-check` fail on a
-stale copy).
+stale copy). The same command writes `SignInCommands.generated.swift` in
+`WatchtowerChatText`: the command the chat's "not signed in" error names
+(`harness.SignInCommand`, the module's `LoginArgv`).
 
 Tool classes replace tool-name checks. The Inbox approval wire (`api.Approval.tool_class`)
 always carries the class (`""` for none); only an older tower omits it, and the reader
@@ -169,3 +513,34 @@ ordinary row. `ai session`'s gate stores the tool of the one module whose caps c
 `AssistantConnectors` (`harness.AssistantConnectorCallTool`). JSON rows that carried
 `claude_ai_tools` also carry the neutral `assistant_connectors` with the same value
 (`caps.Capabilities`, `chatengine.RoutingProvider`); the old key stays for older readers.
+
+A harness with its own plan usage (a third plan-usage module) also touches two places
+phase 0 leaves fixed:
+
+- `watchtower usage plans --provider` (`cmd/usage_plans.go`): its help names Claude and
+  Codex only; the new id goes into the help and its tests.
+- The compact layout reads the window keys `session`/`weekly_all` (`internal/planusage/menubar.go`,
+  the Desktop's compact panel); a module with other windows brings namespaced keys and
+  their readers.
+
+## Lessons from OpenCode
+
+- **A plugin as the signal source** works for an agent with no shell hooks, but
+  it can lose events, fail to load or be replaced by an update. It needs a
+  "lost" state that holds every line, a mark of the run that does not depend on
+  the plugin, and a capture for each tool name before the guard may trust it
+  (`Caps.HookPlugin`, `Caps.Unguarded`, item 5 above).
+- **A feed from an event log** (`sessionfeed.PulledFeed`) for an agent with no
+  transcript file: the log is append only with a sequence number, a gap or a
+  cut falls back to the agent's export, and the reader writes neither.
+- **Pulled facet methods** (`agentlog.AnalyticsPuller`, `PulledFeed`,
+  `sessionfeed.Dropper`): the host asks the module for data instead of reading
+  files. The module bounds each pull in time and size, opens no transaction and
+  writes nothing. For analytics the host (`agentlog.Scan`) stores each
+  returned batch in its own short transaction, which compares that cursor's
+  revision (`ApplyPulledBatch`).
+- **A session without SessionStart** gets the board brief and the owner's session
+  instructions only through its `SessionPreparer`: write `PrepareInput.Brief` to
+  a file its own config names, as OpenCode does.
+
+See [opencode-harness.md](opencode-harness.md).

@@ -28,7 +28,8 @@ extension CloudKitTransport {
         }
         if let pullTask {
             pullJoins += 1
-            return try await pullTask.value
+            _ = try await pullTask.value
+            return
         }
         guard let engine, !isUnlinked else { return }
         if let throttledUntil, now() < throttledUntil { return }
@@ -62,12 +63,13 @@ extension CloudKitTransport {
         // A pull that took the push over is its fetch.
         if let pullTask {
             pullJoins += 1
-            return try await pullTask.value
+            _ = try await pullTask.value
+            return
         }
         guard self.engine === engine, !isUnlinked, !isStopped else { return }
         if let throttledUntil, now() < throttledUntil { return }
         pushFetchFetching = true
-        try await performPull(engine: engine, poll: poll)
+        _ = try await performPull(engine: engine, poll: poll)
     }
 
     /// Whether an own engine fetch run that began at or after `since` has

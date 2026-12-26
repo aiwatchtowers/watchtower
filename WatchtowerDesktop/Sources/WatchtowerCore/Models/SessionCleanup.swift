@@ -29,6 +29,9 @@ package struct SessionCleanupPlan: Decodable, Equatable, Sendable {
     /// What the plan could not read but did not fail on (Go's
     /// `Plan.Notes`, auto cleanup spec 2026-11-10 §2a); absent = none.
     package var notes: [String]
+    /// What an apply with confirmed processes did to each (Go's
+    /// `Result.Stopped`); absent = none.
+    package var stopped: [StoppedProcess]
 
     /// Go's `sessioncleanup.NoteSubagentRecordsUnreadable`.
     package static let subagentRecordsUnreadableNote = "subagent_records_unreadable"
@@ -49,7 +52,8 @@ package struct SessionCleanupPlan: Decodable, Equatable, Sendable {
         summary: String = "",
         resultSaved: Bool = false,
         resultError: String = "",
-        notes: [String] = []
+        notes: [String] = [],
+        stopped: [StoppedProcess] = []
     ) {
         self.sessionID = sessionID
         self.workbenchID = workbenchID
@@ -63,10 +67,11 @@ package struct SessionCleanupPlan: Decodable, Equatable, Sendable {
         self.resultSaved = resultSaved
         self.resultError = resultError
         self.notes = notes
+        self.stopped = stopped
     }
 
     package enum CodingKeys: String, CodingKey {
-        case mode, sweep, items, summary, notes
+        case mode, sweep, items, summary, notes, stopped
         case sessionID = "session_id"
         case workbenchID = "workbench_id"
         case defaultBranch = "default_branch"
@@ -90,6 +95,7 @@ package struct SessionCleanupPlan: Decodable, Equatable, Sendable {
         resultSaved = try c.decodeIfPresent(Bool.self, forKey: .resultSaved) ?? false
         resultError = try c.decodeIfPresent(String.self, forKey: .resultError) ?? ""
         notes = try c.decodeIfPresent([String].self, forKey: .notes) ?? []
+        stopped = try c.decodeIfPresent([StoppedProcess].self, forKey: .stopped) ?? []
     }
 
     /// The keys of the items the plan would remove — what an apply of this
@@ -392,6 +398,8 @@ package enum SessionCleanupReason: Equatable, Hashable, Sendable {
         case sessionRecent = "session_recent"
         case checkFailed = "check_failed"
         case containsWorktree = "contains_worktree"
+        // The workbench's cleanup mode (plan.go, #2987).
+        case cleanupSetting = "cleanup_setting"
         // Ownership (ownership.go).
         case notThisSession = "not_this_session"
         case existedBeforeSession = "existed_before_session"

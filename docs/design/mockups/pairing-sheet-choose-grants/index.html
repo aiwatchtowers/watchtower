@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Choose phone access before Link</title>
+<meta name="claude:search" content="Mockup of a macOS pairing sheet where the owner chooses what an iPhone may do with switches on the code check step, before pressing Link. The first frame works: flip the switches and press Link or Refuse. Other frames show a phone that asks for typing, a phone linked before, linking in progress and the linked step.">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ececec,#161616);--win:light-dark(#fff,#262624);--ink:light-dark(#1d1d1f,#f2f2f2);--sec:light-dark(#66666b,#a9a9ae);--line:light-dark(#dcdce0,#454547);--row:light-dark(#f6f6f7,#30302e);--off:light-dark(#c9c9ce,#5a5a5d);--acc:light-dark(#0068d6,#4da3ff);--ok:light-dark(#1f7f36,#4cc766)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",sans-serif;overflow-x:clip}
+header,main,footer{max-width:1240px;margin:auto;padding:28px max(4vw,16px) 0}
+footer{padding-bottom:48px}
+h1{font-size:34px;line-height:1.05;margin:0 0 10px}
+header p,footer li{max-width:70ch}header p{margin:0;color:var(--sec)}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:32px 24px;align-items:start}
+figure{margin:0;max-width:380px}
+figcaption{font-size:14px;color:var(--sec);margin-bottom:10px}figcaption b{color:var(--ink);display:block}
+.sheet{background:var(--win);border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.2),0 0 0 .5px var(--line);padding:24px;text-align:center;font-size:13px;line-height:1.4}
+.sheet h2{font-size:17px;margin:0 0 6px}.good{color:var(--ok)}
+.s{color:var(--sec)}
+.code{font-size:32px;font-weight:600;letter-spacing:8px;margin:8px 0 12px}
+.box{text-align:left;background:var(--row);border:.5px solid var(--line);border-radius:8px;padding:12px}
+.box h3{font-size:13px;margin:0 0 4px}
+.r{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:6px 0;cursor:pointer}
+.r small{display:block;color:var(--sec);font-size:13px}
+.r small.ask{color:var(--acc)}
+.r.dim{opacity:.5;cursor:default}
+.sub{margin-left:16px}
+input{appearance:none;flex:none;width:32px;height:18px;margin:0;border-radius:9px;background:var(--off);position:relative;cursor:inherit}
+input::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff}
+input:checked{background:#2b7de9}input:checked::after{left:16px}
+input:focus-visible,button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.foot{margin:8px 0 0;color:var(--sec)}
+.b{display:flex;gap:8px;justify-content:center;margin-top:16px}
+button{font:inherit;border:.5px solid var(--line);border-radius:6px;background:var(--row);color:var(--ink);padding:5px 16px}
+button.p{background:#0068d6;border-color:#0068d6;color:#fff}button:disabled{opacity:.5}
+.res{margin:12px 0 0;font-size:14px;color:var(--sec)}
+footer h2{font-size:22px;margin:0 0 8px}footer ul{margin:0;padding-left:20px}footer li{margin-bottom:8px}
+</style>
+</head>
+<body>
+<header>
+<h1>Choose phone access before Link</h1>
+<p>Settings → Mobile → Link a phone…. The switches sit on the code check step, and Link applies them together with the link. Frame 1 works: try it. Phone name and code are samples.</p>
+</header>
+<main id="m"></main>
+<footer>
+<h2>Rules</h2>
+<ul>
+<li>A new phone starts with Chat on and the rest off, as today. A request from the phone is only marked in blue; it never turns a switch on.</li>
+<li>Starting sessions needs Typing. Turning Typing off turns Starting sessions off too.</li>
+<li>Link is the confirmation: no extra “Allow…?” dialog for each switch. The line under each switch says what it gives.</li>
+<li>The hub saves the link and the grants in one transaction. If that fails, the phone is not linked and gets nothing. Refuse gives nothing.</li>
+<li>If a new request replaces the one on screen, the switches go back to that phone's starting values.</li>
+<li>After Link the sheet shows the result only. Later changes stay in Settings → Mobile, with today's Allow… and Revoke.</li>
+</ul>
+</footer>
+<script>
+{
+const F=[
+ {t:'1. New phone',d:'Chat is on, you choose the rest. Interactive.',on:[1,0,0,0],live:1},
+ {t:'2. The phone asks to type',d:'The request is marked, the switch stays off.',on:[1,0,0,0],ask:1},
+ {t:'3. Phone linked before',d:'The switches start from its saved access.',on:[1,1,1,0],again:1},
+ {t:'4. After pressing Link',d:'Switches and buttons are locked until the hub answers.',on:[1,1,0,1],busy:1},
+];
+const row=(id,t,c,on,o={})=>`<label class="r ${o.dim?'dim':''} ${o.sub?'sub':''}" for="${id}"><span>${t}<small class="${o.ask?'ask':''}">${c}</small></span><input type="checkbox" role="switch" id="${id}" ${on?'checked':''} ${o.dim||o.lock?'disabled':''}></label>`;
+const sheet=(f,i)=>{const [c,t,s,p]=f.on,l=f.busy;return `<h2>Link “iPhone A”?</h2><div class="s">Check that your iPhone shows the same code</div><div class="code">4817</div>
+<div class="box"><h3>What this phone may do</h3><div class="s">It always sees this Mac's board and sessions.</div>
+${row('c'+i,'Chat','Ask the AI from the phone',c,{lock:l})}
+${row('t'+i,'Typing into sessions',f.ask?'The phone asks for it. Sends text to sessions on this Mac':'Sends text to sessions on this Mac',t,{ask:f.ask,lock:l})}
+${row('s'+i,'Starting sessions',t?'Starts a session on a board target':'Needs typing',s,{sub:1,dim:!t,lock:l})}
+${row('p'+i,'Permission prompts','Approves commands, one at a time',p,{lock:l})}
+<p class="foot">${f.again?'Linked before: this is its saved access. ':''}You can change this later in Settings → Mobile.</p></div>
+<div class="b"><button ${l?'disabled':''} data-a="no">Refuse</button><button class="p" ${l?'disabled':''} data-a="yes">${l?'Linking…':'Link'}</button></div>`};
+const names=['Chat','Typing into sessions','Starting sessions','Permission prompts'];
+const linked=on=>`<h2 class="good">Linked iPhone A</h2><div class="s">It shows this Mac's board and sessions now.</div><div class="box" style="margin-top:14px"><h3>Allowed</h3><div>${names.filter((_,i)=>on[i]).join(', ')||'Only viewing the board and sessions'}</div><p class="foot">Work alerts: on (set on the phone)<br>In touch just now · iPhone 18 Pro</p><p class="foot">Change access in Settings → Mobile.</p></div><div class="b"><button class="p" data-a="again">Done</button></div>`;
+const m=document.getElementById('m');
+m.innerHTML=F.map((f,i)=>`<figure><figcaption><b>${f.t}</b>${f.d}</figcaption><div class="sheet" id="f${i}">${sheet(f,i)}</div>${f.live?'<p class="res" id="res" aria-live="polite"></p>':''}</figure>`).join('')+`<figure><figcaption><b>5. Linked</b>The result, with nothing left to choose.</figcaption><div class="sheet">${linked([1,1,0,1])}</div></figure>`;
+F.forEach((f,i)=>{
+ const el=document.getElementById('f'+i);if(f.busy)return;
+ el.addEventListener('change',e=>{const k='ctsp'.indexOf(e.target.id[0]),id=e.target.id;f.on[k]=e.target.checked?1:0;if(!f.on[1])f.on[2]=0;el.innerHTML=sheet(f,i);document.getElementById(id).focus()});
+ if(f.live)el.addEventListener('click',e=>{const a=e.target.dataset?.a,r=document.getElementById('res');if(!a)return;
+  if(a==='yes'){el.innerHTML=linked(f.on);r.textContent='Linked. Press Done to start again.'}
+  else{f.on=[1,0,0,0];el.innerHTML=sheet(f,i);r.textContent=a==='no'?'Refused: nothing was linked or allowed. The frame started again.':''}});
+});
+}
+</script>
+</body>
+</html>

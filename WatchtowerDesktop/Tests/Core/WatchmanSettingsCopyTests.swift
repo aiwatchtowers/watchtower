@@ -11,6 +11,8 @@ final class WatchmanSettingsCopyTests: XCTestCase {
         XCTAssertEqual(Copy.runningButton, "Running…")
         XCTAssertTrue(Copy.busy.hasPrefix("A backtest is already running"))
         XCTAssertEqual(Copy.relabelling(left: 340), "Sorting earlier decisions: 340 left · the backtest runs after it")
+        XCTAssertEqual(Copy.checkedTitle, "Checked by Watchman")
+        XCTAssertEqual(Copy.checkedLimits, "Commands it cannot read, files outside the project.")
     }
 
     func testEstimateAndLearningLines() throws {

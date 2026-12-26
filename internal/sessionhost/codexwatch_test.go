@@ -42,6 +42,9 @@ type fakeWatchStore struct {
 	recordErrs int
 	// issueErrs is how many SetIssue calls fail before one lands.
 	issueErrs int
+	// onSetIssue runs at each SetIssue call, before its guards: a writer
+	// racing the not-watched mark.
+	onSetIssue func()
 	// written is closed by the next write or Close; nil until a waiter
 	// asks for it.
 	written chan struct{}
@@ -107,6 +110,9 @@ func (s *fakeWatchStore) SetIssue(seen db.CodexWatchRow, issue string, _ time.Ti
 	if s.issueErrs > 0 {
 		s.issueErrs--
 		return false, fmt.Errorf("database is locked")
+	}
+	if s.onSetIssue != nil {
+		s.onSetIssue()
 	}
 	moved := seen.SessionID != s.row.SessionID || seen.TranscriptPath != s.row.TranscriptPath || !seen.StateAt.Equal(s.row.StateAt)
 	if s.row.State != "working" || s.row.Failed || s.row.Finished || s.row.WatchIssue == issue || moved {

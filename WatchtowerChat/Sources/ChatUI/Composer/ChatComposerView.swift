@@ -48,6 +48,9 @@ public struct ChatComposerView: View {
     var onSend: (() -> Void)?
     /// The shell's own attachment error (the Mac's staging of a paste).
     var attachmentError: String?
+    /// The shell's own use of Esc, asked first: true when it closed something (the Mac's live steps), so Esc does not
+    /// stop the answer.
+    var onEscape: (() -> Bool)?
     /// The caret at the last edit (UTF-16 offset): a mouse pick resolves the active `@`/`/` trigger at it.
     @State private var lastCursor = 0
     @Environment(\.chatUIStyle) private var style
@@ -61,6 +64,7 @@ public struct ChatComposerView: View {
         onPasteData: ((Data, String) async -> Bool)? = nil,
         shellFiles: ChatComposerShellFiles? = nil,
         onSend: (() -> Void)? = nil,
+        onEscape: (() -> Bool)? = nil,
         attachmentError: String? = nil
     ) {
         self.model = model
@@ -72,6 +76,7 @@ public struct ChatComposerView: View {
         self.shellFiles = shellFiles
         self.onSend = onSend
         self.attachmentError = attachmentError
+        self.onEscape = onEscape
     }
 
     private var conversation: ChatConversationModel { model.conversation }
@@ -86,7 +91,7 @@ public struct ChatComposerView: View {
             if picker.isOpen {
                 ComposerPickerList(items: picker.items, selectedIndex: picker.selectedIndex) { index in
                     if let edit = picker.accept(index: index, text: model.draft, cursor: lastCursor) {
-                        model.draft = edit.text
+                        model.typedDraft = edit.text
                         lastCursor = edit.cursor
                     }
                 }
@@ -108,8 +113,8 @@ public struct ChatComposerView: View {
                 onRemoveMention: { picker.removeMention($0) },
                 onRemoveSkill: { picker.clearSkill() }
             )
-            if !model.queued.isEmpty {
-                QueuedMessagesView(messages: model.queued, caption: model.queueCaption, onEdit: { model.editQueued($0) },
+            if !model.visibleQueued.isEmpty {
+                QueuedMessagesView(messages: model.visibleQueued, caption: model.queueCaption, onEdit: { model.editQueued($0) },
                                    onRemove: { model.removeQueued($0) })
             }
             ChatComposerBar(status: status, input: input) {
@@ -130,20 +135,34 @@ public struct ChatComposerView: View {
         return model.statusNotice.map(ChatComposerStatus.error)
     }
 
-    private var input: ChatComposerField {
+    /// The surface's config with what the composer model adds: its quotes (and an edit that keeps its message's files,
+    /// sendable blank) as pending content, its Send verdict,
+    /// its queue, and whether the message Send would carry (quotes and all) is over the limit.
+    static func fieldConfig(_ field: ChatComposerFieldConfig, model: ChatComposerModel) -> ChatComposerFieldConfig {
         var config = field
         config.hasPendingContent = config.hasPendingContent || !model.quotes.isEmpty
+            || (model.editing != nil && model.editKeepsFiles)
         config.sendBlocked = config.sendBlocked || !model.canSend
+        config.filesNeedText = config.filesNeedText || model.filesNeedText
         // The AI chat queues a message sent while the assistant answers (`ChatComposerModel.queued`).
         config.sendWhileStreaming = true
+        config.overLimit = !model.fits
+        return config
+    }
+
+    private var input: ChatComposerField {
+        let config = Self.fieldConfig(field, model: model)
         let canStop = conversation.canStop
         return ChatComposerField(
-            text: $model.draft,
+            text: $model.typedDraft,
             isStreaming: conversation.isTurnRunning || model.isSending,
             config: config,
             onSend: send,
             onStop: canStop ? { Task { await conversation.cancelTurn() } } : nil,
-            onEscape: { Task { await conversation.cancelTurn() } },
+            onEscape: {
+                if onEscape?() == true { return }
+                Task { await conversation.cancelTurn() }
+            },
             onArrowUpWhenEmpty: { model.beginEditingLast() },
             attachments: shellFiles?.attachments ?? model.attachments,
             attachmentProgress: shellFiles?.progress ?? AttachmentProgress(

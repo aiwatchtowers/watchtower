@@ -99,7 +99,7 @@ struct StepRow: View {
 
     var body: some View {
         HStack(spacing: Spacing.medium) {
-            icon.frame(width: PhoneMetrics.stepColumn)
+            StepRowIcon(state: state).frame(width: PhoneMetrics.stepColumn)
             Text(text)
                 .font(.body)
                 .foregroundStyle(state == .todo ? Color.secondary : Color.primary)
@@ -109,15 +109,23 @@ struct StepRow: View {
         .accessibilityLabel(text)
         .accessibilityValue(state.accessibilityValue)
     }
+}
 
-    @ViewBuilder private var icon: some View {
-        switch state {
-        case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(PhoneTone.green.color)
-        case .current: ProgressView()
-        case .waiting: Image(systemName: "moon.zzz").foregroundStyle(.secondary)
-        case .todo: Image(systemName: "circle").foregroundStyle(.secondary)
-        case .failed: Image(systemName: "exclamationmark.circle.fill").foregroundStyle(PhoneTone.red.color)
+/// A step's mark. Its column has a fixed width, so it stops growing before the accessibility text sizes.
+struct StepRowIcon: View {
+    let state: StepRow.State
+
+    var body: some View {
+        Group {
+            switch state {
+            case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(PhoneTone.green.color)
+            case .current: ProgressView()
+            case .waiting: Image(systemName: "moon.zzz").foregroundStyle(.secondary)
+            case .todo: Image(systemName: "circle").foregroundStyle(.secondary)
+            case .failed: Image(systemName: "exclamationmark.circle.fill").foregroundStyle(PhoneTone.red.color)
+            }
         }
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 }
 

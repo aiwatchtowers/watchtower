@@ -16,12 +16,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
 
 	"watchtower/internal/db"
 	"watchtower/internal/gitbin"
+	"watchtower/internal/harness"
 )
 
 // ErrNoGit means no git binary was found outside the macOS shim; nothing
@@ -239,6 +241,7 @@ type SessionActivity struct {
 	ReportedAt  time.Time // agent_state_at; zero = never reported
 	LastActive  time.Time // last_active_at
 	Finished    bool
+	FinishedAt  string // finished_at, RFC 3339 UTC; "" = none or unreadable
 	// DeleteRequested: the row has delete_requested_at (board #1716).
 	DeleteRequested bool
 	// Kind is the row's kind ("shell" for a plain terminal) and Folder its
@@ -286,6 +289,10 @@ type Store interface {
 	// session's destructive step (Request.Quiet).
 	SessionActivityOf(ctx context.Context, id int64) (SessionActivity, bool, error)
 
+	// WorktreeCleanup is the workbench's worktree cleanup settings: its
+	// mode and its cache folder rows (#2987), read as one snapshot.
+	WorktreeCleanup(ctx context.Context, workbenchID int64) (db.WorktreeCleanupSettings, error)
+
 	// WorktreeLastSeen is the newest sighting of a worktree root in any
 	// session's ledger; false = none recorded.
 	WorktreeLastSeen(ctx context.Context, root string) (time.Time, bool, error)
@@ -298,10 +305,13 @@ type Proc struct {
 	Start, Exe, Cwd, Name string
 }
 
-// ProcessScanner lists processes and signals orphans (Task 5 implements it).
+// ProcessScanner lists processes, and signals orphans and the holders the
+// owner confirmed (SystemProcs implements it).
 type ProcessScanner interface {
 	Scan(ctx context.Context) ([]Proc, error)
-	Terminate(p Proc) error // SIGTERM, re-verifies the start time
+	// Terminate re-verifies p's start time and user, then sends it sigs in
+	// order; none = SIGTERM.
+	Terminate(p Proc, sigs ...syscall.Signal) error
 }
 
 // Sizer measures a worktree's allocated bytes within budget; known is
@@ -328,9 +338,12 @@ type Deps struct {
 	Git   GitRunner
 	DB    Store
 	Procs ProcessScanner
-	Sizer Sizer
-	LS    LaunchServices
-	Clock func() time.Time
+	// SessionOf tells whose a process is (holders.go). nil is an error in
+	// the listing and the stop of holders; nothing else reads it.
+	SessionOf *SessionReads
+	Sizer     Sizer
+	LS        LaunchServices
+	Clock     func() time.Time
 	// Home is the owner's home directory: nothing under its .claude is
 	// ever removed (spec §5 "never, by construction").
 	Home func() (string, error)
@@ -349,9 +362,12 @@ type Deps struct {
 	// done; an apply holds it from before its evaluation to its end. nil =
 	// no lock.
 	Lock func(ctx context.Context, repo string) (unlock func(), err error)
-	// OrphanGrace is how long an apply waits for SIGTERMed orphans to exit
-	// before it keeps the worktree; 0 = 5 s (spec §7).
+	// OrphanGrace is how long an apply waits for the processes it signalled
+	// to exit before it keeps the worktree; 0 = 5 s (spec §7).
 	OrphanGrace time.Duration
+	// sleep, when set (tests), is the pause between two scans of the wait
+	// for confirmed processes, with Clock its time; nil = a timer.
+	sleep func(ctx context.Context, d time.Duration) error
 	// markerWritten, when set (tests), runs right after an unlock marker
 	// was written and synced, before the lock's last read.
 	markerWritten func(admin string)
@@ -437,8 +453,9 @@ func procInside(p Proc, roots []string) bool {
 }
 
 // protectedExe: Watchtower's CLI, daemon or app, Claude Code (its native
-// install runs from .../claude/versions/<version>) and Codex are never
-// orphans; neither is a process whose executable is unknown (fail closed).
+// install runs from .../claude/versions/<version>), Codex and the CLI of
+// every registered harness (agentCommand) are never orphans; neither is a
+// process whose executable is unknown (fail closed).
 func protectedExe(exe string) bool {
 	if exe == "" {
 		return true
@@ -447,9 +464,30 @@ func protectedExe(exe string) bool {
 	case "watchtower", "claude", "codex":
 		return true
 	}
-	if strings.Contains(exe, "/claude/versions/") {
+	if strings.Contains(exe, "/claude/versions/") || agentCommand(filepath.Base(exe)) {
 		return true
 	}
+	return watchtowerApp(exe)
+}
+
+// agentCommand reports the bare command name of a registered harness's CLI,
+// as its sign-in or its launch recipe runs it (static facts: no lookup).
+func agentCommand(name string) bool {
+	for _, h := range harness.All() {
+		if s := h.Setup(); s != nil {
+			if argv := s.LoginArgv(); len(argv) > 0 && argv[0] == name {
+				return true
+			}
+		}
+		if l, ok := harness.As[harness.Launcher](h); ok && l.LaunchRecipe().Binary == name {
+			return true
+		}
+	}
+	return false
+}
+
+// watchtowerApp: exe is inside a Watchtower*.app bundle.
+func watchtowerApp(exe string) bool {
 	return strings.Contains(exe, "/Watchtower") && strings.Contains(exe, ".app/")
 }
 

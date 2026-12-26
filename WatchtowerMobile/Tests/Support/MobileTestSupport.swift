@@ -141,6 +141,18 @@ extension XCTestCase {
         }
     }
 
+    /// Ends `session` before a test opens another one on the same replica,
+    /// with the waits of `AppRoot.performRouteMove` that reach the replica,
+    /// in its order. `stop()` alone leaves its
+    /// background writes running, and the replica has no busy timeout: a
+    /// write of the new session then fails with "database is locked".
+    @MainActor
+    func endBeforeReopening(_ session: HubSession) async {
+        await session.waitForFetches()
+        await session.shutDown()
+        session.closeDatabases()
+    }
+
     /// `reader` was closed (#216): a read fails as on a closed connection,
     /// not with the disk I/O error of one left open on deleted files.
     func assertClosed(_ reader: (any DatabaseReader)?, file: StaticString = #filePath, line: UInt = #line) {
@@ -166,31 +178,29 @@ extension XCTestCase {
         await clock.untilParked()
     }
 
-    /// `poll`, bounded: at most `maxYields` yields (no wall clock), then the test fails instead of hanging.
+    /// `poll`, bounded, so a condition that never holds fails the test instead of hanging it: `awaitBounded`
+    /// on the main actor, then `XCTFail(message)` and a thrown `CancellationError` when it ran out.
     @MainActor
     func pollBounded(
         _ condition: () -> Bool,
         _ message: @autoclosure () -> String = "condition not met",
         maxYields: Int = 100_000,
+        maxSleeps: Int = pollMaxSleeps,
+        sleep: () async -> Void = pollSleepStep,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws {
-        for _ in 0..<maxYields {
-            if condition() { return }
-            await Task.yield()
-        }
-        if !condition() {
-            XCTFail(message(), file: file, line: line)
-            throw CancellationError()
-        }
+        if await awaitBounded(maxYields: maxYields, maxSleeps: maxSleeps, sleep: sleep, until: condition) { return }
+        XCTFail(message(), file: file, line: line)
+        throw CancellationError()
     }
 
     /// Yields the main actor until `condition` holds: the environment's
     /// bootstrap and the observations deliver asynchronously (main-queue
     /// jobs queued before each yield run first), so tests must yield to let
-    /// them land. No wall-clock cap: a condition that never holds hangs the
-    /// run until the CI step's timeout (the phone suite has no per-test
-    /// watchdog). `message`, `file` and `line` are unused, kept so the call
+    /// them land. No cap of its own: a condition that never holds hangs the
+    /// test until `make mobile-test`'s per-test limit (`MOBILE_TEST_LIMIT`)
+    /// fails it, and a run without that limit until the CI step's timeout. `message`, `file` and `line` are unused, kept so the call
     /// sites still name what they wait for.
     @MainActor
     func poll(
@@ -308,12 +318,14 @@ enum TestPhone {
             payload: try RelayCoder.makeEncoder().encode(Keybox(grant: grant, keys: keys)))
     }
 
-    /// The test hub's epoch keys as its keybox carries them (base64url of 32 bytes each).
-    static func keyboxKeys(epoch: UInt32 = 1) -> KeyboxKeys {
+    /// The test hub's epoch keys as its keybox carries them (base64url of 32 bytes each), with those of `previous`.
+    static func keyboxKeys(epoch: UInt32 = 1, previous: UInt32? = nil) -> KeyboxKeys {
         func text(_ key: SymmetricKey) -> String { WireBytes.base64URL(key.withUnsafeBytes { Data($0) }) }
         return KeyboxKeys(
             epoch: epoch, dataKey: text(TestE2E.dataKey(epoch: epoch)), alertKey: text(TestE2E.alertKey(epoch: epoch)),
-            metaKey: text(TestE2E.metaKey))
+            metaKey: text(TestE2E.metaKey), previousEpoch: previous,
+            previousDataKey: previous.map { text(TestE2E.dataKey(epoch: $0)) },
+            previousAlertKey: previous.map { text(TestE2E.alertKey(epoch: $0)) })
     }
 
     /// The confirm nonce the test hub draws for a hello (SAS v2), as raw bytes and as the keybox carries it.
@@ -660,4 +672,40 @@ struct NoSocketDialer: RelaySocketDialer {
     func dial(_ url: URL, headers: [String: String]) async throws -> any RelaySocket {
         throw URLError(.cannotConnectToHost)
     }
+}
+
+/// The sleeping phase's step, and how many of them `awaitBounded` takes by default. With the 100,000 yields
+/// before them (about 1.6 s on an idle machine) a condition that never holds gives up after about 15 s plus the
+/// sleeps' overshoot (measured: 18 s with 12 ms per step). `make mobile-test` fails a test at 120 s
+/// (`MOBILE_TEST_LIMIT`), so the budget stays under it on a machine four times slower (about 80 s), where the
+/// wait is also four times as patient in real time.
+let pollMaxSleeps = 1_500
+
+func pollSleepStep() async {
+    try? await Task.sleep(for: .milliseconds(10))
+}
+
+/// Waits until `condition` holds, bounded; false when it ran out. Two phases: up to `maxYields` plain yields (the
+/// fast path: work on the same actor lands within a few), then up to `maxSleeps` calls of `sleep` (by default
+/// 10 ms of real time), which give the cooperative pool and the background threads actual time: work that runs
+/// off the actor does not advance with yields, and on a slow or paused CI machine 100,000 of them ran out while
+/// the work was only slow. The second phase counts sleeps, not elapsed time, so one long pause of the process costs
+/// one step and cannot use the budget up. The condition runs on the caller's actor and is looked at once more
+/// after the last sleep. For a transport fake or another place off the main actor; tests use `pollBounded`.
+func awaitBounded(
+    maxYields: Int = 100_000,
+    maxSleeps: Int = pollMaxSleeps,
+    sleep: () async -> Void = pollSleepStep,
+    isolation: isolated (any Actor)? = #isolation,
+    until condition: () -> Bool
+) async -> Bool {
+    for _ in 0..<maxYields {
+        if condition() { return true }
+        await Task.yield()
+    }
+    for _ in 0..<maxSleeps {
+        if condition() { return true }
+        await sleep()
+    }
+    return condition()
 }

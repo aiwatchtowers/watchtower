@@ -82,10 +82,9 @@ type expertsResult struct {
 func NewFindExperts() *Tool {
 	return &Tool{
 		Name: "find_experts",
-		Description: "Find who to go to about a topic, a Jira or Linear issue, or a set of email addresses " +
-			"(e.g. git commit authors). Returns ranked candidates with the evidence behind each " +
-			"one — messages, thread participation, Jira and Linear roles — plus their decision role and " +
-			"communication guide where known. Evidence, not verdicts: judge it yourself.",
+		Description: "Find who to go to about a topic, a Jira or Linear issue or a set of email addresses: ranked candidates with " +
+			"the evidence (messages, thread participation, Jira and Linear roles), decision role and communication guide " +
+			"where known. Evidence, not verdicts: judge it yourself.",
 		InputSchema: mustSchema[findExpertsArgs]("find_experts"),
 		Access:      AccessRead,
 		CompanyData: true,

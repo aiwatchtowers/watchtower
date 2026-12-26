@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -145,13 +146,10 @@ struct WorkbenchNewTargetSheet: View {
                         .font(.body)
                         .scrollContentBackground(.hidden)
                         .focused($focus, equals: .description)
-                    if intent.isEmpty {
-                        Text("Add description…")
-                            .font(.body)
-                            .foregroundStyle(.tertiary)
-                            .padding(.horizontal, Spacing.small)
-                            .allowsHitTesting(false)
-                    }
+                    EditorPlaceholder("Add description…", isEmpty: intent.isEmpty)
+                        .font(.body)
+                        .foregroundStyle(.tertiary)
+                        .padding(.horizontal, Spacing.small)
                 }
             }
     }
@@ -245,6 +243,10 @@ struct WorkbenchNewTargetSheet: View {
     }
 
     private func create() {
+        ComposedText.commit { createNow() }
+    }
+
+    private func createNow() {
         guard canCreate else { return }
         let sent = (title, intent)
         let more = createMore

@@ -87,6 +87,8 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
     private var actions: [String: String] = [:]
     /// Enqueues on their way (their action ids are not known yet).
     private var enqueuing = 0
+    /// Request ids whose action is in the outbox (queued by this call or an earlier one), until `takeQueued`.
+    private var queuedRequests: Set<String> = []
     private var watchers: [UUID: AsyncThrowingStream<ChangedEvent, Error>.Continuation] = [:]
     private static let logger = Logger(subsystem: "WatchtowerMobile", category: "HubTransport")
 
@@ -170,6 +172,12 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
 
     // MARK: - inbox.act
 
+    /// Whether a press of `requestID` reached the outbox (and forgets it): `InboxCenter.press` asks once per press,
+    /// so a resend counts as sent only when it was queued. A local outbox failure queued nothing.
+    func takeQueued(requestID: String) -> Bool {
+        lock.withLock { queuedRequests.remove(requestID) != nil }
+    }
+
     private func act(_ request: Request) async throws -> Response {
         guard let data = request.params?.data, let act = try? JSONDecoder().decode(ActRequest.self, from: data) else {
             return Self.refusal(request.id, .unsupported, InboxText.couldNotSend)
@@ -177,6 +185,7 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
         let actionID: String
         if let queued = lock.withLock({ actions[act.requestID] }) {
             actionID = queued
+            lock.withLock { _ = queuedRequests.insert(act.requestID) }
         } else {
             lock.withLock { enqueuing += 1 }
             do {
@@ -184,6 +193,7 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
                 lock.withLock {
                     enqueuing -= 1
                     actions[act.requestID] = id
+                    queuedRequests.insert(act.requestID)
                 }
                 actionID = id
             } catch {

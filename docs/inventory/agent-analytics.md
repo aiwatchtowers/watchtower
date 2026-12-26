@@ -16,7 +16,7 @@
 
 **Status:** Enforced
 
-**Observable:** No owner prompt, agent reply, tool input or output, file content or command argument beyond the documented target is stored. A tool target is a path relative to the workbench folder (`<outside>` otherwise) or a shell program name plus, for `git`, `gh`, `go`, `make`, `npm`, `swift`, its first argument. The shell program is that of the line's first real command (`cd`, env assignments and `timeout`/`env`/`time`/`nice` skipped); `bash`/`sh`/`zsh` with a script store `bash <script base name>` and nothing else of the line. A workbench MCP call stores only `#<board target id>`, an Agent/Task call only its `subagent_type`. A fixture full of sentinel strings, once scanned, leaves no sentinel in any column.
+**Observable:** No owner prompt, agent reply, tool input or output, file content or command argument beyond the documented target is stored. A tool target is a path relative to the workbench folder (`<outside>` otherwise) or a shell program name plus, for `git`, `gh`, `go`, `make`, `npm`, `swift`, its first argument. The shell program is that of the line's first real command (`cd`, env assignments and `timeout`/`env`/`time`/`nice` skipped); `bash`/`sh`/`zsh` with a script store `bash <script base name>` and nothing else of the line. A workbench MCP call stores only `#<board target id>`, an Agent/Task call only its `subagent_type`. Context inserts are stored as a fixed class name with a byte count, the kept-thinking mark as 0/1. A fixture full of sentinel strings, once scanned, leaves no sentinel in any column.
 
 **Why locked:** The transcripts hold the owner's prompts, code and secrets; the analytics tables must be safe to back up, sync and show without carrying any of it.
 
@@ -104,6 +104,8 @@ Besides `~/.claude/projects`, rollouts under `$CODEX_HOME/sessions` (and `$CODEX
 
 A Codex sub-agent's rollout is also read when, and only when, a rollout Watchtower already reads names it in a spawn event (`collab_agent_spawn_end.new_thread_id`) and its own `session_meta` names that rollout's thread, or another sub-agent of the same session linked the same way, as its parent: it is looked for under the same `sessions`/`archived_sessions` roots, by that thread id only, never through a symlink, and only its first line is read before that check. It is stored under its root's session and counts in the root's workbench whatever its own cwd. No other Codex rollout is opened.
 
+**Copilot (amended 2026-12-25, owner approved in ask #3052, board #3035):** a Copilot session's log, `<Copilot home>/session-state/<session id>/events.jsonl`, is read only for a `copilot` `terminal_sessions` row of the workbench, by a conversation id that row has or had: one session's own file at a time, never a walk of the home and never through a symlink below `session-state`. The analytics do not follow the stored path. A log with no row, or with another workbench's or another agent's row, is never opened.
+
 **Why locked:** The same directory holds every project the owner ever ran; reading an unrelated one would leak it into this workbench's analytics.
 
 **Test guards:**
@@ -117,6 +119,9 @@ A Codex sub-agent's rollout is also read when, and only when, a rollout Watchtow
 - `internal/agentlog/codex_test.go::TestAgentlog04_CodexLongestFolderWins`
 - `internal/agentlog/codex_test.go::TestAgentlog04_CodexStoredPathInSymlinkedFolderSkipped`
 - `internal/agentlog/codex_subagent_test.go::TestAgentlog04_CodexUnnamedRolloutNeverOpened`
+- `internal/harness/copilot/analytics_test.go::TestCopilotImportSkipsForeignSessions`
+- `internal/harness/copilot/analytics_paths_test.go::TestCopilotSessionLogStrictLocate`
+- `internal/harness/copilot/analytics_paths_test.go::TestCopilotSessionLogRecordedHomeStrict` (the search for the home too)
 
 **Locked since:** 2026-10-15
 
@@ -126,10 +131,13 @@ A Codex sub-agent's rollout is also read when, and only when, a rollout Watchtow
 
 **Observable:** The core never writes, moves or deletes anything under `~/.claude` or `$CODEX_HOME` (a compressed rollout is decompressed in memory only, through `internal/rollout`). There is no write call on transcript paths under `internal/agentlog`; reviewers check that `os.OpenFile`, `os.Create` and `os.Remove` usage stays absent there.
 
+**Copilot (amended 2026-12-25, owner approved in ask #3052, board #3035):** the same holds for the Copilot home: the analytics only read `events.jsonl`. Watchtower's own hook file there is written by the session launch and `integrate user-setup`, not by the analytics (PROJ-27).
+
 **Why locked:** The transcripts are the agent's own state; modifying them could corrupt a resumable session.
 
 **Test guards:**
 - `internal/agentlog/codex_test.go::TestAgentlog05_CodexReadOnly` (codex: plain and compressed rollouts, every file's mode, mtime and hash under `CODEX_HOME` unchanged, nothing added; extended, not relaxed, to cover sub-agent rollouts too: a parent, a child and a grandchild)
+- `internal/harness/copilot/analytics_test.go::TestAgentlog05_CopilotReadOnly` (every entry of the Copilot home unchanged after a first scan and after one of the grown log, nothing added)
 
 **Locked since:** 2026-10-15
 
@@ -161,8 +169,63 @@ A Codex sub-agent's rollout is also read when, and only when, a rollout Watchtow
 
 **Locked since:** 2026-10-16
 
+## AGENTLOG-08 — Daily history is kept for good
+
+**Status:** Enforced
+
+**Observable:** No code path drops a row of `agent_log_daily`, `agent_log_disk_snapshots` or `llm_daily`. The ledger prune never runs ahead of the ledger rollup. Turning analytics off or deleting a workbench leaves its daily rows and disk snapshots; another workbench's pass neither deletes nor rewrites them. The one move: when a workbench on the same folder adopts a deleted workbench's sessions (`AdoptAgentLogSessions`) and the deleted one has no session left, its daily rows move to the adopting workbench in the same transaction, summed into a row of the same day and agent, so the call totals over all workbenches stay the same and no call is counted twice. Disk snapshots never move. The daily rows hold counts, tokens and costs only (AGENTLOG-01 applies to them).
+
+**Why locked:** The History tab and the long-range report read only these rows once the raw events are gone; a row lost is a day of spend lost for good.
+
+**Test guards:**
+- `internal/agentlog/daily_history_test.go::TestAgentlog08_DailyRowsSurvive`
+- `internal/daemon/llm_ledger_test.go::TestAgentlog08_PruneWaitsForRollup`
+- `internal/agentlog/daily_history_test.go::TestAgentlog01_DailyRowsHoldNoText` (AGENTLOG-01 over the daily tables)
+
+**Locked since:** 2026-12-16
+
+## AGENTLOG-09 — OpenCode conversations are pulled once, without content
+
+**Status:** Enforced
+
+**Observable:** OpenCode keeps no transcript file, so a scan runs `opencode session export` for the conversations of the workbench's own OpenCode rows, and only for one that is idle, ended or replaced since it was last read; nothing else of OpenCode is opened.
+- **Once.** A conversation's rows and its `agent_log_cursors` row are written in one transaction, a long conversation in slices cut between messages that each do so, and the cursor moves by compare-and-set on its revision, which every write raises: of two scans the loser writes nothing more. Rows are keyed by conversation and message or call id, so an export read again (a crash, a message the owner undid) adds no row. The cursor never passes an unfinished message or a sub-agent whose rows are not stored. `idle_at` is the state time the choice was made on, so an idle that comes during the export is read next.
+- **Content-free.** AGENTLOG-01 holds for these rows: no text, title, tool input or output, or error message is stored; a target is a path relative to the workbench folder, `<outside>`, or a shell verb.
+- **Ownership.** The folder the export names must belong to the workbench by the longest-folder rule of AGENTLOG-04; otherwise nothing is stored. The exception is a conversation already stored: it stays with the workbench folder it was matched to, whatever folder a later export names. The cursor is per workbench folder, so the answer of one that does not own the conversation never settles it for the owner.
+- **History stays.** A message or conversation that OpenCode no longer has keeps its stored rows (AGENTLOG-03).
+- **Failures.** A failed export leaves the conversation to be read again, after the others, and never stops the scan. "No such session" and a foreign folder are answers: they are not asked again until the row's state is newer. An export that does not name its folder is a failure, not an answer. A sub-agent below the depth limit is counted, not read.
+- **Cost.** The cost is the one OpenCode reports; no price table replaces it.
+
+**Why locked:** The export holds the owner's prompts and code, runs a program for each read, and can fail half-way; a slip here leaks text, counts spend twice or loses it without a trace.
+
+**Test guards:**
+- `internal/harness/opencode/analytics_test.go::TestAGENTLOG09_OpenCodeStoresNoContent`
+- `internal/harness/opencode/analytics_test.go::TestOpenCodeAnalyticsImportIdempotent`
+- `internal/harness/opencode/analytics_test.go::TestOpenCodeAnalyticsCursorAfterIdle`
+- `internal/harness/opencode/analytics_test.go::TestOpenCodeAnalyticsLostRaceWritesNothing`
+- `internal/harness/opencode/analytics_test.go::TestOpenCodeAnalyticsRunningChildIsReadLater`
+- `internal/harness/opencode/analytics_test.go::TestOpenCodeAnalyticsOwnership`
+- `internal/harness/opencode/analytics_test.go::TestOpenCodeAnalyticsUndoneCursorKeepsRows`
+- `internal/harness/opencode/analytics_test.go::TestOpenCodeAnalyticsFailedExportStaysCandidate`
+- `internal/harness/opencode/analytics_test.go::TestOpenCodeAnalyticsCostAndTokens`
+- `internal/harness/opencode/analytics_progress_test.go::TestOpenCodeAnalyticsNestedSubagentsProgress`
+- `internal/harness/opencode/analytics_progress_test.go::TestOpenCodeAnalyticsMissingInfoIsNoAnswer`
+- `internal/harness/opencode/analytics_progress_test.go::TestOpenCodeAnalyticsForeignAnswerLeavesTheOwner`
+- `internal/harness/opencode/analytics_progress_test.go::TestOpenCodeAnalyticsLostRaceToPartialImport`
+- `internal/harness/opencode/analytics_progress_test.go::TestOpenCodeAnalyticsSlicesResume`
+- `internal/harness/opencode/analytics_progress_test.go::TestOpenCodeAnalyticsTooDeepSubagentIsCounted`
+- `internal/harness/opencode/analytics_progress_test.go::TestOpenCodeAnalyticsFailingSubagentStarvesNone`
+- `internal/harness/opencode/analytics_progress_test.go::TestOpenCodeAnalyticsForeignParent`
+- `internal/harness/opencode/analytics_progress_test.go::TestOpenCodeAnalyticsNewestRowDecides`
+- `internal/agentlogdb/cursors_test.go::TestApplyPulledBatch_LoserWritesNothing`
+- `internal/agentlogdb/cursors_test.go::TestApplyPulledBatch_RevisionIsWhatIsCompared`
+- `internal/agentlogdb/cursors_test.go::TestReportedCostSurvivesReprice`
+
+**Locked since:** 2026-12-25
+
 ## Changelog
 
+- 2026-12-25 (Copilot, board #3035, **owner approved in ask #3052**): AGENTLOG-04 and AGENTLOG-05 name Copilot's session logs; `TestAgentlog05_CopilotReadOnly` added. No guard relaxed or renamed.
 - 2026-10-15 (board #297): file created, AGENTLOG-01..05.
 - 2026-10-15 (board #297, final review): guards added — `TestParseClaude_UUIDLessRecordsKeepDistinctKeys` (02), `TestScan_SessionlessRecordDoesNotStopOtherFiles` and `TestScan_FailedBatchSkipsFileAndContinues` (03), `TestListTranscripts_SymlinkedSubagentsDirSkipped` (04); robustness notes on 02/03. Nothing relaxed.
 - 2026-10-16 (board #298): AGENTLOG-06 (time adds up) and AGENTLOG-07 (hints cite evidence) added; AGENTLOG-01 gains the parser v2 shapes (`#<id>` board targets, `bash <script>`, first-real-command shell verb) and the guards `TestShellTarget_FirstRealCommand`, `TestToolUses_AgentCallTargetAndBackground`, `TestToolResults_AgentIDAndAsync`, `TestToolTarget_WorkbenchTargetID`; AGENTLOG-06 also guarded by `TestTimeModel_WaitClosedByTrigger` (a notification closes background work, a hook record is model). Nothing relaxed.
@@ -178,4 +241,11 @@ A Codex sub-agent's rollout is also read when, and only when, a rollout Watchtow
 - 2026-11-06 (ask #507 decision D, ask #514; plan 2026-11-05-llm-transport-independence Task G8): codex rollouts are imported. AGENTLOG-04 amended to also read `$CODEX_HOME/sessions` for the workbench's codex rows only (stored path or the dated glob, own `session_meta` cwd in the workbench, longest folder wins, no symlinks), with the guards `TestAgentlog04_CodexOnlyWorkbenchRolloutsRead`, `TestAgentlog04_CodexRowWithForeignCwdNotRead`, `TestAgentlog04_CodexSymlinkSkipped`, `TestAgentlog04_CodexLongestFolderWins`, `TestAgentlog04_CodexStoredPathInSymlinkedFolderSkipped`; AGENTLOG-05's Observable covers `$CODEX_HOME` and gains its first guard `TestAgentlog05_CodexReadOnly`; AGENTLOG-01/02/06 gain `TestAgentlog01_CodexNoTranscriptText`, `TestAgentlog02_CodexForkedRolloutCountsOnce` + `TestAgentlog02_CodexRestampedForkCountsOnceAndKeepsTiming` + `TestAgentlog02_CodexResultOnlyInForkFillsPendingRow` + `TestParseCodex_TokenCountPerResponse` and `TestAgentlog06_CodexTimeAddsUp`. `agentlog.db` migration 00003 widens the `agent` CHECK to `('claude','codex')`; `TestOpen_SchemaAndPerms` now counts three migrations. Nothing relaxed.
 - 2026-11-07 (codex-parity final review, item 10): the codex api_call key gains the rollout's lineage (`api_call:codex:<lineage>/…`), so unrelated sessions with identical usage figures no longer share a row while a fork's replay still does; new guards `TestAgentlog02_CodexIdenticalFiguresAcrossSessions` and `TestAgentlog02_CodexForkReplayAfterResumedRead`. Every existing guard runs unchanged. Nothing relaxed.
 - 2026-11-10 (board #1517, ask #1132): Codex sub-agents are read through the parent's spawn link — AGENTLOG-04 sentence and guard added, AGENTLOG-02 note and guard, AGENTLOG-05 guard extended to sub-agent rollouts. Main's row-driven AGENTLOG-04 text and every existing guard unchanged. Nothing relaxed.
-- 2026-12-14 (harness modules phase 0 Task 8, board #2975; **owner approved in ask #2577**): `agentlog.db` migration 00004 drops the `agent IN ('claude','codex')` CHECK (spec 2026-12-13-harness-modules-design, Database §4). `TestMigration00003_UpgradeKeepsRowsAndCascade` is pinned at version 3 (opens the file with 00001–00003 only) and still asserts that 00003 refuses any other agent; `TestOpen_SchemaAndPerms` counts four migrations. AGENTLOG-04's reading rules are unchanged: they never relied on the CHECK. New guards `TestMigration00004_AgentOpenKeepsRowsAndCascade`, `TestMigration00004_FailsWhole`, `TestMigration00004_Down`.
+- 2026-12-14 (harness modules phase 0 Task 8, board #2975; **owner approved in ask #2577**): `agentlog.db` migration 00006 (renumbered from 00004 at the main sync: main shipped 00004_context_inserts and 00005) drops the `agent IN ('claude','codex')` CHECK (spec 2026-12-13-harness-modules-design, Database §4). `TestMigration00003_UpgradeKeepsRowsAndCascade` is pinned at version 3 (opens the file with 00001–00003 only) and still asserts that 00003 refuses any other agent; `TestOpen_SchemaAndPerms` counts six migrations. AGENTLOG-04's reading rules are unchanged: they never relied on the CHECK. New guards `TestMigration00006_AgentOpenKeepsRowsAndCascade`, `TestMigration00006_FailsWhole`, `TestMigration00006_Down`.
+- 2026-12-16 (board #3124, Task 4): agentlog.db migration 00005 (renumbered from 00004 at the main sync: #3171 shipped 00004_context_inserts) adds `agent_log_daily` and `agent_log_disk_snapshots`, written only by the daemon's `phaseAgentAnalytics` (`agentreport.RollupDaily`); `TestOpen_SchemaAndPerms` now counts five migrations. AGENTLOG-08 (daily history kept for good) added with guards `TestAgentlog08_DailyRowsSurvive` and `TestAgentlog08_PruneWaitsForRollup`; AGENTLOG-01 gains `TestAgentlog01_DailyRowsHoldNoText`, which reuses the `TestParseClaude_StoresNoText` sentinel transcript: the fixture moved verbatim into the helper `storesNoTextFixture`, the guard's assertions are untouched. Nothing relaxed.
+- 2026-12-17 (board #3124, Task 4 review round 1): AGENTLOG-08 wording changed from "no code path deletes" to "no code path drops a row": adopting a deleted workbench's sessions moves its daily rows to the adopting workbench (summed, same transaction), because keeping them under the old id counted the adopted calls twice in All. Totals are kept; snapshots never move. `TestAgentlog08_DailyRowsSurvive` now checks the rows are kept as written past another workbench's pass and moved, counted once, on adoption. Owner approved (ask #2709).
+- 2026-12-16 (board #3124, token report Task 2): hints C4 (code read through Bash) and C5 (cache re-writes after pauses and compactions) cite `session` evidence only and are added to `TestHintsC_CiteEvidence`'s rule list (extended: `contextRulesInput` gains a priced session whose spend walk fires both). The hint ranking turns money first (spec D17), so `TestHints_CiteEvidence`'s rank check now reads `estimate_usd`, then `estimate_ms` — the same pairwise check with the two keys in the new order, no weaker. Nothing relaxed.
+- 2026-12-17 (board #3171, research #3169): parser v5 — AGENTLOG-01's stored shapes gain `agent_log_events.thinking_kept` (0/1 from the `api-request` context-management edit) and `inserts` (JSON of insert class names → byte counts; the class names are a fixed enum, never text), an image result's `result_bytes` estimate from its pixel size, and `agent_log_files.carry` (session uuid → keep flag and class → bytes waiting for the next call, committed with `read_offset`); `TestParseClaude_StoresNoText` gains sentinels in attachments, queued commands, meta texts and the `api-request` edit, and asserts the second call's `inserts` are non-empty — stricter. The growth remainder is renamed `unmeasured`; `reminders` now means measured other inserts. `TestMigration00003_UpgradeKeepsRowsAndCascade` now writes its v2 fixture with raw SQL (the batch writer knows v4 columns), every assertion unchanged; `TestOpen_SchemaAndPerms` counts four migrations; `TestScan_CodexReReadOnceUnderNewParserVersion` stamps Claude files with `ParserVersion` instead of a literal 4. Nothing relaxed.
+- 2026-12-17 (board #3124, final review): the daily rollup rewrites a stored day and agent of the same workbench whose calls all moved to another day (a replay re-stamping them) as a zero row with a zero signature; the row is kept, never dropped, so AGENTLOG-08 holds as worded. Only days from the workbench's oldest day with a call on are reconciled (an older row may be the only record left), and the zero rows are written only after every other day of the pass was written, so the calls are never missing from History while their new day is unstored. Another workbench's rows are not touched. The signature gains `sig_parser` and `sig_results` (migration 00005, unshipped, edited in place). Guards `TestAgentlog08_*` unchanged; new tests `TestRollupDaily_MovedCallsZeroTheirOldDay`, `TestRollupDaily_MovedDayZeroedOnlyAfterItsNewDay`, `TestRollupDaily_KeepsDaysBeforeTheOldestCall`. Nothing relaxed.
+- 2026-12-21 (board #3436, native session delivery Task 8): Claude parser v6 (`CodexParserVersion` stays 5) — a `user` record with a peer origin (a line another session or the session's own subagent sent) is stored as an `owner_turn` with trigger `notification` plus one notifications insert, not as the owner's turn, so the idle gap it closes is no longer model time (AGENTLOG-06); a queued peer attachment stays an insert only. Files read by an older build are reparsed once and the same key now says `notification` (`TestScan_ReparseTurnsAPeerRecordFromOwnerToNotification`, `TestTimeModel_PeerWakeOfAnIdleSessionIsNotModelTime`). `TestAgentlogPeerPromptIsNotTheOwners` (this task's own test) now expects the two peer user records as notification turns. Every inventory guard runs unchanged. Nothing relaxed.
+- 2026-12-25 (board #3399, OpenCode harness Task A1): AGENTLOG-09 added (OpenCode conversations pulled through `session export`). agentlog.db migration 00008 adds `agent_log_cursors` (written as 00007, renumbered when the branch met Copilot's 00007 `reported_nano_aiu`); `TestOpen_SchemaAndPerms` counts eight migrations, and the three `TestMigration00006_*` tests open their file at version 6, where 00006 is the newest, with every assertion unchanged. AGENTLOG-01..08 and their guards are not edited. Review round 1 (same branch, before the first merge): the cursor is per workbench folder and compared by `revision`, long conversations are stored in slices, and AGENTLOG-09 names the ownership exception. Round 2: guards for the order of sub-agents, one named by a conversation that did not start it, and a conversation in two rows. Nothing relaxed.

@@ -727,22 +727,6 @@ final class TargetsViewModelTests: XCTestCase {
         XCTAssertEqual(all.first?.text, "Deploy backend")
     }
 
-    func testDeleteTargetRemovesRow() async throws {
-        let (mgr, path) = try TestDatabase.createDatabaseManager()
-        defer { TestDatabase.cleanup(path: path) }
-        _ = try await mgr.dbPool.write { try TestDatabase.insertTarget($0) }
-
-        let vm = TargetsViewModel(dbManager: mgr, tower: mgr.fakeTower)
-        let fetchByIDResult = try await mgr.dbPool.read { try TargetQueries.fetchByID($0, id: 1) }
-        let target = try XCTUnwrap(fetchByIDResult)
-
-        await vm.deleteTarget(target)
-
-        let gone = try await mgr.dbPool.read { try TargetQueries.fetchByID($0, id: 1) }
-        XCTAssertNil(gone)
-        XCTAssertNil(vm.errorMessage)
-    }
-
     // MARK: - promoteSubItem
 
     private func samplePromoteResponseJSON(id: Int = 2, parentID: Int = 1) -> String {

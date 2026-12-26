@@ -92,7 +92,7 @@ final class PlansUsageQueriesTests: XCTestCase {
                 ('claude','2026-11-02T08:58:00Z','quota',39,'2026-11-02T11:01:01Z')
                 """)
         }
-        let status = try XCTUnwrap(queue.read { try PlanUsageQueries.status($0) })
+        let status = try XCTUnwrap(queue.read { try PlanUsageQueries.status($0, provider: .claude) })
         XCTAssertEqual(status.limits.first?.windowDurationMinutes, 300)
         XCTAssertEqual(status.history["quota"]?.count, 1)
     }

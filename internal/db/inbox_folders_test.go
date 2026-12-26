@@ -100,7 +100,7 @@ func TestInboxFolders_MigrationOnExistingOutputsPutsInboxCardsInRoot(t *testing.
 	require.NoError(t, err)
 	require.NoError(t, gooseDownTo(d.DB, "migrations", 182))
 	assert.False(t, columnNames(t, d.DB, "automation_outputs")["folder_id"])
-	a := seedRunAutomation(t, d, "acme-digest", 1)
+	a := seedOldSchemaAutomationRow(t, d, "acme-digest", "/acme/automations/acme-digest.md", "h-acme-digest")
 	in1 := seedOutputOfKind(t, d, a, "inbox")
 	in2 := seedOutputOfKind(t, d, a, "inbox")
 	seedOutputOfKind(t, d, a, "report")

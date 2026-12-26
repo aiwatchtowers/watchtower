@@ -12,7 +12,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -476,7 +475,7 @@ func TestEscalateEnvelopeShape(t *testing.T) {
 	})
 	t.Run("a migration that cannot apply is schema", func(t *testing.T) {
 		g := newEscalateFixture(t, twoOptions())
-		require.NoError(t, goose.DownTo(g.database.DB, "migrations", 106))
+		require.NoError(t, db.MigrateDownToForTest(g.database, 106))
 		_, err := g.database.Exec(`ALTER TABLE owner_asks ADD COLUMN level TEXT`) // 00107's column, already there
 		require.NoError(t, err)
 		res := g.escalate(t, escalateReasonTimeout)

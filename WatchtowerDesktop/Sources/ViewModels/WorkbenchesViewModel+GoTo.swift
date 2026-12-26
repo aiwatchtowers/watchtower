@@ -81,10 +81,12 @@ extension WorkbenchesViewModel {
     private func focusTerminal(projectID: Int64) {
         guard selectedWorkbenchID == projectID, let id = terminalCenter?.focusOrder.last,
               layout(projectID: projectID).visiblePanes.contains(.session(id)) else { return }
-        // Only the ask drawer is collapsed for it; under a page screen the
-        // drawer stays as it is (and the terminal does not take the keys).
-        if !pageCovered(projectID: projectID), isObscured(sessionID: id, projectID: projectID) {
-            asks.drawerExpanded = false
+        // Only its own drawer is collapsed for it, an ask's or its browser's;
+        // under a page screen the drawer stays as it is (and the terminal
+        // does not take the keys).
+        if !pageCovered(projectID: projectID) {
+            browserPanel(id, projectID: projectID)?.setExpanded(false)
+            if askDrawerCovers(sessionID: id, projectID: projectID) { asks.drawerExpanded = false }
         }
         terminalCenter?.requestKeyboardFocus(id)
     }

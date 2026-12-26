@@ -71,8 +71,33 @@ func TestInboxAct_AlwaysSavesTheRuleWithTheApproval(t *testing.T) {
 	}
 }
 
+// Allow always on a compound card saves every rule it offers (#2874 T4).
+func TestInboxAct_AlwaysSavesEveryKey(t *testing.T) {
+	b, err := json.Marshal(tools.StoredBuiltinCall{Tool: "Bash", Input: json.RawMessage(`{"command":"git log | head"}`),
+		Cwd: "/work/acme", TurnID: "t1", AlwaysKey: "Bash\x00git log", AlwaysKeys: []string{"Bash\x00git log", "Bash\x00head"},
+		AlwaysLabel: "Allow always “git log”, “head”", Reason: "runs a command"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := string(b)
+	d, reg := builtinRig(t, args)
+	tw := actTower(d, actNow, ActDeps{Registry: reg, Background: func(func()) {}})
+	res := actResult(t, callAct(t, tw, alwaysParams(t, api.ApprovalApprove, tools.ArgsSHA256(args)), socket))
+	if res.Status != statusApplying {
+		t.Fatalf("result %+v, want applying", res)
+	}
+	rules, err := d.ListChatToolRules()
+	if err != nil || len(rules) != 2 || rules[0].Pattern != "git log" || rules[1].Pattern != "head" {
+		t.Fatalf("rules %+v (%v)", rules, err)
+	}
+	row, _ := d.GetAgentAction(1)
+	if saved, ruleErr := tools.RuleOutcomeOf(row.ResultJSON); !saved || ruleErr != "" {
+		t.Errorf("outcome %q", row.ResultJSON)
+	}
+}
+
 // always is refused, writing nothing, on a reject and on a card that offers
-// no rule (a compound command).
+// no rule (a line the gate cannot read, a secret, a home root).
 func TestInboxAct_AlwaysRefusedWithoutARule(t *testing.T) {
 	args := builtinArgs(t, "")
 	d, reg := builtinRig(t, args)

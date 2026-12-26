@@ -27,7 +27,7 @@ final class WorkchatOpenBenchmarkTests: XCTestCase {
         let feed = WorkchatFeed(entries: shown, markdown: SessionFeedMarkdownCache(), expandedEvents: []) { _ in }
         let messages = feed.messages
         trace.mark(.adapter)
-        let view = ChatUI.ChatFeedView(messages: messages, context: feed.context())
+        let view = ChatUI.ChatFeedView(messages: messages, context: feed.context(), reader: .none)
         let host = NSHostingView(rootView: view.frame(width: 760, height: 700))
         host.frame = NSRect(x: 0, y: 0, width: 760, height: 700)
         host.layoutSubtreeIfNeeded()

@@ -247,7 +247,8 @@ final class IdeasViewModel {
     /// A create (`ideas.create`). Creates share one row (`createRow`): one
     /// made while another waits goes after it, so no new idea is dropped;
     /// only the same idea pressed again while its create waits does nothing
-    /// (nil, board #670) — a double press, not a second idea.
+    /// (nil, board #670) — a double press, not a second idea. `queuedID`:
+    /// queued for the always-on hub, no row here yet.
     @discardableResult
     func createManual(kind: String, title: String, essence: String) async -> Int? {
         let created = await pendingWrites.run("create|\(kind)|\(title)|\(essence)") {
@@ -259,6 +260,10 @@ final class IdeasViewModel {
     /// The row key of a create.
     static let createRow = "idea:new"
 
+    /// `createManual`'s answer for an idea queued for the always-on hub
+    /// (an owner action): it was accepted, but has no row here yet.
+    static let queuedID = 0
+
     private func insertManual(kind: String, title: String, essence: String) async -> Int? {
         let created: CreatedResult? = await presses.send(
             .ideasCreate, row: Self.createRow, label: TowerPressText.saving, variant: "\(kind)|\(title)|\(essence)"
@@ -267,6 +272,9 @@ final class IdeasViewModel {
             errorMessage = pressFailure(row: Self.createRow).map { "Failed to create idea: \($0)" }
             return nil
         }
+        // Queued for the always-on hub, which holds the writer lease: no row
+        // here yet (it comes back with the hub's id), nothing to select.
+        if (created.pendingAction ?? 0) > 0 { return Self.queuedID }
         // Show what was just created: switch to its segment and select it. The Decisions ledger creates through this same VM
         // and has no segment here, so a decision leaves the tab as it was.
         if kind == "idea" || kind == "note" {

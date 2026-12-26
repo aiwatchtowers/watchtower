@@ -18,6 +18,7 @@ import (
 
 	"watchtower/internal/chat"
 	"watchtower/internal/chatstore"
+	"watchtower/internal/harness"
 	"watchtower/internal/ideas"
 	"watchtower/internal/instructions"
 	"watchtower/internal/providers"
@@ -98,8 +99,12 @@ func FilterParts(parts []Part, c Client) []Part {
 	return out
 }
 
-// FilterFeed is f with every part filtered for c.
+// FilterFeed is f with every part filtered for c, and without the helpers
+// for the phone.
 func FilterFeed(f Feed, c Client) Feed {
+	if c.Kind == clientPhone {
+		f.Messages = WithoutHelpers(f.Messages)
+	}
 	if c.PartKinds == nil {
 		return f
 	}
@@ -132,9 +137,9 @@ func BuildParts(m FeedMessage, conv FeedConversation, actions []FeedAction) []Pa
 	}
 	if len(m.Steps) > 0 {
 		parts = append(parts, stepsPart(m.Steps))
-		if src := sourcesPart(m.Steps); src != nil {
-			parts = append(parts, *src)
-		}
+	}
+	if src := sourcesPart(m.Steps, m.helperSources); src != nil {
+		parts = append(parts, *src)
 	}
 	for _, a := range actions {
 		if a.TurnID == m.turnID && m.turnID != "" {
@@ -259,18 +264,27 @@ func stepsPart(steps []FeedStep) Part {
 }
 
 // sourcesPart is the message's sources, once per source (a published page is
-// a published_link, not listed here); nil when there are none.
-func sourcesPart(steps []FeedStep) *Part {
+// a published_link, not listed here), then those only its helpers read, once
+// per link; nil when there are none.
+func sourcesPart(steps []FeedStep, helpers []chat.Source) *Part {
 	var list []chat.Source
-	seen := map[string]bool{}
+	seen, links := map[string]bool{}, map[string]bool{}
+	add := func(src chat.Source) {
+		key := src.Kind + "\x00" + src.Ref + "\x00" + src.URL
+		if src.Kind == chat.SourceKindPublished || seen[key] {
+			return
+		}
+		seen[key], links[src.URL] = true, true
+		list = append(list, src)
+	}
 	for _, s := range steps {
 		for _, src := range s.Sources {
-			key := src.Kind + "\x00" + src.Ref + "\x00" + src.URL
-			if src.Kind == chat.SourceKindPublished || seen[key] {
-				continue
-			}
-			seen[key] = true
-			list = append(list, src)
+			add(src)
+		}
+	}
+	for _, src := range helpers {
+		if src.URL == "" || !links[src.URL] {
+			add(src)
 		}
 	}
 	if len(list) == 0 {
@@ -311,15 +325,23 @@ func approvalPart(a FeedAction) Part {
 	if a.ToolClass != "" {
 		payload["tool_class"] = a.ToolClass
 	}
+	if a.Surface != "" {
+		payload["surface"] = a.Surface
+	}
+	if a.Interrupted {
+		payload["interrupted"] = true
+	}
 	var tail string
-	switch a.Status {
-	case "pending":
+	switch {
+	case a.Interrupted:
+		tail = "interrupted"
+	case a.Status == "pending":
 		tail = "waiting for your approval"
-	case "applied":
+	case a.Status == "applied":
 		tail = "done"
-	case "rejected":
+	case a.Status == "rejected":
 		tail = "declined"
-	case "failed":
+	case a.Status == "failed":
 		tail = "failed"
 	default:
 		tail = a.Status
@@ -458,14 +480,20 @@ func errorRetryable(code string) bool {
 		code != "tools_unverified"
 }
 
-// signInHint: a CLI provider signs in with `<id> login` (an empty provider is
-// the default one); any other (an HTTP server) has no login, only settings.
+// signInHint names the module's sign-in command (an empty provider is the
+// default one). A provider with no sign-in (an HTTP server) or one no module
+// registers has only its settings. WatchtowerChatText reads the same commands
+// from a generated file (`make gen-agents`).
 func signInHint(provider string) string {
-	p := providers.ByID(provider)
-	if provider != "" && p.ID != provider || p.Kind != "cli" {
-		return "Check its settings in Settings → AI."
+	if provider == "" {
+		provider = providers.ByID("").ID
 	}
-	return "Open Terminal and run: " + p.ID + " login"
+	if h, err := harness.Lookup(harness.ID(provider)); err == nil {
+		if c := harness.SignInCommand(h); c != "" {
+			return "Open Terminal and run: " + c
+		}
+	}
+	return "Check its settings in Settings → AI."
 }
 
 // routingNotePart is which provider answers the running turn (from the

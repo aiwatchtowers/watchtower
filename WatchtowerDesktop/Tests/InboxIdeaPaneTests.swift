@@ -432,6 +432,26 @@ final class InboxIdeaPaneTests: XCTestCase {
         XCTAssertTrue(try row.inspect().find(button: "Create").isDisabled(), "a blank title creates nothing")
     }
 
+    /// Queued for the always-on hub: no idea here to open, the form clears
+    /// without an error (the row says "Queued for your always-on hub").
+    func testNewIdeaRowQueuedForTheHubOpensNothing() async throws {
+        let tower = FakeScreenTower()
+        tower.next(.ideasCreate, .ok(#"{"id":0,"pending_action":5}"#))
+        let queuedIdeas = IdeasViewModel(dbManager: dbManager, tower: tower)
+        var draft = InboxNewIdeaDraft(kind: .idea, title: "Offer a CSV export", essence: "Teams ask for it weekly.")
+        var created: [Int] = []
+        let row = InboxNewIdeaRow(ideas: queuedIdeas, draft: Binding(get: { draft }, set: { draft = $0 }),
+                                  onCreated: { created.append($0) }, onCancel: {})
+
+        await row.create()
+
+        XCTAssertEqual(tower.calls(.ideasCreate).count, 1)
+        XCTAssertEqual(created, [], "nothing to open yet")
+        XCTAssertEqual(draft, InboxNewIdeaDraft(), "the queued draft is not kept for a retry")
+        XCTAssertNil(queuedIdeas.errorMessage)
+        XCTAssertEqual(InboxNewIdeaRow.queuedText, "Queued for your always-on hub")
+    }
+
     func testBackfillRowStartsTheRange() async throws {
         let from = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-01T12:00:00Z"))
         let to = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-15T12:00:00Z"))

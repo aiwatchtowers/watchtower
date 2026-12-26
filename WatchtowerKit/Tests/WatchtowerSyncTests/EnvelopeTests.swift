@@ -72,7 +72,7 @@ struct EnvelopeVectors: Codable, Equatable {
         frame: InnerFrame,
         nonce: ChaChaPoly.Nonce
     ) throws -> Case {
-        let (zone, name) = (place.zone, place.wireName)
+        let (zone, name) = (try XCTUnwrap(place.zone), place.wireName)
         let context = place
         let data = try EnvelopeSealer.sealSymmetric(
             frame, envelopeClass: envelopeClass, key: key, hubID: k.hubID, senderID: sender, epoch: 1, seq: 7,

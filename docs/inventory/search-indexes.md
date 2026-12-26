@@ -30,3 +30,4 @@
 ## Changelog
 
 - 2026-10-20: file created with SEARCHIDX-01, introduced by the rowid-keyed search indexes (board #872, owner approval in ask #364).
+- 2026-12-19: channel stats (Go `GetChannelStats`, Desktop `ChannelStatsQueries.fetchAll`) now read `messages_fts` as the candidate set for the owner's mentions, joined to `messages` by rowid, with a full `LIKE` fallback while the index is pending (board #1286). SEARCHIDX-01 unchanged.

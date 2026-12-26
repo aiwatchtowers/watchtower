@@ -114,7 +114,7 @@ func runOutsideTouchHook(stdin io.Reader, stdout, stderr io.Writer, rawWorkbench
 		}
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "watchtower: outside touch not counted: %v\n", err)
+		fmt.Fprintf(stderr, "watchtower: outside touch not counted: %s\n", hookErrorText(err))
 	}
 }
 

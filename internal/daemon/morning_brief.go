@@ -110,7 +110,7 @@ func (d *Daemon) phaseMorningBrief(ctx context.Context, now time.Time) {
 		d.runDayPlanConflictPhase(ctx, now, owner)
 		return
 	}
-	d.ensureBuiltinsSwept() // the start's sweep failed: retried before the slot
+	ready := d.builtinsReady() // the start's sweep failed: retried before the slot, which waits for it
 	owner := db.Owner{}
 	if d.config.DayPlan.Enabled && d.dayPlanPipeline != nil && d.db != nil {
 		owner = d.dayPlanOwner(now)
@@ -123,7 +123,9 @@ func (d *Daemon) phaseMorningBrief(ctx context.Context, now time.Time) {
 		d.mbNow = time.Time{}
 		d.mbMu.Unlock()
 	}()
-	d.builtins.RunSlot(ctx, builtin.SlotMorningBrief)
+	if ready {
+		d.builtins.RunSlot(ctx, builtin.SlotMorningBrief)
+	}
 	d.runDayPlanConflictPhase(ctx, now, owner)
 }
 
@@ -287,12 +289,22 @@ func (d *Daemon) trackPlan(trigger, date string, run func() (*db.DayPlan, error)
 // slot run of its built-in. It runs at the daemon's start, before the sync
 // loop and the owner-recipe executor (whose own start sweep leaves the
 // built-ins' runs alone, so it can never end a live slot run), and — until it
-// has succeeded — again before each Morning brief slot.
+// has succeeded — again before each Morning brief slot. On a host linked to
+// an always-on hub it needs the writer lease (AOH spec §6.1): the runs it
+// ends may be the holder's live ones, so a non-holder leaves them and the
+// first slot after the lease arrives sweeps.
 func (d *Daemon) sweepBuiltinRuns() {
 	if d.builtins == nil || d.db == nil {
 		return
 	}
-	n, err := d.db.MarkInterruptedBuiltinRuns(time.Now())
+	if !d.leaseAllows("built-in-sweep") {
+		return
+	}
+	mark := d.db.MarkInterruptedBuiltinRuns
+	if d.markBuiltinRuns != nil {
+		mark = d.markBuiltinRuns
+	}
+	n, err := mark(time.Now())
 	switch {
 	case err != nil:
 		d.logger.Printf("built-ins: ending the runs left by the previous daemon: %v (retried before the next slot)", err)
@@ -300,5 +312,5 @@ func (d *Daemon) sweepBuiltinRuns() {
 	case n > 0:
 		d.logger.Printf("built-ins: %d run(s) left by the previous daemon ended as interrupted", n)
 	}
-	d.builtinsSwept = true
+	d.builtinsSwept.Store(true)
 }

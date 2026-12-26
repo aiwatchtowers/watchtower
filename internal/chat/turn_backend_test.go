@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -245,4 +246,110 @@ func TestTurnBackend_EarlierTurnsTextAttachmentReachesTheNextTurn(t *testing.T) 
 	assert.Contains(t, user, "<file name=\"a.csv\">\na,b\n1,2\n</file>")
 	assert.Contains(t, user, "Owner: what slipped?\n  · attached: a.csv\n")
 	assert.Less(t, strings.Index(user, "<file name=\"a.csv\">"), strings.Index(user, "why?"))
+}
+
+// keepingQuerier is a fakeQuerier that keeps a session, id "s<call>" for a
+// new one.
+type keepingQuerier struct {
+	fakeQuerier
+	keeps, closes  int
+	replay         string
+	askedIDs, sent []string // per call: the id it got, "replay|text"
+}
+
+func (k *keepingQuerier) KeepSession()          { k.keeps++ }
+func (k *keepingQuerier) SetReplay(text string) { k.replay = text }
+func (k *keepingQuerier) Close() error          { k.closes++; return nil }
+
+func (k *keepingQuerier) Query(ctx context.Context, system, user, id string) (<-chan ai.StreamChunk, <-chan error, <-chan string) {
+	k.askedIDs, k.sent = append(k.askedIDs, id), append(k.sent, k.replay+"|"+user)
+	text, errs, _ := k.fakeQuerier.Query(ctx, system, user, id)
+	sids := make(chan string, 1)
+	if id == "" {
+		id = fmt.Sprintf("s%d", len(k.askedIDs))
+	}
+	if k.err == nil && !k.block {
+		sids <- id
+	}
+	close(sids)
+	return text, errs, sids
+}
+
+// A kept session goes on only after a complete turn on the same path; every
+// turn has the path ready for a session that must start anew. The backend
+// closes the querier when the chat ends.
+func TestTurnBackend_KeptSession(t *testing.T) {
+	d, conv := seedConversation(t)
+	k := &keepingQuerier{fakeQuerier: fakeQuerier{chunks: []ai.StreamChunk{{Text: "ok"}}}}
+	h := startSession(t, NewTurnBackend(k, d, conv), nil)
+	h.next(EventSessionReady)
+	turn := func(c Command, end string) {
+		c.Type, c.TurnID, c.Text = CommandTurn, "t2", "why?"
+		h.send(c)
+		h.next(end)
+	}
+	turn(Command{}, EventTurnDone)
+	turn(Command{}, EventTurnDone)
+	turn(Command{Replay: true}, EventTurnDone) // the owner went back in the chat
+	k.err = errors.New("lost")
+	turn(Command{}, EventError)
+	k.err = nil
+	turn(Command{}, EventTurnDone)
+	assert.Zero(t, k.closes)
+	require.NoError(t, h.finish())
+
+	assert.Equal(t, []string{"", "s1", "", "s3", ""}, k.askedIDs)
+	for _, sent := range k.sent {
+		assert.True(t, strings.HasPrefix(sent, replayHeader), "the path is ready")
+		_, message, _ := strings.Cut(sent, "|")
+		assert.NotContains(t, message, replayHeader, "and apart from the message")
+		assert.True(t, strings.HasSuffix(message, "why?"), message)
+	}
+	assert.Equal(t, 1, k.keeps)
+	assert.Equal(t, 1, k.closes)
+}
+
+func TestTurnBackend_KeptSessionInterrupted(t *testing.T) {
+	d, conv := seedConversation(t)
+	k := &keepingQuerier{fakeQuerier: fakeQuerier{chunks: []ai.StreamChunk{{Text: "ok"}}}}
+	b := NewTurnBackend(k, d, conv)
+	turn := func(emit func(Event)) {
+		require.NoError(t, b.Turn(t.Context(), Command{TurnID: "t2", Text: "why?"}, emit))
+	}
+	turn(func(Event) {})
+	k.block = true
+	turn(func(e Event) {
+		if e.Type == EventTextDelta {
+			require.NoError(t, b.Cancel())
+		}
+	})
+	k.block = false
+	turn(func(Event) {})
+	assert.Equal(t, []string{"", "s1", ""}, k.askedIDs, "the stopped turn's session is not gone on with")
+	require.NoError(t, b.Close())
+	assert.Equal(t, 1, k.closes)
+}
+
+// Another provider or model, a cancel and the end of a routed chat each
+// close the kept session they retire.
+func TestTurnBackend_KeptSessionClosedByRouting(t *testing.T) {
+	d, conv := seedConversation(t)
+	var made []*keepingQuerier
+	r := &routingBackend{opts: RoutingOptions{Build: func(context.Context, string, string) (Backend, error) {
+		k := &keepingQuerier{}
+		made = append(made, k)
+		return NewTurnBackend(k, d, conv), nil
+	}}}
+	for _, provider := range []string{"one", "one", "two"} {
+		_, err := r.prepare(t.Context(), provider, "")
+		require.NoError(t, err)
+	}
+	require.Len(t, made, 2)
+	assert.Equal(t, 1, made[0].closes, "switched away")
+	require.NoError(t, r.Cancel())
+	assert.Equal(t, 1, made[1].closes, "cancelled")
+	_, err := r.prepare(t.Context(), "two", "")
+	require.NoError(t, err)
+	require.NoError(t, r.Close())
+	assert.Equal(t, 1, made[2].closes, "the chat ended")
 }

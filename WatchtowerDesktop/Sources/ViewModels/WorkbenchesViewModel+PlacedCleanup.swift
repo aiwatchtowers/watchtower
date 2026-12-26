@@ -71,8 +71,12 @@ extension WorkbenchesViewModel {
         guard await isStillFinished(row.id), mayCleanUpPlaced(row, center: center, phase: .idle) else { return .ended }
         guard !cleanupApplyRuns(projectID: workbenchID) else { return .blockedByApply }
         // Nil: the plan was ignored or another run took
-        // the scope over — its phase is not this run's to touch.
-        guard let serial = await center.planCleanup(sessionID: row.id, workbenchID: workbenchID, closingSession: true)
+        // the scope over — its phase is not this run's to touch. Automatic
+        // (#2987 §3.1): under caches_only or leave Go keeps the worktree
+        // and branch, so placedCleanupItems finds nothing to remove.
+        guard let serial = await center.planCleanup(
+            sessionID: row.id, workbenchID: workbenchID, closingSession: true, automatic: true
+        )
         else { return .ended }
         let planned = center.cleanupPhase(for: scope)
         guard case let .ready(plan) = planned else {
@@ -101,7 +105,10 @@ extension WorkbenchesViewModel {
         // a delete then still works — and the guards are checked again
         // there, so a row deleted or reopened meanwhile is left alone.
         var began = false
-        let ok = await center.applyCleanup(sessionID: row.id, workbenchID: workbenchID, items: items.map(\.key)) {
+        // The apply re-reads the mode (automatic), so a switch since the plan wins.
+        let ok = await center.applyCleanup(
+            sessionID: row.id, workbenchID: workbenchID, items: items.map(\.key), automatic: true
+        ) {
             guard mayCleanUpPlaced(row, center: center, phase: .applying) else { return false }
             cleaningUpSessions.insert(row.id)
             began = true

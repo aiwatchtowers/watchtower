@@ -1,4 +1,5 @@
 import ChatUI
+import ChatWire
 import Darwin
 import GRDB
 import SwiftUI
@@ -385,6 +386,35 @@ final class SlackSignInCancelTests: XCTestCase {
         _ = try line.find(text: SignInWaitCopy.slack.line)
         try line.find(button: SignInWaitCopy.slack.cancelTitle).tap()
         XCTAssertEqual(cancelled, 1)
+    }
+
+    /// The Mac draws a card from its own row, which knows no "interrupted": the flag comes with the feed's payload, and a
+    /// row that has ended since wins.
+    func testChatCardsTakeInterruptedFromTheFeed() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let (stuck, landed) = try await pool.write { db in
+            (try TestDatabase.insertAgentAction(db, tool: "artifact_edit", conversationID: 4, status: "executing"),
+             try TestDatabase.insertAgentAction(db, tool: "artifact_edit", conversationID: 4, status: "applied"))
+        }
+        let feed = AgentActionFeed(dbPool: pool, cliRunner: FakeCLIRunner())
+        feed.start(conversationID: 4)
+        defer { feed.stop() }
+        await untilObserved { feed.rows.count == 2 }
+        let services = ChatApprovalServices.mac(
+            feed: feed, reconnectSlack: { _ in .signedIn }, reconnectSlackWait: { _ in nil }, sessionHolds: { _ in false }
+        )
+        func card(_ id: Int64, interrupted: Bool) -> AgentAction? {
+            services.resolve?(ChatApprovalPayload(id: id, tool: "artifact_edit", title: "", argsDisplay: "", argsSHA256: "",
+                                                  status: "executing", interrupted: interrupted))
+        }
+        let shown = try XCTUnwrap(card(stuck, interrupted: true))
+        XCTAssertTrue(shown.isInterrupted)
+        XCTAssertTrue(shown.argsStored, "still the row")
+        XCTAssertEqual(AgentActionCard.settledOffer(for: shown), .none)
+        XCTAssertEqual(card(stuck, interrupted: false)?.isInterrupted, false)
+        XCTAssertEqual(card(landed, interrupted: true)?.isInterrupted, false)
+        XCTAssertNil(card(99, interrupted: true), "no row: the card falls back to the payload, which carries the flag")
     }
 
     private func agentAction() throws -> AgentAction {

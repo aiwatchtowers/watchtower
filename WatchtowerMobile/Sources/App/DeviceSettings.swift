@@ -1,6 +1,8 @@
+import ChatUI
 import Foundation
 import Observation
 import os
+import UserNotifications
 import WatchtowerSync
 
 /// This phone's identity once it is linked to a Mac: everything its
@@ -21,7 +23,7 @@ struct LinkedDevice: Equatable, Sendable {
 /// - "Start sessions from this phone" (`start_sessions`, default on),
 /// - "Answer permission prompts from this phone" (`permissions_requested`,
 ///   default off, #517): its own request, never implied by typing,
-/// - "When work stops" alerts (`workAlerts`, default on; phone-wide, kept in the
+/// - "Notifications on this iPhone" (formerly "When work stops") (`workAlerts`, default on; phone-wide, kept in the
 ///   app group's defaults). The switch works by saving or deleting each hub's
 ///   push subscription; the notification extension never reads it.
 ///
@@ -47,6 +49,12 @@ final class DeviceSettings {
     var workAlerts: Bool {
         didSet { alertDefaults.set(workAlerts, forKey: Keys.workAlerts) }
     }
+
+    /// iOS notifications are off for Watchtower (the permission is denied): the `device` record's `notifications_off`
+    /// and Settings' line. nil is unknown (never asked, or not read yet). Phone-wide like `workAlerts`: the app
+    /// root hands every hub's settings the same answer (`noteNotificationPermission`). The last answer is kept, so a
+    /// relaunch that reads the same one has nothing to send.
+    private(set) var notificationsOff: Bool? // swiftlint:disable:this discouraged_optional_boolean
 
     /// Why a toggle went back: its write failed. Cleared once that
     /// setting saves; another setting's save leaves it.
@@ -89,13 +97,17 @@ final class DeviceSettings {
         static let workAlerts = "notifications.workAlerts"
         /// The earlier "New asks" switch: its value carries over once.
         static let legacyNewAskAlerts = "notifications.newAsks"
+        static let notificationsOff = "notifications.off"
         let typingRequested: String
         let startSessions: String
         let permissionsRequested: String
         let lastDeviceWrite: String
+        /// The `notifications_off` this Mac's hub was last sent (persisted per hub: a session rebuilt later still knows).
+        let lastSentNotificationsOff: String
 
         init(hubID: String) {
             lastDeviceWrite = "hub.\(hubID).device.lastWriteAt"
+            lastSentNotificationsOff = "hub.\(hubID).device.lastSentNotificationsOff"
             typingRequested = "hub.\(hubID).device.typingRequested"
             startSessions = "hub.\(hubID).device.startSessions"
             permissionsRequested = "hub.\(hubID).device.permissionsRequested"
@@ -127,6 +139,7 @@ final class DeviceSettings {
         permissionsRequested = defaults.object(forKey: keys.permissionsRequested) as? Bool
             ?? defaults.object(forKey: unlinked.permissionsRequested) as? Bool ?? false
         workAlerts = Self.loadWorkAlerts(alertDefaults: alertDefaults, legacy: defaults)
+        notificationsOff = alertDefaults.object(forKey: Keys.notificationsOff) as? Bool
     }
 
     /// The phone-wide alerts switch. Without a value of its own it takes the old "New asks" one (from either
@@ -170,7 +183,7 @@ final class DeviceSettings {
     func touchIfStale() async {
         guard linkedDevice != nil else { return }
         let last = defaults.object(forKey: keys.lastDeviceWrite) as? Double
-        if let last, now().timeIntervalSince1970 - last < Self.touchAfter, last <= now().timeIntervalSince1970 { return }
+        if !notificationWriteOwed, let last, now().timeIntervalSince1970 - last < Self.touchAfter, last <= now().timeIntervalSince1970 { return }
         let prior = lastWrite
         let write = Task { [weak self] in
             await prior?.value
@@ -190,9 +203,11 @@ final class DeviceSettings {
         defaults.removeObject(forKey: keys.startSessions)
         defaults.removeObject(forKey: keys.permissionsRequested)
         defaults.removeObject(forKey: keys.lastDeviceWrite)
+        defaults.removeObject(forKey: keys.lastSentNotificationsOff)
         // A link made again starts with a silent first fetch.
         defaults.removeObject(forKey: SharedAlertPoster.postedDefaultsKey(hubID: hubID))
         defaults.removeObject(forKey: BoardFoldStore.key(hubID: hubID))
+        defaults.removeObject(forKey: ChatReadingPlaceStore.defaultsKey(scope: hubID))
     }
 
     func setTypingRequested(_ value: Bool) async {
@@ -253,17 +268,113 @@ final class DeviceSettings {
     /// since a relay route's save only queues.
     @discardableResult
     func sendWorkAlertsChange() async -> Bool {
-        guard reportsWorkAlertsOff, linkedDevice != nil else { return false }
+        guard reportsWorkAlertsOff else { return false }
+        return await queueOwedWrite("alerts switch")
+    }
+
+    /// The notification permission as the phone read it (at launch and on each return to the foreground). The
+    /// answer maps to `notificationsOff`: denied is true; authorized, provisional and ephemeral are false; not
+    /// determined is unknown, so nothing is said. A different answer is sent in a new `device` record, queued behind the
+    /// other writes, which each send the value current when they run (so a racing toggle never erases it). A failed
+    /// write (the hub is offline, the save is refused) leaves the stamp cleared and the next return writes
+    /// again (`touchIfStale`); no error is shown, the permission being the phone's. Unlinked, the answer is only kept
+    /// and the link flow's record carries it. An unchanged answer sends nothing.
+    func noteNotificationPermission(_ status: UNAuthorizationStatus) async {
+        if applyNotificationPermission(status) {
+            await sendNotificationChange()
+        }
+    }
+
+    /// Takes the reading at once, with no await, so a newer reading never waits behind an older one's write. A
+    /// different answer is kept (and persisted) and the write it owes is recorded by clearing the last write's
+    /// stamp *before* anything is sent: killed or suspended before the save lands, the relaunch still finds the
+    /// write owed (`touchIfStale`), and a save that lands sets the stamp again. Returns whether a record is owed
+    /// now (`notificationWriteOwed`): linked, the answer known, and it differs from what this Mac was last sent,
+    /// whether or not the answer itself just changed (a session added after another one took the reading owes it).
+    @discardableResult
+    func applyNotificationPermission(_ status: UNAuthorizationStatus) -> Bool {
+        let value: Bool? = switch status { // swiftlint:disable:this discouraged_optional_boolean
+        case .denied: true
+        case .authorized, .provisional, .ephemeral: false
+        case .notDetermined: nil
+        @unknown default: nil
+        }
+        if value != notificationsOff {
+            notificationsOff = value
+            if let value {
+                alertDefaults.set(value, forKey: Keys.notificationsOff)
+            } else {
+                alertDefaults.removeObject(forKey: Keys.notificationsOff)
+            }
+        }
+        guard notificationWriteOwed else { return false }
+        defaults.removeObject(forKey: keys.lastDeviceWrite)
+        return true
+    }
+
+    /// Whether this Mac's hub still has to be told the current permission: linked, the answer known, and it differs
+    /// from what this Mac was last sent. The value is phone-wide (shared defaults) while the sent value is per Mac, so a
+    /// session built after another one persisted a new reading still finds its own write owed.
+    var notificationWriteOwed: Bool {
+        guard linkedDevice != nil, let notificationsOff else { return false }
+        return defaults.object(forKey: keys.lastSentNotificationsOff) as? Bool != notificationsOff
+    }
+
+    /// Writes the `device` record the reading owes, then sends a relay route's queue. The record carries the value
+    /// current when the write runs, so a reading that landed meanwhile is the one sent.
+    func sendNotificationChange() async {
+        guard await saveNotificationChange() else { return }
+        await sendAfterWrite?()
+    }
+
+    /// `sendNotificationChange` without the send: the write the reading owes, queued behind the others and awaited.
+    /// Returns whether it ran (skipped when, its turn come, the Mac already holds the current permission).
+    func saveNotificationChange() async -> Bool {
+        await queueOwedWrite("notification permission", onlyIfOwed: true)
+    }
+
+    /// A link (a first one or again) writes the hub's `devices` row anew, its `notifications_off` false
+    /// (`state.LinkDevice`): that is what this Mac holds now, whatever it was sent before.
+    func linkResetTheHubsCopy() {
+        defaults.set(false, forKey: keys.lastSentNotificationsOff)
+    }
+
+    /// A route move: a relay route's save only queued its record, and that queue stays behind in the old route's own
+    /// store, so the stamps of the last write may name a record the Mac never got. They are forgotten: the new
+    /// route's session writes the permission it owes at once and the rest at the next return to the foreground.
+    func forgetTheLastWrite() {
+        defaults.removeObject(forKey: keys.lastDeviceWrite)
+        defaults.removeObject(forKey: keys.lastSentNotificationsOff)
+    }
+
+    /// Queues a `device` record write behind the others, for a choice that is the phone's own, and waits for it:
+    /// a failure is logged and clears the last write's stamp, so the next return to the foreground sends it. Returns
+    /// whether a write ran (a link is there to write to). With `onlyIfOwed`, the write is skipped when, its turn
+    /// come, the Mac already holds the current permission (a write ahead of it carried it).
+    private func queueOwedWrite(_ what: String, onlyIfOwed: Bool = false) async -> Bool {
+        guard linkedDevice != nil else { return false }
+        var wrote = false
+        await enqueueOwedWrite(what, onlyIfOwed: onlyIfOwed) { _ in wrote = true }.value
+        return wrote
+    }
+
+    /// Appends the write to the queue and returns at once: safe from inside a queued write, which must never await
+    /// one queued behind it. `ran` is called once the write ran (not when skipped), with whether it saved.
+    private func enqueueOwedWrite(
+        _ what: String, onlyIfOwed: Bool, ran: @escaping @MainActor (_ saved: Bool) -> Void
+    ) -> Task<Void, Never> {
         let prior = lastWrite
         let write = Task { [weak self] in
             await prior?.value
-            guard let self, await writeDeviceRecord() != nil else { return }
-            Self.logger.warning("alerts switch not sent; the next return to the foreground tries again")
+            guard let self, !onlyIfOwed || notificationWriteOwed else { return }
+            let failure = await writeDeviceRecord()
+            ran(failure == nil)
+            guard failure != nil else { return }
+            Self.logger.warning("\(what, privacy: .public) not sent; the next return to the foreground tries again")
             defaults.removeObject(forKey: keys.lastDeviceWrite)
         }
         lastWrite = write
-        await write.value
-        return true
+        return write
     }
 
     /// The `device` record for the current choices, or nil while unlinked.
@@ -288,7 +399,8 @@ final class DeviceSettings {
             permissionsRequested: permissionsRequested,
             seenAt: unlinked ? nil : now,
             updatedAt: now,
-            workAlertsOff: reportsWorkAlertsOff && !workAlerts
+            workAlertsOff: reportsWorkAlertsOff && !workAlerts,
+            notificationsOff: notificationsOff
         )
     }
 
@@ -331,15 +443,40 @@ final class DeviceSettings {
     /// Saves the device record for the current choices. Returns why the
     /// save failed, or nil when it succeeded or there is no link to write
     /// to yet.
+    ///
+    /// A reading that changed while the save was in flight (A, D, A: the D save lands after the reading went back to
+    /// A, which compared equal to the last-sent A and queued nothing) queues one owed permission write at the back
+    /// of the queue, after any pending toggle (whose own write, carrying the current reading, makes it skip). Its
+    /// failure is its own (logged, the value still owed through last-sent), never this save's. A write is queued only
+    /// while the reading differs from what was just sent, so it cannot loop.
     private func writeDeviceRecord() async -> String? {
         guard let payload = devicePayload() else { return nil }
         do {
             try await transport.save([try CloudRecordFactory.record(for: payload, modifiedAt: payload.updatedAt)])
-            defaults.set(payload.updatedAt.timeIntervalSince1970, forKey: keys.lastDeviceWrite)
-            return nil
         } catch {
             Self.logger.error("device record write failed: \(error.localizedDescription, privacy: .public)")
             return "Couldn't update your tower: \(error.localizedDescription)"
         }
+        // An omitted flag reads as false on the hub, so the Mac no longer holds the value sent before it.
+        if let sent = payload.notificationsOff {
+            defaults.set(sent, forKey: keys.lastSentNotificationsOff)
+        } else {
+            defaults.removeObject(forKey: keys.lastSentNotificationsOff)
+        }
+        // A save that carried an older permission than the current one is not stamped: a relaunch before the
+        // newer save lands would otherwise skip it for an hour.
+        if payload.notificationsOff == notificationsOff {
+            defaults.set(payload.updatedAt.timeIntervalSince1970, forKey: keys.lastDeviceWrite)
+        } else if notificationWriteOwed {
+            var saved = false
+            let followUp = enqueueOwedWrite("notification permission", onlyIfOwed: true) { saved = $0 }
+            // A relay route's save only queues: send it once the follow-up saved, outside the write chain.
+            Task { [weak self] in
+                await followUp.value
+                guard saved else { return }
+                await self?.sendAfterWrite?()
+            }
+        }
+        return nil
     }
 }

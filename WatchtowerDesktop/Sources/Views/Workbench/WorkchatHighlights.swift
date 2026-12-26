@@ -219,6 +219,9 @@ extension EnvironmentValues {
     /// (`ChatFeedContext.agentTextHighlighting`), with the highlights its handlers act through, so a hosted test can
     /// click a span of the real view (final review: Branch review's Author chat).
     @Entry var workchatHighlightProbe: (@MainActor (AgentTextHighlighting?, WorkchatHighlights) -> Void)?
+    /// Tests only: the entry the rendered main feed is told to keep in view while earlier messages load. The feed lets
+    /// one go without moving, so the screen does not show it.
+    @Entry var workchatAnchorProbe: (@MainActor (Int64?) -> Void)?
 }
 
 /// The Workchat holds its session root while it is on screen (`CodeFilesCenter.startHolding`, reviews rounds 2–4): the

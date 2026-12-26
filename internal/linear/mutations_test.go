@@ -154,3 +154,19 @@ func TestMutation_SuccessFalseIsError(t *testing.T) {
 	_, err = c.CreateComment(context.Background(), "i-1", "x")
 	require.Error(t, err)
 }
+
+func TestFetchIssueRef_ReadsStateAndAssignee(t *testing.T) {
+	var got capturedMutation
+	c := mutationClient(t, map[string]any{"issue": map[string]any{"id": "u-1", "identifier": "ENG-9",
+		"url": "https://linear.app/acme/issue/ENG-9", "state": map[string]any{"id": "st-done"}, "assignee": map[string]any{"id": "u-ann"}}}, &got)
+	ref, found, err := c.FetchIssueRef(context.Background(), "u-1")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, "st-done", ref.StateID)
+	assert.Equal(t, "u-ann", ref.AssigneeID)
+
+	c = mutationClient(t, map[string]any{"issue": map[string]any{"id": "u-1", "identifier": "ENG-9", "state": map[string]any{"id": "st-todo"}, "assignee": nil}}, &got)
+	ref, _, err = c.FetchIssueRef(context.Background(), "u-1")
+	require.NoError(t, err)
+	assert.Empty(t, ref.AssigneeID, "unassigned")
+}

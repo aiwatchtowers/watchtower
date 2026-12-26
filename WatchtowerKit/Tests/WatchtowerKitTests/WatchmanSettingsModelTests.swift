@@ -416,4 +416,65 @@ final class WatchmanSettingsModelTests: XCTestCase {
         after.model.receive(rows: [before.row(.failed, reason: .writeFailed, message: "Couldn't save.")])
         XCTAssertEqual(after.model.review(.spec), .me)
     }
+
+    // MARK: Progress report
+
+    /// The row saves `checkin_every` alone, at once, with no merge key; the record's value shows until then.
+    func testSetCheckinEverySubmits() async throws {
+        let phone = Phone(value: "off", source: "project", checkin: "2h")
+        XCTAssertEqual(phone.model.checkinEvery, .every2h, "the default in force")
+        phone.model.setCheckinEvery(.every6h)
+        XCTAssertEqual(phone.model.checkinEvery, .every6h, "the save shows at once")
+        await phone.model.sending?.value
+        XCTAssertEqual(phone.sent.count, 1)
+        let sent = try XCTUnwrap(phone.sent.first)
+        XCTAssertEqual(try sent.params.wireParams(), [
+            "command": .string("watchman.settings_set"),
+            "params": .object([
+                "request_id": .string(sent.id), "workbench_id": .integer(7),
+                "settings": .object(["checkin_every": .string("6h")])
+            ])
+        ])
+        phone.model.receiveApplied(phone.row().action)
+        phone.source.publish(Phone.payload(value: "off", source: "project", checkin: "6h", checkinSource: "project"))
+        XCTAssertEqual(phone.model.checkinEvery, .every6h)
+
+        // The default's own value is a pick too: it gives the project its own value.
+        let fresh = Phone(value: "off", source: "project", checkin: "2h")
+        fresh.model.setCheckinEvery(.every2h)
+        await fresh.model.sending?.value
+        XCTAssertEqual(fresh.sent.count, 1)
+    }
+
+    /// A record without it (an older tower): no row and nothing sent; a value this build does not know reads off.
+    func testRecordWithoutCheckinShowsAndSavesNone() async throws {
+        let phone = Phone(value: "off", source: "project")
+        XCTAssertNil(phone.model.checkinEvery)
+        phone.model.setCheckinEvery(.every1h)
+        XCTAssertNil(phone.model.sending)
+        XCTAssertEqual(try WatchmanSetup.decode(payload: Phone.payload(checkin: "12h", checkinSource: "project")).checkinEvery,
+                       .off)
+    }
+
+    /// Refused: the stored value is back, under the failure line.
+    func testFailedCheckinSaveRestoresTheStoredValue() async {
+        let phone = Phone(value: "off", source: "project", checkin: "3h")
+        phone.model.setCheckinEvery(.every1h)
+        await phone.model.sending?.value
+        phone.model.receive(rows: [phone.row()])
+        phone.model.receive(rows: [phone.row(.failed, reason: .deviceNotAllowed, message: Self.refusal)])
+        XCTAssertEqual(phone.model.checkinEvery, .every3h)
+        XCTAssertEqual(phone.model.problem, Self.refusal)
+    }
+
+    /// A save from before a relaunch carries its value: the row shows it until the record does.
+    func testRelaunchPicksUpTheQueuedCheckinSave() async {
+        let before = Phone(value: "off", source: "project", checkin: "2h")
+        before.model.setCheckinEvery(.off)
+        await before.model.sending?.value
+        let after = Phone(value: "off", source: "project", checkin: "2h")
+        after.model.receive(rows: [before.row()])
+        XCTAssertTrue(after.model.isSaving)
+        XCTAssertEqual(after.model.checkinEvery, .off)
+    }
 }

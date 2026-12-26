@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net"
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -51,6 +54,9 @@ func TestPromptStateAdvertisedInHello(t *testing.T) {
 	t.Cleanup(func() { _ = cl.Close() })
 	if !slices.Contains(cl.Features(), FeaturePromptState) {
 		t.Fatalf("features = %v, want %q", cl.Features(), FeaturePromptState)
+	}
+	if !slices.Contains(cl.Features(), FeatureRowGuard) {
+		t.Fatalf("features = %v, want %q", cl.Features(), FeatureRowGuard)
 	}
 
 	var h HelloMsg
@@ -290,14 +296,22 @@ func TestPromptState_ReleaseRetriesHeld(t *testing.T) {
 // Spec "Restart": a new run of the row starts with an empty, exact prompt,
 // whatever the run before held.
 func TestPromptState_NewRunEmpty(t *testing.T) {
-	path, srv := startHost(t, Options{})
+	onExit, exited := exitsRecorded()
+	path, srv := startHost(t, Options{exitRecorded: onExit})
+	goFile := filepath.Join(t.TempDir(), "go")
 	a := dial(t, path)
-	a.launchAgent(1, "claude", `exec cat`)
+	a.launchAgent(1, "claude", `while [ ! -e '`+goFile+`' ]; do /bin/sleep 0.01; done; exit 0`)
 	a.typeChunks([]byte("half"), []byte("\x1b[D"))
 	if !hostSession(t, srv, 1).promptHoldsText() {
 		t.Fatal("no draft in the first run")
 	}
 
+	// A Restart: the first run exits, then the row launches again in the
+	// same scope (one live run per row and scope).
+	if err := os.WriteFile(goFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	<-exited
 	b := dial(t, path)
 	b.send(Launch, LaunchReq{
 		Row: 1, Run: "r2", Executable: "/bin/sh", Args: []string{"-c", `exec cat`},
@@ -347,26 +361,44 @@ func TestPromptState_OwnerReturnInPauseKeepsTheNextDraftExact(t *testing.T) {
 }
 
 // Review round 3: a long single-line paste is read in linear time — the
-// run grows by appending, never by copying itself — so the allocations of
-// a paste twice as long stay within a few of the shorter one's (counted,
-// never timed).
+// run grows by appending, never by copying itself — so a paste twice as
+// long allocates about twice the bytes, where a run that copies itself as
+// it grows allocates four times (counted, never timed).
+//
+// The runtime's counters are process-wide: a goroutine an earlier test left
+// running that gets the CPU while a paste is read lands in them (#3180: 35
+// against 45 allocations on a loaded CI runner, once, under a bound of +4).
+// GOMAXPROCS(1) keeps every other goroutine off the CPU while a paste is
+// read (one P, and the read is far shorter than a preemption slice), which
+// is what keeps them out of the count; do not drop it. Each size also keeps
+// its quietest of several reads, and the bound sits between
+// the two growth rates: measured 514 864 bytes for 100 KiB and 908 080 for
+// 200 KiB (×1.76, appending by Go's growth steps), against ×4 for any
+// growth by copying.
 func TestDraftLongPasteIsLinear(t *testing.T) {
-	allocs := func(n int) float64 {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	allocated := func(n int) uint64 {
 		chunk := []byte(strings.Repeat("x", n))
-		return testing.AllocsPerRun(3, func() {
+		prof := ProfileFor("claude")
+		quietest := uint64(math.MaxUint64)
+		for range 5 {
+			var before, after runtime.MemStats
 			var d draftModel
-			prof := ProfileFor("claude")
+			runtime.ReadMemStats(&before)
 			d.feed([]byte(escPasteStart), prof, false)
 			d.feed(chunk, prof, false)
 			d.feed([]byte(escPasteEnd), prof, false)
+			runtime.ReadMemStats(&after)
 			if d.count != n || d.inexact {
 				t.Fatalf("paste of %d = %+v", n, d.count)
 			}
-		})
+			quietest = min(quietest, after.TotalAlloc-before.TotalAlloc)
+		}
+		return quietest
 	}
-	short, long := allocs(100<<10), allocs(200<<10)
-	if long > short+4 {
-		t.Fatalf("allocations: %v for 100 KiB, %v for 200 KiB — not linear", short, long)
+	short, long := allocated(100<<10), allocated(200<<10)
+	if long > 3*short {
+		t.Fatalf("bytes allocated: %d for 100 KiB, %d for 200 KiB — not linear", short, long)
 	}
 }
 

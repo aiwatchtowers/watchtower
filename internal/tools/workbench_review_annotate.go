@@ -23,7 +23,7 @@ const (
 
 type annotateNote struct {
 	Path      string `json:"path" jsonschema:"a file of your changes, relative to the repository root"`
-	StartLine int    `json:"start_line" jsonschema:"first line of the note, 1-based, in the file as it is now"`
+	StartLine int    `json:"start_line" jsonschema:"first line, 1-based"`
 	EndLine   int    `json:"end_line" jsonschema:"last line of the note"`
 	Note      string `json:"note" jsonschema:"why this change, not what it does (1-800 characters)"`
 }
@@ -49,10 +49,9 @@ var errNoAnnotateSession = &ValidationError{Msg: "annotate_changes needs a Watch
 func NewAnnotateChanges(sessionEnv func() string) *Tool {
 	return &Tool{
 		Name: "annotate_changes",
-		Description: "Before you hand work back: leave the owner notes in the diff reviewer — a note on each " +
-			"non-obvious change (why, not what) and, for a big change, chapters in reading order. Each call " +
-			"replaces your earlier notes for this session. Lines refer to the files the reviewer reads: your folder as it is now, " +
-			"or, while the folder sits on the default branch, your task branch's last commit. Applied immediately.",
+		Description: "Leave the owner notes in the diff reviewer: line notes and, for a big change, chapters in " +
+			"reading order. Lines refer to the files the reviewer reads: your folder as it is now or, while it " +
+			"sits on the default branch, your task branch's last commit. Each call replaces your earlier notes for this session. Applied immediately.",
 		InputSchema: mustSchema[annotateChangesArgs]("annotate_changes"),
 		Access:      AccessWrite,
 		Surfaces:    sessionToolSurfaces,

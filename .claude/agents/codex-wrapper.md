@@ -1,6 +1,6 @@
 ---
 name: codex-wrapper
-description: Wrapper agent around the codex CLI reviewer for the Watchtower repo. Runs `codex review` (read-only sandbox, approvals off) over a diff and returns its findings as a prioritised structured list. Read-only — never edits. Best-effort by design — if codex hangs, times out, or fails on network, it reports "codex unavailable" instead of blocking. Use as the codex voice of the review panel (in debate-review's parallel batch, or in local-review's per-item panel alongside style-guardian and pr-review-toolkit:code-reviewer).
+description: Runs `codex review` over a Watchtower diff, returns verified findings or "codex unavailable"; the codex voice of debate-review and local-review panels.
 tools: Read, Grep, Glob, Bash
 model: sonnet
 ---

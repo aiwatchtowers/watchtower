@@ -1,4 +1,5 @@
 import AppKit
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -50,9 +51,10 @@ struct AskExplainChatView: View {
                 }
                 .padding(.vertical, Spacing.regular)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .bottomAlignedInScroll()
             }
             // Follows the latest reply as it grows.
-            .defaultScrollAnchor(.bottom)
+            .bottomAnchoredScroll()
             .frame(maxHeight: .infinity)
             composer
         }

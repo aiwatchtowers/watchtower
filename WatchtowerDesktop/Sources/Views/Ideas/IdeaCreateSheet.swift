@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -15,11 +16,13 @@ struct IdeaCreateSheet: View {
     let allowedKinds: [Idea.Kind]
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.dictationCenter) private var dictationCenter
     @State private var kind: Idea.Kind
     @State private var title: String = ""
     @State private var essence: String = ""
     @State private var createError: String?
+    /// The last create went to the always-on hub: the sheet stays, cleared,
+    /// and says so, instead of closing on a row that is not here yet.
+    @State private var queued = false
     /// The row is being written (board #670): Create, Cancel and Esc wait.
     @State private var isCreating = false
 
@@ -77,15 +80,9 @@ struct IdeaCreateSheet: View {
                     .textFieldStyle(.roundedBorder)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text("Essence")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        DictationButton(text: $essence, mode: .idea, targetID: "idea-create.essence") {
-                            if title.isEmpty { title = $0 }
-                        }
-                    }
+                    Text("Essence")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     TextEditor(text: $essence)
                         .font(.body)
                         .scrollContentBackground(.hidden)
@@ -93,7 +90,6 @@ struct IdeaCreateSheet: View {
                         .frame(minHeight: 140)
                         .background(Color(nsColor: .textBackgroundColor))
                         .clipShape(RoundedRectangle(cornerRadius: 8))
-                        .dictationHighlight(targetID: "idea-create.essence", center: dictationCenter)
                 }
             }
             .padding()
@@ -106,9 +102,13 @@ struct IdeaCreateSheet: View {
                 Label(createError, systemImage: "exclamationmark.triangle")
                     .font(.caption)
                     .foregroundStyle(.orange)
+            } else if queued {
+                Label(InboxNewIdeaRow.queuedText, systemImage: "clock")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             Spacer()
-            Button("Create", action: create)
+            Button("Create") { ComposedText.commit { create() } }
                 .buttonStyle(.borderedProminent)
                 .disabled(!canCreate || isCreating)
                 .keyboardShortcut(.return, modifiers: [.command])
@@ -133,8 +133,15 @@ struct IdeaCreateSheet: View {
         isCreating = true
         Task {
             defer { isCreating = false }
-            guard await vm.createManual(kind: kind.rawValue, title: title, essence: essence) != nil else {
+            guard let id = await vm.createManual(kind: kind.rawValue, title: title, essence: essence) else {
                 createError = vm.errorMessage ?? "Couldn't create the idea."
+                return
+            }
+            guard id != IdeasViewModel.queuedID else {
+                createError = nil
+                title = ""
+                essence = ""
+                queued = true
                 return
             }
             dismiss()

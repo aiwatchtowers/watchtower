@@ -1,0 +1,13 @@
+{
+  "secret": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "key_id": "00112233-4455-6677-8899-AABBCCDDEEFF",
+  "epoch": 3,
+  "name": "jr/baseline-1/host-a/1/none",
+  "plain": "7b22666f726d6174223a312c22726f7773223a5b5d7d",
+  "seal_nonce": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+  "sealed": "575450010000000300112233445566778899aabbccddeeffa5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5f986c552bfcb94b73dc53a96b4d19bae80a1b7beb60a93b45ae7f48e931e1c76d3758860dfca",
+  "account_key": "google:owner@example.com",
+  "generation": 2,
+  "acct_tag": "359f0e9f45f1c71cd151e4d53ad10922",
+  "acct_id_tag": "01d6e5db1bcd38693e3b758a5d5b2620"
+}

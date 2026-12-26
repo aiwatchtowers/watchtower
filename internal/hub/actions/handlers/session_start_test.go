@@ -4,13 +4,16 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/wire"
@@ -331,11 +334,11 @@ func TestAMissingAgentFailsWithTheAgentsReason(t *testing.T) {
 		{"claude", "claude_not_found",
 			"Claude Code was not found on your login-shell PATH. Install it, or add it to PATH, then Restart."},
 		{"codex", "codex_not_found",
-			"Codex was not found. Install it, or set codex_path in Watchtower's config, then try again."},
+			"Codex was not found. Install it, or set agents.codex.path in Watchtower's config, then try again."},
 		// A value that is no agent kind of this version is refused as
 		// such, never read as another agent's (A7a).
 		{"gemini", "not_supported",
-			`agent kind "gemini" is not supported by this version (claude or codex)`},
+			`agent kind "gemini" is not supported by this version (` + agentkind.Choices("or") + `)`},
 	}
 	for _, c := range cases {
 		le.lp.startErr = &AgentNotFoundError{Agent: c.agent}
@@ -361,6 +364,32 @@ func TestThePortsStartRefusalsAreAnswered(t *testing.T) {
 	for _, c := range cases {
 		le.lp.startErr = c.err
 		wantOutcome(t, le.startOutcome(&target, startParams(le.wb, "new", false, nil)), wire.StatusFailed, c.reason)
+	}
+}
+
+// The Mac's default agent cannot be started yet: the phone gets the reason,
+// not the generic failure.
+func TestANotLaunchableAgentFailsWithItsReason(t *testing.T) {
+	le := startEnv(t)
+	target := le.target(le.wb, 0, "Ship it")
+	refusal := &agentkind.NotLaunchableError{DisplayName: "New Agent", Reason: "not wired"}
+	le.lp.startErr = fmt.Errorf("starting: %w", refusal)
+	out := le.startOutcome(&target, startParams(le.wb, "new", false, nil))
+	if out.Status != wire.StatusFailed || out.Reason != reasonNotSupported || out.Message != refusal.Error() {
+		t.Fatalf("outcome = %+v; want not_supported with %q", out, refusal)
+	}
+}
+
+// An unknown default agent (harness.ErrUnknown from the start) is refused as
+// not supported, naming the id, not as a failed write.
+func TestAnUnknownDefaultAgentFailsNotSupported(t *testing.T) {
+	le := startEnv(t)
+	target := le.target(le.wb, 0, "Ship it")
+	refusal := harness.Unknown("sample-agent")
+	le.lp.startErr = fmt.Errorf("starting: %w", refusal)
+	out := le.startOutcome(&target, startParams(le.wb, "new", false, nil))
+	if out.Status != wire.StatusFailed || out.Reason != reasonNotSupported || !strings.Contains(out.Message, refusal.Error()) {
+		t.Fatalf("outcome = %+v; want not_supported with %q", out, refusal)
 	}
 }
 

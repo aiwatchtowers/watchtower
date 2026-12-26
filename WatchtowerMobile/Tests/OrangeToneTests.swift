@@ -160,8 +160,8 @@ final class OrangeToneTests: XCTestCase {
     func testTheRelayLinkingScreensNeverDrawOrange() {
         let failures: [LinkFailure] = [
             .expired, .signIn, .cannotShare, .noAnswer, .refused, .updateApp, .updateMac, .iCloud("offline"), .local("disk"),
-            .tooManyMacs, .needsRelay(macName: "build-box"), .relayUnreachable, .macOnRelay(macName: "Work Mac"),
-            .macNotOnRelay(macName: "build-box")
+            .tooManyMacs, .needsRelay(macName: "build-box"), .relayUnreachable, .relayNotVerified, .relayFailed,
+            .macOnRelay(macName: "Work Mac"), .macNotOnRelay(macName: "build-box")
         ]
         var uses = failures.flatMap(\.toneUses)
         let now = Date()
@@ -179,7 +179,8 @@ final class OrangeToneTests: XCTestCase {
         }
         let macs = [DemoSeed.Relay.workMac, DemoSeed.Relay.unknownMac, DemoSeed.Relay.finishingMac]
         for state in [
-            RelaySlotsState(macs: macs), RelaySlotsState(macs: macs, removing: macs[0]), RelaySlotsState(macs: macs, failed: macs[1])
+            RelaySlotsState(macs: macs), RelaySlotsState(macs: macs, removing: macs[0]), RelaySlotsState(macs: macs, failed: macs[1]),
+            RelaySlotsState(macs: macs, managing: true)
         ] {
             uses += RelaySlotsModel(state: state, links: [], promoted: [DemoSeed.Relay.finishingLink(.confirmed, now: now)]).toneUses
         }

@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"database/sql"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -19,6 +20,7 @@ import (
 // fakeTwin counts the worker's passes.
 type fakeTwin struct {
 	runs, held, stalls, starts, drives atomic.Int32
+	prs, lines, blocks                 atomic.Int32
 	waited                             atomic.Bool
 	gen                                atomic.Value // the routing generation the last pass saw
 }
@@ -33,12 +35,43 @@ func (f *fakeTwin) RunOnce(ctx context.Context) int {
 	return 0
 }
 func (f *fakeTwin) Wait()                       { f.waited.Store(true) }
-func (f *fakeTwin) DeliverHeld(context.Context) { f.held.Add(1) }
+func (f *fakeTwin) RetryHeld(context.Context)   { f.held.Add(1) }
 func (f *fakeTwin) CheckStalls(context.Context) { f.stalls.Add(1) }
 func (f *fakeTwin) RelevancePass(context.Context) {
 	f.starts.Add(1)
 }
-func (f *fakeTwin) Drive(context.Context) { f.drives.Add(1) }
+func (f *fakeTwin) Drive(context.Context)        { f.drives.Add(1) }
+func (f *fakeTwin) ReadGuardPRs(context.Context) { f.prs.Add(1) }
+func (f *fakeTwin) DeliverLines(context.Context) { f.lines.Add(1) }
+func (f *fakeTwin) CheckBlocks(context.Context)  { f.blocks.Add(1) }
+
+// The pull requests of the owner's stopped merges are read, the lines his
+// buttons left typed and the blocked tasks checked, on every pass and on the
+// tick, background AI paused or not: no model is asked.
+func TestWatchmanTwinPhase_ReadsStoppedMergesWhilePaused(t *testing.T) {
+	d, _, _ := newBackfillDaemon(t)
+	twin := &fakeTwin{}
+	d.watchmanTwin = twin
+	d.SetConsent(newFakeConsent(consentPausedByOwner).read)
+	d.phaseWatchmanTwin(context.Background())
+	require.Equal(t, int32(1), twin.prs.Load())
+	require.Equal(t, int32(1), twin.lines.Load())
+	require.Equal(t, int32(1), twin.blocks.Load())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	tick, done := make(chan time.Time), make(chan struct{})
+	go func() {
+		defer close(done)
+		d.awaitWatchmanTwinPass(ctx, tick)
+	}()
+	tick <- time.Now()
+	tick <- time.Now() // taken: the first one is done
+	cancel()
+	<-done
+	require.GreaterOrEqual(t, twin.prs.Load(), int32(2))
+	require.GreaterOrEqual(t, twin.lines.Load(), int32(2))
+	require.GreaterOrEqual(t, twin.blocks.Load(), int32(2))
+}
 
 // A wait point's wake runs a pass at once — the scan queues what no writer
 // queued, then the lease — with no sync cycle; stopping waits for the items.
@@ -47,11 +80,9 @@ func TestWatchmanTwinPhase_WakeRunsWithoutWaitingForCycle(t *testing.T) {
 		d, database, _ := newBackfillDaemon(t)
 		twin := &fakeTwin{}
 		d.watchmanTwin = twin
-		require.False(t, d.WatchmanTwinRunning(), "wired, not started")
 		stop := d.startWatchmanTwin(context.Background())
 		synctest.Wait()
 		require.Equal(t, int32(1), twin.runs.Load(), "a pass at start")
-		require.True(t, d.WatchmanTwinRunning())
 
 		// An armed session's open ask that no writer queued.
 		wb, err := database.CreateWorkbench("acme", t.TempDir())
@@ -82,14 +113,12 @@ func TestWatchmanTwinPhase_WakeRunsWithoutWaitingForCycle(t *testing.T) {
 
 		stop()
 		require.True(t, twin.waited.Load(), "stop waits for the deciding items")
-		require.False(t, d.WatchmanTwinRunning())
 	})
 }
 
 func TestWatchmanTwinPhase_NotWiredIsOff(t *testing.T) {
 	d, _, _ := newBackfillDaemon(t)
 	stop := d.startWatchmanTwin(context.Background())
-	require.False(t, d.WatchmanTwinRunning())
 	d.nudgeWatchmanTwin() // no channel: a no-op
 	stop()
 }
@@ -302,15 +331,65 @@ func TestWatchmanTwinDeps_Wired(t *testing.T) {
 	start := func(context.Context, int64, int64, string) (int64, error) { return 0, nil }
 	stop := func(context.Context, int64, uint64) error { return nil }
 	startIn := func(context.Context, watchmanact.StartPlace) (int64, error) { return 0, nil }
+	checkAgent := func(context.Context, string) error { return nil }
 	feed := func(context.Context, int64, int) ([]string, error) { return nil, nil }
-	deps := d.watchmanTwinDeps(nil, live, start, stop, startIn, feed)
+	deps := d.watchmanTwinDeps(nil, live, start, stop, startIn, checkAgent, feed)
 	for name, wired := range map[string]bool{
 		"ReadRun": deps.ReadRun != nil, "BranchWorktree": deps.BranchWorktree != nil, "PRBase": deps.PRBase != nil,
 		"ReviewPlace": deps.ReviewPlace != nil, "Live": deps.Live != nil, "LiveForTarget": deps.LiveForTarget != nil,
 		"Relevance": deps.Relevance != nil, "WakeRelevance": deps.WakeRelevance != nil, "Wake": deps.Wake != nil,
 		"StartSession": deps.StartSession != nil, "StartSessionIn": deps.StartSessionIn != nil,
+		"CheckAgent":  deps.CheckAgent != nil,
 		"StopSession": deps.StopSession != nil, "Feed": deps.Feed != nil, "AIAllowed": deps.AIAllowed != nil,
 	} {
 		require.True(t, wired, name)
 	}
+}
+
+// blockedTwin's held native line never gets the host's answer: each retry
+// leaves a delivery running in the background until its context ends, and
+// Wait waits for them (askanswer's contract).
+type blockedTwin struct {
+	fakeTwin
+	bg      sync.WaitGroup
+	running atomic.Int32
+}
+
+func (b *blockedTwin) RetryHeld(ctx context.Context) {
+	b.held.Add(1)
+	b.running.Add(1)
+	b.bg.Go(func() {
+		defer b.running.Add(-1)
+		<-ctx.Done()
+	})
+}
+
+func (b *blockedTwin) Wait() {
+	b.bg.Wait()
+	b.waited.Store(true)
+}
+
+// P23: a held answer whose delivery blocks stops neither the stall watch
+// nor the next pass; stopping ends it and waits for it.
+func TestBlockedHeldAnswerDoesNotStopTheTwin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, _, _ := newBackfillDaemon(t)
+		twin := &blockedTwin{}
+		d.watchmanTwin = twin
+		stop := d.startWatchmanTwin(context.Background())
+		synctest.Wait()
+		require.Equal(t, int32(1), twin.runs.Load())
+		require.Equal(t, int32(1), twin.running.Load(), "a delivery is blocked")
+
+		time.Sleep(watchmanStallTick)
+		synctest.Wait()
+		require.Equal(t, int32(1), twin.stalls.Load(), "the stall watch still runs")
+		d.nudgeWatchmanTwin()
+		synctest.Wait()
+		require.Equal(t, int32(2), twin.runs.Load(), "the next pass still runs")
+
+		stop()
+		require.True(t, twin.waited.Load())
+		require.Zero(t, twin.running.Load(), "stopping ended every blocked delivery")
+	})
 }

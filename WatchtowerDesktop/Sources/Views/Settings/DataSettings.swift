@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -221,9 +222,10 @@ struct DataSettings: View {
         resetError = nil
         let configDir = configDir
         let dataDir = dataDir
+        let readingPlaces = appState.readingPlaces
         // Delete only once the daemon is really gone (one start-queue item).
         let stopped = await appState.stopDaemonAndRemoveEverything {
-            Self.removeEverything(configDir: configDir, dataDir: dataDir)
+            Self.removeEverything(configDir: configDir, dataDir: dataDir, readingPlaces: readingPlaces)
         }
         guard stopped else {
             resetError = AppState.resetDaemonDidNotStopText
@@ -239,16 +241,24 @@ struct DataSettings: View {
         }
     }
 
-    /// Config, database, preferences, caches and crash reports.
+    /// Config, database, preferences, caches and crash reports. `home` and `removeDefaults` are the tests'.
     @MainActor
-    private static func removeEverything(configDir: String, dataDir: String) {
+    static func removeEverything(
+        configDir: String,
+        dataDir: String,
+        readingPlaces: ChatReadingPlaceStores,
+        home: String = NSHomeDirectory(),
+        removeDefaults: (String) -> Void = { UserDefaults.standard.removePersistentDomain(forName: $0) }
+    ) {
+        // 1. A chat still on screen until the app quits must not write its place into what is removed below.
+        readingPlaces.closeAll()
+
         // 2. Remove config & database
         let fm = FileManager.default
         try? fm.removeItem(atPath: configDir)
         try? fm.removeItem(atPath: dataDir)
 
         // 3. Remove macOS preferences & caches
-        let home = NSHomeDirectory()
         let pathsToRemove = [
             "\(home)/Library/Preferences/com.watchtower.desktop.plist",
             "\(home)/Library/Preferences/WatchtowerDesktop.plist",
@@ -274,10 +284,10 @@ struct DataSettings: View {
 
         // Remove UserDefaults
         if let bundleID = Bundle.main.bundleIdentifier {
-            UserDefaults.standard.removePersistentDomain(forName: bundleID)
+            removeDefaults(bundleID)
         }
-        UserDefaults.standard.removePersistentDomain(forName: "com.watchtower.desktop")
-        UserDefaults.standard.removePersistentDomain(forName: "WatchtowerDesktop")
+        removeDefaults("com.watchtower.desktop")
+        removeDefaults("WatchtowerDesktop")
     }
 
     nonisolated private static func directorySize(_ path: String) -> String? {

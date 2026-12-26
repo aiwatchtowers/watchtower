@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/gitbin"
+	"watchtower/internal/harness/harnesstest"
 )
 
 // worktreeFixture is a git workbench folder with its row, the fake claude
@@ -252,4 +253,36 @@ func TestWorkbenchWorktree_UnknownAgentIsRefusedAsNotSupported(t *testing.T) {
 	}
 	assert.NoDirExists(t, path)
 	assert.Nil(t, codexFake.ctx, "no integration install for an unsupported agent")
+}
+
+// A registered kind this version cannot launch yet (harness.LaunchPending) is
+// refused the same way, before anything is made: never codex's trust
+// install, which an agent with launch hooks would otherwise get.
+func TestWorkbenchWorktree_NotLaunchableAgentIsRefused(t *testing.T) {
+	pending := harnesstest.RegisterLaunchPending(t)
+	f := newWorktreeFixture(t)
+	codexFake := useFakeCmdCodex(t)
+	path := filepath.Join(f.folder, ".claude", "worktrees", "pending")
+	for _, sub := range [][]string{
+		{"create", "--workbench", f.idArg, "--name", "pending"},
+		{"ensure", "--workbench", f.idArg, "--path", path, "--branch", "wt/pending"},
+	} {
+		out, err := runWorktree(t, append(sub, "--agent", pending, "--json")...)
+		require.Error(t, err, out)
+		assert.Contains(t, err.Error(), "--agent")
+		assert.Contains(t, err.Error(), "not available yet in this version")
+		assert.Empty(t, out, "no envelope: nothing ran")
+	}
+	assert.NoDirExists(t, path)
+	assert.Nil(t, codexFake.ctx, "no integration install for an agent not launchable yet")
+}
+
+// Copilot's launch hooks are its user-level file, written at each start:
+// its worktree gets the shared integration and no Codex trust install.
+func TestWorkbenchWorktree_CopilotSkipsTheCodexInstall(t *testing.T) {
+	f := newWorktreeFixture(t)
+	codexFake := useFakeCmdCodex(t)
+	out, err := runWorktree(t, "create", "--workbench", f.idArg, "--name", "example", "--agent", "copilot", "--json")
+	require.NoError(t, err, out)
+	assert.Nil(t, codexFake.ctx)
 }

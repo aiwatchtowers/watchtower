@@ -66,15 +66,6 @@ enum ComposerFilePanel {
     static func pick(attach: String?, pdf: String?, _ onAttachFiles: @escaping ([URL]) -> Void) {}
 }
 
-/// The phone has no long-paste offer: its field inserts every paste as text.
-struct LongPasteOffer: View {
-    let characterCount: Int
-    let onAttach: () -> Void
-    let onKeep: () -> Void
-
-    var body: some View { EmptyView() }
-}
-
 extension View {
     /// The phone takes no drops into the composer.
     func composerFileDrop(enabled: Bool, accept: @escaping ([URL]) -> Bool) -> some View { self }

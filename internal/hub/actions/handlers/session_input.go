@@ -344,15 +344,26 @@ func (h *Handlers) deliverPhoneLine(ctx context.Context, l phoneLine, live LiveR
 	res, err := h.d.Sessions.Deliver(ctx, DeliverRequest{
 		SessionID: l.sessionID, Run: live.Run, Text: l.line, HoldIfPromptText: true, Settle: submitSettle,
 		Check: func(ctx context.Context) CheckAnswer {
-			return vouch(h.readState(ctx, l.sessionID, live))
+			s, row, fresh := h.readState(ctx, l.sessionID, live)
+			a := vouch(s, row, fresh)
+			agent, _ := agentkind.Parse(row.Kind)
+			a.CanSubmit = a.CanSubmit && sessionline.MayReturn(row, h.d.Clock(), sessionCaps(agent))
+			return a
 		},
 	})
 	if err != nil {
 		return failed(reasonOutcomeUnknown, lostWhileTypingMessage), ""
 	}
+	if res.Outcome == DeliverSubmitted {
+		// Recorded before the chat kick, so the read it starts sees the
+		// line busy (justSubmitted) as every later reader does.
+		h.lines.noteSubmit(l.sessionID, h.d.Clock())
+	}
+	if (res.Outcome == DeliverSubmitted || res.Outcome == DeliverTyped) && h.d.OnSessionInputApplied != nil {
+		h.d.OnSessionInputApplied(l.sessionID)
+	}
 	switch res.Outcome {
 	case DeliverSubmitted:
-		h.lines.noteSubmit(l.sessionID, h.d.Clock())
 		o := actions.Outcome{Status: wire.StatusApplied, Delivery: deliverySubmitted}
 		if whileBusy {
 			o.Result = map[string]any{"while_busy": true}

@@ -8,8 +8,16 @@ import (
 	"strings"
 )
 
-//go:embed shipped/*.md
+// A shipped skill is a flat shipped/<name>.md or, when a harness reads the
+// same text from a folder (watchtower-browser: the workbench install copies
+// it into .claude/skills/<name>/), shipped/<name>/SKILL.md; Deploy writes
+// either one as <name>.md.
+//
+//go:embed shipped/*.md shipped/*/SKILL.md
 var shippedFS embed.FS
+
+// folderSkillFile is the file of a shipped skill that lives in its own folder.
+const folderSkillFile = "SKILL.md"
 
 // ShippedSkill is one skill embedded in the binary: its identity, its exact
 // file bytes, and the digest Deploy compares against to tell "we changed it"
@@ -30,15 +38,19 @@ func Shipped() []ShippedSkill {
 	}
 	out := make([]ShippedSkill, 0, len(entries))
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), fileExt) {
+		file, name := e.Name(), strings.TrimSuffix(e.Name(), fileExt)
+		switch {
+		case e.IsDir():
+			file, name = path.Join(e.Name(), folderSkillFile), e.Name()
+		case !strings.HasSuffix(file, fileExt):
 			continue
 		}
-		b, err := shippedFS.ReadFile(path.Join("shipped", e.Name()))
+		b, err := shippedFS.ReadFile(path.Join("shipped", file))
 		if err != nil {
-			panic("skills: reading embedded " + e.Name() + ": " + err.Error())
+			panic("skills: reading embedded " + file + ": " + err.Error())
 		}
 		out = append(out, ShippedSkill{
-			Name:    strings.TrimSuffix(e.Name(), fileExt),
+			Name:    name,
 			Content: string(b),
 			SHA256:  digestOf(string(b)),
 		})

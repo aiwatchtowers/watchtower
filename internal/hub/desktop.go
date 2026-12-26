@@ -147,11 +147,13 @@ func desktopOptions(o Options, cfg *config.Config, p hostkind.Probe, support str
 // findBridge is the bridge executable of the app this binary belongs to
 // (when it runs from inside a bundle), else of the installed app in
 // /Applications or ~/Applications; "" when none is there (a dev build
-// without the helper).
+// without the helper). The app is the outermost .app on the path, so a CLI
+// in the nested helper bundle (Watchtower.app/Contents/Helpers/Watchtower
+// CLI.app/Contents/MacOS/watchtower) finds its own app's bridge.
 func findBridge(p hostkind.Probe, exe func() (string, error)) string {
 	var apps []string
 	if path, err := exe(); err == nil {
-		if i := strings.Index(path, ".app/Contents/MacOS/"); i >= 0 {
+		if i := strings.Index(path, ".app/"); i >= 0 {
 			apps = append(apps, path[:i+len(".app")])
 		}
 	}

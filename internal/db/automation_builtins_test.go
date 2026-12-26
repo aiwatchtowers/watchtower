@@ -417,8 +417,8 @@ func TestMigration00150_KeepsRunsAndChildren(t *testing.T) {
 	before := automationObjects()
 
 	wb := newOldSchemaWorkbench(t, d)
-	a := seedAutomationRow(t, d, "digest", "/acme/automations/digest.md", "h1")
-	gone := seedAutomationRow(t, d, "gone", "/acme/automations/gone.md", "h2")
+	a := seedOldSchemaAutomationRow(t, d, "digest", "/acme/automations/digest.md", "h1")
+	gone := seedOldSchemaAutomationRow(t, d, "gone", "/acme/automations/gone.md", "h2")
 	_, err := d.Exec(`DELETE FROM automations WHERE id = ?`, gone)
 	require.NoError(t, err)
 	_, err = d.Exec(`INSERT INTO automation_runs (id, automation_id, trigger, status, reported_cost_usd) VALUES

@@ -26,10 +26,15 @@ func resetAIQueryFlags(t *testing.T) {
 	oldConfig, oldWorkspace := flagConfig, flagWorkspace
 	t.Cleanup(func() {
 		aiQueryCmd.Flags().VisitAll(func(f *pflag.Flag) {
-			_ = f.Value.Set(f.DefValue)
+			if sv, ok := f.Value.(pflag.SliceValue); ok {
+				_ = sv.Replace(nil) // Set(DefValue) cannot parse a slice's "[]"
+			} else {
+				_ = f.Value.Set(f.DefValue)
+			}
 			f.Changed = false
 		})
 		flagConfig, flagWorkspace = oldConfig, oldWorkspace
+		aiQueryOwnerText, aiQueryRetryWithoutText = nil, false
 	})
 }
 
@@ -62,7 +67,7 @@ func TestTuneRunner_ToolTurnPassesTheRealBindingCheck(t *testing.T) {
 // TestTuneRunner_WatchmanTurnMountsItsSurface: the hub's Watchman child's
 // argv, parsed by `ai query`'s own flags, is a tool turn of the watchman
 // surface that passes the binding checks on its own target's chat and on no
-// other; the surface has its three tools (TestWatchmanChat_MountsOnlyItsThreeTools).
+// other; the surface has its spec set (TestAgent04_WatchmanChatMountsExactlyTheSpecSet).
 func TestTuneRunner_WatchmanTurnMountsItsSurface(t *testing.T) {
 	resetAIQueryFlags(t)
 	database := openMCPTestDB(t)
@@ -127,4 +132,29 @@ func TestTuneRunner_DraftOnlyArgvHasNoTools(t *testing.T) {
 // `ai query --compose` composes.
 func TestTuneRunner_ComposedChatsAreComposeKinds(t *testing.T) {
 	require.ElementsMatch(t, slices.Collect(maps.Keys(composeKinds)), chatstore.ComposedContextTypes)
+}
+
+// TestChat04_TuneArgvCarriesAttachmentIdsOnly: the hub's Watchman child
+// gets its files as --attachment ids, parsed by `ai query`'s own flags,
+// that pass the persist check; never a path, a name or the owner's text
+// (CHAT-04).
+//
+// The project console's child (#3014 A1) gets them the same way.
+func TestChat04_TuneArgvCarriesAttachmentIdsOnly(t *testing.T) {
+	for _, contextType := range []string{"watchman_goal", "orchestrator"} {
+		t.Run(contextType, func(t *testing.T) {
+			resetAIQueryFlags(t)
+			turn := handlers.TuneTurn{ConversationID: 12, ContextType: contextType, ContextID: "7", TurnID: "hub-K1",
+				Text: "look at shot.png", AttachmentIDs: []int64{4, 5}}
+			argv := hub.TuneArgv("zenith", "/hub/config.yaml", "/hub/watchtower.db", turn, true)
+			require.NoError(t, aiQueryCmd.ParseFlags(argv[2:]))
+			require.Equal(t, []int64{4, 5}, aiFlagAttachments)
+			require.Equal(t, contextType, aiFlagCompose)
+			require.NoError(t, checkQueryPersist())
+			for _, a := range argv {
+				require.NotContains(t, a, "shot.png")
+				require.NotContains(t, a, "look at")
+			}
+		})
+	}
 }

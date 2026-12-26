@@ -53,12 +53,11 @@ struct WorkspacePaneView: View {
                 )
                 Divider()
                 SessionPromptNotice(vm: vm, projectID: project.id, sessionID: sessionID)
-            } else if isSplit, pane != .console {
-                // The Watchman tab carries its own strip, split or not.
+            } else if isSplit {
                 header
                 Divider()
             }
-            if isHidden, [.terminal, .report, .changes, .analytics, .chat, .watchman, .console].contains(WorkspaceView(pane)) {
+            if isHidden, [.terminal, .report, .changes, .analytics, .chat, .watchman].contains(WorkspaceView(pane)) {
                 // A hidden Session view leaves the screen too: its report
                 // stops refreshing until it is back; so do a Changes pane
                 // and the Analytics pane.
@@ -159,9 +158,6 @@ struct WorkspacePaneView: View {
                 .id(project.id)
         case .analytics:
             AgentAnalyticsPaneView(vm: vm, project: project)
-                .id(project.id)
-        case .console:
-            ProjectConsoleView(vm: vm, project: project, isSplit: isSplit, isExpanded: isExpanded)
                 .id(project.id)
         case let .sessionReport(id):
             WorkbenchSessionReportView(vm: vm, project: project, sessionID: id)
@@ -327,7 +323,6 @@ extension WorkspaceView {
         case .changes: "Branch review"
         case .chat: "Workchat"
         case .watchman: WatchmanArmingCopy.handTo
-        case .console: "Watchman"
         }
     }
 
@@ -340,7 +335,7 @@ extension WorkspaceView {
         case .analytics: "chart.bar.xaxis"
         case .changes: "plus.forwardslash.minus"
         case .chat: "bubble.left.and.bubble.right"
-        case .watchman, .console: WatchmanStyle.icon
+        case .watchman: WatchmanStyle.icon
         }
     }
 }

@@ -167,6 +167,30 @@ final class ChatStoresAsyncWriteTests: XCTestCase {
         XCTAssertEqual(model.selectedArtifact?.version, 2, "the next save diffs against the stored edit")
     }
 
+    /// Esc does nothing while an edit is being written.
+    func testEscapeIsIgnoredWhileAnArtifactEditIsWritten() async throws {
+        let conv = try await pool.write { db in
+            let conv = try TestDatabase.insertChatConversation(db)
+            let msg = try TestDatabase.insertChatMessage(db, conversationID: conv, role: "assistant", text: "")
+            let draft = ArtifactDraft(key: "q3", kind: "document", title: "Q3", meta: [:], content: "v1", isComplete: true)
+            _ = try ChatArtifactQueries.saveVersion(db, conversationID: conv, messageID: msg, draft: draft, edited: false)
+            return conv
+        }
+        let model = ArtifactPanelModel(db: pool, writer: DatabaseArtifactWriter(db: pool), conversationID: conv, key: "q3")
+        model.beginEdit()
+        model.editText = "v1 edited"
+        let held = HeldWriter(pool)
+        defer { held.release() }
+
+        let save = Task { await model.saveEdit() }
+        _ = await eventually { model.isSavingEdit }
+        XCTAssertEqual(model.escapeAction, .ignore)
+        held.release()
+        await save.value
+        XCTAssertFalse(model.isEditing, "saved: the editor closed")
+        XCTAssertEqual(model.escapeAction, .close)
+    }
+
     // MARK: - Inbox action strip
 
     /// A reminder's Done waits for the writer: the card stays and its

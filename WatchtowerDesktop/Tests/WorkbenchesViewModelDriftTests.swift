@@ -222,7 +222,7 @@ final class WorkbenchesViewModelDriftFixTests: XCTestCase {
         let (p, t) = try await setUpBoard()
         let states = SessionAgentStateCenter(
             dbPool: pool, terminalCenter: center, interval: .seconds(3600), notifier: RecordingSessionNotifier(),
-            defaults: defaults, notificationCenter: NotificationCenter()
+            notificationCenter: NotificationCenter()
         )
         let vm = makeVM(agentStates: states)
         vm.selectedWorkbenchID = p
@@ -250,7 +250,7 @@ final class WorkbenchesViewModelDriftFixTests: XCTestCase {
         let (p, t) = try await setUpBoard()
         let states = SessionAgentStateCenter(
             dbPool: pool, terminalCenter: center, interval: .seconds(3600), notifier: RecordingSessionNotifier(),
-            defaults: defaults, notificationCenter: NotificationCenter()
+            notificationCenter: NotificationCenter()
         )
         let vm = makeVM(agentStates: states)
         vm.selectedWorkbenchID = p

@@ -41,6 +41,13 @@ final class ChatSliceMirrorTests: XCTestCase {
         XCTAssertTrue(first.unread, "an answering chat with an answer the owner has not seen")
         XCTAssertEqual(list.conversations[1].pendingTool, "send_slack_message")
         XCTAssertNil(list.conversations[1].lastAnswerAt)
+        XCTAssertEqual(list.conversations[1].pendingAt, Date(timeIntervalSince1970: 1_700_000_150))
+        XCTAssertEqual(list.conversations[1].pendingTitle, "Send Slack message")
+        XCTAssertEqual(list.conversations[1].agentsRunning, 2)
+        XCTAssertEqual(list.conversations[2].artifactCount, 3)
+        XCTAssertEqual(first.agentsRunning, 0)
+        XCTAssertEqual(first.artifactCount, 0)
+        XCTAssertNil(first.pendingAt)
         XCTAssertFalse(list.conversations[1].unread)
         // An older engine sends none of them.
         let old = try decode(ChatList.Conversation.self, Data(#"{"id": 1, "updated_at": 1, "state": "unread"}"#.utf8))

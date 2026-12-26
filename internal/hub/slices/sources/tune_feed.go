@@ -2,6 +2,7 @@ package sources
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"watchtower/internal/fsutil"
 	hubslices "watchtower/internal/hub/slices"
 	"watchtower/internal/hub/wire"
+	"watchtower/internal/inboxfeed"
 )
 
 // The tune_feed caps (inbox redesign spec, "Phone Tune over the hub"): the
@@ -23,6 +25,9 @@ const (
 	MaxTuneFeedBytes = MaxChatFeedBytes
 	MaxTuneNotice    = 2_000
 	MaxTuneProposals = 50
+	// MaxTuneProposalCards is how many of the newest pending proposals carry
+	// their approval card (TuneProposal.Card).
+	MaxTuneProposalCards = 10
 )
 
 // TuneTurns is the hub's Tune runner as the record reads it: the turn id
@@ -83,14 +88,47 @@ func (s *TuneFeedSource) Kind() hubslices.Kind { return hubslices.KindTuneFeed }
 // phone: only that one shows Stop, and the hub refuses any other's); the conversation's proposals; the hub child's last
 // save_error line; More when older messages were left out.
 type TuneFeedPayload struct {
-	Feed      chatengine.Feed           `json:"feed"`
-	Running   bool                      `json:"running"`
-	Stoppable bool                      `json:"stoppable"`
-	TurnID    string                    `json:"turn_id,omitempty"`
-	StartedBy string                    `json:"started_by,omitempty"`
-	Proposals []chatengine.TuneProposal `json:"proposals"`
-	Notice    string                    `json:"notice,omitempty"`
-	More      bool                      `json:"more"`
+	Feed      chatengine.Feed `json:"feed"`
+	Running   bool            `json:"running"`
+	Stoppable bool            `json:"stoppable"`
+	TurnID    string          `json:"turn_id,omitempty"`
+	StartedBy string          `json:"started_by,omitempty"`
+	Proposals []TuneProposal  `json:"proposals"`
+	Notice    string          `json:"notice,omitempty"`
+	More      bool            `json:"more"`
+	// Branches is chatengine.TuneFeed.Branches: the phone offers Edit,
+	// Regenerate and the branch arrows only when it is set (#3014 D6b).
+	Branches bool `json:"branches,omitempty"`
+	// RunningMessageID is the reply the turn lock's holder writes
+	// (chatengine.RunningReply on chatstore.TurnLockHolder), set only while
+	// Running, once the holder named itself and wrote its reply: the phone marks only it live, so a stopped reply at the
+	// end of the shown branch keeps its Stopped mark while another branch
+	// streams (#3014 F-485-1). Omitted otherwise; an older tower never
+	// sends it.
+	RunningMessageID int64 `json:"running_message_id,omitempty"`
+	// Routing and Models are chatengine.TuneFeed's: a Watchman goal chat's
+	// model pick (auto | pinned with provider and model) and the models it
+	// may pick, from providers that run a child (#3014 D-M5). The phone's
+	// picker sends its choice as tune_turn's routing. Omitted for any other
+	// chat; an older tower never sends them.
+	Routing *chatengine.FeedRouting `json:"routing,omitempty"`
+	Models  []chatengine.ChatModel  `json:"models,omitempty"`
+	// Notes are chatengine.TuneFeed.Notes: the shown rows that are Watchman
+	// notes or goal reports, which get no Regenerate or Retry on the phone.
+	// Omitted when none; an older tower never sends it.
+	Notes []int64 `json:"notes,omitempty"`
+}
+
+// TuneProposal is one of the conversation's proposals; a pending one among
+// the newest MaxTuneProposalCards carries Card, its Needs approval card
+// (inboxfeed.ProposalCards) encoded as inbox.feed encodes a card, in a
+// string: the phone decodes the record with snake-case key conversion and
+// the card with the tower interface's own keys (#2985). The phone draws it
+// while its Inbox does not hold the card yet, so the proposal can be
+// approved or declined in the chat that made it.
+type TuneProposal struct {
+	chatengine.TuneProposal
+	Card string `json:"card,omitempty"`
 }
 
 // Items is one record per watched Tune chat, while chat is on and a phone
@@ -130,7 +168,12 @@ func (s *TuneFeedSource) record(ctx context.Context, conv int64) ([]byte, bool, 
 	if err != nil {
 		return nil, false, err
 	}
-	p := TuneFeedPayload{Feed: f.Feed, Proposals: f.Proposals, More: f.Feed.HasMore}
+	proposals, err := s.proposals(ctx, f.Proposals)
+	if err != nil {
+		return nil, false, err
+	}
+	p := TuneFeedPayload{Feed: f.Feed, Proposals: proposals, More: f.Feed.HasMore, Branches: f.Branches,
+		Routing: f.Routing, Models: f.Models, Notes: f.Notes}
 	if p.Running, err = s.held(conv); err != nil {
 		return nil, false, err
 	}
@@ -140,11 +183,60 @@ func (s *TuneFeedSource) record(ctx context.Context, conv int64) ([]byte, bool, 
 		}
 		p.Notice = chatengine.ClipBytes(s.o.Turns.Notice(conv), MaxTuneNotice)
 	}
+	if p.Running {
+		if p.RunningMessageID, err = s.runningReply(ctx, conv); err != nil {
+			return nil, false, err
+		}
+	}
 	b, err := encodeTuneFeed(p)
 	return b, err == nil, err
 }
 
+// proposals are ps (oldest first) with the cards of the newest
+// MaxTuneProposalCards pending ones.
+func (s *TuneFeedSource) proposals(ctx context.Context, ps []chatengine.TuneProposal) ([]TuneProposal, error) {
+	out := make([]TuneProposal, len(ps))
+	var pending []int64
+	for i := len(ps) - 1; i >= 0; i-- {
+		out[i].TuneProposal = ps[i]
+		if ps[i].Status == "pending" && len(pending) < MaxTuneProposalCards {
+			pending = append(pending, ps[i].ActionID)
+		}
+	}
+	cards, err := inboxfeed.ProposalCards(ctx, s.d, pending, s.o.Now())
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		c, ok := cards[out[i].ActionID]
+		if !ok {
+			continue
+		}
+		b, err := json.Marshal(c)
+		if err != nil {
+			return nil, fmt.Errorf("the approval card of proposal %d: %w", out[i].ActionID, err)
+		}
+		out[i].Card = string(b)
+	}
+	return out, nil
+}
+
 // held reads conv's turn lock: running while any process holds it.
+// runningReply is the reply the turn lock's holder writes
+// (chatengine.RunningReply on chatstore.TurnLockHolder): 0 while the holder
+// has not named itself or written its reply.
+func (s *TuneFeedSource) runningReply(ctx context.Context, conv int64) (int64, error) {
+	path, err := s.o.LockPath(conv)
+	if err != nil {
+		return 0, fmt.Errorf("the turn lock of Tune chat %d: %w", conv, err)
+	}
+	holder, err := chatstore.TurnLockHolder(path)
+	if err != nil {
+		return 0, err
+	}
+	return chatengine.RunningReply(ctx, s.d, conv, holder)
+}
+
 func (s *TuneFeedSource) held(conv int64) (bool, error) {
 	path, err := s.o.LockPath(conv)
 	if err != nil {
@@ -154,13 +246,18 @@ func (s *TuneFeedSource) held(conv int64) (bool, error) {
 }
 
 // encodeTuneFeed encodes p within MaxTuneFeedBytes, the whole record: the
-// oldest messages go first (more then true; the newest one always stays),
-// then chat_feed's last resort on what is left — the largest text cut,
-// then the largest steps cleared — then the title clipped, by graphemes and
-// at last by bytes. An envelope that still does not fit is an error, never
-// a record over the budget.
+// proposals' cards go first, oldest first (the Inbox's own record brings
+// them too), then the oldest messages (more then true; the newest one
+// always stays), then chat_feed's last resort on what is left — the largest
+// text cut, then the largest steps cleared — then the title clipped, by
+// graphemes and at last by bytes. An envelope that still does not fit is an
+// error, never a record over the budget.
 func encodeTuneFeed(p TuneFeedPayload) ([]byte, error) {
+	p.Proposals = append([]TuneProposal(nil), p.Proposals...)
 	b, err := wire.Marshal(p)
+	for err == nil && len(b) > MaxTuneFeedBytes && dropOldestCard(p.Proposals) {
+		b, err = wire.Marshal(p)
+	}
 	if err != nil || len(b) <= MaxTuneFeedBytes {
 		return b, err
 	}
@@ -193,4 +290,15 @@ func encodeTuneFeed(p TuneFeedPayload) ([]byte, error) {
 			return nil, fmt.Errorf("the tune_feed record of chat %d is %d bytes with nothing left to cut", p.Feed.Conversation.ID, len(b))
 		}
 	}
+}
+
+// dropOldestCard clears the oldest proposal card left; false when none is.
+func dropOldestCard(ps []TuneProposal) bool {
+	for i := range ps {
+		if ps[i].Card != "" {
+			ps[i].Card = ""
+			return true
+		}
+	}
+	return false
 }

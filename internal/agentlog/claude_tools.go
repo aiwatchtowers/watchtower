@@ -1,7 +1,14 @@
 package agentlog
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"image"
+	_ "image/gif" // image headers of tool results (imageBytes)
+	_ "image/jpeg"
+	_ "image/png"
+	"math"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -63,7 +70,7 @@ func (p *claudeParser) slashSkill(rec claudeRecord, off int64, text string) {
 	if m == nil || !p.knowsSkill(m[1]) {
 		return
 	}
-	p.add(rec, off, agentlogdb.AgentLogEvent{Key: p.recKey("skill", rec, off) + ":0", Kind: "skill", Name: m[1], Trigger: "slash"})
+	p.add(rec, off, agentlogdb.AgentLogEvent{Key: p.recKey("skill", rec.UUID, off) + ":0", Kind: "skill", Name: m[1], Trigger: "slash"})
 }
 
 func (p *claudeParser) toolResults(rec claudeRecord) {
@@ -156,8 +163,9 @@ const (
 )
 
 // ResultSize is the byte length of a tool_result content: a string, or the
-// sum of its text blocks; nil (not measured) when it has no text at all
-// (an image or a tool reference).
+// sum of its text blocks and of its images' byte equivalents (imageBytes);
+// nil (not measured) when no block was measured (an image whose header does
+// not decode, a tool reference).
 func ResultSize(raw json.RawMessage) *int64 {
 	var s string
 	if json.Unmarshal(raw, &s) == nil {
@@ -165,8 +173,11 @@ func ResultSize(raw json.RawMessage) *int64 {
 		return &n
 	}
 	var blocks []struct {
-		Type string  `json:"type"`
-		Text *string `json:"text"`
+		Type   string  `json:"type"`
+		Text   *string `json:"text"`
+		Source *struct {
+			Data string `json:"data"`
+		} `json:"source"`
 	}
 	if json.Unmarshal(raw, &blocks) != nil {
 		return nil
@@ -174,8 +185,13 @@ func ResultSize(raw json.RawMessage) *int64 {
 	var n int64
 	measured := false
 	for _, b := range blocks {
-		if b.Type == "text" && b.Text != nil {
+		switch {
+		case b.Type == "text" && b.Text != nil:
 			n, measured = n+int64(len(*b.Text)), true
+		case b.Type == "image" && b.Source != nil:
+			if m, ok := imageBytes(b.Source.Data); ok {
+				n, measured = n+m, true
+			}
 		}
 	}
 	if !measured {
@@ -183,6 +199,40 @@ func ResultSize(raw json.RawMessage) *int64 {
 	}
 	return &n
 }
+
+// How an image block is counted (Anthropic's vision docs): the long edge is
+// scaled down to imageMaxEdge, the image costs width*height/750 tokens, at
+// most imageMaxTokens; imageBytesPerToken turns that into the bytes the
+// report converts back at the lane's own ratio.
+const (
+	imageMaxEdge        = 1568
+	imagePixelsPerToken = 750
+	imageMaxTokens      = 1600
+	imageBytesPerToken  = 2.6
+	imageHeaderBytes    = 64 << 10 // base64 characters decoded to read the header: a multiple of 4
+)
+
+// imageBytes is the byte equivalent of a base64 image (PNG, JPEG or GIF),
+// read from its header only; false when the header does not decode.
+func imageBytes(data string) (int64, bool) {
+	head, err := base64.StdEncoding.DecodeString(data[:min(len(data), imageHeaderBytes)&^3])
+	if err != nil {
+		return 0, false
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(head))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return 0, false
+	}
+	w, h := float64(cfg.Width), float64(cfg.Height)
+	if long := max(w, h); long > imageMaxEdge {
+		w, h = math.Round(w*imageMaxEdge/long), math.Round(h*imageMaxEdge/long)
+	}
+	tokens := min(math.Floor(w*h/imagePixelsPerToken), imageMaxTokens)
+	return int64(math.Round(tokens * imageBytesPerToken)), true
+}
+
+// ErrorClass is errorClass for a harness module's own importer.
+func ErrorClass(text string) string { return errorClass(text) }
 
 // errorClass classifies a failed tool result's text. A Bash failure
 // ("Exit code N" followed by the command's output) is exit_code first, so

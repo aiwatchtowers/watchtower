@@ -146,6 +146,20 @@ func (db *DB) PruneLLMCalls(before time.Time) (int64, error) {
 	return res.RowsAffected()
 }
 
+// LLMOwnCost is what Watchtower's own AI cost in [since, until]: the calls on
+// surface watchtower or workbench (never chat, the owner's own chat), each
+// at its reported cost when non-zero, else its estimate (LLMCallCost).
+func (db *DB) LLMOwnCost(ctx context.Context, since, until time.Time) (float64, error) {
+	var usd float64
+	err := db.QueryRowContext(ctx, `SELECT COALESCE(SUM(COALESCE(NULLIF(reported_cost_usd, 0), est_cost_usd, 0)), 0)
+		FROM llm_calls WHERE surface IN ('watchtower', 'workbench') AND at >= ? AND at <= ?`,
+		since.UTC().Format(time.RFC3339), until.UTC().Format(time.RFC3339)).Scan(&usd)
+	if err != nil {
+		return 0, fmt.Errorf("llm own cost: %w", err)
+	}
+	return usd, nil
+}
+
 // LLMUsageGroup is one aggregated ledger row: the calls of one surface,
 // purpose, model and automation; untagged calls (empty purpose) are also
 // split by process, so each command that made them gets its own row

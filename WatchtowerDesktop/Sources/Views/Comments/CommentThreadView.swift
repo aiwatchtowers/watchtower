@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -63,6 +64,7 @@ struct CommentThreadView: View {
     }
 
     private func reply() {
+        ComposedText.commit()
         guard let onReply, canReply else { return }
         let text = draft
         sending = true

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
-	"strings"
 	"time"
 
 	"watchtower/internal/hub/actions"
@@ -31,6 +30,10 @@ const (
 	watchmanUpdateMsg     = "Update Watchtower on your tower to do this from the phone"
 	watchmanParamsMsg     = "This Watchman action could not be read"
 	watchmanUnknownMsg    = "Your tower did not confirm this — check on the Mac"
+	// consoleRemovedMsg answers an older phone's project console taps and
+	// turns: the console is gone (#3058), Watchman is talked to in a
+	// session's goal chat.
+	consoleRemovedMsg = "The project console was removed — talk to Watchman in a session's goal chat on your Mac"
 )
 
 // watchmanCommand is the device grant a command needs (a watchmanGrants name)
@@ -41,18 +44,16 @@ type watchmanCommand struct {
 	idempotent bool
 }
 
-// watchmanCommands are the only tower commands watchman_act calls. The
-// orchestrator.* rows are the console chat's taps (spec §6.6); undo,
-// confirm and now_refresh are not idempotent in the tower, so a hub stopped
-// before their outcome answers outcome_unknown instead of running them again.
+// watchmanCommands are the only tower commands watchman_act calls.
 var watchmanCommands = map[string]watchmanCommand{
-	"watchman.settings_set":    {grant: "permissions", idempotent: true},
-	"watchman.merged":          {grant: "permissions", idempotent: true},
-	"orchestrator.undo":        {grant: "permissions"},
-	"orchestrator.confirm":     {grant: "permissions"},
-	"orchestrator.clear":       {grant: "chat", idempotent: true},
-	"orchestrator.now_refresh": {grant: "chat"},
+	"watchman.settings_set": {grant: "permissions", idempotent: true},
+	"watchman.merged":       {grant: "permissions", idempotent: true},
 }
+
+// consoleCommands are the project console's taps an older phone still sends
+// (#3058): the tower no longer has them, so each answers unsupported with
+// consoleRemovedMsg before any read or write.
+var consoleCommands = []string{"orchestrator.undo", "orchestrator.confirm", "orchestrator.clear", "orchestrator.now_refresh"}
 
 func watchmanActOptions() actions.KindOptions {
 	return actions.KindOptions{
@@ -62,7 +63,11 @@ func watchmanActOptions() actions.KindOptions {
 			var p struct {
 				Command string `json:"command"`
 			}
-			return json.Unmarshal(params, &p) != nil || !watchmanCommands[p.Command].idempotent
+			if json.Unmarshal(params, &p) != nil {
+				return true
+			}
+			// A console tap writes nothing: its repeat answers the same refusal.
+			return !watchmanCommands[p.Command].idempotent && !slices.Contains(consoleCommands, p.Command)
 		},
 	}
 }
@@ -90,16 +95,12 @@ func (h *Handlers) applyWatchmanAct(ctx context.Context, r actions.Request) acti
 	if err := json.Unmarshal(r.Action.Params["command"], &command); err != nil || command == "" || !bytes.HasPrefix(params, []byte("{")) {
 		return failed(reasonInvalidParams, watchmanParamsMsg)
 	}
+	if slices.Contains(consoleCommands, command) {
+		return failed(reasonNotSupported, consoleRemovedMsg)
+	}
 	row, listed := watchmanCommands[command]
 	if !listed {
 		return failed(reasonNotSupported, watchmanUpdateMsg)
-	}
-	// The console chat's taps need the chat on the phone, which only
-	// allowed keeps; #2730's rows go on under workbench_only.
-	if strings.HasPrefix(command, "orchestrator.") {
-		if refused := h.orchestratorRefused(); refused != nil {
-			return *refused
-		}
 	}
 	d, linked, err := h.d.Store.Device(r.Device.String())
 	if err != nil {

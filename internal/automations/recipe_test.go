@@ -585,12 +585,12 @@ func TestApprovalFields_OrderAndCanonicalValues(t *testing.T) {
 		names = append(names, f.Name)
 		values[f.Name] = f.Value
 	}
-	want := []string{"trigger", "missed", "budget_tokens", "budget_minutes", "concurrency", "artifacts", "outputs", "permissions", "scope", "script"}
+	want := []string{"trigger", "missed", "budget_tokens", "budget_minutes", "concurrency", "artifacts", "inputs", "outputs", "permissions", "scope", "script"}
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("names = %v, want %v", names, want)
 	}
 	for name, v := range map[string]string{
-		"trigger": `{"button":{"confirm":false}}`, "budget_tokens": "1000", "budget_minutes": "2", "artifacts": "feed",
+		"trigger": `{"button":{"confirm":false}}`, "budget_tokens": "1000", "budget_minutes": "2", "artifacts": "feed", "inputs": "[]",
 		"outputs": `["inbox","report"]`, "permissions": `["jira:read@PAY","llm:light"]`, "scope": "personal", "script": "log(1);\n",
 	} {
 		if values[name] != v {

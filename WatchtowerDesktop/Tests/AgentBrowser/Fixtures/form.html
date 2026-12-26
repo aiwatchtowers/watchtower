@@ -1,0 +1,12 @@
+<!doctype html><title>Order</title>
+<h1>Order</h1>
+<form id="f">
+  <a href="/help">Help</a>
+  <input aria-label="Item" name="item">
+  <button>Send</button>
+  <select aria-label="Size" name="size"><option value="s">Small</option><option value="l">Large</option></select>
+</form>
+<p id="out"></p>
+<script>
+  f.onsubmit = e => { e.preventDefault(); out.textContent = 'Ordered: ' + f.item.value + ' ' + f.size.value }
+</script>

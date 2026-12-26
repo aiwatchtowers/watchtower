@@ -35,6 +35,6 @@ The Inbox badge counts what has waited on you less than 7 days, as Watchtower's 
 
 ## Related
 
-[Home](home.md), [Inbox](inbox.md), [Catch Up](catch-up.md).
+[Home](home.md), [Inbox](inbox.md), [Catch Up](catch-up.md), [Welcome tour](welcome-tour.md) for how the tabs fit together.
 
 For developers: [docs/features/first-run.md](../../features/first-run.md)

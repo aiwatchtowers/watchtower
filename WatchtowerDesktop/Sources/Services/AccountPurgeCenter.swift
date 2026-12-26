@@ -4,7 +4,7 @@ import Observation
 import WatchtowerCore
 
 /// Delivers an account purge notice; `NotificationService` in the app, a fake in tests.
-protocol AccountPurgeNotifying {
+protocol AccountPurgeNotifying: NoticeEmitOnly {
     func sendAccountPurgeNotice(_ notice: AccountPurgeNotice)
 }
 
@@ -34,6 +34,7 @@ final class AccountPurgeCenter {
     private let runner: CLIRunnerProtocol?
     private let notifier: AccountPurgeNotifying?
     private let defaults: UserDefaults
+    private let routes: NotificationRouting
     private let now: () -> Date
 
     init(
@@ -41,12 +42,14 @@ final class AccountPurgeCenter {
         runner: CLIRunnerProtocol?,
         notifier: AccountPurgeNotifying? = nil,
         defaults: UserDefaults = .standard,
+        routes: NotificationRouting = NotificationRoutesStore.shared,
         now: @escaping () -> Date = Date.init
     ) {
         self.dbPool = dbPool
         self.runner = runner
         self.notifier = notifier
         self.defaults = defaults
+        self.routes = routes
         self.now = now
     }
 
@@ -107,14 +110,23 @@ final class AccountPurgeCenter {
     }
 
     /// A row counts as sent once it is handed to the notifier, even if
-    /// notifications are denied (the `PlanUsageCenter` precedent); a pause
-    /// holds it back with `sent` untouched.
+    /// notifications are denied (the `PlanUsageCenter` precedent). The kind
+    /// is locked on the Mac, so only a pause refuses it there: it is then
+    /// emitted for the phone only and held, `sent` untouched, until the
+    /// pause ends.
     private func notify(_ rows: [AccountPurge]) {
-        guard let notifier, !NotificationPreferences.isPaused(defaults) else { return }
+        guard let notifier else { return }
+        let gate = routes.decision(.accountPurge, .mac, now: now())
         let sent = Set(defaults.stringArray(forKey: AccountPurgeNoticePolicy.sentKey) ?? [])
         let result = AccountPurgeNoticePolicy.notices(rows: rows, sent: sent)
-        for notice in result.notices { notifier.sendAccountPurgeNotice(notice) }
-        if result.sent != sent {
+        for notice in result.notices {
+            if gate.deliver {
+                notifier.sendAccountPurgeNotice(notice)
+            } else {
+                notifier.emitOnly(kind: .accountPurge, request: NotificationService.accountPurgeRequest(notice))
+            }
+        }
+        if gate.reason != .paused, result.sent != sent {
             defaults.set(result.sent.sorted(), forKey: AccountPurgeNoticePolicy.sentKey)
         }
     }

@@ -1,0 +1,446 @@
+package db
+
+import (
+	"cmp"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// The guard hook's stopped calls as watchman_items rows of kind guard
+// (00259, spec 2026-12-25-watchman-fewer-handoffs "A review, step by step"):
+// a check Watchman answers (queued, then answered allow or deny), a call sent
+// back to rewrite (answered at once) and the owner's stop (parked, the only
+// one that waits for him). An allow is a one-time pass for the identical call
+// of the same session. The raw call is never stored: GuardCall.Key is its
+// hash and GuardCall.Text and Question come redacted.
+
+const (
+	// GuardPassFor is how long a pass lasts from the answer, and how long a
+	// refusal stands before the same call is checked again.
+	GuardPassFor = 30 * time.Minute
+
+	// GuardByWatchman and GuardByOwner are who gave a pass (pass_by).
+	GuardByWatchman = "watchman"
+	GuardByOwner    = "owner"
+
+	guardAllow = "allow"
+	guardDeny  = "deny"
+	// GuardRewrite is the choice of a call that went back to the agent to be
+	// rewritten, a stopped one or a permission prompt: Go's own answer.
+	GuardRewrite = "rewrite"
+
+	// GuardNotChecked is the reason of a refusal Watchman could not check,
+	// GuardRefusedNoWhy of one he gave no reason for.
+	GuardNotChecked   = "Watchman could not check this. Do it another way."
+	GuardRefusedNoWhy = "Do it another way."
+
+	guardChecksOpen    = 5
+	guardChecksAnHour  = 30
+	guardIsCheckClause = `kind = 'guard' AND outcome != 'parked' AND choice != '` + GuardRewrite + `'`
+)
+
+// watchmanSentBackSQL holds for a permission prompt Go sent back to the agent
+// (alias-free columns): a command that was handled, as a guard item is, and
+// no decision of the twin's. WatchmanTwinDecision.isSentBack is the same
+// rule on the Mac and the phone.
+const watchmanSentBackSQL = `(kind = 'permission' AND choice = '` + GuardRewrite + `')`
+
+// WatchmanSentBack is watchmanSentBackSQL on one item.
+func WatchmanSentBack(it WatchmanItem) bool {
+	return it.Kind == "permission" && it.Choice == GuardRewrite
+}
+
+// WatchmanShownChoiceSQL is an item's choice as the goal chat, the timeline
+// and the phone show it (alias-free columns): a guard item's, or a prompt's
+// that was sent back (watchmanSentBackSQL), is the title of
+// what became of the command ("" while open or parked), never a bare
+// allow/deny. The Desktop's WatchmanItem.guardTitle has the same titles.
+const WatchmanShownChoiceSQL = `CASE WHEN kind != 'guard' AND NOT ` + watchmanSentBackSQL + ` THEN choice
+	WHEN outcome != 'answered' THEN ''
+	WHEN choice = '` + guardAllow + `' THEN 'Command allowed once'
+	WHEN choice = '` + GuardRewrite + `' THEN 'Command sent back to rewrite'
+	WHEN error != '' THEN 'Command not checked'
+	ELSE 'Command refused' END`
+
+// ErrTooManyChecks is a session with 5 open checks, or 30 new ones in the
+// last hour: nothing is queued.
+var ErrTooManyChecks = errors.New("too many checks of commands are waiting")
+
+// GuardCall is a call the guard hook stopped. Text and Question are redacted
+// by the caller; Limit is the limit that stopped it.
+type GuardCall struct {
+	WorkbenchID, SessionID, TargetID   int64
+	Key, Text, Branch, Question, Limit string
+}
+
+// GuardPR is the pull request of a stopped merge (merge_pr). Moved: the head
+// changed after the owner was asked.
+type GuardPR struct {
+	// Host is where Repo is, set only where gh might take another than
+	// github.com (GH_HOST).
+	Host   string     `json:"host,omitempty"`
+	Repo   string     `json:"repo"`
+	Number int        `json:"number"`
+	Method string     `json:"method"`
+	Title  string     `json:"title"`
+	Head   string     `json:"head"`
+	Moved  bool       `json:"moved"`
+	ReadAt *time.Time `json:"read_at,omitempty"`
+	Tries  int        `json:"tries"`
+	Error  string     `json:"error"`
+	// Base is the branch it merges into and Default the repository's default
+	// branch, both as last read; BaseMoved and HeadMoved:
+	// what Moved is about; they stay until the owner answers.
+	Base      string `json:"base,omitempty"`
+	Default   string `json:"default,omitempty"`
+	BaseMoved bool   `json:"base_moved,omitempty"`
+	HeadMoved bool   `json:"head_moved,omitempty"`
+}
+
+// GuardState is what TakeGuardPass found for a call.
+type GuardState struct {
+	Passed  bool   // a pass was taken by this call
+	Open    int64  // the item still being checked; 0 = none
+	Refused string // the stored reason, when refused within GuardPassFor; "" = not refused
+}
+
+// TakeGuardPass takes one unused, still valid pass by gave (GuardByWatchman
+// or GuardByOwner) for any of keys in sessionID; of two calls at once one
+// wins. With none left it reports, for Watchman's only, the newest item of
+// those keys: still being checked, or refused. An owner's stop is neither, so
+// for GuardByOwner nothing but Passed is ever set. Finding no pass writes
+// nothing and takes no write lock: the hook runs on every tool call.
+func (db *DB) TakeGuardPass(sessionID int64, keys []string, by string, now time.Time) (GuardState, error) {
+	if sessionID == 0 {
+		return GuardState{}, errors.New("a guard pass needs a session")
+	}
+	if by != GuardByWatchman && by != GuardByOwner {
+		return GuardState{}, fmt.Errorf("unknown giver of a guard pass %q", by)
+	}
+	args := []any{sessionID}
+	for _, k := range keys {
+		if k != "" {
+			args = append(args, k)
+		}
+	}
+	if len(args) == 1 {
+		return GuardState{}, nil
+	}
+	// The newest item is read before the pass: an answer that lands between
+	// the two reads is then found as a pass, not missed by both.
+	var state GuardState
+	if by == GuardByWatchman {
+		var err error
+		if state, err = db.newestGuardState(args, now); err != nil {
+			return GuardState{}, fmt.Errorf("reading the guard checks of session %d: %w", sessionID, err)
+		}
+	}
+	pass := guardPassSQL(len(args) - 1)
+	passArgs := append(args[:len(args):len(args)], by, wmTime(now))
+	var id int64
+	err := db.QueryRow(pass, passArgs...).Scan(&id)
+	if err == nil {
+		// The pass is chosen again inside the write: another call may have
+		// taken the one just read.
+		err = db.QueryRow(`UPDATE watchman_items SET pass_used_at = ?, guard_text = ''
+			WHERE id = (`+pass+`) AND pass_used_at IS NULL RETURNING id`, append([]any{wmTime(now)}, passArgs...)...).Scan(&id)
+	}
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return state, nil
+	case err != nil:
+		return GuardState{}, fmt.Errorf("taking a guard pass of session %d: %w", sessionID, err)
+	}
+	return GuardState{Passed: true}, nil
+}
+
+// guardCallSQL is the WHERE clause of the guard items of a session's call
+// with n keys: the session, then the keys.
+func guardCallSQL(n int) string {
+	return `session_id = ? AND guard_key IN (?` + strings.Repeat(`, ?`, n-1) + `) AND kind = 'guard'`
+}
+
+// guardNewestSQL reads the newest item of a call with n keys.
+func guardNewestSQL(n int) string {
+	return `SELECT id, state, outcome, choice, rationale, error, decided_at FROM watchman_items
+		WHERE ` + guardCallSQL(n) + ` ORDER BY id DESC LIMIT 1`
+}
+
+// guardPassSQL picks the pass of a call with n keys that ends first; its
+// giver and the time now follow the call's arguments.
+func guardPassSQL(n int) string {
+	return `SELECT id FROM watchman_items WHERE ` + guardCallSQL(n) + `
+		AND pass_by = ? AND pass_used_at IS NULL AND pass_until > ? ORDER BY pass_until, id LIMIT 1`
+}
+
+// newestGuardState reads the newest item of a call (args: the session, then
+// the keys): open, or refused within GuardPassFor; the zero state for
+// anything else.
+func (db *DB) newestGuardState(args []any, now time.Time) (GuardState, error) {
+	var id int64
+	var state, outcome, choice, reason, errText string
+	var decided sql.NullString
+	err := db.QueryRow(guardNewestSQL(len(args)-1), args...).Scan(&id, &state, &outcome, &choice, &reason, &errText, &decided)
+	if errors.Is(err, sql.ErrNoRows) {
+		return GuardState{}, nil
+	}
+	if err != nil {
+		return GuardState{}, err
+	}
+	if state != "done" {
+		return GuardState{Open: id}, nil
+	}
+	at, err := wmParseNullTime(decided)
+	if err != nil {
+		return GuardState{}, err
+	}
+	if outcome != "answered" || choice != guardDeny || at == nil || !now.Before(at.Add(GuardPassFor)) {
+		return GuardState{}, nil
+	}
+	if errText != "" {
+		reason = cmp.Or(reason, GuardNotChecked)
+	}
+	return GuardState{Refused: cmp.Or(reason, GuardRefusedNoWhy)}, nil
+}
+
+// QueueGuardCheck queues the call for Watchman. While the same call of the
+// session is still being checked its item is returned, inserted false.
+// ErrTooManyChecks past the session's limits, with nothing stored.
+func (db *DB) QueueGuardCheck(c GuardCall, now time.Time) (id int64, inserted bool, err error) {
+	if c.Key == "" {
+		return 0, false, errors.New("queueing a guard check: the call has no key")
+	}
+	err = db.WithTx(func(tx *sql.Tx) error {
+		err := tx.QueryRow(`SELECT id FROM watchman_items WHERE session_id = ? AND guard_key = ? AND kind = 'guard' AND state != 'done'`,
+			c.SessionID, c.Key).Scan(&id)
+		if err == nil || !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		var open, recent int
+		if err := tx.QueryRow(`SELECT COALESCE(SUM(state != 'done'), 0), COALESCE(SUM(created_at > ?), 0)
+			FROM watchman_items WHERE session_id = ? AND `+guardIsCheckClause, wmTime(now.Add(-time.Hour)), c.SessionID).Scan(&open, &recent); err != nil {
+			return err
+		}
+		if open >= guardChecksOpen || recent >= guardChecksAnHour {
+			return ErrTooManyChecks
+		}
+		id, err = insertGuardItem(tx, WatchmanItem{State: "queued", GuardText: c.Text}.ofCall(c), now)
+		inserted = err == nil
+		return err
+	})
+	if err != nil {
+		return 0, false, fmt.Errorf("queueing a guard check of session %d: %w", c.SessionID, err)
+	}
+	return id, inserted, nil
+}
+
+// CloseStaleGuardChecks closes superseded, and empties of its text, every open
+// check whose session finished, is being deleted or is gone: nobody waits for
+// the answer (daemon upkeep, every cycle). A live lease is left to its worker.
+// A check of a living session stays, also of one taken back: it is answered
+// when the session is handed over again (WATCHMAN-04).
+func (db *DB) CloseStaleGuardChecks(now time.Time) (int64, error) {
+	res, err := db.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'superseded', error = '', guard_text = '', decided_at = ?1, lease_until = NULL
+		WHERE kind = 'guard' AND (state = 'queued' OR (state = 'deciding' AND lease_until < ?1))
+		  AND NOT `+watchmanSessionLiveSQL, wmTime(now))
+	if err != nil {
+		return 0, fmt.Errorf("closing guard checks of ended sessions: %w", err)
+	}
+	return res.RowsAffected()
+}
+
+// RecordGuardRewrite journals a call sent back to the agent to rewrite: done
+// at once, without its text.
+func (db *DB) RecordGuardRewrite(c GuardCall, now time.Time) error {
+	if _, err := insertGuardItem(db, WatchmanItem{State: "done", Outcome: "answered", Choice: GuardRewrite}.ofCall(c), now); err != nil {
+		return fmt.Errorf("journalling a guard rewrite of session %d: %w", c.SessionID, err)
+	}
+	return nil
+}
+
+// ParkWatchmanGuard journals one stop of the guard hook that is the owner's
+// (kind guard) as a finished parked item, for Waiting for you on the night it
+// happened (created_at = decided_at = at). Each denial is its own row.
+// it.Question is the denial's line, it.ParkReason names the limit; GuardKey,
+// GuardText (redacted; kept until a pass is used), GuardBranch, MergePR and
+// PushRefs are stored as given.
+func (db *DB) ParkWatchmanGuard(it WatchmanItem, at time.Time) error { return parkGuard(db, it, at) }
+
+// ParkWatchmanGuardTx is ParkWatchmanGuard inside tx.
+func (db *DB) ParkWatchmanGuardTx(tx *sql.Tx, it WatchmanItem, at time.Time) error {
+	return parkGuard(tx, it, at)
+}
+
+func parkGuard(ex sqlExecer, it WatchmanItem, at time.Time) error {
+	it.State, it.Outcome, it.Choice = "done", "parked", ""
+	if _, err := insertGuardItem(ex, it, at); err != nil {
+		return fmt.Errorf("journalling the watchman guard denial of session %d: %w", it.SessionID, err)
+	}
+	return nil
+}
+
+// ofCall is it with the call's ids, key, branch, question and limit.
+func (it WatchmanItem) ofCall(c GuardCall) WatchmanItem {
+	it.WorkbenchID, it.SessionID, it.TargetID = c.WorkbenchID, c.SessionID, c.TargetID
+	it.GuardKey, it.GuardBranch, it.Question, it.ParkReason = c.Key, c.Branch, c.Question, c.Limit
+	return it
+}
+
+// insertGuardItem inserts a guard item as it stands at at: ref_kind 'guard'
+// with ref_id the next number after the guard items before it, taken in the
+// same statement (00205). It always has a session: a NULL one would escape
+// the unique index of open checks.
+func insertGuardItem(ex interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}, it WatchmanItem, at time.Time) (int64, error) {
+	if it.SessionID == 0 {
+		return 0, errors.New("a guard item needs a session")
+	}
+	mergePR := ""
+	if it.MergePR != nil {
+		raw, err := json.Marshal(it.MergePR)
+		if err != nil {
+			return 0, err
+		}
+		mergePR = string(raw)
+	}
+	q := []rune(it.Question)
+	if len(q) > watchmanQuestionMax {
+		q = q[:watchmanQuestionMax]
+	}
+	var decided any
+	if it.State == "done" {
+		decided = wmTime(at)
+	}
+	res, err := ex.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, outcome,
+			choice, question, park_reason, guard_key, guard_text, guard_branch, merge_pr, push_refs, created_at, decided_at)
+		SELECT ?, ?, ?, 'guard', 'guard', COALESCE(MAX(ref_id), 0) + 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+		FROM watchman_items WHERE ref_kind = 'guard'`,
+		it.WorkbenchID, it.SessionID, wmNullID(it.TargetID), it.State, it.Outcome, it.Choice, string(q), it.ParkReason,
+		it.GuardKey, it.GuardText, it.GuardBranch, mergePR, it.PushRefs, wmTime(at), decided)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// AnswerGuardCheckTx stores Watchman's answer to check id inside tx, under
+// the lease the caller holds (false: the lease is stale or the item is gone,
+// nothing written): answered allow with a pass for GuardPassFor from now, or
+// deny, with o.Error set when it could not be checked. o's Outcome, Choice
+// and DecidedAt are the answer's; the limit stays in park_reason and the
+// call's text is emptied.
+func (db *DB) AnswerGuardCheckTx(tx *sql.Tx, id int64, lease time.Time, allow bool, o WatchmanOutcome, now time.Time) (bool, error) {
+	if allow && o.Error != "" {
+		return false, fmt.Errorf("answering guard check %d: a check that failed is never an allow: %s", id, o.Error)
+	}
+	var kind, limit string
+	switch err := tx.QueryRow(`SELECT kind, park_reason FROM watchman_items WHERE id = ?`, id).Scan(&kind, &limit); {
+	case errors.Is(err, sql.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("reading guard check %d: %w", id, err)
+	case kind != "guard":
+		return false, fmt.Errorf("answering guard check %d: the item is of kind %s", id, kind)
+	}
+	o.Outcome, o.Choice, o.ParkReason, o.DecidedAt = "answered", guardDeny, limit, now
+	var until any
+	by := ""
+	if allow {
+		o.Choice, by, until = guardAllow, GuardByWatchman, wmTime(now.Add(GuardPassFor))
+	}
+	ok, err := db.FinishWatchmanItemTx(tx, id, lease, o)
+	if err != nil || !ok {
+		return false, err
+	}
+	if _, err := tx.Exec(`UPDATE watchman_items SET guard_text = '', pass_by = ?, pass_until = ? WHERE id = ?`, by, until, id); err != nil {
+		return false, fmt.Errorf("storing the answer of guard check %d: %w", id, err)
+	}
+	return true, nil
+}
+
+// GuardChecksFailedTx counts sessionID's checks in a row, up to the newest
+// answer, that could not be made: refused with an error, since the last check
+// that worked. Those whose error is except are left out.
+func (db *DB) GuardChecksFailedTx(tx *sql.Tx, sessionID int64, except string) (int, error) {
+	var n int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM watchman_items f
+		WHERE f.session_id = ?1 AND f.kind = 'guard' AND f.outcome = 'answered' AND f.choice = '`+guardDeny+`' AND f.error NOT IN ('', ?2)
+		  AND NOT EXISTS (SELECT 1 FROM watchman_items w WHERE w.session_id = ?1 AND w.kind = 'guard' AND w.outcome = 'answered'
+			AND w.choice IN ('`+guardAllow+`', '`+guardDeny+`') AND w.error = '' AND (w.decided_at, w.id) > (f.decided_at, f.id))`,
+		sessionID, except).Scan(&n); err != nil {
+		return 0, fmt.Errorf("counting the failed guard checks of session %d: %w", sessionID, err)
+	}
+	return n, nil
+}
+
+// GuardAnswer is Watchman's answer to a check whose line did not reach the
+// agent for sure. Question is the item's, "<limit> — <tool>: <call>": the
+// call's text went with the answer. PassUntil is zero for a refusal.
+type GuardAnswer struct {
+	ID               int64
+	Allow            bool
+	Question, Reason string
+	PassUntil        time.Time
+}
+
+// UntoldGuardAnswers lists, oldest first, sessionID's answers to checks with
+// no line known to be typed (NoteWatchmanItemDelivery) that the agent may
+// still wait for: not one with a newer item of the same call, a used pass,
+// or a pass that ran out after it was given again (MoveGuardPass).
+func (db *DB) UntoldGuardAnswers(sessionID int64, now time.Time) ([]GuardAnswer, error) {
+	rows, err := db.Query(`SELECT id, choice, question, rationale, pass_until, decided_at FROM watchman_items i
+		WHERE session_id = ? AND state = 'done' AND kind = 'guard' AND outcome = 'answered' AND choice IN ('`+guardAllow+`', '`+guardDeny+`')
+		  AND delivery NOT IN ('submitted', 'typed') AND pass_used_at IS NULL
+		  AND NOT EXISTS (SELECT 1 FROM watchman_items n WHERE n.session_id = i.session_id AND n.guard_key = i.guard_key
+			AND n.kind = 'guard' AND n.id > i.id)
+		ORDER BY id`, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("reading the untold guard answers of session %d: %w", sessionID, err)
+	}
+	defer rows.Close()
+	var out []GuardAnswer
+	for rows.Next() {
+		var a GuardAnswer
+		var choice string
+		var until, decided sql.NullString
+		if err := rows.Scan(&a.ID, &choice, &a.Question, &a.Reason, &until, &decided); err != nil {
+			return nil, fmt.Errorf("reading an untold guard answer of session %d: %w", sessionID, err)
+		}
+		if a.Allow = choice == guardAllow; a.Allow {
+			end, err := wmParseNullTime(until)
+			if err != nil {
+				return nil, err
+			}
+			at, err := wmParseNullTime(decided)
+			if err != nil {
+				return nil, err
+			}
+			if end == nil || at == nil {
+				continue // no pass: nothing to announce
+			}
+			if !end.After(now) && end.After(at.Add(GuardPassFor)) {
+				continue // given again once, and ran out again
+			}
+			a.PassUntil = *end
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// MoveGuardPass changes the end of Watchman's pass on item id to the time to,
+// while it is still from; false when it was used or moved meanwhile.
+func (db *DB) MoveGuardPass(id int64, from, to time.Time) (bool, error) {
+	res, err := db.Exec(`UPDATE watchman_items SET pass_until = ? WHERE id = ? AND kind = 'guard' AND pass_by = '`+GuardByWatchman+`'
+		AND pass_used_at IS NULL AND pass_until = ?`, wmTime(to), id, wmTime(from))
+	if err != nil {
+		return false, fmt.Errorf("moving the end of guard pass %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}

@@ -49,8 +49,8 @@ type SessionCaps struct {
 	// Analytics: the session's transcript is imported into agent analytics
 	// (AGENTLOG-01..07).
 	Analytics bool `json:"analytics"`
-	// LaunchHooks: the whole hook set arrives with the launch flags, the same
-	// lines in every folder, and a hook finds its row (and workbench) through
+	// LaunchHooks: the whole hook set arrives with the launch (its flags, or
+	// the session's own plugin), the same in every folder, and a hook finds its row (and workbench) through
 	// WATCHTOWER_TERMINAL_SESSION_ID (`--agent <kind>`); otherwise the hooks
 	// are installed into the folder and name the workbench (`--workbench N`).
 	LaunchHooks bool `json:"launch_hooks"`
@@ -75,7 +75,24 @@ type SessionCaps struct {
 	// scratchpad, <TMPDIR>/claude-<uid>/<slug>/<session uuid>/ (§2b).
 	// Claude Code's; Codex has neither.
 	ClaudeSessionFiles bool `json:"claude_session_files"`
+	// Wake: a direct message may resume a stopped session of this agent (agent
+	// bus, spec 2026-12-13-agent-bus-design). Claude Code's; Codex is not woken
+	// in v1.
+	Wake bool `json:"wake"`
+	// NativeRoute: the channel of its own through which the agent takes a
+	// line, past the terminal prompt (spec
+	// 2026-12-21-native-session-delivery): RouteMessagingSocket,
+	// RouteAppServer, or "" for an agent that has none.
+	NativeRoute string `json:"native_route"`
 }
+
+// The kinds of SessionCaps.NativeRoute. The values are stored in
+// agent_capabilities.json and sent to a running session host, so they keep
+// the names of the agents that brought them.
+const (
+	RouteMessagingSocket = "claude_socket"   // Claude Code's messaging socket
+	RouteAppServer       = "codex_appserver" // the app server a Codex run is attached to
+)
 
 // TakesLineWhileWorking reports whether a line may go into the session while
 // its agent works. Mid-turn input alone is not enough: every dialog that can
@@ -117,6 +134,20 @@ func (c SessionCaps) Phone() PhoneCaps {
 }
 
 // RolloutWatch reports that a failed or interrupted turn is read from the
-// agent's transcript, not a hook (failure_signal "pull"): the session host's
-// watch, or the app's bridge probe (spec 2026-11-05 §3.5, G5).
-func (c SessionCaps) RolloutWatch() bool { return c.FailureSignal == SignalPull }
+// agent's transcript, not a hook (failure_signal or interrupt_signal
+// "pull"): the session host's watch, or the app's bridge probe (spec
+// 2026-11-05 §3.5, G5). An agent that pulls only its interrupts (Copilot:
+// Esc fires no hook) is watched too, or nothing would ever read them.
+func (c SessionCaps) RolloutWatch() bool {
+	return c.FailureSignal == SignalPull || c.InterruptSignal == SignalPull
+}
+
+// PullEndsApproval reports that a pulled interrupt also ends an `approval`
+// row: the agent pulls its interrupts but not its failures (Copilot: Esc
+// in a permission dialog fires no hook, only the transcript's abort), so
+// the pull is the only writer that can move such a row. An agent that
+// pulls its failures too (Codex) keeps an approval until its watch
+// corroborates a failed turn (checkFailedApproval).
+func (c SessionCaps) PullEndsApproval() bool {
+	return c.InterruptSignal == SignalPull && c.FailureSignal != SignalPull
+}

@@ -1,0 +1,1 @@
+{"ok":false,"error":"daemon_running","message":"Watchtower's background sync is running. Stop it (watchtower sync stop) and try again."}

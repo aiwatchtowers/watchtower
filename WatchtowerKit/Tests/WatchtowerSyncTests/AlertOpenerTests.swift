@@ -178,6 +178,49 @@ final class AlertOpenerTests: XCTestCase {
         XCTAssertNil(AlertOpener(material: try material()).open(wireName: wire.recordName, envelope: wire.payload))
     }
 
+    /// A notice the hub pushes (`WorkAlertFields` of a notice, RelayCoder's sorted snake_case keys) opens with its kind,
+    /// category and deeplink.
+    func testNoticePayloadDecodes() async throws {
+        let json = """
+            {"body":"Starts in 5 minutes","category":"meetings","deeplink":"tab:calendar","event":"notice",\
+            "key":"ntc-meeting-1","kind_id":"meeting.reminder","quick":false,"title":"Acme sync","workbench_id":0,\
+            "workbench_name":""}
+            """
+        let wire = try await seal(CloudRecord(
+            recordName: SliceKind.askAlert.recordName(id: "ntc-meeting-1"), zone: .data, kind: SliceKind.askAlert.rawValue,
+            modifiedAt: stamp, payload: Data(json.utf8)))
+        let payload = try AlertOpener(material: try material()).payload(wireName: wire.recordName, envelope: wire.payload)
+        XCTAssertEqual(payload, WorkAlertPayload(
+            event: .notice, key: "ntc-meeting-1", workbenchID: 0, workbenchName: "", sessionID: nil, askID: nil,
+            requestID: nil, title: "Acme sync", body: "Starts in 5 minutes", quick: false, kindID: "meeting.reminder",
+            category: "meetings", deeplink: "tab:calendar"))
+        // The encoder writes the hub's keys back.
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: JSONEncoder().encode(payload)) as? [String: Any])
+        XCTAssertEqual(object["kind_id"] as? String, "meeting.reminder")
+        XCTAssertEqual(object["category"] as? String, "meetings")
+        XCTAssertEqual(object["deeplink"] as? String, "tab:calendar")
+    }
+
+    /// An agent alert from a hub before the notifications module has no `kind_id`, `category` or `deeplink`: it still
+    /// opens, with all three nil.
+    func testOldPayloadWithoutKindIDStillDecodes() async throws {
+        let wire = try await seal(alertRecord())
+        let payload = try AlertOpener(material: try material()).payload(wireName: wire.recordName, envelope: wire.payload)
+        XCTAssertEqual(payload, expected)
+        XCTAssertNil(payload.kindID)
+        XCTAssertNil(payload.category)
+        XCTAssertNil(payload.deeplink)
+    }
+
+    /// An event this build does not know does not open: the extension shows the generic text.
+    func testAnUnknownEventDoesNotOpen() async throws {
+        let json = #"{"body":"B","event":"something_new","key":"x-1","quick":false,"title":"T","workbench_id":0,"workbench_name":""}"#
+        let wire = try await seal(CloudRecord(
+            recordName: SliceKind.askAlert.recordName(id: "x-1"), zone: .data, kind: SliceKind.askAlert.rawValue,
+            modifiedAt: stamp, payload: Data(json.utf8)))
+        XCTAssertNil(AlertOpener(material: try material()).open(wireName: wire.recordName, envelope: wire.payload))
+    }
+
     func testKeyFormats() {
         XCTAssertEqual(WorkAlertKey.ask(42), "ask-42")
         XCTAssertEqual(WorkAlertKey.permission(5), "perm-5")

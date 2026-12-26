@@ -54,6 +54,10 @@ const (
 	CodeReplyWaiting RefusalCode = "reply_waiting"
 	CodeNotPermitted RefusalCode = "not_permitted"
 	CodeUnsupported  RefusalCode = "unsupported"
+	// CodeNotHolder: a write of journalled data reached a host of an
+	// always-on hub link that does not hold the writer lease (AOH spec P1);
+	// nothing was written, and the phone resends it to the holder.
+	CodeNotHolder RefusalCode = "not_holder"
 )
 
 // EnumValues lists every RefusalCode (the generator's enum convention).
@@ -61,6 +65,7 @@ func (RefusalCode) EnumValues() []string {
 	return []string{
 		string(CodeNotFound), string(CodeChanged), string(CodeArgsChanged),
 		string(CodeReplyWaiting), string(CodeNotPermitted), string(CodeUnsupported),
+		string(CodeNotHolder),
 	}
 }
 
@@ -75,4 +80,7 @@ type Refusal struct {
 // the client makes once per press and keeps across its retries.
 type WriteParams struct {
 	RequestID string `json:"request_id"`
+	// PressID is the phone's id of the owner's tap; the same on every send of
+	// it (shared press key, spec 2026-12-22).
+	PressID string `json:"press_id,omitempty"`
 }

@@ -94,6 +94,26 @@
   ],
   "hints": [
     {
+      "id": "H6",
+      "finding": "Session 11111111 cost $15.00 with a 5% cache read share; its context was expensive",
+      "action": "Start a new session per task, or /clear between tasks; long sessions re-read their whole context.",
+      "fix": {
+        "kind": "open_session",
+        "ref": "11111111-aaaa-bbbb-cccc-000000000001"
+      },
+      "estimate_ms": 0,
+      "estimate_usd": 15,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "session",
+          "ref": "11111111-aaaa-bbbb-cccc-000000000001",
+          "label": "$15.00"
+        }
+      ],
+      "more_evidence": 0
+    },
+    {
       "id": "H4",
       "finding": "Waiting for you took over 30% of active time in 1 session and 2 tasks, 30m 0s in all",
       "action": "Answer asks sooner: turn on ask notifications on the Mac or the phone, or let agents use Quick asks.",
@@ -146,26 +166,6 @@
       "more_evidence": 0,
       "signal": "repeat_runs",
       "value": 2
-    },
-    {
-      "id": "H6",
-      "finding": "Session 11111111 cost $15.00 with a 5% cache read share; its context was expensive",
-      "action": "Start a new session per task, or /clear between tasks; long sessions re-read their whole context.",
-      "fix": {
-        "kind": "open_session",
-        "ref": "11111111-aaaa-bbbb-cccc-000000000001"
-      },
-      "estimate_ms": 0,
-      "estimate_usd": 15,
-      "estimate_tokens": 0,
-      "evidence": [
-        {
-          "kind": "session",
-          "ref": "11111111-aaaa-bbbb-cccc-000000000001",
-          "label": "$15.00"
-        }
-      ],
-      "more_evidence": 0
     }
   ],
   "context": {
@@ -181,27 +181,32 @@
         {
           "part": "mcp",
           "tokens": 47,
-          "share": 0.3333333333333333
+          "share": 0.3333333333333333,
+          "cost_usd": 1.052220643939394
         },
         {
           "part": "skills",
           "tokens": 37,
-          "share": 0.26666666666666666
+          "share": 0.26666666666666666,
+          "cost_usd": 1.1138219696969696
         },
         {
           "part": "instructions",
           "tokens": 28,
-          "share": 0.2
+          "share": 0.2,
+          "cost_usd": 0.8353664772727272
         },
         {
           "part": "tools",
           "tokens": 19,
-          "share": 0.13333333333333333
+          "share": 0.13333333333333333,
+          "cost_usd": 0.027933712121212127
         },
         {
           "part": "system",
           "tokens": 9,
-          "share": 0.06666666666666667
+          "share": 0.06666666666666667,
+          "cost_usd": 0.013966856060606063
         }
       ]
     },
@@ -211,27 +216,32 @@
         {
           "part": "mcp",
           "tokens": 47,
-          "share": 0.3333333333333333
+          "share": 0.3333333333333333,
+          "cost_usd": 0.30056818181818185
         },
         {
           "part": "skills",
           "tokens": 37,
-          "share": 0.26666666666666666
+          "share": 0.26666666666666666,
+          "cost_usd": 0.3181818181818182
         },
         {
           "part": "instructions",
           "tokens": 28,
-          "share": 0.2
+          "share": 0.2,
+          "cost_usd": 0.23863636363636365
         },
         {
           "part": "tools",
           "tokens": 19,
-          "share": 0.13333333333333333
+          "share": 0.13333333333333333,
+          "cost_usd": 0.007954545454545455
         },
         {
           "part": "system",
           "tokens": 9,
-          "share": 0.06666666666666667
+          "share": 0.06666666666666667,
+          "cost_usd": 0.003977272727272728
         }
       ]
     },
@@ -239,17 +249,20 @@
       {
         "source": "owner",
         "tokens": 5642,
-        "share": 0.9627986348122867
+        "share": 0.9627986348122867,
+        "cost_usd": 0.4328792613636363
       },
       {
         "source": "Read",
         "tokens": 168,
-        "share": 0.028668941979522185
+        "share": 0.028668941979522185,
+        "cost_usd": 0.0008352272727272729
       },
       {
         "source": "model",
         "tokens": 50,
-        "share": 0.008532423208191127
+        "share": 0.008532423208191127,
+        "cost_usd": 0.0002485795454545455
       }
     ],
     "top_sources": [
@@ -431,6 +444,61 @@
     }
   ],
   "tasks_more": 0,
+  "spend": {
+    "categories": {
+      "work": 0.4339630681818181,
+      "instructions": 2.5060066287878793,
+      "tooling": 1.4066212121212123,
+      "output": 11.010551948051946,
+      "not_measured": 0.14285714285714282
+    },
+    "cache_writes": [],
+    "watchtower": {
+      "tools_usd": 0,
+      "brief_usd": 0,
+      "share": 0,
+      "weekly_share": [
+        {
+          "week": "2026-08-17",
+          "share": 0
+        },
+        {
+          "week": "2026-08-24",
+          "share": 0
+        },
+        {
+          "week": "2026-08-31",
+          "share": 0
+        },
+        {
+          "week": "2026-09-07",
+          "share": 0
+        },
+        {
+          "week": "2026-09-14",
+          "share": 0
+        },
+        {
+          "week": "2026-09-21",
+          "share": 0
+        },
+        {
+          "week": "2026-09-28",
+          "share": 0
+        },
+        {
+          "week": "2026-10-05",
+          "share": 0
+        }
+      ],
+      "own_ai": {
+        "usd": 1.25,
+        "agents_all_usd": 15.5,
+        "share": 0.07462686567164178,
+        "since": "2026-10-01"
+      }
+    }
+  },
   "sessions": [
     {
       "session_uuid": "22222222-aaaa-bbbb-cccc-000000000002",

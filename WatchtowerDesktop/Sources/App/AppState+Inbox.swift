@@ -17,13 +17,31 @@ extension AppState {
         workbenchesViewModel?.summaries.map(\.project) ?? []
     }
 
+    /// The screens an Inbox card's `watchtower-nav://` link may open: the
+    /// chat's set (`visibleHelpScreenIDs`) plus Settings, whose known links
+    /// `InboxCardLinkPolicy` lists. Chat answers and Markdown keep the
+    /// narrower set, so a Settings link there stays plain text.
+    var inboxCardScreenIDs: Set<String> {
+        visibleHelpScreenIDs.union([InboxCardLinkPolicy.settingsHost])
+    }
+
+    /// Opens Settings on `tab`, scrolled to `anchor` once the tab shows it
+    /// (a tab without the section stays at its top). Writes nothing.
+    func openSettings(_ tab: SettingsTab, anchor: SettingsAnchor?) {
+        settingsTab = tab
+        settingsAnchor = anchor
+        openSettingsWindow?()
+    }
+
     func perform(_ command: InboxCardCommand) async {
         switch command {
         case .openLink(let url):
             // Checked again at press time: a screen link opens only through
-            // `openNavLink`, a web link goes to the system browser.
-            switch InboxCardLinkPolicy.route(url, navScreens: visibleHelpScreenIDs) {
+            // `openNavLink`, a Settings link opens the Settings window, a web
+            // link goes to the system browser.
+            switch InboxCardLinkPolicy.route(url, navScreens: inboxCardScreenIDs) {
             case .screen(let screen): openNavLink(screen)
+            case let .settings(tab, anchor): openSettings(tab, anchor: anchor)
             case .web(let web): NSWorkspace.shared.open(web)
             case nil: break
             }

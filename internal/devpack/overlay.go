@@ -122,7 +122,7 @@ func RerenderSkill(skillsDir, name string, lines []string) (State, error) {
 			return "", err
 		}
 	case StateUnchanged:
-		// Current already; repair the sidecar as installSkill does, so the
+		// Current already; repair the sidecar as InstallSkill does, so the
 		// next overlay change does not read this copy as drift.
 		if err := writeShippedDigest(dir, s.SHA256); err != nil {
 			return "", err

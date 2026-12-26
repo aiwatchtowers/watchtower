@@ -2,7 +2,7 @@ import SwiftUI
 import WatchtowerKit
 
 /// Who approves the design, the spec and the plan: a row per document, Me | Watchman (watchman-checkpoints mockup 5).
-/// The setup card, the Watchman section and the hand-over sheet draw it, and so can the project's setup page; each
+/// The Watchman section on the project's setup page and the hand-over sheet draw it; each
 /// passes its own selection and what a tap does. A nil selection picks no segment: either one is a tap that sets it.
 struct WatchmanReviewRows: View {
     let docs: [WatchmanReviewDoc]

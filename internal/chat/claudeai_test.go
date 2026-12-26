@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -162,4 +163,49 @@ func TestClaudeAIAvailability_PolicyOff(t *testing.T) {
 // warm chat child keeps its shell in the start folder after each Bash call.
 func TestClaudeEnv_KeepsTheStartFolder(t *testing.T) {
 	assert.Contains(t, claudeEnv(ClaudeOptions{}), claude.KeepStartFolderEnv)
+}
+
+// TestClaudeEnv_DropsCDPATH (#2874 T2 review round 1): the gate places a
+// leading "cd sub" in the chat's folder; an inherited CDPATH would send it
+// elsewhere, so the child gets none at all (round 7: unset, not empty).
+func TestClaudeEnv_DropsCDPATH(t *testing.T) {
+	t.Setenv("CDPATH", "/elsewhere")
+	for _, kv := range claudeEnv(ClaudeOptions{Env: []string{"CDPATH=/elsewhere"}}) {
+		assert.False(t, strings.HasPrefix(kv, "CDPATH="), "child env has %q", kv)
+	}
+}
+
+// #2874 review round 5: the chat child gets only absolute PATH entries (a
+// relative one would run a file in the folder a leading cd moved to) and
+// an empty GREP_OPTIONS (BSD grep prepends it to every grep).
+func TestClaudeEnv_AbsolutePATHAndNoGrepOptions(t *testing.T) {
+	claude.SetRichPATHForTest(t, ".:/usr/bin:node_modules/.bin::/bin")
+	for _, v := range claude.GatedChildEnvDrop {
+		t.Setenv(v, "x")
+	}
+	last := func(env []string, key string) string {
+		got := ""
+		for _, kv := range env {
+			if strings.HasPrefix(kv, key+"=") {
+				got = kv
+			}
+		}
+		return got
+	}
+	t.Setenv("GIT_OPTIONAL_LOCKS", "1")
+	env := claudeEnv(ClaudeOptions{Env: []string{"MAGIC=magic", "GIT_OPTIONAL_LOCKS=1"}})
+	assert.Equal(t, "PATH=/usr/bin:/bin", last(env, "PATH"))
+	// Round 9: git status under a Read rule must not refresh .git/index.
+	var locks []string
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "GIT_OPTIONAL_LOCKS=") {
+			locks = append(locks, kv)
+		}
+	}
+	assert.Equal(t, []string{"GIT_OPTIONAL_LOCKS=0"}, locks)
+	// Round 7: unset, not empty — an empty MAGIC makes file find no magic
+	// at all, and POSIXLY_CORRECT set at all changes GNU option parsing.
+	for _, v := range []string{"CDPATH", "GREP_OPTIONS", "MAGIC", "POSIXLY_CORRECT"} {
+		assert.Empty(t, last(env, v), "child env has %s", v)
+	}
 }

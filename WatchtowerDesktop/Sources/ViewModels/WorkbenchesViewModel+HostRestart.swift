@@ -108,11 +108,13 @@ extension WorkbenchesViewModel {
         return .failed(Self.hostRestartDidNotStart)
     }
 
-    /// Whether the row's agent has a conversation to resume: the transcript
-    /// of an agent whose id the app chooses (Claude Code), else the agent's
-    /// own (Codex's rollout at its stored path, else in the login shell's
-    /// home). A shell has nothing to resume and just opens; a kind this build
-    /// does not know runs nothing (A7b).
+    /// Whether the row's agent has a conversation to resume: for an agent
+    /// whose id the app chooses, `TerminalCenter.hasConversation` (its
+    /// transcript, or its valid stored id when it has no transcript to look
+    /// up), else the agent's own (Codex's rollout at its stored path, else in
+    /// the login shell's home). A check that could not look is a failure with
+    /// its reason, never "no conversation". A shell has nothing to resume and
+    /// just opens; a kind this build does not know runs nothing (A7b).
     private func hasConversationToResume(
         _ row: TerminalSession, center: TerminalCenter
     ) async -> Result<Bool, HostRestartCheckFailure> {
@@ -122,8 +124,8 @@ extension WorkbenchesViewModel {
         case let .unsupported(raw):
             return .failure(HostRestartCheckFailure(TerminalSession.Kind.unsupportedMessage(raw)))
         case let .agent(agent):
-            guard !agent.session.caps.appSessionID else { return .success(center.hasTranscript(row)) }
             do {
+                if agent.session.caps.appSessionID { return .success(try center.hasConversation(row)) }
                 if try center.resumesStoredID(row, home: nil) { return .success(true) }
                 guard let home = await resolveAgentHome(agent) else {
                     return .failure(HostRestartCheckFailure(Self.hostRestartHomeUnchecked(agent)))

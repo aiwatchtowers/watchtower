@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"time"
@@ -280,11 +281,18 @@ type automationRunJSON struct {
 	QueuedAt        time.Time  `json:"queued_at"`
 	StartedAt       *time.Time `json:"started_at"`
 	FinishedAt      *time.Time `json:"finished_at"`
+	// Input is the start form's values the run was queued with
+	// (input_json), null when none were given.
+	Input json.RawMessage `json:"input"`
 }
 
 func newAutomationRunsJSON(runs []db.AutomationRun) []automationRunJSON {
 	out := make([]automationRunJSON, 0, len(runs))
 	for _, r := range runs {
+		var input json.RawMessage
+		if r.InputJSON != nil {
+			input = json.RawMessage(*r.InputJSON)
+		}
 		out = append(out, automationRunJSON{
 			ID: r.ID, AutomationID: r.AutomationID, Trigger: r.Trigger, ScheduledFor: r.ScheduledFor,
 			EventCycle: r.EventCycle, RerunOf: r.RerunOf, Status: r.Status, WaitingReason: r.WaitingReason,
@@ -292,6 +300,7 @@ func newAutomationRunsJSON(runs []db.AutomationRun) []automationRunJSON {
 			InputTokens: r.InputTokens, OutputTokens: r.OutputTokens, TokensEstimated: r.TokensEstimated,
 			ReportedCostUSD: r.ReportedCostUSD, ActiveMS: r.ActiveMS, Error: r.Error, ErrorKind: r.ErrorKind,
 			Summary: r.Summary, QueuedAt: r.QueuedAt, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt,
+			Input: input,
 		})
 	}
 	return out

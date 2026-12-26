@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -25,7 +26,8 @@ struct OwnerAskAnswerBar: View {
         let answering = asks.isAnswering(ask.id)
         let actions = OwnerAskPresentation.answerActions(for: ask)
         VStack(alignment: .leading, spacing: 6) {
-            if let error = asks.answerErrors[ask.id] {
+            // A closed ask has nothing to save again (`SpecReviewUnsentComments`).
+            if let error = asks.answerErrors[ask.id], ask.isOpen || !OwnerAsksViewModel.isNotSavedMessage(error) {
                 Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
             // Why the primary button is off; a review's verdict comes with
@@ -44,7 +46,10 @@ struct OwnerAskAnswerBar: View {
             // Dismiss lines up with their buttons, not with the pair.
             HStack(alignment: ask.isOpen && specReview != nil ? .bottom : .center, spacing: Spacing.regular) {
                 if ask.isOpen {
-                    Button("Dismiss") { asks.dismiss(ask) }
+                    Button("Dismiss") {
+                        ComposedText.commit()
+                        asks.dismiss(ask)
+                    }
                         .disabled(answering)
                         .help("Close this ask without answering; the agent goes on without it. Your note goes with it")
                     Spacer()
@@ -70,7 +75,10 @@ struct OwnerAskAnswerBar: View {
 
     @ViewBuilder
     private func answerButton(_ action: OwnerAskPresentation.AnswerAction, enabled: Bool) -> some View {
-        let button = Button(action.label) { asks.press(action, on: ask) }
+        let button = Button(action.label) {
+            ComposedText.commit()
+            asks.press(action, on: ask)
+        }
             .disabled(!enabled)
             // Not a `.keyboardShortcut`: SwiftUI runs one before the
             // focused view, so it would take ⌘↩ from every field of the

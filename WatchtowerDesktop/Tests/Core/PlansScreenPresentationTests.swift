@@ -29,7 +29,7 @@ final class PlansScreenPresentationTests: XCTestCase {
         XCTAssertEqual(PlansScreenCopy.history, "This week")
         XCTAssertEqual(PlansScreenCopy.periodTitle, "Limit window")
         XCTAssertEqual(PlansScreenCopy.otherLimits, "Additional limits")
-        XCTAssertEqual(PlansScreenCopy.breakdown, "Claude usage by surface")
+        XCTAssertEqual(PlansScreenCopy.breakdown(.claude), "Claude usage by surface")
         XCTAssertEqual(PlansScreenCopy.open, "Open Plans")
         XCTAssertEqual(PlansScreenCopy.unavailable, "Usage history is unavailable for this window.")
         XCTAssertEqual(PlansScreenCopy.windowTitle(.weekly), "Weekly usage")
@@ -42,7 +42,8 @@ final class PlansScreenPresentationTests: XCTestCase {
         let weekly = PlanUsageLimit(key: "weekly_all", label: "Weekly", group: "weekly", percent: 42,
                                     resetsAt: now.addingTimeInterval(3600), severity: nil,
                                     projection: PlanUsageProjection(state: "collecting", hitAt: nil, ratePerHour: 0), windowDurationMinutes: 10080)
-        let status = PlanUsageStatus(state: "ok", reason: "", plan: "Max", fetchedAt: now, lastError: "", limits: [weekly], breakdown: [])
+        let status = PlanUsageStatus(state: "ok", reason: "", plan: "Max", fetchedAt: now, lastError: "", limits: [weekly], breakdown: [],
+                                     provider: .claude)
         let screen = PlansScreenPresentation(claude: status, codex: nil, now: now)
         XCTAssertEqual(screen.providers[0].selected(.weekly)?.key, weekly.key)
         XCTAssertNil(screen.providers[0].selected(.session))
@@ -53,7 +54,7 @@ final class PlansScreenPresentationTests: XCTestCase {
                                      resetsAt: now.addingTimeInterval(3600), severity: nil,
                                      projection: PlanUsageProjection(state: "collecting", hitAt: nil, ratePerHour: 0), windowDurationMinutes: 300)
         let swapped = PlanUsageStatus(state: "ok", reason: "", plan: "", fetchedAt: now, lastError: "",
-                                      limits: [weekly, session], breakdown: [])
+                                      limits: [weekly, session], breakdown: [], provider: .claude)
         let selected = PlansScreenPresentation(claude: swapped, codex: nil, now: now).providers[0]
         XCTAssertEqual(selected.selected(.session)?.key, "reversed:secondary")
         XCTAssertEqual(selected.selected(.weekly)?.key, "weekly_all")
@@ -63,7 +64,8 @@ final class PlansScreenPresentationTests: XCTestCase {
         let broken = PlanUsageLimit(key: "bad", label: "Bad", group: "weekly", percent: 42,
                                     resetsAt: now.addingTimeInterval(3600), severity: nil,
                                     projection: PlanUsageProjection(state: "unknown", hitAt: nil, ratePerHour: 0), windowDurationMinutes: 10080)
-        let corrupt = PlanUsageStatus(state: "ok", reason: "", plan: "", fetchedAt: now, lastError: "", limits: [broken], breakdown: [])
+        let corrupt = PlanUsageStatus(state: "ok", reason: "", plan: "", fetchedAt: now, lastError: "", limits: [broken], breakdown: [],
+                                      provider: .claude)
         let screen = PlansScreenPresentation(claude: corrupt, codex: nil, now: now)
         XCTAssertEqual(screen.providers[0].presentation.summary, "Couldn't read saved limits. Retry to reload.")
         XCTAssertEqual(screen.providers[1].presentation.summary, "No Codex plan data yet. Refresh to load limits.")
@@ -84,7 +86,7 @@ final class PlansScreenPresentationTests: XCTestCase {
                                      projection: PlanUsageProjection(state: "collecting", hitAt: nil, ratePerHour: 0), windowDurationMinutes: 300)
         func screen(_ breakdown: [PlanUsageBreakdownRow]) -> PlansScreenPresentation {
             PlansScreenPresentation(claude: PlanUsageStatus(state: "ok", reason: "", plan: "max", fetchedAt: now, lastError: "",
-                                                            limits: [weekly, session], breakdown: breakdown),
+                                                            limits: [weekly, session], breakdown: breakdown, provider: .claude),
                                     codex: nil, now: now)
         }
         let rows = screen([PlanUsageBreakdownRow(key: "code", label: "Claude Code", percent: 82),

@@ -38,9 +38,9 @@ type OwnerTurnsFunc func(ctx context.Context, sess *db.TerminalSession) (turns [
 type recordDecisionArgs struct {
 	Decision   string `json:"decision" jsonschema:"what you chose, one line, at most 200 characters"`
 	Why        string `json:"why,omitempty" jsonschema:"why, at most 300 characters"`
-	IfWrong    string `json:"if_wrong,omitempty" jsonschema:"what happens or what to redo if this turns out wrong, at most 300 characters"`
+	IfWrong    string `json:"if_wrong,omitempty" jsonschema:"what happens or what to redo if it is wrong, at most 300 characters"`
 	AskID      int64  `json:"ask_id,omitempty" jsonschema:"an answered ask of this session that settled it"`
-	OwnerQuote string `json:"owner_quote,omitempty" jsonschema:"the owner's words in this session's terminal that settled it, copied exactly (3 or more words, or a whole short message); at most 300 characters"`
+	OwnerQuote string `json:"owner_quote,omitempty" jsonschema:"the owner's words in this session's terminal that settled it, copied exactly (3+ words or a whole short message), at most 300 characters"`
 	TargetID   int64  `json:"target_id,omitempty" jsonschema:"the workbench target it concerns (default: the session's target)"`
 	Reason     string `json:"reason" jsonschema:"one sentence: why you record it"`
 }
@@ -85,10 +85,8 @@ func validateDecisionArgs(a recordDecisionArgs) error {
 func NewRecordDecision(sessionEnv func() string, ownerTurns OwnerTurnsFunc) *Tool {
 	return &Tool{
 		Name: "record_decision",
-		Description: "Record a decision of this session the owner did not spell out — a trade-off, a deferral, a " +
-			"scope cut, a default — one line with why and what happens if it is wrong. After an answered ask, " +
-			"name it in ask_id; when the owner settled it in the terminal, pass their words as owner_quote. " +
-			"Recording the same decision again returns the existing one. Applied immediately.",
+		Description: "Record a decision of this session the owner did not spell out, with why and what if it is " +
+			"wrong. Recording the same decision again returns the existing one. Applied immediately.",
 		InputSchema: mustSchema[recordDecisionArgs]("record_decision"),
 		Access:      AccessWrite,
 		Surfaces:    sessionToolSurfaces,

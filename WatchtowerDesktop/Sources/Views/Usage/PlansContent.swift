@@ -132,16 +132,22 @@ struct PlansContent: View {
                     }
                 }
             }
-            if let claude = model.providers.first(where: { $0.id.subscription.suppliesSurfaceBreakdown }),
-               let rows = claude.status?.breakdown, !rows.isEmpty, !claude.presentation.limits.isEmpty {
+            ForEach(model.providers.filter(Self.showsSurfaceBreakdown)) { source in
                 VStack(alignment: .leading, spacing: Spacing.medium) {
-                    Text(PlansScreenCopy.breakdown).font(.headline)
-                    ForEach(rows) { row in
+                    Text(PlansScreenCopy.breakdown(source.id)).font(.headline)
+                    ForEach(source.status?.breakdown ?? []) { row in
                         HStack { Text(row.label); Spacer(); Text(PlanUsagePresentation.percentText(row.percent)).monospacedDigit() }
                             .font(.caption)
                     }
                 }
             }
         }.padding(Spacing.page).card()
+    }
+
+    /// Every provider whose row supplies a surface breakdown and that has one
+    /// to show, beside its limits.
+    private static func showsSurfaceBreakdown(_ provider: PlansScreenProvider) -> Bool {
+        provider.id.subscription.suppliesSurfaceBreakdown && !(provider.status?.breakdown ?? []).isEmpty
+            && !provider.presentation.limits.isEmpty
     }
 }

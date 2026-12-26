@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/config"
 	"watchtower/internal/connectplay"
 	"watchtower/internal/connectwire"
@@ -54,14 +55,21 @@ func resetMCPFlags(t *testing.T) {
 	t.Helper()
 	chat, project, chatProject, agent := mcpFlagChat, mcpFlagWorkbench, mcpFlagChatProject, mcpFlagAgent
 	surface, run, runTools, ready := mcpFlagSurface, mcpFlagAutomationRun, mcpFlagAutomationTools, mcpFlagAutomationReadyFile
-	chatWorkbench := mcpFlagChatWorkbench
+	handshake := mcpFlagReadyFile
+	chatWorkbench, chatBrowser, targets := mcpFlagChatWorkbench, mcpFlagChatBrowser, mcpFlagTargets
+	conv, turn, turnFile, ctxType, ctxID := mcpFlagConversation, mcpFlagTurn, mcpFlagTurnFile, mcpFlagContextType, mcpFlagContextID
 	t.Cleanup(func() {
 		mcpFlagChat, mcpFlagWorkbench, mcpFlagChatProject, mcpFlagAgent = chat, project, chatProject, agent
 		mcpFlagSurface, mcpFlagAutomationRun, mcpFlagAutomationTools, mcpFlagAutomationReadyFile = surface, run, runTools, ready
-		mcpFlagChatWorkbench = chatWorkbench
+		mcpFlagReadyFile = handshake
+		mcpFlagChatWorkbench, mcpFlagChatBrowser, mcpFlagTargets = chatWorkbench, chatBrowser, targets
+		mcpFlagConversation, mcpFlagTurn, mcpFlagTurnFile, mcpFlagContextType, mcpFlagContextID = conv, turn, turnFile, ctxType, ctxID
 	})
 	mcpFlagChat, mcpFlagWorkbench, mcpFlagChatProject, mcpFlagAgent, mcpFlagChatWorkbench = false, 0, 0, "", 0
 	mcpFlagSurface, mcpFlagAutomationRun, mcpFlagAutomationTools, mcpFlagAutomationReadyFile = "main", 0, nil, ""
+	mcpFlagReadyFile = ""
+	mcpFlagChatBrowser, mcpFlagTargets = false, false
+	mcpFlagConversation, mcpFlagTurn, mcpFlagTurnFile, mcpFlagContextType, mcpFlagContextID = 0, "", "", "", ""
 }
 
 func openMCPTestDB(t *testing.T) *db.DB {
@@ -245,7 +253,7 @@ func TestMCPWorkbenchMode_AgentFlagLabelsComments(t *testing.T) {
 	for _, bad := range []string{"shell", "Codex", "gemini"} {
 		mcpFlagAgent = bad
 		_, err = mcpModeOptions(cfg, database, "", nil)
-		assert.ErrorContains(t, err, "--agent must be claude or codex", bad)
+		assert.ErrorContains(t, err, "--agent must be "+agentkind.Choices("or"), bad)
 	}
 
 	mcpFlagAgent = "codex"
@@ -289,6 +297,21 @@ func TestMCPChatMode_RefusesAutomationRunContext(t *testing.T) {
 	require.NoError(t, err, "an ordinary chat context still starts")
 }
 
+// Only `mcp --targets` binds the mcp_targets context: a chat-mode server
+// started with it is refused, so a chat's write proposals never join one
+// agent's Approve all group (AGENT-08).
+func TestAgent08_MCPChatModeRefusesTargetsContext(t *testing.T) {
+	resetMCPFlags(t)
+	ctxType, ctxID, surface := mcpFlagContextType, mcpFlagContextID, mcpFlagSurface
+	t.Cleanup(func() { mcpFlagContextType, mcpFlagContextID, mcpFlagSurface = ctxType, ctxID, surface })
+	database := openMCPTestDB(t)
+	mcpFlagChat, mcpFlagSurface = true, "main"
+	mcpFlagContextType = tools.TargetsContextType
+	mcpFlagContextID = "11111111-2222-3333-4444-555555555555"
+	_, err := mcpModeOptions(&config.Config{ActiveWorkspace: "test-ws"}, database, "t1", nil)
+	require.ErrorContains(t, err, "reserved for `watchtower mcp --targets`")
+}
+
 // resetMCPChatBindingFlags restores the chat binding flags a test parses.
 func resetMCPChatBindingFlags(t *testing.T) {
 	t.Helper()
@@ -327,7 +350,7 @@ func TestMCP_SurfaceFlagRejectsUnknown(t *testing.T) {
 	for _, surface := range []string{"x", "automation_edit", "nope", "tuning", "tuning_chat"} {
 		mcpFlagSurface = surface
 		_, err := mcpModeOptions(&config.Config{ActiveWorkspace: "test-ws"}, database, "t1", nil)
-		require.ErrorContains(t, err, "--surface must be one of main, target, automation_editor, inbox_tuning, watchman, orchestrator (or automation for an automation run's agent)", surface)
+		require.ErrorContains(t, err, "--surface must be one of main, target, automation_editor, inbox_tuning, watchman (or automation for an automation run's agent)", surface)
 	}
 }
 
@@ -344,9 +367,6 @@ func TestMCPChatOptions_NoChatSurfaceBindsDirectApply(t *testing.T) {
 		}
 		if surface == tools.SurfaceWatchman {
 			mcpFlagConversation, mcpFlagContextType = 7, db.WatchmanGoalContextType
-		}
-		if surface == tools.SurfaceOrchestrator {
-			mcpFlagConversation, mcpFlagContextType = 7, db.OrchestratorContextType
 		}
 		b, err := mcpChatBinding("t1", nil)
 		require.NoError(t, err, surface)
@@ -677,8 +697,8 @@ func TestChatWorkbench_PassedToMCPAndRuntimeB(t *testing.T) {
 // limits, or answer a merge for him (spec 2026-12-08-watchman-settings-design
 // §6): an agent would loosen its own guard. Tools carry no table metadata, so
 // this pins two things: no mounted tool names those tables, and only the owner's
-// paths call their writers. The orchestrator chat's tool (#2731) adds its own
-// file here and must stay off the workbench surface.
+// paths call their writers. The project console's tools went with the console
+// (#3058); its commands.go reads only.
 func TestMCP_NoWatchmanSettingsWrite(t *testing.T) {
 	resetMCPFlags(t)
 	database := openMCPTestDB(t)
@@ -731,10 +751,6 @@ func TestMCP_NoWatchmanSettingsWrite(t *testing.T) {
 		"../internal/db/watchman_project_settings.go":  true,
 		"../internal/hub/actions/handlers/watchman.go": true, // the owner's iPhone hands over, behind the permissions grant (ask #2337)
 		"../internal/hub/slices/sources/registry.go":   true, // reads only: the change map (ask #2343)
-		"../internal/orchestrator/commands.go":         true, // reads only: the change tables (ask #2357)
-		"../internal/orchestrator/tools_handover.go":   true, // the chat's hand_over, after D22 found the choices saved; only in an owner's turn
-		"../internal/orchestrator/tools_setup.go":      true, // the chat's setting and limit edits: toward less control only on the owner's Confirm
-		"../internal/orchestrator/undo.go":             true, // the undo of the chat's own edit, compare-and-set; a loosening one on the owner's Confirm
 		"../internal/watchmanact/owner_limits.go":      true,
 		"../internal/watchmanact/settings_commands.go": true, // tower, behind the permissions grant
 		"../internal/watchmangoal/handover.go":         true, // the hand-over sheet's merge and review choices, only those the project lacks

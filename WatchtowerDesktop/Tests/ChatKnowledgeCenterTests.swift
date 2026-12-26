@@ -128,6 +128,36 @@ final class ChatKnowledgeCenterTests: XCTestCase {
         XCTAssertEqual(try ideas(), [])
     }
 
+    /// The always-on hub holds the writer lease: Go queued the item for it
+    /// (`pending_action`), so the mark says queued, with no Undo and no id.
+    func testItemQueuedForTheHubShowsQueuedWithoutUndo() async throws {
+        let tower = FakeScreenTower()
+        tower.next(.ideasCreateFromChat, .ok(#"{"id":0,"pending_action":3}"#))
+        let center = ChatKnowledgeCenter(dbPool: pool) { tower }
+        await send(center, "decided: ship on Thursdays")
+        XCTAssertEqual(center.mark(for: 11), .queued(kind: "decision"))
+        await center.undo(messageID: 11)
+        XCTAssertEqual(tower.calls(.ideasUndoChat).count, 0, "nothing to undo here yet")
+        let line = ChatKnowledgeMarkLine(mark: .queued(kind: "note"), prefixKind: "note", undo: {}, openInInbox: { _ in })
+        XCTAssertEqual(line.label, "Fact queued for your always-on hub")
+        XCTAssertThrowsError(try line.inspect().find(button: "Undo"))
+
+        // The hub's item came back through the journal: a reopen turns the
+        // mark into `.saved`.
+        let ideaID = try await pool.write { db -> Int64 in
+            try db.execute(sql: """
+                INSERT INTO ideas (kind, title, essence, status, source, chat_born) \
+                VALUES ('decision', 'ship on Thursdays', 'ship on Thursdays', 'active', 'owner', 1)
+                """)
+            let id = db.lastInsertedRowID
+            try db.execute(sql: "INSERT INTO idea_mentions (idea_id, source, ref) VALUES (?, 'chat', 'chat:3:11')",
+                           arguments: [id])
+            return id
+        }
+        await center.loadMark(conversationID: 3, messageID: 11)
+        XCTAssertEqual(center.mark(for: 11), .saved(kind: "decision", ideaID: ideaID))
+    }
+
     func testFailedWriteShowsItsReason() async throws {
         try await pool.write { try $0.execute(sql: "DROP TABLE idea_mentions") }
         let center = knowledge()

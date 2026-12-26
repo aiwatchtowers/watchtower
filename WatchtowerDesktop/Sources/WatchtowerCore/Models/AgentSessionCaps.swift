@@ -24,6 +24,11 @@ package struct AgentSessionCaps: Equatable, Sendable {
     /// a hook: the session host's rollout watch, or the app's bridge probe
     /// for a session the host does not watch (spec §3.5, G5).
     package let rolloutWatch: Bool
+    /// A turn's end read from the transcript also ends an approval state:
+    /// the agent's Esc in a permission dialog raises no hook (Go
+    /// `SessionCaps.PullEndsApproval`), so a session that needs approval is
+    /// checked like a working one.
+    package let pullEndsApproval: Bool
     /// The hook set and the MCP server arrive with the agent's launch flags,
     /// which `watchtower workbench launch-args` resolves before each start;
     /// otherwise they are installed into the folder.
@@ -45,6 +50,7 @@ package struct AgentSessionCaps: Equatable, Sendable {
         idleSignal: Bool,
         elicitation: Bool,
         rolloutWatch: Bool = false,
+        pullEndsApproval: Bool = false,
         launchHooks: Bool = false,
         appSessionID: Bool = false,
         analyticsContext: Bool = false
@@ -55,6 +61,7 @@ package struct AgentSessionCaps: Equatable, Sendable {
         self.idleSignal = idleSignal
         self.elicitation = elicitation
         self.rolloutWatch = rolloutWatch
+        self.pullEndsApproval = pullEndsApproval
         self.launchHooks = launchHooks
         self.appSessionID = appSessionID
         self.analyticsContext = analyticsContext
@@ -115,13 +122,14 @@ package struct AgentSessionCaps: Equatable, Sendable {
     /// `agent`'s row, from its session adapter.
     package static func of(_ agent: AgentKind) -> Self { agent.session.caps }
 
-    /// Settings → Notifications' line under Workbench notifications (U7):
+    /// The Notifications sidebar screen's caption of the "Session stopped or
+    /// finished" row (U7):
     /// the agents whose sessions never give an idle notice, from the
     /// capability rows; nil when every agent reports an idle prompt.
     package static func idleNoticeCaption(caps: (AgentKind) -> Self = of) -> String? {
         let names = AgentKind.allCases.filter { !caps($0).idleSignal }.map(\.displayName)
         guard !names.isEmpty else { return nil }
-        return "Idle notices are not available for \(names.joined(separator: " and ")) sessions."
+        return "Idle notices are not available for \(AgentKind.nameList(names)) sessions."
     }
 
     /// Agent analytics' caption for the Context and Skills blocks (U4): the
@@ -130,6 +138,6 @@ package struct AgentSessionCaps: Equatable, Sendable {
     package static func contextNotMeasuredCaption(caps: (AgentKind) -> Self = of) -> String? {
         let names = AgentKind.allCases.filter { !caps($0).analyticsContext }.map(\.displayName)
         guard !names.isEmpty else { return nil }
-        return "Not measured for \(names.joined(separator: " and ")) sessions."
+        return "Not measured for \(AgentKind.nameList(names)) sessions."
     }
 }

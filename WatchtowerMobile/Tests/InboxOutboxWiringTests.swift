@@ -28,7 +28,7 @@ final class InboxOutboxWiringTests: XCTestCase {
         // The hub cannot be reached: the press waits in the outbox, busy on the phone.
         await transport.refuse(.unreachable)
         let request = ActRequest(
-            requestID: "req-kill", target: DemoSeed.Inbox.waitingForMe, verb: .ref,
+            requestID: "req-kill", pressID: "press-kill", target: DemoSeed.Inbox.waitingForMe, verb: .ref,
             params: ActParams(refKind: .inboxItem, refID: 301, refVerb: .resolve)
         )
         let center = first.inbox

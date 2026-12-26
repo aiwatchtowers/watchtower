@@ -384,6 +384,32 @@ final class SessionBackgroundProberTests: XCTestCase {
         XCTAssertEqual(runner.invocations, [])
     }
 
+    /// An agent whose Esc in a permission dialog raises no hook
+    /// (`pullEndsApproval`) is checked while it needs approval too, at the
+    /// same pace; not while it waits, and not once its terminal stopped.
+    func testAnApprovalThatOnlyThePullEndsIsChecked() async {
+        let runner = ScriptedProbeRunner(json: ProbeAnswer.ran("not_stale"))
+        let prober = makeProber(runner)
+        let first = started.addingTimeInterval(10)
+        let every = SessionBackgroundProber.codexTurnCheckEvery
+        let approval = codexRow(state: "approval", kind: "copilot")
+
+        pass(prober, [codexRow(state: "waiting", kind: "copilot")], at: first)
+        pass(prober, [approval], at: first, live: [])
+        await settled(prober)
+        XCTAssertEqual(runner.invocations, [])
+
+        pass(prober, [approval], at: first)
+        await settled(prober)
+        XCTAssertEqual(runner.invocations, [["workbench", "session-probe", "--workbench", "7", "--session", "1"]])
+        pass(prober, [approval], at: first.addingTimeInterval(every - 1))
+        await settled(prober)
+        XCTAssertEqual(runner.invocations.count, 1, "not again within the interval")
+        pass(prober, [codexRow(kind: "copilot")], at: first.addingTimeInterval(every))
+        await settled(prober)
+        XCTAssertEqual(runner.invocations.count, 2, "working is checked as Codex is")
+    }
+
     /// A `failed` answer reads the rows again; any other answer, or a check
     /// that cannot run, does not.
     func testCodexFailedTurnAsksForARead() async {

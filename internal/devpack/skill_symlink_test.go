@@ -37,7 +37,7 @@ func treeSnapshot(t *testing.T, root string) map[string]string {
 // skills directory), so a removal through a link would take it.
 func seedOutsideSkill(t *testing.T, dir string) {
 	t.Helper()
-	_, err := installSkill(dir, workbenchSkill())
+	_, err := InstallSkill(dir, workbenchSkill())
 	require.NoError(t, err)
 }
 

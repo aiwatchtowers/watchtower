@@ -1,4 +1,5 @@
 import Foundation
+import WatchtowerCore
 
 /// Ordering of the owner's session switches in a workbench (board #187).
 extension WorkbenchesViewModel {
@@ -124,6 +125,41 @@ extension WorkbenchesViewModel {
         startNotice[projectID] = shown.isEmpty ? nil : shown.map(\.text).joined(separator: " ")
     }
 
+    /// Remembers the sentences (`HookNotice`) a Go start put into its notice,
+    /// so the row's next launch here can replace them (`showLaunchNotice`).
+    func noteHookSentence(of notice: String?, row id: Int64, agent: AgentKind, projectID: Int64) {
+        guard agent.row?.perSessionLaunch == true else { return }
+        let said = notice.map { HookNotice.sentences(in: $0, agent: agent.displayName) } ?? []
+        launchNoticeLines[id] = said.isEmpty ? nil : LaunchNoticeLine(projectID: projectID, sentences: said)
+    }
+
+    /// What the last launch of `row` said (`AgentLaunchArgs.notice`), on
+    /// `startNotice`: of the sentences the row's launch before it left there,
+    /// those it does not say again go, and its own are shown once each. The
+    /// rest of a line, other starts' lines, and a sentence another session of
+    /// the same workbench still says, stay.
+    func showLaunchNotice(_ notice: String?, of row: TerminalSession) {
+        guard let projectID = row.projectID, let agent = row.kind.agent else { return }
+        let old = launchNoticeLines[row.id]?.sentences ?? []
+        var new = notice.map { HookNotice.sentences(in: $0, agent: agent.displayName) } ?? []
+        let other = new.reduce(notice ?? "") { HookNotice.removing($1, from: $0) }
+        if !other.isEmpty { new.append(other) }
+        launchNoticeLines[row.id] = new.isEmpty ? nil : LaunchNoticeLine(projectID: projectID, sentences: new)
+        let said = launchNoticeLines.values.filter { $0.projectID == projectID }.flatMap(\.sentences)
+        let gone = old.filter { !said.contains($0) }
+        if !gone.isEmpty {
+            let kept = shownStartLines(projectID: projectID).compactMap { line -> StartNoticeLine? in
+                let text = gone.filter(line.text.contains).reduce(line.text) { HookNotice.removing($1, from: $0) }
+                return text.isEmpty ? nil : StartNoticeLine(text: text, serial: line.serial, start: line.start)
+            }
+            startNoticeLines[projectID] = kept
+            startNotice[projectID] = kept.isEmpty ? nil : kept.map(\.text).joined(separator: " ")
+        }
+        for sentence in new where !shownStartLines(projectID: projectID).contains(where: { $0.text.contains(sentence) }) {
+            setStartNotice(sentence, projectID: projectID, start: 0, appending: true)
+        }
+    }
+
     /// The lines of the shown start notice: as last written by
     /// `setStartNotice`, or the whole notice as one line, older than any
     /// start, once something else changed it (the panel's dismiss clears it).
@@ -152,6 +188,13 @@ extension WorkbenchesViewModel {
         }
         sessionActionErrors[projectID] = message
     }
+}
+
+/// A session's launch sentences and the workbench whose start notice has them
+/// (`launchNoticeLines`).
+struct LaunchNoticeLine: Equatable {
+    let projectID: Int64
+    let sentences: [String]
 }
 
 /// One line of a workbench's start notice: the start that showed it and

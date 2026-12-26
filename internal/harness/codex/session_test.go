@@ -90,3 +90,12 @@ func TestCodexTranscript_ChildImportFileChecksParentAndSymlinks(t *testing.T) {
 	assert.False(t, ok)
 	assert.Error(t, err)
 }
+
+// The not-found copy names the key the Desktop writes and Go reads first
+// (#2850): the harness's own setup path key, not the legacy codex_path.
+func TestCodexNotFoundMessageNamesThePathKey(t *testing.T) {
+	key := module{}.Presentation().Setup.PathKey
+	require.Equal(t, "agents.codex.path", key)
+	assert.Contains(t, adapter{}.NotFoundMessage(), "set "+key+" in Watchtower's config")
+	assert.NotContains(t, adapter{}.NotFoundMessage(), "codex_path")
+}

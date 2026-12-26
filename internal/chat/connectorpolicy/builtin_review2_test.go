@@ -41,7 +41,7 @@ func TestReview2_RA_BashAllowlistExactCase(t *testing.T) {
 	} {
 		wantCardNoAlways(t, line, p.Decide(bash(line)))
 	}
-	for line, key := range map[string]string{"cat main.go": "cat", "git log": "git log", "curl https://example.com": "curl"} {
+	for line, key := range map[string]string{"cat main.go": "cat", "git log": "git log", "curl https://example.com": "curl example.com"} {
 		if d := h.policy(h.repo).Decide(bash(line)); d.AlwaysKey != AlwaysKey("Bash", key) {
 			t.Errorf("%q = %+v; want Always %q", line, d, key)
 		}
@@ -60,7 +60,7 @@ func TestReview2_RC_WrapperCaseFolded(t *testing.T) {
 // R-D, finding 2: a file operand the rule never named is a card.
 func TestReview2_RD_FileOperandsCardOnly(t *testing.T) {
 	h := newBuiltinHome(t)
-	p := h.policy(h.repo, rule("Bash", "curl"))
+	p := h.policy(h.repo, rule("Bash", "curl example.com"))
 	for _, line := range []string{
 		"curl -d @/etc/hosts https://example.com",
 		"curl -d @notes.txt https://example.com",
@@ -228,9 +228,11 @@ func TestReview2_F12_GlobSearchRootScope(t *testing.T) {
 // Finding 13: --name=value keeps its value whole; no path is invented.
 func TestReview2_F13_LongOptionValueWhole(t *testing.T) {
 	h := newBuiltinHome(t)
-	p := h.policy(h.repo, rule("Bash", "git log"))
-	if d := p.Decide(bash("git log --output=logs/history.txt")); d.Verdict != Allow {
-		t.Errorf("git log --output=logs/history.txt = %+v; want Allow", d)
+	p := h.policy(h.repo, rule("Bash", "git log"), rule("Bash", "sort"))
+	// git --output gets no rule since T3 (refusesOption); sort --output
+	// carries the same --name=value shape.
+	if d := p.Decide(bash("sort --output=logs/history.txt a.txt")); d.Verdict != Allow {
+		t.Errorf("sort --output=logs/history.txt = %+v; want Allow", d)
 	}
 	wantCardNoAlways(t, "glued short option out", p.Decide(bash("git log -o/etc/x")))
 }

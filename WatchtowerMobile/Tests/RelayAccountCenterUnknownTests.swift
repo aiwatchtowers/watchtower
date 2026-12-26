@@ -86,6 +86,16 @@ final class RelayAccountCenterUnknownTests: XCTestCase {
         return center
     }
 
+    /// The deletion's wipe while S26 is up: the latch and the purchase's outcome were the wiped account's; the
+    /// subscription screen offers the price.
+    func testTheWipeSettlesAPendingEntitlement() async throws {
+        let (bed, token) = try await registeredBed()
+        let center = await pendingS26(bed, token)
+        center.accountWasWiped()
+        XCTAssertNil(center.pendingEntitlementSince)
+        XCTAssertEqual(center.purchase, .ready(price))
+    }
+
     /// Review round 3: a move control while S26 is up. The relay's answer stands: the price, the Macs lapse, S26 goes.
     func testAMoveControlSettlesAPendingEntitlement() async throws {
         let (bed, token) = try await registeredBed()

@@ -1,0 +1,12 @@
+{
+  "busy": 6,
+  "daemon_running": 3,
+  "disk": 2,
+  "gave_up": 1,
+  "in_use": 5,
+  "interrupted": 4,
+  "no_keychain": 0,
+  "not_due": 0,
+  "restored": 0,
+  "unsupported_fs": 7
+}

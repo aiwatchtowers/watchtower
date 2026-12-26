@@ -155,7 +155,7 @@ struct TargetChatPane: View {
             EmbeddedChatView(
                 engine: chatVM.engine,
                 placeholder: "Ask the assistant to work on this task…",
-                dictationTargetID: "chat.target.\(chatVM.targetID)",
+                chipsKey: "chat.target.\(chatVM.targetID)",
                 accessory: { item in TargetChatProposals(chatVM: chatVM, item: item) },
                 footer: { footer }
             )

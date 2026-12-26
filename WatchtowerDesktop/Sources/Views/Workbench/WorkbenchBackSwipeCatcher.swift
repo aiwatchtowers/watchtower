@@ -20,7 +20,8 @@ struct WorkbenchBackSwipeCatcher: NSViewRepresentable {
     }
 
     func updateNSView(_ view: CatcherView, context: Context) {
-        view.isEnabled = isEnabled
+        // Off with its screen too (the welcome tour over it).
+        view.isEnabled = isEnabled && context.environment.isEnabled
         view.onBack = onBack
     }
 

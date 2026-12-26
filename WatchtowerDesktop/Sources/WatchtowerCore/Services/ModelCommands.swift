@@ -29,7 +29,6 @@ package enum ModelCommands {
         ["chat", "title"],
         ["coach", "run"],
         ["day-plan", "generate"],
-        ["dictate", "clean"],
         ["digest", "generate"],
         ["digest", "summary"],
         ["ideas", "mine"],

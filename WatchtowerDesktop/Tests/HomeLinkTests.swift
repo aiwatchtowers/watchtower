@@ -135,7 +135,7 @@ final class HomeLinkTests: XCTestCase {
         return (appState, ids.web, ids.api)
     }
 
-    /// Watchman's Turn On opens the Watchman pane of the workbench used last:
+    /// Watchman's Turn On takes the `.watchman` route (Board with Project setup) of the workbench used last:
     /// the one opened in this run, else the one with the latest session.
     func testTurnOnOpensTheMostRecentWorkbenchsWatchman() async throws {
         let (appState, web, api) = try await appOnHome()

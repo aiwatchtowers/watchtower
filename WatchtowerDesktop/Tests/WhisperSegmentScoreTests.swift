@@ -65,7 +65,7 @@ final class WhisperSegmentScoreTests: XCTestCase {
         XCTAssertEqual(result.segments.map(\.text), ["real speech"])
         XCTAssertEqual(result.counts.confidence, 1)
 
-        // With the speech gate off (kill switch, dictation) L3 keeps everything.
+        // With the speech gate off (kill switch) L3 keeps everything.
         let ungated = WhisperKitEngine.confidentSegments(segments, specialTokenBegin: begin, dropDoubtful: false)
         XCTAssertEqual(ungated.segments.map(\.text), ["real speech", "loop loop loop"])
         XCTAssertEqual(ungated.counts, WindowDropCounts())

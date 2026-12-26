@@ -80,6 +80,7 @@ final class ConnectAssistantSessionTests: XCTestCase {
         let turn = await startRun(words)
         let call = ai.calls[turn]
         XCTAssertEqual(call.connectArgs, ["--tools", "connect", "--connect-service", "slack", "--connect-mode", "words"])
+        XCTAssertEqual(words.engine?.ownSends, 0, "the app starts the run's first turn, the reader pressed nothing")
         XCTAssertEqual(call.provider, "harness-w", "a connect turn always names its harness: never routed")
         XCTAssertNil(call.toolMode)
 

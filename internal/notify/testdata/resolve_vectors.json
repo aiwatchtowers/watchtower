@@ -1,0 +1,578 @@
+{
+  "about": "Shared vectors for notify.Resolve (Go internal/notify) and its Swift port. kind: a catalog kind id (unknown ids allowed); device: mac or phone; now: local wall-clock HH:MM, read as minute-of-day; settings: notification_settings fields in snake_case, an omitted field takes its default (paused_mac false, paused_phone false, quiet_enabled false, quiet_start_min 1320, quiet_end_min 480, phone_mode away, reminder_minutes 5); routes: notification_routes override rows, a kind without a row uses its catalog defaults; want: the Decision, reason one of ok, paused, route_off, quiet, not_capable.",
+  "cases": [
+    {
+      "name": "default_agent_ask_mac",
+      "kind": "agent.ask",
+      "device": "mac",
+      "now": "12:00",
+      "settings": {},
+      "routes": [],
+      "want": {
+        "deliver": true,
+        "reason": "ok"
+      }
+    },
+    {
+      "name": "default_agent_ask_phone",
+      "kind": "agent.ask",
+      "device": "phone",
+      "now": "12:00",
+      "settings": {},
+      "routes": [],
+      "want": {
+        "deliver": true,
+        "reason": "ok"
+      }
+    },
+    {
+      "name": "default_briefing_phone_off",
+      "kind": "briefing.ready",
+      "device": "phone",
+      "now": "12:00",
+      "settings": {},
+      "routes": [],
+      "want": {
+        "deliver": false,
+        "reason": "route_off"
+      }
+    },
+    {
+      "name": "paused_mac_silences_mac",
+      "kind": "agent.ask",
+      "device": "mac",
+      "now": "12:00",
+      "settings": {
+        "paused_mac": true
+      },
+      "routes": [],
+      "want": {
+        "deliver": false,
+        "reason": "paused"
+      }
+    },
+    {
+      "name": "paused_mac_alone_phone_ok",
+      "kind": "agent.ask",
+      "device": "phone",
+      "now": "12:00",
+      "settings": {
+        "paused_mac": true
+      },
+      "routes": [],
+      "want": {
+        "deliver": true,
+        "reason": "ok"
+      }
+    },
+    {
+      "name": "paused_phone_alone_mac_ok",
+      "kind": "agent.ask",
+      "device": "mac",
+      "now": "12:00",
+      "settings": {
+        "paused_phone": true
+      },
+      "routes": [],
+      "want": {
+        "deliver": true,
+        "reason": "ok"
+      }
+    },
+    {
+      "name": "paused_phone_silences_phone",
+      "kind": "agent.ask",
+      "device": "phone",
+      "now": "12:00",
+      "settings": {
+        "paused_phone": true
+      },
+      "routes": [],
+      "want": {
+        "deliver": false,
+        "reason": "paused"
+      }
+    },
+    {
+      "name": "locked_mac_paused",
+      "kind": "meeting.still_recording",
+      "device": "mac",
+      "now": "12:00",
+      "settings": {
+        "paused_mac": true
+      },
+      "routes": [],
+      "want": {
+        "deliver": false,
+        "reason": "paused"
+      }
+    },
+    {
+      "name": "locked_mac_route_off",
+      "kind": "meeting.still_recording",
+      "device": "mac",
+      "now": "12:00",
+      "settings": {},
+      "routes": [
+        {
+          "kind_id": "meeting.still_recording",
+          "mac": false,
+          "phone": false
+        }
+      ],
+      "want": {
+        "deliver": true,
+        "reason": "ok"
+      }
+    },
+    {
+      "name": "locked_mac_quiet",
+      "kind": "meeting.still_recording",
+      "device": "mac",
+      "now": "23:30",
+      "settings": {
+        "quiet_enabled": true
+      },
+      "routes": [
+        {
+          "kind_id": "meeting.still_recording",
+          "mac": false,
+          "phone": false
+        }
+      ],
+      "want": {
+        "deliver": true,
+        "reason": "ok"
+      }
+    },
+    {
+      "name": "locked_purge_mac_quiet",
+      "kind": "account.purge",
+      "device": "mac",
+      "now": "23:30",
+      "settings": {
+        "quiet_enabled": true
+      },
+      "routes": [],
+      "want": {
+        "deliver": true,
+        "reason": "ok"
+      }
+    },
+    {
+      "name": "locked_phone_follows_route",
+      "kind": "account.purge",
+      "device": "phone",
+      "now": "12:00",
+      "settings": {},
+      "routes": [],
+      "want": {
+        "deliver": false,
+        "reason": "route_off"
+      }
+    },
+    {
+      "name": "locked_phone_paused",
+      "kind": "account.purge",
+      "device": "phone",
+      "now": "12:00",
+      "settings": {
+        "paused_phone": true
+      },
+      "routes": [
+        {
+          "kind_id": "account.purge",
+          "mac": true,
+          "phone": true
+        }
+      ],
+      "want": {
+        "deliver": false,
+        "reason": "paused"
+      }
+    },
+    {
+      "name": "chat_answer_on_mac",
+      "kind": "agent.chat_answer",
+      "device": "mac",
+      "now": "12:00",
+      "settings": {},
+      "routes": [],
+      "want": {
+        "deliver": false,
+        "reason": "not_capable"
+      }
+    },
+    {
+      "name": "not_capable_beats_route_on",
+      "kind": "agent.chat_answer",
+      "device": "mac",
+      "now": "12:00",
+      "settings": {},
+      "routes": [
+        {
+          "kind_id": "agent.chat_answer",
+          "mac": true,
+          "phone": true
+        }
+      ],
+      "want": {
+        "deliver": false,
+        "reason": "not_capable"
+      }
+    },
+    {
+      "name": "call_audio_on_phone",
+      "kind": "meeting.call_audio_silent",
+      "device": "phone",
+      "now": "12:00",
+      "settings": {},
+      "routes": [],
+      "want": {
+        "deliver": false,
+        "reason": "not_capable"
+      }
+    },
+    {
+      "name": "unknown_kind",
+      "kind": "x.unknown",
+      "device": "mac",
+      "now": "12:00",
+      "settings": {},
+      "routes": [],
+      "want": {
+        "deliver": false,
+        "reason": "not_capable"
+      }
+    },
+    {
+      "name": "unknown_kind_paused",
+      "kind": "x.unknown",
+      "device": "mac",
+      "now": "12:00",
+      "settings": {
+        "paused_mac": true
+      },
+      "routes": [],
+      "want": {
+        "deliver": false,
+        "reason": "paused"
+      }
+    },
+    {
+      "name": "unknown_route_row_ignored",
+      "kind": "agent.ask",
+      "device": "mac",
+      "now": "12:00",
+      "settings": {},
+      "routes": [
+        {
+          "kind_id": "x.gone",
+          "mac": false,
+          "phone": false
+        }
+      ],
+      "want": {
+        "deliver": true,
+        "reason": "ok"
+      }
+    },
+    {
+      "name": "route_off_mac",
+      "kind": "briefing.ready",
+      "device": "mac",
+      "now": "12:00",
+      "settings": {},
+      "routes": [
+        {
+          "kind_id": "briefing.ready",
+          "mac": false,
+          "phone": false
+        }
+      ],
+      "want": {
+        "deliver": false,
+        "reason": "route_off"
+      }
+    },
+    {
+      "name": "route_off_phone_override",
+      "kind": "agent.ask",
+      "device": "phone",
+      "now": "12:00",
+      "settings": {},
+      "routes": [
+        {
+          "kind_id": "agent.ask",
+          "mac": true,
+          "phone": false
+        }
+      ],
+      "want": {
+        "deliver": false,
+        "reason": "route_off"
+      }
+    },
+    {
+      "name": "route_on_phone_override",
+      "kind": "briefing.ready",
+      "device": "phone",
+      "now": "12:00",
+      "settings": {},
+      "routes": [
+        {
+          "kind_id": "briefing.ready",
+          "mac": true,
+          "phone": true
+        }
+      ],
+      "want": {
+        "deliver": true,
+        "reason": "ok"
+      }
+    },
+    {
+      "name": "route_off_with_quiet",
+      "kind": "briefing.ready",
+      "device": "mac",
+      "now": "23:30",
+      "settings": {
+        "quiet_enabled": true
+      },
+      "routes": [
+        {
+          "kind_id": "briefing.ready",
+          "mac": false,
+          "phone": false
+        }
+      ],
+      "want": {
+        "deliver": false,
+        "reason": "route_off"
+      }
+    },
+    {
+      "name": "quiet_inside_wrap_23_30",
+      "kind": "agent.ask",
+      "device": "mac",
+      "now": "23:30",
+      "settings": {
+        "quiet_enabled": true
+      },
+      "routes": [],
+      "want": {
+        "deliver": false,
+        "reason": "quiet"
+      }
+    },
+    {
+      "name": "quiet_inside_wrap_00_00",
+      "kind": "agent.ask",
+      "device": "mac",
+      "now": "00:00",
+      "settings": {
+        "quiet_enabled": true
+      },
+      "routes": [],
+      "want": {
+        "deliver": false,
+        "reason": "quiet"
+      }
+    },
+    {
+      "name": "quiet_inside_wrap_07_59",
+      "kind": "agent.ask",
+      "device": "mac",
+      "now": "07:59",
+      "settings": {
+        "quiet_enabled": true
+      },
+      "routes": [],
+      "want": {
+        "deliver": false,
+        "reason": "quiet"
+      }
+    },
+    {
+      "name": "quiet_end_exclusive_08_00",
+      "kind": "agent.ask",
+      "device": "mac",
+      "now": "08:00",
+      "settings": {
+        "quiet_enabled": true
+      },
+      "routes": [],
+      "want": {
+        "deliver": true,
+        "reason": "ok"
+      }
+    },
+    {
+      "name": "quiet_start_inclusive_22_00",
+      "kind": "agent.ask",
+      "device": "mac",
+      "now": "22:00",
+      "settings": {
+        "quiet_enabled": true
+      },
+      "routes": [],
+      "want": {
+        "deliver": false,
+        "reason": "quiet"
+      }
+    },
+    {
+      "name": "quiet_before_start_21_59",
+      "kind": "agent.ask",
+      "device": "mac",
+      "now": "21:59",
+      "settings": {
+        "quiet_enabled": true
+      },
+      "routes": [],
+      "want": {
+        "deliver": true,
+        "reason": "ok"
+      }
+    },
+    {
+      "name": "quiet_non_wrap_inside",
+      "kind": "agent.ask",
+      "device": "mac",
+      "now": "01:30",
+      "settings": {
+        "quiet_enabled": true,
+        "quiet_start_min": 60,
+        "quiet_end_min": 120
+      },
+      "routes": [],
+      "want": {
+        "deliver": false,
+        "reason": "quiet"
+      }
+    },
+    {
+      "name": "quiet_non_wrap_before_start",
+      "kind": "agent.ask",
+      "device": "mac",
+      "now": "00:59",
+      "settings": {
+        "quiet_enabled": true,
+        "quiet_start_min": 60,
+        "quiet_end_min": 120
+      },
+      "routes": [],
+      "want": {
+        "deliver": true,
+        "reason": "ok"
+      }
+    },
+    {
+      "name": "quiet_non_wrap_end_exclusive",
+      "kind": "agent.ask",
+      "device": "mac",
+      "now": "02:00",
+      "settings": {
+        "quiet_enabled": true,
+        "quiet_start_min": 60,
+        "quiet_end_min": 120
+      },
+      "routes": [],
+      "want": {
+        "deliver": true,
+        "reason": "ok"
+      }
+    },
+    {
+      "name": "quiet_empty_window",
+      "kind": "agent.ask",
+      "device": "mac",
+      "now": "10:00",
+      "settings": {
+        "quiet_enabled": true,
+        "quiet_start_min": 600,
+        "quiet_end_min": 600
+      },
+      "routes": [],
+      "want": {
+        "deliver": true,
+        "reason": "ok"
+      }
+    },
+    {
+      "name": "quiet_off_ignores_window",
+      "kind": "agent.ask",
+      "device": "mac",
+      "now": "23:30",
+      "settings": {
+        "quiet_enabled": false
+      },
+      "routes": [],
+      "want": {
+        "deliver": true,
+        "reason": "ok"
+      }
+    },
+    {
+      "name": "quiet_boundary_minute_0",
+      "kind": "agent.ask",
+      "device": "mac",
+      "now": "00:00",
+      "settings": {
+        "quiet_enabled": true,
+        "quiet_start_min": 0,
+        "quiet_end_min": 60
+      },
+      "routes": [],
+      "want": {
+        "deliver": false,
+        "reason": "quiet"
+      }
+    },
+    {
+      "name": "quiet_boundary_minute_1439",
+      "kind": "agent.ask",
+      "device": "mac",
+      "now": "23:59",
+      "settings": {
+        "quiet_enabled": true,
+        "quiet_start_min": 1439,
+        "quiet_end_min": 0
+      },
+      "routes": [],
+      "want": {
+        "deliver": false,
+        "reason": "quiet"
+      }
+    },
+    {
+      "name": "quiet_applies_to_phone",
+      "kind": "agent.ask",
+      "device": "phone",
+      "now": "23:30",
+      "settings": {
+        "quiet_enabled": true
+      },
+      "routes": [],
+      "want": {
+        "deliver": false,
+        "reason": "quiet"
+      }
+    },
+    {
+      "name": "quiet_phone_mode_always_still_quiet",
+      "kind": "agent.ask",
+      "device": "phone",
+      "now": "23:30",
+      "settings": {
+        "quiet_enabled": true,
+        "phone_mode": "always"
+      },
+      "routes": [],
+      "want": {
+        "deliver": false,
+        "reason": "quiet"
+      }
+    }
+  ]
+}

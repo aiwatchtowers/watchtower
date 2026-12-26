@@ -27,7 +27,8 @@ extension FakeHostedRelay {
     /// README "Registration": the nonce, the Ed25519 signature over the register hash
     /// and the attestation are checked before any device state is touched. As the
     /// Worker, a failed nonce or signature is `ATTESTATION_FAILED`, and in `off` mode
-    /// (or for an exempt device) none of the three is checked.
+    /// (or for an exempt device) none of the three is checked. A deleted phone's own key is
+    /// `ACCOUNT_DELETED` after them.
     func register(_ op: Relay_V1_RegisterDevice) throws -> Relay_V1_Response {
         guard op.deviceKind == .phone || op.deviceKind == .mac, op.authPub.count == 32 else { throw RelayFailure.invalid }
         let deviceID = RelayAuthMessages.deviceID(publicKey: op.authPub)
@@ -35,6 +36,7 @@ extension FakeHostedRelay {
         if attests(deviceID) {
             attestedKey = try checkRegisterAttestation(op, deviceID: deviceID)
         }
+        guard !accountDeleted(deviceID) else { throw RelayFailure.accountDeleted }
         var device = state.devices[deviceID] ?? newDevice(deviceID, op)
         // README "Re-registering": the new key replaces the stored one.
         guard device.kind == op.deviceKind else { throw RelayFailure.forbidden }
@@ -77,6 +79,7 @@ extension FakeHostedRelay {
 
     /// README "Registration" 1: `REGISTER` answers a stateless nonce valid 5 minutes;
     /// `LOGIN` (the default) and `VOUCH` a single-use nonce valid 60 s, each good only for its purpose.
+    /// Only the last two tell that the phone's account is deleted.
     func challenge(_ op: Relay_V1_GetChallenge) throws -> Relay_V1_Response {
         guard !op.deviceID.isEmpty else { throw RelayFailure.unauthenticated }
         var response = Relay_V1_Response()
@@ -84,6 +87,7 @@ extension FakeHostedRelay {
             response.challenge.nonce = issueRegisterNonce(deviceID: op.deviceID)
             return response
         }
+        guard !accountDeleted(op.deviceID) else { throw RelayFailure.accountDeleted }
         guard state.devices[op.deviceID] != nil else { throw RelayFailure.unauthenticated }
         let now = now
         let nonce = Self.randomBytes(Self.loginNonceBytes)
@@ -143,6 +147,7 @@ extension FakeHostedRelay {
                 throw RelayFailure(.attestationFailed, "attestation failed")
             }
         }
+        guard !accountDeleted(op.deviceID) else { throw RelayFailure.accountDeleted }
         let expiry = state.loginNonces[op.deviceID]?.removeValue(forKey: op.nonce)
         guard let expiry, now < expiry, var device = state.devices[op.deviceID] else { throw RelayFailure.unauthenticated }
         let message = RelayAuthMessages.loginMessage(nonce: op.nonce, deviceID: device.id, origin: relayOrigin)

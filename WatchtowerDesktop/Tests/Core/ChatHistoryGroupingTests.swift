@@ -56,4 +56,49 @@ final class ChatHistoryGroupingTests: XCTestCase {
         let recent = try XCTUnwrap(ChatHistoryGrouping.group(convs, now: now, calendar: calendar).first)
         XCTAssertEqual(recent.items.map(\.title), ["newer", "older"])
     }
+
+    // MARK: - Waiting for you
+
+    private func chat(
+        _ id: Int64, pinned: Bool = false, state: ChatList.State = .read, minutesAgo: Double = 1, pendingAgo: Double? = nil
+    ) -> ChatList.Conversation {
+        ChatList.Conversation(id: id, title: "c\(id)", pinned: pinned, updatedAt: now.addingTimeInterval(-minutesAgo * 60),
+                              state: state, pendingAt: pendingAgo.map { now.addingTimeInterval(-$0 * 60) })
+    }
+
+    func testAWaitingChatIsListedOnceInTheFirstSection() {
+        let sections = ChatHistoryGrouping.group(
+            [chat(1, pinned: true, state: .waiting), chat(2, pinned: true), chat(3), chat(4, state: .waiting, minutesAgo: 90_000)],
+            now: now, calendar: calendar)
+        XCTAssertEqual(sections.map(\.kind), [.waiting, .pinned, .recent])
+        XCTAssertEqual(sections.map { $0.items.map(\.id) }, [[1, 4], [2], [3]])
+        XCTAssertEqual(ChatHistorySectionKind.allCases, [.waiting, .pinned, .recent, .older])
+        XCTAssertEqual(ChatHistorySectionKind.waiting.title, "Waiting for you")
+    }
+
+    /// Oldest approval first; chats of an older engine (no time) last, newest change first.
+    func testWaitingChatsGoOldestApprovalFirst() {
+        let sections = ChatHistoryGrouping.group([
+            chat(1, state: .waiting, minutesAgo: 9), chat(2, state: .waiting, pendingAgo: 3),
+            chat(3, state: .waiting, minutesAgo: 4), chat(4, state: .waiting, minutesAgo: 60, pendingAgo: 8)
+        ], now: now, calendar: calendar)
+        XCTAssertEqual(sections.map { $0.items.map(\.id) }, [[4, 2, 3, 1]])
+    }
+
+    /// Equal times: the same order whatever order the list came in.
+    func testEqualTimesKeepOneOrder() {
+        let chats = [
+            chat(1, state: .waiting, pendingAgo: 3), chat(2, state: .waiting, pendingAgo: 3), chat(3, state: .waiting),
+            chat(4, state: .waiting), chat(5, pinned: true), chat(6, pinned: true), chat(7), chat(8)
+        ]
+        for list in [chats, chats.reversed()] {
+            let sections = ChatHistoryGrouping.group(list, now: now, calendar: calendar)
+            XCTAssertEqual(sections.map { $0.items.map(\.id) }, [[2, 1, 4, 3], [6, 5], [8, 7]])
+        }
+    }
+
+    /// `state` decides: a time left behind on a chat that no longer waits changes nothing.
+    func testAPendingTimeWithoutTheStateIsNotWaiting() {
+        XCTAssertEqual(ChatHistoryGrouping.group([chat(1, pendingAgo: 3)], now: now, calendar: calendar).map(\.kind), [.recent])
+    }
 }

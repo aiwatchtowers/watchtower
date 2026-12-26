@@ -72,7 +72,7 @@ struct HPKEEnvelopeVectors: Codable, Equatable {
             frame, envelopeClass: envelopeClass, to: recipient, info: info, hubID: k.hubID, senderID: sender,
             epoch: epoch, seq: seq, context: place, signer: signer)
         return Case(
-            envelope: envelope.hexString, zone: place.zone.rawValue, wireName: place.wireName, info: info.hexString,
+            envelope: envelope.hexString, zone: try XCTUnwrap(place.zone).rawValue, wireName: place.wireName, info: info.hexString,
             kind: frame.kind, id: frame.id, payload: frame.payload.hexString)
     }
 }

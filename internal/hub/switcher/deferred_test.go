@@ -434,6 +434,40 @@ func TestARequestReadDuringTheDrainStillWins(t *testing.T) {
 	})
 }
 
+// A switch that ends without its rotation gives the relay's processor back:
+// OnKept runs once it writes again, so a heartbeat copy the hold swallowed is
+// asked for again.
+func TestASwitchNotRotatedTellsTheRelayRunsAgain(t *testing.T) {
+	eachFlavour(t, func(t *testing.T, w *world) {
+		a, b := w.addPhone(true), w.addPhone(true)
+		var kept []int // the phones a copy asked for in OnKept wrote
+		w.rebuild(func(c *switcher.Config) {
+			c.OnKept = func() {
+				res, err := w.sw.Processor(transport.KindRelay).CopyHeartbeat(w.ctx, w.clock(), nil, nil)
+				if err != nil {
+					t.Error(err)
+				}
+				kept = append(kept, res.Written)
+			}
+		})
+		w.moveTo(a, wire.TransportRelay, b)
+		w.advance(switcher.AntiFlap)
+		kept = nil
+		w.onCloudKit(a)
+		w.ask(a, wire.TransportCloudKit)
+		w.sw.PollOther(w.ctx)
+		w.onRelay(b)
+		w.ask(b, wire.TransportRelay)
+		if err := w.sw.Step(w.ctx); err != nil {
+			t.Fatal(err)
+		}
+		w.wantActive(transport.KindRelay)
+		if len(kept) != 1 || kept[0] != 2 {
+			t.Fatalf("OnKept's copies wrote %v phones, want once to 2", kept)
+		}
+	})
+}
+
 // A request from a link that no longer stands is dropped: a re-link's phone
 // never hears, and the hub never moves on, what the old link asked.
 func TestARelinkDropsTheRequestWaitingForTheStep(t *testing.T) {

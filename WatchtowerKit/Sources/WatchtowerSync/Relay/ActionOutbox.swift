@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import os
 
 /// Why `ActionOutbox.enqueue` refused to ship an action.
@@ -75,6 +76,10 @@ public actor ActionOutbox {
     var retrying: Set<String> = []
     /// Set by `holdFlushes()` once the hub moved to another transport: this outbox writes nothing more (rule 13).
     var flushesHeld = false
+    /// Set at init (`heldUntilListed`) for a session whose outbox still holds actions owed a listing (an app's route
+    /// moved with no session to list them): nothing flushes until `releaseListedHold()`. Apart from `flushesHeld`, so a
+    /// transport move's `releaseFlushes()` never lifts it.
+    var heldUntilListed: Bool
     /// Tests only: awaited by `retry(id:)` right after it claims the row, so a test can hold one Retry there.
     var retryClaimedHook: (@Sendable () async -> Void)?
     let logger = Logger(subsystem: "WatchtowerKit", category: "ActionOutbox")
@@ -84,10 +89,12 @@ public actor ActionOutbox {
         store: ReplicaStore,
         deviceID: String? = nil,
         route: HubRoute = .cloudKit(.private),
+        heldUntilListed: Bool = false,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.transport = transport
         self.store = store
+        self.heldUntilListed = heldUntilListed
         self.deviceID = linkedDeviceID(deviceID)
         self.route = route
         self.now = now
@@ -150,17 +157,25 @@ public actor ActionOutbox {
     /// save within the same call.
     /// `id`: the action's id, chosen by a caller that shows the action before it is queued (the phone's optimistic
     /// overlay); a fresh UUID by default.
+    /// `alongside`: runs inside the transaction that inserts the row, so its writes commit with the row or not at
+    /// all (the phone forgets the chat open numbers a request carries this way, board #3119). Not run when no row
+    /// is inserted (a throw before the insert, or a lost seq race that reseals). Only the local row is covered: on
+    /// the legacy path (no ordered flush) `saveSealed` has already sent the action before the transaction, so a
+    /// throw from `alongside` or the insert rolls back the row and its writes while the relay may still carry the
+    /// action (the orphan above).
     @discardableResult
     public func enqueue(
         kind: ActionKind,
         entityRecordName: String?,
         params: [String: JSONValue] = [:],
-        id: String = UUID().uuidString
+        id: String = UUID().uuidString,
+        alongside: (@Sendable (Database) throws -> Void)? = nil
     ) async throws -> String {
         guard let deviceID else { throw ActionOutboxError.notLinked }
         if try orderedPath() {
             return try await enqueueOrdered(
-                kind: kind, entityRecordName: entityRecordName, params: params, deviceID: deviceID, id: id)
+                kind: kind, entityRecordName: entityRecordName, params: params, deviceID: deviceID, id: id,
+                alongside: alongside)
         }
         let action = ActionRequestPayload(
             id: id,
@@ -172,7 +187,7 @@ public actor ActionOutbox {
         )
         let sealed = try await transport.seal(try CloudRecordFactory.record(for: action, modifiedAt: action.createdAt))
         try await transport.saveSealed([sealed])
-        try store.insertPendingAction(action, entityRecordName: entityRecordName, sealed: sealed)
+        try store.insertPendingAction(action, entityRecordName: entityRecordName, sealed: sealed, alongside: alongside)
         return action.id
     }
 

@@ -83,7 +83,7 @@ struct OwnerAskBanner: View {
     }
 
     private func open(_ ask: OwnerAsk) {
-        vm.asks.openDrawer(ask)
+        vm.openAskDrawer(ask)
     }
 }
 

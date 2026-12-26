@@ -81,6 +81,19 @@ func init() {
 	workbenchCmd.AddCommand(workbenchCheckCmd)
 }
 
+// userHooksAgent is the display name of agent id when its hooks are a
+// user-level file (harness.UserHooks), else "".
+func userHooksAgent(id string) string {
+	h, err := harness.Lookup(harness.ID(id))
+	if err != nil {
+		return ""
+	}
+	if _, ok := harness.As[harness.UserHooks](h); !ok {
+		return ""
+	}
+	return h.Info().DisplayName
+}
+
 func runWorkbenchCheck(cmd *cobra.Command, _ []string) error {
 	ctx := cmd.Context()
 	if ctx == nil {
@@ -94,6 +107,11 @@ func runWorkbenchCheck(cmd *cobra.Command, _ []string) error {
 	}
 	h, flagErr := legacyHookModule(cmd, "check", workbenchCheckFlagAgent)
 	if flagErr != nil {
+		if name := userHooksAgent(workbenchCheckFlagAgent); name != "" {
+			return fmt.Errorf("--agent %[1]s: %[2]s's hooks are its user-level file (integrate user-setup --agent %[1]s) "+
+				"and run `workbench hook --agent %[1]s`, never this command; for the drift report run `workbench check --%[3]s N` without --agent",
+				workbenchCheckFlagAgent, name, workbenchFlag)
+		}
 		return flagErr
 	}
 	if h.Caps().Session.LaunchHooks {
@@ -471,7 +489,7 @@ func runStopHook(ctx context.Context, h harness.Harness, stdin io.Reader, stdout
 		// timeout still bounds the whole run).
 		var cfg *config.Config
 		if cfg, database, err = openJiraCmdDB(); err != nil {
-			fmt.Fprintf(stderr, "watchtower: board drift check skipped%s: %v\n", stopStateLost(in.SessionID), err)
+			fmt.Fprintf(stderr, "watchtower: board drift check skipped%s: %s\n", stopStateLost(in.SessionID), hookErrorText(err))
 			return
 		}
 		cacheDir = driftCacheDir(cfg)
@@ -489,24 +507,27 @@ func runStopHook(ctx context.Context, h harness.Harness, stdin io.Reader, stdout
 
 // runCodexStopHook serves the current combined Stop and the drift check
 // still registered on older launches. Only the combined decision owns the
-// session's transition to waiting.
-func runCodexStopHook(ctx context.Context, h harness.Harness, stdin io.Reader, stdout, stderr io.Writer, withAskGuard bool) {
+// session's transition to waiting. ended says it did its part: the row's end
+// was written (or held back by a newer event), or the block was printed. A
+// HookPlugin agent's plugin reads it as the exit code; no other agent does.
+func runCodexStopHook(ctx context.Context, h harness.Harness, stdin io.Reader, stdout, stderr io.Writer, withAskGuard bool) (ended bool) {
 	defer func() {
 		if r := recover(); r != nil {
+			ended = false
 			fmt.Fprintf(stderr, "watchtower: board drift check failed: %v\n", r)
 		}
 	}()
 	at := hookNow()
-	row, in, ok := readCodexHook(h, stdin, stderr, "board drift check skipped", stopHookStdinWait,
+	row, in, ok := readLaunchHook(h, stdin, stderr, "board drift check skipped", stopHookStdinWait,
 		sessionStateStdinLimit, openHookDB)
 	if !ok {
-		return
+		return false
 	}
 	noteForeignCodexSession(stderr, row, in.SessionID, "Stop state")
 	cfg, database, err := openJiraCmdDB()
 	if err != nil {
-		fmt.Fprintf(stderr, "watchtower: board drift check skipped%s: %v\n", stopStateLost(in.SessionID), err)
-		return
+		fmt.Fprintf(stderr, "watchtower: board drift check skipped%s: %s\n", stopStateLost(in.SessionID), hookErrorText(err))
+		return false
 	}
 	defer database.Close()
 	if !withAskGuard {
@@ -515,14 +536,51 @@ func runCodexStopHook(ctx context.Context, h harness.Harness, stdin io.Reader, s
 		if !in.StopHookActive {
 			stopHookDrift(ctx, stdout, stderr, database, row.WorkbenchID.Int64, driftCacheDir(cfg))
 		}
-		return
+		return true
 	}
-	if codexCombinedStopBlocked(ctx, stdout, stderr, cfg, database, row, in, at) {
-		return
+	if err := storeStopTranscript(h, database, row, in); err != nil {
+		fmt.Fprintf(stderr, "watchtower: transcript path not recorded: %s\n", hookErrorText(err))
+	}
+	out := &printedWriter{w: stdout}
+	if codexCombinedStopBlocked(ctx, out, stderr, cfg, database, row, in, at) {
+		return out.printed // false: interrupted, or the block did not reach the agent
 	}
 	if err := recordCodexStopState(database, row, in, at); err != nil {
-		fmt.Fprintf(stderr, "watchtower: session state not recorded: %v\n", err)
+		fmt.Fprintf(stderr, "watchtower: session state not recorded: %s\n", hookErrorText(err))
+		return false
 	}
+	return in.SessionID != "" && in.SessionID == row.AgentSessionID.String // another session's Stop wrote nothing
+}
+
+// printedWriter remembers whether everything written to w got there.
+type printedWriter struct {
+	w       io.Writer
+	printed bool
+}
+
+func (p *printedWriter) Write(b []byte) (int, error) {
+	n, err := p.w.Write(b)
+	p.printed = err == nil
+	return n, err //nolint:wrapcheck // a pass-through
+}
+
+// storeStopTranscript stores the transcript path a Stop reports, for an
+// agent whose SessionStart reports none (harness.StopTranscriptReporter). A
+// Stop of a conversation the row no longer runs writes nothing: the writer
+// checks the id again in its statement. The next Stop repeats a failed write.
+// The Stop checks follow, inside the hook's 10 s: the write waits for the
+// lock no longer than the hooks' other records, and the handle then gets
+// its own timeout back for them.
+func storeStopTranscript(h harness.Harness, database *db.DB, row db.TerminalSession, in hookEvent) error {
+	path := absTranscriptPath(in.TranscriptPath)
+	if _, ok := harness.As[harness.StopTranscriptReporter](h); !ok || path == row.TranscriptPath.String {
+		return nil
+	}
+	if err := database.SetBusyTimeout(sessionRecordBusyTimeout); err != nil {
+		return err
+	}
+	_, err := database.SetTerminalTranscriptPath(row.ID, row.WorkbenchID.Int64, in.SessionID, path)
+	return errors.Join(err, database.SetBusyTimeout(db.DefaultBusyTimeout))
 }
 
 // recordCodexStopState records the Stop's "waiting" on row with the open
@@ -537,7 +595,7 @@ func recordCodexStopState(database *db.DB, row db.TerminalSession, in hookEvent,
 	if err != nil {
 		return err
 	}
-	turn := hookTurn{stop: true, cwd: hookCwd("Stop", "", in.Cwd)}
+	turn := hookTurn{stop: true, cwd: launchHookCwd(row, in, "Stop", "")}
 	if n := codexBackgroundCount(turns); n > 0 {
 		turn.background = sql.NullInt64{Int64: n, Valid: true}
 	}
@@ -625,7 +683,7 @@ func stopHookDriftReason(ctx context.Context, stderr io.Writer, database *db.DB,
 	case errors.Is(err, db.ErrWorkbenchNotFound):
 		return "" // a deleted workbench's leftover hook: nothing to say
 	case err != nil:
-		fmt.Fprintf(stderr, "watchtower: board drift check skipped: %v\n", err)
+		fmt.Fprintf(stderr, "watchtower: board drift check skipped: %s\n", hookErrorText(err))
 		return ""
 	case rep.Incomplete:
 		fmt.Fprintf(stderr, "watchtower: board drift check ran out of time after %s; only part of the board was checked\n", stopHookBudget)
@@ -690,7 +748,7 @@ func recordStopAgentState(stderr io.Writer, database *db.DB, workbenchID int64, 
 		err = writeStopAgentState(stderr, database, rowID, workbenchID, in, at)
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "watchtower: session state not recorded: %v\n", err)
+		fmt.Fprintf(stderr, "watchtower: session state not recorded: %s\n", hookErrorText(err))
 	}
 }
 
@@ -762,9 +820,16 @@ func readHookInputLimit[T any](ctx context.Context, stdin io.Reader, limit int64
 	}
 }
 
+// stopHookBoardSection is the watchtower-workbench section the Stop hook
+// sends the agent to; the v31 body leaves it out, so the agent reads it on
+// demand with load_skill (spec 2026-12-17). A folder that kept an edited older
+// skill still has it in its own text, so the reason names both.
+const stopHookBoardSection = "Keeping the board in step with git"
+
 func stopHookReason(id int64, findings []workbenchcheck.Finding) string {
 	lines := []string{fmt.Sprintf("Watchtower: the board of workbench %d disagrees with git. Fix the board before you finish "+
-		"(update_target; the %s skill's \"Keeping the board in step with git\"):", id, devpack.WorkbenchSkillName)}
+		"(update_target; the skill's section %q, from your skill text or with load_skill %s, section %q):",
+		id, stopHookBoardSection, devpack.WorkbenchSkillName, stopHookBoardSection)}
 	for i, f := range findings {
 		if i == stopHookMaxFindings {
 			lines = append(lines, fmt.Sprintf("- … %d more (watchtower workbench check --workbench %d)", len(findings)-i, id))

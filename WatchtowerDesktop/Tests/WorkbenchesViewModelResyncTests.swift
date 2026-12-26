@@ -148,6 +148,31 @@ final class WorkbenchesViewModelResyncTests: XCTestCase {
         XCTAssertEqual(older.legacyPermissionRules, 0)
     }
 
+    /// The old agent browser's MCP entry: removed, or left there with what went
+    /// wrong. A CLI from before it reports neither.
+    func testOldBrowserLines() throws {
+        func lines(_ keys: String) throws -> [WorkbenchResynced.Line] {
+            try decode(Self.upToDate.replacingOccurrences(
+                of: #""suggestions_error":"""#, with: #""suggestions_error":"","# + keys
+            )).summaryLines
+        }
+        XCTAssertEqual(
+            try lines(#""old_browser_removed":true,"old_browser_error":"""#),
+            [line("Removed the old watchtower-browser MCP server")]
+        )
+        // Alone it must not read as "up to date".
+        XCTAssertEqual(
+            try lines(#""old_browser_removed":false,"old_browser_error":"/w/app: .mcp.json is not valid JSON""#),
+            [line("Removing the old agent browser failed: /w/app: .mcp.json is not valid JSON", problem: true)]
+        )
+        XCTAssertEqual(
+            try lines(#""old_browser_removed":true,"old_browser_error":"/w/other: no permission""#),
+            [line("Removed the old watchtower-browser MCP server"),
+             line("Removing the old agent browser failed: /w/other: no permission", problem: true)]
+        )
+        XCTAssertEqual(try lines(#""old_browser_removed":false,"old_browser_error":"""#), try decode(Self.upToDate).summaryLines)
+    }
+
     /// Repair on a legacy folder is the migration: it runs the resync, so
     /// the owner sees its report (the permission rules, a kept old skill)
     /// instead of an install whose output is dropped. A current folder's

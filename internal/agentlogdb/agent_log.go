@@ -1,10 +1,12 @@
 package agentlogdb
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 )
@@ -17,6 +19,10 @@ type AgentLogFile struct {
 	ReadOffset    int64
 	ParserVersion int
 	MissingAt     string // "" = present
+	// Carry is the parser's state at ReadOffset that the next read needs
+	// (opaque here; the agentlog parser encodes it). It is written with the
+	// offset in one transaction, so the two never disagree.
+	Carry string
 }
 
 // AgentLogSession is one agent_log_sessions row (upserted per batch).
@@ -27,6 +33,10 @@ type AgentLogSession struct {
 	SessionUUID, Agent, FolderPath, HomeCWD, SourcePath, GitBranch, Model, StartedAt, EndedAt string
 	ProjectID, TerminalSessionID                                                              *int64
 	ReportedCostUSD                                                                           *float64
+	// ReportedNanoAIU is the session's billed AI units in nano-AIU as its
+	// agent's log last reported them (a running total, latest wins; nil =
+	// none). Not USD: no price converts it.
+	ReportedNanoAIU *int64
 }
 
 // AgentLogEvent is one agent_log_events row, unique by Key.
@@ -49,6 +59,8 @@ type AgentLogEvent struct {
 	ResultBytes                                                                        *int64 // tool: size of the result, nil = not measured
 	ThinkingTokens                                                                     int64
 	PreTokens, PostTokens                                                              *int64 // compaction: context size before and after
+	ThinkingKept                                                                       bool   // api_call: its request keeps every earlier thinking block
+	Inserts                                                                            string // api_call: JSON class -> bytes that entered since the lane's previous call
 }
 
 // AgentToolResult pairs a tool_result with its stored `tool:<ToolUseID>` event.
@@ -58,6 +70,11 @@ type AgentToolResult struct {
 	SpawnedAgentID                     string
 	Background                         bool
 	ResultBytes                        *int64
+	// KeepDenied leaves a row already settled "denied" as it is: the
+	// result of a call whose denial an earlier slice or scan stored (a
+	// dialect that writes the denial and the failed completion as two
+	// records sets it on the completion).
+	KeepDenied bool
 }
 
 // AgentContextPart is the size of one baseline part of a lane's first API call.
@@ -156,11 +173,11 @@ type AgentLogSessionStat struct {
 	ToolErrors      int      `json:"tool_errors"`
 }
 
-const agentLogFileCols = `path, agent, size, mtime, read_offset, parser_version, COALESCE(missing_at, '')`
+const agentLogFileCols = `path, agent, size, mtime, read_offset, parser_version, COALESCE(missing_at, ''), carry`
 
 func scanAgentLogFile(row interface{ Scan(...any) error }) (*AgentLogFile, error) {
 	var f AgentLogFile
-	if err := row.Scan(&f.Path, &f.Agent, &f.Size, &f.MTime, &f.ReadOffset, &f.ParserVersion, &f.MissingAt); err != nil {
+	if err := row.Scan(&f.Path, &f.Agent, &f.Size, &f.MTime, &f.ReadOffset, &f.ParserVersion, &f.MissingAt, &f.Carry); err != nil {
 		return nil, err
 	}
 	return &f, nil
@@ -216,13 +233,13 @@ func (d *DB) ApplyAgentLogBatch(b AgentLogBatch) (bool, error) {
 		var res sql.Result
 		var err error
 		if b.ExpectOffset < 0 {
-			res, err = tx.Exec(`INSERT INTO agent_log_files (path, agent, size, mtime, read_offset, parser_version, scanned_at)
-				VALUES (?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now')) ON CONFLICT(path) DO NOTHING`,
-				b.File.Path, b.File.Agent, b.File.Size, b.File.MTime, b.File.ReadOffset, b.File.ParserVersion)
+			res, err = tx.Exec(`INSERT INTO agent_log_files (path, agent, size, mtime, read_offset, parser_version, carry, scanned_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now')) ON CONFLICT(path) DO NOTHING`,
+				b.File.Path, b.File.Agent, b.File.Size, b.File.MTime, b.File.ReadOffset, b.File.ParserVersion, b.File.Carry)
 		} else {
-			res, err = tx.Exec(`UPDATE agent_log_files SET size = ?, mtime = ?, read_offset = ?, parser_version = ?,
+			res, err = tx.Exec(`UPDATE agent_log_files SET size = ?, mtime = ?, read_offset = ?, parser_version = ?, carry = ?,
 				missing_at = NULL, scanned_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE path = ? AND read_offset = ?`,
-				b.File.Size, b.File.MTime, b.File.ReadOffset, b.File.ParserVersion, b.File.Path, b.ExpectOffset)
+				b.File.Size, b.File.MTime, b.File.ReadOffset, b.File.ParserVersion, b.File.Carry, b.File.Path, b.ExpectOffset)
 		}
 		if err != nil {
 			return fmt.Errorf("advancing agent log file: %w", err)
@@ -230,79 +247,8 @@ func (d *DB) ApplyAgentLogBatch(b AgentLogBatch) (bool, error) {
 		if n, _ := res.RowsAffected(); n == 0 {
 			return errCASLost
 		}
-		for _, s := range b.Sessions {
-			if err := upsertAgentLogSession(tx, s); err != nil {
-				return err
-			}
-		}
-		for _, e := range b.Events {
-			if err := upsertAgentLogEvent(tx, e); err != nil {
-				return err
-			}
-		}
-		owners, err := batchOwners(b.Sessions)
-		if err != nil {
+		if err := applyBatchRows(tx, b); err != nil {
 			return err
-		}
-		for _, r := range b.ToolResults {
-			if _, err := tx.Exec(`UPDATE agent_log_events SET outcome = ?, error_class = ?,
-				lines_added = ?, lines_removed = ?, result_bytes = ?,
-				duration_ms = CAST(ROUND((julianday(?) - julianday(ts)) * 86400000) AS INTEGER)
-				WHERE key = ? AND (? IS NULL OR session_uuid IN (SELECT value FROM json_each(?))) AND (? = '' OR agent_id = ?)`,
-				r.Outcome, r.ErrorClass, r.LinesAdded, r.LinesRemoved, r.ResultBytes, r.TS,
-				"tool:"+r.ToolUseID, owners, owners, b.Lane, b.Lane); err != nil {
-				return fmt.Errorf("pairing tool result: %w", err)
-			}
-			// A result only a replayed copy carries (the owner's transcript
-			// ends before it) still fills a pending row, but never times it.
-			if _, err := tx.Exec(`UPDATE agent_log_events SET outcome = ?, error_class = ?,
-				lines_added = ?, lines_removed = ?, result_bytes = ?
-				WHERE key = ? AND outcome IN ('', 'pending')`, r.Outcome, r.ErrorClass, r.LinesAdded, r.LinesRemoved, r.ResultBytes,
-				"tool:"+r.ToolUseID); err != nil {
-				return fmt.Errorf("filling a replayed tool result: %w", err)
-			}
-			if r.SpawnedAgentID != "" {
-				if _, err := tx.Exec(`UPDATE agent_log_events SET spawned_agent_id = ?, background = ? WHERE key = ?`,
-					r.SpawnedAgentID, r.Background, "tool:"+r.ToolUseID); err != nil {
-					return fmt.Errorf("pairing spawned agent: %w", err)
-				}
-			} else if r.Background {
-				if _, err := tx.Exec(`UPDATE agent_log_events SET background = 1 WHERE key = ?`, "tool:"+r.ToolUseID); err != nil {
-					return fmt.Errorf("pairing background flag: %w", err)
-				}
-			}
-		}
-		for _, sp := range b.Spawns {
-			if _, err := tx.Exec(`UPDATE agent_log_events SET spawned_agent_id = ? WHERE key = ? AND kind = 'tool'`, sp.AgentID, sp.Key); err != nil {
-				return fmt.Errorf("linking spawned agent: %w", err)
-			}
-		}
-		for _, p := range b.ContextParts {
-			if _, err := tx.Exec(`INSERT INTO agent_log_context_parts (session_uuid, agent_id, part, bytes) VALUES (?, ?, ?, ?)
-				ON CONFLICT(session_uuid, agent_id, part) DO UPDATE SET bytes = MAX(bytes, excluded.bytes)`,
-				p.SessionUUID, p.AgentID, p.Part, p.Bytes); err != nil {
-				return fmt.Errorf("upserting context part: %w", err)
-			}
-		}
-		for _, k := range b.SkillListing {
-			if _, err := tx.Exec(`INSERT INTO agent_log_skill_listing (session_uuid, skill, bytes) VALUES (?, ?, ?)
-				ON CONFLICT(session_uuid, skill) DO UPDATE SET bytes = MAX(bytes, excluded.bytes)`,
-				k.SessionUUID, k.Skill, k.Bytes); err != nil {
-				return fmt.Errorf("upserting skill listing: %w", err)
-			}
-		}
-		const subagentInsert = `INSERT INTO agent_log_subagents (session_uuid, agent_id, agent_type, depth, finished)
-				SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM agent_log_sessions WHERE session_uuid = ?)
-				ON CONFLICT(session_uuid, agent_id) DO UPDATE SET `
-		for _, a := range b.Subagents { // a link whose session row does not exist is skipped (UpsertAgentSubagent's rule)
-			set := `agent_type = excluded.agent_type, depth = excluded.depth, finished = excluded.finished`
-			if a.SpawnLink {
-				set = `depth = MIN(agent_log_subagents.depth, excluded.depth)`
-			}
-			if _, err := tx.Exec(subagentInsert+set,
-				a.SessionUUID, a.AgentID, a.AgentType, a.Depth, a.Finished, a.SessionUUID); err != nil {
-				return fmt.Errorf("upserting subagent: %w", err)
-			}
 		}
 		applied = true
 		return nil
@@ -313,7 +259,88 @@ func (d *DB) ApplyAgentLogBatch(b AgentLogBatch) (bool, error) {
 	return applied, err
 }
 
-var errCASLost = errors.New("agent log offset moved by another writer")
+// applyBatchRows writes a batch's rows, whatever moved its cursor (a file's
+// offset or an agent_log_cursors row) in the same transaction.
+func applyBatchRows(tx *sql.Tx, b AgentLogBatch) error {
+	for _, s := range b.Sessions {
+		if err := upsertAgentLogSession(tx, s); err != nil {
+			return err
+		}
+	}
+	for _, e := range b.Events {
+		if err := upsertAgentLogEvent(tx, e); err != nil {
+			return err
+		}
+	}
+	owners, err := batchOwners(b.Sessions)
+	if err != nil {
+		return err
+	}
+	for _, r := range b.ToolResults {
+		if _, err := tx.Exec(`UPDATE agent_log_events SET outcome = ?, error_class = ?,
+			lines_added = ?, lines_removed = ?, result_bytes = ?,
+			duration_ms = CAST(ROUND((julianday(?) - julianday(ts)) * 86400000) AS INTEGER)
+			WHERE key = ? AND (? IS NULL OR session_uuid IN (SELECT value FROM json_each(?))) AND (? = '' OR agent_id = ?)
+			AND NOT (? AND outcome = 'denied')`,
+			r.Outcome, r.ErrorClass, r.LinesAdded, r.LinesRemoved, r.ResultBytes, r.TS,
+			"tool:"+r.ToolUseID, owners, owners, b.Lane, b.Lane, r.KeepDenied); err != nil {
+			return fmt.Errorf("pairing tool result: %w", err)
+		}
+		// A result only a replayed copy carries (the owner's transcript
+		// ends before it) still fills a pending row, but never times it.
+		if _, err := tx.Exec(`UPDATE agent_log_events SET outcome = ?, error_class = ?,
+			lines_added = ?, lines_removed = ?, result_bytes = ?
+			WHERE key = ? AND outcome IN ('', 'pending')`, r.Outcome, r.ErrorClass, r.LinesAdded, r.LinesRemoved, r.ResultBytes,
+			"tool:"+r.ToolUseID); err != nil {
+			return fmt.Errorf("filling a replayed tool result: %w", err)
+		}
+		if r.SpawnedAgentID != "" {
+			if _, err := tx.Exec(`UPDATE agent_log_events SET spawned_agent_id = ?, background = ? WHERE key = ?`,
+				r.SpawnedAgentID, r.Background, "tool:"+r.ToolUseID); err != nil {
+				return fmt.Errorf("pairing spawned agent: %w", err)
+			}
+		} else if r.Background {
+			if _, err := tx.Exec(`UPDATE agent_log_events SET background = 1 WHERE key = ?`, "tool:"+r.ToolUseID); err != nil {
+				return fmt.Errorf("pairing background flag: %w", err)
+			}
+		}
+	}
+	for _, sp := range b.Spawns {
+		if _, err := tx.Exec(`UPDATE agent_log_events SET spawned_agent_id = ? WHERE key = ? AND kind = 'tool'`, sp.AgentID, sp.Key); err != nil {
+			return fmt.Errorf("linking spawned agent: %w", err)
+		}
+	}
+	for _, p := range b.ContextParts {
+		if _, err := tx.Exec(`INSERT INTO agent_log_context_parts (session_uuid, agent_id, part, bytes) VALUES (?, ?, ?, ?)
+			ON CONFLICT(session_uuid, agent_id, part) DO UPDATE SET bytes = MAX(bytes, excluded.bytes)`,
+			p.SessionUUID, p.AgentID, p.Part, p.Bytes); err != nil {
+			return fmt.Errorf("upserting context part: %w", err)
+		}
+	}
+	for _, k := range b.SkillListing {
+		if _, err := tx.Exec(`INSERT INTO agent_log_skill_listing (session_uuid, skill, bytes) VALUES (?, ?, ?)
+			ON CONFLICT(session_uuid, skill) DO UPDATE SET bytes = MAX(bytes, excluded.bytes)`,
+			k.SessionUUID, k.Skill, k.Bytes); err != nil {
+			return fmt.Errorf("upserting skill listing: %w", err)
+		}
+	}
+	const subagentInsert = `INSERT INTO agent_log_subagents (session_uuid, agent_id, agent_type, depth, finished)
+			SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM agent_log_sessions WHERE session_uuid = ?)
+			ON CONFLICT(session_uuid, agent_id) DO UPDATE SET `
+	for _, a := range b.Subagents { // a link whose session row does not exist is skipped (UpsertAgentSubagent's rule)
+		set := `agent_type = excluded.agent_type, depth = excluded.depth, finished = excluded.finished`
+		if a.SpawnLink {
+			set = `depth = MIN(agent_log_subagents.depth, excluded.depth)`
+		}
+		if _, err := tx.Exec(subagentInsert+set,
+			a.SessionUUID, a.AgentID, a.AgentType, a.Depth, a.Finished, a.SessionUUID); err != nil {
+			return fmt.Errorf("upserting subagent: %w", err)
+		}
+	}
+	return nil
+}
+
+var errCASLost = errors.New("agent log cursor moved by another writer")
 
 // batchOwners is the JSON array of the batch's session uuids that limits a
 // tool result's full pairing to a row one of those sessions owns: a fork's
@@ -363,6 +390,12 @@ func upsertAgentLogSession(tx *sql.Tx, s AgentLogSession) error {
 	if err != nil {
 		return fmt.Errorf("upserting agent log session: %w", err)
 	}
+	if s.ReportedNanoAIU != nil { // a running total: the batch's figure replaces the stored one (slices commit in file order)
+		if _, err := tx.Exec(`UPDATE agent_log_sessions SET reported_nano_aiu = ? WHERE session_uuid = ?`,
+			*s.ReportedNanoAIU, s.SessionUUID); err != nil {
+			return fmt.Errorf("storing the session's reported AI units: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -392,8 +425,8 @@ func upsertAgentLogEvent(tx *sql.Tx, e AgentLogEvent) error {
 		is_sidechain, name, target, trigger, outcome, error_class, skill, input_tokens, output_tokens, cache_read_tokens,
 		cache_write_5m_tokens, cache_write_1h_tokens, speed, service_tier, cost_usd, price_version, cost_estimated,
 		lines_added, lines_removed, src_path, src_offset, spawned_agent_id, background,
-		result_bytes, thinking_tokens, pre_tokens, post_tokens)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		result_bytes, thinking_tokens, pre_tokens, post_tokens, thinking_kept, inserts)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(key) DO UPDATE SET
 		  session_uuid = CASE WHEN `+excludedOwns+` THEN excluded.session_uuid ELSE agent_log_events.session_uuid END,
 		  ts = CASE WHEN `+excludedOwns+` THEN excluded.ts ELSE agent_log_events.ts END,
@@ -406,6 +439,10 @@ func upsertAgentLogEvent(tx *sql.Tx, e AgentLogEvent) error {
 		  cost_usd = CASE WHEN excluded.output_tokens >= agent_log_events.output_tokens THEN excluded.cost_usd ELSE agent_log_events.cost_usd END,
 		  thinking_tokens = CASE WHEN excluded.output_tokens >= agent_log_events.output_tokens THEN excluded.thinking_tokens ELSE agent_log_events.thinking_tokens END,
 		  output_tokens = MAX(agent_log_events.output_tokens, excluded.output_tokens),
+		  thinking_kept = MAX(agent_log_events.thinking_kept, excluded.thinking_kept),
+		  inserts = CASE WHEN `+excludedOwns+` THEN excluded.inserts
+		                 WHEN excluded.session_uuid = agent_log_events.session_uuid AND excluded.inserts <> '' THEN excluded.inserts
+		                 ELSE agent_log_events.inserts END,
 		  pre_tokens = COALESCE(excluded.pre_tokens, agent_log_events.pre_tokens),
 		  post_tokens = COALESCE(excluded.post_tokens, agent_log_events.post_tokens),
 		  error_class = CASE WHEN excluded.error_class <> '' THEN excluded.error_class ELSE agent_log_events.error_class END,
@@ -417,7 +454,7 @@ func upsertAgentLogEvent(tx *sql.Tx, e AgentLogEvent) error {
 		e.Name, e.Target, e.Trigger, e.Outcome, e.ErrorClass, e.Skill, e.InputTokens, e.OutputTokens, e.CacheReadTokens,
 		e.CacheWrite5mTokens, e.CacheWrite1hTokens, e.Speed, e.ServiceTier, e.CostUSD, e.PriceVersion, e.CostEstimated,
 		e.LinesAdded, e.LinesRemoved, e.SrcPath, e.SrcOffset, e.SpawnedAgentID, e.Background,
-		e.ResultBytes, e.ThinkingTokens, e.PreTokens, e.PostTokens)
+		e.ResultBytes, e.ThinkingTokens, e.PreTokens, e.PostTokens, e.ThinkingKept, e.Inserts)
 	if err != nil {
 		return fmt.Errorf("upserting agent log event: %w", err)
 	}
@@ -433,18 +470,108 @@ func upsertAgentLogEvent(tx *sql.Tx, e AgentLogEvent) error {
 // between that snapshot and this update looks orphaned here, so its rows
 // change owner to projectID. Nothing is lost: the rows stay, counted under
 // projectID instead.
+//
+// The daily history follows its sessions in the same transaction
+// (AGENTLOG-08): when a former owner is left with no session, its
+// agent_log_daily rows move to projectID, summed into a row projectID
+// already has for that day and agent, so the adopted calls are counted once
+// and no day of spend is lost. A former owner that keeps sessions (bound to
+// another folder) keeps its rows. Disk snapshots stay with the former owner:
+// they describe its folder on its days.
 func (d *DB) AdoptAgentLogSessions(projectID int64, folder string, liveIDs []int64) (int64, error) {
 	live, err := json.Marshal(append([]int64{}, liveIDs...)) // never "null"
 	if err != nil {
 		return 0, err
 	}
-	res, err := d.Exec(`UPDATE agent_log_sessions SET project_id = ?
-		WHERE folder_path = ? COLLATE NOCASE
-		  AND (project_id IS NULL OR project_id NOT IN (SELECT value FROM json_each(?)))`, projectID, folder, string(live))
+	var n int64
+	err = d.withTx(func(tx *sql.Tx) error {
+		const orphaned = `folder_path = ? COLLATE NOCASE
+		  AND (project_id IS NULL OR project_id NOT IN (SELECT value FROM json_each(?)))`
+		former, err := formerOwners(tx, `SELECT DISTINCT project_id FROM agent_log_sessions
+			WHERE project_id IS NOT NULL AND project_id != ? AND `+orphaned, projectID, folder, string(live))
+		if err != nil {
+			return err
+		}
+		res, err := tx.Exec(`UPDATE agent_log_sessions SET project_id = ? WHERE `+orphaned, projectID, folder, string(live))
+		if err != nil {
+			return err
+		}
+		if n, err = res.RowsAffected(); err != nil {
+			return err
+		}
+		for _, id := range former {
+			if err := moveDailyRows(tx, id, projectID); err != nil {
+				return fmt.Errorf("moving the daily history of workbench %d: %w", id, err)
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	return n, nil
+}
+
+// formerOwners runs query, which selects one project_id column, and returns
+// the ids; its rows are closed before the caller's next statement.
+func formerOwners(tx *sql.Tx, query string, args ...any) ([]int64, error) {
+	rows, err := tx.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// moveDailyRows moves the agent_log_daily rows of workbench `from` to workbench
+// `to` (summed into a row `to` has for the same day and agent) once `from` has no session
+// left. Runs inside AdoptAgentLogSessions' transaction.
+func moveDailyRows(tx *sql.Tx, from, to int64) error {
+	var left bool
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM agent_log_sessions WHERE project_id = ?)`, from).Scan(&left); err != nil {
+		return err
+	}
+	if left {
+		return nil
+	}
+	if _, err := tx.Exec(`INSERT INTO agent_log_daily (project_id, day, agent, sessions, calls,
+			input_tokens, cache_read_tokens, cache_write_tokens, output_tokens,
+			cost_usd, cost_work, cost_instructions, cost_tooling, cost_output, cost_not_measured, cost_wt_tools, cost_wt_brief,
+			sig_calls, sig_cost, sig_input_tokens, sig_cache_read_tokens, sig_cache_write_tokens, sig_output_tokens, sig_sessions, sig_parser, sig_results, written_at)
+		SELECT ?, day, agent, sessions, calls,
+			input_tokens, cache_read_tokens, cache_write_tokens, output_tokens,
+			cost_usd, cost_work, cost_instructions, cost_tooling, cost_output, cost_not_measured, cost_wt_tools, cost_wt_brief,
+			sig_calls, sig_cost, sig_input_tokens, sig_cache_read_tokens, sig_cache_write_tokens, sig_output_tokens, sig_sessions, sig_parser, sig_results, written_at
+		FROM agent_log_daily WHERE project_id = ?
+		ON CONFLICT(project_id, day, agent) DO UPDATE SET
+			sessions = sessions + excluded.sessions, calls = calls + excluded.calls,
+			input_tokens = input_tokens + excluded.input_tokens, cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
+			cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens, output_tokens = output_tokens + excluded.output_tokens,
+			cost_usd = cost_usd + excluded.cost_usd, cost_work = cost_work + excluded.cost_work,
+			cost_instructions = cost_instructions + excluded.cost_instructions, cost_tooling = cost_tooling + excluded.cost_tooling,
+			cost_output = cost_output + excluded.cost_output, cost_not_measured = cost_not_measured + excluded.cost_not_measured,
+			cost_wt_tools = cost_wt_tools + excluded.cost_wt_tools, cost_wt_brief = cost_wt_brief + excluded.cost_wt_brief,
+			sig_calls = sig_calls + excluded.sig_calls, sig_cost = sig_cost + excluded.sig_cost,
+			sig_input_tokens = sig_input_tokens + excluded.sig_input_tokens,
+			sig_cache_read_tokens = sig_cache_read_tokens + excluded.sig_cache_read_tokens,
+			sig_cache_write_tokens = sig_cache_write_tokens + excluded.sig_cache_write_tokens,
+			sig_output_tokens = sig_output_tokens + excluded.sig_output_tokens,
+			sig_sessions = sig_sessions + excluded.sig_sessions, sig_parser = sig_parser + excluded.sig_parser,
+			sig_results = sig_results + excluded.sig_results,
+			written_at = max(written_at, excluded.written_at)`, to, from); err != nil {
+		return err
+	}
+	// The rows now live under to: this removes the moved copies only.
+	_, err := tx.Exec(`DELETE FROM agent_log_daily WHERE project_id = ?`, from)
+	return err
 }
 
 // AgentLogSessionFolder returns the folder a stored session was matched to.
@@ -455,6 +582,45 @@ func (d *DB) AgentLogSessionFolder(sessionUUID string) (string, bool, error) {
 		return "", false, nil
 	}
 	return folder, err == nil, err
+}
+
+// AgentLogSessionFolders returns the folder each stored one of agent's
+// sessions was matched to, by session id.
+func (d *DB) AgentLogSessionFolders(agent string, sessions []string) (map[string]string, error) {
+	ids, err := json.Marshal(sessions) // one argument, however many there are
+	if err != nil {
+		return nil, fmt.Errorf("listing the folders of %s sessions: %w", agent, err)
+	}
+	out := map[string]string{}
+	err = d.agentLogRows(`SELECT session_uuid, folder_path FROM agent_log_sessions
+		WHERE agent = ? AND session_uuid IN (SELECT value FROM json_each(?))`, []any{agent, string(ids)},
+		func(r *sql.Rows) error {
+			var session, folder string
+			if err := r.Scan(&session, &folder); err != nil {
+				return err
+			}
+			out[session] = folder
+			return nil
+		})
+	if err != nil {
+		return nil, fmt.Errorf("listing the folders of %s sessions: %w", agent, err)
+	}
+	return out, nil
+}
+
+// SessionHomeCWD is the stored session's home working directory ("" when
+// the session is not stored): a SessionLogs read that starts past offset 0
+// resolves relative paths against it.
+func (d *DB) SessionHomeCWD(sessionUUID string) (string, error) {
+	var cwd string
+	err := d.QueryRow(`SELECT home_cwd FROM agent_log_sessions WHERE session_uuid = ?`, sessionUUID).Scan(&cwd)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading session %s: %w", sessionUUID, err)
+	}
+	return cwd, nil
 }
 
 // CodexResumeState is what a codex rollout read that starts past offset 0
@@ -645,7 +811,12 @@ func (d *DB) AgentLogStats(projectID int64) (*AgentLogStats, error) {
 }
 
 func (d *DB) agentLogRows(q string, args []any, each func(*sql.Rows) error) error {
-	rows, err := d.Query(q, args...)
+	return d.agentLogRowsContext(context.Background(), q, args, each)
+}
+
+// agentLogRowsContext is agentLogRows stopping when ctx is done.
+func (d *DB) agentLogRowsContext(ctx context.Context, q string, args []any, each func(*sql.Rows) error) error {
+	rows, err := d.QueryContext(ctx, q, args...)
 	if err != nil {
 		return err
 	}
@@ -760,4 +931,40 @@ func (d *DB) OwnerTurnTimes(projectID int64, since time.Time) ([]time.Time, erro
 		}
 	}
 	return out, rows.Err()
+}
+
+// EncodeInserts is an api_call's inserts column: the positive byte counts per
+// class as a JSON object (keys sorted by encoding/json), "" when none.
+func EncodeInserts(m map[string]int64) string {
+	out := make(map[string]int64, len(m))
+	for k, v := range m {
+		if v > 0 {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// DecodeInserts reads an inserts column; "" or a value that does not parse
+// is nil, and a non-positive count is dropped.
+func DecodeInserts(s string) map[string]int64 {
+	if s == "" {
+		return nil
+	}
+	var m map[string]int64
+	if json.Unmarshal([]byte(s), &m) != nil {
+		return nil
+	}
+	maps.DeleteFunc(m, func(_ string, v int64) bool { return v <= 0 })
+	if len(m) == 0 {
+		return nil
+	}
+	return m
 }

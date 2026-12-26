@@ -36,6 +36,17 @@ final class HeartbeatPayloadTests: XCTestCase {
         return try RelayCoder.makeDecoder().decode(HeartbeatPayload.self, from: data)
     }
 
+    /// AOH Task 31: a damaged or partial `aoh_link` (an unknown role, a missing id) reads as no link — the hub shows
+    /// alone — never as a failed heartbeat.
+    func testAOHLinkDamagedReadsAsNone() throws {
+        let good = try decode(#""aoh_link":{"workspace_link_id":"l","role":"primary","host_id":"a","peer_host_id":"b"},"#)
+        XCTAssertEqual(good.aohLink, HeartbeatAOHLink(workspaceLinkID: "l", role: .primary, hostID: "a", peerHostID: "b"))
+        XCTAssertNil(try decode(#""aoh_link":{"workspace_link_id":"l","role":"boss","host_id":"a","peer_host_id":"b"},"#).aohLink)
+        XCTAssertNil(try decode(#""aoh_link":{"workspace_link_id":"l","role":"aoh"},"#).aohLink)
+        XCTAssertNil(try decode(#""aoh_link":7,"#).aohLink)
+        XCTAssertNil(try decode("").aohLink)
+    }
+
     func testBackgroundAIKeyIsOptional() throws {
         XCTAssertNil(try decode(backgroundAI: nil).backgroundAI)
         XCTAssertNil(try decode(backgroundAI: "later").backgroundAI)
@@ -53,5 +64,25 @@ final class HeartbeatPayloadTests: XCTestCase {
         let older = try decode(#""capabilities":{"chat":"on"},"#)
         XCTAssertNil(older.capabilities?.chatActions)
         XCTAssertFalse(older.capabilities?.chatRetryAndDismiss == true)
+    }
+
+    /// #3277: "press_ids":"on" from a hub that dedupes Inbox presses by press_id; nil from an older hub.
+    func testPressIDsCapability() throws {
+        let newer = try decode(#""capabilities":{"inbox":"on","press_ids":"on"},"#)
+        XCTAssertEqual(newer.capabilities?.pressIDs, "on")
+        XCTAssertTrue(newer.capabilities?.pressIDsOn == true)
+        let older = try decode(#""capabilities":{"inbox":"on"},"#)
+        XCTAssertNil(older.capabilities?.pressIDs)
+        XCTAssertFalse(older.capabilities?.pressIDsOn == true)
+    }
+
+    /// #3549: "first_load":"on" from a hub that sends the first-load hint; nil from an older hub.
+    func testFirstLoadCapability() throws {
+        let newer = try decode(#""capabilities":{"first_load":"on"},"#)
+        XCTAssertEqual(newer.capabilities?.firstLoad, "on")
+        XCTAssertTrue(newer.capabilities?.firstLoadOn == true)
+        let older = try decode(#""capabilities":{"inbox":"on"},"#)
+        XCTAssertNil(older.capabilities?.firstLoad)
+        XCTAssertFalse(older.capabilities?.firstLoadOn == true)
     }
 }

@@ -193,6 +193,7 @@ class HostedRelayScenarioCase: XCTestCase {
         keys: (any AppAttestKeyStore)? = nil,
         register: Bool = true,
         wrapHTTP: ((any RelayHTTP) -> any RelayHTTP)? = nil,
+        registrationBlocked: (@Sendable () -> Bool)? = nil,
         onGoingAway: (@Sendable () -> Void)? = nil
     ) async throws -> HostedRelayClient {
         let attest = fakeAttest(seed: seed)
@@ -210,6 +211,7 @@ class HostedRelayScenarioCase: XCTestCase {
             sockets: sockets,
             clock: clock,
             backoff: Self.quickBackoff,
+            registrationBlocked: registrationBlocked,
             onGoingAway: onGoingAway
         )
         if register {

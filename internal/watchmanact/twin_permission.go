@@ -1,6 +1,7 @@
 package watchmanact
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"os/exec"
+	"reflect"
 	"strings"
 	"time"
 
@@ -17,11 +19,13 @@ import (
 )
 
 // A permission prompt of an armed session (spec 2026-11-16-watchman-design
-// §§4, 5): the hard-limit table and the owner's limits (watchman.CheckLimits)
-// run in Go on the request before the model and on its choice after; a hit,
-// a clipped summary or anything the table cannot read denies it for the
-// owner (parked). Every write is askanswer.ClosePermission, decided_by
-// watchman, with the item's finish in the same transaction (WATCHMAN-02).
+// §§4, 5; spec 2026-12-25-watchman-fewer-handoffs "Permission prompts"): Go
+// gives the request the guard's class (watchman.Classify, strict) before the
+// model and again after its allow. The owner's action denies it for the owner
+// (parked), as does a failed read; a rewrite and a clipped request are denied
+// with a line that tells the agent what to do instead. Every write is
+// askanswer.ClosePermission, decided_by watchman, with the item's finish in
+// the same transaction (WATCHMAN-02).
 //
 // Writers of the request row: the Mac (Workchat card, SessionControl), the
 // phone (hub), the twin (here), the hook's own closes (expired, answered on
@@ -38,9 +42,10 @@ const (
 
 var permissionOptions = []string{PermissionAllow, PermissionDeny}
 
-// Builder copy: a permission's park reasons.
 const (
-	reasonClipped           = "the request was cut short; its hidden tail cannot be checked"
+	// errVerdictChanged is the error of a request whose verdict was another
+	// one after the model's allow.
+	errVerdictChanged       = "what the call reaches changed while it was checked"
 	reasonUnreadablePrefix  = "the hard-limit check could not read "
 	permissionLiveReadLimit = 30 * time.Second // each live git or gh read
 )
@@ -73,10 +78,16 @@ func (j *job) permission(ctx context.Context) {
 		return
 	}
 	if learning {
+		// What Go settles for the agent alone needs no learning.
+		if v, unreadable := j.t.permissionVerdict(ctx, j.it, req); unreadable == "" && v.Class == watchman.ClassRewrite {
+			line := watchman.RewriteText(v)
+			j.endPermission(ctx, sentBack(nil, line, j.now()), line)
+			return
+		}
 		j.park(ctx, LearningReason)
 		return
 	}
-	o, err := j.t.decidePermission(ctx, j.it, req)
+	o, line, err := j.t.decidePermission(ctx, j.it, req)
 	if err != nil {
 		j.decideFailed(ctx, err)
 		return
@@ -84,67 +95,202 @@ func (j *job) permission(ctx context.Context) {
 	if o.Outcome == OutcomeParked {
 		j.parked = &o
 	}
-	j.closePermission(ctx, o.Outcome == OutcomeAnswered && o.Choice == PermissionAllow, o)
+	j.endPermission(ctx, o, line)
+}
+
+// endPermission writes o on the request and its item, with line ("" = none)
+// for the agent, then types that when the request was closed here.
+func (j *job) endPermission(ctx context.Context, o db.WatchmanOutcome, line string) {
+	stored, closed := j.closePermission(ctx, o.Outcome == OutcomeAnswered && o.Choice == PermissionAllow, o, line)
+	if closed && line != "" {
+		j.tellDenied(ctx, stored)
+	}
+}
+
+// tellDenied types l, what the agent does instead of the denied call, while
+// the session is still handed over (WATCHMAN-04), and records how it ended. The
+// line is stored: one this process loses, by a restart or a failed read, is
+// typed by DeliverLines.
+func (j *job) tellDenied(ctx context.Context, l db.WatchmanLine) {
+	t := j.t
+	var marked, over bool
+	still := func() bool {
+		if marked { // held after it: nothing was typed
+			return true
+		}
+		armed, err := t.d.DB.WatchmanSessionArmed(l.SessionID)
+		if err == nil && armed {
+			marked, err = t.d.DB.MarkWatchmanLine(l, t.d.Clock())
+		}
+		over = err == nil && !armed
+		if err != nil {
+			log.Printf("watchman twin: item %d: %v", l.ItemID, err)
+		}
+		return marked
+	}
+	ended := func(delivery string, sure bool) {
+		err := t.d.DB.NoteWatchmanItemDelivery(l.ItemID, delivery)
+		switch {
+		case delivery == askanswer.DeliveryHeld:
+			if err != nil {
+				log.Printf("watchman twin: %v", err)
+			}
+			return
+		case lineTyped(delivery):
+			err = errors.Join(err, t.d.DB.EndWatchmanLine(l.ID, l.SessionID, delivery, t.d.Clock()))
+		case delivery == askanswer.DeliveryUnknown:
+			err = errors.Join(err, t.d.DB.EndWatchmanLine(l.ID, l.SessionID, db.WatchmanLineUnsure, t.d.Clock()))
+		case over:
+			err = errors.Join(err, t.d.DB.EndWatchmanLine(l.ID, 0, db.WatchmanLineOver, t.d.Clock()))
+		case marked && !sure && delivery == askanswer.DeliveryNoSession:
+			// It may have been typed: the mark stays, as of a line that was lost.
+		case marked:
+			err = errors.Join(err, t.d.DB.GiveBackWatchmanLines(l))
+		}
+		if err != nil {
+			log.Printf("watchman twin: %v", err)
+		}
+		t.ownLines.Delete(l.ID)
+	}
+	delivery, unsure := t.d.Answerer.DeliverLineTracked(ctx, l.SessionID, l.Line, still, func(delivery string) { ended(delivery, false) })
+	if unsure {
+		delivery = askanswer.DeliveryUnknown
+	}
+	ended(delivery, true)
 }
 
 // decidePermission is the twin's decision on request req of item it, with
-// no write: parked (deny) when the request hits a hard limit or an owner's
-// limit (every PR merge does: merging is the owner's in phase 2), was
-// clipped, or its places or the owner's limits cannot be read; otherwise
-// the model decides between allow and deny, and an allow is checked again
-// on fresh reads (the live branch, its shared branches and the owner's
-// limits may have moved while the model ran). A model that hands it to the owner is handed
-// (deny). The error is the model's.
-func (t *Twin) decidePermission(ctx context.Context, it db.WatchmanItem, req *db.PermissionRequest) (db.WatchmanOutcome, error) {
+// no write: parked (deny) when the request is the owner's or something it
+// rests on cannot be read; denied with line, the text for the agent, when it
+// goes back to be rewritten; otherwise the model decides between allow and
+// deny, a deny with its line too. An allow is checked again on fresh reads (the live branch, its shared
+// branches, the folders and the owner's limits may have moved while the model
+// ran) and stands only with the same verdict. A model that hands the request
+// to the owner is handed (deny), but a call Go could not judge is only denied:
+// the owner is not asked about it. The error is the model's.
+func (t *Twin) decidePermission(ctx context.Context, it db.WatchmanItem, req *db.PermissionRequest) (o db.WatchmanOutcome, line string, err error) {
 	now := t.d.Clock()
-	park := func(reason string, dec *watchman.Decision) db.WatchmanOutcome {
-		o := outcomeOf(dec, OutcomeParked, now)
-		o.ParkReason = reason
-		return o
+	// settled is Go's own end of the request; ok is false when the model's
+	// answer counts.
+	settled := func(v watchman.Verdict, unreadable string, dec *watchman.Decision) (o db.WatchmanOutcome, line string, ok bool) {
+		switch {
+		case unreadable != "":
+			o = outcomeOf(dec, OutcomeParked, now)
+			o.ParkReason = unreadable
+		case v.Class == watchman.ClassOwner:
+			o = outcomeOf(dec, OutcomeParked, now)
+			o.ParkReason = limitReason(v.Limit)
+		case v.Class == watchman.ClassRewrite:
+			line = watchman.RewriteText(v)
+			o = sentBack(dec, line, now)
+		default:
+			return o, "", false
+		}
+		return o, line, true
 	}
-	if reason := t.limitPark(ctx, it, req); reason != "" {
-		return park(reason, nil), nil
-	}
-	if req.SummaryClipped {
-		return park(reasonClipped, nil), nil
+	verdict, unreadable := t.permissionVerdict(ctx, it, req)
+	if o, line, ok := settled(verdict, unreadable, nil); ok {
+		return o, line, nil
 	}
 	dec, err := t.d.Decide(ctx, watchman.Item{
 		WorkbenchID: it.WorkbenchID, ItemID: it.ID, SessionID: it.SessionID, Category: watchman.CategoryPermission, Options: permissionOptions,
-		Situation:     watchman.Clip(watchman.Redact("Tool: "+req.ToolName+"\n"+strings.TrimSpace(req.Summary)), watchman.SituationLimit),
-		DecidedBefore: now,
+		Situation: permissionSituation(verdict, req), DecidedBefore: now,
 	})
 	if err != nil {
-		return db.WatchmanOutcome{}, err
+		return db.WatchmanOutcome{}, "", err
 	}
 	if dec.Choice == PermissionAllow {
-		if reason := t.limitPark(ctx, it, req); reason != "" {
-			return park(reason, &dec), nil
+		again, unreadable := t.permissionVerdict(ctx, it, req)
+		if o, line, ok := settled(again, unreadable, &dec); ok {
+			return o, line, nil
+		}
+		if !reflect.DeepEqual(again, verdict) {
+			o := sentBack(&dec, db.GuardNotChecked, now)
+			o.Error = errVerdictChanged
+			return o, permissionDenyLine(req, db.GuardNotChecked), nil
 		}
 	}
 	if dec.Handoff == watchman.HandoffOwnerOnly {
-		return outcomeOf(&dec, OutcomeHanded, now), nil
+		if verdict.Class != watchman.ClassReview {
+			return outcomeOf(&dec, OutcomeHanded, now), "", nil
+		}
+		dec.Choice = PermissionDeny
 	}
-	return outcomeOf(&dec, OutcomeAnswered, now), nil
+	if dec.Choice != PermissionAllow {
+		line = permissionDenyLine(req, dec.Rationale)
+	}
+	return outcomeOf(&dec, OutcomeAnswered, now), line, nil
 }
 
-// limitPark reads request req as the hard-limit table sees it now and the
-// owner's limits, and returns the park reason: a limit hit, or what could
-// not be read (fail closed); "" when the request may be decided.
-func (t *Twin) limitPark(ctx context.Context, it db.WatchmanItem, req *db.PermissionRequest) string {
+// permissionDenyLine is the line of a denied request, as a refused check's:
+// without it the agent has only the hook's text, which says the owner decides.
+func permissionDenyLine(req *db.PermissionRequest, reason string) string {
+	call := req.Summary
+	if req.ToolName == "Bash" {
+		call = withoutDescription(call)
+	}
+	return guardAnswerLine(false, watchman.Redact(call), cmp.Or(strings.TrimSpace(watchman.Redact(reason)), db.GuardRefusedNoWhy))
+}
+
+// sentBack is a deny that is not the model's, for reason: no decision of the
+// twin's, so its choice is db.GuardRewrite and nobody judges, counts or
+// learns it. Of dec, the model's answer when it was asked, only the cost
+// counts.
+func sentBack(dec *watchman.Decision, reason string, now time.Time) db.WatchmanOutcome {
+	d := watchman.Decision{Choice: db.GuardRewrite, Rationale: reason, Category: watchman.CategoryPermission}
+	if dec != nil {
+		d.Usage = dec.Usage
+	}
+	return outcomeOf(&d, OutcomeAnswered, now)
+}
+
+// permissionSituation is request req as the model reads it, its description
+// included; a call Go stopped opens with the guard's fact line. The stored
+// summary is short (the hook cuts it), so nothing is cut here: the model
+// judges the whole call.
+func permissionSituation(v watchman.Verdict, req *db.PermissionRequest) string {
+	text := "Tool: " + req.ToolName + "\n" + strings.TrimSpace(req.Summary)
+	if v.Class == watchman.ClassReview {
+		text = guardFact(v.Limit, v.Word) + "\n" + text
+	}
+	return watchman.Redact(text)
+}
+
+// permissionVerdict is the class of request req on fresh reads, a clipped
+// one's included. unreadable says what could not be read (fail closed: the
+// request parks); v counts only when it is "".
+func (t *Twin) permissionVerdict(ctx context.Context, it db.WatchmanItem, req *db.PermissionRequest) (v watchman.Verdict, unreadable string) {
 	ask, err := t.permissionAsk(ctx, req)
 	if err != nil {
 		log.Printf("watchman twin: item %d: %v", it.ID, err)
-		return reasonUnreadablePrefix + err.Error()
+		return v, reasonUnreadablePrefix + err.Error()
 	}
 	extra, err := t.d.DB.WatchmanExtraLimits()
 	if err != nil {
 		log.Printf("watchman twin: item %d: %v", it.ID, err)
-		return reasonUnreadablePrefix + "the owner's limits"
+		return v, reasonUnreadablePrefix + "the owner's limits"
 	}
-	if l, hit := watchman.CheckLimits(ask, extra); hit {
-		return limitReason(l)
+	v = watchman.Classify(ask, extra)
+	if req.SummaryClipped {
+		v = clippedVerdict(v)
 	}
-	return ""
+	return v, ""
+}
+
+// clippedVerdict is the verdict of a request whose stored text was cut
+// short, v being the one of the text that is left: always a rewrite. An
+// owner's action in sight is one he cannot be shown whole; otherwise the
+// hidden tail may hold one.
+func clippedVerdict(v watchman.Verdict) watchman.Verdict {
+	switch v.Class {
+	case watchman.ClassRewrite:
+		return v
+	case watchman.ClassOwner:
+		v.Class, v.Why = watchman.ClassRewrite, watchman.WhyNotWhole
+		return v
+	case watchman.ClassPass, watchman.ClassReview: // below
+	}
+	return watchman.Verdict{Class: watchman.ClassRewrite, Limit: watchman.LimitUnreadable, Why: watchman.WhyHidden}
 }
 
 // permissionAsk is request req as the hard-limit table reads it: the
@@ -169,8 +315,13 @@ func (t *Twin) permissionAsk(ctx context.Context, req *db.PermissionRequest) (wa
 		Tool: req.ToolName, Summary: req.Summary, SummaryClipped: req.SummaryClipped,
 		WorkbenchFolder: wb.FolderPath, Worktrees: []string{s.FolderPath},
 		// Cwd stays unknown: the row does not record where the call starts,
-		// so a relative path is unplaced and the path rows park it.
+		// so a relative path is unplaced and the path rows stop it. Input
+		// stays unknown too: of a file tool only the path is stored.
 	}
+	if req.ToolName == "Bash" {
+		ask.Summary = withoutDescription(req.Summary)
+	}
+	ask.UID, ask.TempDir = watchman.UserPlaces()
 	for _, w := range wts {
 		ask.Worktrees = append(ask.Worktrees, w.Root)
 	}
@@ -279,12 +430,26 @@ func (t *Twin) prOnTop(ctx context.Context, dir, branch string) (bool, error) {
 
 // closePermission writes the twin's allow or deny on the request with the
 // item's finish o in the same transaction. A lost compare-and-set writes
-// nothing (permissionLost); a lost lease writes nothing at all.
-func (j *job) closePermission(ctx context.Context, allow bool, o db.WatchmanOutcome) {
+// nothing (permissionLost); a lost lease writes nothing at all. It reports
+// whether the request was closed here.
+func (j *job) closePermission(ctx context.Context, allow bool, o db.WatchmanOutcome, line string) (stored db.WatchmanLine, done bool) {
+	stored = db.WatchmanLine{SessionID: j.perm.TerminalSessionID, ItemID: j.it.ID, Line: line, CreatedAt: j.now()}
 	closed, err := j.t.d.Answerer.ClosePermission(ctx, askanswer.PermissionDecision{
 		RequestID: j.perm.ID, SessionID: j.perm.TerminalSessionID, Allow: allow, DecidedBy: askanswer.ByWatchman,
-		Also: func(tx *sql.Tx) error { return j.finishTx(tx, o) },
+		Also: func(tx *sql.Tx) error {
+			if err := j.finishTx(tx, o); err != nil || line == "" {
+				return err
+			}
+			var err error
+			if stored.ID, err = j.t.d.DB.AddWatchmanOwnLineTx(tx, stored.SessionID, stored.ItemID, line, stored.CreatedAt); err == nil {
+				j.t.ownLines.Store(stored.ID, true) // before the commit shows it to DeliverLines
+			}
+			return err
+		},
 	})
+	if (err != nil || !closed) && stored.ID != 0 {
+		j.t.ownLines.Delete(stored.ID)
+	}
 	switch {
 	case errors.Is(err, errLeaseLost):
 		log.Printf("watchman twin: item %d: lease lost, nothing written", j.it.ID)
@@ -295,11 +460,12 @@ func (j *job) closePermission(ctx context.Context, allow bool, o db.WatchmanOutc
 	case !closed:
 		j.permissionLost(o)
 	}
+	return stored, err == nil && closed
 }
 
 // permissionLost closes an item whose request was no longer pending: an
 // answer of the Mac or the phone (or a newer prompt of the session) is the
-// owner's, journalled owner first with a park's reason and text dropped; a
+// owner's, journalled owner first with a park's or a rewrite's text dropped; a
 // hook that stopped waiting (expired) or a request gone with its session
 // drops the item before any decision and finishes it superseded, its choice
 // kept, after one.
@@ -315,7 +481,7 @@ func (j *job) permissionLost(o db.WatchmanOutcome) {
 		j.finishAlone(o)
 		return
 	}
-	if o.Outcome == OutcomeParked {
+	if o.Outcome == OutcomeParked || o.Choice == db.GuardRewrite {
 		o.Choice, o.Rationale = "", ""
 	}
 	o.Outcome = OutcomeOwnerFirst

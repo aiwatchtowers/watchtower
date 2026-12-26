@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"watchtower/internal/agentkind"
 )
 
 // Watch issues (migration 00175): why the session host's codex rollout watch
@@ -17,6 +19,35 @@ const (
 	WatchIssueCompressed = "compressed"
 	WatchIssueUnreadable = "unreadable"
 )
+
+// WatchIssueLost is what a session whose plugin lost its events shows
+// (EventsLost) on every surface and to an automation. It is never stored.
+const WatchIssueLost = "lost"
+
+// EventsLost reports whether a session of kind with the stored
+// agent_watch_issue issue lost its events in this run: its plugin no longer
+// hears the agent, so whether it works, is idle or waits at a dialog is not
+// known, and no line may go in (sessionstate.MayShowDialog). It is the one
+// reader of the stored pair; everything else asks WatchIssueCode or
+// sessionstate.EventsLost.
+//
+// The stored code is `unreadable` because the column's CHECK takes only the
+// rollout watch's four, and the pair is free: SetAgentWatchIssue never
+// writes a kind whose hooks a plugin of ours runs. MarkHookPluginLost sets
+// it, and only a new run (StartHookPluginRun) clears it. The Swift twin is
+// SessionAgentStateRow.eventsLost.
+func EventsLost(kind, issue string) bool {
+	return issue == WatchIssueUnreadable && agentkind.Kind(kind).HookPlugin()
+}
+
+// WatchIssueCode is the code a session of kind with the stored issue shows:
+// WatchIssueLost when its events are lost, else issue itself.
+func WatchIssueCode(kind, issue string) string {
+	if EventsLost(kind, issue) {
+		return WatchIssueLost
+	}
+	return issue
+}
 
 // validWatchIssue says issue is one of the four classes.
 func validWatchIssue(issue string) bool {
@@ -36,7 +67,8 @@ func validWatchIssue(issue string) bool {
 // was read off (a hook that moved the row in between re-arms the watch, so
 // an old verdict never lands on the new snapshot), and only when the stored
 // issue differs, so a repeat is false and a caller logs one line per row and
-// issue.
+// issue. A kind whose hooks a plugin of ours runs is never written, whatever
+// kinds holds: a stored issue of it means its events are lost (EventsLost).
 func (db *DB) SetAgentWatchIssue(seen CodexWatchRow, issue string, at time.Time, kinds []string) (bool, error) {
 	id := seen.ID
 	if !validWatchIssue(issue) {
@@ -56,7 +88,7 @@ func (db *DB) SetAgentWatchIssue(seen CodexWatchRow, issue string, at time.Time,
 	args = append(args, issue, nullRunText(seen.SessionID), nullRunText(seen.TranscriptPath), stateAt)
 	res, err := db.Exec(`UPDATE terminal_sessions SET agent_watch_issue = ?, agent_watch_issue_at = ?
 		WHERE id = ? AND kind IN (?`+strings.Repeat(", ?", len(kinds)-1)+`) AND agent_state = 'working' AND finished_at IS NULL
-		  AND agent_failed_at IS NULL AND agent_watch_issue IS NOT ?
+		  AND kind NOT IN `+agentkind.SQLHookPlugins()+` AND agent_failed_at IS NULL AND agent_watch_issue IS NOT ?
 		  AND agent_session_id IS ? AND agent_transcript_path IS ? AND agent_state_at IS ?`, args...)
 	if err != nil {
 		return false, fmt.Errorf("setting terminal session %d watch issue: %w", id, err)
@@ -67,10 +99,13 @@ func (db *DB) SetAgentWatchIssue(seen CodexWatchRow, issue string, at time.Time,
 // ClearAgentWatchIssue clears row id's watch issue: the next hook event of
 // the row says the agent is heard again, and the watch re-arms. false when
 // there was none. Every codex hook calls it and the issue is almost always
-// unset, so it reads first and takes the write lock only to clear one.
+// unset, so it reads first and takes the write lock only to clear one. Never
+// the mark of lost events (EventsLost): a hook under way when the plugin gave
+// up says nothing about the ones after it, so only a new run clears that.
 func (db *DB) ClearAgentWatchIssue(id int64) (bool, error) {
 	var set bool
-	err := db.QueryRow(`SELECT agent_watch_issue IS NOT NULL FROM terminal_sessions WHERE id = ?`, id).Scan(&set)
+	err := db.QueryRow(`SELECT agent_watch_issue IS NOT NULL AND kind NOT IN `+agentkind.SQLHookPlugins()+`
+		FROM terminal_sessions WHERE id = ?`, id).Scan(&set)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !set) {
 		return false, nil
 	}
@@ -78,7 +113,7 @@ func (db *DB) ClearAgentWatchIssue(id int64) (bool, error) {
 		return false, fmt.Errorf("reading terminal session %d watch issue: %w", id, err)
 	}
 	res, err := db.Exec(`UPDATE terminal_sessions SET agent_watch_issue = NULL, agent_watch_issue_at = NULL
-		WHERE id = ? AND agent_watch_issue IS NOT NULL`, id)
+		WHERE id = ? AND agent_watch_issue IS NOT NULL AND kind NOT IN `+agentkind.SQLHookPlugins(), id)
 	if err != nil {
 		return false, fmt.Errorf("clearing terminal session %d watch issue: %w", id, err)
 	}

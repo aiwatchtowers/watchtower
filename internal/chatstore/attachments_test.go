@@ -3,6 +3,7 @@ package chatstore
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"os"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/db"
 )
 
 type limitFixture struct {
@@ -119,10 +122,7 @@ func TestSaveAttachment_DedupesPerConversationAndWrites0600(t *testing.T) {
 	_, err = SaveAttachment(ctx, d, root, 9999, "x.txt", kind, []byte("other"), 4)
 	require.ErrorIs(t, err, ErrConversationGone)
 	_, statErr := os.Stat(filepath.Join(root, "conversations", "9999"))
-	if statErr == nil {
-		entries, _ := os.ReadDir(filepath.Join(root, "conversations", "9999"))
-		assert.Empty(t, entries, "the file of a refused row is removed")
-	}
+	assert.ErrorIs(t, statErr, os.ErrNotExist, "the file of a refused row and the folder it made are removed")
 
 	require.NoError(t, RemoveConversationFiles(root, a))
 	_, err = os.Stat(filepath.Dir(path(id3)))
@@ -206,4 +206,96 @@ func TestConversationOps_MainChatsOnly(t *testing.T) {
 	var n int
 	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM chat_attachments WHERE conversation_id = ?`, conv).Scan(&n))
 	assert.Zero(t, n)
+}
+
+// TestSaveAttachment_WatchmanGoalChat: the Watchman goal chat takes files the
+// way a main chat does (#3001); any other embedded chat stays refused
+// (TestConversationOps_MainChatsOnly).
+func TestSaveAttachment_WatchmanGoalChat(t *testing.T) {
+	d, _, _ := newStore(t)
+	ctx := context.Background()
+	res, err := d.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at) VALUES ('Goal', ?, '7', 1, 1)`,
+		db.WatchmanGoalContextType)
+	require.NoError(t, err)
+	conv, err := res.LastInsertId()
+	require.NoError(t, err)
+
+	id, err := SaveAttachment(ctx, d, t.TempDir(), conv, "shot.png", AttachmentKind{"image", "image/png"}, []byte("png"), 1)
+	require.NoError(t, err)
+	var owner int64
+	require.NoError(t, d.QueryRow(`SELECT conversation_id FROM chat_attachments WHERE id = ? AND message_id IS NULL`, id).Scan(&owner))
+	assert.Equal(t, conv, owner)
+}
+
+// TestSaveAttachment_SweptSharedFileGetsAFreshOne: equal bytes share the
+// first row's file, but when that row is swept (its last row deleted and
+// the file removed) between the save's pick of the path and its insert,
+// the insert's transaction sees no row on the path and the save writes a
+// file of its own: the new row never points at a removed file.
+func TestSaveAttachment_SweptSharedFileGetsAFreshOne(t *testing.T) {
+	d, _, _ := newStore(t)
+	ctx := context.Background()
+	root := t.TempDir()
+	conv, _ := goalChatWithFile(t, d)
+	shot, err := SaveAttachment(ctx, d, root, conv, "a.png", AttachmentKind{"image", "image/png"}, []byte("same"), 1)
+	require.NoError(t, err)
+	var shared string
+	require.NoError(t, d.QueryRow(`SELECT path FROM chat_attachments WHERE id = ?`, shot).Scan(&shared))
+
+	beforeAttachmentInsert = func() { // the sweep commits, then removes the file
+		_, err := d.Exec(`DELETE FROM chat_attachments WHERE id = ?`, shot)
+		require.NoError(t, err)
+		require.NoError(t, os.Remove(shared))
+	}
+	t.Cleanup(func() { beforeAttachmentInsert = nil })
+	again, err := SaveAttachment(ctx, d, root, conv, "b.png", AttachmentKind{"image", "image/png"}, []byte("same"), 2)
+	require.NoError(t, err)
+	var path string
+	require.NoError(t, d.QueryRow(`SELECT path FROM chat_attachments WHERE id = ?`, again).Scan(&path))
+	assert.NotEqual(t, shared, path)
+	got, err := os.ReadFile(path)
+	require.NoError(t, err, "the new row's file exists")
+	assert.Equal(t, "same", string(got))
+
+	beforeAttachmentInsert = nil // without a sweep, equal bytes still share
+	third, err := SaveAttachment(ctx, d, root, conv, "c.png", AttachmentKind{"image", "image/png"}, []byte("same"), 3)
+	require.NoError(t, err)
+	var thirdPath string
+	require.NoError(t, d.QueryRow(`SELECT path FROM chat_attachments WHERE id = ?`, third).Scan(&thirdPath))
+	assert.Equal(t, path, thirdPath)
+}
+
+// TestConversationAttachable_BothWatchmanChats: a main chat and both
+// Watchman chats (goal, project console) take files (#3014 A1); every other
+// embedded chat stays refused, by ConversationAttachable and by
+// SaveAttachment alike.
+func TestConversationAttachable_BothWatchmanChats(t *testing.T) {
+	d, s, _ := newStore(t)
+	ctx := context.Background()
+	for _, c := range []struct {
+		contextType string
+		takes       bool
+	}{
+		{"", true}, {db.WatchmanGoalContextType, true}, {db.OrchestratorContextType, false},
+		{"meeting", false}, {"target", false}, {TuneContextType, false}, {"idea", false}, {"track", false},
+	} {
+		ct := sql.NullString{String: c.contextType, Valid: c.contextType != ""}
+		res, err := d.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at) VALUES ('', ?, ?, 1, 1)`,
+			ct, sql.NullString{String: "7", Valid: ct.Valid})
+		require.NoError(t, err)
+		conv, err := res.LastInsertId()
+		require.NoError(t, err)
+		if c.contextType != "" { // TakesFiles lists the embedded chats that take files
+			assert.Equal(t, c.takes, TakesFiles(c.contextType), c.contextType)
+		}
+		ok, err := s.ConversationAttachable(ctx, conv)
+		require.NoError(t, err)
+		assert.Equal(t, c.takes, ok, c.contextType)
+		_, err = SaveAttachment(ctx, d, t.TempDir(), conv, "shot.png", AttachmentKind{"image", "image/png"}, []byte("png"), 1)
+		if c.takes {
+			require.NoError(t, err, c.contextType)
+		} else {
+			require.ErrorIs(t, err, ErrConversationGone, c.contextType)
+		}
+	}
 }

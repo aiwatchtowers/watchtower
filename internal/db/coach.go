@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -234,8 +235,9 @@ func insertCoachProposal(x interface {
 // before the busy check, so a retry of the open proposal itself is not busy.
 // The busy check compares p's fields as given: callers pass them normalised
 // to the destination's key (coach keyOf), e.g. Skill only for a skill
-// destination.
-func (db *DB) InsertChatCoachProposal(p CoachProposal, convID *int64, now time.Time) (int64, error) {
+// destination. sameText are the other destination names of p's text (coach
+// SameText): a proposal open under one of them holds the text too.
+func (db *DB) InsertChatCoachProposal(p CoachProposal, convID *int64, now time.Time, sameText ...string) (int64, error) {
 	p.Origin = "chat"
 	p.ConversationID = convID
 	tx, err := db.Begin()
@@ -253,19 +255,21 @@ func (db *DB) InsertChatCoachProposal(p CoachProposal, convID *int64, now time.T
 	case !errors.Is(err, sql.ErrNoRows):
 		return 0, fmt.Errorf("checking coach fingerprint: %w", err)
 	}
-	dest, harness, err := encodeCoachDestination(p.Destination)
-	if err != nil {
-		return 0, fmt.Errorf("inserting chat coach proposal: %w", err)
-	}
-	var open int64
-	err = tx.QueryRow(`SELECT id FROM coach_proposals WHERE status = 'open' AND destination = ? AND harness IS ?
-		AND COALESCE(workbench_id, 0) = ? AND prompt_id = ? AND skill = ? LIMIT 1`,
-		dest, harness, p.WorkbenchID, p.PromptID, p.Skill).Scan(&open)
-	switch {
-	case err == nil:
-		return 0, fmt.Errorf("%w: #%d", ErrCoachTextBusy, open)
-	case !errors.Is(err, sql.ErrNoRows):
-		return 0, fmt.Errorf("checking open coach proposals: %w", err)
+	for _, name := range append([]string{p.Destination}, sameText...) {
+		dest, harness, err := encodeCoachDestination(name)
+		if err != nil {
+			return 0, fmt.Errorf("inserting chat coach proposal: %w", err)
+		}
+		var open int64
+		err = tx.QueryRow(`SELECT id FROM coach_proposals WHERE status = 'open' AND destination = ? AND harness IS ?
+			AND COALESCE(workbench_id, 0) = ? AND prompt_id = ? AND skill = ? LIMIT 1`,
+			dest, harness, p.WorkbenchID, p.PromptID, p.Skill).Scan(&open)
+		switch {
+		case err == nil:
+			return 0, fmt.Errorf("%w: #%d", ErrCoachTextBusy, open)
+		case !errors.Is(err, sql.ErrNoRows):
+			return 0, fmt.Errorf("checking open coach proposals: %w", err)
+		}
 	}
 	if convID != nil {
 		// Checked under the write lock rather than read off a foreign-key
@@ -600,4 +604,49 @@ func (db *DB) FirstRoundReviewComments(workbenchID int64, since, until time.Time
 		return 0, 0, fmt.Errorf("counting first-round review comments: %w", err)
 	}
 	return sum, rounds, nil
+}
+
+// CoachDecision is one decided coach proposal, as agents history marks it
+// (spec §5): WorkbenchID 0 = global.
+type CoachDecision struct {
+	ID, WorkbenchID int64
+	Title, Status   string
+	DecidedAt       time.Time
+}
+
+// CoachDecisions returns the accepted and rolled-back proposals of the
+// workbench and the global ones (workbench_id NULL; workbenchID 0 = the
+// global ones only), oldest decided_at first. A row without decided_at is
+// left out.
+func (db *DB) CoachDecisions(workbenchID int64) ([]CoachDecision, error) {
+	rows, err := db.Query(`SELECT id, COALESCE(workbench_id, 0), title, status, decided_at FROM coach_proposals
+		WHERE status IN ('accepted', 'rolled_back') AND (workbench_id = ? OR workbench_id IS NULL)`, workbenchID)
+	if err != nil {
+		return nil, fmt.Errorf("listing coach decisions: %w", err)
+	}
+	defer rows.Close()
+	var out []CoachDecision
+	for rows.Next() {
+		var c CoachDecision
+		var decided string
+		if err := rows.Scan(&c.ID, &c.WorkbenchID, &c.Title, &c.Status, &decided); err != nil {
+			return nil, fmt.Errorf("listing coach decisions: %w", err)
+		}
+		if c.DecidedAt, err = parseCoachStamp(decided); err != nil {
+			return nil, fmt.Errorf("parsing coach decision %d decided_at: %w", c.ID, err)
+		}
+		if !c.DecidedAt.IsZero() {
+			out = append(out, c)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing coach decisions: %w", err)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].DecidedAt.Equal(out[j].DecidedAt) {
+			return out[i].DecidedAt.Before(out[j].DecidedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
 }

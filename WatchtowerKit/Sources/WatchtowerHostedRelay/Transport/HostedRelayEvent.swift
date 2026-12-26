@@ -21,4 +21,6 @@ public enum HostedRelayEvent: Equatable, Sendable {
     case attestation(HostedRelayAttestError)
     /// Whether the last op reached the relay (reported on change).
     case reachable(Bool)
+    /// `ACCOUNT_DELETED` from the session's own login (a 4403 close, the account read): the account is gone.
+    case accountDeleted
 }

@@ -1,26 +1,32 @@
 package chatstore
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+
+	"watchtower/internal/db"
 )
 
 // artifactCommentsTextTx reads ids — open comments of one artifact key of
 // conv — and composes the owner message that sends them
-// (ArtifactCommentMessage.compose over the key's latest version), the
-// comments in the given order. ErrNotFound when a comment or the artifact
-// is missing; ErrInvalid when one is no longer open or the keys differ.
-func artifactCommentsTextTx(tx *sql.Tx, conv int64, ids []int64) (string, error) {
+// (ArtifactCommentMessage.compose over the key's current version), the
+// comments in the given order. ErrNotFound when a comment or its version is
+// missing; ErrInvalid when one is no longer open, the keys differ, or the
+// version it was made on is not on the visible branch (the branch changed
+// between the panel's read and the send).
+func artifactCommentsTextTx(ctx context.Context, tx *sql.Tx, conv int64, ids []int64) (string, error) {
 	items := make([]CommentItem, 0, len(ids))
 	key := ""
 	for _, id := range ids {
 		var (
 			k, status string
+			version   int
 			it        CommentItem
 		)
-		err := tx.QueryRow(`SELECT artifact_key, status, anchor_quote, anchor_heading, body FROM chat_artifact_comments
-			WHERE id = ? AND conversation_id = ?`, id, conv).Scan(&k, &status, &it.Quote, &it.Heading, &it.Body)
+		err := tx.QueryRow(`SELECT artifact_key, status, artifact_version, anchor_quote, anchor_heading, body FROM chat_artifact_comments
+			WHERE id = ? AND conversation_id = ?`, id, conv).Scan(&k, &status, &version, &it.Quote, &it.Heading, &it.Body)
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", ErrNotFound
 		}
@@ -30,22 +36,42 @@ func artifactCommentsTextTx(tx *sql.Tx, conv int64, ids []int64) (string, error)
 		if status != "open" || (key != "" && k != key) {
 			return "", ErrInvalid
 		}
+		if err := commentVersionVisibleTx(ctx, tx, conv, k, version); err != nil {
+			return "", err
+		}
 		key = k
 		items = append(items, it)
 	}
-	var (
-		title   string
-		version int
-	)
-	err := tx.QueryRow(`SELECT title, version FROM chat_artifacts WHERE conversation_id = ? AND artifact_key = ?
-		ORDER BY version DESC LIMIT 1`, conv, key).Scan(&title, &version)
-	if errors.Is(err, sql.ErrNoRows) {
+	current, err := db.CurrentChatArtifact(ctx, tx, conv, key)
+	if err != nil {
+		return "", err
+	}
+	if current == nil {
 		return "", ErrNotFound
 	}
-	if err != nil {
-		return "", fmt.Errorf("reading artifact %q: %w", key, err)
+	return ComposeArtifactComments(current.Title, key, current.Version, items), nil
+}
+
+// commentVersionVisibleTx refuses a comment whose version is not on the
+// visible branch (ErrInvalid) or is gone (ErrNotFound).
+func commentVersionVisibleTx(ctx context.Context, tx *sql.Tx, conv int64, key string, version int) error {
+	var messageID int64
+	err := tx.QueryRowContext(ctx, `SELECT message_id FROM chat_artifacts
+		WHERE conversation_id = ? AND artifact_key = ? AND version = ?`, conv, key, version).Scan(&messageID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
 	}
-	return ComposeArtifactComments(title, key, version, items), nil
+	if err != nil {
+		return fmt.Errorf("reading version %d of artifact %q: %w", version, key, err)
+	}
+	visible, err := db.MessageOnVisibleBranch(ctx, tx, conv, messageID)
+	if err != nil {
+		return err
+	}
+	if !visible {
+		return ErrInvalid
+	}
+	return nil
 }
 
 // markCommentsSentTx is ArtifactCommentQueries.markSent in the start

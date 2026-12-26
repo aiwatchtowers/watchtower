@@ -275,6 +275,15 @@ final class MacTransportWiringTests: XCTestCase {
         XCTAssertEqual(bed.relayOps.count("vouch"), 0, "the screen itself starts no upgrade")
     }
 
+    func testTheRelayCardsTowersRowOpensTheSlots() {
+        var opened = 0
+        let work = RelaySubscriptionPress.card(
+            .manageTowers, center: nil, open: { XCTFail("not the subscription") }, manageTowers: { opened += 1 }
+        )
+        XCTAssertNil(work)
+        XCTAssertEqual(opened, 1)
+    }
+
     func testTheGrantIsReadFromTheSessionsKeybox() async throws {
         let (bed, session) = try await upgradeBed()
         let link = try XCTUnwrap(try bed.row()?.link)

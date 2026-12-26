@@ -125,7 +125,7 @@ func TestRemoveDeletesOnlyMarkedFiles(t *testing.T) {
 
 // TestInstallSelfHealsASidecarLostToACrash covers the case where a previous
 // Install wrote SKILL.md but crashed before writing the shipped-digest
-// sidecar. It uses installSkill directly with two synthetic Skill versions,
+// sidecar. It uses InstallSkill directly with two synthetic Skill versions,
 // since the real embedded pack has no second version to upgrade to.
 func TestInstallSelfHealsASidecarLostToACrash(t *testing.T) {
 	dir := t.TempDir()
@@ -148,9 +148,9 @@ func TestInstallSelfHealsASidecarLostToACrash(t *testing.T) {
 
 	// An ordinary Install run against the SAME version sees Unchanged, and —
 	// this is the fix — must repair the missing sidecar as a side effect.
-	status, err := installSkill(dir, v1)
+	status, err := InstallSkill(dir, v1)
 	if err != nil {
-		t.Fatalf("installSkill v1: %v", err)
+		t.Fatalf("InstallSkill v1: %v", err)
 	}
 	if status.State != StateUnchanged {
 		t.Fatalf("expected unchanged, got %s", status.State)
@@ -164,9 +164,9 @@ func TestInstallSelfHealsASidecarLostToACrash(t *testing.T) {
 	// (Drifted) forever, instead of being safely upgraded.
 	v2 := skillWithDigest("crash-test", "version two\n")
 
-	status, err = installSkill(dir, v2)
+	status, err = InstallSkill(dir, v2)
 	if err != nil {
-		t.Fatalf("installSkill v2: %v", err)
+		t.Fatalf("InstallSkill v2: %v", err)
 	}
 	if status.State != StateUpdated {
 		t.Fatalf("expected updated (not drifted — DEV-04's false positive), got %s", status.State)
@@ -228,7 +228,7 @@ func TestInstallRefusesToWriteThroughASymlinkedSkillFile(t *testing.T) {
 				t.Fatalf("symlink: %v", err)
 			}
 
-			_, err := installSkill(skillsDir, s)
+			_, err := InstallSkill(skillsDir, s)
 			if !errors.Is(err, ErrSymlinkInPlace) {
 				t.Fatalf("installing through a symlinked %s: err = %v, want ErrSymlinkInPlace", name, err)
 			}

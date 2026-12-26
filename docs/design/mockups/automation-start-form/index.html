@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Automation start form — mockup</title>
+<style>
+  :root { --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; }
+  body { margin: 0; padding: 32px; font: 13px/1.4 var(--font); background: #e9e9ee; color: #1d1d1f; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  h2 { font-size: 14px; margin: 32px 0 12px; color: #555; font-weight: 600; }
+  p.note { color: #666; max-width: 760px; }
+  .row { display: flex; gap: 32px; flex-wrap: wrap; align-items: flex-start; }
+
+  /* Mac panel */
+  .panel { width: 420px; border-radius: 12px; padding: 18px 20px 16px; box-shadow: 0 18px 50px rgba(0,0,0,.25), 0 0 0 .5px rgba(0,0,0,.2); }
+  .light { background: #fbfbfd; color: #1d1d1f; }
+  .dark  { background: #2a2a2e; color: #f2f2f7; }
+  .panel .title { font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .panel .desc { margin: 4px 0 14px; opacity: .7; }
+  .field { margin-bottom: 12px; }
+  .field label { display: block; font-weight: 500; margin-bottom: 4px; }
+  .field .req { color: #d70015; margin-left: 2px; }
+  .input, .select, .area { width: 100%; box-sizing: border-box; border-radius: 6px; padding: 6px 8px; font: inherit; border: 1px solid rgba(128,128,128,.35); background: transparent; color: inherit; }
+  .area { height: 64px; }
+  .select { display: flex; justify-content: space-between; }
+  .toggle { display: flex; align-items: center; justify-content: space-between; }
+  .switch { width: 28px; height: 16px; border-radius: 8px; background: #34c759; position: relative; }
+  .switch::after { content: ""; position: absolute; right: 2px; top: 2px; width: 12px; height: 12px; border-radius: 6px; background: #fff; }
+  .num { width: 80px; }
+  .error { color: #d70015; font-size: 12px; margin: -4px 0 10px; }
+  .footer { display: flex; justify-content: space-between; align-items: center; margin-top: 16px; }
+  .hint { font-size: 11px; opacity: .55; }
+  .btns { display: flex; gap: 8px; }
+  .btn { border-radius: 6px; padding: 4px 14px; border: 1px solid rgba(128,128,128,.35); }
+  .primary { background: #0a84ff; color: #fff; border-color: #0a84ff; }
+  .disabled { opacity: .4; }
+
+  /* Card hotkey row */
+  .card { width: 420px; border-radius: 10px; padding: 12px 16px; background: #fff; box-shadow: 0 0 0 .5px rgba(0,0,0,.15); }
+  .setting { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-top: .5px solid rgba(0,0,0,.1); }
+  .setting:first-of-type { border-top: 0; }
+  .kbd { font-family: "SF Mono", Menlo, monospace; padding: 2px 8px; border-radius: 5px; background: #f0f0f4; border: 1px solid #d8d8de; }
+  .warn { color: #b25000; font-size: 12px; }
+
+  /* iPhone sheet */
+  .phone { width: 300px; height: 600px; border-radius: 40px; background: #000; padding: 10px; }
+  .screen { width: 100%; height: 100%; border-radius: 32px; background: #8e8e93; position: relative; overflow: hidden; }
+  .sheet { position: absolute; left: 0; right: 0; bottom: 0; top: 120px; background: #f2f2f7; border-radius: 14px 14px 0 0; padding: 8px 16px; }
+  .grabber { width: 36px; height: 5px; border-radius: 3px; background: #c7c7cc; margin: 0 auto 10px; }
+  .navbar { display: flex; justify-content: space-between; font-size: 15px; margin-bottom: 12px; }
+  .navbar b { font-weight: 600; }
+  .navbar .act { color: #0a84ff; }
+  .group { background: #fff; border-radius: 10px; margin-bottom: 14px; }
+  .cell { padding: 10px 14px; border-top: .5px solid #e0e0e5; display: flex; justify-content: space-between; font-size: 14px; }
+  .cell:first-child { border-top: 0; }
+  .cell .v { color: #8e8e93; }
+  .cap { font-size: 11px; color: #6d6d72; text-transform: uppercase; margin: 0 0 6px 14px; }
+
+  /* Key launcher (⌘K-like) */
+  .launcher { width: 560px; border-radius: 12px; background: rgba(250,250,252,.96); box-shadow: 0 18px 50px rgba(0,0,0,.25), 0 0 0 .5px rgba(0,0,0,.2); overflow: hidden; }
+  .lsearch { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: .5px solid rgba(0,0,0,.12); font-size: 16px; }
+  .typed { font-family: "SF Mono", Menlo, monospace; font-weight: 600; }
+  .caret { color: #0a84ff; }
+  .lhint { margin-left: auto; font-size: 11px; opacity: .5; }
+  .lrow { display: flex; align-items: center; gap: 12px; padding: 8px 14px; }
+  .lrow.sel { background: rgba(10,132,255,.12); }
+  .lrow.dim { opacity: .38; }
+  .lrow.off .lname { text-decoration: none; }
+  .chips { display: flex; gap: 3px; width: 72px; }
+  .chip { font-family: "SF Mono", Menlo, monospace; font-size: 12px; padding: 1px 6px; border-radius: 4px; border: 1px solid #d0d0d8; background: #fff; }
+  .chip.on { background: #0a84ff; color: #fff; border-color: #0a84ff; }
+  .lname { font-weight: 500; }
+  .lscope { margin-left: auto; font-size: 12px; opacity: .6; }
+</style>
+</head>
+<body>
+<h1>Automation start form</h1>
+<p class="note">Spec: docs/superpowers/specs/2026-12-08-automation-hotkeys-and-start-form-design.md. Sample recipe "Weekly project report" with inputs: project (select, required), note (textarea), only draft (toggle, default on), days back (number 1–90, default 7). Neutral sample data only.</p>
+
+<h2>Mac — floating panel (over any app, opened by a hotkey, the palette, the tray, ⚡, Run now, Inbox Run Now, Dry run)</h2>
+<div class="row">
+  <div class="panel light">
+    <div class="title">⚡ Weekly project report</div>
+    <div class="desc">Collects the week's issues of a project and drafts a status note.</div>
+    <div class="field"><label>Project<span class="req">*</span></label><div class="select input"><span>ACME</span><span>⌄</span></div></div>
+    <div class="field"><label>Note</label><div class="area">Focus on the release blockers</div></div>
+    <div class="field toggle"><label>Only draft, do not send</label><div class="switch"></div></div>
+    <div class="field"><label>Days back</label><div class="input num">7</div></div>
+    <div class="footer"><span class="hint">Rerun: values from run #41 · You'll get a notice when it ends.</span>
+      <div class="btns"><span class="btn">Cancel</span><span class="btn primary">Run ↩</span></div></div>
+  </div>
+
+  <div class="panel dark">
+    <div class="title">⚡ Weekly project report</div>
+    <div class="desc">Collects the week's issues of a project and drafts a status note.</div>
+    <div class="field"><label>Project<span class="req">*</span></label><div class="select input"><span style="opacity:.5">Choose…</span><span>⌄</span></div></div>
+    <div class="field"><label>Note</label><div class="area"></div></div>
+    <div class="field toggle"><label>Only draft, do not send</label><div class="switch"></div></div>
+    <div class="field"><label>Days back</label><div class="input num">120</div></div>
+    <div class="error">Days back must be between 1 and 90.</div>
+    <div class="footer"><span class="hint">Esc cancels</span>
+      <div class="btns"><span class="btn">Cancel</span><span class="btn primary disabled">Run ↩</span></div></div>
+  </div>
+</div>
+
+<h2>Mac — key launcher (⌥Space, then keys; typed "d" so far)</h2>
+<div class="row">
+  <div class="launcher">
+    <div class="lsearch"><span class="kbd">⌥Space</span> <span class="typed">d</span><span class="caret">▏</span><span class="lhint">type keys · ↑↓ ↩ · esc</span></div>
+    <div class="lrow dim"><span class="chips"><span class="chip">r</span></span><span class="lname">Release</span><span class="lscope">acme · asks before it runs</span></div>
+    <div class="lrow hit sel"><span class="chips"><span class="chip on">d</span><span class="chip">s</span></span><span class="lname">Deploy stage</span><span class="lscope">acme · asks before it runs</span></div>
+    <div class="lrow hit"><span class="chips"><span class="chip on">d</span><span class="chip">t</span></span><span class="lname">Deploy test</span><span class="lscope">acme</span></div>
+    <div class="lrow dim"><span class="chips"><span class="chip">w</span><span class="chip">r</span></span><span class="lname">Weekly project report</span><span class="lscope">Personal · form</span></div>
+    <div class="lrow dim off"><span class="chips"><span class="chip">m</span></span><span class="lname">Mail digest</span><span class="lscope">Personal · disabled — ↩ opens it</span></div>
+  </div>
+</div>
+
+<h2>Mac — Keys row on the automation card</h2>
+<div class="row">
+  <div class="card">
+    <div class="setting"><span>Keys</span><span><span class="kbd">⌥Space</span> then <span class="kbd">w r</span> &nbsp;<a>Clear</a></span></div>
+    <div class="setting"><span>Keys</span><span><span class="kbd">d</span> &nbsp;<span class="warn">d is the start of dt (Deploy test)</span></span></div>
+    <div class="setting"><span>Keys</span><span><span class="kbd">r</span> &nbsp;<span class="warn">Already starts Release</span></span></div>
+    <div class="setting"><span>Keys</span><span><span class="warn">⌥Space is taken by another app — change the leader in Settings</span></span></div>
+    <div class="setting"><span>Keys</span><span><span class="kbd">w r</span> &nbsp;<span class="warn">⌥Space is used by Watchtower — change the leader in Settings</span></span></div>
+  </div>
+</div>
+
+<h2>Mac — Keys row while recording, and the Settings leader row</h2>
+<div class="row">
+  <div class="card">
+    <div class="setting"><span>Keys</span><span><span class="kbd">d t ▏</span> &nbsp;<span class="warn" style="color:#666">Press up to 3 keys · ↩ done · esc cancel</span></span></div>
+    <div class="setting"><span>Keys</span><span><span class="kbd">/</span> &nbsp;<span class="warn">Use letter and digit keys</span></span></div>
+    <div class="setting"><span>Keys</span><span><span class="kbd">w r</span> &nbsp;<span class="warn">The leader key is off — turn it on in Settings</span></span></div>
+  </div>
+  <div class="card">
+    <div class="setting"><span><b>Automation leader key</b><br><span style="font-size:12px;opacity:.6">Opens the launcher from any app; keys set on automation cards follow it.</span></span><span><span class="kbd">⌥Space</span> &nbsp;<a>Record</a> · <a>Turn off</a></span></div>
+    <div class="setting"><span><b>Automation leader key</b></span><span><span class="kbd">⌥Space</span> &nbsp;<span class="warn">Taken by another app — record another</span></span></div>
+    <div class="setting"><span><b>Automation leader key</b></span><span><span class="kbd">⌥Space</span> &nbsp;<span class="warn">Used by Watchtower — record another</span></span></div>
+    <div class="setting"><span><b>Automation leader key</b></span><span><span class="kbd">⌥Space</span> &nbsp;<span class="warn">Used by macOS</span> <span style="opacity:.6">(⌘Space pressed while recording; the leader stays as it was)</span></span></div>
+    <div class="setting"><span><b>Automation leader key</b></span><span><span style="opacity:.6">Off</span> &nbsp;<a>Record</a></span></div>
+  </div>
+</div>
+
+<h2>iPhone — sheet (workbench automations list, Inbox Run Now)</h2>
+<div class="row">
+  <div class="phone"><div class="screen"><div class="sheet">
+    <div class="grabber"></div>
+    <div class="navbar"><span class="act">Cancel</span><b>Weekly project report</b><span class="act"><b>Run</b></span></div>
+    <div class="cap">Project</div>
+    <div class="group"><div class="cell"><span>Project *</span><span class="v">ACME ›</span></div></div>
+    <div class="cap">Note</div>
+    <div class="group"><div class="cell" style="height:56px"><span class="v">Focus on the release blockers</span></div></div>
+    <div class="group">
+      <div class="cell"><span>Only draft, do not send</span><span class="switch" style="display:inline-block"></span></div>
+      <div class="cell"><span>Days back</span><span class="v">7 ⊖ ⊕</span></div>
+    </div>
+    <div style="font-size:12px;color:#6d6d72;padding:0 14px">Runs on your Mac. You'll get a notice when it ends.</div>
+  </div></div></div>
+</div>
+</body>
+</html>

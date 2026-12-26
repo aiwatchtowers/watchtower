@@ -11,17 +11,25 @@ note_fail() { echo "FAIL: $1"; FAILURES=$((FAILURES + 1)); }
 
 # Default-path checks must not see the caller's overrides.
 mk() { env -u MAKEFLAGS -u MFLAGS -u MOBILE_DD -u MOBILE_XCB_EXTRA make "$@"; }
+# recipe_has <pattern> <make args…>: the dry run is read whole before the search. In a pipe, `grep -q` leaves at the
+# match, make can die of SIGPIPE, and pipefail reports a found line as missing.
+recipe_has() {
+  local pattern="$1" out
+  shift
+  out="$(mk -n "$@")" || { echo "make -n $* failed"; return 2; }
+  grep -E -q -- "$pattern" <<<"$out"
+}
 
-mk -n mobile-run | grep -E -q -- '-derivedDataPath "WatchtowerMobile/DerivedData".* -showBuildSettings' \
+recipe_has '-derivedDataPath "WatchtowerMobile/DerivedData".* -showBuildSettings' mobile-run \
   || note_fail "mobile-run -showBuildSettings lacks -derivedDataPath WatchtowerMobile/DerivedData"
 
-mk -n mobile-build | grep -q -- '-derivedDataPath "WatchtowerMobile/DerivedData"' \
+recipe_has '-derivedDataPath "WatchtowerMobile/DerivedData"' mobile-build \
   || note_fail "mobile-build lacks -derivedDataPath WatchtowerMobile/DerivedData"
 
-mk -n mobile-test MOBILE_DD=x | grep -q -- '-derivedDataPath "x"' \
+recipe_has '-derivedDataPath "x"' mobile-test MOBILE_DD=x \
   || note_fail "mobile-test MOBILE_DD=x lacks -derivedDataPath x"
 
-mk -n mobile-build MOBILE_DD='/tmp/a b' | grep -q -- '-derivedDataPath "/tmp/a b"' \
+recipe_has '-derivedDataPath "/tmp/a b"' mobile-build MOBILE_DD='/tmp/a b' \
   || note_fail "a MOBILE_DD with a space is not quoted"
 
 if guard="$(mk -n mobile-build MOBILE_XCB_EXTRA='-derivedDataPath y' 2>&1)"; then
@@ -36,9 +44,9 @@ for t in mobile-archive build; do
     || note_fail "make -n $t fails on MOBILE_XCB_EXTRA with -derivedDataPath"
 done
 
-if mk -n mobile-archive | grep -q -- '-derivedDataPath'; then
-  note_fail "mobile-archive carries -derivedDataPath"
-fi
+archive_rc=0
+recipe_has '-derivedDataPath' mobile-archive || archive_rc=$?
+[ "$archive_rc" -eq 1 ] || note_fail "mobile-archive carries -derivedDataPath, or its dry run failed"
 
 if [ "$FAILURES" -ne 0 ]; then
   echo "$FAILURES failure(s)"

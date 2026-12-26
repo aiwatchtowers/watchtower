@@ -266,10 +266,13 @@ func TestAlertPushKeepsShortTextAsIs(t *testing.T) {
 }
 
 // TestAlertPushPayloadKeysMatchTheKit pins the JSON keys to the Kit's
-// WorkAlertPayload.CodingKeys (AlertOpener.swift).
+// WorkAlertPayload.CodingKeys (AlertOpener.swift). Every optional field is
+// set, so each key the Kit reads is pinned.
 func TestAlertPushPayloadKeysMatchTheKit(t *testing.T) {
 	ks := newKeySource(t)
-	p, err := NewSealer(ks).AlertPush("ask-42", pushFields("ask-42", "Acme", "Acme", "Which database?"))
+	fields := pushFields("ask-42", "Acme", "Acme", "Which database?")
+	fields.KindID, fields.Category, fields.Deeplink = "agent.ask", "agents", "tab:inbox"
+	p, err := NewSealer(ks).AlertPush("ask-42", fields)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +289,10 @@ func TestAlertPushPayloadKeysMatchTheKit(t *testing.T) {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
-	want := []string{"ask_id", "body", "event", "key", "quick", "request_id", "session_id", "title", "workbench_id", "workbench_name"}
+	want := []string{
+		"ask_id", "body", "category", "deeplink", "event", "key", "kind_id", "quick", "request_id", "session_id", "title",
+		"workbench_id", "workbench_name",
+	}
 	if !slices.Equal(keys, want) {
 		t.Errorf("keys %v, want %v", keys, want)
 	}

@@ -168,17 +168,28 @@ package enum TargetQueries {
         if !conditions.isEmpty {
             sql += " WHERE " + conditions.joined(separator: " AND ")
         }
-        sql += """
-             ORDER BY \
-            CASE level WHEN 'quarter' THEN 0 WHEN 'month' THEN 1 WHEN 'week' THEN 2 WHEN 'day' THEN 3 ELSE 4 END, \
-            period_start ASC, \
-            CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 WHEN 'low' THEN 2 ELSE 1 END, \
-            created_at DESC
-            """
+        sql += listOrder
         sql += " LIMIT ?"
         args.append(filter.limit)
 
         return try Target.fetchAll(db, sql: sql, arguments: StatementArguments(args))
+    }
+
+    /// The Targets list's order (`fetchAll`).
+    private static let listOrder = """
+         ORDER BY \
+        CASE level WHEN 'quarter' THEN 0 WHEN 'month' THEN 1 WHEN 'week' THEN 2 WHEN 'day' THEN 3 ELSE 4 END, \
+        period_start ASC, \
+        CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 WHEN 'low' THEN 2 ELSE 1 END, \
+        created_at DESC
+        """
+
+    /// Every personal target, closed ones too, in the list's order: the
+    /// Move to… sheet's tree (`TargetMovePickerModel`). PROJ-01: no
+    /// workbench target.
+    package static func fetchMoveCandidates(_ db: Database) throws -> [TargetMovePickerModel.Candidate] {
+        try Row.fetchAll(db, sql: "SELECT id, text, parent_id, status FROM targets WHERE project_id IS NULL" + listOrder)
+            .map { TargetMovePickerModel.Candidate(id: $0["id"], text: $0["text"], parentID: $0["parent_id"], status: $0["status"]) }
     }
 
     package static func fetchByID(_ db: Database, id: Int) throws -> Target? {

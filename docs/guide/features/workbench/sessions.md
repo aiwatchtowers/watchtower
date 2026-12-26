@@ -1,6 +1,6 @@
 # Sessions
 
-A session is one Claude Code or Codex conversation in an embedded terminal in a workbench folder. Use this page to read a session's state at a glance, and to start, resume and clear sessions.
+A session is one Claude Code, Codex, OpenCode or Copilot conversation in a terminal in a workbench folder. Use this page to read a session's state, and to start, resume and clear sessions.
 
 ## Why use it
 
@@ -89,7 +89,7 @@ action: nav:projects
 - **New Terminal** (⇧⌘T) opens a shell, not an agent: [Terminals in a workbench](terminal.md).
 - **Work on It** on a board card starts a session for that target. See [Board and targets](board-and-targets.md).
 - **Resume** continues a stopped session where it left off. **Restart** appears when one exits and **Start fresh** when it cannot be resumed.
-- **Settings → System → Workbench → Default Agent** picks the agent for new sessions. Codex differs in a few ways; see [Codex](codex.md).
+- **Settings → System → Workbench → Default Agent** picks the agent for new sessions. See [Codex](codex.md), [OpenCode](opencode.md), [Copilot](copilot.md).
 
 ### Find a session
 <!-- learn
@@ -138,7 +138,7 @@ Workchat is a session's second mode: its dialog as a chat you can write to, in p
 
 ### Get notified
 
-While Watchtower is in the background, a running session that turns idle, needs approval, hits an error or finishes sends one notice, background command or not; asks and busy helpers send none. **Settings → Features → Notifications → Workbench notifications** turns this on and off; it is on by default.
+While Watchtower is in the background, a running session that turns idle, needs approval, hits an error or finishes sends one notice, background command or not; asks and busy helpers send none. [Notifications](../notifications.md) → **Agents & Workbench** turns them on and off; on by default.
 
 ## When it's empty or wrong
 

@@ -401,6 +401,30 @@ func TestWatchmanSessionSlice_Merging(t *testing.T) {
 	}
 }
 
+// The record carries the effective check-in interval: the default 2h until
+// the project saves its own.
+func TestWatchmanSessionSlice_CheckinEvery(t *testing.T) {
+	r := newWatchmanRig(t)
+	if got := r.record().CheckinEvery; got != "2h" {
+		t.Errorf("default check-in %q", got)
+	}
+	r.changed("watchman_project_settings", func() {
+		if _, err := db.SetWatchmanProjectSetting(r.d, r.bench, "checkin_every", "1h", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if got := r.record().CheckinEvery; got != "1h" {
+		t.Errorf("saved check-in %q", got)
+	}
+	items, err := r.src.Items(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(items[0].Payload), `"checkin_every":"1h"`) {
+		t.Errorf("%s lacks checkin_every", items[0].Payload)
+	}
+}
+
 // The hand-over sheet's rows: each document's choice, where it is from and
 // what an unset one is shown with.
 func TestWatchmanSessionSlice_Reviews(t *testing.T) {
@@ -603,6 +627,41 @@ func TestWatchmanSessionSlice_NowIsRedactedOrEmpty(t *testing.T) {
 	items := r.record().Progress.Items
 	if len(items) != 3 || items[0].Now != "" || items[1].Now != "Bash" || items[2].Now == "" || strings.Contains(items[2].Now, token) {
 		t.Errorf("items %+v", items)
+	}
+}
+
+// What holds a blocked task stays on the Mac: the phone learns that it is
+// blocked, never the stopped command or the question about it.
+func TestWatchmanSessionSlice_NoStoppedCommand(t *testing.T) {
+	r := newWatchmanRig(t)
+	task, session := r.task("Trial run")
+	exec(t, r.d, `UPDATE targets SET status_actor = 'agent', status = 'blocked' WHERE id = ?`, task)
+	if err := r.d.ParkWatchmanGuard(db.WatchmanItem{WorkbenchID: r.bench, SessionID: session, TargetID: task, Question: "delete_outside — Bash: rm -r /elsewhere/trial-export",
+		ParkReason: "delete_outside", GuardKey: "k", GuardText: "rm -r /elsewhere/trial-export"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	p, err := watchmangoal.LoadProgress(context.Background(), r.d, r.bench, r.session, time.Now(), nil)
+	if err != nil || len(p.Items) != 1 || p.Items[0].Block == nil || p.Items[0].Block.Command == "" {
+		t.Fatalf("the Mac's progress has no stopped command: %+v, %v", p.Items, err)
+	}
+	if it := r.record().Progress.Items; len(it) != 1 || !it[0].Blocked {
+		t.Errorf("items %+v", it)
+	}
+	alone := insertTarget(t, r.d, r.bench, targetSeed{})
+	lead := insertSession(t, r.d, r.bench, sessionSeed{target: &alone})
+	r.arm("session", lead, armedAt, "desktop")
+	exec(t, r.d, `UPDATE targets SET status_actor = 'agent', status = 'blocked', blocked_who = 'owner', blocked_step = 'Clear trial-export' WHERE id = ?`, alone)
+	if p, err = watchmangoal.LoadProgress(context.Background(), r.d, r.bench, lead, time.Now(), nil); err != nil || p.Block == nil {
+		t.Fatalf("the Mac's progress has no block of the goal itself: %+v, %v", p, err)
+	}
+	items, err := r.src.Items(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items {
+		if strings.Contains(string(it.Payload), "trial-export") || strings.Contains(string(it.Payload), `"block"`) {
+			t.Errorf("published: %s", it.Payload)
+		}
 	}
 }
 

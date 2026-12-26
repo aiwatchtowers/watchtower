@@ -46,6 +46,13 @@ func SetConfigPath(path string) (prev string) {
 	return prev
 }
 
+// ConfigPath is the config.yaml that Current reads; "" when none is set.
+func ConfigPath() string {
+	cur.mu.Lock()
+	defer cur.mu.Unlock()
+	return cur.path
+}
+
 // SetCurrentOverrideForTest is for tests only: while r is non-nil, Current
 // returns r() instead of reading the config. Production code never calls it
 // (TestOverrideHookOnlyInTests); test packages use aiconsenttest. It

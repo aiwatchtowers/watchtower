@@ -27,6 +27,17 @@ struct ComposerAttachment: Identifiable, Equatable {
     /// The images one send takes (phone images spec §1).
     static let imageLimit = 4
     static let imageLimitNotice = "Up to 4 images"
+    /// The files one send takes: the hub's cap on a Watchman turn's ids (`maxTuneAttachments`), held by every phone chat.
+    static let fileLimit = 32
+    static let fileLimitNotice = "Up to 32 files"
+
+    /// A send's files over a cap (a queued message's files back beside newer pills can pass one): its refusal, the
+    /// draft kept; nil within both.
+    static func overCap(_ files: [Self]) -> ChatEcho? {
+        if files.count > fileLimit { return .refused(code: "too_many_files", message: fileLimitNotice) }
+        if files.filter(\.isImage).count > imageLimit { return .refused(code: "too_many_images", message: imageLimitNotice) }
+        return nil
+    }
 
     /// The same file under a fresh upload id (a refused upload is a finished record on the hub).
     func retried() -> Self {

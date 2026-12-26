@@ -1,0 +1,28 @@
+agent_log_context_parts
+agent_log_cursors
+  agent=opencode  session_id=ses_0000  folder_path=$FOLDER  last_message_id=msg_0010  imported_at=2027-01-01T10:01:00.000Z  idle_at=2027-01-01T10:00:00.000Z  revision=1
+  agent=opencode  session_id=ses_0001  folder_path=$FOLDER  last_message_id=msg_0003  imported_at=2027-01-01T10:01:00.000Z  idle_at=2027-01-01T10:01:00.000Z  revision=1
+agent_log_daily
+agent_log_disk_snapshots
+agent_log_events
+  session_uuid=ses_0000  key=api_call:opencode:ses_0001/msg_0001  kind=api_call  ts=2026-12-14T19:13:46.152Z  agent_id=ses_0001  is_sidechain=1  name=ollama/local-model  input_tokens=3604  output_tokens=178  price_version=2147483647  src_path=opencode:ses_0001  src_offset=1
+  session_uuid=ses_0000  key=tool:opencode:ses_0001/call_0000  kind=tool  ts=2026-12-14T19:13:46.152Z  agent_id=ses_0001  is_sidechain=1  name=Bash  target=ls  outcome=ok  duration_ms=639  src_path=opencode:ses_0001  src_offset=1  result_bytes=315
+  session_uuid=ses_0000  key=api_call:opencode:ses_0001/msg_0002  kind=api_call  ts=2026-12-14T19:13:49.994Z  agent_id=ses_0001  is_sidechain=1  name=ollama/local-model  input_tokens=200  output_tokens=186  cache_read_tokens=3771  price_version=2147483647  src_path=opencode:ses_0001  src_offset=2
+  session_uuid=ses_0000  key=owner_turn:opencode:ses_0000/msg_0000  kind=owner_turn  ts=2026-12-14T19:13:06.009Z  trigger=owner  src_path=opencode:ses_0000
+  session_uuid=ses_0000  key=api_call:opencode:ses_0000/msg_0001  kind=api_call  ts=2026-12-14T19:13:10.212Z  name=ollama/local-model  input_tokens=1  output_tokens=146  cache_read_tokens=4222  price_version=2147483647  src_path=opencode:ses_0000  src_offset=1
+  session_uuid=ses_0000  key=owner_turn:opencode:ses_0000/msg_0003  kind=owner_turn  ts=2026-12-14T19:13:16.772Z  trigger=owner  src_path=opencode:ses_0000  src_offset=3
+  session_uuid=ses_0000  key=api_call:opencode:ses_0000/msg_0004  kind=api_call  ts=2026-12-14T19:13:31.642Z  name=ollama/local-model  input_tokens=77  output_tokens=973  cache_read_tokens=4224  price_version=2147483647  src_path=opencode:ses_0000  src_offset=4
+  session_uuid=ses_0000  key=tool:opencode:ses_0000/call_0000  kind=tool  ts=2026-12-14T19:13:31.642Z  name=Bash  target=ls  outcome=ok  duration_ms=1126  src_path=opencode:ses_0000  src_offset=4  result_bytes=315
+  session_uuid=ses_0000  key=api_call:opencode:ses_0000/msg_0005  kind=api_call  ts=2026-12-14T19:13:34.707Z  name=ollama/local-model  input_tokens=231  output_tokens=80  cache_read_tokens=5232  price_version=2147483647  src_path=opencode:ses_0000  src_offset=5
+  session_uuid=ses_0000  key=tool:opencode:ses_0000/call_0001  kind=tool  ts=2026-12-14T19:13:34.707Z  name=Agent  target=general  outcome=ok  duration_ms=173  src_path=opencode:ses_0000  src_offset=5  spawned_agent_id=ses_0001  background=1  result_bytes=480
+  session_uuid=ses_0000  key=api_call:opencode:ses_0000/msg_0006  kind=api_call  ts=2026-12-14T19:13:39.652Z  name=ollama/local-model  input_tokens=130  output_tokens=296  cache_read_tokens=5542  price_version=2147483647  src_path=opencode:ses_0000  src_offset=6
+  session_uuid=ses_0000  key=owner_turn:opencode:ses_0000/msg_0008  kind=owner_turn  ts=2026-12-14T19:13:50.318Z  trigger=notification  src_path=opencode:ses_0000  src_offset=8
+  session_uuid=ses_0000  key=api_call:opencode:ses_0000/msg_0009  kind=api_call  ts=2026-12-14T19:13:54.523Z  name=ollama/local-model  input_tokens=959  output_tokens=203  cache_read_tokens=4296  price_version=2147483647  src_path=opencode:ses_0000  src_offset=9
+agent_log_files
+agent_log_import
+  project_id=1  complete=1  files_stored=1  updated_at=2027-01-01T10:01:00Z
+agent_log_sessions
+  session_uuid=ses_0000  agent=opencode  project_id=1  folder_path=$FOLDER  home_cwd=$FOLDER  terminal_session_id=1  source_path=opencode:ses_0000  model=ollama/local-model  started_at=2026-12-14T19:13:06.009Z  ended_at=2026-12-14T19:13:54.523Z
+agent_log_skill_listing
+agent_log_subagents
+  session_uuid=ses_0000  agent_id=ses_0001  agent_type=general  depth=1  finished=1

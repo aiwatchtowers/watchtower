@@ -73,7 +73,8 @@ enum InboxShotFixtures {
             vm: vm, cheatSheetRows: [], feature: .on(lastCheck: nil), isEnabling: false, featureError: nil,
             onEnable: {}, onOpenSettings: {}, onOpen: { _ in }, onOpenAutomationRun: { _ in }, now: now
         )
-        .environment(\.markdownNavScreens, ["home"]))
+        .environment(\.markdownNavScreens, ["home"])
+        .environment(\.inboxCardNavScreens, ["home"]))
     }
 
     /// The pane at its narrowest (420 pt) with four 40-character labels:

@@ -178,6 +178,9 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
         /// chats, whose step lines name the call from its arguments (`ChatUIStyle.stepLine`).
         public let argsJSON: String?
         public let isWaiting: Bool
+        /// The verb of a call that is one plain `watchtower browser` command ("open", "read", …), and never another word
+        /// of it. Nil for any other call, from an older engine and on the phone.
+        public let browserVerb: String?
 
         public init(
             name: String,
@@ -187,7 +190,8 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             startedAt: Date? = nil,
             endedAt: Date? = nil,
             argsJSON: String? = nil,
-            isWaiting: Bool = false
+            isWaiting: Bool = false,
+            browserVerb: String? = nil
         ) {
             self.name = name
             self.outcome = outcome
@@ -197,6 +201,7 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             self.endedAt = endedAt
             self.argsJSON = argsJSON
             self.isWaiting = isWaiting
+            self.browserVerb = browserVerb
         }
 
         public init(from decoder: Decoder) throws {
@@ -213,12 +218,14 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             endedAt = try c.decodeIfPresent(Date.self, forKey: .endedAt)
             argsJSON = try c.decodeIfPresent(String.self, forKey: .argsJSON)
             isWaiting = try c.decodeIfPresent(Bool.self, forKey: .isWaiting) ?? false
+            browserVerb = try c.decodeIfPresent(String.self, forKey: .browserVerb)
         }
 
         enum CodingKeys: String, CodingKey {
             case name, ok, summary, sources, startedAt, endedAt
             case argsJSON = "argsJson"
             case isWaiting = "waiting"
+            case browserVerb = "browser"
         }
     }
 
@@ -274,6 +281,12 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
         /// The typed pieces with their fallbacks (unified chat spec §5.3); nil when a Mac one version behind sent
         /// none, then `resolvedParts` builds them from the flat fields above (D22).
         public let parts: [ChatPart]?
+        /// The versions this answer made by editing a passage, at most 20; empty from an engine one version behind.
+        public let editedArtifacts: [EditedArtifact]
+        /// The helpers (short sub-agents) this answer started, oldest first, at most 50, and how many more there are.
+        /// Empty on the phone and from an engine one version behind.
+        public let helpers: [Helper]
+        public let helpersMore: Int
 
         public init(
             id: Int64,
@@ -287,7 +300,10 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             siblings: Siblings = Siblings(),
             attachments: [Attachment] = [],
             steps: [Step] = [],
-            parts: [ChatPart]? = nil
+            parts: [ChatPart]? = nil,
+            editedArtifacts: [EditedArtifact] = [],
+            helpers: [Helper] = [],
+            helpersMore: Int = 0
         ) {
             self.id = id
             self.role = role
@@ -301,6 +317,9 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             self.attachments = attachments
             self.steps = steps
             self.parts = parts
+            self.editedArtifacts = editedArtifacts
+            self.helpers = helpers
+            self.helpersMore = helpersMore
         }
 
         public init(from decoder: Decoder) throws {
@@ -317,10 +336,32 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             attachments = try c.decodeIfPresent([Attachment].self, forKey: .attachments) ?? []
             steps = try c.decodeIfPresent([Step].self, forKey: .steps) ?? []
             parts = try c.decodeIfPresent([ChatPart].self, forKey: .parts)
+            editedArtifacts = try c.decodeIfPresent([EditedArtifact].self, forKey: .editedArtifacts) ?? []
+            helpers = try c.decodeIfPresent([Helper].self, forKey: .helpers) ?? []
+            helpersMore = try c.decodeIfPresent(Int.self, forKey: .helpersMore) ?? 0
         }
 
         enum CodingKeys: String, CodingKey {
             case id, role, text, textCut, status, errorCode, errorMessage, createdAt, siblings, attachments, steps, parts
+            case editedArtifacts, helpers, helpersMore
+        }
+    }
+
+    /// An artifact an answer edited: the version it made and how many passages it changed (0 = only the title or
+    /// the attributes).
+    public struct EditedArtifact: Hashable, Sendable, Decodable {
+        public let key: String
+        public let kind: String
+        public let title: String
+        public let version: Int
+        public let passages: Int
+
+        public init(key: String, kind: String, title: String, version: Int, passages: Int) {
+            self.key = key
+            self.kind = kind
+            self.title = title
+            self.version = version
+            self.passages = passages
         }
     }
 
@@ -381,6 +422,11 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
         /// The tool's neutral class from the harness registry ("connector_call"); nil when the engine sent none (a
         /// tool with no class, or an engine one version behind).
         public let toolClass: String?
+        /// The chat surface that proposed the row; "" from an engine one version behind.
+        public let surface: String
+        /// An artifact edit still applying 10 minutes after its decision: its writer is gone. False from an engine
+        /// one version behind.
+        public let interrupted: Bool
 
         public init(
             id: Int64,
@@ -396,7 +442,9 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             turnID: String = "",
             argsComplete: Bool = false,
             dismissedAt: String = "",
-            toolClass: String? = nil
+            toolClass: String? = nil,
+            surface: String = "",
+            interrupted: Bool = false
         ) {
             self.id = id
             self.tool = tool
@@ -412,6 +460,8 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             self.argsComplete = argsComplete
             self.dismissedAt = dismissedAt
             self.toolClass = toolClass
+            self.surface = surface
+            self.interrupted = interrupted
         }
 
         public init(from decoder: Decoder) throws {
@@ -430,13 +480,15 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             argsComplete = try c.decodeIfPresent(Bool.self, forKey: .argsComplete) ?? false
             dismissedAt = try c.decodeIfPresent(String.self, forKey: .dismissedAt) ?? ""
             toolClass = try c.decodeIfPresent(String.self, forKey: .toolClass)
+            surface = try c.decodeIfPresent(String.self, forKey: .surface) ?? ""
+            interrupted = try c.decodeIfPresent(Bool.self, forKey: .interrupted) ?? false
         }
 
         // convertFromSnakeCase maps "args_sha256" -> "argsSha256", "turn_id" -> "turnId".
         enum CodingKeys: String, CodingKey {
             case id, tool, title, argsDisplay
             case argsSHA256 = "argsSha256"
-            case status, reason, external, error, result, argsComplete, dismissedAt, toolClass
+            case status, reason, external, error, result, argsComplete, dismissedAt, toolClass, surface, interrupted
             case turnID = "turnId"
         }
     }
@@ -474,5 +526,199 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case conversation, messages, hasMore, artifacts, actions
+    }
+}
+
+extension ChatFeed {
+    /// One helper of an answer. Its description, action and error are the model's words: show them as plain text.
+    public struct Helper: Hashable, Sendable, Decodable, Identifiable {
+        public let id: Int64
+        /// The call id of the answer's `Agent` step that started it.
+        public let toolID: String
+        /// The place of that step in the message's `steps`, from 0; nil when the message does not hold it, or from an
+        /// engine one version behind.
+        public let step: Int?
+        public let type: String
+        public let description: String
+        /// "running", "done", "failed" or "stopped".
+        public let status: String
+        public let startedAt: Date
+        public let endedAt: Date?
+        /// The label of the step it is at; "" between steps.
+        public let action: String
+        public let steps: Int
+        /// Changes whenever `chat_helper` would answer something new.
+        public let rev: String
+        public let error: String
+
+        public init(
+            id: Int64,
+            toolID: String,
+            step: Int? = nil,
+            type: String = "Helper",
+            description: String = "",
+            status: String,
+            startedAt: Date,
+            endedAt: Date? = nil,
+            action: String = "",
+            steps: Int = 0,
+            rev: String = "",
+            error: String = ""
+        ) {
+            self.id = id
+            self.toolID = toolID
+            self.step = step
+            self.type = type
+            self.description = description
+            self.status = status
+            self.startedAt = startedAt
+            self.endedAt = endedAt
+            self.action = action
+            self.steps = steps
+            self.rev = rev
+            self.error = error
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(Int64.self, forKey: .id)
+            toolID = try c.decodeIfPresent(String.self, forKey: .toolID) ?? ""
+            step = try c.decodeIfPresent(Int.self, forKey: .step)
+            type = try c.decodeIfPresent(String.self, forKey: .type) ?? ""
+            description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+            status = try c.decode(String.self, forKey: .status)
+            startedAt = try c.decode(Date.self, forKey: .startedAt)
+            endedAt = try c.decodeIfPresent(Date.self, forKey: .endedAt)
+            action = try c.decodeIfPresent(String.self, forKey: .action) ?? ""
+            steps = try c.decodeIfPresent(Int.self, forKey: .steps) ?? 0
+            rev = try c.decodeIfPresent(String.self, forKey: .rev) ?? ""
+            error = try c.decodeIfPresent(String.self, forKey: .error) ?? ""
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case id, step, type, description, status, startedAt, endedAt, action, steps, rev, error
+            case toolID = "toolId"
+        }
+    }
+}
+
+/// `chat_helper`'s result: the helper as it is now and up to 200 of its events, by `seq`.
+public struct ChatHelperPage: Hashable, Sendable, Decodable {
+    /// One text or tool step. A page replaces the events already held, by `seq`.
+    public struct Event: Hashable, Sendable, Decodable {
+        public let seq: Int64
+        /// "text" or "tool".
+        public let kind: String
+        public let text: String
+        public let name: String
+        /// A tool step's arguments, as `ChatFeed.Step.argsJSON`.
+        public let argsJSON: String?
+        /// Nil while the step runs, and for a step closed without a result, which can still come.
+        public let ok: Bool? // swiftlint:disable:this discouraged_optional_boolean
+        public let isWaiting: Bool
+        public let summary: String
+        public let sources: [ChatFeed.Source]
+        public let startedAt: Date
+        /// Nil for a text, and for a step still open. In a helper that is not "running" an open step never finished; do
+        /// not show it as running. A step that has ended can still change: `ChatOperation.chatHelper` has the rule.
+        public let endedAt: Date?
+
+        public init(
+            seq: Int64,
+            kind: String,
+            text: String = "",
+            name: String = "",
+            argsJSON: String? = nil,
+            ok: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
+            isWaiting: Bool = false,
+            summary: String = "",
+            sources: [ChatFeed.Source] = [],
+            startedAt: Date,
+            endedAt: Date? = nil
+        ) {
+            self.seq = seq
+            self.kind = kind
+            self.text = text
+            self.name = name
+            self.argsJSON = argsJSON
+            self.ok = ok
+            self.isWaiting = isWaiting
+            self.summary = summary
+            self.sources = sources
+            self.startedAt = startedAt
+            self.endedAt = endedAt
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            seq = try c.decode(Int64.self, forKey: .seq)
+            kind = try c.decode(String.self, forKey: .kind)
+            text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+            name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+            argsJSON = try c.decodeIfPresent(ChatJSONValue.self, forKey: .args).map { args in
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+                return String(bytes: try encoder.encode(args), encoding: .utf8) ?? "{}"
+            }
+            ok = try c.decodeIfPresent(Bool.self, forKey: .ok)
+            isWaiting = try c.decodeIfPresent(Bool.self, forKey: .isWaiting) ?? false
+            summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
+            sources = try c.decodeIfPresent([ChatFeed.Source].self, forKey: .sources) ?? []
+            startedAt = try c.decode(Date.self, forKey: .startedAt)
+            endedAt = try c.decodeIfPresent(Date.self, forKey: .endedAt)
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case seq, kind, text, name, args, ok, summary, sources, startedAt, endedAt
+            case isWaiting = "waiting"
+        }
+    }
+
+    public let task: String
+    /// "running", "done", "failed" or "stopped".
+    public let status: String
+    public let result: String
+    public let error: String
+    /// How many events past the helper's limit were not kept.
+    public let dropped: Int
+    public let events: [Event]
+    /// The `afterSeq` of the next page.
+    public let nextSeq: Int64
+    public let hasMore: Bool
+
+    public init(
+        task: String,
+        status: String,
+        result: String = "",
+        error: String = "",
+        dropped: Int = 0,
+        events: [Event] = [],
+        nextSeq: Int64,
+        hasMore: Bool = false
+    ) {
+        self.task = task
+        self.status = status
+        self.result = result
+        self.error = error
+        self.dropped = dropped
+        self.events = events
+        self.nextSeq = nextSeq
+        self.hasMore = hasMore
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        task = try c.decodeIfPresent(String.self, forKey: .task) ?? ""
+        status = try c.decode(String.self, forKey: .status)
+        result = try c.decodeIfPresent(String.self, forKey: .result) ?? ""
+        error = try c.decodeIfPresent(String.self, forKey: .error) ?? ""
+        dropped = try c.decodeIfPresent(Int.self, forKey: .dropped) ?? 0
+        events = try c.decodeIfPresent([Event].self, forKey: .events) ?? []
+        nextSeq = try c.decode(Int64.self, forKey: .nextSeq)
+        hasMore = try c.decodeIfPresent(Bool.self, forKey: .hasMore) ?? false
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case task, status, result, error, dropped, events, nextSeq, hasMore
     }
 }

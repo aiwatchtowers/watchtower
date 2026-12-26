@@ -1,16 +1,24 @@
 # Build output
 watchtower
+# (not the OpenCode plugin folder of the same name)
+!internal/harness/opencode/plugin/watchtower/
 build/
 WatchtowerMobile/DerivedData/
 build.next/
 build.old/
 build-mobile/
+build-appstore/
 build-release/
+# scripts/lint-go.sh: this checkout's Go lint build cache
+/.build/go-lint/
 WatchtowerDesktop/.build/
 WatchtowerChatText/.build/
 WatchtowerInterface/.build/
 WatchtowerChat/.build/
 WatchtowerDesktop/*.app
+
+# Stream Deck plugin: the profile streamdeck/build.py writes
+streamdeck/com.watchtower.deck.sdPlugin/profiles/
 
 # macOS
 .DS_Store

@@ -7,7 +7,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,6 +24,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/db/lockmetrics"
+	"watchtower/internal/dbkey"
 	"watchtower/internal/diagnostics"
 	"watchtower/internal/logcanary"
 	"watchtower/internal/providers"
@@ -710,8 +713,11 @@ func TestDiagnostics_InputFailures(t *testing.T) {
 			}
 		}},
 		{"db_not_a_database", func(t *testing.T, in diagInstall) []string {
+			// A plaintext header over a broken body: an encrypted file has
+			// no header, so random bytes alone read as encrypted.
 			junk := make([]byte, 8192)
 			_, _ = rand.Read(junk)
+			copy(junk, "SQLite format 3\x00")
 			diagWrite(t, in.dbPath, string(junk))
 			return diagArgs(in.cfgPath, "")
 		}, func(t *testing.T, out string) {
@@ -721,6 +727,28 @@ func TestDiagnostics_InputFailures(t *testing.T) {
 			}
 			if l := lineWith(t, out, diagnostics.LabelDatabase); l != "Database: schema "+nadb+" · 8 KB · managed by organization: no" {
 				t.Errorf("database %q", l)
+			}
+		}},
+		{"db_encrypted_no_key", func(t *testing.T, in diagInstall) []string {
+			// Random bytes read as an encrypted file; no key source is
+			// installed in cmd tests, so the open fails ErrNoKeySource: the
+			// report names the key error by its code only.
+			junk := make([]byte, 8192)
+			_, _ = rand.Read(junk)
+			diagWrite(t, in.dbPath, string(junk))
+			return diagArgs(in.cfgPath, "")
+		}, func(t *testing.T, out string) {
+			other := diagnostics.DatabaseKeyNoKeySource
+			if l := lineWith(t, out, diagnostics.LabelSources); l != "Sources: "+other {
+				t.Errorf("sources %q", l)
+			}
+			if l := lineWith(t, out, diagnostics.LabelDatabase); l != "Database: schema "+other+" · 8 KB · managed by organization: no" {
+				t.Errorf("database %q", l)
+			}
+			for _, leak := range []string{"/Users/", "/tmp/", "/var/", "dbkey", "encrypted", "key source", diagWorkspace} {
+				if strings.Contains(out, leak) {
+					t.Errorf("printed %q:\n%s", leak, out)
+				}
 			}
 		}},
 		{"db_no_ckpt_guard", func(t *testing.T, in diagInstall) []string {
@@ -1183,5 +1211,96 @@ func TestDiagnostics_HardStopCoversSysctl(t *testing.T) {
 	}
 	if lines := strings.Split(fmt.Sprint(obj["text"]), "\n"); lines[0] != diagnostics.UnknownTimedOut || lines[1] != diagnostics.UnknownTimedOut {
 		t.Errorf("text:\n%s", obj["text"])
+	}
+}
+
+// TestDiagnostics_KeyErrorClass: every key failure the open can return is
+// printed as its key error code's part (the code classifyKeyError gives the
+// other commands), never as other and never with the error's text; a
+// failure that is not a key error keeps its old class.
+func TestDiagnostics_KeyErrorClass(t *testing.T) {
+	canary := "/Users/someone/watchtower.db key id 0xdeadbeef"
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"no_key_source", db.ErrNoKeySource, diagnostics.DatabaseKeyNoKeySource},
+		{"locked", dbkey.ErrLocked, diagnostics.DatabaseKeyLocked},
+		{"no_entitlement", dbkey.ErrNoEntitlement, diagnostics.DatabaseKeyNoEntitlement},
+		{"key_missing", dbkey.ErrKeyMissing, diagnostics.DatabaseKeyMissing},
+		{"key_missing_over_sidecar", fmt.Errorf("%w: %w", dbkey.ErrKeyMissing, dbkey.ErrSidecarCorrupt), diagnostics.DatabaseKeyMissing},
+		{"wrong_key", db.ErrWrongKey, diagnostics.DatabaseKeyWrong},
+		{"create_busy", dbkey.ErrCreateBusy, diagnostics.DatabaseKeyCreateBusy},
+		{"sidecar_corrupt", dbkey.ErrSidecarCorrupt, diagnostics.DatabaseKeySidecar},
+		{"sidecar_unreadable", &fs.PathError{Op: "open", Path: "/x/" + dbkey.SidecarFile, Err: fs.ErrPermission}, diagnostics.DatabaseKeySidecar},
+		{"keychain_status", &dbkey.OSStatusError{Op: "read", Status: -25300}, diagnostics.DatabaseKeyKeychain},
+		{"keychain", dbkey.ErrKeychain, diagnostics.DatabaseKeyKeychain},
+		{"damaged", db.ErrDatabaseDamaged, diagnostics.DatabaseKeyDamaged},
+		{"not_a_database", sqlcipher.Error{Code: sqlcipher.ErrNotADB}, diagnostics.DatabaseUnreadableNotADB},
+		{"other", errors.New(canary), diagnostics.DatabaseUnreadableOther},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			open := keyClassedOpener(func(context.Context, string) (diagnostics.DBReader, error) {
+				return nil, fmt.Errorf("opening %s: %w", canary, c.err)
+			})
+			_, err := open(context.Background(), "watchtower.db")
+			got := diagnostics.OpenErrorText(err)
+			if got != c.want {
+				t.Errorf("got %q, want %q", got, c.want)
+			}
+			if strings.Contains(got, "/Users/") || strings.Contains(got, "deadbeef") {
+				t.Errorf("printed the error's text: %q", got)
+			}
+		})
+	}
+	// Every code classifyKeyError can give has its own part.
+	for _, c := range cases[:12] {
+		ke, ok := classifyKeyError(c.err)
+		if !ok {
+			t.Fatalf("%s: not a key error", c.name)
+		}
+		if _, known := diagnostics.KeyErrorText(ke.code); !known {
+			t.Errorf("code %q has no diagnostics part", ke.code)
+		}
+	}
+}
+
+// TestDiagnostics_KeyDamagedCode: an encrypted database the workspace's key
+// cannot open and whose size is not a whole number of pages (spec §8.1, O15)
+// is reported as the key error code `damaged`, in the existing
+// `key (<code>)` shape, with no path or error text.
+func TestDiagnostics_KeyDamagedCode(t *testing.T) {
+	in := newDiagInstall(t)
+	diagSeams(t)
+	for _, name := range []string{"watchtower.db", "watchtower.db-wal", "watchtower.db-shm"} {
+		if err := os.Remove(filepath.Join(in.ws, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
+	store := devKeyStore()
+	writeEncryptedIn(t, in.ws, store, "watchtower.db")
+	for _, name := range []string{"watchtower.db-wal", "watchtower.db-shm"} {
+		if err := os.Remove(filepath.Join(in.ws, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Truncate(in.dbPath, 2000); err != nil {
+		t.Fatal(err)
+	}
+	withTestKeyStore(t, store)
+
+	out, code := runDiag(t, diagArgs(in.cfgPath, "")...)
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	if l := lineWith(t, out, diagnostics.LabelSources); l != "Sources: "+diagnostics.DatabaseKeyDamaged {
+		t.Errorf("sources %q", l)
+	}
+	for _, leak := range []string{"/Users/", "/tmp/", "/var/", "dbkey", "is damaged", diagWorkspace} {
+		if strings.Contains(out, leak) {
+			t.Errorf("printed %q:\n%s", leak, out)
+		}
 	}
 }

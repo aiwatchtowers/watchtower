@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -18,7 +19,10 @@ func ReplayMessagesSearchUpgradeForTest(d *DB) error {
 		return errors.New("db.ReplayMessagesSearchUpgradeForTest called outside a test binary")
 	}
 	gooseMu.Lock()
-	err := goose.DownTo(d.DB, "migrations", 146)
+	err := d.aohDownAll(context.Background())
+	if err == nil {
+		err = goose.DownTo(d.DB, "migrations", 146)
+	}
 	gooseMu.Unlock()
 	if err != nil {
 		return fmt.Errorf("migrating down to 146: %w", err)

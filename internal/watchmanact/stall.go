@@ -18,9 +18,10 @@ import (
 // stopped StallAfter, at most StallMaxPings times without progress (a new
 // ask, a finish, the worktree's HEAD moved); then a 'stall' item waits for
 // the owner with StallReason, and no ping goes until progress or his Mark
-// done. A session whose last counted ping was left typed in the prompt
-// (never submitted) and that no later ping gets through to for
-// StallStuckAfter is parked with StallStuckReason.
+// done. The ping also carries Watchman's answers to stopped commands whose
+// own line was lost (lostGuardAnswers). A session whose last counted ping was
+// left typed in the prompt (never submitted) and that no later ping gets
+// through to for StallStuckAfter is parked with StallStuckReason.
 const (
 	StallAfter    = 3 * time.Minute
 	StallMaxPings = 3
@@ -364,9 +365,11 @@ func (t *Twin) offerPing(ctx context.Context, s db.ArmedSession, st *db.Watchman
 		}
 		return false
 	}
-	delivery := t.d.Answerer.SubmitLineNow(ctx, id, stop, StallPing, func(ctx context.Context, row *sessionstate.Row) error {
+	answers, told := t.lostGuardAnswers(id, now)
+	delivery := t.d.Answerer.SubmitLineNow(ctx, id, stop, StallPing+answers, func(ctx context.Context, row *sessionstate.Row) error {
 		return t.heldAsksOut(ctx, id, row)
 	})
+	told(delivery)
 	if delivery != askanswer.DeliverySubmitted && delivery != askanswer.DeliveryTyped {
 		log.Printf("watchman stall: session %d: ping not sent (%s)", id, delivery)
 		return false

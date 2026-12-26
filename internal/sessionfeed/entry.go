@@ -132,4 +132,13 @@ type Result struct {
 	Offset  int64
 	Skipped int
 	Unknown map[string]int
+	// Mark is a PulledFeed's own part of the cursor (Cursor.Mark).
+	Mark string
+	// Replaced: these are all entries of the conversation though the caller
+	// asked for those after its cursor: what it holds of it is to be
+	// replaced, not added to.
+	Replaced bool
+	// Partial: a PulledFeed could not read all of the conversation; the
+	// entries are what it has.
+	Partial bool
 }

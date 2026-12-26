@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 import WatchtowerInterface
@@ -89,7 +90,7 @@ struct IdeaDetailPane: View {
                                            center: appState.embeddedChatCenter) {
                 Divider()
                 EmbeddedChatComposer(engine: engine, placeholder: "Ask about this idea…",
-                                     dictationTargetID: "chat.idea.\(idea.id)", density: .compact)
+                                     chipsKey: "chat.idea.\(idea.id)", density: .compact)
             }
 
             Divider()
@@ -419,6 +420,7 @@ struct IdeaDetailPane: View {
     private func submitRating(_ value: Int) {
         guard !isRating else { return }
         isRating = true
+        ComposedText.commit()
         let sent = comment
         Task {
             defer { isRating = false }

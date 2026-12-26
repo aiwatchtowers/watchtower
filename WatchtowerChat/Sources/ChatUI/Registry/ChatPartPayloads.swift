@@ -8,19 +8,49 @@ import WatchtowerChatText
 struct ChatTextPayload: Decodable, Equatable {
     let text: String
     let textCut: Bool
+    /// Client-derived (`ChatMessageParts`), never sent: the reply is still being written and its live text stopped at
+    /// the feed's cap, so the row says the rest comes when the answer ends.
+    let stillWriting: Bool
 
-    init(text: String, textCut: Bool = false) {
+    init(text: String, textCut: Bool = false, stillWriting: Bool = false) {
         self.text = text
         self.textCut = textCut
+        self.stillWriting = stillWriting
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
         textCut = try c.decodeIfPresent(Bool.self, forKey: .textCut) ?? false
+        stillWriting = try c.decodeIfPresent(Bool.self, forKey: .stillWriting) ?? false
     }
 
-    enum CodingKeys: String, CodingKey { case text, textCut }
+    enum CodingKeys: String, CodingKey { case text, textCut, stillWriting }
+
+    /// The part's payload as `decodePayload` reads it; nil when it carries none or does not decode. A payload of the
+    /// usual shape (an object of `text`, `text_cut` and `still_writing`, each of its type) is read off directly,
+    /// without the JSON round trip: a page of earlier messages reads sixty at once on the phone. Any other goes
+    /// through the wire's coders.
+    static func read(_ part: ChatPart) -> Self? {
+        if case .object(let object)? = part.payload, let payload = direct(object) { return payload }
+        return try? part.decodePayload(Self.self)
+    }
+
+    /// The usual shape read off directly; nil for any other.
+    static func direct(_ object: [String: ChatJSONValue]) -> Self? {
+        var text = ""
+        var textCut = false
+        var stillWriting = false
+        for (key, value) in object {
+            switch (key, value) {
+            case ("text", .string(let value)): text = value
+            case ("text_cut", .bool(let value)): textCut = value
+            case ("still_writing", .bool(let value)): stillWriting = value
+            default: return nil
+            }
+        }
+        return Self(text: text, textCut: textCut, stillWriting: stillWriting)
+    }
 }
 
 struct ChatStepsPayload: Decodable, Equatable {
@@ -133,12 +163,13 @@ public struct ChatArtifactContent: Equatable, Sendable, Identifiable {
     }
 
     /// The draft from the text, over the stored version of the same key (the stored content wins: the feed caps a
-    /// message's text, not the artifact row).
+    /// message's text, not the artifact row). A stored version is whole, so with its content the artifact is complete.
     public init(draft: ArtifactDraft, stored: ChatFeed.Artifact?) {
+        let storedContent = stored?.content
         self.init(
             key: draft.key, kind: stored?.kind ?? draft.kind, title: stored?.title ?? draft.title,
-            version: stored?.version ?? 1, meta: draft.meta, content: stored?.content ?? draft.content,
-            contentCut: stored?.contentCut ?? false, isComplete: draft.isComplete
+            version: stored?.version ?? 1, meta: draft.meta, content: storedContent ?? draft.content,
+            contentCut: stored?.contentCut ?? false, isComplete: storedContent != nil || draft.isComplete
         )
     }
 }

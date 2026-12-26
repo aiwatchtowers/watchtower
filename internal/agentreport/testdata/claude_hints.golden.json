@@ -1,0 +1,782 @@
+{
+  "en": [
+    {
+      "id": "H6",
+      "finding": "2 sessions had expensive context, $102.00 in all; the most: session s2 cost $100.00 with a 10% cache read share",
+      "action": "Start a new session per task, or /clear between tasks; long sessions re-read their whole context.",
+      "fix": {
+        "kind": "open_session",
+        "ref": "s2"
+      },
+      "estimate_ms": 0,
+      "estimate_usd": 102,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "session",
+          "ref": "s2",
+          "label": "$100.00"
+        },
+        {
+          "kind": "session",
+          "ref": "s1",
+          "label": "$2.00"
+        }
+      ],
+      "more_evidence": 0
+    },
+    {
+      "id": "H7",
+      "finding": "Subagents on claude-fable-5 cost $90.00, 90% of the period's $100.00; on claude-opus-4-6 they would cost about $75.00 less",
+      "action": "Run subagents on a cheaper model (model: sonnet in the agent definition).",
+      "estimate_ms": 0,
+      "estimate_usd": 74.9985,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "session",
+          "ref": "s2",
+          "label": "$90.00 on subagents"
+        }
+      ],
+      "more_evidence": 0
+    },
+    {
+      "id": "H4",
+      "finding": "Waiting for you took over 30% of active time in 1 session and 1 task, 30m 0s in all",
+      "action": "Answer asks sooner: turn on ask notifications on the Mac or the phone, or let agents use Quick asks.",
+      "fix": {
+        "kind": "open_asks"
+      },
+      "estimate_ms": 1800000,
+      "estimate_usd": 0,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "session",
+          "ref": "s1",
+          "label": "30m 0s waiting, 50% of 1h 0m active"
+        },
+        {
+          "kind": "target",
+          "ref": "#7",
+          "label": "t"
+        }
+      ],
+      "more_evidence": 0,
+      "signal": "owner_wait",
+      "value": 0.5
+    },
+    {
+      "id": "H5",
+      "finding": "go test failed 4 times in a row in session s1, 12m 0s spent on the failed runs",
+      "action": "The agent retried a failing command. Open the session and add the fix to the folder rules.",
+      "fix": {
+        "kind": "open_session",
+        "ref": "s1"
+      },
+      "estimate_ms": 720000,
+      "estimate_usd": 0,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "session",
+          "ref": "s1",
+          "label": "s1"
+        },
+        {
+          "kind": "command",
+          "ref": "go test",
+          "label": "4 failures in a row"
+        }
+      ],
+      "more_evidence": 0,
+      "signal": "fail_streaks",
+      "value": 2
+    },
+    {
+      "id": "H3",
+      "finding": "Session s2 ran 3 foreground subagents one after another (1.0 at once on average); in parallel they could save up to 10m 0s",
+      "action": "Ask for independent subagents in one message so they run in parallel.",
+      "estimate_ms": 600000,
+      "estimate_usd": 0,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "session",
+          "ref": "s2",
+          "label": "3 subagents, 15m 0s"
+        }
+      ],
+      "more_evidence": 0,
+      "signal": "serial_subagents",
+      "value": 1
+    },
+    {
+      "id": "H1",
+      "finding": "go test ran 4 times in target #7, 12m 0s in all; the runs after the first took 9m 0s",
+      "action": "Run only the tests of the package you changed; run the full suite once before the PR.",
+      "estimate_ms": 540000,
+      "estimate_usd": 0,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "command",
+          "ref": "go test",
+          "label": "4 runs, 12m 0s"
+        },
+        {
+          "kind": "target",
+          "ref": "#7",
+          "label": "t"
+        }
+      ],
+      "more_evidence": 0,
+      "signal": "repeat_runs",
+      "value": 1.5
+    },
+    {
+      "id": "H2",
+      "finding": "2 calls (read, search and git status/log/diff) took a median of 9.0s each, likely permission prompts; allow rules would help (/fewer-permission-prompts)",
+      "action": "These calls likely waited on permission prompts. Allow them in .claude/settings.json.",
+      "fix": {
+        "kind": "copy_allow_rules",
+        "rules": [
+          "Read",
+          "Bash(git log:*)"
+        ]
+      },
+      "estimate_ms": 16000,
+      "estimate_usd": 0,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "command",
+          "ref": "Read",
+          "label": "1 call, 9s"
+        },
+        {
+          "kind": "command",
+          "ref": "git log",
+          "label": "1 call, 9s"
+        }
+      ],
+      "more_evidence": 0
+    },
+    {
+      "id": "C5",
+      "finding": "The cache was written again after pauses for $1.05 in the period, $7.35 a week; reading it from the cache would have cost about $7.06 a week less",
+      "action": "After a break of more than 5 minutes, start a new session or /clear instead of going on; a long session's whole context is written to the cache again.",
+      "estimate_ms": 0,
+      "estimate_usd": 7.056,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "session",
+          "ref": "s2",
+          "label": "$1.05"
+        }
+      ],
+      "more_evidence": 0
+    },
+    {
+      "id": "C4",
+      "finding": "Code read through Bash (cat, grep, sed and the like) cost $2.00 in the period, $14.00 a week; Read, Grep and Glob would save about $7.00 a week",
+      "action": "Tell the agent in CLAUDE.md to read and search code with Read, Grep and Glob, not cat, grep or sed in Bash.",
+      "estimate_ms": 0,
+      "estimate_usd": 7,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "session",
+          "ref": "s2",
+          "label": "$2.00"
+        }
+      ],
+      "more_evidence": 0
+    },
+    {
+      "id": "C2",
+      "finding": "Bash added 150.0k tokens to the context over 1 call, 63% of its growth: go test",
+      "action": "Trim the output: pipe it through head or grep, or add a PostToolUse hook that shortens it.",
+      "estimate_ms": 0,
+      "estimate_usd": 0,
+      "estimate_tokens": 150000,
+      "evidence": [
+        {
+          "kind": "command",
+          "ref": "go test",
+          "label": "150.0k tokens added"
+        },
+        {
+          "kind": "session",
+          "ref": "s1",
+          "label": "s1"
+        }
+      ],
+      "more_evidence": 0
+    },
+    {
+      "id": "C2",
+      "finding": "Read added 90.0k tokens to the context over 3 calls, 38% of its growth: a.go",
+      "action": "Read the file with offset/limit, only the range you need.",
+      "estimate_ms": 0,
+      "estimate_usd": 0,
+      "estimate_tokens": 90000,
+      "evidence": [
+        {
+          "kind": "command",
+          "ref": "Read",
+          "label": "90.0k tokens added"
+        },
+        {
+          "kind": "session",
+          "ref": "s1",
+          "label": "s1"
+        }
+      ],
+      "more_evidence": 0
+    },
+    {
+      "id": "C3",
+      "finding": "Re-reads of 1 file (3+ times in one session) added 60.0k tokens; the most: a.go, read 3 times in session s1",
+      "action": "Read the file once and keep notes, or read only the range you need.",
+      "fix": {
+        "kind": "open_session",
+        "ref": "s1"
+      },
+      "estimate_ms": 0,
+      "estimate_usd": 0,
+      "estimate_tokens": 60000,
+      "evidence": [
+        {
+          "kind": "session",
+          "ref": "s1",
+          "label": "60.0k tokens of repeats"
+        }
+      ],
+      "more_evidence": 0,
+      "signal": "repeat_reads",
+      "value": 1
+    },
+    {
+      "id": "C1",
+      "finding": "CLAUDE.md and rules take 40% of every session start (4000 tokens); 4000 tokens across the period's starts",
+      "action": "Move feature notes out of CLAUDE.md into docs the agent reads on demand; keep only the rules every task needs.",
+      "estimate_ms": 0,
+      "estimate_usd": 0,
+      "estimate_tokens": 4000,
+      "evidence": [
+        {
+          "kind": "session",
+          "ref": "s1",
+          "label": "s1"
+        }
+      ],
+      "more_evidence": 0
+    },
+    {
+      "id": "S1",
+      "finding": "2 of 3 listed skills were never used; listing them took 5500 tokens in 5 sessions",
+      "action": "Disable or remove them, or rewrite the description of the ones that should trigger.",
+      "estimate_ms": 0,
+      "estimate_usd": 0,
+      "estimate_tokens": 5500,
+      "evidence": [
+        {
+          "kind": "skill",
+          "ref": "idle",
+          "label": "1000 tokens a session"
+        },
+        {
+          "kind": "skill",
+          "ref": "rare",
+          "label": "100 tokens a session"
+        }
+      ],
+      "more_evidence": 0
+    },
+    {
+      "id": "T3",
+      "finding": "You stopped or rejected the agent 3+ times in 1 session (3 times in all); the stopped work took 2m 0s",
+      "action": "Write the expectation into the folder rules or agree a plan before the agent starts.",
+      "fix": {
+        "kind": "open_session",
+        "ref": "s2"
+      },
+      "estimate_ms": 120000,
+      "estimate_usd": 0,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "session",
+          "ref": "s2",
+          "label": "3 times, 2m 0s stopped"
+        }
+      ],
+      "more_evidence": 0,
+      "signal": "interrupts",
+      "value": 1.5
+    },
+    {
+      "id": "T1",
+      "finding": "Edit found no match for old_string: 5 times, mostly from Edit, in 1 session; the failed calls took 10s",
+      "action": "Re-read before editing; give more context in old_string.",
+      "fix": {
+        "kind": "open_session",
+        "ref": "s1"
+      },
+      "estimate_ms": 10000,
+      "estimate_usd": 0,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "session",
+          "ref": "s1",
+          "label": "5 failures"
+        }
+      ],
+      "more_evidence": 0
+    },
+    {
+      "id": "T2",
+      "finding": "Auto mode or a permission rule blocked 3 calls of 1 command, 3s in all: go test",
+      "action": "Allow them in .claude/settings.json.",
+      "fix": {
+        "kind": "copy_allow_rules",
+        "rules": [
+          "Bash(go test:*)"
+        ]
+      },
+      "estimate_ms": 3000,
+      "estimate_usd": 0,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "command",
+          "ref": "go test",
+          "label": "3 denials"
+        },
+        {
+          "kind": "session",
+          "ref": "s1",
+          "label": "3 denials"
+        }
+      ],
+      "more_evidence": 0,
+      "signal": "denied",
+      "value": 1.5
+    },
+    {
+      "id": "C4",
+      "finding": "Code read through Bash (cat, grep, sed and the like) cost $23.00 in the period, $23.00 a week; Read, Grep and Glob would save about $11.50 a week",
+      "action": "Tell the agent in CLAUDE.md to read and search code with Read, Grep and Glob, not cat, grep or sed in Bash.",
+      "estimate_ms": 0,
+      "estimate_usd": 11.5,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "session",
+          "ref": "a",
+          "label": "$20.00"
+        },
+        {
+          "kind": "session",
+          "ref": "b",
+          "label": "$3.00"
+        }
+      ],
+      "more_evidence": 0
+    }
+  ],
+  "ru": [
+    {
+      "id": "H6",
+      "finding": "2 сессии с дорогим контекстом, всего $102.00; больше всего — сессия s2 стоила $100.00 при доле чтения из кэша 10%",
+      "action": "Начинай новую сессию на каждую задачу или делай /clear между задачами: длинная сессия перечитывает весь контекст.",
+      "fix": {
+        "kind": "open_session",
+        "ref": "s2"
+      },
+      "estimate_ms": 0,
+      "estimate_usd": 102,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "session",
+          "ref": "s2",
+          "label": "$100.00"
+        },
+        {
+          "kind": "session",
+          "ref": "s1",
+          "label": "$2.00"
+        }
+      ],
+      "more_evidence": 0
+    },
+    {
+      "id": "H7",
+      "finding": "Субагенты на claude-fable-5 стоили $90.00, 90% из $100.00 за период; на claude-opus-4-6 вышло бы примерно на $75.00 дешевле",
+      "action": "Запускай субагентов на модели дешевле (model: sonnet в описании агента).",
+      "estimate_ms": 0,
+      "estimate_usd": 74.9985,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "session",
+          "ref": "s2",
+          "label": "$90.00 на субагентах"
+        }
+      ],
+      "more_evidence": 0
+    },
+    {
+      "id": "H4",
+      "finding": "Ожидание тебя заняло больше 30% активного времени в 1 сессии и 1 задаче, всего 30 мин 0 с",
+      "action": "Отвечай на вопросы агентов быстрее: включи уведомления об asks на Mac или телефоне, или разреши агентам Quick-вопросы.",
+      "fix": {
+        "kind": "open_asks"
+      },
+      "estimate_ms": 1800000,
+      "estimate_usd": 0,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "session",
+          "ref": "s1",
+          "label": "ждал тебя 30 мин 0 с, 50% из 1 ч 0 мин активного времени"
+        },
+        {
+          "kind": "target",
+          "ref": "#7",
+          "label": "t"
+        }
+      ],
+      "more_evidence": 0,
+      "signal": "owner_wait",
+      "value": 0.5
+    },
+    {
+      "id": "H5",
+      "finding": "go test упал 4 раза подряд в сессии s1, на неудачные запуски ушло 12 мин 0 с",
+      "action": "Агент повторял падающую команду. Открой сессию и добавь исправление в правила папки.",
+      "fix": {
+        "kind": "open_session",
+        "ref": "s1"
+      },
+      "estimate_ms": 720000,
+      "estimate_usd": 0,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "session",
+          "ref": "s1",
+          "label": "s1"
+        },
+        {
+          "kind": "command",
+          "ref": "go test",
+          "label": "4 ошибки подряд"
+        }
+      ],
+      "more_evidence": 0,
+      "signal": "fail_streaks",
+      "value": 2
+    },
+    {
+      "id": "H3",
+      "finding": "Сессия s2 запускала 3 субагента по очереди (в среднем 1.0 одновременно); параллельно можно было сэкономить до 10 мин 0 с",
+      "action": "Проси независимых субагентов одним сообщением — тогда они работают параллельно.",
+      "estimate_ms": 600000,
+      "estimate_usd": 0,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "session",
+          "ref": "s2",
+          "label": "3 субагента, 15 мин 0 с"
+        }
+      ],
+      "more_evidence": 0,
+      "signal": "serial_subagents",
+      "value": 1
+    },
+    {
+      "id": "H1",
+      "finding": "go test запускался 4 раза в задаче #7, всего 12 мин 0 с; повторные запуски заняли 9 мин 0 с",
+      "action": "Запускай тесты только изменённого пакета, полный прогон — один раз перед PR.",
+      "estimate_ms": 540000,
+      "estimate_usd": 0,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "command",
+          "ref": "go test",
+          "label": "4 запуска, 12 мин 0 с"
+        },
+        {
+          "kind": "target",
+          "ref": "#7",
+          "label": "t"
+        }
+      ],
+      "more_evidence": 0,
+      "signal": "repeat_runs",
+      "value": 1.5
+    },
+    {
+      "id": "H2",
+      "finding": "2 вызова чтения, поиска и git status/log/diff заняли в медиане по 9,0 с — похоже, ждали разрешения; помогут allow-правила (/fewer-permission-prompts)",
+      "action": "Похоже, эти вызовы ждали разрешения. Разреши их в .claude/settings.json.",
+      "fix": {
+        "kind": "copy_allow_rules",
+        "rules": [
+          "Read",
+          "Bash(git log:*)"
+        ]
+      },
+      "estimate_ms": 16000,
+      "estimate_usd": 0,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "command",
+          "ref": "Read",
+          "label": "1 вызов, 9 с"
+        },
+        {
+          "kind": "command",
+          "ref": "git log",
+          "label": "1 вызов, 9 с"
+        }
+      ],
+      "more_evidence": 0
+    },
+    {
+      "id": "C5",
+      "finding": "Кэш записывался заново после пауз на $1.05 за период, $7.35 в неделю; чтение из кэша обошлось бы примерно на $7.06 в неделю дешевле",
+      "action": "После перерыва дольше 5 минут начинай новую сессию или делай /clear, а не продолжай: весь контекст длинной сессии заново пишется в кэш.",
+      "estimate_ms": 0,
+      "estimate_usd": 7.056,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "session",
+          "ref": "s2",
+          "label": "$1.05"
+        }
+      ],
+      "more_evidence": 0
+    },
+    {
+      "id": "C4",
+      "finding": "Чтение кода через Bash (cat, grep, sed и подобные) стоило $2.00 за период, $14.00 в неделю; Read, Grep и Glob сэкономили бы около $7.00 в неделю",
+      "action": "Напиши агенту в CLAUDE.md читать и искать код через Read, Grep и Glob, а не cat, grep или sed в Bash.",
+      "estimate_ms": 0,
+      "estimate_usd": 7,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "session",
+          "ref": "s2",
+          "label": "$2.00"
+        }
+      ],
+      "more_evidence": 0
+    },
+    {
+      "id": "C2",
+      "finding": "Bash добавил в контекст 150,0 тыс. токенов за 1 вызов — 63% его роста: go test",
+      "action": "Сократи вывод: пропусти его через head или grep или добавь PostToolUse-хук, который его укорачивает.",
+      "estimate_ms": 0,
+      "estimate_usd": 0,
+      "estimate_tokens": 150000,
+      "evidence": [
+        {
+          "kind": "command",
+          "ref": "go test",
+          "label": "добавил 150,0 тыс. токенов"
+        },
+        {
+          "kind": "session",
+          "ref": "s1",
+          "label": "s1"
+        }
+      ],
+      "more_evidence": 0
+    },
+    {
+      "id": "C2",
+      "finding": "Read добавил в контекст 90,0 тыс. токенов за 3 вызова — 38% его роста: a.go",
+      "action": "Читай файл с offset/limit — только нужный диапазон.",
+      "estimate_ms": 0,
+      "estimate_usd": 0,
+      "estimate_tokens": 90000,
+      "evidence": [
+        {
+          "kind": "command",
+          "ref": "Read",
+          "label": "добавил 90,0 тыс. токенов"
+        },
+        {
+          "kind": "session",
+          "ref": "s1",
+          "label": "s1"
+        }
+      ],
+      "more_evidence": 0
+    },
+    {
+      "id": "C3",
+      "finding": "Повторные чтения 1 файла (3+ раз в одной сессии) добавили 60,0 тыс. токенов; больше всего — a.go, прочитан 3 раза в сессии s1",
+      "action": "Прочитай файл один раз и запиши заметки или читай только нужный диапазон.",
+      "fix": {
+        "kind": "open_session",
+        "ref": "s1"
+      },
+      "estimate_ms": 0,
+      "estimate_usd": 0,
+      "estimate_tokens": 60000,
+      "evidence": [
+        {
+          "kind": "session",
+          "ref": "s1",
+          "label": "повторы на 60,0 тыс. токенов"
+        }
+      ],
+      "more_evidence": 0,
+      "signal": "repeat_reads",
+      "value": 1
+    },
+    {
+      "id": "C1",
+      "finding": "CLAUDE.md и правила занимают 40% каждого старта сессии (4000 токенов); 4000 токенов на всех стартах за период",
+      "action": "Вынеси заметки по фичам из CLAUDE.md в документы, которые агент читает по необходимости; оставь только правила для каждой задачи.",
+      "estimate_ms": 0,
+      "estimate_usd": 0,
+      "estimate_tokens": 4000,
+      "evidence": [
+        {
+          "kind": "session",
+          "ref": "s1",
+          "label": "s1"
+        }
+      ],
+      "more_evidence": 0
+    },
+    {
+      "id": "S1",
+      "finding": "2 из 3 навыков в списке ни разу не использовались; их описания заняли 5500 токенов в 5 сессиях",
+      "action": "Отключи или удали их либо перепиши описание тех, что должны срабатывать.",
+      "estimate_ms": 0,
+      "estimate_usd": 0,
+      "estimate_tokens": 5500,
+      "evidence": [
+        {
+          "kind": "skill",
+          "ref": "idle",
+          "label": "1000 токенов за сессию"
+        },
+        {
+          "kind": "skill",
+          "ref": "rare",
+          "label": "100 токенов за сессию"
+        }
+      ],
+      "more_evidence": 0
+    },
+    {
+      "id": "T3",
+      "finding": "Ты останавливал или отклонял агента 3+ раз в 1 сессии (всего 3 раза); остановленная работа заняла 2 мин 0 с",
+      "action": "Запиши ожидание в правила папки или согласуй план до старта агента.",
+      "fix": {
+        "kind": "open_session",
+        "ref": "s2"
+      },
+      "estimate_ms": 120000,
+      "estimate_usd": 0,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "session",
+          "ref": "s2",
+          "label": "3 раза, остановлено 2 мин 0 с"
+        }
+      ],
+      "more_evidence": 0,
+      "signal": "interrupts",
+      "value": 1.5
+    },
+    {
+      "id": "T1",
+      "finding": "Edit не нашёл old_string: 5 раз, чаще всего у Edit, в 1 сессии; неудачные вызовы заняли 10 с",
+      "action": "Перечитывай файл перед правкой; давай больше контекста в old_string.",
+      "fix": {
+        "kind": "open_session",
+        "ref": "s1"
+      },
+      "estimate_ms": 10000,
+      "estimate_usd": 0,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "session",
+          "ref": "s1",
+          "label": "5 ошибок"
+        }
+      ],
+      "more_evidence": 0
+    },
+    {
+      "id": "T2",
+      "finding": "Auto mode или правило разрешений заблокировали 3 вызова 1 команды, всего 3 с: go test",
+      "action": "Разреши их в .claude/settings.json.",
+      "fix": {
+        "kind": "copy_allow_rules",
+        "rules": [
+          "Bash(go test:*)"
+        ]
+      },
+      "estimate_ms": 3000,
+      "estimate_usd": 0,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "command",
+          "ref": "go test",
+          "label": "3 отказа"
+        },
+        {
+          "kind": "session",
+          "ref": "s1",
+          "label": "3 отказа"
+        }
+      ],
+      "more_evidence": 0,
+      "signal": "denied",
+      "value": 1.5
+    },
+    {
+      "id": "C4",
+      "finding": "Чтение кода через Bash (cat, grep, sed и подобные) стоило $23.00 за период, $23.00 в неделю; Read, Grep и Glob сэкономили бы около $11.50 в неделю",
+      "action": "Напиши агенту в CLAUDE.md читать и искать код через Read, Grep и Glob, а не cat, grep или sed в Bash.",
+      "estimate_ms": 0,
+      "estimate_usd": 11.5,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "session",
+          "ref": "a",
+          "label": "$20.00"
+        },
+        {
+          "kind": "session",
+          "ref": "b",
+          "label": "$3.00"
+        }
+      ],
+      "more_evidence": 0
+    }
+  ]
+}

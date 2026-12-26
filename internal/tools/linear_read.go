@@ -208,7 +208,7 @@ type listLinearIssuesArgs struct {
 	StateType    string `json:"state_type,omitempty" jsonschema:"state type: triage, backlog, unstarted, started, completed or canceled"`
 	Assignee     string `json:"assignee,omitempty" jsonschema:"'me' (the owner), an assignee email, or a Linear user id"`
 	CreatedAfter string `json:"created_after,omitempty" jsonschema:"only issues created at or after this RFC 3339 time or YYYY-MM-DD date (UTC)"`
-	Limit        int    `json:"limit,omitempty" jsonschema:"max results, 0 = default (50), capped at 200"`
+	Limit        int    `json:"limit,omitempty" jsonschema:"0 = default (50), at most 200"`
 }
 
 // linearIssueListItem is one list_linear_issues row: the issue without
@@ -286,10 +286,9 @@ func linearCreatedAfter(raw string) (string, error) {
 func NewListLinearIssues() *Tool {
 	return &Tool{
 		Name: "list_linear_issues",
-		Description: "List synced Linear issues, newest created first, optionally filtered by team key, workflow state " +
-			"name or type (triage, backlog, unstarted, started, completed, canceled), assignee ('me', email or Linear " +
-			"user id) and creation time. Each row has the issue's main fields and its description clipped at 512 bytes; " +
-			"get_linear_issue returns one issue in full with its comments.",
+		Description: "List synced Linear issues, newest created first, filtered by team, state, assignee and " +
+			"creation time. Each row has the main fields and the description clipped at 512 bytes; " +
+			"get_linear_issue returns one in full with comments.",
 		InputSchema: mustSchema[listLinearIssuesArgs]("list_linear_issues"),
 		Access:      AccessRead,
 		CompanyData: true,

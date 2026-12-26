@@ -28,6 +28,9 @@ struct CodeHandoffSessionChoice: Identifiable, Equatable {
     var id: Int64 { session.id }
     /// A Return would answer the permission prompt it shows.
     var isWaitingForApproval: Bool { state.kind == .needsApproval }
+    /// A paste would go into the permission prompt it shows, or may show
+    /// with nobody to tell (Watchtower lost the agent's events).
+    var takesNoText: Bool { state.mayShowDialog }
 }
 
 /// "Hand to Session" (⌥⌘↩, spec 2026-10-02 §9.5; board #399), on
@@ -50,6 +53,9 @@ final class CodeHandoffCenter {
     private(set) var requests: [Int64: CodeHandoffRequest] = [:]
     /// Per workbench: why the last Send did not go (shown in the sheet).
     private(set) var errors: [Int64: String] = [:]
+    /// The last new session the sheet started, running after the sheet
+    /// closed (tests await it).
+    @ObservationIgnored private(set) var newSessionStart: Task<Void, Never>?
     @ObservationIgnored weak var workbenches: WorkbenchesViewModel?
     @ObservationIgnored weak var terminalCenter: TerminalCenter?
     @ObservationIgnored var dbPool: DatabasePool?
@@ -109,6 +115,8 @@ final class CodeHandoffCenter {
 
     // MARK: The sheet
 
+    private static let sessionGone = "That session is no longer running. Pick another or start a new one."
+
     /// The workbench's running agent sessions (Claude Code or Codex), in the panel's order.
     func choices(workbenchID: Int64) -> [CodeHandoffSessionChoice] {
         guard let vm = workbenches, let live = terminalCenter?.liveIDs else { return [] }
@@ -130,10 +138,24 @@ final class CodeHandoffCenter {
     func defaultTarget(workbenchID: Int64) -> CodeHandoffTarget {
         let choices = choices(workbenchID: workbenchID)
         if let active = terminalCenter?.activeSession(projectID: workbenchID),
-           let choice = choices.first(where: { $0.id == active.id }), !choice.isWaitingForApproval {
+           let choice = choices.first(where: { $0.id == active.id }), !choice.takesNoText {
             return .session(active.id)
         }
-        return .newSession(workbenches?.defaultAgent ?? .claude)
+        return .newSession(workbenches?.defaultAgent ?? .primary)
+    }
+
+    /// Why `target` cannot be sent to when the sheet lists no row for it: a
+    /// default agent that is unknown, cannot start yet or is forbidden by
+    /// policy, or a session that ended. The sheet shows it and keeps Send off
+    /// until the owner picks a listed row; nil when the target has one.
+    func unlistedRefusal(_ target: CodeHandoffTarget, workbenchID: Int64) -> String? {
+        switch target {
+        case let .session(id):
+            return choices(workbenchID: workbenchID).contains { $0.id == id } ? nil : Self.sessionGone
+        case let .newSession(agent):
+            guard !newSessionChoices(workbenchID: workbenchID).contains(where: { $0.agent == agent }) else { return nil }
+            return workbenches?.newSessionRefusal(agent: agent) ?? "\(agent.displayName) cannot start here. Pick another destination."
+        }
     }
 
     /// The sheet's Send. True when the hand-off went (the sheet closes);
@@ -143,19 +165,10 @@ final class CodeHandoffCenter {
         guard let request = requests[workbenchID], let vm = workbenches else { return false }
         switch target {
         case let .session(id):
-            // Re-checked at Send: the state may have changed while the sheet was open.
-            guard let choice = choices(workbenchID: workbenchID).first(where: { $0.id == id }) else {
-                errors[workbenchID] = "That session is no longer running. Pick another or start a new one."
-                return false
-            }
-            guard !choice.isWaitingForApproval else {
-                errors[workbenchID] = "That session is waiting for a permission answer. Answer it in the terminal first."
-                return false
-            }
+            guard let session = await sessionTakingText(id, request: request, vm: vm) else { return false }
             // Return only into a session idle at its prompt, re-read (a
             // fresh poll of the stored states) after the pause, and only while the sheet's request still stands (a
             // Cancel during the pause stops it) — ruling R52.
-            let session = choice.session
             let canSubmit = { [weak self] in
                 self?.requests[workbenchID]?.id == request.id && vm.isSessionAtPrompt(session)
             }
@@ -163,21 +176,74 @@ final class CodeHandoffCenter {
                   await center.deliver(request.text, sessionID: id,
                                        refresh: { await vm.agentStates?.poll() ?? false },
                                        submitIf: canSubmit) != .noSession else {
-                errors[workbenchID] = "That session is no longer running. Pick another or start a new one."
+                errors[workbenchID] = Self.sessionGone
                 return false
             }
             guard requests[workbenchID]?.id == request.id else { return false }
             finish(request)
             await vm.open(session, placement: .beside(.files))
         case let .newSession(agent):
+            // A start refused before anything is written (an agent no
+            // registry row has, spec P1; one the organization's policy
+            // forbids, #608) keeps the sheet with the refusal, never closed
+            // as sent. Else the sheet closes at once and the start (up to
+            // Go's whole start wait) runs behind it: its later failures show
+            // in the session's own pane, never behind a modal sheet.
+            if let refusal = vm.newSessionRefusal(agent: agent) {
+                errors[workbenchID] = refusal
+                return false
+            }
+            // The switch ticket is taken now, as Send is pressed: a session
+            // the owner picks after Send, before the start runs, stays on
+            // screen (the last action wins).
+            let ticket = vm.beginSwitch(projectID: request.project.id)
             finish(request)
-            await vm.startNewSession(project: request.project, title: TerminalSessionNaming.provisional(now: now()),
-                                     prompt: request.text, placement: .beside(.files), agent: agent,
-                                     // The folder of the FILES root the question was asked in.
-                                     folder: vm.startFolder(.filesRoot(vm.activeCodeRoot(project: request.project)),
-                                                            bench: vm.benchFolders[request.project.id]))
+            let title = TerminalSessionNaming.provisional(now: now())
+            // The folder of the FILES root the question was asked in.
+            let folder = vm.startFolder(.filesRoot(vm.activeCodeRoot(project: request.project)),
+                                        bench: vm.benchFolders[request.project.id])
+            newSessionStart = Task {
+                await vm.startNewSession(project: request.project, title: title, prompt: request.text,
+                                         placement: .beside(.files), ticket: ticket, agent: agent, folder: folder)
+            }
         }
         return true
+    }
+
+    /// Session `id` when it may take the request's text now, else nil with
+    /// `errors` saying why. The states are read here, not taken from the last
+    /// poll: a permission prompt or lost events stored since then must refuse
+    /// the paste, and a failed read vouches for neither. Nothing is awaited
+    /// between these checks and the paste's start. The run must be the one
+    /// Send was pressed for; a Cancel or a newer request during the read
+    /// stops this one without an error.
+    private func sessionTakingText(_ id: Int64, request: CodeHandoffRequest, vm: WorkbenchesViewModel) async -> TerminalSession? {
+        let workbenchID = request.project.id
+        guard let run = terminalCenter?.runs[id], choices(workbenchID: workbenchID).contains(where: { $0.id == id }) else {
+            errors[workbenchID] = Self.sessionGone
+            return nil
+        }
+        let fresh = await vm.agentStates?.poll() ?? false
+        guard requests[workbenchID]?.id == request.id else { return nil }
+        guard terminalCenter?.runs[id] == run,
+              let choice = choices(workbenchID: workbenchID).first(where: { $0.id == id }) else {
+            errors[workbenchID] = Self.sessionGone
+            return nil
+        }
+        guard fresh else {
+            errors[workbenchID] = "Watchtower could not read that session's state, so nothing was sent. Try again."
+            return nil
+        }
+        guard !choice.isWaitingForApproval else {
+            errors[workbenchID] = "That session is waiting for a permission answer. Answer it in the terminal first."
+            return nil
+        }
+        guard !choice.takesNoText else {
+            errors[workbenchID] = "Watchtower lost that agent's events, so a permission prompt may be open. "
+                + "Start the session again, or pick another."
+            return nil
+        }
+        return choice.session
     }
 
     /// A newer request (another ⌥⌘↩ meanwhile) stays.

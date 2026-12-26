@@ -733,7 +733,7 @@ func savedItem(t *testing.T, a *autoFixture, key string) Item {
 
 // lsFilesOfABuild: the `git ls-files` pruneBuildDir runs on a build folder.
 func lsFilesOfABuild(args []string) bool {
-	return len(args) > 0 && args[0] == "ls-files" && slices.ContainsFunc(args, func(s string) bool { return strings.HasPrefix(s, ":(literal)") })
+	return len(args) > 0 && args[0] == "ls-files" && slices.ContainsFunc(args, func(s string) bool { return strings.HasPrefix(s, ":(icase,literal)") })
 }
 
 // TestProj18_QuietSessionReopenedDuringLsFilesKeepsItsBuild: the session

@@ -128,7 +128,7 @@ package enum HomeLink: Equatable, Sendable {
     case usageWatchtower
     /// The Watchman tile: the journal in the Inbox.
     case watchmanJournal
-    /// The Watchman tile's Turn On: the Watchman pane of the most recently
+    /// The Watchman tile's Turn On: Project setup at Watchman of the most recently
     /// used workbench, where its setup is.
     case watchmanTurnOn
     /// Day's "Calendar ›": the Calendar tab.

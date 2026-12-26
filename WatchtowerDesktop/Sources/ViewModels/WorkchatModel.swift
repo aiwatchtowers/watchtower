@@ -1,3 +1,4 @@
+import ChatUI
 import Foundation
 import Observation
 import UniformTypeIdentifiers
@@ -11,6 +12,7 @@ import WatchtowerCore
 protocol WorkchatControl: AnyObject {
     func lineCheck(_ sessionID: Int64) -> SessionControl.LineCheck
     func workchatLineCheck(_ sessionID: Int64) -> SessionControl.LineCheck
+    func mayReturn(_ sessionID: Int64) -> Bool
     func isWorking(_ sessionID: Int64) -> Bool
     func interrupt(_ sessionID: Int64) async throws -> SessionControl.InterruptResult
     func pendingPermission(_ sessionID: Int64) async throws -> SessionControl.PermissionPrompt?
@@ -32,10 +34,24 @@ final class WorkchatModel {
 
     let sessionID: Int64
     /// Each change drops the paste payloads whose token left it (#2065 §6):
-    /// a deleted token never comes back live, even typed again by hand.
+    /// a deleted token never comes back live, even typed again by hand
+    /// (only the ⌘Z of a popover's Remove or Expand does, `restorePaste`).
     var draft = "" {
         didSet { prunePastes() }
     }
+    /// The draft as the text field binds it: a change through here is the reader's typing.
+    var typedDraft: String {
+        get { draft }
+        set {
+            if newValue != draft { edits += 1 }
+            draft = newValue
+        }
+    }
+    /// How many times the reader changed the text by hand, for the feed (`ChatReaderSignals`).
+    private(set) var edits = 0
+    /// Lines the reader put in the feed. One held for a busy agent counts here, at its press, not when it goes.
+    private(set) var ownSends = 0
+    var readerSignals: ChatReaderSignals { ChatReaderSignals(ownSends: ownSends) { self.edits } }
     /// Files and pasted images waiting to go with the next line, as the
     /// composer's chips; in memory only (negative ids, `path` absolute).
     private(set) var attachments: [ChatAttachment] = []
@@ -87,6 +103,8 @@ final class WorkchatModel {
     /// Codex, whose mid-turn MCP forms raise no state), a shell and a kind
     /// not known yet keep the phone's busy hold.
     var holdsUntilIdle: Bool { agent.map { !caps($0).takesLineWhileWorking } ?? true }
+    /// Watchtower lost the session's events: a permission prompt may be up unseen.
+    var eventsLost: Bool { lineDelivery.eventsLost(sessionID) }
     /// The session capability rows (`AgentSessionCaps.of`; tests swap them).
     @ObservationIgnored private let caps: (AgentKind) -> AgentSessionCaps
     /// The session's terminal prompt line as its screen shows it (`TerminalCenter.promptPreview`):
@@ -201,17 +219,21 @@ final class WorkchatModel {
         let id = UUID()
         sentAttachments[id] = sent
         self.sentPastes[id] = sentPastes
+        ownSends += 1
         outgoing.append(WorkchatOutgoing(
             id: id, text: text, sentAt: now(), state: .sending, typedText: typed, attachmentPaths: paths
         ))
         let delivery = await lineDelivery.deliverLine(
-            text, key: .workchat(id), sessionID: sessionID, gate: gate(id, besideText: false)
-        ) { [weak self] event in
-            switch event {
-            case .awaitingApproval: self?.setHoldReason(id, .needsApproval)
-            case let .tried(delivery): self?.settle(id, delivery)
+            text, key: .workchat(id), sessionID: sessionID, gate: gate(id, besideText: false),
+            returnCheck: { [weak control] in control?.mayReturn($0) ?? false },
+            onHeldEvent: { [weak self] event in
+                switch event {
+                case .awaitingApproval: self?.setHoldReason(id, .needsApproval)
+                case .eventsLost: self?.setHoldReason(id, .eventsLost)
+                case let .tried(delivery): self?.settle(id, delivery)
+                }
             }
-        }
+        )
         settle(id, delivery)
     }
 
@@ -240,10 +262,14 @@ final class WorkchatModel {
     private func holdReason(_ id: UUID) -> WorkchatOutgoing.HoldReason? {
         switch lineDelivery.holdCause(.workchat(id)) {
         case .needsApproval?: .needsApproval
+        case .eventsLost?: .eventsLost
         case .gate?:
             switch gateHolds[id] {
             case .needsApproval?: .needsApproval
+            case .eventsLost?: .eventsLost
             case .agentBusy?: .agentBusy
+            case .noTurnYet?: .noTurnYet
+            case .hooksMissing?: .hooksMissing
             case .promptHasText?: .promptHasText
             case nil: nil
             }
@@ -332,6 +358,16 @@ final class WorkchatModel {
     /// lands, and the payload goes with it (the draft does not hold it).
     func pasteNotInserted(_ label: String) {
         pendingPastes.subtract(PasteTokens.numbers(in: label))
+        prunePastes()
+    }
+
+    /// ⌘Z of a popover's Remove or Expand on text token `number` gives its
+    /// text back (#2833 §4.6): kept when the draft holds the token live
+    /// again, dropped otherwise. The number is not given out again either way.
+    func restorePaste(_ text: String, as number: Int) {
+        guard pastes[number] == nil else { return }
+        lastPasteNumber = max(lastPasteNumber, number)
+        pastes[number] = .text(text)
         prunePastes()
     }
 
@@ -463,6 +499,10 @@ final class WorkchatModel {
         case .awaitingApproval:
             // The prompt is drawn before its card shows.
             stopError = "A permission prompt is open — answer it on the card or in the terminal"
+        case .eventsLost:
+            stopError = "Watchtower lost this agent's events, so a permission prompt may be open — stop it in the terminal"
+        case .stateReadFailed:
+            stopError = "Could not read the agent's state, so it was not stopped — try again, or stop it in the terminal"
         case .notRunning:
             stopError = "The session is not running"
         case .sent, .notWorking:
@@ -582,6 +622,9 @@ final class WorkchatModel {
         case .typed: .typed
         case .copied: .copied
         case .noSession: .notSent
+        // A Workchat line always pastes (`LineKey.goesNative`); were one ever unconfirmed, it may have
+        // arrived: never put back for a second send (P25).
+        case .unknown: .sent
         }
         outgoing[index].state = state
         if state == .sent || state == .typed, let attempt = togetherAttempts[id] {

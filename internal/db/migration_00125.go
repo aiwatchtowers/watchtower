@@ -28,6 +28,7 @@ func init() {
 // Go migration missing here.
 var goMigrationTouches = map[int64][]string{
 	125: {"agent_log_events", "agent_log_session_totals"},
+	250: {"automation_runs"},
 }
 
 // columns00125 are the columns 00125 adds, with the pragma_table_info type

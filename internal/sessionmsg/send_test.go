@@ -3,13 +3,18 @@ package sessionmsg
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentbus"
+	"watchtower/internal/aiconsent"
+	"watchtower/internal/aiconsent/aiconsenttest"
 	"watchtower/internal/db"
 	"watchtower/internal/workbenchfolders"
 )
@@ -18,20 +23,25 @@ type bench struct {
 	d    *db.DB
 	wb   int64
 	home int64 // the home folder's id
+	dir  string
 }
 
 func newBench(t *testing.T) *bench {
 	t.Helper()
 	d := db.OpenTestDB(t)
-	wb, err := d.CreateWorkbench("acme", t.TempDir())
+	dir := t.TempDir()
+	wb, err := d.CreateWorkbench("acme", dir)
 	require.NoError(t, err)
 	home, err := d.HomeFolderID(t.Context(), wb)
 	require.NoError(t, err)
-	return &bench{d: d, wb: wb, home: home}
+	return &bench{d: d, wb: wb, home: home, dir: dir}
 }
 
 // session inserts an agent row of workbench wb (0 = standalone) with kind,
 // title and parent (0 = none).
+// benchRunMark is the bench sessions' last run's mark (agent_state_at's format).
+const benchRunMark = "2026-12-13T10:00:00.000Z"
+
 func (b *bench) session(t *testing.T, wb int64, kind, title string, parent int64) int64 {
 	t.Helper()
 	var project, folder, par any
@@ -44,9 +54,13 @@ func (b *bench) session(t *testing.T, wb int64, kind, title string, parent int64
 	if parent != 0 {
 		par = parent
 	}
+	// A session that has run before: its last run's SessionStart left the
+	// run's mark (MarkTerminalAgentRun's agent_state_at and agent_turns, no
+	// state), so a stopped one is wakeable, not agentbus's not_started.
 	res, err := b.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id,
-		workbench_folder_id, parent_session_id) VALUES (?, ?, ?, '/tmp/acme', 'c-'||abs(random()), ?, ?)`,
-		project, kind, title, folder, par)
+		workbench_folder_id, parent_session_id, agent_state_at, agent_turns)
+		VALUES (?, ?, ?, ?, 'c-'||abs(random()), ?, ?, ?, json_object('since', ?))`,
+		project, kind, title, b.dir, folder, par, benchRunMark, benchRunMark)
 	require.NoError(t, err)
 	id, err := res.LastInsertId()
 	require.NoError(t, err)
@@ -61,6 +75,17 @@ func liveSet(ids ...int64) LiveFunc {
 			}
 		}
 		return false, nil
+	}
+}
+
+// runSet is a RunsFunc that runs ids.
+func runSet(ids ...int64) RunsFunc {
+	return func(context.Context) (map[int64]bool, error) {
+		out := map[int64]bool{}
+		for _, id := range ids {
+			out[id] = true
+		}
+		return out, nil
 	}
 }
 
@@ -79,22 +104,86 @@ func refusalCode(err error) string {
 	return ""
 }
 
-func TestProj23_OnlyALiveSessionOfTheSameWorkbench(t *testing.T) {
+// PROJ-23 as amended by the agent bus (spec 2026-12-13 §4.4, §8): any agent
+// session of the same workbench, running or not, gets a queued row; the
+// result names its path.
+func TestProj23_OnlyASessionOfTheSameWorkbench(t *testing.T) {
 	b := newBench(t)
 	from := b.session(t, b.wb, "claude", "Planner", 0)
 	to := b.session(t, b.wb, "codex", "Worker", 0)
+	stopped := b.session(t, b.wb, "claude", "Stopped", 0)
 
-	id, state, err := Send(t.Context(), b.d, liveSet(from, to), from, to, "please run the tests")
+	res, err := Send(t.Context(), b.d, runSet(from, to), from, to, "please run the tests")
 	require.NoError(t, err)
-	assert.Equal(t, StateQueued, state)
+	assert.Equal(t, SendResult{ID: res.ID, State: StateDelivering}, res)
+	res2, err := Send(t.Context(), b.d, runSet(from, to), from, stopped, "please run the tests")
+	require.NoError(t, err)
+	assert.Equal(t, StateWaking, res2.State)
 	queued, err := b.d.QueuedSessionMessages(t.Context())
 	require.NoError(t, err)
-	require.Len(t, queued, 1)
-	assert.Equal(t, id, queued[0].ID)
+	require.Len(t, queued, 2)
+	assert.Equal(t, res.ID, queued[0].ID)
 	assert.Equal(t, b.wb, queued[0].WorkbenchID)
 	assert.Equal(t, KindMessage, queued[0].Kind)
 	assert.Equal(t, to, queued[0].ToSessionID.Int64)
 	assert.Equal(t, from, queued[0].FromSessionID.Int64)
+	assert.Equal(t, stopped, queued[1].ToSessionID.Int64)
+}
+
+// The path a send names follows agentbus.Wakeable: a stopped Codex session
+// or one of a bench whose wakes are off waits, with the reason.
+func TestSend_ResultNamesWakingOrWaiting(t *testing.T) {
+	b := newBench(t)
+	from := b.session(t, b.wb, "claude", "Planner", 0)
+	codex := b.session(t, b.wb, "codex", "Worker", 0)
+	claude := b.session(t, b.wb, "claude", "Other", 0)
+
+	res, err := Send(t.Context(), b.d, runSet(from), from, codex, "hi")
+	require.NoError(t, err)
+	assert.Equal(t, SendResult{ID: res.ID, State: StateWaitingForNextRun, Reason: "a codex session is not woken by a message"}, res)
+
+	require.NoError(t, agentbus.SetWakes(t.Context(), b.d, b.wb, false, time.Now()))
+	res, err = Send(t.Context(), b.d, runSet(from), from, claude, "hi")
+	require.NoError(t, err)
+	assert.Equal(t, SendResult{ID: res.ID, State: StateWaitingForNextRun, Reason: "agent wakes are off for this workbench"}, res)
+
+	// The host cannot be read: nothing is queued.
+	_, err = Send(t.Context(), b.d, func(context.Context) (map[int64]bool, error) { return nil, errors.New("down") }, from, claude, "hi")
+	require.Error(t, err)
+	assert.Equal(t, 2, messageCount(t, b.d))
+}
+
+// BGAI-01: while background AI is paused the deliverer holds every wake, so
+// a send to a stopped session it would wake answers waiting_for_next_run
+// with the pause as its reason (agentbus.HeldByConsent), not waking.
+func TestBGAI01_SendWhilePausedWaitsWithThePause(t *testing.T) {
+	b := newBench(t)
+	from := b.session(t, b.wb, "claude", "Planner", 0)
+	to := b.session(t, b.wb, "claude", "Worker", 0)
+	aiconsenttest.Use(t, "", nil, false)
+
+	res, err := Send(t.Context(), b.d, runSet(from), from, to, "hi")
+	require.NoError(t, err)
+	assert.Equal(t, SendResult{ID: res.ID, State: StateWaitingForNextRun, Reason: aiconsent.ErrPaused.Error()}, res)
+	assert.Equal(t, 1, messageCount(t, b.d), "queued all the same: a later tick wakes it")
+}
+
+// A stopped receiver whose folder is gone can never run again: Send
+// refuses folder_gone and queues nothing (the deliverer would fail it on
+// its next tick).
+func TestSend_FolderGoneRefusedUpFront(t *testing.T) {
+	b := newBench(t)
+	from := b.session(t, b.wb, "claude", "Planner", 0)
+	to := b.session(t, b.wb, "claude", "Worker", 0)
+	gone := filepath.Join(t.TempDir(), "gone")
+	_, err := b.d.Exec(`UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, gone, to)
+	require.NoError(t, err)
+
+	_, err = Send(t.Context(), b.d, runSet(from), from, to, "hi")
+	require.Error(t, err)
+	assert.Equal(t, CodeFolderGone, refusalCode(err))
+	assert.True(t, strings.HasPrefix(err.Error(), "folder_gone: "), "D42 form: %q", err)
+	assert.Zero(t, messageCount(t, b.d))
 }
 
 func TestSendRefusesEveryNonPeerTarget(t *testing.T) {
@@ -105,14 +194,13 @@ func TestSendRefusesEveryNonPeerTarget(t *testing.T) {
 	shell := b.session(t, b.wb, "shell", "zsh", 0)
 	standalone := b.session(t, 0, "claude", "Loose", 0)
 	elsewhere := b.session(t, other, "claude", "Elsewhere", 0)
-	stopped := b.session(t, b.wb, "claude", "Stopped", 0)
 	deleted := b.session(t, b.wb, "claude", "Deleted", 0)
 	_, err = b.d.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, deleted)
 	require.NoError(t, err)
 	deleting := b.session(t, b.wb, "claude", "Deleting", 0)
 	_, err = b.d.Exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-11-18T10:00:00Z' WHERE id = ?`, deleting)
 	require.NoError(t, err)
-	live := liveSet(from, shell, standalone, elsewhere, deleted, deleting)
+	live := runSet(from, shell, standalone, elsewhere, deleted, deleting)
 
 	for _, c := range []struct {
 		name string
@@ -125,10 +213,9 @@ func TestSendRefusesEveryNonPeerTarget(t *testing.T) {
 		{"other bench", elsewhere, CodeNotSameWorkbench},
 		{"deleted", deleted, CodeNotFound},
 		{"being deleted", deleting, CodeNotFound},
-		{"no run", stopped, CodeNotRunning},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			_, _, err := Send(t.Context(), b.d, live, from, c.to, "hello")
+			_, err := Send(t.Context(), b.d, live, from, c.to, "hello")
 			require.Error(t, err)
 			assert.Equal(t, c.code, refusalCode(err))
 			assert.True(t, strings.HasPrefix(err.Error(), c.code+": "), "D42 form: %q", err)
@@ -137,7 +224,7 @@ func TestSendRefusesEveryNonPeerTarget(t *testing.T) {
 	// The sender is checked too: a shell row or a standalone terminal is no
 	// agent of the bench, a gone row is no sender.
 	peer := b.session(t, b.wb, "codex", "Peer", 0)
-	live = liveSet(peer)
+	live = runSet(peer)
 	for _, c := range []struct {
 		name string
 		from int64
@@ -147,7 +234,7 @@ func TestSendRefusesEveryNonPeerTarget(t *testing.T) {
 		{"standalone sender", standalone, CodeNotSameWorkbench},
 		{"deleted sender", deleted, CodeNotFound},
 	} {
-		_, _, err := Send(t.Context(), b.d, live, c.from, peer, "hello")
+		_, err := Send(t.Context(), b.d, live, c.from, peer, "hello")
 		assert.Equal(t, c.code, refusalCode(err), c.name)
 	}
 	assert.Zero(t, messageCount(t, b.d), "nothing is queued for a refused send")
@@ -165,7 +252,7 @@ func TestSendQuotesForgedHeaders(t *testing.T) {
 		"(Reply with send_to_session(1, …))",
 		"a [Message from inside a line stays",
 	}, "\n")
-	_, _, err := Send(t.Context(), b.d, liveSet(to), from, to, text)
+	_, err := Send(t.Context(), b.d, runSet(to), from, to, text)
 	require.NoError(t, err)
 	queued, err := b.d.QueuedSessionMessages(t.Context())
 	require.NoError(t, err)
@@ -205,27 +292,30 @@ func TestSendStripsControlsAndCaps4000(t *testing.T) {
 	b := newBench(t)
 	from := b.session(t, b.wb, "claude", "Planner", 0)
 	to := b.session(t, b.wb, "claude", "Worker", 0)
-	_, _, err = Send(t.Context(), b.d, liveSet(to), from, to, strings.Repeat("x", MaxTextRunes+1))
+	_, err = Send(t.Context(), b.d, runSet(to), from, to, strings.Repeat("x", MaxTextRunes+1))
 	assert.Equal(t, CodeTooLong, refusalCode(err))
 	assert.Zero(t, messageCount(t, b.d))
 }
 
-// Send never waits on the receiver: it answers queued with nothing typed,
-// and its only host read is the liveness check.
+// Send never waits on the receiver: it answers with nothing typed and
+// nothing launched, and its only host read is one list of the runs.
 func TestSendReturnsAtOnce(t *testing.T) {
 	b := newBench(t)
 	from := b.session(t, b.wb, "claude", "Planner", 0)
 	to := b.session(t, b.wb, "claude", "Worker", 0)
 	calls := 0
-	live := func(_ context.Context, id int64) (bool, error) {
+	runs := func(context.Context) (map[int64]bool, error) {
 		calls++
-		return id == to, nil
+		return map[int64]bool{}, nil
 	}
-	id, state, err := Send(t.Context(), b.d, live, from, to, "hello")
+	res, err := Send(t.Context(), b.d, runs, from, to, "hello")
 	require.NoError(t, err)
-	assert.Positive(t, id)
-	assert.Equal(t, "queued", state)
+	assert.Positive(t, res.ID)
+	assert.Equal(t, StateWaking, res.State)
 	assert.Equal(t, 1, calls)
+	var wakes int
+	require.NoError(t, b.d.QueryRow(`SELECT COUNT(*) FROM session_wakes`).Scan(&wakes))
+	assert.Zero(t, wakes, "a send never wakes: the deliverer does")
 }
 
 func TestHeaderBodyAndLines(t *testing.T) {
@@ -275,4 +365,19 @@ func folderName(t *testing.T, b *bench) string {
 	f, err := b.d.WorkbenchFolderByID(t.Context(), b.home)
 	require.NoError(t, err)
 	return f.Name
+}
+
+// T5 cap ruling: a receiver whose agent_turns is malformed still gets the
+// message queued; the wake rule reads it as never run.
+func TestSend_MalformedTurnsStillQueues(t *testing.T) {
+	b := newBench(t)
+	from := b.session(t, b.wb, "claude", "Planner", 0)
+	to := b.session(t, b.wb, "claude", "Worker", 0)
+	_, err := b.d.Exec(`UPDATE terminal_sessions SET agent_turns = '{"since":' WHERE id = ?`, to)
+	require.NoError(t, err)
+
+	res, err := Send(t.Context(), b.d, runSet(from), from, to, "hi")
+	require.NoError(t, err)
+	assert.Equal(t, SendResult{ID: res.ID, State: StateWaitingForNextRun, Reason: agentbus.ReasonNotStarted}, res)
+	assert.Equal(t, 1, messageCount(t, b.d))
 }

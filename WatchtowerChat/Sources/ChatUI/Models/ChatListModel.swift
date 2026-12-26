@@ -21,6 +21,8 @@ public final class ChatListModel {
     public private(set) var notice: String?
     public private(set) var searchResult: ChatSearch?
 
+    /// The engine deleted a chat: what the app holds of it can go.
+    @ObservationIgnored public var onDeleted: ((Int64) -> Void)?
     @ObservationIgnored private let clock: any ChatUIClock
     @ObservationIgnored private var listTask: Task<Void, Never>?
     @ObservationIgnored var pendingCommit: Task<Void, Never>?
@@ -82,6 +84,7 @@ public final class ChatListModel {
         let echo = try? await client.send(.manage(conversationID: id, op: .delete, title: nil, projectID: nil))
         if case .applied? = echo {
             notice = nil
+            onDeleted?(id)
             return true
         }
         notice = Self.deleteFailedLine
@@ -98,8 +101,11 @@ public final class ChatListModel {
     private func commit(_ id: Int64) async {
         let echo = try? await client.send(.manage(conversationID: id, op: .delete, title: nil, projectID: nil))
         if pendingDelete == id { pendingDelete = nil }
-        if case .applied? = echo { return }
-        notice = Self.deleteFailedLine
+        if case .applied? = echo {
+            onDeleted?(id)
+        } else {
+            notice = Self.deleteFailedLine
+        }
     }
 
     public func pin(_ id: Int64) async {

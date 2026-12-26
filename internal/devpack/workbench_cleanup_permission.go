@@ -160,11 +160,17 @@ func InstallCleanupPermission(dir, bin string) (bool, error) {
 // further one; absent any, want is appended. changed is false only when
 // exactly one rule of ours already read want.
 func upsertCleanupRule(allow []any, want string) ([]any, bool) {
+	return upsertRule(allow, want, isOurCleanupRule)
+}
+
+// upsertRule is upsertCleanupRule for any rule family: ours says which
+// entries belong to it.
+func upsertRule(allow []any, want string, ours func(any) bool) ([]any, bool) {
 	out := make([]any, 0, len(allow)+1)
 	found, changed := false, false
 	for _, r := range allow {
 		switch {
-		case !isOurCleanupRule(r):
+		case !ours(r):
 			out = append(out, r)
 		case found:
 			changed = true // a duplicate of ours

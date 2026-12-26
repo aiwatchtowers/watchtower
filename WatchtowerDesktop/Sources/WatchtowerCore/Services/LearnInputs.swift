@@ -27,8 +27,8 @@ package struct LearnAppState: Equatable, Sendable {
 
 /// The selector's signals and met requirements from the app's state. Pure.
 package enum LearnInputs {
-    /// `UserDefaults` flag `DictationCenter` sets on a finished dictation
-    /// with text (`dictation.used`); per install.
+    /// `UserDefaults` flag `DictationMicController` sets when a field grows
+    /// after its mic started macOS dictation (`dictation.used`); per install.
     package static let dictationUsedKey = "learn.dictationUsed"
 
     /// `rowSignals` plus the signals the app's state gives.

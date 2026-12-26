@@ -288,7 +288,7 @@ type WatchmanStart struct {
 // the starts since `since` under s.RootID (its subtree) and the insert run in
 // one write transaction: with limit starts already counted nothing is inserted and ok is
 // false. A StartedAt before `since` (a zero one included) is an error: the count would never see the row.
-// The returned id goes to MarkWatchmanStartOK once a session exists.
+// The returned id goes to MarkWatchmanStartMade once a session exists.
 func (db *DB) ClaimWatchmanStart(ctx context.Context, s WatchmanStart, limit int, since time.Time) (id int64, ok bool, err error) {
 	id, res, err := db.claimWatchmanStart(ctx, s, limit, since, false)
 	return id, res == WatchmanClaimMade, err
@@ -363,14 +363,6 @@ func (db *DB) claimWatchmanStart(ctx context.Context, s WatchmanStart, limit int
 	return id, WatchmanClaimMade, nil
 }
 
-// MarkWatchmanStartOK records the session a claimed start made.
-func (db *DB) MarkWatchmanStartOK(id, sessionID int64) error {
-	if _, err := db.Exec(`UPDATE watchman_starts SET ok = 1, session_id = ? WHERE id = ?`, sessionID, id); err != nil {
-		return fmt.Errorf("marking watchman start %d made: %w", id, err)
-	}
-	return nil
-}
-
 // FailWatchmanStart records that the claimed start id's launch failed, with
 // the session row it left (0: none) — in one statement, so a claim is never
 // linked to a launch without saying whether it failed.
@@ -430,14 +422,16 @@ func countWatchmanStartsUnder(ctx context.Context, q Querier, rootID int64, sinc
 // caller decided. With column set (a board column title or id) the target
 // lands in that column of its board; else only the status is written. The
 // write is recorded as ActorSystem. False, with nothing written, when
-// anything moved.
+// anything moved, or the target is held (TargetHeldSQL): Watchman never closes
+// a blocked task, also one blocked since the caller decided.
 func CloseTargetIfTx(tx *sql.Tx, id int64, wantStatus string, wantHistoryID int64, newStatus, column string) (bool, error) {
 	var status string
 	var project sql.NullInt64
-	if err := tx.QueryRow(`SELECT status, project_id FROM targets WHERE id = ?`, id).Scan(&status, &project); err != nil {
+	var held bool
+	if err := tx.QueryRow(`SELECT status, project_id, `+TargetHeldSQL("")+` FROM targets WHERE id = ?`, id).Scan(&status, &project, &held); err != nil {
 		return false, fmt.Errorf("reading target %d for a guarded close: %w", id, err)
 	}
-	if status != wantStatus {
+	if status != wantStatus || held {
 		return false, nil
 	}
 	if wantHistoryID != 0 {
@@ -485,6 +479,8 @@ const watchmanLeafSQL = `NOT EXISTS (SELECT 1 FROM targets c WHERE c.parent_id =
 // own worktree_branch is NULL in the workbench folder and stale after a
 // switch) and that live in the session's folder (a leaf with no folder and a
 // session with none are both the home folder: two repos may share a name).
+// A held leaf (Target.Held) is among them: the merge gate judges it too, and
+// a caller that closes what it reads skips it.
 func (db *DB) WatchmanSessionLeaves(ctx context.Context, sessionID int64, branch string) ([]Target, error) {
 	// One read-only transaction: a home-folder change between the reads must
 	// not pair a session with another repo's leaves.
@@ -532,14 +528,15 @@ func watchmanSessionLeavesTx(ctx context.Context, tx *sql.Tx, sessionID int64, b
 }
 
 // WatchmanOpenLeaves are the leaves of targetID's subtree still to do: status
-// todo and no open ask on them, by priority (high first), then id.
+// todo, not held by a step (TargetHeldSQL) and no open ask on them, by
+// priority (high first), then id.
 func (db *DB) WatchmanOpenLeaves(targetID int64) ([]Target, error) {
 	var project sql.NullInt64
 	if err := db.QueryRow(`SELECT project_id FROM targets WHERE id = ?`, targetID).Scan(&project); err != nil {
 		return nil, fmt.Errorf("reading target %d for its open leaves: %w", targetID, err)
 	}
 	rows, err := db.Query(ticketSubtreeCTE+` SELECT `+targetSelectCols+` FROM targets WHERE id IN (SELECT id FROM down)
-		AND status = 'todo' AND `+watchmanLeafSQL+`
+		AND status = 'todo' AND NOT `+TargetHeldSQL("")+` AND `+watchmanLeafSQL+`
 		AND NOT EXISTS (SELECT 1 FROM owner_asks a WHERE a.target_id = targets.id AND a.status = 'open')
 		ORDER BY CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, id`, targetID, project.Int64)
 	if err != nil {

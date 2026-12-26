@@ -28,8 +28,12 @@ extension WorkbenchesViewModel {
         rowID: Int64
     ) async -> NewSessionPlacement {
         let folder = project.folderPath
-        let working = workingAgentRows(projectID: project.id, before: rowID)
-        let occupied = working.contains { row in
+        let earlier = await earlierHostAgentRows(projectID: project.id, except: rowID)
+        var working = workingAgentRows(projectID: project.id, before: rowID)
+        working += earlier.rows.filter { row in !working.contains { $0.id == row.id } }
+        // An earlier host that does not answer may hold an agent in the
+        // folder: the folder counts as taken.
+        let occupied = earlier.unknown || working.contains { row in
             SessionStartPlacement.occupies(
                 row: row, place: sessionPlaces.currentPlace(sessionID: row.id), workbenchFolder: folder
             )
@@ -99,6 +103,22 @@ extension WorkbenchesViewModel {
             rows[row.id] = row
         }
         return Array(rows.values)
+    }
+
+    /// The workbench's agent rows with a live run in an earlier session
+    /// host (#3134, owner ask #2687), from its loaded rows; `unknown` when
+    /// such a host listens but does not answer.
+    private func earlierHostAgentRows(projectID: Int64, except rowID: Int64) async -> (rows: [TerminalSession], unknown: Bool) {
+        guard let center = terminalCenter else { return ([], false) }
+        switch await center.legacyHostRuns() {
+        case let .unreachable(reason):
+            NSLog("WorkbenchesViewModel: placement counts the folder as taken: %@", reason)
+            return ([], true)
+        case let .listed(runs):
+            let ids = Set(runs.map(\.info.row))
+            let rows = (terminalSessions[projectID] ?? []).filter { ids.contains($0.id) && $0.id != rowID && $0.kind.mayRunAgent }
+            return (rows, false)
+        }
     }
 
     /// One line for a made worktree: the missing uncommitted changes, then

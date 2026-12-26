@@ -1,4 +1,5 @@
 import Darwin
+import WatchtowerTestSupport
 import XCTest
 @testable import WatchtowerCore
 
@@ -128,6 +129,45 @@ final class CLILineStreamTests: XCTestCase {
         }
     }
 
+    /// #3572: pipe ends numbered `OPEN_MAX` and above still reach the child.
+    func testPipesAboveOpenMaxReachTheChild() throws {
+        let limit = try HighDescriptors()
+        defer { limit.release() }
+        let child = try SpawnedChild.start(
+            path: "/bin/sh", args: ["-c", "read -r line; echo \"got $line\"; echo oops >&2; exit 3"], environment: [:]
+        ) {
+            let pair = try SpawnedChild.pipePair()
+            return (try HighDescriptors.raise(pair.read), try HighDescriptors.raise(pair.write))
+        }
+        let stdin = FileHandle(fileDescriptor: child.stdinFD, closeOnDealloc: true)
+        let stdout = FileHandle(fileDescriptor: child.stdoutFD, closeOnDealloc: true)
+        let stderr = FileHandle(fileDescriptor: child.stderrFD, closeOnDealloc: true)
+        // A child without its stdin is gone already: the write may fail, the asserts tell.
+        try? stdin.write(contentsOf: Data("hello\n".utf8))
+        try stdin.close()
+        XCTAssertEqual(String(bytes: stdout.readDataToEndOfFile(), encoding: .utf8), "got hello\n")
+        XCTAssertEqual(String(bytes: stderr.readDataToEndOfFile(), encoding: .utf8), "oops\n")
+        var status: Int32 = 0
+        XCTAssertEqual(waitpid(child.pid, &status, 0), child.pid)
+        XCTAssertEqual(status >> 8, 3)
+    }
+
+    /// A descriptor the child cannot get fails the spawn and closes every pipe.
+    func testARefusedDescriptorThrowsAndClosesThePipes() {
+        var made: [Int32] = []
+        XCTAssertThrowsError(try SpawnedChild.start(path: "/bin/sh", args: ["-c", "true"], environment: [:]) {
+            let pair = try SpawnedChild.pipePair()
+            made += [pair.read, pair.write]
+            guard made.count == 4 else { return pair }
+            close(pair.write)
+            return (pair.read, -1)
+        }) { error in
+            XCTAssertEqual((error as? SpawnedChild.SpawnError)?.code, EBADF)
+        }
+        XCTAssertEqual(made.count, 6)
+        for fd in made { XCTAssertEqual(fcntl(fd, F_GETFD), -1, "fd \(fd) still open") }
+    }
+
     /// Drops `group` from teardown's kill list once none of its known members
     /// runs: its id may be recycled from here on.
     private func forgetIfGone(_ group: pid_t, members: [pid_t]) {
@@ -141,6 +181,9 @@ final class CLILineStreamTests: XCTestCase {
         var size = MemoryLayout<kinfo_proc>.stride
         var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
         guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0, size > 0 else { return false }
+        // A killed process closes its files (so the stream sees EOF) while it is
+        // still exiting and not yet a zombie; under load that window is long.
+        if info.kp_proc.p_flag & P_WEXIT != 0 { return false }
         return Int32(info.kp_proc.p_stat) != SZOMB
     }
 }

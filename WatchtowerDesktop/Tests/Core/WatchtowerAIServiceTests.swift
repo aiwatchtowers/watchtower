@@ -270,6 +270,26 @@ final class WatchtowerAIServiceTests: XCTestCase {
         XCTAssertEqual(text, "[Error] boom")
         guard case .reset = StreamEvent.reset.foldingErrorIntoText else { return XCTFail("expected .reset") }
     }
+
+    /// An app started from an agent's shell hands its owner children none of
+    /// the agent markers (the CLI refuses an owner's chat turn under one);
+    /// the rest of the environment and a child's own entries stay.
+    func testOwnerEnvironmentDropsAgentMarkers() {
+        let base = [
+            "CLAUDECODE": "1", "WATCHTOWER_TERMINAL_SESSION_ID": "4", "CODEX_THREAD_ID": "t",
+            "PATH": "/bin"
+        ]
+        for env in [
+            WatchtowerAIService.ownerEnvironment(from: base),
+            WatchtowerAIService.environment(merging: ["EXTRA": "x"], base: base)
+        ] {
+            for marker in Constants.agentEnvMarkers {
+                XCTAssertNil(env[marker], marker)
+            }
+            XCTAssertEqual(env["PATH"], "/bin")
+        }
+        XCTAssertEqual(WatchtowerAIService.environment(merging: ["EXTRA": "x"], base: base)["EXTRA"], "x")
+    }
 }
 
 extension WatchtowerAIServiceTests {

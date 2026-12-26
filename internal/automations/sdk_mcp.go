@@ -47,6 +47,9 @@ func MCPModule(b Backends) Module {
 				dryRunResult(step, map[string]any{"note": MCPDraftStop})
 				return nil, &RunInterrupted{Reason: InterruptDraftStop}
 			}
+			if b.MCP == nil && env.AOHHost {
+				return nil, connectionUnavailable(env, req.server, "no Quick Connection caller is configured")
+			}
 			if b.MCP == nil {
 				return nil, notAvailable("no Quick Connection caller is configured")
 			}
@@ -77,6 +80,8 @@ func budgetedMCPCall(env *Env, b Backends, req mcpCall) (json.RawMessage, error)
 		return len(res), callErr
 	})
 	switch {
+	case callErr != nil && env.AOHHost && errors.Is(callErr, ErrMCPNotAvailable):
+		return nil, connectionUnavailable(env, req.server, mcpCause(callErr))
 	case callErr != nil:
 		return nil, mcpError(req, callErr)
 	case errors.Is(err, tools.ErrResultTooLarge):
@@ -87,6 +92,27 @@ func budgetedMCPCall(env *Env, b Backends, req mcpCall) (json.RawMessage, error)
 		return nil, &SDKError{Name: ErrNameValidation, Message: err.Error()}
 	}
 	return res, nil
+}
+
+// connectionUnavailable ends the run InterruptConnectionUnavailable for
+// server, cause kept for its message: on the always-on host a connection
+// that is not available there is most often one the owner has not signed in
+// on it (Task 21), but the cause says what the caller found. The caller
+// refuses an absent connection before any request goes out, so no call was
+// made.
+func connectionUnavailable(env *Env, server, cause string) error {
+	env.unavailable.CompareAndSwap(nil, &unavailableConn{name: server, cause: cause})
+	return &RunInterrupted{Reason: InterruptConnectionUnavailable}
+}
+
+// unavailableConn is Env.unavailable: the connection's name and why it was
+// not available, as the caller said it ("" when it gave no cause).
+type unavailableConn struct{ name, cause string }
+
+// mcpCause is a NotAvailable failure's cause: what the caller wrapped after
+// the sentinel ("<sentinel>: <cause>"), or "" for the bare sentinel.
+func mcpCause(err error) string {
+	return strings.TrimPrefix(strings.TrimPrefix(err.Error(), ErrMCPNotAvailable.Error()), ": ")
 }
 
 // MCPDraftStop is why a draft's dry run ended at its first mcp() call: the
@@ -144,7 +170,7 @@ func mcpError(req mcpCall, err error) error {
 	case errors.Is(err, ErrMCPNotAvailable):
 		msg := fmt.Sprintf("Quick Connection %q is not available", req.server)
 		// The caller wraps the sentinel first: "<sentinel>: <cause>".
-		if cause := strings.TrimPrefix(strings.TrimPrefix(err.Error(), ErrMCPNotAvailable.Error()), ": "); cause != "" {
+		if cause := mcpCause(err); cause != "" {
 			msg += ": " + cause
 		}
 		return notAvailable(msg)

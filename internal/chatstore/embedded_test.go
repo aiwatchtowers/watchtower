@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"watchtower/internal/chat"
+	"watchtower/internal/db"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -256,4 +257,37 @@ func TestEmbeddedTurn_DeletedConversationMidTurnIsGone(t *testing.T) {
 func TestFailure_KeepsTheWorkbenchFolderCode(t *testing.T) {
 	assert.Equal(t, chat.CodeWorkbenchFolderUnavailable,
 		Failure{Code: chat.CodeWorkbenchFolderUnavailable}.PersistenceCode())
+}
+
+// TestBeginOrchestratorTurn_WatchmanGoal: a Watchman goal chat's turn is
+// keyed (its key and access recorded with the owner's
+// row), so its session tools read the turn's access; BeginEmbedded still
+// starts a goal chat turn with no key; any other chat stays refused.
+func TestBeginOrchestratorTurn_WatchmanGoal(t *testing.T) {
+	d, s, _ := newStore(t)
+	res, err := d.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('', 'watchman_goal', '7', 1, 1)`)
+	require.NoError(t, err)
+	conv, err := res.LastInsertId()
+	require.NoError(t, err)
+	access := db.OrchestratorTurnAccess{Origin: "phone", Grants: "typing", SentAt: "2026-12-10T11:58:00Z"}
+
+	text := "stop the billing session"
+	et, err := s.BeginOrchestratorTurn(context.Background(), conv, &text, "hub-k1", "", access)
+	require.NoError(t, err)
+	rec, found, err := db.OrchestratorTurn(d, conv, "hub-k1")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, db.OrchestratorTurnRecord{OwnerMessageID: et.OwnerID, Access: access}, rec)
+
+	plain := "how is it going?"
+	_, err = s.BeginEmbedded(context.Background(), conv, &plain, "t2", "")
+	require.NoError(t, err, "a goal chat turn with no key still starts")
+	_, found, err = db.OrchestratorTurn(d, conv, "t2")
+	require.NoError(t, err)
+	assert.False(t, found)
+
+	other := newEmbeddedConversation(t, d)
+	_, err = s.BeginOrchestratorTurn(context.Background(), other, &text, "hub-k2", "", access)
+	require.ErrorIs(t, err, ErrNotConsole)
 }

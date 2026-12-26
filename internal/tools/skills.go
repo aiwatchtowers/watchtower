@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"watchtower/internal/db"
+	"watchtower/internal/devpack"
 	"watchtower/internal/skills"
 )
 
@@ -17,7 +18,8 @@ import (
 const skillsNotConfiguredMsg = "skills are not available: no skills directory is configured for this session"
 
 type loadSkillArgs struct {
-	Name string `json:"name" jsonschema:"skill name exactly as listed in the AVAILABLE SKILLS block (lowercase letters, digits and dashes)"`
+	Name    string `json:"name" jsonschema:"skill name exactly as listed in the AVAILABLE SKILLS block (lowercase letters, digits and dashes)"`
+	Section string `json:"section,omitempty" jsonschema:"optional: only the section under this ## heading; with name watchtower-workbench, a section that skill's text tells you to load"`
 }
 
 // loadSkillResult is the tool payload: the instructions plus enough metadata
@@ -27,6 +29,8 @@ type loadSkillResult struct {
 	Description string `json:"description"`
 	Enabled     bool   `json:"enabled"`
 	Body        string `json:"body"`
+	// Section is the heading served when the call asked for one.
+	Section string `json:"section,omitempty"`
 }
 
 // NewLoadSkill is the read tool loading one skill by name. It closes over the
@@ -39,7 +43,8 @@ func NewLoadSkill(skillsDir string) *Tool {
 		Name: "load_skill",
 		Description: "Load one assistant skill by name — the full instructions for handling a class " +
 			"of request. Call it when a skill listed in the AVAILABLE SKILLS block matches what the owner " +
-			"is asking for, before doing the work, then follow what it says.",
+			"is asking for, before doing the work, then follow what it says. Pass section for only the part " +
+			"under that ## heading; the watchtower-workbench skill names the sections to load this way.",
 		InputSchema: mustSchema[loadSkillArgs]("load_skill"),
 		Access:      AccessRead,
 		Execute: func(_ context.Context, _ *db.DB, call Call) (any, error) {
@@ -57,6 +62,10 @@ func NewLoadSkill(skillsDir string) *Tool {
 				return nil, &ValidationError{Msg: "invalid skill name " + strconv.Quote(name) +
 					": must be lowercase letters, digits and dashes"}
 			}
+			section := strings.TrimSpace(a.Section)
+			if section != "" && name == devpack.WorkbenchSkillName {
+				return workbenchSkillSection(section)
+			}
 			if skillsDir == "" {
 				return nil, errors.New(skillsNotConfiguredMsg)
 			}
@@ -67,12 +76,41 @@ func NewLoadSkill(skillsDir string) *Tool {
 			if err != nil {
 				return nil, fmt.Errorf("loading skill: %w", err)
 			}
-			return loadSkillResult{
+			out := loadSkillResult{
 				Name:        skill.Name,
 				Description: skill.Description,
 				Enabled:     skill.Enabled,
 				Body:        skill.Body,
-			}, nil
+			}
+			if section != "" {
+				text, ok := skills.Section(skill.Body, section)
+				if !ok {
+					return nil, unknownSection(name, section, skills.SectionHeadings(skill.Body))
+				}
+				out.Body, out.Section = text, section
+			}
+			return out, nil
 		},
 	}
+}
+
+// workbenchSkillSection serves one section of the watchtower-workbench skill
+// from the binary: the on-demand guide first (the sections the installed body
+// leaves out), then the body itself. It needs no skills directory — the skill
+// is not a persona skill and is never in that directory.
+func workbenchSkillSection(section string) (any, error) {
+	_, body := devpack.WorkbenchSkill()
+	guide := string(devpack.WorkbenchGuide())
+	for _, text := range []string{guide, string(body)} {
+		if s, ok := skills.Section(text, section); ok {
+			return loadSkillResult{Name: devpack.WorkbenchSkillName, Enabled: true, Body: s, Section: section}, nil
+		}
+	}
+	return nil, unknownSection(devpack.WorkbenchSkillName, section,
+		append(skills.SectionHeadings(guide), skills.SectionHeadings(string(body))...))
+}
+
+func unknownSection(name, section string, headings []string) error {
+	return &ValidationError{Msg: fmt.Sprintf("skill %s has no section %s; its sections: %s",
+		name, strconv.Quote(section), strings.Join(headings, ", "))}
 }

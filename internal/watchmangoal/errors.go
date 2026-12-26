@@ -1,9 +1,11 @@
 package watchmangoal
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 )
 
@@ -18,6 +20,12 @@ var (
 	// ErrSessionNotAgent: a plain shell, or a terminal on no workbench.
 	ErrSessionNotAgent = errors.New("Not an agent session")    //nolint:staticcheck // ST1005: shown to the owner as is
 	ErrSessionFinished = errors.New("The session is finished") //nolint:staticcheck // ST1005: shown to the owner as is
+	// ErrUnguarded: a session of an agent whose tool calls nothing checks
+	// against the hard limits yet (agentkind.Descriptor.Unguarded).
+	ErrUnguarded = errors.New("Watchman cannot take this agent's sessions yet") //nolint:staticcheck // ST1005: shown to the owner as is
+	// ErrSilentAgent: a session whose hooks a plugin of ours runs, and that
+	// plugin did not report since the launch. It comes as a SilentAgentError.
+	ErrSilentAgent = errors.New("can't enforce Watchman's limits")
 	// ErrTakenBack: the owner took the session back after the hand-over began.
 	ErrTakenBack = errors.New("This session was taken back after this — hand it over again if you mean to") //nolint:staticcheck // ST1005: shown to the owner as is
 	// ErrTooLateToUndo: the Take back is older than db.WatchmanTakebackKeep,
@@ -34,6 +42,29 @@ var (
 	// who merges, without AutoMerge.
 	ErrAutoMergeUnset = db.ErrAutoMergeUnset
 )
+
+// SilentAgentError is ErrSilentAgent with the agent's name.
+type SilentAgentError struct{ Agent agentkind.Kind }
+
+func (e *SilentAgentError) Error() string {
+	return e.Agent.DisplayName() + " " + ErrSilentAgent.Error() +
+		" in this session: its Watchtower plugin did not report. Restart the session, then hand it over"
+}
+
+func (e *SilentAgentError) Unwrap() error { return ErrSilentAgent }
+
+// Enforced refuses, with a SilentAgentError, a session Watchman's limits
+// would not hold in: its plugin has not reported since the launch.
+func Enforced(ctx context.Context, q db.Querier, sessionID int64) error {
+	kind, silent, err := db.SilentHookPlugin(ctx, q, sessionID)
+	if err != nil {
+		return err
+	}
+	if silent {
+		return &SilentAgentError{Agent: kind}
+	}
+	return nil
+}
 
 // ErrNoArmingSync means the caller did not wire the arming effects; nothing
 // was written.

@@ -83,7 +83,7 @@ func (r *judgeRun) readPlan(ctx context.Context) (planState, error) {
 		}
 	}
 	for _, t := range p.tasks {
-		if t.Status != "done" && (t.Status != "in_review" || p.mode != mergeModeOff) {
+		if t.Status != "done" && (t.Status != "in_review" || t.Held || p.mode != mergeModeOff) {
 			return p, nil
 		}
 	}
@@ -236,8 +236,8 @@ func (r *judgeRun) prepareEnd(ctx context.Context, marks map[int64]judgeMark, pl
 // reach ends the goal inside the verdicts' transaction: reached_at, the
 // arming rows that are still the goal's and the ones read, and the report in
 // the goal's chat. What can have changed during the model call is read again
-// first: a task reopened, a review round opened, another auto_merge or work
-// the owner took back leaves the goal open and due (false).
+// first: a task reopened or blocked, a review round opened, another
+// auto_merge or work the owner took back leaves the goal open and due (false).
 func (r *judgeRun) reach(tx *sql.Tx, end *goalEnd) (bool, error) {
 	ctx := context.Background() // a few local reads; the commit is not cut short
 	tasks, err := db.WatchmanGoalTasks(ctx, tx, r.goal.TargetID)
@@ -253,7 +253,7 @@ func (r *judgeRun) reach(tx *sql.Tx, end *goalEnd) (bool, error) {
 			continue
 		}
 		head := end.plan.converged[int64(t.ID)]
-		if t.Status != "in_review" || head == "" {
+		if t.Status != "in_review" || t.Held || head == "" {
 			same = false
 			continue
 		}
@@ -335,12 +335,25 @@ func handedSince(arming []db.WatchmanArming) int64 {
 
 // insertChatNote adds one finished assistant message that belongs to no turn
 // to conversation conv; key (under db.WatchmanChatKeyPrefix) marks it as
-// Watchman's own note and keeps a second one with the same key out.
+// Watchman's own note and keeps a second one with the same key out. A note
+// written hangs under the chat's leaf and becomes it (#3014 D1b); a skipped
+// one moves nothing (its LastInsertId would name a stale row).
 func insertChatNote(tx *sql.Tx, conv int64, text, key string) error {
-	if _, err := tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, client_key)
+	res, err := tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, client_key)
 		VALUES (?, 'assistant', ?, ?, '', ?) ON CONFLICT DO NOTHING`,
-		conv, text, float64(time.Now().UnixNano())/1e9, key); err != nil {
+		conv, text, float64(time.Now().UnixNano())/1e9, key)
+	if err != nil {
 		return fmt.Errorf("writing to the Watchman chat: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return err
+	}
+	if err := db.LinkChatRowTx(tx, conv, id, nil); err != nil {
+		return fmt.Errorf("linking the Watchman chat's note: %w", err)
 	}
 	return nil
 }

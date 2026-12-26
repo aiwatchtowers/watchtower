@@ -16,14 +16,14 @@ final class WorkchatStepsPresentationTests: XCTestCase {
         turnActive: Bool = true,
         conversation: String = "c1",
         observed: Date? = nil
-    ) -> SessionFeedLive {
-        SessionFeedLive(observedAt: observed ?? now, conversation: conversation, turnAt: now - 60, turnActive: turnActive,
-                        steps: steps, stepsMore: more)
+    ) -> LiveWorkSnapshot {
+        LiveWorkSnapshot(observedAt: observed ?? now, conversation: conversation, startedAt: now - 60, active: turnActive,
+                         steps: steps, stepsMore: more)
     }
-    private func slot(_ live: SessionFeedLive?, error: String? = nil, working: Bool = true) -> WorkchatLivePresentation.StepsSlot? {
+    private func slot(_ live: LiveWorkSnapshot?, error: String? = nil, working: Bool = true) -> WorkchatLivePresentation.StepsSlot? {
         WorkchatLivePresentation.stepsSlot(snapshot: live, error: error, working: working, now: now)
     }
-    private func row(_ live: SessionFeedLive?, stepsOpen: Bool = false) -> WorkchatLivePresentation.Row? {
+    private func row(_ live: LiveWorkSnapshot?, stepsOpen: Bool = false) -> WorkchatLivePresentation.Row? {
         WorkchatLivePresentation.row(snapshot: live, error: nil, loaded: true, working: true, stateAt: now - 5, now: now,
                                      stepsOpen: stepsOpen)
     }

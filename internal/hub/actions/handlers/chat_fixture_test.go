@@ -53,6 +53,9 @@ func TestChatActionsFixture(t *testing.T) {
 		ConversationID: 1, TurnID: st.TurnID}); err != nil || id != 1 {
 		t.Fatalf("seed action %d %v", id, err)
 	}
+	if id, _ := c.browserCard(db.BrowserGrantCardTool); id != 2 {
+		t.Fatalf("seed card %d", id)
+	}
 	seen := map[string]bool{}
 	for _, tc := range f.Actions {
 		seen[tc.Kind] = true

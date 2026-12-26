@@ -82,6 +82,19 @@ func (h *Handlers) chatSearch(ctx context.Context, r actions.Request) actions.Ou
 // chatExists refuses not_found for a chat that is not there.
 func (h *Handlers) chatExists(ctx context.Context, c *ChatDeps, conv int64) *actions.Outcome {
 	ok, err := c.Engine.ConversationExists(ctx, conv)
+	return chatLookupOutcome(conv, ok, err)
+}
+
+// chatAttachable refuses not_found for a chat that is not there or takes no
+// files: a main chat or a Watchman goal chat takes them (#3001).
+func (h *Handlers) chatAttachable(ctx context.Context, c *ChatDeps, conv int64) *actions.Outcome {
+	ok, err := c.Engine.ConversationAttachable(ctx, conv)
+	return chatLookupOutcome(conv, ok, err)
+}
+
+// chatLookupOutcome is a chat lookup's refusal: write_failed on a read
+// error, not_found when absent, nil when found.
+func chatLookupOutcome(conv int64, ok bool, err error) *actions.Outcome {
 	if err != nil {
 		log.Printf("hub chat: reading chat %d failed (%s)", conv, errClass(err))
 		o := failed(reasonWriteFailed, chatWriteFailedMessage)

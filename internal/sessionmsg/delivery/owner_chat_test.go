@@ -19,7 +19,7 @@ func TestOrchestratorMessage_QueuedWhileOwnerTypes(t *testing.T) {
 	to := w.session(t, "Worker", "waiting", 0)
 	w.port.setRun(to, runStart, true)
 	live := func(_ context.Context, id int64) (bool, error) { return id == to, nil }
-	id, state, err := sessionmsg.SendFromOwnerChat(t.Context(), w.d, live, w.wb, to, "run the billing tests")
+	id, state, err := sessionmsg.SendFromOwnerChat(t.Context(), w.d, live, w.wb, to, "run the billing tests", sessionmsg.Goal{})
 	require.NoError(t, err)
 	assert.Equal(t, sessionmsg.StateQueued, state)
 
@@ -40,7 +40,7 @@ func TestOrchestratorMessage_FailureTellsNobody(t *testing.T) {
 	to := w.session(t, "Worker", "waiting", 0)
 	w.port.setRun(to, runStart, true)
 	live := func(_ context.Context, id int64) (bool, error) { return id == to, nil }
-	id, _, err := sessionmsg.SendFromOwnerChat(t.Context(), w.d, live, w.wb, to, "hi")
+	id, _, err := sessionmsg.SendFromOwnerChat(t.Context(), w.d, live, w.wb, to, "hi", sessionmsg.Goal{})
 	require.NoError(t, err)
 	w.port.outcomes = []handlers.DeliverResult{{Outcome: handlers.DeliverNoSession}}
 	w.del.Tick(t.Context())

@@ -106,7 +106,19 @@ func (g *CodexGenerator) GenerateWithImage(ctx context.Context, systemPrompt, us
 // prompt is the call's prompt text, for the ledger's estimate when codex
 // reports no usage; every run is recorded (recordCodexCall), failures too.
 func (g *CodexGenerator) run(ctx context.Context, profile providers.InvocationProfile, codexBin, model string, args []string, stdin, dir, promptFile, prompt string) (_ string, _ *digest.Usage, err error) {
+	// cut is whether the call's context was cut when the run returned,
+	// read before the ledger write (a slow write past the deadline must not
+	// make a real refusal look cut).
+	cut := false
 	defer func() { err = providers.ContextFailure("codex", ctx, providers.ProcessFailure("codex", err)) }()
+	// Runs before the context wrap, on the run's own typed error: the
+	// always-on hub's host reason (as providers.NoteHostCall, with the
+	// context read when the run returned).
+	defer func() {
+		if err == nil || !cut {
+			providers.NoteHostOutcome("codex", providers.ProcessFailure("codex", err))
+		}
+	}()
 	defer holdPromptFile(promptFile)()
 	cmd := exec.CommandContext(ctx, codexBin, args...)
 	cmd.Stdin = strings.NewReader(stdin)
@@ -116,15 +128,7 @@ func (g *CodexGenerator) run(ctx context.Context, profile providers.InvocationPr
 	cmd.WaitDelay = 5 * time.Second
 	cmd.Dir = dir
 
-	// Build clean environment with enriched PATH.
-	var env []string
-	for _, e := range os.Environ() {
-		if strings.HasPrefix(e, "PATH=") {
-			continue
-		}
-		env = append(env, e)
-	}
-	cmd.Env = append(env, "PATH="+RichPATH())
+	cmd.Env = codexChildEnv()
 	if g.isolated {
 		digest.IsolateChild(cmd, g.dropEnv)
 	}
@@ -134,11 +138,13 @@ func (g *CodexGenerator) run(ctx context.Context, profile providers.InvocationPr
 
 	start := time.Now()
 	output, err := cmd.Output()
+	cut = ctx.Err() != nil
 	// The usage events codex printed count on every path, failures too.
 	ran, reported := cmd.Process != nil, jsonlUsage(output)
 	if err != nil {
 		recordCodexCall(ctx, model, start, reported, ran, prompt, "", false)
-		return "", nil, providers.ContextFailure("codex", ctx, providers.ProfileStartupFailure("codex", profile, stderrBuf.String(), runError(model, output, err, stderrBuf.String(), codexBin)))
+		// The deferred wrap types a cut context (after the host reason).
+		return "", nil, providers.ProfileStartupFailure("codex", profile, stderrBuf.String(), runError(model, output, err, stderrBuf.String(), codexBin))
 	}
 
 	// Parse JSONL output — find last item.completed with agent_message
@@ -458,3 +464,17 @@ func classifyError(err error, stderr, codexBin string) error {
 
 // InvocationProfile identifies text generation as an isolated batch call.
 func (g *CodexGenerator) InvocationProfile() providers.InvocationProfile { return providers.BatchText }
+
+// codexChildEnv is the codex exec child's environment: this process's
+// without PATH, then the stored API key (`aoh llm set-key`; after the
+// inherited variables, so it wins), then the rich PATH.
+func codexChildEnv() []string {
+	var env []string
+	for _, e := range os.Environ() {
+		if !strings.HasPrefix(e, "PATH=") {
+			env = append(env, e)
+		}
+	}
+	env = append(env, providers.ChildAPIKeyEnv("codex")...)
+	return append(env, "PATH="+RichPATH())
+}

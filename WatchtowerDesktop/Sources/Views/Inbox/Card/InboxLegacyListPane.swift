@@ -39,7 +39,7 @@ struct InboxLegacyListPane<EmptyList: View>: View {
     private(set) var messageReplyContent: (HomeFeedInboxRow) -> InboxRowActionsContent? = { _ in nil }
     private(set) var onMessageReplyPress: (Int, InboxRowPress) -> Void = { _, _ in }
 
-    @Environment(\.markdownNavScreens) private var navScreens
+    @Environment(\.inboxCardNavScreens) private var navScreens
 
     init(
         vm: ActionStripViewModel,
@@ -286,4 +286,12 @@ struct InboxLegacyListPane<EmptyList: View>: View {
         case .proposal, .output, .day, .track, .idea, .builtinNotice: break
         }
     }
+}
+
+extension EnvironmentValues {
+    /// The screens an Inbox card's `watchtower-nav://` button may open
+    /// (`AppState.inboxCardScreenIDs`): the chat's `markdownNavScreens` plus
+    /// Settings. `InboxSplitView` and `ActionStripView` read it for their
+    /// cards' link buttons; Markdown inside a card keeps `markdownNavScreens`.
+    @Entry var inboxCardNavScreens: Set<String> = []
 }

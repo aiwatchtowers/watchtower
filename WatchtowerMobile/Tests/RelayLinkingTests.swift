@@ -158,6 +158,9 @@ final class RelayLinkingTests: XCTestCase {
         await link(payload, model: model)
 
         XCTAssertEqual(model.phase, .linked(macName: "build-box"))
+        XCTAssertEqual(model.linkedHubID, hub)
+        for _ in 0..<2 { await model.askForNotifications() }
+        XCTAssertEqual(host.permissionRequests, 1, "the screen came once (#3549)")
         XCTAssertEqual(host.pairings.map(\.slot), ["slot-1"])
         XCTAssertEqual(host.pairings.first?.mac, mac.deviceID)
         let hellos = try await host.pairHellos()
@@ -253,6 +256,24 @@ final class RelayLinkingTests: XCTestCase {
         XCTAssertEqual(screen.rows.map(\.name), ["Work Mac", "A tower not on this iPhone", "Home Mac"])
         XCTAssertEqual(screen.rows.map(\.sub), [nil, nil, "Finishing link"])
         XCTAssertEqual(screen.rows.map(\.action), [.remove, .remove, .remove])
+    }
+
+    /// A second code replaced the slots screen without closing it: its first code must not go on from the Relay card.
+    func testARemovalFromTheRelayCardNeverResumesALinkLeftAtTheSlotsScreen() async throws {
+        relay.slots = ["m1", "m2", "m3"]
+        let model = makeModel()
+        await model.open(relayCode().url())
+        XCTAssertEqual(model.phase, .slotsFull(macName: "build-box"))
+        await model.open(relayCode(otherHub, issuedAgo: 3600).url())
+        XCTAssertEqual(model.phase, .failed(.expired))
+        let opens = relay.count("open")
+
+        await model.manageAccountSlots()
+        await model.removeFromSlots("m1")
+
+        XCTAssertEqual(model.relaySlots.macs, ["m2", "m3"])
+        XCTAssertEqual(relay.count("open"), opens)
+        XCTAssertEqual(model.phase, .failed(.expired))
     }
 
     func testSlotsFullShowsTheMacsWithRemove() async throws {
@@ -674,6 +695,42 @@ final class RelayLinkingTests: XCTestCase {
         XCTAssertEqual(host.linkedCalls.last?.record.linkedAt, start, "the grant's linked_at, not the code's issue time")
     }
 
+    /// The relay account's wipe (#3349) drops a pending link through a Relay slot whose keys arrived: the launch has
+    /// nothing to confirm, so it sends no vouch or promote and makes no relay identity for it.
+    func testTheAccountWipeDropsAPendingRelayLinkWithItsKeys() async throws {
+        let refusing = try XCTUnwrap(RefusingDefaults(suiteName: "relay-refusing-\(UUID().uuidString)"))
+        refusing.refusing = "link.promoted"
+        defaults = refusing
+        let model = makeModel()
+        await link(relayCode(), model: model)
+        XCTAssertNotNil(store.pending?.relaySlot)
+        refusing.refusing = nil
+
+        await model.dropRelayLinksInProgress()
+        XCTAssertNil(store.pending)
+        XCTAssertFalse(try keysHeld(), "its keys go")
+
+        await makeModel().resumePendingLink()
+        XCTAssertEqual(relay.count("vouch"), 0)
+        XCTAssertEqual(relay.count("promote"), 0)
+    }
+
+    /// While a relay account deletion is pending, a foreground resumes no confirmed link (no vouch, no promote): the
+    /// deletion's wipe drops it. Once none is pending it goes on (#3349).
+    func testNoConfirmedLinkResumesWhileADeletionIsPending() async throws {
+        try seedPromoted(relayCode(), state: .confirmed)
+        relay.deleting = true
+        let model = makeModel()
+
+        await model.resumePromotedLinks()
+        XCTAssertEqual(state(), .confirmed)
+        XCTAssertEqual(relay.count("vouch") + relay.count("promote"), 0)
+
+        relay.deleting = false
+        await model.resumePromotedLinks()
+        XCTAssertNil(state(), "it finished")
+    }
+
     /// Round 2, N3: a pending link an older build saved, without `linkedAt`, still decodes; its confirmation at
     /// launch falls back to the code's issue time.
     func testAPendingLinkWithoutLinkedAtStillDecodesAndFallsBackToIssuedAt() async throws {
@@ -870,13 +927,17 @@ final class RelayLinkingTests: XCTestCase {
         XCTAssertFalse(try keysHeld())
     }
 
-    func testOpenUnreachableIsRelayUnreachable() async throws {
-        for (error, failure) in [
-            (HostedRelayPairing.Refusal.unreachable, LinkFailure.relayUnreachable),
-            (.attestationBackoff(until: start), .relayUnreachable),
-            (.updateRequired, .updateApp),
-            (.replacementLimit, .relayUnreachable)
-        ] {
+    func testARefusedOpenSaysWhyAndOnlyNoAnswerIsUnreachable() async throws {
+        let cases: [(any Error, LinkFailure)] = [
+            (HostedRelayPairing.Refusal.unreachable, .relayUnreachable),
+            (HostedRelayPairing.Refusal.attestationBackoff(until: start), .relayNotVerified),
+            (HostedRelayPairing.Refusal.updateRequired, .updateApp),
+            (HostedRelayPairing.Refusal.replacementLimit, .relayFailed),
+            (HostedRelayError.server(code: .forbidden, retryAfter: nil), .relayFailed),
+            (HostedRelayError.attestation(.notSupported), .relayNotVerified),
+            (HostedRelayError.server(code: .notFound, retryAfter: nil), .macNotOnRelay(macName: "build-box"))
+        ]
+        for (error, failure) in cases {
             relay.fail("open", with: error)
             let model = makeModel()
             await model.open(relayCode().url())
@@ -1130,6 +1191,20 @@ final class RelayLinkingTests: XCTestCase {
         XCTAssertEqual(relay.ops, ["vouch \(mac.deviceID)", "promote slot-0"])
         XCTAssertTrue(store.promoted.isEmpty)
         XCTAssertEqual(host.linkedCalls.count, 1)
+    }
+
+    /// The relay account's wipe drops a confirmed link still finishing (#3349): no later foreground resumes it, so no
+    /// relay op runs and no new identity is made for it.
+    func testTheAccountWipeDropsALinkStillFinishing() async throws {
+        try seedPromoted(relayCode(), state: .confirmed)
+
+        await makeModel().dropRelayLinksInProgress()
+        await makeModel().resumePromotedLinks()
+
+        XCTAssertEqual(relay.ops, [], "no vouch, no promote, no slot freed")
+        XCTAssertTrue(store.promoted.isEmpty)
+        XCTAssertFalse(try keysHeld())
+        XCTAssertFalse(log.events.contains { $0.hasPrefix("seal farewell") }, "no farewell")
     }
 
     /// Ask #1804's "already linked" answer comes after the confirmed Relay link: a hub with both a linked row and a

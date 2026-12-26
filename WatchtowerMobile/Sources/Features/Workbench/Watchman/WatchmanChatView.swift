@@ -9,7 +9,8 @@ struct WatchmanChatView: View {
     let feedback: WatchmanFeedbackModel
     let replica: WorkbenchReplicaModel
     let open: (WatchmanRoute) -> Void
-    @State private var chat: InboxTuneSession?
+    /// The chat and the hub its Approve cards are looked up and decided on, taken together (`ProposalChat`).
+    @State private var chat: ProposalChat?
     @State private var chatKey: ChatKey?
 
     /// What the chat was started for: the goal the screen shows (the session's target's, or an armed ancestor's, as
@@ -42,7 +43,7 @@ struct WatchmanChatView: View {
     ) -> some View {
         TuneChatPane(
             session: chat, chats: chats, inbox: inbox, shot: shot, messageAccessory: accessory.map { draw in { draw($0.id) } },
-            header: header
+            takesFiles: true, header: header
         ).id(key)
     }
 
@@ -50,7 +51,7 @@ struct WatchmanChatView: View {
         Group {
             if let chat, let chatKey {
                 Self.pane(
-                    chat, key: chatKey, chats: env.chats, inbox: env.inbox,
+                    chat.session, key: chatKey, chats: chat.chats, inbox: chat.inbox,
                     accessory: WatchmanJudgeRow.accessory(record: model.record, feedback: feedback)
                 ) { statusCard }
             } else {
@@ -65,8 +66,8 @@ struct WatchmanChatView: View {
         .onChange(of: model.record.map(ChatKey.init), initial: true) {
             guard let key = Self.newChatKey(current: chatKey, record: model.record) else { return }
             chatKey = key
-            chat = env.chats.watchmanChat(
-                sessionID: key.sessionID, targetID: key.targetID, deviceID: env.linkedDevice?.deviceID)
+            let deviceID = env.linkedDevice?.deviceID
+            chat = env.proposalChat { $0.watchmanChat(sessionID: key.sessionID, targetID: key.targetID, deviceID: deviceID) }
         }
     }
 

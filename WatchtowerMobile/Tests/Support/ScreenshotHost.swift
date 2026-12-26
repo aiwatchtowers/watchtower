@@ -34,9 +34,15 @@ final class ScreenshotHost {
 
     /// Writes `<name>-light.png` and `<name>-dark.png`; with `endName`, also
     /// `<endName>-light.png` and `-dark.png` scrolled to the end. `startsAtEnd`
-    /// draws the first frames scrolled to the end already (what matters sits last).
+    /// draws the first frames scrolled to the end already (what matters sits last); `scrolledBack` draws a chat scrolled
+    /// above its newest end.
     func capture(
-        _ name: String, _ view: some View, endName: String? = nil, settle: Duration = .milliseconds(600), startsAtEnd: Bool = false
+        _ name: String,
+        _ view: some View,
+        endName: String? = nil,
+        settle: Duration = .milliseconds(600),
+        startsAtEnd: Bool = false,
+        scrolledBack: Bool = false
     ) async throws {
         guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
             throw ShotError.noWindowScene
@@ -51,6 +57,9 @@ final class ScreenshotHost {
             try await Task.sleep(for: settle)
             if startsAtEnd {
                 try await scrollToEnd(window)
+            }
+            if scrolledBack {
+                try await scrollBack(window)
             }
             try render(window, as: "\(name)-\(suffix)")
             if let endName {
@@ -71,6 +80,18 @@ final class ScreenshotHost {
         try await Task.sleep(for: .milliseconds(300))
     }
 
+    /// Scrolls the window's chat feed, the scroll view with the tallest content, 480 pt above its newest end (offset 0),
+    /// in steps as a finger does.
+    private func scrollBack(_ window: UIWindow) async throws {
+        func all(_ view: UIView) -> [UIScrollView] { ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap(all) }
+        guard let feed = all(window).max(by: { $0.contentSize.height < $1.contentSize.height }) else { return }
+        for _ in 0..<12 {
+            feed.contentOffset.y += 40
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try await Task.sleep(for: .milliseconds(400))
+    }
+
     /// The narrow variant's size: an iPhone SE's screen, at the largest Dynamic Type size.
     static let narrowSize = CGSize(width: 375, height: 667)
 
@@ -78,9 +99,9 @@ final class ScreenshotHost {
     /// accessibility text size): the relay client mockups' three frames per state. `narrowScroll` scrolls the narrow
     /// frame down by that many points (clamped to the end) before it is drawn, for a state below the fold.
     func captureThree(
-        _ name: String, _ view: some View, settle: Duration = .milliseconds(600), narrowScroll: CGFloat? = nil
+        _ name: String, _ view: some View, settle: Duration = .milliseconds(600), narrowScroll: CGFloat? = nil, scrolledBack: Bool = false
     ) async throws {
-        try await capture(name, view, settle: settle)
+        try await capture(name, view, settle: settle, scrolledBack: scrolledBack)
         guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
             throw ShotError.noWindowScene
         }
@@ -95,6 +116,9 @@ final class ScreenshotHost {
         if let narrowScroll, let scroll = Self.tallScrollView(in: window) {
             scroll.contentOffset.y = min(narrowScroll - scroll.adjustedContentInset.top, Self.endOffset(of: scroll))
             try await Task.sleep(for: .milliseconds(300))
+        }
+        if scrolledBack {
+            try await scrollBack(window)
         }
         try render(window, as: "\(name)-narrow")
         window.isHidden = true

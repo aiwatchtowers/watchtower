@@ -7,7 +7,7 @@ import (
 )
 
 // TestCoachDestinationLegacyValues: every destination name the coach used
-// before migration 00235 maps to the pair the migration wrote for it, and
+// before migration 00265 maps to the pair the migration wrote for it, and
 // the pair maps back to the same name (spec Database §5, plan Task 8).
 func TestCoachDestinationLegacyValues(t *testing.T) {
 	cases := []struct{ name, dest, harness string }{
@@ -27,6 +27,10 @@ func TestCoachDestinationLegacyValues(t *testing.T) {
 		{coach.DestRepoAgentsMD, "instructions_repo", "codex"},
 		{coach.DestRepoClaudeSkill, "skill_repo", "claude"},
 		{coach.DestRepoCodexSkill, "skill_repo", "codex"},
+		{"instructions_user:opencode", "instructions_user", "opencode"},
+		{"instructions_repo:opencode", "instructions_repo", "opencode"},
+		{"skill_user:opencode", "skill_user", "opencode"},
+		{"skill_repo:opencode", "skill_repo", "opencode"},
 	}
 	for _, c := range cases {
 		dest, h, ok := coach.LegacyDestination(c.name)

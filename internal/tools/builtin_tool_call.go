@@ -27,8 +27,10 @@ type builtinCallArgs struct {
 	// Tool is the built-in the model called (Bash, Edit, WebFetch…), Input
 	// its exact arguments, Cwd the chat's folder the call runs in, TurnID
 	// the chat turn. AlwaysKey and AlwaysLabel are the Allow always rule
-	// the card offers ("" = none: a compound command, a secret, a home
-	// root); TouchesCredentials marks a command naming Watchtower's or the
+	// the card offers ("" = none: an unreadable command, a secret, a home
+	// root); AlwaysKeys is every rule it offers (several for a compound Bash
+	// line, #2874; AlwaysKey is its first, kept for older readers; absent on
+	// rows of older binaries); TouchesCredentials marks a command naming Watchtower's or the
 	// assistant's credentials. Reason is the gate's line for the card ("runs
 	// a command") — every proposal row carries one.
 	Tool               string         `json:"tool"`
@@ -36,6 +38,7 @@ type builtinCallArgs struct {
 	Cwd                string         `json:"cwd"`
 	TurnID             string         `json:"turn_id"`
 	AlwaysKey          string         `json:"always_key"`
+	AlwaysKeys         []string       `json:"always_keys,omitempty"`
 	AlwaysLabel        string         `json:"always_label"`
 	TouchesCredentials bool           `json:"touches_credentials"`
 	Reason             string         `json:"reason"`
@@ -49,6 +52,7 @@ type StoredBuiltinCall struct {
 	Cwd                string          `json:"cwd"`
 	TurnID             string          `json:"turn_id"`
 	AlwaysKey          string          `json:"always_key"`
+	AlwaysKeys         []string        `json:"always_keys,omitempty"`
 	AlwaysLabel        string          `json:"always_label"`
 	TouchesCredentials bool            `json:"touches_credentials"`
 	Reason             string          `json:"reason"`
@@ -99,19 +103,20 @@ func validateBuiltinCall(_ context.Context, _ *db.DB, raw json.RawMessage) error
 // ApproveSeenAlways is ApproveSeen for the owner's Allow always on a
 // builtin_tool_call card (`actions approve --always`, #2595): every check of
 // ApproveSeen runs first; then, in one transaction, the row is approved and
-// only then the card's rule saved and its outcome stored on the row
-// ({"rule":"saved"} / {"rule_error":…}), which the chat's claim and finish
-// keep. A refused approve saves no rule. A rule that cannot be saved still
-// approves the call once; its error is ruleErr. A row that is not a
+// only then the card's rules saved — all of them or none (#2874) — and
+// their outcome stored on the row ({"rule":"saved"} / {"rule_error":…}),
+// which the chat's claim and finish keep. A refused approve saves no rule.
+// Rules that cannot be saved still approve the call once; the error is
+// ruleErr. A row that is not a
 // builtin_tool_call offering a rule is ErrNoAlwaysRule, nothing written.
 func (r *Registry) ApproveSeenAlways(ctx context.Context, id int64, patch json.RawMessage,
 	seenArgsSHA256 string) (ok bool, ruleErr error, err error) {
 	ok, err = r.approveSeen(ctx, id, patch, seenArgsSHA256, func(row *db.AgentAction, args json.RawMessage) (bool, error) {
-		tool, pattern, err := alwaysRuleOf(row)
+		rules, err := alwaysRulesOf(row)
 		if err != nil {
 			return false, err
 		}
-		landed, rErr, err := r.db.ApproveAgentActionWithRule(row.ID, row.ArgsJSON, string(args), tool, pattern, RuleOutcomeJSON)
+		landed, rErr, err := r.wdb().ApproveAgentActionWithRule(row.ID, row.ArgsJSON, string(args), rules, RuleOutcomeJSON)
 		ruleErr = rErr
 		return landed, err
 	})
@@ -124,27 +129,40 @@ var ErrNoAlwaysRule = errors.New("offers no Allow always rule")
 // AlwaysRuleOffered reports whether row is a builtin_tool_call whose card
 // offers an Allow always rule.
 func AlwaysRuleOffered(row *db.AgentAction) bool {
-	_, _, err := alwaysRuleOf(row)
+	_, err := alwaysRulesOf(row)
 	return err == nil
 }
 
-// alwaysRuleOf is the (tool, pattern) of the card's rule; a key without its
-// separator is ("", "") — saved as a malformed rule, the approve still lands.
-func alwaysRuleOf(row *db.AgentAction) (string, string, error) {
+// alwaysRulesOf is every rule the card offers: always_keys when the row
+// carries them, else its one always_key (a row of an older binary). A key
+// without its separator is a rule with empty fields — saved as malformed,
+// the approve still lands.
+func alwaysRulesOf(row *db.AgentAction) ([]db.ChatToolRule, error) {
 	if row.Tool != BuiltinToolCallTool {
-		return "", "", ErrNoAlwaysRule
+		return nil, ErrNoAlwaysRule
 	}
 	var call StoredBuiltinCall
 	// A call touching Watchtower's or the assistant's credentials never gets
 	// a rule, whatever the caller (defence in depth: its card offers none).
-	if err := json.Unmarshal([]byte(row.ArgsJSON), &call); err != nil || call.AlwaysKey == "" || call.TouchesCredentials {
-		return "", "", ErrNoAlwaysRule
+	if err := json.Unmarshal([]byte(row.ArgsJSON), &call); err != nil || call.TouchesCredentials {
+		return nil, ErrNoAlwaysRule
 	}
-	tool, pattern, _ := strings.Cut(call.AlwaysKey, "\x00")
-	if pattern == "" {
-		return "", "", nil
+	keys := call.AlwaysKeys
+	if len(keys) == 0 && call.AlwaysKey != "" {
+		keys = []string{call.AlwaysKey}
 	}
-	return tool, pattern, nil
+	if len(keys) == 0 {
+		return nil, ErrNoAlwaysRule
+	}
+	rules := make([]db.ChatToolRule, 0, len(keys))
+	for _, key := range keys {
+		tool, pattern, _ := strings.Cut(key, "\x00")
+		if pattern == "" {
+			tool = ""
+		}
+		rules = append(rules, db.ChatToolRule{Tool: tool, Pattern: pattern})
+	}
+	return rules, nil
 }
 
 // Rule outcome keys of a builtin_tool_call row's result_json: `actions

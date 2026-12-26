@@ -26,7 +26,7 @@ final class AgentSessionCapabilitiesTests: XCTestCase {
                        "copy internal/sessionagent/agent_capabilities.json into the Kit's Resources")
         let table = try AgentSessionCapabilities.decode(go)
         XCTAssertEqual(AgentSessionCapabilities.bundled, table.agents, "the bundled resource is the fixture")
-        XCTAssertEqual(Set(table.agents.keys), ["claude", "codex"])
+        XCTAssertEqual(Set(table.agents.keys), ["claude", "codex", "opencode", "copilot"])
 
         let claude = try XCTUnwrap(AgentSessionCapabilities.of("claude"))
         XCTAssertEqual(claude.failureSignal, "hook")
@@ -42,6 +42,14 @@ final class AgentSessionCapabilitiesTests: XCTestCase {
         XCTAssertFalse(codex.idleSignal)
         XCTAssertTrue(claude.appSessionID)
         XCTAssertFalse(codex.appSessionID, "Codex mints its own session id")
+
+        let copilot = try XCTUnwrap(AgentSessionCapabilities.of("copilot"))
+        XCTAssertEqual(copilot.failureSignal, "none")
+        XCTAssertTrue(copilot.rolloutWatch, "its interrupted turns are read from the transcript")
+        XCTAssertTrue(copilot.phoneInput)
+        XCTAssertFalse(copilot.takesLineWhileWorking)
+        XCTAssertFalse(copilot.takesInterrupt)
+        XCTAssertTrue(copilot.appSessionID)
         XCTAssertNil(AgentSessionCapabilities.of("shell"))
     }
 
@@ -93,7 +101,7 @@ final class AgentSessionCapabilitiesTests: XCTestCase {
             "state_events", "failure_signal", "interrupt_signal", "idle_signal", "permission_wait", "midturn_input",
             "phone_input", "elicitation", "registry_probe", "compressed_transcript", "subagent_feed", "analytics",
             "launch_hooks", "background_tasks", "app_session_id", "analytics_context",
-            "claude_session_files"
+            "claude_session_files", "wake", "native_route"
         ]
         for (kind, row) in agents {
             XCTAssertEqual(Set(row.keys), known, kind)

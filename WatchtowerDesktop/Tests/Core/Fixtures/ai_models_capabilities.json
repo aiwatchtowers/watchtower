@@ -86,6 +86,68 @@
         "chat_gate": false,
         "assistant_connectors": false
       }
+    },
+    {
+      "id": "opencode",
+      "display_name": "OpenCode",
+      "kind": "cli",
+      "capabilities": {
+        "tools": "watchtower",
+        "tool_events": true,
+        "text_stream": "token",
+        "usage": "split",
+        "cost_reported": true,
+        "images": true,
+        "pdfs": false,
+        "web_search": false,
+        "read_folder": "none",
+        "turn_cap": "counted",
+        "interrupt": "in_turn",
+        "warm_session": true,
+        "claude_ai_tools": false,
+        "reserve_peer": "",
+        "quota": false,
+        "connect": "none",
+        "chat_gate": false,
+        "assistant_connectors": false
+      },
+      "subscription": {
+        "agent_name": "OpenCode",
+        "plan": "the AI provider you signed in to in OpenCode",
+        "usage": "the AI provider you signed in to in OpenCode: OpenCode sends it the text of each run, and the runs count toward your limits or your bill there, the same as when you use OpenCode yourself",
+        "limit": "your OpenCode provider's"
+      }
+    },
+    {
+      "id": "copilot",
+      "display_name": "GitHub Copilot",
+      "kind": "cli",
+      "capabilities": {
+        "tools": "watchtower",
+        "tool_events": true,
+        "text_stream": "token",
+        "usage": "split",
+        "cost_reported": false,
+        "images": true,
+        "pdfs": false,
+        "web_search": false,
+        "read_folder": "none",
+        "turn_cap": "none",
+        "interrupt": "kill_turn",
+        "warm_session": false,
+        "claude_ai_tools": false,
+        "reserve_peer": "",
+        "quota": false,
+        "connect": "none",
+        "chat_gate": false,
+        "assistant_connectors": false
+      },
+      "subscription": {
+        "agent_name": "GitHub Copilot",
+        "plan": "your GitHub Copilot plan",
+        "usage": "your own GitHub Copilot plan and count toward its usage limits, the same as when you use GitHub Copilot yourself",
+        "limit": "GitHub Copilot's"
+      }
     }
   ]
 }

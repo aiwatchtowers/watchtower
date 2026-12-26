@@ -1,7 +1,6 @@
 package orchestrator
 
 import (
-	"context"
 	"fmt"
 	"strconv"
 	"testing"
@@ -58,12 +57,6 @@ func newAsk(t *testing.T, d *db.DB, wb, session int64, title, summary string) in
 		wb, session, title, summary)
 }
 
-func newChat(t *testing.T, d *db.DB, wb int64) int64 {
-	t.Helper()
-	return exec(t, d, `INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
-		VALUES ('', ?, ?, 0, 0)`, db.OrchestratorContextType, strconv.FormatInt(wb, 10))
-}
-
 func newMessage(t *testing.T, d *db.DB, conv int64, role, text, turn string, at time.Time) int64 {
 	t.Helper()
 	return exec(t, d, `INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, ?, ?, ?, ?)`,
@@ -102,12 +95,6 @@ func newDecision(t *testing.T, d *db.DB, wb, session int64, decision string, at 
 		VALUES (?, ?, 'watchman', ?, ?)`, wb, nullID(session), decision, stamp(at))
 }
 
-func newCoach(t *testing.T, d *db.DB, wb int64, title string, at time.Time) int64 {
-	t.Helper()
-	return exec(t, d, `INSERT INTO coach_proposals (fingerprint, kind, destination, workbench_id, title, why, metric, sources, created_at)
-		VALUES (?, 'add', 'session', ?, ?, 'because', 'corrections', 2, ?)`, "fp-"+title, wb, title, stamp(at))
-}
-
 func arm(t *testing.T, d *db.DB, scope string, ref int64) {
 	t.Helper()
 	exec(t, d, `INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES (?, ?, ?, 'cli')`,
@@ -119,14 +106,4 @@ func nullID(id int64) any {
 		return nil
 	}
 	return id
-}
-
-func liveOf(ids ...int64) Live {
-	return func(context.Context) (map[int64]bool, error) {
-		out := map[int64]bool{}
-		for _, id := range ids {
-			out[id] = true
-		}
-		return out, nil
-	}
 }

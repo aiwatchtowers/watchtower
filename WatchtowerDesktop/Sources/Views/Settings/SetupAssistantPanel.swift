@@ -8,7 +8,7 @@ import WatchtowerCore
 struct SetupAssistantPanel<Snapshot, Patch>: View {
     let chatVM: SetupAssistantChat<Snapshot, Patch>
     let placeholder: String
-    let dictationTargetID: String
+    let chipsKey: String
     let onClose: () -> Void
 
     var body: some View {
@@ -16,7 +16,7 @@ struct SetupAssistantPanel<Snapshot, Patch>: View {
             header
             Divider()
             EmbeddedChatView(engine: chatVM.engine, density: .compact, placeholder: placeholder,
-                             dictationTargetID: dictationTargetID)
+                             chipsKey: chipsKey)
         }
     }
 

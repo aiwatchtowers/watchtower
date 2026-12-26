@@ -31,6 +31,7 @@ final class ActionReasonTests: XCTestCase {
     func testChatReasonsMapAndAnOldCodeStaysNil() {
         XCTAssertEqual(ActionReason(rawValue: "conversation_busy"), .conversationBusy)
         XCTAssertEqual(ActionReason(rawValue: "attachment_missing"), .attachmentMissing)
+        XCTAssertEqual(ActionReason(rawValue: "attachment_unsupported"), .attachmentUnsupported)
         XCTAssertEqual(ActionReason(rawValue: "changed"), .changed)
         XCTAssertEqual(ChatActionReason(.conversationBusy), .conversationBusy)
         XCTAssertEqual(ChatActionReason(.attachmentMissing), .attachmentMissing)

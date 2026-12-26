@@ -15,7 +15,6 @@ struct CodeQuestionPopoverHost: View {
     var body: some View {
         CodeQuestionPopover(questions: questions, workbenchID: workbenchID)
             .popoverSurface()
-            .environment(\.dictationCenter, questions.dictation)
             .codeAnswerLinks { [questions, workbenchID] url in
                 Task { await questions.openLink(url, workbenchID: workbenchID) }
             }
@@ -169,6 +168,7 @@ struct CodeQuestionPopover: View {
     /// The first question writes its conversation before it is sent; while
     /// it does (`Session.isStarting`) a second submit does nothing.
     private func askDraft() {
+        ComposedText.commit()
         let questions = questions
         let workbenchID = workbenchID
         Task { await questions.ask(questions.sessions[workbenchID]?.draft ?? "", workbenchID: workbenchID) }

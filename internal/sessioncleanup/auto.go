@@ -168,6 +168,17 @@ func (ad AutoDeps) sessionPart(ctx context.Context, now time.Time, out *AutoResu
 		if c.Quiet && slices.Contains(liveIDs, c.SessionID) {
 			continue
 		}
+		// The workbench says leave everything (#2987): no apply and no
+		// result saved, so the session is still due when the mode changes.
+		// Unreadable: skipped as a failure, nothing touched (F6).
+		switch leave, err := ad.leavesEverything(ctx, c.WorkbenchID); {
+		case err != nil:
+			out.Failed++
+			ad.logf("session cleanup: session %d: %v", c.SessionID, err)
+			continue
+		case leave:
+			continue
+		}
 		res, applyErr := autoApply(ctx, ad, c, liveIDs, now)
 		switch {
 		case errors.Is(applyErr, errCleanupBusy):
@@ -197,6 +208,19 @@ func (ad AutoDeps) sessionPart(ctx context.Context, now time.Time, out *AutoResu
 	return nil
 }
 
+// leavesEverything: workbench wb's cleanup mode is leave. A standalone
+// terminal (wb 0) has no mode.
+func (ad AutoDeps) leavesEverything(ctx context.Context, wb int64) (bool, error) {
+	if wb == 0 {
+		return false, nil
+	}
+	s, err := ad.Deps.DB.WorktreeCleanup(ctx, wb)
+	if err != nil {
+		return false, fmt.Errorf("reading workbench %d worktree cleanup settings: %w", wb, err)
+	}
+	return effectiveMode(s.Mode) == db.CleanupLeave, nil
+}
+
 // errCleanupBusy: another cleanup of the repository holds its lock.
 var errCleanupBusy = errors.New("another cleanup of the repository runs")
 
@@ -206,7 +230,7 @@ func autoApply(ctx context.Context, ad AutoDeps, c AutoCandidate, live []int64, 
 	d := ad.tryingDeps()
 	r := Request{SessionID: c.SessionID, WorkbenchID: c.WorkbenchID, LiveSessions: live,
 		NoSize: true, PruneBuilds: true, NoTerminate: true, RequireEnded: !c.Quiet, Quiet: c.Quiet, QuietBefore: now.Add(-autoQuiet), BuildsChecked: checkedRoots(c),
-		Now: now}
+		Now: now, keepWorktrees: true}
 	if c.Quiet {
 		// A quiet session has no finish to re-check: the host's live runs,
 		// read again before each destructive step, are its sign of life.

@@ -2,8 +2,9 @@ import Foundation
 
 /// One pane of a project workspace: a terminal session, a session's report
 /// (the Session view), the Board, or the code editor with its file tabs
-/// (POC). A saved layout naming a pane that is gone (`documents`, spec
-/// 2026-10-03 Part 8) or that this build does not know decodes to `.default`.
+/// (POC). A saved pane that is gone (`documents`, spec 2026-10-03 Part 8;
+/// the project console, #3058) or that this build does not know decodes to
+/// the Board (`init(from:)`).
 package enum WorkspacePane: Codable, Hashable, Sendable {
     case session(Int64)
     /// The Session view of a `claude` session (spec
@@ -24,9 +25,41 @@ package enum WorkspacePane: Codable, Hashable, Sendable {
     /// the place of the terminal and the Workchat until Take back (spec
     /// 2026-12-09-watchman-mode §4, `WorkspaceLayout.reconcile`).
     case sessionWatchman(Int64)
-    /// The project's Watchman tab: the Watchman's feed over the whole
-    /// project, project-wide like the Board (#2731).
-    case console
+
+    /// The persisted names, as the synthesized coding wrote them
+    /// (`{"board":{}}`, `{"session":{"_0":3}}`); saved layouts depend on them.
+    private enum CodingKeys: String, CodingKey {
+        case session, sessionReport, board, files, analytics, changes, sessionChat, sessionWatchman
+    }
+
+    private enum IDKeys: String, CodingKey {
+        case id = "_0"
+    }
+
+    /// Reads the single key as the synthesized coding did. A pane this build
+    /// does not know — the removed project console (`{"console":{}}`, #3058)
+    /// among them — is the Board, so the rest of a saved layout survives.
+    package init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard let key = c.allKeys.first else {
+            self = .board
+            return
+        }
+        guard c.allKeys.count == 1 else {
+            throw DecodingError.dataCorruptedError(forKey: key, in: c, debugDescription: "a pane names one case")
+        }
+        let id = { try c.nestedContainer(keyedBy: IDKeys.self, forKey: key).decode(Int64.self, forKey: .id) }
+        switch key {
+        case .session: self = try .session(id())
+        case .sessionReport: self = try .sessionReport(id())
+        case .board: self = .board
+        case .files: self = .files
+        case .analytics: self = .analytics
+        case .changes: self = try .changes(id())
+        case .sessionChat: self = try .sessionChat(id())
+        case .sessionWatchman: self = try .sessionWatchman(id())
+        }
+    }
 }
 
 extension WorkspacePane {
@@ -54,8 +87,6 @@ package enum WorkspaceView: CaseIterable, Sendable {
     case chat
     /// A session's Watchman view.
     case watchman
-    /// The project's Watchman tab (#2731).
-    case console
 
     /// What `pane` shows.
     package init(_ pane: WorkspacePane) {
@@ -68,7 +99,6 @@ package enum WorkspaceView: CaseIterable, Sendable {
         case .changes: self = .changes
         case .sessionChat: self = .chat
         case .sessionWatchman: self = .watchman
-        case .console: self = .console
         }
     }
 
@@ -349,7 +379,7 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
     package static func sessionID(ofAny pane: WorkspacePane) -> Int64? {
         switch pane {
         case let .session(id), let .sessionChat(id), let .sessionWatchman(id), let .sessionReport(id), let .changes(id): id
-        case .board, .files, .analytics, .console: nil
+        case .board, .files, .analytics: nil
         }
     }
 

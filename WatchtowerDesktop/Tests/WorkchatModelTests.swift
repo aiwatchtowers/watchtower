@@ -101,6 +101,10 @@ final class WorkchatModelTests: XCTestCase {
             base.workchatLineCheck(sessionID)
         }
 
+        func mayReturn(_ sessionID: Int64) -> Bool {
+            base.mayReturn(sessionID)
+        }
+
         func isWorking(_ sessionID: Int64) -> Bool {
             base.isWorking(sessionID)
         }
@@ -193,10 +197,10 @@ final class WorkchatModelTests: XCTestCase {
         return session.id
     }
 
-    private func setState(_ sessionID: Int64, _ kind: SessionSwitcherPresentation.State.Kind) {
+    private func setState(_ sessionID: Int64, _ kind: SessionSwitcherPresentation.State.Kind, eventsLost: Bool = false) {
         statuses[sessionID] = SessionAgentStatus(
             sessionID: sessionID, workbenchID: workbenchID, workbenchName: "acme", title: "Ship it",
-            state: .init(kind: kind, live: true), at: SessionAgentStatus.formatStamp(clock.now)
+            state: .init(kind: kind, live: true, eventsLost: eventsLost), at: SessionAgentStatus.formatStamp(clock.now)
         )
     }
 
@@ -632,6 +636,28 @@ final class WorkchatModelTests: XCTestCase {
         await delivery.deliverHeld()
         XCTAssertEqual(model.outgoing.first?.state, .sent)
         XCTAssertNil(model.outgoing.first?.holdReason, "a line that went waits for nothing")
+    }
+
+    /// A message held by an approval stays held, with its own reason, when
+    /// the events are lost; Stop sends no Esc and says why.
+    func testLostEventsHoldTheMessageAndTheStop() async throws {
+        let session = try await liveSession()
+        setState(session, .needsApproval)
+        let model = try makeModel(session)
+        model.draft = "Approve first"
+        await model.send()
+
+        setState(session, .working, eventsLost: true)
+        delivery.eventsLost = { [weak self] in self?.statuses[$0]?.eventsLost == true }
+        await delivery.deliverHeld()
+
+        XCTAssertEqual(model.outgoing.first?.state, .queued)
+        XCTAssertEqual(model.outgoing.first?.holdReason, .eventsLost)
+        let stopped = await model.stop()
+        XCTAssertEqual(stopped, .eventsLost)
+        XCTAssertEqual(model.stopError,
+                       "Watchtower lost this agent's events, so a permission prompt may be open — stop it in the terminal")
+        XCTAssertTrue(processes.flatMap(\.inputs).isEmpty)
     }
 
     /// Spec §6.3: the prompt's line shows under a line held for its text,
@@ -1206,6 +1232,20 @@ final class WorkchatModelTests: XCTestCase {
         XCTAssertTrue(processes.flatMap(\.inputs).isEmpty, "no Esc over a prompt")
     }
 
+    func testStopAfterAFailedStateReadSaysSo() async throws {
+        let session = try await liveSession()
+        setState(session, .working)
+        delivery.refreshStates = { false }
+        let model = try makeModel(session)
+
+        let result = await model.stop()
+
+        XCTAssertEqual(result, .stateReadFailed)
+        XCTAssertEqual(model.stopError,
+                       "Could not read the agent's state, so it was not stopped — try again, or stop it in the terminal")
+        XCTAssertTrue(processes.flatMap(\.inputs).isEmpty)
+    }
+
     func testStopSendsEscWhileWorking() async throws {
         let session = try await liveSession()
         setState(session, .working)
@@ -1554,6 +1594,30 @@ final class WorkchatModelTests: XCTestCase {
         XCTAssertTrue(model.pastes.isEmpty, "the send takes the payloads")
         let next = await model.paste(.text("x"))
         XCTAssertEqual(next, "[Pasted text #1 +1 lines]", "numbering starts again with a new draft")
+    }
+
+    /// #2833 §4.6: ⌘Z of a popover's Remove gives the token's text back; a token not in the draft stays dropped, and
+    /// the number is never given out again.
+    func testRestorePasteKeepsOnlyATokenTheDraftHolds() async throws {
+        let session = try await liveSession()
+        setState(session, .stopped)
+        let model = try makeModel(session)
+        let long = (1...20).map { "line \($0)" }.joined(separator: "\n")
+        let pasted = await model.paste(.text(long))
+        let label = try XCTUnwrap(pasted)
+        model.draft = label
+        model.draft = ""
+        XCTAssertNil(model.pastes[1], "Remove took the label: the payload is pruned")
+
+        model.restorePaste(long, as: 1)
+        XCTAssertNil(model.pastes[1], "the draft does not hold the token: nothing comes back")
+        model.draft = label
+        model.restorePaste(long, as: 1)
+        XCTAssertEqual(model.pastes[1], .text(long), "the ⌘Z put the label back first: the payload is live again")
+        model.restorePaste("other", as: 1)
+        XCTAssertEqual(model.pastes[1], .text(long), "a live payload is never replaced")
+        let next = await model.paste(.text("x"))
+        XCTAssertEqual(next, "[Pasted text #2 +1 lines]")
     }
 
     func testPasteNumberSkipsHandTypedNumbers() async throws {

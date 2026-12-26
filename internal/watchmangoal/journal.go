@@ -27,7 +27,8 @@ func LoadJournals(ctx context.Context, d *db.DB, sessions []int64, now time.Time
 	start, end := today(now)
 	rows, err := d.QueryContext(ctx, `SELECT session_id, id, happened, ev_kind, ev_question, choice, outcome FROM (
 		SELECT session_id, id, COALESCE(decided_at, created_at) AS happened,
-			CASE WHEN kind = 'guard' THEN 'guard' ELSE 'watchman' END AS ev_kind, COALESCE(NULLIF(question, ''), kind) AS ev_question, choice, outcome,
+			CASE WHEN kind = 'guard' THEN 'guard' ELSE 'watchman' END AS ev_kind, COALESCE(NULLIF(question, ''), kind) AS ev_question,
+			`+db.WatchmanShownChoiceSQL+` AS choice, outcome,
 			ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY COALESCE(decided_at, created_at) DESC, id DESC) AS n
 		FROM watchman_items
 		WHERE session_id IN (SELECT value FROM json_each(?1)) AND state = 'done' AND (kind = 'guard' OR outcome <> 'merged')

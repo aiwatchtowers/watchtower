@@ -96,3 +96,24 @@ func TestSimple_WrapperCaseFolded(t *testing.T) {
 		t.Errorf("Split changed: %+v, %v", parts, ok)
 	}
 }
+
+// Each span holds its word with the quotes, and the texts are SplitWords'.
+func TestSplitSpans(t *testing.T) {
+	text := "git  commit -m'a b' \\\n --x=\"c \\\" d\" '' e\\ f"
+	spans, ok := SplitSpans(text)
+	if !ok {
+		t.Fatal("not read")
+	}
+	want := [][2]string{{"git", "git"}, {"commit", "commit"}, {"-ma b", "-m'a b'"}, {`--x=c " d`, `--x="c \" d"`}, {"", "''"}, {"e f", `e\ f`}}
+	if len(spans) != len(want) {
+		t.Fatalf("spans = %+v", spans)
+	}
+	for i, s := range spans {
+		if s.Text != want[i][0] || text[s.Start:s.End] != want[i][1] {
+			t.Errorf("span %d = %q raw %q, want %q", i, s.Text, text[s.Start:s.End], want[i])
+		}
+	}
+	if _, ok := SplitSpans("echo 'open"); ok {
+		t.Error("an unterminated quote was read")
+	}
+}

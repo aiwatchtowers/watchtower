@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -129,6 +130,22 @@ type Status struct {
 	// refused a write as over quota, each until a write to that phone's
 	// mailbox succeeds or it is unlinked (kept in hub_meta across restarts).
 	MailboxFullPhones []string `json:"mailbox_full_phones"`
+	// ApnsFailures is the APNs refusal of each linked phone that has one
+	// (device id to reason and since when); only those phones appear. Empty
+	// unless the active transport is the relay, and null when not known, like
+	// PayingPhones.
+	ApnsFailures map[string]ApnsFailure `json:"apns_failures"`
+	// AOH is the always-on hub's status block (aoh_status.go), absent when
+	// no host runner wrote one; read from its own file whether the hub runs
+	// or not (its as_of dates it).
+	AOH *AOHStatus `json:"aoh,omitempty"`
+}
+
+// ApnsFailure is why APNs refuses alerts to a phone and since when (RFC 3339,
+// to the minute).
+type ApnsFailure struct {
+	Reason string `json:"reason"`
+	At     string `json:"at"`
 }
 
 // RelayHealth is the hosted relay's indicators in the status (RC §10).
@@ -173,19 +190,35 @@ func ReadStatus(dir string) (Status, error) {
 	if !filepath.IsAbs(dir) {
 		return Status{}, ErrDirNotAbsolute
 	}
+	aoh := readAOHBlock(dir)
 	f, err := readStatusFile(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return Status{State: StateOff, Dir: dir}.withLists(), nil
+		return Status{State: StateOff, Dir: dir, AOH: aoh}.withLists(), nil
 	}
 	if err != nil {
 		return Status{}, err
 	}
+	f.AOH = aoh
 	f.Dir = dir
 	if f.State != StateOff && !processAlive(f.PID) {
 		// The runtime's live facts went with it.
-		f.State, f.Reason, f.Relay, f.PayingPhones, f.MailboxFullPhones = StateOff, "", nil, nil, nil
+		f.State, f.Reason, f.Relay, f.PayingPhones, f.MailboxFullPhones, f.ApnsFailures = StateOff, "", nil, nil, nil, nil
 	}
 	return f.withLists(), nil
+}
+
+// readAOHBlock is dir's AOH status block, nil when none was written. A
+// damaged block (never left by its atomic writer) is logged and left out,
+// so the rest of the status still reads; the runner's next tick rewrites it.
+func readAOHBlock(dir string) *AOHStatus {
+	s, ok, err := ReadLinkedAOHStatus(dir)
+	if err != nil {
+		log.Printf("hub: the aoh status block is unreadable (%s): left out", errClass(err))
+	}
+	if !ok {
+		return nil
+	}
+	return &s
 }
 
 // readStatusFile reads dir's status file as written.

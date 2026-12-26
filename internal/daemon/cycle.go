@@ -385,6 +385,7 @@ func (d *Daemon) runLoop(ctx context.Context, pollInterval time.Duration) error 
 				d.wakeCh = nil
 				continue
 			}
+			d.aohResume() // the host runner's idle hold-off ends (AOH)
 			d.onSleep(cycle, &settle, slept.Round(time.Second))
 		case _, ok := <-d.triggerChannel():
 			if !ok {

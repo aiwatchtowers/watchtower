@@ -100,6 +100,14 @@
                                                "Ask AI" or askAI(), right
                                                after a `selection` message
                                                with the current selection
+    editable {on}                              the page's focus is (or is no
+                                               longer) where dictation can
+                                               type: an editor that is not
+                                               read-only and has a file, or
+                                               a field such as Find; only
+                                               the change is sent, and a
+                                               page starts at off
+                                               (dictation.js)
     error  {message}
 
   Monaco's own bindings for the app's navigation chords (spec §10) are
@@ -135,6 +143,7 @@
 <script src="textmate.js"></script>
 <script src="vs/loader.js"></script>
 <script src="codenav.js"></script>
+<script src="dictation.js"></script>
 <script src="editor.js"></script>
 </body>
 </html>

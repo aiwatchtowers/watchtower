@@ -433,9 +433,9 @@ func TestWorkbenchResolver_ResolvesFolderProtectionAndAgent(t *testing.T) {
 	if got != want {
 		t.Fatalf("Workbench(%d) = %+v; want %+v", wb, got, want)
 	}
-	agent = "shell"
+	agent = ""
 	if got, _ = r.Workbench(context.Background(), wb); got.DefaultAgent != "claude" {
-		t.Fatalf("an invalid default_agent resolved to %q; want claude", got.DefaultAgent)
+		t.Fatalf("an empty default_agent resolved to %q; want claude", got.DefaultAgent)
 	}
 	if _, err := r.Workbench(context.Background(), wb+1); !errors.Is(err, db.ErrWorkbenchNotFound) {
 		t.Fatalf("unknown workbench err = %v; want ErrWorkbenchNotFound", err)

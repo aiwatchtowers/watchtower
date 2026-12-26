@@ -226,6 +226,30 @@ func TestSpareAskedForAfterAFolderStartOfAGitWorkbenchOnly(t *testing.T) {
 	assert.Equal(t, []int64{sw.wb}, sw.prepared)
 }
 
+// Round 4, item 9: a worktree start whose launch loses the row to another
+// launcher (the host refuses it row_running) was placed all the same: it
+// used the spare up, so it asks for the next one.
+func TestAPlacedStartThatLosesTheRowAsksForASpare(t *testing.T) {
+	sw := newSpareWorld(t)
+	sw.readySpare()
+	sw.firstInFolder()
+	beforeLaunch = func(sid int64) {
+		_, err := sw.client().Launch(context.Background(), sessionhost.LaunchReq{
+			Row: sid, Run: "desktop-run", Executable: "/bin/sh", Args: []string{"-c", "exec cat"},
+			Cwd: sw.folder, Cols: 80, Rows: 24, Scope: sessionhost.Scope(sw.dbPath),
+		})
+		assert.NoError(t, err)
+	}
+	t.Cleanup(func() { beforeLaunch = nil })
+
+	_, err := Start(context.Background(), sw.deps(), handlers.StartRequest{Workbench: sw.wb, Brief: "second"})
+	require.ErrorIs(t, err, ErrAlreadyLaunched)
+	assert.Equal(t, 1, sw.rec.count("worktree", "move"), "the spare was claimed")
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+	assert.Equal(t, []int64{sw.wb}, sw.prepared, "the next spare is asked for")
+}
+
 // SPARE13 (workbenchgit's, at the start): a claim whose move fails is reported as a failed create: the
 // session starts in the folder with "Started in the folder: …", its row
 // holds no wt/ branch, and the spare stays unlocked (broken) for the next

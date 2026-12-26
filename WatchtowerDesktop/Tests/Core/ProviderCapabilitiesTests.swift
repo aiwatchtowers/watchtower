@@ -23,10 +23,10 @@ final class ProviderCapabilitiesTests: XCTestCase {
 
     func testDecodesGoFixture() throws {
         let rows = try Self.fixture().providers
-        XCTAssertEqual(rows.map(\.id), ["claude", "codex", "ollama"])
+        XCTAssertEqual(rows.map(\.id), ["claude", "codex", "ollama", "opencode", "copilot"])
         let byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.capabilities) })
         let claude = try XCTUnwrap(byID["claude"])
-        XCTAssertTrue(claude.images && claude.pdfs && claude.webSearch && claude.claudeAITools)
+        XCTAssertTrue(claude.images && claude.pdfs && claude.webSearch && claude.assistantConnectors)
         XCTAssertEqual(claude.reservePeer, "codex")
         XCTAssertEqual(claude.readFolder, "tools")
         let codex = try XCTUnwrap(byID["codex"])
@@ -39,6 +39,15 @@ final class ProviderCapabilitiesTests: XCTestCase {
         XCTAssertFalse(ollama.readsFolder)
         XCTAssertTrue(ollama.hasTools)
         XCTAssertEqual(ollama.reservePeer, "")
+        let opencode = try XCTUnwrap(byID["opencode"])
+        XCTAssertTrue(opencode.images && opencode.hasTools)
+        XCTAssertFalse(opencode.pdfs || opencode.webSearch || opencode.readsFolder || opencode.quota || opencode.chatGate)
+        XCTAssertEqual(opencode.reservePeer, "")
+        XCTAssertEqual(opencode.connect, "none")
+        let copilot = try XCTUnwrap(byID["copilot"])
+        XCTAssertTrue(copilot.images && copilot.hasTools)
+        XCTAssertFalse(copilot.pdfs || copilot.webSearch || copilot.readsFolder || copilot.chatGate)
+        XCTAssertEqual([copilot.reservePeer, copilot.connect], ["", "none"])
         XCTAssertEqual([claude.connect, codex.connect, ollama.connect], ["browser", "words", "none"])
         XCTAssertEqual([claude.chatGate, codex.chatGate, ollama.chatGate], [true, false, false],
                        "only claude runs a read-folder turn with the chat tools (spec 2026-12-03 §1)")
@@ -71,7 +80,7 @@ final class ProviderCapabilitiesTests: XCTestCase {
     func testSessionReadyCarriesCapabilities() throws {
         let caps = #"{"tools":"watchtower+quick_connections","tool_events":true,"text_stream":"message","usage":"split","#
             + #""cost_reported":false,"images":true,"pdfs":false,"web_search":false,"read_folder":"shell_sandbox","#
-            + #""turn_cap":"counted","interrupt":"kill_turn","warm_session":false,"claude_ai_tools":false,"#
+            + #""turn_cap":"counted","interrupt":"kill_turn","warm_session":false,"assistant_connectors":false,"#
             + #""reserve_peer":"claude","quota":true}"#
         let line = #"{"type":"session_ready","provider":"codex","model":"m","capabilities":"# + caps + "}"
         guard case let .sessionReady(_, provider, _, _, capabilities)? = ChatEvent.parse(line) else {
@@ -90,10 +99,24 @@ final class ProviderCapabilitiesTests: XCTestCase {
     func testRowWithoutConnectDecodesAsNone() throws {
         let row = #"{"tools":"none","tool_events":false,"text_stream":"final","usage":"none","cost_reported":false,"#
             + #""images":false,"pdfs":false,"web_search":false,"read_folder":"none","turn_cap":"none","#
-            + #""interrupt":"kill_turn","warm_session":false,"claude_ai_tools":false,"reserve_peer":"","quota":false}"#
+            + #""interrupt":"kill_turn","warm_session":false,"assistant_connectors":false,"reserve_peer":"","quota":false}"#
         let caps = try JSONDecoder().decode(ProviderCapabilities.self, from: Data(row.utf8))
         XCTAssertEqual(caps.connect, "none")
         XCTAssertEqual(caps.connectMode, ConnectCapability.none)
         XCTAssertEqual(caps, .none)
+    }
+
+    /// Only the neutral `assistant_connectors` key counts (harness modules
+    /// Task 10): the legacy key Go still writes beside it is not read.
+    func testAssistantConnectorsReadsOnlyTheNeutralKey() throws {
+        let base = #"{"tools":"none","tool_events":false,"text_stream":"final","usage":"none","cost_reported":false,"#
+            + #""images":false,"pdfs":false,"web_search":false,"read_folder":"none","turn_cap":"none","#
+            + #""interrupt":"kill_turn","warm_session":false,"reserve_peer":"","quota":false,"#
+        func decode(_ tail: String) throws -> ProviderCapabilities {
+            try JSONDecoder().decode(ProviderCapabilities.self, from: Data((base + tail).utf8))
+        }
+        XCTAssertTrue(try decode(#""assistant_connectors":true}"#).assistantConnectors)
+        XCTAssertFalse(try decode(#""claude_ai_tools":true,"assistant_connectors":false}"#).assistantConnectors)
+        XCTAssertFalse(try decode(#""claude_ai_tools":true}"#).assistantConnectors)
     }
 }

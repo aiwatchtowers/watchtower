@@ -311,7 +311,11 @@ func TestParse_QueuedNonHumanIgnored(t *testing.T) {
 		queuedRec("q2", map[string]any{"isMeta": true}, map[string]any{"origin": map[string]any{"kind": "peer"}, "prompt": "hi"}),
 		queuedRec("q3", nil, map[string]any{"origin": map[string]any{"kind": "coordinator"}, "prompt": "hi"}),
 	), 0)
-	assert.Empty(t, res.Entries)
+	// Only q2, a peer's native line, shows (as the peer's, never the owner's;
+	// peer_native_test.go): a task notification and a coordinator's prompt do not.
+	require.Len(t, res.Entries, 1)
+	assert.Equal(t, "q2", res.Entries[0].ID)
+	assert.Equal(t, KindPeer, res.Entries[0].Kind)
 	assert.Empty(t, res.Unknown)
 }
 

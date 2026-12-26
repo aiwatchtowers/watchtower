@@ -20,11 +20,20 @@ final class OpenQuicklyPanelController: NSObject, OpenQuicklyPresenting, NSWindo
     private weak var session: OpenQuicklySession?
     private let previous = PreviousFirstResponder()
     private let quickLook = OpenQuicklyQuickLookSource()
+    private let keyLoss: KeyLossRule
+    /// Orders the panel in as the key window (a test seam: a test never
+    /// puts a window on screen).
+    private let orderIn: (NSPanel) -> Void
+
+    init(orderIn: @escaping (NSPanel) -> Void = { $0.makeKeyAndOrderFront(nil) }, keyLoss: KeyLossRule? = nil) {
+        self.orderIn = orderIn
+        self.keyLoss = keyLoss ?? KeyLossRule()
+    }
 
     func presentPanel(_ session: OpenQuicklySession, center: OpenQuicklyCenter, over window: NSWindow?) {
         self.center = center
         if let panel, self.session === session {
-            panel.makeKeyAndOrderFront(nil)
+            orderIn(panel)
             return
         }
         dismissPanel(restoringFocus: false)
@@ -46,12 +55,14 @@ final class OpenQuicklyPanelController: NSObject, OpenQuicklyPresenting, NSWindo
         parent = window
         window?.addChildWindow(panel, ordered: .above)
         self.panel = panel
-        panel.makeKeyAndOrderFront(nil)
+        keyLoss.reset()
+        orderIn(panel)
     }
 
     func dismissPanel(restoringFocus: Bool) {
         guard let panel else { return }
         self.panel = nil
+        keyLoss.reset()
         session = nil
         if Self.quickLookVisible { QLPreviewPanel.shared()?.orderOut(nil) }
         let key = NSApp.keyWindow
@@ -168,12 +179,11 @@ final class OpenQuicklyPanelController: NSObject, OpenQuicklyPresenting, NSWindo
     // MARK: NSWindowDelegate
 
     /// A click outside closes the panel (and Quick Look with it); only
-    /// Quick Look taking the keyboard keeps it.
+    /// Quick Look or the mic's popover taking the keyboard keeps it.
     func windowDidResignKey(_ notification: Notification) {
         guard let resigned = notification.object as? NSPanel, resigned === panel else { return }
-        DispatchQueue.main.async { [weak self] in
+        keyLoss.panelLostKey(resigned) { [weak self, weak resigned] key in
             guard let self, let panel = self.panel, panel === resigned else { return }
-            let key = NSApp.keyWindow
             guard !OpenQuicklyFocusPolicy.keepsPanelOnResign(newKeyIsQuickLook: key is QLPreviewPanel, panelIsKeyAgain: key === panel) else {
                 return
             }

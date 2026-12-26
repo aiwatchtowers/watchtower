@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!-- The CLI helper bundle (Watchtower.app/Contents/Helpers/Watchtower CLI.app): the app's keychain
+     access group, where the database key lives (docs/features/db-encryption.md). The value is a
+     placeholder: build-app.sh's provision-profile-check writes a signing copy with the profile's
+     application identifier, team identifier and keychain-access-groups = [<TEAM>.com.watchtower.desktop],
+     so the team id is never written in the repo. Used only on the real-identity branch with a profile;
+     an ad-hoc build signs the helper with no entitlements. -->
+<dict>
+    <key>keychain-access-groups</key>
+    <array>
+        <string>$(AppIdentifierPrefix)com.watchtower.desktop</string>
+    </array>
+</dict>
+</plist>

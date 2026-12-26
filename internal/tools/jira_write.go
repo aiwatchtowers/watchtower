@@ -16,10 +16,15 @@ import (
 )
 
 // JiraWriteClient is the slice of *jira.Client the four issue-write tools
-// need — the JiraIssueClient seam's sibling, so tests inject a fake.
+// need — the JiraIssueClient seam's sibling, so tests inject a fake. The
+// comment list and property read are the add_jira_comment retry and settle
+// lookup.
 type JiraWriteClient interface {
 	GetIssue(ctx context.Context, key string) (jira.Issue, error)
 	AddComment(ctx context.Context, key, body string) (string, error)
+	AddCommentWithEffectKey(ctx context.Context, key, body, effectKey string) (string, error)
+	ListRecentComments(ctx context.Context, key string, startAt, limit int) (jira.CommentPage, error)
+	GetCommentProperty(ctx context.Context, commentID, propKey string) (json.RawMessage, bool, error)
 	GetTransitions(ctx context.Context, key string) ([]jira.Transition, error)
 	TransitionIssue(ctx context.Context, key, transitionID string) error
 	AssignIssue(ctx context.Context, key, accountID string) error
@@ -213,6 +218,10 @@ type addJiraCommentArgs struct {
 	Key       string `json:"key" jsonschema:"issue key, e.g. ABC-123"`
 	Body      string `json:"body" jsonschema:"plain-text comment; blank lines separate paragraphs"`
 	Reason    string `json:"reason" jsonschema:"one sentence: why you propose this, shown to the owner"`
+	// EffectKey is pinned by Normalize (ask #2639) and written as the
+	// comment's watchtower.effect property: a retry and a settle find the
+	// comment by it.
+	EffectKey string `json:"effect_key,omitempty" jsonschema:"do not set; filled in automatically when the proposal is recorded"`
 }
 
 // NewAddJiraComment builds the add_jira_comment write tool.
@@ -245,7 +254,16 @@ func NewAddJiraComment(factory JiraWriteClientFactory) *Tool {
 			if err := decodeStrict(raw, &a); err != nil {
 				return nil, err
 			}
-			return pinSite(d, raw, a.AccountID, a.Key)
+			pinned, err := pinSite(d, raw, a.AccountID, a.Key)
+			if err != nil {
+				return nil, err
+			}
+			// A fresh key per proposal, whatever the model sent.
+			effectKey, err := newUUIDv4()
+			if err != nil {
+				return nil, err
+			}
+			return mergeJSON(pinned, map[string]any{"effect_key": effectKey})
 		},
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			var a addJiraCommentArgs
@@ -256,12 +274,50 @@ func NewAddJiraComment(factory JiraWriteClientFactory) *Tool {
 			if err != nil {
 				return nil, err
 			}
-			id, err := client.AddComment(ctx, key, a.Body)
+			lookup, err := effectMayHaveLanded(d, call)
+			if err != nil {
+				return nil, err
+			}
+			if lookup && a.EffectKey != "" {
+				// An earlier attempt may have posted it anyway (even when
+				// the last one was refused "not made: "; only a row no
+				// attempt ever reached skips this). A row from before the
+				// key has nothing to look for and posts as before.
+				id, err := findLandedComment(ctx, d, client, call.ActionID, key, a.EffectKey)
+				if err != nil {
+					return nil, jiraWriteFailed(d, account.ID, err)
+				}
+				if id != "" {
+					result := issueResult(ctx, d, client, account.ID, key, commentURL(account, key, id), "Comment on "+key)
+					result["reused"] = true
+					return result, nil
+				}
+			}
+			id, err := client.AddCommentWithEffectKey(ctx, key, a.Body, a.EffectKey)
 			if err != nil {
 				return nil, jiraWriteFailed(d, account.ID, err)
 			}
-			url := browseURL(account, key) + "?focusedCommentId=" + id
-			return issueResult(ctx, d, client, account.ID, key, url, "Comment on "+key), nil
+			return issueResult(ctx, d, client, account.ID, key, commentURL(account, key, id), "Comment on "+key), nil
+		},
+		// Settle runs the retry's lookup and only reads (no mirror refresh:
+		// the next sync makes it). A row without a key: not landed.
+		Settle: func(ctx context.Context, d *db.DB, call Call) (any, bool, error) {
+			var a addJiraCommentArgs
+			if err := json.Unmarshal(call.Args, &a); err != nil {
+				return nil, false, fmt.Errorf("decoding add_jira_comment args: %w", err)
+			}
+			if a.EffectKey == "" {
+				return nil, false, nil
+			}
+			account, client, key, err := openIssue(d, factory, a.AccountID, a.Key)
+			if err != nil {
+				return nil, false, err
+			}
+			id, err := findLandedComment(ctx, d, client, call.ActionID, key, a.EffectKey)
+			if err != nil || id == "" {
+				return nil, false, err
+			}
+			return settledJiraResult(commentURL(account, key, id), key, "Comment on "+key), true, nil
 		},
 	}
 }
@@ -273,6 +329,30 @@ type transitionJiraIssueArgs struct {
 	Key       string `json:"key" jsonschema:"issue key, e.g. ABC-123"`
 	Status    string `json:"status" jsonschema:"the status to move the issue to, e.g. In Progress or Done (the transition's name also works)"`
 	Reason    string `json:"reason" jsonschema:"one sentence: why you propose this, shown to the owner"`
+	// TargetStatusID and TargetTransitionID are pinned by Normalize from the
+	// transition Status resolved to at propose time (its destination
+	// status's id and its own id; both always overwritten). Execute sends
+	// only that transition (applyTransition) and a retry or a settle
+	// compares the issue's status id with TargetStatusID, so a transition
+	// named like another status never reads as landed. SourceStatusID is
+	// the issue's status id at propose time: when it is already the target,
+	// the status proves nothing (a self-transition, or nobody had to move
+	// it), so a settle or a retry's read cannot tell.
+	TargetStatusID     string `json:"target_status_id,omitempty" jsonschema:"do not set; filled in automatically when the proposal is recorded"`
+	TargetTransitionID string `json:"target_transition_id,omitempty" jsonschema:"do not set; filled in automatically when the proposal is recorded"`
+	SourceStatusID     string `json:"source_status_id,omitempty" jsonschema:"do not set; filled in automatically when the proposal is recorded"`
+}
+
+// targetAtProposal: the issue already sat in the target status when the
+// row was proposed, so finding it there proves nothing. A row from before
+// SourceStatusID keeps comparing the status alone.
+func (a transitionJiraIssueArgs) targetAtProposal() bool {
+	return a.SourceStatusID != "" && a.SourceStatusID == a.TargetStatusID
+}
+
+func (a transitionJiraIssueArgs) cannotTell(key string) error {
+	return fmt.Errorf("cannot tell whether the earlier attempt moved %s: it was already in the target status (id %s) when proposed; check the issue, then propose again if it still needs the transition",
+		key, a.TargetStatusID)
 }
 
 // reachableTransition fetches the issue's transitions and matches status.
@@ -288,6 +368,32 @@ func reachableTransition(ctx context.Context, client JiraWriteClient, key, statu
 			key, strings.TrimSpace(status), strings.Join(jira.TransitionTargets(ts), ", "))}
 	}
 	return t, nil
+}
+
+// applyTransition picks the transition Execute sends. A row with the pinned
+// destination (target_status_id) sends only the approved transition: the
+// pinned id, reachable now and still leading to the pinned status, whatever
+// it is called now. Anything else, another transition into the same status
+// included (it may run different post-functions), is refused before anything
+// is sent: the workflow changed, propose again. A row from before the pin
+// resolves the status by name as before.
+func applyTransition(ctx context.Context, client JiraWriteClient, key string, a transitionJiraIssueArgs) (jira.Transition, error) {
+	if a.TargetStatusID == "" {
+		return reachableTransition(ctx, client, key, a.Status)
+	}
+	ts, err := client.GetTransitions(ctx, key)
+	if err != nil {
+		return jira.Transition{}, fmt.Errorf("reading the transitions of %s: %w", key, err)
+	}
+	for _, t := range ts {
+		if t.ID == a.TargetTransitionID && t.To.ID == a.TargetStatusID {
+			return t, nil
+		}
+	}
+	// Another transition into the same status is not the approved one (its
+	// screens and post-functions differ): the owner decides again.
+	return jira.Transition{}, &ValidationError{Msg: fmt.Sprintf("the workflow of %s changed since the approval: the approved transition to %q (id %s, into status id %s) is not available any more; reachable now: %s; propose again",
+		key, strings.TrimSpace(a.Status), a.TargetTransitionID, a.TargetStatusID, strings.Join(jira.TransitionTargets(ts), ", "))}
 }
 
 // NewTransitionJiraIssue builds the transition_jira_issue write tool.
@@ -316,12 +422,27 @@ func NewTransitionJiraIssue(factory JiraWriteClientFactory) *Tool {
 			_, err = reachableTransition(ctx, client, key, a.Status)
 			return err
 		},
-		Normalize: func(_ context.Context, d *db.DB, raw json.RawMessage) (json.RawMessage, error) {
+		Normalize: func(ctx context.Context, d *db.DB, raw json.RawMessage) (json.RawMessage, error) {
 			var a transitionJiraIssueArgs
 			if err := decodeStrict(raw, &a); err != nil {
 				return nil, err
 			}
-			return pinSite(d, raw, a.AccountID, a.Key)
+			// One resolution pins the site and the transition: the ids
+			// come from the issue on the account that is pinned.
+			account, client, key, err := openIssue(d, factory, a.AccountID, a.Key)
+			if err != nil {
+				return nil, err
+			}
+			issue, err := client.GetIssue(ctx, key)
+			if err != nil {
+				return nil, fmt.Errorf("reading %s: %w", key, err)
+			}
+			t, err := reachableTransition(ctx, client, key, a.Status)
+			if err != nil {
+				return nil, err
+			}
+			return mergeJSON(raw, map[string]any{"account_id": account.ID, "key": key,
+				"target_status_id": t.To.ID, "target_transition_id": t.ID, "source_status_id": issue.Fields.Status.ID})
 		},
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			var a transitionJiraIssueArgs
@@ -332,8 +453,34 @@ func NewTransitionJiraIssue(factory JiraWriteClientFactory) *Tool {
 			if err != nil {
 				return nil, err
 			}
-			// Re-resolved at apply time: the workflow may have moved since the proposal.
-			t, err := reachableTransition(ctx, client, key, a.Status)
+			lookup := false
+			if a.TargetStatusID != "" {
+				if lookup, err = effectMayHaveLanded(d, call); err != nil {
+					return nil, err
+				}
+			}
+			if lookup {
+				// An earlier attempt may have moved the issue and lost the
+				// answer: read it first, so the transition (and its
+				// post-functions) never runs twice. A row no attempt ever
+				// reached sends: the issue sitting at the target then is not
+				// its doing (a self-transition still has to run).
+				issue, err := client.GetIssue(ctx, key)
+				if err != nil {
+					return nil, jiraWriteFailed(d, account.ID, fmt.Errorf("checking whether the earlier attempt moved %s: %w", key, err))
+				}
+				if issue.Fields.Status.ID == a.TargetStatusID {
+					if a.targetAtProposal() {
+						return nil, a.cannotTell(key)
+					}
+					result := issueResult(ctx, d, client, account.ID, key, browseURL(account, key), key+" → "+issue.Fields.Status.Name)
+					result["reused"] = true
+					return result, nil
+				}
+			}
+			// Re-resolved at apply time: the workflow may have moved since the
+			// proposal. A pinned row goes to the approved destination only.
+			t, err := applyTransition(ctx, client, key, a)
 			if err != nil {
 				return nil, jiraWriteFailed(d, account.ID, err)
 			}
@@ -341,6 +488,23 @@ func NewTransitionJiraIssue(factory JiraWriteClientFactory) *Tool {
 				return nil, jiraWriteFailed(d, account.ID, err)
 			}
 			return issueResult(ctx, d, client, account.ID, key, browseURL(account, key), key+" → "+t.To.Name), nil
+		},
+		// Landed when the issue's status id is the pinned destination's. A
+		// row without the pin (proposed before it): not landed.
+		Settle: func(ctx context.Context, d *db.DB, call Call) (any, bool, error) {
+			var a transitionJiraIssueArgs
+			if err := json.Unmarshal(call.Args, &a); err != nil {
+				return nil, false, fmt.Errorf("decoding transition_jira_issue args: %w", err)
+			}
+			if a.TargetStatusID == "" {
+				return nil, false, nil
+			}
+			if a.targetAtProposal() {
+				return nil, false, a.cannotTell(a.Key)
+			}
+			return settleJiraIssue(ctx, d, factory, a.AccountID, a.Key,
+				func(issue jira.Issue) bool { return issue.Fields.Status.ID == a.TargetStatusID },
+				func(key string, issue jira.Issue) string { return key + " → " + issue.Fields.Status.Name })
 		},
 	}
 }
@@ -544,6 +708,22 @@ func NewAssignJiraIssue(factory JiraWriteClientFactory) *Tool {
 				return nil, jiraWriteFailed(d, account.ID, err)
 			}
 			return issueResult(ctx, d, client, account.ID, key, browseURL(account, key), key+" → "+who.Name), nil
+		},
+		// Landed when the issue's assignee is the pinned one.
+		Settle: func(ctx context.Context, d *db.DB, call Call) (any, bool, error) {
+			var a assignJiraIssueArgs
+			if err := json.Unmarshal(call.Args, &a); err != nil {
+				return nil, false, fmt.Errorf("decoding assign_jira_issue args: %w", err)
+			}
+			who, err := pinnedAssignee(a)
+			if err != nil {
+				return nil, false, err
+			}
+			return settleJiraIssue(ctx, d, factory, a.AccountID, a.Key,
+				func(issue jira.Issue) bool {
+					return issue.Fields.Assignee != nil && issue.Fields.Assignee.AccountID == who.AccountID
+				},
+				func(key string, _ jira.Issue) string { return key + " → " + who.Name })
 		},
 	}
 }

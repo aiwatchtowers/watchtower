@@ -1,3 +1,4 @@
+import ChatUI
 import Foundation
 import WatchtowerCore
 
@@ -12,4 +13,7 @@ extension EmbeddedChatEngine {
                                timestamp: row.timestamp, isStreaming: live != nil, turnID: row.turnID)
         }
     }
+
+    /// What the reader did in this chat, for its feed.
+    var readerSignals: ChatReaderSignals { ChatReaderSignals(ownSends: ownSends) { self.edits } }
 }

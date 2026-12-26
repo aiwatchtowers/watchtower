@@ -297,5 +297,13 @@
   "skill": "",
   "mentions": [],
   "quotes": []
+ },
+ {
+  "name": "files only: no text composes to nothing",
+  "text": " \n ",
+  "stored": "",
+  "skill": "",
+  "mentions": [],
+  "quotes": []
  }
 ]

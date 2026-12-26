@@ -84,3 +84,45 @@ func TestAnyChatPhone(t *testing.T) {
 		t.Fatal("the grant is off")
 	}
 }
+
+// AllChatPhones is true only while at least one phone is linked and every
+// linked phone holds the chat grant (a shared record may carry chat text only
+// then); ChatGrantState moves with either answer.
+func TestAllChatPhones(t *testing.T) {
+	s := openTest(t)
+	state := func() (all bool, sig string) {
+		t.Helper()
+		all, err := s.AllChatPhones()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sig, err = s.ChatGrantState(); err != nil {
+			t.Fatal(err)
+		}
+		return all, sig
+	}
+	if all, _ := state(); all {
+		t.Fatal("no phone linked: not every phone holds the grant")
+	}
+	for _, id := range []string{"AAAAAAAA-0000-4000-8000-000000000002", "BBBBBBBB-0000-4000-8000-000000000002"} {
+		if err := s.WithTx(context.Background(), func(tx *sql.Tx) error {
+			return LinkDevice(tx, Device{ID: id, Name: "p", Scope: "private", LinkedAt: time.Unix(1, 0)})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, both := state()
+	if !all {
+		t.Fatal("two phones with the grant")
+	}
+	if _, err := s.db.Exec(`UPDATE devices SET chat_allowed = 0 WHERE device_id = 'BBBBBBBB-0000-4000-8000-000000000002'`); err != nil {
+		t.Fatal(err)
+	}
+	all, one := state()
+	if all || one == both {
+		t.Fatalf("one phone revoked: all %v, state %q then %q", all, both, one)
+	}
+	if got, err := s.AnyChatPhone(); err != nil || !got {
+		t.Fatalf("one phone still holds the grant: %v %v", got, err)
+	}
+}

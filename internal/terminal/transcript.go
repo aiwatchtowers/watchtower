@@ -15,6 +15,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"watchtower/internal/peerorigin"
 )
 
 // ErrNoTranscript means the agent has not written a transcript for the
@@ -94,8 +96,10 @@ func FindTranscript(claudeDir, sessionID string) (string, error) {
 }
 
 type transcriptLine struct {
-	Type    string `json:"type"`
-	IsMeta  bool   `json:"isMeta"`
+	Type   string `json:"type"`
+	IsMeta bool   `json:"isMeta"`
+	// Origin marks a line from another session (a native delivery): never the owner's.
+	Origin  json.RawMessage `json:"origin"`
 	Message struct {
 		Role    string          `json:"role"`
 		Content json.RawMessage `json:"content"`
@@ -167,7 +171,7 @@ func readLine(br *bufio.Reader, limit int) ([]byte, error) {
 
 func ownerLineText(line []byte) string {
 	var l transcriptLine
-	if json.Unmarshal(line, &l) != nil || l.Type != "user" || l.IsMeta || l.Message.Role != "user" {
+	if json.Unmarshal(line, &l) != nil || l.Type != "user" || l.IsMeta || peerorigin.IsPeer(l.Origin) || l.Message.Role != "user" {
 		return ""
 	}
 	text := strings.TrimSpace(ownerText(l.Message.Content))

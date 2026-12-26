@@ -97,10 +97,9 @@ type taskContext struct {
 func NewGetTaskContext() *Tool {
 	return &Tool{
 		Name: "get_task_context",
-		Description: "Assemble everything Watchtower knows about a Jira or Linear issue: the ticket and its " +
-			"comments, the Slack threads where it was discussed, meetings that mentioned it, " +
-			"recorded decisions, the Confluence pages that mention it, and the people involved. Use before starting work on a ticket — " +
-			"it carries the context the ticket text does not.",
+		Description: "Everything Watchtower knows about a Jira or Linear issue — the ticket and comments, Slack threads, meetings, " +
+			"recorded decisions and Confluence pages that mention it, and the people involved. Use before starting work on " +
+			"a ticket.",
 		InputSchema: mustSchema[getTaskContextArgs]("get_task_context"),
 		Access:      AccessRead,
 		CompanyData: true,

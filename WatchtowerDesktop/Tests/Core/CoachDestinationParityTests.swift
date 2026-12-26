@@ -41,9 +41,11 @@ final class CoachDestinationParityTests: XCTestCase {
         }
     }
 
-    /// The other direction: Swift names no pair Go does not have.
+    /// The other direction: Swift names no pair Go does not have. A name the
+    /// fallback already gives (`<destination>:<harness>`) needs no row, and has none.
     func testLegacyNamesIsExactlyGosMapping() throws {
-        let go = Dictionary(uniqueKeysWithValues: try fixture().harness.map { ("\($0.destination)/\($0.harness)", $0.name) })
+        let legacy = try fixture().harness.filter { $0.name != "\($0.destination):\($0.harness)" }
+        let go = Dictionary(uniqueKeysWithValues: legacy.map { ("\($0.destination)/\($0.harness)", $0.name) })
         XCTAssertEqual(CoachProposal.legacyNames, go)
     }
 

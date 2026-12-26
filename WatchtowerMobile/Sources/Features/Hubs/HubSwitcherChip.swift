@@ -11,10 +11,36 @@ struct HubSwitcherChip: View {
     var part: HubSwitcherChipView.Part = .whole
 
     var body: some View {
-        let items = env.hubListItems(linking.links, unreadable: linking.unreadableHubIDs, now: now)
+        // The always-on host is never a hub of its own here (AOH UI spec §5.1): the chip names the primary.
+        let items = HubListModel.switcherItems(env.hubListItems(linking.links, unreadable: linking.unreadableHubIDs, now: now))
         let name = items.first(where: \.isActive)?.name ?? env.workbenchReplica.snapshot.heartbeat?.macName ?? ""
         let state = env.macReachability(now: now).chipState(linked: env.linkedDevice != nil)
-        HubSwitcherChipView(model: HubSwitcherChipModel(name: name, state: state, items: items, now: now), part: part)
+        // The workspace's line (AOH UI spec §5.1) sits under the chip, or, when a tab's header splits the chip into
+        // its capsule and a full-width line, on that line.
+        let line = part == .capsule ? nil : env.aohSwitcherLine(now: now)
+        VStack(alignment: .leading, spacing: Spacing.tight) {
+            HubSwitcherChipView(model: HubSwitcherChipModel(name: name, state: state, items: items, now: now), part: part)
+            if let line {
+                AOHSwitcherLineView(line: line)
+            }
+        }
+    }
+}
+
+/// The workspace's line under the chip (AOH UI spec §5.1): "needs you" and its reason in the waiting-for-you tone,
+/// the other states secondary.
+struct AOHSwitcherLineView: View {
+    let line: AOHSwitcherLine
+
+    var body: some View {
+        let tone = line.reason == nil ? Color.secondary : PhoneTone.waitingForYou.color
+        VStack(alignment: .leading, spacing: 0) {
+            Text(line.title)
+            if let reason = line.reason { Text(reason) }
+        }
+        .font(TypeScale.meta)
+        .foregroundStyle(tone)
+        .accessibilityElement(children: .combine)
     }
 }
 

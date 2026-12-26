@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"watchtower/internal/agentkind"
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/harness"
 	"watchtower/internal/rollout"
@@ -133,6 +134,7 @@ func (adapter) Caps() sessionagent.Caps {
 		MidturnInput: true, PhoneInput: true,
 		RegistryProbe: true, CompressedTranscript: true, SubagentFeed: true, Analytics: true,
 		LaunchHooks: true,
+		NativeRoute: sessionagent.RouteAppServer,
 	}
 }
 
@@ -181,10 +183,16 @@ func (adapter) LaunchCommand(s sessionagent.Start) sessionagent.LaunchCommand {
 
 func (adapter) NotFoundReason() string { return "codex_not_found" }
 
-// NotFoundMessage: launch-args found no codex binary.
+// NotFoundMessage: launch-args found no codex binary. It names the path
+// key Setup carries (agents.codex.path), the key the Desktop writes and Go
+// reads first.
 func (adapter) NotFoundMessage() string {
-	return "Codex was not found. Install it, or set codex_path in Watchtower's config, then try again."
+	return "Codex was not found. Install it, or set " + pathKey + " in Watchtower's config, then try again."
 }
+
+// pathKey is Codex's binary path key, agents.codex.path; the setup row's
+// path_key and the not-found copy both read it.
+var pathKey = config.AgentPathKey(string(ID))
 
 // StoresTranscriptPath: the rollout path Codex's SessionStart reported, so
 // its readers need not walk the sessions tree.

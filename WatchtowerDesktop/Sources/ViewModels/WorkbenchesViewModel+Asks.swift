@@ -17,10 +17,11 @@ extension WorkbenchesViewModel {
     /// keyboard, board #412): the terminal coming on screen does not take
     /// the keyboard. A switch like any other (board #187): its ticket is
     /// taken before the first await, so of two quick clicks the later one
-    /// wins whichever read finishes first.
+    /// wins whichever read finishes first. `ticket`: one the caller took
+    /// already (a notice's `reveal`, for its fallback).
     @discardableResult
-    func showAsk(_ askID: Int64, projectID: Int64, keepKeyboard: Bool = false) async -> Bool {
-        let ticket = beginSwitch(projectID: projectID)
+    func showAsk(_ askID: Int64, projectID: Int64, keepKeyboard: Bool = false, ticket: Int? = nil) async -> Bool {
+        let ticket = ticket ?? beginSwitch(projectID: projectID)
         if selectedWorkbenchID != projectID { drill(into: projectID) }
         await asks.refreshIfChanged(projectID: projectID)
         guard let ask = await asks.lookUp(askID: askID, projectID: projectID) else { return false }
@@ -41,7 +42,7 @@ extension WorkbenchesViewModel {
             guard isLatestSwitch(ticket, projectID: projectID),
                   layout(projectID: projectID).showsSession(sessionID) else { return true }
         }
-        asks.openDrawer(ask)
+        openAskDrawer(ask)
         return true
     }
 
@@ -136,6 +137,33 @@ extension WorkbenchesViewModel {
         asks.setRoomBeside(false, sessionID: id)
     }
 
+    /// The agent browser's panel of an agent session, in the drawer beside it; a shell has none.
+    func browserPanel(_ sessionID: Int64, projectID: Int64) -> BrowserPanelModel? {
+        guard session(sessionID, projectID: projectID)?.kind.isAgent == true else { return nil }
+        let panel = browserPanels.model(for: .session(sessionID)) { [weak self] in
+            self?.browserOpening(sessionID, projectID: projectID) ?? .no
+        }
+        panel?.answer = { [weak self] ref, end in
+            guard let self else { return "the workbench page was closed" }
+            return await answerSignin(ref, end, sessionID: sessionID, projectID: projectID)
+        }
+        return panel
+    }
+
+    /// The owner's click on the chip of a session's browser opens it anywhere. Where it
+    /// covers the terminal, that gives up the keyboard, as with Expand.
+    func openBrowserPanel(_ sessionID: Int64, projectID: Int64) {
+        guard let panel = browserPanel(sessionID, projectID: projectID) else { return }
+        if !asks.roomySessions.contains(sessionID) { releaseTerminalKeyboard() }
+        panel.open()
+    }
+
+    /// Shows an ask the owner opened himself: in front of its session's browser too.
+    func openAskDrawer(_ ask: OwnerAsk) {
+        asks.openDrawer(ask)
+        ask.sessionID.flatMap { browserPanel($0, projectID: ask.projectID) }?.showBehind()
+    }
+
     /// Whether an expanded ask drawer covers `sessionID`'s terminal: its own
     /// session's, or every terminal of the page for an ask filed outside the
     /// app. A covered terminal never takes the keyboard (typing into an
@@ -144,6 +172,12 @@ extension WorkbenchesViewModel {
         // A page screen (Clean Up, Project setup) covers the whole
         // workspace: no terminal behind it takes the keyboard.
         if pageCovered(projectID: projectID) { return true }
+        if let browser = browserPanel(sessionID, projectID: projectID), browser.isOpen, browser.isExpanded { return true }
+        return askDrawerCovers(sessionID: sessionID, projectID: projectID)
+    }
+
+    /// The same of an ask or a closed list alone, without the session's browser panel.
+    func askDrawerCovers(sessionID: Int64, projectID: Int64) -> Bool {
         guard asks.drawerExpanded else { return false }
         // The drawer shows an ask, or a closed list in its place (#1713).
         if let ask = asks.drawerAsk(projectID: projectID) {

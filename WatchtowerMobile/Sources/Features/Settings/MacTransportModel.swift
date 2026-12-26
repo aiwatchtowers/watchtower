@@ -33,7 +33,6 @@ struct MacTransportModel: Equatable {
     static let needsUpdate = "Update Watchtower on this tower to use Relay"
     static let notConfirmed = "Your purchase isn't confirmed yet."
     static let subscribe = "Subscribe to use Relay"
-    static let unreachable = "Couldn't reach Relay."
     static let switchingToRelay = "Switching to Relay…"
     static let switchingToICloud = "Switching to iCloud…"
     static let appliesToEveryPhone = "Applies to every phone of this tower."
@@ -66,6 +65,9 @@ struct MacTransportModel: Equatable {
         session: SessionTransportFacts,
         macName: String,
         ownDeviceID: String?,
+        accountDeletedAt: Date? = nil,
+        accountReset: Bool = false,
+        noAnswer: RelayNoAnswer = .unreachable,
         now: Date
     ) {
         guard case .available = availability else {
@@ -77,7 +79,8 @@ struct MacTransportModel: Equatable {
         }
         let choice = Decision(
             link: link, grant: grant, phase: phase, unconfirmedPurchase: unconfirmedPurchase, session: session,
-            macName: macName, ownDeviceID: ownDeviceID, now: now
+            macName: macName, ownDeviceID: ownDeviceID, accountDeletedAt: accountDeletedAt, accountReset: accountReset, noAnswer: noAnswer,
+            now: now
         ).choice
         rows = choice.rows
         footnote = choice.footnote
@@ -124,6 +127,9 @@ struct MacTransportModel: Equatable {
         let session: SessionTransportFacts
         let macName: String
         let ownDeviceID: String?
+        let accountDeletedAt: Date?
+        let accountReset: Bool
+        let noAnswer: RelayNoAnswer
         let now: Date
 
         private var onRelay: Bool { link.transport == .relay }
@@ -249,7 +255,7 @@ struct MacTransportModel: Equatable {
                 ])
             }
             guard phase == .unknown else { return nil }
-            return Choice(rows: [relayRow(line: MacTransportModel.unreachable), chosenICloud], failing: .relay)
+            return Choice(rows: [relayRow(line: noAnswer.line), chosenICloud], failing: .relay)
         }
 
         private func slotsRule() -> Choice? {
@@ -262,7 +268,10 @@ struct MacTransportModel: Equatable {
 
         /// Paying on iCloud (S09), or on the relay whatever the account says (S08): the way back stays open.
         private func settledRule() -> Choice {
-            let footnote = MacTransportModel.footnote(link, ownDeviceID: ownDeviceID, subscriptionEnded: phase.subscriptionEnded, now: now)
+            let footnote = MacTransportModel.footnote(
+                link, ownDeviceID: ownDeviceID, subscriptionEnded: phase.subscriptionEnded, accountDeletedAt: accountDeletedAt,
+                accountReset: accountReset, now: now
+            )
             if onRelay {
                 if let blocked = iCloudBlocked {
                     return Choice(rows: [relayRow(chosen: true, enabled: true), iCloudRow(line: blocked)])
@@ -309,8 +318,13 @@ struct MacTransportModel: Equatable {
     }
 
     /// "Applies to every phone of this Mac.", then who changed it last and when, when anyone did.
-    private static func footnote(_ link: LinkRecord, ownDeviceID: String?, subscriptionEnded: Bool, now: Date) -> String {
-        let by = MacsModel.switchedByText(link, ownDeviceID: ownDeviceID, subscriptionEnded: subscriptionEnded)
+    private static func footnote(
+        _ link: LinkRecord, ownDeviceID: String?, subscriptionEnded: Bool, accountDeletedAt: Date?, accountReset: Bool, now: Date
+    ) -> String {
+        let by = MacsModel.switchedByText(
+            link, ownDeviceID: ownDeviceID, subscriptionEnded: subscriptionEnded, accountDeletedAt: accountDeletedAt,
+            accountReset: accountReset
+        )
         guard let who = by else { return appliesToEveryPhone }
         guard let at = link.switchedAt else { return "\(appliesToEveryPhone) Last changed \(who)." }
         let moment = RecordingsFormat(calendar: .current, now: now).inSentence(at)

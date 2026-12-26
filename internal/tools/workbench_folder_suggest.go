@@ -26,8 +26,8 @@ const CodeDeclined = "declined"
 const maxWhyRunes = 2000
 
 type suggestFolderArgs struct {
-	Path   string `json:"path" jsonschema:"the folder to put on the bench: absolute, usually the repository root the hook named"`
-	Why    string `json:"why" jsonschema:"one or two sentences for the owner: why this task needs the folder, at most 2000 characters"`
+	Path   string `json:"path" jsonschema:"absolute, usually the repository root the hook named"`
+	Why    string `json:"why" jsonschema:"for the owner, one or two sentences: why this task needs the folder (at most 2000 characters)"`
 	Reason string `json:"reason" jsonschema:"one sentence: why you suggest it now"`
 }
 
@@ -46,13 +46,12 @@ type suggestion struct {
 func NewSuggestWorkbenchFolder(sessionEnv func() string) *Tool {
 	return &Tool{
 		Name: SuggestWorkbenchFolderTool,
-		Description: "Suggest putting a folder on this workbench when your task keeps working outside its folders " +
-			"(workbench_info lists them). It files an ask the owner answers with Put on Bench, Not Now or Never for " +
-			"This Folder, and returns at once with {ask_id, status, path, repo_root}; the answer reaches you like any " +
-			"ask's. A second call for the same folder returns the open ask (existing: true). Refused with " +
-			"`declined` for a folder the owner said never to, and with `not_found`, `already_here` or `nested` as " +
-			"putting it on the bench would be. A folder on another workbench is no refusal: the owner is offered to " +
-			"merge the benches (other_bench in the result). Applied immediately.",
+		Description: "Suggest putting a folder on this workbench when your task keeps working outside its folders. " +
+			"Files an ask (Put on Bench, Not Now or Never for This Folder) and returns at once with {ask_id, status, " +
+			"path, repo_root}; the answer comes like any ask's. A second call for the folder returns the open ask " +
+			"(existing: true). Refused with `declined` for a folder the owner said never to, and with `not_found`, " +
+			"`already_here` or `nested`. A folder on another workbench is offered as a bench merge (other_bench). " +
+			"Applied immediately.",
 		InputSchema: mustSchema[suggestFolderArgs](SuggestWorkbenchFolderTool),
 		Access:      AccessWrite,
 		Surfaces:    workbenchSurfaces,

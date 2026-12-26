@@ -45,16 +45,19 @@ func TestWatchmanLimits_JSONKeysPinned(t *testing.T) {
 	require.NoError(t, err)
 	out, err := limitsCLI(t, "list", "--json")
 	require.NoError(t, err, out)
-	assert.Equal(t, []string{"builtin", "ok", "owner"}, jsonKeys(t, out))
+	assert.Equal(t, []string{"builtin", "checked", "ok", "owner"}, jsonKeys(t, out))
 	var raw struct {
 		OK      bool                         `json:"ok"`
 		Builtin []string                     `json:"builtin"`
+		Checked []string                     `json:"checked"`
 		Owner   []map[string]json.RawMessage `json:"owner"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &raw))
 	assert.True(t, raw.OK)
 	require.Len(t, raw.Builtin, len(watchman.BuiltinLimits()))
-	assert.Equal(t, string(watchman.LimitUnreadable), raw.Builtin[0])
+	assert.Equal(t, string(watchman.LimitSendPack), raw.Builtin[0])
+	assert.Subset(t, raw.Builtin, []string{"key_files", "system_files"})
+	assert.Equal(t, []string{"unreadable", "outside_folder"}, raw.Checked)
 	require.Len(t, raw.Owner, 1)
 	assert.Equal(t, []string{"id", "kind", "pattern"}, mapKeys(raw.Owner[0]))
 	assert.JSONEq(t, `"terraform apply"`, string(raw.Owner[0]["pattern"]))
@@ -72,6 +75,7 @@ func TestWatchmanLimits_AddListRemove(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out, "create_jira_issue")
 	assert.Contains(t, out, "main_ref")
+	assert.Contains(t, out, "Checked by Watchman: unreadable, outside_folder\n")
 	for _, bad := range [][]string{
 		{"add", "--kind", "url", "--pattern", "x"},
 		{"add", "--kind", "command", "--pattern", "  "},

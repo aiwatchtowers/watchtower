@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -73,7 +74,12 @@ private struct DesignCommentRow: View {
                     .scrollContentBackground(.hidden)
                     .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color(nsColor: .separatorColor)))
                 if text != comment.body {
-                    Button("Save") { let body = text; Task { try? await model.editComment(id: comment.id, body: body) } }
+                    Button("Save") {
+                        ComposedText.commit {
+                            let body = text
+                            Task { try? await model.editComment(id: comment.id, body: body) }
+                        }
+                    }
                         .controlSize(.small)
                         .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }

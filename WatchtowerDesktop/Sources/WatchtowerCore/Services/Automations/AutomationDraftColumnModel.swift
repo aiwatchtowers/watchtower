@@ -44,6 +44,10 @@ package struct AutomationDraftColumnModel: Equatable, Sendable {
     /// The boxes when the check of these bytes cannot show every field (a
     /// parse error, or a CLI without `fields`).
     package static let unreadableLine = "Can't read this from the recipe"
+    /// The boxes when the draft parsed but its start form cannot be shown
+    /// as it is (a field type this build does not know, or a malformed
+    /// field): nothing confirms until Watchtower is updated.
+    package static let formUnreadableLine = "This start form uses a field type this version can't show — update Watchtower"
 
     package let when: String
     package let whenDetail: String?
@@ -191,7 +195,15 @@ package struct AutomationDraftColumnModel: Equatable, Sendable {
         errors = status == .invalid ? current?.errors ?? [] : []
         let shown = status == .ready ? current.flatMap { $0.showsAllFields ? $0 : nil } : nil
         showsAllFields = shown != nil
-        placeholder = shown != nil ? nil : status == .checking ? Self.checkingLine : Self.unreadableLine
+        placeholder = if shown != nil {
+            nil
+        } else if status == .checking {
+            Self.checkingLine
+        } else if status == .ready, current?.fields?.inputsUnreadable == true {
+            Self.formUnreadableLine
+        } else {
+            Self.unreadableLine
+        }
 
         if let shown, let fields = shown.fields, let budget = fields.budget {
             (when, whenDetail) = Self.when(fields)
@@ -356,6 +368,11 @@ package struct AutomationDraftColumnModel: Equatable, Sendable {
                 : "Up to \(concurrency) runs at a time")
         ]
         if let artifacts { items.append(Item(field: .artifacts, text: "Inbox cards: " + artifacts)) }
+        // Hashed only when the recipe has a start form (no form, no line).
+        if !fields.inputs.isEmpty {
+            // Every hashed part of each field, not only its label.
+            items.append(Item(field: .inputs, text: "Start form: " + StartFormField.summary(fields.inputs)))
+        }
         return items
     }
 

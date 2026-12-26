@@ -1,0 +1,11 @@
+# OSC 7501 sequences the TUI writes to its terminal (ESC ] 7501 ; ... ESC \), in the order seen.
+# A turn that waited on a tool approval, cancelled with Esc:
+state=idle:app=copilot
+state=working:app=copilot
+state=blocked:app=copilot:kind=permission
+state=working:app=copilot
+state=idle:app=copilot
+# A turn that finished on its own:
+state=idle:app=copilot
+state=working:app=copilot
+state=done:app=copilot

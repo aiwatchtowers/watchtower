@@ -92,7 +92,11 @@ func (db *DB) CreateManualIdea(kind, title, essence string) (int64, error) {
 }
 
 // CreateIdeaTx inserts a new idea and returns its ID.
-func (db *DB) CreateIdeaTx(tx *sql.Tx, idea Idea) (int64, error) {
+func (db *DB) CreateIdeaTx(tx *sql.Tx, idea Idea) (int64, error) { return createIdeaTx(tx, idea) }
+
+// createIdeaTx is CreateIdeaTx for callers holding only a tx (the always-on
+// host's owner actions); it writes through tx alone.
+func createIdeaTx(tx *sql.Tx, idea Idea) (int64, error) {
 	if idea.Status == "" {
 		idea.Status = "proposed"
 	}
@@ -116,7 +120,9 @@ func (db *DB) CreateIdeaTx(tx *sql.Tx, idea Idea) (int64, error) {
 
 // InsertIdeaMentionTx records a mention and bumps the parent idea's
 // last_mention_at/updated_at to the mention's said_at.
-func (db *DB) InsertIdeaMentionTx(tx *sql.Tx, m IdeaMention) error {
+func (db *DB) InsertIdeaMentionTx(tx *sql.Tx, m IdeaMention) error { return insertIdeaMentionTx(tx, m) }
+
+func insertIdeaMentionTx(tx *sql.Tx, m IdeaMention) error {
 	_, err := tx.Exec(`INSERT INTO idea_mentions (idea_id, source, ref, quote, author, said_at)
 		VALUES (?, ?, ?, ?, ?, ?)`,
 		m.IdeaID, m.Source, m.Ref, m.Quote, m.Author, m.SaidAt)

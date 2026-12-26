@@ -29,8 +29,12 @@ type PromptOptions struct {
 	MemoryChat     bool   // memory.enabled && memory.surfaces.chat
 	WebSearch      bool   // the backend exposes WebSearch (Claude only)
 	ClaudeAI       ClaudeAIPrompt
-	SlackLive      bool // the provider reaches the owner's Slack connector (Live Slack, #1764)
-	Now            time.Time
+	// ContextChat: the conversation has a context type (idea, track, meeting,
+	// an editor or tuning chat), so artifact_edit refuses it and the prompt
+	// does not offer it.
+	ContextChat bool
+	SlackLive   bool // the provider reaches the owner's Slack connector (Live Slack, #1764)
+	Now         time.Time
 }
 
 // ClaudeAIPromptKind selects the prompt's claude.ai section.
@@ -97,7 +101,7 @@ func BuildSystemPrompt(ctx context.Context, d *db.DB, cfg *config.Config, o Prom
 	if o.SlackLive && o.ToolsAvailable && o.Surface == "main" {
 		sections = append(sections, slackLiveBlock)
 	}
-	sections = append(sections, claudeAI, ArtifactsContract(), QuestionsContract())
+	sections = append(sections, claudeAI, ArtifactsContract(o.canEditArtifacts()), QuestionsContract())
 	extra, err := contextSections(d, o)
 	if err != nil {
 		return "", err
@@ -105,6 +109,12 @@ func BuildSystemPrompt(ctx context.Context, d *db.DB, cfg *config.Config, o Prom
 	sections = append(sections, extra...)
 	sections = append(sections, appGuideSection(o), responseStyle)
 	return joinSections(sections), nil
+}
+
+// canEditArtifacts: artifact_edit is offered where it works: the main
+// surface, a chat with no context type, and Watchtower tools listed.
+func (o PromptOptions) canEditArtifacts() bool {
+	return o.Surface == "main" && o.ToolsAvailable && !o.ContextChat
 }
 
 // toolSections is the tools part of the prompt: linking rules, tool list,

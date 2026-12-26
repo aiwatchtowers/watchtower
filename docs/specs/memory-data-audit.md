@@ -1,7 +1,7 @@
 # Real-data audit for secretary memory
 
 > Date: 2026-07-15. DB: work machine, workspace `<corp-workspace>`, 1.6 GB file.
-> Method: read-only SELECTs only (`sqlite3 -readonly`). No raw message text was copied into this report — aggregates and anonymized observations only.
+> Method: read-only SELECTs only (`sqlite3 -readonly` at the time; today `watchtower db shell`, read-only by default, since `sqlite3` cannot read an encrypted database). No raw message text was copied into this report — aggregates and anonymized observations only.
 > Task: `docs/specs/memory-data-audit-task.md`; context: `docs/specs/memory-design-notes.md`.
 
 **Token estimation method.** From `length(text)` (characters) and `length(cast(text as blob))` (UTF-8 bytes) the text splits into Cyrillic (2 bytes/char) and Latin: `cyr = bytes − chars`, `lat = 2·chars − bytes`; tokens ≈ `cyr/2.2 + lat/4.0`. Rough (±30%), but an order of magnitude more accurate than "DB bytes ÷ 4".

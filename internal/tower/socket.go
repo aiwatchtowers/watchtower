@@ -60,15 +60,16 @@ var peerToken = ownerconfirm.ReadPeerToken
 
 // SocketPath is where the daemon of workspace serves the tower:
 // <workspace>/tower.sock when that fits sun_path (SunPathMax), else
-// <TMPDIR>/wt-<uid>/<first 12 hex of sha256(workspace)>.sock, with fallback
-// true (the daemon then writes the path into SocketPathFile).
+// <temp>/wt-<uid>/<first 12 hex of sha256(workspace)>.sock, with fallback
+// true (the daemon then writes the path into SocketPathFile). <temp> is
+// platform.SocketTempDir(), the Desktop's temp folder also without TMPDIR.
 func SocketPath(workspace string) (path string, fallback bool) {
 	path = filepath.Join(workspace, socketName)
 	if len(path) <= SunPathMax {
 		return path, false
 	}
 	sum := sha256.Sum256([]byte(filepath.Clean(workspace)))
-	dir := filepath.Join(os.TempDir(), fmt.Sprintf("wt-%d", os.Getuid()))
+	dir := filepath.Join(platform.SocketTempDir(), fmt.Sprintf("wt-%d", os.Getuid()))
 	return filepath.Join(dir, hex.EncodeToString(sum[:])[:12]+".sock"), true
 }
 

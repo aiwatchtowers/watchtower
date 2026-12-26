@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -93,7 +94,13 @@ type chromeRow struct {
 func chromeFixture(t *testing.T, version string, rows ...chromeRow) (root, cookies string) {
 	t.Helper()
 	root = t.TempDir()
-	cookies = filepath.Join(root, "Default", "Cookies")
+	return root, chromeProfileFixture(t, root, "Default", version, rows...)
+}
+
+// chromeProfileFixture writes <root>/<profile>/Cookies.
+func chromeProfileFixture(t *testing.T, root, profile, version string, rows ...chromeRow) (cookies string) {
+	t.Helper()
+	cookies = filepath.Join(root, profile, "Cookies")
 	fixtureDB(t, cookies, chromeSchema,
 		`CREATE TABLE meta (key LONGVARCHAR NOT NULL UNIQUE PRIMARY KEY, value LONGVARCHAR)`)
 	insertRows(t, cookies, `INSERT INTO meta (key, value) VALUES (?, ?)`, []any{"version", version})
@@ -106,7 +113,74 @@ func chromeFixture(t *testing.T, version string, rows ...chromeRow) (root, cooki
 			r.secure, r.httpOnly, r.hasExpires, r.persistent, r.sameSite})
 	}
 	insertRows(t, cookies, chromeInsert, args...)
-	return root, cookies
+	return cookies
+}
+
+// The owner's Chrome may never have used "Default": the import reads the
+// profile Chrome's Local State says was used last, and falls back to Default
+// when Local State does not name one that lies inside root.
+func TestImportChromeReadsTheLastUsedProfile(t *testing.T) {
+	for name, tc := range map[string]struct{ localState, want string }{
+		"last used":            {`{"profile":{"last_used":"Profile 2"}}`, "second"},
+		"last used is Default": {`{"profile":{"last_used":"Default"}}`, "first"},
+		"no Local State":       {"", "first"},
+		"no last_used":         {`{"profile":{}}`, "first"},
+		"wrong type":           {`{"profile":{"last_used":7}}`, "first"},
+		"cut short":            {`{"profile":{"last_used":"Profi`, "first"},
+		"parent folder":        {`{"profile":{"last_used":".."}}`, "first"},
+		"outside root":         {`{"profile":{"last_used":"../elsewhere/Profile 2"}}`, "first"},
+		"absolute":             {`{"profile":{"last_used":"/Profile 2"}}`, "first"},
+		"a slash":              {`{"profile":{"last_used":"/"}}`, "first"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			privateTempDir(t)
+			root, _ := chromeFixture(t, "24", chromeRow{host: ".example.com", name: "sid", value: "first", path: "/"})
+			chromeProfileFixture(t, root, "Profile 2", "24", chromeRow{host: ".example.com", name: "sid", value: "second", path: "/"})
+			if tc.localState != "" {
+				if err := os.WriteFile(filepath.Join(root, "Local State"), []byte(tc.localState), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			st, err := ImportChrome(context.Background(), root, &fakeKeychain{}, []string{"example.com"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cookieNames(st)["sid"].Value; got != tc.want {
+				t.Fatalf("sid = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A last used profile without cookies is an error, never another profile's
+// cookies: those may belong to another account.
+func TestImportChromeLastUsedProfileWithoutCookiesFails(t *testing.T) {
+	privateTempDir(t)
+	root, _ := chromeFixture(t, "24", chromeRow{host: ".example.com", name: "sid", value: "first", path: "/"})
+	if err := os.WriteFile(filepath.Join(root, "Local State"), []byte(`{"profile":{"last_used":"Profile 9"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := ImportChrome(context.Background(), root, &fakeKeychain{}, []string{"example.com"})
+	if !errors.Is(err, fs.ErrNotExist) || len(st.Cookies) != 0 {
+		t.Fatalf("cookies = %d, err = %v; want none and fs.ErrNotExist", len(st.Cookies), err)
+	}
+}
+
+// macOS refusing Chrome's folder is a permission error, not a silent fall
+// back to Default.
+func TestImportChromeUnreadableLocalStateIsAPermissionError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a 0000 file")
+	}
+	privateTempDir(t)
+	root, _ := chromeFixture(t, "24", chromeRow{host: ".example.com", name: "sid", value: "first", path: "/"})
+	if err := os.WriteFile(filepath.Join(root, "Local State"), []byte(`{}`), 0); err != nil {
+		t.Fatal(err)
+	}
+	st, err := ImportChrome(context.Background(), root, &fakeKeychain{}, []string{"example.com"})
+	if !errors.Is(err, fs.ErrPermission) || len(st.Cookies) != 0 {
+		t.Fatalf("cookies = %d, err = %v; want none and fs.ErrPermission", len(st.Cookies), err)
+	}
 }
 
 func TestChromeKeyPBKDF2Vector(t *testing.T) {

@@ -1,8 +1,11 @@
 // Package all registers every harness module this build ships: the one
 // file that imports the modules (spec 2026-12-13-harness-modules-design,
-// "the registry line"). main, and a test main that needs the real set,
-// import it for its side effect; every other package reaches a module
-// through internal/harness only.
+// "the registry line"). main, cmd, the client factory
+// (internal/providers/transport, whose tables take the modules' own
+// constructors) and test mains import it for its side effect: cmd because its
+// --agent flag help lists the registered agents and is built in init, and
+// main's own import gives no order between the modules' registration and
+// cmd's initialisation; a test main when it needs the real set. Every other package reaches a module through internal/harness only.
 //
 // Each module adds its blank import here when it moves in (plan
 // 2026-12-13-harness-modules-phase0, Tasks 2–4). The order of these lines
@@ -23,12 +26,14 @@ import (
 
 	_ "watchtower/internal/harness/claude"
 	_ "watchtower/internal/harness/codex"
+	_ "watchtower/internal/harness/copilot"
 	_ "watchtower/internal/harness/ollama"
+	_ "watchtower/internal/harness/opencode"
 )
 
 // shownFirst is the display order (spec D7: today's order). A module not
 // named here follows them in registration order.
-var shownFirst = []harness.ID{"claude", "codex", "ollama"}
+var shownFirst = []harness.ID{"claude", "codex", "ollama", "opencode", "copilot"}
 
 // shellKind is the terminal_sessions kind of a plain terminal: the one kind
 // no module owns.
@@ -44,7 +49,7 @@ var errAppSessionIDMissing = errors.New("the harness's session id is chosen by t
 func init() {
 	harness.Order(shownFirst...)
 	db.RegisterKindValidator(validKind)
-	// coach_proposals stores a destination as a neutral pair (00235); every
+	// coach_proposals stores a destination as a neutral pair (00265); every
 	// reader of the rows — the coach, the orchestrator feed, the hub — names
 	// it through this codec.
 	db.RegisterCoachDestinationCodec(coach.DestinationCodec())

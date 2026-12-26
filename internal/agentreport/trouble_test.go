@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentlog"
 	"watchtower/internal/agentlogdb"
 )
 
@@ -48,7 +49,7 @@ func TestTrouble_ClassesBySessions(t *testing.T) {
 	assert.Equal(t, 2, r.FactsSessions)
 	require.Len(t, r.Classes, 3)
 	assert.Equal(t, ErrorClassRow{Class: "edit_no_match", Tool: "Edit", Count: 6,
-		Sessions: []SessionCount{{"s1", 3}, {"s2", 3}}, ms: ms(15 * sec), nSessions: 2}, r.Classes[0],
+		Sessions: []SessionCount{{"s1", 3}, {"s2", 3}}, ms: ms(15 * sec), nSessions: 2, agents: []string{agentlog.AgentClaude}}, r.Classes[0],
 		"s1: 2s, 2s, then 8s to the next event; s2: 1s each")
 	assert.Equal(t, "exit_code", r.Classes[1].Class)
 	assert.Equal(t, "other", r.Classes[2].Class)

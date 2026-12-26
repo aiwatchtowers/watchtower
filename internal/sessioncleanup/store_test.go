@@ -246,3 +246,33 @@ func TestDBWorkbenches_ListsEveryWorkbench(t *testing.T) {
 		t.Fatalf("a cancelled read: %v", err)
 	}
 }
+
+// The finish time leaves the store as RFC 3339 UTC, and "" when none is
+// stored or it does not parse: the process rows only show it.
+func TestDBStore_ActivityCarriesTheFinishTime(t *testing.T) {
+	for _, c := range []struct {
+		stored any
+		want   string
+	}{
+		{nil, ""},
+		{"2026-12-20T10:00:00.000Z", "2026-12-20T10:00:00Z"},
+		{"2026-12-20T12:00:00+02:00", "2026-12-20T10:00:00Z"},
+		{"soon", ""},
+	} {
+		s, _, id := storeFixture(t)
+		if _, err := s.DB.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, c.stored, id); err != nil {
+			t.Fatal(err)
+		}
+		all, err := s.AllSessionActivity(context.Background())
+		if err != nil || len(all) != 1 {
+			t.Fatalf("AllSessionActivity = %+v, %v", all, err)
+		}
+		one, ok, err := s.SessionActivityOf(context.Background(), id)
+		if err != nil || !ok {
+			t.Fatalf("SessionActivityOf = %v, %v", ok, err)
+		}
+		if all[0].FinishedAt != c.want || one.FinishedAt != c.want {
+			t.Errorf("finished_at %v = %q and %q, want %q", c.stored, all[0].FinishedAt, one.FinishedAt, c.want)
+		}
+	}
+}

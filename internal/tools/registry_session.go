@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"watchtower/internal/db"
@@ -117,7 +118,7 @@ func (r *Registry) FinishSessionCall(id int64, token, resultJSON, callErr string
 	if callErr != "" {
 		to = "failed"
 	}
-	if _, err := r.finishTransition(id, []string{"executing"}, to, resultJSON, callErr); err != nil {
+	if _, err := r.finishTransition(id, []string{"executing"}, to, resultJSON, callErr, nil); err != nil {
 		return fmt.Errorf("recording the %s outcome (result %s, call error %q): %w", to, resultJSON, callErr, err)
 	}
 	return nil
@@ -275,7 +276,7 @@ func (r *Registry) dismissSessionCall(id int64) (bool, error) {
 	if !r.sessionApplied(row.Tool) || row.Status != "failed" || row.Error != sessionEndedWhileRunning {
 		return false, fmt.Errorf("%w: #%d is not a chat-session call whose outcome is unknown", ErrBadTransition, id)
 	}
-	stamped, err := r.db.DismissAgentAction(id, sessionEndedWhileRunning)
+	stamped, err := r.wdb().DismissAgentAction(id, sessionEndedWhileRunning)
 	if err != nil {
 		return false, fmt.Errorf("dismissing action #%d: %w", id, err)
 	}
@@ -283,7 +284,8 @@ func (r *Registry) dismissSessionCall(id int64) (bool, error) {
 }
 
 // DismissFailed is the owner's acknowledgement of a failed row of a NoRetry
-// tool (propose_inbox_route): nothing runs such a row again, so this stamps
+// tool (propose_inbox_route) or of a retired one (RetiredTools, whose
+// leftover rows Apply refuses): nothing runs such a row again, so this stamps
 // its dismissed_at and it leaves what waits on the owner. The status and
 // error stay. A row already dismissed is a no-op; any other row (a tool
 // that retries, a row not failed) is ErrBadTransition, ErrNotFound when it
@@ -303,14 +305,13 @@ func (r *Registry) dismissFailed(id int64) (bool, error) {
 	if row == nil {
 		return false, ErrNotFound
 	}
-	t, ok := r.Get(row.Tool)
-	if !ok || !t.NoRetry || row.Status != "failed" {
+	if !r.NeverRetried(row.Tool) || row.Status != "failed" {
 		return false, fmt.Errorf("%w: #%d is not a failed row of a tool that is never retried", ErrBadTransition, id)
 	}
 	if row.DismissedAt != "" {
 		return false, nil
 	}
-	stamped, err := r.db.DismissAgentAction(id, row.Error)
+	stamped, err := r.wdb().DismissAgentAction(id, row.Error)
 	if err != nil {
 		return false, fmt.Errorf("dismissing action #%d: %w", id, err)
 	}
@@ -318,7 +319,7 @@ func (r *Registry) dismissFailed(id int64) (bool, error) {
 }
 
 // Dismiss is the owner's one Dismiss of an approval row: a failed NoRetry
-// row (DismissFailed), else a session call whose outcome is unknown
+// or retired tool's row (DismissFailed), else a session call whose outcome is unknown
 // (DismissSessionCall), which refuses any other row. True when this call
 // stamped dismissed_at; false when it was already dismissed (a concurrent
 // Dismiss included, or a row that moved on meanwhile: the caller re-reads).
@@ -330,10 +331,36 @@ func (r *Registry) Dismiss(id int64) (bool, error) {
 	if row == nil {
 		return false, ErrNotFound
 	}
-	if t, ok := r.Get(row.Tool); ok && t.NoRetry {
+	if r.NeverRetried(row.Tool) {
 		return r.dismissFailed(id)
 	}
 	return r.dismissSessionCall(id)
+}
+
+// retiredTools are the project console's tools, removed in #3058. They stay
+// in the NoRetry contract (testdata/no_retry_tools.json and the Swift sets
+// that read it) so an old failed row still shows Dismiss, not a Retry that
+// Apply refuses. They are never registered and nothing can call them;
+// cmd's TestBuildToolRegistry_RetiredToolsStayUnregistered pins that.
+var retiredTools = []string{
+	"add_hard_limit", "hand_over", "move_target", "set_board_columns",
+	"set_goal", "set_instructions", "set_project_goal",
+	"set_watchman_setting", "take_back", "undo",
+}
+
+// RetiredTools returns the retired tool names (a copy), which the NoRetry
+// contract lists next to the registered NoRetry tools.
+func RetiredTools() []string { return slices.Clone(retiredTools) }
+
+// NeverRetried reports whether a failed row of name is never run again: a
+// registered NoRetry tool, or a retired one. Any other unregistered name is
+// not, and Dismiss fails closed on it. Apply, Dismiss and inboxfeed's
+// RetryAction all ask this one check.
+func (r *Registry) NeverRetried(name string) bool {
+	if t, ok := r.Get(name); ok {
+		return t.NoRetry
+	}
+	return slices.Contains(retiredTools, name)
 }
 
 // sessionApplied reports whether name is a registered AppliedBySession tool.

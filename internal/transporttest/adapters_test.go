@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -25,7 +26,9 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/harness/codex"
+	"watchtower/internal/harness/copilot"
 	"watchtower/internal/harness/ollama"
+	"watchtower/internal/harness/opencode"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/providers"
 	"watchtower/internal/tools"
@@ -63,12 +66,18 @@ const (
 	CapRegistryProbe        Cap = "registry_probe"
 	CapCompressedTranscript Cap = "compressed_transcript"
 	CapSubagentFeed         Cap = "subagent_feed"
+	CapPhoneInput           Cap = "phone_input"
+	CapSubagentTurns        Cap = "subagent_turns"   // its hooks report a subagent's start and stop
 	CapTranscriptWatch      Cap = "transcript_watch" // FailureSignal "pull": the §3.5 rollout watch
 	CapAnalytics            Cap = "analytics"
 	CapQuickConnections     Cap = "quick_connections"
 	// CapQuota: the transport can report a subscription quota with its reset
 	// (a local OpenAI-compatible server has no subscription).
 	CapQuota Cap = "quota"
+	// The last session facts of Caps.
+	CapSessionStart Cap = "session_start"
+	CapOwnerText    Cap = "owner_text"
+	CapToolState    Cap = "tool_state"
 )
 
 // Caps is an adapter's capability row, the target values of the spec's
@@ -102,8 +111,18 @@ type Caps struct {
 	RegistryProbe        bool
 	CompressedTranscript bool
 	SubagentFeed         bool
+	SubagentTurns        bool // the hooks report a subagent's start and stop
+	PhoneInput           bool // the hub types a phone line into the session
 	// Analytics: the session's transcript reaches agent analytics (S9).
 	Analytics bool
+	// SessionStart: a SessionStart hook moves the row to the conversation
+	// the agent is in after a resume, clear or compact.
+	SessionStart bool
+	// OwnerText: the session adapter's Transcript gives the owner's text,
+	// which the AI title is made from.
+	OwnerText bool
+	// ToolState: the state is reported after a tool call.
+	ToolState bool
 }
 
 // Has reports whether the row offers c.
@@ -143,6 +162,10 @@ func (c Caps) Has(want Cap) bool {
 		return c.CompressedTranscript
 	case CapSubagentFeed:
 		return c.SubagentFeed
+	case CapPhoneInput:
+		return c.PhoneInput
+	case CapSubagentTurns:
+		return c.SubagentTurns
 	case CapQuota:
 		return c.Quota
 	case CapQuickConnections:
@@ -151,6 +174,12 @@ func (c Caps) Has(want Cap) bool {
 		return c.FailureSignal == "pull"
 	case CapAnalytics:
 		return c.Analytics
+	case CapSessionStart:
+		return c.SessionStart
+	case CapOwnerText:
+		return c.OwnerText
+	case CapToolState:
+		return c.ToolState
 	}
 	panic("unknown capability " + string(want))
 }
@@ -173,6 +202,16 @@ type Adapter struct {
 	Stream   func(r *run) chat.Querier
 	Chat     func(r *run) chat.Backend
 	Session  *sessionAgent
+	// QuotaWithoutPlan declares a transport that types a spent limit as a
+	// quota but knows no plan numbers, so its Caps have no Quota: fail-quota
+	// then wants the quota category with no reset time. Any other transport
+	// without Caps.Quota must report a rate limit (assertQuota).
+	QuotaWithoutPlan bool
+	// NoRowWithoutResult declares the ledger's v1 limit: a warm chat's usage
+	// arrives only with the turn's result line, so a turn that ends without
+	// one leaves no llm_calls row (assertNoCompletion). Any other transport
+	// records the failed call.
+	NoRowWithoutResult bool
 }
 
 func (a *Adapter) levels() []Level {
@@ -202,13 +241,15 @@ const (
 // adapters is every transport of the suite.
 var adapters = []*Adapter{
 	{
-		Name:     "claude",
-		Provider: "claude",
+		Name:               "claude",
+		Provider:           "claude",
+		NoRowWithoutResult: true,
 		Caps: Caps{Tools: "watchtower+quick_connections", ToolEvents: true, TextStream: "token", Usage: "split",
 			CostReported: true, Images: true, PDFs: true, WebSearch: true, ReadFolder: "tools", TurnCap: "native",
 			Interrupt: "in_turn", WarmSession: true, ChildProcess: true, Quota: true,
 			FailureSignal: "hook", InterruptSignal: "hook", IdleSignal: true, PermissionWait: true,
-			MidturnInput: true, RegistryProbe: true, SubagentFeed: true, Analytics: true},
+			MidturnInput: true, RegistryProbe: true, SubagentFeed: true, SubagentTurns: true, PhoneInput: true, Analytics: true,
+			SessionStart: true, OwnerText: true, ToolState: true},
 		Batch: func(r *run) digest.Generator {
 			g := digest.NewClaudeGenerator(fakeModel, fakeModel, bins.claude)
 			g.SetIsolatedChild() // cmd/generator.go routedGenerator
@@ -264,7 +305,8 @@ var adapters = []*Adapter{
 			// no permission wait (S3, owner ask #521), no line while it works
 			// (S5: its MCP forms raise no state), no idle signal (S10).
 			FailureSignal: "pull", InterruptSignal: "pull",
-			RegistryProbe: true, CompressedTranscript: true, SubagentFeed: true, Analytics: true},
+			RegistryProbe: true, CompressedTranscript: true, SubagentFeed: true, SubagentTurns: true, PhoneInput: true, Analytics: true,
+			SessionStart: true, OwnerText: true, ToolState: true},
 		Batch: func(r *run) digest.Generator {
 			g := codex.NewCodexGenerator(fakeModel, fakeModel, bins.codex)
 			g.SetIsolatedChild() // cmd/generator.go routedGenerator
@@ -278,6 +320,7 @@ var adapters = []*Adapter{
 		},
 		Session: codexSession,
 	},
+	copilotAdapter,
 	{
 		// The raw ollama generator and client, which `ai query` without
 		// tools and the digest pipelines run: no tool loop, so no tools and
@@ -304,6 +347,7 @@ var adapters = []*Adapter{
 			return chat.NewTurnBackend(runtimeB(r), r.chatDB(), r.conv, chat.WithSystemPrompt(sysPrompt))
 		},
 	},
+	opencodeAdapter,
 }
 
 // codexClient is the codex chat/query client as cmd builds it
@@ -356,8 +400,15 @@ func readFolderRefusal(r *run, q chat.Querier) chat.Querier {
 	if _, ok := q.(interface{ SetReadFolder(string) }); ok || r.readFolder == "" {
 		return q
 	}
-	return refusingQuerier{providers.CapabilityError("ollama", providers.ReviewReadonly,
-		errors.New("--read-folder: the ollama provider has no file tools, so it cannot read the folder"))}
+	name := "ollama"
+	switch q.(type) {
+	case *copilot.Client:
+		name = "copilot"
+	case *opencode.Client:
+		name = "opencode"
+	}
+	return refusingQuerier{providers.CapabilityError(name, providers.ReviewReadonly,
+		fmt.Errorf("--read-folder: the %s provider has no file tools, so it cannot read the folder", name))}
 }
 
 type refusingQuerier struct{ err error }

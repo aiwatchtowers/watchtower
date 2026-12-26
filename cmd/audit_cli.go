@@ -35,6 +35,7 @@ var cliContentCommands = map[string]bool{
 	"day-plan generate":                true,
 	"day-plan list":                    true,
 	"day-plan show":                    true,
+	"db shell":                         true, // Prints whatever SQL reads from the database.
 	"decisions":                        true,
 	"digest":                           true,
 	"digest summary":                   true,

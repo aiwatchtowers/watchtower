@@ -37,6 +37,7 @@ final class FakeTerminalSession: TerminalSessionProcess {
     private(set) var stopRequests = 0
     private(set) var promptHints: [Bool] = []
     var isHostWatched = false
+    var runRecord = SessionRunRecord.unknown
 
     /// `view`: a test that needs the terminal to take the keyboard passes
     /// one that accepts first responder.

@@ -52,9 +52,17 @@ struct ChatsTabView: View {
             .tabRoot()
             .hubSwitcher()
             .navigationDestination(for: ChatRoute.self) { route in
-                ChatConversationView(route: route, center: center, shot: shot)
+                Self.chatScreen(route) { ChatConversationView(route: $0, center: center, shot: shot) }
             }
         }
+    }
+
+    /// One screen per chat (#3457): a push for another chat replaces the open one's route at the same depth, where
+    /// SwiftUI would keep the open screen's state (its conversation model) and show that chat under the new route. A
+    /// route of the same chat with another search hit keeps the screen and its place; the hit reaches the feed as
+    /// `focusMessageID`.
+    static func chatScreen<Screen: View>(_ route: ChatRoute, @ViewBuilder _ screen: (ChatRoute) -> Screen) -> some View {
+        screen(route).id(route.id)
     }
 
     private func inputs(now: Date) -> ChatsGateInputs {
@@ -335,11 +343,13 @@ extension ChatsGateInputs {
             )
         }
         let session = env.activeSession
-        return Self(
+        var inputs = Self(
             replica: env.workbenchReplica.snapshot, deviceID: env.linkedDevice?.deviceID, route: session.route,
             refusal: center.refusal, list: snapshot.list, mac: env.macReachability(now: now),
             relayUnreachable: session.relayUnansweredSince != nil
         )
+        inputs.aohHolds = env.aohPair?.contains(session.hubID) == true && env.aohHolds
+        return inputs
     }
 
     /// The live hub's inputs from the Workbench replica: its heartbeat, this phone's grant, or why it did not read.

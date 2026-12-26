@@ -30,7 +30,22 @@ func (g gitCmd) output(ctx context.Context, dir string, args ...string) ([]byte,
 	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
 	out, _, err := g.run.RunGit(ctx, dir, g.bin, args...)
-	return out, err
+	return out, gitFailed(err)
+}
+
+// gitReadError marks an error as a failed run of git, with its own text: the
+// listing of holders is an error on one (holders.go), and not on a file read
+// or a walk out of budget.
+type gitReadError struct{ err error }
+
+func (e *gitReadError) Error() string { return e.err.Error() }
+func (e *gitReadError) Unwrap() error { return e.err }
+
+func gitFailed(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &gitReadError{err: err}
 }
 
 // exitCode runs git in dir and returns its stdout and exit code; an error
@@ -45,7 +60,7 @@ func (g gitCmd) exitCode(ctx context.Context, dir string, args ...string) ([]byt
 	if err == nil {
 		err = fmt.Errorf("git %s: exit %d", strings.Join(args, " "), code)
 	}
-	return nil, code, err
+	return nil, code, gitFailed(err)
 }
 
 // worktree is one entry of `git worktree list --porcelain`.

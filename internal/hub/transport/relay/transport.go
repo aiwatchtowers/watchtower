@@ -115,6 +115,10 @@ type Transport struct {
 	// accountKnown: account is a read the relay answered (false before the
 	// first read and after HUB_NOT_VOUCHED forgot it).
 	accountKnown bool
+	// acctSlot admits one account-state read at a time (see AccountState).
+	acctSlot chan struct{}
+	// accountWaiting, when set (tests), is called right before a read waits for the slot.
+	accountWaiting func()
 	// observe sees every save's result per zone (ObserveSaves; nil = none).
 	observe func(zone string, err error)
 	// own is, per zone, the record seqs the hub's own saves got (ascending,
@@ -134,6 +138,7 @@ var (
 	_ transport.Transport     = (*Transport)(nil)
 	_ transport.SharedMailbox = (*Transport)(nil)
 	_ transport.Alerts        = (*Transport)(nil)
+	_ transport.PeerZones     = (*Transport)(nil)
 )
 
 // New returns a transport over c; Connect starts its live events.
@@ -154,7 +159,7 @@ func New(c *client.Client, o Options) *Transport {
 	}
 	hc.CheckRedirect = checkRedirect
 	return &Transport{
-		c: c, o: o, http: hc, events: make(chan transport.Event, eventBuffer), done: make(chan struct{}),
+		c: c, o: o, http: hc, events: make(chan transport.Event, eventBuffer), done: make(chan struct{}), acctSlot: make(chan struct{}, 1),
 		recordCap: maxRecordBytes, requestBudget: saveRequestBudget,
 	}
 }
@@ -313,6 +318,8 @@ func controlOf(c *relayv1.Control) (transport.Control, bool) {
 		k = transport.SessionExpired
 	case relayv1.ControlKind_CONTROL_KIND_SLOT_ADDED:
 		k = transport.SlotAdded
+	case relayv1.ControlKind_CONTROL_KIND_PUSH_HEALTH_CHANGED:
+		k = transport.PushHealthChanged
 	default:
 		return transport.Control{}, false
 	}
@@ -381,7 +388,20 @@ func (t *Transport) readAccountNow() {
 
 // AccountState reads the hub's account state (the phones holding it in a
 // slot) and keeps it for Vouched and Admitted.
+// One read runs at a time (connect, the background refresh, the paying
+// re-read and the readers sync all come here), the slot held across send and
+// its WebSocket-to-HTTPS retry, so the read that finishes last is the freshest
+// and the cache never goes back to an older answer. A waiter honours ctx.
 func (t *Transport) AccountState(ctx context.Context) (*relayv1.AccountState, error) {
+	if t.accountWaiting != nil {
+		t.accountWaiting()
+	}
+	select {
+	case t.acctSlot <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-t.acctSlot }()
 	resp, err := t.send(ctx, &relayv1.Request{Op: &relayv1.Request_GetAccountState{GetAccountState: &relayv1.GetAccountState{}}})
 	if err != nil {
 		return nil, MapError(err)
@@ -671,16 +691,17 @@ func (t *Transport) Delete(ctx context.Context, zone string, items []transport.D
 		t.rereadZones([]string{zone})
 		return nil, fmt.Errorf("relay: delete: %w", err)
 	}
+	now := relayTime(resp.GetRelayNowMs())
 	out := make([]transport.Outcome, len(items))
 	for i := range out {
-		out[i] = transport.Outcome{Saved: true}
+		out[i] = transport.Outcome{Saved: true, RelayNow: now}
 	}
 	for _, c := range resp.GetDelete().GetConflicts() {
 		i := int(c.GetIndex())
 		if i >= len(out) {
 			return nil, fmt.Errorf("relay: delete: conflict index %d out of range", i)
 		}
-		out[i] = transport.Outcome{Conflict: stored(c.Current)}
+		out[i] = transport.Outcome{Conflict: stored(c.Current), RelayNow: now}
 	}
 	return out, nil
 }
@@ -710,16 +731,27 @@ func (t *Transport) SendAlert(ctx context.Context, phoneRelayID string, p secure
 }
 
 // stored maps a relay record (nil stays nil). ServerAt is the writer's
-// client_modified_at_ms: the relay keeps no server time per record, so a
-// writer's skewed clock skews it.
+// client_modified_at_ms, so a writer's skewed clock skews it; SavedAt is the
+// relay's own server_saved_at_ms (zero for a record saved before the relay
+// kept it).
 func stored(r *relayv1.Record) *transport.Stored {
 	if r == nil {
 		return nil
 	}
 	return &transport.Stored{
 		Zone: r.GetZone(), Name: r.GetName(), Envelope: r.GetEnvelope(), RecordSeq: r.GetRecordSeq(),
-		ServerAt: time.UnixMilli(r.GetClientModifiedAtMs()), AttachmentID: r.GetAttachmentId(),
+		ServerAt: time.UnixMilli(r.GetClientModifiedAtMs()), SavedAt: relayTime(r.GetServerSavedAtMs()),
+		AttachmentID: r.GetAttachmentId(),
 	}
+}
+
+// relayTime is a relay clock reading in Unix ms; 0 (not set) is the zero
+// time.
+func relayTime(ms int64) time.Time {
+	if ms == 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(ms)
 }
 
 // Changes implements transport.Transport: one page after since (Reset when
@@ -737,7 +769,8 @@ func (t *Transport) Changes(ctx context.Context, zone string, since uint64) (tra
 		return transport.Batch{}, fmt.Errorf("relay: changes: %w", err)
 	}
 	page := resp.GetChanges()
-	b := transport.Batch{NewSeq: page.GetNewSeq(), More: page.GetMore(), Deleted: page.GetDeleted(), Reset: since == 0}
+	b := transport.Batch{NewSeq: page.GetNewSeq(), More: page.GetMore(), Deleted: page.GetDeleted(), Reset: since == 0,
+		RelayNow: relayTime(resp.GetRelayNowMs())}
 	for _, r := range page.GetChanged() {
 		if r.GetDeleted() {
 			b.Deleted = append(b.Deleted, r.GetName())
@@ -970,6 +1003,8 @@ func (t *Transport) Download(ctx context.Context, zone, attachmentID, dst string
 }
 
 func isPairZone(zone string) bool { return strings.HasPrefix(zone, transport.PairZone("")) }
+
+func isPeerZone(zone string) bool { return strings.HasPrefix(zone, transport.PeerZone("")) }
 
 // openAsset opens a record's sealed asset file for upload only when it is a
 // regular file under Options.AssetDir, reached without a symlink: the Sealer

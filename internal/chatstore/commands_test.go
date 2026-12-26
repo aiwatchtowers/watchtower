@@ -152,7 +152,7 @@ func TestChatWritesCases(t *testing.T) {
 // chatCommandNames is every chat.* command; the fixture has a case for each.
 var chatCommandNames = []string{
 	"chat.code_question.delete_empty", "chat.context", "chat.delete", "chat.draft.clear", "chat.draft.save",
-	"chat.message.append", "chat.new", "chat.reply.finish", "chat.reviewer_thread", "chat.set_model", "chat.set_title",
+	"chat.message.append", "chat.new", "chat.reply.finish", "chat.reviewer_thread", "chat.select_branch", "chat.set_model", "chat.set_title",
 	"meetings.delete",
 }
 

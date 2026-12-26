@@ -102,6 +102,10 @@ type ownerAskPayload struct {
 	// VerdictOptional is true only on an open review answered by its
 	// questions (asks.VerdictOptional); absent everywhere else.
 	VerdictOptional *bool `json:"verdict_optional,omitempty"`
+	// LineUnknown is true only on an ask still 'answered' whose answer line
+	// may have reached the session unconfirmed (owner_asks.line_unknown);
+	// absent everywhere else.
+	LineUnknown *bool `json:"line_unknown,omitempty"`
 }
 
 type askRow struct {
@@ -110,6 +114,7 @@ type askRow struct {
 	kind, status, withdrawnReason, title, summary, changes string
 	payload, docPath, docSnapshot, answer, docType         string
 	createdAt, answeredAt, deliveredAt                     string
+	lineUnknown                                            bool
 }
 
 func (s *ownerAskSource) Items(ctx context.Context) ([]slices.Item, error) {
@@ -140,7 +145,7 @@ func (s *ownerAskSource) items(ctx context.Context, tx *sql.Tx) ([]slices.Item, 
 	err = scanRows(ctx, tx, `
 SELECT id, project_id, session_id, target_id, previous_ask_id, kind, status, withdrawn_reason,
        title, summary, changes, payload, doc_path, doc_snapshot, answer, created_at, answered_at, delivered_at,
-       doc_type
+       doc_type, line_unknown
 FROM (
     SELECT a.*, ROW_NUMBER() OVER (
         PARTITION BY a.project_id, a.status = 'open'
@@ -155,7 +160,7 @@ ORDER BY id`, []any{sqliteDate(stamp.Add(-askClosedWindow)), askMaxClosedPerWork
 			var r askRow
 			if err := rows.Scan(&r.id, &r.project, &r.session, &r.target, &r.previous, &r.kind, &r.status,
 				&r.withdrawnReason, &r.title, &r.summary, &r.changes, &r.payload, &r.docPath, &r.docSnapshot,
-				&r.answer, &r.createdAt, &r.answeredAt, &r.deliveredAt, &r.docType); err != nil {
+				&r.answer, &r.createdAt, &r.answeredAt, &r.deliveredAt, &r.docType, &r.lineUnknown); err != nil {
 				return err
 			}
 			all = append(all, r)
@@ -216,6 +221,10 @@ func askPayload(r askRow, workbenchName string, review *askSpecReview) ownerAskP
 	}
 	if !isOpen {
 		p.Answer, _ = storedJSON(r.answer, record, "answer")
+	}
+	if r.status == "answered" && r.lineUnknown {
+		unknown := true
+		p.LineUnknown = &unknown
 	}
 	// Without the payload the phone offers only "Open the ask on the Mac".
 	if payload != nil && r.kind == "question" {

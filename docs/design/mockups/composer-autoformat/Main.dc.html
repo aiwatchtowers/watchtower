@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Автоформат в поле чата — Mac</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+.f{display:flex;align-items:flex-end;gap:10px;background:#fff;border:1px solid #e3e3e6;border-radius:12px;padding:10px 10px 10px 12px;font:14px/20px -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;color:#1d1d1f}
+.t{flex:1;white-space:pre-wrap;min-width:0}
+.pill{color:#1a6fd8;background:rgba(26,111,216,.10);border:1px solid rgba(26,111,216,.28);border-radius:4px;padding:0 3px;cursor:pointer}
+.send{width:26px;height:26px;border-radius:13px;background:#1a7cf0;flex:none;display:flex;align-items:center;justify-content:center}
+.route{font:12px -apple-system,system-ui,sans-serif;color:#3a3a3c;margin:6px 0 0 34px}
+.pop{background:#fff;border:1px solid #d9d9de;border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.14);padding:12px;font:13px/18px -apple-system,system-ui,sans-serif;color:#1d1d1f}
+.btn{font:13px -apple-system,system-ui,sans-serif;border:1px solid #cfcfd4;background:#fff;border-radius:6px;padding:4px 10px;color:#1d1d1f}
+.btn.p{background:#1a7cf0;border-color:#1a7cf0;color:#fff}
+.cap{font:13px/19px -apple-system,system-ui,sans-serif;color:#48484a;margin:0}
+h2{font:600 15px -apple-system,system-ui,sans-serif;margin:0 0 10px;color:#1d1d1f}
+code{font:12px ui-monospace,Menlo,monospace}
+</style>
+</helmet>
+<div style="width:1240px;box-sizing:border-box;padding:40px;background:#f5f5f7;font-family:-apple-system,system-ui,sans-serif;display:flex;flex-direction:column;gap:28px">
+<div>
+<h1 style="margin:0;font-size:26px;color:#1d1d1f">Автоформат в поле ввода чата</h1>
+<p class="cap" style="margin-top:6px">Все чаты Mac и iPhone. Модель получает обычный текст: токены раскрываются при отправке. Подход A (ask #2363), клик по чипсе = поповер + «Развернуть» (ask #2362), Enter как в Slack (ask #2373).</p>
+</div>
+
+<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px">
+
+<section style="background:#fff0;display:flex;flex-direction:column;gap:10px">
+<h2>1. Списки</h2>
+<div>
+<div class="f">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#8e8e93" stroke-width="2" aria-hidden="true"><path d="M21 11l-8.5 8.5a5 5 0 01-7-7L14 4a3.5 3.5 0 015 5l-8.5 8.5a2 2 0 01-3-3L15 7"/></svg>
+<div class="t">Что поправить перед релизом:
+- перенести миграцию 00210
+- обновить гайд по композеру
+  - скрин для iPhone
+- <span style="border-left:1.5px solid #1a7cf0">&#8203;</span></div>
+<div class="send"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></div>
+</div>
+<div class="route">Preferred + reserve · Auto ⌄</div>
+</div>
+<p class="cap"><b>⇧Enter</b> в пункте списка добавляет следующий (<code>- </code>, <code>* </code>, <code>1. </code> → <code>2. </code>, <code>[ ] </code>). <b>⇧Enter</b> на пустом пункте убирает маркер. <b>Tab / ⇧Tab</b> меняют вложенность. <b>Enter</b> всегда отправляет. В тексте остаётся обычный markdown.</p>
+</section>
+
+<section style="display:flex;flex-direction:column;gap:10px">
+<h2>2. Длинная ссылка → чипса</h2>
+<div class="f" style="opacity:.55">
+<div class="t" style="padding-left:26px">Глянь <span style="word-break:break-all">https://github.com/acme/watchtower/pull/1169/files#diff-3f2a9c41b7e0d5a8c6e2f1b4a7d9c0e3f5a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5</span> там гонка</div>
+<div class="send" style="opacity:.6"></div>
+</div>
+<p class="cap" style="text-align:center;margin:-2px 0">↓ вставка</p>
+<div style="position:relative">
+<div class="f">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#8e8e93" stroke-width="2" aria-hidden="true"><path d="M21 11l-8.5 8.5a5 5 0 01-7-7L14 4a3.5 3.5 0 015 5l-8.5 8.5a2 2 0 01-3-3L15 7"/></svg>
+<div class="t">Глянь <span class="pill">[Link #1: github.com › pull/1169]</span> там гонка</div>
+<div class="send"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></div>
+</div>
+<div class="pop" style="position:absolute;left:70px;top:48px;width:400px">
+<div style="color:#6e6e73;font-size:12px">Наведение: полный адрес</div>
+<div style="word-break:break-all;margin:4px 0 10px"><code>https://github.com/acme/watchtower/pull/1169/files#diff-3f2a9c41…</code></div>
+<div style="display:flex;gap:8px"><button class="btn">Open</button><button class="btn">Expand to text</button><button class="btn">Remove</button></div>
+</div>
+</div>
+<p class="cap" style="margin-top:140px">Чипсой становится вставка, в которой только один URL длиннее 40 символов. Набранный руками URL остаётся текстом. Подпись: хост и последний значимый кусок пути.</p>
+</section>
+
+<section style="display:flex;flex-direction:column;gap:10px">
+<h2>3. Большая вставка (логи) → чипса</h2>
+<div style="position:relative">
+<div class="f">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#8e8e93" stroke-width="2" aria-hidden="true"><path d="M21 11l-8.5 8.5a5 5 0 01-7-7L14 4a3.5 3.5 0 015 5l-8.5 8.5a2 2 0 01-3-3L15 7"/></svg>
+<div class="t">Почему падает импорт? <span class="pill" style="background:rgba(26,111,216,.2)">[Pasted text #2 +240 lines]</span> вот лог</div>
+<div class="send"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></div>
+</div>
+<div class="pop" style="position:absolute;left:150px;top:48px;width:420px">
+<div style="display:flex;justify-content:space-between;color:#6e6e73;font-size:12px"><span>Pasted text #2</span><span>240 lines · 18 430 characters</span></div>
+<pre style="margin:6px 0 10px;max-height:118px;overflow:hidden;background:#f5f5f7;border-radius:6px;padding:8px;font:11px/16px ui-monospace,Menlo,monospace;color:#3a3a3c">2026-12-12T13:02:11Z INFO import: reading export.csv
+2026-12-12T13:02:11Z WARN import: row 17: schema mismatch
+2026-12-12T13:02:12Z ERROR import: row 18: column "owner" missing
+2026-12-12T13:02:12Z ERROR import: aborting after 3 refused rows
+…</pre>
+<div style="display:flex;gap:8px"><button class="btn p">Expand to text</button><button class="btn">Copy</button><button class="btn">Remove</button></div>
+</div>
+</div>
+<p class="cap" style="margin-top:230px">Как в Workchat сейчас: вставка от <code>PasteClassifier.longTextThreshold</code> символов становится токеном. Один Backspace стирает токен целиком. Клик открывает поповер, «Expand to text» вставляет текст на место токена. Плашка «Long paste → Attach as File» больше не показывается.</p>
+</section>
+
+<section style="display:flex;flex-direction:column;gap:10px">
+<h2>4. Не влезает в лимит сообщения</h2>
+<div>
+<p style="margin:0 0 6px 12px;font:12px -apple-system,system-ui,sans-serif;color:#b3261e">Message is 48 210 characters, the limit is 32 000. <a href="#" style="color:#1a6fd8">Attach Pasted text #2 as a file</a></p>
+<div class="f">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#8e8e93" stroke-width="2" aria-hidden="true"><path d="M21 11l-8.5 8.5a5 5 0 01-7-7L14 4a3.5 3.5 0 015 5l-8.5 8.5a2 2 0 01-3-3L15 7"/></svg>
+<div class="t">Разбери дамп <span class="pill">[Pasted text #2 +2 104 lines]</span></div>
+<div class="send" style="background:#c7c7cc"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></div>
+</div>
+<div class="route">Preferred + reserve · Auto ⌄</div>
+</div>
+<p class="cap">Лимит считается по раскрытому тексту (32 000, <code>ChatLimits</code>). Пока он превышен, Send выключен. Ссылка в строке над полем превращает самую большую вставку в файл-вложение. В чатах без вложений (Workchat, где строка уходит в терминал) остаётся только строка про лимит.</p>
+</section>
+
+</div>
+
+<section style="display:flex;flex-direction:column;gap:8px">
+<h2>Где включено</h2>
+<p class="cap">Везде, где стоит общий <code>ChatComposerField</code>: главный чат, панель помощи ⌘/, встроенные чаты (Inbox, таргет, автоматизации), Inbox Tune, тред spec review, создание таргета, Workchat и iPhone. Картинки-токены <code>[Image #N]</code> остаются только в Workchat, в AI-чатах картинка по-прежнему чипса-вложение над полем.</p>
+</section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1240,"height":1180}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

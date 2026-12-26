@@ -47,8 +47,9 @@ const (
 // mechanical cut proposal (no model call) when a slot is free; a pre-v2 row
 // is never cut. judged counts the works / no_effect / not_measured verdicts,
 // cuts the proposals written. Nothing
-// is judged until RemeasureMixedBaselines is done (tried again first here), so
-// no verdict compares one agent's value with a baseline of every agent's.
+// is judged until RemeasureMixedBaselines and RemeasureMeasuredRates are done
+// (tried again first here), so no verdict compares one agent's value with a
+// baseline of every agent's, nor a rate with one over other sessions.
 func Judge(d *db.DB, al *agentlogdb.DB, now time.Time) (judged, cuts int, err error) {
 	if err := judgeReady(d, al); err != nil {
 		return 0, 0, err
@@ -57,9 +58,9 @@ func Judge(d *db.DB, al *agentlogdb.DB, now time.Time) (judged, cuts int, err er
 	return judge(d, al, home, now, nil)
 }
 
-// errBaselinesPending skips a judge pass while the per-agent re-measure of
-// the baselines waits for agentlog.db's move out of watchtower.db.
-var errBaselinesPending = errors.New("baselines not yet re-measured per agent (agent analytics still moving); judging skipped")
+// errBaselinesPending skips a judge pass while a one-time re-measure of the
+// baselines waits for agentlog.db's move out of watchtower.db.
+var errBaselinesPending = errors.New("baselines not yet re-measured (agent analytics still moving); judging skipped")
 
 func judgeReady(d *db.DB, al *agentlogdb.DB) error {
 	if _, err := RemeasureMixedBaselines(d, al); err != nil {
@@ -67,6 +68,18 @@ func judgeReady(d *db.DB, al *agentlogdb.DB) error {
 	}
 	done, err := d.CoachBaselinesPerAgentDone()
 	if err != nil {
+		return err
+	}
+	if !done {
+		return errBaselinesPending
+	}
+	if al == nil {
+		return nil // no agent log: every rate is not measured, no verdict to protect
+	}
+	if _, err := RemeasureMeasuredRates(d, al); err != nil {
+		return fmt.Errorf("re-measuring signal baselines: %w", err)
+	}
+	if done, err = d.CoachBaselinesMeasuredDone(); err != nil {
 		return err
 	}
 	if !done {
@@ -219,13 +232,17 @@ func writeCut(d *db.DB, al *agentlogdb.DB, home string, p db.CoachProposal, afte
 			return false, nil
 		}
 	}
-	cur, err := (&Applier{DB: d, AgentLog: al, Home: home, CodexHome: CodexHomeFromEnv()}).readCurrent(p)
+	cur, err := (&Applier{DB: d, AgentLog: al, Home: home, CodexHome: CodexHomeFromEnv(), Getenv: os.Getenv,
+		// This process's environment, as for the line above.
+		LoginEnv: func() map[string]string { return nil }}).readCurrent(p)
 	if err != nil {
 		// A destination the coach cannot read safely is not cut.
 		if errors.Is(err, errNotSupported) || errors.Is(err, errClaudeMDNotRegular) ||
 			errors.Is(err, errClaudeMDTooBig) || errors.Is(err, errUnsafeFile) ||
 			errors.Is(err, errSkillNotFound) || errors.Is(err, errBadSkillName) || errors.Is(err, errPackSkill) ||
-			errors.Is(err, errCodexRulesMissing) || errors.Is(err, errCodexSkillTwice) {
+			errors.Is(err, errCodexRulesMissing) || errors.Is(err, errCodexSkillTwice) ||
+			errors.Is(err, errSkillInTwoFolders) || errors.Is(err, errSkillFolderUnreadable) ||
+			errors.Is(err, errInstructionsFolderMissing) || errors.Is(err, errFolderUnknown) {
 			return false, nil
 		}
 		return false, err
@@ -247,7 +264,7 @@ func writeCut(d *db.DB, al *agentlogdb.DB, home string, p db.CoachProposal, afte
 		kind = "replace"
 	}
 	id, err := d.InsertCoachProposal(db.CoachProposal{
-		Fingerprint: fp, Kind: kind, Destination: key.dest, WorkbenchID: key.wb, PromptID: key.prompt, Skill: key.skill,
+		Fingerprint: fp, Kind: kind, Destination: p.Destination, WorkbenchID: key.wb, PromptID: key.prompt, Skill: key.skill,
 		// A cut is a mechanical removal no signal measures: judged
 		// not_measured, never cut in turn.
 		Title: cutTitle(p.Title), Why: cutWhy(p, after), Metric: p.Metric, Signal: agentreport.SignalNone,
@@ -258,7 +275,7 @@ func writeCut(d *db.DB, al *agentlogdb.DB, home string, p db.CoachProposal, afte
 
 // IsRepoDestination reports a workbench repository file destination (the
 // five of spec §4.3a).
-func IsRepoDestination(dest string) bool { return repoDestinations[dest] }
+func IsRepoDestination(dest string) bool { return isRepoDest(dest) }
 
 // withoutEdit is cur with p's edit undone: for an owner text the added part
 // (where it still appears exactly once) is replaced by what the edit removed,

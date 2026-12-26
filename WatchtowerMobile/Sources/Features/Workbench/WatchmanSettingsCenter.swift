@@ -23,7 +23,7 @@ final class WatchmanSettingsCenter {
     private let outbox: ActionOutbox
     private let now: @Sendable () -> Date
     private let sleep: @Sendable (Duration) async throws -> Void
-    private var models: [Int64: WatchmanSettingsModel] = [:]
+    private(set) var models: [Int64: WatchmanSettingsModel] = [:]
     private var rows: [PendingAction] = []
     private var observation: ResilientObservation?
 

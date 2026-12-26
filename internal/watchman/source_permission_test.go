@@ -129,3 +129,18 @@ func TestPermissionSource_ClippedSummaryParks(t *testing.T) {
 	require.NotNil(t, ps[0].Parked)
 	require.True(t, *ps[0].Parked, "the clipped tail may be what parks it")
 }
+
+// The owner's yes to the guard's stop answers the agent's own prompt too: he
+// gave it once, and not at the prompt.
+func TestPermissionSource_SkipsAPromptHisPassAnswered(t *testing.T) {
+	d := openSourceDB(t)
+	s := seedSession(t, d, 1, nil)
+	at := srcT0
+	id := seedPermission(t, d, s, 1, "Bash", "gh release create v1", "allowed", &at)
+	_, err := d.Exec(`UPDATE permission_requests SET decided_by = ? WHERE id = ?`, db.PermissionByOwnersPass, id)
+	require.NoError(t, err)
+
+	ps, _, _, err := (&permissionSource{}).Next(context.Background(), d, 1, "", 10)
+	require.NoError(t, err)
+	require.Empty(t, ps)
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"strconv"
@@ -19,6 +20,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionstart"
@@ -35,7 +37,9 @@ var workbenchSessionCmd = &cobra.Command{
 		"a failure with its reason. --folder starts it in another folder of the workbench (id, name or path;\n" +
 		"default the home folder) and --parent records the session it is a sub-session of. stop is the host's Stop request (the exit carries requested: no\n" +
 		"worktree cleanup); stopped: true means the session is not running any more (also when it was\n" +
-		"not). Inside an agent's terminal session only that session's workbench may be started or stopped.",
+		"not). resume reopens a stopped session with its conversation (a live one is left as is); it is\n" +
+		"refused under an AI agent. Inside an agent's terminal session only that session's workbench may be\n" +
+		"started or stopped.",
 }
 
 var (
@@ -173,7 +177,7 @@ func init() {
 	start := &cobra.Command{Use: "start", Short: "Start an agent session", Args: cobra.NoArgs, RunE: runWorkbenchSessionStart}
 	start.Flags().Int64Var(&sessionFlagWorkbench, workbenchFlag, 0, "workbench id")
 	start.Flags().Int64Var(&sessionFlagTarget, "target", 0, "the target the session works on (optional)")
-	start.Flags().StringVar(&sessionFlagAgent, "agent", "", "claude or codex (default: workbench.default_agent)")
+	start.Flags().StringVar(&sessionFlagAgent, "agent", "", agentkind.LaunchChoices("or")+" (default: workbench.default_agent)")
 	start.Flags().StringVar(&sessionFlagPlace, "place", "auto", "folder, worktree or auto")
 	start.Flags().StringVar(&sessionFlagTitle, "title", "", "the session's title (default: the target's text, else New session · HH:MM)")
 	start.Flags().Int64Var(&sessionFlagAutomationRun, "automation-run", 0, "the automation run whose session() step starts it")
@@ -190,7 +194,10 @@ func init() {
 	workbenchSessionCmd.AddCommand(finish)
 	stop := &cobra.Command{Use: "stop", Short: "Stop a session (the host's Stop request)", Args: cobra.NoArgs, RunE: runWorkbenchSessionStop}
 	stop.Flags().Int64Var(&sessionFlagSession, "session", 0, "terminal session id")
-	for _, c := range []*cobra.Command{start, stop} {
+	resume := &cobra.Command{Use: "resume", Short: "Resume a stopped session with its conversation (an agent wake's path)",
+		Args: cobra.NoArgs, RunE: runWorkbenchSessionResume}
+	resume.Flags().Int64Var(&sessionFlagSession, "session", 0, "terminal session id")
+	for _, c := range []*cobra.Command{start, stop, resume} {
 		c.Flags().BoolVar(&sessionFlagJSON, "json", false, "output JSON")
 		workbenchSessionCmd.AddCommand(c)
 	}
@@ -256,6 +263,13 @@ func runWorkbenchSessionStart(cmd *cobra.Command, _ []string) error {
 			return sessionStartRefused(cmd, err)
 		}
 		r.FolderID = f.ID
+	}
+	// A start asked for from inside a session Watchman is armed on is
+	// Watchman's (an agent nothing guards is refused).
+	if armed, err := callerWatchmanArmed(database); err != nil {
+		return err
+	} else if armed {
+		ctx = sessionstart.WithWatchmanStart(ctx)
 	}
 	d := sessionStartDeps(cfg, database)
 	res, err := sessionstart.Begin(ctx, d, r)
@@ -384,6 +398,42 @@ func runWorkbenchSessionStop(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
+type sessionResumeOutput struct {
+	SessionID int64 `json:"session_id"`
+	Resumed   bool  `json:"resumed"`
+}
+
+// runWorkbenchSessionResume reopens a session with its stored conversation
+// through the port's Resume, the deliverer's wake path (spec 2026-12-13
+// §4.4): a live run is answered as is. Refused under an AI agent — an agent
+// reaches a stopped session by a message, within the wake limits.
+func runWorkbenchSessionResume(cmd *cobra.Command, _ []string) error {
+	if err := refuseUnderAgent("resume a session"); err != nil {
+		return err
+	}
+	if sessionFlagSession <= 0 {
+		return usageError("--session: a positive terminal session id is required")
+	}
+	cfg, database, err := openJiraCmdDB()
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	d := sessionStartDeps(cfg, database)
+	d.LaunchWatch = finishLaunchWatch
+	port := sessionstart.NewPort(d, nil)
+	defer func() { _ = port.Close() }()
+	if err := port.Resume(cmdContext(cmd), sessionFlagSession); err != nil {
+		return err //nolint:wrapcheck // Resume names the session
+	}
+	out := sessionResumeOutput{SessionID: sessionFlagSession, Resumed: true}
+	if sessionFlagJSON {
+		return writeJSON(cmd.OutOrStdout(), out)
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "session %d resumed\n", out.SessionID)
+	return nil
+}
+
 // checkSessionCaller confines a caller under an agent marker to its own
 // workbench, as `workbench cleanup` confines one to its session: inside a
 // terminal session ($WATCHTOWER_TERMINAL_SESSION_ID) only that session's
@@ -414,24 +464,44 @@ func checkSessionCaller(database *db.DB, workbench int64) error {
 	return nil
 }
 
+// callerWatchmanArmed reports whether the terminal session this command runs
+// in (WATCHTOWER_TERMINAL_SESSION_ID) is one Watchman is armed on.
+func callerWatchmanArmed(database *db.DB) (bool, error) {
+	caller, err := envTerminalSession(os.LookupEnv)
+	if err != nil || caller == 0 {
+		return false, err
+	}
+	armed, err := database.WatchmanSessionArmed(caller)
+	if err != nil {
+		return false, fmt.Errorf("reading the calling session: %w", err)
+	}
+	return armed, nil
+}
+
 // sessionStartDeps is what a session start runs against in this process —
 // the CLI's and the Go hub's: the database and its file (the host scope),
 // the host socket (WATCHTOWER_SESSION_HOST_SOCKET or the shared one), this
 // binary for starting a host, and the seams only cmd has: codex's
-// launch-args, the worktree integration, the default agent.
+// launch-args, the per-session launch's host, the worktree integration, the
+// default agent.
 func sessionStartDeps(cfg *config.Config, database *db.DB) sessionstart.Deps {
 	d := sessionstart.Deps{DB: database, DBPath: cfg.DBPath(), Shell: workbenchSessionShell}
 	if bin, err := workbenchExecutable(); err == nil {
 		d.CLIPath = bin
 	}
 	d.DefaultAgent = func() agentkind.Kind { return agentkind.Kind(cfg.Workbench.DefaultAgent) }
-	d.CodexArgs = func(_ context.Context, workbenchID int64) (devpack.LaunchArgs, error) {
+	d.LaunchArgs = func(_ context.Context, agent agentkind.Kind, workbenchID int64) (devpack.LaunchArgs, error) {
 		bin, err := workbenchExecutable()
 		if err != nil {
 			return devpack.LaunchArgs{}, fmt.Errorf("determining the watchtower binary path: %w", err)
 		}
-		return codex.CodexLaunchArgs(cfg, bin, workbenchID, codexFindBinary) //nolint:wrapcheck // devpack's own errors (ErrCodexNotFound) are matched
+		overrides := map[harness.ID]harness.Override{codex.ID: {Binary: codexFindBinary}}
+		maps.Copy(overrides, launchArgsOverrides)
+		return cliLaunchArgs(harness.ID(agent), harness.Env{Config: cfg, Overrides: overrides}, bin, workbenchID)
 	}
+	d.LoginEnv = loginShellEnv
+	d.Brief = launchBrief(cfg)
+	d.LaunchHost = func() (sessionstart.LaunchHost, error) { return sessionLaunchHost(cfg) }
 	d.Integrate = installWorktreeIntegration
 	d.InstallFiles = installWorktreeFiles
 	d.PrepareSpare = func(workbenchID int64) { requestSpare(cfg.DBPath(), workbenchID, cfg.ActiveWorkspace) }

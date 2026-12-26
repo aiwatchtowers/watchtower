@@ -34,6 +34,8 @@ enum DesktopProcessLaunchSites {
             launch: .noModel, reason: "sync --users-only: the roster fetch, no model"),
         "WatchtowerCore/Services/ProcessCompactionCLI.swift": Site(
             launch: .noModel, reason: "db compact --check/--if-due at launch"),
+        "WatchtowerCore/Services/ProcessEncryptionCLI.swift": Site(
+            launch: .noModel, reason: "db encrypt --check/--if-due at launch and --restore-plaintext from the key screen"),
         "WatchtowerCore/Services/AIModelCatalog.swift": Site(
             launch: .noModel, reason: "ai models --json: the model list, no model call"),
         "WatchtowerCore/Services/JiraBoardSyncManager.swift": Site(

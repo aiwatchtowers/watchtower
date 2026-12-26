@@ -516,3 +516,14 @@ func TestControlProto_OtherControlRequestGetsAnErrorAnswer(t *testing.T) {
 	assert.Equal(t, map[string]string{"subtype": "error", "request_id": "r9",
 		"error": "unsupported control request hook_callback"}, got.Response)
 }
+
+// A helper's request carries its agent; the policy never sees it.
+func TestControlProto_AgentIDIsNotThePolicys(t *testing.T) {
+	own, ok := parseControlRequest([]byte(gmailSend("r1", "tu1")))
+	require.True(t, ok)
+	assert.Empty(t, own.AgentID)
+	helpers, ok := parseControlRequest([]byte(byAgent(gmailSend("r1", "tu1"), "agent-1")))
+	require.True(t, ok)
+	assert.Equal(t, "agent-1", helpers.AgentID)
+	assert.Equal(t, own.policyCall(), helpers.policyCall())
+}

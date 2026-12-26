@@ -1,0 +1,10 @@
+# Playwright injected script in the isolated world: aria snapshot + aria-ref clicks
+{"cmd":"navigate","url":"https://the-internet.herokuapp.com/login"}
+{"cmd":"snapshot"}
+{"cmd":"eval","js":"const s = __pw.ariaSnapshot(document.body, {mode: 'ai'}); const m = s.match(/textbox \"Username\" \\[ref=(e\\d+)\\]/); const p = s.match(/textbox \"Password\" \\[ref=(e\\d+)\\]/); const b = s.match(/button \"Login\" \\[ref=(e\\d+)\\]/); return [m && m[1], p && p[1], b && b[1]];"}
+{"cmd":"navigate","url":"https://github.com/microsoft/playwright"}
+{"cmd":"snapshot"}
+{"cmd":"navigate","url":"https://en.wikipedia.org/wiki/Web_browser"}
+{"cmd":"snapshot"}
+{"cmd":"navigate","url":"https://en.wikipedia.org/wiki/List_of_countries_and_dependencies_by_population"}
+{"cmd":"snapshot"}

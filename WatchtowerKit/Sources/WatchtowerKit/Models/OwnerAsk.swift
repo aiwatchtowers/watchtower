@@ -132,6 +132,11 @@ public struct OwnerAsk: SliceMirror, Identifiable {
     /// true while `payloadClipped` is set and `payload` is nil: do not assume
     /// the questions are present.
     public let verdictOptional: Bool? // swiftlint:disable:this discouraged_optional_boolean
+    /// `line_unknown`: true on an `answered` ask whose line went through the
+    /// session's own channel, which did not confirm it — it may not have
+    /// reached the session and is not sent again. Absent otherwise, and
+    /// from an older Mac's slice.
+    public let lineUnknown: Bool? // swiftlint:disable:this discouraged_optional_boolean
 
     // convertFromSnakeCase maps "*_id" -> "*Id" (lowercase d).
     enum CodingKeys: String, CodingKey {
@@ -144,7 +149,7 @@ public struct OwnerAsk: SliceMirror, Identifiable {
         case previousAskID = "previousAskId"
         case createdAt, answeredAt, deliveredAt, title, titleClipped, summary, summaryClipped, changes, changesClipped
         case payload, payloadClipped, docPath, docPathClipped, docSnapshot, docClipped, docBytes, answer, quick, specReview
-        case verdictOptional
+        case verdictOptional, lineUnknown
     }
 
     public init(from decoder: Decoder) throws {
@@ -180,6 +185,7 @@ public struct OwnerAsk: SliceMirror, Identifiable {
         quick = try c.decodeIfPresent(Quick.self, forKey: .quick)
         specReview = try c.decodeIfPresent(SpecReviewLine.self, forKey: .specReview)
         verdictOptional = try c.decodeIfPresent(Bool.self, forKey: .verdictOptional)
+        lineUnknown = try c.decodeIfPresent(Bool.self, forKey: .lineUnknown)
     }
 }
 

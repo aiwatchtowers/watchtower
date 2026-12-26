@@ -20,7 +20,9 @@ public struct ChatPartRegistry {
             (try? part.decodePayload(ChatSourcesPayload.self)).map { AnyView(SourcesPartView(payload: $0, context: context)) }
         }),
         ChatPartKind.artifact: (ArtifactPartView.self, { part, context in
-            ChatMessageParts.draft(part).map { AnyView(ArtifactPartView(draft: $0, context: context)) }
+            ChatMessageParts.draft(part).map {
+                AnyView(ArtifactPartView(draft: $0, liveTextCut: ChatMessageParts.liveTextCut(part), context: context))
+            }
         }),
         ChatPartKind.approval: (ApprovalPartView.self, { part, context in
             (try? part.decodePayload(ChatApprovalPayload.self)).map { AnyView(ApprovalPartView(payload: $0, context: context)) }

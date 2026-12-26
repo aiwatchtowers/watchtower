@@ -101,6 +101,11 @@ final class RelayChatClient: ChatClient {
         let conversation: Int64
         let continuation: AsyncStream<ChatFeedUpdate>.Continuation
         var shown: ChatFeed?
+        /// `shown` came from this phone's own copy: the Mac's record answers the opening also when it is the same.
+        var isHeldCopy = false
+        /// The replica's seq of the record `shown` came from (#3461): the same record put again after the opening has a
+        /// newer one and answers it. Nil when unknown (the phone's own copy, or a replica read that failed).
+        var shownSeq: Int64?
         var gone = false
     }
 
@@ -137,6 +142,14 @@ final class RelayChatClient: ChatClient {
     }
 
     nonisolated var createsConversationOnTurn: Bool { true }
+
+    /// The provisional bubble's stage, from the outbox and the hub's echo (`ChatsCenter.stage(clientKey:)`).
+    func sendStage(clientKey: String) -> ChatSendStage { center?.stage(clientKey: clientKey) ?? .sending }
+
+    /// "Waiting for your Mac…" under a stalled send's bubble.
+    var waitingForHostLine: String? { ChatText.waitingForHub(host) }
+    /// The relay's echo takes a round trip: the bubble shows at once.
+    var provisionalDrawDelay: Duration { .zero }
 
     /// A new chat's screen: it adopts the chat its first turn creates.
     func follow(_ model: ChatConversationModel) {
@@ -221,9 +234,13 @@ final class RelayChatClient: ChatClient {
     private func startFeed(_ id: UUID, _ conversation: Int64, _ continuation: AsyncStream<ChatFeedUpdate>.Continuation) {
         guard ended.remove(id) == nil else { return }
         var watch = FeedWatch(conversation: conversation, continuation: continuation)
-        if let first = snapshot.feeds[conversation]?.feed ?? replicaFeed(conversation) ?? heldFeed(conversation) {
-            continuation.yield(.snapshot(first))
+        let known = snapshot.feeds[conversation].map { (feed: $0.feed, seq: Optional($0.seq)) } ?? replicaFeed(conversation)
+        if let first = known?.feed ?? heldFeed(conversation) {
+            // Each source here was kept before this opening: it judges no search hit (`ChatFeedStore.isKeptCopy`).
+            continuation.yield(.keptCopy(first))
             watch.shown = first
+            watch.isHeldCopy = known == nil
+            watch.shownSeq = known?.seq
         }
         feedWatches[id] = watch
         do {
@@ -280,12 +297,15 @@ final class RelayChatClient: ChatClient {
         requestFeed(conversation)
     }
 
-    /// The replica's `chat_feed` record, read when the center has not delivered it yet.
-    private func replicaFeed(_ conversation: Int64) -> ChatFeed? {
+    /// The replica's `chat_feed` record with its seq, read when the center has not delivered it yet.
+    private func replicaFeed(_ conversation: Int64) -> (feed: ChatFeed, seq: Int64?)? {
         guard let replica else { return nil }
         let name = ChatFeed.recordName(conversationID: conversation)
-        let payload = try? replica.reader.read { db in try replica.payload(forRecordName: name, from: db) }
-        return payload.flatMap { try? ChatFeed.decode(payload: $0) }
+        let read = try? replica.reader.read { db in
+            (try replica.payload(forRecordName: name, from: db), try replica.seq(forRecordName: name, from: db))
+        }
+        guard let payload = read?.0, let feed = try? ChatFeed.decode(payload: payload) else { return nil }
+        return (feed, read?.1)
     }
 
     private func heldFeed(_ conversation: Int64) -> ChatFeed? {
@@ -314,10 +334,13 @@ final class RelayChatClient: ChatClient {
                 watch.gone = true
                 watch.shown = nil
                 watch.continuation.yield(.gone)
-            } else if let feed = snapshot.feeds[watch.conversation]?.feed, feed != watch.shown {
+            } else if let entry = snapshot.feeds[watch.conversation],
+                      entry.feed != watch.shown || watch.isHeldCopy || watch.shownSeq.map({ $0 != entry.seq }) == true {
                 watch.gone = false
-                watch.shown = feed
-                watch.continuation.yield(.snapshot(feed))
+                watch.isHeldCopy = false
+                watch.shown = entry.feed
+                watch.shownSeq = entry.seq
+                watch.continuation.yield(.snapshot(entry.feed))
             }
             feedWatches[id] = watch
         }
@@ -364,12 +387,12 @@ final class RelayChatClient: ChatClient {
         case let .manage(conversationID, manage, title, _):
             return await request(op, ChatManageParams(conversationID: conversationID, op: manage, title: title))
         case let .attach(conversationID, .sealedUpload(upload)):
-            return await attach(upload, conversationID: conversationID)
+            return await sender.attach(upload, conversationID: conversationID)
         case let .entitySearch(query, kinds):
             return await request(op, ChatEntitySearchParams(query: query, kinds: kinds))
         case .skillsList:
             return await request(op, ChatSkillsListParams())
-        case .project, .artifact, .attach(_, .path), .attachDiscard, .shutdown, .warm, .retireSessions:
+        case .project, .artifact, .attach(_, .path), .attachDiscard, .shutdown, .warm, .retireSessions, .chatHelper:
             // Answered by localAnswer; listed so a new operation is a compile error here.
             return unsupported
         }
@@ -393,8 +416,8 @@ final class RelayChatClient: ChatClient {
         case .manage(_, .move, _, _), .manage(_, .archive, _, _), .manage(_, .discard, _, _), .project, .artifact,
              .attach(_, .path), .shutdown:
             return unsupported
-        case .warm, .retireSessions:
-            // The tower's own session pool; the hub carries neither.
+        case .warm, .retireSessions, .chatHelper:
+            // The tower's own session pool, and the helpers only the Mac shows; the hub carries none of them.
             return unsupported
         default:
             return nil
@@ -426,10 +449,8 @@ final class RelayChatClient: ChatClient {
         } else {
             []
         }
-        // A queued message's files restored beside newer pills can pass the cap: refused, the draft kept.
-        if files.filter(\.isImage).count > ComposerAttachment.imageLimit {
-            return .refused(code: "too_many_images", message: ComposerAttachment.imageLimitNotice)
-        }
+        // A queued message's files restored beside newer pills can pass a cap: refused, the draft kept.
+        if let over = ComposerAttachment.overCap(files) { return over }
         let draft = request.draft.map { draft in ChatDraft(text: draft.text, quotes: draft.quoteDrafts) }
         let send = ChatSendCoordinator.Request(
             conversationID: request.conversationID, mode: mode, messageID: request.messageID, text: request.text,
@@ -446,6 +467,9 @@ final class RelayChatClient: ChatClient {
                 userMessageID: started.userMessageID, assistantMessageID: started.assistantMessageID, turnID: started.turnID,
                 conversationID: request.conversationID == 0 ? conversation : nil
             )))
+        case .refused(.attachmentMissing, _):
+            center?.drafts.dropSent(files, frozenKey: frozenKey)
+            return .refused(code: "attachment_missing", message: TuneChatClient.filesExpiredLine)
         case let .refused(reason, message):
             return Self.refusal(reason, message)
         case .lost:
@@ -461,19 +485,8 @@ final class RelayChatClient: ChatClient {
         }
     }
 
-    private func attach(_ upload: ChatSealedUpload, conversationID: Int64) async -> ChatEcho {
-        let payload = ChatAttachmentUploadPayload(
-            uploadID: upload.uploadID, conversationID: conversationID, name: upload.name, mime: upload.mime, size: upload.size
-        )
-        guard let echo = await sender.upload(payload, file: upload.file) else {
-            return .refused(code: "unreachable", message: ChatSendCoordinator.couldNotSend)
-        }
-        if echo.status == .applied, let id = echo.attachmentID { return .applied(.attachment(id: id)) }
-        return .refused(code: "invalid", message: echo.errorMessage ?? ChatSendCoordinator.couldNotSend)
-    }
-
     /// Asks for a record (a page, a search) and waits for it to reach the replica, for the action's refusal, or for
-    /// the patience.
+    /// the patience: then `no_answer`, since `unreachable` says the phone is offline.
     private func awaitRecord<P: ActionParams>(_ params: P, read: @escaping @MainActor () -> ChatEchoResult?) async -> ChatEcho {
         let actionID: String
         do {
@@ -487,7 +500,7 @@ final class RelayChatClient: ChatClient {
         let timer = Task { [weak self, sleep] in
             do { try await sleep(Self.recordPatience) } catch { return }
             guard let self else { return }
-            self.resolve(id, .refused(code: "unreachable", message: ChatText.noAnswerRetry(self.host)))
+            self.resolve(id, .refused(code: "no_answer", message: ChatText.noAnswerRetry(self.host)))
         }
         let echo = await withCheckedContinuation { continuation in
             recordWaiters[id] = RecordWaiter(actionID: actionID, read: read, continuation: continuation)
@@ -527,7 +540,7 @@ final class RelayChatClient: ChatClient {
         defer { answering.remove(action.id) }
         let fingerprint = Self.fingerprint(status: action.status, error: action.error, dismissedAt: action.dismissedAt)
         let params = ChatActionAnswerParams(actionID: action.id, decision: Self.wire(decision), argsSHA256: digest,
-                                            always: decision == .approveAlways ? true : nil)
+                                            always: decision == .approveAlways ? true : nil, answer: Self.browserAnswer(decision))
         switch await sender.request(params) {
         case .applied:
             break
@@ -544,7 +557,12 @@ final class RelayChatClient: ChatClient {
     /// takes them.
     static func mayAnswer(_ action: ChatAgentAction, _ decision: ChatApprovalDecision, retryDismiss: Bool) -> Bool {
         switch decision {
-        case .approve: action.isPending && action.approveDigest != nil
+        // A browser card never goes as a plain approve: its answer carries the owner's option (#3215).
+        case .approve: action.isPending && action.approveDigest != nil && !action.isBrowserCard
+        // The phone answers a grant card it can read; a sign-in is done on the Mac.
+        case .answer:
+            action.tool == BrowserCardProposal.grantTool && action.isPending && action.approveDigest != nil
+                && BrowserCardProposal(action: action) != nil
         // Only where the card offers a rule: a built-in call whose args reached this phone readable.
         case .approveAlways:
             action.isPending && action.approveDigest != nil && BuiltinCallProposal(action: action)?.alwaysLabel != nil
@@ -554,9 +572,14 @@ final class RelayChatClient: ChatClient {
         }
     }
 
+    /// The option and sites of a browser card's answer; nil (no key on the wire) for every other decision.
+    private static func browserAnswer(_ decision: ChatApprovalDecision) -> BrowserCardAnswer? {
+        if case .answer(let answer) = decision { answer } else { nil }
+    }
+
     static func wire(_ decision: ChatApprovalDecision) -> ChatActionDecision {
         switch decision {
-        case .approve, .approveAlways: .approve
+        case .approve, .approveAlways, .answer: .approve
         case .reject: .reject
         case .retry: .retry
         case .dismiss: .dismiss
@@ -577,7 +600,7 @@ final class RelayChatClient: ChatClient {
         approvalCard(ChatApprovalPayload(id: action.id, tool: action.tool, title: "", argsDisplay: action.argsJSON,
                                          argsSHA256: action.argsSHA256, status: action.status, error: action.error,
                                          turnID: action.turnID, argsComplete: action.argsComplete,
-                                         dismissedAt: action.dismissedAt),
+                                         dismissedAt: action.dismissedAt, interrupted: action.isInterrupted),
                      permissions: permissions, host: host, retryDismiss: retryDismiss)
     }
 
@@ -596,7 +619,8 @@ final class RelayChatClient: ChatClient {
         // The hub's own busy message is shown (ChatUI shows its generic line for "busy").
         case .conversationBusy?: "conversation_busy"
         case .notFound?: "not_found"
-        case .invalidParams?, .attachmentMissing?, .changed?: "invalid"
+        // A file the provider cannot take is a definitive refusal: the text and the pills come back (#3001).
+        case .invalidParams?, .attachmentMissing?, .attachmentUnsupported?, .changed?: "invalid"
         case .deviceNotAllowed?: "forbidden"
         case .notSupported?: "unsupported"
         case nil: "unreachable"

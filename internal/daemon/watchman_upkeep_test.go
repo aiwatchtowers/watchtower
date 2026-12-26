@@ -301,6 +301,33 @@ func TestWatchmanUpkeep_PrunesStallRows(t *testing.T) {
 	assert.Contains(t, logs.String(), "1 stall count(s)")
 }
 
+// An open check of a finished session ends with it; one of a session only
+// taken back waits for it to be handed over again (WATCHMAN-04).
+func TestWatchmanUpkeep_ClosesChecksOfEndedSessions(t *testing.T) {
+	d, database, logs, _ := newUpkeepDaemon(t)
+	d.SetWatchmanAwake((&fakeAwake{}).hold)
+	wb, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	ended := upkeepSession(t, database, wb, t.TempDir())
+	taken := upkeepSession(t, database, wb, t.TempDir())
+	ids := map[int64]int64{}
+	for _, s := range []int64{ended, taken} {
+		ids[s], _, err = database.QueueGuardCheck(db.GuardCall{WorkbenchID: wb, SessionID: s, Key: "k", Text: "make deploy", Question: "q", Limit: "unreadable"}, time.Now())
+		require.NoError(t, err)
+	}
+	_, err = database.Exec(`UPDATE terminal_sessions SET finished_at = '2026-11-18T01:00:00.000Z' WHERE id = ?`, ended)
+	require.NoError(t, err)
+
+	d.phaseWatchmanUpkeep(context.Background())
+	it, err := database.WatchmanItemByID(context.Background(), ids[ended])
+	require.NoError(t, err)
+	assert.Equal(t, []string{"done", "superseded", ""}, []string{it.State, it.Outcome, it.GuardText})
+	it, err = database.WatchmanItemByID(context.Background(), ids[taken])
+	require.NoError(t, err)
+	assert.Equal(t, []string{"queued", "make deploy"}, []string{it.State, it.GuardText})
+	assert.Contains(t, logs.String(), "1 open check(s)")
+}
+
 // The upkeep drops the Undo copies past their 38 s and the criterion events
 // of goals that are gone; a fresh copy and a live goal's events stay.
 func TestUpkeep_PrunesOldTakebacks(t *testing.T) {

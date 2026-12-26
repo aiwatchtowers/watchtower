@@ -6,7 +6,8 @@ import (
 )
 
 // registerMacOps adds the operations only the Mac had before the engine
-// (spec §5.2): the pickers, projects, the artifact panel and attachments.
+// (spec §5.2): the pickers, projects, the artifact panel, attachments
+// and an answer's helpers.
 func (e *Engine) registerMacOps() {
 	e.Register("entity_search", e.opEntitySearch)
 	e.Register("skills_list", e.opSkillsList)
@@ -14,6 +15,7 @@ func (e *Engine) registerMacOps() {
 	e.Register("artifact_manage", e.opArtifactManage)
 	e.Register("attach", e.opAttach)
 	e.Register("attach_discard", e.opAttachDiscard)
+	e.Register("chat_helper", e.opHelper)
 }
 
 func (e *Engine) opEntitySearch(ctx context.Context, params json.RawMessage, _ Client) (any, error) {
@@ -75,15 +77,13 @@ func (e *Engine) opArtifactManage(ctx context.Context, params json.RawMessage, _
 		Version        int              `json:"version"`
 		CommentID      int64            `json:"comment_id"`
 		Comment        *ArtifactComment `json:"comment"`
-		Moved          []int64          `json:"moved"`
-		Lost           []int64          `json:"lost"`
 		Content        string           `json:"content"`
 	}
 	if err := decode(params, &p); err != nil {
 		return nil, err
 	}
 	id, err := e.ManageArtifact(ctx, ArtifactRequest{Op: p.Op, Conversation: p.ConversationID, Key: p.Key, Version: p.Version,
-		CommentID: p.CommentID, Comment: p.Comment, Moved: p.Moved, Lost: p.Lost, Content: p.Content})
+		CommentID: p.CommentID, Comment: p.Comment, Content: p.Content})
 	if err != nil {
 		return nil, err
 	}

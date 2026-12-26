@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
 )
 
 // The owner's text files the coach edits besides ~/.claude/CLAUDE.md: the
@@ -26,6 +27,14 @@ var (
 	errUnsafeFile    = errors.New("is a symlink, not a regular file, too large or not text")
 	errSkillNotFound = errors.New("skill not found")
 	errBadSkillName  = errors.New("not a skill name")
+	// errFolderUnknown stands for a file in a folder that is a guess
+	// (userFile.guessed) which is missing or is not the proposal's: it is
+	// neither read as empty nor created, and says nothing about the proposal.
+	// The process keeps the shell's failed read, so a tuning session, unlike
+	// the card's buttons, has to be started again.
+	errFolderUnknown = errors.New("your login shell, which may name another folder for the agent, did not answer, and " +
+		"the default folder has no such file or a different one; check that the shell starts, then try again " +
+		"(a tuning session has to be started again first)")
 	// errPackSkill refuses a user-skill edit of an installed Watchtower pack
 	// copy: the pack overlay is the way to change a pack skill.
 	errPackSkill = errors.New("is a Watchtower pack skill; change it through the pack overlay")
@@ -46,8 +55,14 @@ func checkSkillName(name string) error {
 // Applier has.
 type Env struct {
 	Home string
+	// Getenv is the environment the harness modules' Coach facets read
+	// (a moved home such as $COPILOT_HOME): os.Getenv in production, nil in
+	// a test that sets none (the developer's own variables never leak in).
+	Getenv func(string) string
 	// CodexHome is Codex's home ($CODEX_HOME); "" = <Home>/.codex.
 	CodexHome string
+	// LoginEnv is Applier.LoginEnv.
+	LoginEnv func() map[string]string
 	// RepoState is Applier.RepoState: no default here, so a nil one refuses
 	// every repository file proposal (never filed unchecked).
 	RepoState func(folder, rel string) (RepoFileState, error)
@@ -56,10 +71,7 @@ type Env struct {
 // CodexHomeFromEnv is $CODEX_HOME when it is an absolute path, else "" (the
 // coach then uses <Home>/.codex, Codex's own default).
 func CodexHomeFromEnv() string {
-	if dir := os.Getenv("CODEX_HOME"); filepath.IsAbs(dir) {
-		return dir
-	}
-	return ""
+	return harness.AbsEnv(os.Getenv, "CODEX_HOME")
 }
 
 func (e Env) codexHome() string {
@@ -284,6 +296,9 @@ type userFile struct {
 	root   string
 	path   string
 	create bool
+	// guessed: the login shell, which may name another folder, did not
+	// answer. Only a file that holds the expected text is taken for the one.
+	guessed bool
 }
 
 // under is the userFile for rel below top, top resolved by resolveTop.
@@ -300,10 +315,16 @@ func userFileOf(e Env, dest, skill string) (userFile, error) {
 	if e.Home == "" {
 		return userFile{}, errors.New("no home folder")
 	}
-	if skillDestinations[dest] {
+	if isSkillDest(dest) {
 		if err := checkSkillName(skill); err != nil {
 			return userFile{}, err
 		}
+	}
+	if class, h, ok := moduleDestOf(dest); ok && (class == moduleSkillUser || class == moduleInstructionsUser) {
+		if c, ok := coachFoldersOf(h); ok {
+			return folderUserFile(e, c, class, skill)
+		}
+		return moduleUserSkillFile(e, h, skill)
 	}
 	rel := filepath.Join("skills", skill, "SKILL.md")
 	switch dest {

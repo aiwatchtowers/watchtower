@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/agentlogdb"
 	"watchtower/internal/db"
 )
@@ -509,6 +510,16 @@ func TestBuildOverview_CodexOnlyEmptyNotError(t *testing.T) {
 	raw, err := json.Marshal(ov)
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), "null")
+}
+
+// The list a refusal and a flag's help show is exactly what ValidAgent takes.
+func TestAgentChoices_NamesEveryRegisteredAgent(t *testing.T) {
+	choices := AgentChoices()
+	for _, name := range append([]string{AgentAll}, agentkind.Names()...) {
+		assert.Contains(t, choices, name)
+		assert.True(t, ValidAgent(name), name)
+	}
+	assert.ErrorContains(t, unknownAgent("gemini"), choices)
 }
 
 func TestBuildOverview_UnknownAgentRefused(t *testing.T) {

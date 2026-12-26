@@ -35,8 +35,9 @@ func NewCreateTrack() *Tool {
 		Description: "Propose a new narrative track to watch a topic over time in the owner's Watchtower " +
 			"tracks list. The owner approves it in the chat before it is created. Use it when the owner asks to " +
 			"keep an eye on or follow something over time.",
-		InputSchema: schema,
-		Access:      AccessWrite,
+		InputSchema:      schema,
+		Access:           AccessWrite,
+		NeedsWriterLease: true,
 		// The reaction path (REACT-02 binds the reacted message), every chat,
 		// where the owner asks for it directly (spec 2026-12-03 §1: one chat
 		// tool set; each call is a proposal the owner approves), and
@@ -116,10 +117,9 @@ func (f trackFilterArgs) describe() []string {
 func NewGetTrackCounts() *Tool {
 	return &Tool{
 		Name: "get_track_counts",
-		Description: "Count tracks without listing them: active and dismissed totals, active tracks grouped by origin " +
-			"(auto/custom), ownership, priority and last-update age (7d/30d/90d/older), plus the 3 most recently " +
-			"updated. Optional filters: origin, updated_before, created_before. Use it to answer \"how many tracks\" " +
-			"and before proposing dismiss_tracks.",
+		Description: "Count tracks without listing them: active and dismissed totals, active ones by origin, ownership, priority and " +
+			"last-update age (7d/30d/90d/older), and the 3 most recently updated. Use it for \"how many tracks\" and before " +
+			"proposing dismiss_tracks.",
 		InputSchema: mustSchema[trackFilterArgs]("get_track_counts"),
 		Access:      AccessRead,
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {

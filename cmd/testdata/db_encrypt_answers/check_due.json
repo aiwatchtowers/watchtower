@@ -1,0 +1,1 @@
+{"due":true,"reason":"plaintext","files":["watchtower.db","agentlog.db"],"db_bytes":1073741824,"wal_bytes":4194304,"free_disk_bytes":107374182400,"needs_disk_bytes":2155872256,"disk_ok":true,"skipped":"","failures":0,"swapped":false,"restore_offered":false}

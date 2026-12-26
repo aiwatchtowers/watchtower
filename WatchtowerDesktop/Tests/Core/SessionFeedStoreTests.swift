@@ -8,10 +8,13 @@ final class SessionFeedStoreTests: XCTestCase {
         private let lock = NSLock()
         private var queue: [Result<String, Error>]
         private(set) var calls: [[String]] = []
+        /// Runs while a read is in flight, before its answer.
+        var during: (@MainActor ([String]) async -> Void)?
 
         init(_ queue: [Result<String, Error>]) { self.queue = queue }
 
         func run(args: [String]) async throws -> Data {
+            await during?(args)
             let next: Result<String, Error> = lock.withLock {
                 calls.append(args)
                 return queue.isEmpty ? .success("{}") : queue.removeFirst()
@@ -21,9 +24,14 @@ final class SessionFeedStoreTests: XCTestCase {
     }
 
     private func payload(
-        cursor: String = "c1", entries: String = "", subagents: String = "", activity: String = "null", before: String? = nil
+        cursor: String = "c1",
+        entries: String = "",
+        subagents: String = "",
+        activity: String = "null",
+        before: String? = nil,
+        replaced: String? = nil
     ) -> String {
-        let beforeKey = before.map { #","before":"\#($0)""# } ?? ""
+        let beforeKey = (before.map { #","before":"\#($0)""# } ?? "") + (replaced.map { #","replaced":["\#($0)"]"# } ?? "")
         return """
         {"session_id":7,"cursor":"\(cursor)","entries":[\(entries)],"subagents":[\(subagents)],
          "activity":\(activity),"skipped":0,"unknown_records":{}\(beforeKey)}
@@ -229,6 +237,238 @@ final class SessionFeedStoreTests: XCTestCase {
         XCTAssertEqual(runner.calls.last?.suffix(2), ["--before", "e90"], "Retry asks for the same page")
         XCTAssertEqual(store.entries.first?.id, "e30")
         XCTAssertNil(store.earlierPageError)
+    }
+
+    // MARK: - A conversation the CLI rebuilt (`replaced`)
+
+    private func ids(_ store: SessionFeedStore) -> [String] { store.entries.map(\.id) }
+
+    /// The log had a hole: the entry only the export has lands in its place, in transcript order, and a later read
+    /// still updates by id.
+    func testReplacedConversationPutsARecoveredEntryInItsPlace() async {
+        let runner = FakeRunner([
+            .success(payload(entries: [entry("e0", "owner"), entry("e2", "agent"), entry("main:feed-error", "event")].joined(separator: ","))),
+            .success(payload(cursor: "c2", entries: entries(0..<4, text: "export"), replaced: "main")),
+            .success(payload(cursor: "c3", entries: entry("e3", "agent", text: "grown") + "," + entry("e4", "agent")))
+        ])
+        let store = SessionFeedStore(sessionID: 7, runner: runner)
+        await store.refresh()
+        await store.refresh()
+        XCTAssertEqual(ids(store), ["e0", "e1", "e2", "e3"], "the notice goes with what it was about")
+        await store.refresh()
+        XCTAssertEqual(ids(store), ["e0", "e1", "e2", "e3", "e4"])
+        XCTAssertEqual(store.entries[3].text, "grown")
+    }
+
+    /// Only the tail is held: the rebuilt chat's older entries stay behind "load earlier", none at the bottom.
+    func testReplacedConversationKeepsOlderEntriesBehindThePage() async {
+        let runner = FakeRunner([
+            .success(payload(entries: entries(90..<150), before: "e90")),
+            .success(payload(cursor: "c2", entries: entries(0..<151), replaced: "main")),
+            .success(payload(entries: entries(30..<90), before: "e30"))
+        ])
+        let store = SessionFeedStore(sessionID: 7, runner: runner)
+        await store.refresh()
+        await store.refresh()
+        XCTAssertEqual(ids(store), (90..<151).map { "e\($0)" })
+        XCTAssertTrue(store.hasEarlierPage)
+        await store.loadEarlierPage()
+        XCTAssertEqual(runner.calls.last?.suffix(2), ["--before", "e90"])
+        XCTAssertEqual(ids(store), (30..<151).map { "e\($0)" })
+    }
+
+    /// The first entry held is gone from the rebuilt chat: the boundary moves to the next one still there, and with
+    /// none left to a page of the newest.
+    func testReplacedConversationMovesThePageBoundary() async {
+        let runner = FakeRunner([
+            .success(payload(entries: entry("gone", "agent") + "," + entries(90..<149), before: "gone")),
+            .success(payload(cursor: "c2", entries: entries(0..<149), replaced: "main")),
+            .success(payload(cursor: "c3", entries: (0..<100).map { entry("n\($0)", "agent") }.joined(separator: ","), replaced: "main")),
+            .success(payload(entries: entry("n39", "agent")))
+        ])
+        let store = SessionFeedStore(sessionID: 7, runner: runner)
+        await store.refresh()
+        await store.refresh()
+        XCTAssertEqual(ids(store), (90..<149).map { "e\($0)" })
+        await store.refresh()
+        XCTAssertEqual(ids(store), (40..<100).map { "n\($0)" })
+        await store.loadEarlierPage()
+        XCTAssertEqual(runner.calls.last?.suffix(2), ["--before", "n40"])
+        XCTAssertFalse(store.hasEarlierPage)
+    }
+
+    /// The row's other conversations and the separators stay where they are.
+    func testReplacedConversationLeavesTheOthers() async {
+        func of(_ conversation: String, _ id: String, _ kind: String = "agent") -> String {
+            entry(id, kind).replacingOccurrences(of: #""conversation":"main""#, with: #""conversation":"\#(conversation)""#)
+        }
+        let runner = FakeRunner([
+            .success(payload(entries: [of("a", "a1"), of("a", "a2"), of("b", "b:sep", "separator"), of("b", "b2")]
+                .joined(separator: ","), before: "a1")),
+            .success(payload(cursor: "c2", entries: [of("b", "b1"), of("b", "b2"), of("c", "c:sep", "separator"), of("c", "c1")]
+                .joined(separator: ","), replaced: "b")),
+            .success(payload(cursor: "c3", entries: of("d", "d1"), replaced: "d"))
+        ])
+        let store = SessionFeedStore(sessionID: 7, runner: runner)
+        await store.refresh()
+        await store.refresh()
+        XCTAssertEqual(ids(store), ["a1", "a2", "b:sep", "b1", "b2", "c:sep", "c1"], "its separator is held: all of it shows")
+        XCTAssertTrue(store.hasEarlierPage)
+        await store.refresh()
+        XCTAssertEqual(ids(store).last, "d1", "one the store has nothing of goes last")
+    }
+
+    /// The page was asked for while the read that replaced the conversation ran: the page before the new first entry
+    /// is read, also when the CLI refuses the old id, which must not end the paging.
+    func testAPageAskedForBeforeAReplacementIsReadAgain() async {
+        for stale: Result<String, Error> in [
+            .success(payload(entries: entries(10..<20), before: "e10")),
+            .failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "no such entry"))
+        ] {
+            let runner = FakeRunner([
+                .success(payload(entries: entry("gone", "agent") + "," + entries(90..<100), before: "gone")),
+                .success(payload(cursor: "c2", entries: entries(0..<100), replaced: "main")),
+                stale,
+                .success(payload(entries: entries(30..<90), before: "e30"))
+            ])
+            let store = SessionFeedStore(sessionID: 7, runner: runner)
+            await store.refresh()
+            // The page is asked for while the poll's read is in flight; two `async let`s start in any order.
+            var page: Task<Int, Never>?
+            runner.during = { args in
+                guard args.contains("--after"), page == nil else { return }
+                page = Task { @MainActor in await store.loadEarlierPage() }
+                while !store.loadingEarlierPage { await Task.yield() }
+            }
+            await store.refresh()
+            _ = await page?.value
+            XCTAssertEqual(runner.calls.filter { $0.contains("--before") }.map(\.last), ["gone", "e90"])
+            XCTAssertEqual(ids(store), (30..<100).map { "e\($0)" })
+            XCTAssertTrue(store.hasEarlierPage)
+            XCTAssertNil(store.earlierPageError)
+        }
+    }
+
+    // MARK: - Who asked for the page that failed
+
+    /// Each pane pages on its own, over the one store: the reader's page stays the reader's.
+    func testAQuietAskNeverSilencesTheReadersPageOnItsWay() async {
+        let (store, gate) = await failingPageStore()
+        store.askEarlierPage(quietly: false)
+        // Its read has not started.
+        store.askEarlierPage(quietly: true)
+        XCTAssertTrue(store.tellsEarlierPageError, "asked, not read yet")
+        let page = Task { await store.loadEarlierPage() }
+        await gate.reached()
+        XCTAssertTrue(store.loadingEarlierPage)
+        // The first quiet pane is gone, another one opens.
+        store.earlierPageAskEnded()
+        store.askEarlierPage(quietly: true)
+        XCTAssertTrue(store.tellsEarlierPageError, "being read")
+        gate.open()
+        _ = await page.value
+        XCTAssertNotNil(store.earlierPageError)
+        XCTAssertTrue(store.tellsEarlierPageError)
+    }
+
+    /// The reader's batch ends at once, as the page is being read for the other pane: the page is still the reader's.
+    func testTheReaderJoinsAPageAskedForQuietly() async {
+        let (store, gate) = await failingPageStore()
+        store.askEarlierPage(quietly: true)
+        XCTAssertFalse(store.tellsEarlierPageError)
+        let page = Task { await store.loadEarlierPage() }
+        await gate.reached()
+        store.askEarlierPage(quietly: false)
+        store.earlierPageAskEnded()
+        store.askEarlierPage(quietly: true)
+        gate.open()
+        _ = await page.value
+        XCTAssertNotNil(store.earlierPageError)
+        XCTAssertTrue(store.tellsEarlierPageError)
+    }
+
+    func testAPageAskedForOnlyQuietlyFailsUntold() async {
+        let (store, gate) = await failingPageStore()
+        gate.open()
+        // The reader's page before it ended well.
+        store.askEarlierPage(quietly: false)
+        store.earlierPageAskEnded()
+        store.askEarlierPage(quietly: true)
+        await store.loadEarlierPage()
+        store.earlierPageAskEnded()
+        XCTAssertNotNil(store.earlierPageError)
+        XCTAssertFalse(store.tellsEarlierPageError)
+    }
+
+    /// The old failure goes in the step that makes the page the reader's, so no bar comes up for it.
+    func testTheReadersAskClearsAnUntoldFailureAtOnce() async {
+        let (store, gate) = await failingPageStore()
+        gate.open()
+        store.askEarlierPage(quietly: true)
+        await store.loadEarlierPage()
+        store.earlierPageAskEnded()
+        XCTAssertNotNil(store.earlierPageError)
+        var barsSeen = 0
+        let changes = store.objectWillChange.sink { if store.tellsEarlierPageError, store.earlierPageError != nil { barsSeen += 1 } }
+        store.askEarlierPage(quietly: false)
+        XCTAssertNil(store.earlierPageError)
+        XCTAssertTrue(store.tellsEarlierPageError)
+        XCTAssertEqual(barsSeen, 0)
+        changes.cancel()
+    }
+
+    /// The feed asks on every measurement: a failure the reader was told of waits for Retry, whoever asks.
+    func testAToldFailureStaysUntilItsRetry() async {
+        let (store, gate) = await failingPageStore()
+        gate.open()
+        store.askEarlierPage(quietly: false)
+        await store.loadEarlierPage()
+        store.earlierPageAskEnded()
+        for quietly in [false, true] {
+            store.askEarlierPage(quietly: quietly)
+            store.earlierPageAskEnded()
+            XCTAssertNotNil(store.earlierPageError, "quietly: \(quietly)")
+            XCTAssertTrue(store.tellsEarlierPageError, "quietly: \(quietly)")
+        }
+    }
+
+    /// Its tail is read; every earlier page fails once the gate opens.
+    private func failingPageStore() async -> (SessionFeedStore, PageGate) {
+        let gate = PageGate(tail: payload(entries: entries(90..<150), before: "e90"))
+        let store = SessionFeedStore(sessionID: 7, runner: gate)
+        await store.refresh()
+        return (store, gate)
+    }
+
+    @MainActor
+    private final class PageGate: CLIRunnerProtocol {
+        private let tail: String
+        private var isOpen = false
+        private var isReached = false
+        private var held: [CheckedContinuation<Void, Never>] = []
+        private var watchers: [CheckedContinuation<Void, Never>] = []
+
+        init(tail: String) { self.tail = tail }
+
+        func run(args: [String]) async throws -> Data {
+            guard args.contains("--before") else { return Data(tail.utf8) }
+            isReached = true
+            watchers.forEach { $0.resume() }
+            watchers = []
+            if !isOpen { await withCheckedContinuation { held.append($0) } }
+            throw CLIRunnerError.nonZeroExit(code: 1, stderr: "boom")
+        }
+
+        /// Returns once the page is being read.
+        func reached() async {
+            if !isReached { await withCheckedContinuation { watchers.append($0) } }
+        }
+
+        func open() {
+            isOpen = true
+            held.forEach { $0.resume() }
+            held = []
+        }
     }
 
     func testFailedPageIsNotRetriedOnEveryMeasure() async {

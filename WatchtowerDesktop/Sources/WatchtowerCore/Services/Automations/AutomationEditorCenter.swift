@@ -162,6 +162,9 @@ package final class AutomationEditorCenter {
     /// The approval hash `keepAuto` was checked under, by draft key.
     @ObservationIgnored private var keepAutoHash: [Int64: String] = [:]
     @ObservationIgnored private let cli: AutomationsCLI
+    /// The Look step's Dry run goes through it: a draft with a start form
+    /// shows the form first (D9).
+    @ObservationIgnored private let launcher: AutomationRunLauncher
     @ObservationIgnored private let grants: @MainActor (Int64) async throws -> [AutomationToolGrant]
     @ObservationIgnored private let refresh: @MainActor (Int64) async -> Void
     @ObservationIgnored private let draftCache: (any DatabaseWriter)?
@@ -184,6 +187,8 @@ package final class AutomationEditorCenter {
     @ObservationIgnored private var prefilled: Set<Int64> = []
     /// The `beginEdit` start text each draft adopted already.
     @ObservationIgnored private var startAdopted: [Int64: String] = [:]
+    /// What each in-flight Dry run started (its form's subject): **Stop** closes that form.
+    @ObservationIgnored private var previewSubjects: [Int64: StartFormSubject] = [:]
     /// The in-flight owner Dry run per key; cancelling it terminates the CLI.
     @ObservationIgnored private var previewTasks: [Int64: Task<Void, Never>] = [:]
     /// Bumped by every press and cancel: only the current press records a result.
@@ -197,7 +202,9 @@ package final class AutomationEditorCenter {
     /// whose `automation_draft_cache` rows a new draft's save removes (the
     /// view model removes them in the app). `sleep` is the debounce's wait,
     /// `now` the clock of a Dry run's result and `fileState` reads a
-    /// proposal's file before its draft is saved (test seams).
+    /// proposal's file before its draft is saved (test seams). `launcher`
+    /// is the app's one start-form gate (nil: one without a panel, which
+    /// refuses a draft with a form).
     package init(
         cli: AutomationsCLI,
         grants: @escaping @MainActor (Int64) async throws -> [AutomationToolGrant],
@@ -206,10 +213,12 @@ package final class AutomationEditorCenter {
         checkDelay: Duration = .milliseconds(500),
         sleep: @escaping (Duration) async -> Void = { try? await Task.sleep(for: $0) },
         now: @escaping () -> Date = Date.init,
-        fileState: @escaping @Sendable (String) -> SaveProposalLink.FileState = SaveProposalLink.fileState(atPath:)
+        fileState: @escaping @Sendable (String) -> SaveProposalLink.FileState = SaveProposalLink.fileState(atPath:),
+        launcher: AutomationRunLauncher? = nil
     ) {
         self.fileState = fileState
         self.cli = cli
+        self.launcher = launcher ?? AutomationRunLauncher(cli: cli, presenter: nil)
         self.grants = grants
         self.refresh = refresh
         self.draftCache = draftCache
@@ -996,41 +1005,100 @@ package final class AutomationEditorCenter {
     }
 
     /// The Look step's **Dry run**: `automations preview` of the draft's
-    /// text as it is now (the pending keystroke flushed). The center owns
-    /// the run, so it and its result outlive the panel and the tab; a press
-    /// while one runs is ignored. The result — or the failure, never an
-    /// empty state — is kept with the text it ran.
+    /// text as it is now (the pending keystroke flushed), after the draft's
+    /// start form when it has one (D9). The center owns the run, so it and
+    /// its result outlive the panel and the tab; a press while one runs is
+    /// ignored. The result — or the failure, never an empty state — is kept
+    /// with the text it ran; a form closed without Run keeps the last one.
+    /// While only the form is up the pane is not running (no Stop): it runs
+    /// once Run sends it. Any start form up (this draft's or another
+    /// automation's) comes forward at the press, before any check (D15).
     package func runPreview(_ key: Int64) {
-        guard let draft = drafts[key], !previewRunning.contains(key) else { return }
+        guard let draft = drafts[key] else { return }
+        if launcher.bringOpenFormForward() { return }
+        guard previewTasks[key] == nil else { return }
         let generation = (previewGenerations[key] ?? 0) + 1
         previewGenerations[key] = generation
         previewRunning.insert(key)
         let target = Self.previewTarget(key, draft.detail)
-        let cli = cli
-        previewTasks[key] = Task { [weak self] in
+        let launcher = launcher
+        let task = Task { [weak self] in
+            // Stopped (or superseded) across an await: start nothing.
+            let current = { @MainActor in !Task.isCancelled && self?.previewGenerations[key] == generation }
             await draft.buffer.flush()
+            guard current() else { return }
             let text = draft.renderedText()
-            let outcome: AutomationLookPreviewModel.Run.Outcome
+            var outcome: AutomationLookPreviewModel.Run.Outcome?
             do {
-                outcome = .result(try await cli.preview(text: text, slug: target.slug,
-                                                        workbench: target.workbench, builtin: target.builtin))
+                guard let subject = try await self?.previewSubject(key, draft: draft, text: text, target: target),
+                      current() else { return }
+                self?.previewSubjects[key] = subject
+                if !subject.inputs.isEmpty { self?.previewRunning.remove(key) }
+                let ran = try await launcher.run(subject) { [weak self] in
+                    guard self?.previewGenerations[key] == generation else { return nil }
+                    self?.previewRunning.insert(key)
+                    return nil
+                }
+                if case let .previewed(result) = ran { outcome = .result(result) }
             } catch {
                 outcome = .failure(Self.message(for: error))
             }
             guard let self, previewGenerations[key] == generation, !Task.isCancelled else { return }
-            previewResults[key] = AutomationLookPreviewModel.Run(text: text, at: now(), outcome: outcome)
+            if let outcome {
+                previewResults[key] = AutomationLookPreviewModel.Run(text: text, at: now(), outcome: outcome)
+            }
             previewRunning.remove(key)
             previewTasks[key] = nil
+            previewSubjects[key] = nil
         }
+        previewTasks[key] = task
+        lastPreviewTask = task
+    }
+
+    /// The newest Dry run's task, kept after a Stop (a test waits for a
+    /// stopped run to end).
+    @ObservationIgnored package private(set) var lastPreviewTask: Task<Void, Never>?
+
+    /// What the Dry run of `text` starts: the draft's start form as
+    /// `validate --json` read it (`fields.inputs`) — the check held for
+    /// these bytes, else a check run now; a failed check fails the Dry run
+    /// (it is the recipe's error). A built-in's copy takes no form: no check.
+    private func previewSubject(
+        _ key: Int64,
+        draft: AutomationFormModel,
+        text: String,
+        target: (slug: String?, workbench: Int64?, builtin: String?)
+    ) async throws -> StartFormSubject {
+        if target.builtin != nil {
+            return .preview(text: text, slug: target.slug, workbench: target.workbench, builtin: target.builtin,
+                            name: draft.detail.name, fields: nil)
+        }
+        var validated = lastChecked[key].flatMap {
+            $0.contentHash == AutomationDraftColumnModel.contentHash(text) ? $0 : nil
+        }
+        if validated == nil {
+            let detail = draft.detail
+            let isNew = Self.isNewDraft(key)
+            validated = try await cli.validate(
+                text: text, slug: detail.slug, against: isNew ? nil : key,
+                workbench: isNew && detail.scope == "workbench" ? detail.projectID : nil)
+        }
+        let name = validated.map(\.name).flatMap { $0.isEmpty ? nil : $0 } ?? draft.detail.name
+        return .preview(text: text, slug: target.slug, workbench: target.workbench, builtin: target.builtin,
+                        name: name, fields: validated?.fields)
     }
 
     /// The Look step's **Stop**: cancels the in-flight Dry run, which
-    /// terminates its CLI process; the pane returns to what it showed before.
+    /// terminates its CLI process; its start form, when it is up, closes
+    /// (a Run on its way is cancelled too). The pane returns to what it
+    /// showed before.
     package func cancelPreview(_ key: Int64) {
         guard let task = previewTasks[key] else { return }
         previewGenerations[key] = (previewGenerations[key] ?? 0) + 1
         task.cancel()
+        if let subject = previewSubjects[key] { launcher.cancelForm(of: subject) }
         previewTasks[key] = nil
+        previewSubjects[key] = nil
         previewRunning.remove(key)
     }
 

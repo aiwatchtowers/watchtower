@@ -43,14 +43,19 @@ extension ReviewStubRunner: CLIStreamingRunner {
         let (output, c) = AsyncStream<Data>.makeStream()
         for line in lines { c.yield(line + Data("\n".utf8)) }
         if ends { c.finish() }
-        return CLIStreamedRun(output: output, exit: { 0 }, stop: { c.finish() })
+        return CLIStreamedRun(output: output, exit: { .init(status: 0) }, stop: { c.finish() })
     }
 }
 
 /// Send's line goes nowhere: the fixtures never send.
 @MainActor
 private final class ReviewNoSink: ReviewLineSink {
-    func deliverLine(_ line: String, key: SessionLineDelivery.LineKey, sessionID: Int64) async -> SessionLineDelivery.Delivery {
+    func deliverReviewLine(
+        _ line: String,
+        key: SessionLineDelivery.LineKey,
+        sessionID: Int64,
+        onRetry: @escaping @MainActor (SessionLineDelivery.Delivery) -> Void
+    ) async -> SessionLineDelivery.Delivery {
         .submitted
     }
 }

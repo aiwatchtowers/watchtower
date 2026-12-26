@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -41,7 +42,10 @@ struct SpecReviewVerdictButtons: View {
     @ViewBuilder
     private var requestChanges: some View {
         let count = model.requestCount
-        let button = Button(count > 0 ? "Request changes (\(count))" : "Request changes") { model.pressRequestChanges() }
+        let button = Button(count > 0 ? "Request changes (\(count))" : "Request changes") {
+            ComposedText.commit()
+            model.pressRequestChanges()
+        }
         if model.canSend {
             button
                 .buttonStyle(.kitPrimary)
@@ -57,7 +61,10 @@ struct SpecReviewVerdictButtons: View {
     @ViewBuilder
     private var approve: some View {
         let count = model.requestCount
-        let button = Button("Approve") { model.pressApprove() }
+        let button = Button("Approve") {
+            ComposedText.commit()
+            model.pressApprove()
+        }
             .help(count > 0
                 ? "Approve: your \(count) comment\(count == 1 ? "" : "s") go to the author as fixes to make, with no new review. Shortcut: ⌘↩"
                 : "Approve the document as it is. Shortcut: ⌘↩")

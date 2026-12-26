@@ -19,7 +19,7 @@ type listEmailsArgs struct {
 	Account    string `json:"account" jsonschema:"the mailbox: a connected Google or IMAP account's label or email address, or gmail:<id> / imap:<id> when those are ambiguous"`
 	Since      string `json:"since,omitempty" jsonschema:"only messages received at or after this RFC 3339 time"`
 	Before     string `json:"before,omitempty" jsonschema:"only messages received before this RFC 3339 time (exclusive); to page older, pass the oldest date of the previous page"`
-	Limit      int    `json:"limit,omitempty" jsonschema:"max results, 0 = default (50), capped at 200"`
+	Limit      int    `json:"limit,omitempty" jsonschema:"0 = default (50), at most 200"`
 	UnreadOnly bool   `json:"unread_only,omitempty" jsonschema:"only messages that were unread when synced (may be stale)"`
 }
 

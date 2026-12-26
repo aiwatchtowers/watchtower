@@ -13,6 +13,10 @@ extension TerminalCenter {
         /// that the pane says it still waits and that Dismiss leaves it for
         /// the session's brief.
         case stillHeld
+        /// Held for the rest of the run: Watchtower lost the agent's events
+        /// (`SessionAgentStatus.eventsLost`). Dismiss leaves it for the
+        /// session's brief.
+        case heldEventsLost
         /// Held while another answer is going to the same session; it goes
         /// right after that one.
         case queued
@@ -21,7 +25,7 @@ extension TerminalCenter {
         /// Dismiss cancels the delivery.
         var isHeld: Bool {
             switch self {
-            case .held, .stillHeld, .queued: true
+            case .held, .stillHeld, .heldEventsLost, .queued: true
             case .typed, .copied: false
             }
         }

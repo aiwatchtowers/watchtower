@@ -191,9 +191,14 @@ final class WorkchatOutgoingTests: XCTestCase {
             WorkchatOutgoing.caption(state: .queued, working: working, holdsUntilIdle: holds, holdReason: reason)
         }
         XCTAssertEqual(caption(.needsApproval), "Waiting: answer the permission prompt in the terminal")
+        XCTAssertEqual(caption(.eventsLost, working: true),
+                       "Waiting: Watchtower lost this agent's events. Start the session again")
         XCTAssertEqual(caption(.agentBusy), "Queued · sends in a moment")
         XCTAssertEqual(caption(.agentBusy, working: true), "Queued · sends in a moment", "an agent that takes the line")
         XCTAssertEqual(caption(.agentBusy, working: true, holds: true), "Queued · sends when the agent stops")
+        XCTAssertEqual(caption(.noTurnYet, holds: true), "Waiting: sends after a turn ends. Start one in the terminal")
+        XCTAssertEqual(caption(.hooksMissing, holds: true),
+                       "Cannot send: the agent's hooks are missing, so Watchtower cannot see when it is free. Type in the terminal")
         XCTAssertEqual(caption(.promptHasText), "Waiting: the terminal prompt holds text")
         XCTAssertEqual(caption(.promptHasText, working: true), "Waiting: the terminal prompt holds text")
         XCTAssertEqual(WorkchatOutgoing.caption(state: .typed, working: false, holdsUntilIdle: false,
@@ -223,6 +228,20 @@ final class WorkchatOutgoingTests: XCTestCase {
                 XCTAssertEqual(caption(.sent, busy: true),
                                working ? "Queued · the agent reads it at its next step" : nil, label)
             }
+        }
+    }
+
+    /// With the events lost a permission prompt may be open: the typed line
+    /// asks for a look before the Return. No other state's caption changes.
+    func testATypedLinesCaptionWithLostEventsSaysToLookFirst() {
+        func caption(_ state: WorkchatOutgoing.State, lost: Bool) -> String? {
+            WorkchatOutgoing.caption(state: state, working: false, holdsUntilIdle: false, eventsLost: lost)
+        }
+        XCTAssertEqual(caption(.typed, lost: true),
+                       "Typed into the terminal, not sent. Watchtower lost this agent's events, so a permission prompt "
+                           + "may be open: look at the terminal before you press Return ·")
+        for state in [WorkchatOutgoing.State.sending, .queued, .copied, .notSent, .sent] {
+            XCTAssertEqual(caption(state, lost: true), caption(state, lost: false))
         }
     }
 

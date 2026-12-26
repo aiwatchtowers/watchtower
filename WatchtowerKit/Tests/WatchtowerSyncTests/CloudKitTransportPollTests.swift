@@ -233,6 +233,47 @@ final class CloudKitTransportPollTests: XCTestCase {
         XCTAssertEqual(completed, 0, "the throttle skipped the poll, and then the pull")
     }
 
+    /// #3119: a pull says whether it read: the throttle its fetch met, and the throttle that skips the next one, are
+    /// `.held`; an unthrottled pull is `.read`.
+    func testAPullReportsAThrottleAsHeld() async throws {
+        let engine = FakeSyncEngine(fetchErrors: [CKError(.zoneBusy)])
+        // The throttle holds for the test: its retry never fires.
+        let transport = await CloudKitTransport.testing(store: try .inMemory(), scope: shared, engine: engine) { _ in
+            try? await Task.sleep(for: .seconds(3_600))
+        }
+        let throttled = try await transport.pullReporting()
+        let skipped = try await transport.pullReporting()
+        XCTAssertEqual(throttled, .held, "the fetch met the throttle")
+        XCTAssertEqual(skipped, .held, "the throttle skipped the pull")
+
+        let clean = await CloudKitTransport.testing(store: try .inMemory(), scope: shared, engine: FakeSyncEngine())
+        let read = try await clean.pullReporting()
+        XCTAssertEqual(read, .read)
+    }
+
+    /// #3119 review round 3: a poll whose zone token expired (reset, then the pass stops) read no zone to its end:
+    /// `.held`, and a pull that joined it gets the same verdict. The next pull reads every zone: `.read`.
+    func testAnExpiredPollTokenIsHeldForTheJoinedPullToo() async throws {
+        let engine = FakeSyncEngine()
+        engine.enqueueZonePage(.failure(CKError(.changeTokenExpired)), zoneName: HubZones.testDataZoneName)
+        let transport = await CloudKitTransport.testing(store: try .inMemory(), scope: shared, engine: engine)
+        let joined = JoinedPull()
+        engine.onNextFetch {
+            joined.set(Task { try await transport.pullReporting() })
+            for _ in 0..<10_000 where await transport.pullJoins == 0 { await Task.yield() }
+        }
+
+        let first = try await transport.pullReporting()
+        let second = try await XCTUnwrap(joined.task).value
+
+        XCTAssertEqual(first, .held, "the data zone's poll did not finish")
+        XCTAssertEqual(second, .held, "the joined pull has the running pull's verdict")
+        let joins = await transport.pullJoins
+        XCTAssertEqual(joins, 1)
+        let read = try await transport.pullReporting()
+        XCTAssertEqual(read, .read, "the token reset, this poll reads every zone")
+    }
+
     func testADataZonePollCutShortIsNotCounted() async throws {
         let engine = FakeSyncEngine()
         engine.enqueueZonePage(.failure(CKError(.zoneBusy)), zoneName: HubZones.testDataZoneName)
@@ -311,4 +352,14 @@ final class CloudKitTransportPollTests: XCTestCase {
         XCTAssertEqual(data, 2, "the data zone read again")
         XCTAssertEqual(relayAfter, 1, "the mailbox was not")
     }
+}
+
+/// The pull a test starts from inside the engine's fetch, to join the running one.
+private final class JoinedPull: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Task<PullReach, any Error>?
+
+    var task: Task<PullReach, any Error>? { lock.withLock { stored } }
+
+    func set(_ task: Task<PullReach, any Error>) { lock.withLock { stored = task } }
 }

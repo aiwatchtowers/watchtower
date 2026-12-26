@@ -115,6 +115,8 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     var asks: [[String: Any]] = []
     /// The diff page's `undo {hunkId}` posts.
     var undos: [String] = []
+    /// `editable {on}`: whether the page's focus takes text (dictation.js).
+    var editable: [Bool] = []
     var errors: [String] = []
     var loadError: String?
 
@@ -210,6 +212,12 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
                 return
             }
             undos.append(id)
+        case "editable":
+            guard let on = body["on"] as? Bool else {
+                errors.append("malformed editable message: \(body)")
+                return
+            }
+            editable.append(on)
         case "error":
             errors.append((body["message"] as? String) ?? "error without a message")
         default:
@@ -1271,6 +1279,34 @@ func readOnlyChecks(_ page: Page) async {
     page.texts.removeAll()
 }
 
+/// The page says when its focus is where dictation can type (dictation.js),
+/// over the real Monaco: its input's class, model and read-only option.
+@MainActor
+func dictationChecks(_ page: Page) async {
+    // A focus event needs a first responder; the harness has no window on
+    // screen, so the element is told of the focus it got or lost.
+    let focus = "monaco.editor.getEditors()[0].focus(); document.activeElement.dispatchEvent(new Event('focus')); 0"
+    let blur = "__h.focused = document.activeElement; __h.focused.blur(); __h.focused.dispatchEvent(new Event('blur')); 0"
+    func reports(_ name: String, _ expected: [Bool], after step: () async -> Void) async {
+        page.editable.removeAll()
+        await step()
+        // A turn of the page: whatever it posts in this step is on its way.
+        _ = await page.evalAsync("await new Promise(function (done) { setTimeout(done, 0); }); return 0;")
+        _ = await wait(2) { page.editable.count >= expected.count }
+        check("dictation: \(name)", page.editable == expected, "\(page.editable)")
+    }
+    _ = await page.eval(blur)
+    await reports("focus in the editor is on", [true]) {
+        await page.call("wt.show", ["id": "dict", "path": "note.md", "text": "note\n", "rev": 1])
+        _ = await page.eval(focus)
+    }
+    await reports("read-only while focused is off", [false]) { await page.call("wt.setReadOnly", true) }
+    await reports("editable again is on", [true]) { await page.call("wt.setReadOnly", false) }
+    await reports("blur is off", [false]) { _ = await page.eval(blur) }
+    await reports("focus is on again", [true]) { _ = await page.eval(focus) }
+    await reports("a closed file is off", [false]) { await page.call("wt.close", "dict") }
+}
+
 /// The Changes pane's diff page (CodeEditorWeb/diff.html), driven the way
 /// MonacoDiffView.Coordinator drives it: `wt.showDiff`, `wt.setComments`,
 /// the Comment action's post. Comment text must land as text, never HTML.
@@ -1585,6 +1621,7 @@ func run(root: URL) async -> Int32 {
     await tokenChecks(page)
     await textMateChecks(page)
     await readOnlyChecks(page)
+    await dictationChecks(page)
     await diffPageChecks(root: root)
     await fallbackChecks(root: root)
 

@@ -41,7 +41,7 @@ func (h *hubRuntime) newPusher(sealer *secure.Sealer) {
 	}
 	h.push = alerts.New(alerts.Config{
 		Store: h.st, Sealer: sealer, Send: send, Targets: h.pushTargets, RefreshAccount: h.refreshForPush,
-		Away: h.sup.o.awayInput(), Clock: h.sup.o.Clock, EpochFor: alertEpochFor(h.st, h.kr),
+		Away: h.phoneAway(), Clock: h.sup.o.Clock, EpochFor: alertEpochFor(h.st, h.kr),
 	})
 	if c, ok := h.relayT().(connectNotifier); ok {
 		// Once per WebSocket connect, never per zone marker or overflow.
@@ -78,7 +78,19 @@ type readerLister interface{ Readers() []string }
 // withAlerts gives the publisher's config the alert hooks: OnAlertSaved and
 // the owner-away input Resignal re-checks.
 func (h *hubRuntime) withAlerts(c *slices.Config) {
-	c.OnAlertSaved, c.Away = h.alertSaved, h.sup.o.awayInput()
+	c.OnAlertSaved, c.Away = h.alertSaved, h.phoneAway()
+}
+
+// phoneAway is the owner-away input of the pusher and of Resignal: away
+// under phone mode always (modeAway), else Options.awayInput. Without a
+// database (no wiring) there are no rules to read.
+func (h *hubRuntime) phoneAway() platform.Away {
+	inner := h.sup.o.awayInput()
+	if h.wiring == nil || h.wiring.notify == nil {
+		return inner
+	}
+	rule := h.wiring.notify
+	return modeAway{inner: inner, mode: func() string { return rule.Mode(context.Background()) }}
 }
 
 // firstReadersWait bounds the readers sync before the first publish.

@@ -2,7 +2,7 @@ import Foundation
 import UserNotifications
 import XCTest
 @testable import WatchtowerDesktop
-import WatchtowerCore
+@testable import WatchtowerCore
 import WatchtowerTestSupport
 
 /// `NotificationDelegate.route` — the notification-response dispatch table, and the
@@ -387,6 +387,18 @@ final class NotificationRouteTests: XCTestCase {
         XCTAssertEqual(route, WorkbenchRoute(projectID: 3, pane: .board))
     }
 
+    /// A task that needs the owner: the push names the task, through the forwarding bus too.
+    func testATaskPushCarriesItsTaskAcrossForwarding() throws {
+        let route = WorkbenchRoute(projectID: 3, pane: .task, subjectID: 8)
+        let request = NotificationService.workbenchRequest(WorkbenchNotice(
+            kind: .taskNeedsYou, projectID: 3, title: "Trial run needs you:", body: "Delete trial-export?", route: route,
+            identifier: "project-3-taskNeedsYou-8"))
+        let info = request.content.userInfo
+        XCTAssertEqual(NotificationDelegate.workbenchRoute(info), route)
+        let json = try XCTUnwrap(NotificationForwarding.encode(actionID: UNNotificationDefaultActionIdentifier, userInfo: info))
+        XCTAssertEqual(NotificationDelegate.workbenchRoute(try XCTUnwrap(NotificationForwarding.decode(json)).userInfo), route)
+    }
+
     /// An ask's push carries the ask, through the forwarding bus too, so a
     /// click can open it.
     func testAnAskPushCarriesItsAskAcrossForwarding() async throws {
@@ -407,7 +419,8 @@ final class NotificationRouteTests: XCTestCase {
             await NotificationDelegate.route(
                 actionID: UNNotificationDefaultActionIdentifier,
                 userInfo: NotificationService.sessionAgentUserInfo(
-                    .init(sessionID: 12, workbenchID: 3, title: "Release work is waiting for you", body: "acme")
+                    .init(sessionID: 12, workbenchID: 3, title: "Release work is waiting for you", body: "acme",
+                          kind: .agentSessionStopped)
                 ),
                 appState: appState,
                 forwarded: forwarded
@@ -421,7 +434,7 @@ final class NotificationRouteTests: XCTestCase {
         let json = try XCTUnwrap(NotificationForwarding.encode(
             actionID: UNNotificationDefaultActionIdentifier,
             userInfo: NotificationService.sessionAgentUserInfo(
-                .init(sessionID: 12, workbenchID: 3, title: "t", body: "b")
+                .init(sessionID: 12, workbenchID: 3, title: "t", body: "b", kind: .agentSessionStopped)
             )
         ))
         let info = try XCTUnwrap(NotificationForwarding.decode(json)).userInfo

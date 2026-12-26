@@ -4,137 +4,13 @@ import XCTest
 import WatchtowerCore
 import WatchtowerTestSupport
 
-/// Open #N from the project console (#2731 §4.2): the session goes on screen,
-/// read first when the list does not hold it yet, and nothing is started.
+/// A Watchman merge card's Open PR (#2731 §4.2): the PR of the repository
+/// its item was queued for. The cards live in the Inbox's journal (#3058).
 extension WorkbenchesViewModelSessionsTests {
-    /// The console's Open #N: a stopped session created after the last read
-    /// is read, shown and not started; a gone one is reported gone, with no
-    /// other session put in its place.
-    func testRevealSessionOnlyReadsFirstAndStartsNothing() async throws {
-        let p = try await workbenchWithFolder()
-        let vm = makeVM()
-        let live = try await liveSession(p, "live")
-        await vm.open(live)
-        let stopped = try await insertSession(.init(
-            projectID: p, kind: .claude, title: "stopped", folderPath: acme,
-            agentSessionID: UUID().uuidString.lowercased()
-        ))
-        XCTAssertNil(vm.terminalSessions[p]?.first { $0.id == stopped.id }, "created after the last read")
-        let launchesBefore = launches.count
-
-        let shown = await vm.revealSessionOnly(projectID: p, sessionID: stopped.id)
-        XCTAssertEqual(shown, .shown)
-        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.session(stopped.id)])
-        XCTAssertEqual(launches.count, launchesBefore, "Open #N never resumes a session")
-
-        let gone = try await liveSession(p, "gone")
-        try await pool.write { try TerminalSessionQueries.delete($0, id: gone.id) }
-        let missing = await vm.revealSessionOnly(projectID: p, sessionID: gone.id)
-        XCTAssertEqual(missing, .gone)
-        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.session(stopped.id)], "nothing in its place")
-    }
-
-    /// A cached row deleted by another process is read again: gone, not shown.
-    func testRevealSessionOnlyRereadsACachedRow() async throws {
-        let p = try await workbenchWithFolder()
-        let vm = makeVM()
-        let row = try await liveSession(p, "cached")
-        _ = await vm.loadSessions(projectID: p)
-        XCTAssertNotNil(vm.terminalSessions[p]?.first { $0.id == row.id }, "cached")
-        try await pool.write { try TerminalSessionQueries.delete($0, id: row.id) }
-
-        let found = await vm.revealSessionOnly(projectID: p, sessionID: row.id)
-        XCTAssertEqual(found, .gone)
-        XCTAssertFalse(vm.layout(projectID: p).visiblePanes.contains(.session(row.id)))
-    }
-
-    /// A running session is placed, not opened: its row is not touched, so
-    /// no resume path (`open` → `activate`) runs.
-    func testRevealSessionOnlyNeverOpensALiveSession() async throws {
-        let p = try await workbenchWithFolder()
-        let vm = makeVM()
-        let live = try await liveSession(p, "live")
-        await vm.open(live)
-        let other = try await liveSession(p, "other")
-        await vm.open(other)
-        try await pool.write {
-            try $0.execute(sql: "UPDATE terminal_sessions SET last_active_at = '2026-01-01T00:00:00Z' WHERE id = ?",
-                           arguments: [live.id])
-        }
-
-        let shown = await vm.revealSessionOnly(projectID: p, sessionID: live.id)
-        XCTAssertEqual(shown, .shown)
-        XCTAssertTrue(vm.layout(projectID: p).visiblePanes.contains(.session(live.id)))
-        let stamp = try await pool.read {
-            try String.fetchOne($0, sql: "SELECT last_active_at FROM terminal_sessions WHERE id = ?", arguments: [live.id])
-        }
-        XCTAssertEqual(stamp, "2026-01-01T00:00:00Z", "Open #N never goes through open()")
-    }
-
-    /// A click taken while Open #N reads the sessions wins: the reveal
-    /// takes its ticket at entry and moves nothing once superseded.
-    func testRevealSessionOnlyYieldsToALaterSwitch() async throws {
-        let p = try await workbenchWithFolder()
-        let vm = makeVM()
-        let first = try await liveSession(p, "first")
-        await vm.open(first)
-        let stopped = try await insertSession(.init(
-            projectID: p, kind: .claude, title: "stopped", folderPath: acme,
-            agentSessionID: UUID().uuidString.lowercased()
-        ))
-        let before = vm.layout(projectID: p).visiblePanes
-        let gate = gateSessionReads(vm)
-
-        let reveal = Task { await vm.revealSessionOnly(projectID: p, sessionID: stopped.id) }
-        try await yieldUntil { gate.waiting != nil }
-        _ = vm.beginSwitch(projectID: p)
-        gate.waiting?.resume()
-        let found = await reveal.value
-        XCTAssertEqual(found, .superseded)
-        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, before, "the later click keeps the screen")
-    }
-
-    /// The owner went to another workbench while Open #N read: the session's
-    /// pane is placed in its own workbench, which is not reselected.
-    func testRevealSessionOnlyKeepsTheWorkbenchTheOwnerMovedTo() async throws {
-        let p = try await workbenchWithFolder()
-        let other = try await workbenchWithFolder("other")
-        let vm = makeVM()
-        let stopped = try await insertSession(.init(
-            projectID: p, kind: .claude, title: "stopped", folderPath: acme,
-            agentSessionID: UUID().uuidString.lowercased()
-        ))
-        vm.drill(into: p)
-        let gate = gateSessionReads(vm)
-
-        let reveal = Task { await vm.revealSessionOnly(projectID: p, sessionID: stopped.id) }
-        try await yieldUntil { gate.waiting != nil }
-        vm.drill(into: other)
-        gate.waiting?.resume()
-        let found = await reveal.value
-        XCTAssertEqual(found, .superseded)
-        XCTAssertEqual(vm.selectedWorkbenchID, other, "the owner's later choice stays")
-        XCTAssertTrue(vm.layout(projectID: p).visiblePanes.contains(.session(stopped.id)), "placed for his return")
-    }
-
-    /// Holds the next sessions read until the test resumes it.
-    private func gateSessionReads(_ vm: WorkbenchesViewModel) -> SessionReadGate {
-        let gate = SessionReadGate()
-        let read = vm.readWorkbenchSessions
-        vm.readWorkbenchSessions = { projectID in
-            if gate.waiting == nil, !gate.used {
-                gate.used = true
-                await withCheckedContinuation { gate.waiting = $0 }
-            }
-            return try await read(projectID)
-        }
-        return gate
-    }
-
     /// A merge card's Open PR is the PR of the repository its item was queued
     /// for: an attached folder's #12 never opens the home repository's #12,
     /// and a final merge (no session) is the home folder's. Each remote is
-    /// read once, so the console's tick reads nothing more.
+    /// read once, so the journal's next read reads nothing more.
     func testMergePullRequestUsesTheItemsFolder() async throws {
         let p = try await workbenchWithFolder()
         let vm = makeVM()
@@ -183,22 +59,80 @@ extension WorkbenchesViewModelSessionsTests {
         XCTAssertNotNil(openPR(vm, feed, 502))
     }
 
-    /// Two consoles open at once (two windows): each one's reads leave the
-    /// other's Open PR in place.
-    func testTwoConsolesKeepEachOthersPullRequests() async throws {
+    /// A read with no merge card (the journal scoped elsewhere) leaves the
+    /// Open PR already read in place.
+    func testAReadWithoutMergesKeepsPullRequests() async throws {
         let p = try await workbenchWithFolder()
         let vm = makeVM()
         _ = try await seedMergeItems(p, vm: vm)
         let feed = try await mergeFeed(p)
         await vm.loadMergeRepositories(feed)
-        await vm.loadMergeRepositories([])   // the other console: no merge cards
+        await vm.loadMergeRepositories([])   // a read with no merge cards
         XCTAssertEqual(openPR(vm, feed, 501), "https://github.com/acme/side/pull/12")
         XCTAssertEqual(openPR(vm, feed, 502), "https://github.com/acme/web/pull/12")
     }
 
-    private func openPR(_ vm: WorkbenchesViewModel, _ feed: [OrchestratorFeedEntry], _ item: Int64) -> String? {
-        let entry = feed.first { $0.merge?.itemID == item }
-        return vm.pullRequestURL(folder: entry?.mergeFolder, number: 12)?.absoluteString
+    /// A notice's task (#1397): in the panel of the session that Watchman has over it, nearest first; on the Board when
+    /// Watchman has none.
+    func testATaskNoticeOpensItsPanelOrTheBoard() async throws {
+        let p = try await workbenchWithFolder()
+        let vm = makeVM()
+        let session = try await liveSession(p, "lead")
+        let lead = try await liveSession(p, "goal")
+        let (goal, task, loose) = try await pool.write { db -> (Int64, Int64, Int64) in
+            let goal = try TestDatabase.insertWorkbenchTarget(db, projectID: p, text: "Goal")
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: p, text: "Task", parentID: goal)
+            let loose = try TestDatabase.insertWorkbenchTarget(db, projectID: p, text: "Loose")
+            try TestDatabase.setSessionTarget(db, session: lead.id, target: goal)
+            try TestDatabase.setSessionTarget(db, session: session.id, target: task)
+            try TestDatabase.insertWatchmanGoal(db, target: goal, verdicts: ["open"])
+            return (goal, task, loose)
+        }
+        let route = { (id: Int64) in WorkbenchRoute(projectID: p, pane: .task, subjectID: id) }
+        await vm.reveal(route(task))?.value
+        XCTAssertEqual(vm.boardFocus[p], task, "nothing is handed over")
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.board])
+
+        // The goal's session alone, then every session under the goal.
+        for (scope, id, shown) in [("session", lead.id, lead.id), ("target", goal, session.id)] {
+            try await pool.write { try TestDatabase.armWatchman($0, scope, id) }
+            let armings = try await pool.read { try WatchmanArmingQueries.armedSessions($0) }
+            let center = WatchmanCenter(runner: FakeCLIRunner(stdout: Data()), armings: armings)
+            vm.watchman = center
+            _ = vm.takeBoardFocus(projectID: p)
+            await vm.reveal(route(task))?.value
+            XCTAssertNil(vm.boardFocus[p])
+            XCTAssertEqual(vm.takeWatchmanTask(sessionID: shown), task)
+            XCTAssertNil(vm.takeWatchmanTask(sessionID: shown), "once")
+            XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.sessionWatchman(shown)])
+            withExtendedLifetime(center) {} // the view model holds it weakly
+        }
+        await vm.reveal(route(loose))?.value
+        XCTAssertEqual(vm.boardFocus[p], loose, "no goal is over it")
+    }
+
+    /// The database says Watchman has the session, the app does not know it yet: its panel is not on screen, so the
+    /// Board has the task, and no later visit to the session jumps to it.
+    func testATaskWhosePanelDidNotOpenGoesToTheBoard() async throws {
+        let p = try await workbenchWithFolder()
+        let vm = makeVM()
+        let lead = try await liveSession(p, "goal")
+        let goal = try await pool.write { db -> Int64 in
+            let goal = try TestDatabase.insertWorkbenchTarget(db, projectID: p, text: "Goal")
+            try TestDatabase.setSessionTarget(db, session: lead.id, target: goal)
+            try TestDatabase.insertWatchmanGoal(db, target: goal, verdicts: ["open"])
+            try TestDatabase.armWatchman(db, "session", lead.id)
+            return goal
+        }
+        await vm.reveal(WorkbenchRoute(projectID: p, pane: .task, subjectID: goal))?.value
+        XCTAssertEqual(vm.boardFocus[p], goal)
+        XCTAssertNil(vm.takeWatchmanTask(sessionID: lead.id))
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.board])
+    }
+
+    private func openPR(_ vm: WorkbenchesViewModel, _ merges: [WatchmanOwnerMerge], _ item: Int64) -> String? {
+        let merge = merges.first { $0.itemID == item }
+        return vm.pullRequestURL(folder: merge?.folder, number: 12)?.absoluteString
     }
 
     /// Items 501 (folder 77, `side`) and 502 (a final merge, the home
@@ -231,17 +165,11 @@ extension WorkbenchesViewModelSessionsTests {
         return reads
     }
 
-    private func mergeFeed(_ p: Int64) async throws -> [OrchestratorFeedEntry] {
-        try await pool.read { try OrchestratorFeedQueries.feed($0, workbenchID: p, since: Date(timeIntervalSince1970: 0)) }
+    private func mergeFeed(_ p: Int64) async throws -> [WatchmanOwnerMerge] {
+        try await pool.read { try WatchmanJournalQueries.ownerMerges($0, workbench: p, session: nil) }
     }
 }
 
 private final class RemoteReads {
     var count = 0
-}
-
-@MainActor
-private final class SessionReadGate {
-    var waiting: CheckedContinuation<Void, Never>?
-    var used = false
 }

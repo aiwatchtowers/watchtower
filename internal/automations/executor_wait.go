@@ -23,6 +23,23 @@ type runWait struct {
 	stopping <-chan struct{}
 	journal  *Journal
 	left     atomic.Bool
+	// local: a run a host without the writer lease may resume and end
+	// (localRun: a workbench recipe's run the owner started).
+	local bool
+	// journalled: a personal recipe's run, whose row is replicated; a
+	// workbench recipe's run is not (whatever its trigger, so a scheduled
+	// one is neither local nor journalled).
+	journalled bool
+	// epoch is the lease epoch the run was claimed under (claimKind.epoch).
+	// Once a wait sees the lease held under another epoch it leaves
+	// (leaseMovedLeave): the run's row is the sweep's and the holder's from
+	// then on, so nothing more is written for it here (not even its usage).
+	epoch uint64
+	// expiryDeferred: the current wait's pollReady found it overdue but
+	// left the expiry for the writer lease (a non-local run without it);
+	// resumeWhenSlotFree then treats the wait as parked from the start.
+	// Read and written by the waiting goroutine only.
+	expiryDeferred bool
 
 	mu          sync.Mutex
 	resumeSince time.Time // a resumed wait's original start (pause_timeout_hours)
@@ -97,6 +114,11 @@ func (w executorWaiter) Wait(ctx context.Context, reason string, ready func(cont
 	if ready == nil {
 		return errors.New("automation wait: no ready check")
 	}
+	if !w.e.enterWait(rw.runID) {
+		rw.left.Store(true)
+		return errDaemonStopping // fenceLive stopped the run: no write
+	}
+	defer w.e.leaveWait(rw.runID)
 	since := rw.waitStart(w.e.clock.Now())
 	rw.meter.PauseActive()
 	defer rw.meter.ResumeActive()
@@ -124,8 +146,13 @@ func (w executorWaiter) Wait(ctx context.Context, reason string, ready func(cont
 // ctx done, an unreadable run).
 func (e *Executor) pollReady(ctx context.Context, rw *runWait, since time.Time,
 	ready func(context.Context) (bool, error)) (readyErr, err error) {
+	rw.expiryDeferred = false // per wait
 	for {
 		nudge := e.nudged()
+		l := e.writer.lease() // one answer for the leave and the expiry
+		if e.leaseMovedLeave(rw, l) {
+			return nil, errDaemonStopping
+		}
 		if err := e.stillActive(rw.runID); err != nil {
 			return nil, err
 		}
@@ -134,7 +161,10 @@ func (e *Executor) pollReady(ctx context.Context, rw *runWait, since time.Time,
 			return rerr, nil
 		}
 		if e.clock.Now().Sub(since) >= rw.pauseTimeout {
-			return nil, &RunInterrupted{Reason: InterruptExpired}
+			if rw.local || l.Held {
+				return nil, &RunInterrupted{Reason: InterruptExpired}
+			}
+			rw.expiryDeferred = true // expires once the lease returns
 		}
 		if err := e.idle(ctx, rw, nudge); err != nil {
 			return nil, err
@@ -144,16 +174,40 @@ func (e *Executor) pollReady(ctx context.Context, rw *runWait, since time.Time,
 
 // resumeWhenSlotFree moves the run back to running once fewer than
 // MaxConcurrent runs are running, re-checking every PollInterval and on Wake
-// (a finishing run wakes it). Meanwhile it counts in readyWaits, so Step
-// claims no queued run into the slot it is owed; the pause_timeout_hours
-// expiry still applies (waiting_reason keeps its value: no reason names a
-// slot wait).
+// (a finishing run wakes it); resumeIfSlot picks the bound by the writer
+// lease and the run's scope. Meanwhile it counts in readyWaits (and a local
+// run in localReadyWaits), so Step claims no queued run into the slot it is
+// owed. waiting_reason keeps its value: no reason names a slot wait.
+//
+// The pause_timeout_hours expiry applies after each resume attempt, as on
+// main — except to a non-local run while this host does not hold the
+// lease: that run stays waiting, neither resumed nor ended, until the lease
+// returns (or the daemon stops and leaves it for the holder's resume). A
+// wait parked so (here or, rw.expiryDeferred, in pollReady) checks the
+// expiry before the resume once the lease returns: overdue then, it
+// expires rather than resumes.
 func (e *Executor) resumeWhenSlotFree(ctx context.Context, rw *runWait, since time.Time) error {
 	e.readyWaits.Add(1)
 	defer e.readyWaits.Add(-1)
+	if rw.local {
+		e.localReadyWaits.Add(1)
+		defer e.localReadyWaits.Add(-1)
+	}
+	overdue := func() bool { return e.clock.Now().Sub(since) >= rw.pauseTimeout }
+	parked := rw.expiryDeferred // waited for the lease before this iteration
 	for {
 		nudge := e.nudged()
-		resumed, err := e.db.ResumeAutomationRunIfSlot(rw.runID, e.maxConcurrent)
+		l := e.writer.lease() // one answer for the leave, the expiry and the resume
+		if e.leaseMovedLeave(rw, l) {
+			return errDaemonStopping
+		}
+		held := l.Held
+		if parked && held && overdue() {
+			// A wait parked for the lease and overdue when it returns
+			// expires rather than resumes.
+			return &RunInterrupted{Reason: InterruptExpired}
+		}
+		resumed, err := e.resumeIfSlot(rw, held)
 		if errors.Is(err, db.ErrRunNotActive) {
 			return &RunInterrupted{Reason: InterruptCancel} // ended (cancelled) while waiting for a slot
 		}
@@ -163,13 +217,47 @@ func (e *Executor) resumeWhenSlotFree(ctx context.Context, rw *runWait, since ti
 		if resumed {
 			return nil
 		}
-		if e.clock.Now().Sub(since) >= rw.pauseTimeout {
+		if overdue() && (held || rw.local) {
 			return &RunInterrupted{Reason: InterruptExpired}
 		}
+		parked = !held && !rw.local
 		if err := e.idle(ctx, rw, nudge); err != nil {
 			return err
 		}
 	}
+}
+
+// resumeIfSlot tries the resume of a waiting run, by the writer lease
+// (held, as asked) and the run's scope: with the lease against
+// MaxConcurrent over every run; a local run (localRun) without it against
+// the workbench runs only, as its claims; any other run without it not at
+// all — its resume, like its expiry, is a journalled write left until the
+// lease returns.
+func (e *Executor) resumeIfSlot(rw *runWait, held bool) (resumed bool, err error) {
+	switch {
+	case held:
+		return e.db.ResumeAutomationRunIfSlot(rw.runID, e.maxConcurrent)
+	case rw.local:
+		return e.db.ResumeWorkbenchAutomationRunIfSlot(rw.runID, e.maxConcurrent)
+	}
+	return false, nil
+}
+
+// leaseMovedLeave reports — and records — that the run's wait leaves
+// because the writer lease is held under another epoch than the run was
+// claimed under (AUTO-08 amendment, Task 21): the lease went to the other
+// host, which may have resumed, ended or kept the run, and came back. The
+// run writes nothing more; the next poll's sweep (sweepOthers) ends it or
+// keeps it for a resume from its replicated replay, so it continues on one
+// host only. A workbench recipe's run (never journalled, whatever its
+// trigger) never leaves so. l is the probe's answer the caller acts on.
+func (e *Executor) leaseMovedLeave(rw *runWait, l HostLease) bool {
+	if !rw.journalled || !l.Held || l.Epoch == rw.epoch {
+		return false
+	}
+	rw.left.Store(true)
+	e.markLeaseMoved(rw.runID)
+	return true
 }
 
 // stillActive is nil while the run is running or waiting, a cancel

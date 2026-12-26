@@ -553,3 +553,22 @@ func feedEnv(claudeHome, codexHome string) harness.Env {
 		harness.ID(agentkind.Codex):  {Home: func() string { return codexHome }},
 	}}
 }
+
+// The lines of a session read in part count: each stands alone, and no mark
+// says they were read. One that cannot be read at all is left out.
+func TestCollectOwnerLines_PartialSession(t *testing.T) {
+	f := newMinerFixture(t)
+	wb := f.workbench("acme")
+	partial := f.session(wb, minerNow.Add(-time.Hour), owner("keep answers short"))
+	unread := f.session(wb, minerNow.Add(-time.Hour), owner("lost"))
+	read := func(s db.RecentWorkbenchSession) ([]sessionfeed.Entry, error) {
+		if s.ID == unread {
+			return f.feeds[s.ID], errors.New("busy")
+		}
+		return f.feeds[s.ID], fmt.Errorf("session %d: %w", s.ID, ErrPartialFeed)
+	}
+	lines, err := CollectOwnerLines(f.d, read, minerNow.Add(-suggestWindow))
+	if err != nil || len(lines) != 1 || lines[0].SessionID != partial {
+		t.Fatalf("lines %+v err=%v", lines, err)
+	}
+}

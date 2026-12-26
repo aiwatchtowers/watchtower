@@ -41,8 +41,13 @@ extension ReplicaStore {
     /// never by inserting rows directly). Stores the sealed record exactly as
     /// it was sent (`sealed.payload` under `sealed.recordName`), so the overlay
     /// can re-surface the full request (retry re-enqueues it) without keeping
-    /// a plaintext copy at rest.
-    func insertPendingAction(_ action: ActionRequestPayload, entityRecordName: String?, sealed: CloudRecord) throws {
+    /// a plaintext copy at rest. `alongside` runs in the same transaction.
+    func insertPendingAction(
+        _ action: ActionRequestPayload,
+        entityRecordName: String?,
+        sealed: CloudRecord,
+        alongside: ((Database) throws -> Void)? = nil
+    ) throws {
         try writer.write { db in
             try db.execute(
                 sql: """
@@ -55,6 +60,7 @@ extension ReplicaStore {
                     sealed.payload, sealed.recordName, action.createdAt.timeIntervalSince1970
                 ]
             )
+            try alongside?(db)
         }
     }
 

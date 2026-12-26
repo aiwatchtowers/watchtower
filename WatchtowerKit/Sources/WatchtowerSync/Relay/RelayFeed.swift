@@ -296,10 +296,27 @@ public actor RelayFeed {
         do {
             guard let record = try await transport.heartbeatCopy(since: try store.relayToken()),
                   let stamp = decode(ReplicaStore.HeartbeatStamp.self, from: record) else { return }
-            try store.noteMailboxHeartbeat(updatedAt: stamp.updatedAt, now: now())
+            try noteHeartbeatCopy(stamp)
         } catch {
             logger.debug("heartbeat peek skipped: \(String(describing: error), privacy: .public)")
         }
+    }
+
+    /// Stores what the hub's heartbeat copy carries: the stamp and, during a first load, the hint (#3549). Apart: an
+    /// equal or refused stamp does not lose the hint, and neither one's failure stops the other's write. Throws a
+    /// failure once both were tried, so the fetch end reads the copy again: the stamp's when both failed, the hint's
+    /// then only logged.
+    private func noteHeartbeatCopy(_ stamp: ReplicaStore.HeartbeatStamp) throws {
+        let hintNoted = Result { try stamp.firstLoad.map(store.noteFirstLoadHint) }
+        do {
+            try store.noteMailboxHeartbeat(updatedAt: stamp.updatedAt, now: now())
+        } catch {
+            if case .failure(let hintError) = hintNoted {
+                logger.warning("first-load hint not stored: \(String(describing: hintError), privacy: .public)")
+            }
+            throw error
+        }
+        _ = try hintNoted.get()
     }
 
     // MARK: - Waiting for a keybox (relay client Phase 5)
@@ -400,10 +417,10 @@ public actor RelayFeed {
             return Routed(echoes: 1, appliedEcho: action.status == .applied, delete: final ? Self.delete(record) : nil)
         case .heartbeat:
             // The hub's copy of its stamp (#2771). It reaches here only sealed hub → phone under this phone's key
-            // (SecureTransport drops a plaintext one), so no share participant can write it. Only the stamp is taken;
-            // the record stays in the mailbox (the hub upserts it).
+            // (SecureTransport drops a plaintext one), so no share participant can write it. Only the stamp and the
+            // first-load hint are taken; the record stays in the mailbox (the hub upserts it).
             guard let stamp = decode(ReplicaStore.HeartbeatStamp.self, from: record) else { break }
-            try store.noteMailboxHeartbeat(updatedAt: stamp.updatedAt, now: now())
+            try noteHeartbeatCopy(stamp)
         case .device, .hello:
             // The phone's own link record (or its sealed hello) reflecting back; the Mac is its
             // consumer and answers through the `device_grant` slice / the keybox.

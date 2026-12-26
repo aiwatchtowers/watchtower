@@ -66,6 +66,8 @@ type Scheduler struct {
 	// consent reads the background-AI state once per Tick (SetConsent);
 	// nil reads aiconsent.Current.
 	consent aiconsent.Reader
+	// writer is the writer-lease gate (SetWriterProbe, writer.go).
+	writer writerGate
 }
 
 // NewScheduler returns a scheduler over d. ix rescans the personal and
@@ -122,11 +124,13 @@ func (s *Scheduler) Wake() {
 // Run ticks at once, then at every minute boundary and on Wake, until ctx is
 // done; it then returns nil. A tick's error is logged and the loop goes on.
 // A tick in a dark wake (SetFullWakeProbe) is skipped; the next one asks
-// again.
+// again. A tick without the writer lease (SetWriterProbe) only indexes the
+// workbench recipe folders.
 func (s *Scheduler) Run(ctx context.Context) error {
 	for {
 		if s.awake() {
-			if err := s.Tick(ctx, s.clock.Now()); err != nil && ctx.Err() == nil {
+			lease := s.writer.allowsLease(s.logger.Printf, "schedule")
+			if err := s.tick(ctx, s.clock.Now(), lease); err != nil && ctx.Err() == nil {
 				s.logger.Printf("automations: scheduler tick: %v", err)
 			}
 		}
@@ -165,9 +169,31 @@ func (s *Scheduler) awake() bool {
 // Tick is one scheduler pass at now (the test seam). One automation's
 // failure does not stop the others; every failure is returned, joined.
 func (s *Scheduler) Tick(ctx context.Context, now time.Time) error {
+	return s.tick(ctx, now, HostLease{Held: true})
+}
+
+// TickAs is Tick under lease l (the test seam of the always-on hub's
+// writer lease).
+func (s *Scheduler) TickAs(ctx context.Context, now time.Time, l HostLease) error {
+	return s.tick(ctx, now, l)
+}
+
+// tick is Tick under lease l. Without the lease (a host linked to an
+// always-on hub whose peer holds it, AOH spec §6.1) it keeps to the
+// workbench recipes, whose rows are this host's own: their folders are
+// rescanned and their due times pass with no run (AUTO-10 amendment, Task
+// 21: a workbench recipe runs only on the primary holding the lease, and a
+// time passed while the lease was away is never caught up); the personal
+// folder's rows and every scheduled run are journalled, so they are left to
+// the holder, last_scheduled_for kept. The always-on host holding the lease
+// schedules the personal recipes but lets a slack:live recipe's (and any
+// workbench recipe's) due time pass the same way, and never rescans the
+// personal folder: its rows come from the journal and its files from the
+// config record, and it never confirms a recipe (AUTO-06).
+func (s *Scheduler) tick(ctx context.Context, now time.Time, l HostLease) error {
 	var errs []error
 	if s.ix != nil {
-		if s.ix.Changed(PersonalDir(s.ix.workspaceDir)) {
+		if l.Held && !l.AOH && s.ix.Changed(PersonalDir(s.ix.workspaceDir)) {
 			if _, err := s.ix.RescanPersonal(ctx); err != nil {
 				errs = append(errs, err)
 			}
@@ -190,7 +216,11 @@ func (s *Scheduler) Tick(ctx context.Context, now time.Time) error {
 			errs = append(errs, err)
 			break
 		}
-		ins, err := s.scheduleOne(a, loc, now, paused)
+		pass, mine := leaseRule(&a, l)
+		if !mine {
+			continue
+		}
+		ins, err := s.scheduleOne(a, loc, now, paused, pass)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("scheduling automation %d (%s): %w", a.ID, a.Slug, err))
 		}
@@ -200,6 +230,23 @@ func (s *Scheduler) Tick(ctx context.Context, now time.Time) error {
 		s.wake()
 	}
 	return errors.Join(errs...)
+}
+
+// leaseRule says whether this host under l schedules a (mine) and whether
+// its due times pass with no run (pass). Without the lease only the
+// workbench recipes are this host's (their rows are not journalled), and
+// they pass; with it every recipe is, and on the always-on host the
+// workbench and slack:live ones pass.
+func leaseRule(a *db.Automation, l HostLease) (pass, mine bool) {
+	workbench := a.Scope == string(ScopeWorkbench)
+	switch {
+	case !l.Held:
+		return true, workbench
+	case l.AOH:
+		return workbench || AutomationSlackLive(a), true
+	default:
+		return false, true
+	}
 }
 
 // rescanWorkbenches first retires, from the database alone, the recipes of
@@ -283,8 +330,9 @@ func (s *Scheduler) retireLeftFolders(ctx context.Context, wb db.Workbench) ([]s
 // an enable, the indexer) moved it meanwhile, the row is skipped this tick —
 // nothing written, no run — and the next tick decides from the new value.
 // paused (background AI not allowed) turns a due run of an AI recipe into no
-// run: last_scheduled_for still advances to the due time.
-func (s *Scheduler) scheduleOne(a db.Automation, loc *time.Location, now time.Time, paused bool) (bool, error) {
+// run, and pass (leaseRule) any due run: last_scheduled_for still advances
+// to the due time.
+func (s *Scheduler) scheduleOne(a db.Automation, loc *time.Location, now time.Time, paused, pass bool) (bool, error) {
 	var spec triggerSpec
 	if err := json.Unmarshal([]byte(a.TriggerSpec), &spec); err != nil {
 		return false, fmt.Errorf("decoding trigger_spec: %w", err)
@@ -294,7 +342,7 @@ func (s *Scheduler) scheduleOne(a db.Automation, loc *time.Location, now time.Ti
 		return false, err
 	}
 	dec := planSchedule(cs, a.LastScheduledFor, MissedPolicy(a.MissedPolicy), now)
-	if paused && dec.trigger != "" && AutomationUsesAI(&a) {
+	if pass || (paused && dec.trigger != "" && AutomationUsesAI(&a)) {
 		dec.trigger = ""
 	}
 	last := a.LastScheduledFor

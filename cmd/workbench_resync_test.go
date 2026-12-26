@@ -239,7 +239,7 @@ func TestProjectResync_EmptyProjectSuggestsSetupWithoutCreatingTargets(t *testin
 func TestProjectResync_FailedStepIsReported(t *testing.T) {
 	prev := workbenchCommandRunner
 	workbenchCommandRunner = func(context.Context, string, string, ...string) ([]byte, error) {
-		return nil, devpack.ErrClaudeNotFound
+		return nil, devpack.ErrCLINotFound
 	}
 	t.Cleanup(func() { workbenchCommandRunner = prev })
 	database := writeActionsConfig(t)
@@ -260,7 +260,7 @@ func TestProjectResync_FailedStepIsReported(t *testing.T) {
 
 	out, _, err = runResync(t, id)
 	require.Error(t, err)
-	assert.True(t, errors.Is(err, devpack.ErrClaudeNotFound), "%v", err)
+	assert.True(t, errors.Is(err, devpack.ErrCLINotFound), "%v", err)
 	assert.Contains(t, out, "mcp      NOT registered — run:")
 	assert.Contains(t, out, "FAILED")
 }

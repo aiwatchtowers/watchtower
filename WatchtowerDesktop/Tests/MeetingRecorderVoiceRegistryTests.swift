@@ -180,15 +180,10 @@ final class MeetingRecorderVoiceRegistryTests: MeetingRecorderTestCase {
         // and what rollback's `rejectAutoLabel` looks the sample up by.
         XCTAssertEqual(written.autoSamples.first?.clusterLabel, "Speaker 2")
         XCTAssertEqual(flow.notifier.readyTitles, ["Sync"])
+        XCTAssertEqual(flow.notifier.readyTranscriptIDs, [7], "the ready notice is keyed by the saved transcript")
         XCTAssertEqual(flow.notifier.voiceLabelNotifications.count, 1)
         XCTAssertEqual(flow.notifier.voiceLabelNotifications.first?.count, 1)
         XCTAssertEqual(flow.notifier.voiceLabelNotifications.first?.transcriptID, 7)
-    }
-
-    func testVoiceNotificationsOffStillQueuesSilently() async throws {
-        let flow = try await runFlow(diarization: twoClusters, registry: .empty) { $0.voiceNotifications = false }
-        XCTAssertEqual(flow.written?.tasks.count, 2, "an empty registry queues every long cluster as unknown")
-        XCTAssertTrue(flow.notifier.voiceLabelNotifications.isEmpty)
     }
 
     func testUnwiredWriterNeverNotifies() async throws {
@@ -257,11 +252,8 @@ final class MeetingRecorderVoiceRegistryTests: MeetingRecorderTestCase {
     func testVoiceRecognitionTogglesReadFromDefaults() throws {
         let defaults = try isolatedDefaults()
         XCTAssertTrue(TranscriptionConfig.fromDefaults(defaults).voiceRecognition, "absent = on")
-        XCTAssertTrue(TranscriptionConfig.fromDefaults(defaults).voiceNotifications, "absent = on")
         defaults.set(false, forKey: "transcription.voiceRecognition")
-        defaults.set(false, forKey: "transcription.voiceNotifications")
         XCTAssertFalse(TranscriptionConfig.fromDefaults(defaults).voiceRecognition)
-        XCTAssertFalse(TranscriptionConfig.fromDefaults(defaults).voiceNotifications)
     }
 
     // MARK: - «Я» interplay (ported from the single-centroid suite)

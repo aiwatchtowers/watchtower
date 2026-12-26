@@ -26,7 +26,7 @@ struct RecipeTextDisclosure: View {
                             .font(.caption)
                             .foregroundStyle(.orange)
                     }
-                    RecipeEditorView(buffer: buffer, readOnly: true, slug: slug)
+                    RecipeEditorView(buffer: buffer, readOnly: true, slug: slug, canEdit: false)
                         .frame(height: height)
                         .clipShape(RoundedRectangle(cornerRadius: 6))
                 }

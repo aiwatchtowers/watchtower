@@ -52,6 +52,10 @@ func startPairDesk(t *testing.T, active transport.Kind, edit ...func(*Options)) 
 		return s.State == StateRunning && s.Transport == string(active) &&
 			s.CloudKit.Account == string(transport.AccountAvailable)
 	})
+	// The start's housekeeping reads the account again after the status shows
+	// it. Let it finish: an account the test changes would otherwise be read
+	// by it at a random point and pause CloudKit's reads (#3453).
+	synctest.Wait()
 	c := r.dial()
 	t.Cleanup(func() { _ = c.Close() })
 	return r, ck, c
@@ -357,10 +361,13 @@ func TestAScanOfAReplacedICloudCodeLeavesTheRelayCodeStreamOpen(t *testing.T) {
 		if err := phone.Hello(transport.SharedMailboxZone(old.RelayDeviceID)); err != nil {
 			t.Fatal(err)
 		}
+		// The hub's tickers keep the bubble's clock moving, so a refusal that
+		// never comes would hang this read until go test's own timeout.
+		_ = watch.c.SetReadDeadline(time.Now().Add(time.Minute))
 		for {
 			a, err := watch.Next()
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("waiting for the refusal of the old code's phone: %v", err)
 			}
 			if a.Event == EventPair && a.Pair == link.EventRefused {
 				if !strings.EqualFold(a.DeviceID, phone.ID().String()) {

@@ -196,6 +196,9 @@ func tightenVaultPerms(vaultPath string) {
 			slog.Warn("skipping unreadable memory vault entry", "path", p, "error", err)
 			return nil
 		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			return nil // chmod follows a link: never change what it points to
+		}
 		want := vaultFileMode
 		if d.IsDir() {
 			want = vaultDirMode
@@ -596,6 +599,13 @@ func (v *Vault) WriteFile(rel string, content []byte, msg CommitMsg) (bool, erro
 // before any machine write in a run). Returns whether a commit was made; a
 // clean tree is a no-op.
 func (v *Vault) CommitOwnerEdits() (bool, error) {
+	return v.CommitAll(CommitMsg{Op: "owner-edit", Summary: "manual changes", Cause: "owner-edit"})
+}
+
+// CommitAll stages every change in the vault's working tree (new, changed
+// and removed files) and commits it under msg; a clean tree commits
+// nothing and reports false. The caller holds the vault lock.
+func (v *Vault) CommitAll(msg CommitMsg) (bool, error) {
 	wt, err := v.repo.Worktree()
 	if err != nil {
 		return false, fmt.Errorf("memory: vault worktree: %w", err)
@@ -608,11 +618,10 @@ func (v *Vault) CommitOwnerEdits() (bool, error) {
 		return false, nil
 	}
 	if err := wt.AddWithOptions(&git.AddOptions{All: true}); err != nil {
-		return false, fmt.Errorf("memory: stage owner edits: %w", err)
+		return false, fmt.Errorf("memory: stage %s: %w", msg.Op, err)
 	}
-	msg := CommitMsg{Op: "owner-edit", Summary: "manual changes", Cause: "owner-edit"}
 	if _, err := wt.Commit(msg.render(), &git.CommitOptions{Author: signature()}); err != nil {
-		return false, fmt.Errorf("memory: commit owner edits: %w", err)
+		return false, fmt.Errorf("memory: commit %s: %w", msg.Op, err)
 	}
 	return true, nil
 }

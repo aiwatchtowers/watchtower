@@ -161,7 +161,8 @@ func TestAutomationsGenerator_ChildEnvHasNoAgentMarkers(t *testing.T) {
 		"env > '"+dir+"/env'\n"+
 		"cat > /dev/null\n"+
 		"cat '"+dir+"/reply'\n"), 0o755))
-	markers := []string{"CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "WATCHTOWER_TERMINAL_SESSION_ID"}
+	markers := []string{"CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "COPILOT_CLI", "OPENCODE_SESSION_ID",
+		"WATCHTOWER_TERMINAL_SESSION_ID"}
 	for _, m := range markers {
 		t.Setenv(m, "1")
 	}

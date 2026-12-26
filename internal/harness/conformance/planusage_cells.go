@@ -15,11 +15,15 @@ type PlanUsageReplayer interface {
 	ReplayPlanUsage(recorded []byte) ([]harness.UsageBucket, error)
 }
 
+// planUsageCell is the one plan-usage cell. A module without the facet may
+// declare it in Caps.Unsupported, which keeps it in the row with the reason.
+const planUsageCell = "planusage/buckets"
+
 // planUsageCells: cell planusage/buckets, the recorded answer
 // planusage/recorded.json reads into at least one bucket with a limit,
 // pinned by planusage/buckets.golden.json.
 func planUsageCells(h harness.Harness, fx Fixtures) ([]cell, []golden) {
-	c := cell{id: "planusage/buckets"}
+	c := cell{id: planUsageCell}
 	replay, ok := harness.As[PlanUsageReplayer](h)
 	if !ok {
 		c.status = "the module has no ReplayPlanUsage (conformance.PlanUsageReplayer)"

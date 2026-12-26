@@ -93,9 +93,9 @@ func TestSweepStaleTemp_AllPrefixes(t *testing.T) {
 		write("wt-chat-mcp-a.json", old),
 		write("wt-chat-image-a.png", old), // a killed codex turn's --image copy
 		write("wt-mcp-a.json", old),
-		write(PRBodyTempPrefix+"123", old),           // a killed daemon's PR body file
-		write(BrowserStateTempPrefix+"a.json", old),  // a killed browser server's storage state
-		write(BrowserConfigTempPrefix+"a.json", old), // a killed browser server's launch config
+		write(PRBodyTempPrefix+"123", old),     // a killed daemon's PR body file
+		write("wt-browser-state-a.json", old),  // an old browser server's cookies
+		write("wt-browser-config-a.json", old), // and its launch config
 	}
 	fresh := write(SystemPromptTempPrefix+"fresh.txt", now)
 	turn := write("wt-chat-turn-x.txt", old)     // lives for a whole session
@@ -384,7 +384,7 @@ func mustDropHold(t *testing.T, path string) {
 
 // A killed agent-browser cookie import leaves its private copy dir (a
 // plaintext cookie database) behind: the sweep removes it once stale, keeps
-// a fresh one (an import in progress takes milliseconds, nothing holds it).
+// a fresh one. (A live import also holds its copy, HoldTempHome.)
 func TestSweepStaleTemp_RemovesBrowserCookieCopies(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("TMPDIR", dir)
@@ -417,44 +417,60 @@ func TestSweepStaleTemp_RemovesBrowserCookieCopies(t *testing.T) {
 	}
 }
 
-// A killed agent-browser server leaves its output dir (page text in result
-// files) behind: the sweep removes it once stale; a running server holds its
-// dir, which then stays however old it is.
-func TestSweepStaleTemp_RemovesBrowserOutDirsUnlessHeld(t *testing.T) {
+// A browser server of a version up to v0.34 that was killed leaves its
+// cookies, its launch config and its output dir (page text) behind: the sweep
+// removes them once stale. One that outlives the update holds its own, which
+// then stay however old they are.
+func TestSweepStaleTemp_RemovesOldBrowserServerLeftoversUnlessHeld(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("TMPDIR", dir)
 	now := time.Now()
-	mk := func(name string) string {
+	old := now.Add(-time.Hour)
+	file := func(name string) string {
 		p := filepath.Join(dir, name)
-		if err := os.MkdirAll(p, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(p, "wt-out-1.txt"), []byte("x"), 0o600); err != nil {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		return p
 	}
-	killed := mk(BrowserOutDirPrefix + "1")
-	live := mk(BrowserOutDirPrefix + "2")
-	release, err := HoldTempHome(live)
-	if err != nil {
-		t.Fatal(err)
+	outDir := func(name string) string {
+		p := filepath.Join(dir, name)
+		if err := os.Mkdir(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		file(filepath.Join(name, "wt-out-1.txt"))
+		return p
 	}
-	defer release()
-	at := now.Add(-time.Hour)
-	for _, p := range []string{killed, live} {
-		if err := os.Chtimes(p, at, at); err != nil {
+	killed := []string{file("wt-browser-state-1.json"), file("wt-browser-config-1.json"), outDir("wt-browser-out-1")}
+	live := []string{file("wt-browser-state-2.json"), file("wt-browser-config-2.json"), outDir("wt-browser-out-2")}
+	for i, p := range live {
+		hold := HoldTempFile
+		if i == 2 {
+			hold = HoldTempHome
+		}
+		release, err := hold(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+	}
+	for _, p := range append(append([]string{}, killed...), live...) {
+		if err := os.Chtimes(p, old, old); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	if n, err := SweepStaleTemp(10*time.Minute, now); err != nil || n != 1 {
-		t.Fatalf("SweepStaleTemp = %d, %v; want the killed server's dir", n, err)
+	if n, err := SweepStaleTemp(10*time.Minute, now); err != nil || n != len(killed) {
+		t.Errorf("SweepStaleTemp = %d, %v; want the killed server's %d", n, err, len(killed))
 	}
-	if _, err := os.Lstat(killed); !os.IsNotExist(err) {
-		t.Errorf("killed server's output dir still there: %v", err)
+	for _, p := range killed {
+		if _, err := os.Lstat(p); !os.IsNotExist(err) {
+			t.Errorf("%s still there: %v", filepath.Base(p), err)
+		}
 	}
-	if _, err := os.Stat(live); err != nil {
-		t.Errorf("a held output dir must stay: %v", err)
+	for _, p := range live {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("a held %s must stay: %v", filepath.Base(p), err)
+		}
 	}
 }

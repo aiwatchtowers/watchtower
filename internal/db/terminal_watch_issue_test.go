@@ -32,7 +32,7 @@ func seedCodexWatchRow(t *testing.T, d *DB, kind, state string) (row, wb int64) 
 // testWatchKinds is the production sessionagent.RolloutWatchKinds() (the
 // db package cannot import it; cmd's TestProj11_WatchKindsArePulledKinds
 // pins the two together).
-var testWatchKinds = []string{"codex"}
+var testWatchKinds = []string{"codex", "copilot"}
 
 // seenRow is row as the watch reads it before a give-up.
 func seenRow(t *testing.T, d *DB, row int64) CodexWatchRow {

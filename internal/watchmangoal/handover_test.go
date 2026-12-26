@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 )
 
@@ -145,7 +146,7 @@ func TestHandOver_CreatesTargetForLooseSession(t *testing.T) {
 func TestHandOver_Origins(t *testing.T) {
 	for origin, want := range map[string][2]string{
 		"owner_ui": {"desktop", "owner_ui"}, "owner_phone": {"phone", "owner_phone"},
-		"orchestrator": {"orchestrator", "orchestrator"}, "cli": {"cli", "owner_ui"},
+		"cli": {"cli", "owner_ui"},
 	} {
 		d, wb := board(t)
 		target := newTarget(t, d, wb, 0)
@@ -236,6 +237,107 @@ func TestHandOver_RefusedForNonAgentSession(t *testing.T) {
 func TestHandOver_RefusedForFinishedSession(t *testing.T) {
 	refusedHandOver(t, "claude", "finished_at = '2026-12-10T08:00:00Z'", ErrSessionFinished)
 	refusedHandOver(t, "claude", "delete_requested_at = '2026-12-10T08:00:00Z'", sql.ErrNoRows)
+}
+
+// A session of an agent whose tool calls nothing checks is refused on both
+// ways back to armed: the hand-over and the undo of a Take back.
+func TestHandOver_RefusedForUnguardedAgent(t *testing.T) {
+	t.Cleanup(agentkind.KeepView())
+	agentkind.SetView(func() []agentkind.Descriptor {
+		return []agentkind.Descriptor{{Kind: "newagent", Label: "new-cli", DisplayName: "New", Unguarded: true}}
+	})
+	refusedHandOver(t, "newagent", "", ErrUnguarded)
+
+	d, wb := board(t)
+	session := newSession(t, d, wb, "newagent", 0)
+	keepCopy(t, d, session, 0)
+	deps, syncs := fakeDeps(d)
+	_, err := UndoTakeBack(context.Background(), deps, session, time.Time{})
+	require.ErrorIs(t, err, ErrUnguarded)
+	assert.Empty(t, armedBy(t, d, session))
+	assert.Zero(t, *syncs)
+}
+
+// fakePluginAgent registers "newagent", whose hooks a plugin of ours runs.
+func fakePluginAgent(t *testing.T, unguarded bool) {
+	t.Helper()
+	t.Cleanup(agentkind.KeepView())
+	agentkind.SetView(func() []agentkind.Descriptor {
+		return []agentkind.Descriptor{{Kind: "newagent", Label: "new-cli", DisplayName: "New", HookPlugin: true, Unguarded: unguarded}}
+	})
+}
+
+// Both refusals apply: the unguarded one wins, as a restart would not help.
+func TestHandOver_UnguardedBeforeSilentPlugin(t *testing.T) {
+	fakePluginAgent(t, true)
+	refusedHandOver(t, "newagent", "", ErrUnguarded)
+	d, wb := board(t)
+	session := newSession(t, d, wb, "newagent", 0)
+	keepCopy(t, d, session, 0)
+	deps, _ := fakeDeps(d)
+	_, err := UndoTakeBack(context.Background(), deps, session, time.Time{})
+	require.ErrorIs(t, err, ErrUnguarded)
+	require.NotErrorIs(t, err, ErrSilentAgent)
+}
+
+// A hand-over of a session only an armed target covers writes the session's
+// own row: the plugin gate holds for it too. With the row there it stays.
+func TestHandOver_UnderAnArmedTargetRefusesASilentPlugin(t *testing.T) {
+	fakePluginAgent(t, false)
+	ctx := context.Background()
+	d, wb := board(t)
+	target := newTarget(t, d, wb, 0)
+	session := newSession(t, d, wb, "newagent", target)
+	exec(t, d, `UPDATE terminal_sessions SET agent_session_id = 'ses_1'`)
+	_, err := d.ArmWatchman(db.WatchmanArming{Scope: "target", RefID: target, ArmedAt: testNow, ArmedBy: "cli"})
+	require.NoError(t, err)
+	before := written(t, d)
+	deps, syncs := fakeDeps(d)
+	r := request(session)
+	r.TargetID = target
+	_, err = HandOver(ctx, deps, r)
+	require.ErrorIs(t, err, ErrSilentAgent)
+	assert.Equal(t, before, written(t, d))
+	assert.Zero(t, *syncs)
+
+	require.NoError(t, d.RecordHookPluginHeartbeat(session, wb, "ses_1", testNow, ""))
+	_, err = HandOver(ctx, deps, r)
+	require.NoError(t, err)
+	assert.Equal(t, "desktop", armedBy(t, d, session))
+}
+
+// A session whose plugin has not reported since the launch is refused on both
+// ways back to armed, naming the agent; the Undo copy stays, so the undo goes
+// through once the plugin reported. A session already armed takes a new
+// instruction whatever its plugin does.
+func TestHandOver_RefusedForSilentPlugin(t *testing.T) {
+	fakePluginAgent(t, false)
+	refusedHandOver(t, "newagent", "", ErrSilentAgent)
+
+	ctx := context.Background()
+	d, wb := board(t)
+	session := newSession(t, d, wb, "newagent", 0)
+	exec(t, d, `UPDATE terminal_sessions SET agent_session_id = 'ses_1'`)
+	keepCopy(t, d, session, 0)
+	deps, syncs := fakeDeps(d)
+	_, err := UndoTakeBack(ctx, deps, session, time.Time{})
+	require.EqualError(t, err, "New can't enforce Watchman's limits in this session: its Watchtower plugin did not report. Restart the session, then hand it over")
+	assert.Empty(t, armedBy(t, d, session))
+	assert.Zero(t, *syncs)
+	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM watchman_takebacks`), "the copy stays")
+
+	require.NoError(t, d.RecordHookPluginHeartbeat(session, wb, "ses_1", testNow, ""))
+	_, err = UndoTakeBack(ctx, deps, session, time.Time{})
+	require.NoError(t, err)
+	assert.Equal(t, "phone", armedBy(t, d, session))
+
+	require.NoError(t, d.StartHookPluginRun(session, "ses_1", testNow))
+	r := request(session)
+	text := "be careful"
+	r.Instruction = &text
+	_, err = HandOver(ctx, deps, r)
+	require.NoError(t, err)
+	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM watchman_instructions`))
 }
 
 func TestSyncArming_TxFailedNoEffects(t *testing.T) {
@@ -836,33 +938,6 @@ func TestHandOver_CoverageLostWhilePreparingAsksForReviews(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// TestTakeBackIf_OnlyTheArmingItNames: TakeBackIf takes the session back
-// only while its own row is the arming it names; another armed_at (the owner
-// handed it over again) is ErrStale, no own row ErrNotArmed, and neither
-// writes anything nor runs the effects.
-func TestTakeBackIf_OnlyTheArmingItNames(t *testing.T) {
-	d, wb := board(t)
-	session := newSession(t, d, wb, "claude", 0)
-	arm(t, d, session, "orchestrator")
-	deps, syncs := fakeDeps(d)
-	ctx := context.Background()
-
-	before := written(t, d)
-	_, err := TakeBackIf(ctx, deps, session, testNow.Add(time.Second), "orchestrator")
-	require.ErrorIs(t, err, ErrStale)
-	assert.Equal(t, before, written(t, d))
-	assert.Zero(t, *syncs)
-
-	res, err := TakeBackIf(ctx, deps, session, testNow, "orchestrator")
-	require.NoError(t, err)
-	assert.True(t, res.Undoable)
-	assert.Equal(t, 1, *syncs)
-	assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM watchman_arming`))
-
-	_, err = TakeBackIf(ctx, deps, session, testNow, "orchestrator")
-	require.ErrorIs(t, err, ErrNotArmed)
-}
-
 // TestTakeBack_ClockFromDeps: Deps.Now stamps a take-back and decides an
 // undo's time, so a fake clock moves both.
 func TestTakeBack_ClockFromDeps(t *testing.T) {
@@ -873,7 +948,7 @@ func TestTakeBack_ClockFromDeps(t *testing.T) {
 	now := testNow.Add(time.Hour)
 	deps.Now = func() time.Time { return now }
 	ctx := context.Background()
-	res, err := TakeBack(ctx, deps, session, "orchestrator")
+	res, err := TakeBack(ctx, deps, session, "owner_ui")
 	require.NoError(t, err)
 	assert.True(t, res.TakenAt.Equal(now))
 	now = now.Add(db.WatchmanTakebackKeep + time.Second)

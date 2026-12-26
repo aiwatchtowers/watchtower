@@ -340,3 +340,20 @@ func TestToolClass(t *testing.T) {
 		assert.Equal(t, c.want, ToolClass(c.name, c.target), "%s %q", c.name, c.target)
 	}
 }
+
+// A peer line (native delivery) that wakes an idle session is stored as a
+// notification turn: the idle gap before it is neither model time nor the
+// owner's, as for any notification (AGENTLOG-06).
+func TestTimeModel_PeerWakeOfAnIdleSessionIsNotModelTime(t *testing.T) {
+	var f fixture
+	f.owner(0)
+	f.api(10 * sec)
+	f.add(agentlogdb.AgentReportEvent{Kind: "owner_turn", Trigger: "notification"}, 10*sec+5*mn)
+	f.api(20*sec + 5*mn)
+
+	split, _ := SessionTime(f.evs)
+	assert.Equal(t, ms(10*sec+10*sec), split.ModelMS, "the idle gap is not model time")
+	assert.Equal(t, int64(0), split.OwnerMS, "and not the owner's")
+	assert.Equal(t, ms(5*mn), split.BackgroundMS)
+	assert.Equal(t, split.WallMS, sum(split))
+}

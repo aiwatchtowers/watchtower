@@ -106,12 +106,23 @@ kind: tip
 since: 0.24.0
 action: nav:targets
 -->
+<!-- learn
+id: targets-move-to
+title: File a target under another
+text: Right-click a target and choose **Move to…** to put it under another one, or **Move to Top Level** to take it out.
+area: tasks
+level: next
+kind: tip
+since: 0.35.1
+action: nav:targets
+-->
 
 1. Press **⌘N** in the Targets tab (or the **+** in the toolbar). Write the target in your own words.
 2. Press **Enter** to brief the assistant, or **⌘Enter** to just create. **Shift+Enter** adds a line.
 3. To split a pasted blob (meeting notes, a ticket list) into several targets, use **Extract with AI** and review the proposals first.
 4. Open a target. **Watch** holds custom tracks watching this goal ([Tracks](tracks.md)), **Links** can propose connections to other targets (**Suggest links**), and **Assistant** is the chat, with several chats per target.
 5. Right-click a row for **Mark Done**, **Dismiss**, **Snooze** (**Tomorrow**, **In 3 days**, **In a week**) and **Delete…**.
+6. To file a target under another one, right-click it and choose **Move to…**. Search, select the new parent and press **Return** or double-click it; **Show closed** also offers done and dismissed targets. **Move to Top Level** takes a sub-target out of its parent. Both parents' progress updates at once.
 
 **Today** shows active targets that are overdue, due today, or high priority. **All Targets** holds the rest. The sidebar badge shows the overdue count in red when there are overdue targets, otherwise the active count.
 
@@ -125,6 +136,7 @@ On a **NEXT STEP** card, the refresh button regenerates it on demand. After you 
 - **No next step on a target.** Only To Do, In Progress and Blocked targets get one. The daemon must be running, **Next Step Suggestions** must be on in Settings → Features (it is by default), and a target that failed 3 times today waits until tomorrow. **Generate** works at any time.
 - **A card from the assistant didn't change anything.** Cards apply only after **Approve**. A proposal aimed outside the target's own line fails with an explanation instead of writing elsewhere.
 - **A snoozed target hasn't come back.** It returns on the first daemon cycle after its date.
+- **A move says "Couldn't move it".** The daemon makes the move, so it must be running; the banner over the list says why. A target never goes under itself or one of its own sub-targets.
 
 ## Related
 

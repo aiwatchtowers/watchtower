@@ -6,8 +6,6 @@ A workbench is a folder on your Mac, usually a code repository, that a coding ag
 
 Coding agents are good at a task and bad at remembering the plan. A workbench gives the agent a shared place for the plan, and gives you one screen that answers "where are we, and is anything waiting on me?"
 
-Picture a feature that takes a week and a dozen agent sessions. The board holds the feature and its tasks, and each session picks up a task.
-
 The agent files an ask when it needs your review or a decision. You come back to the Workbench tab and see the state without reading any terminal history.
 
 ## How it works
@@ -16,7 +14,7 @@ A workbench has four parts:
 
 - **The folder.** Any folder; the workbench takes its name. Watchtower sets the folder up for the agent with a skill, hooks and a local connection to the board. All of it is local to your Mac and excluded from git.
 - **The board.** Targets as a tree: a feature, its tasks, their status and comments. The agent reads and writes it through Watchtower's tools, and you edit it on screen. See [Board and targets](board-and-targets.md).
-- **Sessions.** Claude Code or Codex running in an embedded terminal in that folder. Each session reports its state, so a dot tells you whether it works, waits or has finished. See [Sessions](sessions.md).
+- **Sessions.** Claude Code, Codex, OpenCode or Copilot in an embedded terminal in that folder. A dot on each session says whether it works, waits or has finished. See [Sessions](sessions.md).
 - **Asks.** When the agent needs a review, a check or a decision, it files an ask and keeps working on what doesn't depend on you. See [Asks](asks.md).
 
 Nothing here changes your own terminal workflow. A session started in your own terminal app sees the same board.
@@ -41,9 +39,9 @@ done_when: workbench.bound
 
 ### Find your way around the workbench
 
-The window's title row carries the workbench: its name (with the sessions panel hidden, click it to switch workbench), then the **Session**, **Board** and **Watchman** tabs (and an open file's). At the right are the ⚡ automations menu, the **Analytics** icon, the split button and **…**. **…** starts with **Show in Finder**. Hovering the name shows the path.
+The window's title row carries the workbench: its name (with the sessions panel hidden, click it to switch workbench), then the **Session** and **Board** tabs (and an open file's). At the right are the ⚡ automations menu, the **Analytics** icon, the split button and **…**. **…** starts with **Show in Finder**. Hovering the name shows the path.
 
-**Session** shows a session; with none open it opens the most recent one, or starts one. **Watchman** is the [project console](../watchman-tab.md); a file's tab shows the editor, ✕ closes it. With the split on, a tab shows its view beside the other pane, and turning it off closes that pane.
+**Session** shows a session; with none open it opens the most recent one, or starts one. A file's tab shows the editor, ✕ closes it. With the split on, a tab shows its view beside the other pane, and turning it off closes that pane.
 
 Each session pane has a strip on top with the session's state dot and name and a ▾ to pick another session or start a new one, a [status chip](sessions.md#session-states), a folder chip, one button for the other mode (**Terminal** or **Workchat**), **Report** and **Review**. **Review** shows when there is something to review; see [Branch review](diff-review.md). The ▾ lists sessions in the panel's order, finished last. The [branch menu](branches.md) opens from the folder chip of the session the page follows, or the title row. In a split, a Board, Files or Analytics pane gets a like strip with a picker, expand and close.
 
@@ -84,19 +82,21 @@ Session or ask stuck? See [A Workbench session or ask is stuck](../../troublesho
 - [Board and targets](board-and-targets.md): the board, Kanban, grouping, archive, drift check.
 - [Sessions](sessions.md): states, the sessions panel, reports, starting and resuming.
 - [Folders and sub-sessions](folders.md): several repositories on one bench, sub-sessions and agent messages.
+- [Agents working together](agents-together.md): channels, claims and waking a stopped session.
 - [Workchat](workchat.md): a session's dialog as a chat you can drive it from.
 - [Asks](asks.md): reviews, checks and questions, how answers reach the agent, and **Not clear?**.
 - [The ask guard](ask-guard.md): a question typed in the terminal still reaches you as an ask.
 - [Code viewer](code-viewer.md): the Files pane, Open Quickly and go to definition.
 - [Switching branches](branches.md): switch, fetch and check out branches safely.
 - [Worktrees and cleanup](worktrees-and-cleanup.md): own worktree per session, cleaning up after a session.
+- [Stop what holds a worktree](stop-and-clean-up.md): stop the programs that keep a deleted session's worktree.
 - [Reviewing a spec or plan](spec-review.md): the independent reviewer for specs and plans.
 - [Discussing a spec review](spec-review-discuss.md): the short version of a spec and a thread on every finding.
 - [Branch review](diff-review.md): guided review of a session's changes.
 - [Reviewing a big branch](big-branch-review.md): chapters at once, danger first, AI per chapter.
 - [Branch reviewer](branch-reviewer.md): an independent, read-only reviewer to question about a branch.
 - [Methodology](methodology.md): the workflow file and **Project Setup…**.
-- [Your instructions](instructions.md): standing directions every agent follows, and suggestions from what you repeat.
-- [Codex](codex.md): using Codex as the agent.
+- [Your instructions](instructions.md): directions every agent follows, and suggestions.
+- Other agents: [Codex](codex.md), [OpenCode](opencode.md), [Copilot](copilot.md).
 
 For developers: [docs/features/workbench.md](../../../features/workbench.md)

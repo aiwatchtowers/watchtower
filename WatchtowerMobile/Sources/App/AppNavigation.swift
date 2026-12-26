@@ -88,10 +88,15 @@ final class AppNavigation {
         if visibleAlertScreen == screen { visibleAlertScreen = nil }
     }
 
-    /// Selects the Workbench tab and pushes the destination on its stack, from the root.
+    /// Selects the Workbench tab and pushes the destination on its stack, from the root. A chat opens on the Chats
+    /// tab and a notice on the tab its deeplink names (`NoticeTab.route`).
     func show(_ destination: AlertDestination) {
         if case let .chat(_, conversationID) = destination {
             show(conversation: conversationID)
+            return
+        }
+        if case let .notice(_, deeplink) = destination {
+            show(notice: deeplink)
             return
         }
         tab = .workbench
@@ -99,9 +104,22 @@ final class AppNavigation {
         switch destination {
         case let .ask(_, askID): workbenchPath.append(AskRoute(id: askID))
         case let .session(_, sessionID): workbenchPath.append(SessionRoute(id: sessionID))
-        case .chat: break
+        case .chat, .notice: break
         }
         openedAlert = (destination, workbenchPath.count)
+    }
+
+    /// A tapped notice: its tab at the root, and on the Apps tab its tile's screen on the root. No alert screen is
+    /// recorded: a notice has none, so a later one is never quieted as "already on screen".
+    private func show(notice deeplink: String) {
+        let route = NoticeTab.route(deeplink)
+        tab = route.tab
+        switch route.tab {
+        case .apps: appsPath = route.apps.map { NavigationPath([$0]) } ?? NavigationPath()
+        case .inbox: inboxPath = NavigationPath()
+        case .workbench: workbenchPath = NavigationPath()
+        case .chats: chatsPath = []
+        }
     }
 
     /// The Chats tab with one conversation on top, from the root (a chat push, a search hit); `messageID` is the
@@ -127,6 +145,11 @@ final class AppNavigation {
     func showRecordings() {
         tab = .apps
         appsPath = NavigationPath([AppsRoute.recordings])
+    }
+
+    /// The Inbox stack back at its root: the tab moved to another hub's Inbox (`AppEnvironment.applyRoles`).
+    func resetInbox() {
+        inboxPath = NavigationPath()
     }
 
     /// Every stack this object owns back at its root, the tab kept: a hub

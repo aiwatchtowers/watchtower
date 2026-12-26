@@ -104,7 +104,7 @@ final class ReviewScriptedRunner: CLIRunnerProtocol, CLIStreamingRunner, @unchec
             for line in lines { c.yield(Data((line + "\n").utf8)) }
             c.finish()
         }
-        return CLIStreamedRun(output: output, exit: { 0 }, stop: {})
+        return CLIStreamedRun(output: output, exit: { .init(status: 0) }, stop: {})
     }
 
     private func serve(_ args: [String]) async throws -> String {
@@ -176,23 +176,6 @@ final class ReviewScriptedRunner: CLIRunnerProtocol, CLIStreamingRunner, @unchec
                     """, arguments: [id, project, session, tree, prev > 0 ? prev : nil])
             }
         }
-    }
-}
-
-@MainActor
-final class ReviewRecordingSink: ReviewLineSink {
-    struct Line: Equatable {
-        let text: String
-        let key: SessionLineDelivery.LineKey
-        let sessionID: Int64
-    }
-
-    var lines: [Line] = []
-    var result: SessionLineDelivery.Delivery = .submitted
-
-    func deliverLine(_ line: String, key: SessionLineDelivery.LineKey, sessionID: Int64) async -> SessionLineDelivery.Delivery {
-        lines.append(Line(text: line, key: key, sessionID: sessionID))
-        return result
     }
 }
 

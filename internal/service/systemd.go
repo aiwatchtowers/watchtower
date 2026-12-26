@@ -84,13 +84,7 @@ func (i Installer) installSystemd(ctx context.Context, u Unit) (Status, error) {
 		return Status{}, err
 	}
 
-	path := i.systemdUnitPath()
-	existed, err := fileExists(path)
-	if err != nil {
-		return Status{}, err
-	}
-	changed, err := writeIfChanged(path, SystemdUnit(u))
-	if err != nil {
+	if _, err := writeIfChanged(i.systemdUnitPath(), SystemdUnit(u)); err != nil {
 		return Status{}, err
 	}
 	// Always reloaded: a unit file edited or replaced by hand since the last
@@ -98,16 +92,38 @@ func (i Installer) installSystemd(ctx context.Context, u Unit) (Status, error) {
 	if err := i.systemctl(ctx, "daemon-reload"); err != nil {
 		return Status{}, err
 	}
-	// enable --now starts a stopped unit and leaves a running one alone.
+	// A unit running before the install is restarted after it, changed or
+	// not: an update replaces the binary in place and leaves the unit file as
+	// it was, and only a restart runs the new binary. enable --now starts a
+	// stopped unit and leaves a running one alone, so only a unit that is
+	// plainly stopped ("inactive", "failed"; a unit systemd does not know,
+	// such as on a first install, reads "inactive") skips the restart. Any
+	// other answer, an error with no state included, restarts: a restart
+	// starts a stopped unit too, while a skipped one would leave the old
+	// binary running unnoticed. The probe is by state, not by file, since a
+	// unit file removed by hand can still be loaded and running.
+	state, _ := i.Run(ctx, "systemctl", "--user", "is-active", SystemdUnitName) // exits non-zero when stopped; the state is the answer
+	running := unitMayRun(state)
 	if err := i.systemctl(ctx, "enable", "--now", SystemdUnitName); err != nil {
 		return Status{}, err
 	}
-	if changed && existed {
+	if running {
 		if err := i.systemctl(ctx, "restart", SystemdUnitName); err != nil {
 			return Status{}, err
 		}
 	}
 	return i.systemdStatus(ctx, linger)
+}
+
+// unitMayRun reads `systemctl is-active`: false only for a stopped unit
+// ("inactive" or "failed", which exit non-zero), true for every other state
+// and for an answer with no state.
+func unitMayRun(state []byte) bool {
+	switch strings.TrimSpace(string(state)) {
+	case "inactive", "failed":
+		return false
+	}
+	return true
 }
 
 func (i Installer) uninstallSystemd(ctx context.Context) (Status, error) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -60,6 +61,9 @@ type fakeChild struct {
 	done     chan struct{} // closed once run returned
 	code     int           // exit code (set before done closes)
 	statusN  int
+
+	// beforeRefuse runs before a late refusal (no_forward_flag); Go only.
+	beforeRefuse func()
 }
 
 // kill is SIGKILL from outside (a test killing the child).
@@ -163,7 +167,7 @@ func (c *fakeCLI) start(spec childSpec) (*claudeChild, error) {
 	case "":
 		k.mode = "normal"
 	case "normal", "slow", "ignore_interrupt", "crash_once", "crash_always", "stubborn", "internal_tool",
-		"noread", "error_once", "error_always", "gate", "exit_clean", "long_line", "quota":
+		"noread", "error_once", "error_always", "gate", "exit_clean", "long_line", "quota", "no_forward_flag":
 	default:
 		// grandchild (a process group) and anything unknown: only the
 		// script can be that child, so a test cannot pass vacuously here.
@@ -363,6 +367,83 @@ func (k *fakeChild) gateTurn() bool {
 	return true
 }
 
+// helperGateTurn is a gate turn ($FAKE_GATE_HELPER, Go only) whose waiting
+// call is a helper's: on its deny the helper, its Agent call and the turn
+// fail. Every later turn fails by itself.
+func (k *fakeChild) helperGateTurn(n int) {
+	failed := strings.Replace(fakeResultInterrupted, `"session_id"`, `"errors":["tool denied"],"session_id"`, 1)
+	if n > 1 {
+		k.out(failed)
+		return
+	}
+	data, _ := os.ReadFile(k.env["FAKE_CLAUDE_GATE_REQUESTS"])
+	req := strings.TrimSpace(string(data))
+	call := fakeField(req, "tool_use_id")
+	for _, line := range append(agentStartLines("a1", "Send a note"), taskStarted("a1", "Send a note"),
+		helperLine("a1", "u1", "assistant", useBlock(call, fakeField(req, "tool_name"), map[string]any{})), req) {
+		k.out(line)
+	}
+	for {
+		line, ok := k.readLine()
+		switch {
+		case !ok:
+			return
+		case strings.Contains(line, `"subtype":"mcp_status"`):
+			k.mcpStatusAnswer(line) // the gate may read the connectors first
+		case strings.Contains(line, `"subtype":"interrupt"`):
+			k.out(fakeResultInterrupted)
+			return
+		case strings.Contains(line, `"behavior":"deny"`):
+			k.out(helperLine("a1", "u2", "user", resultBlock(call, "denied", true)))
+			k.out(taskEnded("a1", "failed", "tool denied"))
+			k.out(agentResultLine("a1", "tool denied", true))
+			k.out(failed)
+			return
+		}
+	}
+}
+
+// helpersGateTurn plays the lines of $FAKE_CLAUDE_GATE_REQUESTS as they are
+// ($FAKE_GATE_HELPERS, Go only): helpers that start, name their calls and ask.
+// Each answer ends its call in its own helper; with none left the helpers are
+// done and the turn replies. With every call denied it waits for the Stop.
+func (k *fakeChild) helpersGateTurn() {
+	data, _ := os.ReadFile(k.env["FAKE_CLAUDE_GATE_REQUESTS"])
+	calls, helperOf := map[string]string{}, map[string]string{} // request id → call → helper
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		k.out(line)
+		if rid := fakeField(line, "request_id"); rid != "" {
+			calls[rid] = fakeField(line, "tool_use_id")
+			helperOf[calls[rid]] = strings.TrimPrefix(fakeField(line, "agent_id"), "task-")
+		}
+	}
+	allowed := false
+	for len(calls) > 0 || !allowed {
+		line, ok := k.readLine()
+		if !ok {
+			return
+		}
+		rid := fakeField(line, "request_id")
+		switch {
+		case strings.Contains(line, `"subtype":"mcp_status"`):
+			k.mcpStatusAnswer(line)
+		case strings.Contains(line, `"subtype":"interrupt"`):
+			k.out(fakeResultInterrupted)
+			return
+		case calls[rid] != "":
+			denied := strings.Contains(line, `"behavior":"deny"`)
+			k.out(helperLine(helperOf[calls[rid]], "end-"+rid, "user", resultBlock(calls[rid], "answered", denied)))
+			allowed = allowed || !denied
+			delete(calls, rid)
+		}
+	}
+	for _, id := range slices.Sorted(maps.Values(helperOf)) {
+		k.out(taskEnded(id, "completed", "done"))
+		k.out(agentResultLine(id, "done", false))
+	}
+	k.reply("both done")
+}
+
 func (k *fakeChild) reply(text string) {
 	k.out(`{"type":"stream_event","event":{"type":"message_start","message":{"model":"fake-model"}}}`)
 	if k.mode == "internal_tool" {
@@ -388,6 +469,19 @@ func (k *fakeChild) run() {
 		// Never reads stdin; stubborn also ignores SIGTERM (see signal).
 		<-k.signaled
 		return
+	case "no_forward_flag":
+		if slices.Contains(k.args, "--forward-subagent-text") {
+			if k.env["FAKE_REFUSE_LATE"] != "" { // Go only: the turn's message is already sent
+				if _, ok := k.readLine(); !ok {
+					return
+				}
+				if k.beforeRefuse != nil {
+					k.beforeRefuse()
+				}
+			}
+			k.errLine("error: unknown option '--forward-subagent-text'")
+			k.exit(1)
+		}
 	}
 	n := 0
 	open := false // a turn was left unfinished (slow, ignore_interrupt)
@@ -486,6 +580,14 @@ func (k *fakeChild) userTurn(n int, open *bool) {
 		k.out(`{"type":"result","subtype":"error_during_execution","is_error":true,"result":"quota exhausted","error":{"type":"usage_limit_reached"},"usage":{` + tokens + `}}`)
 		return
 	case "gate":
+		if k.env["FAKE_GATE_HELPERS"] != "" {
+			k.helpersGateTurn()
+			return
+		}
+		if k.env["FAKE_GATE_HELPER"] != "" {
+			k.helperGateTurn(n)
+			return
+		}
 		if k.gateTurn() {
 			k.reply("turn " + strconv.Itoa(n))
 		}

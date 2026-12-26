@@ -23,7 +23,7 @@ type Generator interface {
    - Give the pipeline a `SetPromptStore` seam and wire it at every construction site in `cmd/` — `cmd/prompt_store_scan_test.go` fails on an unwired one.
 
 2. **Pick the model tier** via the *source tag*, not a hardcoded model:
-   - Lightweight (classify/prioritize/rollup) → route to Haiku / `gpt-5.6-luna`. Add your source name to the switch in BOTH `internal/digest/models.go` (`ModelForSource`) and `internal/codex/models.go`.
+   - Lightweight (classify/prioritize/rollup) → route to Haiku / `gpt-5.6-luna`. Add your source name to the switch in `internal/digest/models.go` (`TierForSource`); every generator backend routes through it.
    - Quality-critical (summaries/analysis) → default (Opus / `gpt-5.6-sol`), no change needed.
 
 3. **Build and split the prompt**, then call the generator with a source-tagged context:
@@ -57,9 +57,9 @@ type Generator interface {
 
 ## Reference files
 - IDs/templates: `internal/prompts/store.go`, `internal/prompts/defaults.go`
-- Generators: `internal/digest/generator.go` (Claude), `internal/codex/generator.go` (Codex), interface in `internal/digest/pipeline.go`
-- Routing: `internal/digest/models.go`, `internal/codex/models.go`
+- Generators: `internal/digest/generator.go` (Claude), `internal/harness/codex/generator.go` (Codex), interface in `internal/digest/pipeline.go`
+- Routing: `internal/digest/models.go`
 - Factory/flags: `cmd/generator.go`, `cmd/root.go`
-- Interactive provider: `internal/ai/provider.go`, `internal/ai/client.go`, `internal/codex/client.go`
+- Interactive provider: `internal/ai/provider.go`, `internal/ai/client.go`, `internal/harness/codex/client.go`
 
 When done, run `local-review` before opening a PR.

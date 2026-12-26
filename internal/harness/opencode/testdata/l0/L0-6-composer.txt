@@ -1,0 +1,270 @@
+L0-6 composer keys, opencode v2.5.1 TUI (`opencode --standalone -s <id>`), driven through expect under a 120x40 pty.
+Bytes were sent raw; screens below are pyte renders of the pty stream (bottom of the screen only).
+
+SUMMARY
+- Submit: bare CR (0x0d, "\r"). A multi-line draft is submitted as ONE message with embedded newlines.
+- Newline in the draft (each inserted a new composer line, none submitted): ESC CR (0x1b 0x0d, Alt+Enter), LF (0x0a, Ctrl+J), CSI 13;2u (kitty Shift+Enter), CSI 13;5u (kitty Ctrl+Enter), CSI 27;2;13~ (xterm modifyOtherKeys Shift+Enter).
+- Backspace 0x7f erases exactly one char ("ab"+DEL+"c" -> "ac"); DEL on an empty composer is a no-op (no crash); DEL after a cursor-left (ESC [ D) erases the char before the cursor ("xyz", LEFT, DEL -> "xz"). Ctrl+U (0x15) deletes from the cursor to the start of the LINE only (multi-line drafts need repeats; "xz"+cursor after z -> "z").
+- Text typed while the agent is working: the composer stays usable; Enter submits it. It is accepted (delivery "steer": it reaches the model at the next step boundary of the SAME run - in the export the queued user message sits between two assistant steps with no idle message before it). It is neither refused nor held for the idle.
+- Resume with `-s <existing id>` and no `-p`: history of all earlier turns is rendered, composer empty, nothing auto-submitted (L0-4).
+- A leftover tail line from an earlier Ctrl+U test ("Y") ended up in the next message: a draft that is not fully cleared is submitted with it - clear the composer (Ctrl+U per line) before a programmatic submit.
+
+--- stage log: newline/submit keys (run 2) ---
+=== idle composer
+
+=== a b DEL c  (expect: ac)
+
+=== 3x DEL on 'ac' (expect empty, no crash)
+
+=== p ESC-CR q
+     Could you clarify what you mean by “queued‑second‑message”?
+     Build · local-model · 11.2s · 64.1 tok/s
+  ┃
+  ┃  p
+  ┃  q
+  ┃
+=== LF r
+     Build · local-model · 11.2s · 64.1 tok/s
+  ┃
+  ┃  p
+  ┃  q
+  ┃  r
+  ┃
+=== CSI13;2u s
+  ┃
+  ┃  p
+  ┃  q
+  ┃  r
+  ┃  s
+  ┃
+=== CSI13;5u t
+  ┃  p
+  ┃  q
+  ┃  r
+  ┃  s
+  ┃  t
+  ┃
+=== CSI27;2;13~ (xterm modifyOtherKeys shift+enter) u
+  ┃  q
+  ┃  r
+  ┃  s
+  ┃  t
+  ┃  u
+  ┃
+=== bare CR on multi-line text (submits?)
+  ┃  t
+  ┃  u
+  ┃
+  ┃
+  ┃
+  ┃
+=== after wait
+     t
+     u
+     Build · local-model · 5.2s · 71.3 tok/s
+  ┃
+  ┃
+  ┃
+
+--- stage log: backspace, ctrl+u (run 3) ---
+=== idle composer
+     Build · local-model · 5.2s · 71.3 tok/s
+  ┃
+  ┃
+  ┃
+  ┃  Build · local-model Ollama
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+=== a b DEL c  (expect: ac)
+     Build · local-model · 5.2s · 71.3 tok/s
+  ┃
+  ┃  ac
+  ┃
+  ┃  Build · local-model Ollama
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+=== 3x DEL on 'ac' (expect empty, no crash)
+     Build · local-model · 5.2s · 71.3 tok/s
+  ┃
+  ┃
+  ┃
+  ┃  Build · local-model Ollama
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+=== xyz LEFT DEL (expect xz)
+     Build · local-model · 5.2s · 71.3 tok/s
+  ┃
+  ┃  xz
+  ┃
+  ┃  Build · local-model Ollama
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+=== ctrl+u
+     Build · local-model · 5.2s · 71.3 tok/s
+  ┃
+  ┃  z
+  ┃
+  ┃  Build · local-model Ollama
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+
+--- stage log: first exploratory run (typed-while-working shown at the end; early snapshots lag the pty and are partly empty) ---
+=== resume: history visible (no -p)
+spawn opencode --standalone -s ses_0000
+                                                             +q4d73Gi=31337,s=1,v=1,a=q,t=d,f=24;AAAA
+=== typed abc
+     Build · local-model · 1.3s · 62.0 tok/s
+  ┃
+  ┃  Now say the single word bye.
+  ┃
+     + 1 thought
+     bye
+     Build · local-model · 549ms · 90.5 tok/s
+  ┃
+  ┃
+  ┃
+  ┃  Build · local-model Ollama
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  /…/claude-…/s/079231837458/scratchpad/l0tty/proj  4.3K (3%)  ctrl+p commands
+=== after DEL (0x7f)
+     Build · local-model · 1.3s · 62.0 tok/s
+  ┃
+  ┃  Now say the single word bye.
+  ┃
+     + 1 thought
+     bye
+     Build · local-model · 549ms · 90.5 tok/s
+  ┃
+  ┃
+  ┃
+  ┃  Build · local-model Ollama
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  /…/claude-…/s/079231837458/scratchpad/l0tty/proj  4.3K (3%)  ctrl+p commands
+=== after ESC+CR then X
+  ┃
+  ┃  Now say the single word bye.
+  ┃
+     + 1 thought
+     bye
+     Build · local-model · 549ms · 90.5 tok/s
+  ┃
+  ┃
+  ┃  X
+  ┃
+  ┃  Build · local-model Ollama
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  /…/claude-…/s/079231837458/scratchpad/l0tty/proj  4.3K (3%)  ctrl+p commands
+=== after LF(0x0a) then Y
+  ┃  Now say the single word bye.
+  ┃
+     + 1 thought
+     bye
+     Build · local-model · 549ms · 90.5 tok/s
+  ┃
+  ┃
+  ┃  X
+  ┃  Y
+  ┃
+  ┃  Build · local-model Ollama
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  /…/claude-…/s/079231837458/scratchpad/l0tty/proj  4.3K (3%)  ctrl+p commands
+=== after CSI 13;2u (kitty shift+enter) then Z
+  ┃
+     + 1 thought
+     bye
+     Build · local-model · 549ms · 90.5 tok/s
+  ┃
+  ┃
+  ┃  X
+  ┃  Y
+  ┃  Z
+  ┃
+  ┃  Build · local-model Ollama
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  /…/claude-…/s/079231837458/scratchpad/l0tty/proj  4.3K (3%)  ctrl+p commands
+=== after CSI 13;5u (ctrl+enter) then W
+     + 1 thought
+     bye
+     Build · local-model · 549ms · 90.5 tok/s
+  ┃
+  ┃
+  ┃  X
+  ┃  Y
+  ┃  Z
+  ┃  W
+  ┃
+  ┃  Build · local-model Ollama
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  /…/claude-…/s/079231837458/scratchpad/l0tty/proj  4.3K (3%)  ctrl+p commands
+=== after ctrl+u
+     + 1 thought
+     bye
+     Build · local-model · 549ms · 90.5 tok/s
+  ┃
+  ┃
+  ┃  X
+  ┃  Y
+  ┃  Z
+  ┃
+  ┃
+  ┃  Build · local-model Ollama
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  /…/claude-…/s/079231837458/scratchpad/l0tty/proj  4.3K (3%)  ctrl+p commands
+=== after more ctrl+u + up
+  ┃  Now say the single word bye.
+  ┃
+     + 1 thought
+     bye
+     Build · local-model · 549ms · 90.5 tok/s
+  ┃
+  ┃
+  ┃  X
+  ┃  Y
+  ┃
+  ┃  Build · local-model Ollama
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  /…/claude-…/s/079231837458/scratchpad/l0tty/proj  4.3K (3%)  ctrl+p commands
+=== typed while working (not submitted)
+     + 1 thought
+     bye
+     Build · local-model · 549ms · 90.5 tok/s
+  ┃
+  ┃  Count from 1 to 30, one number per line, slowly.
+  ┃  Y
+  ┃
+  ┃
+  ┃  queued-second-message
+  ┃
+  ┃  Build · local-model Ollama
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   ■⬝⬝⬝⬝⬝⬝⬝ esc interrupt                           4.3K (3%)  ctrl+p commands
+=== Enter while working
+     16
+     17
+     18
+     19
+  ┃
+  ┃  queued-second-message
+  ┃
+  ┃
+  ┃
+  ┃
+  ┃  Build · local-model Ollama
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   ⬝⬝■■■■■■ esc interrupt                           4.3K (3%)  ctrl+p commands
+=== after work finished
+     Build · local-model · 3.3s · 56.4 tok/s
+  ┃
+  ┃  queued-second-message
+  ┃
+     + 1 thought
+     Could you clarify what you mean by “queued‑second‑message”?
+     Build · local-model · 11.2s · 64.1 tok/s
+  ┃
+  ┃
+  ┃
+  ┃  Build · local-model Ollama
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  /…/claude-…/s/079231837458/scratchpad/l0tty/proj  4.8K (4%)  ctrl+p commands
+=== export while TUI runs
+--standalone: 6228 ms, 10252 bytes, head: {
+  "info": {
+    "id": "ses_0000",
+    "projectID": "858c5
+service: 24317 ms, 864 bytes, head: Server process exited with code 1
+Error: Managed service port 49374 on 127.0.0.1 

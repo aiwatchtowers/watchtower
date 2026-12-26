@@ -1,4 +1,5 @@
 import AppKit
+import ChatUI
 import ChatWire
 import GRDB
 import SwiftUI
@@ -214,7 +215,7 @@ struct ProjectDetailView: View {
                     Spacer()
                     Button("Cancel") { vm.cancelInstructionsEdit() }
                         .buttonStyle(.kitQuiet)
-                    Button("Save") { Task { await vm.commitInstructionsEdit() } }
+                    Button("Save") { ComposedText.commit { Task { await vm.commitInstructionsEdit() } } }
                         .buttonStyle(.kitSecondary)
                 }
             } else if vm.instructionsDraft.isEmpty {

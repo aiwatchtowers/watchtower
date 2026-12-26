@@ -1,3 +1,4 @@
+import ChatUI
 import GRDB
 import os
 import WatchtowerKit
@@ -117,6 +118,44 @@ final class SessionChatTimingTests: XCTestCase {
         sleeps.releaseAll()
     }
 
+    /// Its newest bubble never comes on screen, not even in the layout before the jump: a line on its way, taller than
+    /// what the lazy stack draws at once, stands below it.
+    func testAChatOpenedAtAPlaceEndsItsMeasurementThere() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        let entries: [[String: Any]] = (1...100).map { id in
+            ["id": "e\(id)", "kind": "agent", "at": 1_000, "text": "Entry \(id). " + String(repeating: "A sentence. ", count: 20)]
+        }
+        let json: [String: Any] = ["session_id": 10, "live": true, "entries_more": 0, "entries": entries]
+        try await demo.hub.save([DemoSeed.record(kind: .sessionChat, id: 10, json: json, modifiedAt: now)])
+        try await demo.sync()
+        let root = try await WorkbenchHostedDemo.root(self)
+        let env = root.env
+        let line = String(repeating: "Check the export of settings again. ", count: 110)
+        let isSent = try await env.sessionInputs.send(sessionID: 10, text: line)
+        XCTAssertTrue(isSent)
+        // Queued is not drawn yet: without the line, the newest bubble itself would end the measurement.
+        let session = SessionStarter.sessionRecordName(10)
+        try await pollBounded({
+            env.workbenchReplica.snapshot.pending.contains { $0.action.kind == .sessionInput && $0.entityRecordName == session }
+        }, "the line never came to what the feed draws")
+        let places = ChatReadingPlaceStore(defaults: try makeDefaults(), scope: "hub")
+        places.keep(ChatReadingPlaceRecord(item: "e30", hidden: 0, newest: "e99", atEnd: false, savedAt: now), for: "session:10")
+        let timings = SessionChatOpenTimings()
+        let ticks: () -> AsyncStream<Void> = { AsyncStream { _ in } }
+        let requester = SessionChatRequester(ticks: ticks, timings: timings, send: { _ in }) // swiftlint:disable:this trailing_closure
+        let host = HostedStack(
+            WorkchatView(replica: env.workbenchReplica, sessionID: 10, store: demo.store, requester: requester, readingPlaces: places)
+                .environment(\.scenePhase, .active),
+            env: env, linking: root.linking)
+        defer { host.close() }
+        let end = Date().addingTimeInterval(10)
+        while timings.last == nil, Date() < end {
+            _ = host.pump { timings.last != nil }
+            await Task.yield()
+        }
+        XCTAssertNotNil(try XCTUnwrap(timings.last, "the measurement never ended").firstFrameMs)
+    }
+
     func testClosingBeforeTheRecordIsAbandoned() async throws {
         let timings = SessionChatOpenTimings()
         let sleeps = HeldSleeps()
@@ -139,6 +178,53 @@ final class SessionChatTimingTests: XCTestCase {
         XCTAssertEqual(timing.tapToRecordMs, 20)
         XCTAssertNil(timing.firstFrameMs)
         XCTAssertEqual(timing.abandonedMs, 1000)
+        sleeps.releaseAll()
+    }
+
+    /// The feed shows its end while its place is on the way: the open ends once, at the place or, without it, when the
+    /// end was drawn.
+    func testAnOpenOnItsWayToAPlaceEndsOnce() async throws {
+        enum End: CaseIterable { case reached, stopped, left }
+        for end in End.allCases {
+            let timings = SessionChatOpenTimings()
+            let sleeps = HeldSleeps()
+            // Reads: appeared, record arrived, end drawn, then whatever comes.
+            let model = model(try await demoStore(), script: [100, 100.02, 100.1, 100.5], sleeps: sleeps, timings: timings)
+            model.appeared()
+            model.restoring(true)
+            try await pollBounded({ model.chat != nil }, "the demo chat never arrived")
+            model.newestBubbleAppeared()
+            model.newestBubbleAppeared()
+            XCTAssertNil(timings.last, "\(end)")
+            switch end {
+            case .reached: model.placeReached()
+            case .stopped: model.restoring(false)
+            case .left: model.disappeared()
+            }
+            let timing = try XCTUnwrap(timings.last, "\(end)")
+            XCTAssertEqual(timing.firstFrameMs, end == .reached ? 500 : 100, "\(end)")
+            XCTAssertNil(timing.abandonedMs, "\(end)")
+            XCTAssertNotNil(timings.take())
+            model.restoring(false)
+            model.placeReached()
+            model.disappeared()
+            XCTAssertNil(timings.last, "\(end): once")
+            sleeps.releaseAll()
+        }
+    }
+
+    /// The end was not drawn yet when the place was given up: its bubble ends the open as usual.
+    func testAnOpenWhosePlaceIsGivenUpEarlyEndsAtItsNewestBubble() async throws {
+        let timings = SessionChatOpenTimings()
+        let sleeps = HeldSleeps()
+        let model = model(try await demoStore(), script: [100, 100.02, 100.3], sleeps: sleeps, timings: timings)
+        model.appeared()
+        model.restoring(true)
+        try await pollBounded({ model.chat != nil }, "the demo chat never arrived")
+        model.restoring(false)
+        XCTAssertNil(timings.last)
+        model.newestBubbleAppeared()
+        XCTAssertEqual(timings.last?.firstFrameMs, 300)
         sleeps.releaseAll()
     }
 
@@ -294,6 +380,30 @@ final class SessionChatTimingTests: XCTestCase {
         sleeps.releaseAll()
     }
 
+    /// #3463: the kept copy's end was drawn while the feed was on its way to a place; the record came, and the place was
+    /// given up after. The frame on screen was the kept copy's, so that is the source.
+    func testAnEndDrawnFromTheKeptCopyKeepsItsSourceAfterTheRecord() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        try await demo.deleteChat("session_chat-11")
+        let timings = SessionChatOpenTimings()
+        let sleeps = HeldSleeps()
+        // Reads: appeared, kept end drawn, record arrived, then whatever comes.
+        let model = model(demo.store, script: [100, 100.05, 100.8, 101], sleeps: sleeps, timings: timings)
+        model.appeared()
+        model.restoring(true)
+        try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
+        model.newestBubbleAppeared()
+        try await demo.resendChat(now: now)
+        try await pollBounded({ model.chat != nil && model.keptAt == nil }, "the record never arrived")
+        XCTAssertNil(timings.last, "still on its way to the place")
+        model.restoring(false)
+        let timing = try XCTUnwrap(timings.last)
+        XCTAssertEqual(timing.source, .kept)
+        XCTAssertEqual(timing.firstFrameMs, 50)
+        XCTAssertEqual(timing.tapToRecordMs, 800)
+        sleeps.releaseAll()
+    }
+
     func testARecordBeforeTheKeptFrameIsAReplicaOpen() async throws {
         let demo = try await DemoReplica.make(self, now: now)
         try await demo.deleteChat("session_chat-11")
@@ -395,5 +505,115 @@ final class SessionChatTimingTests: XCTestCase {
         timings.record(newer)
         timings.putBack(stale)
         XCTAssertEqual(timings.last, newer)
+    }
+
+    // MARK: - #3119: the numbers outlive the process and carry its wake
+
+    /// A process that dies before its next request leaves the numbers to the next one, marked carried over; the
+    /// same process reading them back (a new session object) does not mark them.
+    func testUnsentNumbersSurviveTheProcessMarkedCarriedOver() async throws {
+        let store = try makePoolStore()
+        let timing = SessionChatOpenTiming(tapToRecordMs: 32074, firstFrameMs: 32100, source: .kept)
+        let measuring = SessionChatOpenTimings(store: store, process: "p1")
+        measuring.record(timing)
+        await measuring.flushed()
+
+        XCTAssertEqual(SessionChatOpenTimings(store: store, process: "p1").last, timing)
+        var carried = timing
+        carried.carriedOver = true
+        XCTAssertEqual(SessionChatOpenTimings(store: store, process: "p2").last, carried)
+        XCTAssertNil(SessionChatOpenTimings(process: "p2").last, "no store: memory only")
+    }
+
+    /// A kept copy that cannot be read is dropped, not fatal: the next open writes a new one.
+    func testAnUnreadableKeptCopyIsDropped() async throws {
+        let store = try makePoolStore()
+        try store.setLastChatOpen("{not json")
+        let next = SessionChatOpenTimings(store: store, process: "p2")
+        XCTAssertNil(next.last)
+        await next.flushed()
+        XCTAssertNil(try store.lastChatOpen())
+    }
+
+    /// An open tapped within a minute of the return carries that return's wake: how long after it the tap came, how
+    /// its read stood and the socket's verdict; plus the process's age and the time since its launch at the tap.
+    func testAnOpenSoonAfterTheReturnCarriesTheWake() {
+        var uptime: TimeInterval = 100
+        let timings = SessionChatOpenTimings(process: "p1", processAge: { 10 + uptime }, launchAge: { uptime - 99 }, uptime: { uptime })
+        let route = SessionChatRoute(sessionID: 11, agentID: nil)
+        let activation = timings.noteActivated()
+        uptime = 100.9
+        timings.noteWakeRead(activation)
+        timings.noteWakeSocket(.retired, for: activation)
+        uptime = 101.5
+        let tap = timings.tapped(route)
+        uptime = 103.5
+        timings.record(SessionChatOpenTiming(tapToRecordMs: 2000, source: .replica), tap: tap)
+        XCTAssertEqual(timings.last, SessionChatOpenTiming(
+            tapToRecordMs: 2000, source: .replica, processAgeMs: 111_500, launchAgeMs: 2500, sinceActiveMs: 1500,
+            wakeMs: 900, wakeRead: .done, wakeSocket: .retired
+        ))
+
+        // A tap more than a minute after the return: the wake is not this open's.
+        uptime = 200
+        timings.record(SessionChatOpenTiming(abandonedMs: 40, source: .replica), tap: timings.tapped(route))
+        XCTAssertEqual(timings.last, SessionChatOpenTiming(abandonedMs: 40, source: .replica, processAgeMs: 210_000, launchAgeMs: 101_000))
+
+        // A new return carries none of the last one's read and verdict.
+        let next = timings.noteActivated()
+        timings.record(SessionChatOpenTiming(abandonedMs: 50, source: .replica), tap: timings.tapped(route))
+        XCTAssertEqual(timings.last, SessionChatOpenTiming(
+            abandonedMs: 50, source: .replica, processAgeMs: 210_000, launchAgeMs: 101_000, sinceActiveMs: 0, wakeRead: .running
+        ))
+        XCTAssertNil(next.wakeSocket)
+    }
+
+    /// #3119 review: an open keeps the return in effect at its tap. The app leaving and coming back while it is
+    /// measured does not move it to the new return, and the new return's wake never lands on the old one.
+    func testAnOpenKeepsTheReturnOfItsTap() {
+        var uptime: TimeInterval = 100
+        let timings = SessionChatOpenTimings(process: "p1") { uptime }
+        let first = timings.noteActivated()
+        uptime = 102
+        let tap = timings.tapped(SessionChatRoute(sessionID: 11, agentID: nil))
+        timings.noteLeft()
+        XCTAssertEqual(first.wakeRead, .left, "the read did not end before the app left")
+        uptime = 110
+        let second = timings.noteActivated()
+        timings.noteWakeRead(second)
+        timings.noteWakeSocket(.pong, for: second)
+        // The first return's wake answers late: it is that return's, and a read past `.left` changes nothing.
+        timings.noteWakeRead(first)
+        timings.noteWakeSocket(.retired, for: first)
+        uptime = 111
+        timings.record(SessionChatOpenTiming(abandonedMs: 9000, source: .replica), tap: tap)
+        XCTAssertEqual(timings.last, SessionChatOpenTiming(
+            abandonedMs: 9000, source: .replica, sinceActiveMs: 2000, wakeRead: .left, wakeSocket: .retired
+        ))
+        XCTAssertEqual(second.wakeMs, 0)
+        XCTAssertEqual(second.wakeSocket, .pong)
+    }
+
+    /// #3119 review: a return that ran no read (recent sync) or whose read failed says so; nil verdicts change
+    /// nothing; a negative span (clock read out of order) is never sent.
+    func testAReturnWithoutAReadSaysWhy() {
+        var uptime: TimeInterval = 100
+        let timings = SessionChatOpenTimings(process: "p1") { uptime }
+        let skipped = timings.noteActivated()
+        timings.noteWakeSkipped(skipped)
+        timings.noteWakeSocket(nil, for: skipped)
+        timings.noteWakeRead(skipped)
+        XCTAssertEqual(skipped.wakeRead, .skippedRecent)
+        XCTAssertNil(skipped.wakeMs, "no read ran: no read time")
+        XCTAssertNil(skipped.wakeSocket)
+
+        let failed = timings.noteActivated()
+        timings.noteWakeFailed(failed)
+        XCTAssertEqual(failed.wakeRead, .failed)
+
+        let backwards = timings.noteActivated()
+        uptime = 99
+        timings.noteWakeRead(backwards)
+        XCTAssertEqual(backwards.wakeMs, 0)
     }
 }

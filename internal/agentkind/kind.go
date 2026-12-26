@@ -30,6 +30,16 @@ type Descriptor struct {
 	Label string
 	// DisplayName is the kind's product name for UI and brief text.
 	DisplayName string
+	// Unguarded: nothing checks the kind's tool calls against Watchman's
+	// hard limits yet, so none of its sessions is ever armed.
+	Unguarded bool
+	// HookPlugin: a plugin of ours, loaded into each session, runs the kind's
+	// hooks (harness.Caps.HookPlugin).
+	HookPlugin bool
+	// NotLaunchable is, while the kind's session launch is not built yet,
+	// why: the kind is known (rows, hooks, feeds) but no start, default
+	// agent or agent flag may pick it (LaunchError). "" = launchable.
+	NotLaunchable string
 }
 
 // registry is every agent kind, in display order. The session adapter of
@@ -51,6 +61,14 @@ var view atomic.Pointer[func() []Descriptor]
 // after the table's rows, in the view's order. internal/harness calls it
 // once, from its init.
 func SetView(f func() []Descriptor) { view.Store(&f) }
+
+// KeepView returns the call that puts the present view back, for a test that
+// sets its own. The view itself is kept, not the rows it answers now: a
+// module registered later in the same test binary must still be seen.
+func KeepView() (restore func()) {
+	kept := view.Load()
+	return func() { view.Store(kept) }
+}
 
 // descriptors is every agent kind's descriptor: the table, with the
 // registered modules' rows over it.
@@ -117,6 +135,68 @@ func lookup(s string) (Descriptor, bool) {
 	return Descriptor{}, false
 }
 
+// NotLaunchableError is LaunchError's answer for a kind whose launch is not
+// built yet: Reason is its Descriptor.NotLaunchable.
+type NotLaunchableError struct{ DisplayName, Reason string }
+
+func (e *NotLaunchableError) Error() string {
+	return e.DisplayName + " sessions are not available yet in this version: " + e.Reason
+}
+
+// LaunchError is nil when a session of k can be started, else why not:
+// Unsupported for no agent kind, *NotLaunchableError for a kind whose
+// launch is not built (Descriptor.NotLaunchable).
+func (k Kind) LaunchError() error {
+	d, ok := lookup(string(k))
+	if !ok {
+		return Unsupported(string(k))
+	}
+	if d.NotLaunchable != "" {
+		return &NotLaunchableError{DisplayName: d.DisplayName, Reason: d.NotLaunchable}
+	}
+	return nil
+}
+
+// LaunchableNames is every agent kind a start may pick, in display order.
+func LaunchableNames() []string {
+	var out []string
+	for _, d := range descriptors() {
+		if d.NotLaunchable == "" {
+			out = append(out, string(d.Kind))
+		}
+	}
+	return out
+}
+
+// LaunchChoices is LaunchableNames as one list joined by conj, for the
+// refusals of a value a start would run.
+func LaunchChoices(conj string) string { return choices(LaunchableNames(), conj) }
+
+// ParseLaunchable reads s as an agent kind a start may run: for no agent
+// kind the Unsupported refusal listing only the launchable kinds (the
+// choices a start offers), LaunchError for one not launchable yet.
+func ParseLaunchable(s string) (Kind, error) {
+	k, ok := Parse(s)
+	if !ok {
+		return "", fmt.Errorf("agent kind %q is not supported by this version (%s)", s, LaunchChoices("or"))
+	}
+	if err := k.LaunchError(); err != nil {
+		return "", err
+	}
+	return k, nil
+}
+
+// LaunchRefusal is the refusal of input s for the field what, after
+// ParseLaunchable refused it with err: "<what> must be <launchable kinds>, got <s>", the list said
+// once — err, which repeats it for an unknown value, rides along only for
+// a known kind not launchable yet (its LaunchError says why).
+func LaunchRefusal(what, s string, err error) error {
+	if _, known := Parse(s); known {
+		return fmt.Errorf("%s must be %s, got %q (%w)", what, LaunchChoices("or"), s, err)
+	}
+	return fmt.Errorf("%s must be %s, got %q", what, LaunchChoices("or"), s)
+}
+
 // Parse reads s as an agent kind; false for any other value, `shell`
 // included. The match is exact: the column stores lowercase.
 func Parse(s string) (Kind, bool) {
@@ -168,4 +248,45 @@ func SQLKinds() string {
 		quoted[i] = "'" + string(d.Kind) + "'"
 	}
 	return "(" + strings.Join(quoted, ",") + ")"
+}
+
+// Unguarded reports whether the kind's sessions can never be armed
+// (Descriptor.Unguarded).
+func (k Kind) Unguarded() bool {
+	d, _ := lookup(string(k))
+	return d.Unguarded
+}
+
+// HookPlugin reports whether a plugin of ours runs the kind's hooks
+// (Descriptor.HookPlugin).
+func (k Kind) HookPlugin() bool {
+	d, _ := lookup(string(k))
+	return d.HookPlugin
+}
+
+// SQLHookPlugins is the kinds whose hooks a plugin of ours runs, as an SQL
+// list literal; an empty list, which no kind is in, when there is none.
+func SQLHookPlugins() string {
+	var quoted []string
+	for _, d := range descriptors() {
+		if d.HookPlugin {
+			quoted = append(quoted, "'"+string(d.Kind)+"'")
+		}
+	}
+	return "(" + strings.Join(quoted, ",") + ")"
+}
+
+// SQLGuarded is the condition " AND <column> NOT IN (…)" that leaves out the
+// kinds Watchman cannot take (Descriptor.Unguarded); "" when there is none.
+func SQLGuarded(column string) string {
+	var quoted []string
+	for _, d := range descriptors() {
+		if d.Unguarded {
+			quoted = append(quoted, "'"+string(d.Kind)+"'")
+		}
+	}
+	if len(quoted) == 0 {
+		return ""
+	}
+	return " AND " + column + " NOT IN (" + strings.Join(quoted, ",") + ")"
 }

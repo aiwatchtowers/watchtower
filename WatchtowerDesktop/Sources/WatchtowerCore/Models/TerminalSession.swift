@@ -20,9 +20,6 @@ package struct TerminalSession: Codable, FetchableRecord, Identifiable, Equatabl
         /// A kind this build does not know, with its stored value.
         case unsupported(String)
 
-        package static let claude = Self.agent(AgentKind.claude)
-        package static let codex = Self.agent(AgentKind.codex)
-
         package init(rawValue: String) {
             if rawValue == "shell" {
                 self = .shell
@@ -45,14 +42,19 @@ package struct TerminalSession: Codable, FetchableRecord, Identifiable, Equatabl
         package init(_ agent: AgentKind) { self = .agent(agent) }
 
         /// The agent this session runs; nil for a shell and for a kind this
-        /// build does not know (`isUnsupported`).
+        /// build does not know (`isUnsupported`), an `.agent` whose id no
+        /// registry session row has included.
         package var agent: AgentKind? {
-            if case let .agent(agent) = self { return agent }
+            if case let .agent(agent) = self, agent.isKnown { return agent }
             return nil
         }
 
         /// Whether this is a coding-agent session (Claude Code or Codex) rather than a shell.
         package var isAgent: Bool { agent != nil }
+
+        /// Whether Watchman can take this session: an agent whose tool calls
+        /// are checked against its limits (Go refuses any other).
+        package var canBeHandedToWatchman: Bool { agent?.row?.caps.unguarded == false }
 
         /// Whether the session strip offers this session's Terminal/Workchat,
         /// Report and Review, ⌃` swaps its modes, and the header's Session and
@@ -73,8 +75,11 @@ package struct TerminalSession: Codable, FetchableRecord, Identifiable, Equatabl
         /// What the row, the session pane and the Workchat say for a kind
         /// this build does not know; nil for every known kind.
         package var unsupportedMessage: String? {
-            guard case let .unsupported(raw) = self else { return nil }
-            return Self.unsupportedMessage(raw)
+            switch self {
+            case let .unsupported(raw): Self.unsupportedMessage(raw)
+            case let .agent(agent) where !agent.isKnown: Self.unsupportedMessage(agent.rawValue)
+            case .agent, .shell: nil
+            }
         }
 
         /// The not-supported line for a stored kind `raw`.

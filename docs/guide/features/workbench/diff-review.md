@@ -44,7 +44,7 @@ The pane has a file list (a folder tree), a diff, and a list of comments. In the
 
 The diff hides unchanged stretches; click one to open it, or **Full file** for the whole file (**Changes** goes back).
 
-You collect drafts, then close the round with one of two verdicts. **Request changes** stores the round, and the agent reads it with its `get_review` tool, which marks it delivered. Watchtower then types one line into the session asking the agent to read round N.
+You collect drafts, then close the round with one of two verdicts. **Request changes** stores the round, and the agent reads it with its `get_review` tool, which marks it delivered. Watchtower then sends the session one line to read round N.
 
 **Approve** closes the round with no changes requested and tells the agent to finish the branch as its methodology says. It needs no drafts (send or delete them first) and a session that still exists. A popover names what you may have missed: unviewed chapters and Wrap-up items marked **Partly** or **Not done**. If earlier comments are still open, **Resolve N and approve** closes them too. A closed round shows **Approved** with the time.
 
@@ -158,7 +158,7 @@ After a verdict, the toolbar offers **Start next round** (the same as **Refresh*
 2. Click a file to read its diff; **Inline** shows one column.
 3. To comment, select lines, right-click and choose **Comment**, type your note and press **Add**. Comments on the removed side are allowed in the **All changes** view.
 4. Tick **Viewed** on files you have read. ⌥⌘↑ and ⌥⌘↓ jump to the previous and next unviewed file.
-5. **Request changes (n)**, or **Approve** when there is nothing to fix. A banner says what happened to the line: "Line pasted — press Return in the terminal", "Will be sent when the agent's turn ends", or "Copied — paste it into the terminal".
+5. **Request changes (n)**, or **Approve** when there is nothing to fix. A banner may follow: "Line pasted — press Return in the terminal", "Will be sent when the agent's turn ends", "Copied — paste it into the terminal" or "May not have reached the session. The review is saved."
 
 A draft has **Delete**. A carried comment has **Edit** and **Resolve**; resolved comments are not carried again.
 

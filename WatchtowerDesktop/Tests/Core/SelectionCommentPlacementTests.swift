@@ -61,3 +61,23 @@ final class SelectionCommentCheckTests: XCTestCase {
         XCTAssertNotNil(SelectionCommentCheck.refusal(openedOn: "7#2", current: "8#1"), "another document")
     }
 }
+
+final class SelectionCommentSaveTests: XCTestCase {
+    private func next(_ saved: Bool, stillSaving: Bool = false, text: String = "", same: Bool = true) -> SelectionCommentSave {
+        SelectionCommentSave.next(saved: saved, stillSaving: stillSaving, text: text, sameComposer: same)
+    }
+
+    func testAStoredCommentClosesItsComposerUnlessMoreWasTyped() {
+        XCTAssertEqual(next(true), .close)
+        XCTAssertEqual(next(true, text: "next one"), .stay(error: nil))
+    }
+
+    func testAComposerOpenedOnAnotherPassageSinceStaysOpen() {
+        XCTAssertEqual(next(true, same: false), .stay(error: nil))
+    }
+
+    func testOnlyARealFailureIsAnError() {
+        XCTAssertEqual(next(false, text: "typed"), .stay(error: SelectionCommentSave.failedMessage))
+        XCTAssertEqual(next(false, stillSaving: true, text: "typed"), .stay(error: nil), "an earlier save is under way")
+    }
+}

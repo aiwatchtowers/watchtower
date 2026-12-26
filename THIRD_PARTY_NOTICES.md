@@ -609,6 +609,22 @@ not cover; their README states:
     express or implied warranty, and with no claim as to its
     suitability for any purpose.
 
+## Agent browser (Desktop app)
+
+The Desktop app's agent browser runs Playwright's injected script in the pages
+an agent reads (`WatchtowerDesktop/Sources/Resources/AgentBrowser/injectedScript.js`,
+vendored unmodified under a header that names its source and checksum).
+
+| Component | npm package | Version | Licence | Upstream |
+|---|---|---|---|---|
+| Playwright's injected script | `playwright-core` | 1.66.0 | Apache-2.0 (its NOTICE and the full text ship next to the script as `NOTICE-playwright`) | https://github.com/microsoft/playwright |
+
+    Playwright
+    Copyright (c) Microsoft Corporation
+
+    This software contains code derived from the Puppeteer project (https://github.com/puppeteer/puppeteer),
+    available under the Apache 2.0 license (https://github.com/puppeteer/puppeteer/blob/master/LICENSE).
+
 ## SQLite engine
 
 The CLI's SQLite engine (`internal/sqlcipher`, board #603) is a vendored fork

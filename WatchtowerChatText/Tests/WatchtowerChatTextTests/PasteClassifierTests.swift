@@ -10,7 +10,7 @@ final class PasteClassifierTests: XCTestCase {
 
     func testPlainTextInsertsAsBefore() {
         XCTAssertEqual(PasteClassifier.classify(types: [string], fileURLs: [], text: "hello"),
-                       .insertText(offerAsFile: false))
+                       .insertText)
     }
 
     func testFinderCopyAttachesEveryFileIgnoringNamesAndIcon() {
@@ -28,7 +28,7 @@ final class PasteClassifierTests: XCTestCase {
     func testTextWithImageKeepsTheText() {
         // A rich copy (a document, Slack, a spreadsheet) carries a picture of the same selection.
         XCTAssertEqual(PasteClassifier.classify(types: [string, tiff, pdf], fileURLs: [], text: "Q3 numbers"),
-                       .insertText(offerAsFile: false))
+                       .insertText)
     }
 
     func testCopyImageWithItsLinkAttachesTheImage() {
@@ -39,7 +39,7 @@ final class PasteClassifierTests: XCTestCase {
 
     func testALinkAloneStaysText() {
         XCTAssertEqual(PasteClassifier.classify(types: [string], fileURLs: [], text: "https://example.com"),
-                       .insertText(offerAsFile: false))
+                       .insertText)
     }
 
     func testPDFOnlyAttachesPDF() {
@@ -52,27 +52,31 @@ final class PasteClassifierTests: XCTestCase {
 
     func testNothingUsableFallsBackToTheNormalPaste() {
         XCTAssertEqual(PasteClassifier.classify(types: ["public.rtf"], fileURLs: [], text: nil),
-                       .insertText(offerAsFile: false))
+                       .insertText)
     }
 
-    func testLongTextGetsTheOffer() {
-        let long = String(repeating: "a", count: PasteClassifier.longTextThreshold)
-        XCTAssertEqual(PasteClassifier.classify(types: [string], fileURLs: [], text: long),
-                       .insertText(offerAsFile: true))
-        let short = String(repeating: "a", count: PasteClassifier.longTextThreshold - 1)
-        XCTAssertEqual(PasteClassifier.classify(types: [string], fileURLs: [], text: short),
-                       .insertText(offerAsFile: false))
+    private func log(_ lines: Int) -> String {
+        (1...lines).map { "line \($0)" }.joined(separator: "\n")
     }
 
-    func testTextOverTheAttachmentLimitGetsNoOffer() {
-        let huge = String(repeating: "a", count: Int(PasteClassifier.textAttachmentLimit) + 1)
-        XCTAssertEqual(PasteClassifier.classify(types: [string], fileURLs: [], text: huge),
-                       .insertText(offerAsFile: false))
+    func testIsLongByLines() {
+        XCTAssertTrue(PasteClassifier.isLong(log(15)))
+        XCTAssertFalse(PasteClassifier.isLong(log(14)))
+        XCTAssertFalse(PasteClassifier.isLong(log(14) + "\n"), "a closing line break adds no line")
+    }
+
+    func testIsLongByCharacters() {
+        XCTAssertTrue(PasteClassifier.isLong(String(repeating: "a", count: 2_000)))
+        XCTAssertFalse(PasteClassifier.isLong(String(repeating: "a", count: 1_999)))
+    }
+
+    func testTextClassifiesAsInsertText() {
+        XCTAssertEqual(PasteClassifier.classify(types: [], fileURLs: [], text: log(400)), .insertText)
     }
 
     func testALinkBesideAPDFPastesAsTheLink() {
         XCTAssertEqual(PasteClassifier.classify(types: [string, pdf], fileURLs: [],
-                                                text: "https://example.com/doc"), .insertText(offerAsFile: false))
+                                                text: "https://example.com/doc"), .insertText)
     }
 
     func testAnyImageTypeCounts() {

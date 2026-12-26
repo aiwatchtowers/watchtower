@@ -135,19 +135,21 @@ type sessionGroup struct {
 // startup sweep (session_lost). It fails when a session is still running at
 // the end (or ctx ended first).
 func ShutdownSessions(ctx context.Context, workspaceDir, tempDir string) error {
-	for _, path := range listSessionSockets(workspaceDir, tempDir) {
-		conn, _, err := connectSession(ctx, path)
-		if err != nil {
-			if errors.Is(err, errStaleSocket) {
-				_ = os.Remove(path)
+	for _, paths := range listSessionSockets(workspaceDir, tempDir) {
+		for _, path := range paths {
+			conn, _, err := connectSession(ctx, path)
+			if err != nil {
+				if errors.Is(err, errStaleSocket) {
+					_ = os.Remove(path)
+				}
+				continue
 			}
-			continue
+			for _, c := range []string{chat.CommandCancel, chat.CommandClose} {
+				b, _ := json.Marshal(chat.Command{Type: c})
+				_, _ = conn.Write(append(b, '\n'))
+			}
+			_ = conn.Close()
 		}
-		for _, c := range []string{chat.CommandCancel, chat.CommandClose} {
-			b, _ := json.Marshal(chat.Command{Type: c})
-			_, _ = conn.Write(append(b, '\n'))
-		}
-		_ = conn.Close()
 	}
 	groups := sessionGroups(filepath.Join(workspaceDir, "chatengine", "sessions"), psArgs)
 	alive := func() []sessionGroup {

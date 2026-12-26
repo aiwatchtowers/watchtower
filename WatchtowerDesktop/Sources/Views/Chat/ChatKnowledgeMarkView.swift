@@ -24,6 +24,14 @@ struct ChatKnowledgeMarkView: View {
                     },
                     openInInbox: openInInbox
                 )
+                .task(id: mark) {
+                    // A queued item is looked for again each time the line
+                    // appears (a reopened conversation): the hub's item may
+                    // be here now.
+                    if case .queued = mark {
+                        await center.loadMark(conversationID: conversationID, messageID: messageID)
+                    }
+                }
             } else {
                 Color.clear.frame(width: 0, height: 0)
                     .task(id: messageID) { await center.loadMark(conversationID: conversationID, messageID: messageID) }
@@ -67,6 +75,8 @@ struct ChatKnowledgeMarkLine: View {
             "Nothing to save — write the \(prefixKind == "note" ? "fact" : "decision") after the colon"
         case .undone: "Undone — nothing saved"
         case .changed: "Changed since — opened in Inbox"
+        case .queued(let kind):
+            kind == "note" ? "Fact queued for your always-on hub" : "Decision queued for your always-on hub"
         case .failed(let message): "Couldn't save this: \(message)"
         }
     }
@@ -74,13 +84,14 @@ struct ChatKnowledgeMarkLine: View {
     private var openableID: Int64? {
         switch mark {
         case .saved(_, let id), .changed(let id): id
-        case .empty, .undone, .failed: nil
+        case .empty, .undone, .queued, .failed: nil
         }
     }
 
     private var icon: String {
         switch mark {
         case .saved, .undone, .changed: "checkmark.circle"
+        case .queued: "clock"
         case .empty, .failed: "exclamationmark.circle"
         }
     }
@@ -88,7 +99,7 @@ struct ChatKnowledgeMarkLine: View {
     private var tint: Color {
         switch mark {
         case .saved: Tone.success
-        case .undone, .changed: .secondary
+        case .undone, .changed, .queued: .secondary
         case .empty, .failed: Tone.warning
         }
     }

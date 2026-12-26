@@ -41,7 +41,7 @@ func (h *Handlers) IntakeChatAttachment(ctx context.Context, in actions.ChatAtta
 	if !uploadIDRE.MatchString(in.UploadID) || in.ConversationID <= 0 || strings.TrimSpace(in.Name) == "" {
 		return failed(reasonInvalidParams, "This file has no usable id, chat or name.")
 	}
-	if refused := h.chatExists(ctx, c, in.ConversationID); refused != nil {
+	if refused := h.chatAttachable(ctx, c, in.ConversationID); refused != nil {
 		return *refused
 	}
 	if in.Descriptor == nil || in.Download == nil {

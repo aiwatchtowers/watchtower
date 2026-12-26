@@ -16,6 +16,10 @@ enum ChatKnowledgeMark: Equatable {
     /// Undo found the item changed since (edited, approved elsewhere, merged):
     /// it was kept and opened in the Inbox instead.
     case changed(ideaID: Int64)
+    /// The always-on hub holds the workspace's writer lease, so this host
+    /// queued the item for it (an owner action): no id and no Undo yet. A
+    /// reopened conversation shows `.saved` once the item came back.
+    case queued(kind: String)
     case failed(String)
 }
 
@@ -60,14 +64,14 @@ final class ChatKnowledgeCenter {
         let tower = tower()
         let token = UUID()
         tasks[token] = Task { [weak self] in
-            let result: Result<(Int64, String), Error>
+            let result: Result<CreatedResult, Error>
             do {
                 guard let tower else { throw TowerWriteError(TowerText.daemonDown) }
                 let created: CreatedResult = try await tower.perform(.ideasCreateFromChat) {
                     IdeaFromChatRequest(requestID: $0, conversationID: conversationID, messageID: messageID,
                                         kind: parsed.kind, body: parsed.body)
                 }
-                result = .success((created.id, created.updatedAt ?? ""))
+                result = .success(created)
             } catch {
                 result = .failure(error)
             }
@@ -95,21 +99,29 @@ final class ChatKnowledgeCenter {
     }
 
     /// Rebuilds `.saved` for a reopened conversation from the item holding
-    /// the message's chat mention. A mark already known is kept; a message
-    /// with no item (undone before, or never written) gets none.
+    /// the message's chat mention. A mark already known is kept, except
+    /// `.queued`, which turns `.saved` once the hub's item came back; a
+    /// message with no item (undone before, or never written) gets none.
     func loadMark(conversationID: Int64, messageID: Int64) async {
-        guard marks[messageID] == nil else { return }
+        guard Self.reloadable(marks[messageID]) else { return }
         do {
             let idea = try await dbPool.read { db in
                 try IdeaQueries.chatIdea(db, conversationID: conversationID, messageID: messageID)
             }
-            guard let idea, marks[messageID] == nil else { return }
+            guard let idea, Self.reloadable(marks[messageID]) else { return }
             marks[messageID] = .saved(kind: idea.kindRaw, ideaID: Int64(idea.id))
             // Created and updated in one INSERT, so `created_at` is the
             // `updated_at` an untouched item still carries.
             stamps[messageID] = idea.createdAt
         } catch {
             NSLog("ChatKnowledgeCenter: reading the saved item failed: %@", error.localizedDescription)
+        }
+    }
+
+    private static func reloadable(_ mark: ChatKnowledgeMark?) -> Bool {
+        switch mark {
+        case nil, .queued?: true
+        default: false
         }
     }
 
@@ -121,12 +133,14 @@ final class ChatKnowledgeCenter {
         for task in Array(tasks.values) { await task.value }
     }
 
-    private func finish(token: UUID, messageID: Int64, kind: String, result: Result<(Int64, String), Error>) {
+    private func finish(token: UUID, messageID: Int64, kind: String, result: Result<CreatedResult, Error>) {
         tasks[token] = nil
         switch result {
-        case .success(let (id, stamp)):
-            marks[messageID] = .saved(kind: kind, ideaID: id)
-            stamps[messageID] = stamp
+        case .success(let created) where (created.pendingAction ?? 0) > 0:
+            marks[messageID] = .queued(kind: kind)
+        case .success(let created):
+            marks[messageID] = .saved(kind: kind, ideaID: created.id)
+            stamps[messageID] = created.updatedAt ?? ""
         case .failure(let error):
             marks[messageID] = .failed(error.localizedDescription)
         }

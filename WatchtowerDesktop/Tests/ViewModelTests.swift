@@ -371,9 +371,9 @@ final class AIProviderTests: XCTestCase {
         let go = Set(ProviderCatalogFixture.providers().map(\.id))
         let swift = Set(AIProvider.allCases.map(\.rawValue))
         XCTAssertTrue(go.subtracting(swift).isEmpty,
-                      "the Go catalog has provider(s) \(go.subtracting(swift).sorted()) that AIProvider lacks: add the case")
+                      "the Go catalog has provider(s) \(go.subtracting(swift).sorted()) that the agent registry has no LLM row for")
         XCTAssertTrue(swift.subtracting(go).isEmpty,
-                      "AIProvider has \(swift.subtracting(go).sorted()) that the Go catalog does not list: remove the case")
+                      "the agent registry has LLM row(s) \(swift.subtracting(go).sorted()) that the Go catalog does not list")
     }
 
     func testNamesAndMenuComeFromTheCatalog() {

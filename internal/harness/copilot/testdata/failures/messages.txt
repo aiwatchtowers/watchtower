@@ -1,0 +1,26 @@
+# What Copilot CLI may say about a failure: category, JSON-RPC code, text; tab
+# separated. UNVERIFIED: C0 met neither a signed-out state nor a limit (captures
+# 0.5, 0.6 and 0.8), so the texts are written from the docs, not recorded. The
+# one recorded text is "Request session.create failed ..." (capture 0.9), with
+# the model's name replaced.
+auth	-32000	Authentication required
+auth	-32000	Something this version has no words for
+auth	-32603	No authentication information found. Run copilot login.
+auth	-32603	You are not logged in. Please use /login to sign in.
+auth	-32603	Classic personal access tokens are not supported by Copilot
+auth	-32603	401 Unauthorized: Bad credentials
+rate_limit	-32603	Rate limit exceeded. Try again in 2 hours.
+rate_limit	-32603	429 Too Many Requests
+rate_limit	-32603	You have exceeded your premium request allowance. It resets on January 1.
+rate_limit	-32603	You have no quota left. Quota resets in 3 days.
+rate_limit	-32603	You have reached your weekly limit. Please sign in to upgrade.
+overload	-32603	The model is overloaded, please try again
+overload	-32603	503 Service Unavailable
+policy	-32603	Access denied by policy settings: your organization has disabled Copilot CLI
+context	-32603	The prompt exceeds the context window of the model
+model	-32603	Request session.create failed with message: session construction failed: Model "example" is not available.
+model	-32603	Model "example" from --model flag is not available.
+model	-32603	The requested model is not supported
+unknown	-32603	Internal error
+unknown	-32603	The log information could not be written
+unknown	-32603	Unknown error from the model provider

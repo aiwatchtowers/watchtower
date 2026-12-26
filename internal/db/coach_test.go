@@ -383,6 +383,38 @@ func TestInsertChatCoachProposal_TextBusy(t *testing.T) {
 	assert.NotZero(t, id)
 }
 
+// Two destination names of one text (the caller names the others) hold it for
+// each other, whichever came first; another workbench's text is free.
+func TestInsertChatCoachProposal_SameTextBusy(t *testing.T) {
+	names := [2]string{"repo_agents_md", "repo_claude_md"}
+	for _, order := range [][2]string{names, {names[1], names[0]}} {
+		d := openTestDB(t)
+		now := time.Date(2026, 11, 10, 9, 0, 0, 0, time.UTC)
+		wb, err := d.CreateWorkbench("a", t.TempDir())
+		require.NoError(t, err)
+		other, err := d.CreateWorkbench("b", t.TempDir())
+		require.NoError(t, err)
+		insert := func(fp, dest, same string, wb int64) (int64, error) {
+			p := coachFixture(fp)
+			p.Destination, p.WorkbenchID = dest, wb
+			return d.InsertChatCoachProposal(p, nil, now, same)
+		}
+		open, err := insert("fp-1", order[0], order[1], wb)
+		require.NoError(t, err)
+		_, err = insert("fp-2", order[1], order[0], wb)
+		require.ErrorIs(t, err, ErrCoachTextBusy)
+		assert.Contains(t, err.Error(), fmt.Sprintf("#%d", open))
+		_, err = insert("fp-3", order[1], order[0], other)
+		require.NoError(t, err)
+		n, err := d.CountOpenCoachProposals()
+		require.NoError(t, err)
+		assert.Equal(t, 2, n)
+
+		_, err = insert("fp-4", order[1], "no_such_name", wb)
+		require.ErrorContains(t, err, "unknown coach destination", "a name nobody knows never skips the check")
+	}
+}
+
 func TestInsertChatCoachProposal_FingerprintConflictIsZero(t *testing.T) {
 	d := openTestDB(t)
 	now := time.Date(2026, 11, 10, 9, 0, 0, 0, time.UTC)
@@ -624,4 +656,45 @@ func TestSetCoachVerdict_NotMeasuredAccepted(t *testing.T) {
 	// Any other value is still refused by the CHECK.
 	id2 := acceptedCoachRow(t, d, "fp-bad-verdict", now)
 	assert.Error(t, d.SetCoachVerdict(id2, "maybe", nil, nil, now))
+}
+
+// History markers (spec §5): the accepted and rolled-back proposals of one
+// workbench and the global ones, by decided_at; workbench 0 = the global
+// ones only.
+func TestCoachDecisions_WorkbenchAndGlobal(t *testing.T) {
+	d := openTestDB(t)
+	now := time.Date(2026, 10, 26, 9, 0, 0, 0, time.UTC)
+	wb := newTestWorkbench(t, d)
+	other := newTestWorkbench(t, d)
+	insert := func(fp string, workbench int64) int64 {
+		p := coachFixture(fp)
+		p.WorkbenchID, p.Title = workbench, "title "+fp
+		id, err := d.InsertCoachProposal(p, now)
+		require.NoError(t, err)
+		return id
+	}
+	mine, global, theirs := insert("mine", wb), insert("global", 0), insert("theirs", other)
+	rolled := insert("rolled", wb)
+	insert("open", wb)
+	require.NoError(t, d.MarkCoachAccepted(mine, "x", "", "", CoachBaseline{}, now.Add(3*time.Hour)))
+	require.NoError(t, d.MarkCoachAccepted(global, "x", "", "", CoachBaseline{}, now.Add(time.Hour)))
+	require.NoError(t, d.MarkCoachAccepted(theirs, "x", "", "", CoachBaseline{}, now.Add(time.Hour)))
+	require.NoError(t, d.MarkCoachAccepted(rolled, "x", "", "", CoachBaseline{}, now.Add(time.Hour)))
+	require.NoError(t, d.MarkCoachRolledBack(rolled, "", now.Add(2*time.Hour)))
+
+	got, err := d.CoachDecisions(wb)
+	require.NoError(t, err)
+	var titles []string
+	for _, c := range got {
+		titles = append(titles, c.Title)
+	}
+	assert.Equal(t, []string{"title global", "title rolled", "title mine"}, titles, "by decided_at; open and another workbench's left out")
+	assert.Equal(t, int64(0), got[0].WorkbenchID)
+	assert.Equal(t, "rolled_back", got[1].Status)
+	assert.True(t, got[1].DecidedAt.Equal(now.Add(2*time.Hour)))
+
+	globals, err := d.CoachDecisions(0)
+	require.NoError(t, err)
+	require.Len(t, globals, 1)
+	assert.Equal(t, "title global", globals[0].Title)
 }

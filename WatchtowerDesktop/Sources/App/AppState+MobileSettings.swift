@@ -12,7 +12,8 @@ extension AppState {
             adoption: self,
             retryRecording: { [weak self] in self?.phoneRecordingQueue?.recordingQueued($0) },
             pairStreamer: runner.map { HubPairCLIStreamer(binaryPath: $0.binaryPath) },
-            defaults: mobileSyncDefaults
+            defaults: mobileSyncDefaults,
+            alwaysOnHost: AlwaysOnHostModel(cli: runner, streamer: runner.map { AOHCLIStreamer(binaryPath: $0.binaryPath) })
         )
     }
 }
@@ -68,7 +69,7 @@ extension AppState {
         }
         hubCenter?.onSessionClosed = { [weak vm] _, session in vm?.dropClosedElsewhere(session) }
         // A hub that stopped between marking a close and deciding it leaves the row marked (hidden): finish it.
-        hubCenter?.onWatchReconnected = { [weak vm] in Task { await vm?.requeueDeletingRows() } }
+        hubCenter?.onWatchReconnected = { [weak vm] in Task { await vm?.requeueDeletingRows(checkingHost: true) } }
         hubCenter?.start()
         hubKeepAwake?.stop()
         hubKeepAwake = hubCenter.map { makeHubKeepAwake($0, dbPool: dbPool) }

@@ -33,6 +33,9 @@ struct WatchmanSettingsSection: View {
                     }
                 }
                 WatchmanMergePicker(selection: model.autoMerge, isEnabled: model.canEdit) { model.setAutoMerge($0) }
+                if let checkin = model.checkinEvery {
+                    WatchmanCheckinPicker(selection: checkin, isEnabled: model.canEdit) { model.setCheckinEvery($0) }
+                }
                 WatchmanGoalField(model: model, submit: { model.saveGoal() }, leave: { model.leaveGoal() })
                 WatchmanSaveStatus(model: model)
                 WatchmanSectionLabel(text: WatchmanSettingsText.limits)

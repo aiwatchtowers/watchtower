@@ -268,16 +268,52 @@ func isBusy(err error) bool {
 	return false
 }
 
+// KeyError is a database open that failed for want of the key, named by the
+// key error's JSON code (`locked`, `key_missing`, …). The command classifies
+// its key errors (cmd's classifyKeyError) and hands the open failure on as a
+// KeyError, so the report and the other commands share one code vocabulary.
+type KeyError struct{ Code string }
+
+func (e KeyError) Error() string { return "database key: " + e.Code }
+
+// keyErrorTexts is the printed part for each key error code; a code missing
+// here prints DatabaseUnreadableOther.
+var keyErrorTexts = map[string]string{
+	"no_key_source":   DatabaseKeyNoKeySource,
+	"locked":          DatabaseKeyLocked,
+	"no_entitlement":  DatabaseKeyNoEntitlement,
+	"key_missing":     DatabaseKeyMissing,
+	"wrong_key":       DatabaseKeyWrong,
+	"create_busy":     DatabaseKeyCreateBusy,
+	"sidecar_corrupt": DatabaseKeySidecar,
+	"keychain":        DatabaseKeyKeychain,
+	"damaged":         DatabaseKeyDamaged,
+}
+
+// KeyErrorText is the printed part for a key error code, ok false for a code
+// it does not know.
+func KeyErrorText(code string) (text string, ok bool) {
+	text, ok = keyErrorTexts[code]
+	return text, ok
+}
+
 // OpenErrorText maps a database error to its printed part: the checkpoint
 // guard (checked first — it also wraps a failed PRAGMA wal_autocheckpoint),
-// busy, not a database, corrupt, permission, else other. The error's own
-// text is never printed (DIAG-01).
+// busy, a key error by its code, not a database, corrupt, permission, else
+// other. The error's own text is never printed (DIAG-01).
 func OpenErrorText(err error) string {
 	if errors.Is(err, sqlcipher.ErrNoCheckpointGuard) {
 		return DatabaseNoCkptGuard
 	}
 	if isBusy(err) {
 		return UnknownDatabaseBusy
+	}
+	var ke KeyError
+	if errors.As(err, &ke) {
+		if text, ok := KeyErrorText(ke.Code); ok {
+			return text
+		}
+		return DatabaseUnreadableOther
 	}
 	if errors.Is(err, fs.ErrPermission) {
 		return DatabaseUnreadablePermission

@@ -60,6 +60,8 @@ struct ItemShortcutCommands: Commands {
     @FocusedValue(\.workbenchMenu) private var workbench
     @FocusedValue(\.sessionChatPop) private var sessionChatPop
     @FocusedValue(\.chatsMenu) private var chats
+    /// Off while the welcome tour covers the main window.
+    let appState: AppState
 
     private var resolution: ItemShortcutTarget.Resolution {
         ItemShortcutTarget.resolve(
@@ -79,12 +81,12 @@ struct ItemShortcutCommands: Commands {
             // The focused session chat's open subagent pops first (#711).
             Button("Back") { performBack() }
                 .keyboardShortcut("[", modifiers: .command)
-                .disabled(resolution.back == nil)
+                .disabled(resolution.back == nil || !appState.mainCommandsEnabled)
             Menu("Go to Item") {
                 ForEach(1...SessionSwitcherPresentation.maxShortcut, id: \.self) { n in
                     Button(resolution.items == .chatRows ? "Chat \(n)" : "Session \(n)") { openItem(n) }
                         .keyboardShortcut(KeyEquivalent(Character(String(n))), modifiers: .command)
-                        .disabled(resolution.items == nil)
+                        .disabled(resolution.items == nil || !appState.mainCommandsEnabled)
                 }
             }
         }

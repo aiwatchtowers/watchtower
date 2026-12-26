@@ -1,8 +1,20 @@
+import WatchtowerTestSupport
 import XCTest
 @testable import WatchtowerCore
 
 final class TerminalLaunchTests: XCTestCase {
     private let uuid = "3f2a1b4c-0000-4000-8000-000000000001"
+
+    /// Claude Code's row is no `launch_via_cli` row: its start is built from
+    /// the registry recipe with no `launch-args` resolution, and runs.
+    func testClaudeStartsWithoutCLI() throws {
+        XCTAssertEqual(AgentKind.claude.row?.caps.launchViaCLI, false)
+        XCTAssertEqual(try XCTUnwrap(AgentFixtures.row("claude")).launchViaCLI, false)
+        let l = TerminalLaunch.make(shell: "/bin/zsh", folder: "/tmp/acme", mode: .newClaude(uuid: uuid, prompt: nil), launchArgs: nil)
+        XCTAssertEqual(l.args, ["-l", "-c", "exec claude --session-id \(uuid)"])
+        let resume = TerminalLaunch.make(shell: "/bin/zsh", folder: "/tmp/acme", mode: .resumeClaude(uuid: uuid))
+        XCTAssertEqual(resume.args, ["-l", "-c", "exec claude --resume \(uuid)"])
+    }
 
     /// The prompt travels in the environment and the command names only the
     /// variable, so no prompt text is ever parsed by the shell.
@@ -214,6 +226,18 @@ final class TerminalLaunchTests: XCTestCase {
         XCTAssertEqual(TerminalLaunch.exitMessage(code: nil, agent: .claude), "Claude Code exited.")
     }
 
+    /// A run that ended without the record of its start says so, whatever its
+    /// code; a recorded run's 119 is its own exit.
+    func testExitMessageOfALaunchThatWasNotRecorded() throws {
+        let preparing = try XCTUnwrap(AgentKind.allCases.first { $0.row?.caps.preparesSession == true })
+        for code in [119, 1, nil] as [Int32?] {
+            XCTAssertEqual(TerminalLaunch.exitMessage(code: code, agent: preparing, recorded: false),
+                           "\(preparing.displayName) did not start: Watchtower could not record the session's launch. Start it again.")
+        }
+        XCTAssertEqual(TerminalLaunch.exitMessage(code: 119, agent: preparing), "\(preparing.displayName) exited (code 119).")
+        XCTAssertEqual(TerminalLaunch.exitMessage(code: 119, agent: .claude), "Claude Code exited (code 119).")
+    }
+
     /// A shell (no agent) never reads as Claude Code when it exits (A7b).
     func testExitMessageOfAShellNamesNoAgent() {
         XCTAssertEqual(TerminalLaunch.exitMessage(code: 1, agent: nil), "The session exited (code 1).")
@@ -260,15 +284,15 @@ final class TerminalLaunchSetupTests: XCTestCase {
     }
 
     func testNewCodexStartRunsSetupAndResumeDoesNot() throws {
-        let codex = CodexLaunchArgs(binary: "codex", pathPrepend: "", args: [])
+        let codex = AgentLaunchArgs(binary: "codex", pathPrepend: "", args: [])
         let new = TerminalLaunch.make(shell: "/bin/zsh", folder: "/w", mode: .newAgent(.codex, sessionID: nil, prompt: nil),
-                                      codex: codex, setup: owner)
-        XCTAssertEqual(new.args.last, TerminalLaunch.setupPrefix + TerminalLaunch.codexLoginCommand)
+                                      launchArgs: codex, setup: owner)
+        XCTAssertEqual(new.args.last, TerminalLaunch.setupPrefix + TerminalLaunch.agentCommandLauncher)
         XCTAssertTrue(new.environment.contains("WATCHTOWER_WORKTREE_SETUP=\(owner)"))
         XCTAssertTrue(new.environment.contains { $0.hasPrefix("WATCHTOWER_CODEX_COMMAND=") })
         let resume = TerminalLaunch.make(shell: "/bin/zsh", folder: "/w", mode: .resumeAgent(.codex, sessionID: uuid),
-                                         codex: codex, setup: owner)
-        XCTAssertEqual(resume.args.last, TerminalLaunch.codexLoginCommand)
+                                         launchArgs: codex, setup: owner)
+        XCTAssertEqual(resume.args.last, TerminalLaunch.agentCommandLauncher)
         XCTAssertFalse(resume.environment.contains { $0.hasPrefix("WATCHTOWER_WORKTREE_SETUP=") })
     }
 

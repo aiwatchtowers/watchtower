@@ -81,7 +81,16 @@ func ReadTail(path string, limit int64) ([]byte, error) {
 // limit bytes. A zstd-compressed rollout is decompressed in memory (capped by
 // rollout.MaxDecompressed) and its tail taken from the decompressed text.
 func readTailCut(path string, limit int64) ([]byte, bool, error) {
-	rc, compressed, err := rollout.Open(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false, err
+	}
+	return fileTail(f, limit)
+}
+
+// fileTail is readTailCut of an opened file, which it closes.
+func fileTail(opened *os.File, limit int64) ([]byte, bool, error) {
+	rc, compressed, err := rollout.OpenFile(opened)
 	if err != nil {
 		return nil, false, err
 	}
@@ -89,7 +98,7 @@ func readTailCut(path string, limit int64) ([]byte, bool, error) {
 	if compressed {
 		return streamTail(rc, limit)
 	}
-	f := rc.(*os.File) // rollout.Open returns a plain file as itself
+	f := rc.(*os.File) // rollout.OpenFile returns a plain file as itself
 	st, err := f.Stat()
 	if err != nil {
 		return nil, false, err

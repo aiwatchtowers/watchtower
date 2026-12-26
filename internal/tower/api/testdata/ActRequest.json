@@ -1,5 +1,6 @@
 {
   "request_id": "6f1c2d3e-0000-4000-8000-000000000008",
+  "press_id": "6f1c2d3e-0000-4000-8000-0000000000aa",
   "target": "a12",
   "verb": "approval",
   "params": {
@@ -14,6 +15,8 @@
     "until": "2026-11-17",
     "approval_verb": "approve",
     "args_sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
-    "patch": {"text": "Sounds good, thanks"}
+    "patch": {"text": "Sounds good, thanks"},
+    "input": {"project": "OPS"},
+    "items": [{"id": 12, "args_sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}]
   }
 }

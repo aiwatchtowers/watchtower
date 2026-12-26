@@ -72,7 +72,7 @@ requires: source:calendar
 
 Before each meeting a notification fires, 5 minutes ahead by default. When the event has a conference link it carries **Join** and **Join + Record**. While the app is open, a banner at the top of the window shows the same countdown with **Join** and **Record**.
 
-If a recording linked to an event is still running 2 minutes after the event ends, a "Meeting ended — still recording" notification with **Stop recording** appears and repeats every 10 minutes. It ignores the reminder switch and the minutes, and only **Pause notifications** silences it. Pre-meeting reminders are held while paused and sent again if the meeting is still ahead when you turn it off.
+If a recording linked to an event is still running 2 minutes after the event ends, a "Meeting ended — still recording" notification with **Stop recording** appears and repeats every 10 minutes. It ignores the reminder switch, the minutes and quiet hours on the Mac, and only **Pause all notifications** silences it there. Pre-meeting reminders are held while paused and sent again if the meeting is still ahead when you turn it off.
 
 ## Using it
 <!-- learn
@@ -93,7 +93,7 @@ requires: source:calendar
 4. Click **Join** to open the meeting link. If **Auto-record on join** is on (the default, under **Settings → Meetings**) and nothing is recording, Join also starts a recording linked to the event.
 5. Click **Record** for the event itself, or **Record** in the list header for a meeting that has no event.
 
-To change reminders, go to **Settings → Features → Notifications**: **Meeting reminders** and **Remind before meeting** (0 to 60 minutes; 0 is **Off**).
+To change reminders, open [Notifications](notifications.md) in the sidebar: the **Meeting reminder** row of **Meetings** (Mac and iPhone) and **Remind before a meeting** (0 to 60 minutes; 0 is **Off**).
 
 ### What the prep contains
 <!-- learn

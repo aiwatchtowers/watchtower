@@ -13,7 +13,7 @@ struct ClaudePlanView: View {
                          refresh: { provider in Task { await center.refresh(provider) } },
                          refreshAll: { Task { await center.refresh() } })
         } else {
-            PlansContent(model: PlansScreenPresentation(claude: nil, codex: nil,
+            PlansContent(model: PlansScreenPresentation(statuses: [:],
                                                         refreshing: Set(PlanUsageProvider.allCases), now: .now),
                          period: $period, showInMenuBar: $showInMenuBar, refresh: { _ in }, refreshAll: {})
         }

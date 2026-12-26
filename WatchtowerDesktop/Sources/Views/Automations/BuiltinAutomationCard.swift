@@ -52,6 +52,11 @@ struct BuiltinAutomationCard: View {
     /// A stepper's top: a count field never needs more.
     static let countLimit = 20
 
+    /// A built-in that can be run by hand (it has **Run Now**) gets the Keys row, like a recipe's card.
+    static func showsKeys(_ detail: BuiltinAutomationDetail?) -> Bool {
+        detail?.runNow == true
+    }
+
     private var isOn: Bool { detail?.enabled ?? automation.enabled }
     private var isBusy: Bool { model.isWorking || isApplyingFeatures }
 
@@ -64,6 +69,7 @@ struct BuiltinAutomationCard: View {
                 if model.resetConfirming { resetConfirmRow }
                 if model.updateBanner { updateBanner }
                 stateLine
+                if Self.showsKeys(detail) { AutomationKeysRow(automationID: automation.id) }
                 if let detail { sections(detail) }
             }
             .padding(.horizontal, Spacing.page + Spacing.regular)

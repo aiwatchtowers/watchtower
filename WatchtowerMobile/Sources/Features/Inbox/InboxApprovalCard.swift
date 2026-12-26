@@ -118,8 +118,9 @@ struct InboxApprovalCard: View {
                 switch answer {
                 case .approve(nil): if model.canApprove { press(.approve) }
                 case .reject: if model.canReject { press(.reject) }
-                // No edits on the phone: an edited approve is never sent as a plain one.
-                case .approve(_?): break
+                // No edits on the phone: an edited approve is never sent as a plain one, nor a browser card's answer
+                // (that card offers Deny alone here).
+                case .approve(_?), .answer: break
                 }
             },
             state: { _ in

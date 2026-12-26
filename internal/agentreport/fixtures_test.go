@@ -1,14 +1,18 @@
 package agentreport
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
 	"watchtower/internal/agentlogdb"
+	"watchtower/internal/llmusage"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,6 +26,8 @@ var updateFixtures = flag.Bool("update", false, "update the Desktop agent-report
 const (
 	fixtureSession    = "11111111-aaaa-bbbb-cccc-000000000001"
 	fixtureOldSession = "22222222-aaaa-bbbb-cccc-000000000002"
+	fixtureOpenCode   = "ses_fixture_1"
+	fixtureNotStored  = "ses_fixture_2"
 )
 
 // seedFixtureDB stores one session with the v3 facts that exercises every
@@ -141,6 +147,67 @@ func seedFixtureDB(t *testing.T) (testDBs, int64) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, d.al.SetImportProgress(wb, false, 2, day.Add(2*time.Hour)))
+	// Watchtower's own AI (the spend block's own_ai); chat is the owner's own.
+	usd := func(v float64) *float64 { return &v }
+	require.NoError(t, d.InsertLLMCalls([]llmusage.Call{
+		{CallID: "0000000000000f01", At: day.Add(time.Hour).Format(time.RFC3339), Surface: "watchtower", Purpose: "digest", OK: true,
+			Tokens: llmusage.Tokens{ReportedCostUSD: usd(1)}},
+		{CallID: "0000000000000f02", At: day.Add(time.Hour).Format(time.RFC3339), Surface: "workbench", Purpose: "hook:brief", OK: true,
+			Tokens: llmusage.Tokens{ReportedCostUSD: usd(0.25)}},
+		{CallID: "0000000000000f03", At: day.Add(time.Hour).Format(time.RFC3339), Surface: "chat", OK: true,
+			Tokens: llmusage.Tokens{ReportedCostUSD: usd(9)}},
+	}))
+	return d, wb
+}
+
+// seedOpenCodeFixtureDB stores one imported OpenCode session as its importer
+// writes it (tools under the report's own names; a failed command and a
+// sub-agent, on a model OpenCode prices at zero) and gives the
+// workbench a second one with nothing imported yet. It has its own database,
+// so the overview fixture stays one harness's.
+func seedOpenCodeFixtureDB(t *testing.T) (testDBs, int64) {
+	t.Helper()
+	d, wb := buildDB(t)
+	require.NoError(t, d.SetWorkbenchAgentAnalytics(wb, true))
+	_, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
+		VALUES (?, 'opencode', 'T', '/w', ?)`, wb, fixtureNotStored)
+	require.NoError(t, err)
+	day := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
+	at := func(v time.Duration) string { return day.Add(v).Format(tsLayout) }
+	path := "opencode:" + fixtureOpenCode
+	var evs []agentlogdb.AgentLogEvent
+	add := func(v time.Duration, e agentlogdb.AgentLogEvent) {
+		e.SessionUUID, e.TS, e.SrcPath, e.SrcOffset = fixtureOpenCode, at(v), path, int64(len(evs))
+		e.Key = fmt.Sprintf("%s:%d", e.Kind, len(evs))
+		evs = append(evs, e)
+	}
+	call := func(v time.Duration, agent string) {
+		add(v, agentlogdb.AgentLogEvent{Kind: "api_call", Name: "m1", AgentID: agent, InputTokens: 10, OutputTokens: 20, CacheReadTokens: 30})
+	}
+	add(0, agentlogdb.AgentLogEvent{Kind: "owner_turn", Trigger: "owner"})
+	call(time.Second, "")
+	add(2*time.Second, agentlogdb.AgentLogEvent{Kind: "tool", Name: "Bash", Target: "make test", Outcome: "pending"})
+	evs[len(evs)-1].Key = "tool:call_1"
+	add(3*time.Second, agentlogdb.AgentLogEvent{Kind: "tool", Name: "Agent", Target: "general", Outcome: "pending"})
+	evs[len(evs)-1].Key = "tool:call_2"
+	call(5*time.Second, "ses_fixture_child")
+	add(6*time.Second, agentlogdb.AgentLogEvent{Kind: "tool", Name: "Read", Target: "main.go", AgentID: "ses_fixture_child", Outcome: "pending"})
+	evs[len(evs)-1].Key = "tool:call_3"
+	call(7*time.Second, "ses_fixture_child")
+	finished := true
+	_, err = d.al.ApplyAgentLogBatch(agentlogdb.AgentLogBatch{
+		File: agentlogdb.AgentLogFile{Path: path, Agent: "opencode", ReadOffset: 1, ParserVersion: 4}, ExpectOffset: -1,
+		Sessions: []agentlogdb.AgentLogSession{{SessionUUID: fixtureOpenCode, Agent: "opencode", ProjectID: &wb, FolderPath: "/w", HomeCWD: "/w",
+			SourcePath: path, StartedAt: at(0), EndedAt: at(9 * time.Second), Model: "m1"}},
+		Events: evs,
+		ToolResults: []agentlogdb.AgentToolResult{
+			{ToolUseID: "call_1", TS: at(4 * time.Second), Outcome: "error", ErrorClass: "exit_code"},
+			{ToolUseID: "call_2", TS: at(8 * time.Second), Outcome: "ok", SpawnedAgentID: "ses_fixture_child"},
+			{ToolUseID: "call_3", TS: at(6500 * time.Millisecond), Outcome: "ok"},
+		},
+		Subagents: []agentlogdb.AgentSubagent{{SessionUUID: fixtureOpenCode, AgentID: "ses_fixture_child", AgentType: "general", Depth: 1, Finished: &finished}},
+	})
+	require.NoError(t, err)
 	return d, wb
 }
 
@@ -152,11 +219,22 @@ func TestDesktopReportFixtures(t *testing.T) {
 	now := time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC)
 	ov, err := BuildOverview(d.DB, d.al, wb, time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), now, English, AgentAll)
 	require.NoError(t, err)
+	require.NoError(t, ov.AddSpend(context.Background(), d.DB, d.al, time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), now, time.UTC))
 	det, err := BuildSession(d.DB, d.al, wb, fixtureSession, now, English)
 	require.NoError(t, err)
 
+	od, owb := seedOpenCodeFixtureDB(t)
+	imported, err := BuildSession(od.DB, od.al, owb, fixtureOpenCode, now, English)
+	require.NoError(t, err)
+	require.Len(t, imported.Lanes, 2)
+	require.NotEmpty(t, imported.Commands)
+	notStored, err := BuildSession(od.DB, od.al, owb, fixtureNotStored, now, English)
+	require.NoError(t, err)
+	require.True(t, notStored.NoData)
+
 	dir := filepath.Join("..", "..", "WatchtowerDesktop", "Tests", "Core", "Fixtures")
-	for name, v := range map[string]any{"agent-report-overview.json": ov, "agent-report-session.json": det} {
+	for name, v := range map[string]any{"agent-report-overview.json": ov, "agent-report-session.json": det,
+		"agent-report-session-opencode.json": imported, "agent-report-session-nodata.json": notStored} {
 		got, err := json.MarshalIndent(v, "", "  ")
 		require.NoError(t, err)
 		got = append(got, '\n')
@@ -168,6 +246,70 @@ func TestDesktopReportFixtures(t *testing.T) {
 		}
 		want, err := os.ReadFile(file)
 		require.NoError(t, err, "missing fixture — run with -update to create it")
-		assert.JSONEq(t, string(want), string(got), "%s is stale — run with -update", name)
+		assertFixtureEq(t, want, got, name)
 	}
+}
+
+// TestDesktopHistoryFixture pins the Desktop History fixture to what
+// BuildHistory produces over synthetic events: the All view by day, with
+// Watchtower's own AI, a global coach marker with an effect and one too
+// early to tell. Run with -update to rewrite it.
+func TestDesktopHistoryFixture(t *testing.T) {
+	d, wb := buildDB(t)
+	acceptCoach(t, d, 0, "Keep answers short", local("2026-12-06", 10, 0))
+	acceptCoach(t, d, 0, "Read files with a line range", local("2026-12-15", 10, 0))
+	putSessionsOn(t, d.al, wb, "claude", "before", 5, 2, local("2026-12-01", 9, 0))
+	putSessionsOn(t, d.al, wb, "claude", "after", 5, 1.5, local("2026-12-08", 9, 0))
+	putSessionsOn(t, d.al, wb, "codex", "today", 1, 1, local("2026-12-16", 9, 0))
+	rollUp(t, d.al, wb, historyNow)
+	require.NoError(t, d.InsertLLMCalls([]llmusage.Call{
+		ownAICall("00000000000000b1", local("2026-12-02", 12, 0), "watchtower", 0.25),
+		ownAICall("00000000000000b2", local("2026-12-16", 10, 0), "workbench", 0.5),
+	}))
+	require.NoError(t, d.RollupLLMDaily(context.Background(), historyNow, rollupZone))
+
+	h := history(t, d, 0, "day", AgentAll, historyNow)
+	require.Len(t, h.Markers, 2)
+	require.NotNil(t, h.Markers[0].EffectPct)
+	require.Nil(t, h.Markers[1].EffectPct)
+	got, err := json.MarshalIndent(h, "", "  ")
+	require.NoError(t, err)
+	got = append(got, '\n')
+	file := filepath.Join("..", "..", "WatchtowerDesktop", "Tests", "Core", "Fixtures", "agent-history.json")
+	if *updateFixtures {
+		require.NoError(t, os.WriteFile(file, got, 0o644))
+		t.Logf("wrote %s (%d bytes)", file, len(got))
+		return
+	}
+	want, err := os.ReadFile(file)
+	require.NoError(t, err, "missing fixture — run with -update to create it")
+	assertFixtureEq(t, want, got, "agent-history.json")
+}
+
+// assertFixtureEq compares a fixture with what the builders produce, with
+// every number rounded to 9 decimals: the last bits of a float sum differ
+// between arm64 (fused multiply-add) and amd64, and a fixture written on a
+// Mac must still pass on the Linux CI runner.
+func assertFixtureEq(t *testing.T, want, got []byte, name string) {
+	t.Helper()
+	var w, g any
+	require.NoError(t, json.Unmarshal(want, &w), name)
+	require.NoError(t, json.Unmarshal(got, &g), name)
+	assert.Equal(t, roundFloats(w), roundFloats(g), "%s is stale — run with -update", name)
+}
+
+func roundFloats(v any) any {
+	switch x := v.(type) {
+	case float64:
+		return math.Round(x*1e9) / 1e9
+	case []any:
+		for i := range x {
+			x[i] = roundFloats(x[i])
+		}
+	case map[string]any:
+		for k := range x {
+			x[k] = roundFloats(x[k])
+		}
+	}
+	return v
 }

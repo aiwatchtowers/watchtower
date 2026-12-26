@@ -95,6 +95,35 @@ func claudeMDEdit(find, replace, title string) map[string]any {
 		"title": title, "why": "The owner asked twice.", "metric": "corrections", "signal": "none"}
 }
 
+// An edit of the owner's OpenCode instructions, proposed through the MCP
+// child's registry and accepted by the CLI: both read the login shell's
+// environment, so both name the folder the owner's own OpenCode uses.
+func TestTuningSurface_OpenCodeFolderOfTheLoginShell(t *testing.T) {
+	owner := t.TempDir()
+	orig := loginShellEnv
+	loginShellEnv = func() map[string]string { return map[string]string{"OPENCODE_CONFIG_DIR": owner} }
+	t.Cleanup(func() { loginShellEnv = orig })
+	e := newTuningSurfaceEnv(t, gitBranchRepo(t))
+	file := filepath.Join(owner, "AGENTS.md")
+	require.NoError(t, os.WriteFile(file, []byte("Mine.\n"), 0o600))
+
+	args := repoClaudeMDEdit()
+	args["destination"] = "instructions_user:opencode"
+	rc, err := e.propose(e.reg, args)
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Message)
+	ps, err := e.d.ListCoachProposals("open")
+	require.NoError(t, err)
+	require.Len(t, ps, 1)
+	assert.Equal(t, "Mine.\n", ps[0].BeforeText)
+
+	_, err = runCoach(t, "", "accept", strconv.FormatInt(ps[0].ID, 10), "--json")
+	require.NoError(t, err)
+	got, err := os.ReadFile(file)
+	require.NoError(t, err)
+	assert.Equal(t, ps[0].AfterText, string(got))
+}
+
 // A repository proposal through the registry the MCP child builds: filed
 // while CLAUDE.md has uncommitted changes (the dirty check is Accept's, spec
 // §4.3a), then refused by `coach accept` with code dirty; a folder that is

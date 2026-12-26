@@ -42,7 +42,8 @@ public struct ChatQueuedMessage: Identifiable, Equatable {
     var draft: ChatComposerDraft {
         ChatComposerDraft(text: content.draft, quotes: content.quotes, attachments: attachments,
                           mentions: content.mentions, skill: content.skill, hasShellFiles: shellFiles != nil,
-                          frozenFileCount: shellFiles?.names.count ?? 0, clientKey: clientKey)
+                          frozenFileCount: shellFiles?.names.count ?? 0, frozenFileKeys: shellFiles.map { [$0.key] } ?? [],
+                          clientKey: clientKey)
     }
 }
 
@@ -64,7 +65,7 @@ public final class ChatComposerModel {
     public static let stopLabel = "Stop"
     public static let retryLabel = "Retry"
     /// A file whose `attach` got no answer (the chat could not be reached); the message itself may still go.
-    public static let attachUnreachableLine = "Couldn't reach Watchtower to attach it."
+    public static let attachUnreachableLine = ChatAttachmentTray.attachUnreachableLine
     /// The caption over the queued messages.
     public static let queuedCaption = "Queued · sends when the answer ends"
     /// The caption while the chat cannot be reached: the queue waits for it.
@@ -86,7 +87,23 @@ public final class ChatComposerModel {
         didSet { if let sent = unanswered?.content.draft, draft != sent { unanswered = nil } }
     }
     public var quotes: [ChatQuoteDraft] = []
-    public private(set) var attachments: [ChatComposerAttachment] = []
+    /// The draft as the text field binds it: a change through here is the reader's typing.
+    public var typedDraft: String {
+        get { draft }
+        set {
+            if newValue != draft { edits += 1 }
+            draft = newValue
+        }
+    }
+    /// How many times the reader changed the text by hand (`ChatReaderSignals.edits`). A restored draft, a chat switch
+    /// and the queue coming back set `draft` itself and do not count.
+    public private(set) var edits = 0
+    /// The draft's files: the shared tray holds them (attach, remove, refusal lines).
+    public let tray: ChatAttachmentTray
+    public private(set) var attachments: [ChatComposerAttachment] {
+        get { tray.attachments }
+        set { tray.attachments = newValue }
+    }
     /// The `@` and `/` picker: its rows, and the mentions and skill picked for the draft.
     public let picker: ComposerPickerModel
     /// The `@` mentions picked into the draft; only those still in the text go with the message.
@@ -106,6 +123,9 @@ public final class ChatComposerModel {
     public var projectID: Int64?
     /// Editing this owner message instead of sending a new one.
     public var editing: Int64?
+    /// The message being edited has files of its own, which the edit keeps: a blank edit is a message (the Mac's
+    /// `editKeepsFiles`). Set by the shell that starts the edit; an applied send or a cancel clears it.
+    public var editKeepsFiles = false
     public private(set) var isSending = false
     /// The projects a new chat may be started in; set by a shell that shows the project menu (the phone).
     public var newChatChoices: ChatNewChatChoices?
@@ -118,31 +138,53 @@ public final class ChatComposerModel {
     /// The shell holds files of its own that go with the next send (the phone's staged pills, uploaded by its client):
     /// a saved chat may then send them with no text, as it may its own `attachments`.
     public var hasShellAttachments = false
+    /// Files alone never make a message here: Send needs text (the Watchman chat, whose hub refuses a blank turn).
+    /// false: a saved chat may send its files with no text.
+    public var filesNeedText = false
     /// The shell's staged files go with a queued message through these (the phone); nil: the shell has none.
     public var shellFileHooks: ChatShellFileHooks?
     public private(set) var notice: String?
     /// Files being attached (their names) and attachments being removed: the chips show it.
-    public private(set) var importing: [String] = []
-    public private(set) var removing: Set<Int64> = []
+    public var importing: [String] { tray.importing }
+    public var removing: Set<Int64> { tray.removing }
     /// A send waits for the files attached just before it.
-    public private(set) var isWaitingForAttachments = false
-    private var importWaiters: [CheckedContinuation<Void, Never>] = []
+    public var isWaitingForAttachments: Bool { tray.isWaitingForAttachments }
     /// The last send the engine never answered, and what it carried: Send again with the same content reuses its
     /// `client_key`, so the engine answers the first turn instead of starting a second (final review M1).
     @ObservationIgnored private var unanswered: (key: String, content: SentContent)?
     /// The client key of this composer's own send (a Send or a queued message's) while its echo is awaited (a fixed
     /// answer has none): the shell knows the composer that sent a turn is still on screen to settle its own field.
     @ObservationIgnored public private(set) var inFlightKey: String?
+    /// This composer's own Send while its message is not in the feed: the feed draws it as a provisional owner bubble
+    /// (`ChatConversationModel.feedContext`). Set as the send goes, given the echo's message id once applied, and
+    /// cleared once the feed has that message or the send fails (the text is still in the field, CHAT-01).
+    public private(set) var provisional: ChatProvisionalTurn?
+    /// The client's draw delay has passed since the provisional send went (`ChatClient.provisionalDrawDelay`): the
+    /// feed draws its bubble only then.
+    public private(set) var provisionalIsDue = false
+    /// The send on its way whose message the feed already has (its bubble went, its echo has not come yet): the
+    /// strip keeps its queued head hidden until the echo settles it.
+    private var landedKey: String?
+    /// The newest owner message an echo of this composer named: the next bubble's floor, even once its own bubble
+    /// is gone (a send of files alone) and before its row is in the feed.
+    @ObservationIgnored private var lastAckedUserMessageID: Int64?
     /// The creation in flight — a `chat_new` (the first-keystroke prewarm, an attach, a send) or a send that creates
     /// its chat with its turn (conversation 0): the others await it, so they never make two chats or send into a chat
     /// other than the one adopted.
     @ObservationIgnored private var creating: Task<Int64?, Never>?
     /// Why the last creation made no chat: an attach that awaited it names its file with this reason.
     @ObservationIgnored private var creationFailure: String?
-    /// The last import refused while a send waited for its files.
-    @ObservationIgnored private var lastImportRefusal: String?
     /// The messages sent while a turn ran, oldest first.
     public private(set) var queued: [ChatQueuedMessage] = []
+    /// The queue as the strip shows it: the head on its way leaves the strip once its provisional bubble shows in
+    /// the feed, and stays out once the feed has its message (never both at once); it stays in `queued` until its
+    /// echo settles it.
+    public var visibleQueued: [ChatQueuedMessage] {
+        guard let key = inFlightKey else { return queued }
+        let bubbleShows = provisionalIsDue && provisional?.clientKey == key
+        guard bubbleShows || landedKey == key else { return queued }
+        return queued.filter { !$0.isSending }
+    }
     /// The reply the queue's head waits for: the turn running when the queue formed, then each queued turn's own.
     @ObservationIgnored private var awaited: ReplyWait?
     /// The newest reply seen while a lease was up: a `partial` reply at or before it was seen running.
@@ -195,7 +237,12 @@ public final class ChatComposerModel {
             searchEntities: { query in await Self.search(entities: query, client: client) },
             skills: { await Self.skills(client: client) }
         )
+        tray = ChatAttachmentTray(client: client, currentConversation: { conversation.conversationID },
+                                  ensureConversation: { nil }, creationFailure: { nil })
         conversation.onQueueSignal = { [weak self] signal in self?.queueSignal(signal) }
+        tray.ensureConversation = { [weak self] in await self?.ensureConversation() }
+        tray.creationFailure = { [weak self] in self?.creationFailure }
+        tray.onNotice = { [weak self] line in self?.notice = line }
     }
 
     private var client: any ChatClient { conversation.client }
@@ -212,7 +259,8 @@ public final class ChatComposerModel {
               hold == nil, fits else { return false }
         if conversation.isTurnRunning, !queuesSend { return false }
         let files = !attachments.isEmpty || !importing.isEmpty || hasShellAttachments
-        return sendText != nil || (files && conversation.conversationID != nil)
+        return sendText != nil || (files && !filesNeedText && conversation.conversationID != nil)
+            || (editing != nil && editKeepsFiles)
     }
 
     /// The caption over the queued messages: they wait for the answer's end, or for the chat to be reachable.
@@ -289,6 +337,9 @@ public final class ChatComposerModel {
                                        projectID: createsOnTurn ? projectID : nil)
         unanswered = (clientKey, content)
         inFlightKey = clientKey
+        conversation.countOwnSend()
+        // An edit's message is in the feed already.
+        if editing == nil { startProvisional(clientKey: clientKey, text: text, content: content) }
         // A turn that creates the chat is the creation in flight: a prewarm or an attach meanwhile gets its chat.
         let created = createsOnTurn ? AsyncStream.makeStream(of: Int64?.self) : nil
         if let created {
@@ -308,6 +359,7 @@ public final class ChatComposerModel {
             created.continuation.finish()
             creating = nil
         }
+        settleProvisional(echo, clientKey: clientKey)
         switch echo {
         case .applied?:
             if hasLeft {
@@ -317,10 +369,13 @@ public final class ChatComposerModel {
             unanswered = nil
             notice = importRefusal
             draft = Self.remainder(of: draft, after: sentDraft)
-            quotes = []
+            // Only the quotes that went with it: one added while the send was on its way stays (as the text typed
+            // after it does, and as the phone's kept draft settles by quote id).
+            quotes.removeAll { quote in sentQuotes.contains { $0.id == quote.id } }
             attachments = []
             picker.reset()
             editing = nil
+            editKeepsFiles = false
             return true
         case let .refused(code, message)?:
             // Unreachable past the patience: the engine may still have taken it, so the key is kept for a resend.
@@ -331,6 +386,57 @@ public final class ChatComposerModel {
         case nil:
             return false
         }
+    }
+
+    /// The bubble of a send going now (a Send's or a queued head's); a send of files alone has no words to show, and
+    /// the previous send's bubble goes with it (its stage would read as this send's). Its floor is past the previous
+    /// send's message too, even before that row is in the feed: the same text sent again is never matched by the
+    /// first one's row.
+    private func startProvisional(clientKey: String, text: String, content: SentContent) {
+        guard !text.isEmpty else {
+            provisional = nil
+            provisionalIsDue = false
+            return
+        }
+        let newest = conversation.messages.last { $0.role == "user" }?.id
+        let floor = [newest, lastAckedUserMessageID].compactMap { $0 }.max()
+        provisional = ChatProvisionalTurn(
+            clientKey: clientKey, text: text, ownerMessageFloor: floor, skill: content.skill,
+            mentionTokens: content.mentions.map { "\($0.kind):\($0.id)" }
+        )
+        let delay = client.provisionalDrawDelay
+        provisionalIsDue = delay <= .zero
+        guard !provisionalIsDue else { return }
+        Task { [weak self, clock = conversation.clock] in
+            do { try await clock.sleep(for: delay) } catch { return }
+            guard let self, self.provisional?.clientKey == clientKey else { return }
+            self.provisionalIsDue = true
+        }
+    }
+
+    /// The send's echo decides the bubble: applied, the host has it and it waits for its message — by the id the
+    /// echo names, or (an echo that names none, the Tune chat's) by its floor and composed text; gone at once if the
+    /// feed has it already. Refused or stopped, it goes.
+    private func settleProvisional(_ echo: ChatEcho?, clientKey: String) {
+        if landedKey == clientKey { landedKey = nil }
+        if case .applied(.turn(let started))? = echo, started.userMessageID > 0 {
+            lastAckedUserMessageID = max(lastAckedUserMessageID ?? 0, started.userMessageID)
+        }
+        guard provisional?.clientKey == clientKey else { return }
+        guard case .applied(let result)? = echo else {
+            provisional = nil
+            return
+        }
+        provisional?.isApplied = true
+        if case .turn(let started) = result, started.userMessageID > 0 { provisional?.userMessageID = started.userMessageID }
+        dropMatchedProvisional()
+    }
+
+    /// The feed has the provisional send's message: the bubble goes. A send still awaiting its echo is marked landed.
+    private func dropMatchedProvisional() {
+        guard let turn = provisional, ChatProvisionalTurn.isMatched(turn, in: conversation.messages) else { return }
+        if turn.clientKey == inFlightKey { landedKey = turn.clientKey }
+        provisional = nil
     }
 
     // MARK: - The queue (send while the assistant answers)
@@ -422,6 +528,7 @@ public final class ChatComposerModel {
     private func queueSignal(_ signal: ChatConversationModel.QueueSignal) {
         switch signal {
         case .feedChanged:
+            dropMatchedProvisional()
             checkQueue()
         case .ownerStopped:
             stops += 1
@@ -535,10 +642,12 @@ public final class ChatComposerModel {
                                       frozenFilesKey: shellFileHooks == nil ? nil : head.shellFiles?.key ?? "",
                                       queued: true)
         // The composer that queued it is the one that settles it (`inFlightKey`, as for its own Send).
+        startProvisional(clientKey: clientKey, text: head.text, content: head.content)
         inFlightKey = clientKey
         let echo = await conversation.sendTurn(request)
         inFlightKey = nil
         isSending = false
+        settleProvisional(echo, clientKey: clientKey)
         queued.removeAll { $0.id == head.id }
         var unsent = head
         unsent.isSending = false
@@ -632,9 +741,7 @@ public final class ChatComposerModel {
     }
 
     /// The field's files that go with a message: not the ones being removed (the engine discards them).
-    private var sendableAttachments: [ChatComposerAttachment] {
-        attachments.filter { !removing.contains($0.id) }
-    }
+    private var sendableAttachments: [ChatComposerAttachment] { tray.sendable }
 
     /// What the field would send now.
     private func currentContent() -> SentContent {
@@ -643,15 +750,9 @@ public final class ChatComposerModel {
                     editing: editing)
     }
 
-    /// Waits for the files dropped or pasted just before Send: they go with it. A refused one leaves its reason,
-    /// which stays after the message went.
+    /// Waits for the files dropped or pasted just before Send: they go with it (the tray's refusal line, if any).
     private func waitForImports() async -> String? {
-        guard !importing.isEmpty else { return nil }
-        lastImportRefusal = nil
-        isWaitingForAttachments = true
-        await withCheckedContinuation { importWaiters.append($0) }
-        isWaitingForAttachments = false
-        return lastImportRefusal
+        await tray.waitForImports()
     }
 
     private static func turnRequest(
@@ -692,6 +793,7 @@ public final class ChatComposerModel {
             checkQueue()
         }
         let request = ChatTurnRequest(conversationID: conversationID, mode: .send, text: text, clientKey: UUID().uuidString)
+        conversation.countOwnSend()
         switch await conversation.sendTurn(request) {
         case .applied?:
             notice = nil
@@ -717,6 +819,7 @@ public final class ChatComposerModel {
         }
         let request = ChatTurnRequest(conversationID: conversationID, mode: .send, text: "", artifactCommentIDs: ids,
                                       clientKey: UUID().uuidString)
+        conversation.countOwnSend()
         switch await conversation.sendTurn(request) {
         case .applied?:
             notice = nil
@@ -731,82 +834,18 @@ public final class ChatComposerModel {
 
     /// Attaches a file: the Mac passes a path, the phone a sealed upload.
     public func attach(_ source: ChatAttachSource) async {
-        let name: String = switch source {
-        case .path(let path): URL(fileURLWithPath: path).lastPathComponent
-        case .sealedUpload(let upload): upload.name
-        }
-        importing.append(name)
-        defer { importDone(name) }
-        guard let conversationID = await ensureConversation() else {
-            // No chat to attach to: the creation's own reason (a refused chat_new or first turn), naming the file.
-            refuseImport(name, creationFailure ?? ChatConversationModel.couldNotSend)
-            return
-        }
-        let (mime, size) = Self.facts(of: source)
-        do {
-            switch try await client.send(.attach(conversationID: conversationID, source: source)) {
-            case .applied(.attachment(let id)):
-                attachments.append(ChatComposerAttachment(id: id, name: name, mime: mime, size: size))
-                notice = nil
-            case .applied:
-                break
-            case let .refused(code, message):
-                refuseImport(name, ChatConversationModel.refusalLine(code: code, message: message))
-            }
-        } catch {
-            // The host went away before it answered: the file is not attached; nothing else failed.
-            refuseImport(name, Self.attachUnreachableLine)
-        }
-    }
-
-    /// A file that was not attached: the line names it and says why.
-    private func refuseImport(_ name: String, _ reason: String) {
-        let line = "\(name): " + reason
-        notice = line
-        lastImportRefusal = line
+        await tray.attach(source)
     }
 
     /// Drops an attachment from the draft (the engine deletes the stored file).
     public func removeAttachment(_ id: Int64) async {
-        guard let conversationID = conversation.conversationID else {
-            attachments.removeAll { $0.id == id }
-            return
-        }
-        removing.insert(id)
-        defer { removing.remove(id) }
-        _ = try? await client.send(.attachDiscard(conversationID: conversationID, attachmentID: id))
-        attachments.removeAll { $0.id == id }
+        await tray.removeAttachment(id)
     }
 
     /// The chat the next send goes into, made now when there is none yet (the Mac's landing makes it on the first
     /// keystroke so its session warms up). Nil when the engine could not make it (`line` says why).
     public func prepareConversation() async -> Int64? {
         await ensureConversation()
-    }
-
-    private func importDone(_ name: String) {
-        if let index = importing.firstIndex(of: name) { importing.remove(at: index) }
-        guard importing.isEmpty else { return }
-        let waiters = importWaiters
-        importWaiters = []
-        waiters.forEach { $0.resume() }
-    }
-
-    /// The type and size of an attachment's file, as far as the client can tell before the engine's answer.
-    static func facts(of source: ChatAttachSource) -> (mime: String, size: Int64) {
-        switch source {
-        case .sealedUpload(let upload):
-            return (upload.mime, upload.size)
-        case .path(let path):
-            let url = URL(fileURLWithPath: path)
-            let size = ((try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? NSNumber)?.int64Value ?? 0
-            let head = (try? FileHandle(forReadingFrom: url)).flatMap { handle -> Data? in
-                defer { try? handle.close() }
-                return try? handle.read(upToCount: 64)
-            } ?? Data()
-            let kind = ChatAttachmentLimits.classify(head: head, fileName: url.lastPathComponent)?.0
-            return (kind?.mime ?? "", size)
-        }
     }
 
     /// The `@` picker's hits (`entity_search`).
@@ -853,6 +892,7 @@ public final class ChatComposerModel {
 
     public func cancelEditing() {
         editing = nil
+        editKeepsFiles = false
         draft = ""
     }
 

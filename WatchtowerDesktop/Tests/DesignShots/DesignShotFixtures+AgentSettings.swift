@@ -75,13 +75,15 @@ enum AgentSettingsShotFixtures {
         Task { @MainActor [vm] in
             await vm.loadMethodology(projectID: project.id)
             await vm.loadInstructions(projectID: project.id)
+            await vm.loadWorktreeCleanup(projectID: project.id)
             await vm.loadBenchFolders(projectID: project.id)
             if let folders = vm.benchFolders[project.id] {
                 await automations.load(workbenchID: project.id, folders: folders)
             }
         }
         let deadline = Date().addingTimeInterval(5)
-        while vm.methodology[project.id] == nil || vm.instructions[project.id] == nil || automations.rows.count < 3,
+        while vm.methodology[project.id] == nil || vm.instructions[project.id] == nil || vm.worktreeDisk[project.id] == nil
+                || automations.rows.count < 3,
               Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
         }
@@ -111,6 +113,7 @@ enum AgentSettingsShotFixtures {
     private final class Runner: CLIRunnerProtocol, @unchecked Sendable {
         /// `workbench folder automations` per folder id.
         let automations: [Int64: String]
+        private let worktrees = WorktreeShotAnswers()
 
         init(automations: [Int64: String]) { self.automations = automations }
 
@@ -119,6 +122,7 @@ enum AgentSettingsShotFixtures {
                 let id = args.firstIndex(of: "--folder").flatMap { Int64(args[$0 + 1]) } ?? 0
                 return Data((automations[id] ?? "{}").utf8)
             }
+            if args.starts(with: ["workbench", "worktree-cleanup"]) { return try await worktrees.answer(args) }
             if args.first == "instructions" {
                 let id = args.firstIndex(of: "--workbench").flatMap { $0 + 1 < args.count ? Int64(args[$0 + 1]) : nil } ?? 1
                 return Data(AgentSettingsShotFixtures.instructions(id).utf8)

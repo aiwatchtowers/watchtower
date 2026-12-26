@@ -171,7 +171,7 @@ type ckState struct {
 	// or replaced by a relay code. codeGen counts the codes issued (relay
 	// and CloudKit): a close scoped to one code (CloseCode) stands down once
 	// a newer one exists.
-	open    *openCode
+	open    *liveCode
 	codeGen uint64
 	// issuing counts the IssueCloudKit calls running (the Swift issuing).
 	issuing int
@@ -243,7 +243,7 @@ type ckState struct {
 // maxDecidedHellos caps ckState.decided; the oldest version goes first.
 const maxDecidedHellos = 256
 
-type openCode struct {
+type liveCode struct {
 	nonce string
 	exp   time.Time
 }
@@ -753,7 +753,7 @@ func (sc closeScope) staleLocked(c *Center) bool { return sc.nonce != "" && c.ck
 
 // takeCode takes the code nonce off screen when it is the one there: the
 // code and its close's scope.
-func (c *Center) takeCode(nonce string) (*openCode, closeScope, bool) {
+func (c *Center) takeCode(nonce string) (*liveCode, closeScope, bool) {
 	c.ck.mu.Lock()
 	defer c.ck.mu.Unlock()
 	closed := c.ck.open
@@ -766,7 +766,7 @@ func (c *Center) takeCode(nonce string) (*openCode, closeScope, bool) {
 
 // closeLink is CloseLink once the open code (closed, or nil) was taken,
 // within scope (closeScope; zero: every waiting request, the link always).
-func (c *Center) closeLink(ctx context.Context, s transport.Shares, reason CloseReason, closed *openCode, scope closeScope) error {
+func (c *Center) closeLink(ctx context.Context, s transport.Shares, reason CloseReason, closed *liveCode, scope closeScope) error {
 	refuses := func(nonce string) bool { return scope.nonce == "" || nonce == scope.nonce }
 	if reason == CloseAccountChanged {
 		// The old account's link ends, not a relay code's pairing slot.

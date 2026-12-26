@@ -132,6 +132,7 @@ run_sign() {
         APP_BUNDLE="$APP1" SIGN_IDENTITY="$identity" TIMESTAMP_FLAG="--timestamp"
         PROVISION_PROFILE="" ENTITLEMENTS="$WORK_DIR/base.entitlements"
         SIGNED_CLOUD_ENTITLEMENTS="" ADHOC_REASON="test"
+        CLI_HELPER_APP="$APP1/Contents/Helpers/Watchtower CLI.app"
         # shellcheck disable=SC1090
         source "$SIGN_SNIPPET"
     ) > /dev/null 2>&1

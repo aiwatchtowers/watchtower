@@ -1,0 +1,19 @@
+# opencode --version: opencode v2.5.1
+$ opencode models --standalone  (isolated HOME, signed out; ollama rows come from a local Ollama on this machine)
+ollama/local-model
+ollama/local-model
+ollama/local-model
+ollama/local-model
+ollama/local-model
+opencode/big-pickle
+opencode/deepseek-v4.1-flash-free
+opencode/flint-v1.1-free
+opencode/hy4-flash-free
+opencode/iceman-free
+opencode/mimo-v2.6-flash-free
+opencode/muse-ember-1.1-free
+opencode/nemotron-3.5-lightning-free
+opencode/nemotron-3.5-super-vl-free
+opencode/subq-savant-1.4-free
+opencode/tidepool-alpha-free
+exit=0

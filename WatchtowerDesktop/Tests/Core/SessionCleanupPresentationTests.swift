@@ -32,6 +32,7 @@ final class SessionCleanupPresentationTests: XCTestCase {
         "session_recent": "its session was active recently",
         "check_failed": "could not be checked",
         "contains_worktree": "another worktree is inside",
+        "cleanup_setting": "kept by this workbench's cleanup setting",
         "not_this_session": "not this session's",
         "existed_before_session": "existed before the session",
         "created_unknown": "creation time unknown",

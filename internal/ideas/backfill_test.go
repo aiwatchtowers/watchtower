@@ -980,3 +980,23 @@ func TestBackfill_ChatFloorRestoredAfterWindow(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, inWindow+50, floor)
 }
+
+// A fresh install has no workspace row: Backfill creates it before it reads
+// the floors (their writer keeps its strict error, IDEA-01), and mines the
+// window asked for.
+func TestBackfill_FreshInstall_MakesTheRow(t *testing.T) {
+	d := newTestDB(t) // deliberately NO seedWorkspace
+	now := time.Now()
+	from, to := now.Add(-72*time.Hour), now.Add(-24*time.Hour)
+	seedDigestTopicIdeasAt(t, d, "CMID", "mid-window",
+		[]digest.IdeaCandidate{{Text: "try X", By: "Ann", MessageTS: "1.1"}}, nil,
+		float64(from.Add(24*time.Hour).Unix()))
+	gen := &fakeGen{reply: func(string) (string, error) { return `{"ops":[]}`, nil }}
+
+	_, err := New(d, backfillCfg(), gen, testLogger()).Backfill(context.Background(), from, to, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 1, gen.calls)
+	ws, err := d.GetWorkspace()
+	require.NoError(t, err)
+	assert.Empty(t, ws.ID)
+}

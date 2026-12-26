@@ -15,7 +15,8 @@ const mediaCycleBudget = 2 * time.Minute
 // pipeline_runs row. On, it first sweeps the link rows and external "url:"
 // image rows an older binary may have left (KB-04: none is ever opened),
 // before HasPending, so an idle cycle sweeps too. Errors are logged: the
-// knowledge index runs next whatever happened here. A cycle with nothing to
+// knowledge index runs next whatever happened here. Off on the always-on
+// host (knowledgeOffOnAOH): no sweep, no model call, no row. A cycle with nothing to
 // work and a clean check writes no pipeline_runs row; a failed sweep or
 // HasPending writes one carrying the error, and with pending work the
 // describe run goes on and its row carries the sweep's and the run's
@@ -25,6 +26,10 @@ const mediaCycleBudget = 2 * time.Minute
 // its row, carrying the sweep's error only.
 func (d *Daemon) phaseMediaDescribe(ctx context.Context) {
 	if !d.config.Knowledge.Enabled || d.mediaPipe == nil || d.db == nil || ctx.Err() != nil {
+		return
+	}
+	if why := d.knowledgeOffOnAOH(); why != "" {
+		d.logger.Printf("media: skipping: %s", why)
 		return
 	}
 	sweepErr := d.sweepMedia(ctx)

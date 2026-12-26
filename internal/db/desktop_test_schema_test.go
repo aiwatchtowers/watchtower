@@ -53,7 +53,7 @@ func renderDesktopTestSchema(t *testing.T, d *DB) string {
 		LEFT JOIN pragma_table_list tl ON tl.schema = 'main' AND tl.name = m.name
 		WHERE m.sql IS NOT NULL
 		  AND m.name NOT LIKE 'sqlite\_%' ESCAPE '\'
-		  AND m.tbl_name != 'goose_db_version'
+		  AND m.tbl_name NOT IN ('goose_db_version', 'aoh_goose_db_version')
 		  AND COALESCE(tl.type, '') != 'shadow'
 		ORDER BY CASE m.type WHEN 'table' THEN 0 WHEN 'view' THEN 1 WHEN 'index' THEN 2 ELSE 3 END, m.rowid`)
 

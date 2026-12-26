@@ -1,3 +1,4 @@
+import ChatUI
 import DesignKit
 import SwiftUI
 import WatchtowerCore
@@ -162,7 +163,7 @@ struct WatchmanGoalSection: View {
             }
             HStack(spacing: Spacing.regular) {
                 if stored != nil {
-                    Button(Copy.save) { saveDraft(stored) }.buttonStyle(.kitSecondary).disabled(saving)
+                    Button(Copy.save) { ComposedText.commit { saveDraft(stored) } }.buttonStyle(.kitSecondary).disabled(saving)
                 }
                 Button(Copy.cancel) { onClose(false) }.buttonStyle(.kitQuiet).disabled(saving)
                 if saving { ProgressView().controlSize(.small) }
@@ -280,7 +281,7 @@ struct WatchmanRulesRow: View {
             if let error = editing.errors[slot] { WatchmanErrorLine(text: error) }
             small(Copy.profilePinnedNote)
             HStack(spacing: Spacing.regular) {
-                Button(Copy.save) { save(key) }.buttonStyle(.kitSecondary).disabled(saving)
+                Button(Copy.save) { ComposedText.commit { save(key) } }.buttonStyle(.kitSecondary).disabled(saving)
                 Button(Copy.cancel) {
                     actions.clearError(slot)
                     draft = nil

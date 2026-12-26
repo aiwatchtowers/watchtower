@@ -324,6 +324,39 @@ printf '%s\n' '{"type":"result","subtype":"success","result":"done","session_id"
 cat > /dev/null
 `
 
+// TestOneShotChatRun_BrowserVerbKeepsItsCard (#3215): a one-shot run's child
+// inherits its environment, a terminal's session id included, so its browser
+// verbs are never let through without a card, a conversation id or not.
+func TestOneShotChatRun_BrowserVerbKeepsItsCard(t *testing.T) {
+	claudeAILoginEnv(t)
+	dir := t.TempDir()
+	t.Cleanup(func() { reapProcessesOf(t, dir) })
+	bin := filepath.Join(dir, "claude")
+	stub := strings.ReplaceAll(oneShotStub, "curl https://example.com", "watchtower browser read")
+	require.NoError(t, os.WriteFile(bin, []byte(stub), 0o755))
+	dbPath, database := gateTestDB(t)
+	setAIChatFlags(t, "main", 7, "turn-1", "", "")
+	folder := t.TempDir()
+	client := ai.NewClient("sonnet", dbPath, bin)
+	client.SetMCPArgs([]string{"--chat", "--surface", "main"})
+	client.SetReadFolder(folder)
+	client.SetChildEnv(append(os.Environ(), "DIR="+dir))
+	_, closeGate, err := wiringFor("claude").queryChatGate(client, queryGateWiring{
+		cfg: &config.Config{ActiveWorkspace: "test-ws"}, dbPath: dbPath, readFolder: folder, warn: os.Stderr})
+	require.NoError(t, err)
+	t.Cleanup(closeGate)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	t.Cleanup(cancel)
+	chunks, errc, _ := client.Query(ctx, "sys", "look at the page", "")
+	id := waitForBuiltinRow(t, database, 7)
+	assert.Equal(t, "pending", actionRow(t, database, id).Status)
+	cancel()
+	for range chunks {
+	}
+	for range errc { // the run was cancelled
+	}
+}
+
 // TestOneShotChatRun_RoutesCanUseToolToGate runs the claude one-shot chat
 // wiring (transport_wiring's queryChatGate) against a stub CLI: the child
 // runs in the sandbox with stream-json input and the permission prompt on

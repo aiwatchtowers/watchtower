@@ -39,6 +39,9 @@ extension HostedRelayTransport {
     /// reader awaited it. A cancelled pull still ending is not waited on here either: the zones wait aside, and its
     /// watcher pulls them once it has ended (unless the socket went meanwhile).
     func pullForEvent(_ lanes: [CloudZoneID]) {
+        // The earliest event still owed counts, through a deferral and a rescue alike (board #3119).
+        let now = ContinuousClock.now
+        for lane in lanes where eventOwedSince[lane] == nil { eventOwedSince[lane] = now }
         if let ending = pullTask, ending.isCancelled {
             zonesAfterCancelledPull.formUnion(lanes)
             guard afterCancelledPullWatcher == nil else { return }
@@ -85,35 +88,51 @@ extension HostedRelayTransport {
         eventPullWatchers[task] = nil
     }
 
-    /// Buffers a zone event's own records in place of a `changes` read (live link R1); true when `zone` needs no
-    /// read for this event. Only while no pull is in flight (a pull reads from the cursor this would move), no
-    /// resync or first load is owed, and the transport is neither stopped nor held; an event at the cursor is
+    /// Why an event's records were not buffered in place of a read (board #3119: logged once per event).
+    enum InlineRefusal: String {
+        case recordless = "no records"
+        case pullInFlight = "pull in flight"
+        case held
+        case unread = "first read or resync owed"
+        case belowCursor = "below the cursor"
+        case gap
+        case deletion
+        case attachment
+        case notBuffered = "not buffered"
+    }
+
+    /// Buffers a zone event's own records in place of a `changes` read (live link R1); nil when `zone` needs no
+    /// read for this event, else why it does. Only while no pull is in flight (a pull reads from the cursor this
+    /// would move), no resync or first load is owed, and the transport is neither stopped nor held; an event at the cursor is
     /// already read, one below it is a read (the relay may have rebuilt the zone). The records must be the writes up to `seq`, contiguous by `record_seq`, starting no later
     /// than the cursor's next seq: any gap, a tombstone, a record-less event (a deletion, an over-budget save, a
     /// phone over its traffic budget, a folded buffer) is a read. So is a record with an attachment: the read
     /// downloads it. Synchronous on the actor: nothing runs between the cursor check and the page's transaction.
-    func applyInline(zone: CloudZoneID, seq: UInt64, records: [Relay_V1_Record]) -> Bool {
-        guard seq > 0, pullTask == nil, held() == nil else { return false }
+    func inlineRefusal(zone: CloudZoneID, seq: UInt64, records: [Relay_V1_Record]) -> InlineRefusal? {
+        guard seq > 0 else { return .recordless }
+        guard pullTask == nil else { return .pullInFlight }
+        guard held() == nil else { return .held }
         do {
             let cursor = try store.relayCursor(zone: zone)
-            guard cursor > 0, try !store.relayResyncPending(zone) else { return false }
-            if seq == cursor { return true }
+            guard cursor > 0, try !store.relayResyncPending(zone) else { return .unread }
+            if seq == cursor { return nil }
             // Below the cursor is not a continuation (R3): the read tells a rebuilt zone (`TOKEN_EXPIRED`).
-            guard seq > cursor else { return false }
+            guard seq > cursor else { return .belowCursor }
+            guard !records.isEmpty else { return .recordless }
+            if records.contains(where: \.deleted) { return .deletion }
+            if records.contains(where: { !$0.attachmentID.isEmpty }) { return .attachment }
             guard let first = records.first?.recordSeq, first > 0, first <= cursor + 1,
-                  records.enumerated().allSatisfy({ offset, record in
-                      record.recordSeq == first + UInt64(offset) && !record.deleted && record.attachmentID.isEmpty
-                  }),
+                  records.enumerated().allSatisfy({ offset, record in record.recordSeq == first + UInt64(offset) }),
                   records.last?.recordSeq == seq
-            else { return false }
+            else { return .gap }
             let changed = records.filter { $0.recordSeq > cursor }.map { Self.cloudRecord($0, zone: zone) }
             try store.bufferRelayPage(zone: zone, changed: changed, deleted: [], newSeq: seq, resync: false)
         } catch {
             Self.logger.error("relay inline records not buffered, reading instead, \(Self.kind(zone), privacy: .public)")
-            return false
+            return .notBuffered
         }
         engineFetchedHandler?()
-        return true
+        return nil
     }
 
     /// Pulls the owed zones until none is owed and no lane runs, each zone in its own lane (#2771). A zone owed while
@@ -136,12 +155,14 @@ extension HostedRelayTransport {
             failure = round.failure
         } while failure == nil && !zonesToPull.isEmpty
         if failure != nil { zonesToPull.removeAll() }
-        let rescued = eventOwedZones
+        let rescued = failure != nil && !Task.isCancelled ? eventOwedZones : []
         eventOwedZones = []
+        // A zone read again below, or waiting aside for a cancelled pull to end, keeps its event's time.
+        eventOwedSince = eventOwedSince.filter { rescued.contains($0.key) || zonesAfterCancelledPull.contains($0.key) }
         pullTask = nil
         traffic.logPass(to: Self.logger)
         if buffered { engineFetchedHandler?() }
-        if failure != nil, !Task.isCancelled, !rescued.isEmpty {
+        if !rescued.isEmpty {
             pullForEvent(CloudZoneID.allCases.filter(rescued.contains))
         }
         if let failure { throw failure }
@@ -158,6 +179,8 @@ extension HostedRelayTransport {
         laneWakeOwed = false
         return await withTaskGroup(of: (CloudZoneID, Result<Bool, any Error>)?.self) { group in
             var running: Set<CloudZoneID> = []
+            // When each running lane's event came (board #3119), for the wait logged as the lane ends.
+            var eventSince: [CloudZoneID: ContinuousClock.Instant] = [:]
             var waking = false
             var buffered = false
             var failure: (any Error)?
@@ -171,6 +194,8 @@ extension HostedRelayTransport {
                     guard failure == nil || (!running.isEmpty && eventOwedZones.contains(zone)) else { continue }
                     zonesToPull.remove(zone)
                     eventOwedZones.remove(zone)
+                    eventSince[zone] = eventOwedSince.removeValue(forKey: zone)
+                    if let since = eventSince[zone] { laneTookEvent?(zone, since) }
                     running.insert(zone)
                     let started = Latch()
                     group.addTask {
@@ -207,6 +232,7 @@ extension HostedRelayTransport {
                     continue
                 }
                 running.remove(zone)
+                Self.logEventWait(zone, since: eventSince.removeValue(forKey: zone), result)
                 switch result {
                 case .success(let pulled): buffered = buffered || pulled
                 case .failure(let error): failure = failure ?? error
@@ -215,6 +241,17 @@ extension HostedRelayTransport {
             laneWakeOwed = false
             return (buffered, failure)
         }
+    }
+
+    /// A read a socket event asked for that ended a second or more after the event (board #3119): the event's wait
+    /// for its zone's lane (a long read of the same zone ahead of it) plus the read. Kinds and numbers only.
+    private static func logEventWait(_ zone: CloudZoneID, since: ContinuousClock.Instant?, _ result: Result<Bool, any Error>) {
+        guard let since else { return }
+        let waited = ContinuousClock.now - since
+        guard waited >= .seconds(1) else { return }
+        let ms = HostedRelayConnection.ms(waited)
+        let outcome = if case .success = result { "read" } else { "failed" }
+        logger.info("relay event to read \(kind(zone), privacy: .public): \(outcome, privacy: .public) in \(ms, privacy: .public) ms")
     }
 
     /// The waker's wait: returns at once for a wake that came before it.
@@ -236,14 +273,25 @@ extension HostedRelayTransport {
         }
     }
 
-    /// Pages `zone` from its cursor to the end; true when it buffered anything. A cancelled pull stores no page
-    /// past the cancel.
+    /// Pages `zone` from its cursor to the end; true when it buffered anything. Each run's outcome is noted as its
+    /// zone's latest (`zoneRunOutcomes`, board #3119): read, or not (a resync on hold skipped it, or stalled now).
+    /// A run that throws notes nothing (its pull fails).
     private func pullZone(_ zone: CloudZoneID) async throws -> Bool {
+        zoneRuns += 1
+        let run = zoneRuns
+        let pulled = try await pageZone(zone)
+        if run > zoneRunOutcomes[zone]?.run ?? 0 { zoneRunOutcomes[zone] = (run, pulled.read) }
+        return pulled.buffered
+    }
+
+    /// `pullZone`'s pages: whether it buffered anything, and whether it read the zone to its end (false: a stalled
+    /// resync's hold skipped it, or the resync stalled now). A cancelled pull stores no page past the cancel.
+    private func pageZone(_ zone: CloudZoneID) async throws -> (buffered: Bool, read: Bool) {
         try gate()
         if try store.relayResyncStalled(zone) {
             // A stall from an earlier process holds too, from now.
             let until = resyncHolds[zone] ?? holdResync(zone)
-            guard clock.now() >= until else { return false }
+            guard clock.now() >= until else { return (false, false) }
             try store.beginRelayResync(zone)
         }
         var resync = try store.relayResyncPending(zone)
@@ -287,7 +335,7 @@ extension HostedRelayTransport {
                     try store.markRelayResyncStalled(zone)
                     holdResync(zone)
                     Self.logger.error("relay resync stalled partway, held, \(Self.kind(zone), privacy: .public)")
-                    return buffered
+                    return (buffered, false)
                 }
                 Self.logger.info("relay pull: token expired, resyncing \(Self.kind(zone), privacy: .public)")
                 try store.beginRelayResync(zone)
@@ -327,7 +375,7 @@ extension HostedRelayTransport {
             }
         }
         await resubscribeIfRefused(zone)
-        return buffered
+        return (buffered, true)
     }
 
     /// The replica has a sweep pending and wants the whole data zone again (a route return onto a store whose

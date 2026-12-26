@@ -45,6 +45,35 @@ func (s *Store) SliceHashes(kind string) (map[string]SliceRecord, error) {
 	return out, nil
 }
 
+// SliceCounts is how many records each kind has, a kind being its record
+// names up to the first "-" (the whole name of the bare "heartbeat"): the
+// lengths of SliceHashes. A rotation keeps them. A kind without a record is
+// absent.
+func (s *Store) SliceCounts() (map[string]int, error) {
+	rows, err := s.db.Query(`SELECT CASE instr(record_name, '-') WHEN 0 THEN record_name
+			ELSE substr(record_name, 1, instr(record_name, '-') - 1) END AS kind, COUNT(*)
+		FROM slice_state GROUP BY kind`)
+	if err != nil {
+		return nil, fmt.Errorf("counting slice state: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var (
+			kind string
+			n    int
+		)
+		if err := rows.Scan(&kind, &n); err != nil {
+			return nil, fmt.Errorf("counting slice state: %w", err)
+		}
+		out[kind] = n
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("counting slice state: %w", err)
+	}
+	return out, nil
+}
+
 // SetSliceState records a pushed record.
 func SetSliceState(tx *sql.Tx, record, wire, hash string, at time.Time) error {
 	if _, err := tx.Exec(`INSERT INTO slice_state (record_name, payload_hash, pushed_at, wire_name) VALUES (?, ?, ?, ?)

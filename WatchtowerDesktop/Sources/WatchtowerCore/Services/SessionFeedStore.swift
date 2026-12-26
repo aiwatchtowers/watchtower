@@ -20,8 +20,12 @@ package final class SessionFeedStore: ObservableObject {
     @Published package private(set) var hasEarlierPage = false
     /// The last earlier-page read failed (kept apart from a poll's `error`,
     /// which an `--after` read clears). Until `retryEarlierPage()` the page
-    /// is not asked for again, so a layout pass never respawns the CLI.
+    /// is not asked for again, so a layout pass never respawns the CLI. The
+    /// reader's own ask (`askEarlierPage`) releases a failure nobody was told of.
     @Published package private(set) var earlierPageError: String?
+    /// False while only the feed's reading place asked for that page (`askEarlierPage`): the pane shows no error then,
+    /// and the reader's own ask at the top reads the page again.
+    @Published package private(set) var tellsEarlierPageError = true
     /// Every subagent marker read so far, from the feed's `subagents` list and
     /// the `subagent` entries; never part of `entries` by the list.
     @Published package private(set) var subagents: [SessionFeedEntry] = []
@@ -58,6 +62,10 @@ package final class SessionFeedStore: ObservableObject {
     private var before = ""
     /// An earlier page is being read; another ask is a no-op meanwhile.
     package private(set) var loadingEarlierPage = false
+    /// The panes' asks for earlier pages that have not ended, those whose read has not started included.
+    private var earlierPageAsks = 0
+    /// Tests: each ask as it comes, quiet or not.
+    package var earlierPageAskProbe: ((_ quietly: Bool) -> Void)?
     /// An earlier page is held: a later tail read (cursor still empty) must
     /// not move `before` back to the tail.
     private var heldEarlierPage = false
@@ -139,7 +147,8 @@ package final class SessionFeedStore: ObservableObject {
             trace?.mark(.exit)
             let payload = try Self.decode(data)
             trace?.mark(.decode)
-            merge(payload.entries)
+            for conversation in payload.replaced { replace(conversation, with: payload.entries) }
+            merge(payload.entries.filter { !payload.replaced.contains($0.conversation) || $0.kind == "separator" })
             mergeSubagents(payload.entries.filter { $0.kind == "subagent" } + payload.subagents)
             mergeTranscriptDirs(payload.transcriptDirs)
             // Only a tail read prints `before`; an `--after` read leaves it.
@@ -171,7 +180,8 @@ package final class SessionFeedStore: ObservableObject {
     /// (`WorkchatFeedAdapter.dialog`) this page added, never counting what a
     /// poll appended meanwhile. A no-op (0) without an
     /// earlier page, while one is being read, or after a failed one (until
-    /// `retryEarlierPage()`). Goes through the pane's serial read, so it never
+    /// `retryEarlierPage()`, or the reader's `askEarlierPage` when nobody was
+    /// told of it). Goes through the pane's serial read, so it never
     /// overlaps a poll. A failure keeps the entries and sets
     /// `earlierPageError`; the page stays asked for (`hasEarlierPage`), except
     /// when the CLI refuses its `before` id for good, which ends the paging
@@ -183,11 +193,22 @@ package final class SessionFeedStore: ObservableObject {
         }
         loadingEarlierPage = true
         defer { loadingEarlierPage = false }
+        while true {
+            let asked = before
+            let added = await readEarlierPage(before: asked)
+            // A poll replaced the conversation meanwhile and `before` moved: the page before the new one is read.
+            guard added == nil, hasEarlierPage else { return added ?? 0 }
+        }
+    }
+
+    /// One read of the page before `asked`; nil when `before` moved while it waited.
+    private func readEarlierPage(before asked: String) async -> Int? {
         do {
             let data = try await read([
                 "workbench", "session-feed", "--session", String(sessionID), "--json",
-                "--tail", String(Self.tailSize), "--before", before
+                "--tail", String(Self.tailSize), "--before", asked
             ])
+            guard asked == before else { return nil }
             let payload = try Self.decode(data)
             let added = prepend(payload.entries)
             mergeSubagents(payload.entries.filter { $0.kind == "subagent" } + payload.subagents)
@@ -196,6 +217,7 @@ package final class SessionFeedStore: ObservableObject {
             setBefore(payload.before)
             return WorkchatFeedAdapter.dialog(added).count
         } catch {
+            guard asked == before else { return nil }
             if Self.refusesBefore(error) {
                 // The same id fails every time: paging ends quietly (no
                 // error with a Retry that could never succeed).
@@ -206,6 +228,29 @@ package final class SessionFeedStore: ObservableObject {
             }
             return 0
         }
+    }
+
+    /// A pane asks for earlier pages, before its read of them starts; `earlierPageAskEnded()` follows each ask.
+    /// `quietly`: its feed's reading place asks, not the reader. The panes of a session share this store, so a quiet
+    /// ask makes a failure untold only when no other ask is on its way and no failure is held. The reader's ask makes
+    /// it told at any time, and an untold failure from before goes with it: that page is read again.
+    package func askEarlierPage(quietly: Bool) {
+        earlierPageAskProbe?(quietly)
+        if !quietly {
+            if !tellsEarlierPageError {
+                // First the error, so the pane never shows the old one.
+                earlierPageError = nil
+                tellsEarlierPageError = true
+            }
+        } else if earlierPageAsks == 0, earlierPageError == nil, tellsEarlierPageError {
+            tellsEarlierPageError = false
+        }
+        earlierPageAsks += 1
+    }
+
+    /// The pane's batch of earlier pages ended, or it joined the one it already runs.
+    package func earlierPageAskEnded() {
+        earlierPageAsks -= 1
     }
 
     /// The owner's Retry after a failed earlier page: reads it again.
@@ -390,6 +435,37 @@ package final class SessionFeedStore: ObservableObject {
                 entries.append(entry)
             }
         }
+    }
+
+    /// The conversation as the CLI rebuilt it (`replaced`): its entries take the place of the ones held, in transcript
+    /// order; the separator and the other conversations stay. While an earlier page exists that starts inside it, the
+    /// entries before the first one held stay behind that page, which then ends at the new first one.
+    private func replace(_ conversation: String, with incoming: [SessionFeedEntry]) {
+        func isOwn(_ entry: SessionFeedEntry) -> Bool { entry.conversation == conversation && entry.kind != "separator" }
+        var seen = Set(entries.filter { !isOwn($0) }.map(\.id))
+        var fresh = incoming.filter {
+            isOwn($0) && SessionFeedEntry.knownKinds.contains($0.kind) && seen.insert($0.id).inserted
+        }
+        let held = entries.filter(isOwn)
+        let startsInside = hasEarlierPage && entries.first.map(isOwn) == true
+        if startsInside {
+            let ids = Set(fresh.map(\.id))
+            if let first = held.first(where: { ids.contains($0.id) }), let cut = fresh.firstIndex(where: { $0.id == first.id }) {
+                fresh.removeFirst(cut)
+            } else {
+                fresh.removeFirst(max(0, fresh.count - max(Self.tailSize, held.count)))
+            }
+        }
+        let slot = entries.firstIndex(where: isOwn)
+            ?? entries.lastIndex { $0.conversation == conversation }.map { $0 + 1 } ?? entries.count
+        var merged = entries
+        merged.removeAll(where: isOwn)
+        merged.insert(contentsOf: fresh, at: slot)
+        if merged != entries {
+            entries = merged
+            index = Dictionary(merged.enumerated().map { ($1.id, $0) }) { first, _ in first }
+        }
+        if startsInside, let first = fresh.first { setBefore(first.id) }
     }
 
     /// An earlier page goes in front; an entry already held stays where it

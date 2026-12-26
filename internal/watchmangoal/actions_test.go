@@ -12,54 +12,59 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/tools"
 )
 
 // chatEnv is a goal (revision 1) with one armed session, its chat's binding
-// and the chat's tools over a delivery that records its lines.
+// (a Mac turn: its gate lets every write through) and the chat's tools over
+// a sender that records the lines it queues. The owner's trust for the three
+// tools is set to ask, so each call files a card (the path an owner who wants
+// cards keeps, ask #2543); newActingChatEnv keeps the seeded execute.
 type chatEnv struct {
 	d               *db.DB
 	wb              int64
 	target, session int64
 	reg             *tools.Registry
 	b               tools.Binding
-	delivery        string
-	unsure          bool
 	lines           []string
-	// beforeTry, when set, runs before the delivery asks whether the line is
-	// still wanted (while the line is held).
-	beforeTry func()
-	away      bool // the twin does not run
+	sendErr         error
 }
 
 func newChatEnv(t *testing.T) *chatEnv {
 	t.Helper()
-	e := &chatEnv{delivery: askanswer.DeliverySubmitted}
+	e := newActingChatEnv(t)
+	exec(t, e.d, `UPDATE tool_trust SET trust = 'ask' WHERE surface = ? AND tool IN (?, ?, ?)`,
+		ChatSurface, goalSetName, instructionSetName, agentLineName)
+	return e
+}
+
+// newActingChatEnv is chatEnv under the trust migration 00234 seeds: the
+// three tools act at once, without a card.
+func newActingChatEnv(t *testing.T) *chatEnv {
+	t.Helper()
+	e := &chatEnv{}
 	e.d, e.wb = board(t)
 	e.target = newTarget(t, e.d, e.wb, 0)
 	mustSet(t, e.d, e.target, 0, "tests pass")
 	e.session = newSession(t, e.d, e.wb, "claude", e.target)
 	arm(t, e.d, e.session, "cli")
 	e.reg = tools.New(e.d)
-	for _, tool := range ChatTools(&LineDelivery{
-		Ready: func() bool { return !e.away },
-		Deliver: func(_ context.Context, session int64, line string, still func() bool) (string, bool) {
-			if e.beforeTry != nil {
-				e.beforeTry()
-			}
-			if !still() {
-				return askanswer.DeliveryDropped, false
-			}
-			e.lines = append(e.lines, fmt.Sprintf("%d:%s", session, line))
-			return e.delivery, e.unsure
-		},
-	}) {
+	for _, tool := range ChatTools(ChatDeps{SendLine: func(_ context.Context, _ *db.DB, wb, session, _ int64, line string) (int64, error) {
+		if wb != e.wb {
+			return 0, fmt.Errorf("sent on workbench %d, want %d", wb, e.wb)
+		}
+		if e.sendErr != nil {
+			return 0, e.sendErr
+		}
+		e.lines = append(e.lines, fmt.Sprintf("%d:%s", session, line))
+		return int64(len(e.lines)), nil
+	}}) {
 		require.NoError(t, e.reg.Register(tool))
 	}
-	e.b = tools.Binding{Surface: ChatSurface, ConversationID: goalChat(t, e.d, e.target), TurnID: "t1",
-		ContextType: db.WatchmanGoalContextType, ContextID: fmt.Sprint(e.target)}
+	e.b = tools.Binding{Surface: ChatSurface, ConversationID: goalChat(t, e.d, e.target), TurnID: "t1", WorkbenchID: e.wb,
+		ContextType: db.WatchmanGoalContextType, ContextID: fmt.Sprint(e.target),
+		TurnGate: func(string, json.RawMessage) error { return nil }}
 	return e
 }
 
@@ -138,7 +143,7 @@ func TestWatchmanChatActions_PendingUntilApprove(t *testing.T) {
 	assert.Equal(t, 2, g.Revision)
 	assert.Equal(t, "be careful", e.instruction(t, "target", e.target))
 	assert.Equal(t, "be careful", e.instruction(t, "session", e.session))
-	assert.Equal(t, []string{fmt.Sprintf("%d:Please run the tests.", e.session)}, e.lines, "typed as the card showed it")
+	assert.Equal(t, []string{fmt.Sprintf("%d:Please run the tests.", e.session)}, e.lines, "queued as the card showed it")
 }
 
 func TestWatchmanChatActions_StaleGoalCard(t *testing.T) {
@@ -292,38 +297,30 @@ func TestWatchmanChatActions_ProcessDiesAfterTheClaim(t *testing.T) {
 	assert.Empty(t, e.lines)
 }
 
-// TestWatchmanChatActions_ProcessThatCannotType: a registry without a
-// delivery, or whose twin is off, refuses to approve a line and leaves the
-// card pending; the goal and instruction cards run there, and a reject does.
-func TestWatchmanChatActions_ProcessThatCannotType(t *testing.T) {
+// TestWatchmanChatActions_NoSenderQueuesNothing: a registry built without a
+// line sender refuses the line when it runs (the card fails) and queues
+// nothing; the goal and instruction tools run there.
+func TestWatchmanChatActions_NoSenderQueuesNothing(t *testing.T) {
 	e := newChatEnv(t)
 	bare := tools.New(e.d)
-	for _, tool := range ChatTools(nil) {
+	for _, tool := range ChatTools(ChatDeps{}) {
 		require.NoError(t, bare.Register(tool))
 	}
-	e.away = true
-	for name, reg := range map[string]*tools.Registry{"no delivery": bare, "twin off": e.reg} {
-		e.reg = reg
-		id := e.propose(t, agentLineName, e.lineArgs())
-		ok, err := reg.Approve(context.Background(), id, nil)
-		require.ErrorIs(t, err, tools.ErrNoDelivery, name)
-		assert.False(t, ok)
-		row, err := e.d.GetAgentAction(id)
-		require.NoError(t, err)
-		assert.Equal(t, "pending", row.Status, name)
-		ok, err = reg.Reject(id)
-		require.NoError(t, err)
-		assert.True(t, ok, name)
-		row = e.decide(t, e.propose(t, instructionSetName, e.instructionArgs("target", e.target)))
-		assert.Equal(t, "applied", row.Status, name)
-	}
+	e.reg = bare
+	row := e.decide(t, e.propose(t, agentLineName, e.lineArgs()))
+	assert.Equal(t, "failed", row.Status)
+	assert.Contains(t, row.Error, "this chat cannot type to sessions")
+	row = e.decide(t, e.propose(t, instructionSetName, e.instructionArgs("target", e.target)))
+	assert.Equal(t, "applied", row.Status)
 	assert.Empty(t, e.lines)
+	assert.Zero(t, count(t, e.d, `SELECT COUNT(*) FROM session_messages`))
 }
 
-// TestWatchmanChatActions_LineNoLongerWanted: what commits while the line
-// waits for the session (after Apply's own check) drops it: nothing is typed
-// and the card says why.
-func TestWatchmanChatActions_LineNoLongerWanted(t *testing.T) {
+// TestWatchmanChatActions_LineScopeLostAfterTheCheck: what commits between
+// Apply's scope check and the queueing (a delete, a take-back, a re-bind, a
+// chat delete) is caught by the tool's own check right before the insert:
+// nothing is queued and the card says why.
+func TestWatchmanChatActions_LineScopeLostAfterTheCheck(t *testing.T) {
 	for name, c := range map[string]struct{ change, says string }{
 		"session deleted":       {`DELETE FROM terminal_sessions WHERE id = ?1`, "is closed"},
 		"session being deleted": {`UPDATE terminal_sessions SET delete_requested_at = '2026-12-10T10:00:00Z' WHERE id = ?1`, "is closed"},
@@ -331,44 +328,24 @@ func TestWatchmanChatActions_LineNoLongerWanted(t *testing.T) {
 		"off the target":        {`UPDATE terminal_sessions SET target_id = NULL WHERE id = ?1`, "is closed"},
 		"taken back":            {`DELETE FROM watchman_arming WHERE ref_id = ?1`, "is closed"},
 		"chat deleted":          {`DELETE FROM chat_conversations WHERE ?1 > 0`, "chat of target"},
-		"unreadable":            {`ALTER TABLE terminal_sessions RENAME TO gone`, "no such table"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newChatEnv(t)
-			e.beforeTry = func() {
-				if name == "unreadable" {
-					exec(t, e.d, c.change)
-					return
-				}
+			id := e.propose(t, agentLineName, e.lineArgs())
+			tool, ok := e.reg.Get(agentLineName)
+			require.True(t, ok)
+			scope := tool.Scope
+			tool.Scope = func(ctx context.Context, d *db.DB, raw json.RawMessage, b tools.Binding) error {
+				require.NoError(t, scope(ctx, d, raw, b), "the check passes")
 				exec(t, e.d, c.change, e.session)
+				return nil
 			}
-			row := e.decide(t, e.propose(t, agentLineName, e.lineArgs()))
+			row := e.decide(t, id)
 			assert.Equal(t, "failed", row.Status)
 			assert.Contains(t, row.Error, c.says)
-			assert.Contains(t, row.Error, "nothing was typed")
 			assert.Empty(t, e.lines)
 		})
 	}
-}
-
-// TestWatchmanChatActions_ForceWhileTheLineWaits: `actions apply --force`
-// fails the card while the daemon still holds its line. The force wins: the
-// line is dropped and the late outcome does not change the row.
-func TestWatchmanChatActions_ForceWhileTheLineWaits(t *testing.T) {
-	e := newChatEnv(t)
-	id := e.propose(t, agentLineName, e.lineArgs())
-	e.beforeTry = func() {
-		ok, err := e.d.TransitionAgentAction(id, []string{"executing"}, "failed", "", "reclaimed after an interrupted apply")
-		require.NoError(t, err)
-		require.True(t, ok)
-	}
-	e.approve(t, id)
-	_, _ = e.reg.Apply(context.Background(), id)
-	row, err := e.d.GetAgentAction(id)
-	require.NoError(t, err)
-	assert.Equal(t, "failed", row.Status)
-	assert.Equal(t, "reclaimed after an interrupted apply", row.Error)
-	assert.Empty(t, e.lines)
 }
 
 // TestWatchmanChatActions_ApproveAgainstReject: the two decisions at once on
@@ -396,32 +373,28 @@ func TestWatchmanChatActions_ApproveAgainstReject(t *testing.T) {
 	assert.Len(t, e.lines, 1)
 }
 
-// TestWatchmanChatActions_AgentLineDelivery: only a line that was typed into
-// the session makes an applied card.
-func TestWatchmanChatActions_AgentLineDelivery(t *testing.T) {
-	for _, c := range []struct {
-		delivery string
-		unsure   bool
-		status   string
-		says     string
+// TestWatchmanChatActions_AgentLineQueued: a queued line makes an applied
+// card that names its message; a refused send fails it with nothing queued.
+// Neither runs a second time.
+func TestWatchmanChatActions_AgentLineQueued(t *testing.T) {
+	for name, c := range map[string]struct {
+		sendErr error
+		status  string
+		says    string
+		lines   int
 	}{
-		{askanswer.DeliverySubmitted, false, "applied", `"delivery":"submitted"`},
-		{askanswer.DeliveryTyped, false, "applied", `"delivery":"typed"`},
-		{askanswer.DeliveryHeld, false, "failed", "when Watchtower stopped: nothing was typed"},
-		{askanswer.DeliveryNoSession, false, "failed", "nothing was typed"},
-		{askanswer.DeliveryNoSession, true, "failed", "may have been typed"},
-		{askanswer.DeliveryStopped, true, "failed", "Watchtower stopped while the line was typed"},
-		{askanswer.DeliveryCannotType, false, "failed", "nothing was typed"},
+		"queued":  {nil, "applied", `"state":"queued"`, 1},
+		"refused": {fmt.Errorf("#1 is not running"), "failed", "#1 is not running: nothing was queued", 0},
 	} {
-		t.Run(fmt.Sprint(c.delivery, c.unsure), func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			e := newChatEnv(t)
-			e.delivery, e.unsure = c.delivery, c.unsure
+			e.sendErr = c.sendErr
 			row := e.decide(t, e.propose(t, agentLineName, e.lineArgs()))
 			assert.Equal(t, c.status, row.Status)
 			assert.Contains(t, row.ResultJSON+row.Error, c.says)
 			_, err := e.reg.Apply(context.Background(), row.ID)
-			require.ErrorIs(t, err, tools.ErrBadTransition, "never typed a second time")
-			assert.Len(t, e.lines, 1)
+			require.ErrorIs(t, err, tools.ErrBadTransition, "never queued a second time")
+			assert.Len(t, e.lines, c.lines)
 		})
 	}
 }
@@ -453,7 +426,7 @@ func TestWatchmanChatActions_StatusChangeFailsAfterTheWrite(t *testing.T) {
 		require.ErrorIs(t, err, tools.ErrBadTransition)
 	}
 	assert.Equal(t, 2, get(t, e.d, e.target).Revision, "written once")
-	assert.Len(t, e.lines, 1, "typed once")
+	assert.Len(t, e.lines, 1, "queued once")
 }
 
 // TestWatchmanChatActions_DeletedBetweenTheCheckAndTheWrite: the writes
@@ -622,14 +595,14 @@ func TestWatchmanChatActions_RefusedProposals(t *testing.T) {
 	assert.Zero(t, count(t, e.d, `SELECT COUNT(*) FROM agent_actions`))
 }
 
-// TestWatchmanChat_NoArmDisarmTool: exactly three tools, each one a
-// proposal on this chat's surface alone.
+// TestWatchmanChat_NoArmDisarmTool: exactly three tools, each one a write
+// that never runs twice, on this chat's surface alone. Since ask #2543 none
+// is AlwaysAsk: trust decides whether it files a card.
 func TestWatchmanChat_NoArmDisarmTool(t *testing.T) {
 	var names []string
-	for _, tool := range ChatTools(nil) {
+	for _, tool := range ChatTools(ChatDeps{}) {
 		names = append(names, tool.Name)
 		assert.Equal(t, tools.AccessWrite, tool.Access)
-		assert.True(t, tool.AlwaysAsk, tool.Name)
 		assert.True(t, tool.NoRetry, tool.Name)
 		assert.Equal(t, []string{ChatSurface}, tool.Surfaces)
 	}
@@ -638,7 +611,7 @@ func TestWatchmanChat_NoArmDisarmTool(t *testing.T) {
 
 // A goal within its limits can be longer than an approval card off the Mac
 // shows: its args are then marked cut, which takes Approve off the card
-// (ChatUI's AgentActionCard.watchmanCut). A full line or instruction fits.
+// (ChatUI's AgentActionCard.wholeTextCut). A full line or instruction fits.
 func TestWatchmanChatActions_FullArgsOnTheCard(t *testing.T) {
 	criteria := make([]string, maxCriteria)
 	for i := range criteria {

@@ -41,7 +41,9 @@ struct WatchmanSessionView: View {
                     .controlSize(.small)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .legacy:
-                WatchmanLegacyPane(state: state) { vm.showTargetOnBoard($0, projectID: projectID) }
+                WatchmanLegacyPane(state: state, openJournal: center.openJournal.map { open in { open(sessionID) } }) {
+                    vm.showTargetOnBoard($0, projectID: projectID)
+                }
             case let .failed(line):
                 WriteErrorBanner(message: line, onClose: nil,
                                  action: .init(title: WatchmanSessionCopy.retry) { Task { await model.load() } })
@@ -53,12 +55,26 @@ struct WatchmanSessionView: View {
         }
         .task { await model.watch() }
         .task(id: model.panel?.targetID) { await openChat(target: model.panel?.targetID) }
+        .onChange(of: vm.watchmanTasks[sessionID], initial: true) { _, _ in takeTask() }
+        .onChange(of: model.phase) { _, _ in takeTask() }
         .onDisappear { closeChat() }
         .modifier(WatchmanCorrectHost(journal: center.journal?(), sessionID: sessionID))
     }
 
     private var ready: some View {
         WatchmanReadyPane(model: model, chat: chat, chatFailed: chatFailed, actions: actions, state: state)
+    }
+
+    /// The task of a pressed notice, once the goal is read; without one the Board has it.
+    private func takeTask() {
+        switch model.phase {
+        case .loading, .failed: return
+        case .legacy:
+            if let task = vm.takeWatchmanTask(sessionID: sessionID) { vm.showTargetOnBoard(task, projectID: projectID) }
+        case .ready:
+            guard let task = vm.takeWatchmanTask(sessionID: sessionID) else { return }
+            Task { if await !model.reveal(task: task) { vm.showTargetOnBoard(task, projectID: projectID) } }
+        }
     }
 
     // MARK: - The chat
@@ -103,8 +119,13 @@ struct WatchmanSessionView: View {
             openProject: { center.openProjectSettings?(projectID) },
             openSession: { id in Task { await vm.showSession(id: id) } },
             openChanges: { vm.showChanges(sessionID: $0, projectID: projectID) },
+            blocks: center.blocks,
+            openAsk: { id in Task { await vm.showAsk(id, projectID: projectID) } },
+            openItem: { center.openJournalItem?($0) },
+            startAgain: { await vm.tryWorkOn(targetID: $0, targetText: $1, projectID: projectID) },
+            rereadJournal: { await center.journal?()?.load() },
             finish: { vm.openCleanupScreen(projectID: projectID, sessionID: sessionID) },
-            newGoal: {
+            newGoal: !vm.offersWatchman(sessionID, projectID: projectID) ? nil : {
                 let name = vm.summaries.first { $0.id == projectID }?.project.name
                 Task { await center.handTo(.session(sessionID), workbench: name) }
             },
@@ -183,8 +204,8 @@ struct WatchmanReadyPane: View {
             WriteErrorBanner(message: WatchmanSessionCopy.stale, onClose: nil)
                 .padding(.horizontal, Spacing.regular)
         }
-        if let trouble = model.judgeTrouble {
-            WatchmanJudgeBanner(trouble: trouble)
+        if model.judgeFailing {
+            WatchmanJudgeBanner()
         }
     }
 }
@@ -203,20 +224,14 @@ private struct WatchmanCorrectHost: ViewModifier {
     }
 }
 
-/// Judging paused for the day, or the last checks failed: the goal stays as it was, the daemon tries again itself.
+/// The last checks failed: the goal stays as it was, the daemon tries again itself.
 struct WatchmanJudgeBanner: View {
-    let trouble: WatchmanGoalPanel.JudgeTrouble
-
     var body: some View {
-        let (title, note) = switch trouble {
-        case .paused: (WatchmanSessionCopy.judgingPaused, WatchmanSessionCopy.judgingPausedNote)
-        case .failing: (WatchmanSessionCopy.couldntJudge, WatchmanSessionCopy.couldntJudgeNote)
-        }
         HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Tone.warning)
             VStack(alignment: .leading, spacing: Spacing.tight) {
-                Text(title).font(.callout.weight(.medium))
-                Text(note).font(.caption).foregroundStyle(.secondary)
+                Text(WatchmanSessionCopy.couldntJudge).font(.callout.weight(.medium))
+                Text(WatchmanSessionCopy.couldntJudgeNote).font(.caption).foregroundStyle(.secondary)
             }
         }
         .kitRow(isSelected: false, tint: Tone.warning)
@@ -225,11 +240,15 @@ struct WatchmanJudgeBanner: View {
     }
 }
 
-/// A session handed over with no goal (phase 2): who has it and every armed target over it, each with its link; the
-/// links scroll in a short pane.
+/// A session handed over with no goal (phase 2): who has it and every armed target over it, each with its link, and
+/// Journal › to the Inbox's journal narrowed to this session (#3058); the links scroll in a short pane.
 struct WatchmanLegacyPane: View {
     let state: WatchmanArmedState
+    /// Opens the session's journal; nil (no app wiring) hides the link.
+    var openJournal: (() -> Void)?
     let showTarget: (Int64) -> Void
+
+    static let journalTitle = "Journal ›"
 
     var body: some View {
         ScrollView {
@@ -246,6 +265,9 @@ struct WatchmanLegacyPane: View {
                         Button(WatchmanArmingCopy.openTarget(target)) { showTarget(target) }
                             .buttonStyle(.link)
                     }
+                }
+                if let openJournal {
+                    Button(Self.journalTitle, action: openJournal).buttonStyle(.link)
                 }
             }
             .padding(Spacing.regular)

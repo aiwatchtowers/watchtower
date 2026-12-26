@@ -87,6 +87,9 @@ final class AgentAnalyticsCenter {
     @ObservationIgnored private(set) var loop: Task<Void, Never>?
     /// A decode error is logged once per streak of failures.
     @ObservationIgnored private var failing: Set<RunKey> = []
+    /// The pane's History screen (#3124): its runs on the same runner, its
+    /// tick gated on the same tab; stopped with this center.
+    @ObservationIgnored let history: AgentAnalyticsHistoryCenter
 
     init(
         runner: any CLIRunnerProtocol,
@@ -96,6 +99,8 @@ final class AgentAnalyticsCenter {
         self.runner = runner
         self.interval = interval
         self.sleep = sleep
+        history = AgentAnalyticsHistoryCenter(runner: runner)
+        history.isTabOnScreen = { [weak self] in self?.isTabOnScreen() ?? false }
     }
 
     /// Whether the 60 s loop is running (a test seam).
@@ -160,6 +165,7 @@ final class AgentAnalyticsCenter {
 
     /// Stops the loop and cancels every run in flight — the app quits.
     func stop() {
+        history.stop()
         loop?.cancel()
         loop = nil
         shown.removeAll()

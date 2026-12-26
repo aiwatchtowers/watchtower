@@ -387,10 +387,15 @@ func (db *DB) MergeWaitingUserIDs(id int, newUserIDs []string) error {
 	return nil
 }
 
-// GetInboxLastProcessedTS returns the last processed timestamp for inbox detection.
+// GetInboxLastProcessedTS returns the last processed timestamp for inbox
+// detection. A workspace without its singleton row yet reads as 0 (never
+// processed), like the memory watermark.
 func (db *DB) GetInboxLastProcessedTS() (float64, error) {
 	var ts float64
 	err := db.QueryRow(`SELECT COALESCE(inbox_last_processed_ts, 0) FROM workspace LIMIT 1`).Scan(&ts)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
 	if err != nil {
 		return 0, fmt.Errorf("getting inbox last processed ts: %w", err)
 	}
@@ -399,6 +404,9 @@ func (db *DB) GetInboxLastProcessedTS() (float64, error) {
 
 // SetInboxLastProcessedTS updates the last processed timestamp.
 func (db *DB) SetInboxLastProcessedTS(ts float64) error {
+	if err := ensureWorkspaceRow(db); err != nil {
+		return fmt.Errorf("setting inbox last processed ts: %w", err)
+	}
 	_, err := db.Exec(`UPDATE workspace SET inbox_last_processed_ts = ?`, ts)
 	if err != nil {
 		return fmt.Errorf("setting inbox last processed ts: %w", err)
@@ -530,10 +538,7 @@ const (
 )
 
 func (db *DB) findPendingMentions(accountID int64, currentUserID, query string, sinceTS float64) ([]InboxCandidate, error) {
-	strictPattern, pipePattern := watchtowerslack.MentionPatterns(currentUserID)
-	prefix := strconv.FormatInt(accountID, 10)
-	rows, err := db.Query(query,
-		strictPattern, pipePattern, prefix, currentUserID, sinceTS)
+	rows, err := db.Query(query, pendingMentionsArgs(accountID, currentUserID, sinceTS)...)
 	if err != nil {
 		return nil, fmt.Errorf("finding pending mentions: %w", err)
 	}
@@ -549,6 +554,12 @@ func (db *DB) findPendingMentions(accountID int64, currentUserID, query string, 
 		candidates = append(candidates, c)
 	}
 	return candidates, rows.Err()
+}
+
+// pendingMentionsArgs binds pendingMentionsStoredSQL/pendingMentionsPostedSQL.
+func pendingMentionsArgs(accountID int64, currentUserID string, sinceTS float64) []any {
+	strictPattern, pipePattern := watchtowerslack.MentionPatterns(currentUserID)
+	return []any{strictPattern, pipePattern, strconv.FormatInt(accountID, 10), currentUserID, sinceTS}
 }
 
 // FindPendingDMs finds DM messages from others where the user hasn't replied after.

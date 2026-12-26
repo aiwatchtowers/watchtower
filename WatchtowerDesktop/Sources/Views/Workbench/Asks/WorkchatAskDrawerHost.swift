@@ -21,7 +21,8 @@ struct WorkchatAskDrawerHost<Content: View>: View {
         let closedList = terminalShown ? nil
             : vm.asks.drawerClosedList(projectID: projectID).flatMap { $0.sessionID == sessionID ? $0 : nil }
         // Always hosted, so the Workchat keeps its identity when the drawer comes and goes.
-        OwnerAskDrawerHost(vm: vm, ask: drawerAsk, closedList: closedList, workspace: content)
+        let browser = terminalShown ? nil : vm.browserPanel(sessionID, projectID: projectID)
+        OwnerAskDrawerHost(vm: vm, ask: drawerAsk, closedList: closedList, browser: browser, workspace: content)
             .onGeometryChange(for: Bool.self, of: {
                 OwnerAskDrawerLayout.fitsBeside(total: $0.size.width)
             }, action: { fits in

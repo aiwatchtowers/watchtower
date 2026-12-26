@@ -33,6 +33,7 @@ package enum SessionCleanupPresentation {
         .sessionRecent: "its session was active recently",
         .checkFailed: "could not be checked",
         .containsWorktree: "another worktree is inside",
+        .cleanupSetting: "kept by this workbench's cleanup setting",
         .notThisSession: "not this session's",
         .existedBeforeSession: "existed before the session",
         .createdUnknown: "creation time unknown",

@@ -1,16 +1,24 @@
 import SwiftUI
 
-/// Informational screen for the read-only Watchtower MCP server.
-/// It does not run the server — an external MCP client spawns `watchtower mcp`.
-/// This screen only helps the user wire it up.
+/// Informational screen for the Watchtower MCP servers: the read-only `watchtower mcp` and `watchtower mcp
+/// --targets`, whose personal target changes wait for the owner's Approve — the two `watchtower integrate
+/// claude-code` registers (Go `claudeMCPServers`). It does not run a server — an external MCP client spawns it.
+/// This screen only helps the user wire them up.
 struct MCPServerView: View {
-    private let claudeSnippet = "claude mcp add watchtower -- watchtower mcp"
+    private let claudeSnippet = """
+    claude mcp add watchtower -- watchtower mcp
+    claude mcp add watchtower-targets -- watchtower mcp --targets
+    """
     private let jsonSnippet = """
     {
       "mcpServers": {
         "watchtower": {
           "command": "watchtower",
           "args": ["mcp"]
+        },
+        "watchtower-targets": {
+          "command": "watchtower",
+          "args": ["mcp", "--targets"]
         }
       }
     }
@@ -30,9 +38,13 @@ struct MCPServerView: View {
                 snippetBlock(title: "Add to Claude Code", text: claudeSnippet)
                 snippetBlock(title: "Add to .mcp.json", text: jsonSnippet)
 
-                Text("The server reads the same database as the app. It is read-only — no tool can modify your data.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                Text(
+                    "Both servers read the same database as the app. watchtower is read-only — no tool can modify " +
+                    "your data. watchtower-targets only proposes changes to your personal targets: each one waits " +
+                    "in the Inbox until you press Approve."
+                )
+                .font(.footnote)
+                .foregroundStyle(.secondary)
             }
             .padding(24)
             .frame(maxWidth: .infinity, alignment: .leading)

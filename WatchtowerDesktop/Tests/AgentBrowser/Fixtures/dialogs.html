@@ -1,0 +1,5 @@
+<!doctype html><title>Dialogs</title>
+<button onclick="alert('saved it')">Alert</button>
+<button onclick="confirm('really?')">Confirm</button>
+<a href="/next">Leave</a>
+<script>addEventListener('beforeunload', e => { e.preventDefault(); e.returnValue = 'stay' })</script>

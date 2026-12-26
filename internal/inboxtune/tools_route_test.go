@@ -228,8 +228,8 @@ func TestFolder02_ApprovedRouteRunsInProcess(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	// The markers of cmd/actions.go's agentEnvMarkers (~line 486), under
 	// which `inbox folders route` refuses; cmd is not importable here.
-	for _, marker := range []string{"CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", tools.TerminalSessionEnv,
-		"WATCHTOWER_AUTOMATION_RUN_ID"} {
+	for _, marker := range []string{"CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "COPILOT_CLI",
+		"OPENCODE_SESSION_ID", tools.TerminalSessionEnv, "WATCHTOWER_AUTOMATION_RUN_ID"} {
 		t.Setenv(marker, "1")
 	}
 	id := f.mustPropose(t, routeTo(1, release))

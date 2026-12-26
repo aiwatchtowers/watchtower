@@ -6,11 +6,12 @@
 #     refused before anything is built; --dev and non-release versions may
 #     leave it empty;
 #   - the CLI-only Mac zip (Watchtower-CLI-<version>-arm64.zip, the signed
-#     Contents/MacOS/watchtower) is made only on the signed, notarized branch
-#     and lands in checksums.txt.
+#     "Watchtower CLI.app" helper bundle) is made only on the signed,
+#     notarized branch and lands in checksums.txt (its content and stapling:
+#     test-build-app-cli-helper.sh).
 #
 # Extracts the relay-origin-check and cli-zip blocks verbatim and runs them
-# against a stubbed `ditto` — never builds, signs or notarizes.
+# against a stubbed `ditto` and `xcrun` — never builds, signs or notarizes.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -102,23 +103,33 @@ test_release_build_refuses_an_empty_relay_origin() {
 
 STUB_DIR="$WORK_DIR/stub"
 mkdir -p "$STUB_DIR"
+# ditto: records the archive call (-c); a copy (no -c) just makes the target dir.
 cat > "$STUB_DIR/ditto" <<'EOF'
 #!/bin/bash
-printf '%s\n' "$@" > "$DITTO_LOG"
-: > "${@: -1}"
+if [ "$1" = "-c" ]; then
+    printf '%s\n' "$@" > "$DITTO_LOG"
+    : > "${@: -1}"
+else
+    mkdir -p "${@: -1}"
+fi
 EOF
-chmod +x "$STUB_DIR/ditto"
+cat > "$STUB_DIR/xcrun" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
+chmod +x "$STUB_DIR/ditto" "$STUB_DIR/xcrun"
 
 # run_zip <sign-identity> <notarize-profile>: runs the cli-zip block in a
 # fresh stage dir; sets ZIP_RC, ZIP_NAME_OUT, ZIP_DIR.
 run_zip() {
     ZIP_DIR="$WORK_DIR/stage-$RANDOM"
-    mkdir -p "$ZIP_DIR/Watchtower.app/Contents/MacOS"
-    printf 'cli' > "$ZIP_DIR/Watchtower.app/Contents/MacOS/watchtower"
+    mkdir -p "$ZIP_DIR/Watchtower.app/Contents/Helpers/Watchtower CLI.app/Contents/MacOS"
+    printf 'cli' > "$ZIP_DIR/Watchtower.app/Contents/Helpers/Watchtower CLI.app/Contents/MacOS/watchtower"
     ZIP_RC=0
     ZIP_NAME_OUT=$(cd "$ZIP_DIR" && PATH="$STUB_DIR:$PATH" DITTO_LOG="$ZIP_DIR/ditto.log" \
         SIGN_IDENTITY="$1" NOTARIZE_PROFILE="$2" VERSION=1.2.3 FLAVOR_SUFFIX="" \
-        APP_BUNDLE="$ZIP_DIR/Watchtower.app" \
+        APP_BUNDLE="$ZIP_DIR/Watchtower.app" STAGE_DIR="$ZIP_DIR" \
+        CLI_HELPER_APP="$ZIP_DIR/Watchtower.app/Contents/Helpers/Watchtower CLI.app" \
         bash -c 'set -euo pipefail; . "$0" >/dev/null; echo "${CLI_ZIP_NAME}"' "$WORK_DIR/cli-zip.sh" 2>&1) || ZIP_RC=$?
 }
 
@@ -142,8 +153,9 @@ test_cli_zip_only_on_the_signed_branch() {
         note_fail "cli zip: no zip written in the stage dir"
         return
     fi
-    if ! grep -qx "$ZIP_DIR/Watchtower.app/Contents/MacOS/watchtower" "$ZIP_DIR/ditto.log"; then
-        note_fail "cli zip: ditto was not given the bundle's signed CLI: $(cat "$ZIP_DIR/ditto.log")"
+    if ! grep -qx -- "--keepParent" "$ZIP_DIR/ditto.log" \
+        || ! grep -qx "$ZIP_DIR/cli-zip-staging/Watchtower CLI.app" "$ZIP_DIR/ditto.log"; then
+        note_fail "cli zip: ditto was not given the signed CLI helper bundle: $(cat "$ZIP_DIR/ditto.log")"
         return
     fi
     if ! grep -qE '^shasum -a 256 "\$DMG_NAME" "\$ZIP_NAME" \$\{CLI_ZIP_NAME:\+"\$CLI_ZIP_NAME"\} > "\$CHECKSUMS"$' "$BUILD_APP"; then

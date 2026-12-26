@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/llmusage"
+	"watchtower/internal/providers"
 )
 
 // callSink collects the recorded calls; discardSink (installed by TestMain)
@@ -225,4 +226,93 @@ func unrunnableCLI(t *testing.T, name string) string {
 	p := filepath.Join(t.TempDir(), name)
 	require.NoError(t, os.WriteFile(p, []byte("not a program"), 0o600))
 	return p
+}
+
+// TestAOHCodexGeneratorNotesHostReason: a codex run outside the routing
+// layer still reaches the always-on hub's host reason (Task 26): a refused
+// sign-in sets it, the next success clears it.
+func TestAOHCodexGeneratorNotesHostReason(t *testing.T) {
+	captureCalls(t)
+	t.Cleanup(func() { providers.NoteHostOutcome("codex", nil) })
+	failed := `{"type":"turn.failed","error":{"message":"unauthorized","status":401}}`
+	_, _, _, err := NewCodexGenerator("l", "s", fakeCodexScript(t, failed, "", 1)).Generate(context.Background(), "sys", "u", "")
+	require.Error(t, err)
+	require.Equal(t, providers.ReasonLoginExpired, providers.LastHostReason("codex", ""), "err: %v", err)
+
+	ok := `{"type":"item.completed","item":{"type":"agent_message","text":"fine"}}` + "\n" +
+		`{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}`
+	_, _, _, err = NewCodexGenerator("l", "s", fakeCodexScript(t, ok, "", 0)).Generate(context.Background(), "sys", "u", "")
+	require.NoError(t, err)
+	require.Empty(t, providers.LastHostReason("codex", ""))
+}
+
+// TestAOHCodexClientNotesHostReason: the Client's QuerySync and Query (an
+// automation run with fallback off, which no Router.Run notes) set and
+// clear the AOH host's codex reason too.
+func TestAOHCodexClientNotesHostReason(t *testing.T) {
+	captureCalls(t)
+	t.Cleanup(func() { providers.NoteHostOutcome("codex", nil) })
+	failed := `{"type":"turn.failed","error":{"message":"unauthorized","status":401}}`
+	ok := `{"type":"item.completed","item":{"type":"agent_message","text":"fine"}}` + "\n" +
+		`{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}`
+
+	_, _, err := NewClient("m", "", fakeCodexScript(t, failed, "", 1)).QuerySync(context.Background(), "sys", "u", "")
+	require.Error(t, err)
+	require.Equal(t, providers.ReasonLoginExpired, providers.LastHostReason("codex", ""), "sync err: %v", err)
+	_, _, err = NewClient("m", "", fakeCodexScript(t, ok, "", 0)).QuerySync(context.Background(), "sys", "u", "")
+	require.NoError(t, err)
+	require.Empty(t, providers.LastHostReason("codex", ""))
+
+	stream := func(jsonl string, exit int) error {
+		textCh, errCh, sidCh := NewClient("m", "", fakeCodexScript(t, jsonl, "", exit)).Query(context.Background(), "sys", "u", "")
+		for range textCh { //nolint:revive // drain
+		}
+		var got error
+		for err := range errCh {
+			got = err
+		}
+		for range sidCh { //nolint:revive // drain
+		}
+		return got
+	}
+	require.Error(t, stream(failed, 1))
+	require.Equal(t, providers.ReasonLoginExpired, providers.LastHostReason("codex", ""), "stream")
+	require.NoError(t, stream(ok, 0))
+	require.Empty(t, providers.LastHostReason("codex", ""))
+}
+
+// cancelSink cancels the call's context while the ledger row is written:
+// a slow ledger write that outlives the call's deadline.
+type cancelSink struct{ cancel context.CancelFunc }
+
+func (s cancelSink) Write(llmusage.Call) error { s.cancel(); return nil }
+
+// TestAOHCodexRefusalSurvivesSlowLedger: a real codex 401 is the host's
+// reason even when the call's context ends during the ledger write after
+// the run returned (verify round 3 F1): the context is read when the run
+// returns, not after the write.
+func TestAOHCodexRefusalSurvivesSlowLedger(t *testing.T) {
+	t.Cleanup(func() { llmusage.SetSink(discardSink{}) })
+	t.Cleanup(func() { providers.NoteHostOutcome("codex", nil) })
+	failed := `{"type":"turn.failed","error":{"message":"unauthorized","status":401}}`
+	run := map[string]func(context.Context) error{
+		"generator": func(ctx context.Context) error {
+			_, _, _, err := NewCodexGenerator("l", "s", fakeCodexScript(t, failed, "", 1)).Generate(ctx, "sys", "u", "")
+			return err
+		},
+		"sync": func(ctx context.Context) error {
+			_, _, err := NewClient("m", "", fakeCodexScript(t, failed, "", 1)).QuerySync(ctx, "sys", "u", "")
+			return err
+		},
+	}
+	for name, call := range run {
+		t.Run(name, func(t *testing.T) {
+			providers.NoteHostOutcome("codex", nil)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			llmusage.SetSink(cancelSink{cancel: cancel})
+			require.Error(t, call(ctx))
+			require.Equal(t, providers.ReasonLoginExpired, providers.LastHostReason("codex", ""))
+		})
+	}
 }

@@ -51,9 +51,11 @@ type realClock struct{}
 func (realClock) Now() time.Time                         { return time.Now() }
 func (realClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
-// Error is a protocol error response.
+// Error is a protocol error response; RelayNowMs is the answer's
+// relay_now_ms (0 when the relay sent none).
 type Error struct {
-	E *relayv1.Error
+	E          *relayv1.Error
+	RelayNowMs int64
 }
 
 func (e *Error) Error() string {
@@ -217,6 +219,20 @@ func (c *Client) VouchHub(ctx context.Context, hubPub ed25519.PublicKey) error {
 	return err
 }
 
+// DeleteAccount deletes this phone's relay account. nil means deleted, and so does an *Error with
+// ACCOUNT_DELETED (an earlier call deleted it). FORBIDDEN means nothing was deleted; any other error
+// does not tell whether the account was deleted.
+func (c *Client) DeleteAccount(ctx context.Context) error {
+	resp, err := c.Do(ctx, &relayv1.Request{Op: &relayv1.Request_DeleteAccount{DeleteAccount: &relayv1.DeleteAccount{}}})
+	if err != nil {
+		return err
+	}
+	if resp.GetOk() == nil {
+		return errors.New("relay: delete_account answered without Ok: deletion not confirmed")
+	}
+	return nil
+}
+
 // Login opens a new session by challenge-response.
 func (c *Client) Login(ctx context.Context) error {
 	c.loginMu.Lock()
@@ -371,9 +387,9 @@ func errorOf(resp *relayv1.Response) error {
 		return nil
 	}
 	if e.GetCode() == relayv1.ErrorCode_ERROR_CODE_UNSUPPORTED_VERSION {
-		return fmt.Errorf("%w: %w", ErrUnsupportedVersion, &Error{E: e})
+		return fmt.Errorf("%w: %w", ErrUnsupportedVersion, &Error{E: e, RelayNowMs: resp.GetRelayNowMs()})
 	}
-	return &Error{E: e}
+	return &Error{E: e, RelayNowMs: resp.GetRelayNowMs()}
 }
 
 // invalidate forgets token if it is still the current one, so the next use logs in again.

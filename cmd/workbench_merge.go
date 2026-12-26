@@ -101,21 +101,11 @@ type workbenchMergeJSON struct {
 // socket means none run. A var for tests.
 var mergeLiveSessions = func(cfg *config.Config, database *db.DB) workbenchfolders.LiveBenchSessions {
 	return func(ctx context.Context, workbenchID int64) (int, error) {
-		socket, err := sessionhost.DefaultSocket()
+		// The host's live rows and those still live in an earlier darwin
+		// host (#3134); no host at all is none.
+		live, err := sessionhost.LiveRows(cfg.DBPath())(ctx)
 		if err != nil {
 			return 0, err //nolint:wrapcheck // advisory: any error falls back to the database count
-		}
-		if _, err := os.Stat(socket); errors.Is(err, fs.ErrNotExist) {
-			return 0, nil
-		}
-		c, err := sessionhost.Dial(ctx, socket)
-		if err != nil {
-			return 0, err //nolint:wrapcheck // advisory, as above
-		}
-		defer func() { _ = c.Close() }()
-		list, err := c.List(ctx)
-		if err != nil {
-			return 0, err //nolint:wrapcheck // advisory, as above
 		}
 		rows, err := database.QueryContext(ctx, `SELECT id FROM terminal_sessions WHERE project_id = ? AND kind <> 'shell' AND `+
 			db.NotDeletingSQL, workbenchID)
@@ -134,9 +124,9 @@ var mergeLiveSessions = func(cfg *config.Config, database *db.DB) workbenchfolde
 		if err := rows.Err(); err != nil {
 			return 0, err //nolint:wrapcheck // advisory, as above
 		}
-		scope, n := sessionhost.Scope(cfg.DBPath()), 0
-		for _, info := range list {
-			if info.Scope == scope && !info.Exited && ofBench[info.Row] {
+		n := 0
+		for row := range live {
+			if ofBench[row] {
 				n++
 			}
 		}

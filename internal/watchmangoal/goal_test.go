@@ -269,7 +269,10 @@ func TestConversationFor_OnePerTarget(t *testing.T) {
 
 // clearAt runs ClearTx in its own transaction.
 func clearAt(d *db.DB, target int64, revision int) error {
-	return d.WithTx(func(tx *sql.Tx) error { return ClearTx(context.Background(), tx, target, revision) })
+	return d.WithTx(func(tx *sql.Tx) error {
+		_, err := ClearTx(context.Background(), tx, target, revision)
+		return err
+	})
 }
 
 // chatWithDraft opens target's Watchman chat with one message and a queued
@@ -336,6 +339,36 @@ func TestGoalClear_FailureKeepsTheChat(t *testing.T) {
 	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?`, conv))
 	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM chat_queued_drafts WHERE surface_key = ?`, draft))
 	assert.Equal(t, g, get(t, d, target), "the goal stays too")
+}
+
+// TestGoalClear_ReturnsTheDeletedChats: ClearTx names the chats it deleted
+// (the goal's), so its caller removes their file folders after the commit
+// (#3014 F1); an older chat it keeps is not named.
+func TestGoalClear_ReturnsTheDeletedChats(t *testing.T) {
+	d, wb := board(t)
+	target := newTarget(t, d, wb, 0)
+	older, _ := chatWithDraft(t, d, target)
+	exec(t, d, `UPDATE chat_conversations SET created_at = ? WHERE id = ?`, float64(testNow.Add(-time.Hour).Unix()), older)
+	g := mustSet(t, d, target, 0, "a")
+	var conv int64
+	require.NoError(t, d.QueryRow(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('goal', 'watchman_goal', CAST(? AS TEXT), ?, ?) RETURNING id`, target, float64(testNow.Unix()), float64(testNow.Unix())).Scan(&conv))
+
+	var convs []int64
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		var err error
+		convs, err = ClearTx(context.Background(), tx, target, g.Revision)
+		return err
+	}))
+	assert.Equal(t, []int64{conv}, convs)
+
+	g = mustSet(t, d, target, 0, "b")
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		var err error
+		convs, err = ClearTx(context.Background(), tx, target, g.Revision)
+		return err
+	}))
+	assert.Empty(t, convs, "a goal with no chat of its own names none")
 }
 
 // TestGoalShownTarget pins the rule of shownGoalTarget in

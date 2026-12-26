@@ -99,6 +99,47 @@ final class RelayAttestorTests: XCTestCase {
         XCTAssertEqual(stored, kept)
     }
 
+    /// A phone registers again with the key it attested before (another relay, a lost answer, a kill between the two):
+    /// Apple refuses a second attestation of a key, so the key is replaced instead of failing forever.
+    func testRegisteringAgainReplacesTheAttestedKey() async throws {
+        let fake = FakeAppAttest()
+        let keys = InMemoryAppAttestKeyStore()
+        let first = try appAttest(try await makeAttestor(fake, keys: keys).registerAttestation(clientDataHash: registerHash))
+
+        // A new attestor over the same key store: the app was restarted.
+        let attestor = makeAttestor(fake, keys: keys)
+        let second = try appAttest(try await attestor.registerAttestation(clientDataHash: registerHash))
+        XCTAssertNotEqual(second.keyID, first.keyID)
+        let stored = try await storedKey(keys)
+        XCTAssertEqual(second.keyID, Data(base64Encoded: stored), "the new key is the one kept")
+        XCTAssertEqual(fake.calls, ["generateKey", "attestKey", "attestKey", "generateKey", "attestKey"])
+
+        // The next login signs with it.
+        let login = try await attestor.loginAttestation(clientDataHash: loginHash)
+        XCTAssertEqual(try json(login.appAttestAssertion.assertion)["key_id"] as? String, stored)
+    }
+
+    func testInvalidInputOnTheNewKeyTooBacksOffWithoutALoop() async {
+        let fake = FakeAppAttest()
+        fake.script(.attestKey, failures: [.invalidInput, .invalidInput])
+        let attestor = makeAttestor(fake, keys: InMemoryAppAttestKeyStore(keyID: fake.makeKeyID()))
+        await assertThrows(.retryLater(after: .seconds(1))) { _ = try await attestor.registerAttestation(clientDataHash: self.registerHash) }
+        XCTAssertEqual(fake.calls, ["attestKey", "generateKey", "attestKey"])
+    }
+
+    /// The app was killed between `generateKey` and `attestKey`: the stored key never was attested and signs nothing.
+    func testAssertionInvalidInputAttestsANewKey() async throws {
+        let fake = FakeAppAttest()
+        let old = fake.makeKeyID()
+        let keys = InMemoryAppAttestKeyStore(keyID: old)
+        fake.script(.generateAssertion, failures: [.invalidInput])
+        let value = try appAttest(try await makeAttestor(fake, keys: keys).loginAttestation(clientDataHash: loginHash))
+        let fresh = try await storedKey(keys)
+        XCTAssertNotEqual(fresh, old)
+        XCTAssertEqual(value.keyID, Data(base64Encoded: fresh))
+        XCTAssertEqual(fake.calls, ["generateAssertion", "generateKey", "attestKey"])
+    }
+
     func testInvalidKeyRegeneratesAndAttests() async throws {
         // attestKey: invalidKey once → a new key, attested and stored.
         let fake = FakeAppAttest()
@@ -193,6 +234,7 @@ final class RelayAttestorTests: XCTestCase {
     #if canImport(DeviceCheck)
     func testDeviceCheckErrorsAreClassified() {
         XCTAssertEqual(AppAttestFailure.classify(DCError(.invalidKey)), .invalidKey)
+        XCTAssertEqual(AppAttestFailure.classify(DCError(.invalidInput)), .invalidInput)
         XCTAssertEqual(AppAttestFailure.classify(DCError(.serverUnavailable)), .serverUnavailable)
         XCTAssertEqual(AppAttestFailure.classify(URLError(.notConnectedToInternet)), .serverUnavailable)
         XCTAssertEqual(AppAttestFailure.classify(DCError(.featureUnsupported)), .other("dc_1"))
@@ -269,6 +311,32 @@ final class RelayAttestorTests: XCTestCase {
         XCTAssertEqual(Set(gate.counters).count, 2)
     }
 
+    /// #3529: a phone that registers again replaces its key. A login meanwhile waits: it neither signs with the key Apple
+    /// has not attested yet nor throws it away, so one new key serves both.
+    func testALoginDuringARegisterWaitsForItsNewKey() async throws {
+        let clock = ManualRelayClock()
+        let relay = FakeHostedRelay(attest: .enforce(exemptDeviceIDs: []), clock: clock)
+        let fake = FakeAppAttest()
+        let gate = TurnGate()
+        let keys = InMemoryAppAttestKeyStore()
+        let attestor = RelayAttestor(attest: HeldThirdAttest(base: fake, gate: gate), keys: keys, clock: clock)
+        let phone = try makeClient(.phone, seed: 2, attestor: attestor, http: relay.http, relay: relay)
+        _ = try await phone.register()
+
+        let register = Task { try await phone.register() }
+        while !gate.entered { await Task.yield() }
+        let before = fake.calls.count
+        let login = Task { try await phone.login() }
+        // Until the login queues for the turn, or (unserialized) uses the new key anyway.
+        while await attestor.turnWaiters == 0, fake.calls.count == before { await Task.yield() }
+        gate.open()
+        _ = try await register.value
+        try await login.value
+
+        XCTAssertEqual(
+            fake.calls, ["generateKey", "attestKey", "attestKey", "generateKey", "attestKey", "generateAssertion"])
+    }
+
     /// A caller cancelled while it waited for the turn does not run its body once the turn comes.
     func testACallerCancelledWhileWaitingDoesNotRun() async throws {
         let attestor = makeAttestor(FakeAppAttest())
@@ -323,6 +391,29 @@ private final class OverlapLog: Sendable {
 
     func reset() {
         state.withLock { $0 = [] }
+    }
+}
+
+/// Holds the third `attestKey` (a second register's, on its new key) until `gate` opens.
+private struct HeldThirdAttest: AppAttesting {
+    let base: FakeAppAttest
+    let gate: TurnGate
+
+    var isSupported: Bool {
+        base.isSupported
+    }
+
+    func generateKey() async throws -> String {
+        try await base.generateKey()
+    }
+
+    func attestKey(_ keyID: String, clientDataHash: Data) async throws -> Data {
+        if base.calls.filter({ $0 == "attestKey" }).count == 2 { await gate.wait() }
+        return try await base.attestKey(keyID, clientDataHash: clientDataHash)
+    }
+
+    func generateAssertion(_ keyID: String, clientDataHash: Data) async throws -> Data {
+        try await base.generateAssertion(keyID, clientDataHash: clientDataHash)
     }
 }
 

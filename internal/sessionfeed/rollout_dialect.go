@@ -24,6 +24,15 @@ type Rollouts interface {
 	LocateRollout(home, sessionID, storedPath string) (string, bool)
 }
 
+// LiveRollouts is optional beside Rollouts: a dialect LiveOf can read the
+// current activity from. LiveOf reads Codex itself and refuses a
+// harness without it (ErrNoDialect).
+type LiveRollouts interface {
+	// LiveStep is what one complete line says about the current turn; ok is
+	// false for a line that says nothing of it.
+	LiveStep(line []byte) (e LiveEvent, ok bool)
+}
+
 // ErrNoCodexModule is a Codex rollout read in a binary without the Codex
 // harness module registered: every caller then fails the read the way an
 // unreadable rollout fails, never guessing the dialect.

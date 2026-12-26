@@ -81,6 +81,10 @@ final class ChatOfflineCopy: @unchecked Sendable {
                     client_key TEXT PRIMARY KEY,
                     body BLOB NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS chat_draft_files (
+                    conversation_id INTEGER PRIMARY KEY,
+                    body BLOB NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS chat_copy_pages (
                     conversation_id INTEGER NOT NULL,
                     before_id INTEGER NOT NULL,
@@ -191,6 +195,34 @@ final class ChatOfflineCopy: @unchecked Sendable {
             }
         }
         return (sends, undecodable)
+    }
+
+    // MARK: The drafts' files (#3015)
+
+    /// A conversation's draft files as they are now; none deletes its row.
+    func saveDraftFiles(_ files: [ChatOutgoingSend.File], conversation: Int64) throws {
+        guard !files.isEmpty else {
+            try queue.write { db in try db.execute(sql: "DELETE FROM chat_draft_files WHERE conversation_id = ?", arguments: [conversation]) }
+            return
+        }
+        let body = try JSONEncoder().encode(files)
+        try queue.write { db in
+            try db.execute(sql: "INSERT OR REPLACE INTO chat_draft_files (conversation_id, body) VALUES (?, ?)", arguments: [conversation, body])
+        }
+    }
+
+    /// Every conversation's kept draft files; a row that no longer decodes is left out (logged by its error's type).
+    func draftFiles() throws -> [Int64: [ChatOutgoingSend.File]] {
+        let rows = try queue.read { db in try Row.fetchAll(db, sql: "SELECT conversation_id, body FROM chat_draft_files") }
+        var out: [Int64: [ChatOutgoingSend.File]] = [:]
+        for row in rows {
+            do {
+                out[row["conversation_id"]] = try JSONDecoder().decode([ChatOutgoingSend.File].self, from: row["body"] as Data)
+            } catch {
+                Self.logger.error("kept draft files unreadable, left out: \(String(describing: type(of: error)), privacy: .public)")
+            }
+        }
+        return out
     }
 
     /// When each chat was last prefetched.

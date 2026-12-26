@@ -1,5 +1,7 @@
+import GRDB
 import XCTest
 @testable import WatchtowerCore
+import WatchtowerTestSupport
 
 /// The tray's "Run automation ▸" submenu (spec §12.7, mockup 7).
 final class TrayRunAutomationMenuTests: XCTestCase {
@@ -78,4 +80,63 @@ final class TrayRunAutomationMenuTests: XCTestCase {
         XCTAssertTrue(try item(row(1, "A", state: .running(runID: 7))).isActionable, "it opens the run")
         XCTAssertTrue(try item(row(1, "A")).isActionable)
     }
+
+    /// A recipe with a start form asks for its values, so its item reads
+    /// "…"; a click opens the form, never the tray's "Run …?" alert first
+    /// (`activate` does not ask first, so `runAutomationFromTray` shows none).
+    @MainActor
+    func testInputsRecipeOpensFormNotAlert() async throws {
+        let field = StartFormField(key: "project", label: "Project", type: .text)
+        XCTAssertEqual(try item(QuickRunRow(id: 1, name: "ACME report", group: .personal, kind: .manual,
+                                            asksFirst: false, state: .runnable, lastRun: nil,
+                                            inputs: [field])).title, "ACME report…")
+
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let id = try await pool.write { db in
+            let id = try TestDatabase.insertAutomation(db, slug: "report", name: "ACME report", triggerKind: "button",
+                                                       triggerSpec: #"{"button":{"label":"Report","confirm":true}}"#)
+            try db.execute(sql: "UPDATE automations SET inputs_json = ? WHERE id = ?",
+                           arguments: [StartFormSample.inputsJSON, id])
+            return id
+        }
+        let runner = FakeCLIRunner(stdout: Data(#"{"run_id":1,"coalesced":false,"daemon_running":true}"#.utf8))
+        let cli = AutomationsCLI(runner: runner)
+        let vm = AutomationsViewModel(dbPool: pool, cli: cli) { _ in }
+        let presenter = RecordingStartFormPresenter()
+        vm.launcher = AutomationRunLauncher(cli: cli, presenter: presenter)
+        let center = QuickRunCenter(dbPool: pool, viewModel: vm, notifier: SilentRunNotifier())
+        center.reload()
+        let report = try XCTUnwrap(center.rows.first { $0.id == id })
+
+        let outcome = await center.activate(report, origin: .tray)
+
+        XCTAssertEqual(outcome, .cancelled, "the form closed without Run")
+        XCTAssertNil(center.pendingConfirm, "no alert")
+        XCTAssertEqual(presenter.presented.count, 1)
+        XCTAssertEqual(runner.invocations, [])
+    }
+
+    /// A form this build cannot read is refused when clicked, so its item
+    /// reads "…" like any other that does not run at once.
+    func testUnreadableFormItemReadsEllipsis() throws {
+        XCTAssertEqual(try item(QuickRunRow(id: 1, name: "ACME report", group: .personal, kind: .manual,
+                                            asksFirst: false, state: .runnable, lastRun: nil,
+                                            formUnreadable: true)).title, "ACME report…")
+    }
+}
+
+@MainActor
+private final class SilentRunNotifier: AutomationRunNotifying {
+    func runFinished(
+        name: String,
+        status: AutomationRunStatus,
+        summary: String,
+        error: String,
+        automationID: Int64,
+        runID: Int64
+    ) {}
+    func automationDisabled(name: String, reason: String, automationID: Int64, runID: Int64?) {}
+    func automationsFailed(count: Int) {}
+    func automationsDisabled(count: Int) {}
 }

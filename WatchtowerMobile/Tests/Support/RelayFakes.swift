@@ -160,6 +160,17 @@ final class FakeRelayOps: RelayLinkOps, @unchecked Sendable {
         var proofs = 0
         var entitled = false
         var entitlementAsks = 0
+        var deletion = false
+    }
+
+    /// A relay account deletion is pending (`deletionPending()`).
+    var deleting: Bool {
+        get { lock.withLock { state.deletion } }
+        set { lock.withLock { state.deletion = newValue } }
+    }
+
+    func deletionPending() -> Bool {
+        deleting
     }
 
     /// The next calls of `op` wait until `release(op)` (an op still running when the screen is shot).

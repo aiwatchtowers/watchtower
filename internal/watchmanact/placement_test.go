@@ -1,7 +1,6 @@
 package watchmanact
 
 import (
-	"context"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -124,17 +123,15 @@ func TestFixPlace_SessionGoneUsesTheTargetsFolder(t *testing.T) {
 	folder := e.addFolder("/tmp/acme-api")
 	_, err := e.db.Exec(`UPDATE targets SET workbench_folder_id = ? WHERE id = ?`, folder, e.target)
 	e.must(err)
-	e.gh.worktrees = porcelain
-	p := mergePlace{dir: "/tmp/acme", branch: "task/export"}
 	var r StartReq
-	require.NoError(t, e.twin.fixPlace(context.Background(), db.WatchmanItem{SessionID: 999999, TargetID: e.target}, p, &r))
-	assert.Equal(t, StartReq{FolderID: folder, Dir: "/tmp/acme-export"}, r)
+	require.NoError(t, e.twin.fixAgent(db.WatchmanItem{SessionID: 999999, TargetID: e.target}, &r))
+	assert.Equal(t, StartReq{FolderID: folder}, r)
 
 	_, err = e.db.Exec(`UPDATE terminal_sessions SET kind = 'shell' WHERE id = ?`, e.session)
 	e.must(err)
 	r = StartReq{}
-	require.NoError(t, e.twin.fixPlace(context.Background(), db.WatchmanItem{SessionID: e.session, TargetID: e.target}, p, &r))
-	assert.Equal(t, StartReq{Dir: "/tmp/acme-export"}, r, "the session's NULL folder, an agent kind no start runs")
+	require.NoError(t, e.twin.fixAgent(db.WatchmanItem{SessionID: e.session, TargetID: e.target}, &r))
+	assert.Equal(t, StartReq{}, r, "the session's NULL folder, an agent kind no start runs")
 }
 
 // A final item (ref target, no session) is fixed for the folder it was
@@ -146,15 +143,13 @@ func TestFixPlace_FinalItemUsesItsPinnedFolder(t *testing.T) {
 	pinned := e.addFolder("/tmp/acme-web")
 	_, err := e.db.Exec(`UPDATE targets SET workbench_folder_id = ? WHERE id = ?`, moved, e.target)
 	e.must(err)
-	e.gh.worktrees = porcelain
-	p := mergePlace{dir: "/tmp/acme", branch: "task/export"}
 	for _, tc := range []struct {
 		name         string
 		pinned, want int64
 	}{{"pinned home", 0, 0}, {"pinned folder", pinned, pinned}} {
 		var r StartReq
 		it := db.WatchmanItem{RefKind: "target", RefID: e.target, TargetID: e.target, WorkbenchFolderID: tc.pinned}
-		require.NoError(t, e.twin.fixPlace(context.Background(), it, p, &r), tc.name)
+		require.NoError(t, e.twin.fixAgent(it, &r), tc.name)
 		assert.Equal(t, tc.want, r.FolderID, tc.name)
 	}
 }

@@ -33,6 +33,7 @@ enum HomeShotFixtures {
         purges: [AccountPurge] = [],
         learn: LearnSelection? = nil,
         backgroundAI: HomeBackgroundAICard? = nil,
+        recoveryCard: RecoveryPhraseHomeCard? = nil,
         inbox: HomeInbox = .mockup,
         waitingView: HomeWaitingView = .new,
         dismiss: HomeDismissState = HomeDismissState(),
@@ -61,7 +62,7 @@ enum HomeShotFixtures {
                 purges: purges, learn: learn,
                 aiSpend: HomeAISpend(value: numbers == .zero ? "$0.00" : numbersView == .week ? "≥ $31.20" : "≥ $6.40",
                                      tooltip: LLMUsagePresentation.homeAISpendTooltip),
-                backgroundAI: backgroundAI))
+                backgroundAI: backgroundAI, recoveryCard: recoveryCard))
         } catch {
             XCTFail("home shot fixture failed: \(error)")
             return AnyView(Text("fixture failed: \(String(describing: error))").foregroundStyle(.red))

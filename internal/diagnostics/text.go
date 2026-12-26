@@ -171,7 +171,18 @@ const (
 	DatabaseUnreadableCorrupt    = "unknown (database unreadable: corrupt)"
 	DatabaseUnreadablePermission = "unknown (database unreadable: permission)"
 	DatabaseUnreadableOther      = "unknown (database unreadable: other)"
-	DatabaseNoCkptGuard          = "unknown (database not opened: checkpoint guard unavailable)"
+	// An encrypted database whose key could not be had, by the key error's
+	// JSON code (cmd's classifyKeyError, the codes db start-fresh prints).
+	DatabaseKeyNoKeySource   = "unknown (database unreadable: key (no_key_source))"
+	DatabaseKeyLocked        = "unknown (database unreadable: key (locked))"
+	DatabaseKeyNoEntitlement = "unknown (database unreadable: key (no_entitlement))"
+	DatabaseKeyMissing       = "unknown (database unreadable: key (key_missing))"
+	DatabaseKeyWrong         = "unknown (database unreadable: key (wrong_key))"
+	DatabaseKeyCreateBusy    = "unknown (database unreadable: key (create_busy))"
+	DatabaseKeySidecar       = "unknown (database unreadable: key (sidecar_corrupt))"
+	DatabaseKeyKeychain      = "unknown (database unreadable: key (keychain))"
+	DatabaseKeyDamaged       = "unknown (database unreadable: key (damaged))"
+	DatabaseNoCkptGuard      = "unknown (database not opened: checkpoint guard unavailable)"
 )
 
 // Partial report marker and its reasons, printed in this order.

@@ -1374,7 +1374,7 @@ final class OwnerAsksViewModelTests: XCTestCase {
                 """, arguments: [agentState, background, reported, s.id])
         }
         let states = SessionAgentStateCenter(
-            dbPool: pool, terminalCenter: center, notifier: RecordingSessionNotifier(), defaults: defaults
+            dbPool: pool, terminalCenter: center, notifier: RecordingSessionNotifier()
         )
         let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults,
                                       terminalCenter: center, agentStates: states)
@@ -1842,7 +1842,7 @@ final class OwnerAsksViewModelTests: XCTestCase {
     // MARK: - A new ask opens by itself (board #364)
 
     /// A second open ask filed from `sessionID`, newer than the seeded one.
-    private func fileAnotherAsk(project: Int64, sessionID: Int64?) async throws -> Int64 {
+    func fileAnotherAsk(project: Int64, sessionID: Int64?) async throws -> Int64 {
         let created = ISO8601DateFormatter().string(from: Date().addingTimeInterval(60))
         return try await pool.write { d in
             try TestDatabase.insertOwnerAsk(d, projectID: project, sessionID: sessionID, payload: Self.questions, createdAt: created)

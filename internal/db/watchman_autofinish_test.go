@@ -340,7 +340,7 @@ func TestCountWatchmanStarts_Window(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, n)
 
-	require.NoError(t, d.MarkWatchmanStartOK(ids[2], 77))
+	require.NoError(t, d.MarkWatchmanStartMade(context.Background(), ids[2], 77, ""))
 	var ok int
 	var sess int64
 	require.NoError(t, d.QueryRow(`SELECT ok, session_id FROM watchman_starts WHERE id = ?`, ids[2]).Scan(&ok, &sess))
@@ -618,7 +618,7 @@ func TestWatchmanFixStartMade_ConfirmedStartOfTheItemSince(t *testing.T) {
 	made, _, err = d.WatchmanFixStartMade(tid, 5, zero)
 	require.NoError(t, err)
 	assert.False(t, made, "a claim alone is not a confirmed start")
-	require.NoError(t, d.MarkWatchmanStartOK(id, 9))
+	require.NoError(t, d.MarkWatchmanStartMade(context.Background(), id, 9, ""))
 	made, at, err := d.WatchmanFixStartMade(tid, 5, zero)
 	require.NoError(t, err)
 	assert.True(t, made)

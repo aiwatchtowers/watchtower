@@ -1,3 +1,4 @@
+import ChatWire
 import XCTest
 import GRDB
 import Observation
@@ -252,6 +253,28 @@ final class AgentActionFeedTests: XCTestCase {
         XCTAssertEqual(feed.bulkApprovable(forTurn: "t").map(\.id).sorted(), [1, 3])
         await feed.approveAllPending(forTurn: "t")
         XCTAssertEqual(runner.invocations.map { $0[2] }.sorted(), ["1", "3"], "the Slack send waits for its own Approve")
+        feed.stop()
+    }
+
+    /// A whole-text tool's card may offer no Approve (its text did not reach it whole), so Approve all leaves every
+    /// such row to its own card.
+    func testApproveAllLeavesWholeTextToolsToTheirOwnCard() async throws {
+        let (pool, path) = try makePool()
+        defer { TestDatabase.cleanup(path: path) }
+        let tools = ChatAgentAction.wholeTextTools.sorted()
+        XCTAssertTrue(tools.contains("artifact_edit"))
+        try await pool.write { db in
+            try TestDatabase.insertAgentAction(db, turnID: "t")
+            try TestDatabase.insertAgentAction(db, tool: "create_jira_issue", external: true, turnID: "t")
+            for tool in tools { try TestDatabase.insertAgentAction(db, tool: tool, turnID: "t") }
+        }
+        let runner = FakeCLIRunner(stdout: Data(#"{"ok":true,"applied_ok":true,"error":""}"#.utf8))
+        let feed = AgentActionFeed(dbPool: pool, cliRunner: runner)
+        feed.start(conversationID: 1)
+        await waitForRows(feed, count: 2 + tools.count)
+        XCTAssertEqual(feed.bulkApprovable(forTurn: "t").map(\.id).sorted(), [1, 2])
+        await feed.approveAllPending(forTurn: "t")
+        XCTAssertEqual(runner.invocations.map { $0[2] }.sorted(), ["1", "2"])
         feed.stop()
     }
 

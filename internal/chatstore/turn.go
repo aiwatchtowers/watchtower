@@ -1,6 +1,7 @@
 package chatstore
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -105,6 +106,14 @@ type Turn struct {
 	status    string
 	gone      bool
 	held      bool // HoldFlushes: no partial write until ReleaseFlushes
+	// A Slack connector step started, of the answer or of a helper: set before
+	// the step's write, so a write that fails still marks the chat at finalize.
+	usedLiveSlack bool
+	// helperCalls are the tool ids known as a helper's, the ones past its
+	// limit included; moved is how many steps left for a helper (takeWaitTx),
+	// so a later step keeps a higher seq.
+	helperCalls map[string]bool
+	moved       int
 }
 
 // Turn begins tracking st's turn (its assistant row already exists).
@@ -163,7 +172,7 @@ func (t *Turn) Apply(ev chat.Event) error {
 		}
 	case chat.EventToolStart:
 		if mine {
-			return t.stepStarted(ev.ID, ev.Name, argsJSON(ev.Args))
+			return t.stepStarted(ev.ID, ev.Name, stepArgsJSON(ev.Name, ev.Args))
 		}
 	case chat.EventToolEnd:
 		if mine {
@@ -173,6 +182,11 @@ func (t *Turn) Apply(ev chat.Event) error {
 		// All four fields always come; one missing is a broken line.
 		if mine && ev.ID != "" && ev.Message != "" && ev.ActionID > 0 {
 			return t.stepWaiting(ev)
+		}
+	case chat.EventHelperStart, chat.EventHelperText, chat.EventHelperToolStart, chat.EventHelperToolWait,
+		chat.EventHelperToolEnd, chat.EventHelperEnd:
+		if mine {
+			return t.applyHelper(ev)
 		}
 	case chat.EventUsage:
 		if mine {
@@ -238,8 +252,9 @@ func (t *Turn) Flush() error {
 // Finalize ends the turn with status (complete, partial or error) — the
 // Stop watchdog, a process death, the daemon's stop — in one transaction:
 // the row's text, status, tokens and error, its model, the Live Slack
-// backstop mark, the artifacts (not for an error) and the lease release
-// (ChatTurnStore.finalizeTurn). A second call is a no-op.
+// backstop mark, the artifacts (not for an error), the end of the helpers
+// still running and the lease release (ChatTurnStore.finalizeTurn). A second
+// call is a no-op.
 func (t *Turn) Finalize(status string, failure *Failure) error {
 	if t.gone {
 		return ErrConversationGone
@@ -265,7 +280,7 @@ func (t *Turn) finalize(status string, failure *Failure) error {
 		if err := setModelTx(tx, t.messageID, t.usage); err != nil {
 			return err
 		}
-		if err := markIfUsedTx(tx, t.conv, t.messageID); err != nil {
+		if err := markIfUsedTx(tx, t.conv, t.messageID, t.usedLiveSlack); err != nil {
 			return err
 		}
 		if status != StatusError {
@@ -274,6 +289,13 @@ func (t *Turn) finalize(status string, failure *Failure) error {
 					return err
 				}
 			}
+		}
+		helperStatus, reason, err := helperEndTx(tx, t.conv, t.turnID, status, failure)
+		if err != nil {
+			return err
+		}
+		if err := closeHelpersTx(tx, t.messageID, helperStatus, reason, createdAt); err != nil {
+			return err
 		}
 		return db.ReleaseChatLeaseTx(tx, t.conv, t.turnID)
 	})
@@ -353,9 +375,11 @@ func (t *Turn) recordActual(ev chat.Event) error {
 }
 
 // stepStarted is LiveTurn.startStep + ChatStepQueries.upsertStart +
-// LiveSlackMark.markIfSlackStep: the step's seq is its place in the turn.
+// LiveSlackMark.markIfSlackStep: the step's seq is its place in the turn,
+// counting the steps that left it for a helper.
 func (t *Turn) stepStarted(id, name, args string) error {
 	now := t.s.now()
+	t.usedLiveSlack = t.usedLiveSlack || isSlackConnectorStep(name)
 	t.mu.Lock()
 	seq := -1
 	for i := range t.steps {
@@ -371,6 +395,7 @@ func (t *Turn) stepStarted(id, name, args string) error {
 		t.steps = append(t.steps, Step{ToolID: id, Name: name, ArgsJSON: args, State: StepRunning, StartedAt: now})
 		seq = len(t.steps) - 1
 	}
+	seq += t.moved
 	t.mu.Unlock()
 	return t.write(func(tx *sql.Tx) error {
 		if err := upsertStepStartTx(tx, t.messageID, seq, id, name, args, seconds(now)); err != nil {
@@ -462,7 +487,9 @@ func (t *Turn) stepFinished(ev chat.Event) error {
 }
 
 // stepWaiting: a wait whose tool_start never came persists a nameless start
-// first (CHAT-02); the wait itself is live only.
+// first (CHAT-02); the wait itself is live only. A wait that does not say it
+// is a helper's goes to the helper whose call it is, when that is known; when
+// the call's line comes later, applyHelper moves the step.
 func (t *Turn) stepWaiting(ev chat.Event) error {
 	t.mu.Lock()
 	idx := -1
@@ -473,6 +500,9 @@ func (t *Turn) stepWaiting(ev chat.Event) error {
 		}
 	}
 	t.mu.Unlock()
+	if idx < 0 && t.helperCalls[ev.ID] {
+		return t.write(func(tx *sql.Tx) error { return waitHelperStepTx(tx, t.messageID, ev.ID) })
+	}
 	if idx < 0 {
 		if err := t.stepStarted(ev.ID, "", "{}"); err != nil {
 			return err
@@ -537,17 +567,28 @@ func setModelTx(tx *sql.Tx, id int64, u *usage) error {
 	return err
 }
 
-// markIfUsedTx is LiveSlackMark.markIfUsed, the finalize backstop.
-func markIfUsedTx(tx *sql.Tx, conv, messageID int64) error {
-	used, err := usedSlackConnector(tx, messageID)
-	if err != nil || !used {
-		return err
+// markIfUsedTx is LiveSlackMark.markIfUsed, the finalize backstop. started
+// says that this process saw a Slack connector step start, stored or not; the
+// rows answer for one an earlier process saw.
+func markIfUsedTx(tx *sql.Tx, conv, messageID int64, started bool) error {
+	if !started {
+		used, err := usedSlackConnector(tx, messageID)
+		if err != nil || !used {
+			return err
+		}
 	}
-	_, err = tx.Exec(`UPDATE chat_conversations SET live_slack_since = ? WHERE id = ? AND live_slack_since IS NULL`, messageID, conv)
+	_, err := tx.Exec(`UPDATE chat_conversations SET live_slack_since = ? WHERE id = ? AND live_slack_since IS NULL`, messageID, conv)
 	return err
 }
 
+// usedSlackConnector: a step of the answer or of one of its helpers was a
+// Slack connector call. A helper's flag also covers its steps past the limit.
 func usedSlackConnector(tx *sql.Tx, messageID int64) (bool, error) {
+	var byHelper bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM chat_turn_helpers WHERE message_id = ? AND used_live_slack = 1)`,
+		messageID).Scan(&byHelper); err != nil || byHelper {
+		return byHelper, err
+	}
 	rows, err := tx.Query(`SELECT name FROM chat_turn_steps WHERE message_id = ?`, messageID)
 	if err != nil {
 		return false, err
@@ -564,25 +605,33 @@ func usedSlackConnector(tx *sql.Tx, messageID int64) (bool, error) {
 	return used, rows.Err()
 }
 
-// saveArtifactVersionTx is ChatArtifactQueries.saveVersion for a non-edit
-// save: the key's latest version is overwritten in place when this message
-// produced it and the owner never edited it; anything else is MAX(version)+1.
+// saveArtifactVersionTx saves an artifact of a finished answer: the key's highest version in the whole conversation is overwritten in
+// place while db.CanReplaceChatArtifact allows it for this message (its own,
+// not edited, commented on or kept); anything else is MAX(version)+1. The
+// highest, not the visible branch's current one: the owner may look at
+// another branch while the answer ends. The answer's full text replaces what
+// artifact_edit made of the version, so the edit's columns are cleared.
 func saveArtifactVersionTx(tx *sql.Tx, conv, messageID int64, a ParsedArtifact, createdAt float64) error {
 	meta, err := metaJSON(a.Meta)
 	if err != nil {
 		return err
 	}
-	var latestID, latestMessage int64
-	var edited bool
-	err = tx.QueryRow(`SELECT id, message_id, edited FROM chat_artifacts WHERE conversation_id = ? AND artifact_key = ?
-		ORDER BY version DESC LIMIT 1`, conv, a.Key).Scan(&latestID, &latestMessage, &edited)
-	switch {
-	case err == nil && latestMessage == messageID && !edited:
-		_, err = tx.Exec(`UPDATE chat_artifacts SET kind = ?, title = ?, content = ?, meta_json = ? WHERE id = ?`,
-			a.Kind, a.Title, a.Content, meta, latestID)
-		return err
-	case err != nil && !errors.Is(err, sql.ErrNoRows):
-		return err
+	var highest db.ChatArtifact
+	err = tx.QueryRow(`SELECT id FROM chat_artifacts WHERE conversation_id = ? AND artifact_key = ?
+		ORDER BY version DESC LIMIT 1`, conv, a.Key).Scan(&highest.ID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("reading the highest artifact version: %w", err)
+	}
+	if err == nil {
+		replace, err := db.CanReplaceChatArtifact(context.Background(), tx, &highest, messageID)
+		if err != nil {
+			return err
+		}
+		if replace {
+			_, err = tx.Exec(`UPDATE chat_artifacts SET kind = ?, title = ?, content = ?, meta_json = ?,
+				edit_passages = NULL, edit_request = NULL WHERE id = ?`, a.Kind, a.Title, a.Content, meta, highest.ID)
+			return err
+		}
 	}
 	_, err = tx.Exec(`INSERT INTO chat_artifacts
 		(conversation_id, message_id, artifact_key, version, kind, title, content, meta_json, edited, created_at)

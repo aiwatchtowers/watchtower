@@ -25,15 +25,21 @@ extension WorkbenchesViewModel {
                 WorkbenchImageLoader.load(at: fileURL, maxPixel: WorkbenchImageLoader.viewerMaxPixel).image != nil
             }.value
             guard decodable, !Task.isCancelled, openAskImage(fileURL) else { return false }
-            asks.drawerExpanded = false
+            collapseDrawer(projectID: projectID, sessionID: sessionID)
             return true
         }
         let opened = OpenQuicklyTarget(path: place.path, line: target.line, col: target.col)
         await openFile(at: opened, root: place.root, beside: true)
         // After the open: collapsing the drawer may take the clicked view
         // (and its link task) away.
-        asks.drawerExpanded = false
+        collapseDrawer(projectID: projectID, sessionID: sessionID)
         return true
+    }
+
+    /// The ask drawer back beside the workspace, and the browser panel that shares it.
+    private func collapseDrawer(projectID: Int64, sessionID: Int64?) {
+        asks.drawerExpanded = false
+        sessionID.flatMap { browserPanel($0, projectID: projectID) }?.setExpanded(false)
     }
 
     /// A path clicked in an ask's text (`OwnerAskLinks`): one link in

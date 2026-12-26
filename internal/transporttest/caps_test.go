@@ -41,7 +41,7 @@ func TestTransportSuite_LLMCapsMatchProviders(t *testing.T) {
 		}
 		seen[a.Provider] = true
 	}
-	for _, id := range []string{"claude", "codex", "ollama"} {
+	for _, id := range []string{"claude", "codex", "ollama", "copilot", "opencode"} {
 		if !seen[id] {
 			t.Errorf("provider %q has no adapter in the suite", id)
 		}

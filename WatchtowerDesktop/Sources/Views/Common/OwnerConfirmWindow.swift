@@ -45,6 +45,7 @@ enum OwnerConfirmWindow {
         onClose: @escaping () -> Void
     ) {
         open?.panel.close()
+        panel.isFloatingPanel = true // `KeyLossRule` asks for this, not the level
         panel.level = .floating
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false

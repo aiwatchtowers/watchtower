@@ -222,7 +222,6 @@ struct OpenQuicklyAnswerCard: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 7)
         }
-        .environment(\.dictationCenter, questions.dictation)
         .codeAnswerLinks(onLink)
     }
 }

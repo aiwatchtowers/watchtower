@@ -207,7 +207,7 @@ func decodeGatedWindow(
 
 /// One speech detector per transcriber, created on the first call whose
 /// config has `speechGate` on — the config only arrives there — and reused
-/// for the transcriber's lifetime; a gate-off config (dictation) never
+/// for the transcriber's lifetime; a gate-off config never
 /// creates one.
 final class SpeechDetectorSlot: @unchecked Sendable {
     private let lock = NSLock()
@@ -299,7 +299,7 @@ func speechOnlyBuffer(
 /// The phrase filter on a non-Whisper engine's text (Qwen3 window text,
 /// Parakeet/Apple transcript), trimmed, with what it removed added to
 /// `drops` for the gate's summary line. Part of the gate: with `speechGate`
-/// off (the kill switch, dictation) the text is only trimmed, as before.
+/// off (the kill switch) the text is only trimmed, as before.
 func withoutHallucinatedPhrases(
     _ text: String,
     config: TranscriptionConfig,

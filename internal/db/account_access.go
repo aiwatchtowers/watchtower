@@ -1,13 +1,25 @@
 package db
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // Account access facts (board #601, migration 00148): access_ok_at is the
 // last confirmed authenticated call, revoked_at the moment status turned
 // revoked. Both feed the purge scheduler (internal/purge).
+//
+// Writers of access_ok_at: this host's own syncs (the Set*AccountAuthState
+// ok write, MarkAccountAccessOK: SQLite's now) and, on a host with an
+// always-on hub link, the peer's access stamp (ApplyPeerAccessStamp, the
+// host runner). Each only moves it forward in time, so a race between them
+// leaves the later time.
+
+// ErrUnknownAccountSource is returned when the source names no account table with access
+// facts (slack, google, jira, linear).
+var ErrUnknownAccountSource = errors.New("unknown account source")
 
 // accountTables maps a purge source to its account table. The table name is
 // only ever taken from this fixed map, never built from input.
@@ -23,7 +35,7 @@ var accountTables = map[string]string{
 func accountTable(source string) (string, error) {
 	t, ok := accountTables[source]
 	if !ok {
-		return "", fmt.Errorf("unknown account source %q", source)
+		return "", fmt.Errorf("%w %q", ErrUnknownAccountSource, source)
 	}
 	return t, nil
 }
@@ -178,4 +190,45 @@ func (db *DB) MarkAccountAccessOK(source string, id int64) error {
 		return fmt.Errorf("marking %s account %d access ok: %w", source, id, err)
 	}
 	return nil
+}
+
+// ApplyPeerAccessStamp moves one account's access_ok_at forward to at, the
+// other host's latest confirmed access to the same workspace account (AOH
+// spec §6.1, P12; PURGE-01 amendment, ask #2445): the 30-day purge lease
+// then counts the access of the host that holds the writer lease and syncs.
+// One UPDATE, and it says whether the row moved. The stamp is normalised to
+// the column's format (RFC 3339 UTC, seconds) and capped at this host's
+// now. It never moves the clock back, and never writes:
+//   - a purged or removed row (PURGE-01: only a login revives a purged
+//     account; a removed one is the owner's choice);
+//   - an account with a live local revocation (status revoked, or a
+//     revoked_at not older than access_ok_at, which is how the scheduler
+//     reads "still revoked", internal/purge): grants are per host, and
+//     the peer's access must never cancel this host's revoke purge.
+//
+// A zero at is no evidence (false); a missing row is no error (a removal
+// raced the apply); an unknown source is ErrUnknownAccountSource.
+func ApplyPeerAccessStamp(ctx context.Context, q ContextQueryer, source string, id int64, at time.Time) (bool, error) {
+	table, err := accountTable(source)
+	if err != nil {
+		return false, err
+	}
+	if at.IsZero() {
+		return false, nil
+	}
+	stamp := at.UTC().Format("2006-01-02T15:04:05Z")
+	// ?1 is the stamp capped at now: fixed-width UTC text, so text order
+	// is time order (min and < below).
+	res, err := q.ExecContext(ctx, `UPDATE `+table+` SET access_ok_at = min(?1, `+nowSQL+`)
+		WHERE id = ?2 AND status NOT IN ('purged', 'removed', 'revoked')
+		AND (revoked_at = '' OR revoked_at < access_ok_at)
+		AND access_ok_at < min(?1, `+nowSQL+`)`, stamp, id)
+	if err != nil {
+		return false, fmt.Errorf("applying the peer's access stamp to %s account %d: %w", source, id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("applying the peer's access stamp to %s account %d: %w", source, id, err)
+	}
+	return n > 0, nil
 }

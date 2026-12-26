@@ -8,6 +8,9 @@ public protocol LiveTransport: CloudSyncTransport, Sendable {
     func stop() async
     func sendNow() async
     func pull() async throws
+    /// `pull`, saying whether it read every zone (board #3119): `.held` when it returned without reading one (a
+    /// throttle, no engine, a zone's read on hold), so the return's numbers never claim a read that did not run.
+    func pullReporting() async throws -> PullReach
     func fetchForPush(since: Date, grace: TimeInterval, pollOnFallback: Bool) async throws
     func availability() async -> CloudAvailability
     func setEventHandler(_ handler: (@Sendable (TransportEvent) -> Void)?) async
@@ -24,7 +27,22 @@ public protocol LiveTransport: CloudSyncTransport, Sendable {
     func wake() async
 }
 
+/// Whether a pull read every zone (`LiveTransport.pullReporting`).
+public enum PullReach: Sendable, Equatable {
+    /// Every zone was read to its end.
+    case read
+    /// At least one zone was not read: the transport held the read (a CloudKit throttle or no engine, a relay
+    /// resync on hold after a stall).
+    case held
+}
+
 extension LiveTransport {
+    /// A transport that never holds a read: `pull`, then `.read`.
+    public func pullReporting() async throws -> PullReach {
+        try await pull()
+        return .read
+    }
+
     /// Nothing to wake: a transport with no socket of its own (CloudKit).
     public func wake() async {}
 

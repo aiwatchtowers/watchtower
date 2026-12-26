@@ -407,8 +407,8 @@ func TestProject_DeleteStillDeletesWhenInstallRemovalFails(t *testing.T) {
 // cleanup outcome the stderr warning alone hid from the Desktop.
 func TestProject_DeleteJSONReportsTheFolderCleanupOutcome(t *testing.T) {
 	database := writeActionsConfig(t)
-	orig, origBrowser := workbenchRemoveInstall, workbenchRemoveDeletedBrowser
-	t.Cleanup(func() { workbenchRemoveInstall, workbenchRemoveDeletedBrowser = orig, origBrowser })
+	orig := workbenchRemoveInstall
+	t.Cleanup(func() { workbenchRemoveInstall = orig })
 
 	for _, tc := range []struct {
 		name      string
@@ -423,15 +423,9 @@ func TestProject_DeleteJSONReportsTheFolderCleanupOutcome(t *testing.T) {
 			pid, err := database.CreateWorkbench("acme", t.TempDir())
 			require.NoError(t, err)
 			workbenchRemoveInstall = func(context.Context, *config.Config, *db.Workbench) error { return tc.removeErr }
-			browserSteps := 0
-			workbenchRemoveDeletedBrowser = func(context.Context, *config.Config, *db.Workbench) error {
-				browserSteps++
-				return nil
-			}
 
 			out, _, err := runWorkbench(t, "delete", strconv.FormatInt(pid, 10), "--json")
 			require.NoError(t, err)
-			assert.Equal(t, 1, browserSteps, "the browser step goes through its seam, never the real claude")
 			var got map[string]any
 			require.NoError(t, json.Unmarshal([]byte(out), &got), "stdout is exactly one JSON object: %q", out)
 			assert.Equal(t, map[string]any{

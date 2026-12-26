@@ -6,7 +6,12 @@ extension AppState {
     /// none serves the socket. Sessions run only there: when it cannot be reached, a
     /// session's launch tries once more and otherwise shows the reason in its pane.
     func startSessionHost() {
-        let socket = SessionHostPaths.socketPath(bundleID: Constants.bundleID, tempDir: NSTemporaryDirectory())
+        // In the per-user temp folder, never TMPDIR (#3134, PROJ-20): a CLI
+        // inside an agent session has no TMPDIR and must reach this host.
+        let socket = SessionHostPaths.hostSocketPath(bundleID: Constants.bundleID)
+        terminalCenter.legacySessionHosts = SessionHostPaths
+            .legacySocketPaths(bundleID: Constants.bundleID, primary: socket, processTempDir: NSTemporaryDirectory())
+            .map { SessionHostClient(socketPath: $0) { nil } }
         terminalCenter.startSessionHost { SessionHostClient(socketPath: socket) { Constants.findCLIPath() } }
     }
 }

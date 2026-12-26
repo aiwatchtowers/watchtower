@@ -20,6 +20,8 @@ func fallbackRegistry() *registry {
 	r.register(quotaLLM("third"))
 	r.register(fakeLLM{fake{id: "noquota", caps: llmCaps}})
 	r.register(fakeSession{fake{id: "sessiononly", caps: Caps{Session: SessionCaps{IdleSignal: true}}}})
+	// OpenCode with an LLM facet: it reports no plan quota.
+	r.register(fakeLLM{fake{id: "opencode", caps: llmCaps}})
 	return r
 }
 
@@ -68,6 +70,22 @@ func TestFallbackDefaultPairOnly(t *testing.T) {
 	}
 	if got := reserveOf(t, r, "codex", listed); got != "" {
 		t.Errorf("listed: codex is not in the list, got reserve %q", got)
+	}
+
+	// OpenCode is never a reserve and has none: not under the default list,
+	// not when the owner lists it.
+	if got := reserveOf(t, r, "opencode", nil); got != "" {
+		t.Errorf("default list: opencode has reserve %q, want none", got)
+	}
+	withOpenCode := withPeers("claude", "opencode", "codex")
+	if got := reserveOf(t, r, "claude", withOpenCode); got != "codex" {
+		t.Errorf("opencode listed: reserve of claude = %q, want codex", got)
+	}
+	if got := reserveOf(t, r, "opencode", withOpenCode); got != "" {
+		t.Errorf("opencode listed: opencode has reserve %q, want none", got)
+	}
+	if got := reserveOf(t, r, "claude", withPeers("claude", "opencode")); got != "" {
+		t.Errorf("opencode the only peer: reserve of claude = %q, want none", got)
 	}
 
 	skips := withPeers("claude", "sessiononly", "noquota", "ghost", "codex")

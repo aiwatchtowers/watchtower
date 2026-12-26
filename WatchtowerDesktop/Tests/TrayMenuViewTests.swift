@@ -243,7 +243,7 @@ final class TrayMenuViewTests: XCTestCase {
     private static func download(_ state: TranscriptionModelProvisioner.DownloadState, startedAt: Date)
         -> TranscriptionModelProvisioner.Download {
         TranscriptionModelProvisioner.Download(
-            key: .init(providerID: "whisperkit", model: "large-v3"), purpose: .meetings, label: "Large v3",
+            key: .init(providerID: "whisperkit", model: "large-v3"), label: "Large v3",
             sizeBytes: nil, state: state, startedAt: startedAt, startFraction: 0.2)
     }
 

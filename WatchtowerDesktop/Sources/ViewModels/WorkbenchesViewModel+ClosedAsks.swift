@@ -25,6 +25,10 @@ extension WorkbenchesViewModel {
             guard isLatestSwitch(ticket, projectID: projectID) else { return }
         }
         asks.drawerExpanded = false
+        if let browser = sessionID.flatMap({ browserPanel($0, projectID: projectID) }) {
+            browser.setExpanded(false)
+            browser.showBehind()
+        }
         await asks.openClosedList(key)
     }
 

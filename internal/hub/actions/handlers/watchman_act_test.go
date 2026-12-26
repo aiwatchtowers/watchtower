@@ -531,11 +531,14 @@ func TestWatchmanAct_TowerAnswers(t *testing.T) {
 func TestWatchmanAct_TableMatchesTheTower(t *testing.T) {
 	var r tower.Registry
 	commands.RegisterAll(&r, commands.Deps{})
-	// The console chat's taps (orchestrator spec §6.6) are listed.
-	for name, grant := range map[string]string{"orchestrator.undo": "permissions", "orchestrator.confirm": "permissions",
-		"orchestrator.clear": "chat", "orchestrator.now_refresh": "chat"} {
-		if row, ok := watchmanCommands[name]; !ok || row.grant != grant {
-			t.Errorf("%s: row %+v (listed %v), want grant %s", name, row, ok, grant)
+	// The console's taps (#3058) map to unsupported: none is a tower
+	// command or a row, each is in consoleCommands.
+	for _, name := range consoleVerbs {
+		if _, ok := watchmanCommands[name]; ok || !slices.Contains(consoleCommands, name) {
+			t.Errorf("%s: listed %v, a console command %v", name, ok, slices.Contains(consoleCommands, name))
+		}
+		if _, err := r.GrantFor(name, nil); err == nil {
+			t.Errorf("%s: still a tower command", name)
 		}
 	}
 	for name, row := range watchmanCommands {

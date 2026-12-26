@@ -229,9 +229,23 @@ package enum CLILog {
 package struct ProcessCLIRunner: CLIRunnerProtocol {
     /// Absolute path to the watchtower binary.
     package let binaryPath: String
+    /// Where a failed run is logged: `CLILog.failure`, unless the caller logs
+    /// its own failures (`quiet()`).
+    private let logFailure: @Sendable (_ args: [String], _ exitCode: Int32, _ stderr: String) -> Void
 
-    package init(binaryPath: String) {
+    package init(
+        binaryPath: String,
+        logFailure: @escaping @Sendable (_ args: [String], _ exitCode: Int32, _ stderr: String) -> Void
+            = { CLILog.failure(args: $0, exitCode: $1, stderr: $2) }
+    ) {
         self.binaryPath = binaryPath
+        self.logFailure = logFailure
+    }
+
+    /// This runner without the `CLILog` failure line, for a caller that logs
+    /// its own failure once (a section re-reading every few seconds).
+    package func quiet() -> Self {
+        Self(binaryPath: binaryPath) { _, _, _ in }
     }
 
     /// Creates a runner resolving the binary via `Constants.findCLIPath()`.
@@ -296,6 +310,17 @@ package struct ProcessCLIRunner: CLIRunnerProtocol {
         return try await capture(args: args, environment: environment, stdin: nil, timeout: timeout)
     }
 
+    /// `capture` with the child's whole environment and `stdin` given: a
+    /// secret on stdin (`RecoveryCLIRunner`'s phrase) with the environment
+    /// the caller built. Never for a model command.
+    package func capture(
+        args: [String], environment: [String: String], stdin: Data, timeout: TimeInterval
+    ) async throws -> CLICapturedResult {
+        try CLIRunnerError.refuseModelCommand(args)
+        return try await capture(
+            args: args, environment: environment, stdin: Optional(stdin), timeout: Optional(timeout))
+    }
+
     /// The generic entries' shared path: a model command is refused before
     /// the environment is resolved or a process built.
     private func run(args: [String], stdin: Data?, timeout: TimeInterval?) async throws -> Data {
@@ -342,7 +367,7 @@ package struct ProcessCLIRunner: CLIRunnerProtocol {
         } catch {
             // The binary store mid-replace, or a copy that lost its exec bit:
             // ~30 call sites turn this into one line of UI and nothing else.
-            CLILog.failure(args: args, exitCode: -1, stderr: error.localizedDescription)
+            logFailure(args, -1, error.localizedDescription)
             throw CLIRunnerError.launchFailed(underlying: error)
         }
 
@@ -374,14 +399,14 @@ package struct ProcessCLIRunner: CLIRunnerProtocol {
             }
             if let deadline, deadline.fired, process.terminationReason == .uncaughtSignal {
                 let note = "timed out after \(Int(timeout ?? 0)) s"
-                CLILog.failure(args: args, exitCode: -1, stderr: note)
+                logFailure(args, -1, note)
                 throw CLIRunnerError.nonZeroExit(code: -1, stderr: note)
             }
             let exitCode = process.terminationStatus
             let stderr = String(data: stderrData, encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if exitCode != 0 {
-                CLILog.failure(args: args, exitCode: exitCode, stderr: stderr)
+                logFailure(args, exitCode, stderr)
             } else {
                 CLILog.warning(args: args, stderr: stderr)
             }

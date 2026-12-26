@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Relay account deletion — iPhone mockups</title>
+<style>
+body{margin:0;padding:24px;background:#e9e9ee;font-family:-apple-system,system-ui,sans-serif;color:#111}
+h1{font-size:20px;margin:0 0 6px}
+.note{color:#555;font-size:13px;max-width:980px;margin:0 0 18px;line-height:1.45}
+.row{display:flex;gap:22px;flex-wrap:wrap;align-items:flex-start;margin-bottom:28px}
+.tag{font-size:12px;color:#555;margin:0 0 6px;max-width:300px}
+/* phone frame — measured off the screenshot tour (S04/S07): 402 pt wide, drawn at 0.75 */
+.phone{width:302px;height:640px;border-radius:40px;border:1px solid #c6c6c8;box-sizing:border-box;padding:0 12px;position:relative;overflow:hidden;background:#fff;color:#000}
+.dark{background:#000;color:#fff;border-color:#3a3a3c}
+.title{display:flex;align-items:center;justify-content:center;position:relative;height:40px;margin-top:52px;font-weight:600;font-size:17px}
+.edit{position:absolute;right:0;top:3px;border:1px solid #e5e5ea;border-radius:18px;padding:6px 12px;font-size:16px;box-shadow:0 2px 6px rgba(0,0,0,.08)}
+.dark .edit{border-color:#2c2c2e;background:#1c1c1e;box-shadow:none}
+.mac{display:flex;gap:10px;padding:10px 4px}
+.ico{width:26px;height:16px;border:2px solid #8e8e93;border-radius:3px;margin-top:5px;box-sizing:border-box;flex:none}
+.mac .n{font-size:17px}
+.mac .s{font-size:13px;color:#8e8e93;margin-top:2px}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#34c759;margin-right:5px}
+.head{font-size:12px;color:#8e8e93;letter-spacing:.06em;margin:22px 10px 7px;font-weight:600}
+.card{background:#f0f0f0;border:1px solid #e3e3e3;border-radius:14px;padding:4px 14px}
+.dark .card{background:#1c1c1e;border-color:#2c2c2e}
+.r{display:flex;justify-content:space-between;align-items:center;min-height:44px;font-size:16px}
+.r .v{color:#8e8e93}
+.line{font-size:13px;color:#8e8e93;padding:2px 0 8px;line-height:1.35}
+.line.red{color:#d70015}.dark .line.red{color:#ff453a}
+.act{color:#007aff;font-size:16px;min-height:44px;display:flex;align-items:center}
+.dark .act{color:#0a84ff}
+.del{color:#d70015;font-size:16px;min-height:44px;display:flex;align-items:center;border-top:1px solid #e0e0e0;margin-top:2px}
+.dark .del{color:#ff453a;border-top-color:#2c2c2e}
+.del.off{color:#8e8e93}
+.spin{display:inline-block;width:12px;height:12px;border:2px solid #c7c7cc;border-top-color:#8e8e93;border-radius:50%;margin-right:8px}
+.change{outline:2px dashed #ff9f0a;outline-offset:3px;border-radius:6px}
+/* confirmation dialog: iOS action sheet */
+.scrim{position:absolute;inset:0;background:rgba(0,0,0,.32)}
+.sheet{position:absolute;left:10px;right:10px;bottom:22px;display:flex;flex-direction:column;gap:8px}
+.box{background:rgba(242,242,247,.97);border-radius:14px;text-align:center;overflow:hidden}
+.dark .box{background:rgba(44,44,46,.97)}
+.box .t{font-size:13px;font-weight:600;color:#8e8e93;padding:12px 14px 2px}
+.box .m{font-size:12px;color:#8e8e93;padding:2px 14px 12px;line-height:1.35}
+.box .b{font-size:18px;color:#007aff;padding:13px;border-top:1px solid rgba(60,60,67,.2)}
+.dark .box .b{color:#0a84ff;border-top-color:rgba(84,84,88,.6)}
+.box .b.d{color:#ff3b30}.dark .box .b.d{color:#ff453a}
+.box .b.c{font-weight:600}
+</style></head><body>
+<h1>Relay account deletion — iPhone (board #3349)</h1>
+<div class="note">
+Spec: relay repo <code>docs/superpowers/specs/2026-12-20-account-deletion-design.md</code> §4.1. Drawn over the screenshot tour's
+real Towers screen (frames S04/S07, <code>make mobile-shots SHOTS_ONLY=relay-phase4</code>): same title, tower rows, RELAY section
+header and gray <code>SettingsCard</code>. What is new is outlined in orange: the red last row of the Relay card, the dialog, and the card's
+line/action in each state (the card's existing slots). Demo data only: "Work Mac" is linked over iCloud, "Home Mac" only over Relay.
+Every frame in light and dark.
+</div>
+<div id="out"></div>
+<script>
+const macs = `
+<div class="mac"><div class="ico"></div><div><div class="n">Work Mac</div><div class="s"><span class="dot"></span>Online</div><div class="s">iCloud</div></div></div>
+<div class="mac"><div class="ico"></div><div><div class="n">Home Mac</div><div class="s"><span class="dot"></span>Online</div><div class="s">Relay · switched by this iPhone, Today 10:42</div></div></div>`;
+const macsAfter = `
+<div class="mac"><div class="ico"></div><div><div class="n">Work Mac</div><div class="s"><span class="dot"></span>Online</div><div class="s change">iCloud · your Relay account was deleted, Today 10:44</div></div></div>`;
+const head = (m) => `<div class="title">Towers<span class="edit">Edit</span></div>${m}<div class="head">RELAY</div>`;
+const paying = `<div class="r"><span>Subscription</span><span class="v">Active</span></div>
+<div class="r"><span>Towers on this subscription</span><span class="v">1 of 3</span></div>`;
+const frames = [
+ ["D1 — Paying phone: the new last row", head(macs) + `<div class="card">${paying}<div class="del change">Delete Relay Account</div></div>`],
+ ["D2 — The confirmation (names each tower's fate; Manage opens Apple's subscriptions sheet)", head(macs) + `<div class="card">${paying}<div class="del">Delete Relay Account</div></div>
+  <div class="scrim"></div><div class="sheet change"><div class="box"><div class="t">Delete your Relay account?</div>
+  <div class="m">Relay erases your account, this iPhone's keys and its push token. Home Mac is unlinked from this iPhone. Work Mac stays linked over iCloud. Data still waiting for your towers expires within 14 days, backup copies within 35 days. Your Apple subscription is not cancelled — cancel it in Apple's subscriptions.</div>
+  <div class="b d">Delete Account</div><div class="b">Manage Subscription</div></div><div class="box"><div class="b c">Cancel</div></div></div>`],
+ ["D3 — Deleting (Home Mac's farewell, then the call)", head(macs) + `<div class="card">${paying}<div class="del off change"><span class="spin"></span>Deleting…</div></div>`],
+ ["D4 — Deleted: the free phone's card, the result line and Manage while Apple still bills", head(macsAfter) + `<div class="card"><div class="r"><span>Relay</span><span class="v">Not subscribed</span></div>
+  <div class="line change">Relay account deleted. Your Apple subscription is still active.</div><div class="act change">Manage Subscription</div></div>`],
+ ["D5 — Refused: Relay refused, or did not confirm after a repeat", head(`
+<div class="mac"><div class="ico"></div><div><div class="n">Work Mac</div><div class="s"><span class="dot"></span>Online</div><div class="s">iCloud</div></div></div>`) + `<div class="card">${paying.replace("1 of 3","0 of 3")}
+  <div class="line red change">Relay didn't confirm the deletion. Home Mac was unlinked.</div><div class="act change">Try Again</div><div class="del">Delete Relay Account</div></div>`],
+ ["D6 — Waiting: no answer (offline); resumes by itself at launch and on return", head(`
+<div class="mac"><div class="ico"></div><div><div class="n">Work Mac</div><div class="s"><span class="dot"></span>Online</div><div class="s">iCloud</div></div></div>`) + `<div class="card">${paying.replace("1 of 3","0 of 3")}
+  <div class="line change">Your account will be deleted when Relay is reachable.</div><div class="act change">Try Again</div></div>`],
+ ["D7 — Deleted, and a tower could not be told (its farewell did not go out)", head(macsAfter) + `<div class="card"><div class="r"><span>Relay</span><span class="v">Not subscribed</span></div>
+  <div class="line change">Relay account deleted. Home Mac wasn't told — remove this iPhone in Watchtower on that Mac. Your Apple subscription is still active.</div><div class="act change">Manage Subscription</div></div>`],
+ ["D8 — The deletion could not start (this iPhone could not save its marker): nothing was sent", head(macs) + `<div class="card">${paying}
+  <div class="line red change">Nothing was deleted. Try again.</div><div class="act change">Try Again</div><div class="del">Delete Relay Account</div></div>`],
+];
+const out = document.getElementById("out");
+for (const [tag, body] of frames) {
+  const row = document.createElement("div"); row.className = "row";
+  for (const mode of ["light", "dark"]) {
+    row.insertAdjacentHTML("beforeend", `<div><div class="tag">${tag} — ${mode}</div><div class="phone ${mode === "dark" ? "dark" : ""}">${body}</div></div>`);
+  }
+  out.appendChild(row);
+}
+</script>
+</body></html>

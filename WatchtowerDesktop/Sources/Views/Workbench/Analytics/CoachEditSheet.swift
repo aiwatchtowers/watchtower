@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -42,22 +43,30 @@ struct CoachEditSheet: View {
             HStack(spacing: Spacing.regular) {
                 Spacer()
                 Button("Cancel") { dismiss() }.buttonStyle(.kitSecondary).keyboardShortcut(.cancelAction)
-                Button("Accept") {
-                    let edited = text
-                    Task {
-                        await coach.accept(proposal.id, editedText: edited)
-                        // A failure keeps the sheet and the owner's text.
-                        if coach.cardErrors[proposal.id] == nil { dismiss() }
-                    }
-                }
+                Button("Accept") { ComposedText.commit { accept() } }
                 .buttonStyle(.kitPrimary)
                 .keyboardShortcut(.defaultAction)
-                .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    || overBudget || coach.pending.contains(proposal.id))
+                .disabled(!canAccept)
             }
         }
         .controlSize(.small)
         .padding(Spacing.large)
         .frame(width: 520)
+    }
+
+    private var canAccept: Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !overBudget && !coach.pending.contains(proposal.id)
+    }
+
+    /// Checked again: a phrase that was still composing can go over the budget.
+    private func accept() {
+        guard canAccept else { return }
+        let edited = text
+        Task {
+            await coach.accept(proposal.id, editedText: edited)
+            // A failure keeps the sheet and the owner's text.
+            if coach.cardErrors[proposal.id] == nil { dismiss() }
+        }
     }
 }

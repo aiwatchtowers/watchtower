@@ -5,6 +5,7 @@
   "value": "umbrella",
   "settings": {
     "review_design": "me",
+    "checkin_every": "1h",
     "review_plan": "watchman"
   },
   "goal": "Ship billing"

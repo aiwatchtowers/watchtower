@@ -193,10 +193,9 @@ type statusHistoryResult struct {
 func NewGetJiraStatusHistory() *Tool {
 	return &Tool{
 		Name: "get_jira_status_history",
-		Description: "Get the status and assignee change history of Jira issues (who changed what, when) plus the derived " +
-			"time-in-status intervals over each issue's life. Covers the synced boards and the issues they link to on " +
-			"other boards. Intervals are wall-clock time in a status, NOT hours worked. history=missing means the " +
-			"history has not been synced yet; stale means the issue changed after it was synced.",
+		Description: "Get the status and assignee change history of Jira issues (who changed what, when) and the derived " +
+			"time-in-status intervals, for synced boards and the issues they link to. Intervals are wall-clock time, NOT " +
+			"hours worked. history=missing: not synced yet; stale: changed since the sync.",
 		InputSchema: mustSchema[getJiraStatusHistoryArgs]("get_jira_status_history"),
 		Access:      AccessRead,
 		CompanyData: true,
@@ -289,15 +288,15 @@ func normalizeKeys(in []string) []string {
 type jiraTimeInStatusArgs struct {
 	BoardID       int      `json:"board_id,omitempty" jsonschema:"synced Jira board id; narrows to that board's issues"`
 	Project       string   `json:"project,omitempty" jsonschema:"Jira project key, e.g. ABC"`
-	IssueKeys     []string `json:"issue_keys,omitempty" jsonschema:"explicit issue keys (board or linked issues)"`
-	IncludeLinked *bool    `json:"include_linked,omitempty" jsonschema:"also count issues linked from the selected ones, on any board (default true)"`
-	Assignee      string   `json:"assignee,omitempty" jsonschema:"only intervals with this assignee: Jira account id, or a case-insensitive part of the display name"`
+	IssueKeys     []string `json:"issue_keys,omitempty" jsonschema:"issue keys (board or linked issues)"`
+	IncludeLinked *bool    `json:"include_linked,omitempty" jsonschema:"also count issues they link to, on any board (default true)"`
+	Assignee      string   `json:"assignee,omitempty" jsonschema:"only this assignee: Jira account id or a case-insensitive part of the display name"`
 	Statuses      []string `json:"statuses,omitempty" jsonschema:"only these exact status names, e.g. [\"In Progress\",\"Code Review\"]"`
-	IncludeDone   bool     `json:"include_done,omitempty" jsonschema:"keep statuses of the done category (left out by default unless named in statuses)"`
+	IncludeDone   bool     `json:"include_done,omitempty" jsonschema:"also count done-category statuses and issues done before the period; statuses, when given, decides which statuses count"`
 	Since         string   `json:"since,omitempty" jsonschema:"period start, YYYY-MM-DD or RFC3339 (default 30 days before until)"`
 	Until         string   `json:"until,omitempty" jsonschema:"period end, YYYY-MM-DD (inclusive day) or RFC3339 (default now)"`
 	AccountID     int64    `json:"account_id,omitempty" jsonschema:"connected Jira account id (default: every account)"`
-	Limit         int      `json:"limit,omitempty" jsonschema:"max raw intervals returned, default 300, capped at 2000; totals always cover everything"`
+	Limit         int      `json:"limit,omitempty" jsonschema:"max raw intervals, default 300, capped at 2000; totals cover everything"`
 }
 
 type timeInStatusTotal struct {
@@ -365,11 +364,10 @@ func timeInStatusPeriod(sinceArg, untilArg string, now time.Time) (time.Time, ti
 func NewGetJiraTimeInStatus() *Tool {
 	return &Tool{
 		Name: "get_jira_time_in_status",
-		Description: "Time in status per assignee over a period, reconstructed from the synced Jira status/assignee " +
-			"history: for a board, project or issue keys, by default including the issues they link to on other " +
-			"boards. Returns totals per (assignee, status), per-assignee totals and the raw intervals clipped to the " +
-			"period. This is wall-clock time in a status, NOT hours worked (no worklogs exist) — say so when you " +
-			"answer. Done-category statuses are left out unless include_done or named in statuses.",
+		Description: "Time in status per assignee over a period, from the synced Jira status/assignee history of a " +
+			"board, project or issue keys: totals per (assignee, status) and per assignee, and the raw intervals " +
+			"clipped to the period. Wall-clock time in a status, NOT hours worked (no worklogs exist) — say so " +
+			"when you answer.",
 		InputSchema: mustSchema[jiraTimeInStatusArgs]("get_jira_time_in_status"),
 		Access:      AccessRead,
 		CompanyData: true,

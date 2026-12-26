@@ -32,11 +32,14 @@ struct WorkbenchSessionStrip: View {
             // the page's code root opens the branch popover from it (§2).
             WorkbenchFolderChip(vm: vm, project: project, sessionID: sessionID,
                                 ownsCodeRoot: vm.crumbsPane(projectID: project.id) == pane)
+            if let browser = vm.browserPanel(sessionID, projectID: project.id) {
+                BrowserChip(model: browser) { vm.openBrowserPanel(sessionID, projectID: project.id) }
+            }
         } trailing: {
             SessionFromParentLink(vm: vm, projectID: project.id, sessionID: sessionID)
                 .layoutPriority(-1)
-            if let watchman = vm.watchman, vm.session(sessionID, projectID: project.id)?.kind.isAgent == true {
-                // Only an agent session can be handed over (the CLI refuses a shell).
+            if let watchman = vm.watchman, vm.offersWatchman(sessionID, projectID: project.id) {
+                // Only what the CLI does not refuse can be handed over (a shell, an unguarded agent).
                 // In a split the control is its icon (§4).
                 WatchmanArmControl(center: watchman, scope: .session(sessionID), workbench: project.name,
                                    style: isSplit ? .stripCompact : .strip, workbenchID: project.id)

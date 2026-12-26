@@ -63,6 +63,16 @@ func (s *Store) ConversationExists(ctx context.Context, conv int64) (bool, error
 	return n > 0, nil
 }
 
+// ConversationAttachable says whether conv is there and takes files
+// (attachableConversation): a main chat or a Watchman goal chat.
+func (s *Store) ConversationAttachable(ctx context.Context, conv int64) (bool, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_conversations WHERE id = ? AND `+attachableConversation, conv).Scan(&n); err != nil {
+		return false, fmt.Errorf("reading a chat: %w", err)
+	}
+	return n > 0, nil
+}
+
 // Pin is ChatConversationQueries.pin. ErrConversationGone when absent or
 // not a main chat (Pin, Rename and Delete write main chats only, spec §1).
 func (s *Store) Pin(ctx context.Context, conv int64, pinned bool) error {

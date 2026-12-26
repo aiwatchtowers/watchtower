@@ -1,6 +1,6 @@
 ---
 name: style-guardian
-description: Convention & simplicity reviewer for the Watchtower repo. Narrows in on two questions only — (1) is this change as simple as it can be (no излишества, no single-use wrappers, no speculative exports/types, no defensive code for impossible states); (2) does it match the repo's house style (Go package layout / interface seams / error wrapping, Swift MVVM + GRDB shape) per docs/review/review-rules.md, CLAUDE.md, and docs/inventory/. Read-only. Use as a focused style/simplicity voice on a review panel, or standalone when the user wants a style/simplicity pass on a diff.
+description: Read-only reviewer of a Watchtower diff for simplicity and house style (review-rules.md); call on a review panel or for a style pass.
 tools: Read, Grep, Glob, Bash
 model: sonnet
 ---

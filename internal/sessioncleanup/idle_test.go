@@ -69,7 +69,7 @@ func (tr *idleTree) deps() Deps {
 
 func (tr *idleTree) activity() time.Time {
 	tr.t.Helper()
-	at, err := lastActivity(context.Background(), tr.deps(), tr.root, tr.admin)
+	at, err := lastActivity(context.Background(), tr.deps(), CacheSet{}, tr.root, tr.admin)
 	if err != nil {
 		tr.t.Fatalf("lastActivity: %v", err)
 	}
@@ -77,7 +77,7 @@ func (tr *idleTree) activity() time.Time {
 }
 
 func (tr *idleTree) idle() bool {
-	return isIdle(context.Background(), tr.deps(), tr.root, tr.admin)
+	return isIdle(context.Background(), tr.deps(), CacheSet{}, tr.root, tr.admin)
 }
 
 func TestIdle_QuietWorktreeIsIdle(t *testing.T) {
@@ -125,7 +125,7 @@ func TestIdle_UnreadableLedgerIsNotIdle(t *testing.T) {
 	if tr.idle() {
 		t.Fatal("an unreadable ledger read as idle")
 	}
-	if at, err := lastActivity(context.Background(), tr.deps(), tr.root, tr.admin); err == nil || !at.Equal(idleNow) {
+	if at, err := lastActivity(context.Background(), tr.deps(), CacheSet{}, tr.root, tr.admin); err == nil || !at.Equal(idleNow) {
 		t.Fatalf("lastActivity = %v, %v; want now and an error", at, err)
 	}
 }
@@ -227,7 +227,7 @@ func TestIdle_UnreadableStatIsNotIdle(t *testing.T) {
 	if tr.idle() {
 		t.Fatal("a missing admin HEAD read as idle")
 	}
-	at, err := lastActivity(context.Background(), tr.deps(), tr.root, tr.admin)
+	at, err := lastActivity(context.Background(), tr.deps(), CacheSet{}, tr.root, tr.admin)
 	if err == nil || !at.Equal(idleNow) {
 		t.Fatalf("lastActivity = %v, %v; want now and an error", at, err)
 	}
@@ -273,11 +273,11 @@ func TestIdle_BudgetOverrunIsNotIdle(t *testing.T) {
 		}
 		tr.touch(d, idleNow.Add(-7*24*time.Hour))
 	}
-	at, err := lastActivityWithin(context.Background(), tr.deps(), tr.root, tr.admin, -time.Second)
+	at, err := lastActivityWithin(context.Background(), tr.deps(), CacheSet{}, tr.root, tr.admin, -time.Second)
 	if err == nil || !at.Equal(idleNow) {
 		t.Fatalf("over budget: %v, %v; want now and an error", at, err)
 	}
-	if _, err := lastActivity(context.Background(), tr.deps(), tr.root, tr.admin); err != nil {
+	if _, err := lastActivity(context.Background(), tr.deps(), CacheSet{}, tr.root, tr.admin); err != nil {
 		t.Fatalf("within budget: %v", err)
 	}
 }
@@ -294,7 +294,7 @@ func TestIdle_CancelledContextIsNotIdle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if isIdle(ctx, tr.deps(), tr.root, tr.admin) {
+	if isIdle(ctx, tr.deps(), CacheSet{}, tr.root, tr.admin) {
 		t.Fatal("a cancelled walk read as idle")
 	}
 }
@@ -375,11 +375,11 @@ func TestIdle_ExpiredBudgetOnATinyTreeIsNotIdle(t *testing.T) {
 	t.Parallel()
 	tr := newIdleTree(t)
 	tr.swiftBuild(".build")
-	at, err := lastActivityWithin(context.Background(), tr.deps(), tr.root, tr.admin, -time.Second)
+	at, err := lastActivityWithin(context.Background(), tr.deps(), CacheSet{}, tr.root, tr.admin, -time.Second)
 	if err == nil || !at.Equal(idleNow) {
 		t.Fatalf("expired budget: %v, %v; want now and an error", at, err)
 	}
-	if _, err := buildActivity(context.Background(), filepath.Join(tr.root, ".build"), -time.Second); err == nil {
+	if _, err := buildActivity(context.Background(), filepath.Join(tr.root, ".build"), cacheKinds[0], -time.Second); err == nil {
 		t.Fatal("buildActivity succeeded over an expired budget")
 	}
 }
@@ -390,7 +390,7 @@ func TestIdle_CancelledContextOnATinyTreeIsNotIdle(t *testing.T) {
 	tr.swiftBuild(".build")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if isIdle(ctx, tr.deps(), tr.root, tr.admin) {
+	if isIdle(ctx, tr.deps(), CacheSet{}, tr.root, tr.admin) {
 		t.Fatal("a cancelled measure read as idle")
 	}
 }
@@ -418,7 +418,7 @@ func TestIdle_UnreadableDirectoryUnderTheWorktreeIsNotIdle(t *testing.T) {
 func TestIdle_ExpiredBudgetWithNoBuildFolderIsNotIdle(t *testing.T) {
 	t.Parallel()
 	tr := newIdleTree(t)
-	at, err := lastActivityWithin(context.Background(), tr.deps(), tr.root, tr.admin, -time.Second)
+	at, err := lastActivityWithin(context.Background(), tr.deps(), CacheSet{}, tr.root, tr.admin, -time.Second)
 	if err == nil || !at.Equal(idleNow) {
 		t.Fatalf("expired budget, no build folder: %v, %v; want now and an error", at, err)
 	}
@@ -430,13 +430,13 @@ func TestIdle_CancelledContextIsCaughtByTheWalks(t *testing.T) {
 	build := tr.swiftBuild(".build")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := activityNewest(ctx, tr.deps(), tr.root, tr.admin, time.Minute); err == nil {
+	if _, err := activityNewest(ctx, tr.deps(), CacheSet{}, tr.root, tr.admin, time.Minute); err == nil {
 		t.Fatal("activityNewest ignored a cancelled context")
 	}
-	if _, err := findBuilds(ctx, tr.root, time.Minute, true); err == nil {
+	if _, err := findBuilds(ctx, CacheSet{}, tr.root, time.Minute, true); err == nil {
 		t.Fatal("a strict build search ignored a cancelled context")
 	}
-	if _, err := buildActivity(ctx, build, time.Minute); err == nil {
+	if _, err := buildActivity(ctx, build, cacheKinds[0], time.Minute); err == nil {
 		t.Fatal("buildActivity ignored a cancelled context")
 	}
 }
@@ -457,7 +457,7 @@ func TestIdle_UnstattableBuildMarkerIsNotIdle(t *testing.T) {
 		t.Fatal("a build folder whose marker cannot be stat-ed read as idle")
 	}
 	// The prune's lenient reading is unchanged: it simply is not a build folder.
-	if _, ok, err := buildDirKind(build, ".build", false); ok || err != nil {
+	if _, ok, err := buildDirKind(CacheSet{}, build, ".build", false); ok || err != nil {
 		t.Fatalf("lenient buildDirKind = %v, %v; want false, nil", ok, err)
 	}
 }
@@ -541,7 +541,7 @@ func TestIdle_DerivedDataInADotBuildCountsAsActivity(t *testing.T) {
 	if tr.idle() || !tr.activity().Equal(recent) {
 		t.Fatalf("idle %v, activity %v, want %v", tr.idle(), tr.activity(), recent)
 	}
-	found, err := findBuildDirs(context.Background(), tr.root, time.Minute)
+	found, err := findBuildDirs(context.Background(), CacheSet{}, tr.root, time.Minute)
 	if err != nil || len(found) != 1 || found[0].path != dir {
 		t.Fatalf("found %+v, err %v", found, err)
 	}

@@ -31,19 +31,23 @@ struct HubSessionFactory {
     /// the hold, with the battery counter and the boot's background work.
     /// The session seals and opens with `keys` (the Keychain) for its hub
     /// (mobile E2E); the transport store's folder and stash take class C
-    /// (D8, `AppEnvironment.liveTransportStore`).
-    static func live(paths: HubPaths, keys: any PhoneKeyStore, transports: TransportFactory = .cloudKit) -> Self {
+    /// (D8, `AppEnvironment.liveTransportStore`). `sleep` and `makeNetworkPath` are the sessions' own, for a test to set.
+    static func live(
+        paths: HubPaths,
+        keys: any PhoneKeyStore,
+        transports: TransportFactory = .cloudKit,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        makeNetworkPath: @escaping @Sendable () -> any NetworkPathReading = { SystemNetworkPath() }
+    ) -> Self {
+        let parts = LiveParts(paths: paths, keys: keys, transports: transports, sleep: sleep, makeNetworkPath: makeNetworkPath)
         var factory = Self { row, hubID, route, device in
-            try session(
-                hubID: hubID, route: route, link: row?.link, device: device, paths: paths, keys: keys, transports: transports
-            ) { store, energy in
+            try session(hubID: hubID, route: route, link: row?.link, device: device, parts: parts) { store, energy in
                 try transports.make(route, store, hubID, energy)
             }
         }
         factory.makePairing = { hubID, macDeviceID, slot in
             try session(
-                hubID: hubID, route: .hostedRelay(macDeviceID: macDeviceID), link: nil, device: nil, paths: paths, keys: keys,
-                transports: transports
+                hubID: hubID, route: .hostedRelay(macDeviceID: macDeviceID), link: nil, device: nil, parts: parts
             ) { store, energy in
                 try transports.makePairing(macDeviceID, slot, store, energy)
             }
@@ -63,6 +67,15 @@ struct HubSessionFactory {
         return factory
     }
 
+    /// What every live session of the app is built with.
+    private struct LiveParts {
+        let paths: HubPaths
+        let keys: any PhoneKeyStore
+        let transports: TransportFactory
+        let sleep: @Sendable (Duration) async throws -> Void
+        let makeNetworkPath: @Sendable () -> any NetworkPathReading
+    }
+
     /// One live session on `route`'s store, its transport from `transport`.
     @MainActor
     private static func session(
@@ -70,11 +83,10 @@ struct HubSessionFactory {
         route: HubRoute,
         link: LinkRecord?,
         device: LinkedDevice?,
-        paths: HubPaths,
-        keys: any PhoneKeyStore,
-        transports: TransportFactory,
+        parts: LiveParts,
         transport makeTransport: (TransportStore, EnergyCounter?) throws -> any LiveTransport
     ) throws -> HubSession {
+        let (paths, transports) = (parts.paths, parts.transports)
         try paths.prepare(hubID)
         let energy = BatteryDiagnostics.shared.counter
         let active = UIApplication.shared.applicationState == .active
@@ -89,7 +101,7 @@ struct HubSessionFactory {
             transportStore: transportStore,
             hubID: hubID,
             linkedDevice: device,
-            keys: PhoneKeys(store: keys, hubID: hubID),
+            keys: PhoneKeys(store: parts.keys, hubID: hubID),
             recordingsDirectory: paths.recordingsDirectory(hubID),
             chatCopyPath: paths.chatCopyPath(hubID),
             hold: RecordingHold(directory: paths.holdDirectory) { paths.recordingsDirectory($0) },
@@ -100,8 +112,10 @@ struct HubSessionFactory {
             startsActive: active,
             uploadRetriesAllowed: active,
             replicaObservesSuspension: true,
+            sleep: parts.sleep,
             energy: energy,
-            startWork: BackgroundWork.starter()
+            startWork: BackgroundWork.starter(),
+            makeNetworkPath: parts.makeNetworkPath
         )
     }
 }

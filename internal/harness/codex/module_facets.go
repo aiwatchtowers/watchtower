@@ -43,8 +43,26 @@ func (module) AnalyticsRoots(e harness.Env) []string {
 	return []string{filepath.Join(h, "sessions"), filepath.Join(h, "archived_sessions")}
 }
 
+// AnalyticsReport: Codex's own advice (rg and capped output in AGENTS.md),
+// and a provider that keeps its cache on rules of its own. The rollout import
+// stores no compaction and no blocked call.
+func (module) AnalyticsReport() harness.AnalyticsReport {
+	return harness.AnalyticsReport{TextVariant: ".codex", PauseKeepsCache: true}
+}
+
 // InstructionFiles is the instruction file Codex reads in a folder.
 func (module) InstructionFiles() []string { return []string{"AGENTS.md"} }
+
+// SkillFolders are the folders Codex loads skills from: the folder's
+// .agents/skills, the owner's ~/.agents/skills and the deprecated
+// <CODEX_HOME>/skills (an absolute $CODEX_HOME, else ~/.codex).
+func (module) SkillFolders(getenv func(string) string) []string {
+	legacy := "~/.codex/skills"
+	if v := harness.AbsEnv(getenv, "CODEX_HOME"); v != "" {
+		legacy = filepath.Join(v, "skills")
+	}
+	return []string{".agents/skills", "~/.agents/skills", legacy}
+}
 
 // CoachDestinations are Codex's coach destinations under their legacy names.
 func (module) CoachDestinations() map[string]string {
@@ -60,6 +78,16 @@ func (module) CoachDestinations() map[string]string {
 // HookConfigPaths are the two files integrate codex writes hooks into.
 func (module) HookConfigPaths(folder string) []string {
 	return []string{codexHooksJSONPath(folder), codexConfigTOMLPath(folder)}
+}
+
+// InstallUser, RemoveUser: Codex has no user-level setup (its hooks arrive
+// with the launch flags).
+func (module) InstallUser(harness.Env, string) error { return nil }
+func (module) RemoveUser(harness.Env) error          { return nil }
+
+// CleanupFiles: Codex keeps no per-session files.
+func (module) CleanupFiles(string, func() (map[string]bool, error)) ([]string, error) {
+	return nil, nil
 }
 
 // SlackLiveBinary is the codex CLI the Slack Live probe runs ("" when none).

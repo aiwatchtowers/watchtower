@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"watchtower/internal/config"
+	"watchtower/internal/planusage"
 
 	"github.com/stretchr/testify/require"
 )
@@ -159,4 +160,15 @@ func TestPlanProviders_ClaudeReadsConfiguredCLI(t *testing.T) {
 	})
 	output, err := child.CombinedOutput()
 	require.NoError(t, err, "%s", output)
+}
+
+// The daemon's poller list is its own literal, apart from planusage's
+// subscription sources: every provider it polls must be one of those
+// sources, so an agent with no plan-usage read-out (Copilot, plan limits
+// branch B — TestCopilotQuotaCapsOff keeps it out of the sources) is never
+// polled.
+func TestPlanProviders_OnlySubscriptionSources(t *testing.T) {
+	for _, p := range newPlanProviders(nil, &config.Config{}, nil) {
+		require.Truef(t, planusage.HasSource(p.Name), "the daemon polls %q, which is no planusage subscription source", p.Name)
+	}
 }

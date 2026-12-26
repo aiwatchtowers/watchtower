@@ -1,0 +1,11 @@
+{
+ "sessionId": "00000000-0000-4000-8000-000000000031",
+ "timestamp": 0,
+ "cwd": "example",
+ "toolCallId": "call_example",
+ "toolName": "bash",
+ "toolArgs": {
+  "command": "example",
+  "description": "example"
+ }
+}

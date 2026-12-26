@@ -9,6 +9,7 @@ import (
 	"watchtower/internal/harness"
 	"watchtower/internal/providers"
 	"watchtower/internal/providers/caps"
+	"watchtower/internal/sessionagent"
 )
 
 // UnwiredLLMID is the id of the fake module RegisterUnwiredLLM installs.
@@ -63,4 +64,52 @@ func (c connectorCaller) Presentation() harness.Presentation {
 func RegisterConnectorCaller(t testing.TB, tool string) {
 	t.Helper()
 	t.Cleanup(harness.RegisterTemporary(connectorCaller{tool: tool}))
+}
+
+// LaunchPendingID is the id of the fake module RegisterLaunchPending
+// installs.
+const LaunchPendingID = "pending-agent"
+
+const pendingWireAgent = "pending_cli"
+
+// launchPending is a registered session agent whose launch is not built
+// yet (harness.LaunchPending). It has launch hooks, so a place that goes by
+// them alone would take it for another agent.
+type launchPending struct{}
+
+var pendingCaps = harness.SessionCaps{LaunchHooks: true, AppSessionID: true}
+
+func (launchPending) ID() harness.ID { return LaunchPendingID }
+func (launchPending) Info() harness.Info {
+	return harness.Info{Label: LaunchPendingID, DisplayName: "Pending Agent", WireAgent: pendingWireAgent}
+}
+func (launchPending) Setup() harness.Setup                        { return nil }
+func (launchPending) Caps() harness.Caps                          { return harness.Caps{Session: pendingCaps} }
+func (launchPending) LaunchPending() string                       { return "its terminal launch is not built yet" }
+func (launchPending) Normalize(raw []byte) (harness.Event, error) { return harness.DecodeEvent(raw) }
+func (launchPending) ComposerNewline() []byte                     { return nil }
+func (launchPending) ComposerExactBackspace() bool                { return false }
+func (launchPending) NotFoundReason() string                      { return "pending_not_found" }
+func (launchPending) NotFoundMessage() string                     { return "Pending Agent was not found" }
+func (launchPending) StoresTranscriptPath() bool                  { return false }
+func (launchPending) LegacyHookCommands() []harness.LegacyHook    { return nil }
+func (launchPending) SessionAdapter() sessionagent.Adapter        { return pendingAdapter{} }
+
+// pendingAdapter answers what a listing asks. The embedded nil interface
+// makes every other call, a launch above all, panic: nothing may get there.
+type pendingAdapter struct{ sessionagent.Adapter }
+
+func (pendingAdapter) Kind() sessionagent.Kind            { return LaunchPendingID }
+func (pendingAdapter) Caps() sessionagent.Caps            { return pendingCaps }
+func (pendingAdapter) WireAgent() string                  { return pendingWireAgent }
+func (pendingAdapter) Watch() (sessionagent.Puller, bool) { return nil, false }
+
+// RegisterLaunchPending registers a fake session agent that cannot be
+// started yet, for the test, and removes it when the test ends; it returns
+// its id. Tests using it must not run in parallel with tests that read the
+// registry.
+func RegisterLaunchPending(t testing.TB) string {
+	t.Helper()
+	t.Cleanup(harness.RegisterTemporary(launchPending{}))
+	return LaunchPendingID
 }

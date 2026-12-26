@@ -337,7 +337,7 @@ package final class ConnectAssistantSession {
         engine.onTurnFinished = { [weak self] outcome in self?.turnFinished(outcome, run: run) }
         self.engine = engine
         phase = .running
-        engine.send(Self.startPrompt)
+        engine.send(Self.startPrompt, pressed: false)
     }
 
     private func spec() -> ChatSurfaceSpec {

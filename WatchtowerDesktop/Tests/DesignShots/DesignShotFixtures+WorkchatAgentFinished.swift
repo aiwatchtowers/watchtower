@@ -58,7 +58,7 @@ enum WorkchatAgentFinishedShotFixtures {
         var follow = ChatFeedFollow(conversationID: 1)
         follow.anchorsBottom = true
         context.follow = follow
-        return ChatUI.ChatFeedView(messages: workchatFeed.messages, context: context)
+        return ChatUI.ChatFeedView(messages: workchatFeed.messages, context: context, reader: .none)
             .macChatStyle(hooks: .app, look: .workchat)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .detailBackground()

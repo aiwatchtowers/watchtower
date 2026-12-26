@@ -46,6 +46,7 @@ final class WatchmanTestPhone {
         hint: String = "Skip it.",
         armed: Bool = false,
         reviews: [String?]? = nil,
+        checkin: String? = nil,
         publishes: Bool = true,
         now: Date = WatchmanTestPhone.tapped
     ) {
@@ -54,7 +55,8 @@ final class WatchmanTestPhone {
         model.read(from: source)
         if publishes {
             source.publish(Self.payload(
-                value: value, source: kind, goal: goal, preFill: preFill, hint: hint, armed: armed, reviews: reviews))
+                value: value, source: kind, goal: goal, preFill: preFill, hint: hint, armed: armed, reviews: reviews,
+                checkin: checkin))
         }
     }
 
@@ -106,9 +108,12 @@ final class WatchmanTestPhone {
         limits: String = "[]",
         reviews: [String?]? = nil,
         reviewPreFill: [String] = ["me", "me", "watchman"],
-        reviewHint: String = "As last saved"
+        reviewHint: String = "As last saved",
+        checkin: String? = nil,
+        checkinSource: String = "default"
     ) -> Data {
         var settings = #""auto_merge":{"value":"\#(value)","source":"\#(source)"}"#
+        if let checkin { settings += #","checkin_every":{"value":"\#(checkin)","source":"\#(checkinSource)"}"# }
         var preFills = ""
         if let reviews {
             for (doc, stored) in zip(["design", "spec", "plan"], reviews) {

@@ -10,16 +10,19 @@
 #
 # Covers:
 #   - real identity + matching profile → the bundle is signed with the cloud
-#     entitlements plus com.apple.application-identifier and
-#     com.apple.developer.team-identifier taken from the profile, and the
-#     profile is embedded as Contents/embedded.provisionprofile
+#     entitlements plus com.apple.application-identifier,
+#     com.apple.developer.team-identifier and keychain-access-groups taken
+#     from the profile, and the profile is embedded as
+#     Contents/embedded.provisionprofile (the CLI helper bundle's own signing
+#     is covered by test-build-app-cli-helper.sh)
 #   - ad-hoc path → base entitlements only, no profile embedded, and a note
 #     that the profile is ignored
 #   - real identity without a profile → base entitlements and the warning
 #     "hub disabled: no provisioning profile"
 #   - a profile that is missing, undecodable, for the wrong App ID, or lacks
-#     the container, CloudKit, aps-environment or the chosen CloudKit
-#     environment → hard error before anything is signed
+#     the container, CloudKit, aps-environment, the chosen CloudKit
+#     environment or the keychain access group → hard error before anything
+#     is signed
 #   - WATCHTOWER_CLOUDKIT_ENV=Development with a development profile → the
 #     bundle is signed for Development (container environment and
 #     aps-environment rewritten); an unknown value is a hard error
@@ -127,10 +130,12 @@ chmod +x "$STUB_DIR/codesign" "$STUB_DIR/security"
 # PROFILE_SERVICES, PROFILE_ENVS (space-separated) and PROFILE_APS shape the
 # profile's CloudKit entitlements (defaults: a Developer ID profile —
 # CloudKit, Production, production); "none" leaves the key out.
+# PROFILE_KEYCHAIN (default "<team>.*", "none" leaves it out) is the
+# profile's keychain-access-groups.
 make_profile() {
     local path="$1" app_id="$2" team="$3"
     shift 3
-    local containers="" services="" envs="" aps=""
+    local containers="" services="" envs="" aps="" keychain=""
     for c in "$@"; do containers="$containers<string>$c</string>"; done
     local svc_spec="${PROFILE_SERVICES:-CloudKit}" env_spec="${PROFILE_ENVS:-Production}" aps_spec="${PROFILE_APS:-production}"
     if [ "$svc_spec" = "*" ]; then
@@ -148,6 +153,10 @@ make_profile() {
     if [ "$aps_spec" != "none" ]; then
         aps="<key>com.apple.developer.aps-environment</key><string>$aps_spec</string>"
     fi
+    local keychain_spec="${PROFILE_KEYCHAIN:-$team.*}"
+    if [ "$keychain_spec" != "none" ]; then
+        keychain="<key>keychain-access-groups</key><array><string>$keychain_spec</string></array>"
+    fi
     cat > "$path" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -163,6 +172,7 @@ make_profile() {
         $services
         $envs
         $aps
+        $keychain
     </dict>
 </dict>
 </plist>
@@ -180,7 +190,8 @@ IDENTITY="Developer ID Application: Acme Corp ($TEAM)"
 # recorded codesign argv. Propagates the snippets' exit code.
 run_case() {
     rm -rf "$WORK_DIR/stage" "$SIGNED_ENT"
-    mkdir -p "$WORK_DIR/stage/Watchtower.app/Contents/MacOS"
+    mkdir -p "$WORK_DIR/stage/Watchtower.app/Contents/MacOS" \
+        "$WORK_DIR/stage/Watchtower.app/Contents/Helpers/Watchtower CLI.app/Contents/MacOS"
     : > "$CODESIGN_LOG"
     local rc=0
     # shellcheck disable=SC2034 # read by the sourced snippets
@@ -190,6 +201,8 @@ run_case() {
         APP_BUNDLE="$WORK_DIR/stage/Watchtower.app"
         ENTITLEMENTS="$BASE_ENT"
         ENTITLEMENTS_CLOUD="$CLOUD_ENT"
+        CLI_ENTITLEMENTS="$SCRIPT_DIR/../WatchtowerCLI.entitlements"
+        CLI_HELPER_APP="$APP_BUNDLE/Contents/Helpers/Watchtower CLI.app"
         SIGN_IDENTITY="$1"
         WATCHTOWER_PROVISION_PROFILE="$2"
         WATCHTOWER_CLOUDKIT_ENV="${4:-}"
@@ -235,6 +248,8 @@ check "signed entitlements: Production environment" \
     "$(signed_key com.apple.developer.icloud-container-environment)" "Production"
 check "signed entitlements: aps-environment production" \
     "$(signed_key com.apple.developer.aps-environment)" "production"
+check "signed entitlements: keychain access group is the app id" \
+    "$(signed_key keychain-access-groups:0)" "$TEAM.$BUNDLE_ID"
 check "signed entitlements: base key kept" \
     "$(signed_key com.apple.security.device.audio-input)" "true"
 if [ -f "$EMBEDDED" ] && cmp -s "$PROFILE" "$EMBEDDED"; then
@@ -245,6 +260,8 @@ fi
 check "matching profile is reported" "$OUT" "Provisioning profile OK: $TEAM.$BUNDLE_ID"
 check_absent "the Go binary never gets the cloud entitlements" \
     "$(grep 'MacOS/watchtower$' "$CODESIGN_LOG" || true)" "entitlements"
+check_absent "the CLI helper never gets the cloud entitlements" \
+    "$(grep 'Watchtower CLI\.app$' "$CODESIGN_LOG" || true)" "Watchtower-cloud"
 
 # A relative profile path resolves against the project root.
 run_case "$IDENTITY" "acme.provisionprofile" "" > /dev/null
@@ -309,6 +326,9 @@ expect_fail "profile without CloudKit" "$WORK_DIR/no-cloudkit.provisionprofile" 
 
 PROFILE_APS="none" make_profile "$WORK_DIR/no-aps.provisionprofile" "$TEAM.$BUNDLE_ID" "$TEAM" "$CONTAINER"
 expect_fail "profile without aps-environment" "$WORK_DIR/no-aps.provisionprofile" "has no aps-environment"
+
+PROFILE_KEYCHAIN="none" make_profile "$WORK_DIR/no-keychain.provisionprofile" "$TEAM.$BUNDLE_ID" "$TEAM" "$CONTAINER"
+expect_fail "profile without the keychain access group" "$WORK_DIR/no-keychain.provisionprofile" "does not grant the keychain access group"
 
 PROFILE_ENVS="none" make_profile "$WORK_DIR/no-env.provisionprofile" "$TEAM.$BUNDLE_ID" "$TEAM" "$CONTAINER"
 expect_fail "profile without a CloudKit environment" "$WORK_DIR/no-env.provisionprofile" "does not grant the CloudKit environment Production"
@@ -380,6 +400,8 @@ check "cloud entitlements: no hard-coded application-identifier" \
     "$(pb 'com.apple.application-identifier' "$CLOUD_ENT")" "<missing>"
 check "cloud entitlements: no hard-coded team-identifier" \
     "$(pb 'com.apple.developer.team-identifier' "$CLOUD_ENT")" "<missing>"
+check "cloud entitlements: no hard-coded keychain access group" \
+    "$(pb 'keychain-access-groups' "$CLOUD_ENT")" "<missing>"
 BASE_KEYS=$(/usr/libexec/PlistBuddy -c 'Print' "$BASE_ENT" | sed -nE 's/^[[:space:]]+([^ ]+) = .*/\1/p')
 if [ -z "$BASE_KEYS" ]; then
     note_fail "base entitlements parsed to no keys"

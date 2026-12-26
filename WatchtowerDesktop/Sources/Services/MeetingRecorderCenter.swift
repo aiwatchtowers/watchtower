@@ -8,7 +8,9 @@ import WatchtowerCore
 /// (which has no app-bundle context under `swift test` and crashes if invoked
 /// there). Same shape as `TargetExtractNotifying`.
 protocol MeetingTranscriptNotifying {
-    func sendTranscriptReadyNotification(title: String)
+    /// One notice per saved transcript (`transcriptID`), so two recordings
+    /// with one title are two notices.
+    func sendTranscriptReadyNotification(title: String, transcriptID: Int64)
     func sendTranscriptFailedNotification(reason: String)
     func sendVoicesToLabelNotification(title: String, count: Int, transcriptID: Int64)
     /// The live capture has had no call audio for `CallAudioWatch.minGapSec`
@@ -161,21 +163,6 @@ final class MeetingRecorderCenter {
     /// there is no file, so no job can carry the message.
     private(set) var captureError: String?
 
-    /// Fired synchronously at the top of `startRecording` (past the duplicate
-    /// -start guard), before any engine work — the meeting recorder and
-    /// `DictationCenter` share one physical engine slot, so this is how a
-    /// meeting capture claims it ahead of time (wired to
-    /// `DictationCenter.meetingCaptureWillStart()` in `AppState`).
-    var captureWillStart: (() -> Void)?
-
-    /// Wired by AppState to `DictationCenter.hasResidentEngine`: when the
-    /// dictation engine is still resident after the `captureWillStart`
-    /// handshake (a dictation mid-flight, draining its decode tail), the live
-    /// pass parks like the busy-queue path and catches up on the recorder's
-    /// buffered stream once `dictationEngineDidRelease()` fires — never two
-    /// engines resident at once.
-    var dictationEngineResident: (() -> Bool)?
-
     /// Wired by AppState (#744): a fresh engine load first awaits the model's
     /// download here, so a first recording shows its progress and a joined
     /// download is never started twice; the warm policy prewarms only a
@@ -228,9 +215,8 @@ final class MeetingRecorderCenter {
     }
 
     /// `.waiting` = a recording is capturing but something else still owns
-    /// the engine slot (a batch job transcribing, the previous recording's draining tail,
-    /// a resident dictation engine), so the live engine is deliberately not
-    /// loaded yet.
+    /// the engine slot (a batch job transcribing, the previous recording's
+    /// draining tail), so the live engine is deliberately not loaded yet.
     enum LiveEngineState: Equatable { case off, waiting, loading, running, unavailable }
     struct LiveChunk: Equatable, Identifiable { let id: Int; let text: String; let language: String }
 
@@ -427,9 +413,8 @@ final class MeetingRecorderCenter {
     /// throughout a job that works from text it already has (the live pass's
     /// output, or a transcript kept from an earlier run): neither uses
     /// Whisper, so neither may park a new recording's live pass. The
-    /// live-pass gates (`startRecording`, `dictationEngineDidRelease`) read
-    /// this, never `activeJobID`; the warm policy reads `activeJobID` (see
-    /// `isEngineBusy`).
+    /// live-pass gate (`startRecording`) reads this, never `activeJobID`; the
+    /// warm policy reads `activeJobID` (see `isEngineBusy`).
     private(set) var engineJobID: ProcessingJob.ID?
     /// Jobs handed to the queue that have not started yet, in enqueue order
     /// (stop order). The queue starts the first one that can start (see
@@ -470,7 +455,7 @@ final class MeetingRecorderCenter {
     /// absent = true. Gates the warm slot as a whole: parking after a job and
     /// prewarming ahead of meetings. Read fresh each poll tick (and each park),
     /// never snapshotted — flipping it off drains the slot on the next tick.
-    static let preloadBeforeMeetingsKey = "transcription.preloadBeforeMeetings"
+    nonisolated static let preloadBeforeMeetingsKey = "transcription.preloadBeforeMeetings"
 
     /// The idle engine parked between recordings (the single-engine
     /// invariant's fourth holder — see the class doc). Filled by a finished
@@ -645,11 +630,13 @@ final class MeetingRecorderCenter {
 
     // MARK: - Warm engine policy
 
-    /// Preload toggle, absent = true (the `remindersEnabledKey` convention).
-    private var preloadEnabled: Bool {
-        defaults.object(forKey: Self.preloadBeforeMeetingsKey) == nil
-            || defaults.bool(forKey: Self.preloadBeforeMeetingsKey)
+    /// Preload toggle, absent = true (the convention the removed
+    /// `remindersEnabledKey` used; the reminders are a notification route now).
+    nonisolated static func preloadsBeforeMeetings(_ defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: preloadBeforeMeetingsKey) == nil || defaults.bool(forKey: preloadBeforeMeetingsKey)
     }
+
+    private var preloadEnabled: Bool { Self.preloadsBeforeMeetings(defaults) }
 
     /// Whether anything but the warm slot holds (or is about to hold) the
     /// engine: a capture, a live pass still draining, a running job, or a job
@@ -719,7 +706,7 @@ final class MeetingRecorderCenter {
         }
         let key = engineKey()
         if let modelKey = TranscriptionModelProvisioner.ModelKey(id: key) {
-            try await modelProvisioner?.prepare(modelKey, purpose: .meetings)
+            try await modelProvisioner?.prepare(modelKey)
         }
         return LoadedEngine(transcriber: try await engineFactory(config), key: key)
     }
@@ -953,9 +940,6 @@ final class MeetingRecorderCenter {
         eventID: String?, title: String?, isPrivate: Bool = false, config: TranscriptionConfig = .fromDefaults()
     ) async {
         guard !isCapturing else { return }
-        // Past the duplicate-start guard — a rejected start must not fire the
-        // dictation handshake — but before any capture/engine work begins.
-        captureWillStart?()
         // Close the check-then-act window across `recorder.start`: a second
         // start arriving while this one is suspended must see capture busy.
         isStarting = true
@@ -998,16 +982,14 @@ final class MeetingRecorderCenter {
                 liveGeneration += 1
                 liveChunks = []
                 liveEngineState = .off
-            } else if engineJobID == nil, liveTask == nil, dictationEngineResident?() != true {
+            } else if engineJobID == nil, liveTask == nil {
                 startLivePass(recorder: recorder, config: config)
             } else {
-                // A batch job still transcribing, the previous recording's
-                // still-draining live tail, or a dictation engine not yet
-                // dropped by the captureWillStart handshake owns the engine
-                // slot (a job rendering roles or saving holds none — it never
-                // parks this pass). The recorder's live stream
-                // buffers unboundedly from second zero, so the live pass loads
-                // its engine when the slot frees and catches up on the backlog.
+                // A batch job still transcribing or the previous recording's
+                // still-draining live tail owns the engine slot (a job
+                // rendering roles or saving holds none — it never parks this
+                // pass). The recorder's live stream buffers unboundedly from
+                // second zero, so the live pass loads its engine when the slot frees and catches up on the backlog.
                 liveChunks = []
                 liveEngineState = .waiting
                 pendingLiveStart = PendingLiveStart(recorder: recorder, config: config)
@@ -1612,15 +1594,6 @@ final class MeetingRecorderCenter {
         for waiter in waiters { waiter.resume() }
     }
 
-    /// The dictation center dropped its resident engine (the other direction
-    /// of the shared-slot handshake): start the live pass parked on it, unless
-    /// a batch job or a draining live tail holds the slot — their own release
-    /// paths already call `startPendingLivePass`.
-    func dictationEngineDidRelease() {
-        guard engineJobID == nil, liveTask == nil else { return }
-        startPendingLivePass()
-    }
-
     /// A recording whose live pass waited for the engine slot starts it now
     /// — on `engine` when one is handed over, else loading its own — and
     /// drains the samples buffered since second zero. Returns whether a pass
@@ -1640,7 +1613,7 @@ final class MeetingRecorderCenter {
             // now — one that did released it already (`transcribeAndSave`).
             // Only a job that held the slot can have parked a live pass; one
             // that worked from text must not start a pass parked on something
-            // else (a dictation engine still resident).
+            // else (a draining live tail).
             releaseEngineSlot(of: jobID)
             activeJobID = nil
             wakeQueueWaiters()
@@ -1783,7 +1756,7 @@ final class MeetingRecorderCenter {
                                 isPrivate: self.job(jobID)?.isPrivate ?? job.isPrivate)
         await save(jobID: jobID, text: rendered.text, utterances: rendered.utterances,
                    speakers: rendered.speakers, durationSec: durationSec, langStats: output.langStats,
-                   registry: rendered.registry, voiceNotifications: config.voiceNotifications)
+                   registry: rendered.registry)
     }
 
     /// Save step: the only place the `watchtower` CLI is needed. Resolves the
@@ -1798,8 +1771,7 @@ final class MeetingRecorderCenter {
                       speakers: [SpeakerEmbedding]?,
                       durationSec: Int,
                       langStats: [String: Int],
-                      registry: VoiceIdentificationOutcome? = nil,
-                      voiceNotifications: Bool = true) async {
+                      registry: VoiceIdentificationOutcome? = nil) async {
         guard let job = self.job(jobID) else { return }
         updateJob(jobID) { $0.phase = .summarizing }
         guard let runner = runnerResolver() else {
@@ -1837,32 +1809,29 @@ final class MeetingRecorderCenter {
             let title = job.title ?? "Recording"
             // Recap/roles failures are non-fatal — the transcript row is saved;
             // flag them in the notification rather than reporting a failure.
+            let readyTitle: String
             if result.recapNotGeneratedPrivate {
                 // MEETPRIV-01: the CLI says nothing was generated, on purpose.
                 // A roles failure still shows: it is not about privacy.
                 let roles = rolesError != nil ? ", without speaker labels" : ""
-                notifier.sendTranscriptReadyNotification(title: "\(title) — saved as private, no recap\(roles)")
+                readyTitle = "\(title) — saved as private, no recap\(roles)"
             } else if !result.recapOK {
-                if result.recapSkipped {
-                    notifier.sendTranscriptReadyNotification(
-                        title: "\(title) — transcript saved (too short for recap)")
-                } else {
-                    notifier.sendTranscriptReadyNotification(
-                        title: "\(title) — transcript saved, recap needs retry")
-                }
+                readyTitle = result.recapSkipped
+                    ? "\(title) — transcript saved (too short for recap)"
+                    : "\(title) — transcript saved, recap needs retry"
             } else if result.chapters == .failed {
                 // Auto-chapters failed after save (envelope-only signal, like
                 // the recap sibling) — retry via the in-UI "Generate
                 // chapters" button.
-                notifier.sendTranscriptReadyNotification(title: "\(title) — transcript saved, chapters need retry")
+                readyTitle = "\(title) — transcript saved, chapters need retry"
             } else if rolesError != nil {
-                notifier.sendTranscriptReadyNotification(title: "\(title) — saved without speaker labels")
+                readyTitle = "\(title) — saved without speaker labels"
             } else {
-                notifier.sendTranscriptReadyNotification(title: title)
+                readyTitle = title
             }
+            notifier.sendTranscriptReadyNotification(title: readyTitle, transcriptID: result.transcriptID)
             jobFinished(job.audioURL, result.transcriptID)
-            await persistRegistry(registry, transcriptID: result.transcriptID, title: title,
-                                  notify: voiceNotifications)
+            await persistRegistry(registry, transcriptID: result.transcriptID, title: title)
         } catch {
             failJob(jobID, error.localizedDescription)
         }
@@ -1874,12 +1843,12 @@ final class MeetingRecorderCenter {
     private func persistRegistry(
         _ outcome: VoiceIdentificationOutcome?,
         transcriptID: Int64,
-        title: String,
-        notify: Bool
+        title: String
     ) async {
         guard let outcome, !outcome.isEmpty, let registryWriter else { return }
         let queued = await registryWriter(transcriptID, outcome)
-        if queued > 0 && notify {
+        // The routes decide on `meeting.voices_to_label` in the service.
+        if queued > 0 {
             notifier.sendVoicesToLabelNotification(title: title, count: queued, transcriptID: transcriptID)
         }
     }

@@ -61,6 +61,8 @@ type Server struct {
 	callGate    func(ctx context.Context, t *tools.Tool, args json.RawMessage) (json.RawMessage, error)
 	resultCheck func(result []byte) error
 	readSession string
+
+	readyFile string // WithReadyFile
 }
 
 // ServerOption customizes NewServer additively, so existing call sites keep
@@ -117,6 +119,13 @@ func WithReadSession(key string) ServerOption {
 	return func(srv *Server) { srv.readSession = key }
 }
 
+// WithReadyFile makes the server create path once a client confirmed its
+// initialize answer. For a caller whose agent CLI answers all the same when
+// this server never came up.
+func WithReadyFile(path string) ServerOption {
+	return func(srv *Server) { srv.readyFile = path }
+}
+
 // NewServer builds an MCP server over the given database and registers every
 // domain tool.
 func NewServer(database *db.DB, opts ...ServerOption) *Server {
@@ -162,12 +171,6 @@ func NewServer(database *db.DB, opts ...ServerOption) *Server {
 	})
 
 	return srv
-}
-
-// ServeStdio runs the server over stdio until the context is cancelled or the
-// client disconnects.
-func (srv *Server) ServeStdio(ctx context.Context) error {
-	return srv.s.Run(ctx, &mcpsdk.StdioTransport{})
 }
 
 // jsonResult marshals v to indented JSON and returns it as text content.

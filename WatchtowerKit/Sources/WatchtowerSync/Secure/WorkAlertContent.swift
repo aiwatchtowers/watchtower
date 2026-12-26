@@ -11,11 +11,14 @@ public struct WorkAlertContent: Equatable, Sendable {
         public static let session = "wt_session"
         public static let ask = "wt_ask"
         public static let conversation = "wt_conversation"
+        /// A notice's deeplink (`tab:calendar`, …), for the app to open the screen it names.
+        public static let deeplink = "wt_deeplink"
     }
 
     public let title: String
     public let body: String
-    /// Notifications of one session group together; an alert with no session groups by its workbench.
+    /// Notifications of one session group together; an alert with no session groups by its workbench; a notice groups
+    /// by its kind's category.
     public let threadID: String
     /// String-only, for the app to route a tap: hub, event, key, and the ids the event has.
     public let userInfo: [String: String]
@@ -23,7 +26,9 @@ public struct WorkAlertContent: Equatable, Sendable {
     public init(payload: WorkAlertPayload, hubID: String) {
         title = payload.title
         body = payload.body
-        if let conversation = payload.conversationID {
+        if payload.event == .notice {
+            threadID = "notice-\(payload.category ?? "other")"
+        } else if let conversation = payload.conversationID {
             threadID = "chat-\(conversation)"
         } else {
             threadID = payload.sessionID.map { "session-\($0)" } ?? "workbench-\(payload.workbenchID)"
@@ -32,6 +37,7 @@ public struct WorkAlertContent: Equatable, Sendable {
         if let session = payload.sessionID { info[Key.session] = String(session) }
         if let ask = payload.askID { info[Key.ask] = String(ask) }
         if let conversation = payload.conversationID { info[Key.conversation] = String(conversation) }
+        if let deeplink = payload.deeplink { info[Key.deeplink] = deeplink }
         userInfo = info
     }
 }

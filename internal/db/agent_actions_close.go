@@ -42,7 +42,7 @@ func (db *DB) RejectAgentAction(id int64, from []string) (bool, error) {
 	for _, s := range from {
 		args = append(args, s)
 	}
-	res, err := db.Exec(`UPDATE agent_actions SET status = 'rejected', result_json = '',
+	res, err := db.execW(`UPDATE agent_actions SET status = 'rejected', result_json = '',
 		error = CASE WHEN status = 'failed' THEN error ELSE '' END, decided_at = ?
 		WHERE id = ? AND status IN (`+placeholders+`) AND NOT (status = 'failed' AND dismissed_at != '')`, args...)
 	if err != nil {

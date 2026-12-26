@@ -1,0 +1,4 @@
+{"model": "stub 401", "error": {"code": -32000, "message": "Authentication required: provider authentication required", "data": {}}}
+{"model": "stub 429 insufficient_quota", "error": {"code": -32603, "message": "Internal error: You exceeded your current quota, please check your plan and billing details.", "data": {"service": "session", "errorName": "provider.quota", "status": 429}}}
+{"model": "stub 429 rate_limit_exceeded, after 11 attempts in 82 s", "error": {"code": -32603, "message": "Internal error: Rate limit reached for requests", "data": {"service": "session", "errorName": "provider.rate-limit", "status": 429, "retryAfterMs": 1000}}}
+{"model": "free OpenCode Zen model", "error": {"code": -32603, "message": "Internal error: Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.", "data": {"service": "session", "errorName": "provider.free-limit", "status": 429, "retryAfterMs": 3915000}}}

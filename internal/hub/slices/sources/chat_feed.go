@@ -70,7 +70,7 @@ func (o *ChatFeedOptions) granted() (bool, error) {
 
 // ChatFeedSource is the `chat_feed` slice, record `chat_feed-<conversation
 // id>`: the watched conversations' last 60 active-branch messages, the
-// latest version of each artifact and the actions of those turns, capped at
+// current version of each artifact on that branch and the actions of those turns, capped at
 // 600 000 bytes (iPhone chat spec §4.6). A feed is published while its
 // watch lasts (open: 5 min, repeated by the phone; prefetch: 2 min) and is
 // read anew on every change the engine reports (OnChange) or the
@@ -310,25 +310,28 @@ type chatPagePayload struct {
 // encodeChatFeed encodes p within MaxChatFeedBytes, always: the oldest
 // messages go first (has_more then true; the newest one always stays) with
 // the actions of their turns, then the artifacts' contents, largest first
-// (content_cut: "Open on your Mac"), then fitFeed's last resort.
+// (content_cut: "Open on your Mac"), then fitFeed's last resort. All of it is
+// decided without the sources only helpers read, which then come back where
+// they fit (fitHelperSources). The phone shows no helpers: they go before
+// anything is measured.
 func encodeChatFeed(p chatengine.Feed) ([]byte, error) {
+	p.Messages = chatengine.WithoutHelpers(p.Messages)
+	return fitHelperSources(&p, &p.Messages, func() ([]byte, error) { return cutFeed(&p) })
+}
+
+// cutFeed cuts p to fit, in encodeChatFeed's order, and encodes it.
+func cutFeed(p *chatengine.Feed) ([]byte, error) {
 	msgSizes, err := sizes(p.Messages)
 	if err != nil {
 		return nil, err
 	}
-	envelope := p
+	envelope := *p
 	envelope.Messages, envelope.HasMore = []chatengine.FeedMessage{}, false
 	base, err := wire.Marshal(envelope)
 	if err != nil {
 		return nil, err
 	}
-	total := len(base) + sum(msgSizes) + commas(len(msgSizes))
-	drop := 0
-	for total > MaxChatFeedBytes && len(msgSizes)-drop > 1 {
-		total -= msgSizes[drop] + min(1, len(msgSizes)-drop-1)
-		drop++
-	}
-	if drop > 0 {
+	if drop := fitMessages(msgSizes, len(base)); drop > 0 {
 		p.Messages, p.HasMore = p.Messages[drop:], true
 		turns := map[string]bool{}
 		for _, m := range p.Messages {
@@ -368,11 +371,13 @@ func encodeChatFeed(p chatengine.Feed) ([]byte, error) {
 
 // fitFeed is the hard ceiling: while the record is over MaxChatFeedBytes
 // (a newest message of wide graphemes or escaped control characters, many
-// large actions or steps), it cuts the largest message text by encoded
-// bytes (text_cut stays true), then empties the messages' steps, then
-// drops actions, oldest first, then clips the title. The result always
-// fits unless the envelope alone does not, which no field allows.
-func fitFeed(p chatengine.Feed) ([]byte, error) {
+// large actions or steps), it changes p: it drops the messages' edit cards
+// (the artifact and its versions still say what changed), then cuts the
+// largest message text by encoded bytes (text_cut stays true), then empties
+// the messages' steps, then drops actions, oldest first, then clips the
+// title. The result always fits unless the envelope alone does not, which no
+// field allows.
+func fitFeed(p *chatengine.Feed) ([]byte, error) {
 	p.Messages = slices.Clone(p.Messages)
 	p.Actions = slices.Clone(p.Actions)
 	for {
@@ -382,6 +387,7 @@ func fitFeed(p chatengine.Feed) ([]byte, error) {
 		}
 		over := len(b) - MaxChatFeedBytes
 		switch {
+		case clearEditedArtifacts(p.Messages):
 		case shrinkLargestText(p.Messages, over):
 		case clearSteps(p.Messages):
 		case len(p.Actions) > 0:
@@ -395,9 +401,17 @@ func fitFeed(p chatengine.Feed) ([]byte, error) {
 	}
 }
 
-// encodeChatPage is encodeChatFeed for a page: the oldest messages go
-// first, then fitPage's last resort.
+// encodeChatPage is encodeChatFeed for a page: the oldest messages go first,
+// then fitFeed's cuts of a message in the same order, its approval parts last
+// (a page has no flat actions); the sources only helpers read then come back
+// where they fit.
 func encodeChatPage(p chatPagePayload) ([]byte, error) {
+	p.Messages = chatengine.WithoutHelpers(p.Messages)
+	return fitHelperSources(&p, &p.Messages, func() ([]byte, error) { return cutPage(&p) })
+}
+
+// cutPage cuts p to fit, in encodeChatPage's order, and encodes it.
+func cutPage(p *chatPagePayload) ([]byte, error) {
 	msgSizes, err := sizes(p.Messages)
 	if err != nil {
 		return nil, err
@@ -406,13 +420,7 @@ func encodeChatPage(p chatPagePayload) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	total := len(base) + sum(msgSizes) + commas(len(msgSizes))
-	drop := 0
-	for total > MaxChatFeedBytes && len(msgSizes)-drop > 1 {
-		total -= msgSizes[drop] + min(1, len(msgSizes)-drop-1)
-		drop++
-	}
-	if drop > 0 {
+	if drop := fitMessages(msgSizes, len(base)); drop > 0 {
 		p.Messages, p.HasMore = p.Messages[drop:], true
 	}
 	p.Messages = slices.Clone(p.Messages)
@@ -421,7 +429,7 @@ func encodeChatPage(p chatPagePayload) ([]byte, error) {
 		if err != nil || len(b) <= MaxChatFeedBytes {
 			return b, err
 		}
-		if !shrinkLargestText(p.Messages, len(b)-MaxChatFeedBytes) && !clearSteps(p.Messages) && !chatengine.ClearApprovals(p.Messages) {
+		if !clearEditedArtifacts(p.Messages) && !shrinkLargestText(p.Messages, len(b)-MaxChatFeedBytes) && !clearSteps(p.Messages) && !chatengine.ClearApprovals(p.Messages) {
 			return b, nil
 		}
 	}
@@ -459,19 +467,91 @@ func shrinkLargestText(msgs []chatengine.FeedMessage, over int) bool {
 	return true
 }
 
-// clearSteps empties the steps of the message whose steps are largest;
-// false when no message has steps.
-func clearSteps(msgs []chatengine.FeedMessage) bool {
-	best, bestLen := -1, 0
-	for i := range msgs {
-		if len(msgs[i].Steps) == 0 {
+// clearEditedArtifacts drops the edit cards of the message whose list is
+// largest; false when no message has any.
+func clearEditedArtifacts(msgs []chatengine.FeedMessage) bool {
+	best := largestList(msgs, func(m chatengine.FeedMessage) []chatengine.FeedEditedArtifact { return m.EditedArtifacts })
+	if best < 0 {
+		return false
+	}
+	msgs[best].EditedArtifacts = nil // not a part: nothing to refit
+	return true
+}
+
+// fitHelperSources encodes record, whose messages are *msgs (the caller's own
+// slice), within MaxChatFeedBytes. A record that fits keeps everything. Else
+// cut, which shortens the record and encodes it, runs without the sources only
+// helpers read, so a source never costs a message, an artifact or any text;
+// then each message left, the newest first, gets its helpers' sources back,
+// all or none, while the record still fits.
+func fitHelperSources(record any, msgs *[]chatengine.FeedMessage, cut func() ([]byte, error)) ([]byte, error) {
+	b, err := wire.Marshal(record)
+	if err != nil || len(b) <= MaxChatFeedBytes {
+		return b, err
+	}
+	whole := slices.Clone(*msgs)
+	for i := range *msgs {
+		(*msgs)[i].DropHelperSources()
+	}
+	if b, err = cut(); err != nil {
+		return nil, err
+	}
+	total, restored := len(b), false
+	gone := len(whole) - len(*msgs) // cut drops only the oldest
+	for i := len(*msgs) - 1; i >= 0; i-- {
+		m := (*msgs)[i]
+		if !m.TakeHelperSources(whole[gone+i]) {
 			continue
 		}
-		b, _ := wire.Marshal(msgs[i].Steps)
+		grown, err := sizes([]chatengine.FeedMessage{(*msgs)[i], m})
+		if err != nil {
+			return nil, err
+		}
+		if more := grown[1] - grown[0]; total+more <= MaxChatFeedBytes {
+			(*msgs)[i], total, restored = m, total+more, true
+		}
+	}
+	if !restored {
+		return b, nil
+	}
+	return wire.Marshal(record)
+}
+
+// fitMessages is how many of the oldest messages go for the record, whose
+// other fields take base bytes, to fit MaxChatFeedBytes; the newest one stays.
+// msgSizes are the messages' encoded sizes, without the sources only helpers
+// read (fitHelperSources).
+func fitMessages(msgSizes []int, base int) int {
+	total := base + sum(msgSizes) + commas(len(msgSizes))
+	drop := 0
+	for total > MaxChatFeedBytes && len(msgSizes)-drop > 1 {
+		total -= msgSizes[drop] + min(1, len(msgSizes)-drop-1)
+		drop++
+	}
+	return drop
+}
+
+// largestList is the message whose list encodes largest; -1 when every list
+// is empty.
+func largestList[T any](msgs []chatengine.FeedMessage, list func(chatengine.FeedMessage) []T) int {
+	best, bestLen := -1, 0
+	for i := range msgs {
+		l := list(msgs[i])
+		if len(l) == 0 {
+			continue
+		}
+		b, _ := wire.Marshal(l)
 		if len(b) > bestLen {
 			best, bestLen = i, len(b)
 		}
 	}
+	return best
+}
+
+// clearSteps empties the steps of the message whose steps are largest;
+// false when no message has steps.
+func clearSteps(msgs []chatengine.FeedMessage) bool {
+	best := largestList(msgs, func(m chatengine.FeedMessage) []chatengine.FeedStep { return m.Steps })
 	if best < 0 {
 		return false
 	}

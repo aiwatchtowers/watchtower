@@ -67,6 +67,11 @@ enum PairingText {
     static let serverFooter = "Then run watchtower hub pair in a terminal on it, and scan the code it prints."
 }
 
+/// The Deleted card's line for a Mac the deletion could not tell: the way out is a step in the Mac app.
+enum UntoldMacText {
+    static func line(_ name: String) -> String { "\(name) wasn't told — remove this iPhone in Watchtower on that Mac." }
+}
+
 /// What runs the hub, as far as its instructions go (#1783): the Watchtower
 /// app's menus exist only on a Mac; a server takes the same answers through
 /// `watchtower hub allow`. An older hub that sends no kind is a Mac; a kind
@@ -126,6 +131,22 @@ enum TowerHost: Equatable {
         }
     }
 
+    /// The automation start form's footer (#2683).
+    var startFormFooter: String {
+        switch self {
+        case .mac: "Runs on your Mac. You'll get a notice when it ends."
+        case .server: "Runs on your tower. You'll get a notice when it ends."
+        }
+    }
+
+    /// A workbench automation whose start form did not fit the hub's record (`form_on_mac`).
+    var startFormOnTower: String {
+        switch self {
+        case .mac: "Run this automation from the Mac"
+        case .server: "Run this automation on your tower"
+        }
+    }
+
     /// Why this phone may not start a session or run an automation: `what` is "start sessions" or "run automations".
     func notAllowed(_ what: String) -> String {
         switch self {
@@ -142,6 +163,10 @@ enum TowerHost: Equatable {
 /// The Chats tab's lines that name the hub (iPhone chat spec §6.1, mockups 1a–1j): the spec's own copy on a Mac
 /// hub, "your tower" on a server (#1783). Lines that never name the hub live in the chat models.
 enum ChatText {
+    /// The agent browser's sign-in card (#3215): that browser runs only in the Mac app, so the line says Mac for
+    /// every hub.
+    static let browserSignin = "Sign in on your Mac"
+
     static func updateTitle(_ host: TowerHost) -> String {
         host == .mac ? "Update Watchtower on your Mac" : "Update Watchtower on your tower"
     }
@@ -268,6 +293,17 @@ enum InboxTowerText {
     }
 }
 
+/// Settings → Notifications' lines that send the owner to the tower: the Mac app's own screen on a Mac hub; a server
+/// shows no notifications of its own, so it only says the rest is not set here.
+enum NotificationsTowerText {
+    /// A category drill-in's footer while its switches are editable.
+    static func categoryFooter(_ host: TowerHost) -> String {
+        host == .mac
+            ? "Where these show on the Mac is set in Watchtower on the Mac."
+            : "Only the iPhone's side is set here."
+    }
+}
+
 /// The Watchman limits on the phone are read-only.
 enum WatchmanLimitsText {
     static let footer = "Built-in: main, releases, messages to people. Remove on the Mac."
@@ -276,30 +312,14 @@ enum WatchmanLimitsText {
 /// The Watchman segment's and Project setup's lines that name the tower (orchestrator spec §5): the spec's own copy
 /// on a Mac hub, "your tower" on a server (#1783).
 enum WatchmanTowerText {
-    static func chatGrantOff(_ host: TowerHost) -> String {
-        switch host {
-        case .mac: "Chat is off for this iPhone. Turn it on in Watchtower on your Mac."
-        case let .server(device): "Chat is off for this iPhone. On your tower, run:\n" + TowerHost.allowCommand("chat", device: device)
-        }
-    }
-
-    /// Under an unsure decision and a coach suggestion: their buttons exist only on the tower (D21).
-    static func decideElsewhere(_ host: TowerHost) -> String { host == .mac ? "Decide on the Mac" : "Decide on your tower" }
-
-    /// The records carry the last days only.
-    static func olderElsewhere(_ host: TowerHost) -> String {
-        host == .mac ? "Older entries are on the Mac" : "Older entries are on your tower"
-    }
-
     /// A message queued while the tower is away.
     static func waiting(_ host: TowerHost) -> String {
         host == .mac ? "Waiting for your Mac — sent when it wakes" : "Waiting for your tower — sent when it is back"
     }
 
-    /// Project setup's read-only parts: where they change. Under the policy the chat is not offered.
-    static func readOnly(_ host: TowerHost, policyOff: Bool) -> String {
-        let place = host == .mac ? "Change it on the Mac" : "Change it on your tower"
-        return policyOff ? place : place + " or ask the Watchman in the chat"
+    /// Project setup's read-only parts: where they change (the Watchman chat that could change them went with #3058).
+    static func readOnly(_ host: TowerHost) -> String {
+        host == .mac ? "Change it on the Mac" : "Change it on your tower"
     }
 
     /// The setup record was cut to fit the phone.
@@ -308,4 +328,45 @@ enum WatchmanTowerText {
             ? "Part of this setup did not fit on the phone. The Mac shows all of it."
             : "Part of this setup did not fit on the phone. Your tower shows all of it."
     }
+}
+
+/// The always-on host's lines (AOH Phase 1 UI spec §5, Task 31): the switcher chip's line, the hub list's line, the
+/// Inbox's status lines, the Chats sentence and the removed host's entry. The host is never called a Mac or a tower:
+/// it keeps the workspace going while the tower (the primary) is away.
+extension TowerText {
+    static let aohKeepingLine = "Always-on host is keeping things going"
+    /// "The always-on host is away · last seen 25 min ago".
+    static func aohAwayLine(lastSeen: Date, now: Date) -> String {
+        "The always-on host is away · last seen \(LastSeen.phrase(lastSeen, now: now))"
+    }
+    static let aohNeedsYou = "The always-on host needs you"
+    static let aohCatchingUp = "The always-on host is catching up"
+
+    /// The "needs you" second line of each `aoh_reason` the owner acts on, and of the host's `background_ai`
+    /// paused (spec §5.1). `reseeding` is not one: it is the catching-up line.
+    static let aohReasonLines: [String: String] = [
+        "llm_route_refused": "It needs an API key",
+        "llm_login_expired": "Its AI sign-in expired",
+        "clock_unsynced": "Its clock is off",
+        "format_mismatch": "It needs an update",
+        "account_unmapped": "An account waits for a sign-in on it",
+        "needs_relay": "Its relay account refused it",
+        "removed_suspected": "It lost access to the workspace"
+    ]
+    static let aohBackgroundAIPaused = "Its background AI is paused"
+
+    /// The hub list's line under the workspace's tower: "Always-on host: Pi at home · keeping things going".
+    static func aohListLine(hostName: String, holds: Bool) -> String {
+        "Always-on host: \(hostName) · \(holds ? "keeping things going" : "standby")"
+    }
+
+    /// The Inbox's status lines (spec §5.2).
+    static let aohReseeding = "The always-on host is catching up — new items may come in late."
+    static let aohWaitingForKey = "Newer items are waiting for the always-on host."
+
+    /// Appended to the Chats tab's away line while the host holds the lease (spec §5.3).
+    static let aohChatsSentence = "The always-on host keeps the Inbox and the briefing going."
+
+    /// The removed host's entry (spec §5.4).
+    static let aohRemoved = "Removed from the workspace"
 }

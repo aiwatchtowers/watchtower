@@ -104,7 +104,11 @@ extension PhoneChatStyle {
 
 extension ChatHostText {
     /// The phone names the tower in the shared chat's lines (#1783): its name, "your tower" without one.
-    static func phone(_ hubName: String) -> ChatHostText { ChatHostText(hostName: TowerText.name(hubName)) }
+    static func phone(_ hubName: String) -> ChatHostText {
+        var text = ChatHostText(hostName: TowerText.name(hubName))
+        text.browserSigninElsewhere = ChatText.browserSignin
+        return text
+    }
 }
 
 /// A compact button inside a chat card (an approval's Approve and Reject, a question's Send): the row radius, a

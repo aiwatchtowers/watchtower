@@ -4,9 +4,7 @@ import (
 	"context"
 	"time"
 
-	"watchtower/internal/digest"
 	"watchtower/internal/orchestrator"
-	"watchtower/internal/prompts"
 )
 
 // orchestratorRetention is how long the orchestrator chat keeps its
@@ -17,48 +15,12 @@ const (
 	orchestratorRetentionEvery = 24 * time.Hour
 )
 
-// SetOrchestratorNow wires the Watchman tab's Now paragraph: live reads which
-// sessions run. It returns the refresher whose Refresh is the owner's
-// gesture (the tower's orchestrator.now_refresh); Run closes it on stop.
-// Call after SetDB, before Run.
-func (d *Daemon) SetOrchestratorNow(live orchestrator.Live) *orchestrator.NowRefresher {
-	d.orchestratorNow = orchestrator.NewNowRefresher(orchestrator.NowDeps{
-		DB:   d.db,
-		Live: live,
-		Generate: func(ctx context.Context, system, prompt string) (string, error) {
-			ctx = digest.WithSource(ctx, prompts.OrchestratorNow) // BuildNow tags it too; the tier scan reads this site
-			out, _, _, err := d.watchmanTwinGenerator(ctx).Generate(ctx, system, prompt, "")
-			return out, err
-		},
-		Now: time.Now,
-		// The routing current at the owner's click, as the daemon's other
-		// on-demand model calls bind it (read at the call: SetRoutingJob may
-		// come after this).
-		Job: func(ctx context.Context) context.Context {
-			if d.routingJob != nil {
-				ctx, _ = d.routingJob(ctx, ctx)
-			}
-			return ctx
-		},
-	}, d.logger.Printf)
-	return d.orchestratorNow
-}
-
 // orchestratorPhases are the cycle's orchestrator phases: the chat's
 // retention and the settling of interrupted actions, mechanical, so they run
-// paused too, and first, so a hung model cannot hold them up; then the Now sweep, a background model call behind
-// aiPhase (paused, nothing is rebuilt and the rows stay), bounded to
-// NowSweepMax builds of NowBuildTimeout each.
+// paused too.
 func (d *Daemon) orchestratorPhases(ctx context.Context, now time.Time) {
 	d.phaseOrchestratorRetention(ctx, now)
 	d.phaseOrchestratorSettle(ctx)
-	if r := d.orchestratorNow; r != nil {
-		d.aiPhase(ctx, "orchestrator-now", func(ctx context.Context) {
-			if err := r.Sweep(ctx); err != nil && ctx.Err() == nil {
-				d.logger.Printf("orchestrator: Now sweep: %v", err)
-			}
-		})
-	}
 }
 
 // phaseOrchestratorRetention deletes the orchestrator chat older than 14 days

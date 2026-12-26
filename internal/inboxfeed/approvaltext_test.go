@@ -124,3 +124,12 @@ func TestApprovalText_SlackRecipient(t *testing.T) {
 		}
 	}
 }
+
+// TestApprovalText_CloseSession: the phone's card for the goal chat's close
+// is titled "Close a session".
+func TestApprovalText_CloseSession(t *testing.T) {
+	got := ApprovalTextOf("close_session", `{"session_id":12}`, "", "pending", func(int64) string { return "" })
+	if got.Title != "Close a session" {
+		t.Fatalf("Title %q", got.Title)
+	}
+}

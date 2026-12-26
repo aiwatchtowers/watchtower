@@ -393,8 +393,13 @@ struct WatchtowerMobileApp: App {
             // root it builds later finds the gates already open. Each
             // activation sends the kept unlink farewells again
             // (`AppRoot.becameActive`); a background launch never does.
+            // The first activation also marks the launch the user saw
+            // (`AppProcess.launchAge`, board #3119) here, at the app's own
+            // scene: the root tabs that also mark it are not mounted during
+            // onboarding or before a Mac is linked.
             .onChange(of: scenePhase, initial: true) {
                 if scenePhase == .active {
+                    AppProcess.noteActivated()
                     appDelegate.sceneBecameActive()
                     becameActive()
                 }
@@ -475,10 +480,7 @@ struct ReadyRootView: View {
 
     var body: some View {
         if let tour = demoTour.root {
-            AppRootView(root: tour)
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    DemoTourBanner { demoTour.exit() }
-                }
+            DemoTourFrame(exit: { demoTour.exit() }, content: { AppRootView(root: tour) })
                 // The tour's view settings (the Inbox's folds) live in its own suite, cleared with it.
                 .defaultAppStorage(UserDefaults(suiteName: AppRoot.tourDefaultsSuite) ?? .standard)
         } else {
@@ -505,6 +507,20 @@ struct ReadyRootView: View {
         guard !root.isDemo else { return nil }
         return { [root, demoTour] in
             Task { await demoTour.start(over: root) }
+        }
+    }
+}
+
+/// The demo tour's banner stacked above its tabs (#3353). A `safeAreaInset` would not do: a pushed screen's navigation
+/// bar ignores an inset laid over the `TabView`, so it drew over the banner and the banner took the back button's taps.
+struct DemoTourFrame<Content: View>: View {
+    let exit: () -> Void
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            DemoTourBanner(exit: exit)
+            content
         }
     }
 }

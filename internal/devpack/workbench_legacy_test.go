@@ -158,9 +158,10 @@ func assertLegacyHooksReplaced(t *testing.T, folder string, rep WorkbenchInstall
 		t.Fatalf("PROJ-04: the owner's \"model\" changed: %#v → %#v", before["model"], after["model"])
 	}
 	// The owner's allow rules stay, in order; the install appends exactly
-	// its cleanup rule (PROJ-04, session cleanup §10).
+	// its cleanup rule (PROJ-04, session cleanup §10) and its browser rule
+	// (agent browser §12).
 	beforePerms := before["permissions"].(map[string]any)
-	wantAllow := append(append([]any{}, beforePerms["allow"].([]any)...), cleanupAllowRule(legacyBin))
+	wantAllow := append(append([]any{}, beforePerms["allow"].([]any)...), cleanupAllowRule(legacyBin), browserAllowRule(legacyBin))
 	wantPerms := map[string]any{"allow": wantAllow}
 	if !reflect.DeepEqual(after["permissions"], wantPerms) {
 		t.Fatalf("PROJ-04: the owner's \"permissions\" changed: %#v → %#v", before["permissions"], after["permissions"])
@@ -493,8 +494,8 @@ func TestInstallWorkbench_LegacyFolderWithoutClaudeNamesBothCommands(t *testing.
 	f.missing = true
 
 	rep, err := InstallWorkbench(context.Background(), legacyOpts(folder, f))
-	if !errors.Is(err, ErrClaudeNotFound) {
-		t.Fatalf("expected ErrClaudeNotFound, got %v", err)
+	if !errors.Is(err, ErrCLINotFound) {
+		t.Fatalf("expected ErrCLINotFound, got %v", err)
 	}
 	if !strings.Contains(err.Error(), "claude mcp remove --scope local watchtower-project") {
 		t.Fatalf("the error must name the manual removal: %v", err)
@@ -572,7 +573,7 @@ func TestInstallWorkbench_UnreadableHooksWithoutClaudeNameTheLegacyRemoval(t *te
 	writeTestFile(t, settingsFile(folder), `{"hooks": [`)
 
 	_, err := InstallWorkbench(context.Background(), legacyOpts(folder, f))
-	if !errors.Is(err, ErrClaudeNotFound) || !errors.Is(err, ErrMalformedSettings) {
+	if !errors.Is(err, ErrCLINotFound) || !errors.Is(err, ErrMalformedSettings) {
 		t.Fatalf("expected both failures, got %v", err)
 	}
 	if !strings.Contains(err.Error(), "claude mcp remove --scope local watchtower-project") {

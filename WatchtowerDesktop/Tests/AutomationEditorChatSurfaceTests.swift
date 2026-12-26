@@ -108,6 +108,15 @@ final class AutomationEditorChatSurfaceTests: XCTestCase {
         XCTAssertTrue(done)
         XCTAssertEqual(mock.toolModes, [nil])
         XCTAssertFalse(spec.systemPrompt().contains("=== AGENT ACTIONS ==="))
+        XCTAssertTrue(spec.systemPrompt().contains("Tell the owner it needs Claude, Codex, OpenCode or GitHub Copilot."))
+        XCTAssertEqual(AutomationEditorChatSurface.unavailableHelp(), "Needs Claude, Codex, OpenCode or GitHub Copilot")
+    }
+
+    /// GitHub Copilot is a CLI child: the editor chat has its tools there.
+    func testCopilotHasTheEditorsTools() async throws {
+        let spec = try await spec(try makeAutomation(), provider: "copilot")
+        XCTAssertEqual(spec.toolAccess, .actions(surface: AutomationEditorChatSurface.surface))
+        XCTAssertTrue(InboxTuningChatSurface.toolsAvailable(provider: "copilot"))
     }
 
     func testNewSpecHasNoAutomationContext() async throws {
@@ -341,7 +350,7 @@ final class AutomationEditorChatSurfaceTests: XCTestCase {
     }
 
     func testRulesTellTheModelNotToProposeSave() {
-        let rules = AutomationEditorChatSurface.rulesBlock(context: "ctx", tools: true)
+        let rules = AutomationEditorChatSurface.rulesBlock(context: "ctx", tools: true, toolProviders: "")
         XCTAssertTrue(rules.contains("Do not call `save_automation` here"), rules)
         XCTAssertTrue(rules.contains("**Save and Turn On**"), rules)
     }

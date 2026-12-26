@@ -60,8 +60,9 @@ func init() {
 		Use:   "install",
 		Short: "Set up the workspace and the hub, and start the daemon as a service",
 		Long: `Creates the workspace (the headless profile: only the core features on),
-turns the phone hub on, writes the service unit and starts it. Idempotent:
-an unchanged unit is not rewritten or restarted.`,
+turns the phone hub on, writes the service unit and starts it. Safe to run
+again: an unchanged unit is not rewritten, and on Linux a running service is
+restarted, so a binary replaced in place runs.`,
 		Args: cobra.NoArgs,
 		RunE: runServiceInstall,
 	}
@@ -121,6 +122,13 @@ func newServiceInstaller(cmd *cobra.Command, asJSON bool) (service.Installer, er
 }
 
 func runServiceInstall(cmd *cobra.Command, _ []string) error {
+	return installService(cmd, true)
+}
+
+// installService is `service install`; pairHint ends it with the
+// "Next: watchtower hub pair" line, which `aoh link` leaves out because it
+// pairs the phone itself.
+func installService(cmd *cobra.Command, pairHint bool) error {
 	if err := refuseUnderAgent(serviceInstallVerb); err != nil {
 		return err
 	}
@@ -155,7 +163,7 @@ func runServiceInstall(cmd *cobra.Command, _ []string) error {
 	if err := printServiceStatus(cmd, asJSON, st); err != nil {
 		return err
 	}
-	if !asJSON {
+	if pairHint && !asJSON {
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), "Next: watchtower hub pair")
 	}
 	return err

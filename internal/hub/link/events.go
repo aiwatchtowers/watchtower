@@ -39,6 +39,11 @@ type PairEvent struct {
 	MovesToRelay bool
 	// TypingRequested (sas): the phone's hello asks to type into sessions.
 	TypingRequested bool
+	// Grants (sas) is what the phone may do unless the owner changes it
+	// before Link, LinkedBefore whether the hub has a row for the phone:
+	// its stored grants, or a new phone's chat alone (startGrantsTx).
+	Grants       PhoneGrants
+	LinkedBefore bool
 	// Nonce is the link code the event is about: the code issued (qr,
 	// waiting) or the one the phone's hello came in under (sas, linked,
 	// refused). Token is the pairing stream that asked for that code (qr and

@@ -31,7 +31,7 @@ final class ChatRoutingPhoneTests: XCTestCase {
             {"preferred_provider":"claude","enabled":true,"revision":"r","providers":[{"provider":"claude","state":"available"}]}
             """.utf8))
         return ChatList.Routing(providers: [
-            .init(id: "claude", displayName: "Claude", reservePeer: "codex", images: true, pdfs: true, readFolder: true, claudeAITools: true),
+            .init(id: "claude", displayName: "Claude", reservePeer: "codex", images: true, pdfs: true, readFolder: true, assistantConnectors: true),
             .init(id: "codex", displayName: "Codex", reservePeer: "claude", images: true, readFolder: true)
         ], status: status)
     }

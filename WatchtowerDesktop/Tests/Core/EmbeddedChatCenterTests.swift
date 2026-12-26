@@ -101,6 +101,20 @@ final class EmbeddedChatCenterTests: XCTestCase {
         XCTAssertNotNil(center.loaded(recent.key), "hidden for less than the TTL")
     }
 
+    /// Unsent pills live in the tray's memory only: a hidden engine holding files outlives the TTL; once they go,
+    /// the next sweep releases it (#3001).
+    func testSweepKeepsAnEngineHoldingFiles() throws {
+        let spec = try trackSpec()
+        let tray = HeldFilesTray()
+        center.engine(for: spec).attachmentTray = tray
+        clock.advance(301)
+        center.sweep()
+        XCTAssertNotNil(center.loaded(spec.key), "the pills stay")
+        tray.sendableIDs = []
+        center.sweep()
+        XCTAssertNil(center.loaded(spec.key))
+    }
+
     func testTwoViewsShowingOneEngineKeepItUntilBothHide() throws {
         let spec = try trackSpec()
         _ = center.engine(for: spec)
@@ -227,4 +241,13 @@ final class EmbeddedChatCenterSpecTests: XCTestCase {
         center.sweep(now: Date().addingTimeInterval(3600))
         XCTAssertNotNil(center.loaded(key), "its follow-up still has to reach the assistant")
     }
+}
+
+/// A tray holding one attached file.
+@MainActor
+private final class HeldFilesTray: EmbeddedAttachmentTray {
+    var sendableIDs: [Int64] = [7]
+    var isBusy = false
+    func turnStarted(_ sent: [Int64]) {}
+    func filesExpired(_ sent: [Int64]) {}
 }

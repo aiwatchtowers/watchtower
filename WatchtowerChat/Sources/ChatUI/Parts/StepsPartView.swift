@@ -24,29 +24,53 @@ struct StepsPartView: View {
     var body: some View {
         let actions = context.settledActions
         if !payload.steps.isEmpty || !actions.isEmpty {
-            let open = expanded ?? Self.startsExpanded(running: running, actions: actions.map(\.action))
-            DisclosureGroup(isExpanded: Binding(get: { open }, set: { expanded = $0 })) {
-                VStack(alignment: .leading, spacing: Spacing.small) {
-                    ForEach(Array((running ? payload.steps.reversed() : payload.steps).enumerated()), id: \.offset) { _, step in
-                        if let line = style.stepLine(Self.line(step), turnRunning: running) {
-                            line
-                        } else {
-                            StepLine(step: step, turnRunning: running)
-                        }
-                    }
-                    ForEach(actions) { settled in
-                        ActionRow(action: settled.action, services: context.actions.approvals,
-                                  fallbackTitle: settled.fallbackTitle)
-                    }
+            if context.actions.showsStepsInFull {
+                lines(actions)
+            } else {
+                let open = expanded ?? Self.startsExpanded(running: running, actions: actions.map(\.action))
+                DisclosureGroup(isExpanded: Binding(get: { open }, set: { expanded = $0 })) {
+                    lines(actions).padding(.top, Spacing.small)
+                } label: {
+                    Text(Self.header(count: payload.steps.count, actions: actions.count, running: running, steps: payload.steps))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                .padding(.top, Spacing.small)
-                .modifier(LeadingWhenStyled(styled: payload.steps.first.flatMap { style.stepLine(Self.line($0), turnRunning: running) } != nil))
-            } label: {
-                Text(Self.header(count: payload.steps.count, actions: actions.count, running: running, steps: payload.steps))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                .accessibilityIdentifier("chat.steps")
             }
-            .accessibilityIdentifier("chat.steps")
+        }
+    }
+
+    private func lines(_ actions: [ChatFeedLayout.SettledAction]) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            let newestFirst = running && !context.actions.showsStepsInFull
+            ForEach(Array((newestFirst ? indexedSteps.reversed() : indexedSteps).enumerated()), id: \.offset) { _, indexed in
+                if let helper = helper(ofStep: indexed.offset), let openHelper = context.actions.openHelper {
+                    HelperStepButton(open: { openHelper(helper.id) }, line: { line(indexed.element) })
+                } else {
+                    line(indexed.element)
+                }
+            }
+            ForEach(actions) { settled in
+                ActionRow(action: settled.action, services: context.actions.approvals,
+                          fallbackTitle: settled.fallbackTitle)
+            }
+        }
+        .modifier(LeadingWhenStyled(styled: payload.steps.first.flatMap { style.stepLine(Self.line($0), turnRunning: running) } != nil))
+    }
+
+    /// The steps with their place in the message, which is what a helper names (`ChatFeed.Helper.step`).
+    private var indexedSteps: [(offset: Int, element: ChatStepsPayload.Step)] { Array(payload.steps.enumerated()) }
+
+    private func helper(ofStep index: Int) -> ChatFeed.Helper? {
+        context.message.helpers.first { $0.step == index }
+    }
+
+    @ViewBuilder
+    private func line(_ step: ChatStepsPayload.Step) -> some View {
+        if let line = style.stepLine(Self.line(step), turnRunning: running) {
+            line
+        } else {
+            StepLine(step: step, turnRunning: running)
         }
     }
 
@@ -69,6 +93,27 @@ struct StepsPartView: View {
     /// Open while the turn runs (CHAT-02), and on a final reply one of whose folded actions failed (goal 6).
     static func startsExpanded(running: Bool, actions: [ChatAgentAction]) -> Bool {
         running || actions.contains { ActionRow.startsExpanded($0, proposal: BuiltinCallProposal(action: $0)) }
+    }
+}
+
+/// A step that started a helper: a click opens the helper's feed.
+private struct HelperStepButton<Line: View>: View {
+    let open: () -> Void
+    @ViewBuilder let line: () -> Line
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: Spacing.compact) {
+                line()
+                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        // The step line is the control: no plate.
+        .buttonStyle(.plain)
+        .help("Open this helper’s work")
+        .accessibilityHint("Opens this helper’s work")
+        .accessibilityIdentifier("chat.step.helper")
     }
 }
 

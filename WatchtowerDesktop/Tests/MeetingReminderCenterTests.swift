@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import UserNotifications
 import XCTest
 @testable import WatchtowerDesktop
 import WatchtowerCore
@@ -41,6 +42,12 @@ private final class ReminderFakeNotifier: MeetingReminderNotifying, @unchecked S
 
     private(set) var reminders: [ReminderCall] = []
     private(set) var stops: [(eventID: String, title: String, dedupKey: String)] = []
+    /// What went to the phone only: (kind, request identifier).
+    private(set) var emitted: [(kind: NotificationKind, key: String)] = []
+
+    func emitOnly(kind: NotificationKind, request: UNNotificationRequest) {
+        emitted.append((kind, request.identifier))
+    }
 
     func sendMeetingReminderNotification(eventID: String, title: String, body: String, conferenceURL: String, dedupKey: String) {
         reminders.append(ReminderCall(
@@ -55,7 +62,7 @@ private final class ReminderFakeNotifier: MeetingReminderNotifying, @unchecked S
 }
 
 private final class ReminderFakeTranscriptNotifier: MeetingTranscriptNotifying, @unchecked Sendable {
-    func sendTranscriptReadyNotification(title: String) {}
+    func sendTranscriptReadyNotification(title: String, transcriptID: Int64) {}
     func sendTranscriptFailedNotification(reason: String) {}
     func sendVoicesToLabelNotification(title: String, count: Int, transcriptID: Int64) {}
     func sendCallAudioSilentNotification() {}
@@ -362,7 +369,7 @@ final class MeetingReminderCenterTests: XCTestCase {
             dbPool: pool,
             recorderCenter: makeRecorderCenter(recorder: ReminderFakeRecorder(), defaults: try isolatedDefaults()),
             notifier: notifier,
-            defaults: try isolatedDefaults()
+            routes: TestNotificationRoutes().store
         ) { base }
 
         center.poll()
@@ -385,7 +392,7 @@ final class MeetingReminderCenterTests: XCTestCase {
             dbPool: pool,
             recorderCenter: makeRecorderCenter(recorder: ReminderFakeRecorder(), defaults: try isolatedDefaults()),
             notifier: ReminderFakeNotifier(),
-            defaults: try isolatedDefaults()
+            routes: TestNotificationRoutes().store
         ) { base }
 
         center.poll()
@@ -397,24 +404,28 @@ final class MeetingReminderCenterTests: XCTestCase {
         XCTAssertNil(center.bannerEvent, "a dismissed banner stays dismissed for this event")
     }
 
-    func testPollTogglesOffSuppressPushButKeepBanner() throws {
+    func testRouteOffConsumesPushButKeepsBannerAndEmits() throws {
         let pool = try makePool()
         let base = Date()
         try insertEvent(pool, event: makeEvent(id: "evt", start: base.addingTimeInterval(3 * 60)))
 
         let notifier = ReminderFakeNotifier()
-        let defaults = try isolatedDefaults()
-        defaults.set(false, forKey: MeetingReminderCenter.remindersEnabledKey)
+        let routes = TestNotificationRoutes(routes: [.meetingReminder: NotificationRoute(mac: false, phone: true)])
         let center = MeetingReminderCenter(
             dbPool: pool,
             recorderCenter: makeRecorderCenter(recorder: ReminderFakeRecorder(), defaults: try isolatedDefaults()),
             notifier: notifier,
-            defaults: defaults
+            routes: routes.store
         ) { base }
 
         center.poll()
-        XCTAssertTrue(notifier.reminders.isEmpty, "the toggle gates the push")
-        XCTAssertEqual(center.bannerEvent?.id, "evt", "the in-app banner needs no toggle")
+        XCTAssertTrue(notifier.reminders.isEmpty, "the Mac route gates the push")
+        XCTAssertEqual(center.bannerEvent?.id, "evt", "the in-app banner needs no route")
+        XCTAssertEqual(notifier.emitted.map(\.kind), [.meetingReminder], "the phone still gets it")
+
+        routes.route(.meetingReminder, mac: true, phone: true)
+        center.poll()
+        XCTAssertTrue(notifier.reminders.isEmpty, "a refused reminder is consumed, never replayed")
     }
 
     func testStopPushFiresForOverdueEventLinkedRecordingAndRepeats() async throws {
@@ -439,7 +450,7 @@ final class MeetingReminderCenterTests: XCTestCase {
             dbPool: pool,
             recorderCenter: recorderCenter,
             notifier: notifier,
-            defaults: try isolatedDefaults()
+            routes: TestNotificationRoutes().store
         ) { now }
 
         center.poll()
@@ -452,24 +463,59 @@ final class MeetingReminderCenterTests: XCTestCase {
         XCTAssertEqual(notifier.stops.count, 2, "re-fires in the next 10-minute window")
     }
 
-    func testQuietHoursSuppressPushButKeepBanner() throws {
+    func testPauseHoldsPushKeepsBannerAndEmitsOnceKeyed() throws {
         let pool = try makePool()
         let base = Date()
         try insertEvent(pool, event: makeEvent(id: "evt", start: base.addingTimeInterval(3 * 60)))
 
         let notifier = ReminderFakeNotifier()
-        let defaults = try isolatedDefaults()
-        defaults.set(true, forKey: "quietHoursEnabled")
+        var paused = NotificationSettingsSnapshot.defaults
+        paused.pausedMac = true
+        let routes = TestNotificationRoutes(settings: paused)
         let center = MeetingReminderCenter(
             dbPool: pool,
             recorderCenter: makeRecorderCenter(recorder: ReminderFakeRecorder(), defaults: try isolatedDefaults()),
             notifier: notifier,
-            defaults: defaults
+            routes: routes.store
         ) { base }
 
         center.poll()
-        XCTAssertTrue(notifier.reminders.isEmpty, "quiet hours gate the pre-meeting push")
-        XCTAssertEqual(center.bannerEvent?.id, "evt", "the in-app banner ignores quiet hours")
+        center.poll()
+        XCTAssertTrue(notifier.reminders.isEmpty, "a pause holds the pre-meeting push")
+        XCTAssertEqual(center.bannerEvent?.id, "evt", "the in-app banner ignores the pause")
+        XCTAssertEqual(Set(notifier.emitted.map(\.key)).count, 1, "every emit of the held reminder has one key")
+
+        routes.pauseMac(false)
+        center.poll()
+        XCTAssertEqual(notifier.reminders.count, 1, "the held reminder is posted once the pause ends")
+        let posted = try XCTUnwrap(notifier.reminders.first)
+        XCTAssertEqual(
+            notifier.emitted.first?.key,
+            NotificationService.meetingReminderRequest(
+                eventID: posted.eventID, title: posted.title, body: posted.body,
+                conferenceURL: posted.conferenceURL, dedupKey: posted.dedupKey).identifier,
+            "the post repeats the emitted key")
+    }
+
+    func testReminderMinutesFromSettings() throws {
+        let pool = try makePool()
+        let base = Self.wholeSecondNow()
+        try insertEvent(pool, event: makeEvent(id: "evt", start: base.addingTimeInterval(9 * 60)))
+
+        let notifier = ReminderFakeNotifier()
+        var settings = NotificationSettingsSnapshot.defaults
+        settings.reminderMinutes = 10
+        let center = MeetingReminderCenter(
+            dbPool: pool,
+            recorderCenter: makeRecorderCenter(recorder: ReminderFakeRecorder(), defaults: try isolatedDefaults()),
+            notifier: notifier,
+            routes: TestNotificationRoutes(settings: settings).store
+        ) { base }
+
+        XCTAssertEqual(center.reminderMinutes, 10)
+        center.poll()
+        XCTAssertEqual(notifier.reminders.map(\.eventID), ["evt"], "9 minutes out is inside a 10-minute window")
+        XCTAssertEqual(center.bannerEvent?.id, "evt", "the banner uses the same minutes")
     }
 
     func testBannerReappearsAfterDismissWhenRescheduled() throws {
@@ -484,7 +530,7 @@ final class MeetingReminderCenterTests: XCTestCase {
             dbPool: pool,
             recorderCenter: makeRecorderCenter(recorder: ReminderFakeRecorder(), defaults: try isolatedDefaults()),
             notifier: ReminderFakeNotifier(),
-            defaults: try isolatedDefaults()
+            routes: TestNotificationRoutes().store
         ) { base }
         center.poll()
         center.dismissBanner(try XCTUnwrap(center.bannerEvent))
@@ -513,7 +559,7 @@ final class MeetingReminderCenterTests: XCTestCase {
             dbPool: pool,
             recorderCenter: makeRecorderCenter(recorder: ReminderFakeRecorder(), defaults: try isolatedDefaults()),
             notifier: notifier,
-            defaults: try isolatedDefaults()
+            routes: TestNotificationRoutes().store
         ) { base }
         center.poll()
         XCTAssertTrue(notifier.reminders.first?.body.hasPrefix("Starts in 3 min") ?? false,
@@ -522,7 +568,7 @@ final class MeetingReminderCenterTests: XCTestCase {
 
     // MARK: - Stop push is ALWAYS ON (owner decision)
 
-    func testStopPushFiresWithRemindersToggleOffAndZeroMinutes() async throws {
+    func testStopPushFiresWithRoutesOffQuietAndZeroMinutes() async throws {
         // Owner decision: the stop-recording safety push ignores both the
         // "Meeting reminders" toggle and the minutes stepper ("Off"). It is
         // silenced only by quiet hours + the OS permission.
@@ -539,24 +585,26 @@ final class MeetingReminderCenterTests: XCTestCase {
         }
 
         let notifier = ReminderFakeNotifier()
-        let defaults = try isolatedDefaults()
-        defaults.set(false, forKey: MeetingReminderCenter.remindersEnabledKey)
-        defaults.set(0, forKey: MeetingReminderCenter.reminderMinutesKey)
+        var settings = TestNotificationRoutes.quiet(covering: base)
+        settings.reminderMinutes = 0
+        let off = NotificationRoute(mac: false, phone: false)
+        let routes = TestNotificationRoutes(
+            settings: settings, routes: [.meetingReminder: off, .meetingStillRecording: off])
         let center = MeetingReminderCenter(
             dbPool: pool,
             recorderCenter: recorderCenter,
             notifier: notifier,
-            defaults: defaults
+            routes: routes.store
         ) { base }
 
         center.poll()
         XCTAssertEqual(notifier.stops.count, 1,
-                       "the stop push fires despite toggle off and minutes = 0")
+                       "the stop push is locked: it fires despite its route, quiet hours and minutes = 0")
         XCTAssertTrue(notifier.reminders.isEmpty, "no pre-meeting push with minutes = 0")
         XCTAssertNil(center.bannerEvent, "no banner with minutes = 0")
     }
 
-    func testStopPushSuppressedDuringQuietHours() async throws {
+    func testStopPushHeldWhilePausedAndEmitted() async throws {
         let pool = try makePool()
         let base = Date()
         try insertEvent(pool, event: makeEvent(id: "evt-stop", title: "Retro",
@@ -570,17 +618,23 @@ final class MeetingReminderCenterTests: XCTestCase {
         }
 
         let notifier = ReminderFakeNotifier()
-        let defaults = try isolatedDefaults()
-        defaults.set(true, forKey: "quietHoursEnabled")
+        var paused = NotificationSettingsSnapshot.defaults
+        paused.pausedMac = true
+        let routes = TestNotificationRoutes(settings: paused)
         let center = MeetingReminderCenter(
             dbPool: pool,
             recorderCenter: recorderCenter,
             notifier: notifier,
-            defaults: defaults
+            routes: routes.store
         ) { base }
 
         center.poll()
-        XCTAssertTrue(notifier.stops.isEmpty, "quiet hours silence the stop push")
+        XCTAssertTrue(notifier.stops.isEmpty, "a pause silences the stop push on the Mac")
+        XCTAssertEqual(notifier.emitted.map(\.kind), [.meetingStillRecording], "the phone still gets it")
+
+        routes.pauseMac(false)
+        center.poll()
+        XCTAssertEqual(notifier.stops.count, 1, "held, it is posted once the pause ends")
     }
 
     func testStopPushCleanNoOpWhenEventRowDeleted() async throws {
@@ -601,7 +655,7 @@ final class MeetingReminderCenterTests: XCTestCase {
             dbPool: pool,
             recorderCenter: recorderCenter,
             notifier: notifier,
-            defaults: try isolatedDefaults()
+            routes: TestNotificationRoutes().store
         ) { base }
 
         center.poll()
@@ -623,7 +677,7 @@ final class MeetingReminderCenterTests: XCTestCase {
             dbPool: pool,
             recorderCenter: recorderCenter,
             notifier: notifier,
-            defaults: try isolatedDefaults()
+            routes: TestNotificationRoutes().store
         ) { base }
 
         center.poll()

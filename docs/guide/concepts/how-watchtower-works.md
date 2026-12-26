@@ -1,14 +1,16 @@
 # How Watchtower works
 
+Watchtower is an IAE, an *Integrated Agent Environment*: communication, knowledge and work in one environment. The [welcome tour](../features/welcome-tour.md) shows how the parts fit.
+
 Watchtower copies your work into a database on your Mac, then a background sync turns it into summaries, plans and an inbox. Most of what you see is not made when you open a tab. It is prepared on a schedule, which is why a new tab can be empty.
 
 ## The three layers
 
 1. **Sources** are the accounts you connect: Slack, Google, mail, calendars, Jira. See [Sources and accounts](sources-and-accounts.md).
-2. **A local database** holds a copy of what the sources return, on your Mac only. The app and the command-line tool both read it.
+2. **A local database** holds a copy of what the sources return, on your Mac (and on an [always-on host](../start/always-on-host.md), if you link one). The app and the command-line tool both read it.
 3. **Pipelines** are AI and mechanical jobs that read the database and write results back: digests, tracks, briefings and so on. Tabs show those results.
 
-The AI runs through the Claude Code or Codex command-line tool (or a local server); see [AI providers, models and cost](ai-providers-and-cost.md).
+The AI runs through the Claude Code, Codex, OpenCode or GitHub Copilot command-line tool (or a local server); see [AI providers, models and cost](ai-providers-and-cost.md).
 
 ## What one sync cycle does
 <!-- learn
@@ -63,7 +65,7 @@ Times are local. "Every cycle" means every 15 minutes by default.
 | Next-step suggestions | Every cycle, for targets with none or a stale one | Next Step Suggestions on |
 | Briefing, then day plan | Once a day, at or after 08:00 (**Time** on the [Morning brief](../features/automations-built-in.md) card), in one run; the plan's conflicts are re-checked every cycle after | Morning brief on; Watchtower knows who you are |
 | History backfill | After everything else, while a new source is loading | A newly connected source |
-| Image and link descriptions | Every cycle, before the search index, up to 2 minutes | Knowledge search on; images need Claude or Codex |
+| Image and link descriptions | Every cycle, before the search index, up to 2 minutes | Knowledge search on; images need Claude, Codex, OpenCode or GitHub Copilot |
 | Search index | Every cycle, in slices of up to 60 seconds | Knowledge search on (on by default) |
 | Agent analytics | Every cycle | A Workbench with agent analytics enabled |
 | Snoozed items coming back | Every cycle | Nothing |

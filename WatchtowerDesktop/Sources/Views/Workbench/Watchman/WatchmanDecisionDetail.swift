@@ -47,8 +47,8 @@ struct WatchmanDecisionDetail: View {
 
     private func state(_ item: WatchmanItem) -> String {
         if model.offersFeedback(item) { return WatchmanSessionCopy.new }
-        return item.feedback == "corrected" ? WatchmanSessionCopy.corrected
-            : item.feedback.isEmpty ? "" : WatchmanSessionCopy.okGiven
+        if model.isOKd(item) { return WatchmanSessionCopy.okGiven }
+        return item.feedback == "corrected" ? WatchmanSessionCopy.corrected : ""
     }
 
     private func pair(_ key: String, _ value: String) -> some View {
@@ -78,10 +78,8 @@ struct WatchmanFeedbackButtons: View {
             if model.offersFeedback(item) {
                 Button(WatchmanJournalCopy.ok) { Task { await model.ok(item) } }
                     .buttonStyle(.kitSecondary)
-                    .disabled(model.savingOK.contains(item.id))
                 Button(WatchmanJournalCopy.correct) { model.correct(item) }
                     .buttonStyle(.kitQuiet)
-                    .disabled(model.savingOK.contains(item.id))
             }
             if let inChat {
                 Button(WatchmanSessionCopy.inChat, action: inChat)

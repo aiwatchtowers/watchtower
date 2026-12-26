@@ -632,7 +632,7 @@ func TestEvaluateDraft_DryRunsAnUnconfirmedRecipe(t *testing.T) {
 		Backends: func() automations.Backends { return automations.Backends{Generator: f.gen, Registry: f.reg} },
 		Clock:    automationstest.NewFakeClock(draftNow),
 	}
-	res, err := EvaluateDraft(context.Background(), d, text, DraftTarget{Slug: "digest"})
+	res, err := EvaluateDraft(context.Background(), d, text, DraftTarget{Slug: "digest"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

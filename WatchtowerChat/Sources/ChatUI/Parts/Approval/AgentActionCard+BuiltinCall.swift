@@ -103,15 +103,16 @@ extension AgentActionCard {
         lines += fields(of: proposal, presentation: presentation).map { BuiltinLine(.field($0.label), $0.value) }
         if proposal.kind == .skill { lines.append(BuiltinLine(.warning, BuiltinCallProposal.skillWarning)) }
         if let cwd = proposal.cwdLine(home: home) { lines.append(BuiltinLine(.secondary, cwd)) }
+        if !settled, let askedBy = proposal.askedByLine { lines.append(BuiltinLine(.secondary, askedBy)) }
         if proposal.touchesCredentials {
             lines.append(BuiltinLine(.warning, BuiltinCallProposal.credentialsLine))
         } else if settled {
             return lines
         } else if proposal.isCompound {
             lines.append(BuiltinLine(.secondary, BuiltinCallProposal.compoundLine))
-        } else if proposal.alwaysLabel == nil, !proposal.reason.isEmpty {
+        } else if proposal.alwaysLabel == nil, !proposal.gateReason.isEmpty {
             // Why no Allow always: the gate's own words (a path outside the chat's folders).
-            lines.append(BuiltinLine(.secondary, proposal.reason))
+            lines.append(BuiltinLine(.secondary, proposal.gateReason))
         }
         return lines
     }

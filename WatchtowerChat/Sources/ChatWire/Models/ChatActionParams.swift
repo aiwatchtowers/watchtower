@@ -242,29 +242,35 @@ public enum ChatActionDecision: String, Codable, Hashable, Sendable {
 ///
 /// `always` (#2595) is a built-in call card's Allow always: with `approve`, the hub saves the rule the card offers with
 /// the approval. Nil (an absent key) is a plain answer; the hub refuses it on any other decision.
+///
+/// `answer` (#3215) is a `browser_grant` card's option and sites, with `approve`; the hub refuses it for any other tool
+/// and adds itself who answered. An older hub ignores it and refuses the bare approve, so the card stays.
 public struct ChatActionAnswerParams: Codable, Hashable, Sendable {
     public let actionID: Int64
     public let decision: ChatActionDecision
     public let argsSHA256: String
     public let always: Bool? // swiftlint:disable:this discouraged_optional_boolean
+    public let answer: BrowserCardAnswer?
 
     public init(
         actionID: Int64,
         decision: ChatActionDecision,
         argsSHA256: String,
-        always: Bool? = nil // swiftlint:disable:this discouraged_optional_boolean
+        always: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
+        answer: BrowserCardAnswer? = nil
     ) {
         self.actionID = actionID
         self.decision = decision
         self.argsSHA256 = argsSHA256
         self.always = always
+        self.answer = answer
     }
 
     enum CodingKeys: String, CodingKey {
         case actionID = "actionId"
         case decision
         case argsSHA256 = "argsSha256"
-        case always
+        case always, answer
     }
 }
 

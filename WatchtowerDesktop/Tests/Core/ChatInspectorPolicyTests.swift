@@ -7,16 +7,46 @@ import WatchtowerChatText
 final class ChatInspectorPolicyTests: XCTestCase {
     // MARK: - Inspector mode
 
-    func testInspectorShowsThePreferredOpenPanelAndFallsBack() {
-        XCTAssertEqual(ChatInspectorPolicy.visibleMode(preferred: .sources, artifactOpen: true, sourcesOpen: true),
-                       .sources)
-        XCTAssertEqual(ChatInspectorPolicy.visibleMode(preferred: .sources, artifactOpen: true, sourcesOpen: false),
-                       .artifacts, "closing Sources falls back to the still-open artifact")
-        XCTAssertEqual(ChatInspectorPolicy.visibleMode(preferred: .artifacts, artifactOpen: false, sourcesOpen: true),
-                       .sources)
-        XCTAssertNil(ChatInspectorPolicy.visibleMode(preferred: .artifacts, artifactOpen: false, sourcesOpen: false))
-        XCTAssertTrue(ChatInspectorPolicy.showsTabs(artifactOpen: true, sourcesOpen: true))
-        XCTAssertFalse(ChatInspectorPolicy.showsTabs(artifactOpen: false, sourcesOpen: true))
+    /// Open with nothing selected: the list; a tab that is not offered gives way to it.
+    func testAnOpenInspectorShowsItsTab() {
+        XCTAssertEqual(ChatInspectorPolicy.visibleMode(isOpen: true, preferred: .artifacts, offersBrowser: false), .artifacts)
+        XCTAssertEqual(ChatInspectorPolicy.visibleMode(isOpen: true, preferred: .sources, offersBrowser: false), .sources)
+        XCTAssertEqual(ChatInspectorPolicy.visibleMode(isOpen: true, preferred: .browser, offersBrowser: true), .browser)
+        XCTAssertEqual(ChatInspectorPolicy.visibleMode(isOpen: true, preferred: .browser, offersBrowser: false), .artifacts)
+        for mode in ChatInspectorMode.allCases {
+            XCTAssertNil(ChatInspectorPolicy.visibleMode(isOpen: false, preferred: mode, offersBrowser: true))
+        }
+    }
+
+    func testArtifactsAndSourcesAreAlwaysThere() {
+        XCTAssertEqual(ChatInspectorPolicy.modes(offersBrowser: false), [.artifacts, .sources])
+        XCTAssertEqual(ChatInspectorPolicy.modes(offersBrowser: true), [.artifacts, .sources, .browser])
+    }
+
+    /// The header button opens the list, and closes the panel only where the owner already sees the Artifacts tab.
+    func testTheHeaderButtonClosesOnlyTheArtifactsTab() {
+        XCTAssertTrue(ChatInspectorPolicy.headerButtonCloses(showing: .artifacts))
+        for mode in [ChatInspectorMode.sources, .browser, nil] {
+            XCTAssertFalse(ChatInspectorPolicy.headerButtonCloses(showing: mode))
+        }
+    }
+
+    /// Only the Chats tab has the right panel: a target's chat and the embedded ones have no Browser tab.
+    func testOnlyTheMainChatHasTheInspector() throws {
+        let views = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources")
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: views, includingPropertiesForKeys: nil))
+            .compactMap { $0 as? URL }
+            .filter { $0.pathExtension == "swift" }
+        func calling(_ name: String) throws -> [String] {
+            let callers = try files.filter { try String(contentsOf: $0, encoding: .utf8).contains("\(name)(") }
+            return callers.map(\.lastPathComponent).sorted()
+        }
+        XCTAssertEqual(try calling("ChatInspectorContent"), ["ChatInspectorContent.swift", "ChatView.swift"])
+        XCTAssertEqual(try calling("ChatExpandedInspector"), ["ChatView.swift"])
     }
 
     func testSelectionDedupesItsSources() {

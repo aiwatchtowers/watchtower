@@ -41,8 +41,9 @@ func (h SlackHomeTeam) DisplayName() string {
 // better witness: the legacy workspace singleton, seeded by the old single-team
 // sync, copied into account #1 by migration 00048 and frozen since (no code
 // writes workspace.id any more). It wins when present. Every other account —
-// and account #1 of a newer install, which has no workspace row — falls back
-// to the row's team_id, which sign-ins can no longer move to another team.
+// and account #1 of a newer install, whose workspace row (if any) has an
+// empty id — falls back to the row's team_id, which sign-ins can no longer
+// move to another team.
 func (db *DB) SlackAccountHomeTeam(acct SlackAccount) (SlackHomeTeam, error) {
 	if acct.ID == 1 {
 		ws, err := db.GetWorkspace()

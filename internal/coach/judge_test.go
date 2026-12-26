@@ -914,3 +914,37 @@ func TestJudge_RaceOneVerdictOneCut(t *testing.T) {
 	assert.Equal(t, "no_effect", proposal(t, d, id).Verdict)
 	assert.Len(t, openCuts(t, d, id), 1)
 }
+
+// A module user skill (Copilot's, C4) edited from the chat and accepted gets
+// the weekly cut on a no_effect verdict like a built-in one: the cut names
+// the module destination, carries today's text from ~/.copilot and stays
+// open until the owner's Accept.
+func TestJudge_CutOfModuleUserSkill(t *testing.T) {
+	t.Setenv("COPILOT_HOME", "")
+	d := openDBs(t)
+	wb, _ := d.workbench(t, "a", 1)
+	d.steadyRuns(t, "copilot", wb, 5, 5)
+	home := t.TempDir()
+	skill := filepath.Join(home, ".copilot", "skills", "review", "SKILL.md")
+	writeFile(t, skill, "Read the diff.\nKeep it short.\nCheck tests.\n")
+	id := propose(t, d, db.CoachProposal{Destination: "skill_user:copilot", Skill: "review", Origin: "chat",
+		Signal: agentreport.SignalRepeatRuns, BeforeText: "Read the diff.\n", AfterText: "Read the diff.\nKeep it short.\n"})
+	require.NoError(t, d.MarkCoachAccepted(id, "Read the diff.\nKeep it short.\n", "", "", db.CoachBaseline{Value: fl(5), N: 6}, judgeDecided))
+
+	j, c, err := judge(d.DB, d.al, home, judgeDecided.Add(15*24*time.Hour), nil)
+	require.NoError(t, err)
+	assert.Equal(t, 1, j)
+	require.Equal(t, 1, c)
+	assert.Equal(t, "no_effect", proposal(t, d, id).Verdict)
+	open, err := d.ListCoachProposals("open")
+	require.NoError(t, err)
+	require.Len(t, open, 1)
+	cut := open[0]
+	assert.Equal(t, "weekly", cut.Origin)
+	assert.Equal(t, "skill_user:copilot", cut.Destination)
+	assert.Equal(t, "review", cut.Skill)
+	assert.Equal(t, id, cut.RevertsID)
+	assert.Equal(t, "Read the diff.\nKeep it short.\nCheck tests.\n", cut.BeforeText, "today's text")
+	assert.Equal(t, "Read the diff.\nCheck tests.\n", cut.AfterText)
+	assert.Equal(t, "Read the diff.\nKeep it short.\nCheck tests.\n", readFile(t, skill), "a cut writes nothing")
+}

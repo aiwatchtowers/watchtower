@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent browser panel — layout mockup</title>
+<style>
+  :root { --bg:#f5f5f7; --pane:#ffffff; --line:#d9d9de; --muted:#6e6e73; --accent:#0a66d8; --warn:#b25e00; --ok:#1f8a3b; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:24px; background:#e9e9ee; font:13px -apple-system, "SF Pro Text", "Helvetica Neue", sans-serif; color:#1d1d1f; }
+  h1 { font-size:15px; margin:0 0 4px; }
+  p.note { margin:0 0 20px; color:var(--muted); max-width:900px; }
+  .state { margin-bottom:36px; }
+  .state > h2 { font-size:13px; margin:0 0 8px; color:var(--muted); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
+  .win { width:1180px; height:560px; display:flex; background:var(--bg); border:1px solid var(--line); border-radius:10px; overflow:hidden; box-shadow:0 6px 24px rgba(0,0,0,.08); }
+  .side { width:190px; border-right:1px solid var(--line); padding:12px 10px; background:#efeff3; }
+  .side .lbl { font-size:11px; color:var(--muted); margin:6px 0; }
+  .row { padding:6px 8px; border-radius:6px; margin-bottom:2px; display:flex; gap:6px; align-items:center; }
+  .row.sel { background:#dcdce3; }
+  .globe { font-size:11px; }
+  .term { flex:1; display:flex; flex-direction:column; min-width:0; }
+  .strip { height:34px; border-bottom:1px solid var(--line); display:flex; align-items:center; padding:0 12px; gap:10px; background:var(--pane); }
+  .strip b { font-weight:600; }
+  .chip { font-size:11px; padding:2px 7px; border-radius:10px; background:#eef3fd; color:var(--accent); }
+  .tty { flex:1; background:#1e1e22; color:#cfd2d6; font:12px Menlo, monospace; padding:12px; white-space:pre; overflow:hidden; }
+  .drawer { width:520px; border-left:1px solid var(--line); background:var(--pane); display:flex; flex-direction:column; }
+  .tabs { display:flex; gap:4px; padding:8px 10px 0; border-bottom:1px solid var(--line); }
+  .tab { padding:6px 10px; border-radius:6px 6px 0 0; color:var(--muted); }
+  .tab.on { background:var(--bg); color:#1d1d1f; font-weight:600; border:1px solid var(--line); border-bottom:none; }
+  .tab .dot { display:inline-block; width:6px; height:6px; border-radius:3px; background:#d33; margin-left:4px; vertical-align:middle; }
+  .bar { display:flex; align-items:center; gap:6px; padding:8px 10px; border-bottom:1px solid var(--line); }
+  .nav { width:24px; height:24px; border-radius:5px; display:flex; align-items:center; justify-content:center; color:var(--muted); border:1px solid var(--line); font-size:12px; }
+  .nav.off { opacity:.35; }
+  .url { flex:1; height:26px; border:1px solid var(--line); border-radius:6px; padding:4px 8px; color:#1d1d1f; background:#fafafa; white-space:nowrap; overflow:hidden; }
+  .url .host { font-weight:600; }
+  .url .path { color:var(--muted); }
+  .grant { font-size:11px; color:var(--muted); padding:0 10px 6px; }
+  .who { display:flex; align-items:center; gap:8px; padding:7px 10px; font-size:12px; border-bottom:1px solid var(--line); }
+  .who.agent { background:#eef3fd; color:var(--accent); }
+  .who.owner { background:#fff4e5; color:var(--warn); }
+  .who.signin { background:#fff4e5; color:var(--warn); }
+  .who .sp { flex:1; }
+  .btn { padding:3px 10px; border-radius:6px; border:1px solid var(--line); background:#fff; color:#1d1d1f; font-size:12px; }
+  .btn.pri { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .page { flex:1; position:relative; background:#fff; overflow:hidden; padding:18px 20px; }
+  .page h3 { margin:0 0 10px; font-size:18px; }
+  .ph { height:10px; background:#ececf0; border-radius:4px; margin:8px 0; }
+  .ph.s { width:60%; } .ph.m { width:80%; }
+  .tbl { margin-top:14px; border:1px solid #e3e3e8; border-radius:6px; }
+  .tbl div { display:flex; border-bottom:1px solid #eee; padding:6px 8px; gap:20px; }
+  .tbl div span { flex:1; height:8px; background:#efeff2; border-radius:3px; margin-top:3px; }
+  .cursor { position:absolute; left:250px; top:205px; width:22px; height:22px; border:2px solid var(--accent); border-radius:11px; background:rgba(10,102,216,.12); }
+  .cursor:after { content:"agent: click e12"; position:absolute; left:26px; top:2px; font-size:11px; color:var(--accent); white-space:nowrap; }
+  .form { max-width:280px; margin:40px auto 0; }
+  .form .f { height:30px; border:1px solid #cfcfd6; border-radius:6px; margin:10px 0; }
+  .form .b { height:30px; border-radius:6px; background:#2b2b2f; }
+  .settings { width:640px; background:var(--pane); border:1px solid var(--line); border-radius:10px; padding:16px 18px; }
+  .settings h4 { margin:0 0 10px; font-size:13px; }
+  .set { display:flex; align-items:flex-start; gap:12px; padding:10px 0; border-top:1px solid #eee; }
+  .set .t { flex:1; }
+  .set .d { color:var(--muted); font-size:12px; margin-top:2px; }
+  .sw { width:34px; height:20px; border-radius:10px; background:var(--ok); position:relative; }
+  .sw:after { content:""; position:absolute; right:2px; top:2px; width:16px; height:16px; border-radius:8px; background:#fff; }
+  .err { width:640px; background:#1e1e22; color:#cfd2d6; font:12px Menlo, monospace; padding:12px; border-radius:8px; white-space:pre-wrap; }
+  .idp { margin:10px; padding:10px 12px; border:1px solid #f0c98a; background:#fff8ec; border-radius:8px; font-size:12px; }
+  .idp .acts { margin-top:8px; display:flex; gap:6px; }
+  .blocked { max-width:360px; margin:60px auto 0; text-align:center; color:var(--muted); }
+  .blocked b { color:#1d1d1f; display:block; font-size:15px; margin-bottom:6px; }
+  .chat { flex:1; display:flex; flex-direction:column; padding:14px 16px; gap:10px; background:var(--pane); min-width:0; }
+  .msg { max-width:520px; padding:8px 10px; border-radius:8px; background:#f1f1f4; }
+  .msg.me { align-self:flex-end; background:#e4eefc; }
+  .card { max-width:520px; border:1px solid var(--line); border-radius:8px; padding:10px 12px; background:#fff; }
+  .card .h { font-weight:600; margin-bottom:4px; }
+  .card .d { color:var(--muted); font-size:12px; margin-bottom:8px; }
+  .card .opts { display:flex; flex-wrap:wrap; gap:6px; }
+  .seg { display:flex; gap:2px; padding:8px 10px; border-bottom:1px solid var(--line); }
+  .seg span { padding:3px 10px; border-radius:6px; color:var(--muted); }
+  .seg span.on { background:var(--bg); color:#1d1d1f; font-weight:600; border:1px solid var(--line); }
+</style>
+</head>
+<body>
+<h1>Agent browser in the session's right panel — layout mockup</h1>
+<p class="note">A layout to agree on before the spec. Neutral sample data only (example.com). The panel sits where the ask drawer opens beside a session's terminal; it belongs to that session and opens by itself when the agent opens the browser. Colours and spacing come from the design kit when built.</p>
+
+<div class="state">
+  <h2>1 · The agent works — the owner watches</h2>
+  <div class="win">
+    <div class="side">
+      <div class="lbl">SESSIONS</div>
+      <div class="row sel">● Fix invoice export <span class="globe">🌐</span></div>
+      <div class="row">○ Review PR 412</div>
+      <div class="row">○ Docs pass</div>
+    </div>
+    <div class="term">
+      <div class="strip"><b>Fix invoice export</b><span class="chip">🌐 browser</span></div>
+      <div class="tty">› watchtower browser open https://app.example.com/invoices
+  Invoices · app.example.com/invoices?month=11
+› watchtower browser read tables
+  table 1: 42 rows × 5 (first 10 shown, offset to page)
+› watchtower browser act e12 click   "Export CSV"
+  ok · page unchanged · download started</div>
+    </div>
+    <div class="drawer">
+      <div class="tabs"><div class="tab on">Browser</div><div class="tab">Asks</div></div>
+      <div class="bar">
+        <div class="nav off">‹</div><div class="nav off">›</div><div class="nav off">↻</div>
+        <div class="url"><span class="host">app.example.com</span><span class="path">/invoices?month=11</span></div>
+      </div>
+      <div class="grant">Allowed: example.com · cookies: saved logins</div>
+      <div class="who agent">● The agent is using the browser<span class="sp"></span><span class="btn">Take over</span><span class="btn">Stop</span></div>
+      <div class="page">
+        <h3>Invoices</h3>
+        <div class="ph m"></div><div class="ph s"></div>
+        <div class="tbl"><div><span></span><span></span><span></span></div><div><span></span><span></span><span></span></div><div><span></span><span></span><span></span></div><div><span></span><span></span><span></span></div></div>
+        <div class="cursor"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="state">
+  <h2>2 · The owner took over — the agent waits</h2>
+  <div class="win">
+    <div class="side">
+      <div class="lbl">SESSIONS</div>
+      <div class="row sel">● Fix invoice export <span class="globe">🌐</span></div>
+      <div class="row">○ Review PR 412</div>
+    </div>
+    <div class="term">
+      <div class="strip"><b>Fix invoice export</b><span class="chip">🌐 browser · you</span></div>
+      <div class="tty">› watchtower browser act e14 click
+  waiting: the owner is using the browser…</div>
+    </div>
+    <div class="drawer">
+      <div class="tabs"><div class="tab on">Browser</div><div class="tab">Asks</div></div>
+      <div class="bar">
+        <div class="nav">‹</div><div class="nav">›</div><div class="nav">↻</div>
+        <div class="url"><span class="host">app.example.com</span><span class="path">/invoices/1187</span></div>
+      </div>
+      <div class="grant">Allowed: example.com · a link outside it stays blank</div>
+      <div class="who owner">✋ You are using the browser · the agent waits<span class="sp"></span><span class="btn pri">Give back to agent</span></div>
+      <div class="page">
+        <h3>Invoice 1187</h3>
+        <div class="ph m"></div><div class="ph m"></div><div class="ph s"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="state">
+  <h2>3 · Sign-in asked by the agent (replaces the separate window)</h2>
+  <div class="win">
+    <div class="side">
+      <div class="lbl">SESSIONS</div>
+      <div class="row sel">● Fix invoice export <span class="globe">🌐</span></div>
+    </div>
+    <div class="term">
+      <div class="strip"><b>Fix invoice export</b><span class="chip">🌐 sign-in</span></div>
+      <div class="tty">› watchtower browser login example.com
+  waits for the owner, ask #N</div>
+    </div>
+    <div class="drawer">
+      <div class="tabs"><div class="tab on">Browser</div><div class="tab">Asks <span class="dot"></span></div></div>
+      <div class="bar">
+        <div class="nav">‹</div><div class="nav">›</div><div class="nav">↻</div>
+        <div class="url"><span class="host">login.example.com</span><span class="path">/signin</span></div>
+      </div>
+      <div class="grant">Allowed: example.com</div>
+      <div class="who signin">🔑 Sign in to example.com, then press Done<span class="sp"></span><span class="btn">Cancel</span><span class="btn pri">Done</span></div>
+      <div class="page">
+        <div class="form"><div class="f"></div><div class="f"></div><div class="b"></div></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="state">
+  <h2>4 · Workbench settings — the toggle (on by default)</h2>
+  <div class="settings">
+    <h4>Agent</h4>
+    <div class="set"><div class="t">Agent browser<div class="d">Sessions in this workbench can open sites you allow, in a browser panel beside the session. Takes effect at once: off closes this workbench's open browsers and the agent's commands answer "the agent browser is off".</div></div><div class="sw"></div></div>
+  </div>
+</div>
+
+<div class="state">
+  <h2>5 · The agent calls the browser while Watchtower is closed</h2>
+  <div class="err">› watchtower browser open https://app.example.com/invoices "check the invoice export"
+  error: the agent browser runs inside the Watchtower app. Open Watchtower and try again.</div>
+</div>
+<div class="state">
+  <h2>6 · The panel is closed while the agent browses</h2>
+  <div class="win">
+    <div class="side">
+      <div class="lbl">SESSIONS</div>
+      <div class="row sel">● Fix invoice export <span class="globe">🌐</span></div>
+      <div class="row">○ Review PR 412</div>
+    </div>
+    <div class="term" style="flex:1">
+      <div class="strip"><b>Fix invoice export</b><span class="chip">🌐 browser · app.example.com — open</span></div>
+      <div class="tty">› watchtower browser read outline
+  Invoices — 14 items
+› watchtower browser act e7 click   "November"</div>
+    </div>
+  </div>
+  <p class="note">The page keeps running while the panel is closed, the window is minimised or Watchtower is in the background. The chip on the session opens the panel on the same page.</p>
+</div>
+
+<div class="state">
+  <h2>7 · Sign-in goes to another domain (company SSO) — the owner allows it from the panel</h2>
+  <div class="win">
+    <div class="side"><div class="lbl">SESSIONS</div><div class="row sel">● Fix invoice export <span class="globe">🌐</span></div></div>
+    <div class="term"><div class="strip"><b>Fix invoice export</b><span class="chip">🌐 sign-in</span></div>
+      <div class="tty">› watchtower browser login app.example.com
+  waits for the owner, ask #N</div></div>
+    <div class="drawer">
+      <div class="tabs"><div class="tab on">Browser</div><div class="tab">Asks</div></div>
+      <div class="bar"><div class="nav">‹</div><div class="nav">›</div><div class="nav">↻</div><div class="url"><span class="host">app.example.com</span><span class="path">/signin</span></div></div>
+      <div class="grant">Allowed: app.example.com</div>
+      <div class="who signin">🔑 Sign in to app.example.com, then press Done<span class="sp"></span><span class="btn">Cancel</span><span class="btn pri">Done</span></div>
+      <div class="idp">app.example.com sends the sign-in to <b>sso.example.net</b>, which this browser is not allowed to open.
+        <div class="acts"><span class="btn pri">Allow sso.example.net for sign-in</span><span class="btn">Not now</span></div></div>
+      <div class="page"><div class="form"><div class="f"></div><div class="b"></div></div></div>
+    </div>
+  </div>
+  <p class="note">Shown only when your own click or typed address started the move; a page that redirects by itself is only blocked. The sign-in host opens only while you drive; the agent never gets it. A site the agent opens by itself outside the grant is never offered here: the agent asks with browser_request.</p>
+</div>
+
+<div class="state">
+  <h2>8 · A page outside the grant (agent's navigation)</h2>
+  <div class="win" style="height:300px">
+    <div class="drawer" style="width:100%;border-left:none">
+      <div class="bar"><div class="nav">‹</div><div class="nav off">›</div><div class="nav">↻</div><div class="url"><span class="host">tracker.example.org</span><span class="path">/</span></div></div>
+      <div class="grant">Allowed: app.example.com</div>
+      <div class="page"><div class="blocked"><b>Not allowed in this browser</b>tracker.example.org is outside the sites you allowed. The agent was told the page is blocked.</div></div>
+    </div>
+  </div>
+</div>
+
+<div class="state">
+  <h2>9 · The main chat — the grant card, then the Browser mode of the inspector</h2>
+  <div class="win">
+    <div class="side"><div class="lbl">CHATS</div><div class="row sel">Invoice export check <span class="globe">🌐</span></div><div class="row">Weekly notes</div></div>
+    <div class="chat">
+      <div class="msg me">Check that the invoice export on app.example.com has November in it</div>
+      <div class="card"><div class="h">🌐 Let the agent open these sites?</div><div class="d">app.example.com — "check the invoice export". The agent waits for your answer.</div><div class="opts"><span class="btn pri">Allow, with my saved logins</span><span class="btn">Allow, cookies from Chrome</span><span class="btn">Allow, no cookies</span><span class="btn">Deny</span></div></div>
+      <div class="msg">Opened the invoices page; November is there, 14 items.</div>
+    </div>
+    <div class="drawer">
+      <div class="seg"><span>Artifact</span><span>Sources</span><span class="on">Browser</span></div>
+      <div class="bar"><div class="nav">‹</div><div class="nav">›</div><div class="nav">↻</div><div class="url"><span class="host">app.example.com</span><span class="path">/invoices</span></div></div>
+      <div class="grant">Allowed: app.example.com · cookies: saved logins</div>
+      <div class="who agent">● The agent is using the browser<span class="sp"></span><span class="btn">Take over</span><span class="btn">Stop</span></div>
+      <div class="page"><h3>Invoices</h3><div class="ph m"></div><div class="tbl"><div><span></span><span></span></div><div><span></span><span></span></div></div></div>
+    </div>
+  </div>
+  <p class="note">The card is the same on the iPhone. The agent's call waits for the answer (up to 15 minutes, like any chat card), so the chat goes on by itself after you answer.</p>
+</div>
+
+<div class="state">
+  <h2>10 · The main chat — sign-in card</h2>
+  <div class="win" style="height:260px">
+    <div class="chat">
+      <div class="card"><div class="h">🔑 Sign in to app.example.com</div><div class="d">Sign in in the Browser panel of this chat, then press Done. Your password never reaches the agent.</div><div class="opts"><span class="btn pri">Open the panel</span><span class="btn">Done</span><span class="btn">Cancel</span></div></div>
+    </div>
+  </div>
+  <p class="note">On the iPhone the card says "Sign in on your Mac" (the browser runs on the Mac) and offers Cancel only.</p>
+</div>
+
+<div class="state">
+  <h2>11 · Chat settings — the toggle for chats that are not in a workbench</h2>
+  <div class="settings">
+    <h4>Chat</h4>
+    <div class="set"><div class="t">Agent browser in chats<div class="d">Chats can open sites you allow, in a Browser panel beside the chat. A chat that works in a workbench follows that workbench's switch instead.</div></div><div class="sw"></div></div>
+  </div>
+</div>
+</body>
+</html>

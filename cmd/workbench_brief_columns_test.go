@@ -37,7 +37,7 @@ Turned off: in_review (go straight to done once the review passes).`, briefColum
 
 	both := db.BoardColumns{Columns: []db.BoardColumn{}, Hidden: []string{"in_review", "blocked"}}
 	assert.Equal(t, "Turned off: in_review (go straight to done once the review passes); "+
-		"blocked (leave it in_progress; the open ask already shows the owner what waits).", briefColumnsSection(both))
+		"blocked (leave it in_progress and send the `blocked` field with it: who can unblock it, the step and why; the owner's panel shows the step).", briefColumnsSection(both))
 }
 
 func TestBriefColumns_LongFallsBackToOneLine(t *testing.T) {
@@ -49,7 +49,7 @@ func TestBriefColumns_LongFallsBackToOneLine(t *testing.T) {
 	}
 	out := briefColumnsSection(def)
 	assert.Equal(t, "Board columns: 20 columns defined — read them with workbench_info before you move a card.\n"+
-		"Turned off: blocked (leave it in_progress; the open ask already shows the owner what waits).", out)
+		"Turned off: blocked (leave it in_progress and send the `blocked` field with it: who can unblock it, the step and why; the owner's panel shows the step).", out)
 	assert.LessOrEqual(t, utf8.RuneCountInString(out), briefColumnsChars)
 }
 

@@ -218,7 +218,7 @@ final class CalendarSetupChatViewModelTests: XCTestCase {
             self.makeSnapshot(caldavURL: "https://caldav.icloud.com", hasPassword: true,
                               lastConnectionError: "401 Unauthorized")
         }
-        vm.sendConnectionError("401 Unauthorized")
+        vm.sendConnectionError("401 Unauthorized", pressed: false)
         try await waitUntil { !vm.isStreaming }
 
         XCTAssertEqual(vm.messages.first?.role, .user)

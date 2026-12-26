@@ -129,6 +129,10 @@ func (c *Center) decideHello(opened openedHello, user string, slot bool) (Pendin
 		relayDeviceID: opened.relayID, userRecordName: user,
 	}
 	waiting := false
+	var (
+		grants       PhoneGrants
+		linkedBefore bool
+	)
 	err := c.st.WithTx(context.Background(), func(tx *sql.Tx) error {
 		code, ok, err := linkCodeTx(tx, opened.code.nonce)
 		if err != nil {
@@ -166,6 +170,9 @@ func (c *Center) decideHello(opened openedHello, user string, slot bool) (Pendin
 				return err
 			}
 		}
+		if grants, linkedBefore, err = startGrantsTx(tx, opened.device); err != nil {
+			return err
+		}
 		out.Code, out.Request, waiting = sas, RequestID(confirm), true
 		return nil
 	})
@@ -179,7 +186,8 @@ func (c *Center) decideHello(opened openedHello, user string, slot bool) (Pendin
 			log.Printf("hub link: slot request of %s proves no relay id (%s): not a Relay link", out.DeviceID, unproven)
 		}
 		c.emit(PairEvent{Kind: EventSAS, DeviceID: out.DeviceID, Name: out.Name, Code: out.Code, Request: out.Request,
-			OverRelay: proven, Nonce: opened.code.nonce, TypingRequested: request.typingRequested})
+			OverRelay: proven, Nonce: opened.code.nonce, TypingRequested: request.typingRequested,
+			Grants: grants, LinkedBefore: linkedBefore})
 		c.changed()
 	case out.Refused != "" && out.Unanswered:
 		log.Printf("hub link: hello from phone %s refused (%s), unanswered", out.DeviceID, out.Refused)

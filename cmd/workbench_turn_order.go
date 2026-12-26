@@ -9,6 +9,8 @@ import (
 	"os"
 	"regexp"
 	"strings"
+
+	"watchtower/internal/peerorigin"
 )
 
 // The transcript spans toolCallTurn reads around a Stop's turn end: the
@@ -40,7 +42,9 @@ type transcriptLine struct {
 	// opening (opensUserTurn).
 	IsMeta           bool `json:"isMeta"`
 	IsCompactSummary bool `json:"isCompactSummary"`
-	Message          struct {
+	// Origin marks a line from another session (a native delivery).
+	Origin  json.RawMessage `json:"origin"`
+	Message struct {
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
 }
@@ -209,10 +213,18 @@ func interruptedTurnEnd(path, toolUseID string, from int64) (end int64, found, o
 // marker or a notice that starts a turn by itself. Entries Claude Code
 // writes inside a turn never do: tool results, isMeta entries (a skill's
 // body, a command caveat), a compaction summary, and a message that is only
-// <system-reminder> blocks (injected context, hook output).
+// <system-reminder> blocks (injected context, hook output). A line from
+// another session (a peer origin, isMeta or not) does open one: the agent
+// answers it as a turn of its own.
 func opensUserTurn(line []byte) bool {
 	var entry transcriptLine
-	if json.Unmarshal(line, &entry) != nil || entry.Type != "user" || entry.IsMeta || entry.IsCompactSummary {
+	if json.Unmarshal(line, &entry) != nil || entry.Type != "user" || entry.IsCompactSummary {
+		return false
+	}
+	if peerorigin.IsPeer(entry.Origin) {
+		return true
+	}
+	if entry.IsMeta {
 		return false
 	}
 	var text string

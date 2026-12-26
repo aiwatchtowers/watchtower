@@ -109,6 +109,7 @@ type IssueType struct {
 
 // Status represents a Jira issue status.
 type Status struct {
+	ID             string         `json:"id,omitempty"`
 	Name           string         `json:"name"`
 	StatusCategory StatusCategory `json:"statusCategory"`
 }

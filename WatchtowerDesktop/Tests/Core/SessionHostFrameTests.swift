@@ -104,6 +104,56 @@ final class SessionHostFrameTests: XCTestCase {
         }
     }
 
+    /// Go `DeliverReq.AllowNative` and `Conversation` are `omitempty`: a
+    /// paste request keeps today's keys, a native one adds both.
+    func testDeliverRequestEncodesAllowNativeOnlyWhenTrue() throws {
+        func object(_ value: DeliverRequest) throws -> [String: Any] {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])
+        }
+        let paste = try object(DeliverRequest(id: "d1", row: 1, run: "r", launch: 2, text: "x", submitIf: true))
+        XCTAssertNil(paste["allow_native"])
+        XCTAssertNil(paste["conversation"])
+        let native = DeliverRequest(id: "d1", row: 1, run: "r", launch: 2, text: "x", submitIf: true,
+                                    allowNative: true, conversation: "conv-1")
+        let encoded = try object(native)
+        XCTAssertEqual(encoded["allow_native"] as? Bool, true)
+        XCTAssertEqual(encoded["conversation"] as? String, "conv-1")
+        XCTAssertEqual(try JSONDecoder().decode(DeliverRequest.self, from: JSONEncoder().encode(native)), native)
+        let noConversation = try object(DeliverRequest(id: "d1", row: 1, run: "r", launch: 2, text: "x", submitIf: true,
+                                                       allowNative: true))
+        XCTAssertEqual(noConversation["allow_native"] as? Bool, true)
+        XCTAssertNil(noConversation["conversation"], "an empty conversation is omitted")
+    }
+
+    /// Go `DeliverUnknown`: the channel did not confirm the line.
+    func testUnknownOutcomeDecodes() {
+        XCTAssertEqual(DeliverOutcome(DeliveredMessage(id: "d", outcome: "unknown")), .unknown)
+        XCTAssertEqual(DeliverOutcome(DeliveredMessage(id: "d", outcome: "held", reason: "native_busy")), .held("native_busy"))
+    }
+
+    /// P22: the app's limit for a native delivery equals the shared fixture
+    /// and sits above the host's longest native delivery.
+    func testNativeLimitsMatchTheHost() throws {
+        struct Limits: Decodable {
+            let hostLongestMs: Int
+            let appTimeoutMs: Int
+            enum CodingKeys: String, CodingKey {
+                case hostLongestMs = "host_longest_ms"
+                case appTimeoutMs = "app_timeout_ms"
+            }
+        }
+        let url = URL(fileURLWithPath: #filePath) // …/WatchtowerDesktop/Tests/Core/<this file>
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("internal/sessionhost/testdata/native_limits.json")
+        let limits = try JSONDecoder().decode(Limits.self, from: Data(contentsOf: url))
+        XCTAssertEqual(SessionHostDeliverLimits.nativeTimeout, .milliseconds(limits.appTimeoutMs))
+        XCTAssertGreaterThan(SessionHostDeliverLimits.nativeTimeout, .milliseconds(limits.hostLongestMs))
+        XCTAssertEqual(SessionHostDeliverLimits.pasteTimeout, .seconds(15))
+    }
+
     /// The v2 frame types keep Go's bytes (`frame.go`).
     func testV2FrameTypeBytes() {
         let pairs: [(SessionHostFrameType, UInt8)] = [

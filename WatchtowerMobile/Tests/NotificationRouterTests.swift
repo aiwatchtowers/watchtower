@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import UserNotifications
 import WatchtowerKit
 import WatchtowerSync
@@ -59,6 +60,78 @@ final class NotificationRouterTests: XCTestCase {
             XCTAssertEqual(content.userInfo[WorkAlertContent.Key.hub], "hub-a")
             XCTAssertEqual(AlertDestination.destination(userInfo: content.userInfo), expected, event.rawValue)
         }
+    }
+
+    // MARK: - Notices
+
+    private func noticeInfo(deeplink: String?) -> [AnyHashable: Any] {
+        var info: [AnyHashable: Any] = ["wt_hub": "hub-a", "wt_event": "notice", "wt_key": "ntc-briefing-1"]
+        if let deeplink { info["wt_deeplink"] = deeplink }
+        return info
+    }
+
+    func testNoticeDestination() {
+        XCTAssertEqual(
+            AlertDestination.destination(userInfo: noticeInfo(deeplink: "tab:inbox")), .notice(hubID: "hub-a", deeplink: "tab:inbox"))
+        XCTAssertEqual(
+            AlertDestination.destination(userInfo: noticeInfo(deeplink: nil)), .notice(hubID: "hub-a", deeplink: ""),
+            "no deeplink still opens the app")
+        let payload = WorkAlertPayload(
+            event: .notice, key: "ntc-briefing-1", workbenchID: 0, workbenchName: "", sessionID: nil, askID: nil,
+            requestID: nil, title: "Briefing", body: "Your briefing is ready", quick: false,
+            kindID: "briefing.ready", category: "briefing", deeplink: "tab:calendar")
+        let content = WorkAlertContent(payload: payload, hubID: "hub-a")
+        XCTAssertEqual(
+            AlertDestination.destination(userInfo: content.userInfo), .notice(hubID: "hub-a", deeplink: "tab:calendar"),
+            "the Kit's userInfo routes a notice")
+        XCTAssertEqual(AlertDestination.notice(hubID: "hub-a", deeplink: "").hubID, "hub-a")
+    }
+
+    func testNoticeUnknownDeeplinkGoesToInbox() {
+        for deeplink in ["", "tab:home", "tab:bogus", "https://example.com"] {
+            let route = NoticeTab.route(deeplink)
+            XCTAssertEqual(route.tab, .inbox, deeplink)
+            XCTAssertNil(route.apps, deeplink)
+        }
+        XCTAssertEqual(NoticeTab.route("tab:inbox").tab, .inbox)
+        XCTAssertNil(NoticeTab.route("tab:inbox").apps)
+        XCTAssertEqual(NoticeTab.route("tab:automations").tab, .workbench, "automation runs show on the Workbench tab")
+        XCTAssertNil(NoticeTab.route("tab:automations").apps)
+
+        let navigation = AppNavigation()
+        navigation.tab = .chats
+        navigation.show(.notice(hubID: "hub-a", deeplink: "tab:home"))
+        XCTAssertEqual(navigation.tab, .inbox)
+        XCTAssertNil(navigation.alertOnScreen, "a notice has no alert screen")
+    }
+
+    func testNoticeCalendarOpensAppsCalendar() {
+        let route = NoticeTab.route("tab:calendar")
+        XCTAssertEqual(route.tab, .apps)
+        XCTAssertEqual(route.apps, .calendar)
+
+        let navigation = AppNavigation()
+        navigation.appsPath.append(AppsRoute.settings)
+        navigation.show(.notice(hubID: "hub-a", deeplink: "tab:calendar"))
+        XCTAssertEqual(navigation.tab, .apps)
+        XCTAssertEqual(navigation.appsPath, NavigationPath([AppsRoute.calendar]), "the Calendar on the Apps root, once")
+    }
+
+    /// Inbox and Workbench open at their root, as the Calendar does on Apps: a notice never lands on a screen
+    /// left open there.
+    func testNoticeInboxAndAutomationsOpenTheirTabsRoot() {
+        let navigation = AppNavigation()
+        navigation.inboxPath.append(UsageRoute())
+        navigation.show(.notice(hubID: "hub-a", deeplink: "tab:inbox"))
+        XCTAssertEqual(navigation.tab, .inbox)
+        XCTAssertTrue(navigation.inboxPath.isEmpty, "the Inbox at its root")
+
+        navigation.workbenchPath.append(UsageRoute())
+        navigation.inboxPath.append(UsageRoute())
+        navigation.show(.notice(hubID: "hub-a", deeplink: "tab:automations"))
+        XCTAssertEqual(navigation.tab, .workbench)
+        XCTAssertTrue(navigation.workbenchPath.isEmpty, "the Workbench at its root")
+        XCTAssertEqual(navigation.inboxPath.count, 1, "another tab's stack is kept")
     }
 
     // MARK: - The tap (completion on the main thread)
@@ -295,6 +368,33 @@ final class NotificationRouterTests: XCTestCase {
         XCTAssertEqual(sweep([alert("ask-99999")], WorkbenchReplicaSnapshot()), [])
     }
 
+    func testNoticeKeyRemovedAfterSevenDays() throws {
+        let snapshot = try snapshot()
+        let day: TimeInterval = 24 * 60 * 60
+        let sixDays = alert("ntc-briefing-1", id: "six", at: now.addingTimeInterval(-6 * day))
+        let sevenDays = alert("ntc-briefing-2", id: "seven", at: now.addingTimeInterval(-7 * day))
+        XCTAssertEqual(sweep([sixDays, sevenDays], snapshot), ["seven"], "a notice leaves after its 7-day lifetime")
+        XCTAssertEqual(ResolvedAlerts.noticeLifetime, 7 * day)
+    }
+
+    /// The age rule needs no replica data: an owner with no workbench still loses a notice after 7 days, while
+    /// every other alert waits for a loaded replica.
+    func testNoticeAgeRuleRunsWithoutWorkbenches() {
+        let day: TimeInterval = 24 * 60 * 60
+        let empty = WorkbenchReplicaSnapshot()
+        let old = alert("ntc-briefing-1", id: "old", at: now.addingTimeInterval(-8 * day))
+        let young = alert("ntc-briefing-2", id: "young", at: now.addingTimeInterval(-day))
+        let ask = alert("ask-99999", id: "ask", at: now.addingTimeInterval(-8 * day))
+        XCTAssertEqual(sweep([old, young, ask], empty), ["old"])
+    }
+
+    func testNoticeKeyWithDashesParsed() throws {
+        let snapshot = try snapshot()
+        let day: TimeInterval = 24 * 60 * 60
+        XCTAssertEqual(sweep([alert("ntc-meeting-reminder-123", at: now.addingTimeInterval(-8 * day))], snapshot), ["n"])
+        XCTAssertEqual(sweep([alert("ntc-meeting-reminder-123", at: now.addingTimeInterval(-day))], snapshot), [])
+    }
+
     func testTheCleanerRemovesOnlyThisHubsSettledAlerts() async throws {
         var removed: [[String]] = []
         let cleaner = DeliveredAlertCleaner(
@@ -310,6 +410,28 @@ final class NotificationRouterTests: XCTestCase {
         )
         await cleaner.clear(hubID: "hub-a", snapshot: try snapshot(), fetchedAt: now, now: now)
         XCTAssertEqual(removed, [["mine"]])
+    }
+
+    /// An owner with no workbench still gets the notice age sweep through the cleaner: an 8-day-old notice goes,
+    /// a 1-day-old one and every other alert stay while the replica holds no workbench.
+    func testTheCleanerSweepsOldNoticesWithoutWorkbenches() async {
+        let day: TimeInterval = 24 * 60 * 60
+        var removed: [[String]] = []
+        let cleaner = DeliveredAlertCleaner(
+            delivered: {
+                [
+                    (id: "old", date: self.now.addingTimeInterval(-8 * day),
+                     userInfo: [WorkAlertContent.Key.hub: "hub-a", WorkAlertContent.Key.key: "ntc-briefing-1"]),
+                    (id: "young", date: self.now.addingTimeInterval(-day),
+                     userInfo: [WorkAlertContent.Key.hub: "hub-a", WorkAlertContent.Key.key: "ntc-briefing-2"]),
+                    (id: "ask", date: self.now.addingTimeInterval(-8 * day),
+                     userInfo: [WorkAlertContent.Key.hub: "hub-a", WorkAlertContent.Key.key: "ask-99999"])
+                ]
+            },
+            remove: { removed.append($0) }
+        )
+        await cleaner.clear(hubID: "hub-a", snapshot: WorkbenchReplicaSnapshot(), fetchedAt: now, now: now)
+        XCTAssertEqual(removed, [["old"]])
     }
 
     // MARK: - HubSession wiring

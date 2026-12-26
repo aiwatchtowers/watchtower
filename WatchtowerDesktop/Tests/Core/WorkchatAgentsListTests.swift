@@ -6,8 +6,8 @@ import XCTest
 final class WorkchatAgentsListTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-    private func snapshot(agents: [SessionLiveAgent] = [], state: String = "known") -> SessionFeedLive {
-        SessionFeedLive(observedAt: now, turnAt: now - 60, agents: agents, agentsState: state)
+    private func snapshot(agents: [SessionLiveAgent] = [], state: String = "known") -> LiveWorkSnapshot {
+        LiveWorkSnapshot(observedAt: now, startedAt: now - 60, agents: agents, agentsState: state)
     }
 
     private func running(_ id: String) -> SessionLiveAgent {
@@ -26,7 +26,7 @@ final class WorkchatAgentsListTests: XCTestCase {
     }
 
     private func list(
-        _ live: SessionFeedLive? = nil,
+        _ live: LiveWorkSnapshot? = nil,
         error: String? = nil,
         feedLoaded: Bool = true,
         feedError: String? = nil,
@@ -79,7 +79,7 @@ final class WorkchatAgentsListTests: XCTestCase {
     func testUnknownWorkingNeverSaysNoneWorking() {
         XCTAssertEqual(list(snapshot(state: "unknown")).workingNote, "Agent status unavailable")
         XCTAssertEqual(list(snapshot(), error: "read failed").workingNote, "Agent status unavailable")
-        let stale = SessionFeedLive(observedAt: now - WorkchatLivePresentation.staleAfter, agentsState: "known")
+        let stale = LiveWorkSnapshot(observedAt: now - WorkchatLivePresentation.staleAfter, agentsState: "known")
         XCTAssertEqual(list(stale).workingNote, "Agent status unavailable", "a stale snapshot never claims none")
         let unresolved = SessionLiveAgent(ref: SessionFeedSubagent(toolUseID: "u"))
         XCTAssertEqual(list(snapshot(agents: [unresolved])).workingNote, "Agent status unavailable")
@@ -146,7 +146,7 @@ final class WorkchatAgentsListTests: XCTestCase {
     func testTurnStartBeforeFirstLiveReadIsNotNone() {
         XCTAssertEqual(list(nil, idle: false).workingNote, "Agent status unavailable", "not observed yet is not none")
         XCTAssertEqual(list(nil, idle: true).workingNote, "No agents working", "an idle session with no snapshot")
-        let stale = SessionFeedLive(observedAt: now - WorkchatLivePresentation.staleAfter, agentsState: "known")
+        let stale = LiveWorkSnapshot(observedAt: now - WorkchatLivePresentation.staleAfter, agentsState: "known")
         XCTAssertEqual(list(stale, idle: true).workingNote, "No agents working", "an idle pane's old read is not a failure")
     }
 

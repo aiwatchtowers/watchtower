@@ -654,3 +654,51 @@ func TestServer_HostedChildKeepsDefaultSighup(t *testing.T) {
 		t.Fatalf("child survived SIGHUP: %q", out.String())
 	}
 }
+
+// One live run per session row and scope: a second launch of the row under
+// another run, while the first's process lives, is refused row_running with
+// the live run named (a client answers or attaches to it); once the first
+// exited, the row launches again.
+func TestServer_SecondLiveRunOfARowRefused(t *testing.T) {
+	onExit, exited := exitsRecorded()
+	path := startServer(t, Options{exitRecorded: onExit})
+	goFile := filepath.Join(t.TempDir(), "go")
+	c1 := dial(t, path)
+	c1.launch(1, `while [ ! -e '`+goFile+`' ]; do /bin/sleep 0.01; done; exit 0`)
+
+	cl, err := Dial(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cl.Close() })
+	second := LaunchReq{Row: 1, Run: "r2", Executable: "/bin/sh", Args: []string{"-c", "exec cat"},
+		Cwd: os.TempDir(), Cols: 80, Rows: 24}
+	refused, err := cl.Launch(context.Background(), second)
+	if err == nil {
+		// A regression launched it: reap it before the assertion fails.
+		t.Cleanup(func() { reap(t, path, refused) })
+	}
+	var he *HostError
+	if !errors.Is(err, ErrRowRunning) || !errors.As(err, &he) || he.Run != "r1" {
+		t.Fatalf("second launch = %v, want row_running naming r1", err)
+	}
+	if !strings.Contains(he.Message, `session row 1 already running run "r1"`) {
+		t.Fatalf("message = %q", he.Message)
+	}
+	if got := c1.list(); len(got) != 1 {
+		t.Fatalf("list = %+v, want the first run only", got)
+	}
+
+	if err := os.WriteFile(goFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	<-exited
+	info, err := cl.Launch(context.Background(), second)
+	if err != nil {
+		t.Fatalf("launch after the first exited: %v", err)
+	}
+	t.Cleanup(func() { reap(t, path, info) })
+	if info.Run != "r2" || info.Launch != 2 {
+		t.Fatalf("relaunch = %+v", info)
+	}
+}

@@ -15,7 +15,7 @@ final class EmptyStateCopyCoverageTests: XCTestCase {
     }
 
     func testExemptListIsExactlyTheSpecs() {
-        XCTAssertEqual(EmptyStateCopyTable.exempt, ["usage", "mcpServer", "chat", "home", "connections"])
+        XCTAssertEqual(EmptyStateCopyTable.exempt, ["usage", "mcpServer", "chat", "home", "connections", "notifications"])
     }
 
     /// Slack Live only (screens spec §2.1, §2.2): every tab whose feature

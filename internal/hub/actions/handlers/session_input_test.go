@@ -152,6 +152,23 @@ type linePort struct {
 	forgets     [][2]uint64
 	forgetErr   error
 	stallForget bool
+	// removed is each RemoveSessionFolder's row, rowThere whether the row
+	// was still in the database at that call.
+	removed  []int64
+	rowThere []bool
+	db       interface{ QueryRow(string, ...any) *sql.Row }
+}
+
+func (p *linePort) RemoveSessionFolder(_ context.Context, id int64) error {
+	var there bool
+	if p.db != nil {
+		_ = p.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM terminal_sessions WHERE id = ?)`, id).Scan(&there)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.removed = append(p.removed, id)
+	p.rowThere = append(p.rowThere, there)
+	return nil
 }
 
 func (p *linePort) ForgetLaunch(ctx context.Context, id int64, launch uint64) error {
@@ -338,7 +355,7 @@ func newLineEnv(t *testing.T) *lineEnv {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	e.store = st
-	le := &lineEnv{env: e, lp: &linePort{fakePort: e.port}, clock: &lineClock{now: time.Now()}, echoes: &lineEchoes{},
+	le := &lineEnv{env: e, lp: &linePort{fakePort: e.port, db: e.db}, clock: &lineClock{now: time.Now()}, echoes: &lineEchoes{},
 		sealer: &lineSealer{}, uploads: t.TempDir()}
 	e.linkDevice(true, false, false)
 	e.h = le.register()
@@ -386,7 +403,7 @@ func (le *lineEnv) liveSession() int64 {
 func (le *lineEnv) agentSession(kind string) int64 {
 	le.t.Helper()
 	var agentID any
-	if kind == "claude" || kind == "codex" {
+	if kind == "claude" || kind == "codex" || kind == "copilot" {
 		agentID = "00000000-0000-4000-8000-0000000000" + strconv.Itoa(10+le.seq)
 		le.seq++
 	}
@@ -646,6 +663,51 @@ func TestProj16_AWorkingCodexSessionHoldsTheLineUntilIdle(t *testing.T) {
 	wantPastes(t, le, "Also update the changelog")
 	if got := le.echoes.of(line); len(got) == 0 || got[len(got)-1].Result["while_busy"] != nil {
 		t.Fatalf("echoes = %+v, want a last applied echo without while_busy", got)
+	}
+}
+
+// OpenCode takes phone lines like Codex: held while it works, typed once it
+// stops, never into its permission prompt.
+func TestAWorkingOpenCodeSessionHoldsThePhoneLineUntilIdle(t *testing.T) {
+	le := newLineEnv(t)
+	sid := le.agentSession("opencode")
+	le.lp.start(sid)
+	le.setState(sid, "working")
+
+	wantOutcome(t, le.send(le.h, le.input(sid, "Also update the changelog")), wire.StatusHeld, inputReasonAgentBusy)
+	le.setStateAt(sid, "needs_approval", le.clock.Now().Add(time.Second))
+	le.h.DeliverHeld(context.Background())
+	settled(le.h)
+	wantPastes(t, le)
+
+	le.setStateAt(sid, "stopped", le.clock.Now().Add(2*time.Second))
+	le.h.DeliverHeld(context.Background())
+	settled(le.h)
+	wantPastes(t, le, "Also update the changelog")
+}
+
+// The OpenCode plugin lost its events while the session was idle: a line from
+// the phone is held, not typed into a dialog nobody reported, also after a
+// hub restart.
+func TestOpenCodeLostStreamHoldsThePhoneLine(t *testing.T) {
+	for _, before := range []string{"stopped", "working", "needs_approval"} {
+		t.Run(before, func(t *testing.T) {
+			le := newLineEnv(t)
+			sid := le.agentSession("opencode")
+			le.exec(`UPDATE terminal_sessions SET agent_session_id = 'ses_lost' WHERE id = ?`, sid)
+			le.lp.start(sid)
+			le.setState(sid, before)
+			if err := le.db.MarkHookPluginLost(sid, le.wb, "ses_lost", le.clock.Now().Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+
+			wantOutcome(t, le.send(le.h, le.input(sid, "yes")), wire.StatusHeld, inputReasonAgentBusy)
+			wantOutcome(t, le.send(le.h, le.finish(sid)), wire.StatusHeld, inputReasonAgentBusy)
+			le.h = le.register()
+			le.h.DeliverHeld(context.Background())
+			settled(le.h)
+			wantPastes(t, le)
+		})
 	}
 }
 
@@ -1773,4 +1835,86 @@ func TestSessionInputResendAfterUnknownUsesSameUploads(t *testing.T) {
 	wantLine(t, le.send(after, le.imageInput(sid, "look", id)), deliverySubmitted, false)
 	wantPastes(t, le, "look "+path)
 	wantFiles(t, path)
+}
+
+// A line submitted or typed into a session tells OnSessionInputApplied that
+// session once, on the first try or a held line's retry; a line held,
+// failed or refused tells it nothing.
+func TestSessionInputAppliedKicksChat(t *testing.T) {
+	le := newLineEnv(t)
+	var mu sync.Mutex
+	var applied []int64
+	noted := map[int64]bool{} // the line's submit was recorded when the kick ran
+	le.deps = func(d *Deps) {
+		d.OnSessionInputApplied = func(sid int64) {
+			_, ok := le.h.lines.submittedAt(sid)
+			mu.Lock()
+			applied = append(applied, sid)
+			noted[sid] = ok
+			mu.Unlock()
+		}
+	}
+	le.h = le.register()
+	got := func() []int64 {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(applied)
+	}
+
+	submitted := le.liveSession()
+	le.setState(submitted, "stopped")
+	wantLine(t, le.send(le.h, le.input(submitted, "go on")), deliverySubmitted, false)
+	if !slices.Equal(got(), []int64{submitted}) {
+		t.Fatalf("after a submitted line: %v, want [%d]", got(), submitted)
+	}
+	mu.Lock()
+	if !noted[submitted] {
+		t.Error("the chat kick ran before the submit was recorded: its read would not see the line busy")
+	}
+	mu.Unlock()
+
+	typed := le.liveSession()
+	le.setState(typed, "stopped")
+	le.lp.setResult(DeliverResult{Outcome: DeliverTyped})
+	wantLine(t, le.send(le.h, le.input(typed, "draft")), deliveryTyped, false)
+	if !slices.Equal(got(), []int64{submitted, typed}) {
+		t.Fatalf("after a typed line: %v, want [%d %d]", got(), submitted, typed)
+	}
+	le.lp.setResult(DeliverResult{Outcome: DeliverSubmitted})
+
+	held := le.liveSession()
+	le.setState(held, "needs_approval")
+	heldLine := le.input(held, "wait for it")
+	wantOutcome(t, le.send(le.h, heldLine), wire.StatusHeld, inputReasonNeedsApproval)
+
+	hostHeld := le.liveSession()
+	le.setState(hostHeld, "stopped")
+	le.lp.setResult(DeliverResult{Outcome: DeliverHeld})
+	wantOutcome(t, le.send(le.h, le.input(hostHeld, "over the draft")), wire.StatusHeld, inputReasonPromptHasText)
+	le.lp.setResult(DeliverResult{Outcome: DeliverSubmitted})
+
+	gone := le.agentSession("claude") // never started: not running
+	if out := le.send(le.h, le.input(gone, "hello?")); out.Status != wire.StatusFailed {
+		t.Fatalf("a line into a session not running: %+v, want failed", out)
+	}
+
+	refused := le.liveSession()
+	le.setState(refused, "stopped")
+	le.setTyping(false)
+	wantOutcome(t, le.send(le.h, le.input(refused, "no")), wire.StatusFailed, reasonDeviceNotAllowed)
+	le.setTyping(true)
+	if !slices.Equal(got(), []int64{submitted, typed}) {
+		t.Fatalf("held, failed and refused lines told %v, want only [%d %d]", got(), submitted, typed)
+	}
+
+	// Both held lines go on their retry (the prompt answered, the host
+	// takes the line now): each tells it once.
+	le.setStateAt(held, "stopped", le.clock.Now().Add(time.Second))
+	le.h.DeliverHeld(context.Background())
+	settled(le.h)
+	retried := got()[2:]
+	slices.Sort(retried)
+	if want := []int64{held, hostHeld}; len(got()) != 4 || !slices.Equal(retried, want) {
+		t.Fatalf("after the held lines' retry: %v, want [%d %d] then %v", got(), submitted, typed, want)
+	}
 }

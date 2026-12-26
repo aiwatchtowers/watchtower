@@ -178,7 +178,7 @@ public struct ChatRoutingPresentation: Sendable {
     /// after reopen. Automatic native offerings are not transferred to reserve.
     public var nativeToolsNotice: String? {
         guard automatic, reason == "quota_exhausted", let pair,
-              actualProvider == pair.reserve.id, let capabilities, !capabilities.claudeAITools else { return nil }
+              actualProvider == pair.reserve.id, let capabilities, !capabilities.assistantConnectors else { return nil }
         return "claude.ai tools are unavailable with \(actualDisplayName ?? pair.reserve.name). This chat continues without them."
     }
 

@@ -90,7 +90,7 @@ extension AppState {
         case .connect(let source): performEmptyStateAction(.connect(source))
         case .turnOn(let featureID): performEmptyStateAction(.turnOn(featureID: featureID))
         case .usageWatchtower: openUsageWatchtower()
-        case .watchmanJournal: Task { await openWatchmanConsole() }
+        case .watchmanJournal: Task { await openWatchmanJournal(session: nil) }
         case .watchmanTurnOn: Task { await turnOnWatchman() }
         case .calendar: selectedDestination = .calendar
         case .workbenchWaiting(let projectID): openWorkbenchWaiting(projectID: projectID)
@@ -107,7 +107,7 @@ extension AppState {
         Task { await vm.showWaitingForYou(projectID: projectID) }
     }
 
-    /// Home's Watchman tile Turn On: the Watchman pane of the most recently
+    /// Home's Watchman tile Turn On: Project setup at Watchman of the most recently
     /// used workbench, or the plain Workbench tab, where one is created. An
     /// owner who left Home during the read stays where they went.
     /// The tile turns from Turn On to its night on Home's next 30 s tick:

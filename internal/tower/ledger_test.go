@@ -70,3 +70,22 @@ func TestLedger_KillBetweenWriteAndReply_NonIdempotent(t *testing.T) {
 		}
 	})
 }
+
+// A kill between the begin and the write of a pressed non-idempotent act
+// leaves the press begun: neither the same delivery nor another delivery
+// of the press acts.
+func TestLedger_KillBetweenBegunAndWrite_PressID(t *testing.T) {
+	f, _ := holderFixture(t)
+	f.seed(func(tx *sql.Tx) error {
+		if err := db.BeginTowerRequestTx(tx, "o1", "test.rep_once", fixedNow); err != nil {
+			return err
+		}
+		return db.BeginPressTx(tx, pressKey("test.rep_once", "p1"), "o1", fixedNow)
+	})
+	for _, id := range []string{"o1", "o2"} {
+		wantStatus(t, f.pressFrom("hub", "test.rep_once", id, "p1", "a"), api.StatusUnknown)
+	}
+	if f.rows() != 0 || f.runsOf("test.once") != 0 {
+		t.Fatalf("rows=%d runs=%d, want no delivery to act", f.rows(), f.runsOf("test.once"))
+	}
+}

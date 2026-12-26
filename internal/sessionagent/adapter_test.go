@@ -100,11 +100,13 @@ func TestSessionAgent_CapsFixtureMatchesAdapters(t *testing.T) {
 	require.NoError(t, json.Unmarshal(capabilitiesJSON, &top))
 	require.NoError(t, json.Unmarshal(top["agents"], &fx.Agents))
 	for name := range top {
-		// "v", "default_agent", "default_provider" and "harnesses" are the
+		// "v", "default_agent", "default_provider", "primary_agent",
+		// "primary_provider" and "harnesses" are the
 		// static `agents --json` document (internal/harness/agentsjson,
 		// TestGenAgentsUpToDate pins them).
 		switch name {
-		case "agents", "comment", "kinds", "v", "default_agent", "default_provider", "harnesses":
+		case "agents", "comment", "kinds", "v", "default_agent", "default_provider", "primary_agent", "primary_provider",
+			"harnesses":
 		default:
 			t.Errorf("unknown top-level key %q", name)
 		}
@@ -200,6 +202,9 @@ func TestSessionAgent_DerivedGates(t *testing.T) {
 	assert.False(t, codex.TakesLineWhileWorking())
 	assert.False(t, codex.TakesInterrupt())
 	assert.True(t, codex.RolloutWatch())
+	// An agent that pulls only its interrupts is watched too.
+	assert.True(t, Caps{FailureSignal: SignalNone, InterruptSignal: SignalPull}.RolloutWatch())
+	assert.False(t, Caps{FailureSignal: SignalNone, InterruptSignal: SignalHook}.RolloutWatch())
 	_, pulls := MustFor(agentkind.Claude).Watch()
 	assert.False(t, pulls)
 	_, pulls = MustFor(agentkind.Codex).Watch()

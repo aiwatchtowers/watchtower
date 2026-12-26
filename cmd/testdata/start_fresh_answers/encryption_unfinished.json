@@ -1,0 +1,1 @@
+{"ok":false,"error":"encryption_unfinished","message":"Encryption of this database did not finish and its unencrypted copy is still beside it. Run `watchtower db encrypt --restore-plaintext` to go back to it, or open the Watchtower app."}

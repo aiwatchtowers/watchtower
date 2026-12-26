@@ -227,6 +227,7 @@ func (db *DB) PurgeSteps(source string, accountID int64) ([]PurgeStep, error) {
 	default:
 		return nil, fmt.Errorf("purge steps: unknown source %q", source)
 	}
+	aohPurgeSteps(&s, source, accountID)
 	return s, nil
 }
 

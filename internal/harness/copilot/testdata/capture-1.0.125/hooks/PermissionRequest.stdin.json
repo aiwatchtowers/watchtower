@@ -1,0 +1,11 @@
+{
+ "hookName": "permissionRequest",
+ "sessionId": "00000000-0000-4000-8000-000000000031",
+ "timestamp": 0,
+ "cwd": "example",
+ "toolName": "bash",
+ "toolInput": {
+  "command": "example"
+ },
+ "permissionSuggestions": []
+}
