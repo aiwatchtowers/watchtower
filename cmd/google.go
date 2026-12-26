@@ -25,6 +25,7 @@ import (
 	"watchtower/internal/oauthpage"
 	"watchtower/internal/policy"
 	"watchtower/internal/purge"
+	"watchtower/internal/secretstore"
 
 	"github.com/spf13/cobra"
 )
@@ -452,7 +453,7 @@ func runGoogleRemove(cmd *cobra.Command, args []string) error {
 // seeds a new account from it), deletes id's google_accounts row (cascading
 // its calendars/events/messages — an event a recording or recap references
 // is kept, its calendar detached; see db.DeleteGoogleAccount), then its token
-// and credentials files. A login whose consent ran meanwhile finds the row
+// and client. A login whose consent ran meanwhile finds the row
 // gone under the lock and writes nothing. When the lock cannot be taken
 // nothing changes and the error is returned: the user retries. Only the
 // remote revoke runs once the lock is released, with the refresh token read
@@ -462,6 +463,14 @@ func removeGoogleAccount(ctx context.Context, cfg *config.Config, database *db.D
 	tokenStore := calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id)
 	var removed []string
 	var refreshToken string
+	drop := func(store fileStore, label string) {
+		deleted, err := deleteFileStore(store)
+		if err != nil {
+			fmt.Fprintf(warnOut, "warning: failed to remove %s: %v\n", label, err)
+		} else if deleted {
+			removed = append(removed, label)
+		}
+	}
 	err := func() error {
 		unlock, err := lockGoogleToken(ctx, tokenStore)
 		if err != nil {
@@ -482,13 +491,13 @@ func removeGoogleAccount(ctx context.Context, cfg *config.Config, database *db.D
 		if err := database.ClearGmailData(id); err != nil {
 			return err
 		}
-		removed = append(removed, deleteFileStore(calendar.NewTokenStore(cfg.WorkspaceDir()), "legacy calendar token", warnOut)...)
-		removed = append(removed, deleteFileStore(gmail.NewTokenStore(cfg.WorkspaceDir()), "legacy gmail token", warnOut)...)
+		drop(legacyFile(calendar.LegacyTokenFile(cfg.WorkspaceDir())), "legacy calendar token")
+		drop(legacyFile(gmail.LegacyTokenFile(cfg.WorkspaceDir())), "legacy gmail token")
 		if err := database.DeleteGoogleAccount(id); err != nil {
 			return err
 		}
-		removed = append(removed, deleteFileStore(tokenStore, "token file", warnOut)...)
-		removed = append(removed, deleteFileStore(calendar.NewCredentialStore(cfg.WorkspaceDir(), id), "credentials file", warnOut)...)
+		drop(tokenStore, "token file")
+		drop(calendar.NewCredentialStore(cfg.WorkspaceDir(), id), "credentials file")
 		return nil
 	}()
 	if err != nil {
@@ -504,7 +513,7 @@ func removeGoogleAccount(ctx context.Context, cfg *config.Config, database *db.D
 
 // lockGoogleToken takes store's token lock (calendar.TokenStore.Lock),
 // waiting at most purge.TokenLockTimeout, and returns its release. Every
-// write or delete of the account's sign-in files and every write of its row
+// write or delete of the account's sign-in and every write of its row
 // that must pair with them runs under it: a login's check → save → ok, a
 // purge's delete, `google remove`, a logout and the legacy migration
 // (#2559). A caller that cannot take it changes nothing.
@@ -514,26 +523,25 @@ func lockGoogleToken(ctx context.Context, store *calendar.TokenStore) (func(), e
 	return store.Lock(lockCtx)
 }
 
-// fileStore is the common shape of calendar.TokenStore/CredentialStore and
-// gmail.TokenStore — enough to delete one on-disk file generically.
+// fileStore is the common shape of calendar.TokenStore, CredentialStore and
+// legacyFile: enough to delete one sign-in generically.
 type fileStore interface {
-	Exists() bool
+	Exists() (bool, error)
 	Delete() error
 }
 
-// deleteFileStore deletes store's file if present, returning []string{label}
-// on success (for the caller's "Deleted: ..." summary) or nil otherwise — a
-// missing file is a silent no-op, a delete error is logged to warnOut and
-// swallowed (matches the house no-op/best-effort pattern for cleanup steps).
-func deleteFileStore(store fileStore, label string, warnOut io.Writer) []string {
-	if !store.Exists() {
-		return nil
+// deleteFileStore deletes what store holds and reports whether there was
+// anything. Not being able to tell is an error, like a failed delete: a
+// sign-in may still be there.
+func deleteFileStore(store fileStore) (deleted bool, err error) {
+	has, err := store.Exists()
+	if err != nil || !has {
+		return false, err
 	}
 	if err := store.Delete(); err != nil {
-		fmt.Fprintf(warnOut, "warning: failed to remove %s: %v\n", label, err)
-		return nil
+		return false, err
 	}
-	return []string{label}
+	return true, nil
 }
 
 // resolveAccountOneForLogin resolves the legacy "account #1" — the single
@@ -565,7 +573,7 @@ var googleOAuthLogin = calendar.Login
 // any network, so a purge that starts — or runs to its end — while the
 // consent is open refuses the login's save under the token lock
 // (lockedGoogleLogin, #2559). When isNewRow is true, a failure rolls back
-// the just-created row (and any credentials file) — mirrors
+// the just-created row (and any saved client) — mirrors
 // createEmailAccountWithCredentials (cmd/imap.go): a caller-visible account
 // id must never be created and then left un-loginable.
 func googleLoginConsent(cmd *cobra.Command, cfg *config.Config, database *db.DB, accountID int64, googleCfg calendar.GoogleOAuthConfig, scopes []string, noOpen, appReturn, isNewRow bool) (token *calendar.OAuthToken, checkedAt string, err error) {
@@ -616,11 +624,11 @@ func runGoogleConsent(cmd *cobra.Command, googleCfg calendar.GoogleOAuthConfig, 
 }
 
 // saveGoogleGrant writes accountID's new token and, with recordClient, first
-// the client it was issued to (google_credentials_<id>.json, the record the
+// the client it was issued to (its credentials, the record the
 // resolver compares a company's app with, #1887 P4). A failed token write
 // puts the previous credentials back, so the record never names a client the
 // stored token was not issued to. The caller holds the account's token lock
-// (lockedGoogleLogin): only a sign-in writes either file (Google never
+// (lockedGoogleLogin): only a sign-in writes either (Google never
 // rotates the refresh token), and the daemon keeps the pair it was wired
 // with.
 func saveGoogleGrant(workspaceDir string, accountID int64, googleCfg calendar.GoogleOAuthConfig, recordClient bool, token *calendar.OAuthToken) error {
@@ -638,12 +646,17 @@ func saveGoogleGrant(workspaceDir string, accountID int64, googleCfg calendar.Go
 }
 
 // replaceGoogleCredentials writes googleCfg as accountID's credentials and
-// returns how to put the previous file (or its absence) back.
+// returns how to put the previous ones (or their absence) back. When the
+// previous ones cannot be read now it writes nothing: they could not be put
+// back.
 func replaceGoogleCredentials(workspaceDir string, accountID int64, googleCfg calendar.GoogleOAuthConfig) (func() error, error) {
 	store := calendar.NewCredentialStore(workspaceDir, accountID)
-	var prev *calendar.Credentials
-	if store.Exists() {
-		prev, _ = store.Load() // a damaged file is not worth restoring
+	prev, err := store.Load()
+	switch {
+	case errors.Is(err, secretstore.ErrUnavailable):
+		return nil, err
+	case err != nil:
+		prev = nil // none, or damaged ones: not worth restoring
 	}
 	if err := store.Save(&calendar.Credentials{ClientID: googleCfg.ClientID, ClientSecret: googleCfg.ClientSecret}); err != nil {
 		return nil, err
@@ -1132,8 +1145,8 @@ type googleLogin struct {
 	cfg   calendar.GoogleOAuthConfig
 	token *calendar.OAuthToken
 	// recordClient: the login writes the client its token was issued to
-	// (google_credentials_<id>.json — a company's or an own project's
-	// account). Without it the row's credentials file, if any, is not this
+	// (saved client — a company's or an own project's
+	// account). Without it the row's saved client, if any, is not this
 	// login's: never written, never dropped (#2560).
 	recordClient bool
 	// afterSave (nil for none) is the row writes that go with the files
@@ -1265,7 +1278,7 @@ func lockedGoogleLogin(ctx context.Context, workspaceDir string, database *db.DB
 }
 
 // dropGoogleLogin deletes what a login saved: the token and, when it wrote
-// one (recordClient), the credentials file. The caller holds the lock.
+// one (recordClient), the saved client. The caller holds the lock.
 func dropGoogleLogin(workspaceDir string, accountID int64, recordClient bool) error {
 	err := calendar.NewAccountTokenStore(workspaceDir, accountID).Delete()
 	if recordClient {
@@ -1275,12 +1288,12 @@ func dropGoogleLogin(workspaceDir string, accountID int64, recordClient bool) er
 }
 
 // rollbackNewGoogleRow undoes a login on a row its command created, only
-// while nothing else used the row: no token file but this login's (ours: it
+// while nothing else used the row: no token but this login's (ours: it
 // saved one), and no ok ever written on it — checked in the delete's own
 // statement (db.DeleteUnconfirmedGoogleAccount), so an ok that lands first
 // keeps the row and one that comes after finds it gone. locked: the caller
 // holds the token lock, so once the row is gone its files go too (the
-// token, and the credentials file the login wrote — rollbackGoogleAccount's
+// token, and the credentials the login wrote — rollbackGoogleAccount's
 // pair) — also when the delete itself fails and a fresh read still shows
 // the row unconfirmed (it then stays with no token, asking for a login);
 // without it no file is
@@ -1288,8 +1301,14 @@ func dropGoogleLogin(workspaceDir string, accountID int64, recordClient bool) er
 // (row gone) and drops its own files.
 func rollbackNewGoogleRow(database *db.DB, workspaceDir string, accountID int64, ours, locked bool, warnOut io.Writer) {
 	store := calendar.NewAccountTokenStore(workspaceDir, accountID)
-	if !ours && store.Exists() {
-		return
+	if !ours {
+		has, err := store.Exists()
+		if err != nil {
+			fmt.Fprintf(warnOut, "warning: keeping account %d: cannot tell whether it is signed in: %v\n", accountID, err)
+		}
+		if err != nil || has {
+			return
+		}
 	}
 	deleted, err := deleteUnconfirmedGoogleAccount(database, accountID)
 	if err != nil {
@@ -1304,7 +1323,7 @@ func rollbackNewGoogleRow(database *db.DB, workspaceDir string, accountID int64,
 		return
 	}
 	if err := errors.Join(store.Delete(), calendar.NewCredentialStore(workspaceDir, accountID).Delete()); err != nil {
-		fmt.Fprintf(warnOut, "warning: failed to remove the sign-in files of account %d: %v\n", accountID, err)
+		fmt.Fprintf(warnOut, "warning: failed to remove the sign-in of account %d: %v\n", accountID, err)
 	}
 }
 
@@ -1318,11 +1337,11 @@ var deleteUnconfirmedGoogleAccount = (*db.DB).DeleteUnconfirmedGoogleAccount
 func googleRowUnconfirmed(database *db.DB, id int64, warnOut io.Writer) bool {
 	var okAt string
 	if err := database.QueryRow(`SELECT access_ok_at FROM google_accounts WHERE id = ?`, id).Scan(&okAt); err != nil {
-		fmt.Fprintf(warnOut, "warning: keeping the sign-in files of account %d: reading it failed: %v\n", id, err)
+		fmt.Fprintf(warnOut, "warning: keeping the sign-in of account %d: reading it failed: %v\n", id, err)
 		return false
 	}
 	if okAt != "" {
-		fmt.Fprintf(warnOut, "warning: keeping the sign-in files of account %d: it was confirmed\n", id)
+		fmt.Fprintf(warnOut, "warning: keeping the sign-in of account %d: it was confirmed\n", id)
 		return false
 	}
 	return true
@@ -1350,7 +1369,7 @@ func enableGoogleSyncSwitches(configPath string, cfg *config.Config, calGranted,
 	return nil
 }
 
-// rollbackGoogleAccount deletes accountID's row and credentials file
+// rollbackGoogleAccount deletes accountID's row and saved client
 // (best-effort) after a failed connect on a row this command just created —
 // otherwise a login failure leaves an orphaned ghost account that can never
 // sync since no working token was ever written for it.
@@ -1367,7 +1386,7 @@ func rollbackGoogleAccount(database *db.DB, workspaceDir string, accountID int64
 // #1 — the `gmail logout`/`calendar logout` alias. The Google grant is
 // revoked only once BOTH flags end up false: a single OAuth grant can cover
 // both scopes, so revoking while the other service is still enabled would
-// silently break it too. Once both are false the token file is deleted as
+// silently break it too. Once both are false the saved token is deleted as
 // housekeeping, but the account row stays — `google remove` deletes the
 // account itself.
 //
@@ -1395,7 +1414,7 @@ func disconnectGoogleService(cmd *cobra.Command, cfg *config.Config, database *d
 	}
 	id := accounts[0].ID
 
-	// The flags and the token file change in one token-lock hold, so no
+	// The flags and the saved token change in one token-lock hold, so no
 	// login's check → save → ok lands between them: a login before it is
 	// logged out with its own token, one after it turns the service back on
 	// with its token (#2559). Revoking is network: after the lock — so a

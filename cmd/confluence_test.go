@@ -744,11 +744,10 @@ func TestJiraReloginOptions_JiraOnlyStaysJiraOnly(t *testing.T) {
 	assert.True(t, opts.WithConfluence)
 }
 
-// corruptJiraToken overwrites account 1's token file with unparseable JSON.
+// corruptJiraToken replaces account 1's token with unparseable JSON.
 func corruptJiraToken(t *testing.T, env *confluenceEnv) {
 	t.Helper()
-	path := jira.NewTokenStore(env.cfg.WorkspaceDir(), 1).Path()
-	require.NoError(t, os.WriteFile(path, []byte("{not json"), 0o600))
+	require.NoError(t, jira.NewTokenStore(env.cfg.WorkspaceDir(), 1).Item.Save([]byte("{not json")))
 }
 
 // A missing token file is "not granted" (no error); a corrupt one is an

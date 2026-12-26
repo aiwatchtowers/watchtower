@@ -3,10 +3,7 @@ package company
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 
 	"watchtower/internal/auth"
@@ -16,6 +13,7 @@ import (
 	"watchtower/internal/imap"
 	"watchtower/internal/jira"
 	"watchtower/internal/linear"
+	"watchtower/internal/oauthclient"
 )
 
 // Candidate is a known company client (D19): a client id on this Mac that
@@ -45,9 +43,8 @@ var vendorNames = map[string]string{
 	"slack": "Slack", "google": "Google", "atlassian": "Atlassian", "linear": "Linear", "microsoft": "Microsoft",
 }
 
-// clientFileVendor is the vendor part of an account's own client file
-// (<workspace>/<vendor>_client_<accountID>.json, internal/oauthclient): the
-// account source name.
+// clientFileVendor is the vendor of an account's saved client
+// (internal/oauthclient): the account source name.
 var clientFileVendor = map[string]string{"atlassian": "jira", "linear": "linear", "microsoft": "outlook"}
 
 // sharedClientIDs are our baked shared clients: never a company's.
@@ -68,7 +65,7 @@ type accountRef struct {
 
 // Discover lists the known company clients for every vendor, from the
 // stored (and forced) company bundles, the wizard draft, the per-account
-// credentials files and accounts connected through a non-shared client.
+// saved clients and accounts connected through a non-shared client.
 // A client found twice is listed once (the first source wins; HasSecret if
 // any source holds the secret). Personal Google projects are not a
 // company's. It only reads: an unreadable draft or file is skipped.
@@ -203,35 +200,26 @@ func discoverAccounts(database *db.DB) ([]accountRef, error) {
 	return out, nil
 }
 
-// clientFileJSON is an account's own client file: google_credentials_<id>.json
-// (calendar.CredentialStore) or <vendor>_client_<id>.json (oauthclient).
-type clientFileJSON struct {
-	ClientID     string `json:"client_id"`
-	ClientSecret string `json:"client_secret"`
-	TenantID     string `json:"tenant_id"`
-}
-
+// clientFileCandidate is the client saved with a's sign-in, if any; one that
+// cannot be read is skipped.
 func clientFileCandidate(workspaceDir string, a accountRef) (Candidate, bool) {
-	name := fmt.Sprintf("google_credentials_%d.json", a.id)
-	if a.vendor != "google" {
-		name = fmt.Sprintf("%s_client_%d.json", clientFileVendor[a.vendor], a.id)
-	}
-	path := filepath.Join(workspaceDir, name)
-	fi, err := os.Lstat(path)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxFileBytes {
-		return Candidate{}, false
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return Candidate{}, false
-	}
-	var f clientFileJSON
-	if err := json.Unmarshal(raw, &f); err != nil || f.ClientID == "" {
-		return Candidate{}, false
+	var c oauthclient.Client
+	if a.vendor == "google" {
+		creds, err := calendar.NewCredentialStore(workspaceDir, a.id).Load()
+		if err != nil || creds.ClientID == "" {
+			return Candidate{}, false
+		}
+		c.ClientID, c.ClientSecret = creds.ClientID, creds.ClientSecret
+	} else {
+		saved, ok, err := oauthclient.NewStore(workspaceDir, clientFileVendor[a.vendor], a.id).Load()
+		if err != nil || !ok {
+			return Candidate{}, false
+		}
+		c = saved
 	}
 	return Candidate{
-		Vendor: a.vendor, ClientID: f.ClientID, TenantID: f.TenantID, Label: a.label, Source: SourceCredentialsFile,
-		SourceLabel: "the credentials file of " + a.label, HasSecret: f.ClientSecret != "",
+		Vendor: a.vendor, ClientID: c.ClientID, TenantID: c.TenantID, Label: a.label, Source: SourceCredentialsFile,
+		SourceLabel: "the credentials file of " + a.label, HasSecret: c.ClientSecret != "",
 	}, true
 }
 

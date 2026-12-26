@@ -5,8 +5,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,6 +16,7 @@ import (
 	"watchtower/internal/caldav"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/secretstore/secretstoretest"
 )
 
 func TestCalDAVCommandRegistered(t *testing.T) {
@@ -182,7 +181,7 @@ func TestCalDAVRemove_DeletesAccountCalendarAndEvents(t *testing.T) {
 	for _, c := range cals {
 		assert.NotEqual(t, calID, c.ID, "the account's calendar_calendars row must be deleted with it")
 	}
-	assert.False(t, store.Exists(), "credential file must be removed")
+	assert.False(t, secretstoretest.Has(t, store), "credential file must be removed")
 }
 
 // TestCreateCalendarAccountWithCredentials_RollsBackOnSaveFailure mirrors
@@ -198,17 +197,15 @@ func TestCreateCalendarAccountWithCredentials_RollsBackOnSaveFailure(t *testing.
 	require.NoError(t, err)
 	defer database.Close()
 
-	blockerFile := filepath.Join(t.TempDir(), "blocker")
-	require.NoError(t, os.WriteFile(blockerFile, []byte("x"), 0o600))
-	badWorkspaceDir := filepath.Join(blockerFile, "sub")
+	secretstoretest.InstallFailing(t).PutErr = errKeyLocked
 
 	before, err := database.ListCalendarAccounts()
 	require.NoError(t, err)
 
-	_, err = createCalendarAccountWithCredentials(database, badWorkspaceDir, db.CalendarAccount{
+	_, err = createCalendarAccountWithCredentials(database, cfg.WorkspaceDir(), db.CalendarAccount{
 		Provider: "caldav", Username: "me@example.com", URL: "https://caldav.example.com",
 	}, &caldav.Credentials{Password: "secret"}, io.Discard)
-	require.Error(t, err)
+	require.ErrorIs(t, err, errKeyLocked)
 
 	after, err := database.ListCalendarAccounts()
 	require.NoError(t, err)

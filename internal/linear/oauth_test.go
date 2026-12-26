@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"watchtower/internal/secretstore/secretstoretest"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -108,10 +110,11 @@ func TestRevoke_StatusHandling(t *testing.T) {
 }
 
 func TestTokenStore_RoundTripAndExpiry(t *testing.T) {
-	s := NewTokenStore(t.TempDir(), 3)
-	assert.True(t, strings.HasSuffix(s.path, "linear_token_3.json"))
+	dir := t.TempDir()
+	s := NewTokenStore(dir, 3)
 	require.NoError(t, s.Save(&Token{AccessToken: "a", RefreshToken: "r", Expiry: time.Now().Add(time.Hour).Format(time.RFC3339)}))
-	assert.True(t, s.Exists())
+	assert.True(t, secretstoretest.Has(t, s))
+	secretstoretest.NoFiles(t, dir)
 	got, err := s.Load()
 	require.NoError(t, err)
 	assert.False(t, got.IsExpired())

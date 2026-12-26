@@ -26,20 +26,20 @@ import (
 //     This creates account #1.
 //   - Synced install (config token set AND Slack data synced): migration 00048
 //     already seeded row #1 from the workspace singleton, but the token is
-//     still in config — only Go can move it to a file. This reuses the row.
+//     still in config — only Go can move it to the store. This reuses the row.
 //
 // In BOTH shapes the outstanding work is the same: materialize the per-account
-// token file (slack_token_<id>.json) so wireSlackSyncers finds a usable token,
-// and blank the now-migrated config key. The guard for that work is token-file
+// token (the account's sign-in) so wireSlackSyncers finds a usable token,
+// and blank the now-migrated config key. The guard for that work is the token's
 // existence, not row existence — a row-existence guard would make the synced
 // install's token migration unreachable forever (the Google C1 lesson), and
-// keying on the file makes the step naturally retry-able if a prior attempt
+// keying on the token makes the step naturally retry-able if a prior attempt
 // failed partway.
 //
 // A DB that never had any Slack connection (empty table, no config token) is a
 // clean no-op returning (0, nil). Team info + the namespaced current_user_id
 // are resolved best-effort from the token via auth.test/team.info; that step
-// needs the network, so an offline call still migrates the token file and just
+// needs the network, so an offline call still migrates the token and just
 // leaves team info to fill in on the next online call — it never fails the seed.
 func ensureLegacySlackAccount(ctx context.Context, cfg *config.Config, database *db.DB, logger *log.Logger) (int64, error) {
 	accounts, err := database.ListSlackAccounts()
@@ -63,22 +63,25 @@ func ensureLegacySlackAccount(ctx context.Context, cfg *config.Config, database 
 	}
 
 	store := watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id)
-	if store.Exists() || legacyToken == "" {
-		// Either the token already migrated (steady state / retry no-op) or
-		// there is nothing in config to migrate.
-		return id, nil
+	if legacyToken == "" {
+		return id, nil // nothing in config to migrate
+	}
+	if has, err := store.Exists(); err != nil {
+		return id, fmt.Errorf("slack account %d: migrating the config token: %w", id, err)
+	} else if has {
+		return id, nil // already migrated (steady state / retry no-op)
 	}
 
-	// Best-effort identity resolution (network); the token-file migration
+	// Best-effort identity resolution (network); the token migration
 	// below must not depend on it.
 	identity, resolveErr := resolveSlackIdentity(ctx, legacyToken)
 
 	// Under the account's token lock (review #1426); another process that
-	// migrated the token meanwhile wins, and this one leaves its file alone.
+	// migrated the token meanwhile wins, and this one leaves it alone.
 	migrated := false
 	err = withSlackTokenLock(ctx, store, func() error {
-		if store.Exists() {
-			return nil
+		if has, err := store.Exists(); err != nil || has {
+			return err
 		}
 		migrated = true
 		return store.Save(&watchtowerslack.Token{
@@ -89,9 +92,9 @@ func ensureLegacySlackAccount(ctx context.Context, cfg *config.Config, database 
 		})
 	})
 	if err != nil {
-		// Token file wasn't written -> wireSlackSyncers can't sync this
-		// account. Surface the error like Google's rename failure; a later
-		// call retries since the file still won't exist.
+		// The token wasn't saved -> wireSlackSyncers can't sync this
+		// account. Surface the error like Google's failed move; a later
+		// call retries since the token still isn't there.
 		logger.Printf("slack: account %d: failed to migrate legacy token: %v", id, err)
 		return id, err
 	}
@@ -123,7 +126,7 @@ func legacySlackConfigToken(cfg *config.Config) string {
 }
 
 // blankLegacySlackConfigToken clears the now-migrated config token so the
-// token lives only in slack_token_<id>.json going forward. Best-effort: old
+// token lives only in the sign-in store going forward. Best-effort: old
 // configs may be read-only, so a failure is logged, never fatal.
 func blankLegacySlackConfigToken(cfg *config.Config, logger *log.Logger) {
 	if flagConfig == "" {

@@ -9,6 +9,7 @@ import (
 	"watchtower/internal/company"
 	"watchtower/internal/db"
 	"watchtower/internal/policy"
+	"watchtower/internal/secretstore"
 )
 
 // errOwnGoogleProjectForbidden is the organization's refusal of own Google
@@ -18,10 +19,10 @@ var errOwnGoogleProjectForbidden = fmt.Errorf("own Google projects are %w (Allow
 // googleOwnProjectStopped reports whether the policy p stops acct: an
 // account on an own Google project (company.IsOwnProject) while
 // AllowOwnGoogleProject is false. Company and shared-client accounts are
-// never stopped. When it cannot tell — the company directory cannot be read,
-// or the account's company is not among the stored ones — it says stopped
-// (fail closed, POLICY-01) and returns the reason, so a caller shows the real
-// problem instead of the policy's.
+// never stopped. When it cannot tell — the company directory or the sign-in
+// store cannot be read, or the account's company is not among the stored
+// ones — it says stopped (fail closed, POLICY-01) and returns the reason, so
+// a caller shows the real problem instead of the policy's.
 func googleOwnProjectStopped(p policy.Policy, workspaceDir string, acct db.GoogleAccount) (bool, error) {
 	if p.OwnGoogleProjectAllowed() {
 		return false, nil
@@ -36,7 +37,11 @@ func googleOwnProjectStopped(p policy.Policy, workspaceDir string, acct db.Googl
 			return true, fmt.Errorf("google account %d: company %q is not stored; open your company's Watchtower link", acct.ID, acct.CompanySlug)
 		}
 	}
-	return company.IsOwnProject(acct, entries, calendar.NewCredentialStore(workspaceDir, acct.ID).Exists()), nil
+	hasClient, err := calendar.NewCredentialStore(workspaceDir, acct.ID).Exists()
+	if err != nil {
+		return true, fmt.Errorf("google account %d: %w", acct.ID, err)
+	}
+	return company.IsOwnProject(acct, entries, hasClient), nil
 }
 
 func hasCompany(entries []company.Entry, slug string) bool {
@@ -113,11 +118,13 @@ func googleAccountSyncAllowed(workspaceDir string, database *db.DB, unwired map[
 }
 
 // googleAccountsStopped is the set of accounts the policy p stops
-// (googleOwnProjectStopped), the ones wireGoogleSyncers leaves unwired.
+// (googleOwnProjectStopped), the ones wireGoogleSyncers leaves unwired for
+// good. One it cannot tell about yet is not in it: googleRetry decides.
 func googleAccountsStopped(p policy.Policy, workspaceDir string, accounts []db.GoogleAccount) map[int64]bool {
 	out := map[int64]bool{}
 	for _, a := range accounts {
-		if stopped, _ := googleOwnProjectStopped(p, workspaceDir, a); stopped {
+		stopped, err := googleOwnProjectStopped(p, workspaceDir, a)
+		if stopped && !errors.Is(err, secretstore.ErrUnavailable) {
 			out[a.ID] = true
 		}
 	}

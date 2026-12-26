@@ -504,7 +504,7 @@ func TestMarkerIsNowhereOnDisk(t *testing.T) {
 				if err != nil || e.IsDir() {
 					return err
 				}
-				b, err := os.ReadFile(p)
+				b, err := os.ReadFile(p) //nolint:gosec // the test reads its own temp folder
 				if bytes.Contains(b, []byte(marker)) {
 					t.Errorf("%s holds the marker", e.Name())
 				}

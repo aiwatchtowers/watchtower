@@ -16,6 +16,7 @@ import (
 	"watchtower/internal/auth"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/secretstore/secretstoretest"
 	watchtowerslack "watchtower/internal/slack"
 	"watchtower/internal/slackconnect"
 	"watchtower/internal/sync"
@@ -221,7 +222,7 @@ func TestConnectSlackAccount_NewRowRefusesATeamAlreadyConnected(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "removed", added.Status)
 	assert.Empty(t, added.TeamID)
-	assert.False(t, watchtowerslack.NewTokenStore(env.cfg.WorkspaceDir(), id).Exists())
+	assert.False(t, secretstoretest.Has(t, watchtowerslack.NewTokenStore(env.cfg.WorkspaceDir(), id)))
 }
 
 // `auth login` decides its workspace on the home team too, so the auth

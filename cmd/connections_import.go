@@ -31,7 +31,7 @@ var connectionsImportCmd = &cobra.Command{
 		"and why any of them cannot be imported. A variable a server names is read\n" +
 		"from this environment, else from your login shell's.\n" +
 		"With names, adds each as a Quick Connection — its env vars or headers go to\n" +
-		"the connection's private secret file — and enables it, which lists its tools\n" +
+		"the connection's saved secret — and enables it, which lists its tools\n" +
 		"(a server its config turned off is added disabled). An http server with no\n" +
 		"headers that cannot list its tools needs an OAuth sign-in:\n" +
 		"'watchtower connections oauth <id>'.",

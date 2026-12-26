@@ -8,6 +8,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/jira"
+	"watchtower/internal/secretstore/secretstoretest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -67,7 +68,7 @@ func TestEnsureLegacyJiraAccount_TokenOnlyCreatesAccountAndMovesToken(t *testing
 	assert.Equal(t, "Legacy Site", acct.SiteName)
 
 	assert.NoFileExists(t, legacyPath, "legacy token must be moved, not copied")
-	assert.FileExists(t, jira.NewTokenStore(wsDir, id).Path())
+	assert.True(t, secretstoretest.Has(t, jira.NewTokenStore(wsDir, id)))
 }
 
 // Synced install: migration 00049 already seeded row #1 with an empty
@@ -167,5 +168,5 @@ func TestEnsureLegacyJiraAccount_PicksOldestAccount(t *testing.T) {
 	got, err := ensureLegacyJiraAccount(cfg, database, quietTestLogger())
 	require.NoError(t, err)
 	assert.Equal(t, first, got)
-	assert.FileExists(t, jira.NewTokenStore(wsDir, first).Path())
+	assert.True(t, secretstoretest.Has(t, jira.NewTokenStore(wsDir, first)))
 }

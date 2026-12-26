@@ -119,7 +119,7 @@ func runOutlookLogin(cmd *cobra.Command, _ []string) error {
 // createEmailAccountWithCredentials) is directly testable without driving
 // the real browser-based imap.LoginOutlook flow. A sign-in through company
 // slug ties the row in the same insert and records msCfg, the client the
-// grant was issued to, as the account's outlook_client_<id>.json.
+// grant was issued to, as the account's saved client.
 func finishOutlookLogin(database *db.DB, workspaceDir, email string, token *imap.MicrosoftOAuthToken, label, slug string, msCfg imap.MicrosoftOAuthConfig, warnOut io.Writer) (int64, error) {
 	if email == "" {
 		return 0, fmt.Errorf("outlook login: could not resolve the connected account's email address")

@@ -1,7 +1,7 @@
 // Package slackauth keeps Slack user tokens fresh: every token reader goes
 // through LoadFresh, which refreshes a rotated token under the account's
 // per-account flock (slack.TokenStore.Lock) and repairs an account row whose
-// app ids lag behind its token file.
+// app ids lag behind its saved token.
 package slackauth
 
 import (
@@ -248,7 +248,7 @@ func expiryDue(expiry time.Time, ahead time.Duration, refreshedAt, now time.Time
 	return refreshedAt.Before(expiry.Add(-ahead))
 }
 
-// rowNeedsRepair reports whether the token file names an app the row does
+// rowNeedsRepair reports whether the saved token names an app the row does
 // not (the crash window between a connect's token save and its row update,
 // A6). Only non-empty file values count: files written before client and app
 // ids were recorded carry none, and an empty value never overwrites the row.
@@ -259,7 +259,7 @@ func rowNeedsRepair(row db.SlackAccount, tok *slack.Token) bool {
 	return tok.AppID != "" && tok.ClientID == row.ClientID && tok.AppID != row.AppID
 }
 
-// repairRow copies the token file's non-empty client and app ids onto the
+// repairRow copies the saved token's non-empty client and app ids onto the
 // row when they differ (rowNeedsRepair); the file is the truth (A6).
 func repairRow(database *db.DB, row db.SlackAccount, tok *slack.Token) error {
 	if !rowNeedsRepair(row, tok) {

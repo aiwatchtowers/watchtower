@@ -694,7 +694,7 @@ func accountUsesConfluence(workspaceDir string, database *db.DB, accountID int64
 // Unlike accountUsesConfluence, there is no ext_sources-equivalent signal
 // for write access — selected spaces say nothing about whether write scopes
 // were ever granted — so a token-read error here never auto-adds write: it
-// only warns (when the error is not simply "no token file yet") and answers
+// only warns (when the error is not simply "no saved token yet") and answers
 // false, the same "missing file is not granted" rule confluenceScopesOK
 // uses, just without a selected-spaces fallback on top.
 func accountUsesConfluenceWrite(workspaceDir string, accountID int64, warn io.Writer) bool {
@@ -869,7 +869,7 @@ func chooseCompanyJiraSite(cmd *cobra.Command, token *jira.OAuthToken, site stri
 var errCompanySiteNotReached = errors.New("this Atlassian sign-in does not reach the company's site")
 
 // saveJiraAccountClient records the client accountID's grant was issued to
-// (jira_client_<id>.json): what the resolver compares a company's app with.
+// with: what the resolver compares a company's app with.
 func saveJiraAccountClient(workspaceDir string, accountID int64, c jira.JiraOAuthConfig) error {
 	return oauthclient.NewStore(workspaceDir, jiraClientVendor, accountID).
 		Save(oauthclient.Client{ClientID: c.ClientID, ClientSecret: c.ClientSecret})
@@ -1015,7 +1015,7 @@ func runJiraLogin(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	if account.AuthKind == jira.AuthKindAPIToken {
-		// An OAuth grant would overwrite the token file of an account that
+		// An OAuth grant would overwrite the saved token of an account that
 		// stays an API-token account.
 		return fmt.Errorf("jira account %d connects with an API token: paste a new one with 'watchtower jira login --account %d --api-token-stdin'", accountID, accountID)
 	}
@@ -1069,7 +1069,7 @@ func runJiraLogin(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-// removeJiraAccount soft-removes an account: token file deleted, row marked
+// removeJiraAccount soft-removes an account: saved token deleted, row marked
 // removed. Synced data is deliberately kept (non-destructive, the Slack
 // precedent — NOT Google's cascade).
 func removeJiraAccount(cfg *config.Config, database *db.DB, accountID int64) error {
@@ -1312,7 +1312,9 @@ func runJiraBoards(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	store := jira.NewTokenStore(cfg.WorkspaceDir(), account.ID)
-	if !store.Exists() {
+	if has, err := store.Exists(); err != nil {
+		return err
+	} else if !has {
 		fmt.Fprintln(cmd.OutOrStdout(), "Jira not connected. Run 'watchtower jira add' first.")
 		return nil
 	}
@@ -1570,7 +1572,9 @@ func runJiraSync(cmd *cobra.Command, _ []string) error {
 	}
 
 	store := jira.NewTokenStore(cfg.WorkspaceDir(), account.ID)
-	if !store.Exists() {
+	if has, err := store.Exists(); err != nil {
+		return err
+	} else if !has {
 		return fmt.Errorf("jira account %d not connected, run 'watchtower jira login --account %d' first", account.ID, account.ID)
 	}
 
@@ -1884,7 +1888,9 @@ func runJiraBoardsAnalyze(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("jira account %d has no site, run 'watchtower jira login --account %d' first", account.ID, account.ID)
 	}
 	store := jira.NewTokenStore(cfg.WorkspaceDir(), account.ID)
-	if !store.Exists() {
+	if has, err := store.Exists(); err != nil {
+		return err
+	} else if !has {
 		return fmt.Errorf("jira account %d not connected, run 'watchtower jira login --account %d' first", account.ID, account.ID)
 	}
 
@@ -2195,7 +2201,9 @@ func runJiraFieldsDiscover(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("jira account %d has no site, run 'watchtower jira login --account %d' first", account.ID, account.ID)
 	}
 	store := jira.NewTokenStore(cfg.WorkspaceDir(), account.ID)
-	if !store.Exists() {
+	if has, err := store.Exists(); err != nil {
+		return err
+	} else if !has {
 		return fmt.Errorf("jira account %d not connected, run 'watchtower jira login --account %d' first", account.ID, account.ID)
 	}
 
@@ -2244,7 +2252,9 @@ func runJiraFieldsMap(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("jira account %d has no site, run 'watchtower jira login --account %d' first", account.ID, account.ID)
 	}
 	store := jira.NewTokenStore(cfg.WorkspaceDir(), account.ID)
-	if !store.Exists() {
+	if has, err := store.Exists(); err != nil {
+		return err
+	} else if !has {
 		return fmt.Errorf("jira account %d not connected, run 'watchtower jira login --account %d' first", account.ID, account.ID)
 	}
 

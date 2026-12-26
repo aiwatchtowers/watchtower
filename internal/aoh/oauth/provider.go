@@ -11,7 +11,7 @@ import (
 // Env is what a provider needs on the AOH to redeem and store a grant.
 type Env struct {
 	DB *db.DB
-	// WorkspaceDir holds the per-account token files (main's layout).
+	// WorkspaceDir holds the per-account saved tokens (main's layout).
 	WorkspaceDir string
 	// HubDir is the AOH's hub directory (<data root>/.hub): the DPoP key.
 	HubDir string
@@ -34,7 +34,7 @@ type Grant interface {
 	Key() string
 	// Display is the account as shown to the owner (no secret).
 	Display() string
-	// Store writes the account row and its token file on this host (main's
+	// Store writes the account row and its saved token on this host (main's
 	// add-account path for the source) and returns the source, the local
 	// account id and the identity accounts.Verify takes; source "" (an MCP
 	// connection, no account) skips the mapping.

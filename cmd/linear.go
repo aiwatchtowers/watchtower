@@ -242,7 +242,7 @@ func enableLinearPhase() error {
 
 // saveLinearTokenLocked saves a freshly consented token under the account's
 // cross-process token lock, together with the client it was issued to
-// (linear_client_<id>.json; client nil deletes it). Both change in one
+// (client nil deletes it). Both change in one
 // critical section, so a daemon refresh — which resolves the client under
 // the same lock — never pairs one grant with the other's client (#1887). A
 // failed token save puts the previous client file back. tieRow, when set,
@@ -299,7 +299,7 @@ func linearLoginOptionsFromFlags(cmd *cobra.Command) linear.LoginOptions {
 	return linear.LoginOptions{SkipBrowserOpen: noOpen, AppReturn: appReturn}
 }
 
-// linearClient builds an API client for the account over its token file;
+// linearClient builds an API client for the account over its saved token;
 // each refresh resolves the account's OAuth client (linearAccountOAuthSource).
 func linearClient(cfg *config.Config, database *db.DB, accountID int64) *linear.Client {
 	client := linear.NewClient(linear.OAuthConfig{}, linear.NewTokenStore(cfg.WorkspaceDir(), accountID))
@@ -640,8 +640,8 @@ type linearAccountJSON struct {
 	CompanySlug string `json:"company_slug"`
 }
 
-// linearAuthKind reads the credential kind from the account's token file:
-// "oauth", "api_key", "" when there is no token file, or "error" when the file
+// linearAuthKind reads the credential kind from the account's saved token:
+// "oauth", "api_key", "" when there is no saved token, or "error" when the file
 // exists but cannot be read or parsed, so a corrupt credential never shows as
 // a blank one.
 func linearAuthKind(workspaceDir string, accountID int64) string {

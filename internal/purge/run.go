@@ -59,14 +59,14 @@ var purgeLeft = (*db.DB).PurgeLeft
 // step deletes nothing, counts the rows on the ledger, verifies that no step
 // still matches a row (#1769, A4: rows left end the row failed with
 // "left: <table>=<n>, …"; a failed count is a failed chunk), deletes the
-// account's token files outside any transaction and marks the row done and
+// account's saved tokens outside any transaction and marks the row done and
 // the account purged. rules (Rules) is the scheduler's: the start re-plans
 // with it. It stops when budget is spent or ctx is done and returns
 // done=false; the next cycle resumes the running row from the top of its
 // (idempotent) step list. A failed chunk is recorded on the row and returned;
 // the MaxChunkFailures-th failure in a row ends the row failed. When the
 // account proved access after the purge started (a Re-login during the run,
-// read once the purge holds the account's token lock), its token files are
+// read once the purge holds the account's token lock), its saved tokens are
 // kept and FinishAccountPurge keeps the account. No
 // remote revoke call is made: the grant is already dead, or there is no
 // network.
@@ -112,11 +112,11 @@ func Run(ctx context.Context, d *db.DB, workspaceDir string, p db.AccountPurge,
 
 // finish ends a verified run in one hold of the account's token lock: it
 // reads whether access returned (PurgeAccessReturned) only once it holds the
-// lock — a Re-login that landed while the purge waited keeps the files —,
-// deletes the sign-in files when it did not, and closes the row
+// lock — a Re-login that landed while the purge waited keeps them —,
+// deletes the sign-ins when it did not, and closes the row
 // (FinishAccountPurge, whose own read of the same fact can only agree or,
 // for access written after the read by a writer outside the lock, keep the
-// account with its files gone: it then asks for a login). A shutdown while
+// account with its sign-ins gone: it then asks for a login). A shutdown while
 // waiting for the lock is a pause.
 func finish(ctx context.Context, d *db.DB, workspaceDir string, p db.AccountPurge) (bool, error) {
 	// dbErr is a ledger read or write failing in the hold: returned as is,
@@ -248,19 +248,19 @@ func fail(d *db.DB, id int64, err error) error {
 }
 
 // DeleteSignInFiles is test support for the cmd login race tests (another
-// package): it removes the account's sign-in files exactly as a purge does
+// package): it removes the account's sign-ins exactly as a purge does
 // (deleteTokens, under the same token lock). Production code does not call
 // it.
 func DeleteSignInFiles(ctx context.Context, dir, source string, id int64) error {
 	return deleteTokens(ctx, dir, source, id)
 }
 
-// deleteTokens removes the account's credential files, as the per-source
-// remove commands do; a missing file is fine. Every source's files are
-// deleted under its cross-process token lock: a Slack, Jira or Linear
-// refresh in another process cannot write the file back, and a login's one
+// deleteTokens removes the account's sign-ins, the rows and the old files,
+// as the per-source remove commands do; none saved is fine. Every source's
+// are deleted under its cross-process token lock: a Slack, Jira or Linear
+// refresh in another process cannot save it again, and a login's one
 // lock hold (check → save → conditional ok → drop on refusal, PURGE-02)
-// never has its files deleted between its save and its ok (Google, #2559).
+// never has them deleted between its save and its ok (Google, #2559).
 // With hold (at most one), deleteTokens runs hold in that lock hold instead,
 // passing it the delete (del): hold decides whether to call it and does the
 // writes that go with it (Run's finish).
@@ -290,8 +290,8 @@ func deleteTokens(ctx context.Context, dir, source string, id int64, holds ...fu
 }
 
 // withClientFile is deleteToken plus the account's company client record
-// (<vendor>_client_<id>.json, #1887), deleted in the same critical section:
-// both are the account's sign-in files.
+// (saved client, #1887), deleted in the same critical section:
+// both are the account's sign-ins.
 func withClientFile(deleteToken func() error, dir, vendor string, id int64) func() error {
 	return func() error {
 		return errors.Join(deleteToken(), oauthclient.NewStore(dir, vendor, id).Delete())
@@ -311,7 +311,7 @@ func deleteLocked(ctx context.Context, lock func(context.Context) (func(), error
 
 func wrapTokenErr(source string, err error) error {
 	if err != nil {
-		return fmt.Errorf("purge: deleting %s token files: %w", source, err)
+		return fmt.Errorf("purge: deleting the %s sign-in: %w", source, err)
 	}
 	return nil
 }

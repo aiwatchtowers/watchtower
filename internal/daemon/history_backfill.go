@@ -139,14 +139,15 @@ func (d *Daemon) historyBackfillDue() bool {
 // historyBackfillSources builds one source per wired Slack orchestrator,
 // Gmail syncer, IMAP syncer and Jira syncer.
 func (d *Daemon) historyBackfillSources() []historybackfill.Source {
-	out := make([]historybackfill.Source, 0, len(d.orchestrators)+len(d.gmailSyncers)+len(d.imapSyncers)+len(d.jiraSyncers))
+	gmails := d.wiredGmailSyncers()
+	out := make([]historybackfill.Source, 0, len(d.orchestrators)+len(gmails)+len(d.imapSyncers)+len(d.jiraSyncers))
 	// Accounts purged or being purged (#601) are left out.
 	for _, o := range d.orchestrators {
 		if !d.purgeHeld("slack", o.AccountID()) {
 			out = append(out, slackSource{o: o, id: o.AccountID(), d: d})
 		}
 	}
-	for _, s := range d.gmailSyncers {
+	for _, s := range gmails {
 		if !d.purgeHeld("google", s.AccountID()) && d.accountAllowedQuiet("google", s.AccountID()) {
 			out = append(out, gmailSource{s: s, id: s.AccountID(), d: d})
 		}

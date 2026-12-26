@@ -111,7 +111,7 @@ func TestJiraResolver_Order(t *testing.T) {
 	assert.Equal(t, clientSourceAccountFile, src)
 
 	// A damaged client file is reported, never a fall to the shared app.
-	require.NoError(t, os.WriteFile(file.Path(), []byte("{"), 0o600))
+	require.NoError(t, file.Item.Save([]byte("{")))
 	_, _, err = resolveJiraOAuthConfigForAccount(ws, db.JiraAccount{ID: 4})
 	assert.Error(t, err)
 }
@@ -316,14 +316,14 @@ func TestBuildAtlassianClients_DamagedClientFileIsShown(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, database.SetJiraAccountAuthState(id, "ok", ""))
 	require.NoError(t, jira.NewTokenStore(cfg.WorkspaceDir(), id).Save(&jira.OAuthToken{AccessToken: "a"}))
-	require.NoError(t, os.WriteFile(oauthclient.NewStore(cfg.WorkspaceDir(), jiraClientVendor, id).Path(), []byte("{"), 0o600))
+	require.NoError(t, oauthclient.NewStore(cfg.WorkspaceDir(), jiraClientVendor, id).Item.Save([]byte("{")))
 
 	_, clients := buildAtlassianClients(cfg, database, quietTestLogger())
 	assert.Empty(t, clients)
 	a, err := database.GetJiraAccount(id)
 	require.NoError(t, err)
 	assert.Equal(t, "error", a.Status)
-	assert.Contains(t, a.Error, "jira_client_")
+	assert.Contains(t, a.Error, "parsing the jira_client of account")
 }
 
 // The daemon client's refresh source follows the account as it is now: the

@@ -15,6 +15,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/oauthpage"
 	"watchtower/internal/purge"
+	"watchtower/internal/secretstore"
 	"watchtower/internal/slackauth"
 	"watchtower/internal/slackmode"
 
@@ -138,14 +139,14 @@ func resolveSlackIdentity(ctx context.Context, accessToken string) (slackIdentit
 
 // connectSlackAccount records a freshly-obtained access token onto account row
 // id: resolves its Slack identity, writes the namespaced current_user_id +
-// team info onto the row, saves the per-account token file, and clears any
+// team info onto the row, saves the account's token, and clears any
 // prior auth-error state. When isNewRow is true, any failure rolls the row
 // back (soft delete) so a failed connect never leaves an un-loginable ghost
 // account — mirrors createEmailAccountWithCredentials. Returns the resolved
 // identity on success.
 //
 // clientID is the Slack app the sign-in went through; it goes into the token
-// file and onto the row (the token file first, A6). An empty one writes
+// file and onto the row (the saved token first, A6). An empty one writes
 // nothing, so it never blanks a recorded id.
 //
 // A sign-in into another team than the one the account's data belongs to is
@@ -190,7 +191,7 @@ func signInSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB
 		}
 	}
 
-	// Every write — the watermark rewind, the connection, the token file and
+	// Every write — the watermark rewind, the connection, the saved token and
 	// the row's client id — runs under the account's token lock after the
 	// locked refusal, so a refused sign-in changes nothing and a refresh or
 	// repair in another process (slackauth.LoadFresh) never sees the token
@@ -284,16 +285,21 @@ func warnSlackSendScope(scope string, warn io.Writer) {
 // refuseSlackBuiltinSignIn is slackBuiltinSignInRefusal on account id: a
 // sign-in through the build's app (`auth login`, `slack login` on its
 // builtin route) never replaces a company app's token, whichever row it
-// resolved to (review verify rounds 1–2). The token file's non-empty
-// client_id wins over the row's — a connect that saved its file and stopped
+// resolved to (review verify rounds 1–2). The saved token's non-empty
+// client_id wins over the row's — a connect that saved its token and stopped
 // before the row update left the row naming the old app (A6, the recovery
-// contract of slackauth.LoadFresh). An unreadable file falls back to the row.
+// contract of slackauth.LoadFresh). An unreadable token falls back to the row;
+// a store that is not available now refuses, since nothing can be saved.
 func refuseSlackBuiltinSignIn(database *db.DB, store *watchtowerslack.TokenStore, id int64, clientID string) error {
 	acct, err := database.GetSlackAccount(id)
 	if err != nil {
 		return err
 	}
-	if tok, err := store.Load(); err == nil && tok != nil && tok.ClientID != "" {
+	tok, err := store.Load()
+	if errors.Is(err, secretstore.ErrUnavailable) {
+		return err
+	}
+	if err == nil && tok != nil && tok.ClientID != "" {
 		acct.ClientID = tok.ClientID
 	}
 	return slackBuiltinSignInRefusal(acct, clientID)
@@ -329,7 +335,7 @@ func loadSlackToken(ctx context.Context, cfg *config.Config, database *db.DB, id
 const slackTokenLockWait = time.Minute
 
 // withSlackTokenLock runs fn under the account's cross-process token lock
-// (TokenStore.Lock): every write or delete of slack_token_<id>.json does, so
+// (TokenStore.Lock): every write or delete of an account's saved token does, so
 // it never interleaves with a refresh (slackauth.LoadFresh).
 func withSlackTokenLock(ctx context.Context, store *watchtowerslack.TokenStore, fn func() error) error {
 	lockCtx, cancel := context.WithTimeout(ctx, slackTokenLockWait)
@@ -848,7 +854,7 @@ func slackRemovedDataDeletion() string {
 // then, under the account's token lock, revokes its OAuth token at Slack
 // (auth.revoke; a failure prints slackRevokeWarning to warnOut, logs the
 // cause to logOut and never stops the remove, A25) and deletes its stored
-// OAuth token file, and marks the row
+// saved OAuth token, and marks the row
 // removed/disabled so it stops syncing. Deliberately non-destructive — the
 // account's synced messages/channels/digests/tracks/situations/memory are
 // kept (SetSlackAccountRemoved, NOT a cascade delete), per the plan's v1

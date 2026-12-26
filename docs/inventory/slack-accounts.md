@@ -21,12 +21,12 @@
 
 **Observable:** `watchtower slack remove <id>` disconnects the account and prints that its synced data was kept: the account stops syncing, and its channels, messages, digests, tracks, inbox items and memory stay queryable.
 
-**Mechanism:** `removeSlackAccount` checks the row exists, deletes only that account's token file (`slack_token_<id>.json`, via `watchtowerslack.NewTokenStore(...).Delete`), then calls `SetSlackAccountRemoved`, which sets `status = 'removed'` and `enabled = 0` and nothing else. The `slack_accounts` row is kept for label/domain attribution of historical permalinks; there is no hard delete of Slack accounts in v1. `rollbackSlackAccount` (a connect that failed after creating its row) uses the same soft remove. This is a deliberate departure from `google remove`, which cascades. `db.ClearSlackData` (the full Slack purge) is not on this path.
+**Mechanism:** `removeSlackAccount` checks the row exists, deletes only that account's sign-in row, and an old file if present (kind `slack_token` in `account_secrets`, `slack_token_<id>.json`; via `watchtowerslack.NewTokenStore(...).Delete`), then calls `SetSlackAccountRemoved`, which sets `status = 'removed'` and `enabled = 0` and nothing else. The `slack_accounts` row is kept for label/domain attribution of historical permalinks; there is no hard delete of Slack accounts in v1. `rollbackSlackAccount` (a connect that failed after creating its row) uses the same soft remove. This is a deliberate departure from `google remove`, which cascades. `db.ClearSlackData` (the full Slack purge) is not on this path.
 
-**Why locked:** Routing removal through a cascading delete, or through `ClearSlackData`, would silently destroy the owner's history for a workspace they only disconnected; forgetting the token-file delete would leave a credential on disk for an account the owner believes removed. Neither failure is visible in CI without this guard.
+**Why locked:** Routing removal through a cascading delete, or through `ClearSlackData`, would silently destroy the owner's history for a workspace they only disconnected; forgetting the token delete would leave a credential stored for an account the owner believes removed. Neither failure is visible in CI without this guard.
 
 **Test guards:**
-- `cmd/slack01_test.go`: `TestSlack01_RemoveIsNonDestructive` — two accounts, data seeded under the removed account's `2:` namespace; after `runSlackRemove` the removed account's token file is gone, the other account's token file and row are unchanged, the removed row is kept as `removed`/disabled, and the row count of every table in the database is unchanged. `TestSlack01_RemoveUnknownAccountChangesNothing`, `TestSlack01_ConnectRollbackIsSoftRemove`.
+- `cmd/slack01_test.go`: `TestSlack01_RemoveIsNonDestructive` — two accounts, data seeded under the removed account's `2:` namespace; after `runSlackRemove` the removed account's sign-in row (and an old file) is gone, the other account's sign-in and row are unchanged, the removed row is kept as `removed`/disabled, `account_secrets` loses exactly the removed account's row, and the row count of every other table in the database is unchanged. `TestSlack01_RemoveUnknownAccountChangesNothing`, `TestSlack01_ConnectRollbackIsSoftRemove`.
 
 **Note (2026-10-21, board #601):** revocation is not removal; SLACK-01 is unchanged and `slack remove` stays soft. A removed account's data, kept by the remove, is deleted by an enabled lease purge 30 days after its last confirmed access, after a 72 h notice (PURGE-01, `docs/inventory/account-purge.md`); with the purge off it is kept for good.
 
@@ -37,6 +37,9 @@
 **Note (2026-12-01, #2509, #2508):** SLACK-01 is unchanged and `slack remove` stays soft. The Desktop's Slack lists and company groups now hide `removed` and `purged` rows (display only; the data and the row stay), and a connect for the same workspace (Add account, Re-login or a company chain) re-binds the newest such row, only for the same Slack user, instead of adding a new one (`slackConnectRow`, `writeConnectedAccount`). Tests that expected a new row after a remove expect the old row's id.
 
 **Locked since:** 2026-10-01
+
+**Changelog:**
+- 2026-12-26 (sign-ins in the database #994, **owner approved in ask #3101**): SLACK-01 names the sign-in row (`account_secrets`), and an old file if present, where it named the token file. `TestSlack01_RemoveIsNonDestructive` expects `account_secrets` to lose exactly the removed account's row; every other table keeps its count.
 
 ## SLACKMODE-01 — Go and Swift derive the same Slack mode
 

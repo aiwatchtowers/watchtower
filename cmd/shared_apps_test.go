@@ -83,7 +83,7 @@ func TestGoogleShared_ExistingGmailKeepsSyncing(t *testing.T) {
 	wdb := db.OpenTestDB(t)
 	_, gmSeen := stubGoogleClients(t, nil, nil)
 	id := newGoogleAccount(t, wdb, wcfg, "shared gmail", "shared-refresh")
-	_, gm := wireGoogleSyncers(context.Background(), wcfg, wdb, quietTestLogger())
+	_, gm, _ := wireGoogleSyncers(context.Background(), wcfg, wdb, quietTestLogger())
 	assert.Len(t, gm, 1)
 	assert.Equal(t, []string{"shared-refresh"}, *gmSeen)
 	status, _ := googleStatus(t, wdb, id)

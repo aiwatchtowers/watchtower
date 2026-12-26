@@ -13,6 +13,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/netsec"
+	"watchtower/internal/secretstore"
 )
 
 // TestTruncateUTF8DoesNotSplitRune mirrors gmail.Syncer's identical helper
@@ -460,5 +461,25 @@ func TestSync_UIDValidityCleanupKeepsCurrentEpoch(t *testing.T) {
 	}
 	if got := storedUIDs(t, database, acct.ID, cur); len(got) != 2 {
 		t.Fatalf("current-epoch rows = %v, want 2", got)
+	}
+}
+
+// A locked Keychain is not a failed sign-in: the row keeps its state.
+func TestSyncKeepsTheAuthStateWhileTheKeyIsLocked(t *testing.T) {
+	ts := startTestServer(t)
+	database := db.OpenTestDB(t)
+	syncer, acct := newTestSyncer(t, database, ts)
+	syncer.auth = RefreshingXOAUTH2Auth{Username: testUsername, RefreshFunc: func(context.Context) (string, error) {
+		return "", fmt.Errorf("%w: the key cannot be read", secretstore.ErrUnavailable)
+	}}
+	if _, err := syncer.Sync(context.Background()); !errors.Is(err, secretstore.ErrUnavailable) {
+		t.Fatalf("Sync = %v, want ErrUnavailable", err)
+	}
+	got, err := database.GetEmailAccount(acct.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "ok" || got.Error != "" {
+		t.Errorf("status=%q error=%q, want the row unchanged", got.Status, got.Error)
 	}
 }

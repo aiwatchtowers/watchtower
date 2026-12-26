@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -25,6 +26,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/secretstore/secretstoretest"
 	watchtowerslack "watchtower/internal/slack"
 	"watchtower/internal/slackauth"
 )
@@ -60,7 +62,7 @@ func TestEnsureLegacySlackAccount_SavesUnderLock(t *testing.T) {
 			done <- err
 		}()
 		synctest.Wait() // the migration is parked on the lock
-		assert.False(t, store.Exists(), "nothing is written while another process holds the lock")
+		assert.False(t, secretstoretest.Has(t, store), "nothing is written while another process holds the lock")
 		unlock()
 		require.NoError(t, <-done)
 	})
@@ -345,7 +347,7 @@ func TestWireSlackSyncers_RefreshFailures(t *testing.T) {
 
 // A remove holds the account's token lock from the token read through the
 // revoke and the delete, so a refresh racing it cannot rotate in a token
-// that was never revoked; once it is done, a refresh finds no file.
+// that was never revoked; once it is done, a refresh finds no token.
 func TestSlackRemove_HoldsTheTokenLockThroughRevoke(t *testing.T) {
 	cfg, store, id := setupSlackRemove(t)
 	require.NoError(t, store.Save(&watchtowerslack.Token{
@@ -354,7 +356,7 @@ func TestSlackRemove_HoldsTheTokenLockThroughRevoke(t *testing.T) {
 	}))
 	held := make(chan bool, 4) // the server goroutine reports, the test reads
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		unlock, ok, err := fsutil.TryLockFile(store.Path() + ".lock")
+		unlock, ok, err := fsutil.TryLockFile(filepath.Join(cfg.WorkspaceDir(), fmt.Sprintf("slack_token_%d.json.lock", id)))
 		if err == nil && ok {
 			unlock()
 		}

@@ -8,7 +8,6 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
@@ -22,6 +21,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/jira"
 	"watchtower/internal/policy/policytest"
+	"watchtower/internal/secretstore/secretstoretest"
 )
 
 // A made-up API token (leak-check:allow).
@@ -145,9 +145,7 @@ func TestJiraAdd_APITokenStdinOnly(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, cmdTestAPIToken, creds.Token)
 	assert.Equal(t, "person@example.com", creds.Email)
-	fi, err := os.Stat(store.Path())
-	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+	secretstoretest.NoFiles(t, h.cfg.WorkspaceDir())
 }
 
 // TestJiraAdd_APITokenFillsOwnerFromMyself: /myself, which checked the
@@ -215,8 +213,7 @@ func TestJiraAdd_APITokenNetworkStoresNothing(t *testing.T) {
 		require.ErrorIs(t, err, probeErr)
 		assert.NotContains(t, err.Error(), cmdTestAPIToken)
 		assert.Empty(t, h.accounts(t))
-		_, statErr := os.Stat(jira.NewTokenStore(h.cfg.WorkspaceDir(), 1).Path())
-		assert.True(t, os.IsNotExist(statErr))
+		assert.False(t, secretstoretest.Has(t, jira.NewTokenStore(h.cfg.WorkspaceDir(), 1)))
 	}
 }
 
@@ -410,7 +407,7 @@ func TestJiraLogin_APITokenKeepsConfluence(t *testing.T) {
 func TestBuildAtlassianClients_DamagedAPITokenFileIsError(t *testing.T) {
 	h := newAPITokenHarness(t)
 	a := addTokenAccount(t, h)
-	require.NoError(t, os.WriteFile(jira.NewTokenStore(h.cfg.WorkspaceDir(), a.ID).Path(), []byte("{"), 0o600))
+	require.NoError(t, jira.NewTokenStore(h.cfg.WorkspaceDir(), a.ID).Item.Save([]byte("{")))
 
 	_, clients := buildAtlassianClients(h.cfg, h.database, log.New(io.Discard, "", 0))
 	assert.Nil(t, clients[a.ID])

@@ -8,12 +8,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
-	"watchtower/internal/fsutil"
 	"watchtower/internal/policy"
 )
 
@@ -59,8 +56,8 @@ func (e *ScopeError) Error() string {
 	return "This token lacks " + e.Scope + " — create one with the listed scopes"
 }
 
-// APITokenCreds is what an API-token account's token file holds
-// (jira_token_<id>.json, 0600, in place of the OAuth token). Scope is the
+// APITokenCreds is what an API-token account's sign-in holds
+// (sealed, in place of the OAuth token). Scope is the
 // scope string the account uses the token for (JiraScopes, plus
 // ConfluenceScopes with Confluence), so the Confluence access checks read it
 // as they read an OAuth grant's. Scoped records the kind the token proved to
@@ -87,30 +84,24 @@ func (c APITokenCreds) basicAuth() string {
 	return "Basic " + base64.StdEncoding.EncodeToString([]byte(c.Email+":"+c.Token))
 }
 
-// SaveAPIToken writes an API-token account's credentials, atomically and
-// 0600, in place of its OAuth token.
+// SaveAPIToken saves an API-token account's credentials in place of its
+// OAuth token.
 func (s *TokenStore) SaveAPIToken(c APITokenCreds) error {
 	if c.Email == "" || c.Token == "" {
 		return errors.New("an API token needs an email and a token")
 	}
 	c.AuthKind = AuthKindAPIToken
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return fmt.Errorf("creating token directory: %w", err)
-	}
 	data, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshaling api token: %w", err)
 	}
-	if err := fsutil.WriteFileAtomic(s.path, data, 0o600); err != nil {
-		return fmt.Errorf("saving api token: %w", err)
-	}
-	return nil
+	return s.Item.Save(data)
 }
 
-// LoadAPIToken reads an API-token account's credentials. A file that holds
-// no API token (an OAuth token) is an error.
+// LoadAPIToken reads an API-token account's credentials. A value that
+// is no API token (an OAuth token) is an error.
 func (s *TokenStore) LoadAPIToken() (APITokenCreds, error) {
-	data, err := os.ReadFile(s.path)
+	data, err := s.Item.Load()
 	if err != nil {
 		return APITokenCreds{}, err
 	}
@@ -119,7 +110,7 @@ func (s *TokenStore) LoadAPIToken() (APITokenCreds, error) {
 		return APITokenCreds{}, fmt.Errorf("parsing api token: %w", err)
 	}
 	if c.AuthKind != AuthKindAPIToken || c.Email == "" || c.Token == "" {
-		return APITokenCreds{}, errors.New("the account's token file holds no API token — paste a new one")
+		return APITokenCreds{}, errors.New("the account's saved sign-in holds no API token — paste a new one")
 	}
 	return c, nil
 }
@@ -211,7 +202,7 @@ func (c *Client) apiTokenUnauthorized(ctx context.Context, resp *http.Response, 
 		return fmt.Errorf("%w during %s %s; try again: %w", errAPITokenChanged, method, fullURL, herr)
 	}
 	if err != nil {
-		// The token file went away (the account removed) or broke while the
+		// The saved token went away (the account removed) or broke while the
 		// request was out: no verdict to write on the row.
 		mark = false
 	}

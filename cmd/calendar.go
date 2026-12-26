@@ -2,12 +2,15 @@ package cmd
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"time"
 
 	"watchtower/internal/calendar"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/secretstore"
 
 	"github.com/spf13/cobra"
 )
@@ -232,6 +235,7 @@ func runCalendarSync(cmd *cobra.Command, _ []string) error {
 
 	out := cmd.OutOrStdout()
 	total, synced := 0, 0
+	var unavailable error // not "run login": the sign-in may be fine
 	for _, acct := range accounts {
 		if !acct.CalendarEnabled {
 			continue
@@ -244,15 +248,21 @@ func runCalendarSync(cmd *cobra.Command, _ []string) error {
 			continue
 		}
 		store := calendar.NewAccountTokenStore(cfg.WorkspaceDir(), acct.ID)
-		if !store.Exists() {
+		token, err := store.Load()
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		token, err := store.Load()
+		if errors.Is(err, secretstore.ErrUnavailable) {
+			unavailable = err
+		}
 		if err != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "account %d: failed to load token: %v\n", acct.ID, err)
 			continue
 		}
 		googleCfg, _, err := resolveGoogleOAuthConfigForAccount(cfg.WorkspaceDir(), acct)
+		if errors.Is(err, secretstore.ErrUnavailable) {
+			unavailable = err
+		}
 		if err != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "account %d: %v\n", acct.ID, err)
 			continue
@@ -272,6 +282,9 @@ func runCalendarSync(cmd *cobra.Command, _ []string) error {
 		synced++
 	}
 
+	if synced == 0 && unavailable != nil {
+		return unavailable
+	}
 	if synced == 0 {
 		fmt.Fprintln(out, "No connected calendar accounts to sync. Run 'watchtower calendar login' first.")
 		return nil
@@ -310,14 +323,8 @@ func runCalendarStatus(cmd *cobra.Command, _ []string) error {
 			continue
 		}
 		found = true
-		tokenPath := calendar.NewAccountTokenStore(cfg.WorkspaceDir(), a.ID).Path()
-		connected := calendar.NewAccountTokenStore(cfg.WorkspaceDir(), a.ID).Exists()
-		state := "connected"
-		if !connected {
-			state = "token missing"
-		}
+		state := googleSignInState(calendar.NewAccountTokenStore(cfg.WorkspaceDir(), a.ID).Exists())
 		fmt.Fprintf(out, "#%d %s — %s (%s)\n", a.ID, googleAccountDisplayName(a), a.Status, state)
-		fmt.Fprintf(out, "  Token file: %s\n", tokenPath)
 	}
 	if !found {
 		fmt.Fprintln(out, "Google Calendar: not connected")

@@ -71,7 +71,7 @@ const (
 var ErrBadRecord = errors.New("aoh oauth: malformed record")
 
 // Client is the OAuth client of the account, as the Mac holds it (company
-// setup, <source>_client_<id>.json, a built-in default). Secret may be
+// setup, saved client, a built-in default). Secret may be
 // empty (a public PKCE client). Extra carries a provider's own fields
 // (Microsoft's tenant, the company slug).
 type Client struct {

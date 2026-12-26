@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/auth"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/secretstore/secretstoretest"
 	watchtowerslack "watchtower/internal/slack"
 )
 
@@ -90,7 +91,7 @@ func TestEnsureLegacySlackAccount_SeedsFromConfigToken(t *testing.T) {
 
 	// The per-account token file was written with the legacy token.
 	store := watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id)
-	assert.True(t, store.Exists(), "slack_token_%d.json must exist so wireSlackSyncers can find it", id)
+	assert.True(t, secretstoretest.Has(t, store), "slack_token_%d.json must exist so wireSlackSyncers can find it", id)
 	tok, err := store.Load()
 	require.NoError(t, err)
 	require.NotNil(t, tok)
@@ -197,7 +198,7 @@ func TestConnectSlackAccount_ClientIDFailureRemovesNewToken(t *testing.T) {
 		&auth.OAuthResult{AccessToken: "xoxp-new"}, true, "111.222", &bytes.Buffer{})
 	require.ErrorContains(t, err, "client id write refused")
 
-	assert.False(t, watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id).Exists(), "the new row's token file is removed")
+	assert.False(t, secretstoretest.Has(t, watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id)), "the new row's token file is removed")
 	acct, err := database.GetSlackAccount(id)
 	require.NoError(t, err)
 	assert.Equal(t, "removed", acct.Status)
@@ -253,7 +254,7 @@ func TestEnsureLegacySlackAccount_SeededRowStillMaterializesTokenFile(t *testing
 	assert.Equal(t, seededID, id)
 
 	store := watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id)
-	assert.True(t, store.Exists(),
+	assert.True(t, secretstoretest.Has(t, store),
 		"account %d has no slack_token_%d.json -> wireSlackSyncers skips it -> Slack sync silently stops", id, id)
 	tok, err := store.Load()
 	require.NoError(t, err)
@@ -305,7 +306,7 @@ func TestEnsureLegacySlackAccount_OfflineStillMigratesToken(t *testing.T) {
 	require.NotZero(t, id)
 
 	store := watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id)
-	assert.True(t, store.Exists(), "token must migrate to a file even when identity resolution fails")
+	assert.True(t, secretstoretest.Has(t, store), "token must migrate to a file even when identity resolution fails")
 }
 
 func TestRunSlackAccounts_ZeroAccountsPrintsHelpfulLine(t *testing.T) {
@@ -345,7 +346,7 @@ func TestWireSlackSyncers_MissingTokenRecordsAuthState(t *testing.T) {
 	acct, err := database.GetSlackAccount(id)
 	require.NoError(t, err)
 	assert.Equal(t, "error", acct.Status)
-	assert.Contains(t, acct.Error, "no token file")
+	assert.Contains(t, acct.Error, "no token — re-login required")
 }
 
 // TestWireSlackSyncers_AlreadyErrorDoesNotChurn: an account already flagged

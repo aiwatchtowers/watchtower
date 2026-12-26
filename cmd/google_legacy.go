@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"os"
 	"slices"
 
 	"watchtower/internal/calendar"
@@ -20,25 +19,25 @@ import (
 // gmail_token.json for Gmail — either or both may exist, since a legacy
 // install could have connected just one service via `google login
 // --calendar`/`--gmail` alone). It migrates whichever legacy token file(s)
-// exist in place to become the first account's shared google_token_<id>.json
-// (calendar and gmail token stores resolve to the same path for a given
-// account ID), so wireGoogleSyncers picks it up without a re-login.
+// exist into the first account's sign-in, which Calendar and Gmail share, so
+// wireGoogleSyncers picks it up without a re-login.
 //
-// The migration guard is file existence, not row existence: migration 00043
-// itself seeds account #1's row (from calendar_calendars/gmail_messages
+// The migration guard is the token's existence, not the row's: migration
+// 00043 itself seeds account #1's row (from calendar_calendars/gmail_messages
 // evidence) whenever a real upgrading install has legacy Google data, so by
 // the time this Go step runs the row usually already exists — only the
-// token-file rename is still outstanding, since SQL can't touch files. A
-// row-existence guard would make that rename unreachable forever for every
-// such install; keying on "does this account already own a
-// google_token_<id>.json" instead makes the step naturally retry-able too —
-// if a previous rename attempt failed partway (e.g. permission error), a
-// later call sees the account file still missing and tries again.
+// token's move is still outstanding, since SQL can't touch files. A
+// row-existence guard would make that move unreachable forever for every
+// such install; keying on "does this account already have a token" instead
+// makes the step naturally retry-able too — if a previous attempt failed
+// partway, a later call sees the token still missing and tries again. When
+// the store cannot tell (a locked Keychain) the move stops with the error:
+// nothing is written or deleted, and a later call tries again.
 //
 // A DB that never had any Google connection (no row, no legacy token file)
 // is a no-op returning (0, nil). Once a row exists (seeded by the migration,
 // created here, or created by any other caller), it's returned regardless of
-// whether a rename happened — the "legacy" account this workspace has always
+// whether a move happened — the "legacy" account this workspace has always
 // used.
 //
 // Either way, before returning a nonzero id it makes a best-effort attempt to
@@ -52,10 +51,16 @@ func ensureLegacyGoogleAccount(ctx context.Context, cfg *config.Config, database
 		return 0, err
 	}
 
-	calStore := calendar.NewTokenStore(cfg.WorkspaceDir())
-	gmStore := gmail.NewTokenStore(cfg.WorkspaceDir())
-	calExists := calStore.Exists()
-	gmExists := gmStore.Exists()
+	calFile := legacyFile(calendar.LegacyTokenFile(cfg.WorkspaceDir()))
+	gmFile := legacyFile(gmail.LegacyTokenFile(cfg.WorkspaceDir()))
+	calExists, err := calFile.Exists()
+	if err != nil {
+		return 0, fmt.Errorf("checking the legacy google token: %w", err)
+	}
+	gmExists, err := gmFile.Exists()
+	if err != nil {
+		return 0, fmt.Errorf("checking the legacy gmail token: %w", err)
+	}
 
 	var id int64
 	if len(accounts) > 0 {
@@ -73,15 +78,20 @@ func ensureLegacyGoogleAccount(ctx context.Context, cfg *config.Config, database
 		}
 	}
 
-	// Materialize the shared per-account token file from whichever legacy
-	// file exists — calendar's wins when both are present (same OAuth
-	// grant; the other is then a redundant copy and gets deleted). Skipped
-	// once the account already owns its token file (nothing left to
-	// migrate) or no legacy file remains.
-	accountStore := calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id)
-	if !accountStore.Exists() && (calExists || gmExists) {
-		if err := migrateLegacyGoogleToken(ctx, database, id, accountStore, calStore, gmStore, calExists, gmExists, logger); err != nil {
-			return id, err
+	// The account's token comes from whichever legacy file exists —
+	// calendar's wins when both are present (same OAuth grant; the other is
+	// then a redundant copy and gets deleted). Skipped once the account has
+	// its token (nothing left to migrate) or no legacy file remains.
+	if calExists || gmExists {
+		accountStore := calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id)
+		has, err := accountStore.Exists()
+		if err != nil {
+			return id, fmt.Errorf("migrating the legacy google token: %w", err)
+		}
+		if !has {
+			if err := migrateLegacyGoogleToken(ctx, database, id, accountStore, calFile, gmFile, calExists, gmExists, logger); err != nil {
+				return id, err
+			}
 		}
 	}
 
@@ -106,7 +116,7 @@ func fetchGoogleAccountEmail(ctx context.Context, workspaceDir string, account d
 
 // fillLegacyAccountEmail best-effort fills accountID's email when it is
 // still blank and Gmail is enabled — a no-op (no network call) once the
-// email is already known, Gmail isn't enabled, or no token is on disk yet.
+// email is already known, Gmail isn't enabled, or no token is saved yet.
 // Never fails the caller: lookup errors are logged and swallowed.
 func fillLegacyAccountEmail(ctx context.Context, cfg *config.Config, database *db.DB, id int64, logger *log.Logger) {
 	if id == 0 {
@@ -135,25 +145,27 @@ func fillLegacyAccountEmail(ctx context.Context, cfg *config.Config, database *d
 	}
 }
 
-// migrateLegacyGoogleToken moves the legacy token file onto account id's
-// google_token_<id>.json under the account's token lock (lockGoogleToken),
+// migrateLegacyGoogleToken moves the legacy token file into account id's
+// sign-in under the account's token lock (lockGoogleToken),
 // re-checking there that the account has no token yet, so it never
 // interleaves with a login's save or a purge's delete (#2559). It never
-// lands a token on an account the purge holds (googlePurgeHolds: purged, a
+// lands a token on an account the purge holds (purgeHoldsAccount: purged, a
 // purge running, or held after a failed verify): the legacy files are then
 // left where they are, unused — only this one-time move reads them, and
 // `google remove` deletes them; the purge does not, since the legacy files
 // map to an account only through this move.
-func migrateLegacyGoogleToken(ctx context.Context, database *db.DB, id int64, accountStore, calStore *calendar.TokenStore, gmStore *gmail.TokenStore, calExists, gmExists bool, logger *log.Logger) error {
+func migrateLegacyGoogleToken(ctx context.Context, database *db.DB, id int64, accountStore *calendar.TokenStore, calFile, gmFile legacyFile, calExists, gmExists bool, logger *log.Logger) error {
 	unlock, err := lockGoogleToken(ctx, accountStore)
 	if err != nil {
 		return fmt.Errorf("migrating the legacy google token: %w", err)
 	}
 	defer unlock()
-	if accountStore.Exists() {
+	if has, err := accountStore.Exists(); err != nil {
+		return fmt.Errorf("migrating the legacy google token: %w", err)
+	} else if has {
 		return nil
 	}
-	held, err := googlePurgeHolds(ctx, database, id)
+	held, err := purgeHoldsAccount(ctx, database, "google", id)
 	if err != nil {
 		return fmt.Errorf("migrating the legacy google token: %w", err)
 	}
@@ -162,25 +174,25 @@ func migrateLegacyGoogleToken(ctx context.Context, database *db.DB, id int64, ac
 		return nil
 	}
 	if calExists {
-		if err := os.Rename(calStore.Path(), accountStore.Path()); err != nil {
+		if err := accountStore.ImportFile(string(calFile)); err != nil {
 			logger.Printf("google: failed to migrate legacy calendar token: %v", err)
 			return err
 		}
 		if gmExists {
-			if err := gmStore.Delete(); err != nil {
+			if err := gmFile.Delete(); err != nil {
 				logger.Printf("google: failed to remove legacy gmail token: %v", err)
 			}
 		}
 		return nil
 	}
-	if err := os.Rename(gmStore.Path(), accountStore.Path()); err != nil {
+	if err := accountStore.ImportFile(string(gmFile)); err != nil {
 		logger.Printf("google: failed to migrate legacy gmail token: %v", err)
 		return err
 	}
 	return nil
 }
 
-// googlePurgeHolds reports whether the purge holds Google account id: status
+// purgeHoldsAccount reports whether the purge holds the source's account id: status
 // purged, a purge running, or a verify failure holding it (purge.Holds over
 // one db.PurgeSnapshot, so a purge finishing between two reads is never
 // missed); a row gone meanwhile is an error, nothing moves. It differs from
@@ -188,13 +200,13 @@ func migrateLegacyGoogleToken(ctx context.Context, database *db.DB, id int64, ac
 // (purge.VerifyHeld) counts whatever the purge switch says — the daemon
 // applies it only with the purge on — because a token moved onto a held
 // account would outlive the hold's reason.
-func googlePurgeHolds(ctx context.Context, database *db.DB, id int64) (bool, error) {
+func purgeHoldsAccount(ctx context.Context, database *db.DB, source string, id int64) (bool, error) {
 	accounts, ledger, err := database.PurgeSnapshot(ctx)
 	if err != nil {
 		return false, err
 	}
-	if !slices.ContainsFunc(accounts, func(a db.PurgeAccount) bool { return a.Source == "google" && a.ID == id }) {
-		return false, fmt.Errorf("google account %d: %w", id, errGoogleAccountGone)
+	if !slices.ContainsFunc(accounts, func(a db.PurgeAccount) bool { return a.Source == source && a.ID == id }) {
+		return false, fmt.Errorf("%s account %d is gone", source, id)
 	}
-	return purge.Holds(accounts, ledger, true)("google", id), nil
+	return purge.Holds(accounts, ledger, true)(source, id), nil
 }
