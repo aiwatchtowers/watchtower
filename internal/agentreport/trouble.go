@@ -422,7 +422,7 @@ func deniedCallsOf(in HintInput, agent, prefix string) []Hint {
 		}
 	}
 	l, agents := in.Lang, []string{agent}
-	h := Hint{ID: "T2", EstimateMS: ms, Action: l.forAgents(agents, "t2.action.review"), Agents: agents,
+	h := Hint{ID: "T2", EstimateMS: ms, Action: l.forAgents(agents, "t2.action.review"), Agents: agents, PerAgent: true,
 		Finding: prefix + l.forAgents(agents, "t2.finding", l.count(n, "call"), l.count(len(verbs), "command.of"), l.dur(ms), strings.Join(verbs, ", "))}
 	for _, v := range verbs {
 		if safe[v] && agent == defaultAgent {

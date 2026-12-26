@@ -145,7 +145,11 @@ func TestHintH2_EachAgentsSettings(t *testing.T) {
 		require.Len(t, hs, 1, agent)
 		assert.Equal(t, English.f(want), hs[0].Action, agent)
 	}
-	assert.Contains(t, English.f("h2.action.codex"), "rules/default.rules")
+	for _, l := range []Lang{English, Russian} {
+		for _, part := range []string{"$CODEX_HOME", "~/.codex", "rules/default.rules", "prefix_rule"} {
+			assert.Contains(t, l.f("h2.action.codex"), part)
+		}
+	}
 	assert.Contains(t, English.f("h2.action.opencode"), "opencode.json")
 	assert.NotRegexp(t, `\.(json|rules|md|toml)`, English.f("h2.action.any"))
 }
@@ -229,10 +233,16 @@ func TestHints_MixedAgentsNeutralAction(t *testing.T) {
 	mixed := map[string]string{"cl": agentlog.AgentClaude, "cx": agentlog.AgentCodex}
 	in := HintInput{Agents: mixed, Sessions: map[string]SessionView{
 		"cl": {UUID: "cl", CostUSD: 20, CacheReadShare: 0.1}, "cx": {UUID: "cx", CostUSD: 10, CacheReadShare: 0.1}}}
+	// H6 is given per agent, each with its own advice and cost.
 	hs := hintsOf(Hints(in), "H6")
-	require.Len(t, hs, 1)
-	assert.Equal(t, English.f("h6.action.any"), hs[0].Action)
-	assert.Equal(t, []string{agentlog.AgentClaude, agentlog.AgentCodex}, hs[0].Agents)
+	require.Len(t, hs, 2)
+	assert.Equal(t, English.f("h6.action"), hs[0].Action)
+	assert.Equal(t, []string{agentlog.AgentClaude}, hs[0].Agents)
+	assert.InDelta(t, 20.0, hs[0].EstimateUSD, 1e-9)
+	assert.Equal(t, English.f("h6.action.any"), hs[1].Action)
+	assert.Equal(t, []string{agentlog.AgentCodex}, hs[1].Agents)
+	assert.True(t, strings.HasPrefix(hs[1].Finding, "Codex: "), hs[1].Finding)
+	assert.InDelta(t, 10.0, hs[1].EstimateUSD, 1e-9)
 
 	// Codex worked in the period, but only Claude Code's session is cited.
 	in.Sessions["cx"] = SessionView{UUID: "cx", CostUSD: 1, CacheReadShare: 0.1}
@@ -247,4 +257,78 @@ func TestHints_MixedAgentsNeutralAction(t *testing.T) {
 	require.Len(t, hs, 1)
 	assert.Equal(t, English.f("c4.action.any"), hs[0].Action)
 	assert.Contains(t, hs[0].Finding, unknown+" $5.00, Claude $1.50")
+}
+
+// compactionsOf adds n compactions to the session.
+func compactionsOf(s evset, sid string, n int) {
+	for i := range n {
+		s.add(sid, time.Duration(i)*mn, agentlogdb.AgentReportEvent{Kind: "compaction"})
+	}
+}
+
+// A hint carries a rate of its own agents' sessions only: Claude Code's
+// compactions are not Codex's, whose log has none, so Codex's hint names no
+// signal at all (not a rate of 0).
+func TestHints_ValueOverItsOwnAgents(t *testing.T) {
+	s := evset{}
+	compactionsOf(s, "cl", 5)
+	s.add("cx", 0, tl("Bash", "ls", sec, "ok"))
+	in := withAgents(eventsInput(s), map[string]string{"cl": agentlog.AgentClaude, "cx": agentlog.AgentCodex})
+	in.Sessions = map[string]SessionView{"cl": {UUID: "cl", CostUSD: 1, CacheReadShare: 0.9, Compactions: 5},
+		"cx": {UUID: "cx", CostUSD: 30, CacheReadShare: 0.1}}
+	counts := CountSignals(in, []string{"cl", "cx"})
+	for name, c := range map[string]*SignalCounts{"counted here": nil, "counted by the report": &counts} {
+		in.Signals = c
+		hs := hintsOf(Hints(in), "H6")
+		require.Len(t, hs, 2, name)
+		cx, cl := hs[0], hs[1]
+		assert.Equal(t, []string{agentlog.AgentCodex}, cx.Agents, name)
+		assert.Empty(t, cx.Signal, name)
+		assert.Zero(t, cx.Value, name)
+		assert.Equal(t, []string{agentlog.AgentClaude}, cl.Agents, name)
+		assert.Equal(t, SignalCompactions, cl.Signal, name)
+		assert.InDelta(t, 5.0, cl.Value, 1e-9, name)
+	}
+}
+
+// Of two agents that store blocked calls, each T2 shows its own rate.
+func TestHintT2_EachAgentsRate(t *testing.T) {
+	s := evset{}
+	for i := range 3 {
+		s.add("co", time.Duration(i)*mn, denied("Bash", "go test", DenialRule, sec))
+	}
+	for i := range 9 {
+		s.add("cl", time.Duration(i)*mn, denied("Bash", "go test", DenialRule, sec))
+	}
+	s.add("cl2", 0, tl("Bash", "ls", sec, "ok"))
+	in := withAgents(eventsInput(s), map[string]string{"cl": agentlog.AgentClaude, "cl2": agentlog.AgentClaude, "co": copilot})
+	rate := map[string]float64{}
+	for _, h := range hintsOf(Hints(in), "T2") {
+		assert.Equal(t, SignalDenied, h.Signal)
+		assert.True(t, h.PerAgent)
+		rate[h.Agents[0]] = h.Value
+	}
+	assert.Equal(t, map[string]float64{agentlog.AgentClaude: 4.5, copilot: 3}, rate)
+}
+
+// H4 is the owner's share of the cited agents' sessions.
+func TestHintH4_ItsAgentsShare(t *testing.T) {
+	in := HintInput{Agents: map[string]string{"cl": agentlog.AgentClaude, "cx": agentlog.AgentCodex}, Sessions: map[string]SessionView{
+		"cl": {UUID: "cl", Time: TimeSplit{OwnerMS: 9 * mn.Milliseconds(), ActiveMS: 10 * mn.Milliseconds()}},
+		"cx": {UUID: "cx", Time: TimeSplit{ActiveMS: 90 * mn.Milliseconds()}}}}
+	hs := hintsOf(Hints(in), "H4")
+	require.Len(t, hs, 1)
+	assert.Equal(t, []string{agentlog.AgentClaude}, hs[0].Agents)
+	assert.InDelta(t, 0.9, hs[0].Value, 1e-9)
+}
+
+// S1 cites skills, not sessions: it rests on the agents whose skill listing
+// was measured, not on every agent of the period.
+func TestHintS1_MeasuredAgents(t *testing.T) {
+	in := skillsRulesInput(UnusedMinSessions)
+	in.Events["cx"] = in.Events["s0"]
+	in.Agents = map[string]string{"cx": agentlog.AgentCodex}
+	hs := hintsOf(Hints(in), "S1")
+	require.Len(t, hs, 1)
+	assert.Equal(t, []string{agentlog.AgentClaude}, hs[0].Agents)
 }

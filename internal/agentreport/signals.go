@@ -49,6 +49,17 @@ var HintSignal = map[string]string{
 	"H6": SignalCompactions, "C3": SignalRepeatReads, "T2": SignalDenied, "T3": SignalInterrupts,
 }
 
+// SignalMeasured says whether agent's log stores what the signal counts.
+func SignalMeasured(signal, agent string) bool {
+	switch signal {
+	case SignalCompactions:
+		return reportRow(agent).CountsCompactions
+	case SignalDenied:
+		return reportRow(agent).CountsDenials
+	}
+	return true
+}
+
 // ValidSignal says whether id is a signal of the catalogue and arg fits it:
 // only denied takes an arg (a shell verb or tool name, 1–signalArgMax
 // characters of [A-Za-z0-9_.:/-]); every other id takes none. An arg is a
@@ -299,20 +310,35 @@ func ownerShareOf(in HintInput, sessions []string) float64 {
 // setValues gives each mapped hint its Signal and Value when its signal
 // counted something: the count per session of in.Signals (counted here when
 // nil), H4 the owner share.
-func setValues(in HintInput, sessions []string, hs []Hint) {
-	c := in.Signals
+//
+// Both are over the sessions of the hint's own agents, all of the period's
+// or some: a hint of agents whose log does not store the event (Per 0) has
+// neither.
+func setValues(in HintInput, sessions, period []string, hs []Hint) {
+	counted := map[string]*SignalCounts{}
+	if in.Signals != nil {
+		counted[strings.Join(period, "\n")] = in.Signals
+	}
 	for i := range hs {
+		own := sessions
+		agents := slices.DeleteFunc(slices.Clone(period), func(a string) bool { return !slices.Contains(hs[i].Agents, a) })
+		if len(agents) < len(period) {
+			own = in.sessionsOf(sessions, agents)
+		}
 		sig, ok := HintSignal[hs[i].ID]
 		if !ok {
 			continue
 		}
 		var v float64
 		if sig == SignalOwnerWait {
-			v = ownerShareOf(in, sessions)
+			v = ownerShareOf(in, own)
 		} else {
+			key := strings.Join(agents, "\n")
+			c := counted[key]
 			if c == nil {
-				counts := CountSignals(in, sessions)
+				counts := CountSignals(in, own)
 				c = &counts
+				counted[key] = c
 			}
 			if n := c.Per(sig); n > 0 {
 				v = float64(c.Count(sig, "")) / float64(n)

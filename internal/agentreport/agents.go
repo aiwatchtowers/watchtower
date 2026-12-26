@@ -41,6 +41,17 @@ func (in HintInput) agentsOf(sids []string) []string {
 	return sortedAgents(set)
 }
 
+// sessionsOf are the given sessions that ran one of agents.
+func (in HintInput) sessionsOf(sids, agents []string) []string {
+	var out []string
+	for _, sid := range sids {
+		if slices.Contains(agents, in.agentOf(sid)) {
+			out = append(out, sid)
+		}
+	}
+	return out
+}
+
 func sortedAgents(set map[string]bool) []string {
 	return slices.SortedFunc(maps.Keys(set), func(a, b string) int {
 		return cmp.Or(compareBool(b == defaultAgent, a == defaultAgent), cmp.Compare(a, b))
@@ -94,7 +105,8 @@ func AgentTag(agent string) string {
 
 // hintAgents are the agents whose sessions a hint rests on: those of its
 // session evidence (uncut), else, when it cites a target or no session, every
-// agent of the period.
+// agent of the period. A hint that cites neither and rests on some agents
+// only (S1) names them itself.
 func (in HintInput) hintAgents(h Hint, period []string) []string {
 	var sids []string
 	for _, e := range h.Evidence {

@@ -90,6 +90,9 @@ type Hint struct {
 	// never empty in Hints' result); the coach reads them, the JSON does not
 	// carry them.
 	Agents []string `json:"-"`
+	// PerAgent marks a hint given once for each agent (H2, H6, T2), so that a
+	// period may hold several of one id; the coach's ref then names the agent.
+	PerAgent bool `json:"-"`
 	// rankUSD, when ranked, is the money the hint ranks by in place of
 	// EstimateUSD: the part in the period's window [Since, Now] (H6, H7
 	// count whole sessions) or over the period rather than a week (C4, C5).
@@ -150,7 +153,7 @@ func Hints(in HintInput) []Hint {
 	all = append(all, serialSubagents(in, sessions)...)
 	all = append(all, ownerShare(in, sessions)...)
 	all = append(all, failingLoops(in, sessions)...)
-	all = append(all, expensiveContext(in, sessions)...)
+	all = append(all, expensiveContext(in, sessions, period)...)
 	all = append(all, topModelOnSubagents(in, sessions)...)
 	all = append(all, instructionsHeavy(in)...)
 	all = append(all, bigSources(in)...)
@@ -163,11 +166,13 @@ func Hints(in HintInput) []Hint {
 	all = append(all, interrupted(in)...)
 
 	out := slices.DeleteFunc(all, func(h Hint) bool { return h.EstimateMS <= 0 && h.EstimateUSD <= 0 && h.EstimateTokens <= 0 })
-	setValues(in, sessions, out)
 	for i := range out {
 		if out[i].Agents == nil {
 			out[i].Agents = in.hintAgents(out[i], period)
 		}
+	}
+	setValues(in, sessions, period, out)
+	for i := range out {
 		if n := len(out[i].Evidence); n > evidenceMax {
 			out[i].Evidence, out[i].MoreEvidence = out[i].Evidence[:evidenceMax], n-evidenceMax
 		}
@@ -414,13 +419,9 @@ func isCheap(e agentlogdb.AgentReportEvent) bool {
 // have a median above SlowCheapMedian. One hint per agent, judged on its own
 // calls: each keeps its permissions in a place of its own.
 func slowCheap(in HintInput, sessions, period []string) []Hint {
-	byAgent := map[string][]string{}
-	for _, sid := range sessions {
-		byAgent[in.agentOf(sid)] = append(byAgent[in.agentOf(sid)], sid)
-	}
 	var out []Hint
 	for _, agent := range period {
-		out = append(out, slowCheapOf(in, agent, byAgent[agent], agentPrefix(period, agent))...)
+		out = append(out, slowCheapOf(in, agent, in.sessionsOf(sessions, []string{agent}), agentPrefix(period, agent))...)
 	}
 	return out
 }
@@ -460,7 +461,7 @@ func slowCheapOf(in HintInput, agent string, sessions []string, prefix string) [
 	})
 	l, agents := in.Lang, []string{agent}
 	h := Hint{ID: "H2", EstimateMS: (median - cheapBaseline.Milliseconds()) * int64(n), Action: l.forAgents(agents, "h2.action"),
-		Agents: agents}
+		Agents: agents, PerAgent: true}
 	var rules []string
 	for _, v := range verbs {
 		h.Evidence = append(h.Evidence, Evidence{Kind: "command", Ref: v, Label: l.f("h2.label", l.count(count[v], "call"), l.dur(total[v]))})
@@ -628,9 +629,18 @@ func failStreaks(evs []agentlogdb.AgentReportEvent, keep func(time.Time) bool) (
 
 // H6: sessions whose cache read share is under CacheShareMin with over
 // CacheCostMin spent, or with CompactionsMax+ compactions. One hint names the
-// costliest; its estimate is their cost.
-func expensiveContext(in HintInput, sessions []string) []Hint {
-	l := in.Lang
+// costliest; its estimate is their cost. One hint per agent: an agent whose
+// log has no compactions is judged and advised apart from one whose has.
+func expensiveContext(in HintInput, sessions, period []string) []Hint {
+	var out []Hint
+	for _, agent := range period {
+		out = append(out, expensiveContextOf(in, agent, in.sessionsOf(sessions, []string{agent}), agentPrefix(period, agent))...)
+	}
+	return out
+}
+
+func expensiveContextOf(in HintInput, agent string, sessions []string, prefix string) []Hint {
+	l, agents := in.Lang, []string{agent}
 	type costly struct {
 		sid string
 		usd float64
@@ -659,11 +669,7 @@ func expensiveContext(in HintInput, sessions []string) []Hint {
 	// The costliest first: the list is cut to evidenceMax.
 	slices.SortStableFunc(all, func(a, b costly) int { return cmp.Compare(b.usd, a.usd) })
 	w := all[0]
-	sids := make([]string, len(all))
-	for i, c := range all {
-		sids[i] = c.sid
-	}
-	h := Hint{ID: "H6", Action: l.forAgents(in.agentsOf(sids), "h6.action"), Fix: &Fix{Kind: FixOpenSession, Ref: w.sid}}
+	h := Hint{ID: "H6", Action: l.forAgents(agents, "h6.action"), Agents: agents, PerAgent: true, Fix: &Fix{Kind: FixOpenSession, Ref: w.sid}}
 	h.ranked = true
 	for _, c := range all {
 		h.EstimateUSD += c.usd
@@ -676,9 +682,9 @@ func expensiveContext(in HintInput, sessions []string) []Hint {
 		h.Evidence = append(h.Evidence, sessionEv(c.sid, fmtUSD(c.usd)))
 	}
 	if len(all) == 1 {
-		h.Finding = l.f("h6.finding.one", short(w.sid), fmtUSD(w.usd), w.why)
+		h.Finding = prefix + l.f("h6.finding.one", short(w.sid), fmtUSD(w.usd), w.why)
 	} else {
-		h.Finding = l.f("h6.finding", l.count(len(all), "session"), fmtUSD(h.EstimateUSD), short(w.sid), fmtUSD(w.usd), w.why)
+		h.Finding = prefix + l.f("h6.finding", l.count(len(all), "session"), fmtUSD(h.EstimateUSD), short(w.sid), fmtUSD(w.usd), w.why)
 	}
 	return []Hint{h}
 }
@@ -1042,7 +1048,7 @@ func unusedSkills(in HintInput) []Hint {
 		return nil
 	}
 	l := in.Lang
-	h := Hint{ID: "S1", Action: l.f("s1.action")}
+	h := Hint{ID: "S1", Action: l.f("s1.action"), Agents: sk.Agents}
 	for _, u := range sk.NeverUsed {
 		h.EstimateTokens += u.total
 		h.Evidence = append(h.Evidence, Evidence{Kind: "skill", Ref: u.Name, Label: l.f("s1.label", l.tok(u.ListingTokens))})
