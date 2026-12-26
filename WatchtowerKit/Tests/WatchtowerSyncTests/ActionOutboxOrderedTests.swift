@@ -469,6 +469,80 @@ final class ActionOutboxOrderedTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(pending(phone, two.id)).hubAnswered)
     }
 
+    /// #3675: a `held` echo's result stays on the pending row, so the phone has the started session before the final
+    /// answer. A held without one leaves the row as it was, also after one with it.
+    func testHeldResultIsStored() async throws {
+        let phone = try await makePhone()
+        let one = try await insert(phone)
+        let two = try await insert(phone)
+        _ = try await phone.outbox.flush()
+
+        var held = echo(one.id, seq: 1, status: .held)
+        held.result = ["session_id": .integer(12)]
+        try await phone.outbox.applyEcho(held)
+        try await phone.outbox.applyEcho(held)
+        let row = try XCTUnwrap(pending(phone, one.id))
+        XCTAssertEqual(row.result, ["session_id": .integer(12)])
+        XCTAssertEqual(row.state, .pending)
+        XCTAssertEqual(row.delivery, .sent)
+        XCTAssertNil(row.echoStatus, "a held without a reason still records no status")
+        XCTAssertEqual(row.answeredAt, base)
+
+        try await phone.outbox.applyEcho(echo(one.id, seq: 1, status: .held))
+        try await phone.outbox.applyEcho(echo(one.id, seq: 1, status: .received))
+        XCTAssertEqual(try pending(phone, one.id)?.result, ["session_id": .integer(12)], "the id is not forgotten")
+
+        try await phone.outbox.applyEcho(echo(two.id, seq: 2, status: .held))
+        XCTAssertNil(try XCTUnwrap(pending(phone, two.id)).result)
+    }
+
+    /// The final answer wins over a `held` that comes after it, whether it failed or applied.
+    func testALateHeldResultNeverReplacesTheFinalAnswer() async throws {
+        let phone = try await makePhone()
+        let one = try await insert(phone)
+        let two = try await insert(phone)
+        _ = try await phone.outbox.flush()
+        var failed = echo(one.id, seq: 1, status: .failed, reason: .conflict, message: "The goal changed")
+        failed.result = ["session_id": .integer(12), "code": .string("stale")]
+        try await phone.outbox.applyEcho(failed)
+        try await phone.outbox.applyEcho(echo(two.id, seq: 2, status: .applied))
+
+        for (id, seq) in [(one.id, UInt64(1)), (two.id, 2)] {
+            var held = echo(id, seq: seq, status: .held)
+            held.result = ["session_id": .integer(99)]
+            try await phone.outbox.applyEcho(held)
+        }
+
+        let row = try XCTUnwrap(pending(phone, one.id))
+        XCTAssertEqual(row.result, failed.result)
+        XCTAssertEqual(row.reason, .conflict)
+        XCTAssertEqual(row.errorMessage, "The goal changed")
+        XCTAssertEqual(row.delivery, .settled)
+        XCTAssertNil(try pending(phone, two.id), "an applied row does not come back")
+    }
+
+    /// A held row withdrawn after 24 h keeps the session it named, and one named only after it was listed is kept too.
+    func testAWithdrawnRowKeepsTheHeldResult() async throws {
+        let phone = try await makePhone()
+        let one = try await insert(phone)
+        let two = try await insert(phone)
+        _ = try await phone.outbox.flush()
+        var held = echo(one.id, seq: 1, status: .held)
+        held.result = ["session_id": .integer(12)]
+        try await phone.outbox.applyEcho(held)
+        try phone.store.markUndelivered(actionIDs: [one.id, two.id], reason: .noAnswer, message: "Not delivered")
+        XCTAssertEqual(try pending(phone, one.id)?.result, ["session_id": .integer(12)])
+
+        var late = echo(two.id, seq: 2, status: .held)
+        late.result = ["session_id": .integer(13)]
+        try await phone.outbox.applyEcho(late)
+        let row = try XCTUnwrap(pending(phone, two.id))
+        XCTAssertEqual(row.result, ["session_id": .integer(13)])
+        XCTAssertEqual(row.delivery, .undelivered)
+        XCTAssertEqual(row.state, .failed)
+        XCTAssertTrue(row.hubAnswered)
+    }
+
     func testAnyEchoOfAQueuedRowMakesItSent() async throws {
         let phone = try await makePhone()
         let one = try await insert(phone)

@@ -123,6 +123,25 @@ public final class WatchmanGoalForm: Identifiable {
         instruction = record.instruction
     }
 
+    /// The form of a session that is not started yet (`watchman_start`): it asks for what the project has not stored.
+    /// `targetID`: the board target it is opened for, 0 for a new task; only a target's draft is "drafted from" one.
+    /// The revision is the draft's (`apply`), 0 until then.
+    public init(setup: WatchmanSetup, targetText: String?, targetID: Int64 = 0) {
+        purpose = .handOver
+        self.targetID = targetID
+        revision = 0
+        merging = setup.isProjectValue ? .stored(setup.autoMerge) : .notSet
+        reviews = setup.reviews
+        reviewsUnreadable = false
+        let goal = Self.trimmed(targetText ?? "")
+        filledGoal = goal
+        filledCriteria = []
+        filledInstruction = ""
+        self.goal = goal
+        criteria = []
+        instruction = ""
+    }
+
     /// What this record lets the sheet do; nil = it has nowhere to write. `editing`: opened for a session Watchman has.
     static func purpose(for record: WatchmanSession, editing: Bool) -> Purpose? {
         guard editing || record.armed else { return .handOver }
@@ -264,6 +283,17 @@ public final class WatchmanGoalForm: Identifiable {
             draftedCriteria: sentDraftedCriteria)
     }
 
+    /// What a start sends, chosen as a hand-over's; nil while the form is not ready. A blank `brief` is left out.
+    public func startParams(workbenchID: Int64, brief: String?, uploadIDs: [String]) -> WatchmanStartParams? {
+        guard purpose == .handOver, canSubmit else { return nil }
+        let filled = handOverParams
+        let text = Self.trimmed(brief ?? "")
+        return WatchmanStartParams(
+            workbenchID: workbenchID, brief: text.isEmpty ? nil : text, uploadIDs: uploadIDs, goal: filled.goal,
+            criteria: filled.criteria, revision: filled.revision, autoMerge: filled.autoMerge, reviews: filled.reviews,
+            draftedFrom: filled.draftedFrom, draftedCriteria: filled.draftedCriteria)
+    }
+
     /// `draftedFrom` while some criterion sent is still one the draft wrote; nil once the owner retyped them all.
     var sentDraftedFrom: Int64? {
         guard let draftedFrom, !Set(trimmedCriteria).isDisjoint(with: draftedCriteria) else { return nil }
@@ -297,9 +327,9 @@ public final class WatchmanGoalForm: Identifiable {
 
     // MARK: - The draft
 
-    func startDraft() { draft = .running }
+    public func startDraft() { draft = .running }
 
-    func endDraft(_ end: Draft) {
+    public func endDraft(_ end: Draft) {
         if draft == .running { draft = end }
     }
 
@@ -307,6 +337,23 @@ public final class WatchmanGoalForm: Identifiable {
     func fill(goal drafted: String, criteria draftedCriteria: [String], from target: Int64 = 0) {
         guard draft == .running else { return }
         draft = .filled
+        fillUntyped(goal: drafted, criteria: draftedCriteria, from: target)
+    }
+
+    /// Takes the start form's draft: its revision always, its text into the fields the owner left alone. A stored goal
+    /// is not marked as drafted, and a reached one leaves both fields empty.
+    public func apply(_ answer: WatchmanStartDraft) {
+        guard !isSending else { return }
+        revision = answer.revision
+        draft = answer.stored || answer.reached ? .none : .filled
+        if answer.reached {
+            fillUntyped(goal: "", criteria: [], from: 0)
+        } else {
+            fillUntyped(goal: answer.goal, criteria: answer.criteria, from: answer.stored ? 0 : targetID)
+        }
+    }
+
+    private func fillUntyped(goal drafted: String, criteria draftedCriteria: [String], from target: Int64) {
         let (typedGoal, typedCriteria) = (isGoalTyped, areCriteriaTyped)
         if !typedGoal {
             filledGoal = drafted
