@@ -267,7 +267,9 @@ final class WatchmanStartRetryTests: XCTestCase {
     func testWithoutASecondReadOnlyTheUnansweredStartWaits() async throws {
         struct Locked: Error {}
         for subject in subjects {
-            for new in [NewStart.ordinary, .watchman] {
+            // A Watchman start the tower refused before it ran anything is not kept, and goes too.
+            let answers = [(NewStart.ordinary, ActionReason.conflict), (.watchman, .outcomeUnknown), (.watchman, .deviceNotAllowed)]
+            for (new, reason) in answers {
                 let hub = try await Hub()
                 var isLocked = false
                 let starter = SessionStarter(
@@ -284,13 +286,12 @@ final class WatchmanStartRetryTests: XCTestCase {
                     })
                 let answered = try await silent(hub, new == .watchman ? .watchmanStart : .sessionStart, subject)
                 try await hub.answer(answered, .received)
-                try await hub.answer(
-                    answered, .failed, reason: new == .watchman ? .outcomeUnknown : .conflict, message: "No")
+                try await hub.answer(answered, .failed, reason: reason, message: "No")
                 let unanswered = try await silent(hub, .watchmanStart, subject)
                 try await start(starter, new, subject)
                 XCTAssertTrue(isLocked)
                 let left = try starts(hub)
-                XCTAssertFalse(left.contains { $0.id == answered.id }, "\(new) on \(subject)")
+                XCTAssertFalse(left.contains { $0.id == answered.id }, "\(new) on \(subject): \(reason)")
                 XCTAssertTrue(left.contains { $0.id == unanswered.id }, "\(new) on \(subject)")
                 XCTAssertEqual(left.filter { $0.state == .pending }.count, 1)
             }

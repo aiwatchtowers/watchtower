@@ -32,7 +32,11 @@ final class WatchmanStartHub {
     /// The board as the phone shows it.
     var targetsGone: Set<Int64> = []
     var targetsArchived: Set<Int64> = []
+    /// A change to the demo's sessions, for a snapshot.
+    var editSessions: (inout [TerminalSessionState]) throws -> Void = { _ in }
     private(set) var records: [Int64: WatchmanSession] = [:]
+    /// The start sheets on the screen, by what they are for.
+    private var sheets: [StartSubject: UUID] = [:]
     private let path: String
     private let inner = InMemoryCloudTransport()
 
@@ -90,6 +94,7 @@ final class WatchmanStartHub {
         let made = try Self.wire(path: path, inner: inner, clock: clock, sleeper: sleeper, reading: reading)
         (store, outbox, starter, center, forms) = (made.store, made.outbox, made.starter, made.center, made.forms)
         try await connect()
+        for (subject, id) in sheets { starter.sheet(id, shows: subject) }
         try refresh()
     }
 
@@ -145,10 +150,19 @@ final class WatchmanStartHub {
     }
 
     /// Watchman's record of a session, as the observation hands it in.
-    func publish(session: Int64 = sessionID, target: Int64 = targetID, armed: Bool, goal: String? = params.goal, reachedAt: Date? = nil) throws {
+    /// `through`: armed and with the goal of this target above it, not its own.
+    func publish(
+        session: Int64 = sessionID,
+        target: Int64 = targetID,
+        armed: Bool,
+        goal: String? = params.goal,
+        reachedAt: Date? = nil,
+        through parent: Int64? = nil
+    ) throws {
         records[session] = WatchmanSession(
             sessionID: session, targetID: target, armed: armed, since: armed ? clock.now : nil,
-            goal: goal.map { .init(targetID: target, text: $0, revision: 1, reachedAt: reachedAt, criteria: [], decisions: []) },
+            armedTargetID: parent ?? 0,
+            goal: goal.map { .init(targetID: parent ?? target, text: $0, revision: 1, reachedAt: reachedAt, criteria: [], decisions: []) },
             merging: .stored(.umbrella), reviews: nil, progress: nil)
         try refresh()
     }
@@ -176,6 +190,7 @@ final class WatchmanStartHub {
             guard targetsArchived.contains(target.id) else { return target }
             return try mirror(WorkbenchTarget.self, DemoSeed.JSON.target(target.id, workbench: target.workbenchID, ["archived": true]))
         }
+        try editSessions(&snapshot.sessions)
         snapshot.pending = try store.pendingActions()
         snapshot.watchmanSessions = Array(records.values)
         let at = clock.now.addingTimeInterval(-heartbeatAge)
@@ -195,9 +210,22 @@ final class WatchmanStartHub {
             now: clock.now)
     }
 
-    /// The start sent, with its row.
+    /// The start sheet of `subject` comes on the screen, and goes from it.
+    func openSheet(_ subject: StartSubject = target) {
+        let id = sheets[subject] ?? UUID()
+        sheets[subject] = id
+        starter.sheet(id, shows: subject)
+    }
+
+    func closeSheet(_ subject: StartSubject = target) {
+        guard let id = sheets.removeValue(forKey: subject) else { return }
+        starter.sheetClosed(id)
+    }
+
+    /// The start sent from its sheet, which stays open, with its row.
     @discardableResult
     func start(_ subject: StartSubject = target, params: WatchmanStartParams = params) async throws -> PendingAction {
+        openSheet(subject)
         await starter.startWatchman(subject, params: params)
         XCTAssertNil(starter.watchmanSendError)
         let id = try XCTUnwrap(starter.watchmanAttempts[subject]?.actionID)

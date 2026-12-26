@@ -34,7 +34,10 @@ struct WatchmanGoalTextField: View {
     var placeholder = WatchmanPhoneText.goal
 
     var body: some View {
-        TextField(placeholder, text: $form.goal, axis: .vertical).lineLimit(2...6).disabled(form.isReadOnly)
+        TextField(placeholder, text: $form.goal, axis: .vertical)
+            .lineLimit(2...6)
+            .disabled(form.isReadOnly)
+            .accessibilityLabel(WatchmanPhoneText.goal)
     }
 }
 
@@ -241,9 +244,10 @@ struct WatchmanStartFields: View {
     private func criteria(_ form: WatchmanGoalForm) -> some View {
         SheetField(label: WatchmanPhoneText.doneWhen) {
             VStack(alignment: .leading, spacing: Spacing.small) {
-                ForEach(form.criteria) { criterion in
+                ForEach(Array(form.criteria.enumerated()), id: \.element.id) { index, criterion in
                     HStack(spacing: Spacing.regular) {
                         TextField(WatchmanPhoneText.criterionPlaceholder, text: binding(criterion, form), axis: .vertical)
+                            .accessibilityLabel(WatchmanPhoneText.criterionTitle(index + 1))
                         Button { form.criteria.removeAll { $0.id == criterion.id } } label: {
                             Image(systemName: "minus.circle").foregroundStyle(.secondary)
                                 .frame(minWidth: PhoneMetrics.minTouch, minHeight: PhoneMetrics.minTouch)

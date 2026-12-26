@@ -331,8 +331,8 @@ Both are idempotent and check the caller themselves: a socket caller must be the
   Not delivered says "A start is already on its way."
 - **A start that did not finish** (the session runs without Watchman, the hand-over is unconfirmed, or a session may
   have started) is kept on the phone with its goal and criteria, on its target or in **New session**. Only **Dismiss**,
-  an armed record or applied hand-over that matches it, or a new Watchman start of the same target or workbench removes
-  it (one whose target left the board shows in New session, and a new start there does not remove it); an ordinary
+  an applied hand-over or a record that shows it (an arming of the session's own, or the kept goal), or a new Watchman
+  start of the same target or workbench removes it (one whose target left the board shows in New session, and a new start there does not remove it); an ordinary
   start never removes it. **Not delivered** gives no **Retry** to a start the tower answered and never finished, and the
   24 h sweep lists such a start there. A hand-over form closed unsent settles nothing. An applied hand-over sent from
   the form a start filled settles that start when the tower named no session for it, also when the form was closed and

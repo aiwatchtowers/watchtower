@@ -37,6 +37,8 @@ struct StartSessionSheet: View {
     @State private var retried: String?
     /// The kept start whose filled hand-over sheet is open.
     @State private var handingOver: SessionRoute?
+    /// This sheet to `SessionStarter`, which keeps the start it follows.
+    @State private var sheetID = UUID()
     private let openedForWatchman: Bool
 
     init(
@@ -116,6 +118,7 @@ struct StartSessionSheet: View {
             }
         }
         .onAppear {
+            starter.sheet(sheetID, shows: subject, actionID: retried)
             if images == nil { images = env.activeSession.stagedImages(workbenchID: workbenchID) }
             if watchman == nil { watchman = env.watchmanStartForms.make(workbenchID: workbenchID, targetID: draft.targetID) }
             // The rows are read before the form is told to draft: a kept start fills it.
@@ -128,6 +131,8 @@ struct StartSessionSheet: View {
         .onChange(of: showsWatchman) { updateShown() }
         // The project's settings came after the sheet opened.
         .onChange(of: watchman?.form == nil) { updateShown() }
+        .onChange(of: subject) { starter.sheet(sheetID, shows: subject, actionID: retried) }
+        .onChange(of: retried) { starter.sheet(sheetID, shows: subject, actionID: retried) }
         .onChange(of: draft.targetID) { retarget() }
         .onChange(of: draft.brief) { _, text in watchman?.textChanged(text) }
         // Cancelled, swiped away or done: the images go with the draft.
@@ -136,6 +141,7 @@ struct StartSessionSheet: View {
             images?.clear()
             watchman?.close()
             if let done = watchmanProgress(now: .now, place: .screen), done.isSeen { starter.forgetWatchmanStart(actionID: done.actionID) }
+            starter.sheetClosed(sheetID)
         }
     }
 
@@ -651,7 +657,7 @@ private extension StartSessionSheet {
             ),
             canRetry: progress.retry == .newStart
                 ? model.watchmanBlock == nil
-                : progress.sessionID.map { env.watchmanSessions.model(sessionID: $0).canHandOver } ?? false
+                : progress.sessionID.map { env.watchmanSessions.model(sessionID: $0).canHandOverKept } ?? false
         )
     }
 

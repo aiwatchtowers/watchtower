@@ -42,6 +42,12 @@ struct WatchmanStartProgress: Equatable {
     var warning: String?
     /// The action on its way waits for the tower.
     var waitsForMac = false
+    /// Watchman has the session now, and its goal is not reached.
+    var worksNow = false
+    /// The armed target above the session, while Watchman has it only through that one and not with this goal.
+    var coveredBy: Int64?
+    /// The phone's own data says the session is over: finished, or no longer among its workbench's.
+    var isSessionOver = false
 
     /// The conflicts a filled hand-over sheet settles, not the same hand-over again.
     private static let sheetCodes: Set<String> = ["stale", "merge_unset", "reviews_unset", "reviews_changed"]
@@ -82,11 +88,8 @@ struct WatchmanStartProgress: Equatable {
         var session: Int64?
         var warning: String?
         if case let .handedOver(id, _, text) = outcome { (session, warning) = (id, text) }
-        // Armed, or done so fast that the armed record was never seen. The goal alone is no hand-over.
-        let isShown = records.contains {
-            $0.sessionID == session
-                && ($0.armed || ($0.goal?.reachedAt != nil && $0.goal?.text == attempt.params.goal))
-        }
+        let record = records.first { $0.sessionID == session }
+        let isShown = attempt.wasSeen || record.map { WatchmanKept.hasWatchman($0, goal: attempt.params.goal) } ?? false
         let phase: Phase = if let session, isShown {
             .working(session: session)
         } else if waited {
@@ -96,13 +99,18 @@ struct WatchmanStartProgress: Equatable {
         }
         self.init(actionID: attempt.actionID, params: attempt.params, phase: phase, row: nil, waitsForMac: false)
         self.warning = warning
+        worksNow = Self.works(record)
+    }
+
+    private static func works(_ record: WatchmanSession?) -> Bool {
+        record.map { $0.armed && $0.goal?.reachedAt == nil } ?? false
     }
 
     private init?(_ row: PendingAction, snapshot: WorkbenchReplicaSnapshot, online: Bool) {
         guard let params = try? WatchmanStartParams(wireParams: row.action.params) else { return nil }
         let outcome = WatchmanStartOutcome(row)
-        // Watchman has the session, whatever the start's own answer came to.
-        let armed = Set(snapshot.watchmanSessions.filter(\.armed).map(\.sessionID))
+        // The record shows this hand-over, whatever the start's own answer came to.
+        let handedOver = Set(snapshot.watchmanSessions.filter { WatchmanKept.isHandedOver($0, goal: params.goal) }.map(\.sessionID))
         var waits = false
         let phase: Phase
         switch outcome {
@@ -110,31 +118,52 @@ struct WatchmanStartProgress: Equatable {
             phase = row.hubAnswered ? .received : .sent
             waits = !row.hubAnswered && !online
         case let .sessionStarted(session):
-            phase = armed.contains(session) ? .working(session: session) : .handing(session: session)
+            phase = handedOver.contains(session) ? .working(session: session) : .handing(session: session)
         case let .handOverRefused(session, reason, code, cause):
             let own = Phase.notHanded(session: session, reason: reason, code: code, isOver: Self.isOver(code, cause))
-            (phase, waits) = Self.kept(session, own: own, armed: armed, since: row, snapshot: snapshot, online: online)
+            (phase, waits) = Self.kept(session, own: own, handedOver: handedOver, since: row, snapshot: snapshot, online: online)
         case let .restarted(session):
             (phase, waits) = Self.kept(
-                session, own: .notConfirmed(session: session), armed: armed, since: row, snapshot: snapshot, online: online)
+                session, own: .notConfirmed(session: session), handedOver: handedOver, since: row, snapshot: snapshot,
+                online: online)
         case .restartedDuringLaunch:
             phase = .mayHaveStarted
         case .handedOver, .notStarted:
             phase = .notStarted
         }
         self.init(actionID: row.id, params: params, phase: phase, row: row, waitsForMac: waits)
+        guard let sessionID else { return }
+        let record = snapshot.watchmanSessions.first { $0.sessionID == sessionID }
+        worksNow = Self.works(record)
+        if let record, record.armed, !handedOver.contains(sessionID) { coveredBy = record.armedTargetID }
+        isSessionOver = Self.isOver(session: sessionID, workbench: params.workbenchID, since: row, snapshot: snapshot)
+    }
+
+    /// Finished, or gone from the workbench's sessions. Gone is said only when the list is whole (it has every session
+    /// the workbench counts) and the tower published it well after it answered: a record that has not come yet is not a
+    /// session that is over.
+    private static func isOver(
+        session: Int64, workbench: Int64, since row: PendingAction, snapshot: WorkbenchReplicaSnapshot
+    ) -> Bool {
+        if let found = snapshot.session(session) { return found.stateKind == .finished }
+        guard let counts = snapshot.workbench(workbench)?.sessionCounts, let published = snapshot.heartbeat?.lastPublishAt
+        else { return false }
+        let live = counts.working + counts.waiting + counts.needsApproval
+        let ended = counts.finished + counts.failed + counts.stopped + counts.notRunning
+        let isWhole = snapshot.sessions.filter { $0.workbenchID == workbench }.count >= live + ended
+        return isWhole && published.timeIntervalSince(row.answeredAt ?? row.createdAt) >= StartStage.recordWait
     }
 
     /// A kept start whose session is known: the newest hand-over sent for that session since tells how it is now.
     private static func kept(
         _ session: Int64,
         own: Phase,
-        armed: Set<Int64>,
+        handedOver: Set<Int64>,
         since row: PendingAction,
         snapshot: WorkbenchReplicaSnapshot,
         online: Bool
     ) -> (Phase, Bool) {
-        if armed.contains(session) { return (.working(session: session), false) }
+        if handedOver.contains(session) { return (.working(session: session), false) }
         let entity = SessionStarter.sessionRecordName(session)
         let sent = snapshot.pending.filter {
             $0.action.kind == .watchmanHandOver && $0.entityRecordName == entity && $0.createdAt >= row.createdAt
@@ -196,6 +225,11 @@ struct WatchmanStartProgress: Equatable {
         }
     }
 
+    /// Nothing shows Watchman in this session: the owner can open it and look.
+    var unconfirmedSession: Int64? {
+        if case let .unconfirmed(session) = phase { session } else { nil }
+    }
+
     /// Open Watchman is on.
     var isWorking: Bool {
         if case .working = phase { true } else { false }
@@ -221,7 +255,11 @@ struct WatchmanStartProgress: Equatable {
 
     /// The session is over: a new start, filled, takes the place of Try again.
     var offersNewStart: Bool {
-        if case .notHanded(_, _, _, true) = phase { true } else { false }
+        switch phase {
+        case let .notHanded(_, _, _, isOver): isOver || isSessionOver
+        case .notConfirmed: isSessionOver
+        default: false
+        }
     }
 
     /// What the purple button does. Never a second start while the session of the first one may run.
@@ -298,15 +336,17 @@ struct WatchmanStartProgress: Equatable {
     /// The tower restarted before it told how the start ended: the detail is the bad news itself (Q, R).
     var tellsOfARestart: Bool {
         switch phase {
-        case .notConfirmed, .mayHaveStarted: true
+        case .notConfirmed: !offersNewStart
+        case .mayHaveStarted: true
         default: false
         }
     }
 
     /// The line under the steps.
     var detail: String? {
-        switch phase {
-        case .notHanded: offersNewStart ? WatchmanPhoneText.sessionOver : WatchmanPhoneText.runsWithout
+        if offersNewStart { return WatchmanPhoneText.sessionOver }
+        return switch phase {
+        case .notHanded: coveredBy.map(WatchmanPhoneText.throughTarget) ?? WatchmanPhoneText.runsWithout
         case .notConfirmed: WatchmanPhoneText.restartedAfter
         case .mayHaveStarted: WatchmanPhoneText.restartedDuring
         case .unconfirmed: SessionStartText.checkOnTower
@@ -316,16 +356,22 @@ struct WatchmanStartProgress: Equatable {
         }
     }
 
-    /// The line under a target's buttons: the step it is on, or how it ended.
+    /// The line under a target's buttons: the step it is on, or how it ended. None once Watchman no longer works on it.
     var caption: String? {
         if let refusal { return refusal }
+        switch phase {
+        case .unconfirmed: return SessionStartText.checkOnTower
+        case .working where !worksNow: return nil
+        default: break
+        }
         return steps.last { $0.state != .todo }?.title
     }
 
     /// The purple button of a start that needs the owner.
     var retryTitle: String? {
-        switch phase {
-        case .notHanded: offersNewStart ? WatchmanPhoneText.startNew : WatchmanPhoneText.tryAgain
+        if offersNewStart { return WatchmanPhoneText.startNew }
+        return switch phase {
+        case .notHanded: WatchmanPhoneText.tryAgain
         case .notConfirmed: WatchmanPhoneText.handToWatchman
         default: nil
         }
@@ -421,6 +467,8 @@ struct WatchmanStartButtons: View {
                     secondary(WatchmanPhoneText.openTheSession) { actions.openSession(session) }
                 }
                 secondary(WatchmanPhoneText.dismiss, action: actions.dismiss)
+            } else if let session = progress.unconfirmedSession {
+                Button(WatchmanPhoneText.openTheSession) { actions.openSession(session) }.buttonStyle(ProminentActionStyle())
             } else {
                 WatchmanActionButton(title: WatchmanPhoneText.openWatchman) {
                     if let session = progress.sessionID { actions.openSession(session) }

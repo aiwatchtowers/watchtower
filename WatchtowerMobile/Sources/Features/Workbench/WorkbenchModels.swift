@@ -41,10 +41,13 @@ struct SessionRowModel: Equatable, Identifiable {
     /// `from #<id>` on a sub-session (the list is flat); nil on a top-level
     /// session.
     let fromParent: String?
+    /// `SessionRowView`'s icon: the state dot, or Watchman's shield in its place.
+    let dot: FlatRowIcon
 
     /// `asOf`: the Mac's data's time while it is asleep; a live session's
-    /// time then reads "as of …" instead of counting on.
-    init(_ session: TerminalSessionState, now: Date, asOf: Date? = nil) {
+    /// time then reads "as of …" instead of counting on. `withWatchman`:
+    /// Watchman has it, as in the list's own block.
+    init(_ session: TerminalSessionState, now: Date, asOf: Date? = nil, withWatchman: Bool = false) {
         let since = session.live ? session.stateAt : session.lastActiveAt
         let caption = since.map { "\(session.stateCaption) · \(CompactAge.string(from: $0, now: now))" }
             ?? session.stateCaption
@@ -63,6 +66,10 @@ struct SessionRowModel: Equatable, Identifiable {
         folderLabel = session.folder.flatMap { $0.isEmpty ? nil : $0 }
         fromParent = session.parentSessionID.map { "from #\($0)" }
         var items = [MetaItem(text: caption, tone: tone, role: .session(isWaiting: isWaiting))]
+        dot = withWatchman ? .watchman : .session(tone: tone, isRing: session.isRing)
+        if withWatchman {
+            items.append(MetaItem(text: WatchmanPhoneText.withWatchman, tone: .purple, role: .info))
+        }
         // Right after the caption: the place a session runs in reads before
         // its report, and the report's tail truncates first.
         if let folder = folderLabel {

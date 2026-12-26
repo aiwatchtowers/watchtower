@@ -110,9 +110,12 @@ public final class WatchmanGoalForm: Identifiable {
     /// ancestor's, which a hand-over does not replace, is not one. The revision does not say it: a new draft on a reached
     /// goal has one too.
     private var hasStoredGoal = false
+    /// The hand-over of a session a target above it is armed for: only an arming of its own says it was handed over.
+    private let isOverInherited: Bool
 
     init(record: WatchmanSession, purpose: Purpose, targetText: String) {
         self.purpose = purpose
+        isOverInherited = purpose == .handOver && record.armed && !record.hasOwnArming
         let targetID = Self.goalTarget(of: record, purpose: purpose)
         self.targetID = targetID
         revision = Self.revision(of: record, on: targetID)
@@ -135,6 +138,7 @@ public final class WatchmanGoalForm: Identifiable {
     /// The revision is the draft's (`apply`), 0 until then.
     public init(setup: WatchmanSetup, targetText: String?, targetID: Int64) {
         purpose = .handOver
+        isOverInherited = false
         self.targetID = targetID
         revision = 0
         merging = setup.isProjectValue ? .stored(setup.autoMerge) : .notSet
@@ -447,7 +451,7 @@ public final class WatchmanGoalForm: Identifiable {
             problem = purpose == .instruction
                 ? WatchmanText.instructionTakenBack
                 : record.targetID == 0 ? WatchmanText.goalTakenBackNoTarget : WatchmanText.goalTakenBack
-        } else if isTyped || isStale || (purpose == .handOver && record.armed) {
+        } else if isTyped || isStale || isHandedOver(record) {
             isStale = true
             problem = WatchmanText.changedElsewhere
         } else {
@@ -518,6 +522,7 @@ public final class WatchmanGoalForm: Identifiable {
     }
 
     private func reloadedPurpose(_ record: WatchmanSession) -> Purpose? {
+        if isOverInherited, !record.hasOwnArming { return .handOver }
         guard purpose == .instruction else { return Self.purpose(for: record, editing: purpose != .handOver) }
         return isTakenBack(record) ? nil : .instruction
     }
@@ -530,7 +535,12 @@ public final class WatchmanGoalForm: Identifiable {
         if isTakenBack(record) { return true }
         if purpose == .instruction { return record.instruction != filledInstruction }
         return Self.goalTarget(of: record, purpose: purpose) != targetID || Self.revision(of: record, on: targetID) != revision
-            || (purpose == .handOver && record.armed)
+            || isHandedOver(record)
+    }
+
+    /// Somebody else handed the session over while this hand-over is open.
+    private func isHandedOver(_ record: WatchmanSession) -> Bool {
+        purpose == .handOver && (isOverInherited ? record.hasOwnArming : record.armed)
     }
 
     private func take(_ record: WatchmanSession, purpose new: Purpose) {

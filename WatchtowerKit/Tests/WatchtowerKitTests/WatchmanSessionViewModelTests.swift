@@ -193,6 +193,50 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertNil(armed.model.form)
     }
 
+    /// Watchman has the session through a target above it, without the kept goal: the kept start is still handed over.
+    func testAKeptStartIsHandedOverUnderAnArmedTarget() async throws {
+        func covered(revision: Int = 3) -> WatchmanSession {
+            Phone.record(armed: true, armedTargetID: 300, revision: revision, goal: "Parent goal", merging: .notSet, goalTargetID: 300)
+        }
+        let kept = WatchmanStartParams(
+            workbenchID: 1, brief: nil, goal: "Kept goal", criteria: ["Kept criterion"], revision: 0, autoMerge: "off")
+        let phone = Phone()
+        phone.model.receive(record: covered())
+        XCTAssertFalse(phone.model.canHandOver, "the shield does not offer it")
+        XCTAssertTrue(phone.model.canHandOverKept)
+        phone.model.openHandOver(targetText: "Export")
+        XCTAssertNil(phone.model.form, "nothing kept, nothing to hand over")
+
+        phone.model.openHandOver(targetText: "Export", kept: kept)
+        let form = try XCTUnwrap(phone.model.form)
+        XCTAssertEqual(form.purpose, .handOver)
+        XCTAssertEqual(form.goal, "Kept goal")
+        // The parent's goal moves meanwhile: it is not the one that is written.
+        phone.model.receive(record: covered(revision: 4))
+        XCTAssertFalse(form.isStale)
+        XCTAssertTrue(form.canSubmit)
+        await phone.submit()
+        XCTAssertEqual(phone.last.kind, .watchmanHandOver)
+        XCTAssertEqual(phone.last.params["goal"], .string("Kept goal"))
+        XCTAssertEqual(phone.last.params["target_id"], .integer(Phone.targetID), "its own target, not the armed one")
+        XCTAssertFalse(phone.model.canHandOverKept, "on its way")
+
+        // Applied: the parent's record is not the answer, its own arming is.
+        phone.model.receiveApplied(phone.action(result: ["revision": .integer(1)]))
+        XCTAssertFalse(phone.model.canHandOverKept, "still waited for")
+        phone.model.receive(record: Phone.record(armed: true, revision: 1, goal: "Kept goal"))
+        XCTAssertNil(phone.model.waitingText)
+        XCTAssertFalse(phone.model.canHandOverKept, "Watchman has it with a goal of its own")
+
+        // Handed over elsewhere while the sheet is open: nothing is overwritten unseen.
+        let other = Phone()
+        other.model.receive(record: covered())
+        other.model.openHandOver(targetText: "Export", kept: kept)
+        other.model.receive(record: Phone.record(armed: true, revision: 1, goal: "Another goal"))
+        XCTAssertEqual(other.model.form?.isStale, true)
+        XCTAssertEqual(other.model.form?.goal, "Kept goal")
+    }
+
     /// The caller hears the id of a hand-over sent from the sheet its kept start filled, and of no other.
     func testOnlyTheSheetAKeptStartFilledNamesItsHandOver() async throws {
         let kept = WatchmanStartParams(

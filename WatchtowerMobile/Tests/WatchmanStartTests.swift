@@ -141,6 +141,7 @@ final class WatchmanStartTests: XCTestCase {
         try await poll({ form.goal == "Imports work" }, "the new draft")
         XCTAssertFalse(model.isReached)
         XCTAssertEqual(model.params(brief: nil, uploadIDs: [])?.revision, 3)
+        XCTAssertTrue(model.offersDraft, "the button for the next one is still there")
 
         model.draftTapped(text: nil)
         let third = try await sentDraft(hub)

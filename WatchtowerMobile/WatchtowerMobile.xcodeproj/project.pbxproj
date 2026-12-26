@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		00CB4B61C4A931D86A52F446 /* BottomAnchoredScrollPhoneTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729648FA2D2FF416AB380CC6 /* BottomAnchoredScrollPhoneTests.swift */; };
 		00E171B38EA7C54433CC1031 /* RelayFakes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93AAD7B9BB253AC098F3229D /* RelayFakes.swift */; };
+		013C233AA7AE244AE588A7E4 /* WatchmanStartEndTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF61975766C3099B8480D2BD /* WatchmanStartEndTests.swift */; };
 		02256DE705F39E629063D8C3 /* TransportFollower.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74E5581315BD167F485A1318 /* TransportFollower.swift */; };
 		04B35957623707A41C2781B9 /* PhoneRecorderController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02DCE8DDB1FC8393DD7264FF /* PhoneRecorderController.swift */; };
 		04CDA58818884C7346F878B0 /* LinkStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04687B6B5C6EC1EFD33A747A /* LinkStore.swift */; };
@@ -1175,6 +1176,7 @@
 		FEE107B34964A17A7CBF17B4 /* MacTransportWiringTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacTransportWiringTests.swift; sourceTree = "<group>"; };
 		FEFDE4C1B7F68BC016160D49 /* InboxApprovalCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxApprovalCard.swift; sourceTree = "<group>"; };
 		FF4654FD829A3CB9BFC8590E /* WorkbenchReplicaModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchReplicaModel.swift; sourceTree = "<group>"; };
+		FF61975766C3099B8480D2BD /* WatchmanStartEndTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchmanStartEndTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1506,6 +1508,7 @@
 				43A8CCB9EFDE0D3B47A3E2CD /* WatchmanQuoteTests.swift */,
 				2E15F9BAC062436BCD922455 /* WatchmanSettingsCenterTests.swift */,
 				3C8A932670A43E8E8AAF4EE3 /* WatchmanShots.swift */,
+				FF61975766C3099B8480D2BD /* WatchmanStartEndTests.swift */,
 				1B494941F727DF431B1FEFCA /* WatchmanStartOutboxTests.swift */,
 				2C714DDF6FC825BC34BA9687 /* WatchmanStartRetryTests.swift */,
 				F5B46AEFF11DEC9291BE683B /* WatchmanStartSheetTests.swift */,
@@ -2753,6 +2756,7 @@
 				234FBC395874F391F10FDAB2 /* WatchmanSettingsCenterTests.swift in Sources */,
 				AD4B114FC8BD882C1EE3DFAB /* WatchmanSetupFixture.swift in Sources */,
 				5061869CD252E3324EF89808 /* WatchmanShots.swift in Sources */,
+				013C233AA7AE244AE588A7E4 /* WatchmanStartEndTests.swift in Sources */,
 				BCD887FDE6F9A354B9BF2D7C /* WatchmanStartHub.swift in Sources */,
 				81291FC05C591329D24E773D /* WatchmanStartOutboxTests.swift in Sources */,
 				80DAC3B49D5D07BD96D0D039 /* WatchmanStartRetryTests.swift in Sources */,

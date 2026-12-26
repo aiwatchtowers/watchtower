@@ -82,7 +82,7 @@ final class WatchmanStartModel {
 
     /// Draft goal and criteria: without a target, for every reached goal, or after a draft that failed; else the
     /// target's draft came by itself.
-    var offersDraft: Bool { targetID == nil || isGoalReached || form?.draft == .failed }
+    var offersDraft: Bool { targetID == nil || mayRedraft || form?.draft == .failed }
     private(set) var isClipped = false
     /// The line under a drafted goal.
     var draftNote: String? { isClipped ? WatchmanPhoneText.clippedDraft : nil }
@@ -114,7 +114,7 @@ final class WatchmanStartModel {
     @ObservationIgnored private(set) var refusedUploads: Set<String> = []
     @ObservationIgnored private var isOpen = true
     /// The target's goal was reached when last asked about: every later tap drafts a new one, the second one too.
-    @ObservationIgnored private var mayRedraft = false
+    private var mayRedraft = false
     @ObservationIgnored var token: AnyObject?
     @ObservationIgnored private let link: Link
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void

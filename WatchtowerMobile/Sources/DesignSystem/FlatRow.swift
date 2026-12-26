@@ -62,6 +62,8 @@ enum FlatRowIcon: Equatable {
     case symbol(String, tone: PhoneTone)
     case session(tone: PhoneTone, isRing: Bool)
     case state(glyph: String, tone: PhoneTone)
+    /// Watchman has the session; the meta line says so in words.
+    case watchman
 }
 
 /// A row's plate, the Desktop's `.kitRow` on the phone: clear at rest,
@@ -121,6 +123,8 @@ struct FlatRow<Meta: View, Trailing: View>: View {
             SessionDot(tone: tone, isRing: isRing)
         case let .state(glyph, tone):
             StateMark(glyph: glyph, tone: tone)
+        case .watchman:
+            WatchmanShield(size: PhoneMetrics.iconColumn).accessibilityHidden(true)
         }
     }
 }

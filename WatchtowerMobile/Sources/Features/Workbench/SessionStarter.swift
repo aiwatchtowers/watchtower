@@ -73,6 +73,8 @@ struct WatchmanStartAttempt: Equatable {
     var outcome: WatchmanStartOutcome?
     /// When that came (the phone's clock): the wait for the armed record counts from it.
     var appliedAt: Date?
+    /// The session was seen with Watchman since: the start has done its job, and stays only for the sheet that follows it.
+    var wasSeen = false
 }
 
 /// Which failed Watchman starts the phone keeps, and where each one shows (spec §7).
@@ -94,6 +96,18 @@ enum WatchmanKept {
         }
     }
 
+    /// The record shows the hand-over with `goal`: the session has an arming of its own, or Watchman works to that very
+    /// goal. An arming through a target above it, with another goal, is not it (`HandOver` always writes the session's own).
+    static func isHandedOver(_ record: WatchmanSession, goal: String) -> Bool {
+        record.hasOwnArming || (record.armed && record.goal?.text == goal)
+    }
+
+    /// Watchman has the session, or reached `goal` so fast that the armed record was never seen. For a start the tower
+    /// said it handed over; the goal alone is no hand-over.
+    static func hasWatchman(_ record: WatchmanSession, goal: String) -> Bool {
+        record.armed || (record.goal?.reachedAt != nil && record.goal?.text == goal)
+    }
+
     /// The kept starts `subject` shows, newest first. A workbench's New session also shows those whose target left the
     /// board. `board`: the workbench's targets on the phone, nil while they are not loaded.
     static func rows(_ rows: [PendingAction], on subject: StartSubject, board: (Int64) -> Set<Int64>?) -> [PendingAction] {
@@ -109,11 +123,14 @@ enum WatchmanKept {
         .sorted { $0.createdAt > $1.createdAt }
     }
 
-    /// The kept start whose goal fills session `id`'s hand-over sheet: its own, else one that may have started a session
-    /// nobody named, on the same target (or in the same workbench without a target).
-    static func row(_ rows: [PendingAction], session id: Int64, target: Int64?, workbench: Int64) -> PendingAction? {
+    /// The kept start whose goal fills session `id`'s hand-over sheet: its own, else (`orUnnamed`) one that may have
+    /// started a session nobody named, on the same target (or in the same workbench without a target).
+    static func row(
+        _ rows: [PendingAction], session id: Int64, target: Int64?, workbench: Int64, orUnnamed: Bool
+    ) -> PendingAction? {
         let kept = rows.filter(isKept).sorted { $0.createdAt > $1.createdAt }
         if let own = kept.first(where: { session($0) == id }) { return own }
+        guard orUnnamed else { return nil }
         let subject = target.map(StartSubject.target) ?? .untargeted(workbenchID: workbench)
         return kept.first { session($0) == nil && subject.matchesWatchman($0.action) }
     }
@@ -212,6 +229,10 @@ final class SessionStarter {
     /// Hand-over (action id) → the kept start (action id) that filled the sheet it was sent from: it settles that one,
     /// whatever goal the owner sent. Not kept over a relaunch: then only the same goal settles a start nobody named.
     @ObservationIgnored private var filledHandOvers: [String: String] = [:]
+    /// The start sheets on the screen, and what each one follows: a start on its subject, or this action.
+    @ObservationIgnored private var sheets: [UUID: (subject: StartSubject?, actionID: String?)] = [:]
+    /// Watchman's records as last received.
+    @ObservationIgnored private var watchmanRecords: [Int64: WatchmanSession] = [:]
     @ObservationIgnored private let sendGuard = SendGuard()
     @ObservationIgnored private let enqueue: Enqueue
     @ObservationIgnored private let remove: (String) throws -> Void
@@ -476,8 +497,8 @@ final class SessionStarter {
 
     /// The new start is queued: the rows it replaces go, `chosen` as they were read before it was, and the `refused`
     /// ordinary ones. The tower can answer one meanwhile, so each is read again, and one that may not go now stays, with
-    /// its sheet (`isStillReplaced`). If they cannot be read, only what needs no second look goes: the refused, and the
-    /// ones already kept at the tap. A row left behind is no failure of the start: `receiveApplied` tries again for one
+    /// its sheet (`isStillReplaced`). If they cannot be read, only what needs no second look goes: every one the
+    /// tower had answered at the tap. A row left behind is no failure of the start: `receiveApplied` tries again for one
     /// the tower never answered, the next start or Dismiss removes any other.
     private func removeReplaced(_ chosen: [PendingAction], refused: [String] = []) {
         var rows: [String: PendingAction]?
@@ -487,7 +508,7 @@ final class SessionStarter {
             Self.logger.warning("replaced starts not read: \(error.localizedDescription, privacy: .public)")
         }
         let stayed = chosen.filter { was in
-            guard let rows else { return !WatchmanKept.isKept(was) }
+            guard let rows else { return Self.isNeverAnswered(was) }
             return rows[was.id].map { !Self.isStillReplaced(was, now: $0) } ?? false
         }
         var gone: Set<String> = []
@@ -502,8 +523,8 @@ final class SessionStarter {
         forget(gone)
     }
 
-    /// Whether a row chosen as `was` may still go. An ordinary start goes while it is failed: refused meanwhile, it ran
-    /// nothing, and its Retry could run a second session. A Watchman start kept at the tap was the owner's to replace.
+    /// Whether a row chosen as `was` may still go. An ordinary start goes while it is failed: refused or unconfirmed,
+    /// its Retry could run a second session. A Watchman start kept at the tap was the owner's to replace.
     private static func isStillReplaced(_ was: PendingAction, now row: PendingAction) -> Bool {
         if row.action.kind == .sessionStart { return row.state == .failed }
         if isNeverAnswered(was) { return isNeverAnswered(row) }
@@ -647,9 +668,11 @@ final class SessionStarter {
         WatchmanKept.rows(readRows(), on: subject, board: board).first
     }
 
-    /// The kept start whose goal fills session `id`'s hand-over sheet.
-    func keptWatchmanStart(forSession id: Int64, target: Int64?, workbench: Int64) -> PendingAction? {
-        WatchmanKept.row(readRows(), session: id, target: target, workbench: workbench)
+    /// The kept start whose goal fills session `id`'s hand-over sheet. `orUnnamed`: also one the tower named no session of.
+    func keptWatchmanStart(
+        forSession id: Int64, target: Int64?, workbench: Int64, orUnnamed: Bool = true
+    ) -> PendingAction? {
+        WatchmanKept.row(readRows(), session: id, target: target, workbench: workbench, orUnnamed: orUnnamed)
     }
 
     /// The owner's Dismiss on a kept start.
@@ -667,6 +690,32 @@ final class SessionStarter {
         watchmanAttempts = watchmanAttempts.filter { $0.value.actionID != actionID }
     }
 
+    /// The start sheet `id` is on the screen for `subject`, and follows the start `actionID` whatever that one is on.
+    func sheet(_ id: UUID, shows subject: StartSubject?, actionID: String? = nil) {
+        sheets[id] = (subject, actionID)
+        dropSeen()
+    }
+
+    func sheetClosed(_ id: UUID) {
+        sheets[id] = nil
+        dropSeen()
+    }
+
+    /// A start whose session was seen with Watchman has done its job. It goes once no open sheet follows it: what happens
+    /// to the session later (a take-back, another goal) must not bring it back.
+    private func dropSeen() {
+        var left = watchmanAttempts
+        for (subject, attempt) in watchmanAttempts {
+            guard case let .handedOver(session, _, _)? = attempt.outcome else { continue }
+            let record = watchmanRecords[session]
+            let isWithWatchman = record.map { WatchmanKept.hasWatchman($0, goal: attempt.params.goal) } ?? false
+            guard attempt.wasSeen || isWithWatchman else { continue }
+            let isFollowed = sheets.values.contains { $0.subject == subject || $0.actionID == attempt.actionID }
+            if isFollowed { left[subject]?.wasSeen = true } else { left[subject] = nil }
+        }
+        if left != watchmanAttempts { watchmanAttempts = left }
+    }
+
     private func readRows() -> [PendingAction] {
         do {
             return try allRows()
@@ -680,6 +729,7 @@ final class SessionStarter {
         guard let subject = StartSubject(watchman: action), let params = try? WatchmanStartParams(wireParams: action.params) else { return }
         watchmanAttempts[subject] = WatchmanStartAttempt(
             actionID: action.id, params: params, outcome: WatchmanStartOutcome(applied: action), appliedAt: now())
+        dropSeen()
     }
 
     /// A hand-over the tower applied settles the kept start of its session, or the one that filled its sheet, or the one
@@ -689,7 +739,8 @@ final class SessionStarter {
         let params = try? WatchmanHandOverParams(wireParams: action.params)
         settleKept(
             session: session, target: params?.targetID, goal: params?.goal, filledBy: filledHandOvers[action.id],
-            warning: Self.warning(action))
+            warning: Self.warning(action), record: nil)
+        dropSeen()
         filledHandOvers[action.id] = nil
     }
 
@@ -697,21 +748,28 @@ final class SessionStarter {
         if case let .string(text)? = action.result?["warning"], !text.isEmpty { text } else { nil }
     }
 
-    /// The Watchman records, on every change of them or of the starts' rows: a kept start whose session Watchman has is
-    /// done.
+    /// The Watchman records, on every change of them or of the starts' rows: a kept start whose hand-over
+    /// one of them shows is done, and so is a start whose session it shows with Watchman.
     func receive(watchmanSessions records: some Sequence<WatchmanSession>) {
-        for record in records where record.armed {
-            settleKept(session: record.sessionID, target: record.targetID, goal: record.goal?.text, filledBy: nil, warning: nil)
+        watchmanRecords = Dictionary(records.map { ($0.sessionID, $0) }) { first, _ in first }
+        for record in watchmanRecords.values where record.armed {
+            settleKept(
+                session: record.sessionID, target: record.targetID, goal: record.goal?.text, filledBy: nil, warning: nil,
+                record: record)
         }
+        dropSeen()
     }
 
-    private func settleKept(session: Int64, target: Int64?, goal: String?, filledBy: String?, warning: String?) {
+    /// `record`: what says that the session was handed over; nil for the tower's answer to a hand-over.
+    private func settleKept(
+        session: Int64, target: Int64?, goal: String?, filledBy: String?, warning: String?, record: WatchmanSession?
+    ) {
         for row in readRows() where WatchmanKept.isKept(row) {
             guard let subject = StartSubject(watchman: row.action),
                   let params = try? WatchmanStartParams(wireParams: row.action.params)
             else { continue }
             if let own = WatchmanKept.session(row) {
-                guard own == session else { continue }
+                guard own == session, record.map({ WatchmanKept.isHandedOver($0, goal: params.goal) }) ?? true else { continue }
             } else if row.id != filledBy {
                 guard goal == params.goal, isSamePlace(session: session, target: target, as: subject, in: params.workbenchID)
                 else { continue }

@@ -11,13 +11,14 @@ extension ScreenshotTourTests {
 
     /// The demo app over what the tower publishes for one frame.
     private func startEnv(
-        seenAt: Date? = nil, capable: Bool = true, permissions: Bool = true, chosen: Bool = true
+        seenAt: Date? = nil, capable: Bool = true, permissions: Bool = true, chosen: Bool = true, extra: [CloudRecord] = []
     ) async throws -> AppRoot {
         let (root, demo) = try makeDemoRoot()
         try await poll({ Self.isHydrated(root.env) }, "the demo seed hydrated")
         let now = Date()
         let sealing = DemoSeed.hubTransport(inner: demo.transport, seq: DemoSeed.hubSeq(defaults: demo.defaults, now: now))
-        try await sealing.save(try Seed.records(now: now, seenAt: seenAt, capable: capable, permissions: permissions, chosen: chosen))
+        try await sealing.save(
+            try Seed.records(now: now, seenAt: seenAt, capable: capable, permissions: permissions, chosen: chosen) + extra)
         _ = await root.env.refresh(.pull)
         try await poll({
             let snapshot = root.env.workbenchReplica.snapshot
@@ -78,6 +79,16 @@ extension ScreenshotTourTests {
             "watchman-start-E-target", NavigationStack {
                 BoardTargetDetailView(replica: ready.env.workbenchReplica, writer: ready.env.boardWriter, targetID: Seed.targetID)
             })
+        // Watchman's session and an ordinary one on the same target.
+        let shared = DemoSeed.JSON.target(440, workbench: DemoSeed.acmeID, [
+            "text": "Settings export", "status": "in_progress", "progress": 0.25, "session_ids": [24, 10]
+        ])
+        let both = try await startEnv(
+            extra: [try DemoSeed.record(kind: .workbenchTarget, id: 440, json: shared, modifiedAt: Date())])
+        try await ScreenshotHost(directory: dir, env: both.env, linking: both.linking).capture(
+            "watchman-start-sessions-on-it", NavigationStack {
+                BoardTargetDetailView(replica: both.env.workbenchReplica, writer: both.env.boardWriter, targetID: 440)
+            }, startsAtEnd: true)
         try await shoot("watchman-start-F-me", ready, .me)
         try await shoot("watchman-start-H-no-target", ready, target: nil, task: "Archive closed targets in one tap")
         try await shoot("watchman-start-O-working", ready, target: 440)
@@ -112,6 +123,6 @@ extension ScreenshotTourTests {
         try await shoot("watchman-start-R-panel", kept, target: nil, .me)
 
         let written = try FileManager.default.contentsOfDirectory(atPath: path).filter { $0.hasPrefix("watchman-start-") }
-        XCTAssertEqual(written.count, 2 * 15)
+        XCTAssertEqual(written.count, 2 * 16)
     }
 }

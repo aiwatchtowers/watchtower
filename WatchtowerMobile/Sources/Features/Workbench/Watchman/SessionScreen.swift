@@ -133,10 +133,12 @@ struct SessionScreenContent: View {
     }
 
     /// The hand-over sheet, filled from a start of this phone the tower did not confirm or whose hand-over it refused.
-    private func openHandOver() {
+    /// `orUnnamed`: also from one that may have started this session; not for the next goal of a session.
+    private func openHandOver(orUnnamed: Bool = true) {
         let session = replica.snapshot.session(sessionID)
         let kept = session.flatMap {
-            env.sessionStarts.keptWatchmanStart(forSession: sessionID, target: $0.targetID, workbench: $0.workbenchID)
+            env.sessionStarts.keptWatchmanStart(
+                forSession: sessionID, target: $0.targetID, workbench: $0.workbenchID, orUnnamed: orUnnamed)
         }
         env.sessionStarts.openHandOver(model, filledFrom: kept, targetText: targetText)
     }
@@ -151,7 +153,7 @@ struct SessionScreenContent: View {
                     finishError = BoardWriteText.sendError(error)
                 }
             }
-        case .newGoal: openHandOver()
+        case .newGoal: openHandOver(orUnnamed: false)
         case .progress: route = .progress
         }
     }

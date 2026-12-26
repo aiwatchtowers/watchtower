@@ -157,6 +157,12 @@ public final class WatchmanSessionViewModel {
     public var screen: Screen { record?.armed == true && record?.goal != nil ? .watchman : .workchat }
     public var showsWatchmanButton: Bool { record?.armed == true }
     public var canHandOver: Bool { record?.armed == false && !isWriting(.watchmanHandOver, .watchmanUndoTakeBack) }
+    /// A kept start's hand-over also goes when Watchman has the session only through a target above it: that is not a
+    /// hand-over with the owner's goal.
+    public var canHandOverKept: Bool {
+        guard let record else { return false }
+        return !record.hasOwnArming && !isWriting(.watchmanHandOver, .watchmanUndoTakeBack)
+    }
     public var canEditGoal: Bool { record?.armed == true && !isWriting(.watchmanHandOver, .watchmanGoalSet, .watchmanGoalEdit) }
     public var canEditInstruction: Bool {
         record?.hasOwnArming == true && record?.goal != nil && !isWriting(.watchmanHandOver, .watchmanInstructionEdit)
@@ -196,7 +202,7 @@ public final class WatchmanSessionViewModel {
         kept: WatchmanStartParams? = nil,
         sent: (@MainActor (_ actionID: String) -> Void)? = nil
     ) {
-        guard canHandOver else { return }
+        guard kept == nil ? canHandOver : canHandOverKept else { return }
         open(editing: false, targetText: targetText, kept: kept, sent: sent)
     }
 
@@ -494,7 +500,10 @@ public final class WatchmanSessionViewModel {
         kept: WatchmanStartParams? = nil,
         sent: (@MainActor (String) -> Void)? = nil
     ) {
-        guard let record, let purpose = WatchmanGoalForm.purpose(for: record, editing: editing) else { return }
+        guard let record else { return }
+        // A kept start is a hand-over even while a target above the session is armed for it: the goal goes on its own.
+        let isKeptHandOver = !editing && kept != nil && !record.hasOwnArming
+        guard let purpose = isKeptHandOver ? .handOver : WatchmanGoalForm.purpose(for: record, editing: editing) else { return }
         let form = WatchmanGoalForm(record: record, purpose: purpose, targetText: targetText)
         self.form = form
         if let keptGoal {
@@ -623,7 +632,9 @@ public final class WatchmanSessionViewModel {
         guard let record else { return false }
         let hasGoal = revision.map { Int64(record.goal?.revision ?? 0) >= $0 } ?? true
         return switch write.kind {
-        case .watchmanHandOver, .watchmanGoalEdit: record.armed && hasGoal
+        // Its own arming: a parent's, there before, is no answer to it.
+        case .watchmanHandOver: record.hasOwnArming && hasGoal
+        case .watchmanGoalEdit: record.armed && hasGoal
         case .watchmanTakeBack: !record.hasOwnArming
         case .watchmanUndoTakeBack: record.armed
         case .watchmanInstructionEdit: true
