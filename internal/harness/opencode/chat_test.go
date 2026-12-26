@@ -65,12 +65,13 @@ func TestOpenCodeChatKeepsItsOwnProcess(t *testing.T) {
 // with: a change of any is a new process, on the config folder that goes with it.
 func TestOpenCodeChatToolChangeStartsAnew(t *testing.T) {
 	yes := func(context.Context, Approval) (bool, error) { return true, nil }
+	gated := gatedFolder(t)
 	for name, tc := range map[string]struct {
 		first, then func(*Client)
 		folder      string // of the second turn
 	}{
-		"a gate comes":       {then: func(c *Client) { c.SetGate(yes) }, folder: "opencode-llm-gated"},
-		"another gate comes": {first: func(c *Client) { c.SetGate(yes) }, then: func(c *Client) { c.SetGate(yes) }, folder: "opencode-llm-gated"},
+		"a gate comes":       {then: func(c *Client) { c.SetGate(yes) }, folder: gated},
+		"another gate comes": {first: func(c *Client) { c.SetGate(yes) }, then: func(c *Client) { c.SetGate(yes) }, folder: gated},
 		"the servers go":     {then: func(c *Client) { c.SetNoMCPServers() }, folder: "opencode-llm"},
 		"other server flags": {then: func(c *Client) { c.SetMCPArgs([]string{"--chat"}) }, folder: "opencode-llm-tools"},
 		"other environment":  {then: func(c *Client) { c.SetChildEnv(append(os.Environ(), "WT_TEST=1")) }, folder: "opencode-llm-tools"},
@@ -343,6 +344,37 @@ func privateConfig(t *testing.T, f *fakeLLM, folder string) string {
 	return string(raw)
 }
 
+// gatedFolder is the name of a gated call's folder without providers.
+func gatedFolder(t *testing.T) string {
+	t.Helper()
+	dir, err := writeCallConfigIn(filepath.Join(t.TempDir(), "harness"), gatedTools, ownerProviders{})
+	require.NoError(t, err)
+	return filepath.Base(dir)
+}
+
+// The rules of a gated call are in the name of its folder: a version of ours
+// with other rules writes another one, and not over the rules this one is
+// about to start on.
+func TestOpenCodeGatedFolderIsNamedByItsRules(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "harness")
+	dir, err := writeCallConfigIn(root, gatedTools, ownerProviders{})
+	require.NoError(t, err)
+	assert.Regexp(t, `^opencode-llm-gated-[0-9a-f]{16}$`, filepath.Base(dir))
+	assert.True(t, sessionFolder(dir), "still known as ours")
+	raw, err := os.ReadFile(filepath.Join(dir, configName))
+	require.NoError(t, err)
+
+	now := gatedActions
+	t.Cleanup(func() { gatedActions = now })
+	gatedActions = []string{"*"} // the rule of an older version
+	older, err := writeCallConfigIn(root, gatedTools, ownerProviders{})
+	require.NoError(t, err)
+	assert.NotEqual(t, dir, older)
+	after, err := os.ReadFile(filepath.Join(dir, configName))
+	require.NoError(t, err)
+	assert.Equal(t, string(raw), string(after))
+}
+
 // The gate gets the request's own words: the stream said another input for
 // the same call just before (scenario "permission").
 func TestOpenCodeGateShowsTheRequest(t *testing.T) {
@@ -368,7 +400,7 @@ func TestOpenCodeGateShowsTheRequest(t *testing.T) {
 		{"action":"shell","resource":"*","effect":"ask"},{"action":"webfetch","resource":"*","effect":"ask"},
 		{"action":"websearch","resource":"*","effect":"ask"},{"action":"skill","resource":"*","effect":"ask"},
 		{"action":"subagent","resource":"*","effect":"ask"},{"action":"watchtower_*","resource":"*","effect":"ask"}],"agents":{"title":{"disabled":true}}}`,
-		privateConfig(t, f, "opencode-llm-gated"), "apart from the calls without a gate")
+		privateConfig(t, f, gatedFolder(t)), "apart from the calls without a gate")
 }
 
 func TestOpenCodeGateRefusals(t *testing.T) {

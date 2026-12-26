@@ -92,7 +92,9 @@ func callPermissions(tools toolSet) []permissionRule {
 }
 
 // gatedActions are the permission actions a gated call may ask about: those
-// that OpenCode was seen to ask for (l1live A2). A file is written under edit.
+// that OpenCode was seen to ask for (l1live A2). A subagent's own calls are asked
+// about too, under the session of its parent. It works on when the parent's
+// turn is over; the kit rejects what it asks for while no turn runs. A file is written under edit.
 // Left out: question, which ACP has no way to show, and external_directory,
 // which opens a second request for a call that already has one; the kit answers
 // only one of them, so a file outside the folder is refused instead.
@@ -137,14 +139,15 @@ type agentConfig struct {
 //
 // A stored sign-in works here: it is in OpenCode's data folder and resolves
 // under another config folder (capture L0-7). A provider of this file works too,
-// with {env:} and {file:} keys (l1live A7). That a built-in provider's key in
+// with {env:} and {file:} keys and under either section (l1live A7). That a built-in provider's key in
 // the environment and a local Ollama do follows from OpenCode's docs; no
 // capture proves it.
 //
 // Writers: every process of ours that makes a call, lists the models or checks
 // the sign-in for a call, by temp file and rename, and only when a file
-// differs. A folder with providers has the hash of its bytes in its name, so
-// all writers of one folder write the same: it does not matter who wins, a
+// differs. A folder with providers, and any for a gated call, has the hash of its
+// bytes in its name (the gated rules changed between versions of ours, and an
+// older one that still runs must not write its own over them), so all writers of one folder write the same: it does not matter who wins, a
 // call never starts on the definitions of another, and one that died half-way
 // is repaired by the next. A folder of older definitions stays, because a
 // running call can have it; it has no key. OpenCode may add files of its own.
@@ -171,7 +174,7 @@ func writeCallConfigIn(root string, tools toolSet, p ownerProviders) (string, er
 		return "", isolationError(err)
 	}
 	name := configDirs[tools]
-	if len(p.docs) > 0 {
+	if len(p.docs) > 0 || tools == gatedTools {
 		hash := sha256.New()
 		for _, d := range docs {
 			fmt.Fprintf(hash, "%s %d\n%s", d.name, len(d.raw), d.raw)
