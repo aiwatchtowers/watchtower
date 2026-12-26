@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -273,6 +274,44 @@ func TestALostLaunchLeavesTheLiveRunAsItIs(t *testing.T) {
 			assert.Equal(t, "the live run's\n", string(b))
 		})
 	}
+}
+
+// The refused launch of a live row clears nothing: the plugin's mark, the
+// run's start and its state stay as the live run wrote them, and the refused
+// run never marks itself.
+func TestHookPluginMark_SecondLaunchRefused(t *testing.T) {
+	w := newWorld(t)
+	d := w.preparedDeps()
+	res, err := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship it")), Place: "folder"})
+	require.NoError(t, err)
+	stored := func() (mark, rest string) {
+		require.NoError(t, w.db.QueryRow(`SELECT COALESCE(hook_plugin_at, ''),
+			concat_ws('|', agent_turns, agent_state, agent_state_at, agent_cwd, agent_cwd_at)
+			FROM terminal_sessions WHERE id = ?`, res.SessionID).Scan(&mark, &rest))
+		return mark, rest
+	}
+	var mark, rest string
+	beforeLaunch = func(row int64) {
+		_, err := w.client().Launch(context.Background(), sessionhost.LaunchReq{
+			Row: row, Run: "desktop-run", Executable: "/bin/sh", Args: []string{"-c", "exec cat"},
+			Cwd: w.folder, Cols: 80, Rows: 24, Scope: sessionhost.Scope(w.dbPath),
+		})
+		assert.NoError(t, err)
+		assert.NoError(t, w.db.StartHookPluginRun(row, w.row(row).claudeID, time.Now()))
+		assert.NoError(t, w.working(row))
+		mark, rest = stored()
+	}
+	t.Cleanup(func() { beforeLaunch = nil })
+	var marked atomic.Int32
+	w.setOnRunStarted(func(int64) error { marked.Add(1); return nil })
+
+	require.ErrorIs(t, Finish(context.Background(), d, res.SessionID, "folder", "", false), ErrAlreadyLaunched)
+	require.NotEmpty(t, mark)
+	nowMark, nowRest := stored()
+	assert.Equal(t, mark, nowMark)
+	assert.Equal(t, rest, nowRest)
+	assert.Zero(t, marked.Load(), "the refused run marked itself")
+	assert.False(t, w.silent(res.SessionID))
 }
 
 // Our launch wins and its first hook writes before the host's answer is

@@ -323,14 +323,9 @@ func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stderr io.Writ
 		}
 	}()
 	at := hookNow()
-	plugin, reported := h.Caps().HookPlugin, false
+	reported := true
 	row, in, ok := readLaunchHookLook(h, stdin, stderr, "session state not recorded", sessionStateInputWait,
-		sessionStateStdinLimit, openHookDB, func(database *db.DB, row db.TerminalSession) {
-			if plugin {
-				cwd, err := database.TerminalAgentCwd(row.ID)
-				reported = err == nil && !cwd.At.IsZero() // unread: record it (again)
-			}
-		})
+		sessionStateStdinLimit, openHookDB, lookForPluginMark(h, &reported))
 	if !ok {
 		return
 	}
@@ -339,7 +334,7 @@ func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stderr io.Writ
 		noteForeignCodexSession(stderr, row, in.SessionID, in.Event)
 	}
 	err := recordCodexHookState(h, stderr, row, in, at)
-	if plugin && !reported {
+	if !reported {
 		err = errors.Join(err, recordHookPluginHeartbeat(row, in, at))
 	}
 	reportStateHookError(stderr, err)
@@ -363,14 +358,27 @@ func recordHookPluginLost(row db.TerminalSession, in hookEvent, at time.Time) er
 	return database.MarkHookPluginLost(row.ID, row.WorkbenchID.Int64, in.SessionID, at)
 }
 
+// lookForPluginMark is readLaunchHookLook's look at the row's plugin mark: it
+// sets *reported to false when h's hooks come from a plugin of ours and the
+// row has no mark yet, or it could not be read (recording it again is
+// harmless). nil for any other agent.
+func lookForPluginMark(h harness.Harness, reported *bool) func(*db.DB, db.TerminalSession) {
+	if !h.Caps().HookPlugin {
+		return nil
+	}
+	return func(database *db.DB, row db.TerminalSession) {
+		marked, err := database.HookPluginReported(row.ID)
+		*reported = err == nil && marked
+	}
+}
+
 // openHeartbeatDB is a variable so a test can count the opens.
 var openHeartbeatDB = openHookDB
 
 // recordHookPluginHeartbeat records that the session's plugin is there
-// (db.RecordHookPluginHeartbeat), from any state hook of the row's own
+// (db.RecordHookPluginHeartbeat), from any state or stop hook of the row's own
 // session, its state-less hello included, that says the plugin's pre-tool
-// guard is registered. A state write that carried the folder has already set
-// it. Another session's hook says nothing.
+// guard is registered. Another session's hook says nothing.
 func recordHookPluginHeartbeat(row db.TerminalSession, in hookEvent, at time.Time) error {
 	if !in.ToolGuard || in.SessionID == "" || in.SessionID != row.AgentSessionID.String {
 		return nil
@@ -383,17 +391,7 @@ func recordHookPluginHeartbeat(row db.TerminalSession, in hookEvent, at time.Tim
 	if err := database.SetBusyTimeout(sessionRecordBusyTimeout); err != nil {
 		return err
 	}
-	return database.RecordHookPluginHeartbeat(row.ID, row.WorkbenchID.Int64, in.SessionID, at, hookPath(in.Cwd))
-}
-
-// launchHookCwd is the folder a state write of a launch-hook agent carries.
-// The write stamps agent_cwd_at with it, a HookPlugin agent's heartbeat: a
-// hook of a plugin without its pre-tool guard carries none.
-func launchHookCwd(row db.TerminalSession, in hookEvent, event, agentID string) string {
-	if agentkind.Kind(row.Kind).HookPlugin() && !in.ToolGuard {
-		return ""
-	}
-	return hookCwd(event, agentID, in.Cwd)
+	return database.RecordHookPluginHeartbeat(row.ID, row.WorkbenchID.Int64, in.SessionID, at, hookCwd(in.Event, in.AgentID, in.Cwd))
 }
 
 // promptRouteWait bounds a prompt's ask for the route thread, the dial
@@ -479,7 +477,7 @@ func recordCodexHookState(h harness.Harness, stderr io.Writer, row db.TerminalSe
 		return nil
 	}
 	turn, subagentToolRun := toolRunTurnOf(in)
-	turn.cwd = launchHookCwd(row, in, in.Event, in.AgentID)
+	turn.cwd = hookCwd(in.Event, in.AgentID, in.Cwd)
 	turn.transcriptPath = ""
 	if in.Event == "PermissionRequest" {
 		turn.codexPermissionRequest = true
