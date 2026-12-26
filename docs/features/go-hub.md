@@ -432,7 +432,7 @@ rulings asks #827, #881, #883). The hub leaves the test workspace for real data 
   `scripts/check-glibc.sh`, `libcrypto.so.3`) → `watchtower-<v>-linux-<arch>.tar.gz` + `.sha256`; `build-app.sh` adds
   `Watchtower-CLI-<v>-arm64.zip` after notarization. Since database encryption Stage 2 that zip holds the stapled
   helper bundle `Watchtower CLI.app` (the CLI needs its embedded profile for the Keychain access group): the owner links
-  `Watchtower CLI.app/Contents/MacOS/watchtower` onto `PATH`. A Linux host stays plaintext (no key kind off darwin, O1 (a)). Supported Linux: 64-bit, glibc ≥ 2.35, `libssl3`.
+  `Watchtower CLI.app/Contents/MacOS/watchtower` onto `PATH`. On Linux the database is encrypted with a `dev` key file beside it (#994, [db-encryption.md](db-encryption.md)); an older plaintext one only by `watchtower db encrypt`. Supported Linux: 64-bit, glibc ≥ 2.35, `libssl3`.
 - **Short link retry after pairing** (`internal/hub/runtime.go`): a link change (a phone linked or unlinked) opens a
   window in which the link check runs every 2 s (`linkSoonEvery`) for at most 2 min (`linkSoonFor`) until every linked
   phone holds the hub in a slot — `SLOT_ADDED` is best effort, so otherwise a missed one waited for the next

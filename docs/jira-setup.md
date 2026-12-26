@@ -57,10 +57,9 @@ fields commands (they default to your single connected site).
 
 - **Access token**: 1 hour TTL, auto-refreshed
 - **Refresh token**: 90 days TTL, rotating (each refresh gives new refresh token)
-- Token file: `~/.local/share/watchtower/<workspace>/jira_token_<account-id>.json`
-  — one per connected site (`jira_token_1.json`, `jira_token_2.json`, …). A
-  pre-multi-account install's `jira_token.json` is renamed to
-  `jira_token_1.json` automatically on the first run after upgrading.
+- The token is sealed inside `watchtower.db`, one per connected site. A token
+  file from an earlier version moves into the database automatically and is
+  deleted.
 - As long as daemon runs regularly, tokens refresh indefinitely
 
 ## Transfer to Another Machine
@@ -68,36 +67,22 @@ fields commands (they default to your single connected site).
 The simplest path is to re-connect: run `watchtower jira add` on the target
 machine for each site. Nothing is lost — issues re-sync from Jira.
 
-To move an existing connection instead, remember that a token is only usable
-alongside its account row: the site identity (`cloud_id`, `site_url`) lives in
-the `jira_accounts` table in `watchtower.db`, **not** in `config.yaml` any more
-(the `jira.cloud_id` / `site_url` keys are a frozen legacy snapshot that nothing
-reads). So copy the token files **and** the database, or nothing at all.
+To move an existing connection instead, take the database with its key: the
+tokens and the site identity (`cloud_id`, `site_url`) are both inside
+`watchtower.db`.
 
-This works only for a database that is not encrypted (Linux, or a build without the
-app's signature). The Mac app encrypts `watchtower.db` with a key that stays in that
-Mac's Keychain, so a copied file does not open elsewhere: re-connect, or move the
-whole Mac with a recovery phrase (see
-[Move Watchtower to a new Mac](guide/concepts/privacy.md#move-watchtower-to-a-new-mac)).
+- **Linux to Linux:** stop the background sync and copy the whole workspace
+  folder (`~/.local/share/watchtower/<workspace>/`): the database and its key
+  files `dbkey.json` and `dbkey.dev`.
+- **Mac to Mac:** the key stays in the Mac's Keychain, so a copied folder does not
+  open elsewhere. Move the whole Mac with a recovery phrase (see
+  [Move Watchtower to a new Mac](guide/concepts/privacy.md#move-watchtower-to-a-new-mac)).
 
-### 1. Jira tokens and the database
+An account whose token is missing or damaged is reported as needing a re-login
+and skipped by sync, without affecting the other sites. A token that only cannot
+be read right now (a locked Keychain, say) marks nothing.
 
-```bash
-# Source (one token file per connected site):
-~/.local/share/watchtower/<workspace>/jira_token_1.json
-~/.local/share/watchtower/<workspace>/jira_token_2.json
-~/.local/share/watchtower/<workspace>/watchtower.db
-
-# Copy to the same paths on the target machine
-mkdir -p ~/.local/share/watchtower/<workspace>
-# paste the jira_token_<id>.json files and watchtower.db there
-```
-
-Copy the token file for every id listed by `watchtower jira accounts` — an
-account whose token is missing is reported as needing a re-login and skipped by
-sync, without affecting the other sites.
-
-### 2. Config (if not already set up)
+### 1. Config (if not already set up)
 
 Ensure `~/.config/watchtower/config.yaml` enables the integration:
 
@@ -106,7 +91,7 @@ jira:
   enabled: true
 ```
 
-### 3. Verify
+### 2. Verify
 
 ```bash
 watchtower jira accounts               # Should list the transferred sites

@@ -1,6 +1,6 @@
 # Watchtower data out of Time Machine (2026-10-25, board #605)
 
-- **Why.** Time Machine copied everything Watchtower writes — the database and its `-wal`, the memory vault, meeting audio, logs, sign-in files — to a backup disk that is often unencrypted, gets plugged into other Macs and stays with the person after they leave. Part of board group #595 (corporate data must not be easy to carry away). Before #603 Stage 2 this is the only thing keeping a readable copy off that disk; afterwards it still covers files outside the database, the `*.db.bak-*` copies and defence in depth.
+- **Why.** Time Machine copied everything Watchtower writes — the database and its `-wal`, the memory vault, meeting audio, logs, key and secret files — to a backup disk that is often unencrypted, gets plugged into other Macs and stays with the person after they leave. Part of board group #595 (corporate data must not be easy to carry away). Before #603 Stage 2 this is the only thing keeping a readable copy off that disk; afterwards it still covers files outside the database, the `*.db.bak-*` copies and defence in depth.
 - **Who.** Everyone, always, no switch, no setting, no UI (owner, ask #574 Q1 (a)). Inventory: [BACKUP-01](../inventory/backup.md).
 - Design: `docs/superpowers/specs/2026-10-25-time-machine-exclusion-design.md`; plan: `docs/superpowers/plans/2026-10-25-time-machine-exclusion.md`.
 

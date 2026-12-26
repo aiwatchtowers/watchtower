@@ -2,12 +2,12 @@
 
 A headless host links a phone only over [Relay](iphone-relay.md).
 
-A headless host runs your workbenches on a Linux box or on a Mac without the Watchtower app, and you drive them from your iPhone. It suits a small always-on machine with no screen, like a Raspberry Pi on a shelf.
+A headless host runs your workbenches on a Linux box or on a Mac without the Watchtower app, and you drive them from your iPhone. It suits a small screenless machine, like a Raspberry Pi.
 
 ## Why use it
 <!-- learn: none -->
 
-You start a Claude Code session on the Pi's workbench from your phone before you leave. The agent works while you are out; its asks, permission prompts and chat reach the phone, and you answer them there. Your laptop can stay shut.
+You start a Claude Code session on the Pi's workbench from your phone before you leave. The agent works meanwhile; its asks, permission prompts and chat reach the phone, and you answer them there.
 
 ## How it works
 <!-- learn: none -->
@@ -21,7 +21,7 @@ A headless host does less than the Mac app:
 - **No recordings.** It cannot transcribe, so your recordings stay on the phone.
 - **No clipboard fallback.** A line the session cannot take right now fails with a message instead of going to a clipboard.
 - **Only the workbenches.** Slack, Gmail, Jira and the other sources, digests and briefings are off. For those, set up an [always-on host](../start/always-on-host.md).
-- **Unencrypted on Linux.** Keep the box's disk to yourself.
+- **A key file on Linux.** Whoever reads the disk can [open the database](../concepts/privacy.md#on-a-linux-host-or-a-mac-without-the-app).
 - **Always away on Linux.** Work alerts always go to the phone. A Mac without the app sends them only while you are away from it.
 
 ## Using it
@@ -29,10 +29,10 @@ A headless host does less than the Mac app:
 
 ### Set up a Linux box
 
-You need a 64-bit Linux with glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Raspberry Pi OS bookworm), `libssl3` and `git`.
+You need a 64-bit Linux with glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Raspberry Pi OS bookworm), `libssl3` and `git`. A workspace folder copied from a Mac needs each sign-in again; an encrypted one opens only on that Mac.
 
 1. Download `watchtower-<version>-linux-arm64.tar.gz` (or `-linux-amd64`) and its `.sha256` file from the release. Run `sha256sum -c watchtower-<version>-linux-arm64.tar.gz.sha256`, unpack it and put `watchtower` on your `PATH`, for example `install -m 0755 watchtower ~/.local/bin/`.
-2. Install Claude Code or Codex and sign in. With no browser on the box, `claude` prints a URL: open it on another device and finish the login there.
+2. Install Claude Code or Codex and sign in. Without a browser, `claude` prints a URL: finish the login on another device.
 3. Run `watchtower service install`. It creates the workspace with only the core features on, turns the hub on, starts the daemon as a systemd user service and ends with **Next: watchtower hub pair**.
 4. If it prints **Run `sudo loginctl enable-linger <user>` so Watchtower starts at boot and keeps running after you log out.**, run that command once. Watchtower never runs `sudo` itself.
 5. Only if you were told to use another relay: `watchtower config set hub.relay_origin <origin>`, then `systemctl --user restart watchtower.service`.
@@ -53,7 +53,9 @@ You need a 64-bit Linux with glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Ras
 
 Download `Watchtower-CLI-<version>-arm64.zip` (Apple silicon only), unzip it, link `Watchtower CLI.app/Contents/MacOS/watchtower` onto your `PATH` and follow the same steps. `service install` writes a LaunchAgent instead of a systemd unit. The daemon starts only at login, so a Mac at the login window runs no hub. If the daemon stops because it can't unlock its database, fix the key and run `watchtower service install`.
 
-A Mac set up before encryption stays unencrypted (the log says **The database is not encrypted yet.**) until you run `watchtower sync stop`, `watchtower db encrypt` and `watchtower service install`.
+### Encrypt an older database
+
+A database from before encryption stays unencrypted (the log says **The database is not encrypted yet.**). `watchtower db encrypt --check` says whether it is due. Run `watchtower sync stop`, `watchtower db encrypt` once, then `watchtower service install`.
 
 ### Remove it
 
@@ -62,19 +64,19 @@ A Mac set up before encryption stays unencrypted (the log says **The database is
 ## When it's empty or wrong
 <!-- learn: none -->
 
-`watchtower hub status` prints the state, with the reason in parentheses when there is one.
+`watchtower hub status` prints the state, with any reason in parentheses.
 
 - **The phone stops getting updates; `hub status` shows `paused (needs_relay)`.** No linked phone has an active Relay subscription. Renew it: the host resumes within 5 minutes. Meanwhile it publishes nothing and keeps its sessions and work; linking still works.
 - **The terminal said Linked, but the phone shows nothing from the host; `hub status` shows `paused (not_vouched)` and `hub phones` shows the phone as `pending`.** The relay has not let the host in yet: your phone vouches for it right after you confirm the code. Keep the app open until it shows the host. If the phone showed an error, do what it says (update the app, renew Relay, or unlink a computer: an account holds three), then run `watchtower hub pair` again. The host checks again about once a minute.
 - **The phone stopped getting updates; `hub status` shows `paused (vouch_revoked)`.** The host is in no phone's account any more: it was removed on the phone, or the subscription moved to another account. It publishes nothing but keeps its data and sessions. Run `watchtower hub pair` and link a phone again.
 - **`hub status` shows `off (no_relay_origin)`.** This build names no relay. Run the line `hub status` prints under it: `watchtower config set hub.relay_origin <origin>`.
 - **Nothing new shows up on its own (no digests, no inbox items); `watchtower status` says Background AI is paused.** A host without the app never asked you. Run `watchtower ai background allow` (add `--yes` without a terminal).
-- **`hub status` shows `off (disabled)`.** The hub is off. Run `watchtower hub enable`, or `watchtower service install` again.
+- **`hub status` shows `off (disabled)`.** Run `watchtower hub enable`, or `watchtower service install` again.
 - **The `hub` commands say "Mobile on this Mac is run by the Watchtower app." (`desktop_host`).** This Mac has the Watchtower app, which links phones itself: use **Settings → Mobile** there. `service install` refuses on it too, with **This Mac has the Watchtower app, which runs the daemon itself.**
 - **`hub status` shows `off (run_dir_unusable)`.** The session host cannot use its folder (`/run/user/<uid>`, else `~/.local/share/watchtower/.run`). Make it yours, writable by nobody else.
 - **A session from the phone fails with "the session host is not running: no systemd user manager".** The daemon cannot reach your systemd user manager. Log in through a console or SSH (not `su` or `sudo -u`), or turn on linger as in setup step 4.
 - **`service install` says Watchtower needs a systemd user manager.** Same cause, same fix; then run it again.
-- **The terminal says "Widen this window to at least N columns to see the QR code."** Widen it and run `watchtower hub pair` again, or open the link on the phone.
+- **The terminal says "Widen this window to at least N columns to see the QR code."** Widen it and rerun `watchtower hub pair`, or open the link on the phone.
 - **"This code expired." or "This code was already used."** Run `watchtower hub pair` for a new code.
 - **"The phone sent a new code."** The phone asked again, sometimes with the same digits. Compare the codes and answer again.
 
@@ -83,6 +85,5 @@ A Mac set up before encryption stays unencrypted (the log says **The database is
 - [iPhone](iphone.md)
 - [Workbench](workbench/README.md)
 - [Command line](../reference/cli.md)
-- [Privacy](../concepts/privacy.md#on-a-linux-host-or-a-mac-without-the-app)
 
 For developers: [docs/features/go-hub.md](../../features/go-hub.md)
