@@ -1560,6 +1560,14 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row, gen int
 		return run, err
 	}
 	if preparesSession(agentkind.Kind(m.Agent)) {
+		// Before the look at the host, so a run that begins after it shows as
+		// another mark. A row gone meanwhile launches and is stopped by the
+		// caller.
+		run.mark, err = d.DB.SessionRunMark(context.WithoutCancel(ctx), row)
+		if err != nil && !errors.Is(err, db.ErrTerminalSessionNotFound) {
+			failed("the session could not be read before its launch")
+			return run, err //nolint:wrapcheck // the db names the row
+		}
 		// Asked again right before the files are written: the caller's look is
 		// as old as the place and the brief took. A run that comes up after
 		// this one is refused by the host below, its files already ours.
@@ -1583,18 +1591,14 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row, gen int
 	// launch it refuses as row_running would wipe the state of the live run)
 	// nor after (the run's first hooks may already have written): the run
 	// marks itself, in env's LaunchExportsEnv.
-	if preparesSession(agentkind.Kind(m.Agent)) {
-		// A row gone meanwhile launches and is stopped by the caller.
-		run.mark, err = d.DB.SessionRunMark(context.WithoutCancel(ctx), row)
-		if err != nil && !errors.Is(err, db.ErrTerminalSessionNotFound) {
-			failed("the session could not be read before its launch")
-			return run, err //nolint:wrapcheck // the db names the row
-		}
-	}
+	//
 	// Last, so an arming of this moment counts; a launch that failed above
 	// left no prompt on the row.
 	var before string
-	run.held, before, err = holdPrompt(ctx, d, c, row, m)
+	run.held, before, err = holdPrompt(ctx, d, c, row, run.mark, m)
+	if errors.Is(err, db.ErrHeldPromptOtherRun) { // begun since the look at the host
+		return run, fmt.Errorf("session %d is already running: %w", row, sessionhost.ErrRowRunning)
+	}
 	if err != nil {
 		reason := err.Error()
 		if refusal := (*workbenchfolders.Refusal)(nil); errors.As(err, &refusal) {
@@ -1658,10 +1662,11 @@ func HoldsPrompt(d *db.DB, agent string, row int64) (bool, error) {
 // with the plugin watch can serve (a covered one, Watchman's own, one of a row
 // that still holds a prompt) is refused on an older host. The prompt is stored
 // before that refusal: the next launch of the row sends it. Nothing for an
-// agent with no plugin of ours.
+// agent with no plugin of ours. db.ErrHeldPromptOtherRun: a run other than the
+// one that wrote mark has begun on the row; nothing is stored.
 //
 // The writers of held_prompt besides this one are named in db/held_prompt.go.
-func holdPrompt(ctx context.Context, d Deps, c *sessionhost.Client, row int64, m Mode) (held bool, before string, err error) {
+func holdPrompt(ctx context.Context, d Deps, c *sessionhost.Client, row int64, mark string, m Mode) (held bool, before string, err error) {
 	if !agentkind.Kind(m.Agent).HookPlugin() {
 		return false, "", nil
 	}
@@ -1670,7 +1675,7 @@ func holdPrompt(ctx context.Context, d Deps, c *sessionhost.Client, row int64, m
 		return false, "", err
 	}
 	if m.Prompt != nil && needsWatch {
-		if before, err = d.DB.HoldPrompt(context.WithoutCancel(ctx), row, *m.Prompt); err != nil {
+		if before, err = d.DB.HoldPrompt(context.WithoutCancel(ctx), row, mark, *m.Prompt); err != nil {
 			return false, "", err //nolint:wrapcheck // the db names the row
 		}
 		held = true

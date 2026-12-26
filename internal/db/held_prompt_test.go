@@ -15,7 +15,7 @@ import (
 func heldPromptRow(t *testing.T, prompt string, start time.Time) (db *DB, wb, id int64) {
 	t.Helper()
 	db, wb, id = hookPluginRow(t)
-	_, err := db.HoldPrompt(context.Background(), id, prompt)
+	_, err := db.HoldPrompt(context.Background(), id, "", prompt)
 	require.NoError(t, err)
 	require.NoError(t, db.StartHookPluginRun(id, "ses_1", start))
 	return db, wb, id
@@ -77,12 +77,127 @@ func TestHeldPrompt_OtherWordsDropIt(t *testing.T) {
 
 func TestHeldPrompt_Command(t *testing.T) {
 	now := time.Now()
-	db, wb, id := heldPromptRow(t, "/review main", now)
-	require.NoError(t, db.ParkHeldPrompt(id, now))
-	require.Len(t, waitingGuards(t, db, id), 1)
-	require.NoError(t, db.ReportHeldPrompt(id, wb, "ses_1", "Review the changes against main.", now))
-	assert.Empty(t, heldPrompt(t, db, id))
-	assert.Empty(t, waitingGuards(t, db, id), "it was sent after all")
+	const text = "Review the changes against main."
+	dropped := []string{"The first prompt was not sent. Other words came first, so Watchtower will not send it.\n\n/review main"}
+	for _, c := range []struct {
+		name  string
+		typed func(t *testing.T, db *DB, id int64)
+		want  []string
+	}{
+		{"typed", func(t *testing.T, db *DB, id int64) {
+			require.NoError(t, db.MarkHeldPromptTyped(id, AgentStateStamp(now), "/review main"))
+			var wb int64
+			require.NoError(t, db.QueryRow(`SELECT project_id FROM terminal_sessions WHERE id = ?`, id).Scan(&wb))
+			_, err := db.RecordTerminalAgentTurn(id, wb, "ses_1", "agent-1", true, now) // keeps the note
+			require.NoError(t, err)
+		}, nil},
+		{"never typed", func(*testing.T, *DB, int64) {}, dropped},
+		{"typed in another run", func(t *testing.T, db *DB, id int64) {
+			require.NoError(t, db.MarkHeldPromptTyped(id, AgentStateStamp(now), "/review main"))
+			require.NoError(t, db.StartHookPluginRun(id, "ses_1", now.Add(time.Millisecond)))
+			require.NoError(t, db.MarkHeldPromptTyped(id, AgentStateStamp(now), "/review main"))
+		}, dropped},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			db, wb, id := heldPromptRow(t, "/review main", now)
+			require.NoError(t, db.ParkHeldPrompt(id, now))
+			require.Len(t, waitingGuards(t, db, id), 1)
+			c.typed(t, db, id)
+			require.NoError(t, db.ReportHeldPrompt(id, wb, "ses_1", text, now.Add(time.Second)))
+			assert.Empty(t, heldPrompt(t, db, id))
+			assert.Equal(t, c.want, waitingGuards(t, db, id))
+		})
+	}
+}
+
+// The owner's lines in a first prompt never sent wait again when its row goes
+// or another prompt takes its place, and are ended again when it comes back.
+func TestHeldPrompt_GivesBackOwnerLines(t *testing.T) {
+	now := time.Now()
+	ctx := context.Background()
+	setup := func(t *testing.T) (db *DB, id, target int64) {
+		t.Helper()
+		db, wb, id := heldPromptRow(t, "Work.\n\nThe owner did it: Sign in.", now)
+		res, err := db.Exec(`INSERT INTO targets (text, period_start, period_end, project_id) VALUES ('Ship it', '2026-01-01', '2026-12-31', ?)`, wb)
+		require.NoError(t, err)
+		target, err = res.LastInsertId()
+		require.NoError(t, err)
+		_, err = db.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, target, id)
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO watchman_lines (session_id, line, created_at, delivered_at, delivery) VALUES
+			(?1, 'The owner did it: Sign in.', ?2, ?2, 'opened'), (?1, 'Sent before.', ?2, ?2, 'opened'), (?1, 'Work.', ?2, ?2, 'typed')`, id, wmTime(now))
+		require.NoError(t, err)
+		return db, id, target
+	}
+	waiting := func(t *testing.T, db *DB, target int64) (out []string) {
+		t.Helper()
+		lines, err := db.TakeTargetLines(ctx, target, func(int64) bool { return false }, now)
+		require.NoError(t, err)
+		for _, l := range lines {
+			out = append(out, l.Text())
+		}
+		require.NoError(t, db.GiveBackWatchmanLines(lines...))
+		return out
+	}
+	given := []string{"The owner did it: Sign in."}
+	for name, del := range map[string]func(db *DB, id int64, stamp string) (bool, error){
+		"deleted": func(db *DB, id int64, s string) (bool, error) { return db.DeleteMarkedTerminalSession(ctx, id, s) },
+		"deleted childless": func(db *DB, id int64, s string) (bool, error) {
+			return db.DeleteMarkedChildlessTerminalSession(ctx, id, s)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, id, target := setup(t)
+			_, err := db.MarkTerminalDeleteRequested(ctx, id, closeStampA)
+			require.NoError(t, err)
+			gone, err := del(db, id, closeStampB)
+			require.NoError(t, err)
+			require.False(t, gone)
+			assert.Empty(t, waiting(t, db, target), "the row stays, with its prompt")
+			gone, err = del(db, id, closeStampA)
+			require.NoError(t, err)
+			require.True(t, gone)
+			assert.Equal(t, given, waiting(t, db, target))
+		})
+	}
+	t.Run("deleted after it was sent", func(t *testing.T) {
+		db, id, target := setup(t)
+		_, err := db.Exec(`UPDATE terminal_sessions SET held_prompt = NULL WHERE id = ?`, id)
+		require.NoError(t, err)
+		_, err = db.MarkTerminalDeleteRequested(ctx, id, closeStampA)
+		require.NoError(t, err)
+		gone, err := db.DeleteMarkedTerminalSession(ctx, id, closeStampA)
+		require.NoError(t, err)
+		require.True(t, gone)
+		assert.Empty(t, waiting(t, db, target))
+	})
+	t.Run("replaced and put back", func(t *testing.T) {
+		db, id, target := setup(t)
+		before, err := db.HoldPrompt(ctx, id, AgentStateStamp(now), "Ours.")
+		require.NoError(t, err)
+		assert.Equal(t, given, waiting(t, db, target))
+		_, _, err = db.TakeBackHeldPrompt(ctx, id, "Ours.", before)
+		require.NoError(t, err)
+		assert.Empty(t, waiting(t, db, target))
+	})
+}
+
+// A run that began since the launch looked is not the launch's: nothing is
+// stored over its prompt. A start cleared meanwhile is no run.
+func TestHoldPrompt_OtherRun(t *testing.T) {
+	now := time.Now()
+	ctx := context.Background()
+	db, _, id := heldPromptRow(t, "Work.", now)
+	for _, start := range []string{"", AgentStateStamp(now.Add(-time.Second))} {
+		_, err := db.HoldPrompt(ctx, id, start, "Ours.")
+		require.ErrorIs(t, err, ErrHeldPromptOtherRun)
+		assert.Equal(t, "Work.", heldPrompt(t, db, id))
+	}
+	_, err := db.Exec(`UPDATE terminal_sessions SET agent_turns = NULL WHERE id = ?`, id)
+	require.NoError(t, err)
+	before, err := db.HoldPrompt(ctx, id, AgentStateStamp(now), "Ours.")
+	require.NoError(t, err)
+	assert.Equal(t, "Work.", before)
 }
 
 // A hook of the run before this one, of another conversation or of another
@@ -103,8 +218,9 @@ func TestHeldPrompt_ClearTyped(t *testing.T) {
 	now := time.Now()
 	clearTyped := func(t *testing.T, db *DB, id int64, start time.Time, sent bool) bool {
 		t.Helper()
-		done, err := db.ClearTypedHeldPrompt(id, AgentStateStamp(start), sent, now)
+		done, other, err := db.ClearTypedHeldPrompt(id, AgentStateStamp(start), "Work.", sent, now)
 		require.NoError(t, err)
+		assert.False(t, other)
 		return done
 	}
 	t.Run("sent", func(t *testing.T) {
@@ -120,6 +236,14 @@ func TestHeldPrompt_ClearTyped(t *testing.T) {
 		assert.True(t, clearTyped(t, db, id, now, false))
 		assert.Empty(t, heldPrompt(t, db, id))
 		assert.Equal(t, []string{"The first prompt was not sent.\n\nWork."}, waitingGuards(t, db, id))
+	})
+	t.Run("another text", func(t *testing.T) {
+		db, _, id := heldPromptRow(t, "Theirs.", now)
+		done, other, err := db.ClearTypedHeldPrompt(id, AgentStateStamp(now), "Work.", true, now)
+		require.NoError(t, err)
+		assert.False(t, done)
+		assert.True(t, other)
+		assert.Equal(t, "Theirs.", heldPrompt(t, db, id))
 	})
 	t.Run("not its own", func(t *testing.T) {
 		db, wb, id := heldPromptRow(t, "Work.", now)
@@ -138,13 +262,13 @@ func TestHeldPrompt_ClearTyped(t *testing.T) {
 func TestHoldPromptNeedsAPluginRow(t *testing.T) {
 	db, _, id := hookPluginRow(t)
 	ctx := context.Background()
-	_, err := db.HoldPrompt(ctx, id, "")
+	_, err := db.HoldPrompt(ctx, id, "", "")
 	require.Error(t, err)
-	_, err = db.HoldPrompt(ctx, id+1, "Work.")
+	_, err = db.HoldPrompt(ctx, id+1, "", "Work.")
 	require.Error(t, err)
 	_, err = db.Exec(`UPDATE terminal_sessions SET kind = 'claude' WHERE id = ?`, id)
 	require.NoError(t, err)
-	_, err = db.HoldPrompt(ctx, id, "Work.")
+	_, err = db.HoldPrompt(ctx, id, "", "Work.")
 	require.Error(t, err)
 	_, err = db.PluginRunOf(id)
 	require.ErrorIs(t, err, ErrTerminalSessionNotFound)
@@ -152,8 +276,9 @@ func TestHoldPromptNeedsAPluginRow(t *testing.T) {
 
 // The mark of the run before this one is still on the row until this run marks
 // itself: it must not count.
-func TestPluginRunMarkedSince(t *testing.T) {
+func TestPluginRunMarkedIn(t *testing.T) {
 	now := time.Now()
+	earlier, start := AgentStateStamp(now.Add(-time.Hour)), AgentStateStamp(now)
 	db, wb, id := heldPromptRow(t, "Work.", now.Add(-time.Hour))
 	require.NoError(t, db.RecordHookPluginHeartbeat(id, wb, "ses_1", now.Add(-time.Hour), ""))
 	run := func() PluginRun {
@@ -161,15 +286,18 @@ func TestPluginRunMarkedSince(t *testing.T) {
 		require.NoError(t, err)
 		return r
 	}
-	assert.False(t, run().MarkedSince(now), "the last run's")
+	assert.True(t, run().MarkedIn(earlier))
+	assert.False(t, run().MarkedIn(start), "the last run's")
+	assert.False(t, run().MarkedIn(""), "no run seen")
 	require.NoError(t, db.StartHookPluginRun(id, "ses_1", now))
-	assert.False(t, run().MarkedSince(now), "not heard yet")
+	assert.False(t, run().MarkedIn(start), "not heard yet")
 	require.NoError(t, db.RecordHookPluginHeartbeat(id, wb, "ses_1", now, ""))
-	assert.True(t, run().MarkedSince(now))
+	assert.True(t, run().MarkedIn(start))
+	assert.False(t, run().MarkedIn(earlier))
 	require.NoError(t, db.ClearHookPluginMark(id, "another run"))
-	assert.True(t, run().MarkedSince(now))
-	require.NoError(t, db.ClearHookPluginMark(id, run().Start))
-	assert.False(t, run().MarkedSince(now))
+	assert.True(t, run().MarkedIn(start))
+	require.NoError(t, db.ClearHookPluginMark(id, start))
+	assert.False(t, run().MarkedIn(start))
 }
 
 func TestPluginRunEventsLost(t *testing.T) {
@@ -194,7 +322,9 @@ func TestTakeBackHeldPrompt(t *testing.T) {
 	ctx := context.Background()
 	hold := func(t *testing.T, db *DB, id int64, text string) (before string) {
 		t.Helper()
-		before, err := db.HoldPrompt(ctx, id, text)
+		start, err := db.SessionRunMark(ctx, id)
+		require.NoError(t, err)
+		before, err = db.HoldPrompt(ctx, id, start, text)
 		require.NoError(t, err)
 		return before
 	}
@@ -221,6 +351,20 @@ func TestTakeBackHeldPrompt(t *testing.T) {
 		ours, _ := takeBack(t, db, id, "Ours.", before)
 		assert.Equal(t, "Ours.", ours)
 		assert.Equal(t, "Work.", heldPrompt(t, db, id))
+	})
+	t.Run("told as not sent", func(t *testing.T) {
+		db, _, id := hookPluginRow(t)
+		hold(t, db, id, "Ours.")
+		require.NoError(t, db.ParkHeldPrompt(id, now))
+		takeBack(t, db, id, "Ours.", "")
+		assert.Empty(t, waitingGuards(t, db, id), "it is no prompt of this session")
+
+		db, _, id = heldPromptRow(t, "Work.", now)
+		require.NoError(t, db.ParkHeldPrompt(id, now))
+		before := hold(t, db, id, "Ours.")
+		require.NoError(t, db.ParkHeldPrompt(id, now))
+		takeBack(t, db, id, "Ours.", before)
+		assert.Equal(t, []string{"The first prompt was not sent.\n\nWork."}, waitingGuards(t, db, id))
 	})
 	t.Run("already gone", func(t *testing.T) {
 		db, wb, id := heldPromptRow(t, "Work.", now)

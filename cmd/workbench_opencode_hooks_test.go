@@ -857,7 +857,7 @@ func TestHookPluginHeartbeat_AnyHook(t *testing.T) {
 func TestHeldPrompt_WorkingStateIsNoReport(t *testing.T) {
 	database, _, row := openCodeRow(t)
 	base, at := hookClock(t)
-	_, err := database.HoldPrompt(context.Background(), row, "Work on target 1.")
+	_, err := database.HoldPrompt(context.Background(), row, "", "Work on target 1.")
 	require.NoError(t, err)
 	require.NoError(t, database.StartHookPluginRun(row, openCodeSession, base))
 	held := func() string {

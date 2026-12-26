@@ -50,11 +50,18 @@ func (s *watchDB) ParkHeldPrompt(id int64, at time.Time) error {
 	return s.DB.ParkHeldPrompt(id, at)
 }
 
-func (s *watchDB) ClearTypedHeldPrompt(id int64, start string, sent bool, at time.Time) (bool, error) {
-	if err := s.call("clear"); err != nil {
-		return false, err
+func (s *watchDB) MarkHeldPromptTyped(id int64, start, text string) error {
+	if err := s.call("typed"); err != nil {
+		return err
 	}
-	return s.DB.ClearTypedHeldPrompt(id, start, sent, at)
+	return s.DB.MarkHeldPromptTyped(id, start, text)
+}
+
+func (s *watchDB) ClearTypedHeldPrompt(id int64, start, text string, sent bool, at time.Time) (done, other bool, err error) {
+	if err := s.call("clear"); err != nil {
+		return false, false, err
+	}
+	return s.DB.ClearTypedHeldPrompt(id, start, text, sent, at)
 }
 
 func (s *watchDB) RecordPluginStop(id int64, start, why string, at time.Time) error {
@@ -135,7 +142,7 @@ func newPluginStub(t *testing.T, covered bool, prompt string) *pluginStub {
 func newPluginStubOn(t *testing.T, covered bool, prompt string, opts Options) *pluginStub {
 	t.Helper()
 	opencodetest.Guarded(t)
-	p := &pluginStub{hook: &pauseHook{}, ws: t.TempDir()}
+	p := &pluginStub{stubSession: &stubSession{t: t}, hook: &pauseHook{}, ws: t.TempDir()}
 	p.db = watchTestDB(t, p.ws)
 	p.store = &watchDB{DB: p.db, before: map[string]func() error{}}
 	var err error
@@ -145,8 +152,7 @@ func newPluginStubOn(t *testing.T, covered bool, prompt string, opts Options) *p
 		VALUES (1, ?, 'acme', '/tmp/acme', 'opencode', ?)`, p.wb, pluginSession)
 	require.NoError(t, err)
 	if prompt != "" {
-		_, err := p.db.HoldPrompt(t.Context(), 1, prompt)
-		require.NoError(t, err)
+		p.hold(prompt)
 	}
 	if covered {
 		p.arm(t)
@@ -162,8 +168,9 @@ func newPluginStubOn(t *testing.T, covered bool, prompt string, opts Options) *p
 // watchRun is the watch of the stub's current run, from its launch on.
 func (p *pluginStub) watchRun() {
 	p.at = 0
-	p.w = p.srv.newPluginWatch(LaunchReq{Row: 1, Watch: &WatchSpec{Agent: "opencode", Database: p.dbPath()}}, p.sess)
+	p.w = p.srv.newPluginWatch(LaunchReq{Row: 1, Watch: &WatchSpec{Agent: "opencode", Database: p.dbPath()}})
 	require.NotNil(p.t, p.w)
+	p.w.bind(p.sess)
 	p.w.running = func() time.Duration { return p.at }
 }
 
@@ -200,6 +207,13 @@ func (p *pluginStub) mark() {
 	p.t.Helper()
 	require.NoError(p.t, p.db.RecordHookPluginHeartbeat(1, p.wb, pluginSession, time.Now(), ""))
 	require.True(p.t, p.w.marked(p.run()), "the hello did not mark the run")
+}
+
+// hold is another launch of the row storing its first prompt.
+func (p *pluginStub) hold(text string) {
+	p.t.Helper()
+	_, err := p.db.HoldPrompt(p.t.Context(), 1, p.run().Start, text)
+	require.NoError(p.t, err)
 }
 
 func (p *pluginStub) run() db.PluginRun {
@@ -312,6 +326,7 @@ func TestPluginWatch_StopsSilentArmed(t *testing.T) {
 			require.NoError(p.t, p.db.StartHookPluginRun(1, pluginSession, earlier))
 			require.NoError(p.t, p.db.RecordHookPluginHeartbeat(1, p.wb, pluginSession, earlier.Add(time.Second), ""))
 			require.NotEmpty(p.t, p.run().Mark)
+			p.watchRun()
 			require.False(p.t, p.tick(0))
 			p.runStarted()
 		}},
@@ -353,6 +368,7 @@ func TestPluginWatch_CountsOnlyThisRunsMark(t *testing.T) {
 	earlier := time.Now().Add(-time.Hour)
 	require.NoError(t, p.db.StartHookPluginRun(1, pluginSession, earlier))
 	require.NoError(t, p.db.RecordHookPluginHeartbeat(1, p.wb, pluginSession, earlier.Add(time.Second), ""))
+	p.watchRun()
 	p.draws(drawnScreen)
 	require.False(t, p.tick(2*time.Second))
 	wantBytes(t, p.written(), nil, "on the last run's mark")
@@ -370,6 +386,102 @@ func TestPluginWatch_CountsOnlyThisRunsMark(t *testing.T) {
 	p.wantStopped(db.PluginSilentStop)
 }
 
+// The run's start is told from the one the row held before the launch, not by
+// the clock, which may step back in between.
+func TestPluginWatch_ClockBack(t *testing.T) {
+	setup := func(t *testing.T) *pluginStub {
+		p := newPluginStub(t, true, firstPrompt)
+		p.sess.startedAt = time.Now().Add(time.Hour)
+		require.NoError(t, p.db.StartHookPluginRun(1, pluginSession, p.sess.startedAt.Add(-time.Minute)))
+		require.NoError(t, p.db.RecordHookPluginHeartbeat(1, p.wb, pluginSession, p.sess.startedAt, ""))
+		p.watchRun()
+		p.draws(drawnScreen)
+		require.False(t, p.tick(0))
+		p.runStarted()
+		return p
+	}
+	t.Run("a silent plugin", func(t *testing.T) {
+		p := setup(t)
+		require.True(t, p.tick(pluginGrace))
+		p.wantStopped(db.PluginSilentStop)
+	})
+	t.Run("a marked one", func(t *testing.T) {
+		p := setup(t)
+		p.mark()
+		require.False(t, p.tick(2*time.Second))
+		wantBytes(t, p.written(), cat(firstPromptPaste, []byte{0x0D}), "on this run's mark")
+		p.report(firstPrompt)
+		require.False(t, p.tick(time.Hour))
+		p.wantRunning()
+	})
+	t.Run("the guard lost", func(t *testing.T) {
+		p := setup(t)
+		p.mark()
+		p.guardLost(time.Now())
+		require.True(t, p.tick(2*time.Second))
+		p.wantStopped(db.PluginLostStop)
+	})
+}
+
+// The row could not be read before the launch: the clock tells the run then.
+func TestPluginWatch_NoBaseline(t *testing.T) {
+	setup := func(t *testing.T) *pluginStub {
+		p := newPluginStub(t, true, firstPrompt)
+		earlier := time.Now().Add(-time.Hour)
+		require.NoError(t, p.db.StartHookPluginRun(1, pluginSession, earlier))
+		require.NoError(t, p.db.RecordHookPluginHeartbeat(1, p.wb, pluginSession, earlier, ""))
+		p.store.before["read"] = func() error { return errors.New("database is locked") }
+		p.watchRun()
+		p.store.before["read"] = nil
+		p.draws(drawnScreen)
+		require.False(t, p.tick(pluginGrace))
+		wantBytes(t, p.written(), nil, "on the last run's mark")
+		p.runStarted()
+		return p
+	}
+	t.Run("a silent plugin", func(t *testing.T) {
+		p := setup(t)
+		require.True(t, p.tick(2*pluginGrace))
+		p.wantStopped(db.PluginSilentStop)
+	})
+	t.Run("a marked one", func(t *testing.T) {
+		p := setup(t)
+		p.mark()
+		require.False(t, p.tick(2*pluginGrace))
+		wantBytes(t, p.written(), cat(firstPromptPaste, []byte{0x0D}), "on this run's mark")
+		p.wantRunning()
+	})
+}
+
+// A start on the row that this run did not write is no word of its plugin,
+// whatever mark stands beside it.
+func TestPluginWatch_StartNotItsOwn(t *testing.T) {
+	for name, change := range map[string]func(p *pluginStub){
+		"cleared": func(p *pluginStub) {
+			_, err := p.db.Exec(`UPDATE terminal_sessions SET agent_turns = NULL WHERE id = 1`)
+			require.NoError(p.t, err)
+		},
+		"another run's": func(p *pluginStub) {
+			later := time.Now().Add(time.Second)
+			require.NoError(p.t, p.db.StartHookPluginRun(1, pluginSession, later))
+			require.NoError(p.t, p.db.RecordHookPluginHeartbeat(1, p.wb, pluginSession, later, ""))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPluginStub(t, true, firstPrompt)
+			p.runStarted()
+			p.mark()
+			change(p)
+			p.draws(drawnScreen)
+			require.False(t, p.tick(2*time.Second))
+			wantBytes(t, p.written(), nil, "for another run")
+			require.True(t, p.tick(pluginGrace))
+			<-p.exited
+			assert.Equal(t, []guardItem{{db.PluginSilentStop, "unreadable"}}, p.items())
+		})
+	}
+}
+
 func TestPluginWatch_GuardLost(t *testing.T) {
 	p := newPluginStub(t, true, "")
 	p.runStarted()
@@ -384,6 +496,7 @@ func TestPluginWatch_GuardLost(t *testing.T) {
 func TestPluginWatch_GuardLostOldFile(t *testing.T) {
 	p := newPluginStub(t, true, "")
 	p.guardLost(p.sess.startedAt.Add(-time.Second))
+	p.watchRun()
 	p.runStarted()
 	p.mark()
 	require.False(t, p.tick(time.Minute))
@@ -581,6 +694,57 @@ func TestPluginWatch_PromptAfterTakenBack(t *testing.T) {
 
 // A host that dies between the two leaves a stopped session, never a running
 // one that reads as stopped.
+// A second launch of the live row puts its own text there for a moment: the
+// text typed here is still taken off once it is back.
+func TestPluginWatch_OtherTextMeanwhile(t *testing.T) {
+	p := newPluginStub(t, false, firstPrompt)
+	p.runStarted()
+	p.draws(drawnScreen)
+	p.store.before["clear"] = func() error {
+		p.store.before["clear"] = nil
+		p.hold("Ours.")
+		return nil
+	}
+	require.False(t, p.tick(pluginGrace))
+	wantBytes(t, p.written(), cat(firstPromptPaste, []byte{0x0D}), "the first prompt")
+	require.Equal(t, "Ours.", p.run().HeldPrompt)
+	taken, _, err := p.db.TakeBackHeldPrompt(t.Context(), 1, "Ours.", firstPrompt)
+	require.NoError(t, err)
+	require.True(t, taken)
+	require.False(t, p.tick(pluginGrace+PluginWatchEvery))
+	assert.Empty(t, p.run().HeldPrompt)
+	assert.Empty(t, p.items(), "it was sent")
+}
+
+// A command reports its own text, not the prompt's: only one that was typed
+// may take the report for its own.
+func TestPluginWatch_Command(t *testing.T) {
+	setup := func(t *testing.T) *pluginStub {
+		p := newPluginStub(t, true, "/review main")
+		p.runStarted()
+		p.mark()
+		return p
+	}
+	t.Run("typed", func(t *testing.T) {
+		p := setup(t)
+		p.draws(drawnScreen)
+		require.False(t, p.tick(2*time.Second))
+		require.False(t, p.tick(2*time.Second+heldReportBy))
+		require.Len(t, p.items(), 1)
+		p.report("Review the changes against main.")
+		assert.Empty(t, p.items())
+		assert.Empty(t, p.run().HeldPrompt)
+	})
+	t.Run("never typed", func(t *testing.T) {
+		p := setup(t)
+		require.False(t, p.tick(heldTypeBy))
+		p.report("my own words")
+		assert.Empty(t, p.run().HeldPrompt)
+		assert.Equal(t, []guardItem{{"The first prompt was not sent. Other words came first, so Watchtower will not send it.\n\n/review main",
+			db.HeldPromptNotSent}}, p.items())
+	})
+}
+
 func TestPluginWatch_StopBeforeReason(t *testing.T) {
 	p := newPluginStub(t, true, "")
 	p.runStarted()
@@ -621,6 +785,24 @@ func TestPluginWatch_DatabaseBusy(t *testing.T) {
 	p.store.before["read"] = nil
 	require.True(t, p.tick(2*time.Minute))
 	p.wantStopped(db.PluginSilentStop)
+}
+
+// No line goes into a session that must stop, while the stop fails and the
+// database does too.
+func TestPluginWatch_StopFailsLinesWait(t *testing.T) {
+	p := newPluginStub(t, true, "")
+	p.runStarted()
+	p.mark()
+	require.False(t, p.tick(time.Second))
+	cl, r := p.hub(), p.phoneReq("hi")
+	p.guardLost(time.Now())
+	p.sess.mu.Lock()
+	p.sess.signal = func(int, syscall.Signal) error { return syscall.EPERM }
+	p.sess.mu.Unlock()
+	require.False(t, p.tick(3*time.Second))
+	p.store.before["read"] = func() error { return errors.New("database is locked") }
+	require.False(t, p.tick(time.Hour))
+	wantOutcome(t, p.deliver(cl, r, noCheck(t)), OutcomeHeld, HeldPromptHasText)
 }
 
 func TestPluginWatch_StopRetries(t *testing.T) {
@@ -685,7 +867,8 @@ func TestPluginWatch_TakenBack(t *testing.T) {
 func TestPluginWatch_Sleep(t *testing.T) {
 	now := time.Now()
 	p := newPluginStubOn(t, true, firstPrompt, Options{Now: func() time.Time { return now }})
-	p.w = p.srv.newPluginWatch(LaunchReq{Row: 1, Watch: &WatchSpec{Agent: "opencode", Database: p.dbPath()}}, p.sess)
+	p.watchRun()
+	p.w.bind(p.sess) // the real clock again
 	p.marksItself()
 	require.False(t, p.w.tick())
 
@@ -711,6 +894,7 @@ func TestPluginWatch_SlowSetup(t *testing.T) {
 		earlier := time.Now().Add(-time.Hour)
 		require.NoError(t, p.db.StartHookPluginRun(1, pluginSession, earlier))
 		require.NoError(t, p.db.RecordHookPluginHeartbeat(1, p.wb, pluginSession, earlier.Add(time.Second), ""))
+		p.watchRun()
 		p.draws(drawnScreen)
 		for _, at := range []time.Duration{0, pluginGrace, heldTypeBy, setup - PluginWatchEvery} {
 			require.False(t, p.tick(at))
@@ -811,6 +995,15 @@ func TestPluginWatch_LostEvents(t *testing.T) {
 			p.store.before["read"] = func() error { return errors.New("database is locked") }
 		})
 	})
+	t.Run("the owner's Return in the pause, the read fails", func(t *testing.T) {
+		p := setup(t)
+		p.hook.during = func() {
+			p.desktop.typeChunks([]byte("\r"))
+			p.store.before["read"] = func() error { return errors.New("database is locked") }
+		}
+		require.False(t, p.tick(2*time.Second))
+		assert.Equal(t, notSent(), p.items())
+	})
 	t.Run("taken back in the pause", func(t *testing.T) {
 		p := setup(t)
 		p.hook.during = func() {
@@ -878,6 +1071,26 @@ func TestPluginWatch_OwnerSentFirst(t *testing.T) {
 		require.False(t, p.tick(2*time.Second))
 		require.Equal(t, 2, reads)
 		wantBytes(t, p.written(), nil, "behind the owner's Return")
+	})
+	t.Run("a line of ours", func(t *testing.T) {
+		p := newPluginStub(t, true, firstPrompt)
+		p.runStarted()
+		p.mark()
+		require.False(t, p.tick(2*time.Second)) // no screen yet
+		p.draws(drawnScreen)
+		p.store.before["read"] = func() error { return errors.New("database is locked") }
+		require.False(t, p.tick(2*time.Second+time.Minute))
+		wantOutcome(t, p.deliver(p.hub(), p.phoneReq("h"), nil), OutcomeSubmitted, "")
+		p.written()
+		p.store.before["read"] = nil
+		const next = 4*time.Second + time.Minute
+		require.False(t, p.tick(next))
+		require.False(t, p.tick(next+heldReportBy-time.Millisecond))
+		wantBytes(t, p.written(), nil, "before the report had its time")
+		p.report("h")
+		require.False(t, p.tick(next+heldReportBy))
+		wantBytes(t, p.written(), nil, "after other words")
+		assert.Equal(t, dropped, p.items())
 	})
 	t.Run("the report lands in the pause", func(t *testing.T) {
 		p := setup(t)
@@ -992,22 +1205,57 @@ func TestDeliver_WaitsForHeldPrompt(t *testing.T) {
 		wantOutcome(t, p.deliver(cl, r, nil), OutcomeSubmitted, "")
 		assert.Empty(t, p.items(), "it was sent")
 	})
+	// A line sets the agent to work: none goes in while nobody could tell that
+	// something checks it.
 	t.Run("a database that never opens", func(t *testing.T) {
 		p := newPluginStub(t, false, "")
 		open := p.w.open
+		p.w.store = nil
 		p.w.open = func() (PluginWatchStore, error) { return nil, errors.New("no watch columns yet") }
 		cl, r := p.hub(), p.phoneReq("hi")
-		require.False(t, p.tick(heldReportBy-time.Millisecond))
-		wantOutcome(t, p.deliver(cl, r, noCheck(t)), OutcomeHeld, HeldPromptHasText)
 		require.False(t, p.tick(heldReportBy))
-		wantOutcome(t, p.deliver(cl, r, nil), OutcomeSubmitted, "")
+		require.False(t, p.tick(time.Hour))
+		wantOutcome(t, p.deliver(cl, r, noCheck(t)), OutcomeHeld, HeldPromptHasText)
 
 		// It opens after all, on a row that holds a prompt.
 		p.w.open = open
-		_, err := p.db.HoldPrompt(t.Context(), 1, firstPrompt)
-		require.NoError(t, err)
-		require.False(t, p.tick(heldReportBy+PluginWatchEvery))
+		p.hold(firstPrompt)
+		require.False(t, p.tick(time.Hour+PluginWatchEvery))
 		wantOutcome(t, p.deliver(cl, r, noCheck(t)), OutcomeHeld, HeldPromptHasText)
+	})
+	t.Run("covered and silent, then not read", func(t *testing.T) {
+		p := newPluginStub(t, true, "")
+		p.runStarted()
+		p.store.before["read"] = fails
+		require.False(t, p.tick(time.Hour))
+		wantOutcome(t, p.deliver(p.hub(), p.phoneReq("hi"), noCheck(t)), OutcomeHeld, HeldPromptHasText)
+	})
+	for name, covered := range map[string]bool{"marked, then not read": true, "not covered, then not read": false} {
+		t.Run(name, func(t *testing.T) {
+			p := newPluginStub(t, covered, firstPrompt)
+			p.runStarted()
+			if covered {
+				p.mark()
+			}
+			require.False(t, p.tick(typed))
+			p.store.before["read"] = fails
+			cl, r := p.hub(), p.phoneReq("hi")
+			require.False(t, p.tick(typed+time.Minute-time.Millisecond))
+			wantOutcome(t, p.deliver(cl, r, noCheck(t)), OutcomeHeld, HeldPromptHasText)
+			require.False(t, p.tick(typed+time.Minute))
+			wantOutcome(t, p.deliver(cl, r, nil), OutcomeSubmitted, "")
+		})
+	}
+	t.Run("covered later and silent", func(t *testing.T) {
+		p := newPluginStub(t, false, "")
+		p.runStarted()
+		cl, r := p.hub(), p.phoneReq("hi")
+		p.arm(t)
+		require.False(t, p.tick(typed))
+		wantOutcome(t, p.deliver(cl, r, noCheck(t)), OutcomeHeld, HeldPromptHasText)
+		p.mark()
+		require.False(t, p.tick(2*typed))
+		wantOutcome(t, p.deliver(cl, r, nil), OutcomeSubmitted, "")
 	})
 	t.Run("a session with none", func(t *testing.T) {
 		p := newPluginStub(t, false, "")

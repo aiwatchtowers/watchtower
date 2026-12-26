@@ -25,8 +25,9 @@ type promptState struct {
 	// ownerReturnInPause: the owner's own submitting Return came during
 	// pendingReturn's pause; it sent the line, so no Return of ours follows.
 	ownerReturnInPause bool
-	// ownerSubmits counts the owner's submitting Returns of this run.
-	ownerSubmits int
+	// submits counts the Returns of this run that sent a prompt, the owner's
+	// and the deliveries' own.
+	submits int
 }
 
 // ownerInput feeds one chunk of the owner's typing (an attached client's
@@ -40,7 +41,7 @@ type promptState struct {
 func (p *promptState) ownerInput(b []byte, prof Profile) {
 	switch p.draft.feed(b, prof, p.dialog) {
 	case keySubmit:
-		p.ownerSubmits++
+		p.submits++
 		p.leftTyped = false
 		if p.pendingReturn {
 			p.ownerReturnInPause = true
@@ -103,4 +104,7 @@ func (p *promptState) leaveTyped() {
 // appSubmitted is the delivery's own Return after its pause, into a prompt
 // that held nothing else and after a line not ending in `\` (pasteLine): the
 // prompt is empty again.
-func (p *promptState) appSubmitted() { p.draft = draftModel{} }
+func (p *promptState) appSubmitted() {
+	p.draft = draftModel{}
+	p.submits++
+}

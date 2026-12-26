@@ -15,14 +15,17 @@ import (
 // The first prompt a covered session starts with (terminal_sessions.held_prompt,
 // spec 2026-12-26-opencode-watchman-design §3): it is no launch argument, the
 // session host types it once the plugin has marked the run. Its writers:
-//   - the launch sets it (HoldPrompt), and takes it back when the host refuses
-//     it because the session already runs (TakeBackHeldPrompt); a Start fresh
-//     clears or replaces it;
+//   - the launch sets it (HoldPrompt), unless another run began on the row
+//     since it looked, and takes it back when the host refuses it because the
+//     session already runs (TakeBackHeldPrompt); a Start fresh clears or
+//     replaces it;
 //   - the hook that reports the user's first prompt clears it (ReportHeldPrompt);
 //   - the host clears it only when it typed it without a mark into a session
 //     that is not covered (ClearTypedHeldPrompt).
 //
-// The second of two that clear finds nothing and does nothing.
+// The second of two that clear finds nothing and does nothing. Whoever deletes
+// the row or replaces an unsent prompt gives back the owner's lines in it
+// (reopenHeldLines).
 
 // HeldPromptNotSent is the park_reason of the item that says so: the key by
 // which it is found again.
@@ -43,12 +46,15 @@ type PluginRun struct {
 	EventsLost bool   // the plugin lost OpenCode's events (EventsLost)
 }
 
-// MarkedSince reports whether the plugin reported in a run that began at from
-// or later: a mark of the run before it, still on the row until this run marks
+// MarkedIn reports whether the plugin reported in the run that wrote start on
+// the row: a mark of the run before it, still there until this run marks
 // itself, does not count.
-func (r PluginRun) MarkedSince(from time.Time) bool {
-	return r.Mark != "" && r.Start != "" && r.Start >= AgentStateStamp(from)
+func (r PluginRun) MarkedIn(start string) bool {
+	return start != "" && r.Start == start && r.Mark != ""
 }
+
+// ErrHeldPromptOtherRun says that a run that is not the launch's began on the row.
+var ErrHeldPromptOtherRun = errors.New("another run of the session has begun")
 
 // PluginRunOf reads session id. ErrTerminalSessionNotFound when it is gone, is
 // being deleted or its agent has no plugin of ours.
@@ -77,9 +83,11 @@ func pluginRunOf(ctx context.Context, q interface {
 
 // HoldPrompt stores text as the first prompt of session id and returns what the
 // row held before, "" for nothing: a launch refused because the session already
-// runs gives that back (TakeBackHeldPrompt). An error when no row took it: the
-// launch must then not go on without the prompt.
-func (db *DB) HoldPrompt(ctx context.Context, id int64, text string) (before string, err error) {
+// runs gives that back (TakeBackHeldPrompt). start is the run start the launch
+// read before it saw that no run was live (SessionRunMark): another one there
+// now is ErrHeldPromptOtherRun and stores nothing. An error when no row took
+// it: the launch must then not go on without the prompt.
+func (db *DB) HoldPrompt(ctx context.Context, id int64, start, text string) (before string, err error) {
 	if text == "" {
 		return "", errors.New("an empty first prompt cannot be held")
 	}
@@ -88,7 +96,18 @@ func (db *DB) HoldPrompt(ctx context.Context, id int64, text string) (before str
 		if err != nil {
 			return err
 		}
-		before = r.HeldPrompt
+		if r.Start != "" && r.Start != start { // a cleared one is no run
+			return ErrHeldPromptOtherRun
+		}
+		if before = r.HeldPrompt; before != text {
+			lines, err := openedLinesOf(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			if err := reopenHeldLines(ctx, tx, lines, before, 0); err != nil {
+				return err
+			}
+		}
 		_, err = tx.ExecContext(ctx, `UPDATE terminal_sessions SET held_prompt = ? WHERE id = ?`, text, id)
 		return err
 	})
@@ -102,7 +121,8 @@ func (db *DB) HoldPrompt(ctx context.Context, id int64, text string) (before str
 // session already does: while the row still holds text, it holds before again,
 // the prompt of the live run. taken false: it does not, and left is what it
 // holds instead: "" when text was sent or dropped meanwhile, else the text of
-// another launch.
+// another launch. An open item the live run's host wrote with text is about its
+// own prompt: it gets that text, or closes when there was none.
 func (db *DB) TakeBackHeldPrompt(ctx context.Context, id int64, text, before string) (taken bool, left string, err error) {
 	err = db.WithTx(func(tx *sql.Tx) error {
 		r, err := pluginRunOf(ctx, tx, id)
@@ -114,7 +134,20 @@ func (db *DB) TakeBackHeldPrompt(ctx context.Context, id int64, text, before str
 			return nil
 		}
 		taken = true
-		_, err = tx.ExecContext(ctx, `UPDATE terminal_sessions SET held_prompt = NULLIF(?, '') WHERE id = ?`, before, id)
+		if _, err := tx.ExecContext(ctx, `UPDATE terminal_sessions SET held_prompt = NULLIF(?, '') WHERE id = ?`, before, id); err != nil {
+			return err
+		}
+		if before == "" {
+			_, err := tx.ExecContext(ctx, `UPDATE watchman_items SET owner_done_at = ? WHERE question = ? AND `+heldItemOpenSQL,
+				wmTime(time.Now()), heldQuestion(text, ""), id)
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE watchman_items SET question = ? WHERE question = ? AND `+heldItemOpenSQL,
+			heldQuestion(before, ""), heldQuestion(text, ""), id); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE watchman_lines SET delivered_at = ?, delivery = '`+WatchmanLineOpened+`'
+			WHERE session_id = ? AND delivered_at IS NULL AND instr(?, line) > 0`, wmTime(time.Now()), id, before)
 		return err
 	})
 	if err != nil {
@@ -128,7 +161,8 @@ func (db *DB) TakeBackHeldPrompt(ctx context.Context, id int64, text, before str
 // own word that something was sent. It ends a held first prompt. The same
 // words: it was sent, and an open item that says otherwise closes. Other
 // words: it is dropped, and the item keeps the whole text for the owner. One
-// that starts with "/" was sent too: a command reports its own text.
+// that starts with "/" and that the host typed in this run was sent too: a
+// command reports its own text.
 // Nothing for a hook of an earlier run or with no prompt held.
 func (db *DB) ReportHeldPrompt(id, workbenchID int64, sessionID, text string, at time.Time) error {
 	stamp := AgentStateStamp(at)
@@ -136,7 +170,7 @@ func (db *DB) ReportHeldPrompt(id, workbenchID int64, sessionID, text string, at
 	args := []any{id, workbenchID, sessionID, stamp}
 	// Read outside the transaction first: nearly every prompt finds nothing,
 	// and must not wait for the write lock.
-	var held string
+	var held, typed string
 	err := db.QueryRow(`SELECT held_prompt FROM terminal_sessions WHERE `+NotDeletingSQL+own, args...).Scan(&held)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -145,7 +179,8 @@ func (db *DB) ReportHeldPrompt(id, workbenchID int64, sessionID, text string, at
 		return fmt.Errorf("reading the held prompt of terminal session %d: %w", id, err)
 	}
 	err = db.WithTx(func(tx *sql.Tx) error {
-		err := tx.QueryRow(`SELECT held_prompt FROM terminal_sessions WHERE `+NotDeletingSQL+own, args...).Scan(&held)
+		err := tx.QueryRow(`SELECT held_prompt, COALESCE(CASE WHEN json_valid(agent_turns) THEN json_extract(agent_turns, '$.held_typed') END, '')
+			FROM terminal_sessions WHERE `+NotDeletingSQL+own, args...).Scan(&held, &typed)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -158,7 +193,7 @@ func (db *DB) ReportHeldPrompt(id, workbenchID int64, sessionID, text string, at
 		switch {
 		case held == "":
 			return nil
-		case sameWords(held, text), strings.HasPrefix(strings.TrimSpace(held), "/"):
+		case sameWords(held, text), isCommand(held) && typed == held:
 			_, err := tx.Exec(`UPDATE watchman_items SET owner_done_at = ? WHERE `+heldItemOpenSQL, wmTime(at), id)
 			return err
 		}
@@ -166,6 +201,25 @@ func (db *DB) ReportHeldPrompt(id, workbenchID int64, sessionID, text string, at
 	})
 	if err != nil {
 		return fmt.Errorf("recording the first prompt of terminal session %d: %w", id, err)
+	}
+	return nil
+}
+
+// isCommand: held starts one of OpenCode's commands, whose report has the
+// command's own text.
+func isCommand(held string) bool { return strings.HasPrefix(strings.TrimSpace(held), "/") }
+
+// MarkHeldPromptTyped notes that the host pasted text, a command, in the run
+// that began at start, for ReportHeldPrompt. It lives with the run's start in
+// agent_turns, so the next run begins without it. Nothing for any other text:
+// its report has its words.
+func (db *DB) MarkHeldPromptTyped(id int64, start, text string) error {
+	if !isCommand(text) {
+		return nil
+	}
+	if _, err := db.Exec(`UPDATE terminal_sessions SET agent_turns = json_set(agent_turns, '$.held_typed', ?)
+		WHERE id = ? AND `+NotDeletingSQL+` AND `+runStartExpr+` = ?`, text, id, start); err != nil {
+		return fmt.Errorf("noting the first prompt of terminal session %d as typed: %w", id, err)
 	}
 	return nil
 }
@@ -186,18 +240,24 @@ func (db *DB) ParkHeldPrompt(id int64, at time.Time) error {
 	return nil
 }
 
-// ClearTypedHeldPrompt ends the first prompt the host typed without a mark into
-// the run that began at start: only while the row is still that run's, has no
+// ClearTypedHeldPrompt ends text, the first prompt the host typed without a mark
+// into the run that began at start: only while the row is still that run's, has no
 // mark and is not covered (else the plugin's report ends it, or a restart types
 // it again). sent false: the Return was left out, so the item goes to the owner
-// with the text. done false: nothing was cleared.
-func (db *DB) ClearTypedHeldPrompt(id int64, start string, sent bool, at time.Time) (done bool, err error) {
+// with the text. done false: nothing was cleared; other: because that run's row
+// holds another text, of a launch the host is about to refuse, which then puts
+// this one back.
+func (db *DB) ClearTypedHeldPrompt(id int64, start, text string, sent bool, at time.Time) (done, other bool, err error) {
 	err = db.WithTx(func(tx *sql.Tx) error {
 		r, err := pluginRunOf(context.Background(), tx, id)
 		if err != nil {
 			return err
 		}
 		if r.Start != start || r.Mark != "" || r.Covered || r.HeldPrompt == "" {
+			return nil
+		}
+		if r.HeldPrompt != text {
+			other = true
 			return nil
 		}
 		if _, err := tx.Exec(`UPDATE terminal_sessions SET held_prompt = NULL WHERE id = ?`, id); err != nil {
@@ -211,9 +271,9 @@ func (db *DB) ClearTypedHeldPrompt(id int64, start string, sent bool, at time.Ti
 		return parkHeldPrompt(tx, id, r.HeldPrompt, "", at)
 	})
 	if err != nil {
-		return false, fmt.Errorf("clearing the first prompt of terminal session %d: %w", id, err)
+		return false, false, fmt.Errorf("clearing the first prompt of terminal session %d: %w", id, err)
 	}
-	return done, nil
+	return done, other, nil
 }
 
 // heldItemOpenSQL is session ?'s item of an unsent first prompt that still
@@ -221,10 +281,52 @@ func (db *DB) ClearTypedHeldPrompt(id int64, start string, sent bool, at time.Ti
 const heldItemOpenSQL = `kind = 'guard' AND outcome = 'parked' AND park_reason = '` + HeldPromptNotSent + `'
 	AND owner_done_at IS NULL AND feedback = '' AND session_id = ?`
 
+func heldQuestion(held, why string) string { return heldNotSentTitle + why + "\n\n" + held }
+
+type openedLine struct {
+	id   int64
+	line string
+}
+
+// openedLinesOf are the owner's lines that a first message of session id took
+// (EndWatchmanLine).
+func openedLinesOf(ctx context.Context, tx *sql.Tx, id int64) (lines []openedLine, err error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, line FROM watchman_lines WHERE session_id = ? AND delivery = '`+WatchmanLineOpened+`'`, id)
+	if err != nil {
+		return nil, fmt.Errorf("reading the owner's lines of terminal session %d: %w", id, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var l openedLine
+		if err := rows.Scan(&l.id, &l.line); err != nil {
+			return nil, fmt.Errorf("reading the owner's lines of terminal session %d: %w", id, err)
+		}
+		lines = append(lines, l)
+	}
+	return lines, rows.Err() //nolint:wrapcheck // the db's own
+}
+
+// reopenHeldLines makes those of lines wait again that are in held, a first
+// prompt never sent, for the writer that deletes its row or puts another prompt
+// there. A line that knew only its session gets target, whose next session
+// takes it; 0 = none.
+func reopenHeldLines(ctx context.Context, tx *sql.Tx, lines []openedLine, held string, target int64) error {
+	for _, l := range lines {
+		if !strings.Contains(held, l.line) {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE watchman_lines SET delivered_at = NULL, delivery = '',
+			target_id = COALESCE(target_id, NULLIF(?, 0)) WHERE id = ?`, target, l.id); err != nil {
+			return fmt.Errorf("giving back the owner's line %d: %w", l.id, err)
+		}
+	}
+	return nil
+}
+
 // parkHeldPrompt opens session id's item of an unsent first prompt, or writes
 // the open one again: a session has one at a time.
 func parkHeldPrompt(tx *sql.Tx, id int64, held, why string, at time.Time) error {
-	question := heldNotSentTitle + why + "\n\n" + held
+	question := heldQuestion(held, why)
 	res, err := tx.Exec(`UPDATE watchman_items SET question = ? WHERE `+heldItemOpenSQL, question, id)
 	if err != nil {
 		return err

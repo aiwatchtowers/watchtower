@@ -416,11 +416,10 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 			opencodetest.Guarded(t)
 			_, err := e.db.Exec(`UPDATE terminal_sessions SET kind = 'opencode' WHERE id = ?`, e.session)
 			e.must(err)
-			launched := time.Now().Add(-time.Hour)
 			why := func(lost bool) string {
 				r, err := e.db.PluginRunOf(e.session)
 				e.must(err)
-				return sessionhost.PluginStopReason(r, launched, time.Hour, lost)
+				return sessionhost.PluginStopReason(r, r.Start, time.Hour, lost)
 			}
 			e.arm()
 			if why(false) != db.PluginSilentStop || why(true) != db.PluginLostStop {

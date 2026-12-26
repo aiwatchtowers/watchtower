@@ -35,6 +35,10 @@ const (
 	// heldReportBy is how long after its Return the agent has to report a
 	// prompt, the first one or the owner's own.
 	heldReportBy = 10 * time.Second
+	// linesUnreadBy is how long our own lines still wait after the last look
+	// that found the session checked or not covered, when no later one
+	// succeeded: longer than any lock on the database is held.
+	linesUnreadBy = 60 * time.Second
 	// stopReasonTicks is how many ticks the reason of a stop is tried again
 	// after the run ended.
 	stopReasonTicks = 15
@@ -51,7 +55,8 @@ const (
 type PluginWatchStore interface {
 	PluginRunOf(id int64) (db.PluginRun, error)
 	ParkHeldPrompt(id int64, at time.Time) error
-	ClearTypedHeldPrompt(id int64, start string, sent bool, at time.Time) (done bool, err error)
+	MarkHeldPromptTyped(id int64, start, text string) error
+	ClearTypedHeldPrompt(id int64, start, text string, sent bool, at time.Time) (done, other bool, err error)
 	RecordPluginStop(id int64, start, why string, at time.Time) error
 	ClearHookPluginMark(id int64, start string) error
 	Close() error
@@ -62,72 +67,97 @@ type PluginWatchStore interface {
 type pluginWatch struct {
 	s     *Server
 	sess  *session
+	row   int64
 	open  func() (PluginWatchStore, error)
 	store PluginWatchStore // nil until it opened
 	// lostFile is the plugin's own word that its guard no longer answers; ""
-	// for an agent without one.
-	lostFile string
+	// for an agent without one. lostBefore is its time before the launch, zero
+	// for no file: a file with another time is this run's.
+	lostFile   string
+	lostBefore time.Time
 	// running is how long the host has run since launched: a Mac asleep does
 	// not count.
 	running  func() time.Duration
 	launched time.Time
 	logged   map[string]bool
 
-	// seen: the row was read once.
-	seen bool
+	// before is the run start the row held before this run's process existed;
+	// known false: it could not be read.
+	before string
+	known  bool
 	// began: a look saw this run's own start, at beganAt of running().
 	began   bool
 	beganAt time.Duration
-	// ownerSubmits is the session's count of the owner's Returns at the last
-	// look, ownerSentAt the running() of the look that saw it grow.
-	ownerSubmits int
-	ownerSentAt  time.Duration
+	start   string // what this run wrote then
+	// checked: the last look that succeeded, at lookedAt, found the session
+	// marked or not covered.
+	checked  bool
+	lookedAt time.Duration
+	// submits is the session's count of Returns, the owner's and ours, at the
+	// last look, sentAt the running() of the look that saw it grow.
+	submits int
+	sentAt  time.Duration
 
 	// pasted: the first prompt went into the terminal, once per run.
 	pasted   bool
+	text     string        // what was pasted
 	pastedAt time.Duration // running() after the Return, or when it was left out
 	// left: it was pasted and its Return left out.
 	left bool
 	// parked: the owner was told the prompt still held was not sent.
 	parked bool
 	// owed: it was typed without the plugin, which then reports nothing, so
-	// the watch takes it off the row itself, and has not yet. owedStart is the
-	// row's run then.
-	owed      bool
-	owedStart string
+	// the watch takes it off the row itself, and has not yet.
+	owed bool
 	// stopped is the reason of a stop not written yet; "" = none.
 	stopped      string
 	stoppedStart string
 }
 
-// newPluginWatch is the watch of req's run, nil for one that needs none. The
-// session is not visible to deliveries yet: they wait until the watch has read
-// the row.
-func (s *Server) newPluginWatch(req LaunchReq, sess *session) *pluginWatch {
+// newPluginWatch is the watch of the run req is about to start, nil for one
+// that needs none. Called before the process exists, so what it reads here is
+// the last run's: any other start or guard-lost file is this one's, whatever
+// the wall clock did meanwhile.
+func (s *Server) newPluginWatch(req LaunchReq) *pluginWatch {
 	if s.opts.PluginWatch == nil || req.Watch == nil || req.Watch.Database == "" || !agentkind.Kind(req.Watch.Agent).HookPlugin() {
 		return nil
 	}
-	w := &pluginWatch{s: s, sess: sess, logged: map[string]bool{}, launched: time.Now(),
+	w := &pluginWatch{s: s, row: req.Row, logged: map[string]bool{},
 		open: func() (PluginWatchStore, error) { return s.opts.PluginWatch(req.Watch.Database) }}
-	// The monotonic clock stands still while the machine sleeps.
-	w.running = func() time.Duration { return time.Since(w.launched) }
 	if h, err := harness.Lookup(harness.ID(req.Watch.Agent)); err == nil {
 		if g, ok := harness.As[harness.GuardLossReporter](h); ok {
 			w.lostFile = g.GuardLostFile(harness.SessionDir(req.Watch.Database, req.Row))
+			w.lostBefore = w.lostAt()
 		}
 	}
-	sess.linesWait = true
+	r, err := w.look()
+	if err != nil {
+		w.logOnce("reading the row before the launch", err)
+		return w
+	}
+	w.before, w.known = r.Start, true
 	return w
+}
+
+// bind gives the watch its session, which no delivery sees yet: they wait
+// until the watch has read the row.
+func (w *pluginWatch) bind(sess *session) {
+	w.sess, w.launched = sess, time.Now()
+	// The monotonic clock stands still while the machine sleeps.
+	w.running = func() time.Duration { return time.Since(w.launched) }
+	sess.linesWait = true
+}
+
+func (w *pluginWatch) close() {
+	if w != nil && w.store != nil {
+		_ = w.store.Close() // nothing is left to write
+	}
 }
 
 // run ticks until the run ends. A reason still owed then is tried for
 // stopReasonTicks more.
 func (w *pluginWatch) run(ctx context.Context, every time.Duration) {
-	defer func() {
-		if w.store != nil {
-			_ = w.store.Close() // nothing is left to write
-		}
-	}()
+	defer w.close()
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for !w.tick() {
@@ -150,13 +180,8 @@ func (w *pluginWatch) tick() (done bool) {
 		w.recordStop()
 		return w.stopped == ""
 	}
-	// Our own lines wait for no database: not behind a prompt already typed,
-	// nor behind one nobody could read.
-	if w.reportDue() || !w.seen && w.running() >= heldReportBy {
-		w.setLinesWait(false)
-	}
 	// Before the read: the report of a Return counted here may be in it.
-	w.ownerSent()
+	w.countSubmits()
 	r, err := w.read()
 	if errors.Is(err, db.ErrTerminalSessionNotFound) {
 		w.setLinesWait(false)
@@ -164,13 +189,19 @@ func (w *pluginWatch) tick() (done bool) {
 	}
 	if err != nil {
 		w.logOnce("reading the row", err)
+		w.linesUnread()
 		return false
 	}
 	if why := w.nothingChecks(r); why != "" {
-		return w.stop(why)
+		if w.stop(why) {
+			return true
+		}
+		w.checked = false // or taken back meanwhile: the next look says
+		w.setLinesWait(true)
+		return false
 	}
-	if r.Mark != "" && w.guardLost() { // not covered: a hand-over must refuse it
-		if err := w.store.ClearHookPluginMark(w.sess.key.row, r.Start); err != nil {
+	if w.marked(r) && w.guardLost() { // not covered: a hand-over must refuse it
+		if err := w.store.ClearHookPluginMark(w.row, w.start); err != nil {
 			w.logOnce("clearing the plugin's mark", err)
 		}
 		r.Mark = ""
@@ -179,7 +210,7 @@ func (w *pluginWatch) tick() (done bool) {
 	return false
 }
 
-func (w *pluginWatch) read() (db.PluginRun, error) {
+func (w *pluginWatch) look() (db.PluginRun, error) {
 	if w.store == nil {
 		store, err := w.open()
 		if err != nil {
@@ -187,15 +218,31 @@ func (w *pluginWatch) read() (db.PluginRun, error) {
 		}
 		w.store = store
 	}
-	r, err := w.store.PluginRunOf(w.sess.key.row)
+	return w.store.PluginRunOf(w.row) //nolint:wrapcheck // the db names the row
+}
+
+func (w *pluginWatch) read() (db.PluginRun, error) {
+	r, err := w.look()
 	if err != nil {
-		return r, err //nolint:wrapcheck // the db names the row
+		return r, err
 	}
-	w.seen = true
-	if !w.began && r.Start != "" && r.Start >= db.AgentStateStamp(w.sess.startedAt) {
-		w.began, w.beganAt = true, w.running()
+	if !w.began && w.starts(r.Start) {
+		w.began, w.beganAt, w.start = true, w.running(), r.Start
 	}
+	w.checked, w.lookedAt = !r.Covered || w.marked(r), w.running()
 	return r, nil
+}
+
+// starts: start on the row is this run's. By the clock only when the row could
+// not be read before the launch.
+func (w *pluginWatch) starts(start string) bool {
+	if start == "" {
+		return false
+	}
+	if w.known {
+		return start != w.before
+	}
+	return start >= db.AgentStateStamp(w.sess.startedAt)
 }
 
 // ran is how long the agent of this run has run, 0 before it started.
@@ -206,10 +253,11 @@ func (w *pluginWatch) ran() time.Duration {
 	return w.running() - w.beganAt
 }
 
-// ownerSent notes whether the owner sent something since the last look.
-func (w *pluginWatch) ownerSent() {
-	if n := w.sess.ownerSubmits(); n != w.ownerSubmits {
-		w.ownerSubmits, w.ownerSentAt = n, w.running()
+// countSubmits notes whether anything was sent since the last look, by the
+// owner or by us.
+func (w *pluginWatch) countSubmits() {
+	if n := w.sess.submits(); n != w.submits {
+		w.submits, w.sentAt = n, w.running()
 	}
 }
 
@@ -218,43 +266,52 @@ func (w *pluginWatch) reportDue() bool {
 	return w.pasted && w.running()-w.pastedAt >= heldReportBy
 }
 
-// marked: the plugin answered in this run. A mark of the run before it, still
-// on the row until this one marks itself, does not count, and a mark taken
-// back is silence again.
-func (w *pluginWatch) marked(r db.PluginRun) bool { return r.MarkedSince(w.sess.startedAt) }
+// marked: the plugin answered in this run. A mark of another run, such as the
+// one before until this one marks itself, does not count, and a mark or a start
+// taken back is silence again.
+func (w *pluginWatch) marked(r db.PluginRun) bool { return r.MarkedIn(w.start) }
 
 // nothingChecks is why a covered session must stop now, "" to let it run.
 func (w *pluginWatch) nothingChecks(r db.PluginRun) string {
 	if !w.began {
 		return ""
 	}
-	return PluginStopReason(r, w.sess.startedAt, w.ran(), w.guardLost())
+	return PluginStopReason(r, w.start, w.ran(), w.guardLost())
 }
 
-// PluginStopReason is why the watch stops the run launched at launched, whose
-// agent has run for running, whose row reads r and whose plugin says its guard is lost
-// or not; "" to let it run. A session no arming covers always runs
+// PluginStopReason is why the watch stops the run that wrote start on its row,
+// whose agent has run for running, whose row reads r and whose plugin says its
+// guard is lost or not; "" to let it run. A session no arming covers always runs
 // (WATCHMAN-04).
-func PluginStopReason(r db.PluginRun, launched time.Time, running time.Duration, guardLost bool) string {
+func PluginStopReason(r db.PluginRun, start string, running time.Duration, guardLost bool) string {
 	switch {
 	case !r.Covered:
 		return ""
 	case guardLost:
 		return db.PluginLostStop
-	case !r.MarkedSince(launched) && running >= pluginGrace:
+	case !r.MarkedIn(start) && running >= pluginGrace:
 		return db.PluginSilentStop
 	}
 	return ""
 }
 
 // guardLost: the plugin of this run says its guard no longer answers. A file
-// older than the launch is an earlier run's.
+// that was there before the launch is an earlier run's.
 func (w *pluginWatch) guardLost() bool {
+	at := w.lostAt()
+	return !at.IsZero() && !at.Equal(w.lostBefore)
+}
+
+// lostAt is the time of the plugin's guard-lost file, zero for none.
+func (w *pluginWatch) lostAt() time.Time {
 	if w.lostFile == "" {
-		return false
+		return time.Time{}
 	}
 	st, err := os.Stat(w.lostFile)
-	return err == nil && !st.ModTime().Before(w.sess.startedAt)
+	if err != nil {
+		return time.Time{}
+	}
+	return st.ModTime()
 }
 
 // stop stops this run as the owner's Stop does and then writes the reason: a
@@ -278,7 +335,10 @@ func (w *pluginWatch) stop(why string) (done bool) {
 	if !ours {
 		return false // the run is ending without us; its end ends the watch
 	}
-	w.stopped, w.stoppedStart = why, r.Start
+	w.stopped, w.stoppedStart = why, w.start
+	if r.Start == "" { // cleared under this run; no other has the row
+		w.stoppedStart = ""
+	}
 	w.recordStop()
 	return w.stopped == ""
 }
@@ -286,7 +346,7 @@ func (w *pluginWatch) stop(why string) (done bool) {
 // recordStop writes the reason of the watch's stop; stopped stays set while it
 // is not written.
 func (w *pluginWatch) recordStop() {
-	err := w.store.RecordPluginStop(w.sess.key.row, w.stoppedStart, w.stopped, w.s.opts.Now())
+	err := w.store.RecordPluginStop(w.row, w.stoppedStart, w.stopped, w.s.opts.Now())
 	if err != nil && !errors.Is(err, db.ErrTerminalSessionNotFound) {
 		w.logOnce("writing why the session was stopped", err)
 		return
@@ -301,51 +361,63 @@ func (w *pluginWatch) recordStop() {
 func (w *pluginWatch) firstPrompt(r db.PluginRun) {
 	if r.HeldPrompt == "" {
 		w.parked = false
-		w.setLinesWait(false)
+		w.setLinesWait(!w.checked && !w.reportDue())
 		return
 	}
 	if !w.pasted && w.mayType(r) {
 		w.typePrompt()
 	}
 	if w.owed {
-		done, err := w.store.ClearTypedHeldPrompt(w.sess.key.row, w.owedStart, !w.left, w.s.opts.Now())
+		done, other, err := w.store.ClearTypedHeldPrompt(w.row, w.start, w.text, !w.left, w.s.opts.Now())
 		if err != nil {
 			w.logOnce("taking the first prompt off the row", err)
 			w.setLinesWait(!w.reportDue())
 			return
 		}
-		w.owed = false // not done: the plugin answered meanwhile and reports it
+		// Neither: the plugin answered meanwhile and reports it. Another text
+		// is one of a launch being refused, which puts ours back.
+		w.owed = other
 		if done {
 			w.setLinesWait(false)
 			return
 		}
 	}
 	if !w.parked && (w.left || w.reportDue() || !w.pasted && w.ran() >= heldTypeBy) {
-		if err := w.store.ParkHeldPrompt(w.sess.key.row, w.s.opts.Now()); err != nil {
+		if err := w.store.ParkHeldPrompt(w.row, w.s.opts.Now()); err != nil {
 			w.logOnce("telling the owner about the first prompt", err)
 		} else {
 			w.parked = true
 		}
 	}
-	w.setLinesWait(!w.pasted || !w.parked && !w.reportDue())
+	w.setLinesWait(!w.reportDue() && (!w.checked || !w.pasted || !w.parked))
 }
 
-// mayType: the plugin answered, or the session needs none and it stayed silent.
-// Never while its events are lost: an agent at a dialog of its own then reads
-// as any other (PROJ-12).
+// linesUnread says whether our own lines wait after a look that failed. Never
+// longer than heldReportBy behind a prompt typed here. Else only a look that
+// found the session checked, or not covered, lets them go, linesUnreadBy later
+// at most: a line sets the agent to work, and nothing may be checking it.
+func (w *pluginWatch) linesUnread() {
+	if w.reportDue() || w.checked && w.running()-w.lookedAt >= linesUnreadBy {
+		w.setLinesWait(false)
+	}
+}
+
+// mayType: the row is this run's, and the plugin answered, or the session needs
+// none and it stayed silent. Never while its events are lost: an agent at a
+// dialog of its own then reads as any other (PROJ-12).
 func (w *pluginWatch) mayType(r db.PluginRun) bool {
-	return !r.EventsLost && (w.marked(r) || !r.Covered && w.began && w.ran() >= pluginGrace)
+	return w.began && r.Start == w.start && !r.EventsLost && (r.Mark != "" || !r.Covered && w.ran() >= pluginGrace)
 }
 
 // typePrompt pastes the first prompt into a drawn, empty input box and submits
 // it, as a line of ours: one paste, a pause, one Return. The row is read again
 // right before each of the two: the session may be covered by now, have lost
-// its events, or have begun with other words. After a Return of the owner's
-// nothing is pasted for heldReportBy: its report may be on its way, and drops
-// this prompt.
+// its events, or have begun with other words. After any Return, the owner's or
+// one behind a line of ours, nothing is pasted for heldReportBy: its report may
+// be on its way, and drops this prompt.
 func (w *pluginWatch) typePrompt() {
 	sess := w.sess
-	if w.ownerSubmits > 0 && w.running()-w.ownerSentAt < heldReportBy || !sess.takesFirstPrompt() {
+	if w.submits > 0 && w.running()-w.sentAt < heldReportBy || !sess.takesFirstPrompt() {
 		return
 	}
 	r, err := w.read()
@@ -361,7 +433,7 @@ func (w *pluginWatch) typePrompt() {
 	payload := PastePayload(PasteText(r.HeldPrompt, true, true) + " ")
 	sess.wmu.Lock()
 	sess.mu.Lock()
-	if !sess.takesFirstPromptLocked() || sess.prompt.ownerSubmits != w.ownerSubmits {
+	if !sess.takesFirstPromptLocked() || sess.prompt.submits != w.submits {
 		sess.mu.Unlock()
 		sess.wmu.Unlock()
 		return
@@ -370,12 +442,17 @@ func (w *pluginWatch) typePrompt() {
 	sess.mu.Unlock()
 	_, err = sess.ptmx.Write(payload)
 	sess.wmu.Unlock()
-	w.pasted, w.pastedAt = true, w.running()
+	w.pasted, w.text, w.pastedAt = true, r.HeldPrompt, w.running()
 	if err != nil { // only a closed PTY refuses a write: the session is gone
 		sess.endPauseLocked()
 		return
 	}
 	sess.event(EventPasted, false)
+	// Before the Return, so no report comes first. Not stored: a command that
+	// was sent is told to the owner as not sent.
+	if err := w.store.MarkHeldPromptTyped(w.row, w.start, w.text); err != nil {
+		w.logOnce("noting the first prompt as typed", err)
+	}
 	w.s.opts.settle(settleFor(0, sess.profile))
 	if w.s.opts.inPause != nil {
 		w.s.opts.inPause()
@@ -389,7 +466,7 @@ func (w *pluginWatch) typePrompt() {
 	w.pastedAt = w.running()
 	w.left = out.Outcome == OutcomeTyped
 	if out.Outcome != OutcomeNoSession && !w.marked(r) {
-		w.owed, w.owedStart = true, r.Start
+		w.owed = true
 	}
 }
 
@@ -405,10 +482,10 @@ func (s *session) takesFirstPromptLocked() bool {
 		s.modes.On(altScreenMode) && s.modes.On(visibleCursorMode) && s.modes.On(bracketedPasteMode)
 }
 
-func (s *session) ownerSubmits() int {
+func (s *session) submits() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.prompt.ownerSubmits
+	return s.prompt.submits
 }
 
 func (w *pluginWatch) setLinesWait(on bool) {
@@ -431,5 +508,5 @@ func (w *pluginWatch) logOnce(what string, err error) {
 		return
 	}
 	w.logged[what] = true
-	w.s.opts.Logf("session-host: plugin watch: session %d: %s: %s", w.sess.key.row, what, logredact.Text(err.Error()))
+	w.s.opts.Logf("session-host: plugin watch: session %d: %s: %s", w.row, what, logredact.Text(err.Error()))
 }

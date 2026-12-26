@@ -442,7 +442,9 @@ func (s *Server) launch(c *conn, bound *session, p []byte) *session {
 	// The watch's store opens before the session starts, outside s.mu, so
 	// the Launched reply already says whether the host watches the run.
 	store := s.openCodexWatch(req)
+	plugin := s.newPluginWatch(req)
 	closeStore := func() {
+		plugin.close()
 		if store != nil {
 			_ = store.Close()
 		}
@@ -472,7 +474,9 @@ func (s *Server) launch(c *conn, bound *session, p []byte) *session {
 		return nil
 	}
 	sess.watched = store != nil
-	plugin := s.newPluginWatch(req, sess)
+	if plugin != nil {
+		plugin.bind(sess)
+	}
 	if kind := sessionagent.CapsOf(req.Agent).NativeRoute; sess.native.token != "" && kind != "" {
 		sess.native.route = s.opts.newRoute(kind, sess.routeAddress, sess.native.runDone)
 	}

@@ -115,7 +115,7 @@ func TestStart_HostWithoutPluginWatch(t *testing.T) {
 		{name: "a launch under an arming", setup: func(w *world, _, tid int64) { w.armTarget(tid) }, refused: true, held: true},
 		{name: "a Watchman start", ctx: WithWatchmanStart(context.Background()), refused: true},
 		{name: "a held row outside an arming", setup: func(w *world, row, _ int64) {
-			_, err := w.db.HoldPrompt(context.Background(), row, "earlier words")
+			_, err := w.db.HoldPrompt(context.Background(), row, "", "earlier words")
 			require.NoError(w.t, err)
 		}, refused: true, held: true},
 		{name: "any other launch"},
@@ -205,7 +205,7 @@ func TestLaunch_HeldPromptAndOwnerLines(t *testing.T) {
 		}, is: ErrRunNotMarked, held: "ours"},
 		{name: "already running", setup: func(s *start) { races(s, nil) }, is: ErrAlreadyLaunched, waits: true},
 		{name: "already running with a prompt of its own", setup: func(s *start) {
-			_, err := s.w.db.HoldPrompt(context.Background(), s.row, earlier)
+			_, err := s.w.db.HoldPrompt(context.Background(), s.row, "", earlier)
 			require.NoError(t, err)
 			races(s, nil)
 		}, is: ErrAlreadyLaunched, held: earlier, waits: true},
@@ -225,6 +225,18 @@ func TestLaunch_HeldPromptAndOwnerLines(t *testing.T) {
 		{name: "never stored", setup: func(s *start) {
 			exec(s.w, `CREATE TRIGGER full BEFORE UPDATE OF held_prompt ON terminal_sessions BEGIN SELECT RAISE(ABORT, 'disk is full'); END`)
 		}, contains: "disk is full", waits: true},
+		{name: "another run began since the look at the host", setup: func(s *start) {
+			login := s.d.LoginEnv
+			s.d.LoginEnv = func() map[string]string { // read while the files are made
+				exec(s.w, `UPDATE terminal_sessions SET held_prompt = ? WHERE id = ?`, earlier, s.row)
+				assert.NoError(t, s.w.db.StartHookPluginRun(s.row, s.w.row(s.row).claudeID, time.Now()))
+				if login == nil {
+					return nil
+				}
+				return login()
+			}
+			s.d.beforeHost = func(int64) { assert.Fail(t, "the host was asked") }
+		}, is: ErrAlreadyLaunched, held: earlier, waits: true},
 		{name: "the row deleted meanwhile", setup: func(s *start) {
 			s.d.beforeHost = func(row int64) { exec(s.w, `DELETE FROM terminal_sessions WHERE id = ?`, row) }
 		}, contains: "was deleted before it started", held: "gone", waits: true},
