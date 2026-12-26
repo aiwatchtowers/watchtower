@@ -34,6 +34,8 @@ g worktree add -q --detach "$outer"
 # The running lints: LINT_CWD is the folder of the one lint, empty for none.
 cat > "$fixture/bin/pgrep" <<'STUB'
 #!/bin/bash
+# LINT_VANISH: a folder that goes away while the script is running.
+[ ! -d "${LINT_VANISH:-}" ] || mv "$LINT_VANISH" "$LINT_VANISH.gone"
 [ -n "${LINT_CWD:-}" ] || exit 1
 echo 4242
 STUB
@@ -52,12 +54,13 @@ seed() { # an unused entry of each kind in every checkout
         c="$c/.build/go-lint/0a"
         mkdir -p "$c/old-d"
         echo x > "$c/old-a"
+        echo x > "$c/data-d"
         echo x > "$c/old-d/tool"
-        old "$c/old-a" "$c/old-d"
+        old "$c/old-a" "$c/data-d" "$c/old-d"
     done
 }
-gone() { [ ! -e "$1/.build/go-lint/0a/old-a" ] && [ ! -e "$1/.build/go-lint/0a/old-d" ]; }
-kept() { [ -e "$1/.build/go-lint/0a/old-a" ] && [ -e "$1/.build/go-lint/0a/old-d/tool" ]; }
+gone() ( cd "$1/.build/go-lint/0a" && [ ! -e old-a ] && [ ! -e data-d ] && [ ! -e old-d ] )
+kept() ( cd "$1/.build/go-lint/0a" && [ -e old-a ] && [ -e data-d ] && [ -e old-d/tool ] )
 
 seed
 trim --dry-run > /dev/null || note_fail "the dry run failed"
@@ -105,6 +108,11 @@ chmod 700 "$cache/0a"
 if [ -e "$cache/0a/old-d" ]; then old "$cache/0a/old-d"; fi
 trim > /dev/null || note_fail "the trim after an incomplete one failed"
 gone "$main" || note_fail "the trim did not finish after an incomplete one"
+
+# A worktree removed while the script runs is no failure and stops nothing.
+seed
+LINT_VANISH="$cache" trim > /dev/null || note_fail "a cache that went away failed the trim"
+gone "$outer" || note_fail "a cache that went away stopped the others"
 
 # A linked cache folder may lead anywhere: never followed.
 seed

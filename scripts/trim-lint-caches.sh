@@ -4,8 +4,8 @@
 # a day, by hand or from an automation (#3685): each lint of changed code adds
 # up to gigabytes, and go itself drops only what was unused for five days.
 #
-# It removes cache entries (`<hash>-a` files and `<hash>-d` directories in the
-# two-hex-digit folders) unused for over a day, by their own time, which go
+# It removes cache entries (`<hash>-a` and `<hash>-d` in the two-hex-digit
+# folders; a `-d` is a directory for a cached executable) unused for over a day, by their own time, which go
 # refreshes when it uses them; everything else stays. A checkout with a
 # golangci-lint running in it is skipped until the next run. An interrupted run
 # leaves a valid cache: the next one goes on where it stopped.
@@ -38,14 +38,21 @@ lint_dirs() {
     printf '%s\n' "$dirs"
 }
 
+# One cutoff for the whole run: an entry that turns a day old meanwhile waits
+# for the next run, and is no failed removal of this one.
+cutoff=$(mktemp "${TMPDIR:-/tmp}/trim-lint-caches.XXXXXXXX")
+trap 'rm -f -- "$cutoff"' EXIT
+perl -e 'my $t = time - 86400; utime($t, $t, $ARGV[0]) or die "utime: $!\n"' "$cutoff"
+
 # old_entries <cache> <find action...>: the action runs on each unused entry.
 old_entries() {
     local cache=$1
     shift
-    find "$cache" -mindepth 2 -maxdepth 2 -path '*/[0-9a-f][0-9a-f]/*-[ad]' -mmin +1440 "$@"
+    find "$cache" -mindepth 2 -maxdepth 2 -path '*/[0-9a-f][0-9a-f]/*-[ad]' ! -newer "$cutoff" "$@"
 }
 
-size_mb() { du -sk "$1" 2>/dev/null | awk '{print int($1 / 1024)}'; }
+# size_mb <dir>: 0 for a folder that is gone.
+size_mb() { { du -sk "$1" 2>/dev/null || true; } | awk '{kb = $1} END {print int(kb / 1024)}'; }
 
 # checkouts: one path per line; a worktree inside another checkout's folder is
 # listed on its own, so a lint there belongs to the deepest match.
@@ -81,16 +88,22 @@ while IFS= read -r checkout; do
         continue
     fi
     if [ "$DRY_RUN" -eq 1 ]; then
-        echo "$checkout: $(old_entries "$cache" -print | wc -l | tr -d ' ') entries to remove of $(size_mb "$cache") MB"
+        echo "$checkout: $({ old_entries "$cache" -print || true; } | wc -l | tr -d ' ') entries to remove of $(size_mb "$cache") MB"
         continue
     fi
     before=$(size_mb "$cache")
     # A file is checked and removed in one step, so an entry a lint has just
     # started to use stays.
-    old_entries "$cache" -type f -delete || rc=1
-    old_entries "$cache" -type d -exec rm -rf -- {} \; || rc=1
+    failed=0
+    old_entries "$cache" ! -type d -delete || failed=1
+    old_entries "$cache" -type d -exec rm -rf -- {} \; || failed=1
     # find on macOS exits 0 even when a removal failed: look at what is left.
-    [ -z "$(old_entries "$cache" -print)" ] || rc=1
+    [ -z "$(old_entries "$cache" -print || true)" ] || failed=1
+    if [ ! -d "$cache" ]; then
+        echo "skipped $checkout: its cache was removed meanwhile"
+        continue
+    fi
+    [ "$failed" -eq 0 ] || rc=1
     after=$(size_mb "$cache")
     freed=$((freed + before - after))
     echo "trimmed $checkout: $before MB -> $after MB"
