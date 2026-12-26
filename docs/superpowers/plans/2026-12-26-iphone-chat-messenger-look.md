@@ -308,6 +308,6 @@ public struct ChatTitleMenu: ToolbarContent { public init(routing: ChatRoutingMo
   - No menu on a press: in "Other…" (Paste is offered), on an option, on an approval's button, on an approval's text (it is selected), on the error text of a failed action open in "Worked" (it is selected).
   - A tap works as before on a link, an option, Retry, "Worked" and an action's headline. A drag that starts on a bubble scrolls.
 
-  The approval cases use the demo chat that has an approval card; code and a tall reply come from Task 7.   Write the results in #3692's comment. A failure goes back to its owning task.
+  The approval cases use the demo chat that has an approval card; code and a tall reply come from Task 7. Write the results in #3692's comment. A failure goes back to its owning task.
 - [ ] **Step 4: Gate.** `git fetch`, merge `origin/main`, then every CI job locally, `make mobile-test` whole (iOS 26.4) included; `bash scripts/leak-check.sh origin/main..HEAD`. Independent commands run at the same time where they do not share a build folder or a simulator. Expected: all PASS; a job that cannot run locally is named.
 - [ ] **Step 5:** Commit `docs(mobile): the chat's new look (#3692)`, whole-branch review with `codex-review` beside it, one PR into main.
