@@ -182,3 +182,49 @@ test('the samples of the mockup', () => {
   matches('request-lines.svg', sheet(NPM));
   matches('request-cut.svg', sheet(CURL, TOO_LONG)); // large letters on the first row, small ones on the next two
 });
+
+// The tool's name on key 0.
+const named = (tool, extra) => why('{}', { tool, ...extra });
+const LONGEST = 'a'.repeat(Math.floor(ROOM / wide('a', 27)) * 4);
+
+test('a tool whose name is not shown whole has no Allow', () => {
+  const two = ['mcp__watchtower-workbench__send_slack_message', 'mcp__watchtower-workbench__get_target'];
+  assert.deepEqual(two.map((tool) => named(tool)), [LONG, null]);
+  assert.match(D.tool(two[0]), /…/);
+  assert.doesNotMatch(D.tool(two[1]), /…/);
+  const prefix = 'mcp__watchtower-workbench__' + 'a'.repeat(40);
+  assert.deepEqual([named(prefix + '_send'), named(prefix + '_read')], [LONG, LONG]);
+  assert.equal(named(LONGEST), null);
+  assert.equal(named(LONGEST + 'a'), LONG);
+  assert.match(D.tool(LONGEST + 'a'), /…/);
+  for (const tool of ['', ' ', 'Ba\u202esh', 'Bash\u200b', 'Ba\nsh', 'Bash ']) assert.equal(named(tool), ON_MAC, JSON.stringify(tool));
+  assert.equal(why('ls', { tool: LONGEST + '\u202e' }), ON_MAC);
+  assert.equal(noAllow({ tool: '\u202e', summary: 'ls', clipped: true }), LONG);
+});
+
+test('the name in the largest letters that show it whole', () => {
+  for (const tool of ['Bash', 'Edit', 'Write', 'WebFetch', 'WebSearch']) assert.equal(D.tool(tool), D.tape(tool, 1)[0], tool);
+  const sizes = (tool) => [...new Set([...D.tool(tool).matchAll(/font-size="(\d+)"/g)].map((m) => +m[1]))];
+  assert.deepEqual(sizes('Bash'), [33]);
+  for (const [tool, size, lines] of [['NotebookEdit', 28, 2], ['mcp__github__delete_repository', 28, 3], ['mcp__watchtower-workbench__get_target', 27, 4]]) {
+    const image = D.tool(tool), texts = [...image.matchAll(/<text[^>]*>([^<]*)</g)].map((m) => m[1]);
+    assert.deepEqual([named(tool), sizes(tool), texts.length, texts.join('')], [null, [size], lines, tool]);
+    assert.equal(image.split('fill="#ffbe4d"').length, lines, 'a mark, not a hyphen, at each cut');
+  }
+});
+
+test('two names with Allow never draw the same', () => {
+  const names = new Set(), half = 'a'.repeat(Math.floor(ROOM / wide('a', 28)) - 1);
+  for (const base of ['Bash', half, half + half, LONGEST.slice(1)]) {
+    for (let i = 0; i <= base.length; i++) for (const mark of ['', ' ', '  ', '-', '- ', ' -', '_']) names.add(base.slice(0, i) + mark + base.slice(i));
+  }
+  const drawn = new Map();
+  for (const tool of names) {
+    if (named(tool) !== null) continue;
+    const image = D.tool(tool);
+    assert.ok(!/<text(?![^>]*xml:space)[^>]*>[^<]* /.test(image), 'a plain space would be collapsed');
+    assert.equal(drawn.get(image), undefined, JSON.stringify([tool, drawn.get(image)]));
+    drawn.set(image, tool);
+  }
+  assert.ok(drawn.size > 100);
+});

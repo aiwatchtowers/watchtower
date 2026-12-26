@@ -525,3 +525,18 @@ test('a request that is over without a press: Already closed; after its own pres
     assert.deepEqual(r.answers.state('r5'), { name, option: 'deny' });
   }
 });
+
+test('a decision that was not posted is not remembered as sent', async () => {
+  let fail = true;
+  const r = await deciding('allow', async () => { if (fail) throw new Error('Watchtower is not running'); });
+  await settle();
+  r.pass(2000);
+  r.answers.end(request(), 'allowed'); // decided on the Mac
+  assert.deepEqual(r.answers.state('r5'), { name: 'closed', option: null });
+  // One that was posted before it still counts.
+  r.pass(2000);
+  fail = false; r.answers.decide(request(6), 'allow'); await settle(); r.pass(8000); r.pass(2000);
+  fail = true; r.answers.decide(request(6), 'deny'); await settle(); r.pass(2000);
+  r.answers.end(request(6), 'allowed');
+  assert.deepEqual(r.answers.state('r6'), { name: 'allowed', option: 'allow' });
+});

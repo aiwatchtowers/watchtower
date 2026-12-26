@@ -126,20 +126,28 @@ function review(a) {
     return all.length ? 'questions' : a.review;
   } catch { return 'other'; }
 }
+// Why a query failed. execFile's message is "Command failed: ", the whole command line, then stderr; the SQL holds ids that
+// change from read to read, and the plugin logs a message once until it changes.
+function cause(e, q) {
+  const at = e.message.indexOf(q);
+  if (at < 0) return e.message || 'unknown error';
+  return e.message.slice(at + q.length).trim() || (e.killed ? 'timed out' : 'exit code ' + e.code);
+}
 // The newest request of each waiting agent, and the status of each request in `ids`: null for a row that is gone.
 // `statuses` is null when nothing was read. A failed read costs the rest of the deck nothing: `error` says what happened.
 async function permissions(run, waiting, ids) {
   const newest = new Map(), list = (of) => of.map(Number).sort((a, b) => a - b);
   if (!waiting.length && !ids.length) return { newest, statuses: null, error: '' };
+  const q = `SELECT p.id, p.terminal_session_id AS session, p.tool_name AS tool, p.summary, p.summary_clipped AS clipped, p.status, p.created_at AS at FROM permission_requests p
+ WHERE p.id IN (${list(ids)}) OR p.id IN (SELECT MAX(m.id) FROM permission_requests m WHERE m.terminal_session_id IN (${list(waiting)}) GROUP BY m.terminal_session_id) ORDER BY p.id;`;
   try {
     const statuses = new Map(ids.map((id) => [id, null]));
-    for (const r of await sql(run, `SELECT p.id, p.terminal_session_id AS session, p.tool_name AS tool, p.summary, p.summary_clipped AS clipped, p.status, p.created_at AS at FROM permission_requests p
- WHERE p.id IN (${list(ids)}) OR p.id IN (SELECT MAX(m.id) FROM permission_requests m WHERE m.terminal_session_id IN (${list(waiting)}) GROUP BY m.terminal_session_id) ORDER BY p.id;`)) {
+    for (const r of await sql(run, q)) {
       if (statuses.has(r.id)) statuses.set(r.id, r.status);
       newest.set(r.session, r); // by id, so the last one stays; the query has the newest of every waiting agent
     }
     return { newest, statuses, error: '' };
-  } catch (e) { return { newest: new Map(), statuses: null, error: e.message || 'unknown error' }; }
+  } catch (e) { return { newest: new Map(), statuses: null, error: cause(e, q) }; }
 }
 // `watch`: ids of asks whose result the caller waits for. `requests`: ids of agents' requests to look up.
 async function snapshot(watch = [], run = exec, requests = []) {

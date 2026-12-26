@@ -12,7 +12,7 @@ class Answerer {
   constructor({ keys, post, now = Date.now, random = randomUUID }) {
     Object.assign(this, { keys, post, now, random });
     this.keyID = null; this.states = new Map(); // ask id, or 'r' and a request's id -> { name, option, until?, judge? }
-    this.decisions = new Map(); // 'r' and a request's id -> the last decision sent for it, until its result was shown
+    this.sent = new Map(); // the same ids -> the state of the last press sent, until its result was shown
   }
   // null | { name: 'allow'|'sending'|'sent'|'approved'|'allowed'|'denied'|'closed'|'failed', option: its stored index, 'allow' or 'deny', null for Approve }
   state(id) { const s = this.states.get(id); return s ? { name: s.name, option: s.option } : null; }
@@ -33,15 +33,14 @@ class Answerer {
   // `behavior`: 'allow' or 'deny'.
   decide(item, behavior) {
     const id = 'r' + item.request;
-    this.start(id, behavior, decided, (common) => {
-      this.decisions.set(id, behavior);
-      return permissionMessage({ ...common, request: item.request, session: item.session, toolName: item.tool, summary: item.summary, behavior });
-    });
+    this.start(id, behavior, decided, (common) => permissionMessage({ ...common, request: item.request, session: item.session, toolName: item.tool, summary: item.summary, behavior }));
   }
-  // A request on the screen is over with no press under way. One that was sent earlier has its late result.
+  // A request on the screen is over with no press under way. One that was sent earlier shows its late
+  // result; `status` undefined: that is not read yet.
   end(item, status) {
-    const id = 'r' + item.request, option = this.decisions.get(id);
-    this.show(id, { option: option ?? null }, option ? decided(status) || 'closed' : 'closed');
+    const id = 'r' + item.request, sent = this.sent.get(id);
+    if (sent && status === undefined) return;
+    this.show(id, { option: sent ? sent.option : null }, sent ? decided(status) || 'closed' : 'closed');
   }
   start(id, option, judge, sign) {
     const now = this.now(), s = this.states.get(id);
@@ -52,9 +51,12 @@ class Answerer {
       if (!this.keys.busy) this.keys.read(this.keyID).then(() => this.allowed());
       return;
     }
-    const sent = { name: 'sending', option, until: now + WAIT_MS, judge };
-    this.states.set(id, sent);
-    this.post(sign({ key, keyID: this.keyID, nonce: this.random(), at: Math.floor(now / 1000) }), id).catch(() => { if (this.states.get(id) === sent) this.show(id, sent, 'failed'); });
+    const sent = { name: 'sending', option, until: now + WAIT_MS, judge }, before = this.sent.get(id);
+    this.states.set(id, sent); this.sent.set(id, sent);
+    this.post(sign({ key, keyID: this.keyID, nonce: this.random(), at: Math.floor(now / 1000) }), id).catch(() => {
+      if (this.sent.get(id) === sent) { if (before) this.sent.set(id, before); else this.sent.delete(id); } // nothing was sent
+      if (this.states.get(id) === sent) this.show(id, sent, 'failed');
+    });
   }
   // A dialog closed, with the key or without it. A read ended for a newer one leaves that one's keys as they are.
   allowed() { if (!this.keys.busy) for (const [id, s] of this.states) if (s.name === 'allow') this.states.delete(id); }
@@ -77,7 +79,7 @@ class Answerer {
       if (s.name === 'allow' || now < s.until) continue;
       if (s.name === 'sending') { this.show(id, s, 'failed'); continue; }
       this.states.delete(id);
-      if (s.name !== 'failed') { this.decisions.delete(id); over.push(id); }
+      if (s.name !== 'failed') { this.sent.delete(id); over.push(id); }
     }
     return over;
   }

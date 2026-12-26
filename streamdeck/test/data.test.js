@@ -421,3 +421,19 @@ test('a locked Mac reads no request either', async () => {
   assert.deepEqual(await data.snapshot([], async (cmd) => { calls.push(cmd); return '"IOConsoleLocked" = Yes'; }, [5]), { locked: true });
   assert.deepEqual(calls, [IOREG]);
 });
+
+test('a failed read of the requests says why, without the command', async (t) => {
+  const { run } = agents(t, [{ id: 4 }], []);
+  // As Node's execFile makes it: "Command failed: ", the command line, a new line, stderr.
+  const failed = (stderr, extra) => async (cmd, args) => {
+    if (!/FROM permission_requests/.test(args.at(-1))) return run(cmd, args);
+    const line = [cmd, ...args].join(' ');
+    throw Object.assign(new Error('Command failed: ' + line + '\n' + stderr), { code: 1, killed: false, signal: null, cmd: line, ...extra });
+  };
+  const error = async (fake, ids) => (await data.snapshot([], fake, ids)).requestError;
+  for (const ids of [[], [5], [5, 77]]) {
+    assert.equal(await error(failed('Error: database is locked\n'), ids), 'Error: database is locked');
+    assert.equal(await error(failed(''), ids), 'exit code 1');
+    assert.equal(await error(failed('', { code: null, killed: true, signal: 'SIGTERM' }), ids), 'timed out');
+  }
+});

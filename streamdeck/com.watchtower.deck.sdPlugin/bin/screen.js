@@ -45,7 +45,8 @@ class Screen {
     if (this.result()) return; // it left the list, but the result of its press is still to be shown
     if (w.request) {
       const status = this.data.requests?.get(w.request);
-      if (status === undefined) return; // not read: the screen stays as it is until a read has this request
+      // Not read: the screen stays as it is until a read has this request, but a newer one of the agent already closes it.
+      if (status === undefined && !agent?.request) return;
       if (status !== 'pending' || agent?.request) { this.answers.end(w, status); return; }
     }
     this.open = null;
@@ -110,7 +111,7 @@ class Screen {
   // The tool and the agent's title, the request's own text on the two middle rows, Allow and Deny below.
   request(w, go, put) {
     const s = this.answers.state(stateID(w)), why = noAllow(w);
-    D.tape(w.tool, 1).forEach((image) => put(0, image));
+    put(0, D.tool(w.tool));
     D.tape(w.title, 7).forEach((image, i) => put(1 + i, image, { go }));
     D.request(w.summary).forEach((image, i) => put(8 + i, image));
     if (why) D.tape(why, 4).forEach((image, i) => put(27 + i, image));

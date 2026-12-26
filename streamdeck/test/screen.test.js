@@ -811,7 +811,7 @@ test('a failed read of the requests leaves the open screen as it is', async () =
 
 test('a read that began before the request was opened does not close it', async () => {
   const o = await asked();
-  for (const data of [good([request(6)]), { ...good([]), requests: null }]) {
+  for (const data of [good([]), good([bare()]), { ...good([]), requests: null }]) {
     o.read(data);
     o.pass(250);
     assert.equal(o.s.open, 'r5');
@@ -888,4 +888,39 @@ test('an agent that first waits during a failed read: a wave', () => {
   assert.equal(wave(broken([bare(), bare(2), ...NINE])), 'ripple');
   assert.equal(wave(broken(NINE)), 'boom', 'the new one left');
   assert.equal(wave(broken([bare(), ...NINE])), 'ripple', 'an answered agent that worked in between waits anew');
+});
+
+test('a newer request closes the card also when the read began before it was opened', async () => {
+  const early = good([request(6)]);
+  let o = await asked();
+  const drawn = o.s.keys();
+  o.read(early);
+  over(o.s.keys());
+  drawn[24].act(); drawn[26].act();
+  assert.deepEqual(o.r.posted, []);
+  // Sent: the stored result is still to come.
+  o = await asked();
+  o.press(24);
+  o.read(early);
+  assert.equal(said(o.s.keys()[24]), 'Sending');
+  o.read(good([request(6)], [[5, 'allowed']]));
+  assert.equal(said(o.s.keys()[24]), 'Allowed');
+  // Sent, and Not sent is over: also then.
+  o = await asked();
+  o.press(24); o.pass(8000); o.pass(2000);
+  o.read(early);
+  assert.notEqual(said(o.s.keys()[24]), 'Already closed');
+  o.read(good([request(6)], [[5, 'allowed']]));
+  assert.equal(said(o.s.keys()[24]), 'Allowed');
+});
+
+test('a long tool name: whole in smaller letters, or no Allow', () => {
+  const keys = card(request(5, { tool: 'mcp__github__delete_repository', summary: '{}' })).keys();
+  assert.equal(keys[0].image, D.tool('mcp__github__delete_repository'));
+  assert.equal(said(keys[24]), 'Allow');
+  const cut = card(request(5, { tool: 'mcp__example__' + 'a'.repeat(60), summary: '{}' })).keys();
+  assert.match(said(cut[0]), /…$/);
+  assert.equal(said(cut[24]), 'Open on Mac');
+  assert.equal(below(cut), 'Too long to read here.');
+  assert.deepEqual(live(cut), [23, 26]);
 });

@@ -42,6 +42,16 @@ function layout(summary) {
   return { size, rows, fits: false, lines: [...wrap(summary, size).slice(0, KEYS * rows - 1), { text: '…', starts: false, cut: false }] };
 }
 
+// The tool's name on its one key: the largest letters that show it whole, or null when none do. The two larger sizes are
+// those of the deck's other texts. Cut words get a mark and no hyphen: `a-b` and a cut `ab` must not look the same.
+function nameLayout(tool) {
+  for (const [size, rows] of [[33, 3], [28, 3], [27, 4]]) {
+    const lines = wrap(tool, size);
+    if (lines.length <= rows && (size < 33 || !lines.some((l) => l.cut))) return { size, lines };
+  }
+  return null;
+}
+
 // The twin of PermissionAllowBlock (WatchtowerKit, PermissionAllowRule.swift). The app also resolves symlinks; the deck cannot.
 const PATH_TOOLS = new Set(['Edit', 'Write', 'NotebookEdit']);
 const SETTINGS_DIRS = new Set(['.claude', '.codex', '.agents']);
@@ -72,8 +82,9 @@ function noAllow({ tool, summary, clipped }) {
   const block = allowBlock(tool, summary, clipped);
   if (block === 'clipped') return 'Too long to read here.';
   if (block === 'settingsPath') return 'It changes agent or shell settings.';
-  const drawn = layout(summary);
+  const drawn = layout(summary), name = nameLayout(tool);
   if (!readable(summary) || hidesSpace(drawn.lines)) return 'Read it on your Mac.';
-  return drawn.fits ? null : 'Too long to read here.';
+  if (!readable(tool) || tool.includes('\n') || (name && hidesSpace(name.lines))) return 'Read it on your Mac.';
+  return drawn.fits && name ? null : 'Too long to read here.';
 }
-module.exports = { layout, allowBlock, noAllow };
+module.exports = { layout, nameLayout, allowBlock, noAllow };
