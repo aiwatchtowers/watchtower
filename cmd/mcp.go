@@ -9,11 +9,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -66,7 +64,12 @@ as watchtower-targets.
 
 --connect <service> is the Watchtower app's connect assistant: it mounts only
 that service's connect tools and works only inside a connect run the app
-started.`,
+started.
+
+--read-folder <path> adds folder_list, folder_search and folder_read for one
+folder's files to the plain read tools; with --folder-only it serves those
+three alone and needs no Watchtower config or database. A coding agent that
+Watchtower starts gets its folder this way.`,
 	PersistentPreRunE: mcpPreRun,
 	RunE:              runMCP,
 }
@@ -78,7 +81,18 @@ started.`,
 // #312). Any other mcp run gets the root's ensureSchemaFormat — cobra runs
 // only the CLOSEST PersistentPreRunE (EnableTraverseRunHooks is unset), so
 // declaring this one replaces the root's unless it calls it.
+//
+// The folder mode's flag check comes first: it refuses every other mode's
+// flag by name, those two included.
 func mcpPreRun(cmd *cobra.Command, args []string) error {
+	if mcpFolderMode(cmd) {
+		if err := checkMCPFolderFlags(cmd); err != nil {
+			return err
+		}
+		if mcpFlagFolderOnly {
+			return nil // reads no config, opens no database
+		}
+	}
 	if cmd.Flags().Changed("project") {
 		return errors.New(preRenameSetupLine(preRenameWorkbenchID([]string{"--project", mcpFlagPreRename})))
 	}
@@ -160,8 +174,9 @@ var (
 	// accepted its binding and serves (the agent() runner's startup record).
 	mcpFlagAutomationReadyFile string
 	// mcpFlagReadyFile is created once a client has the server
-	// (internalmcp.WithReadyFile), in any database mode. Unlike the one above it
-	// proves the MCP handshake, not only an accepted start.
+	// (internalmcp.WithReadyFile), in any database mode and in the folder
+	// mode. Unlike the one above it proves the MCP handshake, not only an
+	// accepted start.
 	mcpFlagReadyFile string
 	// mcpFlagConnect is `--connect <service>`: the connect assistant's
 	// tools only (runMCPConnect).
@@ -798,6 +813,18 @@ func runMCP(cmd *cobra.Command, args []string) error {
 		}
 		return runMCPConnect(cmd.Context(), mcpFlagConnect, os.Getenv)
 	}
+	var folderOpts []internalmcp.ServerOption
+	if mcpFolderMode(cmd) {
+		folder, err := openMCPFolder()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = folder.Close() }() // read-only: nothing to lose
+		if mcpFlagFolderOnly {
+			return serveMCP(cmd, internalmcp.NewFolderServer(folder, internalmcp.WithReadyFile(mcpFlagReadyFile), internalmcp.WithReadyLock()))
+		}
+		folderOpts = []internalmcp.ServerOption{internalmcp.WithFolder(folder), internalmcp.WithReadyLock()}
+	}
 	cfg, err := config.Load(flagConfig)
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
@@ -832,7 +859,7 @@ func runMCP(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	opts = append(opts, modeOpts...)
+	opts = append(append(opts, modeOpts...), folderOpts...)
 	if cfg.Memory.Enabled {
 		opts = append(opts, internalmcp.WithMemoryVault(memoryVaultPath(cfg)))
 		// An automation's reads write nothing: no recall shadow row (D23).
@@ -849,17 +876,7 @@ func runMCP(cmd *cobra.Command, args []string) error {
 	if err := writeAutomationReadyFile(); err != nil {
 		return err
 	}
-	// Told to stop (chat.stopProc's SIGTERM, Claude Code's SIGINT and then
-	// SIGTERM), the server ends the calls that wait for the owner, which
-	// withdraw their card, and gives the others a few seconds. A second signal changes
-	// nothing, so it cannot cut that off; only SIGKILL does.
-	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	err = srv.ServeStdio(ctx)
-	if ctx.Err() != nil && cmd.Context().Err() == nil {
-		return nil // stopped as asked
-	}
-	return err
+	return serveMCP(cmd, srv)
 }
 
 // writeAutomationReadyFile writes --automation-ready-file, when given, once
