@@ -1,0 +1,143 @@
+// An agent's request on the keys. The owner allows what they read, so every character of it must be there.
+'use strict';
+const test = require('node:test'), assert = require('node:assert/strict');
+const path = require('node:path');
+const { BIN, matches } = require('./support.js');
+const { layout, allowBlock, noAllow } = require(path.join(BIN, 'request.js'));
+const D = require(path.join(BIN, 'draw.js')), W = require(path.join(BIN, 'widths.json'));
+const SHARED = require('../../WatchtowerKit/Tests/Fixtures/permissions/allow_block_cases.json');
+
+const LONG = 'Too long to read here.', ON_MAC = 'Read it on your Mac.', SETTINGS = 'It changes agent or shell settings.';
+const ROOM = 124, KEYS = 15;
+const wide = (s, size) => [...s].reduce((sum, c) => sum + W[c], 0) * size / 1000;
+const why = (summary, extra = {}) => noAllow({ tool: 'Bash', summary, clipped: false, ...extra });
+// The request again, from its lines and their marks alone.
+const joined = (lines) => lines.map(({ text, starts }, i) => (i === 0 ? '' : starts ? '\n' : lines[i - 1].cut ? '' : ' ') + text).join('');
+
+// One word that fills every line of every key.
+const full = (size, rows) => 'a'.repeat(Math.floor(ROOM / wide('a', size)) * rows * KEYS);
+const LARGE = full(34, 3), SMALL = full(27, 4);
+// The sample requests of docs/design/mockups/stream-deck-permissions.
+const CURL = 'curl -s "https://example.com/api/v1/export?format=csv&from=2026-01-01" -o build/export.csv\nwc -l build/export.csv\n# Download the sample export and count its lines';
+const NPM = 'npm run build -- \\\n  --out dist/app \\\n  --mode production\n# Build the app';
+const TOO_LONG = Array.from({ length: 9 }, (_, i) => `python3 scripts/export.py --table mail_${i + 1} --format csv --out build/mail_${i + 1}.csv`).join('\n');
+const WORD = 'averylongwordthatnevereverfitsononelineofakey';
+const FITTING = {
+  'one line': 'git push origin main',
+  'several lines': 'cd build\nls -la\n# List the build',
+  'the sample with cut words': CURL,
+  'the sample with spaces': NPM,
+  'blank lines in the middle': 'a\n\n\nb',
+  'blank lines at both ends': '\n\na\n\n',
+  'runs of spaces': 'a  b   c' + ' '.repeat(9) + 'd     efghijklmnopq    r',
+  'a run of spaces longer than a line': 'a' + ' '.repeat(100) + 'b',
+  'spaces at both ends': '   a b   ',
+  'lines of spaces': 'a\n   \n  b  \n ',
+  'a word longer than a key': WORD.repeat(4),
+  'a cut word, then more words': WORD + ' --flag ' + WORD + ' end',
+  'a cut word after runs of spaces': '     ' + WORD + '    ' + WORD + '  x',
+  'a hyphen at a cut': 'a-'.repeat(60),
+  'signs of XML': `echo "<a> && b" '&amp;' > out`,
+  'Cyrillic': 'echo "Собрать приложение и посчитать строки" # Проверка',
+  'the longest in large letters': LARGE, 'one more than large letters hold': LARGE + 'a',
+  'the longest in small letters': SMALL
+};
+
+test('every shared case', () => {
+  assert.ok(SHARED.cases.length > 0);
+  for (const { name, tool, summary, clipped, block } of SHARED.cases) assert.equal(allowBlock(tool, summary, clipped), block, `${name}: ${tool} ${summary}`);
+});
+
+test('the lines give the request back', () => {
+  for (const [name, summary] of Object.entries(FITTING)) {
+    const { fits, lines } = layout(summary);
+    assert.equal(fits, true, name);
+    assert.equal(joined(lines), summary, name);
+  }
+});
+
+test('the marks: a new stored line, and a word that goes on', () => {
+  assert.deepEqual(layout('ls\n\n  -la').lines, [
+    { text: 'ls', starts: false, cut: false }, { text: '', starts: true, cut: false }, { text: '  -la', starts: true, cut: false }
+  ]);
+  const { lines } = layout('x\n' + WORD + ' end');
+  assert.deepEqual(lines.map((l) => l.starts), lines.map((_, i) => i === 1));
+  assert.deepEqual(lines.map((l) => l.cut), lines.map((_, i) => i > 0 && i < lines.length - 1));
+});
+
+test('sizes', () => {
+  const shape = (summary) => { const { size, rows, fits, lines } = layout(summary); return { size, rows, fits, lines: lines.length }; };
+  assert.deepEqual(shape(LARGE), { size: 34, rows: 3, fits: true, lines: 45 });
+  assert.deepEqual(shape(LARGE + 'a'), { size: 27, rows: 4, fits: true, lines: Math.ceil((LARGE.length + 1) / (SMALL.length / 60)) });
+  assert.deepEqual(shape(SMALL), { size: 27, rows: 4, fits: true, lines: 60 });
+  assert.deepEqual(shape(SMALL + 'a'), { size: 27, rows: 4, fits: false, lines: 60 });
+  assert.deepEqual(layout(SMALL + 'a').lines.at(-1), { text: '…', starts: false, cut: false });
+  assert.deepEqual([LARGE, LARGE + 'a', SMALL, SMALL + 'a'].map((s) => why(s)), [null, null, null, LONG]);
+  assert.deepEqual([LARGE, SMALL, SMALL + 'a'].map((s) => D.request(s).length), [KEYS, KEYS, KEYS]);
+});
+
+test('short lines count too: 45 in large letters, 60 in small ones', () => {
+  const rows = (count) => Array(count).fill('a').join('\n');
+  assert.deepEqual([45, 46, 60, 61].map((c) => [layout(rows(c)).size, why(rows(c))]), [[34, null], [27, null], [27, null], [27, LONG]]);
+});
+
+test('no line is wider than the key', () => {
+  for (const [name, summary] of Object.entries({ ...FITTING, 'one too many': SMALL + 'a', 'the sample that is too long': TOO_LONG })) {
+    const { size, lines } = layout(summary);
+    for (const { text } of lines) assert.ok(wide(text, size) <= ROOM, `${name}: ${JSON.stringify(text)}`);
+  }
+});
+
+test('characters without a width', () => {
+  const strange = { tab: '\t', 'carriage return': '\r', 'no-break space': '\u00a0', 'zero-width space': '\u200b', 'direction override': '\u202e',
+    emoji: '\u{1f680}', Greek: '\u03b1', 'combining accent': 'e\u0301', 'half of a pair': '\ud83d', 'null': '\0' };
+  for (const [name, c] of Object.entries(strange)) {
+    assert.equal(why(`ls ${c} x`), ON_MAC, name);
+    assert.equal(why('ls\n' + c), ON_MAC, name + ' at the end');
+  }
+  assert.equal(why('ls\r\nx'), ON_MAC);
+  assert.equal(why('ls\nx'), null);
+  for (const c of Object.keys(W)) assert.equal(why('x' + c), null, JSON.stringify(c));
+});
+
+test('an empty request has no Allow', () => {
+  for (const summary of ['', ' ', '     ', '\n', '\n\n', ' \n  \n']) assert.equal(why(summary), ON_MAC, JSON.stringify(summary));
+  assert.equal(D.request('').length, 1);
+});
+
+test('the first reason wins', () => {
+  const file = '/tmp/acme/.claude/settings.json', rocket = '\u{1f680}';
+  assert.equal(why(file, { tool: 'Edit', clipped: true }), LONG);
+  assert.equal(why(rocket, { clipped: true }), LONG);
+  assert.equal(why(file, { tool: 'Edit' }), SETTINGS);
+  assert.equal(why(file + '/' + rocket, { tool: 'Write' }), SETTINGS);
+  assert.equal(why(file), null);
+  assert.equal(why(SMALL + rocket), ON_MAC);
+});
+
+test('the keys draw every line and mark, and no more than 15 keys', () => {
+  const plain = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '\u00a0': ' ' };
+  for (const [name, summary] of Object.entries({ ...FITTING, 'the sample that is too long': TOO_LONG })) {
+    const { size, rows, lines } = layout(summary), images = D.request(summary), drawn = [];
+    assert.ok(images.length <= KEYS, name);
+    const first = 72 - (rows - 1) * size * 1.13 / 2 + size * 0.34;
+    for (const image of images) {
+      const bars = [...image.matchAll(/<rect x="(\d+)" y="([\d.]+)" width="4" height="24" rx="2" fill="(#\w+)"\/>/g)].map(([, x, y, fill]) => ({ x: +x, y: +y, fill }));
+      const texts = [...image.matchAll(/<text x="12" y="([\d.]+)"[^>]*font-size="(\d+)"[^>]*>([^<]*)<\/text>/g)];
+      texts.forEach(([, y, drawnSize, words], i) => {
+        assert.equal(+drawnSize, size, name);
+        assert.ok(Math.abs(+y - (first + i * size * 1.13)) <= 0.051, `${name}: line ${i} at ${y}`);
+        assert.ok(!words.includes(' '), 'a plain space would be collapsed');
+        const beside = bars.filter((b) => Math.abs(b.y - (+y - 20)) <= 0.11);
+        drawn.push({ text: words.replace(/&\w+;|\u00a0/g, (s) => plain[s]), starts: beside.some((b) => b.x === 4 && b.fill === '#4da3ff'), cut: beside.some((b) => b.x === 138 && b.fill === '#ffbe4d') });
+      });
+    }
+    assert.deepEqual(drawn, lines, name);
+  }
+});
+
+test('the samples of the mockup', () => {
+  const sheet = (...requests) => requests.flatMap(D.request).map((image) => ({ image }));
+  matches('request-lines.svg', sheet(NPM));
+  matches('request-cut.svg', sheet(CURL, TOO_LONG)); // large letters on the first row, small ones on the next two
+});

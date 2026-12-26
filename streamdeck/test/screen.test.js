@@ -2,8 +2,8 @@
 // after a deliberate change of the look, rewrite them with UPDATE_SNAPSHOTS=1 make deck-test.
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict');
-const fs = require('node:fs'), path = require('node:path');
-const { BIN, OTHER_KEY_ID, option, ask, review, snapshot, rig } = require('./support.js');
+const path = require('node:path');
+const { BIN, OTHER_KEY_ID, option, ask, review, snapshot, rig, matches } = require('./support.js');
 const { Screen } = require(path.join(BIN, 'screen.js')), D = require(path.join(BIN, 'draw.js'));
 
 // The sample texts of docs/design/mockups/stream-deck-answers/boards.png.
@@ -21,19 +21,6 @@ const SNAPSHOT = {
   ]
 };
 const screen = (data = SNAPSHOT, answers = rig().answers) => { const s = new Screen(answers); s.level = 62; s.update(data); return s; };
-
-// One picture of the whole deck. Every key names its gradient "g", so each gets its own id here.
-function sheet(keys, columns = 8) {
-  const w = columns * 168 - 24, h = Math.ceil(keys.length / columns) * 168 - 24;
-  const cells = keys.map(({ image }, i) => `<svg x="${(i % columns) * 168}" y="${Math.floor(i / columns) * 168}"` +
-    image.slice('<svg'.length).replace('id="g"', `id="g${i}"`).replace('url(#g)', `url(#g${i})`));
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">\n${cells.join('\n')}\n</svg>\n`;
-}
-function matches(name, keys, columns) {
-  const file = path.join(__dirname, '../testdata', name), got = sheet(keys, columns);
-  if (process.env.UPDATE_SNAPSHOTS) fs.writeFileSync(file, got);
-  assert.equal(got, fs.readFileSync(file, 'utf8'), name);
-}
 
 test('the main screen', () => {
   matches('main.svg', screen().keys());

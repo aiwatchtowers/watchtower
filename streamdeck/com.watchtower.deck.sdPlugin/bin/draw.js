@@ -111,5 +111,18 @@ function wave(col, row, from, age, color) {
   const d = Math.hypot(col - from % COLS, row - Math.floor(from / COLS)), hit = 1 - Math.abs(d - age * 1.3) / 1.5;
   return hit > 0 ? `<rect width="144" height="144" fill="${color}" fill-opacity="${n(hit * 0.9)}"/>` : '';
 }
+// An agent's request, letter by letter on at most 15 keys: a blue mark where a stored line starts, an amber one where a word goes on.
+function request(summary) {
+  const { layout } = require('./request.js'); // here, not at the top: request.js measures with this file
+  const { size, rows, lines } = layout(summary), h = size * 1.13, y0 = 72 - (rows - 1) * h / 2 + size * 0.34, out = [];
+  const mark = (x, y, fill) => `<rect x="${x}" y="${n(y - 20)}" width="4" height="24" rx="2" fill="${fill}"/>`;
+  for (let i = 0; i < lines.length; i += rows) {
+    out.push(svg(lines.slice(i, i + rows).map((l, row) => {
+      const y = y0 + row * h;
+      return text(l.text.replaceAll(' ', '\u00a0'), PAD, y, size) + (l.starts ? mark(4, y, '#4da3ff') : '') + (l.cut ? mark(138, y, AMBER[0]) : '');
+    }).join(''), DARK));
+  }
+  return out;
+}
 const over = (image, layer) => image.replace('</svg>', layer + '</svg>');
-module.exports = { TONE, svg, session, waiting, more, button, limit, tape, option, dimmed, state, wave, over };
+module.exports = { ROOM, letters, advance, request, TONE, svg, session, waiting, more, button, limit, tape, option, dimmed, state, wave, over };
