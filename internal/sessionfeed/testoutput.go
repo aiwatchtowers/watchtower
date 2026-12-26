@@ -58,6 +58,7 @@ type TestEvidence struct {
 	Edits []TreeEdit
 	// Unread is the latest moment a limit left something out of: an edit
 	// before it may be missing. Zero = everything was read.
+	// A PulledFeed's conversation is all unread: its runs are not looked for.
 	Unread time.Time
 }
 
@@ -70,7 +71,7 @@ type TestEvidence struct {
 // writes the tree (readShell). One that hides in a script file, a build step
 // or a variable is not seen: a run before it looks current.
 func TestOutput(ctx context.Context, convs []Conversation, redact func(string) string, limit int) (TestEvidence, error) {
-	files, err := testFiles(convs)
+	files, pulled, err := testFiles(convs)
 	if err != nil {
 		return TestEvidence{}, err
 	}
@@ -80,6 +81,7 @@ func TestOutput(ctx context.Context, convs []Conversation, redact func(string) s
 			c.ev.Unread = at
 		}
 	}
+	unread(pulled)
 	total := 0
 	for i, f := range files {
 		if ctx.Err() != nil {
@@ -131,18 +133,31 @@ type testFile struct {
 }
 
 // testFiles are the conversations' transcripts and their subagents', the
-// newest first. A subagent's symlink is never read.
-func testFiles(convs []Conversation) ([]testFile, error) {
-	var out []testFile
+// newest first, and the last write of a PulledFeed's conversation (now when it
+// has no file), which is not among them. A subagent's symlink is never read.
+func testFiles(convs []Conversation) (out []testFile, pulled time.Time, err error) {
 	for _, c := range convs {
+		if c.Pulled() {
+			at := time.Now()
+			if fi, err := os.Lstat(c.Path); err == nil {
+				at = fi.ModTime()
+			}
+			if at.After(pulled) {
+				pulled = at
+			}
+			continue
+		}
+		if err := c.known(); err != nil {
+			return nil, pulled, err
+		}
 		fi, err := os.Stat(c.Path)
 		switch {
 		case err == nil:
-			out = append(out, testFile{path: c.Path, codex: c.Codex, mod: fi.ModTime()})
+			out = append(out, testFile{path: c.Path, codex: c.Rollout(), mod: fi.ModTime()})
 		case !errors.Is(err, fs.ErrNotExist):
-			return nil, err
+			return nil, pulled, err
 		}
-		if c.Codex {
+		if c.Rollout() {
 			continue
 		}
 		dir := filepath.Join(strings.TrimSuffix(c.Path, ".jsonl"), "subagents")
@@ -157,7 +172,7 @@ func testFiles(convs []Conversation) ([]testFile, error) {
 		}
 	}
 	slices.SortStableFunc(out, func(a, b testFile) int { return b.mod.Compare(a.mod) })
-	return out, nil
+	return out, pulled, nil
 }
 
 // firstStamp is the time of buf's first line that has one, else def.
@@ -223,7 +238,7 @@ func (c *testReader) closed(run *openRun) TestRun {
 	run.Failed = run.Failed || run.going > 0
 	out := strings.ToValidUTF8(strings.TrimSpace(c.redact(strings.Join(run.output, "\n"))), "")
 	if len(out) > testResultMax {
-		out = string(dropPartialHead([]byte(out[len(out)-testResultMax:]), true))
+		out = string(DropPartialHead([]byte(out[len(out)-testResultMax:]), true))
 	}
 	run.Output = out
 	return run.TestRun
@@ -344,7 +359,7 @@ func (c *testReader) claude(buf []byte) {
 func (c *testReader) codex(buf []byte) {
 	cwd := ""
 	for line := range bytes.Lines(buf) {
-		var l codexLine
+		var l RolloutLine
 		var p struct {
 			Type      string          `json:"type"`
 			Name      string          `json:"name"`

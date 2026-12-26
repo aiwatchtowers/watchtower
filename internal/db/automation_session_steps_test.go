@@ -35,7 +35,7 @@ func seedSessionStepRun(t *testing.T, d *DB, slug string) (wb, run, step int64) 
 // seedRunSession is a terminal session of workbench wb started by run.
 func seedRunSession(t *testing.T, d *DB, wb, run int64) int64 {
 	t.Helper()
-	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, automation_run_id)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, automation_run_id)
 		VALUES (?, 'claude', 'Review', '/tmp/acme', 'uuid', ?)`, wb, run)
 	if err != nil {
 		t.Fatal(err)

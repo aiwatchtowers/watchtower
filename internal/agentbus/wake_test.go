@@ -45,7 +45,7 @@ func (b *wakeBench) session(kind string, parent int64, target int64) int64 {
 	if target > 0 {
 		tg = target
 	}
-	res, err := b.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, parent_session_id, target_id)
+	res, err := b.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, parent_session_id, target_id)
 		VALUES (?, ?, 's', ?, ?, ?, ?)`, b.wb, kind, b.folder, conv, p, tg)
 	require.NoError(b.t, err)
 	id, _ := res.LastInsertId()
@@ -376,13 +376,13 @@ func TestWake_FinishedRunWithoutHooksIsNotWoken(t *testing.T) {
 }
 
 // Fix round 5, item 1: a Claude /clear, compact or fork moves the row's id
-// (SetTerminalClaudeSessionID) inside the same run; the run's mark stays,
+// (SwitchTerminalAgentSessionID) inside the same run; the run's mark stays,
 // so a StopFailure after the move does not read as a failed first launch.
 func TestWake_RunMovedToAnotherConversationIsWoken(t *testing.T) {
 	b := newWakeBench(t)
 	id := b.session("claude", 0, 0) // marked
 	const moved = "8c1e2f3a-4b5c-4d6e-8f70-0a1b2c3d4e5f"
-	ok, err := b.d.SetTerminalClaudeSessionID(id, b.wb, moved)
+	ok, err := b.d.SwitchTerminalAgentSessionID(id, b.wb, moved)
 	require.NoError(t, err)
 	require.True(t, ok, "the id move")
 	_, err = b.d.SetTerminalAgentState(id, b.wb, moved, "waiting", b.now.Add(-time.Hour), "",
@@ -455,15 +455,15 @@ func TestWake_StartFreshUndoRestoresTheRun(t *testing.T) {
 	require.NoError(t, b.d.QueryRow(`SELECT agent_turns FROM terminal_sessions WHERE id = ?`, id).Scan(&turns))
 
 	// Start fresh: a conversation no run has opened.
-	_, err := b.d.Exec(`UPDATE terminal_sessions SET claude_session_id = 'fresh-id', agent_transcript_path = NULL,
+	_, err := b.d.Exec(`UPDATE terminal_sessions SET agent_session_id = 'fresh-id', agent_transcript_path = NULL,
 		agent_turns = NULL WHERE id = ?`, id)
 	require.NoError(t, err)
 	require.Equal(t, WakeDecision{Reason: ReasonNotStarted}, b.decide(id, 0, nil))
 
 	// The undo puts the old id and agent_turns back; no transcript path, so
 	// only the run mark can say the row ran.
-	_, err = b.d.Exec(`UPDATE terminal_sessions SET claude_session_id = 'old-id', agent_turns = ?
-		WHERE id = ? AND claude_session_id IS 'fresh-id'`, turns, id)
+	_, err = b.d.Exec(`UPDATE terminal_sessions SET agent_session_id = 'old-id', agent_turns = ?
+		WHERE id = ? AND agent_session_id IS 'fresh-id'`, turns, id)
 	require.NoError(t, err)
 	assert.True(t, b.decide(id, 0, nil).OK, "the restored run mark is a run")
 }

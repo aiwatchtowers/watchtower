@@ -84,13 +84,15 @@ enum CodeQuestionSurface {
         return created.conversationID
     }
 
-    /// The conversation's pick; the default for a row that has none.
+    /// The conversation's pick; the default for a row that has none. A
+    /// stored provider no LLM row has is kept: its turn is refused as an
+    /// unknown provider, never run on the default (spec P1).
     static func modelChoice(conversationID: Int64, dbPool: DatabasePool) throws -> ModelChoice {
         guard let row = try dbPool.read({ try ChatConversationQueries.fetchByID($0, id: conversationID) }) else {
             throw ChatContextGoneError()
         }
-        guard let provider = row.provider.flatMap(AIProvider.init(rawValue:)) else { return defaultModelChoice() }
-        return ModelChoice(provider: provider, model: row.model ?? "")
+        guard let provider = row.provider, !provider.isEmpty else { return defaultModelChoice() }
+        return ModelChoice(provider: AIProvider(registryID: provider), model: row.model ?? "")
     }
 
     static func setModelChoice(_ choice: ModelChoice, conversationID: Int64, writes: ChatWrites) async throws {
@@ -138,9 +140,11 @@ enum CodeQuestionSurface {
         let runOptions = { @MainActor () -> ChatRunOptions in
             noteTurnStart(conversationID: conversationID, unread: AIModelCatalog.shared.unreadReason != nil)
             let choice = currentChoice()
-            return ChatRunOptions(provider: choice.provider.rawValue,
+            let provider = choice.provider.rawValue
+            return ChatRunOptions(provider: provider,
                                   model: choice.model.isEmpty ? nil : choice.model,
-                                  readFolder: capabilities(choice).readsFolder ? workbench.folderPath : nil)
+                                  readFolder: capabilities(choice).readsFolder ? workbench.folderPath : nil,
+                                  refusal: AIProvider(rawValue: provider) == nil ? AIProvider.unknownLabel(provider) : nil)
         }
         let proposedProvider = { @MainActor () -> String? in currentChoice().provider.rawValue }
         return ChatSurfaceSpec(

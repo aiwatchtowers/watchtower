@@ -1,0 +1,37 @@
+{
+  "allow all replaces rules": [
+    "/opt/acme/bin/copilot",
+    "--session-id",
+    "00000000-0000-4000-8000-000000000031",
+    "--additional-mcp-config",
+    "@/opt/acme/run/copilot-mcp-00000000-0000-4000-8000-000000000031.json",
+    "--model",
+    "example-model",
+    "--allow-all"
+  ],
+  "mcp model rules": [
+    "/opt/acme/bin/copilot",
+    "--session-id",
+    "00000000-0000-4000-8000-000000000031",
+    "--additional-mcp-config",
+    "@/opt/acme/run/copilot-mcp-00000000-0000-4000-8000-000000000031.json",
+    "--model",
+    "example-model",
+    "--allow-tool",
+    "shell(git:*)",
+    "--allow-tool",
+    "write",
+    "--deny-tool",
+    "shell(rm)"
+  ],
+  "new": [
+    "/opt/acme/bin/copilot",
+    "--session-id",
+    "00000000-0000-4000-8000-000000000031"
+  ],
+  "resume": [
+    "/opt/acme/bin/copilot",
+    "--resume",
+    "00000000-0000-4000-8000-000000000031"
+  ]
+}

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"watchtower/internal/agentkind"
 )
 
 // Watchman arming (00202, spec §2): which sessions and targets the owner
@@ -184,8 +186,10 @@ func (db *DB) ListWatchmanArming() ([]WatchmanArming, error) {
 }
 
 // armedSessionsFrom selects live (not finished, not being deleted) sessions
-// armed directly, or whose ticket sits in the subtree of an armed target.
-var armedSessionsFrom = armedSessionsOn(watchmanArmingTable)
+// armed directly, or whose ticket sits in the subtree of an armed target. A
+// session of a kind Watchman cannot take (agentkind.Descriptor.Unguarded) is
+// in neither. A function: the kinds register after this package's init.
+func armedSessionsFrom() string { return armedSessionsOn(watchmanArmingTable) }
 
 func armedSessionsOn(arming string) string {
 	return `
@@ -196,7 +200,7 @@ func armedSessionsOn(arming string) string {
 	)
 	SELECT ts.id, ts.project_id, ts.folder_path, p.folder_path, COALESCE(ts.target_id, 0) AS target_id, ts.kind
 	FROM terminal_sessions ts JOIN projects p ON p.id = ts.project_id
-	WHERE ts.finished_at IS NULL AND ts.` + NotDeletingSQL + ` AND ts.kind <> 'shell'
+	WHERE ts.finished_at IS NULL AND ts.` + NotDeletingSQL + ` AND ts.kind <> 'shell'` + agentkind.SQLGuarded("ts.kind") + `
 	  AND (EXISTS (SELECT 1 FROM ` + arming + ` a WHERE a.scope = 'session' AND a.ref_id = ts.id)
 	       OR ts.target_id IN (SELECT id FROM sub))`
 }
@@ -206,7 +210,7 @@ func armedSessionsOn(arming string) string {
 func (db *DB) WatchmanLiveSessions() ([]ArmedSession, error) {
 	rows, err := db.Query(`SELECT ts.id, ts.project_id, ts.folder_path, p.folder_path, COALESCE(ts.target_id, 0), ts.kind
 		FROM terminal_sessions ts JOIN projects p ON p.id = ts.project_id
-		WHERE ts.finished_at IS NULL AND ts.` + NotDeletingSQL + ` AND ts.kind <> 'shell' ORDER BY ts.id`)
+		WHERE ts.finished_at IS NULL AND ts.` + NotDeletingSQL + ` AND ts.kind <> 'shell'` + agentkind.SQLGuarded("ts.kind") + ` ORDER BY ts.id`)
 	if err != nil {
 		return nil, fmt.Errorf("listing live workbench sessions: %w", err)
 	}
@@ -238,7 +242,7 @@ func scanArmedSessions(rows *sql.Rows) ([]ArmedSession, error) {
 
 // WatchmanArmedSessions lists the live sessions the twin may decide for.
 func (db *DB) WatchmanArmedSessions() ([]ArmedSession, error) {
-	rows, err := db.Query(armedSessionsFrom + ` ORDER BY ts.id`)
+	rows, err := db.Query(armedSessionsFrom() + ` ORDER BY ts.id`)
 	if err != nil {
 		return nil, fmt.Errorf("listing watchman armed sessions: %w", err)
 	}
@@ -248,7 +252,7 @@ func (db *DB) WatchmanArmedSessions() ([]ArmedSession, error) {
 // WatchmanSessionArmed reports whether sessionID is one of the armed sessions.
 func (db *DB) WatchmanSessionArmed(sessionID int64) (bool, error) {
 	var n int
-	err := db.QueryRow(`SELECT COUNT(*) FROM (`+armedSessionsFrom+` AND ts.id = ?)`, sessionID).Scan(&n)
+	err := db.QueryRow(`SELECT COUNT(*) FROM (`+armedSessionsFrom()+` AND ts.id = ?)`, sessionID).Scan(&n)
 	if err != nil {
 		return false, fmt.Errorf("checking watchman arming of session %d: %w", sessionID, err)
 	}
@@ -259,7 +263,7 @@ func (db *DB) WatchmanSessionArmed(sessionID int64) (bool, error) {
 // (the guard hook's whole cost on an unarmed session); armed is false
 // otherwise.
 func (db *DB) WatchmanArmedSession(sessionID int64) (s ArmedSession, armed bool, err error) {
-	rows, err := db.Query(armedSessionsFrom+` AND ts.id = ?`, sessionID)
+	rows, err := db.Query(armedSessionsFrom()+` AND ts.id = ?`, sessionID)
 	if err != nil {
 		return ArmedSession{}, false, fmt.Errorf("reading watchman arming of session %d: %w", sessionID, err)
 	}
@@ -285,7 +289,7 @@ func (db *DB) WatchmanSessionsUnderArmedTargets() (map[int64]int64, error) {
 		FROM terminal_sessions ts
 		JOIN sub ON ts.target_id = sub.id
 		JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id = sub.root
-		WHERE ts.finished_at IS NULL AND ts.` + NotDeletingSQL + ` AND ts.kind <> 'shell'
+		WHERE ts.finished_at IS NULL AND ts.` + NotDeletingSQL + ` AND ts.kind <> 'shell'` + agentkind.SQLGuarded("ts.kind") + `
 		ORDER BY ts.id, a.armed_at, sub.root`)
 	if err != nil {
 		return nil, fmt.Errorf("listing sessions under armed targets: %w", err)
@@ -331,7 +335,7 @@ func WatchmanSessionArmings(ctx context.Context, q Querier) (map[int64]WatchmanS
 		)
 		SELECT armed.session, armed.target, armed.at, armed.by
 		FROM armed JOIN terminal_sessions ts ON ts.id = armed.session
-		WHERE ts.finished_at IS NULL AND ts.`+NotDeletingSQL+` AND ts.kind <> 'shell'
+		WHERE ts.finished_at IS NULL AND ts.`+NotDeletingSQL+` AND ts.kind <> 'shell'`+agentkind.SQLGuarded("ts.kind")+`
 		ORDER BY armed.session, armed.target <> 0, armed.at, armed.target`)
 	if err != nil {
 		return nil, fmt.Errorf("listing why sessions are armed: %w", err)

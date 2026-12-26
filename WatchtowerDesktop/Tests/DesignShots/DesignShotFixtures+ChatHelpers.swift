@@ -95,7 +95,7 @@ enum ChatHelperShotFixtures {
     private static func model(_ helpers: [ChatFeed.Helper], running: Bool, page: ChatHelperPage? = nil) throws -> ChatViewModel {
         let (pool, path) = try TestDatabase.createPool()
         poolPaths.append(path)
-        let vm = ChatViewModel(client: Client(page), dbPool: pool)
+        let vm = ChatViewModel(client: Client(page), dbPool: pool, provider: .claude)
         chats.append(vm)
         vm.select(conversationID: 7)
         vm.conversation.stop()

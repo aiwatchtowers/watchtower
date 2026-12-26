@@ -21,8 +21,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"watchtower/internal/claude"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/logredact"
 	"watchtower/internal/providers"
@@ -62,7 +62,7 @@ type cliUsage struct {
 
 // tokens is the envelope's usage as a block, the cache writes split by TTL.
 func (u cliUsage) tokens() llmusage.Tokens {
-	return llmusage.ClaudeTokens(u.InputTokens, u.CacheReadInputTokens, u.CacheCreationInputTokens,
+	return claude.Tokens(u.InputTokens, u.CacheReadInputTokens, u.CacheCreationInputTokens,
 		u.CacheCreation.FiveMin, u.CacheCreation.OneHour, u.OutputTokens)
 }
 
@@ -89,7 +89,7 @@ func (r resultUsage) tokens() llmusage.Tokens {
 // cliResponse is the JSON structure returned by `claude --output-format json`.
 type cliResponse struct {
 	Error      json.RawMessage `json:"error"`
-	limit      *providers.ClaudeRateLimitInfo
+	limit      *claude.RateLimitInfo
 	Type       string `json:"type"`
 	Subtype    string `json:"subtype"`
 	Result     string `json:"result"`
@@ -110,7 +110,7 @@ func parseCLIOutput(output []byte) (*cliResponse, error) {
 	if len(trimmed) > 0 && trimmed[0] == '{' {
 		var resp cliResponse
 		if err := json.Unmarshal(trimmed, &resp); err == nil {
-			resp.limit = providers.ClaudeResultLimit(output)
+			resp.limit = claude.ResultLimit(output)
 			return &resp, nil
 		}
 	}
@@ -123,7 +123,7 @@ func parseCLIOutput(output []byte) (*cliResponse, error) {
 		}
 		for i := len(events) - 1; i >= 0; i-- {
 			if events[i].Type == "result" {
-				events[i].limit = providers.ClaudeResultLimit(output)
+				events[i].limit = claude.ResultLimit(output)
 				return &events[i], nil
 			}
 		}
@@ -257,32 +257,19 @@ func (c *Client) SetChildEnv(env []string) { c.childEnv, c.childEnvSet = env, tr
 // SetMaxTurns passes --max-turns n to the CLI; 0 = no limit flag.
 func (c *Client) SetMaxTurns(n int) { c.maxTurns = n }
 
-// childEnviron is the child's environment: os.Environ() plus the rich PATH,
-// or, with SetChildEnv, exactly that env (any PATH entry dropped) plus the
-// rich PATH; a gated chat run (chatGated) also keeps its shell in the start
-// folder (claude.KeepStartFolderEnv), gets only the absolute PATH entries
-// (a relative one would run a file of a cd folder) and none of
-// claude.GatedChildEnvDrop (CDPATH, GREP_OPTIONS, MAGIC, POSIXLY_CORRECT),
-// so a leading `cd` and the programs after it run as the Bash gate read them,
-// and GIT_OPTIONAL_LOCKS=0 (git never refreshes .git/index).
+// childEnviron is the child's environment: this process's with the stored API
+// key, or, with SetChildEnv, exactly that env, with the rich PATH as its PATH
+// (claude.ChildEnv); a gated chat run (chatGated) gets the environment its
+// Bash gate reads commands by (claude.GatedChildEnv).
 func (c *Client) childEnviron() []string {
-	// The stored API key (`aoh llm set-key`) rides only the inherited
-	// environment; a replaced one (a probe, agent()'s allowlist) stays
-	// exactly as its caller built it.
-	base := append(os.Environ(), providers.ChildAPIKeyEnv("claude")...)
+	var base []string // nil: this process's
 	if c.childEnvSet {
-		base = make([]string, 0, len(c.childEnv)+2)
-		for _, e := range c.childEnv {
-			if !strings.HasPrefix(e, "PATH=") {
-				base = append(base, e)
-			}
-		}
+		base = append([]string{}, c.childEnv...)
 	}
 	if c.chatGated() {
-		return append(claude.WithoutEnv(base, slices.Concat(claude.GatedChildEnvDrop, []string{"GIT_OPTIONAL_LOCKS"})),
-			"PATH="+claude.AbsolutePATH(claude.RichPATH()), claude.KeepStartFolderEnv, claude.GitNoOptionalLocksEnv)
+		return claude.GatedChildEnv(base, nil, nil)
 	}
-	return append(base, "PATH="+claude.RichPATH())
+	return claude.ChildEnv(base)
 }
 
 // GroupKillGrace is how long a CLI child (ConfigureChild, e.g. an
@@ -1173,7 +1160,7 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 		// is empty in this case; see internal/digest/generator.go's
 		// errorEnvelopeMessage for the same pattern on the batch path).
 
-		var limits providers.ClaudeLimitTracker
+		var limits claude.LimitTracker
 		chatEvents := newChatEventState()
 		for {
 			line, readErr := lines.Next()
@@ -1278,7 +1265,7 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 		// its own message is always more actionable than a bare exit code or
 		// empty stderr, so it takes priority over classifyError below.
 		if lastResult != nil && lastResult.IsError {
-			fail(providers.ContextFailure("claude", ctx, providers.ClaudeResultFailure(lastResult.Type, lastResult.Subtype, lastResult.IsError, lastResult.Error, lastResult.Result, lastResult.limit, withCause(logredact.Errorf("claude returned error (subtype=%s): %s", lastResult.Subtype, envelopeMessage(lastResult.Result)), waitErr))))
+			fail(providers.ContextFailure("claude", ctx, claude.ResultFailure(lastResult.Type, lastResult.Subtype, lastResult.IsError, lastResult.Error, lastResult.Result, lastResult.limit, withCause(logredact.Errorf("claude returned error (subtype=%s): %s", lastResult.Subtype, envelopeMessage(lastResult.Result)), waitErr))))
 			return
 		}
 
@@ -1386,7 +1373,7 @@ func (c *Client) QuerySync(ctx context.Context, systemPrompt, userMessage, _ str
 		if errors.As(err, &exitErr) {
 			if resp, perr := parseCLIOutput(output); perr == nil && resp.IsError {
 				envelope = &resp.resultUsage
-				return "", nil, providers.ClaudeResultFailure(resp.Type, resp.Subtype, resp.IsError, resp.Error, resp.Result, resp.limit, withCause(logredact.Errorf("claude CLI failed (exit %d, subtype=%s): %s",
+				return "", nil, claude.ResultFailure(resp.Type, resp.Subtype, resp.IsError, resp.Error, resp.Result, resp.limit, withCause(logredact.Errorf("claude CLI failed (exit %d, subtype=%s): %s",
 					exitErr.ExitCode(), resp.Subtype, envelopeMessage(resp.Result)), exitErr))
 			}
 		}
@@ -1408,7 +1395,7 @@ func (c *Client) QuerySync(ctx context.Context, systemPrompt, userMessage, _ str
 	envelope = &resp.resultUsage
 
 	if resp.IsError {
-		return "", nil, providers.ClaudeResultFailure(resp.Type, resp.Subtype, resp.IsError, resp.Error, resp.Result, resp.limit, logredact.Errorf("claude returned error (subtype=%s): %s", resp.Subtype, envelopeMessage(resp.Result)))
+		return "", nil, claude.ResultFailure(resp.Type, resp.Subtype, resp.IsError, resp.Error, resp.Result, resp.limit, logredact.Errorf("claude returned error (subtype=%s): %s", resp.Subtype, envelopeMessage(resp.Result)))
 	}
 
 	usage := &Usage{Tokens: resp.tokens()}
@@ -1419,7 +1406,7 @@ func (c *Client) QuerySync(ctx context.Context, systemPrompt, userMessage, _ str
 // streamEvent represents a JSON event from Claude Code CLI stream-json output.
 type streamEvent struct {
 	Error     json.RawMessage `json:"error"`
-	limit     *providers.ClaudeRateLimitInfo
+	limit     *claude.RateLimitInfo
 	Type      string         `json:"type"`
 	Subtype   string         `json:"subtype"`
 	SessionID string         `json:"session_id"`

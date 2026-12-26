@@ -16,9 +16,11 @@ import (
 	"watchtower/internal/agentkind"
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/chat"
+	"watchtower/internal/chatdir"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness"
 	"watchtower/internal/prompts"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/terminal"
@@ -68,9 +70,21 @@ func defaultTerminalCodexHome() string {
 	return filepath.Join(home, ".codex")
 }
 
-// terminalAgentHomes resolves each agent's home dir, through the test seams.
-func terminalAgentHomes() sessionagent.Homes {
-	return sessionagent.Homes{Claude: terminalClaudeDir, Codex: terminalCodexHome}
+// agentSeamsEnv is the harness Env over cfg with each module's home and
+// binary read through this package's test seams (terminalClaudeDir,
+// claudeFindBinary, terminalCodexHome, codexFindBinary), at call time so a
+// test's swap holds.
+func agentSeamsEnv(cfg *config.Config) harness.Env {
+	return harness.Env{Config: cfg, Overrides: map[harness.ID]harness.Override{
+		harness.ID(agentkind.Claude): {
+			Home:   func() string { return terminalClaudeDir() },
+			Binary: func() (string, error) { return claudeFindBinary(), nil },
+		},
+		harness.ID(agentkind.Codex): {
+			Home:   func() string { return terminalCodexHome() },
+			Binary: func() (string, error) { return codexFindBinary() },
+		},
+	}}
 }
 
 const terminalTitleOwnerChars = 2000
@@ -85,7 +99,7 @@ var terminalCmd = &cobra.Command{
 var terminalTitleCmd = &cobra.Command{
 	Use:   "title <session-id>",
 	Short: "Name an embedded coding-agent session from the owner's first messages",
-	Long: `Generates a short name for a Claude Code or Codex terminal session from the
+	Long: `Generates a short name for a coding agent's terminal session from the
 owner's first messages in its transcript and stores it with title_source='ai'.
 A shell session, an owner-chosen title or an earlier AI title is left alone,
 and a session with no owner message yet (or a transcript in a format this
@@ -124,11 +138,11 @@ func runTerminalTitle(cmd *cobra.Command, args []string) error {
 	}
 	enc := json.NewEncoder(cmd.OutOrStdout())
 	kind, isAgent := agentkind.Parse(sess.Kind)
-	if !isAgent || sess.TitleSource != "auto" || !sess.ClaudeSessionID.Valid {
+	if !isAgent || sess.TitleSource != "auto" || !sess.AgentSessionID.Valid {
 		return enc.Encode(terminalTitleResult{Title: sess.Title, Written: false})
 	}
 
-	owner, err := terminalOwnerText(cmd, kind, sess.ClaudeSessionID.String, sess.TranscriptPath.String)
+	owner, err := terminalOwnerText(cmd, database, kind, sess)
 	if err != nil {
 		return err
 	}
@@ -160,7 +174,9 @@ func openTerminalTitleDB() (*config.Config, *db.DB, error) {
 	if flagWorkspace != "" {
 		cfg.ActiveWorkspace = flagWorkspace
 	}
-	applyProviderOverride(cfg)
+	if err := applyProviderOverride(cfg); err != nil {
+		return nil, nil, err
+	}
 	if err := cfg.ValidateWorkspace(); err != nil {
 		return nil, nil, err
 	}
@@ -253,8 +269,8 @@ const terminalTitleMaxWords = 8
 // transcript. A transcript the agent has not written yet, or one in a format
 // the reader does not parse (a compressed Codex rollout), reads as empty: no
 // title change.
-func terminalOwnerText(cmd *cobra.Command, kind agentkind.Kind, sessionID, storedPath string) (string, error) {
-	owner, err := readTerminalOwnerText(kind, sessionID, storedPath)
+func terminalOwnerText(cmd *cobra.Command, database *db.DB, kind agentkind.Kind, sess *db.TerminalSession) (string, error) {
+	owner, err := readTerminalOwnerText(database, kind, sess)
 	switch {
 	case errors.Is(err, terminal.ErrNoTranscript):
 		return "", nil
@@ -265,11 +281,18 @@ func terminalOwnerText(cmd *cobra.Command, kind agentkind.Kind, sessionID, store
 	return owner, err
 }
 
-func readTerminalOwnerText(kind agentkind.Kind, sessionID, storedPath string) (string, error) {
+func readTerminalOwnerText(database *db.DB, kind agentkind.Kind, sess *db.TerminalSession) (string, error) {
 	a, ok := sessionagent.For(kind)
 	if !ok {
 		return "", fmt.Errorf("not an agent kind: %q", kind)
 	}
-	row := sessionagent.Row{SessionID: sessionID, TranscriptPath: storedPath, Home: a.Home(terminalAgentHomes())}
+	file, err := chatdir.DatabaseFile(database)
+	if err != nil {
+		return "", err
+	}
+	sessionID := sess.AgentSessionID.String
+	row := sessionagent.Row{SessionID: sessionID, TranscriptPath: sess.TranscriptPath.String,
+		Home: a.Home(sessionEnv(agentSeamsEnv(nil), database, sessionID)), Dir: harness.SessionDir(file, sess.ID),
+		Briefed: sess.ParentSessionID.Valid || sess.AutomationRunID.Valid}
 	return a.Transcript(row).OwnerText(terminalTitleOwnerChars)
 }

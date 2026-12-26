@@ -730,7 +730,10 @@ func applyModelPick(ctx context.Context, cfg *config.Config, database *db.DB) er
 				aiFlagConversation, providerClass(pick.Dropped))
 		case pick.Provider != "":
 			flagProvider, aiFlagModel = pick.Provider, pick.Model
-			applyProviderOverride(cfg)
+			if err := applyProviderOverride(cfg); err != nil {
+				// The stored value is not echoed (providerClass).
+				return fmt.Errorf("--compose: the chat's model pick names no known provider (%s)", providerClass(pick.Provider))
+			}
 		}
 	}
 	if aiFlagTools == "chat" && !providers.RunsChild(providers.ByID(cfg.AI.Provider).ID) {

@@ -34,7 +34,7 @@ type fakeWatchStore struct {
 	row     db.CodexWatchRow
 	gone    bool
 	issues  []string
-	turns   []sessionfeed.CodexTurn
+	turns   []sessionfeed.Turn
 	reads   int
 	closed  bool
 	rowErrs int
@@ -42,6 +42,9 @@ type fakeWatchStore struct {
 	recordErrs int
 	// issueErrs is how many SetIssue calls fail before one lands.
 	issueErrs int
+	// onSetIssue runs at each SetIssue call, before its guards: a writer
+	// racing the not-watched mark.
+	onSetIssue func()
 	// written is closed by the next write or Close; nil until a waiter
 	// asks for it.
 	written chan struct{}
@@ -86,7 +89,7 @@ func (s *fakeWatchStore) Row(int64) (db.CodexWatchRow, error) {
 	return s.row, nil
 }
 
-func (s *fakeWatchStore) RecordTurn(_ db.CodexWatchRow, turn sessionfeed.CodexTurn) error {
+func (s *fakeWatchStore) RecordTurn(_ db.CodexWatchRow, turn sessionfeed.Turn) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.recordErrs > 0 {
@@ -107,6 +110,9 @@ func (s *fakeWatchStore) SetIssue(seen db.CodexWatchRow, issue string, _ time.Ti
 	if s.issueErrs > 0 {
 		s.issueErrs--
 		return false, fmt.Errorf("database is locked")
+	}
+	if s.onSetIssue != nil {
+		s.onSetIssue()
 	}
 	moved := seen.SessionID != s.row.SessionID || seen.TranscriptPath != s.row.TranscriptPath || !seen.StateAt.Equal(s.row.StateAt)
 	if s.row.State != "working" || s.row.Failed || s.row.Finished || s.row.WatchIssue == issue || moved {
@@ -132,10 +138,10 @@ func (s *fakeWatchStore) set(f func(r *db.CodexWatchRow)) {
 	f(&s.row)
 }
 
-func (s *fakeWatchStore) snapshot() (issues []string, turns []sessionfeed.CodexTurn) {
+func (s *fakeWatchStore) snapshot() (issues []string, turns []sessionfeed.Turn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]string(nil), s.issues...), append([]sessionfeed.CodexTurn(nil), s.turns...)
+	return append([]string(nil), s.issues...), append([]sessionfeed.Turn(nil), s.turns...)
 }
 
 // watchFixture is one watch over a working codex row whose rollout is path
@@ -162,7 +168,7 @@ func newWatchFixture(t *testing.T) *watchFixture {
 	})
 	f.w.locate = func(home, sid, stored string) (string, bool) {
 		f.locates++
-		return sessionfeed.LocateCodex(home, sid, stored)
+		return testPuller(t).Locate(home, sid, stored)
 	}
 	return f
 }
@@ -386,9 +392,9 @@ func TestCodexWatch_StopsAtFinishedDeletedOrNotWorking(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := newWatchFixture(t)
 			reads := 0
-			f.w.read = func(p string) (sessionfeed.CodexTurn, error) {
+			f.w.read = func(p string) (sessionfeed.Turn, error) {
 				reads++
-				return sessionfeed.CodexLastTurn(p)
+				return testPuller(t).LastTurn(p)
 			}
 			c.change(f.store)
 			var done bool

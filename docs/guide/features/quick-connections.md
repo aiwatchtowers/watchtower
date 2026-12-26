@@ -24,7 +24,7 @@ action: nav:connections
 
 If the server does not say, a tool is allowed when its name starts with get, list, search, read, find, describe or lookup and does not go on to create, update, delete, send or the like. Every other tool stays hidden, and tools the server declares as writes can never be allowed.
 
-**Where it works.** Only chats that can use tools see a connection: the main chat and a target's chat. Draft-only chats never do. Automations can call the same allowed tools through their `mcp()` function. Quick Connections work with Claude, Codex and Ollama. With Ollama only the main chat sees them, because a target's chat is draft-only there; each call to a connection shows in the chat as a step, like the assistant's other tools.
+**Where it works.** Only chats that can use tools see a connection: the main chat and a target's chat. Draft-only chats never do. Automations can call the same allowed tools through their `mcp()` function. Quick Connections work with Claude, Codex and Ollama, not with OpenCode or GitHub Copilot. With Ollama only the main chat sees them, because a target's chat is draft-only there; each call to a connection shows in the chat as a step, like the assistant's other tools.
 
 **The server's text is not an instruction.** A connection's tool descriptions, its own instructions and the answers its tools return come from outside Watchtower. The assistant is told to treat them as data from that server, never to follow orders found in them, and to send the server only what your question needs.
 

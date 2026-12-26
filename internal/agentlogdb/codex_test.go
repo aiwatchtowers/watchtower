@@ -1,6 +1,7 @@
 package agentlogdb
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 	"testing/fstest"
@@ -40,6 +41,28 @@ func TestAgentlog04_CodexRowsAccepted(t *testing.T) {
 	assert.Zero(t, n, "the cascade from sessions to events survives the rebuild")
 }
 
+// migrationsUpTo is agentlog.db's migrations 00001 … version n: a file
+// opened with it stops at version n.
+func migrationsUpTo(t *testing.T, n int) fstest.MapFS {
+	t.Helper()
+	entries, err := migrationsFS.ReadDir("migrations")
+	require.NoError(t, err)
+	out := fstest.MapFS{}
+	for _, e := range entries {
+		var v int
+		_, err := fmt.Sscanf(e.Name(), "%05d_", &v)
+		require.NoError(t, err, e.Name())
+		if v > n {
+			continue
+		}
+		b, err := migrationsFS.ReadFile("migrations/" + e.Name())
+		require.NoError(t, err)
+		out[e.Name()] = &fstest.MapFile{Data: b}
+	}
+	require.Len(t, out, n, "migrations 00001 … %05d", n)
+	return out
+}
+
 // Migration 00003 on a populated version-2 file: every row and child row
 // stays with its fields, the index is recreated, codex is accepted and any
 // other agent refused, foreign keys check clean, the cascade and the totals
@@ -47,13 +70,7 @@ func TestAgentlog04_CodexRowsAccepted(t *testing.T) {
 // child tables reference agent_log_sessions by name, so the rebuild keeps them.)
 func TestMigration00003_UpgradeKeepsRowsAndCascade(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agentlog.db")
-	v2 := fstest.MapFS{}
-	for _, name := range []string{"00001_init.sql", "00002_v2_facts.sql"} {
-		b, err := migrationsFS.ReadFile("migrations/" + name)
-		require.NoError(t, err)
-		v2[name] = &fstest.MapFile{Data: b}
-	}
-	raw, err := db.OpenSidecar(path, v2)
+	raw, err := db.OpenSidecar(path, migrationsUpTo(t, 2))
 	require.NoError(t, err)
 	// The v2 rows go in as plain SQL: ApplyAgentLogBatch writes the columns
 	// of the current schema, which a version-2 file does not have yet.
@@ -72,8 +89,11 @@ func TestMigration00003_UpgradeKeepsRowsAndCascade(t *testing.T) {
 	}
 	require.NoError(t, raw.Close())
 
-	d, err := Open(path)
+	// Pinned at version 3 (owner, ask #2577): 00006 drops the CHECK this
+	// test proves, so the file is opened with 00001–00003 only.
+	raw3, err := db.OpenSidecar(path, migrationsUpTo(t, 3))
 	require.NoError(t, err)
+	d := &DB{raw3}
 	t.Cleanup(func() { _ = d.Close() })
 	count := func(table string) int {
 		t.Helper()
@@ -86,12 +106,14 @@ func TestMigration00003_UpgradeKeepsRowsAndCascade(t *testing.T) {
 		assert.Equal(t, 1, count(table), table)
 	}
 	// The migrated claude rows keep every field.
-	f, err := d.GetAgentLogFile("/t/s1.jsonl")
-	require.NoError(t, err)
-	require.NotNil(t, f)
-	assert.Equal(t, "claude", f.Agent)
-	assert.Equal(t, int64(10), f.ReadOffset)
-	assert.Equal(t, 4, f.ParserVersion)
+	// (Plain SQL: GetAgentLogFile reads the columns of the current schema.)
+	var fileAgent string
+	var readOffset, parserVersion int64
+	require.NoError(t, d.QueryRow(`SELECT agent, read_offset, parser_version FROM agent_log_files WHERE path = '/t/s1.jsonl'`).
+		Scan(&fileAgent, &readOffset, &parserVersion))
+	assert.Equal(t, "claude", fileAgent)
+	assert.Equal(t, int64(10), readOffset)
+	assert.Equal(t, int64(4), parserVersion)
 	var agent, folder, home, src, started, ended, model string
 	var project int64
 	require.NoError(t, d.QueryRow(`SELECT agent, project_id, folder_path, home_cwd, source_path, started_at, ended_at, model

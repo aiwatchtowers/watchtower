@@ -563,7 +563,7 @@ func sessionClosedDB(t *testing.T) *db.DB {
 	d := db.OpenTestDB(t)
 	for _, q := range []string{
 		`INSERT INTO projects(id, name, folder_path) VALUES (1, 'acme', '/tmp/acme')`,
-		`INSERT INTO terminal_sessions(id, project_id, kind, title, folder_path, claude_session_id) VALUES (7, 1, 'claude', 't', '/tmp/acme', 'sid-7')`,
+		`INSERT INTO terminal_sessions(id, project_id, kind, title, folder_path, agent_session_id) VALUES (7, 1, 'claude', 't', '/tmp/acme', 'sid-7')`,
 	} {
 		if _, err := d.Exec(q); err != nil {
 			t.Fatal(err)

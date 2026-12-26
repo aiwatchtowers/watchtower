@@ -66,7 +66,7 @@ func TestJournalSource_UnreviewedItemIsNot(t *testing.T) {
 func TestJournalSource_StallItemIsNot(t *testing.T) {
 	d := openSourceDB(t)
 	at := srcT0.Add(time.Hour)
-	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (1, 'claude', 'New session', '/tmp/acme', 'uuid')`)
 	require.NoError(t, err)
 	session, _ := res.LastInsertId()

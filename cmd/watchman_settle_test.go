@@ -29,7 +29,7 @@ func TestWatchmanTwinSettlesDeliveriesAtStart(t *testing.T) {
 		id, _ := res.LastInsertId()
 		return id
 	}
-	session := exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	session := exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'claude', 'Ship it', '/tmp/acme', '00000000-0000-4000-8000-000000000001')`, wb)
 	ask := func(status string) int64 {
 		return exec(`INSERT INTO owner_asks (project_id, session_id, kind, title, payload, status, answer, answered_at)

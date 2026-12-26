@@ -3,6 +3,8 @@ package db
 import (
 	"database/sql"
 	"fmt"
+
+	"watchtower/internal/agentkind"
 )
 
 // WatchmanSourceCounts is what the learning estimate reads from the
@@ -29,7 +31,7 @@ func (db *DB) WatchmanCounts(workbenchID int64) (WatchmanSourceCounts, error) {
 		{`SELECT COUNT(*) FROM (` + wmPermissionSQL + `)`, []any{wb}, nil},
 		{`SELECT COUNT(*) FROM watchman_items WHERE workbench_id = ? AND feedback IN ('ok','corrected')`, []any{wb}, nil}, // the journal source
 		{`SELECT COUNT(*) FROM (` + wmAsksSQL + `)`, []any{wb}, &c.Asks},
-		{`SELECT COUNT(*) FROM terminal_sessions WHERE project_id = ? AND kind IN ('claude','codex') AND ` + NotDeletingSQL, []any{wb}, &c.Sessions},
+		{`SELECT COUNT(*) FROM terminal_sessions WHERE project_id = ? AND kind IN ` + agentkind.SQLKinds() + ` AND ` + NotDeletingSQL, []any{wb}, &c.Sessions},
 	} {
 		var n int
 		if err := db.QueryRow(q.sql, q.args...).Scan(&n); err != nil {

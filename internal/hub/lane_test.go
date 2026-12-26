@@ -27,7 +27,7 @@ func laneRig(t *testing.T) (*db.DB, *stateLane, func() [][]int64) {
 	exec(`INSERT INTO projects(id, name, folder_path) VALUES (1, 'acme', '/tmp/acme')`)
 	for i := 1; i <= laneSessions; i++ {
 		id := strconv.Itoa(i)
-		exec(`INSERT INTO terminal_sessions(id, project_id, kind, title, folder_path, claude_session_id, agent_state, agent_state_at)
+		exec(`INSERT INTO terminal_sessions(id, project_id, kind, title, folder_path, agent_session_id, agent_state, agent_state_at)
 VALUES (` + id + `, 1, 'claude', 't', '/tmp/acme', 'sid-` + id + `', 'working', '2026-12-13T10:00:00.000Z')`)
 	}
 	var calls [][]int64

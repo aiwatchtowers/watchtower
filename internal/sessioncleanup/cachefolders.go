@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 )
 
 // Cache folders of a workbench (#2987, spec §3.2): the kinds of
@@ -287,7 +288,7 @@ func protectedName(name string) bool {
 	case ".git", ".superpowers", ".watchtower", ".claude", ".codex":
 		return true
 	}
-	return strings.HasPrefix(name, ".env")
+	return strings.HasPrefix(name, ".env") || harness.IsSettingsDir(name)
 }
 
 // CleanCacheFolderPath is raw as an added cache folder: a path from the

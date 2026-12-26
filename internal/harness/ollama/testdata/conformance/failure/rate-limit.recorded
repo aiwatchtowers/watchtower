@@ -1,0 +1,5 @@
+HTTP/1.1 429 Too Many Requests
+Content-Type: application/json
+Content-Length: 104
+
+{"error":{"message":"OWNER-VISIBLE: rate limit exceeded","type":"rate_limit_exceeded"},"synthetic":true}

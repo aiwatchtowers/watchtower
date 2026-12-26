@@ -498,6 +498,14 @@ struct MotionPage: View {
                             .animation(Motion.toggle, value: toggled)
                     }
                 }
+                Sample("PulsingSymbol: work goes on (still under Reduce Motion)",
+                       usage: "PulsingSymbol(\"circle.fill\", font: .system(size: IconSize.stateDot), color: .purple, isActive: true)") {
+                    HStack(spacing: Spacing.medium) {
+                        PulsingSymbol("circle.fill", font: .system(size: IconSize.stateDot), color: .purple, isActive: true)
+                        PulsingSymbol("hammer", font: .caption, color: .secondary, isActive: true)
+                        PulsingSymbol("circle.fill", font: .system(size: IconSize.stateDot), color: .green, isActive: false)
+                    }
+                }
                 Sample("panel: a side panel sliding in and out", usage: ".animation(Motion.panel, value: isPanelShown)") {
                     VStack(alignment: .leading, spacing: Spacing.regular) {
                         Button(panelShown ? "Hide panel" : "Show panel") { panelShown.toggle() }.buttonStyle(.kitSecondary)

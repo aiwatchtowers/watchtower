@@ -17,6 +17,7 @@ import (
 	"watchtower/internal/devpack"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionhost/sessionhosttest"
+	"watchtower/internal/sessionstart"
 	"watchtower/internal/workbenchfolders"
 )
 
@@ -360,4 +361,39 @@ func TestWorkbenchSessionStartRefusalJSON(t *testing.T) {
 	var n int
 	require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM terminal_sessions`).Scan(&n))
 	assert.Zero(t, n)
+}
+
+// A session Watchman is armed on is Watchman: a start it asks for of an
+// agent nothing guards is refused, the agent named, no row written. The
+// same start from an unarmed session is not refused for it.
+func TestWorkbenchSessionStartFromAWatchmanSessionRefusesAnUnguardedAgent(t *testing.T) {
+	database := writeActionsConfig(t)
+	wb, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	sessionHostForTest(t)
+	spawnedFinishes(t)
+	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
+		VALUES (?, 'claude', 'acme', ?, 'sid-caller')`, wb, t.TempDir())
+	require.NoError(t, err)
+	caller, err := res.LastInsertId()
+	require.NoError(t, err)
+	_, err = database.Exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('session', ?, '2026-12-01T10:00:00Z', 'cli')`, caller)
+	require.NoError(t, err)
+	t.Setenv(terminalSessionEnv, strconv.FormatInt(caller, 10))
+
+	out, err := runSession(t, "start", "--workbench", strconv.FormatInt(wb, 10), "--agent", "opencode", "--json")
+	var ec *exitCodeError
+	require.ErrorAs(t, err, &ec, out)
+	var m map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &m), out)
+	assert.Equal(t, sessionstart.CodeAgentUnguarded, m["error_code"])
+	assert.Contains(t, m["error"], "Watchman can't start sessions of OpenCode: nothing checks OpenCode's tool calls")
+	var n int
+	require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM terminal_sessions`).Scan(&n))
+	assert.Equal(t, 1, n, "only the caller's row")
+
+	_, err = database.Exec(`DELETE FROM watchman_arming`)
+	require.NoError(t, err)
+	out, err = runSession(t, "start", "--workbench", strconv.FormatInt(wb, 10), "--agent", "opencode", "--json")
+	assert.NotContains(t, out, sessionstart.CodeAgentUnguarded, err)
 }

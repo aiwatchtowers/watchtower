@@ -7,20 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"os/signal"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
-	"watchtower/internal/agentkind"
 	"watchtower/internal/askanswer"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/watchman"
 )
@@ -50,9 +47,12 @@ const (
 	permissionMacDenyOutput = `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied by the owner at the Mac."}}}`
 	// permissionDeniedByWatchman is the agent's text for a twin's deny (spec
 	// 2026-11-16-watchman-design, verbatim).
+	// It is for a deny that waits for the owner; permissionSentBackPrefix opens
+	// the one of a request sent back to the agent.
 	permissionDeniedByWatchman   = "Watchman (the owner's twin) denied this — the owner decides it in the morning; continue with other work"
 	permissionWatchmanDenyOutput = `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"` +
 		permissionDeniedByWatchman + `"}}}`
+	permissionSentBackPrefix = "Denied. The owner was not asked, so do not wait for an answer. "
 )
 
 // permissionDecidedByMac is the `decided_by` the Desktop's Workchat writes.
@@ -77,10 +77,9 @@ var workbenchPermissionWaitCmd = &cobra.Command{
 	Args:               cobra.ArbitraryArgs,
 	FParseErrWhitelist: cobra.FParseErrWhitelist{UnknownFlags: true},
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, os.Interrupt)
-		defer stop()
-		runPermissionWaitHook(ctx, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(),
-			workbenchPermissionWaitFlagWorkbench)
+		// The handler holds the signal context (hookHandlers).
+		runLegacyHook(cmd, "permission-wait", "", workbenchPermissionWaitFlagWorkbench,
+			harness.HookPermissionWait, "permission wait skipped")
 		return nil
 	},
 }
@@ -94,7 +93,7 @@ func init() {
 // decision and nothing else; every failure is one stderr line and no
 // decision, so the prompt stays on the Mac. Without the terminal env var the
 // session is not a Desktop row: stdin is not even read.
-func runPermissionWaitHook(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, rawWorkbenchID string) {
+func runPermissionWaitHook(ctx context.Context, h harness.Harness, stdin io.Reader, stdout, stderr io.Writer, rawWorkbenchID string) {
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(stderr, "watchtower: permission request not recorded: panic: %v\n", r)
@@ -106,7 +105,7 @@ func runPermissionWaitHook(ctx context.Context, stdin io.Reader, stdout, stderr 
 	}
 	if err == nil {
 		var decision string
-		decision, err = waitPermissionDecision(ctx, stdin, stderr, rowID, rawWorkbenchID)
+		decision, err = waitPermissionDecision(ctx, h, stdin, stderr, rowID, rawWorkbenchID)
 		if decision != "" {
 			fmt.Fprint(stdout, decision)
 		}
@@ -118,14 +117,14 @@ func runPermissionWaitHook(ctx context.Context, stdin io.Reader, stdout, stderr 
 
 // waitPermissionDecision records the request (spec §4.2 step 2) and waits
 // for its answer (step 3): the decision to print, or "" for none.
-func waitPermissionDecision(ctx context.Context, stdin io.Reader, stderr io.Writer, rowID int64, rawWorkbenchID string) (string, error) {
+func waitPermissionDecision(ctx context.Context, h harness.Harness, stdin io.Reader, stderr io.Writer, rowID int64, rawWorkbenchID string) (string, error) {
 	workbenchID, err := strconv.ParseInt(strings.TrimSpace(rawWorkbenchID), 10, 64)
 	if err != nil || workbenchID <= 0 {
 		return "", fmt.Errorf("invalid --workbench %q", briefClip(rawWorkbenchID, 40))
 	}
 	at := hookNow().Truncate(time.Millisecond) // the stored precision
 	readCtx, cancel := context.WithTimeout(ctx, sessionStateInputWait)
-	in, err := readHookEvent(readCtx, stdin, sessionStateStdinLimit, agentkind.Claude)
+	in, err := readHookEvent(readCtx, stdin, sessionStateStdinLimit, h)
 	cancel()
 	if errors.Is(err, io.EOF) {
 		return "", nil // a manual run with stdin closed
@@ -265,7 +264,7 @@ func checkPermissionRequest(stderr io.Writer, database *db.DB, id, workbenchID i
 		case req.DecidedBy.Valid && req.DecidedBy.String == permissionDecidedByMac:
 			return permissionMacDenyOutput, true, nil
 		case req.DecidedBy.Valid && req.DecidedBy.String == askanswer.ByWatchman:
-			return permissionWatchmanDenyOutput, true, nil
+			return watchmanDenyOutput(stderr, database, id), true, nil
 		}
 		return permissionDenyOutput, true, nil
 	case db.PermissionPending:
@@ -304,6 +303,26 @@ func checkPermissionRequest(stderr io.Writer, database *db.DB, id, workbenchID i
 		}
 	}
 	return "", true, err
+}
+
+// watchmanDenyOutput is the decision printed for request id that Watchman
+// denied (PROJ-21): of a request sent back to the agent, what to do instead;
+// else, and when that cannot be read, that the owner decides. The item's
+// outcome is written in the deny's own transaction, so it is there to read.
+func watchmanDenyOutput(stderr io.Writer, database *db.DB, id int64) string {
+	it, err := database.WatchmanItemByRef("permission", id, "permission")
+	if err != nil {
+		fmt.Fprintf(stderr, "watchtower: reading why Watchman denied permission request %d: %s\n", id, hookErrorText(err))
+		return permissionWatchmanDenyOutput
+	}
+	if it == nil || !db.WatchmanSentBack(*it) || it.Rationale == "" {
+		return permissionWatchmanDenyOutput
+	}
+	message, err := json.Marshal(permissionSentBackPrefix + it.Rationale)
+	if err != nil {
+		return permissionWatchmanDenyOutput
+	}
+	return `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":` + string(message) + `}}}`
 }
 
 // beforePermissionClose runs just before checkPermissionRequest closes a

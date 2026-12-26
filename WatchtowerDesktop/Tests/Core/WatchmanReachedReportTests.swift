@@ -25,7 +25,7 @@ final class WatchmanReachedReportTests: XCTestCase {
     private func session(_ db: Database, target: Int64) throws -> Int64 {
         let id = try TerminalSessionQueries.create(db, .init(
             projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
-            claudeSessionID: UUID().uuidString.lowercased())).id
+            agentSessionID: UUID().uuidString.lowercased())).id
         try TestDatabase.setSessionTarget(db, session: id, target: target)
         return id
     }

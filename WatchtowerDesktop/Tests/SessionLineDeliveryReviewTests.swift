@@ -38,7 +38,7 @@ final class SessionLineDeliveryReviewTests: XCTestCase {
             let project = try TestDatabase.insertWorkbench(db, folder: acme)
             return try TerminalSessionQueries.create(db, .init(
                 projectID: project, kind: .claude, title: "s", folderPath: acme,
-                claudeSessionID: UUID().uuidString.lowercased()
+                agentSessionID: UUID().uuidString.lowercased()
             ))
         }
         center.start(session, fresh: true)

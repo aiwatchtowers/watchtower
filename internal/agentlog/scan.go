@@ -20,6 +20,7 @@ import (
 	"watchtower/internal/agentkind"
 	"watchtower/internal/agentlogdb"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
 )
 
@@ -33,6 +34,14 @@ type Options struct {
 	Sessions func(sessionagent.Kind) (sessionagent.Adapter, bool)
 	Budget   time.Duration // 0 = unbounded
 	Now      func() time.Time
+	// Env finds the CLI of a module whose conversations are pulled
+	// (AnalyticsPuller) and names the homes of the agents whose modules read
+	// their own session logs (SessionLogs); its zero value looks where a
+	// launch does.
+	Env harness.Env
+	// LiveRows is the terminal session rows whose program runs now. Without
+	// it, or when it fails, a row that was working is taken to work still.
+	LiveRows func(context.Context) (map[int64]bool, error)
 }
 
 // Result reports what one Scan did.
@@ -47,7 +56,7 @@ type Result struct {
 	Repriced       int            `json:"repriced"`
 	Adopted        int64          `json:"adopted"`
 	Incomplete     bool           `json:"incomplete"`
-	FailedFiles    int            `json:"failed_files"` // files whose read or store failed; retried next scan
+	FailedFiles    int            `json:"failed_files"` // files and pulled conversations whose read or store failed; retried next scan
 	FirstFailure   error          `json:"-"`            // the first of those failures, for the daemon log
 	// CodexRolloutsMissing counts the workbench's codex rows whose rollout
 	// was not found; CodexOutsideWorkbench the rollouts found but not read
@@ -57,6 +66,9 @@ type Result struct {
 	// CodexUsageMismatch counts the codex token lines stored this scan whose
 	// fresh input came out negative (stored as 0).
 	CodexUsageMismatch int `json:"codex_usage_mismatch"`
+	// SessionLogsMissing counts the workbench's sessions of a SessionLogs
+	// agent whose log was not found.
+	SessionLogsMissing int `json:"session_logs_missing"`
 }
 
 // fail records one file's read or store failure.
@@ -75,7 +87,8 @@ func DefaultClaudeDir() string {
 }
 
 // Scan brings workbench id's analytics up to date: adopt orphaned sessions,
-// read each candidate transcript from its stored offset, mark vanished files,
+// read each candidate transcript from its stored offset, import the
+// conversations a module pulls (AnalyticsPuller), mark vanished files,
 // reprice old rows. Safe to run concurrently with itself (CAS + idempotent keys).
 // One file that fails to read or store is counted in FailedFiles and the scan
 // goes on; Scan returns an error only for setup and bookkeeping failures.
@@ -104,6 +117,9 @@ func Scan(ctx context.Context, main *db.DB, al *agentlogdb.DB, id int64, o Optio
 	}
 	if o.Sessions == nil {
 		o.Sessions = sessionagent.For
+	}
+	if o.Env.LaunchDir == "" {
+		o.Env.LaunchDir = harness.LaunchFilesDir(main.Path())
 	}
 	wb, err := main.GetWorkbench(id)
 	if err != nil {
@@ -145,6 +161,10 @@ func Scan(ctx context.Context, main *db.DB, al *agentlogdb.DB, id int64, o Optio
 		res.fail(e)
 	}
 	files = append(files, codexFiles...)
+	logs, err := workbenchSessionLogs(main, id, o, res)
+	if err != nil {
+		return nil, err
+	}
 	deadline := time.Time{}
 	if o.Budget > 0 {
 		deadline = o.Now().Add(o.Budget)
@@ -159,8 +179,13 @@ func Scan(ctx context.Context, main *db.DB, al *agentlogdb.DB, id int64, o Optio
 	if err != nil {
 		return nil, err
 	}
+	scanSessionLogs(st, logs, wb, stop, res, sessions)
 	res.Sessions = len(sessions)
 	if err := scanCodexChildren(st, codexFiles, sessions, wb, stop, res); err != nil {
+		return nil, err
+	}
+	pulled := pulledScan{st: st, wb: wb, folders: folders, roots: roots, stop: stop, o: o, res: res}
+	if err := pulled.run(ctx); err != nil {
 		return nil, err
 	}
 	if err := markMissingFiles(al, dirs, present, o.Now(), res); err != nil {
@@ -202,17 +227,13 @@ func workbenchCodexFiles(main *db.DB, id int64, o Options) (files []TranscriptFi
 			missing++
 			continue
 		}
-		f, ok := agentfiles.StatTranscript(path)
-		if !ok {
-			_, serr := os.Lstat(path)
-			switch {
-			case errors.Is(serr, fs.ErrNotExist):
-				missing++
-			case serr == nil:
-				failed = append(failed, &codexFailure{op: "listing", session: row.SessionID, err: errNotRegular})
-			default:
-				failed = append(failed, &codexFailure{op: "listing", session: row.SessionID, err: serr})
-			}
+		f, gone, serr := statListed(path)
+		switch {
+		case gone:
+			missing++
+			continue
+		case serr != nil:
+			failed = append(failed, &codexFailure{op: "listing", session: row.SessionID, err: serr})
 			continue
 		}
 		f.SessionUUID, f.Agent = row.SessionID, AgentCodex
@@ -285,16 +306,12 @@ func scanCodexChild(st store, tr sessionagent.Transcript, root string, l agentlo
 		res.CodexRolloutsMissing++
 		return nil
 	}
-	f, ok := agentfiles.StatTranscript(path)
-	if !ok {
-		_, serr := os.Lstat(path)
-		switch {
-		case errors.Is(serr, fs.ErrNotExist):
-			res.CodexRolloutsMissing++
-			return nil
-		case serr == nil:
-			serr = errNotRegular
-		}
+	f, gone, serr := statListed(path)
+	switch {
+	case gone:
+		res.CodexRolloutsMissing++
+		return nil
+	case serr != nil:
 		return &codexFailure{op: "listing", session: l.AgentID, err: serr}
 	}
 	f.SessionUUID, f.Agent, f.Subagent, f.AgentID, f.Depth = root, AgentCodex, true, l.AgentID, l.Depth
@@ -304,6 +321,24 @@ func scanCodexChild(st store, tr sessionagent.Transcript, root string, l agentlo
 
 // errNotRegular: a located rollout turned out not to be a regular file.
 var errNotRegular = errors.New("not a regular file")
+
+// statListed stats a located log for a listing: its file when it is a
+// regular file; missing when it is gone; else err (errNotRegular when it is
+// there but no regular file, a symlink included).
+func statListed(path string) (f TranscriptFile, missing bool, err error) {
+	f, ok := agentfiles.StatTranscript(path)
+	if ok {
+		return f, false, nil
+	}
+	_, err = os.Lstat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return f, true, nil
+	case err == nil:
+		return f, false, errNotRegular
+	}
+	return f, false, err
+}
 
 // recordImportProgress upserts the workbench's agent_log_import row (spec
 // D6): complete once a scan got through its whole listing, failed files
@@ -474,22 +509,41 @@ func scanFile(st store, tf TranscriptFile, wb *db.Workbench, stop func() bool, r
 	if prefix := start; prefix > 0 {
 		o.PriorSkills = func() ([]string, error) { return listedSkills(io.NewSectionReader(fh, 0, prefix), prefix) }
 	}
-	for first := true; ; first = false {
+	parse := func(start int64) (*ParseResult, error) {
 		if _, err := fh.Seek(start, io.SeekStart); err != nil {
-			return err
+			return nil, err
 		}
 		pr, err := ParseClaude(fh, start, o)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		o.KnownSkills = pr.Skills // the next slice starts where this one ended
 		o.Carry = pr.Carry
 		if pr.PriorLoaded {
 			o.PriorSkills = nil // already in Skills; otherwise a later slice may still need them
 		}
+		return pr, nil
+	}
+	return readSlices(st, tf, wb, stop, res, start, expect, parse, func(err error) error { return fmt.Errorf("storing %s: %w", tf.Path, err) })
+}
+
+// readSlices reads tf from start in slices of batchRows: parse reads the
+// slice at its offset (its error is returned as it is), storeSlice commits
+// it with the offset compare-and-set (wrapStore names a store failure).
+// It stops at the end of the input, at a lost compare-and-set (another
+// writer moved the offset and reads the rest) or when stop says so between
+// slices (then res.Incomplete; the next scan resumes at the committed
+// offset).
+func readSlices(st store, tf TranscriptFile, wb *db.Workbench, stop func() bool, res *Result, start, expect int64,
+	parse func(start int64) (*ParseResult, error), wrapStore func(error) error) error {
+	for first := true; ; first = false {
+		pr, err := parse(start)
+		if err != nil {
+			return err
+		}
 		next, applied, err := storeSlice(st, tf, wb, pr, start, expect)
 		if err != nil {
-			return fmt.Errorf("storing %s: %w", tf.Path, err)
+			return wrapStore(err)
 		}
 		if first {
 			res.FilesScanned++
@@ -554,8 +608,9 @@ func hasSession(sessions []agentlogdb.AgentLogSession, uuid string) bool {
 }
 
 // resolveTerminalSessions sets each session's TerminalSessionID to the
-// terminal session of the transcript's agent (Claude, or codex for a rollout)
-// that recorded it in watchtower.db, if any.
+// terminal session of the transcript's agent (Claude, codex for a rollout,
+// or the SessionLogs agent of a log) that recorded it in watchtower.db, if
+// any.
 func resolveTerminalSessions(main *db.DB, agent string, sessions []agentlogdb.AgentLogSession) error {
 	if len(sessions) == 0 {
 		return nil
@@ -567,6 +622,8 @@ func resolveTerminalSessions(main *db.DB, agent string, sessions []agentlogdb.Ag
 	lookup := main.ClaudeTerminalSessionIDs
 	if agent == AgentCodex {
 		lookup = main.CodexTerminalSessionIDs
+	} else if _, ok := sessionLogsOf(agent); ok {
+		lookup = func(uuids []string) (map[string]int64, error) { return main.AgentTerminalSessionIDs(agent, uuids) }
 	}
 	ids, err := lookup(uuids)
 	if err != nil {
@@ -633,7 +690,7 @@ func listedSkills(r io.Reader, limit int64) ([]string, error) {
 	seen := map[string]bool{}
 	var out []string
 	for {
-		raw, _, complete, err := NextLine(br, maxLineBytes)
+		raw, _, complete, err := NextLine(br, MaxLineBytes)
 		if !complete {
 			if err != nil && !errors.Is(err, io.EOF) {
 				return nil, err
@@ -672,7 +729,7 @@ func firstCWD(path string) string {
 	defer fh.Close()
 	br := bufio.NewReaderSize(fh, 64<<10)
 	for range 200 {
-		raw, _, complete, _ := NextLine(br, maxLineBytes)
+		raw, _, complete, _ := NextLine(br, MaxLineBytes)
 		if !complete {
 			return ""
 		}
@@ -745,33 +802,21 @@ func scanCodexFile(st store, tf TranscriptFile, wb *db.Workbench, stop func() bo
 		}
 	}
 	br := bufio.NewReaderSize(rc, 64<<10)
-	for first := true; ; first = false {
+	parse := func(start int64) (*ParseResult, error) {
 		pr, err := ParseCodex(br, start, o)
 		if err != nil {
-			return &codexFailure{op: "reading", session: id, err: err}
+			return nil, &codexFailure{op: "reading", session: id, err: err}
 		}
 		o.CodexModel, o.CodexCWD = pr.CodexModel, pr.CodexCWD
 		if pr.CodexModelSeen {
 			o.CodexPriorModel = nil // the next slice starts with this one's model
 		}
 		o.CodexLineage = pr.CodexLineage // the next slice starts past the head
-		next, applied, err := storeSlice(st, tf, wb, pr, start, expect)
-		if err != nil {
-			return &codexFailure{op: "storing", session: id, err: err}
-		}
-		if first {
-			res.FilesScanned++
-		}
-		res.addSlice(pr, applied)
-		if !applied || !pr.More {
-			return nil
-		}
-		start, expect = next, next
-		if stop() {
-			res.Incomplete = true
-			return nil
-		}
+		return pr, nil
 	}
+	return readSlices(st, tf, wb, stop, res, start, expect, parse, func(err error) error {
+		return &codexFailure{op: "storing", session: id, err: err}
+	})
 }
 
 // errShorterText: the rollout's text ends before the stored offset.
@@ -862,25 +907,15 @@ func codexPriorModel(tr sessionagent.Transcript, path string, limit int64, id st
 		return "", fail(err)
 	}
 	defer rc.Close()
-	br := bufio.NewReaderSize(io.LimitReader(rc, limit), 64<<10)
-	model := ""
-	for {
-		raw, _, complete, err := NextLine(br, maxLineBytes)
-		if !complete {
-			if err != nil && !errors.Is(err, io.EOF) {
-				return "", fail(err)
-			}
-			return model, nil
-		}
-		if raw == nil || !bytes.Contains(raw, []byte(`"turn_context"`)) {
-			continue
-		}
-		var l codexRolloutLine
-		var pl codexPayload
-		if json.Unmarshal(raw, &l) == nil && l.Type == "turn_context" && json.Unmarshal(l.Payload, &pl) == nil && pl.Model != "" {
-			model = pl.Model
-		}
+	d, err := codexRollouts()
+	if err != nil {
+		return "", fail(err)
 	}
+	model, err := d.RolloutPriorModel(io.LimitReader(rc, limit))
+	if err != nil {
+		return "", fail(err)
+	}
+	return model, nil
 }
 
 // codexHead reads the first 200 lines of the codex rollout at path through
@@ -901,31 +936,12 @@ func codexHead(tr sessionagent.Transcript, path, id string) (cwd, lineage string
 		return "", "", unreadable(err)
 	}
 	defer rc.Close()
-	var lin codexLineage
-	br := bufio.NewReaderSize(rc, 64<<10)
-	for range 200 {
-		raw, _, complete, err := NextLine(br, maxLineBytes)
-		if !complete {
-			if err != nil && !errors.Is(err, io.EOF) {
-				return "", "", unreadable(err)
-			}
-			break
-		}
-		if raw == nil {
-			continue
-		}
-		var l codexRolloutLine
-		var pl codexPayload
-		if json.Unmarshal(raw, &l) != nil || !codexKnownTypes[l.Type] || json.Unmarshal(l.Payload, &pl) != nil {
-			continue
-		}
-		lin.see(l.Type, pl.ID)
-		if l.Type == "session_meta" && pl.ID == id && pl.CWD != "" && cwd == "" {
-			cwd = pl.CWD
-		}
-		if lin.done && cwd != "" {
-			break
-		}
+	d, err := codexRollouts()
+	if err != nil {
+		return "", "", unreadable(err)
 	}
-	return cwd, lin.id, nil
+	if cwd, lineage, err = d.RolloutHead(rc, id); err != nil {
+		return "", "", unreadable(err)
+	}
+	return cwd, lineage, nil
 }

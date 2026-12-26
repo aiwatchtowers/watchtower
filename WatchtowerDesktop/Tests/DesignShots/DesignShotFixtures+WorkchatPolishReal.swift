@@ -132,6 +132,7 @@ enum WorkchatPolishRealShotFixtures {
 private final class PolishShotControl: WorkchatControl {
     func lineCheck(_ sessionID: Int64) -> SessionControl.LineCheck { .go }
     func workchatLineCheck(_ sessionID: Int64) -> SessionControl.LineCheck { .go }
+    func mayReturn(_ sessionID: Int64) -> Bool { true }
     func isWorking(_ sessionID: Int64) -> Bool { false }
     func interrupt(_ sessionID: Int64) async throws -> SessionControl.InterruptResult { .notWorking }
     func pendingPermission(_ sessionID: Int64) async throws -> SessionControl.PermissionPrompt? { nil }

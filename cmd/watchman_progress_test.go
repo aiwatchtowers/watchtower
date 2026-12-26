@@ -131,11 +131,11 @@ func TestWatchmanProgress_NowFromTranscript(t *testing.T) {
 
 	// Back to the first conversation: the ledger's last is still conv-2.
 	fx.transcript(t, "conv-1", feedUser("u1", "go"), feedToolUse("a2", "toolu_a", "Bash", map[string]any{"command": "make lint", "description": "Lint"}))
-	set(`UPDATE terminal_sessions SET claude_session_id = 'conv-1' WHERE id = ?`, fx.session)
+	set(`UPDATE terminal_sessions SET agent_session_id = 'conv-1' WHERE id = ?`, fx.session)
 	assert.Equal(t, "Lint", now(), "the current conversation's call, not the last one's")
 	set(`DELETE FROM terminal_session_agent_sessions WHERE agent_session_id = 'conv-1'`)
 	assert.Empty(t, now(), "the current id is not in the ledger")
-	set(`UPDATE terminal_sessions SET claude_session_id = 'conv-2' WHERE id = ?`, fx.session)
+	set(`UPDATE terminal_sessions SET agent_session_id = 'conv-2' WHERE id = ?`, fx.session)
 
 	fx.transcript(t, "conv-2", feedUser("u1", "go"), feedToolUse("a2", "toolu_b", "TodoRead", map[string]any{}))
 	assert.Equal(t, "TodoRead", now(), "no summary: the tool")
@@ -290,11 +290,11 @@ func TestWatchmanProgress_NowOfCodex(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "first_tool", read(t.Context(), session).Text)
 	for _, id := range []string{second, first} {
-		_, err = fx.database.SetTerminalClaudeSessionID(session, fx.wb, id)
+		_, err = fx.database.SwitchTerminalAgentSessionID(session, fx.wb, id)
 		require.NoError(t, err)
 	}
 	assert.Equal(t, "first_tool", read(t.Context(), session).Text, "back to the first")
-	_, err = fx.database.Exec(`UPDATE terminal_sessions SET claude_session_id = NULL WHERE id = ?`, session)
+	_, err = fx.database.Exec(`UPDATE terminal_sessions SET agent_session_id = NULL WHERE id = ?`, session)
 	require.NoError(t, err)
 	assert.Equal(t, "second_tool", read(t.Context(), session).Text, "no current id: the ledger's last")
 	assert.Empty(t, stderr.String())

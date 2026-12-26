@@ -130,6 +130,12 @@ extension WorkbenchesViewModel {
         session(id, projectID: projectID)?.kind.showsSessionModes != false
     }
 
+    /// Session `id` can be handed to Watchman: only a kind the CLI does not
+    /// refuse (not a shell, not an unguarded agent), and only a listed row.
+    func offersWatchman(_ id: Int64, projectID: Int64) -> Bool {
+        session(id, projectID: projectID)?.kind.canBeHandedToWatchman == true
+    }
+
     /// What level 2 highlights: the session on screen — the expanded pane,
     /// else the pane the last panel click filled (the secondary of a split),
     /// else the other one. nil when no session is visible (the panel lists
@@ -553,6 +559,12 @@ extension WorkbenchesViewModel {
         )
         workchatModels[sessionID] = model
         return model
+    }
+
+    /// Has the session's open Workchat read its permission request again after
+    /// a press on the Stream Deck; makes no Workchat.
+    func refreshOpenPermissionCard(sessionID: Int64) async {
+        await workchatModels[sessionID]?.refreshPermission()
     }
 
     /// The session's Workchat feed store, made once per session and kept

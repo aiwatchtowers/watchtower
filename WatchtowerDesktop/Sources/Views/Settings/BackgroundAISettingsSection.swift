@@ -22,6 +22,7 @@ struct BackgroundAISettingsSection: View {
                     Task {
                         await settings.pause(
                             make: { appState.makeBackgroundAIConsentModel() },
+                            answered: { appState.backgroundAIAnsweredElsewhere() },
                             reload: { appState.reloadBackgroundAI() }
                         )
                     }
@@ -38,7 +39,7 @@ struct BackgroundAISettingsSection: View {
     }
 
     private func presentation(_ appState: AppState) -> BackgroundAISettingsPresentation {
-        let provider = config.savedAIProvider.flatMap { $0.isEmpty ? nil : $0 } ?? "claude"
+        let provider = AIProvider.fromConfig(config.savedAIProvider).rawValue
         return .make(
             state: appState.backgroundAI,
             agent: BackgroundAIConsentCopy.Agent(

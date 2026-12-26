@@ -12,7 +12,7 @@ import WatchtowerTestSupport
 final class SessionChatViewTests: XCTestCase {
     private func session(_ kind: TerminalSession.Kind = .codex) -> TerminalSession {
         TerminalSession(id: 1, projectID: 1, kind: kind, title: "", titleSource: .auto, targetID: nil,
-                        folderPath: "/tmp", claudeSessionID: nil, createdAt: "", lastActiveAt: "")
+                        folderPath: "/tmp", agentSessionID: nil, createdAt: "", lastActiveAt: "")
     }
 
     private func status(_ kind: SessionSwitcherPresentation.State.Kind, marked: Bool = false, at: String? = nil)
@@ -34,7 +34,7 @@ final class SessionChatViewTests: XCTestCase {
 
         XCTAssertEqual(location(nil), .inWorkchat, "a fresh session can start before its first poll or hook")
         XCTAssertEqual(location(marked, shown: true, draft: true), .inWorkchat, "SessionStart can arrive mid-word")
-        row.claudeSessionID = "known"
+        row.agentSessionID = "known"
         XCTAssertEqual(location(nil, shown: true, draft: true), .inWorkchat, "the session row can arrive first")
         XCTAssertEqual(location(working, shown: true, draft: true), .inWorkchat, "preserve a partially typed message")
         XCTAssertNil(location(working, shown: true), "Return or clearing the draft releases the terminal")
@@ -64,8 +64,8 @@ final class SessionChatViewTests: XCTestCase {
         let process = FakeTerminalSession(pid: 0)
         let center = TerminalCenter { process }
         var row = session()
-        let args = CodexLaunchArgs(binary: "/opt/bin/codex", pathPrepend: "", args: [])
-        XCTAssertNotNil(center.start(row, fresh: true, codex: args))
+        let args = AgentLaunchArgs(binary: "/opt/bin/codex", pathPrepend: "", args: [])
+        XCTAssertNotNil(center.start(row, fresh: true, launchArgs: args))
         let firstRun = try XCTUnwrap(center.runs[row.id])
         center.setWorkchatStartupTerminal(true, sessionID: row.id, run: firstRun)
         process.onOwnerInput?([0x0D])
@@ -73,7 +73,7 @@ final class SessionChatViewTests: XCTestCase {
         process.onOwnerInput?(Array("first message".utf8))
 
         // The pane is gone while the row acquires its new conversation ID and the hook catches up.
-        row.claudeSessionID = "known"
+        row.agentSessionID = "known"
         func reopen(_ state: SessionAgentStatus?) -> SessionChatView.StartupInput? {
             SessionChatView.StartupInput.location(
                 session: row, live: center.liveIDs.contains(row.id), status: state, terminalVisible: false,
@@ -92,7 +92,7 @@ final class SessionChatViewTests: XCTestCase {
         await center.close(sessionID: row.id)
         XCTAssertNil(reopen(nil), "an exited host does not advertise an inline terminal")
         XCTAssertNil(center.workchatStartupRuns[row.id])
-        XCTAssertNotNil(center.start(row, fresh: true, codex: args))
+        XCTAssertNotNil(center.start(row, fresh: true, launchArgs: args))
         XCTAssertNotEqual(center.runs[row.id], firstRun)
         center.setWorkchatStartupTerminal(true, sessionID: row.id, run: firstRun)
         XCTAssertEqual(reopen(nil), .loading, "an established row in a new run waits for its own status")
@@ -314,7 +314,7 @@ final class SessionChatViewTests: XCTestCase {
 
         let (pool, path) = try TestDatabase.createPool()
         defer { TestDatabase.cleanup(path: path) }
-        let chat = ChatViewModel(client: RecordingChatClient(), dbPool: pool, cliRunner: FakeCLIRunner())
+        let chat = ChatViewModel(client: RecordingChatClient(), dbPool: pool, provider: .claude, cliRunner: FakeCLIRunner())
         XCTAssertNil(chat.conversation.feedContext(composer: chat.composer, partActions: ChatPartActions())
             .agentTextHighlighting)
     }

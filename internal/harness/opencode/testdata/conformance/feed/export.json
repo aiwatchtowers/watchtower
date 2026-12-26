@@ -1,0 +1,90 @@
+{
+  "info": {
+    "id": "conformance"
+  },
+  "messages": [
+    {
+      "id": "msg_1",
+      "type": "user",
+      "text": "Check the acme build.",
+      "files": [],
+      "time": {
+        "created": 1797275014000
+      }
+    },
+    {
+      "id": "msg_2",
+      "type": "assistant",
+      "time": {
+        "created": 1797275017000
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "I will ask an agent to look.",
+          "time": {
+            "created": 1797275018000
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_1",
+          "name": "shell",
+          "state": {
+            "status": "completed",
+            "input": {
+              "command": "make build"
+            },
+            "metadata": {}
+          },
+          "time": {
+            "created": 1797275020000
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_2",
+          "name": "subagent",
+          "state": {
+            "status": "completed",
+            "input": {
+              "agent": "explore",
+              "description": "Read the build log",
+              "prompt": "Read it."
+            },
+            "metadata": {
+              "sessionID": "ses_0001",
+              "status": "completed"
+            }
+          },
+          "time": {
+            "created": 1797275023000
+          }
+        }
+      ]
+    },
+    {
+      "id": "msg_3",
+      "type": "assistant",
+      "time": {
+        "created": 1797275026000
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "The build passes.",
+          "time": {
+            "created": 1797275027000
+          }
+        },
+        {
+          "type": "text",
+          "text": "I am checking the tests now.",
+          "time": {
+            "created": 1797275028000
+          }
+        }
+      ]
+    }
+  ]
+}

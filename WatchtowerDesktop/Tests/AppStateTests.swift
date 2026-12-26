@@ -1724,7 +1724,11 @@ final class AppStateTests: XCTestCase {
         OnboardingGoalsModel(
             defaults: defaults,
             systemLanguage: "English",
-            checkAgents: { OnboardingAgentCheckResult(statuses: [.claude: .ready, .codex: .notInstalled]) },
+            checkAgents: {
+                OnboardingAgentCheckResult(
+                    statuses: [.claude: .ready, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled]
+                )
+            },
             configuredProvider: { "claude" },
             actions: OnboardingGoalsActions(
                 initWorkspace: {
@@ -1860,7 +1864,11 @@ final class AppStateTests: XCTestCase {
         OnboardingGoalsModel(
             defaults: defaults,
             systemLanguage: "English",
-            checkAgents: { OnboardingAgentCheckResult(statuses: [.claude: .ready, .codex: .notInstalled]) },
+            checkAgents: {
+                OnboardingAgentCheckResult(
+                    statuses: [.claude: .ready, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled]
+                )
+            },
             configuredProvider: { "claude" },
             actions: OnboardingGoalsActions(
                 initWorkspace: { spy.calls.append("workspace init") },

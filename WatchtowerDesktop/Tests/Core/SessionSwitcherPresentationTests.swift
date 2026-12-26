@@ -14,7 +14,7 @@ final class SessionSwitcherPresentationTests: XCTestCase {
         let stamp = ISO8601DateFormatter().string(from: now.addingTimeInterval(-secondsAgo))
         return TerminalSession(
             id: id, projectID: workbench, kind: .claude, title: title, titleSource: .auto, targetID: target,
-            folderPath: "/tmp/acme", claudeSessionID: "uuid", createdAt: stamp, lastActiveAt: stamp
+            folderPath: "/tmp/acme", agentSessionID: "uuid", createdAt: stamp, lastActiveAt: stamp
         )
     }
 

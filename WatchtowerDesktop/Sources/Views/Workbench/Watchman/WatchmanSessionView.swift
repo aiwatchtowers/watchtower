@@ -125,7 +125,7 @@ struct WatchmanSessionView: View {
             startAgain: { await vm.tryWorkOn(targetID: $0, targetText: $1, projectID: projectID) },
             rereadJournal: { await center.journal?()?.load() },
             finish: { vm.openCleanupScreen(projectID: projectID, sessionID: sessionID) },
-            newGoal: {
+            newGoal: !vm.offersWatchman(sessionID, projectID: projectID) ? nil : {
                 let name = vm.summaries.first { $0.id == projectID }?.project.name
                 Task { await center.handTo(.session(sessionID), workbench: name) }
             },

@@ -63,6 +63,11 @@ type ToolDeps struct {
 	// restart_session runs it before its stop, so a start that would be
 	// refused stops nothing. nil = no pre-check; the start still checks.
 	CheckFolder func(ctx context.Context, wb, folderID int64, sub bool) error
+	// CheckAgent is the refusal a Watchman start of agent would get for its
+	// having no guard (sessionstart.Port.CheckWatchmanStart), nothing
+	// started. restart_session asks it before its stop, as CheckFolder. nil
+	// = no pre-check; the start still checks.
+	CheckAgent func(ctx context.Context, agent string) error
 	// Close is close_session's cleanup (spec 2026-12-13 §3.6 step 3): the
 	// phone close's own (cmd: daemonSessionClose under closeCleanupLock) on
 	// a stopped session this close has marked. The tool takes the mark and
@@ -72,6 +77,11 @@ type ToolDeps struct {
 	// session_closed, step 5): best effort, bounded at 1 s; its error is
 	// logged, never the action's.
 	NotifyClosed func(ctx context.Context, workbenchID, sessionID int64) error
+	// RemoveFolder removes a closed session's own folder once its row is
+	// gone (sessionstart.RemoveSessionDirs), nil when this process has no
+	// session host: best effort, its error is logged. The daemon's sweep
+	// takes a folder this left.
+	RemoveFolder func(ctx context.Context, sessionID int64) error
 	// WakeLearner, WakeMessages and WakeAutomations nudge the daemon's
 	// learner, its session-message deliverer and its automation runner; nil
 	// = the next tick.

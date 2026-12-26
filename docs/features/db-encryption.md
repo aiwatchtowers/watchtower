@@ -265,7 +265,7 @@ Two unlockers at once: the flock serializes them and the second reports already 
 
 ### Refused under an AI agent
 
-`db shell --write`, `db key recovery create` (it prints a secret), `db key recovery unlock`, `db key recovery forget` (O4 (a)) and `db start-fresh` refuse under every agent marker of AGENT-07's `refuseUnderAgent` (`CLAUDECODE`, `CODEX_THREAD_ID`, `CODEX_SANDBOX`, `WATCHTOWER_TERMINAL_SESSION_ID`, `WATCHTOWER_AUTOMATION_RUN_ID`), exit 1, nothing written: `TestDBShell_WriteRefusedUnderAgent`, `TestDBKeyRecovery_RefusedUnderAgent`, `TestStartFresh_RefusedUnderAgent`. They are not Desktop-confirmed gestures: the marker refusal is the whole check. Read-only `db shell` and `db key status` work under an agent.
+`db shell --write`, `db key recovery create` (it prints a secret), `db key recovery unlock`, `db key recovery forget` (O4 (a)) and `db start-fresh` refuse under every agent marker of AGENT-07's `refuseUnderAgent` (`CLAUDECODE`, `CODEX_THREAD_ID`, `CODEX_SANDBOX`, `COPILOT_CLI`, `OPENCODE_SESSION_ID`, `WATCHTOWER_TERMINAL_SESSION_ID`, `WATCHTOWER_AUTOMATION_RUN_ID`), exit 1, nothing written: `TestDBShell_WriteRefusedUnderAgent`, `TestDBKeyRecovery_RefusedUnderAgent`, `TestStartFresh_RefusedUnderAgent`. They are not Desktop-confirmed gestures: the marker refusal is the whole check. Read-only `db shell` and `db key status` work under an agent.
 
 ### The Desktop's key screens
 

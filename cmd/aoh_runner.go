@@ -186,21 +186,28 @@ func (s *aohRunnerStarter) useRouting(r *daemonRouting) {
 }
 
 // aohRouting is the daemon's providers (primary, fallback "" when off)
-// and its configured claude path, all from one
+// and the primary's configured CLI path, all from one
 // routing generation (the config's at start before the first publish), so
 // a reload between two reads never pairs one generation's provider with
-// another's claude.
-func (s *aohRunnerStarter) aohRouting() (primary, fallback, claudePath string) {
-	ai, claudePath := s.cfgAI, s.cfgClaudePath
+// another's CLI.
+func (s *aohRunnerStarter) aohRouting() (primary, fallback, cliPath string) {
+	ai, agentPath := s.cfgAI, s.cfgAgentPath
 	if r := s.routing.Load(); r != nil {
 		if g := r.current.Load(); g != nil {
-			ai, claudePath = g.cfg.AI, g.cfg.ClaudePath
+			ai, agentPath = g.cfg.AI, g.cfg.AgentPath
 		}
 	}
 	if ai.Fallback.Enabled {
 		fallback = ai.Fallback.Provider
 	}
-	return ai.Provider, fallback, claudePath
+	id := ai.Provider
+	if id == "" {
+		id = config.DefaultAIProvider
+	}
+	if agentPath != nil {
+		cliPath = agentPath(id)
+	}
+	return ai.Provider, fallback, cliPath
 }
 
 // aohRunnerStarter starts the runner once, lazily (daemon.SetLinkedHook).
@@ -221,9 +228,9 @@ type aohRunnerStarter struct {
 	// cfgAI is the config's AI routing at start; routing, once set, is the
 	// daemon's reloadable one (aohRouting).
 	cfgAI config.AIConfig
-	// cfgClaudePath is the config's claude path at start (aohRouting).
-	cfgClaudePath string
-	routing       atomic.Pointer[daemonRouting]
+	// cfgAgentPath is the start config's AgentPath (aohRouting); nil: none.
+	cfgAgentPath func(id string) string
+	routing      atomic.Pointer[daemonRouting]
 	// facts replaces the status block's host facts (tests); nil: the
 	// daemon's (aohDaemonFacts).
 	facts *aohStatusFacts

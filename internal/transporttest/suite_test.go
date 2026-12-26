@@ -28,10 +28,10 @@ import (
 	"watchtower/internal/llmusage"
 )
 
-// bins are the binaries TestMain builds: the fake CLI under the names claude
-// and codex, and the watchtower binary the session hooks run.
+// bins are the binaries TestMain builds: the fake CLI under the names claude,
+// codex, copilot and opencode, and the watchtower binary the session hooks run.
 var bins struct {
-	dir, claude, codex, watchtower string
+	dir, claude, codex, copilot, opencode, watchtower string
 }
 
 func TestMain(m *testing.M) {
@@ -49,6 +49,8 @@ func runMain(m *testing.M) int {
 	bins.dir = filepath.Join(dir, "bin")
 	bins.claude = filepath.Join(bins.dir, "claude")
 	bins.codex = filepath.Join(bins.dir, "codex")
+	bins.copilot = filepath.Join(bins.dir, "copilot")
+	bins.opencode = filepath.Join(bins.dir, "opencode")
 	bins.watchtower = filepath.Join(bins.dir, "watchtower")
 	// Built before HOME moves: go build keeps its own build and module
 	// caches.
@@ -62,9 +64,11 @@ func runMain(m *testing.M) int {
 			return 1
 		}
 	}
-	if err := os.Link(bins.claude, bins.codex); err != nil {
-		fmt.Fprintln(os.Stderr, "transporttest:", err)
-		return 1
+	for _, name := range []string{bins.codex, bins.copilot, bins.opencode} {
+		if err := os.Link(bins.claude, name); err != nil {
+			fmt.Fprintln(os.Stderr, "transporttest:", err)
+			return 1
+		}
 	}
 	// No child of the suite reads or writes the owner's real home.
 	home := filepath.Join(dir, "home")
@@ -85,6 +89,13 @@ func runMain(m *testing.M) int {
 	}
 	_ = os.Setenv("HOME", home)
 	_ = os.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	_ = os.Setenv("COPILOT_HOME", filepath.Join(home, ".copilot"))
+	// OpenCode reads its config and data here before it looks at HOME.
+	for env, dir := range map[string]string{"XDG_CONFIG_HOME": ".config", "XDG_DATA_HOME": ".local/share",
+		"XDG_STATE_HOME": ".local/state", "XDG_CACHE_HOME": ".cache", "OPENCODE_CONFIG_DIR": ".config/opencode"} {
+		_ = os.Setenv(env, filepath.Join(home, dir))
+	}
+	_ = os.Setenv("WT_FAKECLI_ANSWERS", opencodeAnswers)
 	llmusage.SetSink(ledger)
 	return m.Run()
 }

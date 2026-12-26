@@ -860,7 +860,7 @@ final class WatchmanCenterTests: XCTestCase {
             try TestDatabase.insertWatchmanGoal(db, target: target, verdicts: ["open"])
             let session = try TerminalSessionQueries.create(db, .init(
                 projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
-                claudeSessionID: UUID().uuidString.lowercased())).id
+                agentSessionID: UUID().uuidString.lowercased())).id
             try TestDatabase.setSessionTarget(db, session: session, target: target)
             return (project, session)
         }
@@ -898,7 +898,7 @@ final class WatchmanCenterTests: XCTestCase {
             try TestDatabase.insertWatchmanGoal(db, target: target, verdicts: ["open"])
             let session = try TerminalSessionQueries.create(db, .init(
                 projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
-                claudeSessionID: UUID().uuidString.lowercased())).id
+                agentSessionID: UUID().uuidString.lowercased())).id
             try TestDatabase.setSessionTarget(db, session: session, target: target)
             return (project, target, session)
         }
@@ -947,7 +947,7 @@ final class WatchmanCenterTests: XCTestCase {
             try TestDatabase.insertWatchmanGoal(db, target: target, verdicts: ["open"])
             let session = try TerminalSessionQueries.create(db, .init(
                 projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
-                claudeSessionID: UUID().uuidString.lowercased())).id
+                agentSessionID: UUID().uuidString.lowercased())).id
             try TestDatabase.setSessionTarget(db, session: session, target: target)
             return (project, session)
         }
@@ -999,7 +999,7 @@ final class WatchmanCenterTests: XCTestCase {
             try TestDatabase.insertWatchmanGoal(db, target: target, verdicts: ["open"])
             let session = try TerminalSessionQueries.create(db, .init(
                 projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
-                claudeSessionID: UUID().uuidString.lowercased())).id
+                agentSessionID: UUID().uuidString.lowercased())).id
             try TestDatabase.setSessionTarget(db, session: session, target: target)
             try TestDatabase.armWatchman(db, "session", session)
             return session
