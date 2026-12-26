@@ -423,6 +423,8 @@ func (p *Pipeline) compose(ctx context.Context, c candidate, tool *tools.Tool, t
 	// A local model is held to this tool's arguments, not to any tool's.
 	ctx = digest.WithReplySchema(ctx, CommandSchema(tool))
 	reply, usage, _, err := p.generator.Generate(digest.WithSource(ctx, prompts.ReactionCommand), system, userMsg, "")
+	// The Reactions recipe has less time than a local call may take.
+	err = localonly.CutAsTimeout(err)
 	localonly.NoteCall(ctx, p.db, p.logf, prompts.ReactionCommand, err)
 	if err != nil {
 		return nil, usage, true, err
