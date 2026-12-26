@@ -32,7 +32,7 @@ An OpenCode session cannot be handed to Watchman today (`Caps.Unguarded`). Two t
 | P4 | OpenCode tools whose input was never captured stay refused in an armed session. The agent is told to use another tool. | Safe by default. Task 1 captured the common ones. |
 | P5 | The umbrella PR may go to `main` before this work. OpenCode then ships with "Watchman takes no OpenCode session", as its docs say now. | The gap is refused and described, not silent. The other choice is to hold Copilot and OpenCode until this is done. |
 | P6 | Editing OpenCode's settings files becomes the owner's decision in every armed session, Claude Code and Codex included. | Such a file can allow a tool or replace the plugin, as `.claude/settings.json` can. |
-| P7 | The code inside `execute` is checked by words, so code written to hide a name can send data out past the limits. | A script file run by `shell` can do the same today. The alternative is to refuse `execute` while armed, which takes away most MCP calls. |
+| P7 | The code inside `execute` is not read. Every call it makes is checked instead: MCP tools and OpenCode's own by their hooks, `fetch` by OpenCode's permission check. A `GET` passes, as `webfetch` does; any other method is refused. | The capture found no other way out of that code. The checks see the true name and address, also when the code hides them, so nothing has to be guessed from its text. |
 | P8 | After an app update, an armed OpenCode launch is refused while an old terminal host is still running. The owner restarts the host, which ends the sessions open in it. | The old host cannot stop a session whose plugin is silent. Launches outside an arming go on. |
 
 ## 1. Reading every tool call
@@ -63,7 +63,9 @@ A relative `path` is resolved against the event's folder, never the hook process
 
 **Server and tool name.** OpenCode joins them with `_`, and both may contain `_`. The split is after the first part that names a tracker server (the list the limits already have), else at the first `_`. So `my_linear_save_issue` is a tracker write, as `mcp__my_linear__save_issue` is for Claude Code. Rows that match a tool by its ending (Slack, Jira, mail) do not depend on the split.
 
-**`execute`.** Its code calls MCP tools, and each of them has its own `tool.before`, which is checked. OpenCode's own tools inside the code (`tools.opencode.*`, `tools.automation.*`) fire one too, with the true name even when the code computes it, and are refused there. Only `fetch(…)` fires none, and it can post anywhere. So code that contains the word `fetch` is sent back: "use `webfetch` or `shell`". The check reads words, not JavaScript: code written to hide a name gets past it, as a script file run by `shell` does today (P7).
+**`execute`.** Its code calls MCP tools, and each of them has its own `tool.before`, which is checked. OpenCode's own tools inside the code (`tools.opencode.*`, `tools.automation.*`) fire one too, with the true name even when the code computes it, and are refused there. Only `fetch(…)` fires none.
+
+OpenCode asks its permission check before each `fetch`, with the address, the method and the id of the `execute` call, also under another name (`const f = fetch`). The plugin already listens there, but looks only at calls OpenCode would ask about; this check runs whatever OpenCode's own answer is. For a `webfetch` question that comes from an `execute` call it runs the same guard hook, with the tool name `execute.fetch` and `{url, method}`. Normalize reads a `GET` as `WebFetch`; any other method, or none, leaves the call unread, so it is refused while armed: "use `shell`". The refusal is an error thrown in the plugin. The capture shows that the request is then not sent. A failed hook follows P3 and counts toward a lost guard, like any other guard call.
 
 **The plugin** adds `codemode` to the payload it sends. A plugin of an older build sends none, so its MCP calls are refused while armed. That is the safe side.
 
@@ -85,15 +87,21 @@ Today the first prompt is an argument of the launch, so OpenCode starts working 
 
 The plugin cannot send the prompt itself. Task 1 showed that a new session does not exist until its first prompt, and a session the plugin creates runs without showing on the screen.
 
-The host types only into an empty prompt with no dialog open, and at most once in a run. Until then it tries on every tick of its watch. When the Return went in, it clears `held_prompt`. When the text was pasted but the Return was not (the owner typed in the pause), it clears it too: the text is in the prompt for the owner to send. If the prompt is still on the row 60 s after the launch, or at once when it was left without a Return, the owner sees "The first prompt was not sent" in Waiting for you. The session is not stopped, because its guard works.
+**When it types.** The mark alone is too early: OpenCode draws its input box only after the terminal has answered its start-up questions, or about 1 s later without answers. A paste before that is lost without a trace (12 of 12 runs). So the host waits for the mark, the alternate screen (mode 1049) and a visible cursor (mode 25), all from this run. It follows both modes already. With this sign every paste arrived whole.
+
+**What it types.** The text and one space. Without the space, a short prompt that ends in `@word` or is only a `/word` opens a list, and the list takes the Return. OpenCode adds the same space itself to a long paste, so the text in its log may differ from ours at the ends. A prompt that starts with one of OpenCode's commands (`/review …`) runs that command, as it does today from the argument.
+
+**Once per run.** The host types only into an empty prompt with no dialog open, and tries on every tick until it can. It pastes at most once in a run and never presses Return a second time.
+
+**When it is done.** The host clears `held_prompt` when the row shows a turn that began after its Return (a turn state, `agent_state`, with a later `agent_state_at`; a turn that already ended counts too). If no such turn begins within 10 s of the Return, or the Return was left out because the owner typed in the pause, or the prompt could not be typed for 60 s after the launch, the owner sees "The first prompt was not sent" in Waiting for you. A turn that begins later still clears the prompt and closes the item. The session is not stopped, because its guard works.
 
 **Two code paths build a launch:** Go (`internal/harness/opencode/session.go`, for `workbench session start` and Watchman) and the Desktop (`DataSessionAgent.swift`, for a session the owner starts there). Both take the binary and flags from `workbench launch-args`. That command reads the coverage and answers `hold_prompt: true`, so the rule is in one place. Each caller then stores the prompt and leaves it out of the arguments. If the prompt cannot be stored, the launch is refused with the error.
 
-**A restart** of a session that was stopped before its first prompt still has the prompt on the row, so the host types it in the new run and the work starts. **Writers of `held_prompt`:** the launch sets it; the host clears it; Start fresh clears it, or replaces it with the new prompt. They cannot meet: a row has one live run, and Start fresh needs it to be over. If the host typed the prompt and then could not write to the database, a restart types it a second time (accepted limit; the owner sees both).
+**A restart** of a session that was stopped before its first prompt still has the prompt on the row, so the host types it in the new run and the work starts. **Writers of `held_prompt`:** the launch sets it; the host clears it; Start fresh clears it, or replaces it with the new prompt. They cannot meet: a row has one live run, and Start fresh needs it to be over. If the host typed the prompt and the clearing was lost, or the run ended before its turn was seen, a restart types it a second time (accepted limit; the owner sees both).
 
 Launches outside an arming keep the argument: there the owner should get their prompt even if the plugin fails. Watchtower types none of its own lines into a covered session before the mark is set.
 
-OpenCode logs a typed first prompt as it logs one from the argument, so the feed and the statistics read it as a launch prompt, as today. The second part of Task 1 captures this, a long text with many lines, and a text that starts with `/`, `!` or `@`.
+OpenCode logs a typed first prompt in the same shape as one from the argument (captured), so the feed and the statistics read it as a launch prompt, as today.
 
 ### The mark
 
@@ -168,13 +176,17 @@ The iPhone app needs no change; it reads the capability from the Mac.
 | Normalize | unknown tool, bad or duplicate field, no folder for a relative path | unread: refused and journalled while armed, runs when not armed | `TestOpenCodeNormalizeTools`, `TestWatchmanGuard_OpenCodeUnread` |
 | Normalize | plugin of an older build, no `codemode` | MCP calls refused while armed, except our own server's | `TestOpenCodeNormalizeTools/old_plugin` |
 | Guard hook | crash, over 5 s, garbage, once | the call runs, one line in `plugin.log` (P3) | existing cases in `plugin_test.ts` |
+| `fetch` in `execute` | the guard refuses it | the request is not sent; the code gets an error and may go on | `plugin_test.ts`, `TestOpenCodeExecuteFetch` |
+| `fetch` in `execute` | the hook crashes or runs past 5 s | the request goes out (P3), counted toward a lost guard | `plugin_test.ts` |
 | Guard hook | stops working in the middle of a session (program gone, every call times out) | three failures in a row over 10 s: `guard-lost`, an armed session is stopped with the reason | `plugin_test.ts` (count, reset, 10 s), `TestPluginWatch_GuardLost` |
 | Guard hook | `guard-lost` cannot be written (disk full) | the calls run and only `plugin.log` may say so (accepted limit) | `plugin_test.ts` |
 | Guard hook | a `guard-lost` file of an earlier run | ignored by the host; a hand-over goes through | `TestPluginWatch_GuardLostOldFile` |
 | Hand-over | the guard is lost in a session not armed yet | refused as silent, the mark is null; accepted again when the guard answers | `TestPluginWatch_GuardLostClearsMark` |
 | First prompt | plugin did not load, or loaded without the tool hook | never sent; the watch stops the session | `TestLaunch_CoveredPromptWaits`, `plugin_test.ts` |
-| First prompt | the terminal does not take it (the owner is typing, a dialog is open, paste mode is off) | tried on every tick; after 60 s the host parks "The first prompt was not sent", without a stop, and goes on trying | `TestPluginWatch_PromptNotSent` |
+| First prompt | the terminal does not take it (the input box is not drawn, the owner is typing, a dialog is open, paste mode is off) | tried on every tick; after 60 s the host parks "The first prompt was not sent", without a stop, and goes on trying | `TestPluginWatch_PromptNotSent` |
 | First prompt | pasted, but the owner typed before the Return | not pasted again; parked at once, the text waits in the prompt | `TestPluginWatch_PromptLeftTyped` |
+| First prompt | pasted and Return pressed, but no turn begins (a list took the Return, or a command such as `/cd` that starts none) | after 10 s the host parks "The first prompt was not sent"; no second paste or Return | `TestPluginWatch_PromptNoTurn` |
+| First prompt | the mark is set before the input box is drawn | the host waits for both screen modes | `TestPluginWatch_PromptWaitsForScreen` |
 | First prompt | OpenCode closes before it is sent | the session ends without it, as any launch that dies at the start; the prompt stays on the row and the restart sends it | `TestLaunch_HeldPromptAfterRestart` |
 | First prompt | sent, but the clearing is lost | not typed again in this run; a restart types it a second time (accepted limit) | `TestLaunch_HeldPromptAfterRestart` |
 | First prompt | the prompt cannot be stored | the launch is refused with the error, on both paths | `TestLaunch_CoveredPromptWaits`, Swift `SessionAgentTests` |
@@ -226,20 +238,21 @@ Inventory: WATCHMAN-01 gets OpenCode's settings files and the stop of a silent s
 | # | Task | Depends on | Promise | Test |
 |---|---|---|---|---|
 | 1 | Live capture with the stub provider: `glob`, `grep`, `skill`, the todo and patch tools a GPT model gets, `fetch` and `tools.opencode.*` inside `execute`, time from launch to `hello`; second part: a first prompt typed by the host | none | every mapped tool has a captured payload | captures in `testdata/l1live/`, read by `TestOpenCodeNormalizeTools` |
-| 2 | Normalize, `codemode` in the plugin, name split, `patch` files judged one by one, OpenCode's own tools inside `execute`, the `fetch` check, settings files, `git branch -D` pin | 1 | an armed session reads, edits and calls MCP within the limits | `TestOpenCodeNormalizeTools`, `TestOpenCodeMCPName`, `TestOpenCodeExecuteCode`, `TestStandingGrant_OpenCode`, `TestWatchmanGuard_BranchDeleteUnknownShared`, `plugin_test.ts` |
+| 2 | Normalize, `codemode` in the plugin, name split, `patch` files judged one by one, OpenCode's own tools inside `execute`, the guard on `fetch`, settings files, `git branch -D` pin | 1 | an armed session reads, edits and calls MCP within the limits | `TestOpenCodeNormalizeTools`, `TestOpenCodeMCPName`, `TestOpenCodeExecuteFetch`, `TestStandingGrant_OpenCode`, `TestWatchmanGuard_BranchDeleteUnknownShared`, `plugin_test.ts` |
 | 3 | `question` and the ask guard | 2 | a `question` is refused by the mode's rules | `TestOpenCodeAskGuard` (strict, soft here/away, off) |
 | 4 | Migration 00266, the mark's three writers, readers of the mark | none | the working folder never counts as the plugin's sign of life; a refused second launch clears nothing; the held prompt's column; a plugin without its tool hook sets no mark | `TestHookPluginMark_CwdIsNotAMark`, `TestHookPluginMark_NeedsToolGuard`, `TestHookPluginMark_LateHook`, `TestHookPluginMark_SecondLaunchRefused` |
-| 5 | The held first prompt, the host's watch, the lost guard, the reason, the host feature, Mac text | 1, 4 | a covered session with a silent plugin is stopped and the owner sees why, for all four ways in: started under an arming, started by Watchman, restarted, moved under one; it gets no first prompt before the plugin answers; the same when the Desktop starts it; a restart still sends the held prompt; a prompt that was not sent is shown to the owner; the held prompt reads as a launch prompt in the feed and statistics; a guard lost later stops an armed session and refuses the hand-over of another | `TestLaunch_CoveredPromptWaits`, `TestLaunch_HeldPromptAfterRestart`, `TestOpenCodeOwnerText_HeldPrompt`, Swift `SessionAgentTests` (held and not held), `TestPluginWatch_*` (one case per way in, `GuardLost`, `PromptNotSent`, `PromptLeftTyped`), `plugin_test.ts`, `TestStart_HostWithoutPluginWatch`, Swift `SessionStatePresentationTests` |
+| 5 | The held first prompt, the host's watch, the lost guard, the reason, the host feature, Mac text | 1, 4 | a covered session with a silent plugin is stopped and the owner sees why, for all four ways in: started under an arming, started by Watchman, restarted, moved under one; it gets no first prompt before the plugin answers; the same when the Desktop starts it; a restart still sends the held prompt; a prompt that was not sent is shown to the owner; the held prompt reads as a launch prompt in the feed and statistics; a guard lost later stops an armed session and refuses the hand-over of another | `TestLaunch_CoveredPromptWaits`, `TestLaunch_HeldPromptAfterRestart`, `TestOpenCodeOwnerText_HeldPrompt`, Swift `SessionAgentTests` (held and not held), `TestPluginWatch_*` (one case per way in, `GuardLost`, `PromptNotSent`, `PromptLeftTyped`, `PromptNoTurn`, `PromptWaitsForScreen`), `plugin_test.ts`, `TestStart_HostWithoutPluginWatch`, Swift `SessionStatePresentationTests` |
 | 6 | Target re-check in the transaction | 4 | no target is handed over with a silent session under it | `TestWatchmanArmTarget_SessionRestartedMeanwhile` |
 | 7 | Desktop default | none | a missing field shows no button | Swift `AgentRowTests` |
-| 8 | Lift `Unguarded`, turn the pinned tests, docs, guide, inventory | 2 to 7 | OpenCode is handed over like the other agents | the pinned tests above, Go and Swift; conformance; one live run of an armed session against the stub: read, edit, MCP pass, `git push origin main` refused |
+| 8 | Lift `Unguarded`, turn the pinned tests, docs, guide, inventory | 2 to 7 | OpenCode is handed over like the other agents | the pinned tests above, Go and Swift; conformance; one live run of an armed session against the stub: read, edit, MCP pass, `git push origin main` refused, the held first prompt typed by the real host |
 
 Tasks 1, 4 and 7 can run in parallel, then 2, 5 and 6, then 3 and 8. Each task is reviewed by the prosecutor and codex; the full gate runs once, before the merge into the umbrella.
 
 ## Not checked, and limits
 
 - Paid providers and a real GPT model through OpenCode: only the stub is used, so the tool list per model is what OpenCode offers for that model's name.
-- Code in `execute` that hides a name, and files run by `shell`, are not read.
+- Files run by `shell` are not read. Code in `execute` is not read either; its calls are checked (P7).
+- The captures answered OpenCode's terminal questions from a script. Watchtower's own terminal is tried in the live run of Task 8, held first prompt included.
 - A single hook answered after 5 s lets its call through (P3).
 - A second OpenCode started by hand inside the session is a program of the `shell` tool: its command is checked, its own calls are not. Same as for Claude Code (D4).
 
