@@ -285,14 +285,21 @@ func TestAgyChatCancelOfARunningToolKeepsTheProcess(t *testing.T) {
 		toolCall("tool_call", "pending", "t", mcpTool, ownInput), asks("t", mcpTool, ownInput),
 		toolCall("tool_call_update", "in_progress", "t", mcpTool, ownInput), says("running"),
 		`{"do":"await"}`, endsWith("cancelled")), old.id)
-	seen := false
+	var started, cancelled, failed bool
 	for chunk := range chunks {
+		if tool := chunk.Tool; tool != nil {
+			started = started || !tool.Done
+			failed = failed || tool.Done && !tool.OK
+		}
 		if strings.Contains(chunk.Text, "running") {
-			seen = true
+			assert.True(t, started, "the tool's start comes before the text behind it")
+			assert.False(t, failed, "the tool still runs")
+			cancelled = true
 			cancel()
 		}
 	}
-	require.True(t, seen)
+	require.True(t, cancelled)
+	assert.True(t, failed, "the cancelled tool ends as failed")
 	assert.Equal(t, providers.Cancelled, failureOf(t, <-errs).Category)
 	assert.Contains(t, strings.Join(f.lines(t, "got"), "\n"), `"optionId":"allow"`)
 
