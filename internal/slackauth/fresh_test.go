@@ -351,6 +351,8 @@ func TestSlackRefresh_RefusesRedirect(t *testing.T) {
 	assert.Zero(t, hits.Load())
 }
 
+// F8: a store that cannot save is found before the refresh, so the one-use
+// refresh token is not spent.
 func TestSlackRefresh_FailedSaveKeepsOldToken(t *testing.T) {
 	f := newFixture(t, "111.222", "")
 	f.save(t, rotated(t0.Add(10*time.Minute), t0.Add(20*24*time.Hour)))
@@ -360,9 +362,9 @@ func TestSlackRefresh_FailedSaveKeepsOldToken(t *testing.T) {
 
 	r := &fakeRefresher{}
 	tok, err := LoadFresh(context.Background(), f.dir, f.db, f.id, r.refresh, clockAt(t0))
-	require.Error(t, err)
+	require.ErrorIs(t, err, secretstore.ErrUnavailable)
 	assert.Nil(t, tok)
-	assert.Equal(t, 1, r.count())
+	assert.Zero(t, r.count(), "the refresh token was spent")
 	after, err := f.store().Item.Load()
 	require.NoError(t, err)
 	assert.Equal(t, before, after, "the old token is intact")

@@ -773,7 +773,16 @@ func applyOAuthCredentials(
 		return false
 	}
 
-	changed, err := mcpoauth.EnsureFresh(context.Background(), secret.OAuth, externalMCPNow())
+	now := externalMCPNow()
+	if mcpoauth.RefreshDue(secret.OAuth, now) {
+		// Before the one-use refresh token is spent, not after. Unlike a secret
+		// that cannot be read now, this goes on the row: the saved token is
+		// expired, so the connection is down until the store can save again.
+		if err := store.CheckWritable(); err != nil {
+			return fail("error", "token not refreshed, the new one could not be saved", err)
+		}
+	}
+	changed, err := mcpoauth.EnsureFresh(context.Background(), secret.OAuth, now)
 	if err != nil {
 		return fail(refreshFailureStatus(err), "token refresh failed", err)
 	}
@@ -783,7 +792,11 @@ func applyOAuthCredentials(
 	headers["Authorization"] = "Bearer " + secret.OAuth.AccessToken
 
 	if changed {
-		if err := store.Save(secret); err != nil {
+		err := store.Save(secret)
+		if err != nil {
+			err = store.Save(secret)
+		}
+		if err != nil {
 			// The server has likely rotated the stored refresh token away, so
 			// this is a sign-in-again state; a server that does not rotate
 			// lets the next launch refresh again and flip the row back to ok.

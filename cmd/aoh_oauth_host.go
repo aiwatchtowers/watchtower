@@ -141,20 +141,7 @@ func (g aohMCPGrant) Store(ctx context.Context, env oauth.Env) (string, int64, s
 			}
 		}
 	}
-	store := externalmcp.NewSecretStore(env.WorkspaceDir, id)
-	lockCtx, cancel := context.WithTimeout(ctx, oauthLockWait)
-	defer cancel()
-	unlock, err := store.Lock(lockCtx)
-	if err != nil {
-		return "", 0, "", err
-	}
-	secret, err := loadOrInitSecret(store)
-	if err == nil {
-		secret.OAuth = g.grant
-		err = store.Save(secret)
-	}
-	unlock()
-	if err != nil {
+	if err := saveConnectionGrant(ctx, env.DB, env.WorkspaceDir, id, g.grant); err != nil {
 		return "", 0, "", err
 	}
 	if err := env.DB.SetExternalConnectionEnabled(id, true); err != nil {

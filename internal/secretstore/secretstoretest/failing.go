@@ -14,11 +14,20 @@ import (
 type Failing struct {
 	secretstore.Backend
 	GetErr, HasErr, PutErr, DeleteErr error
+	// Only limits the failures to one kind; empty fails every kind.
+	Only secretstore.Kind
+	// Saves are the next Saves' results, one each (nil lets it write); a
+	// CheckWritable takes none.
+	Saves []error
+}
+
+func (f *Failing) fails(err error, k secretstore.Kind) bool {
+	return err != nil && (f.Only == "" || f.Only == k)
 }
 
 // Get implements secretstore.Backend.
 func (f *Failing) Get(dir string, k secretstore.Kind, id int64) ([]byte, time.Time, error) {
-	if f.GetErr != nil {
+	if f.fails(f.GetErr, k) {
 		// As the real one: no row, no failure; else the row's time.
 		_, at, err := f.Backend.Get(dir, k, id)
 		if err != nil {
@@ -31,7 +40,7 @@ func (f *Failing) Get(dir string, k secretstore.Kind, id int64) ([]byte, time.Ti
 
 // Has implements secretstore.Backend.
 func (f *Failing) Has(dir string, k secretstore.Kind, id int64) (bool, error) {
-	if f.HasErr != nil {
+	if f.fails(f.HasErr, k) {
 		return false, f.HasErr
 	}
 	return f.Backend.Has(dir, k, id)
@@ -39,15 +48,23 @@ func (f *Failing) Has(dir string, k secretstore.Kind, id int64) (bool, error) {
 
 // Put implements secretstore.Backend.
 func (f *Failing) Put(dir string, k secretstore.Kind, id int64, value []byte, at time.Time) (bool, error) {
-	if f.PutErr != nil {
+	if f.fails(f.PutErr, k) {
 		return false, f.PutErr
+	}
+	// Only Save passes the zero time.
+	if at.IsZero() && len(f.Saves) > 0 {
+		next := f.Saves[0]
+		f.Saves = f.Saves[1:]
+		if next != nil {
+			return false, next
+		}
 	}
 	return f.Backend.Put(dir, k, id, value, at)
 }
 
 // Delete implements secretstore.Backend.
 func (f *Failing) Delete(dir string, k secretstore.Kind, id int64) error {
-	if f.DeleteErr != nil {
+	if f.fails(f.DeleteErr, k) {
 		return f.DeleteErr
 	}
 	return f.Backend.Delete(dir, k, id)

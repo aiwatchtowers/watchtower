@@ -441,44 +441,61 @@ func runGoogleRemove(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// removeGoogleAccount removes account id, all under its token lock
-// (lockGoogleToken, #2559) so it never lands inside a login's check → save
-// → ok: it reads the token, purges the Gmail data that has no FK back to
-// the account row, deletes any lingering legacy google_token.json/
-// gmail_token.json (belt-and-braces: after the C1 fix to
-// ensureLegacyGoogleAccount these shouldn't exist once any account is
-// connected, but a leftover legacy file must never keep granting silent
-// access after the account it was migrated into is removed; deleted before
-// the row, so ensureLegacyGoogleAccount never finds one with no row left and
-// seeds a new account from it), deletes id's google_accounts row (cascading
-// its calendars/events/messages — an event a recording or recap references
-// is kept, its calendar detached; see db.DeleteGoogleAccount), then its token
-// and client. A login whose consent ran meanwhile finds the row
-// gone under the lock and writes nothing. When the lock cannot be taken
-// nothing changes and the error is returned: the user retries. Only the
-// remote revoke runs once the lock is released, with the refresh token read
-// under it (best-effort — a revoke failure is logged and swallowed, since a
-// stale grant on Google's side never blocks the local removal).
+// removeGoogleAccount removes account id, all under its token lock (#2559) so
+// it never lands inside a login's check → save → ok; a login whose consent ran
+// meanwhile finds the row gone under the lock and writes nothing. The sign-in
+// goes first: the old one-account files that would become this account's again
+// (ensureLegacyGoogleAccount seeds the first row), the token, the account's
+// own client. Then the Gmail data that has no FK back to the account row, and
+// last the row (cascading its calendars/events/messages — an event a recording
+// or recap references is kept, its calendar detached; see
+// db.DeleteGoogleAccount).
+//
+// Whatever cannot be deleted is an error and the row stays: the next run
+// deletes the rest. When the lock cannot be taken, or the token cannot be read
+// now (secretstore.ErrUnavailable: it could not be revoked), nothing changes;
+// a damaged token does not stop the removal. Only the remote revoke runs once
+// the lock is released: as soon as the token was deleted, whatever failed
+// after it and also when ctx has ended (revokeGoogleGrant), since a second run
+// has no token left to revoke with. A revoke failure is a warning: a stale grant on Google's side never blocks the local
+// removal.
 func removeGoogleAccount(ctx context.Context, cfg *config.Config, database *db.DB, id int64, warnOut io.Writer) ([]string, error) {
 	tokenStore := calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id)
 	var removed []string
-	var refreshToken string
-	drop := func(store fileStore, label string) {
+	drop := func(store fileStore, label string) error {
 		deleted, err := deleteFileStore(store)
 		if err != nil {
-			fmt.Fprintf(warnOut, "warning: failed to remove %s: %v\n", label, err)
-		} else if deleted {
+			return fmt.Errorf("deleting the %s: %w", label, err)
+		}
+		if deleted {
 			removed = append(removed, label)
 		}
+		return nil
 	}
-	err := func() error {
-		unlock, err := lockGoogleToken(ctx, tokenStore)
+	var toRevoke string
+	err := removeSignIn(ctx, tokenStore.Lock, func() error {
+		refreshToken, err := googleTokenToRevoke(tokenStore)
 		if err != nil {
 			return err
 		}
-		defer unlock()
-		if token, loadErr := tokenStore.Load(); loadErr == nil {
-			refreshToken = token.RefreshToken
+		accounts, err := database.ListGoogleAccounts()
+		if err != nil {
+			return err
+		}
+		if len(accounts) > 0 && accounts[0].ID == id {
+			if err := drop(legacyFile(calendar.LegacyTokenFile(cfg.WorkspaceDir())), "legacy calendar token"); err != nil {
+				return err
+			}
+			if err := drop(legacyFile(gmail.LegacyTokenFile(cfg.WorkspaceDir())), "legacy gmail token"); err != nil {
+				return err
+			}
+		}
+		if err := drop(tokenStore, "sign-in"); err != nil {
+			return err
+		}
+		toRevoke = refreshToken
+		if err := drop(calendar.NewCredentialStore(cfg.WorkspaceDir(), id), "sign-in client"); err != nil {
+			return err
 		}
 		// Before the row goes: the Gmail inbox items, their situations and
 		// the learned rules keyed to them hang off the "gmail:<id>:"
@@ -491,24 +508,31 @@ func removeGoogleAccount(ctx context.Context, cfg *config.Config, database *db.D
 		if err := database.ClearGmailData(id); err != nil {
 			return err
 		}
-		drop(legacyFile(calendar.LegacyTokenFile(cfg.WorkspaceDir())), "legacy calendar token")
-		drop(legacyFile(gmail.LegacyTokenFile(cfg.WorkspaceDir())), "legacy gmail token")
-		if err := database.DeleteGoogleAccount(id); err != nil {
-			return err
-		}
-		drop(tokenStore, "token file")
-		drop(calendar.NewCredentialStore(cfg.WorkspaceDir(), id), "credentials file")
-		return nil
-	}()
-	if err != nil {
-		return nil, err
-	}
-	if refreshToken != "" {
-		if revokeErr := calendar.Revoke(ctx, refreshToken); revokeErr != nil {
+		return database.DeleteGoogleAccount(id)
+	})
+	if toRevoke != "" {
+		if revokeErr := revokeGoogleGrant(ctx, toRevoke); revokeErr != nil {
 			fmt.Fprintf(warnOut, "warning: could not revoke the grant at Google: %v\n", revokeErr)
 		}
 	}
+	if err != nil {
+		return nil, err
+	}
 	return removed, nil
+}
+
+// googleTokenToRevoke is the refresh token a removal revokes; "" when there is
+// none, or a damaged one. Only a store that is not available now is an error:
+// the grant may be fine, and could not be revoked.
+func googleTokenToRevoke(store *calendar.TokenStore) (string, error) {
+	token, err := store.Load()
+	switch {
+	case errors.Is(err, secretstore.ErrUnavailable):
+		return "", fmt.Errorf("reading its sign-in, so nothing was removed: %w", err)
+	case err != nil:
+		return "", nil //nolint:nilerr // a damaged token does not stop the removal
+	}
+	return token.RefreshToken, nil
 }
 
 // lockGoogleToken takes store's token lock (calendar.TokenStore.Lock),
@@ -1235,7 +1259,7 @@ func lockedGoogleLogin(ctx context.Context, workspaceDir string, database *db.DB
 		case gone || errors.Is(err, errLoginDuringPurge):
 			if saved {
 				if dropErr := dropGoogleLogin(workspaceDir, accountID, l.recordClient); dropErr != nil {
-					err = errors.Join(err, fmt.Errorf("removing the sign-in files of google account %d: %w", accountID, dropErr))
+					err = errors.Join(err, fmt.Errorf("removing the new sign-in of google account %d: %w", accountID, dropErr))
 				}
 			}
 		case l.newRow:
@@ -1375,7 +1399,7 @@ func enableGoogleSyncSwitches(configPath string, cfg *config.Config, calGranted,
 // sync since no working token was ever written for it.
 func rollbackGoogleAccount(database *db.DB, workspaceDir string, accountID int64, warnOut io.Writer) {
 	if err := calendar.NewCredentialStore(workspaceDir, accountID).Delete(); err != nil {
-		fmt.Fprintf(warnOut, "warning: failed to remove credentials file for account %d: %v\n", accountID, err)
+		fmt.Fprintf(warnOut, "warning: failed to remove the sign-in client of account %d: %v\n", accountID, err)
 	}
 	if err := database.DeleteGoogleAccount(accountID); err != nil {
 		fmt.Fprintf(warnOut, "warning: failed to roll back orphaned account %d: %v\n", accountID, err)
@@ -1422,14 +1446,9 @@ func disconnectGoogleService(cmd *cobra.Command, cfg *config.Config, database *d
 	// have its new grant killed by Google's revoke (accepted, PURGE-02: the
 	// sync then marks the account revoked and it asks for another Re-login).
 	store := calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id)
-	var refreshToken string
+	var toRevoke string
 	allOff := false
-	err = func() error {
-		unlock, err := lockGoogleToken(cmd.Context(), store)
-		if err != nil {
-			return err
-		}
-		defer unlock()
+	err = removeSignIn(cmd.Context(), store.Lock, func() error {
 		acct, err := database.GetGoogleAccount(id)
 		if err != nil {
 			return fmt.Errorf("loading account %d: %w", id, err)
@@ -1441,10 +1460,10 @@ func disconnectGoogleService(cmd *cobra.Command, cfg *config.Config, database *d
 		case "gmail":
 			gmailEnabled = false
 		}
-		if err := database.UpdateGoogleAccountConnection(acct.ID, acct.Email, calendarEnabled, gmailEnabled); err != nil {
-			return fmt.Errorf("updating account: %w", err)
-		}
 		if calendarEnabled || gmailEnabled {
+			if err := database.UpdateGoogleAccountConnection(acct.ID, acct.Email, calendarEnabled, gmailEnabled); err != nil {
+				return fmt.Errorf("updating account: %w", err)
+			}
 			// Clear a previously recorded plain error so the Desktop popup
 			// dismisses. No authenticated call was made: the access facts
 			// stay (a revocation, and a purge it scheduled, are not cleared
@@ -1452,32 +1471,39 @@ func disconnectGoogleService(cmd *cobra.Command, cfg *config.Config, database *d
 			return database.ClearGoogleAccountError(acct.ID)
 		}
 		allOff = true
-		if token, loadErr := store.Load(); loadErr == nil {
-			refreshToken = token.RefreshToken
+		// The sign-in goes before the flags, as in removeGoogleAccount: what
+		// cannot be deleted leaves the service on. The old one-account files
+		// too: they would sign the account in again at the next start.
+		refreshToken, err := googleTokenToRevoke(store)
+		if err != nil {
+			return err
 		}
-		// Before the token goes: a leftover legacy file of the same grant
-		// would sign the account in again at the next start.
-		for _, f := range []string{calendar.LegacyTokenFile(cfg.WorkspaceDir()), gmail.LegacyTokenFile(cfg.WorkspaceDir())} {
-			if _, err := legacyFile(f).DeleteIfMoved(store.Item); err != nil {
-				fmt.Fprintf(cmd.ErrOrStderr(), "warning: the legacy token file was not checked: %v\n", err)
+		for _, s := range []fileStore{
+			legacyFile(calendar.LegacyTokenFile(cfg.WorkspaceDir())),
+			legacyFile(gmail.LegacyTokenFile(cfg.WorkspaceDir())),
+			store,
+		} {
+			if err := s.Delete(); err != nil {
+				return fmt.Errorf("deleting the sign-in: %w", err)
 			}
 		}
-		if err := store.Delete(); err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "warning: failed to remove token file: %v\n", err)
+		toRevoke = refreshToken
+		if err := database.UpdateGoogleAccountConnection(acct.ID, acct.Email, calendarEnabled, gmailEnabled); err != nil {
+			return fmt.Errorf("updating account: %w", err)
 		}
 		return nil
-	}()
+	})
+	if toRevoke != "" {
+		if revokeErr := revokeGoogleGrant(cmd.Context(), toRevoke); revokeErr != nil {
+			fmt.Fprintf(out, "Warning: could not revoke the grant at Google: %v\n", revokeErr)
+		}
+	}
 	if err != nil {
 		return 0, err
 	}
 	if !allOff {
 		fmt.Fprintf(out, "%s disconnected.\n", googleServiceLabel(service))
 		return id, nil
-	}
-	if refreshToken != "" {
-		if revokeErr := calendar.Revoke(cmd.Context(), refreshToken); revokeErr != nil {
-			fmt.Fprintf(out, "Warning: could not revoke the grant at Google: %v\n", revokeErr)
-		}
 	}
 	fmt.Fprintf(out, "%s disconnected. No Google services remain connected on account %d — run 'watchtower google remove %d' to remove it entirely.\n",
 		googleServiceLabel(service), id, id)

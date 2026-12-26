@@ -88,7 +88,7 @@ func LoadFreshHeld(ctx context.Context, store *slack.TokenStore, database *db.DB
 
 // freshLocked is LoadFresh's slow path: under the lock (taken here unless
 // the caller holds it) it re-reads the file and the row, repairs the row,
-// and refreshes if the token is still due.
+// and refreshes if the token is still due and its successor can be saved.
 func freshLocked(ctx context.Context, store *slack.TokenStore, database *db.DB, accountID int64, refresh Refresher, now func() time.Time, held bool) (*slack.Token, error) {
 	if !held {
 		lockCtx, cancel := context.WithTimeout(ctx, lockWait)
@@ -130,6 +130,10 @@ func freshLocked(ctx context.Context, store *slack.TokenStore, database *db.DB, 
 	// The lock can be taken after the caller gave up: start nothing then.
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	// Before the one-use refresh token is spent: its successor must be savable.
+	if err := store.CheckWritable(); err != nil {
+		return nil, fmt.Errorf("slack account %d is not refreshed, the new token could not be saved: %w", accountID, err)
 	}
 	refreshCtx, cancelRefresh := context.WithTimeout(context.WithoutCancel(ctx), refreshTimeout)
 	defer cancelRefresh()

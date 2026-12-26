@@ -2632,9 +2632,22 @@ func outlookAuthenticator(cfg *config.Config, database *db.DB, acct db.EmailAcco
 	return imap.RefreshingXOAUTH2Auth{
 		Username: acct.EmailAddress,
 		RefreshFunc: func(ctx context.Context) (string, error) {
+			// One hold of the account's lock over the load, the request and
+			// the save: a sign-in or a removal meanwhile waits for it, and is
+			// the last word.
+			unlock, err := lockSignIn(ctx, store.Lock)
+			if err != nil {
+				return "", fmt.Errorf("refreshing outlook token for account %d: %w", acct.ID, err)
+			}
+			defer unlock()
 			creds, err := store.Load()
 			if err != nil {
 				return "", fmt.Errorf("loading outlook credentials for account %d: %w", acct.ID, err)
+			}
+			// Microsoft may rotate the refresh token: it is not spent while
+			// the new one could not be saved.
+			if err := store.CheckWritable(); err != nil {
+				return "", fmt.Errorf("refreshing outlook token for account %d: %w", acct.ID, err)
 			}
 			accessToken, newRefreshToken, err := refreshOutlookAccount(ctx, cfg, database, acct.ID, creds.RefreshToken)
 			if err != nil {
@@ -2664,13 +2677,18 @@ func refreshOutlookAccount(ctx context.Context, cfg *config.Config, database *db
 }
 
 // persistRotatedOutlookToken saves the refresh token Microsoft rotated in, if
-// it did; a failed save is logged (the old one may still work once).
+// it did, trying twice; a failed save is logged (the old one may still work
+// once). The caller holds the account's lock.
 func persistRotatedOutlookToken(store *imap.CredentialStore, creds *imap.Credentials, newRefreshToken string, id int64, logger *log.Logger) {
 	if newRefreshToken == "" || newRefreshToken == creds.RefreshToken {
 		return
 	}
 	creds.RefreshToken = newRefreshToken
-	if err := store.Save(creds); err != nil {
+	err := store.Save(creds)
+	if err != nil {
+		err = store.Save(creds)
+	}
+	if err != nil {
 		logger.Printf("imap: account %d: failed to persist rotated refresh token: %v", id, err)
 	}
 }

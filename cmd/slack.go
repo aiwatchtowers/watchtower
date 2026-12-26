@@ -330,17 +330,11 @@ func loadSlackToken(ctx context.Context, cfg *config.Config, database *db.DB, id
 	return slackauth.LoadFresh(ctx, cfg.WorkspaceDir(), database, id, slackTokenRefresher(), time.Now)
 }
 
-// slackTokenLockWait bounds the wait for an account's token lock held by
-// another process (a refresh), as the Linear and Jira helpers do.
-const slackTokenLockWait = time.Minute
-
 // withSlackTokenLock runs fn under the account's cross-process token lock
 // (TokenStore.Lock): every write or delete of an account's saved token does, so
 // it never interleaves with a refresh (slackauth.LoadFresh).
 func withSlackTokenLock(ctx context.Context, store *watchtowerslack.TokenStore, fn func() error) error {
-	lockCtx, cancel := context.WithTimeout(ctx, slackTokenLockWait)
-	defer cancel()
-	unlock, err := store.Lock(lockCtx)
+	unlock, err := lockSignIn(ctx, store.Lock)
 	if err != nil {
 		return err
 	}
@@ -816,7 +810,7 @@ func runSlackRemove(cmd *cobra.Command, args []string) error {
 	defer database.Close()
 
 	out := cmd.OutOrStdout()
-	if err := removeSlackAccount(cmd.Context(), cfg, database, id, out, cmd.ErrOrStderr()); err != nil {
+	if err := removeSlackAccount(cmd.Context(), cfg, database, id, false, out, cmd.ErrOrStderr()); err != nil {
 		return fmt.Errorf("removing account: %w", err)
 	}
 	fmt.Fprintf(out, "Removed account %d. Its synced data was kept. %s\n", id, slackRemovedDataDeletion())
@@ -826,9 +820,6 @@ func runSlackRemove(cmd *cobra.Command, args []string) error {
 // slackRevokeAPIURL is the Slack Web API base `slack remove` revokes the token
 // at; tests point it at a local server.
 var slackRevokeAPIURL = slackgo.APIURL
-
-// slackRevokeTimeout bounds the auth.revoke call of a remove.
-const slackRevokeTimeout = 10 * time.Second
 
 // slackRevokeWarning is printed when Slack did not confirm the revoke. The
 // Desktop finds it in the output by this exact text
@@ -847,33 +838,27 @@ func slackRemovedDataDeletion() string {
 	return fmt.Sprintf("With account data deletion on, it is deleted %d hours after Watchtower's next pass.", hours)
 }
 
-// removeSlackAccount disconnects account id: cancels the account's
-// scheduled purge rows when it was not removed yet (a lease row scheduled
-// while it was live would keep its old due date and cut the notice; the
-// next pass schedules a fresh one; a retry keeps the removed account's row),
-// then, under the account's token lock, revokes its OAuth token at Slack
-// (auth.revoke; a failure prints slackRevokeWarning to warnOut, logs the
-// cause to logOut and never stops the remove, A25) and deletes its
-// saved OAuth token, and marks the row
-// removed/disabled so it stops syncing. Deliberately non-destructive — the
+// removeSlackAccount disconnects account id, all under its token lock. First
+// what is local: the first account's old token in config.yaml goes, and the
+// account's scheduled purge rows are cancelled when it was not removed yet (a
+// lease row scheduled while it was live would keep its old due date and cut
+// the notice; the next pass schedules a fresh one; a retry keeps the removed
+// account's row). So neither an unwritable config.yaml nor a crash in the
+// network calls leaves them behind. Then it revokes the OAuth token at Slack
+// (auth.revoke; a failure prints slackRevokeWarning to warnOut, logs the cause
+// to logOut and never stops the remove, A25), deletes the saved token, and
+// marks the row removed/disabled so it stops syncing. A token, or the one in
+// config.yaml, that cannot be deleted, or a lock that is not free in time, is
+// an error and the account stays. strict: strictStop. Deliberately non-destructive — the
 // account's synced messages/channels/digests/tracks/situations/memory are
 // kept (SetSlackAccountRemoved, NOT a cascade delete), per the plan's v1
 // decision.
-func removeSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB, id int64, warnOut, logOut io.Writer) error {
-	acct, err := database.GetSlackAccount(id)
-	if err != nil {
+func removeSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB, id int64, strict bool, warnOut, logOut io.Writer) error {
+	if _, err := database.GetSlackAccount(id); err != nil {
 		return err
 	}
 	if ctx == nil {
 		ctx = context.Background()
-	}
-	// Only the live → removed transition cancels: a retry on a removed
-	// account keeps its zero-lease row and due date, or repeated removes
-	// would postpone the deletion forever.
-	if acct.Status != "removed" {
-		if _, err := database.CancelScheduledAccountPurges("slack", id); err != nil {
-			return err
-		}
 	}
 	// The load, the revoke and the delete are one section under the
 	// account's token lock: a refresh in another process can neither rotate
@@ -881,21 +866,53 @@ func removeSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB
 	// that was never revoked) nor write the file back afterwards.
 	store := watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), id)
 	logger := log.New(logOut, "[slack] ", log.LstdFlags)
-	err = withSlackTokenLock(ctx, store, func() error {
+	err := withSlackTokenLock(ctx, store, func() error {
+		// Another remove may have ended before this lock.
+		acct, err := database.GetSlackAccount(id)
+		if err != nil {
+			return err
+		}
+		if _, err := store.Load(); err != nil {
+			if err := strictStop(strict, err); err != nil {
+				return err
+			}
+		}
+		// The token from before there were accounts would become this
+		// account's again (ensureLegacySlackAccount seeds the first row).
+		accounts, err := database.ListSlackAccounts()
+		if err != nil {
+			return err
+		}
+		if len(accounts) > 0 && accounts[0].ID == id {
+			if err := clearSlackConfigToken(cfg, ""); err != nil {
+				return fmt.Errorf("clearing the old token in config.yaml (make the file writable and run it again): %w", err)
+			}
+		}
+		// Only the live → removed transition cancels: a retry on a removed
+		// account keeps its zero-lease row and due date, or repeated removes
+		// would postpone the deletion forever.
+		if acct.Status != "removed" {
+			if _, err := database.CancelScheduledAccountPurges("slack", id); err != nil {
+				return err
+			}
+		}
 		// A rotating token is refreshed first when due, so the revoke goes
 		// out with an access token Slack still accepts (review m8). A failed
-		// refresh revokes what the file holds.
+		// refresh revokes what is saved.
 		tok, loadErr := slackauth.LoadFreshHeld(ctx, store, database, id, slackTokenRefresher(), time.Now)
 		if loadErr != nil {
 			logger.Printf("revoking slack account %d: refreshing its token: %v", id, loadErr)
 			tok, loadErr = store.Load()
+		}
+		if err := strictStop(strict, loadErr); err != nil {
+			return err
 		}
 		switch {
 		case loadErr != nil:
 			logger.Printf("revoking slack account %d: reading its token: %v", id, loadErr)
 			fmt.Fprintln(warnOut, slackRevokeWarning)
 		case tok != nil && tok.AccessToken != "":
-			rctx, cancel := context.WithTimeout(ctx, slackRevokeTimeout)
+			rctx, cancel := revokeContext(ctx)
 			err := watchtowerslack.NewClientWithAPIURL(tok.AccessToken, slackRevokeAPIURL).RevokeToken(rctx)
 			cancel()
 			if err != nil {
@@ -903,17 +920,15 @@ func removeSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB
 				fmt.Fprintln(warnOut, slackRevokeWarning)
 			}
 		}
-		blankMovedSlackConfigToken(cfg, store, logger)
 		if err := store.Delete(); err != nil {
-			return fmt.Errorf("deleting token file: %w", err)
+			return fmt.Errorf("deleting the sign-in: %w", err)
 		}
-		return nil
+		return database.SetSlackAccountRemoved(id)
 	})
 	if err != nil {
-		// The lock wait (another process's refresh) or the delete above.
 		return fmt.Errorf("removing the token of slack account %d: %w", id, err)
 	}
-	return database.SetSlackAccountRemoved(id)
+	return nil
 }
 
 // resolveSlackAccountOneForLogin resolves the legacy "account #1" — the single

@@ -90,21 +90,39 @@ func ensureLegacyGoogleAccount(ctx context.Context, cfg *config.Config, database
 			return id, fmt.Errorf("migrating the legacy google token: %w", err)
 		}
 		if !has {
-			if err := migrateLegacyGoogleToken(ctx, database, id, accountStore, calFile, gmFile, calExists, gmExists, logger); err != nil {
+			if err := migrateLegacyGoogleToken(ctx, database, id, accountStore, calFile, gmFile, calExists, logger); err != nil {
 				return id, err
 			}
 		} else {
-			// The rest of a move that was stopped after the save.
-			for _, f := range []legacyFile{calFile, gmFile} {
-				if _, err := f.DeleteIfMoved(accountStore.Item); err != nil {
-					logger.Printf("google: account %d: comparing its legacy token file: %v", id, err)
-				}
+			if err := finishLegacyGoogleMove(accountStore, calFile, gmFile); err != nil {
+				logger.Printf("google: account %d: its old sign-in was not cleaned up: %v", id, err)
 			}
 		}
 	}
 
 	fillLegacyAccountEmail(ctx, cfg, database, id, logger)
 	return id, nil
+}
+
+// finishLegacyGoogleMove deletes the old files once the account has its token,
+// also those a move that was stopped after its save left. The calendar's file
+// goes last: while it holds the account's grant, the next start knows the move
+// is unfinished and deletes Gmail's too, whatever grant that one holds.
+func finishLegacyGoogleMove(accountStore *calendar.TokenStore, calFile, gmFile legacyFile) error {
+	cal, err := calFile.moved(accountStore.Item)
+	if err != nil {
+		return err
+	}
+	if cal == nil {
+		return gmFile.DeleteIfMoved(accountStore.Item)
+	}
+	if err := cal.unchanged(); err != nil {
+		return err
+	}
+	if err := gmFile.Delete(); err != nil {
+		return err
+	}
+	return cal.delete()
 }
 
 // googleAccountEmailFetcher resolves accountID's email via the Gmail profile
@@ -162,7 +180,7 @@ func fillLegacyAccountEmail(ctx context.Context, cfg *config.Config, database *d
 // left where they are, unused — only this one-time move reads them, and
 // `google remove` deletes them; the purge does not, since the legacy files
 // map to an account only through this move.
-func migrateLegacyGoogleToken(ctx context.Context, database *db.DB, id int64, accountStore *calendar.TokenStore, calFile, gmFile legacyFile, calExists, gmExists bool, logger *log.Logger) error {
+func migrateLegacyGoogleToken(ctx context.Context, database *db.DB, id int64, accountStore *calendar.TokenStore, calFile, gmFile legacyFile, calExists bool, logger *log.Logger) error {
 	unlock, err := lockGoogleToken(ctx, accountStore)
 	if err != nil {
 		return fmt.Errorf("migrating the legacy google token: %w", err)
@@ -182,14 +200,13 @@ func migrateLegacyGoogleToken(ctx context.Context, database *db.DB, id int64, ac
 		return nil
 	}
 	if calExists {
-		if err := accountStore.ImportFile(string(calFile)); err != nil {
+		if err := accountStore.CopyFile(string(calFile)); err != nil {
 			logger.Printf("google: failed to migrate legacy calendar token: %v", err)
 			return err
 		}
-		if gmExists {
-			if err := gmFile.Delete(); err != nil {
-				logger.Printf("google: failed to remove legacy gmail token: %v", err)
-			}
+		// What cannot be deleted now is deleted at the next start.
+		if err := finishLegacyGoogleMove(accountStore, calFile, gmFile); err != nil {
+			logger.Printf("google: account %d: its old sign-in was not cleaned up: %v", id, err)
 		}
 		return nil
 	}

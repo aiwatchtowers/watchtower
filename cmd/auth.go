@@ -155,19 +155,17 @@ func runAuthLogout(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("listing accounts: %w", err)
 	}
 
-	// Also blank any lingering legacy config token so a re-login starts clean
-	// and the config source can never silently re-grant access.
-	logger := log.New(cmd.ErrOrStderr(), "[slack] ", log.LstdFlags)
-	blankLegacySlackConfigToken(cfg, logger)
-
 	out := cmd.OutOrStdout()
 	if len(accounts) == 0 {
+		// A lingering legacy config token would sign in at the next start.
+		// With an account, its removal clears it.
+		blankLegacySlackConfigToken(cfg, log.New(cmd.ErrOrStderr(), "[slack] ", log.LstdFlags))
 		fmt.Fprintln(out, "No Slack account connected — nothing to disconnect.")
 		return nil
 	}
 
 	id := accounts[0].ID
-	if err := removeSlackAccount(cmd.Context(), cfg, database, id, out, cmd.ErrOrStderr()); err != nil {
+	if err := removeSlackAccount(cmd.Context(), cfg, database, id, false, out, cmd.ErrOrStderr()); err != nil {
 		return fmt.Errorf("removing account: %w", err)
 	}
 

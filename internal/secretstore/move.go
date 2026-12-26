@@ -159,6 +159,18 @@ func (i Item) choose(b Backend, f oldFile) ([]byte, error) {
 // Watchtower writes to the file meanwhile is newer than the row and moves
 // next time. On an error the file stays. The caller holds the lock.
 func (i Item) move(b Backend, f oldFile) (value []byte, err error) {
+	row, err := i.copyIn(b, f)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.remove(); err != nil {
+		return nil, fmt.Errorf("%w: %w", errNotRemoved, err)
+	}
+	return row, nil
+}
+
+// copyIn is move without the delete.
+func (i Item) copyIn(b Backend, f oldFile) (value []byte, err error) {
 	at := f.time()
 	stored, err := b.Put(i.Dir, i.Kind, i.AccountID, f.value, at)
 	if err != nil {
@@ -180,9 +192,6 @@ func (i Item) move(b Backend, f oldFile) (value []byte, err error) {
 	// A row of another time is a sign-in saved since this Put: it wins.
 	if stored && updatedAt.Equal(at) && !bytes.Equal(row, f.value) {
 		return nil, errReadBack
-	}
-	if err := f.remove(); err != nil {
-		return nil, fmt.Errorf("%w: %w", errNotRemoved, err)
 	}
 	return row, nil
 }
@@ -233,7 +242,13 @@ func (i Item) oldFileExists() (bool, error) {
 // item's own, into the store and deletes it. A saved value newer than the
 // file wins. On an error path is still there; fs.ErrNotExist when it never
 // was. The caller holds the lock.
-func (i Item) ImportFile(path string) error {
+func (i Item) ImportFile(path string) error { return i.takeFile(path, i.move) }
+
+// CopyFile is ImportFile for a caller that deletes the file itself, with
+// others and in an order that matters.
+func (i Item) CopyFile(path string) error { return i.takeFile(path, i.copyIn) }
+
+func (i Item) takeFile(path string, take func(Backend, oldFile) ([]byte, error)) error {
 	b, err := current()
 	if err != nil {
 		return err
@@ -242,8 +257,7 @@ func (i Item) ImportFile(path string) error {
 	if err != nil {
 		return fmt.Errorf("reading the old sign-in file: %w", err)
 	}
-	_, err = i.move(b, f)
-	if err != nil {
+	if _, err := take(b, f); err != nil {
 		return fmt.Errorf("moving %s into the %s sign-in of account %d: %w", filepath.Base(path), i.Kind, i.AccountID, err)
 	}
 	return nil
