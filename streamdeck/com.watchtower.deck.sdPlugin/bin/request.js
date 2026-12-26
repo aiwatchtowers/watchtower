@@ -6,16 +6,19 @@ const KEYS = 15, SIZES = [[34, 3], [27, 4]]; // size, lines on a key
 
 // Every character of the request, in lines of the key's width. Only two things are not in a line's text:
 // the new line before one that `starts`, and the one space at a wrap. After `cut` nothing is left out.
+// A word too long for the room beside its indent starts there and is cut: an indent on its own line could not be seen.
 function wrap(summary, size) {
   const out = [], fits = (units) => units * size / 1000 <= ROOM;
   summary.split('\n').forEach((stored, row) => {
     let line = null, used = 0, starts = row > 0;
     const end = (cut) => { out.push({ text: line, starts, cut }); starts = false; };
     for (const word of stored.split(' ')) { // a run of spaces gives empty words, each with its own space
-      const c = letters(word), w = c.map(advance);
+      let c = letters(word), w = c.map(advance);
       let rest = w.reduce((a, b) => a + b, 0), from = 0;
       if (line !== null && fits(used + W[' '] + rest)) { line += ' ' + word; used += W[' '] + rest; continue; }
-      if (line !== null) end(false);
+      if (line !== null && !line.trim() && fits(used + W[' '] + w[0])) { // never for an empty word, or without room for one letter
+        c = [...line, ' ', ...c]; w = c.map(advance); rest += used + W[' '];
+      } else if (line !== null) end(false);
       while (!fits(rest) && from < c.length - 1) {
         let to = from + 1, units = w[from];
         while (fits(units + w[to])) units += w[to++];
@@ -60,12 +63,9 @@ function allowBlock(tool, summary, clipped) {
 // By code point, not by letter: an accent on its own letter counts too.
 const readable = (summary) => summary.trim() !== '' && Array.from(summary).every((c) => c === '\n' || Object.hasOwn(W, c));
 
-// A space at the end of a drawn line looks like none, and to a shell `\` and `\ ` are not the same. An empty line that is
-// not a whole stored line hides one too: a wrap left out the space before or after it. The ellipsis is not the request's.
-function hidesSpace({ fits, lines }) {
-  const own = fits ? lines : lines.slice(0, -1);
-  return own.some(({ text, starts }, i) => text.endsWith(' ') || (text === '' && ((i > 0 && !starts) || own[i + 1]?.starts === false)));
-}
+// A space at the end of a drawn line looks like none, and to a shell `\` and `\ ` are not the same. So does one after a full
+// line: the wrap leaves it out, and only an empty line that no new line started is left of it.
+const hidesSpace = (lines) => lines.some(({ text, starts }, i) => text.endsWith(' ') || (text === '' && i > 0 && !starts));
 
 // Why there is no Allow, in the words the deck shows; null when there is one. The first reason wins.
 function noAllow({ tool, summary, clipped }) {
@@ -73,7 +73,7 @@ function noAllow({ tool, summary, clipped }) {
   if (block === 'clipped') return 'Too long to read here.';
   if (block === 'settingsPath') return 'It changes agent or shell settings.';
   const drawn = layout(summary);
-  if (!readable(summary) || hidesSpace(drawn)) return 'Read it on your Mac.';
+  if (!readable(summary) || hidesSpace(drawn.lines)) return 'Read it on your Mac.';
   return drawn.fits ? null : 'Too long to read here.';
 }
 module.exports = { layout, allowBlock, noAllow };

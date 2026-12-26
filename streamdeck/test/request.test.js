@@ -22,7 +22,15 @@ const CURL = 'curl -s "https://example.com/api/v1/export?format=csv&from=2026-01
 const NPM = 'npm run build -- \\\n  --out dist/app \\\n  --mode production\n# Build the app';
 const TOO_LONG = Array.from({ length: 9 }, (_, i) => `python3 scripts/export.py --table mail_${i + 1} --format csv --out build/mail_${i + 1}.csv`).join('\n');
 const WORD = 'averylongwordthatnevereverfitsononelineofakey';
+// Indented lines whose first word does not fit beside the indent: it starts there and is cut.
+const INDENTED = {
+  'a quoted header': 'curl -s \\\n  -H "Accept: application/json" \\\n  https://example.com',
+  'a long option': 'npm test -- \\\n  --reporter=verbose',
+  'a line of a script': 'python3 - <<E\nfor x in y:\n    print(json.dumps(x))\nE',
+  'an address longer than a key': 'curl \\\n    https://example.com/api/v1/export/reports/2026/january/mail-drafts.csv'
+};
 const FITTING = {
+  ...INDENTED,
   'one line': 'git push origin main',
   'several lines': 'cd build\nls -la\n# List the build',
   'the sample with cut words': CURL,
@@ -63,6 +71,17 @@ test('the marks: a new stored line, and a word that goes on', () => {
   const { lines } = layout('x\n' + WORD + ' end');
   assert.deepEqual(lines.map((l) => l.starts), lines.map((_, i) => i === 1));
   assert.deepEqual(lines.map((l) => l.cut), lines.map((_, i) => i > 0 && i < lines.length - 1));
+});
+
+test('a long word starts beside its indent and is cut there', () => {
+  for (const [name, indent, before] of [['one space', 1, ''], ['two', 2, ''], ['four on a later line', 4, 'b\n'], ['after a wrap', 3, 'a'.repeat(Math.floor(ROOM / wide('a', 34))) + ' ']]) {
+    const { size, lines } = layout(before + ' '.repeat(indent) + WORD), at = before ? 1 : 0, { text, starts, cut } = lines[at];
+    assert.match(text, new RegExp(`^ {${indent}}av`), name);
+    assert.deepEqual([starts, cut], [before === 'b\n', true], name);
+    assert.ok(wide(text + lines[at + 1].text[0], size) > ROOM, name + ': as much of the word as fits');
+  }
+  // The amber mark is for a word: an indent that leaves no room for a letter is not cut.
+  for (const count of [14, 15, 16, 17, 18, 19, 20, 100]) for (const { text, cut } of layout(' '.repeat(count) + WORD).lines) assert.ok(!cut || !text.endsWith(' '), count + ' spaces');
 });
 
 test('sizes', () => {
@@ -109,14 +128,16 @@ test('a space that cannot be seen has no Allow', () => {
   const line = 'a'.repeat(Math.floor(ROOM / wide('a', 34))); // no room for a space after it
   const hidden = {
     'before a new line': 'a \\ \nb', 'at the end': 'ls ', 'a line of spaces': 'a\n  \nb', 'two at a wrap': 'aaa  ' + line,
-    'at the end of a full line': line + ' ', 'after a full line, before a new line': line + ' \nb', 'two after a full line': line + '  ' + line,
-    'one before a word that fills a line': ' ' + line, 'the same on a later line': 'b\n ' + line, 'one before a cut word': ' ' + WORD
+    'at the end of a full line': line + ' ', 'after a full line, before a new line': line + ' \nb', 'an indent with no room for a letter': ' '.repeat(Math.floor(ROOM / wide(' ', 34))) + WORD,
+    'an indent wider than the key': ' '.repeat(100) + 'ls', 'the same on a later line': 'b\n' + ' '.repeat(100) + WORD
   };
   for (const [name, summary] of Object.entries(hidden)) assert.equal(why(summary), ON_MAC, name);
   const seen = {
     'a sign at the end': 'a \\', 'a new line after it': 'a \\\nb', 'two inside a line': 'a  b', 'two at the start of a line': 'a\n  b',
     'one at each wrap': [line, line, line].join(' '), 'a long command': CURL, 'indented lines': NPM,
-    'blank stored lines': '\na\n\n\nb\n', 'a blank line before a full one': '\n' + line
+    'blank stored lines': '\na\n\n\nb\n', 'a blank line before a full one': '\n' + line,
+    'two after a full line': line + '  ' + line, 'one before a word that fills a line': ' ' + line,
+    'one before it on a later line': 'b\n ' + line, 'one before a cut word': ' ' + WORD, ...INDENTED
   };
   for (const [name, summary] of Object.entries(seen)) assert.equal(why(summary), null, name);
 });
