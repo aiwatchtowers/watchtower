@@ -133,7 +133,10 @@ func textSchema() *jsonschema.Schema {
 
 func (r *rig) wrap() digest.Generator { return Wrap(r.cfg, r.cloud, r.d) }
 
-func (r *rig) lockPath(name string) string { return filepath.Join(r.cfg.WorkspaceDir(), name) }
+// lockPath is where every workspace finds the lock.
+func (r *rig) lockPath(name string) string {
+	return filepath.Join(filepath.Dir(r.cfg.WorkspaceDir()), name)
+}
 
 // background is a context of admitted background work, tagged tag.
 func background(tag string) context.Context {

@@ -73,16 +73,16 @@ func (d Deps) withDefaults() Deps {
 
 // Wrap returns cloud behind the guard, also while the main switch is off: a
 // long job may live to see it turned on. The guard reads the setting anew for
-// every call; with the switch off it only passes calls through.
-func Wrap(cfg *config.Config, cloud digest.Generator, d Deps) digest.Generator {
-	return guard{dir: cfg.WorkspaceDir(), d: d.withDefaults()}.around(cloud)
+// every call; with the switch off it only passes calls through. Nothing in it
+// depends on the workspace, the locks included.
+func Wrap(_ *config.Config, cloud digest.Generator, d Deps) digest.Generator {
+	return guard{d: d.withDefaults()}.around(cloud)
 }
 
 // guard makes the choice from the call's own context on every call, so a
 // caller that resolved its generator early, or without a tag, is checked too.
 type guard struct {
 	cloud digest.Generator
-	dir   string // the workspace folder, for the locks
 	d     Deps
 }
 
