@@ -40,6 +40,8 @@ func TestOpenCodeClassifyFailure(t *testing.T) {
 		"another name, type in words":   {rpcError(-32603, "Internal error: provider.quota: over", `{"errorName":"unknown"}`), providers.Quota},
 		"another name, type in data":    {rpcError(-32603, "x", `{"errorName":"UnknownError","message":"provider.rate-limit"}`), providers.RateLimit},
 		"type and name differ":          {rpcError(-32603, "x", `{"type":"unknown","errorName":"provider.quota"}`), providers.Quota},
+		"a field name in a sentence":    {rpcError(-32603, "Internal error", `{"errorName":"UnknownError","message":"Unknown field provider.quota_override"}`), providers.Unknown},
+		"a longer name in its place":    {rpcError(-32603, "Internal error: provider.quota_override: x", ""), providers.Unknown},
 		"a new type beats the words":    {rpcError(-32603, "provider.quota", `{"errorName":"provider.brand-new"}`), providers.Unknown},
 		"an odd wait keeps the type":    {rpcError(-32603, "x", `{"errorName":"provider.quota","retryAfterMs":"soon"}`), providers.Quota},
 		"documented: rate limit":        {rpcError(-32603, "x", `"provider.rate-limit"`), providers.RateLimit},

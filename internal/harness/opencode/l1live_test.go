@@ -201,6 +201,26 @@ func TestOpenCodeL1SubagentAsks(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 5, ran)
+
+	// All but the first question come after the parent's turn ended.
+	type step struct {
+		Result struct {
+			Stop string `json:"stopReason"`
+		} `json:"result"`
+		Params struct {
+			Call struct {
+				ID string `json:"toolCallId"`
+			} `json:"toolCall"`
+		} `json:"params"`
+	}
+	over, late := false, 0
+	for _, s := range liveLines[step](t, "A2-gated-child.jsonl") {
+		over = over || s.Result.Stop == "end_turn"
+		if over && strings.HasPrefix(s.Params.Call.ID, child) {
+			late++
+		}
+	}
+	assert.Equal(t, 4, late)
 }
 
 // The tool of our own MCP server has the name the allowlist expects, and no

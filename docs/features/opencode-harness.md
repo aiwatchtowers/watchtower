@@ -256,9 +256,10 @@ each with a `FINDINGS.md`. Most of `l1live` was made with a stub provider on
   and asks for a list (`gatedActions`, `TestOpenCodeL1GateRules`).
 - **A rate limit is retried by OpenCode itself** before it answers with an error:
   11 attempts in 82 s, measured with a stub that sent a 1 s `retry-after`. Our
-  shorter limits end first, so a rate limit reads as a `timeout` there: the
-  connection test (45 s, `cmd/ai.go`) and the AI calls of targets (60 s,
-  `cmd/targets_ai.go`).
+  shorter limits end first, so a rate limit reads as a `timeout` there: for
+  example the connection test (45 s, `cmd/ai.go`), the 60 s calls in
+  `cmd/targets_ai.go` and the ask guard's check (20 s,
+  `cmd/workbench_askguard_stop.go`: the turn then passes unchecked).
 - **A tool of an MCP server in a session** runs inside OpenCode's `execute` tool:
   the export and so the analytics name `execute`, not the tool.
 

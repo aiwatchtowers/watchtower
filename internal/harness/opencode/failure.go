@@ -43,8 +43,18 @@ var errorTypes = map[string]providers.ErrorCategory{
 	"provider.transport":               providers.Transport,
 }
 
-// errorType is a type name where an error's text has one.
-var errorType = regexp.MustCompile(`\bprovider\.[a-z][a-z-]*[a-z]`)
+// errorType is a type name that starts an error's text, as a whole word: one
+// inside a sentence can be the name of a config field.
+var errorType = regexp.MustCompile(`^(?:Internal error: )?(provider\.[a-z][a-z-]*)(?:[:\s]|$)`)
+
+func typeInWords(texts ...string) string {
+	for _, text := range texts {
+		if m := errorType.FindStringSubmatch(text); m != nil {
+			return m[1]
+		}
+	}
+	return ""
+}
 
 // errorData is what is read of a JSON-RPC error's data. The type's name comes
 // as errorName (l1live A7); type is the name it has in OpenCode's own events.
@@ -77,7 +87,7 @@ func categoryOf(e *acpkit.RPCError) providers.ErrorCategory {
 	data := readErrorData(e.Data)
 	name := data.Type
 	if !strings.HasPrefix(name, "provider.") { // "unknown" says less than a type in the words
-		name = errorType.FindString(e.Message + " " + data.Message)
+		name = typeInWords(e.Message, data.Message)
 	}
 	if category, ok := errorTypes[name]; ok {
 		return category
