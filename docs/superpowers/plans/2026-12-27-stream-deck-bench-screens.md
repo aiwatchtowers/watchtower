@@ -12,6 +12,8 @@
 
 How the spec's tasks are split: the spec's task 1 is Task 1, 2 is Task 2, 3 is Task 3, 4 is Task 5, 5 is Tasks 4 and 6–9, 6 is Task 10. One change of order: the shared file `automation-keys.json` is made in Task 1, not with the plugin's data, because Tasks 3 and 5 both need it.
 
+Two changes to the spec's text; where they differ, this plan is right. (1) Spec §5 starts a deck run through the private `start`; Task 3 uses `launch`, which `start` itself calls, so that a deck run never changes the error the Mac shows. The start form, the CLI call and the finish notice stay the same. (2) The helper of spec §6 prints one more line, `ready`, once it listens (Task 9).
+
 ## Global Constraints
 
 - The notification name, the key, the switch's storage and the 4096-byte limit do not change. Message versions 1–3 do not change.
@@ -140,7 +142,7 @@ Set it only in the copy of the app that stays: next to `StreamDeckAnswerReceiver
 
 The order is spec §5, "The receiver", steps 1–7. The checks before the switch, the nonce store and `checkAgain` are shared with the other kinds, not copied. An automation press needs `quickRun()` and not `workbenches()`; the other kinds keep their check.
 
-`startFromDeck`: with another start form open it calls `opened()`, brings that form forward and returns `.cancelled`. For a row with a readable form it calls `opened()` just before it starts. It calls the private `launch`, which the palette, the tray and the keys use too, and turns an error into `.refused` itself. It does not go through `start`, which is only `launch` plus writes of `lastError`: the palette and the "Run?" sheet show that value, and a form can stay open for minutes. So the entry never reads or writes `pendingConfirm`, `pendingOrigin` or `lastError`. The receiver maps `.refused` to `startFailed`. `.cancelled` is no refusal.
+`startFromDeck`: with another start form open it calls `opened()`, brings that form forward and returns `.cancelled`. For a row with a readable form it calls `opened()` just before it starts. It calls the private `launch`, which the palette, the tray and the keys use too, and turns an error into `.refused` itself. It does not go through `start`, which is only `launch` plus writes of `lastError`: the palette and the "Run?" sheet show that value, and a form can stay open for minutes. `launch` has one write of its own: its `rebuildRows()` stores a failed read of the workbench names. For `Origin.deck` that failure is not stored (`rebuildRows` takes a flag; every other caller stores it as today), and the run still counts as started. So the entry never reads or writes `pendingConfirm`, `pendingOrigin` or `lastError`. The receiver maps `.refused` to `startFailed`. `.cancelled` is no refusal.
 
 The reply: `<nonce>:refused` once for every refusal of a version 4 message whose nonce can be read, also when the switch is off or the signature is wrong. `unreadable` has no reply unless the message parsed. Log: `StreamDeckAnswer: press on automation #N refused: <reason>`, with an SQLite code or an error's type as detail.
 
@@ -162,6 +164,7 @@ The reply: `<nonce>:refused` once for every refusal of a version 4 message whose
 | `testAnUnreadableFormAndACLIFailureAreRefused` | `startFailed`; a CLI failure inside a form leaves the reply at `opened` |
 | `testNoWorkspaceAndAFailedRead` | `notOpenYet`; a dropped table is `readFailed` |
 | `testTheMacsRunSheetStays` | `pendingConfirm` and `lastError` are the same before and after a start, a refusal and a failure; an error that the palette sets or clears while the deck's form is open is still so after the form ends |
+| `testAFailedReadOfTheNamesAfterADeckStart` | in `QuickRunCenterTests`: the fake CLI drops the workbenches table as it answers; the outcome is `.started`, `lastError` is unchanged; the same start from the palette stores the error |
 | `testAMessageWithoutANonceGetsNoReply` | a broken message |
 
   In `StreamDeckDeliveryTests`: `testAnAutomationFromThePluginsScriptReachesTheApp`, set up as the other three.
@@ -379,7 +382,7 @@ A press remembers its nonce, the time, and the id of the automation's newest run
 - Produces, in `sleep.js`:
   - `class Sleeper({ now })`: `lock(isLocked)`, `asleep()`, `awake()`, `tick()`, `state` (`awake`, `saver`, `black` or `asleep`), `picture() -> string[32] | null` (null: the screens draw). `state` leaves `asleep` after 240 ticks; the logo stays until the next `lock(…)`
   - `watch({ spawn, onLine, log, now })`: runs `osascript -l JavaScript watch.jxa`, gives whole lines, starts it again at most once a minute; `stop()`
-- Produces: `watch.jxa` prints `lock`, `unlock`, `sleep` or `wake` and a new line for the four notifications of spec §6; it blocks the sleep notification for 1 second after the line; it ends within 5 seconds when its parent process is gone
+- Produces: `watch.jxa` prints `ready` once all four observers are registered, then `lock`, `unlock`, `sleep` or `wake` and a new line for the four notifications of spec §6; it blocks the sleep notification for 1 second after the line; it ends within 5 seconds when its parent process is gone
 
 `plugin.js`: `picture()` wins over `screen.keys()`. A poll carries a number; one that started before the last `sleep` line is dropped when it ends. While `asleep` no poll starts and nothing but the still logo is drawn. A `lock` or `unlock` line only polls. Limits are read only when the Mac is known to be unlocked, and at once after an unlock. Black starts 30 minutes after the lock was seen.
 
@@ -388,12 +391,12 @@ A press remembers its nonce, the time, and the id of the automation's newest run
   - `the loop and a second lock`: frame 88 is frame 0; a new lock starts at 0.
   - `black after 30 minutes`: not at 29:59; then one send and no more; the unlock gives the workbench back; the next lock animates.
   - `limits`: none while locked, one read at the unlock, old numbers until it ends.
-  - `a lock line only polls`: with an unlocked Mac the screen stays. `an unknown or half line` does nothing until it is whole.
+  - `a lock line only polls`: with an unlocked Mac the screen stays. `ready` and an unknown line do nothing; a half line does nothing until it is whole.
   - `sleep`: the still logo goes to all 32 keys, from the workbench, from the animation and from black; a poll that is due does not start; a poll in flight is dropped, with an unlocked answer too.
   - `four ways to wake`: `systemDidWakeUp`, the `wake` line, a press (which does nothing else), 240 ticks. For each: no poll before it, one at once after it, and the logo until the answer.
   - `waking after more than 30 minutes locked` gives black.
   - `the helper`: it ends, starts again after 60 s and not before; a failed `spawn` logs once; `stop()` with the plugin.
-  - `StreamDeckWatchScriptTests`, in the Desktop suite because CI runs the deck's Node tests on Linux and this suite on macOS: `testItPrintsALineForANotification` (the script takes the lock notification's name as an optional argument; the test posts a name of its own) and `testItEndsWithItsParent`. They wait for the output and for the exit, not for a time, and kill the process group in the clean-up, also when they fail.
+  - `StreamDeckWatchScriptTests`, in the Desktop suite because CI runs the deck's Node tests on Linux and this suite on macOS: `testItPrintsALineForANotification` (the script takes the lock notification's name as an optional argument; the test reads `ready` first and only then posts a name of its own, so the notification cannot come before the observer) and `testItEndsWithItsParent`. They wait for the output and for the exit, not for a time; the end of the output before the expected line fails the test at once, with the script's stderr. They kill the process group in the clean-up, also when they fail.
 - [ ] **Step 2:** Run `make deck-test` and `make test-swift FILTER=StreamDeckWatchScriptTests`. Expected: the new tests fail.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run both again and `make lint-swift`, then `make deck-plugin`, and check that the package has `saver.js`, `sleep.js` and `watch.jxa`. Expected: PASS, and "a press between the lock and the next frame does nothing" unchanged.
