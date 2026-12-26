@@ -108,6 +108,12 @@ func (e notSettled) Unwrap() error { return e.error }
 // show. A timeout ends the wait only the third time, and only the cloud
 // model's, which is paid for. The error settle returns is its own write's.
 func (p *Pipeline) settle(ctx context.Context, tag string, id int64, err error) error {
+	if ctx.Err() == nil {
+		// Only shown, so a failed write changes nothing for the recording.
+		if noteErr := localonly.NoteReason(p.db, tag, strconv.FormatInt(id, 10), err); noteErr != nil {
+			p.warnf("%v", noteErr)
+		}
+	}
 	var item *localonly.ItemError
 	var reply unusableReply
 	switch {

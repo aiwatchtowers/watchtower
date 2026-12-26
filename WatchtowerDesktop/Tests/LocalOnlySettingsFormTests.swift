@@ -202,8 +202,18 @@ final class LocalOnlySettingsFormTests: XCTestCase {
         XCTAssertNoThrow(try form.inspect().find(text: "Waiting work can't be read: disk I/O error"))
     }
 
-    /// Only Test loads the model, so only it can say that this fails; the lock
-    /// file shows in the state line too.
+    /// The CLI takes it from the work that waits, and it is no "Ready".
+    func testTheStateLineNamesAModelThatDidNotLoad() async throws {
+        let line = "The local model couldn't be loaded · work has been waiting since 14:20"
+        cli.answer("status", status()
+            .replacingOccurrences(of: #""state":"ready","text":"Ready""#, with: #""state":"model_not_loaded","text":"\#(line)""#))
+        let model = await openedModel()
+        XCTAssertNoThrow(try LocalOnlySettingsForm(model: model).inspect().find(text: line))
+        XCTAssertEqual(LocalOnlySettingsForm.statusColor(try XCTUnwrap(model.status)), Tone.warning)
+    }
+
+    /// The Test button says why it failed; the lock file shows in the state
+    /// line too.
     func testTheLoadAndTheLockFileAreNamed() async throws {
         let load = "The local model couldn't be loaded"
         let lock = "Watchtower can't open the local model's lock file · work has been waiting since 14:20"

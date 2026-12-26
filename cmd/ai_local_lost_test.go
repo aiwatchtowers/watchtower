@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,8 +13,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
 	"watchtower/internal/ollama"
 )
 
@@ -158,6 +162,90 @@ func TestAILocalStatus_ReadyNamesWorkThatWaitedLongerThanACycle(t *testing.T) {
 			assert.Equal(t, tc.want != "", strings.Contains(out, "Ready · work has been waiting since 13:00"), out)
 		})
 	}
+}
+
+// A look at the server cannot see that the model does not load; the work that
+// found out says so, until its call succeeds.
+func TestAILocalStatus_NamesAModelThatDidNotLoad(t *testing.T) {
+	d, _ := aiLocalFixture(t, section(true, "slack")+"    on_battery: true\n")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/tags":
+			_, _ = io.WriteString(w, `{"models":[{"name":"qwen:latest","model":"qwen:latest"}]}`)
+		case "/api/show":
+			_, _ = io.WriteString(w, `{"model_info":{"qwen.context_length":131072}}`)
+		case "/api/ps":
+			_, _ = io.WriteString(w, `{"models":[]}`)
+		default:
+			http.Error(w, `{"error":"not enough memory"}`, http.StatusInternalServerError)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("WATCHTOWER_AI_OLLAMA_URL", srv.URL)
+	cfg, err := config.Load(flagConfig)
+	require.NoError(t, err)
+	gen := localGuard(cfg, &reloadGenerator{provider: "cloud"})
+	digestCall := func() error {
+		ctx := digest.WithSource(aiconsent.WithAdmitted(context.Background(), "phase:digests"), "digest.channel")
+		_, _, _, err := gen.Generate(ctx, "s", "u", "")
+		localonly.NoteCall(ctx, d, t.Logf, "digest.channel", err)
+		return err
+	}
+
+	assert.Equal(t, "Ready", aiLocalStatus(t).Text)
+	requireLocalWait(t, digestCall())
+	st := aiLocalStatus(t)
+	assert.Equal(t, "model_not_loaded", st.State)
+	assert.True(t, strings.HasPrefix(st.Text, "The local model couldn't be loaded · work has been waiting since "), st.Text)
+	assert.Empty(t, st.WaitingText)
+
+	localOllama(t, `{"summary":"Quiet","topics":[],"running_summary":{"active_topics":[],"recent_decisions":[],"channel_dynamics":"","open_questions":[]}}`)
+	require.NoError(t, digestCall())
+	st = aiLocalStatus(t)
+	assert.Equal(t, localReady, st.State)
+	assert.Equal(t, "Ready", st.Text)
+}
+
+// Only the last reason counts, and only of work a ticked source covers.
+func TestAILocalStatus_AnotherLastReasonLeavesReady(t *testing.T) {
+	now := time.Date(2030, 3, 10, 15, 0, 0, 0, time.FixedZone("test", 5*3600))
+	const load, busy = string(localonly.ModelNotLoaded), string(localonly.Busy)
+	type row struct {
+		tag, reason string
+		ago         time.Duration // when the reason was noted
+	}
+	for name, tc := range map[string]struct {
+		rows []row
+		want string
+	}{
+		"no reason":                  {[]row{{"digest.channel", "", 0}}, "Ready"},
+		"a newer one of another tag": {[]row{{"digest.channel", load, time.Minute}, {"briefing.daily", busy, time.Second}}, "Ready"},
+		"an older one of another tag": {[]row{{"digest.channel", busy, time.Minute}, {"briefing.daily", load, time.Second}},
+			"The local model couldn't be loaded · work has been waiting since 14:55"},
+		"a source not ticked": {[]row{{"meeting.recap", load, 0}}, "Ready"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, _ := aiLocalFixture(t, section(true, "slack"))
+			localOllama(t, "OK")
+			aiLocalNow = func() time.Time { return now }
+			for _, r := range tc.rows {
+				require.NoError(t, d.MarkLocalWaiting(r.tag, "", now.Add(-5*time.Minute)))
+				if r.reason != "" {
+					require.NoError(t, d.NoteLocalWait(r.tag, "", r.reason, now.Add(-r.ago)))
+				}
+			}
+			assert.Equal(t, tc.want, aiLocalStatus(t).Text)
+		})
+	}
+}
+
+// The server's own trouble, which is seen now, goes before what work met.
+func TestAILocalStatus_AStoppedServerGoesBeforeTheLastReason(t *testing.T) {
+	d, _ := aiLocalFixture(t, section(true, "slack"))
+	emptyOllama(t)
+	require.NoError(t, d.MarkLocalWaiting("digest.channel", "", time.Now()))
+	require.NoError(t, d.NoteLocalWait("digest.channel", "", string(localonly.ModelNotLoaded), time.Now()))
+	assert.Contains(t, aiLocalStatus(t).Text, "Local server isn't running · ")
 }
 
 // A row stays until its kind of work succeeds again, so one of a source that

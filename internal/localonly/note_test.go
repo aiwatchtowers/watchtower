@@ -72,6 +72,20 @@ func TestNoteCall(t *testing.T) {
 	}
 }
 
+// The row keeps the code of the last wait's reason.
+func TestNoteCall_KeepsTheLastReason(t *testing.T) {
+	d, err := db.Open(":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { d.Close() })
+	background := aiconsent.WithAdmitted(context.Background(), "phase:test")
+	for _, reason := range []Reason{ServerDown, ModelNotLoaded, Busy} {
+		NoteCall(background, d, t.Logf, "digest.channel", fmt.Errorf("digest: %w", &Waiting{Reason: reason, Cause: errors.New("detail")}))
+		waiting, err := d.LocalWaitingByTag()
+		require.NoError(t, err)
+		assert.Equal(t, string(reason), waiting["digest.channel"].Reason)
+	}
+}
+
 // The model came back and the only item failed there three times: nothing waits
 // for the model any more.
 func TestNoteCall_AnItemFailingThreeTimesIsNotWaiting(t *testing.T) {

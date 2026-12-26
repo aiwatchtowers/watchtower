@@ -63,6 +63,36 @@ func TestLocalState_WaitingByTag(t *testing.T) {
 	}, got)
 }
 
+// The last call of a tag decides, whichever of its items waits longest.
+func TestLocalState_TheLastReasonOfATag(t *testing.T) {
+	d := openTestDB(t)
+	last := func() LocalWaitingTag {
+		got, err := d.LocalWaitingByTag()
+		require.NoError(t, err)
+		return got["meeting.recap"]
+	}
+	require.NoError(t, d.NoteLocalWait("meeting.recap", "1", "busy", localStateNow))
+	assert.Empty(t, last(), "nothing waits, so there is nothing to note")
+
+	require.NoError(t, d.MarkLocalWaiting("meeting.recap", "1", localStateNow.Add(-time.Hour)))
+	require.NoError(t, d.MarkLocalWaiting("meeting.recap", "2", localStateNow))
+	assert.Equal(t, LocalWaitingTag{Rows: 2, Since: localStateNow.Add(-time.Hour)}, last())
+
+	require.NoError(t, d.NoteLocalWait("meeting.recap", "2", "busy", localStateNow))
+	at := localStateNow.Add(time.Millisecond)
+	require.NoError(t, d.NoteLocalWait("meeting.recap", "1", "model_not_loaded", at))
+	want := LocalWaitingTag{Rows: 2, Since: localStateNow.Add(-time.Hour), Reason: "model_not_loaded", ReasonAt: at}
+	assert.Equal(t, want, last())
+
+	require.NoError(t, d.MarkLocalWaiting("meeting.recap", "1", localStateNow))
+	require.NoError(t, d.MarkLocalWaiting("meeting.recap", "3", localStateNow))
+	want.Rows = 3
+	assert.Equal(t, want, last(), "an item that was not tried says nothing")
+
+	require.NoError(t, d.ClearLocalState("meeting.recap", "1"))
+	assert.Equal(t, "busy", last().Reason)
+}
+
 func TestLocalState_ThirdFailureSkipsAndFourthChangesNothing(t *testing.T) {
 	d := openTestDB(t)
 	for want := 1; want <= 2; want++ {

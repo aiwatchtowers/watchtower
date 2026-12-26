@@ -404,7 +404,7 @@ func (p *Pipeline) RunForWindow(ctx context.Context, from, to float64) (int, err
 		return 0, err
 	}
 	if stop {
-		p.keepWaiting(ctx, nil, from, to)
+		p.keepWaiting(ctx, nil, nil, from, to)
 		return 0, nil
 	}
 
@@ -733,7 +733,7 @@ func (w *localWaits) add(userID string, err, cause error) bool {
 // run is for them alone (waiting.go).
 func (p *Pipeline) settleLocalWaits(ctx context.Context, waits localWaits, aiCards, aiFailures int, from, to float64) error {
 	if len(waits.people) == 0 {
-		p.keepWaiting(ctx, nil, from, to)
+		p.keepWaiting(ctx, nil, nil, from, to)
 		return nil
 	}
 	if aiCards > 0 || waits.allOmitted {
@@ -741,7 +741,7 @@ func (p *Pipeline) settleLocalWaits(ctx context.Context, waits localWaits, aiCar
 	}
 	p.logger.Printf("people: %d user(s) wait for the local model; no card", len(waits.people))
 	if aiCards > 0 || waits.allOmitted && aiFailures == 0 {
-		p.keepWaiting(ctx, waits.people, from, to)
+		p.keepWaiting(ctx, waits.people, waits.wait, from, to)
 	}
 	if aiCards == 0 {
 		// Without a card the run is a failed attempt at the batch, not a

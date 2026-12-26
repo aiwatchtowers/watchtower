@@ -36,7 +36,9 @@ func NoteCall(ctx context.Context, d *db.DB, logf func(format string, args ...an
 	switch {
 	case errors.As(err, &wait):
 		if waitsInBackground(ctx) {
-			noteErr = d.MarkLocalWaiting(tag, "", time.Now())
+			if noteErr = d.MarkLocalWaiting(tag, "", time.Now()); noteErr == nil {
+				noteErr = NoteReason(d, tag, "", err)
+			}
 		}
 	case err == nil || IsItemError(err):
 		noteErr = clearWaiting(d, tag)
@@ -44,6 +46,21 @@ func NoteCall(ctx context.Context, d *db.DB, logf func(format string, args ...an
 	if noteErr != nil {
 		logf("local-only: %v", noteErr)
 	}
+}
+
+// NoteReason keeps with a waiting item how its last call ended: the wait's
+// reason, or none when the call reached the model and the item waits on. Any
+// other error says nothing about the local model. The code alone is written,
+// never the cause.
+func NoteReason(d *db.DB, tag, item string, err error) error {
+	var wait *Waiting
+	if errors.As(err, &wait) {
+		return d.NoteLocalWait(tag, item, string(wait.Reason), time.Now())
+	}
+	if IsItemError(err) {
+		return d.NoteLocalWait(tag, item, "", time.Now())
+	}
+	return nil
 }
 
 // AsWait returns the wait err comes down to, nil when it holds none or another
