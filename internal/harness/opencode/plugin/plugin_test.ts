@@ -675,6 +675,68 @@ test("the stop guard refuses by exit code 2: re-prompt, no idle", async () => {
   assert.equal(w.states().length, 1) // hello
 })
 
+test("a turn that fails again after the re-prompt ends: one re-prompt, never a loop", async () => {
+  await w.start()
+  await w.bell.nth("session-state")
+  const error = { type: "provider.auth", message: "no key" }
+  w.set("out", "ask-guard-stop", block("Move the target"))
+  const prompted = w.nextPrompt()
+  await w.emit("session.execution.failed", { sessionID: OWN, error }, 1)
+  const first = await w.bell.nth("ask-guard-stop")
+  assert.equal(first.input.stop_hook_active, false)
+  assert.deepEqual(first.input.payload, { sessionID: OWN, error }) // the failure and its type
+  assert.equal(first.input.state, undefined)
+  await prompted
+  w.unset("out", "ask-guard-stop") // stop_hook_active: the Go handler never blocks
+  await w.inbox("Move the target")
+  await w.emit("session.execution.started", { sessionID: OWN }, 2)
+  await w.emit("session.execution.failed", { sessionID: OWN, error }, 3)
+  assert.equal((await w.bell.nth("ask-guard-stop", 2)).input.stop_hook_active, true)
+  await w.clock.drained()
+  assert.equal(w.bell.of("ask-guard-stop").length, 2)
+  assert.deepEqual(w.states().slice(1), [["session.execution.started", "working"]])
+})
+
+test("a failed turn whose stop guard or re-prompt fails still names the failure", async () => {
+  await w.start()
+  await w.bell.nth("session-state")
+  const error = { type: "provider.auth" }
+  w.set("code", "ask-guard-stop", "1")
+  await w.emit("session.execution.failed", { sessionID: OWN, error }, 1)
+  const idle = (await w.bell.nth("session-state", 2)).input
+  assert.deepEqual([idle.event, idle.state, idle.payload], ["session.execution.failed", "idle", { sessionID: OWN, error }])
+  await w.clock.drained()
+
+  w.unset("code", "ask-guard-stop")
+  w.set("out", "ask-guard-stop", block("Move the target"))
+  w.promptFails = true
+  await w.emit("session.execution.failed", { sessionID: OWN, error }, 2)
+  const again = (await w.bell.nth("session-state", 3)).input
+  assert.deepEqual([again.event, again.state, again.payload], ["session.execution.failed", "idle", { sessionID: OWN, error }])
+})
+
+test("a failed turn with a running child: working, and its own failure once the child ends", async () => {
+  await w.start()
+  await w.bell.nth("session-state")
+  await w.child()
+  const error = { type: "provider.auth" }
+  await w.emit("session.execution.failed", { sessionID: OWN, error }, 5)
+  await w.bell.nth("session-state", 2)
+  assert.deepEqual(w.states()[1], ["session.execution.failed", "working"])
+  await w.emit("session.execution.succeeded", { sessionID: CHILD }, 9)
+  const end = (await w.bell.nth("ask-guard-stop")).input
+  assert.deepEqual([end.event, end.payload], ["session.execution.failed", { sessionID: OWN, error }])
+})
+
+test("a failed child leaves the parent its own end", async () => {
+  await w.start()
+  await w.child()
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 5)
+  await w.emit("session.execution.failed", { sessionID: CHILD, error: { type: "provider.auth" } }, 2)
+  const end = (await w.bell.nth("ask-guard-stop")).input
+  assert.deepEqual([end.event, end.payload], ["session.execution.succeeded", { sessionID: OWN }])
+})
+
 test("the stop guard cannot start: idle is still tried", async () => {
   const module = join(w.root, "spawn.mjs")
   fs.writeFileSync(module, `import { spawn as real } from "node:child_process"

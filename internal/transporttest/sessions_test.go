@@ -348,12 +348,14 @@ var opencodeSession = &sessionAgent{
 		return "agents:\n  opencode:\n    path: " + strconv.Quote(opencodetest.FakeBinary(t, opencodetest.Script{})) + "\n"
 	},
 	// Only the calls that write the session's state: the guards of a tool
-	// call and the permission verdict are cmd's own tests.
+	// call and the permission verdict are cmd's own tests. So is a failed
+	// turn's session-state: the plugin sends it only when the stop hook
+	// recorded nothing, and here it would hide that.
 	hooks: func(t *testing.T, dir string, wb int64) map[string][]string {
 		out := map[string][]string{}
 		for event, commands := range installedOpenCodeHooks(t, dir, wb) {
 			for _, c := range commands {
-				if strings.HasSuffix(c, " session-state") || strings.HasSuffix(c, " ask-guard-stop") {
+				if (strings.HasSuffix(c, " session-state") && event != "StopFailure") || strings.HasSuffix(c, " ask-guard-stop") {
 					out[event] = append(out[event], c)
 				}
 			}
@@ -367,9 +369,11 @@ var opencodeSession = &sessionAgent{
 		stepPermission: {opencodeCall("PermissionRequest", "permission.asked", "approval", nil)},
 		stepStop: {opencodeCall("Stop", "session.execution.succeeded", "",
 			map[string]any{"stop_hook_active": false, "last_assistant_message": ""})},
-		// A failed turn ends like any other: the plugin runs the Stop guard.
-		stepFailure: {opencodeCall("Stop", "session.execution.failed", "",
-			map[string]any{"stop_hook_active": false, "last_assistant_message": ""})},
+		// The plugin runs the Stop guard on a failed turn too; its handler
+		// records the failure.
+		stepFailure: {opencodeCall("StopFailure", "session.execution.failed", "",
+			map[string]any{"stop_hook_active": false, "last_assistant_message": "",
+				"payload": map[string]any{"sessionID": opencodeSessionID, "error": map[string]any{"type": "provider.free-limit"}}})},
 		stepInterrupt: {opencodeCall("Interrupt", "session.execution.interrupted", "idle", nil)},
 		// The plugin never sends this one: it names its own session_id and
 		// drops another conversation's events. It checks the command's own.
@@ -1059,16 +1063,6 @@ var sessionScenarios = []*Scenario{
 	sessionScenario("session-stop", nil, "", []sessionStep{stepPrompt, stepStop}, wantStates("working", "waiting")),
 	sessionScenario("session-failure", []Cap{CapFailureSignal}, "rollout_failed", []sessionStep{stepPrompt, stepFailure},
 		func(c *Cell, r *sessionResult) error {
-			if !c.Supported && len(c.A.Session.events[stepFailure]) > 0 {
-				// The failed turn ends as any other, unmarked.
-				if err := wantStates("working", "waiting")(c, r); err != nil {
-					return err
-				}
-				if r.Row.AgentFailure != nil {
-					return errors.New("agent_failed_at set without a failure signal")
-				}
-				return nil
-			}
 			if !c.Supported {
 				// Nothing tells of a failed turn, and nothing makes one up.
 				if err := hooksOnly(r); err != nil {

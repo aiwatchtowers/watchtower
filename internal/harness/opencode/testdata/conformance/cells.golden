@@ -34,7 +34,7 @@ opencode/chat usage-cache pass
 opencode/chat web-search unsupported
 opencode/session session-analytics pass
 opencode/session session-compressed-transcript unsupported
-opencode/session session-failure unsupported
+opencode/session session-failure pass
 opencode/session session-foreign-id pass
 opencode/session session-idle-notice unsupported
 opencode/session session-interrupt unsupported
@@ -138,7 +138,7 @@ llm/stream/usage-cache pass
 planusage/buckets unsupported: OpenCode has no plan limits of its own: each provider it is signed in to enforces its own, and OpenCode reports none
 session/session-analytics pass
 session/session-compressed-transcript unsupported: OpenCode's event log is never compressed (no compressed_transcript capability)
-session/session-failure unsupported: a failed turn runs the Stop guard and ends as any other turn, with no agent_failed_at (no failure_signal capability)
+session/session-failure pass
 session/session-foreign-id pass
 session/session-idle-notice unsupported: no OpenCode event reports an idle prompt (no idle_signal capability)
 session/session-interrupt unsupported: interrupt_signal is none: the plugin reports session.execution.interrupted as idle, read from OpenCode's event schema, and no live capture shows the event

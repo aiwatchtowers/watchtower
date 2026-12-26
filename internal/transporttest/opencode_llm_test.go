@@ -19,7 +19,7 @@ var opencodeAdapter = &Adapter{
 	QuotaWithoutPlan: true,
 	Caps: Caps{Tools: "watchtower", ToolEvents: true, TextStream: "token", Usage: "split", CostReported: true,
 		Images: true, ReadFolder: "none", TurnCap: "counted", Interrupt: "in_turn", WarmSession: true, ChildProcess: true,
-		FailureSignal: "none", InterruptSignal: "none", SubagentFeed: true, PhoneInput: true, Analytics: true},
+		FailureSignal: "hook", InterruptSignal: "none", SubagentFeed: true, PhoneInput: true, Analytics: true},
 	Batch: func(r *run) digest.Generator {
 		return opencode.NewGenerator(fakeModel, fakeModel, opencodeConfig())
 	},

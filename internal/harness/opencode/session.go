@@ -121,8 +121,8 @@ func (adapter) NewProgramStatus() sessionagent.ProgramStatus { return nil }
 func (adapter) Caps() sessionagent.Caps {
 	return sessionagent.Caps{
 		LaunchHooks:   true,
-		StateEvents:   []string{"UserPromptSubmit", "PostToolUse", "PermissionRequest", "Interrupt", "Stop"},
-		FailureSignal: sessionagent.SignalNone, InterruptSignal: sessionagent.SignalNone,
+		StateEvents:   []string{"UserPromptSubmit", "PostToolUse", "PermissionRequest", "Interrupt", "Stop", "StopFailure"},
+		FailureSignal: sessionagent.SignalHook, InterruptSignal: sessionagent.SignalNone,
 		MidturnInput: true, PhoneInput: true, SubagentFeed: true,
 		AppSessionID: true, Analytics: true,
 	}
