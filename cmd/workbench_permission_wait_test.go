@@ -19,6 +19,7 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/watchman"
 )
 
 const (
@@ -692,6 +693,76 @@ func TestProj21_WatchmanDenySaysTwin(t *testing.T) {
 			assert.Empty(t, errOut)
 			var decoded map[string]any
 			require.NoError(t, json.Unmarshal([]byte(out), &decoded), "valid JSON")
+		})
+	}
+}
+
+// PROJ-21: a request Watchman sent back to the agent says what to do instead
+// and never that the owner decides; every other deny of the twin's, and one
+// whose item cannot be read, keeps the owner's text.
+func TestProj21_WatchmanSentBackSaysWhatToDo(t *testing.T) {
+	const ownersText = "Watchman (the owner's twin) denied this — the owner decides it in the morning; continue with other work"
+	rewrite := watchman.RewriteText(watchman.Verdict{Class: watchman.ClassRewrite, Why: watchman.WhyPushForm})
+	notWhole := watchman.RewriteText(watchman.Verdict{Class: watchman.ClassRewrite, Why: watchman.WhyNotWhole})
+	require.Contains(t, rewrite, "<remote>", "a text JSON must escape or keep whole")
+	for _, c := range []struct {
+		name, outcome, choice, rationale string
+		breakRead                        bool
+		want                             string
+	}{
+		{name: "sent back", outcome: "answered", choice: db.GuardRewrite, rationale: rewrite,
+			want: "Denied. The owner was not asked, so do not wait for an answer. " + rewrite},
+		{name: "sent back, needs the owner's yes", outcome: "answered", choice: db.GuardRewrite, rationale: notWhole,
+			want: "Denied. The owner was not asked, so do not wait for an answer. " +
+				"Watchman: this needs the owner's yes, and he cannot see the whole command. Run the step alone, without secrets in the command."},
+		{name: "sent back, not checked", outcome: "answered", choice: db.GuardRewrite, rationale: db.GuardNotChecked,
+			want: "Denied. The owner was not asked, so do not wait for an answer. Watchman could not check this. Do it another way."},
+		{name: "sent back, quotes", outcome: "answered", choice: db.GuardRewrite, rationale: `say "no" \ twice`,
+			want: `Denied. The owner was not asked, so do not wait for an answer. say "no" \ twice`},
+		{name: "sent back, no reason", outcome: "answered", choice: db.GuardRewrite, want: ownersText},
+		{name: "parked for the owner", outcome: "parked", want: ownersText},
+		{name: "handed to the owner", outcome: "handed", choice: "deny", rationale: "his to decide", want: ownersText},
+		{name: "the model's deny", outcome: "answered", choice: "deny", rationale: "not now", want: ownersText},
+		{name: "unreadable", outcome: "answered", choice: db.GuardRewrite, rationale: rewrite, breakRead: true, want: ownersText},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			database, pid, row := briefSessionFixture(t)
+			armHookSession(t, database, row)
+			id, err := database.OpenPermissionRequest(row, pid, briefLaunchID, "Bash", "git push", false,
+				time.Now().Truncate(time.Millisecond), db.AgentOrder{})
+			require.NoError(t, err)
+			item, inserted, err := database.QueueWatchmanWaitPoint(db.WatchmanItem{
+				Kind: "permission", RefKind: "permission", RefID: id, SessionID: row, WorkbenchID: pid, Question: "git push",
+			})
+			require.NoError(t, err)
+			require.True(t, inserted)
+			_, err = database.Exec(`UPDATE watchman_items SET state = 'done', outcome = ?, choice = ?, rationale = ? WHERE id = ?`,
+				c.outcome, c.choice, c.rationale, item)
+			require.NoError(t, err)
+			closed, err := database.ClosePermissionRequest(id, db.PermissionDenied, "watchman", time.Now())
+			require.NoError(t, err)
+			require.True(t, closed)
+			if c.breakRead {
+				_, err = database.Exec(`ALTER TABLE watchman_items RENAME COLUMN rationale TO rationale_gone`)
+				require.NoError(t, err)
+			}
+
+			var stderr bytes.Buffer
+			out, done, err := checkPermissionRequest(&stderr, database, id, pid, briefLaunchID)
+
+			require.NoError(t, err)
+			assert.True(t, done)
+			var got struct {
+				HookSpecificOutput struct {
+					HookEventName string
+					Decision      struct{ Behavior, Message string }
+				}
+			}
+			require.NoError(t, json.Unmarshal([]byte(out), &got), out)
+			assert.Equal(t, "PermissionRequest", got.HookSpecificOutput.HookEventName)
+			assert.Equal(t, "deny", got.HookSpecificOutput.Decision.Behavior)
+			assert.Equal(t, c.want, got.HookSpecificOutput.Decision.Message)
+			assert.Equal(t, c.breakRead, stderr.Len() > 0, stderr.String())
 		})
 	}
 }
