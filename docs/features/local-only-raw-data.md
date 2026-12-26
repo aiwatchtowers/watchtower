@@ -107,6 +107,7 @@ Text can still reach a cloud model or an outside server this way. The guide's pr
 - **Other servers.** Quick Connections, an automation's `mcp()` and `shell()` arguments, meeting-notes connectors on claude.ai.
 - **Hints.** A search that finds an idea or a transcript shows that a word occurs in it.
 - **An agent that works around the rules**: it clears its environment, names another config file or opens the database itself.
+- **A tunnel on Ollama's port.** With `ssh -L` or the like, a server on another computer answers at this Mac's address, and Watchtower cannot tell it from a local one. (Not in the guide.)
 - **Sources without a checkbox**: Jira, Linear, Confluence, calendar.
 
 ## Other limits
