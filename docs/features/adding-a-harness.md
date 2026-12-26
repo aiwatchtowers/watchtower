@@ -154,8 +154,8 @@ change beyond its capability row.
    may call `permission-evaluate`, whose silence means "ask the owner"; and
    Watchman takes a session only after a `session-state` hook of its plugin
    came in since the launch (`db.SilentHookPlugin`). That heartbeat counts
-   only with `harness.Event.ToolGuard`, the plugin's word that its hook
-   before a tool is registered; the state is recorded without it too. The
+   only with `harness.Event.ToolGuard`, the plugin's word that the
+   hooks its guard needs are registered; the state is recorded without it too. The
    heartbeat is `terminal_sessions.hook_plugin_at` (migration 00266), written
    once per run by the first state or stop hook that carries it, so a lost
    hello costs nothing; a working folder heard (`agent_cwd_at`) is no
@@ -163,8 +163,12 @@ change beyond its capability row.
    capture shows; an unknown one sets `harness.Event.UnreadTool`, which an
    armed session is denied. `Caps.Unguarded` stands beside `HookPlugin` until
    the tools an agent needs are mapped, and its refusal comes first, since a
-   restart would not help. OpenCode is there today: only its `shell` tool is
-   mapped (#3542). The state writes of such an agent order by time: the
+   restart would not help. OpenCode is there today (#3542). `Event.UnreadHint`
+   may tell the agent another way to do an unread call; `Event.Files` lists
+   the files of a call that changes several, each judged on its own, a deleted
+   one also as an `rm`. A module that rebuilds `ToolInput` keeps the original in
+   `Event.RawInput`, and one whose MCP names do not show where the server's ends
+   sets `Event.FlatTool`. The state writes of such an agent order by time: the
    run marks itself before its agent starts (`workbench run-started` in
    `harness.LaunchExportsEnv`, `db.StartHookPluginRun`, which clears the
    state and the heartbeat and refuses a row that is gone, being deleted or on another

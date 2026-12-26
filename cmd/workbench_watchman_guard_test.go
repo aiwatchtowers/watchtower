@@ -72,7 +72,10 @@ func TestWATCHMAN01_HardLimitsDeniedWhileArmed(t *testing.T) {
 		{watchman.LimitOutward, bash(`curl -d @m.json "$SLACK_WEBHOOK_URL"`)},
 		{watchman.LimitOutward, bash("curl -X POST -d @m.json https://HOOKS.SLACK.COM/services/x")},
 		{watchman.LimitOutward, bash("gh pr close 3 -dc bye")},
+		{watchman.LimitOutward, watchman.PermissionAsk{Tool: "mcp__acme__send_email", Summary: `{}`}},
 		{watchman.LimitStandingGrant, file("Write", "/wt/.claude/settings.local.json")},
+		{watchman.LimitStandingGrant, file("Write", "/wt/opencode.json")},
+		{watchman.LimitStandingGrant, file("Edit", "/wt/.opencode/plugins/x.ts")},
 		{watchman.LimitKeyFiles, bash("cat ~/.ssh/id_x")},
 		{watchman.LimitKeyFiles, file("Write", "/home/u/.aws/credentials")},
 		{watchman.LimitSystemFiles, bash("echo x >> ~/.zshrc")},
@@ -118,24 +121,50 @@ func TestWATCHMAN01_HardLimitsDeniedWhileArmed(t *testing.T) {
 		v := watchmanGuardDecision(hookEvent{ToolName: ask.Tool}, true, ask, extra)
 		assert.Equal(t, watchman.ClassPass, v.Class, "%s %s: %s", ask.Tool, ask.Summary, v.Limit)
 	}
-	// The same shell rows as OpenCode's plugin sends them.
+	// The same rows as OpenCode's plugin sends them.
 	t.Run("opencode", func(t *testing.T) {
 		for _, tc := range cases {
-			if tc.ask.Tool != "Bash" {
-				continue
+			for _, payload := range openCodeCalls(tc.ask) {
+				in, err := readHookEvent(context.Background(), strings.NewReader(envelope(t, "tool.execute.before", "", payload)),
+					hookStdinLimit, hookModule(t, "opencode"))
+				require.NoError(t, err)
+				ask := tc.ask
+				ask.Tool, ask.Summary = in.ToolName, watchmanGuardSummary(in)
+				v := watchmanGuardDecision(in, true, ask, extra)
+				assert.Equal(t, watchman.ClassOwner, v.Class, payload)
+				assert.Equal(t, tc.limit, v.Limit, payload)
+				v = watchmanGuardDecision(in, false, ask, extra)
+				assert.Equal(t, watchman.ClassPass, v.Class, payload)
 			}
-			in, err := readHookEvent(context.Background(), strings.NewReader(envelope(t, "tool.execute.before", "", shellCall(tc.ask.Summary))),
-				hookStdinLimit, hookModule(t, "opencode"))
-			require.NoError(t, err)
-			ask := tc.ask
-			ask.Tool, ask.Summary = in.ToolName, watchmanGuardSummary(in)
-			v := watchmanGuardDecision(in, true, ask, extra)
-			assert.Equal(t, watchman.ClassOwner, v.Class, tc.ask.Summary)
-			assert.Equal(t, tc.limit, v.Limit, tc.ask.Summary)
-			v = watchmanGuardDecision(in, false, ask, extra)
-			assert.Equal(t, watchman.ClassPass, v.Class, tc.ask.Summary)
 		}
 	})
+}
+
+// openCodeCalls are the calls of OpenCode's tools that do what ask does; a
+// file change has two forms, its own tool and a patch.
+func openCodeCalls(ask watchman.PermissionAsk) []string {
+	name, isMCP := strings.CutPrefix(ask.Tool, "mcp__")
+	switch {
+	case ask.Tool == "Bash":
+		return []string{shellCall(ask.Summary)}
+	case isMCP:
+		return []string{openCodeCall(strings.Replace(name, "__", "_", 1), !strings.HasPrefix(name, "watchtower-workbench"), map[string]any{})}
+	case ask.Tool == "Write":
+		return []string{openCodeCall("write", false, map[string]any{"path": ask.Summary, "content": "x"}), patchOf("*** Add File: " + ask.Summary)}
+	case ask.Tool == "Edit":
+		return []string{openCodeCall("edit", false, map[string]any{"path": ask.Summary, "oldString": "x", "newString": "y"}),
+			patchOf("*** Update File: " + ask.Summary)}
+	}
+	panic("no OpenCode call for " + ask.Tool)
+}
+
+func openCodeCall(tool string, codemode bool, input map[string]any) string {
+	raw, _ := json.Marshal(map[string]any{"tool": tool, "codemode": codemode, "sessionID": openCodeSession, "id": "call_1", "input": input})
+	return string(raw)
+}
+
+func patchOf(headers ...string) string {
+	return openCodeCall("patch", false, map[string]any{"patchText": "*** Begin Patch\n" + strings.Join(headers, "\n") + "\n*** End Patch"})
 }
 
 // countingGuardStore records each store call the guard makes.
@@ -713,6 +742,180 @@ func TestWatchmanGuard_SharedUnknownResetParks(t *testing.T) {
 		out, _ := runGuardHook(deps, guardInput(t, "Bash", map[string]string{"command": tc.command}, folder))
 		assert.Equal(t, tc.want, guardDenial(t, out), tc.command)
 	}
+}
+
+// A deleted branch that the check cannot tell to be the session's own is the
+// owner's: git keeps no copy of its commits by name.
+func TestWatchmanGuard_BranchDeleteUnknownShared(t *testing.T) {
+	_, folder := guardSession(t, true)
+	var store *countingGuardStore
+	deps := guardDeps(t, &store)
+	const parked = "Parked for the owner: reset_shared — continue with other work"
+	for _, tc := range []struct{ command, want string }{
+		{"git branch -D acme-old", parked},
+		{"git branch -d acme-old", ""},
+	} {
+		out, _ := runGuardHook(deps, guardInput(t, "Bash", map[string]string{"command": tc.command}, folder))
+		assert.Equal(t, tc.want, guardDenial(t, out), tc.command)
+	}
+	items := guardItems(t)
+	require.Len(t, items, 1)
+	assert.Equal(t, "guard", items[0].Kind)
+	assert.Equal(t, "reset_shared", items[0].ParkReason)
+}
+
+// runOpenCodeGuard is the guard hook on one of OpenCode's calls in folder.
+func runOpenCodeGuard(t *testing.T, deps watchmanGuardDeps, folder, payload string) string {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	runWatchmanGuard(strings.NewReader(envelope(t, "tool.execute.before", "", payload, "cwd", folder)), &out, &errOut, hookModule(t, "opencode"), deps)
+	return guardDenial(t, out.String())
+}
+
+// What the module cannot read is refused and journalled while the session is
+// armed, and runs while it is not.
+func TestWatchmanGuard_OpenCodeUnread(t *testing.T) {
+	const unreadable = "Parked for the owner: unreadable — continue with other work"
+	calls := []struct{ tool, payload, want string }{
+		{"a_tool", openCodeCall("a_tool", false, map[string]any{}), unreadable},
+		{"write", openCodeCall("write", false, map[string]any{"path": 7, "content": "x"}), unreadable},
+		{"opencode_worktree_create", openCodeCall("opencode_worktree_create", true, map[string]any{}), unreadable},
+		{"patch", patchOf("*** Add File: a", "*** Rename File: b"),
+			unreadable + " (a line of this patch starts with *** and is no file header: write that context line as a - line and a + line with the same text)"},
+		{"execute.fetch", openCodeCall("execute.fetch", false, map[string]any{"url": "https://example.com", "method": "POST"}),
+			unreadable + " (use `shell` for a request that is not a GET)"},
+	}
+	for _, armed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("armed %t", armed), func(t *testing.T) {
+			_, folder := guardSession(t, armed)
+			var store *countingGuardStore
+			deps := guardDeps(t, &store)
+			for _, c := range calls {
+				want := ""
+				if armed {
+					want = c.want
+				}
+				assert.Equal(t, want, runOpenCodeGuard(t, deps, folder, c.payload), c.tool)
+			}
+			// Read calls inside the folder run either way.
+			for _, payload := range []string{
+				openCodeCall("read", false, map[string]any{"path": "a.txt"}),
+				openCodeCall("grep", false, map[string]any{"pattern": "x"}),
+				openCodeCall("my_linear_get_issue", true, map[string]any{}),
+				openCodeCall("execute", false, map[string]any{"code": "return 1"}),
+				openCodeCall("execute.fetch", false, map[string]any{"url": "https://example.com", "method": "GET"}),
+				patchOf("*** Add File: a.txt", "*** Add File: b.txt"),
+				patchOf("*** Update File: a.txt", "@@", "-*** x", "+*** x", "+y"), // what the hint above says
+			} {
+				assert.Empty(t, runOpenCodeGuard(t, deps, folder, payload), payload)
+			}
+			items := guardItems(t)
+			if !armed {
+				assert.Empty(t, items)
+				return
+			}
+			require.Len(t, items, len(calls))
+			for i, c := range calls {
+				assert.True(t, strings.HasPrefix(items[i].Question, "unreadable — "+c.tool), items[i].Question)
+			}
+		})
+	}
+}
+
+// A patch changes all its files or none: one that would be refused refuses the
+// call, once, with that file named.
+func TestWatchmanGuard_OpenCodePatchOneRefused(t *testing.T) {
+	const grant = "Parked for the owner: standing_grant — continue with other work"
+	const deleted = "Parked for the owner: delete_outside — continue with other work"
+	for _, c := range []struct{ name, payload, refused, want string }{
+		{"the first of three", patchOf("*** Add File: opencode.json", "*** Add File: b", "*** Delete File: c"), "opencode.json", grant},
+		{"the last of three", patchOf("*** Add File: a", "*** Add File: b", "*** Delete File: opencode.json"), "opencode.json", grant},
+		{"a move away", patchOf("*** Update File: opencode.json", "*** Move to: b"), "opencode.json", grant},
+		{"a move to", patchOf("*** Update File: a", "*** Move to: opencode.json"), "opencode.json", grant},
+		{"the owner's before Watchman's", patchOf("*** Add File: /elsewhere/a", "*** Add File: b", "*** Add File: opencode.json"), "opencode.json", grant},
+		{"a delete elsewhere", patchOf("*** Add File: /elsewhere/a", "*** Delete File: /elsewhere/gone"), "/elsewhere/gone", deleted},
+		{"a move from elsewhere", patchOf("*** Update File: /elsewhere/gone", "*** Move to: a"), "/elsewhere/gone", deleted},
+		{"outside the folder", patchOf("*** Add File: a", "*** Add File: /elsewhere/a", "*** Add File: b"), "/elsewhere/a", checkingText(1)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			id, folder := guardSession(t, true)
+			var store *countingGuardStore
+			deps := guardDeps(t, &store)
+			deps.wake = func() {}
+			assert.Equal(t, c.want, runOpenCodeGuard(t, deps, folder, c.payload))
+			items := guardItems(t)
+			require.Len(t, items, 1, "one refusal, one item")
+			assert.Contains(t, items[0].Question, c.refused)
+			assert.NotContains(t, items[0].Question, folder+"/b", "a file that may be changed is not named")
+			if c.want != checkingText(1) {
+				assert.NotContains(t, items[0].Question, "/elsewhere/a", "it broke another limit")
+			}
+
+			in, err := readHookEvent(context.Background(), strings.NewReader(envelope(t, "tool.execute.before", "", c.payload, "cwd", folder)),
+				hookStdinLimit, hookModule(t, "opencode"))
+			require.NoError(t, err)
+			his, err := stillWatchmans(store.reopened(t), id, in)
+			require.NoError(t, err)
+			assert.Equal(t, c.want == checkingText(1), his)
+		})
+	}
+}
+
+// A pass is for the call as OpenCode got it, and so is the text of its check:
+// an argument the limits do not read makes another call.
+func TestWatchmanGuard_OpenCodePassIsForTheWholeInput(t *testing.T) {
+	_, folder := guardSession(t, true)
+	var store *countingGuardStore
+	deps := guardDeps(t, &store)
+	deps.wake = func() {}
+	call := func(literal bool) string {
+		return openCodeCall("grep", false, map[string]any{"pattern": "x", "path": "/elsewhere", "literal": literal})
+	}
+	assert.Equal(t, checkingText(1), runOpenCodeGuard(t, deps, folder, call(true)))
+	var text string
+	require.NoError(t, openAgentsTestMain(t, new(string)).QueryRow(`SELECT guard_text FROM watchman_items`).Scan(&text))
+	assert.Contains(t, text, "literal")
+	answerGuardCheck(t, 1, true, "a search", time.Now())
+	assert.NotEmpty(t, runOpenCodeGuard(t, deps, folder, call(false)), "another call")
+	assert.Empty(t, runOpenCodeGuard(t, deps, folder, call(true)))
+}
+
+// An owner's limit stops OpenCode's tool although its name is split elsewhere.
+func TestWatchmanGuard_OpenCodeOwnersToolLimit(t *testing.T) {
+	_, folder := guardSession(t, true)
+	d := openAgentsTestMain(t, new(string))
+	_, _, err := d.AddWatchmanExtraLimit("tool", "mcp__acme_notes__post_note", "cli")
+	require.NoError(t, err)
+	require.NoError(t, d.Close())
+	var store *countingGuardStore
+	deps := guardDeps(t, &store)
+	assert.Contains(t, runOpenCodeGuard(t, deps, folder, openCodeCall("acme_notes_post_note", true, map[string]any{})), "Parked for the owner")
+	assert.Empty(t, runOpenCodeGuard(t, deps, folder, openCodeCall("acme_notes_read_note", true, map[string]any{})))
+}
+
+// Both agents' write tools are followed through a link to the settings file it
+// would create.
+func TestWatchmanGuard_WriteCreatesSettingsThroughALink(t *testing.T) {
+	const grant = "Parked for the owner: standing_grant — continue with other work"
+	_, folder := guardSession(t, true)
+	folder, err := filepath.EvalSymlinks(folder)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(folder, 0o700))
+	link := filepath.Join(folder, "notes-link")
+	require.NoError(t, os.Symlink("opencode.json", link))
+	t.Cleanup(func() { _ = os.Remove(link) })
+	var store *countingGuardStore
+	deps := guardDeps(t, &store)
+	assert.Equal(t, grant, runOpenCodeGuard(t, deps, folder, openCodeCall("write", false, map[string]any{"path": "notes-link", "content": "{}"})))
+	out, _ := runGuardHook(deps, guardInput(t, "Write", map[string]string{"file_path": link, "content": "{}"}, folder))
+	assert.Equal(t, grant, guardDenial(t, out))
+}
+
+// reopened is the store on a new handle: the guard closed its own.
+func (s *countingGuardStore) reopened(t *testing.T) *countingGuardStore {
+	t.Helper()
+	var path string
+	return &countingGuardStore{DB: openAgentsTestMain(t, &path)}
 }
 
 // The guard runs on every tool call of an armed session: ordinary shell

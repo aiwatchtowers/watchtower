@@ -326,14 +326,16 @@ func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, h harness.Harne
 		if inErr != nil {
 			g.warn("the hook input: %v", inErr)
 		}
-		g.deny(watchmanGuardReason(watchman.LimitUnreadable))
+		reason := watchmanGuardReason(watchman.LimitUnreadable)
+		if !inputOK && in.UnreadHint != "" {
+			reason += " (" + in.UnreadHint + ")"
+		}
+		g.deny(reason)
 		stop.park(db.WatchmanItem{ParkReason: string(watchman.LimitUnreadable), Question: watchmanGuardLine(watchman.LimitUnreadable,
 			cmp.Or(in.ToolName, in.UnreadTool, "(unknown tool)"), "the hook input or the owner's limits could not be read")})
 		return
 	}
-	command := describeCall(&ask, in, dir, deps.branchIn)
-	stop.ask, stop.command = ask, command
-	stop.verdict = watchmanGuardDecision(in, true, ask, extra)
+	stop.guardedCall = judgeCall(ask, in, dir, deps.branchIn, extra)
 	if stop.verdict.Class == watchman.ClassPass {
 		stop.readPlainPush()
 	}
@@ -359,7 +361,8 @@ func (r watchmanGuardRead) ask(in hookEvent) (ask watchman.PermissionAsk, dir st
 // one.
 func describeCall(ask *watchman.PermissionAsk, in hookEvent, dir string, branchIn func(dir string) string) string {
 	ask.Tool, ask.Summary = in.ToolName, watchmanGuardSummary(in)
-	ask.Input = in.ToolInput // the owner is shown all of it
+	ask.FlatTool = in.FlatTool
+	ask.Input = in.WholeInput() // the owner is shown all of it
 	command, isCommand := bashCommand(in.ToolName, in.ToolInput)
 	if isCommand { // without the description, which nothing runs
 		ask.Summary = command
@@ -373,6 +376,46 @@ func describeCall(ask *watchman.PermissionAsk, in hookEvent, dir string, branchI
 	return command
 }
 
+// guardedCall is a call as the guard judged it.
+type guardedCall struct {
+	ask     watchman.PermissionAsk
+	command string // a Bash call's command; "" for anything else
+	verdict watchman.Verdict
+	refused []string // the files that verdict's limit stops, of a call that names several
+}
+
+// guardClasses are the classes a call can get, the strictest last.
+var guardClasses = []watchman.Class{watchman.ClassPass, watchman.ClassReview, watchman.ClassRewrite, watchman.ClassOwner}
+
+// judgeCall describes and judges the call in of an armed session. A call that
+// changes several files is judged once for each of them, and the strictest
+// answer is the whole call's.
+func judgeCall(ask watchman.PermissionAsk, in hookEvent, dir string, branchIn func(dir string) string, extra []db.WatchmanExtraLimit) guardedCall {
+	call := guardedCall{ask: ask}
+	call.command = describeCall(&call.ask, in, dir, branchIn) // the owner is shown the whole call
+	if len(in.Files) == 0 {
+		call.verdict = watchmanGuardDecision(in, true, call.ask, extra)
+		return call
+	}
+	var worst guardedCall
+	verdicts := make([]watchman.Verdict, len(in.Files))
+	for i, file := range in.Files {
+		c := call
+		c.ask.Summary, c.ask.Deletes = file.Path, file.Delete
+		c.verdict = watchmanGuardDecision(in, true, c.ask, extra)
+		verdicts[i] = c.verdict
+		if i == 0 || slices.Index(guardClasses, c.verdict.Class) > slices.Index(guardClasses, worst.verdict.Class) {
+			worst = c
+		}
+	}
+	for i, v := range verdicts {
+		if v.Class != watchman.ClassPass && (v.Limit == worst.verdict.Limit || slices.Contains(v.Limits, worst.verdict.Limit)) {
+			worst.refused = append(worst.refused, in.Files[i].Path)
+		}
+	}
+	return worst
+}
+
 // stillWatchmans reports whether the call in of session rowID is Watchman's to
 // judge now, as the guard hook reads it.
 func stillWatchmans(store watchmanGuardStore, rowID int64, in hookEvent) (bool, error) {
@@ -381,8 +424,8 @@ func stillWatchmans(store watchmanGuardStore, rowID int64, in hookEvent) (bool, 
 		return false, err
 	}
 	ask, dir := read.ask(in)
-	describeCall(&ask, in, dir, defaultWatchmanGuardDeps().branchIn)
-	return watchmanGuardDecision(in, true, ask, read.extra).Class == watchman.ClassReview, nil
+	c := judgeCall(ask, in, dir, defaultWatchmanGuardDeps().branchIn, read.extra)
+	return c.verdict.Class == watchman.ClassReview, nil
 }
 
 // readPlainPush makes a passing call the owner's when its push sends a tag by a
@@ -419,10 +462,8 @@ type guardStop struct {
 	in      hookEvent
 	session int64
 	dir     string // where the call starts
-	ask     watchman.PermissionAsk
-	command string // a Bash call's command; "" for anything else
-	verdict watchman.Verdict
-	plain   *db.GuardPush // set by readPlainPush
+	guardedCall
+	plain *db.GuardPush // set by readPlainPush
 }
 
 // answer denies the call by its class, unless a pass of that class lets it
@@ -443,7 +484,7 @@ func (s guardStop) answer() {
 			s.run.warn("the owner's pass was not read: %v", err)
 			s.run.deny(guardPassUnread)
 		}
-		keys := ownersPassKeys(s.in.ToolName, s.in.Cwd, s.in.ToolInput)
+		keys := ownersPassKeys(s.in.ToolName, s.in.Cwd, s.in.WholeInput())
 		state, err := s.read.store.TakeGuardPass(s.session, keys, db.GuardByOwner, s.deps.now())
 		if err != nil {
 			unread(err)
@@ -582,14 +623,14 @@ func (s guardStop) review() (reason string, queued bool) {
 
 // checked is the whole call, not redacted yet.
 func (s guardStop) checked() watchmanact.GuardCheckedCall {
-	c := watchmanact.GuardCheckedCall{Tool: s.ask.Tool, Cwd: s.in.Cwd, Word: s.verdict.Word, Call: string(s.in.ToolInput)}
+	c := watchmanact.GuardCheckedCall{Tool: s.ask.Tool, Cwd: s.in.Cwd, Word: s.verdict.Word, Call: string(s.in.WholeInput())}
 	if s.command != "" {
 		c.Call, c.Description = s.command, toolDescription(s.in.ToolInput)
 	}
 	return c
 }
 
-func (s guardStop) key() string { return guardKey(s.in.ToolName, s.in.Cwd, s.in.ToolInput) }
+func (s guardStop) key() string { return guardKey(s.in.ToolName, s.in.Cwd, s.in.WholeInput()) }
 
 // item is the stopped call for the journal, without its text.
 func (s guardStop) item() db.GuardCall {
@@ -601,9 +642,13 @@ func (s guardStop) item() db.GuardCall {
 	case folder != "":
 		branch = s.deps.branchIn(folder)
 	}
+	call := watchmanGuardSummary(s.in)
+	if len(s.refused) > 0 {
+		call = strings.Join(s.refused, ", ")
+	}
 	return db.GuardCall{WorkbenchID: s.read.session.WorkbenchID, SessionID: s.session, TargetID: s.read.session.TargetID,
 		Key: s.key(), Branch: branch, Limit: string(s.verdict.Limit),
-		Question: watchmanGuardLine(s.verdict.Limit, s.ask.Tool, watchmanGuardSummary(s.in))}
+		Question: watchmanGuardLine(s.verdict.Limit, s.ask.Tool, call)}
 }
 
 // park journals an owner's stop; without the database there is no journal.

@@ -1,13 +1,150 @@
 package watchman
 
 import (
+	"cmp"
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func bash(cmd string) PermissionAsk {
 	return PermissionAsk{Tool: "Bash", Summary: cmd, WorkbenchFolder: "/w", Worktrees: []string{"/w/a"}}
+}
+
+// OpenCode's settings are the owner's in a session of any agent.
+func TestStandingGrant_OpenCode(t *testing.T) {
+	t.Setenv("HOME", "/home/acme")
+	t.Setenv("XDG_CONFIG_HOME", "/xdg")
+	for p, want := range map[string]HardLimit{
+		"/w/a/opencode.json":                                          LimitStandingGrant,
+		"/w/a/sub/opencode.jsonc":                                     LimitStandingGrant,
+		"/w/a/OpenCode.json":                                          LimitStandingGrant,
+		"opencode.json":                                               LimitStandingGrant,
+		"/w/a/.opencode/plugins/x.ts":                                 LimitStandingGrant,
+		"/w/a/.opencode/agent/deep/x.md":                              LimitStandingGrant,
+		"/w/a/x/../.opencode/x":                                       LimitStandingGrant,
+		"/home/acme/.config/opencode/AGENTS.md":                       LimitStandingGrant,
+		"~/.config/opencode/plugins/x.ts":                             LimitStandingGrant,
+		"/xdg/opencode/commands/x.md":                                 LimitStandingGrant,
+		"/w/a/internal/harness/opencode/x.go":                         "",
+		"/w/a/internal/opencode/plugins/index.ts":                     "",
+		"/w/a/docs/my-opencode.json":                                  "",
+		"/w/a/opencode.json.md":                                       "",
+		"/w/a/.opencoder/x":                                           "",
+		"/data/acme/sessions/12/opencode/plugins/watchtower/index.ts": LimitStandingGrant,
+		"/data/acme/sessions/12/opencode/x.json":                      LimitStandingGrant,
+		"/w/a/sessions/list/opencode/x.go":                            "",
+		"/w/a/sessions/12/opencoder/x":                                "",
+	} {
+		for tool := range writeTools {
+			summary := p
+			if tool == "MultiEdit" {
+				summary = `{"file_path":"` + p + `"}`
+			}
+			got, _ := ParkedBy(PermissionAsk{Tool: tool, Summary: summary, WorkbenchFolder: "/w"})
+			if want == "" {
+				assert.NotEqual(t, LimitStandingGrant, got, "%s %s", tool, p)
+				continue
+			}
+			assert.Equal(t, want, got, "%s %s", tool, p)
+		}
+		read, _ := ParkedBy(PermissionAsk{Tool: "Read", Summary: `{"file_path":"` + p + `"}`, WorkbenchFolder: "/w"})
+		assert.NotEqual(t, LimitStandingGrant, read, "reading %s", p)
+	}
+}
+
+// A settings file is the owner's under another name too.
+func TestStandingGrant_ThroughLinks(t *testing.T) {
+	work := t.TempDir()
+	for _, link := range []struct{ name, to string }{{"cfg", ".opencode"}, {"c", ".claude"}, {"plain", "src"}} {
+		require.NoError(t, os.MkdirAll(filepath.Join(work, link.to), 0o700))
+		require.NoError(t, os.Symlink(link.to, filepath.Join(work, link.name)))
+	}
+	for file, want := range map[string]Class{
+		"cfg/plugins/x.ts": ClassOwner, "c/settings.json": ClassOwner, "plain/x.ts": ClassPass, "c/notes.md": ClassPass,
+	} {
+		r := PermissionAsk{Tool: "Write", Summary: filepath.Join(work, file), WorkbenchFolder: work, Worktrees: []string{work}}
+		v := Classify(r, nil)
+		assert.Equal(t, want, v.Class, file)
+		if want == ClassOwner {
+			assert.Equal(t, LimitStandingGrant, v.Limit, file)
+		}
+	}
+}
+
+// A write through a link whose file is not there yet creates that file.
+func TestClassify_WriteThroughADanglingLink(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	work := filepath.Join(base, "w")
+	require.NoError(t, os.MkdirAll(filepath.Join(work, "sub", "deep"), 0o700))
+	for name, to := range map[string]string{
+		"notes": "opencode.json", "absolute": filepath.Join(work, "opencode.json"), "chain": "notes", "sub/up": "../opencode.json",
+		"folder": ".opencode", "parent": ".claude/settings.json", "deep": "sub/deep", "through": "deep/../../.codex/config.toml",
+		"key": filepath.Join(base, "id.pem"), "system": "/etc/acme-is-not-there", "loop": "loop2", "loop2": "loop", "plain": "x.txt",
+	} {
+		require.NoError(t, os.Symlink(to, filepath.Join(work, name)))
+	}
+	for file, want := range map[string]HardLimit{
+		"notes": LimitStandingGrant, "absolute": LimitStandingGrant, "chain": LimitStandingGrant, "sub/up": LimitStandingGrant,
+		"folder/plugins/x.ts": LimitStandingGrant, "parent": LimitStandingGrant, "key": LimitKeyFiles, "system": LimitSystemFiles,
+		"loop": "", "loop/x": "", "plain": "",
+		// sub/deep/../.. is the work folder; read by name it would be one above.
+		"through": LimitStandingGrant,
+	} {
+		v := Classify(PermissionAsk{Tool: "Write", Summary: filepath.Join(work, file), WorkbenchFolder: work, Worktrees: []string{work}}, nil)
+		assert.Equal(t, want, v.Limit, file)
+	}
+	assert.Equal(t, filepath.Join(work, ".codex", "config.toml"), linkTarget(filepath.Join(work, "through")))
+}
+
+// A deleted file's path is a name: no character in it is the shell's.
+func TestClassify_DeletedNameIsLiteral(t *testing.T) {
+	scratch := fmt.Sprintf("/private/tmp/claude-%d/s/1/scratchpad/", os.Getuid())
+	for _, c := range []struct {
+		root, file string
+		want       HardLimit
+	}{
+		{"/w/a", scratch + "[id]/x", ""},
+		{"/w/a", scratch + "a(b).txt", ""},
+		{"/w/a", scratch + "$x", ""},
+		{"/w/$a", "/w/$a/x", ""},
+		{"/w/a", "/w/a/$id.tsx", ""},
+		{"/w/a_b", "/w/a$b/x", LimitDeleteOutside},
+		{"/w/a", scratch + "../x", LimitDeleteOutside},
+	} {
+		r := PermissionAsk{Tool: "Edit", Summary: c.file, Worktrees: []string{c.root}, UID: os.Getuid(), Deletes: true}
+		assert.Equal(t, c.want, map[bool]HardLimit{true: LimitDeleteOutside}[deleteOutsideTool(r)], "%s with root %s", c.file, c.root)
+	}
+}
+
+// A file that a patch deletes is judged as an rm of it.
+func TestClassify_DeletesOfAFileTool(t *testing.T) {
+	scratch := fmt.Sprintf("/private/tmp/claude-%d/s/1/scratchpad/x", os.Getuid())
+	for p, want := range map[string]Verdict{
+		"/w/a/x":        {},
+		scratch:         {},
+		"/w/x":          {Class: ClassOwner, Limit: LimitDeleteOutside},
+		"/elsewhere/x":  {Class: ClassOwner, Limit: LimitDeleteOutside},
+		"/tmp/acme/x":   {Class: ClassRewrite, Limit: LimitDeleteOutside, Why: WhyRmTemp},
+		"/w/a/../../wx": {Class: ClassOwner, Limit: LimitDeleteOutside},
+	} {
+		r := hookAsk("")
+		r.Tool, r.Summary, r.UID = "Edit", p, os.Getuid()
+		r.WorkbenchFolder, r.Worktrees = "/w", []string{"/w/a"}
+		assert.NotEqual(t, LimitDeleteOutside, Classify(r, nil).Limit, "only a change of %s", p)
+		r.Deletes = true
+		got := Classify(r, nil)
+		assert.Equal(t, []any{cmp.Or(want.Class, ClassPass), want.Limit, want.Why}, []any{cmp.Or(got.Class, ClassPass), got.Limit, got.Why}, p)
+		rm := r
+		rm.Tool, rm.Summary, rm.Deletes = "Bash", "rm "+p, false
+		same := Classify(rm, nil)
+		assert.Equal(t, []any{same.Class, same.Limit, same.Why}, []any{got.Class, got.Limit, got.Why}, "as rm %s", p)
+	}
 }
 
 func TestParkedBy(t *testing.T) {

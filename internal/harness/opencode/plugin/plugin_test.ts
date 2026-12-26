@@ -348,8 +348,14 @@ test("the host refuses the hook before a tool: hello and the states go on, and s
   assert.match(w.lines("plugin.log")[0], /refused the execute.before hook: not here/)
 })
 
-test("the host refuses another hook: the guard before a tool stands", async () => {
+test("the host refuses the permission hook: fetch would go unseen, so there is no guard", async () => {
   w.refusedHook = "evaluate"
+  await w.start()
+  assert.equal((await w.bell.nth("session-state")).input.tool_guard, false)
+})
+
+test("the host refuses the hook after a tool: the guard stands", async () => {
+  w.refusedHook = "execute.after"
   await w.start()
   assert.equal((await w.bell.nth("session-state")).input.tool_guard, true)
 })
@@ -386,7 +392,7 @@ test("the captured turn: hooks in order and every durable event logged as receiv
   assert.equal(stop.input.stop_hook_active, false)
   const guard = w.bell.of("watchman-guard")[0].input
   assert.equal(guard.event, "tool.execute.before")
-  assert.deepEqual(Object.keys(guard.payload).sort(), ["agent", "id", "input", "messageID", "sessionID", "tool"])
+  assert.deepEqual(Object.keys(guard.payload).sort(), ["agent", "codemode", "id", "input", "messageID", "sessionID", "tool"])
   assert.equal(guard.payload.input.command, "ls -a")
   assert.equal(w.bell.of("ask-guard-pre-tool-use").length, 1)
   assert.equal(w.bell.of("session-state")[2].input.payload.action, "shell")
@@ -515,6 +521,84 @@ test("a hook that floods stdout is stopped and decides nothing", async () => {
   w.set("out", "watchman-guard", " ".repeat(2 * 1024 * 1024) + deny("late"))
   await w.before()
   assert.match(w.lines("plugin.log")[0], /too much output/)
+})
+
+test("the guard is told which calls come from the code of an execute call", async () => {
+  await w.start()
+  for (const codemode of [true, false, undefined]) {
+    await w.hooks["execute.before"]({ tool: "acme_do", codemode, sessionID: OWN, id: "c", input: {} })
+  }
+  await w.bell.nth("watchman-guard", 3) // a hook's exit may be seen before its bell
+  assert.deepEqual(w.bell.of("watchman-guard").map((c) => c.input.payload.codemode), [true, false, undefined])
+})
+
+const fetchAsk = (over: any = {}): any => ({
+  sessionID: OWN, agent: "build", action: "webfetch", resources: ["https://example.com/a"],
+  metadata: { method: "POST", url: "https://example.com/a" }, source: { type: "tool", id: "call_x" }, effect: "allow", ...over,
+})
+
+test("a fetch in an execute call passes the guard whatever OpenCode's answer; a refusal throws", async () => {
+  await w.start()
+  await w.before(OWN, "call_x", "execute")
+  for (const effect of ["allow", "ask", "deny"]) {
+    const e = fetchAsk({ effect })
+    await w.hooks["evaluate"](e)
+    assert.equal(e.effect, effect)
+  }
+  await w.bell.nth("watchman-guard", 4)
+  const calls = w.bell.of("watchman-guard")
+  assert.equal(calls.length, 4)
+  assert.equal(calls[1].input.event, "tool.execute.before")
+  assert.deepEqual(calls[1].input.payload,
+    { tool: "execute.fetch", sessionID: OWN, agent: "build", id: "call_x", input: { url: "https://example.com/a", method: "POST" } })
+  assert.equal(w.bell.of("permission-evaluate").length, 1) // the ask, as before
+  w.set("out", "watchman-guard", deny("Parked for the owner: unreadable"))
+  for (const effect of ["allow", "ask", "deny"]) {
+    await assert.rejects(w.hooks["evaluate"](fetchAsk({ effect })), { message: "Parked for the owner: unreadable" })
+  }
+  await assert.rejects(w.hooks["evaluate"](fetchAsk({ metadata: undefined })), /unreadable/) // no method: the guard decides
+  assert.equal(w.bell.of("permission-evaluate").length, 1)
+})
+
+test("a fetch in an execute call of another session, or of a call this plugin did not see start, is checked", async () => {
+  await w.start()
+  await w.before("ses_other", "call_x", "execute")
+  w.set("out", "watchman-guard", deny("no"))
+  await assert.rejects(w.hooks["evaluate"](fetchAsk({ sessionID: "ses_other" })), { message: "no" })
+  await assert.rejects(w.hooks["evaluate"](fetchAsk({ source: { type: "tool", id: "call_unseen" } })), { message: "no" })
+})
+
+test("other permission questions are not a fetch: the webfetch tool's, another action's", async () => {
+  await w.start()
+  await w.before(OWN, "call_x", "execute")
+  await w.before(OWN, "call_w", "webfetch")
+  w.set("out", "watchman-guard", deny("no"))
+  const metadata = { url: "https://example.com/a", format: "text" }
+  await w.hooks["evaluate"](fetchAsk({ source: { type: "tool", id: "call_w" }, metadata }))
+  await w.hooks["evaluate"](fetchAsk({ source: { type: "tool", id: "call_unseen" }, metadata }))
+  await w.hooks["evaluate"](fetchAsk({ action: "shell" }))
+  await w.hooks["evaluate"]({ sessionID: OWN, action: "webfetch", effect: "allow" })
+  await w.bell.nth("watchman-guard", 2)
+  assert.equal(w.bell.of("watchman-guard").length, 2)
+})
+
+test("the guard on a fetch crashes or hangs: the request goes out", async () => {
+  await w.start()
+  await w.before(OWN, "call_x", "execute")
+  w.set("code", "watchman-guard", "1")
+  w.set("out", "watchman-guard", deny("a crashed hook decides nothing"))
+  const e = fetchAsk()
+  await w.hooks["evaluate"](e)
+  assert.equal(e.effect, "allow")
+  w.unset("code", "watchman-guard")
+  w.hold("watchman-guard")
+  await w.clock.settled()
+  const run = w.hooks["evaluate"](e)
+  await w.bell.nth("watchman-guard", 3)
+  w.clock.advance(5_000)
+  await run
+  assert.equal(e.effect, "allow")
+  assert.match(w.lines("plugin.log").join("\n"), /watchman-guard timed out/)
 })
 
 test("evaluate: allow and deny are set, no opinion leaves ask, a set effect is not reopened", async () => {
