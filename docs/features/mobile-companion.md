@@ -596,7 +596,7 @@ workchat with no Watchman entry. The Not delivered list names the Watchman kinds
 
 Starting with Watchman (#3675): a target's **Watchman** button or **Who runs it** on New session sends
 `watchman_start` (draft: `watchman_start_draft`). The choice is always drawn; without the heartbeat's `watchman_start`
-it is off with the reason "Update Watchtower on your Mac". The Kit keeps a `held` answer's `session_id` on the pending
+it is off with the reason "Update Watchtower on your tower". The Kit keeps a `held` answer's `session_id` on the pending
 row; a start that did not finish stays until it is dismissed, settled or replaced by a new Watchman start of the same
 target or workbench, and Not delivered never retries one the tower answered.
 Details in [watchman.md](watchman.md) "Mac and iPhone".

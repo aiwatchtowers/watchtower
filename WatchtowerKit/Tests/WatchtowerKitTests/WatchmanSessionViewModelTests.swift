@@ -118,7 +118,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         _ = try await phone.openFilled()
         await phone.submit()
         XCTAssertEqual(phone.last.entity, "terminal_session-412")
-        XCTAssertEqual(phone.model.waitingText, "Sent — waits for your Mac")
+        XCTAssertEqual(phone.model.waitingText, "Sent — waits for your tower")
         XCTAssertEqual(phone.model.form?.canSubmit, false)
         XCTAssertFalse(phone.model.canHandOver)
         let handOver = phone.last

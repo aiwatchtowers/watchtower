@@ -2,7 +2,7 @@ import SwiftUI
 import WatchtowerKit
 
 /// OK / Correct… under one of Watchman's decisions (mockup 7's chat line, and the decision's detail), or what came of
-/// it: the judgement the record has, one on its way ("Sent — waits for your Mac"), or why it was refused.
+/// it: the judgement the record has, one on its way ("Sent — waits for your tower"), or why it was refused.
 struct WatchmanJudgeRow: View {
     let decision: WatchmanSession.Decision
     let feedback: WatchmanFeedbackModel

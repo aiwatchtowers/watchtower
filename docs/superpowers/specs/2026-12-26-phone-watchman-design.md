@@ -55,7 +55,7 @@ Order inside A: **start, then hand over.** Arming first would leave something ar
 - **Existing session of the target:** **Open it** stays as today, and Start with Watchman starts a new session.
 - **Watchman already has a session on this target (O):** the Watchman choice is off with "Watchman already works on this task" and **Open it**. A target has one goal, so a second session would work towards the same goal in parallel, and an edit in the form would change the goal under the first one. The tower checks it too (§4, step 3).
 - **Progress (J):** Sent to your tower → Session started → Handing to Watchman → Watchman works on it. **Open Watchman** turns on at the last step. Each step is a real answer: `received`, the `held` echo with the session's id (§4, step 5), the `applied` echo, then the armed record. When no `held` echo carries the id (a launch over 30 s, or step 5 skipped), Session started and Handing to Watchman turn on together at the `applied` echo.
-- **Tower away (K):** "Sent — waits for your Mac". A request older than the session request age (24 h) is refused, never started late.
+- **Tower away (K):** "Sent — waits for your tower". A request older than the session request age (24 h) is refused, never started late.
 - **Hand-over failed (L):** the reason, **Try again** and **Open the session**. The tower answers `failed` with the session's id (§4, Result), so the phone keeps the request on disk.
 - **Tower restarted after the session started (Q):** the `outcome_unknown` answer carries the session's id (§4, step 5). **Hand to Watchman** opens today's hand-over sheet for that session, filled; **Open the session** stays. If the session's record shows this hand-over (an arming of its own, or this goal) or comes to, the hand-over had gone through, and the screen is the finished J.
 - **Tower restarted during the launch (R):** no id is known. "Session may have started", and **Show sessions** opens the session list. There is no new picker: the owner opens the session and taps its shield (D).
@@ -63,7 +63,7 @@ Order inside A: **start, then hand over.** Arming first would leave something ar
   - It is removed only by **Dismiss**, or when the session's hand-over is confirmed (an `applied` hand-over, or a record that shows it: an arming of the session's own, or the typed goal; one armed through a parent target with another goal is neither). Opening the session, closing the screen, or an ordinary start on the same target does not remove it; a new Start with Watchman on that target replaces it. Today's `SessionStarter` clears a subject's failed starts in the first cases, so Watchman starts get their own rule.
   - While it is kept, the target (or New session, without a target) shows L, Q or R again, and the hand-over sheet of that session opens filled. In R, where no id is known, this is any unfinished session of the same target, or of that workbench without a target.
   - Nothing is typed twice and nothing is started twice.
-- **Not possible (M):** the Watchman choice is visible, off, and says why: the missing grant, or "Update Watchtower on your Mac" for an older hub. An ordinary start still works.
+- **Not possible (M):** the Watchman choice is visible, off, and says why: the missing grant, or "Update Watchtower on your tower" for an older hub. An ordinary start still works.
 
 ## 4. The action `watchman_start`
 

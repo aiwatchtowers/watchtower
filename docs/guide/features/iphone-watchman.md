@@ -49,7 +49,7 @@ A start that did not finish stays with its goal and criteria, on the target or i
 - **Session may have started**: press **Show sessions** and look before you start again. If it is there, open it and tap the shield.
 - **This iPhone may not hand sessions to Watchman.**: allow what the line names (permission answers, typing, starting sessions) on your Mac.
 - **Start sessions from this phone is off in Settings.**: turn it on.
-- **Update Watchtower on your Mac**: the Mac app is too old for this.
+- **Update Watchtower on your tower**: Watchtower there is too old for this.
 - **Watchman already works on this task.**: press **Open it**.
 - **The goal changed on your tower. Check it and start again.**: read the new goal, then start.
 - **Not delivered** offers no **Retry** for a start your Mac got and never finished; check Workbench. A start that never reached the Mac has **Retry**.

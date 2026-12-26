@@ -24,7 +24,7 @@ enum WatchmanPhoneText {
     static let waitingForSetup = "Waiting for this project's Watchman settings from your tower"
     static let setupUnreadable = "This project's Watchman settings can't be read. Update Watchtower on this iPhone."
     static let goalChanged = "The goal changed on your tower. Check it and start again."
-    static let updateHub = "Update Watchtower on your Mac"
+    static let updateHub = "Update Watchtower on your tower"
     static let alreadyWorks = "Watchman already works on this task."
     static let openIt = "Open it"
     static let stepStarted = "Session started"
@@ -32,7 +32,7 @@ enum WatchmanPhoneText {
     static let stepWorks = "Watchman works on it"
     static let canLeave = "You can leave this screen."
     static let openWatchman = "Open Watchman"
-    static let sentWaits = "Sent — waits for your Mac"
+    static let sentWaits = WatchmanText.sentWaits
     static let notHanded = "Not handed to Watchman"
     static let runsWithout =
         "The session runs without Watchman and waits for you. Your goal and criteria are saved here."

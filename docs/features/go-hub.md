@@ -1347,7 +1347,7 @@ its `Options.Watchman`; without it every kind is `not_supported`.
   an id means the hand-over was not confirmed, without one that a session may have started; a failed echo without an
   id means nothing started. It is claimed begun (`NonIdempotentKinds`), echoes `received`, and both kinds expire
   after 24 h (`sessionRequestKinds`). The heartbeat carries `capabilities.watchman_start: "on"` when the hub has a
-  Watchman; without it the phone says "Update Watchtower on your Mac".
+  Watchman; without it the phone says "Update Watchtower on your tower".
 - **`watchman_feedback`** (Task 10b) is the phone's **OK** / **Correct…** on a decision line: `db.WatchmanItemFeedback`,
   the compare-and-set the Desktop's `WatchmanFeedbackQueries` runs (same predicate, `TestWatchmanItemFeedback_SamePredicateAsTheDesktop`),
   so the first judgement wins wherever it was made. The same judgement again is `applied` (a replay after a lost echo);
