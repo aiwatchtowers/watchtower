@@ -9,7 +9,6 @@ import (
 	"watchtower/internal/company"
 	"watchtower/internal/db"
 	"watchtower/internal/policy"
-	"watchtower/internal/secretstore"
 )
 
 // errOwnGoogleProjectForbidden is the organization's refusal of own Google
@@ -118,13 +117,11 @@ func googleAccountSyncAllowed(workspaceDir string, database *db.DB, unwired map[
 }
 
 // googleAccountsStopped is the set of accounts the policy p stops
-// (googleOwnProjectStopped), the ones wireGoogleSyncers leaves unwired for
-// good. One it cannot tell about yet is not in it: googleRetry decides.
+// (googleOwnProjectStopped), the ones wireGoogleSyncers leaves unwired.
 func googleAccountsStopped(p policy.Policy, workspaceDir string, accounts []db.GoogleAccount) map[int64]bool {
 	out := map[int64]bool{}
 	for _, a := range accounts {
-		stopped, err := googleOwnProjectStopped(p, workspaceDir, a)
-		if stopped && !errors.Is(err, secretstore.ErrUnavailable) {
+		if stopped, _ := googleOwnProjectStopped(p, workspaceDir, a); stopped {
 			out[a.ID] = true
 		}
 	}

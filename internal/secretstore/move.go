@@ -20,8 +20,12 @@ import (
 // Watchtower that is still running. Between a file and a row the newer wins:
 // the file's modification time against the row's.
 
-// errReadBack: the backend gave back something else than was just saved.
-var errReadBack = errors.New("it reads back differently")
+var (
+	// errReadBack: the backend gave back something else than was just saved.
+	errReadBack = fmt.Errorf("%w: it reads back differently", ErrUnavailable)
+	// errNotRemoved: the value is saved, only its old file is still there.
+	errNotRemoved = errors.New("it is saved, but the file could not be deleted")
+)
 
 // oldFile is what one of those files held when it was read.
 type oldFile struct {
@@ -43,10 +47,8 @@ func readOldFile(path string) (oldFile, error) {
 	return oldFile{path: path, value: value, info: info}, nil
 }
 
-// newerThan compares in the row's precision; an equal time is not newer.
-func (f oldFile) newerThan(updatedAt time.Time) bool {
-	return updatedAt.Before(f.info.ModTime().Truncate(time.Millisecond))
-}
+// time is when the file was written, in the row's precision.
+func (f oldFile) time() time.Time { return f.info.ModTime().UTC().Truncate(time.Millisecond) }
 
 // remove deletes the file, unless it is not the one that was read.
 func (f oldFile) remove() error {
@@ -77,77 +79,137 @@ func removeSynced(path string) error {
 
 func (i Item) oldPath() string { return filepath.Join(i.Dir, i.Kind.FileName(i.AccountID)) }
 
-func (i Item) lockPath() string { return i.oldPath() + ".lock" }
+// lockPath is the account's lock. A client record is under the lock of the
+// sign-in it serves, which a removal and a purge hold over both.
+func (i Item) lockPath() string {
+	switch i.Kind {
+	case GoogleCredentials:
+		i.Kind = GoogleToken
+	case JiraClient:
+		i.Kind = JiraToken
+	case LinearClient:
+		i.Kind = LinearToken
+	case OutlookClient:
+		i.Kind = IMAPCredentials
+	case SlackToken, GoogleToken, JiraToken, LinearToken, IMAPCredentials, CalDAVCredentials, MCPSecret:
+	}
+	return i.oldPath() + ".lock"
+}
 
 // load is Load on b, moving the old file if there is one.
 func (i Item) load(b Backend) ([]byte, error) {
 	f, err := readOldFile(i.oldPath())
 	if err != nil {
-		return i.loadRow(b, err)
+		value, _, err := i.loadRow(b, err)
+		return value, err
 	}
 	unlock, ok, err := fsutil.TryLockFile(i.lockPath())
 	if err != nil || !ok {
 		// Busy, often by this very process: change nothing.
-		value, updatedAt, err := b.Get(i.Dir, i.Kind, i.AccountID)
-		if err != nil || f.newerThan(updatedAt) {
-			return f.value, nil
-		}
-		return value, nil
+		return i.choose(b, f)
 	}
 	defer unlock()
 	// Another process may have moved or replaced it before this lock.
 	f, err = readOldFile(i.oldPath())
 	if err != nil {
-		return i.loadRow(b, err)
+		value, _, err := i.loadRow(b, err)
+		return value, err
 	}
 	value, err := i.move(b, f)
-	if errors.Is(err, errReadBack) {
+	switch {
+	case err == nil:
+		return value, nil
+	case errors.Is(err, errReadBack):
 		log.Printf("sign-ins: the %s file of account %d stays: %v", i.Kind, i.AccountID, err)
+		return f.value, nil
+	}
+	return i.choose(b, f)
+}
+
+// loadRow reads the row; fileErr is why the old file was not read.
+func (i Item) loadRow(b Backend, fileErr error) ([]byte, time.Time, error) {
+	value, updatedAt, err := b.Get(i.Dir, i.Kind, i.AccountID)
+	if errors.Is(err, fs.ErrNotExist) && fileErr != nil && !errors.Is(fileErr, fs.ErrNotExist) {
+		// There is a sign-in, only not a readable one.
+		return nil, time.Time{}, fmt.Errorf("%w: reading the old file of the %s sign-in of account %d: %s",
+			ErrUnavailable, i.Kind, i.AccountID, fileErr.Error())
+	}
+	return value, updatedAt, err
+}
+
+// choose is the sign-in to use while f stays; it changes nothing. The newer
+// of f and the row wins. f also stands in for a row that can never be read
+// again, but not for a newer one that cannot be read now: f is then a sign-in
+// that was replaced, and using it can sign the account out.
+func (i Item) choose(b Backend, f oldFile) ([]byte, error) {
+	value, updatedAt, err := b.Get(i.Dir, i.Kind, i.AccountID)
+	switch {
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, ErrSignInAgain):
+		return f.value, nil
+	case err != nil && (updatedAt.IsZero() || updatedAt.After(f.time())):
+		return nil, err
+	case err != nil || updatedAt.Before(f.time()):
+		return f.value, nil //nolint:nilerr // an older row that cannot be read is no reason not to use the newer file
 	}
 	return value, nil
 }
 
-// loadRow is load when the old file could not be read (fileErr).
-func (i Item) loadRow(b Backend, fileErr error) ([]byte, error) {
-	value, _, err := b.Get(i.Dir, i.Kind, i.AccountID)
-	if errors.Is(err, fs.ErrNotExist) && !errors.Is(fileErr, fs.ErrNotExist) {
-		// There is a sign-in, only not a readable one.
-		return nil, fmt.Errorf("%w: reading the old file of the %s sign-in of account %d: %s",
-			ErrUnavailable, i.Kind, i.AccountID, fileErr.Error())
-	}
-	return value, err
-}
-
 // move saves f's value in the backend, unless the row there is newer, and
-// then deletes the file. value is the sign-in to use, whatever happened; an
-// error says why the file stays. The caller holds the lock.
+// then deletes the file. The row gets the file's own time: what an older
+// Watchtower writes to the file meanwhile is newer than the row and moves
+// next time. On an error the file stays. The caller holds the lock.
 func (i Item) move(b Backend, f oldFile) (value []byte, err error) {
-	stored, err := b.Put(i.Dir, i.Kind, i.AccountID, f.value, f.info.ModTime())
+	at := f.time()
+	stored, err := b.Put(i.Dir, i.Kind, i.AccountID, f.value, at)
 	if err != nil {
-		return f.value, err
+		return nil, err
 	}
-	putBy := time.Now()
 	row, updatedAt, err := b.Get(i.Dir, i.Kind, i.AccountID)
 	if !stored && errors.Is(err, ErrSignInAgain) {
-		// The newer row's key is lost: the file is the only readable copy.
-		if _, err := b.Put(i.Dir, i.Kind, i.AccountID, f.value, time.Time{}); err != nil {
-			return f.value, err
+		// The newer row's key is lost: the file is the only readable copy. It
+		// goes over that row, not over a sign-in saved since.
+		at = justAfter(updatedAt)
+		if stored, err = b.Put(i.Dir, i.Kind, i.AccountID, f.value, at); err != nil {
+			return nil, err
 		}
-		stored, putBy = true, time.Now()
 		row, updatedAt, err = b.Get(i.Dir, i.Kind, i.AccountID)
 	}
 	if err != nil {
-		return f.value, err
+		return nil, err
 	}
-	// A row written after this Put is a sign-in made meanwhile: it wins.
-	if stored && !bytes.Equal(row, f.value) && !updatedAt.After(putBy) {
-		return f.value, errReadBack
+	// A row of another time is a sign-in saved since this Put: it wins.
+	if stored && updatedAt.Equal(at) && !bytes.Equal(row, f.value) {
+		return nil, errReadBack
 	}
-	return row, f.remove()
+	if err := f.remove(); err != nil {
+		return nil, fmt.Errorf("%w: %w", errNotRemoved, err)
+	}
+	return row, nil
 }
 
-// dropOldFile deletes the old file of a value that was just saved. The row
-// is newer, so a file that stays never wins; the next Load tries again.
+// justAfter is the time that replaces a row of time t and none saved later.
+func justAfter(t time.Time) time.Time { return t.Add(time.Millisecond) }
+
+// checkWritable is CheckWritable on b.
+func (i Item) checkWritable(b Backend) error {
+	f, fileErr := readOldFile(i.oldPath())
+	if fileErr == nil {
+		if _, err := i.move(b, f); err != nil && !errors.Is(err, errNotRemoved) {
+			return err
+		}
+	}
+	value, updatedAt, err := i.loadRow(b, fileErr)
+	if err != nil {
+		return err
+	}
+	// Not as of now: a file written meanwhile stays the newer one.
+	_, err = b.Put(i.Dir, i.Kind, i.AccountID, value, justAfter(updatedAt))
+	return err
+}
+
+// dropOldFile deletes the old file of a value that was just saved. A file
+// that stays is older than the row, unless an older Watchtower writes it
+// again; the next Load compares them.
 func (i Item) dropOldFile() {
 	if err := removeSynced(i.oldPath()); err != nil {
 		log.Printf("sign-ins: the old %s file of account %d stays: %v", i.Kind, i.AccountID, err)

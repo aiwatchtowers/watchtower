@@ -12,6 +12,7 @@ import (
 	"watchtower/internal/gmail"
 	"watchtower/internal/policy"
 	"watchtower/internal/purge"
+	"watchtower/internal/secretstore"
 )
 
 // ensureLegacyGoogleAccount seeds google_accounts from a pre-multi-account
@@ -91,6 +92,13 @@ func ensureLegacyGoogleAccount(ctx context.Context, cfg *config.Config, database
 		if !has {
 			if err := migrateLegacyGoogleToken(ctx, database, id, accountStore, calFile, gmFile, calExists, gmExists, logger); err != nil {
 				return id, err
+			}
+		} else {
+			// The rest of a move that was stopped after the save.
+			for _, f := range []legacyFile{calFile, gmFile} {
+				if _, err := f.DeleteIfMoved(accountStore.Item); err != nil {
+					logger.Printf("google: account %d: comparing its legacy token file: %v", id, err)
+				}
 			}
 		}
 	}
@@ -195,7 +203,8 @@ func migrateLegacyGoogleToken(ctx context.Context, database *db.DB, id int64, ac
 // purgeHoldsAccount reports whether the purge holds the source's account id: status
 // purged, a purge running, or a verify failure holding it (purge.Holds over
 // one db.PurgeSnapshot, so a purge finishing between two reads is never
-// missed); a row gone meanwhile is an error, nothing moves. It differs from
+// missed); a ledger that cannot be read is ErrUnavailable, so the wiring
+// marks nothing; a row gone meanwhile is an error, nothing moves. It differs from
 // the daemon's refreshPurgeHold in one way: the verify hold
 // (purge.VerifyHeld) counts whatever the purge switch says — the daemon
 // applies it only with the purge on — because a token moved onto a held
@@ -203,7 +212,7 @@ func migrateLegacyGoogleToken(ctx context.Context, database *db.DB, id int64, ac
 func purgeHoldsAccount(ctx context.Context, database *db.DB, source string, id int64) (bool, error) {
 	accounts, ledger, err := database.PurgeSnapshot(ctx)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("%w: reading the purge ledger: %w", secretstore.ErrUnavailable, err)
 	}
 	if !slices.ContainsFunc(accounts, func(a db.PurgeAccount) bool { return a.Source == source && a.ID == id }) {
 		return false, fmt.Errorf("%s account %d is gone", source, id)

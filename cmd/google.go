@@ -1455,6 +1455,13 @@ func disconnectGoogleService(cmd *cobra.Command, cfg *config.Config, database *d
 		if token, loadErr := store.Load(); loadErr == nil {
 			refreshToken = token.RefreshToken
 		}
+		// Before the token goes: a leftover legacy file of the same grant
+		// would sign the account in again at the next start.
+		for _, f := range []string{calendar.LegacyTokenFile(cfg.WorkspaceDir()), gmail.LegacyTokenFile(cfg.WorkspaceDir())} {
+			if _, err := legacyFile(f).DeleteIfMoved(store.Item); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: the legacy token file was not checked: %v\n", err)
+			}
+		}
 		if err := store.Delete(); err != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "warning: failed to remove token file: %v\n", err)
 		}
@@ -1475,6 +1482,17 @@ func disconnectGoogleService(cmd *cobra.Command, cfg *config.Config, database *d
 	fmt.Fprintf(out, "%s disconnected. No Google services remain connected on account %d — run 'watchtower google remove %d' to remove it entirely.\n",
 		googleServiceLabel(service), id, id)
 	return id, nil
+}
+
+// googleSignInState is a Google account's sign-in in the status commands.
+func googleSignInState(has bool, err error) string {
+	switch {
+	case err != nil:
+		return "unknown"
+	case has:
+		return "connected"
+	}
+	return "token missing"
 }
 
 func googleServiceLabel(service string) string {

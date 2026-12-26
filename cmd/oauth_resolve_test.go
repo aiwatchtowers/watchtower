@@ -318,7 +318,7 @@ func TestBuildAtlassianClients_DamagedClientFileIsShown(t *testing.T) {
 	require.NoError(t, jira.NewTokenStore(cfg.WorkspaceDir(), id).Save(&jira.OAuthToken{AccessToken: "a"}))
 	require.NoError(t, oauthclient.NewStore(cfg.WorkspaceDir(), jiraClientVendor, id).Item.Save([]byte("{")))
 
-	_, clients := buildAtlassianClients(cfg, database, quietTestLogger())
+	_, clients := buildAtlassianClients(cfg, database, legacyImport{}, quietTestLogger())
 	assert.Empty(t, clients)
 	a, err := database.GetJiraAccount(id)
 	require.NoError(t, err)
@@ -441,7 +441,7 @@ func TestBuildAtlassianClients_NoClientIsReloginNeeded(t *testing.T) {
 		ids[slug] = id
 	}
 
-	_, clients := buildAtlassianClients(cfg, database, quietTestLogger())
+	_, clients := buildAtlassianClients(cfg, database, legacyImport{}, quietTestLogger())
 	assert.Empty(t, clients)
 	for slug, want := range map[string]string{"": "unknown_client", "gone": "invalid_client"} {
 		a, err := database.GetJiraAccount(ids[slug])
@@ -484,7 +484,7 @@ func TestJiraResolver_ClientChangedNeedsLogin(t *testing.T) {
 	require.ErrorIs(t, err, errClientChanged)
 	assert.Contains(t, err.Error(), "your company changed its Atlassian app — sign in again")
 
-	_, clients := buildAtlassianClients(h.cfg, h.database, quietTestLogger())
+	_, clients := buildAtlassianClients(h.cfg, h.database, legacyImport{}, quietTestLogger())
 	assert.Empty(t, clients)
 	marked, err := h.database.GetJiraAccount(acct.ID)
 	require.NoError(t, err)

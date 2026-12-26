@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -1076,7 +1077,14 @@ func removeJiraAccount(cfg *config.Config, database *db.DB, accountID int64) err
 	if _, err := database.GetJiraAccount(accountID); err != nil {
 		return err
 	}
-	if err := jira.NewTokenStore(cfg.WorkspaceDir(), accountID).Delete(); err != nil {
+	store := jira.NewTokenStore(cfg.WorkspaceDir(), accountID)
+	// Before the token goes: a leftover legacy file of the same grant would
+	// sign the account in again. One that cannot be compared now stays, and
+	// never keeps the account connected.
+	if _, err := legacyFile(filepath.Join(cfg.WorkspaceDir(), "jira_token.json")).DeleteIfMoved(store.Item); err != nil {
+		log.Printf("jira: account %d: the legacy jira_token.json was not checked: %v", accountID, err)
+	}
+	if err := store.Delete(); err != nil {
 		return fmt.Errorf("deleting token: %w", err)
 	}
 	// The company client's secret goes with the token; a re-login of a tied

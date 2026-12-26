@@ -180,9 +180,6 @@ type Daemon struct {
 	calendarSyncers  []*calendar.Syncer
 	calDAVSyncers    []*caldav.Syncer
 	gmailSyncers     []mailSyncer
-	googleMu         gosync.Mutex // guards calendarSyncers and gmailSyncers (google_wiring.go)
-	googleSkipped    []int64      // SetGoogleRetry's accounts still to wire; the cycle's goroutine only
-	googleWire       GoogleWirer
 	imapSyncers      []mailSyncer
 	jiraSyncers      []jiraAccountSyncer
 	pdrAccounts      []PDRAccount        // Atlassian Personal Data Reporting (atlassian_pdr.go)
@@ -497,8 +494,6 @@ func (d *Daemon) SetCustomTracksPipeline(p *customtracks.Pipeline) {
 // connected google_accounts row with calendar enabled and a live token
 // (mirrors SetCalDAVSyncers/SetImapSyncers).
 func (d *Daemon) SetCalendarSyncers(s []*calendar.Syncer) {
-	d.googleMu.Lock()
-	defer d.googleMu.Unlock()
 	d.calendarSyncers = s
 }
 
@@ -514,8 +509,6 @@ func (d *Daemon) SetCalDAVSyncers(s []*caldav.Syncer) {
 // google_accounts row with gmail enabled and a live token (mirrors
 // SetCalendarSyncers/SetImapSyncers).
 func (d *Daemon) SetGmailSyncers(s []*gmail.Syncer) {
-	d.googleMu.Lock()
-	defer d.googleMu.Unlock()
 	d.gmailSyncers = make([]mailSyncer, len(s))
 	for i, syncer := range s {
 		d.gmailSyncers[i] = syncer
@@ -789,7 +782,6 @@ func (d *Daemon) runSync(ctx, fetchCtx context.Context) {
 	}
 	// One calendar snapshot spans both calendar phases.
 	if d.leaseAllows("calendar") {
-		d.wireSkippedGoogle(fetchCtx)
 		d.observePhase(fetchCtx, automations.CalendarSource(d.db, automations.RealClock{}), func() {
 			d.phaseCalendarSync(fetchCtx)
 			d.markFetchProgress()
@@ -1329,11 +1321,10 @@ func (d *Daemon) startupCalendarSync(ctx context.Context) {
 // account — a per-account failure is logged and skipped rather than
 // aborting the rest of the accounts.
 func (d *Daemon) phaseCalendarSync(ctx context.Context) {
-	syncers := d.wiredCalendarSyncers()
-	if len(syncers) == 0 || !d.sourceAllowed("google") {
+	if len(d.calendarSyncers) == 0 || !d.sourceAllowed("google") {
 		return
 	}
-	for _, s := range syncers {
+	for _, s := range d.calendarSyncers {
 		if d.purgeHeld("google", s.AccountID()) || !d.accountPhaseAllowed("google", s.AccountID()) {
 			continue
 		}
@@ -1370,11 +1361,10 @@ func (d *Daemon) phaseCalDAVSync(ctx context.Context) {
 // account — a per-account failure is logged and skipped rather than
 // aborting the rest of the accounts.
 func (d *Daemon) phaseGmailSync(ctx context.Context) {
-	syncers := d.wiredGmailSyncers()
-	if len(syncers) == 0 || !d.sourceAllowed("google") {
+	if len(d.gmailSyncers) == 0 || !d.sourceAllowed("google") {
 		return
 	}
-	for _, s := range syncers {
+	for _, s := range d.gmailSyncers {
 		if d.purgeHeld("google", s.AccountID()) || !d.accountPhaseAllowed("google", s.AccountID()) {
 			continue
 		}

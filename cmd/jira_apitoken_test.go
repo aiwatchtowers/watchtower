@@ -345,11 +345,11 @@ func TestJiraAPIToken_PolicyStopsSyncKeepsData(t *testing.T) {
 	t.Setenv("WATCHTOWER_JIRA_CLIENT_ID", "env-id")
 	logger := log.New(io.Discard, "", 0)
 
-	_, clients := buildAtlassianClients(h.cfg, h.database, logger)
+	_, clients := buildAtlassianClients(h.cfg, h.database, legacyImport{}, logger)
 	assert.NotNil(t, clients[token.ID], "allowed: the token account is wired")
 
 	policytest.Set(t, map[string]any{"AllowAtlassianAPIToken": false})
-	_, clients = buildAtlassianClients(h.cfg, h.database, logger)
+	_, clients = buildAtlassianClients(h.cfg, h.database, legacyImport{}, logger)
 	assert.Nil(t, clients[token.ID])
 	assert.NotNil(t, clients[oauthID])
 	got, err := h.database.GetJiraAccount(token.ID)
@@ -409,7 +409,7 @@ func TestBuildAtlassianClients_DamagedAPITokenFileIsError(t *testing.T) {
 	a := addTokenAccount(t, h)
 	require.NoError(t, jira.NewTokenStore(h.cfg.WorkspaceDir(), a.ID).Item.Save([]byte("{")))
 
-	_, clients := buildAtlassianClients(h.cfg, h.database, log.New(io.Discard, "", 0))
+	_, clients := buildAtlassianClients(h.cfg, h.database, legacyImport{}, log.New(io.Discard, "", 0))
 	assert.Nil(t, clients[a.ID])
 	got, err := h.database.GetJiraAccount(a.ID)
 	require.NoError(t, err)
@@ -430,7 +430,7 @@ func TestBuildAtlassianClients_APITokenDeadMarksAccount(t *testing.T) {
 	_, err := h.database.Exec(`UPDATE jira_accounts SET site_url = ? WHERE id = ?`, site.URL, a.ID)
 	require.NoError(t, err)
 
-	_, clients := buildAtlassianClients(h.cfg, h.database, log.New(io.Discard, "", 0))
+	_, clients := buildAtlassianClients(h.cfg, h.database, legacyImport{}, log.New(io.Discard, "", 0))
 	require.NotNil(t, clients[a.ID])
 	err = clients[a.ID].Confluence().GetJSON(context.Background(), "/wiki/api/v2/spaces", nil, &struct{}{})
 	require.ErrorIs(t, err, jira.ErrAPITokenDead)
@@ -442,7 +442,7 @@ func TestBuildAtlassianClients_APITokenDeadMarksAccount(t *testing.T) {
 	require.NoError(t, h.database.SetJiraAccountAuthState(a.ID, "ok", ""))
 	require.NoError(t, jira.NewTokenStore(h.cfg.WorkspaceDir(), a.ID).Delete())
 	policytest.Set(t, map[string]any{"AllowAtlassianAPIToken": false})
-	_, clients = buildAtlassianClients(h.cfg, h.database, log.New(io.Discard, "", 0))
+	_, clients = buildAtlassianClients(h.cfg, h.database, legacyImport{}, log.New(io.Discard, "", 0))
 	assert.Nil(t, clients[a.ID])
 	got, err = h.database.GetJiraAccount(a.ID)
 	require.NoError(t, err)

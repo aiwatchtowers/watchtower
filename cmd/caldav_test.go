@@ -16,6 +16,7 @@ import (
 	"watchtower/internal/caldav"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/secretstore"
 	"watchtower/internal/secretstore/secretstoretest"
 )
 
@@ -197,7 +198,7 @@ func TestCreateCalendarAccountWithCredentials_RollsBackOnSaveFailure(t *testing.
 	require.NoError(t, err)
 	defer database.Close()
 
-	secretstoretest.InstallFailing(t).PutErr = errKeyLocked
+	lockTestKey(t)
 
 	before, err := database.ListCalendarAccounts()
 	require.NoError(t, err)
@@ -205,7 +206,7 @@ func TestCreateCalendarAccountWithCredentials_RollsBackOnSaveFailure(t *testing.
 	_, err = createCalendarAccountWithCredentials(database, cfg.WorkspaceDir(), db.CalendarAccount{
 		Provider: "caldav", Username: "me@example.com", URL: "https://caldav.example.com",
 	}, &caldav.Credentials{Password: "secret"}, io.Discard)
-	require.ErrorIs(t, err, errKeyLocked)
+	require.ErrorIs(t, err, secretstore.ErrUnavailable)
 
 	after, err := database.ListCalendarAccounts()
 	require.NoError(t, err)

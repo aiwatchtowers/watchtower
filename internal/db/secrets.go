@@ -51,7 +51,7 @@ func NewSecretBackend(keys KeySource) secretstore.Backend {
 func (b *secretBackend) Get(dir string, k secretstore.Kind, id int64) ([]byte, time.Time, error) {
 	value, at, err := b.get(dir, k, id)
 	if err != nil {
-		return nil, time.Time{}, secretError("reading", k, id, err)
+		return nil, at, secretError("reading", k, id, err)
 	}
 	return value, at, nil
 }
@@ -74,7 +74,7 @@ func (b *secretBackend) get(dir string, k secretstore.Kind, id int64) ([]byte, t
 	}
 	key, err := b.key(dir, KeySource.Existing)
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, secretTime(at), err
 	}
 	defer clear(key)
 	value, err := openSecret(key, k, id, sealed)
@@ -100,8 +100,8 @@ func (b *secretBackend) has(dir string, k secretstore.Kind, id int64) (has bool,
 	return has, err
 }
 
-func (b *secretBackend) Put(dir string, k secretstore.Kind, id int64, value []byte, unlessNewer time.Time) (bool, error) {
-	stored, err := b.put(dir, k, id, value, unlessNewer)
+func (b *secretBackend) Put(dir string, k secretstore.Kind, id int64, value []byte, at time.Time) (bool, error) {
+	stored, err := b.put(dir, k, id, value, at)
 	if errors.Is(err, errNoSecret) {
 		// Not "there is no sign-in": the caller has one and it is not saved.
 		err = errNoDatabase
@@ -112,7 +112,7 @@ func (b *secretBackend) Put(dir string, k secretstore.Kind, id int64, value []by
 	return stored, nil
 }
 
-func (b *secretBackend) put(dir string, k secretstore.Kind, id int64, value []byte, unlessNewer time.Time) (stored bool, err error) {
+func (b *secretBackend) put(dir string, k secretstore.Kind, id int64, value []byte, at time.Time) (stored bool, err error) {
 	// The database first: a folder without one gets no new key.
 	d, err := b.open(dir)
 	if err != nil {
@@ -121,7 +121,7 @@ func (b *secretBackend) put(dir string, k secretstore.Kind, id int64, value []by
 	defer d.Close()
 	// ForNew may create the workspace's key: ask only when the write can go
 	// ahead. The transaction checks the row again.
-	if kept, err := secretRowKept(context.Background(), d, k, id, unlessNewer); err != nil || kept {
+	if kept, err := secretRowKept(context.Background(), d, k, id, at); err != nil || kept {
 		return false, err
 	}
 	key, err := b.key(dir, KeySource.ForNew)
@@ -138,14 +138,17 @@ func (b *secretBackend) put(dir string, k secretstore.Kind, id int64, value []by
 		return false, err
 	}
 	err = writeSecret(d, func(ctx context.Context, tx *sql.Tx) error {
-		if kept, err := secretRowKept(ctx, tx, k, id, unlessNewer); err != nil || kept {
+		if kept, err := secretRowKept(ctx, tx, k, id, at); err != nil || kept {
 			return err
 		}
 		stored = true
+		if at.IsZero() {
+			at = time.Now()
+		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO account_secrets (kind, account_id, sealed, updated_at)
 			VALUES (?, ?, ?, ?)
 			ON CONFLICT (kind, account_id) DO UPDATE SET sealed = excluded.sealed, updated_at = excluded.updated_at`,
-			string(k), id, sealed, time.Now().UTC().Format(secretTimeLayout))
+			string(k), id, sealed, at.UTC().Format(secretTimeLayout))
 		return err
 	})
 	return stored && err == nil, err

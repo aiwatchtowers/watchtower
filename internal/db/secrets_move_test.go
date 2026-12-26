@@ -227,7 +227,10 @@ func TestMoveUnavailable(t *testing.T) {
 		writeOldFile(t, f.item, secretSample, hourAgo())
 		mustPut(t, f.hook, f.item.Dir, f.item.Kind, f.item.AccountID, secretSample2)
 		f.keys.existingErr = dbkey.ErrLocked
-		wantLoad(t, f.item, secretSample)
+		wantUnavailable(t, f.item)
+		if err := f.item.CheckWritable(); !errors.Is(err, secretstore.ErrUnavailable) {
+			t.Fatalf("CheckWritable = %v, want ErrUnavailable", err)
+		}
 		wantOldFile(t, f.item, secretSample)
 		f.keys.existingErr = nil
 		wantLoad(t, f.item, secretSample2)

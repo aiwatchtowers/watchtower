@@ -326,7 +326,7 @@ func TestWireSlackSyncers_RefreshFailures(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { slackTokenRefresher = original })
-	orchs := wireSlackSyncers(context.Background(), database, cfg, quietTestLogger())
+	orchs, _ := wireSlackSyncers(context.Background(), database, cfg, legacyImport{}, quietTestLogger())
 	require.Len(t, orchs, 1, "a transient refresh failure keeps the account wired")
 	acct, err := database.GetSlackAccount(offline)
 	require.NoError(t, err)
@@ -337,7 +337,7 @@ func TestWireSlackSyncers_RefreshFailures(t *testing.T) {
 			return slackauth.Refreshed{}, &slackauth.RefreshError{Code: "invalid_refresh_token"}
 		}
 	}
-	orchs = wireSlackSyncers(context.Background(), database, cfg, quietTestLogger())
+	orchs, _ = wireSlackSyncers(context.Background(), database, cfg, legacyImport{}, quietTestLogger())
 	assert.Empty(t, orchs, "a dead refresh token is not wired")
 	acct, err = database.GetSlackAccount(offline)
 	require.NoError(t, err)

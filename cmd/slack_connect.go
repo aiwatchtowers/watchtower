@@ -151,11 +151,11 @@ func slackConnectReason(err error) string {
 // visible account holds the team. A re-bound hidden row comes back ok and
 // enabled; its data was kept (SLACK-01) and stays. Under the account's
 // token lock the purge is checked once more (a purge that started meanwhile
-// wins, PURGE-02), then the saved token is saved first (atomic: a failure
-// leaves the old file and the old token keeps syncing), then the row's
+// wins, PURGE-02), then the token is saved first (atomic: a failure
+// leaves the old one, which keeps syncing), then the row's
 // connection, app, refresh expiry and auth state; a crash between the two
-// is repaired by the next token read, which takes the file's client and app
-// id (the file is the truth). The old token is dropped, not revoked (A21).
+// is repaired by the next token read, which takes the token's client and app
+// id (the saved token is the truth). The old token is dropped, not revoked (A21).
 // The account id, its data and its sync position are never touched, and
 // nothing is soft-removed (SLACK-01). reboundFrom is the client id the row
 // had when this connect moved it to another app, else "". Warnings go to

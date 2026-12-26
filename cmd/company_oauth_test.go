@@ -592,7 +592,7 @@ func TestWireGoogleSyncers_ClientNeedsReloginIsMarked(t *testing.T) {
 	good := newGoogleAccount(t, database, cfg, "good", "r4")
 	require.NoError(t, database.SetAccountCompany("google", good, "acme"))
 
-	cal, gm, _ := wireGoogleSyncers(context.Background(), cfg, database, quietTestLogger())
+	cal, gm := wireGoogleSyncers(context.Background(), cfg, database, legacyImport{}, quietTestLogger())
 	assert.Len(t, cal, 1)
 	assert.Len(t, gm, 1)
 
@@ -621,7 +621,7 @@ func TestWireGoogleSyncers_ClientRejectedIsNotRevoked(t *testing.T) {
 	}
 	id := newGoogleAccount(t, database, cfg, "a", "r1")
 
-	_, gm, _ := wireGoogleSyncers(context.Background(), cfg, database, quietTestLogger())
+	_, gm := wireGoogleSyncers(context.Background(), cfg, database, legacyImport{}, quietTestLogger())
 	assert.Empty(t, gm)
 	a, err := database.GetGoogleAccount(id)
 	require.NoError(t, err)

@@ -19,7 +19,12 @@ type Failing struct {
 // Get implements secretstore.Backend.
 func (f *Failing) Get(dir string, k secretstore.Kind, id int64) ([]byte, time.Time, error) {
 	if f.GetErr != nil {
-		return nil, time.Time{}, f.GetErr
+		// As the real one: no row, no failure; else the row's time.
+		_, at, err := f.Backend.Get(dir, k, id)
+		if err != nil {
+			return nil, at, err
+		}
+		return nil, at, f.GetErr
 	}
 	return f.Backend.Get(dir, k, id)
 }
@@ -33,11 +38,11 @@ func (f *Failing) Has(dir string, k secretstore.Kind, id int64) (bool, error) {
 }
 
 // Put implements secretstore.Backend.
-func (f *Failing) Put(dir string, k secretstore.Kind, id int64, value []byte, unlessNewer time.Time) (bool, error) {
+func (f *Failing) Put(dir string, k secretstore.Kind, id int64, value []byte, at time.Time) (bool, error) {
 	if f.PutErr != nil {
 		return false, f.PutErr
 	}
-	return f.Backend.Put(dir, k, id, value, unlessNewer)
+	return f.Backend.Put(dir, k, id, value, at)
 }
 
 // Delete implements secretstore.Backend.

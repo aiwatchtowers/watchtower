@@ -3,7 +3,6 @@ package cmd
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -14,7 +13,6 @@ import (
 	"watchtower/internal/calendar"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
-	"watchtower/internal/gmail"
 	"watchtower/internal/imap"
 	"watchtower/internal/jira"
 	"watchtower/internal/linear"
@@ -279,7 +277,7 @@ func signInCases() []signInCase {
 					require.NoError(t, err)
 					return a.Status, a.Error
 				}, func(logger *log.Logger) (bool, error) {
-					_, clients := buildAtlassianClients(cfg, database, logger)
+					_, clients := buildAtlassianClients(cfg, database, legacyImport{}, logger)
 					if clients[id] == nil {
 						return false, nil
 					}
@@ -298,7 +296,8 @@ func signInCases() []signInCase {
 					require.NoError(t, err)
 					return a.Status, a.Error
 				}, func(logger *log.Logger) (bool, error) {
-					return len(wireSlackSyncers(ctx, database, cfg, logger)) > 0, nil
+					orchs, _ := wireSlackSyncers(ctx, database, cfg, legacyImport{}, logger)
+					return len(orchs) > 0, nil
 				}
 		}},
 		{name: "google", setup: func(t *testing.T, cfg *config.Config, database *db.DB) (func() (string, string), func(*log.Logger) (bool, error)) {
@@ -306,7 +305,7 @@ func signInCases() []signInCase {
 			id := newGoogleAccount(t, database, cfg, "a", "rt-a")
 			return func() (string, string) { return googleStatus(t, database, id) },
 				func(logger *log.Logger) (bool, error) {
-					cal, gm, _ := wireGoogleSyncers(ctx, cfg, database, logger)
+					cal, gm := wireGoogleSyncers(ctx, cfg, database, legacyImport{}, logger)
 					return len(cal)+len(gm) > 0, nil
 				}
 		}},
@@ -379,28 +378,14 @@ func mailCase(provider string, creds imap.Credentials) func(*testing.T, *config.
 	}
 }
 
-func signInFixture(t *testing.T) (*config.Config, *db.DB) {
-	t.Helper()
-	secretstoretest.Install(t)
-	cfg := wiringTestConfig(t)
-	cfg.Calendar.Enabled, cfg.Gmail.Enabled, cfg.Linear.Enabled = true, true, true
-	orig := newSlackClientForToken
-	t.Cleanup(func() { newSlackClientForToken = orig })
-	newSlackClientForToken = func(token string) *watchtowerslack.Client {
-		return watchtowerslack.NewClientWithAPIURLUnlimited(token, "://offline/")
-	}
-	return cfg, db.OpenTestDB(t)
-}
-
 // F9: while the key cannot be read no account is marked, whatever the
 // service: its sign-in is fine and works again once the key is back.
 func TestLockedKeychainDoesNotMarkTheAccount(t *testing.T) {
 	for _, tc := range signInCases() {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, database := signInFixture(t)
+			cfg, database := tableFixture(t)
 			state, use := tc.setup(t, cfg, database)
-			failing := secretstoretest.InstallFailing(t)
-			failing.GetErr = errKeyLocked
+			lockTestKey(t)
 
 			var logged bytes.Buffer
 			wired, err := use(log.New(&logged, "", 0))
@@ -420,14 +405,14 @@ func TestLockedKeychainDoesNotMarkTheAccount(t *testing.T) {
 
 	// Google's client is read again at each pass of a wired account.
 	t.Run("google, wired before", func(t *testing.T) {
-		cfg, database := signInFixture(t)
+		cfg, database := tableFixture(t)
 		stubGoogleClients(t, nil, nil)
 		id := newGoogleAccount(t, database, cfg, "a", "rt-a")
-		cal, gm, skipped := wireGoogleSyncers(context.Background(), cfg, database, quietTestLogger())
+		require.NoError(t, calendar.NewCredentialStore(cfg.WorkspaceDir(), id).Save(&calendar.Credentials{ClientID: "own", ClientSecret: "s"}))
+		cal, gm := wireGoogleSyncers(context.Background(), cfg, database, legacyImport{}, quietTestLogger())
 		require.Len(t, cal, 1)
 		require.Len(t, gm, 1)
-		require.Empty(t, skipped)
-		secretstoretest.InstallFailing(t).GetErr = errKeyLocked
+		lockTestKey(t)
 
 		_, err := cal[0].Sync(context.Background())
 		require.ErrorIs(t, err, secretstore.ErrUnavailable)
@@ -462,7 +447,7 @@ func TestExistsErrorIsNotSignedOut(t *testing.T) {
 			if tc.name == "linear" {
 				assert.Len(t, buildLinearSyncers(cfg, database, log.New(&logged, "", 0)), 1)
 			} else {
-				_, clients := buildAtlassianClients(cfg, database, log.New(&logged, "", 0))
+				_, clients := buildAtlassianClients(cfg, database, legacyImport{}, log.New(&logged, "", 0))
 				assert.Len(t, clients, 1)
 			}
 			assert.Contains(t, logged.String(), "not available now")
@@ -480,11 +465,10 @@ func TestExistsErrorIsNotSignedOut(t *testing.T) {
 		policytest.Set(t, map[string]any{"AllowOwnGoogleProject": false})
 		secretstoretest.InstallFailing(t).HasErr = errKeyLocked
 		var logged bytes.Buffer
-		cal, gm, skipped := wireGoogleSyncers(ctx, cfg, database, log.New(&logged, "", 0))
+		cal, gm := wireGoogleSyncers(ctx, cfg, database, legacyImport{}, log.New(&logged, "", 0))
 		assert.Empty(t, cal)
 		assert.Empty(t, gm)
 		assert.Empty(t, *calSeen)
-		assert.Equal(t, []int64{id}, skipped)
 		assert.Contains(t, logged.String(), "not available now")
 		status, _ := googleStatus(t, database, id)
 		assert.Equal(t, "ok", status)
@@ -556,6 +540,7 @@ func TestExistsErrorIsNotSignedOut(t *testing.T) {
 			Provider: "imap", EmailAddress: "a@example.com", Host: "imap.example.com", Port: 993, Security: "ssl", Folder: "INBOX",
 		})
 		require.NoError(t, err)
+		require.NoError(t, imap.NewCredentialStore(cfg.WorkspaceDir(), mailID).Save(&imap.Credentials{Password: "pw"}))
 		lock(t)
 		_, err = gmailMediaOpener(cfg, database).Client(ctx, id)
 		require.ErrorIs(t, err, secretstore.ErrUnavailable)
@@ -625,79 +610,4 @@ func withCommandWorkspace(t *testing.T, seed func(d *db.DB, wsDir string)) {
 	require.NoError(t, err)
 	seed(database, wsDir)
 	require.NoError(t, database.Close())
-}
-
-// The daemon's retry (TestGoogleSkippedAtStartIsWiredNextCycle in
-// internal/daemon drives its cycles) wires only the accounts that start
-// skipped, each once, and forgets one that is gone or stopped meanwhile.
-func TestGoogleRetryWiresOnlyTheSkipped(t *testing.T) {
-	ctx := context.Background()
-	stubGoogleAccountEmailFetcher(t, noEmailFetcher)
-	cfg, database := signInFixture(t)
-	calSeen, gmSeen := stubGoogleClients(t, nil, nil)
-	first := newGoogleAccount(t, database, cfg, "first", "rt-first")
-	removed := newGoogleAccount(t, database, cfg, "removed", "rt-removed")
-	own := newGoogleAccount(t, database, cfg, "own project", "rt-own")
-	require.NoError(t, calendar.NewCredentialStore(cfg.WorkspaceDir(), own).Save(&calendar.Credentials{ClientID: "own", ClientSecret: "s"}))
-
-	failing := secretstoretest.InstallFailing(t)
-	failing.GetErr = errKeyLocked
-	cal, gm, skipped := wireGoogleSyncers(ctx, cfg, database, quietTestLogger())
-	require.Empty(t, cal)
-	require.Empty(t, gm)
-	require.Equal(t, []int64{first, removed, own}, skipped)
-	later := newGoogleAccount(t, database, cfg, "connected later", "rt-later")
-
-	retry := &googleRetry{cfg: cfg, database: database, logger: quietTestLogger()}
-	cal, gm, left := retry.wire(ctx, skipped)
-	assert.Empty(t, cal)
-	assert.Empty(t, gm)
-	assert.Equal(t, skipped, left, "still locked")
-	for _, id := range []int64{first, removed, own, later} {
-		status, _ := googleStatus(t, database, id)
-		assert.Equal(t, "ok", status)
-	}
-
-	require.NoError(t, database.DeleteGoogleAccount(removed))
-	policytest.Set(t, map[string]any{"AllowOwnGoogleProject": false})
-	failing.GetErr = nil
-	cal, gm, left = retry.wire(ctx, left)
-	assert.Len(t, cal, 1)
-	require.Len(t, gm, 1)
-	assert.Equal(t, first, gm[0].AccountID())
-	assert.Empty(t, left)
-	assert.Equal(t, []string{"rt-first"}, *calSeen)
-	assert.Equal(t, []string{"rt-first"}, *gmSeen)
-
-	allowed := retry.allowed(func(string, int64) bool { return true })
-	assert.True(t, allowed("google", first))
-	assert.False(t, allowed("google", own), "dropped by the policy: stays stopped")
-	assert.True(t, allowed("jira", own))
-}
-
-// A legacy file the store cannot take at start is taken by the retry.
-func TestGoogleRetryMovesTheLegacyToken(t *testing.T) {
-	ctx := context.Background()
-	stubGoogleAccountEmailFetcher(t, noEmailFetcher)
-	cfg, database := signInFixture(t)
-	stubGoogleClients(t, nil, nil)
-	id := newGoogleAccount(t, database, cfg, "legacy", "")
-	path := gmail.LegacyTokenFile(cfg.WorkspaceDir())
-	require.NoError(t, writeLegacyToken(path, "old"))
-	failing := secretstoretest.InstallFailing(t)
-	failing.HasErr, failing.GetErr = errKeyLocked, errKeyLocked
-
-	_, err := ensureLegacyGoogleAccount(ctx, cfg, database, quietTestLogger())
-	require.ErrorIs(t, err, secretstore.ErrUnavailable)
-	_, _, skipped := wireGoogleSyncers(ctx, cfg, database, quietTestLogger())
-	require.Equal(t, []int64{id}, skipped)
-
-	failing.HasErr, failing.GetErr = nil, nil
-	retry := &googleRetry{cfg: cfg, database: database, logger: quietTestLogger()}
-	cal, gm, left := retry.wire(ctx, skipped)
-	assert.Len(t, cal, 1)
-	assert.Len(t, gm, 1)
-	assert.Empty(t, left)
-	_, err = os.Stat(path)
-	assert.True(t, errors.Is(err, os.ErrNotExist))
 }

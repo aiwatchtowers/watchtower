@@ -71,18 +71,24 @@ func ensureLegacyJiraAccount(cfg *config.Config, database *db.DB, logger *log.Lo
 	// Never clobber a per-account token that already exists: a workspace dir
 	// restored from backup (or a hand-copied token) can carry both files, and
 	// the live grant must win over the legacy leftover (the google_legacy
-	// precedent guards the same way).
+	// precedent guards the same way). A file with the account's own
+	// grant is the rest of a move that was stopped after the save: deleted.
 	store := jira.NewTokenStore(cfg.WorkspaceDir(), acctID)
 	has, err := store.Exists()
 	if err != nil {
-		return 0, fmt.Errorf("moving legacy jira token: %w", err)
+		return acctID, fmt.Errorf("moving legacy jira token: %w", err)
 	}
 	if has {
+		if deleted, err := legacyFile(legacyPath).DeleteIfMoved(store.Item); err != nil {
+			logger.Printf("jira: account %d: comparing legacy jira_token.json: %v", acctID, err)
+		} else if deleted {
+			return acctID, nil
+		}
 		logger.Printf("jira: account %d already has a token; leaving legacy jira_token.json in place", acctID)
 		return acctID, nil
 	}
 	if err := moveLegacyJiraToken(database, store, acctID, legacyPath, logger); err != nil {
-		return 0, fmt.Errorf("moving legacy jira token: %w", err)
+		return acctID, fmt.Errorf("moving legacy jira token: %w", err)
 	}
 	return acctID, nil
 }

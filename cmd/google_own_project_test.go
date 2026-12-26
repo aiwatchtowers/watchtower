@@ -355,7 +355,7 @@ func TestOwnProjectPolicy_StopsPersonalKeepsCompanyAndBridged(t *testing.T) {
 	calSeen, gmSeen := stubGoogleClients(t, nil, nil)
 	policytest.Set(t, map[string]any{"AllowOwnGoogleProject": false})
 
-	cal, gm, _ := wireGoogleSyncers(context.Background(), f.cfg, f.database, quietTestLogger())
+	cal, gm := wireGoogleSyncers(context.Background(), f.cfg, f.database, legacyImport{}, quietTestLogger())
 
 	wired := func() []int64 {
 		var ids []int64
@@ -398,7 +398,7 @@ func TestOwnProjectPolicy_StopsPersonalKeepsCompanyAndBridged(t *testing.T) {
 	assert.False(t, sinceStart("google", f.personal))
 	assert.False(t, sinceStart("google", f.legacy))
 	assert.True(t, sinceStart("google", f.company))
-	_, gm, _ = wireGoogleSyncers(context.Background(), f.cfg, f.database, quietTestLogger())
+	_, gm = wireGoogleSyncers(context.Background(), f.cfg, f.database, legacyImport{}, quietTestLogger())
 	assert.Len(t, gm, 5, "allowed again: every account wires at the next daemon start")
 }
 
@@ -458,7 +458,7 @@ func TestOwnProjectPolicy_UnreadableStoreFailsClosed(t *testing.T) {
 	// The daemon wires it not, and shows the real error on the row.
 	policytest.Set(t, map[string]any{"AllowOwnGoogleProject": false})
 	stubGoogleClients(t, nil, nil)
-	_, gm, _ := wireGoogleSyncers(context.Background(), f.cfg, f.database, quietTestLogger())
+	_, gm := wireGoogleSyncers(context.Background(), f.cfg, f.database, legacyImport{}, quietTestLogger())
 	for _, s := range gm {
 		assert.NotEqual(t, f.company, s.AccountID())
 	}

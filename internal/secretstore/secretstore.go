@@ -63,12 +63,14 @@ var (
 // Backend stores the values. dir is the workspace folder.
 type Backend interface {
 	// Get returns fs.ErrNotExist when there is no row, or no database file.
+	// With another error updatedAt is still the row's, which needs no key;
+	// zero when that is not known either.
 	Get(dir string, k Kind, id int64) (value []byte, updatedAt time.Time, err error)
 	// Has does not need the key.
 	Has(dir string, k Kind, id int64) (bool, error)
-	// Put keeps a row that is newer than or as new as unlessNewer and
-	// returns false; the zero time always writes.
-	Put(dir string, k Kind, id int64, value []byte, unlessNewer time.Time) (stored bool, err error)
+	// Put saves value as of the time at: a row that is newer or as new stays
+	// and stored is false. The zero time always writes, as of now.
+	Put(dir string, k Kind, id int64, value []byte, at time.Time) (stored bool, err error)
 	// Delete returns nil when there is no row.
 	Delete(dir string, k Kind, id int64) error
 }
@@ -104,7 +106,8 @@ type Item struct {
 }
 
 // Load returns the saved value, fs.ErrNotExist when there is none. A sign-in
-// still in its old file is moved into the store on the way.
+// still in its old file is moved into the store on the way. So,
+// as Save, never inside a database write transaction.
 func (i Item) Load() ([]byte, error) {
 	b, err := current()
 	if err != nil {
@@ -178,9 +181,9 @@ func (i Item) Lock(ctx context.Context) (unlock func(), err error) {
 // again: call it before a refresh spends a one-time refresh token. The
 // caller holds the lock.
 func (i Item) CheckWritable() error {
-	value, err := i.Load()
+	b, err := current()
 	if err != nil {
 		return err
 	}
-	return i.Save(value)
+	return i.checkWritable(b)
 }

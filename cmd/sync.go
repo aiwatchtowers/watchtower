@@ -747,16 +747,17 @@ func runSync(cmd *cobra.Command, args []string) error {
 	}
 	defer database.Close()
 
+	var slackImport legacyImport
 	// --users-only skips it: it runs beside the daemon, whose own start does
 	// it, and two processes migrating one token would race.
 	if !syncFlagUsersOnly {
-		prepareSignIns(ctx, cfg, database, logger)
+		slackImport = prepareSignIns(ctx, cfg, database, logger)
 	}
 	// Wire one Slack sync orchestrator per connected, enabled slack_accounts row.
-	orchestrators := wireSlackSyncers(ctx, database, cfg, logger)
+	orchestrators, unavailable := wireSlackSyncers(ctx, database, cfg, slackImport, logger)
 
 	if syncFlagUsersOnly {
-		return runSyncUsersOnly(ctx, cmd.OutOrStdout(), cfg, database, orchestrators, syncFlagAccount)
+		return runSyncUsersOnly(ctx, cmd.OutOrStdout(), cfg, database, orchestrators, unavailable, syncFlagAccount)
 	}
 
 	// Daemon mode: run periodic syncs until interrupted
@@ -766,6 +767,9 @@ func runSync(cmd *cobra.Command, args []string) error {
 
 	// One-shot sync is a Slack sync — nothing to do without a connected account.
 	if len(orchestrators) == 0 {
+		if err := unavailable.first(); err != nil {
+			return err
+		}
 		return fmt.Errorf("slack is not connected for workspace %q; run 'watchtower auth login' first", cfg.ActiveWorkspace)
 	}
 
@@ -872,6 +876,9 @@ var errStoppedWaitingForKey = errors.New("stopped while waiting for the database
 // until ctx ends (errStoppedWaitingForKey), and one more line when the key
 // comes. Any other error — every other key failure, db.ErrNoKeySource
 // included — is returned at once and never retried (daemonOpenFailed).
+// A plaintext database opens without the key, but its sign-ins are sealed
+// with it and most accounts are wired once, at start: there a locked key is
+// waited for after the open.
 func openDaemonDatabase(ctx context.Context, path string, logger *log.Logger) (*db.DB, error) {
 	w := keyWait{logger: logger}
 	if schemaUpgradeDeferred.Load() {
@@ -885,11 +892,34 @@ func openDaemonDatabase(ctx context.Context, path string, logger *log.Logger) (*
 		database, err = db.Open(path)
 		return err
 	})
-	return database, err
+	if err != nil || database.Keyed() {
+		return database, err
+	}
+	if err := w.whileLocked(ctx, filepath.Dir(path)); err != nil {
+		return nil, errors.Join(err, database.Close())
+	}
+	return database, nil
+}
+
+// whileLocked waits while dir's key is locked. Any other answer (there, not
+// made yet, lost) ends the wait; it never makes a key.
+func (w *keyWait) whileLocked(ctx context.Context, dir string) error {
+	keys := keyStore()
+	if keys == nil {
+		return nil
+	}
+	return w.retry(ctx, func() error {
+		key, err := keys.Existing(dir)
+		clear(key)
+		if errors.Is(err, dbkey.ErrLocked) {
+			return err
+		}
+		return nil
+	})
 }
 
 // daemonKeyWaitOver ends a locked-key wait in the daemon's log.
-const daemonKeyWaitOver = "Watchtower's database key is available; opening the database."
+const daemonKeyWaitOver = "The wait for Watchtower's database key is over; starting."
 
 // daemonKeyStopHint follows a permanent key failure in the daemon's log. It
 // names a command that starts the stopped service: after a clean exit the
@@ -994,8 +1024,8 @@ func validateUsersOnlyFlags() error {
 // last_sync.json and runs no pipelines: no messages were synced. A failure
 // before any account runs still ends --progress-json output with one line
 // carrying the error, so a UI reading the stream always gets a terminal line.
-func runSyncUsersOnly(ctx context.Context, out io.Writer, cfg *config.Config, database *db.DB, orchestrators []*sync.Orchestrator, accountID int64) error {
-	orchestrators, err := pickUsersOnlyOrchestrators(cfg, database, orchestrators, accountID)
+func runSyncUsersOnly(ctx context.Context, out io.Writer, cfg *config.Config, database *db.DB, orchestrators []*sync.Orchestrator, unavailable unavailableSignIns, accountID int64) error {
+	orchestrators, err := pickUsersOnlyOrchestrators(cfg, database, orchestrators, unavailable, accountID)
 	if err != nil {
 		if syncFlagProgressJSON {
 			printProgressJSON(out, sync.Snapshot{Phase: sync.PhaseDone, StartTime: time.Now()}, err)
@@ -1013,13 +1043,16 @@ func runSyncUsersOnly(ctx context.Context, out io.Writer, cfg *config.Config, da
 
 // pickUsersOnlyOrchestrators narrows the wired orchestrators to accountID (0
 // = all of them). An account wireSlackSyncers did not wire is reported with
-// its real reason — missing, removed, disabled, or its recorded status and
-// error (no saved token) — and no wired account at all is "not
-// connected", naming an unmigrated legacy config token when one is the cause.
-func pickUsersOnlyOrchestrators(cfg *config.Config, database *db.DB, orchestrators []*sync.Orchestrator, accountID int64) ([]*sync.Orchestrator, error) {
+// its real reason — missing, removed, disabled, a sign-in that cannot be read
+// now, or its recorded status and error (no saved token) — and no wired account
+// at all is the first unavailable sign-in, else "not connected", naming an unmigrated legacy config token when one is the cause.
+func pickUsersOnlyOrchestrators(cfg *config.Config, database *db.DB, orchestrators []*sync.Orchestrator, unavailable unavailableSignIns, accountID int64) ([]*sync.Orchestrator, error) {
 	if accountID == 0 {
 		if len(orchestrators) > 0 {
 			return orchestrators, nil
+		}
+		if err := unavailable.first(); err != nil {
+			return nil, err
 		}
 		if legacySlackConfigToken(cfg) != "" {
 			return nil, fmt.Errorf("slack is not connected for workspace %q: its token is still in config.yaml; run 'watchtower sync' once (or start the daemon) to migrate it", cfg.ActiveWorkspace)
@@ -1041,6 +1074,8 @@ func pickUsersOnlyOrchestrators(cfg *config.Config, database *db.DB, orchestrato
 		return nil, fmt.Errorf("slack account %d was removed; reconnect it with 'watchtower slack login --account %d'", accountID, accountID)
 	case !acct.Enabled:
 		return nil, fmt.Errorf("slack account %d is disabled; enable it with 'watchtower slack enable %d'", accountID, accountID)
+	case unavailable[accountID] != nil:
+		return nil, unavailable.of(accountID)
 	case acct.Error != "":
 		return nil, fmt.Errorf("slack account %d cannot sync (status %s: %s)", accountID, acct.Status, acct.Error)
 	}
@@ -1327,17 +1362,18 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	// Seed jira_accounts from a pre-multi-account legacy token file
 	// before wiring, so a single-account install keeps syncing without
 	// a re-login.
-	if _, err := ensureLegacyJiraAccount(cfg, database, logger); err != nil {
-		logger.Printf("jira: failed to seed legacy account: %v", err)
+	var jiraImport, googleImport legacyImport
+	if jiraImport.accountID, jiraImport.err = ensureLegacyJiraAccount(cfg, database, logger); jiraImport.err != nil {
+		logger.Printf("jira: failed to seed legacy account: %v", jiraImport.err)
 	}
 	// Wire one Jira syncer per connected, enabled jira_accounts row.
-	wireJiraSyncers(ctx, d, cfg, database, logger)
+	wireJiraSyncers(ctx, d, cfg, database, jiraImport, logger)
 	wireLinearSyncers(d, cfg, database, logger)
 	// Seed google_accounts from a pre-multi-account legacy token file
 	// before wiring, so a single-account install keeps syncing without
 	// a re-login.
-	if _, err := ensureLegacyGoogleAccount(ctx, cfg, database, logger); err != nil {
-		logger.Printf("google: failed to seed legacy account: %v", err)
+	if googleImport.accountID, googleImport.err = ensureLegacyGoogleAccount(ctx, cfg, database, logger); googleImport.err != nil {
+		logger.Printf("google: failed to seed legacy account: %v", googleImport.err)
 	}
 	// The own-project accounts the policy keeps unwired stay stopped (leases
 	// held) until the next start wires them (POLICY-03).
@@ -1346,14 +1382,12 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 		unwiredGoogle = googleAccountsStopped(policy.Current(), cfg.WorkspaceDir(), googleAccounts)
 	}
 	// Wire one calendar/gmail syncer per connected google_accounts row.
-	calSyncers, gmSyncers, skippedGoogle := wireGoogleSyncers(ctx, cfg, database, logger)
+	calSyncers, gmSyncers := wireGoogleSyncers(ctx, cfg, database, googleImport, logger)
 	d.SetCalendarSyncers(calSyncers)
 	d.SetGmailSyncers(gmSyncers)
-	retry := &googleRetry{cfg: cfg, database: database, logger: logger}
-	d.SetGoogleRetry(skippedGoogle, retry.wire)
 	// A tightened AllowOwnGoogleProject stops a wired own-project account
 	// at its next cycle and holds its purge leases (POLICY-03).
-	d.SetAccountSyncAllowed(retry.allowed(googleAccountSyncAllowed(cfg.WorkspaceDir(), database, unwiredGoogle)))
+	d.SetAccountSyncAllowed(googleAccountSyncAllowed(cfg.WorkspaceDir(), database, unwiredGoogle))
 	// Wire one IMAP/Outlook syncer per connected email_accounts row.
 	d.SetImapSyncers(wireImapSyncers(cfg, database, logger))
 	// Wire one CalDAV/ICS syncer per connected calendar_accounts row.
@@ -1966,18 +2000,20 @@ func remeasureCoachBaselines(cfg *config.Config, database *db.DB, al *agentlogdb
 // with a missing or unreadable token is skipped and logged rather than
 // aborting the rest — the wireImapSyncers/wireGoogleSyncers fan-out pattern.
 // Returns an empty slice when no account is connected (Slack simply doesn't
-// sync; the other sources still run).
-func wireSlackSyncers(ctx context.Context, database *db.DB, cfg *config.Config, logger *log.Logger) []*sync.Orchestrator {
+// sync; the other sources still run). The second result names the accounts whose
+// sign-in cannot be read now (secretstore.ErrUnavailable): their rows stay.
+func wireSlackSyncers(ctx context.Context, database *db.DB, cfg *config.Config, imported legacyImport, logger *log.Logger) ([]*sync.Orchestrator, unavailableSignIns) {
 	accounts, err := database.ListEnabledSlackAccounts()
 	if err != nil {
 		logger.Printf("slack: failed to list accounts: %v", err)
-		return nil
+		return nil, nil
 	}
 	// One detector shared by every account's orchestrator: its known-key cache
 	// is workspace-wide (issue_slack_links is deliberately not account-scoped)
 	// and its only mutable state is behind a mutex.
 	keyDetector := newIssueKeyDetector(cfg, database, logger)
 	var orchestrators []*sync.Orchestrator
+	unavailable := unavailableSignIns{}
 	for _, acct := range accounts {
 		token, err := loadSlackToken(ctx, cfg, database, acct.ID)
 		if errors.Is(err, slackauth.ErrReloginNeeded) {
@@ -1995,9 +2031,17 @@ func wireSlackSyncers(ctx context.Context, database *db.DB, cfg *config.Config, 
 		if err != nil {
 			logger.Printf("slack: account %d: failed to load token: %v", acct.ID, err)
 			recordSlackWireError(database, logger, acct.ID, acct.Status, err)
+			if errors.Is(err, secretstore.ErrUnavailable) {
+				unavailable[acct.ID] = err
+			}
 			continue
 		}
 		if token == nil {
+			if err := imported.unavailable(acct.ID); err != nil {
+				logger.Printf("slack: account %d: not wired: %v", acct.ID, err)
+				unavailable[acct.ID] = err
+				continue
+			}
 			logger.Printf("slack: account %d: no token, skipping", acct.ID)
 			recordSlackWireError(database, logger, acct.ID, acct.Status, fmt.Errorf("no token — re-login required"))
 			continue
@@ -2013,7 +2057,7 @@ func wireSlackSyncers(ctx context.Context, database *db.DB, cfg *config.Config, 
 		}
 		orchestrators = append(orchestrators, orch)
 	}
-	return orchestrators
+	return orchestrators, unavailable
 }
 
 // recordSlackWireError records a per-account wiring failure (missing/unreadable
@@ -2050,11 +2094,11 @@ func jiraCommentSyncEnabled(cfg *config.Config) bool {
 // account records its own auth-state error rather than aborting the wiring
 // step for the others — the wireGoogleSyncers fan-out pattern. Zero accounts
 // is a clean no-op.
-func wireJiraSyncers(ctx context.Context, d *daemon.Daemon, cfg *config.Config, database *db.DB, logger *log.Logger) {
+func wireJiraSyncers(ctx context.Context, d *daemon.Daemon, cfg *config.Config, database *db.DB, imported legacyImport, logger *log.Logger) {
 	if !cfg.Jira.Enabled && !cfg.Knowledge.Connectors.Enabled {
 		return
 	}
-	accounts, clients := buildAtlassianClients(cfg, database, logger)
+	accounts, clients := buildAtlassianClients(cfg, database, imported, logger)
 	if cfg.Jira.Enabled {
 		wireJiraAccountSyncers(ctx, d, cfg, database, accounts, clients, logger)
 	}
@@ -2086,8 +2130,9 @@ func atlassianPDRAccounts(accounts []db.JiraAccount, clients map[int64]*jira.Cli
 // saved token and a cloud_id, returning the enabled accounts alongside (in
 // list order). An account missing either is flagged "error" — only when it
 // is currently "ok", so an account already flagged error/revoked doesn't
-// churn its status on every daemon start.
-func buildAtlassianClients(cfg *config.Config, database *db.DB, logger *log.Logger) ([]db.JiraAccount, map[int64]*jira.Client) {
+// churn its status on every daemon start. An account whose old
+// sign-in the store could not take (imported) keeps its row as it is.
+func buildAtlassianClients(cfg *config.Config, database *db.DB, imported legacyImport, logger *log.Logger) ([]db.JiraAccount, map[int64]*jira.Client) {
 	clients := map[int64]*jira.Client{}
 	accounts, err := database.ListEnabledJiraAccounts()
 	if err != nil {
@@ -2106,6 +2151,9 @@ func buildAtlassianClients(cfg *config.Config, database *db.DB, logger *log.Logg
 		if err != nil {
 			// The sign-in may be fine: the client reads it at every use.
 			logger.Printf("jira: account %d: %v", acct.ID, err)
+		} else if !has && imported.unavailable(acct.ID) != nil {
+			logger.Printf("jira: account %d: not wired: %v", acct.ID, imported.err)
+			continue
 		}
 		if acct.CloudID == "" || (err == nil && !has) {
 			if acct.Status == "ok" {
@@ -2299,9 +2347,9 @@ var (
 // seeds row #1, but only Go can move the token wireSlackSyncers requires),
 // then the old files. What cannot move now stays readable and is tried at the
 // next start.
-func prepareSignIns(ctx context.Context, cfg *config.Config, database *db.DB, logger *log.Logger) {
-	if _, err := ensureLegacySlackAccount(ctx, cfg, database, logger); err != nil {
-		logger.Printf("slack: failed to seed legacy account: %v", err)
+func prepareSignIns(ctx context.Context, cfg *config.Config, database *db.DB, logger *log.Logger) (slack legacyImport) {
+	if slack.accountID, slack.err = ensureLegacySlackAccount(ctx, cfg, database, logger); slack.err != nil {
+		logger.Printf("slack: failed to seed legacy account: %v", slack.err)
 	}
 	secretstore.MoveAll(cfg.WorkspaceDir(), logger.Printf)
 	// A17: rows connected before the client id was recorded get it once;
@@ -2309,6 +2357,7 @@ func prepareSignIns(ctx context.Context, cfg *config.Config, database *db.DB, lo
 	if _, err := slackmode.BackfillClientIDs(database); err != nil {
 		logger.Printf("slack: %v", err)
 	}
+	return slack
 }
 
 // wireGoogleSyncers builds one calendar.Syncer and/or gmail.Syncer per
@@ -2319,26 +2368,20 @@ func prepareSignIns(ctx context.Context, cfg *config.Config, database *db.DB, lo
 // wireImapSyncers/wireCalDAVSyncers. The global cfg.Calendar.Enabled /
 // cfg.Gmail.Enabled toggles gate the corresponding syncer kind across every
 // account, matching every other daemon phase's global on/off switch.
-// skipped are the accounts whose sign-in the store cannot read now
-// (secretstore.ErrUnavailable): their rows are left alone and the daemon
-// tries them again each cycle (googleRetry).
-func wireGoogleSyncers(ctx context.Context, cfg *config.Config, database *db.DB, logger *log.Logger) (calSyncers []*calendar.Syncer, gmSyncers []*gmail.Syncer, skipped []int64) {
+// An account whose sign-in the store cannot give now
+// (secretstore.ErrUnavailable), or could not take from the old file
+// (imported), is left unwired with its row as it is.
+func wireGoogleSyncers(ctx context.Context, cfg *config.Config, database *db.DB, imported legacyImport, logger *log.Logger) ([]*calendar.Syncer, []*gmail.Syncer) {
 	accounts, err := database.ListGoogleAccounts()
 	if err != nil {
 		logger.Printf("google: failed to list accounts: %v", err)
-		return nil, nil, nil
+		return nil, nil
 	}
-	return wireGoogleAccounts(ctx, cfg, database, accounts, logger)
-}
-
-// wireGoogleAccounts is wireGoogleSyncers for the given rows.
-func wireGoogleAccounts(ctx context.Context, cfg *config.Config, database *db.DB, accounts []db.GoogleAccount, logger *log.Logger) (calSyncers []*calendar.Syncer, gmSyncers []*gmail.Syncer, skipped []int64) {
+	var calSyncers []*calendar.Syncer
+	var gmSyncers []*gmail.Syncer
 	ownProjectPolicy := policy.Current()
 	// skip leaves the row as it is: the sign-in may be fine.
-	skip := func(id int64, err error) {
-		logger.Printf("google: account %d: not wired yet, trying again next cycle: %v", id, err)
-		skipped = append(skipped, id)
-	}
+	skip := func(id int64, err error) { logger.Printf("google: account %d: not wired: %v", id, err) }
 	for _, acct := range accounts {
 		if stopped, err := googleOwnProjectStopped(ownProjectPolicy, cfg.WorkspaceDir(), acct); errors.Is(err, secretstore.ErrUnavailable) {
 			skip(acct.ID, err)
@@ -2358,6 +2401,9 @@ func wireGoogleAccounts(ctx context.Context, cfg *config.Config, database *db.DB
 		}
 		store := calendar.NewAccountTokenStore(cfg.WorkspaceDir(), acct.ID)
 		token, err := store.Load()
+		if errors.Is(err, fs.ErrNotExist) && imported.unavailable(acct.ID) != nil {
+			err = imported.err
+		}
 		if errors.Is(err, fs.ErrNotExist) {
 			recordGoogleTokenError(database, logger, acct, "no token — re-login required")
 			continue
@@ -2406,7 +2452,7 @@ func wireGoogleAccounts(ctx context.Context, cfg *config.Config, database *db.DB
 			}
 		}
 	}
-	return calSyncers, gmSyncers, skipped
+	return calSyncers, gmSyncers
 }
 
 // recordGoogleTokenError flags an account whose saved token is missing or

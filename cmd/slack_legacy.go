@@ -69,6 +69,7 @@ func ensureLegacySlackAccount(ctx context.Context, cfg *config.Config, database 
 	if has, err := store.Exists(); err != nil {
 		return id, fmt.Errorf("slack account %d: migrating the config token: %w", id, err)
 	} else if has {
+		blankMovedSlackConfigToken(cfg, store, logger)
 		return id, nil // already migrated (steady state / retry no-op)
 	}
 
@@ -123,6 +124,24 @@ func legacySlackConfigToken(cfg *config.Config) string {
 		return ""
 	}
 	return ws.SlackToken
+}
+
+// blankMovedSlackConfigToken clears the config token when store already holds
+// it: a move that was stopped after the save left it, and it would sign the
+// account in again after a removal. Any other token stays.
+func blankMovedSlackConfigToken(cfg *config.Config, store *watchtowerslack.TokenStore, logger *log.Logger) {
+	legacy := legacySlackConfigToken(cfg)
+	if legacy == "" {
+		return
+	}
+	token, err := store.Load()
+	if err != nil {
+		logger.Printf("slack: comparing the token in config.yaml: %v", err)
+		return
+	}
+	if token != nil && token.AccessToken == legacy {
+		blankLegacySlackConfigToken(cfg, logger)
+	}
 }
 
 // blankLegacySlackConfigToken clears the now-migrated config token so the

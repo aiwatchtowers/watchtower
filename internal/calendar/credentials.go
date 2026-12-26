@@ -14,8 +14,8 @@ type Credentials struct {
 }
 
 // CredentialStore keeps one account's OAuth client, whose secret is not
-// public; Exists and Delete are the sign-in store's. The lock that covers it
-// is the account's TokenStore.Lock, not its own.
+// public; Exists and Delete are the sign-in store's. Its lock is the one of
+// the account's TokenStore.
 type CredentialStore struct{ secretstore.Item }
 
 // NewCredentialStore creates a CredentialStore for the given workspace directory and account ID.

@@ -853,7 +853,7 @@ func slackRemovedDataDeletion() string {
 // next pass schedules a fresh one; a retry keeps the removed account's row),
 // then, under the account's token lock, revokes its OAuth token at Slack
 // (auth.revoke; a failure prints slackRevokeWarning to warnOut, logs the
-// cause to logOut and never stops the remove, A25) and deletes its stored
+// cause to logOut and never stops the remove, A25) and deletes its
 // saved OAuth token, and marks the row
 // removed/disabled so it stops syncing. Deliberately non-destructive — the
 // account's synced messages/channels/digests/tracks/situations/memory are
@@ -903,6 +903,7 @@ func removeSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB
 				fmt.Fprintln(warnOut, slackRevokeWarning)
 			}
 		}
+		blankMovedSlackConfigToken(cfg, store, logger)
 		if err := store.Delete(); err != nil {
 			return fmt.Errorf("deleting token file: %w", err)
 		}

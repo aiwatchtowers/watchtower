@@ -641,8 +641,8 @@ type linearAccountJSON struct {
 }
 
 // linearAuthKind reads the credential kind from the account's saved token:
-// "oauth", "api_key", "" when there is no saved token, or "error" when the file
-// exists but cannot be read or parsed, so a corrupt credential never shows as
+// "oauth", "api_key", "" when there is no saved token, or "error" when it
+// cannot be read or parsed, so a corrupt credential never shows as
 // a blank one.
 func linearAuthKind(workspaceDir string, accountID int64) string {
 	tok, err := linear.NewTokenStore(workspaceDir, accountID).Load()

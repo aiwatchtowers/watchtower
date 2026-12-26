@@ -168,6 +168,9 @@ func runGmailSync(cmd *cobra.Command, _ []string) error {
 			continue
 		}
 		if err := refuseStoppedOwnProject(cfg.WorkspaceDir(), acct); err != nil {
+			if errors.Is(err, secretstore.ErrUnavailable) {
+				unavailable = err
+			}
 			fmt.Fprintf(cmd.ErrOrStderr(), "account %d: %v\n", acct.ID, err)
 			continue
 		}

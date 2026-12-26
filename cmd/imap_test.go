@@ -12,7 +12,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/imap"
-	"watchtower/internal/secretstore/secretstoretest"
+	"watchtower/internal/secretstore"
 )
 
 func TestImapCommandRegistered(t *testing.T) {
@@ -145,7 +145,7 @@ func TestCreateEmailAccountWithCredentials_RollsBackOnSaveFailure(t *testing.T) 
 	require.NoError(t, err)
 	defer database.Close()
 
-	secretstoretest.InstallFailing(t).PutErr = errKeyLocked
+	lockTestKey(t)
 
 	before, err := database.ListEmailAccounts()
 	require.NoError(t, err)
@@ -154,7 +154,7 @@ func TestCreateEmailAccountWithCredentials_RollsBackOnSaveFailure(t *testing.T) 
 		Provider: "imap", EmailAddress: "me@example.com",
 		Host: "imap.example.com", Port: 993, Security: "ssl", Folder: "INBOX",
 	}, &imap.Credentials{Password: "secret"}, io.Discard)
-	require.ErrorIs(t, err, errKeyLocked)
+	require.ErrorIs(t, err, secretstore.ErrUnavailable)
 
 	after, err := database.ListEmailAccounts()
 	require.NoError(t, err)
