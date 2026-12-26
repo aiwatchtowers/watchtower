@@ -74,8 +74,9 @@ func (b *secretBackend) get(dir string, k secretstore.Kind, id int64) ([]byte, t
 	}
 	key, err := b.key(dir, KeySource.Existing)
 	if errors.Is(err, dbkey.ErrOtherPlatform) {
-		// A Mac's key here seals rows only: the database itself opened without
-		// it, so it is lost and the next save replaces it.
+		// The database opened without a Mac's key, so here that key only
+		// seals the rows, and they never open. The next save replaces it,
+		// unless an encrypted database beside this one still needs it.
 		err = fmt.Errorf("%w: %w", errUnsealed, err)
 	}
 	if err != nil {

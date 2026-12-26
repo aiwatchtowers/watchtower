@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -394,6 +395,22 @@ func TestSecretSignInAgainAfterALostKey(t *testing.T) {
 	// The other account's row was sealed with the lost key.
 	_, _, err = b.Get(dir, secretstore.SlackToken, 2)
 	requireSignInAgain(t, err)
+}
+
+// A row with no dbkey.json beside a plaintext database: "sign in again", and
+// the text does not speak of an encrypted database.
+func TestSecretWithoutASidecarBesideAPlaintextDatabase(t *testing.T) {
+	dir, _ := secretWorkspace(t)
+	backend := func() *secretBackend { return testSecretBackend(dbkey.NewStore(dbkeytest.NoEntitlement())) }
+	mustPut(t, backend(), dir, secretstore.SlackToken, 1, secretSample)
+	if err := os.Remove(filepath.Join(dir, dbkey.SidecarFile)); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := backend().Get(dir, secretstore.SlackToken, 1)
+	requireSignInAgain(t, err)
+	if strings.Contains(err.Error(), "encrypted database") || !strings.Contains(err.Error(), dbkey.SidecarFile) {
+		t.Fatalf("error = %v; want it to name the missing file of a plaintext database", err)
+	}
 }
 
 // A Mac's folder where there is no Keychain. Its key never loads here: beside

@@ -113,16 +113,19 @@ func (s *Store) Existing(dir string) ([]byte, error) {
 // ErrKeyMissing; any other failure (a locked Keychain, an OSStatus) comes
 // back as it is, so no caller offers Start fresh for it.
 func (s *Store) existingPending(dir string) ([]byte, error) {
-	missing := fmt.Errorf("%w: encrypted database without %s", ErrKeyMissing, SidecarFile)
+	state, stateErr := dbfile.Classify(filepath.Join(dir, mainDatabaseFile))
+	missing := fmt.Errorf("%w: no %s", ErrKeyMissing, SidecarFile)
+	if state == dbfile.Encrypted {
+		missing = fmt.Errorf("%w: encrypted database without %s", ErrKeyMissing, SidecarFile)
+	}
 	switch _, err := os.Lstat(filepath.Join(dir, PendingFile)); {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil, missing
 	case err != nil:
 		return nil, fmt.Errorf("dbkey: stat %s: %w", PendingFile, err)
 	}
-	state, err := dbfile.Classify(filepath.Join(dir, mainDatabaseFile))
-	if err != nil {
-		return nil, err
+	if stateErr != nil {
+		return nil, stateErr
 	}
 	if state != dbfile.Encrypted {
 		// A plaintext watchtower.db: Stage 3 is mid-run, and its pending
