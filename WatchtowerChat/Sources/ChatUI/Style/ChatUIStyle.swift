@@ -48,6 +48,8 @@ public protocol ChatUIStyle {
     func composerFieldBackground(_ field: AnyView) -> AnyView
     /// The composer's Send, or Stop while a turn runs; off when `active` is false.
     func sendStopButton(isStreaming: Bool, active: Bool, action: @escaping () -> Void) -> AnyView
+    /// The Send of the default `sendStopButton`; the default is `primaryButton` with its label.
+    func sendButton(_ action: @escaping () -> Void) -> AnyView
     /// One attachment chip of the draft.
     func attachmentChip(_ chip: ChatAttachmentChipContent) -> AnyView
     /// A picked mention or skill, with its remove.
@@ -185,9 +187,13 @@ extension ChatUIStyle {
                 .disabled(!active)
                 .accessibilityIdentifier("chat.composer.stop"))
         }
-        return AnyView(primaryButton(ChatComposerModel.sendLabel, action: action)
+        return AnyView(sendButton(action)
             .disabled(!active)
             .accessibilityIdentifier("chat.composer.send"))
+    }
+
+    public func sendButton(_ action: @escaping () -> Void) -> AnyView {
+        primaryButton(ChatComposerModel.sendLabel, action: action)
     }
 
     public func attachmentChip(_ chip: ChatAttachmentChipContent) -> AnyView {

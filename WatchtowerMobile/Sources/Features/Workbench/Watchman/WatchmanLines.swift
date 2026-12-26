@@ -51,6 +51,8 @@ struct WatchmanLines: View {
         .padding(.vertical, isEmpty(shown) ? 0 : Spacing.compact)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.bar.opacity(isEmpty(shown) ? 0 : 1))
+        // The workchat starts with a line of text; the Watchman screen's panel has its own space.
+        .padding(.bottom, isEmpty(shown) || model.screen != .workchat ? 0 : Spacing.regular)
     }
 
     private func isEmpty(_ shown: [Line]) -> Bool { shown.isEmpty && model.reachedGoal == nil }
@@ -82,33 +84,54 @@ struct WatchmanLines: View {
     }
 }
 
-/// Watchman gave the session back with its goal met (mockup 7): the composer talks to the agent again.
+/// Watchman gave the session back with its goal met (#3675 screen N): the composer talks to the agent again.
 struct WatchmanReachedCard: View {
     enum Action { case finish, newGoal, progress }
+
+    static let tone = PhoneTone.green
 
     let goal: WatchmanSession.Goal
     let progress: WatchmanProgress?
     let onAction: (Action) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.regular) {
-            header.font(.footnote).fixedSize(horizontal: false, vertical: true)
-            Text(WatchmanPhoneText.reached(goal, progress: progress))
-                .font(.subheadline)
-                .fixedSize(horizontal: false, vertical: true)
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: Spacing.regular) { buttons }.lineLimit(1)
-                VStack(alignment: .leading, spacing: Spacing.regular) { buttons }
+        WatchmanPanel(tone: Self.tone) {
+            VStack(alignment: .leading, spacing: Spacing.regular) {
+                header
+                Text(goal.text)
+                    .font(TypeScale.rowEmphasis)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !goal.criteria.isEmpty { WatchmanCriteriaBar(criteria: goal.criteria, height: PhoneMetrics.segmentBar) }
+                Text(WatchmanPhoneText.reached(goal, progress: progress))
+                    .font(TypeScale.meta)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                ViewThatFits(in: .horizontal) {
+                    // Each as wide as its words: equal thirds would cut "New goal…".
+                    HStack(spacing: Spacing.regular) { buttons.fixedSize(horizontal: true, vertical: false) }.lineLimit(1)
+                    VStack(alignment: .leading, spacing: Spacing.regular) { buttons }
+                }
             }
         }
-        .card(.watchman)
     }
 
-    private var header: Text {
-        let title = Text("\(WatchmanPhoneText.mark) Watchman").fontWeight(.semibold)
-        guard let reachedAt = goal.reachedAt else { return title }
-        let line = " · \(reachedAt.formatted(date: .omitted, time: .shortened)) · \(WatchmanPhoneText.reachedHeader)"
-        return title + Text(line).foregroundStyle(.secondary)
+    private var header: some View {
+        HStack(spacing: Spacing.compact) {
+            Image(systemName: WatchmanShield.symbol)
+                .foregroundStyle(Self.tone.color)
+                .accessibilityLabel(WatchmanPhoneText.watchmanAccessibility)
+            Text(WatchmanPhoneText.goalReached).fontWeight(.semibold)
+            Spacer(minLength: Spacing.regular)
+            if let reachedAt = goal.reachedAt {
+                Text(reachedAt.formatted(date: .omitted, time: .shortened))
+                    .font(TypeScale.meta)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.subheadline)
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder private var buttons: some View {
@@ -141,7 +164,7 @@ struct WatchmanToastView: View {
     }
 }
 
-/// The ◈ button (mockup 5): criteria met of all, and the Watchman menu.
+/// The shield button of a workchat whose session is armed without a goal: the Watchman menu.
 struct WatchmanMenu: View {
     let model: WatchmanSessionViewModel
     let open: (WatchmanRoute) -> Void
@@ -151,21 +174,13 @@ struct WatchmanMenu: View {
         Menu {
             WatchmanMenuItems(model: model, open: open, editGoal: editGoal)
         } label: {
-            HStack(spacing: Spacing.compact) {
-                Text(WatchmanPhoneText.mark)
-                if let goal = model.record?.goal {
-                    Text(WatchmanPhoneText.criteria(met: goal.criteria.filter { $0.verdict == .met }.count, total: goal.criteria.count))
-                        .monospacedDigit()
-                }
-            }
-            .foregroundStyle(PhoneTone.purple.color)
-            .frame(minWidth: PhoneMetrics.minTouch, minHeight: PhoneMetrics.minTouch)
+            WatchmanShieldFace()
         }
         .accessibilityLabel(WatchmanPhoneText.watchmanAccessibility)
     }
 }
 
-/// The ◈ menu's entries, by what the session allows now; the screenshot set draws them open (a menu cannot be).
+/// The Watchman menu's entries, by what the session allows now; the screenshot set draws them open (a menu cannot be).
 struct WatchmanMenuItems: View {
     let model: WatchmanSessionViewModel
     let open: (WatchmanRoute) -> Void

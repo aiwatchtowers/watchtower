@@ -64,7 +64,8 @@ struct SessionScreenContent: View {
             if let toast = model.toast { WatchmanToastView(toast: toast) { model.undo() } }
         }
         .toolbar {
-            if model.showsWatchmanButton {
+            // The Watchman chat has these entries in its one ⋯ menu.
+            if model.showsWatchmanButton, model.screen == .workchat {
                 ToolbarItem(placement: .topBarTrailing) {
                     WatchmanMenu(model: model, open: { route = $0 }, editGoal: { model.openGoal(targetText: targetText) })
                 }
@@ -92,7 +93,7 @@ struct SessionScreenContent: View {
         env.activeHubID.map { .session(hubID: $0, sessionID: sessionID) }
     }
 
-    /// The Watchman chat, with the workchat's Close Session… (phone session close) in its own ⋯ menu, the close's
+    /// The Watchman chat, with Watchman's entries and the workchat's Close Session… in its one ⋯ menu, the close's
     /// rows and kept card over the chat, the confirmation and the way back once the tower closed the session.
     private var watchmanChat: some View {
         let actions = SessionActionsModel.current(sessionID, snapshot: replica.snapshot, env: env, now: .now)
@@ -101,26 +102,26 @@ struct SessionScreenContent: View {
                 SessionCloseStatusView(actions: actions, sessionID: sessionID, snapshot: replica.snapshot, now: .now)
             }
             .toolbar {
-                let items = Self.watchmanMenu(actions: actions)
-                if !items.isEmpty {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Menu {
-                            ForEach(items, id: \.self) { item in
-                                Button(item.title, systemImage: item.systemImage, role: item.isDestructive ? .destructive : nil) {
-                                    if item == .close { closeShown = actions?.closeConfirmation }
-                                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        WatchmanMenuItems(model: model, open: { route = $0 }, editGoal: { model.openGoal(targetText: targetText) })
+                        let items = Self.watchmanMenu(actions: actions)
+                        if !items.isEmpty { Divider() }
+                        ForEach(items, id: \.self) { item in
+                            Button(item.title, systemImage: item.systemImage, role: item.isDestructive ? .destructive : nil) {
+                                if item == .close { closeShown = actions?.closeConfirmation }
                             }
-                        } label: {
-                            Image(systemName: "ellipsis.circle").frame(minWidth: PhoneMetrics.minTouch, minHeight: PhoneMetrics.minTouch)
                         }
-                        .accessibilityLabel("Session actions")
+                    } label: {
+                        Image(systemName: "ellipsis.circle").frame(minWidth: PhoneMetrics.minTouch, minHeight: PhoneMetrics.minTouch)
                     }
+                    .accessibilityLabel("Session actions")
                 }
             }
             .sessionCloseFlow(replica: replica, sessionID: sessionID, shown: $closeShown)
     }
 
-    /// The Watchman chat's ⋯ menu: Close Session… under the same terms as the workchat's; empty hides the menu.
+    /// What the Watchman chat's ⋯ menu adds to Watchman's entries: Close Session… under the workchat's terms.
     static func watchmanMenu(actions: SessionActionsModel?) -> [WorkchatMenuItem] {
         actions.map(WorkchatModel.listMenu) ?? []
     }

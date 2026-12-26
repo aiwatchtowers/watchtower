@@ -110,6 +110,14 @@ extension HostedStack {
         accessibilityStrings(in: root) { $0.accessibilityLabel == label ? $0.accessibilityValue : nil }
     }
 
+    /// The names of VoiceOver's actions on each element labelled `label` under `root`, sorted.
+    static func accessibilityActions(in root: UIView, labelled label: String) -> [[String]] {
+        accessibilityStrings(in: root) { element in
+            element.accessibilityLabel == label
+                ? element.accessibilityCustomActions?.map(\.name).sorted().joined(separator: "\n") : nil
+        }.map { $0.components(separatedBy: "\n") }
+    }
+
     /// Every accessibility identifier under `root`.
     static func accessibilityIdentifiers(in root: UIView) -> [String] {
         // SwiftUI's elements answer the identification selector without declaring the protocol.

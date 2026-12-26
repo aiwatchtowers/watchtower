@@ -299,6 +299,9 @@ struct WorkbenchMenuModel {
     /// The branch, "detached", or nil when the Mac has none yet.
     let branch: String?
     let boardCounts: [BoardCountItem]
+    /// The sessions Watchman has, whatever their state, newest activity first: the With Watchman block. A session is
+    /// here or in its state's section, never in both.
+    let watchman: [WatchmanListRow]
     /// The non-empty sections, in the panel's order; rows newest first.
     let sections: [SessionSection]
     /// Ended sessions older than `endedWindow`, newest first: the folded
@@ -330,13 +333,20 @@ struct WorkbenchMenuModel {
             .filter { $0.workbenchID == workbenchID }
             .sorted { $0.lastActiveAt != $1.lastActiveAt ? $0.lastActiveAt > $1.lastActiveAt : $0.id > $1.id }
         var bySection: [Group: [TerminalSessionState]] = [:]
+        let armed = Dictionary(snapshot.watchmanSessions.filter(\.armed).map { ($0.sessionID, $0) }) { first, _ in first }
+        var watchman: [WatchmanListRow] = []
         for session in sessions {
             var group = Group(session, continues: SessionInputModel.waitsToContinue(session, in: snapshot, typing: typing))
+            if let record = armed[session.id] {
+                watchman.append(WatchmanListRow(record, session: session, now: now, asOf: asOf))
+                continue
+            }
             if group == .ended, now.timeIntervalSince(Self.endedAt(session)) > Self.endedWindow {
                 group = .older
             }
             bySection[group, default: []].append(session)
         }
+        self.watchman = watchman
         // Ended and older read newest end first; the rest keep the panel's last-activity order.
         for group in [Group.ended, .older] {
             bySection[group]?.sort {
@@ -406,6 +416,7 @@ struct WorkbenchMenuModel {
             .map { ToneUse(element: "workbench \(id) \($0.title) header", tone: $0.tone, role: .waiting) }
             + boardCounts.map { ToneUse(element: "workbench \(id) \($0.text)", tone: $0.tone, role: $0.role) }
             + unattachedAsks.map(\.toneUse)
+            + watchman.flatMap(\.toneUses)
             + (sections.flatMap(\.rows) + older).flatMap(\.toneUses)
     }
 }

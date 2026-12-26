@@ -34,10 +34,10 @@ final class BoardFilterTests: XCTestCase {
     func testTheChipCounts() throws {
         let board = try board()
         XCTAssertEqual(board.count(.waiting), 3, "415 and 431 have asks, 421's session needs approval")
-        XCTAssertEqual(board.count(.sessions), 1)
+        XCTAssertEqual(board.count(.sessions), 3, "421 and the two with Watchman, 440 and 445")
         XCTAssertEqual(board.count(.high), 3)
         XCTAssertEqual(board.count(.blocked), 1)
-        XCTAssertEqual(board.count(.all), 10)
+        XCTAssertEqual(board.count(.all), 12)
         XCTAssertEqual(board.count(.done), 1)
         XCTAssertNil(board.count(.archive), "the Archive chip carries no count")
     }
@@ -61,7 +61,7 @@ final class BoardFilterTests: XCTestCase {
     }
 
     func testSessionsRunningShowsTheWorkingTarget() throws {
-        XCTAssertEqual(try board(.sessions).visibleIDs, [430])
+        XCTAssertEqual(try board(.sessions).visibleIDs, [430, 440, 445])
     }
 
     func testHighAndBlocked() throws {
@@ -99,7 +99,7 @@ final class BoardFilterTests: XCTestCase {
         let all = try board(.all)
         XCTAssertTrue(all.folds)
         XCTAssertEqual(all.lanes.map(\.title), ["Backlog", "Todo", "In progress"])
-        XCTAssertEqual(all.lanes.map { $0.nodes.map(\.id) }, [[432, 433], [434, 420, 431], [400, 430]])
+        XCTAssertEqual(all.lanes.map { $0.nodes.map(\.id) }, [[432, 433], [434, 420, 431], [400, 430, 440, 445]])
         XCTAssertEqual(node(420, in: all.roots)?.children.map(\.id), [421], "a done sub-target is under Done")
     }
 
@@ -252,7 +252,7 @@ final class BoardFilterTests: XCTestCase {
         XCTAssertEqual(try board(query: "#421").visibleIDs, [420, 421])
         XCTAssertEqual(try board(query: "  #43 ").visibleIDs, [430, 431, 432, 433, 434], "an id prefix, trimmed")
         XCTAssertEqual(try board(query: "board-search").visibleIDs, [434], "branch")
-        XCTAssertEqual(try board(query: "ÉXPORT").visibleIDs, [432], "case and diacritics ignored")
+        XCTAssertEqual(try board(query: "ÉXPORT").visibleIDs, [432, 440], "case and diacritics ignored")
         XCTAssertEqual(try board(query: "#lane").visibleIDs, [], "# searches numbers only")
     }
 

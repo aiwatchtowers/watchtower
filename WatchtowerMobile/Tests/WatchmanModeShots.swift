@@ -1,3 +1,4 @@
+import ChatWire
 import SwiftUI
 import WatchtowerDesign
 import WatchtowerKit
@@ -5,7 +6,8 @@ import XCTest
 @testable import WatchtowerMobile
 
 /// The Watchman mode's session screens for the by-eye comparison with `docs/design/mockups/watchman-mode/` section 7.
-/// Synthetic data only; the session is the demo's session 10 on target 430.
+/// Synthetic data only (`phone-watchman/` A, B, C, D and N: the list, the chat with messages, before the first one, an
+/// ordinary session, a reached goal); the session is the demo's session 10 on target 430.
 extension ScreenshotTourTests {
     func testTheWatchmanModeShots() async throws {
         guard let path = ProcessInfo.processInfo.environment["WATCHTOWER_SHOTS_DIR"],
@@ -20,6 +22,7 @@ extension ScreenshotTourTests {
         try await wakeDemoMac(demo, env: env)
         try await poll({ env.workbenchReplica.snapshot.sessions.contains { $0.id == 10 } }, "the demo session 10 arrived")
         let now = Date()
+        let working = env.workbenchReplica.snapshot.session(10)
 
         let armed = Self.model(Self.record(now: now, armed: true))
         func screen(_ model: WatchmanSessionViewModel) -> some View {
@@ -28,6 +31,13 @@ extension ScreenshotTourTests {
             }
         }
         try await host.captureThree("watchman-mode-1-chat", screen(armed))
+        try await host.captureThree(
+            "watchman-mode-a-list",
+            NavigationStack { WorkbenchView(replica: env.workbenchReplica, writer: env.boardWriter, workbenchID: DemoSeed.acmeID) })
+        try await host.captureThree(
+            "watchman-mode-b-messages", Self.chat(try XCTUnwrap(armed.record), now: now, messages: Self.messages(now: now), session: working))
+        try await host.captureThree("watchman-mode-c-first-open", Self.chat(try XCTUnwrap(armed.record), now: now, messages: [], session: working))
+        try await host.captureThree("watchman-mode-d-ordinary", screen(Self.model(Self.record(now: now, armed: false))))
         let record = try XCTUnwrap(armed.record)
         let progress = try XCTUnwrap(record.progress)
         try await host.captureThree(
@@ -39,7 +49,7 @@ extension ScreenshotTourTests {
         try await host.captureThree(
             "watchman-mode-4-criterion",
             NavigationStack { WatchmanCriterionView(number: criterion.number, criterion: criterion.criterion) })
-        // Mockup 5: the ◈ menu, its entries drawn open under the button (a live menu cannot be rendered open).
+        // Mockup 5: the shield menu, its entries drawn open under the button (a live menu cannot be rendered open).
         try await host.captureThree(
             "watchman-mode-5-menu",
             NavigationStack {
@@ -84,6 +94,52 @@ extension ScreenshotTourTests {
         try await host.captureThree("watchman-mode-7-reached", screen(reached))
     }
 
+    /// The Watchman chat's pane over a chat served by hand: the demo's hub has none.
+    private static func chat(_ record: WatchmanSession, now: Date, messages: [ChatFeed.Message], session shown: TerminalSessionState?) -> some View {
+        let chats = ChatsCenter(sender: ChatSender { _, _, _ in "tour" })
+        var snapshot = ChatsSnapshot()
+        snapshot.tuneFeeds[4] = TuneFeed(
+            feed: ChatFeed(conversation: .init(id: 4, title: "Watchman"), messages: messages), running: false,
+            stoppable: false, turnID: nil, startedBy: nil, proposals: [], notice: nil, more: false)
+        chats.apply(snapshot)
+        let session = chats.watchmanChat(sessionID: 10, targetID: 430, deviceID: "phone")
+        session.conversation.adopt(4)
+        if !messages.isEmpty { session.composer.draft = "Then start the menu items" }
+        let inbox = InboxCenter(transport: FakeInboxHub().transport)
+        let shot = InboxTuneShot(
+            gate: ChatFixture.inputs(grant: ChatFixture.grant(chat: true, device: "phone")),
+            inbox: InboxInputs(capability: "on", hubName: "Acme Mac", grants: .all, now: now))
+        return NavigationStack {
+            WatchmanChatView.pane(
+                session, key: .init(record), chats: chats, inbox: inbox, shot: shot,
+                messageFrame: WatchmanMessage.frame(record: record, feedback: feedback()),
+                intro: AnyView(WatchmanChatIntro(journal: record.progress?.timeline))
+            ) {
+                WatchmanStatusPanel(record: record, session: shown) {}
+                    .padding(.horizontal, Spacing.large)
+                    .padding(.vertical, Spacing.regular)
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    WatchmanScreenTitle(session: 10, title: "Session report", since: record.since)
+                }
+            }
+        }
+    }
+
+    private static func messages(now: Date) -> [ChatFeed.Message] {
+        let at = { (minutes: Double) in now.addingTimeInterval(-minutes * 60) }
+        return [
+            .init(id: 9000, role: "assistant",
+                  text: "Review round 3 of \u{201C}Atomic apply\u{201D}: a broken file still overwrites settings. I sent it back.",
+                  createdAt: at(38)),
+            .init(id: 9001, role: "assistant", text: "Kept the old file reader: older files must still import.", createdAt: at(32)),
+            .init(id: 9002, role: "user", text: "Can the guide page go in parallel?", createdAt: at(12)),
+            .init(id: 9003, role: "assistant", text: "Yes, starting it now in #11.", createdAt: at(11))
+        ]
+    }
+
     private static func model(_ record: WatchmanSession) -> WatchmanSessionViewModel {
         let model = WatchmanSessionViewModel(
             sessionID: record.sessionID,
@@ -124,7 +180,7 @@ extension ScreenshotTourTests {
         }
         let items: [WatchmanProgress.Item] = [
             .init(targetID: 431, title: "Settings file format", stage: .merged, changedAt: at(240)),
-            .init(targetID: 435, title: "Atomic apply", stage: .review, now: "Fixing the importer: validate the whole file before writing.",
+            .init(targetID: 435, title: "Atomic apply", stage: .code, now: "Fixing the importer: validate the whole file before writing.",
                   changedAt: at(32), sessionID: 10,
                   rounds: [.init(start: at(150), end: at(140), sentBack: true), .init(start: at(100), end: at(90), sentBack: true),
                            .init(start: at(40), end: at(38), sentBack: true)],

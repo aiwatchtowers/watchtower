@@ -30,9 +30,10 @@ struct WatchmanJudgeRow: View {
             }
             if feedback.canJudge(decision) {
                 HStack(spacing: Spacing.regular) {
-                    Button(WatchmanPhoneText.ok) { feedback.approve(decision) }.buttonStyle(SecondaryActionStyle())
-                    Button(WatchmanPhoneText.correct) { correcting = true }.buttonStyle(SecondaryActionStyle())
+                    Button(WatchmanPhoneText.ok) { feedback.approve(decision) }
+                    Button(WatchmanPhoneText.correct) { correcting = true }
                 }
+                .buttonStyle(SmallActionStyle())
             }
         }
         .sheet(isPresented: $correcting) {

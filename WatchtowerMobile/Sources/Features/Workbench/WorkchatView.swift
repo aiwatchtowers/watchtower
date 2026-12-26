@@ -102,6 +102,12 @@ struct WorkchatView: View {
                     WorkchatAgentsButton(badge: badge) { showsAgents = true }
                 }
             }
+            if let session, WorkchatModel.showsShield(menuItems(session, targetID: model?.targetID)) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { run(.handToWatchman) } label: { WatchmanShieldFace() }
+                        .accessibilityLabel(WatchmanPhoneText.handToWatchman)
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 if let session { menu(session, targetID: model?.targetID) }
             }
@@ -499,9 +505,13 @@ struct WorkchatView: View {
         }
     }
 
+    private func menuItems(_ session: TerminalSessionState, targetID: Int64?) -> [WorkchatMenuItem] {
+        WorkchatModel.menu(actions: actions(session, now: .now), targetID: targetID, handsOver: handOver != nil)
+    }
+
     private func menu(_ session: TerminalSessionState, targetID: Int64?) -> some View {
         Menu {
-            ForEach(WorkchatModel.menu(actions: actions(session, now: .now), targetID: targetID, handsOver: handOver != nil), id: \.self) { item in
+            ForEach(menuItems(session, targetID: targetID), id: \.self) { item in
                 if item.startsSection { Divider() }
                 Button(item.title, systemImage: item.systemImage, role: item.isDestructive ? .destructive : nil) { run(item) }
             }

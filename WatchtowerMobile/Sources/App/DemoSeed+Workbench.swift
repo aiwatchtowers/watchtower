@@ -66,8 +66,8 @@ extension DemoSeed {
         let workbenches: [[String: Any]] = [
             JSON.workbench(acmeID, [
                 "name": "Acme", "folder_display": "~/Projects/acme", "branch": "main", "changes": 3,
-                "open_asks": 3, "open_targets": 7, "in_progress_targets": 3, "blocked_targets": 1, "done_targets": 1,
-                "session_counts": JSON.counts(working: 1, waiting: 1, needsApproval: 1, finished: 2, failed: 1, stopped: 1, notRunning: 1),
+                "open_asks": 3, "open_targets": 9, "in_progress_targets": 5, "blocked_targets": 1, "done_targets": 1,
+                "session_counts": JSON.counts(working: 3, waiting: 1, needsApproval: 1, finished: 2, failed: 1, stopped: 1, notRunning: 1),
                 "last_session_activity": JSON.stamp(ago(30)),
                 "board_columns": ["Backlog", "Todo"],
                 "automations": [
@@ -91,6 +91,7 @@ extension DemoSeed {
             + demoAsks(ago).map { (.ownerAsk, $0) }
             + demoTargets(ago).map { (.workbenchTarget, $0) }
             + demoComments(ago).map { (.workbenchComment, $0) }
+            + demoWatchmanSessions(ago).map { (.watchmanSession, $0) }
     }
 
     private static func demoSessions(_ ago: (TimeInterval) -> Date) -> [[String: Any]] {
@@ -132,6 +133,15 @@ extension DemoSeed {
             JSON.session(17, workbench: acmeID, [
                 "title": "Scratch", "state_kind": "not_started", "state_caption": "Not running", "state_tone": "secondary",
                 "live": false, "is_ring": true, "last_active_at": JSON.stamp(ago(172_800))
+            ]),
+            // With Watchman (`demoWatchmanSessions`).
+            JSON.session(24, workbench: acmeID, [
+                "title": "Settings export", "state_kind": "working", "state_caption": "Working", "state_tone": "green",
+                "target_id": 440, "last_active_at": JSON.stamp(ago(40)), "state_at": JSON.stamp(ago(200))
+            ]),
+            JSON.session(25, workbench: acmeID, [
+                "title": "Sync retries", "state_kind": "working", "state_caption": "Working", "state_tone": "green",
+                "target_id": 445, "last_active_at": JSON.stamp(ago(90)), "state_at": JSON.stamp(ago(400))
             ])
         ]
         let website: [[String: Any]] = [
@@ -240,6 +250,8 @@ extension DemoSeed {
             JSON.target(434, workbench: acmeID, [
                 "text": "Search the board from the phone", "priority": "high", "column": "Todo", "branch": "feature/board-search"
             ]),
+            JSON.target(440, workbench: acmeID, ["text": "Settings export", "status": "in_progress", "progress": 0.25, "session_ids": [24]]),
+            JSON.target(445, workbench: acmeID, ["text": "Sync retries", "status": "in_progress", "session_ids": [25]]),
             JSON.target(390, workbench: acmeID, ["text": "Old onboarding", "status": "done", "archived": true, "progress": 1]),
             JSON.target(391, workbench: acmeID, ["text": "Legacy inbox", "status": "dismissed", "archived": true])
         ]
@@ -255,6 +267,91 @@ extension DemoSeed {
             target["updated_at"] = JSON.stamp(ago(3_600))
             return target
         }
+    }
+
+    /// Watchman's side of three sessions: it works on 24's and 25's goals and gave 13 back with its goal reached.
+    private static func demoWatchmanSessions(_ ago: (TimeInterval) -> Date) -> [[String: Any]] {
+        func criterion(_ id: Int, _ text: String, _ verdict: String, _ why: String) -> [String: Any] {
+            ["id": id, "text": text, "verdict": verdict, "why": why]
+        }
+        func task(_ id: Int, _ title: String, _ stage: String, _ extra: [String: Any]) -> [String: Any] {
+            ["target_id": id, "title": title, "stage": stage].merging(extra) { $1 }
+        }
+        func event(_ minutes: Double, _ kind: String, _ text: String, _ ref: String) -> [String: Any] {
+            ["at": JSON.stamp(ago(minutes * 60)), "kind": kind, "text": text, "ref": ref]
+        }
+        func round(_ start: Double, _ end: Double) -> [String: Any] {
+            ["start": JSON.stamp(ago(start * 60)), "end": JSON.stamp(ago(end * 60)), "sent_back": true]
+        }
+        let journal = [
+            event(32, "watchman", "Kept the v1 settings reader", "criterion:1"),
+            event(38, "status", "Task 442 round 3 sent back", "target:442"),
+            event(130, "criterion", "Criterion 2 met", "criterion:2")
+        ]
+        let working: [String: Any] = [
+            "session_id": Int64(24), "target_id": 440, "armed": true, "since": JSON.stamp(ago(385 * 60)), "armed_target_id": 440,
+            "goal": [
+                "target_id": 440, "text": "Users can export and re-import all app settings as one file", "revision": 1,
+                "criteria": [
+                    criterion(1, "Export writes one file", "met", "The export tests pass."),
+                    criterion(2, "Older files still import", "met", "The import tests pass."),
+                    criterion(3, "A broken file never overwrites current settings", "not_met",
+                              "Review round 3: the importer writes before it validates."),
+                    criterion(4, "The menu has Export and Import", "open", ""),
+                    criterion(5, "The guide explains the file", "open", "")
+                ]
+            ],
+            "merging": ["value": "umbrella", "source": "project"],
+            "progress": [
+                "met": 2, "total": 5, "merged": 1, "tasks": 4,
+                "items": [
+                    task(441, "Settings file format", "merged", [:]),
+                    // Sent back from its third review: the tower puts it back in code.
+                    task(442, "Atomic apply", "code", ["session_id": 24, "now": "Validating the whole file before writing",
+                                                       "rounds": [round(150, 140), round(100, 90), round(40, 38)]]),
+                    task(443, "Guide page", "code", ["session_id": 24, "now": "Writing the page"]),
+                    task(444, "Menu items", "plan", ["blocked": true])
+                ],
+                "timeline": journal
+            ],
+            "journal": journal
+        ]
+        let retries: [String: Any] = [
+            "session_id": Int64(25), "target_id": 445, "armed": true, "since": JSON.stamp(ago(48 * 60)), "armed_target_id": 445,
+            "goal": [
+                "target_id": 445, "text": "A failed sync retries without the owner", "revision": 1,
+                "criteria": [
+                    criterion(8, "A failed sync runs again", "met", "The retry tests pass."),
+                    criterion(9, "Retries stop after an hour", "open", ""),
+                    criterion(10, "The log names each retry", "open", "")
+                ]
+            ],
+            "merging": ["value": "umbrella", "source": "project"],
+            "progress": [
+                "met": 1, "total": 3, "merged": 0, "tasks": 2,
+                "items": [
+                    task(446, "Retry loop", "code", ["session_id": 25, "now": "Writing the tests"]),
+                    task(447, "Retry log", "plan", [:])
+                ],
+                "timeline": [event(20, "criterion", "Criterion 1 met", "criterion:8")]
+            ],
+            "journal": []
+        ]
+        let reached: [String: Any] = [
+            "session_id": Int64(13), "target_id": 422, "armed": false,
+            "goal": [
+                "target_id": 422, "text": "Done targets fold on every lane", "revision": 1, "reached_at": JSON.stamp(ago(7_200)),
+                "criteria": [
+                    criterion(6, "Each lane folds its done targets", "met", "The lane tests pass."),
+                    criterion(7, "The fold stays after a restart", "met", "The restart test passes.")
+                ]
+            ],
+            "merging": ["value": "umbrella", "source": "project"],
+            "progress": ["met": 2, "total": 2, "merged": 1, "tasks": 1, "items": [task(422, "Per-lane fold", "merged", [:])],
+                         "timeline": [event(120, "criterion", "Criterion 2 met", "criterion:7")]],
+            "journal": []
+        ]
+        return [working, retries, reached]
     }
 
     private static func demoComments(_ ago: (TimeInterval) -> Date) -> [[String: Any]] {
@@ -280,7 +377,7 @@ extension DemoSeed {
     }
 
     private static func recordID(_ json: [String: Any]) throws -> Int64 {
-        guard let id = json["id"] as? Int64 else { throw DemoSeedError.missingID }
+        guard let id = (json["id"] ?? json["session_id"]) as? Int64 else { throw DemoSeedError.missingID }
         return id
     }
 
