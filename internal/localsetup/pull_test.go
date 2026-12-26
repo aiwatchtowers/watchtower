@@ -193,6 +193,19 @@ func (r *pullRig) seconds(n int) {
 	}
 }
 
+// tries ticks n seconds with a new request due every so many of them, and waits
+// for each: the worker sends it from a goroutine of its own, and one that starts
+// late would look like a silent server on the fake clock.
+func (r *pullRig) tries(n, every int, answer func(*pullCall)) {
+	r.t.Helper()
+	for i := 1; i <= n; i++ {
+		require.Equal(r.t, PullRunning, r.tick(time.Second).State, "after %d s", i)
+		if i%every == 0 {
+			answer(r.request())
+		}
+	}
+}
+
 // seen does what the worker reacts to by reading the clock, and waits for that.
 func (r *pullRig) seen(do func()) {
 	r.t.Helper()
@@ -804,11 +817,12 @@ func TestPull_SleepSilentStream(t *testing.T) {
 func TestPull_SleepNoNetwork(t *testing.T) {
 	for name, tc := range map[string]struct {
 		err        error // of each try; nil: silence
+		every      int   // seconds from one try to the next
 		kind, text string
 	}{
-		"offline":       {errNoNetwork, PullOffline, errNoNetwork.Message},
-		"silent server": {nil, PullStalled, "The download isn't moving"},
-		"another error": {errDiskFull, PullOther, errDiskFull.Message},
+		"offline":       {errNoNetwork, 10, PullOffline, errNoNetwork.Message},
+		"silent server": {nil, 40, PullStalled, "The download isn't moving"},
+		"another error": {errDiskFull, 10, PullOther, errDiskFull.Message},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, c := slept(t, 8*time.Hour)
@@ -819,14 +833,11 @@ func TestPull_SleepNoNetwork(t *testing.T) {
 				}
 			}
 			answer(c)
-			for i := 1; i < 300; i++ {
-				require.Equal(t, PullRunning, r.tick(time.Second).State, "after %d s", i)
-				if c := r.pending(); c != nil {
-					c.line("pulling manifest", 0, 0)
-					c.line("pulling a", 40, 100) // what is there already is no progress
-					answer(c)
-				}
-			}
+			r.tries(299, tc.every, func(c *pullCall) {
+				c.line("pulling manifest", 0, 0)
+				c.line("pulling a", 40, 100) // what is there already is no progress
+				answer(c)
+			})
 			r.tick(time.Second)
 			r.failed(tc.kind, tc.text)
 			assert.Greater(t, r.asked.Load(), int64(5))
@@ -857,12 +868,7 @@ func TestPull_SleepAgainInTheWindow(t *testing.T) {
 	r.seconds(5)
 	r.tick(time.Hour)
 	r.breaks(r.request(), errNoNetwork)
-	for i := 1; i < 300; i++ {
-		require.Equal(t, PullRunning, r.tick(time.Second).State, "after %d s", i)
-		if c := r.pending(); c != nil {
-			r.breaks(c, errNoNetwork)
-		}
-	}
+	r.tries(299, 10, func(c *pullCall) { r.breaks(c, errNoNetwork) })
 	r.tick(time.Second)
 	r.failed(PullOffline, errNoNetwork.Message)
 }
