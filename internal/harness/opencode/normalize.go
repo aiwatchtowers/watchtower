@@ -249,6 +249,8 @@ func readCall(ev *harness.Event, payload map[string]json.RawMessage) {
 		return
 	}
 	switch tool {
+	case "question": // OpenCode's ask-the-user tool: the ask guard's
+		fieldCall(ev, harness.LaunchRowAskTool, input, field{from: "questions", to: "questions", any: true})
 	case shellTool:
 		shellCall(ev, input)
 	case "patch":

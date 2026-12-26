@@ -128,6 +128,15 @@ is for calls only. The owner's folder is never written
 be read gives a notice and the session starts without it, unlike a call, which
 fails. Launch notices are printed in the terminal only.
 
+**The ask guard.** OpenCode asks the owner with its `question` tool. The
+module's Normalize reads it as `harness.LaunchRowAskTool`, the name the
+launch-row ask guard denies (Codex's `request_user_input`), so the workbench's
+ask guard mode applies to it (PROJ-13): strict refuses it and names
+`ask_owner`, soft lets it through while the owner is in this session, off never
+refuses. The plugin turns the denial into the tool's error. A `question` whose
+input has no `questions` list is not read as the ask tool.
+`TestOpenCodeAskGuard`.
+
 **Permissions.** OpenCode allows what no rule matches. With no `permissions`,
 `permission` or `tools` key in any owner file, Watchtower adds `ask` for
 `shell`, `edit` and `write`. The same questions go in front of the owner's rules

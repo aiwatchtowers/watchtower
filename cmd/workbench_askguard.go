@@ -33,12 +33,9 @@ var askGuardInputWait = 500 * time.Millisecond
 // hook finishes in under 2 s (PROJ-13).
 const askGuardReadBudget = 1400 * time.Millisecond
 
-// askGuardTool is the one tool the guard denies; codexAskGuardTool is
-// Codex's ask-the-user tool (spec 2026-10-12 §6.4, C9).
-const (
-	askGuardTool      = "AskUserQuestion"
-	codexAskGuardTool = "request_user_input"
-)
+// askGuardTool is the one tool the folder-hook guard denies; the launch-row
+// one denies harness.LaunchRowAskTool.
+const askGuardTool = "AskUserQuestion"
 
 // What the agent is told instead of its AskUserQuestion, by the owner's
 // presence (spec 2026-10-10-owner-asks-v2 Part 6): present, the question
@@ -153,8 +150,8 @@ func writeToolDenial(stdout io.Writer, h harness.Harness, reason string) {
 	_ = json.NewEncoder(stdout).Encode(out)
 }
 
-// runCodexAskGuardHook is runAskGuardHook for Codex: on its row, a
-// request_user_input is denied by the ask guard mode (askToolReasonFor), with
+// runCodexAskGuardHook is runAskGuardHook for an agent with launch-row hooks
+// (Codex, OpenCode): on its row, a harness.LaunchRowAskTool call is denied by the ask guard mode (askToolReasonFor), with
 // the present or the away reason by the owner's presence in this session (read within
 // askGuardReadBudget). Another tool, no row, or a failure before the denial
 // (a missing, locked or unreadable database, a bad row, unreadable input)
@@ -163,7 +160,7 @@ func writeToolDenial(stdout io.Writer, h harness.Harness, reason string) {
 func runCodexAskGuardHook(h harness.Harness, stdin io.Reader, stdout io.Writer) {
 	defer func() { _ = recover() }()
 	row, in, ok := readLaunchHook(h, stdin, io.Discard, "ask guard skipped", askGuardInputWait, hookStdinLimit, openAskGuardDB)
-	if !ok || in.ToolName != codexAskGuardTool {
+	if !ok || in.ToolName != harness.LaunchRowAskTool {
 		return
 	}
 	reason := askToolDenialReasonAway

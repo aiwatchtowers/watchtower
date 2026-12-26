@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -24,6 +26,7 @@ import (
 	"watchtower/internal/sessionstate"
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/watchmangoal"
+	"watchtower/internal/workbenchmethod"
 )
 
 // openCodeChild is a subagent's session: it speaks in the payload only.
@@ -440,13 +443,93 @@ func TestWatchmanGuard_SidecarArmsNoUnguardedKind(t *testing.T) {
 	}
 }
 
-// The question tool's name is not in the captures, so the ask guard of a tool
-// call acts on nothing; it runs and lets the call through.
-func TestOpenCodeAskGuardPreToolUseHook(t *testing.T) {
-	openCodeRow(t)
-	out, _, err := runOpenCodeHook(t, "ask-guard-pre-tool-use", envelope(t, "tool.execute.before", "", shellCall("ls")))
+// openCodeQuestion is the question tool's call with its input as captured
+// (testdata/l1live/C-hook-payloads.jsonl).
+const openCodeQuestion = `{"tool":"question","sessionID":"` + openCodeSession + `","agent":"build","id":"c","codemode":false,` +
+	`"input":{"questions":[{"question":"Which one?","header":"Pick","options":[{"label":"First","description":"a"},` +
+	`{"label":"Second","description":"b"}]}]}}`
+
+// The ask guard refuses OpenCode's question tool by the workbench's mode, as
+// it refuses Codex's request_user_input (PROJ-13), in the form the plugin
+// reads; every other tool passes.
+func TestOpenCodeAskGuard(t *testing.T) {
+	ask := func(t *testing.T, payload string) (stdout, stderr string) {
+		t.Helper()
+		out, errOut, err := runOpenCodeHook(t, "ask-guard-pre-tool-use", envelope(t, "tool.execute.before", "", payload))
+		require.NoError(t, err)
+		return out, errOut
+	}
+	assert.Contains(t, askToolDenialReasonPresent, "ask_owner")
+	assert.Contains(t, askToolDenialReasonAway, "ask_owner")
+	for _, tc := range []struct {
+		name, mode string
+		here       bool
+		want       string
+	}{
+		{"strict, away", workbenchmethod.AskGuardStrict, false, askToolDenialReasonAway},
+		{"strict, here", workbenchmethod.AskGuardStrict, true, askToolDenialReasonPresent},
+		{"soft, here", workbenchmethod.AskGuardSoft, true, ""},
+		{"soft, away", workbenchmethod.AskGuardSoft, false, askToolDenialReasonAway},
+		{"off, away", workbenchmethod.AskGuardOff, false, ""},
+		{"off, here", workbenchmethod.AskGuardOff, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database, pid, row := openCodeRow(t)
+			require.NoError(t, database.SetWorkbenchMethodology(pid, db.WorkbenchMethodology{AskGuard: tc.mode}))
+			if tc.here {
+				setOwnerPresence(t, database, row, time.Now())
+			}
+			out, errOut := ask(t, openCodeQuestion)
+			assert.Empty(t, errOut)
+			if tc.want == "" {
+				assert.Empty(t, out)
+				return
+			}
+			assert.Equal(t, denialWith(t, tc.want), out)
+			for _, other := range []string{shellCall("ls"),
+				`{"tool":"watchtower-workbench_ask_owner","id":"c","codemode":true,"input":{}}`,
+				`{"tool":"question","id":"c","codemode":true,"input":{"questions":[]}}`} { // a tool not offered
+				out, _ = ask(t, other)
+				assert.Empty(t, out, other)
+			}
+		})
+	}
+	t.Run("missing row", func(t *testing.T) {
+		openCodeRow(t)
+		t.Setenv(terminalSessionEnv, "999999")
+		out, errOut := ask(t, openCodeQuestion)
+		assert.Empty(t, out, "PROJ-13: the tool runs")
+		assert.Empty(t, errOut)
+	})
+	t.Run("unreadable database", func(t *testing.T) {
+		w := newKeyWorkspace(t)
+		require.NoError(t, os.WriteFile(w.dbPath, []byte("not a database, just bytes long enough to have a header"), 0o600))
+		t.Setenv(terminalSessionEnv, "1")
+		code, out, errOut := execKeyCLI(t, []*cobra.Command{workbenchHookCmd}, envelope(t, "tool.execute.before", "", openCodeQuestion),
+			"workbench", "hook", "--agent", "opencode", "ask-guard-pre-tool-use")
+		assert.Equal(t, 0, code)
+		assert.Empty(t, out, "PROJ-13: the tool runs")
+		assert.Empty(t, errOut, "PROJ-13: nothing on stderr")
+	})
+	t.Run("unreadable input", func(t *testing.T) {
+		openCodeRow(t)
+		out, errOut, err := runOpenCodeHook(t, "ask-guard-pre-tool-use", `{"event":"tool.execute.before",`)
+		require.NoError(t, err)
+		assert.Empty(t, out, "PROJ-13: the tool runs")
+		assert.Empty(t, errOut)
+	})
+}
+
+// An armed session's Watchman guard reads a question as it reads Codex's
+// request_user_input: no limit applies, so it parks nothing. The ask guard's
+// mode is what refuses it.
+func TestOpenCodeQuestionIsNoWatchmanLimit(t *testing.T) {
+	database, _, row := openCodeRow(t)
+	armOpenCode(t, database, row)
+	out, _, err := runOpenCodeHook(t, "watchman-guard", envelope(t, "tool.execute.before", "", openCodeQuestion))
 	require.NoError(t, err)
 	assert.Empty(t, out)
+	assert.Empty(t, guardItems(t))
 }
 
 // permissionBehavior is the decision the hook printed, "" for no opinion.
