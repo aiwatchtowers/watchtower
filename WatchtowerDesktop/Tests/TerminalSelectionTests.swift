@@ -67,12 +67,13 @@ final class TerminalSelectionTests: XCTestCase {
         return terminal
     }
 
-    /// The program owns the mouse: SwiftTerm's own clearing stays.
-    func testSelectionClearsWhileTheProgramTracksTheMouse() {
+    /// A program that tracks the mouse follows the same rule.
+    func testSelectionOfUntouchedRowsSurvivesWhileTheProgramTracksTheMouse() {
         let terminal = makeTerminal()
-        terminal.feed(byteArray: bytes("\u{1b}[?1000htext\r\n"))
-        terminal.selectAll()
+        terminal.feed(byteArray: bytes("\u{1b}[?1000hfirst line\r\nsecond line\r\n"))
+        terminal.setSelectionRange(start: Position(col: 0, row: 0), end: Position(col: 10, row: 0))
         terminal.feed(byteArray: bytes("more\r\n"))
-        XCTAssertFalse(terminal.selectionActive)
+        XCTAssertTrue(terminal.selectionActive)
+        XCTAssertEqual(terminal.getSelection(), "first line")
     }
 }

@@ -75,8 +75,8 @@ extension PalettedTerminalView {
     /// switched away and back kept its old focus and drew a stale cursor.
     /// So on every move into a window and on every key or occlusion change
     /// of that window the focus is taken from the window's first responder
-    /// (SwiftTerm still ANDs in key status), and a Metal frame is asked for:
-    /// a key change alone sets no focus, so SwiftTerm would not.
+    /// (SwiftTerm still ANDs in key status), and a Metal frame is asked for,
+    /// which a paused `MTKView` or a view not yet laid out needs.
     func syncFocusWithWindow() {
         guard let window else { return }
         hasFocus = window.firstResponder === self

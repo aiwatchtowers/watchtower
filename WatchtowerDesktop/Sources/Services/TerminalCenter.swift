@@ -1756,10 +1756,12 @@ final class PalettedTerminalView: TerminalView, TerminalViewDelegate {
     private var pathLinkFolderCache: (folder: String, realPath: String?)?
     private var openPathLink: ((TerminalPathLinks.Location) -> Void)?
     private var openedLinkThisClick = false
-    /// The link under the pointer and what it does: SwiftTerm asks on every
-    /// pointer update, and resolving a path reads the disk. A click resolves
-    /// the link again.
+    /// The link under the pointer and what it does, while the pointer stays
+    /// on it: SwiftTerm asks on every pointer update, and resolving a path
+    /// reads the disk. A click resolves the link again.
     private var hoveredLink: (link: String, folder: String?, action: TerminalPathLinks.LinkAction)?
+    /// Whether the last pointer update was over a link.
+    private var pointerWasOverLink = false
 
     func setPathLinks(folder: @escaping () -> String, open: @escaping (TerminalPathLinks.Location) -> Void) {
         pathLinkFolderSource = folder
@@ -1781,33 +1783,39 @@ final class PalettedTerminalView: TerminalView, TerminalViewDelegate {
     /// (a path or `file://` outside the folder, a missing file) is no link.
     func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {
         openedLinkThisClick = true
-        switch linkAction(for: request.link) {
+        let folder = pathLinkFolder()
+        switch Self.linkAction(for: request.link, folder: folder?.folder, folderRealPath: folder?.realPath) {
         case let .open(location): openPathLink?(location)
         case .systemHandler: request.openDefault()
         case .none: break
         }
     }
 
+    /// SwiftTerm asks this first on every pointer update, then
+    /// `pointerShowsHand` if the pointer is over a link: an update without
+    /// the second call means the pointer left the link.
+    override func pointerCursor(modifiers: NSEvent.ModifierFlags) -> NSCursor {
+        if !pointerWasOverLink { hoveredLink = nil }
+        pointerWasOverLink = false
+        return super.pointerCursor(modifiers: modifiers)
+    }
+
     /// The hand and the ⌘-hover preview show for what a ⌘-click opens.
     override func pointerShowsHand(overLink link: String, isExplicit: Bool) -> Bool {
-        let folder = pathLinkFolderSource?()
+        pointerWasOverLink = true
+        let folder = pathLinkFolder()
         let action: TerminalPathLinks.LinkAction
-        if let hoveredLink, hoveredLink.link == link, hoveredLink.folder == folder {
+        if let hoveredLink, hoveredLink.link == link, hoveredLink.folder == folder?.folder {
             action = hoveredLink.action
         } else {
-            action = linkAction(for: link)
-            hoveredLink = (link, folder, action)
+            action = Self.linkAction(for: link, folder: folder?.folder, folderRealPath: folder?.realPath)
+            hoveredLink = (link, folder?.folder, action)
         }
         return switch action {
         case .open: true
         case .systemHandler: super.pointerShowsHand(overLink: link, isExplicit: isExplicit)
         case .none: false
         }
-    }
-
-    private func linkAction(for link: String) -> TerminalPathLinks.LinkAction {
-        let folder = pathLinkFolder()
-        return Self.linkAction(for: link, folder: folder?.folder, folderRealPath: folder?.realPath)
     }
 
     /// What a ⌘-clicked link does: in a workbench session a file of the

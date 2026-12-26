@@ -72,7 +72,8 @@ final class TerminalReplyGateTests: XCTestCase {
         let view = makeView()
         let pasteboard = NSPasteboard.withUniqueName()
         addTeardownBlock { pasteboard.releaseGlobally() }
-        pasteboard.setString(text, forType: .string)
+        pasteboard.clearContents()
+        XCTAssertTrue(pasteboard.setString(text, forType: .string))
         view.selectionPasteboard = pasteboard
         return view
     }
@@ -99,6 +100,27 @@ final class TerminalReplyGateTests: XCTestCase {
         view.dropsTerminalReplies = false
         await drainMainQueueTurn()
         XCTAssertEqual(sent.map(\.text), ["kept"])
+        XCTAssertEqual(sent.map(\.owner), [true])
+    }
+
+    /// A program with bracketed paste gets the markers with the text, once.
+    func testABracketedPasteIsTheOwnersWithItsMarkers() async {
+        let view = makeView(pasting: "a\nb")
+        view.feed(byteArray: Array("\u{1B}[?2004h".utf8)[...])
+        view.paste(self)
+        await drainMainQueueTurn()
+        let text = sent.map(\.text).joined()
+        XCTAssertTrue(text.hasPrefix("\u{1B}[200~a") && text.hasSuffix("b\u{1B}[201~"), text.debugDescription)
+        XCTAssertEqual(sent.map(\.owner), [true])
+    }
+
+    /// SwiftTerm refuses several lines without bracketed paste at first, then
+    /// sends them: they go once.
+    func testAPasteOfSeveralLinesIsSentOnce() async {
+        let view = makeView(pasting: "a\nb")
+        view.paste(self)
+        await drainMainQueueTurn()
+        XCTAssertEqual(sent.map(\.text), ["a\rb"])
         XCTAssertEqual(sent.map(\.owner), [true])
     }
 

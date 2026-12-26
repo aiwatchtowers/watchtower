@@ -189,8 +189,8 @@ final class TerminalMetalTests: XCTestCase {
         XCTAssertFalse(view.hasFocus, "focus kept from before it left the window")
     }
 
-    /// A key or visibility change of its own window redraws the Metal view
-    /// at once (the cursor is drawn in the frame); another window's change
+    /// A key or visibility change of its own window asks for a frame of the
+    /// Metal view (the cursor is drawn in it); another window's change
     /// does not, nor its window's after the view left it.
     func testItsWindowsKeyChangeRedrawsTheMetalFrame() throws {
         let host = keyWindow()
