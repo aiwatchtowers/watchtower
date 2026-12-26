@@ -257,6 +257,8 @@ Merge order into the umbrella: the track merges as one branch `wt/harness-agy` a
 
 **Interfaces:** `func (module) ReadPlanUsage(ctx context.Context, e harness.Env) ([]harness.UsageBucket, error)`; buckets `ID: "agy:5h"`, `"agy:weekly"` (window names from L0-12), `Label`, `Used`, `Limit`, `ResetsAt`; errors are `*PlanUsageError{Code string}` with `Code ∈ {timeout, failed, format, no_plan}`; `const planUsageTimeout = 10 * time.Second`.
 
+**Left out of Q1:** `no_plan`, because no capture identifies an account without plan limits (L0-14, API key).
+
 - [ ] **Step 1: Failing tests:** `TestAgyPlanUsageParse` (signed-in golden), `TestAgyPlanUsage_ReasonCodesOnly` (fake binary hang → `timeout` + group killed; exit 3 with secret-looking stderr → `failed`, stderr absent from the error and logs; unknown JSON → `format`; API-key golden → `no_plan`), `TestAgyPlanUsage_NoPlanAccount` (the L0-14 golden of `agy usage --json` for a signed-in Google account with no plan → `no_plan`, not `failed`/`format`; if L0-14 could not be captured, the row is a declared gap: this test is skipped with that reason and the card shows today's "couldn't refresh" for such an account), `TestAgyPlanUsage_NoKeychainRead` (static scan of the package: no `security`, `Keychain`, `SecItem`, no Google usage host), `TestAgyClassifyFailure/quota` (TUI and ACP goldens → `providers.Failure{Kind: Quota, ResetsAt: …}`), `TestBGAI01_EveryDaemonSpawnSetsOrigin` green.
 - [ ] **Step 2–4:** fail → implement (group kill on timeout) → `go test ./internal/harness/agy ./internal/daemon/... ./internal/llmusage/...` PASS.
 - [ ] **Step 5: Commit** `feat(agy): plan-usage reader and quota classification (#3033)`.
@@ -316,6 +318,8 @@ Merge order into the umbrella: the track merges as one branch `wt/harness-agy` a
 **Depends on:** Q1, L2; phase-0 T9 (plan-usage data to Swift).
 
 **Files:** Modify `internal/harness/agy/module.go` (`Caps.Quota = true`), `make gen-agents`, conformance plan-usage cells, `PlanUsageNoticePolicyTests` (agy bucket case), `internal/providers/fallback_test.go` (`TestFallbackDefaultPairOnly` with agy).
+
+**Codes first:** add `failed` and `format` to `internal/planusage/codes.go` and to the Swift public set; until then the poller would store both as `network`.
 
 - [ ] **Step 1:** failing: conformance plan-usage cells for `agy`; `testPlanUsage03_OneNoticePerWindow` with an `agy:5h` bucket; `PlanUsagePresentationTests.testAgyBucketsInCard` (card rows "Antigravity · 5-hour" and "· weekly" from the bucket data, after Claude's and Codex's, registry order); `PlanUsagePresentationTests.testAgyMenuBarLine` (menu-bar line includes the agy window with the highest use); `PlanUsagePresentationTests.testAgyAPIKeySaysNoPlan` (status `no_plan` → the card's agy row reads "No plan limits for this sign-in" — true for an API key and for a Google account with no plan (L0-14), so one code, one line — no bars, and `TestAgyPlanUsage_NoPlanWritesNoSample` in Go: no sample row written); Settings "Saved provider limits" visible for a provider with `Caps.Quota` (data-driven; `ProviderSettingsTests.savedLimitsShownForAgyWithQuota` may land in U1).
 - [ ] **Step 2–3:** flip → PASS; `go test ./internal/harness/agy`, `make test-swift FILTER='PlanUsageNoticePolicyTests|PlanUsagePresentationTests'`.

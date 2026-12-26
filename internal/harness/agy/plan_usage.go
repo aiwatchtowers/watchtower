@@ -32,7 +32,10 @@ var withPlanUsageTimeout = func(ctx context.Context) (context.Context, context.C
 	return context.WithTimeout(ctx, planUsageTimeout)
 }
 
-// Reason codes of a failed read that package planusage has no name for.
+// Reason codes of a failed read, in the words of the spec. Package planusage
+// does not have them yet (its CodeParse is the nearest to codeFormat), so a
+// poller would store both as "network": before one polls agy, they must be in
+// planusage/codes.go and in the Swift app's public set.
 const (
 	// codeFailed: agy did not answer: it did not start or ended with an
 	// error, which is also how it says that it is signed out.
@@ -69,7 +72,8 @@ func (module) ReadPlanUsage(ctx context.Context, e harness.Env) ([]harness.Usage
 }
 
 // readPlanUsage is what `agy usage --json` printed when it ended with exit 0.
-// Its stderr goes to the null device.
+// Its stderr goes to the null device. A child it left behind is killed; when
+// that child held the output open, the answer is still whole.
 func readPlanUsage(ctx context.Context, bin string) ([]byte, error) {
 	ctx, cancel := withPlanUsageTimeout(ctx)
 	defer cancel()
@@ -78,6 +82,7 @@ func readPlanUsage(ctx context.Context, bin string) ([]byte, error) {
 	cmd.Env = append(aiconsent.OwnerEnv(os.Environ()), aiconsent.ChildEnv(ctx)...)
 	cmd.Stdout = out
 	err := runGroup(ctx, cmd)
+	killGroup(cmd)
 	switch {
 	case errors.Is(ctx.Err(), context.Canceled):
 		return nil, &PlanUsageError{Code: planusage.CodeCancelled}
@@ -85,7 +90,7 @@ func readPlanUsage(ctx context.Context, bin string) ([]byte, error) {
 		return nil, &PlanUsageError{Code: planusage.CodeTimeout}
 	case out.over:
 		return nil, &PlanUsageError{Code: codeFormat}
-	case err != nil:
+	case err != nil && !errors.Is(err, exec.ErrWaitDelay):
 		return nil, &PlanUsageError{Code: codeFailed}
 	}
 	return out.data, nil

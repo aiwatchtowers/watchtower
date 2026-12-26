@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/copilot/copilottest"
 	"watchtower/internal/planusage"
@@ -117,14 +118,22 @@ func TestAgyPlanUsage_Reads(t *testing.T) {
 	assert.Equal(t, "usage --json\n", string(readFile(t, args)))
 }
 
-// Every failed read is a fixed code: nothing agy printed reaches the error
-// or a log.
+// Every failed read is a fixed code: nothing agy printed reaches the error,
+// a log or this process's stderr.
 func TestAgyPlanUsage_ReasonCodesOnly(t *testing.T) {
 	const secret = "user@example.com"
 	var logs bytes.Buffer
 	prev := log.Writer()
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(prev) })
+	stderr, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	require.NoError(t, err)
+	prevStderr := os.Stderr
+	os.Stderr = stderr
+	t.Cleanup(func() {
+		os.Stderr = prevStderr
+		_ = stderr.Close()
+	})
 
 	signedOut, err := filepath.Abs("testdata/l0/usage_signed_out.txt")
 	require.NoError(t, err)
@@ -152,8 +161,64 @@ func TestAgyPlanUsage_ReasonCodesOnly(t *testing.T) {
 		_, err := module{}.ReadPlanUsage(context.Background(), envWith(filepath.Join(t.TempDir(), "agy")))
 		assert.Equal(t, codeFailed, usageCode(t, err))
 	})
-	if strings.Contains(logs.String(), secret) {
-		t.Error("the output reached the log")
+	// Sizes only: a failing run must not print what leaked.
+	if logs.Len() != 0 {
+		t.Errorf("%d bytes reached the log", logs.Len())
+	}
+	if n := len(readFile(t, stderr.Name())); n != 0 {
+		t.Errorf("%d bytes of agy's output reached stderr", n)
+	}
+}
+
+// The child is told who the read is for: the daemon's poller is background
+// work, the owner's click is not, whatever this process inherited.
+func TestAgyPlanUsage_Origin(t *testing.T) {
+	t.Setenv(aiconsent.EnvOrigin, "inherited")
+	t.Setenv(aiconsent.EnvAdmitted, "inherited")
+	for _, c := range []struct {
+		name string
+		ctx  context.Context
+		want string
+	}{
+		{"background", aiconsent.WithAdmitted(context.Background(), "phase:plan-usage"), "background phase:plan-usage\n"},
+		{"owner", aiconsent.WithOwnerStarted(context.Background()), "unset unset\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			seen := filepath.Join(t.TempDir(), "origin")
+			bin := writeAgy(t, t.TempDir(), `echo "${`+aiconsent.EnvOrigin+`-unset} ${`+aiconsent.EnvAdmitted+`-unset}" > '`+seen+`'; exit 1`)
+			_, err := module{}.ReadPlanUsage(c.ctx, envWith(bin))
+			assert.Equal(t, codeFailed, usageCode(t, err))
+			assert.Equal(t, c.want, string(readFile(t, seen)))
+		})
+	}
+}
+
+// A child agy leaves behind holds its stdout open. A whole answer still
+// counts, a cut one and an error exit do not, and the child is gone after
+// the read: the pipe that only the fake's processes hold ends.
+func TestAgyPlanUsage_LeftoverChild(t *testing.T) {
+	for _, c := range []struct{ name, answer, exit, want string }{
+		{"whole answer", oneBucket(`"window":"weekly","remaining_fraction":1`), "0", ""},
+		{"cut answer", `{"status":"SUCCESS","comm`, "0", codeFormat},
+		{"exit 1", oneBucket(`"window":"weekly","remaining_fraction":1`), "1", codeFailed},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			bin := copilottest.Write(t, copilottest.Fake{}, true) // for its pipe and its cleanup; the script is this test's
+			require.NoError(t, os.WriteFile(bin.Path, []byte("#!/bin/sh\nexec 9> '"+bin.PIDFile+"'\n"+
+				"/bin/sleep 3600 &\necho $$ >&9\nprintf '%s' '"+c.answer+"'\nexit "+c.exit+"\n"), 0o755))
+			got, err := module{}.ReadPlanUsage(context.Background(), envWith(bin.Path))
+			bin.Release()
+			_, startErr := bin.Started()
+			require.NoError(t, startErr)
+			if c.want == "" {
+				assert.NoError(t, err)
+				assert.Len(t, got, 1)
+			} else {
+				assert.Nil(t, got)
+				assert.Equal(t, c.want, usageCode(t, err))
+			}
+			require.NoError(t, bin.Exited())
+		})
 	}
 }
 
