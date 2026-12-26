@@ -40,7 +40,12 @@ func Check(ctx context.Context, ai config.AIConfig, d Deps) error {
 		return err
 	}
 	if st.ContextTokens > 0 {
-		return c.roomy(st)
+		if err := c.roomy(st); err != nil {
+			return err
+		}
+	}
+	if err := lockable(); err != nil {
+		return g.waiting(ctx, LockFileTrouble, err)
 	}
 	return nil
 }
@@ -64,8 +69,8 @@ func FailureReason(err error) string {
 // with, also next to an error, 0 when that was not found out. When ctx is
 // cancelled while the test waits for another call, that is a Busy: the model
 // was not asked, so it is not to blame.
-func Test(ctx context.Context, cfg *config.Config, ai config.AIConfig, d Deps) (contextTokens int, err error) {
-	g := guard{dir: cfg.WorkspaceDir(), d: d.withDefaults()}
+func Test(ctx context.Context, _ *config.Config, ai config.AIConfig, d Deps) (contextTokens int, err error) {
+	g := guard{d: d.withDefaults()}
 	// Before the model is loaded and again until the prompt's own check, the
 	// guard waits for nothing but its locks.
 	queued := true

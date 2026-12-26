@@ -225,6 +225,29 @@ func TestLock_CancelEndsTheWait(t *testing.T) {
 	}
 }
 
+// The model is the Mac's, so a call of one workspace holds up the other's.
+func TestLock_IsSharedByAllWorkspaces(t *testing.T) {
+	r := newRig(t, config.LocalOnlySlack)
+	second := *r.cfg
+	second.ActiveWorkspace = "second"
+	require.NoError(t, os.MkdirAll(second.WorkspaceDir(), 0o700))
+	calls := 0
+	r.local.on = func(context.Context, int, string) (string, error) {
+		calls++
+		_, err := call(WithoutQueue(background("digest.channel")), Wrap(&second, r.cloud, r.d))
+		requireWaiting(t, r, err, Busy)
+		return localReply, nil
+	}
+	_, err := call(background("digest.channel"), r.wrap())
+	require.NoError(t, err)
+	assert.Equal(t, 1, calls)
+	for _, dir := range []string{r.cfg.WorkspaceDir(), second.WorkspaceDir()} {
+		files, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		assert.Empty(t, files, "no workspace has a lock of its own")
+	}
+}
+
 // helperEnv makes the test binary run one local call and stop inside it.
 const helperEnv = "LOCALONLY_TEST_HELPER_HOME"
 

@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/config"
+	"watchtower/internal/fsutil"
 	"watchtower/internal/ollama"
 )
 
@@ -28,6 +31,16 @@ func TestCheck_GivesTheGuardsReasons(t *testing.T) {
 		"policy goes first": {func(r *rig) { r.d.Allowed, r.state = func() error { return errors.New("no") }, ollama.State{} }, Policy},
 		"battery is allowed": {func(r *rig) {
 			r.d.OnBattery, r.setting.LocalOnly.OnBattery = func() (bool, error) { return true, nil }, true
+		}, ""},
+		"lock folder missing": {func(r *rig) { r.t.Setenv("HOME", filepath.Join(r.t.TempDir(), "missing")) }, LockFileTrouble},
+		"no home folder":      {func(r *rig) { r.t.Setenv("HOME", "") }, LockFileTrouble},
+		"lock file can't be opened": {func(r *rig) {
+			require.NoError(r.t, os.Mkdir(r.lockPath(ownerLockFile), 0o700))
+		}, LockFileTrouble},
+		"lock held": {func(r *rig) {
+			unlock, err := fsutil.LockFile(context.Background(), r.lockPath(lockFile))
+			require.NoError(r.t, err)
+			r.t.Cleanup(unlock)
 		}, ""},
 		"server doesn't answer": {func(r *rig) {
 			r.d.CheckLoaded = func(context.Context, string, string) (ollama.State, error) {

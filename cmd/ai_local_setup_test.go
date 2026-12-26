@@ -139,7 +139,7 @@ func TestAILocalTest_ModelFlagKeepsTheOtherRules(t *testing.T) {
 // holdModelLock takes a lock of the local model as another call does.
 func holdModelLock(t *testing.T, name string) {
 	t.Helper()
-	dir := (&config.Config{ActiveWorkspace: "acme"}).WorkspaceDir()
+	dir := filepath.Dir((&config.Config{ActiveWorkspace: "acme"}).WorkspaceDir())
 	unlock, ok, err := fsutil.TryLockFile(filepath.Join(dir, name))
 	require.NoError(t, err)
 	require.True(t, ok)

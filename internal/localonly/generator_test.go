@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -40,11 +41,13 @@ func TestReason_EveryOneHasItsText(t *testing.T) {
 		ServerSlow:      "Local server is slow to answer",
 		ServerInvalid:   "Local server gives no valid answer",
 		ModelBack:       "The local model is back. Try again.",
+		ModelNotLoaded:  "The local model couldn't be loaded",
+		LockFileTrouble: "Watchtower can't open the local model's lock file",
 	} {
 		assert.Equal(t, want, reason.Text())
 		assert.EqualError(t, &Waiting{Reason: reason}, want)
 	}
-	assert.Len(t, reasonTexts, 12)
+	assert.Len(t, reasonTexts, 14)
 }
 
 // The send check is asked before each prompt that leaves, after the wait for
@@ -107,7 +110,7 @@ func TestLocal_NotReadyWaits(t *testing.T) {
 			r.d.CheckLocal = func(context.Context, string, string) (ollama.State, error) {
 				return ollama.State{Reachable: true, Installed: true, OnThisMac: true}, errors.New("out of memory")
 			}
-		}, ServerDown},
+		}, ModelNotLoaded},
 		{"address elsewhere", func(r *rig) { r.state = ollama.State{} }, NotThisMac},
 		{"model missing", func(r *rig) { r.state = ollama.State{Reachable: true} }, ModelMissing},
 		{"cloud model", func(r *rig) { r.state = ollama.State{Reachable: true, Installed: true} }, NotThisMac},
@@ -123,7 +126,7 @@ func TestLocal_NotReadyWaits(t *testing.T) {
 				return ollama.State{OnThisMac: true}, down
 			}
 		}, ServerDown},
-		{"no workspace folder", func(r *rig) { r.cfg.ActiveWorkspace = "missing" }, Busy},
+		{"no workspace folder", func(r *rig) { r.t.Setenv("HOME", filepath.Join(r.t.TempDir(), "missing")) }, LockFileTrouble},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t, config.LocalOnlySlack)

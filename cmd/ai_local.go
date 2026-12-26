@@ -239,6 +239,10 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 	var missing bool
 	st.State, st.Text, missing = localStateOf(ctx, ai, st.Allowed, seen)
 	sends := localonly.SendingAllowed(guarded) && !st.HostWaits
+	if st.State == localReady && work.lastReason == localonly.ModelNotLoaded {
+		// The look does not load the model, so only the work can know.
+		st.State, st.Text = string(work.lastReason), work.lastReason.Text()
+	}
 	switch st.State {
 	case localOff:
 		switch {
@@ -418,10 +422,11 @@ func localStateOf(ctx context.Context, ai config.AIConfig, allowed bool, seen lo
 
 // localWork is what the database says about work for the local model.
 type localWork struct {
-	since  time.Time        // since when work waits; zero: nothing does
-	outage localonly.Outage // zero: none, or unread
-	sent   bool             // a call was sent because of outage
-	unread bool             // the outage or the list can't be read
+	since      time.Time        // since when work waits; zero: nothing does
+	lastReason localonly.Reason // why the last call that waited did not run; "": not known
+	outage     localonly.Outage // zero: none, or unread
+	sent       bool             // a call was sent because of outage
+	unread     bool             // the outage or the list can't be read
 }
 
 // readWork fills in what waits, is held, was skipped or was sent. Work that no
@@ -447,9 +452,16 @@ func (st *aiLocalStatusJSON) readWork(cfg *config.Config, setting config.LocalOn
 	if err != nil {
 		return work, err
 	}
+	var last time.Time
 	for tag, w := range waiting {
-		if tagHeld(tag, coveredBy(setting)) && (work.since.IsZero() || w.Since.Before(work.since)) {
+		if !tagHeld(tag, coveredBy(setting)) {
+			continue
+		}
+		if work.since.IsZero() || w.Since.Before(work.since) {
 			work.since = w.Since
+		}
+		if w.ReasonAt.After(last) {
+			last, work.lastReason = w.ReasonAt, localonly.Reason(w.Reason)
 		}
 	}
 	if !work.since.IsZero() {
@@ -529,6 +541,7 @@ func aiLocalTest(ctx context.Context) aiLocalTestJSON {
 	if err != nil {
 		return aiLocalTestJSON{Text: localonly.SettingsUnread.Text(), Reason: string(localonly.SettingsUnread)}
 	}
+	chosen := ai.LocalOnly.Model
 	if aiLocalTestModel != "" {
 		ai.LocalOnly.Model = aiLocalTestModel
 	}
@@ -555,6 +568,9 @@ func aiLocalTest(ctx context.Context) aiLocalTestJSON {
 	}
 	if err != nil {
 		return aiLocalTestJSON{Text: err.Error(), ContextTokens: tokens, Reason: reason}
+	}
+	if aiLocalTestModel == "" || ollama.SameModel(aiLocalTestModel, chosen) {
+		forgetFailedLoad(cfg)
 	}
 	return aiLocalTestJSON{OK: true, Text: "Ready", ContextTokens: tokens}
 }

@@ -147,10 +147,12 @@ package enum CLIRunnerError: LocalizedError {
         "Local server isn't running",
         "Model isn't installed",
         "Server or model isn't on this Mac",
+        "The local model couldn't be loaded",
         "The local model is back. Try again.",
         "The local model is busy",
         "The local model takes no images",
         "Waiting for power",
+        "Watchtower can't open the local model's lock file",
         "Watchtower's settings can't be read"
     ]
 

@@ -169,8 +169,9 @@ func (p *Pipeline) keepsWaiting(ctx context.Context) bool {
 }
 
 // keepWaiting makes the rows of this kind of run name the people it left out,
-// none when it left out nobody. Who waited before keeps the time.
-func (p *Pipeline) keepWaiting(ctx context.Context, userIDs []string, from, to float64) {
+// none when it left out nobody. Who waited before keeps the time. wait is what
+// stopped them.
+func (p *Pipeline) keepWaiting(ctx context.Context, userIDs []string, wait *localonly.Waiting, from, to float64) {
 	if !p.keepsWaiting(ctx) {
 		return
 	}
@@ -193,11 +194,19 @@ func (p *Pipeline) keepWaiting(ctx context.Context, userIDs []string, from, to f
 		if err := p.db.MarkLocalWaiting(prompts.PeopleReduce, item, at); err != nil {
 			p.logger.Printf("people: warning: %v", err)
 		}
+		p.noteReason(item, wait)
 	}
 	for _, w := range before {
 		if !kept[w.item] {
 			p.forgetWaiting(w)
 		}
+	}
+}
+
+// noteReason keeps with a person's row how their last call ended.
+func (p *Pipeline) noteReason(item string, err error) {
+	if err := localonly.NoteReason(p.db, prompts.PeopleReduce, item, err); err != nil {
+		p.logger.Printf("people: warning: %v", err)
 	}
 }
 
@@ -242,6 +251,7 @@ func (p *Pipeline) runWaiting(ctx context.Context, people []waitingPerson) (int,
 		}
 		p.clearLastStep()
 		err := p.processUser(ctx, s, from, to, situations[w.userID])
+		p.noteReason(w.item, err)
 		var wait *localonly.Waiting
 		if errors.As(err, &wait) {
 			p.localWait = wait

@@ -146,6 +146,29 @@ func TestPeople_WaitingPeopleAloneAreTriedAgain(t *testing.T) {
 	}
 }
 
+// The rows name why the last run left them, both the run that wrote them and
+// the next ones, which are for these people alone.
+func TestPeople_WaitingPeopleKeepTheLastReason(t *testing.T) {
+	_, gen, database, run := waitedRun(t)
+	reason := func() string {
+		waiting, err := database.LocalWaitingByTag()
+		require.NoError(t, err)
+		return waiting["people.reduce"].Reason
+	}
+	assert.Equal(t, "server_down", reason())
+
+	gen.reduceErr = &localonly.Waiting{Reason: localonly.ModelNotLoaded}
+	_, err := run()
+	require.True(t, digest.ProviderDeferred(err), "err = %v", err)
+	assert.Equal(t, "model_not_loaded", reason())
+
+	gen.reduceErr = &localonly.ItemError{Kind: localonly.BadReply}
+	_, err = run()
+	require.Error(t, err)
+	require.NotEmpty(t, waitingItems(t, database), "with no card made they stay due")
+	assert.Empty(t, reason(), "the model was loaded")
+}
+
 func cardsOf(t *testing.T, database *db.DB, userID string) (n int) {
 	t.Helper()
 	require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM people_cards WHERE user_id = ?`, userID).Scan(&n))

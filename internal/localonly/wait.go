@@ -29,6 +29,12 @@ const (
 	// ModelBack: the call was planned for the cloud, and the local model can
 	// run again. The next try is planned for it.
 	ModelBack Reason = "model_back"
+	// ModelNotLoaded: the server has the model and cannot start it, for example
+	// for lack of memory.
+	ModelNotLoaded Reason = "model_not_loaded"
+	// LockFileTrouble: a lock file cannot be opened, so nothing says that no
+	// other call runs.
+	LockFileTrouble Reason = "lock_file"
 )
 
 var reasonTexts = map[Reason]string{
@@ -44,6 +50,8 @@ var reasonTexts = map[Reason]string{
 	ServerSlow:      "Local server is slow to answer",
 	ServerInvalid:   "Local server gives no valid answer",
 	ModelBack:       "The local model is back. Try again.",
+	ModelNotLoaded:  "The local model couldn't be loaded",
+	LockFileTrouble: "Watchtower can't open the local model's lock file",
 }
 
 // Text is the reason as the owner reads it.

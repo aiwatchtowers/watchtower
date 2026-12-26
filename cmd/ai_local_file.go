@@ -154,3 +154,17 @@ func openLocalDB(cfg *config.Config, open func(path string, busy time.Duration) 
 	}
 	return database, nil
 }
+
+// forgetFailedLoad drops what the waiting work says about a model that did not
+// load: another model or server is set now, or this one has just answered. The
+// line is all that hangs on it, so a failure is only logged.
+func forgetFailedLoad(cfg *config.Config) {
+	database, err := openLocalDB(cfg, db.OpenExistingRW)
+	if err == nil && database != nil {
+		defer database.Close()
+		err = database.ForgetLocalReason(string(localonly.ModelNotLoaded), time.Now())
+	}
+	if err != nil {
+		stderrLogf("clearing the model's failed load: %v", err)
+	}
+}

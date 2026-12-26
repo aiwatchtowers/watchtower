@@ -239,6 +239,10 @@ func (c *localCall) load(ctx context.Context) error {
 		check = c.d.CheckOnThisMac
 	}
 	st, err := check(ctx, c.ai.OllamaURL, c.ai.LocalOnly.Model)
+	// The server said so, or had the model and did not finish in loadLimit.
+	if err != nil && st.OnThisMac && (st.Reachable || ctx.Err() != nil) && c.run.Err() == nil {
+		return c.waiting(c.run, ModelNotLoaded, err)
+	}
 	if err := c.ready(st, err); err != nil {
 		return err
 	}
@@ -319,6 +323,9 @@ func (c *localCall) try(ctx context.Context) (string, *digest.Usage, error) {
 	// redirect, only a loopback peer; and they report a cut reply.
 	c.sent = true
 	text, usage, _, err := c.gen.Generate(ollama.WithCallOptions(ctx, c.reply.options), c.system, c.user, "")
+	if err == nil || badReply(err) {
+		answeredAt.Store(time.Now().UnixNano())
+	}
 	if usage != nil && usage.AllInput() >= c.promptLimit && (err == nil || badReply(err)) {
 		// The estimate was too low. A server cuts such a prompt without a
 		// word, so the reply may be about a part of it.

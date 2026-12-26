@@ -88,6 +88,8 @@ func TestGuard_SwitchOffPassesEverythingThrough(t *testing.T) {
 				files, err := os.ReadDir(r.cfg.WorkspaceDir())
 				require.NoError(t, err)
 				assert.Empty(t, files, "no lock is touched")
+				assert.NoFileExists(t, r.lockPath(lockFile))
+				assert.NoFileExists(t, r.lockPath(ownerLockFile))
 			})
 		}
 	}

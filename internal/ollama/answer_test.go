@@ -249,7 +249,7 @@ func TestAnswer_AStateAloneNeverSaysMissing(t *testing.T) {
 
 	refused := checked(fmt.Errorf("ollama /api/show: %w", syscall.ECONNREFUSED))
 	require.Equal(t, AnswerRefused, AnswerFrom(State{}, refused))
-	for _, half := range []State{{Reachable: true}, {Reachable: true, Installed: true}, {Reachable: true, Installed: true, OnThisMac: true}} {
+	for _, half := range []State{{Reachable: true}, {Reachable: true, Installed: true}, {Reachable: true, Installed: true, OnThisMac: true}, {Installed: true, OnThisMac: true}} {
 		require.Equal(t, AnswerUnknown, AnswerFrom(half, odd), "%+v", half)
 		require.Equal(t, AnswerInvalid, AnswerFrom(half, checked(odd)), "%+v", half)
 		require.Equal(t, AnswerLate, AnswerFrom(half, checked(context.DeadlineExceeded)), "%+v", half)

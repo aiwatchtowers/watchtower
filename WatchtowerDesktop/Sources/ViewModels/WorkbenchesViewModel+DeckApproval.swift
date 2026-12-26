@@ -40,6 +40,13 @@ extension WorkbenchesViewModel {
 
         func refuseUnfinished() -> StreamDeckAnswerReceiver.Refusal {
             let elsewhere = isComposing() || model.fixDrafts.values.contains(where: \.isDrafting)
+            if !elsewhere, asks.holdsComposerText(askID: ask.id) {
+                // Any other document is open in the drawer itself.
+                let place = ["spec", "plan"].contains(ask.docType)
+                    ? " in the document (Read the spec, if it is not open)" : ""
+                return refuse(.commentOpen, "a comment on the document is not finished. "
+                    + "Select a passage\(place) and press Comment to see it.")
+            }
             guard !elsewhere, let title = asks.unsentDiscussionTitle(askID: ask.id) else {
                 return refuse(.commentOpen, "a comment is not finished.")
             }

@@ -99,7 +99,7 @@ func localRig(t *testing.T) (r *savedRig, modelLock string) {
 		NewLocal: func(string, string) digest.Generator { return r.gen },
 		Logf:     t.Logf,
 	}), nil)
-	return r, filepath.Join(cfg.WorkspaceDir(), "ai-local.lock")
+	return r, filepath.Join(filepath.Dir(cfg.WorkspaceDir()), "ai-local.lock")
 }
 
 // duringTheModelWait presses the button while another call holds the local

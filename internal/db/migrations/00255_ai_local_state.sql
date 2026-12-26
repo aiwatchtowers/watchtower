@@ -15,7 +15,12 @@
 -- rows are pruned 30 days after at; waiting rows never by age, they are a work
 -- queue.
 --
--- The table holds ids and counts, never text of messages.
+-- reason and reason_at belong to waiting rows: why the last call did not run
+-- (the code of a localonly.Reason) and when that was, in UTC with milliseconds.
+-- at is the earliest wait and does not say which call was the last. '' = not
+-- noted, or the last call reached the model.
+--
+-- The table holds ids, codes and counts, never text of messages.
 --
 -- item is an id its pipeline chooses ('' = the whole tag), so there is no
 -- account column and the purge guard cannot see the table: a pipeline that puts
@@ -27,6 +32,8 @@ CREATE TABLE ai_local_state (
     item     TEXT NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0,
     at       TEXT NOT NULL,
+    reason    TEXT NOT NULL DEFAULT '',
+    reason_at TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (kind, tag, item)
 );
 

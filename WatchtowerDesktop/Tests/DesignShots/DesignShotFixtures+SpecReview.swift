@@ -298,8 +298,8 @@ enum SpecReviewShotFixtures {
             if loop, ownerItems {
                 // Nothing picked: every card shows its buttons.
             } else if loop {
-                await model.pick("ag:3", reviewerRight: true, body: "Grey, as we agreed.")
-                await model.reopen("bs:1", body: "Say what a followed thread does while muted.")
+                _ = await model.pick("ag:3", reviewerRight: true, body: "Grey, as we agreed.").value
+                _ = await model.reopen("bs:1", body: "Say what a followed thread does while muted.").value
             } else if withResult {
                 await model.mark("ag:3", .comment, body: "Grey it out as agreed; the bell is too loud.")
                 // A picked Fix without words keeps Add Comment; a check marked Checked.

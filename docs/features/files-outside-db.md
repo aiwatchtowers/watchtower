@@ -53,6 +53,10 @@
 - **`<db>.session-locks/<row>.lock`**: one empty flock file per terminal session row that a Go reopen opened, in a folder beside the database file (`watchtower.db.session-locks/`, created 0700). It carries no content: the name is the row id. The daemon's wake, the hub's (phone's) open and `workbench session resume` hold it from before they list the session host until the host holds the launch (`sessionstart.lockReopen`), so a second reopen of the same row sees the first one's run instead of launching again ([agent-bus.md](agent-bus.md)); the kernel frees it when the holder dies. The Desktop's own launches never take it.
 - **Never deleted.** The files stay, one per row ever reopened, even after the row is gone. Deleting one while another process waits on it would split the lock (the waiter locks the deleted inode, the next opener a new file) and let two reopens launch one row; that delete is the bug, never a cleanup. The folder sits under the data root, so the Time Machine exclusion covers it ([time-machine-exclusion.md](time-machine-exclusion.md)).
 
+## Local model locks (2026-12-26)
+
+- **`~/.local/share/watchtower/ai-local.lock`, `ai-local-owner.lock`**: two empty 0600 flock files in the data root, one pair for all workspaces (`internal/localonly/lock.go`). They carry no content. The first is held during a call of the local model, the second while a button waits for it ([local-only-raw-data.md](local-only-raw-data.md)); the kernel frees both when the holder dies. Never delete them: a waiter would hold the deleted inode and two calls would run at once.
+
 ## Chat reading places (2026-12-20)
 
 - **One preference value per scope**: `chat.readingPlaces.<scope>` in `UserDefaults` (`ChatReadingPlaceStore.defaultsKey(scope:)`), one JSON value that holds the records of every chat of that scope. The Mac's scope is its database path, the phone's is the hub id, so a second workspace or hub keeps its own. Each device keeps its own; nothing is synced.

@@ -26,7 +26,8 @@ struct OwnerAskAnswerBar: View {
         let answering = asks.isAnswering(ask.id)
         let actions = OwnerAskPresentation.answerActions(for: ask)
         VStack(alignment: .leading, spacing: 6) {
-            if let error = asks.answerErrors[ask.id] {
+            // A closed ask has nothing to save again (`SpecReviewUnsentComments`).
+            if let error = asks.answerErrors[ask.id], ask.isOpen || !OwnerAsksViewModel.isNotSavedMessage(error) {
                 Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
             // Why the primary button is off; a review's verdict comes with

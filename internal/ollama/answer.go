@@ -48,8 +48,8 @@ func AnswerFrom(st State, err error) Answer {
 	switch {
 	case errors.As(err, &failed):
 		answer := AnswerOf(failed)
-		if answer == AnswerRefused && st.Reachable {
-			return AnswerInvalid // it listed its models a moment ago: a break, not yet a stopped server
+		if answer == AnswerRefused && (st.Reachable || st.OnThisMac) {
+			return AnswerInvalid // it answered a moment ago (CheckLocal then drops Reachable): a break, not yet a stopped server
 		}
 		return answer
 	case err != nil:

@@ -38,6 +38,25 @@ func (db *DB) MarkLocalWaiting(tag, item string, at time.Time) error {
 	return nil
 }
 
+// ForgetLocalReason takes reason off the waiting items of every tag that noted
+// it at until or before; they wait on. With none, the usual case, it takes no
+// write lock.
+func (db *DB) ForgetLocalReason(reason string, until time.Time) error {
+	const noted = ` WHERE kind = 'waiting' AND reason = ? AND reason_at <= ?`
+	at := until.UTC().Format(localReasonTime)
+	var found bool
+	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM ai_local_state`+noted+`)`, reason, at).Scan(&found); err != nil {
+		return fmt.Errorf("looking for work waiting because of %s: %w", reason, err)
+	}
+	if !found {
+		return nil
+	}
+	if _, err := db.Exec(`UPDATE ai_local_state SET reason = ''`+noted, reason, at); err != nil {
+		return fmt.Errorf("forgetting that work waits because of %s: %w", reason, err)
+	}
+	return nil
+}
+
 // LocalWaiting returns the tag's waiting items, the longest waiting first.
 func (db *DB) LocalWaiting(tag string) ([]LocalStateRow, error) {
 	rows, err := db.Query(`SELECT tag, item, at FROM ai_local_state
@@ -66,22 +85,46 @@ type LocalWaitingTag struct {
 	// Rows is mostly 1: a whole tag waits in one row, whatever its backlog.
 	Rows  int
 	Since time.Time // the earliest
+	// Reason is the last one noted (NoteLocalWait) and ReasonAt its time, zero
+	// when none was.
+	Reason   string
+	ReasonAt time.Time
+}
+
+const localReasonTime = "2006-01-02T15:04:05.000Z" // fixed-width UTC too
+
+// NoteLocalWait records why the last call for a waiting item did not run, as
+// the code of a localonly.Reason; "" when it reached the model. An item that
+// does not wait is left alone.
+func (db *DB) NoteLocalWait(tag, item, reason string, at time.Time) error {
+	if _, err := db.Exec(`UPDATE ai_local_state SET reason = ?, reason_at = ?
+		WHERE kind = 'waiting' AND tag = ? AND item = ?`, reason, at.UTC().Format(localReasonTime), tag, item); err != nil {
+		return fmt.Errorf("noting why %s %q waits for the local model: %w", tag, item, err)
+	}
+	return nil
 }
 
 // LocalWaitingByTag returns the tags that wait for the local model. A tag
 // leaves only when its work succeeds, so one that no longer runs stays.
 func (db *DB) LocalWaitingByTag() (map[string]LocalWaitingTag, error) {
-	rows, err := db.Query(`SELECT tag, COUNT(*), MIN(at) FROM ai_local_state WHERE kind = 'waiting' GROUP BY tag`)
+	rows, err := db.Query(`SELECT tag, COUNT(*), MIN(at), MAX(reason_at),
+		(SELECT reason FROM ai_local_state WHERE kind = 'waiting' AND tag = w.tag ORDER BY reason_at DESC LIMIT 1)
+		FROM ai_local_state w WHERE kind = 'waiting' GROUP BY tag`)
 	if err != nil {
 		return nil, fmt.Errorf("counting work waiting for the local model: %w", err)
 	}
 	defer rows.Close()
 	out := map[string]LocalWaitingTag{}
 	for rows.Next() {
-		var tag, at string
+		var tag, at, reasonAt string
 		var w LocalWaitingTag
-		if err := rows.Scan(&tag, &w.Rows, &at); err != nil {
+		if err := rows.Scan(&tag, &w.Rows, &at, &reasonAt, &w.Reason); err != nil {
 			return nil, fmt.Errorf("counting work waiting for the local model: %w", err)
+		}
+		if reasonAt != "" {
+			if w.ReasonAt, err = time.Parse(time.RFC3339, reasonAt); err != nil {
+				return nil, fmt.Errorf("reading when %s last waited: %w", tag, err)
+			}
 		}
 		if w.Since, err = time.Parse(time.RFC3339, at); err != nil {
 			return nil, fmt.Errorf("reading the waiting time of %s: %w", tag, err)

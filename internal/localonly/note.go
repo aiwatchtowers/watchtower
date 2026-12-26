@@ -3,6 +3,7 @@ package localonly
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"watchtower/internal/aiconsent"
@@ -31,12 +32,17 @@ func WithBackgroundWait(ctx context.Context) context.Context {
 //
 // err may join the errors of a whole run: with one wait among them, work waits.
 func NoteCall(ctx context.Context, d *db.DB, logf func(format string, args ...any), tag string, err error) {
+	if answerErr := NoteAnswer(d); answerErr != nil {
+		logf("local-only: %v", answerErr)
+	}
 	var wait *Waiting
 	var noteErr error
 	switch {
 	case errors.As(err, &wait):
 		if waitsInBackground(ctx) {
-			noteErr = d.MarkLocalWaiting(tag, "", time.Now())
+			if noteErr = d.MarkLocalWaiting(tag, "", time.Now()); noteErr == nil {
+				noteErr = NoteReason(d, tag, "", err)
+			}
 		}
 	case err == nil || IsItemError(err):
 		noteErr = clearWaiting(d, tag)
@@ -44,6 +50,40 @@ func NoteCall(ctx context.Context, d *db.DB, logf func(format string, args ...an
 	if noteErr != nil {
 		logf("local-only: %v", noteErr)
 	}
+}
+
+// answeredAt is when the local model last answered this process, in Unix
+// nanoseconds; 0 when it never did. The guard has no database to note it in,
+// and a pipeline does not know which model answered it.
+var answeredAt atomic.Int64
+
+// NoteAnswer takes ModelNotLoaded off all waiting work, whatever its kind, that
+// met it before the local model last answered this process: the model loads. It
+// writes only when there is such work.
+func NoteAnswer(d *db.DB) error {
+	at := answeredAt.Load()
+	if at == 0 {
+		return nil
+	}
+	return d.ForgetLocalReason(string(ModelNotLoaded), time.Unix(0, at))
+}
+
+// NoteReason keeps with a waiting item how its last call ended: the wait's
+// reason, or none when the call reached the model and the item waits on. Any
+// other error says nothing about the local model. The code alone is written,
+// never the cause. It does what NoteAnswer does too.
+func NoteReason(d *db.DB, tag, item string, err error) error {
+	if err := NoteAnswer(d); err != nil {
+		return err
+	}
+	var wait *Waiting
+	if errors.As(err, &wait) {
+		return d.NoteLocalWait(tag, item, string(wait.Reason), time.Now())
+	}
+	if IsItemError(err) {
+		return d.NoteLocalWait(tag, item, "", time.Now())
+	}
+	return nil
 }
 
 // AsWait returns the wait err comes down to, nil when it holds none or another
