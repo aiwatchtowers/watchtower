@@ -114,10 +114,13 @@ final class WatchmanStartTests: XCTestCase {
             WatchmanStartOutcome(row(
                 .failed, reason: .conflict, message: "The goal changed",
                 result: ["session_id": .integer(12), "code": .string("stale")])),
-            .handOverRefused(session: 12, reason: "The goal changed", code: "stale"))
+            .handOverRefused(session: 12, reason: "The goal changed", code: "stale", cause: .conflict))
         XCTAssertEqual(
             WatchmanStartOutcome(row(.failed, reason: .writeFailed, result: session)),
-            .handOverRefused(session: 12, reason: "Your tower could not save this", code: nil))
+            .handOverRefused(session: 12, reason: "Your tower could not save this", code: nil, cause: .writeFailed))
+        XCTAssertEqual(
+            WatchmanStartOutcome(row(.failed, reason: .notFound, message: "The target is gone", result: session)),
+            .handOverRefused(session: 12, reason: "The target is gone", code: nil, cause: .notFound))
         // failed, outcome_unknown
         XCTAssertEqual(
             WatchmanStartOutcome(row(.failed, reason: .outcomeUnknown, result: session)), .restarted(session: 12))
@@ -129,11 +132,24 @@ final class WatchmanStartTests: XCTestCase {
     }
 
     /// `not_permitted` is newer than this build's reasons: it reads as none, and the session still runs.
-    func testARefusalWithAnUnknownReasonKeepsTheHubsSentence() {
+    func testARefusalWithAnUnknownReasonKeepsTheHubsSentence() async throws {
+        let (store, outbox) = try await outbox(replicaPath())
+        let id = try await outbox.enqueue(
+            kind: .watchmanStart, entityRecordName: "workbench_target-34", params: params.wireParams())
+        let sent = try queued(store, id)
+        var echo = sent.action
+        echo.actionSeq = sent.actionSeq
+        echo.status = .failed
+        echo.reason = .conflict
+        echo.errorMessage = "This phone may not hand over"
+        echo.result = ["session_id": .integer(12)]
+        let wire = try XCTUnwrap(String(data: RelayCoder.makeEncoder().encode(echo), encoding: .utf8))
+            .replacingOccurrences(of: #""conflict""#, with: #""not_permitted""#)
+        XCTAssertTrue(wire.contains("not_permitted"))
+        try await outbox.applyEcho(try RelayCoder.makeDecoder().decode(ActionRequestPayload.self, from: Data(wire.utf8)))
         XCTAssertEqual(
-            WatchmanStartOutcome(row(
-                .failed, message: "This phone may not hand over", result: ["session_id": .integer(12)])),
-            .handOverRefused(session: 12, reason: "This phone may not hand over", code: nil))
+            WatchmanStartOutcome(try queued(store, id)),
+            .handOverRefused(session: 12, reason: "This phone may not hand over", code: nil, cause: nil))
     }
 
     func testAPendingRowWaitsUntilItHasASession() {
@@ -160,6 +176,11 @@ final class WatchmanStartTests: XCTestCase {
         XCTAssertEqual(
             WatchmanStartOutcome(row(.failed, delivery: .undelivered, answered: true)), .restartedDuringLaunch)
         XCTAssertEqual(WatchmanStartOutcome(row(.failed, delivery: .undelivered)), .notStarted)
+        // A legacy row says so by its message only.
+        let silent = ActionOutbox.silentPendingMessage
+        XCTAssertEqual(
+            WatchmanStartOutcome(row(.failed, message: silent, echo: .received, delivery: nil)), .restartedDuringLaunch)
+        XCTAssertEqual(WatchmanStartOutcome(row(.failed, message: silent, delivery: nil)), .notStarted)
     }
 
     /// An applied answer without a session, which no hub sends, is never read as one.
@@ -172,10 +193,12 @@ final class WatchmanStartTests: XCTestCase {
 
     // MARK: - The outbox, over a restart of the app
 
-    private func outbox(_ path: String) async throws -> (ReplicaStore, ActionOutbox) {
+    private func outbox(
+        _ path: String, hub: InMemoryCloudTransport = InMemoryCloudTransport()
+    ) async throws -> (ReplicaStore, ActionOutbox) {
         let keys = try TestE2E.phoneStore()
         let store = try ReplicaStore(path: path, opener: TestE2E.opener(store: keys))
-        let secure = TestE2E.phoneTransport(try TestE2E.phone(store: keys), inner: InMemoryCloudTransport())
+        let secure = TestE2E.phoneTransport(try TestE2E.phone(store: keys), inner: hub)
         let outbox = ActionOutbox(transport: secure, store: store, deviceID: TestE2E.deviceID.uuidString)
         try await outbox.enableOrderedActions()
         await outbox.setHubID(TestE2E.hubID.uuidString)
@@ -209,6 +232,7 @@ final class WatchmanStartTests: XCTestCase {
             echo.status = .held
             echo.result = ["session_id": .integer(12)]
             try await outbox.applyEcho(echo)
+            try store.reader.close()
         }
         do {
             let (store, outbox) = try await outbox(path)
@@ -218,6 +242,7 @@ final class WatchmanStartTests: XCTestCase {
             echo.errorMessage = "The goal changed"
             echo.result = ["session_id": .integer(12), "code": .string("stale")]
             try await outbox.applyEcho(echo)
+            try store.reader.close()
         }
         let (store, _) = try await outbox(path)
         let kept = try queued(store, id)
@@ -226,7 +251,33 @@ final class WatchmanStartTests: XCTestCase {
         XCTAssertEqual(kept.reason, .conflict)
         XCTAssertEqual(kept.result, echo.result)
         XCTAssertEqual(
-            WatchmanStartOutcome(kept), .handOverRefused(session: 12, reason: "The goal changed", code: "stale"))
+            WatchmanStartOutcome(kept),
+            .handOverRefused(session: 12, reason: "The goal changed", code: "stale", cause: .conflict))
+    }
+
+    /// The tower answered and nothing more came for a day: the sweep lists the row, and the session may run.
+    func testAStartSweptAfterAnAnswerMayRun() async throws {
+        let answers: [(ActionStatus, [String: JSONValue]?, WatchmanStartOutcome)] = [
+            (.held, ["session_id": .integer(12)], .restarted(session: 12)), (.received, nil, .restartedDuringLaunch)
+        ]
+        for (status, result, outcome) in answers {
+            let hub = InMemoryCloudTransport()
+            let (store, outbox) = try await outbox(replicaPath(), hub: hub)
+            let id = try await outbox.enqueue(
+                kind: .watchmanStart, entityRecordName: "workbench_target-34", params: params.wireParams())
+            let row = try queued(store, id)
+            var echo = row.action
+            echo.actionSeq = row.actionSeq
+            echo.status = status
+            echo.result = result
+            _ = try await outbox.flush()
+            let seq = try XCTUnwrap(row.actionSeq)
+            try await TestE2E.hubTransport(inner: hub).save([CloudRecordFactory.orderedRecord(
+                for: echo, actionSeq: seq, deviceID: TestE2E.deviceID, modifiedAt: Date())])
+            let swept = try await outbox.sweepSilentPending(olderThan: .seconds(-1))
+            XCTAssertEqual(swept, [id])
+            XCTAssertEqual(WatchmanStartOutcome(try queued(store, id)), outcome)
+        }
     }
 
     /// The final answer came and `held` never did: it names the session itself.
@@ -333,6 +384,65 @@ final class WatchmanStartTests: XCTestCase {
         typed.apply(WatchmanStartDraft(goal: "Drafted", criteria: ["A"]))
         XCTAssertEqual(typed.draft, .filled)
         XCTAssertNil(try XCTUnwrap(typed.startParams(workbenchID: 3, brief: "B", uploadIDs: [])).draftedFrom)
+    }
+
+    /// A stored goal the typed text would replace is shown, whole, before Start can replace it.
+    @MainActor
+    func testAStoredGoalUnderTypedTextIsShown() throws {
+        let stored = WatchmanStartDraft(goal: "Stored", criteria: ["A", "B"], revision: 3, stored: true)
+        let goal = form(text: "Export the settings", target: 34)
+        goal.goal = "Mine"
+        goal.apply(stored)
+        XCTAssertEqual(goal.goal, "Mine")
+        XCTAssertEqual(goal.criteria.map(\.text), ["A", "B"])
+        XCTAssertEqual(goal.savedElsewhere?.goal, "Stored")
+        XCTAssertEqual(goal.savedElsewhere?.criteria, ["A", "B"])
+
+        // The start was refused as stale; the next answer has the goal stored meanwhile.
+        goal.apply(WatchmanStartDraft(goal: "Newer", criteria: ["C"], revision: 4, stored: true))
+        XCTAssertEqual(goal.goal, "Mine")
+        XCTAssertEqual(goal.savedElsewhere?.goal, "Newer")
+        XCTAssertEqual(goal.savedElsewhere?.criteria, ["C"])
+        XCTAssertEqual(goal.startParams(workbenchID: 3, brief: nil, uploadIDs: [])?.revision, 4)
+        goal.apply(WatchmanStartDraft(goal: "Drafted", criteria: ["D"], revision: 0))
+        XCTAssertNil(goal.savedElsewhere, "nothing is stored any more")
+
+        let criteria = form(text: "Export the settings", target: 34)
+        criteria.criteria = [.init(text: "Mine")]
+        criteria.apply(stored)
+        XCTAssertEqual(criteria.goal, "Stored")
+        XCTAssertEqual(criteria.criteria.map(\.text), ["Mine"])
+        XCTAssertEqual(criteria.savedElsewhere?.goal, "Stored")
+        XCTAssertEqual(criteria.savedElsewhere?.criteria, ["A", "B"])
+
+        let untouched = form(text: "Export the settings", target: 34)
+        untouched.apply(stored)
+        XCTAssertNil(untouched.savedElsewhere)
+    }
+
+    /// What was kept with the request comes back as the owner's own text; the revision comes from a new answer.
+    @MainActor
+    func testKeptParamsRefillTheForm() throws {
+        let form = form(merge: false, unset: [.design, .plan], text: "Settings can be exported", target: 34)
+        form.refill(from: params)
+        let again = try XCTUnwrap(form.startParams(workbenchID: 3, brief: params.brief, uploadIDs: params.uploadIDs))
+        var expected = params
+        expected.revision = 0
+        XCTAssertEqual(again, expected)
+
+        form.apply(WatchmanStartDraft(goal: "Stored", criteria: ["A"], revision: 6, stored: true))
+        expected.revision = 6
+        XCTAssertEqual(form.startParams(workbenchID: 3, brief: params.brief, uploadIDs: params.uploadIDs), expected)
+        XCTAssertEqual(form.savedElsewhere?.goal, "Stored")
+
+        // The project has stored its choices since, and the form is for another target.
+        let other = self.form(target: 35)
+        other.refill(from: params)
+        let sent = try XCTUnwrap(other.startParams(workbenchID: 3, brief: nil, uploadIDs: []))
+        XCTAssertNil(sent.autoMerge)
+        XCTAssertNil(sent.reviews)
+        XCTAssertNil(sent.draftedFrom)
+        XCTAssertNil(sent.draftedCriteria)
     }
 
     @MainActor

@@ -126,7 +126,7 @@ public final class WatchmanGoalForm: Identifiable {
     /// The form of a session that is not started yet (`watchman_start`): it asks for what the project has not stored.
     /// `targetID`: the board target it is opened for, 0 for a new task; only a target's draft is "drafted from" one.
     /// The revision is the draft's (`apply`), 0 until then.
-    public init(setup: WatchmanSetup, targetText: String?, targetID: Int64 = 0) {
+    public init(setup: WatchmanSetup, targetText: String?, targetID: Int64) {
         purpose = .handOver
         self.targetID = targetID
         revision = 0
@@ -341,16 +341,40 @@ public final class WatchmanGoalForm: Identifiable {
     }
 
     /// Takes the start form's draft: its revision always, its text into the fields the owner left alone. A stored goal
-    /// is not marked as drafted, and a reached one leaves both fields empty.
+    /// is not marked as drafted, and a reached one leaves both fields empty. A stored goal that what is typed would
+    /// replace is `savedElsewhere`, whole. The caller matches the action's id: an answer to an older request must not
+    /// come here, its revision would replace the newer one.
     public func apply(_ answer: WatchmanStartDraft) {
         guard !isSending else { return }
         revision = answer.revision
         draft = answer.stored || answer.reached ? .none : .filled
+        savedElsewhere = nil
         if answer.reached {
             fillUntyped(goal: "", criteria: [], from: 0)
         } else {
             fillUntyped(goal: answer.goal, criteria: answer.criteria, from: answer.stored ? 0 : targetID)
+            if answer.stored {
+                // What is stored is what typed text is compared with from now on, as `take` does.
+                (filledGoal, filledCriteria) = (answer.goal, answer.criteria)
+                if isTyped { savedElsewhere = (filledGoal, filledCriteria) }
+            }
         }
+    }
+
+    /// Puts back what a kept `watchman_start` carried, on a form just made for its project: the text counts as typed,
+    /// and the choices fill what is still asked. Its revision is not trusted: the form's own, or the next answer's
+    /// (`apply`), goes. What it drafted from holds only for the same target.
+    public func refill(from kept: WatchmanStartParams) {
+        guard !isSending else { return }
+        let stored = revision > 0 && !filledCriteria.isEmpty
+        if !stored { (filledGoal, filledCriteria) = ("", []) }
+        goal = kept.goal
+        criteria = kept.criteria.map { Criterion(text: $0) }
+        draftedFrom = targetID > 0 && kept.draftedFrom == targetID ? targetID : nil
+        draftedCriteria = draftedFrom == nil ? [] : Set((kept.draftedCriteria ?? []).map(Self.trimmed))
+        if asksMerging { mergePick = kept.autoMerge.flatMap(WatchmanAutoMerge.init(rawValue:)) }
+        reviewPicked = (kept.reviews?.byDoc ?? [:]).filter { reviewRows.contains($0.key) }
+        savedElsewhere = stored && isTyped ? (filledGoal, filledCriteria) : nil
     }
 
     private func fillUntyped(goal drafted: String, criteria draftedCriteria: [String], from target: Int64) {

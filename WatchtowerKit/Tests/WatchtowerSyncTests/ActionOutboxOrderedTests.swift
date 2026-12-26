@@ -61,11 +61,11 @@ final class ActionOutboxOrderedTests: XCTestCase {
     /// Inserts the next ordered row straight into the replica (no flush), sealed as the outbox seals it.
     @discardableResult
     private func insert(
-        _ phone: Phone, params: [String: JSONValue] = [:], createdAt: Date? = nil
+        _ phone: Phone, kind: ActionKind = .targetDone, params: [String: JSONValue] = [:], createdAt: Date? = nil
     ) async throws -> (id: String, seq: UInt64) {
         let seq = try phone.store.nextActionSeq()
         let action = ActionRequestPayload(
-            id: UUID().uuidString, kind: .targetDone, entityID: "42", params: params, createdAt: createdAt ?? base,
+            id: UUID().uuidString, kind: kind, entityID: "42", params: params, createdAt: createdAt ?? base,
             deviceID: device, hubID: hubID)
         let sealed = try await phone.secure.seal(try CloudRecordFactory.orderedRecord(
             for: action, actionSeq: seq, deviceID: TestE2E.deviceID, modifiedAt: action.createdAt))
@@ -491,6 +491,9 @@ final class ActionOutboxOrderedTests: XCTestCase {
         try await phone.outbox.applyEcho(echo(one.id, seq: 1, status: .held))
         try await phone.outbox.applyEcho(echo(one.id, seq: 1, status: .received))
         XCTAssertEqual(try pending(phone, one.id)?.result, ["session_id": .integer(12)], "the id is not forgotten")
+        held.result = ["session_id": .integer(14)]
+        try await phone.outbox.applyEcho(held)
+        XCTAssertEqual(try pending(phone, one.id)?.result, ["session_id": .integer(14)], "the last one wins")
 
         try await phone.outbox.applyEcho(echo(two.id, seq: 2, status: .held))
         XCTAssertNil(try XCTUnwrap(pending(phone, two.id)).result)
@@ -502,6 +505,10 @@ final class ActionOutboxOrderedTests: XCTestCase {
         let one = try await insert(phone)
         let two = try await insert(phone)
         _ = try await phone.outbox.flush()
+        var first = echo(one.id, seq: 1, status: .held)
+        first.result = ["session_id": .integer(12)]
+        try await phone.outbox.applyEcho(first)
+        XCTAssertEqual(try pending(phone, one.id)?.result, first.result, "a held result is stored while the row waits")
         var failed = echo(one.id, seq: 1, status: .failed, reason: .conflict, message: "The goal changed")
         failed.result = ["session_id": .integer(12), "code": .string("stale")]
         try await phone.outbox.applyEcho(failed)
@@ -1190,7 +1197,122 @@ final class ActionOutboxOrderedTests: XCTestCase {
         XCTAssertEqual(try row(phone, two.id)?.delivery, .sent)
     }
 
+    /// One `kind` action a day after the hub answered it with `answer` and nothing more, swept.
+    private func sweptAfterAnswer(
+        _ kind: ActionKind, _ status: ActionStatus, result: [String: JSONValue]? = nil
+    ) async throws -> (phone: Phone, id: String, swept: [String]) {
+        let phone = try await makePhone()
+        let one = try await insert(phone, kind: kind)
+        _ = try await phone.outbox.flush()
+        var answer = echo(one.id, seq: 1, status: status)
+        answer.result = result
+        try await hubWrites(phone, answer)
+        phone.advance(by: day + 1)
+        let swept = try await phone.outbox.sweepSilentPending()
+        let record = try await current(phone, try wire(phone, 1))
+        XCTAssertNotNil(record, "the hub's echo stays")
+        return (phone, one.id, swept)
+    }
+
+    /// #3675: a start the hub answered and never finished is listed after 24 h, with the session it named. Any other
+    /// kind waits for its final echo.
+    func testAnAnsweredWatchmanStartWithoutAFinalEchoIsListedAfter24Hours() async throws {
+        for (status, result) in [(ActionStatus.held, ["session_id": JSONValue.integer(12)]), (.received, nil)] {
+            let start = try await sweptAfterAnswer(.watchmanStart, status, result: result)
+            XCTAssertEqual(start.swept, [start.id])
+            let listed = try XCTUnwrap(pending(start.phone, start.id))
+            XCTAssertEqual(listed.delivery, .undelivered)
+            XCTAssertEqual(listed.undeliveredReason, .noAnswer)
+            XCTAssertEqual(listed.result, result)
+            XCTAssertTrue(listed.hubAnswered)
+            let again = try await start.phone.outbox.sweepSilentPending()
+            XCTAssertTrue(again.isEmpty, "listed once")
+
+            let other = try await sweptAfterAnswer(.sessionStart, status, result: result)
+            XCTAssertTrue(other.swept.isEmpty)
+            XCTAssertEqual(try pending(other.phone, other.id)?.state, .pending)
+            XCTAssertEqual(try pending(other.phone, other.id)?.delivery, .sent)
+        }
+    }
+
+    /// The final echo wins over the listing: `applied` takes the row away, `failed` gives it the hub's answer.
+    func testALateFinalEchoWinsOverAListedWatchmanStart() async throws {
+        let applied = try await sweptAfterAnswer(.watchmanStart, .held, result: ["session_id": .integer(12)])
+        try await applied.phone.outbox.applyEcho(echo(applied.id, seq: 1, status: .applied))
+        XCTAssertNil(try pending(applied.phone, applied.id))
+
+        let failed = try await sweptAfterAnswer(.watchmanStart, .held, result: ["session_id": .integer(12)])
+        var final = echo(failed.id, seq: 1, status: .failed, reason: .conflict, message: "The goal changed")
+        final.result = ["session_id": .integer(12), "code": .string("stale")]
+        try await failed.phone.outbox.applyEcho(final)
+        let row = try XCTUnwrap(pending(failed.phone, failed.id))
+        XCTAssertEqual(row.delivery, .settled)
+        XCTAssertNil(row.undeliveredReason)
+        XCTAssertEqual(row.errorMessage, "The goal changed")
+        XCTAssertEqual(row.result, final.result)
+    }
+
+    /// A start nobody answered whose delete is refused may still be read by the hub: it waits for the next sweep.
+    func testAnUnansweredWatchmanStartIsNotListedOnARefusedDelete() async throws {
+        let phone = try await makePhone()
+        let one = try await insert(phone, kind: .watchmanStart)
+        _ = try await phone.outbox.flush()
+        phone.advance(by: day + 1)
+        await phone.inner.refuseNext(.transient(code: "busy"), count: 1)
+
+        let refused = try await phone.outbox.sweepSilentPending()
+
+        XCTAssertTrue(refused.isEmpty)
+        XCTAssertEqual(try pending(phone, one.id)?.delivery, .sent)
+        let next = try await phone.outbox.sweepSilentPending()
+        XCTAssertEqual(next, [one.id])
+    }
+
     // MARK: - Retry and Dismiss
+
+    /// #3675: Retry never starts a second session: refused once the hub answered the start or may have run it.
+    func testRetryOfAWatchmanStartIsRefusedOnceTheHubHadIt() async throws {
+        func assertRefused(_ phone: Phone, _ id: String, line: UInt = #line) async throws {
+            do {
+                _ = try await phone.outbox.retry(id: id)
+                XCTFail("a session may run", line: line)
+            } catch ActionOutboxError.notRetryable {
+                // expected
+            }
+            XCTAssertEqual(try phone.store.pendingActions().map(\.id), [id], "nothing queued", line: line)
+        }
+        let answers: [(ActionStatus, ActionReason?, [String: JSONValue]?)] = [
+            (.held, nil, ["session_id": .integer(12)]), (.received, nil, nil),
+            (.failed, .conflict, ["session_id": .integer(12)]), (.failed, .outcomeUnknown, nil)
+        ]
+        for (status, reason, result) in answers {
+            let phone = try await makePhone()
+            let one = try await insert(phone, kind: .watchmanStart)
+            _ = try await phone.outbox.flush()
+            phone.advance(by: day + 1)
+            _ = try await phone.outbox.sweepSilentPending()
+            XCTAssertEqual(try pending(phone, one.id)?.delivery, .undelivered)
+            var late = echo(one.id, seq: 1, status: status, reason: reason)
+            late.result = result
+            try await phone.outbox.applyEcho(late)
+            try await assertRefused(phone, one.id)
+        }
+    }
+
+    func testRetryOfAWatchmanStartNobodyAnsweredQueuesItAgain() async throws {
+        let phone = try await makePhone()
+        let one = try await insert(phone, kind: .watchmanStart, params: ["goal": .string("G")])
+        _ = try await phone.outbox.flush()
+        phone.advance(by: day + 1)
+        _ = try await phone.outbox.sweepSilentPending()
+
+        let retried = try await phone.outbox.retry(id: one.id)
+
+        XCTAssertNil(try pending(phone, one.id))
+        let fresh = try XCTUnwrap(pending(phone, try XCTUnwrap(retried)))
+        XCTAssertEqual(fresh.action.kind, .watchmanStart)
+        XCTAssertEqual(fresh.action.params, ["goal": .string("G")])
+    }
 
     func testRetryGoesToTheEndOfTheQueue() async throws {
         let phone = try await makePhone()

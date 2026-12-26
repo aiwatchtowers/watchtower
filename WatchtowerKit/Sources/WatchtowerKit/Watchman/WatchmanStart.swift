@@ -133,8 +133,9 @@ public enum WatchmanStartOutcome: Equatable, Sendable {
     /// Watchman has the session. `warning` is what the tower added.
     case handedOver(session: Int64, target: Int64, warning: String?)
     /// The session runs without Watchman. `reason` is the tower's sentence; `code` names a conflict (`stale`,
-    /// `taken_back`, `merge_unset`, …), nil for any other refusal.
-    case handOverRefused(session: Int64, reason: String, code: String?)
+    /// `taken_back`, `merge_unset`, …), nil for any other refusal, which `cause` tells apart (`.notFound`,
+    /// `.writeFailed`, …; nil for one this build does not know).
+    case handOverRefused(session: Int64, reason: String, code: String?, cause: ActionReason?)
     /// The tower stopped, or never finished answering, after the launch: the hand-over may or may not have happened.
     case restarted(session: Int64)
     /// The same, before the tower named the session: one may run.
@@ -155,7 +156,8 @@ public enum WatchmanStartOutcome: Equatable, Sendable {
         case .failed:
             self = session.map {
                 .handOverRefused(
-                    session: $0, reason: row.failureText(fallback: WatchmanText.notDone), code: Self.text(row.result?["code"]))
+                    session: $0, reason: row.failureText(fallback: WatchmanText.notDone),
+                    code: Self.text(row.result?["code"]), cause: row.reason)
             } ?? .notStarted
         }
     }

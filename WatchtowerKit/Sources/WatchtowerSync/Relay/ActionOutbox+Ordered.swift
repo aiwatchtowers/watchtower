@@ -423,12 +423,17 @@ extension ActionOutbox {
     /// A new action with the failed row's kind, entity and params at the end of the queue (new id, now, next seq,
     /// current epoch), then the old row's Dismiss. Only a failed row (settled, Not delivered, or a legacy failed
     /// row) can be retried. A locked keychain throws before anything changes. nil: a Retry of this row is already
-    /// running (pressed on another screen), so this one does nothing.
+    /// running (pressed on another screen), so this one does nothing. A `watchman_start` whose session may run is refused
+    /// (#3675): a Retry would start a second one.
     public func retry(id: String) async throws -> String? {
         guard retrying.insert(id).inserted else { return nil }
         defer { retrying.remove(id) }
         await retryClaimedHook?()
         guard let old = try store.pendingActions().first(where: { $0.id == id }), old.state == .failed else {
+            throw ActionOutboxError.notRetryable
+        }
+        if old.action.kind == .watchmanStart,
+           old.hubAnswered || old.result?["session_id"] != nil || old.reason == .outcomeUnknown {
             throw ActionOutboxError.notRetryable
         }
         let newID = try await enqueue(
@@ -694,15 +699,24 @@ extension ActionOutbox {
     /// listed as Not delivered with `reason` (the 24 h sweep's `no_answer`). A never-written row is listed at once; a
     /// written one first has its own record deleted under the version it wrote, so a later Retry cannot apply the
     /// action twice. An echo met on the way is applied instead (not listed); a refusal leaves the row for the next
-    /// sweep or event.
+    /// sweep or event. One exception, in the 24 h sweep only: a `watchman_start` the hub answered without a final echo is
+    /// listed too, its record left alone (#3675): its session may run, and the owner has to be told.
     func withdrawUnanswered(before cutoff: Date, reason: UndeliveredReason = .noAnswer) async throws -> [String] {
         var listed: [String] = []
         for row in try store.outboxRows([.queued, .sent]) where (row.sentAt ?? row.createdAt) < cutoff {
-            guard try await withdraw(row) else { continue }
+            let withdrawn = try await withdraw(row)
+            guard try withdrawn || (reason == .noAnswer && isAnsweredWatchmanStart(row.actionID)) else { continue }
             try store.markUndelivered(actionIDs: [row.actionID], reason: reason, message: Self.message(for: reason))
             listed.append(row.actionID)
         }
         return listed
+    }
+
+    /// The row as it is now, after what the withdrawal met: a start still without a final echo that the hub has.
+    private func isAnsweredWatchmanStart(_ id: String) throws -> Bool {
+        try store.pendingActions().contains {
+            $0.id == id && $0.action.kind == .watchmanStart && $0.state == .pending && $0.hubAnswered
+        }
     }
 
     /// Relay client Phase 5: the relay refused this phone (a lapse with no other route, its Mac gone from its
