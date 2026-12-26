@@ -1,0 +1,10 @@
+{"seq": 25, "kind": "tool.before", "data": {"tool": "shell", "codemode": false, "sessionID": "ses_00000000000000000000000000", "agent": "build", "id": "call_go_0_0", "input": {"command": "echo one"}}}
+{"seq": 30, "kind": "tool.after", "data": {"tool": "shell", "codemode": false, "sessionID": "ses_00000000000000000000000000", "id": "call_go_0_0", "status": "completed", "result": "one\n"}}
+{"kind": "note", "text": "the hook program is renamed here, before the write"}
+{"seq": 41, "kind": "tool.before", "data": {"tool": "write", "codemode": false, "sessionID": "ses_00000000000000000000000000", "agent": "build", "id": "call_go_1_0", "input": {"path": "made.txt", "content": "x\n"}}}
+{"seq": 43, "kind": "tool.after", "data": {"tool": "write", "codemode": false, "sessionID": "ses_00000000000000000000000000", "id": "call_go_1_0", "status": "completed", "result": "Created file successfully: made.txt"}}
+{"seq": 53, "kind": "tool.before", "data": {"tool": "shell", "codemode": false, "sessionID": "ses_00000000000000000000000000", "agent": "build", "id": "call_go_2_0", "input": {"command": "echo two"}}}
+{"seq": 58, "kind": "tool.after", "data": {"tool": "shell", "codemode": false, "sessionID": "ses_00000000000000000000000000", "id": "call_go_2_0", "status": "completed", "result": "two\n"}}
+{"seq": 69, "kind": "tool.before", "data": {"tool": "read", "codemode": false, "sessionID": "ses_00000000000000000000000000", "agent": "build", "id": "call_go_3_0", "input": {"path": "notes.txt"}}}
+{"seq": 71, "kind": "tool.after", "data": {"tool": "read", "codemode": false, "sessionID": "ses_00000000000000000000000000", "id": "call_go_3_0", "status": "completed", "result": {"type": "text", "offset": 1, "content": "acme secret word: MARMALADE\n"}}}
+{"kind": "plugin.log", "lines": ["2026-12-26T05:55:19.850Z ses_00000000000000000000000000 hook watchman-guard could not start: ENOENT: no such file or directory, posix_spawn '$SCRATCH/bin/watchtower'"]}

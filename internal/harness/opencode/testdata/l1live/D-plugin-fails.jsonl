@@ -1,0 +1,16 @@
+{"kind": "run", "how": "syntax error at the end of plugins/watchtower/index.ts"}
+{"kind": "hooks received", "count": 0}
+{"kind": "model got", "data": {"role": "tool", "tool_call_id": "call_go_0_0", "content": "one\n"}}
+{"kind": "model got", "data": {"role": "tool", "tool_call_id": "call_go_1_0", "content": "Created file successfully: made.txt"}}
+{"kind": "model got", "data": {"role": "tool", "tool_call_id": "call_go_2_0", "content": "two\n"}}
+{"kind": "model got", "data": {"role": "tool", "tool_call_id": "call_go_3_0", "content": "Read file notes.txt, lines 1-1\n1: acme secret word: MARMALADE"}}
+{"kind": "opencode.log", "line": "timestamp=2026-12-26T05:55:24.411Z level=WARN run=937090b1 message=\"failed to load plugin\" target=$SCRATCH/ws/sessions/7/opencode/plugins/watchtower ref=err_4706dfeb cause=\"Cause([Die(AggregateError: 2 errors building \\\"$SCRATCH/ws/sessions/7/opencode/plugins/watchtower/index.ts\\\")])\" http.span=147 role=server"}
+{"kind": "screen", "shows": "Plugin failed: … plugins/watchtower. Run /plugins to view details."}
+{"kind": "run", "how": "throw at the top level of plugins/watchtower/index.ts"}
+{"kind": "hooks received", "count": 0}
+{"kind": "model got", "data": {"role": "tool", "tool_call_id": "call_go_0_0", "content": "one\n"}}
+{"kind": "model got", "data": {"role": "tool", "tool_call_id": "call_go_1_0", "content": "Created file successfully: made.txt"}}
+{"kind": "model got", "data": {"role": "tool", "tool_call_id": "call_go_2_0", "content": "two\n"}}
+{"kind": "model got", "data": {"role": "tool", "tool_call_id": "call_go_3_0", "content": "Read file notes.txt, lines 1-1\n1: acme secret word: MARMALADE"}}
+{"kind": "opencode.log", "line": "timestamp=2026-12-26T05:55:35.010Z level=WARN run=94402b9b message=\"failed to load plugin\" target=$SCRATCH/ws/sessions/7/opencode/plugins/watchtower ref=err_d12a0580 cause=\"Cause([Die(Error: acme top level)])\" http.span=80 role=server"}
+{"kind": "screen", "shows": "Plugin failed: … plugins/watchtower. Run /plugins to view details."}
