@@ -27,7 +27,7 @@ final class NewShellPlaceTests: XCTestCase {
     private func beside(_ path: String, folderID: Int64?) -> NewSessionFolder.Context {
         .shortcut(currentSession: TerminalSession(
             id: 7, projectID: 1, kind: .claude, title: "agent", titleSource: .auto, targetID: nil, folderPath: path,
-            claudeSessionID: "uuid-7", createdAt: "2026-12-26T00:00:00Z", lastActiveAt: "2026-12-26T00:00:00Z", workbenchFolderID: folderID
+            agentSessionID: "uuid-7", createdAt: "2026-12-26T00:00:00Z", lastActiveAt: "2026-12-26T00:00:00Z", workbenchFolderID: folderID
         ), selectedRoot: nil)
     }
 

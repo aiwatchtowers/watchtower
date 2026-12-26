@@ -29,7 +29,7 @@ func codexRolloutFile(t *testing.T, content []byte) Conversation {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "rollout-x.jsonl")
 	require.NoError(t, os.WriteFile(path, content, 0o600))
-	return Conversation{AgentSessionID: "A", Path: path, Codex: true}
+	return Conversation{AgentSessionID: "A", Path: path, Harness: codexID}
 }
 
 func TestFeed01_CompressedRolloutReadLeavesFileUntouched(t *testing.T) {
@@ -214,4 +214,11 @@ func TestParseCodex_QueuedOwnerLine(t *testing.T) {
 	require.Len(t, feed.Entries, 3)
 	assert.Equal(t, []Kind{KindOwner, KindOwner, KindAgent}, []Kind{feed.Entries[0].Kind, feed.Entries[1].Kind, feed.Entries[2].Kind})
 	assert.Equal(t, "typed while busy", feed.Entries[1].Text)
+}
+
+func readFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", "codex", name))
+	require.NoError(t, err)
+	return b
 }

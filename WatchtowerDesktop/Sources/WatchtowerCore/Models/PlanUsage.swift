@@ -61,7 +61,7 @@ package struct PlanUsageBreakdownRow: Codable, Equatable, Identifiable, Sendable
     }
 }
 
-/// The singleton `plan_usage_status` row. Go owns every write.
+/// One provider's `plan_usage_status` row. Go owns every write.
 package struct PlanUsageStatus: Equatable, Sendable {
     /// ok | stale | unavailable | error | disabled
     package let state: String
@@ -89,7 +89,7 @@ package struct PlanUsageStatus: Equatable, Sendable {
         lastError: String,
         limits: [PlanUsageLimit],
         breakdown: [PlanUsageBreakdownRow],
-        provider: PlanUsageProvider = .claude,
+        provider: PlanUsageProvider,
         updatedAt: Date? = nil,
         identityKnown: Bool = true,
         // preserve nullable source policy

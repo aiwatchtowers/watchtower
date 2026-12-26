@@ -43,7 +43,7 @@ func (f *cleanupFixture) placedSessionIn(dir string, folderID int64, slug string
 	f.gitIn(dir, "worktree", "add", "-q", "-b", "wt/"+slug, root, "main")
 	f.commit(root, slug+".txt")
 	f.gitIn(root, "push", "-q", "origin", "wt/"+slug)
-	_, err := f.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, created_at, worktree_branch, worktree_base, workbench_folder_id)
+	_, err := f.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, created_at, worktree_branch, worktree_base, workbench_folder_id)
 		VALUES (?, 'claude', 'placed', ?, ?, ?, ?, 'abc', ?)`, f.wb, root, "p-"+slug,
 		time.Now().UTC().Format(time.RFC3339), "wt/"+slug, folderID)
 	require.NoError(f.t, err)

@@ -19,8 +19,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/codexrun"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/codex/codexrun"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionhost"
 )
@@ -36,8 +36,8 @@ const (
 func setRouteEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv(sessionhost.RunTokenEnv, routeToken)
-	t.Setenv(claudeSocketEnv, routeSocket)
-	t.Setenv(claudeTokenEnv, routeSecret)
+	t.Setenv(messagingSocketEnv, routeSocket)
+	t.Setenv(messagingTokenEnv, routeSecret)
 	t.Setenv(codexrun.SocketEnv, routeSocket)
 }
 
@@ -145,7 +145,7 @@ func TestHookRegistersOwnConversation(t *testing.T) {
 			_, errOut := claudeStart(t, tc.source, tc.id)
 			assert.Empty(t, errOut)
 			h.wantOne(t, sessionhost.RegisterRouteMsg{
-				RunToken: routeToken, Kind: sessionagent.RouteClaudeSocket, Socket: routeSocket,
+				RunToken: routeToken, Kind: sessionagent.RouteMessagingSocket, Socket: routeSocket,
 				Secret: routeSecret, Conversation: tc.id, Transcript: "/tmp/x.jsonl",
 			})
 		})
@@ -190,9 +190,9 @@ func TestHookOfANestedRunDoesNotRegister(t *testing.T) {
 func TestHookOfALostMoveDoesNotRegister(t *testing.T) {
 	setRouteEnv(t)
 	h := fakeRouteHost(t, nil)
-	prev := setTerminalClaudeSessionID
-	t.Cleanup(func() { setTerminalClaudeSessionID = prev })
-	setTerminalClaudeSessionID = func(*db.DB, int64, int64, string) (bool, error) {
+	prev := switchTerminalAgentSessionID
+	t.Cleanup(func() { switchTerminalAgentSessionID = prev })
+	switchTerminalAgentSessionID = func(*db.DB, int64, int64, string) (bool, error) {
 		return false, errors.New("disk full")
 	}
 	out, errOut := claudeStart(t, "clear", briefClearedID)
@@ -204,7 +204,7 @@ func TestHookOfALostMoveDoesNotRegister(t *testing.T) {
 // No channel (an older agent, one the owner started without it) or no run
 // token (a host from before this protocol, a plain terminal): no dial.
 func TestHookWithoutAChannelDoesNotDial(t *testing.T) {
-	for _, missing := range []string{sessionhost.RunTokenEnv, sessionhost.RunHostSocketEnv, claudeSocketEnv, claudeTokenEnv} {
+	for _, missing := range []string{sessionhost.RunTokenEnv, sessionhost.RunHostSocketEnv, messagingSocketEnv, messagingTokenEnv} {
 		t.Run("claude without "+missing, func(t *testing.T) {
 			setRouteEnv(t)
 			h := fakeRouteHost(t, nil)

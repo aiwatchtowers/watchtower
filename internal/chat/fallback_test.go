@@ -38,3 +38,18 @@ func TestClaudeTypedTerminalCause(t *testing.T) {
 		t.Fatal("successful model text established quota")
 	}
 }
+
+// A line that is refused takes nothing of the turn with it: the limit the CLI
+// told before it still says why the turn failed.
+func TestClaudeRefusedLineKeepsTheLimit(t *testing.T) {
+	tr := NewClaudeTranslator(func() string { return "turn" })
+	feedAll(t, tr, `{"type":"rate_limit_event","session_id":"a","rate_limit_info":{"status":"rejected","resetsAt":1700003600,"rateLimitType":"seven_day","isUsingOverage":false,"overageStatus":"rejected"}}`)
+	if _, err := tr.Feed([]byte(`{"type":"assistant","parent_tool_use_id":5}`)); err == nil {
+		t.Fatal("a line with a broken parent was accepted")
+	}
+	events := feedAll(t, tr, `{"type":"result","session_id":"a","subtype":"error_during_execution","is_error":true,"result":"Call rejected"}`)
+	var failure *providers.Failure
+	if !errors.As(events[len(events)-1].Cause, &failure) || failure.Category != providers.Quota {
+		t.Fatalf("failure=%+v, want the quota", failure)
+	}
+}

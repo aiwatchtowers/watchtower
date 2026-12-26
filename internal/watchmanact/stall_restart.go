@@ -38,9 +38,10 @@ const (
 // stop or a placed start parks with StallReason; with background AI paused
 // nothing happens (the decision comes again next tick); a start that is not
 // allowed now parks with StallReason without stopping anything — except at
-// the cap or with the retries spent, where the start path's own card stands
-// for the stall and the row is only closed; then the stall is re-checked
-// (armed, the same run, still stopped since the same stop), and only then is
+// the cap, with the retries spent or for an agent Watchman may not start,
+// where the start path's own open card stands for the stall and the row is
+// only closed; then the stall is re-checked (armed, the same run, still
+// stopped since the same stop), and only then is
 // the session stopped and the replacement started, a failure of either
 // parking at once so a stopped agent never goes without a card.
 func (t *Twin) restartOrPark(ctx context.Context, s db.ArmedSession, st *db.WatchmanStallRow, live askanswer.LiveRun, now time.Time) {
@@ -58,7 +59,7 @@ func (t *Twin) restartOrPark(ctx context.Context, s db.ArmedSession, st *db.Watc
 	if !t.aiAllowed() {
 		return
 	}
-	req := StartReq{WorkbenchID: s.WorkbenchID, TargetID: s.TargetID, Cause: db.WatchmanStartRestart, Replacing: s.SessionID,
+	req := StartReq{WorkbenchID: s.WorkbenchID, TargetID: s.TargetID, Cause: db.WatchmanStartRestart, Replacing: s.SessionID, Agent: s.Kind,
 		CapCause: "stalled session #" + strconv.FormatInt(s.SessionID, 10)}
 	ok, carded, err := t.canStartCarded(ctx, req)
 	if errors.Is(err, errStartStale) { // nothing settled: the next tick decides again
@@ -117,7 +118,7 @@ var afterRestartPlace = func() {}
 func (t *Twin) aiAllowed() bool { return t.d.AIAllowed == nil || t.d.AIAllowed() }
 
 // closeStall marks the stall's row parked with no item of its own: a card of
-// the start path (cap, spent retries) already tells the owner.
+// the start path (cap, spent retries, refused agent) already tells the owner.
 func (t *Twin) closeStall(st *db.WatchmanStallRow, now time.Time) {
 	next := *st
 	next.ParkedAt, next.LastDelivery = &now, ""

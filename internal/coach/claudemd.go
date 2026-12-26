@@ -20,8 +20,8 @@ const (
 	// past (owner, ask #659): a file at or over it may only stay the same size
 	// or shrink, so the coach can only cut there.
 	claudeMDMaxRunes = 4000
-	// claudeMDMaxBytes is the largest file the coach will read or write.
-	claudeMDMaxBytes = 256 * 1024
+	// ClaudeMDMaxBytes is the largest file the coach will read or write.
+	ClaudeMDMaxBytes = 256 * 1024
 )
 
 var (

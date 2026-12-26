@@ -390,7 +390,7 @@ final class ScreenshotTourTests: XCTestCase {
                 """.utf8)) : nil
             let routing = ChatList.Routing(providers: [
                 .init(id: "claude", displayName: "Claude", reservePeer: "codex", images: true, pdfs: true, readFolder: true,
-                      claudeAITools: true),
+                      assistantConnectors: true),
                 .init(id: "codex", displayName: "Codex", reservePeer: "claude", images: true, readFolder: true)
             ], status: status, error: error)
             return ChatList(conversations: list.conversations, projects: list.projects, models: list.models, routing: routing)

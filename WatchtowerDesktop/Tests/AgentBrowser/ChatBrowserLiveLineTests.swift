@@ -40,7 +40,7 @@ final class ChatBrowserLiveLineTests: XCTestCase {
     /// The whole way: the chat on screen, its feed and its browser into the line's text.
     func testTheChatsLineNamesItsBrowsersSite() async throws {
         let (browser, center, _, id) = try await fixture()
-        let chat = ChatViewModel(client: RecordingChatClient(), dbPool: browser.space.pool)
+        let chat = ChatViewModel(client: RecordingChatClient(), dbPool: browser.space.pool, provider: .claude)
         defer { chat.conversation.stop() }
         chat.browserPanels = center
         chat.select(conversationID: id)

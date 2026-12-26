@@ -476,7 +476,7 @@ final class WorkbenchOwnerPresenceScreenTests: XCTestCase {
         return try await pool.write { db in
             try TerminalSessionQueries.create(db, .init(
                 projectID: projectID, kind: .claude, title: title,
-                folderPath: folderPath, claudeSessionID: UUID().uuidString.lowercased()
+                folderPath: folderPath, agentSessionID: UUID().uuidString.lowercased()
             ))
         }
     }

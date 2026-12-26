@@ -11,11 +11,11 @@ extension SessionLineDelivery {
 
     /// `conversation` read from the session's row: a native line goes only
     /// into the conversation the row holds now (Go `sessionstart.Port` reads
-    /// `claude_session_id` the same way); a failed read pastes.
+    /// `agent_session_id` the same way); a failed read pastes.
     static func conversationReader(_ dbPool: DatabasePool) -> (_ sessionID: Int64) async -> String? {
         { sessionID in
             do {
-                return try await dbPool.read { try TerminalSessionQueries.fetch($0, id: sessionID) }?.claudeSessionID
+                return try await dbPool.read { try TerminalSessionQueries.fetch($0, id: sessionID) }?.agentSessionID
             } catch {
                 NSLog("SessionLineDelivery: session %lld: conversation read failed: %@", sessionID, error.localizedDescription)
                 return nil

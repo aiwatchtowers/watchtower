@@ -130,7 +130,7 @@ func TestMigration259_LinesFollowTheirSessionAndTarget(t *testing.T) {
 	d := openTestDB(t)
 	wb := newTestWorkbench(t, d)
 	id := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "importer")
-	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'claude', 'importer', '/tmp/acme', 's1')`, wb)
 	require.NoError(t, err)
 	session, err := res.LastInsertId()

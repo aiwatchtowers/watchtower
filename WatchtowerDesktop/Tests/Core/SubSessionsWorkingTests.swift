@@ -120,7 +120,7 @@ final class SubSessionsWorkingTests: XCTestCase {
         let (a, b, c) = try db.write { db in
             let make = {
                 try TerminalSessionQueries.create(db, .init(
-                    projectID: bench, kind: .claude, title: "s", folderPath: "/tmp/acme", claudeSessionID: UUID().uuidString
+                    projectID: bench, kind: .claude, title: "s", folderPath: "/tmp/acme", agentSessionID: UUID().uuidString
                 )).id
             }
             return (try make(), try make(), try make())
@@ -152,10 +152,10 @@ final class SubSessionsWorkingTests: XCTestCase {
         let bench = try db.write { try TestDatabase.insertWorkbench($0, name: "acme", folder: "/tmp/acme") }
         let (parent, child) = try db.write { db in
             let parent = try TerminalSessionQueries.create(
-                db, .init(projectID: bench, kind: .claude, title: "p", folderPath: "/tmp/acme", claudeSessionID: "p")
+                db, .init(projectID: bench, kind: .claude, title: "p", folderPath: "/tmp/acme", agentSessionID: "p")
             ).id
             let child = try TerminalSessionQueries.create(
-                db, .init(projectID: bench, kind: .claude, title: "c", folderPath: "/tmp/acme", claudeSessionID: "c")
+                db, .init(projectID: bench, kind: .claude, title: "c", folderPath: "/tmp/acme", agentSessionID: "c")
             ).id
             try db.execute(sql: "UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?", arguments: [parent, child])
             return (parent, child)

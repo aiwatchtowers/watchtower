@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/aiconsent/aiconsenttest"
 	"watchtower/internal/automations"
@@ -25,9 +26,9 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/guide"
+	"watchtower/internal/harness"
 	"watchtower/internal/ideas"
 	"watchtower/internal/memory"
-	"watchtower/internal/sessionfeed"
 	"watchtower/internal/targets"
 	"watchtower/internal/tracks"
 )
@@ -133,13 +134,17 @@ func TestBGAI01_PausedCycleMakesNoModelCall(t *testing.T) {
 	vault, err := memory.OpenVault(filepath.Join(cfg.WorkspaceDir(), "memory"))
 	require.NoError(t, err)
 	d.SetMemoryPipeline(memory.NewPipeline(database, vault, gen, cfg.Memory, quiet.Printf))
-	oldCoachGen, oldCoachDirs := coachGeneratorFactory, coachSessionDirs
+	oldCoachGen, oldCoachEnv := coachGeneratorFactory, coachSessionEnv
 	coachGeneratorFactory = func(*config.Config) digest.Generator { return gen }
 	coachDir := t.TempDir()
-	coachSessionDirs = func() sessionfeed.Dirs {
-		return sessionfeed.Dirs{ClaudeProjects: coachDir, CodexHome: coachDir}
+	coachSessionEnv = func() harness.Env {
+		home := func() string { return coachDir }
+		return harness.Env{Overrides: map[harness.ID]harness.Override{
+			harness.ID(agentkind.Claude): {Home: home},
+			harness.ID(agentkind.Codex):  {Home: home},
+		}}
 	}
-	t.Cleanup(func() { coachGeneratorFactory, coachSessionDirs = oldCoachGen, oldCoachDirs })
+	t.Cleanup(func() { coachGeneratorFactory, coachSessionEnv = oldCoachGen, oldCoachEnv })
 
 	// The AI built-ins active at their slots, on their own executor.
 	clock := automationstest.NewFakeClock(time.Date(2026, 10, 14, 8, 30, 0, 0, time.Local))

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"watchtower/internal/hub/secure"
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/wire"
+	"watchtower/internal/sessionagent"
 )
 
 // escPort records every Interrupt (one Esc through InputTo) beside the fake
@@ -105,7 +107,7 @@ func (p *permEnv) liveSession(kind string) int64 {
 	if p.wb == 0 {
 		p.wb = p.workbench()
 	}
-	res, err := p.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := p.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, ?, 'Ship it', '/tmp/acme', CASE WHEN ? = 'claude' THEN lower(hex(randomblob(16))) END)`, p.wb, kind, kind)
 	if err != nil {
 		p.t.Fatal(err)
@@ -586,6 +588,33 @@ func TestInterruptWithAPendingRequestFailsNotWorking(t *testing.T) {
 	if s := p.rowStatus(rid); s != "pending" {
 		t.Fatalf("status = %q", s)
 	}
+	if got := p.esc.interrupts(); len(got) != 0 {
+		t.Fatalf("interrupts = %v", got)
+	}
+}
+
+// Lost events: the row reads working, but a dialog nobody reported may be up,
+// and an Esc would answer it.
+func TestInterruptWithLostEventsSendsNoEsc(t *testing.T) {
+	p := newPermEnv(t)
+	sid := p.liveSession("claude")
+	p.setState(sid, "working")
+	p.exec(`UPDATE terminal_sessions SET kind = 'opencode', agent_session_id = 'ses_lost' WHERE id = ?`, sid)
+	wb, err := strconv.ParseInt(p.scalar(`SELECT project_id FROM terminal_sessions WHERE id = ?`, sid), 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.db.MarkHookPluginLost(sid, wb, "ses_lost", p.now); err != nil {
+		t.Fatal(err)
+	}
+	// No hook-plugin kind takes a phone's Stop today; one that does must not
+	// answer a dialog with it.
+	withSessionCaps(t, "opencode", sessionagent.CapsOf("claude"))
+
+	got := p.interrupt(sid, time.Second)
+
+	wantOutcome(t, got, wire.StatusFailed, reasonNotWorking)
+	wantMessage(t, got, promptMayBeOpenMessage)
 	if got := p.esc.interrupts(); len(got) != 0 {
 		t.Fatalf("interrupts = %v", got)
 	}

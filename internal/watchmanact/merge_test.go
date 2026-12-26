@@ -730,7 +730,7 @@ func TestMerge_MergeQueuedDefersLeavesOpen(t *testing.T) {
 
 func TestMerge_TwoSessionsOneBranchMergesOnce(t *testing.T) {
 	e := newMergeEnv(t)
-	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, agent_state, agent_state_at)
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, agent_state, agent_state_at)
 		VALUES (?, 'claude', 'Second', '/tmp/acme', 'uuid2', ?, 'waiting', ?)`, e.wb, e.target, db.AgentStateStamp(time.Now()))
 	e.must(err)
 	second, _ := res.LastInsertId()
@@ -754,7 +754,7 @@ func TestMerge_TwoSessionsOneBranchMergesOnce(t *testing.T) {
 // on the same target and branch (task/export at h1).
 func (e *mergeEnv) secondSessionMerge() int64 {
 	e.t.Helper()
-	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, agent_state, agent_state_at)
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, agent_state, agent_state_at)
 		VALUES (?, 'claude', 'Second', '/tmp/acme', 'uuid2', ?, 'waiting', ?)`, e.wb, e.target, db.AgentStateStamp(time.Now()))
 	e.must(err)
 	second, _ := res.LastInsertId()

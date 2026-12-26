@@ -62,17 +62,21 @@ package enum PeerBubblePresentation {
 
     /// Why a queued message still waits.
     package enum Hold: Equatable, Sendable {
-        case permissionPrompt, busy, ownerTyping, unknown
+        case permissionPrompt, eventsLost, busy, ownerTyping, unknown
 
-        /// The hold of a receiver by what the Desktop reads of it: a session at a permission prompt, a working one;
+        /// The hold of a receiver by what the Desktop reads of it: a session at a permission prompt, one whose events
+        /// Watchtower lost, a working one;
         /// any other state gives no evidence of why the message waits (the deliverer does not persist its hold).
-        package static func of(receiverNeedsApproval: Bool, receiverWorking: Bool) -> Self {
+        package static func of(receiverNeedsApproval: Bool, receiverEventsLost: Bool = false, receiverWorking: Bool) -> Self {
             if receiverNeedsApproval { return .permissionPrompt }
+            if receiverEventsLost { return .eventsLost }
             return receiverWorking ? .busy : .unknown
         }
     }
 
     package static let permissionReason = "The session is at a permission prompt; the message goes once it is answered."
+    package static let eventsLostReason =
+        "Watchtower lost this session's events; the message goes once the session is started again."
     package static let busyReason = "The session is busy; the message goes when it is idle."
     package static let ownerTypingReason = "The owner is typing in this session; the message goes after that."
     package static let unknownHoldReason = "The message goes when the session can take it."
@@ -84,6 +88,7 @@ package enum PeerBubblePresentation {
         guard daemonRunning else { return daemonStoppedReason }
         return switch hold {
         case .permissionPrompt: permissionReason
+        case .eventsLost: eventsLostReason
         case .busy: busyReason
         case .ownerTyping: ownerTypingReason
         case .unknown: unknownHoldReason

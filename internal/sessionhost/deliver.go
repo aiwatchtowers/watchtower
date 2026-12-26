@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"sync/atomic"
 	"time"
+
+	"watchtower/internal/harness"
 )
 
 // CheckTimeout bounds how long a delivery waits, after its pause, for the
@@ -53,9 +55,9 @@ const (
 	// its pause and re-check take up to 10 s more.
 	nativePasteBy = 10 * time.Second
 	// HostLongestNative is the longest a delivery with AllowNative takes in
-	// the host: the turn, the re-check and Claude's confirmation. The app's
+	// the host: the turn, the re-check and the route's Send. The app's
 	// limit sits above it (testdata/native_limits.json pins both).
-	HostLongestNative = nativeTurnWait + CheckTimeout + claudeSendLimit
+	HostLongestNative = nativeTurnWait + CheckTimeout + harness.LineSendLimit
 )
 
 // MaxSettle caps DeliverReq.SettleMs: a longer pause would keep the

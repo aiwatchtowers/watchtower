@@ -20,7 +20,7 @@ func storeFixture(t *testing.T) (DBStore, int64, int64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, created_at)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, created_at)
 		VALUES (?, 'claude', 'one', '/tmp/example', 'c1', '2026-10-12T09:30:00Z')`, wb)
 	if err != nil {
 		t.Fatal(err)

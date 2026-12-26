@@ -608,6 +608,11 @@ func TestAgent07_CLIApproveRefusedUnderAgent(t *testing.T) {
 	// A child an automation run starts is an agent too (spec 2026-10-14
 	// §10, §14.3): the marker list carries its variable.
 	require.Contains(t, agentEnvMarkers, "WATCHTOWER_AUTOMATION_RUN_ID")
+	// Copilot CLI's processes carry COPILOT_CLI=1 (harness Copilot, #3035).
+	require.Contains(t, agentEnvMarkers, "COPILOT_CLI")
+	// OpenCode's shell tool names OPENCODE_SESSION_ID as its commands'
+	// variable (harness OpenCode, #3625).
+	require.Contains(t, agentEnvMarkers, "OPENCODE_SESSION_ID")
 	for _, marker := range agentEnvMarkers {
 		t.Run(marker, func(t *testing.T) {
 			database := writeActionsConfig(t)
@@ -617,7 +622,7 @@ func TestAgent07_CLIApproveRefusedUnderAgent(t *testing.T) {
 			approved, err := database.InsertAgentAction(db.AgentAction{Tool: "create_target",
 				ArgsJSON: `{"text":"y","reason":"r"}`, Reason: "r", Surface: "main", Status: "approved"})
 			require.NoError(t, err)
-			unknown, err := database.InsertAgentAction(db.AgentAction{Tool: tools.ClaudeAIConnectorCallTool,
+			unknown, err := database.InsertAgentAction(db.AgentAction{Tool: "claude_ai_connector_call",
 				External: true, ArgsJSON: sessionCallArgs, Reason: "r", Surface: "main", Status: "executing"})
 			require.NoError(t, err)
 			ok, err := database.TransitionAgentAction(unknown, []string{"executing"}, "failed", "",
@@ -724,7 +729,7 @@ const sessionCallArgs = `{"server":"claude.ai Connector A","tool":"send_mail","i
 // it; the CLI never does.
 func TestActions_ApproveSessionCallDoesNotApply(t *testing.T) {
 	database := writeActionsConfig(t)
-	id, err := database.InsertAgentAction(db.AgentAction{Tool: tools.ClaudeAIConnectorCallTool, External: true,
+	id, err := database.InsertAgentAction(db.AgentAction{Tool: "claude_ai_connector_call", External: true,
 		ArgsJSON: sessionCallArgs, Reason: "r", Surface: "main", ConversationID: 7})
 	require.NoError(t, err)
 
@@ -752,7 +757,7 @@ func TestActions_ApproveSessionCallDoesNotApply(t *testing.T) {
 
 	out, err = runActions(t, "tools", "--json")
 	require.NoError(t, err)
-	assert.NotContains(t, out, tools.ClaudeAIConnectorCallTool, "no Settings trust switch for a session call")
+	assert.NotContains(t, out, "claude_ai_connector_call", "no Settings trust switch for a session call")
 }
 
 // `actions apply` — with or without --force — never runs a session call and
@@ -760,7 +765,7 @@ func TestActions_ApproveSessionCallDoesNotApply(t *testing.T) {
 func TestActions_ApplySessionCallRefused(t *testing.T) {
 	database := writeActionsConfig(t)
 	for _, status := range []string{"approved", "failed", "executing"} {
-		id, err := database.InsertAgentAction(db.AgentAction{Tool: tools.ClaudeAIConnectorCallTool, External: true,
+		id, err := database.InsertAgentAction(db.AgentAction{Tool: "claude_ai_connector_call", External: true,
 			ArgsJSON: sessionCallArgs, Reason: "r", Surface: "main", ConversationID: 7, Status: status})
 		require.NoError(t, err)
 		for _, args := range [][]string{{"apply", strconv.FormatInt(id, 10), "--json"},
@@ -799,7 +804,7 @@ func TestActions_DismissSessionCallWithUnknownOutcome(t *testing.T) {
 		require.NoError(t, database.QueryRow(`SELECT dismissed_at FROM agent_actions WHERE id = ?`, id).Scan(&at))
 		return at
 	}
-	id := insertFailed(tools.ClaudeAIConnectorCallTool, unknown)
+	id := insertFailed("claude_ai_connector_call", unknown)
 
 	t.Setenv("CLAUDECODE", "1")
 	_, err := runActions(t, "dismiss", strconv.FormatInt(id, 10), "--json")
@@ -836,13 +841,13 @@ func TestActions_DismissSessionCallWithUnknownOutcome(t *testing.T) {
 	require.NoError(t, err, "a second dismiss is a no-op")
 	assert.Equal(t, first, dismissedAt(id))
 
-	running, err := database.InsertAgentAction(db.AgentAction{Tool: tools.ClaudeAIConnectorCallTool, External: true,
+	running, err := database.InsertAgentAction(db.AgentAction{Tool: "claude_ai_connector_call", External: true,
 		ArgsJSON: sessionCallArgs, Reason: "r", Surface: "main", ConversationID: 7, Status: "executing"})
 	require.NoError(t, err)
 	for _, other := range []int64{
 		running, // not failed yet: a later expiry must land it undismissed
-		insertFailed(tools.ClaudeAIConnectorCallTool, "session ended before approval"),
-		insertFailed(tools.ClaudeAIConnectorCallTool, "stopped"),
+		insertFailed("claude_ai_connector_call", "session ended before approval"),
+		insertFailed("claude_ai_connector_call", "stopped"),
 		insertFailed("send_slack_message", unknown),
 	} {
 		_, err := runActions(t, "dismiss", strconv.FormatInt(other, 10), "--json")
@@ -852,6 +857,27 @@ func TestActions_DismissSessionCallWithUnknownOutcome(t *testing.T) {
 	_, err = runActions(t, "dismiss", "999999", "--json")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no action #999999")
+}
+
+// TestActionJSONToolClass: action JSON carries the tool's neutral class
+// beside its stored name; a tool with no class carries no tool_class key.
+func TestActionJSONToolClass(t *testing.T) {
+	for _, tc := range []struct {
+		tool, class string
+	}{{"claude_ai_connector_call", "connector_call"}, {"create_target", ""}} {
+		b, err := json.Marshal(toActionJSON(db.AgentAction{Tool: tc.tool, ArgsJSON: "{}"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		got, has := m["tool_class"]
+		if tc.class == "" && has || tc.class != "" && got != tc.class {
+			t.Errorf("%s: tool_class %v (present %v), want %q", tc.tool, got, has, tc.class)
+		}
+	}
 }
 
 // `actions approve --always` on a compound card (the Mac's Allow always)

@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/codex"
+	"watchtower/internal/harness/codex"
 )
 
 // codexStub is a stand-in codex binary that reads its stdin and prints
@@ -227,7 +227,7 @@ func TestCodexTurn_FailedTurnRemovesItsImage(t *testing.T) {
 // — end as tool_end events whose sources are `web` chips, one per page,
 // as Claude's WebSearch results are (ask #533, gap L5).
 func TestTurnBackend_CodexWebSearchBecomesWebSourceChips(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "codex", "testdata", "web_search_live.jsonl"))
+	raw, err := os.ReadFile(filepath.Join("..", "harness", "codex", "testdata", "web_search_live.jsonl"))
 	require.NoError(t, err)
 	d, conv := seedConversation(t)
 	h := startSession(t, NewTurnBackend(codex.NewClient("gpt-x", "", codexStub(t, strings.TrimSpace(string(raw)))), d, conv), nil)

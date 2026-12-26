@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	maxLineBytes = 8 << 20
+	MaxLineBytes = 8 << 20
 	handbackTool = "SubagentHandback"
 )
 
@@ -52,7 +52,7 @@ const (
 	// may not have reached you: …").
 	// Watchtower's words; "[Message to #release] …" is the owner's.
 	deliveryNoticePattern = `(?:\[Message to (?:#\d+|a deleted session) (?:not delivered: |was typed into the session but not submitted|waits for its next run: )|\[A line about sub-session #\d+ may not have reached you: )`
-	briefPrefix           = "Watchtower workbench #"
+	BriefPrefix           = "Watchtower workbench #"
 	interruptStart        = "[Request interrupted"
 	// askAnswerPattern is the ask answer line (asks.DeliveryLine).
 	askAnswerPattern = `Ask #(\d+) answered `
@@ -156,7 +156,7 @@ type state struct {
 	conv      string
 	byMsg     map[string]int // assistant message id -> index in res.Entries
 	markers   map[string]int // Agent tool_use id -> index in res.Entries
-	peers     peerTracker    // send_to_session / start_session calls and their results
+	peers     PeerTracker    // send_to_session / start_session calls and their results
 	sidechain bool           // reading a subagent file: its records are the feed
 	hasTask   bool
 	handback  string
@@ -166,7 +166,7 @@ type state struct {
 // the chat entries they produce. A final line without '\n' is left for the
 // next call; a bad line never fails the parse. conv is stamped on every entry.
 func Parse(r io.Reader, startOffset int64, conv string) (*Result, error) {
-	return parse(r, startOffset, conv, maxLineBytes)
+	return parse(r, startOffset, conv, MaxLineBytes)
 }
 
 func parse(r io.Reader, startOffset int64, conv string, limit int) (*Result, error) {
@@ -178,7 +178,7 @@ func newState(conv string, startOffset int64, sidechain bool) *state {
 	res := &Result{Offset: startOffset, Unknown: map[string]int{}}
 	return &state{
 		res:  res,
-		conv: conv, byMsg: map[string]int{}, markers: map[string]int{}, peers: newPeerTracker(res, conv), sidechain: sidechain,
+		conv: conv, byMsg: map[string]int{}, markers: map[string]int{}, peers: NewPeerTracker(res, conv), sidechain: sidechain,
 	}
 }
 
@@ -362,7 +362,7 @@ func (st *state) queuedPromptEntry(rec record) (Entry, bool) {
 	if rec.IsMeta || att.IsMeta {
 		return Entry{}, false
 	}
-	return classifyUserText(rec.UUID, text)
+	return ClassifyUserText(rec.UUID, text)
 }
 
 // peerRecordEntry is the entry of a user record Claude wrote for a message
@@ -400,7 +400,7 @@ func peerEntry(uuid string, origin json.RawMessage, text string, wrapped bool) (
 			}
 		}
 	}
-	e, ok := classifyUserText(uuid, line)
+	e, ok := ClassifyUserText(uuid, line)
 	if ok && e.Kind == KindOwner {
 		e.Kind = KindPeer
 		e.Peer = &PeerRef{Direction: PeerIn, Kind: PeerMessage, Title: unknownPeerTitle}
@@ -473,7 +473,7 @@ func contentEntries(uuid string, c userContent) []Entry {
 			return []Entry{noticeEntry(uuid, text)}
 		}
 	}
-	if e, ok := classifyUserText(uuid, c.marked(joined)); ok {
+	if e, ok := ClassifyUserText(uuid, c.marked(joined)); ok {
 		e.harnessContent = e.harnessContent || harness
 		return []Entry{e}
 	}
@@ -618,9 +618,9 @@ func hasHarnessContent(raw string) bool {
 	return false
 }
 
-// classifyUserText classifies a user record's raw text (every dialect comes
+// ClassifyUserText classifies a user record's raw text (every dialect comes
 // through here), tainting it first (Entry.harnessContent).
-func classifyUserText(uuid, text string) (Entry, bool) {
+func ClassifyUserText(uuid, text string) (Entry, bool) {
 	harness := hasHarnessContent(text)
 	e, ok := classifyStripped(uuid, strings.TrimSpace(reminderRe.ReplaceAllString(text, "")))
 	e.harnessContent = harness
@@ -695,7 +695,7 @@ var otherMarkers = []*regexp.Regexp{
 	regexp.MustCompile(regexp.QuoteMeta(`[Message from #`)),
 	regexp.MustCompile(regexp.QuoteMeta(`[Sub-session #`)),
 	regexp.MustCompile(askAnswerPattern),
-	regexp.MustCompile(regexp.QuoteMeta(briefPrefix)),
+	regexp.MustCompile(regexp.QuoteMeta(BriefPrefix)),
 	regexp.MustCompile(regexp.QuoteMeta(taskOpen)),
 	regexp.MustCompile(regexp.QuoteMeta(mateOpen)),
 }
@@ -728,6 +728,11 @@ func typedByOthers(text string) bool {
 	}
 	return false
 }
+
+// TypedByOthers is typedByOthers of an owner entry's text with its bracketed
+// pastes unwrapped, for a reader that must not take such a record for the
+// owner's words (an AI title). False refusals are the accepted cost.
+func TypedByOthers(text string) bool { return typedByOthers(unwrapPasted(text)) }
 
 // maxEventTitleRunes caps an event title.
 const maxEventTitleRunes = 200
@@ -1095,7 +1100,7 @@ func briefText(raw json.RawMessage) (string, bool) {
 	if json.Unmarshal(raw, &a) != nil || a.Type != "hook_success" || a.HookEvent != "SessionStart" {
 		return "", false
 	}
-	if !strings.HasPrefix(a.Stdout, briefPrefix) {
+	if !strings.HasPrefix(a.Stdout, BriefPrefix) {
 		return "", false
 	}
 	return strings.TrimSpace(a.Stdout), true

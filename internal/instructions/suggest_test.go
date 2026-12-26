@@ -11,9 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/agentlog"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/prompts"
 	"watchtower/internal/sessionfeed"
@@ -78,7 +80,7 @@ func (f *minerFixture) workbench(name string) int64 {
 // session plants a claude session active at activeAt whose feed is entries.
 func (f *minerFixture) session(wb int64, activeAt time.Time, entries ...sessionfeed.Entry) int64 {
 	f.t.Helper()
-	res, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, last_active_at)
+	res, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, last_active_at)
 		VALUES (?, 'claude', 't', '/tmp/acme', 'uuid', ?)`, wb, activeAt.UTC().Format(time.RFC3339))
 	if err != nil {
 		f.t.Fatal(err)
@@ -382,7 +384,7 @@ func TestNewFeedReader_ReadsClaudeTranscript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'claude', 't', ?, 'conv-1')`, wb, folder)
 	if err != nil {
 		t.Fatal(err)
@@ -391,8 +393,8 @@ func TestNewFeedReader_ReadsClaudeTranscript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	projects := t.TempDir()
-	dir := filepath.Join(projects, agentlog.Slug(folder))
+	claudeHome := t.TempDir()
+	dir := filepath.Join(claudeHome, "projects", agentlog.Slug(folder))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -401,7 +403,7 @@ func TestNewFeedReader_ReadsClaudeTranscript(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	read := NewFeedReader(context.Background(), f.d, sessionfeed.Dirs{ClaudeProjects: projects, CodexHome: t.TempDir()})
+	read := NewFeedReader(context.Background(), f.d, feedEnv(claudeHome, t.TempDir()))
 	entries, err := read(db.RecentWorkbenchSession{ID: id, WorkbenchID: wb, Kind: "claude", FolderPath: folder, AgentSessionID: "conv-1"})
 	if err != nil {
 		t.Fatal(err)
@@ -541,5 +543,32 @@ func TestCollectOwnerLines_SameAsMiner(t *testing.T) {
 		if !strings.Contains(gen.stdin, fmt.Sprintf("s%d: %s", l.SessionID, l.Text)) {
 			t.Errorf("miner stdin lacks %q", l.Text)
 		}
+	}
+}
+
+// feedEnv points the Claude and Codex modules at the test's homes.
+func feedEnv(claudeHome, codexHome string) harness.Env {
+	return harness.Env{Overrides: map[harness.ID]harness.Override{
+		harness.ID(agentkind.Claude): {Home: func() string { return claudeHome }},
+		harness.ID(agentkind.Codex):  {Home: func() string { return codexHome }},
+	}}
+}
+
+// The lines of a session read in part count: each stands alone, and no mark
+// says they were read. One that cannot be read at all is left out.
+func TestCollectOwnerLines_PartialSession(t *testing.T) {
+	f := newMinerFixture(t)
+	wb := f.workbench("acme")
+	partial := f.session(wb, minerNow.Add(-time.Hour), owner("keep answers short"))
+	unread := f.session(wb, minerNow.Add(-time.Hour), owner("lost"))
+	read := func(s db.RecentWorkbenchSession) ([]sessionfeed.Entry, error) {
+		if s.ID == unread {
+			return f.feeds[s.ID], errors.New("busy")
+		}
+		return f.feeds[s.ID], fmt.Errorf("session %d: %w", s.ID, ErrPartialFeed)
+	}
+	lines, err := CollectOwnerLines(f.d, read, minerNow.Add(-suggestWindow))
+	if err != nil || len(lines) != 1 || lines[0].SessionID != partial {
+		t.Fatalf("lines %+v err=%v", lines, err)
 	}
 }

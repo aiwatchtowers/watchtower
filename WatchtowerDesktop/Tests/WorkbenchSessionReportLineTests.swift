@@ -39,7 +39,7 @@ final class WorkbenchSessionReportLineTests: XCTestCase {
     private func session(projectID: Int64?, kind: TerminalSession.Kind = .claude) async throws -> TerminalSession {
         try await pool.write { db in
             try TerminalSessionQueries.create(db, .init(projectID: projectID, kind: kind, title: "Release",
-                                                        folderPath: "/tmp/acme", claudeSessionID: UUID().uuidString))
+                                                        folderPath: "/tmp/acme", agentSessionID: UUID().uuidString))
         }
     }
 

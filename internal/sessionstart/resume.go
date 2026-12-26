@@ -157,7 +157,7 @@ func (p *Port) resume(ctx context.Context, sessionID int64, g *WakeGuard) error 
 func loadExistingRow(ctx context.Context, q *db.DB, sessionID int64) (existingRow, error) {
 	r := existingRow{id: sessionID}
 	var wb sql.NullInt64
-	err := q.QueryRowContext(ctx, `SELECT project_id, kind, folder_path, COALESCE(claude_session_id, '')
+	err := q.QueryRowContext(ctx, `SELECT project_id, kind, folder_path, COALESCE(agent_session_id, '')
 		FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, sessionID).Scan(&wb, &r.kind, &r.folder, &r.agentSessionID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, fmt.Errorf("session %d: %w", sessionID, db.ErrTerminalSessionNotFound)

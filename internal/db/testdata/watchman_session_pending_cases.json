@@ -3,7 +3,7 @@
     "name": "a held handover of an open ask is not pending on its own",
     "session_id": 10,
     "projects": [{"id": 1, "name": "acme", "folder_path": "/tmp/acme"}],
-    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "claude_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
+    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "agent_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
     "owner_asks": [
       {"id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Left: the CSV import", "status": "open"}
     ],
@@ -16,7 +16,7 @@
     "name": "the deadlock of sessions 374 and 370: held handover, ask delivered with the twin's answer, finish review parked",
     "session_id": 10,
     "projects": [{"id": 1, "name": "acme", "folder_path": "/tmp/acme"}],
-    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "claude_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
+    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "agent_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
     "owner_asks": [
       {"id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Left: the CSV import", "status": "delivered", "answer": "{\"note\":\"ok\"}"}
     ],
@@ -31,7 +31,7 @@
     "name": "a held handover whose finish review is queued is pending",
     "session_id": 10,
     "projects": [{"id": 1, "name": "acme", "folder_path": "/tmp/acme"}],
-    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "claude_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
+    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "agent_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
     "owner_asks": [
       {"id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Left: the CSV import", "status": "delivered", "answer": "{\"note\":\"ok\"}"}
     ],
@@ -46,7 +46,7 @@
     "name": "a held handover whose finish review is deciding is pending",
     "session_id": 10,
     "projects": [{"id": 1, "name": "acme", "folder_path": "/tmp/acme"}],
-    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "claude_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
+    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "agent_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
     "owner_asks": [
       {"id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Left: the CSV import", "status": "open"}
     ],
@@ -60,7 +60,7 @@
     "name": "a released handover of an ask the twin answered is pending: the twin is about to decide it",
     "session_id": 10,
     "projects": [{"id": 1, "name": "acme", "folder_path": "/tmp/acme"}],
-    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "claude_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
+    "terminal_sessions": [{"id": 10, "project_id": 1, "kind": "claude", "agent_session_id": "uuid", "title": "New session", "folder_path": "/tmp/acme"}],
     "owner_asks": [
       {"id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Left: the CSV import", "status": "delivered", "answer": "{\"note\":\"ok\"}"}
     ],

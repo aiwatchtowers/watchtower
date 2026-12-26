@@ -28,7 +28,7 @@ type GeneratorOptions struct {
 // on Legacy until Task7 installs an explicit attempt meter via WithAttemptHook.
 // Factory is lazy construction only; it does not check auth or invoke a CLI.
 func WrapGenerator(cfg *config.Config, legacy digest.Generator, factory func(string) digest.Generator, opts GeneratorOptions) digest.Generator {
-	if !cfg.AI.Fallback.Enabled || opts.Pinned {
+	if !cfg.AI.FallbackOn() || opts.Pinned { // a pair a custom peers list breaks is fallback off
 		return legacy
 	}
 	if err := cfg.AI.Validate(); err != nil {
@@ -52,7 +52,7 @@ func WrapGenerator(cfg *config.Config, legacy digest.Generator, factory func(str
 		l, s := providers.ResolveModelsFor(cfg, id)
 		models[id] = [2]string{l, s}
 	}
-	return &generator{legacy: legacy, factory: factory, router: r, preferred: cfg.AI.Provider, reserve: cfg.AI.Fallback.Provider, revision: providers.RoutingRevision(cfg), models: models, identity: opts.Identity, timeout: opts.Timeout}
+	return &generator{legacy: legacy, factory: factory, router: r, preferred: cfg.AI.Provider, reserve: cfg.AI.Fallback.Provider, peers: cfg.AI.Fallback.PeerList(), revision: providers.RoutingRevision(cfg), models: models, identity: opts.Identity, timeout: opts.Timeout}
 }
 
 type generator struct {
@@ -62,6 +62,7 @@ type generator struct {
 	factory                      func(string) digest.Generator
 	router                       *Router
 	preferred, reserve, revision string
+	peers                        []string
 	models                       map[string][2]string
 	identity                     func(string) string
 }
@@ -89,7 +90,7 @@ func (g *generator) request(ctx context.Context, profile providers.InvocationPro
 		tier = digest.TierStrong
 	}
 	hook, _ := ctx.Value(hookKey{}).(AttemptHook)
-	return Request{Preferred: g.preferred, Reserve: g.reserve, Mode: PreferredReserve, Tier: tier, Profile: profile, Retry: Isolated, Revision: g.revision, Identity: g.identity, Hook: hook,
+	return Request{Preferred: g.preferred, Reserve: g.reserve, Peers: g.peers, Mode: PreferredReserve, Tier: tier, Profile: profile, Retry: Isolated, Revision: g.revision, Identity: g.identity, Hook: hook,
 		Model: func(p string, t digest.Tier) string {
 			if t == digest.TierLight {
 				return g.models[p][0]

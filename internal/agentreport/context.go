@@ -159,9 +159,9 @@ type CompactionStats struct {
 
 // DiskSizes are the workbench folder's instruction files as they are now.
 type DiskSizes struct {
-	ClaudeMDBytes int64 `json:"claude_md_bytes"`
-	ClaudeMDLines int   `json:"claude_md_lines"`
-	RulesBytes    int64 `json:"rules_bytes"` // .claude/rules/**
+	InstructionsBytes int64 `json:"claude_md_bytes"`
+	InstructionsLines int   `json:"claude_md_lines"`
+	RulesBytes        int64 `json:"rules_bytes"` // .claude/rules/**
 }
 
 func ctxTokens(e agentlogdb.AgentReportEvent) int64 {
@@ -706,7 +706,7 @@ func diskSizes(folder string) DiskSizes {
 	if folder == "" {
 		return d
 	}
-	d.ClaudeMDBytes, d.ClaudeMDLines = claudeMDSize(filepath.Join(folder, "CLAUDE.md"))
+	d.InstructionsBytes, d.InstructionsLines = claudeMDSize(filepath.Join(folder, "CLAUDE.md"))
 	_ = filepath.WalkDir(filepath.Join(folder, ".claude", "rules"), func(_ string, e fs.DirEntry, err error) error {
 		if err != nil || !e.Type().IsRegular() {
 			return nil //nolint:nilerr // a missing or unreadable entry counts as zero, the walk goes on

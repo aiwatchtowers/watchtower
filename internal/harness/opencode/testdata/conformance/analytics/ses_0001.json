@@ -1,0 +1,156 @@
+{
+  "info": {
+    "id": "ses_0001",
+    "parentID": "ses_0000",
+    "projectID": "prj_0000",
+    "agent": "general",
+    "model": {
+      "id": "local-model",
+      "providerID": "ollama",
+      "variant": "default"
+    },
+    "cost": 0,
+    "tokens": {
+      "input": 3804,
+      "output": 364,
+      "reasoning": 0,
+      "cache": {
+        "read": 3771,
+        "write": 0
+      }
+    },
+    "outcome": "succeeded",
+    "time": {
+      "created": 1797275614846,
+      "updated": 1797275630000,
+      "busy": 1797275614925,
+      "idle": 1797275630017
+    },
+    "title": "List files in current directory",
+    "location": {
+      "directory": "/work/acme"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_0000",
+      "time": {
+        "created": 1797275614931
+      },
+      "text": "You are a subagent spawned by another session.\nPlease run the shell command 'ls -la' in the current directory and return the output.",
+      "type": "user"
+    },
+    {
+      "id": "msg_0001",
+      "time": {
+        "created": 1797275614962,
+        "firstToken": 1797275623581,
+        "streamed": 1797275626167,
+        "completed": 1797275626804
+      },
+      "type": "assistant",
+      "agent": "general",
+      "model": {
+        "id": "local-model",
+        "providerID": "ollama",
+        "variant": "default"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "User: \"You are a subagent spawned by another session. Please run the shell command 'ls -la' in the current directory and return the output.\"\n\nWe should use the shell tool to run the command. We are in /work/acme. It is not a git repo. Let's run ls -la. We'll call shell tool.\n\nThe shell tool signature: {background: boolean, command: string, timeout: number, workdir: string}. We can set background false, command 'ls -la', timeout default 120000, workdir unspecified (defaults to current). So call shell.\n\nWe will use a tool call to shell.",
+          "native": {
+            "reasoningField": "reasoning"
+          },
+          "time": {
+            "created": 1797275623586,
+            "completed": 1797275626112
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_0000",
+          "name": "shell",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "command": "ls -la",
+              "background": false
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "total 24\ndrwxr-xr-x@  6 user  wheel  192 Dec 14 20:06 .\ndrwxr-xr-x@ 19 user  wheel  608 Dec 14 20:12 ..\n-rw-r--r--@  1 user  wheel   24 Dec 14 20:06 .gitignore\n-rw-r--r--@  1 user  wheel    6 Dec 14 19:55 a.txt\n-rw-r--r--@  1 user  wheel  125 Dec 14 20:06 README.md\ndrwxr-xr-x@  3 user  wheel   96 Dec 14 20:06 src\n"
+              }
+            ],
+            "metadata": {
+              "status": "completed",
+              "truncated": false,
+              "exit": 0
+            }
+          },
+          "time": {
+            "created": 1797275626050,
+            "ran": 1797275626152,
+            "completed": 1797275626791
+          }
+        }
+      ],
+      "finish": "tool-calls",
+      "rawFinish": "tool_calls",
+      "cost": 0,
+      "tokens": {
+        "input": 3604,
+        "output": 178,
+        "reasoning": 0,
+        "cache": {
+          "read": 0,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_0002",
+      "time": {
+        "created": 1797275626863,
+        "firstToken": 1797275627392,
+        "streamed": 1797275629994,
+        "completed": 1797275630000
+      },
+      "type": "assistant",
+      "agent": "general",
+      "model": {
+        "id": "local-model",
+        "providerID": "ollama",
+        "variant": "default"
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "```\ntotal 24\ndrwxr-xr-x@  6 user  wheel  192 Dec 14 20:06 .\ndrwxr-xr-x@ 19 user  wheel  608 Dec 14 20:12 ..\n-rw-r--r--@  1 user  wheel   24 Dec 14 20:06 .gitignore\n-rw-r--r--@  1 user  wheel    6 Dec 14 19:55 a.txt\n-rw-r--r--@  1 user  wheel  125 Dec 14 20:06 README.md\ndrwxr-xr-x@  3 user  wheel   96 Dec 14 20:06 src\n```"
+        }
+      ],
+      "finish": "stop",
+      "rawFinish": "stop",
+      "cost": 0,
+      "tokens": {
+        "input": 200,
+        "output": 186,
+        "reasoning": 0,
+        "cache": {
+          "read": 3771,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_0003",
+      "time": {
+        "created": 1797275630017
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+    }
+  ]
+}

@@ -1,11 +1,13 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +17,7 @@ func TestSetTerminalSessionAITitle_NeverOverwritesUserOrAI(t *testing.T) {
 	d := openTestDB(t)
 	pid := newTestWorkbench(t, d)
 	for _, src := range []string{"auto", "ai", "user"} {
-		res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, title_source, folder_path, claude_session_id)
+		res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, title_source, folder_path, agent_session_id)
 			VALUES (?, 'claude', 'New session', ?, '/tmp/acme', 'uuid-'||?)`, pid, src, src)
 		if err != nil {
 			t.Fatal(err)
@@ -38,13 +40,13 @@ func TestGetTerminalSession_NotFound(t *testing.T) {
 	}
 }
 
-func TestSetTerminalClaudeSessionID_OnlyThatProjectsClaudeRow(t *testing.T) {
+func TestSwitchTerminalAgentSessionID_OnlyThatProjectsClaudeRow(t *testing.T) {
 	d := openTestDB(t)
 	pid := newTestWorkbench(t, d)
 	other := newTestWorkbench(t, d)
 	insert := func(project any, kind string, uuid any) int64 {
 		t.Helper()
-		res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+		res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 			VALUES (?, ?, 's', '/tmp/acme', ?)`, project, kind, uuid)
 		if err != nil {
 			t.Fatal(err)
@@ -69,7 +71,7 @@ func TestSetTerminalClaudeSessionID_OnlyThatProjectsClaudeRow(t *testing.T) {
 		{"a standalone row", standalone, pid, "new", false},
 		{"no such row", 999, pid, "new", false},
 	} {
-		written, err := d.SetTerminalClaudeSessionID(tc.id, tc.project, tc.uuid)
+		written, err := d.SwitchTerminalAgentSessionID(tc.id, tc.project, tc.uuid)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
@@ -81,10 +83,10 @@ func TestSetTerminalClaudeSessionID_OnlyThatProjectsClaudeRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.ClaudeSessionID.String != "new" {
-		t.Fatalf("claude_session_id = %q, want new", s.ClaudeSessionID.String)
+	if s.AgentSessionID.String != "new" {
+		t.Fatalf("agent_session_id = %q, want new", s.AgentSessionID.String)
 	}
-	if s, _ := d.GetTerminalSession(shell); s.ClaudeSessionID.Valid {
+	if s, _ := d.GetTerminalSession(shell); s.AgentSessionID.Valid {
 		t.Fatal("a shell row gained a claude session id")
 	}
 }
@@ -92,7 +94,7 @@ func TestSetTerminalClaudeSessionID_OnlyThatProjectsClaudeRow(t *testing.T) {
 // newAgentStateRow inserts a claude row of workbench pid running uuid.
 func newAgentStateRow(t *testing.T, d *DB, pid any, kind string, uuid any) int64 {
 	t.Helper()
-	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, ?, 's', '/tmp/acme', ?)`, pid, kind, uuid)
 	if err != nil {
 		t.Fatal(err)
@@ -253,7 +255,7 @@ func TestGetTerminalSession_UnreadableStampReadsAsNeverReported(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a bad stamp must not fail the row's other readers: %v", err)
 	}
-	if !s.AgentStateAt.IsZero() || s.AgentState.String != "waiting" || s.ClaudeSessionID.String != agentStateUUID {
+	if !s.AgentStateAt.IsZero() || s.AgentState.String != "waiting" || s.AgentSessionID.String != agentStateUUID {
 		t.Fatalf("row = %+v", s)
 	}
 	// The next write replaces it, though "yesterday" sorts after any real stamp.
@@ -564,7 +566,7 @@ func TestTerminalTurnOrder_ResetOnSwitchAndNewRun(t *testing.T) {
 		AgentOrder{ToolRun: true, SeenTurnEnd: sql.NullInt64{Int64: 100, Valid: true}}); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := d.SetTerminalClaudeSessionID(id, pid, otherUUID); err != nil || !ok {
+	if ok, err := d.SwitchTerminalAgentSessionID(id, pid, otherUUID); err != nil || !ok {
 		t.Fatalf("switch: ok=%v err=%v", ok, err)
 	}
 	s, err := d.GetTerminalSession(id)
@@ -1066,8 +1068,8 @@ func TestProj11_NewRunAndConversationSwitchClearTheCount(t *testing.T) {
 		{"ClearTerminalAgentState", func(id int64) (bool, error) {
 			return d.ClearTerminalAgentState(id, pid, agentStateUUID)
 		}},
-		{"SetTerminalClaudeSessionID", func(id int64) (bool, error) {
-			return d.SetTerminalClaudeSessionID(id, pid, otherUUID)
+		{"SwitchTerminalAgentSessionID", func(id int64) (bool, error) {
+			return d.SwitchTerminalAgentSessionID(id, pid, otherUUID)
 		}},
 	} {
 		id := newAgentStateRow(t, d, pid, "claude", agentStateUUID)
@@ -2113,7 +2115,7 @@ func TestConversationSwitchKeepsTheCwd(t *testing.T) {
 	if !w(d.SetTerminalAgentCwd(id, pid, agentStateUUID, "/tmp/wb", t0)) {
 		t.Fatal("the cwd did not write")
 	}
-	if !w(d.SetTerminalClaudeSessionID(id, pid, "new")) {
+	if !w(d.SwitchTerminalAgentSessionID(id, pid, "new")) {
 		t.Fatal("the switch did not write")
 	}
 	if s := storedCwd(t, d, id); s.Path != "/tmp/wb" || !s.At.Equal(t0) {
@@ -2215,7 +2217,7 @@ func TestCreateTerminalSessionMatchesDesktopColumns(t *testing.T) {
 	target, _ := res.LastInsertId()
 	run := insertAutomationRunForTest(t, d)
 	const desktopInsert = `INSERT INTO terminal_sessions
-                    (project_id, kind, title, target_id, folder_path, claude_session_id,
+                    (project_id, kind, title, target_id, folder_path, agent_session_id,
                      worktree_branch, worktree_base, automation_run_id)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	for _, c := range []struct {
@@ -2225,7 +2227,7 @@ func TestCreateTerminalSessionMatchesDesktopColumns(t *testing.T) {
 	}{
 		{"claude in a worktree", NewTerminalSession{
 			WorkbenchID: wb, Kind: "claude", Title: "Ship it", TargetID: target, FolderPath: "/repo/.claude/worktrees/a",
-			ClaudeSessionID: "uuid-a", WorktreeBranch: "wt/a", WorktreeBase: "abc", AutomationRunID: run,
+			AgentSessionID: "uuid-a", WorktreeBranch: "wt/a", WorktreeBase: "abc", AutomationRunID: run,
 		}, []any{wb, "claude", "Ship it", target, "/repo/.claude/worktrees/a", "uuid-a", "wt/a", "abc", run}},
 		{"codex in the folder", NewTerminalSession{
 			WorkbenchID: wb, Kind: "codex", Title: "New session · 09:30", FolderPath: "/repo",
@@ -2249,8 +2251,11 @@ func TestCreateTerminalSessionMatchesDesktopColumns(t *testing.T) {
 	if err := d.QueryRow(`SELECT COUNT(*) FROM terminal_sessions`).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.CreateTerminalSession(t.Context(), NewTerminalSession{WorkbenchID: wb, Kind: "claude", Title: "x", FolderPath: "/repo"}); err == nil {
-		t.Fatal("a claude row without its id was inserted")
+	// The kind is the registered validator's to refuse (00262 dropped the
+	// CHECKs naming the agents); a claude row's id is its caller's to supply
+	// (sessionstart and the Desktop's create, by Caps.AppSessionID).
+	if _, err := d.CreateTerminalSession(t.Context(), NewTerminalSession{WorkbenchID: wb, Kind: "gemini", Title: "x", FolderPath: "/repo"}); err == nil {
+		t.Fatal("a row of an unknown kind was inserted")
 	}
 	var after int
 	if err := d.QueryRow(`SELECT COUNT(*) FROM terminal_sessions`).Scan(&after); err != nil || after != before {
@@ -2318,6 +2323,44 @@ func TestSetTerminalSessionLaunchErrorIsAFailedWaiting(t *testing.T) {
 	}
 	if err := d.SetTerminalSessionLaunchError(t.Context(), id+100, "x", at); !errors.Is(err, ErrTerminalSessionNotFound) {
 		t.Fatalf("a gone row: %v", err)
+	}
+}
+
+// The error of one launch is written while the row is still that launch's;
+// launched again, moved to another conversation or gone, nothing is written.
+func TestSetSessionLaunchErrorIsItsOwnLaunchsOnly(t *testing.T) {
+	d := openTestDB(t)
+	id := newAgentStateRow(t, d, newTestWorkbench(t, d), "claude", "uuid-l")
+	at := time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)
+	if _, err := d.Exec(`UPDATE terminal_sessions SET launch_gen = 3, finished_at = '2026-10-31T11:00:00Z' WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	set := func(row int64, l SessionLaunch, keep bool) (reason string, finished bool) {
+		t.Helper()
+		if err := d.SetSessionLaunchError(t.Context(), row, l, "x", at, keep); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.QueryRow(`SELECT COALESCE(agent_error, ''), finished_at IS NOT NULL FROM terminal_sessions WHERE id = ?`, id).
+			Scan(&reason, &finished); err != nil {
+			t.Fatal(err)
+		}
+		return reason, finished
+	}
+	own := SessionLaunch{Gen: 3, Conversation: "uuid-l"}
+	for name, reason := range map[string]string{
+		"an older launch":      func() string { r, _ := set(id, SessionLaunch{Gen: 2, Conversation: "uuid-l"}, false); return r }(),
+		"another conversation": func() string { r, _ := set(id, SessionLaunch{Gen: 3}, false); return r }(),
+		"a gone row":           func() string { r, _ := set(id+100, own, false); return r }(),
+	} {
+		if reason != "" {
+			t.Fatalf("%s wrote %q", name, reason)
+		}
+	}
+	if reason, finished := set(id, own, true); reason != "x" || !finished {
+		t.Fatalf("a wake's own launch: %q, finished %v", reason, finished)
+	}
+	if reason, finished := set(id, own, false); reason != "x" || finished {
+		t.Fatalf("its own launch: %q, finished %v", reason, finished)
 	}
 }
 
@@ -2573,6 +2616,26 @@ func TestDeleteMarkedTerminalSession_OnlyItsOwnStamp(t *testing.T) {
 	}
 }
 
+// A workbench's session rows, every kind, and no other workbench's.
+func TestWorkbenchSessionIDs(t *testing.T) {
+	d := openTestDB(t)
+	a := closeRow(t, d)
+	var wb int64
+	if err := d.QueryRow(`SELECT project_id FROM terminal_sessions WHERE id = ?`, a).Scan(&wb); err != nil {
+		t.Fatal(err)
+	}
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path) VALUES (?, 'claude', 'Ship', '/tmp/acme')`, wb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := res.LastInsertId()
+	closeRow(t, d) // another workbench
+	got, err := d.WorkbenchSessionIDs(t.Context(), wb)
+	if err != nil || !slices.Equal(got, []int64{a, b}) {
+		t.Fatalf("ids = %v, %v; want [%d %d]", got, err, a, b)
+	}
+}
+
 // close_session's DELETE keeps a parent that gained an agent sub-session
 // (one being deleted included) after its own check; a shell row does not
 // hold it, and the plain phone-close DELETE ignores children as before.
@@ -2585,7 +2648,7 @@ func TestDeleteMarkedChildlessTerminalSession_KeepsAParent(t *testing.T) {
 	}
 	child := func(kind string) int64 {
 		t.Helper()
-		res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, parent_session_id, delete_requested_at, claude_session_id)
+		res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, parent_session_id, delete_requested_at, agent_session_id)
 			SELECT project_id, ?, 'Sub', folder_path, id, ?, CASE WHEN ? = 'shell' THEN NULL ELSE 'sess-child-' || ? END
 			FROM terminal_sessions WHERE id = ?`, kind, closeStampB, kind, id, id)
 		if err != nil {
@@ -2625,4 +2688,51 @@ func TestDeleteMarkedChildlessTerminalSession_KeepsAParent(t *testing.T) {
 	if ok, err := d.DeleteMarkedTerminalSession(ctx, id, closeStampA); err != nil || !ok {
 		t.Fatalf("the phone close's delete with a child = %v, %v; want true (unchanged)", ok, err)
 	}
+}
+
+// What a launch asks of its row: a run's mark or a transcript path of that
+// conversation. The mark outlives a turn and a change of the session id;
+// broken agent_turns hold none. A row that holds another conversation, is
+// being deleted or is gone does not answer.
+func TestTerminalConversationRan(t *testing.T) {
+	d := openTestDB(t)
+	pid := newTestWorkbench(t, d)
+	id := newAgentStateRow(t, d, pid, "claude", agentStateUUID)
+	set := func(assign string) {
+		t.Helper()
+		if _, err := d.Exec(`UPDATE terminal_sessions SET `+assign+` WHERE id = ?`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(why, uuid string, want bool, wantErr error) {
+		t.Helper()
+		ran, err := d.TerminalConversationRan(context.Background(), id, uuid)
+		if ran != want || !errors.Is(err, wantErr) {
+			t.Errorf("%s: ran=%v err=%v, want %v %v", why, ran, err, want, wantErr)
+		}
+	}
+	wrote := writeResult(t)
+	check("new row", agentStateUUID, false, nil)
+	t0 := time.Now().UTC().Truncate(time.Millisecond)
+	if !wrote(d.MarkTerminalAgentRun(id, pid, agentStateUUID, t0, "")) {
+		t.Fatal("not marked")
+	}
+	check("marked", agentStateUUID, true, nil)
+	if !wrote(d.SetTerminalAgentState(id, pid, agentStateUUID, "waiting", t0.Add(time.Second), "", nil, false, AgentOrder{})) {
+		t.Fatal("no state")
+	}
+	check("after a turn", agentStateUUID, true, nil)
+	if !wrote(d.SwitchTerminalAgentSessionID(id, pid, codexOtherUUID)) {
+		t.Fatal("not switched")
+	}
+	check("switched", codexOtherUUID, true, nil)
+	check("the conversation before", agentStateUUID, false, ErrTerminalSessionNotFound)
+	set(`agent_turns = NULL`)
+	check("cleared", codexOtherUUID, false, nil)
+	set(`agent_turns = '{"since":'`)
+	check("broken turns", codexOtherUUID, false, nil)
+	set(`agent_transcript_path = '/opt/acme/events.jsonl'`)
+	check("a path", codexOtherUUID, true, nil)
+	set(`delete_requested_at = '2026-01-01T00:00:00Z'`)
+	check("being deleted", codexOtherUUID, false, ErrTerminalSessionNotFound)
 }

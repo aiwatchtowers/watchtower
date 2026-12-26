@@ -7,6 +7,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/gittest"
+	_ "watchtower/internal/harness/all" // the terminal_sessions kind validator (db.RegisterKindValidator)
 )
 
 // The tests open fresh database files: they are seeded from the migrated

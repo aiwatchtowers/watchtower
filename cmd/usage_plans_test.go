@@ -147,7 +147,9 @@ func TestUsagePlans_ReadStatusSelectionAndLocalProvider(t *testing.T) {
 	after, err := os.ReadFile(flagConfig)
 	require.NoError(t, err)
 	require.Equal(t, before, after)
-	_, err = d.Exec(`DROP TABLE codex_plan_usage_status`)
+	// One table holds every provider (00264): an unreadable codex row fails
+	// codex alone.
+	_, err = d.Exec(`INSERT OR REPLACE INTO plan_usage_status (provider, state, updated_at) VALUES ('codex', 'ok', 'not a time')`)
 	require.NoError(t, err)
 	// Reset selector before the second direct command invocation.
 	flagUsagePlansProvider = "all"
@@ -159,9 +161,9 @@ func TestUsagePlans_ReadStatusSelectionAndLocalProvider(t *testing.T) {
 	require.Nil(t, e.Providers[1].Status)
 	require.Equal(t, "storage", e.Providers[1].Error.Code)
 	var count int
-	err = d.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='codex_plan_usage_status'`).Scan(&count)
+	err = d.QueryRow(`SELECT COUNT(*) FROM plan_usage_status WHERE provider = 'codex' AND updated_at = 'not a time'`).Scan(&count)
 	require.NoError(t, err)
-	require.Zero(t, count, "read did not migrate missing table")
+	require.Equal(t, 1, count, "read did not rewrite the unreadable row")
 }
 
 func TestUsagePlans_RefreshProvidersParallelPartial(t *testing.T) {
@@ -252,4 +254,34 @@ func TestUsagePlans_SignalPriorityOverDisabledAndStorage(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestUsagePlansJSON: `usage plans --json` keeps its provider-keyed shape
+// and adds the Go-computed menu_bar text from the modules' plan-usage rows
+// (go test ./cmd -run TestUsagePlansJSON -update rewrites the golden).
+func TestUsagePlansJSON(t *testing.T) {
+	d := writeActionsConfig(t)
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	fetched := now.Add(-time.Minute)
+	oldNow := plansNow
+	plansNow = func() time.Time { return now }
+	t.Cleanup(func() { plansNow = oldNow })
+	limits := `[{"key":"session","label":"Session","group":"","percent":40,"window_duration_minutes":300,"resets_at":null,` +
+		`"projection":{"state":"safe","hit_at":null,"rate_per_hour":0}},` +
+		`{"key":"weekly_all","label":"Week","group":"","percent":12,"window_duration_minutes":10080,"resets_at":null,` +
+		`"projection":{"state":"safe","hit_at":null,"rate_per_hour":0}}]`
+	require.NoError(t, d.UpsertPlanUsageStatus(db.PlanUsageStatus{State: "ok", FetchedAt: &fetched, UpdatedAt: fetched,
+		LimitsJSON: limits, BreakdownJSON: "[]", PlotJSON: "{}"}))
+	e, out, err := runUsagePlansCmd(t, "--json")
+	require.NoError(t, err, out)
+	assert.Equal(t, "Claude 5h 40% · 7d 12%", e.MenuBar)
+	var pretty bytes.Buffer
+	require.NoError(t, json.Indent(&pretty, []byte(out), "", "  "))
+	golden := filepath.Join("testdata", "usage_plans.golden.json")
+	if *updateSessionReportGolden {
+		require.NoError(t, os.WriteFile(golden, pretty.Bytes(), 0o644))
+	}
+	want, err := os.ReadFile(golden)
+	require.NoError(t, err)
+	assert.Equal(t, string(want), pretty.String())
 }

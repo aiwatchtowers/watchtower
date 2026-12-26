@@ -15,11 +15,15 @@ func Cost(model, speed string, in, out, cacheRead, cw5m, cw1h int64) (float64, b
 }
 
 // CostFor prices one API call of agent: a Codex call by the OpenAI table
-// (pricing.CodexCost; both cache-write columns are its cache write), anything
-// else by the Anthropic one (pricing.Cost).
+// (pricing.CodexCost; both cache-write columns are its cache write), a
+// SessionLogs agent's call by none (it bills in its own units: cost 0, "no
+// price"), anything else by the Anthropic one (pricing.Cost).
 func CostFor(agent, model, speed string, in, out, cacheRead, cw5m, cw1h int64) (float64, bool) {
 	if agent == AgentCodex {
 		return pricing.CodexCost(model, in, out, cacheRead, cw5m+cw1h)
+	}
+	if _, ok := sessionLogsOf(agent); ok {
+		return 0, false
 	}
 	return pricing.Cost(model, speed, in, out, cacheRead, cw5m, cw1h)
 }

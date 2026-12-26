@@ -148,6 +148,7 @@ var cliNoContentCommands = map[string]bool{
 	"":                                true,
 	"accounts purges":                 true,
 	"actions apply":                   true,
+	"agents":                          true,
 	"actions approve":                 true,
 	"actions dismiss":                 true,
 	"actions list":                    true,
@@ -225,6 +226,7 @@ var cliNoContentCommands = map[string]bool{
 	"channels":                        true,
 	"channels exclude":                true,
 	"channels include":                true,
+	"chat connectors":                 true,
 	"chat shutdown":                   true,
 	"chat-rules remove":               true,
 	"chat title":                      true,
@@ -348,6 +350,7 @@ var cliNoContentCommands = map[string]bool{
 	"integrate codex":                 true,
 	"integrate remove":                true,
 	"integrate status":                true,
+	"integrate user-setup":            true, // the hook file's path and a refusal only
 	"jira":                            true,
 	"jira accounts":                   true,
 	"jira add":                        true,
@@ -531,6 +534,7 @@ var cliNoContentCommands = map[string]bool{
 	"workbench git fetch":              true,
 	"workbench git status":             true,
 	"workbench git switch":             true,
+	"workbench hook":                   true, // the generic hook: the same output as the per-verb hook commands above
 	"workbench launch-args":            true,
 	"workbench list":                   true,
 	"workbench merge":                  true, // folder paths and names, counts
@@ -559,6 +563,7 @@ var cliNoContentCommands = map[string]bool{
 	"workbench session finish":         true,
 	"workbench session-report":         true,
 	"workbench session-target":         true,
+	"workbench run-started":            true, // marks the row's new run; prints nothing
 	"workbench session-state":          true,
 	"workbench session ensure-install": true, // prints ok and a flag only
 	"workbench session resume":         true, // prints an id and a flag only

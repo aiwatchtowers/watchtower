@@ -16,7 +16,7 @@ import (
 )
 
 // Querier is the one-shot streaming call a stateless provider offers;
-// ai.Provider (codex, ollama/runtime B) satisfies it.
+// ai.Provider (codex, ollama/runtime B, a module's client) satisfies it.
 type Querier interface {
 	Query(ctx context.Context, systemPrompt, userMessage, sessionID string) (<-chan ai.StreamChunk, <-chan error, <-chan string)
 }
@@ -27,8 +27,21 @@ type TurnOption func(*turnBackend)
 // WithSystemPrompt sets the system prompt sent with every call.
 func WithSystemPrompt(p string) TurnOption { return func(b *turnBackend) { b.systemPrompt = p } }
 
+// sessionQuerier is a querier that can keep one provider session between its
+// queries (opencode.Client). A query with the id of the last one goes on in
+// that session. SetReplay is for the next query only: the querier sends it
+// ahead of the message when it has to start a new session, also when the old
+// one was lost between two turns.
+type sessionQuerier interface {
+	KeepSession()
+	SetReplay(text string)
+	Close() error
+}
+
 type turnBackend struct {
 	q              Querier
+	keeper         sessionQuerier // q, when it keeps a session
+	sessionID      string         // of the last complete turn; Turn's own
 	d              *db.DB
 	conversationID int64
 	systemPrompt   string
@@ -41,7 +54,9 @@ type turnBackend struct {
 // NewTurnBackend runs every turn as one provider call carrying the replayed
 // active path (spec §2.4) — the Codex/Ollama path, which has no provider
 // session to keep warm. A querier with tool events (runtime B) has them
-// switched on so its tool calls become visible steps.
+// switched on so its tool calls become visible steps. A sessionQuerier keeps
+// its session between the turns and gets the path only for a new one; the
+// backend owns it, and Close closes it.
 func NewTurnBackend(q Querier, d *db.DB, conversationID int64, opts ...TurnOption) Backend {
 	b := &turnBackend{q: q, d: d, conversationID: conversationID}
 	for _, o := range opts {
@@ -49,6 +64,10 @@ func NewTurnBackend(q Querier, d *db.DB, conversationID int64, opts ...TurnOptio
 	}
 	if e, ok := q.(interface{ EmitToolEvents() }); ok {
 		e.EmitToolEvents()
+	}
+	if k, ok := q.(sessionQuerier); ok {
+		b.keeper = k
+		k.KeepSession()
 	}
 	return b
 }
@@ -155,13 +174,26 @@ func (b *turnBackend) Turn(ctx context.Context, c Command, emit func(Event)) err
 		b.mu.Unlock()
 	}()
 
-	textCh, errCh, sidCh := b.q.Query(turnCtx, b.systemPrompt, replay+text, "")
+	sessionID := ""
+	if b.keeper == nil {
+		text = replay + text
+	} else {
+		// A turn that does not complete leaves a session that knows other
+		// than the stored path: the next one starts anew.
+		if !c.Replay {
+			sessionID = b.sessionID
+		}
+		b.sessionID = ""
+		b.keeper.SetReplay(replay)
+	}
+	textCh, errCh, sidCh := b.q.Query(turnCtx, b.systemPrompt, text, sessionID)
 	for chunk := range textCh {
 		for _, e := range ChunkEvents(c.TurnID, chunk) {
 			emit(e)
 		}
 	}
-	for range sidCh {
+	for id := range sidCh {
+		sessionID = id
 	}
 	var qerr error
 	for err := range errCh {
@@ -181,6 +213,9 @@ func (b *turnBackend) Turn(ctx context.Context, c Command, emit func(Event)) err
 	case qerr != nil:
 		emit(failureEvent(c.TurnID, qerr))
 	default:
+		if b.keeper != nil {
+			b.sessionID = sessionID
+		}
 		emit(Event{Type: EventTurnDone, TurnID: c.TurnID, Status: StatusComplete})
 	}
 	return nil
@@ -196,7 +231,15 @@ func (b *turnBackend) Cancel() error {
 	return nil
 }
 
-func (b *turnBackend) Close() error { return b.Cancel() }
+// Close cancels a running turn. It returns when a kept session's process is
+// gone.
+func (b *turnBackend) Close() error {
+	err := b.Cancel()
+	if b.keeper != nil {
+		err = errors.Join(err, b.keeper.Close())
+	}
+	return err
+}
 
 // ChunkEvents maps one ai.StreamChunk from a one-call-per-turn provider onto
 // v2 events: text → text_delta, a tool start/end → tool_start/tool_end, the

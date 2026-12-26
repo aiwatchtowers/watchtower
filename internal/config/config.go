@@ -37,6 +37,39 @@ type AIProviderConfig struct {
 type AIFallbackConfig struct {
 	Enabled  bool   `mapstructure:"enabled"`
 	Provider string `mapstructure:"provider"`
+	// Peers is the fallback list (ai.fallback.peers): the providers that may
+	// stand in for each other when one runs out of quota. Absent or empty =
+	// DefaultFallbackPeers, so a newly registered harness is never picked as
+	// a reserve without a config edit. `ai.fallback` itself already holds
+	// the owner's choice (enabled, provider), which the Desktop writes, so
+	// the list lives one level down. Kept out of the JSON form so
+	// providers.RoutingRevision of a config without the key stays the same.
+	Peers []string `mapstructure:"peers" json:"-"`
+}
+
+// PeerList is the effective fallback list: Peers with each entry trimmed
+// and blank entries dropped (an env or YAML string "claude, codex" decodes
+// to [claude " codex"]), or DefaultFallbackPeers when nothing is left. Every
+// reader goes through it: Load, the staged file of `config set` and
+// diagnostics, which decodes the leaf on its own.
+func (f AIFallbackConfig) PeerList() []string {
+	peers := f.Peers
+	for i, p := range f.Peers {
+		if t := strings.TrimSpace(p); t != p || t == "" {
+			peers = make([]string, 0, len(f.Peers))
+			peers = append(peers, f.Peers[:i]...)
+			for _, q := range f.Peers[i:] {
+				if q = strings.TrimSpace(q); q != "" {
+					peers = append(peers, q)
+				}
+			}
+			break
+		}
+	}
+	if len(peers) == 0 {
+		return DefaultFallbackPeers
+	}
+	return peers
 }
 
 type AIConfig struct {
@@ -435,8 +468,13 @@ type Config struct {
 	Workbench        WorkbenchConfig             `mapstructure:"workbench"`
 	Privacy          PrivacyConfig               `mapstructure:"privacy"`
 	Hub              HubConfig                   `mapstructure:"hub"`
-	ClaudePath       string                      `mapstructure:"claude_path"`
-	CodexPath        string                      `mapstructure:"codex_path"`
+	// ClaudePath and CodexPath are the legacy agent path keys (claude_path,
+	// codex_path), still read and written (P3). Load folds agents.<id>.path
+	// into them, so they hold the effective path; AgentPath reads it by id.
+	ClaudePath string `mapstructure:"claude_path"`
+	CodexPath  string `mapstructure:"codex_path"`
+	// Agents is each harness's own settings, agents.<id>.
+	Agents map[string]AgentConfig `mapstructure:"agents"`
 
 	// workspaceCandidates is set by resolveActiveWorkspace when several
 	// workspaces hold a database and ActiveWorkspace stays empty, so
@@ -625,6 +663,10 @@ func Load(configPath string) (*Config, error) {
 	_ = v.BindEnv("ai.model", "WATCHTOWER_AI_MODEL")
 	_ = v.BindEnv("ai.workers", "WATCHTOWER_AI_WORKERS")
 	_ = v.BindEnv("sync.workers", "WATCHTOWER_SYNC_WORKERS")
+	// The fallback list sits under ai.fallback, which the file may not
+	// hold: bound so WATCHTOWER_AI_FALLBACK_PEERS ("claude,codex") applies
+	// either way. diagnostics reads the same leaf the same way.
+	_ = v.BindEnv("ai.fallback.peers", "WATCHTOWER_AI_FALLBACK_PEERS")
 
 	cfg := &Config{}
 	if err := v.Unmarshal(cfg); err != nil {
@@ -633,6 +675,8 @@ func Load(configPath string) (*Config, error) {
 	// Snapshot the yaml provider before any --provider flag mutation.
 	cfg.AI.ConfiguredProvider = cfg.AI.Provider
 	cfg.AI.PreserveEmptyModelBuckets(v.GetStringMap("ai.providers"))
+	cfg.markAgentPaths(v)
+	cfg.foldAgentPaths()
 	if err := cfg.AI.Validate(); err != nil {
 		return nil, err
 	}

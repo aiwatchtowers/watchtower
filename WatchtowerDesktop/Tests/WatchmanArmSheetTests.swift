@@ -701,7 +701,7 @@ final class WatchmanArmSheetTests: XCTestCase {
             try TestDatabase.armWatchman(db, "target", group)
             let session = try TerminalSessionQueries.create(db, .init(
                 projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
-                claudeSessionID: UUID().uuidString.lowercased())).id
+                agentSessionID: UUID().uuidString.lowercased())).id
             try TestDatabase.setSessionTarget(db, session: session, target: task)
             return (group, task, session)
         }
@@ -1319,7 +1319,7 @@ final class WatchmanArmSheetTests: XCTestCase {
             func session(_ project: Int64, _ target: Int64?) throws -> Int64 {
                 let id = try TerminalSessionQueries.create(db, .init(
                     projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
-                    claudeSessionID: UUID().uuidString.lowercased())).id
+                    agentSessionID: UUID().uuidString.lowercased())).id
                 try TestDatabase.setSessionTarget(db, session: id, target: target)
                 return id
             }
@@ -1395,7 +1395,7 @@ final class WatchmanArmSheetTests: XCTestCase {
             try TestDatabase.insertWatchmanGoal(db, target: parent, verdicts: ["met", "open"])
             let session = try TerminalSessionQueries.create(db, .init(
                 projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
-                claudeSessionID: UUID().uuidString.lowercased())).id
+                agentSessionID: UUID().uuidString.lowercased())).id
             return (project, parent, child, session)
         }
         func read(shown: Bool) async throws -> WatchmanGoalSnapshot? {

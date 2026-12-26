@@ -10,7 +10,7 @@ final class PlanUsageNoticePolicyTests: XCTestCase {
                        projection: PlanUsageProjection(state: state, hitAt: state == "will_hit" ? now.addingTimeInterval(1800) : nil, ratePerHour: 1))
     }
     func st(_ l: [PlanUsageLimit], state: String = "ok") -> PlanUsageStatus {
-        PlanUsageStatus(state: state, reason: "", plan: "max", fetchedAt: now, lastError: "", limits: l, breakdown: [])
+        PlanUsageStatus(state: state, reason: "", plan: "max", fetchedAt: now, lastError: "", limits: l, breakdown: [], provider: .claude)
     }
 
     func testPlanUsage03_OneNoticePerWindow() {
