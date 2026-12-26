@@ -455,12 +455,16 @@ package enum TerminalSessionQueries {
     /// a conversation switch (the row's run goes on); Start fresh hands the
     /// row a conversation no run has opened yet, so the mark goes until
     /// that conversation's first run sets it (`MarkTerminalAgentRun`).
+    /// The plugin's mark (`hook_plugin_at`, migration 00266) goes where the
+    /// column exists: no plugin has reported on the new conversation. The undo
+    /// does not put it back; the next run sets it.
     private static func conversationResetColumns(_ db: Database) throws -> String {
         let shells = try hasColumn(db, "agent_background_shells") ? "agent_background_shells = NULL, " : ""
+        let plugin = try hasColumn(db, "hook_plugin_at") ? "hook_plugin_at = NULL, " : ""
         return """
             agent_turn_end = NULL, agent_tool_run = 0,
             agent_background = NULL, agent_background_at = NULL, \(shells)chat_question = NULL, chat_question_at = NULL,
-            agent_turns = NULL
+            \(plugin)agent_turns = NULL
             """
     }
 

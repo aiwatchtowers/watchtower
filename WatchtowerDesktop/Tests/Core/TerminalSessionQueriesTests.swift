@@ -112,7 +112,8 @@ final class TerminalSessionQueriesTests: XCTestCase {
                     chat_question = 'Which branch?', chat_question_at = '2026-10-14T10:00:01.000Z',
                     agent_turns = '{"since":"2026-10-14T09:00:00.000Z","turns":{}}',
                     agent_state = 'waiting', agent_state_at = '2026-10-14T10:00:02.000Z',
-                    agent_cwd = '/tmp/acme/wt', agent_cwd_at = '2026-10-14T10:00:03.000Z'
+                    agent_cwd = '/tmp/acme/wt', agent_cwd_at = '2026-10-14T10:00:03.000Z',
+                    hook_plugin_at = '2026-10-14T09:00:01.000Z'
                 WHERE id = ?
                 """,
             arguments: [id]
@@ -126,7 +127,7 @@ final class TerminalSessionQueriesTests: XCTestCase {
         let row = try XCTUnwrap(Row.fetchOne(db, sql: "SELECT * FROM terminal_sessions WHERE id = ?",
                                              arguments: [id]))
         for column in ["agent_transcript_path", "agent_turn_end", "agent_background", "agent_background_at",
-                       "chat_question", "chat_question_at", "agent_turns"] {
+                       "chat_question", "chat_question_at", "agent_turns", "hook_plugin_at"] {
             XCTAssertTrue((row[column] as DatabaseValue).isNull, "\(label): \(column) is cleared")
         }
         XCTAssertEqual(row["agent_tool_run"] as Int?, 0, "\(label): agent_tool_run is reset to 0")
