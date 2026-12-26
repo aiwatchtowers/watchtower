@@ -3,7 +3,7 @@
 # beyond the captures: the captured MCP call is on a probe server; here it names the watchtower server
 # beyond the captures: text before the tool call is seen in live runs of 1.5.30, no capture in the repo
 # beyond the captures: no capture has a session/cancel; its answer, stopReason cancelled, is made up
-# the call is not started: the cancel can overtake the answer to its permission, so the fake waits for the cancel alone
+# the call is not started: the cancel can overtake the answer to its permission, so the fake waits for the cancel alone. A cancel of a started call is TestAgyChatCancelOfARunningToolKeepsTheProcess (internal/harness/agy)
 # the fake stays until the backend closes it: the chat keeps the process warm after a cancel
 #! argv-has acp --gemini-dir .local/share/watchtower/.agy-home/
 #! argv-has --app-data-dir data

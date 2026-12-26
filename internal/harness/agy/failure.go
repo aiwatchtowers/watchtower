@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
-	"strings"
 
 	"watchtower/internal/harness/acpkit"
 	"watchtower/internal/logredact"
@@ -121,7 +120,8 @@ func classifyRPC(f *providers.Failure, rpc *acpkit.RPCError, model string) {
 	case says(overloadText):
 		f.Category = providers.Overload
 	}
-	f.Cause = logredact.Errorf(advice+". Antigravity CLI said: %s", logredact.Text(rpc.Error()+dataText(rpc)))
+	// Not rpc.Data: it can hold secrets, and its words would set the chat code of an Unknown failure.
+	f.Cause = logredact.Errorf(advice+". Antigravity CLI said: %s", logredact.Text(rpc.Error()))
 }
 
 // typeFailure is err of a call on model as this provider's Failure.
@@ -139,29 +139,6 @@ func typeFailure(err error, model string) error {
 
 func failure(category providers.ErrorCategory, cause error) error {
 	return providers.WithFailure(string(ID), category, cause)
-}
-
-// maxDataText bounds, in runes, what an error's data adds to its text.
-const maxDataText = 500
-
-// secretShapes are secrets an error's data can echo and the kit does not know:
-// Google's keys and tokens, a JWT, a bearer and a named value.
-var secretShapes = regexp.MustCompile(`\bAIza[0-9A-Za-z_-]+|\bya29\.[0-9A-Za-z_.-]+|\b1//[0-9A-Za-z_-]+|\beyJ[0-9A-Za-z_.-]+` +
-	`|(?i:\bbearer\s+)[^\s"',]+|(?i:[A-Z0-9_-]*(?:token|secret|password|key)["']?\s*[=:]\s*["']?)[^\s"',]+`)
-
-// dataText is the words of rpc's data as they follow its message, "" when there
-// are none or the message has them already.
-func dataText(rpc *acpkit.RPCError) string {
-	words := strings.TrimSpace(dataMessage(rpc.Data))
-	if words == "" || strings.Contains(rpc.Message, words) || strings.Contains(rpc.Error(), words) {
-		return ""
-	}
-	// Redacted before the cut, so no part of a secret is left at its edge.
-	words = secretShapes.ReplaceAllString(rpc.Redact(words), "[redacted]")
-	if r := []rune(words); len(r) > maxDataText {
-		words = string(r[:maxDataText]) + "…"
-	}
-	return ": " + words
 }
 
 // dataMessage is the words of a JSON-RPC error's data: a string, or an

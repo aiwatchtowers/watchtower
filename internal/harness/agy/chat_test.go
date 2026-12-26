@@ -1,6 +1,7 @@
 package agy
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -266,6 +267,40 @@ func TestAgyChatResumeAfterRestart(t *testing.T) {
 		require.NoError(t, ask(t, c, "three", old.id).err)
 		assert.Len(t, f.launches(t), 2)
 	})
+}
+
+// A cancel while our tool runs, allowed already, ends the turn and keeps the
+// process for the next one.
+func TestAgyChatCancelOfARunningToolKeepsTheProcess(t *testing.T) {
+	f := newFakeAgy(t)
+	c := chat(t, f)
+	old := ask(t, c, "one", "")
+	require.NoError(t, old.err)
+
+	ctx, cancel := context.WithCancel(ctxFor(t))
+	defer cancel()
+	// The fake goes on past its question only once it is answered. The words
+	// behind in_progress tell that the client has read that update.
+	chunks, errs, _ := c.Query(ctx, "", play(
+		toolCall("tool_call", "pending", "t", mcpTool, ownInput), asks("t", mcpTool, ownInput),
+		toolCall("tool_call_update", "in_progress", "t", mcpTool, ownInput), says("running"),
+		`{"do":"await"}`, endsWith("cancelled")), old.id)
+	seen := false
+	for chunk := range chunks {
+		if strings.Contains(chunk.Text, "running") {
+			seen = true
+			cancel()
+		}
+	}
+	require.True(t, seen)
+	assert.Equal(t, providers.Cancelled, failureOf(t, <-errs).Category)
+	assert.Contains(t, strings.Join(f.lines(t, "got"), "\n"), `"optionId":"allow"`)
+
+	next := ask(t, c, "three", old.id)
+	require.NoError(t, next.err, logredact.Full(next.err))
+	assert.Equal(t, "Hello", next.text)
+	assert.Equal(t, old.id, next.id)
+	assert.Len(t, f.launches(t), 1, "the same process")
 }
 
 // Close ends a turn that hangs.
