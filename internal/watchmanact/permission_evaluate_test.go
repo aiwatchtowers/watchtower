@@ -38,7 +38,7 @@ func TestEvaluatePermissionAllowsOnlyAPushGitCouldRead(t *testing.T) {
 			got, _, err := EvaluatePermission(context.Background(), e.db, e.session, PermissionQuestion{Tool: "Bash", Summary: c.command},
 				func(context.Context, string) string { return "feature/x" },
 				func(context.Context, string, watchman.PermissionAsk) (*GuardPush, error) { return c.push, c.err }, time.Now())
-			if err != nil || got != c.want {
+			if got != c.want || (err != nil) != (c.name == "git did not answer") {
 				t.Fatalf("%q, %v, want %q", got, err, c.want)
 			}
 		})

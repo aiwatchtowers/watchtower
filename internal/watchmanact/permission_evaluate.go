@@ -98,7 +98,11 @@ func EvaluatePermission(ctx context.Context, store PermissionStore, sessionID in
 	inRoot := watchman.Classify(root, extra)
 	if here.Class == watchman.ClassPass && inRoot.Class == watchman.ClassPass {
 		if strings.Contains(q.Summary, "push") {
-			if push, err := plainPush(ctx, dir, ask); err != nil || push == nil || OwnersPushLimit(push) != "" {
+			push, err := plainPush(ctx, dir, ask)
+			if err != nil {
+				return "", none, fmt.Errorf("what the push sends: %w", err)
+			}
+			if push == nil || OwnersPushLimit(push) != "" {
 				return "", none, nil
 			}
 		}
