@@ -265,9 +265,12 @@ func TestOpenCodeNormalizeTools(t *testing.T) {
 			ev, _ := call(t, calls[i])
 			assert.Equal(t, "Edit", ev.ToolName, calls[i])
 			assert.Equal(t, files, ev.Files)
-			var in struct{ File_path, Patch string }
+			var in struct {
+				File  string `json:"file_path"`
+				Patch string
+			}
 			require.NoError(t, json.Unmarshal(ev.ToolInput, &in))
-			assert.Equal(t, files[0], in.File_path)
+			assert.Equal(t, files[0], in.File)
 			assert.Contains(t, in.Patch, "*** Begin Patch", "the whole text is judged and shown")
 		}
 		// A tool that is not offered comes with codemode and its plain name.
