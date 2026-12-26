@@ -3,7 +3,9 @@ package cmd
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -52,7 +54,7 @@ const (
 	daemonEncryptNextInUse   = "Close the other Watchtower processes (agent sessions, `watchtower` commands), then restart the background sync."
 	daemonEncryptNextLostKey = "Put the old key file back in the workspace folder, or sign in to an account again, or stop the background sync and run `watchtower db encrypt`."
 	// daemonEncryptNextOldKey: no key is made while a file is encrypted. Only
-	// with no key that loads: a file put over that one could lose it.
+	// with no key file at all: one put over another could lose it (lostKeyAdvice).
 	daemonEncryptNextOldKey = "Put the old key file back in the workspace folder."
 	// daemonEncryptOtherKey: the key that loads is watchtower.db's or its
 	// sign-ins', and only agentlog.db does not open with it.
@@ -281,9 +283,60 @@ func (s *daemonEncryption) explainLostKey(lost string, loads bool) (reason, next
 	case loads:
 		return lost, daemonEncryptNextStart
 	case err != nil || agentlog == dbfile.Encrypted:
-		return lost, daemonEncryptNextOldKey
+		return lost, s.lostKeyAdvice(false)
 	}
-	return lost, daemonEncryptNextLostKey
+	return lost, s.lostKeyAdvice(true)
+}
+
+// lostKeyAdvice is what to do when no key loads. A key file that is there may
+// be the only good half of the key, so the line names the bad one, or none when
+// that is not known. newKey also offers the ways that make a new key: they
+// rename dbkey.json and dbkey.dev aside, but delete a dbkey.json.pending, so
+// not beside one.
+func (s *daemonEncryption) lostKeyAdvice(newKey bool) string {
+	missing := func(name string) bool {
+		_, err := os.Lstat(filepath.Join(s.dir, name))
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	noDev, noPending := missing(dbkey.DevKeyFile), missing(dbkey.PendingFile)
+	if noDev && noPending && missing(dbkey.SidecarFile) {
+		if newKey {
+			return daemonEncryptNextLostKey
+		}
+		return daemonEncryptNextOldKey
+	}
+
+	var bad []string
+	_, sidecarErr := dbkey.ReadSidecar(s.dir)
+	key, err := s.store.LoadPending(s.dir)
+	clear(key)
+	sidecarBad := errors.Is(sidecarErr, dbkey.ErrSidecarCorrupt)
+	switch {
+	case sidecarBad:
+		bad = append(bad, dbkey.SidecarFile+" is damaged")
+	case errors.Is(err, dbkey.ErrKeyFileMissing):
+		// noDev adds it.
+	case errors.Is(err, dbkey.ErrSidecarCorrupt) && !errors.Is(err, dbkey.ErrKeyMissing):
+		bad = append(bad, dbkey.DevKeyFile+" is damaged")
+	case errors.Is(sidecarErr, fs.ErrNotExist) && errors.Is(err, dbkey.ErrKeyMissing):
+		sidecarBad = true
+		bad = append(bad, dbkey.SidecarFile+" is missing")
+	}
+	if noDev && (sidecarBad || errors.Is(err, dbkey.ErrKeyFileMissing)) {
+		bad = append(bad, dbkey.DevKeyFile+" is missing")
+	}
+
+	line := "Put the old key files back in the workspace folder"
+	switch len(bad) {
+	case 1:
+		line = bad[0] + ": put the old file back in the workspace folder"
+	case 2:
+		line = joinNames(bad) + ": put the old files back in the workspace folder"
+	}
+	if newKey && noPending {
+		line += ", or sign in to an account again, or stop the background sync and run `watchtower db encrypt`"
+	}
+	return line + ". Do not overwrite or delete a dbkey file that is there: move it out of the folder first and keep it."
 }
 
 // explain is err's reason, a sentence, and what happens next, for any error
