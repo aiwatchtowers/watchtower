@@ -267,7 +267,7 @@ func dismissWatchmanStart(actionID: String) async
 **Depends on:** Tasks 2–5. **Weight:** mechanical. **Covers:** §9.
 
 **Files:**
-- Modify: `docs/features/{watchman,mobile-companion,go-hub}.md`, `docs/features/README.md`, `docs/guide/{watchman-view,iphone-workbench}.md`, the `docs/inventory/` file with WATCHMAN-04 and WATCHMAN-09
+- Modify: `docs/features/{watchman,mobile-companion,go-hub}.md`, `docs/features/README.md`, `docs/guide/features/{watchman-view,iphone-workbench}.md`, `docs/inventory/watchman.md`
 
 - [ ] **Step 1: Feature notes:** both kinds, the early `held`, `running_actions.session_id`, the capability, the kept failed request and its removal rule; update the README summaries of these notes.
 - [ ] **Step 2: Guide**, per `docs/guide/WRITING.md`: how to tell a Watchman session, how to start one from the phone, what L, Q and R mean and which button to press. A page stays under 8 KB.
