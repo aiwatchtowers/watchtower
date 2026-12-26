@@ -182,9 +182,11 @@ package final class AgentRegistry: Observable, @unchecked Sendable {
 
     /// Decodes an `agents --json` answer. Each harness row first takes the
     /// keys it lacks from the bundled row of the same id (`over`, nested
-    /// objects key by key); a key the answer has wins. A row that does not
-    /// decode is dropped. Throws for a document that is not a registry, a
-    /// newer schema, or one without a session row.
+    /// objects key by key); a key the answer has wins. `caps.unguarded` is
+    /// never taken from the bundled row: an answer that does not say leaves the
+    /// agent unguarded. A row that does not decode is dropped. Throws for a
+    /// document that is not a registry, a newer schema, or one without a
+    /// session row.
     package static func decode(_ data: Data, over bundled: Data? = bundledData) throws -> Snapshot {
         guard let top = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let version = top["v"] as? Int, let harnesses = top["harnesses"] as? [[String: Any]]
@@ -193,7 +195,7 @@ package final class AgentRegistry: Observable, @unchecked Sendable {
         let fallback = bundled.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
         var bundledRows: [String: [String: Any]] = [:]
         for row in fallback?["harnesses"] as? [[String: Any]] ?? [] {
-            if let id = row["id"] as? String { bundledRows[id] = row }
+            if let id = row["id"] as? String { bundledRows[id] = withoutUnguarded(row) }
         }
         let decoder = JSONDecoder()
         let rows: [AgentRow] = harnesses.compactMap { row in
@@ -215,6 +217,14 @@ package final class AgentRegistry: Observable, @unchecked Sendable {
     /// (`AgentKind.sqlKinds`), so a row with any other id is dropped.
     static func isValidID(_ id: String) -> Bool {
         !id.isEmpty && id.unicodeScalars.allSatisfy { ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "_" || $0 == "-" }
+    }
+
+    private static func withoutUnguarded(_ row: [String: Any]) -> [String: Any] {
+        guard var caps = row["caps"] as? [String: Any] else { return row }
+        caps["unguarded"] = nil
+        var out = row
+        out["caps"] = caps
+        return out
     }
 
     /// `row` with the keys it lacks taken from `base`, nested objects merged
