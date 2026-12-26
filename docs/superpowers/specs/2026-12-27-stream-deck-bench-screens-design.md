@@ -1,6 +1,6 @@
 # Stream Deck: one workbench at a time, a picker, a screensaver
 
-**Status:** draft
+**Status:** approved (ask #3205)
 **Target:** #3730
 **Mockup:** [`docs/design/mockups/stream-deck-bench-screens/`](../../design/mockups/stream-deck-bench-screens/README.md) (approved in ask #3200). Where its README and this spec differ, this spec wins
 **Builds on:** `2026-12-25-stream-deck-answers-design.md` ("the answers spec"), `2026-12-25-stream-deck-reviews-design.md` and `2026-12-26-stream-deck-permissions-design.md`, all in main
