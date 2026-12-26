@@ -229,8 +229,9 @@ The declared cells are in `conformance.go`.
   runs, which was seen with a stub provider only; announced one by one, each
   counts as a turn and the run can stop early.
 - **A subagent of a gated call** (not wired today) asks for each tool too, but
-  works on in the background: what it asks for after the parent's turn is
-  refused (captured, `l1live` A2).
+  works on in the background and asks after the parent's turn too (captured,
+  `l1live` A2). `acpkit` refuses a request while no turn runs (read in its code,
+  not run against OpenCode).
 - **Watchman** takes no OpenCode session (`Caps.Unguarded`): only the `shell`
   tool is mapped for its guard (#3542).
 - **State:** a failed turn ends like any turn; no idle notice; no state call
