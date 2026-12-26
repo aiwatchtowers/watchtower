@@ -116,8 +116,9 @@ final class DuoLayoutTests: XCTestCase {
         }
         XCTAssertFalse(HostedStack.accessibilityIdentifiers(in: host.window).contains(TabColumnsID.list), "no list yet")
 
-        try await Self.turn(host, "Show list is on the detail") {
+        try await Self.turn(host, "Show list is on the detail, which VoiceOver reaches") {
             HostedStack.accessibilityLabels(in: host.window).contains("Show list")
+                && HostedStack.reachableAccessibilityLabels(in: host.window).contains("The detail")
         }
         try await Self.turn(host, "Show list opens the list") {
             Self.tapBarButton("Show list", in: host)
