@@ -20,7 +20,7 @@ are listed below.
 - The chat and agents stay on Claude/Codex. Their tools stop returning raw content of ticked sources; summaries,
   digests, memory, tracks and recaps stay available.
 - Everything not ticked works as today, with the Claude ↔ Codex reserve. Main switch off = exactly today,
-  with one exception (2026-12-24): tracks, memory, image descriptions and ideas now wait when Claude and Codex are out of quota.
+  except what section 7 lists.
 
 **What becomes local besides the obvious.** Digests, mail extraction and meeting recaps are expected. These also
 quote raw Slack or mail, so they go local too: tracks, the daily briefing, Catch-Up, meeting prep, custom tracks,
@@ -29,6 +29,10 @@ test covered digests, recaps, memory pages and tracks only; tracks came out thin
 
 **What this does not promise (v1).**
 - A summary may repeat a short quote, and a target made from a message keeps its text. Both count as processed.
+- What an automation's own script writes into an idea, a track, a target, a reminder or an ask counts as processed
+  text, also when the script copied it word for word.
+- The sender of a mail stays visible: a cloud chat or agent may see the name or the address, never the subject or
+  the body.
 - Data already sent, and raw text already sitting in old chats and agent sessions, is not recalled.
 - Images from ticked sources get no description: the local provider takes no images.
 - What you type or paste yourself, and Quick Connections you added yourself, are not checked.
@@ -124,6 +128,9 @@ a test that fails on a tag with no row, so a new AI call cannot ship without an 
   trouble must not: it would come back forever and hold the whole pipeline.
   - *Context too small* is a state of the server: the model's reported context is under 32,000 tokens, or is not
     reported. Everything waits and the status line says so.
+  - *Model does not load* is a state of the server too: it answers and has the model, but cannot start it, for example
+    for lack of memory. Everything waits, and the status line names this reason. A lock file that cannot be opened is a
+    reason of its own, not "busy".
   - *Item too long*: the context is large enough but this prompt, with room for the reply, does not fit. Local servers
     may cut a long prompt without an error, so the prompt is estimated first and never sent. A batch is split in
     half, down to one item. A recap that does not fit says "This meeting is too long for the local model".
@@ -264,8 +271,20 @@ battery switch; the rest is set on the Mac.
 5. Watchtower commands refuse raw content of ticked sources to agents.
 6. Tracks and ideas consolidation learn to wait when the model is unavailable.
 
-All apply only with the main switch on, except the moved field and (2026-12-24) the waiting of tracks, memory, image
-descriptions and ideas, which also happens when Claude and Codex are out of quota.
+All apply only with the main switch on, except the moved field and the following, which apply always:
+
+- Tracks, memory, image descriptions and ideas wait when Claude and Codex are out of quota, and so do reaction
+  commands (REACT-03).
+- Every agent session gets the path of the settings file (WATCHTOWER_CONFIG_PATH), so that the agent's Watchtower
+  commands read the same ticks as the app. Nothing else in a session changes.
+- `service install` and the processes Watchtower starts use the settings file named in WATCHTOWER_CONFIG_PATH.
+- Catch-Up: rebuilding a recap that failed uses the correction it was given; the same last rating given again is not
+  stored twice.
+- Meetings: a recording's recap or chapters are made one at a time. Regenerate waits up to 10 minutes for the one that
+  is running. The result is dropped when the recording was deleted or made Private meanwhile.
+- Ideas: attaching to a deleted idea stops the pass (IDEA-03), and merged ideas are indexed for search again.
+- Two digests of one channel made in the same minute both stay when their periods do not overlap.
+- Meeting notes: "Added" is read from the notes themselves, and the same text is not inserted twice.
 
 **Contracts (`docs/inventory`).** New file `local-only.md`: LOCAL-01 (raw content of a ticked source never reaches a
 cloud provider outside the exceptions of section 1; no silent fallback) and LOCAL-02 (every AI call, read tool and
