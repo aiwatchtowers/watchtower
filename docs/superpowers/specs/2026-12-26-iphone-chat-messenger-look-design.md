@@ -86,7 +86,7 @@ The big AI chat on the iPhone is full of buttons: Copy, Edit, Regenerate, Ask ab
 - **One host.** A modifier `chatMessageMenuHost()` puts the layer over the feed and composer; the shared conversation view and `TuneChatPane` use it. If a style asks for the menu and there is no host, the row shows its buttons as before, so actions are never lost.
 - **While the menu is up** the feed is disabled and link opening does nothing, so the finger that opened the menu cannot also press something under it.
 - **Long press and selection.** On the phone, code blocks and own messages drop `.textSelection`, which takes the same gesture.
-- **Routing.** `ChatRoutingAccessory` stays mounted on the phone and draws only the lines; its refresh hooks (chat changed, turn ended, app active) keep running. A new `ChatTitleMenu` draws the choices from the same `ChatRoutingModel` and the same `projectID` binding.
+- **Routing.** `ChatRoutingAccessory` stays mounted on the phone and draws only the lines; its refresh hooks (chat changed, turn ended, app active) keep running. A new `ChatTitleMenu` draws the choices from the same `ChatRoutingModel` and the same `projectID` binding. It checks a pick against the current list before it passes it on, because `ChatRoutingModel.pick` takes any id.
 - UIKit stays under `Platform/iOS/`.
 
 ## When something goes wrong
@@ -100,15 +100,15 @@ The big AI chat on the iPhone is full of buttons: Copy, Edit, Regenerate, Ask ab
 | New messages arrive while the menu is up | The bubble copy stays put; the menu stays | T5 | #3689 |
 | Rotation, split size or keyboard changes the size | The menu closes | T6 | #3689 |
 | The app goes to the background and comes back | The menu is still up; nothing was sent | T7 | #3689 |
-| The app is killed with the menu or title menu up | The chat opens without a menu. Nothing was started, so nothing is lost; the draft comes back as today | T8 | #3689 |
-| The owner leaves the chat with the menu up | The menu goes with the screen; the draft is kept as today | T8 | #3689 |
-| The Mac is closed or unreachable | Copy and Ask about this work. Edit fills the field. Regenerate and versions fail with today's notice and change nothing | T9 | #3689 |
+| The app is killed with the menu or title menu up | The chat opens without a menu. An open menu had started nothing. The menu keeps no state on disk, so text in the field and sends on their way are treated exactly as today | T8 | #3689 |
+| The owner leaves the chat with the menu up | The menu goes with the screen; `leave()` and `keepDraft()` run as today | T8 | #3689 |
+| The Mac is closed or unreachable | Copy and Ask about this work. Edit fills the field. Regenerate and versions go through today's calls: Regenerate waits for the connection with the same key, then shows today's notice. No second turn, no wrong version | T9 | #3689 |
 | The message disappears while the passage sheet is up | The sheet keeps the text it opened with; the quote still goes to the field | T10 | #3689 |
 | The reply is taller than the screen | The copy is cut and its top shows; the menu is always whole | T11 | #3689 |
 | The model list never comes or fails | The title is plain; the failed status shows over the field | T12 | #3691 |
 | The model list changes while the title menu is up | A choice that is no longer offered changes nothing | T13 | #3691 |
 | The first send makes the chat while the title menu is up | The project becomes a fixed line; a late choice does not move the chat | T14 | #3691 |
-| The app is killed after a model or project choice in an unsent chat | The choice is lost as today; a saved chat shows its own routing | T15 | #3691 |
+| The screen is left or the app is killed after a model or project choice in an unsent chat | The choice is lost, as today (`keepDraft` keeps text and quotes only); a saved chat shows its own routing | T15 | #3691 |
 
 ## Who writes the same data
 
