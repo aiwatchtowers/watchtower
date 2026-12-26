@@ -34,6 +34,8 @@ extension DemoSeed {
                 ["id": 1, "title": "Release checklist", "pinned": true, "updated_at": ago(120), "state": "waiting",
                  "last_line": "Ready to post the checklist."],
                 ["id": 2, "title": "Q3 roadmap summary", "updated_at": ago(10), "state": "answering", "lease_owner": "hub"],
+                ["id": Feeds.notes, "title": "Release notes", "updated_at": ago(5 * 60), "state": "read",
+                 "last_line": "Who should sign off the notes?"],
                 ["id": 3, "title": "Who owns the billing API?", "updated_at": ago(14 * 60), "state": "unread", "project": project,
                  "last_line": "Colleague B leads it since March."],
                 ["id": 4, "title": "Draft reply to the vendor", "updated_at": ago(3_600), "state": "read", "last_line": "Email draft ready"],
@@ -49,7 +51,31 @@ extension DemoSeed {
             return [
                 "conversations": conversations,
                 "projects": [project],
-                "models": [["provider": "claude", "model": "", "display_name": "Claude", "images": true, "pdf": true]]
+                "models": [
+                    model("claude", "opus", "Claude"), model("claude", "sonnet", "Claude"),
+                    model("codex", "gpt-5.6-sol", "Codex"), model("codex", "gpt-5.6-luna", "Codex")
+                ],
+                "routing": routing
+            ]
+        }
+
+        private static func model(_ provider: String, _ model: String, _ name: String) -> [String: Any] {
+            ["provider": provider, "model": model, "display_name": name, "images": true, "pdf": true]
+        }
+
+        /// Both providers healthy and able to do everything the chat offers, so no line shows over the field.
+        private static var routing: [String: Any] {
+            let row = { (id: String, name: String, peer: String) -> [String: Any] in
+                ["id": id, "display_name": name, "reserve_peer": peer, "images": true, "pdfs": true, "read_folder": true]
+            }
+            var claude = row("claude", "Claude", "codex")
+            claude["claude_ai_tools"] = true
+            return [
+                "providers": [claude, row("codex", "Codex", "claude")],
+                "status": [
+                    "preferred_provider": "claude", "enabled": true, "revision": "demo",
+                    "providers": [["provider": "claude", "state": "available"], ["provider": "codex", "state": "available"]]
+                ] as [String: Any]
             ]
         }
 
@@ -93,4 +119,98 @@ extension DemoSeed {
             ])
         }
     }
+}
+
+extension DemoSeed.Chat {
+    /// The texts of the "Release notes" demo chat.
+    enum ReleaseNotes {
+        static let notes = """
+            # Release 1.4
+
+            ## New
+            - Offline reading of chats
+            - A menu on every message
+
+            ## Fixes
+            - Sign-in no longer asks twice
+            """
+
+        private static let draftNotes = """
+            :::artifact key="release-notes" kind="document" title="Release 1.4 notes"
+            # Release 1.4
+
+            ## New
+            - Offline reading of chats
+            - A menu on every message
+            :::
+            """
+
+        static let draft = "Here is a short draft.\n\n" + draftNotes
+
+        static let longDraft = """
+            I went through the board and grouped the changes by who notices them: readers get offline chats, \
+            writers get a menu on every message. Here is the fuller draft.
+            """ + "\n\n" + draftNotes
+
+        static let comparison = """
+            The last three releases side by side:
+
+            | Release | Date | New features | Fixes | Store review | Rollout | Open issues |
+            | --- | --- | --- | --- | --- | --- | --- |
+            | 1.2 | March | Search across chats | 14 | 2 days | Full | None |
+            | 1.3 | May | Voice dictation | 9 | 1 day | Staged, 3 days | One minor |
+            | 1.4 | July | Offline reading | 11 | In progress | Not started | Sign-off |
+
+            The version is read from one place:
+
+            ```swift
+            enum Release {
+                static let version = "1.4"
+                static let notes = "release-notes"
+            }
+            ```
+            """
+
+        static let walkthrough: String = {
+            let phases = ["Freeze", "Build", "Test", "Notes", "Store review", "Rollout", "After the release"]
+            let steps = ["Name the owner", "Check the list", "Record the result", "Tell the team"]
+            let lines = steps.map { "- \($0) for this phase" }.joined(separator: "\n")
+            let sections = phases.map { "### \($0)\n\n" + lines }
+            return "The whole release, phase by phase.\n\n" + sections.joined(separator: "\n\n")
+        }()
+
+        static let notPosted = "The summary was not posted."
+
+        /// The reply whose Slack post failed: the settled card folds into "Worked".
+        static var failedPostParts: [[String: Any]] {
+            let part = { (kind: String, payload: [String: Any], fallback: String) -> [String: Any] in
+                ["kind": kind, "payload": payload, "fallback": ["text": fallback]]
+            }
+            return [
+                part("steps", ["steps": [["name": "send_slack_message", "ok": false, "summary": "Post to #release"]]], "Worked"),
+                part("approval", [
+                    "id": 61, "tool": "send_slack_message", "title": "Send Slack message",
+                    "args_display": ##"{"channel": "#release", "text": "Release 1.4 is ready for review."}"##,
+                    "args_sha256": "demo-61", "status": "failed", "external": true,
+                    "error": "The demo posts nothing.", "turn_id": "demo", "args_complete": true
+                ], "Send Slack message"),
+                part("text", ["text": notPosted], notPosted)
+            ]
+        }
+
+        static let signOff = """
+            Two people have not confirmed yet.
+
+            ```watchtower-question
+            {"questions": [{"id": "signoff", "question": "Who should sign off the notes?", "multi": false, "options": [
+            {"label": "Colleague A", "description": "Owns the release", "recommended": true},
+            {"label": "Colleague B", "description": "Owns support"}]}]}
+            ```
+            """
+    }
+}
+
+extension DemoSeed.Chat.Feeds {
+    /// "Release notes": the chat that shows every piece of the phone's chat screen.
+    static let notes: Int64 = 6
 }

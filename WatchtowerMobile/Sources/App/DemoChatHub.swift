@@ -41,6 +41,13 @@ final class DemoChatHub {
         let createdAt: Date
         /// The files sent with a question (the pills the transcript shows).
         var attachments: [ChatFeed.Attachment] = []
+        var errorCode: String?
+        var errorMessage: String?
+        /// Typed parts; nil: the phone builds them from the flat fields.
+        var parts: [[String: Any]]?
+        var editedArtifacts: [[String: Any]] = []
+        /// The reply's other versions, not on screen (‹ › swaps one in).
+        var otherVersions: [Self] = []
     }
 
     struct Action {
@@ -59,6 +66,10 @@ final class DemoChatHub {
         var artifacts: [[String: Any]] = []
         /// The running turn's id: the chat waits on its approvals until it is stopped.
         var turnID: String?
+        /// The pick of the last turn that carried one, and who answered it.
+        var routing = ChatRouting(mode: "auto")
+        var actualProvider = "claude"
+        var actualModel = ""
         var project: ChatList.Project?
         /// A new chat takes its first question as the title, until the owner names it.
         var untitled = false
@@ -201,7 +212,9 @@ final class DemoChatHub {
                 return Reply(result: ["hits": .array([])])
             case .chatSkillsList:
                 return Reply(result: ["skills": .array([])])
-            case .chatPage, .chatBranchSelect:
+            case .chatBranchSelect:
+                return try selectVersion(try ChatBranchSelectParams(wireParams: params).messageID)
+            case .chatPage:
                 return Reply()
             default:
                 // A chat kind the demo has no answer for (the Tune kinds): refused, so its send ends instead of waiting.
@@ -256,6 +269,12 @@ final class DemoChatHub {
             ))
             if conversation.untitled { conversation.title = String(params.text.prefix(40)) }
             conversation.untitled = false
+        }
+        if let routing = params.routing {
+            let pinned = routing.mode == "pinned"
+            conversation.routing = routing
+            conversation.actualProvider = (pinned ? routing.provider : nil) ?? "claude"
+            conversation.actualModel = (pinned ? routing.model : nil) ?? ""
         }
         let assistantID = take()
         conversation.messages.append(Message(id: assistantID, role: "assistant", text: Self.demoAnswer, createdAt: stamp))
@@ -321,6 +340,25 @@ final class DemoChatHub {
         return Reply(records: [try listRecord()])
     }
 
+    /// Puts another version of a reply on screen. What follows it stays: the demo keeps one branch.
+    private func selectVersion(_ messageID: Int64) throws -> Reply {
+        for (id, var conversation) in conversations {
+            for index in conversation.messages.indices {
+                var shown = conversation.messages[index]
+                if shown.id == messageID { return Reply(records: try feedRecords(id)) }
+                var others = shown.otherVersions
+                guard let other = others.firstIndex(where: { $0.id == messageID }) else { continue }
+                var chosen = others.remove(at: other)
+                shown.otherVersions = []
+                chosen.otherVersions = others + [shown]
+                conversation.messages[index] = chosen
+                conversations[id] = conversation
+                return Reply(records: try feedRecords(id))
+            }
+        }
+        return .refusal
+    }
+
     // MARK: - Records
 
     /// The conversation's feed record.
@@ -359,18 +397,18 @@ final class DemoChatHub {
     }
 
     static func feedPayload(_ conversation: Conversation) -> [String: Any] {
-        var head: [String: Any] = ["id": conversation.id, "title": conversation.title, "actual_provider": "claude"]
+        var routing: [String: Any] = ["mode": conversation.routing.mode]
+        routing["provider"] = conversation.routing.provider
+        routing["model"] = conversation.routing.model
+        var head: [String: Any] = [
+            "id": conversation.id, "title": conversation.title, "routing": routing,
+            "actual_provider": conversation.actualProvider, "actual_model": conversation.actualModel
+        ]
         if let project = conversation.project { head["project"] = projectPayload(project) }
         if let turnID = conversation.turnID { head["lease"] = ["owner": "hub", "turn_id": turnID] }
         return [
             "conversation": head,
-            "messages": conversation.messages.map { message in
-                [
-                    "id": message.id, "role": message.role, "text": message.text, "status": message.status,
-                    "created_at": seconds(message.createdAt),
-                    "attachments": message.attachments.map { ["id": $0.id, "name": $0.name, "mime": $0.mime, "size": $0.size] }
-                ] as [String: Any]
-            },
+            "messages": conversation.messages.map(messagePayload),
             "actions": conversation.actions.map { action in
                 [
                     "id": action.id, "tool": action.tool, "title": action.title, "args_display": action.argsDisplay,
@@ -380,6 +418,24 @@ final class DemoChatHub {
             },
             "artifacts": conversation.artifacts
         ]
+    }
+
+    private static func messagePayload(_ message: Message) -> [String: Any] {
+        var payload: [String: Any] = [
+            "id": message.id, "role": message.role, "text": message.text, "status": message.status,
+            "created_at": seconds(message.createdAt),
+            "attachments": message.attachments.map { ["id": $0.id, "name": $0.name, "mime": $0.mime, "size": $0.size] },
+            "edited_artifacts": message.editedArtifacts
+        ]
+        payload["error_code"] = message.errorCode
+        payload["error_message"] = message.errorMessage
+        payload["parts"] = message.parts
+        if !message.otherVersions.isEmpty {
+            let ids = ([message.id] + message.otherVersions.map(\.id)).sorted()
+            let index = (ids.firstIndex(of: message.id) ?? 0) + 1
+            payload["siblings"] = ["index": index, "count": ids.count, "ids": ids] as [String: Any]
+        }
+        return payload
     }
 
     private static let seedProject = ChatList.Project(id: DemoSeed.Chat.projectID, name: DemoSeed.Chat.projectName)
@@ -473,6 +529,7 @@ extension DemoChatHub {
             Message(id: 503, role: "user", text: "and the open risks?", createdAt: at(4 * 86_400 + 30)),
             Message(id: 504, role: "assistant", text: "Two: the SSO deadline and the export API.", createdAt: at(4 * 86_400))
         ])
+        all[Feeds.notes] = releaseNotes(now: now)
         for (offset, title) in DemoSeed.Chat.olderTitles.enumerated() {
             let id = Int64(100 + offset)
             let day = at(Double(9 + offset * 3) * 86_400)
@@ -482,5 +539,42 @@ extension DemoChatHub {
             ])
         }
         return all
+    }
+
+    /// "Release notes": every piece of the chat screen in one place, neutral samples only.
+    static func releaseNotes(now: Date) -> Conversation {
+        let at = { (offset: TimeInterval) in now.addingTimeInterval(-offset) }
+        let ask = { (id: Int64, text: String, offset: TimeInterval) in
+            Message(id: id, role: "user", text: text, createdAt: at(offset))
+        }
+        let reply = { (id: Int64, text: String, offset: TimeInterval) in
+            Message(id: id, role: "assistant", text: text, createdAt: at(offset))
+        }
+        var draft = reply(603, DemoSeed.Chat.ReleaseNotes.draft, 780)
+        draft.otherVersions = [reply(602, DemoSeed.Chat.ReleaseNotes.longDraft, 790)]
+        var edit = reply(605, "Added the sign-in fix under Fixes.", 710)
+        edit.editedArtifacts = [["key": "release-notes", "kind": "document", "title": "Release 1.4 notes", "version": 2, "passages": 1]]
+        var failed = reply(611, "", 470)
+        failed.status = "error"
+        failed.errorCode = "provider_unavailable"
+        failed.errorMessage = "The demo pretends the provider stopped here."
+        var denied = reply(613, DemoSeed.Chat.ReleaseNotes.notPosted, 410)
+        denied.parts = DemoSeed.Chat.ReleaseNotes.failedPostParts
+        return Conversation(
+            id: DemoSeed.Chat.Feeds.notes, title: "Release notes",
+            messages: [
+                ask(601, "Draft the release notes for version 1.4", 800), draft,
+                ask(604, "Add the sign-in fix to the notes", 720), edit,
+                ask(606, "Compare the last three releases", 660), reply(607, DemoSeed.Chat.ReleaseNotes.comparison, 650),
+                ask(608, "Walk me through the whole release", 560), reply(609, DemoSeed.Chat.ReleaseNotes.walkthrough, 540),
+                ask(610, "Post the summary to #release", 480), failed,
+                ask(612, "Try again", 420), denied,
+                ask(614, "Who still has to sign off?", 310), reply(615, DemoSeed.Chat.ReleaseNotes.signOff, 300)
+            ],
+            artifacts: [[
+                "key": "release-notes", "kind": "document", "title": "Release 1.4 notes", "version": 2,
+                "content": DemoSeed.Chat.ReleaseNotes.notes
+            ]]
+        )
     }
 }
