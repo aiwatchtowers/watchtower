@@ -82,9 +82,15 @@ func TestToolServerAlive(t *testing.T) {
 	})
 	// Not known is not alive, and neither of the two known ends.
 	t.Run("cannot be known", func(t *testing.T) {
-		closed := filepath.Join(t.TempDir(), "ready")
-		require.NoError(t, os.WriteFile(closed, nil, 0o000))
-		for _, path := range []string{closed, "\x00"} { // the second fails before the lock is asked
+		paths := []string{"\x00"} // fails before the lock is asked
+		if os.Geteuid() == 0 {
+			t.Log("skipped: a file that cannot be opened, since root opens one of mode 000")
+		} else {
+			closed := filepath.Join(t.TempDir(), "ready")
+			require.NoError(t, os.WriteFile(closed, nil, 0o000))
+			paths = append(paths, closed)
+		}
+		for _, path := range paths {
 			err := ToolServerAlive(path)
 			require.Error(t, err)
 			assert.NotErrorIs(t, err, ErrToolsNotStarted)
