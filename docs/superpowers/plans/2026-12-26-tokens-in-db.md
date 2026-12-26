@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go 1.26 standard library (`crypto/aes`, `crypto/cipher`, `crypto/hkdf`), goose SQL migration, in-repo SQLCipher; Swift / GRDB for one query.
 
-**Spec:** [docs/superpowers/specs/2026-12-25-tokens-in-db-design.md](../specs/2026-12-25-tokens-in-db-design.md) (approved, ask #3101). F, P and A numbers below are the spec's.
+**Spec:** [docs/superpowers/specs/2026-12-25-tokens-in-db-design.md](../specs/2026-12-25-tokens-in-db-design.md) (approved, asks #3101 and #3159). F, P and A numbers below are the spec's.
 
 ## Global Constraints
 
