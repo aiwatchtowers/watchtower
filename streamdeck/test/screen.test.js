@@ -2,8 +2,8 @@
 // after a deliberate change of the look, rewrite them with UPDATE_SNAPSHOTS=1 make deck-test.
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict');
-const fs = require('node:fs'), path = require('node:path');
-const { BIN, OTHER_KEY_ID, option, ask, review, snapshot, rig } = require('./support.js');
+const path = require('node:path');
+const { BIN, OTHER_KEY_ID, option, ask, review, request, snapshot, rig, matches } = require('./support.js');
 const { Screen } = require(path.join(BIN, 'screen.js')), D = require(path.join(BIN, 'draw.js'));
 
 // The sample texts of docs/design/mockups/stream-deck-answers/boards.png.
@@ -21,19 +21,6 @@ const SNAPSHOT = {
   ]
 };
 const screen = (data = SNAPSHOT, answers = rig().answers) => { const s = new Screen(answers); s.level = 62; s.update(data); return s; };
-
-// One picture of the whole deck. Every key names its gradient "g", so each gets its own id here.
-function sheet(keys, columns = 8) {
-  const w = columns * 168 - 24, h = Math.ceil(keys.length / columns) * 168 - 24;
-  const cells = keys.map(({ image }, i) => `<svg x="${(i % columns) * 168}" y="${Math.floor(i / columns) * 168}"` +
-    image.slice('<svg'.length).replace('id="g"', `id="g${i}"`).replace('url(#g)', `url(#g${i})`));
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">\n${cells.join('\n')}\n</svg>\n`;
-}
-function matches(name, keys, columns) {
-  const file = path.join(__dirname, '../testdata', name), got = sheet(keys, columns);
-  if (process.env.UPDATE_SNAPSHOTS) fs.writeFileSync(file, got);
-  assert.equal(got, fs.readFileSync(file, 'utf8'), name);
-}
 
 test('the main screen', () => {
   matches('main.svg', screen().keys());
@@ -583,4 +570,357 @@ test('a failed limit read drops the old number and is logged', async () => {
   assert.deepEqual(logged, ['limits failed: no CLI']);
   await s.readLimit(async () => 7, () => {});
   assert.equal(s.level, 7);
+});
+
+// An agent's request on the screen.
+const EMPTY = { image: D.svg('') };
+const AGENT_ROUTE = { type: 'project', projectId: '1', pane: 'terminal', subjectId: '1' };
+const bare = (session = 1) => ({ key: 'p' + session, kind: 'hand', title: 'Export to CSV', bench: 1, session });
+const good = (wait, requests = [], answered = []) => ({ ...SNAPSHOT, wait, requests: new Map(requests), requestError: '', answered: new Set(answered) });
+const broken = (wait) => ({ ...SNAPSHOT, wait, requests: null, requestError: 'database is locked', answered: new Set() });
+const SETTINGS = request(5, { tool: 'Edit', summary: '/Users/me/acme/.claude/settings.json' });
+const below = (keys) => [27, 28, 29, 30].map((i) => said(keys[i])).join(' ').trim();
+const live = (keys) => keys.flatMap((k, i) => (k.act ? [i] : []));
+// The request is open and the key is in memory.
+async function asked(item = request(), post) {
+  const o = await opened(post, item);
+  return { ...o, read: (data) => o.s.update(data) };
+}
+
+test("an agent's request: every key", () => {
+  const s = card(request()), keys = s.keys();
+  assert.equal(said(keys[0]), 'Bash');
+  assert.equal(said(keys[1]), 'Export to CSV');
+  for (const i of [2, 3, 4, 5, 6, 7]) assert.deepEqual(keys[i], EMPTY);
+  assert.deepEqual(keys.slice(8, 11).map((k) => k.image), D.request(request().summary));
+  for (let i = 11; i < 23; i++) assert.deepEqual(keys[i], EMPTY, `key ${i}`);
+  assert.equal(said(keys[23]), 'Back');
+  assert.equal(keys[24].image, D.state('allowOnce'));
+  assert.equal(said(keys[24]), 'Allow');
+  assert.deepEqual(keys[25], EMPTY);
+  assert.equal(keys[26].image, D.state('deny'));
+  assert.equal(said(keys[26]), 'Deny');
+  for (const i of [27, 28, 29, 30]) assert.deepEqual(keys[i], EMPTY);
+  assert.equal(said(keys[31]), 'On Mac');
+  assert.deepEqual(keys[31].go, AGENT_ROUTE);
+  assert.deepEqual(live(keys), [23, 24, 26]);
+  assert.deepEqual([keys[24].go, keys[26].go], [undefined, undefined]);
+  matches('permission-allow.svg', keys);
+  keys[23].act();
+  assert.equal(s.open, null);
+});
+
+test('a title of any length stays on keys 1 to 7, and a request on 8 to 22', () => {
+  const s = card(request(5, { title: 'word '.repeat(200), summary: 'npm run build '.repeat(100), tool: 'mcp__example__'.repeat(20) })), keys = s.keys();
+  assert.match(said(keys[7]), /…$/);
+  assert.match(said(keys[22]), /…$/);
+  assert.equal(said(keys[23]), 'Back');
+  assert.notDeepEqual(keys[1].image, keys[0].image);
+});
+
+const BLOCKED = [
+  ['shortened', request(5, { clipped: true }), 'Too long to read here.'],
+  ['a settings file', SETTINGS, 'It changes agent or shell settings.'],
+  ['a character without a width', request(5, { summary: 'echo \t1' }), 'Read it on your Mac.'],
+  ['too long', request(5, { summary: 'npm run build '.repeat(100) }), 'Too long to read here.']
+];
+for (const [what, item, words] of BLOCKED) {
+  test(`no Allow, but Deny: ${what}`, async () => {
+    const o = await asked(item), keys = o.s.keys();
+    assert.equal(keys[24].image, D.state('open'));
+    assert.equal(said(keys[24]), 'Open on Mac');
+    assert.deepEqual([keys[24].go, keys[24].act], [AGENT_ROUTE, undefined]);
+    assert.equal(below(keys), words);
+    assert.deepEqual(live(keys), [23, 26]);
+    assert.deepEqual(keys[8].image, D.request(item.summary)[0]);
+    if (item === SETTINGS) matches('permission-blocked.svg', keys);
+    o.press(26);
+    assert.deepEqual(o.r.posted.map((m) => [m.request, m.behavior]), [[5, 'deny']]);
+    assert.equal(said(o.s.keys()[26]), 'Sending');
+    assert.deepEqual(o.s.keys()[24], EMPTY);
+  });
+}
+
+test('the switch is off: Turn on in Settings, no Deny, and the request can be read', () => {
+  for (const [item, words] of [[request(), ''], [SETTINGS, 'It changes agent or shell settings.']]) {
+    const keys = card(item, undefined, { keyID: null }).keys();
+    assert.equal(said(keys[24]), 'Turn on in Settings');
+    assert.deepEqual([keys[24].go, keys[24].act], [AGENT_ROUTE, undefined]);
+    assert.deepEqual(keys[26], EMPTY);
+    assert.deepEqual(D.request(item.summary), keys.slice(8, 23).map((k) => k.image).filter((x) => x !== EMPTY.image));
+    assert.equal(below(keys), words);
+  }
+});
+
+test('the pressed key shows the state, and the other one is dark and dead', async () => {
+  for (const [behavior, at, other] of [['allow', 24, 26], ['deny', 26, 24]]) {
+    const cold = card(request());
+    cold.keys()[at].act();
+    const shows = (s, name) => {
+      const keys = s.keys();
+      assert.equal(keys[at].image, D.state(name), name);
+      assert.deepEqual(keys[other], EMPTY, name);
+      assert.deepEqual(live(keys), [23], name);
+      assert.equal(keys[8].image, D.request(request().summary)[0]);
+    };
+    shows(cold, 'allow');
+    let o = await asked();
+    o.press(at);
+    assert.equal(o.r.posted[0].behavior, behavior);
+    shows(o.s, 'sending');
+    o.pass(8000);
+    shows(o.s, 'failed');
+    o.pass(2000);
+    assert.deepEqual(live(o.s.keys()), [23, 24, 26], 'both live again');
+    for (const name of ['allowed', 'denied']) {
+      o = await asked();
+      o.press(at);
+      o.read(good([], [[5, name]]));
+      shows(o.s, name);
+      if (name === 'allowed' && at === 24) matches('permission-allowed.svg', o.s.keys());
+      o.pass(1999);
+      shows(o.s, name);
+      o.pass(1);
+      assert.equal(o.s.open, null);
+    }
+  }
+  assert.deepEqual(['allowed', 'denied'].map((x) => said({ image: D.state(x) })), ['Allowed', 'Denied']);
+});
+
+// Already closed stands on the pressed key, and on Allow's when none was pressed.
+const over = (keys, at = 24) => {
+  assert.equal(said(keys[at]), 'Already closed');
+  assert.deepEqual([keys[25], keys[50 - at]], [EMPTY, EMPTY]);
+  assert.deepEqual(live(keys), [23]);
+};
+
+test('a newer request does not take the key', async () => {
+  const next = request(6, { summary: 'rm -r build' });
+  for (const pressed of [null, 24, 26]) for (const status of ['answered_on_mac', ...(pressed ? [] : ['pending'])]) {
+    const o = await asked(), drawn = o.s.keys(); // the owner's finger is on these
+    if (pressed) o.press(pressed);
+    const posted = o.r.posted.length;
+    o.read(good([next], [[5, status]]));
+    drawn[24].act(); drawn[26].act();
+    assert.equal(o.r.posted.length, posted, 'both keys are dead');
+    over(o.s.keys(), pressed || 24);
+    if (!pressed && status !== 'pending') matches('permission-closed.svg', o.s.keys());
+    assert.deepEqual(o.s.keys()[8].image, D.request(request().summary)[0], 'the old text');
+    o.pass(1999);
+    o.read(good([next], [[5, status]]));
+    over(o.s.keys(), pressed || 24);
+    o.pass(1);
+    assert.equal(o.s.open, null);
+    assert.equal(said(o.s.keys()[24]), 'Mac');
+    o.press(0);
+    assert.deepEqual(o.s.keys()[8].image, D.request('rm -r build')[0]);
+    o.press(26);
+    assert.equal(o.r.posted.at(-1).request, 6);
+  }
+});
+
+test('a request decided elsewhere before any press: Already closed', async () => {
+  for (const status of ['allowed', 'denied', 'answered_on_mac', 'expired', null]) {
+    const o = await asked();
+    o.read(good([], [[5, status]]));
+    over(o.s.keys());
+    o.pass(2000);
+    assert.equal(o.s.open, null);
+  }
+  // Also while macOS asks for the key: nothing was sent yet.
+  const s = card(request());
+  s.keys()[24].act();
+  s.update(good([], [[5, 'allowed']]));
+  over(s.keys());
+});
+
+test('an agent that stops waiting while its request is still pending: the main screen', async () => {
+  const o = await asked();
+  o.read(good([], [[5, 'pending']]));
+  assert.equal(o.s.open, null);
+});
+
+test('a decision stored after Not sent is over is shown as it is stored', async () => {
+  const o = await asked();
+  o.press(24); o.pass(8000); o.pass(2000);
+  o.read(good([], [[5, 'allowed']]));
+  assert.equal(said(o.s.keys()[24]), 'Allowed');
+  o.pass(2000);
+  assert.equal(o.s.open, null);
+});
+
+test('two agents wait: a press answers the one on the screen', async () => {
+  const two = [request(6, { session: 2, title: 'Search spec' }), request(5)], o = await asked();
+  o.press(23);
+  o.read(good(two));
+  o.s.fx = null;
+  o.press(1);
+  assert.deepEqual(o.s.requests, [5]);
+  o.press(26);
+  assert.deepEqual(o.r.posted.map((m) => [m.request, m.session]), [[5, 1]]);
+  o.read(good([two[0]], [[5, 'denied']], [1]));
+  assert.equal(said(o.s.keys()[26]), 'Denied');
+  o.pass(2000);
+  o.press(0);
+  assert.deepEqual(live(o.s.keys()), [23, 24, 26], 'the other one is untouched');
+});
+
+test('the open request is asked for, with those whose result is unknown, each once', async () => {
+  const o = await asked();
+  assert.deepEqual(o.s.requests, [5]);
+  o.press(24);
+  assert.deepEqual(o.s.requests, [5]);
+  o.press(23);
+  assert.deepEqual(o.s.requests, [5], 'Back does not take the press back');
+  o.read(good([request(5), request(6, { session: 2 })], [[5, 'pending']]));
+  o.s.fx = null;
+  o.press(1);
+  assert.deepEqual(o.s.requests, [6, 5]);
+  o.press(23);
+  o.pass(8000); o.pass(2000);
+  assert.deepEqual(o.s.requests, []);
+  assert.deepEqual(card(ask()).requests, []);
+  assert.deepEqual(card(bare()).requests, []);
+});
+
+test('a failed read of the requests leaves the open screen as it is', async () => {
+  const same = (o, before) => assert.deepEqual(o.s.keys().map((k) => k.image), before);
+  // Not pressed, with an agent that is or is not in the list.
+  let o = await asked(), before = o.s.keys().map((k) => k.image);
+  for (const wait of [[bare()], [], [bare()]]) { o.read(broken(wait)); o.pass(2000); same(o, before); o.pass(5000); same(o, before); }
+  o.read(good([request()], [[5, 'pending']]));
+  same(o, before);
+  o.read(broken([bare()]));
+  o.read(good([], [[5, 'allowed']], [1]));
+  over(o.s.keys());
+  // During Sending: the clock goes on, and the next good read brings the result.
+  o = await asked();
+  o.press(24);
+  before = o.s.keys().map((k) => k.image);
+  for (let i = 0; i < 3; i++) { o.read(broken([bare()])); o.pass(1000); same(o, before); }
+  o.read(good([], [[5, 'allowed']], [1]));
+  assert.equal(said(o.s.keys()[24]), 'Allowed');
+  // Not sent over while the query still fails: the keys are live again, and the result is still found.
+  o = await asked();
+  o.press(26);
+  o.pass(8000); o.read(broken([bare()])); o.pass(2000); o.read(broken([])); o.pass(250);
+  assert.deepEqual(live(o.s.keys()), [23, 24, 26]);
+  o.read(good([], [[5, 'denied']], [1]));
+  assert.equal(said(o.s.keys()[26]), 'Denied');
+});
+
+test('a read that began before the request was opened does not close it', async () => {
+  const o = await asked();
+  for (const data of [good([]), good([bare()]), { ...good([]), requests: null }]) {
+    o.read(data);
+    o.pass(250);
+    assert.equal(o.s.open, 'r5');
+    assert.equal(said(o.s.keys()[24]), 'Allow');
+  }
+  o.read(good([request(6)], [[5, 'answered_on_mac']]));
+  over(o.s.keys());
+});
+
+test('an open agent without a request takes it when it arrives', async () => {
+  const o = await asked(bare());
+  assert.equal(said(o.s.keys()[8]), 'Open on Mac');
+  o.read(good([bare(2), bare()]));
+  assert.equal(o.s.open, 'p1');
+  o.read(good([request(6, { session: 2 }), request()]));
+  assert.equal(o.s.open, 'r5');
+  assert.deepEqual(live(o.s.keys()), [23, 24, 26]);
+  assert.deepEqual(o.s.requests, [5]);
+  const gone = await asked(bare());
+  gone.read(good([], [], [1]));
+  assert.equal(gone.s.open, null);
+});
+
+// The main screen on its second page, with nine asks and an agent; wave(data) gives the wave that a read starts.
+const NINE = Array.from({ length: 9 }, (_, i) => ask(10 + i));
+function paged(first) {
+  const s = screen(first);
+  s.keys()[7].act();
+  assert.equal(s.page, 1);
+  return { s, wave(data) { s.fx = null; s.update(data); return s.fx && s.fx.kind; } };
+}
+
+test('one agent under two keys: no wave, and the page stays', () => {
+  const { s, wave } = paged(good([bare(), ...NINE]));
+  for (const wait of [[request()], [bare()], [request()]]) assert.equal(wave(good([...wait, ...NINE])), null);
+  assert.equal(wave(broken([bare(), ...NINE])), null);
+  assert.equal(wave(good([request(), ...NINE])), null);
+  assert.equal(s.page, 1);
+});
+
+test('one request to another is a new item, also with a bare agent between them', () => {
+  for (const between of [[], [good([bare(), ...NINE])], [broken([bare(), ...NINE])]]) {
+    const { s, wave } = paged(good([request(5), ...NINE]));
+    for (const data of between) assert.equal(wave(data), null);
+    assert.equal(wave(good([request(6), ...NINE])), 'ripple');
+    assert.equal(s.page, 0);
+  }
+});
+
+test('an answered agent through one failed read: on the row, no wave, and the page stays', () => {
+  const { s, wave } = paged(good([request(), ...NINE]));
+  assert.equal(wave(good(NINE, [], [1])), 'boom');
+  assert.equal(wave(broken([bare(), ...NINE])), null);
+  assert.ok(s.data.wait.some((w) => w.key === 'p1'));
+  s.page = 0;
+  assert.equal(said(s.keys()[0]), 'Export to CSV');
+  s.page = 1;
+  assert.equal(wave(broken([bare(), ...NINE])), null);
+  assert.equal(wave(good(NINE, [], [1])), null);
+  assert.equal(s.page, 1);
+});
+
+test('an answered agent with a new request after the failure: a wave', () => {
+  for (const back of [request(6), bare()]) {
+    const { s, wave } = paged(good(NINE, [], [1]));
+    assert.equal(wave(broken([bare(), ...NINE])), null);
+    assert.equal(wave(good([back, ...NINE])), 'ripple');
+    assert.equal(s.page, 0);
+  }
+});
+
+test('an agent that first waits during a failed read: a wave', () => {
+  const { wave } = paged(good(NINE, [], [1]));
+  assert.equal(wave(broken([bare(), bare(2), ...NINE])), 'ripple');
+  assert.equal(wave(broken(NINE)), 'boom', 'the new one left');
+  assert.equal(wave(broken([bare(), ...NINE])), 'ripple', 'an answered agent that worked in between waits anew');
+});
+
+test('a newer request closes the card also when the read began before it was opened', async () => {
+  const early = good([request(6)]);
+  let o = await asked();
+  const drawn = o.s.keys();
+  o.read(early);
+  over(o.s.keys());
+  drawn[24].act(); drawn[26].act();
+  assert.deepEqual(o.r.posted, []);
+  // Sent: the stored result is still to come.
+  o = await asked();
+  o.press(24);
+  o.read(early);
+  assert.equal(said(o.s.keys()[24]), 'Sending');
+  o.read(good([request(6)], [[5, 'allowed']]));
+  assert.equal(said(o.s.keys()[24]), 'Allowed');
+  // Sent, and Not sent is over: also then.
+  o = await asked();
+  o.press(24); o.pass(8000); o.pass(2000);
+  o.read(early);
+  assert.notEqual(said(o.s.keys()[24]), 'Already closed');
+  o.read(good([request(6)], [[5, 'allowed']]));
+  assert.equal(said(o.s.keys()[24]), 'Allowed');
+});
+
+test('a long tool name: whole in smaller letters, or no Allow', () => {
+  const keys = card(request(5, { tool: 'mcp__github__delete_repository', summary: '{}' })).keys();
+  assert.equal(keys[0].image, D.tool('mcp__github__delete_repository'));
+  assert.equal(said(keys[24]), 'Allow');
+  const cut = card(request(5, { tool: 'mcp__example__' + 'a'.repeat(60), summary: '{}' })).keys();
+  assert.match(said(cut[0]), /…$/);
+  assert.equal(said(cut[24]), 'Open on Mac');
+  assert.equal(below(cut), 'Too long to read here.');
+  assert.deepEqual(live(cut), [23, 26]);
 });

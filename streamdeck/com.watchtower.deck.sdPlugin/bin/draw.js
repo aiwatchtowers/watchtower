@@ -100,16 +100,47 @@ function tape(str, keys) {
 const option = (label, t) => svg(title(label, t, INK), AMBER);
 // The other options after a press.
 const dimmed = (label, t) => svg(title(label, t, '#9aa1ae'), DARK);
-// The words that stand on an option's key instead of its label, and on Approve's. Amber is a key to press, as an option is.
+// The words that stand on an option's key instead of its label, on Approve's, and on Allow's and Deny's. Amber is a key to press, as an option is.
+// `true`: one word in the middle of the key, as on a button.
 const STATE = {
   allow: ['Allow on Mac', 'blue'], sending: ['Sending', 'grey'], sent: ['Sent', 'green'], closed: ['Already closed', 'grey'], failed: ['Not sent', 'red'],
-  approve: ['Approve', 'amber'], approved: ['Approved', 'green'], off: ['Turn on in Settings', 'blue'], open: ['Open on Mac', 'blue']
+  approve: ['Approve', 'amber'], approved: ['Approved', 'green'], off: ['Turn on in Settings', 'blue'], open: ['Open on Mac', 'blue'],
+  allowOnce: ['Allow', 'amber', true], deny: ['Deny', 'red', true], allowed: ['Allowed', 'green', true], denied: ['Denied', 'grey', true]
 };
-const state = (name) => { const [words, tone] = STATE[name]; return tone === 'amber' ? option(words, 0) : svg(title(words, 0, '#fff'), [TONE[tone].a, TONE[tone].b]); };
+function state(name) {
+  const [words, tone, middle] = STATE[name], amber = tone === 'amber', fill = amber ? INK : '#fff';
+  return svg(middle ? text(words, 72, 84, 38, fill, 'middle') : title(words, 0, fill), amber ? AMBER : [TONE[tone].a, TONE[tone].b]);
+}
 // The ripple of a new ask and the glow of a closed one.
 function wave(col, row, from, age, color) {
   const d = Math.hypot(col - from % COLS, row - Math.floor(from / COLS)), hit = 1 - Math.abs(d - age * 1.3) / 1.5;
   return hit > 0 ? `<rect width="144" height="144" fill="${color}" fill-opacity="${n(hit * 0.9)}"/>` : '';
 }
+// A stored text drawn exactly. The Stream Deck app draws with QtSvg, which takes U+00A0 for a space: without xml:space it
+// drops leading ones and joins a run into one.
+const exact = (s, y, size) => text(s.replaceAll(' ', '\u00a0'), PAD, y, size).replace('<text ', '<text xml:space="preserve" ');
+const mark = (x, y, fill) => `<rect x="${x}" y="${n(y - 20)}" width="4" height="24" rx="2" fill="${fill}"/>`;
+// The tool's name on one key, whole when request.js finds a size for it; else cut as any other text, and then there is no Allow.
+function tool(name) {
+  const { nameLayout } = require('./request.js'), whole = nameLayout(name);
+  if (!whole) return tape(name, 1)[0];
+  const { size, lines } = whole, h = size * 1.06, y0 = 72 - (lines.length - 1) * h / 2 + size * 0.34;
+  return svg(lines.map((l, i) => {
+    const y = y0 + i * h;
+    return (l.text.includes(' ') ? exact(l.text, y, size) : text(l.text, PAD, y, size)) + (l.cut ? mark(138, y, AMBER[0]) : '');
+  }).join(''), DARK);
+}
+// An agent's request, letter by letter on at most 15 keys: a blue mark where a stored line starts, an amber one where a word goes on.
+function request(summary) {
+  const { layout } = require('./request.js'); // here, not at the top: request.js measures with this file
+  const { size, rows, lines } = layout(summary), h = size * 1.13, y0 = 72 - (rows - 1) * h / 2 + size * 0.34, out = [];
+  for (let i = 0; i < lines.length; i += rows) {
+    out.push(svg(lines.slice(i, i + rows).map((l, row) => {
+      const y = y0 + row * h;
+      return exact(l.text, y, size) + (l.starts ? mark(4, y, '#4da3ff') : '') + (l.cut ? mark(138, y, AMBER[0]) : '');
+    }).join(''), DARK));
+  }
+  return out;
+}
 const over = (image, layer) => image.replace('</svg>', layer + '</svg>');
-module.exports = { TONE, svg, session, waiting, more, button, limit, tape, option, dimmed, state, wave, over };
+module.exports = { ROOM, letters, advance, request, tool, TONE, svg, session, waiting, more, button, limit, tape, option, dimmed, state, wave, over };

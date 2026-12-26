@@ -126,8 +126,31 @@ function review(a) {
     return all.length ? 'questions' : a.review;
   } catch { return 'other'; }
 }
-// `watch`: ids of asks whose result the caller waits for.
-async function snapshot(watch = [], run = exec) {
+// Why a query failed. execFile's message is "Command failed: ", the whole command line, then stderr; the SQL holds ids that
+// change from read to read, and the plugin logs a message once until it changes.
+function cause(e, q) {
+  const at = e.message.indexOf(q);
+  if (at < 0) return e.message || 'unknown error';
+  return e.message.slice(at + q.length).trim() || (e.killed ? 'timed out' : 'exit code ' + e.code);
+}
+// The newest request of each waiting agent, and the status of each request in `ids`: null for a row that is gone.
+// `statuses` is null when nothing was read. A failed read costs the rest of the deck nothing: `error` says what happened.
+async function permissions(run, waiting, ids) {
+  const newest = new Map(), list = (of) => of.map(Number).sort((a, b) => a - b);
+  if (!waiting.length && !ids.length) return { newest, statuses: null, error: '' };
+  const q = `SELECT p.id, p.terminal_session_id AS session, p.tool_name AS tool, p.summary, p.summary_clipped AS clipped, p.status, p.created_at AS at FROM permission_requests p
+ WHERE p.id IN (${list(ids)}) OR p.id IN (SELECT MAX(m.id) FROM permission_requests m WHERE m.terminal_session_id IN (${list(waiting)}) GROUP BY m.terminal_session_id) ORDER BY p.id;`;
+  try {
+    const statuses = new Map(ids.map((id) => [id, null]));
+    for (const r of await sql(run, q)) {
+      if (statuses.has(r.id)) statuses.set(r.id, r.status);
+      newest.set(r.session, r); // by id, so the last one stays; the query has the newest of every waiting agent
+    }
+    return { newest, statuses, error: '' };
+  } catch (e) { return { newest: new Map(), statuses: null, error: cause(e, q) }; }
+}
+// `watch`: ids of asks whose result the caller waits for. `requests`: ids of agents' requests to look up.
+async function snapshot(watch = [], run = exec, requests = []) {
   // The lock comes first: a locked Mac reads nothing else, and its blank deck does not wait for anything.
   if (/"IOConsoleLocked" = Yes/.test(await run('/usr/sbin/ioreg', ['-n', 'Root', '-d1']))) return { locked: true };
   const [rows, asks, watched, host, id] = await Promise.all([sql(run, SQL), sql(run, ASKS), results(run, watch), live(run), keyID(run)]);
@@ -137,15 +160,24 @@ async function snapshot(watch = [], run = exec) {
   const byID = new Map(all.map((s) => [s.id, s]));
   const recent = (s) => Date.now() - Date.parse(s.seen) < 12 * 3600e3;
   const sessions = all.filter((s) => s.live || recent(s)).sort((a, b) => b.live - a.live || b.id - a.id).slice(0, 16).sort((a, b) => a.id - b.id);
+  const approval = all.filter((s) => s.name === 'approval'), asked = await permissions(run, approval.map((s) => s.id), requests), answered = new Set();
+  // An answered agent stays in `approval` until its next tool ends: a decision not older than that state is its answer.
+  // The hook writes the state before the request, so an older decision belongs to an earlier prompt.
+  const hand = (s) => {
+    const p = asked.newest.get(s.id), common = { kind: 'hand', title: s.title, bench: s.bench, session: s.id };
+    if (p?.status === 'pending') return [{ key: 'r' + p.id, request: p.id, tool: p.tool, summary: p.summary, clipped: !!p.clipped, ...common }];
+    if ((p?.status === 'allowed' || p?.status === 'denied') && Date.parse(p.at) >= Date.parse(s.at)) { answered.add(s.id); return []; }
+    return [{ key: 'p' + s.id, ...common }];
+  };
   const wait = [
-    ...all.filter((s) => s.name === 'approval').map((s) => ({ key: 'p' + s.id, kind: 'hand', title: s.title, bench: s.bench, session: s.id })),
+    ...approval.flatMap(hand),
     // The two reads are not one moment: an ask already read as closed does not wait.
     ...asks.filter((a) => (watched.get(a.id)?.status ?? 'open') === 'open').map((a) => {
       const own = byID.get(a.session);
       return { key: 'a' + a.id, ask: a.id, kind: a.kind, title: a.title, bench: a.bench, project: a.bench, session: a.session, live: !!(own && own.live), ...question(a), ...(a.kind === 'review' && { docType: a.doc_type, review: review(a) }) };
     }).sort((a, b) => b.live - a.live)
   ];
-  return { sessions, wait, hostUp: host.answered, locked: false, keyID: id, watched };
+  return { sessions, wait, hostUp: host.answered, locked: false, keyID: id, watched, requests: asked.statuses, requestError: asked.error, answered };
 }
 async function week(run = exec) {
   const d = JSON.parse(await run(CLI, ['usage', 'plans', '--json', '--provider', 'claude']));
