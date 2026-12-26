@@ -224,6 +224,7 @@ type localCall struct {
 	session      string // for the cloud only
 	loadErr      error  // of the last load
 	promptLimit  int64  // the tokens a prompt may have, set by load
+	loaded       bool   // the model was there and loaded, once in this call
 	sent         bool   // the model was given the prompt
 }
 
@@ -249,6 +250,7 @@ func (c *localCall) load(ctx context.Context) error {
 	if planned {
 		return c.waiting(c.run, ModelBack, nil)
 	}
+	c.loaded = true
 	if err := c.roomy(st); err != nil {
 		return err
 	}
@@ -274,7 +276,9 @@ func (c *localCall) ready(st ollama.State, err error) error {
 		return nil
 	}
 	wait := c.waiting(c.run, ReasonOf(answer), err)
-	wait.Missing = !c.sent && (answer == ollama.AnswerRefused || answer == ollama.AnswerNoModel)
+	// A model this call loaded ended the outage, also one still on record. A
+	// prompt is only given to a loaded model, so none was sent either.
+	wait.Missing = !c.loaded && (answer == ollama.AnswerRefused || answer == ollama.AnswerNoModel)
 	return wait
 }
 

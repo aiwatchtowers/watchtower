@@ -70,7 +70,8 @@ type Waiting struct {
 	Cause  error // what was found out, for the log; may be nil
 	Sent   bool  // the local model was given the prompt before this came up
 	// Missing: a check before any sending found that nothing listens at the
-	// address or that the server does not list the model.
+	// address or that the server does not list the model, and this call had not
+	// loaded it.
 	Missing bool
 }
 
