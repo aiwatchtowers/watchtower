@@ -102,7 +102,7 @@ func notWorking(ctx context.Context, q db.Querier, targetID int64) error {
 	if err != nil {
 		return err //nolint:wrapcheck // wrapped in db
 	}
-	rows, err := q.QueryContext(ctx, `SELECT id FROM terminal_sessions WHERE target_id = ?`, targetID)
+	rows, err := q.QueryContext(ctx, `SELECT id FROM terminal_sessions WHERE target_id = ? AND `+db.NotDeletingSQL, targetID)
 	if err != nil {
 		return fmt.Errorf("reading the sessions of target %d: %w", targetID, err)
 	}
