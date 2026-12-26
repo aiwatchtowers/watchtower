@@ -54,7 +54,7 @@ Order inside A: **start, then hand over.** Arming first would leave something ar
 - **First time on a project (I):** the form also asks who merges and who approves the design, spec and plan. The data is the `orchestrator_setup` slice. Only what the project lacks is asked.
 - **Existing session of the target:** **Open it** stays as today, and Start with Watchman starts a new session.
 - **Watchman already has a session on this target:** the Watchman choice is off with "Watchman already works on this task" and **Open it**. A target has one goal, so a second session would work towards the same goal in parallel, and an edit in the form would change the goal under the first one. The tower checks it too (§4, step 3).
-- **Progress (J):** Sent to your tower → Session started → Handing to Watchman → Watchman works on it. **Open Watchman** turns on at the last step. Each step is a real answer: `received`, the `held` echo with the session's id (§4, step 5), the `applied` echo, then the armed record.
+- **Progress (J):** Sent to your tower → Session started → Handing to Watchman → Watchman works on it. **Open Watchman** turns on at the last step. Each step is a real answer: `received`, the `held` echo with the session's id (§4, step 5), the `applied` echo, then the armed record. When no `held` echo carries the id (a launch over 30 s, or step 5 skipped), Session started and Handing to Watchman turn on together at the `applied` echo.
 - **Tower away (K):** "Sent — waits for your Mac". A request older than the session request age (24 h) is refused, never started late.
 - **Hand-over failed (L):** the reason, **Try again** and **Open the session**.
 - **Tower restarted midway:** "Your tower restarted while applying this". The typed goal, criteria and choices stay with the failed request on the phone until Dismiss. With a known session id: **Hand to Watchman** opens the hand-over sheet for that session, filled. Without one (the tower stopped right at the launch): **Choose the session** lists the unfinished sessions of the target, or of the workbench without a target, that Watchman does not have; a pick opens the same filled sheet. Nothing is typed twice and nothing is started twice.
@@ -109,7 +109,7 @@ The status is `applied` in both cases because the session exists. `message` is t
 
 A new kind, because `watchman_goal_draft`'s entity is a session id and an older hub would read a target id as a session.
 
-- **Entity:** the target id, or none. **Params:** `workbench_id`, and `text` without a target (1–4000 characters).
+- **Entity:** the target id, or none. **Params:** `workbench_id`, `text` without a target (1–4000 characters), and `redraft` (optional, the owner's tap on a reached goal).
 - **Grants:** the same as `watchman_start`. Without them the Watchman choice is off (M), so there is no form to draft for; a phone that may only start sessions spends no model call.
 - **A target with a stored goal:** answers that goal, its criteria and revision. No model call.
 - **A target whose goal is reached:** without the owner's tap, `{"reached": true, "revision": N}` and no model call. The tap sends `redraft: true`, which drafts from the target's text.
