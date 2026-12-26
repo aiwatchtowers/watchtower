@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Watchman panel progress</title>
+<meta name="claude:search" content="Mockup of the Watchman side panel in the Watchtower Mac app: the current broken layout beside two options for showing progress by criteria and tasks, with a colour per task stage. Sample data.">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e9e9ec,#0c0c0d);--panel:light-dark(#fff,#1b1b1d);--ink:light-dark(#1d1d1f,#ececee);--dim:light-dark(#6a6a70,#98989f);--line:light-dark(#d9d9de,#343438);--rest:light-dark(#dedee3,#3a3a3f);--hover:light-dark(#f2f2f5,#262629);
+--merged:light-dark(#248a3d,#30d158);--review:light-dark(#0068d6,#409cff);--code:light-dark(#8944ab,#bf5af2);--blocked:light-dark(#d70015,#ff453a);--wait:light-dark(#a66a00,#ffb340);--plan:light-dark(#8e8e93,#7c7c82);--link:light-dark(#0068d6,#409cff)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.4 -apple-system,"SF Pro Text",Inter,system-ui,sans-serif;padding:28px 20px 48px}
+h1{font-size:26px;line-height:1.1;margin:0 0 6px}.sub{color:var(--dim);margin:0 0 24px;max-width:68ch}
+main{display:flex;flex-wrap:wrap;gap:28px;align-items:flex-start}
+section{width:320px;max-width:100%}h2{font-size:16px;margin:0 0 2px}section>p{color:var(--dim);font-size:13px;margin:0 0 12px;min-height:56px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 6px;overflow:hidden;position:relative}
+.hd{display:flex;justify-content:space-between;font-size:12px;font-weight:600;color:var(--dim);padding:14px 8px 5px}.hd a{color:var(--link);font-weight:400}
+.goal{font-weight:600;padding:0 8px 8px}
+.chip{font-size:11px;font-weight:600;border-radius:99px;padding:2px 8px;color:var(--c);background:color-mix(in srgb,var(--c) 16%,transparent);white-space:nowrap}
+.row{display:flex;gap:7px;align-items:center;padding:5px 8px;border-radius:7px;width:100%;border:0;background:none;color:inherit;font:inherit;text-align:left}
+button.row:hover,.row.sel{background:var(--hover)}.row .t{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m{width:14px;flex:none;text-align:center;color:var(--c);font-size:12px}.meta{font-size:12px;color:var(--dim);flex:none}
+.pl{display:flex;justify-content:space-between;padding:7px 8px 4px;font-size:12px}.pl b{font-size:13px}.pl span{color:var(--dim)}
+.bar{display:flex;gap:2px;height:8px;margin:0 8px;border-radius:99px;overflow:hidden}.bar i{background:var(--c)}
+.seg{display:flex;gap:3px;margin:0 8px}.seg i{flex:1;height:8px;border-radius:99px;background:var(--c)}
+.leg{display:flex;flex-wrap:wrap;gap:3px 11px;padding:7px 8px 2px;font-size:12px;color:var(--dim)}.leg i{display:inline-block;width:7px;height:7px;border-radius:9px;background:var(--c);margin-right:5px}
+.grid{display:grid;grid-template-columns:repeat(16,1fr);gap:3px;margin:0 8px}.grid i{aspect-ratio:1;border-radius:3px;background:var(--c)}
+.old .in{margin:0 -34px 0 -14px;width:368px}.old .edge{position:absolute;left:28px;top:0;bottom:0;width:1px;background:var(--dim)}
+.old .chip{--c:var(--code)}
+.why{font-size:12px;color:var(--dim);padding:0 8px 4px 29px;margin-top:-4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.txt{padding:3px 8px;font-size:13px}.cmd{margin:4px 8px;padding:7px 9px;border-radius:7px;background:var(--hover);font:12px/1.4 ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
+.btns{display:flex;flex-wrap:wrap;gap:6px;padding:7px 8px}.btns button{font:inherit;font-size:12px;border:1px solid var(--line);background:var(--hover);color:inherit;border-radius:6px;padding:3px 10px}.btns .p{background:var(--link);border-color:transparent;color:light-dark(#fff,#0c0c0d)}
+</style></head><body>
+<h1>Watchman panel progress</h1>
+<p class="sub">Sample data. Colours: green merged, blue in review, purple coding, red needs you, yellow waiting, grey planned.</p>
+<main>
+<section><h2>Now</h2><p>One long proof line widens the panel: the right edge is cut and the panel's border runs through the text.</p>
+<div class="panel old"><div class="edge"></div><div class="in" id="old"></div></div></section>
+<section><h2>A. Stage bar (recommended)</h2><p>Criteria in steps, tasks in one bar coloured by stage. Works for 3 tasks and for 300.</p><div class="panel" id="a"></div></section>
+<section><h2>B. A cell per task</h2><p>Each cell is a task in plan order; hover names it. Lively, but grows tall past about 100 tasks.</p><div class="panel" id="b"></div></section>
+</main>
+<h1 style="margin-top:36px;font-size:20px">Option A, other states</h1><p class="sub">Only the parts that differ.</p><main id="st"></main>
+<h1 style="margin-top:36px;font-size:20px">A blocked task, opened</h1><p class="sub">One question or step in plain words, at most two buttons, the rest under Details.</p><main id="bl"></main>
+<script>{
+const V=s=>`style="--c:var(--${s})"`,name={merged:'merged',review:'in review',code:'coding',blocked:'needs you',wait:'waiting',plan:'planned'},mark={merged:'✓',review:'◐',code:'●',blocked:'!',wait:'◌',plan:'○'};
+const work=[[6,'One-week trial run','blocked','Delete trial-export? It is outside the project.'],[31,'Release checklist','wait','Waits for #6'],[24,'Tell a paused export from a failed one','code'],[25,'Table of sent items','code'],[26,'Check right before each upload','code'],[23,'Settings screen for exports','review']];
+const next=[[27,'Pick a storage folder'],[28,'Retry after sleep'],[29,'Notify when an export starts']];
+const n={merged:22,review:1,code:3,blocked:1,wait:1,plan:18},order=Object.keys(n);
+const crit=[['Settings block with a switch','merged','met'],['Setup guide for a new Mac','plan','open'],['Choice for when storage is offline','plan','open'],['Works over the local network','plan','open']];
+const hd=(t,l='')=>`<div class="hd"><span>${t}</span><a>${l}</a></div>`;
+const row=(m,s,t,meta)=>`<button class="row"><span class="m" ${V(s)}>${m}</span><span class="t">${t}</span>${meta}</button>`;
+const chip=s=>`<span class="chip" ${V(s)}>${name[s]}</span>`;
+const legend=`<div class="leg">${order.map(s=>`<span><i ${V(s)}></i>${n[s]} ${name[s]}</span>`).join('')}</div>`;
+const bar=`<div class="bar">${order.map(s=>`<i style="--c:var(--${s=='plan'?'rest':s});flex:${n[s]}"></i>`).join('')}</div>`;
+const cells=[];for(let i=1;i<=46;i++){const w=work.find(x=>x[0]==i);cells.push([i,w?w[2]:cells.filter(c=>c[1]=='merged').length<22?'merged':'plan',w?w[1]:'Task '+i])}
+const grid=`<div class="grid">${cells.map(c=>`<i title="${c[0]} · ${c[2]}: ${name[c[1]]}" style="--c:var(--${c[1]=='plan'?'rest':c[1]})"></i>`).join('')}</div>`;
+const panel=tasks=>hd('Goal','#120')+`<div class="goal">Export recordings to the company storage</div>`+
+`<div class="pl"><b>1 of 4 criteria</b><span class="chip" ${V('code')}>Working</span></div><div class="seg">${crit.map(c=>`<i style="--c:var(--${c[1]=='plan'?'rest':c[1]})"></i>`).join('')}</div>`+
+`<div class="pl" style="margin-top:8px"><b>22 of 46 tasks</b><span>48%</span></div>${tasks}${legend}`+
+hd('Done when','Edit')+crit.map(c=>row(mark[c[1]],c[1],c[0],`<span class="meta">${c[2]} ›</span>`)).join('')+
+hd('In work · 6','Report')+work.map(w=>row(mark[w[2]],w[2],w[0]+' · '+w[1],w[0]==6?`<span class="chip" ${V('blocked')}>needs you</span>`:chip(w[2]))+(w[3]?`<div class="why">${w[3]}</div>`:'')).join('')+
+hd('Next · 18')+next.map(w=>row('○','plan',w[0]+' · '+w[1],'')).join('')+row('','plan','<span style="color:var(--link)">15 more ›</span>','')+
+row('✓','merged','<b style="font-weight:600">22 merged</b>','<span class="meta">Show ›</span>')+
+hd('Decisions · 26 · 26 new','Journal')+row('●','review','Commit the reviewed change — Yes','<span class="meta">12:16 ›</span>')+row('●','review','Order of the next three tasks — As proposed','<span class="meta">02:10 ›</span>');
+a.innerHTML=panel(bar);b.innerHTML=panel(grid);
+old.innerHTML=hd('Goal','#120')+`<div class="goal">Export recordings to the company storage</div><div class="row"><span class="chip">Working</span><span style="width:52px;height:8px;border-radius:9px;background:linear-gradient(90deg,var(--dim) 25%,var(--rest) 25%)"></span><span class="meta">1/4 · 22/46 tasks</span></div>`+
+hd('Done when · 1/4','Edit')+`<div class="row"><span class="m" ${V('merged')}>✓</span><span class="meta" style="padding-left:7px">Settings block: the switch, the folder and the list of recordings that</span></div>`+crit.slice(1).map(c=>row('○','plan',c[0],'<span class="meta">open ›</span>')).join('')+
+hd('Plan · 22/46 ›','Report')+cells.slice(0,14).map(c=>row(c[1]=='merged'?'✓':c[1]=='blocked'?'✗':'○',c[1],c[0]+' · '+c[2],`<span class="meta">${name[c[1]]} ›</span>`)).join('');
+const cr=(list,txt)=>`<div class="pl"><b>${txt}</b><span class="chip" ${V('code')}>Working</span></div><div class="seg">${list.map(s=>`<i style="--c:var(--${s})"></i>`).join('')}</div>`;
+const head=hd('Goal','#120')+`<div class="goal">Export recordings to the company storage</div>`,c1=cr(['merged','rest','rest','rest'],'1 of 4 criteria'),note=t=>`<div class="pl" style="margin-top:8px"><span>${t}</span></div>`,tk=`<div class="pl" style="margin-top:8px"><b>22 of 46 tasks</b><span>48%</span></div>${bar}${legend}`;
+const S=[['Loading','',head+c1+note('Reading the progress…')],['Progress cannot be read','',head+c1+note("Couldn't read the progress")],['No tasks yet','',head+c1+note('No tasks under the goal yet')],['No criteria','',head+`<div class="pl"><b>22 of 46 tasks</b><span class="chip" ${V('code')}>Working</span></div>${bar}${legend}`],
+['A criterion not met','',head+cr(['merged','blocked','rest','rest'],'1 of 4 criteria')+tk+hd('Done when','Edit')+row('✓','merged',crit[0][0],'<span class="meta">met ›</span>')+row('✗','blocked',crit[1][0],'<span class="meta">not met ›</span>')+row('○','plan',crit[2][0],'<span class="meta">open ›</span>')],
+['More than 12 criteria','',head+`<div class="pl"><b>9 of 20 criteria</b><span class="chip" ${V('code')}>Working</span></div><div class="bar"><i style="--c:var(--merged);flex:9"></i><i style="--c:var(--blocked);flex:1"></i><i style="--c:var(--rest);flex:10"></i></div>`+tk],
+['Nothing in work, lists unfolded','',hd('In work · 0','Report')+row('○','plan','Nothing in work','')+hd('Next · 5')+[...next,[30,'Name the export folder'],[32,'Clean up old exports']].map(w=>row('○','plan',w[0]+' · '+w[1],'')).join('')+row('','plan','<span style="color:var(--link)">Show less</span>','')+row('✓','merged','<b style="font-weight:600">3 merged</b>','<span class="meta">Hide ›</span>')+[[1,'Export settings model'],[2,'Folder picker'],[3,'First upload']].map(w=>row('✓','merged',w[0]+' · '+w[1],'')).join('')],
+['Goal reached','',head+`<div class="pl"><b>4 of 4 criteria</b><span class="chip" ${V('merged')}>Goal reached</span></div><div class="seg">${'x'.repeat(4).split('').map(()=>'<i style="--c:var(--merged)"></i>').join('')}</div><div class="pl" style="margin-top:8px"><b>46 of 46 tasks</b><span>100%</span></div><div class="bar"><i style="--c:var(--merged);flex:1"></i></div>`]];
+st.innerHTML=S.map(x=>`<section><h2 style="margin-bottom:8px">${x[0]}</h2><div class="panel">${x[2]}</div></section>`).join('');
+const x=t=>`<div class="txt">${t}</div>`,c=t=>`<div class="cmd">${t}</div>`,T='One-week trial run',R='Release checklist',big=t=>`<div class="goal" style="padding:6px 8px 5px;font-size:15px">${t}</div>`,sm=t=>`<div class="txt" style="font-size:12px;color:var(--dim)">${t}</div>`,err=t=>`<div class="txt" style="color:var(--blocked)">${t}</div>`,B=b=>b.length?`<div class="btns">${b.map((v,k)=>`<button class="${k?'':'p'}">${v}</button>`).join('')}</div>`:'',Y=`<span class="chip" ${V('blocked')}>needs you</span>`,W=`<span class="chip" ${V('wait')}>waiting</span>`;
+const det=(n,t,chip,todo,btn,extra='',more='Details ›')=>`<div class="hd"><a>‹ Status</a></div>`+hd(`Task ${n} of 46`)+`<div class="txt">${t} &nbsp;${chip}</div>`+big(todo)+extra+B(btn)+(more?sm(more):''),q1='Delete trial-export? It is outside the project.';
+const D=[['Notification',big('One-week trial run needs you')+x(q1)],
+['1. A stopped command',det(6,T,Y,q1,['Allow','Don’t allow…'])],
+['The same, Details open',det(6,T,Y,q1,['Allow','Don’t allow…'],'','Details ⌄')+c('rm -r /Volumes/share/trial-export')+sm('Stopped at 00:35: a delete outside the project')+sm('The agent wrote: “The old export takes the space the trial needs.”')+B(['Copy','Unblock anyway…']).replace('class="p"','')],
+['A push to main',det(6,T,Y,'Send this work to the main branch?',['Allow','Don’t allow…'])],
+['Several actions in one command',det(6,T,Y,'Send this work to the main branch?<br>Publish a release?',['Allow','Don’t allow…'],x('One command does both.'))],
+['Allow, second press',det(6,T,Y,q1,['Allow once','Cancel'],x('The agent may do this once.'))],
+['Don’t allow',det(6,T,Y,q1,['Don’t allow','Cancel'],x('What should it do instead? (optional)')+c('Use the test share'))],
+['2. A question',det(6,T,Y,'Which folder should the trial run use?',['Answer'])],
+['3. A Watchman item',det(6,T,Y,'Start the trial run tonight?',['Decide'])],
+['4. A step for you',det(6,T,Y,'Connect the test share on this Mac.',['Done','Can’t do it…'])],
+['5. Waits for another task',det(31,R,W,'Waits for #6, One-week trial run.',[],x('Goes on by itself.'))],
+['6. Nobody said what is needed',det(31,R,W,'Watchman asked the agent what it needs.',[])],
+['The agent did not answer',det(31,R,Y,'The agent cannot say what it needs. What should it do?',['Send'],c('Write to the agent'))],
+['The yes ran out',det(6,T,Y,q1,['Allow','Don’t allow…'],x('The agent did not use it in time.'))],
+['A button failed',det(6,T,Y,q1,['Try again','Cancel'],err('Could not do it: the database is busy'))],
+['After a press',det(6,T,`<span class="chip" ${V('code')}>coding</span>`,'Saved.',[],x('The agent reads it when its session runs.'),'')],
+['Settled meanwhile',det(6,T,`<span class="chip" ${V('code')}>coding</span>`,'Already settled.',[],'','')],
+['The session has ended',det(6,T,Y,q1,['Start the agent again','Don’t allow…'],x('The agent’s session has ended. A new one will ask again.'))],
+['A deletion says so',det(6,T,Y,'Delete the main branch on the server?',['Allow','Don’t allow…'])],
+['A merge',det(6,T,Y,'Merge pull request #48, “Export settings”?',['Allow','Don’t allow…'])],
+['The pull request moved',det(6,T,Y,'Pull request #48 has new commits. Merge it as it is now?',['Allow','Don’t allow…'])],
+['A merge in another repository',det(6,T,Y,'Merge pull request #48, “Export settings”, in acme/other?',['Allow','Don’t allow…'])],
+['The pull request is being read',det(6,T,Y,'Merge pull request #48?',['Don’t allow…'],x('Reading the pull request…'))],
+['The pull request cannot be read',det(6,T,Y,'Merge pull request #48?',['Try again','Don’t allow…'],err('Could not read pull request #48: GitHub does not answer'))],
+['No pull request named',det(6,T,Y,'The agent did not say which pull request.',['Don’t allow…'])],
+['A form with no plain question',det(6,T,Y,'Run this command?',['Allow','Don’t allow…'],c('git send-pack origin trial'))],
+['Waits for something outside',det(31,R,W,'Waits: the vendor sends the test key.',[],x('Checked again on 27 Dec, 09:00.'))],
+['The outside wait ran out',det(31,R,Y,'Is this still waiting? The vendor sends the test key.',['Go on','Keep waiting'])],
+['Not handed to Watchman, no step',det(31,R,Y,'The agent did not say what it needs.',['Ask the agent','Unblock…'])],
+['Not handed to Watchman, wait is over',det(31,R,Y,'#6 is finished. Go on?',['Go on'])],
+['You put it on hold',det(31,R,W,'You put this task on hold.',['Go on'])],
+['The journal row',`<div class="hd">WAITING FOR YOU</div>`+big(q1)+B(['Allow','Don’t allow…'])+sm('One-week trial run · 00:35 · Details ›')]];
+bl.innerHTML=D.map(v=>`<section><h2 style="margin-bottom:8px">${v[0]}</h2><div class="panel">${v[1]}</div></section>`).join('');
+}</script></body></html>

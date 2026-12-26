@@ -65,6 +65,7 @@ func init() {
 type watchmanLimitsJSON struct {
 	OK      bool                 `json:"ok"`
 	Builtin []watchman.HardLimit `json:"builtin"`
+	Checked []watchman.HardLimit `json:"checked"` // stops Watchman checks; not the owner's
 	Owner   []watchmanOwnerLimit `json:"owner"`
 }
 
@@ -109,7 +110,7 @@ func runWatchmanLimitsList(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	out := watchmanLimitsJSON{OK: true, Builtin: watchman.BuiltinLimits(), Owner: []watchmanOwnerLimit{}}
+	out := watchmanLimitsJSON{OK: true, Builtin: watchman.BuiltinLimits(), Checked: watchman.CheckedLimits(), Owner: []watchmanOwnerLimit{}}
 	for _, r := range rows {
 		out.Owner = append(out.Owner, watchmanOwnerLimit{ID: r.ID, Kind: r.Kind, Pattern: r.Pattern})
 	}
@@ -117,11 +118,15 @@ func runWatchmanLimitsList(cmd *cobra.Command, _ []string) error {
 		return writeJSON(cmd.OutOrStdout(), out)
 	}
 	w := cmd.OutOrStdout()
-	names := make([]string, 0, len(out.Builtin))
-	for _, b := range out.Builtin {
-		names = append(names, string(b))
+	names := func(limits []watchman.HardLimit) string {
+		var out []string
+		for _, l := range limits {
+			out = append(out, string(l))
+		}
+		return strings.Join(out, ", ")
 	}
-	fmt.Fprintf(w, "Built in (cannot be removed): %s\n", strings.Join(names, ", "))
+	fmt.Fprintf(w, "Built in (cannot be removed): %s\n", names(out.Builtin))
+	fmt.Fprintf(w, "Checked by Watchman: %s\n", names(out.Checked))
 	if len(out.Owner) == 0 {
 		fmt.Fprintln(w, "Yours: none (add one with `watchtower watchman limits add`)")
 		return nil
