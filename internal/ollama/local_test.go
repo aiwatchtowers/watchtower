@@ -368,6 +368,35 @@ func TestCheckLocal_ContextUnknownIsZero(t *testing.T) {
 	})
 }
 
+// Only a server that answers can say that it cannot load the model.
+func TestCheckLocal_ServerGoneIsNoFailedLoad(t *testing.T) {
+	for _, path := range []string{"/api/generate", "/api/ps"} {
+		t.Run(path+" drops the connection", func(t *testing.T) {
+			f := newFakeOllama()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == path {
+					panic(http.ErrAbortHandler)
+				}
+				f.ServeHTTP(w, r)
+			}))
+			t.Cleanup(srv.Close)
+			st, err := CheckLocal(context.Background(), srv.URL, "acme")
+			require.ErrorContains(t, err, path)
+			require.False(t, st.Reachable)
+		})
+	}
+	for _, code := range []int{http.StatusFound, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
+		http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			f := newFakeOllama()
+			f.status["/api/generate"] = code
+			st, err := CheckLocal(context.Background(), f.start(t), "acme")
+			require.Error(t, err)
+			require.False(t, st.Reachable, "the server did not try, or the model was removed")
+		})
+	}
+}
+
 func TestCheckLocal_CallerContextStopsTheLoad(t *testing.T) {
 	f := newFakeOllama()
 	ctx, cancel := context.WithCancel(context.Background())

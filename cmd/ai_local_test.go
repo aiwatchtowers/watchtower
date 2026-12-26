@@ -156,6 +156,32 @@ func TestAILocalStatus_EveryState(t *testing.T) {
 	}
 }
 
+func TestAILocalStatus_NamesALockFileThatDoesNotOpen(t *testing.T) {
+	aiLocalFixture(t, section(true, "slack"))
+	localOllama(t, "OK")
+	root, err := config.DataRoot()
+	require.NoError(t, err)
+	require.NoError(t, os.Mkdir(filepath.Join(root, "ai-local.lock"), 0o700))
+	const text = "Watchtower can't open the local model's lock file"
+	st := aiLocalStatus(t)
+	assert.Equal(t, "lock_file", st.State)
+	assert.Equal(t, text, st.Text)
+
+	out, err := runAILocal(t, "test", "--json")
+	require.NoError(t, err)
+	assert.Contains(t, out, text)
+}
+
+func TestAILocalTest_NamesAModelThatDoesNotLoad(t *testing.T) {
+	aiLocalFixture(t, section(true, "slack"))
+	aiLocalDeps.CheckLocal = func(context.Context, string, string) (ollama.State, error) {
+		return ollama.State{Reachable: true, Installed: true, OnThisMac: true}, errors.New("out of memory")
+	}
+	out, err := runAILocal(t, "test", "--json")
+	require.NoError(t, err)
+	assert.Contains(t, out, "The local model couldn't be loaded")
+}
+
 func TestAILocalStatus_WithNothingWaitingHasNoTime(t *testing.T) {
 	aiLocalFixture(t, section(true, "slack"))
 	emptyOllama(t)

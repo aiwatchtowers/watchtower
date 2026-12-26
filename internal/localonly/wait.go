@@ -23,6 +23,12 @@ const (
 	// SettingsUnread: the setting cannot be read, so nothing says that the
 	// call may leave this Mac.
 	SettingsUnread Reason = "settings_unread"
+	// ModelNotLoaded: the server has the model and cannot start it, for example
+	// for lack of memory.
+	ModelNotLoaded Reason = "model_not_loaded"
+	// LockFileTrouble: a lock file cannot be opened, so nothing says that no
+	// other call runs.
+	LockFileTrouble Reason = "lock_file"
 )
 
 var reasonTexts = map[Reason]string{
@@ -35,6 +41,8 @@ var reasonTexts = map[Reason]string{
 	Busy:            "The local model is busy",
 	ImageHeld:       "The local model takes no images",
 	SettingsUnread:  "Watchtower's settings can't be read",
+	ModelNotLoaded:  "The local model couldn't be loaded",
+	LockFileTrouble: "Watchtower can't open the local model's lock file",
 }
 
 // Text is the reason as the owner reads it.

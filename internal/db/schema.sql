@@ -4969,12 +4969,14 @@ CREATE TABLE IF NOT EXISTS notification_events (
 );
 CREATE INDEX IF NOT EXISTS idx_notification_events_created ON notification_events(created_at, key);
 
--- ai_local_state: work kept for the local model ("On This Mac Only", see 00255). Holds ids and counts, never text of messages. kind: waiting (model unavailable; at = the earliest wait), failing (attempts so far, 0 = tried without a failure that counts; at = the last one), skipped (given up on after 3 failures, or, a recap or chapters, after one try of the local model or 3 timeouts of the cloud model: attempts 0 = too long, 1 = failed, 3 = no answer in time; at = the time of the skip). Failing and skipped rows are deleted 30 days after at, waiting rows never by age. tag = the AI call's tag, item = an id its pipeline chooses ('' = the whole tag), at = UTC '2006-01-02T15:04:05Z'.
+-- ai_local_state: work kept for the local model ("On This Mac Only", see 00255). Holds ids, codes and counts, never text of messages. reason (a localonly.Reason code) and reason_at: why the last call of a waiting row did not run and when, '' = not noted or it reached the model. kind: waiting (model unavailable; at = the earliest wait), failing (attempts so far, 0 = tried without a failure that counts; at = the last one), skipped (given up on after 3 failures, or, a recap or chapters, after one try of the local model or 3 timeouts of the cloud model: attempts 0 = too long, 1 = failed, 3 = no answer in time; at = the time of the skip). Failing and skipped rows are deleted 30 days after at, waiting rows never by age. tag = the AI call's tag, item = an id its pipeline chooses ('' = the whole tag), at = UTC '2006-01-02T15:04:05Z'.
 CREATE TABLE IF NOT EXISTS ai_local_state (
     kind     TEXT NOT NULL CHECK (kind IN ('waiting', 'failing', 'skipped')),
     tag      TEXT NOT NULL,
     item     TEXT NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0,
     at       TEXT NOT NULL,
+    reason    TEXT NOT NULL DEFAULT '',
+    reason_at TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (kind, tag, item)
 );

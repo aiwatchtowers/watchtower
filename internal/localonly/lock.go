@@ -3,15 +3,21 @@ package localonly
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"watchtower/internal/aiconsent"
+	"watchtower/internal/config"
 	"watchtower/internal/fsutil"
 )
 
 const (
-	// lockFile is held during a local call: one at a time on the whole Mac.
+	// lockFile is held during a local call: one at a time on the whole Mac, for
+	// every workspace of the user.
 	lockFile = "ai-local.lock"
 	// ownerLockFile is held while an action the owner started loads the model
 	// and waits for lockFile. Background work starts nothing meanwhile.
@@ -36,18 +42,50 @@ func queues(ctx context.Context) bool { return ctx.Value(withoutQueueKey{}) == n
 
 var errInUse = errors.New("another call is running")
 
+// lockPath is the file of a lock in the folder all workspaces share, as they
+// share the model. Without a home folder it is "", which opens nothing. The
+// folder is not created here: who has a workspace has it.
+func lockPath(name string) string {
+	root, err := config.DataRoot()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(root, name)
+}
+
+// lockable is the error a call would get when it opens the lock files. It takes
+// no lock and creates no file, so a look at the state holds nobody up.
+func lockable() error {
+	for _, name := range []string{lockFile, ownerLockFile} {
+		path := lockPath(name)
+		f, err := os.OpenFile(path, os.O_RDWR, 0)
+		if err == nil {
+			_ = f.Close()
+			continue
+		}
+		if path != "" && errors.Is(err, os.ErrNotExist) {
+			// The first call creates it.
+			err = unix.Access(filepath.Dir(path), unix.W_OK|unix.X_OK)
+		}
+		if err != nil {
+			return fmt.Errorf("opening lock file: %w", err)
+		}
+	}
+	return nil
+}
+
 // notBusy is a Waiting when ctx does not queue and a call is running. It is
 // asked before the model is loaded, which a busy server does late.
 func (g guard) notBusy(ctx context.Context) error {
 	if queues(ctx) {
 		return nil
 	}
-	held, err := fsutil.ProbeLockFile(filepath.Join(g.dir, lockFile))
+	held, err := fsutil.ProbeLockFile(lockPath(lockFile))
 	if err == nil && held {
 		err = errInUse
 	}
 	if err != nil {
-		return g.waiting(ctx, Busy, err)
+		return g.notLocked(ctx, err)
 	}
 	return nil
 }
@@ -68,7 +106,7 @@ func (g guard) goFirst(run context.Context) (done func(), left time.Duration, er
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(run, ownerWait)
 	defer cancel()
-	done, err = fsutil.LockFile(ctx, filepath.Join(g.dir, ownerLockFile))
+	done, err = fsutil.LockFile(ctx, lockPath(ownerLockFile))
 	if err != nil {
 		return nil, 0, g.notLocked(run, err)
 	}
@@ -81,7 +119,7 @@ func (g guard) goFirst(run context.Context) (done func(), left time.Duration, er
 func (g guard) lock(run context.Context, left time.Duration) (unlock func(), waited bool, err error) {
 	try := g.tryForBackground
 	if ownersAction(run) {
-		try = func() (func(), bool, error) { return fsutil.TryLockFile(filepath.Join(g.dir, lockFile)) }
+		try = func() (func(), bool, error) { return fsutil.TryLockFile(lockPath(lockFile)) }
 	}
 	unlock, ok, err := try()
 	switch {
@@ -92,7 +130,7 @@ func (g guard) lock(run context.Context, left time.Duration) (unlock func(), wai
 		waited = true
 		ctx, cancel := context.WithTimeout(run, left)
 		defer cancel()
-		unlock, err = fsutil.LockFile(ctx, filepath.Join(g.dir, lockFile))
+		unlock, err = fsutil.LockFile(ctx, lockPath(lockFile))
 	default:
 		waited = true
 		unlock, err = g.lockForBackground(run)
@@ -108,12 +146,15 @@ func (g guard) lock(run context.Context, left time.Duration) (unlock func(), wai
 }
 
 // notLocked is the error of a call that did not get a lock: its caller's cancel,
-// or a Waiting.
+// or a Waiting. Anything but another holder is trouble with the file itself.
 func (g guard) notLocked(run context.Context, err error) error {
-	if run.Err() != nil {
+	switch {
+	case run.Err() != nil:
 		return run.Err()
+	case errors.Is(err, errInUse) || errors.Is(err, context.DeadlineExceeded):
+		return g.waiting(run, Busy, err)
 	}
-	return g.waiting(run, Busy, err)
+	return g.waiting(run, LockFileTrouble, err)
 }
 
 func (g guard) lockForBackground(run context.Context) (func(), error) {
@@ -132,13 +173,13 @@ func (g guard) lockForBackground(run context.Context) (func(), error) {
 // tryForBackground takes the call lock unless a call runs or an owner's action
 // waits for it.
 func (g guard) tryForBackground() (unlock func(), ok bool, err error) {
-	unlock, ok, err = fsutil.TryLockFile(filepath.Join(g.dir, lockFile))
+	unlock, ok, err = fsutil.TryLockFile(lockPath(lockFile))
 	if err != nil || !ok {
 		return nil, false, err
 	}
 	// Asked with the call lock held: an owner's action that comes later waits
 	// for this one call only.
-	ownerWaits, err := fsutil.ProbeLockFile(filepath.Join(g.dir, ownerLockFile))
+	ownerWaits, err := fsutil.ProbeLockFile(lockPath(ownerLockFile))
 	if err != nil || ownerWaits {
 		unlock()
 		return nil, false, err

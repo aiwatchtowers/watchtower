@@ -244,6 +244,9 @@ func setLocalOnly(ctx context.Context, ch localOnlyChange, confirmed int) (aiLoc
 		}
 		return aiLocalSetJSON{}, errLocalNotSaved
 	}
+	if after.Model != kept.Model || ch.server != nil {
+		forgetFailedLoad(cfg)
+	}
 	return aiLocalSetJSON{Saved: true}, nil
 }
 

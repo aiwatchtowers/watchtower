@@ -3013,6 +3013,8 @@ CREATE TABLE IF NOT EXISTS ai_local_state (
     item     TEXT NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0,
     at       TEXT NOT NULL,
+    reason    TEXT NOT NULL DEFAULT '',
+    reason_at TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (kind, tag, item)
 );
 CREATE TABLE IF NOT EXISTS handback_log (

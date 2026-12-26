@@ -380,6 +380,15 @@ struct ProcessCLIRunnerTimeoutTests {
         #expect(other.localizedDescription == "watchtower exited with error: Local server isn't running\nboom\n")
     }
 
+    @Test("a button names a model that does not load and a lock file that does not open", arguments: [
+        "The local model couldn't be loaded", "Watchtower can't open the local model's lock file"
+    ])
+    func localWaitNamesTheLoadAndTheLockFile(reason: String) {
+        let wait = CLIRunnerError.nonZeroExit(code: 1, stderr: "[meeting] recap: started\n\(reason)\n")
+        #expect(wait.localWaitReason == reason)
+        #expect(CLIRunnerError.line(wait) == reason)
+    }
+
     @Test("the reasons are Go's")
     func localWaitTextsMatchGo() throws {
         let fixture = URL(fileURLWithPath: #filePath)

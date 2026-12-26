@@ -142,7 +142,7 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 	setting := ai.LocalOnly
 	st.Enabled, st.Model, st.Server, st.OnBattery = setting.Enabled, setting.Model, ai.OllamaURL, setting.OnBattery
 	st.Sources = append([]string{}, setting.Sources...)
-	since, err := st.readWork(file.cfg, setting)
+	since, lastReason, err := st.readWork(file.cfg, setting)
 	if err != nil {
 		st.WorkError = err.Error()
 	}
@@ -162,6 +162,10 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 		return st
 	}
 	st.State, st.Text = localStateOf(ctx, ai, st.Allowed, seen)
+	if st.State == localReady && lastReason == localonly.ModelNotLoaded {
+		// The look does not load the model, so only the work can know.
+		st.State, st.Text = string(lastReason), lastReason.Text()
+	}
 	switch st.State {
 	case localOff:
 		switch {
@@ -272,32 +276,39 @@ func localStateOf(ctx context.Context, ai config.AIConfig, allowed bool, seen lo
 }
 
 // readWork fills in what waits, is held or was skipped, and returns since when
-// work waits (zero: nothing does). Work that no source of setting keeps here
-// does not wait: its row is a leftover.
-func (st *aiLocalStatusJSON) readWork(cfg *config.Config, setting config.LocalOnlyConfig) (time.Time, error) {
+// work waits (zero: nothing does) and why the last call that waited did not run
+// ("": not known). Work that no source of setting keeps here does not wait: its
+// row is a leftover.
+func (st *aiLocalStatusJSON) readWork(cfg *config.Config, setting config.LocalOnlyConfig) (since time.Time, lastReason localonly.Reason, err error) {
 	database, err := openLocalWork(cfg)
 	if err != nil || database == nil {
-		return time.Time{}, err
+		return time.Time{}, "", err
 	}
 	defer database.Close()
 	waiting, err := database.LocalWaitingByTag()
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, "", err
 	}
-	var since time.Time
+	var last time.Time
 	for tag, w := range waiting {
-		if tagHeld(tag, coveredBy(setting)) && (since.IsZero() || w.Since.Before(since)) {
+		if !tagHeld(tag, coveredBy(setting)) {
+			continue
+		}
+		if since.IsZero() || w.Since.Before(since) {
 			since = w.Since
+		}
+		if w.ReasonAt.After(last) {
+			last, lastReason = w.ReasonAt, localonly.Reason(w.Reason)
 		}
 	}
 	if !since.IsZero() {
 		st.WaitingSince = since.UTC().Format(time.RFC3339)
 	}
 	if st.HeldImages, err = database.CountHeldMedia(media.HiddenKinds(coveredBy(setting))); err != nil {
-		return since, err
+		return since, lastReason, err
 	}
 	st.SkippedWeek, err = database.CountLocalSkipped(aiLocalNow().AddDate(0, 0, -7))
-	return since, err
+	return since, lastReason, err
 }
 
 func coveredBy(setting config.LocalOnlyConfig) func(digest.RawSource) bool {
@@ -358,5 +369,6 @@ func aiLocalTest(ctx context.Context) aiLocalTestJSON {
 	if err != nil {
 		return aiLocalTestJSON{Text: err.Error(), ContextTokens: tokens}
 	}
+	forgetFailedLoad(cfg)
 	return aiLocalTestJSON{OK: true, Text: "Ready", ContextTokens: tokens}
 }

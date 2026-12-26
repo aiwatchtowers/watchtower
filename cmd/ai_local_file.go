@@ -125,7 +125,9 @@ const localWorkBusy = 2 * time.Second
 // openLocalWork opens the workspace's database to count the waiting work; nil
 // when the workspace has none yet. It never migrates: the daemon may be at
 // work, and a database too old for the question only fails it.
-func openLocalWork(cfg *config.Config) (*db.DB, error) {
+func openLocalWork(cfg *config.Config) (*db.DB, error) { return openWorkWith(cfg, db.OpenExisting) }
+
+func openWorkWith(cfg *config.Config, open func(path string, busy time.Duration) (*db.DB, error)) (*db.DB, error) {
 	if cfg == nil {
 		return nil, errors.New("the workspace is not known: config.yaml can't be read")
 	}
@@ -140,9 +142,23 @@ func openLocalWork(cfg *config.Config) (*db.DB, error) {
 	if _, err := os.Stat(cfg.DBPath()); errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
-	database, err := db.OpenExisting(cfg.DBPath(), localWorkBusy)
+	database, err := open(cfg.DBPath(), localWorkBusy)
 	if err != nil {
 		return nil, fmt.Errorf("opening database: %w", err)
 	}
 	return database, nil
+}
+
+// forgetFailedLoad drops what the waiting work says about a model that did not
+// load: another model or server is set now, or this one has just answered. The
+// line is all that hangs on it, so a failure is only logged.
+func forgetFailedLoad(cfg *config.Config) {
+	database, err := openWorkWith(cfg, db.OpenExistingRW)
+	if err == nil && database != nil {
+		defer database.Close()
+		err = database.ForgetLocalReason(string(localonly.ModelNotLoaded), time.Now())
+	}
+	if err != nil {
+		stderrLogf("clearing the model's failed load: %v", err)
+	}
 }

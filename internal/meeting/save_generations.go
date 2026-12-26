@@ -16,6 +16,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/localonly"
 	"watchtower/internal/logredact"
 	"watchtower/internal/prompts"
 )
@@ -135,6 +136,9 @@ const sendTries = 3
 // have none, ends the wait for the local model whoever started the run.
 func (p *Pipeline) generate(ctx context.Context, g generation, id int64, skipIfDone bool) (err error) {
 	defer func() {
+		if noteErr := localonly.NoteAnswer(p.db); noteErr != nil {
+			p.warnf("%v", noteErr)
+		}
 		if err == nil || isUnusable(err) {
 			if clearErr := p.db.ClearLocalState(g.tag, strconv.FormatInt(id, 10)); clearErr != nil {
 				p.warnf("%v", clearErr)

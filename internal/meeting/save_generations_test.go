@@ -174,6 +174,36 @@ func TestRetryWaiting_AWaitSpendsNothing(t *testing.T) {
 	}
 }
 
+// A row that stays keeps why, also after a try that found the model back.
+func TestRetryWaiting_TheRowKeepsTheLastReason(t *testing.T) {
+	forBothTags(t, func(t *testing.T, r *savedRig, tag string) {
+		r.gen.local = true
+		reason := func(err error) string {
+			r.gen.on = func() error { return err }
+			require.Error(t, r.pipe.RetryWaiting(daemonCtx, tag, r.id))
+			waiting, err := r.db.LocalWaitingByTag()
+			require.NoError(t, err)
+			require.NotZero(t, waiting[tag].Rows)
+			return waiting[tag].Reason
+		}
+		assert.Equal(t, "server_down", reason(serverDown))
+		assert.Equal(t, "model_not_loaded", reason(&localonly.Waiting{Reason: localonly.ModelNotLoaded}))
+		assert.Empty(t, reason(&localonly.ItemError{Kind: localonly.TimedOut, Sent: true}), "the model was loaded")
+	})
+}
+
+// A button's recap shows that the model loads, also for work of another kind.
+func TestGenerateAndStore_ALocalAnswerClearsTheFailedLoadOfOthers(t *testing.T) {
+	r, _ := localRig(t)
+	require.NoError(t, r.db.MarkLocalWaiting("digest.channel", "", time.Now()))
+	require.NoError(t, r.db.NoteLocalWait("digest.channel", "", string(localonly.ModelNotLoaded), time.Now()))
+	require.NoError(t, r.press(prompts.MeetingRecap))
+	waiting, err := r.db.LocalWaitingByTag()
+	require.NoError(t, err)
+	assert.Equal(t, 1, waiting["digest.channel"].Rows)
+	assert.Empty(t, waiting["digest.channel"].Reason)
+}
+
 func TestRetryWaiting_AShutdownKeepsTheRow(t *testing.T) {
 	r := newSavedRig(t)
 	ctx, cancel := context.WithCancel(daemonCtx)
@@ -438,6 +468,13 @@ func TestKeepForLater(t *testing.T) {
 		r := fresh(t)
 		assert.True(t, keep(r, serverDown))
 		assert.True(t, r.waits(t, prompts.MeetingRecap))
+	})
+	t.Run("the row names the reason", func(t *testing.T) {
+		r := fresh(t)
+		assert.True(t, keep(r, callError{&localonly.Waiting{Reason: localonly.ModelNotLoaded}}))
+		waiting, err := r.db.LocalWaitingByTag()
+		require.NoError(t, err)
+		assert.Equal(t, "model_not_loaded", waiting[prompts.MeetingRecap].Reason)
 	})
 	for kind, why := range map[localonly.ItemKind]int{
 		localonly.TooLong: db.TranscriptTooLong, localonly.BadReply: db.TranscriptFailed} {
