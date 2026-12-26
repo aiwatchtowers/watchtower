@@ -88,7 +88,7 @@ final class WatchmanStartOutboxTests: XCTestCase {
         let away = try XCTUnwrap(try hub.progress(heartbeatAge: 3_600))
         XCTAssertEqual(away.phase, .sent)
         XCTAssertTrue(away.waitsForMac)
-        XCTAssertEqual(away.steps.first?.title, "Sent — waits for your Mac")
+        XCTAssertEqual(away.steps.first?.title, "Sent — waits for your tower")
         XCTAssertEqual(away.detail, SessionStartText.leaveHint)
         XCTAssertFalse(try shown(hub).waitsForMac, "the tower is back")
         try await hub.giveUp(row, after: .pending)

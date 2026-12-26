@@ -107,7 +107,7 @@ final class WatchmanStartTests: XCTestCase {
         let hub = try await WatchmanStartHub()
         XCTAssertNil(block(hub, try hub.snapshot()))
         XCTAssertEqual(block(hub, try hub.snapshot(watchmanStart: nil)), .oldHub)
-        XCTAssertEqual(WatchmanStartBlock.oldHub.text, "Update Watchtower on your Mac")
+        XCTAssertEqual(WatchmanStartBlock.oldHub.text, "Update Watchtower on your tower")
         XCTAssertEqual(
             block(hub, try hub.snapshot(permissions: false))?.text,
             "This iPhone may not hand sessions to Watchman. Allow permission answers for it on your tower.")
