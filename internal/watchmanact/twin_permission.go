@@ -223,7 +223,8 @@ func (t *Twin) decidePermission(ctx context.Context, it db.WatchmanItem, req *db
 }
 
 // permissionDenyLine is the line of a denied request, as a refused check's:
-// without it the agent has only the hook's text, which says the owner decides.
+// without it the agent has only the hook's text, which after the model's own
+// deny says the owner decides.
 func permissionDenyLine(req *db.PermissionRequest, reason string) string {
 	call := req.Summary
 	if req.ToolName == "Bash" {
