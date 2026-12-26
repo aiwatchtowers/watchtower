@@ -192,6 +192,18 @@ func TestRetryWaiting_TheRowKeepsTheLastReason(t *testing.T) {
 	})
 }
 
+// A button's recap shows that the model loads, also for work of another kind.
+func TestGenerateAndStore_ALocalAnswerClearsTheFailedLoadOfOthers(t *testing.T) {
+	r, _ := localRig(t)
+	require.NoError(t, r.db.MarkLocalWaiting("digest.channel", "", time.Now()))
+	require.NoError(t, r.db.NoteLocalWait("digest.channel", "", string(localonly.ModelNotLoaded), time.Now()))
+	require.NoError(t, r.press(prompts.MeetingRecap))
+	waiting, err := r.db.LocalWaitingByTag()
+	require.NoError(t, err)
+	assert.Equal(t, 1, waiting["digest.channel"].Rows)
+	assert.Empty(t, waiting["digest.channel"].Reason)
+}
+
 func TestRetryWaiting_AShutdownKeepsTheRow(t *testing.T) {
 	r := newSavedRig(t)
 	ctx, cancel := context.WithCancel(daemonCtx)

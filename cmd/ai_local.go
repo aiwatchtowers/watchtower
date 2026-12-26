@@ -369,5 +369,6 @@ func aiLocalTest(ctx context.Context) aiLocalTestJSON {
 	if err != nil {
 		return aiLocalTestJSON{Text: err.Error(), ContextTokens: tokens}
 	}
+	forgetFailedLoad(cfg)
 	return aiLocalTestJSON{OK: true, Text: "Ready", ContextTokens: tokens}
 }

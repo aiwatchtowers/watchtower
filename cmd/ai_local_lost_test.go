@@ -198,12 +198,54 @@ func TestAILocalStatus_NamesAModelThatDidNotLoad(t *testing.T) {
 	assert.Equal(t, "model_not_loaded", st.State)
 	assert.True(t, strings.HasPrefix(st.Text, "The local model couldn't be loaded · work has been waiting since "), st.Text)
 	assert.Empty(t, st.WaitingText)
+	// Another kind of work met it too, and does not run again.
+	background := aiconsent.WithAdmitted(context.Background(), "phase:briefing")
+	localonly.NoteCall(background, d, t.Logf, "briefing.daily", &localonly.Waiting{Reason: localonly.ModelNotLoaded})
+	// A cloud call says nothing about the local model.
+	localonly.NoteCall(background, d, t.Logf, "ideas.digest_email", nil)
+	assert.Equal(t, "model_not_loaded", aiLocalStatus(t).State)
 
 	localOllama(t, `{"summary":"Quiet","topics":[],"running_summary":{"active_topics":[],"recent_decisions":[],"channel_dynamics":"","open_questions":[]}}`)
 	require.NoError(t, digestCall())
 	st = aiLocalStatus(t)
 	assert.Equal(t, localReady, st.State)
 	assert.Equal(t, "Ready", st.Text)
+	assert.Empty(t, st.WaitingText, "within a cycle")
+	aiLocalNow = func() time.Time { return time.Now().Add(2 * config.DefaultPollInterval) }
+	st = aiLocalStatus(t)
+	assert.Equal(t, "Ready", st.Text)
+	assert.Contains(t, st.WaitingText, "work has been waiting since ", "the briefing still waits")
+}
+
+// What an old model or server did says nothing about the new one, and a passed
+// test shows that the model loads.
+func TestAILocal_AFailedLoadIsForgotten(t *testing.T) {
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"another model":  {[]string{"set", "--model=other"}, localReady},
+		"another server": {[]string{"set", "--server=http://localhost:11434"}, localReady},
+		"another source": {[]string{"set", "--add-source=email"}, "model_not_loaded"},
+		"the same model": {[]string{"set", "--model=qwen"}, "model_not_loaded"},
+		"a passed test":  {[]string{"test"}, localReady},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, _ := aiLocalFixture(t, section(true, "slack"))
+			localOllama(t, "OK")
+			up := func(context.Context, string, string) (ollama.State, error) {
+				return ollama.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}, nil
+			}
+			aiLocalDeps.CheckOnThisMac, aiLocalDeps.CheckLoaded = up, up
+			require.NoError(t, d.MarkLocalWaiting("digest.channel", "", time.Now()))
+			require.NoError(t, d.NoteLocalWait("digest.channel", "", string(localonly.ModelNotLoaded), time.Now()))
+			_, err := runAILocal(t, tc.args...)
+			require.NoError(t, err)
+			st := aiLocalStatus(t)
+			assert.Equal(t, tc.want, st.State)
+			assert.NotEmpty(t, st.WaitingSince, "the work still waits")
+		})
+	}
 }
 
 // Only the last reason counts, and only of work a ticked source covers.

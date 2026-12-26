@@ -93,6 +93,32 @@ func TestLocalState_TheLastReasonOfATag(t *testing.T) {
 	assert.Equal(t, "busy", last().Reason)
 }
 
+func TestLocalState_ForgetReason(t *testing.T) {
+	d := openTestDB(t)
+	for tag, reason := range map[string]string{"digest.channel": "gone", "briefing.daily": "gone", "meeting.recap": "busy", "later": "gone"} {
+		require.NoError(t, d.MarkLocalWaiting(tag, "", localStateNow))
+		at := localStateNow
+		if tag == "later" {
+			at = at.Add(time.Second)
+		}
+		require.NoError(t, d.NoteLocalWait(tag, "", reason, at))
+	}
+	require.NoError(t, d.ForgetLocalReason("gone", localStateNow))
+	got, err := d.LocalWaitingByTag()
+	require.NoError(t, err)
+	reasons := map[string]string{}
+	for tag, w := range got {
+		reasons[tag] = w.Reason
+		assert.Equal(t, localStateNow, w.Since, "it still waits")
+	}
+	assert.Equal(t, map[string]string{"digest.channel": "", "briefing.daily": "", "meeting.recap": "busy", "later": "gone"}, reasons)
+
+	// With nothing to forget it does not write: a handle that cannot would fail.
+	require.NoError(t, d.SetReadOnly())
+	require.Error(t, d.ForgetLocalReason("gone", localStateNow.Add(time.Minute)))
+	require.NoError(t, d.ForgetLocalReason("gone", localStateNow))
+}
+
 func TestLocalState_ThirdFailureSkipsAndFourthChangesNothing(t *testing.T) {
 	d := openTestDB(t)
 	for want := 1; want <= 2; want++ {

@@ -38,6 +38,25 @@ func (db *DB) MarkLocalWaiting(tag, item string, at time.Time) error {
 	return nil
 }
 
+// ForgetLocalReason takes reason off the waiting items of every tag that noted
+// it at until or before; they wait on. With none, the usual case, it takes no
+// write lock.
+func (db *DB) ForgetLocalReason(reason string, until time.Time) error {
+	const noted = ` WHERE kind = 'waiting' AND reason = ? AND reason_at <= ?`
+	at := until.UTC().Format(localReasonTime)
+	var found bool
+	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM ai_local_state`+noted+`)`, reason, at).Scan(&found); err != nil {
+		return fmt.Errorf("looking for work waiting because of %s: %w", reason, err)
+	}
+	if !found {
+		return nil
+	}
+	if _, err := db.Exec(`UPDATE ai_local_state SET reason = ''`+noted, reason, at); err != nil {
+		return fmt.Errorf("forgetting that work waits because of %s: %w", reason, err)
+	}
+	return nil
+}
+
 // LocalWaiting returns the tag's waiting items, the longest waiting first.
 func (db *DB) LocalWaiting(tag string) ([]LocalStateRow, error) {
 	rows, err := db.Query(`SELECT tag, item, at FROM ai_local_state
