@@ -36,6 +36,7 @@ The big AI chat on the iPhone is full of buttons: Copy, Edit, Regenerate, Ask ab
 | The menu closes when the size of the chat changes | own choice: simpler than moving the bubble, and never wrong |
 | The title menu is the system one (`toolbarTitleMenu`) | own choice: it keeps the title, its cutting and its accessibility |
 | Only the reply's text and its error stand in a grey bubble; "Worked", cards, sources and the rest stand on the page as today | own choice: matches the mockup, and a card does not blend into a grey bubble |
+| In question and approval cards only the title opens the menu | own choice: the cards hold text fields, and a press there must still paste |
 | Copy on a failed reply also takes the error's detail | own choice: that text can no longer be selected |
 | No hint about the long press in the app; the guide explains it | own choice: the owner asked for less on this screen, and Messenger's users know the gesture |
 | While a turn runs the menu keeps Copy and Ask about this, and hides the rest | own choice: the same rule as today's row |
@@ -69,8 +70,8 @@ The big AI chat on the iPhone is full of buttons: Copy, Edit, Regenerate, Ask ab
 | Previous version, Next version | both | there is one in that direction, no turn runs |
 
 - These are today's conditions, taken from `ChatRowActions` and `ChatMessageRow.actionsShown`. A message with no item opens no menu.
-- **Where a press works:** anywhere on a message, whichever bubble or part of it: "Worked", an artifact, a question card, an error, its text included. The pressed part is lifted; the menu is always about the whole message.
-- **Approval cards are the exception.** Their text stays selectable and a press on them opens no menu. The other parts of the same reply open it. If a finished reply holds approval cards only, selection is off in them and a press on them does open it, so no reply is without its menu.
+- **Where a press works:** anywhere on a message, whichever part of it: its text, "Worked", an artifact, an error. The pressed part is lifted; the menu is always about the whole message.
+- **In question and approval cards the press works on the card's title only:** the question's text, the approval's header line. The rest of the card keeps its own touches: a press in "Other…" or in an approval's editor places the cursor and offers Paste, an approval's text can be selected, buttons and options work as today. There are no exceptions to this, so a reply made of cards alone still has its menu.
 - Copy takes the reply's readable text, as today, then the text of an error's detail and of a fallback card, if the reply has them.
 - A tap outside, a choice, or VoiceOver's escape gesture closes the menu.
 - Ask about this closes the menu and opens today's passage sheet. The sheet belongs to the screen, not to the menu, so it outlives it.
@@ -94,7 +95,8 @@ The big AI chat on the iPhone is full of buttons: Copy, Edit, Regenerate, Ask ab
 - **The menu's state is a message id and a frame.** `ChatMessageMenuModel` holds nothing else; the id names the message and the pressed piece. The bubble and the items are read from the feed's current messages on each draw.
 - **One host.** A modifier `chatMessageMenuHost()` puts the layer over the feed and composer; the shared conversation view and `TuneChatPane` use it. If a style asks for the menu and there is no host, the row shows its buttons as before, so actions are never lost.
 - **While the menu is up** the feed is disabled and link opening does nothing, so the finger that opened the menu cannot also press something under it.
-- **Long press and selection.** `.textSelection` takes the same gesture. An environment value, `chatTextSelectable` (default true), turns it off in the phone feed's messages: own text, reply text, code, the error's detail and the fallback card. Approval cards read it as true, except in a reply that holds nothing else. Outside the feed (the Inbox approval card, sheets, the artifact viewer) and on the Mac nothing changes.
+- **The press in a card.** A modifier, `chatPressTarget()`, marks the title in the shared question and approval cards. It takes the row's press action from the environment; with none (the Mac, the Inbox, the sheets) it returns the title as it is. The row puts its own gesture on every other piece and never on a card, so no gesture lies over a field.
+- **Long press and selection.** `.textSelection` takes the same gesture. An environment value, `chatTextSelectable` (default true), turns it off in the phone feed's messages: own text, reply text, code, the error's detail and the fallback card. Approval cards read it as true. Outside the feed (the Inbox approval card, sheets, the artifact viewer) and on the Mac nothing changes.
 - **Routing.** `ChatRoutingAccessory` stays mounted on the phone and draws only the lines; its refresh hooks (chat changed, turn ended, app active) keep running. A new `ChatTitleMenu` draws the choices from the same `ChatRoutingModel` and the same `projectID` binding. It checks a pick against the current list before it passes it on, because `ChatRoutingModel.pick` takes any id.
 - UIKit stays under `Platform/iOS/`.
 
@@ -145,7 +147,7 @@ No guard is weakened. Verdicts come from reading the tests; none has been run ye
 | CHAT-06, a fallback for every part | Green: the part registry does not change |
 | `ChatBranchSwitcherTests` | Green: `actionsShown` and `target` stay |
 | `ChatRoutingModelTests`, `ChatRoutingPresentationTests` | Green: the "only when something is off" rule is the phone view's, not the presentation's |
-| Desktop `ChatRoutingAccessoryViewTests`, `ChatUIMacRowTests` | Green only if the Mac's view tree does not change; run in #3689 to #3691 |
+| Desktop `ChatRoutingAccessoryViewTests`, `ChatUIMacRowTests` | Green only if the Mac's view tree does not change; run in #3689 to #3691, with the Desktop tests of the question and approval cards, whose titles get the modifier |
 | `WatchmanQuoteTests`, `TuneChatClientBranchTests`, `TuneChatPaneRoutingTests`, `ChatRoutingPhoneTests` | Green: they read the models |
 | `ChatReadingPlacePhoneTests` (finds the button by "Send") | Green while the label stays |
 | Scroll and hosted feed tests (`BottomAnchoredScrollPhoneTests`, `BottomUpScrollBarEdgeTests`, `ChatFeedBlankProbeTests`, `ChatFeedScrollCostTests`) | Expected green. Row heights change on the phone, so a test with a fixed offset may need a new number; its assertion stays |
@@ -168,13 +170,13 @@ No guard is weakened. Verdicts come from reading the tests; none has been run ye
 | T20 | The round button's labels, ids and on/off states equal today's | #3691 |
 | T21 | The routing line: same provider gives none; fallback, missing capability, failed status, failed Use preferred, "needs Claude" and "no claude.ai tools" each give theirs | #3691 |
 | T23 | `ChatReplyPieces.split`: text, text–card–text, an error, cards only, an unknown kind; identities hold when a settled approval folds into the steps | #3690 |
-| T24 | Which pieces open the menu, and where text is selectable: every kind, an approval beside text, approvals only; Copy of a failed reply and of a fallback card | #3689 |
+| T24 | Which pieces open the menu, and where text is selectable: every kind; in a question and an approval card the title only, never a field, an option or a button; a reply of cards alone has its menu; Copy of a failed reply and of a fallback card | #3689 |
 | T25 | The demo's chat list has routing: the title menu offers its providers and models, a pick reaches the next turn, a healthy status gives no line | #3692 |
 | T22 | The Mac's row and accessory are unchanged (the existing Desktop tests) | #3689 to #3691 |
 
 Tests use fakes and never wait on real time.
 
-**Not covered by a test in the repository:** the long press itself. The phone project has no UI test target, and adding one for this is not worth it. In #3692 the prototype's UI tests run once against the real app in its demo mode, on iOS 26.4 and 27.2: a press on own text, a link, code, an error's detail, a question card, "Worked", an approval button, an approval card's text (no menu) and a tall reply; a tap on a link; a drag that starts on a bubble. The result goes into the target's comment.
+**Not covered by a test in the repository:** the long press itself. The phone project has no UI test target, and adding one for this is not worth it. In #3692 the prototype's UI tests run once against the real app in its demo mode, on iOS 26.4 and 27.2: a press on own text, a link, code, an error's detail, a question's text, "Worked", an approval's header; a press in "Other…" (Paste is offered, no menu), on an approval button and on an approval's text (no menu) and a tall reply; a tap on a link; a drag that starts on a bubble. The result goes into the target's comment.
 
 **Not proven by the prototype, checked in the tasks:** VoiceOver, dark mode, the largest text size, landscape and the keyboard (#3689, #3690), and `toolbarTitleMenu` set from inside the Watchman pane (#3691; if it does not reach the title, `WatchmanChatView` sets it).
 
