@@ -136,6 +136,15 @@ func TestAILocalStatus_OtherReasonsWaitWhileSendingIsAllowed(t *testing.T) {
 			aiLocalDeps.CheckLoaded = func(context.Context, string, string) (ollama.State, error) { return state, err }
 		}
 	}
+	const lockTrouble = "Watchtower can't open the local model's lock file"
+	badLock := func(server func(*testing.T)) func(*testing.T) {
+		return func(t *testing.T) {
+			server(t)
+			root, err := config.DataRoot()
+			require.NoError(t, err)
+			require.NoError(t, os.Mkdir(filepath.Join(root, "ai-local.lock"), 0o700))
+		}
+	}
 	for name, tc := range map[string]struct {
 		prepare func(*testing.T)
 		text    string
@@ -151,6 +160,8 @@ func TestAILocalStatus_OtherReasonsWaitWhileSendingIsAllowed(t *testing.T) {
 		"on battery": {func(*testing.T) {
 			aiLocalDeps.OnBattery = func() (bool, error) { return true, nil }
 		}, "Waiting for power"},
+		"lock file, model missing":  {badLock(func(t *testing.T) { pullOllama(t, "", "") }), lockTrouble},
+		"lock file, server stopped": {badLock(func(t *testing.T) { t.Setenv("WATCHTOWER_AI_OLLAMA_URL", "http://127.0.0.1:1") }), lockTrouble},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d, _ := aiLocalFixture(t, sendingSection("slack"))
