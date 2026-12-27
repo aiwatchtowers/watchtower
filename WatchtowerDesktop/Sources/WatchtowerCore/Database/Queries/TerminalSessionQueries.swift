@@ -515,7 +515,7 @@ package enum TerminalSessionQueries {
     }
 
     /// "Start fresh" on the row of an agent that mints its own session id
-    /// (`AgentSessionCaps.appSessionID` false: Codex, Antigravity): NULLs the
+    /// (`AgentSessionCaps.appSessionID` false): NULLs the
     /// stored session id and transcript path, so the next launch starts a new
     /// session whose first hook reports the new id, and clears the old
     /// conversation's columns, run mark included, as `replaceAgentSessionID`
@@ -536,6 +536,26 @@ package enum TerminalSessionQueries {
         if db.changesCount == 0, try fetch(db, id: id) == nil {
             throw TerminalSessionQueryError.notFound(id)
         }
+    }
+
+    /// `resetAgentSession` for a relaunch that found nothing to resume: only
+    /// while the row still holds the conversation it looked for (`checked`)
+    /// and nobody launched the row since (`launch_gen` still `launchGen`, the
+    /// one its own `touch` returned; nil matches no row). Go's
+    /// `ClearSessionConversation`. False: another launch or its hook owns the
+    /// row now, and nothing changed. Throws `notFound` when the row is gone.
+    package static func forgetConversation(_ db: Database, id: Int64, checked: String?, launchGen: Int64?) throws -> Bool {
+        try db.execute(
+            sql: """
+                UPDATE terminal_sessions SET agent_session_id = NULL, agent_transcript_path = NULL,
+                \(try conversationResetColumns(db))
+                WHERE id = ? AND kind IN \(AgentKind.sqlOwnSessionIDKinds) AND agent_session_id IS ? AND launch_gen = ?
+                """,
+            arguments: [id, checked, launchGen]
+        )
+        if db.changesCount > 0 { return true }
+        if try fetch(db, id: id) == nil { throw TerminalSessionQueryError.notFound(id) }
+        return false
     }
 
     /// The row's raw `agent_turns` (its run mark, among the turn counts);

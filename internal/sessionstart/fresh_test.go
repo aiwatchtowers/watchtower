@@ -18,16 +18,17 @@ import (
 	"watchtower/internal/devpack"
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/agy"
+	"watchtower/internal/sessionhost"
 )
 
 const (
 	agyConversation = "00000000-0000-4000-8000-0000000000a1"
-	agyFreshNoID    = "This Antigravity session started fresh: it has no saved conversation yet. Your next message begins a new conversation."
+	agyFreshNoID    = "This Antigravity session started fresh: it has no saved conversation. Your next message begins a new conversation."
 	agyFreshGone    = "This Antigravity session started fresh: its saved conversation is gone. Your next message begins a new conversation."
 )
 
 // agyPort is a Port whose agy is the test's stub, over a temporary HOME.
-func (w *world) agyPort() *Port {
+func (w *world) agyPort(opts ...func(*Deps)) *Port {
 	w.t.Helper()
 	w.t.Setenv("HOME", w.t.TempDir())
 	bin := filepath.Join(w.stub, "bin", "agy")
@@ -40,6 +41,9 @@ func (w *world) agyPort() *Port {
 			return devpack.LaunchArgs{}, errors.New("asked for " + string(agent))
 		}
 		return devpack.LaunchArgs{Binary: bin, Args: []string{"--mode", "accept-edits"}, SessionFlag: "-r", PromptFlag: "-i"}, nil
+	}
+	for _, opt := range opts {
+		opt(&d)
 	}
 	p := NewPort(d, nil)
 	w.t.Cleanup(func() { _ = p.Close() })
@@ -142,22 +146,130 @@ func TestAgyResumeKeepsAConversationThatIsThere(t *testing.T) {
 	}
 }
 
-// The Desktop's Start fresh or a hook stored another conversation after this
-// reopen's touch: that one is not taken off the row.
-func TestAgyResumeFreshLeavesALaterConversation(t *testing.T) {
+// A launch that the host refused, or that ended at once without its agent,
+// leaves no sentence on the row (the Desktop's
+// testAgyRelaunchThatDoesNotStartLeavesNoSentence). The lost conversation's id
+// is off the row by then, and the next try still says what is true.
+func TestAgyLaunchThatDoesNotStartLeavesNoSentence(t *testing.T) {
+	for name, shell := range map[string]func(w *world) string{
+		"refused": func(w *world) string { return filepath.Join(w.stub, "no-such-shell") },
+		"agent not found": func(w *world) string {
+			path := filepath.Join(w.stub, "exit127")
+			writeScript(w.t, path, "exit 127\n")
+			return path
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for state, c := range map[string]struct{ id, transcript string }{
+				"no id": {}, "transcript gone": {agyConversation, "/nowhere/at/all"},
+			} {
+				t.Run(state, func(t *testing.T) {
+					w := newWorld(t)
+					row := w.agyRow(c.id, c.transcript)
+					failing := w.agyPort(func(d *Deps) {
+						d.Shell = shell(w)
+						d.LaunchWatch = time.Hour // ends with the run
+					})
+					require.Error(t, failing.Resume(context.Background(), row))
+					assert.Equal(t, "Placed.", w.startNotice(row))
+					id, _ := w.conversation(row)
+					assert.Empty(t, id)
+
+					require.NoError(t, w.agyPort().Resume(context.Background(), row))
+					w.launched(row)
+					assert.Equal(t, "Placed. "+agyFreshNoID, w.startNotice(row))
+				})
+			}
+		})
+	}
+}
+
+// A launch that did not start does not take back an earlier one's sentence
+// either; the start that resumes does.
+func TestAgyResumeThatDoesNotStartKeepsTheSentence(t *testing.T) {
 	w := newWorld(t)
-	row := w.agyRow(agyConversation, "")
-	var gen int64
-	require.NoError(t, w.db.QueryRow(`SELECT launch_gen FROM terminal_sessions WHERE id = ?`, row).Scan(&gen))
+	row := w.agyRow(agyConversation, agyTranscript(t))
+	_, err := w.db.Exec(`UPDATE terminal_sessions SET start_notice = ? WHERE id = ?`, "Placed. "+agyFreshGone, row)
+	require.NoError(t, err)
+	failing := w.agyPort(func(d *Deps) { d.Shell = filepath.Join(w.stub, "no-such-shell") })
+	require.Error(t, failing.Resume(context.Background(), row))
+	assert.Equal(t, "Placed. "+agyFreshGone, w.startNotice(row))
+	require.NoError(t, w.agyPort().Resume(context.Background(), row))
+	w.launched(row)
+	assert.Equal(t, "Placed.", w.startNotice(row))
+}
+
+// Another launch that won the row meanwhile (the host refuses this one's run)
+// is the one that speaks.
+func TestAgyResumeBesideAnotherLaunchLeavesNoSentence(t *testing.T) {
+	w := newWorld(t)
+	p := w.agyPort()
+	row := w.agyRow("", "")
+	beforeReopenLaunch = func(id int64) {
+		_, err := w.client().Launch(context.Background(), sessionhost.LaunchReq{
+			Row: id, Run: "desktop-run", Executable: "/bin/sh", Args: []string{"-c", "exec cat"},
+			Cwd: w.folder, Cols: 80, Rows: 24, Scope: sessionhost.Scope(w.dbPath),
+		})
+		assert.NoError(t, err)
+	}
+	t.Cleanup(func() { beforeReopenLaunch = nil })
+	require.NoError(t, p.Resume(context.Background(), row))
+	assert.Equal(t, "Placed.", w.startNotice(row))
+}
+
+// The Desktop's Start fresh, another launch or a hook changed the row after
+// this reopen's touch: its conversation is not taken off the row, nothing is
+// said to be gone, and this launch resumes the one that is there.
+func TestAgyResumeFreshLeavesALaterConversation(t *testing.T) {
 	const later = "00000000-0000-4000-8000-0000000000a2"
-	_, err := w.db.Exec(`UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?`, later, row)
+	for name, c := range map[string]struct{ set, want string }{
+		"a hook stored another":   {`agent_session_id = '` + later + `'`, later},
+		"another launch, its own": {`agent_session_id = '` + later + `', launch_gen = launch_gen + 1`, later},
+		"launched again":          {`launch_gen = launch_gen + 1`, agyConversation},
+		"started fresh":           {`agent_session_id = NULL, launch_gen = launch_gen + 1`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			row := w.agyRow(agyConversation, "")
+			read := db.SessionLaunch{Gen: w.launchGen(row), Conversation: agyConversation}
+			_, err := w.db.Exec(`UPDATE terminal_sessions SET `+c.set+` WHERE id = ?`, row)
+			require.NoError(t, err)
+			d := w.deps()
+			got, err := d.conversationToResume(context.Background(), row, agentkind.Kind(agy.ID), read, "")
+			require.NoError(t, err)
+			assert.Equal(t, c.want, got.conversation)
+			d.sayHowItStarted(context.Background(), row, read.Gen, got)
+			id, _ := w.conversation(row)
+			assert.Equal(t, c.want, id)
+			assert.Equal(t, "Placed.", w.startNotice(row))
+
+			d.wake = &WakeGuard{} // a wake runs the conversation it was admitted for, or none
+			_, err = d.conversationToResume(context.Background(), row, agentkind.Kind(agy.ID), read, "")
+			assert.ErrorIs(t, err, ErrWakeReplaced)
+		})
+	}
+}
+
+// A row launched again since this launch started keeps what that one says.
+func TestAgyStartedFreshIsNotSaidOverALaterLaunch(t *testing.T) {
+	w := newWorld(t)
+	row := w.agyRow("", "")
+	gen := w.launchGen(row)
+	d := w.deps()
+	got, err := d.conversationToResume(context.Background(), row, agentkind.Kind(agy.ID), db.SessionLaunch{Gen: gen}, "")
 	require.NoError(t, err)
-	got, err := w.deps().conversationToResume(context.Background(), row, agentkind.Kind(agy.ID),
-		db.SessionLaunch{Gen: gen, Conversation: agyConversation}, "")
+	_, err = w.db.Exec(`UPDATE terminal_sessions SET launch_gen = launch_gen + 1 WHERE id = ?`, row)
 	require.NoError(t, err)
-	assert.Empty(t, got)
-	id, _ := w.conversation(row)
-	assert.Equal(t, later, id)
+	d.sayHowItStarted(context.Background(), row, gen, got)
+	assert.Equal(t, "Placed.", w.startNotice(row))
+	d.sayHowItStarted(context.Background(), row, gen+1, got)
+	assert.Equal(t, "Placed. "+agyFreshNoID, w.startNotice(row))
+}
+
+func (w *world) launchGen(row int64) (gen int64) {
+	w.t.Helper()
+	require.NoError(w.t, w.db.QueryRow(`SELECT launch_gen FROM terminal_sessions WHERE id = ?`, row).Scan(&gen))
+	return gen
 }
 
 // Every other agent resumes by its id alone: its row's transcript path is no
@@ -171,7 +283,7 @@ func TestResumeOfOtherAgentsDoesNotLookAtTheStoredPath(t *testing.T) {
 		got, err := w.deps().conversationToResume(context.Background(), 0, agentkind.Kind(h.ID()),
 			db.SessionLaunch{Conversation: agyConversation}, "/nowhere/at/all")
 		require.NoError(t, err, h.ID())
-		assert.Equal(t, agyConversation, got, h.ID())
+		assert.Equal(t, resumeDecision{conversation: agyConversation}, got, h.ID())
 	}
 }
 

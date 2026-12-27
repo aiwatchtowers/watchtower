@@ -1866,6 +1866,7 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 	}
 	var stored, transcript string
 	var gen int64
+	var decided resumeDecision
 	touch, args := `UPDATE terminal_sessions SET last_active_at = strftime('%Y-%m-%dT%H:%M:%SZ','now'),
 		launch_gen = launch_gen + 1
 		WHERE id = ?`, []any{r.id}
@@ -1877,9 +1878,11 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 		args...).Scan(&stored, &transcript, &gen)
 	switch {
 	case err == nil:
-		if r.agentSessionID, err = d.conversationToResume(ctx, r.id, agent, db.SessionLaunch{Gen: gen, Conversation: stored}, transcript); err != nil {
+		decided, err = d.conversationToResume(ctx, r.id, agent, db.SessionLaunch{Gen: gen, Conversation: stored}, transcript)
+		if err != nil {
 			return handlers.StartResult{}, err
 		}
+		r.agentSessionID = decided.conversation
 	case bindWake && errors.Is(err, sql.ErrNoRows):
 		return handlers.StartResult{}, ErrWakeReplaced
 	case !errors.Is(err, sql.ErrNoRows): // a row gone meanwhile launches as read, as before
@@ -1944,6 +1947,7 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 		hostErr = err
 		return handlers.StartResult{SessionID: r.id, State: StateFailed}, err
 	}
+	d.sayHowItStarted(ctx, r.id, gen, decided)
 	return handlers.StartResult{SessionID: r.id, State: StateRunning}, nil
 }
 

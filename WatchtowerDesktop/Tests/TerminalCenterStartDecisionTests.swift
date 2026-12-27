@@ -760,4 +760,107 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         XCTAssertEqual(said, "")
         XCTAssertNil(vm.startNotice[p])
     }
+
+    /// The conversation a relaunch by the hub gives the row while this open
+    /// is still deciding.
+    private let laterID = "0199d1c2-7a3b-7c4d-8e5f-0a1b2c3d4e60"
+
+    /// Another launch of the row (the hub's): the generation bumps, and its
+    /// first hook stores the conversation and says why it started.
+    nonisolated private static func relaunchElsewhere(_ pool: DatabasePool, _ id: Int64, conversation: String?, notice: String) {
+        XCTAssertNoThrow(try pool.write { db in
+            try db.execute(
+                sql: """
+                    UPDATE terminal_sessions SET launch_gen = launch_gen + 1, agent_session_id = ?,
+                    agent_transcript_path = '/Users/example/later.jsonl', start_notice = ? WHERE id = ?
+                    """,
+                arguments: [conversation, notice, id]
+            )
+        })
+    }
+
+    /// The hub relaunches the row while the login shell answers: its
+    /// conversation stays and is the one resumed.
+    func testCodexRelaunchElsewhereKeepsItsConversation() async throws {
+        let row = try await codexRow(try await workbench(), id: storedID, transcript: "/Users/example/gone.jsonl")
+        let vm = makeVM()
+        vm.resolveAgentHome = { [pool, laterID] _ in
+            if let pool { Self.relaunchElsewhere(pool, row.id, conversation: laterID, notice: "") }
+            return URL(fileURLWithPath: "/Users/example/.codex")
+        }
+
+        await vm.open(row)
+
+        let after = try await stored(row.id)
+        XCTAssertEqual(after?.agentSessionID, laterID)
+        XCTAssertEqual(after?.transcriptPath, "/Users/example/later.jsonl")
+        XCTAssertTrue(lastScript.hasSuffix(" resume '\(laterID)'"), lastScript)
+    }
+
+    /// The same for an agent known by its stored path: the later conversation
+    /// is resumed, and the other launch's sentence stays, with none of ours.
+    func testAgyRelaunchElsewhereKeepsItsConversation() async throws {
+        let p = try await workbench()
+        let row = try await agyRow(p, id: storedID, transcript: folder.appendingPathComponent("gone.jsonl").path)
+        let vm = agyVM()
+        let theirs = HookNotice.startedFresh(.noConversation, agent: AgentKind.agy.displayName)
+        relaunchesDuringTheHostCheck(row.id, conversation: laterID, notice: theirs)
+
+        await vm.open(row)
+
+        let (after, said) = (try await stored(row.id), try await notice(row.id))
+        XCTAssertEqual(after?.agentSessionID, laterID)
+        XCTAssertEqual(after?.transcriptPath, "/Users/example/later.jsonl")
+        XCTAssertTrue(lastScript.hasSuffix(" '-r' '\(laterID)'"), lastScript)
+        XCTAssertEqual(said, theirs)
+        XCTAssertNil(vm.startNotice[p])
+    }
+
+    /// The other launch has no conversation yet: nothing to resume, and no
+    /// sentence of ours over what it wrote.
+    func testAgyRelaunchElsewhereWithoutAConversationSaysNothing() async throws {
+        let p = try await workbench()
+        let row = try await agyRow(p, id: storedID, transcript: folder.appendingPathComponent("gone.jsonl").path)
+        let vm = agyVM()
+        relaunchesDuringTheHostCheck(row.id, conversation: nil, notice: "Placed.")
+
+        await vm.open(row)
+
+        let said = try await notice(row.id)
+        XCTAssertTrue(lastScript.hasSuffix(" '/opt/example/agy'"), lastScript)
+        XCTAssertEqual(said, "Placed.")
+        XCTAssertNil(vm.startNotice[p])
+    }
+
+    /// The id went before a launch that was refused: the next open still says
+    /// something true, that there is no saved conversation.
+    func testAgyRetryAfterARefusedLaunchSaysWhy() async throws {
+        let p = try await workbench()
+        let row = try await agyRow(p, id: storedID, transcript: folder.appendingPathComponent("gone.jsonl").path)
+        let vm = agyVM()
+        let works = argsResult
+        argsResult = .failure(WorkbenchCLIError.refused("no"))
+        await vm.open(row)
+        let refused = try await notice(row.id)
+        XCTAssertEqual(refused, "")
+
+        argsResult = works
+        let current = try await stored(row.id)
+        await vm.open(try XCTUnwrap(current))
+
+        let said = try await notice(row.id)
+        XCTAssertEqual(said, HookNotice.startedFresh(.noConversation, agent: AgentKind.agy.displayName))
+    }
+
+    /// The launch asks the earlier session hosts for the row before it looks
+    /// at the conversation: the other launch happens there, once.
+    private func relaunchesDuringTheHostCheck(_ id: Int64, conversation: String?, notice: String) {
+        center.legacySessionHosts = [SessionHostClient(socketPath: "/tmp/wt-none.sock") { nil }]
+        var done = false
+        center.legacyHostListens = { [pool] _ in
+            if !done, let pool { Self.relaunchElsewhere(pool, id, conversation: conversation, notice: notice) }
+            done = true
+            return false
+        }
+    }
 }

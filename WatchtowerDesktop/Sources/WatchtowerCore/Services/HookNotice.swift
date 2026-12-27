@@ -28,7 +28,7 @@ package enum HookNotice {
     /// Why a relaunch started fresh. Go's `freshNoConversation` and
     /// `freshConversationGone` (internal/sessionstart/session_args.go).
     package enum FreshReason: String {
-        case noConversation = "it has no saved conversation yet"
+        case noConversation = "it has no saved conversation"
         case conversationGone = "its saved conversation is gone"
     }
 

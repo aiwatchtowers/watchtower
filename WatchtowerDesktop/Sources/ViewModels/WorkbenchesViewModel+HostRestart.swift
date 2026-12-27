@@ -112,9 +112,9 @@ extension WorkbenchesViewModel {
     /// whose id the app chooses, `TerminalCenter.hasConversation` (its
     /// transcript, or its valid stored id when it has no transcript to look
     /// up), else the agent's own (Codex's rollout at its stored path, else in
-    /// the login shell's home; Antigravity's transcript at its stored path
-    /// alone). A check that could not look is a failure with
-    /// its reason, never "no conversation". A shell has nothing to resume and
+    /// the login shell's home; a transcript at its stored path alone where
+    /// that is all there is, `looksUpStoredPathAlone`). A check that could
+    /// not look is a failure with its reason, never "no conversation". A shell has nothing to resume and
     /// just opens; a kind this build does not know runs nothing (A7b).
     private func hasConversationToResume(
         _ row: TerminalSession, center: TerminalCenter

@@ -6,7 +6,7 @@
     "doubt": "Watchtower could not check for an earlier Copilot conversation of this session: the folder /opt/acme is not there. A new conversation starts.",
     "path": "Watchtower could not check for an earlier Copilot conversation of this session: the Copilot folder /Volumes/My disk. v1.2/earlier conversation of this session: a/.copilot is not there. A new conversation starts.",
     "fresh": "This Copilot session started fresh: its saved conversation is gone. Your next message begins a new conversation.",
-    "noid": "This Copilot session started fresh: it has no saved conversation yet. Your next message begins a new conversation.",
+    "noid": "This Copilot session started fresh: it has no saved conversation. Your next message begins a new conversation.",
     "setup": "The worktree setup command did not run — run it in the terminal: "
   },
   "cases": [

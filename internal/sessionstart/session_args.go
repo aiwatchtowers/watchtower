@@ -100,9 +100,10 @@ const (
 	freshNoticeTail = ". Your next message begins a new conversation."
 )
 
-// Why a session started fresh. Swift: HookNotice.
+// Why a session started fresh. Swift: HookNotice. The first is also the next
+// try's, when the launch that gave a lost conversation up did not start.
 const (
-	freshNoConversation   = "it has no saved conversation yet"
+	freshNoConversation   = "it has no saved conversation"
 	freshConversationGone = "its saved conversation is gone"
 )
 

@@ -814,7 +814,7 @@ extension WorkbenchesViewModel {
             return session
         }
         if let ticket { clearSwitchError(projectID: session.projectID, ticket: ticket) }
-        let opened: TerminalSession?
+        let opened: (row: TerminalSession, launchGen: Int64?)?
         // The phone may have marked the row after the Resume's first read: a
         // mark that is none of this Desktop's own cleanup's refuses the open
         // here (a row in the Undo window has none of its own).
@@ -830,8 +830,8 @@ extension WorkbenchesViewModel {
                     throw TerminalSessionQueryError.notFound(session.id)
                 }
                 if !owned, try TerminalSessionQueries.deleteRequestMark(db, id: session.id).mark != nil { return nil }
-                try TerminalSessionQueries.touch(db, id: session.id, launch: !focusOnly)
-                return try TerminalSessionQueries.fetch(db, id: session.id) ?? current
+                let launchGen = try TerminalSessionQueries.touch(db, id: session.id, launch: !focusOnly)
+                return (try TerminalSessionQueries.fetch(db, id: session.id) ?? current, launchGen)
             }
         } catch TerminalSessionQueryError.notFound {
             // Deleted elsewhere after the checks above (a phone's close
@@ -844,9 +844,9 @@ extension WorkbenchesViewModel {
                 await failed(session, "Could not open the session", error, ticket: ticket, background: ticket == nil)
             )
         }
-        guard let row = opened else { throw TargetStartError.closingElsewhere }
+        guard let (row, launchGen) = opened else { throw TargetStartError.closingElsewhere }
         resumeFailed.remove(row.id)
-        let refusal = await activate(row, fresh: false, prompt: nil, placement: placement, ticket: ticket)
+        let refusal = await activate(row, fresh: false, prompt: nil, placement: placement, ticket: ticket, launchGen: launchGen)
         if checkLaunch {
             // The row may still read as it was before: nothing launched.
             if let refusal { throw TargetStartError.failed(refusal) }
@@ -856,8 +856,8 @@ extension WorkbenchesViewModel {
     }
 
     /// "Start fresh" after a failed resume: a new agent session under the
-    /// same row and title — a new Claude session id, or for Codex or Antigravity no
-    /// id at all (they mint one; `resetAgentSession`). A shell has no agent
+    /// same row and title — a new Claude session id, or no id at all for an
+    /// agent that mints its own (`resetAgentSession`). A shell has no agent
     /// session: it just opens.
     func startFresh(_ session: TerminalSession, placement: Placement = .show) async {
         guard !cleaningUpSessions.contains(session.id), !preparingSessions.contains(session.id) else { return }
@@ -1716,12 +1716,20 @@ extension WorkbenchesViewModel {
     /// and on screen. A background start (`ticket` nil, `.background`) is
     /// never the latest switch: it only starts its session and refreshes the
     /// list. `setup`: the worktree setup command, for a placed row's first
-    /// launch only. Returns why nothing was launched when the session host
-    /// could not say whether the row still runs (#1086) or the agent's saved
-    /// session could not be checked or reset (`rowToLaunch`), else nil.
+    /// launch only. `launchGen`: the generation a relaunch's own `touch` gave
+    /// the row (`rowToLaunch`); a fresh start needs none. Returns why nothing
+    /// was launched when the session host could not say whether the
+    /// row still runs (#1086) or the agent's saved session could not be
+    /// checked or reset (`rowToLaunch`), else nil.
     @discardableResult
     private func activate(
-        _ row: TerminalSession, fresh: Bool, prompt: String?, placement: Placement, ticket: Int?, setup: String? = nil
+        _ row: TerminalSession,
+        fresh: Bool,
+        prompt: String?,
+        placement: Placement,
+        ticket: Int?,
+        setup: String? = nil,
+        launchGen: Int64? = nil
     ) async -> String? {
         // A row the host still runs is adopted at launch, never relaunched
         // beside it; a launch also waits for the host to take it.
@@ -1734,7 +1742,9 @@ extension WorkbenchesViewModel {
         var notPrepared: String?
         let restorable = (!launches || refusedAsUnsupported(row)) ? false : (fresh ? true : await restoreWorktree(row))
         if restorable, let center = terminalCenter,
-           let plan = await rowToLaunch(row, fresh: fresh, center: center, ticket: ticket, refusal: &notPrepared) {
+           let plan = await rowToLaunch(
+               row, fresh: fresh, launchGen: launchGen, center: center, ticket: ticket, refusal: &notPrepared
+           ) {
             let row = plan.row
             await ensureInstallBeforeLaunch(row)
             let mode = await center.launch(
@@ -1755,7 +1765,7 @@ extension WorkbenchesViewModel {
                 resumeStarts[row.id] = nil
             }
             let notice = [center.launchNotice[row.id], mode == nil ? nil : plan.startedFresh].compactMap { $0 }.joined(separator: " ")
-            if mode != nil, let agent = row.kind.agent, agent.session.looksUpStoredPathAlone {
+            if mode != nil, !plan.ownedElsewhere, let agent = row.kind.agent, agent.session.looksUpStoredPathAlone {
                 // nil takes the sentence of the row's launch before this one away.
                 let said = HookNotice.sentences(in: notice, agent: agent.displayName).joined(separator: " ")
                 await center.recordHookNotice?(row.id, agent, said.isEmpty ? nil : said)
@@ -1946,20 +1956,22 @@ extension WorkbenchesViewModel {
     }
 
     /// The row `activate` launches and, for the row of an agent that mints
-    /// its own session id (`AgentSessionCaps.appSessionID` false: Codex,
-    /// Antigravity),
-    /// whether it resumes (decided here once; the center does not look for
-    /// the transcript again). Such a relaunch whose stored id has no
+    /// its own session id (`AgentSessionCaps.appSessionID` false), whether it
+    /// resumes (decided here once; the center does not look for the
+    /// transcript again). Such a relaunch whose stored id has no
     /// transcript forgets the id and transcript path BEFORE the launch (spec
     /// 2026-10-12 §5, §7), so the new session's SessionStart stores its own
-    /// id. nil — nothing launches, the failure reported — when the agent's
-    /// transcript folder could not be listed (the id stays) or the reset did
+    /// id. It forgets only the conversation it looked for, in the launch it
+    /// belongs to (`launchGen`): when another launch (the hub's) or its hook
+    /// took the row during the awaits before this, the row is read again and
+    /// its conversation resumed. nil — nothing launches, the failure reported —
+    /// when the agent's transcript folder could not be listed (the id stays) or the reset did
     /// not go in; `refusal` is the line reported. An agent whose stored path
     /// is all there is to look at (`looksUpStoredPathAlone`) needs no home,
     /// and `startedFresh` says why its relaunch resumes nothing (Go's
     /// `conversationToResume`).
     private func rowToLaunch(
-        _ row: TerminalSession, fresh: Bool, center: TerminalCenter, ticket: Int?, refusal: inout String?
+        _ row: TerminalSession, fresh: Bool, launchGen: Int64?, center: TerminalCenter, ticket: Int?, refusal: inout String?
     ) async -> LaunchPlan? {
         guard let agent = row.kind.agent, !agent.session.caps.appSessionID else { return LaunchPlan(row: row, resume: nil) }
         let storedPathAlone = agent.session.looksUpStoredPathAlone
@@ -1984,14 +1996,21 @@ extension WorkbenchesViewModel {
             refusal = await failed(row, "Could not check \(agent.displayName)'s saved sessions", error, ticket: ticket, background: ticket == nil)
             return nil
         }
-        NSLog("WorkbenchesViewModel: %@ session %lld starts anew: no transcript for id %@ (stored path %@) under %@",
-              agent.displayName, row.id, row.agentSessionID ?? "none", row.transcriptPath ?? "none", agentHome?.path ?? "no home")
         do {
-            let reset = try await dbPool.write { db in
-                try TerminalSessionQueries.resetAgentSession(db, id: row.id)
-                return try TerminalSessionQueries.fetch(db, id: row.id) ?? row
+            let (forgotten, current) = try await dbPool.write { db in
+                let forgotten = try TerminalSessionQueries.forgetConversation(
+                    db, id: row.id, checked: row.agentSessionID, launchGen: launchGen
+                )
+                return (forgotten, try TerminalSessionQueries.fetch(db, id: row.id) ?? row)
             }
-            return LaunchPlan(row: reset, resume: false, startedFresh: startedFresh)
+            guard forgotten else {
+                NSLog("WorkbenchesViewModel: %@ session %lld was launched elsewhere meanwhile: its conversation %@ stays",
+                      agent.displayName, row.id, current.agentSessionID ?? "none")
+                return LaunchPlan(row: current, resume: current.agentSessionID != nil, ownedElsewhere: true)
+            }
+            NSLog("WorkbenchesViewModel: %@ session %lld starts anew: no transcript for id %@ (stored path %@) under %@",
+                  agent.displayName, row.id, row.agentSessionID ?? "none", row.transcriptPath ?? "none", agentHome?.path ?? "no home")
+            return LaunchPlan(row: current, resume: false, startedFresh: startedFresh)
         } catch {
             refusal = await failed(row, "Could not reset the \(agent.displayName) session", error, ticket: ticket, background: ticket == nil)
             return nil
@@ -2069,23 +2088,6 @@ extension WorkbenchesViewModel {
 
     func setSessionError(_ message: String?, projectID: Int64?) {
         sessionActionErrors[projectID] = message
-    }
-}
-
-/// What `rowToLaunch` decided: the row to launch, whether it resumes (nil: the
-/// center decides), and the start notice's sentence of a relaunch that resumes
-/// nothing.
-private struct LaunchPlan {
-    let row: TerminalSession
-    let resume: Bool? // swiftlint:disable:this discouraged_optional_boolean
-    var startedFresh: String?
-}
-
-/// The login shell did not answer, so its CODEX_HOME is unknown.
-private struct CodexHomeUnresolved: LocalizedError {
-    var errorDescription: String? {
-        "your login shell did not answer (it timed out or failed), so Codex's CODEX_HOME is unknown and "
-            + "the saved session was kept; try again, or use Start fresh"
     }
 }
 

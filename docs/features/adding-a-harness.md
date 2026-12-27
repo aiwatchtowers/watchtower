@@ -328,8 +328,10 @@ change beyond its capability row.
    its own id and whose transcript path comes from a hook: the row's stored
    path is all there is to look at, on both sides. With no path, or nothing
    at it, a relaunch or a wake forgets the id and starts fresh with the third
-   sentence above (`conversationToResume`, `rowToLaunch`); a path that could
-   not be looked at counts as there. With no id the launch leaves the session
+   sentence above (`conversationToResume`, `rowToLaunch`), said only once the
+   run is up; when another launch or a hook changed the row meanwhile, nothing
+   is forgotten or said and the row's conversation is resumed. A path that
+   could not be looked at counts as there. With no id the launch leaves the session
    flag out (`sessionagent.FlagLaunchCommand`, `DataSessionAgent.flagScript`).
    An agent that may ask in its terminal before its first hook (sign-in,
    folder trust) sets `SessionCaps.StartPrompts`: the Desktop says "May be

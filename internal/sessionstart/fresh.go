@@ -2,6 +2,7 @@ package sessionstart
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -14,36 +15,75 @@ import (
 	"watchtower/internal/harness"
 )
 
+// resumeDecision is what a reopen launches (conversationToResume): the
+// conversation, "" for a fresh start, and what its row says of that once the
+// run is up (sayHowItStarted).
+type resumeDecision struct {
+	conversation string
+	speaker      harness.Harness // whose sentence it is; nil leaves the start notice as it is
+	sentence     string          // "" takes an earlier launch's back
+}
+
 // conversationToResume is the conversation the reopen l of row resumes: l's
 // own, or "" when the row starts fresh. Only an agent whose conversation is
 // known by the row's stored transcript alone (harness.LookupStoredPath) is
 // looked at. One whose transcript is gone is taken off the row first, so the
-// new conversation's hook stores its own id; the start notice says why the
-// session is empty until a later launch resumes. A look at the file that
-// fails is no proof that it is gone.
+// new conversation's hook stores its own id. A look at the file that fails is
+// no proof that it is gone.
 //
-// A row launched again meanwhile, or moved to another conversation, keeps
-// what it has: this launch starts fresh all the same, and the session host
-// keeps one run of the two.
-func (d Deps) conversationToResume(ctx context.Context, row int64, agent agentkind.Kind, l db.SessionLaunch, transcript string) (string, error) {
+// A row that another launch or a hook changed since keeps what it has: this
+// launch resumes the conversation the row holds by now and says nothing of
+// it (the session host keeps one run of the two); a wake, which was admitted
+// for the one it read, is ErrWakeReplaced.
+func (d Deps) conversationToResume(ctx context.Context, row int64, agent agentkind.Kind, l db.SessionLaunch, transcript string) (resumeDecision, error) {
 	h, err := harness.Lookup(harness.ID(agent))
 	if err != nil || !looksAtStoredPath(h) {
-		return l.Conversation, nil //nolint:nilerr // launch refuses an unknown agent itself
+		return resumeDecision{conversation: l.Conversation}, nil //nolint:nilerr // launch refuses an unknown agent itself
 	}
-	sentence, conversation := "", l.Conversation
-	switch {
-	case l.Conversation == "":
-		sentence = freshNotice(h, freshNoConversation)
-	case transcript == "" || fileGone(transcript):
-		if _, err := d.DB.ClearSessionConversation(ctx, row, l); err != nil {
-			return "", fmt.Errorf("opening session %d: %w", row, err)
-		}
-		sentence, conversation = freshNotice(h, freshConversationGone), ""
+	if l.Conversation == "" {
+		return resumeDecision{speaker: h, sentence: freshNotice(h, freshNoConversation)}, nil
 	}
-	if err := d.recordHookNotice(context.WithoutCancel(ctx), row, h, sentence); err != nil {
+	if transcript != "" && !fileGone(transcript) {
+		return resumeDecision{conversation: l.Conversation, speaker: h}, nil
+	}
+	cleared, err := d.DB.ClearSessionConversation(ctx, row, l)
+	if err != nil {
+		return resumeDecision{}, fmt.Errorf("opening session %d: %w", row, err)
+	}
+	if cleared {
+		return resumeDecision{speaker: h, sentence: freshNotice(h, freshConversationGone)}, nil
+	}
+	if d.wake != nil {
+		return resumeDecision{}, ErrWakeReplaced
+	}
+	var now string
+	err = d.DB.QueryRowContext(ctx, `SELECT COALESCE(agent_session_id, '') FROM terminal_sessions WHERE id = ?`, row).Scan(&now)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) { // a row gone meanwhile has none
+		return resumeDecision{}, fmt.Errorf("opening session %d: %w", row, err)
+	}
+	return resumeDecision{conversation: now}, nil
+}
+
+// sayHowItStarted puts what was decided into row's start notice, once the run
+// of the launch gen is up: a launch that did not start says nothing. A row
+// launched again since is left to that launch. A process that ends before
+// this leaves the notice as it was.
+func (d Deps) sayHowItStarted(ctx context.Context, row, gen int64, r resumeDecision) {
+	if r.speaker == nil {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	var now int64
+	err := d.DB.QueryRowContext(ctx, `SELECT launch_gen FROM terminal_sessions WHERE id = ?`, row).Scan(&now)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && now != gen {
+		return
+	}
+	if err == nil {
+		err = d.recordHookNotice(ctx, row, r.speaker, r.sentence)
+	}
+	if err != nil {
 		log.Printf("sessionstart: session %d: the start notice was not recorded (%s)", row, errClass(err))
 	}
-	return conversation, nil
 }
 
 func looksAtStoredPath(h harness.Harness) bool {
