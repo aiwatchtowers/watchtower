@@ -45,7 +45,7 @@ extension TerminalCenter {
     /// pause (`delay`, nil = the agent profile's `pasteSettle`), its
     /// re-check finds `refresh` succeeded (the caller re-reads the agent
     /// state, its poll may be up to 1 s stale), `canSubmit` still holds and
-    /// no permission dialog is up (`inputAnswersDialog`) — and only into the
+    /// no permission dialog is up (`dialogMayBeUp`) — and only into the
     /// same process run and a prompt that held nothing before and after the
     /// pause, which the host keeps (`internal/sessionhost/deliver.go`). An
     /// owner's submitting Return in the pause sent the line unless that
@@ -110,7 +110,7 @@ extension TerminalCenter {
         let outcome = await process.deliver(line) { [weak self] in
             let fresh = await refresh()
             let reply = DeliverCheckReply(
-                fresh: fresh, canSubmit: canSubmit(), answersDialog: self?.inputAnswersDialog(sessionID) ?? true
+                fresh: fresh, canSubmit: canSubmit(), answersDialog: self?.dialogMayBeUp(sessionID) ?? true
             )
             if !reply.fresh { self?.logWithheld(sessionID, "the state read after the pause failed") }
             return reply
@@ -305,7 +305,7 @@ extension TerminalCenter {
     func syncPromptHints() {
         for id in liveIDs {
             guard let process = processes[id] else { continue }
-            let dialog = inputAnswersDialog(id)
+            let dialog = inputAnswersDialog(id) // not `dialogMayBeUp`: the host judges the owner's keys by it
             guard sentPromptHints[id] != dialog else { continue }
             // Recorded only once sent: a hint the run could not take yet
             // (not bound) goes on the next read.
@@ -451,6 +451,7 @@ extension TerminalCenter {
         var draft = drafts.removeValue(forKey: sessionID) ?? DraftModel()
         let before = (draft.count, draft.exact, hasText: draft.holdsText)
         let inPause = runs[sessionID].map { pendingReturns.contains($0) && !ownerReturnsInPause.contains($0) } ?? false // line unsent
+        // Not `dialogMayBeUp`: with no dialog drawn yet the keys go into the prompt.
         let key = draft.feed(bytes, profile: inputProfile(sessionID), dialog: inputAnswersDialog(sessionID))
         switch key {
         case .ignored:
