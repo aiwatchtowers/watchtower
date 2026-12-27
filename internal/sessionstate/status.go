@@ -53,6 +53,9 @@ type Row struct {
 	// AgentOpenTools is agent_open_tools, the tool calls open now of an agent
 	// that reports no permission prompt; nil = none. ToolOpen reads it.
 	AgentOpenTools *string
+	// ToolsUnrecordedAt is db.ToolsUnrecordedAt: the stamp of a change of
+	// those calls the database refused; "" = none.
+	ToolsUnrecordedAt string
 	// RunStartedAt is the start of the live process run in the agent-state
 	// stamp layout; "" = the session is not live. Load leaves it empty: only
 	// the host knows the run.
@@ -179,10 +182,12 @@ func EventsLost(r Row) bool { return db.EventsLost(r.Kind, r.AgentWatchIssue) }
 
 // ToolOpen reports whether a tool call opened by the running process is still
 // open, a subagent's too (db.ToolCallOpen). Such a call may be waiting at a
-// permission prompt nothing reports, so a Return of ours is held; the state
+// permission prompt nothing reports, so a Return of ours is held; so is one
+// while a change of the calls could not be written (ToolsUnrecordedAt). The state
 // stays what the hooks say. SessionAgentStatus.toolOpen.
 func ToolOpen(r Row) bool {
-	return r.RunStartedAt != "" && r.AgentOpenTools != nil && db.ToolCallOpen(*r.AgentOpenTools, r.RunStartedAt)
+	return r.RunStartedAt != "" && (r.ToolsUnrecordedAt >= r.RunStartedAt ||
+		r.AgentOpenTools != nil && db.ToolCallOpen(*r.AgentOpenTools, r.RunStartedAt))
 }
 
 // MayShowDialog reports whether a permission dialog may wait in the session's
@@ -360,6 +365,12 @@ func backgroundReport(r Row, now time.Time) (time.Time, bool) {
 // sql.ErrNoRows, as for a row that is gone.
 func Load(ctx context.Context, q Querier, sessionID int64) (Row, error) {
 	r := Row{ID: sessionID}
+	// Before the row: a kept tool change is written there first, then removed.
+	var file string
+	if err := q.QueryRowContext(ctx, `SELECT COALESCE(MAX(file), '') FROM pragma_database_list WHERE name = 'main'`).Scan(&file); err != nil {
+		return Row{}, fmt.Errorf("load session %d state: %w", sessionID, err)
+	}
+	r.ToolsUnrecordedAt = db.ToolsUnrecordedAt(file, sessionID)
 	err := q.QueryRowContext(ctx, `
 SELECT t.kind, t.agent_state, t.agent_state_at, t.finished_at, t.agent_failed_at,
        t.agent_background, t.agent_background_at, t.agent_background_shells, t.chat_question_at, t.agent_cwd_at,

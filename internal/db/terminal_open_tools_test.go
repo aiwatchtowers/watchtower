@@ -101,7 +101,7 @@ func TestOpenTools_UnreadableHolds(t *testing.T) {
 	d := openTestDB(t)
 	id := toolRow(t, d)
 	run := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
-	for _, raw := range []string{`{"`, `[]`, `"x"`, ``, `{"c":{"1":"soon"}}`} {
+	for _, raw := range []string{`{"`, `[]`, `"x"`, ``, `{"c":{"1":"soon"}}`, `null`, `{"c":null}`} {
 		t.Run(raw, func(t *testing.T) {
 			_, err := d.Exec(`UPDATE terminal_sessions SET agent_open_tools = ? WHERE id = ?`, raw, id)
 			require.NoError(t, err)

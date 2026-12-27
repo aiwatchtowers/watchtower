@@ -21,6 +21,8 @@ import (
 	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionfeed"
+	"watchtower/internal/sessionline"
+	"watchtower/internal/sessionstate"
 	"watchtower/internal/terminal"
 	"watchtower/internal/watchmangoal"
 )
@@ -489,4 +491,72 @@ func TestWatchmanTakesNoAgySession(t *testing.T) {
 			"name": "run_command", "args": map[string]any{"CommandLine": "git push --force"}}})
 		agyHooks(t, push) // empty output, which agy reads as no decision
 	})
+}
+
+// holdWriteLock holds the write lock from another connection until release.
+func holdWriteLock(t *testing.T, database *db.DB) (release func()) {
+	t.Helper()
+	other, err := db.Open(dbPathOf(t, database))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = other.Close() })
+	tx, err := other.Begin() // IMMEDIATE
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback() })
+	return func() { require.NoError(t, tx.Rollback()) }
+}
+
+// agyToolOpen is what the check before a Return reads for the run started at
+// started.
+func agyToolOpen(t *testing.T, database *db.DB, row int64, started time.Time) bool {
+	t.Helper()
+	_, r, err := sessionline.Load(context.Background(), database, row, started, hookNow())
+	require.NoError(t, err)
+	return sessionstate.ToolOpen(r)
+}
+
+// Another writer holds the lock past the hook's budget: the hook still exits
+// 0 and the call it could not record holds the Return.
+func TestAgyToolHookOverAHeldLockHolds(t *testing.T) {
+	now := agyClock(t)
+	database, _, row := agyRowFixture(t)
+	started := now()
+	agyHooks(t, agyPayload(t, "PreInvocation", agyRoot, nil))
+	require.False(t, agyToolOpen(t, database, row, started))
+
+	release := holdWriteLock(t, database)
+	out, errOut := agyHook(t, agyTool(t, "PreToolUse", agyRoot, 2))
+	assert.Empty(t, out)
+	assert.Contains(t, errOut, "open tool call not recorded")
+	assert.NotContains(t, errOut, "not kept either")
+	assert.True(t, agyToolOpen(t, database, row, started), "held while nobody knows")
+	release()
+	tick()
+	assert.True(t, agyToolOpen(t, database, row, started))
+	assert.False(t, agyToolOpen(t, database, row, now()), "a new run is not held by it")
+
+	// A parallel call ends: the refused one is still open. Its own end clears it.
+	agyHooks(t, agyTool(t, "PreToolUse", agyRoot, 3), agyTool(t, "PostToolUse", agyRoot, 3))
+	assert.True(t, agyToolOpen(t, database, row, started))
+	agyHooks(t, agyTool(t, "PostToolUse", agyRoot, 2))
+	assert.False(t, agyToolOpen(t, database, row, started))
+}
+
+// The end the database refused holds too, until the turn's end or the exit.
+func TestAgyToolEndOverAHeldLock(t *testing.T) {
+	now := agyClock(t)
+	database, _, row := agyRowFixture(t)
+	started := now()
+	for name, end := range map[string]func(){
+		"stop": func() { agyHooks(t, agyPayload(t, "Stop", agyRoot, nil)) },
+		"exit": func() { require.NoError(t, sessionToolGate{}.Ended(dbPathOf(t, database), row, now())) },
+	} {
+		agyHooks(t, agyPayload(t, "PreInvocation", agyRoot, nil), agyTool(t, "PreToolUse", agyRoot, 2))
+		release := holdWriteLock(t, database)
+		_, _ = agyHook(t, agyTool(t, "PostToolUse", agyRoot, 2))
+		release()
+		tick()
+		assert.True(t, agyToolOpen(t, database, row, started), name)
+		end()
+		assert.False(t, agyToolOpen(t, database, row, started), name)
+	}
 }

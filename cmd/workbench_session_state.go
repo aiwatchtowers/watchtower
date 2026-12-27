@@ -500,7 +500,10 @@ func startOnRow(stderr io.Writer, row db.TerminalSession, start hookEvent, at ti
 
 // recordToolChange applies what the event says about row's open tool calls
 // (Event.Tools). It counts for every event, a subagent's and one with no state
-// included: a permission prompt of any of them may be on the screen.
+// included: a permission prompt of any of them may be on the screen. A change
+// the database refuses (another writer held it past the hook's budget) is kept
+// in the session's folder: the readers of the calls hold a Return until the
+// row's next change applies it (db.KeepToolChange).
 func recordToolChange(stderr io.Writer, row db.TerminalSession, in hookEvent, at time.Time) {
 	if in.Tools == nil {
 		return
@@ -512,8 +515,16 @@ func recordToolChange(stderr io.Writer, row db.TerminalSession, in hookEvent, at
 			err = database.ApplyToolChange(row.ID, *in.Tools, at)
 		}
 	}
+	if err == nil {
+		return
+	}
+	fmt.Fprintf(stderr, "watchtower: open tool call not recorded: %s\n", hookErrorText(err))
+	cfg, err := loadCmdConfig()
+	if err == nil {
+		err = db.KeepToolChange(cfg.DBPath(), row.ID, *in.Tools, at)
+	}
 	if err != nil {
-		fmt.Fprintf(stderr, "watchtower: open tool call not recorded: %s\n", hookErrorText(err))
+		fmt.Fprintf(stderr, "watchtower: open tool call not kept either: %s\n", hookErrorText(err))
 	}
 }
 

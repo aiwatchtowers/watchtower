@@ -286,14 +286,8 @@ func init() {
 // openJiraCmdDB is the shared command preamble: load config, apply the
 // --workspace override, validate, open the DB (the openSlackCmdDB pattern).
 func openJiraCmdDB() (*config.Config, *db.DB, error) {
-	cfg, err := config.Load(flagConfig)
+	cfg, err := loadCmdConfig()
 	if err != nil {
-		return nil, nil, fmt.Errorf("loading config: %w", err)
-	}
-	if flagWorkspace != "" {
-		cfg.ActiveWorkspace = flagWorkspace
-	}
-	if err := cfg.ValidateWorkspace(); err != nil {
 		return nil, nil, err
 	}
 	database, err := db.Open(cfg.DBPath())
@@ -301,6 +295,21 @@ func openJiraCmdDB() (*config.Config, *db.DB, error) {
 		return nil, nil, fmt.Errorf("opening database: %w", err)
 	}
 	return cfg, database, nil
+}
+
+// loadCmdConfig is openJiraCmdDB's config: the active workspace's, validated.
+func loadCmdConfig() (*config.Config, error) {
+	cfg, err := config.Load(flagConfig)
+	if err != nil {
+		return nil, fmt.Errorf("loading config: %w", err)
+	}
+	if flagWorkspace != "" {
+		cfg.ActiveWorkspace = flagWorkspace
+	}
+	if err := cfg.ValidateWorkspace(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
 }
 
 // jiraCmdLogger returns the command-scoped logger the legacy seed writes

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -41,18 +43,18 @@ func decodeOpenTools(raw sql.NullString) (doc openTools, ok bool) {
 	if !raw.Valid {
 		return openTools{}, true
 	}
-	if json.Unmarshal([]byte(raw.String), &doc) != nil {
+	if json.Unmarshal([]byte(raw.String), &doc) != nil || doc == nil { // JSON null
 		return openTools{}, false
 	}
 	for _, steps := range doc {
+		if steps == nil {
+			return openTools{}, false
+		}
 		for _, stamp := range steps {
 			if _, ok := ParseAgentStateStamp(stamp); !ok {
 				return openTools{}, false
 			}
 		}
-	}
-	if doc == nil {
-		doc = openTools{}
 	}
 	return doc, true
 }
@@ -100,18 +102,40 @@ func readOpenTools(queryRow func(string, ...any) *sql.Row, id int64) (raw sql.Nu
 	return raw, true, nil
 }
 
-// ApplyToolChange applies c, an event of time at, to row id's open tool calls:
-// read, changed and written in one write transaction, so hooks of parallel
-// calls and subagents and the session host never lose each other's change. A
-// value that cannot be read stays (its readers hold the Return) until a
-// ToolCloseAll replaces it. A row that is gone changes nothing. A close over
-// no open call takes no write lock: a call opened since is newer than it.
+// ApplyToolChange applies c, an event of time at, to row id's open tool calls,
+// after every kept change of the row (KeepToolChange): read, changed and
+// written in one write transaction, so hooks of parallel calls and subagents
+// and the session host never lose each other's change. A value that cannot be
+// read stays (its readers hold the Return) until a ToolCloseAll replaces it. A
+// row that is gone changes nothing. A close over no open call takes no write
+// lock: a call opened since is newer than it.
 func (db *DB) ApplyToolChange(id int64, c ToolChange, at time.Time) error {
-	if c.Op == ToolClose || c.Op == ToolCloseConversation || c.Op == ToolCloseAll {
+	switch c.Op {
+	case ToolOpen, ToolClose, ToolCloseConversation, ToolCloseAll:
+	default:
+		return fmt.Errorf("terminal session %d: unknown tool change %q", id, c.Op)
+	}
+	if c.Op != ToolOpen && ToolsUnrecordedAt(db.path(), id) == "" {
 		if raw, _, err := readOpenTools(db.QueryRow, id); err != nil || !raw.Valid {
 			return err
 		}
 	}
+	return db.writeToolChanges(id, &keptToolChange{ToolChange: c, At: AgentStateStamp(at)})
+}
+
+// ApplyKeptToolChanges applies the kept changes of row id, if any.
+func (db *DB) ApplyKeptToolChanges(id int64) error {
+	if ToolsUnrecordedAt(db.path(), id) == "" {
+		return nil
+	}
+	return db.writeToolChanges(id, nil)
+}
+
+// writeToolChanges applies the row's kept changes and c (nil: none) in the
+// order of their events. The files it applied go only after the commit: a
+// crash between the two applies them once more, which can only open a closed
+// call again until the turn or the process ends.
+func (db *DB) writeToolChanges(id int64, c *keptToolChange) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return fmt.Errorf("changing terminal session %d's open tools: %w", id, err)
@@ -121,12 +145,32 @@ func (db *DB) ApplyToolChange(id int64, c ToolChange, at time.Time) error {
 	if err != nil || !found {
 		return err
 	}
-	doc, ok := decodeOpenTools(raw)
-	if err := doc.apply(c, AgentStateStamp(at)); err != nil {
+	changes, err := readKeptToolChanges(db.path(), id)
+	if err != nil {
 		return fmt.Errorf("terminal session %d: %w", id, err)
 	}
-	if !ok && c.Op != ToolCloseAll {
-		return nil
+	if c != nil {
+		changes = append(changes, *c)
+	}
+	slices.SortStableFunc(changes, func(a, b keptToolChange) int { return strings.Compare(a.At, b.At) })
+	doc, ok := decodeOpenTools(raw)
+	applied := make([]string, 0, len(changes))
+	for _, change := range changes {
+		if change.unreadable {
+			// Its readers hold the Return: only a close of all, from
+			// after it, ends that.
+			if c != nil && c.Op == ToolCloseAll && change.At <= c.At {
+				applied = append(applied, change.file)
+			}
+			continue
+		}
+		if err := doc.apply(change.ToolChange, change.At); err != nil {
+			return fmt.Errorf("terminal session %d: %w", id, err)
+		}
+		ok = ok || change.Op == ToolCloseAll
+		if change.file != "" {
+			applied = append(applied, change.file)
+		}
 	}
 	var next sql.NullString
 	if len(doc) > 0 {
@@ -136,26 +180,30 @@ func (db *DB) ApplyToolChange(id int64, c ToolChange, at time.Time) error {
 		}
 		next = sql.NullString{String: string(body), Valid: true}
 	}
-	if next == raw {
-		return nil
+	if ok && next != raw {
+		if _, err := tx.Exec(`UPDATE terminal_sessions SET agent_open_tools = ? WHERE id = ?`, next, id); err != nil {
+			return fmt.Errorf("writing terminal session %d's open tools: %w", id, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("writing terminal session %d's open tools: %w", id, err)
+		}
 	}
-	if _, err := tx.Exec(`UPDATE terminal_sessions SET agent_open_tools = ? WHERE id = ?`, next, id); err != nil {
-		return fmt.Errorf("writing terminal session %d's open tools: %w", id, err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("writing terminal session %d's open tools: %w", id, err)
-	}
-	return nil
+	return removeKeptToolChanges(applied)
 }
 
-// OpenTools reports whether a tool call of row id is open (ToolCallOpen).
+// OpenTools reports whether a tool call of row id is open (ToolCallOpen), or
+// a change of its calls is only kept (ToolsUnrecordedAt).
 // GetTerminalSession leaves the column out, as TerminalAgentTurns' is.
 func (db *DB) OpenTools(id int64, since time.Time) (open bool, err error) {
+	stamp := AgentStateStamp(since)
+	if kept := ToolsUnrecordedAt(db.path(), id); kept != "" && kept >= stamp {
+		return true, nil
+	}
 	raw, _, err := readOpenTools(db.QueryRow, id)
 	if err != nil || !raw.Valid {
 		return false, err
 	}
-	return ToolCallOpen(raw.String, AgentStateStamp(since)), nil
+	return ToolCallOpen(raw.String, stamp), nil
 }
 
 // ToolCallOpen reports whether stored, an agent_open_tools value, holds a call
