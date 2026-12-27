@@ -15,8 +15,8 @@ func (Module) NewGenerator(o llmclient.Options) digest.Generator {
 	return g
 }
 
-// NewQuerier implements llmclient.Builder. ExternalMCP and ReadFolder are
-// left out: llmCaps has neither.
+// NewQuerier implements llmclient.Builder. ExternalMCP is left out: llmCaps
+// has no Quick Connections.
 func (Module) NewQuerier(o llmclient.Options) ai.Provider { return newClient(o) }
 
 // NewAgentClient implements llmclient.Builder.
@@ -31,6 +31,7 @@ func newClient(o llmclient.Options) *Client {
 	if o.NoMCP {
 		c.SetNoMCPServers()
 	}
+	c.SetReadFolder(o.ReadFolder)
 	c.SetMCPArgs(o.MCPArgs)
 	c.SetMCPEnvVars(o.MCPEnvVars)
 	if o.ChildEnv != nil {

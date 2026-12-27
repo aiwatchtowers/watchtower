@@ -16,10 +16,14 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"watchtower/internal/gittest"
 )
 
 func TestMain(m *testing.M) {
 	Main(os.Getenv(EnvScenario))
+	FolderServerMain()
+	gittest.DisableBackgroundGit()
 	os.Exit(m.Run())
 }
 

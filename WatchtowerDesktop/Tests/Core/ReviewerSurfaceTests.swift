@@ -22,6 +22,7 @@ final class ReviewerSurfaceTests: XCTestCase {
     func testReaderComesFromTheReadFolderCapability() {
         XCTAssertEqual(ReviewerSurface.Reader(ProviderCapabilities(readFolder: "tools")), .claudeTools)
         XCTAssertEqual(ReviewerSurface.Reader(ProviderCapabilities(readFolder: "shell_sandbox")), .codexSandbox)
+        XCTAssertEqual(ReviewerSurface.Reader(ProviderCapabilities(readFolder: "folder_tools")), .folderTools)
         XCTAssertEqual(ReviewerSurface.Reader(ProviderCapabilities(readFolder: "none")), .none)
         XCTAssertEqual(ReviewerSurface.Reader(.none), .none)
     }
@@ -167,6 +168,39 @@ final class ReviewerSurfaceTests: XCTestCase {
         XCTAssertTrue(ReviewerSurface.systemPrompt(context: tip, reader: .claudeTools).contains("checked out on another branch"))
         XCTAssertFalse(ReviewerSurface.systemPrompt(context: tip, reader: .none).contains("checked out on another branch"))
         XCTAssertFalse(ReviewerSurface.systemPrompt(context: context, reader: .codexSandbox).contains("checked out on another branch"))
+    }
+
+    /// Each `read_folder` value names its own way of reading and no other's.
+    func testSystemPromptNamesOnlyTheRowsOwnTools() {
+        let markers = ["tools": "Read, Grep, Glob and LS", "shell_sandbox": "read-only sandbox",
+                       "folder_tools": "folder_list, folder_search and folder_read",
+                       "none": "You cannot read any file"]
+        for value in markers.keys {
+            let reader = ReviewerSurface.Reader(ProviderCapabilities(readFolder: value))
+            let prompt = ReviewerSurface.systemPrompt(context: context, reader: reader)
+            for (other, marker) in markers {
+                XCTAssertEqual(prompt.contains(marker), other == value, "\(value): \(marker)")
+            }
+        }
+    }
+
+    func testFolderToolsReaderReadsTheRoundsFolderWithoutToolMode() {
+        ProviderCatalogFixture.seedShared()
+        let reader = ReviewerSurface.Reader(AIModelCatalog.shared.capabilities(for: "copilot"))
+        let spec = ReviewerSurface.spec(context: context, conversationID: 11, reader: { reader }, map: { .empty })
+        let options = spec.runOptions()
+        XCTAssertEqual(options.readFolderRoundID, 7)
+        XCTAssertNil(spec.turnToolMode(turnID: "t", options: options, provider: "copilot"))
+        let prompt = spec.systemPrompt()
+        XCTAssertTrue(prompt.contains("paths are relative to the folder"))
+        XCTAssertFalse(prompt.contains("Grep"))
+        XCTAssertTrue(ReviewerSurface.mapLine(context, reader: reader).contains("reads feature/registry"))
+
+        let tip = ReviewerSurface.Context(projectID: 4, branch: "feature/x", branchLabel: "feature/x", roundID: 7,
+                                          inWorktree: false, tipTree: "abc123")
+        let tipPrompt = ReviewerSurface.systemPrompt(context: tip, reader: reader)
+        XCTAssertTrue(tipPrompt.contains("Say so when an answer rests on a file the branch changes."))
+        XCTAssertFalse(tipPrompt.contains("git show"), "the folder tools run no git")
     }
 
     // MARK: - Brief

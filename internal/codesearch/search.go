@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -46,6 +47,12 @@ type Options struct {
 	Max int
 	// Context is how many lines before and after each match to include.
 	Context int
+	// Files, when set, is searched in place of codewalk.Files. An error it
+	// yields ends the search.
+	Files iter.Seq2[codewalk.File, error]
+	// Read, when set, is used in place of os.ReadFile, by several goroutines
+	// at once; a file it fails on is skipped.
+	Read func(rel string) ([]byte, error)
 }
 
 // Match is one occurrence. Line and Col are 1-based, Col in UTF-16 units
@@ -95,7 +102,7 @@ func Run(ctx context.Context, root string, opt Options, emit func(Match) error) 
 	walkErr := make(chan error, 1)
 	go func() {
 		defer close(jobs)
-		walkErr <- feed(ctx, root, jobs)
+		walkErr <- feed(ctx, root, opt.Files, jobs)
 	}()
 
 	var scanned atomic.Int64
@@ -159,9 +166,12 @@ func Run(ctx context.Context, root string, opt Options, emit func(Match) error) 
 	return sum, <-walkErr
 }
 
-// feed sends the walk's files to the workers.
-func feed(ctx context.Context, root string, jobs chan<- string) error {
-	for f, err := range codewalk.Files(ctx, root) {
+// feed sends files, or the walk's when nil, to the workers.
+func feed(ctx context.Context, root string, files iter.Seq2[codewalk.File, error], jobs chan<- string) error {
+	if files == nil {
+		files = codewalk.Files(ctx, root)
+	}
+	for f, err := range files {
 		if err != nil {
 			return fmt.Errorf("listing %s: %w", root, err)
 		}
@@ -283,12 +293,20 @@ type scanner struct {
 	folded []byte
 }
 
+// read is rel's content, from Options.Read when set.
+func (s *scanner) read(root, rel string) ([]byte, error) {
+	if s.opt.Read != nil {
+		return s.opt.Read(rel)
+	}
+	return os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+}
+
 // file returns rel's matches, at most s.limit, and whether it was
 // searched. A file that vanished or became unreadable since the walk
 // listed it is skipped (not searched), as the walk skips one it cannot
 // read.
 func (s *scanner) file(root, rel string) ([]Match, bool) {
-	buf, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+	buf, err := s.read(root, rel)
 	if err != nil || len(buf) > codewalk.MaxSearchBytes {
 		return nil, false
 	}

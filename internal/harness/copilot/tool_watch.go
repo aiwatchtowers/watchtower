@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"strings"
 	"sync"
 
@@ -17,10 +18,6 @@ import (
 // ErrToolRefused is in the error of a call that ended because Copilot was
 // not let do something.
 var ErrToolRefused = errors.New("tool_refused")
-
-// ErrToolsNotStarted is in the error of a call whose MCP server, ours, was not
-// there for the answer.
-var ErrToolsNotStarted = errors.New("tools_not_started")
 
 // Copilot's own notices, which it sends as a part of the answer (captures
 // permission/reject.jsonl and unknown-tool.jsonl).
@@ -47,7 +44,7 @@ type toolWatch struct {
 
 	mu      sync.Mutex
 	failed  error
-	noTools bool // failed is ErrToolsNotStarted
+	noTools bool // failed is acpkit.ErrToolsNotStarted
 }
 
 var _ acpkit.PermissionGate = (*toolWatch)(nil)
@@ -78,16 +75,38 @@ func (w *toolWatch) missingTools() {
 	}
 }
 
-// toolsNotStarted fails the call as an outage, so the item it was made for is
-// not charged.
+// toolsNotStarted fails the call: its tools were never there.
 func (w *toolWatch) toolsNotStarted() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.failed == nil {
 		w.noTools = true
-		w.failed = providers.WithFailure(string(ID), providers.Transport, digest.WithCause(logredact.Errorf(
-			"Watchtower's tools did not start in Copilot (%w). Try again", ErrToolsNotStarted), digest.ErrAICall))
+		w.failed = toolsFailure(acpkit.ErrToolsNotStarted)
 	}
+}
+
+// toolsFailure is why an answer does not count: Watchtower's tools were not
+// there for it, so it may rest on a part of what it was to read. err is
+// ToolServerAlive's; one that is neither of the two is a check that could not
+// be made, and then nobody knows. It is an outage, so the item the call was
+// made for is not charged.
+func toolsFailure(err error) error {
+	var cause error
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, acpkit.ErrToolsNotStarted):
+		cause = logredact.Errorf("Watchtower's tools did not start in Copilot (%w). Try again", acpkit.ErrToolsNotStarted)
+	case errors.Is(err, acpkit.ErrToolsStopped):
+		cause = logredact.Errorf("Watchtower's tools stopped during the answer (%w). Try again", acpkit.ErrToolsStopped)
+	default:
+		var at *fs.PathError
+		if errors.As(err, &at) {
+			err = at.Err // without the path
+		}
+		cause = logredact.Errorf("Watchtower could not check that its tools were there to the end of the answer. Try again. The check said: %s", logredact.Text(err.Error()))
+	}
+	return failure(providers.Transport, digest.WithCause(cause, digest.ErrAICall))
 }
 
 // stop tells whether the turn must end now. Not at a refusal with our server
