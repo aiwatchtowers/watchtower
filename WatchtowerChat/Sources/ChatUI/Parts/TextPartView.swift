@@ -16,6 +16,7 @@ struct TextPartView: View {
             if !payload.text.isEmpty || !payload.stillWriting {
                 ChatAnswerText(text: payload.text, isFinal: context.isFinal, isOwner: context.message.role == "user",
                                highlighting: MessageHighlighting(context))
+                    .chatVoiceOverActions()
             }
             if payload.textCut {
                 Text(hostText.messageCut)

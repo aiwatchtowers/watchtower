@@ -283,6 +283,7 @@ public struct AgentActionCard: View {
                     status: Self.statusLabel(for: action, sessionHolds: sessionHolds),
                     external: action.external, kind: Self.headerKind(for: action), label: titles.label
                 ))
+                .chatPressTarget(titles.title, id: "approval:\(action.id)")
             }
             if isBuiltin {
                 BuiltinCallDetails(action: action, proposal: builtin, cutNote: hostText.builtinCallCut, outcome: rule,
@@ -345,6 +346,8 @@ public struct AgentActionCard: View {
                 decision(connector: connector, builtin: builtin)
             }
         }
+        // The owner copies ids and commands out of a card, in a feed where a long press opens the message's menu too.
+        .environment(\.chatTextSelectable, true)
         if presentation == .details {
             cardBody
         } else {

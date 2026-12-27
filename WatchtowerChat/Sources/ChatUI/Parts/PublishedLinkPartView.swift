@@ -28,6 +28,7 @@ struct PublishedLinkPartView: View {
                 Text(payload.title.isEmpty ? url.absoluteString : payload.title)
                     .font(.callout.weight(.medium))
                     .lineLimit(2)
+                    .chatVoiceOverActions()
                 HStack(spacing: Spacing.regular) {
                     style.secondaryButton(Self.openLabel) { context.actions.openURL(url) }
                     style.secondaryButton(Self.copyLabel) { context.actions.copy(url.absoluteString) }

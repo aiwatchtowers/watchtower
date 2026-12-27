@@ -513,7 +513,7 @@ final class TerminalCenterReattachTests: XCTestCase {
         session.push(SessionHostFrame(type: .output, payload: Array("last words".utf8)))
         session.push(.json(.exit, SessionHostExit(code: 0)))
         let view = try XCTUnwrap(hosted.view as? PalettedTerminalView)
-        XCTAssertEqual(view.getTerminal().getLine(row: 0)?.translateToString(trimRight: true), "last words")
+        XCTAssertEqual(view.rowText(0), "last words")
 
         XCTAssertEqual(exits.count, 1)
         XCTAssertEqual(exits.first?.0, row.id)
