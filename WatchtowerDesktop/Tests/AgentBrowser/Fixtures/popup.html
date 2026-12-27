@@ -5,6 +5,10 @@
   fetch('/clicked-' + document.body.dataset.clicks)">Sign in with Example</button>
 <script>
   window.heard = [];
+  // What the page saw of each press, for the log of a run that hangs on one.
+  window.mouse = [];
+  for (const type of ['mousedown', 'mouseup'])
+    addEventListener(type, event => window.mouse.push(type + ' ' + event.target.id), true);
   addEventListener('message', event => {
     window.heard.push(String(event.data));
     fetch('/heard-' + encodeURIComponent(event.data));

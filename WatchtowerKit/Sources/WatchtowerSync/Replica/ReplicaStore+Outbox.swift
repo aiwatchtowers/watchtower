@@ -201,7 +201,12 @@ extension ReplicaStore {
     /// An ordered `received` or `held` echo, in one commit: a `queued` row moves to `sent` (as `markSent` with no
     /// version), `answered_at` keeps the hub's first answer's time (#2583), and a `received` or a reasoned `held` is
     /// recorded as `markPendingActionEcho` does — a reason-less `held` records no `echo_status`.
-    func markAnswered(actionID: String, status: ActionStatus, reason: ActionReason?, at date: Date) throws {
+    /// `result` is a `held` echo's (`watchman_start` names its session there, #3675): kept until the final answer, whose
+    /// own result replaces it. An echo without one leaves the stored one, and a settled row never takes one.
+    func markAnswered(
+        actionID: String, status: ActionStatus, reason: ActionReason?, result: [String: JSONValue]? = nil, at date: Date
+    ) throws {
+        let resultData = try result.map { try JSONEncoder().encode($0) }
         try writer.write { db in
             try Self.markSent(db, actionID: actionID, recordSeq: nil, at: date)
             try db.execute(
@@ -210,6 +215,30 @@ extension ReplicaStore {
             if status == .received || reason != nil {
                 try Self.recordPendingActionEcho(db, id: actionID, status: status, reason: reason)
             }
+            if let resultData {
+                try db.execute(
+                    sql: """
+                        UPDATE pending_actions SET result = ?
+                        WHERE action_id = ? AND delivery IN ('queued','sent','undelivered')
+                        """,
+                    arguments: [resultData, actionID])
+            }
+        }
+    }
+
+    /// Whether the row, as it is now, is a `watchman_start` the hub has (`PendingAction.hubAnswered`) without a final echo
+    /// (#3675). Reads plaintext columns only: the 24 h sweep asks it, and must run under a locked keychain.
+    func isAnsweredStart(id: String) throws -> Bool {
+        try writer.read { db in
+            try Bool.fetchOne(
+                db,
+                sql: """
+                    SELECT EXISTS (
+                        SELECT 1 FROM pending_actions
+                        WHERE action_id = ? AND kind = ? AND state = 'pending'
+                            AND (echo_status IS NOT NULL OR answered_at IS NOT NULL))
+                    """,
+                arguments: [id, ActionKind.watchmanStart.rawValue]) ?? false
         }
     }
 

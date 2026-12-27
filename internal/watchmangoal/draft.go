@@ -59,8 +59,13 @@ func DraftSourceFor(ctx context.Context, d *db.DB, targetID, sessionID int64) (D
 		}
 		targetID = target.Int64
 	}
+	return targetDraftSource(ctx, d, targetID)
+}
+
+// targetDraftSource is DraftSourceFor for a target, on q.
+func targetDraftSource(ctx context.Context, q db.Querier, targetID int64) (DraftSource, error) {
 	var src DraftSource
-	err := d.QueryRowContext(ctx, `SELECT text, intent FROM targets WHERE id = ?`, targetID).Scan(&src.Text, &src.Intent)
+	err := q.QueryRowContext(ctx, `SELECT text, intent FROM targets WHERE id = ?`, targetID).Scan(&src.Text, &src.Intent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DraftSource{}, fmt.Errorf("target %d: %w", targetID, sql.ErrNoRows)
 	}
@@ -69,6 +74,19 @@ func DraftSourceFor(ctx context.Context, d *db.DB, targetID, sessionID int64) (D
 	}
 	src.Text, src.Intent = strings.TrimSpace(src.Text), strings.TrimSpace(src.Intent)
 	return src, nil
+}
+
+// typedDraftSource is the source for a task text the owner typed: Draft reads
+// maxDraftSourceRunes of each field, so the text fills both in turn.
+func typedDraftSource(text string) DraftSource {
+	runes := []rune(strings.TrimSpace(text))
+	cut := min(len(runes), maxDraftSourceRunes)
+	return DraftSource{Text: string(runes[:cut]), Intent: string(runes[cut:])}
+}
+
+// clipped reports whether Draft reads only the first part of s.
+func (s DraftSource) clipped() bool {
+	return utf8.RuneCountInString(s.Text) > maxDraftSourceRunes || utf8.RuneCountInString(s.Intent) > maxDraftSourceRunes
 }
 
 // Draft asks the light tier for a goal and criteria for src. The reply is

@@ -202,7 +202,7 @@ func (p *Processor) repeat(ctx context.Context, b mailbox, r record, o secure.Op
 	out, ok := decodeStored(stored)
 	switch {
 	case phase == state.PhaseBegun:
-		out = failed(reasonOutcomeUnknown, restartedMessage)
+		out = interrupted(stored)
 	case !ok:
 		out = failed(reasonOutcomeUnknown, "")
 	}
@@ -306,7 +306,7 @@ func (p *Processor) apply(ctx context.Context, b mailbox, r record, o secure.Ope
 	run := false
 	switch phase {
 	case state.PhaseBegun:
-		out = failed(reasonOutcomeUnknown, restartedMessage)
+		out = interrupted(stored)
 	case state.PhaseDone: // done but the order did not move: settle it again
 		var ok bool
 		if out, ok = decodeStored(stored); !ok {
