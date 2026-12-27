@@ -8,6 +8,7 @@ A highlighted line over the terminal after you answered an ask:
 
 - "Answer saved — it goes to Claude once the permission prompt is resolved" (the agent's name varies), later "Still waiting for the permission prompt — Dismiss to send the answer through the session's brief instead".
 - "Answer typed into the terminal — press Return to send".
+- "Answer typed into the terminal — it goes by itself when the tool ends": nothing to do, Return now would answer the agent's permission prompt.
 - "Answer copied — paste it into the terminal and press Return".
 - "Answer saved — it goes to the session's brief when it starts".
 - "The agent withdrew this ask — your draft is kept".

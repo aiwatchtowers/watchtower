@@ -59,7 +59,7 @@ func recordCodexPull(database *db.DB, row db.CodexWatchRow, turn sessionfeed.Tur
 		return nil
 	}
 	if turn.Aborted {
-		if err := closeAbortedTools(database, row, turn.At); err != nil {
+		if err := closeAbortedTools(database, row.ID, row.SessionID, turn.At); err != nil {
 			return err
 		}
 	}
@@ -90,12 +90,12 @@ func recordCodexPull(database *db.DB, row db.CodexWatchRow, turn sessionfeed.Tur
 	return recordAgentEvent(database, row.ID, row.WorkbenchID, ev, write)
 }
 
-// closeAbortedTools closes the calls of row's own conversation opened before
+// closeAbortedTools closes the calls row id's conversation opened before
 // at; a file without the column has none.
-func closeAbortedTools(database *db.DB, row db.CodexWatchRow, at time.Time) error {
+func closeAbortedTools(database *db.DB, id int64, conversation string, at time.Time) error {
 	ok, err := database.HasColumns("terminal_sessions", "agent_open_tools")
 	if err != nil || !ok {
 		return err
 	}
-	return database.ApplyToolChange(row.ID, db.ToolChange{Op: db.ToolCloseConversation, Conversation: row.SessionID}, at)
+	return database.ApplyToolChange(id, db.ToolChange{Op: db.ToolCloseConversation, Conversation: conversation}, at)
 }

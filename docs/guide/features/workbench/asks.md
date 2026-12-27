@@ -29,7 +29,7 @@ Your answer is saved first. Then one line goes to the agent's own input, not its
 Watchtower is careful not to talk over you:
 
 - If a permission prompt is waiting, nothing is typed into it. The line **Answer saved — it goes to Claude once the permission prompt is resolved** shows, and the answer follows afterwards. **Dismiss** cancels the sending and gives the answer to the agent in the session's next brief.
-- A session without that input gets the line typed. If unsent text is there, it is not sent: **Answer typed into the terminal — press Return to send**.
+- A session without that input gets the line typed. If unsent text is there, it is not sent: **Answer typed into the terminal — press Return to send**. If the agent may be asking a permission for a tool, the line waits: **Answer typed into the terminal — it goes by itself when the tool ends**. Do not press Return then, it would answer the permission.
 - If the session is not running, nothing is typed. The agent reads the answer when the session starts again.
 - If the agent withdrew the ask or replaced it with a newer round while you answered, nothing is sent and your draft is kept (**Discard draft** drops it).
 

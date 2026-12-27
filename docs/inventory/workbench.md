@@ -572,6 +572,29 @@ by hand.
 
 Since 2026-11-18 (Watchman phase 2, spec `docs/superpowers/specs/2026-11-16-watchman-design.md` §5 item 3, **owner approved in ask #1373**): the install adds one more `PreToolUse` command entry of ours, `<bin> workbench watchman-guard --workbench N` (`timeout: 5`, synchronous), alone in its own group with matcher `"*"` — `PreToolUse` then holds four groups: the owner's, the ask tool block's `AskUserQuestion` group, the state hook's `"*"` group and the guard's. It is recognised, moved back to its own group, updated from another binary and taken out by `integrate remove` under the same rules as the other entries (WATCHMAN-05); Codex gets it as a launch-flag hook, never written in the folder. Arming never edits the settings file.
 
+Since 2026-12-27 (board #3033, Antigravity CLI, owner approved with the spec
+`docs/superpowers/specs/2026-12-13-agy-harness-design.md`): `watchtower
+integrate agy --workbench N` merges one hook group and one MCP entry of ours
+into the folder's `.agents/hooks.json` and `.agents/mcp_config.json`, both
+files of the owner's repository. Every other byte stays, our entries are
+recognised by their command as above, and a file that is not the expected
+JSON, or a link that leaves the folder, is left alone and reported. Each file
+is written whole through a temp file and a rename; one that changed since it
+was read, or whose link now leads elsewhere, is read and merged once more and
+then left as it is. A tracked file is never hidden from git: its diff is
+shown. An exclude line is added only for an untracked file the install made
+that holds nothing but ours, and is dropped at the next install once it holds
+an entry of the owner's. What the installs made is kept in
+`.agents/.watchtower-install.json` (`devpack.FolderRecord`, untracked and
+hidden). `--remove` deletes a file only when the record says so, git does not
+track it, it is no link and nothing of the owner's is in it; any other one
+keeps the owner's entries, or `{}`. A lost record therefore keeps the file.
+An exclude line stays while another worktree of the repository still has its
+file. The skills in `.agents/skills` belong to every agent of the folder that
+reads them: a removal leaves them while another registered agent
+(`devpack.FolderInstaller`) or Codex is still set up there, and the last one
+takes them. Without such an agent Codex's removal is as before.
+
 **Why locked:** The workbench folder is the owner's repository. An installer
 that dropped one of the owner's settings keys or hooks, or clobbered an edited
 skill, would make every later `integrate` a risk to the owner's own setup.
@@ -598,6 +621,7 @@ skill, would make every later `integrate` a risk to the owner's own setup.
 - Session cleanup (2026-10-14, board #535) — in `internal/devpack/workbench_cleanup_permission_test.go`: `TestProj04_CleanupPermissionKeepsOwnerPermissions` (the owner's allow and deny entries, their order and other keys stay next to exactly one rule of ours), `TestProj04_MalformedPermissionsRefusedByEveryWorkbenchStep`, `TestProj04_CleanupPermissionRefusesASymlinkOutsideTheFolder`; supporting: `TestCleanupAllowRuleAndCommandQuoteTheBinaryTheSameWay`, `TestCleanupPermission_IdempotentAndReplacesStaleBin`, `TestCleanupPermission_MalformedSettingsIsAnErrorNotAnOverwrite`, `TestCleanupPermission_WriteKeepsAnEntryAddedMeanwhile`, `TestCleanupPermission_OwnerBareOrRelativeRuleIsNeverOurs`, `TestCleanupPermission_SymlinkInsideTheFolderIsFollowed`, `TestCleanupPermission_DirectoryLinkOutsideWithNoFile`
 - supporting: `internal/devpack/workbench_ask_guard_test.go::TestAskToolBlock_InAnotherMatcherGroupIsRepaired` (our entry under `""`, `"*"`, no matcher or `Bash` counts as missing and moves back to its own group, the owner's hooks there kept), `TestRemoveAskGuardHooksKeepsTheOwnerEntries`, `TestStatusWorkbench_AskGuardFlagsEachMissingHook` (a marker prompt alone is not installed, Repair replaces it)
 - `internal/devpack/workbench_methodology_test.go::TestProj04_PresetNoneRemovesOnlyOurFlow` (2026-10-15: ours removed, an edited copy and a foreign file byte-identical)
+- Antigravity CLI (2026-12-27, board #3033) — `internal/harness/agy/workbench_install_test.go::TestProj04_AgyInstallKeepsOwnerHooks`, `internal/harness/agy/workbench_remove_test.go::TestProj04_AgyRemovalKeepsOwnerFiles`; supporting, in the same files: `TestInstallAgy_ForeignEntryUnhidesTheFile`, `TestRemoveAgy_KeepsLinesOfOtherWorktrees`, `TestRemoveAgy_Skills`, `TestInstallAgy_RepointedLink`, `TestInstallAgy_Atomic`; `cmd/integrate_folder_agent_test.go::TestIntegrateRemove_SharedSkillsStayForTheLastAgent`
 - `internal/devpack/workbench_methodology_test.go::TestProj04_DriftedV8KeepsSingleFileNoFlow` (Claude Code and Codex copies)
 - Multi-folder workbench (2026-11-18, board #2003, spec §6.7, owner approved with the spec): one more entry of ours under `PostToolUse` — the synchronous `workbench outside-touch --workbench N` (`timeout: 5`) in its own group with matcher `Read|Edit|Write|MultiEdit|NotebookEdit|Glob|Grep`, beside (never inside) the state entry's group and the owner's groups; installed and removed with the state hooks but not one of them (`state_hooks` does not count it; `integrate status` reports it as `outside_touch`) — `internal/devpack/workbench_outside_touch_test.go::TestProj04_OutsideTouchHookKeepsOwnerHooks` (the owner's `Read` group and no-matcher entry kept exactly, ours once in its own group, a stale binary's entry updated in place with the owner's key on it kept); `TestInstallWorkbenchInstallsTheStateHooks`, `TestInstallStateHooksAddsSubagentStopAndStart` and the legacy migration tests now expect that second `PostToolUse` group (assertions added, none relaxed)
 - Multi-folder workbench (2026-11-18, board #2003, ask #1545) — supporting, the install runs in every folder under the same rules: `cmd/workbench_folder_test.go` (`TestFolderAddInstallsWithTheBenchID`, `TestFolderAddInstallFailureKeepsTheFolder`, `TestFolderLocateReinstallsAtTheNewPath`, `TestResyncInstallsEveryFolder`), `cmd/workbench_merge_test.go` (`TestWorkbenchMergeMovesAndReinstalls`, `TestWorkbenchSessionEnsureInstallReinstallsAMergedFolder`), `internal/workbenchfolders/merge_test.go::TestMergeReinstallsWorktreesOfMovedSessions`
@@ -1619,6 +1643,18 @@ the host's watch does not see an interrupt in the first turn until the next
 hook, because it knows the transcript path only from the first `agentStop`;
 `session-probe` finds the log by the session id.
 
+**Antigravity CLI's interrupt (2026-12-27, board #3033, owner approved with the agy
+spec).** An interrupted turn, and one whose tool call the owner declined, sends
+no hook. The session host's watch reads the end of the transcript and stores
+`waiting` with the file's time, over `working` only and only when newer than
+the row's state, so a later hook wins. The open tool calls of that
+conversation up to that time are closed first (PROJ-12); when that write fails
+the state is not written either, and the next tick does both again. Guards:
+`cmd/workbench_hook_agy_test.go::TestAgyToolWindowClosedByInterrupt`,
+`cmd/session_host_toolgate_test.go` (`TestToolWindow_FailedCloseIsRetried`,
+`TestToolWindow_AbortOnAFileWithoutTheColumn`: Codex and Copilot aborts are
+unchanged, also on a file without the column).
+
 **Why locked:** Owner decisions of board #312 (2026-10-03), and the states
 brainstorm of the session report (1a, 2a, 3a, 4: all). A status hook that
 injected text into the agent, blocked a prompt, or showed a state for a dead
@@ -1798,6 +1834,31 @@ call an earlier run left behind does not count. With a v1-only host, which
 cannot hold a Return, the line stays typed for the owner. No other agent
 writes the column, so nothing changes for them.
 
+The held Return in detail (same day, after the task review):
+
+- While the host holds it (`return_held` on its `delivered` reply), no surface
+  asks the owner for a Return, which would answer agy's prompt: the bar, the
+  ask, the Workchat, the review, the Watchman journal and the phone's echo
+  (`result.return_held`) say it goes by itself when the tool ends. "Press
+  Return" shows only when the host gives it up (`left_typed` with the line's
+  id: the owner's input, a second line, a failed hold), and goes away when it
+  is sent. An older host never says `return_held`, so its line asks for a
+  Return as before. The phone's caption is the reply's and is not updated.
+- The hold looks at the calls once more right before the write, inside the
+  terminal's write lock and for 250 ms at most; a look that fails keeps
+  holding. What remains: a call that opens after that read, or whose
+  `PreToolUse` hook has not written yet.
+- A tool change a hook could not write to the database (a lock held past the
+  hook's wait) is kept as a file under `<workspace>/sessions/<row>/tools/`,
+  0600, with the operation, conversation and step and nothing of the payload.
+  While one of this run is there, the host and the Desktop read the calls as
+  open. The next tool or turn write of the row, or the hold itself, applies
+  and deletes them; process exit, a new run and the row's deletion clear them.
+  A crash between the write and the delete applies them again, which at worst
+  holds until the turn or the process ends.
+- A goal line is never held this way (it stays typed): its session may have
+  left the goal by the time the tool ends.
+
 The diff reviewer (board #328, 2026-10-16) uses the same delivery for its
 rounds: the second fixed line `Review round #<id> sent (<n> comment[s]) — read
 it with get_review <id> using the watchtower-workbench skill.` (Swift
@@ -1833,7 +1894,7 @@ would send the agent to read an answer that is not there — the
 - `WatchtowerDesktop/Tests/CodeNav/CodeHandoffCenterTests.swift` (`testAFailedStateReadAfterTheAnswersPauseLeavesTheLineTyped`, `testProj12_WithoutTheStateHooksAnAnswerIsOnlyPasted` — no state row, an earlier run's state or mark, an unknown value: only pasted, the bar asks for Return; `testProj12_AFreshOrResumedRunWithTheStateHooksGetsTheReturn` — the run's mark gets the Return and no bar, a relaunch's leftover state does not; `testProj12_ACompactWhileIdleKeepsTheReturn` — a mark, then a turn's `waiting`, each across a compaction's id move, read through the real stored-row query; all the wiring through a real `SessionAgentStateCenter`)
 - `cmd/workbench_brief_session_test.go::TestProj12_ANewRunWithTheStateHooksIsMarked` (startup and resume with the state hooks mark the run; without them, or for a nested `claude -p`, nothing is stamped), `cmd/workbench_brief_session_test.go::TestProj12_CompactWhileIdleKeepsTheRunsState` (a `compact` SessionStart onto the same or a new id keeps a turn's `waiting` or the run's mark and its stamp)
 - Codex (2026-10-12, board #399): `WatchtowerDesktop/Tests/TerminalCenterSubmitTests.swift` (`testProj12_CodexAnswerHeldWhileApproval`, `testProj12_CodexAnswerNotSubmittedBeforeHooksReported`, `testProj12_CodexShiftTabKeepsTheDraftState` (#1748)); supporting: `TerminalCenterSubmitTests` (`testCodexSubmitIsBracketedPasteThenCR`, `testCodexMultilineAnswerOnePrompt`, `testCodexDraftTrackingUsesCodexNewline`), `WatchtowerDesktop/Tests/Core/AgentInputProfileTests.swift` (`testClaudeProfileBytesUnchanged`, `testCodexProfileIsCRSubmitWithCtrlJNewline`); every existing PROJ-12 guard unchanged
-- An open tool call (2026-12-27, board #3033): `internal/sessionhost/toolgate_test.go` (`TestProj12_AgyAnswerHeldWhileToolOpen`, `TestProj12_ToolOpenWithoutAGateLeavesTheLineTyped`), `internal/askanswer/toolopen_test.go::TestProj12_AnswerCheckSaysToolOpen`, `WatchtowerDesktop/Tests/TerminalCenterSubmitTests.swift` (`testAnswerHeldWhileToolOpen`, `testAnswerHeldWhileASubagentsToolOpen`, `testAV1HostLeavesTheLineTypedWhileAToolIsOpen`); supporting: `internal/sessionstate/status_test.go::TestToolOpen_LateSetAfterExitIgnored`, `cmd/workbench_hook_agy_test.go` (`TestAgyToolWindowClosedByStop`, `TestAgyToolWindowClosedByTheNextPrompt`, `TestAgyToolWindowNotInheritedByNextRun`, `TestAgyToolWindowClosedByInterrupt`), `WatchtowerDesktop/Tests/Core/TerminalSessionQueriesTests.swift::testOpenToolsRead`
+- An open tool call (2026-12-27, board #3033): `internal/sessionhost/toolgate_test.go` (`TestProj12_AgyAnswerHeldWhileToolOpen`, `TestProj12_ToolOpenWithoutAGateLeavesTheLineTyped`, `TestProj12_HeldReturnLooksAgainBeforeTheWrite`, `TestProj12_LastLookIsBounded`, `TestProj12_HeldReturnWhenTheDatabaseDoesNotOpen`, `TestProj12_HeldReturnIsToldAndGivenUp`, `TestProj12_ToolOpenWithoutAGatePromisesNoReturn`), `internal/askanswer/toolopen_test.go::TestProj12_AnswerCheckSaysToolOpen`, `WatchtowerDesktop/Tests/TerminalCenterSubmitTests.swift` (`testAnswerHeldWhileToolOpen`, `testAnswerHeldWhileASubagentsToolOpen`, `testAV1HostLeavesTheLineTypedWhileAToolIsOpen`, `testProj12_HeldReturnAsksForNothingUntilGivenUp`), `WatchtowerDesktop/Tests/SessionAgentStateCenterTests.swift::testProj12_KeptToolChangeReadsAsAnOpenCall`, `WatchtowerDesktop/Tests/Core/OpenToolsFixtureTests.swift::testProj12_KeptToolChangeHoldsTheReturn`, `WatchtowerMobile/Tests/SessionInputWiringTests.swift::testProj12_ATypedDeliveryWhoseReturnIsHeldAsksForNothing`, `WatchtowerMobile/Tests/AskFormTests.swift::testProj12_ATypedAnswerWhoseReturnIsHeldAsksForNothing`; supporting: `internal/sessionstate/status_test.go::TestToolOpen_LateSetAfterExitIgnored`, `cmd/workbench_hook_agy_test.go` (`TestAgyToolWindowClosedByStop`, `TestAgyToolWindowClosedByTheNextPrompt`, `TestAgyToolWindowNotInheritedByNextRun`, `TestAgyToolWindowClosedByInterrupt`), `WatchtowerDesktop/Tests/Core/TerminalSessionQueriesTests.swift::testOpenToolsRead`
 - `WatchtowerDesktop/Tests/Core/OwnerAskQueriesTests.swift` (`testAnsweringAnAskWithdrawnMeanwhileThrowsNotOpenAndWritesNothing`)
 - `cmd/workbench_brief_test.go::TestProj12_AnsweredAskSurvivesAFullBoard`
 - Events lost (OpenCode, #3394): `internal/askanswer/lost_test.go` (`TestLostEventsHoldEveryLine`, `TestLostEventsAfterThePasteGetNoReturn`, `TestLostEventsReadFromTheMark`), `internal/sessionline/gate_test.go::TestGate_LostEventsHoldEveryState`, `cmd/workbench_opencode_hooks_test.go::TestOpenCodeLostStreamHoldsEveryLine`, `cmd/session_host_watch_test.go::TestLostMarkBelongsToHookPluginsAlone`, `internal/hub/actions/handlers/session_input_test.go::TestOpenCodeLostStreamHoldsThePhoneLine`, `internal/hub/actions/handlers/permission_test.go::TestInterruptWithLostEventsSendsNoEsc`, `internal/sessionmsg/delivery/deliver_test.go::TestProj23_LostEventsHoldTheLine`; Desktop: `SessionLineDeliveryTests` (`testLostEventsHoldEveryLine`, `testLostEventsAfterThePasteGetNoReturn`, `testAnApprovalThenLostStillHoldsUntilANewRun`), `OwnerAsksViewModelTests::testProj12_AnAnswerIsHeldOnceTheEventsAreLost`, `CodeHandoffCenterTests` (`testASessionWithLostEventsGetsNoPasteAndNoReturn`; the read at Send: `testEventsLostSinceTheLastPollGetNoPaste`, `testAnApprovalSinceTheLastPollGetsNoPaste`, `testAFailedStateReadBeforeThePasteGetsNoPaste`, `testARelaunchDuringTheStateReadGetsNoPaste`), `WorkchatModelTests::testLostEventsHoldTheMessageAndTheStop`, `SessionControlTests` (`testLostEventsHoldBothLineChecksAndTheEsc`; the read at Stop: `testInterruptReadsTheStateFresh`, `testInterruptSendsNothingAfterAFailedStateRead`, `testInterruptSendsNothingIntoARunStartedDuringTheRead`), `TerminalCenterSubmitTests::testATypedAnswersBarWithLostEventsSaysToLookAndEndsOnTheReturn`; the mark is no submit: `internal/sessionmsg/delivery/deliver_test.go::TestPromptFlagKeptWhenTheEventsAreLost`
@@ -3422,7 +3483,7 @@ owner never saw.
 
 ## Changelog
 
-- 2026-12-27 (Antigravity CLI, board #3033, **owner approved with the agy spec, P2**): **PROJ-12 amended** — an open tool call of an agent that reports no permission prompt holds a pasted line's Return until the call ends. **PROJ-04** covers the agent's two folder files (`.agents/hooks.json`, `.agents/mcp_config.json`) under its existing rules, guard `internal/harness/agy/workbench_install_test.go::TestProj04_AgyInstallKeepsOwnerHooks`. No guard relaxed or renamed.
+- 2026-12-27 (Antigravity CLI, board #3033, **owner approved with the agy spec, P2**): **PROJ-12 amended** — an open tool call of an agent that reports no permission prompt holds a pasted line's Return until the call ends. **PROJ-04** covers the agent's two folder files (`.agents/hooks.json`, `.agents/mcp_config.json`) under its existing rules, guards `TestProj04_AgyInstallKeepsOwnerHooks` and `TestProj04_AgyRemovalKeepsOwnerFiles`. **PROJ-11** — its interrupt is read from the transcript. **PROJ-17**: `internal/db/deleting_rows_guard_test.go` allows one more read of a deleting row, `readOpenTools` (one row's calls by id, for the check before a Return and for the write of a hook or the session host): a deleting row's terminal may still show a prompt, and an Undo keeps the row. No guard relaxed or renamed.
 - 2026-12-27 (computer-use dialogs drawn in the terminal, board #3700, **owner approved in ask #3202**): **PROJ-11, PROJ-12 and PROJ-21 amended** — a `request_access` or `request_full_control` call shows as Needs approval 3 s after its start and until its own end, holds lines from its start, and is answered only in the terminal, never from the phone, the Mac card, the Stream Deck or by Watchman. PROJ-16 and PROJ-23 hold their lines through the same gate; their entries are unchanged. An agent stopped by an error while its subagent's dialog is open shows Needs approval, not Error (**owner approved in ask #3213**). No guard relaxed or renamed; new guards are listed in the three entries.
 - 2026-12-26 (allowing or denying an agent's request from the Stream Deck, spec `docs/superpowers/specs/2026-12-26-stream-deck-permissions-design.md` §9, **owner approved in ask #3126**): **PROJ-21 amended** — a press on the deck goes through `SessionControl.answerPermission` with `decidedBy` `"Mac"`, after the receiver's checks. No guard relaxed or renamed; new guard `testProj21_DeckPressStoresTheCardsDecision`.
 - 2026-12-26 (OpenCode checked live, board #3621): wording only, no guard changed. The limit on who sees an OpenCode session's brief is now captured, not presumed (`internal/harness/opencode/testdata/l1live` B10).

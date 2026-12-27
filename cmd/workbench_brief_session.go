@@ -448,9 +448,9 @@ func writeLaunchSessionStart(database *db.DB, row db.TerminalSession, ev hookEve
 
 // writeCodexSessionID is the plan's id write: a NULL id takes the payload's
 // (with its transcript path) through SetTerminalAgentSessionID, which never
-// fills a claude row; a move goes through the Claude Code switch write. ok is
-// false when a set lost a race (another start stored an id first): nothing
-// more is written then.
+// changes an id once set, so not one the app gave at launch; a move goes
+// through the switch write. ok is false when a set lost a race (another
+// start stored an id first): nothing more is written then.
 func writeCodexSessionID(database db.AgentStartTx, row db.TerminalSession, ev hookEvent, plan sessionStartPlan) (ok bool, err error) {
 	switch plan {
 	case sessionStartSet:
