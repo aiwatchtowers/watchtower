@@ -61,6 +61,7 @@
 
 ## Changelog
 
+- 2026-12-27 (OpenCode's live turns passed, board #3712): its row is `read_folder: folder_tools` again, after some hours as `none`. No guard relaxed.
 - 2026-12-27 (sign-ins of other agents, board #3712): **LLMTRANSPORT-02** also leaves out the sign-in files of other coding agents. Four guards added. No guard relaxed.
 - 2026-12-26 (folder tools for OpenCode and Copilot, board #3712, spec `docs/superpowers/specs/2026-12-26-harness-read-folder-tools-design.md`): **LLMTRANSPORT-02** added. LLMTRANSPORT-01 unchanged. No guard relaxed.
 - 2026-12-25 (Copilot, #3035): the Swift scan also reads `"copilot"` literals and `.copilot` comparisons and cases, as the Go guard already did; `testLLMTRANSPORT01CatchesANewNameCheck` gains both forms. No baseline entry added, no guard relaxed.
