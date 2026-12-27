@@ -3,6 +3,7 @@
 const D = require('./draw.js'), { Follow } = require('./follow.js'), { Others, identity } = require('./others.js'), { noAllow } = require('./request.js'), { Launcher, openRun } = require('./launch.js');
 const LOOK = 'Look at this review on your Mac.';
 const REASON = { questions: 'It has questions to answer.', open: 'The review has open points.' }; // any other: LOOK
+const PRESSURE = new Map([['warning', D.TONE.orange.c], ['critical', D.TONE.red.c]]); // any other: green
 const DOCUMENT = { spec: 'Spec', design: 'Design', plan: 'Plan' };
 // The Answerer's name for what an item asks: an ask's number, or 'r' and a request's. An agent without a request has none.
 const stateID = (w) => (w.request ? 'r' + w.request : w.ask);
@@ -17,6 +18,7 @@ class Screen {
     this.answers = answers; this.now = now; this.t = 0;
     this.launches = new Launcher({ keys: answers.keys, post: answers.post, now: answers.now, random: answers.random });
     this.data = null; this.locked = false; this.error = ''; this.level = { claude: null, codex: null };
+    this.load = 'off'; // see measured()
     this.seen = new Map(); this.answered = new Set(); this.listed = false; // see compare()
     this.open = null; this.item = null; this.fx = null;
     this.follows = new Follow(); this.others = new Others({ now }); this.show('picker');
@@ -28,6 +30,8 @@ class Screen {
   // What the next read looks up.
   wants() { return { watch: this.answers.watch, requests: this.requests, reply: this.launches.wantsReply }; }
   limits(level) { this.level = level; }
+  // What load.js read. No answer is a dash only when the last answer was "on": the keys of a load that is off, or was never on, stay dark.
+  measured(load) { if (load || this.load !== 'off') this.load = load; }
   // `bench`, `sessions` or `picker`, on its first pages. An open ask stays over it. A wave belongs to the screen it began on.
   // `read`: a read brought it, not the owner, whose finger may be on its way to the second press.
   show(view, { read = false } = {}) {
@@ -180,9 +184,15 @@ class Screen {
     const look = this.launches.look(a, at), press = () => ({ act: () => this.launches.press(a, at, look === 'runAgain') });
     return [D.auto({ label: a.label, where, look }, t), look === 'ready' || look === 'runAgain' ? press() : this.launches.goTo(a)];
   }
-  // The keys of the bottom row that need no data of the deck: the app, and the limits.
+  // Whether keys() draws the row of app().
+  get bottom() { return !this.locked && (!!this.error || (!!this.data && !this.open)); }
+  // The keys of the bottom row that need no data of the deck: the app, the Mac's load, and the limits.
   app(put) {
     put(24, D.logo(), { go: {}, launch: true });
+    if (this.load !== 'off') {
+      const { cpu = null, ram = null, ssd = null, pressure } = this.load ?? {}, go = { type: 'mac_load' };
+      put(27, D.plan('CPU', cpu), { go }); put(28, D.plan('RAM', ram, PRESSURE.get(pressure) ?? D.TONE.green.c), { go }); put(29, D.plan('SSD', ssd), { go });
+    }
     put(30, D.plan('Claude', this.level.claude), { go: { type: 'plan_usage' } }); put(31, D.plan('Codex', this.level.codex), { go: { type: 'plan_usage' } });
   }
   // The workbenches, and what waits outside the one on screen: on the picker, everywhere.

@@ -107,6 +107,12 @@ async function reply(run) {
   const [, nonce, result] = /^([^:]+):(opened|refused)$/.exec((await preference(run, 'streamDeck.automationReply').catch(() => null)) ?? '') || [];
   return nonce ? { nonce, result } : null;
 }
+// The workspace's folder: the one of the database the app opened last.
+async function workspace(run = exec) {
+  const file = await preference(run, 'streamDeck.workbenchDatabase');
+  if (!file) throw new Reason('no workspace');
+  return path.dirname(file);
+}
 const running = (run) => run('/usr/bin/pgrep', ['-f', '^/Applications/Watchtower.app/Contents/MacOS/WatchtowerDesktop']);
 // Status, picked labels and verdict of the given asks; null for a row that is gone.
 async function results(run, ids) {
@@ -245,4 +251,4 @@ const post = (json, run = exec) => notify(run, json, NOTIFICATION); // a signed 
 async function launch(run = exec) {
   await run('/usr/bin/open', ['-b', 'com.watchtower.desktop']).catch(() => { throw new Error('open failed'); });
 }
-module.exports = { snapshot, isLocked, limits, launch, show, post, state };
+module.exports = { Reason, because, workspace, snapshot, isLocked, limits, launch, show, post, state };
