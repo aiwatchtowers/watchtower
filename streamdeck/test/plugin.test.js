@@ -7,7 +7,7 @@ const { BIN, FIXTURE, fakeSpawn, settle, ask, review, request, snapshot, auto } 
 const bare = (image) => image.replace('data:image/svg+xml;charset=utf8,', '');
 async function start(first) {
   const { spawn, children } = fakeSpawn(), clock = { ms: 1700000000000 };
-  const p = { children, clock, sent: [], shown: [], posted: [], watches: [], requests: [], timers: [], exits: [], limitReads: 0, helper: null, data: first, postError: null, showError: null, launchError: null, launched: 0, replies: [], limits: { claude: 22, codex: 11 }, lock: false, lockReads: 0 };
+  const p = { children, clock, sent: [], shown: [], posted: [], watches: [], requests: [], timers: [], exits: [], limitReads: 0, helper: null, data: first, postError: null, showError: null, launchError: null, launched: 0, replies: [], load: 'off', loadReads: 0, limits: { claude: 22, codex: 11 }, lock: false, lockReads: 0 };
   const { KeyReader } = require(path.join(BIN, 'key.js')), { Answerer } = require(path.join(BIN, 'answer.js')), { Screen } = require(path.join(BIN, 'screen.js')), { Sleeper } = require(path.join(BIN, 'sleep.js'));
   const fakes = {
     './screen.js': { Screen: class extends Screen { constructor(a) { super(a, { now: () => clock.ms }); p.screen = this; } } },
@@ -17,6 +17,8 @@ async function start(first) {
       Sleeper: class extends Sleeper { constructor() { super({ now: () => clock.ms }); } },
       watch: ({ onLine, log }) => { p.helper = { onLine, log, stopped: false }; return { stop() { p.helper.stopped = true; } }; }
     },
+    'node:net': {},
+    './load.js': { readLoad: async (_connect, _workspace, log) => { p.loadReads++; return typeof p.load === 'function' ? p.load(log) : p.load; } },
     // `data`, `limits` and `lock`: the answer, the error, or a function that gives one.
     './data.js': {
       snapshot: async (watch, _run, requests, reply) => { p.watches.push(watch); p.requests.push(requests); p.replies.push(reply); if (typeof p.data === 'function') return p.data(watch, requests, reply); if (p.data instanceof Error) throw p.data; return p.data; },
@@ -42,6 +44,7 @@ async function start(first) {
     (name) => fakes[name], process, WebSocket, setTimeout, clearTimeout, setInterval);
   p.press = async (key) => { ws.onmessage({ data: JSON.stringify({ event: 'keyDown', context: 'c' + key }) }); await settle(); };
   p.appear = (key) => ws.onmessage({ data: JSON.stringify({ event: 'willAppear', context: 'c' + key, payload: { coordinates: { row: key >> 3, column: key % 8 } } }) });
+  p.keyEvent = async (event, key) => { ws.onmessage({ data: JSON.stringify({ event, context: 'c' + key }) }); await settle(); };
   // What the helper printed, and a message of the Stream Deck app.
   p.line = async (line) => { p.helper?.onLine(line); await settle(); };
   p.event = async (event) => { ws.onmessage({ data: JSON.stringify({ event }) }); await settle(); };
@@ -1158,4 +1161,85 @@ test('an error of the code itself is logged by its name only', async () => {
   p.screen.update = () => { throw new TypeError("Cannot use 'in' operator to search for 'x' in Nightly check"); };
   await p.poll();
   assert.deepEqual(p.logs(), ['read failed: TypeError']);
+});
+
+const LOAD = { cpu: 34, ram: 64, ssd: 78, pressure: 'normal' };
+test('the load is read every 2 s while its keys are drawn, and a press opens it on the Mac', async () => {
+  const p = await start(snapshot());
+  p.load = LOAD;
+  await p.pass(20000);
+  assert.ok(p.loadReads >= 9 && p.loadReads <= 11, String(p.loadReads));
+  assert.match(p.image(27), />34%</); assert.match(p.image(28), />64%</); assert.match(p.image(29), />78%</);
+  for (const k of [27, 28, 29]) await p.press(k);
+  assert.deepEqual(p.shown, Array(3).fill({ type: 'mac_load' }));
+  p.load = null;
+  await p.pass(2500);
+  assert.match(p.image(27), />–</);
+  p.load = 'off';
+  await p.pass(2500);
+  assert.doesNotMatch(p.image(27), /<text/);
+  await p.press(27);
+  assert.equal(p.shown.length, 3);
+});
+
+test('a load that does not come holds nothing up: the poll keeps its times, and there is one read', async () => {
+  const p = await start(snapshot()), slow = held(), usual = await start(snapshot());
+  await p.pass(2500); await usual.pass(2500);
+  p.load = () => slow.promise;
+  const reads = p.loadReads;
+  await p.pass(20000); await usual.pass(20000);
+  assert.equal(p.watches.length, usual.watches.length);
+  assert.equal(p.loadReads, reads + 1);
+  slow.ok(LOAD); await settle(); p.frame();
+  assert.match(p.image(27), />34%</);
+});
+
+test('no read of the load while locked, asleep, on an open ask, or without its keys on the deck', async () => {
+  const quiet = async (p, why) => { const n = p.loadReads; await p.pass(10000); assert.equal(p.loadReads, n, why); };
+  const again = async (p, why) => { const n = p.loadReads; await p.pass(500); assert.equal(p.loadReads, n + 1, why + ': at once'); };
+  const p = await start(snapshot());
+  await p.pass(1000);
+  p.data = LOCKED; await p.poll();
+  await quiet(p, 'locked');
+  p.data = snapshot(); await p.poll();
+  await again(p, 'unlocked');
+  await p.line('sleep');
+  await quiet(p, 'asleep');
+  await p.line('wake');
+  await again(p, 'awake');
+  await p.press(0);
+  assert.match(p.image(23), />Back</);
+  await quiet(p, 'an open ask');
+  await p.press(23);
+  await again(p, 'back');
+  for (const k of [27, 28, 29]) await p.keyEvent('willDisappear', k);
+  await quiet(p, 'no keys');
+  p.appear(28);
+  await again(p, 'one key');
+});
+
+test('nobody knows the lock: the load is not read, and its keys show dashes, or stay dark when it is off', async () => {
+  for (const [load, want] of [[LOAD, />–</], ['off', /^(?!.*<text)/]]) {
+    const p = await start(snapshot());
+    p.load = load;
+    await p.pass(2500);
+    p.data = new Error('ioreg');
+    await p.poll();
+    p.frame();
+    const reads = p.loadReads;
+    await p.pass(5000);
+    assert.equal(p.loadReads, reads);
+    assert.match(p.image(27), want);
+    assert.match(p.image(11), />No</);
+  }
+});
+
+test('the load is read while the database fails, and its log line reaches the deck', async () => {
+  const p = await start(snapshot());
+  p.data = Object.assign(new Error('no CLI'), { locked: false });
+  p.load = (log) => { log('load not read: ENOENT'); return LOAD; };
+  await p.poll();
+  await p.pass(2250);
+  assert.match(p.image(27), />34%</); assert.match(p.image(11), />No</);
+  assert.ok(p.logs().includes('load not read: ENOENT'));
 });

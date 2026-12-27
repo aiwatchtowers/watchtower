@@ -1,5 +1,6 @@
 'use strict';
 const { Screen } = require('./screen.js'), { Answerer } = require('./answer.js'), { KeyReader } = require('./key.js'), { Sleeper, watch } = require('./sleep.js'), data = require('./data.js');
+const net = require('node:net'), { readLoad } = require('./load.js');
 const arg = (k) => process.argv[process.argv.indexOf(k) + 1];
 const ws = new WebSocket('ws://127.0.0.1:' + arg('-port'));
 const cells = new Map(), sent = new Map(); // context -> key index, context -> the key as last drawn: its picture and its press
@@ -66,7 +67,7 @@ async function poll(now = false) {
     if (mine !== polls) return;
     if (late(false)) return retry();
     if (e.locked === false) lock(false); // the lock was read and the rest was not
-    else if (!screen.locked) { rest(); screen.limits({ claude: null, codex: null }); } // nobody knows: no limits until it is
+    else if (!screen.locked) { rest(); screen.limits({ claude: null, codex: null }); if (screen.load !== 'off') screen.load = null; } // nobody knows: no limits until it is
     screen.error = 'x'; draw();
     if (failing !== why(e)) log('read failed: ' + (failing = why(e)));
   }
@@ -110,6 +111,18 @@ async function limits() {
   limitTimer = setTimeout(limits, 60000);
 }
 function rest() { reading = false; limitReads++; clearTimeout(limitTimer); }
+// The Mac's load is read every 8th frame, 2 s, while its keys are drawn and the Mac is known to be unlocked; at once when that begins.
+// It is beside the poll, so a slow daemon holds nothing up.
+let frames = 0, asking = false; // frames until the next read
+const looking = () => reading && screen.bottom && !sleeper.picture() && [27, 28, 29].some((i) => [...cells.values()].includes(i));
+async function load() {
+  if (!looking()) { frames = 0; return; }
+  if (frames-- > 0 || asking) return;
+  frames = 7; asking = true;
+  const got = await readLoad(net.connect, data.workspace, log);
+  asking = false;
+  if (looking()) screen.load = got; // else the keys went away meanwhile, and the next look reads again
+}
 // The Mac falls asleep in a second. No poll starts until it wakes, and one under way is dropped.
 function sleep() {
   clearTimeout(timer); timer = null;
@@ -146,7 +159,7 @@ async function open(here, go, k, context) {
     });
   } catch (e) { if (here()) send({ event: 'showAlert', context }); log(`${what} failed: ${e.message}`); }
 }
-ws.onopen = () => { send({ event: arg('-registerEvent'), uuid: arg('-pluginUUID') }); poll(); setInterval(frame, 250); helper = watch({ onLine: heard, log }); };
+ws.onopen = () => { send({ event: arg('-registerEvent'), uuid: arg('-pluginUUID') }); poll(); setInterval(() => { frame(); load(); }, 250); helper = watch({ onLine: heard, log }); };
 ws.onclose = () => process.exit(0);
 process.on('SIGTERM', () => process.exit(0));
 process.on('exit', () => { keys.stop(); helper?.stop(); }); // every way out: neither macOS's dialog nor the helper outlives the plugin
