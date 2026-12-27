@@ -205,6 +205,12 @@ type PlanUsageConfig struct {
 	Enabled bool `mapstructure:"enabled"` // poll the Claude plan usage endpoint (default: true)
 }
 
+// MacLoadConfig controls Mac load — the daemon samples this Mac's CPU, memory
+// and disk once a minute (spec 2026-12-27). No AI, no cost.
+type MacLoadConfig struct {
+	Enabled bool `mapstructure:"enabled"` // measure and show this Mac's load (default: false)
+}
+
 // CatchupConfig controls the on-demand absence recap.
 type CatchupConfig struct {
 	Caps           CatchupCaps `mapstructure:"caps"`
@@ -452,6 +458,7 @@ type Config struct {
 	ReactionCommands ReactionCommandsConfig      `mapstructure:"reaction_commands"`
 	PlanUsage        PlanUsageConfig             `mapstructure:"plan_usage"`
 	ApprovalCards    ApprovalCardsConfig         `mapstructure:"approval_cards"`
+	MacLoad          MacLoadConfig               `mapstructure:"mac_load"`
 	Tracks           TracksConfig                `mapstructure:"tracks"`
 	People           PeopleConfig                `mapstructure:"people"`
 	Calendar         CalendarConfig              `mapstructure:"calendar"`
@@ -562,6 +569,7 @@ func Load(configPath string) (*Config, error) {
 	v.SetDefault("reaction_commands.interval_hours", DefaultReactionCommandsIntervalHours)
 	v.SetDefault("plan_usage.enabled", DefaultPlanUsageEnabled)
 	v.SetDefault("approval_cards.enabled", DefaultApprovalCardsEnabled)
+	v.SetDefault("mac_load.enabled", DefaultMacLoadEnabled)
 	v.SetDefault("tracks.enabled", DefaultTracksEnabled)
 	v.SetDefault("people.enabled", DefaultPeopleEnabled)
 	v.SetDefault("targets.next_step.enabled", DefaultTargetsNextStepEnabled)

@@ -93,8 +93,8 @@ const (
 // RecordKeyPaths are the config.yaml paths the record carries, each a
 // value or a whole section. What is left out stays per host: the
 // workspaces and their Slack tokens, active_workspace, the hub, db,
-// privacy, transcripts and workbench sections, the CLI paths, the Ollama
-// URL, the chat's claude.ai switches, the sync loop's own cadence, the
+// privacy, transcripts, workbench and mac_load sections, the CLI paths, the
+// Ollama URL, the chat's claude.ai switches, the sync loop's own cadence, the
 // Jira site binding, and the legacy features.* block.
 var RecordKeyPaths = []string{
 	"ai.provider", "ai.model", "ai.models", "ai.providers", "ai.fallback", "ai.context_budget", "ai.workers",

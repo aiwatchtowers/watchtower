@@ -162,6 +162,18 @@ final class GoldenRoundTripTests: XCTestCase {
         try assertRoundTrip(IdeaUndoChatRequest.self, golden: "IdeaUndoChatRequest")
     }
 
+    func testMacLoadHistoryRoundTrip() throws {
+        try assertRoundTrip(MacLoadHistory.self, golden: "MacLoadHistory")
+    }
+
+    func testMacLoadHistoryRequestRoundTrip() throws {
+        try assertRoundTrip(MacLoadHistoryRequest.self, golden: "MacLoadHistoryRequest")
+    }
+
+    func testMacLoadStateRoundTrip() throws {
+        try assertRoundTrip(MacLoadState.self, golden: "MacLoadState")
+    }
+
     func testMeetingsDeleteRequestRoundTrip() throws {
         try assertRoundTrip(MeetingsDeleteRequest.self, golden: "MeetingsDeleteRequest")
     }
