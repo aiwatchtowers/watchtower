@@ -1,5 +1,6 @@
 @testable import ChatUI
 import ChatWire
+import WatchtowerChatText
 import WatchtowerKit
 import WatchtowerSync
 import XCTest
@@ -78,11 +79,13 @@ final class DemoChatHubTests: XCTestCase {
         let kinds = Set(parts.map(\.kind))
         XCTAssertTrue(kinds.isSuperset(of: ["steps", "question", "text", "artifact"]), "kinds: \(kinds)")
         let texts = try parts.filter { $0.kind == ChatPartKind.text }.compactMap { try $0.decodePayload(ChatTextPayload.self)?.text }
-        let table = texts.flatMap { $0.components(separatedBy: "\n") }.filter { $0.hasPrefix("|") }
-        let columns = { (row: String) in row.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) } }
-        XCTAssertGreaterThanOrEqual(columns(try XCTUnwrap(table.first, "a table")).count, 6, "more columns than a phone fits")
-        XCTAssertTrue(columns(try XCTUnwrap(table.dropFirst().first)).allSatisfy { $0 == "---" }, "the delimiter row makes it a table")
-        XCTAssertEqual(Set(table.map { columns($0).count }).count, 1, "every row has a cell per column")
+        let tables = texts.flatMap { MarkdownDocument.parse($0) }.compactMap { block in
+            if case .table(let table) = block { table } else { nil }
+        }
+        let table = try XCTUnwrap(tables.first, "the reply parses to a table")
+        XCTAssertGreaterThanOrEqual(table.header.count, 6, "more columns than a phone fits")
+        XCTAssertEqual(table.rows.count, 3)
+        XCTAssertTrue(table.rows.flatMap { $0 }.allSatisfy { !$0.isEmpty }, "every cell has its text")
         let links = try texts.flatMap { text in
             try AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)).runs.compactMap(\.link)
         }
@@ -113,10 +116,10 @@ final class DemoChatHubTests: XCTestCase {
         XCTAssertEqual(action.argString("channel"), "#release")
         XCTAssertEqual(SlackSendProposal(action: action)?.target?.label, "#release")
         XCTAssertFalse(AgentActionCard.slackNeedsPick(action, editsSlack: false), "a failed post asks for no workspace")
-
-        let answer = try XCTUnwrap(chat.messages.last { $0.role == "assistant" })
-        let entry = try XCTUnwrap(try DemoSeed.Chat.list(now: Date()).conversations.first { $0.id == id })
-        XCTAssertEqual(entry.lastLine, answer.text.components(separatedBy: "\n").first, "the hub's line: the last answer's first")
+        // The stored call went through Go's map (`tools.mergeJSON`), so its keys are in order.
+        let args = try XCTUnwrap(payload?.argsDisplay)
+        let keys = args.components(separatedBy: "\n").filter { $0.hasPrefix("  \"") }.map { $0.split(separator: "\"")[1] }
+        XCTAssertEqual(keys, ["channel", "reason", "target", "text"])
 
         let release = try feed(hub, DemoSeed.Chat.Feeds.release)
         XCTAssertTrue(release.actions.contains { $0.status == "pending" }, "an open approval stays")
@@ -153,6 +156,15 @@ final class DemoChatHubTests: XCTestCase {
         XCTAssertEqual(try feed(hub, id).messages, before.messages, "a refusal changes nothing")
     }
 
+    /// The seeded lines are the hub's own: the first line of the newest complete answer (`chatengine.chatListRows`).
+    func testDemoListLinesComeFromTheAnswers() throws {
+        let hub = DemoChatHub(transport: InMemoryCloudTransport())
+        for entry in try DemoSeed.Chat.list(now: Date()).conversations {
+            let answer = try feed(hub, entry.id).messages.last { $0.role == "assistant" && $0.status == "complete" }
+            XCTAssertEqual(entry.lastLine, answer.map { DemoChatHub.lastLine($0.text) } ?? "", entry.title)
+        }
+    }
+
     /// The list's line is the hub's own: the last answer's first line of text, cut at 120 characters.
     func testDemoTurnAndStopSetTheHubsLastLine() throws {
         let hub = DemoChatHub(transport: InMemoryCloudTransport())
@@ -171,6 +183,7 @@ final class DemoChatHubTests: XCTestCase {
         XCTAssertEqual(DemoChatHub.lastLine(DemoChatHub.demoAnswer).count, 120)
         XCTAssertTrue(DemoChatHub.lastLine(DemoChatHub.demoAnswer).hasSuffix("…"))
         XCTAssertEqual(DemoChatHub.lastLine("\n  Two people\nare left"), "Two people")
+        XCTAssertEqual(DemoChatHub.lastLine("#### Q3 roadmap\n- Billing"), "Q3 roadmap", "a heading's marks are dropped")
     }
 
     func testEveryListedChatHasAFeedThatDecodes() throws {

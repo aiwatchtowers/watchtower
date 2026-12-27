@@ -25,22 +25,24 @@ extension DemoSeed {
             "Mobile beta feedback", "Docs migration", "Weekly update", "Holiday coverage"
         ]
 
-        /// The list of mockup 1a: a pinned chat waiting for an approval, one answering, one unread in a project,
+        /// The list, each `last_line` as the hub builds it from the chat's newest complete answer (none in the first chat).
+        /// As in mockup 1a: a pinned chat waiting for an approval, one answering, one unread in a project,
         /// two read, and the older ones.
         static func listPayload(now: Date) -> [String: Any] {
             let ago: (TimeInterval) -> Int = { JSON.stamp(now.addingTimeInterval(-$0)) }
             let project: [String: Any] = ["id": projectID, "name": projectName]
             var conversations: [[String: Any]] = [
-                ["id": 1, "title": "Release checklist", "pinned": true, "updated_at": ago(120), "state": "waiting",
-                 "last_line": "Ready to post the checklist."],
-                ["id": 2, "title": "Q3 roadmap summary", "updated_at": ago(10), "state": "answering", "lease_owner": "hub"],
+                ["id": 1, "title": "Release checklist", "pinned": true, "updated_at": ago(120), "state": "waiting"],
+                ["id": 2, "title": "Q3 roadmap summary", "updated_at": ago(10), "state": "answering", "lease_owner": "hub",
+                 "last_line": DemoChatHub.lastLine(Feeds.roadmapAnswer)],
                 ["id": Feeds.notes, "title": "Release notes", "updated_at": ago(5 * 60), "state": "read",
-                 "last_line": "Two people have not confirmed yet."],
+                 "last_line": DemoChatHub.lastLine(ReleaseNotes.signOff)],
                 ["id": 3, "title": "Who owns the billing API?", "updated_at": ago(14 * 60), "state": "unread", "project": project,
-                 "last_line": "Colleague B leads it since March."],
-                ["id": 4, "title": "Draft reply to the vendor", "updated_at": ago(3_600), "state": "read", "last_line": "Email draft ready"],
+                 "last_line": DemoChatHub.lastLine(Feeds.billingAnswer)],
+                ["id": 4, "title": "Draft reply to the vendor", "updated_at": ago(3_600), "state": "read",
+                 "last_line": DemoChatHub.lastLine(Feeds.vendorReply)],
                 ["id": 5, "title": "Meeting prep for Thursday", "updated_at": ago(4 * 86_400), "state": "read",
-                 "last_line": "You: and the open risks?"]
+                 "last_line": DemoChatHub.lastLine(Feeds.risksAnswer)]
             ]
             for (offset, title) in olderTitles.enumerated() {
                 conversations.append([
@@ -188,18 +190,18 @@ extension DemoSeed.Chat {
                 ["kind": kind, "payload": payload, "fallback": ["text": fallback, "actions": [Any]()] as [String: Any]]
             }
             let reason = "You asked to post the release summary."
-            // As `tools.ArgsDisplay` shows the stored call: the model's arguments, then the target the tool pinned.
+            // As `tools.ArgsDisplay` shows the stored call: the tool that pinned the target wrote its keys in order.
             let args = """
                 {
                   "channel": "#release",
-                  "text": "Release 1.4 is ready for review.",
                   "reason": "\(reason)",
                   "target": {
                     "account_id": 1,
                     "workspace": "acme",
                     "channel_id": "C1",
                     "label": "#release"
-                  }
+                  },
+                  "text": "Release 1.4 is ready for review."
                 }
                 """
             return [

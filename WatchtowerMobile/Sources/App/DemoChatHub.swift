@@ -479,10 +479,10 @@ final class DemoChatHub {
     }
 
     /// The list's line for an answer, as the hub takes it (`chatengine.chatPreview` and its 120-character cut): the first
-    /// line with text. The demo's own answers hold no Markdown to drop.
-    static func lastLine(_ answer: String) -> String {
+    /// line with text, without a heading's marks. The first lines of the demo's answers hold no other Markdown.
+    nonisolated static func lastLine(_ answer: String) -> String {
         let line = answer.components(separatedBy: "\n").lazy
-            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .map { $0.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "^#{1,6} +", with: "", options: .regularExpression) }
             .first { !$0.isEmpty } ?? ""
         return line.count <= 120 ? line : line.prefix(119) + "…"
     }
@@ -518,8 +518,7 @@ extension DemoChatHub {
         ])
         all[Feeds.billing] = Conversation(id: Feeds.billing, title: "Who owns the billing API?", messages: [
             Message(id: 301, role: "user", text: "Who owns the billing API?", createdAt: at(15 * 60)),
-            Message(id: 302, role: "assistant", text: "Colleague B leads it since March; colleague C reviews schema changes.",
-                    createdAt: at(14 * 60))
+            Message(id: 302, role: "assistant", text: Feeds.billingAnswer, createdAt: at(14 * 60))
         ], project: seedProject)
         all[Feeds.vendor] = Conversation(
             id: Feeds.vendor, title: "Draft reply to the vendor",
@@ -537,7 +536,7 @@ extension DemoChatHub {
             Message(id: 502, role: "assistant", text: "Bring the Q3 roadmap status and the hiring plan; the agenda has both.",
                     createdAt: at(4 * 86_400 + 60)),
             Message(id: 503, role: "user", text: "and the open risks?", createdAt: at(4 * 86_400 + 30)),
-            Message(id: 504, role: "assistant", text: "Two: the SSO deadline and the export API.", createdAt: at(4 * 86_400))
+            Message(id: 504, role: "assistant", text: Feeds.risksAnswer, createdAt: at(4 * 86_400))
         ])
         all[Feeds.notes] = releaseNotes(now: now)
         for (offset, title) in DemoSeed.Chat.olderTitles.enumerated() {
