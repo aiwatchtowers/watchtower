@@ -293,7 +293,8 @@ extension WorkbenchesViewModel {
         beginSwitch(projectID: projectID)
         var updated = layout(projectID: projectID)
         if updated.isSplit {
-            updated.unsplit()
+            // The host of the drawer that is open stays, with the drawer beside it.
+            updated.unsplit(keeping: splitDrawer(projectID: projectID)?.host)
         } else if [.terminal, .watchman].contains(WorkspaceView(updated.primary)) {
             updated.split(with: .board)
         } else if let id = activeSessionID(projectID: projectID) {

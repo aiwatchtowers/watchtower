@@ -303,6 +303,23 @@ final class SplitDrawerTests: XCTestCase {
         }
     }
 
+    /// The split goes off with the host on the right: the host is the pane that stays.
+    func testTheHostStaysWhenTheSplitGoesOff() async throws {
+        let vm = try await page((.board, terminalA))
+        await vm.showAsk(askA, projectID: project)
+        vm.asks.editDraft(askA) { $0.note = "half done" }
+        vm.toggleSplit(projectID: project)
+        XCTAssertEqual(vm.layout(projectID: project).visiblePanes, [terminalA])
+        XCTAssertFalse(vm.layout(projectID: project).isSplit)
+        XCTAssertEqual(shownAsk(vm), askA)
+        XCTAssertEqual(vm.asks.drafts.askDraft(for: askA).note, "half done")
+
+        set(vm, (.board, terminalA))
+        vm.asks.closeDrawer(projectID: project)
+        vm.toggleSplit(projectID: project)
+        XCTAssertEqual(vm.layout(projectID: project).visiblePanes, [.board], "with no drawer the first pane stays")
+    }
+
     func testTheDrawerLeavesWithAReplacedHost() async throws {
         let vm = try await page((terminalA, .board))
         await vm.showAsk(askA, projectID: project)

@@ -167,8 +167,10 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
         expanded = nil
     }
 
-    /// Keeps the primary pane; clears the secondary and any expansion.
-    package mutating func unsplit() {
+    /// Keeps the primary pane, or `pane` when it is the secondary; clears
+    /// the split and any expansion.
+    package mutating func unsplit(keeping pane: WorkspacePane? = nil) {
+        if let pane, pane == secondary { primary = pane }
         secondary = nil
         expanded = nil
     }
