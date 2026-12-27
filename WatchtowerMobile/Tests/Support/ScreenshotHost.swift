@@ -82,10 +82,10 @@ final class ScreenshotHost {
     /// automation on.
     private func need(_ identifier: String?, in window: UIWindow, for frame: String) async throws {
         guard let identifier else { return }
-        for attempt in 0..<50 {
+        for _ in 0..<50 {
             if HostedStack.accessibilityIdentifiers(in: window).contains(identifier) {
-                // It came during the wait: its opening animation is still to end.
-                if attempt > 0 { try await Task.sleep(for: .milliseconds(600)) }
+                // It may have come only now: its opening animation is still to end.
+                try await Task.sleep(for: .milliseconds(600))
                 return
             }
             try await Task.sleep(for: .milliseconds(100))
