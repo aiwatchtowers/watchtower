@@ -47,7 +47,8 @@ type Options struct {
 	// credential helper an owner's push names. "" = gh from PATH.
 	GHPath string
 	// Scratch is the folder Publish adds its detached worktrees under
-	// (<workspace>/coach-pr), one <Scratch>/<id> per request.
+	// (<workspace>/coach-pr), one <Scratch>/<id> per request, and
+	// BuildRecipeCommit and PushRecipeCommit keep their files in.
 	Scratch string
 	// Repo is the GitHub repository (HOST/OWNER/REPO) the caller chose
 	// among origin's URLs with GitHubOrigin: DefaultBase and Publish work on
@@ -58,6 +59,9 @@ type Options struct {
 	// call Publish, PRState, ClosePR, GHReady and DefaultBase make.
 	// 0 = defaultNetworkBudget.
 	NetworkBudget time.Duration
+	// PushContext bounds PushRecipeCommit's push, the pre-push hook
+	// included, and the checkout it may need first. nil = 5 minutes.
+	PushContext func(context.Context) (context.Context, context.CancelFunc)
 }
 
 // runError carries git's stderr apart from the rest of the failure, so an
@@ -105,12 +109,16 @@ func (e *runError) Unwrap() error { return e.err }
 // standard driver, with the folder's own network helpers replaced by the
 // owner's, network protocols only, and it is refused in a repository whose
 // own config includes another file (gitbin.UnattendedCheckoutArgsIn,
-// gitbin.ExecUnattendedCheckout).
+// gitbin.ExecUnattendedCheckout). A recipe push's calls (withOwnerPush) all
+// run as the owner's own push would, without a prompt
+// (gitbin.ExecOwnerPush).
 func execRunner(ctx context.Context, dir string, stdin []byte, name string, args ...string) ([]byte, int, error) {
 	var stdout, stderr []byte
 	var err error
 	gh, owner := ownerNetwork(ctx)
-	if owner && networkCall(args) {
+	if isOwnerPush(ctx) {
+		stdout, stderr, err = gitbin.ExecOwnerPush(ctx, dir, name, ownerPushArgs(args)...)
+	} else if owner && networkCall(args) {
 		stdout, stderr, err = gitbin.ExecOwnerNetwork(ctx, dir, gh, name, args...)
 	} else if networkCall(args) && args[0] != "fetch" { // a push or ls-remote is only ever the owner's
 		return nil, -1, &runError{args: args, err: errors.New("a network call outside an owner's publish")}
@@ -152,7 +160,7 @@ func execRunner(ctx context.Context, dir string, stdin []byte, name string, args
 		if unattended { // network protocols only, its own process group
 			stdout, stderr, err = gitbin.ExecUnattendedCheckout(ctx, dir, name, argv...)
 		} else {
-			stdout, stderr, err = gitbin.Exec(ctx, dir, stdin, name, argv...)
+			stdout, stderr, err = gitbin.ExecEnv(ctx, dir, indexEnv(ctx), stdin, name, argv...)
 		}
 	}
 	var exitErr *exec.ExitError

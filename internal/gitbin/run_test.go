@@ -373,6 +373,58 @@ func TestExecOwnerNetwork_CredentialsAndNoPrompt(t *testing.T) {
 	}
 }
 
+// ExecOwnerPush runs as the owner's own push would — the repository's hooks
+// and the configured credential helpers stay — but never prompts, and
+// no fsmonitor command runs.
+func TestExecOwnerPush_KeepsHelpersNeverPrompts(t *testing.T) {
+	t.Setenv("GIT_ASKPASS", "/inherited/askpass")
+	t.Setenv("SSH_ASKPASS", "/inherited/askpass")
+	t.Setenv("SSH_AUTH_SOCK", "/owner/agent")
+	t.Setenv("GIT_DIR", "/elsewhere")
+	fake := filepath.Join(t.TempDir(), "git")
+	script := "#!/bin/sh\nprintf '%s|%s|%s|%s|%s|%s|%s|%s|%s\\n' \"$GIT_SSH_COMMAND\" \"${GIT_ASKPASS-unset}\" \"${SSH_ASKPASS-unset}\" " +
+		"\"$SSH_ASKPASS_REQUIRE\" \"${GIT_PROXY_COMMAND-unset}\" \"$GIT_ALLOW_PROTOCOL\" \"$GIT_TERMINAL_PROMPT\" \"${SSH_AUTH_SOCK-unset}\" \"${GIT_DIR-unset}\"\n" +
+		"for a in \"$@\"; do printf '%s\\n' \"$a\"; done\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"push", "--porcelain", "origin", "abc:refs/heads/main"}
+	out, _, err := ExecOwnerPush(context.Background(), t.TempDir(), fake, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	wantEnv := "ssh -o BatchMode=yes -o ConnectTimeout=10|||never||git:http:https:ssh:file|0|/owner/agent|unset"
+	if lines[0] != wantEnv {
+		t.Errorf("env = %q, want %q", lines[0], wantEnv)
+	}
+	if want := OwnerArgs(args...); !slices.Equal(lines[1:], want) {
+		t.Errorf("argv = %q, want OwnerArgs %q", lines[1:], want)
+	}
+	if argv := strings.Join(lines[1:], " "); strings.Contains(argv, "credential.helper") || strings.Contains(argv, "core.hooksPath") {
+		t.Errorf("argv %q drops the owner's helpers or hooks", argv)
+	}
+}
+
+// An owner's push cut off by its context is killed with its whole process
+// group, the hook's children included.
+func TestExecOwnerPush_KillsTheProcessGroup(t *testing.T) {
+	fake := filepath.Join(t.TempDir(), "git")
+	// The fake skips OwnerArgs' -c pairs and runs the script it is given.
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nwhile [ \"$1\" = -c ]; do shift 2; done\nexec /bin/sh -c \"$1\" sh \"$2\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pid, cancel, result := startedChild(t, context.Background(), func(ctx context.Context, script, fifo string) error {
+		_, _, err := ExecOwnerPush(ctx, t.TempDir(), fake, script, fifo)
+		return err
+	})
+	cancel()
+	if err := <-result; err == nil {
+		t.Fatal("want the cut-off run to fail")
+	}
+	proctest.WaitProcessExit(t, pid)
+}
+
 // A push names its target a second time as a command-line-only remote, so
 // git (2.56+) finds no unique configured remote of that URL whose
 // remote-tracking refs it would update; other calls gain no remote.

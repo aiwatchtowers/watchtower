@@ -712,6 +712,15 @@ func ExecOwnerNetwork(ctx context.Context, dir, ghPath, name string, args ...str
 	return run(ctx, dir, ownerNetworkEnv, nil, true, name, ownerNetworkArgs(ghPath, args...)...)
 }
 
+// ExecOwnerPush runs a git push as the owner's own from a terminal: the
+// repository's hooks run (OwnerArgs) and the configured credential helpers
+// stay. Unlike a terminal's it never prompts (ownerNetworkEnv), and it has
+// its own process group, killed whole when ctx ends, the hook's children
+// included.
+func ExecOwnerPush(ctx context.Context, dir, name string, args ...string) (stdout, stderr []byte, err error) {
+	return run(ctx, dir, ownerNetworkEnv, nil, true, name, OwnerArgs(args...)...)
+}
+
 // ExecEnv is Exec with extraEnv appended after the inherited repository
 // variables are dropped: a caller's own GIT_INDEX_FILE (the reviewer's
 // temporary index) reaches git, an inherited one never does.
