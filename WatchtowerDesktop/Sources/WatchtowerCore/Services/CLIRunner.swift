@@ -259,7 +259,7 @@ package struct ProcessCLIRunner: CLIRunnerProtocol {
     package func logging(only note: String) -> Self {
         Self(
             binaryPath: binaryPath,
-            logWarning: { [logWarning] args, _ in logWarning(args, note) },
+            logWarning: { [logWarning] args, stderr in logWarning(args, stderr.isEmpty ? "" : note) },
             logFailure: { [logFailure] args, code, _ in logFailure(args, code, note) })
     }
 

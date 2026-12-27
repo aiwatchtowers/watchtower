@@ -146,10 +146,11 @@ final class StreamDeckWorkbenchPublishingTests: XCTestCase {
         let app = try String(
             contentsOf: desktop.appendingPathComponent("Sources/App/WatchtowerApp.swift"), encoding: .utf8)
         let statement = "AppState.shared.streamDeckWorkbench = StreamDeckWorkbenchPublisher(defaults: .standard)"
-        // Whole lines: a commented-out one does not count.
+        // A commented-out line does not count.
         let lines = app.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-        XCTAssertEqual(lines.count { $0 == statement }, 1, "set once")
-        let set = try XCTUnwrap(lines.firstIndex(of: statement))
+        let isSet = { (line: String) in !line.hasPrefix("//") && line.contains(statement) }
+        XCTAssertEqual(lines.count(where: isSet), 1, "set once")
+        let set = try XCTUnwrap(lines.firstIndex(where: isSet))
         let exit = try XCTUnwrap(lines.firstIndex { line in
             !line.hasPrefix("//") && line.contains("deadline: .now() + Self.duplicateGraceWindow) { exit(0) }")
         })

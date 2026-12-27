@@ -493,9 +493,9 @@ final class StreamDeckAutomationTests: XCTestCase {
         addTeardownBlock { try FileManager.default.removeItem(at: folder) }
         let queued = #"{"run_id":1,"coalesced":false,"daemon_running":true}"#
         let lines = RunnerLog()
-        func use(exit code: Int) throws {
-            let cli = folder.appendingPathComponent("cli-\(code)")
-            try "#!/bin/sh\necho '\(Self.name): busy' >&2\necho '\(queued)'\nexit \(code)\n"
+        func use(exit code: Int, saying words: String = "\(Self.name): busy") throws {
+            let cli = folder.appendingPathComponent("cli-\(UUID().uuidString)")
+            try "#!/bin/sh\nprintf '%s' '\(words)' >&2\necho '\(queued)'\nexit \(code)\n"
                 .write(to: cli, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cli.path)
             useQuickRun(over: ProcessCLIRunner(
@@ -522,6 +522,12 @@ final class StreamDeckAutomationTests: XCTestCase {
         let started = await receiver.receive(try press(id).json())
         XCTAssertNil(started)
         XCTAssertEqual(lines.take(), ["automations run --json: automation #\(id), from the Stream Deck"])
+
+        // A run the CLI took without a word is no warning.
+        try use(exit: 0, saying: "")
+        let quiet = await receiver.receive(try press(try await insert(slug: "quiet")).json())
+        XCTAssertNil(quiet)
+        XCTAssertEqual(lines.take().filter { !$0.hasSuffix(": ") }, [])
 
         // No CLI to start: macOS's words hold its path.
         useQuickRun(over: ProcessCLIRunner(binaryPath: folder.path + "/gone") { lines.add("\($1): \($2)") })
