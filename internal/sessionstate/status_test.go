@@ -337,3 +337,16 @@ func TestStoppedSince(t *testing.T) {
 		})
 	}
 }
+
+// #3700: a call that may be drawing a dialog holds every paste, Return and
+// Esc of ours although the state does not say Needs approval yet.
+func TestMayShowDialog_TerminalDialog(t *testing.T) {
+	r := Row{Kind: "claude", TerminalDialog: true}
+	if !DialogUp(r, StateWorking) || !MayShowDialog(r, StateWorking) {
+		t.Error("a pending terminal dialog may be up while the state says working")
+	}
+	r.TerminalDialog = false
+	if DialogUp(r, StateWorking) || MayShowDialog(r, StateWorking) {
+		t.Error("nothing may be up without it")
+	}
+}

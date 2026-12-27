@@ -1506,7 +1506,7 @@ BEGIN
 END;
 
 -- Unstemmed words of the same transcripts, for the Meetings tab's search of
--- half-typed words (migration 00266). Contentless: rowid =
+-- half-typed words (migration 00269). Contentless: rowid =
 -- meeting_transcripts.id, no text can be read back; "ё" is indexed as "е".
 -- M* keeps combining marks (Hindi, pointed Hebrew) inside a word.
 -- owner-only: includes private recordings; no Go reader (MEETPRIV-02)
@@ -3770,9 +3770,13 @@ CREATE TABLE IF NOT EXISTS permission_requests (
     status              TEXT NOT NULL CHECK (status IN ('pending','allowed','denied','answered_on_mac','expired')),
     created_at          TEXT NOT NULL,                       -- agent-state stamp layout
     decided_at          TEXT,
-    decided_by          TEXT                                 -- the phone's name, or 'watchman'; NULL otherwise
+    decided_by          TEXT,                                -- the phone's name, or 'watchman'; NULL otherwise
+    terminal_call_id    TEXT NOT NULL DEFAULT '',            -- 00268: tool_use_id of a dialog only the terminal answers; '' = an ordinary prompt
+    terminal_agent_id   TEXT NOT NULL DEFAULT ''             -- 00268: the subagent that made that call; '' = the main agent
 );
 CREATE INDEX IF NOT EXISTS idx_permission_requests_session ON permission_requests(terminal_session_id, status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_permission_requests_terminal_call
+    ON permission_requests(terminal_session_id, terminal_call_id) WHERE terminal_call_id <> '';
 
 -- Agent instructions (00137): the owner's global session instructions / target procedure
 -- (one row per scope; an empty body deletes the row) and mined repeat suggestions.

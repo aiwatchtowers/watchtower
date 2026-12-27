@@ -18,11 +18,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/ai"
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/aiconsent/aiconsenttest"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/llmclient"
 	"watchtower/internal/providers"
+	"watchtower/internal/providers/caps"
+	"watchtower/internal/providers/transport"
 	"watchtower/internal/specreview"
 )
 
@@ -248,13 +252,285 @@ func TestSpecReviewCodexClient_NoMCPServers(t *testing.T) {
 	assert.Equal(t, folder, args[cd+1])
 }
 
-// No claude or codex run ever starts without a read folder.
+// No run that reads files ever starts without a read folder.
 func TestSpecReviewCLIAgent_EmptyFolderRefused(t *testing.T) {
-	for _, p := range []string{"claude", "codex"} {
+	built := recordModuleBuilds(t, func(llmclient.Options) (ai.Provider, func(), error) { return nil, nil, errors.New("built") })
+	defer func() { assert.Empty(t, *built, "no client is built") }()
+	for _, p := range append([]string{"claude", "codex"}, folderToolsProviders(t)...) {
 		a := &specReviewCLIAgent{cfg: &config.Config{AI: config.AIConfig{Provider: p}}, model: "m"}
 		_, codeRead, err := a.Review(context.Background(), "", "sys", "user")
 		require.Error(t, err, p)
 		assert.False(t, codeRead, p)
+	}
+}
+
+// folderToolsProviders is every provider that reads a folder through
+// Watchtower's own tools.
+func folderToolsProviders(t *testing.T) (ids []string) {
+	t.Helper()
+	for _, p := range providers.All() {
+		if p.Caps.ReadFolder == caps.ReadFolderFolderTools {
+			ids = append(ids, p.ID)
+		}
+	}
+	require.NotEmpty(t, ids)
+	return ids
+}
+
+// moduleBuild is one agent client asked of a module.
+type moduleBuild struct {
+	id      string
+	options llmclient.Options
+}
+
+type recordingBuilder struct {
+	llmclient.Builder
+	build func(llmclient.Options) (ai.Provider, func(), error)
+}
+
+func (b recordingBuilder) NewAgentClient(o llmclient.Options) (ai.Provider, func(), error) {
+	return b.build(o)
+}
+
+// recordModuleBuilds has build make every module's agent client, and returns
+// what was asked. The real module must exist.
+func recordModuleBuilds(t *testing.T, build func(llmclient.Options) (ai.Provider, func(), error)) *[]moduleBuild {
+	t.Helper()
+	var got []moduleBuild
+	old := moduleBuilder
+	t.Cleanup(func() { moduleBuilder = old })
+	moduleBuilder = func(id string) (llmclient.Builder, bool) {
+		module, ok := old(id)
+		return recordingBuilder{module, func(o llmclient.Options) (ai.Provider, func(), error) {
+			got = append(got, moduleBuild{id, o})
+			return build(o)
+		}}, ok
+	}
+	return &got
+}
+
+// noOtherReviewer points cfg at a claude and a codex that must never run.
+func noOtherReviewer(t *testing.T, cfg *config.Config) {
+	t.Helper()
+	claude, codex := newClaudeStub(t, "a foreign answer"), newClaudeStub(t, "a foreign answer")
+	cfg.ClaudePath, cfg.CodexPath = claude.path, codex.path
+	t.Cleanup(func() {
+		assert.NoFileExists(t, filepath.Join(claude.dir, "argv"), "claude ran")
+		assert.NoFileExists(t, filepath.Join(codex.dir, "argv"), "codex ran")
+	})
+}
+
+// answeringProvider is a client that answers at once.
+type answeringProvider struct {
+	ai.Provider
+	text string
+	err  error
+}
+
+func (p answeringProvider) QuerySync(context.Context, string, string, string) (string, *ai.Usage, error) {
+	return p.text, nil, p.err
+}
+
+// The reviewer on a folder_tools provider is its module's agent client, with
+// the folder tools as the only server, and never a claude or codex. Its
+// cleanup runs however the review ends.
+func TestSpecReviewModuleClient(t *testing.T) {
+	boom := errors.New("boom")
+	for _, id := range folderToolsProviders(t) {
+		for name, tc := range map[string]struct {
+			build, call error
+			noCleanup   bool
+		}{
+			"an answer":                     {},
+			"a failed call":                 {call: boom},
+			"a failed constructor":          {build: boom},
+			"a failed one, with no cleanup": {build: boom, noCleanup: true},
+		} {
+			t.Run(id+"/"+name, func(t *testing.T) {
+				cfg := &config.Config{AI: config.AIConfig{Provider: id}}
+				noOtherReviewer(t, cfg)
+				cleaned := 0
+				built := recordModuleBuilds(t, func(llmclient.Options) (ai.Provider, func(), error) {
+					if tc.noCleanup {
+						return nil, nil, tc.build
+					}
+					return answeringProvider{text: "ok", err: tc.call}, func() { cleaned++ }, tc.build
+				})
+				folder := t.TempDir()
+				out, codeRead, err := (&specReviewCLIAgent{cfg: cfg, model: "strong"}).Review(t.Context(), folder, "sys", "user")
+
+				require.Len(t, *built, 1)
+				assert.Equal(t, moduleBuild{id, llmclient.Options{Config: cfg, Model: "strong", ReadFolder: folder, NoMCP: true, MaxTurns: 40}}, (*built)[0])
+				assert.Equal(t, 40, specreview.MaxTurns)
+				if !tc.noCleanup {
+					assert.Equal(t, 1, cleaned, "the cleanup ran")
+				}
+				if tc.build == nil && tc.call == nil {
+					require.NoError(t, err)
+					assert.True(t, codeRead)
+					assert.Equal(t, "ok", out)
+					return
+				}
+				require.ErrorIs(t, err, boom)
+				assert.ErrorContains(t, err, id+" reviewer: ")
+			})
+		}
+		t.Run(id+"/its own module", func(t *testing.T) {
+			c, cleanup, err := specReviewModuleClient(&config.Config{AI: config.AIConfig{Provider: id}}, "strong", t.TempDir())
+			require.NoError(t, err)
+			require.NotNil(t, c)
+			assert.NotPanics(t, cleanup)
+		})
+	}
+
+	// A provider whose module builds no client is an error, not another provider.
+	c, cleanup, err := specReviewModuleClient(&config.Config{AI: config.AIConfig{Provider: "claude"}}, "strong", t.TempDir())
+	require.ErrorIs(t, err, transport.ErrUnwired)
+	assert.Nil(t, c)
+	assert.NotPanics(t, cleanup)
+}
+
+// copilotReviewer is the reviewer on a scripted Copilot.
+func copilotReviewer(t *testing.T, turn, server string) (*copilotStub, *specReviewCLIAgent) {
+	t.Helper()
+	stub, cfg := newCopilotFolderStub(t, turn, server)
+	noOtherReviewer(t, cfg)
+	return stub, &specReviewCLIAgent{cfg: cfg, model: "auto"}
+}
+
+// On Copilot the reviewer has the folder tools as its one server, with no
+// database, and the turn cap of the other reviewers.
+func TestSpecReview_FolderToolsReviewerReadsUnderTheTurnCap(t *testing.T) {
+	stub, agent := copilotReviewer(t, copilotTurns(specreview.MaxTurns), folderServerLives)
+	folder := t.TempDir()
+	out, codeRead, err := agent.Review(t.Context(), folder, "sys", "user")
+	require.NoError(t, err)
+	assert.True(t, codeRead)
+	assert.Equal(t, "done", out)
+	args := stub.mcpArgs(t)
+	require.Len(t, args, 6)
+	assert.Equal(t, []string{"mcp", "--read-folder", folder, "--folder-only", "--ready-file"}, args[:5])
+	stub.assertGone(t)
+
+	stub, agent = copilotReviewer(t, copilotTurns(specreview.MaxTurns+1), folderServerLives)
+	_, _, err = agent.Review(t.Context(), t.TempDir(), "sys", "user")
+	var f *providers.Failure
+	require.ErrorAs(t, err, &f)
+	assert.Equal(t, providers.Budget, f.Category)
+	assert.ErrorContains(t, err, fmt.Sprintf("stopped after %d model turns", specreview.MaxTurns))
+	stub.assertGone(t)
+}
+
+// A review cancelled in the middle of its answer leaves no process.
+func TestSpecReview_FolderToolsCancelledLeavesNoProcess(t *testing.T) {
+	stub, agent := copilotReviewer(t, copilotSays("done"), folderServerSilent)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	prompted, err := os.OpenFile(filepath.Join(stub.dir, "prompted"), os.O_RDWR, 0) // never waits for a writer
+	require.NoError(t, err)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_, _ = prompted.Read(make([]byte, 1))
+		cancel()
+	}()
+	_, _, err = agent.Review(ctx, t.TempDir(), "sys", "user")
+	assert.ErrorIs(t, ctx.Err(), context.Canceled, "it waited for the answer: %v", err)
+	_, _ = prompted.WriteString("x") // the reader ends when no prompt came
+	<-ended
+	require.NoError(t, prompted.Close())
+	var f *providers.Failure
+	require.ErrorAs(t, err, &f)
+	assert.Equal(t, providers.Cancelled, f.Category)
+	stub.assertGone(t)
+}
+
+// specReviewOnCopilot is a queued spec review ask whose `spec-review run`
+// uses the scripted Copilot.
+func specReviewOnCopilot(t *testing.T, turn, server string) (d *db.DB, askID int64, repo string, stub *copilotStub) {
+	t.Helper()
+	stub, cfg := newCopilotFolderStub(t, turn, server)
+	noOtherReviewer(t, cfg)
+	d, askID, repo = specReviewAsk(t)
+	raw, err := json.Marshal(map[string]any{ // YAML too
+		"active_workspace": "test", "claude_path": cfg.ClaudePath, "codex_path": cfg.CodexPath,
+		"ai":     map[string]any{"provider": cfg.AI.Provider},
+		"agents": map[string]any{cfg.AI.Provider: map[string]any{"path": stub.bin}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(flagConfig, raw, 0o600))
+	return d, askID, repo, stub
+}
+
+const specReviewReply = `{"summary":"Looks right.","agreements":[],"decided_alone":[],"blind_spots":[],"checks":[],"resolved":[],"notes":[]}`
+
+// A reviewer whose tool server never came, or died before the answer, marks
+// the run failed: an answer from the prompt alone is never stored as a review.
+func TestSpecReview_ToolsStoppedMarksFailed(t *testing.T) {
+	for name, tc := range map[string]struct{ server, reason string }{
+		"it never started":   {folderServerNever, "tools did not start"},
+		"it died on the way": {folderServerDies, "tools stopped during the answer"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, id, _, stub := specReviewOnCopilot(t, copilotSays(specReviewReply), tc.server)
+			_, err := runSpecReview(t, "run", "--ask", itoa(id))
+			require.ErrorContains(t, err, tc.reason)
+			row, err := d.GetSpecReview(id)
+			require.NoError(t, err)
+			assert.Equal(t, "failed", row.Status)
+			assert.Contains(t, row.Reason, "copilot reviewer")
+			assert.Contains(t, row.Reason, tc.reason)
+			assert.Empty(t, row.Result)
+			assert.Equal(t, 1, stub.launches(t), "no second try")
+			stub.assertGone(t)
+		})
+	}
+}
+
+// BEHAVIOR SPECREVIEW-01 on a folder_tools provider: the run writes its own
+// spec_reviews row, and neither another table nor the folder.
+func TestSpecReview01_FolderToolsRunWritesOnlyItsRow(t *testing.T) {
+	for name, server := range map[string]string{"done": folderServerLives, "failed": folderServerDies} {
+		t.Run(name, func(t *testing.T) {
+			d, id, repo, stub := specReviewOnCopilot(t, copilotSays(specReviewReply), server)
+			tables := func() map[string][]string {
+				out := map[string][]string{}
+				for _, table := range queryValues(t, d, `SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'spec_reviews'`) {
+					out[table] = queryValues(t, d, fmt.Sprintf(`SELECT * FROM %q`, table))
+				}
+				return out
+			}
+			folder := func() (out []string) {
+				require.NoError(t, filepath.Walk(repo, func(p string, info os.FileInfo, err error) error {
+					if err == nil {
+						out = append(out, fmt.Sprint(p, info.Mode(), info.Size(), info.ModTime().UnixNano()))
+					}
+					return err
+				}))
+				return out
+			}
+			_, err := d.Exec(`INSERT INTO owner_asks (project_id, kind, title, doc_path) SELECT project_id, kind, 'Another', doc_path FROM owner_asks WHERE id = ?`, id)
+			require.NoError(t, err)
+			_, err = d.Exec(`INSERT INTO spec_reviews (ask_id, status, queued_at) SELECT max(id), 'queued', '2026-12-01T00:00:00Z' FROM owner_asks`)
+			require.NoError(t, err)
+			others := func() []string {
+				return queryValues(t, d, fmt.Sprintf(`SELECT * FROM spec_reviews WHERE ask_id != %d`, id))
+			}
+			beforeOthers := others()
+			require.NotEmpty(t, beforeOthers)
+			beforeTables, beforeFolder := tables(), folder()
+			require.NotEmpty(t, beforeTables["owner_asks"])
+
+			_, err = runSpecReview(t, "run", "--ask", itoa(id))
+			require.Equal(t, name == "done", err == nil, "%v", err)
+			row, err := d.GetSpecReview(id)
+			require.NoError(t, err)
+			require.Equal(t, name, row.Status)
+			assert.Equal(t, repo, stub.mcpArgs(t)[2])
+			assert.Equal(t, beforeTables, tables(), "no table but spec_reviews changes")
+			assert.Equal(t, beforeOthers, others(), "nor another ask's review")
+			assert.Equal(t, beforeFolder, folder(), "the folder is untouched")
+		})
 	}
 }
 

@@ -95,6 +95,8 @@ type turnRequest struct {
 	replay  string // the chat so far, ahead of user in a new session only
 	images  []string
 	mcp     []acpkit.MCPServer
+	folder  bool   // a folder call: mcp is its one server, which must live to the end
+	ready   string // the file that server makes and locks; set by open
 	gate    acpkit.PermissionGate
 	tools   toolSet
 	workDir string // where the agent's empty folder goes; "" = the temp folder
@@ -202,6 +204,12 @@ func open(ctx context.Context, r turnRequest) (_ *agent, err error) {
 	dir, remove, err := emptyDir(r.workDir)
 	if err != nil {
 		return nil, typeFailure(fmt.Errorf("creating the call's folder: %w", err))
+	}
+	if r.folder {
+		r.ready = filepath.Join(dir, "mcp-ready")
+		server := r.mcp[0]
+		server.Args = append(slices.Clone(server.Args), "--ready-file", r.ready)
+		r.mcp = []acpkit.MCPServer{server}
 	}
 	// The process may outlive ctx: a cancelled turn is still to be deleted,
 	// and a chat's process waits for the next one. ctx ends only the start.
@@ -414,6 +422,7 @@ func oneShot(ctx context.Context, r turnRequest, toolsAreAnAnswer bool, each fun
 // turn is one settled turn on a. At maxTurns it is cancelled and fails, also
 // when OpenCode was done before the cancel reached it.
 func (a *agent) turn(ctx context.Context, r turnRequest, start time.Time, blocks []acpkit.ContentBlock, toolsAreAnAnswer bool, each func(ai.StreamChunk)) (string, turnResult, llmusage.Tokens, error) {
+	r.ready = a.request.ready
 	var got answer
 	limit, over := turnLimit(r.maxTurns), false
 	limited, stop := context.WithCancel(ctx)
@@ -439,9 +448,13 @@ func (a *agent) turn(ctx context.Context, r turnRequest, start time.Time, blocks
 // text, the host's status, the ledger row, the error for the caller.
 // toolsAreAnAnswer: a turn that shows only tool steps is no empty one. The host
 // is told before the row is written, so a slow write past the call's deadline
-// does not make a refusal look cut.
+// does not make a refusal look cut. It comes before the agent's end, so a folder
+// call's server is still to be alive here (toolsFailure).
 func settle(ctx context.Context, r turnRequest, start time.Time, res turnResult, got *answer, toolsAreAnAnswer bool, err error) (string, turnResult, llmusage.Tokens, error) {
 	text := strings.TrimSpace(got.last.String())
+	if err == nil && r.ready != "" { // before the empty answer: the lost tools can be why it is empty
+		err = toolsFailure(acpkit.ToolServerAlive(r.ready))
+	}
 	if err == nil && text == "" && (!toolsAreAnAnswer || !got.tools) {
 		err = failure(providers.InvalidOutput, errors.New("OpenCode returned an empty result"))
 	}

@@ -27,10 +27,10 @@ final class WorkbenchWiringTests: XCTestCase {
         XCTAssertEqual(acme.branch, "main")
         XCTAssertEqual(acme.waitingCount, 3)
         XCTAssertEqual(acme.stateCounts.map(\.text), [
-            "1 working", "1 waiting for you", "1 needs approval", "2 finished", "1 failed", "1 stopped"
+            "3 working", "1 waiting for you", "1 needs approval", "2 finished", "1 failed", "1 stopped"
         ])
-        XCTAssertEqual(try XCTUnwrap(acme.progress), 1.0 / 8.0, accuracy: 0.0001)
-        XCTAssertEqual(acme.doneLine, "1/8 done")
+        XCTAssertEqual(try XCTUnwrap(acme.progress), 1.0 / 10.0, accuracy: 0.0001)
+        XCTAssertEqual(acme.doneLine, "1/10 done")
         XCTAssertEqual(acme.pills.map(\.text), ["3 waiting", "1 error"])
         XCTAssertEqual(try card(DemoSeed.websiteID).pills.map(\.text), [], "a working workbench is not idle")
     }
@@ -74,7 +74,7 @@ final class WorkbenchWiringTests: XCTestCase {
         let menu = try XCTUnwrap(WorkbenchMenuModel(workbenchID: DemoSeed.acmeID, snapshot: try demoSnapshot(now: now), now: now, asOf: nil))
         XCTAssertEqual(menu.title, "Acme")
         XCTAssertEqual(menu.branch, "main")
-        XCTAssertEqual(menu.boardCounts.map(\.text), ["3 in progress", "3 todo", "1 blocked"])
+        XCTAssertEqual(menu.boardCounts.map(\.text), ["5 in progress", "3 todo", "1 blocked"])
         XCTAssertEqual(menu.boardCounts.map(\.tone), [.blue, .secondary, .red])
         XCTAssertTrue(menu.boardCounts.allSatisfy { $0.role == .status })
         XCTAssertNil(menu.sessionsEmptyText)
@@ -114,9 +114,9 @@ final class WorkbenchWiringTests: XCTestCase {
         let model = WorkbenchReplicaModel()
         model.start(store: store)
         try await poll { model.snapshot.workbenches.count == 3 }
-        XCTAssertEqual(model.snapshot.sessions.count, 11)
+        XCTAssertEqual(model.snapshot.sessions.count, 13)
         XCTAssertEqual(model.snapshot.asks.count, 6)
-        XCTAssertEqual(model.snapshot.targets.count, 16)
+        XCTAssertEqual(model.snapshot.targets.count, 18)
         XCTAssertEqual(model.snapshot.comments.count, 3)
         XCTAssertEqual(model.snapshot.heartbeat?.macName, DemoSeed.macName)
         XCTAssertEqual(model.snapshot.skippedRecords, [.workbench: 1])

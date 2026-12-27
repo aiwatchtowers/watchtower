@@ -2,9 +2,10 @@ package reviewmap
 
 import (
 	"fmt"
-	"path"
+	"slices"
 	"strings"
 
+	"watchtower/internal/pathglob"
 	"watchtower/internal/reviewdiff"
 )
 
@@ -13,8 +14,7 @@ const patternsFile = "review-map.md"
 const patternsNotePrefix = ".watchtower/" + patternsFile + ": "
 
 // Patterns are a repository's own danger and noise globs from
-// .watchtower/review-map.md. Each glob is matched per path segment with
-// path.Match, and a "**" segment matches any number of segments.
+// .watchtower/review-map.md. The globs are pathglob's.
 type Patterns struct {
 	Breaking    []string
 	Significant []string
@@ -79,7 +79,7 @@ func ParsePatterns(text string) Patterns {
 				p.Notes = append(p.Notes, fmt.Sprintf("%sline %d: empty glob", patternsNotePrefix, n))
 				continue
 			}
-			if !validGlob(glob) {
+			if !pathglob.Valid(glob) {
 				p.Notes = append(p.Notes, fmt.Sprintf("%sline %d: bad glob %q", patternsNotePrefix, n, glob))
 				continue
 			}
@@ -93,21 +93,6 @@ func ParsePatterns(text string) Patterns {
 
 func badPatternLine(n int) string {
 	return fmt.Sprintf(`%sline %d: not a "## Breaking|Significant|Can skip" heading or a "- glob"`, patternsNotePrefix, n)
-}
-
-// validGlob refuses a malformed segment and an empty, "." or ".." one (a
-// leading or trailing "/", "a//b", "./x"): no git path segment equals those,
-// so the glob could never match.
-func validGlob(glob string) bool {
-	for _, seg := range strings.Split(glob, "/") {
-		if seg == "" || seg == "." || seg == ".." {
-			return false
-		}
-		if _, err := path.Match(seg, ""); err != nil {
-			return false
-		}
-	}
-	return true
 }
 
 // Match returns the level a pattern gives path, or skip when a "Can skip"
@@ -126,36 +111,5 @@ func (p Patterns) Match(filePath string) (level Level, skip bool, ok bool) {
 }
 
 func matchAny(globs []string, filePath string) bool {
-	segs := strings.Split(filePath, "/")
-	for _, g := range globs {
-		if matchSegments(strings.Split(g, "/"), segs) {
-			return true
-		}
-	}
-	return false
-}
-
-// matchSegments matches glob segments against path segments, "**" taking any
-// number of them. It fills a table over (glob suffix, path suffix) pairs, so
-// a glob of many "**" costs len(glob) × len(segs) steps, not exponential.
-func matchSegments(glob, segs []string) bool {
-	// m[i][j]: glob[i:] matches segs[j:].
-	m := make([][]bool, len(glob)+1)
-	for i := range m {
-		m[i] = make([]bool, len(segs)+1)
-	}
-	m[len(glob)][len(segs)] = true
-	for i := len(glob) - 1; i >= 0; i-- {
-		for j := len(segs); j >= 0; j-- {
-			if glob[i] == "**" {
-				m[i][j] = m[i+1][j] || (j < len(segs) && m[i][j+1])
-				continue
-			}
-			if j < len(segs) {
-				ok, _ := path.Match(glob[i], segs[j])
-				m[i][j] = ok && m[i+1][j+1]
-			}
-		}
-	}
-	return m[0][0]
+	return slices.ContainsFunc(globs, func(glob string) bool { return pathglob.Match(glob, filePath) })
 }

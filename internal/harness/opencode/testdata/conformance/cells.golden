@@ -126,7 +126,7 @@ llm/stream/no-completion pass
 llm/stream/oversized-line pass
 llm/stream/plain-answer pass
 llm/stream/quick-connection-tool unsupported: no Quick Connections: an ACP agent takes a server whole, so its tools cannot be narrowed to the owner's list (no quick_connections capability)
-llm/stream/read-folder unsupported: no capture shows how file reading is bounded to a folder, so a run that needs it is refused before the start (no read_folder capability, #3621)
+llm/stream/read-folder unsupported: the client can read a folder (folder_test.go), but the live turns have not run: the CLI was not signed in on the test machine, so a run that needs a folder is refused before the start (no read_folder capability, #3712)
 llm/stream/timeout-kill pass
 llm/stream/tool-failed pass
 llm/stream/tool-ok pass

@@ -120,7 +120,7 @@ Each chapter's **Section text · N words** opens it as formatted text. Select a 
 - **A closed ask shows the classic read-only view.**
 - **Comments not saved** above the buttons. They could not be stored, and nothing is sent while one is listed. Press **Save** to try again, or **Cancel** to drop it. If the ask has closed meanwhile, copy the text you need and press **Remove**. Quitting Watchtower loses them.
 - **Only the classic view, with a reason above it.** The reviewer failed or was skipped. Press **Run reviewer** to start it.
-- **Nothing about the code.** With Ollama the reviewer cannot read files, so it judges from the document and the conversation, and says so.
+- **Nothing about the code.** With OpenCode or Ollama the reviewer reads no files, so it judges from the document and conversation, and says so.
 - **"The reviewer and the author stopped making progress".** Decide the open findings yourself, or **Discuss** one.
 - **On the iPhone** you see a one-line reviewer summary above the classic review. The findings screen and threads are on the Mac.
 

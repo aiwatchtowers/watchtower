@@ -121,9 +121,9 @@ final class SessionLineDelivery {
         case drop
     }
 
-    /// Whether a session's agent waits on a permission prompt (its
-    /// `SessionAgentStatus` is `needsApproval`): a line is held, never
-    /// typed into the prompt.
+    /// Whether a session's agent waits on a permission prompt, or a call of
+    /// it may be drawing its own dialog (`SessionAgentStatus.promptUp`): a
+    /// line is held, never typed into the prompt.
     var needsApproval: (_ sessionID: Int64) -> Bool = { _ in false }
     /// Whether Watchtower lost the session's events in this run
     /// (`SessionAgentStatus.eventsLost`): a permission prompt may be up with
@@ -254,7 +254,7 @@ final class SessionLineDelivery {
     /// check, the fresh reads, and the held lines tried again on each of its
     /// reads and changes that no delivery made itself (the app's wiring).
     func follow(_ agentStates: SessionAgentStateCenter?) {
-        needsApproval = { [weak agentStates] id in agentStates?.statuses[id]?.state.kind == .needsApproval }
+        needsApproval = { [weak agentStates] id in agentStates?.statuses[id]?.promptUp == true }
         eventsLost = { [weak agentStates] id in agentStates?.statuses[id]?.eventsLost == true }
         hasHookState = { [weak agentStates] id in agentStates?.statuses[id]?.hooksReported == true }
         // A failed read (or no states at all) vouches for nothing: no Return.
