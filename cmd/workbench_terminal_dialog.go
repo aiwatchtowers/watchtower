@@ -15,7 +15,8 @@ import (
 // terminalDialogDelay is how long such a call runs before the session shows
 // Needs approval: it can return with no dialog at all (already granted,
 // another session holds computer use, no such app), measured 0.4 to 3 s. The
-// request itself is stored at once and holds lines. The Mac card waits the
+// request itself is stored before that wait, after the event's state write and
+// the ledger, and holds lines. The Mac card waits the
 // same time (SessionControl.terminalDialogDelay). It must stay well under
 // stateHookBudget: the approval's write has what is left of it.
 const terminalDialogDelay = 3 * time.Second
@@ -32,8 +33,9 @@ func terminalDialogOf(rowID, workbenchID int64, in hookEvent, at time.Time) db.T
 }
 
 // openTerminalDialog records the start of a call that may draw a terminal
-// dialog: the request pending at once, then — terminalDialogDelay after the
-// call's start, holding no lock — `approval` stamped with that start, which
+// dialog, after the event's own state write and the ledger: the request
+// pending, then — terminalDialogDelay after the call's start, holding no lock —
+// `approval` stamped with that start, which
 // lands only while the request is still pending (db.AgentOrder.Dialog). A
 // call the transcript places before the session's stored turn end opens
 // nothing. A hook killed in the pause leaves the request pending with the
@@ -44,8 +46,7 @@ func openTerminalDialog(database *db.DB, rowID, workbenchID int64, in hookEvent,
 	if row == nil || err != nil {
 		return err
 	}
-	if in.AgentID == "" && row.TurnEnd.Valid &&
-		toolCallTurn(in.TranscriptPath, in.ToolUseID, row.TurnEnd.Int64) == toolCallBeforeStop {
+	if in.AgentID == "" && callOfEndedTurn(row, in.TranscriptPath, in.ToolUseID) {
 		return nil
 	}
 	d := terminalDialogOf(rowID, workbenchID, in, at)
@@ -76,32 +77,34 @@ func endTerminalDialog(database *db.DB, rowID, workbenchID int64, in hookEvent, 
 
 // closeTerminalDialogs closes row's dialogs opened up to at: the turn they
 // belong to is over. The dialogs of the subagents runs names (nil = none) stay
-// and are returned. Read first, so the common case never waits for the write
-// lock.
+// and are returned; so does any opened since the read, a running subagent's
+// among them. Read first, so the common case never waits for the write lock.
 func closeTerminalDialogs(database *db.DB, row *db.TerminalSession, at time.Time, runs func(agentID string) bool,
 	lock hookLockWait) (kept []db.OpenDialog, err error) {
 	open, err := database.OpenTerminalDialogs(row.ID)
 	if err != nil {
 		return nil, err
 	}
-	var running []string
+	var over []db.OpenDialog
 	for _, d := range open {
 		if runs != nil && d.AgentID != "" && runs(d.AgentID) {
-			kept, running = append(kept, d), append(running, d.AgentID)
+			kept = append(kept, d)
+		} else {
+			over = append(over, d)
 		}
 	}
-	if len(kept) == len(open) {
+	if len(over) == 0 {
 		return kept, nil
 	}
-	return kept, lock.write(database, func() error { return database.CloseTerminalDialogs(row.ID, at, running...) })
+	return kept, lock.write(database, func() error { return database.CloseTerminalDialogs(row.ID, over, at) })
 }
 
 // overTerminalDialogs runs a turn end's state write between two closes of the
 // session's dialogs: the first keeps a delayed `approval` from landing over
 // the state, the second closes a request whose hook ran in between. A Stop
-// (runs, runningSubagents) keeps the dialogs of the background subagents that
-// work on: they are still on the screen, so Needs approval comes back over the
-// Stop's `waiting`, stamped at.
+// or a StopFailure (runs: runningSubagents, subagentsPastAFailure) keeps the
+// dialogs of the background subagents that work on: they are still on the
+// screen, so Needs approval comes back over the `waiting`, stamped at.
 func overTerminalDialogs(database *db.DB, row *db.TerminalSession, at time.Time, runs func(agentID string) bool,
 	lock hookLockWait, write func() error) error {
 	_, before := closeTerminalDialogs(database, row, at, runs, lock)
@@ -143,4 +146,14 @@ func runningSubagents(tasks backgroundTasks, turns db.AgentTurns, parents agentP
 	return func(id string) bool {
 		return !turns.Closed(id) && (listed[id] || launchedUnder(id, listed, parents))
 	}
+}
+
+// subagentsPastAFailure says which subagents a StopFailure leaves at work: any
+// whose turn has not ended, since its input lists no background tasks. A
+// foreground subagent cannot be one: the main agent waits for it and makes no
+// request that could fail. When the turns cannot be read every subagent's
+// dialog stays: its own result or the next turn end closes it.
+func subagentsPastAFailure(database *db.DB, rowID int64) (func(agentID string) bool, error) {
+	turns, err := readTerminalAgentTurns(database, rowID)
+	return func(id string) bool { return !turns.Closed(id) }, err
 }

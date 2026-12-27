@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/sessionagent"
 )
 
 const (
@@ -115,9 +116,9 @@ func (f *dialogFixture) requireOpen(ids ...string) {
 	}
 }
 
-// #3700: the start of either computer-use dialog call records the request at
-// once (lines are held) and Needs approval only after the delay, stamped with
-// the call's start.
+// #3700: the start of either computer-use dialog call records the request
+// before the delay (lines are held) and Needs approval only after it, stamped
+// with the call's start.
 func TestTerminalDialog_ApprovalAfterTheDelay(t *testing.T) {
 	for _, tool := range []string{accessTool, fullControlTool} {
 		f := newDialogFixture(t)
@@ -230,6 +231,21 @@ func TestTerminalDialog_OrdinaryPromptBesideIt(t *testing.T) {
 	f.requireOpen("toolu_D")
 	assert.Equal(t, db.PermissionAnsweredOnMac, permissionStatus(t, f.database, id))
 	assert.Equal(t, f.base.Add(7*time.Second).UTC().Truncate(time.Millisecond), stateAt(), "the card reads the dialog again")
+}
+
+// Only a tool's result ends the ordinary prompt behind a dialog, a subagent's
+// result as well; the start of another tool does not.
+func TestTerminalDialog_WhatEndsAPromptBehindIt(t *testing.T) {
+	f := newDialogFixture(t)
+	f.open(2, "toolu_D")
+	id, err := f.database.OpenPermissionRequest(f.row, f.pid, briefLaunchID, "Bash", "ls", false,
+		f.base.Add(6*time.Second), db.AgentOrder{})
+	require.NoError(t, err)
+	f.hook(7, toolEventPayload("PreToolUse", "toolu_B", f.transcript, ""))
+	assert.Equal(t, db.PermissionPending, permissionStatus(t, f.database, id))
+	f.hook(8, toolEventPayload("PostToolUse", "toolu_S", f.transcript, "agent-1"))
+	assert.Equal(t, db.PermissionAnsweredOnMac, permissionStatus(t, f.database, id))
+	f.requireOpen("toolu_D")
 }
 
 // Everything that ends the turn closes the dialog: no result may ever come
@@ -356,6 +372,78 @@ func TestTerminalDialog_StopKeepsARunningSubagents(t *testing.T) {
 	f.hook(30, f.dialogPayload("PostToolUse", accessTool, "toolu_D", "agent-1"))
 	assert.Equal(t, db.PermissionAnsweredOnMac, f.status("toolu_D"))
 	assert.NotEqual(t, agentStateApproval, f.state())
+}
+
+// A failed main turn lists no tasks: the dialog of a subagent whose turn has
+// not ended stays and Needs approval comes back; a subagent's that ended and
+// the main agent's end with the turn.
+func TestTerminalDialog_StopFailureKeepsARunningSubagents(t *testing.T) {
+	f := newDialogFixture(t)
+	f.hook(2, subagentStart("agent-1", "general-purpose"))
+	f.hook(3, subagentStart("agent-2", "general-purpose"))
+	f.hook(4, f.dialogPayload("PreToolUse", accessTool, "toolu_D", "agent-1"))
+	f.hook(5, f.dialogPayload("PreToolUse", accessTool, "toolu_X", "agent-2"))
+	f.open(6, "toolu_M")
+	f.hook(10, subagentStop("agent-2", "general-purpose", ""))
+	f.hook(20, statePayload("StopFailure", briefLaunchID, ""))
+	f.requireOpen("toolu_D")
+	assert.Equal(t, db.PermissionAnsweredOnMac, f.status("toolu_X"), "an ended subagent's")
+	assert.Equal(t, db.PermissionAnsweredOnMac, f.status("toolu_M"), "the main agent's")
+
+	f.hook(30, f.dialogPayload("PostToolUse", accessTool, "toolu_D", "agent-1"))
+	assert.Equal(t, db.PermissionAnsweredOnMac, f.status("toolu_D"))
+	assert.NotEqual(t, agentStateApproval, f.state())
+}
+
+// With the agent turns unreadable the failed turn is still recorded: one
+// stderr line, the main agent's dialog closed, a subagent's kept.
+func TestTerminalDialog_StopFailureWithTheTurnsUnread(t *testing.T) {
+	f := newDialogFixture(t)
+	f.hook(4, f.dialogPayload("PreToolUse", accessTool, "toolu_D", "agent-1"))
+	f.open(6, "toolu_M")
+	orig := readTerminalAgentTurns
+	t.Cleanup(func() { readTerminalAgentTurns = orig })
+	readTerminalAgentTurns = func(*db.DB, int64) (db.AgentTurns, error) { return nil, errors.New("turns unreadable") }
+	errOut := f.hookErr(20, statePayload("StopFailure", briefLaunchID, ""))
+	assert.Equal(t, 1, strings.Count(errOut, "\n"), errOut)
+	assert.Contains(t, errOut, "turns unreadable")
+	f.requireOpen("toolu_D")
+	assert.Equal(t, db.PermissionAnsweredOnMac, f.status("toolu_M"))
+}
+
+// v1 limit: an interrupted main-thread tool ends a background subagent's
+// dialog too, since a foreground one cannot be told apart from it.
+func TestTerminalDialog_InterruptEndsASubagentsToo(t *testing.T) {
+	f := newDialogFixture(t)
+	f.hook(2, subagentStart("agent-1", "general-purpose"))
+	f.hook(4, f.dialogPayload("PreToolUse", accessTool, "toolu_D", "agent-1"))
+	f.hookErr(20, interruptedCall(toolEventPayload("PostToolUseFailure", "toolu_B", f.transcript, "")))
+	assert.Equal(t, db.PermissionAnsweredOnMac, f.status("toolu_D"))
+	assert.Equal(t, agentStateWaiting, f.state())
+}
+
+// runningSubagents: listed, or launched under a listed one, and the turn not
+// ended.
+func TestTerminalDialog_RunningSubagents(t *testing.T) {
+	tasks := backgroundTasks{Present: true, List: []sessionagent.BackgroundTask{
+		{ID: "listed", Type: "subagent"}, {ID: "ended", Type: "subagent"}, {ID: "shell", Type: "shell"},
+	}}
+	turns := db.AgentTurns{
+		"listed":       {Start: "2026-01-01T00:00:01.000Z"},
+		"ended":        {Start: "2026-01-01T00:00:01.000Z", Stop: "2026-01-01T00:00:02.000Z"},
+		"nested ended": {Start: "2026-01-01T00:00:01.000Z", Stop: "2026-01-01T00:00:02.000Z"},
+	}
+	parents := map[string]string{
+		"nested": "listed", "nested twice": "nested", "nested ended": "listed", "under a foreground one": "foreground",
+	}
+	runs := runningSubagents(tasks, turns, func(id string) string { return parents[id] })
+	for id, want := range map[string]bool{
+		"listed": true, "ended": false, "shell": false,
+		"nested": true, "nested twice": true, "nested ended": false,
+		"foreground": false, "under a foreground one": false,
+	} {
+		assert.Equal(t, want, runs(id), id)
+	}
 }
 
 // Such a dialog ends with a later Stop that no longer lists its subagent, and

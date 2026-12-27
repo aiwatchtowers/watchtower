@@ -75,8 +75,17 @@ func TestTerminalDialog_ApprovalNeedsItsPendingRequest(t *testing.T) {
 	assert.True(t, set("approval", at, false, AgentOrder{Dialog: id}))
 	assert.False(t, set("working", at.Add(5*time.Second), false, AgentOrder{ToolRun: true}), "a tool result behind the dialog")
 	require.True(t, set("waiting", at.Add(6*time.Second), false, AgentOrder{Stop: true}))
-	require.NoError(t, d.CloseTerminalDialogs(row, at.Add(6*time.Second)))
+	require.NoError(t, closeReadDialogs(d, row, at.Add(6*time.Second)))
 	assert.False(t, set("approval", at, false, AgentOrder{Dialog: id}), "the turn is over")
+}
+
+// closeReadDialogs is a turn's end: it closes what it reads open.
+func closeReadDialogs(d *DB, row int64, at time.Time) error {
+	open, err := d.OpenTerminalDialogs(row)
+	if err != nil {
+		return err
+	}
+	return d.CloseTerminalDialogs(row, open, at)
 }
 
 // The turn's end closes what was open at its time, never a later dialog, and
@@ -88,7 +97,7 @@ func TestTerminalDialog_CloseIsBoundedByTime(t *testing.T) {
 	require.NoError(t, err)
 	second, err := d.OpenTerminalDialog(dialogAt(row, pid, "toolu_2", at.Add(2*time.Second)))
 	require.NoError(t, err)
-	require.NoError(t, d.CloseTerminalDialogs(row, at.Add(time.Second)))
+	require.NoError(t, closeReadDialogs(d, row, at.Add(time.Second)))
 	assert.Equal(t, PermissionAnsweredOnMac, requestStatus(t, d, first))
 	assert.Equal(t, PermissionPending, requestStatus(t, d, second))
 	open, err := d.OpenTerminalDialogs(row)
@@ -172,23 +181,36 @@ func TestTerminalDialog_GuardPassLeavesIt(t *testing.T) {
 	}
 }
 
-// A Stop's close leaves the dialogs of the subagents that work on.
-func TestTerminalDialog_CloseKeepsRunningSubagents(t *testing.T) {
+// The close takes only the dialogs it is given: the ones a Stop keeps stay, and
+// so does one opened between the read and the close, though it is as old.
+func TestTerminalDialog_CloseTakesOnlyWhatWasRead(t *testing.T) {
 	d, pid, row := openPermissionFixture(t)
 	at := time.Now().UTC().Truncate(time.Millisecond)
 	ids := map[string]int64{}
-	for _, agent := range []string{"", "a", "b"} {
+	start := func(agent string) {
 		dlg := dialogAt(row, pid, "toolu_"+agent, at)
 		dlg.AgentID = agent
 		id, err := d.OpenTerminalDialog(dlg)
 		require.NoError(t, err)
 		ids[agent] = id
 	}
-	require.NoError(t, d.CloseTerminalDialogs(row, at, "a", "c"))
+	for _, agent := range []string{"", "a", "b"} {
+		start(agent)
+	}
+	read, err := d.OpenTerminalDialogs(row)
+	require.NoError(t, err)
+	require.Len(t, read, 3)
+	start("late")
+	require.NoError(t, d.CloseTerminalDialogs(row, []OpenDialog{read[0], read[2]}, at))
 	open, err := d.OpenTerminalDialogs(row)
 	require.NoError(t, err)
-	assert.Equal(t, []OpenDialog{{ID: ids["a"], AgentID: "a", At: at}}, open)
-	require.NoError(t, d.CloseTerminalDialogs(row, at))
+	assert.Equal(t, []OpenDialog{{ID: ids["a"], AgentID: "a", At: at}, {ID: ids["late"], AgentID: "late", At: at}}, open)
+
+	require.NoError(t, d.EndTerminalDialog(dialogAt(row, pid, "toolu_a", at)))
+	require.NoError(t, d.CloseTerminalDialogs(row, open, at.Add(time.Second)))
+	var decided string
+	require.NoError(t, d.QueryRow(`SELECT decided_at FROM permission_requests WHERE id = ?`, ids["a"]).Scan(&decided))
+	assert.Equal(t, AgentStateStamp(at), decided, "a row that ended since the read is not written again")
 	open, err = d.OpenTerminalDialogs(row)
 	require.NoError(t, err)
 	assert.Empty(t, open)

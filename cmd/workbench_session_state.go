@@ -747,6 +747,10 @@ func recordAgentState(database *db.DB, rowID, workbenchID int64, sessionID, stat
 	write := func() error {
 		return recordAgentStateOver(database, row, workbenchID, sessionID, state, onlyFrom, failure, prompt, at, turn)
 	}
+	var turnsErr error
+	if failure != nil { // a StopFailure's input lists no tasks
+		runs, turnsErr = subagentsPastAFailure(database, row.ID)
+	}
 	var stateErr error
 	if endsTurn := state == agentStateWaiting || prompt; endsTurn && !interruptOfEndedTurn(row, turn) {
 		stateErr = overTerminalDialogs(database, row, at, runs, turn.lock, write)
@@ -757,7 +761,7 @@ func recordAgentState(database *db.DB, rowID, workbenchID int64, sessionID, stat
 	if prompt {
 		clearErr = clearChatQuestion(database, row, workbenchID, sessionID, at, turn.lock)
 	}
-	return errors.Join(stateErr, clearErr)
+	return errors.Join(turnsErr, stateErr, clearErr)
 }
 
 // recordAgentStateOver is recordAgentState's decision over the row it read:
@@ -889,8 +893,13 @@ func interruptMovesTurnEnd(row *db.TerminalSession, turn hookTurn) bool {
 // interruptOfEndedTurn: the interrupted call belongs to a turn whose end is
 // already stored, so it says nothing about the turn running now.
 func interruptOfEndedTurn(row *db.TerminalSession, turn hookTurn) bool {
-	return turn.interrupt && row.TurnEnd.Valid &&
-		toolCallTurn(turn.transcriptPath, turn.toolUseID, row.TurnEnd.Int64) == toolCallBeforeStop
+	return turn.interrupt && callOfEndedTurn(row, turn.transcriptPath, turn.toolUseID)
+}
+
+// callOfEndedTurn: the transcript places the call before the row's stored turn
+// end.
+func callOfEndedTurn(row *db.TerminalSession, transcriptPath, toolUseID string) bool {
+	return row.TurnEnd.Valid && toolCallTurn(transcriptPath, toolUseID, row.TurnEnd.Int64) == toolCallBeforeStop
 }
 
 // turnEndNotMoved is an interrupt whose `waiting` went without a turn end
@@ -899,8 +908,9 @@ type turnEndNotMoved struct{ reason string }
 
 func (e turnEndNotMoved) Error() string { return "interrupt: turn end not moved: " + e.reason }
 
-// readTerminalAgentTurns is the Stop's read of the row's agent turns, made
-// only with background_tasks to count against them; a seam for tests.
+// readTerminalAgentTurns is the read of the row's agent turns by a Stop, made
+// only with background_tasks to count against them, and by a StopFailure
+// (subagentsPastAFailure); a seam for tests.
 var readTerminalAgentTurns = (*db.DB).TerminalAgentTurns
 
 // setTerminalAgentState is the state's write; a seam for tests.

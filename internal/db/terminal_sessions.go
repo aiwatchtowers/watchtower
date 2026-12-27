@@ -754,8 +754,8 @@ func (db *DB) SetTerminalAgentState(id, workbenchID int64, sessionID, state stri
 		       OR (? = 'approval' AND COALESCE(`+approvalTurnExpr+`, '') != ?))
 		  AND (agent_state_at IS NULL OR agent_state_at < ? OR agent_state_at NOT GLOB '`+agentStateAtGlob+`'
 		       OR (? = 1 AND agent_state = 'working' AND agent_tool_run = 1) OR ? != 0)
-		  AND (? = 0 OR `+dialogOpenSQL+` AND id = ?))
-		  AND (? != 'working' OR ? = 1 OR agent_state IS NOT 'approval' OR NOT `+dialogOpenSQL+`))
+		  AND (? = 0 OR `+dialogOpenSQL("id = ?")+`)
+		  AND (? != 'working' OR ? = 1 OR agent_state IS NOT 'approval' OR NOT `+dialogOpenSQL("")+`)
 		  AND (? = '' OR agent_state = ?)
 		  AND (? = 0 OR agent_state IS NOT 'approval')
 		  AND (? = 0 OR agent_turn_end IS ?)

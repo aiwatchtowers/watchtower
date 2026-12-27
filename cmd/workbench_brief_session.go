@@ -180,8 +180,10 @@ func (w sessionStartWrites) apply(database *db.DB, rowID, workbenchID int64, ses
 	if !w.moveID && !w.markRun && !w.clearState {
 		return nil
 	}
-	return errors.Join(closeEndedDialogs(database, rowID), w.write(database, rowID, workbenchID, sessionID),
-		closeEndedDialogs(database, rowID))
+	before := closeEndedDialogs(database, rowID)
+	writeErr := w.write(database, rowID, workbenchID, sessionID)
+	after := closeEndedDialogs(database, rowID)
+	return errors.Join(before, writeErr, after)
 }
 
 // closeEndedDialogs closes the terminal dialogs (#3700) of the run or
@@ -196,7 +198,7 @@ func closeEndedDialogs(database *db.DB, rowID int64) error {
 	if err != nil || len(open) == 0 {
 		return err
 	}
-	return hookLockWait{}.write(database, func() error { return database.CloseTerminalDialogs(rowID, hookNow()) })
+	return hookLockWait{}.write(database, func() error { return database.CloseTerminalDialogs(rowID, open, hookNow()) })
 }
 
 // write is apply's writes.

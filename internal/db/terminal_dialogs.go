@@ -20,7 +20,9 @@ import (
 //     result that comes first leaves a closed row the late open finds;
 //   - the turn's end closes it (CloseTerminalDialogs): Stop, StopFailure, a
 //     prompt, the idle notice, an interrupted main-thread tool, SessionStart.
-//     A Stop keeps the dialogs of the subagents it says still run;
+//     It closes only rows it read, so one opened meanwhile stays. A Stop keeps
+//     the dialogs of the subagents it says still run, a StopFailure those of
+//     the subagents whose turn has not ended;
 //   - the Watchman guard hook ends the dialog of a call it denied
 //     (EndTerminalDialog): that call never runs, so it has no result;
 //   - the hub's expiry (hub/slices/sources expirePermissionRequests) closes
@@ -32,10 +34,15 @@ import (
 // SessionControl (its card and the Stream Deck's keys) refuse it, and no
 // Watchman path queues, decides or learns from it.
 
-// dialogOpenSQL, closed by a ")" and perhaps more conditions, says whether the
-// session row being updated has an open dialog.
-const dialogOpenSQL = `id IN (SELECT terminal_session_id FROM permission_requests
-	WHERE status = 'pending' AND terminal_call_id <> ''`
+// dialogOpenSQL says whether the session row being updated has an open dialog,
+// one that also meets the condition and ("" = any).
+func dialogOpenSQL(and string) string {
+	if and != "" {
+		and = " AND " + and
+	}
+	return `id IN (SELECT terminal_session_id FROM permission_requests
+	WHERE status = 'pending' AND terminal_call_id <> ''` + and + `)`
+}
 
 // TerminalDialog is one call whose dialog only the terminal answers. Summary
 // is what the card shows (PermissionRequest.Summary).
@@ -125,28 +132,35 @@ func (db *DB) OpenTerminalDialogs(sessionRowID int64) (open []OpenDialog, err er
 	return open, nil
 }
 
-// CloseTerminalDialogs closes the session's open dialogs created at or before
-// at: their turn is over. A dialog opened later stays, and so does one of the
-// subagents in running.
-func (db *DB) CloseTerminalDialogs(sessionRowID int64, at time.Time, running ...string) error {
-	stamp := AgentStateStamp(at)
-	args := []any{PermissionAnsweredOnMac, stamp, sessionRowID, PermissionPending, stamp}
-	for _, id := range running {
-		args = append(args, id)
+// CloseTerminalDialogs closes those of the session's dialogs read before
+// (OpenTerminalDialogs) that started at or before at and are still open: their
+// turn is over. One opened since the read stays, whoever opened it.
+func (db *DB) CloseTerminalDialogs(sessionRowID int64, dialogs []OpenDialog, at time.Time) error {
+	args := []any{PermissionAnsweredOnMac, AgentStateStamp(at), sessionRowID, PermissionPending}
+	guards := len(args)
+	for _, d := range dialogs {
+		if !d.At.After(at) {
+			args = append(args, d.ID)
+		}
+	}
+	n := len(args) - guards
+	if n == 0 {
+		return nil
 	}
 	if _, err := db.Exec(`UPDATE permission_requests SET status = ?, decided_at = ?
-		WHERE terminal_session_id = ? AND status = ? AND terminal_call_id <> '' AND created_at <= ?
-		  AND terminal_agent_id NOT IN (`+strings.TrimSuffix(strings.Repeat("?,", len(running)), ",")+`)`, args...); err != nil {
+		WHERE terminal_session_id = ? AND status = ? AND terminal_call_id <> ''
+		  AND id IN (`+strings.TrimSuffix(strings.Repeat("?,", n), ",")+`)`, args...); err != nil {
 		return fmt.Errorf("closing terminal dialogs of session %d: %w", sessionRowID, err)
 	}
 	return nil
 }
 
-// ClosePromptsBehindDialog is for a tool result, its time in at, that an open
-// dialog holds back from writing `working`: it still ends the session's ordinary prompts
-// from before at, as that `working` would (the permission-wait hook reads the
-// state for it). When it ended one, the approval's stamp moves to at, so the
-// Workchat reads again and shows the dialog. Nothing without an open dialog.
+// ClosePromptsBehindDialog closes the session's ordinary prompts from before at
+// for a tool result of that time. Without a dialog the result writes `working`,
+// and the permission-wait hook sees from it that its prompt was answered in the
+// terminal; an open dialog keeps the state at `approval`, so the rows are closed
+// here. When one was, the approval's stamp moves to at: clients read again and
+// show the dialog. It does nothing without an open dialog.
 func (db *DB) ClosePromptsBehindDialog(sessionRowID int64, at time.Time) error {
 	stamp := AgentStateStamp(at)
 	return db.WithTx(func(tx *sql.Tx) error {
@@ -169,7 +183,7 @@ func (db *DB) ClosePromptsBehindDialog(sessionRowID int64, at time.Time) error {
 // dialog is open: which prompt the card shows changed, the state did not.
 func bumpApprovalOverDialog(ex txExecer, sessionRowID int64, stamp string) error {
 	if _, err := ex.Exec(`UPDATE terminal_sessions SET agent_state_at = ?
-		WHERE id = ? AND agent_state = 'approval' AND agent_state_at < ? AND `+dialogOpenSQL+`)`,
+		WHERE id = ? AND agent_state = 'approval' AND agent_state_at < ? AND `+dialogOpenSQL(""),
 		stamp, sessionRowID, stamp); err != nil {
 		return fmt.Errorf("moving the approval time of session %d: %w", sessionRowID, err)
 	}
