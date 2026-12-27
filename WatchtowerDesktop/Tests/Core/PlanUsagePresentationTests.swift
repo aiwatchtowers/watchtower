@@ -185,31 +185,58 @@ final class PlanUsagePresentationTests: XCTestCase {
         }
     }
 
-    /// Without the CLI and without a reading ever, the card says what to
-    /// install; the screen does not warn an owner of Claude and Codex alone.
-    func testMissingOptionalCLIRaisesNoWarning() {
+    /// Without a reading ever, whatever stops it, the card says what is wrong;
+    /// the screen does not warn an owner of Claude and Codex alone.
+    func testNeverReadOptionalProviderRaisesNoWarning() {
         let claude = reading(.claude, [limit("session", 4), limit("weekly_all", 20)])
         let codex = reading(.codex, [agyLimit("weekly", 10)])
         let plain = screen([claude, codex])
-        for model in [
-            screen([claude, codex, reading(.agy, [], state: "unavailable", reason: "cli_missing", fetchedAgo: nil)]),
-            screen([claude, codex], errors: [.agy: PlansOperationError(code: "cli_missing")])
-        ] {
-            XCTAssertFalse(model.warning)
-            XCTAssertNotEqual(model.statusTitle, "Some providers need attention")
-            XCTAssertFalse(model.statusTitle.hasPrefix("Showing"))
-            XCTAssertEqual(model.providers[2].presentation.summary, "Install Antigravity CLI, then retry.")
-            XCTAssertTrue(model.providers[2].showsSummary)
-            let popup = PlansPopupPresentation(screen: model)
-            XCTAssertNotEqual(popup.freshness, PlansPopupCopy.attention)
-            XCTAssertEqual(popup.providers[2].message, "Install Antigravity CLI, then retry.")
-            XCTAssertEqual(popup.providers[2].messageTone, .muted)
+        let install = "Install Antigravity CLI, then retry."
+        let retry = "Couldn't update Antigravity limits. Retry to update."
+        for (state, code, text) in [("unavailable", "cli_missing", install), ("error", "failed", retry), ("error", "format", retry)] {
+            for model in [
+                screen([claude, codex, reading(.agy, [], state: state, reason: code, fetchedAgo: nil)]),
+                screen([claude, codex], errors: [.agy: PlansOperationError(code: code)])
+            ] {
+                XCTAssertFalse(model.warning, code)
+                XCTAssertEqual(model.statusTitle, plain.statusTitle, code)
+                XCTAssertEqual(model.statusDetail, plain.statusDetail, code)
+                XCTAssertEqual(model.providers[2].presentation.summary, text)
+                XCTAssertTrue(model.providers[2].showsSummary, code)
+                let popup = PlansPopupPresentation(screen: model)
+                XCTAssertEqual(popup.freshness, "Updated 1 min. ago", code)
+                XCTAssertEqual(popup.providers[2].message, text)
+                XCTAssertEqual(popup.providers[2].messageTone, .muted, code)
+            }
         }
+        // Switched off and on again before the first reading: a disabled row without a reason.
+        let reenabled = screen([claude, codex, reading(.agy, [], state: "disabled", fetchedAgo: nil)])
+        XCTAssertFalse(reenabled.warning)
+        XCTAssertEqual(reenabled.statusTitle, plain.statusTitle)
+        XCTAssertEqual(PlansPopupPresentation(screen: reenabled).freshness, "Updated 1 min. ago")
         XCTAssertFalse(plain.warning)
+        XCTAssertEqual(PlansPopupPresentation(screen: plain).freshness, "Updated 1 min. ago")
         // Once read, or for a provider that is not optional, it is a warning.
         XCTAssertTrue(screen([claude, codex, reading(.agy, [], state: "unavailable", reason: "cli_missing")]).warning)
         XCTAssertTrue(screen([claude, reading(.codex, [], state: "unavailable", reason: "cli_missing", fetchedAgo: nil)]).warning)
-        XCTAssertTrue(screen([claude, codex, reading(.agy, [], state: "error", reason: "failed", fetchedAgo: nil)]).warning)
+        XCTAssertTrue(screen([claude, codex, reading(.agy, [], state: "error", reason: "failed")]).warning)
+        // A saved row that cannot be read is a fault of this Mac, not a missing plan.
+        XCTAssertTrue(screen([claude, codex], errors: [.agy: PlansOperationError(code: "storage")]).warning)
+        let broken = PlanUsageLimit(key: "agy:weekly", label: "Weekly", group: "weekly", percent: .nan, resetsAt: nil, severity: nil,
+                                    projection: PlanUsageProjection(state: "idle", hitAt: nil, ratePerHour: 0))
+        XCTAssertTrue(screen([claude, codex, reading(.agy, [broken], fetchedAgo: nil)]).warning)
+    }
+
+    /// The popup's one line is the time of the providers that were read; with none read it says so.
+    func testPopupFreshnessLeavesOutTheNeverReadOptionalProvider() {
+        let claude = reading(.claude, [limit("session", 4)])
+        let same = screen([claude, reading(.codex, [agyLimit("weekly", 10)])])
+        XCTAssertEqual(PlansPopupPresentation(screen: same).freshness, "Updated 1 min. ago")
+        let apart = screen([claude, reading(.codex, [agyLimit("weekly", 10)], fetchedAgo: 300)])
+        XCTAssertEqual(PlansPopupPresentation(screen: apart).freshness, "Updated independently")
+        XCTAssertEqual(PlansPopupPresentation(screen: screen([])).freshness, "Not updated yet")
+        let read = screen([claude, reading(.codex, [agyLimit("weekly", 10)]), reading(.agy, [agyLimit("weekly", 43)], fetchedAgo: 300)])
+        XCTAssertEqual(PlansPopupPresentation(screen: read).freshness, "Updated independently")
     }
 
     /// The screen names the provider that has not been read, not the first
@@ -219,6 +246,10 @@ final class PlanUsagePresentationTests: XCTestCase {
         let model = screen([claude])
         XCTAssertEqual(model.statusTitle, "Showing Claude only")
         XCTAssertEqual(model.statusDetail, "Codex limits aren't available yet. Refresh Codex to add them.")
+        // An optional provider that fails before its first reading changes neither line.
+        let signedOut = screen([claude, reading(.agy, [], state: "error", reason: "failed", fetchedAgo: nil)])
+        XCTAssertEqual(signedOut.statusTitle, model.statusTitle)
+        XCTAssertEqual(signedOut.statusDetail, model.statusDetail)
         let only = screen([reading(.agy, [agyLimit("weekly", 43)])])
         XCTAssertEqual(only.statusTitle, "Showing Antigravity only")
         XCTAssertEqual(only.statusDetail, "Claude limits aren't available yet. Refresh Claude to add them.")

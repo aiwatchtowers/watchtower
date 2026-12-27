@@ -28,7 +28,7 @@ final class UsageSnapshotTests: XCTestCase {
         XCTAssertEqual(claude.plan, "Max")
         XCTAssertEqual(claude.title, "Claude")
         XCTAssertEqual(claude.tool, "Claude Code")
-        XCTAssertEqual(snapshot.plans.map(\.provider), ["claude", "codex", "agy"])
+        XCTAssertEqual(snapshot.plans.map(\.provider), ["claude", "codex"], "a plan the Mac never read, such as agy here, has no entry")
         XCTAssertNil(claude.planClipped)
         let session = try XCTUnwrap(claude.limits.first { $0.key == "session" })
         XCTAssertEqual(session.percent, 42)

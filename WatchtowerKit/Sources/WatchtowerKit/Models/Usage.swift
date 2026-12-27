@@ -15,7 +15,7 @@ public struct UsageSnapshot: Codable, Equatable, Sendable {
     /// Plan limits on the Mac (Feature Manager). False decides first: every
     /// provider then reads as off, whatever its own state says.
     public let plansEnabled: Bool
-    /// Claude, then Codex, as the hub reads them.
+    /// In the hub's order: Claude, Codex, then any other plan once the Mac has read it.
     public let plans: [Plan]
     /// nil when the spend build failed on the Mac; `spendError` says why.
     public let spend: Spend?
@@ -35,7 +35,7 @@ public struct UsageSnapshot: Codable, Equatable, Sendable {
 
     /// One provider's plan limits.
     public struct Plan: Codable, Equatable, Sendable {
-        /// "claude" or "codex".
+        /// The provider's id: "claude", "codex", "agy".
         public let provider: String
         /// The product's name on screens ("Claude"), as the hub's registry gives it.
         public let title: String

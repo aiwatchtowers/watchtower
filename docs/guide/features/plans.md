@@ -32,7 +32,7 @@ The menu bar keeps Claude's five-hour and weekly counters. Codex and Antigravity
 
 Stale Codex and Antigravity numbers disappear from the bar; the popup keeps the provider's status and retry action. Antigravity shows only the windows its tool reports, which can be the weekly one alone.
 
-Claude's system notifications warn once per limit and window: when the 5-hour or weekly limit is forecast to run out before it resets, and when any limit reaches 90%. Their switch is the **Plan limits** row of **Account & System** in [Notifications](notifications.md), for the Mac and the iPhone. Codex information stays on Plans and in the menu.
+Claude's system notifications warn once per limit and window: when the 5-hour or weekly limit is forecast to run out before it resets, and when any limit reaches 90%. Their switch is the **Plan limits** row of **Account & System** in [Notifications](notifications.md), for the Mac and the iPhone. Codex and Antigravity send no notices; their information stays on Plans and in the menu.
 
 Follow a service restriction message even when a quota's forecast stays below its limit.
 
@@ -67,8 +67,8 @@ Your Mac publishes a change within about 90 seconds, and the phone shows it on i
 - **No plan data:** sign in to the corresponding installed command-line tool, then retry. Codex needs a ChatGPT subscription sign-in; an API key alone supplies no subscription quotas.
 - **Claude Code not signed in with a plan:** sign in to Claude Code with your Claude plan, then press **Refresh**. With an API key or Bedrock, Vertex or Foundry set for Watchtower, plan limits don't apply.
 - **Claude Code missing or too old:** install or update Claude Code, then retry.
-- **No Antigravity on this Mac:** its card says **Install Antigravity CLI, then retry.** You can ignore it: nothing warns about a tool you never used.
-- **Couldn't update Antigravity limits. Retry to update.:** the tool answered with an error, often because it is signed out. Sign in to Antigravity CLI, then press **Retry**. The card keeps the last numbers meanwhile.
+- **No Antigravity on this Mac:** its card says **Install Antigravity CLI, then retry.** You can ignore it: until Watchtower has read its limits once, only its own card and its line in the menu bar popup say what is wrong, and the phone shows no Antigravity card.
+- **Couldn't update Antigravity limits. Retry to update.:** the tool answered with an error, often because it is signed out. Sign in to Antigravity CLI, then press **Retry**. If its limits were read before, the card keeps the last numbers and Plans and the popup also say that a provider needs attention.
 - **Unsupported Codex tool:** update Codex, then retry. Watchtower does not start a login flow for you.
 - **Codex installed with npm shows no numbers:** Watchtower looks for Node.js in the usual nvm, Volta, fnm, local-bin and Homebrew folders when it reads the limits, so the app needs no special launch. If your Node.js lives in another folder, link it into one of those folders.
 - **Collecting data:** leave the reader running for at least fifteen minutes. A changed reset window or account starts a new history, and so does an early reset by the provider.

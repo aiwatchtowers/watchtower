@@ -232,11 +232,21 @@ func Collect(ctx context.Context, requested string, refresh, enabled bool, read 
 	return out
 }
 
-// absent reports an optional source whose CLI is not installed and whose
-// limits were never read: no failure of a request for every source.
+// NeverRead reports an optional source (harness.PlanUsageCopy.Optional) whose
+// limits were never read, whatever stops it: the owner may well not have it.
+// st is its status, nil without a stored row. Swift twin:
+// PlansScreenProvider.isAbsent.
+func NeverRead(provider string, st *PublicStatus) bool {
+	src, _ := findSource(provider)
+	return src.optional && (st == nil || st.FetchedAt == nil)
+}
+
+// absent reports a source whose failure does not fail a request for every
+// source. No status with a storage error is a row that could not be read,
+// which says nothing about earlier readings.
 func absent(p ProviderResult) bool {
-	src, _ := findSource(p.Provider)
-	return src.optional && p.Error != nil && p.Error.Code == CodeCLIMissing && (p.Status == nil || p.Status.FetchedAt == nil)
+	unreadable := p.Status == nil && p.Error != nil && p.Error.Code == CodeStorage
+	return !unreadable && NeverRead(p.Provider, p.Status)
 }
 
 // ExitCode centralizes the priority, including disabled + retained read failure.

@@ -20,7 +20,7 @@ type subscriptionRow struct {
 type subscriptionSource struct {
 	title            string // the product's name on screens: "Claude"
 	tool             string // the tool that spends it: "Claude Code"
-	optional         bool   // a missing CLI is no failure (harness.PlanUsageCopy.Optional)
+	optional         bool   // quiet until its first reading (harness.PlanUsageCopy.Optional)
 	identityRequired bool
 	load             func(ReadStore) (subscriptionRow, error)
 	normalize        func(WindowLimit) WindowLimit

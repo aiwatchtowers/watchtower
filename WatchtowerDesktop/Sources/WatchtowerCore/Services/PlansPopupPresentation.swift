@@ -42,12 +42,14 @@ package struct PlansPopupPresentation: Sendable {
         let menu = PlansMenuPresentation(screen: screen)
         refreshTitle = screen.refreshTitle
         canRefresh = screen.enabled && !screen.isRefreshing
+        let present = screen.providers.filter { !$0.isAbsent }
+        let times = Set((present.isEmpty ? screen.providers : present).map(\.presentation.freshness))
         if screen.isRefreshing {
             freshness = PlansPopupCopy.refreshing
         } else if screen.providers.contains(where: \.needsAttention) {
             freshness = PlansPopupCopy.attention
-        } else if Set(screen.providers.map { $0.presentation.freshness }).count == 1 {
-            freshness = screen.providers.first?.presentation.freshness ?? PlansPopupCopy.notUpdated
+        } else if times.count == 1 {
+            freshness = times.first ?? PlansPopupCopy.notUpdated
         } else {
             freshness = PlansPopupCopy.independentUpdates
         }

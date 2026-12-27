@@ -87,6 +87,9 @@ func TestFallbackDefaultPairOnly(t *testing.T) {
 	if got := reserveOf(t, r, "claude", withPeers("claude", "agy")); got != "agy" {
 		t.Errorf("agy listed: reserve of claude = %q, want agy", got)
 	}
+	if got := reserveOf(t, r, "agy", withPeers("claude", "agy")); got != "claude" {
+		t.Errorf("agy listed: reserve of agy = %q, want claude", got)
+	}
 
 	// OpenCode, without a quota, is no reserve and has none when listed too.
 	with := withPeers("claude", "opencode", "codex")

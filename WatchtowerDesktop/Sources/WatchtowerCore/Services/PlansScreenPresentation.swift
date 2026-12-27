@@ -11,8 +11,9 @@ package struct PlansScreenProvider: Identifiable, Sendable {
     package let status: PlanUsageStatus?
     package let summaryNeeded: Bool
     package let hasError: Bool
-    /// An optional provider that was never read, or has no CLI to read: its
-    /// card says so, the screen neither warns nor counts it.
+    /// An optional provider that was never read, whatever stops it: its card
+    /// says so, the screen neither warns nor counts it. Go twin:
+    /// `planusage.NeverRead`.
     package let isAbsent: Bool
     package var id: PlanUsageProvider { presentation.provider }
     package var needsAttention: Bool { hasError || (status != nil && presentation.isStale && !isAbsent) }
@@ -134,8 +135,9 @@ package struct PlansScreenPresentation: Sendable {
                 let card = try PlansPresentation.card(provider: provider, status: status, error: errors[provider],
                                                       refreshing: isRefreshing, now: now, enabled: enabled)
                 let failed = errors[provider] != nil || ["error", "unavailable"].contains(status?.state ?? "")
-                let isAbsent = provider.subscription.isOptional && status?.fetchedAt == nil &&
-                    ((errors[provider]?.code ?? status?.reason) == "cli_missing" || (status == nil && errors[provider] == nil))
+                // No status with a storage error is a saved row that could not be read.
+                let unreadable = status == nil && errors[provider]?.code == "storage"
+                let isAbsent = provider.subscription.isOptional && status?.fetchedAt == nil && !unreadable
                 let showsSummary = failed || card.isStale || status?.ordinaryUsageAllowed == false ||
                     (provider.subscription.scopedIdentity && status?.identityKnown != true)
                 return PlansScreenProvider(presentation: card, status: status, summaryNeeded: showsSummary,

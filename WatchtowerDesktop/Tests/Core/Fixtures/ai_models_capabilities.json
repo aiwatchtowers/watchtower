@@ -137,7 +137,7 @@
         "warm_session": true,
         "claude_ai_tools": false,
         "reserve_peer": "",
-        "quota": false,
+        "quota": true,
         "connect": "none",
         "chat_gate": false,
         "assistant_connectors": false
