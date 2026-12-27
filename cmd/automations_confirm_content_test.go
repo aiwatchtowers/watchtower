@@ -132,6 +132,36 @@ func TestAutomationsDelete_RefusesAFileTheIndexHasNotSeen(t *testing.T) {
 	assert.Equal(t, newer, p.RecipeText)
 }
 
+// A personal deletion is never queued for main, so there is no text to lose
+// track of: an edit the index has not read, or a file that cannot be read,
+// does not stop it.
+func TestAutomationsDelete_PersonalRecipeIgnoresAnUnscannedEdit(t *testing.T) {
+	for name, spoil := range map[string]func(t *testing.T, path string){
+		"unscanned edit": func(t *testing.T, path string) {
+			require.NoError(t, os.WriteFile(path, []byte(autoCLIRecipeText(`return 2`)), 0o644))
+		},
+		"unreadable file": func(t *testing.T, path string) {
+			require.NoError(t, os.Chmod(path, 0))
+			t.Cleanup(func() {
+				if _, err := os.Lstat(path); err == nil {
+					assert.NoError(t, os.Chmod(path, 0o644))
+				}
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newAutoCLI(t)
+			a := c.indexRecipe(t, "digest", autoCLIRecipeText(`return 1`))
+			spoil(t, a.Path)
+			out, err := runAutomations(t, "delete", idArg(a.ID))
+			require.NoError(t, err, out)
+			assert.NoFileExists(t, a.Path)
+			_, err = c.d.GetAutomation(a.ID)
+			require.ErrorIs(t, err, db.ErrAutomationNotFound)
+		})
+	}
+}
+
 func TestAutomationsDelete_TakesAMissingFile(t *testing.T) {
 	c := newAutoCLI(t)
 	a := c.indexRecipe(t, "digest", autoCLIRecipeText(`return 1`))

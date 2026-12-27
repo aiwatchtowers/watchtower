@@ -85,6 +85,8 @@ func init() {
 	workbenchFolderLocateCmd.Flags().StringVar(&folderFlagTo, "to", "", "the folder's new path (required)")
 	workbenchFolderListCmd.Flags().BoolVar(&folderFlagWithRemoved, "with-removed", false, "also list the folders taken off the bench")
 	workbenchFolderAutomationsCmd.Flags().StringVar(&folderFlagSet, "set", "", "git (recipes go to git) or local (only on this Mac)")
+	workbenchFolderAutomationsCmd.Flags().StringArrayVar(&folderFlagPush, "push", nil,
+		"with --set git: a recipe path from push_candidates to push to the default branch (repeatable)")
 	workbenchFolderAutomationsCmd.Flags().BoolVar(&folderFlagUntrack, "untrack", false,
 		"stage the removal of the recipes git still tracks (git rm --cached); refused unless git ignores them")
 	workbenchFolderCmd.AddCommand(workbenchFolderAddCmd, workbenchFolderRemoveCmd, workbenchFolderLocateCmd, workbenchFolderListCmd,

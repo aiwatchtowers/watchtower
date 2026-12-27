@@ -33,6 +33,13 @@ func confirmPush(t *testing.T, d *DB, a *Automation, savedHere bool, now time.Ti
 	}, now))
 }
 
+func mustEnqueuePushes(t *testing.T, d *DB, ids []int64, now time.Time) []int64 {
+	t.Helper()
+	queued, err := d.EnqueueAutomationPushes(ids, now)
+	require.NoError(t, err)
+	return queued
+}
+
 func mustGetPush(t *testing.T, d *DB, path string) *AutomationPush {
 	t.Helper()
 	p, err := d.GetAutomationPush(path)
@@ -88,7 +95,7 @@ func TestConfirm_PersonalEnqueuesNothing(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, d.ConfirmAutomation(builtin, AutomationSeen{ApprovalHash: "h2", ContentHash: "c-h2", SavedHere: true}, runTestNow))
 
-	require.NoError(t, d.EnqueueAutomationPushes([]int64{id, builtin}, runTestNow))
+	mustEnqueuePushes(t, d, []int64{id, builtin}, runTestNow)
 	assert.Equal(t, 0, countAutomationTableRows(t, d, "automation_pushes"))
 }
 
@@ -160,7 +167,7 @@ func TestEnqueue_WinsOverARunningPush(t *testing.T) {
 	require.True(t, read.Synced)
 
 	later := runTestNow.Add(time.Hour)
-	require.NoError(t, d.EnqueueAutomationPushes([]int64{a.ID}, later))
+	mustEnqueuePushes(t, d, []int64{a.ID}, later)
 	queued := AutomationPush{
 		Path: a.Path, WorkbenchID: wb, Op: PushOpWrite, RecipeText: "one", State: PushPending, SavedHere: true,
 		Generation: 2, PushedBlob: "blob0", PushedCommit: "commit0", QueuedAt: later, UpdatedAt: later,
@@ -183,10 +190,43 @@ func TestEnqueue_TakesOnlyConfirmedText(t *testing.T) {
 	d := openTestDB(t)
 	wb := newTestWorkbench(t, d)
 	fresh := pushRecipe(t, d, wb, "fresh", "never confirmed", "h1", "c1")
-	require.NoError(t, d.EnqueueAutomationPushes([]int64{fresh.ID, fresh.ID + 100}, runTestNow))
+	mustEnqueuePushes(t, d, []int64{fresh.ID, fresh.ID + 100}, runTestNow)
 	list, err := d.ListAutomationPushes()
 	require.NoError(t, err)
 	assert.Empty(t, list)
+}
+
+// A row holding another text of a write says the current one was not approved
+// in the app (the approval hash leaves some fields out), so it is not queued;
+// the answer names only what was written.
+func TestEnqueue_SkipsATextTheAppDidNotApprove(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	edited := pushRecipe(t, d, wb, "edited", "approved", "h1", "c1")
+	confirmPush(t, d, edited, true, runTestNow)
+	edited = pushRecipe(t, d, wb, "edited", "another description", "h1", "c2")
+	require.True(t, edited.Confirmed())
+	before := *mustGetPush(t, d, edited.Path)
+
+	deleted := pushRecipe(t, d, wb, "deleted", "old", "h2", "c3")
+	require.NoError(t, d.DeleteIdleAutomation(deleted.ID, runTestNow))
+	deleted = pushRecipe(t, d, wb, "deleted", "new", "h2", "c4")
+	_, err := d.Exec(`UPDATE automations SET confirmed_hash = approval_hash WHERE id = ?`, deleted.ID)
+	require.NoError(t, err)
+
+	queued := mustEnqueuePushes(t, d, []int64{edited.ID, deleted.ID, deleted.ID + 100}, runTestNow)
+	assert.Equal(t, []int64{deleted.ID}, queued, "a deletion's text is not compared")
+	assert.Equal(t, before, *mustGetPush(t, d, edited.Path))
+	assert.Equal(t, "new", mustGetPush(t, d, deleted.Path).RecipeText)
+}
+
+// Nothing named takes no write lock: a query-only handle refuses one.
+func TestEnqueue_NothingNamedStartsNoTransaction(t *testing.T) {
+	d := openTestDB(t)
+	require.NoError(t, d.SetReadOnly())
+	queued, err := d.EnqueueAutomationPushes(nil, runTestNow)
+	require.NoError(t, err)
+	assert.Empty(t, queued)
 }
 
 func TestAutomationPush_FinishWritesEveryField(t *testing.T) {

@@ -466,7 +466,8 @@ func (db *DB) ConfirmAutomation(id int64, seen AutomationSeen, now time.Time) er
 		if n == 0 {
 			return nil
 		}
-		return enqueueAutomationPush(tx, id, PushOpWrite, seen.SavedHere, now, "")
+		_, err = enqueueAutomationPush(tx, id, PushOpWrite, seen.SavedHere, now, "")
+		return err
 	})
 	if err != nil {
 		return err

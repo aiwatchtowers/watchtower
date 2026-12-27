@@ -72,15 +72,16 @@ const automationPushCols = `path, workbench_id, op, recipe_text, state, saved_he
 // more conditions). An enqueue always wins: it raises the generation and clears
 // the last attempt, but keeps what is known about main. saved_here stays 1 when
 // the row already holds the same op and text, so a bare confirm of a saved text
-// does not turn it into a text nobody saved.
-func enqueueAutomationPush(tx *sql.Tx, id int64, op string, savedHere bool, now time.Time, cond string, condArgs ...any) error {
+// does not turn it into a text nobody saved. False = the recipe did not match
+// and nothing was written.
+func enqueueAutomationPush(tx *sql.Tx, id int64, op string, savedHere bool, now time.Time, cond string, condArgs ...any) (bool, error) {
 	if cond != "" {
 		cond = ` AND ` + cond
 	}
 	stamp := formatAutomationTime(now)
 	args := append([]any{op, PushPending, savedHere, stamp, stamp, id}, condArgs...)
 	//nolint:gosec // G202: cond is a constant of the callers in this package; every value is bound
-	_, err := tx.Exec(`INSERT INTO automation_pushes (path, workbench_id, op, recipe_text, state, saved_here, queued_at, updated_at)
+	res, err := tx.Exec(`INSERT INTO automation_pushes (path, workbench_id, op, recipe_text, state, saved_here, queued_at, updated_at)
 		SELECT path, project_id, ?, recipe_text, ?, ?, ?, ? FROM automations
 		WHERE id = ? AND scope = 'workbench'`+cond+`
 		ON CONFLICT(path) DO UPDATE SET
@@ -91,25 +92,46 @@ func enqueueAutomationPush(tx *sql.Tx, id int64, op string, savedHere bool, now 
 			detail = '', attempts = 0, next_attempt_at = NULL, notified_at = NULL, synced = 0,
 			queued_at = excluded.queued_at, updated_at = excluded.updated_at`, args...)
 	if err != nil {
-		return fmt.Errorf("queueing the push of automation %d: %w", id, err)
+		return false, fmt.Errorf("queueing the push of automation %d: %w", id, err)
 	}
-	return nil
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("queueing the push of automation %d: %w", id, err)
+	}
+	return n == 1, nil
 }
 
 // EnqueueAutomationPushes queues the recipes of ids as saved here, all or
 // none: the owner named them when they chose In Git. Only the text the owner
 // confirmed goes out, so an id whose recipe is unconfirmed, broken, removed,
-// personal or gone queues nothing.
-func (db *DB) EnqueueAutomationPushes(ids []int64, now time.Time) error {
-	return db.WithTx(func(tx *sql.Tx) error {
+// personal or gone queues nothing. Neither does one whose row holds another
+// text to write: every approval in the app puts its text there, and an edit of
+// a field the approval hash leaves out keeps the recipe confirmed. It returns
+// the ids it queued; with no ids it starts no transaction.
+func (db *DB) EnqueueAutomationPushes(ids []int64, now time.Time) ([]int64, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var queued []int64
+	err := db.WithTx(func(tx *sql.Tx) error {
 		for _, id := range ids {
-			if err := enqueueAutomationPush(tx, id, PushOpWrite, true, now,
-				`parse_error = '' AND removed_at IS NULL AND confirmed_hash != '' AND confirmed_hash = approval_hash`); err != nil {
+			ok, err := enqueueAutomationPush(tx, id, PushOpWrite, true, now,
+				`parse_error = '' AND removed_at IS NULL AND confirmed_hash != '' AND confirmed_hash = approval_hash
+				AND NOT EXISTS (SELECT 1 FROM automation_pushes p
+					WHERE p.path = automations.path AND p.op = ? AND p.recipe_text != automations.recipe_text)`, PushOpWrite)
+			if err != nil {
 				return err
+			}
+			if ok {
+				queued = append(queued, id)
 			}
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return queued, nil
 }
 
 // GetAutomationPush returns the push row of the recipe at path, or
