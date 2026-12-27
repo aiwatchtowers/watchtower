@@ -62,7 +62,7 @@
 **Test guards:**
 - `internal/historybackfill/policy_test.go`: `TestPolicyBackfill_SkipKeepsRowState`.
 - `cmd/provider_policy_test.go`: `TestProviderPolicy_ConfigSetRefused`.
-- `cmd/provider_policy_test.go::TestProviderPolicy_SpecReviewRefused`: a provider the policy forbids is not given the spec to review; the review fails with the policy error before a client is built or a process starts. It loops over Claude, Codex and every provider with folder tools (GitHub Copilot).
+- `cmd/provider_policy_test.go::TestProviderPolicy_SpecReviewRefused`: a provider the policy forbids is not given the spec to review; the review fails with the policy error before a client is built or a process starts. It loops over Claude, Codex and every provider with folder tools (OpenCode, GitHub Copilot).
 - Atlassian API tokens (#1887 Task 17, D24): `cmd/jira_apitoken_test.go::TestJiraAPIToken_PolicyRefusesAdd`, `TestJiraAPIToken_PolicyStopsSyncKeepsData`, `internal/jira/apitoken_test.go::TestJiraClient_APITokenPolicyStopsRequests`.
 - Own Google projects (#1887 Task 18, D24): `cmd/google_own_project_test.go::TestGoogleAddClientID_PolicyRefuses`, `TestOwnProjectPolicy_StopsPersonalKeepsCompanyAndBridged`, `TestOwnProjectPolicy_RefusesReloginAndCLISync`, `internal/daemon/account_policy_test.go::TestAccountPolicy_StopsOneAccountKeepsOthers`, `internal/purge/own_google_test.go::TestPurge01_PolicyStoppedOwnGoogleHoldsLease`.
 - Go hub (phase 1, **ask #807**), the Go twins: `internal/hub/hub_test.go::TestPolicy03_OffStopsHubKeepsSetting`, `internal/hub/hub_test.go::TestPolicy03_LooseningDoesNotStartHubWhenSettingOff` (`MobileSync` off stops the Go hub and deletes what it published, `hub_meta.enabled` untouched; loosening never starts a hub the owner left off).

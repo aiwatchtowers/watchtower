@@ -41,7 +41,7 @@
 
 **Status:** Enforced
 
-**Observable:** A provider with `read_folder: folder_tools` (GitHub Copilot; OpenCode's client has the same folder turn, but its row is `none` until its live turns have run, #3712) reads a folder only through `folder_list`, `folder_search` and `folder_read` of `watchtower mcp --read-folder <folder>`.
+**Observable:** A provider with `read_folder: folder_tools` (OpenCode and GitHub Copilot) reads a folder only through `folder_list`, `folder_search` and `folder_read` of `watchtower mcp --read-folder <folder>`.
 
 - **Only listed files.** The tools show the text files that `codewalk`'s strict set lists in the one folder the server was started on. A hidden build or tool name (`codewalk`'s `hiddenNames`: `.git`, `node_modules`, …), a file git ignores, a path outside the folder, a file of a nested repository or submodule and a credential file of the account (`chatsandbox`'s lists: `~/.ssh`, `~/.aws`, …, and the sign-in files of other coding agents, `AgentSignIns`) are not listed, not searched and not read. A credential file that some links lead to, or in an agent's folder moved by a variable the server does not have, is not recognised: the known limits of `docs/features/adding-a-harness.md` ("Reading a folder") say which. A link is not listed; `folder_read` follows one only to a file that is itself listed. The refusal never carries the file's content. There is no fallback: when git cannot answer for a folder in a repository, the tools fail.
 - **Checked again.** A file replaced during `folder_read` fails the call; `folder_search` leaves it out and says `truncated`. A replaced folder fails every call. Both hold inside the known limits of `docs/features/adding-a-harness.md` ("Reading a folder").
@@ -61,7 +61,6 @@
 
 ## Changelog
 
-- 2026-12-27 (OpenCode's row is `read_folder: none`, board #3712): its live turns have not run, so no caller reaches its folder turn. The client and its guards stay. No guard relaxed.
 - 2026-12-27 (sign-ins of other agents, board #3712): **LLMTRANSPORT-02** also leaves out the sign-in files of other coding agents. Four guards added. No guard relaxed.
 - 2026-12-26 (folder tools for OpenCode and Copilot, board #3712, spec `docs/superpowers/specs/2026-12-26-harness-read-folder-tools-design.md`): **LLMTRANSPORT-02** added. LLMTRANSPORT-01 unchanged. No guard relaxed.
 - 2026-12-25 (Copilot, #3035): the Swift scan also reads `"copilot"` literals and `.copilot` comparisons and cases, as the Go guard already did; `testLLMTRANSPORT01CatchesANewNameCheck` gains both forms. No baseline entry added, no guard relaxed.
