@@ -31,8 +31,6 @@ struct WorkbenchView: View {
     @State private var segment: Segment
     @State private var showClosed = false
     @State private var showOlder = false
-    @State private var addingTarget = false
-    @State private var startingSession = false
     /// The session whose Close Session… waits for the confirmation, and the confirmation shown.
     @State private var closingSession: Int64?
     @State private var closeShown: SessionActionsModel.CloseConfirmation?
@@ -108,24 +106,19 @@ struct WorkbenchView: View {
             if segment != .automations {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
+                        // Both open on the tab's host (`TabSheet`), so a fold keeps them and their text.
+                        let tab = AppTab.workbench
                         if segment == .board {
-                            addingTarget = true
+                            env.navigation.present(.newTarget(workbenchID: workbenchID, parentID: nil), in: tab)
                         } else {
-                            startingSession = true
+                            let request = StartSessionRequest(workbenchID: workbenchID, target: nil, fixed: false, opens: .workbench)
+                            env.navigation.present(.startSession(request), in: tab)
                         }
                     } label: {
                         Label(segment == .board ? "New target" : "New session", systemImage: "plus")
                     }
                     .disabled(replica.snapshot.workbench(workbenchID) == nil)
                 }
-            }
-        }
-        .sheet(isPresented: $addingTarget) {
-            NewBoardTargetSheet(replica: replica, writer: writer, images: env.activeSession.stagedImages(workbenchID: workbenchID))
-        }
-        .sheet(isPresented: $startingSession) {
-            StartSessionSheet(workbenchID: workbenchID, target: nil, fixed: false) { [navigation = env.navigation] id in
-                Self.openStarted(id, navigation: navigation)
             }
         }
         .task(id: workbenchID) { feed = givenFeed ?? WatchmanFeedSource(store: env.store, workbenchID: workbenchID) }

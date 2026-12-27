@@ -346,13 +346,10 @@ struct InboxListView: View {
     var showsEmpty = true
     /// The tour's rows drawn swiped open, by row id.
     var revealed: [String: HorizontalEdge] = [:]
-    @State private var replying: InboxListReply?
+    @Environment(\.columnTab) private var columnTab
 
     var body: some View {
         content
-            .sheet(item: $replying) { reply in
-                InboxReplySheet(center: center, cardID: reply.cardID, row: reply.row)
-            }
     }
 
     @ViewBuilder
@@ -470,7 +467,8 @@ struct InboxListView: View {
                 env.navigation.inboxPath.append(route)
             }
         case let .reply(row):
-            replying = InboxListReply(cardID: card.id, row: row)
+            // On the tab's host (`TabSheet.reply`), so a fold keeps the sheet and its text.
+            env.navigation.present(.reply(ReplyRequest(center: center, cardID: card.id, row: row)), in: columnTab ?? env.navigation.tab)
         case let .send(build):
             Task { await center.press(build) }
         }
@@ -519,14 +517,6 @@ struct InboxListView: View {
         }
         return folderID.flatMap { InboxFolderModel(feed: feed, folderID: $0, platform: .phone, hidden: hidden, now: now).olderLine }
     }
-}
-
-/// A Reply swipe's sheet: the row it answers on its card.
-struct InboxListReply: Identifiable {
-    let cardID: String
-    let row: InboxRefRowModel
-
-    var id: String { "\(cardID)#\(row.key)" }
 }
 
 extension InboxRowState? {

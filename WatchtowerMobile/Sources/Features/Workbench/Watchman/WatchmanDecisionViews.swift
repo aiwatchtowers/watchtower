@@ -6,7 +6,8 @@ import WatchtowerKit
 struct WatchmanJudgeRow: View {
     let decision: WatchmanSession.Decision
     let feedback: WatchmanFeedbackModel
-    @State private var correcting = false
+    @Environment(AppEnvironment.self) private var env
+    @Environment(\.columnTab) private var columnTab
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
@@ -31,13 +32,16 @@ struct WatchmanJudgeRow: View {
             if feedback.canJudge(decision) {
                 HStack(spacing: Spacing.regular) {
                     Button(WatchmanPhoneText.ok) { feedback.approve(decision) }.buttonStyle(SecondaryActionStyle())
-                    Button(WatchmanPhoneText.correct) { correcting = true }.buttonStyle(SecondaryActionStyle())
+                    Button(WatchmanPhoneText.correct) { correct() }.buttonStyle(SecondaryActionStyle())
                 }
             }
         }
-        .sheet(isPresented: $correcting) {
-            WatchmanCorrectSheet(decision: decision) { feedback.correct(decision, text: $0) }
-        }
+    }
+
+    /// Correct… opens on the tab's host (`TabSheet.watchmanCorrection`), so a fold keeps it and its text.
+    private func correct() {
+        let request = WatchmanCorrectionRequest(decision: decision, feedback: feedback)
+        env.navigation.present(.watchmanCorrection(request), in: columnTab ?? env.navigation.tab)
     }
 
     /// The judgement is still going to the tower: its own line says so.

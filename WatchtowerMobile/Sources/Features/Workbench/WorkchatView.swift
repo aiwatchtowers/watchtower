@@ -24,6 +24,7 @@ struct WorkchatView: View {
     static let screen = ChatScreen.session
 
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.columnTab) private var columnTab
     let replica: WorkbenchReplicaModel
     @State private var chat: SessionChatViewModel
     @State private var draft = WorkchatDraft()
@@ -33,14 +34,8 @@ struct WorkchatView: View {
     /// The Bash card whose Allow waits for the confirmation.
     @State private var confirmingAllow: PermissionCardModel?
     @State private var sendError: String?
-    @State private var showsReport = false
-    @State private var openTarget: BoardTargetRoute?
-    @State private var openAsk: AskRoute?
-    @State private var openSubagent: SessionChatRoute?
     @State private var showsAgents = false
     @State private var doneDisclosure = WorkchatAgents.DoneDisclosure.automatic
-    @State private var startingSession = false
-    @State private var openSession: SessionRoute?
     /// Opens the hand-over sheet; nil while the tower offers no hand-over (an older Mac, or Watchman has the session).
     private let handOver: (() -> Void)?
     /// The opened hub's store: taken once, so a hub switch never sends this chat's place to another hub's.
@@ -112,31 +107,30 @@ struct WorkchatView: View {
             }
         }
         // An alert tap shows its screen, not one this chat pushed over it.
-        .dismissesOwnPushes {
-            showsReport = false
-            openTarget = nil
-            openAsk = nil
-            openSubagent = nil
-            openSession = nil
+        .dismissesOwnPushes { [navigation = env.navigation, pushes = Push.allCases.map(push)] in
+            for key in pushes { navigation.clearLocalPush(key) }
         }
-        .navigationDestination(isPresented: $showsReport) {
+        // What this chat pushes is kept by the navigation (`localPush`), so a fold that builds the chat again pushes
+        // it again (iPhone Duo spec §7, A3).
+        .navigationDestination(isPresented: env.navigation.localFlag(push(.report))) {
             SessionReportView(replica: replica, sessionID: sessionID, store: env.store, requester: env.reportRequests)
                 .detailRoot(isFirst: false)
         }
-        .navigationDestination(item: $openTarget) { route in
+        .navigationDestination(item: env.navigation.localPush(push(.target), as: BoardTargetRoute.self)) { route in
             BoardTargetDetailView(replica: replica, writer: env.boardWriter, targetID: route.id)
                 .detailRoot(isFirst: false)
         }
-        .navigationDestination(item: $openAsk) { route in
+        .navigationDestination(item: env.navigation.localPush(push(.ask), as: AskRoute.self)) { route in
             // Back is the way to this session: the form hides its Open session (#1786).
             AskView(replica: replica, drafts: env.askDrafts, answerer: env.askAnswerer, askID: route.id, openedFromSessionID: sessionID)
+                .accessibilityIdentifier(ScreenID.ask)
                 .detailRoot(isFirst: false)
         }
-        .navigationDestination(item: $openSubagent) { route in
+        .navigationDestination(item: env.navigation.localPush(push(.subagent), as: SessionChatRoute.self)) { route in
             SessionChatView(replica: replica, route: route, store: env.store, requester: env.chatRequests)
                 .detailRoot(isFirst: false)
         }
-        .navigationDestination(item: $openSession) { route in
+        .navigationDestination(item: env.navigation.localPush(push(.session), as: SessionRoute.self)) { route in
             SessionScreen(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
                 .detailRoot(isFirst: false)
         }
@@ -147,18 +141,10 @@ struct WorkchatView: View {
                     disclosure: $doneDisclosure,
                     onOpen: { route in
                         showsAgents = false
-                        openSubagent = route
+                        open(.subagent, route)
                     },
                     onClose: { showsAgents = false }
                 )
-            }
-        }
-        .sheet(isPresented: $startingSession) {
-            if let session {
-                let target = session.targetID.flatMap { id in replica.snapshot.targets.first { $0.id == id } }
-                StartSessionSheet(workbenchID: session.workbenchID, target: target, fixed: target != nil) {
-                    openSession = SessionRoute(id: $0)
-                }
             }
         }
         .coversChat(while: startingSession)
@@ -445,7 +431,7 @@ struct WorkchatView: View {
                 isAnswering: env.askAnswerer.isSending(askID) || isAnswerPending(askID),
                 failure: answerFailure(askID),
                 onPick: { pick(askID, $0) },
-                onOpen: { openAsk = AskRoute(id: askID) }
+                onOpen: { open(.ask, AskRoute(id: askID)) }
             )
         }
     }
@@ -529,6 +515,37 @@ struct WorkchatView: View {
         .accessibilityLabel("Session actions")
     }
 
+    // MARK: - Pushes and the start-session sheet
+
+    /// The screens this chat pushes over itself.
+    private enum Push: String, CaseIterable {
+        case report, target, ask, subagent, session
+    }
+
+    /// The tab this chat is on, for its sheet and its pushes.
+    private var sheetTab: AppTab { columnTab ?? env.navigation.tab }
+
+    private func push(_ push: Push) -> LocalPushKey {
+        LocalPushKey(tab: sheetTab, slot: "workchat-\(sessionID)-\(push.rawValue)")
+    }
+
+    private func open(_ push: Push, _ value: some Hashable) {
+        env.navigation.setLocalPush(value, for: self.push(push))
+    }
+
+    /// New session from the state card, on the tab's host (`TabSheet`): the started session opens over this chat.
+    private func startSession() {
+        guard let session = replica.snapshot.session(sessionID) else { return }
+        let target = session.targetID.flatMap { id in replica.snapshot.targets.first { $0.id == id } }
+        let request = StartSessionRequest(
+            workbenchID: session.workbenchID, target: target, fixed: target != nil, opens: .localPush(push(.session)))
+        env.navigation.present(.startSession(request), in: sheetTab)
+    }
+
+    private var startingSession: Bool {
+        if case .startSession = env.navigation.sheet[sheetTab] { true } else { false }
+    }
+
     // MARK: - Actions
 
     private func run(_ item: WorkchatMenuItem) {
@@ -536,8 +553,8 @@ struct WorkchatView: View {
         case .stop: confirmingStop = true
         case .finish: perform { try await env.sessionInputs.finish(sessionID: sessionID) }
         case .interrupt: perform { try await env.sessionInputs.interrupt(sessionID: sessionID) }
-        case .report: showsReport = true
-        case let .openTarget(id): openTarget = BoardTargetRoute(id: id)
+        case .report: open(.report, true)
+        case let .openTarget(id): open(.target, BoardTargetRoute(id: id))
         case .handToWatchman: handOver?()
         case .close: closeShown = replica.snapshot.session(sessionID).map { actions($0, now: .now).closeConfirmation }
         }
@@ -545,8 +562,8 @@ struct WorkchatView: View {
 
     private func run(card action: WorkchatStateCard.Action) {
         switch action {
-        case .report: showsReport = true
-        case .newSession: startingSession = true
+        case .report: open(.report, true)
+        case .newSession: startSession()
         case .continueSession:
             perform { try await env.sessionInputs.send(sessionID: sessionID, text: WorkchatStateCard.continueLine) }
         }

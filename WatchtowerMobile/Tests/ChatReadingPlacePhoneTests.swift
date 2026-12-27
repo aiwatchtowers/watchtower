@@ -909,7 +909,9 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         let record = WatchmanSession(sessionID: 10, targetID: 430, armed: false, since: nil, goal: nil, merging: .stored(.umbrella))
         sessions.receive(.init(records: [10: record], rows: []))
         let model = sessions.model(sessionID: 10)
+        // The goal sheet opens on its tab's host (`tabSheetHost`, iPhone Duo spec §7), as `RootTabView` hosts it.
         let screen = SessionScreenContent(model: model, replica: env.workbenchReplica, store: chat.demo.store, requester: env.chatRequests)
+            .tabSheetHost(env.navigation.tab)
         let (window, _) = try await openScreen(screen, env: env, rows: Self.entryNames)
         try await assertASheetCovers(window, key: "session:10", names: Self.entryNames, in: env.chats.readingPlaces,
                                      isUnderAScreen: isUnderAScreen, open: {

@@ -8,16 +8,14 @@ import WatchtowerKit
 /// read-only.
 struct BoardTargetDetailView: View {
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.columnTab) private var columnTab
     let replica: WorkbenchReplicaModel
     let writer: BoardWriter
     let targetID: Int64
     @State private var draft = CommentDraft()
     /// The root a reply goes under; nil for a new comment.
     @State private var replyTo: BoardTargetDetailModel.CommentRow?
-    @State private var addingSubTarget = false
-    @State private var startingSession = false
     /// The session the start sheet's Open session or Open it goes to.
-    @State private var openSession: SessionRoute?
     @State private var sendError: String?
     @FocusState private var composerFocused: Bool
     /// The board's Show done switch (#1191): one remembered choice.
@@ -98,25 +96,29 @@ struct BoardTargetDetailView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !detail.isReadOnly {
-                PrimaryActionBar(primary: BarAction(title: "Work on it in a session") { startingSession = true })
+                PrimaryActionBar(primary: BarAction(title: "Work on it in a session") {
+                    let request = StartSessionRequest(
+                        workbenchID: detail.target.workbenchID, target: detail.target, fixed: true, opens: .localPush(sessionPush))
+                    env.navigation.present(.startSession(request), in: sheetTab)
+                })
             }
         }
-        .sheet(isPresented: $addingSubTarget) {
-            NewBoardTargetSheet(
-                replica: replica, writer: writer, images: env.activeSession.stagedImages(workbenchID: detail.target.workbenchID),
-                parentID: detail.id)
-        }
-        .sheet(isPresented: $startingSession) {
-            StartSessionSheet(workbenchID: detail.target.workbenchID, target: detail.target, fixed: true) { openSession = SessionRoute(id: $0) }
-        }
-        .dismissesOwnPushes { openSession = nil }
-        .navigationDestination(item: $openSession) { route in
+        // New sub-target and New session open on the tab's host (`TabSheet`), and the started session is a push the
+        // navigation keeps (`localPush`): a fold that builds this screen again keeps all three (iPhone Duo spec §7).
+        .dismissesOwnPushes { [navigation = env.navigation, sessionPush] in navigation.clearLocalPush(sessionPush) }
+        .navigationDestination(item: env.navigation.localPush(sessionPush, as: SessionRoute.self)) { route in
             SessionScreen(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
                 .detailRoot(isFirst: false)
         }
     }
 
     private static let composerID = "comment-composer"
+
+    /// The tab this screen is on, for its sheets and its push.
+    private var sheetTab: AppTab { columnTab ?? env.navigation.tab }
+
+    /// The session started from this target, pushed over it.
+    private var sessionPush: LocalPushKey { LocalPushKey(tab: sheetTab, slot: "board-target-\(targetID)-session") }
 
     /// Rows of one kind on one card, a hairline between each two.
     private func cardRows<Item: Identifiable>(_ items: [Item], @ViewBuilder row: @escaping (Item) -> some View) -> some View {
@@ -281,7 +283,7 @@ struct BoardTargetDetailView: View {
                 }
                 if !detail.isReadOnly {
                     Button {
-                        addingSubTarget = true
+                        env.navigation.present(.newTarget(workbenchID: detail.target.workbenchID, parentID: detail.id), in: sheetTab)
                     } label: {
                         Label("Add sub-target", systemImage: "plus")
                             .frame(maxWidth: .infinity, minHeight: PhoneMetrics.minTouch, alignment: .leading)

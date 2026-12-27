@@ -30,16 +30,27 @@ struct SessionScreen: View {
 
 struct SessionScreenContent: View {
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.columnTab) private var columnTab
     let model: WatchmanSessionViewModel
     let replica: WorkbenchReplicaModel
     let store: ReplicaStore
     let requester: SessionChatRequester
-    @State private var route: WatchmanRoute?
     @State private var finishError: String?
     /// The close confirmation the Watchman chat's ⋯ menu opened.
     @State private var closeShown: SessionActionsModel.CloseConfirmation?
 
     private var sessionID: Int64 { model.sessionID }
+
+    /// The tab this screen is on, for the goal sheet and the Watchman push.
+    private var sheetTab: AppTab { columnTab ?? env.navigation.tab }
+
+    /// The Watchman screen pushed over this one, kept by the navigation (`localPush`) so a fold pushes it again.
+    private var routeKey: LocalPushKey { LocalPushKey(tab: sheetTab, slot: "session-\(sessionID)-watchman") }
+
+    private var route: WatchmanRoute? {
+        get { env.navigation.localPush(routeKey, as: WatchmanRoute.self).wrappedValue }
+        nonmutating set { env.navigation.setLocalPush(newValue, for: routeKey) }
+    }
 
     var body: some View {
         Group {
@@ -70,16 +81,18 @@ struct SessionScreenContent: View {
                 }
             }
         }
-        .dismissesOwnPushes { route = nil }
-        .navigationDestination(item: $route) { route in
+        .dismissesOwnPushes { [navigation = env.navigation, routeKey] in navigation.setLocalPush(WatchmanRoute?.none, for: routeKey) }
+        .navigationDestination(item: env.navigation.localPush(routeKey, as: WatchmanRoute.self)) { route in
             WatchmanDetailView(
                 model: model, feedback: env.watchmanSessions.feedback, route: route,
                 inChat: model.screen == .watchman ? { self.route = nil } : nil
             ) { self.route = $0 }
             .detailRoot(isFirst: false)
         }
-        .sheet(item: Binding(get: { model.form }, set: { if $0 == nil { model.closeForm() } })) { form in
-            WatchmanGoalSheet(model: model, form: form, sessionID: sessionID)
+        // The goal sheet opens on the tab's host (`TabSheet.watchmanGoal`), which closes it when the model's form
+        // goes; a fold keeps it and what is typed in it (iPhone Duo spec §7, A3).
+        .onChange(of: model.form?.id, initial: true) { _, id in
+            if id != nil { env.navigation.present(.watchmanGoal(model), in: sheetTab) }
         }
         .coversChat(while: model.form != nil)
         .chatCoverScope()

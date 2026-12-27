@@ -168,17 +168,21 @@ struct RootTabView: View {
         return env.inbox.badge(capability: heartbeat == nil ? InboxCapability.on : heartbeat?.capabilities?.inbox)
     }
 
-    @ViewBuilder
+    /// A tab's screens, with the host of its typed sheets above its columns (`tabSheetHost`): a fold that builds the
+    /// columns again keeps an open sheet and its text (iPhone Duo spec §7, A3).
     private func content(for tab: Tab) -> some View {
-        switch tab {
-        case .inbox:
-            InboxTabView(shot: inboxShot)
-        case .workbench:
-            WorkbenchListView()
-        case .chats:
-            ChatsTabView(shot: chatsShot)
-        case .apps:
-            AppsView(calendarNow: appsCalendarNow)
+        Group {
+            switch tab {
+            case .inbox:
+                InboxTabView(shot: inboxShot)
+            case .workbench:
+                WorkbenchListView()
+            case .chats:
+                ChatsTabView(shot: chatsShot)
+            case .apps:
+                AppsView(calendarNow: appsCalendarNow)
+            }
         }
+        .tabSheetHost(tab)
     }
 }

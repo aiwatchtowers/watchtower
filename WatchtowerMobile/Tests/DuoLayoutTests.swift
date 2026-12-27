@@ -161,7 +161,7 @@ final class DuoLayoutTests: XCTestCase {
 
     /// Taps the navigation bar's button labelled `label`. A `Button(_:systemImage:)` in a toolbar is the bar's own
     /// control, which takes no accessibility activation: its actions are sent as a tap would.
-    private static func tapBarButton(_ label: String, in host: HostedStack) {
+    static func tapBarButton(_ label: String, in host: HostedStack) {
         var controls: [UIControl] = []
         func walk(_ view: UIView) {
             if let control = view as? UIControl, control.accessibilityLabel == label { controls.append(control) }
@@ -193,13 +193,13 @@ final class DuoLayoutTests: XCTestCase {
 
     // MARK: - Workbench (iPhone Duo spec §2, §4, §5)
 
-    private static let landscape = CGSize(width: 951, height: 669)
-    private static let portrait = CGSize(width: 669, height: 951)
-    private static let acme = WorkbenchScreen.workbench(WorkbenchRoute(id: DemoSeed.acmeID))
+    static let landscape = CGSize(width: 951, height: 669)
+    static let portrait = CGSize(width: 669, height: 951)
+    static let acme = WorkbenchScreen.workbench(WorkbenchRoute(id: DemoSeed.acmeID))
     private static let notes = WorkbenchScreen.workbench(WorkbenchRoute(id: DemoSeed.notesID))
 
-    private static func session(_ id: Int64) -> WorkbenchScreen { .session(SessionRoute(id: id)) }
-    private static func target(_ id: Int64) -> WorkbenchScreen { .target(BoardTargetRoute(id: id)) }
+    static func session(_ id: Int64) -> WorkbenchScreen { .session(SessionRoute(id: id)) }
+    static func target(_ id: Int64) -> WorkbenchScreen { .target(BoardTargetRoute(id: id)) }
 
     /// The Workbench tab hosted alone at `size`, on screen, measured as `RootTabView` measures the tabs; its
     /// workbench screens draw the switcher's items inline, for a test to tap.
@@ -224,17 +224,17 @@ final class DuoLayoutTests: XCTestCase {
 
     /// The stack drawn from the window's leading edge (the list column, or the one stack) and the one right of the
     /// list column (the detail column in `.columns`).
-    private static func leadingStack(_ host: HostedStack) -> UINavigationController? {
+    static func leadingStack(_ host: HostedStack) -> UINavigationController? {
         stacks(host).first { !$0.view.isHidden && $0.view.convert($0.view.bounds, to: host.window).minX < 1 }
     }
 
-    private static func detailStack(_ host: HostedStack) -> UINavigationController? {
+    static func detailStack(_ host: HostedStack) -> UINavigationController? {
         stacks(host).first { $0.view.convert($0.view.bounds, to: host.window).minX >= PhoneMetrics.listColumn }
     }
 
     /// The two columns at their depths: the list column's stack (the list, plus the workbench when one is open) and
     /// the detail's (the hint, plus each screen).
-    private static func columns(_ host: HostedStack, list: Int, detail: Int) -> Bool {
+    static func columns(_ host: HostedStack, list: Int, detail: Int) -> Bool {
         leadingStack(host)?.viewControllers.count == list && detailStack(host)?.viewControllers.count == detail
             && detailStack(host)?.transitionCoordinator == nil
     }
@@ -1088,7 +1088,7 @@ final class DuoLayoutTests: XCTestCase {
     }
 
     /// Picks a segment as a tap would (a segment takes no accessibility activation) and waits for it to show.
-    private static func pick(_ host: HostedStack, segment title: String) async throws {
+    static func pick(_ host: HostedStack, segment title: String) async throws {
         let control = try XCTUnwrap(segments(host))
         control.selectedSegmentIndex = try XCTUnwrap((0..<control.numberOfSegments).first { control.titleForSegment(at: $0) == title })
         control.sendActions(for: .valueChanged)
@@ -1104,7 +1104,7 @@ final class DuoLayoutTests: XCTestCase {
     }
 
     /// Taps the board's filter chip titled `title` and waits for it to be the selected one.
-    private static func pick(_ host: HostedStack, chip title: String) async throws {
+    static func pick(_ host: HostedStack, chip title: String) async throws {
         try await turn(host, "the \(title) chip takes the tap") {
             guard let label = HostedStack.accessibilityLabels(in: host.window).first(where: { $0.hasPrefix(title) }) else { return false }
             return WorkbenchHostedDemo.activate(label)
@@ -1112,7 +1112,7 @@ final class DuoLayoutTests: XCTestCase {
         try await turn(host, "the \(title) chip selected") { chipSelected(host, title) }
     }
 
-    private static func chipSelected(_ host: HostedStack, _ title: String) -> Bool {
+    static func chipSelected(_ host: HostedStack, _ title: String) -> Bool {
         HostedStack.selectedAccessibilityLabels(in: host.window).contains { $0.hasPrefix(title) }
     }
 
@@ -1130,7 +1130,7 @@ final class DuoLayoutTests: XCTestCase {
     }
 
     /// The Workbench's segmented control (Sessions | Board), when one is on screen.
-    private static func segments(_ host: HostedStack) -> UISegmentedControl? {
+    static func segments(_ host: HostedStack) -> UISegmentedControl? {
         func find(_ view: UIView) -> UISegmentedControl? {
             if let control = view as? UISegmentedControl, !control.isHidden, control.window != nil { return control }
             for subview in view.subviews { if let found = find(subview) { return found } }
@@ -1412,7 +1412,7 @@ final class DuoLayoutTests: XCTestCase {
     static func rowID(_ id: Int64) -> String { "chat.list.row.\(id)" }
 
     /// A Chats tab over its own center listing chats 1…`count`, newest first, the hub answering.
-    private static func chatsShot(_ count: Int) -> ChatsShot {
+    static func chatsShot(_ count: Int) -> ChatsShot {
         let now = Date()
         let conversations = (1...count).map { index in
             ChatList.Conversation(
@@ -1428,7 +1428,7 @@ final class DuoLayoutTests: XCTestCase {
     }
 
     /// The demo Inbox's first card's route.
-    private static func firstCard(_ env: AppEnvironment, test: XCTestCase) async throws -> InboxRoute {
+    static func firstCard(_ env: AppEnvironment, test: XCTestCase) async throws -> InboxRoute {
         try await test.pollBounded({ env.inbox.fetched && env.inbox.feed?.cards.isEmpty == false }, "the demo's Inbox arrived")
         return .card(try XCTUnwrap(env.inbox.feed?.cards.first).id)
     }
@@ -1447,7 +1447,7 @@ final class DuoLayoutTests: XCTestCase {
 
     /// The pushed screen on top of the tab's detail stack (the only stack with a screen over its root); nil when
     /// nothing is pushed.
-    private static func detailTop(_ host: HostedStack) -> UIViewController? {
+    static func detailTop(_ host: HostedStack) -> UIViewController? {
         navigationControllers(host).first { $0.viewControllers.count >= 2 }?.topViewController
     }
 
@@ -1455,12 +1455,12 @@ final class DuoLayoutTests: XCTestCase {
         detailTop(host)?.viewIfLoaded.map(HostedStack.accessibilityLabels) ?? []
     }
 
-    private static func detailTopIdentifiers(_ host: HostedStack) -> [String] {
+    static func detailTopIdentifiers(_ host: HostedStack) -> [String] {
         detailTop(host)?.viewIfLoaded.map(HostedStack.accessibilityIdentifiers) ?? []
     }
 
     /// A chat's screen is on top of the detail stack: its composer is drawn there.
-    private static func showsChat(_ host: HostedStack) -> Bool {
+    static func showsChat(_ host: HostedStack) -> Bool {
         detailTop(host)?.viewIfLoaded.map { HostedStack.accessibilityIdentifiers(in: $0).contains(composer) } ?? false
     }
 
