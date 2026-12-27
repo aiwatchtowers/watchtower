@@ -110,6 +110,20 @@ func (db *DB) GetCatchupRecap(id int64) (*CatchupRecap, error) {
 	return r, nil
 }
 
+// LatestCatchupRegen returns the newest recap rebuilt from recap id, nil when
+// there is none.
+func (db *DB) LatestCatchupRegen(id int64) (*CatchupRecap, error) {
+	r, err := scanCatchupRecap(db.QueryRow(`SELECT `+catchupRecapCols+` FROM catchup_recaps
+		WHERE regen_of_id=? ORDER BY id DESC LIMIT 1`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("getting the latest regen of catchup recap %d: %w", id, err)
+	}
+	return r, nil
+}
+
 // ListCatchupRecaps returns the newest recaps first.
 func (db *DB) ListCatchupRecaps(limit int) ([]CatchupRecap, error) {
 	rows, err := db.Query(`SELECT `+catchupRecapCols+` FROM catchup_recaps ORDER BY id DESC LIMIT ?`, limit)

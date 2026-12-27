@@ -262,7 +262,15 @@ func (db *DB) ListIdeas(f IdeaFilter) ([]Idea, error) {
 
 // GetIdea returns a single idea by ID, or (nil, nil) if no row exists.
 func (db *DB) GetIdea(id int64) (*Idea, error) {
-	row := db.QueryRow(`SELECT `+ideaSelectCols+` FROM ideas WHERE id = ?`, id)
+	return ideaFromRow(db.QueryRow(`SELECT `+ideaSelectCols+` FROM ideas WHERE id = ?`, id), id)
+}
+
+// GetIdeaTx is GetIdea inside tx.
+func (db *DB) GetIdeaTx(tx *sql.Tx, id int64) (*Idea, error) {
+	return ideaFromRow(tx.QueryRow(`SELECT `+ideaSelectCols+` FROM ideas WHERE id = ?`, id), id)
+}
+
+func ideaFromRow(row *sql.Row, id int64) (*Idea, error) {
 	idea, err := scanIdea(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

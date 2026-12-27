@@ -71,7 +71,7 @@ package final class ProviderConnection {
     ) { self.catalog = catalog; self.metadata = metadata; self.test = test }
 
     private static func testLocal(_ selected: Selection) async throws -> Result {
-        let base = selected.serverURL?.isEmpty == false ? (selected.serverURL ?? "") : ProviderSettingsCopy.defaultOllamaURL
+        let base = selected.serverURL?.isEmpty == false ? (selected.serverURL ?? "") : ProviderSettingsCopy.defaultServerURL
         let endpoint = base.hasSuffix("/") ? base + "v1/chat/completions" : base + "/v1/chat/completions"
         guard let url = URL(string: endpoint), ["http", "https"].contains(url.scheme ?? "") else { throw URLError(.badURL) }
         var results: [(model: String, error: String?)] = []

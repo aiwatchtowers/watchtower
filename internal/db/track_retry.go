@@ -29,6 +29,18 @@ func (db *DB) GetTrackRetryDigests() ([]Digest, error) {
 	return digests, rows.Err()
 }
 
+// OweTrackRetryDigests puts the digests into the retry set without an attempt;
+// one already there is left as it is. For failures counted elsewhere.
+func (db *DB) OweTrackRetryDigests(ids []int) error {
+	for _, id := range ids {
+		if _, err := db.Exec(`INSERT INTO track_retry_digests (digest_id) VALUES (?)
+			ON CONFLICT(digest_id) DO NOTHING`, id); err != nil {
+			return fmt.Errorf("keeping track digest %d for retry: %w", id, err)
+		}
+	}
+	return nil
+}
+
 // SettleTrackRetryDigests records one tracks run's outcome in the retry set, in
 // one transaction: every id in done leaves the set; every id in failed gains an
 // attempt (joining the set if new); every id in failedDaily — owed digests of a

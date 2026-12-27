@@ -339,12 +339,13 @@ func slotRunFailed(o builtin.SlotOutcome) bool {
 
 // stampIdeasIfNotRan stamps the lastIdeas throttle at start when the Idea
 // finder's run failed before ideas.consolidate ran (which stamps it
-// itself): an owner's copy that throws is then tried once per
-// ideas.mine_interval_hours, as an erroring pipeline is, not every cycle.
+// itself, or leaves it when it has to wait for the model): an owner's copy
+// that throws is then tried once per ideas.mine_interval_hours, as an
+// erroring pipeline is, not every cycle.
 func (d *Daemon) stampIdeasIfNotRan(start time.Time) {
 	d.ideasMu.Lock()
 	defer d.ideasMu.Unlock()
-	if d.lastIdeas.Before(start) {
+	if d.lastIdeas.Before(start) && d.ideasWaitedAt.Before(start) {
 		d.lastIdeas = start
 		d.saveLastIdeas()
 	}

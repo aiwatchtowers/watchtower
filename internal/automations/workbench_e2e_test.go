@@ -15,6 +15,7 @@ import (
 	"watchtower/internal/automations"
 	"watchtower/internal/automations/automationstest"
 	"watchtower/internal/db"
+	"watchtower/internal/tools"
 )
 
 // The workbench recipes (spec §15 #2 and #5) in templates/, run end
@@ -244,6 +245,29 @@ func TestPRReviewRounds_E2E(t *testing.T) {
 		}
 		if strings.Contains(rep.Body, "#12") {
 			t.Fatalf("report names #12, which did not change since the last round:\n%s", rep.Body)
+		}
+	})
+}
+
+// The recipe may read no raw text, so the marks one round keeps and the next
+// gets back never close session(), whatever is kept on this Mac: not after an
+// update, when the marks have no note, and not later.
+func TestPRReviewRounds_RunsAgainWithEverySourceTicked(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWbE2E(t, automations.ShellResult{Stdout: prList})
+		w.reg.Hidden = tools.AllLocalSources()
+		w.desk.Outcomes = []automationstest.SessionOutcome{
+			{Summary: "none"}, {AgentError: "overloaded_error"}, {AgentError: "overloaded_error"}, {Summary: "none"}}
+		a := w.seedRecipe(t, "pr-review-rounds")
+		w.setState(t, a, `{"last_round":"`+lastRound+`"}`)
+		for round, launches := range []int{2, 3, 4} { // #14 and #15, then #15 until its review ends well
+			r := w.drive(t, w.enqueue(t, a, db.TriggerSchedule))
+			if r.Status != db.RunSucceeded {
+				t.Fatalf("round %d = %s/%s (%s); want succeeded", round+1, r.Status, r.ErrorKind, r.Error)
+			}
+			if got := w.desk.Launches(); len(got) != launches {
+				t.Fatalf("round %d: %d sessions so far; want %d", round+1, len(got), launches)
+			}
 		}
 	})
 }

@@ -1,4 +1,5 @@
 [
+  ["ai", "local", "test"],
   ["ai", "query"],
   ["ai", "session"],
   ["ai", "test"],

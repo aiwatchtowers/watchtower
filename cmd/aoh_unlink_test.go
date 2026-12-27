@@ -23,6 +23,7 @@ import (
 	"watchtower/internal/dpop"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/hub"
+	"watchtower/internal/hub/transport"
 )
 
 // writeJSONFile writes v into dir/name, the daemon's side in these tests.
@@ -32,6 +33,12 @@ func writeJSONFile(t *testing.T, dir, name string, v any) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, name), buf, 0o600))
 }
+
+// unlinkedTicker is a settings ticker that notes the end of the link.
+type unlinkedTicker struct{ told bool }
+
+func (*unlinkedTicker) Tick(context.Context, transport.Transport) error { return nil }
+func (u *unlinkedTicker) Unlinked()                                     { u.told = true }
 
 func setUnlinkStep(t *testing.T, dir, step string) {
 	t.Helper()
@@ -395,9 +402,12 @@ func TestAOHRunnerStopsAfterUnlink(t *testing.T) {
 	s := f.starter(ctx)
 	s.oauth = func(oauth.Zone) *oauth.Host { return &oauth.Host{} }
 	s.workspaceDir = t.TempDir()
+	settings := &unlinkedTicker{}
+	s.settings = func(string, string, oauth.Keys) host.Ticker { return settings }
 	require.NoError(t, s.start())
 
 	require.Eventually(t, func() bool { return !s.started.Load() }, 30*time.Second, 10*time.Millisecond, "the runner did not stop")
+	assert.True(t, settings.told, "the settings of a primary hold nothing any more")
 	assert.NoFileExists(t, filepath.Join(f.dir, link.StateFileName))
 	assert.NoFileExists(t, filepath.Join(f.dir, peer.KeyRingFileName))
 	es, err := link.LoadRemoved(f.dir)

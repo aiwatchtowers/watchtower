@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 
+	"watchtower/internal/automations"
 	"watchtower/internal/db"
 	"watchtower/internal/tools"
 )
@@ -46,7 +47,10 @@ func NewListAutomationRuns(d Deps) *tools.Tool {
 			"times, tokens and error. Open one with get_automation_run. " + runDataNote,
 		InputSchema: schema,
 		Access:      tools.AccessRead,
-		Surfaces:    tools.AllChatSurfaces(),
+		// What a run read or wrote may come from any source.
+		RawText:    tools.RawFilter,
+		RawSources: tools.AllLocalSources(),
+		Surfaces:   tools.AllChatSurfaces(),
 		Execute: func(_ context.Context, database *db.DB, call tools.Call) (any, error) {
 			return listAutomationRuns(runsDB(d, database), call)
 		},
@@ -67,7 +71,10 @@ func NewGetAutomationRun(d Deps) *tools.Tool {
 		InputSchema: schema,
 		Access:      tools.AccessRead,
 		CompanyData: true,
-		Surfaces:    tools.AllChatSurfaces(),
+		// What a run read or wrote may come from any source.
+		RawText:    tools.RawFilter,
+		RawSources: tools.AllLocalSources(),
+		Surfaces:   tools.AllChatSurfaces(),
 		Execute: func(_ context.Context, database *db.DB, call tools.Call) (any, error) {
 			return getAutomationRun(runsDB(d, database), call)
 		},
@@ -174,6 +181,7 @@ func listAutomationRuns(database *db.DB, call tools.Call) (any, error) {
 	out := make([]runJSON, len(runs))
 	for i, r := range runs {
 		out[i] = toRunJSON(r)
+		call.HideRaw(&out[i].Error, "") // a script may throw what it read
 	}
 	name := auto.Name
 	if name == "" {
@@ -228,7 +236,10 @@ func getAutomationRun(database *db.DB, call tools.Call) (any, error) {
 	}
 	stepOut := make([]map[string]any, len(steps))
 	for i, s := range steps {
-		res, cut := capRunes(s.ResultSummary)
+		shown := automations.ShownStepResult(s)
+		call.HideRaw(&shown, "")
+		call.HideRaw(&s.Error, "")
+		res, cut := capRunes(shown)
 		m := map[string]any{"seq": s.Seq, "kind": s.Kind, "status": s.Status, "error": s.Error, "result": res}
 		if cut {
 			m["truncated"] = true
@@ -245,6 +256,8 @@ func getAutomationRun(database *db.DB, call tools.Call) (any, error) {
 	}
 	outOut := make([]map[string]any, len(outputs))
 	for i, o := range outputs {
+		call.HideRaw(&o.Title, "")
+		call.HideRaw(&o.Body, "")
 		body, cut := capRunes(o.Body)
 		m := map[string]any{"kind": o.Kind, "title": o.Title, "body": body}
 		if cut {
@@ -252,7 +265,9 @@ func getAutomationRun(database *db.DB, call tools.Call) (any, error) {
 		}
 		outOut[i] = m
 	}
-	res := map[string]any{"run": toRunJSON(*run), "steps": stepOut, "outputs": outOut}
+	shown := toRunJSON(*run)
+	call.HideRaw(&shown.Error, "")
+	res := map[string]any{"run": shown, "steps": stepOut, "outputs": outOut}
 	if stepsTruncated {
 		res["steps_truncated"] = true
 	}

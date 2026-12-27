@@ -575,8 +575,8 @@ func TestLaunchFilesPass(t *testing.T) {
 	assert.FileExists(t, live)
 }
 
-// Codex's answer is its own module's launch, nothing added: no session, no
-// file, no notice key.
+// Codex's answer is its own module's launch, nothing added but the config
+// this process reads: no session, no file, no notice key.
 func TestLaunchArgs_CodexOutputUnchanged(t *testing.T) {
 	bin := writeFakeCodex(t)
 	setupLaunchArgs(t, bin, noFind(t))
@@ -584,7 +584,7 @@ func TestLaunchArgs_CodexOutputUnchanged(t *testing.T) {
 	require.Equal(t, 0, code, out)
 	cfg, err := loadWorkbenchCLIConfig()
 	require.NoError(t, err)
-	want, err := codex.CodexLaunchArgs(cfg, launchArgsTestBin, 7, noFind(t))
+	want, err := codex.CodexLaunchArgs(cfg, launchArgsTestBin, 7, noFind(t), configScopeArgs()...)
 	require.NoError(t, err)
 	var buf bytes.Buffer
 	require.NoError(t, writeJSON(&buf, want))

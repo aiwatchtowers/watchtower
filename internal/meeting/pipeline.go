@@ -106,6 +106,7 @@ type Pipeline struct {
 	generator   digest.Generator
 	logger      *log.Logger
 	promptStore *prompts.Store
+	warnings    io.Writer // SetWarnings
 }
 
 // New creates a new meeting prep pipeline.

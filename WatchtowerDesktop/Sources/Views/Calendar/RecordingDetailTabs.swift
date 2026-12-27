@@ -24,8 +24,11 @@ struct RecordingRecapTab: View {
     /// MEETPRIV-01: every AI action (recap, chapters, follow-up) gives way to
     /// `PrivateRecordingNotice`; what was generated before stays readable.
     let isPrivate: Bool
+    /// Why the recap or the chapters are missing, when they stay on this Mac.
+    let localState: RecordingLocalState?
     let onRetryRecap: () -> Void
     let isRetrying: Bool
+    let recapError: String?
     let onGenerateChapters: () -> Void
     let isGeneratingChapters: Bool
     let chaptersError: String?
@@ -38,6 +41,11 @@ struct RecordingRecapTab: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
+                if let recapLine {
+                    LocalWaitCard(title: "Recap", line: recapLine, isWaiting: localState?.recap == .waiting,
+                                  error: recapError, buttonTitle: "Retry recap", isRunning: isRetrying,
+                                  action: onRetryRecap)
+                }
                 if let chapters {
                     chaptersView(chapters)
                 } else {
@@ -47,6 +55,24 @@ struct RecordingRecapTab: View {
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    // MARK: Missing results
+
+    /// MEETPRIV-01: nothing waits for a private recording.
+    private var recapLine: String? {
+        isPrivate ? nil : localState?.recapLine(hasRecap: recapContent != nil)
+    }
+
+    private var chaptersLine: String? {
+        isPrivate ? nil : localState?.chaptersLine(hasRecap: recapContent != nil, hasChapters: chapters != nil)
+    }
+
+    /// The errors that no card shows.
+    @ViewBuilder
+    private var errorLines: some View {
+        if recapLine == nil { GenerationErrorLine(error: recapError) }
+        if chaptersLine == nil { GenerationErrorLine(error: chaptersError) }
     }
 
     // MARK: Chapters rendering
@@ -178,11 +204,7 @@ struct RecordingRecapTab: View {
 
     @ViewBuilder
     private var chaptersActions: some View {
-        if let error = chaptersError {
-            Label(error, systemImage: "exclamationmark.triangle.fill")
-                .font(.caption)
-                .foregroundStyle(.red)
-        }
+        errorLines
         HStack(spacing: 8) {
             // Destructive-ish: regeneration replaces the chapters wholesale.
             // Target links are re-keyed onto matching action items by the CLI
@@ -215,10 +237,19 @@ struct RecordingRecapTab: View {
             // Recap regeneration must stay reachable once chapters exist —
             // the chapters view replaces the flat recap (with its retry
             // button), and for ad-hoc recordings this is the only path.
+            recapButton(again: "Re-generate recap")
+        }
+    }
+
+    /// Not beside the recap's card, which has its own. `again` is the title
+    /// over a recap that is there.
+    @ViewBuilder
+    private func recapButton(again: String) -> some View {
+        if recapLine == nil {
             Button {
                 onRetryRecap()
             } label: {
-                Label(recapContent == nil ? "Generate recap" : "Re-generate recap",
+                Label(recapContent == nil ? "Generate recap" : again,
                       systemImage: isRetrying ? "hourglass" : "arrow.triangle.2.circlepath")
                     .font(.caption)
             }
@@ -254,7 +285,7 @@ struct RecordingRecapTab: View {
             if !content.openQuestions.isEmpty {
                 recapSubsection(title: "Open questions", items: content.openQuestions)
             }
-        } else {
+        } else if recapLine == nil {
             VStack(spacing: 8) {
                 Text("No recap yet")
                     .font(.callout)
@@ -273,21 +304,17 @@ struct RecordingRecapTab: View {
 
     @ViewBuilder
     private var legacyRecapActions: some View {
+        if let chaptersLine {
+            LocalWaitCard(title: "Chapters", line: chaptersLine, isWaiting: localState?.chapters == .waiting,
+                          error: chaptersError, buttonTitle: "Generate chapters", isRunning: isGeneratingChapters,
+                          action: onGenerateChapters)
+        }
         HStack(spacing: 8) {
-            Button {
-                onRetryRecap()
-            } label: {
-                Label(recapContent == nil ? "Generate recap" : "Re-generate",
-                      systemImage: isRetrying ? "hourglass" : "arrow.triangle.2.circlepath")
-                    .font(.caption)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(isRetrying)
+            recapButton(again: "Re-generate")
 
             // Chapters need per-utterance timecodes — the button only shows
             // when segments exist (legacy rows re-transcribe first).
-            if hasSegments {
+            if hasSegments, chaptersLine == nil {
                 Button {
                     onGenerateChapters()
                 } label: {
@@ -301,11 +328,7 @@ struct RecordingRecapTab: View {
             }
         }
 
-        if let error = chaptersError {
-            Label(error, systemImage: "exclamationmark.triangle.fill")
-                .font(.caption)
-                .foregroundStyle(.red)
-        }
+        errorLines
     }
 
     private func recapSubsection(title: String, items: [String]) -> some View {

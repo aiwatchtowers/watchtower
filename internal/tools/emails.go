@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 )
 
@@ -63,6 +64,8 @@ func NewListEmails() *Tool {
 		InputSchema: mustSchema[listEmailsArgs]("list_emails"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawRefuse,
+		RawSources:  []string{config.LocalOnlyEmail},
 		Surfaces:    editorAndAutomation(),
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			var a listEmailsArgs
@@ -107,6 +110,8 @@ func NewGetEmail() *Tool {
 		InputSchema: mustSchema[getEmailArgs]("get_email"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawRefuse,
+		RawSources:  []string{config.LocalOnlyEmail},
 		Surfaces:    editorAndAutomation(),
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			var a getEmailArgs

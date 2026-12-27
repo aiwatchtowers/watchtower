@@ -148,7 +148,7 @@ func runAutomationsRuns(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	_, database, err := openAutomationsCmd()
+	cfg, database, err := openAutomationsCmd()
 	if err != nil {
 		return err
 	}
@@ -163,6 +163,9 @@ func runAutomationsRuns(cmd *cobra.Command, args []string) error {
 	runs, err := database.ListAutomationRuns(id, limit)
 	if err != nil {
 		return err
+	}
+	if hidden := rawHiddenFromAgent(cfg); len(hidden) > 0 {
+		noteRawHidden(cmd, hideRunText(runs), hidden)
 	}
 	w := cmd.OutOrStdout()
 	if autoFlags.JSON {
@@ -190,7 +193,7 @@ func runAutomationsSteps(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	_, database, err := openAutomationsCmd()
+	cfg, database, err := openAutomationsCmd()
 	if err != nil {
 		return err
 	}
@@ -201,6 +204,9 @@ func runAutomationsSteps(cmd *cobra.Command, args []string) error {
 	steps, err := database.ListAutomationRunSteps(runID)
 	if err != nil {
 		return err
+	}
+	if hidden := rawHiddenFromAgent(cfg); len(hidden) > 0 {
+		noteRawHidden(cmd, hideStepText(steps, buildAutomationRegistry(cfg, database)), hidden)
 	}
 	if autoFlags.JSON {
 		return writeJSON(cmd.OutOrStdout(), newAutomationStepsJSON(steps))
@@ -220,18 +226,21 @@ func printAutomationSteps(cmd *cobra.Command, steps []db.AutomationRunStep) {
 		if s.Error != "" {
 			fmt.Fprintf(w, " — %s", s.Error)
 		} else if s.ResultSummary != "" {
-			fmt.Fprintf(w, " — %s", s.ResultSummary)
+			fmt.Fprintf(w, " — %s", automations.ShownStepResult(s))
 		}
 		fmt.Fprintln(w)
 	}
 }
 
 func runAutomationsOutputs(cmd *cobra.Command, _ []string) error {
-	_, database, err := openAutomationsCmd()
+	cfg, database, err := openAutomationsCmd()
 	if err != nil {
 		return err
 	}
 	defer database.Close()
+	if err := refuseRawForAgent(cfg); err != nil {
+		return err
+	}
 	limit := autoFlags.Limit
 	if limit <= 0 {
 		limit = defaultAutomationsListLimit
@@ -336,7 +345,7 @@ func newAutomationStepsJSON(steps []db.AutomationRunStep) []automationStepJSON {
 	for _, s := range steps {
 		out = append(out, automationStepJSON{
 			ID: s.ID, RunID: s.RunID, Seq: s.Seq, Kind: s.Kind, Name: s.Name, ArgsJSON: s.ArgsJSON,
-			ResultSummary: s.ResultSummary, Status: s.Status, Auto: s.Auto, Permission: s.Permission,
+			ResultSummary: automations.ShownStepResult(s), Status: s.Status, Auto: s.Auto, Permission: s.Permission,
 			ActionID: s.ActionID, AskID: s.AskID, SessionID: s.SessionID, InputTokens: s.InputTokens,
 			OutputTokens: s.OutputTokens, TokensEstimated: s.TokensEstimated, ReportedCostUSD: s.ReportedCostUSD,
 			DurationMS: s.DurationMS, Error: s.Error, StartedAt: s.StartedAt, FinishedAt: s.FinishedAt,

@@ -366,13 +366,19 @@ func (db *DB) DeduplicateDailyDigests() (int64, error) {
 
 // DeduplicateChannelDigests removes duplicate channel digests created when
 // period_from differs by seconds due to repeated pipeline runs.
-// Keeps only the newest per (channel_id, period_to rounded to minute).
+// A digest goes when a newer one of the channel starts and ends in the same
+// minutes and covers some of the same time. Digests that follow each other
+// within a minute are pieces of one window, not duplicates.
 func (db *DB) DeduplicateChannelDigests() (int64, error) {
-	res, err := db.Exec(`DELETE FROM digests WHERE id NOT IN (
-		SELECT MAX(id) FROM digests
-		WHERE type = 'channel'
-		GROUP BY channel_id, type, CAST(period_from AS INTEGER) / 60, CAST(period_to AS INTEGER) / 60
-	) AND type = 'channel'`)
+	res, err := db.Exec(`DELETE FROM digests WHERE id IN (
+		SELECT d.id FROM digests d JOIN digests n
+			ON n.channel_id = d.channel_id AND n.type = d.type AND n.id > d.id
+			AND n.period_from >= CAST(d.period_from AS INTEGER) / 60 * 60
+			AND n.period_from < CAST(d.period_from AS INTEGER) / 60 * 60 + 60
+			AND CAST(n.period_to AS INTEGER) / 60 = CAST(d.period_to AS INTEGER) / 60
+		WHERE d.type = 'channel'
+			AND (n.period_from = d.period_from OR (n.period_from < d.period_to AND d.period_from < n.period_to))
+	)`)
 	if err != nil {
 		return 0, fmt.Errorf("deduplicating channel digests: %w", err)
 	}

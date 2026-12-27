@@ -335,10 +335,24 @@ func runAutomationsDryRun(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	out := dryRunJSON{RunID: run.ID, Status: run.Status, Error: run.Error, InputTokens: run.InputTokens, OutputTokens: run.OutputTokens}
+	hidden := rawHiddenFromAgent(cfg)
+	hiddenCount := 0
+	if len(hidden) > 0 && hideText(&out.Error) {
+		hiddenCount++
+	}
 	if autoFlags.JSON {
+		noteRawHidden(cmd, hiddenCount, hidden)
 		return writeJSON(cmd.OutOrStdout(), out)
 	}
-	return printDryRun(cmd, database, a, out)
+	steps, err := database.ListAutomationRunSteps(out.RunID)
+	if err != nil {
+		return err
+	}
+	if len(hidden) > 0 {
+		noteRawHidden(cmd, hiddenCount+hideStepText(steps, buildAutomationRegistry(cfg, database)), hidden)
+	}
+	printDryRun(cmd, a, out, steps)
+	return nil
 }
 
 // dryRunLeftActive is the dry run's failure when the executor returned
@@ -360,11 +374,7 @@ func dryRunLeftActive(run *db.AutomationRun, before, after automations.HostLease
 		run.ID, run.Status)
 }
 
-func printDryRun(cmd *cobra.Command, database *db.DB, a *db.Automation, out dryRunJSON) error {
-	steps, err := database.ListAutomationRunSteps(out.RunID)
-	if err != nil {
-		return err
-	}
+func printDryRun(cmd *cobra.Command, a *db.Automation, out dryRunJSON, steps []db.AutomationRunStep) {
 	w := cmd.OutOrStdout()
 	fmt.Fprintf(w, "Dry run #%d of %s (#%d): %s, %d+%d tokens\n", out.RunID, a.Slug, a.ID, out.Status,
 		out.InputTokens, out.OutputTokens)
@@ -372,7 +382,6 @@ func printDryRun(cmd *cobra.Command, database *db.DB, a *db.Automation, out dryR
 		fmt.Fprintf(w, "  error: %s\n", out.Error)
 	}
 	printAutomationSteps(cmd, steps)
-	return nil
 }
 
 // dryRunTarget is the automation a dry run executes: <id>, or the index row

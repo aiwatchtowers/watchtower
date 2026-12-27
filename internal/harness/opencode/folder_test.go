@@ -101,8 +101,13 @@ func TestOpencodeFolder_OneServerEntry(t *testing.T) {
 		options llmclient.Options
 		want    []string
 	}{
-		"with the database":  {llmclient.Options{DBPath: "x.db"}, withDB},
-		"no other flag":      {llmclient.Options{DBPath: "x.db", MCPArgs: []string{"--chat", "--today"}}, withDB},
+		"with the database": {llmclient.Options{DBPath: "x.db"}, withDB},
+		"no other flag":     {llmclient.Options{DBPath: "x.db", MCPArgs: []string{"--chat", "--today"}}, withDB},
+		"its config scope": {
+			llmclient.Options{DBPath: "x.db", MCPArgs: []string{"--chat", "--config", "/other.yaml", "--workspace", "w"}},
+			append(slices.Clone(withDB), "--config", "/other.yaml", "--workspace", "w"),
+		},
+		"no MCP, no config":  {llmclient.Options{DBPath: "x.db", NoMCP: true, MCPArgs: []string{"--config", "/other.yaml"}}, alone},
 		"no MCP":             {llmclient.Options{DBPath: "x.db", NoMCP: true}, alone},
 		"no MCP, with flags": {llmclient.Options{DBPath: "x.db", NoMCP: true, MCPArgs: []string{"--chat"}}, alone},
 		"no database":        {llmclient.Options{}, alone},

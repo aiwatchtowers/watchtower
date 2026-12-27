@@ -18,7 +18,6 @@ struct MeetingNotesView: View {
     /// none of its AI actions does (`EventRecapGate`). Closed until loaded.
     @State private var recapGate = EventRecapGate(ownedByPrivateRecording: true)
     @State private var showRecapSheet = false
-    @State private var addedActionItems: Set<Int> = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -29,11 +28,13 @@ struct MeetingNotesView: View {
                     .padding(.horizontal)
             }
             recapSection
-            TranscriptSectionView(
-                eventID: eventID,
-                hasRecap: recap != nil
-            ) { loadNotes() }
-            questionsSection
+            VStack(alignment: .leading, spacing: 0) { // the recordings bring their own gap
+                TranscriptSectionView(
+                    eventID: eventID,
+                    hasRecap: recap != nil
+                ) { loadNotes() }
+                questionsSection
+            }
             notesSection
         }
         .onAppear { loadNotes() }
@@ -329,7 +330,7 @@ struct MeetingNotesView: View {
             Text("Action items")
                 .font(.subheadline)
                 .fontWeight(.medium)
-            ForEach(Array(items.enumerated()), id: \.offset) { idx, text in
+            ForEach(Array(items.enumerated()), id: \.offset) { _, text in
                 HStack(alignment: .top, spacing: 6) {
                     Text("•").foregroundStyle(.secondary)
                     Text(text)
@@ -339,14 +340,14 @@ struct MeetingNotesView: View {
 
                     if !recapGate.offersAIActions {
                         EmptyView()
-                    } else if addedActionItems.contains(idx) {
+                    } else if freeformNotes.contains(where: { $0.text == text }) {
                         Label("Added", systemImage: "checkmark")
                             .labelStyle(.titleAndIcon)
                             .font(.caption2)
                             .foregroundStyle(.green)
                     } else {
                         Button {
-                            addActionItemToNotes(idx: idx, text: text)
+                            addActionItemToNotes(text)
                         } label: {
                             Label("+ to notes", systemImage: "plus")
                                 .font(.caption2)
@@ -371,7 +372,7 @@ struct MeetingNotesView: View {
     // database busy with the daemon never freezes the meeting pane, and the
     // list reloads once the write lands.
 
-    private func addActionItemToNotes(idx: Int, text: String) {
+    private func addActionItemToNotes(_ text: String) {
         guard recapGate.offersAIActions, let db = appState.databaseManager else { return }
         let nextSort = (freeformNotes.last?.sortOrder ?? -1) + 1
         Task {
@@ -380,8 +381,7 @@ struct MeetingNotesView: View {
             let gate = await EventRecapGate.current(db.dbPool, eventID: eventID)
             recapGate = gate
             guard gate.offersAIActions else { return }
-            guard await saveMeetingNote(asQuestion: false, text: text, sortOrder: nextSort) else { return }
-            addedActionItems.insert(idx)
+            guard await saveMeetingNote(asQuestion: false, text: text, sortOrder: nextSort, once: true) else { return }
             loadNotes()
         }
     }
@@ -402,7 +402,6 @@ struct MeetingNotesView: View {
             recapGate = (try? db.dbPool.read { dbConn in
                 try EventRecapGate.load(dbConn, eventID: eventID)
             }) ?? EventRecapGate(ownedByPrivateRecording: true)
-            addedActionItems = []
         } catch {
             // Silent: table may not exist yet on older DB schema versions
         }
@@ -438,16 +437,20 @@ struct MeetingNotesView: View {
     /// One pending insert at a time (`isSavingNote`): a second Enter while
     /// the first waits adds nothing twice, and the next sort order is read
     /// only after the previous row is on the list. True once the row exists;
-    /// the caller then updates the screen.
-    private func saveMeetingNote(asQuestion: Bool, text: String, sortOrder: Int) async -> Bool {
+    /// the caller then updates the screen. `once` adds nothing when the event has
+    /// a note with this text: a second quick click, or a page that is behind.
+    private func saveMeetingNote(asQuestion: Bool, text: String, sortOrder: Int, once: Bool = false) async -> Bool {
         guard !isSavingNote, let db = appState.databaseManager else { return false }
         let eventID = eventID
         isSavingNote = true
         defer { isSavingNote = false }
         do {
             try await db.dbPool.write { dbConn in
+                let type: MeetingNote.NoteType = asQuestion ? .question : .note
+                if once, try MeetingNoteQueries.fetchForEvent(dbConn, eventID: eventID)
+                    .contains(where: { $0.type == type && $0.text == text }) { return }
                 _ = try MeetingNoteQueries.create(
-                    dbConn, eventID: eventID, type: asQuestion ? .question : .note, text: text, sortOrder: sortOrder)
+                    dbConn, eventID: eventID, type: type, text: text, sortOrder: sortOrder)
             }
             return true
         } catch {

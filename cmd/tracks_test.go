@@ -290,7 +290,7 @@ func (c *c3CLI) watchedTrack(t *testing.T, instruction string) (int, *db.Automat
 	t.Helper()
 	id, err := c.d.CreateCustomTrack(db.Track{AssigneeUserID: "U001", Text: "Refund decision", Instruction: instruction})
 	require.NoError(t, err)
-	a, err := startTrackWatch(context.Background(), c.cfg, c.d, int(id), true)
+	a, err := startTrackWatchWith(context.Background(), c.cfg, c.d, int(id), watch.StartOptions{Confirm: true, KnownOrigin: true})
 	require.NoError(t, err)
 	require.True(t, a.Confirmed())
 	return int(id), a

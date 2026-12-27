@@ -56,7 +56,8 @@ func TurnBlock(folderID string, withTools bool) string {
 // after the time after (Unix seconds, the previous owner message's
 // created_at): decided, applied or dismissed, oldest first, in
 // chatstore.OutcomesText's words with a dismissed failure said as
-// `dismissed`. "" when nothing changed. It reads agent_actions only.
+// `dismissed`. "" when nothing changed. A turn that leaves out local turns gets
+// no result or error. It reads agent_actions only.
 func OutcomesBlock(ctx context.Context, d *db.DB, conv int64, after float64) (string, error) {
 	floor := chatstore.OutcomesFloor(after)
 	rows, err := d.QueryContext(ctx, `SELECT id, tool, status, result_json, error, dismissed_at FROM agent_actions
@@ -77,7 +78,7 @@ func OutcomesBlock(ctx context.Context, d *db.DB, conv int64, after float64) (st
 	if err := rows.Err(); err != nil {
 		return "", fmt.Errorf("reading Tune outcomes: %w", err)
 	}
-	return chatstore.OutcomesText(out, saidDismissed), nil
+	return chatstore.OutcomesText(out, saidDismissed, chat.LeavesOutLocalTurns(conv)), nil
 }
 
 // saidDismissed says a failure the owner dismissed as `dismissed`.

@@ -144,6 +144,8 @@ package final class CallCountingAI: AIServiceProtocol, @unchecked Sendable {
         self.inner = inner
     }
 
+    package func withPrompt(elsewhere _: String) -> any AIServiceProtocol { self }
+
     package func stream(
         prompt: String,
         systemPrompt: String?,

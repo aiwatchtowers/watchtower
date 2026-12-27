@@ -25,6 +25,43 @@ package enum EmbeddedChatReplay {
         "=== CONVERSATION SO FAR (replayed from Watchtower's history; the earlier model session is not available) ==="
     package static let footer = "=== END OF CONVERSATION SO FAR — the owner's new message follows ==="
 
+    /// Go's `localTurnsNotice`: tells the owner that turns were left out.
+    package static let localTurnsNotice =
+        "Earlier answers from the local model were not sent to this model: they may quote what you keep on this Mac."
+
+    /// `messages` without the replies the local model answered and the owner
+    /// message each of them answers (Go: `withoutLocalTurns`): the local model
+    /// may read raw text of a source kept on this Mac, and quote it. `isLocal`
+    /// answers for a reply's provider (`AIModelCatalog.mayBeLocalAnswer`).
+    package static func withoutLocalTurns(_ messages: [ChatMessageRecord], isLocal: (String?) -> Bool) -> [ChatMessageRecord] {
+        var kept: [ChatMessageRecord] = []
+        var question: Int?
+        for message in messages {
+            if message.role == "assistant", isLocal(message.provider) {
+                if let question { kept.remove(at: question) }
+                question = nil
+                continue
+            }
+            switch message.role {
+            case "user": question = kept.count
+            case "assistant": question = nil
+            default: break
+            }
+            kept.append(message)
+        }
+        return kept
+    }
+
+    /// Whether a turn that leaves the local model's turns out still has to say
+    /// so: there is one, and no notice after it.
+    package static func owesLocalTurnsNotice(_ messages: [ChatMessageRecord], isLocal: (String?) -> Bool) -> Bool {
+        let last = messages.last { message in
+            (message.role == "assistant" && isLocal(message.provider))
+                || (message.role == "system" && message.text == localTurnsNotice)
+        }
+        return last?.role == "assistant"
+    }
+
     /// The block for the turn `turnID` (its own rows are left out), or nil
     /// when nothing came before it. System notices, failed replies and
     /// empty ones are skipped; a reply stopped early says so. A trailing

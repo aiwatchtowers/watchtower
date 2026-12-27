@@ -6,6 +6,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -14,6 +15,7 @@ import (
 	"watchtower/internal/digest"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/prompts"
+	"watchtower/internal/tools"
 )
 
 // recordingDispatcher records every Dispatch it is handed and returns out.
@@ -35,12 +37,14 @@ type systemCapturingGenerator struct {
 	mu      sync.Mutex
 	out     string
 	systems []string
+	schema  *jsonschema.Schema // of the last call
 }
 
-func (g *systemCapturingGenerator) Generate(_ context.Context, system, _, _ string) (string, *digest.Usage, string, error) {
+func (g *systemCapturingGenerator) Generate(ctx context.Context, system, _, _ string) (string, *digest.Usage, string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.systems = append(g.systems, system)
+	g.schema = digest.ReplySchemaFrom(ctx)
 	return g.out, &digest.Usage{}, "", nil
 }
 
@@ -145,6 +149,7 @@ func TestReactionCmd_DispatchWithPromptReachesGenerator(t *testing.T) {
 	require.Equal(t, 1, n)
 	require.Len(t, gen.systems, 1)
 	assert.Equal(t, "RECIPE SYSTEM PROMPT", gen.systems[0])
+	assert.Equal(t, CommandSchema(tools.NewCreateTarget()), gen.schema, "the call brings the schema of the tool it offers")
 	tool, status := dispatchedTool(t, database)
 	assert.Equal(t, "create_target", tool)
 	assert.Equal(t, "pending", status)

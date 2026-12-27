@@ -36,6 +36,7 @@ import (
 type slotGenerator struct {
 	mu          gosync.Mutex
 	tracksReply string
+	err         error // fails the tracks batch call
 	users       []string
 }
 
@@ -45,6 +46,9 @@ func (g *slotGenerator) Generate(_ context.Context, _, user, _ string) (string, 
 	g.users = append(g.users, user)
 	usage := &digest.Usage{Tokens: llmusage.Tokens{Input: 10, Output: 5, CacheRead: 5}}
 	if strings.Contains(user, "=== CHANNEL DIGESTS ===") {
+		if g.err != nil {
+			return "", nil, "", g.err
+		}
 		return g.tracksReply, usage, "", nil
 	}
 	return `{"events":[]}`, usage, "", nil

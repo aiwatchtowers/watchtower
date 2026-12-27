@@ -48,11 +48,17 @@ func GenerateTitle(ctx context.Context, d *db.DB, cfg *config.Config, gen digest
 	if err != nil {
 		return TitleResult{}, err
 	}
-	owner, assistant := firstChatExchange(path)
+	owner, assistant, local := firstChatExchange(path)
 	if owner == "" {
 		return TitleResult{}, fmt.Errorf("conversation %d has no owner message yet", conv)
 	}
-	system, user, promptErr := titlePrompt(d, cfg, owner, assistant)
+	exchange := "Owner: " + excerptRunes(owner, titleExcerptRunes)
+	// A local model's answer stays out (db.LeaveOutLocalTurns); the owner's own
+	// first message still names the chat.
+	if !local || !db.LeavesOutLocalTurns() {
+		exchange += "\n\nAssistant: " + excerptRunes(assistant, titleExcerptRunes)
+	}
+	system, user, promptErr := titlePrompt(d, cfg, exchange)
 	reply, _, _, err := gen.Generate(digest.WithSource(ctx, "chat.title"), system, user, "")
 	if err != nil {
 		return TitleResult{PromptFallback: promptErr}, fmt.Errorf("generating the title: %w", err)
@@ -71,26 +77,25 @@ func GenerateTitle(ctx context.Context, d *db.DB, cfg *config.Config, gen digest
 // titlePrompt renders the chat.title system prompt (the tunable DB row, else
 // the registered default, reported as fallback) and the first-exchange user
 // message.
-func titlePrompt(d *db.DB, cfg *config.Config, owner, assistant string) (system, user string, fallback error) {
+func titlePrompt(d *db.DB, cfg *config.Config, exchange string) (system, user string, fallback error) {
 	tmpl, _, err := prompts.Resolve(prompts.New(d, nil), prompts.ChatTitle, "")
 	system = fmt.Sprintf(tmpl, prompts.Directive(cfg.Digest.Language))
-	user = "=== FIRST EXCHANGE ===\nOwner: " + excerptRunes(owner, titleExcerptRunes) +
-		"\n\nAssistant: " + excerptRunes(assistant, titleExcerptRunes)
-	return system, user, err
+	return system, "=== FIRST EXCHANGE ===\n" + exchange, err
 }
 
-// firstChatExchange returns the first owner message and the first assistant
-// reply after it on the active path.
-func firstChatExchange(path []db.ChatMessage) (owner, assistant string) {
+// firstChatExchange returns the first owner message, the first assistant reply
+// after it on the active path, and whether the local model wrote that reply.
+func firstChatExchange(path []db.ChatMessage) (owner, assistant string, local bool) {
 	for _, m := range path {
 		switch {
 		case m.Role == "user" && owner == "":
 			owner = strings.TrimSpace(m.Text)
 		case m.Role == "assistant" && owner != "" && assistant == "":
 			assistant = strings.TrimSpace(m.Text)
+			local = db.LocalChatReply(m.Role, m.Provider)
 		}
 	}
-	return owner, assistant
+	return owner, assistant, local
 }
 
 // CleanTitle takes the first non-empty line of the reply and strips the
