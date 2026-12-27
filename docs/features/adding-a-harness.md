@@ -401,8 +401,8 @@ spec review and its Discuss threads need a provider that reads a folder.
 |---|---|---|
 | `tools` | Claude | the CLI's own Read, Grep, Glob, LS, cwd = the folder |
 | `shell_sandbox` | Codex | its shell under a read-only sandbox |
-| `folder_tools` | GitHub Copilot | Watchtower's own `folder_list`, `folder_search`, `folder_read`; the CLI's file and shell tools closed |
-| `none` | Ollama, OpenCode | reads no folder; OpenCode's client has the folder turn, switched off until its live turns have run (#3712) |
+| `folder_tools` | OpenCode, GitHub Copilot | Watchtower's own `folder_list`, `folder_search`, `folder_read`; the CLI's file and shell tools closed |
+| `none` | Ollama | reads no folder |
 
 A new CLI harness takes `folder_tools`, so that what may be read is decided by
 our code and not by that CLI's rules (LLMTRANSPORT-02).
@@ -477,7 +477,7 @@ name (`checkMCPFolderFlags`, `cmd/mcp_folder.go`); the global flags (`--config`,
 tools and no Quick Connections (`ChatSurfaceSpec.turnToolMode` on the Desktop,
 `folderDropsChatTools` in `cmd/generator.go` for a routed turn). "Not clear?",
 the Branch reviewer and the spec review's Discuss lose their proposals this way
-on Copilot, as on Codex; the read-only Watchtower tools stay.
+on OpenCode and Copilot, as on Codex; the read-only Watchtower tools stay.
 
 **What the tools show** (`internal/foldertools` over `codewalk.StrictFiles`):
 text files of at most 5 MB. In a repository the names are git's: tracked, or

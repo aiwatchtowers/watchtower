@@ -332,7 +332,7 @@ var adapters = []*Adapter{
 		Stream: func(r *run) chat.Querier {
 			c := ollama.NewClient(fakeModel, r.serverURL())
 			c.EmitToolEvents() // `ai query --events v2`
-			return readFolderRefusal(r, "ollama", c)
+			return readFolderRefusal(r, c)
 		},
 	},
 	{
@@ -340,7 +340,7 @@ var adapters = []*Adapter{
 		Provider: "ollama",
 		Caps: Caps{Tools: "watchtower+quick_connections", ToolEvents: true, TextStream: "token", Usage: "totals",
 			ReadFolder: "none", TurnCap: "native", Interrupt: "kill_turn"},
-		Stream: func(r *run) chat.Querier { return readFolderRefusal(r, "ollama", runtimeB(r)) },
+		Stream: func(r *run) chat.Querier { return readFolderRefusal(r, runtimeB(r)) },
 		Chat: func(r *run) chat.Backend {
 			return chat.NewTurnBackend(runtimeB(r), r.chatDB(), r.conv, chat.WithSystemPrompt(sysPrompt))
 		},
@@ -392,12 +392,13 @@ func runtimeB(r *run) *agentloop.Client {
 }
 
 // readFolderRefusal is `ai query --read-folder`'s rule in cmd/ai.go: a
-// provider whose row reads no folder is refused with a capability error
-// before its client is called (L9), also when the client could (opencode).
-func readFolderRefusal(r *run, name string, q chat.Querier) chat.Querier {
-	if r.readFolder == "" || providers.ByID(name).Caps.ReadsFolder() {
+// client with no SetReadFolder is refused with a capability error before
+// it is called (L9).
+func readFolderRefusal(r *run, q chat.Querier) chat.Querier {
+	if _, ok := q.(interface{ SetReadFolder(string) }); ok || r.readFolder == "" {
 		return q
 	}
+	const name = "ollama"
 	return refusingQuerier{providers.CapabilityError(name, providers.ReviewReadonly,
 		fmt.Errorf("--read-folder: the %s provider has no file tools, so it cannot read the folder", name))}
 }

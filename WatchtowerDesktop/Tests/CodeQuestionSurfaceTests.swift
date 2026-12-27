@@ -278,13 +278,13 @@ final class CodeQuestionSurfaceTests: XCTestCase {
     }
 
     func testFolderToolsTurnSendsReadFolderWithoutToolMode() async throws {
-        let conv = try await conversation(.init(provider: AIProvider(registryID: "copilot"), model: ""))
+        let conv = try await conversation(.init(provider: AIProvider(registryID: "opencode"), model: ""))
         let ai = ScriptedAIService()
         let engine = makeSurfaceEngine(spec(conv), dbPool: dbManager.dbPool, ai: ai)
 
         await turn(engine, ai, "Explain this.")
         let call = try XCTUnwrap(ai.calls.first)
-        XCTAssertEqual(call.provider, "copilot")
+        XCTAssertEqual(call.provider, "opencode")
         XCTAssertEqual(call.readFolder, "/work/acme")
         XCTAssertNil(call.toolMode, "no chat gate: a folder turn gets no chat tools")
         let system = try XCTUnwrap(call.systemPrompt)

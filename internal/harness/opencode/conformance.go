@@ -39,7 +39,6 @@ var unsupported = map[string]string{
 	"llm/chat/web-search":                   "no capture shows how a web search is offered or bounded, so none is (no web_search capability, #3621)",
 	"llm/stream/fail-quota":                 "a spent limit reaches ACP as a type, a text and at most the time until it ends, without plan numbers (l1live A7), so none is declared; the cell checks the typed failure alone (no quota capability)",
 	"llm/stream/quick-connection-tool":      "no Quick Connections: an ACP agent takes a server whole, so its tools cannot be narrowed to the owner's list (no quick_connections capability)",
-	"llm/stream/read-folder":                "the client can read a folder (folder_test.go), but the live turns have not run: the CLI was not signed in on the test machine, so a run that needs a folder is refused before the start (no read_folder capability, #3712)",
 	"planusage/buckets":                     "OpenCode has no plan limits of its own: each provider it is signed in to enforces its own, and OpenCode reports none",
 	"setup/auth/signed_in":                  "the sign-in state comes from the CLI's own answer, which the suite's silent stand-in binary does not give (TestOpenCodeAuthStatus covers it)",
 	"setup/auth/signed_out":                 "the sign-in state comes from the CLI's own answer, which the suite's silent stand-in binary does not give (TestOpenCodeAuthStatus covers it)",
