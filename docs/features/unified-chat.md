@@ -111,6 +111,34 @@ The engine still takes one turn per conversation (`busy` for a second), so the q
 
 One routing pill for the Mac and the phone (#1822 T17, asks #1411 and #1418), the Mac's rules and copy on both: `ChatUI`'s `ChatRoutingModel` (the pick, its label and menu, `ChatRoutingPresentation`, **Use preferred**) and its views `ChatRoutingAccessory` (the actual-provider line, the missing-capabilities line, the fallback card with the claude.ai-tools notice, the routing error and the pill; the phone's project is in the menu on the chat's title, `ChatTitleMenu`) and `ChatRoutingPill` (also the code questions' pill, with no automatic choice). A pick only sets the next turn's routing (`ChatComposerModel.routing`), so a saved chat shows its own routing until a pick and stays editable between turns on both devices. The catalog (`ChatWire.ChatRoutingCatalog`) is the Mac's `ai models` + `ai routing-status` (`ChatRoutingCatalog(models:offered:status:statusError:)`, re-read on a chat change, app activation and turn end) and, on the phone, the `chat_list` record's `models[]` plus the optional `routing` object (`chatengine.RoutingCatalog`: policy-allowed providers with `reserve_peer` and capability rows, the `ai routing-status` DTO without its application fields, and a fixed "Couldn't read provider availability" on a failed read; filled by the hub's chat_list source on every build). Without `routing` (an older daemon) the phone offers the model choice only. The feed's conversation carries `routing_reason` (the live session's, else the row's), so the fallback, recovered and unsupported states show again. **Use preferred** is `chat_manage use_preferred` on chat.sock and through the hub: under the turn lock the engine writes `preferred_reserve` with the actual pair and reason cleared (`chatstore.UsePreferred`) and retires the idle session; a running turn refuses it `busy`. The look comes through `ChatUIStyle.routingPillLabel`, `routingCaption` and `routingStatusCard` (the Mac's `DesignKitChatStyle` draws `ProviderFallbackStatus`). `ProviderFallbackPreview`, `ChatRoutingStatus` and `ChatRoutingPresentation` live in `ChatWire/Routing/`.
 
+## The message menu and the title menu (2026-12-26, #3525)
+
+The iPhone's messenger look ([iphone-chat.md](iphone-chat.md) "The messenger look") lives in the shared `ChatUI` behind
+`ChatUIStyle` members whose defaults keep the Mac as it was: `actionsInMenu`, `routingInTitle`, `stepsFirst`,
+`stepsHeaderColor`, `errorCard`, and the older `ownerBubble`, `replyBubble` and `sendStopButton`.
+
+- **Items.** `ChatMessageMenu.items` gives Copy, Ask about this, Edit, Regenerate, Previous and Next version by the same
+  conditions as the row's buttons, and `perform` calls the same `ChatRowActions`. A `pending` message has none; a
+  `partial` reply has Copy and Ask about this. Copy of a reply also takes the error's detail and the text of fallback cards.
+- **Host.** `chatMessageMenuHost(messages:context:)` goes on the view that holds the feed and its composer, as the outermost
+  modifier (`ChatConversationView`, the phone's `TuneChatPane`). It does nothing when `actionsInMenu` is false. A row
+  with no host over it keeps its buttons, so a new screen cannot lose its actions.
+- **Press targets.** `chatPressTarget(_:id:fillsLine:tap:)` marks a piece. Without a title the whole piece is lifted; with
+  one (a question, an approval, "Worked", an answered action's headline) only the title is, and it carries the same
+  items as VoiceOver actions. A title inside a button passes the button's `tap`, and the press and the tap exclude each
+  other. With no items the target takes no press and the tap goes to the button. A card that a style draws itself uses `chatSelectableText()` in
+  place of `.textSelection(.enabled)`, and `chatVoiceOverActions()`.
+- **Layer.** `ChatMessageMenuLayer` draws the piece again over a material cover; a piece taller than the screen shows its top and
+  is cut, the menu is always whole (it scrolls when even that has no room). It is modal for VoiceOver, with the
+  escape action. It closes on a tap outside, a choice, a change of size, and when the message, its piece or its last
+  item goes, or the screen is left.
+- **Under the layer** the feed takes no touch and opens no link (`ChatFeedMenuGate`), and each press target switches off
+  its own controls (`chatOffUnderMenu`). The feed is not disabled as a whole: a card's text field would lose its focus,
+  the keyboard would go, the size would change and the menu would close at once.
+- **Title menu.** `ChatTitleMenu` puts `ChatRoutingModel.titleMenu` and the project on the navigation title.
+  A pick that is no longer offered is ignored. `ChatRoutingLines` replaces the pill's accessory over the field;
+  `routingRefresh` hangs in the composer's background, since a line that is not drawn has no hooks.
+
 ## Feeds laid out from the newest end
 
 - **Why (#3251).** A chat could open, or come back, empty or away from its newest message until the reader scrolled up. A lazy stack in reading order knows its bottom only as a sum of guessed row heights, so a jump there could land where no row is laid out; on the phone a chat already loaded when its screen opened missed its bottom the same way.
@@ -170,7 +198,7 @@ One routing pill for the Mac and the phone (#1822 T17, asks #1411 and #1418), th
 
 ## Watchman chats on ChatUI (2026-12-15, #3014)
 
-The Mac's Watchman goal chat and the phone's Watchman sheet use the shared composer and feed with the work chat's controls: quote-reply, Edit, Regenerate, the 1/2 switcher, files alone and the model pill ([watchman.md](watchman.md) "The goal chat is a tree"). New in the shared code: `ChatSurfaceSpec.holdsTurns` (Mac engine: a turn started while the pick is stored is parked and `engine.turnsReleased()` starts it) with `ChatFeedContext.holdsTurns` (default off), which locks Edit, Regenerate, the switcher and question cards through `locksControls` and hides "Thinking…"; `ChatSurfaceSpec.pinnedProvider` (outranks the running reply's route); the Mac's Retry offer (`EmbeddedChatView.offersRetry`) is split from the live control (`retryEnabled`, off while turns are held). Over the wire: the tower command `chat.select_branch`, the hub kind `tune_branch_select`, `tune_turn.mode/message_id/routing`, and the `tune_feed` fields `branches`, `running_message_id`, `routing`, `models` ([go-hub.md](go-hub.md)). The phone shows Edit, Regenerate, Retry and the branch switcher only when the record says `branches: true`; quote-reply does not depend on it, and the model pill appears when the record carries `models`.
+The Mac's Watchman goal chat and the phone's Watchman sheet use the shared composer and feed with the work chat's controls: quote-reply, Edit, Regenerate, the version switch, files alone and the model pick (on the phone in the message menu and the title menu, #3525) ([watchman.md](watchman.md) "The goal chat is a tree"). New in the shared code: `ChatSurfaceSpec.holdsTurns` (Mac engine: a turn started while the pick is stored is parked and `engine.turnsReleased()` starts it) with `ChatFeedContext.holdsTurns` (default off), which locks Edit, Regenerate, the switcher and question cards through `locksControls` and hides "Thinking…"; `ChatSurfaceSpec.pinnedProvider` (outranks the running reply's route); the Mac's Retry offer (`EmbeddedChatView.offersRetry`) is split from the live control (`retryEnabled`, off while turns are held). Over the wire: the tower command `chat.select_branch`, the hub kind `tune_branch_select`, `tune_turn.mode/message_id/routing`, and the `tune_feed` fields `branches`, `running_message_id`, `routing`, `models` ([go-hub.md](go-hub.md)). The phone shows Edit, Regenerate, Retry and the branch switcher only when the record says `branches: true`; quote-reply does not depend on it, and the model menu on the title appears when the record carries `models`.
 
 ## v1 limits
 
@@ -184,7 +212,7 @@ The Mac's Watchman goal chat and the phone's Watchman sheet use the shared compo
 - Residual risk, same threat model as `internal/ownerconfirm` ("not against a malicious program running as the owner, which can write the database itself"): a same-user process that keeps the socket's fd across the app's exec and runs after the greeting could drive `chat.sock`. Exec-before-accept is closed by the audit token and server-greets-first.
 - Slack disconnect ends the chat too (beyond spec §7).
 - **The phone's approval card (owner-confirmed, ask #1411).** No approval editing: no Slack text edit, no workspace pick, no connector-input edit (the relay's `chat_action_answer` carries no patch). One exception (#3215): a `browser_grant` card's option and site list travel as `answer`; a `browser_signin` card can only be cancelled. No bulk or repair verbs: no **Approve all**, **Dismiss** or **Retry** (no relay verb). Clipped args show no Confluence diff on the phone (ask #1420 lets such an edit be approved, pinned to the args digest). All of these stay on the Mac.
-- **The phone's routing pill.** The model menu lists the registry's models only (`models[]`); there is no live Ollama list on the phone. Provider availability refreshes with the `chat_list` record (it is rebuilt on any engine change), not on app activation, and the phone has no "check again". The Mac re-reads on a chat change, app activation and turn end.
+- **The phone's model menu.** It lists the registry's models only (`models[]`); there is no live Ollama list on the phone. Provider availability refreshes with the `chat_list` record (it is rebuilt on any engine change), not on app activation, and the phone has no "check again". The Mac re-reads on a chat change, app activation and turn end.
 
 ## Tests
 
