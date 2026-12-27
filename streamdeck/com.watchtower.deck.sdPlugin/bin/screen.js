@@ -49,6 +49,7 @@ class Screen {
   // The first row of one workbench: what waits for the owner there. null: the personal approvals.
   waits(bench) { return [...this.data.wait, ...this.data.approvals].filter((w) => w.bench === bench); }
   update(data) {
+    if (this.error) this.launches.retire(); // No data was up: a new screen, which a read brought
     this.error = ''; this.locked = data.locked;
     this.answers.update(data); this.launches.update(data);
     // The data before the lock is kept, so unlocking compares with it.
@@ -111,17 +112,16 @@ class Screen {
     for (const id of this.answers.tick()) if (this.open && stateID(this.item) === id) this.open = null;
     this.follow(); // Not sent is over: the keys are live again only if the item still waits
   }
-  // [{ image, go?, act?, launch?, start? }] — go: a payload for the app; act: a change of the deck's own screen, which may return a payload
-  // to show; launch: the press starts the app when it does not run; start: the act is a press on an automation.
+  // [{ image, go?, act?, launch? }] — go: a payload for the app; act: a change of the deck's own screen, which may return a payload
+  // to show; launch: the press starts the app when it does not run.
   keys() {
     const t = this.t, d = this.data, out = [];
     const put = (i, image, press = {}) => { out[i] = { image, ...press }; };
     for (let i = 0; i < 32; i++) put(i, D.svg(''));
     if (this.locked && !this.error) return out;
     if (this.error || !d) {
-      this.launches.cancel();
       if (this.error) { put(11, D.button('No')); put(12, D.button('data')); if (!this.locked) this.app(put); }
-      return out;
+      return this.forgetful(out);
     }
     if (this.open) this.card(this.item, put);
     else {
@@ -137,8 +137,12 @@ class Screen {
         if (layer) out[i].image = D.over(out[i].image, layer);
       }
     }
-    // Every other key forgets the pending second press, a blank one too, and then does its own work.
-    if (this.launches.asked) for (const k of out) if (!k.start) { const { act } = k; k.act = () => { this.launches.cancel(); return act?.(); }; }
+    return this.forgetful(out);
+  }
+  // While a key waits for its second press, every other one forgets that, a blank one too, and then does its own work.
+  forgetful(out) {
+    const { asked } = this.launches;
+    if (asked) out.forEach((k, i) => { const { act } = k; if (i !== asked.at) k.act = () => { this.launches.cancel(); return act?.(); }; });
     return out;
   }
   // One band of keys from `first`. `turn` names the field with its page; More is its last key and turns only this band.
@@ -173,8 +177,7 @@ class Screen {
   approval(w, where, t) { return [D.auto({ label: w.title, where, look: 'waits' }, t), { go: openRun(w.automation, w.id) }]; }
   // Only a key drawn live starts it: a state can end before the next frame draws the key live again.
   automation(a, where, t, at) {
-    const look = this.launches.look(a), press = () => ({ act: () => this.launches.press(a, at, look === 'runAgain'), start: true });
-    if (look === 'runAgain') this.launches.asked.places.add(at); // the row can move while it asks
+    const look = this.launches.look(a, at), press = () => ({ act: () => this.launches.press(a, at, look === 'runAgain') });
     return [D.auto({ label: a.label, where, look }, t), look === 'ready' || look === 'runAgain' ? press() : this.launches.goTo(a)];
   }
   // The keys of the bottom row that need no data of the deck: the app, and the limits.

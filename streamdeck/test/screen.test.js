@@ -968,20 +968,19 @@ test('unsettled while an automation is sending, and only then its answer is read
   assert.equal(o.says(16), 'Nightly check');
 });
 
-test('any other press forgets the second press, on a key that does nothing too', async () => {
-  // A session, a blank key, the logo, a limit, Benches, Others, All sessions, an ask of the first row.
-  for (const other of [8, 5, 24, 30, 25, 26, 15, 0]) {
-    const data = recipes(CAREFUL, RECIPE), o = await armed(data), calm = screen(data);
-    o.press(16);
-    assert.equal(o.says(16), 'Run? Press again');
-    const did = (s, go) => [go, s.view, s.bench, s.open];
-    assert.deepEqual(did(o.s, o.press(other)), did(calm, tap(calm, other)), `key ${other} still does its own work`);
-    if (o.s.open) o.press(23);
-    if (o.s.view !== 'bench' || o.s.bench !== 1) o.s.enter(1);
-    assert.equal(o.says(16), 'Release', 'after key ' + other);
-    o.press(16);
-    assert.deepEqual(o.r.posted, []);
-  }
+// A session, a blank key, the logo, a limit, Benches, Others, All sessions, an ask of the first row.
+for (const other of [8, 5, 24, 30, 25, 26, 15, 0]) test(`any other press forgets the second press: key ${other}`, async () => {
+  const data = recipes(CAREFUL, RECIPE), o = await armed(data), calm = screen(data);
+  o.press(16);
+  assert.equal(o.says(16), 'Run? Press again');
+  const did = (s, go) => [go, s.view, s.bench, s.open];
+  assert.deepEqual(did(o.s, o.press(other)), did(calm, tap(calm, other)), 'it still does its own work');
+  assert.equal(o.s.launches.asked, null, 'at once, not by the way back');
+  if (o.s.open) o.press(23);
+  if (o.s.view !== 'bench' || o.s.bench !== 1) o.s.enter(1);
+  assert.equal(o.says(16), 'Release');
+  o.press(16);
+  assert.deepEqual(o.r.posted, []);
 });
 
 test('a new view the Mac or a failed read brings forgets the second press', async () => {
@@ -1003,15 +1002,97 @@ test('a new view the Mac or a failed read brings forgets the second press', asyn
   }
 });
 
-test('the question itself moves: every key that showed it only asks', async () => {
-  const first = auto(9, 1, 'Clean builds'), second = auto(10, 1, 'Deploy site'), o = await armed(recipes(CAREFUL));
+// The question belongs to the key that was pressed. PUT comes to that key, 16, while the finger is on its way to it.
+const PUT = auto(9, 1, 'Clean builds'), sentBy = (o) => o.r.posted.map((m) => [m.automation, m.confirmed]);
+async function asking(...rest) {
+  const o = await armed(recipes(CAREFUL, ...rest));
   o.press(16);
-  o.s.update(recipes(first, CAREFUL));
-  assert.equal(o.says(17), 'Run? Press again');
-  o.s.update(recipes(first, second, CAREFUL));
-  assert.deepEqual([o.says(17), o.says(18)], ['Deploy site', 'Run? Press again']);
+  assert.equal(o.says(16), 'Run? Press again');
+  return o;
+}
+function onlyAsks(o, text = 'Clean builds') {
+  assert.equal(o.says(16), text);
+  o.press(16);
+  assert.deepEqual([o.says(16), o.r.posted.length], ['Run? Press again', 0]);
+}
+
+test('the row moves: the moved key is an ordinary one, and a press there asks anew', async () => {
+  const o = await asking();
+  o.s.update(recipes(PUT, CAREFUL));
+  assert.deepEqual([o.says(16), o.says(17)], ['Clean builds', 'Release']);
   o.press(17);
-  assert.deepEqual([o.says(17), o.r.posted.length], ['Run? Press again', 0]);
+  assert.deepEqual([o.says(16), o.says(17), o.r.posted.length], ['Clean builds', 'Run? Press again', 0]);
+  o.press(16);
+  assert.deepEqual(sentBy(o), [[9, 0]], 'the press on key 17 ended the question of key 16');
+});
+
+test('the row moves: the key that asked only asks', async () => {
+  const o = await asking();
+  o.s.update(recipes(PUT, CAREFUL));
+  o.s.keys();
+  onlyAsks(o);
+  assert.equal(o.says(17), 'Release');
+});
+
+test('the row moves away and back: the key shows its question again', async () => {
+  const o = await asking();
+  o.s.update(recipes(PUT, CAREFUL)); o.s.keys();
+  o.s.update(recipes(CAREFUL));
+  assert.equal(o.says(16), 'Run? Press again');
+  o.press(16);
+  assert.deepEqual(sentBy(o), [[8, 1]]);
+});
+
+const failedRead = (o) => { o.s.error = 'x'; assert.equal(o.says(11), 'No'); };
+for (const [what, there] of [['another automation', PUT], ['the same recipe, edited so that it no longer asks', { ...CAREFUL, hash: 'i', asksFirst: false }]]) {
+  test('a failed read, then on the key that asked: ' + what, async () => {
+    const o = await asking();
+    failedRead(o);
+    o.s.update(recipes(there));
+    onlyAsks(o, there.label);
+  });
+}
+
+for (const [key, name] of [[24, 'the logo'], [30, 'a limit'], [5, 'a blank key']]) test('No data: a press on another key ends the question: ' + name, async () => {
+  const o = await asking(), calm = screen(recipes(CAREFUL));
+  failedRead(o); calm.error = 'x';
+  assert.deepEqual(o.press(key), tap(calm, key), 'it still does its own work');
+  o.s.update(recipes(PUT));
+  o.press(16);
+  assert.deepEqual(sentBy(o), [[9, 0]]);
+});
+
+test('No data: a press on the key that asked, blank now, does not end it', async () => {
+  const o = await asking();
+  failedRead(o);
+  o.press(16);
+  o.s.update(recipes(PUT));
+  onlyAsks(o);
+});
+
+// A press on the key that asked, which starts nothing.
+const NOTHING = {
+  'a blank key': (o) => { o.s.update(recipes()); assert.equal(o.press(16), undefined); },
+  'a running one': (o) => { o.s.update(recipes(auto(10, 1, 'Deploy site', [12, 'running']))); assert.equal(o.press(16).runId, '12'); },
+  'Not sent': (o) => { o.s.update({ ...recipes(PUT), appUp: false }); o.press(16); assert.equal(o.says(16), 'Not sent'); o.pass(2000); },
+  'a press while it shows Not sent': (o) => { NOTHING['Not sent'](o); o.s.update({ ...recipes(PUT), appUp: false }); o.s.launches.show(9, 'notSent'); assert.equal(o.press(16), undefined); o.pass(2000); }
+};
+for (const [name, press] of Object.entries(NOTHING)) test('a press on the key that asked which starts nothing does not end it: ' + name, async () => {
+  const o = await asking();
+  press(o);
+  o.s.update(recipes(PUT));
+  onlyAsks(o);
+});
+
+test('a press that asks again starts new 5 s', async () => {
+  const o = await asking();
+  o.pass(4000);
+  o.s.update(recipes(PUT));
+  onlyAsks(o);
+  o.pass(4999);
+  assert.equal(o.says(16), 'Run? Press again');
+  o.pass(1);
+  assert.equal(o.says(16), 'Clean builds');
 });
 
 test('a view the Mac opens under the finger: what is on that key now is only asked', async () => {

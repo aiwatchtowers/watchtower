@@ -166,7 +166,7 @@ test('the row moves under the finger', async () => {
   r.launches.press(CAREFUL, 16);
   r.read([other, CAREFUL]);
   r.launches.press(other, 16);
-  assert.deepEqual([r.look(CAREFUL), r.look(other), r.posted.length], ['ready', 'runAgain', 0]);
+  assert.deepEqual([r.launches.look(CAREFUL, 17), r.launches.look(other, 16), r.posted.length], ['ready', 'runAgain', 0]);
 });
 
 test('two presses at once: one answer value', async () => {
@@ -240,6 +240,34 @@ test('refused wins over a run that ended in the same gap', async () => {
   }
 });
 
+test('refused after the 8 s, with a run that ended: not the run of this press, and Not sent is not started again', async () => {
+  const r = await sending(), a = having(PLAIN, [12, 'failed'], [10, 'succeeded']);
+  r.pass(8000); r.pass(1000);
+  r.read([a], answered(r, 'refused'));
+  assert.equal(r.look(a), 'notSent');
+  r.pass(1000);
+  assert.equal(r.look(a), 'ready');
+});
+
+test('refused after Not sent is over, with a run that ended: nothing is shown', async () => {
+  const r = await sending(), a = having(PLAIN, [12, 'failed'], [10, 'succeeded']);
+  r.pass(8000); r.pass(2000);
+  for (const extra of [answered(r, 'refused'), {}]) { r.read([a], extra); assert.equal(r.look(a), 'ready'); }
+});
+
+test('a second press while the app is closed starts nothing and keeps the question', async () => {
+  const r = await ready([CAREFUL]);
+  r.launches.press(CAREFUL, 16);
+  r.read([CAREFUL], { appUp: false });
+  r.launches.press(CAREFUL, 16);
+  assert.equal(r.launches.look(CAREFUL, 16), 'notSent');
+  r.read([CAREFUL]);
+  r.pass(2000);
+  assert.equal(r.launches.look(CAREFUL, 16), 'runAgain');
+  r.launches.press(CAREFUL, 16);
+  assert.deepEqual(r.posted.map((m) => m.confirmed), [1]);
+});
+
 test('runs: active ones, whoever started them', async () => {
   for (const [status, look] of [['queued', 'running'], ['running', 'running'], ['waiting', 'waits']]) {
     const r = await ready([having(PLAIN, [12, status])]);
@@ -287,6 +315,15 @@ test('runs: a press is forgotten 10 minutes after it was made', async () => {
     closedForm.pass(ms); unsent.pass(ms - 8000);
     for (const r of [closedForm, unsent]) { r.pass(0); r.read([over]); assert.equal(r.look(over), look); }
   }
+});
+
+test('runs: a press is forgotten after 10 minutes also when the read comes before the tick', async () => {
+  const r = await sending(FORM), over = having(FORM, [12, 'succeeded'], [10, 'succeeded']);
+  r.read([FORM], answered(r, 'opened'));
+  r.pass(2000);
+  r.clock.ms += 598000;
+  r.read([over]);
+  assert.equal(r.look(over), 'ready');
 });
 
 test('runs: the end of a dry run shows nothing', async () => {
