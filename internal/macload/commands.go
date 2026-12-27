@@ -21,7 +21,6 @@ const (
 const (
 	sentenceNoMac    = "Couldn't show the load: Watchtower can measure it only on a Mac."
 	sentenceNoPeriod = "Couldn't show the load: there is no such period."
-	sentenceNoAnswer = "Couldn't show the load: this Mac's numbers can't be read right now."
 )
 
 // commands are the handlers; s is nil when this process does not measure.
@@ -46,9 +45,9 @@ func (c commands) get(ctx context.Context, _ *tower.Ctx, _ api.MacLoadGetRequest
 	case errors.Is(err, ErrUnsupported):
 		return api.MacLoadState{}, tower.Refuse(api.CodeUnsupported, sentenceNoMac)
 	case err != nil:
-		// Refused rather than failed: a failure is logged, and a viewer asks
-		// every 2 seconds. Run logs the reader's errors.
-		return api.MacLoadState{}, tower.Refuse(api.CodeUnsupported, sentenceNoAnswer)
+		// No number could be read, or not in time, so each is absent. Run
+		// logs why.
+		return api.MacLoadState{Enabled: true}, nil
 	case !on:
 		return api.MacLoadState{}, nil
 	}

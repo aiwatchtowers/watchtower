@@ -281,9 +281,71 @@ func TestService_HangingReader(t *testing.T) {
 			assert.True(t, on)
 			require.ErrorIs(t, err, context.DeadlineExceeded)
 		}
-		assert.EqualValues(t, 1, r.reads.Load()-before, "nobody piles up behind it")
+		assert.Equal(t, before, r.reads.Load(), "no second reading behind the one that hangs")
 		stop() // returns although a reading never does
 	})
+}
+
+func TestService_HungReadingDoesNotStopTheLoop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, t.TempDir())
+		release := make(chan struct{})
+		var hung atomic.Bool
+		hung.Store(true)
+		r.read = func(at time.Time) (Counters, error) {
+			if hung.Load() {
+				<-release
+			}
+			return busyFor(at, 25*uint64(at.UnixMilli())), nil
+		}
+		appendAll(t, r.history, cpuAt(r.now().Add(-2*time.Hour), 10))
+		stop := r.start(t)
+		defer stop()
+		time.Sleep(5 * time.Minute)
+		assert.EqualValues(t, 1, r.reads.Load())
+		assert.Equal(t, []string{errReaderHangs.Error()}, r.logged())
+		hours, err := r.history.read(hourFiles, time.Time{}, r.now())
+		require.NoError(t, err)
+		assert.Len(t, hours, 1, "tidied all the same")
+
+		hung.Store(false)
+		close(release)
+		time.Sleep(2 * time.Minute)
+		got := r.minutes(t)
+		require.Len(t, got, 3, "the old one and two new ones")
+		assert.Nil(t, got[1].CPU, "the late reading is no baseline")
+		assert.Equal(t, new(25.0), got[2].CPU)
+	})
+}
+
+// A few seconds say little about a minute, and a burst in them would stay as
+// the hour's peak.
+func TestService_YoungBaseline(t *testing.T) {
+	for name, tc := range map[string]struct {
+		start time.Duration // into the minute; the sample is taken at 30 s
+		rates bool
+	}{
+		"nine seconds": {21 * time.Second, false},
+		"ten seconds":  {20 * time.Second, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, t.TempDir())
+				time.Sleep(tc.start)
+				stop := r.start(t)
+				defer stop()
+				time.Sleep(90 * time.Second)
+				got := r.minutes(t)
+				require.Len(t, got, 2)
+				assert.Equal(t, tc.rates, got[0].CPU != nil)
+				assert.Equal(t, tc.rates, got[0].ReadPerSecond != nil)
+				assert.Equal(t, tc.rates, got[0].WrittenPerSecond != nil)
+				assert.NotNil(t, got[0].MemUsed)
+				assert.NotNil(t, got[0].DiskFree)
+				assert.NotNil(t, got[1].CPU)
+			})
+		})
+	}
 }
 
 func TestService_FailedReadingIsSkipped(t *testing.T) {

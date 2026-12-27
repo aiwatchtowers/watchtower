@@ -7,8 +7,8 @@ package api
 // MacLoadGetRequest reads the load now (mac_load.get).
 type MacLoadGetRequest struct{}
 
-// MacLoadState is the load now. While the owner's switch is off only Enabled
-// is there.
+// MacLoadState is the load now. Only Enabled is there while the owner's
+// switch is off, and, as true, when no number could be read this time.
 type MacLoadState struct {
 	Enabled bool   `json:"enabled"`
 	At      string `json:"at,omitempty"`

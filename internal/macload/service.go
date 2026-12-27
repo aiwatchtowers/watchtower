@@ -17,6 +17,11 @@ const (
 	// sampleAt is where in its minute the minute sample is taken. In the
 	// middle, a timer that is a little off still hits the right minute.
 	sampleAt = 30 * time.Second
+	// minBaseline is the shortest time that says something about a minute.
+	// A daemon started just before sampleAt has less.
+	minBaseline = 10 * time.Second
+	// readTimeout ends the wait for a reader that hangs.
+	readTimeout = 10 * time.Second
 )
 
 // Options are what a Service works with. All of them are required.
@@ -32,6 +37,9 @@ type Options struct {
 // whoever is looking. It is safe for concurrent use.
 type Service struct {
 	o Options
+	// reading is held for the length of one reading, also one that hangs and
+	// that nobody waits for any more, so there is never a second beside it.
+	reading chan struct{}
 
 	mu sync.Mutex
 	// minute and live are the previous readings of the two kinds of sample,
@@ -51,7 +59,11 @@ type sampling struct {
 	err    error
 }
 
-func NewService(o Options) *Service { return &Service{o: o} }
+var errReaderHangs = errors.New("mac load: the counters did not answer")
+
+func NewService(o Options) *Service {
+	return &Service{o: o, reading: make(chan struct{}, 1)}
+}
 
 // Enabled says whether the switch is on. While it is off the previous
 // readings are dropped: no number may span the time off.
@@ -115,6 +127,9 @@ func (s *Service) Run(ctx context.Context) {
 			continue
 		}
 		if prev, cur, ok := reading(); ok {
+			if cur.At.Sub(prev.At) < minBaseline {
+				prev = Counters{} // no CPU and no speeds
+			}
 			if err := s.o.History.Append(Between(prev, cur)); err != nil {
 				historyLog.log(s.o, err)
 			}
@@ -181,7 +196,7 @@ func (s *Service) Live(ctx context.Context) (Sample, bool, error) {
 }
 
 func (s *Service) sampleLive() (Sample, bool, error) {
-	cur, err := s.readNow()
+	cur, err := s.read(context.Background())
 	if err != nil {
 		return Sample{}, true, err
 	}
@@ -194,7 +209,7 @@ func (s *Service) sampleLive() (Sample, bool, error) {
 			return Sample{}, false, nil
 		}
 		prev = cur
-		if cur, err = s.readNow(); err != nil {
+		if cur, err = s.read(context.Background()); err != nil {
 			return Sample{}, true, err
 		}
 	}
@@ -209,32 +224,35 @@ func (s *Service) sampleLive() (Sample, bool, error) {
 // stands still while the Mac sleeps.
 func wallBetween(a, b time.Time) time.Duration { return b.Round(0).Sub(a.Round(0)) }
 
-// read is readNow, but it does not outlast ctx when the reader hangs.
+// read takes one reading. It gives up when ctx ends or the reader hangs; a
+// reading that comes after that is dropped.
 func (s *Service) read(ctx context.Context) (Counters, error) {
+	ctx, cancel := context.WithTimeoutCause(ctx, readTimeout, errReaderHangs)
+	defer cancel()
+	select {
+	case s.reading <- struct{}{}:
+	case <-ctx.Done():
+		return Counters{}, context.Cause(ctx)
+	}
 	type result struct {
 		c   Counters
 		err error
 	}
 	done := make(chan result, 1)
 	go func() {
-		c, err := s.readNow()
+		c, err := s.o.Reader.Read()
+		s.mu.Lock()
+		s.answered, s.unsupported = true, errors.Is(err, ErrUnsupported)
+		s.mu.Unlock()
+		<-s.reading
 		done <- result{c, err}
 	}()
 	select {
 	case r := <-done:
 		return r.c, r.err
 	case <-ctx.Done():
-		return Counters{}, ctx.Err()
+		return Counters{}, context.Cause(ctx)
 	}
-}
-
-func (s *Service) readNow() (Counters, error) {
-	c, err := s.o.Reader.Read()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.answered = true
-	s.unsupported = errors.Is(err, ErrUnsupported)
-	return c, err
 }
 
 func (s *Service) isUnsupported() bool {

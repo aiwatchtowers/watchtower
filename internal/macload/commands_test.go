@@ -39,7 +39,6 @@ func requireUnsupported(t *testing.T, resp api.Response, sentence string) {
 const (
 	wantNoMac    = "Couldn't show the load: Watchtower can measure it only on a Mac."
 	wantNoPeriod = "Couldn't show the load: there is no such period."
-	wantNoAnswer = "Couldn't show the load: this Mac's numbers can't be read right now."
 )
 
 func TestCommands_Get(t *testing.T) {
@@ -130,7 +129,7 @@ func TestCommands_GetWithoutAnAnswer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, t.TempDir())
 		r.read = func(at time.Time) (Counters, error) { return Counters{At: at}, errNothingRead }
-		requireUnsupported(t, callCommand(r.Service, "mac_load.get", `{}`), wantNoAnswer)
+		requireResult(t, callCommand(r.Service, "mac_load.get", `{}`), `{"enabled": true}`)
 
 		// A client that left does not end its call, so the call ends itself.
 		release := make(chan struct{})
@@ -139,6 +138,6 @@ func TestCommands_GetWithoutAnAnswer(t *testing.T) {
 			<-release
 			return Counters{}, errors.New("released")
 		}
-		requireUnsupported(t, callCommand(r.Service, "mac_load.get", `{}`), wantNoAnswer)
+		requireResult(t, callCommand(r.Service, "mac_load.get", `{}`), `{"enabled": true}`)
 	})
 }

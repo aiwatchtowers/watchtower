@@ -14,7 +14,7 @@ import (
 // newMacLoad is the daemon's one Mac load service: the tower's mac_load
 // commands and the hub ask it, startMacLoad runs its minute loop.
 func newMacLoad(cfg *config.Config, logger *log.Logger) *macload.Service {
-	sw := &macLoadSwitch{path: flagConfig, load: config.Load, on: cfg.MacLoad.Enabled}
+	sw := &macLoadSwitch{path: flagConfig, load: config.Load, logf: logger.Printf, on: cfg.MacLoad.Enabled}
 	return macload.NewService(macload.Options{
 		Reader:  macload.NewReader(),
 		History: macload.OpenHistory(filepath.Join(cfg.WorkspaceDir(), "macload")),
@@ -44,9 +44,10 @@ func startMacLoad(ctx context.Context, s *macload.Service) (stop func()) {
 type macLoadSwitch struct {
 	path string
 	load func(string) (*config.Config, error)
+	logf func(string, ...any)
 
 	mu      sync.Mutex
-	version string // of the file on was read from
+	version string // of the file last read, also when it did not load
 	on      bool
 }
 
@@ -58,8 +59,12 @@ func (s *macLoadSwitch) enabled() bool {
 	if version == "" || version == s.version {
 		return s.on
 	}
-	if cfg, err := s.load(s.path); err == nil {
-		s.version, s.on = version, cfg.MacLoad.Enabled
+	s.version = version
+	cfg, err := s.load(s.path)
+	if err != nil {
+		s.logf("mac load: the config did not load (%s); the switch stays as it was", errorClass(err))
+		return s.on
 	}
+	s.on = cfg.MacLoad.Enabled
 	return s.on
 }
