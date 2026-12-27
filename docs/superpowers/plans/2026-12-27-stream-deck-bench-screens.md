@@ -187,7 +187,7 @@ The reply: `<nonce>:refused` once for every refusal of a version 4 message whose
 **Interfaces:**
 - Produces, in `draw.js` (each returns one SVG; `t` is the frame number):
   - `logo()`, `benches(lit)`, `others(count, t, blink)`, `plan(name, level)` with `level` null for no number
-  - `bench({ name, live, waits }, t)`, `all(count)`
+  - `bench({ name, live, waits, work }, t)` (`work`: a session there is working, it gives the running light), `all(count)`
   - `auto({ label, where, look }, t)`: `where` is null or the workbench's name; `look` is `ready`, `running`, `waits`, `runAgain`, `sending`, `seeMac`, `done`, `failed`, `notSent`, `off` or `allow`
 - Produces, in `saver.js`: `FRAMES = 88`, `frame(n) -> string[32]` (made once per frame number and kept), `STILL = frame(62)`, `BLACK: string`
 
