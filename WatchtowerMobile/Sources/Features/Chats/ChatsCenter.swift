@@ -265,6 +265,9 @@ final class ChatsCenter {
     /// The composer each conversation's screen keeps (0 is a new chat), registered when the screen shows
     /// (`register`): a late-returned queued message goes into it while it lives and has not left.
     @ObservationIgnored private var composers: [Int64: WeakComposer] = [:]
+    /// Every New chat screen's composer built (held weakly), the ones a fold or a SwiftUI rebuild threw away too: one
+    /// of them sending with no conversation yet is a New chat send still on its way (`isNewChatUnfinished`).
+    @ObservationIgnored private var newChatComposers: [WeakComposer] = []
     @ObservationIgnored private var reachability: (@MainActor () -> Bool)?
     /// The copy's writes, one after another: an older snapshot never overwrites a newer one.
     @ObservationIgnored private var copyWrites: Task<Void, Never>?
@@ -397,6 +400,7 @@ final class ChatsCenter {
         conversation.focusMessageID = route.messageID
         if route.isNew { client.follow(conversation) }
         let composer = ChatComposerModel(conversation: conversation)
+        if route.isNew { newChatComposers = newChatComposers.filter { $0.composer != nil } + [WeakComposer(composer: composer)] }
         if let list = snapshot.list {
             composer.newChatChoices = ChatNewChatChoices(projects: list.projects)
         }
@@ -541,6 +545,11 @@ final class ChatsCenter {
         liveComposers.contains { $0.composer?.conversation.conversationID == conversation && $0.composer?.inFlightKey == clientKey }
     }
 
+    /// Whether a composer on screen made the send `clientKey` (a New chat's: no conversation to match yet).
+    func hasLiveComposer(sending clientKey: String) -> Bool {
+        liveComposers.contains { $0.composer?.inFlightKey == clientKey }
+    }
+
     /// The composer's text and quotes (and the key of an unanswered send they are exactly), kept per conversation while
     /// the screen is away; the notice a relaunch left goes with the next edit.
     func keepDraft(_ conversation: Int64, text: String, quotes: [ChatQuoteDraft], clientKey: String? = nil) {
@@ -595,17 +604,29 @@ final class ChatsCenter {
         }
     }
 
+    /// One New chat at a time (iPhone Duo review rounds 3 and 4): a New chat's send is on its way from the first
+    /// Send until it is applied, refused or given up. That is its `chat_new` waiting (`isCreatingNewChat`), or a
+    /// composer of a New chat screen still sending with no conversation yet: a lost answer's resend, and the wait for
+    /// the hub to come back before `ChatUI` gives up (`ChatConversationModel.reconnectPatience`).
+    var isNewChatUnfinished: Bool {
+        sending.isCreatingNewChat || newChatComposers.contains { held in
+            held.composer.map { $0.isSending && $0.conversation.conversationID == nil } ?? false
+        }
+    }
+
+    /// The hold of a conversation screen on `route`. A New chat's screen (no conversation yet) that is not the one
+    /// sending, built while a New chat's send is on its way (a fold rebuilt it), holds Send over the text already on
+    /// its way instead of starting a second `chat_new` (review rounds 3 and 4); any other screen reads its
+    /// conversation's send.
+    func hold(_ route: ChatRoute, _ conversation: Int64?, composerSending: Bool, host: TowerHost) -> String? {
+        if conversation == nil, route.isNew, !composerSending, isNewChatUnfinished { return ChatText.waitingForHub(host) }
+        return hold(conversation ?? (route.isNew ? 0 : nil), composerSending: composerSending, host: host)
+    }
+
     /// Why a conversation's composer may not send now: a send of it is still on its way that this composer is not
     /// waiting for — one the outbox could not take back after the patience (the hub may have it), one a previous run
     /// kept, or one sent from this chat before the screen was opened again. "Waiting for your Mac…" until its echo
     /// settles it; Send stays off, so it is never sent twice.
-    /// The hold of a conversation screen on `route`: a New chat's screen (no conversation yet) reads the new chat's
-    /// send, so one built while that send waits for `chat_new` (a fold, New chat over it) holds Send over the text
-    /// already on its way instead of starting a second `chat_new` (review round 3).
-    func hold(_ route: ChatRoute, _ conversation: Int64?, composerSending: Bool, host: TowerHost) -> String? {
-        hold(conversation ?? (route.isNew ? 0 : nil), composerSending: composerSending, host: host)
-    }
-
     func hold(_ conversation: Int64?, composerSending: Bool, host: TowerHost) -> String? {
         guard let id = conversation, let turn = sending.pending[id], !turn.isApplied else { return nil }
         guard turn.isStalled || turn.isRecovered || !composerSending else { return nil }

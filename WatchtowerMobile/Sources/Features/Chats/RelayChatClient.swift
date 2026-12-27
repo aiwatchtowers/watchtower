@@ -95,6 +95,10 @@ final class RelayChatClient: ChatClient {
     @ObservationIgnored private var feedPatience: [Int64: Task<Void, Never>] = [:]
     /// New-chat screens, which follow the chat their first turn creates as soon as `chat_new` is applied.
     @ObservationIgnored private var newChatScreens: [WeakConversation] = []
+    /// The draft files a lost turn took, by its client key: `ChatUI` sends it again under that key, and the resend
+    /// carries those files, not the pills staged since (or none, once a new chat's draft moved to its conversation).
+    /// Gone when the resend goes; a send `ChatUI` gave up on leaves its entry (a few ids).
+    @ObservationIgnored private var lostTurnFiles: [String: [ComposerAttachment]] = [:]
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "RelayChatClient")
 
     private struct FeedWatch {
@@ -446,10 +450,11 @@ final class RelayChatClient: ChatClient {
         let takesDraftFiles = request.draft != nil && (mode == .send || mode == .edit)
         // A queued message carries only the files frozen with it, never the pills staged since.
         let frozenKey = request.draft?.frozenFilesKey
+        let resentFiles = lostTurnFiles.removeValue(forKey: request.clientKey)
         let files: [ComposerAttachment] = if let frozenKey {
             center?.drafts.frozenFiles(frozenKey) ?? []
         } else if takesDraftFiles {
-            center?.drafts.draft(request.conversationID).attachments ?? []
+            resentFiles ?? center?.drafts.draft(request.conversationID).attachments ?? []
         } else {
             []
         }
@@ -475,8 +480,14 @@ final class RelayChatClient: ChatClient {
             center?.drafts.dropSent(files, frozenKey: frozenKey)
             return .refused(code: "attachment_missing", message: TuneChatClient.filesExpiredLine)
         case let .refused(reason, message):
+            // A New chat's first send refused after its screen was left: the reason waits with its draft for the
+            // next New chat screen (one at a time, review round 4), as the text and files do.
+            if request.conversationID == 0, center?.hasLiveComposer(sending: request.clientKey) == false {
+                center?.drafts.setNotice(message.isEmpty ? ChatSendCoordinator.couldNotSend : message, conversation: 0)
+            }
             return Self.refusal(reason, message)
         case .lost:
+            if takesDraftFiles, frozenKey == nil { lostTurnFiles[request.clientKey] = files }
             throw RelayAnswerLost()
         }
     }

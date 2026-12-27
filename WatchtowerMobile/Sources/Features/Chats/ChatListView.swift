@@ -41,6 +41,7 @@ struct ChatsTabView: View {
     }
 
     private var center: ChatsCenter { shot?.center ?? env.chats }
+    private var offersNewChat: Bool { Self.offersNewChat(env.navigation, center: center) }
 
     /// The tab in `TabColumns` (iPhone Duo spec §2): the list column is the root in its own stack; the detail is the
     /// Chats stack, whose root is the same list in `.stack` and `.overlay` and the hint in `.columns`. The root is
@@ -61,17 +62,37 @@ struct ChatsTabView: View {
             }
         }
         // The save of a new chat moves the route from here, the send's own news (review round 2): a fold may have
-        // rebuilt the screen it was typed in.
+        // rebuilt the screen it was typed in. Only the active hub's (review round 4): a late reply of a hub switched
+        // away from leaves the shown hub's route alone. A screenshot tour's center is the one on screen.
         .onChange(of: ObjectIdentifier(center), initial: true) {
-            center.onNewChatCreated = { [weak navigation = env.navigation] id in navigation?.adoptNewChat(id) }
+            let isActive: @MainActor (ChatsCenter) -> Bool = shot == nil ? { [weak env] in env?.chats === $0 } : { _ in true }
+            Self.adoptNewChats(of: center, into: env.navigation, isActive: isActive)
         }
     }
 
-    /// New chat: a fresh screen (`AppNavigation.open` bumps the generation). One New chat at a time (review round 3):
-    /// while a new chat's first send waits for `chat_new`, New chat shows that chat — the screen on display when it
-    /// is open, else a screen over the same draft — so no second composer shares its draft.
+    /// Wires `center`'s saved new chat to the Chats route (`AppNavigation.adoptNewChat`) while `isActive` says the
+    /// center is the hub on screen; `ChatsCenter` adopts its own screens' models whichever hub is shown.
+    static func adoptNewChats(
+        of center: ChatsCenter, into navigation: AppNavigation, isActive: @escaping @MainActor (ChatsCenter) -> Bool
+    ) {
+        center.onNewChatCreated = { [weak navigation, weak center] id in
+            guard let center, isActive(center) else { return }
+            navigation?.adoptNewChat(id)
+        }
+    }
+
+    /// Whether New chat is offered now. One New chat at a time (review rounds 3 and 4): while a New chat's send is on
+    /// its way (`ChatsCenter.isNewChatUnfinished`), only over that chat's own screen, where New chat shows it; with
+    /// any other screen (a saved chat, the list) it is off, so no second composer is built over its draft.
+    static func offersNewChat(_ navigation: AppNavigation, center: ChatsCenter) -> Bool {
+        !center.isNewChatUnfinished || navigation.chatsPath == [ChatRoute.new]
+    }
+
+    /// New chat: a fresh screen (`AppNavigation.open` bumps the generation). While a New chat's send is on its way
+    /// it shows that chat on display (the list overlay steps aside) and does nothing elsewhere (`offersNewChat`).
     static func openNewChat(_ navigation: AppNavigation, center: ChatsCenter) {
-        if center.sending.isCreatingNewChat, navigation.chatsPath == [ChatRoute.new] {
+        guard offersNewChat(navigation, center: center) else { return }
+        if center.isNewChatUnfinished {
             navigation.listOverlay.remove(.chats)
             return
         }
@@ -129,7 +150,7 @@ struct ChatsTabView: View {
                             if gate.state == .loading {
                                 ChatsLoadingView(line: gate.banner).padding(.horizontal, Spacing.large)
                             } else {
-                                ChatsGateMessage(model: gate, act: act)
+                                ChatsGateMessage(model: gate, offersNewChat: offersNewChat, act: act)
                                     .frame(minHeight: proxy.size.height * Self.messageHeightShare)
                             }
                         }
@@ -358,7 +379,7 @@ struct ChatsTabView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
-                .disabled(!gate.canCreate)
+                .disabled(!gate.canCreate || !offersNewChat)
                 .accessibilityLabel(ChatsGateModel.newChatLabel)
             }
         }

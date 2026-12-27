@@ -1,3 +1,4 @@
+import ChatUI
 import ChatWire
 import SwiftUI
 import UIKit
@@ -850,8 +851,50 @@ final class DuoLayoutTests: XCTestCase {
         center.receiveApplied(Self.applied(1, kind: .chatNew, result: ["conversation_id": .integer(88)]))
         try await Self.turn(host, "the route names the saved chat") { navigation.chatsPath == [ChatRoute(id: 88)] }
         XCTAssertEqual(last?.build, first, "adopted on the same screen")
-        sleeper.cancelAll()
-        send.cancel()
+        try await pollBounded({ (try? recorder.params(ChatTurnParams.self).count) == 1 }, "turn sent")
+        let turn = try XCTUnwrap(recorder.sent.lastIndex { $0.kind == .chatTurn })
+        center.receiveApplied(Self.applied(turn + 1, kind: .chatTurn, result: ["user_message_id": .integer(5)]))
+        _ = await send.value
+    }
+
+    /// A New chat screen rebuilt by a fold while the first send waits to reconnect (two `chat_new` answers lost, no
+    /// send pending in the coordinator) holds its Send with the waiting line, drawn (review round 4, N3 and N4); the
+    /// line goes once that send gives up.
+    func testAFoldedNewChatScreenShowsTheHoldWhileTheFirstWaits() async throws {
+        let sleeper = TickSleeper()
+        defer { sleeper.cancelAll() }
+        let recorder = RecordingChatSender()
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        center.apply(ChatsSnapshot(list: ChatFixture.list, searches: [:]))
+        let shot = ChatsShot(
+            center: center, heartbeat: ChatFixture.heartbeat(), route: .hostedRelay(macDeviceID: "mac"), grant: ChatFixture.grant(chat: true)
+        )
+        let (root, host) = try await hosted(ChatsTabView(shot: shot), size: Self.phone)
+        defer { host.close() }
+        let navigation = root.env.navigation
+        let waiting = ChatText.waitingForHub(.mac)
+        ChatsTabView.openNewChat(navigation, center: center)
+        try await Self.turn(host, "the new chat is open") { Self.showsChat(host) }
+        XCTAssertFalse(Self.detailTopShows(waiting, host), "nothing waits yet")
+        // The models of the screen the fold throws away: their send goes on.
+        let (_, sender) = center.conversation(.new)
+        sender.conversation.start()
+        defer { sender.conversation.stop() }
+        sender.draft = "Plan the launch"
+        let send = Task { await sender.send() }
+        let patience = { sleeper.requested.filter { $0 == ChatSendCoordinator.echoPatience }.count }
+        try await pollBounded({ patience() == 1 }, "chat_new waits")
+        sleeper.tick()
+        try await pollBounded({ patience() == 2 }, "chat_new resent")
+        sleeper.tick()
+        try await pollBounded({ sleeper.requested.contains(ChatConversationModel.reconnectPatience) }, "waits to reconnect")
+        XCTAssertNil(center.sending.pending[0], "nothing pending in the coordinator")
+        host.resize(to: Self.inner)
+        try await Self.turn(host, "the rebuilt New chat holds Send") { Self.showsChat(host) && Self.detailTopShows(waiting, host) }
+
+        sleeper.tick()
+        _ = await send.value
+        try await Self.turn(host, "given up: the hold is gone") { !Self.detailTopShows(waiting, host) }
     }
 
     /// A chat found only by a message (its title does not match) is marked and brought into view through its search
