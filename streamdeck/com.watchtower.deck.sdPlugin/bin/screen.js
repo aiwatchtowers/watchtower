@@ -21,6 +21,8 @@ class Screen {
     this.follows = new Follow(); this.show('picker');
   }
   get bench() { return this.follows.bench; }
+  // Which screen is up and which workbenches there are. When a read changes it, the keys drawn before lead nowhere.
+  get place() { return JSON.stringify([this.view, this.bench, this.data?.benches.map((b) => b.id)]); }
   get unsettled() { return this.answers.unsettled; }
   // What the next read looks up.
   wants() { return { watch: this.answers.watch, requests: this.requests, reply: false }; }
@@ -33,7 +35,7 @@ class Screen {
     else if (this.view === 'sessions' && this.sessions(this.bench).length < 9) this.view = 'bench';
   }
   // The owner chooses a workbench on the deck.
-  enter(bench) { this.follows.choose(bench); this.show('bench'); }
+  enter(bench) { this.follows.choose(bench, this.now()); this.show('bench'); }
   sessions(bench) { return this.data.sessions.filter((s) => s.bench === bench); }
   // The first row of one workbench: what waits for the owner there. null: the personal approvals.
   waits(bench) { return [...this.data.wait, ...this.data.approvals].filter((w) => w.bench === bench); }

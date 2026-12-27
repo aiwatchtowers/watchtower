@@ -12,8 +12,8 @@ const answers = new Answerer({
 });
 const screen = new Screen(answers);
 let failing = '', unread = '', unlisted = '', timer = null, fast = false;
-function frame() {
-  screen.tick();
+function frame() { screen.tick(); draw(); }
+function draw() {
   if (!cells.size) return;
   const keys = screen.keys();
   for (const [context, i] of cells) {
@@ -32,7 +32,9 @@ async function poll() {
   timer = null;
   try {
     const { watch, requests, reply } = screen.wants(), got = await data.snapshot(watch, undefined, requests, reply);
+    const { place } = screen;
     screen.update(got); failing = '';
+    if (screen.place !== place) draw(); // not at the next frame: a press may come first
     if (!got.locked) { // a locked read says nothing of the rest
       if (got.requestError && got.requestError !== unread) log('requests not read: ' + got.requestError);
       unread = got.requestError || '';
@@ -40,15 +42,18 @@ async function poll() {
       unlisted = got.automationError || '';
     }
   }
-  catch (e) { screen.error = 'x'; if (failing !== e.message) log('read failed: ' + (failing = e.message)); }
+  catch (e) { screen.error = 'x'; draw(); if (failing !== e.message) log('read failed: ' + (failing = e.message)); }
   schedule();
 }
 async function limits() {
   try { screen.limits(await data.limits()); } catch (e) { screen.limits({ claude: null, codex: null }); log('limits failed: ' + e.message); }
   setTimeout(limits, 60000);
 }
+// One at a time, in the order of the presses: the Mac ends on the last one. Each command has a time limit, and a failure ends here.
+let shows = Promise.resolve();
+const show = (...press) => (shows = shows.then(() => open(...press)));
 // Shows a payload on the Mac; the logo's key starts the app when it does not run.
-async function show(go, k, context) {
+async function open(go, k, context) {
   let what = 'show';
   try {
     await data.show(go).catch((e) => {

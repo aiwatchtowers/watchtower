@@ -21,7 +21,7 @@ const SNAPSHOT = {
   ]
 };
 const LOCKED = { locked: true };
-const screen = (data = SNAPSHOT, answers = rig().answers) => { const s = new Screen(answers); s.limits({ claude: 22, codex: 11 }); s.update(data); return s; };
+const screen = (data = SNAPSHOT, answers = rig().answers) => { const s = new Screen(answers, { now: () => 5 }); s.limits({ claude: 22, codex: 11 }); s.update(data); return s; };
 
 // The screen of one ask, opened by its key.
 function card(item, answers, extra = {}) {

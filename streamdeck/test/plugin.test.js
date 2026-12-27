@@ -9,13 +9,13 @@ async function start(first) {
   const p = { children, clock, sent: [], shown: [], posted: [], watches: [], requests: [], timers: [], exits: [], data: first, postError: null, showError: null, launchError: null, launched: 0, replies: [], limits: { claude: 22, codex: 11 } };
   const { KeyReader } = require(path.join(BIN, 'key.js')), { Answerer } = require(path.join(BIN, 'answer.js')), { Screen } = require(path.join(BIN, 'screen.js'));
   const fakes = {
-    './screen.js': { Screen: class extends Screen { constructor(...a) { super(...a); p.screen = this; } } },
+    './screen.js': { Screen: class extends Screen { constructor(a) { super(a, { now: () => clock.ms }); p.screen = this; } } },
     './key.js': { KeyReader: class extends KeyReader { constructor(o) { super({ ...o, spawn }); } } },
     './answer.js': { Answerer: class extends Answerer { constructor(o) { super({ ...o, now: () => clock.ms }); p.answers = this; } } },
     './data.js': {
       snapshot: async (watch, _run, requests, reply) => { p.watches.push(watch); p.requests.push(requests); p.replies.push(reply); if (p.data instanceof Error) throw p.data; return p.data; },
       limits: async () => { if (p.limits instanceof Error) throw p.limits; return p.limits; },
-      show: async (go) => { p.shown.push(go); if (p.showError) throw p.showError; },
+      show: async (go) => { p.shown.push(go); await p.hold?.(go); if (p.showError) throw p.showError; },
       launch: async () => { p.launched++; if (p.launchError) throw p.launchError; },
       post: async (json) => { p.posted.push(JSON.parse(json)); if (p.postError) throw p.postError; }
     }
@@ -472,5 +472,74 @@ test('a failed read keeps the logo and the limits alive', async () => {
   p.frame();
   await p.press(24); await p.press(30); await p.press(25);
   assert.deepEqual(p.shown, [{}, { type: 'plan_usage' }]);
+  assert.match(p.image(11), />No</);
+});
+
+test('two fast picks: the Mac gets the second one last, also when the first is slow or fails', async () => {
+  for (const fails of [false, true]) {
+    const p = await start(TWO_BENCHES()), done = [];
+    let release;
+    p.hold = (go) => new Promise((ok, no) => { release = () => { if (fails && !done.length) no(new Error('osascript failed')); else ok(); done.push(go.projectId); }; });
+    await p.press(25); await p.press(0);
+    await p.press(25); await p.press(1);
+    assert.deepEqual(p.shown.map((g) => g.projectId), ['1'], 'the second waits for the first');
+    release(); await settle();
+    assert.deepEqual(p.shown.map((g) => g.projectId), ['1', '2']);
+    release(); await settle();
+    assert.deepEqual(done, ['1', '2']);
+    assert.equal(p.screen.bench, 2);
+    assert.deepEqual([p.alerts(), p.logs()], fails ? [['c0'], ['show failed: osascript failed']] : [[], []]);
+  }
+});
+
+test('the Mac opened a workbench, and the owner chose another before the poll: the choice stays', async () => {
+  const p = await start(TWO_BENCHES());
+  p.data = TWO_BENCHES({ published: `2:${p.clock.ms + 10}` });
+  p.clock.ms += 20;
+  await p.press(25); await p.press(0);
+  await p.poll();
+  assert.equal(p.screen.bench, 1);
+});
+
+// The three below press right after a poll, before the next frame.
+test('a workbench deleted by a read cannot be chosen', async () => {
+  const p = await start(TWO_BENCHES());
+  await p.press(25);
+  p.data = snapshot();
+  await p.poll();
+  const t = p.screen.t;
+  await p.press(1);
+  assert.deepEqual([p.shown, p.screen.bench, p.screen.view], [[], 1, 'picker']);
+  assert.equal(p.screen.t, t, 'the animations did not move');
+});
+
+test('keys of the workbench the Mac left do nothing in the new one', async () => {
+  const sessions = Array.from({ length: 30 }, (_, i) => ({ id: i + 1, bench: 1, title: 's' + i, tone: 'grey', face: 'stopped', live: true }));
+  const wait = [1, 2].flatMap((bench) => Array.from({ length: 17 }, (_, i) => ask(bench * 100 + i, { bench })));
+  const opened = async (...keys) => {
+    const p = await start(TWO_BENCHES({ sessions, wait }));
+    for (const k of keys) await p.press(k);
+    p.data = TWO_BENCHES({ sessions, wait, published: `2:${p.clock.ms + 1}` });
+    await p.poll();
+    return p;
+  };
+  // Both rows have three pages. The old More, on the second page, led to the third.
+  const row = await opened(7);
+  await row.press(7);
+  assert.deepEqual([row.screen.bench, row.screen.page], [2, 1], 'the new More leads to the second page');
+  const all = await opened(15);
+  await all.press(22); await all.press(23);
+  assert.deepEqual([all.screen.bench, all.screen.view, all.screen.sessionPage], [2, 'bench', 0]);
+  assert.doesNotMatch(all.image(23), />Back</);
+  assert.doesNotMatch((await opened()).image(15), />all</);
+});
+
+test('after a failed read no key of the last screen works', async () => {
+  const p = await start(TWO_BENCHES());
+  await p.press(25);
+  p.data = new Error('no CLI');
+  await p.poll();
+  await p.press(1);
+  assert.deepEqual([p.shown, p.screen.bench], [[], 1]);
   assert.match(p.image(11), />No</);
 });
