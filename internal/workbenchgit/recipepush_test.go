@@ -4,7 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/cgi" //nolint:gosec // G504 is about Go before 1.6.3; a local test server only
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -425,7 +430,6 @@ func TestBuildRecipeCommit_Message(t *testing.T) {
 
 func TestBuildRecipeCommit_NoIdentity(t *testing.T) {
 	f := newRecipeRepo(t)
-	gitIn(t, f.dir, "config", "user.useConfigOnly", "true")
 	main := f.fetch(t)
 	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"} {
 		require.NoError(t, os.Unsetenv(k)) // gitBin's t.Setenv puts it back
@@ -645,12 +649,19 @@ func TestPush_CallerCanceled(t *testing.T) {
 // and exits with code, and leaves the checkout on a branch without it.
 func (f *recipeRepo) hookOnlyOnMain(t *testing.T, hooksPath string, code int) (log string) {
 	t.Helper()
+	log = f.checkOnlyOnMain(t, "scripts/hooks/pre-push", code)
+	gitIn(t, f.dir, "config", "core.hooksPath", hooksPath)
+	return log
+}
+
+// checkOnlyOnMain is hookOnlyOnMain with the script at name and no config.
+func (f *recipeRepo) checkOnlyOnMain(t *testing.T, name string, code int) (log string) {
+	t.Helper()
 	log = filepath.Join(t.TempDir(), "log")
-	addFile(t, f.dir, "scripts/hooks/pre-push",
+	addFile(t, f.dir, name,
 		fmt.Sprintf("#!/bin/sh\npwd -P >> '%s'\nls README.md >> '%s'\necho checked >&2\nexit %d\n", log, log, code), 0o755)
 	gitIn(t, f.dir, "push", "-q", Remote, "main")
 	gitIn(t, f.dir, "switch", "-q", "-c", "old", "HEAD^")
-	gitIn(t, f.dir, "config", "core.hooksPath", hooksPath)
 	return log
 }
 
@@ -754,7 +765,7 @@ func TestPush_RemoteWithoutHook(t *testing.T) {
 	assert.Equal(t, PushOK, res.Verdict)
 	assert.Equal(t, c, f.originMain(t))
 	for _, argv := range rec.argv() {
-		assert.NotContains(t, argv, "worktree", "a checkout nobody needs")
+		assert.NotContains(t, strings.Join(argv, " "), "worktree add", "a checkout nobody needs")
 	}
 }
 
@@ -794,4 +805,336 @@ func TestIsNetworkError(t *testing.T) {
 	assert.False(t, IsNetworkError(&runError{args: []string{"fetch"}, err: context.Canceled}))
 	assert.False(t, IsNetworkError(ErrNoDefaultBranch))
 	assert.False(t, IsNetworkError(nil))
+}
+
+// --- a pre-push hook of main's the folder does not show ---
+
+// pushChecked pushes from folder and wants the refusal of main's hook.
+func (f *recipeRepo) pushChecked(t *testing.T, folder string) {
+	t.Helper()
+	id, main := f.build(t)
+	o := f.options(nil)
+	o.Folder = folder
+	res, err := PushRecipeCommit(context.Background(), o, id, main)
+	require.NoError(t, err)
+	assert.Equal(t, PushOutcome{Verdict: PushHookRefused, Detail: "checked"}, res)
+	assert.Equal(t, main.Commit, f.originMain(t))
+	f.assertScratchEmpty(t)
+}
+
+// pushNotTried wants an error and no push.
+func (f *recipeRepo) pushNotTried(t *testing.T) {
+	t.Helper()
+	id, main := f.build(t)
+	rec := &recorder{}
+	_, err := PushRecipeCommit(context.Background(), f.options(rec), id, main)
+	require.Error(t, err)
+	assert.Equal(t, main.Commit, f.originMain(t))
+	for _, argv := range rec.argv() {
+		assert.NotContains(t, argv, "push")
+	}
+	f.assertScratchEmpty(t)
+}
+
+func (f *recipeRepo) pushLands(t *testing.T) {
+	t.Helper()
+	id, main := f.build(t)
+	res, err := PushRecipeCommit(context.Background(), f.options(nil), id, main)
+	require.NoError(t, err)
+	assert.Equal(t, PushOutcome{Verdict: PushOK}, res)
+	assert.Equal(t, id, f.originMain(t))
+}
+
+func TestPush_HookInAnotherWorktree(t *testing.T) {
+	t.Run("on a branch without it", func(t *testing.T) {
+		f := newRecipeRepo(t)
+		f.hookOnlyOnMain(t, filepath.Join(f.dir, "scripts/hooks"), 1)
+		wt := filepath.Join(filepath.Dir(f.dir), "wt")
+		gitIn(t, f.dir, "worktree", "add", "-q", "--detach", wt, "main")
+		f.pushChecked(t, wt)
+	})
+	t.Run("deleted but registered", func(t *testing.T) {
+		f := newRecipeRepo(t)
+		wt := filepath.Join(filepath.Dir(f.dir), "wt")
+		f.hookOnlyOnMain(t, filepath.Join(wt, "scripts/hooks"), 1)
+		gitIn(t, f.dir, "worktree", "add", "-q", "--detach", wt, "main")
+		require.NoError(t, os.RemoveAll(wt))
+		f.pushChecked(t, f.dir)
+	})
+}
+
+func TestPush_HookNotExecutableInTheFolder(t *testing.T) {
+	f := newRecipeRepo(t)
+	f.hookOnlyOnMain(t, "scripts/hooks", 1)
+	addFile(t, f.dir, "scripts/hooks/pre-push", "#!/bin/sh\n", 0o644)
+	f.pushChecked(t, f.dir)
+}
+
+func TestPush_HooksPathLeadsNowhere(t *testing.T) {
+	for _, c := range []struct{ name, wt string }{
+		{"a removed worktree", "../gone"},
+		{"a removed worktree inside the checkout", ".worktrees/gone"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newRecipeRepo(t)
+			f.hookOnlyOnMain(t, filepath.Join(f.dir, c.wt, "scripts/hooks"), 1)
+			f.pushNotTried(t)
+		})
+	}
+	t.Run("a folder without the hook is no reason to stop", func(t *testing.T) {
+		f := newRecipeRepo(t)
+		gitIn(t, f.dir, "config", "core.hooksPath", t.TempDir())
+		f.pushLands(t)
+	})
+}
+
+func TestPush_HookBehindADanglingLink(t *testing.T) {
+	link := func(t *testing.T, f *recipeRepo, target, name string) {
+		t.Helper()
+		path := filepath.Join(f.dir, ".git", name)
+		require.NoError(t, os.RemoveAll(path))
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.Symlink(target, path))
+	}
+	t.Run("the file", func(t *testing.T) {
+		f := newRecipeRepo(t)
+		f.checkOnlyOnMain(t, "scripts/hooks/pre-push", 1)
+		link(t, f, "../../scripts/hooks/pre-push", "hooks/pre-push")
+		f.pushChecked(t, f.dir)
+	})
+	t.Run("the folder", func(t *testing.T) {
+		f := newRecipeRepo(t)
+		f.checkOnlyOnMain(t, "scripts/hooks/pre-push", 1)
+		link(t, f, "../scripts/hooks", "hooks")
+		f.pushChecked(t, f.dir)
+	})
+	t.Run("a file of another name", func(t *testing.T) {
+		f := newRecipeRepo(t)
+		log := f.checkOnlyOnMain(t, "scripts/check.sh", 1)
+		link(t, f, "../../scripts/check.sh", "hooks/pre-push")
+		f.pushChecked(t, f.dir)
+		raw, err := os.ReadFile(log)
+		require.NoError(t, err)
+		assert.Contains(t, string(raw), "README.md", "it ran in a full checkout of main")
+	})
+	t.Run("a loop", func(t *testing.T) {
+		f := newRecipeRepo(t)
+		link(t, f, "pre-push", "hooks/pre-push")
+		f.pushNotTried(t)
+	})
+	t.Run("out of the repository", func(t *testing.T) {
+		f := newRecipeRepo(t)
+		link(t, f, filepath.Join(t.TempDir(), "gone.sh"), "hooks/pre-push")
+		f.pushNotTried(t)
+	})
+	t.Run("a file main does not have", func(t *testing.T) {
+		f := newRecipeRepo(t)
+		link(t, f, "../../scripts/removed.sh", "hooks/pre-push")
+		f.pushLands(t)
+	})
+}
+
+// On this branch the configured folder is a link, on main a real one.
+func TestPush_HooksFolderIsALinkOnThisBranch(t *testing.T) {
+	f := newRecipeRepo(t)
+	f.hookOnlyOnMain(t, "scripts/hooks", 1)
+	addFile(t, f.dir, "tools/README", "no hook here\n", 0o644)
+	require.NoError(t, os.MkdirAll(filepath.Join(f.dir, "scripts"), 0o755))
+	require.NoError(t, os.Symlink("../tools", filepath.Join(f.dir, "scripts", "hooks")))
+	f.pushChecked(t, f.dir)
+}
+
+// main itself reaches its hook through links.
+func TestPush_HookIsALinkOnMain(t *testing.T) {
+	t.Run("the folder", func(t *testing.T) {
+		f := newRecipeRepo(t)
+		f.checkOnlyOnMain(t, "tools/hooks/pre-push", 1)
+		gitIn(t, f.dir, "switch", "-q", "main")
+		require.NoError(t, os.MkdirAll(filepath.Join(f.dir, "scripts"), 0o755))
+		require.NoError(t, os.Symlink("../tools/hooks", filepath.Join(f.dir, "scripts", "hooks")))
+		gitIn(t, f.dir, "add", "scripts")
+		gitIn(t, f.dir, "commit", "-q", "-m", "link")
+		gitIn(t, f.dir, "push", "-q", Remote, "main")
+		gitIn(t, f.dir, "switch", "-q", "old")
+		gitIn(t, f.dir, "config", "core.hooksPath", "scripts/hooks")
+		f.pushChecked(t, f.dir)
+	})
+	for name, target := range map[string]string{"to nothing": "gone.sh", "in a loop": "pre-push", "out of the repository": "/nonexistent/hook"} {
+		t.Run(name, func(t *testing.T) {
+			f := newRecipeRepo(t)
+			path := filepath.Join(f.dir, "scripts/hooks/pre-push")
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+			require.NoError(t, os.Symlink(target, path))
+			gitIn(t, f.dir, "add", "scripts")
+			gitIn(t, f.dir, "commit", "-q", "-m", "link")
+			gitIn(t, f.dir, "push", "-q", Remote, "main")
+			gitIn(t, f.dir, "switch", "-q", "-c", "old", "HEAD^")
+			gitIn(t, f.dir, "config", "core.hooksPath", "scripts/hooks")
+			f.pushNotTried(t)
+		})
+	}
+}
+
+// The disk ignores case, main's tree does not.
+func TestPush_HooksPathInAnotherCase(t *testing.T) {
+	f := newRecipeRepo(t)
+	if out, _ := exec.Command(gitBin(t), "-C", f.dir, "config", "core.ignorecase").Output(); strings.TrimSpace(string(out)) != "true" {
+		t.Skip("the disk tells case apart")
+	}
+	f.hookOnlyOnMain(t, "Scripts/Hooks", 1)
+	f.pushChecked(t, f.dir)
+}
+
+func TestPush_HooksPathInASubmoduleOfMain(t *testing.T) {
+	f := newRecipeRepo(t)
+	gitIn(t, f.dir, "update-index", "--add", "--cacheinfo", "160000,"+strings.Repeat("a", 40)+",tools")
+	gitIn(t, f.dir, "commit", "-q", "-m", "tools")
+	gitIn(t, f.dir, "push", "-q", Remote, "main")
+	gitIn(t, f.dir, "switch", "-q", "-c", "old", "HEAD^")
+	gitIn(t, f.dir, "config", "core.hooksPath", "tools/hooks")
+	f.pushNotTried(t)
+}
+
+// From the scratch checkout a relative address would name another place.
+func TestPush_ScratchPushesToTheFoldersOrigin(t *testing.T) {
+	for _, key := range []string{"remote.origin.url", "remote.origin.pushurl"} {
+		t.Run(key, func(t *testing.T) {
+			f := newRecipeRepo(t)
+			f.hookOnlyOnMain(t, "scripts/hooks", 0)
+			id, main := f.build(t)
+			gitIn(t, f.dir, "config", key, "../origin.git")
+			decoy := filepath.Join(f.scratch, "origin.git")
+			gitIn(t, f.dir, "clone", "-q", "--bare", f.origin, decoy)
+			res, err := PushRecipeCommit(context.Background(), f.options(nil), id, main)
+			require.NoError(t, err)
+			assert.Equal(t, PushOutcome{Verdict: PushOK}, res)
+			assert.Equal(t, id, f.originMain(t))
+			assert.Equal(t, main.Commit, gitIn(t, decoy, "rev-parse", "refs/heads/main"), "another repository was pushed to")
+		})
+	}
+}
+
+// --- fix round 1: verdicts, addresses, tokens ---
+
+func TestPush_DroppedConnectionIsNoHookRefusal(t *testing.T) {
+	f := newRecipeRepo(t)
+	c, main := f.build(t)
+	gitIn(t, f.origin, "config", "http.receivepack", "true")
+	backend := &cgi.Handler{Path: filepath.Join(gitIn(t, f.dir, "--exec-path"), "git-http-backend"),
+		Env: []string{"GIT_PROJECT_ROOT=" + filepath.Dir(f.origin), "GIT_HTTP_EXPORT_ALL=1"}}
+	for name, breakOff := range map[string]func(http.ResponseWriter){
+		"dropped": func(w http.ResponseWriter) {
+			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				_ = conn.Close()
+			}
+		},
+		"503": func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "git-receive-pack") {
+					_, _ = io.Copy(io.Discard, r.Body)
+					breakOff(w)
+					return
+				}
+				backend.ServeHTTP(w, r)
+			}))
+			t.Cleanup(s.Close) // waits for the backend of every request
+			gitIn(t, f.dir, "remote", "set-url", Remote, s.URL+"/origin.git")
+			res, err := PushRecipeCommit(context.Background(), f.options(nil), c, main)
+			require.NoError(t, err)
+			assert.Equal(t, PushFailed, res.Verdict, res.Detail)
+			assert.Contains(t, res.Detail, "RPC failed")
+		})
+	}
+}
+
+func TestRecipeCalls_HideTheTokenOfARemoteURL(t *testing.T) {
+	const token = "FAKETOKEN"
+	f := newRecipeRepo(t)
+	c, main := f.build(t)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Basic realm="acme"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(s.Close)
+	origin := gitIn(t, f.dir, "remote", "get-url", Remote)
+	gitIn(t, f.dir, "remote", "set-url", Remote, strings.Replace(s.URL, "://", "://"+token+"@", 1)+"/acme.git")
+	_, err := FetchMain(context.Background(), f.options(nil))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "could not read Password for 'http://127.0.0.1")
+	assert.NotContains(t, err.Error(), token)
+	res, err := PushRecipeCommit(context.Background(), f.options(nil), c, main)
+	require.NoError(t, err)
+	assert.Equal(t, PushFailed, res.Verdict)
+	assert.Contains(t, res.Detail, "could not read Password for 'http://127.0.0.1")
+	assert.NotContains(t, res.Detail, token)
+
+	gitIn(t, f.dir, "remote", "set-url", Remote, origin)
+	for _, stream := range []string{"", " >&2"} { // what the hook prints itself
+		f.prePush(t, "echo 'pushing to https://user:"+token+"@example.com/acme.git'"+stream+"\nexit 1")
+		res, err = PushRecipeCommit(context.Background(), f.options(nil), c, main)
+		require.NoError(t, err)
+		assert.Equal(t, "pushing to https://example.com/acme.git", res.Detail)
+	}
+}
+
+// git exited 0 and only a process the hook left behind still held its
+// output: the push landed.
+func TestPush_LeftoverHookProcessIsNoFailure(t *testing.T) {
+	f := newRecipeRepo(t)
+	c, main := f.build(t)
+	o := f.options(nil)
+	o.Run = func(ctx context.Context, dir string, stdin []byte, name string, args ...string) ([]byte, int, error) {
+		out, code, err := execRunner(ctx, dir, stdin, name, args...)
+		if err == nil && args[0] == "push" {
+			return nil, -1, exec.ErrWaitDelay
+		}
+		return out, code, err
+	}
+	res, err := PushRecipeCommit(context.Background(), o, c, main)
+	require.NoError(t, err)
+	assert.Equal(t, PushOutcome{Verdict: PushOK}, res)
+	assert.Equal(t, c, f.originMain(t))
+}
+
+func TestRefLine_OnlyARejection(t *testing.T) {
+	const spec = "abc:refs/heads/main"
+	summary, ok := refLine("To x\n!\t"+spec+"\t[rejected] (fetch first)\nDone\n", spec)
+	assert.True(t, ok)
+	assert.Equal(t, "[rejected] (fetch first)", summary)
+	for _, flag := range []string{"", " ", "*", "=", "+"} {
+		_, ok := refLine(flag+"\t"+spec+"\t[rejected] (fetch first)\n", spec)
+		assert.False(t, ok, "flag %q", flag)
+	}
+}
+
+func TestFetchMain_ForkPushURLOnAnotherPort(t *testing.T) {
+	for _, c := range []struct {
+		from, to string
+		fork     bool
+	}{
+		{"https://example.com:8443/acme/app.git", "https://example.com/acme/app.git", true},
+		{"ssh://git@example.com:2222/acme/app.git", "git@example.com:acme/app.git", true},
+		{"https://example.com:443/acme/app.git", "https://example.com/acme/app.git", false},
+		{"https://example.com:8443/acme/app.git", "ssh://git@example.com/acme/app.git", false},
+	} {
+		f := newRecipeRepo(t)
+		gitIn(t, f.dir, "remote", "set-url", Remote, c.from)
+		gitIn(t, f.dir, "remote", "set-url", "--push", Remote, c.to)
+		_, err := FetchMain(context.Background(), f.options(&recorder{fail: "ls-remote"})) // no network
+		require.Error(t, err)
+		assert.Equal(t, c.fork, errors.Is(err, ErrForkPushURL), "%s and %s", c.from, c.to)
+	}
+}
+
+func TestFetchMain_LeavesTheOwnersMappingsAlone(t *testing.T) {
+	f := newRecipeRepo(t)
+	gitIn(t, f.dir, "config", "--add", "remote.origin.fetch", "+refs/heads/main:refs/heads/mirror")
+	old := f.fetch(t)
+	assert.Empty(t, gitIn(t, f.dir, "for-each-ref", "refs/heads/mirror"), "mirror was created")
+	gitIn(t, f.dir, "branch", "mirror", old.Commit)
+	theirs := f.colleaguePushes(t)
+	assert.Equal(t, theirs, f.fetch(t).Commit)
+	assert.Equal(t, old.Commit, gitIn(t, f.dir, "rev-parse", "refs/heads/mirror"), "mirror was moved")
 }

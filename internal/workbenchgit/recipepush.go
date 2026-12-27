@@ -1,15 +1,17 @@
 package workbenchgit
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -89,9 +91,32 @@ func indexEnv(ctx context.Context) []string {
 	return []string{"GIT_INDEX_FILE=" + path}
 }
 
+// openRecipe is open for the recipe calls: what git prints loses the user
+// and token of every address, so none reaches an error or a stored detail.
+func openRecipe(o Options) (*repo, error) {
+	r, err := open(o)
+	if err != nil {
+		return nil, err
+	}
+	run := r.o.Run
+	r.o.Run = func(ctx context.Context, dir string, stdin []byte, name string, args ...string) ([]byte, int, error) {
+		out, code, err := run(ctx, dir, stdin, name, args...)
+		var re *runError
+		if errors.As(err, &re) {
+			re.stderr = withoutUserinfo(re.stderr)
+		}
+		return out, code, err
+	}
+	return r, nil
+}
+
+var urlUserinfo = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/\s]*@`)
+
+func withoutUserinfo(text string) string { return urlUserinfo.ReplaceAllString(text, "$1") }
+
 // openTop opens the folder's repository for calls from its top level.
 func openTop(ctx context.Context, o Options) (*repo, paths, error) {
-	r, err := open(o)
+	r, err := openRecipe(o)
 	if err != nil {
 		return nil, paths{}, err
 	}
@@ -109,7 +134,7 @@ func recipePath(ctx context.Context, o Options, rel string) (string, error) {
 	if !filepath.IsLocal(rel) {
 		return "", fmt.Errorf("the recipe path %q leaves the folder", rel)
 	}
-	r, err := open(o)
+	r, err := openRecipe(o)
 	if err != nil {
 		return "", err
 	}
@@ -154,16 +179,40 @@ func checkPushURL(ctx context.Context, r *repo) error {
 	if err != nil {
 		return err
 	}
-	to, err := r.git(ctx, "remote", "get-url", "--push", "--all", Remote)
+	urls, err := pushURLs(ctx, r)
 	if err != nil {
 		return err
 	}
-	for line := range strings.Lines(string(to)) {
-		if !sameRepository(strings.TrimSpace(string(from)), strings.TrimSpace(line)) {
+	for _, to := range urls {
+		if !samePushTarget(strings.TrimSuffix(string(from), "\n"), to) {
 			return ErrForkPushURL
 		}
 	}
 	return nil
+}
+
+// samePushTarget is sameRepository, but two addresses of one scheme on
+// different ports are two servers.
+func samePushTarget(from, to string) bool {
+	fromScheme, fromPort := schemePort(from)
+	toScheme, toPort := schemePort(to)
+	return sameRepository(from, to) && (fromScheme != toScheme || fromPort == toPort)
+}
+
+// schemePort is an address's scheme and port, the scheme's own port when it
+// names none. An scp-like address is ssh.
+func schemePort(raw string) (scheme, port string) {
+	if !strings.Contains(raw, "://") {
+		return "ssh", "22"
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", ""
+	}
+	if port = u.Port(); port == "" {
+		port = map[string]string{"https": "443", "http": "80", "ssh": "22", "git": "9418"}[u.Scheme]
+	}
+	return u.Scheme, port
 }
 
 // defaultBranch is the branch origin's HEAD names, asked over the network.
@@ -190,7 +239,8 @@ func defaultBranch(ctx context.Context, o Options, r *repo) (string, error) {
 }
 
 // fetchBranchRef fetches one branch into its remote-tracking ref, under the
-// worktree lock for the reason fetchBase gives.
+// worktree lock for the reason fetchBase gives, and no other: an empty
+// --refmap keeps the owner's own remote.origin.fetch mappings out of it.
 func fetchBranchRef(ctx context.Context, o Options, r *repo, p paths, branch string) error {
 	unlock, err := LockWorktrees(ctx, p.commonDir)
 	if err != nil {
@@ -200,7 +250,7 @@ func fetchBranchRef(ctx context.Context, o Options, r *repo, p paths, branch str
 	ctx, cancel := context.WithTimeout(withOwnerPush(ctx), budget(o))
 	defer cancel()
 	_, err = r.git(ctx, "fetch", "--quiet", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules",
-		"--no-auto-maintenance", Remote, "+"+heads+branch+":"+originHeads+branch)
+		"--no-auto-maintenance", "--refmap=", Remote, "+"+heads+branch+":"+originHeads+branch)
 	return err
 }
 
@@ -225,7 +275,7 @@ func trackedBranch(ctx context.Context, r *repo, branch string) (MainRef, bool, 
 // remote-tracking ref. false when none has.
 func LocalMain(ctx context.Context, o Options, remembered string) (MainRef, bool, error) {
 	ctx = gitbin.WithProcessGroup(ctx)
-	r, err := open(o)
+	r, err := openRecipe(o)
 	if err != nil {
 		return MainRef{}, false, err
 	}
@@ -388,7 +438,7 @@ func hashBlob(ctx context.Context, r *repo, text []byte, args ...string) (string
 // RecipeBlobID is the blob id text has in the folder's repository; nothing
 // is stored.
 func RecipeBlobID(ctx context.Context, o Options, text []byte) (string, error) {
-	r, err := open(o)
+	r, err := openRecipe(o)
 	if err != nil {
 		return "", err
 	}
@@ -400,7 +450,7 @@ func RecipeText(ctx context.Context, o Options, blob string) ([]byte, error) {
 	if !shaPattern.MatchString(blob) {
 		return nil, fmt.Errorf("%q is not a blob id", blob)
 	}
-	r, err := open(o)
+	r, err := openRecipe(o)
 	if err != nil {
 		return nil, err
 	}
@@ -414,7 +464,7 @@ func IsAncestor(ctx context.Context, o Options, commit, of string) (bool, error)
 		return false, nil
 	}
 	ctx = gitbin.WithProcessGroup(ctx)
-	r, err := open(o)
+	r, err := openRecipe(o)
 	if err != nil {
 		return false, err
 	}
@@ -470,7 +520,8 @@ func BuildRecipeCommit(ctx context.Context, o Options, c RecipeCommit) (commit, 
 	if err != nil {
 		return "", "", err
 	}
-	out, err := r.git(ctx, "commit-tree", tree, "-p", c.Main.Commit, "-m", recipeMessage(c, old != ""))
+	// Without an identity git would make one up from the login and host name.
+	out, err := r.git(ctx, "-c", "user.useConfigOnly=true", "commit-tree", tree, "-p", c.Main.Commit, "-m", recipeMessage(c, old != ""))
 	return strings.TrimSpace(string(out)), blob, err
 }
 
@@ -556,8 +607,8 @@ type PushOutcome struct {
 // PushRecipeCommit pushes commit to main.Branch of origin, never forced, as
 // the owner's own push from the folder would run: its pre-push hook, its
 // credentials, no prompt. A hook main has and the folder's branch does not
-// runs from a scratch checkout of main; when that cannot be made nothing is
-// pushed. An error means no push was tried, or ctx ended during it.
+// runs from a scratch checkout of main; when that cannot be made, or it
+// cannot be told whether main has one, nothing is pushed. An error means no push was tried, or ctx ended during it.
 func PushRecipeCommit(ctx context.Context, o Options, commit string, main MainRef) (PushOutcome, error) {
 	if !shaPattern.MatchString(commit) || !shaPattern.MatchString(main.Commit) || main.Branch == "" {
 		return PushOutcome{}, errors.New("a push needs a commit and main")
@@ -578,21 +629,20 @@ func PushRecipeCommit(ctx context.Context, o Options, commit string, main MainRe
 	if err != nil {
 		return PushOutcome{}, fmt.Errorf("looking for the pre-push hook: %w", err)
 	}
-	var config []string
-	if hook != "" {
-		defer removeScratch(ctx, o, r, p, scratch)
-		if err := checkOutMain(ctx, o, r, p, scratch, main); err != nil {
-			return PushOutcome{}, fmt.Errorf("checking out main for its pre-push hook: %w", err)
-		}
-		if _, err := os.Stat(filepath.Join(scratch, hook)); err != nil {
-			return PushOutcome{}, fmt.Errorf("main's pre-push hook is not in its checkout: %w", err)
-		}
-		// Named outright: an absolute core.hooksPath still points at the folder.
-		config = []string{"-c", "core.hooksPath=" + filepath.Join(scratch, filepath.Dir(hook))}
-		r = &repo{o: r.o, bin: r.bin}
-		r.o.Folder = scratch
+	if hook == "" {
+		return pushCommit(ctx, o, r, nil, commit, main.Branch)
 	}
-	return pushCommit(ctx, o, r, config, commit, main.Branch)
+	defer removeScratch(ctx, o, r, p, scratch)
+	if err := checkOutMain(ctx, o, r, p, scratch, main); err != nil {
+		return PushOutcome{}, fmt.Errorf("checking out main for its pre-push hook: %w", err)
+	}
+	s := &repo{o: r.o, bin: r.bin}
+	s.o.Folder = scratch
+	config, err := scratchConfig(ctx, r, s, hook)
+	if err != nil {
+		return PushOutcome{}, err
+	}
+	return pushCommit(ctx, o, s, config, commit, main.Branch)
 }
 
 // pushContext is ctx with the push limit.
@@ -601,50 +651,6 @@ func pushContext(ctx context.Context, o Options) (context.Context, context.Cance
 		return o.PushContext(ctx)
 	}
 	return context.WithTimeout(ctx, defaultPushTimeout)
-}
-
-// hookOnlyOnMain is the pre-push hook's path from the top level when git
-// would find none it can run in the folder though main's tree has one
-// there (core.hooksPath names a tracked folder); "" otherwise.
-func hookOnlyOnMain(ctx context.Context, r *repo, p paths, main MainRef) (string, error) {
-	// As the push itself: a background read has its hooks path blanked.
-	out, err := r.git(withOwnerPush(ctx), "rev-parse", "--git-path", "hooks/pre-push")
-	if err != nil {
-		return "", err
-	}
-	hook := strings.TrimSuffix(string(out), "\n")
-	if !filepath.IsAbs(hook) {
-		hook = filepath.Join(p.topLevel, hook)
-	}
-	if info, err := os.Stat(hook); err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
-		return "", nil
-	}
-	rel, err := filepath.Rel(resolveExisting(p.topLevel), resolveExisting(hook))
-	if err != nil || !filepath.IsLocal(rel) {
-		return "", nil //nolint:nilerr // the hook's place is outside the work tree: main cannot hold it
-	}
-	out, _, err = r.o.Run(ctx, r.o.Folder, []byte(main.Commit+":"+filepath.ToSlash(rel)+"\n"), r.bin,
-		"cat-file", "--batch-check=%(objecttype)", "--follow-symlinks")
-	if err != nil {
-		return "", err
-	}
-	// "symlink <n>": it leads out of the tree, and only a checkout can tell.
-	if string(out) == "blob\n" || bytes.HasPrefix(out, []byte("symlink ")) {
-		return rel, nil
-	}
-	return "", nil
-}
-
-// resolveExisting resolves the symlinks of path's part that exists.
-func resolveExisting(path string) string {
-	for dir, rest := path, ""; ; dir, rest = filepath.Dir(dir), filepath.Join(filepath.Base(dir), rest) {
-		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-			return filepath.Join(resolved, rest)
-		}
-		if filepath.Dir(dir) == dir {
-			return path
-		}
-	}
 }
 
 // checkOutMain adds a detached worktree of main at dir, the whole tree even
@@ -670,7 +676,8 @@ func pushCommit(ctx context.Context, o Options, r *repo, config []string, commit
 	args := append(config, "push", "--porcelain", "--no-follow-tags", "--no-recurse-submodules", Remote, refspec)
 	out, code, err := r.run(withOwnerPush(gitbin.WithProcessGroup(pctx)), args...)
 	switch {
-	case err == nil:
+	case err == nil, errors.Is(err, exec.ErrWaitDelay):
+		// ErrWaitDelay: git exited 0, a process its hook left still had the output.
 		return PushOutcome{Verdict: PushOK}, nil
 	case ctx.Err() != nil:
 		return PushOutcome{}, err
@@ -683,18 +690,18 @@ func pushCommit(ctx context.Context, o Options, r *repo, config []string, commit
 // refusedPush reads a push that exited non-zero.
 func refusedPush(out string, code int, err error, refspec string) PushOutcome {
 	res := PushOutcome{Verdict: PushFailed}
-	fallback := err.Error()
-	if summary, ok := refLine(out, refspec); ok {
-		res.Verdict, fallback = refVerdict(summary), summary
-	} else if code == 1 {
-		res.Verdict, fallback = PushHookRefused, out // the hook's own stdout
-	}
 	var re *runError
 	if errors.As(err, &re) {
 		res.Detail = withoutGitLines(re.stderr)
 	}
+	fallback := err.Error()
+	if summary, ok := refLine(out, refspec); ok {
+		res.Verdict, fallback = refVerdict(summary), summary
+	} else if code == 1 && !endsInTransport(res.Detail) {
+		res.Verdict, fallback = PushHookRefused, out // the hook's own stdout
+	}
 	if res.Detail == "" {
-		res.Detail = withoutGitLines(fallback)
+		res.Detail = withoutUserinfo(withoutGitLines(fallback))
 	}
 	if d := []rune(res.Detail); len(d) > pushDetailLimit {
 		res.Detail = string(d[len(d)-pushDetailLimit:])
@@ -702,12 +709,20 @@ func refusedPush(out string, code int, err error, refspec string) PushOutcome {
 	return res
 }
 
-// refLine is the summary of the porcelain line `<flag>\t<refspec>\t<summary>`
+// endsInTransport: the last line git printed says that the connection broke
+// after the hook had passed; git exits 1 without a ref line then too.
+func endsInTransport(detail string) bool {
+	last := strings.ToLower(detail[strings.LastIndex(detail, "\n")+1:])
+	return strings.HasPrefix(last, "send-pack: unexpected disconnect") ||
+		strings.HasPrefix(last, "fatal: the remote end hung up unexpectedly")
+}
+
+// refLine is the summary of the porcelain line `!\t<refspec>\t<summary>`
 // about this very push: a hook may print lines that only look like one.
 func refLine(out, refspec string) (string, bool) {
 	for line := range strings.Lines(out) {
-		if f := strings.SplitN(strings.TrimSpace(line), "\t", 3); len(f) == 3 && len(f[0]) <= 1 && f[1] == refspec {
-			return f[2], true
+		if summary, ok := strings.CutPrefix(line, "!\t"+refspec+"\t"); ok {
+			return strings.TrimSpace(summary), true
 		}
 	}
 	return "", false
