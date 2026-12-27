@@ -239,3 +239,66 @@ func TestAgyDeclinedSiblingEndsTheTurn(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, turn.Aborted)
 }
+
+// A subagent's transcript that is there but cannot be read is a failed read,
+// said once, not another's child. A missing one or a link is no proof.
+func TestAgyFeedChildCannotBeRead(t *testing.T) {
+	problem := []shown{{"event", "Couldn't read Antigravity's transcript", problemText}}
+	stranger := []shown{{"event", "Message from another agent", "pear"}}
+	for name, c := range map[string]struct {
+		breaks func(kid string) error
+		failed bool
+	}{
+		"file without access":   {func(k string) error { return os.Chmod(k, 0) }, true},
+		"folder without access": {func(k string) error { return os.Chmod(filepath.Dir(k), 0) }, true},
+		"missing":               {os.Remove, false},
+		"a link": {func(k string) error {
+			return errors.Join(os.Rename(k, k+".old"), os.Symlink(k+".old", k))
+		}, false},
+		"a link to itself": {func(k string) error { return errors.Join(os.Remove(k), os.Symlink(k, k)) }, false},
+		"a folder":         {func(k string) error { return errors.Join(os.Remove(k), os.Mkdir(k, 0o700)) }, false},
+	} {
+		brain, path := brainWith(t)
+		conv, kid := convAt(path), filepath.Join(logsIn(brain, kidID), fullTranscript)
+		t.Cleanup(func() { _ = os.Chmod(filepath.Dir(kid), 0o700) })
+		require.NoError(t, os.WriteFile(path, []byte(userLine("one")), 0o600))
+		before := readFeed(t, conv, nil)
+		require.NoError(t, os.WriteFile(path, []byte(userLine("one")+messageLine(kidID, "pear")), 0o600))
+		require.NoError(t, c.breaks(kid), name)
+		after := readFeed(t, conv, cursorOf(t, before))
+		if !c.failed {
+			assert.Equal(t, stranger, shownIn(after.Entries), name)
+			continue
+		}
+		assert.Equal(t, problem, shownIn(after.Entries), name)
+		assert.Equal(t, before.Offset, after.Offset, name)
+		still := readFeed(t, conv, cursorOf(t, after))
+		assert.Empty(t, still.Entries, "%s: said once", name)
+		assert.True(t, still.Partial, name)
+		assert.Equal(t, before.Offset, still.Offset, name)
+
+		require.NoError(t, os.Chmod(filepath.Dir(kid), 0o700))
+		require.NoError(t, os.Chmod(kid, 0o600))
+		good := shownIn(readFeed(t, conv, cursorOf(t, still)).Entries)
+		assert.Contains(t, good, shown{"event", "Agent answered", "pear"}, name)
+		assert.Contains(t, good, shown{"event", "Antigravity's transcript is readable again", ""}, name)
+	}
+}
+
+func TestAgyFeedChildFirstLine(t *testing.T) {
+	kid := messageLine(parentID, "go")
+	for name, c := range map[string]struct {
+		f    *readerAt
+		mine bool
+		err  bool
+	}{
+		"mine":           {&readerAt{text: []byte(kid)}, true, false},
+		"another's":      {&readerAt{text: []byte(messageLine(rootID, "go"))}, false, false},
+		"half written":   {&readerAt{text: []byte(kid[:len(kid)-1])}, false, false},
+		"a disk failure": {&readerAt{text: []byte(kid), failBefore: 1}, false, true},
+	} {
+		_, mine, err := firstFrom(c.f, int64(len(c.f.text)), parentID)
+		assert.Equal(t, c.mine, mine, name)
+		assert.Equal(t, c.err, err != nil, name)
+	}
+}

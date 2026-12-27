@@ -321,6 +321,8 @@ func TestAgyFeedFormatChangesLater(t *testing.T) {
 		after []shown
 	}{
 		"all lines":                 {newOwner + newModel, []shown{formatNotice}},
+		"no JSON":                   {"user: lost?\nmodel: lost\n", []shown{formatNotice}},
+		"no JSON after a step":      {userLine("two") + "model: lost\n", []shown{{"owner", "", "two"}, formatNotice}},
 		"no index":                  {noIndex, []shown{formatNotice}},
 		"no index, then old steps":  {noIndex + userLine("two"), []shown{formatNotice, {"owner", "", "two"}}},
 		"a subagent's answer":       {envelope, []shown{formatNotice}},
@@ -339,6 +341,20 @@ func TestAgyFeedFormatChangesLater(t *testing.T) {
 		assert.NotContains(t, shownIn(again.Entries), formatNotice, "%s: said once", name)
 		assert.True(t, again.Partial, name)
 		assert.Contains(t, shownIn(readFeed(t, convAt(path), nil).Entries), formatNotice, "%s: read from the start", name)
+	}
+}
+
+// One broken line between good steps, or a line agy is still writing, is no
+// other format.
+func TestAgyFeedBrokenLineIsNoFormat(t *testing.T) {
+	path := transcriptWith(t, userLine("one"))
+	first := readFeed(t, convAt(path), nil)
+	for added, skipped := range map[string]int{"not json\n" + userLine("two"): 1, userLine("two") + "not js": 0} {
+		require.NoError(t, os.WriteFile(path, []byte(userLine("one")+added), 0o600))
+		next := readFeed(t, convAt(path), cursorOf(t, first))
+		assert.Equal(t, []shown{{"owner", "", "two"}}, shownIn(next.Entries))
+		assert.Equal(t, skipped, next.Skipped)
+		assert.False(t, next.Partial)
 	}
 }
 
@@ -479,17 +495,21 @@ func TestAgyFeedSubagentNeedsItsCall(t *testing.T) {
 		return stepLine(stepModel, "", `,"tool_calls":[`+strings.Join(cs, ",")+`]`)
 	}
 	result := func(text string) string { return stepLine("GENERIC", text, "") }
+	failed := strings.Replace(result("no such agent"), `"DONE"`, `"ERROR"`, 1)
 	for name, c := range map[string]struct {
 		text    string
 		markers int
 	}{
-		"its call":           {call("invoke_subagent") + result(created), 1},
-		"second of two":      {call("read_file", "invoke_subagent") + result("text") + result(created), 1},
-		"another tool's":     {call("read_file") + result(created), 0},
-		"no call":            {result(created), 0},
-		"more results":       {call("invoke_subagent") + result("failed") + result(created), 1},
-		"said twice":         {call("invoke_subagent") + result(created) + result(strings.Replace(created, kidID, rootID, 1)), 1},
-		"an id that is none": {call("invoke_subagent") + result(strings.Replace(created, kidID, "../x", 1)), 0},
+		"its call":             {call("invoke_subagent") + result(created), 1},
+		"second of two":        {call("read_file", "invoke_subagent") + result("text") + result(created), 1},
+		"another tool's":       {call("read_file") + result(created), 0},
+		"no call":              {result(created), 0},
+		"more results":         {call("invoke_subagent") + result("failed") + result(created), 0},
+		"failed, then a text":  {call("invoke_subagent", "read_file") + failed + result(created), 0},
+		"failed, then its own": {call("invoke_subagent", "invoke_subagent") + failed + result(created), 1},
+		"after a later call's": {call("invoke_subagent", "read_file") + result("text") + result(created), 1},
+		"said twice":           {call("invoke_subagent") + result(created) + result(strings.Replace(created, kidID, rootID, 1)), 1},
+		"an id that is none":   {call("invoke_subagent") + result(strings.Replace(created, kidID, "../x", 1)), 0},
 	} {
 		res := readFeed(t, convAt(transcriptWith(t, c.text+userLine("end"))), nil)
 		n := 0

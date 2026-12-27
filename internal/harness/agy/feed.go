@@ -95,6 +95,9 @@ func (p position) fits(f io.ReaderAt, size int64) (tail []byte, ok bool, err err
 	return tail, tailHash(tail) == p.tail, nil
 }
 
+// errRefused is a path that is no transcript of agy's: a link, or no file.
+var errRefused = errors.New("not a plain file in the agent's folder")
+
 // openTranscript opens a transcript for reading; a link or anything but a
 // file is refused.
 func openTranscript(path string) (*os.File, int64, error) {
@@ -104,7 +107,7 @@ func openTranscript(path string) (*os.File, int64, error) {
 	}
 	st, err := f.Stat()
 	if err == nil && !st.Mode().IsRegular() {
-		err = errors.New("not a regular file")
+		err = errRefused
 	}
 	if err != nil {
 		_ = f.Close()
@@ -142,7 +145,7 @@ func readChat(ctx context.Context, c sessionfeed.Conversation, f io.ReaderAt, si
 	}
 	m := newMapper(c.AgentSessionID)
 	m.told, m.tail = from.format, tail
-	m.started = func(child string) (time.Time, bool) { return startedBy(c, child) }
+	m.started = func(child string) (time.Time, bool, error) { return startedBy(c, child) }
 	if from.off > 0 {
 		m.earlier = func() (*mapper, error) {
 			e := newMapper(c.AgentSessionID)
@@ -254,8 +257,8 @@ func (module) ReadSubagent(ctx context.Context, c sessionfeed.Conversation, id s
 	if !ok {
 		return nil, nil
 	}
-	path, ok := childTranscript(c, child)
-	if !ok {
+	path, err := childTranscript(c, child)
+	if err != nil {
 		return nil, errSubagent
 	}
 	f, size, err := openTranscript(path)
@@ -284,41 +287,65 @@ func (module) ReadSubagent(ctx context.Context, c sessionfeed.Conversation, id s
 func logsIn(brain, id string) string { return filepath.Join(brain, id, ".system_generated", "logs") }
 
 // childTranscript is the transcript of c's subagent, in the folder of
-// conversations c's own is in. No link may lead out of it.
-func childTranscript(c sessionfeed.Conversation, child string) (string, bool) {
+// conversations c's own is in. No link may lead out of it: errRefused.
+func childTranscript(c sessionfeed.Conversation, child string) (string, error) {
 	brain, ok := strings.CutSuffix(filepath.Dir(c.Path), logsIn(string(filepath.Separator), c.AgentSessionID))
 	if !ok || c.AgentSessionID == "" {
-		return "", false
+		return "", errRefused
 	}
 	brain, err := filepath.EvalSymlinks(brain)
 	if err != nil {
-		return "", false
+		return "", err //nolint:wrapcheck // never shown
 	}
 	path := filepath.Join(logsIn(brain, child), fullTranscript)
 	resolved, err := filepath.EvalSymlinks(path)
-	return path, err == nil && resolved == path
+	var onDisk *fs.PathError
+	switch {
+	case errors.As(err, &onDisk):
+		return "", err //nolint:wrapcheck // as above
+	case err != nil || resolved != path: // any other error is a loop of links
+		return "", errRefused
+	}
+	return path, nil
 }
 
 // startedBy reports that c's agent started child, and when: the first step of
-// child's transcript is a message from c.
-func startedBy(c sessionfeed.Conversation, child string) (time.Time, bool) {
+// child's transcript is a message from c. A transcript that is not there or is
+// refused proves nothing; one that cannot be read is an error.
+func startedBy(c sessionfeed.Conversation, child string) (at time.Time, ok bool, err error) {
 	if !conversationRe.MatchString(child) {
-		return time.Time{}, false
+		return time.Time{}, false, nil
 	}
-	path, ok := childTranscript(c, child)
-	if !ok {
-		return time.Time{}, false
+	path, err := childTranscript(c, child)
+	var f *os.File
+	var size int64
+	if err == nil {
+		f, size, err = openTranscript(path)
 	}
-	f, size, err := openTranscript(path)
-	if err != nil {
-		return time.Time{}, false
+	switch {
+	case errors.Is(err, errRefused), errors.Is(err, fs.ErrNotExist),
+		errors.Is(err, syscall.ENOTDIR), errors.Is(err, syscall.ELOOP):
+		return time.Time{}, false, nil
+	case err != nil:
+		return time.Time{}, false, err
 	}
 	defer func() { _ = f.Close() }()
+	return firstFrom(f, size, c.AgentSessionID)
+}
+
+// firstFrom reports that transcript f begins with a message from sender, and when.
+func firstFrom(f io.ReaderAt, size int64, sender string) (at time.Time, ok bool, err error) {
 	br := bufio.NewReader(io.NewSectionReader(f, 0, min(size, sessionfeed.MaxLineBytes)))
-	line, _, _, _ := agentfiles.NextLine(br, sessionfeed.MaxLineBytes) // nil decodes to no step
+	line, _, complete, err := agentfiles.NextLine(br, sessionfeed.MaxLineBytes)
+	if !complete {
+		if errors.Is(err, io.EOF) {
+			err = nil
+		}
+		return time.Time{}, false, err //nolint:wrapcheck // never shown
+	}
 	s, kind := decodeStep(line)
-	sender, _, ok := s.message()
-	return s.at(), ok && kind == lineStep && s.Type == stepSystem && sender == c.AgentSessionID
+	from, _, ok := s.message()
+	return s.at(), ok && kind == lineStep && s.Type == stepSystem && from == sender, nil
 }
 
 // lastModel is the model of the transcript's last answer, "" when its last
