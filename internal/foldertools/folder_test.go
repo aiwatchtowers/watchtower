@@ -388,13 +388,13 @@ var agentSignIns = []struct{ env, folder, file string }{
 	{"COPILOT_HOME", ".copilot", "providers.json"},
 	{"COPILOT_HOME", ".copilot", "mcp-oauth-config/acme.json"},
 	{"COPILOT_HOME", ".copilot", "mcp-secrets/index.json"},
-	{"", ".gemini", "oauth_creds.json"},
-	{"", ".gemini", "google_accounts.json"},
-	{"", ".gemini", "gemini-credentials.json"},
-	{"", ".gemini", "mcp-oauth-tokens.json"},
-	{"", ".gemini", "mcp-oauth-tokens-v2.json"},
-	{"", ".gemini", "a2a-oauth-tokens.json"},
-	{"", ".gemini", ".env"},
+	{"GEMINI_CLI_HOME", "", ".gemini/oauth_creds.json"},
+	{"GEMINI_CLI_HOME", "", ".gemini/google_accounts.json"},
+	{"GEMINI_CLI_HOME", "", ".gemini/gemini-credentials.json"},
+	{"GEMINI_CLI_HOME", "", ".gemini/mcp-oauth-tokens.json"},
+	{"GEMINI_CLI_HOME", "", ".gemini/mcp-oauth-tokens-v2.json"},
+	{"GEMINI_CLI_HOME", "", ".gemini/a2a-oauth-tokens.json"},
+	{"GEMINI_CLI_HOME", "", ".gemini/.env"},
 	{"", ".gemini", "antigravity/mcp_oauth_tokens.json"},
 	{"", ".gemini", "antigravity/antigravity-oauth-token"},
 	{"", ".gemini", "antigravity-acp/antigravity-oauth-token"},
@@ -404,6 +404,7 @@ var agentSignIns = []struct{ env, folder, file string }{
 	{"XDG_CONFIG_HOME", ".config", "github-copilot/apps.json"},
 	{"XDG_CONFIG_HOME", ".config", "github-copilot/hosts.json"},
 	{"XDG_CONFIG_HOME", ".config", "opencode/service.json"},
+	{"OPENCODE_CONFIG_DIR", ".config/opencode", "service.json"},
 	{"XDG_DATA_HOME", ".local/share", "opencode/auth.json"},
 	{"XDG_DATA_HOME", ".local/share", "opencode/opencode.db"},
 	{"XDG_STATE_HOME", ".local/state", "opencode/service.json"},
@@ -446,10 +447,15 @@ func TestFolderTools01_AgentSignInThatIsALink(t *testing.T) {
 	write(t, dir, "ok.txt", "needle ok\n")
 	f := openInHome(t, dir, home)
 	var secrets []string
+	linked := map[string]bool{}
 	for i, s := range agentSignIns {
+		link := filepath.Join(home, s.folder, s.file)
+		if linked[link] { // two variables move this one
+			continue
+		}
+		linked[link] = true
 		target := fmt.Sprintf("file-%d", i)
 		write(t, dir, target, "needle secret\n")
-		link := filepath.Join(home, s.folder, s.file)
 		must(t, os.MkdirAll(filepath.Dir(link), 0o700))
 		must(t, os.Symlink(filepath.Join(dir, target), link))
 		secrets = append(secrets, target)

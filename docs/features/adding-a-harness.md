@@ -519,9 +519,10 @@ preview; `folder_read` cuts a line at 2,000 characters.
   recognised, and neither is one at the end of a chain of links that passes
   through another folder of `~/Documents` than the opened one. Links are not
   followed there because that would raise a macOS privacy prompt.
-- **Moved agent folders.** `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `COPILOT_HOME` and
-  the `XDG_*` folders are followed only when the server's environment has the
-  variable. Watchtower started from the Dock does not have one that is set only
+- **Moved agent folders.** `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `COPILOT_HOME`,
+  `GEMINI_CLI_HOME`, `OPENCODE_CONFIG_DIR` and the `XDG_*` folders are followed
+  only when the server's environment has the variable, so a harness adds
+  `chatsandbox.MovedAgentFolders` to the server's entry. Watchtower started from the Dock does not have one that is set only
   in the login shell. A key written into another file of an agent
   (`opencode.json`, `config.toml`) is not recognised.
 

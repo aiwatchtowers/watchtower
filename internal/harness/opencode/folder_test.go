@@ -450,3 +450,23 @@ func TestOpencodeFolder_Profile(t *testing.T) {
 	c.SetNoMCPServers()
 	assert.Equal(t, providers.ReviewReadonly, c.InvocationProfile())
 }
+
+// The server of a folder call is told which agent folders the owner moved, as
+// their sign-ins are left out by these variables; any other call is not.
+func TestOpencodeFolder_ServerGetsTheMovedAgentFolders(t *testing.T) {
+	c := &Client{dbPath: "x.db"}
+	c.SetChildEnv([]string{"CODEX_HOME=/moved/codex", "XDG_DATA_HOME=/moved/data", "OPENCODE_CONFIG_DIR=/moved/opencode", "UNRELATED=x"})
+	moved := []string{"CODEX_HOME", "XDG_DATA_HOME", "OPENCODE_CONFIG_DIR"}
+
+	plain := c.watchtowerServer().Env
+	for _, name := range moved {
+		assert.NotContains(t, plain, name)
+	}
+	c.readFolder = t.TempDir()
+	env := c.watchtowerServer().Env
+	assert.Equal(t, "/moved/codex", env["CODEX_HOME"])
+	assert.Equal(t, "/moved/data", env["XDG_DATA_HOME"])
+	assert.Equal(t, "/moved/opencode", env["OPENCODE_CONFIG_DIR"])
+	assert.NotContains(t, env, "UNRELATED")
+	assert.NotContains(t, env, "CLAUDE_CONFIG_DIR", "not set, so not sent")
+}

@@ -87,12 +87,13 @@ The same set for all three tools: what `codewalk.Files` lists, minus the secret 
 | `.claude`, or `CLAUDE_CONFIG_DIR` | `.credentials*`, `.claude.json*`, `backups` |
 | `.codex`, or `CODEX_HOME` | `auth.json*`, `.credentials*` |
 | `.copilot`, or `COPILOT_HOME` | `config.json*`, `mcp-config.json*`, `providers.json*`, `mcp-oauth-config`, `mcp-secrets` |
-| `.gemini` | `oauth_creds.json*`, `google_accounts.json*`, `gemini-credentials.json*`, the MCP and A2A token files, `.env`, and the sign-in and MCP token files of `antigravity`, `antigravity-acp` and `antigravity-cli` |
+| `.gemini`, also below `GEMINI_CLI_HOME` | `oauth_creds.json*`, `google_accounts.json*`, `gemini-credentials.json*`, the MCP and A2A token files, `.env`, and the sign-in and MCP token files of `antigravity`, `antigravity-acp` and `antigravity-cli` |
 | `.config`, or `XDG_CONFIG_HOME` | `github-copilot` whole, `opencode/service.json*` |
+| `.config/opencode`, or `OPENCODE_CONFIG_DIR` | `service.json*` |
 | `.local/share`, or `XDG_DATA_HOME` | `opencode` whole |
 | `.local/state`, or `XDG_STATE_HOME` | `opencode/service.json*` |
 
-A moved folder is known only when the server's own environment has the variable. **Known limits:** Watchtower started from the Dock does not have a variable that is set only in the login shell, so the sign-ins of that moved folder are then read like other files; a key that a person wrote into another file (`opencode.json`, `config.toml`) is not recognised. The chat's own list and gate do not change.
+A moved folder is known only when the server's own environment has the variable; the harness writes the owner's values into the server's entry, as an agent CLI need not pass its environment on or has moved the folder for the call. **Known limits:** Watchtower started from the Dock does not have a variable that is set only in the login shell, so the sign-ins of that moved folder are then read like other files; a key that a person wrote into another file (`opencode.json`, `config.toml`) is not recognised. The chat's own list and gate do not change.
 
 **What git can answer.** Today `codewalk` falls back to a plain directory walk when git fails or lists nothing, which would show ignored files. For these tools it gets a strict mode:
 

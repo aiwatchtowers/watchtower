@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"watchtower/internal/ai"
+	"watchtower/internal/chatsandbox"
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
@@ -544,6 +546,7 @@ func (c *Client) serverArgs() []string {
 // environment: COPILOT_HOME, as a Watchtower would take the call's for the
 // owner's, and TMPDIR, as what our server puts there (a held folder that
 // another process reads or sweeps) is not the call's and must not go with it.
+// With a folder it also gets the variables that move the agents' folders.
 func (c *Client) watchtowerServer(args []string) *acpkit.MCPServer {
 	bin, err := os.Executable()
 	if err != nil {
@@ -558,6 +561,9 @@ func (c *Client) watchtowerServer(args []string) *acpkit.MCPServer {
 		if name, v, _ := strings.Cut(kv, "="); slices.Contains(c.mcpEnvVars, name) {
 			env[name] = v
 		}
+	}
+	if c.readFolder != "" {
+		maps.Copy(env, chatsandbox.MovedAgentFolders(base))
 	}
 	return &acpkit.MCPServer{Command: bin, Env: env, Args: args}
 }

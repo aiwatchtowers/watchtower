@@ -2,6 +2,7 @@ package opencode
 
 import (
 	"context"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"watchtower/internal/ai"
+	"watchtower/internal/chatsandbox"
 	"watchtower/internal/config"
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/acpkit"
@@ -201,7 +203,8 @@ func (c *Client) serverArgs() []string {
 	return []string{"mcp", "--read-folder", c.readFolder, "--db-path", c.dbPath}
 }
 
-// watchtowerServer is `watchtower mcp` for the client's calls.
+// watchtowerServer is `watchtower mcp` for the client's calls. With a folder it
+// gets the owner's variables that move the agents' folders.
 func (c *Client) watchtowerServer() acpkit.MCPServer {
 	bin, err := os.Executable()
 	if err != nil {
@@ -216,6 +219,9 @@ func (c *Client) watchtowerServer() acpkit.MCPServer {
 		if name, v, _ := strings.Cut(kv, "="); slices.Contains(c.mcpEnvVars, name) {
 			env[name] = v
 		}
+	}
+	if c.readFolder != "" {
+		maps.Copy(env, chatsandbox.MovedAgentFolders(base))
 	}
 	return acpkit.MCPServer{Name: serverName, Command: bin, Env: env, Args: c.serverArgs()}
 }
