@@ -244,6 +244,12 @@ package enum GoYAMLText {
         /// Inside a value yaml.v3 does not decode: a shadowed merged one.
         private var shadowed = false
 
+        /// Written out: before Swift 6.4 the memberwise init is private once a
+        /// stored property is.
+        init(reading: Bool) {
+            self.reading = reading
+        }
+
         mutating func node(_ node: Node, keyPath: String, shadowed hide: Bool = false) -> Node {
             let outer = shadowed
             shadowed = outer || hide
