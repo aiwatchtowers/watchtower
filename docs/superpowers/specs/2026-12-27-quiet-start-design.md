@@ -1,7 +1,7 @@
 # Quiet start — spec
 
 **Design (approved, ask #3265):** [design.md](../../design/mockups/quiet-start/design.md)
-**Mockups:** [index.html](../../design/mockups/quiet-start/index.html), screens 1–8
+**Mockups:** [index.html](../../design/mockups/quiet-start/index.html), screens 1–12. Screens 9–12 were drawn with this spec and are approved together with it
 **Umbrella branch:** `feature/quiet-start`. Every task merges there; one PR goes from it to `main`.
 
 A new user should see only what is theirs. The Inbox asks what matters, turns the answer into rules the owner can read, and shows the rest as folded. Modules nobody has set up look the same everywhere. A target is created as written. Help is one press away.
@@ -30,8 +30,10 @@ Choices made while writing this spec (the builder's part of the design, or a rea
 | C2 | The deletion is a step at daemon start, not a database migration | A failing migration stops the app from opening. The design wants the old Inbox to stay and the next launch to retry |
 | C3 | The rule result is stored on the item, computed in Go in the same transaction that writes the item or the rules | Home, the badge, the feed and the "Waiting for me" automation read items with their own SQL. One column gives all of them the same answer |
 | C4 | The short brief is a view over today's brief, not a new prompt version | The brief already carries links, due dates and reasons. No new cost and no prompt evaluation |
-| C5 | Old `briefings` rows are deleted, not only hidden | The design lists old briefs as deleted. Today's brief is then written again on its schedule: one extra model call, once |
-| C6 | **Remove** also turns the module's switch off when it was on and only lacked a source | Otherwise connecting that source later would start a module nobody can see |
+| C5 | Old `briefings` rows are deleted, not only hidden | The design lists old briefs as deleted. Their history is then gone everywhere: Home, the iPhone, the chat's tools. Today's brief is then written again on its schedule: one extra model call, once |
+| C6 | **Remove** also turns the module's switch off when it was on and only lacked a source | Otherwise connecting that source later would start a module nobody can see. **Bring Back** does not turn it on again; Try does |
+| C7 | The Inbox watermark is not moved. What was stored at the deletion is remembered row by row where a time cannot tell old from new | Jira, Linear and calendar are scanned by the source's own dates, and mail and calendar sync rewrite `synced_at`. Moving the watermark would lose a ticket updated before the deletion and synced after it |
+| C8 | Channel statistics lose the open targets made from old Inbox items | The count finds the channel through the deleted item. Keeping it needs a new column on `targets` for one number; the targets themselves are not touched |
 
 ## Part 1. Inbox
 
@@ -50,7 +52,7 @@ One SQL migration, the next free number (`00274` when this was written), with `s
 | `origin` | `words` or `guess` |
 | `position`, `created_at` | order and age |
 
-`kinds` holds `mention`, `dm`, `thread_reply`, `reaction`, `assigned`, `comment`, `email`. A rule with all four arrays empty is refused. At most 20 rules.
+`kinds` holds `mention`, `dm`, `thread_reply`, `reaction`, `assigned`, `comment`, `email`. A rule with all four arrays empty is refused. At most 20 rules: the draft is told so, and if the list is longer Looks Right is disabled with "Up to 20 rules. Remove 2 to go on". Nothing is dropped silently.
 
 **`inbox_setup`**, one row (`id = 1`)
 
@@ -67,9 +69,13 @@ The migration inserts the row with `state = 'new'`. `fresh_start` is `pending` w
 
 **`inbox_items`** gets `rule_action` TEXT (`''`, `top`, `fold`) and `rule_key` TEXT, both default `''`.
 
+**`inbox_fresh_seen`**: what was already stored at the fresh start (1.7). `source` (the account's kind: `google`, `imap`, `jira`, `linear`), `account_id`, `kind` (`mail`, `event`, `issue`, `comment`), `ref` (the record's own id or key), `version`; the primary key is the first four. A calendar event takes the account of its calendar. Empty on a new install.
+
+**`track_events`** gets `source_permalink` TEXT, default `''` (1.7, Links).
+
 **`module_state`** (part 2): `module_id` TEXT PRIMARY KEY, `set_up_at`, `removed_at`, both nullable.
 
-**Always-on host.** `inbox_rules` and `inbox_setup` are class `Config`: the Mac writes, the host receives. Rule arrays carry namespaced Slack ids, so they need the account mapping `inbox_learned_rules.scope_key` has. `module_state` is `HostLocal`.
+**Always-on host.** `inbox_rules` and `inbox_setup` are class `Config`: the Mac writes, the host receives. Rule arrays carry namespaced Slack ids, so they need the account mapping `inbox_learned_rules.scope_key` has. `module_state` is `HostLocal`. `inbox_fresh_seen` is class `Journal`, like the `inbox_items` it stands in for, with its account mapped by `source`: the host must know what is old when it runs the detectors. When an account's data is wiped (`docs/features/revoke-purge.md`), its rows here go too.
 
 ### 1.2 How a rule matches
 
@@ -80,7 +86,7 @@ A pure Go function in a new package `internal/inboxrules`: `Match(rules, item) (
 - One Slack channel item can hold messages of several people. `top` matches when **any** of its messages matches. `fold` matches only when **all** of them match, so nobody's message is folded because of a neighbour's.
 - `fold` matches a direct message only when the rule names its sender.
 - `top` beats `fold`. Among equals the lower `position` gives the `rule_key`.
-- Only the triggers in `db.InboxFeedTriggers` are matched. Approvals, reminders and agent questions are not inbox items and never reach the function.
+- Only the triggers in `db.InboxFeedTriggers` are matched. Approvals, `agent_actions` reminders and agent questions are not inbox items and never reach the function. `target_due` rows are inbox items, but they are not in that list and the feed does not draw them, so no rule touches them.
 
 ### 1.3 Who writes the result
 
@@ -128,13 +134,13 @@ The command is the owner's gesture: it runs without background consent (`BGAI-02
 
 **Just show what waits for me** saves `skipped` and touches no rules.
 
-**Tune** gets "What matters to you": the same screen with the saved words and rules. A new draft replaces the shown list only; the saved one changes at Looks Right.
+**Tune** gets a row "What matters to you" (screen 10). Edit opens screen 2 with the saved words and rules. A new draft replaces the shown list only; the saved one changes at Looks Right.
 
-**Learned Rules** gets a section "Inbox" listing `inbox_rules`, each with Remove. The present sections keep their data and their effect.
+**Learned Rules** gets a section "Inbox" (screen 11) listing `inbox_rules`, each with its trash button. The present sections keep their data and their effect.
 
 | Failure | What the owner sees | State |
 |---|---|---|
-| No provider, no network, timeout, unreadable answer | the words stay, the reason under the field, **Save My Guesses** when at least one is Important | nothing written |
+| No provider, no network, timeout, unreadable answer | screen 9: the words stay, the reason under the field, **Try Again**, **Save My Guesses** when at least one is Important | nothing written |
 | The app quits during the call | screen 1 again; the words are kept as a draft on this Mac | nothing written; the CLI process ends with the app |
 | The save fails | screen 2 stays with the reason and Try Again | rolled back |
 | No synced data yet | only the field | — |
@@ -152,11 +158,14 @@ The chat rules on every chat surface teach one more link: `watchtower-nav://inbo
 **What, in one transaction:**
 
 1. Take the moment `T` = now, inside the transaction.
-2. Delete all `inbox_items` (their `situation_signals` go with them).
-3. Delete all `automation_outputs` of kind `inbox`, done and dismissed ones included, and all `briefings`. Outputs of kind `report` and `briefing` are not Inbox cards and stay.
-4. Delete `inbox_folder_routes`, then owner folders, children before parents. Root and Needs approval stay. Raise the folder revision.
-5. Set `inbox_last_processed_ts` to `T` in every `workspace` row, if it is lower.
-6. Set `fresh_start = 'done'`, `fresh_start_at = T`, `fresh_start_error = ''`.
+2. Remember what is stored: one `INSERT … SELECT` per source into `inbox_fresh_seen`.
+3. Copy the message link of every deleted item into the `track_events` rows that name it.
+4. Delete all `inbox_items` (their `situation_signals` go with them).
+5. Delete all `automation_outputs` of kind `inbox`, done and dismissed ones included, and all `briefings`. Outputs of kind `report` and `briefing` are not Inbox cards and stay.
+6. Delete `inbox_folder_routes`, then owner folders, children before parents. Root and Needs approval stay. Raise the folder revision.
+7. Set `fresh_start = 'done'`, `fresh_start_at = T`, `fresh_start_error = ''`.
+
+`inbox_last_processed_ts` is **not** touched. A window left behind by a failed detector pass stays open, as `INBOX-09` requires.
 
 Nothing else is touched: not targets, chats, asks, `agent_actions`, reminders, day plans, tracks, ideas, automations, learned rules or synced data. `day_plans.briefing_id` becomes NULL by its foreign key. Built-in routes to a non-root folder are not planted again, because the folder they named is gone; the automation posts to the main Inbox.
 
@@ -166,14 +175,17 @@ Nothing else is touched: not targets, chats, asks, `agent_actions`, reminders, d
 
 | Source | Rule |
 |---|---|
-| Slack, Gmail, IMAP | the watermark is `T`; they compare the time a message was stored |
+| Slack | besides the watermark, a message must be first stored after `T`. Its `synced_at` is the first storing and is never rewritten. The second of `T` itself counts as before |
 | `backfill-mentions` | skips messages stored at or before `T` and says how many |
-| Calendar | sync rewrites `synced_at`, so an event whose own `updated_at` and `time_changed_at` are at or before `T` is skipped |
-| Jira, Linear | an issue updated after `T` is new activity and may appear, as it does today after its item was closed |
+| Gmail, IMAP | a message in `inbox_fresh_seen` is skipped for good. `synced_at` is rewritten when a mail is fetched again, so it cannot be the test. `version` is empty: a mail does not change |
+| Calendar | an event in `inbox_fresh_seen` is skipped while its `version` (`updated_at` and `time_changed_at` together) is the same. An invitation that changes later may appear, as today |
+| Jira, Linear issues and comments | the same with `version` = `updated_at`. A ticket updated before `T` but synced after it is not in the table, or has another version, so it arrives |
 | Automation runs that started before `T` | their Inbox cards are dropped at commit; the run ends normally and its journal says why |
 | Day plans, tracks, ideas | the feed does not draw those last changed at or before `T`; their own screens do |
 
-Messages stored but not yet turned into items at `T` are not shown either. That is the price of C1, and it is the same as `FEAT-03`'s "resume from now".
+All detectors ask one function, `freshstart.Seen`, so the check exists once. It is a second condition next to the watermark, never instead of it. Rows of `inbox_fresh_seen` are removed at daemon start when they can no longer matter: Jira and Linear rows once the watermark has passed `T`, mail and calendar rows once the record itself is gone. A failed clean-up only leaves rows behind; the next start repeats it.
+
+Messages stored but not yet turned into items at `T` are not shown either. That is the price of C1. Tracks read new Inbox items on their own schedule, so an item deleted before their next scan is not read by them.
 
 **Races.** The Desktop, the CLI and a run in another process can write at the same time. Whatever commits before the deletion is deleted. Whatever commits after it is kept, except a card from a run that started before `T`. Pressing a button on a card that is gone answers "no longer in the Inbox". An older Desktop or CLI cannot write: the schema is newer than it knows.
 
@@ -185,7 +197,7 @@ Messages stored but not yet turned into items at `T` are not shown either. That 
 | The error itself cannot be written | log only; still `pending` |
 | The daemon does not start | the old Inbox stays until it does |
 
-**Links.** A target made from an Inbox item keeps its text and its link to the original message. An open approval that names an Inbox item can still be approved, edited and dismissed. Agent actions work on their own rows.
+**Links.** A target made from an Inbox item keeps its text and its link to the original message. An old track event keeps its Slack link: the reader takes the item's link, and `source_permalink` when the item is gone. An open approval that names an Inbox item can still be approved, edited and dismissed. Agent actions work on their own rows. A due-date notice (`target_due`) already delivered is deleted and not sent again; the target and its date stay. Open targets made from old items no longer count in their channel's statistics (C8).
 
 ### 1.8 iPhone
 
@@ -216,7 +228,7 @@ A module that is on, has its source, and has no output yet is "getting ready", a
 
 **Remove** is offered only while the module is not set up. If its switch is on, it is turned off first through the Feature Manager, with that manager's own message about dependants (`FEAT-04`). Then `removed_at` is written. A removed module is gone from Home, the sidebar and the Inbox line. If its tab was open, the app goes to Home.
 
-It comes back from the sidebar's Hidden list and from Settings → Features, which lists every removed module with **Bring Back**. Bringing back clears the mark and leaves the switch alone.
+It comes back from the sidebar's Hidden list and from Settings → Features, which lists every removed module with **Bring Back** (screen 12). Bringing back clears the mark only. The module comes back switched off, with Try, and Try turns it on.
 
 The present sidebar hiding of used tabs stays in `UserDefaults`. The Hidden list shows both kinds, once each.
 
@@ -224,7 +236,7 @@ The present sidebar hiding of used tabs stays in `UserDefaults`. The Hidden list
 
 ### 2.4 Where it shows
 
-- **Home:** at most two compact rows, in the table's order, then "N more". The Home grid closes the gap when Watchman is absent.
+- **Home:** at most two compact rows, in the table's order, then "N more", which carries the number and unfolds the rest in place until Home is left. Two is what fits the 15% below. The Home grid closes the gap when Watchman is absent.
 - **Inbox:** one line, "Not set up: … Show", for Morning brief, Idea finder and Track my threads. It is drawn by the Mac only and is not part of the feed. It appears only after setup.
 - **Tab:** the full size.
 
@@ -284,7 +296,6 @@ Everything else is behind **What else happened**, unchanged. With no line that q
 |---|---|---|
 | `TGT-BRIEF-02` | brief on Brainstorm, not on Enter | asks #3264, #3265 |
 | `FOLDER-01` | one-time exception in the text; the guard is unchanged | ask #3265 |
-| `INBOX-09` | a second watermark write from outside the pipeline, next to `FEAT-03`'s. The rule "a failure never advances it" and every guard are unchanged | follows from the deletion in ask #3265; named to the owner with this spec |
 
 New contracts, written into `docs/inventory/` with their guards:
 
@@ -292,7 +303,7 @@ New contracts, written into `docs/inventory/` with their guards:
 - `INBOX-11`: the fresh start runs once, whole or not at all, and never touches an approval.
 - `MODULE-01`: a module that has produced something is never shown as not set up and cannot be removed.
 
-Unchanged and checked: `APPROVAL-01`, `INBOX-02`, `INBOX-05`, `BGAI-01`, `BGAI-02`, `LOCAL-01`, `FEAT-01`, `FEAT-02`, `AUTO-04`, `AOH-01`, `CHAT-04`, `LEARN-01`, `TGT-BRIEF-01`, `TGT-BRIEF-03`.
+Unchanged and checked: `APPROVAL-01`, `INBOX-02`, `INBOX-05`, `INBOX-09` (the watermark is not written by the fresh start), `BGAI-01`, `BGAI-02`, `LOCAL-01`, `FEAT-01`, `FEAT-02`, `AUTO-04`, `AOH-01`, `CHAT-04`, `LEARN-01`, `TGT-BRIEF-01`, `TGT-BRIEF-03`.
 
 ## Guard tests that read the touched code
 
@@ -304,6 +315,8 @@ Found by search, not by running them. "Fails" means it fails until the named fix
 | `TestAOHColumnAllowListCoversSchema`, `TestAOHClassTableMatchesPlan`, `TestAOHNamespacedSlackIDsDeclared` | yes | declare class, columns and account mapping |
 | `TestAOHRemapCoversHostLocalIDs` | no | `rule_key` is text, not a local id |
 | `TestChangeTables_CoverEveryTableBuildReads` | yes | add `inbox_rules`, `inbox_setup` |
+| `TestPurge02_EveryAccountTableCovered` | yes | add `inbox_fresh_seen` to the purge steps, with a case; assertions stay |
+| Track event and AOH golden rows | maybe: one new column | declare the column; regenerate the fixtures |
 | `TestInbox04` in `schema_contracts_test.go` | no | the new columns do not touch its CHECKs |
 | `automation_runs_rebuild_test.go` | maybe: it replays late migrations | if so, let it replay the new one; assertions stay |
 | `TestInterfaceVersionIsTheOutputHash`, `TestEveryRegisteredTypeHasAGolden` | yes | `make gen-interface`, new goldens |
@@ -314,7 +327,7 @@ Found by search, not by running them. "Fails" means it fails until the named fix
 | `NavLinkTests` | no | unknown screens are still rejected; add cases |
 | `TestFolder01_DeleteMovesContentsUp`, `TestFolder02_*` | no | `Store.Delete` and `Route` are not changed |
 | `TestApproval01_*` | no | must pass unchanged |
-| `TestInbox09_*`, `TestInboxDetectors_ReadARangeNotTheTable` | no | must pass unchanged; the calendar check is a new test |
+| `TestInbox09_*`, `TestInboxDetectors_ReadARangeNotTheTable` | no | must pass unchanged; the "already seen" check is added after the read, with its own tests |
 | `inbox_feed_cases.json`, `strip_test.go`, `open_items.json` | the last one yes | add folded cases; present cases keep their results |
 | `builtin/waiting_test.go`, `waiting_for_me_test.go` | no | items without a rule behave as before; add cases |
 | `TestLIVE01_ReaderList` | maybe, if a new reader touches a listed table | add the reader to the list |
@@ -337,7 +350,7 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | # | Promise | Part | Test |
 |---|---|---|---|
 | P1 | Matching follows 1.2 in full | 1 | `internal/inboxrules`: table test with the mixed-sender channel item and both direct-message cases |
-| P2 | An item always follows the current rules, whoever commits last | 1 | both orders of save and detector write; daemon start repairs a stale result |
+| P2 | An item always follows the current rules, whoever commits last | 1 | both orders of save and detector write; daemon start repairs a stale result; items written by the host under older rules are re-matched when the handback ends |
 | P3 | A stale save writes nothing | 1 | two saves with one revision |
 | P4 | Folded: counted, opens, not in badge, no notification, not deleted | 1 | feed, count and fingerprint cases; Home's Swift and Go queries on one fixture |
 | P5 | Rules never hide an approval | 1 | `TestApproval01_*` with a rule that would match everything |
@@ -347,14 +360,14 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | P9 | A chat's button only opens the screen | 1 | `NavLink` cases: long text, control characters, other parameters; no write on open |
 | P10 | The fresh start deletes exactly the list | 1 | a database with a row in every table; compare every table before and after |
 | P11 | Whole or nothing, once, retried | 1 | a fault at each statement; a second start after success; process killed before commit |
-| P12 | Old things do not return; unseen ones arrive | 1 | per source in 1.7: stored before `T` gives nothing; posted before and stored after gives an item |
+| P12 | Old things do not return; unseen ones arrive | 1 | for each of Slack, Gmail, IMAP, calendar, Jira issue, Jira comment, Linear issue, Linear comment: stored before `T` gives nothing, also after a re-sync that rewrites `synced_at`; dated before `T` and stored after it gives an item; changed after `T` gives an item. One more with a watermark frozen long before `T` |
 | P13 | A run that started before `T` leaves no card | 1 | run committed after the deletion |
 | P14 | The step waits for the lease | 1 | host holds the lease at start; handback; then it runs once |
-| P15 | Open approvals and target links survive | 1 | approve an action that names a deleted item; open the target's link |
+| P15 | Open approvals and target links survive | 1 | approve an action that names a deleted item; open the target's link; an old track event still opens its Slack message |
 | P16 | A new install does not see the line | 1 | migration on an empty and on a used database |
 | P17 | The phone shows the line until setup, and an old phone still decodes | 1 | Kit decoding with and without the fields; view test |
 | P18 | A used module is never "not set up", also after the fresh start | 2 | migration plus the fresh start, for every module |
-| P19 | Remove and Bring Back act on Home, sidebar, Inbox line and Settings together | 2 | view model test for each surface; quit between the two writes |
+| P19 | Remove and Bring Back act on Home, sidebar, Inbox line and Settings together | 2 | view model test for each surface; quit between the two writes; a module that was on comes back off, and Try turns it on |
 | P20 | Set up wins over Remove | 2 | both orders |
 | P21 | No macOS panel without an explanation | 2 | every first-workbench entry point |
 | P22 | Suggestions take at most 15% | 2 | layout test on Home and Inbox at the default size |
@@ -364,6 +377,9 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | P26 | The same "?" on every tab with three questions | 4 | a test over all `SidebarDestination` cases |
 | P27 | The cheat sheet opens without AI | 4 | no provider connected |
 | P28 | At most three lines, each with a reason and a working action | 4 | Go cases: none, many, duplicates, a deleted record; the same fixture on Mac and phone |
+
+| P29 | The clean-up of `inbox_fresh_seen` never brings an old thing back | 1 | clean-up before and after the watermark passes `T`; an account purge removes only its own rows |
+| P30 | More than 20 rules cannot be saved, and the owner sees why | 1 | draft of 22; the save command refuses 21 |
 
 ## Documents changed with the code
 

@@ -89,6 +89,13 @@ kbd{font:inherit;opacity:.7;margin-left:5px}
 .ph{width:300px;height:520px;border:7px solid #38383b;border-radius:38px;background:#000;padding:26px 16px;display:flex;flex-direction:column;gap:12px}
 .ph h3{font-size:26px;margin:0}
 .ph .card{border:0;background:#1c1c1e}
+.sw{width:30px;height:18px;border-radius:9px;background:#55555a;flex:none;position:relative}
+.sw::after{content:"";position:absolute;left:2px;top:2px;width:14px;height:14px;border-radius:50%;background:#ececec}
+.sw.on{background:#2f6fe0}.sw.on::after{left:14px}
+.err{color:#f5c56b;font-size:13px}
+.frow{display:flex;gap:12px;align-items:flex-start;padding:9px 0;border-bottom:1px solid #343437}
+.frow:last-child{border:0}.frow>div{flex:1;min-width:0}
+.tag{font-size:11px;color:#a1a1a6;background:#363639;border-radius:9px;padding:2px 8px}
 </style>
 </head>
 <body>
@@ -193,6 +200,72 @@ kbd{font:inherit;opacity:.7;margin-left:5px}
 <p class="desc">On the Mac the owner sees screen 1 with this line above the question. The iPhone keeps showing approvals and what waits, and points to the Mac until the Inbox is set up.</p>
 <div class="sheets"><div class="card" style="width:620px;max-width:100%"><b>The Inbox starts fresh in this version</b><div class="mut" style="margin-top:4px">Everything that was in it is deleted, including folders. Your targets, workbenches, automations, rules, chats and synced messages are where they were.</div></div>
 <div class="ph"><h3>Inbox</h3><div class="card"><b>1 approval</b><div class="mut">Send a reply in #release</div></div><div class="card"><b>Colleague A</b><div class="mut">Can you look at the release review before noon?</div></div><div class="card"><b>Set up the Inbox on your Mac</b><div class="mut" style="margin-top:4px">Tell it what matters to you, and it shows here too.</div></div></div></div></section>
+<section class="shot"><h2>9. When the setup call fails</h2>
+<p class="desc">Screen 1 with the reason under the field. The words stay. The guesses marked Important can be saved as rules without AI; that button is shown only when at least one is marked.</p>
+<div class="scroll"><div class="win"><div class="side" data-on="Inbox"></div><div class="main">
+<div class="bar"><b>Inbox</b><span class="sp"></span><span class="q">?</span></div>
+<div class="setup"><div class="scol">
+<h3>What matters to you at work?</h3>
+<div class="field"><span>Anything from Colleague A. Tickets assigned to me.</span><div class="foot"><span class="mic"><svg viewBox="0 0 16 16"><rect x="5.5" y="1.5" width="5" height="8" rx="2.5"/><path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2"/></svg></span>Type or dictate, in any language</div></div>
+<div class="err">No answer from the AI in 90 seconds. Your words are kept, and nothing is saved yet.</div>
+<div class="mut" style="margin-top:6px">From your last 14 days. Is this important?</div>
+<div>
+<div class="guess"><div><b>Colleague B</b><br><span class="mut">You answered 14 of their messages</span></div><span class="b2" style="border-color:#6aa6ff;color:#cfe0ff">Important ✓</span><span class="b3">Not really</span></div>
+<div class="guess"><div><b>#release</b><br><span class="mut">You were mentioned 9 times</span></div><span class="b2">Important</span><span class="b3">Not really</span></div>
+</div>
+<div class="acts"><span class="b1">Try Again</span><span class="b2">Save My Guesses</span><span class="b3">Just show what waits for me</span></div>
+</div></div></div></div></div></section>
+
+<section class="shot"><h2>10. “What matters to you” in Tune</h2>
+<p class="desc">Tune keeps its chat. One row under its title says how the Inbox is set up now. Edit opens the check screen in the same pane, with the saved rules and words. The saved rules change only at Looks Right. After “Just show what waits for me” the row says “Not set up yet” and its button is Set Up.</p>
+<div class="scroll"><div class="win short"><div class="side" data-on="Inbox"></div><div class="main"><div class="split">
+<div class="list"><div class="row"><b style="font-size:14px">Inbox</b><span class="sp"></span><span class="q">?</span></div>
+<div class="gh">Waiting for you (3)</div>
+<div class="it"><b>Colleague A</b><p>Can you look at the release review before noon?</p></div>
+<div class="it"><b>DEMO-12</b><p>Assigned to you, due tomorrow</p></div>
+<div class="it"><b>Colleague B</b><p>Which version do we send to the client?</p></div>
+<div class="gh">Today</div>
+<div class="it"><b>Morning brief</b><p>3 things for today</p></div>
+<div class="gh">Folded by your rules · 11</div></div>
+<div class="pane" style="padding:0;display:flex;flex-direction:column">
+<div class="bar"><b>Tune Inbox</b><span class="b3">Current chat ⌄</span><span class="sp"></span><span class="b3">New</span><span class="b3">✕</span></div>
+<div class="row" style="padding:10px 16px;border-bottom:1px solid #303033"><b>What matters to you</b><span class="g">2 on top, 1 folded</span><span class="b2">Edit</span></div>
+<div style="flex:1;padding:16px;display:flex;flex-direction:column;gap:10px"><div class="bub me">Put the morning brief below what waits for me</div><div class="bub">It is there already: what waits for you is always first.</div></div>
+<div class="inp" style="margin:0 16px 16px">Tell me what to change in the Inbox…</div>
+</div></div></div></div></div></section>
+
+<section class="shot"><h2>11. The “Inbox” section in Learned Rules</h2>
+<p class="desc">Today's pane, opened from the same place, with one new section first. Mutes and Boosts keep their look and their effect. The trash button removes a rule at once.</p>
+<div class="scroll"><div class="win short"><div class="side" data-on="Inbox"></div><div class="main"><div class="split">
+<div class="list"><div class="row"><b style="font-size:14px">Inbox</b><span class="sp"></span><span class="q">?</span></div>
+<div class="gh">Waiting for you (3)</div>
+<div class="it"><b>Colleague A</b><p>Can you look at the release review before noon?</p></div>
+<div class="it"><b>DEMO-12</b><p>Assigned to you, due tomorrow</p></div>
+<div class="it"><b>Colleague B</b><p>Which version do we send to the client?</p></div>
+<div class="gh">Today</div>
+<div class="it"><b>Morning brief</b><p>3 things for today</p></div>
+<div class="gh">Folded by your rules · 11</div></div>
+<div class="pane" style="padding:14px 18px"><div class="row"><b>Learned Rules</b><span class="sp"></span><span class="b3">✕</span></div>
+<div class="row"><span class="sp"></span><span class="b3">＋</span></div>
+<div class="gh">Inbox (3)</div>
+<div class="row"><b>On top</b><span class="g">Messages to you from Colleague A and Colleague B</span><span class="b3">🗑</span></div>
+<div class="row"><b>On top</b><span class="g">Tickets assigned to you</span><span class="b3">🗑</span></div>
+<div class="row"><b>Folded</b><span class="g">Thread replies and reactions in #release</span><span class="b3">🗑</span></div>
+<div class="gh">Mutes (1)</div>
+<div class="row"><span class="g" style="font-family:ui-monospace,monospace;color:#ececec">channel:random</span><span style="color:#ff7b72">-0.8</span><span class="mut">user</span><span class="b3">🗑</span></div>
+<div class="gh">Boosts (1)</div>
+<div class="row"><span class="g" style="font-family:ui-monospace,monospace;color:#ececec">sender:colleague-a</span><span style="color:#7ee787">+0.6</span><span class="mut">user</span><span class="b3">🗑</span></div>
+</div></div></div></div></div></section>
+
+<section class="shot"><h2>12. Removed modules in Settings → Features</h2>
+<p class="desc">A new section under today's Features list, shown only when something is removed. Bring Back returns the module to Home and the sidebar, still off: Try turns it on.</p>
+<div class="card" style="width:680px;max-width:100%"><div class="gh" style="padding-top:0">Features</div>
+<div class="frow"><div>Slack Digests<div class="mut">Summaries of channels you follow</div></div><span class="tag">Medium</span><span class="sw on"></span></div>
+<div class="frow"><div>Memory<div class="mut">What Watchtower remembers about your work</div></div><span class="tag">High</span><span class="sw"></span></div>
+<div class="gh">Removed modules</div>
+<div class="frow"><div>Watchman<div class="mut">Answers for you in workbench sessions you hand to it</div></div><span class="b2">Bring Back</span></div>
+<div class="frow"><div>Idea finder<div class="mut">Collects ideas and decisions from your conversations</div></div><span class="b2">Bring Back</span></div>
+</div></section>
 </div>
 <script>
 document.querySelectorAll('.side').forEach(function(s){

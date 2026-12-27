@@ -1,8 +1,8 @@
 # Quiet start — design
 
-**Mockups:** [index.html](index.html) (eight screens, numbered as below)
+**Mockups:** [index.html](index.html) (twelve screens, numbered as below)
 **Umbrella branch:** `feature/quiet-start`
-**Status:** approved by the owner (ask #3265). No product code before the spec and the plan are approved.
+**Status:** approved by the owner (ask #3265). Screens 9–12 were added with the spec and are approved together with it. No product code before the spec and the plan are approved.
 
 ## Why
 
@@ -102,6 +102,15 @@ The first launch of the new version deletes everything in the Inbox once and sho
 - **Failure.** The deletion runs in one transaction, once per database, and is recorded. If it fails, the old Inbox stays as it was and the next launch tries again. A new install has nothing to delete and does not see the line.
 
 The iPhone keeps showing approvals and what waits for the owner, with a line "Set up the Inbox on your Mac" until that is done. Notifications work as before on both devices.
+
+### 9–12. Screens added with the spec
+
+The spec review found four places that were described but not drawn. They add no new behaviour.
+
+- **9.** The setup call failed: the reason, Try Again, Save My Guesses.
+- **10.** "What matters to you" as one row in Tune.
+- **11.** The "Inbox" section in Learned Rules.
+- **12.** Removed modules in Settings → Features, with Bring Back.
 
 ## Approaches
 
