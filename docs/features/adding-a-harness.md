@@ -156,17 +156,28 @@ change beyond its capability row.
    may call `permission-evaluate`, whose silence means "ask the owner"; and
    Watchman takes a session only after a `session-state` hook of its plugin
    came in since the launch (`db.SilentHookPlugin`). That heartbeat counts
-   only with `harness.Event.ToolGuard`, the plugin's word that its hook
-   before a tool is registered; the state is recorded without it too. The
-   heartbeat is written once per run. Its `Normalize` maps only the tools a
+   only with `harness.Event.ToolGuard`, the plugin's word that the
+   hooks its guard needs are registered, and only in a run its session host
+   watches (`sessionhost.RunWatched`; a host without `plugin_watch` sets no
+   `WATCHTOWER_RUN_WATCHED`); the state, and the folder the hello names, are recorded without either. The
+   heartbeat is `terminal_sessions.hook_plugin_at` (migration 00271), written
+   once per run by the first state or stop hook that carries it, so a lost
+   hello costs nothing; a working folder heard (`agent_cwd_at`) is no
+   heartbeat. Its `Normalize` maps only the tools a
    capture shows; an unknown one sets `harness.Event.UnreadTool`, which an
    armed session is denied. `Caps.Unguarded` stands beside `HookPlugin` until
    the tools an agent needs are mapped, and its refusal comes first, since a
-   restart would not help. OpenCode is there today: only its `shell` tool is
-   mapped (#3542). The state writes of such an agent order by time: the
+   restart would not help. No shipped harness sets it now (OpenCode did until
+   #3542); the refusals are tested with a made-up kind,
+   `opencodetest.Unguarded` or, in Swift, `.bundled(unguarded:)`. `Event.UnreadHint`
+   may tell the agent another way to do an unread call; `Event.Files` lists
+   the files of a call that changes several, each judged on its own, a deleted
+   one also as an `rm`. A module that rebuilds `ToolInput` keeps the original in
+   `Event.RawInput`, and one whose MCP names do not show where the server's ends
+   sets `Event.FlatTool`. The state writes of such an agent order by time: the
    run marks itself before its agent starts (`workbench run-started` in
    `harness.LaunchExportsEnv`, `db.StartHookPluginRun`, which clears the
-   state and refuses a row that is gone, being deleted or on another
+   state and the heartbeat and refuses a row that is gone, being deleted or on another
    conversation than `--session`; `--db` is the launcher's database, since
    the run's environment does not name its config) and the launcher writes
    only for a start that never ran; a plugin's hook stamped before
@@ -233,6 +244,58 @@ change beyond its capability row.
    `TestOpenCodeRelaunchStoresTheFirstState`,
    `TestOpenCodeLaunchErrorAndHooksOrderByTime`; among the hooks
    `TestOpenCodeLateStateHookLoses`).
+   **The session host watches such a run** (`internal/sessionhost/pluginwatch.go`,
+   host feature `plugin_watch`; both launchers send the row and its database
+   with the launch, and refuse a host without the feature, code
+   `host_outdated`, before anything runs). Every 2 s it reads
+   `db.PluginRunOf`. A session covered by an arming whose plugin has not marked
+   itself 20 s after the run's start is stopped, and so is one whose guard is
+   lost (the watch's clocks count from the first look that sees this run's own
+   `run-started`, told by being another start than the one the host read before
+   the launch, so neither a setup command nor a clock set back matters):
+   first the program, then the reason on the row (`agent_watch_issue =
+   missing`) and an item in the journal. A mark counts only when this run
+   marked itself (`PluginRun.MarkedIn`): until `run-started` ran, the row
+   shows the run before. A session no arming covers is never stopped
+   (WATCHMAN-04). A module whose plugin can report a lost guard implements
+   `harness.GuardLossReporter`: the plugin writes a file in the session's
+   folder, since a hook that fails cannot carry its own failure.
+   **Its first prompt is held** when the session is covered: it is no launch
+   argument but `terminal_sessions.held_prompt`, stored before the launch
+   (`launch-args` answers `hold_prompt: true`). The host types it once this
+   run's plugin has marked itself and the screen is ready (alternate screen,
+   no dialog), and re-reads the row right before the paste and right before the
+   Return: a plugin that lost its events and a reported permission dialog
+   each stop both. For 10 s after any other Return,
+   the owner's or Watchtower's, it pastes nothing, since the report of their words drops the
+   prompt. Only the plugin's
+   report of a prompt clears it, so a restart in between sends it again. One
+   that could not be sent (60 s after the run's start untyped, 10 s after its Return)
+   goes to the owner as a journal item with the whole text. Other lines wait
+   until it is settled, 10 s after the Return at most, and never enter a session
+   whose row was not read yet or was last seen covered and unmarked; last seen
+   marked or not covered, they wait 60 s when the database stops answering. A launch refused because
+   the session already runs takes its text back (`db.TakeBackHeldPrompt`), and
+   the owner's lines in a first message go where the message goes. After **Take back** a silent session gets it without
+   the plugin, 20 s after the run's start. The Desktop's launch follows the
+   same rules: `HeldPromptLaunch` decides, and `HeldPromptQueries` writes the
+   column for a launch, its take-back and the undo of Start fresh. Start fresh
+   clears it with the rest of the old conversation
+   (`TerminalSessionQueries.conversationResetColumns`), and a delete drops the
+   row, both after `HeldPromptQueries.reopenLines`. A Start fresh whose
+   launch started nothing is undone in one place
+   (`WorkbenchesViewModel.undoUnstartedFresh`), unless a newer launch owns the
+   row. Before it stores, the Desktop looks as Go does: the run mark, then the
+   host's list; a row that runs is attached instead, and a list that fails
+   refuses the launch. A blank prompt is none.
+   `internal/db/testdata/held_prompt_cases.json` pins the queries to Go. The
+   tooltip and the wire show such a session's stored `missing` as `silent`
+   (`db.WatchIssueCode`, `SessionAgentStateRow.watchIssueCode`).
+   Tests: `TestPluginWatch_*`, `TestDeliver_WaitsForHeldPrompt`,
+   `TestLaunch_CoveredPromptWaits`, `TestLaunch_HeldPromptAfterRestart`,
+   `TestLaunchArgs_HoldPrompt`, `TestStart_HostWithoutPluginWatch`,
+   `TestLaunch_HeldPromptAndOwnerLines`, `TestHeldPrompt_SharedCases`, Swift
+   `HeldPromptQueriesTests`, `SessionAgentTests`, `SessionHostHeldPromptTests`.
    **A plugin that loses its events** says so. Nothing can then tell an idle
    agent from one at a permission dialog, where a Return confirms. OpenCode's
    plugin gives up after five subscriptions in a row (about 4 s) and sends
@@ -426,8 +489,8 @@ spec review and its Discuss threads need a provider that reads a folder.
 |---|---|---|
 | `tools` | Claude | the CLI's own Read, Grep, Glob, LS, cwd = the folder |
 | `shell_sandbox` | Codex | its shell under a read-only sandbox |
-| `folder_tools` | GitHub Copilot, Antigravity | Watchtower's own `folder_list`, `folder_search`, `folder_read`; the CLI's file and shell tools closed |
-| `none` | Ollama, OpenCode | reads no folder; OpenCode's client has the folder turn, switched off until its live turns have run (#3712) |
+| `folder_tools` | OpenCode, Antigravity, GitHub Copilot | Watchtower's own `folder_list`, `folder_search`, `folder_read`; the CLI's file and shell tools closed |
+| `none` | Ollama | reads no folder |
 
 A new CLI harness takes `folder_tools`, so that what may be read is decided by
 our code and not by that CLI's rules (LLMTRANSPORT-02).
@@ -503,7 +566,7 @@ name (`checkMCPFolderFlags`, `cmd/mcp_folder.go`); the global flags (`--config`,
 tools and no Quick Connections (`ChatSurfaceSpec.turnToolMode` on the Desktop,
 `folderDropsChatTools` in `cmd/generator.go` for a routed turn). "Not clear?",
 the Branch reviewer and the spec review's Discuss lose their proposals this way
-on Copilot and Antigravity, as on Codex; the read-only Watchtower tools stay.
+on OpenCode, Antigravity and Copilot, as on Codex; the read-only Watchtower tools stay.
 
 **What the tools show** (`internal/foldertools` over `codewalk.StrictFiles`):
 text files of at most 5 MB. In a repository the names are git's: tracked, or

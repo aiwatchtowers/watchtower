@@ -194,7 +194,7 @@ package enum AgentFixtures {
             llm: true,
             launchViaCLI: true,
             assistantConnectors: false,
-            unguarded: true,
+            unguarded: false,
             preparesSession: true,
             hookPlugin: true,
             sessionCaps: ["analytics": true, "analytics_context": false, "app_session_id": true, "background_tasks": false, "claude_session_files": false, "compressed_transcript": false, "elicitation": false, "idle_signal": false, "launch_hooks": true, "midturn_input": true, "permission_wait": false, "phone_input": true, "registry_probe": false, "start_prompts": false, "subagent_feed": true, "wake": false],

@@ -821,6 +821,7 @@ enum DesignShotCatalog {
             + InboxListShotFixtures.shots // The Inbox list and card pane (#2427).
             + AutoCleanupShotFixtures.shots
             + ClosedAsksShotFixtures.shots
+            + SplitDrawerShotFixtures.shots // An ask in the other pane's place (#1435).
             + SpecReviewFailedCommentsShotFixtures.shots // Comments whose write failed (#3642).
             + ReviewQuestionsShotFixtures.shots // Send answer on a review with questions (#1260, spec 2026-12-11 §5.1).
             + TuningSessionShotFixtures.shots // The tuning session panel beside the Analytics pane (#2425).
@@ -875,6 +876,7 @@ enum DesignShotCatalog {
             + NotificationsShotFixtures.shots // The Notifications rail item (notifications plan Task 11).
             + HarnessSettingsShotFixtures.shots // GitHub Copilot in the agent lists, against docs/design/mockups/harness-copilot.
             + TargetMoveSheetShotFixtures.shots // The Targets tab's Move to… sheet (spec 2026-12-20).
+            + MeetingsShotFixtures.shots // The Meetings tab and its search in recordings (spec 2026-12-25).
     }
 }
 
@@ -926,6 +928,7 @@ enum DesignShotFixtures {
         ProjectPageShotFixtures.cleanUp()
         ReportProblemShotFixtures.cleanUp()
         ClosedAsksShotFixtures.cleanUp()
+        SplitDrawerShotFixtures.cleanUp()
         EditedArtifactShotFixtures.cleanUp()
         ChatArtifactsShotFixtures.cleanUp()
         ChatHelperShotFixtures.cleanUp()
@@ -946,6 +949,7 @@ enum DesignShotFixtures {
         SessionDecisionsBuiltShotFixtures.cleanUp()
         RoutingPillShotFixtures.cleanUp()
         NotificationsShotFixtures.cleanUp()
+        MeetingsShotFixtures.cleanUp()
         if let newTaskPoolPath { TestDatabase.cleanup(path: newTaskPoolPath) }
         newTaskPoolPath = nil
         UserDefaults().removePersistentDomain(forName: defaultsSuite)

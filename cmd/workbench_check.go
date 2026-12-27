@@ -518,12 +518,20 @@ func runCodexStopHook(ctx context.Context, h harness.Harness, stdin io.Reader, s
 		}
 	}()
 	at := hookNow()
+	reported := true
 	row, in, ok := readLaunchHookLook(h, stdin, stderr, "board drift check skipped", stopHookStdinWait,
-		sessionStateStdinLimit, openHookDB, nil, keepHookToolChange(h, stderr, at))
+		sessionStateStdinLimit, openHookDB, lookForPluginMark(h, &reported), keepHookToolChange(h, stderr, at))
 	if !ok {
 		return false
 	}
 	recordToolChange(stderr, row, in, at)
+	if !reported {
+		// Before the checks, which may block the stop and return. It is no part
+		// of ended: the next hook of the run tries again.
+		if err := recordHookPluginHeartbeat(row, in, at); err != nil {
+			fmt.Fprintf(stderr, "watchtower: plugin heartbeat not recorded: %s\n", hookErrorText(err))
+		}
+	}
 	noteForeignCodexSession(stderr, row, in.SessionID, "Stop state")
 	if !h.Caps().HookPlugin && in.Event != "Stop" {
 		// The agent's one Stop event can also mean a failure, or a turn that
@@ -622,7 +630,7 @@ func recordCodexStopState(database *db.DB, row db.TerminalSession, in hookEvent,
 	if err != nil {
 		return err
 	}
-	turn := hookTurn{stop: true, cwd: launchHookCwd(row, in, "Stop", "")}
+	turn := hookTurn{stop: true, cwd: hookCwd("Stop", "", in.Cwd)}
 	if n := codexBackgroundCount(turns); n > 0 {
 		turn.background = sql.NullInt64{Int64: n, Valid: true}
 	}

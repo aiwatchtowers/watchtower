@@ -30,7 +30,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
     func testOnlyAnAgentWatchmanTakesIsOffered() throws {
         let phone = Phone()
         phone.model.receive(record: Phone.record(revision: 3))
-        for (agent, offered) in [("claude_code", true), ("codex_cli", true), ("opencode", false), ("copilot", true), ("newer", false), ("", false)] {
+        for (agent, offered) in [("claude_code", true), ("codex_cli", true), ("opencode", true), ("copilot", true), ("newer", false), ("", false)] {
             phone.model.receive(agent: .init(rawValue: agent))
             XCTAssertEqual(phone.model.canHandOver, offered, agent)
             phone.model.openHandOver(targetText: "Export")
@@ -1494,11 +1494,11 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         let phone = Phone()
         phone.model.receive(record: Phone.record(revision: 3, reachedAt: Date(timeIntervalSince1970: 1_764_999_000)))
         XCTAssertEqual(phone.model.reachedActions, [.finish, .newGoal])
-        for agent in ["opencode", "newer"] {
-            phone.model.receive(agent: .init(rawValue: agent))
-            XCTAssertNotNil(phone.model.reachedGoal)
-            XCTAssertEqual(phone.model.reachedActions, [.finish], agent)
-        }
+        phone.model.receive(agent: .init(rawValue: "newer"))
+        XCTAssertNotNil(phone.model.reachedGoal)
+        XCTAssertEqual(phone.model.reachedActions, [.finish], "an agent Watchman does not take")
+        phone.model.receive(agent: .init(rawValue: "opencode"))
+        XCTAssertEqual(phone.model.reachedActions, [.finish, .newGoal])
         phone.model.receive(agent: nil)
         XCTAssertEqual(phone.model.reachedActions, [.finish], "its terminal_session record is not here yet")
         phone.model.receive(agent: .codexCLI)

@@ -66,7 +66,8 @@ const MaxSettle = CheckTimeout
 
 // HeldPromptHasText is the one hold the host decides: under
 // HoldIfPromptText the prompt held the owner's draft, a line in its pause or
-// a line left typed.
+// a line left typed. Every line gets it, HoldIfPromptText or not, while the
+// row's first prompt has yet to go in (pluginwatch.go).
 const HeldPromptHasText = "prompt_has_text"
 
 // HeldDialog is the hold reason when, under HoldIfPromptText, a permission dialog was up when the
@@ -246,6 +247,10 @@ func (s *Server) runDelivery(c *conn, req DeliverReq, replies <-chan DeliverChec
 	if sess == nil || sess.launch != req.Launch {
 		return DeliveredMsg{Outcome: OutcomeNoSession}
 	}
+	if sess.heldPromptFirst() {
+		// The reason every caller knows and tries again after.
+		return heldFor(HeldPromptHasText)
+	}
 	text := PasteText(req.Text, req.KeepLineBreaks, req.KeepFormat)
 	// A run its hooks have not reported goes no other way than the paste.
 	triedNative := false
@@ -300,7 +305,7 @@ func (s *Server) pasteLine(c *conn, sess *session, req DeliverReq, payload []byt
 		}
 		return DeliveredMsg{Outcome: OutcomeNoSession}
 	}
-	sess.event(EventPasted, false)
+	sess.event(EventPasted)
 	if !pause {
 		sess.leftTyped(req.ID, besideText, pasteEndsInBackslash(payload))
 		reason := TypedNoSubmit
@@ -384,7 +389,7 @@ func (s *Server) afterPause(sess *session, req DeliverReq, reply DeliverCheckRep
 		reason = TypedOwnerReturnDialog
 	case ownerReturned:
 		sess.mu.Unlock()
-		sess.event(EventSubmitted, false)
+		sess.event(EventSubmitted)
 		return DeliveredMsg{Outcome: OutcomeSubmitted}
 	case reply.ToolOpen && !draft && !dialog:
 		reason = TypedToolOpen
@@ -407,7 +412,7 @@ func (s *Server) afterPause(sess *session, req DeliverReq, reply DeliverCheckRep
 	if err := s.writeSubmit(sess); err != nil {
 		return DeliveredMsg{Outcome: OutcomeNoSession, Reason: ReturnLost}
 	}
-	sess.event(EventSubmitted, false)
+	sess.event(EventSubmitted)
 	return DeliveredMsg{Outcome: OutcomeSubmitted}
 }
 
@@ -436,8 +441,8 @@ func (s *session) endPauseLocked() {
 }
 
 // event sends a DeliveryEvent to the session's attached client, if any.
-func (s *session) event(kind string, besideText bool) {
-	s.sendEvent(DeliveryEventMsg{Kind: kind, BesideText: besideText})
+func (s *session) event(kind string) {
+	s.sendEvent(DeliveryEventMsg{Kind: kind})
 }
 
 // leftTyped sends the EventLeftTyped of delivery id, whose line ends in `\`

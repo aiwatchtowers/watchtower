@@ -1505,6 +1505,38 @@ BEGIN
     WHERE NEW.transcript_text != '';
 END;
 
+-- Unstemmed words of the same transcripts, for the Meetings tab's search of
+-- half-typed words (migration 00269). Contentless: rowid =
+-- meeting_transcripts.id, no text can be read back; "ё" is indexed as "е".
+-- M* keeps combining marks (Hindi, pointed Hebrew) inside a word.
+-- owner-only: includes private recordings; no Go reader (MEETPRIV-02)
+CREATE VIRTUAL TABLE IF NOT EXISTS transcripts_prefix_fts USING fts5(
+    text, content='', contentless_delete=1, detail=none,
+    tokenize="unicode61 remove_diacritics 2 categories 'L* N* Co M*'"
+);
+
+CREATE TRIGGER IF NOT EXISTS meeting_transcripts_prefix_ai AFTER INSERT ON meeting_transcripts
+WHEN NEW.transcript_text != ''
+BEGIN
+    DELETE FROM transcripts_prefix_fts WHERE rowid = NEW.id;
+    INSERT INTO transcripts_prefix_fts(rowid, text)
+    VALUES (NEW.id, replace(replace(NEW.transcript_text, 'ё', 'е'), 'Ё', 'Е'));
+END;
+
+CREATE TRIGGER IF NOT EXISTS meeting_transcripts_prefix_ad AFTER DELETE ON meeting_transcripts
+BEGIN
+    DELETE FROM transcripts_prefix_fts WHERE rowid = OLD.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS meeting_transcripts_prefix_au AFTER UPDATE OF transcript_text ON meeting_transcripts
+WHEN OLD.transcript_text != NEW.transcript_text
+BEGIN
+    DELETE FROM transcripts_prefix_fts WHERE rowid = OLD.id;
+    INSERT INTO transcripts_prefix_fts(rowid, text)
+    SELECT NEW.id, replace(replace(NEW.transcript_text, 'ё', 'е'), 'Ё', 'Е')
+    WHERE NEW.transcript_text != '';
+END;
+
 -- Voice registry (migration 00080, spec
 -- docs/superpowers/specs/2026-09-28-voice-registry-design.md): voice_prints
 -- is one row per known person, learned from manual speaker renames in the
@@ -2927,7 +2959,7 @@ CREATE TABLE IF NOT EXISTS terminal_sessions (
     agent_background_shells INTEGER CHECK (agent_background_shells IS NULL OR agent_background_shells >= 0), -- in-flight background shells (run_in_background Bash) at the last Stop of this run, lowered by a SubagentStop's snapshot; set and NULLed with agent_background; NULL = none / unknown
     chat_question     TEXT, -- a question the Stop ask guard let through and recorded for escalation: strict, a short one while the owner was present; soft, any chat question or full request, present or away: JSON {"question": "...", "options": [{"label","recommended"}], "level": "full"} (level only for a full request soft recorded with the message's own text); NULL = none (written by Go; the Desktop's Start fresh clears it)
     chat_question_at  TEXT, -- the guard's Stop time, agent_state_at format; NULL with chat_question
-    agent_turns       TEXT, -- JSON {"since": run mark, "turns": {"<agent_id>": {"start": stamp, "stop": stamp}}}: the last SubagentStart/SubagentStop per subagent or teammate of this run, open while start > stop; a stamp before since writes nothing; NULL = none (written by Go; the Desktop's Start fresh clears it)
+    agent_turns       TEXT, -- JSON {"since": run mark, "turns": {"<agent_id>": {"start": stamp, "stop": stamp}}, "held_typed": the first prompt the session host typed}: the last SubagentStart/SubagentStop per subagent or teammate of this run, open while start > stop; a stamp before since writes nothing; NULL = none (written by Go; the Desktop's Start fresh clears it)
     agent_transcript_path TEXT, -- the transcript path the agent's SessionStart hook reported (00109); NULL = none (written by Go; the Desktop's Start fresh clears it)
     agent_cwd         TEXT, -- the main agent's working directory as the last main-thread hook reported it (absolute; Go only); NULL = unknown
     agent_cwd_at      TEXT, -- that report's event time, agent_state_at format; NULL with agent_cwd
@@ -2944,8 +2976,10 @@ CREATE TABLE IF NOT EXISTS terminal_sessions (
     workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, -- the workbench folder the session was started for (its cwd is that folder or a worktree of it); NULL = a standalone terminal, or a row the Desktop wrote without the CLI (read as the home folder) (00209)
     parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL, -- the session that started this one as a sub-session; NULL = none (00209)
     launch_gen        INTEGER NOT NULL DEFAULT 0, -- bumped by every launch of the row, in the statement or transaction that reads the conversation id it launches (Desktop open, Start fresh, Go reopen); Start fresh's undo writes only while it still holds the value Start fresh got (00237)
-    agent_open_tools  TEXT, -- JSON {"<conversation id>": {"<step>": open time}}, times in agent_state_at format: the agent's tool calls now open, each perhaps with a permission dialog no hook reports (00269); a call opened before the running process started is not open; NULL = none (Go only: the hooks and the session host)
+    agent_open_tools  TEXT, -- JSON {"<conversation id>": {"<step>": open time}}, times in agent_state_at format: the agent's tool calls now open, each perhaps with a permission dialog no hook reports (00274); a call opened before the running process started is not open; NULL = none (Go only: the hooks and the session host)
     claude_session_id TEXT GENERATED ALWAYS AS (agent_session_id) VIRTUAL, -- read-only alias of agent_session_id for binaries built before 00262 (an adopted session host's watch); never read or written by current code (00262)
+    hook_plugin_at    TEXT, -- when the plugin that runs this agent's hooks first reported in the current run with its pre-tool guard, agent_state_at format; NULL = not in this run; the Desktop only clears it at Start fresh and puts it back when that is undone (00271)
+    held_prompt       TEXT, -- the first prompt a held start waits with; NULL = none (00271)
     CHECK (title != '' AND folder_path != '')
 );
 CREATE INDEX IF NOT EXISTS idx_terminal_sessions_project ON terminal_sessions(project_id, last_active_at);
@@ -4291,7 +4325,7 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     attempts      INTEGER NOT NULL DEFAULT 0,
     lease_until   TEXT,
     not_before    TEXT,
-    question      TEXT NOT NULL DEFAULT '',  -- redacted, at most 2048 runes
+    question      TEXT NOT NULL DEFAULT '',  -- redacted, at most 2048 runes; a first prompt that was not sent is whole and as written
     choice        TEXT NOT NULL DEFAULT '',
     rationale     TEXT NOT NULL DEFAULT '',
     precedent_ids TEXT NOT NULL DEFAULT '[]',  -- JSON array of watchman_precedents ids
@@ -5005,3 +5039,12 @@ CREATE TABLE IF NOT EXISTS notification_events (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_notification_events_created ON notification_events(created_at, key);
+
+-- account_secrets: the sign-ins of the connected accounts, sealed (internal/db/secrets.go): not readable with SQL. kind = secretstore.Kind, account_id = that connector's account row. Never journalled.
+CREATE TABLE IF NOT EXISTS account_secrets (
+    kind       TEXT    NOT NULL,
+    account_id INTEGER NOT NULL,
+    sealed     BLOB    NOT NULL,
+    updated_at TEXT    NOT NULL,  -- UTC, milliseconds
+    PRIMARY KEY (kind, account_id)
+);

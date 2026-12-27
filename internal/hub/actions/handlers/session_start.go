@@ -243,6 +243,8 @@ func startFailed(err error) actions.Outcome {
 	switch {
 	case errors.As(err, &refusal) && refusal.Code == workbenchfolders.CodeAgentUnguarded:
 		return failed(reasonNotSupported, refusal.Detail)
+	case errors.As(err, &refusal) && refusal.Code == workbenchfolders.CodeHostOutdated:
+		return failed(reasonConflict, refusal.Detail)
 	case errors.As(err, &pending):
 		return failed(reasonNotSupported, pending.Error())
 	case errors.Is(err, harness.ErrUnknown):

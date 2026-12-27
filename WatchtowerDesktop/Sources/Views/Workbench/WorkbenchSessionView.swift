@@ -12,6 +12,7 @@ struct WorkbenchSessionView: View {
     let projectID: Int64
     let sessionID: Int64
     @Environment(AppState.self) private var appState
+    @Environment(\.askDrawerRoom) private var drawerRoom
 
     var body: some View {
         if let vm = appState.workbenchesViewModel {
@@ -21,7 +22,8 @@ struct WorkbenchSessionView: View {
             let waiting = vm.asks.stack(projectID: projectID).asks.filter { $0.sessionID == sessionID }
             let notices = vm.asks.quickNotices(projectID: projectID).filter { $0.ask.sessionID == sessionID }
             let closedList = vm.asks.drawerClosedList(projectID: projectID).flatMap { $0.sessionID == sessionID ? $0 : nil }
-            OwnerAskDrawerHost(vm: vm, ask: drawerAsk, closedList: closedList, browser: vm.browserPanel(sessionID, projectID: projectID)) {
+            OwnerAskDrawerHost(vm: vm, ask: drawerAsk, closedList: closedList, browser: vm.browserPanel(sessionID, projectID: projectID),
+                               standsAside: vm.drawsDrawerInSplit(projectID: projectID)) {
                 VStack(spacing: 0) {
                     if drawerAsk == nil, closedList == nil, !waiting.isEmpty || !notices.isEmpty {
                         OwnerAskBanner(asks: waiting, notices: notices, vm: vm)
@@ -32,8 +34,8 @@ struct WorkbenchSessionView: View {
             }
             // Where a new ask may open by itself (board #364). Keyed by the
             // session too: SwiftUI may reuse this view for another session.
-            .onGeometryChange(for: PaneRoom.self, of: { [sessionID] in
-                PaneRoom(sessionID: sessionID, fits: OwnerAskDrawerLayout.fitsBeside(total: $0.size.width))
+            .onGeometryChange(for: PaneRoom.self, of: { [sessionID, drawerRoom] in
+                PaneRoom(sessionID: sessionID, fits: drawerRoom.fits(paneWidth: $0.size.width))
             }, action: { room in
                 vm.sessionPaneMeasured(room.sessionID, projectID: projectID, fits: room.fits)
             })

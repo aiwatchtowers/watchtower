@@ -1,0 +1,1 @@
+{"ok":false,"error":"key_file_exposed","message":"Watchtower won't use its key file (dbkey.dev), because other users of this computer can read or replace it. Run chmod 600 on the file in the workspace folder, then try again. If that does not help, the disk keeps no file permissions: move the workspace folder to one that does."}

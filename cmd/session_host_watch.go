@@ -25,20 +25,40 @@ const codexWatchBusy = 2 * time.Second
 // carries no path (FILES-01): the open's own, which names the file, is a
 // fingerprint.
 func openCodexWatchStore(dbPath string) (sessionhost.CodexWatchStore, error) {
+	d, err := openWatchDB(dbPath, "agent_watch_issue", "agent_watch_issue_at")
+	if err != nil {
+		return nil, err
+	}
+	return &sessionhost.DBWatchStore{DB: d, Record: recordCodexPull}, nil
+}
+
+// openPluginWatchStore opens the database a launch names for its plugin watch
+// (sessionhost/pluginwatch.go), under openCodexWatchStore's rules.
+func openPluginWatchStore(dbPath string) (sessionhost.PluginWatchStore, error) {
+	d, err := openWatchDB(dbPath, "hook_plugin_at", "held_prompt")
+	if err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+// openWatchDB opens dbPath for a watch that needs these columns of
+// terminal_sessions.
+func openWatchDB(dbPath string, columns ...string) (*db.DB, error) {
 	d, err := db.OpenExistingRW(dbPath, codexWatchBusy)
 	if err != nil {
 		return nil, logredact.Errorf("opening the database: %s", logredact.Text(err.Error()))
 	}
-	ok, err := d.HasColumns("terminal_sessions", "agent_watch_issue", "agent_watch_issue_at")
+	ok, err := d.HasColumns("terminal_sessions", columns...)
 	if err != nil {
 		_ = d.Close()
 		return nil, logredact.Errorf("reading the watch columns: %s", logredact.Text(err.Error()))
 	}
 	if !ok {
 		_ = d.Close()
-		return nil, errors.New("the database has no watch columns yet (migration 00175)")
+		return nil, errors.New("the database has no watch columns yet")
 	}
-	return &sessionhost.DBWatchStore{DB: d, Record: recordCodexPull}, nil
+	return d, nil
 }
 
 // recordCodexPull writes a turn the rollout pull read, through the pull

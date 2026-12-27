@@ -78,6 +78,9 @@ struct OwnerAskDrawerHost<Workspace: View>: View {
     /// The agent browser of the session here (#3215): while its panel is open the
     /// drawer has the tabs Browser | Asks.
     var browser: BrowserPanelModel?
+    /// The split draws the drawer over its other pane (`WorkspaceAreaView`):
+    /// here is only the content, in the same place of the tree.
+    var standsAside = false
     @ViewBuilder let workspace: () -> Workspace
     @State private var liveWidth: Double?
 
@@ -86,12 +89,14 @@ struct OwnerAskDrawerHost<Workspace: View>: View {
         ask: OwnerAsk?,
         closedList: OwnerAsksViewModel.ClosedListKey? = nil,
         browser: BrowserPanelModel? = nil,
+        standsAside: Bool = false,
         @ViewBuilder workspace: @escaping () -> Workspace
     ) {
         self.vm = vm
         self.ask = ask
         self.closedList = closedList
         self.browser = browser
+        self.standsAside = standsAside
         self.workspace = workspace
     }
     @Environment(\.askDrawerCovers) private var outerCovers
@@ -101,10 +106,11 @@ struct OwnerAskDrawerHost<Workspace: View>: View {
 
     var body: some View {
         let asks = vm.asks
+        let hasDrawer = !standsAside && (hasAsk || openBrowser != nil)
         GeometryReader { geometry in
             let frames = OwnerAskDrawerLayout.frames(
                 total: geometry.size.width, drawerWidth: CGFloat(liveWidth ?? asks.drawerWidth),
-                hasDrawer: hasAsk || openBrowser != nil, expanded: OwnerAskDrawerExpansion(asks: asks, browser: browser, hasAsk: hasAsk).isExpanded
+                hasDrawer: hasDrawer, expanded: OwnerAskDrawerExpansion(asks: asks, browser: browser, hasAsk: hasAsk).isExpanded
             )
             let expanded = frames.covers
             ZStack(alignment: .topLeading) {
@@ -118,14 +124,10 @@ struct OwnerAskDrawerHost<Workspace: View>: View {
                     .allowsHitTesting(!expanded)
                     .accessibilityHidden(expanded)
                     .environment(\.askDrawerCovers, OwnerAskDrawerLayout.contentCovered(outer: outerCovers, by: frames))
-                if hasAsk || openBrowser != nil {
+                if hasDrawer {
                     HStack(spacing: 0) {
                         if !expanded { Divider() }
-                        if let openBrowser {
-                            BrowserDrawerTabs(vm: vm, browser: openBrowser, hasAsk: hasAsk) { asksPane }
-                        } else {
-                            asksPane
-                        }
+                        OwnerAskDrawerContent(vm: vm, ask: ask, closedList: closedList, browser: openBrowser)
                     }
                     .frame(width: frames.drawer, height: geometry.size.height)
                     .overlay(alignment: .leading) {
@@ -146,6 +148,25 @@ struct OwnerAskDrawerHost<Workspace: View>: View {
         // the last one closes. An ask the owner opened himself is shown by `openAskDrawer`.
         .onChange(of: ask?.id) { _, id in browser?.asksChanged(hasAsk: id != nil || closedList != nil) }
         .onChange(of: closedList) { _, list in browser?.asksChanged(hasAsk: list != nil || ask != nil) }
+    }
+}
+
+/// What a drawer shows, beside its host or in the other pane's place: the
+/// ask, else the closed list, in the tabs Browser | Asks while the session's
+/// browser is open.
+struct OwnerAskDrawerContent: View {
+    let vm: WorkbenchesViewModel
+    let ask: OwnerAsk?
+    let closedList: OwnerAsksViewModel.ClosedListKey?
+    /// An open panel only.
+    let browser: BrowserPanelModel?
+
+    var body: some View {
+        if let browser {
+            BrowserDrawerTabs(vm: vm, browser: browser, hasAsk: ask != nil || closedList != nil) { asksPane }
+        } else {
+            asksPane
+        }
     }
 
     @ViewBuilder private var asksPane: some View {
@@ -173,6 +194,7 @@ struct OwnerAskDrawer: View {
     /// outlives the drawer; nil (a host without the app state): no threads.
     @Environment(AppState.self) private var appState: AppState?
     @Environment(\.askDrawerExpansion) private var sharedExpansion
+    @Environment(\.askDrawerInSplit) private var isInSplit
     @State private var scrollTarget: DocumentScrollTarget?
     @State private var showingDiff = false
     @State private var topHeight: CGFloat = 0
@@ -243,9 +265,9 @@ struct OwnerAskDrawer: View {
                         return keys.press(press)
                     },
                     onMouseDown: { [asks, projectID = ask.projectID] inside in asks.setDrawerKeysActive(inside, projectID: projectID) },
-                    resizeEdge: (sharedExpansion?.isExpanded ?? asks.drawerExpanded) ? 0 : PanelResizeHandle.thickness,
+                    resizeEdge: isInSplit || (sharedExpansion?.isExpanded ?? asks.drawerExpanded) ? 0 : PanelResizeHandle.thickness,
                     // Back to a closed list keeps the keyboard in the drawer (#1713).
-                    canHandBack: { [asks, projectID = ask.projectID] in asks.drawerIsEmpty(projectID: projectID) },
+                    canHandBack: { [vm, projectID = ask.projectID] in vm.drawerHandsBackKeyboard(projectID: projectID) },
                     loan: asks.keyboardLoan(projectID: ask.projectID),
                     onKey: keys.answerKey(pressAnswerKey)
                 ))
@@ -670,7 +692,26 @@ struct OwnerAskDrawer: View {
 
 extension EnvironmentValues {
     /// Set by `OwnerAskDrawerHost` on its content while the drawer covers it
-    /// (expanded, or a pane too narrow for both): a terminal in it takes no
+    /// (expanded, or a pane too narrow for both), and by `WorkspaceSplitView`
+    /// on the pane whose place the drawer has: a terminal in it takes no
     /// focus (`TerminalHostAttachment.needsFocus`).
     @Entry var askDrawerCovers = false
+    /// The drawer is in a split's slot: the split's divider resizes it.
+    @Entry var askDrawerInSplit = false
+    @Entry var askDrawerRoom = OwnerAskDrawerRoom.pane
+}
+
+/// Where a pane's drawer needs its room to open by itself.
+enum OwnerAskDrawerRoom: Hashable {
+    /// A pane alone: beside its content.
+    case pane
+    /// In a split: in the other pane's place, as `WorkspaceSplitView` measures.
+    case page(fits: Bool)
+
+    func fits(paneWidth: CGFloat) -> Bool {
+        switch self {
+        case .pane: OwnerAskDrawerLayout.fitsBeside(total: paneWidth)
+        case let .page(fits): fits
+        }
+    }
 }

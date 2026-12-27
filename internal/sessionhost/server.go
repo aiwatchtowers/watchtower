@@ -114,10 +114,17 @@ type Options struct {
 	// holdEnded runs once a held Return's wait is over, with the event kind it
 	// ended in, "" for a run that ended (tests only).
 	holdEnded func(why string)
-	// Logf receives the watch's lines; nil = the standard logger.
+	// PluginWatch opens the database of a launch whose hooks a plugin of ours
+	// runs, for its plugin watch (pluginwatch.go); nil = the host has no such
+	// watch and does not offer FeaturePluginWatch. Its error is logged, so it
+	// must carry no path (FILES-01).
+	PluginWatch func(dbPath string) (PluginWatchStore, error)
+	// Logf receives the watches' lines; nil = the standard logger.
 	Logf func(format string, args ...any)
 	// codexWatchEvery replaces CodexWatchEvery (tests only).
 	codexWatchEvery time.Duration
+	// pluginWatchEvery replaces PluginWatchEvery (tests only).
+	pluginWatchEvery time.Duration
 	// idleElapsed, when set, acts as the idle-exit timer firing whenever it
 	// is armed — a receive is "IdleExit has passed now" (tests only: the
 	// idle tests run on it with an IdleExit no test waits out).
@@ -166,6 +173,9 @@ func NewServer(opts Options) *Server {
 	}
 	if opts.lastLook <= 0 {
 		opts.lastLook = LastLook
+	}
+	if opts.pluginWatchEvery <= 0 {
+		opts.pluginWatchEvery = PluginWatchEvery
 	}
 	if opts.Logf == nil {
 		opts.Logf = log.Printf
@@ -426,7 +436,11 @@ func (s *Server) hello(c *conn) bool {
 		_ = WriteFrame(c.nc, Error, encode(ErrorMsg{Message: msg}))
 		return false
 	}
-	ok := HelloMsg{Version: ProtocolVersion, Pid: os.Getpid(), Features: []string{FeaturePromptState, FeatureRowGuard, FeatureNativeLine, FeatureRouteThread}}
+	features := []string{FeaturePromptState, FeatureRowGuard, FeatureNativeLine, FeatureRouteThread}
+	if s.opts.PluginWatch != nil {
+		features = append(features, FeaturePluginWatch)
+	}
+	ok := HelloMsg{Version: ProtocolVersion, Pid: os.Getpid(), Features: features}
 	return WriteFrame(c.nc, HelloOK, encode(ok)) == nil
 }
 
@@ -444,7 +458,9 @@ func (s *Server) launch(c *conn, bound *session, p []byte) *session {
 	// The watch's store opens before the session starts, outside s.mu, so
 	// the Launched reply already says whether the host watches the run.
 	store := s.openCodexWatch(req)
+	plugin := s.newPluginWatch(req)
 	closeStore := func() {
+		plugin.close()
 		if store != nil {
 			_ = store.Close()
 		}
@@ -466,7 +482,7 @@ func (s *Server) launch(c *conn, bound *session, p []byte) *session {
 		return nil
 	}
 	launch := s.launches[req.Row] + 1
-	sess, err := startSession(req, launch, s.opts.RingSize, s.opts.Now(), s.socket)
+	sess, err := startSession(req, launch, s.opts.RingSize, s.opts.Now(), s.socket, plugin != nil)
 	if err != nil {
 		s.mu.Unlock()
 		closeStore()
@@ -476,6 +492,9 @@ func (s *Server) launch(c *conn, bound *session, p []byte) *session {
 	sess.watched = store != nil
 	if req.Watch != nil {
 		sess.database = req.Watch.Database
+	}
+	if plugin != nil {
+		plugin.bind(sess)
 	}
 	if kind := sessionagent.CapsOf(req.Agent).NativeRoute; sess.native.token != "" && kind != "" {
 		sess.native.route = s.opts.newRoute(kind, sess.routeAddress, sess.native.runDone)
@@ -504,9 +523,12 @@ func (s *Server) launch(c *conn, bound *session, p []byte) *session {
 	s.notify()
 
 	go sess.readLoop()
+	ctx, cancel := context.WithCancel(context.Background())
+	sess.stopWatch = cancel
+	if plugin != nil {
+		go plugin.run(ctx, s.opts.pluginWatchEvery)
+	}
 	if store != nil {
-		ctx, cancel := context.WithCancel(context.Background())
-		sess.stopWatch = cancel
 		p, _ := sessionagent.PullerOf(req.Watch.Agent) // openCodexWatch checked it
 		watch := NewCodexWatch(req.Row, req.Watch.Agent, p, store, p.HomeOf(req.Env), s.opts.Logf)
 		watch.launchAt = sess.startedAt
@@ -518,12 +540,12 @@ func (s *Server) launch(c *conn, bound *session, p []byte) *session {
 			return s.launches[req.Row] == sess.launch && !sess.reaped && !sess.exited &&
 				sess.programStatus != nil && sess.programStatus.ReportedError()
 		}
-		go func() {
-			defer cancel()
-			watch.run(ctx, s.opts.codexWatchEvery, s.opts.Now)
-		}()
+		go watch.run(ctx, s.opts.codexWatchEvery, s.opts.Now)
 	}
-	go s.watch(sess)
+	go func() {
+		defer cancel() // s.watch ends the watches as soon as the run is over
+		s.watch(sess)
+	}()
 	if req.Detach {
 		return nil
 	}
@@ -692,9 +714,7 @@ func (s *Server) stop(c *conn, p []byte) {
 func (s *Server) watch(sess *session) {
 	code := sess.wait()
 	endedAt := s.opts.Now()
-	if sess.stopWatch != nil {
-		sess.stopWatch()
-	}
+	sess.stopWatch()
 	s.settleWrites(sess)
 	sess.mu.Lock()
 	sess.exited = true

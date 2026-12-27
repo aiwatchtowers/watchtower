@@ -63,10 +63,11 @@ struct WorkbenchHeaderControls: View {
     /// Clean Up, Decisions) covers the workspace no tab is on, and clicking
     /// one closes the screen and shows that view (spec 2026-10-26 §3.1).
     private var tabs: some View {
-        let layout = vm.layout(projectID: project.id)
+        // A pane under a split's drawer is not lit: its tab shows it.
+        let shown = vm.uncoveredPanes(projectID: project.id)
         let covered = vm.pageCovered(projectID: project.id)
         return HStack(spacing: Spacing.tight) {
-            tab("Session", systemImage: WorkspaceView.terminal.icon, isOn: !covered && layout.isShowingSessionView,
+            tab("Session", systemImage: WorkspaceView.terminal.icon, isOn: !covered && shown.contains { WorkspaceLayout.sessionID(ofAny: $0) != nil },
                 help: "Show the session — its terminal or Workchat, as last shown; in a split, beside the other pane") { on in
                 if covered { vm.closePageScreen(projectID: project.id) }
                 if on {
@@ -75,8 +76,8 @@ struct WorkbenchHeaderControls: View {
                     vm.hideSessionViews(projectID: project.id)
                 }
             }
-            viewTab(.board, isOn: !covered && layout.isShowing(.board))
-            fileTab(isOn: !covered && layout.isShowing(.files))
+            viewTab(.board, isOn: !covered && shown.contains(.board))
+            fileTab(isOn: !covered && shown.contains(.files))
         }
         .segmentCapsule()
     }
@@ -160,7 +161,7 @@ struct WorkbenchHeaderControls: View {
     /// while a page screen covers the workspace; a click closes it.
     private var analyticsToggle: some View {
         let covered = vm.pageCovered(projectID: project.id)
-        let isOn = !covered && vm.layout(projectID: project.id).isShowing(.analytics)
+        let isOn = !covered && vm.uncoveredPanes(projectID: project.id).contains(.analytics)
         return Button {
             if covered { vm.closePageScreen(projectID: project.id) }
             if isOn {

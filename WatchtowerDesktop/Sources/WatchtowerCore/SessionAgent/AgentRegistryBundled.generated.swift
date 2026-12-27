@@ -655,7 +655,7 @@ enum AgentRegistryBundled {
           "images": true,
           "pdfs": false,
           "web_search": false,
-          "read_folder": "none",
+          "read_folder": "folder_tools",
           "turn_cap": "counted",
           "interrupt": "in_turn",
           "warm_session": true,
@@ -669,7 +669,7 @@ enum AgentRegistryBundled {
         "launch_via_cli": true,
         "assistant_connectors": false,
         "quota": false,
-        "unguarded": true,
+        "unguarded": false,
         "prepares_session": true,
         "hook_plugin": true
       },

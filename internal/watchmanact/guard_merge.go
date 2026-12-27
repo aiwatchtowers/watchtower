@@ -532,7 +532,7 @@ func AllowGuardStop(ctx context.Context, d *db.DB, run RunFunc, confirm OwnerCon
 				return err
 			}
 			if res.Settled {
-				_, err = d.DenyGuardStopTx(tx, id, now)
+				_, err = d.SettleGuardStopTx(tx, id, now)
 				return err
 			}
 		}

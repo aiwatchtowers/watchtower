@@ -94,7 +94,7 @@ package struct SessionAgentStateRow: Decodable, FetchableRecord, Equatable, Send
     /// prompt, else the newest dialog past
     /// `SessionAgentStatus.terminalDialogDelay`. nil with neither.
     package var shownRequestID: Int64?
-    /// `terminal_sessions.agent_open_tools` (migration 00269, Go writes): the
+    /// `terminal_sessions.agent_open_tools` (migration 00274, Go writes): the
     /// tool calls open now, JSON conversation -> step -> stamp, of an agent
     /// that reports no permission prompt; nil = none, or a database without
     /// the column. Read through `SessionAgentStatus.toolCallOpen`.
@@ -185,6 +185,15 @@ package struct SessionAgentStateRow: Decodable, FetchableRecord, Equatable, Send
     /// pair; the code shown is `lost`. Only a new run clears it.
     package var eventsLost: Bool {
         agentWatchIssue == "unreadable" && agent?.row?.caps.hookPlugin == true
+    }
+
+    /// The code the row shows (Go `db.WatchIssueCode`): `lost` when its events
+    /// are, `silent` for a hook-plugin agent's `missing` (it has no log to
+    /// miss: the session host stopped the run because its plugin did not
+    /// answer), else the stored one.
+    package var watchIssueCode: String? {
+        if eventsLost { return "lost" }
+        return agentWatchIssue == "missing" && agent?.row?.caps.hookPlugin == true ? "silent" : agentWatchIssue
     }
 
     package enum CodingKeys: String, CodingKey {
@@ -353,7 +362,7 @@ package struct SessionAgentStatus: Equatable, Sendable {
             oldestAskID: row.openAsks > 0 ? row.oldestOpenAskID : nil,
             backgroundAgents: background?.agents ?? 0, backgroundShells: background?.shells ?? 0,
             openQuestionAsks: row.openQuestionAsks, openReviewAsks: row.openReviewAsks,
-            watchIssue: row.eventsLost ? "lost" : row.agentWatchIssue, specReviewRound: row.specReviewRound,
+            watchIssue: row.watchIssueCode, specReviewRound: row.specReviewRound,
             liveSubSessions: liveChildren, eventsLost: row.eventsLost,
             startPrompts: row.agent?.session.caps.startPrompts == true
         )

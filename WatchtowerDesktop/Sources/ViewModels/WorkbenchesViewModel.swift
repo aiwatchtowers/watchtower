@@ -54,6 +54,7 @@ final class WorkbenchesViewModel {
                 drilledWorkbenchID = nil
             }
             refreshStickySection()
+            if let selectedWorkbenchID, selectedWorkbenchID != oldValue { workbenchOpened?(selectedWorkbenchID) }
         }
     }
     private(set) var isCreating = false
@@ -187,6 +188,11 @@ final class WorkbenchesViewModel {
     @ObservationIgnored var browserPanels = AgentBrowserHome.panels
     /// Takes the keyboard from a terminal that a panel is about to cover.
     @ObservationIgnored var releaseTerminalKeyboard: @MainActor () -> Void = { TerminalHostAttachment.releaseKeyboard(in: NSApp.keyWindow) }
+    /// Which pane of a split has the keyboard: a drawer never opens over it by itself.
+    @ObservationIgnored let paneKeyboard = WorkspacePaneKeyboard()
+    @ObservationIgnored lazy var paneHoldsKeyboard: @MainActor (WorkspacePane, Int64) -> Bool = { [paneKeyboard] in
+        paneKeyboard.isIn($0, projectID: $1)
+    }
     /// Each workbench's **Agent browser** switch: a write in flight outlives the screen.
     @ObservationIgnored private var browserSwitches: [Int64: BrowserSwitchModel] = [:]
 
@@ -577,6 +583,12 @@ final class WorkbenchesViewModel {
     /// Per workbench, the ticket of the session switch the owner asked for
     /// last (`beginSwitch`); only that switch may still move the layout.
     @ObservationIgnored var latestSwitch: [Int64: Int] = [:]
+    /// The switch that opens an ask or a closed list, per workbench: its
+    /// session comes on screen for the drawer, so it closes no other drawer.
+    @ObservationIgnored var drawerSwitch: [Int64: Int] = [:]
+    /// The drawers open when the latest switch began, per workbench: only
+    /// those close for what it puts on screen, however long it takes.
+    @ObservationIgnored var drawersAtSwitch: [Int64: Set<OpenDrawer>] = [:]
     @ObservationIgnored var switchSerial = 0
     @ObservationIgnored var titleTask: Task<Void, Never>?
     /// Standalone list reads started; only the latest one is applied.
@@ -688,6 +700,9 @@ final class WorkbenchesViewModel {
     /// AppState lets the code questions forget it (their rows went with the
     /// delete). Calling it twice is harmless.
     var onWorkbenchRemoved: ((Int64) -> Void)?
+    /// Another workbench is selected, for the Stream Deck. Only the running
+    /// app sets it, so a test's view model writes no preferences.
+    @ObservationIgnored var workbenchOpened: ((Int64) -> Void)?
     /// Whether the Workbench tab is what the owner is looking at (AppState:
     /// sidebar on Projects, main window visible). The git status refresh
     /// runs only then. Unwired = never on screen.
@@ -974,7 +989,7 @@ final class WorkbenchesViewModel {
             rescanAutomations = { try await automations.rescan(workbenchID: $0) }
             asks.folderCLI = cli
         }
-        terminalCenter?.runMark = { id in try dbPool.read { try TerminalSessionQueries.runMark($0, id: id) } }
+        terminalCenter?.useRows(of: dbPool)
         codeFiles.onAutomationRecipesChanged = { [weak self] in self?.automationRecipesChanged(workbenchID: $0) }
         terminalCenter?.onRowRunning = { [weak self] in self?.rowRunning($0) }
         terminalCenter?.onSessionExit = { [weak self] id, code, closedByApp in
@@ -1237,10 +1252,12 @@ final class WorkbenchesViewModel {
             // The Board itself on screen, as the header's Board tab: no sheet over it.
             closePageScreen(projectID: route.projectID)
             layout.show(.board)
+            uncover(.board, projectID: route.projectID, closing: drawersAtSwitch[route.projectID])
         case .watchman:
             // The project console is gone (#3058): a stored Watchman route
             // lands on the Board with Project setup over it, at Watchman.
             layout.show(.board)
+            uncover(.board, projectID: route.projectID, closing: drawersAtSwitch[route.projectID])
             openProjectSetup(projectID: route.projectID, section: .watchman)
         case .task:
             let projectID = route.projectID
@@ -1270,13 +1287,15 @@ final class WorkbenchesViewModel {
     /// the terminal; a submitted, held or queued one shows the session in
     /// the mode it was last shown in, and only a terminal takes the keyboard.
     /// A session Watchman has shows its Watchman view either way.
+    /// It follows a delivery, not a click on the pane: another ask over that
+    /// pane, which the owner may be reading, stays; only a browser gives way.
     func showAnsweredSession(_ sessionID: Int64, projectID: Int64, delivery: SessionLineDelivery.Delivery) {
         beginSwitch(projectID: projectID)
         var updated = layout(projectID: projectID)
         let ownerActs = delivery == .typed || delivery == .copied
         let pane = ownerActs ? updated.offered(.session(sessionID)) : updated.pane(forSession: sessionID)
         updated.show(pane)
-        setLayout(updated, projectID: projectID)
+        setLayout(updated, projectID: projectID, asking: pane, closing: openBrowsers(projectID: projectID))
         guard pane == .session(sessionID) else { return }
         terminalCenter?.focus(sessionID)
         terminalCenter?.requestKeyboardFocus(sessionID)
@@ -1338,8 +1357,10 @@ final class WorkbenchesViewModel {
         guard let id, isLatestSwitch(ticket, projectID: projectID) else { return }
         var updated = layout(projectID: projectID)
         // In the mode it was last shown in, as a panel click (#711).
-        updated.show(updated.pane(forSession: id))
-        setLayout(updated, projectID: projectID)
+        let pane = updated.pane(forSession: id)
+        updated.show(pane)
+        setLayout(updated, projectID: projectID, asking: drawerSwitch[projectID] == ticket ? nil : pane,
+                  closing: drawersAtSwitch[projectID])
     }
 
     /// The create flow's note for a failed folder install. A symlink the CLI

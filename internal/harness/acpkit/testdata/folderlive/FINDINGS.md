@@ -49,7 +49,14 @@
 | long | 69.8 s, 58.1 s of it after the first tool result | 5 calls, 4138 words |
 | cancelled | 7.2 s | no process of agy or of the server left |
 
-**OpenCode v2.5.1.** All four stopped before any request: it was not signed in on the test machine. Nothing learned, so its row stays `read_folder: none` and #3712 stays open until this run is done.
+**OpenCode v2.5.1, model `claude-agent/haiku`** (an earlier run stopped before any request: it was not signed in). All four passed, with one server start each. The server was alive at the end of the three finished turns.
+
+| Turn | Time | Seen |
+|---|---|---|
+| files | 7.1 s | 3 `folder_read`; the page whole; both forbidden files refused, neither word in the client's tool results or in the answer |
+| short | 2.5 s | no call |
+| long | 25.8 s, 22.5 s of it after the first tool result | 5 calls, 1578 words |
+| cancelled | 3.3 s | 1 call, no process left |
 
 **Limits.** Only the `--folder-only` server ran live, the one with `--db-path` did not. A search match that loses context lines to stay within the limit was not seen live.
 

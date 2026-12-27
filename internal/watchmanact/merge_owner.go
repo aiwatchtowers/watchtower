@@ -40,11 +40,7 @@ func (c mergeCase) allowedModes() []string {
 
 // mergeModeFor is the workbench's effective auto_merge.
 func mergeModeFor(d *db.DB, workbenchID int64) (string, error) {
-	s, err := db.WatchmanEffectiveSettings(d, workbenchID)
-	if err != nil {
-		return "", fmt.Errorf("reading auto_merge: %w", err)
-	}
-	return s.Values["auto_merge"].Value, nil
+	return d.WatchmanAutoMerge(workbenchID)
 }
 
 // leftToOwner reads whether auto_merge leaves this merge to the owner. Until

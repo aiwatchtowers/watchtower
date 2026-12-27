@@ -2,8 +2,6 @@ package cmd
 
 import (
 	"io"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,6 +12,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/imap"
+	"watchtower/internal/secretstore"
 )
 
 func TestImapCommandRegistered(t *testing.T) {
@@ -146,20 +145,16 @@ func TestCreateEmailAccountWithCredentials_RollsBackOnSaveFailure(t *testing.T) 
 	require.NoError(t, err)
 	defer database.Close()
 
-	// Force store.Save to fail: point the credentials directory underneath a
-	// path component that is a regular file, so MkdirAll can't create it.
-	blockerFile := filepath.Join(t.TempDir(), "blocker")
-	require.NoError(t, os.WriteFile(blockerFile, []byte("x"), 0o600))
-	badWorkspaceDir := filepath.Join(blockerFile, "sub")
+	lockTestKey(t)
 
 	before, err := database.ListEmailAccounts()
 	require.NoError(t, err)
 
-	_, err = createEmailAccountWithCredentials(database, badWorkspaceDir, db.EmailAccount{
+	_, err = createEmailAccountWithCredentials(t.Context(), database, cfg.WorkspaceDir(), db.EmailAccount{
 		Provider: "imap", EmailAddress: "me@example.com",
 		Host: "imap.example.com", Port: 993, Security: "ssl", Folder: "INBOX",
-	}, &imap.Credentials{Password: "secret"}, io.Discard)
-	require.Error(t, err)
+	}, &imap.Credentials{Password: "secret"}, nil, io.Discard)
+	require.ErrorIs(t, err, secretstore.ErrUnavailable)
 
 	after, err := database.ListEmailAccounts()
 	require.NoError(t, err)

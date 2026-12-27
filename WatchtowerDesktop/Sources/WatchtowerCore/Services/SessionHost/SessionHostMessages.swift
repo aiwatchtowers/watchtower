@@ -4,8 +4,9 @@ import Foundation
 // keep the keys in step with `internal/sessionhost`).
 
 /// What a launch asks the host to watch (Go `sessionhost.WatchSpec`, spec
-/// 2026-11-05 §3.5): the agent kind whose rollout the host reads and the
-/// workspace database the row lives in.
+/// 2026-11-05 §3.5): the agent kind whose rollout the host reads, or
+/// whose plugin of ours it waits for (`plugin_watch`), and the workspace
+/// database the row lives in.
 package struct SessionHostWatchSpec: Codable, Equatable, Sendable {
     package let agent: String
     package let database: String
@@ -99,7 +100,8 @@ package struct SessionHostSessionInfo: Codable, Equatable, Sendable {
     package let scope: String
     /// The host watches this run's transcript (Go `SessionInfo.Watched`,
     /// spec 2026-11-05 §3.5), so the app's bridge probe leaves it alone;
-    /// false from an older host and for every run it does not watch.
+    /// false from an older host, for a plugin watch, and for every run it
+    /// does not watch.
     package let watched: Bool
     /// A Codex screen report from this host run. Older hosts omit it.
     package let codexPermissionPrompt: Bool? // swiftlint:disable:this discouraged_optional_boolean

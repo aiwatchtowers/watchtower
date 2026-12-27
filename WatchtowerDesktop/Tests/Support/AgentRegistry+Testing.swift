@@ -12,6 +12,17 @@ extension AgentRegistry.Snapshot {
         return snapshot
     }
 
+    /// The bundled registry with `id` marked as an agent whose tool calls
+    /// nothing checks (`caps.unguarded`): no shipped agent is one, and the
+    /// refusals are kept for the next.
+    package static func bundled(unguarded id: String) -> Self {
+        var snapshot = AgentRegistry.bundled
+        for index in snapshot.rows.indices where snapshot.rows[index].id == id {
+            snapshot.rows[index].caps.unguarded = true
+        }
+        return snapshot
+    }
+
     /// The bundled registry with one more session agent, `id`, a copy of
     /// `like`'s row under its own id and name; `launchPending` is the reason
     /// its sessions cannot be started yet, "" for one that can.

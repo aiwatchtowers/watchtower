@@ -888,6 +888,20 @@ final class TerminalCenterReattachTests: XCTestCase {
         XCTAssertNil(center.states[row.id])
     }
 
+    /// The same from the press of Start fresh, before it closed anything.
+    func testAnOpenOverAtStartFreshAdoptsNothing() async throws {
+        let row = try await sessionRow()
+        let turn = center.takeOpen(row.id, ticket: nil)
+        control.listed = [SessionHostSessionInfo(row: row.id, run: "run-live", pid: 7700, startedAtMs: 1, exited: false, code: nil)]
+        _ = center.beginFreshStart(row.id)
+
+        let answer = await center.adoptLiveHostRun(row, turn: turn)
+
+        XCTAssertEqual(answer, .none)
+        XCTAssertFalse(center.isLaunching(row.id))
+        XCTAssertNil(center.process(for: row.id))
+    }
+
     /// Start fresh never runs beside a live run of the row the host holds:
     /// it is stopped first.
     func testStartFreshStopsALiveHostRunFirst() async throws {
@@ -1170,7 +1184,8 @@ final class TerminalCenterReattachTests: XCTestCase {
             return try XCTUnwrap(TerminalSessionQueries.touch(db, id: row.id))
         }
         let hooks = WorkbenchesViewModel.freshStartHooks(
-            pool, replaced: replaced, replacedTurns: turns, fresh: "fresh-id", launchGen: launchGen
+            pool, replaced: replaced, replacedTurns: turns, replacedMark: "2026-12-01T10:00:01.000Z",
+            replacedPrompt: "Work.", fresh: "fresh-id", launchGen: launchGen
         )
         try await pool.write { db in
             // The winning wake's resume hook stores the replaced id again.
@@ -1192,6 +1207,10 @@ final class TerminalCenterReattachTests: XCTestCase {
         XCTAssertEqual(stored.transcriptPath, "/tmp/acme/old.jsonl")
         let restoredTurns = try await pool.read { db in try TerminalSessionQueries.agentTurns(db, id: row.id) }
         XCTAssertEqual(restoredTurns, turns, "the undo keeps the run mark")
+        let restoredMark = try await pool.read { db in try TerminalSessionQueries.hookPluginMark(db, id: row.id) }
+        XCTAssertEqual(restoredMark, "2026-12-01T10:00:01.000Z", "and the plugin's mark")
+        let restoredPrompt = try await pool.read { db in try HeldPromptQueries.held(db, id: row.id) }
+        XCTAssertEqual(restoredPrompt, "Work.", "and the unsent first prompt")
     }
 
     /// codex r2-1 (#2965): the reclaim is the retry's own relaunch: it bumps

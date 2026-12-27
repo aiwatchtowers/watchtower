@@ -141,20 +141,7 @@ func (g aohMCPGrant) Store(ctx context.Context, env oauth.Env) (string, int64, s
 			}
 		}
 	}
-	store := externalmcp.NewSecretStore(env.WorkspaceDir, id)
-	lockCtx, cancel := context.WithTimeout(ctx, oauthLockWait)
-	defer cancel()
-	unlock, err := store.Lock(lockCtx)
-	if err != nil {
-		return "", 0, "", err
-	}
-	secret, err := loadOrInitSecret(store)
-	if err == nil {
-		secret.OAuth = g.grant
-		err = store.Save(secret)
-	}
-	unlock()
-	if err != nil {
+	if err := saveConnectionGrant(ctx, env.DB, env.WorkspaceDir, id, g.grant); err != nil {
 		return "", 0, "", err
 	}
 	if err := env.DB.SetExternalConnectionEnabled(id, true); err != nil {
@@ -203,8 +190,8 @@ func (g aohICSGrant) Display() string {
 // Store reuses an ICS account whose saved feed URL is this one (a retried
 // Store after a crash, or the feed added before), else adds it. The
 // identity is the feed URL: accounts.Verify keys it by its hash. An ICS
-// account with no credentials file is another feed; one whose file cannot
-// be read fails the Store with nothing added, since it may be this feed
+// account with no saved credentials is another feed; one whose credentials cannot be
+// read fails the Store with nothing added, since it may be this feed
 // (a second account for it would sync it twice).
 func (g aohICSGrant) Store(_ context.Context, env oauth.Env) (string, int64, string, error) {
 	accts, err := env.DB.ListCalendarAccounts()

@@ -1224,6 +1224,31 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         }
     }
 
+    /// A Start fresh that still asks the host has the row already: an open
+    /// that finds its conversation gone resets no id and launches nothing.
+    func testAnOpenOverAtStartFreshResetsNoID() async throws {
+        let p = try await workbench()
+        let row = try await codexRow(p, id: storedID)
+        rollouts = []
+        let vm = makeVM()
+        let home = PauseOnce()
+        vm.resolveAgentHome = { _ in
+            await home.pass()
+            return URL(fileURLWithPath: "/Users/example/.codex")
+        }
+
+        async let first: Void = open(row, in: vm)
+        await home.reached()
+        _ = center.beginFreshStart(row.id)
+        home.open()
+        await first
+
+        let stored = try await pool.read { try TerminalSessionQueries.fetch($0, id: row.id) }
+        XCTAssertEqual(stored?.agentSessionID, storedID)
+        XCTAssertTrue(argsCalls.isEmpty)
+        XCTAssertTrue(launches.isEmpty)
+    }
+
     /// The same while `launch-args` is asked, whatever it then answers.
     func testAnOpenStoppedDuringLaunchArgsLaunchesNothing() async throws {
         let p = try await workbench()

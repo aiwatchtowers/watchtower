@@ -1095,11 +1095,13 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
 
     /// The strip's Watchman control and the goal-reached card's "New goal…" go by the session's kind.
     func testOnlyASessionOfAKindWatchmanTakesIsOffered() async throws {
-        let unguarded = try XCTUnwrap(AgentKind.allCases.map(TerminalSession.Kind.init).first { !$0.canBeHandedToWatchman },
-                                      "no unguarded agent left: drop it from this test")
+        let saved = AgentRegistry.shared.snapshot
+        defer { AgentRegistry.shared.replace(saved) }
+        let opencode = TerminalSession.Kind(rawValue: "opencode")
+        XCTAssertTrue(opencode.canBeHandedToWatchman, "as shipped")
         let projectID = projectID
         let folder = acme
-        for (kind, offered) in [(TerminalSession.Kind.claude, true), (.codex, true), (unguarded, false), (.shell, false)] {
+        for (kind, offered) in [(TerminalSession.Kind.claude, true), (.codex, true), (opencode, true), (.shell, false)] {
             let row = try await pool.write { db in
                 try TerminalSessionQueries.create(db, .init(
                     projectID: projectID, kind: kind, title: "row", folderPath: folder, agentSessionID: UUID().uuidString.lowercased()))
@@ -1107,6 +1109,11 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
             XCTAssertFalse(vm.offersWatchman(row.id, projectID: projectID), "not listed yet")
             await vm.loadSessions(projectID: projectID)
             XCTAssertEqual(vm.offersWatchman(row.id, projectID: projectID), offered, kind.rawValue)
+            guard kind == opencode else { continue }
+            AgentRegistry.shared.replace(.bundled(unguarded: "opencode"))
+            XCTAssertFalse(vm.offersWatchman(row.id, projectID: projectID), "an agent nothing checks")
+            XCTAssertTrue(TerminalSession.Kind.claude.canBeHandedToWatchman, "the others stay")
+            AgentRegistry.shared.replace(saved)
         }
     }
 

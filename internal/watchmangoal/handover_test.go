@@ -323,7 +323,7 @@ func TestHandOver_RefusedForSilentPlugin(t *testing.T) {
 	keepCopy(t, d, session, 0)
 	deps, syncs := fakeDeps(d)
 	_, err := UndoTakeBack(ctx, deps, session, time.Time{})
-	require.EqualError(t, err, "New can't enforce Watchman's limits in this session: its Watchtower plugin did not report. Restart the session, then hand it over")
+	require.EqualError(t, err, "New can't enforce Watchman's limits in this session: its Watchtower plugin did not report, or a terminal host from before an update runs it. Restart the session (after an update, Watchtower's terminal host first), then hand it over")
 	assert.Empty(t, armedBy(t, d, session))
 	assert.Zero(t, *syncs)
 	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM watchman_takebacks`), "the copy stays")

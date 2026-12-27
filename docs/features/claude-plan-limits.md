@@ -69,7 +69,7 @@ The popup keeps each provider's loading/error/empty/busy state, all current quot
 ## CLI
 
 - `watchtower usage plan [--json] [--now]`: legacy Claude-only command and JSON shape are unchanged.
-- `watchtower usage plans --json [--now] [--provider all|claude|codex|agy]`: schema-1 envelope, selected providers in the registry's order (Claude, Codex, Antigravity), arrays always present. The local provider flag selects subscriptions, independently of the configured AI backend.
+- `watchtower usage plans --json [--now] [--provider all|claude|codex|agy]`: schema-1 envelope, selected providers in the registry's order (Claude, Codex, Antigravity), arrays always present. The root key `menu_bar` (the ready menu-bar text) is left out when it is empty; the app's strict decoder takes that one optional key, as text, and refuses any other unknown key, so a new key needs a change on both sides. The local provider flag selects subscriptions, independently of the configured AI backend.
 - Without `--now`, and for refresh while off, an existing read-only DB handle performs no migration, DB creation, source call or status/sample write. No row is a successful null status; read failure is an operation storage error.
 - Provider `ok` describes the operation, not subscription health. Results include safe operation error, refresh outcome and nullable status; partial results wait for every provider and are never fail-fast.
 - Exit 0: operations succeeded; 1: source/read/busy/deadline failure; 2: invalid arguments before command I/O, stderr only; 3: refresh while feature off; 130/143: best-effort partial JSON after SIGINT/SIGTERM. Priority is signal → disabled refresh → failure → success.

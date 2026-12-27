@@ -1,21 +1,22 @@
 # Calendar events are missing
 
-The **Calendar** tab is not in the sidebar, it says "No meetings yet", or one meeting you expect is not listed.
+The **Meetings** tab shows no meetings, it says "No meetings yet", or one meeting you expect is not listed.
 
 ## What you see
 
-- No **Calendar** tab at all.
+- Only recordings, under "Connect a calendar to see your meetings here." (**Connect**), or the screen with **Connect Google Calendar**.
+- "Checking your calendars…", or "Couldn't check your calendars" (**Try again**).
 - A banner above the list: "Calendar sync is off — your Google Calendar is connected, but Watchtower isn't syncing it." (**Turn On Calendar Sync**) or "Google Calendar for <name> can't sync …" (**Reconnect**).
 - At the top of the window: "Watchtower isn't running, so nothing new arrives." (**Start**).
 - "No upcoming events", or a single meeting absent.
 
 ## Why
 
-The tab only exists once a calendar is connected. Events come from the sync, which fetches the last 30 days and the next 7 by default and only from the calendars that are selected. A calendar you hid in Google starts unselected, and a hidden one is not synced until you select it.
+The tab is always there, but it shows meetings only once a calendar is connected. Events come from the sync, which fetches the last 30 days and the next 7 by default and only from the calendars that are selected. A calendar you hid in Google starts unselected, and a hidden one is not synced until you select it.
 
 ## Fix
 
-1. No tab: connect a calendar in **Connections**: **Google** with Calendar switched on, or **Calendar** for a CalDAV account or an ICS feed.
+1. No calendar: click **Connect**, or connect one in **Connections**: **Google** with Calendar switched on, or **Calendar** for a CalDAV account or an ICS feed. If the check failed, click **Try again**.
 2. Press the button on the banner. The banner names the problem, and **Reconnect** signs the Google account in again.
 3. A banner "Syncing your calendar — events appear within a minute" is normal after connecting. Wait a minute.
 4. One calendar is missing: in **Connections → Calendar** find the section **Calendars · <account name>** and switch the calendar on. Calendars of a CalDAV or ICS account are under **Calendars · CalDAV/ICS**.

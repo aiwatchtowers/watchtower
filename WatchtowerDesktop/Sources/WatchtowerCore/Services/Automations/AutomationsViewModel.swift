@@ -921,14 +921,16 @@ package final class AutomationsViewModel {
         await launchRun(id, snapshot: nil, rerunOf: runID)
     }
 
-    /// Quick run's start (palette, tray) of `subject` through the launcher,
+    /// Quick run's start (palette, tray, keys, deck) of `subject` through the launcher,
     /// counted like the card's (`callHooks`): a change on its way holds it
     /// (a form says to wait, a run without one throws `Held`); a run on its
     /// way does not — a run without a form coalesces in the CLI (AUTO-09),
-    /// one with a form queues its own (D5).
-    package func quickRun(_ subject: StartFormSubject) async throws -> AutomationRunLauncher.Outcome {
+    /// one with a form queues its own (D5). `logNote`: see the launcher's `run`.
+    package func quickRun(
+        _ subject: StartFormSubject, logNote: String? = nil
+    ) async throws -> AutomationRunLauncher.Outcome {
         let hooks = callHooks(subject.id, dry: false) // a quick run is a run (QuickRunCatalog)
-        return try await launcher.run(subject, onSubmit: hooks.start, onAttemptEnd: hooks.end)
+        return try await launcher.run(subject, logNote: logNote, onSubmit: hooks.start, onAttemptEnd: hooks.end)
     }
 
     /// One start's bookkeeping: `start` counts its CLI call (or answers the

@@ -27,6 +27,10 @@ final class AppState {
     let featureVisibility = FeatureVisibilityStore()
 
     var databaseManager: DatabaseManager?
+
+    /// Publishes the open workbench for the Stream Deck plugin. Nil until the
+    /// running app sets it, before any database opens.
+    @ObservationIgnored var streamDeckWorkbench: StreamDeckWorkbenchPublisher?
     var errorMessage: String?
     /// Workspaces the launch-time DB open refused to choose between (no
     /// `active_workspace`, several databases). Non-empty → `NavigationRoot`
@@ -314,6 +318,10 @@ final class AppState {
     /// flow (`GoogleConnectFlow.shared`) and is not covered here.
     private(set) var calendarAccountsViewModel: CalendarAccountsViewModel?
 
+    /// The search in recordings of the Meetings tab: held here so its text and
+    /// filters survive a tab switch.
+    private(set) var recordingSearch: RecordingSearchModel?
+
     /// Google Accounts ViewModel (multi-account Calendar/Gmail): held here so an in-flight OAuth connect survives leaving Settings.
     var googleAccountsViewModel: GoogleAccountsViewModel? // a test may set it
 
@@ -463,18 +471,19 @@ final class AppState {
     /// Set to open a specific calendar event from anywhere in the app;
     /// `CalendarEventsView` consumes and clears it.
     var pendingCalendarEventID: String?
+    var calendarPresence: CalendarPresence = .checking // As `CalendarEventsView` last saw it; only it writes.
 
     /// Set to focus a specific person card from anywhere in the app.
     var pendingPersonUserID: String?
 
     /// Watches for new digests and sends notifications.
-    private(set) var digestWatcher: DigestWatcher?
+    var digestWatcher: DigestWatcher?
 
     /// Drives all meeting-reminder surfaces: the pre-meeting push, the
     /// stop-recording push, and the global countdown banner. Created with the
     /// DB (not gated on notification permission — the in-app banner needs
     /// none; the pushes silently no-op without it).
-    private(set) var meetingReminderCenter: MeetingReminderCenter?
+    var meetingReminderCenter: MeetingReminderCenter?
 
     /// Manages app updates from GitHub Releases.
     let updateService = UpdateService()
@@ -1667,9 +1676,11 @@ final class AppState {
 
     func initCalendarAccounts(dbPool: DatabasePool) {
         let vm = CalendarAccountsViewModel(dbPool: dbPool)
-        vm.onAccountsChanged = { [weak self] in await self?.refreshConnectedSources() }
+        vm.onAccountsChanged = { [weak self] in try await self?.readConnectedSources() }
         vm.refresh()
         calendarAccountsViewModel = vm
+        // Autoupdating: the day filters follow the Mac's time zone while the app runs.
+        recordingSearch = RecordingSearchModel(readers: .live(dbPool), calendar: .autoupdatingCurrent)
     }
 
     func initSlackAccounts(dbPool: DatabasePool, cliPath: @escaping () -> String? = AppState.slackCLIPath) {
@@ -1824,6 +1835,7 @@ final class AppState {
         vm.goSessionStart = cliRunner == nil ? nil : GoSessionStartWait() // Go starts new sessions (Go hub 3 Task 8)
         vm.managedPolicy = { [managedPolicy] in managedPolicy.policy }
         vm.automationsReady = { [weak self] in self?.automationsReady ?? false }
+        vm.workbenchOpened = streamDeckWorkbench?.opened
         wireCodeViewer(vm, dbPool: dbPool)
         wireWorkbenchRemoved(vm)
         vm.closeTerminal = { [weak self] projectID in
@@ -1997,19 +2009,6 @@ final class AppState {
         return center
     }
 
-    func initGoogleAccounts(dbPool: DatabasePool) {
-        let vm = GoogleAccountsViewModel(dbPool: dbPool, readsAccountFlags: !Self.runsUnderXCTest)
-        vm.onAccountsChanged = { [weak self] in await self?.accountsChanged() }
-        vm.refresh()
-        googleAccountsViewModel = vm
-        // GoogleConnectFlow.shared is a singleton constructed before any
-        // dbPool exists (Navigation.swift / SidebarView.swift reference its
-        // `calendar` service directly) — wire it here, the same point its
-        // sibling VM above gets its pool, so isConnected reads google_accounts
-        // instead of staying permanently false.
-        GoogleConnectFlow.shared.configure(dbPool: dbPool)
-    }
-
     @ObservationIgnored private var ownerGeneration = 0
     @ObservationIgnored private var appliedOwnerGeneration = 0
     @ObservationIgnored private var connectedSourcesGeneration = 0
@@ -2035,28 +2034,28 @@ final class AppState {
     /// takes a generation number and writes only if no later-started read
     /// has written yet, so an older read never overwrites a newer one.
     func refreshConnectedSources() async {
+        do { try await readConnectedSources() } catch {
+            print("[AppState] connected sources read failed, keeping the last value: \(error.localizedDescription)")
+        }
+    }
+
+    /// `refreshConnectedSources()` for a caller that reads again after a failure.
+    private func readConnectedSources() async throws {
         guard let pool = databaseManager?.dbPool else { return }
         connectedSourcesGeneration += 1
         let wasOnboarding = needsOnboarding
         let generation = connectedSourcesGeneration
-        do {
-            let sources = try await pool.read { db in try ConnectedSources.fetch(db) }
-            guard generation > appliedConnectedSourcesGeneration else { return }
-            appliedConnectedSourcesGeneration = generation
-            featureVisibility.connectedSources = sources
-            let previous = lastReadConnectedSources
-            lastReadConnectedSources = sources
-            // Onboarding's own connects (before or after the read) pick
-            // their features there.
-            if let previous, !wasOnboarding, !needsOnboarding {
-                let goals = SourceConnectPrompt.goals(newlyConnectedFrom: previous, to: sources)
-                if !goals.isEmpty {
-                    featureSuggestionCheck = Task { await suggestFeatures(for: goals) }
-                }
-            }
-        } catch {
-            print("[AppState] connected sources read failed, keeping the last value: \(error.localizedDescription)")
-        }
+        let sources = try await pool.read { db in try ConnectedSources.fetch(db) }
+        guard generation > appliedConnectedSourcesGeneration else { return }
+        appliedConnectedSourcesGeneration = generation
+        featureVisibility.connectedSources = sources
+        let previous = lastReadConnectedSources
+        lastReadConnectedSources = sources
+        // Onboarding's own connects (before or after the read) pick
+        // their features there.
+        guard let previous, !wasOnboarding, !needsOnboarding else { return }
+        let goals = SourceConnectPrompt.goals(newlyConnectedFrom: previous, to: sources)
+        if !goals.isEmpty { featureSuggestionCheck = Task { await suggestFeatures(for: goals) } }
     }
 
     /// Re-resolves `owner` off the main thread. A failed read keeps the last value (logged):
@@ -2073,22 +2072,6 @@ final class AppState {
             (owner, ownerPendingSource) = resolved
         } catch {
             print("[AppState] owner resolve failed, keeping the last value: \(error.localizedDescription)")
-        }
-    }
-
-    private func startMeetingReminders(dbPool: DatabasePool) {
-        let center = MeetingReminderCenter(dbPool: dbPool, recorderCenter: meetingRecorderCenter)
-        meetingReminderCenter = center
-        center.start()
-    }
-
-    private func startDigestWatcher(dbPool: DatabasePool) {
-        Task {
-            let granted = await NotificationService.shared.requestPermission()
-            guard granted else { return }
-            let watcher = DigestWatcher(dbPool: dbPool)
-            self.digestWatcher = watcher
-            watcher.start()
         }
     }
 }

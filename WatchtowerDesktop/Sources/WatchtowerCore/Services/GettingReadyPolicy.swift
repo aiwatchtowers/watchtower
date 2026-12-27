@@ -127,7 +127,9 @@ package enum GettingReadyPolicy {
         return (cards, rows)
     }
 
-    /// "Connect a calendar to get Calendar"; the Live-only row:
+    /// "Connect a calendar to see your schedule in Meetings" (the Meetings tab
+    /// shows without one); other sources: "Connect Slack to get Digests"; the
+    /// Live-only row:
     /// "Connect your workspace's app to get Digests and Tracks — Live
     /// answers in Chats only." `tabTitles` are the tabs the row's features
     /// fill, each once (the view names them).
@@ -135,6 +137,9 @@ package enum GettingReadyPolicy {
         let names = joinedNames(tabTitles)
         if source == .fullSlack {
             return "Connect your workspace's app to get \(names) — Live answers in Chats only."
+        }
+        if source == .calendar {
+            return "\(source.actionTitle) to see your schedule in \(names)"
         }
         return "\(source.actionTitle) to get \(names)"
     }

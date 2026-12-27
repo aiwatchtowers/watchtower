@@ -256,7 +256,7 @@ final class PlansUsageTests: XCTestCase {
         XCTAssertEqual(empty.providers.map(\.provider), [.claude, .codex])
     }
 
-    /// The CLI's own golden: every provider of the registry, in its order.
+    /// The CLI's own golden, "menu_bar" included: what a successful Retry reads.
     func testTheCLIAnswerForAllProvidersDecodes() throws {
         let envelope = try PlansEnvelope.decode(sharedFixture("../../../cmd/testdata/usage_plans.golden.json"))
         XCTAssertEqual(envelope.providers.map(\.provider), [.claude, .codex, .agy])

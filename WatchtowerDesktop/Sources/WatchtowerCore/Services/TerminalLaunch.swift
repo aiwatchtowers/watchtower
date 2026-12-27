@@ -323,6 +323,10 @@ package struct AgentLaunchArgs: Decodable, Equatable, Sendable {
     /// The agent never created this session, so it starts with its id: there
     /// is nothing to resume.
     package let neverRan: Bool
+    /// Watchman covers the row, or it already holds an unsent first prompt:
+    /// the first prompt goes to `terminal_sessions.held_prompt`, never into
+    /// the arguments (`HeldPromptLaunch`).
+    package let holdPrompt: Bool
 
     package init(
         binary: String,
@@ -332,7 +336,8 @@ package struct AgentLaunchArgs: Decodable, Equatable, Sendable {
         promptFlag: String = "",
         notice: String? = nil,
         env: [String] = [],
-        neverRan: Bool = false
+        neverRan: Bool = false,
+        holdPrompt: Bool = false
     ) {
         self.binary = binary
         self.pathPrepend = pathPrepend
@@ -342,6 +347,7 @@ package struct AgentLaunchArgs: Decodable, Equatable, Sendable {
         self.notice = notice
         self.env = env
         self.neverRan = neverRan
+        self.holdPrompt = holdPrompt
     }
 
     /// Everything after `args` may be missing: the CLI leaves out what it has
@@ -356,7 +362,8 @@ package struct AgentLaunchArgs: Decodable, Equatable, Sendable {
             promptFlag: try keys.decodeIfPresent(String.self, forKey: .promptFlag) ?? "",
             notice: try keys.decodeIfPresent(String.self, forKey: .notice),
             env: try keys.decodeIfPresent([String].self, forKey: .env) ?? [],
-            neverRan: try keys.decodeIfPresent(Bool.self, forKey: .neverRan) ?? false
+            neverRan: try keys.decodeIfPresent(Bool.self, forKey: .neverRan) ?? false,
+            holdPrompt: try keys.decodeIfPresent(Bool.self, forKey: .holdPrompt) ?? false
         )
     }
 
@@ -366,5 +373,6 @@ package struct AgentLaunchArgs: Decodable, Equatable, Sendable {
         case sessionFlag = "session_flag"
         case promptFlag = "prompt_flag"
         case neverRan = "never_ran"
+        case holdPrompt = "hold_prompt"
     }
 }

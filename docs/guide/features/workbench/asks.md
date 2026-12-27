@@ -1,10 +1,10 @@
 # Asks
 
-An ask brings you a review, a manual check or a decision from a workbench agent. You can let it work unattended and answer when needed.
+An ask brings you a review, a manual check or a decision from a workbench agent. The agent can work unattended; you answer when needed.
 
 ## Why use it
 
-A question typed into a terminal is easy to miss and blocks the agent until you see it. An ask is filed on the board instead. The agent keeps working on what doesn't depend on your answer, and every open ask from every session waits in one list.
+A question in a terminal is easy to miss and blocks the agent. An ask is filed on the board instead. The agent goes on with what doesn't depend on your answer, and all open asks wait in one list.
 
 ## How it works
 
@@ -18,19 +18,21 @@ The agent files an ask through a Watchtower tool. There are three kinds, and two
 
 **Full** asks open in a drawer next to the session's terminal. A **Quick** ask is one question with two or three short options; it never opens the drawer by itself. It shows as buttons on a banner over the terminal. Reviews and checks are always Full.
 
-After selecting or copying text in the drawer, click the terminal once to resume typing in that session. If the terminal had focus before you selected the text, closing the drawer also returns the keyboard to it.
+With two panes side by side, the drawer takes the place of the pane beside the session. Close it, or click that pane's tab or session, and the pane is back as you left it; your draft stays.
 
-Review links open text in **Files**, PNG/JPEG/GIF/WebP in your image app, and web pages in your browser. Local links must name an existing file inside the ask session’s folder.
+After selecting or copying text in the drawer, click the terminal to type there again. If it had the keyboard, closing the drawer returns it.
+
+Review links open text in **Files** (the ask closes to its banner, your draft stays), PNG/JPEG/GIF/WebP in your image app, and web pages in your browser. Local links must name a file in the ask session's folder.
 
 ### How the answer reaches the agent
 
 Your answer is saved first. Then one line goes to the agent's own input, not its terminal prompt, for example "Ask #12 answered (review: approved) — read it with get_ask 12 using the watchtower-workbench skill." If the agent is still working, Claude Code queues the line for its next turn.
 
-Watchtower is careful not to talk over you:
+Watchtower does not talk over you:
 
 - If a permission prompt is waiting, nothing is typed into it. The line **Answer saved — it goes to Claude once the permission prompt is resolved** shows, and the answer follows afterwards. **Dismiss** cancels the sending and gives the answer to the agent in the session's next brief.
 - A session without that input gets the line typed. If unsent text is there, it is not sent: **Answer typed into the terminal — press Return to send**. If the agent may be asking a permission for a tool, the line waits: **Answer typed into the terminal — it goes by itself when the tool ends**. Do not press Return then, it would answer the permission.
-- If the session is not running, nothing is typed. The agent reads the answer when the session starts again.
+- If the session is not running, nothing is typed: the agent reads the answer when it starts again.
 - If the agent withdrew the ask or replaced it with a newer round while you answered, nothing is sent and your draft is kept (**Discard draft** drops it).
 
 ### Asks from an automation
@@ -72,9 +74,9 @@ Open asks wait, oldest first, in **Waiting for you (N)** at the top of the sessi
 ### Answer an ask
 
 1. Open the ask. A new Full ask opens by itself next to its session's terminal once that session is on screen, without taking your keyboard. **k of N** in the header moves to the next one.
-2. Read the summary and the points the agent wants you to look at. On a later round, **Show diff** compares the versions.
+2. Read the summary and what the agent wants you to look at. On a later round, **Show diff** compares the versions.
 3. Fill in the answer. Every ask has an optional **Note for the agent**.
-4. Press the main button at the bottom: **Answer**, **Send**, **Send answer** or **Approve**. The line above it says what is still missing, for example "Answer every question".
+4. Press the main button: **Answer**, **Send**, **Send answer** or **Approve**. The line above it says what is still missing, for example "Answer every question".
 
 **Later** (or ×) closes the drawer and keeps everything you entered. It stays closed until the agent files another Full ask, and a banner over the terminal says **Agent asks: #N …** with **Open**.
 
@@ -94,7 +96,7 @@ changed: The entry moved from under the whole ask to each question and step, eac
 
 Each question of an ask, open or closed, ends with **Not clear?**, and each step of a check has a small **?** on its row. Click one and the drawer becomes a chat about that item: a short card of the question and its options (or the step and its hint) stays on top, and the first message explains it in plain words. **Back to question** (**Back to check** for a step; or Esc, unless the composer holds text) brings back your picks and notes, scrolled where you left them.
 
-The assistant never answers for you. It reads the ask and, on Claude, Codex, Antigravity or Copilot, the workbench folder; OpenCode and Ollama cannot. All but Claude only read: no Quick Connections.
+The assistant reads the whole ask and, except on Ollama, the workbench folder; it never answers for you. Codex, OpenCode, Antigravity and GitHub Copilot get no write tools or Quick Connections here.
 
 Each item keeps its own chat. It runs on your provider's strong model, only when you click, on the Mac only.
 
@@ -110,7 +112,7 @@ since: 0.24.0
 action: nav:projects
 -->
 
-Click one of the option buttons on the banner. The option the agent recommends comes first and is highlighted. **Reply…** swaps the buttons for a one-line field (at most 500 characters), and **Details** opens the ask in the drawer.
+Click one of the option buttons on the banner. The option the agent recommends comes first and is highlighted. **Reply…** opens a one-line field (at most 500 characters), **Details** the drawer.
 
 ### Use the keyboard
 <!-- learn
@@ -124,27 +126,27 @@ since: 0.24.0
 action: hotkey:waiting-for-you
 -->
 
-Press **⌃⌘A** (Workbench › **Show Waiting for You**) anywhere in the workbench window to put the keyboard on the oldest ask. It is the only key that takes the keyboard from the terminal. After that:
+Press **⌃⌘A** (Workbench › **Show Waiting for You**) in the workbench window to go to the oldest ask. It is the only key that takes the keyboard from the terminal. After that:
 
 - **J** / **K** move between asks. **Return** opens one.
 - **1**–**3** answer a Quick ask with that button.
 - In the drawer, **Tab** moves over the questions and steps, **1**–**9** pick an option or mark a check step, and **N** / **P** step through a review's margin comments.
 - **⌘Return** presses the main button. **⌘⇧Return** presses **Request changes** on a review.
 
-The single keys act only while nothing else has the keyboard. Letters work by key position, so they work on any layout.
+The single keys act only while nothing else has the keyboard. Letters work on any keyboard layout.
 
 ### Get notified
 
-Watchtower notifies you when an agent files an ask (**Agent asks: <title>**). Several at once in one workbench arrive as one **Waiting for you (N)** notice. Clicking a single ask's notice opens that ask next to its session.
+Watchtower notifies you when an agent files an ask (**Agent asks: <title>**). Several at once arrive as one **Waiting for you (N)** notice. Clicking one ask's notice opens it next to its session.
 
 ## When it's empty or wrong
 
-- **The drawer did not open.** The pane may be too narrow for it beside the terminal; use **Open** on the banner. Or you closed it with **Later**; it stays closed until the next Full ask.
+- **The drawer did not open.** There was no room, you were typing in the pane it would cover, or another session's drawer is already open; use **Open** on the banner. Or you closed it with **Later**; it stays closed until the next Full ask.
 - **The answer did not reach the agent.** Follow the highlighted line over the terminal. If the ask shows **May not have reached the session. The answer is saved.**, it is not sent again: the agent reads it in its next brief.
 - **Withdrawn or Replaced.** The agent withdrew the ask or filed a newer round. It moves to **▸ N closed**.
 - **No Not clear?** Review asks have none; it sits under each question and, as **?**, on each check step.
 - **Couldn't explain.** The chat could not open; **Retry** opens it again. Without **Retry**, the ask's workbench is gone.
-- **Unsent answers on quit.** Drafts survive switching sessions, workbenches and tabs. Quitting Watchtower with unsent answers asks first.
+- **Unsent answers on quit.** Drafts survive switching sessions, workbenches and tabs; quitting with unsent answers asks first.
 
 Answer not reaching the agent? See [A Workbench session or ask is stuck](../../troubleshooting/workbench-session-or-ask-stuck.md).
 

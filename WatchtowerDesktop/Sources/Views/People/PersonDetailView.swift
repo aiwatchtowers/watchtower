@@ -86,7 +86,7 @@ struct PersonDetailView: View {
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .task(id: card.userID) {
-            loadExpertise()
+            await loadExpertise()
         }
     }
 
@@ -218,21 +218,21 @@ struct PersonDetailView: View {
         }
     }
 
-    private func loadExpertise() {
-        guard JiraQueries.isConnected(), let db = dbManager else {
-            expertiseTags = []
-            return
-        }
+    private func loadExpertise() async {
+        // Never show the previous person's tags while this read runs.
+        expertiseTags = []
+        guard let db = dbManager else { return }
+        let slackID = card.userID
         let now = Date()
         let from = Calendar.current.date(byAdding: .day, value: -30, to: now) ?? now
-        do {
-            let stats = try db.dbPool.read { database in
-                try JiraQueries.fetchDeliveryStats(database, slackID: card.userID, from: from, to: now)
-            }
-            expertiseTags = stats.components + stats.labels
-        } catch {
-            expertiseTags = []
+        let tags = try? await db.dbPool.read { database -> [String] in
+            guard try JiraQueries.isConnected(database) else { return [] }
+            let stats = try JiraQueries.fetchDeliveryStats(database, slackID: slackID, from: from, to: now)
+            return stats.components + stats.labels
         }
+        // A newer card's load owns the state now.
+        guard !Task.isCancelled else { return }
+        expertiseTags = tags ?? []
     }
 
     // MARK: - History

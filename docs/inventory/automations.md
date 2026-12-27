@@ -627,6 +627,9 @@ transaction that records the press on the output, and wakes the daemon. It
 does not go through the event bus; its `event_json` is `{"reply": {output_id,
 action, value, data, card}}` built from the stored output, never from the
 caller.
+An automation pressed on the Stream Deck goes through the same quick run: after
+the receiver's checks (AGENT-07) the app runs `automations run <id> --json` and
+writes no run itself.
 Built-ins (C2, plan 2026-10-22 Task 7, owner-approved in ask #502):
 `automations run <id>` on a built-in only queues a `manual` row and asks the
 daemon for a sync (`signalSyncNow`); the daemon's slot executor runs it at the
@@ -661,6 +664,7 @@ a script inline would escape all three.
 - `WatchtowerDesktop/Tests/Core/InboxReplyPressTests.swift` — `testAuto09_ReplyPressOnlyQueues` (2026-10-21)
 - `internal/daemon/automation_wake_test.go` — `TestDaemon_AutomationWakeSignalDoesNotStartSync`
 - `WatchtowerDesktop/Tests/Core/WorkbenchHeaderAutomationButtonsTests.swift` — `testAuto09_HeaderButtonOnlyQueues` (a workbench header button's click is exactly `automations run <id> --json`; Swift writes no run)
+- `WatchtowerDesktop/Tests/StreamDeckAutomationTests.swift` — `testAuto09_DeckPressOnlyQueues` (2026-12-27: a press on the Stream Deck is exactly `automations run <id> --json`; Swift writes no run)
 - `internal/automations/bus_test.go` — `TestAuto09_FlushOnlyQueues`, `TestBus_OneRunPerAutomationPerCycle` (P4)
 - `internal/automations/events_test.go` — `TestBus_EventsCarryNoContent` (P4)
 - The approval trigger (Inbox builder B, 2026-11-06): `internal/automations/builtin/approvals_test.go` — `TestApprovalFire_QueuesOneEventRunAndWakes`, `TestApprovalFire_SecondFireMergesIntoTheQueuedRun`, `TestApprovalFire_101RefsCapAt100AndTruncated`, `TestApprovalFire_NotRunnableQueuesNothing`, `TestSweepApprovals`; `cmd/inbox_approvals_test.go` — `TestInboxApprovalsChanged_QueuesWithoutADaemon`
@@ -838,6 +842,7 @@ turn a recipe into arbitrary code execution.
 
 ## Changelog
 
+- 2026-12-27 (automations from the Stream Deck, spec `docs/superpowers/specs/2026-12-27-stream-deck-bench-screens-design.md` §10, **owner approved in ask #3205**): AUTO-09 — a press on the deck goes through the quick run and writes no run itself. No guard relaxed or renamed; new guard `testAuto09_DeckPressOnlyQueues`.
 - 2026-12-26 (Antigravity as a provider, #3033; strengthening only, no guard relaxed, no contract weakened): AUTO-08 — the 12-turn cap of `agent()` holds on agy too. The client counts agy's `usage_update` that carries a `turnUsage`, one for each model response, with the shared `acpkit.TurnLimit`, and falls back to the stream rule when a version sends none. The response past the cap cancels the turn, ends the process group and fails the call as `budget`; a refusal of the tool guard stays the reason. New tests: `TestAgyMaxTurns`, `TestAgyMaxTurns_KeptSession`, `TestAgyMaxTurns_RefusalIsNoBudget`, `TestAgyMaxTurns_CancelIsNoBudget`, `TestAgyTurnMarker`.
 - 2026-12-26 (GitHub Copilot as a provider, #3035; strengthening only, no guard relaxed, no contract weakened): AUTO-08 — the 12-turn cap of `agent()` holds on Copilot too. The client counts Copilot's `usage_update`, one ahead of each model response, and falls back to the stream rule when a version sends none; the response past the cap ends the process group and the call with the `budget` failure. The counter is `acpkit.TurnLimit`, shared with OpenCode, whose rule is unchanged. New tests: `TestCopilotMaxTurns`, `TestTurnLimit_Markers`, `TestOpenCodeMaxTurns_UsageIsNoTurn`.
 - 2026-12-25 (OpenCode as a provider, #3013; note only, no guard changed): P6 — an `agent()` child on OpenCode also gets `XDG_DATA_HOME` when the daemon has it set to an absolute path: the folder where OpenCode keeps its sign-in, a path and never a key. The Claude and Codex children are unchanged. New test: `TestOpenCodeAgentClient_Environment`.

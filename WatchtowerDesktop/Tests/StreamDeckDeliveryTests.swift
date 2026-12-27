@@ -23,6 +23,8 @@ final class StreamDeckDeliveryTests: XCTestCase {
     private var defaults: UserDefaults!
     private var center: TerminalCenter!
     private var vm: WorkbenchesViewModel!
+    /// Only the automation's test opens it.
+    private var quickRun: QuickRunCenter?
     private var observer: (any NSObjectProtocol)?
     private var script: GroupProcess?
 
@@ -136,6 +138,35 @@ final class StreamDeckDeliveryTests: XCTestCase {
         XCTAssertEqual(status, "allowed")
     }
 
+    /// The same way for an automation: the script posts version 4, whose
+    /// shown label and confirmed hash only the MAC knows.
+    func testAnAutomationFromThePluginsScriptReachesTheApp() async throws {
+        try skipOnHostedRunner()
+        let label = "Ночная проверка: 5:x 🚀"
+        let automation = try await pool.write { d in
+            try TestDatabase.insertAutomation(d, slug: "nightly-check", name: label)
+        }
+        let runner = FakeCLIRunner(stdout: Data(#"{"run_id":1,"coalesced":false,"daemon_running":true}"#.utf8))
+        let automations = AutomationsViewModel(dbPool: pool, cli: AutomationsCLI(runner: runner)) { _ in }
+        let quickRun = QuickRunCenter(dbPool: pool, viewModel: automations, notifier: AutomationRunNotifier())
+        self.quickRun = quickRun
+
+        let ended = expectation(description: "the receiver started it or refused")
+        withObservationTracking {
+            _ = quickRun.watched
+        } onChange: {
+            ended.fulfill()
+        }
+        try await post(until: ended) { keyID, key in
+            try StreamDeckAutomationMessage(
+                v: 4, key: keyID, automation: automation, confirmed: 0,
+                nonce: UUID().uuidString.lowercased(), at: Int64(self.now.timeIntervalSince1970), mac: "")
+                .signed(key: key, label: label, confirmedHash: "h1")
+                .json()
+        }
+        XCTAssertEqual(runner.invocations, [["automations", "run", String(automation), "--json"]])
+    }
+
     // MARK: - Helpers
 
     private let now = Date(timeIntervalSince1970: 1_700_000_000)
@@ -169,6 +200,7 @@ final class StreamDeckDeliveryTests: XCTestCase {
         until ended: XCTestExpectation, message: (_ keyID: String, _ key: Data) throws -> String
     ) async throws {
         var log: [String] = []
+        var replies: [String] = []
         let now = now
         let keys = StreamDeckKeyStore(defaults: defaults, keychain: FakeStreamDeckKeychain()) { _ in }
         try keys.turnOn()
@@ -180,6 +212,8 @@ final class StreamDeckDeliveryTests: XCTestCase {
             threadCenter: { nil },
             commitText: {},
             isComposing: { false },
+            quickRun: { [weak self] in self?.quickRun },
+            reply: { replies.append($0) },
             log: {
                 log.append($0)
                 ended.fulfill()
@@ -206,5 +240,7 @@ final class StreamDeckDeliveryTests: XCTestCase {
         let printed = try String(contentsOf: errors, encoding: .utf8)
         XCTAssertEqual(script.exitStatus, 0, printed)
         XCTAssertEqual(log, [])
+        // Only a start form or a refusal is answered, and only an automation's.
+        XCTAssertEqual(replies, [])
     }
 }

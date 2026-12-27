@@ -41,6 +41,10 @@ final class SwiftDeletingRowsGuardTests: XCTestCase {
                 + "also while the row is being deleted"),
         "WatchtowerCore/Database/Queries/TerminalSessionQueries.swift:fetchDeleting":
             Allowed(count: 2, why: "reads exactly the deleting rows: the background cleanup and the Not fully cleaned rows"),
+        "WatchtowerCore/Database/Queries/HeldPromptQueries.swift:held":
+            Allowed(count: 1, why: "by id: the row's held first prompt, also while the row is being deleted"),
+        "WatchtowerCore/Database/Queries/TerminalSessionQueries.swift:giveBackHeldLines":
+            Allowed(count: 1, why: "by id: the row's target right before its delete, so the owner's lines wait again"),
         "WatchtowerCore/Database/Queries/AutomationQueries.swift:disownUnattachedSessions":
             Allowed(count: 1, why: "clears the run marker on every unattached row, deleting ones too, so a Resume never makes one adoptable")
     ]
