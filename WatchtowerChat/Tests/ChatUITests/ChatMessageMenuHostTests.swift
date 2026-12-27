@@ -245,7 +245,8 @@ final class ChatMessageMenuHostTests: XCTestCase {
         let turn = ChatProvisionalTurn(clientKey: "k", text: "On its way", ownerMessageFloor: nil)
         sending.provisional = ChatFeedProvisional(turn: turn, caption: ChatProvisionalTurn.sendingLine)
         let (_, seen) = open([], sending)
-        XCTAssertTrue(words.contains(ChatProvisionalTurn.sendingLine), "\(words)")
+        // macOS 26 joins the bubble's text and its caption into one label, macOS 27 keeps them apart.
+        XCTAssertTrue(words.contains { $0.contains(ChatProvisionalTurn.sendingLine) }, "\(words)")
         XCTAssertFalse(seen.actions.isEmpty, "its bubble is drawn")
         XCTAssertTrue(seen.places.isEmpty && seen.actions.allSatisfy { $0 == nil }, "\(seen.places.map(\.id))")
     }
