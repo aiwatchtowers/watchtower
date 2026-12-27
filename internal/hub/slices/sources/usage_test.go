@@ -390,10 +390,9 @@ func TestUsageCapKeepsPrimaryWindows(t *testing.T) {
 	}
 }
 
-// The default gap sits under the publisher's full-diff period: a full diff
-// a period after the last build (minus jitter) rebuilds, an Items call half
-// a period in serves the cache.
-func TestUsageGapRebuildsOnEveryFullDiff(t *testing.T) {
+// The default gap is five full-diff periods: the full diffs before it serve
+// the cache, the one that reaches it rebuilds.
+func TestUsageGapRebuildsOnEveryFifthFullDiff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d := openUsageDB(t)
 		calls := 0
@@ -415,8 +414,11 @@ func TestUsageGapRebuildsOnEveryFullDiff(t *testing.T) {
 		}
 		step(0, 1)
 		step(15*time.Second, 1)
-		step(hubslices.FullDiffEvery-time.Second, 2)
-		step(2*hubslices.FullDiffEvery-2*time.Second, 3)
+		step(hubslices.FullDiffEvery, 1)
+		step(4*hubslices.FullDiffEvery, 1)
+		step(5*hubslices.FullDiffEvery, 2)
+		step(9*hubslices.FullDiffEvery, 2)
+		step(10*hubslices.FullDiffEvery, 3)
 	})
 }
 
@@ -440,7 +442,7 @@ func TestUsageWriteAfterARebuildShowsWithinAPeriodAndTheGap(t *testing.T) {
 			time.Sleep(time.Until(start.Add(at)))
 			return decodeUsage(t, usageItem(t, src)).Spend.Periods[0].Calls
 		}
-		gap := hubslices.FullDiffEvery / 2
+		gap := 5 * hubslices.FullDiffEvery
 		calls(0)                   // a full pass builds
 		calls(gap + 7*time.Second) // a dirty pass rebuilds
 		write := gap + 8*time.Second
@@ -449,10 +451,10 @@ func TestUsageWriteAfterARebuildShowsWithinAPeriodAndTheGap(t *testing.T) {
 		if got := calls(write + hubslices.Debounce); got != 0 {
 			t.Fatalf("the dirty pass right after a rebuild rebuilt: %d", got)
 		}
-		if got := calls(hubslices.FullDiffEvery); got != 0 {
+		if got := calls(2 * gap); got != 0 {
 			t.Fatalf("the full pass inside the gap rebuilt: %d", got)
 		}
-		deliver := 2 * hubslices.FullDiffEvery
+		deliver := 2*gap + hubslices.FullDiffEvery
 		if got := calls(deliver); got != 1 {
 			t.Fatalf("the next full pass did not deliver the write: %d", got)
 		}
@@ -523,17 +525,17 @@ func TestUsageSourceThrottlesRebuilds(t *testing.T) {
 			if _, err := src.Items(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			time.Sleep(time.Until(start.Add(time.Duration(i+1) * 29 * time.Second / 5)))
+			time.Sleep(time.Until(start.Add(time.Duration(i+1) * 29 * time.Second * 2)))
 		}
 		if calls != 1 {
-			t.Fatalf("%d spend builds within 24 s", calls)
+			t.Fatalf("%d spend builds within 4 min", calls)
 		}
-		time.Sleep(time.Until(start.Add(31 * time.Second)))
+		time.Sleep(time.Until(start.Add(301 * time.Second)))
 		if _, err := src.Items(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		if calls != 2 {
-			t.Fatalf("%d spend builds after 31 s", calls)
+			t.Fatalf("%d spend builds after 5 min", calls)
 		}
 	})
 }
@@ -560,6 +562,37 @@ func TestUsageSourceCancelledBuildIsNotCached(t *testing.T) {
 	if p := decodeUsage(t, usageItem(t, src)); p.Spend == nil || calls != 2 {
 		t.Fatalf("after the cancelled build: spend %+v, %d builds", p.Spend, calls)
 	}
+}
+
+// A failed read is not kept for the whole gap: the next pass 30 s later reads
+// again, and a build that worked goes back to the full gap.
+func TestUsageFailedReadIsRetriedBeforeTheGap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := openUsageDB(t)
+		calls := 0
+		spend := func(ctx context.Context, now time.Time) (UsageSpend, error) {
+			calls++
+			if calls == 1 {
+				return UsageSpend{}, errors.New("database is locked")
+			}
+			return fakeUsageSpend(ctx, now)
+		}
+		src := Usage(UsageOptions{DB: d, Spend: spend, Now: time.Now})
+		start := time.Now()
+		step := func(at time.Duration, want int, failed bool) {
+			t.Helper()
+			time.Sleep(time.Until(start.Add(at)))
+			p := decodeUsage(t, usageItem(t, src))
+			if calls != want || (p.Spend == nil) != failed {
+				t.Fatalf("at %v: %d builds, spend %+v; want %d, failed %v", at, calls, p.Spend, want, failed)
+			}
+		}
+		step(0, 1, true)
+		step(29*time.Second, 1, true)
+		step(30*time.Second, 2, false)
+		step(time.Minute, 2, false)
+		step(30*time.Second+usageMinGap, 3, false)
+	})
 }
 
 func TestUsageSourceRebuildsAfterRestart(t *testing.T) {
