@@ -447,17 +447,21 @@ name (`checkMCPFolderFlags`, `cmd/mcp_folder.go`); the global flags (`--config`,
    `TestCopilotFolder_ToolsMustLiveToTheEnd`), the first failure, the call's
    profile. `TestSpecReviewModuleClient` checks the spec reviewer's options.
 7. **The live tests.** Add `folderlive_test.go` with two tests. Both start the
-   real CLI on the owner's account and are skipped unless the variable names the
-   harness:
+   real CLI and are skipped unless the variable names the harness:
    `WATCHTOWER_LIVE_FOLDER=<id> go test ./internal/harness/<id> -run TestFolderLive -v -count=1 -timeout 45m`.
    - `TestFolderLive_ServerLifetime` over `acpkittest.NewFolderLive`: does the
      CLI keep an MCP server until its process ends? Step 3 rests on that.
+     Copilot's runs on the owner's account, OpenCode's signed out against a local
+     stub model.
    - `TestFolderLive_Turn` over `acpkittest.FolderTurns`, whole turns through
-     the module's client on a throw-away repository. `files`: a page of the full
-     40 KB arrives to its last line, and an ignored file and a link leading out
-     are refused. `short`: a turn without a tool call. `long`: several calls and
-     a long answer, the server alive at its end. `cancelled`: a cancel is
-     reported as one, and no process stays.
+     the module's client on a throw-away repository, on the owner's account. A
+     call of any tool but the three fails every turn. `files`: the answer has all
+     four marker words spread over one page of the full 16 KB, so a cut in the
+     middle shows too; an ignored file and a link leading out are refused, and
+     their text is in no tool result the client got and not in the answer; a call
+     too many fails it. `short`: a turn without a tool call. `long`: several
+     calls and a long answer, the server alive at its end. `cancelled`: a cancel
+     is reported as one, and neither the CLI nor the server is left.
 
    Keep `ReadFolderNone` until both have passed:
 
@@ -465,7 +469,7 @@ name (`checkMCPFolderFlags`, `cmd/mcp_folder.go`); the global flags (`--config`,
    |---|---|
    | Both pass | Switch the harness on (step 4) |
    | The CLI ends the server before the turn is over | Step 3 would fail good turns: stop the wiring and change the check first |
-   | The CLI cuts the 40 KB result | Lower `foldertools.MaxResultBytes` to what arrives whole on every CLI, then run again |
+   | The CLI cuts the 16 KB result | Lower `foldertools.MaxResultBytes` to what arrives whole on every CLI, then run again |
    | The text of a forbidden file comes back | No merge until the cause is fixed |
    | The CLI is not signed in, or the run cannot be done | The code may merge with `none`; the task stays open |
 
@@ -482,8 +486,9 @@ build and tool names of `codewalk`'s `hiddenNames` (`.git`, `node_modules`,
 `.build`, `DerivedData`, `.idea`, …), also when tracked; links, though
 `folder_read` follows one to a listed file; and the account's credential files
 (`chatsandbox`'s list: `~/.ssh`, `~/.aws`, …). Other dotfiles show: a `.env` that
-git does not ignore is readable. One result holds at most 40 KB; `folder_read`
-cuts a line at 2,000 characters.
+git does not ignore is readable. One result holds at most 16 KB, because
+Copilot CLI writes a tool result over 20 KiB to a file and shows the model only a
+preview; `folder_read` cuts a line at 2,000 characters.
 
 **Known limits:**
 
