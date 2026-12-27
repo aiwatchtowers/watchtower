@@ -21,7 +21,7 @@ Talk to Watchman about the goal: ask how far it is, or ask it to change the goal
 
 The chat works like any chat: quote part of an answer into your next message, **Edit** a message of yours, **Regenerate** an answer, and flip between versions with the arrows. On the phone, press and hold a message for the same actions (once your Mac is updated); the phone shows the last 60 messages and says "Earlier messages are on your tower" above them; edit an older one on the Mac.
 
-The pill under the message field (on the phone: a tap on the title) picks who answers: **Auto** (the provider in Settings) or **Claude** or **Codex**. On the Mac the pick is saved at once and applies from the next message, also one from the phone; if it can't be saved, the old pick stays and a line says why. On the phone it goes with your next message.
+The pill under the message field (on the phone: a tap on the title) picks who answers: **Auto** (the provider in Settings) or one provider: **Claude**, **Codex**, **OpenCode** or **GitHub Copilot**. On the Mac the pick is saved at once and applies from the next message, also one from the phone; if it can't be saved, the old pick stays and a line says why. On the phone it goes with your next message.
 
 ### What the chat does to the goal's sessions
 <!-- learn
@@ -52,6 +52,16 @@ Each decision Watchman makes shows in the chat as one line with **OK** and **Cor
 - **Merging**: who merges, set per project (**Project ›**).
 
 ### Progress
+<!-- learn
+id: watchman-view-progress
+title: See a goal's progress at a glance
+text: Two bars under the goal in the Watchman view show its criteria and tasks; press either to open **Progress**.
+area: development
+level: next
+kind: feature
+since: 0.36.0
+-->
+
 A press on either bar under the goal opens the whole picture: the counters, a table of tasks by stage (plan, code, review, merged) with each task's review rounds, and today's timeline (status changes, criteria, Watchman's decisions, merges). **‹ Chat** goes back.
 
 ### Goal reached

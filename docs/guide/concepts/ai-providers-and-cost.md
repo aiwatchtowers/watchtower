@@ -4,13 +4,15 @@ Watchtower has no AI of its own and no API key to paste. It calls a provider you
 
 ## The providers
 <!-- learn
-id: ai-pick-provider
-title: Pick Claude, Codex or a local model
-text: Choose the provider for every AI feature in **Settings → System → AI**; **Ollama / Local** keeps text on your Mac.
+id: ai-pick-any-provider
+title: Pick the AI provider you already use
+text: Choose Claude, Codex, OpenCode, GitHub Copilot or a local model in **Settings → System → AI**.
+replaces: [ai-pick-provider]
+changed: OpenCode and GitHub Copilot can now run Watchtower's AI.
 area: setup
 level: next
 kind: feature
-since: 0.24.0
+since: 0.36.0
 -->
 
 | Provider | How it runs | Needs |
@@ -35,7 +37,7 @@ text: Select code in **Files** and press ⌘I: the assistant reads the workbench
 area: development
 level: power
 kind: feature
-since: next
+since: 0.36.0
 action: nav:projects
 -->
 
@@ -56,7 +58,7 @@ text: Write a provider's key in `opencode.json` as `{env:NAME}` or `{file:path}`
 area: setup
 level: power
 kind: tip
-since: next
+since: 0.36.0
 -->
 
 Watchtower's AI calls through OpenCode can use a provider, such as your company's gateway, that you defined in OpenCode's global config folder (`~/.config/opencode`, `opencode.json` or `opencode.jsonc`). Watchtower copies the definition without the key, so write the key as a reference:
@@ -103,6 +105,7 @@ Defaults:
 - **Codex:** `gpt-5.6-luna` (light) and `gpt-5.6-sol` (strong), the models the Codex tool offers on a ChatGPT sign-in. A newer model such as `gpt-6-astra` needs an up-to-date Codex: run `codex update`, then type it into **Strong model**.
 - **Ollama / Local:** none, so pick a model; one model then serves both tiers.
 - **OpenCode:** none. While a tier is empty, OpenCode picks a model of a provider you signed in to or defined; Watchtower does not read the default in your own `opencode.json`. To choose one, type it as `provider/model`. OpenCode's own free models work only when you type one.
+- **GitHub Copilot:** `auto` for both tiers, so Copilot picks the model. To choose one, type its name.
 
 Override either tier in **Light model** and **Strong model**, or press **Provider default** to clear it.
 
@@ -137,7 +140,7 @@ watchtower config set ai.fallback.enabled true
 
 Use `claude` as the provider when Codex is your main one. Background summaries and your automations' AI steps switch only on a confirmed quota error, with the reserve's own **Light model** and **Strong model**. When both are out of quota, supported unfinished AI steps wait for a later sync; source syncing continues. A provider your company's profile forbids is never used as the reserve. Workbench sessions keep their own agent.
 
-New chats use **Preferred + reserve · Auto**. **Only Claude**, **Only Codex**, **Only Ollama** or an explicit model pins the chat; old chats keep their pins until you explicitly choose **Preferred + reserve · Auto model**. **Current provider** shows who actually answers and its model. Codex reads the images you attach to a message, with that message only (attach one again to ask about it later), but not PDFs or a project's images and PDFs; Ollama reads none of them, so with Ollama the paperclip picks text files only and a line under the chat says what it can't do. They start fresh on every reply and re-read the text files you sent earlier, newest first, up to 256 KB; an older file past that is named instead of read, so attach it again. A reserve missing a required tool or attachment is refused before startup.
+New chats use **Preferred + reserve · Auto**. **Only** with a provider's name (such as **Only Claude** or **Only GitHub Copilot**) or an explicit model pins the chat; old chats keep their pins until you explicitly choose **Preferred + reserve · Auto model**. **Current provider** shows who actually answers and its model. Codex reads the images you attach to a message, with that message only (attach one again to ask about it later), but not PDFs or a project's images and PDFs; Ollama reads none of them, so with Ollama the paperclip picks text files only and a line under the chat says what it can't do. They start fresh on every reply and re-read the text files you sent earlier, newest first, up to 256 KB; an older file past that is named instead of read, so attach it again. A reserve missing a required tool or attachment is refused before startup.
 
 The reserve is chosen before a new turn starts. A quota failure after work starts keeps the partial reply and offers **Review actions**, which opens saved actions without sending, approving or repeating anything. Check those actions, choose a provider if needed, then send a new message.
 
@@ -156,7 +159,7 @@ text: Tick Slack, Email or Meetings in **On This Mac Only**: a local model reads
 area: setup
 level: power
 kind: feature
-since: next
+since: 0.36.0
 action: hotkey:settings
 -->
 
