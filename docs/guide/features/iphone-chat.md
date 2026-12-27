@@ -41,7 +41,7 @@ Press and hold a message for its menu:
 
 - **Copy** takes the text.
 - **Ask about this**, on an answer: choose a passage; it waits above the field with a **Comment (optional)** line and goes with your next message.
-- **Edit** (yours) and **Regenerate** (an answer), while no answer runs. Regenerate fails on quota-stopped replies.
+- **Edit** (yours) and **Regenerate** (an answer), while no answer runs. A reply stopped by the quota has no Regenerate.
 - **Previous version** or **Next version**, while no answer runs: if there is one.
 
 On a question, an approval card or **Worked**, press and hold the title. Tap outside the menu to close it. While the Mac is offline the field and buttons turn off and your text stays.
