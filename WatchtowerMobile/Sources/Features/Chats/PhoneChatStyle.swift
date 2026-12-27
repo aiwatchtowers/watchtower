@@ -5,6 +5,10 @@ import SwiftUI
 /// chips through this, from the phone's DesignSystem (`Card`, `ChatCardButtonStyle`, the chip on `Fill.card`).
 /// Injected once on the conversation screen and its sheets (`ChatConversationView.style`).
 struct PhoneChatStyle: ChatUIStyle {
+    /// Which chat it draws: the Watchman chat's Send is in Watchman's purple.
+    enum Look { case chat, watchman }
+    var look = Look.chat
+
     func primaryButton(_ title: String, action: @escaping () -> Void) -> AnyView {
         AnyView(Button(title, action: action).buttonStyle(ChatCardButtonStyle(fill: PhoneTone.accent.color, label: .white)))
     }
@@ -68,7 +72,7 @@ extension PhoneChatStyle {
             Button(action: action) {
                 Image(systemName: isStreaming ? "stop.fill" : "arrow.up")
             }
-            .buttonStyle(ChatRoundButtonStyle())
+            .buttonStyle(ChatRoundButtonStyle(tone: look == .watchman ? .purple : .accent))
             .disabled(!active)
             .accessibilityLabel(isStreaming ? ChatComposerModel.stopLabel : ChatComposerModel.sendLabel)
             .accessibilityIdentifier(isStreaming ? "chat.composer.stop" : "chat.composer.send")
@@ -243,13 +247,16 @@ private struct ChatCardButtonLabel: View {
 
 /// The composer's round button: a symbol in an accent circle of the touch size, on the card fill when off.
 private struct ChatRoundButtonStyle: ButtonStyle {
+    let tone: PhoneTone
+
     func makeBody(configuration: Configuration) -> some View {
-        ChatRoundButtonLabel(configuration: configuration)
+        ChatRoundButtonLabel(configuration: configuration, tone: tone)
     }
 }
 
 private struct ChatRoundButtonLabel: View {
     let configuration: ButtonStyleConfiguration
+    let tone: PhoneTone
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
@@ -257,7 +264,7 @@ private struct ChatRoundButtonLabel: View {
             .font(TypeScale.rowEmphasis)
             .foregroundStyle(isEnabled ? Color.white : Color.secondary)
             .frame(width: PhoneMetrics.minTouch, height: PhoneMetrics.minTouch)
-            .background(isEnabled ? PhoneTone.accent.color : Fill.card, in: Circle())
+            .background(isEnabled ? tone.color : Fill.card, in: Circle())
             .contentShape(Circle())
             .opacity(configuration.isPressed ? PhoneOpacity.pressed : 1)
     }

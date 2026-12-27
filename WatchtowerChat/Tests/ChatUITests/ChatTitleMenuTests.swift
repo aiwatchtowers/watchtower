@@ -8,7 +8,7 @@ import XCTest
 final class ChatTitleMenuTests: XCTestCase {
     private let projects = [ChatList.Project(id: 7, name: "acme-platform"), ChatList.Project(id: 8, name: "acme-site")]
 
-    private let everything = ChatProviderCaps(images: true, pdfs: true, readFolder: true, claudeAITools: true, chatGate: true)
+    private let everything = ChatProviderCaps(images: true, pdfs: true, readFolder: true, assistantConnectors: true, chatGate: true)
 
     private struct Rig {
         let client: FakeChatClient

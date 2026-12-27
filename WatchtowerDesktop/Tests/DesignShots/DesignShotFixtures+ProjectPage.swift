@@ -72,7 +72,7 @@ enum ProjectPageShotFixtures {
             try ChatProjectQueries.addSource(db, projectID: project.id, kind: .slackChannel, ref: "1:C1", label: "#acme-research")
             return project.id
         }
-        let chatVM = ChatViewModel(client: DatabaseProjectClient(db: manager.dbPool), dbPool: manager.dbPool)
+        let chatVM = ChatViewModel(client: DatabaseProjectClient(db: manager.dbPool), dbPool: manager.dbPool, provider: .claude)
         chatVM.openProject(projectID)
         let fixture = Fixture(manager: manager, path: path, chatVM: chatVM, projectID: projectID)
         fixtures[empty] = fixture

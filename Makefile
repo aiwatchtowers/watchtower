@@ -59,7 +59,7 @@ LINEAR_ID   ?= $(WATCHTOWER_LINEAR_CLIENT_ID)
 JIRA_SECRET ?= $(WATCHTOWER_JIRA_CLIENT_SECRET)
 LDFLAGS     := -ldflags "-X watchtower/cmd.Version=$(VERSION) -X watchtower/cmd.Commit=$(COMMIT) -X watchtower/cmd.BuildDate=$(BUILD_DATE) -X watchtower/cmd.BuildFlavor=$(BUILD_FLAVOR) -X watchtower/internal/auth.DefaultClientID=$(OAUTH_ID) -X watchtower/internal/auth.DefaultClientSecret=$(OAUTH_SECRET) -X watchtower/internal/auth.RetiredSharedClientID=$(RETIRED_SLACK_CLIENT_ID) -X watchtower/internal/calendar.DefaultGoogleClientID=$(GOOGLE_ID) -X watchtower/internal/calendar.DefaultGoogleClientSecret=$(GOOGLE_SECRET) -X watchtower/internal/jira.DefaultJiraClientID=$(JIRA_ID) -X watchtower/internal/jira.DefaultJiraClientSecret=$(JIRA_SECRET) -X watchtower/internal/linear.DefaultLinearClientID=$(LINEAR_ID) -X watchtower/internal/hub/identity.KeychainBuildFlag=false"
 
-.PHONY: golangci-version-check build bridge-build test test-verbose test-cover cover-packages test-race race-packages test-codeindex-full lint lint-diff lint-swift lint-all install clean app app-dev dmg app-swap app-install test-swift test-swift-strict-pool kit-test chattext-test chat-test interface-test gen-interface gen-interface-check e2e-vectors test-scripts hooks leak-check periphery periphery-check periphery-baseline release-check editor-bridge-check mobile-gen mobile-dd-check mobile-build mobile-test mobile-run mobile-shots desktop-shots design-gallery mobile-archive mobile-appstore asc-key-check mobile-testflight mobile-testflight-upload testflight cloudkit-check cloudkit-subscriptions-deployed relay-go relay-proto relay-interop relay-interop-kit relay-interop-kit-hub hub-smoke hub-staging deck-plugin deck-test
+.PHONY: golangci-version-check build bridge-build test test-verbose test-cover cover-packages test-race race-packages test-codeindex-full lint lint-diff lint-swift lint-all install clean app app-dev dmg app-swap app-install test-swift test-swift-strict-pool kit-test chattext-test chat-test interface-test gen-interface gen-interface-check gen-agents e2e-vectors test-scripts hooks leak-check periphery periphery-check periphery-baseline release-check editor-bridge-check mobile-gen mobile-dd-check mobile-build mobile-test mobile-run mobile-shots desktop-shots design-gallery mobile-archive mobile-appstore asc-key-check mobile-testflight mobile-testflight-upload testflight cloudkit-check cloudkit-subscriptions-deployed relay-go relay-proto relay-interop relay-interop-kit relay-interop-kit-hub hub-smoke hub-staging deck-plugin deck-test
 
 build:
 	go build $(LDFLAGS) -o $(BINARY_NAME) .
@@ -204,6 +204,16 @@ gen-interface:
 
 gen-interface-check:
 	go run ./internal/tower/gen -root . -check
+	go run ./internal/harness/agentsjson/gen -root . -check
+
+# Writes the bundled agent_capabilities.json (internal/sessionagent and the
+# Kit's Resources, the same bytes) and the Desktop's generated Swift (the
+# bundled registry string, the tests' agent fixtures) and the modules' own
+# provider rows (internal/providers/caps/module_rows.json) and the chat's
+# sign-in commands (WatchtowerChatText's SignInCommands.generated.swift) from
+# the harness registry; the check runs in gen-interface-check.
+gen-agents:
+	go run ./internal/harness/agentsjson/gen -root .
 
 # Inner-loop tests for WatchtowerChat (ChatWire: the chat wire models, operations
 # and stores; ChatUI: the chat views and models; both shared by the Mac and the
@@ -298,6 +308,7 @@ SHOTS_DIR ?= build/mobile-shots
 # SHOTS_ONLY=workchat-agents only the session chat's agents sheet mockups (#2065, P1–P4).
 # SHOTS_ONLY=start-form only the automation start form sheet (start-form-*, #2683).
 # SHOTS_ONLY=watchman only the Watchman frames (watchman-*: the setup card and section, watchman-settings mockup 4; Project setup and the merge cards on Sessions, One Watchman #3058).
+# SHOTS_ONLY=watchman-start only the start of Watchman from the phone (watchman-start-*, phone-watchman mockup E–R, #3675).
 # SHOTS_ONLY=watchman-mode only the Watchman mode's session screens (watchman-mode-*, watchman-mode mockup 7).
 # SHOTS_ONLY=review-questions only a review with questions answered without a verdict (#1260, P1–P2).
 # SHOTS_ONLY=usage only the usage frames (U1–U6: the Inbox line, the Apps tile and the Usage screen, #2819).
@@ -312,7 +323,7 @@ mobile-shots: mobile-dd-check
 	mkdir -p "$(SHOTS_DIR)"
 	TEST_RUNNER_WATCHTOWER_SHOTS_ONLY="$(SHOTS_ONLY)" TEST_RUNNER_WATCHTOWER_SHOTS_DIR="$(abspath $(SHOTS_DIR))" $(LOW_PRIO) xcodebuild test -project $(MOBILE_PROJ) \
 		-scheme WatchtowerMobile -destination '$(MOBILE_DEST)' CODE_SIGNING_ALLOWED=NO $(MOBILE_XCB) \
-		-only-testing:WatchtowerMobileTests/ScreenshotTourTests$(if $(filter relay-phase5,$(SHOTS_ONLY)),/testTheRelayPhase5Shots,$(if $(filter chat,$(SHOTS_ONLY)),/testTheChatShots,$(if $(filter inbox,$(SHOTS_ONLY)),/testTheInboxShots,$(if $(filter inbox-approval,$(SHOTS_ONLY)),/testTheInboxApprovalMockShots,$(if $(filter spec-review,$(SHOTS_ONLY)),/testTheSpecReviewShots,$(if $(filter workchat-agents,$(SHOTS_ONLY)),/testTheWorkchatAgentsShots,$(if $(filter watchman,$(SHOTS_ONLY)),/testTheWatchmanShots,$(if $(filter watchman-mode,$(SHOTS_ONLY)),/testTheWatchmanModeShots,$(if $(filter review-questions,$(SHOTS_ONLY)),/testTheReviewQuestionsShots,$(if $(filter usage,$(SHOTS_ONLY)),/testTheUsageShots,$(if $(filter session-close,$(SHOTS_ONLY)),/testTheSessionCloseShots,$(if $(filter aoh-phase1,$(SHOTS_ONLY)),/testTheAOHPhase1MockShots,$(if $(filter notifications,$(SHOTS_ONLY)),/testTheNotificationsShots,$(if $(filter start-form,$(SHOTS_ONLY)),/testTheStartFormShots,$(if $(filter first-sync,$(SHOTS_ONLY)),/testTheFirstSyncShots,$(if $(SHOTS_ONLY),/testTheRelayPhase4Shots))))))))))))))))
+		-only-testing:WatchtowerMobileTests/ScreenshotTourTests$(if $(filter relay-phase5,$(SHOTS_ONLY)),/testTheRelayPhase5Shots,$(if $(filter chat,$(SHOTS_ONLY)),/testTheChatShots,$(if $(filter inbox,$(SHOTS_ONLY)),/testTheInboxShots,$(if $(filter inbox-approval,$(SHOTS_ONLY)),/testTheInboxApprovalMockShots,$(if $(filter spec-review,$(SHOTS_ONLY)),/testTheSpecReviewShots,$(if $(filter workchat-agents,$(SHOTS_ONLY)),/testTheWorkchatAgentsShots,$(if $(filter watchman,$(SHOTS_ONLY)),/testTheWatchmanShots,$(if $(filter watchman-start,$(SHOTS_ONLY)),/testTheWatchmanStartShots,$(if $(filter watchman-mode,$(SHOTS_ONLY)),/testTheWatchmanModeShots,$(if $(filter review-questions,$(SHOTS_ONLY)),/testTheReviewQuestionsShots,$(if $(filter usage,$(SHOTS_ONLY)),/testTheUsageShots,$(if $(filter session-close,$(SHOTS_ONLY)),/testTheSessionCloseShots,$(if $(filter aoh-phase1,$(SHOTS_ONLY)),/testTheAOHPhase1MockShots,$(if $(filter notifications,$(SHOTS_ONLY)),/testTheNotificationsShots,$(if $(filter start-form,$(SHOTS_ONLY)),/testTheStartFormShots,$(if $(filter first-sync,$(SHOTS_ONLY)),/testTheFirstSyncShots,$(if $(SHOTS_ONLY),/testTheRelayPhase4Shots)))))))))))))))))
 
 # The Desktop style guide's shots (WatchtowerDesktop/Tests/DesignShots, #719):
 # every DesignShotCatalog entry in light and dark mode as PNGs, written to
@@ -507,7 +518,7 @@ mobile-testflight-upload: asc-key-check
 # ProcessPipes' own threads) hangs or times out here, as it did on the 3-core
 # CI runner. Runs after a test build (--skip-build); CI runs it in Swift Test.
 # A new suite that spawns a child process belongs in this list.
-STRICT_POOL_SUITES = ProcessPipes|CLIRunner|JiraBoardsCLITests|DaemonManager|UpdateService|FoundationChatSessionProcessTests|CodeCLIProcessTests|CodeIndexCenterTests|CodeNavRealCLITests|OpenQuicklyCenterTests|CodeUsagesCenterTests|CodeNavQuitTests
+STRICT_POOL_SUITES = ProcessPipes|CLIRunner|JiraBoardsCLITests|DaemonManager|UpdateService|FoundationChatSessionProcessTests|CodeCLIProcessTests|CodeIndexCenterTests|CodeNavRealCLITests|OpenQuicklyCenterTests|CodeUsagesCenterTests|CodeNavQuitTests|AssistantConnectorsModelTests
 test-swift-strict-pool:
 	cd WatchtowerDesktop && LIBDISPATCH_COOPERATIVE_POOL_STRICT=1 $(LOW_PRIO) swift test $(DESKTOP_SWIFT_FLAGS) --skip-build --filter '$(STRICT_POOL_SUITES)'
 

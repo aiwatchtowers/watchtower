@@ -64,13 +64,13 @@ public struct ChatMessageRow: View {
                     }
                 }
                 .modifier(ChatRowPress(action: pressAction))
-                if pressAction == nil {
+                if pressAction == nil || isBlank {
                     actionsRow
                         .opacity(!style.actionsOnHover || hovering || isLast ? 1 : 0)
                 }
             }
             .accessibilityIdentifier("chat.message.\(message.id)")
-            if pressAction != nil {
+            if pressAction != nil, !isBlank {
                 menuRowLine
             }
         }
@@ -118,6 +118,15 @@ public struct ChatMessageRow: View {
     static func editedCardID(_ artifact: ChatFeed.EditedArtifact) -> String {
         "\(artifact.key)#\(artifact.version)"
     }
+
+    /// A reply that draws nothing at all (stopped before its first part): there is nothing to press, so its actions
+    /// stay under it also where they are in the menu (`ChatUIStyle.actionsInMenu`). Pure.
+    static func isBlank(_ message: ChatFeed.Message, parts: [ChatPart], isTurnRunning: Bool) -> Bool {
+        message.role != "user" && parts.isEmpty && editedCards(of: message).isEmpty
+            && !showsThinking(status: message.status, parts: parts, isTurnRunning: isTurnRunning, role: message.role)
+    }
+
+    private var isBlank: Bool { Self.isBlank(message, parts: parts, isTurnRunning: context.isTurnRunning) }
 
     private var isStopped: Bool {
         Self.isStopped(status: message.status, isReplyRunning: context.isTurnRunning, isTurnRunning: isTurnRunning)

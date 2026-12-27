@@ -46,7 +46,7 @@ func TestResume_LaunchesTheIDStoredSinceTheRowWasRead(t *testing.T) {
 	row := w.existingSession(w.target("Ship it"))
 	const later = "00000000-0000-4000-8000-0000000000e2"
 	reopenLocked = func(id int64) {
-		_, err := w.db.Exec(`UPDATE terminal_sessions SET claude_session_id = ? WHERE id = ?`, later, id)
+		_, err := w.db.Exec(`UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?`, later, id)
 		assert.NoError(t, err)
 	}
 	t.Cleanup(func() { reopenLocked = nil })
@@ -80,7 +80,7 @@ func TestWake_ConversationReplacedAfterAdmitLaunchesNothing(t *testing.T) {
 	w := newWorld(t)
 	row := w.existingSession(w.target("Ship it"))
 	var old string
-	require.NoError(t, w.db.QueryRow(`SELECT claude_session_id FROM terminal_sessions WHERE id = ?`, row).Scan(&old))
+	require.NoError(t, w.db.QueryRow(`SELECT agent_session_id FROM terminal_sessions WHERE id = ?`, row).Scan(&old))
 	const fresh = "00000000-0000-4000-8000-0000000000f1"
 	type stamp struct {
 		gen    int64
@@ -98,7 +98,7 @@ func TestWake_ConversationReplacedAfterAdmitLaunchesNothing(t *testing.T) {
 		Admit: func(context.Context, map[int64]bool) (bool, error) {
 			// The Desktop's Start fresh, as its write does it: a new id, a
 			// launch (its own bump), and a stamp this test can tell apart.
-			_, err := w.db.Exec(`UPDATE terminal_sessions SET claude_session_id = ?, launch_gen = launch_gen + 1,
+			_, err := w.db.Exec(`UPDATE terminal_sessions SET agent_session_id = ?, launch_gen = launch_gen + 1,
 				last_active_at = '2000-01-01T00:00:00Z' WHERE id = ?`, fresh, row)
 			started = read()
 			return err == nil, err
@@ -110,8 +110,8 @@ func TestWake_ConversationReplacedAfterAdmitLaunchesNothing(t *testing.T) {
 	assert.Equal(t, started, read(), "no launch_gen bump, no last_active_at touch")
 
 	// Start fresh's undo (TerminalSessionQueries.restoreConversation).
-	res, err := w.db.Exec(`UPDATE terminal_sessions SET claude_session_id = ?
-		WHERE id = ? AND claude_session_id IS ? AND launch_gen = ?`, old, row, fresh, started.gen)
+	res, err := w.db.Exec(`UPDATE terminal_sessions SET agent_session_id = ?
+		WHERE id = ? AND agent_session_id IS ? AND launch_gen = ?`, old, row, fresh, started.gen)
 	require.NoError(t, err)
 	n, err := res.RowsAffected()
 	require.NoError(t, err)

@@ -21,6 +21,9 @@ public enum ActionReason: String, Codable, CaseIterable, Sendable {
     case claudeNotFound = "claude_not_found"
     /// A phone start launched Codex and the login shell found no `codex`.
     case codexNotFound = "codex_not_found"
+    /// A phone start launched a session agent whose binary the login shell did not find: the generic code beside the
+    /// per-agent ones above, which stay accepted (harness modules).
+    case agentNotFound = "agent_not_found"
     case expired
     case cancelled
     /// The hub restarted between `begun` and `done` (spec §5.2 rule 1).

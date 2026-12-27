@@ -301,9 +301,9 @@ A phone upload becomes a job in the sidecar's queue; Desktop's `PhoneRecordingQu
 Carried over from main's Swift-hub text (asks #514/#519/#521/#523, boards #986/#1008/#1017); the Go hub (`internal/hub/slices/sources`, `internal/hub/actions/handlers`) is the one that does it now.
 
 - **`terminal_session`** (`slices/sources/terminal_session.go`): the agent sessions (Claude Code and Codex) of the published workbenches, every live one plus the newest 50 by `last_active_at` per workbench. Shell sessions and sessions of a workbench outside the 100 are not published. A multi-folder bench (more than one live folder) adds `folder` (the session's folder name; a row with no folder is in the home folder) and a sub-session adds `parent_session_id` (spec 2026-11-18 §6.14); both are omitted otherwise and by an older Mac. The phone shows the folder after the state caption and a sub-session flat, as `from #<id>`.
-- **What the session takes from the phone (U5).** Each record carries `phone` (`input`, `input_while_working`, `permission_answer`, `interrupt`), the phone half of its agent's capability row (Go `sessionagent.Caps.Phone`, Swift `AgentSessionCaps.phone`), and the rows the hub's handlers refuse (`not_supported`) and hold lines by: Claude Code takes everything; Codex takes lines and Finish only while idle (the hub holds a line while it works, ask #523) and no permission answer or Interrupt (asks #521, #523). The phone shows the composer, Finish, the permission card and Interrupt by it. The Kit fixture `workbench/phone_caps.json` pins Go, the Desktop and the Kit's `TerminalSessionState.PhoneCaps(_:)` to one table.
+- **What the session takes from the phone (U5).** Each record carries `phone` (`input`, `input_while_working`, `permission_answer`, `interrupt`), the phone half of its agent's capability row (Go `sessionagent.Caps.Phone`, Swift `AgentSessionCaps.phone`), and the rows the hub's handlers refuse (`not_supported`) and hold lines by: Claude Code takes everything; Codex takes lines and Finish only while idle (the hub holds a line while it works, ask #523) and no permission answer or Interrupt (asks #521, #523); OpenCode is the same as Codex (#3396). The phone shows the composer, Finish, the permission card and Interrupt by it. The Kit fixture `workbench/phone_caps.json` pins Go, the Desktop and the Kit's `TerminalSessionState.PhoneCaps(_:)` to one table.
 - **The capability rule in the handlers (plan 2026-11-05 Task G7).** The handlers decide by the session capability row (`sessionagent.Caps`, pinned to `internal/sessionagent/agent_capabilities.json`), not the kind: `session_input` goes to a board agent session (else `not_found`) whose row has `phoneInput` (else `not_supported`), while the agent works only when its row `takesLineWhileWorking` (Claude Code; Codex lines wait for idle); `permission_answer` only to a row with `permissionWait` and `session_interrupt` only to one that `takesInterrupt` (both Claude Code; Codex is refused `not_supported`). A deleted session keeps `not_found`.
-- **Not watched (U6).** A working session the Mac cannot watch carries `watch_issue` (the code) and `watch_help`, the Mac's tooltip text (Go `watchHelp`, `SessionStatePresentation.watchIssueHelp` on the Mac, pinned by the Kit fixture `workbench/watch_help.json`); the phone shows `watch_help` as given.
+- **Not watched (U6).** A working session the Mac cannot watch (a Codex rollout it cannot read; an OpenCode plugin that lost its events, code `lost`, `adding-a-harness.md`) carries `watch_issue` (the code) and `watch_help`, the Mac's tooltip text (Go `watchHelp`, `SessionStatePresentation.watchIssueHelp` on the Mac, pinned by the Kit fixture `workbench/watch_help.json`); the phone shows `watch_help` as given. `watch_issue` is a plain string to the phone, so one built before a code was added still shows "Working · not watched" with the hub's text.
 - **Merged share.** With a session-report summary, `report_merged` carries its `merged` count (board #986; 0 when none) and `report_merged_stale` is `true` only when the summary's `merged_stale` is set, else absent (board #1008); a phone before #1008 ignores both, and a Mac before #1008 sends neither, which the phone reads as nothing merged. `session_report` (`slices/sources/session_report.go`) carries the CLI's `merged` in `progress` and in each phase (board #1017; always sent, 0 when none); the full report has no `merged_stale`.
 
 ### Measurements
@@ -589,10 +589,17 @@ Images for a session line, a session's first prompt or a new target. The phone u
 
 Every route that opened `WorkchatView` now opens `SessionScreen`, which draws the workchat or the Watchman chat from
 the session's `watchman_session` record (`WatchmanSessionCenter`, one per `HubSession`, `env.watchmanSessions`), plus
-the ⋯ entry **Hand to Watchman**, the ◈ menu, the drill-ins and the hand-over sheet. A Mac with no record shows the
+the ⋯ entry and header shield **Hand to Watchman**, the Watchman chat's ⋯ menu (without a goal, the toolbar's shield menu), the drill-ins and the hand-over sheet. A Mac with no record shows the
 workchat with no Watchman entry. The Not delivered list names the Watchman kinds ("Hand X to Watchman", "Take back X",
 "Set the goal of X"). Details in [watchman.md](watchman.md) "Mac and iPhone". Tests: `WatchmanSheetTests`,
 `HandOverSheetTests`, `WatchmanSessionScreenTests`, `NotDeliveredModelTests`; shots `make mobile-shots SHOTS_ONLY=watchman-mode`.
+
+Starting with Watchman (#3675): a target's **Watchman** button or **Who runs it** on New session sends
+`watchman_start` (draft: `watchman_start_draft`). The choice is always drawn; without the heartbeat's `watchman_start`
+it is off with the reason "Update Watchtower on your tower". The Kit keeps a `held` answer's `session_id` on the pending
+row; a start that did not finish stays until it is dismissed, settled or replaced by a new Watchman start of the same
+target or workbench, and Not delivered never retries one the tower answered.
+Details in [watchman.md](watchman.md) "Mac and iPhone".
 
 ### Phone recorder and uploader (C6, E2E9, E2E17)
 

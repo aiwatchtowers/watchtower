@@ -24,7 +24,7 @@ INSERT INTO target_status_history (target_id, from_status, to_status, changed_at
     (421, 'in_progress', 'done', '2026-10-02T10:00:00Z', 'agent'),
     (422, 'todo', 'in_progress', '2026-10-02T10:15:00Z', 'agent');
 
-INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, claude_session_id,
+INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, agent_session_id,
     created_at, last_active_at, agent_state, agent_state_at, finished_at, finish_summary) VALUES
     (3, 1, 'claude', 'Export feature', 400, '/tmp/acme', 'uuid-3',
      '2026-10-01T08:30:00Z', '2026-10-02T16:00:00Z', 'waiting', '2026-10-02T16:00:00.000Z',

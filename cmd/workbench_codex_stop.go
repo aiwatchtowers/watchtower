@@ -35,7 +35,7 @@ func codexCombinedStopBlocked(parent context.Context, stdout, stderr io.Writer, 
 			ask <- reason
 		}()
 		reason = askGuardStopReason(ctx, &askLog, cfg, in, at.Truncate(time.Millisecond), askGuardTarget{
-			workbenchID: row.WorkbenchID.Int64, rowID: row.ID, inSession: in.SessionID != "", kind: agentkind.Codex,
+			workbenchID: row.WorkbenchID.Int64, rowID: row.ID, inSession: in.SessionID != "", kind: agentkind.Kind(row.Kind),
 		})
 	}()
 	var reasons []string

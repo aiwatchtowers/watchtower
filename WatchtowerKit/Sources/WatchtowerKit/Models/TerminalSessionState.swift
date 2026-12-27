@@ -63,7 +63,8 @@ public struct TerminalSessionState: SliceMirror, Identifiable {
 
         public static let claudeCode = Self(rawValue: "claude_code")
         public static let codexCLI = Self(rawValue: "codex_cli")
-        public static let knownValues: [Self] = [.claudeCode, .codexCLI]
+        /// The bundled registry's wire agents, in its order: a new harness needs no line here.
+        public static let knownValues: [Self] = AgentSessionCapabilities.bundledKinds.map { Self(rawValue: $0.wireAgent) }
     }
 
     /// What the Mac's hub takes from the phone for this session (the

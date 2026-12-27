@@ -106,6 +106,7 @@ extension ChatAgentAction {
             // The proposal's own id: `a<id>`, or the one a recipe's artifact names (`Approval.actionID`).
             id: InboxApprovalModel.target(of: card).flatMap { Int64($0.dropFirst()) } ?? 0,
             tool: approval?.tool ?? "",
+            toolClass: approval?.toolClass,
             external: approval?.external ?? false,
             argsJSON: approval?.argsDisplay ?? "",
             argsStored: false,

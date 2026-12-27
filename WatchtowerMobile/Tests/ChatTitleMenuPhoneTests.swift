@@ -298,8 +298,10 @@ final class ChatTitleMenuPhoneTests: WatchmanBranchHarness {
                  notice: nil, more: false, branches: true, routing: ChatRouting(mode: "auto"), models: list.models)
     }
 
-    /// The Watchman pane under a title that an outer view sets, as `WatchmanChatView` has it.
+    /// The Watchman pane under the header that `WatchmanChatView` draws: the menu is on the header itself.
     func testWatchmanTitleOffersTheModelOnly() async throws {
+        HostedStack.setAccessibilityAutomation(true)
+        addTeardownBlock { @MainActor in HostedStack.setAccessibilityAutomation(false) }
         let center = ChatFixture.center(recorder, sleeper: sleeper)
         deliverList(center)
         let session = try await openedWatchman(center, record)
@@ -307,11 +309,32 @@ final class ChatTitleMenuPhoneTests: WatchmanBranchHarness {
             session, key: .init(sessionID: 412, targetID: 318), chats: center,
             inbox: InboxCenter(transport: FakeInboxHub().transport), shot: InboxTuneShot(gate: Self.inputs(), inbox: Self.inbox)
         ) { EmptyView() }
-        let window = try await open(Host(root: Group { pane }.navigationTitle("#412 Fix login").navigationBarTitleDisplayMode(.inline)))
-        XCTAssertEqual(try item(window).title, "#412 Fix login")
-        let shown = lines(try XCTUnwrap(try menu(window), "the title has a menu"))
+        let window = try await open(Host(root: Group { pane }.navigationBarTitleDisplayMode(.inline).toolbar {
+            ToolbarItem(placement: .principal) {
+                WatchmanTitleMenu(chat: session) { WatchmanScreenTitle(session: 412, title: "Fix login", since: nil) }
+            }
+        }))
+        XCTAssertNil(try menu(window), "one menu, on the header")
+        let bar = try XCTUnwrap(all(UINavigationBar.self, in: window).first)
+        let button = try XCTUnwrap(all(UIButton.self, in: bar).first { $0.menu != nil }, "the header has a menu")
+        button.sendActions(for: .menuActionTriggered)
+        await settle()
+        let shown = lines(try XCTUnwrap(button.menu))
         XCTAssertTrue(shown.contains("Only Codex"), "\(shown)")
         XCTAssertFalse(shown.contains("# Project"), "\(shown)")
+        let labels = HostedStack.accessibilityLabels(in: bar)
+        XCTAssertTrue(labels.contains { $0.contains("#412") && $0.contains("Fix login") }, "\(labels)")
+    }
+
+    /// A chat that is not there yet, or that is shut, has the header and no menu.
+    func testWatchmanTitleIsPlainWithoutAChat() async throws {
+        let window = try await open(Host(root: Color.clear.navigationBarTitleDisplayMode(.inline).toolbar {
+            ToolbarItem(placement: .principal) {
+                WatchmanTitleMenu(chat: nil) { WatchmanScreenTitle(session: 412, title: "Fix login", since: nil) }
+            }
+        }))
+        let bar = try XCTUnwrap(all(UINavigationBar.self, in: window).first)
+        XCTAssertNil(all(UIButton.self, in: bar).lazy.compactMap(\.menu).first)
     }
 
     func testTuneChatHasPlainTitle() async throws {

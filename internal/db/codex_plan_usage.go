@@ -39,11 +39,11 @@ func upsertCodexStatus(ctx context.Context, q planExecer, s CodexPlanUsageStatus
 	if s.PlotJSON == "" {
 		s.PlotJSON = "{}"
 	}
-	_, err := q.ExecContext(ctx, `INSERT INTO codex_plan_usage_status
-		(id, state, reason, plan, fetched_at, last_error, last_error_at, limits_json,
+	_, err := q.ExecContext(ctx, `INSERT INTO plan_usage_status
+		(provider, state, reason, plan, fetched_at, last_error, last_error_at, limits_json,
 		 breakdown_json, updated_at, plot_json, scope, identity_known, ordinary_usage_allowed, publication_proof)
-		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET state=excluded.state, reason=excluded.reason, plan=excluded.plan,
+		VALUES ('codex', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(provider) DO UPDATE SET state=excluded.state, reason=excluded.reason, plan=excluded.plan,
 		fetched_at=excluded.fetched_at, last_error=excluded.last_error, last_error_at=excluded.last_error_at,
 		limits_json=excluded.limits_json, breakdown_json=excluded.breakdown_json, updated_at=excluded.updated_at,
 		plot_json=excluded.plot_json, scope=excluded.scope, identity_known=excluded.identity_known,
@@ -106,14 +106,14 @@ func (db *DB) PublishCodexPlanUsageContext(ctx context.Context, s CodexPlanUsage
 		if sample.Scope != s.Scope || !sample.TakenAt.Equal(*s.FetchedAt) {
 			return errors.New("codex plan usage: sample does not match publication")
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO codex_plan_usage_samples
-			(scope, limit_key, taken_at, percent, resets_at) VALUES (?, ?, ?, ?, ?)
-			ON CONFLICT(scope, limit_key, taken_at) DO UPDATE SET percent=excluded.percent, resets_at=excluded.resets_at`, sample.Scope, sample.LimitKey,
+		if _, err := tx.ExecContext(ctx, `INSERT INTO plan_usage_samples
+			(provider, scope, limit_key, taken_at, percent, resets_at) VALUES ('codex', ?, ?, ?, ?, ?)
+			ON CONFLICT(provider, scope, limit_key, taken_at) DO UPDATE SET percent=excluded.percent, resets_at=excluded.resets_at`, sample.Scope, sample.LimitKey,
 			planTime(sample.TakenAt), sample.Percent, planTime(sample.ResetsAt)); err != nil {
 			return fmt.Errorf("codex plan usage: insert sample: %w", err)
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM codex_plan_usage_samples WHERE taken_at < ?`,
+	if _, err := tx.ExecContext(ctx, `DELETE FROM plan_usage_samples WHERE provider = 'codex' AND taken_at < ?`,
 		planTime(s.FetchedAt.Add(-8*24*time.Hour))); err != nil {
 		return fmt.Errorf("codex plan usage: prune samples: %w", err)
 	}
@@ -137,7 +137,7 @@ func (db *DB) GetCodexPlanUsageStatusContext(ctx context.Context) (*CodexPlanUsa
 	var ordinary sql.NullBool
 	err := db.QueryRowContext(ctx, `SELECT state, reason, plan, fetched_at, last_error, last_error_at,
 		limits_json, breakdown_json, updated_at, plot_json, scope, identity_known, ordinary_usage_allowed, publication_proof
-		FROM codex_plan_usage_status WHERE id=1`).Scan(&s.State, &s.Reason, &s.Plan, &fetched,
+		FROM plan_usage_status WHERE provider = 'codex'`).Scan(&s.State, &s.Reason, &s.Plan, &fetched,
 		&s.LastError, &lastErrorAt, &s.LimitsJSON, &s.BreakdownJSON, &updated, &s.PlotJSON,
 		&s.Scope, &s.IdentityKnown, &ordinary, &s.PublicationProof)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -179,8 +179,8 @@ func (db *DB) CodexPlanUsageHistoryContext(ctx context.Context, scope, key strin
 	if !validPlanScope(scope) || published.IsZero() || reset.IsZero() {
 		return []PlanUsageSample{}, nil
 	}
-	rows, err := db.QueryContext(ctx, `SELECT taken_at, percent, resets_at FROM codex_plan_usage_samples
-		WHERE scope=? AND limit_key=? AND taken_at>=? AND taken_at<=? AND resets_at>=? AND resets_at<=?
+	rows, err := db.QueryContext(ctx, `SELECT taken_at, percent, resets_at FROM plan_usage_samples
+		WHERE provider = 'codex' AND scope=? AND limit_key=? AND taken_at>=? AND taken_at<=? AND resets_at>=? AND resets_at<=?
 		ORDER BY taken_at`, scope, key, planTime(since), planTime(published),
 		planTime(reset.Add(-time.Minute)), planTime(reset.Add(time.Minute)))
 	if err != nil {
@@ -196,7 +196,7 @@ func (db *DB) PlanUsageHistory(key string, since, published, reset time.Time) ([
 		return []PlanUsageSample{}, nil
 	}
 	rows, err := db.Query(`SELECT taken_at, percent, resets_at FROM plan_usage_samples
-		WHERE limit_key=? AND taken_at>=? AND taken_at<=? AND resets_at>=? AND resets_at<=? ORDER BY taken_at`,
+		WHERE provider = 'claude' AND scope = '' AND limit_key=? AND taken_at>=? AND taken_at<=? AND resets_at>=? AND resets_at<=? ORDER BY taken_at`,
 		key, planTime(since), planTime(published), planTime(reset.Add(-time.Minute)), planTime(reset.Add(time.Minute)))
 	if err != nil {
 		return nil, fmt.Errorf("plan usage: query published history: %w", err)

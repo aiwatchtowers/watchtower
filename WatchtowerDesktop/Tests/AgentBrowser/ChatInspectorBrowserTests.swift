@@ -28,7 +28,7 @@ final class ChatInspectorBrowserTests: XCTestCase {
         let browser = try await BoundaryFixture(chat: true)
         made.append(browser)
         guard case let .chat(id) = browser.key else { throw BrowserWire.Failure(.failed, "no chat") }
-        let chat = ChatViewModel(client: client, dbPool: browser.space.pool, cliRunner: runner)
+        let chat = ChatViewModel(client: client, dbPool: browser.space.pool, provider: .claude, cliRunner: runner)
         chats.append(chat)
         chat.browserPanels = BrowserPanelCenter(host: browser.host)
         chat.select(conversationID: id)

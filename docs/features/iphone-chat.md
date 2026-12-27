@@ -99,8 +99,8 @@ difference is a member of `ChatUIStyle` whose default is the Mac's way, and `Pho
   title only; an answered action inside "Worked" takes it on its headline. In "Other…" the press gives the field's own
   Paste.
 - **Title menu.** A tap on the chat's title picks the model and, until the first message, the project (`routingInTitle`,
-  `ChatTitleMenu`). In a saved chat the project is a line of text. The Watchman chat has the model only, the Tune
-  sheet has no menu; with nothing to choose the title is plain.
+  `ChatTitleMenu`). In a saved chat the project is a line of text. The Watchman chat has the model only, and its
+  menu is on the screen's own header (`WatchmanTitleMenu`); the Tune sheet has no menu; with nothing to choose the title is plain.
 - **Lines over the field.** Only what is off (`ChatRoutingModel.phoneLines`); with none they take no height. The routing
   status comes with the `chat_list` record: the composer's refresh hooks (chat change, turn's end, app activation) do
   nothing on the phone, whose model has no `onRefresh`.

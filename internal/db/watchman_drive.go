@@ -277,6 +277,10 @@ func (db *DB) QueueWatchmanFinalMerge(ctx context.Context, it WatchmanItem, now 
 			WHERE id = ? AND state = 'done'`, string(q), it.ApprovedHead, wmTime(now), wmNullID(it.RoundID), folder, id); err != nil {
 			return 0, WatchmanFinalKept, fmt.Errorf("requeueing the final merge item %d: %w", id, err)
 		}
+		// A new cycle: a refusal the owner dismissed in the last one is told again.
+		if err := closeWatchmanRefusalCardsTx(ctx, tx, it.TargetID, WatchmanStartFix, id, ""); err != nil {
+			return 0, WatchmanFinalKept, err
+		}
 	} else if _, err := tx.ExecContext(ctx, `UPDATE watchman_items SET round_id = ? WHERE id = ?`, wmNullID(it.RoundID), id); err != nil {
 		return 0, WatchmanFinalKept, fmt.Errorf("recording the approving round of final merge item %d: %w", id, err)
 	}

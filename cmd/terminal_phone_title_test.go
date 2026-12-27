@@ -45,7 +45,7 @@ func phoneTitleSession(t *testing.T, d *db.DB, kind, titleSource string) int64 {
 	if kind == "claude" {
 		sid = terminalTestSessionUUID
 	}
-	res, err := d.Exec(`INSERT INTO terminal_sessions (kind, title, title_source, folder_path, claude_session_id)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (kind, title, title_source, folder_path, agent_session_id)
 		VALUES (?, 'New session · 10:00', ?, '/tmp/acme', ?)`, kind, titleSource, sid)
 	require.NoError(t, err)
 	id, err := res.LastInsertId()

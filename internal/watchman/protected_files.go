@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"watchtower/internal/harness"
 )
 
 // The files outside the work folders that stay the owner's: key files, to
@@ -56,12 +58,18 @@ var (
 	systemFolder = regexp.MustCompile(`(?i)^(?:/private)?/(?:etc|usr|opt|library|system|applications)(?:/|$)`)
 	// gitOwnFile is a repository's hooks folder or its config.
 	gitOwnFile = regexp.MustCompile(`(?i)(?:^|/)[^/]*\.git/(?:.*/)?(?:hooks(?:/|$)|config(?:\.worktree|\.lock)?$)`)
-	// claudeNotes are Claude's own notes, not a system file.
-	claudeNotes = regexp.MustCompile(`^\.claude/projects/[^/]+/memory/.`)
 	// startupFile is a shell's or git's start file by its bare name, for a
 	// folder this reader does not know.
 	startupFile = regexp.MustCompile(`(?i)^\.(?:z(?:shrc|shenv|profile|login|logout)|bash(?:rc|_profile|_login|_logout)|profile|login|gitconfig)$`)
 )
+
+// isAgentNote reports an agent's own notes, which are not a system file.
+func isAgentNote(rel string) bool {
+	return slices.ContainsFunc(harness.With[harness.OwnNotes](), func(h harness.Harness) bool {
+		notes, ok := harness.As[harness.OwnNotes](h)
+		return ok && notes.IsOwnNote(rel)
+	})
+}
 
 // systemFile reports a system file by its clean path.
 func systemFile(p string) bool {
@@ -69,7 +77,7 @@ func systemFile(p string) bool {
 		return true
 	}
 	rel, ok := belowHome(p)
-	if !ok || claudeNotes.MatchString(rel) {
+	if !ok || isAgentNote(rel) {
 		return false
 	}
 	first, _, _ := strings.Cut(strings.ToLower(rel), "/")

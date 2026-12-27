@@ -22,9 +22,9 @@ import (
 
 	"watchtower/internal/ai"
 	"watchtower/internal/chat"
-	"watchtower/internal/codex"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/providers"
 	"watchtower/internal/providers/transport"
 	"watchtower/internal/tools"
@@ -363,7 +363,7 @@ ai:
 
 	code, stdout, stderr := f.run(t, "--read-folder", f.folder, "--events", "v2")
 	assert.NotEqual(t, 0, code, "the refusal is a failed command")
-	assert.Contains(t, stderr, "read")
+	assert.Contains(t, stderr, "use Claude or Codex for questions about code")
 	assert.Zero(t, hits.Load(), "no model call")
 
 	var errEv *chat.Event
@@ -496,7 +496,7 @@ func (f readFolderFixture) addAsk(t *testing.T, kind, docType string, bound bool
 		if cwd != "" {
 			cwdArg = cwd
 		}
-		res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, agent_cwd)
+		res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, agent_cwd)
 			VALUES (?, 'claude', 's', ?, 'agent-1', ?)`, wb.ID, f.folder, cwdArg)
 		require.NoError(t, err)
 		sid, err := res.LastInsertId()

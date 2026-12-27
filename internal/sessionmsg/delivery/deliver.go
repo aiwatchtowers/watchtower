@@ -15,14 +15,17 @@ import (
 	"time"
 
 	"watchtower/internal/agentbus"
+	"watchtower/internal/agentkind"
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions/handlers"
+	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionline"
 	"watchtower/internal/sessionmsg"
 	"watchtower/internal/sessionstart"
+	"watchtower/internal/sessionstate"
 )
 
 // TickInterval is how often the deliverer looks at the queue without a wake.
@@ -364,8 +367,11 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 		SessionID: to, Run: live.Run, Text: d.wokeText(ctx, m, live.StartedAt), KeepLineBreaks: true, HoldIfPromptText: true, Settle: submitSettle,
 		AllowNative: goesNative(m),
 		Check: func(ctx context.Context) handlers.CheckAnswer {
-			s, row, err := sessionline.Load(ctx, d.DB, to, live.StartedAt, d.now())
+			now := d.now()
+			s, row, err := sessionline.Load(ctx, d.DB, to, live.StartedAt, now)
 			fresh, canSubmit, answersDialog := sessionline.Vouch(row, s, err == nil)
+			agent, _ := agentkind.Parse(row.Kind)
+			canSubmit = canSubmit && sessionline.MayReturn(row, now, sessionagent.CapsOf(string(agent)))
 			// The paste's pause: a goal line whose session left the goal
 			// meanwhile stays typed, never submitted.
 			if in, err := d.inGoal(ctx, m); err != nil || !in {
@@ -726,6 +732,14 @@ func (d *Deliverer) promptCleared(ctx context.Context, m db.SessionMessage, runs
 	// submit only where the host cannot read the prompt: a native line fires
 	// it too without touching the prompt (#3436), so a host's read wins.
 	submitted := target.AgentState.String == "working" && !target.ToolRun && target.AgentStateAt.After(deliveredAt)
+	if submitted {
+		// The mark of lost events stores `working` too: it is no submit.
+		row, err := sessionstate.Load(ctx, d.DB, to)
+		if err != nil {
+			d.logf("message %d: reading session %d's state: %v", m.ID, to, err)
+		}
+		submitted = err == nil && !sessionstate.EventsLost(row)
+	}
 	live, ok, err := d.Port.Live(ctx, to)
 	if err != nil {
 		d.logf("message %d: reading session %d: %v", m.ID, to, err)

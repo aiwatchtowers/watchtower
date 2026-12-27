@@ -26,7 +26,7 @@ final class MainChatHelperReachTests: XCTestCase {
         (pool, path) = try TestDatabase.createPool()
         client = RecordingChatClient()
         answer(page())
-        vm = ChatViewModel(client: client, dbPool: pool)
+        vm = ChatViewModel(client: client, dbPool: pool, provider: .claude)
         vm.select(conversationID: 4)
     }
 

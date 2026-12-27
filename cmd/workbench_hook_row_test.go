@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 )
 
@@ -22,7 +23,7 @@ func insertHookRow(t *testing.T, database *db.DB, pid int64, kind string) int64 
 	if kind == "claude" {
 		session = briefLaunchID
 	}
-	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, ?, 's', '/tmp/acme', ?)`, project, kind, session)
 	require.NoError(t, err)
 	id, err := res.LastInsertId()
@@ -45,16 +46,16 @@ func TestResolveCodexHookRow_CodexFromEnv(t *testing.T) {
 	database, pid, _ := briefSessionFixture(t)
 	codex := insertHookRow(t, database, pid, "codex")
 
-	row, ok, err := resolveCodexHookRow(database, envOf(" "+strconv.FormatInt(codex, 10)+"\n"))
+	row, ok, err := resolveCodexHookRow(database, envOf(" "+strconv.FormatInt(codex, 10)+"\n"), agentkind.Codex)
 
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, codex, row.ID)
 	assert.Equal(t, pid, row.WorkbenchID.Int64, "the row names the workbench")
 	assert.Equal(t, "codex", row.Kind)
-	assert.False(t, row.ClaudeSessionID.Valid, "no session id before the first SessionStart")
+	assert.False(t, row.AgentSessionID.Valid, "no session id before the first SessionStart")
 
-	row, ok, err = resolveCodexHookRow(database, rowEnv(codex))
+	row, ok, err = resolveCodexHookRow(database, rowEnv(codex), agentkind.Codex)
 	require.NoError(t, err)
 	assert.True(t, ok)
 	assert.Equal(t, codex, row.ID)
@@ -64,7 +65,7 @@ func TestResolveCodexHookRow_NoEnvIsSilentNoop(t *testing.T) {
 	database, pid, _ := briefSessionFixture(t)
 	insertHookRow(t, database, pid, "codex")
 	for _, raw := range []string{"", "  ", "abc", "-3", "0", "1.5", "99999999999999999999"} {
-		row, ok, err := resolveCodexHookRow(database, envOf(raw))
+		row, ok, err := resolveCodexHookRow(database, envOf(raw), agentkind.Codex)
 		require.NoError(t, err, "%q", raw)
 		assert.False(t, ok, "%q", raw)
 		assert.Equal(t, db.TerminalSession{}, row)
@@ -76,7 +77,7 @@ func TestResolveCodexHookRow_RowOfAnotherKindIsNoop(t *testing.T) {
 	shell := insertHookRow(t, database, pid, "shell")
 	orphan := insertHookRow(t, database, 0, "codex") // a codex row without a workbench
 	for name, id := range map[string]int64{"claude": claude, "shell": shell, "codex without a workbench": orphan} {
-		row, ok, err := resolveCodexHookRow(database, rowEnv(id))
+		row, ok, err := resolveCodexHookRow(database, rowEnv(id), agentkind.Codex)
 		require.NoError(t, err, name)
 		assert.False(t, ok, name)
 		assert.Equal(t, db.TerminalSession{}, row, name)
@@ -89,7 +90,7 @@ func TestResolveCodexHookRow_DeletedRowIsNoop(t *testing.T) {
 	_, err := database.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, codex)
 	require.NoError(t, err)
 
-	row, ok, err := resolveCodexHookRow(database, rowEnv(codex))
+	row, ok, err := resolveCodexHookRow(database, rowEnv(codex), agentkind.Codex)
 
 	require.NoError(t, err)
 	assert.False(t, ok)
@@ -187,7 +188,7 @@ func TestCodexHook_BriefIsTheRowsWorkbench(t *testing.T) {
 	assert.Contains(t, out, "watchtower-workbench", "the current vocabulary")
 	assert.Empty(t, errOut)
 	assert.NotEqual(t, before, rowSnapshot(t, database, codex), "the startup stores the session id")
-	assert.Equal(t, codexTUISession, storedClaudeSessionID(t, database, codex))
+	assert.Equal(t, codexTUISession, storedAgentSessionID(t, database, codex))
 }
 
 // Exactly one of --workbench N and --agent codex: a hook given both, or an

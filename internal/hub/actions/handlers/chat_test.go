@@ -125,7 +125,7 @@ func newChatEnvHolder(t *testing.T, server bool, holder func() bool) *chatEnv {
 	t.Cleanup(func() { _ = eng.Close(context.Background()) })
 	c.runner = &fakeChatRunner{Engine: eng, store: c.chat, cancel: true}
 	c.reg = tools.New(e.db)
-	if err := c.reg.Register(tools.NewClaudeAIConnectorCall()); err != nil {
+	if err := c.reg.Register(tools.NewConnectorCall("claude_ai_connector_call")); err != nil {
 		t.Fatal(err)
 	}
 	schema, err := jsonschema.For[struct {

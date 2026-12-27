@@ -41,10 +41,13 @@ struct SessionRowModel: Equatable, Identifiable {
     /// `from #<id>` on a sub-session (the list is flat); nil on a top-level
     /// session.
     let fromParent: String?
+    /// `SessionRowView`'s icon: the state dot, or Watchman's shield in its place.
+    let dot: FlatRowIcon
 
     /// `asOf`: the Mac's data's time while it is asleep; a live session's
-    /// time then reads "as of …" instead of counting on.
-    init(_ session: TerminalSessionState, now: Date, asOf: Date? = nil) {
+    /// time then reads "as of …" instead of counting on. `withWatchman`:
+    /// Watchman has it, as in the list's own block.
+    init(_ session: TerminalSessionState, now: Date, asOf: Date? = nil, withWatchman: Bool = false) {
         let since = session.live ? session.stateAt : session.lastActiveAt
         let caption = since.map { "\(session.stateCaption) · \(CompactAge.string(from: $0, now: now))" }
             ?? session.stateCaption
@@ -63,6 +66,10 @@ struct SessionRowModel: Equatable, Identifiable {
         folderLabel = session.folder.flatMap { $0.isEmpty ? nil : $0 }
         fromParent = session.parentSessionID.map { "from #\($0)" }
         var items = [MetaItem(text: caption, tone: tone, role: .session(isWaiting: isWaiting))]
+        dot = withWatchman ? .watchman : .session(tone: tone, isRing: session.isRing)
+        if withWatchman {
+            items.append(MetaItem(text: WatchmanPhoneText.withWatchman, tone: .purple, role: .info))
+        }
         // Right after the caption: the place a session runs in reads before
         // its report, and the report's tail truncates first.
         if let folder = folderLabel {
@@ -299,6 +306,9 @@ struct WorkbenchMenuModel {
     /// The branch, "detached", or nil when the Mac has none yet.
     let branch: String?
     let boardCounts: [BoardCountItem]
+    /// The sessions Watchman has, whatever their state, newest activity first: the With Watchman block. A session is
+    /// here or in its state's section, never in both.
+    let watchman: [WatchmanListRow]
     /// The non-empty sections, in the panel's order; rows newest first.
     let sections: [SessionSection]
     /// Ended sessions older than `endedWindow`, newest first: the folded
@@ -330,13 +340,20 @@ struct WorkbenchMenuModel {
             .filter { $0.workbenchID == workbenchID }
             .sorted { $0.lastActiveAt != $1.lastActiveAt ? $0.lastActiveAt > $1.lastActiveAt : $0.id > $1.id }
         var bySection: [Group: [TerminalSessionState]] = [:]
+        let armed = Dictionary(snapshot.watchmanSessions.filter(\.armed).map { ($0.sessionID, $0) }) { first, _ in first }
+        var watchman: [WatchmanListRow] = []
         for session in sessions {
             var group = Group(session, continues: SessionInputModel.waitsToContinue(session, in: snapshot, typing: typing))
+            if let record = armed[session.id] {
+                watchman.append(WatchmanListRow(record, session: session, now: now, asOf: asOf))
+                continue
+            }
             if group == .ended, now.timeIntervalSince(Self.endedAt(session)) > Self.endedWindow {
                 group = .older
             }
             bySection[group, default: []].append(session)
         }
+        self.watchman = watchman
         // Ended and older read newest end first; the rest keep the panel's last-activity order.
         for group in [Group.ended, .older] {
             bySection[group]?.sort {
@@ -406,6 +423,7 @@ struct WorkbenchMenuModel {
             .map { ToneUse(element: "workbench \(id) \($0.title) header", tone: $0.tone, role: .waiting) }
             + boardCounts.map { ToneUse(element: "workbench \(id) \($0.text)", tone: $0.tone, role: $0.role) }
             + unattachedAsks.map(\.toneUse)
+            + watchman.flatMap(\.toneUses)
             + (sections.flatMap(\.rows) + older).flatMap(\.toneUses)
     }
 }

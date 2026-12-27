@@ -13,7 +13,9 @@ final class ChatRoutingLinesTests: XCTestCase {
         """
     /// Claude is still at its limit.
     nonisolated private static let limited = healthy.replacingOccurrences(of: "available", with: "quota_exhausted")
-    nonisolated private static let everything = ChatProviderCaps(images: true, pdfs: true, readFolder: true, claudeAITools: true, chatGate: true)
+    nonisolated private static let everything = ChatProviderCaps(
+        images: true, pdfs: true, readFolder: true, assistantConnectors: true, chatGate: true
+    )
 
     /// Claude and Codex, each the other's reserve; both can do everything unless the test says otherwise.
     private func catalog(
@@ -143,7 +145,7 @@ final class ChatRoutingLinesTests: XCTestCase {
 
     private func assertCardLine(status: String, state: ProviderFallbackPreview.State, line: UInt = #line) throws {
         var caps = Self.everything
-        caps.claudeAITools = false
+        caps.assistantConnectors = false
         let rig = rig(try catalog(codex: caps, status: status), actual: "codex", reason: "quota_exhausted")
         XCTAssertEqual(rig.routing.presentation?.preview?.state, state, line: line)
         XCTAssertEqual(rig.routing.phoneLines, [.fallback], line: line)
@@ -178,7 +180,7 @@ final class ChatRoutingLinesTests: XCTestCase {
     /// The recovered card under its notice, with a working **Use preferred**, then the status error as a warning.
     func testDrawsTheCardAndTheStatusError() async throws {
         var caps = Self.everything
-        caps.claudeAITools = false
+        caps.assistantConnectors = false
         let rig = rig(try catalog(codex: caps, statusError: "Couldn't read provider availability"),
                       actual: "codex", reason: "quota_exhausted")
         rig.client.respond { _ in .refused(code: "busy", message: "This chat is already answering.") }

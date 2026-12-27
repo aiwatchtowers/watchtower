@@ -20,9 +20,10 @@ package final class BackgroundAISettingsModel {
     package var errorLine: String? { consent?.errorLine }
 
     /// `ai background pause` through a fresh model (`make` reads config.yaml
-    /// as saved); `reload` re-reads the stored answer. A nil model means the
-    /// file cannot be read: the re-read shows that instead of a silent no-op.
-    package func pause(make: () -> BackgroundAIConsentModel?, reload: () -> Void) async {
+    /// as saved). A saved pause calls `answered` (the answer was written);
+    /// a nil model means the file cannot be read and nothing was written:
+    /// `reload` re-reads it, which shows that instead of a silent no-op.
+    package func pause(make: () -> BackgroundAIConsentModel?, answered: () -> Void, reload: () -> Void) async {
         guard consent?.isBusy != true else { return }
         guard let model = make() else {
             consent = nil
@@ -34,7 +35,7 @@ package final class BackgroundAISettingsModel {
         let saved = await model.pause()
         if saved {
             consent = nil
-            reload()
+            answered()
         } else if storedChangedWhileBusy {
             consent = nil
         }

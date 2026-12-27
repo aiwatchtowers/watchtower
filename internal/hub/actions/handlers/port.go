@@ -54,6 +54,10 @@ type StartRequest struct {
 	// Images are the paths of the phone's images, named on the first
 	// prompt's last line (not sent when OpenExisting resumes a session).
 	Images []string
+	// ForWatchman: the session is handed to Watchman right after the launch.
+	// The start of an agent Watchman cannot take is refused, a
+	// *workbenchfolders.Refusal with CodeAgentUnguarded, before any row.
+	ForWatchman bool
 }
 
 // StartResult is the started row and its state.
@@ -92,6 +96,14 @@ var ErrRunChanged = errors.New("the session's run changed since it was observed"
 // left as it is.
 type LaunchForgetter interface {
 	ForgetLaunch(ctx context.Context, sessionID int64, launch uint64) error
+}
+
+// SessionFolderRemover is a SessionPort that removes a deleted session's
+// own folder (sessionstart.RemoveSessionDirs: the agent's config, which may
+// hold provider keys). session_close calls it after its delete committed; a
+// session still running keeps its folder.
+type SessionFolderRemover interface {
+	RemoveSessionFolder(ctx context.Context, sessionID int64) error
 }
 
 // Hostless marks the SessionPort of a tower with no session host (the hub's

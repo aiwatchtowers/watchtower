@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/providers"
 )
@@ -27,7 +28,7 @@ func recordClaude(ctx context.Context, requestedModel string, u *resultUsage, ra
 	}
 	switch {
 	case u != nil:
-		c.Model = llmusage.ModelFromUsage(u.ModelUsage, requestedModel)
+		c.Model = claude.ModelFromUsage(u.ModelUsage, requestedModel)
 		c.Tokens = u.tokens()
 	case ran:
 		c.Estimated = true
@@ -37,6 +38,6 @@ func recordClaude(ctx context.Context, requestedModel string, u *resultUsage, ra
 	}
 	// Before the ledger write: a slow write past the deadline must not make
 	// a real refusal look cut by its context.
-	providers.NoteHostCall(ctx, "claude", err)
+	providers.NoteHostCall(ctx, c.Provider, err)
 	llmusage.Record(ctx, c)
 }

@@ -79,16 +79,21 @@ final class InboxListPanelActionTests: XCTestCase {
     func testInlineApproveFollowsTheNativeCardsOffer() async throws {
         let (vm, _) = try await following("desktop_rows_action_kinds")
         var slackWithoutApprove = 0
+        var inlineApproves = 0
         for row in vm.listEntries {
             await vm.selectListEntry(row.id, byOwner: false)
             let record = try XCTUnwrap(vm.actionRows.first { "a\($0.id)" == row.cardID })
             let native = MacAgentActionCard.rowButtons(for: record, sessionHolds: false).contains(.approve)
             let inline = (try? panel(vm).inspect().find(button: "Approve")) != nil
             XCTAssertEqual(inline, native && row.canDecideInline, "\(row.id) \(record.tool)")
+            if inline { inlineApproves += 1 }
             let menu = InboxRowContextMenu.items(for: row, vm: vm).map(\.title)
             XCTAssertEqual(menu.contains("Approve"), inline, "the menu agrees: \(row.id)")
             if record.tool == "send_slack_message", record.isPending, !inline { slackWithoutApprove += 1 }
         }
+        // The Mac sets no connector-call names (Task 10): Go's tool_class
+        // alone keeps an ordinary row's inline Approve.
+        XCTAssertGreaterThan(inlineApproves, 0, "an ordinary pending row keeps its inline Approve")
         await vm.selectListEntry("a5", byOwner: false)
         XCTAssertThrowsError(try panel(vm).inspect().find(button: "Approve"), "a save_automation opens its draft")
         XCTAssertNoThrow(try panel(vm).inspect().find(button: "Reject"))

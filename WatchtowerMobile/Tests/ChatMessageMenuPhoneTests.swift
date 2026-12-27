@@ -628,12 +628,13 @@ final class ChatMessageMenuPhoneTests: WatchmanBranchHarness {
         let center = ChatFixture.center(recorder, sleeper: sleeper)
         let session = try await openedWatchman(center, tune)
         let inbox = InboxInputs(capability: "on", hubName: "Acme Mac", grants: .all, now: ChatFixture.now)
-        let answers: (ChatFeed.Message) -> AnyView? = { message in
-            message.id == 2 ? AnyView(HStack { Button("OK") {}; Button("Correct…") {} }) : nil
+        let framed: (ChatFeed.Message, AnyView) -> AnyView? = { message, row in
+            guard message.id == 2 else { return nil }
+            return AnyView(VStack { row; HStack { Button("OK") {}; Button("Correct…") {} } })
         }
         _ = try await open(TuneChatPane(
             session: session, chats: center, inbox: InboxCenter(transport: FakeInboxHub().transport),
-            shot: InboxTuneShot(gate: Self.inputs(), inbox: inbox), messageAccessory: answers
+            shot: InboxTuneShot(gate: Self.inputs(), inbox: inbox), messageFrame: framed
         ) { EmptyView() })
         return center
     }

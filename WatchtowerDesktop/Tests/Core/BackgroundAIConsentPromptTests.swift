@@ -266,4 +266,18 @@ final class BackgroundAIConsentPromptTests: XCTestCase {
         reEntry.follow(allowed)
         XCTAssertNil(reEntry.opened)
     }
+
+    /// A re-entry waiting for its catalog read is dropped once background AI
+    /// is allowed, as an open one closes (Decision 12); a pause keeps it.
+    @MainActor
+    func testFollowDropsAWaitingReEntryOnceAllowed() throws {
+        var sheet = BackgroundAIConsentSheet()
+        let kept = try XCTUnwrap(sheet.beginPendingPresentation())
+        sheet.follow(ownerPaused)
+        XCTAssertTrue(sheet.endPendingPresentation(kept), "a pause keeps the waiting re-entry")
+
+        let dropped = try XCTUnwrap(sheet.beginPendingPresentation())
+        sheet.follow(allowed)
+        XCTAssertFalse(sheet.endPendingPresentation(dropped), "allowed: the waiting re-entry never opens")
+    }
 }

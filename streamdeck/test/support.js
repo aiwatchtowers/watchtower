@@ -1,6 +1,6 @@
 // Fakes the tests share. Nothing here starts a process or waits on real time.
 'use strict';
-const { EventEmitter } = require('node:events'), path = require('node:path');
+const assert = require('node:assert/strict'), { EventEmitter } = require('node:events'), fs = require('node:fs'), path = require('node:path');
 const BIN = path.join(__dirname, '../com.watchtower.deck.sdPlugin/bin');
 const FIXTURE = require('../testdata/answer-mac.json');
 
@@ -37,6 +37,11 @@ const review = (id = 1, extra = {}) => ({
   key: 'a' + id, ask: id, kind: 'review', title: 'Search spec: results on every keystroke', question: '', questionID: '1', options: [], quick: false,
   bench: 1, project: 1, session: 3, live: true, docType: 'spec', review: 'ready', ...extra
 });
+// An agent that waits with a stored request, with the sample texts of docs/design/mockups/stream-deck-permissions/boards.png.
+const request = (id = 5, extra = {}) => ({
+  key: 'r' + id, kind: 'hand', request: id, tool: 'Bash', summary: 'git push origin feature/export-csv\n# Push the export branch', clipped: false,
+  title: 'Export to CSV', bench: 1, session: 1, ...extra
+});
 const snapshot = (extra = {}) => ({ locked: false, hostUp: true, sessions: [], wait: [ask()], keyID: KEY_ID, watched: new Map(), ...extra });
 
 // An Answerer over fakes: a clock that moves by hand, posts that are kept, a Keychain read the test ends.
@@ -57,4 +62,16 @@ function rig({ post } = {}) {
     async ready() { answers.update(snapshot()); answers.press(ask(), 0); await this.allow(); }
   };
 }
-module.exports = { BIN, FIXTURE, KEY_ID, OTHER_KEY_ID, fakeSpawn, settle, option, ask, review, snapshot, rig };
+// One picture of the whole deck. Every key names its gradient "g", so each gets its own id here.
+function sheet(keys, columns = 8) {
+  const w = columns * 168 - 24, h = Math.ceil(keys.length / columns) * 168 - 24;
+  const cells = keys.map(({ image }, i) => `<svg x="${(i % columns) * 168}" y="${Math.floor(i / columns) * 168}"` +
+    image.slice('<svg'.length).replace('id="g"', `id="g${i}"`).replace('url(#g)', `url(#g${i})`));
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">\n${cells.join('\n')}\n</svg>\n`;
+}
+function matches(name, keys, columns) {
+  const file = path.join(__dirname, '../testdata', name), got = sheet(keys, columns);
+  if (process.env.UPDATE_SNAPSHOTS) fs.writeFileSync(file, got);
+  assert.equal(got, fs.readFileSync(file, 'utf8'), name);
+}
+module.exports = { BIN, FIXTURE, KEY_ID, OTHER_KEY_ID, fakeSpawn, settle, option, ask, review, request, snapshot, rig, matches };

@@ -50,7 +50,7 @@ func readCases[T any](t *testing.T, name string) []T {
 
 func TestLaunchFixtures(t *testing.T) {
 	cases := readCases[launchCase](t, "launch_cases.json")
-	assert.Len(t, cases, 28, "a new case is added in TerminalLaunchFixtureTests and regenerated")
+	assert.Len(t, cases, 32, "a new case is added in TerminalLaunchFixtureTests and regenerated")
 	for _, c := range cases {
 		m := Mode{
 			Agent: c.Mode.Agent, SessionID: c.Mode.SessionID, Prompt: c.Mode.Prompt,

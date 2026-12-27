@@ -68,7 +68,7 @@ final class DemoChatHub {
         var turnID: String?
         /// The pick of the last turn that carried one, and who answered it.
         var routing = ChatRouting(mode: "auto")
-        var actualProvider = "claude"
+        var actualProvider = DemoSeed.Chat.Feeds.provider
         var actualModel = ""
         var project: ChatList.Project?
         /// A new chat takes its first question as the title, until the owner names it.
@@ -79,7 +79,7 @@ final class DemoChatHub {
             guard let pick else { return }
             let pinned = pick.mode == "pinned"
             routing = pick
-            actualProvider = (pinned ? pick.provider : nil) ?? "claude"
+            actualProvider = (pinned ? pick.provider : nil) ?? DemoSeed.Chat.Feeds.provider
             actualModel = (pinned ? pick.model : nil) ?? ""
         }
     }

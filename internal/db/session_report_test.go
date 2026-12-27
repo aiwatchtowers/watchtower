@@ -488,7 +488,7 @@ func TestSessionLinkedTargetsTxReadsInsideTheTransaction(t *testing.T) {
 
 var sessionUUIDCounter atomic.Int64
 
-// nextSessionUUID is a distinct claude_session_id for each seeded session.
+// nextSessionUUID is a distinct agent_session_id for each seeded session.
 func nextSessionUUID() string {
 	return fmt.Sprintf("00000000-0000-4000-8000-%012d", sessionUUIDCounter.Add(1))
 }
