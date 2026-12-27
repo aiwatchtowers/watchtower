@@ -495,6 +495,26 @@ final class SplitDrawerTests: XCTestCase {
         XCTAssertTrue(hosted.window.firstResponder === (try terminal(b)))
     }
 
+    /// B5: opened by a click where nothing fits beside it, the drawer covers the
+    /// page, and the host's terminal does not keep the keyboard.
+    func testWithoutRoomTheHostsTerminalLetsTheKeyboardGo() async throws {
+        let vm = try await page((terminalA, .board))
+        vm.asks.closeDrawer(projectID: project)
+        let hosted = try host(vm, width: 500)
+        defer { hosted.window.close() }
+        let view = try terminal(a)
+        await settleKeyboard()
+        hosted.window.makeFirstResponder(view)
+        XCTAssertTrue(hosted.window.firstResponder === view)
+        await vm.showAsk(askA, projectID: project)
+        await settleKeyboard()
+        XCTAssertEqual(catchers(in: hosted.window.contentView).first?.bounds.width ?? 0, 500, accuracy: 1)
+        XCTAssertFalse(hosted.window.firstResponder === view)
+        appState.terminalCenter.requestKeyboardFocus(a.id)
+        await settleKeyboard()
+        XCTAssertFalse(hosted.window.firstResponder === view)
+    }
+
     /// The keyboard in a pane, told from the real first responder.
     func testThePageKnowsWhichPaneHasTheKeyboard() async throws {
         let vm = try await page((terminalA, terminalB), readsKeyboard: true)

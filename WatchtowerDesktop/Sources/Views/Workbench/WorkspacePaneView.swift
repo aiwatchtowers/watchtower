@@ -22,6 +22,9 @@ struct WorkspaceAreaView: View {
         WorkspaceSplitView(
             panes: slots, expanded: layout.expanded, fraction: layout.dividerFraction, coveredSlot: coveredSlot,
             isDrawerExpanded: drawer.map { vm.isExpanded($0, projectID: project.id) } ?? false,
+            onCover: { panes in
+                for pane in panes { vm.paneKeyboard.release(from: pane, projectID: project.id) }
+            },
             onCommit: { vm.setDividerFraction($0, projectID: project.id) },
             pane: { pane in
                 WorkspacePaneView(
@@ -34,11 +37,8 @@ struct WorkspaceAreaView: View {
                 if let drawer { drawerContent(drawer) }
             }
         )
-        // By slot: a pane that comes into the covered one never had the
-        // keyboard there, a field of the drawer over it may.
-        .onChange(of: coveredSlot) { _, slot in
-            if let slot, slots.indices.contains(slot) { vm.paneKeyboard.release(from: slots[slot], projectID: project.id) }
-        }
+        // The drawer comes and goes without a layout change.
+        .onChange(of: vm.visibleSession(projectID: project.id)) { vm.refreshStickySection() }
     }
 
     private func drawerContent(_ drawer: WorkspaceDrawer) -> some View {
@@ -259,6 +259,8 @@ struct WorkspaceSplitView<Pane: View, Drawer: View>: View {
     let expanded: WorkspacePane?
     let fraction: Double
     var coveredSlot: Int?
+    /// A drawer came over these panes: what has the keyboard there lets go.
+    var onCover: ([WorkspacePane]) -> Void = { _ in }
     var isDrawerExpanded = false
     let onCommit: (Double) -> Void
     @ViewBuilder let pane: (WorkspacePane) -> Pane
@@ -287,7 +289,7 @@ struct WorkspaceSplitView<Pane: View, Drawer: View>: View {
                             .environment(\.askDrawerCovers, outerCovers || underDrawer)
                             // The drawer's fields lie inside the pane they cover.
                             .environment(\.workchatFocusProbeSuppressed, outerSuppressed || underDrawer)
-                            .environment(\.askDrawerRoom, isSplit ? .page(fits: hasRoom(besideSlot: index, total: width)) : .pane)
+                            .environment(\.askDrawerRoom, isSplit ? .page(fits: hasRoom(total: width)) : .pane)
                             .frame(width: isSplit ? frames.panes[index] : paneWidth(item: item, total: width))
                             .frame(width: isSplit ? frames.slots[index] : paneWidth(item: item, total: width), alignment: .leading)
                             // Zero width does not clip: without this its header
@@ -304,6 +306,12 @@ struct WorkspaceSplitView<Pane: View, Drawer: View>: View {
                         .frame(width: frames.drawer, height: geometry.size.height)
                         .offset(x: frames.drawerX)
                 }
+            }
+            // By slot: a pane that comes into the covered one never had the
+            // keyboard there, a field of the drawer over it may.
+            .onChange(of: isSplit ? coveredSlot : nil) { _, slot in
+                guard let slot else { return }
+                onCover(hasRoom(total: width) ? [panes[slot]] : panes)
             }
             .coordinateSpace(name: Self.space)
         }
@@ -325,9 +333,10 @@ struct WorkspaceSplitView<Pane: View, Drawer: View>: View {
         )
     }
 
-    /// Whether a drawer hosted by the pane in `slot` fits in the other slot.
-    private func hasRoom(besideSlot slot: Int, total: CGFloat) -> Bool {
-        !frames(total: total, coveredSlot: 1 - slot, expanded: false).covers
+    /// Whether a drawer fits beside its host.
+    private func hasRoom(total: CGFloat) -> Bool {
+        WorkspaceSplitFrames.hasRoom(total: total, handle: Self.handleWidth, minDrawer: OwnerAskDrawerLayout.minDrawerWidth,
+                                     minHost: OwnerAskDrawerLayout.minContentWidth)
     }
 
     /// What a drag saves: the divider where it is drawn, which a drawer's

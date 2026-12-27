@@ -105,6 +105,17 @@ final class WorkspaceDrawerTests: XCTestCase {
         XCTAssertEqual(tight.panes, frames(526, fraction: 0.5, covered: nil).panes)
     }
 
+    /// B5: the page's width alone decides, so dragging the divider never flips it.
+    func testRoomForBothDoesNotDependOnTheDivider() {
+        for fraction in [0.1, 0.3, 0.5, 0.9] {
+            for covered in [0, 1] {
+                XCTAssertTrue(frames(526, fraction: fraction, covered: covered).covers, "\(fraction) \(covered)")
+                XCTAssertFalse(frames(527, fraction: fraction, covered: covered).covers, "\(fraction) \(covered)")
+            }
+        }
+        XCTAssertEqual(frames(807, fraction: 0.1, covered: 1).slots, [80, 720], "a host the owner made narrow stays so")
+    }
+
     /// B6: over both panes, which keep the widths they had beside it.
     func testExpandedCoversBothPanesAndResizesNone() {
         for total in [807.0, 1207] {

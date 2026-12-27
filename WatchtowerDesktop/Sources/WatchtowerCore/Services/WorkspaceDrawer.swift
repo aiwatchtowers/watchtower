@@ -72,8 +72,15 @@ package struct WorkspaceSplitFrames: Equatable, Sendable {
     /// the host.
     package let covers: Bool
 
-    /// A slot narrower than `minDrawer` grows to it while the host keeps
-    /// `minHost`; without room for both the drawer covers the page.
+    /// Whether a page has room for a drawer beside its host, wherever the
+    /// divider is.
+    package static func hasRoom(total: CGFloat, handle: CGFloat, minDrawer: CGFloat, minHost: CGFloat) -> Bool {
+        total - handle >= minDrawer + minHost
+    }
+
+    /// On a page with room (`hasRoom`) a slot narrower than `minDrawer` grows
+    /// to it, else the drawer covers the page. A host narrower than `minHost`
+    /// beside a wide slot stays as the owner made it.
     package static func frames(
         total: CGFloat,
         handle: CGFloat,
@@ -88,13 +95,10 @@ package struct WorkspaceSplitFrames: Equatable, Sendable {
         let own: [CGFloat] = [leading, content - leading]
         guard let coveredSlot else { return Self(slots: own, panes: own, drawerX: total, drawer: 0, covers: false) }
         var slots = own
-        var hasRoom = true
-        if own[coveredSlot] < minDrawer {
-            hasRoom = content - minDrawer >= minHost
-            if hasRoom {
-                slots[coveredSlot] = minDrawer
-                slots[1 - coveredSlot] = content - minDrawer
-            }
+        let hasRoom = hasRoom(total: total, handle: handle, minDrawer: minDrawer, minHost: minHost)
+        if hasRoom, own[coveredSlot] < minDrawer {
+            slots[coveredSlot] = minDrawer
+            slots[1 - coveredSlot] = content - minDrawer
         }
         var panes = slots
         panes[coveredSlot] = own[coveredSlot]
