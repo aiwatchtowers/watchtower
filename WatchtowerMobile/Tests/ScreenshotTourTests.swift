@@ -287,7 +287,7 @@ final class ScreenshotTourTests: XCTestCase {
         )
         rows += try await captureComposerFrames(host: host, list: list) + captureRoutingFrames(host: host, list: list)
         rows += try await captureConversations(host: host, list: list, heartbeat: on, relay: relay, grant: approving, now: now)
-        rows += try await captureUnifiedChatMocks(host: host)
+        rows += try await captureUnifiedChatMocks(host: host) + captureMessageMenus(host: host, list: list, heartbeat: on, grant: approving, now: now)
 
         // 1d: the Mac asleep (its heartbeat 40 min old), the last list the phone holds.
         let stale = now.addingTimeInterval(-2_400)
