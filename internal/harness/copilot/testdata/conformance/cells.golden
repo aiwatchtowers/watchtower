@@ -60,7 +60,7 @@ copilot/stream no-completion pass
 copilot/stream oversized-line pass
 copilot/stream plain-answer pass
 copilot/stream quick-connection-tool unsupported
-copilot/stream read-folder unsupported
+copilot/stream read-folder pass
 copilot/stream timeout-kill pass
 copilot/stream tool-failed pass
 copilot/stream tool-ok pass
@@ -121,7 +121,7 @@ llm/stream/no-completion pass
 llm/stream/oversized-line pass
 llm/stream/plain-answer pass
 llm/stream/quick-connection-tool unsupported: ACP cannot limit a mounted server to the allowed tools, so quick connections are not mounted (no quick_connections capability)
-llm/stream/read-folder unsupported: a one-shot call reads no folder (no read_folder capability)
+llm/stream/read-folder pass
 llm/stream/timeout-kill pass
 llm/stream/tool-failed pass
 llm/stream/tool-ok pass

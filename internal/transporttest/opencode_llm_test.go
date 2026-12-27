@@ -1,12 +1,17 @@
 package transporttest
 
 import (
+	"errors"
 	"path/filepath"
+	"strings"
+	"testing"
 
 	"watchtower/internal/chat"
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
 	"watchtower/internal/harness/opencode"
+	"watchtower/internal/logredact"
+	"watchtower/internal/providers"
 )
 
 // opencodeAdapter drives the fake CLI as `opencode acp`. A chat keeps one
@@ -23,18 +28,65 @@ var opencodeAdapter = &Adapter{
 	Batch: func(r *run) digest.Generator {
 		return opencode.NewGenerator(fakeModel, fakeModel, opencodeConfig())
 	},
-	Stream: func(r *run) chat.Querier {
-		c := opencodeClient(r)
-		if r.maxTurns > 0 {
-			c.SetMaxTurns(r.maxTurns)
-			r.capApplied = true
-		}
-		return readFolderRefusal(r, c)
-	},
+	Stream: func(r *run) chat.Querier { return readFolderRefusal(r, "opencode", opencodeStream(r)) },
 	Chat: func(r *run) chat.Backend {
 		return chat.NewTurnBackend(opencodeClient(r), r.chatDB(), r.conv, chat.WithSystemPrompt(sysPrompt))
 	},
 	Session: opencodeSession,
+}
+
+func opencodeStream(r *run) chat.Querier {
+	c := opencodeClient(r)
+	if r.maxTurns > 0 {
+		c.SetMaxTurns(r.maxTurns)
+		r.capApplied = true
+	}
+	c.SetReadFolder(r.readFolder)
+	return c
+}
+
+// opencodeFolderCell runs a folder call on the client itself: the provider's
+// row reads no folder yet, so the suite's own cell is a refusal (#3712).
+func opencodeFolderCell(t *testing.T, file string) *Outcome {
+	t.Helper()
+	direct := *opencodeAdapter
+	direct.Stream = opencodeStream
+	o := runCell(t, &direct, &Scenario{Fixture: Fixture{File: file, ReadFolder: true}}, LevelStream)
+	for _, e := range o.FakeErrors {
+		t.Error(e)
+	}
+	return o
+}
+
+// TestOpencode_FolderTools is the read-folder cell on the client itself.
+func TestOpencode_FolderTools(t *testing.T) {
+	o := opencodeFolderCell(t, "read_folder")
+	if err := (&Cell{O: o, Supported: true}).completed(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestOpencode_FolderToolsGone: a folder call whose tool server was not there
+// to the end is no good answer, though OpenCode gave one.
+func TestOpencode_FolderToolsGone(t *testing.T) {
+	for file, want := range map[string]string{
+		"read_folder_not_started": "Watchtower's tools did not start in OpenCode",
+		"read_folder_stopped":     "Watchtower's tools stopped during the answer",
+	} {
+		t.Run(file, func(t *testing.T) {
+			o := opencodeFolderCell(t, file)
+			var f *providers.Failure
+			if !errors.As(o.Err, &f) || f.Category != providers.Transport {
+				t.Fatalf("got %v, want a transport failure", o.Err)
+			}
+			if full := logredact.Full(o.Err); !strings.Contains(full, want) {
+				t.Errorf("got %q, want %q", full, want)
+			}
+			if !strings.Contains(o.text(), "It says hello.") {
+				t.Errorf("the answer is missing: %q", o.text())
+			}
+		})
+	}
 }
 
 // opencodeConfig names the fake binary: an opencode installed on the machine
