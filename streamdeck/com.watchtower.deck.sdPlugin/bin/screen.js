@@ -1,6 +1,6 @@
 // The screen: what each of the 32 keys shows now and what its press does.
 'use strict';
-const D = require('./draw.js'), { Follow } = require('./follow.js'), { noAllow } = require('./request.js');
+const D = require('./draw.js'), { Follow } = require('./follow.js'), { Others, identity } = require('./others.js'), { noAllow } = require('./request.js');
 const LOOK = 'Look at this review on your Mac.';
 const REASON = { questions: 'It has questions to answer.', open: 'The review has open points.' }; // any other: LOOK
 const DOCUMENT = { spec: 'Spec', design: 'Design', plan: 'Plan' };
@@ -16,24 +16,29 @@ function page(items, size, turn) {
 }
 class Screen {
   constructor(answers, { now = Date.now } = {}) {
-    this.answers = answers; this.now = now; this.t = 0; this.data = null; this.seen = new Map(); this.answered = new Set(); this.listed = false; this.locked = false; this.error = '';
-    this.open = null; this.item = null; this.fx = null; this.level = { claude: null, codex: null };
-    this.follows = new Follow(); this.show('picker');
+    this.answers = answers; this.now = now; this.t = 0;
+    this.data = null; this.locked = false; this.error = ''; this.level = { claude: null, codex: null };
+    this.seen = new Map(); this.answered = new Set(); this.listed = false; // see compare()
+    this.open = null; this.item = null; this.fx = null;
+    this.follows = new Follow(); this.others = new Others({ now }); this.show('picker');
   }
   get bench() { return this.follows.bench; }
-  // Which screen is up and which workbenches there are. When a read changes it, the keys drawn before lead nowhere.
-  get place() { return JSON.stringify([this.view, this.bench, this.data?.benches.map((b) => b.id)]); }
+  // Which screen is up, with which open item, and which workbenches there are. When a read changes it, the keys drawn before lead nowhere.
+  get place() { return JSON.stringify([this.view, this.bench, this.open, this.data?.benches.map((b) => b.id)]); }
   get unsettled() { return this.answers.unsettled; }
   // What the next read looks up.
   wants() { return { watch: this.answers.watch, requests: this.requests, reply: false }; }
   limits(level) { this.level = level; }
   // `bench`, `sessions` or `picker`, on its first pages. An open ask stays over it. A wave belongs to the screen it began on.
   show(view) { this.view = view; this.fx = null; this.page = this.autoPage = this.sessionPage = this.benchPage = this.pickPage = 0; this.settle(); }
-  // A view with nothing to show falls back.
+  // A view with nothing to show falls back. Every change of the view or the workbench ends here.
   settle() {
     if (this.bench === null) this.view = 'picker';
     else if (this.view === 'sessions' && this.sessions(this.bench).length < 9) this.view = 'bench';
+    this.others.look(this.onScreen);
   }
+  // The workbench whose items Others leaves out: the one on screen. null on the picker.
+  get onScreen() { return this.view === 'picker' ? null : this.bench; }
   // The owner chooses a workbench on the deck.
   enter(bench) { this.follows.choose(bench, this.now()); this.show('bench'); }
   sessions(bench) { return this.data.sessions.filter((s) => s.bench === bench); }
@@ -44,13 +49,15 @@ class Screen {
     this.answers.update(data);
     // The data before the lock is kept, so unlocking compares with it.
     if (data.locked) { this.fx = null; return; }
-    const first = !this.data, { fresh, closed } = this.compare(data);
+    const first = !this.data, { view } = this, { fresh, closed } = this.compare(data);
     this.data = data;
     const switched = this.follows.update(data.published, data.benches);
     if (switched) this.show('bench'); else this.settle();
+    const all = [null, ...data.benches.map((b) => b.id)].flatMap((id) => this.waits(id));
+    this.others.update(all, this.onScreen, { fresh: first ? new Set() : fresh, known: this.seen });
     if (first) return;
     this.follow();
-    if (switched || this.view !== 'bench') return;
+    if (switched || view !== 'bench') return; // a wave belongs to the view the owner had before this read
     const from = this.waits(this.bench).findIndex((w) => fresh.has(w.key));
     if (from >= 0) { this.page = 0; this.fx = { kind: 'ripple', from: Math.min(from, 7), at: this.t }; }
     else if (closed.has(this.bench)) this.fx = { kind: 'boom', at: this.t };
@@ -63,7 +70,7 @@ class Screen {
     this.answered = data.requestError ? new Set([...this.answered].filter((id) => agents.has(id))) : data.answered || new Set();
     this.seen = new Map(); // item -> its workbench, and its request, kept while a read has the agent without one
     for (const w of [...data.wait, ...data.approvals]) {
-      const hand = w.kind === 'hand', id = hand ? 'p' + w.session : w.key, before = had.get(id);
+      const hand = w.kind === 'hand', id = identity(w), before = had.get(id);
       if (hand && this.answered.has(w.session)) continue;
       const known = before || (w.kind === 'run' && !this.listed); // the first list of approvals is not news
       if (!known || (w.request && before?.request && w.request !== before.request)) fresh.add(w.key);
@@ -135,7 +142,7 @@ class Screen {
   // One workbench: what waits, its sessions, its automations.
   home(d, put, t) {
     const sessions = this.sessions(this.bench), many = sessions.length > 8;
-    this.band(put, 0, 8, this.waits(this.bench), 'page', (w) => (w.kind === 'run' ? this.approval(w, null, t) : [D.waiting(w, t), { go: this.route(w), act: () => { this.open = w.key; this.item = w; } }]));
+    this.band(put, 0, 8, this.waits(this.bench), 'page', (w) => (w.kind === 'run' ? this.approval(w, null, t) : [D.waiting(w, t), { go: this.route(w), act: () => this.openItem(w) }]));
     sessions.slice(0, many ? 7 : 8).forEach((s, i) => put(8 + i, ...this.session(s, t)));
     if (many) put(15, D.all(sessions.length), { act: () => this.show('sessions') });
     this.band(put, 16, 8, (d.automations || []).filter((a) => a.bench === this.bench), 'autoPage', (a) => this.automation(a, null, t));
@@ -164,12 +171,21 @@ class Screen {
     put(24, D.logo(), { go: {}, launch: true });
     put(30, D.plan('Claude', this.level.claude), { go: { type: 'plan_usage' } }); put(31, D.plan('Codex', this.level.codex), { go: { type: 'plan_usage' } });
   }
-  // The workbenches, and how much waits outside the one on screen: on the picker, everywhere.
+  // The workbenches, and what waits outside the one on screen: on the picker, everywhere.
   places(put, t) {
-    const picking = this.view === 'picker', others = [null, ...this.data.benches.map((b) => b.id)].filter((id) => picking || id !== this.bench);
+    const picking = this.view === 'picker', { count, blinks } = this.others;
     put(25, D.benches(picking), this.bench === null ? {} : { act: () => this.show(picking ? 'bench' : 'picker') });
-    put(26, D.others(others.flatMap((id) => this.waits(id)).length, t, false));
+    put(26, D.others(count, t, blinks), count ? { act: () => this.visit(this.others.next()) } : {});
   }
+  // What the item's own key does in its workbench. A personal approval has none, so the screen stays.
+  visit(w) {
+    if (!w) return undefined; // it left after the key was drawn
+    if (w.bench !== null) this.enter(w.bench);
+    if (w.kind === 'run') return openRun(w.automation, w.id);
+    return this.openItem(w);
+  }
+  // An item of the first row on the deck; returns where the Mac shows it.
+  openItem(w) { this.open = w.key; this.item = w; return this.route(w); }
   route(w) {
     const p = { type: 'project', projectId: String(w.bench), pane: w.session ? 'terminal' : 'board' };
     if (w.session) p.subjectId = String(w.session);

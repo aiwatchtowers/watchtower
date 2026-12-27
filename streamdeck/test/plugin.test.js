@@ -513,6 +513,25 @@ test('a workbench deleted by a read cannot be chosen', async () => {
   assert.equal(p.screen.t, t, 'the animations did not move');
 });
 
+test('a card that a read closes is redrawn at once, and its keys are dead', async () => {
+  const p = await ready();
+  p.data = snapshot({ wait: [] });
+  await p.poll();
+  assert.doesNotMatch(p.image(8), />In the</);
+  await p.press(8);
+  assert.deepEqual(p.posted, []);
+  // An agent that no longer waits, with its request still stored as pending.
+  const q = await start(pending());
+  await q.press(0); await q.press(24);
+  q.children[0].exit(0, FIXTURE.key + '\n'); await settle();
+  q.frame();
+  q.data = pending(5, { wait: [] });
+  await q.poll();
+  assert.doesNotMatch(q.image(24), />Allow</);
+  await q.press(24);
+  assert.deepEqual(q.posted, []);
+});
+
 test('keys of the workbench the Mac left do nothing in the new one', async () => {
   const sessions = Array.from({ length: 30 }, (_, i) => ({ id: i + 1, bench: 1, title: 's' + i, tone: 'grey', face: 'stopped', live: true }));
   const wait = [1, 2].flatMap((bench) => Array.from({ length: 17 }, (_, i) => ask(bench * 100 + i, { bench })));
