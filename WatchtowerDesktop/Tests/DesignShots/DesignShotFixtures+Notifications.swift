@@ -33,6 +33,7 @@ enum NotificationsShotFixtures {
         .briefingDecision: ("New decision", ""),
         .automationRun: ("Run finished", ""),
         .automationDisabled: ("Automation turned off", ""),
+        .automationNotPushed: ("Automation not pushed", ""),
         .targetsExtract: ("Extraction ready or failed", ""),
         .accountPlanLimit: ("Plan limits", ""),
         .accountPurge: ("Data removal after revoked access", ""),

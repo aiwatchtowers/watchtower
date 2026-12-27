@@ -41,6 +41,7 @@ final class LegacyNotificationImportTests: XCTestCase {
         "briefing.decision": (.ok, .routeOff),
         "automation.run": (.ok, .routeOff),
         "automation.disabled": (.ok, .routeOff),
+        "automation.not_pushed": (.ok, .routeOff),
         "targets.extract": (.ok, .notCapable),
         "account.plan_limit": (.ok, .routeOff),
         "account.purge": (.ok, .routeOff),
