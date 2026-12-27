@@ -48,6 +48,9 @@ struct ChatConversationView: View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             screen(inputs: ChatsGateInputs.current(env, shot: shot, center: center, now: context.date))
         }
+        // A readable column on a wide detail (iPhone Duo spec §6); the whole width on a phone.
+        .frame(maxWidth: PhoneMetrics.readableColumn)
+        .frame(maxWidth: .infinity)
         .pushedTitle(title)
         .sheet(item: $artifact) { artifact in
             NavigationStack {

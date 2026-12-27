@@ -142,25 +142,37 @@ struct InboxTabView: View {
 
     private var center: InboxCenter { shot?.center ?? env.inbox }
 
+    /// The tab in `TabColumns` (iPhone Duo spec §2): the list column is the root in its own stack; the detail is the
+    /// Inbox stack, whose root is the same list in `.stack` and `.overlay` (Back leads to it) and the hint in
+    /// `.columns`. A fold re-lays these views and leaves `inboxPath` alone.
     var body: some View {
         @Bindable var navigation = env.navigation
-        NavigationStack(path: $navigation.inboxPath) {
-            TimelineView(.periodic(from: .now, by: 30)) { context in
-                let inputs = shot?.inputs ?? InboxInputs.current(env, now: context.date)
-                InboxRootScreen(
-                    center: center, inputs: inputs, now: context.date.addingTimeInterval(nowShot?.clockOffset ?? 0), nowShot: nowShot,
-                    revealed: shot?.revealed ?? [:]
-                )
+        TabColumns(tab: .inbox, hasDetail: !navigation.inboxPath.isEmpty) {
+            NavigationStack { root }
+        } detail: {
+            NavigationStack(path: $navigation.inboxPath) {
+                ColumnDetailRoot(hint: DetailHint.card) { root }
+                    .navigationDestination(for: InboxRoute.self) { route in
+                        InboxDestination(route: route, center: center, shot: shot)
+                            .detailRoot(isFirst: navigation.inboxPath.count == 1)
+                    }
+                    .nowDestinations(replica: env.workbenchReplica)
             }
-            .tabRoot()
-            .hubSwitcher()
-            .navigationDestination(for: InboxRoute.self) { route in
-                InboxDestination(route: route, center: center, shot: shot)
-            }
-            .nowDestinations(replica: env.workbenchReplica)
-            // `refresh(.pull)` fetches every slice in one pass: Now's replica and the Inbox feed alike.
-            .refreshable { await env.refresh(.pull) }
         }
+    }
+
+    private var root: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            let inputs = shot?.inputs ?? InboxInputs.current(env, now: context.date)
+            InboxRootScreen(
+                center: center, inputs: inputs, now: context.date.addingTimeInterval(nowShot?.clockOffset ?? 0), nowShot: nowShot,
+                revealed: shot?.revealed ?? [:]
+            )
+        }
+        .tabRoot()
+        .hubSwitcher()
+        // `refresh(.pull)` fetches every slice in one pass: Now's replica and the Inbox feed alike.
+        .refreshable { await env.refresh(.pull) }
     }
 }
 
@@ -314,6 +326,7 @@ struct InboxRootList: View {
 /// while it goes, the refusal in its meta line; a blocked row swipes only to its way out (Refresh or its named Retry).
 struct InboxListView: View {
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.routeColumn) private var column
     let center: InboxCenter
     let feed: Feed
     let list: InboxPhoneList
@@ -417,10 +430,11 @@ struct InboxListView: View {
             ? recovery.map { recovery in [SwipeAction(title: recovery.title, tone: .blue) { recover(recovery, rows: pressRows) }] } ?? []
             : swipes(InboxSwipeActions.trailing(row.entry, card: card), row, card)
         return SwipeRow(leading: leading, trailing: trailing, revealed: revealed[row.id]) {
-            NavigationLink(value: row.route) {
+            RouteLink(row.route) {
                 PhoneStateRow(icon: row.icon, title: row.title, metaItems: row.metaItems(pressed: state), time: row.time, detail: row.detail)
             }
             .buttonStyle(.plain)
+            .openedRow(row.route, in: .inbox)
             .opacity(state.isPressBusy ? PhoneOpacity.busy : 1)
             .contextMenu {
                 ForEach(leading + trailing) { swipe in
@@ -441,7 +455,12 @@ struct InboxListView: View {
     private func run(_ press: InboxSwipePress, _ card: InboxCardModel) {
         switch press {
         case let .open(route):
-            env.navigation.inboxPath.append(route)
+            // In the list column it replaces the open detail (iPhone Duo spec §3); in a stack it pushes.
+            if column == .list {
+                env.navigation.open(route, in: .inbox)
+            } else {
+                env.navigation.inboxPath.append(route)
+            }
         case let .reply(row):
             replying = InboxListReply(cardID: card.id, row: row)
         case let .send(build):
@@ -544,7 +563,7 @@ struct InboxFolderLink: View {
     let row: InboxFolderRow
 
     var body: some View {
-        NavigationLink(value: InboxRoute.folder(row.folder.id)) {
+        RouteLink(InboxRoute.folder(row.folder.id)) {
             FlatRow(icon: .symbol(row.folder.icon.isEmpty ? "folder" : row.folder.icon, tone: .secondary), title: row.folder.title) {
                 EmptyView()
             } trailing: {
@@ -552,6 +571,7 @@ struct InboxFolderLink: View {
             }
         }
         .buttonStyle(.plain)
+        .openedRow(InboxRoute.folder(row.folder.id), in: .inbox)
     }
 }
 
@@ -632,7 +652,7 @@ struct InboxOutboxLines: View {
             .padding(.top, Spacing.regular)
         }
         if let title = model.undeliveredTitle {
-            NavigationLink(value: InboxRoute.notDelivered) {
+            RouteLink(InboxRoute.notDelivered) {
                 HStack(spacing: Spacing.medium) {
                     Text(title).font(TypeScale.rowTitle).foregroundStyle(PhoneTone.red.color)
                     Spacer(minLength: Spacing.medium)

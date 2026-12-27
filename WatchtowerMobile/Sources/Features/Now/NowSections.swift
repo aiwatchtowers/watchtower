@@ -192,7 +192,7 @@ struct NowWorkingList: View {
                 if index > 0 {
                     CardRowDivider()
                 }
-                NavigationLink(value: SessionRoute(id: row.id)) {
+                RouteLink(SessionRoute(id: row.id)) {
                     FlatRow(icon: .session(tone: .green, isRing: false), title: row.title, titleLineLimit: 1, insets: EdgeInsets()) {
                         Text(row.meta)
                     } trailing: {
@@ -203,6 +203,7 @@ struct NowWorkingList: View {
                     .accessibilityElement(children: .combine)
                 }
                 .buttonStyle(.plain)
+                .openedRow(SessionRoute(id: row.id), in: .inbox)
             }
         }
         .card(padding: EdgeInsets(top: Spacing.small, leading: Spacing.medium, bottom: Spacing.small, trailing: Spacing.medium))
@@ -246,12 +247,13 @@ struct NextMeetingRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.regular) {
-            NavigationLink(value: card.id) {
+            RouteLink(card.id) {
                 CalendarRow(model: card.row)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .openedRow(card.id, in: .inbox)
             if card.showsRecord {
                 MeetingRecordButton(card: card)
             }
@@ -473,7 +475,7 @@ private struct NowOutboxGroup: View {
             .card()
         }
         if let text = rows.notDeliveredText {
-            NavigationLink(value: InboxRoute.notDelivered) {
+            RouteLink(InboxRoute.notDelivered) {
                 HStack(spacing: Spacing.medium) {
                     Text(text).font(TypeScale.rowTitle).foregroundStyle(PhoneTone.red.color)
                     Spacer(minLength: Spacing.medium)
@@ -514,8 +516,8 @@ private struct NowRowLink: View {
     @ViewBuilder
     private func link<Label: View>(@ViewBuilder _ label: () -> Label) -> some View {
         switch row.destination {
-        case let .ask(id): NavigationLink(value: AskRoute(id: id), label: label)
-        case let .session(id): NavigationLink(value: SessionRoute(id: id), label: label)
+        case let .ask(id): RouteLink(AskRoute(id: id), label: label).openedRow(AskRoute(id: id), in: .inbox)
+        case let .session(id): RouteLink(SessionRoute(id: id), label: label).openedRow(SessionRoute(id: id), in: .inbox)
         }
     }
 }
@@ -556,7 +558,7 @@ private struct NowWaitingCard: View {
             .padding(.horizontal, -AnswerChip.margin)
         case .openForm:
             if case let .ask(id) = row.destination {
-                NavigationLink(value: AskRoute(id: id)) { AnswerChip(text: NowAnswer.answerFormTitle, isProminent: false) }
+                RouteLink(AskRoute(id: id)) { AnswerChip(text: NowAnswer.answerFormTitle, isProminent: false) }
                     .buttonStyle(.plain)
                     .padding(.horizontal, -AnswerChip.margin)
             }

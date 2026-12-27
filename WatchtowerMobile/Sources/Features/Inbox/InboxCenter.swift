@@ -90,6 +90,9 @@ final class InboxCenter {
     /// start and whenever that kind's version moves, never with the feed.
     private(set) var briefDays: [String: InboxCard] = [:]
     private(set) var hidden = InboxHiddenRows()
+    /// The root list's "All ▾" filter, kept with the hub like the Chats list's search: a fold redraws the list in
+    /// another column (iPhone Duo spec §2), and the filter stays.
+    var listFilter: InboxListFilter = .all
     /// The approval decisions this phone sent that answered `ok`, by row (`a<id>`): a chat's carried card for one never
     /// shows again, while `hidden` forgets a row as soon as an Inbox feed leaves it out (the carried card is drawn
     /// exactly when the Inbox does not hold it, #2985) and the chat's record may still say pending.

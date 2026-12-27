@@ -42,19 +42,31 @@ struct ChatsTabView: View {
 
     private var center: ChatsCenter { shot?.center ?? env.chats }
 
+    /// The tab in `TabColumns` (iPhone Duo spec §2): the list column is the root in its own stack; the detail is the
+    /// Chats stack, whose root is the same list in `.stack` and `.overlay` and the hint in `.columns`. The root is
+    /// built once here (one clock for the tab, `ChatsTabOneClockTests`).
     var body: some View {
         @Bindable var navigation = env.navigation
-        NavigationStack(path: $navigation.chatsPath) {
-            // A Mac turns asleep by the clock alone, and the ages move with it.
-            TimelineView(.periodic(from: .now, by: 30)) { context in
-                screen(now: context.date)
-            }
-            .tabRoot()
-            .hubSwitcher()
-            .navigationDestination(for: ChatRoute.self) { route in
-                Self.chatScreen(route) { ChatConversationView(route: $0, center: center, shot: shot) }
+        TabColumns(tab: .chats, hasDetail: !navigation.chatsPath.isEmpty) {
+            NavigationStack { root }
+        } detail: {
+            NavigationStack(path: $navigation.chatsPath) {
+                ColumnDetailRoot(hint: DetailHint.chat) { root }
+                    .navigationDestination(for: ChatRoute.self) { route in
+                        Self.chatScreen(route) { ChatConversationView(route: $0, center: center, shot: shot) }
+                            .detailRoot(isFirst: navigation.chatsPath.count == 1)
+                    }
             }
         }
+    }
+
+    private var root: some View {
+        // A Mac turns asleep by the clock alone, and the ages move with it.
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            screen(now: context.date)
+        }
+        .tabRoot()
+        .hubSwitcher()
     }
 
     /// One screen per chat (#3457): a push for another chat replaces the open one's route at the same depth, where
@@ -74,7 +86,11 @@ struct ChatsTabView: View {
         let gate = ChatsGateModel(inputs(now: now))
         Group {
             if gate.showsList, center.snapshot.list != nil {
-                listScreen(gate: gate, now: now)
+                ScrollViewReader { proxy in
+                    listScreen(gate: gate, now: now)
+                        // After a fold the list column is drawn anew at the top: bring the open chat's row back.
+                        .scrollToOpenedRow(env.navigation.chatsPath.first.map { AnyHashable(ChatRoute(id: $0.id)) }, proxy: proxy)
+                }
             } else {
                 // Scrolls, so a long line at a large text size is read whole.
                 GeometryReader { proxy in
@@ -196,7 +212,8 @@ struct ChatsTabView: View {
                 Section {
                     ForEach(Array(result.hits.enumerated()), id: \.offset) { _, hit in
                         ChatSearchResultsView(search: ChatSearch(query: result.query, hits: [hit])) { hit in
-                            env.navigation.chatsPath.append(ChatRoute(id: hit.conversationID, messageID: hit.messageID))
+                            // Opened from the list (its root), so it replaces the open chat (iPhone Duo spec §3).
+                            env.navigation.open(ChatRoute(id: hit.conversationID, messageID: hit.messageID), in: .chats)
                         }
                         .macsListRow()
                     }
@@ -214,10 +231,11 @@ struct ChatsTabView: View {
     /// One chat row (`ChatUI`'s); with `editable` (the hub answers) its swipe and long-press actions too.
     @ViewBuilder
     private func chatRow(_ conversation: ChatList.Conversation, now: Date, editable: Bool) -> some View {
-        let link = Button { env.navigation.chatsPath.append(ChatRoute(id: conversation.id)) } label: {
+        let link = Button { env.navigation.open(ChatRoute(id: conversation.id), in: .chats) } label: {
             ChatListRow(content: ChatListRowContent(conversation, now: now))
         }
         .buttonStyle(.plain)
+        .openedRow(ChatRoute(id: conversation.id), in: .chats)
         .macsListRow()
         if editable {
             rowActions(link, conversation)
@@ -268,7 +286,7 @@ struct ChatsTabView: View {
     private func act(_ action: ChatsGateModel.Action) {
         switch action {
         case .newChat:
-            env.navigation.chatsPath.append(.new)
+            env.navigation.open(ChatRoute.new, in: .chats)
         case .retry:
             Task { await center.retryList() }
         case .switchToRelay:

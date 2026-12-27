@@ -80,3 +80,69 @@ private struct SelectedRowModifier: ViewModifier {
             .accessibilityAddTraits(marked ? .isSelected : [])
     }
 }
+
+/// The root of a tab's detail stack (iPhone Duo spec §2, §5): the hint in `.columns`, where the list has its own
+/// column; the list itself in `.stack` (today's tab) and `.overlay` (Back from the first detail screen leads to it).
+struct ColumnDetailRoot<Root: View>: View {
+    @Environment(\.columnMode) private var mode
+
+    let hint: String
+    private let root: Root
+
+    init(hint: String, @ViewBuilder root: () -> Root) {
+        self.hint = hint
+        self.root = root()
+    }
+
+    var body: some View {
+        if mode == .columns {
+            DetailHint(text: hint)
+        } else {
+            root
+        }
+    }
+}
+
+extension View {
+    /// A list-column row that opens `route` (iPhone Duo spec §5): marked while its route is the tab's open detail
+    /// (`selectedRow`), only in the list column (the same row in a detail screen is never marked), and given the
+    /// route as its scroll id so the list can bring it back into view after a fold (`scrollToOpenedRow`).
+    func openedRow(_ route: some Hashable, in tab: AppTab) -> some View {
+        modifier(OpenedRowModifier(route: AnyHashable(route), tab: tab))
+    }
+
+    /// Brings the list's row for `opened` into view when the list appears outside `.stack` (a fold or the overlay
+    /// sliding in), centred (iPhone Duo spec §5). `proxy` is the list's `ScrollViewReader`.
+    func scrollToOpenedRow(_ opened: AnyHashable?, proxy: ScrollViewProxy) -> some View {
+        modifier(ScrollToOpenedModifier(opened: opened, proxy: proxy))
+    }
+}
+
+private struct OpenedRowModifier: ViewModifier {
+    @Environment(AppEnvironment.self) private var env
+    @Environment(\.routeColumn) private var column
+
+    let route: AnyHashable
+    let tab: AppTab
+
+    func body(content: Content) -> some View {
+        content
+            .selectedRow(column == .list && env.navigation.isOpen(route, in: tab))
+            .id(route)
+    }
+}
+
+private struct ScrollToOpenedModifier: ViewModifier {
+    @Environment(\.columnMode) private var mode
+    @Environment(\.routeColumn) private var column
+
+    let opened: AnyHashable?
+    let proxy: ScrollViewProxy
+
+    func body(content: Content) -> some View {
+        content.onAppear {
+            guard mode != .stack, column == .list, let opened else { return }
+            proxy.scrollTo(opened, anchor: .center)
+        }
+    }
+}

@@ -51,7 +51,6 @@ struct InboxRootScreen: View {
     var nowShot: NowShot?
     /// The tour's rows drawn swiped open.
     var revealed: [String: HorizontalEdge] = [:]
-    @State private var filter: InboxListFilter = .all
 
     var body: some View {
         let state = InboxTabState.resolve(
@@ -59,7 +58,7 @@ struct InboxRootScreen: View {
             macAway: inputs.macAway
         )
         let menu = center.feed.map { InboxFilterMenu(feed: $0, hidden: center.hidden, now: inputs.now) }
-        let shown = menu?.shown(filter) ?? .all
+        let shown = menu?.shown(center.listFilter) ?? .all
         // One model per tick for every part but Working, which ticks its timers on its own clock.
         let model = NowModel.live(env, linking: linking, now: now)
         let meeting = NextMeetingCardModel(events: env.calendarReplica.snapshot.events, now: now, calendar: .current)
@@ -67,53 +66,57 @@ struct InboxRootScreen: View {
             hasWaiting: !model.waitingForYou.isEmpty, hasWorking: !model.working.isEmpty, hasMeeting: meeting != nil,
             hasEnded: !model.ended.isEmpty
         )
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(sections, id: \.self) { section in
-                    switch section {
-                    case .header:
-                        VStack(alignment: .leading, spacing: 0) {
-                            // The Relay banner below says when Relay does not answer.
-                            TabHeaderRow(now: now, showsFreshness: true, showsOffline: false) {
-                                HStack(spacing: Spacing.regular) {
-                                    InboxTuneInlineButton(folderID: InboxTune.buttonFolderID(feed: center.feed, filter: shown))
-                                    if let menu, state.showsList {
-                                        InboxFilterPicker(menu: menu, filter: Binding { shown } set: { filter = $0 })
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(sections, id: \.self) { section in
+                        switch section {
+                        case .header:
+                            VStack(alignment: .leading, spacing: 0) {
+                                // The Relay banner below says when Relay does not answer.
+                                TabHeaderRow(now: now, showsFreshness: true, showsOffline: false) {
+                                    HStack(spacing: Spacing.regular) {
+                                        InboxTuneInlineButton(folderID: InboxTune.buttonFolderID(feed: center.feed, filter: shown))
+                                        if let menu, state.showsList {
+                                            InboxFilterPicker(menu: menu, filter: Binding { shown } set: { center.listFilter = $0 })
+                                        }
                                     }
                                 }
+                                firstLoadStrip
                             }
-                            firstLoadStrip
-                        }
-                        .padding(.horizontal, Spacing.large)
-                    case .nowTop:
-                        NowTopBlocks(model: model, banner: nowShot?.banner, termRows: nowShot?.termRows)
                             .padding(.horizontal, Spacing.large)
-                    case .waiting:
-                        VStack(alignment: .leading, spacing: 0) {
-                            SectionHeader(Self.waitingTitle, count: model.waitingCount, tone: model.waitingHeaderTone, style: .title)
-                            NowWaitingCards(model: model)
-                        }
-                        .padding(.horizontal, Spacing.large)
-                    case .working:
-                        NowWorkingList(clockOffset: nowShot?.clockOffset ?? 0)
-                            .padding(.horizontal, Spacing.large)
-                    case .nextMeeting:
-                        if let meeting {
+                        case .nowTop:
+                            NowTopBlocks(model: model, banner: nowShot?.banner, termRows: nowShot?.termRows)
+                                .padding(.horizontal, Spacing.large)
+                        case .waiting:
                             VStack(alignment: .leading, spacing: 0) {
-                                SectionHeader("Next meeting", style: .title)
-                                NextMeetingRow(card: meeting)
+                                SectionHeader(Self.waitingTitle, count: model.waitingCount, tone: model.waitingHeaderTone, style: .title)
+                                NowWaitingCards(model: model)
                             }
                             .padding(.horizontal, Spacing.large)
+                        case .working:
+                            NowWorkingList(clockOffset: nowShot?.clockOffset ?? 0)
+                                .padding(.horizontal, Spacing.large)
+                        case .nextMeeting:
+                            if let meeting {
+                                VStack(alignment: .leading, spacing: 0) {
+                                    SectionHeader("Next meeting", style: .title)
+                                    NextMeetingRow(card: meeting)
+                                }
+                                .padding(.horizontal, Spacing.large)
+                            }
+                        case .ended:
+                            NowEndedList(model: model, now: now)
+                                .padding(.horizontal, Spacing.large)
+                        case .inbox:
+                            inbox(state, filter: shown)
                         }
-                    case .ended:
-                        NowEndedList(model: model, now: now)
-                            .padding(.horizontal, Spacing.large)
-                    case .inbox:
-                        inbox(state, filter: shown)
                     }
                 }
+                .padding(.bottom, Spacing.large)
             }
-            .padding(.bottom, Spacing.large)
+            // After a fold the list column is drawn anew at the top: bring the opened row back (iPhone Duo spec §5).
+            .scrollToOpenedRow(env.navigation.inboxOpened, proxy: proxy)
         }
     }
 

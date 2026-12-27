@@ -15,7 +15,11 @@ final class DuoLinkGuardTests: XCTestCase {
     static let listColumnFiles = [
         "Features/Chats/ChatListView.swift",
         "Features/Chats/ChatsGateView.swift",
+        "Features/Inbox/InboxBriefHistory.swift",
         "Features/Inbox/InboxRootLayout.swift",
+        "Features/Inbox/InboxTabView.swift",
+        "Features/Now/NowSections.swift",
+        "Features/Usage/UsageInboxLine.swift",
         "Features/Workbench/BoardView.swift",
         "Features/Workbench/ReplicaFreshness.swift",
         "Features/Workbench/Watchman/WatchmanMergeCardView.swift",
@@ -55,7 +59,6 @@ final class DuoLinkGuardTests: XCTestCase {
         "Features/Inbox/HubTransport.swift",
         "Features/Inbox/InboxApprovalCard.swift",
         "Features/Inbox/InboxApprovalState.swift",
-        "Features/Inbox/InboxBriefHistory.swift", // moves to listColumnFiles in Task 2
         "Features/Inbox/InboxCardDetailView.swift",
         "Features/Inbox/InboxCenter.swift",
         "Features/Inbox/InboxFolderView.swift",
@@ -64,7 +67,6 @@ final class DuoLinkGuardTests: XCTestCase {
         "Features/Inbox/InboxRefRow.swift",
         "Features/Inbox/InboxReplySheet.swift",
         "Features/Inbox/InboxSwipeActions.swift",
-        "Features/Inbox/InboxTabView.swift", // moves to listColumnFiles in Task 2
         "Features/Inbox/InboxTuneSession.swift",
         "Features/Inbox/InboxTuneSheet.swift",
         "Features/Inbox/TuneChatClient.swift",
@@ -73,10 +75,8 @@ final class DuoLinkGuardTests: XCTestCase {
         "Features/Now/NotDeliveredView.swift",
         "Features/Now/NowAnswer.swift",
         "Features/Now/NowModel.swift",
-        "Features/Now/NowSections.swift", // moves to listColumnFiles in Task 2
         "Features/Now/NowStackRoute.swift",
         "Features/Now/RelayBannerModel.swift",
-        "Features/Usage/UsageInboxLine.swift", // moves to listColumnFiles in Task 2
         "Features/Usage/UsageReplicaModel.swift",
         "Features/Usage/UsageScreen.swift",
         "Features/Workbench/BoardFolds.swift",

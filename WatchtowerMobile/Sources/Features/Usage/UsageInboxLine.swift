@@ -10,7 +10,7 @@ struct UsageInboxLine: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             if let line = UsagePresentation.inboxLine(env.usageReplica.snapshot, env.usageContext(now: context.date)) {
-                NavigationLink(value: UsageRoute()) {
+                RouteLink(UsageRoute()) {
                     HStack(spacing: Spacing.small) {
                         Text(line.text)
                             .font(TypeScale.meta)
