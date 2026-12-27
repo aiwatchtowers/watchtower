@@ -144,3 +144,15 @@ test('the automations read alone fails', async (t) => {
   assert.deepEqual([got.benches, got.wait.length, got.sessions, got.appUp], [[{ id, name: 'Acme' }], 1, [], true]);
   assert.equal((await data.snapshot([], broken(''))).automationError, 'exit code 1');
 });
+
+// Nothing deletes old runs. When the list of runs to read drives the search, it is made once for an automation; as a check on each run
+// it is made again for every run, and a few thousand runs take longer than the plugin waits.
+test('the read of the runs does not make its list again for each run', async (t) => {
+  const w = workspace(t);
+  await data.snapshot([], w.run);
+  const query = w.calls.map(([, args]) => args.at(-1)).find((q) => /FROM automations /.test(q)), plan = w.db.prepare('EXPLAIN QUERY PLAN ' + query).all();
+  const runs = plan.filter((s) => /^(SEARCH|SCAN) r\b/.test(s.detail));
+  assert.deepEqual(runs.map((s) => s.detail), ['SEARCH r USING INTEGER PRIMARY KEY (rowid=?)']);
+  // Reads of the runs that find the ids: the active ones by their status, and the newest five.
+  assert.equal(plan.filter((s) => /^SCAN (v|n)\b/.test(s.detail)).length, 0, 'only the runs of one automation');
+});

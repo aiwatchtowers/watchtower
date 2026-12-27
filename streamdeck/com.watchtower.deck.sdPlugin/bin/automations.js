@@ -6,12 +6,13 @@ const STARTABLE = `a.enabled=1 AND a.removed_at IS NULL AND a.parse_error='' AND
  AND a.origin='owner' AND a.trigger_kind<>'sync'`;
 // One query, so a key and the item that waits are of one moment. An approval may belong to an automation no key starts:
 // a disabled, a built-in or a removed one. Runs: every active one and the newest five.
+// The ids of the runs come first: with `status IN (…) OR id IN (newest five)` SQLite lists the newest five again for each run.
 const SQL = `SELECT a.id, a.project_id AS bench, (SELECT p.name FROM projects p WHERE p.id=a.project_id) AS folder, a.name, a.slug, a.trigger_kind AS kind,
  a.trigger_spec AS spec, a.inputs_json AS inputs, a.confirmed_hash AS hash, (${STARTABLE}) AS startable,
  (SELECT json_group_array(json_object('id', r.id, 'status', r.status, 'reason', r.waiting_reason, 'dry', r.trigger='dry_run',
    'at', COALESCE((SELECT s.started_at FROM automation_run_steps s WHERE s.run_id=r.id AND s.status='waiting' ORDER BY s.seq DESC LIMIT 1), r.started_at)))
-  FROM automation_runs r WHERE r.automation_id=a.id AND (r.status IN (${ACTIVE})
-   OR r.id IN (SELECT n.id FROM automation_runs n WHERE n.automation_id=a.id ORDER BY n.id DESC LIMIT 5))) AS runs
+  FROM automation_runs r WHERE r.id IN (SELECT v.id FROM automation_runs v WHERE v.automation_id=a.id AND v.status IN (${ACTIVE})
+   UNION ALL SELECT id FROM (SELECT n.id FROM automation_runs n WHERE n.automation_id=a.id ORDER BY n.id DESC LIMIT 5))) AS runs
  FROM automations a WHERE (${STARTABLE}) OR EXISTS (SELECT 1 FROM automation_runs w WHERE w.automation_id=a.id AND w.status='waiting' AND w.waiting_reason='approval');`;
 
 // Trims what Swift's .whitespacesAndNewlines trims. JavaScript's trim() also takes U+FEFF and leaves U+0085 and U+200B, and
