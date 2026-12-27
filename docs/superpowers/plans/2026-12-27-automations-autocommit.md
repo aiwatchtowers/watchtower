@@ -16,7 +16,7 @@
 - Until a push succeeds, nothing in the folder changes: index, work tree, branch, `HEAD`.
 - The daemon never pushes. Only the Desktop starts the verb. The Desktop never runs git and never writes the database.
 - `automations push` and `automations push-resolve` call `refuseUnderAgent`, then `confirmWithOwner` (AGENT-07). The Desktop answers for the commands it started, without a window.
-- Table `automation_pushes`: the columns of §2. Migration number: 00272, or the next free one at start. Journal class `HostLocal`.
+- Table `automation_pushes`: the columns of §2. Migration number: 00274 (00272 and 00273 are taken on main), or the next free one at start. Journal class `HostLocal`.
 - States: `pending`, `waiting_network`, `refused_hook`, `conflict`, `refused_remote`, `refused_setup`, `pushed`, `idle`. Rows are never deleted by the pusher.
 - Commit message: `automations: add|update|delete <slug>`. Retries: 30 s, 2 min, 10 min, then every 30 min. Push limit: 5 minutes. `detail`: at most 2000 characters.
 - No git, network or file call inside a write transaction.
@@ -74,7 +74,7 @@ Tasks 1, 3 and 7 run in parallel, then 2 beside 4, then 5 → 6 → 8, then 9 �
 **Weight:** hard. **Depends on:** none.
 
 **Files:**
-- Create: `internal/db/migrations/00272_automation_pushes.sql`, `internal/db/automation_pushes.go`, `internal/db/automation_pushes_test.go`
+- Create: `internal/db/migrations/00274_automation_pushes.sql`, `internal/db/automation_pushes.go`, `internal/db/automation_pushes_test.go`
 - Modify: `internal/db/schema.sql`, `internal/db/automations.go` (`ConfirmAutomation`), `internal/db/automation_stats.go` (`DeleteIdleAutomation`), `internal/aoh/journal/tables.go`
 - Modify callers: `cmd/automations_edit.go`, `cmd/tracks.go`, `cmd/builtin_upgrade.go`, `internal/automations/authoring/save.go`, `internal/automations/watch/watch.go`, `internal/automations/automationstest/seed.go`, and the tests that call `ConfirmAutomation`
 - Regenerate: the schema snapshot and `WatchtowerDesktop/Tests/Support/TestDatabase+Schema.swift`
@@ -112,10 +112,10 @@ type AutomationPushResult struct { // every field is written
 func (db *DB) EnqueueAutomationPushes(ids []int64, now time.Time) error // op write, saved_here 1; the In Git question
 func (db *DB) GetAutomationPush(path string) (*AutomationPush, error)   // ErrAutomationPushNotFound
 func (db *DB) ListAutomationPushes() ([]AutomationPush, error)          // by queued_at, path
-func (db *DB) FinishAutomationPush(path string, generation int64, r AutomationPushResult, now time.Time) (bool, error) // false: a newer generation won
-func (db *DB) RecordPushedBlob(path, blob, commit string) error         // no generation condition
-func (db *DB) MarkAutomationPushNotified(path string, generation int64, now time.Time) error
-func (db *DB) ResolveAutomationPush(p AutomationPush, now time.Time) error // the owner's choice: writes p, generation + 1
+func (db *DB) FinishAutomationPush(read AutomationPush, r AutomationPushResult, now time.Time) (bool, error) // read = the row as read; false: a newer generation or another workbench won
+func (db *DB) RecordPushedBlob(read AutomationPush, blob, commit string) error // any generation; gone or another workbench: ErrAutomationPushNotFound
+func (db *DB) MarkAutomationPushNotified(read AutomationPush, now time.Time) error
+func (db *DB) ResolveAutomationPush(read, p AutomationPush, now time.Time) error // the owner's choice: writes p, generation + 1; the row changed since read: ErrAutomationPushChanged
 ```
 
 - [ ] **Step 1: Write the failing tests** in `automation_pushes_test.go`:
