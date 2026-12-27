@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -26,9 +27,13 @@ const (
 	problemSuffix = ":feed-error"
 	problemText   = "Part of this chat may be missing here; the terminal has all of it. Watchtower tries again by itself."
 	formatSuffix  = ":feed-format"
+	formatTitle   = "This Antigravity writes a chat format Watchtower does not know"
+	tooLongTitle  = "A part of this chat is too long to show here"
 	formatText    = "Part of this chat is not shown here; the terminal has all of it. A newer Watchtower may read it."
 	// tailBytes before the cursor tell whether the file is still the one that was read.
 	tailBytes = 4 << 10
+	// lookback is how far before a cursor a call or a subagent is searched.
+	lookback = 4 << 20
 )
 
 // errSubagent is a subagent's chat that could not be read.
@@ -68,27 +73,26 @@ func (p position) mark() string {
 	return strconv.FormatUint(p.tail, 10) + "." + strconv.Itoa(flags)
 }
 
-// tailHash is the hash of the bytes of f before off.
-func tailHash(f io.ReaderAt, off int64) (uint64, error) {
-	buf := make([]byte, min(off, tailBytes))
-	if n, err := f.ReadAt(buf, off-int64(len(buf))); n < len(buf) {
-		return 0, err //nolint:wrapcheck // never shown
-	}
+func tailHash(tail []byte) uint64 {
 	h := fnv.New64a()
-	_, _ = h.Write(buf)
-	return h.Sum64(), nil
+	_, _ = h.Write(tail)
+	return h.Sum64()
 }
 
-// fits reports that f, of the given size, still has what p was read from.
-func (p position) fits(f io.ReaderAt, size int64) (bool, error) {
+// fits reports that f, of the given size, still has what p was read from, and
+// gives the bytes before p.
+func (p position) fits(f io.ReaderAt, size int64) (tail []byte, ok bool, err error) {
 	switch {
 	case p.off == 0:
-		return true, nil
+		return nil, true, nil
 	case p.broken || size < p.off:
-		return false, nil
+		return nil, false, nil
 	}
-	h, err := tailHash(f, p.off)
-	return h == p.tail, err
+	tail = make([]byte, min(p.off, tailBytes))
+	if n, err := f.ReadAt(tail, p.off-int64(len(tail))); n < len(tail) {
+		return nil, false, err //nolint:wrapcheck // never shown
+	}
+	return tail, tailHash(tail) == p.tail, nil
 }
 
 // openTranscript opens a transcript for reading; a link or anything but a
@@ -123,39 +127,48 @@ func (module) ReadConversation(ctx context.Context, c sessionfeed.Conversation, 
 		return problem(c, p), nil
 	}
 	defer func() { _ = f.Close() }()
-	fits, err := p.fits(f, size)
+	return readChat(ctx, c, f, size, p)
+}
+
+// readChat reads c's transcript f, of the given size, on from p.
+func readChat(ctx context.Context, c sessionfeed.Conversation, f io.ReaderAt, size int64, p position) (*sessionfeed.Result, error) {
+	tail, fits, err := p.fits(f, size)
 	if err != nil {
-		return problem(c, p), nil
+		return problem(c, p), nil //nolint:nilerr // the feed says it, the cursor stays
 	}
 	from := p
 	if !fits {
-		from = position{}
+		from, tail = position{}, nil
 	}
 	m := newMapper(c.AgentSessionID)
-	m.told = from.format
+	m.told, m.tail = from.format, tail
+	m.started = func(child string) (time.Time, bool) { return startedBy(c, child) }
 	if from.off > 0 {
-		m.earlier = func() *mapper {
+		m.earlier = func() (*mapper, error) {
 			e := newMapper(c.AgentSessionID)
-			if _, err := e.read(ctx, f, 0, from.off); err != nil {
-				return nil
-			}
-			return e
+			e.refsOnly, e.started = true, m.started
+			// The first line is most likely cut: it does not decode.
+			_, err := e.read(ctx, f, max(0, from.off-lookback), from.off)
+			return e, err
 		}
 	}
 	end, err := m.read(ctx, f, from.off, size)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	if err == nil {
+		err = m.failed
+	}
 	if err != nil || !fits && !m.known {
-		return problem(c, p), nil
+		return problem(c, p), nil //nolint:nilerr // the feed says it, the cursor stays
 	}
 	if from.off == 0 && end > 0 && !m.known {
-		m.otherFormat(time.Now().UTC()) // no step in the whole file
+		m.otherFormat(m.at) // no step in the whole file
 	}
-	next := position{off: end, format: m.told}
-	if next.tail, err = tailHash(f, end); err != nil {
-		return problem(c, p), nil
-	}
+	m.end()
+	// The hash is of what was read, not of the file as it is by now: a change
+	// in between shows at the next read.
+	next := position{off: end, format: m.told, tail: tailHash(m.tail)}
 	if fits && p.failed {
 		m.put(notice(problemSuffix, "Antigravity's transcript is readable again", ""))
 	}
@@ -184,10 +197,31 @@ func notice(suffix, title, text string) sessionfeed.Entry {
 	return sessionfeed.Entry{ID: suffix, Kind: sessionfeed.KindEvent, At: time.Now().UTC(), Title: title, Text: text}
 }
 
+const readBuffer = 64 << 10
+
+// tailReader keeps the last bytes read through it: enough for the tailBytes
+// before any place in a readBuffer behind it.
+type tailReader struct {
+	r    io.Reader
+	last []byte
+}
+
+func (t *tailReader) Read(p []byte) (int, error) {
+	n, err := t.r.Read(p)
+	t.last = append(t.last, p[:n]...)
+	const keep = readBuffer + tailBytes
+	if len(t.last) > 2*keep {
+		t.last = append(t.last[:0], t.last[len(t.last)-keep:]...)
+	}
+	return n, err //nolint:wrapcheck // the reader's own
+}
+
 // read maps the whole lines of f in [from, to) and returns the end of the
-// last one: a line agy is still writing waits for the next read.
+// last one: a line agy is still writing waits for the next read. m.tail goes
+// with it: the bytes before from, then the bytes before the end.
 func (m *mapper) read(ctx context.Context, f io.ReaderAt, from, to int64) (int64, error) {
-	br := bufio.NewReaderSize(io.NewSectionReader(f, from, to-from), 64<<10)
+	seen := &tailReader{r: io.NewSectionReader(f, from, to-from), last: slices.Clone(m.tail)}
+	br := bufio.NewReaderSize(seen, readBuffer)
 	for {
 		if err := ctx.Err(); err != nil {
 			return from, err //nolint:wrapcheck // the caller's own
@@ -201,6 +235,8 @@ func (m *mapper) read(ctx context.Context, f io.ReaderAt, from, to int64) (int64
 		}
 		m.line(from, line)
 		from += n
+		before := seen.last[:len(seen.last)-br.Buffered()]
+		m.tail = append(m.tail[:0], before[max(0, len(before)-tailBytes):]...)
 	}
 }
 
@@ -238,6 +274,7 @@ func (module) ReadSubagent(ctx context.Context, c sessionfeed.Conversation, id s
 	case end > 0 && !m.ofParent:
 		return nil, nil
 	}
+	m.end()
 	res := m.result()
 	res.Offset = end
 	return res, nil
@@ -258,8 +295,30 @@ func childTranscript(c sessionfeed.Conversation, child string) (string, bool) {
 		return "", false
 	}
 	path := filepath.Join(logsIn(brain, child), fullTranscript)
-	real, err := filepath.EvalSymlinks(path)
-	return path, err == nil && real == path
+	resolved, err := filepath.EvalSymlinks(path)
+	return path, err == nil && resolved == path
+}
+
+// startedBy reports that c's agent started child, and when: the first step of
+// child's transcript is a message from c.
+func startedBy(c sessionfeed.Conversation, child string) (time.Time, bool) {
+	if !conversationRe.MatchString(child) {
+		return time.Time{}, false
+	}
+	path, ok := childTranscript(c, child)
+	if !ok {
+		return time.Time{}, false
+	}
+	f, size, err := openTranscript(path)
+	if err != nil {
+		return time.Time{}, false
+	}
+	defer func() { _ = f.Close() }()
+	br := bufio.NewReader(io.NewSectionReader(f, 0, min(size, sessionfeed.MaxLineBytes)))
+	line, _, _, _ := agentfiles.NextLine(br, sessionfeed.MaxLineBytes) // nil decodes to no step
+	s, kind := decodeStep(line)
+	sender, _, ok := s.message()
+	return s.at(), ok && kind == lineStep && s.Type == stepSystem && sender == c.AgentSessionID
 }
 
 // lastModel is the model of the transcript's last answer, "" when its last

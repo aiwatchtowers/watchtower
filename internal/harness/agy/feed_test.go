@@ -302,11 +302,44 @@ func TestAgyFeedUnknownRecord(t *testing.T) {
 		next := readFeed(t, convAt(path), cursorOf(t, res))
 		assert.Equal(t, []shown{{"owner", "", "three"}}, shownIn(next.Entries), "%s: said once", name)
 	}
-	// Lines that are no step of agy's cost only themselves.
+	// Lines that are no step of agy's cost only themselves while agy's steps go on after them.
 	res := readFeed(t, convAt(transcriptWith(t, userLine("one")+"not json\n{\"type\":\"x\"}\n"+userLine("two"))), nil)
 	assert.Equal(t, []shown{{"owner", "", "one"}, {"owner", "", "two"}}, shownIn(res.Entries))
 	assert.Equal(t, 1, res.Skipped)
 	assert.Equal(t, map[string]int{"x": 1}, res.Unknown)
+}
+
+var formatNotice = shown{"event", "This Antigravity writes a chat format Watchtower does not know", formatText}
+
+// The format changes behind the cursor: the reader says so, once.
+func TestAgyFeedFormatChangesLater(t *testing.T) {
+	const newOwner, newModel = `{"index":2,"kind":"user","text":"lost?"}` + "\n", `{"index":3,"kind":"model","text":"lost"}` + "\n"
+	noIndex := strings.Replace(userLine("lost?"), `"step_index":1,`, "", 1)
+	envelope := stepLine(stepSystem, "<AGENT_MESSAGE from=\""+kidID+"\">\npear\n</AGENT_MESSAGE>", "")
+	for name, c := range map[string]struct {
+		added string
+		after []shown
+	}{
+		"all lines":                 {newOwner + newModel, []shown{formatNotice}},
+		"no index":                  {noIndex, []shown{formatNotice}},
+		"no index, then old steps":  {noIndex + userLine("two"), []shown{formatNotice, {"owner", "", "two"}}},
+		"a subagent's answer":       {envelope, []shown{formatNotice}},
+		"an answer, then old steps": {envelope + userLine("two"), []shown{formatNotice, {"owner", "", "two"}}},
+	} {
+		path := transcriptWith(t, userLine("one"))
+		first := readFeed(t, convAt(path), nil)
+		require.NoError(t, os.WriteFile(path, []byte(userLine("one")+c.added), 0o600))
+		next := readFeed(t, convAt(path), cursorOf(t, first))
+		assert.Equal(t, c.after, shownIn(next.Entries), name)
+		assert.True(t, next.Partial, name)
+		assert.False(t, next.Replaced, name)
+
+		require.NoError(t, os.WriteFile(path, []byte(userLine("one")+c.added+c.added), 0o600))
+		again := readFeed(t, convAt(path), cursorOf(t, next))
+		assert.NotContains(t, shownIn(again.Entries), formatNotice, "%s: said once", name)
+		assert.True(t, again.Partial, name)
+		assert.Contains(t, shownIn(readFeed(t, convAt(path), nil).Entries), formatNotice, "%s: read from the start", name)
+	}
 }
 
 func TestAgyFeedBothTranscriptForms(t *testing.T) {
@@ -329,10 +362,21 @@ func TestAgyFeedPartialLastLine(t *testing.T) {
 }
 
 func TestAgyFeedLongLineIsSkipped(t *testing.T) {
-	path := transcriptWith(t, userLine("one")+userLine(strings.Repeat("x", sessionfeed.MaxLineBytes))+userLine("two"))
+	long := userLine(strings.Repeat("x", sessionfeed.MaxLineBytes))
+	path := transcriptWith(t, userLine("one")+long+userLine("two"))
 	res := readFeed(t, convAt(path), nil)
-	assert.Equal(t, []shown{{"owner", "", "one"}, {"owner", "", "two"}}, shownIn(res.Entries))
+	assert.Equal(t, []shown{
+		{"owner", "", "one"},
+		{"event", "A part of this chat is too long to show here", formatText},
+		{"owner", "", "two"},
+	}, shownIn(res.Entries))
 	assert.Equal(t, 1, res.Skipped)
+	assert.True(t, res.Partial)
+
+	require.NoError(t, os.WriteFile(path, append(readFile(t, path), long...), 0o600))
+	next := readFeed(t, convAt(path), cursorOf(t, res))
+	assert.Empty(t, next.Entries, "said once")
+	assert.True(t, next.Partial)
 }
 
 func TestAgyFeedStopsWhenCanceled(t *testing.T) {
@@ -351,8 +395,8 @@ func TestFeed01_AgyReaderLeavesTranscriptUntouched(t *testing.T) {
 	require.NoError(t, os.Chtimes(path, old, old))
 	require.NoError(t, os.Chmod(path, 0o400))
 	dir := filepath.Dir(path)
-	require.NoError(t, os.Chmod(dir, 0o500))       //nolint:gosec // a folder needs x
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // as above
+	require.NoError(t, os.Chmod(dir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
 	c := convAt(path)
 	res := readFeed(t, c, nil)
@@ -443,7 +487,8 @@ func TestAgyFeedSubagentNeedsItsCall(t *testing.T) {
 		"second of two":      {call("read_file", "invoke_subagent") + result("text") + result(created), 1},
 		"another tool's":     {call("read_file") + result(created), 0},
 		"no call":            {result(created), 0},
-		"more results":       {call("invoke_subagent") + result("failed") + result(created), 0},
+		"more results":       {call("invoke_subagent") + result("failed") + result(created), 1},
+		"said twice":         {call("invoke_subagent") + result(created) + result(strings.Replace(created, kidID, rootID, 1)), 1},
 		"an id that is none": {call("invoke_subagent") + result(strings.Replace(created, kidID, "../x", 1)), 0},
 	} {
 		res := readFeed(t, convAt(transcriptWith(t, c.text+userLine("end"))), nil)

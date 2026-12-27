@@ -70,11 +70,14 @@ func decodeStep(line []byte) (feedStep, lineKind) {
 	case err != nil:
 		return s, lineOther
 	}
-	switch s.Type {
-	case stepUser, stepModel, stepResult, stepSystem:
+	if knownType(s.Type) {
 		return s, lineStep
 	}
 	return s, lineOther
+}
+
+func knownType(typ string) bool {
+	return slices.Contains([]string{stepUser, stepModel, stepResult, stepSystem}, typ)
 }
 
 func (s feedStep) at() time.Time {
@@ -141,8 +144,10 @@ func (s step) createdChild() (string, bool) {
 
 // call is one tool call of a PLANNER_RESPONSE.
 type call struct {
-	name string
-	args map[string]json.RawMessage
+	name  string
+	args  map[string]json.RawMessage
+	ended bool // it has its result
+	made  bool // and that named the subagent it started
 }
 
 // newCall reads a call. The short transcript has each argument as JSON inside
@@ -157,11 +162,11 @@ func newCall(raw []byte) call {
 	for k, v := range c.Args {
 		var s string
 		if json.Unmarshal(v, &s) != nil || !json.Valid([]byte(s)) {
-			return call{c.Name, c.Args}
+			return call{name: c.Name, args: c.Args}
 		}
 		inner[k] = json.RawMessage(s)
 	}
-	return call{c.Name, inner}
+	return call{name: c.Name, args: inner}
 }
 
 // text is a string argument, "" for any other.
@@ -171,27 +176,48 @@ func (c call) text(arg string) string {
 	return s
 }
 
-// calls are the tool calls of the last answer. A result names no call: they
-// come in the order of the calls.
-type calls struct {
-	list []call
-	done int
-}
+// calls are the tool calls of the last answer. A result names no call: it is
+// taken for the first call without one. A result that names a new subagent is
+// of an invoke_subagent call whatever its place, as results before it may be
+// missing, unreadable or late.
+type calls []call
 
 func callsOf(s feedStep) calls {
 	var cs calls
 	for _, raw := range s.ToolCalls {
-		cs.list = append(cs.list, newCall(raw))
+		cs = append(cs, newCall(raw))
 	}
 	return cs
 }
 
-// at is call i, an empty one when there are not so many.
-func (cs calls) at(i int) call {
-	if i < 0 || i >= len(cs.list) {
-		return call{}
+// next is the index of the first call without a result, -1 for none.
+func (cs calls) next() int {
+	return slices.IndexFunc(cs, func(c call) bool { return !c.ended })
+}
+
+// end gives the next call its result.
+func (cs calls) end() {
+	if i := cs.next(); i >= 0 {
+		cs[i].ended = true
 	}
-	return cs.list[i]
+}
+
+// result ends the call s is the result of. ok: it started the subagent child.
+// Another tool can print the same text, so without an invoke_subagent call
+// that still has no child it is no subagent.
+func (cs calls) result(s feedStep) (c call, child string, ok bool) {
+	free := func(c call) bool { return c.name == toolSubagent && !c.made }
+	child, ok = s.createdChild()
+	i := cs.next()
+	if ok && (i < 0 || !free(cs[i])) {
+		i = slices.IndexFunc(cs, free)
+	}
+	if !ok || i < 0 {
+		cs.end()
+		return call{}, "", false
+	}
+	cs[i].ended, cs[i].made = true, true
+	return cs[i], child, true
 }
 
 // newRef is the subagent child that an invoke_subagent call started.
@@ -211,16 +237,26 @@ type mapper struct {
 	index   map[string]int // entry id -> index in entries
 	unknown map[string]int
 	skipped int
-	known   bool // a step was read
-	told    bool // the format notice was given
+	known   bool      // a step was read
+	at      time.Time // the last step's
+	alien   bool      // the last JSON line is no step of agy's
+	told    bool      // the format notice was given
 	partial bool
+	tail    []byte // see read
 
 	calls   calls
-	planned bool // calls are of an answer this mapper read
+	planned bool // calls are of an answer that was read
+	results int  // results before the first answer
 	kids    map[string]sessionfeed.SubagentRef
-	// earlier reads the lines before this read's first, for what a line
-	// refers back to; nil when there are none or they were read.
-	earlier func() *mapper
+	// earlier maps the lines before this read's first, for what a line refers
+	// back to; nil when there are none or they were read. failed is its error.
+	earlier func() (*mapper, error)
+	failed  error
+	// refsOnly: only calls and subagents are kept, no entries.
+	refsOnly bool
+	// started tells from a subagent's own transcript that this conversation
+	// started it, and when. nil in a subagent's chat.
+	started func(child string) (time.Time, bool)
 }
 
 func newMapper(conv string) *mapper {
@@ -234,6 +270,9 @@ func (m *mapper) result() *sessionfeed.Result {
 // put adds e, or replaces the entry of its id in its place. An id that starts
 // with ":" is of the conversation, not of a step.
 func (m *mapper) put(e sessionfeed.Entry) {
+	if m.refsOnly {
+		return
+	}
 	if strings.HasPrefix(e.ID, ":") {
 		e.ID = m.conv + e.ID
 	}
@@ -251,29 +290,41 @@ func (m *mapper) putMarker(ref sessionfeed.SubagentRef) {
 	m.put(sessionfeed.Entry{ID: ref.ToolUseID, Kind: sessionfeed.KindSubagent, At: ref.StartedAt, Subagent: &ref})
 }
 
-// kid is the subagent child, also one an earlier read saw start.
+// kid is the subagent child, also one an earlier read saw start. One that
+// started before the look-back has no description and, as nothing says what it
+// does, no status.
 func (m *mapper) kid(child string) (sessionfeed.SubagentRef, bool) {
 	if _, ok := m.kids[child]; !ok {
 		m.recall()
 	}
 	ref, ok := m.kids[child]
+	if !ok && m.started != nil {
+		var at time.Time
+		if at, ok = m.started(child); ok {
+			ref = newRef(call{}, child, at)
+			ref.Status = ""
+		}
+	}
 	return ref, ok
 }
 
-// recall adds what the lines before this read say. It runs only for a line
-// that needs it.
+// recall adds what the last lookback bytes before this read say. It runs only
+// for a line that needs it, and once.
 func (m *mapper) recall() {
 	if m.earlier == nil {
 		return
 	}
-	e := m.earlier()
+	e, err := m.earlier()
 	m.earlier = nil
-	if e == nil {
+	if err != nil {
+		m.failed = err
 		return
 	}
 	if !m.planned {
-		e.calls.done += m.calls.done
-		m.calls = e.calls
+		m.calls, m.planned = e.calls, e.planned
+		for range m.results {
+			m.calls.end()
+		}
 	}
 	for id, ref := range e.kids {
 		if _, ok := m.kids[id]; !ok {
@@ -285,8 +336,9 @@ func (m *mapper) recall() {
 // line maps the line at offset off (nil: a line over the limit). An entry's id
 // is its line's offset, so the same bytes read again give the same entry.
 func (m *mapper) line(off int64, line []byte) {
-	if line == nil {
+	if line == nil { // perhaps the owner's text
 		m.skipped++
+		m.notShown(m.at, tooLongTitle)
 		return
 	}
 	s, kind := decodeStep(line)
@@ -296,15 +348,23 @@ func (m *mapper) line(off int64, line []byte) {
 		return
 	case lineAlien:
 		m.count(s.Type)
+		// One record of a new kind between agy's steps costs only itself.
+		m.alien = true
+		if knownType(s.Type) {
+			m.otherFormat(m.at)
+		}
 		return
 	case lineOther:
 		m.count(s.Type)
 		m.otherFormat(s.at())
+		if s.Type == stepResult {
+			m.endCall()
+		}
 		return
 	case lineStep:
 	}
 	firstStep := !m.known
-	m.known = true
+	m.known, m.alien, m.at = true, false, s.at()
 	id := m.conv + "@" + strconv.FormatInt(off, 10)
 	switch s.Type {
 	case stepUser:
@@ -315,6 +375,14 @@ func (m *mapper) line(off int64, line []byte) {
 		m.toolResult(s)
 	case stepSystem:
 		m.system(id, s, firstStep)
+	}
+}
+
+// end is called after the last line: when that is no step, agy's steps may
+// have another form from there on.
+func (m *mapper) end() {
+	if m.alien {
+		m.otherFormat(m.at)
 	}
 }
 
@@ -332,13 +400,16 @@ func (m *mapper) count(typ string) {
 }
 
 // otherFormat says once that a part of the chat is not shown.
-func (m *mapper) otherFormat(at time.Time) {
+func (m *mapper) otherFormat(at time.Time) { m.notShown(at, formatTitle) }
+
+// notShown is otherFormat under another title: one notice for a chat.
+func (m *mapper) notShown(at time.Time, title string) {
 	m.partial = true
 	if m.told {
 		return
 	}
 	m.told = true
-	e := notice(formatSuffix, "This Antigravity writes a chat format Watchtower does not know", formatText)
+	e := notice(formatSuffix, title, formatText)
 	if !at.IsZero() {
 		e.At = at
 	}
@@ -375,7 +446,7 @@ func (m *mapper) answer(id string, s feedStep) {
 	if text := strings.TrimSpace(s.Content); text != "" {
 		m.put(sessionfeed.Entry{ID: id, Kind: sessionfeed.KindAgent, At: s.at(), Text: text})
 	}
-	for i, c := range m.calls.list {
+	for i, c := range m.calls {
 		if c.name != toolMessage {
 			continue
 		}
@@ -394,24 +465,43 @@ func (m *mapper) answer(id string, s feedStep) {
 }
 
 func (m *mapper) toolResult(s feedStep) {
-	if child, ok := s.createdChild(); ok {
-		if !m.planned {
-			m.recall()
-		}
-		// Another tool can print the same text: only the call's own result counts.
-		if c := m.calls.at(m.calls.done); c.name == toolSubagent {
+	made, ok := s.createdChild()
+	if ok && !m.planned {
+		m.recall()
+	}
+	if m.planned {
+		if c, child, ok := m.calls.result(s); ok {
 			m.putMarker(newRef(c, child, s.at()))
 		}
+		return
 	}
-	m.calls.done++
+	m.results++
+	if !ok {
+		return
+	}
+	// The call is before the look-back: the subagent's transcript tells.
+	if ref, mine := m.kid(made); mine {
+		ref.Status = sessionfeed.StatusRunning
+		m.putMarker(ref)
+	}
+}
+
+// endCall is a result that cannot be read.
+func (m *mapper) endCall() {
+	if !m.planned {
+		m.results++
+		return
+	}
+	m.calls.end()
 }
 
 // system is a message no one typed: a subagent's to its parent, the parent's
 // to a subagent, or agy's own, which is not shown (FEED-02).
 func (m *mapper) system(id string, s feedStep, firstStep bool) {
 	sender, text, ok := s.message()
-	if !ok {
+	if !ok { // perhaps a subagent's answer
 		m.count(s.Type)
+		m.otherFormat(s.at())
 		return
 	}
 	if sender == "system" {
@@ -441,7 +531,8 @@ func (m *mapper) system(id string, s feedStep, firstStep bool) {
 	m.put(sessionfeed.Entry{ID: id, Kind: sessionfeed.KindEvent, EventType: eventType, At: s.at(), Title: title, Text: text, Task: task})
 }
 
-// stopAll ends the subagents that ran: agy started anew.
+// stopAll ends the subagents that ran: agy started anew. The notice names
+// none, so one that started before the look-back keeps its status.
 func (m *mapper) stopAll() {
 	m.recall()
 	for _, id := range slices.Sorted(maps.Keys(m.kids)) {

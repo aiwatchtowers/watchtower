@@ -1,0 +1,241 @@
+package agy
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/sessionfeed"
+)
+
+const createdKid = "Created At: x\nCompleted At: y\nCreated the following subagent:\n{\n  \"conversationId\":  \"" + kidID + "\"\n}\nThe subagent will"
+
+func resultLine(text string) string { return stepLine(stepResult, text, "") }
+
+// callsLine is an answer that runs a command and starts a subagent.
+func callsLine() string {
+	return stepLine(stepModel, "", `,"tool_calls":[{"name":"run_command","args":{"CommandLine":"ls"}},{"name":"invoke_subagent","args":{"Role":"Bug finder","TypeName":"research"}}]`)
+}
+
+func messageLine(sender, text string) string {
+	return stepLine(stepSystem, "x\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=t sender="+sender+" priority=P content="+text+"\n</SYSTEM_MESSAGE>", "")
+}
+
+// A result that is missing, unreadable or out of order costs no subagent.
+func TestAgyFeedSubagentOfUnevenResults(t *testing.T) {
+	array := `{"step_index":1,"type":"GENERIC","status":"DONE","content":[{"text":"x"}]}` + "\n"
+	for name, results := range map[string][]string{
+		"over the limit": {resultLine(strings.Repeat("x", sessionfeed.MaxLineBytes)), resultLine(createdKid)},
+		"array content":  {array, resultLine(createdKid)},
+		"no JSON":        {"not json\n", resultLine(createdKid)},
+		"missing":        {resultLine(createdKid)},
+		"reordered":      {resultLine(createdKid), resultLine("files")},
+	} {
+		lines := append([]string{userLine("go"), callsLine()}, results...)
+		_, path := brainWith(t)
+		require.NoError(t, os.WriteFile(path, []byte(strings.Join(lines, "")), 0o600))
+		marker := shown{"subagent", "", kidID + " research Bug finder running"}
+		assert.Contains(t, shownIn(readFeed(t, convAt(path), nil).Entries), marker, name)
+		for n := 1; n < len(lines); n++ {
+			require.NoError(t, os.WriteFile(path, []byte(strings.Join(lines[:n], "")), 0o600))
+			first := readFeed(t, convAt(path), nil)
+			require.NoError(t, os.WriteFile(path, []byte(strings.Join(lines, "")), 0o600))
+			want := marker
+			if name == "over the limit" && n == 3 {
+				want.Text = kidID + "   running" // the long line fills the look-back: its call is not seen
+			}
+			assert.Contains(t, shownIn(upsert(first, readFeed(t, convAt(path), cursorOf(t, first)))), want, "%s, split %d", name, n)
+		}
+		if live := lastLive(t, strings.Join(lines, "")); assert.Len(t, live, 1, name) {
+			assert.Equal(t, "Bug finder", live[0].Ref.Description, name)
+		}
+	}
+}
+
+// lastLive is what LiveLines says of the subagents, over all lines: LiveOf's
+// window does not hold a line over the limit.
+func lastLive(t *testing.T, text string) []sessionfeed.LiveAgent {
+	t.Helper()
+	next := module{}.LiveLines(convAt(""))
+	var out []sessionfeed.LiveAgent
+	for line := range strings.Lines(text) {
+		if len(line) > sessionfeed.MaxLineBytes {
+			continue
+		}
+		e, err := next([]byte(strings.TrimSuffix(line, "\n")))
+		require.NoError(t, err)
+		out = append(out, e.Agents...)
+	}
+	return out
+}
+
+// readerAt is a transcript that counts what is read of it, and may fail
+// before an offset or change once its end was read.
+type readerAt struct {
+	text, later []byte
+	n           int64
+	failBefore  int64
+}
+
+func (r *readerAt) ReadAt(p []byte, off int64) (int, error) {
+	if off < r.failBefore {
+		return 0, errors.New("disk")
+	}
+	n, err := bytes.NewReader(r.text).ReadAt(p, off)
+	r.n += int64(n)
+	if r.later != nil && off+int64(n) >= int64(len(r.text)) {
+		r.text = r.later
+	}
+	return n, err //nolint:wrapcheck // a test reader
+}
+
+func readAt(t *testing.T, c sessionfeed.Conversation, f io.ReaderAt, size int, after *sessionfeed.Result) *sessionfeed.Result {
+	t.Helper()
+	var p position
+	if after != nil {
+		p = positionOf(cursorOf(t, after))
+	}
+	res, err := readChat(context.Background(), c, f, int64(size), p)
+	require.NoError(t, err)
+	return res
+}
+
+// filler is more transcript than a look-back takes.
+func filler() string {
+	return strings.Repeat(stepLine(stepModel, strings.Repeat("y", 1<<20), ""), lookback>>20+2)
+}
+
+// What a line refers back to is searched in the last lookback bytes only.
+func TestAgyFeedLookBackIsBounded(t *testing.T) {
+	c := convAt("")
+	head := callsLine() + resultLine("files") + resultLine(createdKid) + filler()
+	for name, added := range map[string]string{
+		"a stranger's message": messageLine(rootID, "hi"),
+		"the child's answer":   messageLine(kidID, "pear"),
+		"a restart":            messageLine("system", stoppedNotice),
+		"a created child":      resultLine(createdKid),
+	} {
+		before := readAt(t, c, strings.NewReader(head), len(head), nil)
+		text := head + strings.Repeat(added, 3)
+		f := &readerAt{text: []byte(text)}
+		after := readAt(t, c, f, len(text), before)
+		assert.EqualValues(t, len(text), after.Offset, name)
+		assert.LessOrEqual(t, f.n, int64(lookback+len(text)-len(head)+tailBytes), name)
+	}
+}
+
+// A child started before the look-back is known by its own transcript.
+func TestAgyFeedChildBeforeTheLookBack(t *testing.T) {
+	again := stepLine(stepModel, "", `,"tool_calls":[{"name":"send_message","args":{"Recipient":"`+kidID+`","Message":"go on"}}]`)
+	started := callsLine() + resultLine("files") + resultLine(createdKid) + filler()
+	for name, c := range map[string]struct {
+		head, added string
+		stranger    bool
+		want        []shown
+	}{
+		"answers": {started, messageLine(kidID, "pear"), false, []shown{
+			{"subagent", "", kidID + "   finished"}, {"event", "Agent answered", "pear"}}},
+		"asked again":          {started, again, false, []shown{{"subagent", "", kidID + "   running"}}},
+		"its call is too far":  {callsLine() + longResults(), resultLine(createdKid), false, []shown{{"subagent", "", kidID + "   running"}}},
+		"another's child":      {started, messageLine(kidID, "pear"), true, []shown{{"event", "Message from another agent", "pear"}}},
+		"another's child told": {longResults(), resultLine(createdKid), true, []shown{}},
+	} {
+		brain, path := brainWith(t)
+		conv := convAt(path)
+		if c.stranger {
+			kid := filepath.Join(logsIn(brain, kidID), fullTranscript)
+			require.NoError(t, os.WriteFile(kid, bytes.ReplaceAll(readFile(t, kid), []byte(parentID), []byte(rootID)), 0o600))
+		}
+		require.NoError(t, os.WriteFile(path, []byte(c.head), 0o600))
+		before := readFeed(t, conv, nil)
+		require.NoError(t, os.WriteFile(path, []byte(c.head+c.added), 0o600))
+		after := readFeed(t, conv, cursorOf(t, before))
+		assert.Equal(t, c.want, shownIn(after.Entries), name)
+		for _, e := range after.Entries {
+			assert.Equal(t, 2026, e.At.Year(), name)
+		}
+	}
+}
+
+// longResults are results without an answer, longer than a look-back.
+func longResults() string {
+	return strings.Repeat(resultLine(strings.Repeat("y", 1<<20)), lookback>>20+2)
+}
+
+// A look-back that fails leaves the caller where it is: the next read has all.
+func TestAgyFeedLookBackFails(t *testing.T) {
+	c := convAt("")
+	pad := stepLine(stepModel, strings.Repeat("y", 3*tailBytes), "")
+	head := callsLine() + resultLine("files") + resultLine(createdKid) + pad
+	before := readAt(t, c, strings.NewReader(head), len(head), nil)
+	text := head + messageLine(kidID, "pear")
+	bad := readAt(t, c, &readerAt{text: []byte(text), failBefore: int64(len(head) - tailBytes)}, len(text), before)
+	assert.Equal(t, []shown{{"event", "Couldn't read Antigravity's transcript", problemText}}, shownIn(bad.Entries))
+	assert.Equal(t, before.Offset, bad.Offset)
+	assert.True(t, bad.Partial)
+	good := readAt(t, c, strings.NewReader(text), len(text), bad)
+	assert.Contains(t, shownIn(good.Entries), shown{"event", `Agent "Bug finder" answered`, "pear"})
+}
+
+// The mark is of the bytes that were read, not of what the file has after.
+func TestAgyFeedMarkIsOfWhatWasRead(t *testing.T) {
+	c := convAt("")
+	one, two := userLine("one"), strings.Repeat(userLine("two"), 40)
+	was, now := one+two, one+strings.ReplaceAll(two, "two", "2nd")
+	for name, start := range map[string]*sessionfeed.Result{
+		"from the start": nil,
+		"from a cursor":  readAt(t, c, strings.NewReader(one), len(one), nil),
+	} {
+		first := readAt(t, c, &readerAt{text: []byte(was), later: []byte(now)}, len(was), start)
+		require.Equal(t, "two", first.Entries[len(first.Entries)-1].Text, name)
+		next := readAt(t, c, strings.NewReader(now), len(now), first)
+		require.True(t, next.Replaced, name)
+		assert.Equal(t, "2nd", next.Entries[len(next.Entries)-1].Text, name)
+	}
+}
+
+// The owner's refusal of one of the calls ends the turn, whatever its
+// siblings' results say and in either order.
+func TestAgyDeclinedSiblingEndsTheTurn(t *testing.T) {
+	declined := `{"step_index":2,"type":"GENERIC","status":"ERROR","error":"user denied permission to run command","content":"x"}` + "\n"
+	canceled := `{"step_index":2,"type":"GENERIC","status":"CANCELED","content":"x"}` + "\n"
+	start, done := userLine("go")+callsLine(), resultLine("files")
+	for name, c := range map[string]struct {
+		text   string
+		active bool
+	}{
+		"declined last":          {start + done + declined, false},
+		"declined first":         {start + declined + done, false},
+		"canceled first":         {start + canceled + done, false},
+		"declined first of many": {start + declined + done + done + done, false},
+		"then an answer":         {start + declined + done + callsLine(), true},
+		"then a call's result":   {start + declined + done + callsLine() + done, true},
+		"then a prompt":          {start + declined + done + userLine("next"), true},
+		"then a message":         {start + declined + done + messageLine(kidID, "pear"), true},
+		"none declined":          {start + done + done, true},
+	} {
+		path := transcriptWith(t, c.text)
+		live, err := sessionfeed.LiveOf(convAt(path), false, time.Now())
+		require.NoError(t, err, name)
+		assert.Equal(t, c.active, live.TurnActive, name)
+		if !c.active {
+			assert.Nil(t, live.Current, name)
+		}
+		turn, err := lastTurn(path)
+		require.NoError(t, err, name)
+		assert.Equal(t, !c.active, turn.Aborted, name)
+	}
+	// A sibling that cannot be read does not count.
+	turn, err := lastTurn(transcriptWith(t, start+declined+"not json\n"+done))
+	require.NoError(t, err)
+	assert.False(t, turn.Aborted)
+}

@@ -13,8 +13,11 @@ import (
 
 // liveState is what LiveLines keeps between two lines.
 type liveState struct {
-	n     int // lines seen: an action's id
-	idle  bool
+	n    int // lines seen: an action's id
+	idle bool
+	// ended: an answer, a refusal or an interrupt ended the turn. Late
+	// results of its calls do not start it again.
+	ended bool
 	calls calls
 	open  string // the action that runs
 	kids  map[string]sessionfeed.SubagentRef
@@ -40,17 +43,17 @@ func (st *liveState) step(s feedStep) sessionfeed.LiveEvent {
 	switch s.Type {
 	case stepUser:
 		e.TurnStart = true
-		st.calls, st.open = calls{}, ""
+		st.calls, st.open = nil, ""
 	case stepModel:
 		e.Done, st.open = st.open, ""
 		st.calls = callsOf(s)
-		if s.declined() || len(st.calls.list) == 0 {
+		if s.declined() || len(st.calls) == 0 {
 			e.TurnEnd = true
 			break
 		}
 		e.Working = true
 		e.Start = st.next(s)
-		for _, c := range st.calls.list {
+		for _, c := range st.calls {
 			if ref, ok := st.kids[c.text("Recipient")]; ok && c.name == toolMessage {
 				e.Agents = append(e.Agents, st.agent(ref, sessionfeed.StatusRunning))
 			}
@@ -58,13 +61,10 @@ func (st *liveState) step(s feedStep) sessionfeed.LiveEvent {
 	case stepResult:
 		e.Done, st.open = st.open, ""
 		e.At = s.ended()
-		if child, ok := s.createdChild(); ok {
-			if c := st.calls.at(st.calls.done); c.name == toolSubagent {
-				e.Agents = append(e.Agents, st.agent(newRef(c, child, s.at()), sessionfeed.StatusRunning))
-			}
+		if c, child, ok := st.calls.result(s); ok {
+			e.Agents = append(e.Agents, st.agent(newRef(c, child, s.at()), sessionfeed.StatusRunning))
 		}
-		st.calls.done++
-		if s.declined() {
+		if s.declined() || st.ended {
 			e.TurnEnd = true
 			break
 		}
@@ -87,7 +87,7 @@ func (st *liveState) step(s feedStep) sessionfeed.LiveEvent {
 		}
 	}
 	if e.TurnStart || e.Working || e.TurnEnd {
-		st.idle = e.TurnEnd
+		st.idle, st.ended = e.TurnEnd, e.TurnEnd
 	}
 	return e
 }
@@ -100,12 +100,12 @@ func (st *liveState) agent(ref sessionfeed.SubagentRef, status string) sessionfe
 
 // next is the first call without a result, nil when every call has one.
 func (st *liveState) next(s feedStep) *sessionfeed.LiveAction {
-	c := st.calls.at(st.calls.done)
-	if c.name == "" {
+	i := st.calls.next()
+	if i < 0 {
 		return nil
 	}
 	st.open = strconv.Itoa(st.n)
-	tool, summary := c.shown()
+	tool, summary := st.calls[i].shown()
 	return &sessionfeed.LiveAction{ID: st.open, Tool: tool, Summary: summary, StartedAt: s.at()}
 }
 

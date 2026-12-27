@@ -39,10 +39,12 @@ const (
 )
 
 // lastTurn reports how the transcript's last step ended: Aborted when the
-// owner interrupted or declined it. At is the file's modification time, taken
-// before the read: a step carries only the whole second it began in. While
-// agy is adding a line the step before it is not the last, so nothing is
-// reported. A read failure is a *sessionfeed.WatchIssueError.
+// owner interrupted or declined it, or a tool call beside it: that ends the
+// turn too, whatever the results of the other calls say. At is the file's
+// modification time, taken before the read: a step carries only the whole
+// second it began in. While agy is adding a line the step before it is not the
+// last, so nothing is reported. A read failure is a
+// *sessionfeed.WatchIssueError.
 func lastTurn(path string) (sessionfeed.Turn, error) {
 	step, end, state, err := lastStep(path)
 	if err != nil {
@@ -53,8 +55,7 @@ func lastTurn(path string) (sessionfeed.Turn, error) {
 		return sessionfeed.Turn{}, nil
 	case state == lineUnread:
 		return sessionfeed.Turn{TailUndecodable: true}, nil
-	case step.Status == stepCanceled,
-		step.Status == stepError && strings.Contains(step.Error, ownerDeclined):
+	case step.declined():
 		return sessionfeed.Turn{Aborted: true, At: end}, nil
 	}
 	return sessionfeed.Turn{}, nil
@@ -70,7 +71,8 @@ type step struct {
 }
 
 // lastStep is the transcript's last step and the file's modification time
-// before the read.
+// before the read. Of the results of one answer's calls it is the last one
+// that the owner declined, if any.
 func lastStep(path string) (last step, modified time.Time, state lineState, err error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -84,9 +86,20 @@ func lastStep(path string) (last step, modified time.Time, state lineState, err 
 	if !st.Mode().IsRegular() {
 		return step{}, time.Time{}, lineNone, errors.New("not a regular file")
 	}
-	line, state, err := lastLine(f, st.Size())
+	line, start, state, err := lastLine(f, st.Size())
 	if err == nil && state == lineWhole && json.Unmarshal(line, &last) != nil {
 		return step{}, st.ModTime(), lineUnread, nil
+	}
+	for s := last; err == nil && state == lineWhole && s.Type == stepResult; {
+		if s.declined() {
+			return s, st.ModTime(), lineWhole, nil
+		}
+		var before lineState
+		line, start, before, err = lastLine(f, start)
+		s = step{}
+		if before != lineWhole || json.Unmarshal(line, &s) != nil {
+			break
+		}
 	}
 	return last, st.ModTime(), state, err
 }
@@ -118,26 +131,26 @@ const (
 	lineUnread
 )
 
-// lastLine is the last line of f's first size bytes. The window it reads
-// doubles until the line's start is in it.
-func lastLine(f *os.File, size int64) ([]byte, lineState, error) {
+// lastLine is the last line of f's first size bytes, and where it starts. The
+// window it reads doubles until the line's start is in it.
+func lastLine(f *os.File, size int64) ([]byte, int64, lineState, error) {
 	for window := int64(turnWindowBytes); ; window *= 2 {
 		start := max(0, size-window)
 		buf := make([]byte, size-start)
 		if n, err := f.ReadAt(buf, start); n < len(buf) {
-			return nil, lineNone, err //nolint:wrapcheck // the caller classes it
+			return nil, 0, lineNone, err //nolint:wrapcheck // the caller classes it
 		}
 		body, ended := bytes.CutSuffix(buf, []byte("\n"))
 		if !ended {
-			return nil, lineNone, nil
+			return nil, 0, lineNone, nil
 		}
 		i := bytes.LastIndexByte(body, '\n')
 		line := body[i+1:]
 		switch {
 		case len(line) >= sessionfeed.MaxLineBytes:
-			return nil, lineUnread, nil
+			return nil, 0, lineUnread, nil
 		case i >= 0 || start == 0:
-			return line, lineWhole, nil
+			return line, start + int64(i+1), lineWhole, nil
 		}
 	}
 }
