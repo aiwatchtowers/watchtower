@@ -34,7 +34,7 @@ var agyAdapter = &Adapter{
 			c.SetMaxTurns(r.maxTurns)
 			r.capApplied = true
 		}
-		return readFolderRefusal(r, c)
+		return readFolderRefusal(r, "agy", c)
 	},
 	Chat: func(r *run) chat.Backend {
 		return chat.NewTurnBackend(agyClient(r), r.chatDB(), r.conv, chat.WithSystemPrompt(sysPrompt))

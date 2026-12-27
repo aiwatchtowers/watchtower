@@ -404,7 +404,7 @@ final class NowWiringTests: XCTestCase {
         var snapshot = try demoSnapshot(now: now)
         snapshot.heartbeat = heartbeat(now)
         let working = model(snapshot).working
-        XCTAssertEqual(working.map(\.id), [10, 20], "working and running, newest activity first")
+        XCTAssertEqual(working.map(\.id), [10, 24, 25, 20], "working and running, newest activity first")
         XCTAssertEqual(working.first?.title, "Session report")
         XCTAssertEqual(working.first?.meta, "Acme · Working · running tests")
         XCTAssertEqual(working.first?.time, "3:14")

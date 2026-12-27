@@ -905,7 +905,7 @@ enum AgentRegistryBundled {
           "images": true,
           "pdfs": false,
           "web_search": false,
-          "read_folder": "none",
+          "read_folder": "folder_tools",
           "turn_cap": "counted",
           "interrupt": "kill_turn",
           "warm_session": false,

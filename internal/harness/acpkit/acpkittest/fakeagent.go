@@ -2,6 +2,7 @@ package acpkittest
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +15,10 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"watchtower/internal/fsutil"
 )
 
 // Main plays scenario and exits; it returns only when there is none, that is
@@ -22,7 +27,7 @@ import (
 // One of turns answers every prompt with that turn. Any other scenario is a "+"
 // list of oddities (the words given to has; "ok" is none), and a prompt is
 // the script of its own turn (see play). "replay" answers from the capture
-// EnvReplay.
+// EnvReplay, and ToolServer and FolderServer are no agents.
 func Main(scenario string) {
 	switch scenario {
 	case "":
@@ -31,10 +36,34 @@ func Main(scenario string) {
 		runGrandchild()
 	case "replay":
 		runReplay()
+	case ToolServer:
+		runToolServer(os.Args[1])
+	case FolderServer:
+		runFolderServer()
+	case runsApart:
+		runApart()
 	default:
 		runAgent(scenario)
 	}
 	os.Exit(0)
+}
+
+// ToolServer is the scenario of a stand-in for the `watchtower mcp` server of
+// a folder call. Its one argument, behind those of Command or Argv, is the
+// ready file: it makes the file, locks it as the server does, writes "up" to
+// stdout, and lives until its stdin ends or it is killed.
+const ToolServer = "a tool server"
+
+func runToolServer(ready string) {
+	fifo := report()
+	unlock, err := fsutil.LockFileSharedNoFollow(context.Background(), ready)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println("up")
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	unlock()
+	runtime.KeepAlive(fifo)
 }
 
 // Tether ends this process with the test that it belongs to: it exits, and
@@ -114,6 +143,9 @@ type fakeAgent struct {
 	effort   string
 	sessions int
 	usr1     chan os.Signal
+
+	tools  *mcpsdk.ClientSession // of FolderAgent's MCP server
+	server string                // its name
 }
 
 func (a *fakeAgent) has(what string) bool {
@@ -160,6 +192,15 @@ type inbound struct {
 		Prompt    []struct {
 			Text string `json:"text"`
 		} `json:"prompt"`
+		MCPServers []struct {
+			Name    string   `json:"name"`
+			Command string   `json:"command"`
+			Args    []string `json:"args"`
+			Env     []struct {
+				Name  string `json:"name"`
+				Value string `json:"value"`
+			} `json:"env"`
+		} `json:"mcpServers"`
 	} `json:"params"`
 	Result struct { // of the host's answer to a request
 		Outcome struct {
@@ -186,6 +227,10 @@ func (a *fakeAgent) receive() inbound {
 
 // prompt answers a prompt with the turn of the scenario, or with its own.
 func (a *fakeAgent) prompt(m inbound) {
+	if a.tools != nil {
+		a.playFolder(m)
+		return
+	}
 	if steps, ok := turns[a.scenario]; ok {
 		a.play(m, steps)
 		return
@@ -273,7 +318,7 @@ var oddities = []string{
 // checkScenario panics for a scenario that is neither one of turns nor a "+"
 // list of oddities.
 func checkScenario(scenario string) {
-	if _, ok := turns[scenario]; ok {
+	if _, ok := turns[scenario]; ok || scenario == FolderAgent || scenario == FolderAgentStalls {
 		return
 	}
 	for word := range strings.SplitSeq(scenario, "+") {
@@ -448,6 +493,9 @@ func (a *fakeAgent) newSession(m inbound) {
 			a.send(`{"jsonrpc":"2.0","method":"session/update","params":{"n":%d}}`, n)
 			a.send(`{"jsonrpc":"2.0","method":"_vendor/news","params":{}}`)
 		}
+	}
+	if a.scenario == FolderAgent || a.scenario == FolderAgentStalls {
+		a.mount(m)
 	}
 	id := "s"
 	if a.sessions++; a.sessions > 1 {

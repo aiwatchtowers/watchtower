@@ -130,12 +130,12 @@ final class BottomUpScrollBarEdgeTests: XCTestCase {
         return shot
     }
 
-    /// Draws the window until its feed's size, its offset and the picture stay the same for five draws running.
+    /// Draws the window until its feed's size, its offset and the picture stay the same for five draws running. The limit
+    /// is a number of draws, not a time: a stalled machine draws fewer of them and says nothing about the feed.
     private func atRest(_ window: UIWindow, _ label: String) async throws -> Shot {
-        let deadline = ContinuousClock.now + .seconds(10)
         var last: (size: CGSize, offset: CGFloat, shot: Shot)?
         var same = 0
-        while ContinuousClock.now < deadline {
+        for _ in 0..<100 {
             try await Task.sleep(for: .milliseconds(40))
             guard let scroll = ScreenshotHost.tallScrollView(in: window) else { continue }
             let now = (size: scroll.contentSize, offset: scroll.contentOffset.y, shot: try Shot(window))
