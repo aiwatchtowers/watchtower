@@ -40,7 +40,8 @@ package protocol AutomationRunNotifying {
 package final class QuickRunCenter {
     package enum Origin: Equatable, Sendable {
         /// `keys`: the key launcher (leader + a key sequence), watched like the palette.
-        case palette, tray, keys
+        /// `deck`: a key of the owner's Stream Deck (AGENT-07), watched too.
+        case palette, tray, keys, deck
     }
 
     package enum Outcome: Equatable, Sendable {
@@ -57,6 +58,15 @@ package final class QuickRunCenter {
         case refused(String)
         /// Its start form closed without Run, or another form was up: nothing ran.
         case cancelled
+    }
+
+    /// An automation a Stream Deck key names, from one read of the database.
+    package struct DeckAutomation: Sendable {
+        package let automation: Automation
+        /// What `startFromDeck` runs.
+        package let row: QuickRunRow
+        /// A run of it is queued, running or waiting, a dry run included.
+        package let hasActiveRun: Bool
     }
 
     /// A run started here, watched until it ends.
@@ -112,9 +122,10 @@ package final class QuickRunCenter {
         return listFailure ?? namesFailure
     }
 
-    /// The workbench names' read failure, also kept in `lastError`.
+    /// The workbench names' read failure, also kept in `lastError` unless the
+    /// deck started the run: that error is the palette's.
     @discardableResult
-    private func rebuildRows() -> String? {
+    private func rebuildRows(keepsFailure: Bool = true) -> String? {
         do {
             let names = try dbPool.read { db in
                 Dictionary(try WorkbenchQueries.fetchAll(db).map { ($0.id, $0.name) }) { first, _ in first }
@@ -122,9 +133,10 @@ package final class QuickRunCenter {
             rows = QuickRunCatalog.rows(viewModel.items, workbenchNames: names)
             return nil
         } catch {
-            lastError = "Could not read workbenches: \(error.localizedDescription)"
+            let failure = "Could not read workbenches: \(error.localizedDescription)"
+            if keepsFailure { lastError = failure }
             rows = QuickRunCatalog.rows(viewModel.items, workbenchNames: [:])
-            return lastError
+            return failure
         }
     }
 
@@ -169,6 +181,43 @@ package final class QuickRunCenter {
         }
     }
 
+    // MARK: - Stream Deck
+
+    /// The automation a deck key names, as it is now; nil when it is gone.
+    package func deckAutomation(id: Int64) async throws -> DeckAutomation? {
+        try await dbPool.read { db in
+            guard let a = try AutomationQueries.fetchAutomation(db, id: id) else { return nil }
+            let hasActiveRun = try AutomationQueries.hasActiveRun(db, automationID: id)
+            // A start reads neither the group nor the state.
+            let blank = QuickRunRow(
+                id: id, name: a.name, group: .personal, kind: .manual, asksFirst: false, state: .runnable, lastRun: nil)
+            return DeckAutomation(
+                automation: a, row: QuickRunCatalog.current(blank, automation: a), hasActiveRun: hasActiveRun)
+        }
+    }
+
+    /// Runs an automation the owner pressed on the Stream Deck, by the run an
+    /// activated row gets. The caller has checked that it may start and that
+    /// it does not ask first. `opened` is called before a start form shows, or
+    /// comes forward when one is up already; then nothing starts (D15). The
+    /// palette's sheet and `lastError` stay as they are: the deck shows its own
+    /// outcome.
+    package func startFromDeck(_ row: QuickRunRow, opened: () -> Void) async -> Outcome {
+        if viewModel.launcher.formIsOpen {
+            opened()
+            viewModel.launcher.bringOpenFormForward()
+            return .cancelled
+        }
+        if !row.formUnreadable, !row.inputs.isEmpty { opened() }
+        do {
+            return try await launch(row, origin: .deck)
+        } catch {
+            return .refused(AutomationsViewModel.message(for: error))
+        }
+    }
+
+    // MARK: - Run
+
     /// **Run** in the "Run “<name>”?" sheet. A refusal keeps the sheet up with `lastError`.
     package func confirmRun() async {
         guard let row = pendingConfirm else { return }
@@ -202,7 +251,7 @@ package final class QuickRunCenter {
         guard case let .ran(result) = try await viewModel.quickRun(row.startFormSubject) else { return .cancelled }
         watched[result.runID] = WatchedRun(automationID: row.id, name: row.name, origin: origin)
         viewModel.noteRunStarted()
-        rebuildRows()
+        rebuildRows(keepsFailure: origin != .deck)
         return result.coalesced ? .coalesced(runID: result.runID) : .started(runID: result.runID)
     }
 
