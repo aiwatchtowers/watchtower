@@ -95,10 +95,6 @@ final class RelayChatClient: ChatClient {
     @ObservationIgnored private var feedPatience: [Int64: Task<Void, Never>] = [:]
     /// New-chat screens, which follow the chat their first turn creates as soon as `chat_new` is applied.
     @ObservationIgnored private var newChatScreens: [WeakConversation] = []
-    /// The draft files a lost turn took, by its client key: `ChatUI` sends it again under that key, and the resend
-    /// carries those files, not the pills staged since (or none, once a new chat's draft moved to its conversation).
-    /// Gone when the resend goes; a send `ChatUI` gave up on leaves its entry (a few ids).
-    @ObservationIgnored private var lostTurnFiles: [String: [ComposerAttachment]] = [:]
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "RelayChatClient")
 
     private struct FeedWatch {
@@ -450,11 +446,15 @@ final class RelayChatClient: ChatClient {
         let takesDraftFiles = request.draft != nil && (mode == .send || mode == .edit)
         // A queued message carries only the files frozen with it, never the pills staged since.
         let frozenKey = request.draft?.frozenFilesKey
-        let resentFiles = lostTurnFiles.removeValue(forKey: request.clientKey)
+        // The conversation the coordinator sends to: a New chat's resend goes to the chat its first try created,
+        // whose draft took the files (and their upload state) when `chat_new` was applied.
+        let conversation = resolvedConversation(request)
         let files: [ComposerAttachment] = if let frozenKey {
             center?.drafts.frozenFiles(frozenKey) ?? []
         } else if takesDraftFiles {
-            resentFiles ?? center?.drafts.draft(request.conversationID).attachments ?? []
+            // The tray as it is now, never a copy of an earlier try: a resend carries the ids uploaded since and the
+            // pills the owner added or removed (review round 5).
+            center?.drafts.draft(conversation).attachments ?? []
         } else {
             []
         }
@@ -469,27 +469,33 @@ final class RelayChatClient: ChatClient {
         )
         let outcome = await sender.sendTurn(send, clientKey: request.clientKey)
         switch outcome {
-        case let .applied(conversation, result):
+        case let .applied(sentTo, result):
             if let frozenKey { center?.drafts.forgetFrozenFiles(frozenKey) }
             guard case .turn(let started)? = Self.decode(.turn(request), result) else { return .applied(.none) }
             return .applied(.turn(ChatTurnStarted(
                 userMessageID: started.userMessageID, assistantMessageID: started.assistantMessageID, turnID: started.turnID,
-                conversationID: request.conversationID == 0 ? conversation : nil
+                conversationID: request.conversationID == 0 ? sentTo : nil
             )))
         case .refused(.attachmentMissing, _):
             center?.drafts.dropSent(files, frozenKey: frozenKey)
             return .refused(code: "attachment_missing", message: TuneChatClient.filesExpiredLine)
         case let .refused(reason, message):
-            // A New chat's first send refused after its screen was left: the reason waits with its draft for the
-            // next New chat screen (one at a time, review round 4), as the text and files do.
+            // A New chat's send refused after its screen was left: the reason waits with its draft, where the text
+            // and files are — draft 0 while `chat_new` itself failed, the created chat's once it was applied.
             if request.conversationID == 0, center?.hasLiveComposer(sending: request.clientKey) == false {
-                center?.drafts.setNotice(message.isEmpty ? ChatSendCoordinator.couldNotSend : message, conversation: 0)
+                let refusedIn = resolvedConversation(request)
+                center?.drafts.setNotice(message.isEmpty ? ChatSendCoordinator.couldNotSend : message, conversation: refusedIn)
             }
             return Self.refusal(reason, message)
         case .lost:
-            if takesDraftFiles, frozenKey == nil { lostTurnFiles[request.clientKey] = files }
             throw RelayAnswerLost()
         }
+    }
+
+    /// The conversation a turn goes to: its own, or for a New chat the one its first try created (`created`), else 0.
+    private func resolvedConversation(_ request: ChatTurnRequest) -> Int64 {
+        guard request.conversationID == 0 else { return request.conversationID }
+        return sender.created[request.clientKey] ?? 0
     }
 
     private func request<P: ActionParams>(_ op: ChatOperation, _ params: P) async -> ChatEcho {
