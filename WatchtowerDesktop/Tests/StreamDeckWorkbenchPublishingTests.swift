@@ -24,8 +24,9 @@ final class StreamDeckWorkbenchPublishingTests: XCTestCase {
         appState?.sessionAgentStateCenter?.stop()
         await appState?.stopSidebarCounts()?.value
         appState = nil
-        defaults.removePersistentDomain(forName: suite)
-        TestDatabase.cleanup(path: path)
+        // Only what `setUp` made: it can throw part way.
+        defaults?.removePersistentDomain(forName: suite)
+        if let path { TestDatabase.cleanup(path: path) }
     }
 
     private var publisher: StreamDeckWorkbenchPublisher {
@@ -99,7 +100,7 @@ final class StreamDeckWorkbenchPublishingTests: XCTestCase {
         func standard() -> [String?] { keys.map { UserDefaults.standard.string(forKey: $0) } }
         let before = standard()
         let id = try await insertWorkbench("acme")
-        initWorkbenches(AppState(workbenchDefaults: defaults))
+        initWorkbenches(AppState(onboardingDefaults: defaults, workbenchDefaults: defaults))
         let vm = try XCTUnwrap(appState?.workbenchesViewModel)
 
         XCTAssertNil(vm.workbenchOpened)
@@ -111,7 +112,7 @@ final class StreamDeckWorkbenchPublishingTests: XCTestCase {
 
     func testTheAppHandsThePublisherToTheViewModel() async throws {
         let id = try await insertWorkbench("acme")
-        let state = AppState(workbenchDefaults: defaults)
+        let state = AppState(onboardingDefaults: defaults, workbenchDefaults: defaults)
         state.streamDeckWorkbench = publisher
         initWorkbenches(state)
 
@@ -120,16 +121,35 @@ final class StreamDeckWorkbenchPublishingTests: XCTestCase {
         XCTAssertEqual(storedWorkbench, "\(id):1700000000000")
     }
 
-    func testOpeningADatabasePublishesItsPathBeforeTheWorkbench() async throws {
+    func testOpeningADatabasePublishesItsPathAndForgetsAnotherDatabasesWorkbench() async throws {
         let manager = try DatabaseManager(path: path)
         let state = AppState.isolated()
         appState = state
         state.streamDeckWorkbench = publisher
         publisher.opened(workbench: 12)
+        // With the Slack accounts there already, the wiring stops before the
+        // account view models, whose first reads run the installed CLI.
+        state.initSlackAccounts(dbPool: manager.dbPool) { nil }
 
         await state.wireOnboardingDatabase(manager)
 
+        XCTAssertNil(state.linearAccountsViewModel, "no view model that could start the CLI")
         XCTAssertNil(storedWorkbench, "an id of another database is removed")
         XCTAssertEqual(defaults.string(forKey: StreamDeckWorkbenchPublisher.databaseKey), manager.dbPool.path)
+    }
+
+    /// The one line that turns the feature on. A duplicate instance returns
+    /// before it, so a second copy never publishes; no test runs the app's
+    /// `init`, so only the text can show it.
+    func testOnlyTheSurvivingInstancePublishes() throws {
+        let desktop = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let app = try String(
+            contentsOf: desktop.appendingPathComponent("Sources/App/WatchtowerApp.swift"), encoding: .utf8)
+        let statement = "AppState.shared.streamDeckWorkbench = StreamDeckWorkbenchPublisher(defaults: .standard)"
+        XCTAssertEqual(app.components(separatedBy: statement).count, 2, "set once")
+        let set = try XCTUnwrap(app.range(of: statement))
+        let exit = try XCTUnwrap(app.range(of: "deadline: .now() + Self.duplicateGraceWindow) { exit(0) }"))
+        let duplicateReturn = try XCTUnwrap(app.range(of: "return\n", range: exit.upperBound..<app.endIndex))
+        XCTAssertGreaterThan(set.lowerBound, duplicateReturn.upperBound)
     }
 }

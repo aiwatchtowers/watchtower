@@ -13,7 +13,7 @@ final class StreamDeckWorkbenchPublisherTests: XCTestCase {
     }
 
     override func tearDown() {
-        defaults.removePersistentDomain(forName: suite)
+        defaults?.removePersistentDomain(forName: suite)
         super.tearDown()
     }
 
