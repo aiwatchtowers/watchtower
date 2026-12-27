@@ -1465,11 +1465,15 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	// it runs (the linked phones, the MobileSync scope); until then they
 	// read 0 and false.
 	phones := notifyPhones{Counter: &notify.PhoneCounter{}, Scope: &notify.PhoneScope{}}
+	// This Mac's load: one sample a minute while mac_load.enabled is on.
+	macLoad := newMacLoad(cfg, logger)
+	defer startMacLoad(ctx, macLoad)()
 	tw := newDaemonTower(ws, database, reads, noSync, commands.Deps{
 		DisabledFeatures:     towerDisabledFeatures(cfg, logger),
 		Act:                  act,
 		LinkedPhones:         phones.Counter.Count,
 		PhoneLimitedToAgents: phones.Scope.LimitedToAgents,
+		MacLoad:              macLoad,
 	}, d.LeaseHolder(), d.TowerCall(), logger)
 	// The chat engine before the Go hub, stopped after it (unified chat §7):
 	// chat.sock is served whatever the hub does. The hub gets the tower too
