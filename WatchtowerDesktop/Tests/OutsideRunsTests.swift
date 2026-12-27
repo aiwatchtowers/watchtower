@@ -130,6 +130,76 @@ final class OutsideRunsTests: XCTestCase {
         XCTAssertEqual(transports.count, 1)
     }
 
+    /// The app is busy with the row: Start fresh stops its runs, or the owner
+    /// was left another live run of it to stop.
+    func testARowTheAppIsBusyWithIsLeftAlone() async throws {
+        let fresh = try await session()
+        let other = try await session()
+        let deleting = try await session()
+        let claim = center.beginFreshStart(fresh.id)
+        center.setExtraHostRuns([run(other, attached: false)], row: other.id, session: other)
+        vm.closingDeletes.insert(deleting.id)
+        transports[0].listed = [fresh, other, deleting].map { run($0, attached: false) }
+
+        await vm.adoptOutsideRuns()
+        XCTAssertEqual(transports.count, 1)
+
+        center.settleFreshStart(fresh.id, claim)
+        await vm.adoptOutsideRuns()
+        XCTAssertEqual(center.states[fresh.id], .running, "free again once Start fresh is settled")
+    }
+
+    /// Of two live runs the newest is shown and the other kept for the owner;
+    /// a row another window shows any run of is not touched.
+    func testARowWithTwoRuns() async throws {
+        let row = try await session()
+        let shared = try await session()
+        let older = SessionHostSessionInfo(row: row.id, run: "old", pid: 1, startedAtMs: 1, exited: false, code: nil, attached: false)
+        let sharedOld = SessionHostSessionInfo(row: shared.id, run: "old", pid: 2, startedAtMs: 1, exited: false, code: nil, attached: false)
+        transports[0].listed = [older, run(row, attached: false), sharedOld, run(shared, attached: true)]
+
+        await vm.adoptOutsideRuns()
+
+        XCTAssertEqual((center.process(for: row.id) as? HostedTerminalSession)?.key?.run, "run-\(row.id)")
+        XCTAssertEqual(center.extraHostRuns[row.id], [older])
+        XCTAssertNil(center.states[shared.id])
+    }
+
+    /// No host answered at launch; one an agent's start brought up later is
+    /// found, and the look itself never starts one.
+    func testAHostThatCameUpAfterTheLaunchIsFound() async throws {
+        let row = try await session()
+        var isUp = false
+        let late = TerminalCenter { FakeTerminalSession() }
+        await late.connectSessionHost {
+            SessionHostClient(socketPath: "/tmp/wt-late.sock", cliPath: { nil }, makeTransport: { _ in
+                let transport = FakeSessionHostTransport()
+                if isUp { transport.listed = [self.run(row, attached: false)] } else { transport.openError = SessionHostError.disconnected }
+                return transport
+            })
+        }
+        XCTAssertNil(late.sessionHost)
+        vm.stop()
+        vm = WorkbenchesViewModel(dbPool: pool, cli: nil, defaults: .standard, terminalCenter: late)
+
+        await vm.adoptOutsideRuns()
+        XCTAssertNil(late.states[row.id])
+        isUp = true
+        await vm.adoptOutsideRuns()
+
+        XCTAssertEqual(late.states[row.id], .running)
+        await late.detachAll()
+    }
+
+    func testACancelledLookAdoptsNothing() async throws {
+        let row = try await session()
+        transports[0].listed = [run(row, attached: false)]
+        let look = Task { await vm.adoptOutsideRuns() }
+        look.cancel()
+        await look.value
+        XCTAssertNil(center.states[row.id])
+    }
+
     /// A host older than `attached` cannot say whether another window shows
     /// a run: only sub-sessions, which no app starts, are taken.
     func testAnOlderHostGivesOnlySubSessions() async throws {
