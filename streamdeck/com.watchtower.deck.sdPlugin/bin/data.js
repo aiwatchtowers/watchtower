@@ -145,13 +145,20 @@ function review(a) {
     return all.length ? 'questions' : a.review;
   } catch { return 'other'; }
 }
+// Such a call can return with no dialog at all, so the app shows one only after this time (terminalDialogDelay there).
+const DIALOG_DELAY = 3000;
 // The newest request of each waiting agent, and the status of each request in `ids`: null for a row that is gone.
 // `statuses` is null when nothing was read. A failed read costs the rest of the deck nothing: `error` says what happened.
 async function permissions(run, waiting, ids) {
   const newest = new Map(), list = (of) => of.map(Number).sort((a, b) => a - b);
   if (!waiting.length && !ids.length) return { newest, statuses: null, error: '' };
-  const q = `SELECT p.id, p.terminal_session_id AS session, p.tool_name AS tool, p.summary, p.summary_clipped AS clipped, p.status, p.created_at AS at FROM permission_requests p
- WHERE p.id IN (${list(ids)}) OR p.id IN (SELECT MAX(m.id) FROM permission_requests m WHERE m.terminal_session_id IN (${list(waiting)}) GROUP BY m.terminal_session_id) ORDER BY p.id;`;
+  // A row with a terminal_call_id is a dialog that only the session's terminal answers (computer use): it is never the
+  // newest request, and `dialog` is when the oldest open one started. A database from before the column has only ordinary
+  // requests: there the bare name in the inner queries falls through to `none`, so all of them count.
+  const q = `SELECT p.id, p.terminal_session_id AS session, p.tool_name AS tool, p.summary, p.summary_clipped AS clipped, p.status, p.created_at AS at,
+ (SELECT MIN(d.created_at) FROM permission_requests d WHERE d.terminal_session_id = p.terminal_session_id AND d.status = 'pending' AND terminal_call_id <> '') AS dialog
+ FROM permission_requests p, (SELECT '' AS terminal_call_id) none
+ WHERE p.id IN (${list(ids)}) OR p.id IN (SELECT MAX(m.id) FROM permission_requests m WHERE m.terminal_session_id IN (${list(waiting)}) AND terminal_call_id = '' GROUP BY m.terminal_session_id) ORDER BY p.id;`;
   try {
     const statuses = new Map(ids.map((id) => [id, null]));
     for (const r of await sql(run, q)) {
@@ -194,7 +201,8 @@ async function unlocked(watch, run, requests, wantsReply) {
   const hand = (s) => {
     const p = asked.newest.get(s.id), common = { id: s.id, at: s.at, kind: 'hand', title: s.title, bench: s.bench, session: s.id };
     if (p?.status === 'pending') return [{ key: 'r' + p.id, request: p.id, tool: p.tool, summary: p.summary, clipped: !!p.clipped, ...common }];
-    if ((p?.status === 'allowed' || p?.status === 'denied') && Date.parse(p.at) >= Date.parse(s.at)) { answered.add(s.id); return []; }
+    const dialog = !!p?.dialog && Date.now() - Date.parse(p.dialog) >= DIALOG_DELAY; // still open, whatever happened to p
+    if (!dialog && (p?.status === 'allowed' || p?.status === 'denied') && Date.parse(p.at) >= Date.parse(s.at)) { answered.add(s.id); return []; }
     return [{ key: 'p' + s.id, ...common }];
   };
   const wait = [

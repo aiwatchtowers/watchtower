@@ -23,7 +23,8 @@ type PermissionDecision struct {
 
 // ClosePermission stores p with one guarded write (PROJ-21): false when the
 // request is not this session's or no longer pending — the Mac, a phone or
-// the hook's expiry got there first, and nothing is written.
+// the hook's expiry got there first — or is a terminal dialog's (#3700),
+// which only the terminal answers; nothing is written.
 func (a *Answerer) ClosePermission(ctx context.Context, p PermissionDecision) (bool, error) {
 	status := db.PermissionDenied
 	if p.Allow {
@@ -33,7 +34,7 @@ func (a *Answerer) ClosePermission(ctx context.Context, p PermissionDecision) (b
 	closed := false
 	err := a.d.DB.WithTx(func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE permission_requests SET status = ?, decided_at = ?, decided_by = ?
-			WHERE id = ? AND terminal_session_id = ? AND status = ?`,
+			WHERE id = ? AND terminal_session_id = ? AND status = ? AND terminal_call_id = ''`,
 			status, db.AgentStateStamp(a.d.Clock()), by, p.RequestID, p.SessionID, db.PermissionPending)
 		if err != nil {
 			return err

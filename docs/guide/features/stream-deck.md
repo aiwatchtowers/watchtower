@@ -113,7 +113,7 @@ A running light means it runs, **Waits** that it needs you, **Done** or **Failed
 - **Turn on in Settings** on the deck. The switch is off, or your Watchtower is too old to have it.
 - **A workbench or automation is missing.** Press **Benches**. An automation needs your confirmation on the Mac first.
 - **Open on Mac** with no reason beside a review. If it stays, build and install the plugin again.
-- **No Allow or Deny** for a waiting session. If Workchat shows a permission card, install the plugin again. No card there either, as in a Codex session: answer in the session's terminal.
+- **No Allow or Deny** for a waiting session. For a computer-use request, or with no card in Workchat, as in Codex: answer in the session's terminal. Any other card: install the plugin again.
 - **Not sent** after a press. Look on the Mac before you press again. Check that Watchtower is up to date and runs from **Applications**, your Mac is unlocked and **Settings → General** shows no error under the switch. A stopped session can't be answered. A settings file reached through a symlink is answered in the session's terminal.
 - **Not sent** after **Approve**. The sentence above the review's buttons on the Mac says why. **a comment is not finished** or **you have an unsent message**: save, send or clear it, or wait for a Fix comment still being drafted. No comment box? Select the passage again (**Section text** or **Read the spec**) and press **Comment**. **a Fix comment could not be saved** or **open the review here**: approve on the Mac.
 - **Allow on Mac** again. The dialog was denied, closed or is still open, or the Stream Deck software restarted. If no dialog appears, turn the switch off and on.
