@@ -2,6 +2,7 @@ package agy
 
 import (
 	"context"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"watchtower/internal/ai"
+	"watchtower/internal/chatsandbox"
 	"watchtower/internal/config"
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/acpkit"
@@ -19,7 +21,8 @@ import (
 // Client is agy for the chat, `ai query` and an automation's agent().
 //
 // Every call has a process and a session of its own, unless KeepSession: then
-// the Client is one chat, whose turns share one process.
+// the Client is one chat, whose turns share one process. A call with a read
+// folder never shares one.
 type Client struct {
 	env        harness.Env
 	model      string
@@ -28,6 +31,7 @@ type Client struct {
 	mcpEnvVars []string
 	childEnv   []string
 	noServers  bool
+	readFolder string
 	toolEvents bool
 	keep       bool
 	maxTurns   int
@@ -48,7 +52,7 @@ type Client struct {
 var _ ai.Provider = (*Client)(nil)
 
 // NewClient is a Client on cfg's binary; its agy reads dbPath through the
-// watchtower MCP server ("" = no server). It starts nothing yet.
+// watchtower MCP server ("" = no server, but for a read folder's). It starts nothing yet.
 func NewClient(model, dbPath string, cfg *config.Config) *Client {
 	c := &Client{env: harness.Env{Config: cfg}, model: model, dbPath: dbPath, busy: make(chan struct{}, 1)}
 	c.closed, c.close = context.WithCancel(context.Background()) //nolint:gosec // G118: Close calls it
@@ -62,8 +66,16 @@ func (c *Client) SetMCPArgs(args []string) { c.mcpArgs = args }
 // watchtower MCP server.
 func (c *Client) SetMCPEnvVars(names []string) { c.mcpEnvVars = names }
 
-// SetNoMCPServers runs with no MCP server and no other tool at all.
+// SetNoMCPServers runs with no tool at all, or with the folder tools alone
+// (SetReadFolder).
 func (c *Client) SetNoMCPServers() { c.noServers = true }
+
+// SetReadFolder lets the run read folder ("" = none) through the folder tools
+// of the watchtower server. agy itself starts in its own empty folder as ever.
+// Such a call has a process of its own, also with KeepSession, and it fails
+// when the server was not there to its end. The flags of SetMCPArgs are for a
+// server without a folder and are left out.
+func (c *Client) SetReadFolder(folder string) { c.readFolder = folder }
 
 // SetChildEnv sets the environment agy starts from. Its HOME is where the
 // private root is and where agy finds its sign-in.
@@ -152,14 +164,32 @@ func (c *Client) request(system, user string) turnRequest {
 		env: c.env, base: c.childEnv, model: c.model, system: system, user: user,
 		replay: replay, images: images, chat: true, maxTurns: c.maxTurns,
 	}
-	if c.dbPath != "" && !c.noServers {
-		r.mcp = []acpkit.MCPServer{c.watchtowerServer()}
+	if args := c.serverArgs(); args != nil {
+		r.mcp, r.folder = []acpkit.MCPServer{c.watchtowerServer(args)}, c.readFolder != ""
 	}
 	return r
 }
 
-// watchtowerServer is `watchtower mcp` on the client's database.
-func (c *Client) watchtowerServer() acpkit.MCPServer {
+// noDatabase reports whether the run has none of Watchtower's data.
+func (c *Client) noDatabase() bool { return c.noServers || c.dbPath == "" }
+
+// serverArgs are the arguments of the run's one MCP server; nil = no server.
+func (c *Client) serverArgs() []string {
+	switch {
+	case c.readFolder == "" && c.noDatabase():
+		return nil
+	case c.readFolder == "":
+		return append([]string{"mcp", "--db-path", c.dbPath}, c.mcpArgs...)
+	case c.noDatabase():
+		return []string{"mcp", "--read-folder", c.readFolder, "--folder-only"}
+	}
+	return []string{"mcp", "--read-folder", c.readFolder, "--db-path", c.dbPath}
+}
+
+// watchtowerServer is this program as the MCP server with args. That of a
+// folder call is told where the owner moved the agents' folders, whose sign-ins
+// it never lists.
+func (c *Client) watchtowerServer(args []string) acpkit.MCPServer {
 	bin, err := os.Executable()
 	if err != nil {
 		bin = "watchtower"
@@ -174,10 +204,10 @@ func (c *Client) watchtowerServer() acpkit.MCPServer {
 			env[name] = v
 		}
 	}
-	return acpkit.MCPServer{
-		Name: serverName, Command: bin, Env: env,
-		Args: append([]string{"mcp", "--db-path", c.dbPath}, c.mcpArgs...),
+	if c.readFolder != "" {
+		maps.Copy(env, chatsandbox.MovedAgentFolders(base))
 	}
+	return acpkit.MCPServer{Name: serverName, Command: bin, Env: env, Args: args}
 }
 
 // call is one admitted turn, with toolsAreAnAnswer as in settle. The id is of
@@ -187,7 +217,7 @@ func (c *Client) call(ctx context.Context, r turnRequest, sessionID string, tool
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(c.closed, cancel)()
-	if !c.keep {
+	if !c.keep || r.folder {
 		text, res, tokens, err = oneShot(ctx, r, toolsAreAnAnswer, each)
 		return text, "", res, tokens, err
 	}
@@ -317,10 +347,11 @@ func (c *Client) QuerySync(ctx context.Context, systemPrompt, userMessage, sessi
 	return text, &ai.Usage{Tokens: tokens}, nil
 }
 
-// InvocationProfile marks a run without tools as the reviewers' readonly one;
-// any other keeps its tools and is routed only before it starts.
+// InvocationProfile marks a run without tools, or with a folder and no
+// database, as the reviewers' readonly one; any other keeps its tools and is
+// routed only before it starts.
 func (c *Client) InvocationProfile() providers.InvocationProfile {
-	if c.noServers {
+	if c.noServers || c.readFolder != "" && c.noDatabase() {
 		return providers.ReviewReadonly
 	}
 	return providers.ToolPreflight

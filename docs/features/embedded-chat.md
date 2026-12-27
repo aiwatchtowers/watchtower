@@ -60,7 +60,7 @@ See spec `docs/superpowers/specs/2026-10-02-chat-question-card-design.md`.
 ## Limits
 
 - `EmbeddedChatReplay.historyUnreadableContextTypes` is a hand copy of Go's `boundConversation` list with no sync guard (follow-up).
-- Folder turns of the former draft-only chats on codex and copilot get no write tools and no Quick Connections; chats on these providers have no built-ins ([chat-workbench-parity.md](chat-workbench-parity.md)).
+- Folder turns of the former draft-only chats on codex, copilot and agy get no write tools and no Quick Connections; chats on these providers have no built-ins ([chat-workbench-parity.md](chat-workbench-parity.md)).
 - The target's action cards are still memory-only.
 - `TargetBriefCenter` runs count against the 3-turn limit.
 - Onboarding and the setup assistants own their (memory) engines directly: the window or sheet is their lifetime. They share the app's turn gate (`appState.embeddedChatCenter.gate`), and have no draft mirror, so nothing of theirs survives a restart.

@@ -21,8 +21,8 @@ action: nav:projects
 The chat panel beside the diff (toolbar button or ⌥⌘C) has a **Reviewer | Author** switch. **Author** is the session's chat, as before; **Ask agent** always switches to it. **Reviewer** is the independent reviewer.
 
 - **What it reads.** Each question comes with a short map of the branch: its chapters with their danger, the summary and the chapter you have open. The reviewer then reads the files itself — in the session's own worktree when the session has one, otherwise in the workbench folder. It only reads; it never changes a file.
-- **A branch that is not checked out.** Claude and GitHub Copilot then read the files of the branch that is checked out, not of the one under review, and are told to say when an answer rests on a file the branch changes. Codex is told to read the reviewed branch's own files.
-- **On Codex and GitHub Copilot.** The reviewer reads the files too, but has no tools that write or send, and no Quick Connections. GitHub Copilot does not see files of a submodule or of another repository inside the folder ([all limits](../../concepts/ai-providers-and-cost.md#what-github-copilot-reads-in-a-folder)).
+- **A branch that is not checked out.** Claude, Antigravity and GitHub Copilot then read the files of the branch that is checked out, not of the one under review, and are told to say when an answer rests on a file the branch changes. Codex is told to read the reviewed branch's own files.
+- **On Codex, Antigravity and GitHub Copilot.** The reviewer reads the files too, but has no tools that write or send, and no Quick Connections. Antigravity and GitHub Copilot do not see files of a submodule or of another repository inside the folder ([all limits](../../concepts/ai-providers-and-cost.md#what-github-copilot-reads-in-a-folder)).
 - **One thread per branch.** Every session on the same branch shares one reviewer thread. A renamed branch starts a new one.
 - **Send to author.** Nothing you discuss reaches the author's session unless you press **Send to author** under an answer. It adds the answer as a design comment to the open round, which goes out with **Request changes** like your other comments. The answer then shows "Sent to the author as a design comment in round N".
 
@@ -37,7 +37,7 @@ The chat panel beside the diff (toolbar button or ⌥⌘C) has a **Reviewer | Au
 
 - **"Start a round to send".** The round was sent or approved. Press **Refresh** to open the next round, then send the answer.
 - **An answer failed or timed out.** The reply shows its error; press **Retry**.
-- **The answer says it could not read the code.** With OpenCode or Ollama the reviewer cannot read files. Pick Claude, Codex or GitHub Copilot in **Settings → System → AI**. GitHub Copilot reads files, but not those of a submodule or of another repository inside the folder.
+- **The answer says it could not read the code.** With OpenCode or Ollama the reviewer cannot read files. Pick Claude, Codex, Antigravity or GitHub Copilot in **Settings → System → AI**. Antigravity and GitHub Copilot read files, but not those of a submodule or of another repository inside the folder.
 
 ## Related
 

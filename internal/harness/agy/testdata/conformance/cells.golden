@@ -41,7 +41,7 @@ agy/stream no-completion pass
 agy/stream oversized-line pass
 agy/stream plain-answer pass
 agy/stream quick-connection-tool unsupported
-agy/stream read-folder unsupported
+agy/stream read-folder pass
 agy/stream timeout-kill pass
 agy/stream tool-failed pass
 agy/stream tool-ok pass
@@ -94,7 +94,7 @@ llm/stream/no-completion pass
 llm/stream/oversized-line pass
 llm/stream/plain-answer pass
 llm/stream/quick-connection-tool unsupported: the tool guard allows the watchtower server alone, so quick connections are not mounted (no quick_connections capability)
-llm/stream/read-folder unsupported: the read-folder client is not built, as reads cannot yet be bounded to a folder (plan L2 step 1b), so a run that needs it is refused before the start (no read_folder capability)
+llm/stream/read-folder pass
 llm/stream/timeout-kill pass
 llm/stream/tool-failed pass
 llm/stream/tool-ok pass

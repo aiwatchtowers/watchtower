@@ -14,8 +14,8 @@ func (module) NewGenerator(o llmclient.Options) digest.Generator {
 	return NewGenerator(light, strong, o.Config)
 }
 
-// NewQuerier implements llmclient.Builder. ExternalMCP and ReadFolder are
-// left out: llmCaps has neither. The client keeps no process between its
+// NewQuerier implements llmclient.Builder. ExternalMCP is left out:
+// llmCaps has none. The client keeps no process between its
 // calls until the chat's turn backend turns that on (KeepSession), and the
 // turn backend closes it then.
 func (module) NewQuerier(o llmclient.Options) ai.Provider { return newClient(o) }
@@ -36,6 +36,7 @@ func newClient(o llmclient.Options) *Client {
 	if o.NoMCP {
 		c.SetNoMCPServers()
 	}
+	c.SetReadFolder(o.ReadFolder)
 	c.SetMCPArgs(o.MCPArgs)
 	c.SetMCPEnvVars(o.MCPEnvVars)
 	if o.ChildEnv != nil {

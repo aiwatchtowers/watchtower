@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -65,6 +66,7 @@ type turnRequest struct {
 	replay  string // the chat so far, ahead of user in a new session only
 	images  []string
 	mcp     []acpkit.MCPServer // ours or none
+	folder  bool               // mcp is the folder tools' server, which must live to the turn's end
 	chat    bool
 	workDir string // where the agent's empty folder goes; "" = the temp folder
 
@@ -101,6 +103,7 @@ type agent struct {
 	guard   *toolGuard
 	consent []string    // the origin its process was started for
 	request turnRequest // what it was started with
+	ready   string      // the ready file of a folder call's server
 	broken  bool        // it gets no other turn: none can run (executorFailure), or its last one was stopped at the turn limit
 	release func()
 }
@@ -153,10 +156,16 @@ func open(ctx context.Context, r turnRequest) (_ *agent, err error) {
 			a.end()
 		}
 	}()
+	servers := r.mcp
+	if r.folder { // on a copy: the turns of a request share its arguments
+		a.ready = filepath.Join(filepath.Dir(dir), "mcp-ready")
+		servers = slices.Clone(r.mcp)
+		servers[0].Args = append(slices.Clone(servers[0].Args), "--ready-file", a.ready)
+	}
 	started := context.AfterFunc(ctx, kill)
 	a.conn, err = acpkit.Start(life, acpkit.Spec{
 		Argv: append([]string{bin, "acp"}, root.flags()...), Env: callEnv(ctx, base), Dir: dir,
-		MCPServers: r.mcp, Gate: a.guard, Tools: a.guard.allows, Grace: agentGrace,
+		MCPServers: servers, Gate: a.guard, Tools: a.guard.allows, Grace: agentGrace,
 	})
 	started()
 	if ctx.Err() != nil {
@@ -396,6 +405,11 @@ func (a *agent) turn(ctx context.Context, r turnRequest, start time.Time, blocks
 	}
 	if refused := a.guard.err(); refused != nil {
 		err = refused
+	}
+	// While agy still runs: its server ends with it. What failed the turn first
+	// stays its failure, and settle calls an answer empty only behind this.
+	if err == nil && r.folder {
+		err = toolsFailure(acpkit.ToolServerAlive(a.ready))
 	}
 	return settle(ctx, r, start, res, &got, toolsAreAnAnswer, err)
 }

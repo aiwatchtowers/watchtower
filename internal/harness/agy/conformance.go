@@ -49,7 +49,6 @@ var unsupported = map[string]string{
 	"llm/chat/web-search":                   "the agent file leaves agy no web search, and a run that searches all the same is ended (no web_search capability)",
 	"llm/stream/fail-quota":                 "no quota refusal of agy has been captured, so no plan numbers are known (no quota capability)",
 	"llm/stream/quick-connection-tool":      "the tool guard allows the watchtower server alone, so quick connections are not mounted (no quick_connections capability)",
-	"llm/stream/read-folder":                "the read-folder client is not built, as reads cannot yet be bounded to a folder (plan L2 step 1b), so a run that needs it is refused before the start (no read_folder capability)",
 	"setup/auth/signed_out":                 "the sign-in state is the exit of `agy login --status`, not a home folder: the suite's binary exits 0, which reads as signed in (TestAgyAuthStatus covers the other exits)",
 	"setup/auth/unknown":                    "the sign-in state is the exit of `agy login --status`, not a home folder: the suite's binary exits 0, which reads as signed in (TestAgyAuthStatus covers the other exits)",
 	"session/session-analytics":             noSessionRow,

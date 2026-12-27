@@ -74,13 +74,13 @@ func newFakeAgy(t *testing.T, orders ...string) *fakeAgy {
 }
 
 // kitAgy is a fakeAgy that plays a scenario of the kit's fake agent, which has
-// no accept-edits mode.
-func kitAgy(t *testing.T, scenario string) *fakeAgy {
+// no accept-edits mode. args are the scenario's own.
+func kitAgy(t *testing.T, scenario string, args ...string) *fakeAgy {
 	t.Helper()
 	was := chatMode
 	chatMode = "plan"
 	t.Cleanup(func() { chatMode = was })
-	return installAgy(t, t.TempDir(), acpkittest.Command(t, scenario)...)
+	return installAgy(t, t.TempDir(), append(acpkittest.Command(t, scenario), args...)...)
 }
 
 func (f *fakeAgy) order(t *testing.T, name string) {
@@ -247,6 +247,7 @@ func runFakeAgy(dir string) int {
 		}
 		return v
 	}
+	var tools toolServer
 	in := bufio.NewReader(os.Stdin)
 	read := func() (m rpcLine) {
 		line, err := in.ReadBytes('\n')
@@ -281,6 +282,10 @@ func runFakeAgy(dir string) int {
 				send(map[string]any{"jsonrpc": "2.0", "id": m.ID, "error": map[string]any{"code": -32000, "message": "Authentication required"}})
 				continue
 			}
+			if err := tools.start(dir, m.Params); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 2
+			}
 			answer(opened)
 		case "session/set_config_option":
 			var p struct{ ConfigID, Value string }
@@ -292,6 +297,9 @@ func runFakeAgy(dir string) int {
 			}
 			answer(map[string]any{"configOptions": opened["configOptions"]})
 		case "session/prompt":
+			if has(serverDies) {
+				tools.kill()
+			}
 			messages := messagesOf(m.Params, data)
 			switch {
 			case unknownTool != "":

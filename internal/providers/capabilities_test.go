@@ -29,7 +29,7 @@ func TestCapabilities_TableMatchesSpec(t *testing.T) {
 		"copilot": {Tools: "watchtower", ToolEvents: true, TextStream: "token", Usage: "split",
 			Images: true, ReadFolder: "folder_tools", TurnCap: "counted", Interrupt: "kill_turn", Connect: "none"},
 		"agy": {Tools: "watchtower", ToolEvents: true, TextStream: "token", Usage: "split",
-			Images: true, ReadFolder: "none", TurnCap: "counted", Interrupt: "in_turn", WarmSession: true, Connect: "none"},
+			Images: true, ReadFolder: "folder_tools", TurnCap: "counted", Interrupt: "in_turn", WarmSession: true, Connect: "none"},
 	}
 	for _, p := range All() {
 		got, ok := CapsFor(p.ID)

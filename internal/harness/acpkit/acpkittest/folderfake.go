@@ -27,6 +27,8 @@ const (
 	// word, and answers with the last lines of what it got and those with a
 	// marker. Without a file it answers with the words. Its one argument is how
 	// the CLI writes a tool's name, of the server's and the tool's ("%s_%s").
+	// Without a verb it is the one tool through which the CLI calls every
+	// server's, and the call's input then names both, as agy's does.
 	FolderAgent = "a folder agent"
 	// FolderAgentStalls is FolderAgent that waits for a cancel after its first
 	// tool result.
@@ -112,8 +114,13 @@ func (a *fakeAgent) playFolder(m inbound) {
 		}
 		id, args := fmt.Sprintf("call-%d", i), map[string]any{arg: value}
 		input, _ := json.Marshal(args)
-		a.update(m.Params.SessionID, fmt.Sprintf(`{"sessionUpdate":"tool_call","toolCallId":%q,"name":%q,"title":"t","status":"in_progress","rawInput":%s}`,
-			id, fmt.Sprintf(os.Args[1], a.server, tool), input))
+		name := os.Args[1]
+		if strings.Contains(name, "%") {
+			name = fmt.Sprintf(name, a.server, tool)
+		} else {
+			input, _ = json.Marshal(map[string]any{"ServerName": a.server, "ToolName": tool, "Arguments": args})
+		}
+		a.update(m.Params.SessionID, fmt.Sprintf(`{"sessionUpdate":"tool_call","toolCallId":%q,"name":%q,"title":"t","status":"in_progress","rawInput":%s}`, id, name, input))
 		result, err := a.tools.CallTool(context.Background(), &mcpsdk.CallToolParams{Name: tool, Arguments: args})
 		if err != nil {
 			panic(err)

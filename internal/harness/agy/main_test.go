@@ -4,6 +4,7 @@ import (
 	"os"
 	"testing"
 
+	"watchtower/internal/gittest"
 	"watchtower/internal/harness/acpkit/acpkittest"
 	"watchtower/internal/llmusage"
 )
@@ -14,6 +15,8 @@ func TestMain(m *testing.M) {
 		os.Exit(runFakeAgy(dir))
 	}
 	acpkittest.Main(os.Getenv(acpkittest.EnvScenario))
+	acpkittest.FolderServerMain()
+	gittest.DisableBackgroundGit()
 	llmusage.SetSink(&ledgerSink{}) // else each call complains it has no ledger
 	os.Exit(m.Run())
 }

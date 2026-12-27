@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"regexp"
 
+	"watchtower/internal/digest"
 	"watchtower/internal/harness/acpkit"
 	"watchtower/internal/logredact"
 	"watchtower/internal/providers"
@@ -139,6 +141,28 @@ func typeFailure(err error, model string) error {
 
 func failure(category providers.ErrorCategory, cause error) error {
 	return providers.WithFailure(string(ID), category, cause)
+}
+
+// toolsFailure is the failure of a folder turn whose tool server was not there
+// to its end (acpkit.ToolServerAlive); nil for nil. The answer may be made up
+// without the files, so it is none.
+func toolsFailure(err error) error {
+	var cause error
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, acpkit.ErrToolsNotStarted):
+		cause = logredact.Errorf("Watchtower's tools did not start in Antigravity CLI (%w). Try again", acpkit.ErrToolsNotStarted)
+	case errors.Is(err, acpkit.ErrToolsStopped):
+		cause = logredact.Errorf("Watchtower's tools stopped during the answer (%w). Try again", acpkit.ErrToolsStopped)
+	default:
+		var at *fs.PathError
+		if errors.As(err, &at) {
+			err = at.Err // without the path
+		}
+		cause = logredact.Errorf("Watchtower could not check that its tools were there to the end of the answer. Try again. The check said: %s", logredact.Text(err.Error()))
+	}
+	return failure(providers.Transport, digest.WithCause(cause, digest.ErrAICall))
 }
 
 // dataMessage is the words of a JSON-RPC error's data: a string, or an

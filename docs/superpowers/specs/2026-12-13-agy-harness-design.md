@@ -118,7 +118,7 @@ Facts from the research (agy 1.5.30); **unverified** cells are settled by Task L
 **How.** Over the OpenCode track's `acpkit` (K1 process + handshake, K2 updates, K3 permissions to the chat gate / reject without a gate, K4 fake agent). The agy facet (L1):
 - argv `agy acp` on the private config root of P4 for every LLM call, chat and background (decision #607), a fresh root for each agy process, removed when its process group is gone; a root that cannot be made or that agy refuses fails the call typed, never repeated on the normal root; one process per chat session (the kit's rule), process-group kill;
 - no `authenticate` call when `AuthStatus` says signed in; signed out → typed `auth` failure with "Sign in to Antigravity CLI" (never a browser opened from a background role);
-- model, effort and mode through `session/new` config options (`model`, `thought_level`, `mode`); light/strong tiers default to agy's own defaults, owner overrides in Settings; `mode = plan` for batch calls (and for read-folder calls in L2), `accept-edits` for the chat. Its permission requests go to K3's gate, which answers by itself in v1: yes to `call_mcp_tool` for Watchtower's own server and to a `read_file` of the description of one of its tools; any other tool, server or file ends the run. The owner is not asked per call, because agy reads a tool's description unasked first;
+- model, effort and mode through `session/new` config options (`model`, `thought_level`, `mode`); light/strong tiers default to agy's own defaults, owner overrides in Settings; `mode = plan` for batch calls, `accept-edits` for the chat and for a call that reads a folder. Its permission requests go to K3's gate, which answers by itself in v1: yes to `call_mcp_tool` for Watchtower's own server and to a `read_file` of the description of one of its tools; any other tool, server or file ends the run. The owner is not asked per call, because agy reads a tool's description unasked first;
 - `Models` = `agy models` parsed (L0-10);
 - usage from `_meta.antigravity.turnUsage` read by the module (L0-1); absent → `Caps.LLM.Usage = "none"`;
 - `ClassifyFailure` from captured error shapes: auth, rate limit, unknown model, crash → `transport_crashed` (L1). The quota branch and its goldens (with reset) belong to Q1 alone (Decision 3); L1 types an unrecognised quota error as unknown until Q1 lands.
@@ -131,7 +131,7 @@ Facts from the research (agy 1.5.30); **unverified** cells are settled by Task L
 | streaming text + tool events + MCP tools | ACP updates; MCP stdio (L0-9) and http |
 | images / PDFs | images yes; PDFs as embedded context if L0-1 shows it, else declared |
 | chat gate per tool call | K3, own server only; no owner card in v1 (`ChatGate` off) |
-| sandboxed read-folder | still required; moved from L1 to L2, because it depends on the same live check as the open item on reads below. `mode = plan` + cwd; `--sandbox` if a capture shows that it limits reads to cwd |
+| sandboxed read-folder | L2 step 1b, decided in ask #3180: the folder is read through Watchtower's own `folder_list`, `folder_search` and `folder_read` (`read_folder: folder_tools`, LLMTRANSPORT-02), not through agy's `mode = plan` or `--sandbox`. Our server decides what may be read; agy runs in its own empty folder, and the tool guard refuses its own file reads as in every call |
 | isolated batch | P4 |
 | warm session, interrupt, mid-turn input | one process per chat; `session/cancel`; mid-turn input declared unsupported unless L0-1 finds it |
 | usage ledger | `turnUsage` tokens; cost not reported |

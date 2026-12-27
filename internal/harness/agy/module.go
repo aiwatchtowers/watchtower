@@ -52,7 +52,7 @@ func (module) Info() harness.Info {
 // are known.
 var llmCaps = caps.Capabilities{
 	Tools: caps.ToolsWatchtower, ToolEvents: true, TextStream: "token", Usage: "split", Images: true,
-	ReadFolder: caps.ReadFolderNone, TurnCap: "counted", Interrupt: "in_turn", WarmSession: true, Connect: caps.ConnectNone,
+	ReadFolder: caps.ReadFolderFolderTools, TurnCap: "counted", Interrupt: "in_turn", WarmSession: true, Connect: caps.ConnectNone,
 }
 
 // Caps implements harness.Harness.

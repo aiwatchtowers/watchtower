@@ -41,7 +41,7 @@ agy/stream no-completion pass
 agy/stream oversized-line pass
 agy/stream plain-answer pass
 agy/stream quick-connection-tool unsupported
-agy/stream read-folder unsupported
+agy/stream read-folder pass
 agy/stream timeout-kill pass
 agy/stream tool-failed pass
 agy/stream tool-ok pass
