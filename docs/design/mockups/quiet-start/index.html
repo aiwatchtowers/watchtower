@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quiet start — mockups</title>
+<meta name="claude:search" content="Dark-theme desktop app mockups for a calmer first run: Inbox setup, daily Inbox, unused modules with Try and Remove, new target sheet, help button and an update notice. A scrolling gallery of eight numbered wireframe-like screens with short captions and sample data.">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#141416;color:#ececec;font-family:-apple-system,'SF Pro Text',system-ui,sans-serif;font-size:13px;line-height:1.45}
+.idx{max-width:1240px;margin:0 auto;padding:32px 24px 80px}
+.idx>h1{font-size:26px;margin:0 0 6px}
+.idx>p,.desc{color:#a1a1a6;max-width:820px;margin:0 0 14px;font-size:14px}
+.shot{padding-top:40px}
+.shot>h2{font-size:18px;margin:0 0 6px}
+.scroll{overflow-x:auto}
+/* window */
+.win{width:1190px;height:660px;display:flex;background:#1c1c1e;border:1px solid #3a3a3d;border-radius:11px;overflow:hidden}
+.win.short{height:500px}
+.side{width:178px;flex:none;background:#252527;padding:12px 8px;display:flex;flex-direction:column;gap:2px}
+.lights{display:flex;gap:7px;padding:2px 6px 14px}
+.lights i{width:11px;height:11px;border-radius:50%;background:#55555a}
+.nav{padding:5px 10px;border-radius:6px}
+.nav.on{background:#3a3a3d;font-weight:600}
+.navh{font-size:11px;color:#8e8e93;padding:12px 10px 3px}
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.bar{height:44px;flex:none;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid #303033}
+.bar b{font-size:14px}
+.sp{flex:1}
+.q{width:22px;height:22px;border-radius:50%;border:1px solid #4a4a4e;background:#2c2c2f;display:grid;place-items:center;font-size:12px;color:#c7c7cc;flex:none}
+.q.hot{border-color:#6aa6ff;color:#cfe0ff}
+/* buttons */
+.b1,.b2,.b3{font-size:13px;border-radius:7px;padding:4px 12px;white-space:nowrap;display:inline-block}
+.b1{background:#2f6fe0;color:#fff}
+.b2{background:#3a3a3d;border:1px solid #4a4a4e}
+.b3{color:#a1a1a6;padding:4px 8px}
+kbd{font:inherit;opacity:.7;margin-left:5px}
+.mut{color:#a1a1a6}.dim{color:#8e8e93}.amb{color:#f5c56b}
+/* setup */
+.setup{flex:1;overflow:hidden;display:flex;justify-content:center;padding:30px 24px}
+.scol{width:620px;display:flex;flex-direction:column;gap:12px}
+.scol h3{font-size:21px;margin:0}
+.field{background:#262628;border:1px solid #48484c;border-radius:10px;padding:12px 14px;min-height:128px;display:flex;flex-direction:column;font-size:14px}
+.field .foot{margin-top:auto;display:flex;align-items:center;gap:8px;font-size:12px;color:#8e8e93}
+.mic{width:24px;height:24px;border-radius:50%;background:#3a3a3d;display:grid;place-items:center}
+.mic svg{width:12px;height:12px;fill:none;stroke:#ececec;stroke-width:1.6}
+.guess{display:flex;align-items:center;gap:12px;padding:7px 4px}
+.guess div{flex:1;min-width:0}
+.strip{display:flex;align-items:center;gap:12px;background:#2f2a1e;border-radius:9px;padding:9px 14px}
+.acts{display:flex;align-items:center;gap:8px}
+/* cards */
+.card{background:#262628;border:1px solid #343437;border-radius:12px;padding:14px 18px}
+.zt{font-size:12px;letter-spacing:.05em;text-transform:uppercase;color:#c7c7cc;font-weight:600}
+.home{padding:22px 26px;display:grid;grid-template-columns:3fr 2fr;gap:16px;align-content:start}
+.home .full{grid-column:1/-1}
+.pres{display:flex;align-items:center;gap:12px}
+.pres div{flex:1;min-width:0}
+.row{display:flex;align-items:center;gap:10px;padding:6px 0}
+.row .g{flex:1;min-width:0;color:#a1a1a6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.center{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;padding:24px}
+.center h3{margin:0;font-size:17px}
+.center p{margin:0;max-width:430px;color:#a1a1a6;font-size:14px}
+/* list + pane */
+.split{flex:1;display:flex;min-height:0}
+.list{width:380px;flex:none;border-right:1px solid #303033;padding:8px 14px;overflow:hidden;display:flex;flex-direction:column}
+.pane{flex:1;padding:22px 28px;overflow:hidden}
+.gh{font-size:12px;color:#a1a1a6;font-weight:600;padding:10px 0 4px}
+.it{padding:8px 10px;border-radius:8px}
+.it.on{background:#26344d}
+.it p{margin:0;color:#a1a1a6;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.brief{max-width:600px}
+.brief h3{font-size:20px;margin:0 0 2px}
+.bl{padding:13px 0;display:flex;gap:16px;align-items:flex-start}
+.bl div{flex:1}
+.bl b{font-size:14px}
+.bl p{margin:2px 0 0;color:#a1a1a6}
+/* sheets */
+.sheets{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-start}
+.sheet{width:520px;max-width:100%;background:#262628;border:1px solid #48484c;border-radius:12px;overflow:hidden}
+.sheet .sh{display:flex;padding:12px 16px;border-bottom:1px solid #343437}
+.sheet .sb{padding:16px;display:flex;flex-direction:column;gap:12px}
+.lab{font-size:13px;color:#a1a1a6;margin:0 0 8px}
+.bub{background:#323236;border-radius:12px;padding:9px 13px;max-width:88%}
+.bub.me{background:#26344d;align-self:flex-end}
+.opts{display:flex;flex-wrap:wrap;gap:8px}
+.help{position:absolute;right:16px;top:50px;width:340px;background:#2a2a2d;border:1px solid #48484c;border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:9px;box-shadow:0 18px 44px #0009}
+.hq{background:#363639;border-radius:8px;padding:7px 11px}
+.inp{background:#1f1f21;border:1px solid #48484c;border-radius:8px;padding:8px 11px;color:#8e8e93}
+.ph{width:300px;height:520px;border:7px solid #38383b;border-radius:38px;background:#000;padding:26px 16px;display:flex;flex-direction:column;gap:12px}
+.ph h3{font-size:26px;margin:0}
+.ph .card{border:0;background:#1c1c1e}
+</style>
+</head>
+<body>
+<div class="idx">
+<h1>Quiet start</h1>
+<p>Design: docs/design/mockups/quiet-start/design.md. Drawn over today's screens, with sample data. The app's text is in English.</p>
+
+<section class="shot"><h2>1. Inbox before it is set up</h2>
+<p class="desc">The owner's words come first. Up to three guesses, counted from synced data without AI. An open approval stays on top, always.</p>
+<div class="scroll"><div class="win"><div class="side" data-on="Inbox"></div><div class="main">
+<div class="bar"><b>Inbox</b><span class="sp"></span><span class="q">?</span></div>
+<div class="setup"><div class="scol">
+<div class="strip"><span style="flex:1">1 approval waits for you</span><span class="b2">Open</span></div>
+<h3>What matters to you at work?</h3>
+<div class="field"><span>Anything from Colleague A. The release channel, but only when something breaks. Tickets assigned to me.</span><div class="foot"><span class="mic"><svg viewBox="0 0 16 16"><rect x="5.5" y="1.5" width="5" height="8" rx="2.5"/><path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2"/></svg></span>Type or dictate, in any language</div></div>
+<div class="mut" style="margin-top:6px">From your last 14 days. Is this important?</div>
+<div>
+<div class="guess"><div><b>Colleague B</b><br><span class="mut">You answered 14 of their messages</span></div><span class="b2">Important</span><span class="b3">Not really</span></div>
+<div class="guess"><div><b>#release</b><br><span class="mut">You were mentioned 9 times</span></div><span class="b2">Important</span><span class="b3">Not really</span></div>
+<div class="guess"><div><b>Project DEMO</b><br><span class="mut">6 open tickets are assigned to you</span></div><span class="b2">Important</span><span class="b3">Not really</span></div>
+</div>
+<div class="acts"><span class="b1">Set Up Inbox</span><span class="b3">Just show what waits for me</span></div>
+</div></div></div></div></div></section>
+
+<section class="shot"><h2>2. Check before it applies</h2>
+<p class="desc">Set Up Inbox turns the words into a short list. Nothing changes until the owner presses Looks Right; each line can be removed, and the words can be edited.</p>
+<div class="scroll"><div class="win short"><div class="side" data-on="Inbox"></div><div class="main">
+<div class="bar"><b>Inbox</b><span class="sp"></span><span class="q">?</span></div>
+<div class="setup"><div class="scol">
+<h3>This is how I understood you</h3>
+<div class="card">
+<div class="row"><b>On top</b><span class="g">Messages to you from Colleague A and Colleague B</span><span class="b3">Remove</span></div>
+<div class="row"><b>On top</b><span class="g">Tickets assigned to you</span><span class="b3">Remove</span></div>
+<div class="row"><b>Folded</b><span class="g">Thread replies and reactions in #release</span><span class="b3">Remove</span></div>
+</div>
+<div class="mut">“Only when something breaks” can't be a rule yet. You can ask for it later in Tune.</div>
+<div class="acts"><span class="b1">Looks Right</span><span class="b2">Edit My Words</span></div>
+</div></div></div></div></div></section>
+
+<section class="shot"><h2>3. Inbox in daily use</h2>
+<p class="desc">What waits for the owner takes the screen. Modules nobody has tried yet share one folded line at the bottom. The brief is three lines about the owner's own work, each with a reason and one action.</p>
+<div class="scroll"><div class="win"><div class="side" data-on="Inbox"></div><div class="main"><div class="split">
+<div class="list"><div class="row"><b style="font-size:14px">Inbox</b><span class="sp"></span><span class="q">?</span></div>
+<div class="gh">Waiting for you (3)</div>
+<div class="it"><b>Colleague A</b><p>Can you look at the release review before noon?</p></div>
+<div class="it"><b>DEMO-12</b><p>Assigned to you, due tomorrow</p></div>
+<div class="it"><b>Colleague B</b><p>Which version do we send to the client?</p></div>
+<div class="gh">Today</div>
+<div class="it on"><b>Morning brief</b><p>3 things for today</p></div>
+<div class="gh">Folded by your rules · 11</div>
+<div style="margin-top:auto" class="row"><span class="g">Not set up: Idea finder, Track my threads</span><span class="b3">Show</span></div>
+</div>
+<div class="pane"><div class="brief"><h3>Morning brief</h3><div class="mut">Tuesday, December 8</div>
+<div class="bl"><div><b>Answer Colleague A about the release review</b><p>They asked yesterday and the release is today at 15:00.</p></div><span class="b2">Reply</span></div>
+<div class="bl"><div><b>Finish DEMO-12</b><p>Due tomorrow, and you have no free hour after lunch.</p></div><span class="b2">Open</span></div>
+<div class="bl"><div><b>Prepare for the 11:00 planning</b><p>You own two of its five topics.</p></div><span class="b2">Prepare</span></div>
+<span class="b3" style="padding-left:0">What else happened ›</span></div></div>
+</div></div></div></div></section>
+
+<section class="shot"><h2>4. Modules that are not set up: Home</h2>
+<p class="desc">One line saying what the module does, Try and Remove. Same shape for every module. Remove hides it; the sidebar's Hidden list brings it back.</p>
+<div class="scroll"><div class="win short"><div class="side" data-on="Home"></div><div class="main" style="overflow:hidden">
+<div style="padding:22px 26px 0;display:flex"><div><b style="font-size:22px">Home</b><div class="mut">Tuesday, December 8</div></div><span class="sp"></span><span class="q">?</span></div>
+<div class="home">
+<div class="card"><div class="zt">Waiting for you</div>
+<div class="row"><b>Colleague A</b><span class="g">Can you look at the release review before noon?</span><span class="b2">Reply</span></div>
+<div class="row"><b>DEMO-12</b><span class="g">Assigned to you, due tomorrow</span><span class="b2">Open</span></div></div>
+<div class="card"><div class="zt">Day</div><div class="row"><span class="mut">11:00</span><span>Planning</span></div><div class="row"><span class="mut">15:00</span><span>Release</span></div></div>
+<div class="card pres"><div><div class="zt">Workbench</div><span class="mut">Coding agents work in a folder you choose, on a board you can see.</span></div><span class="b2">Try</span><span class="b3">Remove</span></div>
+<div class="card pres"><div><div class="zt">Watchman</div><span class="mut">Answers agents for you while you are away. Needs a workbench.</span></div><span class="b2">Try</span><span class="b3">Remove</span></div>
+</div></div></div></div></section>
+
+<section class="shot"><h2>5. Modules that are not set up: a tab, and the first workbench</h2>
+<p class="desc">The tab says what it is for before anything opens. Choose Folder… opens the macOS panel only after this explanation.</p>
+<div class="scroll"><div class="win short"><div class="side" data-on="Workbench"></div><div class="main">
+<div class="bar"><b>Workbench</b><span class="sp"></span><span class="q">?</span></div>
+<div class="center"><h3>A workbench is a folder where agents work for you</h3>
+<p>Choose a folder with your project, or make an empty one. Watchtower keeps a board of tasks for it and starts an agent there. Nothing in the folder changes until you give the agent a task.</p>
+<div class="acts"><span class="b1">Choose Folder…</span><span class="b3">Remove</span></div></div></div></div></div></section>
+
+<section class="shot"><h2>6. New target</h2>
+<p class="desc">Enter creates the target exactly as written: no AI, no due date. Brainstorm also creates it first, then asks questions one at a time.</p>
+<div class="sheets"><div><p class="lab">The sheet</p><div class="sheet"><div class="sh"><b>New Target</b><span class="sp"></span><span class="mut">Cancel</span></div><div class="sb">
+<div class="field"><span>Prepare the client demo</span><div class="foot"><span class="mic"><svg viewBox="0 0 16 16"><rect x="5.5" y="1.5" width="5" height="8" rx="2.5"/><path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2"/></svg></span>Shift+Enter for a new line</div></div>
+<div class="acts"><span class="b3" style="padding-left:0">Split into several…</span><span class="sp"></span><span class="b2">Brainstorm<kbd>⌘↩</kbd></span><span class="b1">Create<kbd>↩</kbd></span></div></div></div></div>
+<div><p class="lab">Brainstorm, in the target's chat</p><div class="sheet"><div class="sh"><b>Prepare the client demo</b></div><div class="sb">
+<div class="bub me">Prepare the client demo</div>
+<div class="bub">What must the client see by the end?</div>
+<div class="opts"><span class="b2">The new report</span><span class="b2">The whole flow</span><span class="b2">I'll say it myself</span></div>
+<div class="acts"><span class="dim">Question 1 of up to 3</span><span class="sp"></span><span class="b3">Enough, write it down</span></div>
+<div class="inp">Type or dictate an answer</div></div></div></div></div></section>
+
+<section class="shot"><h2>7. Help on every screen</h2>
+<p class="desc">The same “?” in the same corner of every tab. It opens today's help chat (⌘/), which already knows the screen, with three questions for that screen.</p>
+<div class="scroll"><div class="win short"><div class="side" data-on="Targets"></div><div class="main" style="position:relative">
+<div class="bar"><b>Targets</b><span class="sp"></span><span class="b2">New Target</span><span class="q hot">?</span></div>
+<div style="padding:14px 20px"><div class="row"><b>Prepare the client demo</b></div><div class="row"><b>Close the quarter report</b></div></div>
+<div class="help"><b>About Targets</b><div class="hq">What is a target for?</div><div class="hq">How do I split a target into steps?</div><div class="hq">What can the assistant do with it?</div><div class="inp">Ask about this screen</div></div>
+</div></div></div></section>
+
+<section class="shot"><h2>8. After the update, and on the iPhone</h2>
+<p class="desc">On the Mac the owner sees screen 1 with this line above the question. The iPhone keeps showing approvals and what waits, and points to the Mac until the Inbox is set up.</p>
+<div class="sheets"><div class="card" style="width:620px;max-width:100%"><b>The Inbox starts fresh in this version</b><div class="mut" style="margin-top:4px">Old cards are put away and folders are removed. Messages still waiting for your answer will be here after setup. Your targets, workbenches, automations, rules, chats and synced messages are where they were.</div></div>
+<div class="ph"><h3>Inbox</h3><div class="card"><b>1 approval</b><div class="mut">Send a reply in #release</div></div><div class="card"><b>Colleague A</b><div class="mut">Can you look at the release review before noon?</div></div><div class="card"><b>Set up the Inbox on your Mac</b><div class="mut" style="margin-top:4px">Tell it what matters to you, and it shows here too.</div></div></div></div></section>
+</div>
+<script>
+document.querySelectorAll('.side').forEach(function(s){
+  var on=s.dataset.on;
+  s.innerHTML='<div class="lights"><i></i><i></i><i></i></div>'+['Home','Inbox','Targets','Workbench','Automations','Meetings'].map(function(n){return '<div class="nav'+(n===on?' on':'')+'">'+n+'</div>'}).join('')+'<div class="navh">Hidden · 2</div>';
+});
+</script>
+</body></html>

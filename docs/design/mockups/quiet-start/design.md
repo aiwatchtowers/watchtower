@@ -1,0 +1,150 @@
+# Quiet start — design
+
+**Mockups:** [index.html](index.html) (eight screens, numbered as below)
+**Umbrella branch:** `feature/quiet-start`
+**Status:** waiting for the owner's approval. No product code before the spec and the plan are approved.
+
+## Why
+
+We watched a person who is not a developer use Watchtower for the first time. The app showed a lot of its own content before it knew anything about them, and they could not tell what was theirs, why a card was there, or what to do next. Creating a target turned one sentence into a long document with a due date nobody asked for. Help existed, but only behind a shortcut.
+
+The app should start quiet: it asks what matters, shows only that, and marks everything else as available.
+
+## Goals
+
+- A new user gets a useful Inbox by saying, in their own words, what matters to them.
+- What the owner wrote or must answer takes the screen. What the app suggests by itself takes a small part of it (about 15% at most).
+- Every module that is not set up looks the same: what it does, **Try**, **Remove**.
+- A target is created exactly as written, unless the owner asks to think it through.
+- Help is one visible press away on every tab.
+
+## Non-goals
+
+- New sources, new detectors, a new ranking model.
+- Changing the workbench itself, or how Watchman decides.
+- A user-facing "erase and start over" command. The owner rejected it (ask #3261).
+- Setting the Inbox up from the iPhone.
+
+## Anti-goals
+
+It has failed, even if it works, when:
+
+- an open approval is ever hidden or lost;
+- setup feels like a form, or cannot be skipped;
+- the Inbox hides something and does not say so;
+- the update puts away anything beyond what this document names, or deletes a message or a card.
+
+## Screens
+
+### 1–2. Inbox before it is set up
+
+One big field: "What matters to you at work?" Under it, up to three guesses counted from the last 14 days of synced data, without AI: a person the owner answers most, a channel where they are mentioned most, a project with tickets assigned to them. Each guess has **Important** and **Not really**. A guess needs enough data behind it; with none, only the field is shown.
+
+**Set Up Inbox** sends the words and the answers to AI once. It returns a short list of rules in plain language (screen 2). Nothing is saved until **Looks Right**. A wish that cannot become a rule is named, not dropped.
+
+**Just show what waits for me** skips setup: the Inbox opens with no rules, and the question stays reachable from Tune. Both ways count as "set up".
+
+Set Up Inbox is the owner's own press, so it calls the model even when background AI is not allowed (`BGAI-02`). If the call fails or no provider is connected, their text stays in the field with the reason, and the guesses marked **Important** can still be saved as rules without AI.
+
+### 3. Inbox in daily use
+
+Order: Waiting for you, Today, Folded by your rules, then one line for modules that are not set up.
+
+A rule lifts an item to the top or folds it:
+
+- Rules act only on what reaches the Inbox today: messages to the owner, mentions, thread replies, reactions, assigned tickets and so on. Other channel messages do not start arriving. A wish that would need them is named on screen 2 as not possible yet.
+- A folded item is counted under "Folded by your rules" and opens with one press. It does not notify and is not in the badge. It is never deleted.
+- When two rules meet, lifting wins. A direct message is folded only by a rule that names its sender, never by a broader one.
+- Rules never touch approvals or questions from agents.
+- These rules affect the Inbox only. They are a set of their own, shown in Learned Rules under "Inbox". Today's learned rules keep working for digests, tracks and briefings and do not start hiding Inbox items.
+
+The morning brief opens as at most three lines about the owner's own work. Each has a reason and one action. The rest is behind "What else happened".
+
+### 4–5. Modules that are not set up
+
+One shared component in two sizes: a compact row (Home, the Inbox line) and a full tab. It has the module's name, one sentence, **Try** and **Remove**.
+
+- **Try** opens the module's own setup. It never opens a system panel without an explanation first.
+- **Remove** hides the module from Home, the sidebar and the Inbox. It is offered only while the module is not set up, so there is nothing running to stop and no data to lose. The sidebar's Hidden list brings it back, and Settings → Features lists every removed module.
+- A module is **not set up** when it is off, or still needs something from the owner (a folder, a source, a confirmation), and has never produced anything. After that it is never shown this way again, even when it is empty. On existing installs a module that is on and has output counts as set up.
+- Inbox, Home, Targets, Connections and Automations cannot be removed. Automations carry "Waiting for me" and "Needs approval".
+
+**Onboarding changes with it.** Today all four goals are chosen in advance, so nearly every module is on and producing from the first minute. The goals will start unchosen. What the owner picks turns on; the rest waits behind Try. Existing installs keep what they have on.
+
+The first workbench gets the full size: what a workbench is, then **Choose Folder…**, and only then the macOS panel.
+
+### 6. New target
+
+- **Create** (Enter): the first line becomes the title, the rest becomes the description. No AI, no due date.
+- **Brainstorm** (⌘Enter): creates the target the same way first, then its chat asks up to three questions, one at a time, with typed, dictated or ready answers. At the end it proposes the text, and the owner accepts it. A due date appears only if the owner named one.
+- **Split into several…** is today's "Extract with AI", renamed.
+
+### 7. Help on every screen
+
+The same "?" in the same corner of each tab. It opens the help chat that ⌘/ opens today, with three ready questions for that screen. In the Inbox it replaces today's "?" for reaction commands; that cheat sheet becomes one of the three questions.
+
+### 8. After the update, and on the iPhone
+
+The first launch of the new version empties the Inbox once and shows screen 1 with a line saying what happened. Old items are **put away, not deleted**: detectors look at existing items to avoid repeats, and targets and Catch-Up refer to them, so deleting would bring old items back and break links. On screen the result is the same, and a mistake can be undone.
+
+| Put away | Kept as is |
+|---|---|
+| Inbox items and cards, including old briefs, day plans, tracks and ideas shown there | Targets, workbenches, chats, meetings; the day plans, tracks and ideas themselves |
+| Owner-made Inbox folders are removed the usual way; their automations post to the main Inbox | Automations and their settings |
+| | Learned rules and the assistant profile |
+| | Synced Slack, mail, calendar, Jira data and knowledge |
+| | Every open approval and every open question from an agent |
+| | Messages from the last 7 days that still wait for the owner's answer: they are there after setup |
+
+It runs in one transaction, once per database, and is recorded. If it fails, the old Inbox stays as it was and the next launch tries again. A new install has nothing to put away and does not see the line.
+
+The iPhone keeps showing approvals and what waits for the owner, with a line "Set up the Inbox on your Mac" until that is done. Notifications work as before on both devices.
+
+## Approaches
+
+**How "what matters" is stored and applied**
+
+1. **Explicit rules the owner can read (chosen).** AI turns words into rules once; applying them is plain code. Predictable, cheap, works offline, and each folded item can say which rule folded it. It cannot express everything ("only when something breaks").
+2. AI judges every item against the owner's text. Understands more, but costs a call per item, changes its mind, and cannot explain itself.
+3. Edit the recipes of the built-in automations, as Tune does today. No new storage, but one wish is spread over several recipes, and the owner cannot see it in one place.
+
+**How modules show they are not set up**
+
+1. **One shared component fed by one table (chosen).** It extends today's empty-state table, so a new module gets the behaviour by adding a row.
+2. Each screen draws its own. Faster to start, and it is how the screens became different.
+
+## Constraints
+
+- Approvals stay on screen always (`APPROVAL-01`), before setup and during the update.
+- Follow `docs/design/desktop-style-guide.md`: one prominent button per screen, panels over pop-ups.
+- The Mac and the iPhone draw the same feed built in Go; rules are applied there, not in the views.
+- Nothing from the owner's text or synced data goes anywhere it does not go today. "On This Mac Only" applies to the setup call too.
+
+## Contracts this changes
+
+Approving this design approves these changes:
+
+- **`TGT-BRIEF-02`**: the assistant is handed the brief on **Brainstorm**, not on Enter. The target is still created first, locally, without AI.
+- **Onboarding goals** start unchosen. This reverses an earlier owner decision (#756).
+
+Checked and left as they are: `INBOX-05` (the Inbox gets its own rules), `FOLDER-01` (folders are removed the usual way), `BGAI-02`, `APPROVAL-01`.
+
+If the spec finds another contract that has to change, it comes back to the owner separately.
+
+## Order of work
+
+Four parts that can be built on different computers:
+
+1. **Inbox**: rules, setup, daily view, the fresh start after the update, the iPhone line. The largest; the fresh start goes last.
+2. **Modules**: the shared component, Try and Remove, the first workbench, onboarding goals.
+3. **New target**: Create and Brainstorm.
+4. **Help and the short brief**.
+
+Parts 2, 3 and 4 do not depend on part 1, except the "not set up" line in the Inbox, which needs parts 1 and 2.
+
+## Left to the builder
+
+- Storage of rules and of the "set up" and "removed" marks; the threshold for a guess.
+- The exact sentence for each module and the three help questions for each tab.
+- Animation, spacing and keyboard focus, within the style guide.
+- Whether the short brief is a view over today's brief or a new prompt version.
