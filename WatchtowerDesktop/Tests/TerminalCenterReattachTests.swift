@@ -646,6 +646,40 @@ final class TerminalCenterReattachTests: XCTestCase {
         hosted.detachFromHost()
     }
 
+    /// PROJ-12 (#3033): only a pane that saw its run end may say the held Return was not sent. One that lets go of a
+    /// run the host keeps (Keep Sessions and Quit, an update) leaves the end unknown: the host may still press it.
+    func testOnlyARunSeenToEndSaysItsHeldReturnWasNotSent() async throws {
+        let row = try await sessionRow()
+        var ends: [TerminalCenter.HeldReturnEnd] = []
+        center.onHeldReturnEnded = { ends.append($1) }
+        func hold(_ run: String) throws -> HostedTerminalSession {
+            center.adopt(row, info: SessionHostSessionInfo(row: row.id, run: run, pid: 7500, startedAtMs: 1, exited: false,
+                                                           code: nil))
+            let hosted = try XCTUnwrap(center.process(for: row.id) as? HostedTerminalSession)
+            hosted.onDeliveryEvent?(SessionHostDeliveryEvent(row: row.id, run: run, kind: .leftTyped, id: "l1",
+                                                             endsInBackslash: false, returnHeld: true))
+            XCTAssertEqual(center.heldReturns[row.id], "l1")
+            return hosted
+        }
+
+        try hold("run-seen").onExit?(0)
+        XCTAssertEqual(ends, [.sessionEnded], "the pane saw all of it")
+
+        _ = try hold("run-kept")
+        await center.detachAll()
+        XCTAssertEqual(ends, [.sessionEnded, .unknown], "the host keeps the run and its Return")
+        XCTAssertNil(center.heldReturns[row.id])
+        XCTAssertTrue(signals.isEmpty)
+
+        // The owner's own Return sent the line, whatever comes after.
+        // A key first: an adopted run's prompt may end in `\`, which makes a bare Return a line break.
+        _ = try hold("run-owner")
+        center.ownerInput(row.id, [0x61])
+        center.ownerInput(row.id, [0x0D])
+        await center.detachAll()
+        XCTAssertEqual(ends, [.sessionEnded, .unknown, .ownerReturned])
+    }
+
     /// Restart with no live run of the row in the host launches as before.
     func testRestartWithoutALiveRunLaunches() async throws {
         let row = try await endedRow()

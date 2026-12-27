@@ -943,7 +943,7 @@ final class WatchmanJournalViewModel {
     /// its reason stored, so the phone shows Not sent (J5). Delivery is at least once: a crash between the send
     /// and its mark sends it again on the next run.
     func deliverUnsent() async {
-        await correctionSends.storeUnstoredProblems(write: actions.write)
+        await correctionSends.storeUnstored(write: actions.write)
         let since = now().addingTimeInterval(-Self.courierWindow)
         let sweep: WatchmanJournalQueries.UnsentSweep
         do {

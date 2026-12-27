@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -480,4 +481,105 @@ func TestProj12_NoLookForAnAgentWithoutReportedTools(t *testing.T) {
 	if len(g.opens) != 1 {
 		t.Fatal("the database was opened")
 	}
+}
+
+// exitDuringSubmit is a stub host whose run is killed while a delivery's
+// Return is being written. The write returns once the host waits for it
+// (`waiting`) or has recorded the exit; with graceOver, only after the latter.
+func exitDuringSubmit(t *testing.T, opts Options, graceOver <-chan time.Time) (st *stubSession, waiting <-chan struct{}) {
+	t.Helper()
+	pid := make(chan int, 1)
+	recorded, exited := exitsRecorded()
+	asked := make(chan struct{}, 1)
+	opts.exitRecorded = recorded
+	opts.after = func(d time.Duration) <-chan time.Time {
+		if d != exitWriteGrace {
+			return time.After(d)
+		}
+		asked <- struct{}{}
+		return graceOver
+	}
+	opts.submitWrite = func() error {
+		if err := killGroup(<-pid, syscall.SIGKILL); err != nil {
+			t.Error(err)
+		}
+		if graceOver != nil {
+			<-exited // the write stays stuck until the exit is recorded without it
+			return nil
+		}
+		select {
+		case <-asked:
+		case <-exited:
+		}
+		return nil
+	}
+	st = newStub(t, opts, "agy", rawEchoAgent)
+	st.sess.database = "/work/watchtower.db"
+	pid <- st.info.Pid
+	return st, asked
+}
+
+// untilExit reads the pane's delivery events up to its Exit.
+func (st *stubSession) untilExit() (kinds []string) {
+	st.t.Helper()
+	for {
+		ft, p := st.desktop.read()
+		if ft == Exit {
+			return kinds
+		}
+		if ft != DeliveryEvent {
+			continue
+		}
+		var e DeliveryEventMsg
+		if err := json.Unmarshal(p, &e); err != nil {
+			st.t.Fatal(err)
+		}
+		kinds = append(kinds, e.Kind)
+	}
+}
+
+// A run that ends right as a line's Return is written: the pane hears that it
+// was sent before it hears of the exit, or it would read the line as not sent
+// and offer to send it again.
+func TestProj12_ExitNeverOvertakesTheSubmittedEvent(t *testing.T) {
+	t.Run("held Return", func(t *testing.T) {
+		g := newFakeToolGate()
+		done := make(chan string, 4)
+		st, _ := exitDuringSubmit(t, Options{ToolGate: g, holdEvery: time.Millisecond, lastLook: time.Minute,
+			holdEnded: func(why string) { done <- why }}, nil)
+		wantOutcome(t, st.deliver(st.hub(), st.req("answer"), toolOpenCheck), OutcomeTyped, TypedToolOpen)
+		g.answer(gateLook{canSubmit: true})
+		g.answer(gateLook{canSubmit: true})
+		wantHoldEnd(t, done, EventSubmitted)
+		if kinds := st.untilExit(); len(kinds) == 0 || kinds[len(kinds)-1] != EventSubmitted {
+			t.Fatalf("events before the Exit = %v, want the submitted one last", kinds)
+		}
+	})
+	t.Run("first Return", func(t *testing.T) {
+		st, _ := exitDuringSubmit(t, Options{}, nil)
+		wantOutcome(t, st.deliver(st.hub(), st.req("answer"), okCheck), OutcomeSubmitted, "")
+		if kinds := st.untilExit(); len(kinds) == 0 || kinds[len(kinds)-1] != EventSubmitted {
+			t.Fatalf("events before the Exit = %v, want the submitted one last", kinds)
+		}
+	})
+}
+
+// A write that never returns does not keep the exit from the pane.
+func TestExitIsToldPastAStuckWrite(t *testing.T) {
+	over := make(chan time.Time)
+	close(over)
+	st, waiting := exitDuringSubmit(t, Options{}, over)
+	cl := st.hub()
+	delivered := make(chan struct{})
+	go func() {
+		defer close(delivered)
+		_, _ = cl.Deliver(ctxT(t), st.req("answer"), okCheck)
+	}()
+	st.untilExit()
+	select {
+	case <-waiting:
+	default:
+		t.Error("the exit did not wait for the write at all")
+	}
+	<-delivered
 }

@@ -1133,7 +1133,7 @@ final class TerminalCenter {
             hostLinks[id] = nil
             rememberHeldReturn(id, run: (process as? HostedTerminalSession)?.key?.run)
             answerHints[id] = nil
-            endHeldReturnWithItsRun(id)
+            endHeldReturnWithItsRun(id, seenToEnd: true)
             onSessionExit?(id, code, closedByApp)
             onRowExit?(id)
         }
@@ -1175,7 +1175,7 @@ final class TerminalCenter {
         // waits for a Return there (board #389), and its host has no hint.
         clearPromptDraft(id)
         pasteHints.remove(id)
-        endHeldReturnWithItsRun(id)
+        endHeldReturnWithItsRun(id, seenToEnd: false)
         sentPromptHints[id] = nil
         states[id] = .running
     }
@@ -1514,7 +1514,7 @@ final class TerminalCenter {
         clearPromptDraft(sessionID)
         ownerKeys[sessionID] = nil
         heldLines[sessionID] = nil
-        endHeldReturnWithItsRun(sessionID)
+        endHeldReturnWithItsRun(sessionID, seenToEnd: false)
         endedHolds[sessionID] = nil
         sentPromptHints[sessionID] = nil
         clipboardHints.remove(sessionID)

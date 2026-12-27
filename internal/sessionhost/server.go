@@ -695,6 +695,7 @@ func (s *Server) watch(sess *session) {
 	if sess.stopWatch != nil {
 		sess.stopWatch()
 	}
+	s.settleWrites(sess)
 	sess.mu.Lock()
 	sess.exited = true
 	sess.code = code
@@ -709,6 +710,26 @@ func (s *Server) watch(sess *session) {
 	s.notify()
 	if s.opts.exitRecorded != nil {
 		s.opts.exitRecorded()
+	}
+}
+
+// settleWrites waits until a write that holds wmu is over, with the event that
+// tells of it, for at most exitWriteGrace: the Exit sent next is then the last
+// word on the run. The child is reaped by now, so no Return starts after it.
+func (s *Server) settleWrites(sess *session) {
+	if sess.wmu.TryLock() {
+		sess.wmu.Unlock()
+		return
+	}
+	settled := make(chan struct{})
+	go func() {
+		defer close(settled)
+		sess.wmu.Lock()
+		defer sess.wmu.Unlock()
+	}()
+	select {
+	case <-settled:
+	case <-s.opts.after(exitWriteGrace):
 	}
 }
 

@@ -16,6 +16,9 @@ final class WatchmanCorrectionSends {
     /// so the phone still learns it. The correction stays this run's (`states`), so a rewritten reason never makes
     /// it deliverable again.
     @ObservationIgnored private var unstoredProblems: [Int64: String] = [:]
+    /// The sent marks still to write, a failed write's included: written again on the next sweep too, or a relaunch
+    /// would send the correction again.
+    @ObservationIgnored private var unstoredSent: Set<Int64> = []
     /// Each item's last write: the next one waits for it.
     @ObservationIgnored private var writes: [Int64: Task<Void, Never>] = [:]
 
@@ -72,16 +75,19 @@ final class WatchmanCorrectionSends {
         return markSent(item.id, write: write)
     }
 
-    /// The correction reached a session: stored, so a relaunch does not call it Not sent. A failed write is logged;
-    /// this run still shows where it went.
+    /// The correction reached a session: stored, so a relaunch does not call it Not sent. A failed write is
+    /// kept for the next sweep; this run still shows where it went.
     @discardableResult
     func markSent(_ itemID: Int64, write: @escaping Write) -> Task<Void, Never> {
         // A reason still waiting for its write would only contradict this send (its CAS sees `correction_sent_at`,
         // which a failed mark below leaves empty).
         unstoredProblems[itemID] = nil
-        return inOrder(itemID) {
+        unstoredSent.insert(itemID)
+        return inOrder(itemID) { [self] in
+            guard unstoredSent.contains(itemID) else { return } // an earlier try stored it
             do {
                 _ = try await write(.correctionSent(itemID))
+                unstoredSent.remove(itemID)
             } catch {
                 NSLog("WatchmanJournal: storing that the correction of item %lld was sent: %@", itemID,
                       error.localizedDescription)
@@ -96,7 +102,7 @@ final class WatchmanCorrectionSends {
         unstoredProblems[itemID] = reason
         return inOrder(itemID) { [self] in
             // Read again at its turn: a send, or a later reason, may have replaced it.
-            guard let reason = unstoredProblems[itemID] else { return }
+            guard !unstoredSent.contains(itemID), let reason = unstoredProblems[itemID] else { return }
             do {
                 _ = try await write(.correctionProblem(itemID, reason))
                 if unstoredProblems[itemID] == reason { unstoredProblems[itemID] = nil }
@@ -108,7 +114,8 @@ final class WatchmanCorrectionSends {
     }
 
     /// Writes again what a failed write left (`deliverUnsent`).
-    func storeUnstoredProblems(write: @escaping Write) async {
+    func storeUnstored(write: @escaping Write) async {
+        for itemID in unstoredSent.sorted() { await markSent(itemID, write: write).value }
         for itemID in unstoredProblems.keys.sorted() {
             // Read again at each: a delivery during an earlier write may have dropped it (`markSent`).
             guard let reason = unstoredProblems[itemID] else { continue }

@@ -1,3 +1,4 @@
+import os
 import XCTest
 @testable import WatchtowerDesktop
 import WatchtowerCore
@@ -109,6 +110,55 @@ final class SessionLineDeliveryReviewTests: XCTestCase {
         XCTAssertEqual(asked, .returnHeld)
         center.hostLinkMoved(sessionID, connected: false)
         sessions[0].onExit?(0)
+        XCTAssertEqual(question, [.tried(.unknown)])
+    }
+
+    /// PROJ-12 (#3033): the app quits with the lines' Returns held and their run not seen to end: no line's center
+    /// hears "not sent", and a Watchman correction stays stored as unconfirmed, so a relaunch offers no Retry.
+    func testAHeldReturnLetGoIsNeverToldAsNotSent() async {
+        delivery.hasHookState = { _ in true }
+        center.toolCallOpen = { _ in true }
+        let sends = WatchmanCorrectionSends()
+        let written = OSAllocatedUnfairLock<[WatchmanFeedbackWrite]>(initialState: [])
+        let write: WatchmanCorrectionSends.Write = { change in
+            written.withLock { $0.append(change) }
+            return true
+        }
+        let item = WatchmanItem(id: 9, workbenchID: 1, workbenchName: "acme", sessionID: sessionID, targetID: 1,
+                                outcome: "answered", question: "Which?", choice: "A", rationale: "", confidence: "low",
+                                category: "design", createdAt: Date(), decidedAt: Date())
+        let sent = await delivery.deliverLine("use B", key: .watchmanCorrection(9), sessionID: sessionID) {
+            sends.heldLineTried($0, item: item, lookFirst: nil, write: write)
+        }
+        XCTAssertEqual(sent, .returnHeld)
+        await sends.settle(sent, item: item, lookFirst: nil, write: write)
+        await center.detachAll()
+        await sends.storeProblem(9, WatchmanItem.unconfirmedCorrection, write: write).value // after the end's own write
+        XCTAssertEqual(Set(written.withLock { $0 }.map { "\($0)" }).count, 1, "\(written.withLock { $0 })")
+        XCTAssertEqual(written.withLock { $0 }.last, .correctionProblem(9, WatchmanItem.unconfirmedCorrection))
+        XCTAssertEqual(sends.states[9], .done(WatchmanJournalCopy.mayHaveReached(sessionID)))
+    }
+
+    /// The same quit for a spec review round and a question to the author.
+    func testASpecReviewReturnLetGoIsNeverToldAsNotSent() async {
+        delivery.hasHookState = { _ in true }
+        center.toolCallOpen = { _ in true }
+        var round: [SessionLineDelivery.HeldEvent] = []
+        let sent = await delivery.deliverSpecReviewLine("round 1", askID: 7, sessionID: sessionID) { round.append($0) }
+        XCTAssertEqual(sent, .returnHeld)
+        await center.detachAll()
+        XCTAssertEqual(round, [.tried(.unknown)])
+    }
+
+    func testASpecReviewQuestionLetGoIsNeverToldAsNotSent() async {
+        delivery.hasHookState = { _ in true }
+        center.toolCallOpen = { _ in true }
+        var question: [SessionLineDelivery.HeldEvent] = []
+        let sent = await delivery.deliverSpecReviewQuestion("Per user?", questionID: 5, sessionID: sessionID) {
+            question.append($0)
+        }
+        XCTAssertEqual(sent, .returnHeld)
+        await center.detachAll()
         XCTAssertEqual(question, [.tried(.unknown)])
     }
 

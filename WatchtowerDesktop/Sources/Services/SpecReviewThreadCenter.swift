@@ -324,15 +324,27 @@ final class SpecReviewThreadCenter {
         case .submitted, .ownerReturned:
             break
         case .typed:
-            tell(pending.thread, Self.typedNotice(lookFirst: delivery.lookFirst(pending.sessionID)))
+            tellIfOpen(pending, Self.typedNotice(lookFirst: delivery.lookFirst(pending.sessionID)))
         case .copied:
-            tell(pending.thread, Self.copiedNotice)
+            tellIfOpen(pending, Self.copiedNotice)
         case .unknown:
             // It may have reached the author: never sent again (P25).
-            tell(pending.thread, SessionLineDelivery.reviewUnknownNote)
+            tellIfOpen(pending, SessionLineDelivery.reviewUnknownNote)
         }
         undelivered[pending.id] = nil
         delivered.insert(pending.id)
+    }
+
+    /// `tell`, for the end of a held Return: it may come late, and is said only
+    /// while its question is still the thread's open one, or it would read as
+    /// the next one's. A question not read yet counts as open.
+    private func tellIfOpen(_ pending: PendingQuestion, _ notice: String) {
+        let rows = questions[pending.thread] ?? []
+        let closed = rows.contains { $0.id == pending.id && $0.state != .open }
+        let newer = rows.contains { $0.id > pending.id }
+            || undelivered.values.contains { $0.thread == pending.thread && $0.id > pending.id }
+        guard !closed, !newer else { return }
+        tell(pending.thread, notice)
     }
 
     /// One pass: types the questions not typed yet, then sends the

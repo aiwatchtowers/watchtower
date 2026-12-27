@@ -23,6 +23,11 @@ const readChunk = 32 << 10
 // holds the terminal keeps the stream open, so the wait is bounded.
 const drainGrace = 250 * time.Millisecond
 
+// exitWriteGrace is how long a recorded exit waits for a write to the PTY that
+// began before it, so the end of a Return written by then is told before the
+// Exit. Bounded: a write a background process keeps stuck never took its bytes.
+const exitWriteGrace = time.Second
+
 // stopGrace is how long a Stop request waits after SIGHUP before it kills the
 // session's process group (the same 3 s as the app's Stop Sessions).
 const stopGrace = 3 * time.Second

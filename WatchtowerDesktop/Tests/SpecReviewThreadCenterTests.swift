@@ -357,6 +357,30 @@ final class SpecReviewThreadCenterTests: XCTestCase {
         XCTAssertEqual(systemRows(engine).count, 2, "sent: nothing to say")
     }
 
+    /// PROJ-12 (#3033): a question closed while the host held its Return. How that Return ended is not said under the
+    /// question asked since, which hears of its own only.
+    func testAClosedQuestionsLateReturnEndIsNotToldUnderTheNextOne() async throws {
+        let make = try await engineMaker(chats)
+        await center.register(thread: thread, engine: make)
+        delivery.answers = [.returnHeld, .returnHeld]
+        await askAuthor()
+        let first = try XCTUnwrap(center.questions[thread]?.first?.id)
+        let firstEnded = try XCTUnwrap(delivery.onHeld)
+        try await setState(first, "expired")
+        await askAuthor("Per channel?")
+        XCTAssertEqual(delivery.lines.count, 2)
+        let engine = try XCTUnwrap(make())
+        let notices = [SpecReviewThreadCenter.typedNotice, SpecReviewThreadCenter.copiedNotice, SessionLineDelivery.reviewUnknownNote]
+        for end in [SessionLineDelivery.Delivery.typed, .copied, .unknown] { firstEnded(.tried(end)) }
+        // The thread's rows are written in order: the second question's own notice comes after any of the first one's.
+        delivery.onHeld?(.tried(.unknown))
+        await waitUntil { self.systemRows(engine).contains(SessionLineDelivery.reviewUnknownNote) }
+        XCTAssertEqual(systemRows(engine).filter(notices.contains), [SessionLineDelivery.reviewUnknownNote],
+                       "the first question's ends are not told under the second")
+        await center.poll()
+        XCTAssertEqual(delivery.lines.count, 2, "neither is sent again")
+    }
+
     /// The run ended with the question's Return held and the pane saw all of it: it was not sent, so the next pass
     /// tries it again, and a session that is gone closes it.
     func testAHeldQuestionThatNeverWentIsTriedAgain() async throws {

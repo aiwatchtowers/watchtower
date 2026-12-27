@@ -1339,6 +1339,33 @@ final class WatchmanCorrectTests: XCTestCase {
         XCTAssertEqual(vm.page?.decided.first?.sendLine, WatchmanJournalCopy.mayHaveReached(3))
     }
 
+    /// The unconfirmed state's write failed, then the sent one's too (a locked database): the sweep stores that it was
+    /// sent, once, so neither this run nor a relaunch sends it again.
+    func testASentStateWhoseWriteFailedIsStoredLater() async {
+        for held in [true, false] {
+            let recorder = Recorder()
+            recorder.courierDelivery = held ? .returnHeld : .submitted
+            recorder.writeFails = held ? 2 : 1
+            let rows = unsentRows([phoneCorrection], recorder: recorder)
+            let vm = model([phoneCorrection], recorder: recorder, unsent: rows)
+            await vm.deliverUnsent()
+            if held { recorder.courierHeld?(.tried(.submitted)) }
+            _ = await settles { recorder.writeFails == 0 }
+            XCTAssertEqual(recorder.writes, [], "every write failed so far")
+
+            recorder.writeFails = 1
+            await vm.deliverUnsent()
+            XCTAssertEqual(recorder.writes, [], "the sweep's failed too: kept for the next one")
+            await vm.deliverUnsent()
+            await vm.deliverUnsent()
+            XCTAssertEqual(recorder.writes, [.correctionSent(1826)], "stored once")
+            XCTAssertEqual(vm.page?.decided.first?.sendLine, "Sent to session 3")
+
+            await model([phoneCorrection], recorder: recorder, unsent: rows).deliverUnsent()
+            XCTAssertEqual(recorder.courierLines.count, 1, "never sent again, after a relaunch neither")
+        }
+    }
+
     /// After a relaunch an unconfirmed correction still says it may have been sent, the phone's and this Mac's, with
     /// the stored reason of an earlier version too: no Retry, and the courier leaves it alone.
     func testAnUnconfirmedCorrectionAfterARelaunchHasNoRetry() async {

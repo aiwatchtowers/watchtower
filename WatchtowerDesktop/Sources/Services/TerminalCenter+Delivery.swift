@@ -397,8 +397,9 @@ extension TerminalCenter {
         case ownerReturned
         /// Its run ended under the pane's eyes with no event: the line was not sent, and no prompt holds it.
         case sessionEnded
-        /// Its run ended, but the pane had lost the run's host for a while
-        /// since the hold began: the host may have pressed the Return unseen.
+        /// The pane had lost the run's host for a while since the hold began,
+        /// or let the run go without seeing it end: the host may press the
+        /// Return unseen.
         case unknown
     }
 
@@ -414,13 +415,14 @@ extension TerminalCenter {
 
     /// The session's run ended, or the pane let it go, with the Return held.
     /// A Return of the owner's own since the hold began sent the line, whatever
-    /// the pane missed after it.
-    func endHeldReturnWithItsRun(_ sessionID: Int64) {
+    /// the pane missed after it. `seenToEnd`: this is the run's exit; without
+    /// it the host may still run it and press the Return.
+    func endHeldReturnWithItsRun(_ sessionID: Int64, seenToEnd: Bool) {
         if ownerReturnsInHold.contains(sessionID) {
             if let id = heldReturns[sessionID] { ownLines[id]?.ownerReturned = true }
             return endHeldReturn(sessionID, as: .ownerReturned)
         }
-        endHeldReturn(sessionID, as: unseenHolds.contains(sessionID) ? .unknown : .sessionEnded)
+        endHeldReturn(sessionID, as: seenToEnd && !unseenHolds.contains(sessionID) ? .sessionEnded : .unknown)
     }
 
     /// A Return the host held when the pane saw its run end, and the bar that
