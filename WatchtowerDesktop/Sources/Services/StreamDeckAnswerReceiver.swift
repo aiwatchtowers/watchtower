@@ -129,6 +129,7 @@ final class StreamDeckAnswerReceiver {
         case .answer(let message): "ask #\(message.ask)"
         case .review(let message): "ask #\(message.ask)"
         case .permission(let message): "request #\(message.request)"
+        case .automation(let message): "automation #\(message.automation)"
         // An answer of a version this app does not know still names its ask.
         case nil: StreamDeckMessage.parse(raw).map { "ask #\($0.ask)" }
         }
@@ -145,6 +146,7 @@ final class StreamDeckAnswerReceiver {
             case .answer(let message): (key, nonce, at) = (message.key, message.nonce, message.at)
             case .review(let message): (key, nonce, at) = (message.key, message.nonce, message.at)
             case .permission(let message): (key, nonce, at) = (message.key, message.nonce, message.at)
+            case .automation(let message): (key, nonce, at) = (message.key, message.nonce, message.at)
             }
         }
     }
@@ -164,6 +166,8 @@ final class StreamDeckAnswerReceiver {
         case .answer(let message): try await answer(message, envelope, in: workbenches)
         case .review(let message): try await approve(message, envelope, in: workbenches)
         case .permission(let message): try await decide(message, envelope, in: workbenches)
+        // No automation is started yet: the app refuses the message whole.
+        case .automation: throw Refused(.unreadable)
         }
     }
 
