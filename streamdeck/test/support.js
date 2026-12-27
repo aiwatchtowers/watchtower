@@ -1,6 +1,7 @@
 // Fakes the tests share. Nothing here starts a process or waits on real time.
 'use strict';
-const assert = require('node:assert/strict'), { EventEmitter } = require('node:events'), fs = require('node:fs'), path = require('node:path');
+const assert = require('node:assert/strict'), { EventEmitter } = require('node:events'), fs = require('node:fs'), net = require('node:net'), path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const BIN = path.join(__dirname, '../com.watchtower.deck.sdPlugin/bin');
 const FIXTURE = require('../testdata/answer-mac.json');
 
@@ -15,6 +16,43 @@ function fakeSpawn() {
     return child;
   };
   return { spawn, children };
+}
+// The session host is the one read of data.js that takes no `run`: one socket that answers with these sessions.
+function fakeHost(t, sessions) {
+  t.mock.method(fs, 'readdirSync', () => ['watchtower-sh-1.sock']);
+  t.mock.method(net, 'connect', () => {
+    const c = Object.assign(new EventEmitter(), { destroy() {}, write() {} });
+    const body = Buffer.from(JSON.stringify({ sessions })), head = Buffer.alloc(5);
+    head[0] = 0x86; head.writeUInt32BE(body.length, 1);
+    queueMicrotask(() => c.emit('data', Buffer.concat([head, body])));
+    return c;
+  });
+}
+// An error as Node's execFile makes it: "Command failed: ", the command line, a new line, stderr.
+function execError(cmd, args, code, stderr = '') {
+  const line = [cmd, ...args].join(' ');
+  return Object.assign(new Error('Command failed: ' + line + '\n' + stderr), { code, killed: false, signal: null, cmd: line });
+}
+let shared; // building the schema takes half a second, so a test file builds it once and each test rolls back
+// A database with Watchtower's own schema and every command of a snapshot: the queries run on it, the rest is answered from
+// `commands`: a command's name or a preference's key, with its output or the error it fails with.
+function workspace(t, { sessions = [], commands = {} } = {}) {
+  if (!shared) { shared = new DatabaseSync(':memory:'); shared.exec(fs.readFileSync(path.join(__dirname, '../../internal/db/schema.sql'), 'utf8')); }
+  const db = shared, calls = [];
+  db.exec('BEGIN');
+  t.after(() => db.exec('ROLLBACK'));
+  fakeHost(t, sessions);
+  const known = { ioreg: '', getconf: '/acme\n', pgrep: '1\n', 'streamDeck.keyID': KEY_ID + '\n', ...commands };
+  const run = async (cmd, args) => {
+    calls.push([cmd, args]);
+    if (args.includes('shell')) return JSON.stringify(db.prepare(args.at(-1)).all());
+    const name = path.basename(cmd) === 'defaults' ? args.at(-1) : path.basename(cmd), got = known[name];
+    if (got === undefined) throw execError(cmd, args, 1); // `defaults` without such a key
+    if (got instanceof Error) throw got;
+    return got;
+  };
+  const insert = (table, row) => Number(db.prepare(`INSERT INTO ${table} (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => '?')})`).run(...Object.values(row)).lastInsertRowid);
+  return { db, run, calls, insert };
 }
 // Lets every settled promise run its handlers.
 const settle = () => new Promise((ok) => setImmediate(ok));
@@ -74,4 +112,4 @@ function matches(name, keys, columns) {
   if (process.env.UPDATE_SNAPSHOTS) fs.writeFileSync(file, got);
   assert.equal(got, fs.readFileSync(file, 'utf8'), name);
 }
-module.exports = { BIN, FIXTURE, KEY_ID, OTHER_KEY_ID, fakeSpawn, settle, option, ask, review, request, snapshot, rig, matches };
+module.exports = { fakeHost, execError, workspace, BIN, FIXTURE, KEY_ID, OTHER_KEY_ID, fakeSpawn, settle, option, ask, review, request, snapshot, rig, matches };

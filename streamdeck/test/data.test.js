@@ -2,7 +2,7 @@
 const test = require('node:test'), assert = require('node:assert/strict'), path = require('node:path');
 const fs = require('node:fs'), os = require('node:os'), vm = require('node:vm');
 const { DatabaseSync } = require('node:sqlite');
-const { BIN, FIXTURE, KEY_ID } = require('./support.js');
+const { BIN, FIXTURE, KEY_ID, execError, fakeHost, workspace } = require('./support.js');
 const data = require(path.join(BIN, 'data.js')), READY = require('../testdata/review-ready.json');
 
 const NOW = Date.parse('2030-01-01T12:00:00Z');
@@ -87,6 +87,7 @@ function commands(t, { rows = [], asks = [], watched = [], keyID = KEY_ID } = {}
     if (cmd === '/usr/bin/getconf') return dir + '\n';
     if (cmd === '/usr/bin/defaults') { if (keyID instanceof Error) throw keyID; return keyID + '\n'; }
     const q = args.at(-1);
+    if (/FROM (projects|automations) /.test(q)) return '[]';
     return JSON.stringify(/FROM terminal_sessions/.test(q) ? rows : /a\.payload/.test(q) ? asks : watched);
   };
   return { run, calls };
@@ -196,9 +197,10 @@ function database(t, asks) {
   t.after(() => db.close());
   db.exec(`CREATE TABLE terminal_sessions (id INTEGER, project_id, title, kind, agent_state, agent_state_at, finished_at, agent_failed_at, agent_background,
       agent_background_at, agent_background_shells, parent_session_id, last_active_at, delete_requested_at);
-    CREATE TABLE owner_asks (id INTEGER PRIMARY KEY, project_id INTEGER, session_id INTEGER, kind TEXT, level TEXT, title TEXT, payload TEXT, doc_type TEXT, status TEXT, answer TEXT);
+    CREATE TABLE owner_asks (id INTEGER PRIMARY KEY, project_id INTEGER, session_id INTEGER, kind TEXT, level TEXT, title TEXT, payload TEXT, doc_type TEXT, status TEXT, answer TEXT, created_at TEXT);
+    CREATE TABLE projects (id INTEGER PRIMARY KEY, name TEXT);
     CREATE TABLE spec_reviews (ask_id INTEGER PRIMARY KEY, status TEXT, loop TEXT, loop_end TEXT, ledger TEXT, open_items TEXT);`);
-  const ask = db.prepare('INSERT INTO owner_asks VALUES (?, 3, NULL, ?, ?, ?, ?, ?, ?, ?)');
+  const ask = db.prepare('INSERT INTO owner_asks (id, project_id, kind, level, title, payload, doc_type, status, answer) VALUES (?, 3, ?, ?, ?, ?, ?, ?, ?)');
   const row = db.prepare('INSERT INTO spec_reviews VALUES (?, ?, ?, ?, ?, ?)');
   asks.forEach((a, i) => {
     const { kind = 'review', level = 'full', title = 'T', payload = '{}', doc_type = '', status = 'open', answer = '', row: r = null } = a;
@@ -331,21 +333,12 @@ function agents(t, sessions, requests) {
     if (args.includes('shell') && /FROM terminal_sessions/.test(q)) return JSON.stringify(rows);
     return run(cmd, args);
   };
-  // The host's list is the one read that does not go through `run`.
-  const net = require('node:net'), { EventEmitter } = require('node:events');
-  t.mock.method(fs, 'readdirSync', () => ['watchtower-sh-1.sock']);
-  t.mock.method(net, 'connect', () => {
-    const c = Object.assign(new EventEmitter(), { destroy() {}, write() {} });
-    const body = Buffer.from(JSON.stringify({ sessions: rows.map((r) => ({ row: r.id, started_at_ms: Date.parse(ASKED_AT) - 60e3 })) })), head = Buffer.alloc(5);
-    head[0] = 0x86; head.writeUInt32BE(body.length, 1);
-    queueMicrotask(() => c.emit('data', Buffer.concat([head, body])));
-    return c;
-  });
+  fakeHost(t, rows.map((r) => ({ row: r.id, started_at_ms: Date.parse(ASKED_AT) - 60e3 })));
   return { run: fake, queries, calls };
 }
 const hands = (got) => got.wait.filter((w) => w.kind === 'hand');
-const BARE = { key: 'p4', kind: 'hand', title: 'Mail drafts', bench: 3, session: 4 };
-const WITH = (id, extra = {}) => ({ key: 'r' + id, kind: 'hand', request: id, tool: 'Bash', summary: ' ls  -la\n', clipped: false, title: 'Mail drafts', bench: 3, session: 4, ...extra });
+const BARE = { key: 'p4', id: 4, at: ASKED_AT, kind: 'hand', title: 'Mail drafts', bench: 3, session: 4 };
+const WITH = (id, extra = {}) => ({ key: 'r' + id, id: 4, at: ASKED_AT, kind: 'hand', request: id, tool: 'Bash', summary: ' ls  -la\n', clipped: false, title: 'Mail drafts', bench: 3, session: 4, ...extra });
 const BEFORE = '2030-01-01T11:59:59.500Z', AFTER = '2030-01-01T12:00:01.500Z';
 
 const NEWEST = [
@@ -380,7 +373,7 @@ for (const [what, requests, want] of NEWEST) {
 test('two agents wait', async (t) => {
   const { run, queries } = agents(t, [{ id: 4 }, { id: 9, title: 'Search spec' }, { id: 10, st: 'working' }], [{ id: 5, session: 9 }, { id: 6 }, { id: 7, session: 10 }]);
   const got = await data.snapshot([], run);
-  assert.deepEqual(hands(got), [WITH(6), WITH(5, { session: 9, title: 'Search spec' })]);
+  assert.deepEqual(hands(got), [WITH(6), WITH(5, { id: 9, session: 9, title: 'Search spec' })]);
   assert.equal(queries.length, 1);
 });
 
@@ -436,4 +429,164 @@ test('a failed read of the requests says why, without the command', async (t) =>
     assert.equal(await error(failed(''), ids), 'exit code 1');
     assert.equal(await error(failed('', { code: null, killed: true, signal: 'SIGTERM' }), ids), 'timed out');
   }
+});
+
+// What later screens need besides the asks and the agents. Every database here has Watchtower's own schema.
+const HOUR = 60;
+const sent = (minutes) => new Date(Date.now() - minutes * 60e3).toISOString();
+const bench = (w, name) => w.insert('projects', { name, folder_path: '/acme/' + name });
+const session = (w, project_id, extra = {}) => w.insert('terminal_sessions', { project_id, kind: 'claude', title: 'Mail drafts', folder_path: '/acme', last_active_at: sent(24 * HOUR), ...extra });
+const running = (id) => ({ row: id, started_at_ms: Date.now() - 48 * HOUR * 60e3 });
+// The sessions the plugin's query returned, whatever the deck then lists.
+const readRows = (w) => w.db.prepare(w.calls.map(([, args]) => args.at(-1)).find((q) => /FROM terminal_sessions/.test(q))).all().map((r) => r.id).sort((a, b) => a - b);
+
+test('sessions beyond the old limits: 70, the oldest one live', async (t) => {
+  const w = workspace(t, { sessions: [running(1)] }), id = bench(w, 'Acme');
+  session(w, id, { last_active_at: sent(72 * HOUR) });
+  for (let i = 2; i <= 70; i++) session(w, id, { last_active_at: sent(i) });
+  const { sessions } = await data.snapshot([], w.run);
+  assert.deepEqual(sessions.map((s) => s.id), Array.from({ length: 70 }, (_, i) => i + 1));
+  assert.deepEqual(sessions.filter((s) => s.live).map((s) => s.id), [1]);
+});
+
+test('each reason a session is read', async (t) => {
+  const w = workspace(t, { sessions: [running(1)] }), id = bench(w, 'Acme');
+  session(w, id); // live
+  session(w, id, { last_active_at: sent(12 * HOUR - 1) }); // active in the last 12 hours
+  session(w, id, { agent_state: 'approval', agent_state_at: sent(13 * HOUR) }); // waits for a permission
+  const asked = session(w, id); // an open ask
+  w.insert('owner_asks', { project_id: id, session_id: asked, kind: 'question', title: 'T' });
+  session(w, id, { last_active_at: sent(12 * HOUR + 1) }); // none of them
+  const closed = session(w, id, { agent_state: 'working', agent_state_at: sent(13 * HOUR) });
+  w.insert('owner_asks', { project_id: id, session_id: closed, kind: 'question', title: 'T', status: 'withdrawn' });
+  const { sessions } = await data.snapshot([], w.run);
+  assert.deepEqual(readRows(w), [1, 2, 3, 4]);
+  assert.deepEqual(sessions.map((s) => s.id), [1, 2], "a workbench's sessions are the live and the recent ones");
+});
+
+test('an item that waits has its id and its time', async (t) => {
+  const w = workspace(t, { sessions: [running(1)] }), id = bench(w, 'Acme'), at = sent(5);
+  session(w, id, { agent_state: 'approval', agent_state_at: at });
+  w.insert('owner_asks', { id: 9, project_id: id, kind: 'question', title: 'T', created_at: '2030-01-02T03:04:05Z' });
+  const { wait } = await data.snapshot([], w.run);
+  assert.deepEqual(wait.map((x) => [x.key, x.id, x.at]), [['p1', 1, at], ['a9', 9, '2030-01-02T03:04:05Z']]);
+});
+
+test("workbenches come in the app's order", async (t) => {
+  const w = workspace(t);
+  for (const [name, folder_path] of [['mobile', '/1'], ['Acme', '/2'], ['Mobile', '/3'], ['acme', '/4']]) w.insert('projects', { name, folder_path });
+  assert.deepEqual((await data.snapshot([], w.run)).benches, [{ id: 2, name: 'Acme' }, { id: 4, name: 'acme' }, { id: 1, name: 'mobile' }, { id: 3, name: 'Mobile' }]);
+});
+
+const killed = () => Object.assign(new Error('timed out'), { code: null, killed: true });
+
+test('the published string', async (t) => {
+  const { run } = workspace(t), calls = [];
+  const published = async (value) => (await data.snapshot([], async (cmd, args) => {
+    if (args.at(-1) !== 'streamDeck.workbenchID') return run(cmd, args);
+    calls.push([cmd, ...args]);
+    if (value instanceof Error) throw value;
+    return value;
+  })).published;
+  assert.equal(await published('3:1900000000000\n'), '3:1900000000000');
+  assert.deepEqual(calls, [['/usr/bin/defaults', 'read', 'com.watchtower.desktop', 'streamDeck.workbenchID']]);
+  assert.equal(await published(execError('/usr/bin/defaults', ['read'], 1)), null, 'no such key');
+  assert.equal(await published(killed()), undefined, 'a read that broke says nothing');
+});
+
+test("the app's answer", async (t) => {
+  const { run, calls } = workspace(t), key = 'streamDeck.automationReply';
+  const asks = (value) => async (cmd, args) => {
+    if (args.at(-1) !== key) return run(cmd, args);
+    if (value instanceof Error) throw value;
+    return value;
+  };
+  const reply = async (value) => (await data.snapshot([], asks(value), [], true)).reply;
+  assert.deepEqual(await reply('n-1:opened\n'), { nonce: 'n-1', result: 'opened' });
+  assert.deepEqual(await reply('n-1:refused\n'), { nonce: 'n-1', result: 'refused' });
+  for (const bad of ['opened\n', ':opened\n', 'n-1:started\n', 'n-1:\n', '\n', execError('/usr/bin/defaults', ['read'], 1), killed()]) assert.equal(await reply(bad), null, String(bad));
+  assert.equal((await data.snapshot([], run)).reply, null);
+  assert.ok(!calls.some(([, args]) => args.at(-1) === key), 'not read unless a press waits for it');
+});
+
+test('whether the app runs', async (t) => {
+  const { run, calls } = workspace(t);
+  const up = async (e) => (await data.snapshot([], async (cmd, args) => { if (e && cmd === '/usr/bin/pgrep') throw e; return run(cmd, args); })).appUp;
+  assert.equal(await up(), true);
+  assert.deepEqual(calls.filter(([cmd]) => cmd === '/usr/bin/pgrep').map(([, args]) => args), [['-f', '^/Applications/Watchtower.app/Contents/MacOS/WatchtowerDesktop']]);
+  assert.equal(await up(execError('/usr/bin/pgrep', [], 1)), false);
+  assert.equal(await up(execError('/usr/bin/pgrep', [], 3)), true);
+  assert.equal(await up(killed()), true);
+});
+
+test('a locked Mac reads only the lock', async () => {
+  const calls = [];
+  assert.deepEqual(await data.snapshot([1], async (cmd) => { calls.push(cmd); return '"IOConsoleLocked" = Yes'; }, [5], true), { locked: true });
+  assert.deepEqual(calls, [IOREG]);
+});
+
+// The ids and the time in a query change from read to read, and the plugin logs a message once until it changes.
+test('a failed query says why, without the query', async (t) => {
+  const { run } = workspace(t);
+  const broken = async (cmd, args) => { if (args.includes('shell')) throw execError(cmd, args, 1, 'Error: database is locked\n'); return run(cmd, args); };
+  await assert.rejects(data.snapshot([], broken), { message: 'Error: database is locked' });
+});
+
+const usage = (...providers) => async () => JSON.stringify({ providers });
+const CLAUDE = { provider: 'claude', status: { stale: false, limits: [{ key: 'session', percent: 9 }, { key: 'weekly_all', percent: 61.6, window_duration_minutes: 10080 }] } };
+const codex = (limits, extra = {}) => ({ provider: 'codex', status: { stale: false, limits, ...extra } });
+const WEEK = { key: 'primary', percent: 30.4, window_duration_minutes: 10080 };
+
+test('both limits', async () => {
+  const calls = [];
+  const run = async (cmd, args) => { calls.push(args); return usage(CLAUDE, codex([{ key: 'short', percent: 90, window_duration_minutes: 300 }, WEEK]))(); };
+  assert.deepEqual(await data.limits(run), { claude: 62, codex: 30 });
+  assert.deepEqual(calls, [['usage', 'plans', '--json', '--provider', 'all']]);
+});
+
+test('one provider never hides the other', async () => {
+  assert.deepEqual(await data.limits(usage(CLAUDE)), { claude: 62, codex: null });
+  assert.deepEqual(await data.limits(usage(codex([WEEK]))), { claude: null, codex: 30 });
+  assert.deepEqual(await data.limits(usage({ provider: 'claude', status: null }, codex([WEEK]))), { claude: null, codex: 30 });
+  assert.deepEqual(await data.limits(usage(CLAUDE, codex([WEEK], { stale: true }))), { claude: 62, codex: null }, 'an old reading');
+  assert.deepEqual(await data.limits(usage({ ...CLAUDE, status: { ...CLAUDE.status, stale: true } }, codex([WEEK]))), { claude: null, codex: 30 });
+  assert.deepEqual(await data.limits(usage()), { claude: null, codex: null });
+});
+
+// The CLI ends with 1 when it could not read one provider, and still prints the other one.
+test('an answer with one unreadable provider keeps the other', async () => {
+  const fail = (...providers) => async (cmd, args) => { throw Object.assign(execError(cmd, args, 1, 'Error: plan usage operation did not complete\n'), { stdout: JSON.stringify({ providers }) }); };
+  const unread = (provider) => ({ provider, ok: false, status: null });
+  assert.deepEqual(await data.limits(fail(CLAUDE, unread('codex'))), { claude: 62, codex: null });
+  await assert.rejects(data.limits(fail(unread('claude'), unread('codex'))), { message: 'Error: plan usage operation did not complete' });
+});
+
+test('the weekly Codex limit is the one of 10080 minutes, the highest of several', async () => {
+  const of = async (...limits) => (await data.limits(usage(codex(limits)))).codex;
+  assert.equal(await of({ key: 'weekly_all', percent: 50, window_duration_minutes: null }, { key: 'a', percent: 40, window_duration_minutes: 300 }), null);
+  assert.equal(await of(WEEK, { key: 'b', percent: 70, window_duration_minutes: 10080 }, { key: 'c', percent: 5, window_duration_minutes: 10080 }), 70);
+  assert.equal(await of({ ...WEEK, percent: 0 }), 0);
+  assert.equal(await of({ ...WEEK, percent: null }), null);
+});
+
+test('a failed call for the limits throws', async () => {
+  await assert.rejects(data.limits(async () => { throw new Error('no CLI'); }), /no CLI/);
+  await assert.rejects(data.limits(async () => 'broken'), { message: 'usage plans printed no JSON' });
+  await assert.rejects(data.limits(async () => 'null'), { message: 'usage plans printed no JSON' });
+});
+
+// Everything above gives `run`; only the real one can lose what a failed command printed.
+test('what a failed command printed stays with its error', async (t) => {
+  t.mock.method(require('node:child_process'), 'execFile', (cmd, args, options, done) => done(execError(cmd, args, 1), JSON.stringify({ providers: [CLAUDE] })));
+  const file = require.resolve(path.join(BIN, 'data.js')), loaded = require.cache[file];
+  delete require.cache[file];
+  t.after(() => { require.cache[file] = loaded; });
+  assert.deepEqual(await require(file).limits(), { claude: 62, codex: null });
+});
+
+test('launch starts the app by its bundle id', async () => {
+  const calls = [];
+  assert.equal(await data.launch(async (...call) => { calls.push(call); return 'x'; }), undefined);
+  assert.deepEqual(calls, [['/usr/bin/open', ['-b', 'com.watchtower.desktop']]]);
+  await assert.rejects(data.launch(async (cmd, args) => { throw execError(cmd, args, 1, 'Unable to find application'); }), { message: 'open failed' });
 });
