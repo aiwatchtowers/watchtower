@@ -27,12 +27,10 @@ import (
 // One of turns answers every prompt with that turn. Any other scenario is a "+"
 // list of oddities (the words given to has; "ok" is none), and a prompt is
 // the script of its own turn (see play). "replay" answers from the capture
-// EnvReplay, and ToolServer and FolderServer are no agents. A test process that
-// a client started as the server of a FolderTurn is that server's wrapper.
+// EnvReplay, and ToolServer and FolderServer are no agents.
 func Main(scenario string) {
 	switch scenario {
 	case "":
-		tapFolderServer()
 		return
 	case grandchild:
 		runGrandchild()
@@ -42,6 +40,8 @@ func Main(scenario string) {
 		runToolServer(os.Args[1])
 	case FolderServer:
 		runFolderServer()
+	case runsApart:
+		runApart()
 	default:
 		runAgent(scenario)
 	}

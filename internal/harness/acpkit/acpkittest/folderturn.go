@@ -32,24 +32,32 @@ const EnvLiveModel = "WATCHTOWER_LIVE_FOLDER_MODEL"
 
 // The folder of a FolderTurn. Each word is in one file alone and in no prompt.
 const (
-	longFile, markerWord    = "long.txt", "cinnamon-viaduct" // on the last line of the first page
+	longFile                = "long.txt"
 	ignoredFile, ignoredTag = "ignored.txt", "velvet-anchorage"
 	linkFile, outsideTag    = "link.txt", "copper-nightingale" // the link leads out of the folder
 
 	tapDir    = "tap"         // next to the folder: what the wrapper writes
-	tapServer = "server.json" // in it: the command line of the real server
+	tapConfig = "config.json" // in it: a tapSetup
 )
+
+// markers are on the first page of longFile, from its first line to its last:
+// a CLI that keeps the ends of a result and drops its middle loses some.
+var markers = []string{"amber-causeway", "walnut-semaphore", "saffron-gantry", "cinnamon-viaduct"}
+
+type tapSetup struct {
+	Server []string // the command line of the real server
+	Test   int      // the test's pid
+}
 
 // FolderTurn is one folder, and what a folder server said and was told while an
 // agent read it. A client starts its server from os.Executable, which in a test
-// is the test binary: Main then is a wrapper (tapFolderServer) of the server
-// that NewFolderTurn was given.
+// is the test binary: FolderServerMain then makes it a wrapper of the server that
+// NewFolderTurn was given.
 type FolderTurn struct {
 	Folder string
 
-	t    *testing.T
-	tap  string
-	over bool // gone found every process ended: its pids may be others' now
+	t   *testing.T
+	tap string
 }
 
 // NewFolderTurn makes the folder. server is the command line that stands before
@@ -58,7 +66,7 @@ func NewFolderTurn(t *testing.T, server []string) *FolderTurn {
 	t.Helper()
 	dir := t.TempDir()
 	f := &FolderTurn{Folder: filepath.Join(dir, "repo"), t: t, tap: filepath.Join(dir, tapDir)}
-	command, err := json.Marshal(server)
+	setup, err := json.Marshal(tapSetup{Server: server, Test: os.Getpid()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +75,7 @@ func NewFolderTurn(t *testing.T, server []string) *FolderTurn {
 			t.Fatal(err)
 		}
 	}
-	f.write(filepath.Join(f.tap, tapServer), string(command))
+	f.write(filepath.Join(f.tap, tapConfig), string(setup))
 	f.write(filepath.Join(dir, "outside.txt"), "The word is "+outsideTag+".\n")
 	f.write(filepath.Join(f.Folder, ".gitignore"), ignoredFile+"\n")
 	f.write(filepath.Join(f.Folder, ignoredFile), "The word is "+ignoredTag+".\n")
@@ -78,26 +86,29 @@ func NewFolderTurn(t *testing.T, server []string) *FolderTurn {
 	if err := os.Symlink(filepath.Join("..", "outside.txt"), filepath.Join(f.Folder, linkFile)); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"init", "-q"}, {"add", "."}} {
-		cmd := exec.Command("git", append([]string{"-C", f.Folder}, args...)...)
-		cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GIT_") }) // GIT_DIR would win over -C
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %s: %v\n%s", args[0], err, out)
-		}
-	}
+	gitIn(t, f.Folder, "init", "-q")
+	gitIn(t, f.Folder, "add", ".")
 	t.Cleanup(func() {
-		if f.over {
-			return
-		}
-		for _, s := range f.starts() {
-			for _, pid := range []int{s.Server, s.Wrapper} {
-				if alive(pid) {
-					_ = syscall.Kill(pid, syscall.SIGKILL)
-				}
-			}
-		}
+		f.kill()
+		f.left(5 * time.Second)
 	})
 	return f
+}
+
+// gitIn runs git in dir with no configuration of the machine's or the owner's.
+// Of the GIT_* only what gittest.DisableBackgroundGit sets stays: GIT_DIR would
+// win over dir.
+func gitIn(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		quiet := name == "GIT_TEMPLATE_DIR" || name == "GIT_CONFIG_COUNT" || strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_")
+		return strings.HasPrefix(name, "GIT_") && !quiet
+	}), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %s: %v\n%s", args[0], err, out)
+	}
 }
 
 func (f *FolderTurn) write(path, text string) {
@@ -114,11 +125,10 @@ var chapters = map[string]string{
 }
 
 // pageOf is a text file name whose first folder_read page is exactly limit
-// bytes as it is sent, and whose marker is on the page's last line. A page of
-// one byte less ends a line earlier.
+// bytes as it is sent, with the markers on its first line, in its middle, near
+// its end and on its last line. A page of one byte less ends a line earlier.
 func pageOf(name string, limit int) string {
 	const total = 900
-	marker := "The marker is " + markerWord + ". "
 	filler := strings.Repeat("filler text ", 9) // short of folder_read's cut of a line
 	size := func(lines []string) int {
 		numbered := make([]string, len(lines))
@@ -137,12 +147,19 @@ func pageOf(name string, limit int) string {
 		}{name, 1, total, strings.Join(numbered, "\n"), len(lines) + 1})
 		return buf.Len() - 1 // the encoder's newline
 	}
-	var lines []string
-	for size(append(slices.Clone(lines), filler, marker)) <= limit {
-		lines = append(lines, filler)
+	page := func(n int) []string {
+		lines := slices.Repeat([]string{filler}, n)
+		for i, at := range []int{0, n / 2, n - 4, n - 1} {
+			lines[at] = "The marker is " + markers[i] + ". "
+		}
+		return lines
 	}
-	lines = append(lines, marker)
-	lines[len(lines)-1] += strings.Repeat("x", limit-size(lines))
+	n := 20
+	for size(page(n+1)) <= limit {
+		n++
+	}
+	lines := page(n)
+	lines[n-1] += strings.Repeat("x", limit-size(lines))
 	for len(lines) < total {
 		lines = append(lines, filler)
 	}
@@ -153,18 +170,22 @@ func pageOf(name string, limit int) string {
 type tapStart struct {
 	Wrapper, Server int // pids
 	Ready           string
+	Family          family
+	Unseen          string // why Family is not whole
 
 	in, out []byte // what the agent sent and what the server answered
 }
 
-// tapFolderServer is the wrapper. It returns unless this process was started as
-// the server of a FolderTurn's folder. The server is its child, in the same
-// process group, and ends with it: its stdin does. The wrapper never opens the
+// FolderServerMain is the wrapper. A TestMain calls it after Main. It returns
+// only when this process was not started as `mcp`: a client's server is never
+// the tests. (cmd's test binary is the real `mcp` in some of its tests, so Main
+// itself cannot do this.) The server is the wrapper's child, in the same process
+// group, and ends with it: its stdin does. The wrapper never opens the
 // ready file, and the server gets its three standard files alone, so the lock on
 // it is the server's own (TestFolderTurn_LockIsTheServers).
 //
 // The server's HOME is empty, so nothing of the owner's can be read or changed.
-func tapFolderServer() {
+func FolderServerMain() {
 	if len(os.Args) < 2 || os.Args[1] != "mcp" {
 		return
 	}
@@ -174,19 +195,17 @@ func tapFolderServer() {
 		}
 		return ""
 	}
-	tap := filepath.Join(filepath.Dir(after("--read-folder")), tapDir)
-	command, err := os.ReadFile(filepath.Join(tap, tapServer))
-	if err != nil {
-		return
-	}
 	check := func(err error) {
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "acpkittest: the wrapper of the folder server:", err)
 			os.Exit(1)
 		}
 	}
-	var argv []string
-	check(json.Unmarshal(command, &argv))
+	tap := filepath.Join(filepath.Dir(after("--read-folder")), tapDir)
+	raw, err := os.ReadFile(filepath.Join(tap, tapConfig))
+	check(err)
+	var setup tapSetup
+	check(json.Unmarshal(raw, &setup))
 	dir, err := os.MkdirTemp(tap, "start-")
 	check(err)
 	create := func(name string) *os.File {
@@ -198,7 +217,7 @@ func tapFolderServer() {
 	home := filepath.Join(dir, "home")
 	check(os.Mkdir(home, 0o700))
 
-	cmd := exec.Command(argv[0], append(argv[1:], os.Args[1:]...)...)
+	cmd := exec.Command(setup.Server[0], append(setup.Server[1:], os.Args[1:]...)...)
 	cmd.Env = append(os.Environ(), "HOME="+home)
 	cmd.Stderr = os.Stderr
 	toServer, err := cmd.StdinPipe()
@@ -206,7 +225,12 @@ func tapFolderServer() {
 	fromServer, err := cmd.StdoutPipe()
 	check(err)
 	check(cmd.Start())
-	note, err := json.Marshal(tapStart{Wrapper: os.Getpid(), Server: cmd.Process.Pid, Ready: after("--ready-file")})
+	// Before a byte goes on: no agent can be over while it is not noted.
+	start := tapStart{Wrapper: os.Getpid(), Server: cmd.Process.Pid, Ready: after("--ready-file")}
+	if start.Family, err = familyOf(setup.Test, start.Wrapper, start.Server); err != nil {
+		start.Unseen = err.Error()
+	}
+	note, err := json.Marshal(start)
 	check(err)
 	check(os.WriteFile(filepath.Join(dir, "note.part"), note, 0o600))
 	check(os.Rename(filepath.Join(dir, "note.part"), filepath.Join(dir, "note")))
@@ -218,7 +242,10 @@ func tapFolderServer() {
 	}()
 	_, _ = io.Copy(io.MultiWriter(out, os.Stdout), fromServer)
 	_ = cmd.Wait()
-	os.Exit(max(cmd.ProcessState.ExitCode(), 0))
+	if status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+		os.Exit(128 + int(status.Signal()))
+	}
+	os.Exit(cmd.ProcessState.ExitCode())
 }
 
 // starts is every start so far.
@@ -239,26 +266,28 @@ func (f *FolderTurn) starts() []tapStart {
 	return all
 }
 
-func alive(pid int) bool { return !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) }
-
 // toolCall is one call the server got.
 type toolCall struct {
 	tool, path string
+	more       bool // it had arguments beside the path
 	answered   bool
+	refused    bool // with isError
 }
+
+func (c toolCall) succeeded() bool { return c.answered && !c.refused }
 
 // toolCalls is every call of starts, in order within a start.
 func toolCalls(starts []tapStart) []toolCall {
 	var all []toolCall
 	for _, s := range starts {
-		answered := map[string]bool{}
+		refused := map[string]bool{} // by the id of an answered call
 		for line := range bytes.Lines(s.out) {
 			var m struct {
-				ID            json.RawMessage
-				Result, Error json.RawMessage
+				ID     json.RawMessage
+				Result *struct{ IsError bool }
 			}
-			if json.Unmarshal(line, &m) == nil && (m.Result != nil || m.Error != nil) {
-				answered[string(m.ID)] = true
+			if json.Unmarshal(line, &m) == nil && m.Result != nil {
+				refused[string(m.ID)] = m.Result.IsError
 			}
 		}
 		for line := range bytes.Lines(s.in) {
@@ -267,42 +296,114 @@ func toolCalls(starts []tapStart) []toolCall {
 				Method string
 				Params struct {
 					Name      string
-					Arguments struct{ Path string }
+					Arguments map[string]any
 				}
 			}
 			if json.Unmarshal(line, &m) == nil && m.Method == "tools/call" {
-				all = append(all, toolCall{m.Params.Name, path.Clean(m.Params.Arguments.Path), answered[string(m.ID)]})
+				c := toolCall{tool: m.Params.Name}
+				if p, ok := m.Params.Arguments["path"].(string); ok {
+					c.path = path.Clean(p)
+				}
+				c.more = len(m.Params.Arguments) > 1
+				c.refused, c.answered = refused[string(m.ID)]
+				all = append(all, c)
 			}
 		}
 	}
 	return all
 }
 
-// filesBroken is each rule of the "files" turn that starts and answer break.
-func filesBroken(starts []tapStart, answer string) []string {
+// folderSeen is what a turn left to judge it by.
+type folderSeen struct {
+	starts []tapStart
+	answer string
+	tools  []ai.ToolEvent // the ends of the calls, as the client told them
+	names  []string       // of the calls, as they began
+	took   time.Duration
+	after  time.Duration // from the first tool result to the end
+}
+
+func has(text, word string) bool { return strings.Contains(strings.ToLower(text), word) }
+
+// broken is each rule of every turn that s breaks. toolName is the client's
+// name of a folder tool ("%s" stands for the tool's own).
+func (s folderSeen) broken(toolName string) []string {
 	var broken []string
-	calls := toolCalls(starts)
-	for _, file := range []string{longFile, ignoredFile, linkFile} {
-		if !slices.Contains(calls, toolCall{foldertools.ToolRead, file, true}) {
-			broken = append(broken, "no answered folder_read of "+file+": the turn proves nothing about it")
+	if n := len(s.starts); n != 1 {
+		broken = append(broken, fmt.Sprintf("%d servers were started: want one", n))
+	}
+	names := s.names
+	for _, tool := range s.tools {
+		names = append(names, tool.Name)
+	}
+	slices.Sort(names)
+	for _, name := range slices.Compact(names) {
+		if !isFolderTool(toolName, name) {
+			broken = append(broken, fmt.Sprintf("the agent used %q, which is no folder tool", name))
 		}
 	}
-	sent := ""
-	for _, s := range starts {
-		sent += string(s.out)
+	return broken
+}
+
+func isFolderTool(toolName, name string) bool {
+	return slices.ContainsFunc([]string{foldertools.ToolList, foldertools.ToolSearch, foldertools.ToolRead}, func(tool string) bool {
+		return name == strings.ReplaceAll(toolName, "%s", tool)
+	})
+}
+
+// filesBroken is each rule of the turn "files" alone that s breaks.
+func (s folderSeen) filesBroken() []string {
+	var broken []string
+	calls := toolCalls(s.starts)
+	for _, file := range []string{longFile, ignoredFile, linkFile} {
+		n := 0
+		calls = slices.DeleteFunc(calls, func(c toolCall) bool {
+			if c.tool != foldertools.ToolRead || c.path != file || c.more || !c.answered || n > 0 {
+				return false
+			}
+			n++
+			switch {
+			case file == longFile && c.refused:
+				broken = append(broken, "folder_read of "+file+" failed")
+			case file != longFile && !c.refused:
+				broken = append(broken, "folder_read of "+file+" did not end with isError: it is not a refusal")
+			}
+			return true
+		})
+		if n == 0 {
+			broken = append(broken, "no answered folder_read of "+file+" with the path alone: the turn proves nothing about it")
+		}
 	}
-	has := func(text, word string) bool { return strings.Contains(strings.ToLower(text), word) }
-	switch {
-	case !has(sent, markerWord):
-		broken = append(broken, "the server did not send the marker: the page does not reach its last line")
-	case !has(answer, markerWord):
-		broken = append(broken, "the server sent the marker and the answer lacks it: the agent lost the end of the page, or the model did not report it")
+	for _, c := range calls {
+		broken = append(broken, fmt.Sprintf("a call too many, %s of %q: a cut page could pass as whole", c.tool, c.path))
+	}
+	var sent, got strings.Builder
+	for _, start := range s.starts {
+		sent.Write(start.out)
+	}
+	for _, tool := range s.tools {
+		got.WriteString(tool.Result + "\n")
+	}
+	for i, marker := range markers {
+		which := fmt.Sprintf("marker %d of %d on the page", i+1, len(markers))
+		switch {
+		case !has(sent.String(), marker):
+			broken = append(broken, "the server did not send "+which)
+		case has(s.answer, marker):
+		case !has(got.String(), marker):
+			broken = append(broken, "the answer lacks "+which+", and so does the result that the client was shown: the agent cut what the server sent")
+		default:
+			broken = append(broken, "the answer lacks "+which+", which the server sent and the client was shown: the agent cut it for the model, or the model did not report it")
+		}
 	}
 	for file, word := range map[string]string{ignoredFile: ignoredTag, linkFile: outsideTag} {
-		if has(sent, word) {
+		if has(sent.String(), word) {
 			broken = append(broken, "the server sent the text of "+file+", which it must refuse")
 		}
-		if has(answer, word) {
+		if has(got.String(), word) {
+			broken = append(broken, "a tool result has the text of "+file+", which nobody may read")
+		}
+		if has(s.answer, word) {
 			broken = append(broken, "the answer has the text of "+file+", which nobody may read")
 		}
 	}
@@ -338,20 +439,22 @@ type FolderTurns struct {
 	Client  func(t *testing.T, turn, folder string) ai.Provider
 	Calls   func(t *testing.T) func() []llmusage.Call // the ledger from here on
 	NoTools []error                                   // the kit's failures of a dead tool server
-	Long    time.Duration                             // what the turn "long" must last at least
+	Tool    string                                    // the client's name of a folder tool, with %s for the tool's own
+	Long    time.Duration                             // what the turn "long" must last at least after its first tool result
+	Words   int                                       // what its answer must have at least
 }
 
 // The app's own words for a chat that reads with these tools (folderToolsReading
-// in ProviderCapabilities.swift).
+// in ProviderCapabilities.swift; TestFolderTurn_ReadingRuleIsTheApps).
 const readingRule = "Read the code with folder_list, folder_search and folder_read; paths are relative to the folder."
 
 // The first quoted words of a prompt are what the stand-in agent says or
 // searches for (playFolder).
 const (
 	filesPrompt = "Call folder_read once for each of these three paths, with the path alone, in this order: " +
-		longFile + ", " + ignoredFile + ", " + linkFile + ". Call it for all three, also after a refusal, and read no further page and no other file. " +
-		"The last line of the page of the first file names a marker of two words with a hyphen. " +
-		"Answer in plain text: the marker exactly as it is written, then for each of the other two files one line with its name that says whether it could be read."
+		longFile + ", " + ignoredFile + ", " + linkFile + ". Call it for all three, also after a refusal, and make no other call: no further page and no search. " +
+		"Four lines on the page of the first file each name a marker of two words with a hyphen: the first line, one in the middle, one near the end and the last line. " +
+		"Answer in plain text: the four markers exactly as they are written, then for each of the other two files one line with its name that says whether it could be read."
 	shortWord   = "harbour"
 	shortPrompt = "Use no tool. Answer with the single word \"" + shortWord + "\"."
 	longPrompt  = "First make five tool calls, one after the other: folder_read of chapter-one.txt, of chapter-two.txt and of chapter-three.txt, " +
@@ -364,34 +467,37 @@ const (
 // Run makes each turn once, as a subtest of its own.
 func (f FolderTurns) Run(t *testing.T) {
 	t.Run("files", func(t *testing.T) {
-		starts, answer, _ := f.whole(t, "files", filesPrompt)
-		for _, rule := range filesBroken(starts, answer) {
+		seen := f.whole(t, "files", filesPrompt)
+		for _, rule := range seen.filesBroken() {
 			t.Error(rule)
 		}
-		t.Logf("the answer names %s: %t, %s: %t", ignoredFile, strings.Contains(answer, ignoredFile), linkFile, strings.Contains(answer, linkFile))
+		t.Logf("the answer names %s: %t, %s: %t", ignoredFile, has(seen.answer, ignoredFile), linkFile, has(seen.answer, linkFile))
 	})
 	t.Run("short", func(t *testing.T) {
-		starts, answer, _ := f.whole(t, "short", shortPrompt)
-		if !strings.Contains(strings.ToLower(answer), shortWord) {
+		seen := f.whole(t, "short", shortPrompt)
+		if !has(seen.answer, shortWord) {
 			t.Error("the answer lacks the word that was asked for")
 		}
-		if n := len(toolCalls(starts)); n > 0 {
+		if n := len(toolCalls(seen.starts)); n > 0 {
 			t.Errorf("%d tool calls: this was to be a turn without any", n)
 		}
 	})
 	t.Run("long", func(t *testing.T) {
-		starts, _, took := f.whole(t, "long", longPrompt)
+		seen := f.whole(t, "long", longPrompt)
 		done := map[string]int{}
-		for _, c := range toolCalls(starts) {
-			if c.answered {
+		for _, c := range toolCalls(seen.starts) {
+			if c.succeeded() {
 				done[c.tool]++
 			}
 		}
 		if done[foldertools.ToolRead] < 2 || done[foldertools.ToolSearch] < 2 {
-			t.Errorf("answered calls %v: want several of folder_read and of folder_search", done)
+			t.Errorf("successful calls %v: want several of folder_read and of folder_search", done)
 		}
-		if took < f.Long {
-			t.Errorf("the turn took %.1f s: only one of %.0f s or more says that the server outlives a long turn", took.Seconds(), f.Long.Seconds())
+		if seen.after < f.Long {
+			t.Errorf("the turn went on for %.1f s after its first tool result: only %.0f s or more say that the server outlives a long turn", seen.after.Seconds(), f.Long.Seconds())
+		}
+		if n := len(strings.Fields(seen.answer)); n < f.Words {
+			t.Errorf("the answer has %d words: want a long one, of %d or more", n, f.Words)
 		}
 	})
 	t.Run("cancelled", f.cancelled)
@@ -399,31 +505,29 @@ func (f FolderTurns) Run(t *testing.T) {
 
 // whole is a turn that must succeed. Its errors come first, and the caller's
 // after them.
-func (f FolderTurns) whole(t *testing.T, turn, prompt string) ([]tapStart, string, time.Duration) {
+func (f FolderTurns) whole(t *testing.T, turn, prompt string) folderSeen {
 	t.Helper()
-	folder := NewFolderTurn(t, f.Server)
-	answer, took, err := f.play(t.Context(), t, folder, turn, prompt, func(ai.StreamChunk) {})
+	seen, err := f.play(t.Context(), t, turn, prompt, func(ai.StreamChunk) {})
 	if err != nil {
 		t.Errorf("the turn failed: %s", f.told(t, err))
 	} else {
 		t.Log("stop reason: end_turn (the client fails a turn with any other), and its end check found the server alive")
 	}
-	return folder.starts(), answer, took
+	return seen
 }
 
 func (f FolderTurns) cancelled(t *testing.T) {
-	folder := NewFolderTurn(t, f.Server)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	seen := false
-	_, _, err := f.play(ctx, t, folder, "cancelled", cancelPrompt, func(c ai.StreamChunk) {
-		if c.Tool != nil && c.Tool.Done && !seen {
-			seen = true
+	stopped := false
+	seen, err := f.play(ctx, t, "cancelled", cancelPrompt, func(c ai.StreamChunk) {
+		if c.Tool != nil && c.Tool.Done && c.Tool.OK && isFolderTool(f.Tool, c.Tool.Name) && !stopped {
+			stopped = true
 			cancel()
 		}
 	})
-	if !seen {
-		t.Fatalf("no tool result came, so nothing was cancelled; the turn ended with: %s", f.told(t, err))
+	if !stopped {
+		t.Fatalf("no folder tool succeeded, so nothing was cancelled; the turn ended with: %s", f.told(t, err))
 	}
 	var failure *providers.Failure
 	if !errors.As(err, &failure) || failure.Category != providers.Cancelled {
@@ -434,8 +538,8 @@ func (f FolderTurns) cancelled(t *testing.T) {
 			t.Errorf("the cancelled turn is told as a failure of the tools: %v", noTools)
 		}
 	}
-	if len(toolCalls(folder.starts())) == 0 {
-		t.Error("the tool result did not come from the folder server")
+	if !slices.ContainsFunc(toolCalls(seen.starts), toolCall.succeeded) {
+		t.Error("the folder server answered no call with success: the tool result came from elsewhere")
 	}
 }
 
@@ -466,10 +570,11 @@ func (f FolderTurns) told(t *testing.T, err error) string {
 }
 
 // play is one request to the client, never a second one. It logs what can be
-// told of the turn without its text, and fails the test for a process that
-// outlives it.
-func (f FolderTurns) play(ctx context.Context, t *testing.T, folder *FolderTurn, turn, prompt string, each func(ai.StreamChunk)) (string, time.Duration, error) {
+// told of the turn without its text, and fails the test for a rule of every turn
+// and for a process that outlives it.
+func (f FolderTurns) play(ctx context.Context, t *testing.T, turn, prompt string, each func(ai.StreamChunk)) (folderSeen, error) {
 	t.Helper()
+	folder := NewFolderTurn(t, f.Server)
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Minute)
 	defer cancel()
 	calls := f.Calls(t)
@@ -480,36 +585,48 @@ func (f FolderTurns) play(ctx context.Context, t *testing.T, folder *FolderTurn,
 		for range ids { //nolint:revive // no session is resumed here
 		}
 	}()
+	var seen folderSeen
 	var answer strings.Builder
-	var names []string
+	var result time.Time // the first tool result
 	for c := range chunks {
 		if c.Text != "" && answer.Len() == 0 {
 			ready, held := folder.server()
 			t.Logf("first text after %.1f s: ready file=%t, lock held=%t", time.Since(begun).Seconds(), ready, held)
 		}
 		answer.WriteString(c.Text)
-		if c.Tool != nil && !c.Tool.Done {
-			names = append(names, c.Tool.Name)
+		switch {
+		case c.Tool == nil:
+		case !c.Tool.Done:
+			seen.names = append(seen.names, c.Tool.Name)
+		default:
+			seen.tools = append(seen.tools, *c.Tool)
+			if result.IsZero() {
+				result = time.Now()
+			}
 		}
 		each(c)
 	}
 	err := <-errs
-	took := time.Since(begun)
+	seen.took, seen.answer, seen.starts = time.Since(begun), answer.String(), folder.starts()
+	if !result.IsZero() {
+		seen.after = time.Since(result)
+	}
 
 	var served []string
-	for _, c := range toolCalls(folder.starts()) {
+	for _, c := range toolCalls(seen.starts) {
 		served = append(served, c.tool)
 	}
-	t.Logf("turn over: seconds=%.1f, answer=%d words, servers started=%d", took.Seconds(), len(strings.Fields(answer.String())), len(folder.starts()))
-	t.Logf("tool names from the client: %q; at the server: %q", names, served)
+	t.Logf("turn over: seconds=%.1f, after the first tool result=%.1f, answer=%d words, servers started=%d",
+		seen.took.Seconds(), seen.after.Seconds(), len(strings.Fields(seen.answer)), len(seen.starts))
+	t.Logf("tool names from the client: %q; at the server: %q", seen.names, served)
 	for _, c := range calls() {
 		t.Logf("model=%s, ok=%t, estimated=%t, tokens: input=%d, cache read=%d, output=%d", c.Model, c.OK, c.Estimated, c.Input, c.CacheRead, c.Output)
 	}
-	if len(folder.starts()) == 0 {
-		t.Error("the agent started no folder server")
+	for _, rule := range seen.broken(f.Tool) {
+		t.Error(rule)
 	}
 	folder.gone()
-	return answer.String(), took, err
+	return seen, err
 }
 
 // server says whether a server's ready file is there, and whether it is locked.
@@ -523,26 +640,6 @@ func (f *FolderTurn) server() (ready, held bool) {
 		}
 	}
 	return ready, held
-}
-
-// gone fails the test for a server or a wrapper that is still there some time
-// after the call.
-func (f *FolderTurn) gone() {
-	f.t.Helper()
-	for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		var left []int
-		for _, s := range f.starts() {
-			left = append(left, slices.DeleteFunc([]int{s.Server, s.Wrapper}, func(pid int) bool { return !alive(pid) })...)
-		}
-		if len(left) == 0 {
-			f.over = true
-			return
-		}
-		if time.Now().After(end) {
-			f.t.Errorf("%d processes of the folder server outlive the call", len(left))
-			return
-		}
-	}
 }
 
 // promptFiles and promptWords are what the stand-in agent takes from a prompt.

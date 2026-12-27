@@ -80,7 +80,7 @@ func TestFolderLive_Turn(t *testing.T) {
 		Client: func(t *testing.T, _, folder string) ai.Provider {
 			return folderClient(t, acpkittest.LiveConfig(t, string(ID), bin), os.Getenv(acpkittest.EnvLiveModel), folder)
 		},
-		Calls: ledger, NoTools: folderNoTools, Long: 20 * time.Second,
+		Calls: ledger, NoTools: folderNoTools, Tool: folderToolName, Long: 20 * time.Second, Words: 800,
 	}.Run(t)
 }
 
@@ -96,7 +96,7 @@ func TestFolderTurn_StandIn(t *testing.T) {
 			f := kitFake(t, scenario, "%s-%s")
 			return folderClient(t, acpkittest.LiveConfig(t, string(ID), f.cfg.Agents[string(ID)].Path), "", folder)
 		},
-		Calls: ledger, NoTools: folderNoTools,
+		Calls: ledger, NoTools: folderNoTools, Tool: folderToolName,
 	}.Run(t)
 }
 
@@ -113,3 +113,6 @@ func folderClient(t *testing.T, cfg *config.Config, model, folder string) ai.Pro
 }
 
 var folderNoTools = []error{acpkit.ErrToolsNotStarted, acpkit.ErrToolsStopped}
+
+// folderToolName is how the client tells of a folder tool.
+const folderToolName = "mcp__watchtower__%s"

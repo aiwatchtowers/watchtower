@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -61,12 +60,9 @@ func NewFolderLive(t *testing.T, id string) *FolderLive {
 			t.Fatal(err)
 		}
 	}
-	for _, argv := range [][]string{{"git", "init", "-q", repo}, {"go", "build", "-o", bin, "watchtower"}} {
-		cmd := exec.Command(argv[0], argv[1:]...)
-		cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GIT_") }) // GIT_DIR would win over repo
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("%s: %v\n%s", argv[0], err, out)
-		}
+	gitIn(t, repo, "init", "-q")
+	if out, err := exec.Command("go", "build", "-o", bin, "watchtower").CombinedOutput(); err != nil {
+		t.Fatalf("go: %v\n%s", err, out)
 	}
 	f.begun = time.Now()
 	return f
