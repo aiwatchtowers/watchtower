@@ -52,7 +52,7 @@ A start that did not finish stays with its goal and criteria, on the target or i
 - **Update Watchtower on your tower**: Watchtower there is too old for this.
 - **Watchman already works on this task.**: press **Open it**.
 - **The goal changed on your tower. Check it and start again.**: read the new goal, then start.
-- **Watchman can't start sessions of OpenCode…**: nothing was started. Watchman does not take OpenCode sessions: choose another default agent on your Mac, or start without Watchman.
+- **OpenCode can't enforce Watchman's limits…**: OpenCode did not load Watchtower's plugin within 30 seconds, so the session runs without Watchman. See [OpenCode](workbench/opencode.md).
 - **Not delivered** offers no **Retry** for a start your Mac got and never finished; check Workbench. A start that never reached the Mac has **Retry**.
 
 ## Related

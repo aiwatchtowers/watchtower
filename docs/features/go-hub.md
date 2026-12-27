@@ -1341,9 +1341,10 @@ its `Options.Watchman`; without it every kind is `not_supported`.
 - **Start with Watchman (#3675).** `watchman_start` checks in order: a Watchman (`not_supported`), the grants, the
   params, then `startPlace` with `watchmangoal.Preflight` (before any session: the start's own refusals
   `watchman_working` and `goal_reached`, and the hand-over's `stale`, `merge_unset`, `reviews_unset`, `reviews_changed`), then the uploads.
-  It launches with `StartRequest.ForWatchman`: a default agent Watchman cannot take (`Caps.Unguarded`, OpenCode) is
-  refused before any row, `not_supported` with the agent named. It launches without plan-first, checks Take back again, nudges, names an untargeted session from its brief, and
-  hands the session over through the hand-over's own path (the phone's origin). The phone's answer: a failed echo
+  It launches with `StartRequest.ForWatchman`: a default agent Watchman cannot take (`Caps.Unguarded`, no shipped one) is
+  refused before any row, `not_supported` with the agent named. It launches without plan-first, checks Take back again, nudges, names an untargeted session from its brief,
+  waits for the plugin of an agent whose hooks run in one (OpenCode) to report, 30 s at most (`awaitHookPlugin`, #3542;
+  a silent one is refused by the hand-over, `conflict` `not_agent`, and the session runs without Watchman), and hands the session over through the hand-over's own path (the phone's origin). The phone's answer: a failed echo
   **with** `session_id` (plus `code` on a `conflict`) means the session runs without Watchman; `outcome_unknown` with
   an id means the hand-over was not confirmed, without one that a session may have started; a failed echo without an
   id means nothing started. It is claimed begun (`NonIdempotentKinds`), echoes `received`, and both kinds expire

@@ -4,9 +4,11 @@ import (
 	"context"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/rivo/uniseg"
 
+	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/watchmangoal"
 )
@@ -70,6 +72,7 @@ func (h *Handlers) watchmanStart(ctx context.Context, r actions.Request) actions
 			if req.target == nil && req.brief != "" && h.d.NameSession != nil {
 				h.d.NameSession(sessionID, req.brief)
 			}
+			h.awaitHookPlugin(ctx, sessionID)
 			handOver := req.handOver
 			handOver.SessionID = sessionID
 			o = h.handOverSession(ctx, r, deps, handOver)
@@ -78,6 +81,36 @@ func (h *Handlers) watchmanStart(ctx context.Context, r actions.Request) actions
 			delete(o.Result, "revision")
 			return o
 		})
+}
+
+// watchmanStartPluginWait is how long a start waits for the new session's
+// plugin: past the 20 s its session host gives a covered one, plus the
+// agent's own start.
+const watchmanStartPluginWait = 30 * time.Second
+
+// awaitHookPlugin returns once the plugin of ours that runs sessionID's hooks
+// reported, at once for an agent without one, and at the latest after
+// watchmanStartPluginWait. It decides nothing: the hand-over asks again in its
+// own write and refuses a session whose plugin is silent.
+func (h *Handlers) awaitHookPlugin(ctx context.Context, sessionID int64) {
+	wait := h.d.Watchman.pluginWait
+	if wait == 0 {
+		wait = watchmanStartPluginWait
+	}
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	t := time.NewTicker(100 * time.Millisecond)
+	defer t.Stop()
+	for {
+		if _, silent, err := db.SilentHookPlugin(ctx, h.d.DB, sessionID); err == nil && !silent {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }
 
 // mayStartWithWatchman is nil when r's phone may start sessions and hand them

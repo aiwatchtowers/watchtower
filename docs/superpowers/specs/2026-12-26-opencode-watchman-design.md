@@ -225,7 +225,7 @@ The 20 s is measured: in Task 1 the slowest `hello` came 2.89 s after the launch
 
 Last, after 1 to 5 are merged into the task branch: `Unguarded` leaves `opencode.Caps()`. The hand-over button, Watchman's starts, arming queries and the twin then treat OpenCode as Claude Code and Codex. The field stays in the registry for the next harness.
 
-The iPhone app needs no code change. It reads the capability from its bundled registry (`agent_capabilities.json`), so a phone offers the hand-over after its own update. A new phone with an old Mac shows the button and the Mac refuses: nothing is armed.
+The iPhone app needs no code change. A start with Watchman from the phone (`watchman_start`, #3675) hands the session over right after its launch, so the tower first waits for the plugin's report, 30 s at most; a plugin still silent leaves the session running without Watchman, and the phone says so (`TestWatchmanStart_WaitsForThePlugin`, `TestWatchmanStart_SilentPluginArmsNothing`). It reads the capability from its bundled registry (`agent_capabilities.json`), so a phone offers the hand-over after its own update. A new phone with an old Mac shows the button and the Mac refuses: nothing is armed.
 
 ## Failure modes
 

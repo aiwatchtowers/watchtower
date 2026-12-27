@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -27,6 +28,7 @@ type rowPort struct {
 	*linePort
 	db     *db.DB
 	folder string
+	kind   string // "" = claude
 	ids    []int64
 }
 
@@ -39,7 +41,7 @@ func (p *rowPort) Start(ctx context.Context, r StartRequest) (StartResult, error
 		target = *r.Target
 	}
 	res, err := p.db.Exec(`INSERT INTO terminal_sessions (project_id, target_id, kind, title, folder_path, agent_session_id)
-		VALUES (?, ?, 'claude', 'New session', ?, ?)`, r.Workbench, target, p.folder, "sid-started-"+strconv.Itoa(len(p.ids)))
+		VALUES (?, ?, ?, 'New session', ?, ?)`, r.Workbench, target, cmp.Or(p.kind, "claude"), p.folder, "sid-started-"+strconv.Itoa(len(p.ids)))
 	if err != nil {
 		return StartResult{}, err
 	}
@@ -356,6 +358,45 @@ func TestWatchmanStart_HandOverConflictKeepsTheSession(t *testing.T) {
 	if sid := e.kept(out); held.Result["session_id"] != sid {
 		t.Fatalf("held %+v", held)
 	}
+}
+
+// OpenCode's hooks run in a plugin of ours, which reports some seconds after
+// the launch: the hand-over waits for it.
+func TestWatchmanStart_WaitsForThePlugin(t *testing.T) {
+	e := newWatchmanStartEnv(t)
+	e.port.kind = "opencode"
+	e.h.d.Watchman.pluginWait = time.Minute
+	reported := make(chan error, 1)
+	time.AfterFunc(300*time.Millisecond, func() {
+		_, err := e.db.Exec(`UPDATE terminal_sessions SET hook_plugin_at = '2026-12-27T00:00:00.000Z' WHERE kind = 'opencode'`)
+		reported <- err
+	})
+
+	_, out := e.start(nil, e.startOf("Fix the login", 0))
+
+	if err := <-reported; err != nil {
+		t.Fatal(err)
+	}
+	wantOutcome(t, out, wire.StatusApplied, "")
+	if n := e.count(`SELECT COUNT(*) FROM watchman_arming WHERE scope = 'session' AND ref_id = ?`, e.port.ids[0]); n != 1 {
+		t.Fatalf("%d armings, want the session's", n)
+	}
+}
+
+// A plugin that never reports: the session runs on without Watchman, and the
+// answer names both.
+func TestWatchmanStart_SilentPluginArmsNothing(t *testing.T) {
+	e := newWatchmanStartEnv(t)
+	e.port.kind = "opencode"
+	e.h.d.Watchman.pluginWait = 10 * time.Millisecond
+
+	_, out := e.start(nil, e.startOf("Fix the login", 0))
+
+	wantCode(t, out, "not_agent")
+	if !strings.HasPrefix(out.Message, "OpenCode can't enforce Watchman's limits") {
+		t.Fatalf("message %q", out.Message)
+	}
+	e.kept(out)
 }
 
 func TestWatchmanStart_GrantRemovedAfterLaunch(t *testing.T) {
