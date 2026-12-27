@@ -267,6 +267,25 @@ final class SplitDrawerTests: XCTestCase {
         XCTAssertEqual(vm.asks.dismissedAskIDs[project], [askA])
     }
 
+    /// A file link in an ask (ask #1510's default): the file shows, the ask waits on its banner.
+    func testAFileLinkShowsTheFileAndLeavesTheAskWaiting() async throws {
+        try "package a\n".write(to: folder.appendingPathComponent("a.go"), atomically: true, encoding: .utf8)
+        let vm = try await page((terminalA, .board))
+        vm.askPlaceTimeout = .zero
+        await vm.showAsk(askA, projectID: project)
+        vm.asks.drawerExpanded = true
+        vm.asks.editDraft(askA) { $0.note = "half done" }
+        let opened = await vm.openAskLink(OpenQuicklyTarget(path: "a.go", line: 1, col: nil), projectID: project, sessionID: a.id)
+        XCTAssertTrue(opened)
+        XCTAssertEqual(vm.uncoveredPanes(projectID: project), [terminalA, .files])
+        XCTAssertNil(shownAsk(vm))
+        XCTAssertFalse(vm.asks.drawerExpanded)
+        XCTAssertEqual(vm.asks.dismissedAskIDs[project] ?? [], [], "not dismissed")
+        XCTAssertEqual(vm.asks.drafts.askDraft(for: askA).note, "half done")
+        await vm.showAsk(askA, projectID: project)
+        XCTAssertEqual(shownAsk(vm), askA, "the banner's Open")
+    }
+
     // MARK: - Failure paths
 
     /// The covered pane closes or the split goes off: the drawer moves beside its host.

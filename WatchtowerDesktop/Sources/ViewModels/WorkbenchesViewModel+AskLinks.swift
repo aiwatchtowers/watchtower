@@ -6,8 +6,10 @@ import WatchtowerCore
 extension WorkbenchesViewModel {
     /// A workbench path clicked in an ask's text (#394): the file in Files
     /// at the line, beside the terminal; decoded raster images open in the
-    /// image app. An
-    /// expanded drawer goes back beside it so the file shows. The file
+    /// image app. Files takes the place of the split's drawer: the ask closes
+    /// to its banner, draft kept and not marked seen (`marksAsksSeen`), its
+    /// session's browser to the chip. An expanded drawer that stays goes back
+    /// beside the workspace. The file
     /// opens by its resolved path, so `./a.go` and `a.go` are one tab.
     /// False — and nothing opened — for a path that is not a file of the
     /// folder or a workbench no longer listed. The folder is the root of
@@ -29,7 +31,7 @@ extension WorkbenchesViewModel {
             return true
         }
         let opened = OpenQuicklyTarget(path: place.path, line: target.line, col: target.col)
-        await openFile(at: opened, root: place.root, beside: true)
+        await openFile(at: opened, root: place.root, beside: true, marksAsksSeen: false)
         // After the open: collapsing the drawer may take the clicked view
         // (and its link task) away.
         collapseDrawer(projectID: projectID, sessionID: sessionID)
