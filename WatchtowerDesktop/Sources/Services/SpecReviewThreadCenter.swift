@@ -261,6 +261,10 @@ final class SpecReviewThreadCenter {
             undelivered[pending.id] = nil
             delivered.insert(pending.id)
             tell(pending.thread, Self.typedNotice)
+        case .returnHeld:
+            // The session host sends it; the terminal's bar says if it does not.
+            undelivered[pending.id] = nil
+            delivered.insert(pending.id)
         case .copied:
             undelivered[pending.id] = nil
             delivered.insert(pending.id)

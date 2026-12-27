@@ -358,11 +358,36 @@ package struct DeliveredMessage: Codable, Equatable, Sendable {
     package let id: String
     package let outcome: String
     package let reason: String?
+    /// With `typed`: the host keeps the line's Return and presses it itself
+    /// once the open tool call ends. false from a host before it.
+    package let returnHeld: Bool
 
-    package init(id: String, outcome: String, reason: String? = nil) {
+    package init(id: String, outcome: String, reason: String? = nil, returnHeld: Bool = false) {
         self.id = id
         self.outcome = outcome
         self.reason = reason
+        self.returnHeld = returnHeld
+    }
+
+    package init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        outcome = try container.decode(String.self, forKey: .outcome)
+        reason = try container.decodeIfPresent(String.self, forKey: .reason)
+        returnHeld = try container.decodeIfPresent(Bool.self, forKey: .returnHeld) ?? false
+    }
+
+    package func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(outcome, forKey: .outcome)
+        try container.encodeIfPresent(reason, forKey: .reason)
+        if returnHeld { try container.encode(true, forKey: .returnHeld) } // omitempty, as Go's
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, outcome, reason
+        case returnHeld = "return_held"
     }
 }
 
@@ -372,6 +397,9 @@ package enum DeliverOutcome: Equatable, Sendable {
     case submitted
     /// Pasted and left in the prompt without its Return.
     case typed
+    /// As `typed`, but the host keeps the Return for an open tool call: it
+    /// presses it, or gives it up, and says which in one more delivery event.
+    case returnHeld
     /// Nothing written, for the host's reason (`prompt_has_text`).
     case held(String)
     /// No running session of that row, run and launch.
@@ -393,7 +421,7 @@ package enum DeliverOutcome: Equatable, Sendable {
     package init(_ message: DeliveredMessage) {
         switch message.outcome {
         case "submitted": self = .submitted
-        case "typed": self = .typed
+        case "typed": self = message.returnHeld ? .returnHeld : .typed
         case "held": self = .held(message.reason ?? "")
         case "no_paste_mode": self = .noPasteMode
         case "unknown": self = .unknown
@@ -425,6 +453,10 @@ package struct SessionHostDeliveryEvent: Codable, Equatable, Sendable {
     /// With `leftTyped`: whether the line left typed ends in `\`. nil from a
     /// host before it: unknown, read as possible.
     package let endsInBackslash: Bool? // swiftlint:disable:this discouraged_optional_boolean
+    /// With `leftTyped`: the host holds the line's Return for an open tool
+    /// call. One more event names the line: `submitted`, or `leftTyped`
+    /// without this, the Return given up; none when the run ends first.
+    package let returnHeld: Bool
 
     package init(
         row: Int64,
@@ -432,8 +464,10 @@ package struct SessionHostDeliveryEvent: Codable, Equatable, Sendable {
         kind: Kind,
         besideText: Bool = false,
         id: String? = nil,
-        endsInBackslash: Bool? = nil // swiftlint:disable:this discouraged_optional_boolean
+        endsInBackslash: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
+        returnHeld: Bool = false
     ) {
+        self.returnHeld = returnHeld
         self.row = row
         self.run = run
         self.kind = kind
@@ -450,10 +484,12 @@ package struct SessionHostDeliveryEvent: Codable, Equatable, Sendable {
         besideText = try container.decodeIfPresent(Bool.self, forKey: .besideText) ?? false
         id = try container.decodeIfPresent(String.self, forKey: .id)
         endsInBackslash = try container.decodeIfPresent(Bool.self, forKey: .endsInBackslash)
+        returnHeld = try container.decodeIfPresent(Bool.self, forKey: .returnHeld) ?? false
     }
 
     enum CodingKeys: String, CodingKey {
         case row, run, kind, id
+        case returnHeld = "return_held"
         case besideText = "beside_text"
         case endsInBackslash = "ends_in_backslash"
     }

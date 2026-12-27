@@ -151,6 +151,7 @@ struct ReviewToolbar: View {
 
     static func deliveryText(_ delivery: SessionLineDelivery.Delivery?) -> String? {
         switch delivery {
+        case .returnHeld: "Line pasted — \(WorkchatOutgoing.goesByItself)"
         case .typed: "Line pasted — press Return in the terminal"
         case .copied: "Copied — paste it into the terminal"
         case .held: "Will be sent when the agent's turn ends"

@@ -291,10 +291,13 @@ struct SessionLineHint: View {
     var body: some View {
         let shared = center.sharedPrompts.contains(session.id)
         let copied = center.clipboardHints.contains(session.id)
+        let returnHeld = center.heldReturns[session.id] != nil
         if center.states[session.id] != .running {
             EmptyView()
         } else if let hint = center.answerHints[session.id] {
-            AnswerReturnHint(hint: hint, shared: shared, eventsLost: eventsLost, agent: session.kind.agent, heldBy: heldBy) {
+            AnswerReturnHint(
+                hint: hint, returnHeld: returnHeld, shared: shared, eventsLost: eventsLost, agent: session.kind.agent, heldBy: heldBy
+            ) {
                 // A held answer's Dismiss cancels its typing: the brief lists it.
                 if hint.isHeld, let asks {
                     asks.cancelHeldAnswers(sessionID: session.id)
@@ -305,7 +308,8 @@ struct SessionLineHint: View {
             Divider()
         } else if copied || center.pasteHints.contains(session.id) {
             HStack {
-                Label(pasteNote(copied: copied, shared: shared), systemImage: copied ? "doc.on.clipboard" : "checkmark")
+                Label(pasteNote(copied: copied, returnHeld: returnHeld, shared: shared),
+                      systemImage: copied ? "doc.on.clipboard" : returnHeld ? "hourglass" : "checkmark")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Dismiss") { center.dismissClipboardHint(sessionID: session.id) }
@@ -316,8 +320,9 @@ struct SessionLineHint: View {
         }
     }
 
-    private func pasteNote(copied: Bool, shared: Bool) -> String {
+    private func pasteNote(copied: Bool, returnHeld: Bool, shared: Bool) -> String {
         let agent = session.kind.agent
+        if !copied, returnHeld { return OwnerAsksViewModel.returnHeldNote(into: agent) }
         let note = if copied {
             OwnerAsksViewModel.copiedNote
         } else {
@@ -338,6 +343,8 @@ struct SessionLineHint: View {
 /// one says when other text not sent shares its prompt (`shared`, board #380).
 private struct AnswerReturnHint: View {
     let hint: TerminalCenter.AnswerHint
+    /// The session host holds the typed line's Return: nothing to press.
+    let returnHeld: Bool
     let shared: Bool
     let eventsLost: Bool
     /// The session's agent, named in the held text.
@@ -366,7 +373,7 @@ private struct AnswerReturnHint: View {
 
     private var symbol: String {
         switch hint {
-        case .typed: "return"
+        case .typed: returnHeld ? "hourglass" : "return"
         case .copied: "doc.on.clipboard"
         case .held, .stillHeld, .heldEventsLost, .queued: "hourglass"
         }
@@ -374,6 +381,7 @@ private struct AnswerReturnHint: View {
 
     private var text: String {
         switch hint {
+        case .typed where returnHeld: OwnerAsksViewModel.answerReturnHeldNote
         case .typed, .copied: heldBy.map { WatchmanArmingCopy.takeBackFirst($0, note: note) } ?? note
         case .held, .stillHeld, .heldEventsLost, .queued: note
         }

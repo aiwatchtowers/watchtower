@@ -287,7 +287,7 @@ final class SpecReviewLoopCenter {
         guard !delivered.contains(key) else { return }
         let line = OwnerAskPrompt.specReviewLine(askID: round.askID, round: round.round, items: round.items)
         switch await delivery.deliverSpecReviewLine(line, askID: round.askID, sessionID: round.sessionID) {
-        case .submitted, .typed, .copied:
+        case .submitted, .typed, .returnHeld, .copied:
             delivered.insert(key)
         case .unknown:
             // It may have reached the author: never sent again (P25), after

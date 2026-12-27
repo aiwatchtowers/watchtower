@@ -99,6 +99,9 @@ package struct SessionAgentStateRow: Decodable, FetchableRecord, Equatable, Send
     /// that reports no permission prompt; nil = none, or a database without
     /// the column. Read through `SessionAgentStatus.toolCallOpen`.
     package var agentOpenTools: String?
+    /// `KeptToolChanges.unrecordedAt`: from then on `agentOpenTools` misses a
+    /// call. Set by the reader of the rows, not a column.
+    package var toolsUnrecordedAt: Date?
     /// `terminal_sessions.start_notice` (migration 00184), which every launch keeps current (`HookNotice`); nil = none,
     /// or a database without the column.
     package var startNotice: String?
@@ -423,6 +426,14 @@ package struct SessionAgentStatus: Equatable, Sendable {
         }
     }
 
+    /// `toolCallOpen` of `row`, or a tool change of this run that did not
+    /// reach the database: its calls are not known then (Go
+    /// `sessionstate.Read`).
+    private static func toolCallOpen(_ row: SessionAgentStateRow, startedAt: Date?) -> Bool {
+        if let unrecorded = row.toolsUnrecordedAt, startedAt.map({ unrecorded >= $0 }) ?? true { return true }
+        return toolCallOpen(row.agentOpenTools, startedAt: startedAt)
+    }
+
     /// The agent's turn is over and it sits at its prompt: a trusted
     /// `waiting` of the current run (stopped, failed, background agents
     /// running, or finished/waiting on an ask/ready to check over a turn
@@ -517,7 +528,7 @@ package struct SessionAgentStatus: Equatable, Sendable {
                 finishedAt: row.finishedAt,
                 messageInPrompt: row.promptMessages > 0,
                 terminalDialog: live && row.terminalDialog,
-                toolCallOpen: live && toolCallOpen(row.agentOpenTools, startedAt: startedAt[row.id]),
+                toolCallOpen: live && toolCallOpen(row, startedAt: startedAt[row.id]),
                 shownRequestID: live ? row.shownRequestID : nil,
                 hooksMissing: HookNotice.saysHooksMissing(row.startNotice ?? "", agent: row.agent?.displayName ?? "")
             )

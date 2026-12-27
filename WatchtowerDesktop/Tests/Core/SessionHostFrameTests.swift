@@ -95,6 +95,13 @@ final class SessionHostFrameTests: XCTestCase {
         let named = #"{"row":1,"run":"r","kind":"left_typed","id":"m-1","ends_in_backslash":false}"#
         XCTAssertEqual(try JSONDecoder().decode(SessionHostDeliveryEvent.self, from: Data(named.utf8)),
                        SessionHostDeliveryEvent(row: 1, run: "r", kind: .leftTyped, id: "m-1", endsInBackslash: false))
+        let returnHeld = #"{"row":1,"run":"r","kind":"left_typed","id":"m-1","ends_in_backslash":false,"return_held":true}"#
+        XCTAssertEqual(try JSONDecoder().decode(SessionHostDeliveryEvent.self, from: Data(returnHeld.utf8)).returnHeld, true)
+        XCTAssertFalse(try JSONDecoder().decode(SessionHostDeliveryEvent.self, from: Data(named.utf8)).returnHeld)
+        for (body, want) in [(#"{"id":"d1","outcome":"typed","reason":"tool_open","return_held":true}"#, DeliverOutcome.returnHeld),
+                             (#"{"id":"d1","outcome":"typed","reason":"tool_open"}"#, .typed)] {
+            XCTAssertEqual(DeliverOutcome(try JSONDecoder().decode(DeliveredMessage.self, from: Data(body.utf8))), want, body)
+        }
         XCTAssertEqual(try JSONDecoder().decode(SessionHostExit.self, from: Data(#"{"code":0,"requested":true}"#.utf8)),
                        SessionHostExit(code: 0, requested: true))
         XCTAssertEqual(try JSONDecoder().decode(SessionHostExit.self, from: Data(#"{"code":null}"#.utf8)),

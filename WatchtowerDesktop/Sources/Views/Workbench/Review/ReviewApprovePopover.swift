@@ -73,6 +73,7 @@ enum ReviewApprovePresentation {
     static func delivery(_ delivery: SessionLineDelivery.Delivery?) -> (text: String, reached: Bool) {
         switch delivery {
         case .submitted: ("the agent got the line", true)
+        case .returnHeld: ("line pasted — \(WorkchatOutgoing.goesByItself)", true)
         case .typed: ("line pasted — press Return in the terminal", true)
         case .copied: ("copied — paste it into the terminal", false)
         case .queued: ("the agent gets the line next", false)

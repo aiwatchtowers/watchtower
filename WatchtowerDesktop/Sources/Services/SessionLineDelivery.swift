@@ -31,6 +31,11 @@ final class SessionLineDelivery {
         /// read failed, or a permission prompt
         /// appeared during the pause: the owner presses it.
         case typed
+        /// Pasted; the session host presses Return itself once the agent's
+        /// open tool call ends. How it ended comes as one more
+        /// `HeldEvent.tried`: `.submitted`, or `.typed` when the host left
+        /// the Return to the owner.
+        case returnHeld
         /// Bracketed paste was off: on the clipboard, nothing typed.
         case copied
         /// The session waits on a permission prompt, or its state could not
@@ -171,6 +176,10 @@ final class SessionLineDelivery {
     /// The lines whose last try was cut off mid-way (`.typed` from the host's
     /// `.mayBeTyped`): the line may or may not be in the prompt.
     private var cutOff: Set<LineKey> = []
+    /// The request ids of the lines whose last try was `.returnHeld`.
+    private var returnHeldIDs: [LineKey: String] = [:]
+    /// Who hears how each held Return ended (`followHeldReturn`), by request id.
+    private var heldReturns: [String: (sessionID: Int64, onEvent: (HeldEvent) -> Void)] = [:]
     /// The spec review lines' own order per session: a round's findings
     /// line and a thread's question go one at a time, in filing order.
     private(set) lazy var specReviewLines = SpecReviewLineOrder { [weak self] line, key, sessionID in
@@ -181,6 +190,20 @@ final class SessionLineDelivery {
     init(terminalCenter: TerminalCenter?) {
         self.terminalCenter = terminalCenter
         terminalCenter?.onDraftChanged = { [weak self] in self?.draftChanged($0) }
+        terminalCenter?.onHeldReturnEnded = { [weak self] in self?.heldReturnEnded($0, sent: $1) }
+    }
+
+    /// The line `key` just came to `delivery`: a Return the host holds is
+    /// told to `onEvent` once it ends.
+    private func followHeldReturn(_ delivery: Delivery, key: LineKey, sessionID: Int64, onEvent: @escaping (HeldEvent) -> Void) {
+        guard delivery == .returnHeld, let id = returnHeldIDs.removeValue(forKey: key) else { return }
+        heldReturns[id] = (sessionID, onEvent)
+    }
+
+    private func heldReturnEnded(_ id: String, sent: Bool) {
+        guard let line = heldReturns.removeValue(forKey: id) else { return }
+        if sent { lastSubmit[line.sessionID] = now() }
+        line.onEvent(.tried(sent ? .submitted : .typed))
     }
 
     /// The owner's draft in a session changed (`TerminalCenter.onDraftChanged`):
@@ -195,7 +218,8 @@ final class SessionLineDelivery {
 
     /// Sends `line` to the session now, or holds it (`.held`/`.queued`):
     /// a held line goes later, and `onHeldEvent` hears each try. It is
-    /// called only for a held line, never for the result returned here.
+    /// called only for a held line, or one whose Return is held
+    /// (`.returnHeld`), never for the result returned here.
     /// `gate`, when given, is asked before every paste of the line (its
     /// first and each held retry). `freshCheck`, when given, is awaited once
     /// the synchronous checks let the line go — then the state is read again
@@ -225,6 +249,7 @@ final class SessionLineDelivery {
                                    copying: copyingWithoutPaste, returnCheck: returnCheck,
                                    behindAnother: delivery == .queued, onEvent: onHeldEvent))
         }
+        followHeldReturn(delivery, key: key, sessionID: sessionID, onEvent: onHeldEvent)
         return delivery
     }
 
@@ -337,6 +362,7 @@ final class SessionLineDelivery {
             held.behindAnother = delivery == .queued
             queueHeldLine(held)
         }
+        followHeldReturn(delivery, key: key, sessionID: sessionID, onEvent: held.onEvent)
         return delivery
     }
 
@@ -384,6 +410,7 @@ final class SessionLineDelivery {
             queueHeldLine(again)
         }
         held.onEvent(.tried(delivery))
+        followHeldReturn(delivery, key: held.key, sessionID: held.sessionID, onEvent: held.onEvent)
     }
 
     /// The line goes to a running session: queued while another line is
@@ -500,6 +527,9 @@ final class SessionLineDelivery {
         // checks the prompt and presses Return — never "no session", which
         // would also send the answer to the brief.
         case .pasted: return .typed
+        case let .returnHeld(id):
+            returnHeldIDs[key] = id
+            return .returnHeld
         case .mayBeTyped:
             cutOff.insert(key)
             return .typed

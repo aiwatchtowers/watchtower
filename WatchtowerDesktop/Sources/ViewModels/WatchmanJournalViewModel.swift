@@ -1026,7 +1026,7 @@ final class WatchmanJournalViewModel {
             return await courierFailed(item.id, WatchmanJournalCopy.cutOff(item.sessionID))
         }
         switch delivery {
-        case .submitted, .typed:
+        case .submitted, .typed, .returnHeld:
             if let sent = Self.sentText(delivery, sessionID: item.sessionID) { sends[item.id] = .done(sent) }
             await markSent(item.id)
         case .held, .queued:
@@ -1234,7 +1234,7 @@ final class WatchmanJournalViewModel {
     /// owner's Return), so it is stamped sent. On the clipboard only, held or
     /// queued it is not: a relaunch shows Not sent with Retry (the owner's).
     private static func reachedSession(_ delivery: SessionLineDelivery.Delivery) -> Bool {
-        delivery == .submitted || delivery == .typed
+        delivery == .submitted || delivery == .typed || delivery == .returnHeld
     }
 
     /// Where a delivered line went; nil = no session took it.
@@ -1242,6 +1242,7 @@ final class WatchmanJournalViewModel {
         switch delivery {
         case .submitted: WatchmanJournalCopy.sentToSession(sessionID)
         case .typed: WatchmanJournalCopy.typedIntoSession(sessionID)
+        case .returnHeld: WatchmanJournalCopy.returnHeldInSession(sessionID)
         case .copied: WatchmanJournalCopy.copiedForSession(sessionID)
         case .held, .queued: WatchmanJournalCopy.heldForSession(sessionID)
         case .noSession, .unknown: nil

@@ -352,6 +352,10 @@ package enum WatchmanJournalCopy {
         "Typed into session \(sessionID) — press Return there to send it"
     }
 
+    package static func returnHeldInSession(_ sessionID: Int64) -> String {
+        "Typed into session \(sessionID) — \(WorkchatOutgoing.goesByItself)"
+    }
+
     package static func copiedForSession(_ sessionID: Int64) -> String {
         "On the clipboard — paste it into session \(sessionID)"
     }

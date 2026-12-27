@@ -200,7 +200,7 @@ struct WorkchatOutgoingBubble: View {
                     Button(WorkchatOutgoing.cancel, action: onCancel).buttonStyle(.link)
                 case .typed, .copied:
                     Button("Show in Terminal", action: onShowTerminal).buttonStyle(.link)
-                case .sending, .sent, .notSent:
+                case .sending, .sent, .returnHeld, .notSent:
                     EmptyView()
                 }
             }

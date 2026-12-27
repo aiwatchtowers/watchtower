@@ -11,6 +11,9 @@ package struct WorkchatOutgoing: Identifiable, Equatable, Sendable {
         case queued
         /// Pasted without Return: the owner presses it in the terminal.
         case typed
+        /// Pasted; the session host presses Return once the agent's open
+        /// tool call ends.
+        case returnHeld
         /// On the clipboard: the terminal took no pasted text.
         case copied
         /// Submitted: waits for its echo in the feed.
@@ -102,6 +105,7 @@ package struct WorkchatOutgoing: Identifiable, Equatable, Sendable {
         case .sending: "Sending…"
         case .queued: holdsUntilIdle ? "Queued · sends when the agent stops ·" : "Queued · sends in a moment ·"
         case .typed: "Typed into the terminal, not sent: press Return there ·"
+        case .returnHeld: "Typed into the terminal, \(goesByItself)"
         case .copied: "Copied to the clipboard: the terminal does not accept pasted text ·"
         case .notSent: "Not sent: the session ended"
         case .sent: sentWhileBusy && working ? "Queued · the agent reads it at its next step" : nil
@@ -113,6 +117,10 @@ package struct WorkchatOutgoing: Identifiable, Equatable, Sendable {
     /// can see. The asks drawer and the terminal's bar say it too.
     package static let lookFirst =
         "Watchtower lost this agent's events, so a permission prompt may be open: look at the terminal before you press Return"
+
+    /// A line whose Return the session host holds for an open tool call: the
+    /// asks drawer, the terminal's bar and the review say it too.
+    package static let goesByItself = "it goes by itself when the tool ends"
 
     /// A held line's actions (spec §6.3): Send together for one held for the
     /// prompt's text, Cancel for any queued line.

@@ -963,6 +963,26 @@ final class SessionAgentStateCenterTests: XCTestCase {
         return (center, row, control)
     }
 
+    /// PROJ-12: a tool change its hook could not write (Go
+    /// `db.KeepToolChange`) leaves the calls unknown until it is applied.
+    func testProj12_KeptToolChangeReadsAsAnOpenCall() async throws {
+        let clock = ManualClock(started.addingTimeInterval(20))
+        let (center, row, _) = try await dialogFixture(clock)
+        await center.poll()
+        XCTAssertFalse(try XCTUnwrap(center.statuses[row.id]).toolCallOpen)
+
+        let tools = URL(fileURLWithPath: pool.path).deletingLastPathComponent().appendingPathComponent("sessions/\(row.id)/tools")
+        try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
+        let kept = tools.appendingPathComponent("\(Int64(started.timeIntervalSince1970 * 1000) + 10_000)-a1.json")
+        try Data("{}".utf8).write(to: kept)
+        await center.poll()
+        XCTAssertTrue(try XCTUnwrap(center.statuses[row.id]).toolCallOpen)
+
+        try FileManager.default.removeItem(at: kept)
+        await center.poll()
+        XCTAssertFalse(try XCTUnwrap(center.statuses[row.id]).toolCallOpen)
+    }
+
     /// The state is Needs approval already when a dialog opens, and nothing
     /// in the row changes any more: the poll's clock alone brings its card.
     func testADialogOverAnApprovalIsReadOncePastTheDelay() async throws {

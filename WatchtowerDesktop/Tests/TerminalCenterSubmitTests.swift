@@ -279,7 +279,9 @@ final class TerminalCenterSubmitTests: XCTestCase {
 
         let delivery = await vm.asks.answer(ask)
 
-        XCTAssertEqual(delivery, .typed)
+        XCTAssertEqual(delivery, .returnHeld)
+        XCTAssertEqual(vm.asks.noticeText(.delivered(.returnHeld), ask: ask), OwnerAsksViewModel.answerReturnHeldNote)
+        XCTAssertNotNil(center.heldReturns[s.id], "the bar asks for no Return")
         XCTAssertEqual(host.lines.map(\.submitIf), [true], "the Return is asked for: the host holds it")
         XCTAssertEqual(host.replies.map(\.toolOpen), [true])
         XCTAssertEqual(host.replies.map(\.canSubmit), [false])
@@ -292,8 +294,112 @@ final class TerminalCenterSubmitTests: XCTestCase {
 
         XCTAssertEqual(typed.last, AgentInputProfile.codex.submit)
         XCTAssertNil(center.answerHints[s.id], "nothing is left to press")
+        XCTAssertNil(center.heldReturns[s.id])
+        XCTAssertEqual(vm.asks.answerNotices[askID], .delivered(.submitted), "the notice follows")
         XCTAssertFalse(center.pasteHints.contains(s.id))
         XCTAssertFalse(center.promptHoldsText(s.id), "the prompt is empty again")
+    }
+
+    /// PROJ-12: while the host holds the Return no bar asks for it, as the
+    /// owner's Return could answer the call's prompt. The host gives it up
+    /// (the owner typed): the bar and the ask's notice ask for it now.
+    func testProj12_HeldReturnAsksForNothingUntilGivenUp() async throws {
+        let (p, s, askID) = try await runningCodexSession()
+        let vm = makeVM()
+        center.toolCallOpen = { _ in true }
+        let ask = try await pickedAsk(vm, project: p, id: askID)
+        _ = await vm.asks.answer(ask)
+
+        center.ownerInput(s.id, Array("x".utf8))
+        XCTAssertEqual(center.answerHints[s.id], .typed, "the bar waits for the host's word")
+        XCTAssertNotNil(center.heldReturns[s.id])
+        processes[0].host.giveUpHeldReturn(besideText: true)
+
+        XCTAssertNil(center.heldReturns[s.id])
+        XCTAssertEqual(center.answerHints[s.id], .typed)
+        XCTAssertTrue(center.sharedPrompts.contains(s.id))
+        XCTAssertEqual(vm.asks.answerNotices[askID], .delivered(.typed))
+        XCTAssertTrue(center.promptHoldsText(s.id))
+        center.ownerInput(s.id, Array("y".utf8))
+        XCTAssertNil(center.answerHints[s.id], "the owner has the prompt")
+    }
+
+    /// The owner closed the bar that said the line goes by itself; a Return
+    /// given up needs him after all.
+    func testAGivenUpReturnShowsAgainAfterDismiss() async throws {
+        let (_, s, _) = try await runningCodexSession()
+        center.toolCallOpen = { _ in true }
+        _ = await center.deliver("Go on", sessionID: s.id) { true }
+        center.dismissClipboardHint(sessionID: s.id)
+        XCTAssertFalse(center.pasteHints.contains(s.id))
+
+        processes[0].host.giveUpHeldReturn()
+
+        XCTAssertTrue(center.pasteHints.contains(s.id))
+        XCTAssertNil(center.heldReturns[s.id])
+    }
+
+    /// Given up before the reply came (another connection): a line left typed.
+    func testAReturnGivenUpBeforeItsReplyIsPasted() async throws {
+        let (_, s, _) = try await runningCodexSession()
+        center.toolCallOpen = { _ in true }
+        let host = processes[0].host
+        host.beforeTypedReply = { host.giveUpHeldReturn() }
+
+        let delivery = await center.deliver("Go on", sessionID: s.id) { true }
+
+        XCTAssertEqual(delivery, .pasted)
+        XCTAssertNil(center.heldReturns[s.id])
+        XCTAssertTrue(center.pasteHints.contains(s.id))
+        XCTAssertTrue(center.promptHoldsText(s.id))
+    }
+
+    /// The reply first, its `left_typed` event after: held once, and its end
+    /// still ends it.
+    func testAHeldReturnWhoseReplyCameFirst() async throws {
+        let (_, s, _) = try await runningCodexSession()
+        center.toolCallOpen = { _ in true }
+        let host = processes[0].host
+        host.defersLeftTyped = true
+        guard case .returnHeld = await center.deliver("Go on", sessionID: s.id, submitIf: { true }) else {
+            return XCTFail("the Return is held")
+        }
+        host.sendDeferredEvents()
+        XCTAssertNotNil(center.heldReturns[s.id])
+
+        host.releaseHeldReturn()
+
+        XCTAssertNil(center.heldReturns[s.id])
+        XCTAssertFalse(center.pasteHints.contains(s.id))
+    }
+
+    /// The run ends with the Return held: no event comes, nothing goes by itself.
+    func testAHeldReturnEndsWithItsRun() async throws {
+        let (p, s, askID) = try await runningCodexSession()
+        let vm = makeVM()
+        center.toolCallOpen = { _ in true }
+        let ask = try await pickedAsk(vm, project: p, id: askID)
+        _ = await vm.asks.answer(ask)
+
+        processes[0].onExit?(0)
+
+        XCTAssertNil(center.heldReturns[s.id])
+        XCTAssertNil(center.answerHints[s.id])
+        XCTAssertEqual(vm.asks.answerNotices[askID], .delivered(.typed))
+    }
+
+    /// A host before `return_held` holds the Return without a word: its line
+    /// reads as any line left typed, as before.
+    func testAnOlderHostsHeldReturnAsksForReturn() async throws {
+        let (_, s, _) = try await runningCodexSession()
+        center.toolCallOpen = { _ in true }
+        processes[0].host.tellsHeldReturn = false
+
+        let delivery = await center.deliver("Go on", sessionID: s.id) { true }
+
+        XCTAssertEqual(delivery, .pasted)
+        XCTAssertNil(center.heldReturns[s.id])
+        XCTAssertTrue(center.pasteHints.contains(s.id))
     }
 
     /// The caller's own condition gone (another turn began) with a call open:

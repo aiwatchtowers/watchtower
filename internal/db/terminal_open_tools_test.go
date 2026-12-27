@@ -2,6 +2,8 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"strconv"
 	"sync"
@@ -164,4 +166,22 @@ func TestMigrationOpenTools_UpDown(t *testing.T) {
 	require.NoError(t, raw.QueryRow(`SELECT title FROM terminal_sessions`).Scan(&title))
 	assert.Equal(t, "one", title)
 	applyNextMigration(t, raw)
+}
+
+// Go and Swift read the column alike (Swift `OpenToolsFixtureTests`).
+func TestOpenTools_SharedCases(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "open_tools_cases.json"))
+	require.NoError(t, err)
+	var fixture struct {
+		Since string
+		Cases []struct {
+			Name, Stored string
+			Open         bool
+		}
+	}
+	require.NoError(t, json.Unmarshal(raw, &fixture))
+	require.NotEmpty(t, fixture.Cases)
+	for _, c := range fixture.Cases {
+		assert.Equal(t, c.Open, ToolCallOpen(c.Stored, fixture.Since), c.Name)
+	}
 }

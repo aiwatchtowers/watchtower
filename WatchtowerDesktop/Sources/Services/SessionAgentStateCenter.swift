@@ -129,7 +129,11 @@ final class SessionAgentStateCenter {
         self.clock = clock
         self.read = read ?? { ids in
             let now = clock()
-            return try await dbPool.read { try TerminalSessionQueries.fetchAgentStates($0, liveIDs: ids, now: now) }
+            // Before the rows: a kept change's file goes only after its commit.
+            let unrecorded = await KeptToolChanges.unrecorded(databasePath: dbPool.path, sessionIDs: ids)
+            var rows = try await dbPool.read { try TerminalSessionQueries.fetchAgentStates($0, liveIDs: ids, now: now) }
+            for index in rows.indices { rows[index].toolsUnrecordedAt = unrecorded[rows[index].id] }
+            return rows
         }
         prober = probeRunner.map { SessionBackgroundProber(runner: $0) }
         prober?.onSettled = { [weak self] in self?.refresh() }

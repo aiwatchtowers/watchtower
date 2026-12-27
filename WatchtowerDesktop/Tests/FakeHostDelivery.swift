@@ -71,6 +71,8 @@ final class FakeHostDelivery {
     private var ownerReturnedInPause = false
     /// The line whose Return waits for the open tool calls to end (Go `holdReturn`).
     private(set) var heldReturn: SessionDeliverLine?
+    /// The host says that it holds a Return (`return_held`); false: one before that.
+    var tellsHeldReturn = true
 
     /// A new process run: an empty prompt.
     func newRun() {
@@ -176,6 +178,16 @@ final class FakeHostDelivery {
         event(SessionHostDeliveryEvent(row: 0, run: "", kind: .submitted, id: line.id))
     }
 
+    /// The host gives the held Return up (Go `heldVerdict`: the owner typed,
+    /// a dialog is up): the line stays typed, told by its id once more.
+    func giveUpHeldReturn(besideText: Bool = false) {
+        guard let line = heldReturn else { return }
+        heldReturn = nil
+        event(SessionHostDeliveryEvent(
+            row: 0, run: "", kind: .leftTyped, besideText: besideText, id: line.id, endsInBackslash: false
+        ))
+    }
+
     /// A fake process's `onOwnerInput`: the center's callback, with the
     /// owner's keys reaching this host first, as they reach the real one.
     /// nil while the center set none (a closed process reports no input).
@@ -206,12 +218,14 @@ final class FakeHostDelivery {
     private func leaveTyped(_ line: SessionDeliverLine, besideText: Bool, endsInBackslash: Bool = false) -> DeliverOutcome {
         leftTyped = true
         draft.markInexact()
+        let held = tellsHeldReturn && heldReturn?.id == line.id
         let typedEvent = SessionHostDeliveryEvent(
-            row: 0, run: "", kind: .leftTyped, besideText: besideText, id: line.id, endsInBackslash: endsInBackslash
+            row: 0, run: "", kind: .leftTyped, besideText: besideText, id: line.id, endsInBackslash: endsInBackslash,
+            returnHeld: held
         )
         if defersLeftTyped { deferredEvents.append(typedEvent) } else { event(typedEvent) }
         beforeTypedReply?()
-        return .typed
+        return held ? .returnHeld : .typed
     }
 
     private func send(_ kind: SessionHostDeliveryEvent.Kind) {

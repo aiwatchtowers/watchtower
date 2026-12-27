@@ -609,7 +609,7 @@ final class WorkchatModel {
             let since = (entry.at ?? delivered).timeIntervalSince(delivered)
             // A line sent mid-turn is echoed when the agent reads it.
             return since >= -echoLead && (line.sentWhileBusy || since <= WorkchatOutgoing.echoWindow)
-        case .typed, .copied: return true
+        case .typed, .returnHeld, .copied: return true
         case .sending, .queued, .notSent: return false
         }
     }
@@ -633,6 +633,7 @@ final class WorkchatModel {
         case .submitted: .sent
         case .held, .queued: .queued
         case .typed: .typed
+        case .returnHeld: .returnHeld
         case .copied: .copied
         case .noSession: .notSent
         // A Workchat line always pastes (`LineKey.goesNative`); were one ever unconfirmed, it may have
@@ -640,7 +641,7 @@ final class WorkchatModel {
         case .unknown: .sent
         }
         outgoing[index].state = state
-        if state == .sent || state == .typed, let attempt = togetherAttempts[id] {
+        if state == .sent || state == .typed || state == .returnHeld, let attempt = togetherAttempts[id] {
             outgoing[index].sentTogetherAt = attempt
         }
         if state != .queued, state != .sending { togetherAttempts[id] = nil }
@@ -649,7 +650,7 @@ final class WorkchatModel {
         gateHolds[id] = nil
         if state == .sent, !holdsUntilIdle { outgoing[index].sentWhileBusy = control.isWorking(sessionID) }
         switch state {
-        case .sent, .typed, .copied:
+        case .sent, .typed, .returnHeld, .copied:
             sentAttachments[id] = nil
             sentPastes[id] = nil
             outgoing[index].deliveredAt = now()

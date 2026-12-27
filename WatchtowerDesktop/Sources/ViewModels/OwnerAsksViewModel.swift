@@ -64,6 +64,7 @@ final class OwnerAsksViewModel {
             switch self {
             case .delivered(.submitted): OwnerAsksViewModel.answerSentNote(to: agent)
             case .delivered(.typed): OwnerAsksViewModel.answerTypedNote
+            case .delivered(.returnHeld): OwnerAsksViewModel.answerReturnHeldNote
             case .delivered(.copied): OwnerAsksViewModel.answerCopiedNote
             case .delivered(.held): OwnerAsksViewModel.answerHeldNote(for: agent)
             case .delivered(.queued): OwnerAsksViewModel.answerQueuedNote
@@ -105,6 +106,12 @@ final class OwnerAsksViewModel {
         let place = besideText ? " next to text not sent yet" : ""
         return "Pasted into \(agentNoteName(agent))\(place), not sent. \(WorkchatOutgoing.lookFirst)"
     }
+    /// The same bar while the session host holds the Return for an open tool
+    /// call (`TerminalCenter.heldReturns`): nothing to press, as a Return may
+    /// answer the prompt that call waits at.
+    nonisolated static func returnHeldNote(into agent: AgentKind?) -> String {
+        "Pasted into \(agentNoteName(agent)) — \(WorkchatOutgoing.goesByItself)"
+    }
     nonisolated static let copiedNote = "Prompt copied — press ⌘V in the terminal"
     nonisolated static func answerSentNote(to agent: AgentKind?) -> String {
         "Answer sent to \(agentNoteName(agent))"
@@ -127,6 +134,7 @@ final class OwnerAsksViewModel {
     /// it is not sent again; the answer is in the session's next brief.
     nonisolated static let answerUnknownNote = "May not have reached the session. The answer is saved."
     nonisolated static let answerTypedNote = "Answer typed into the terminal — press Return to send"
+    nonisolated static let answerReturnHeldNote = "Answer typed into the terminal — \(WorkchatOutgoing.goesByItself)"
     /// `answerTypedNote` when the prompt holds other text not sent too, such
     /// as a hand-off that crossed the answer (`TerminalCenter.sharedPrompts`).
     nonisolated static let answerTypedBesideTextNote =
@@ -1642,7 +1650,8 @@ final class OwnerAsksViewModel {
     /// one has no running session to show it over.
     private func showHint(_ delivery: Delivery, askID: Int64, sessionID: Int64) {
         let hint: TerminalCenter.AnswerHint? = switch delivery {
-        case .typed: .typed
+        // The bar's words follow `TerminalCenter.heldReturns`.
+        case .typed, .returnHeld: .typed
         case .copied: .copied
         case .held: isHeldForLostEvents(delivery, askID: askID) ? .heldEventsLost : .held
         case .queued: .queued

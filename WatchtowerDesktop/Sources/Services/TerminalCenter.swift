@@ -231,6 +231,12 @@ final class TerminalCenter {
     @ObservationIgnored var ownLines: [String: OwnLine] = [:]
     /// The last line each session's host named as left typed (`HeldLine`).
     @ObservationIgnored var heldLines: [Int64: HeldLine] = [:]
+    /// The line whose Return each session's host holds for an open tool call
+    /// (`holdReturn`): the bars of a line left typed say it goes by itself.
+    var heldReturns: [Int64: String] = [:]
+    /// The held Return of line `id` ended: pressed by the host (`sent`), or
+    /// left to the owner.
+    @ObservationIgnored var onHeldReturnEnded: ((_ id: String, _ sent: Bool) -> Void)?
     /// Sessions whose prompt holds a line the host left without its Return
     /// next to other text not submitted (its `left_typed` event with
     /// `beside_text`, board #380). The pane's "press Return" bar says the
@@ -1120,6 +1126,7 @@ final class TerminalCenter {
             states[id] = .exited(code)
             hostLinks[id] = nil
             answerHints[id] = nil
+            endHeldReturn(id, sent: false)
             onSessionExit?(id, code, closedByApp)
             onRowExit?(id)
         }
@@ -1160,6 +1167,7 @@ final class TerminalCenter {
         // waits for a Return there (board #389), and its host has no hint.
         clearPromptDraft(id)
         pasteHints.remove(id)
+        endHeldReturn(id, sent: false)
         sentPromptHints[id] = nil
         states[id] = .running
     }
@@ -1497,6 +1505,7 @@ final class TerminalCenter {
         clearPromptDraft(sessionID)
         ownerKeys[sessionID] = nil
         heldLines[sessionID] = nil
+        endHeldReturn(sessionID, sent: false)
         sentPromptHints[sessionID] = nil
         clipboardHints.remove(sessionID)
         pasteHints.remove(sessionID)
