@@ -1,4 +1,6 @@
+@testable import ChatUI
 import ChatWire
+import WatchtowerChatText
 import WatchtowerKit
 import WatchtowerSync
 import XCTest
@@ -14,6 +16,174 @@ final class DemoChatHubTests: XCTestCase {
 
     private func list(_ record: CloudRecord) throws -> ChatList {
         try ChatList.decode(payload: record.payload)
+    }
+
+    /// The routing model of a conversation screen over the demo's list and one of its feeds.
+    private func routing(_ hub: DemoChatHub, _ id: Int64) throws -> ChatRoutingModel {
+        let center = ChatFixture.center(RecordingChatSender(), sleeper: TickSleeper())
+        center.apply(ChatsSnapshot(list: try DemoSeed.Chat.list(now: Date())))
+        let (conversation, composer) = center.conversation(ChatRoute(id: id))
+        conversation.store.apply(.snapshot(try feed(hub, id)))
+        return center.routing(composer)
+    }
+
+    private func picks(_ model: ChatRoutingModel) -> [ChatRoutingMenuItem.Pick] {
+        model.titleMenu.flatMap { $0.items.map(\.pick) }
+    }
+
+    func testDemoOffersProvidersAndModels() throws {
+        let hub = DemoChatHub(transport: InMemoryCloudTransport())
+        let model = try routing(hub, DemoSeed.Chat.Feeds.notes)
+        XCTAssertEqual(picks(model), [.automatic, .provider("claude"), .provider("codex"), .model(""), .model("opus"), .model("sonnet")])
+        XCTAssertEqual(model.phoneLines, [])
+        model.selectProvider("codex")
+        XCTAssertEqual(picks(model).suffix(3), [.model(""), .model("gpt-5.6-sol"), .model("gpt-5.6-luna")])
+        XCTAssertEqual(model.phoneLines, [], "the demo's Codex lacks nothing")
+    }
+
+    func testDemoPickReachesTheNextTurn() throws {
+        let hub = DemoChatHub(transport: InMemoryCloudTransport())
+        let id = DemoSeed.Chat.Feeds.notes
+        let model = try routing(hub, id)
+        model.selectProvider("codex")
+        let params = ChatTurnParams(conversationID: id, mode: .send, text: "Shorter, please", routing: model.request)
+        _ = try XCTUnwrap(hub.respond(kind: .chatTurn, params: try params.wireParams()))
+        let after = try feed(hub, id)
+        XCTAssertEqual(after.conversation.actualProvider, "codex")
+        XCTAssertEqual(after.conversation.routing, ChatRouting(mode: "pinned", provider: "codex"))
+        let reopened = try routing(hub, id)
+        XCTAssertEqual(reopened.provider, "codex", "the chat keeps its pick")
+        XCTAssertEqual(reopened.phoneLines, [])
+
+        let auto = ChatTurnParams(conversationID: id, mode: .send, text: "Any provider", routing: ChatRouting(mode: "auto"))
+        _ = try XCTUnwrap(hub.respond(kind: .chatTurn, params: try auto.wireParams()))
+        XCTAssertEqual(try feed(hub, id).conversation.actualProvider, "claude", "automatic goes back to the preferred one")
+    }
+
+    func testDemoChatHasEveryPiece() throws {
+        let hub = DemoChatHub(transport: InMemoryCloudTransport())
+        let id = DemoSeed.Chat.Feeds.notes
+        XCTAssertEqual(try DemoSeed.Chat.list(now: Date()).conversations.first { $0.id == id }?.title, "Release notes")
+        let chat = try feed(hub, id)
+        XCTAssertEqual(Set(chat.messages.map(\.role)), ["user", "assistant"])
+
+        let versioned = try XCTUnwrap(chat.messages.first { $0.siblings.count == 2 }, "a reply with two versions")
+        XCTAssertEqual(versioned.role, "assistant")
+        XCTAssertEqual(versioned.siblings.ids.count, 2)
+        XCTAssertTrue(versioned.siblings.ids.contains(versioned.id))
+
+        let failed = try XCTUnwrap(chat.messages.first { $0.status == "error" }, "a failed reply")
+        XCTAssertTrue(ChatMessageParts.parts(for: failed).contains { $0.kind == ChatPartKind.error })
+
+        let parts = chat.messages.flatMap { ChatMessageParts.parts(for: $0) }
+        let kinds = Set(parts.map(\.kind))
+        XCTAssertTrue(kinds.isSuperset(of: ["steps", "question", "text", "artifact"]), "kinds: \(kinds)")
+        let texts = try parts.filter { $0.kind == ChatPartKind.text }.compactMap { try $0.decodePayload(ChatTextPayload.self)?.text }
+        let tables = texts.flatMap { MarkdownDocument.parse($0) }.compactMap { block in
+            if case .table(let table) = block { table } else { nil }
+        }
+        let table = try XCTUnwrap(tables.first, "the reply parses to a table")
+        XCTAssertGreaterThanOrEqual(table.header.count, 6, "more columns than a phone fits")
+        XCTAssertEqual(table.rows.count, 3)
+        XCTAssertTrue(table.rows.flatMap { $0 }.allSatisfy { !$0.isEmpty }, "every cell has its text")
+        let links = try texts.flatMap { text in
+            try AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)).runs.compactMap(\.link)
+        }
+        XCTAssertTrue(links.contains(try XCTUnwrap(URL(string: "https://example.com/releases"))), "a link")
+        XCTAssertTrue(texts.contains { $0.contains("```") }, "a code block")
+        XCTAssertTrue(texts.contains { $0.split(separator: "\n", omittingEmptySubsequences: false).count >= 50 }, "a reply of 50 lines or more")
+
+        let last = try XCTUnwrap(chat.messages.last)
+        XCTAssertTrue(ChatMessageParts.parts(for: last).contains { $0.kind == ChatPartKind.question }, "the card waits for an answer")
+
+        let edited = try XCTUnwrap(chat.messages.flatMap(\.editedArtifacts).first, "an edited artifact")
+        XCTAssertEqual(chat.artifacts.first { $0.key == edited.key }?.version, edited.version)
+
+        let settled = chat.messages.flatMap { message in
+            ChatFeedLayout.fold(ChatMessageParts.parts(for: message), final: message.isFinal) { ChatAgentAction(payload: $0) }.settled
+        }
+        XCTAssertEqual(settled.map(\.action.status), ["failed"], "the failed action is inside Worked")
+        let denied = try XCTUnwrap(chat.messages.first { $0.parts?.isEmpty == false }, "the reply with the engine's parts")
+        XCTAssertEqual(denied.parts?.map(\.kind), ["text", "steps", "approval"], "the engine's part order")
+        XCTAssertEqual(denied.parts?.map(\.fallback.text), [
+            "The summary was not posted.", "Steps:\n- Post to #release (failed)", "Send a Slack message to #release — failed"
+        ], "the engine's fallbacks")
+        let action = try XCTUnwrap(settled.first?.action)
+        let payload = try denied.parts?.last?.decodePayload(ChatApprovalPayload.self)
+        XCTAssertEqual(payload?.title, "Send slack message", "the engine's title: the tool's name in words")
+        XCTAssertFalse(action.reason.isEmpty, "the row keeps why it was proposed")
+        XCTAssertEqual(action.reason, action.argString("reason"))
+        XCTAssertEqual(action.argString("channel"), "#release")
+        XCTAssertEqual(SlackSendProposal(action: action)?.target?.label, "#release")
+        XCTAssertFalse(AgentActionCard.slackNeedsPick(action, editsSlack: false), "a failed post asks for no workspace")
+        // The stored call went through Go's map (`tools.mergeJSON`), so its keys are in order.
+        let args = try XCTUnwrap(payload?.argsDisplay)
+        let keys = args.components(separatedBy: "\n").filter { $0.hasPrefix("  \"") }.map { $0.split(separator: "\"")[1] }
+        XCTAssertEqual(keys, ["channel", "reason", "target", "text"])
+
+        let release = try feed(hub, DemoSeed.Chat.Feeds.release)
+        XCTAssertTrue(release.actions.contains { $0.status == "pending" }, "an open approval stays")
+    }
+
+    func testDemoVersionSwitch() throws {
+        let hub = DemoChatHub(transport: InMemoryCloudTransport())
+        let id = DemoSeed.Chat.Feeds.notes
+        let before = try feed(hub, id)
+        let shown = try XCTUnwrap(before.messages.first { $0.siblings.count == 2 })
+        let other = try XCTUnwrap(shown.siblings.ids.first { $0 != shown.id })
+
+        let reply = try XCTUnwrap(hub.respond(kind: .chatBranchSelect, params: try ChatBranchSelectParams(messageID: other).wireParams()))
+        XCTAssertEqual(reply.records.map(\.recordName), [ChatFeed.recordName(conversationID: id)])
+        let after = try feed(hub, id)
+        XCTAssertEqual(after.messages.count, before.messages.count)
+        let switched = try XCTUnwrap(after.messages.first { $0.id == other })
+        XCTAssertNotEqual(switched.text, shown.text)
+        XCTAssertEqual(switched.siblings.ids, shown.siblings.ids)
+        XCTAssertNotEqual(switched.siblings.index, shown.siblings.index)
+
+        _ = try XCTUnwrap(hub.respond(kind: .chatBranchSelect, params: try ChatBranchSelectParams(messageID: shown.id).wireParams()))
+        XCTAssertEqual(try feed(hub, id).messages, before.messages, "back to the first one shown")
+
+        // As the real hub: a version that went is not_found, an id that names no message is bad params.
+        let select = { (messageID: Int64) in
+            try XCTUnwrap(hub.respond(kind: .chatBranchSelect, params: try ChatBranchSelectParams(messageID: messageID).wireParams()))
+        }
+        for (messageID, reason) in [(999_999, ActionReason.notFound), (-1, .invalidParams), (0, .invalidParams)] as [(Int64, ActionReason)] {
+            let refusal = try select(messageID)
+            XCTAssertTrue(refusal.refused, "version \(messageID)")
+            XCTAssertEqual(refusal.reason, reason, "version \(messageID)")
+        }
+        XCTAssertEqual(try feed(hub, id).messages, before.messages, "a refusal changes nothing")
+    }
+
+    /// The seeded lines are the hub's own: the first line of the newest complete answer (`chatengine.chatListRows`).
+    func testDemoListLinesComeFromTheAnswers() throws {
+        let hub = DemoChatHub(transport: InMemoryCloudTransport())
+        for entry in try DemoSeed.Chat.list(now: Date()).conversations {
+            let answer = try feed(hub, entry.id).messages.last { $0.role == "assistant" && $0.status == "complete" }
+            XCTAssertEqual(entry.lastLine, answer.map { DemoChatHub.lastLine($0.text) } ?? "", entry.title)
+        }
+    }
+
+    /// The list's line is the hub's own: the last answer's first line of text, cut at 120 characters.
+    func testDemoTurnAndStopSetTheHubsLastLine() throws {
+        let hub = DemoChatHub(transport: InMemoryCloudTransport())
+        let line = { (reply: DemoChatHub.Reply, id: Int64) in
+            let record = try XCTUnwrap(reply.records.first { $0.recordName == ChatList.recordName })
+            return try self.list(record).conversations.first { $0.id == id }?.lastLine
+        }
+        let turn = ChatTurnParams(conversationID: 2, mode: .send, text: "What is due?")
+        let answered = try XCTUnwrap(hub.respond(kind: .chatTurn, params: try turn.wireParams()))
+        XCTAssertEqual(try line(answered, 2), DemoChatHub.lastLine(DemoChatHub.demoAnswer))
+        let release = DemoSeed.Chat.Feeds.release
+        let cancel = ChatCancelParams(conversationID: release, turnID: "demo-turn-release")
+        let stopped = try XCTUnwrap(hub.respond(kind: .chatCancel, params: try cancel.wireParams()))
+        XCTAssertEqual(try line(stopped, release), DemoChatHub.stoppedAnswer)
+
+        XCTAssertEqual(DemoChatHub.lastLine(DemoChatHub.demoAnswer).count, 120)
+        XCTAssertTrue(DemoChatHub.lastLine(DemoChatHub.demoAnswer).hasSuffix("…"))
+        XCTAssertEqual(DemoChatHub.lastLine("\n  Two people\nare left"), "Two people")
+        XCTAssertEqual(DemoChatHub.lastLine("#### Q3 roadmap\n- Billing"), "Q3 roadmap", "a heading's marks are dropped")
     }
 
     func testEveryListedChatHasAFeedThatDecodes() throws {
@@ -102,6 +272,23 @@ final class DemoChatHubTests: XCTestCase {
         let newest = try XCTUnwrap(try list(try XCTUnwrap(created.records.last)).conversations.first)
         XCTAssertEqual(newest.project?.name, DemoSeed.Chat.projectName, "the list files it under the project")
         XCTAssertEqual(try feed(hub, newest.id).conversation.project?.id, DemoSeed.Chat.projectID, "the open chat names it too")
+    }
+
+    func testNewChatKeepsTheRoutingItWasStartedWith() throws {
+        for (routing, provider, model) in [
+            (ChatRouting(mode: "pinned", provider: "codex", model: "gpt-5.6-sol"), "codex", "gpt-5.6-sol"),
+            (ChatRouting(mode: "auto"), "claude", "")
+        ] {
+            let hub = DemoChatHub(transport: InMemoryCloudTransport())
+            let created = try XCTUnwrap(hub.respond(kind: .chatNew, params: try ChatNewParams(clientKey: "k", routing: routing).wireParams()))
+            guard case let .integer(id)? = created.result?["conversation_id"] else { return XCTFail("no conversation id") }
+            let shown = try feed(hub, id).conversation
+            XCTAssertEqual(shown.routing.mode, routing.mode)
+            XCTAssertEqual(shown.routing.provider, routing.provider)
+            XCTAssertEqual(shown.routing.model, routing.model)
+            XCTAssertEqual(shown.actualProvider, provider)
+            XCTAssertEqual(shown.actualModel, model)
+        }
     }
 
     func testNewChatTakesItsTitleFromTheFirstQuestion() throws {
@@ -222,10 +409,23 @@ final class DemoChatHubTests: XCTestCase {
         _ = try AppRoot.demo(env, defaults: defaults)
         XCTAssertNotNil(env.activeSession.demoChats, "the demo session answers its chats")
         let center = env.activeSession.chats
-        try await poll({ center.snapshot.list != nil && env.workbenchReplica.snapshot.heartbeat != nil }, "the demo list")
+        try await poll({ center.snapshot.list != nil && env.workbenchReplica.snapshot.heartbeat != nil
+            && !env.workbenchReplica.snapshot.grants.isEmpty }, "the demo list")
         XCTAssertFalse(center.prefetches, "the demo writes no feed nobody asked for")
         let client = center.client
-        client.setGate(ChatsGateModel(ChatsGateInputs.current(env, shot: nil, center: center, now: Date())))
+        let inputs = ChatsGateInputs.current(env, shot: nil, center: center, now: Date())
+        client.setGate(ChatsGateModel(inputs))
+
+        // The failed post's card offers no decision here: it says where the retry is, so the demo has none to answer.
+        let notes = try feed(try XCTUnwrap(env.activeSession.demoChats), DemoSeed.Chat.Feeds.notes)
+        let approval = try XCTUnwrap(notes.messages.flatMap { $0.parts ?? [] }.first { $0.kind == ChatPartKind.approval })
+        let card = ChatApprovalCardModel(
+            payload: try XCTUnwrap(try approval.decodePayload(ChatApprovalPayload.self)),
+            permissions: try XCTUnwrap(inputs.grant).permissionsAllowed, online: true, inFlight: false, failure: nil, host: inputs.host,
+            retryDismiss: inputs.heartbeat?.capabilities?.chatRetryAndDismiss == true
+        )
+        XCTAssertEqual(card.settledNote, ChatText.retryElsewhere(.mac))
+        XCTAssertFalse(card.canAnswer)
 
         let roadmap = DemoSeed.Chat.Feeds.roadmap
         let reader = Task { @MainActor in

@@ -21,15 +21,18 @@ struct ActionRow: View {
         let open = expanded ?? Self.startsExpanded(action, proposal: proposal)
         let kind = Self.kind(for: action, proposal: proposal)
         let tone = style.approvalRowTone(kind)
+        let headline = headline(proposal)
+        let toggle = { expanded = !open }
         VStack(alignment: .leading, spacing: Spacing.small) {
-            Button { expanded = !open } label: {
+            Button(action: toggle) {
                 HStack(alignment: .firstTextBaseline, spacing: Spacing.compact) {
                     Image(systemName: Self.icon(kind)).foregroundStyle(tone).font(.caption)
-                    Text(headline(proposal))
+                    Text(headline)
                         .font(.caption)
                         .foregroundStyle(Color.primary)
                         .lineLimit(1)
                         .truncationMode(.tail)
+                        .chatPressTarget(headline, id: "action:\(action.id)", tap: toggle)
                     if action.external {
                         // The card header's mark: this action writes outside Watchtower.
                         Image(systemName: "arrow.up.right.square")

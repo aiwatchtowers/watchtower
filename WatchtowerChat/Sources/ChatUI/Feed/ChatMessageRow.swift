@@ -23,9 +23,8 @@ public struct ChatMessageRow: View {
     let ownerHeader: AnyView?
     let isLast: Bool
     @Environment(\.chatUIStyle) private var style
+    @Environment(\.chatMessageMenu) private var menu
     @State private var hovering = false
-    /// The menu's "Ask about this" opened the passage picker (`rowActions.inMenu`).
-    @State private var pickingQuote = false
 
     /// `caption` is a line after the actions; `captionView` draws it instead (the Mac's Workchat); `ownerHeader` sits
     /// in the owner's bubble over the text (an ask answer's ask); `isLast` keeps a hover-only actions row visible.
@@ -55,35 +54,51 @@ public struct ChatMessageRow: View {
 
     public var body: some View {
         VStack(alignment: isOwner ? .trailing : .leading, spacing: style.rowSpacing) {
-            menued {
-                if isOwner {
-                    ownerBubble
-                } else {
-                    VStack(alignment: .leading, spacing: Spacing.regular) {
-                        let reply = replyParts
-                        ForEach(Array(zip(Self.partIDs(reply), reply)), id: \.0) { _, part in
-                            ChatPartRegistry.view(for: part, context: context)
-                        }
-                        ForEach(Self.editedCards(of: message).map { (Self.editedCardID($0), $0) }, id: \.0) { _, artifact in
-                            EditedArtifactCard(artifact: artifact, stopped: isStopped, context: context)
-                        }
-                        if Self.showsThinking(status: message.status, parts: parts, isTurnRunning: context.isTurnRunning,
-                                              role: message.role) {
-                            HStack(spacing: Spacing.small) {
-                                ProgressView().controlSize(.small)
-                                Text("Thinking…").foregroundStyle(.secondary)
-                            }
-                            .accessibilityElement(children: .combine)
-                        }
+            // The id is each child's, not the stack's: a stack's id takes the place of the version line's own.
+            Group {
+                Group {
+                    if isOwner {
+                        ownerBubble.chatPressTarget(nil, id: Self.ownPieceID)
+                    } else {
+                        reply
                     }
                 }
+                .modifier(ChatRowPress(action: pressAction))
+                if pressAction == nil || isBlank {
+                    actionsRow
+                        .opacity(!style.actionsOnHover || hovering || isLast ? 1 : 0)
+                }
             }
-            actionsRow
-                .opacity(!style.actionsOnHover || hovering || isLast ? 1 : 0)
+            .accessibilityIdentifier("chat.message.\(message.id)")
+            if pressAction != nil, !isBlank {
+                menuRowLine
+            }
         }
         .frame(maxWidth: .infinity, alignment: isOwner ? .trailing : .leading)
         .onHover { hovering = $0 }
-        .accessibilityIdentifier("chat.message.\(message.id)")
+    }
+
+    private var reply: some View {
+        VStack(alignment: .leading, spacing: Spacing.regular) {
+            ForEach(ChatReplyPieces.split(replyParts, context: context)) { piece in
+                if Self.reactsOnTitle(piece) {
+                    pieceView(piece)
+                } else {
+                    pieceView(piece).chatPressTarget(nil, id: piece.id)
+                }
+            }
+            ForEach(Self.editedCards(of: message).map { (Self.editedCardID($0), $0) }, id: \.0) { id, artifact in
+                editedCard(artifact).chatPressTarget(nil, id: Self.editedPieceID(id))
+            }
+            if Self.showsThinking(status: message.status, parts: parts, isTurnRunning: context.isTurnRunning,
+                                  role: message.role) {
+                HStack(spacing: Spacing.small) {
+                    ProgressView().controlSize(.small)
+                    Text("Thinking…").foregroundStyle(.secondary)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
     }
 
     /// A reply with no part yet shows "Thinking…": a `pending` one always, a `partial` one (the engine's running reply)
@@ -105,15 +120,13 @@ public struct ChatMessageRow: View {
     }
 
     /// A reply that draws nothing at all (stopped before its first part): there is nothing to press, so its actions
-    /// stay under it also where they are `inMenu`. Pure.
+    /// stay under it also where they are in the menu (`ChatUIStyle.actionsInMenu`). Pure.
     static func isBlank(_ message: ChatFeed.Message, parts: [ChatPart], isTurnRunning: Bool) -> Bool {
         message.role != "user" && parts.isEmpty && editedCards(of: message).isEmpty
             && !showsThinking(status: message.status, parts: parts, isTurnRunning: isTurnRunning, role: message.role)
     }
 
-    private var actionsInMenu: Bool {
-        rowActions.inMenu && !Self.isBlank(message, parts: parts, isTurnRunning: context.isTurnRunning)
-    }
+    private var isBlank: Bool { Self.isBlank(message, parts: parts, isTurnRunning: context.isTurnRunning) }
 
     private var isStopped: Bool {
         Self.isStopped(status: message.status, isReplyRunning: context.isTurnRunning, isTurnRunning: isTurnRunning)
@@ -148,28 +161,22 @@ public struct ChatMessageRow: View {
         return parts.filter { $0.kind == ChatPartKind.steps } + parts.filter { $0.kind != ChatPartKind.steps }
     }
 
-    /// The owner's own words: the stored text's skill and REFERENCED lines (the engine composes them) show as chips.
-    private var owner: ChatOwnerTextParts { ChatOwnerText.displayParts(message.text) }
+    private func pieceView(_ piece: ChatReplyPiece) -> AnyView {
+        let view = drawn(piece, style: style)
+        guard piece.kind == .bubble, style.stepsFirst else { return view }
+        return AnyView(view.bottomUpBubble(row: ChatFeedLayout.rowID(message.id), piece: piece.id))
+    }
 
-    private var ownerBubble: some View {
-        let owner = owner
-        let shown = (owner.body.isEmpty ? [] : [ChatMessageParts.textPart(owner.body, cut: false)])
-            + parts.filter { $0.kind != ChatPartKind.text }
-        let content = VStack(alignment: ownerHeader == nil ? .trailing : .leading, spacing: Spacing.small) {
-            if let ownerHeader {
-                ownerHeader
-            }
-            ForEach(Array(shown.enumerated()), id: \.offset) { _, part in
-                ChatPartRegistry.view(for: part, context: context)
-            }
-            if owner.skill != nil || !owner.references.isEmpty {
-                HStack(spacing: Spacing.compact) {
-                    if let skill = owner.skill { style.chip("/\(skill)") }
-                    ForEach(owner.references, id: \.token) { style.chip("@\($0.label)") }
-                }
-            }
-        }
-        return style.ownerBubble(AnyView(content))
+    private func drawn(_ piece: ChatReplyPiece, style: any ChatUIStyle) -> AnyView {
+        piece.kind == .bubble ? style.replyBubble(piece.view) : piece.view
+    }
+
+    private func editedCard(_ artifact: ChatFeed.EditedArtifact) -> EditedArtifactCard {
+        EditedArtifactCard(artifact: artifact, stopped: isStopped, context: context)
+    }
+
+    private var ownerBubble: ChatOwnerMessageBubble {
+        ChatOwnerMessageBubble(message: message, parts: parts, context: context, header: ownerHeader)
     }
 
     /// What a row's actions line shows.
@@ -212,51 +219,9 @@ public struct ChatMessageRow: View {
                      canRegenerate: !isTurnRunning && allowsRegenerate && !isQuotaStopped(message.errorCode))
     }
 
-    private var actionsShown: ActionsShown {
-        Self.actionsShown(for: message, completeOnly: style.actionsOnCompleteRepliesOnly,
-                          isTurnRunning: isTurnRunning, allowsRegenerate: rowActions.allowsRegenerate)
-    }
-
-    private var offersEdit: Bool {
-        !isTurnRunning && isOwner && rowActions.allowsEdit && rowActions.canEdit?(message) ?? true
-    }
-
-    private var offersRegenerate: Bool {
-        !isTurnRunning && !isOwner && rowActions.allowsRegenerate && rowActions.canRegenerate?(message) ?? true
-    }
-
-    private func copy() {
-        rowActions.copy(isOwner ? owner.body : ChatQuestionParser.readableText(message.text))
-    }
-
-    /// The message with its actions on a long press where the row's actions are `inMenu`, and as VoiceOver's actions. A
-    /// text selection takes the long press for itself, so it is off there.
-    @ViewBuilder private func menued(@ViewBuilder _ content: () -> some View) -> some View {
-        if actionsInMenu {
-            content()
-                .environment(\.chatTextSelectable, false)
-                .contentShape(Rectangle())
-                .contextMenu { if actionsShown == .all { menuActions } }
-                .accessibilityActions { if actionsShown == .all { menuActions } }
-                .modifier(ChatQuotePicker(isPresented: $pickingQuote, text: message.text, onQuote: rowActions.quote))
-        } else {
-            content()
-        }
-    }
-
-    @ViewBuilder private var menuActions: some View {
-        if rowActions.allowsCopy { Button(Self.copyLabel, systemImage: "doc.on.doc", action: copy) }
-        if !isOwner, rowActions.quote != nil, let label = ChatQuotePicker.label {
-            Button(label, systemImage: "text.quote") { pickingQuote = true }
-        }
-        if offersEdit { Button(Self.editLabel, systemImage: "pencil") { rowActions.edit(message) } }
-        if offersRegenerate {
-            Button(Self.regenerateLabel, systemImage: "arrow.clockwise") { rowActions.regenerate(message.id) }
-        }
-    }
-
     @ViewBuilder private var actionsRow: some View {
-        switch actionsShown {
+        switch Self.actionsShown(for: message, completeOnly: style.actionsOnCompleteRepliesOnly,
+                                 isTurnRunning: isTurnRunning, allowsRegenerate: rowActions.allowsRegenerate) {
         case .none:
             EmptyView()
         case .switcherOnly:
@@ -272,29 +237,27 @@ public struct ChatMessageRow: View {
             }
             .font(.caption)
             .foregroundStyle(.secondary)
-        case .all where actionsInMenu && message.siblings.count < 2 && captionView == nil && caption == nil:
-            EmptyView()
         case .all:
             HStack(spacing: style.actionsSpacing) {
                 if message.siblings.count > 1 {
                     branchSwitcher
                 }
-                if !actionsInMenu {
-                    if rowActions.allowsCopy { style.copyButton(copy) }
-                    if !isOwner, let quote = rowActions.quote {
-                        ChatQuoteRowAction(text: message.text, onQuote: quote)
+                if rowActions.allowsCopy {
+                    style.copyButton {
+                        rowActions.copy(isOwner ? ChatOwnerText.displayParts(message.text).body : ChatQuestionParser.readableText(message.text))
                     }
-                    if offersEdit {
+                }
+                if !isOwner, let quote = rowActions.quote {
+                    ChatQuoteRowAction(text: message.text, onQuote: quote)
+                }
+                if !isTurnRunning {
+                    if isOwner, rowActions.allowsEdit, rowActions.canEdit?(message) ?? true {
                         style.secondaryButton(Self.editLabel) { rowActions.edit(message) }
-                    } else if offersRegenerate {
+                    } else if !isOwner, rowActions.allowsRegenerate, rowActions.canRegenerate?(message) ?? true {
                         style.secondaryButton(Self.regenerateLabel) { rowActions.regenerate(message.id) }
                     }
                 }
-                if let captionView {
-                    captionView
-                } else if let caption {
-                    Text(caption).font(.caption2).foregroundStyle(.tertiary)
-                }
+                captionLine
             }
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -310,16 +273,84 @@ public struct ChatMessageRow: View {
             rowActions.selectBranch(siblings.ids[$0 - 1])
         }
     }
+
+    // MARK: - The menu on a long press
+
+    /// The own message is one piece: its words, files and chips share a bubble.
+    static let ownPieceID = "own"
+
+    static func editedPieceID(_ cardID: String) -> String { "edited:\(cardID)" }
+
+    /// A question, an approval and "Worked" have touches of their own (fields, options, buttons): only their titles open
+    /// the menu, each with its own target. One this build cannot read is a plain fallback card, a target like any other.
+    static func reactsOnTitle(_ piece: ChatReplyPiece) -> Bool {
+        !piece.isFallback && [ChatPartKind.question, ChatPartKind.approval, ChatPartKind.steps].contains(piece.part.kind)
+    }
+
+    /// Nil: the actions are the row's buttons. A message without items keeps an empty action, so its views are not
+    /// rebuilt when it gets some.
+    private var pressAction: ChatPressAction? {
+        guard style.actionsInMenu, let menu else { return nil }
+        let (message, rowActions, isTurnRunning) = (message, rowActions, isTurnRunning)
+        let press: (String, String?, CGRect) -> Void = { menu.press(.init(messageID: message.id, pieceID: $0, title: $1, frame: $2)) }
+        let perform: (ChatMessageMenuItem) -> Void = { item in
+            _ = ChatMessageMenu.perform(item, messageID: message.id, messages: [message], rowActions: rowActions,
+                                        isTurnRunning: isTurnRunning) { menu.passage = $0 }
+        }
+        return ChatPressAction(press: press, items: menuItems, perform: perform)
+    }
+
+    var menuItems: [ChatMessageMenuItem] {
+        ChatMessageMenu.items(message: message, rowActions: rowActions, siblings: message.siblings, isTurnRunning: isTurnRunning)
+    }
+
+    /// The piece with this id as the row draws it, for the open menu, and whether it is a bubble or a card; nil when the
+    /// message has no such piece now.
+    func piece(_ id: String, style: any ChatUIStyle) -> (view: AnyView, kind: ChatReplyPiece.Kind)? {
+        if isOwner { return id == Self.ownPieceID ? (AnyView(ownerBubble), .bubble) : nil }
+        if let artifact = Self.editedCards(of: message).first(where: { Self.editedPieceID(Self.editedCardID($0)) == id }) {
+            return (AnyView(editedCard(artifact)), .page)
+        }
+        guard let piece = ChatReplyPieces.split(parts, context: context).first(where: { $0.id == id }) else { return nil }
+        return (drawn(piece, style: style), piece.kind)
+    }
+
+    /// "Version 2 of 2"; nil for a message with one version.
+    static func versionLine(_ siblings: ChatFeed.Siblings) -> String? {
+        siblings.count > 1 ? "Version \(siblings.index) of \(siblings.count)" : nil
+    }
+
+    /// Under a message whose actions are in the menu: which version it is, and the caption.
+    @ViewBuilder private var menuRowLine: some View {
+        let version = Self.versionLine(message.siblings)
+        if message.status != ChatMessageStatus.pending, version != nil || captionView != nil || caption != nil {
+            HStack(spacing: style.actionsSpacing) {
+                if let version {
+                    Text(version).accessibilityIdentifier("chat.message.version")
+                }
+                captionLine
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var captionLine: some View {
+        if let captionView {
+            captionView
+        } else if let caption {
+            Text(caption).font(.caption2).foregroundStyle(.tertiary)
+        }
+    }
 }
 
-private struct ChatTextSelectableKey: EnvironmentKey {
-    static let defaultValue = true
-}
+/// The row's press action over its pieces, whose text then cannot be selected: a long press opens the menu.
+private struct ChatRowPress: ViewModifier {
+    let action: ChatPressAction?
 
-extension EnvironmentValues {
-    /// Whether the phone's message text can be selected with a long press; off where the long press opens a menu.
-    var chatTextSelectable: Bool {
-        get { self[ChatTextSelectableKey.self] }
-        set { self[ChatTextSelectableKey.self] = newValue }
+    func body(content: Content) -> some View {
+        content
+            .transformEnvironment(\.chatPressAction) { if let action { $0 = action } }
+            .transformEnvironment(\.chatTextSelectable) { if action != nil { $0 = false } }
     }
 }

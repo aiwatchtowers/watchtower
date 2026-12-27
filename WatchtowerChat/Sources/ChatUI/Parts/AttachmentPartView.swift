@@ -14,8 +14,9 @@ public struct AttachmentPartView: View {
     public var body: some View {
         HStack(spacing: Spacing.compact) {
             Image(systemName: Self.icon(attachment.mime)).foregroundStyle(.secondary)
-            Text(attachment.name).lineLimit(1).truncationMode(.middle)
-            Text(ByteCountFormatter.string(fromByteCount: attachment.size, countStyle: .file))
+            Text(attachment.name).lineLimit(1).truncationMode(.middle).chatVoiceOverActions()
+            // On the group: `Text`'s own `.secondary` dims the bubble's colour instead of taking its second level.
+            Group { Text(ByteCountFormatter.string(fromByteCount: attachment.size, countStyle: .file)) }
                 .foregroundStyle(.secondary)
         }
         .font(.caption)

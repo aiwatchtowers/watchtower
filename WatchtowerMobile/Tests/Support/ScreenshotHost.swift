@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 @testable import WatchtowerMobile
+import XCTest
 
 /// Renders a SwiftUI screen to PNGs in light and dark mode, in a window on
 /// the test host's scene at the simulator's screen size and scale (design
@@ -20,6 +21,7 @@ final class ScreenshotHost {
     enum ShotError: Error {
         case noWindowScene
         case emptyImage(String)
+        case missing(String, in: String)
     }
 
     let directory: URL
@@ -35,14 +37,15 @@ final class ScreenshotHost {
     /// Writes `<name>-light.png` and `<name>-dark.png`; with `endName`, also
     /// `<endName>-light.png` and `-dark.png` scrolled to the end. `startsAtEnd`
     /// draws the first frames scrolled to the end already (what matters sits last); `scrolledBack` draws a chat scrolled
-    /// above its newest end.
+    /// above its newest end; `needs` is the accessibility identifier that must be on screen before a frame is drawn.
     func capture(
         _ name: String,
         _ view: some View,
         endName: String? = nil,
         settle: Duration = .milliseconds(600),
         startsAtEnd: Bool = false,
-        scrolledBack: Bool = false
+        scrolledBack: Bool = false,
+        needs identifier: String? = nil
     ) async throws {
         guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
             throw ShotError.noWindowScene
@@ -61,6 +64,7 @@ final class ScreenshotHost {
             if scrolledBack {
                 try await scrollBack(window)
             }
+            try await need(identifier, in: window, for: "\(name)-\(suffix)")
             try render(window, as: "\(name)-\(suffix)")
             if let endName {
                 // Content that fits has no end to scroll to: the end shot is
@@ -71,6 +75,26 @@ final class ScreenshotHost {
             window.isHidden = true
             window.rootViewController = nil
         }
+    }
+
+    /// Waits until the element `identifier` is in the window's accessibility tree, a loaded machine's delay included, and
+    /// throws without it: a frame never shows a screen that did not reach its state. The caller turns the accessibility
+    /// automation on.
+    private func need(_ identifier: String?, in window: UIWindow, for frame: String) async throws {
+        guard let identifier else { return }
+        for _ in 0..<50 {
+            if HostedStack.accessibilityIdentifiers(in: window).contains(identifier) {
+                // It may have come only now: its opening animation is still to end.
+                try await Task.sleep(for: .milliseconds(600))
+                // It may have gone in that time (a menu that closed again).
+                if HostedStack.accessibilityIdentifiers(in: window).contains(identifier) { return }
+                break
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        // Recorded here: XCTest names an error SwiftUI throws while the window goes away instead of a thrown one.
+        XCTFail("\(frame): no \(identifier) on screen, so the frame is not drawn")
+        throw ShotError.missing(identifier, in: frame)
     }
 
     /// Scrolls the window's tall scroll view to its end; content that fits stays at rest.
@@ -99,9 +123,14 @@ final class ScreenshotHost {
     /// accessibility text size): the relay client mockups' three frames per state. `narrowScroll` scrolls the narrow
     /// frame down by that many points (clamped to the end) before it is drawn, for a state below the fold.
     func captureThree(
-        _ name: String, _ view: some View, settle: Duration = .milliseconds(600), narrowScroll: CGFloat? = nil, scrolledBack: Bool = false
+        _ name: String,
+        _ view: some View,
+        settle: Duration = .milliseconds(600),
+        narrowScroll: CGFloat? = nil,
+        scrolledBack: Bool = false,
+        needs identifier: String? = nil
     ) async throws {
-        try await capture(name, view, settle: settle, scrolledBack: scrolledBack)
+        try await capture(name, view, settle: settle, scrolledBack: scrolledBack, needs: identifier)
         guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
             throw ShotError.noWindowScene
         }
@@ -120,6 +149,7 @@ final class ScreenshotHost {
         if scrolledBack {
             try await scrollBack(window)
         }
+        try await need(identifier, in: window, for: "\(name)-narrow")
         try render(window, as: "\(name)-narrow")
         window.isHidden = true
         window.rootViewController = nil

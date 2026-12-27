@@ -129,6 +129,9 @@ public final class ChatConversationModel {
     /// Presses that sent a turn into this chat from this screen (`ChatReaderSignals.ownSends`). A queued message that
     /// goes by itself is none: the reader pressed nothing then and may be reading above the end.
     public private(set) var ownSends = 0
+    /// The routing every turn from here (or a new conversation) asks for; nil keeps the conversation's own (a new one
+    /// is automatic). Set by a pick (`ChatRoutingModel`: the pill, the title's menu) and by a kept draft.
+    public var routing: ChatRouting?
     @ObservationIgnored private var reconnectWaiters: [UUID: CheckedContinuation<ReconnectOutcome, Never>] = [:]
     @ObservationIgnored let clock: any ChatUIClock
     @ObservationIgnored private var running = false
@@ -602,7 +605,7 @@ public final class ChatConversationModel {
     private func turn(_ mode: ChatTurnMode, messageID: Int64, text: String = "") async {
         guard let conversationID else { return }
         let request = ChatTurnRequest(conversationID: conversationID, mode: mode, messageID: messageID, text: text,
-                                      clientKey: UUID().uuidString)
+                                      routing: routing, clientKey: UUID().uuidString)
         countOwnSend()
         report(await sendTurn(request))
     }
