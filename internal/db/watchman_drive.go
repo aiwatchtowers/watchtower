@@ -74,23 +74,15 @@ const watchmanTargetItemsSQL = `((wi.ref_kind = 'target' AND wi.ref_id = ?1)
 	OR wi.target_id IN (SELECT id FROM down)
 	OR wi.session_id IN (SELECT ts.id FROM terminal_sessions ts WHERE ts.target_id IN (SELECT id FROM down)))`
 
-// pluginStopOpenSQL is an item (alias wi) of RecordPluginStop (?7, ?8 its two
-// texts) that still stops the drive: the owner has not closed it, and no
-// session of the subtree (ticketSubtreeCTE) has started since and reported
-// (with its plugin's mark, for an agent that has a plugin). Seconds are
-// compared: the item keeps no more.
-func pluginStopOpenSQL() string {
-	return `(wi.kind = 'guard' AND wi.outcome = 'parked' AND wi.question IN (?7, ?8)
-	AND wi.owner_done_at IS NULL AND wi.feedback = ''
-	AND NOT EXISTS (SELECT 1 FROM terminal_sessions WHERE target_id IN (SELECT id FROM down) AND ` + NotDeletingSQL + `
-		AND substr(COALESCE(` + runStartExpr + `, created_at), 1, 19) >= substr(wi.created_at, 1, 19)
-		AND CASE WHEN kind IN ` + agentkind.SQLHookPlugins() + ` THEN hook_plugin_at ELSE agent_state_at END IS NOT NULL))`
-}
-
 // targetWorkbench is the workbench target id lives on.
 func (db *DB) targetWorkbench(id int64) (int64, error) {
+	return targetWorkbenchOn(context.Background(), db, id)
+}
+
+// targetWorkbenchOn is targetWorkbench read through q.
+func targetWorkbenchOn(ctx context.Context, q Querier, id int64) (int64, error) {
 	var project sql.NullInt64
-	if err := db.QueryRow(`SELECT project_id FROM targets WHERE id = ?`, id).Scan(&project); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT project_id FROM targets WHERE id = ?`, id).Scan(&project); err != nil {
 		return 0, fmt.Errorf("reading target %d: %w", id, err)
 	}
 	return project.Int64, nil
@@ -104,9 +96,9 @@ func (db *DB) targetWorkbench(id int64) (int64, error) {
 // item is the owner's until he marks it done); a handover whose next session
 // failed to start or may have started, until the owner marks it done or a
 // real agent session (one that reported, or a confirmed start) was started
-// in the subtree after it — a failed launch's leftover row is no evidence; a
-// session the session host stopped because nothing checked its calls
-// (pluginStopOpenSQL): the next one would most likely fail the same way.
+// in the subtree after it — a failed launch's leftover row is no evidence. A
+// session stopped because nothing checked its calls holds only the drive's
+// next start (WatchmanDriveHeld).
 func (db *DB) WatchmanTargetBusy(targetID int64) (bool, error) {
 	project, err := db.targetWorkbench(targetID)
 	if err != nil {
@@ -122,14 +114,51 @@ func (db *DB) WatchmanTargetBusy(targetID int64) (bool, error) {
 		          AND NOT EXISTS (SELECT 1 FROM terminal_sessions ts WHERE ts.target_id IN (SELECT id FROM down)
 		              AND ts.`+NotDeletingSQL+` AND ts.created_at > COALESCE(wi.decided_at, wi.created_at)
 		              AND (ts.agent_state_at IS NOT NULL
-		                   OR EXISTS (SELECT 1 FROM watchman_starts st WHERE st.ok = 1 AND st.session_id = ts.id))))))
-		  OR `+pluginStopOpenSQL()+`)`,
+		                   OR EXISTS (SELECT 1 FROM watchman_starts st WHERE st.ok = 1 AND st.session_id = ts.id)))))))`,
 		targetID, project, WatchmanStartPending, WatchmanStartClaimed,
-		WatchmanHandoverStartFailedPrefix, WatchmanHandoverMayHaveStarted, PluginSilentStop, PluginLostStop).Scan(&n)
+		WatchmanHandoverStartFailedPrefix, WatchmanHandoverMayHaveStarted).Scan(&n)
 	if err != nil {
 		return false, fmt.Errorf("reading the work in flight on target %d: %w", targetID, err)
 	}
 	return n > 0, nil
+}
+
+// WatchmanDriveHeld reports whether the drive starts no next task on targetID: a
+// session of its subtree was stopped because nothing checked its calls
+// (RecordPluginStop), so the next one would most likely fail the same way. It
+// holds only that start: done work is still landed, by a session on the
+// umbrella too, and the other starts do not ask. The item holds it until the owner closes it, arms
+// the target anew, or a session of the subtree has started since and ran:
+// reported by its plugin's mark, for an agent that has a plugin; for another,
+// by any state but a failed launch's (setLaunchError, no run behind it; a real
+// run's failed turn left a cwd or a transcript). Seconds are compared: the
+// item keeps no more.
+func (db *DB) WatchmanDriveHeld(ctx context.Context, targetID int64) (bool, error) {
+	return watchmanDriveHeldOn(ctx, db, targetID)
+}
+
+// watchmanDriveHeldOn is WatchmanDriveHeld read through q.
+func watchmanDriveHeldOn(ctx context.Context, q Querier, targetID int64) (bool, error) {
+	project, err := targetWorkbenchOn(ctx, q, targetID)
+	if err != nil {
+		return false, err
+	}
+	var held bool
+	err = q.QueryRowContext(ctx, ticketSubtreeCTE+` SELECT EXISTS (SELECT 1 FROM watchman_items wi WHERE `+watchmanTargetItemsSQL+`
+		AND wi.kind = 'guard' AND wi.outcome = 'parked' AND wi.question IN (?3, ?4)
+		AND wi.owner_done_at IS NULL AND wi.feedback = ''
+		AND substr(wi.created_at, 1, 19) >= COALESCE((SELECT substr(armed_at, 1, 19) FROM watchman_arming
+			WHERE scope = 'target' AND ref_id = ?1), '')
+		AND NOT EXISTS (SELECT 1 FROM terminal_sessions WHERE target_id IN (SELECT id FROM down) AND `+NotDeletingSQL+`
+			AND substr(COALESCE(`+runStartExpr+`, created_at), 1, 19) >= substr(wi.created_at, 1, 19)
+			AND CASE WHEN kind IN `+agentkind.SQLHookPlugins()+` THEN hook_plugin_at IS NOT NULL
+				ELSE agent_state_at IS NOT NULL AND NOT (agent_failed_at IS NOT NULL AND agent_failed_at = agent_state_at
+					AND agent_cwd IS NULL AND agent_transcript_path IS NULL) END))`,
+		targetID, project, PluginSilentStop, PluginLostStop).Scan(&held)
+	if err != nil {
+		return false, fmt.Errorf("reading whether the drive of target %d is held: %w", targetID, err)
+	}
+	return held, nil
 }
 
 // WatchmanTargetSessions are the unfinished agent sessions bound to

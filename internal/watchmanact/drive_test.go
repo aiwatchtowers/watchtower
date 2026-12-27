@@ -454,6 +454,67 @@ func TestDrive_SilentPluginStopIsNotRestarted(t *testing.T) {
 		e.drive()
 		e.wantStarts(e.group(), e.group())
 	})
+	t.Run("handed over anew", func(t *testing.T) {
+		e, _ := stopped(t)
+		e.disarmTarget()
+		e.armTarget(e.target)
+		e.drive()
+		e.wantStarts(e.group(), e.group())
+	})
+	t.Run("the target is still finished", func(t *testing.T) {
+		e, _ := stopped(t)
+		_, err := e.db.Exec(`UPDATE targets SET status = 'done' WHERE parent_id = ?`, e.target)
+		e.must(err)
+		e.mergeDone(e.leaf("landed", "done"), OutcomeMerged, "PR #7 into main")
+		held, err := e.db.WatchmanDriveHeld(context.Background(), e.target)
+		e.must(err)
+		require.True(t, held)
+		e.drive()
+		e.wantStarts(e.group())
+		e.wantFinished("PR #7")
+	})
+	t.Run("the umbrella still gets its session", func(t *testing.T) {
+		e, _ := stopped(t)
+		_, err := e.db.Exec(`UPDATE targets SET status = 'done' WHERE parent_id = ?`, e.target)
+		e.must(err)
+		e.umbrella()
+		held, err := e.db.WatchmanDriveHeld(context.Background(), e.target)
+		e.must(err)
+		require.True(t, held)
+		e.drive()
+		e.wantStarts(e.group(), umbrellaBrief(e.target, "feature/x", "main"))
+	})
+}
+
+// A stop recorded between the drive's look and its claim is seen by the
+// claim: nothing starts, no card.
+func TestDrive_PluginStopBeforeTheClaim(t *testing.T) {
+	e := newDriveEnv(t)
+	e.leaf("next", "todo")
+	e.advance(time.Minute) // the fixture's own session is older than the stop
+	session := e.newSession(e.target)
+	_, err := e.db.Exec(`UPDATE terminal_sessions SET kind = 'opencode', agent_state = NULL, agent_state_at = NULL WHERE id = ?`, session)
+	e.must(err)
+	e.must(e.db.StartHookPluginRun(session, "uuid", e.now()))
+	run, err := e.db.PluginRunOf(session)
+	e.must(err)
+	e.finishSession(session)
+	looks := 0
+	e.twin.d.LiveForTarget = func(context.Context, int64, int64) (int64, bool, error) {
+		if looks++; looks == 1 {
+			held, err := e.db.WatchmanDriveHeld(context.Background(), e.target)
+			e.must(err)
+			require.False(t, held)
+			e.must(e.db.RecordPluginStop(session, run.Start, db.PluginLostStop, e.now()))
+		}
+		return 0, false, nil
+	}
+	e.drive()
+	require.NotZero(t, looks, "the start path was reached before the stop")
+	e.wantStarts()
+	n, err := e.db.CountWatchmanStartsUnder(e.target, e.now().Add(-time.Hour))
+	e.must(err)
+	assert.Zero(t, n)
 }
 
 // The db copies of the twin's handover start errors stay the twin's.

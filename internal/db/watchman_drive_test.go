@@ -116,53 +116,6 @@ func TestWatchmanTargetBusy(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, busy, "the same session, kept")
 	})
-	t.Run("a session stopped because nothing checked it", func(t *testing.T) {
-		prev := agentkind.Registry()
-		t.Cleanup(agentkind.KeepView())
-		agentkind.SetView(func() []agentkind.Descriptor {
-			return append(slices.Clone(prev), agentkind.Descriptor{Kind: "newagent", HookPlugin: true})
-		})
-		stop := time.Date(2026, 12, 1, 9, 0, 0, 5e6, time.UTC)
-		for _, why := range []string{PluginSilentStop, PluginLostStop} {
-			d, wb, root, leaf := driveFixture(t)
-			busy := func() bool {
-				t.Helper()
-				b, err := d.WatchmanTargetBusy(root)
-				require.NoError(t, err)
-				return b
-			}
-			exec := func(q string, args ...any) {
-				t.Helper()
-				_, err := d.Exec(q, args...)
-				require.NoError(t, err)
-			}
-			s := driveSession(t, d, wb, leaf)
-			exec(`UPDATE terminal_sessions SET kind = 'newagent' WHERE id = ?`, s)
-			require.NoError(t, d.StartHookPluginRun(s, "uuid", stop.Add(-time.Minute)))
-			require.False(t, busy())
-			require.NoError(t, d.RecordPluginStop(s, AgentStateStamp(stop.Add(-time.Minute)), why, stop))
-			assert.True(t, busy(), why)
-			require.NoError(t, d.RecordHookPluginHeartbeat(s, wb, "uuid", stop.Add(time.Second), ""))
-			assert.True(t, busy(), "a late report of the stopped run")
-
-			require.NoError(t, d.StartHookPluginRun(s, "uuid", stop.Add(time.Minute)))
-			assert.True(t, busy(), "restarted, not reported yet")
-			require.NoError(t, d.RecordHookPluginHeartbeat(s, wb, "uuid", stop.Add(62*time.Second), ""))
-			assert.False(t, busy(), "the restart reported")
-
-			exec(`UPDATE terminal_sessions SET hook_plugin_at = NULL WHERE id = ?`, s)
-			require.True(t, busy())
-			other := driveSession(t, d, wb, leaf)
-			assert.True(t, busy(), "another agent's session, no sign of it yet")
-			exec(`UPDATE terminal_sessions SET agent_state_at = ? WHERE id = ?`, AgentStateStamp(stop.Add(time.Minute)), other)
-			assert.False(t, busy(), "another agent works")
-
-			exec(`DELETE FROM terminal_sessions WHERE id = ?`, other)
-			require.True(t, busy())
-			exec(`UPDATE watchman_items SET owner_done_at = ? WHERE kind = 'guard'`, wmTime(stop))
-			assert.False(t, busy(), "Mark done")
-		}
-	})
 	t.Run("another target's merge", func(t *testing.T) {
 		d, wb, root, _ := driveFixture(t)
 		other := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "other")
@@ -481,4 +434,123 @@ func TestSettleWatchmanMergeCall(t *testing.T) {
 	it, err = d.WatchmanItemByRef("round", 3, "merge")
 	require.NoError(t, err)
 	assert.Equal(t, "parked", it.Outcome)
+}
+
+// driveStop is a session of the armed target root, stopped at because nothing
+// checked its calls.
+type driveStop struct {
+	t              *testing.T
+	d              *DB
+	wb, root, leaf int64
+	session        int64
+	at             time.Time
+}
+
+func newDriveStop(t *testing.T, why string) *driveStop {
+	t.Helper()
+	prev := agentkind.Registry()
+	t.Cleanup(agentkind.KeepView())
+	agentkind.SetView(func() []agentkind.Descriptor {
+		return append(slices.Clone(prev), agentkind.Descriptor{Kind: "newagent", HookPlugin: true})
+	})
+	d, wb, root, leaf := driveFixture(t)
+	s := &driveStop{t: t, d: d, wb: wb, root: root, leaf: leaf, at: time.Date(2026, 12, 1, 9, 0, 0, 5e6, time.UTC)}
+	s.armAt(s.at.Add(-time.Hour))
+	s.session = driveSession(t, d, wb, leaf)
+	s.exec(`UPDATE terminal_sessions SET kind = 'newagent' WHERE id = ?`, s.session)
+	require.NoError(t, d.StartHookPluginRun(s.session, "uuid", s.at.Add(-time.Minute)))
+	require.False(t, s.held())
+	require.NoError(t, d.RecordPluginStop(s.session, AgentStateStamp(s.at.Add(-time.Minute)), why, s.at))
+	require.True(t, s.held(), why)
+	return s
+}
+
+func (s *driveStop) held() bool {
+	s.t.Helper()
+	held, err := s.d.WatchmanDriveHeld(context.Background(), s.root)
+	require.NoError(s.t, err)
+	return held
+}
+
+func (s *driveStop) exec(q string, args ...any) {
+	s.t.Helper()
+	_, err := s.d.Exec(q, args...)
+	require.NoError(s.t, err)
+}
+
+func (s *driveStop) armAt(at time.Time) {
+	s.t.Helper()
+	require.NoError(s.t, s.d.UpsertWatchmanArming(WatchmanArming{Scope: "target", RefID: s.root, ArmedAt: at, ArmedBy: "cli"}))
+}
+
+// A session stopped because nothing checked it holds the drive's next start,
+// not the target's other work.
+func TestWatchmanDriveHeld(t *testing.T) {
+	for _, why := range []string{PluginSilentStop, PluginLostStop} {
+		s := newDriveStop(t, why)
+		busy, err := s.d.WatchmanTargetBusy(s.root)
+		require.NoError(t, err)
+		assert.False(t, busy, "finishing the target is not held")
+		require.NoError(t, s.d.RecordHookPluginHeartbeat(s.session, s.wb, "uuid", s.at.Add(time.Second), ""))
+		assert.True(t, s.held(), "a late report of the stopped run")
+
+		require.NoError(t, s.d.StartHookPluginRun(s.session, "uuid", s.at.Add(time.Minute)))
+		assert.True(t, s.held(), "restarted, not reported yet")
+		require.NoError(t, s.d.RecordHookPluginHeartbeat(s.session, s.wb, "uuid", s.at.Add(62*time.Second), ""))
+		assert.False(t, s.held(), "the restart reported")
+
+		s.exec(`UPDATE terminal_sessions SET hook_plugin_at = NULL WHERE id = ?`, s.session)
+		require.True(t, s.held())
+		s.exec(`UPDATE watchman_items SET owner_done_at = ? WHERE kind = 'guard'`, wmTime(s.at))
+		assert.False(t, s.held(), "Mark done")
+	}
+}
+
+// For an agent without a plugin a failed launch is no sign that it ran; a
+// failed turn of a real run is. Deleting that session brings the hold back.
+func TestWatchmanDriveHeld_AnotherAgent(t *testing.T) {
+	s := newDriveStop(t, PluginSilentStop)
+	other := driveSession(t, s.d, s.wb, s.leaf)
+	s.exec(`UPDATE terminal_sessions SET agent_state = NULL, agent_state_at = NULL, created_at = ? WHERE id = ?`, wmTime(s.at.Add(time.Minute)), other)
+	assert.True(t, s.held(), "no sign of it yet")
+	require.NoError(t, s.d.setLaunchError(context.Background(), other, "no such binary", s.at.Add(time.Minute), false, ""))
+	assert.True(t, s.held(), "its launch failed")
+	s.exec(`UPDATE terminal_sessions SET agent_cwd = '/tmp/acme' WHERE id = ?`, other)
+	assert.False(t, s.held(), "a real run whose turn failed")
+	s.exec(`UPDATE terminal_sessions SET agent_cwd = NULL, agent_failed_at = NULL WHERE id = ?`, other)
+	assert.False(t, s.held(), "it works")
+	s.exec(`DELETE FROM terminal_sessions WHERE id = ?`, other)
+	assert.True(t, s.held(), "deleted")
+}
+
+// The owner's new arming of the target frees the drive; a stop after it holds
+// it again.
+func TestWatchmanDriveHeld_ArmedAnew(t *testing.T) {
+	s := newDriveStop(t, PluginLostStop)
+	s.armAt(s.at)
+	assert.True(t, s.held(), "armed in the second of the stop")
+	s.armAt(s.at.Add(time.Minute))
+	assert.False(t, s.held())
+	require.NoError(t, s.d.StartHookPluginRun(s.session, "uuid", s.at.Add(2*time.Minute)))
+	require.NoError(t, s.d.RecordPluginStop(s.session, AgentStateStamp(s.at.Add(2*time.Minute)), PluginLostStop, s.at.Add(3*time.Minute)))
+	assert.True(t, s.held())
+}
+
+// The claim asks again, for the next task's start only: a stop recorded after
+// the drive's look is seen.
+func TestClaimWatchmanStart_DriveHeld(t *testing.T) {
+	s := newDriveStop(t, PluginSilentStop)
+	claim := func(cause string, next bool) WatchmanClaim {
+		t.Helper()
+		_, res, err := s.d.ClaimWatchmanStartArmed(context.Background(),
+			WatchmanStart{TargetID: s.root, RootID: s.root, Cause: cause, NextTask: next, StartedAt: s.at.Add(time.Minute)}, 10, s.at)
+		require.NoError(t, err)
+		return res
+	}
+	assert.Equal(t, WatchmanClaimHeld, claim(WatchmanStartDrive, true))
+	n, err := s.d.CountWatchmanStartsUnder(s.root, s.at)
+	require.NoError(t, err)
+	assert.Zero(t, n, "nothing is counted")
+	assert.Equal(t, WatchmanClaimMade, claim(WatchmanStartDrive, false), "an umbrella session finishes done work")
+	assert.Equal(t, WatchmanClaimMade, claim(WatchmanStartFix, false))
 }
