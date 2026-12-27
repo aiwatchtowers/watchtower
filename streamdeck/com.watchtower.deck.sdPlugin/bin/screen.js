@@ -29,7 +29,12 @@ class Screen {
   wants() { return { watch: this.answers.watch, requests: this.requests, reply: this.launches.wantsReply }; }
   limits(level) { this.level = level; }
   // `bench`, `sessions` or `picker`, on its first pages. An open ask stays over it. A wave belongs to the screen it began on.
-  show(view) { this.view = view; this.fx = null; this.launches.cancel(); this.page = this.autoPage = this.sessionPage = this.benchPage = this.pickPage = 0; this.settle(); }
+  // `read`: a read brought it, not the owner, whose finger may be on its way to the second press.
+  show(view, { read = false } = {}) {
+    this.view = view; this.fx = null;
+    if (read) this.launches.retire(); else this.launches.cancel();
+    this.page = this.autoPage = this.sessionPage = this.benchPage = this.pickPage = 0; this.settle();
+  }
   // A view with nothing to show falls back. Every change of the view or the workbench ends here.
   settle() {
     if (this.bench === null) this.view = 'picker';
@@ -51,7 +56,7 @@ class Screen {
     const first = !this.data, { view } = this, { fresh, closed } = this.compare(data);
     this.data = data;
     const switched = this.follows.update(data.published, data.benches);
-    if (switched) this.show('bench'); else this.settle();
+    if (switched) this.show('bench', { read: true }); else this.settle();
     const all = [null, ...data.benches.map((b) => b.id)].flatMap((id) => this.waits(id));
     this.others.update(all, this.onScreen, { fresh: first ? new Set() : fresh, known: this.seen });
     if (first) return;
@@ -168,7 +173,8 @@ class Screen {
   approval(w, where, t) { return [D.auto({ label: w.title, where, look: 'waits' }, t), { go: openRun(w.automation, w.id) }]; }
   // Only a key drawn live starts it: a state can end before the next frame draws the key live again.
   automation(a, where, t, at) {
-    const look = this.launches.look(a), press = () => ({ act: () => this.launches.press(a, at), start: true });
+    const look = this.launches.look(a), press = () => ({ act: () => this.launches.press(a, at, look === 'runAgain'), start: true });
+    if (look === 'runAgain') this.launches.asked.places.add(at); // the row can move while it asks
     return [D.auto({ label: a.label, where, look }, t), look === 'ready' || look === 'runAgain' ? press() : this.launches.goTo(a)];
   }
   // The keys of the bottom row that need no data of the deck: the app, and the limits.

@@ -925,11 +925,13 @@ test('a wave runs over the blank key of such a name, and there is no Allow', () 
 // The automations of the bench are on keys 16 to 23, and on the picker too, after the personal approvals.
 const RECIPE = auto(7, 1, 'Nightly check'), CAREFUL = { ...auto(8, 1, 'Release'), asksFirst: true };
 const recipes = (...automations) => ({ ...ACME, automations });
+// A press as plugin.js takes it from the key drawn last; returns what the Mac is shown.
+function tap(s, i, k = s.keys()[i]) { let { go } = k; if (k.act) go = k.act() || go; return go; }
 // The screen with the key in memory.
 async function armed(data, options) {
   const r = rig(options), s = screen(data, r.answers);
   r.keys.read(KEY_ID); await r.allow();
-  return { r, s, press: (i) => s.keys()[i].act?.(), says: (i) => said(s.keys()[i]), pass: (ms) => { r.clock.ms += ms; s.tick(); } };
+  return { r, s, press: (i) => tap(s, i), says: (i) => said(s.keys()[i]), pass: (ms) => { r.clock.ms += ms; s.tick(); } };
 }
 
 test('a press on the bench and on the picker gives the same message', async () => {
@@ -967,31 +969,100 @@ test('unsettled while an automation is sending, and only then its answer is read
 });
 
 test('any other press forgets the second press, on a key that does nothing too', async () => {
-  // A session, a blank key, the logo, a limit, Benches, All sessions, an ask of the first row.
-  for (const other of [8, 5, 24, 30, 25, 15, 0]) {
-    const o = await armed(recipes(CAREFUL, RECIPE)), go = o.s.keys()[other].go;
+  // A session, a blank key, the logo, a limit, Benches, Others, All sessions, an ask of the first row.
+  for (const other of [8, 5, 24, 30, 25, 26, 15, 0]) {
+    const data = recipes(CAREFUL, RECIPE), o = await armed(data), calm = screen(data);
     o.press(16);
     assert.equal(o.says(16), 'Run? Press again');
-    const shown = o.press(other);
-    if (go && other !== 0) assert.deepEqual(shown ?? go, go, 'the key still does its own work');
+    const did = (s, go) => [go, s.view, s.bench, s.open];
+    assert.deepEqual(did(o.s, o.press(other)), did(calm, tap(calm, other)), `key ${other} still does its own work`);
     if (o.s.open) o.press(23);
-    if (o.s.view !== 'bench') o.press(o.s.view === 'picker' ? 25 : 23);
+    if (o.s.view !== 'bench' || o.s.bench !== 1) o.s.enter(1);
     assert.equal(o.says(16), 'Release', 'after key ' + other);
     o.press(16);
     assert.deepEqual(o.r.posted, []);
   }
 });
 
-test('a new view forgets the second press, also one the Mac or a failed read brings', async () => {
-  const back = recipes(CAREFUL);
-  const views = [(s) => { s.update(opens(2, 6, back)); s.enter(1); }, (s) => { s.update({ ...back, benches: ACME.benches.slice(1) }); s.update(back); }, (s) => { s.error = 'x'; s.keys(); s.update(back); }];
-  for (const change of views) {
+test('a new view the Mac or a failed read brings forgets the second press', async () => {
+  // The same automation is on key 16 of both views, so the key says at once whether the question is over.
+  const back = recipes(CAREFUL), ways = [
+    ['picker', (s) => s.update({ ...back, published: null })],
+    ['picker', (s) => s.update({ ...back, benches: ACME.benches.slice(1) })],
+    ['bench', (s) => { s.error = 'x'; s.keys(); s.update(back); }]
+  ];
+  for (const [view, change] of ways) {
     const o = await armed(back);
     o.press(16);
     assert.equal(o.says(16), 'Run? Press again');
     change(o.s);
-    assert.deepEqual([o.s.view, o.says(16)], ['bench', 'Release']);
+    assert.equal(o.s.view, view);
+    assert.match(o.says(16), /Release$/);
+    o.press(16);
+    assert.deepEqual([o.says(16), o.r.posted.length], ['Run? Press again', 0]);
   }
+});
+
+test('the question itself moves: every key that showed it only asks', async () => {
+  const first = auto(9, 1, 'Clean builds'), second = auto(10, 1, 'Deploy site'), o = await armed(recipes(CAREFUL));
+  o.press(16);
+  o.s.update(recipes(first, CAREFUL));
+  assert.equal(o.says(17), 'Run? Press again');
+  o.s.update(recipes(first, second, CAREFUL));
+  assert.deepEqual([o.says(17), o.says(18)], ['Deploy site', 'Run? Press again']);
+  o.press(17);
+  assert.deepEqual([o.says(17), o.r.posted.length], ['Run? Press again', 0]);
+});
+
+test('a view the Mac opens under the finger: what is on that key now is only asked', async () => {
+  for (const extra of [{}, { form: 'readable' }]) {
+    const there = { ...auto(9, 2, 'Deploy site'), ...extra }, data = recipes(CAREFUL, there), o = await armed(data);
+    o.press(16);
+    o.s.update(opens(2, 6, data));
+    assert.deepEqual([o.s.bench, o.says(16)], [2, 'Deploy site']);
+    o.press(16);
+    assert.deepEqual([o.says(16), o.r.posted.length], ['Run? Press again', 0]);
+    o.press(16);
+    assert.deepEqual(o.r.posted.map((m) => [m.automation, m.confirmed]), [[9, 1]]);
+  }
+  // After its 5 s, or on another key, or in a view the owner chose, a press is an ordinary one.
+  const there = [auto(9, 2, 'Deploy site'), auto(10, 2, 'Check links')], data = recipes(CAREFUL, ...there);
+  for (const [key, go] of [[16, (o) => { o.s.update(opens(2, 6, data)); o.pass(5000); }], [17, (o) => o.s.update(opens(2, 6, data))], [16, (o) => o.s.enter(2)]]) {
+    const o = await armed(data);
+    o.press(16);
+    go(o);
+    o.press(key);
+    assert.deepEqual(o.r.posted.map((m) => [m.automation, m.confirmed]), [[key - 7, 0]]);
+  }
+});
+
+test('a recipe edited under the finger, so that it no longer asks, is only asked', async () => {
+  for (const form of ['none', 'readable']) {
+    const o = await armed(recipes(CAREFUL)), edited = { ...CAREFUL, hash: 'i', asksFirst: false, form };
+    o.press(16);
+    o.s.update(recipes(edited));
+    assert.equal(o.says(16), 'Release');
+    o.press(16);
+    assert.deepEqual([o.says(16), o.r.posted.length], ['Run? Press again', 0]);
+    o.press(16);
+    assert.deepEqual(o.r.posted.map((m) => m.confirmed), [1]);
+  }
+});
+
+test('the question is over but still on the key: a press only asks again', async () => {
+  const plain = auto(9, 1, 'Clean builds'), o = await armed(recipes(CAREFUL));
+  o.press(16);
+  o.s.update(recipes(plain));
+  o.press(16);
+  const drawn = o.s.keys()[16];
+  assert.equal(said(drawn), 'Run? Press again');
+  o.r.clock.ms += 5000; // no frame yet
+  tap(o.s, 16, drawn);
+  assert.deepEqual([o.says(16), o.r.posted.length], ['Run? Press again', 0]);
+  o.pass(5000);
+  assert.equal(o.says(16), 'Clean builds');
+  o.press(16);
+  assert.deepEqual(o.r.posted.map((m) => m.confirmed), [0], 'redrawn without the question: an ordinary press');
 });
 
 test('the row moves under the finger: the automation that came there is only asked', async () => {

@@ -230,6 +230,16 @@ test('an active run wins over refused', async () => {
   assert.equal(r.launches.unsettled, false);
 });
 
+test('refused wins over a run that ended in the same gap', async () => {
+  for (const status of ['succeeded', 'failed']) {
+    const r = await sending(), a = having(PLAIN, [12, status], [10, 'succeeded']);
+    for (let i = 0; i < 2; i++) { r.read([a], answered(r, 'refused')); assert.equal(r.look(a), 'notSent'); }
+    r.pass(2000);
+    r.read([a]);
+    assert.equal(r.look(a), 'ready');
+  }
+});
+
 test('runs: active ones, whoever started them', async () => {
   for (const [status, look] of [['queued', 'running'], ['running', 'running'], ['waiting', 'waits']]) {
     const r = await ready([having(PLAIN, [12, status])]);
@@ -266,6 +276,17 @@ test('runs: a form that is sent long after See Mac, and a run that comes after N
   late.pass(8000);
   late.read([having(PLAIN, [12, 'failed'])]);
   assert.equal(late.look(PLAIN), 'failed');
+});
+
+test('runs: a press is forgotten 10 minutes after it was made', async () => {
+  const over = having(FORM, [12, 'succeeded'], [10, 'succeeded']);
+  for (const [ms, look] of [[599999, 'done'], [600000, 'ready']]) {
+    const closedForm = await sending(FORM), unsent = await sending(FORM);
+    closedForm.read([FORM], answered(closedForm, 'opened'));
+    unsent.pass(8000);
+    closedForm.pass(ms); unsent.pass(ms - 8000);
+    for (const r of [closedForm, unsent]) { r.pass(0); r.read([over]); assert.equal(r.look(over), look); }
+  }
 });
 
 test('runs: the end of a dry run shows nothing', async () => {
