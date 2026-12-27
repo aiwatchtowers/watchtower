@@ -22,9 +22,14 @@ extension WorkbenchesViewModel {
     @discardableResult
     func showAsk(_ askID: Int64, projectID: Int64, keepKeyboard: Bool = false, ticket: Int? = nil) async -> Bool {
         let ticket = ticket ?? beginSwitch(projectID: projectID)
+        drawerSwitch[projectID] = ticket
         if selectedWorkbenchID != projectID { drill(into: projectID) }
         await asks.refreshIfChanged(projectID: projectID)
-        guard let ask = await asks.lookUp(askID: askID, projectID: projectID) else { return false }
+        guard let ask = await asks.lookUp(askID: askID, projectID: projectID) else {
+            // No drawer comes: the caller may show the session with this ticket.
+            if drawerSwitch[projectID] == ticket { drawerSwitch[projectID] = nil }
+            return false
+        }
         // A later click took over meanwhile: it opens its own ask.
         guard isLatestSwitch(ticket, projectID: projectID) else { return true }
         if let sessionID = ask.sessionID {
@@ -100,7 +105,9 @@ extension WorkbenchesViewModel {
     /// (`sessionPaneMeasured`, which also covers a session put on screen).
     /// Never over a drawer already open, never expanded and only in a pane
     /// measured with room for it beside the terminal (the terminal stays
-    /// visible and keeps the keyboard), and never moves the keyboard.
+    /// visible and keeps the keyboard), and never moves the keyboard. In a
+    /// split it takes the other pane's place, so never while that pane has
+    /// the keyboard or shows another session's browser (`mayOpenInSplit`).
     func openNewAsk(projectID: Int64) {
         guard selectedWorkbenchID == projectID, asks.drawerIsEmpty(projectID: projectID) else { return }
         var onScreen = Set(layout(projectID: projectID).visiblePanes.compactMap { pane -> Int64? in
@@ -111,6 +118,9 @@ extension WorkbenchesViewModel {
         // its drawer there (`tuningDrawerAsk`, measured by `tuningPaneMeasured`).
         if let tuning = visibleTuningSessionID(projectID: projectID), asks.roomySessions.contains(tuning) {
             onScreen.insert(tuning)
+        }
+        if drawsDrawerInSplit(projectID: projectID) {
+            onScreen = onScreen.filter { mayOpenInSplit(sessionID: $0, projectID: projectID) }
         }
         guard let ask = asks.stack(projectID: projectID).askToOpen(
             sessionsOnScreen: onScreen, dismissed: asks.dismissedAskIDs[projectID] ?? []
@@ -151,10 +161,14 @@ extension WorkbenchesViewModel {
     }
 
     /// The owner's click on the chip of a session's browser opens it anywhere. Where it
-    /// covers the terminal, that gives up the keyboard, as with Expand.
+    /// covers the terminal, that gives up the keyboard, as with Expand. In a split it takes
+    /// the place of an ask with no session.
     func openBrowserPanel(_ sessionID: Int64, projectID: Int64) {
         guard let panel = browserPanel(sessionID, projectID: projectID) else { return }
         if !asks.roomySessions.contains(sessionID) { releaseTerminalKeyboard() }
+        if let drawer = splitDrawer(projectID: projectID), drawer.content.sessionID != sessionID {
+            asks.putDrawerAway(projectID: projectID)
+        }
         panel.open()
     }
 
@@ -167,11 +181,17 @@ extension WorkbenchesViewModel {
     /// Whether an expanded ask drawer covers `sessionID`'s terminal: its own
     /// session's, or every terminal of the page for an ask filed outside the
     /// app. A covered terminal never takes the keyboard (typing into an
-    /// agent the owner cannot see, then Return, would submit).
+    /// agent the owner cannot see, then Return, would submit). In a split the
+    /// drawer covers the pane whose place it has, expanded both.
     func isObscured(sessionID: Int64, projectID: Int64) -> Bool {
         // A page screen (Clean Up, Project setup) covers the whole
         // workspace: no terminal behind it takes the keyboard.
         if pageCovered(projectID: projectID) { return true }
+        if drawsDrawerInSplit(projectID: projectID) {
+            guard let drawer = splitDrawer(projectID: projectID) else { return false }
+            let pane = WorkspaceDrawer.host(ofSession: sessionID, in: layout(projectID: projectID), tuning: nil)
+            return isExpanded(drawer, projectID: projectID) || drawer.covered == pane
+        }
         if let browser = browserPanel(sessionID, projectID: projectID), browser.isOpen, browser.isExpanded { return true }
         return askDrawerCovers(sessionID: sessionID, projectID: projectID)
     }

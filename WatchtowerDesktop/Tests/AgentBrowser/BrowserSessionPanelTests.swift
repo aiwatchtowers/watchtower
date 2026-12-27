@@ -163,39 +163,135 @@ final class BrowserSessionPanelTests: XCTestCase {
         XCTAssertFalse(page.vm.isObscured(sessionID: page.session, projectID: page.project))
     }
 
-    /// Two sessions side by side, each with its browser: one expanded covers its own.
-    func testExpandingOneSessionLeavesTheOther() async throws {
-        let page = try await page(fits: true)
+    /// The page's session and another agent's side by side.
+    private func split(_ page: Page) async throws -> (other: Int64, second: BrowserPanelModel) {
         let other = try await page.browser.space.pool.write { [project = page.project] in
             try BrowserWorkspace.insertSession($0, workbench: project)
         }
         try page.browser.makeAgent(other)
         await page.vm.loadSessions(projectID: page.project)
         page.vm.layout.split(with: .session(other))
-        let second = try XCTUnwrap(page.vm.browserPanel(other, projectID: page.project))
+        return (other, try XCTUnwrap(page.vm.browserPanel(other, projectID: page.project)))
+    }
+
+    private func covered(_ page: Page, _ other: Int64) -> [Bool] {
+        [page.session, other].map { page.vm.isObscured(sessionID: $0, projectID: page.project) }
+    }
+
+    private func drawer(_ page: Page) -> WorkspaceDrawer.Content? { page.vm.splitDrawer(projectID: page.project)?.content }
+
+    /// Two sessions side by side, each with its browser: one drawer, the first pane's; it
+    /// covers the other session, expanded both. An ask of the second one goes before it.
+    func testTwoSessionsShareOneDrawer() async throws {
+        let page = try await page(fits: true)
+        let (other, second) = try await split(page)
         page.panel.open()
         second.open()
         func expansion(_ panel: BrowserPanelModel, hasAsk: Bool = false) -> OwnerAskDrawerExpansion {
             .init(asks: page.vm.asks, browser: panel, hasAsk: hasAsk)
         }
-        func covered() -> [Bool] { [page.session, other].map { page.vm.isObscured(sessionID: $0, projectID: page.project) } }
+        XCTAssertEqual(drawer(page), .browser(sessionID: page.session))
+        XCTAssertEqual(covered(page, other), [false, true])
         expansion(page.panel).toggle()
         XCTAssertEqual([expansion(page.panel).isExpanded, expansion(second).isExpanded], [true, false])
-        XCTAssertEqual(covered(), [true, false])
+        XCTAssertEqual(covered(page, other), [true, true])
 
-        // An ask beside the second one: its drawer is as before, the first stays covered.
         _ = try await ask(page, session: other)
         page.vm.openAskDrawer(try XCTUnwrap(page.vm.asks.openAsks[page.project]?.first))
+        XCTAssertEqual(drawer(page), .asks(sessionID: other))
         XCTAssertFalse(expansion(second, hasAsk: true).isExpanded)
+        XCTAssertEqual(covered(page, other), [true, false])
         expansion(second, hasAsk: true).toggle()
-        XCTAssertEqual(covered(), [true, true])
+        XCTAssertEqual(covered(page, other), [true, true])
         expansion(second, hasAsk: true).toggle()
-        XCTAssertEqual(covered(), [true, false])
+        XCTAssertEqual(covered(page, other), [true, false])
 
-        // Closed and opened again it is beside its session.
+        // The ask gone, the first pane's browser is back; that closed, the second's.
+        page.vm.asks.closeDrawer(projectID: page.project)
+        XCTAssertEqual(drawer(page), .browser(sessionID: page.session))
         page.panel.close()
+        XCTAssertEqual(drawer(page), .browser(sessionID: other))
+        XCTAssertEqual(covered(page, other), [true, false])
+    }
+
+    // MARK: - In a split
+
+    /// Over the pane with the keyboard it does not come by itself; the chip opens it.
+    func testDoesNotOpenOverThePaneWithTheKeyboard() async throws {
+        let page = try await page(fits: true)
+        page.vm.layout.split(with: .board)
+        page.vm.paneHoldsKeyboard = { pane, _ in pane == .board }
+        try await page.browser.open(html: "One")
+        await eventually("the first page was seen") { page.panel.autoOpened }
+        XCTAssertFalse(page.panel.isOpen)
+        XCTAssertNotNil(BrowserChip.text(for: page.panel))
+        page.vm.openBrowserPanel(page.session, projectID: page.project)
+        XCTAssertEqual(page.vm.splitDrawer(projectID: page.project),
+                       .init(content: .browser(sessionID: page.session), host: .session(page.session), covered: .board))
+    }
+
+    /// Neither takes the place of what another session shows there.
+    func testNothingTakesTheOtherSessionsDrawerByItself() async throws {
+        let page = try await page(fits: true)
+        let (other, second) = try await split(page)
+        page.vm.asks.setRoomBeside(true, sessionID: other)
+        second.open()
+        _ = try await ask(page)
+        page.vm.openNewAsk(projectID: page.project)
+        XCTAssertNil(drawerAsk(page), "a new ask takes no page from the owner")
+        XCTAssertEqual(page.vm.browserOpening(page.session, projectID: page.project), .no)
+        second.close()
+        page.vm.openNewAsk(projectID: page.project)
+        XCTAssertNotNil(drawerAsk(page))
+        XCTAssertEqual(page.vm.browserOpening(page.session, projectID: page.project), .behind)
+        XCTAssertEqual(page.vm.browserOpening(other, projectID: page.project), .no)
+    }
+
+    /// The chip beside an ask with no session puts that ask away: they share one place.
+    func testTheChipTakesThePlaceOfAnAskWithNoSession() async throws {
+        let page = try await page(fits: true)
+        page.vm.layout.split(with: .board)
+        let id = try await page.browser.space.pool.write { [project = page.project] in
+            try TestDatabase.insertOwnerAsk($0, projectID: project, sessionID: nil, payload: Self.question)
+        }
+        _ = await page.vm.showAsk(id, projectID: page.project)
+        XCTAssertEqual(drawer(page), .asks(sessionID: nil))
+        page.vm.openBrowserPanel(page.session, projectID: page.project)
+        XCTAssertEqual(drawer(page), .browser(sessionID: page.session))
+    }
+
+    /// The owner asks for the pane under the browser: the panel closes, the browser goes on.
+    func testAskingForTheCoveredPaneClosesThePanel() async throws {
+        let page = try await page(fits: true)
+        page.vm.layout.split(with: .board)
         page.panel.open()
-        XCTAssertEqual(covered(), [false, false])
+        page.vm.showTargetOnBoard(1, projectID: page.project)
+        XCTAssertFalse(page.panel.isOpen)
+        XCTAssertNotNil(page.panel.browser)
+    }
+
+    /// The host inside the pane tells the browser of an ask once, though the split draws the drawer.
+    func testTheHostTellsTheBrowserOfAnAskOnce() async throws {
+        let page = try await page(fits: true)
+        page.vm.layout.split(with: .board)
+        page.panel.open()
+        let id = try await ask(page)
+        _ = await page.vm.showAsk(id, projectID: page.project)
+        XCTAssertFalse(page.panel.isInFront)
+        let host = NSHostingView(rootView: AskHost(vm: page.vm, panel: page.panel, project: page.project))
+        host.frame = NSRect(x: 0, y: 0, width: 900, height: 400)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertFalse(page.panel.isInFront)
+        page.vm.asks.closeDrawer(projectID: page.project)
+        await eventually("the browser is what is left") { page.panel.isInFront }
+        // A second call would take back what the owner chose since.
+        page.panel.showBehind()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertFalse(page.panel.isInFront)
     }
 
     // MARK: - The answer
@@ -292,5 +388,16 @@ final class BrowserSessionPanelTests: XCTestCase {
         XCTAssertEqual(page.browser.instance.signin?.state, .done)
         XCTAssertTrue(try stored(page, "answer", id).contains("Done"))
         XCTAssertNil(page.panel.problem)
+    }
+}
+
+/// The host of a session's pane in a split.
+private struct AskHost: View {
+    let vm: WorkbenchesViewModel
+    let panel: BrowserPanelModel
+    let project: Int64
+
+    var body: some View {
+        OwnerAskDrawerHost(vm: vm, ask: vm.asks.drawerAsk(projectID: project), browser: panel, standsAside: true) { Text("the session") }
     }
 }

@@ -30,6 +30,7 @@ struct OwnerAskClosedListPane: View {
     let vm: WorkbenchesViewModel
     let key: OwnerAsksViewModel.ClosedListKey
     @Environment(\.askDrawerExpansion) private var sharedExpansion
+    @Environment(\.askDrawerInSplit) private var isInSplit
     @FocusState private var searchFocused: Bool
 
     private typealias Copy = ClosedAskListCopy
@@ -74,8 +75,8 @@ struct OwnerAskClosedListPane: View {
                 return vm.pressInClosedList(action, key: key, visibleIDs: ids)
             },
             onMouseDown: { [asks, projectID = key.projectID] inside in asks.setDrawerKeysActive(inside, projectID: projectID) },
-            resizeEdge: (sharedExpansion?.isExpanded ?? asks.drawerExpanded) ? 0 : PanelResizeHandle.thickness,
-            canHandBack: { [asks, projectID = key.projectID] in asks.drawerIsEmpty(projectID: projectID) },
+            resizeEdge: isInSplit || (sharedExpansion?.isExpanded ?? asks.drawerExpanded) ? 0 : PanelResizeHandle.thickness,
+            canHandBack: { [vm, projectID = key.projectID] in vm.drawerHandsBackKeyboard(projectID: projectID) },
             loan: asks.keyboardLoan(projectID: key.projectID)
         ))
     }

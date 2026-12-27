@@ -187,6 +187,11 @@ final class WorkbenchesViewModel {
     @ObservationIgnored var browserPanels = AgentBrowserHome.panels
     /// Takes the keyboard from a terminal that a panel is about to cover.
     @ObservationIgnored var releaseTerminalKeyboard: @MainActor () -> Void = { TerminalHostAttachment.releaseKeyboard(in: NSApp.keyWindow) }
+    /// Which pane of a split has the keyboard: a drawer never opens over it by itself.
+    @ObservationIgnored let paneKeyboard = WorkspacePaneKeyboard()
+    @ObservationIgnored lazy var paneHoldsKeyboard: @MainActor (WorkspacePane, Int64) -> Bool = { [paneKeyboard] in
+        paneKeyboard.isIn($0, projectID: $1)
+    }
     /// Each workbench's **Agent browser** switch: a write in flight outlives the screen.
     @ObservationIgnored private var browserSwitches: [Int64: BrowserSwitchModel] = [:]
 
@@ -574,6 +579,9 @@ final class WorkbenchesViewModel {
     /// Per workbench, the ticket of the session switch the owner asked for
     /// last (`beginSwitch`); only that switch may still move the layout.
     @ObservationIgnored var latestSwitch: [Int64: Int] = [:]
+    /// The switch that opens an ask or a closed list, per workbench: its
+    /// session comes on screen for the drawer, so it closes no other drawer.
+    @ObservationIgnored var drawerSwitch: [Int64: Int] = [:]
     @ObservationIgnored var switchSerial = 0
     @ObservationIgnored var titleTask: Task<Void, Never>?
     /// Standalone list reads started; only the latest one is applied.
@@ -1227,10 +1235,12 @@ final class WorkbenchesViewModel {
             // The Board itself on screen, as the header's Board tab: no sheet over it.
             closePageScreen(projectID: route.projectID)
             layout.show(.board)
+            uncover(.board, projectID: route.projectID)
         case .watchman:
             // The project console is gone (#3058): a stored Watchman route
             // lands on the Board with Project setup over it, at Watchman.
             layout.show(.board)
+            uncover(.board, projectID: route.projectID)
             openProjectSetup(projectID: route.projectID, section: .watchman)
         case .task:
             let projectID = route.projectID
@@ -1266,7 +1276,7 @@ final class WorkbenchesViewModel {
         let ownerActs = delivery == .typed || delivery == .copied
         let pane = ownerActs ? updated.offered(.session(sessionID)) : updated.pane(forSession: sessionID)
         updated.show(pane)
-        setLayout(updated, projectID: projectID)
+        setLayout(updated, projectID: projectID, asking: pane)
         guard pane == .session(sessionID) else { return }
         terminalCenter?.focus(sessionID)
         terminalCenter?.requestKeyboardFocus(sessionID)
@@ -1328,8 +1338,9 @@ final class WorkbenchesViewModel {
         guard let id, isLatestSwitch(ticket, projectID: projectID) else { return }
         var updated = layout(projectID: projectID)
         // In the mode it was last shown in, as a panel click (#711).
-        updated.show(updated.pane(forSession: id))
-        setLayout(updated, projectID: projectID)
+        let pane = updated.pane(forSession: id)
+        updated.show(pane)
+        setLayout(updated, projectID: projectID, asking: drawerSwitch[projectID] == ticket ? nil : pane)
     }
 
     /// The create flow's note for a failed folder install. A symlink the CLI

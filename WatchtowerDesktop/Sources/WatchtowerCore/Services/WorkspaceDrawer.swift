@@ -75,8 +75,13 @@ package struct WorkspaceSplitFrames: Equatable, Sendable {
     /// A slot narrower than `minDrawer` grows to it while the host keeps
     /// `minHost`; without room for both the drawer covers the page.
     package static func frames(
-        total: CGFloat, handle: CGFloat, fraction: Double, coveredSlot: Int?, expanded: Bool,
-        minDrawer: CGFloat, minHost: CGFloat
+        total: CGFloat,
+        handle: CGFloat,
+        fraction: Double,
+        coveredSlot: Int?,
+        expanded: Bool,
+        minDrawer: CGFloat,
+        minHost: CGFloat
     ) -> Self {
         let content = max(0, total - handle)
         let leading = content * CGFloat(fraction)

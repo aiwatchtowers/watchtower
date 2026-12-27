@@ -102,13 +102,14 @@ struct WorkbenchSessionStrip: View {
     }
 
     /// Report or Review (its Branch review pane) of this strip's session: lit while it is on
-    /// screen; on puts it beside its session's terminal (a single pane
-    /// splits), off closes it in a split — a single pane is never removed.
+    /// screen, not under a split's drawer; on puts it beside its session's
+    /// terminal (a single pane splits) and closes that drawer, off closes it in a split — a single pane is never removed.
     private func viewToggle(_ label: String, view: WorkspaceView) -> some View {
         let target: WorkspacePane = view == .report ? .sessionReport(sessionID) : .changes(sessionID)
         let visible = vm.layout(projectID: project.id).visiblePanes
+        let shown = vm.uncoveredPanes(projectID: project.id)
         let isOn = Binding(
-            get: { visible.contains(target) },
+            get: { shown.contains(target) },
             set: { on in
                 if on {
                     vm.showBesideItsSession(target, sessionID: sessionID, projectID: project.id)

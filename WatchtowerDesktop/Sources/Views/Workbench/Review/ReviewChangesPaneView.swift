@@ -139,7 +139,7 @@ struct ReviewChangesPaneView: View {
             if let chat {
                 // The session's ask drawer opens here when neither its
                 // terminal nor its Workchat is on screen to host it.
-                OwnerAskDrawerHost(vm: chat.vm, ask: chat.drawerAsk) {
+                OwnerAskDrawerHost(vm: chat.vm, ask: chat.drawerAsk, standsAside: chat.vm.drawsDrawerInSplit(projectID: chat.projectID)) {
                     PanelSplit(
                         isPanelShown: chatOpen,
                         width: PanelSplitWidth(key: chat.widthKey, range: 280...640, ideal: 360)
