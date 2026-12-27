@@ -280,7 +280,7 @@ type sessionWait struct {
 
 // ready is the Waiter's check. The ends are read in order: the session row
 // gone, finished (finish_session), failed (agent_failed_at), not watched
-// (agent_watch_issue on a working row, N6), then the Desktop's own report
+// (db.AutomationSessionStep.WatchIssue, N6), then the Desktop's own report
 // (session-ended: stopped, or launch_failed before a launch). An idle turn
 // without finish_session keeps the run waiting (R-P5-3).
 func (w *sessionWait) ready(context.Context) (bool, error) {

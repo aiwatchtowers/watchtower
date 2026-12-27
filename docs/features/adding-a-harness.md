@@ -270,11 +270,25 @@ change beyond its capability row.
    marked or not covered, they wait 60 s when the database stops answering. A launch refused because
    the session already runs takes its text back (`db.TakeBackHeldPrompt`), and
    the owner's lines in a first message go where the message goes. After **Take back** a silent session gets it without
-   the plugin, 20 s after the run's start.
+   the plugin, 20 s after the run's start. The Desktop's launch follows the
+   same rules: `HeldPromptLaunch` decides, and `HeldPromptQueries` writes the
+   column for a launch, its take-back and the undo of Start fresh. Start fresh
+   clears it with the rest of the old conversation
+   (`TerminalSessionQueries.conversationResetColumns`), and a delete drops the
+   row, both after `HeldPromptQueries.reopenLines`. A Start fresh whose
+   launch started nothing is undone in one place
+   (`WorkbenchesViewModel.undoUnstartedFresh`), unless a newer launch owns the
+   row. Before it stores, the Desktop looks as Go does: the run mark, then the
+   host's list; a row that runs is attached instead, and a list that fails
+   refuses the launch. A blank prompt is none.
+   `internal/db/testdata/held_prompt_cases.json` pins the queries to Go. The
+   tooltip and the wire show such a session's stored `missing` as `silent`
+   (`db.WatchIssueCode`, `SessionAgentStateRow.watchIssueCode`).
    Tests: `TestPluginWatch_*`, `TestDeliver_WaitsForHeldPrompt`,
    `TestLaunch_CoveredPromptWaits`, `TestLaunch_HeldPromptAfterRestart`,
    `TestLaunchArgs_HoldPrompt`, `TestStart_HostWithoutPluginWatch`,
-   `TestLaunch_HeldPromptAndOwnerLines`.
+   `TestLaunch_HeldPromptAndOwnerLines`, `TestHeldPrompt_SharedCases`, Swift
+   `HeldPromptQueriesTests`, `SessionAgentTests`, `SessionHostHeldPromptTests`.
    **A plugin that loses its events** says so. Nothing can then tell an idle
    agent from one at a permission dialog, where a Return confirms. OpenCode's
    plugin gives up after five subscriptions in a row (about 4 s) and sends

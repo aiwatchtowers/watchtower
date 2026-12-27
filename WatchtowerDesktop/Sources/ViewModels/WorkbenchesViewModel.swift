@@ -958,6 +958,7 @@ final class WorkbenchesViewModel {
             asks.folderCLI = cli
         }
         terminalCenter?.runMark = { id in try dbPool.read { try TerminalSessionQueries.runMark($0, id: id) } }
+        terminalCenter?.heldPrompts = .init(dbPool)
         codeFiles.onAutomationRecipesChanged = { [weak self] in self?.automationRecipesChanged(workbenchID: $0) }
         terminalCenter?.onRowRunning = { [weak self] row in
             if let target = row.targetID { self?.onWorkStarted?(target) }

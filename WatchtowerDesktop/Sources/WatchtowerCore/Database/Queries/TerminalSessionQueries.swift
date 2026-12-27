@@ -384,7 +384,7 @@ package enum TerminalSessionQueries {
 
     /// Whether `terminal_sessions` has `column` (a database the daemon has
     /// not migrated yet may lack it; GRDB caches the probe per connection).
-    private static func hasColumn(_ db: Database, _ column: String) throws -> Bool {
+    static func hasColumn(_ db: Database, _ column: String) throws -> Bool {
         try db.columns(in: "terminal_sessions").contains { $0.name == column }
     }
 
@@ -457,14 +457,20 @@ package enum TerminalSessionQueries {
     /// that conversation's first run sets it (`MarkTerminalAgentRun`).
     /// The plugin's mark (`hook_plugin_at`, migration 00266) goes where the
     /// column exists: no plugin has reported on the new conversation. The undo
-    /// puts it back (`restoreConversation`).
+    /// puts it back (`restoreConversation`). A first prompt still held
+    /// (`held_prompt`, 00266) goes as well: it was the old conversation's, and
+    /// the host must not type it into the new one. The caller gives the
+    /// owner's lines in it back (`HeldPromptQueries.reopenLines`); an open
+    /// "not sent" item stays, as when Go drops or replaces such a prompt: it
+    /// holds the owner's only copy of the text.
     private static func conversationResetColumns(_ db: Database) throws -> String {
         let shells = try hasColumn(db, "agent_background_shells") ? "agent_background_shells = NULL, " : ""
         let plugin = try hasColumn(db, "hook_plugin_at") ? "hook_plugin_at = NULL, " : ""
+        let held = try hasColumn(db, "held_prompt") ? "held_prompt = NULL, " : ""
         return """
             agent_turn_end = NULL, agent_tool_run = 0,
             agent_background = NULL, agent_background_at = NULL, \(shells)chat_question = NULL, chat_question_at = NULL,
-            \(plugin)agent_turns = NULL
+            \(plugin)\(held)agent_turns = NULL
             """
     }
 
@@ -475,6 +481,7 @@ package enum TerminalSessionQueries {
     /// `SwitchTerminalAgentSessionID`, the run mark goes too (see
     /// `conversationResetColumns`); Start fresh's undo puts it back.
     package static func replaceAgentSessionID(_ db: Database, id: Int64, uuid: String) throws {
+        let held = try HeldPromptQueries.held(db, id: id)
         try db.execute(
             sql: """
                 UPDATE terminal_sessions SET agent_session_id = ?, agent_transcript_path = NULL,
@@ -484,6 +491,7 @@ package enum TerminalSessionQueries {
             arguments: [uuid, id]
         )
         try db.requireUpdated(orThrow: TerminalSessionQueryError.notFound(id))
+        try HeldPromptQueries.reopenLines(db, id: id, in: held)
     }
 
     /// "Start fresh" on a codex row: NULLs the stored session id and
@@ -494,6 +502,7 @@ package enum TerminalSessionQueries {
     /// clears the same ones, run mark included, when it stores the id, and
     /// `MarkTerminalAgentRun` then sets the new run's mark. Any other kind is left
     /// untouched (a claude row keeps its id: see `replaceAgentSessionID`).
+    /// Codex has no plugin of ours, so no first prompt is ever held here.
     /// Throws `notFound` when the row is gone.
     package static func resetAgentSession(_ db: Database, id: Int64) throws {
         try db.execute(
@@ -551,7 +560,9 @@ package enum TerminalSessionQueries {
     /// A run's hook that stored an id meanwhile wins, and so does any launch
     /// since (the Desktop's open, another Start fresh, Go's reopen: each
     /// bumps `launch_gen` in the statement or transaction that reads its
-    /// id): the row is left as it is. Returns whether the row was restored.
+    /// id): the row is left as it is. `heldPrompt`, the unsent first prompt
+    /// Start fresh cleared, comes back under the same guard, with the owner's
+    /// lines in it (`HeldPromptQueries.putBack`). Returns whether the row was restored.
     @discardableResult
     package static func restoreConversation(
         _ db: Database,
@@ -561,7 +572,8 @@ package enum TerminalSessionQueries {
         sessionID: String?,
         transcriptPath: String?,
         agentTurns: String?,
-        pluginMark: String? = nil
+        pluginMark: String? = nil,
+        heldPrompt: String? = nil
     ) throws -> Bool {
         var arguments: StatementArguments = [sessionID, transcriptPath, agentTurns]
         var plugin = ""
@@ -576,7 +588,9 @@ package enum TerminalSessionQueries {
                 """,
             arguments: arguments + [id, replaced, launchGen]
         )
-        return db.changesCount > 0
+        guard db.changesCount > 0 else { return false }
+        try HeldPromptQueries.putBack(db, id: id, prompt: heldPrompt)
+        return true
     }
 
     /// Re-establishes Start fresh's conversation before its retry launch
@@ -597,7 +611,8 @@ package enum TerminalSessionQueries {
     package static func reclaimFreshConversation(
         _ db: Database, id: Int64, fresh: String?, winner: String?, launchGen: Int64
     ) throws -> Int64? {
-        try Int64.fetchOne(
+        let held = try HeldPromptQueries.held(db, id: id)
+        let gen = try Int64.fetchOne(
             db,
             sql: """
                 UPDATE terminal_sessions SET agent_session_id = ?, agent_transcript_path = NULL,
@@ -609,6 +624,8 @@ package enum TerminalSessionQueries {
                 """,
             arguments: [fresh, id, launchGen, winner, fresh]
         )
+        if gen != nil { try HeldPromptQueries.reopenLines(db, id: id, in: held) }
+        return gen
     }
 
     /// Moves a new row, inserted in the workbench folder before its first
@@ -633,7 +650,11 @@ package enum TerminalSessionQueries {
         return row
     }
 
+    /// Deletes row `id`. The owner's lines inside a first prompt it still
+    /// held unsent wait again, in the same transaction (Go
+    /// `deleteMarkedSession`), as in `delete(id:ifMark:)`.
     package static func delete(_ db: Database, id: Int64) throws {
+        try giveBackHeldLines(db, id: id)
         try db.execute(sql: "DELETE FROM terminal_sessions WHERE id = ?", arguments: [id])
     }
 
@@ -710,10 +731,19 @@ package enum TerminalSessionQueries {
     /// row's cleanup ends in it, and the hub may have kept or deleted the
     /// row meanwhile. True when this call deleted it.
     package static func delete(_ db: Database, id: Int64, ifMark mark: String) throws -> Bool {
+        guard try deleteRequestMark(db, id: id).mark == mark else { return false }
+        try giveBackHeldLines(db, id: id)
         try db.execute(
             sql: "DELETE FROM terminal_sessions WHERE id = ? AND delete_requested_at = ?",
             arguments: [id, mark]
         )
         return db.changesCount > 0
+    }
+
+    /// Before a delete: the lines name the session until its row goes.
+    private static func giveBackHeldLines(_ db: Database, id: Int64) throws {
+        guard let held = try HeldPromptQueries.held(db, id: id) else { return }
+        let target = try Int64.fetchOne(db, sql: "SELECT target_id FROM terminal_sessions WHERE id = ?", arguments: [id])
+        try HeldPromptQueries.reopenLines(db, id: id, in: held, target: target)
     }
 }

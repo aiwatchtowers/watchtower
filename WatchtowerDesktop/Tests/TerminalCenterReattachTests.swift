@@ -1044,7 +1044,7 @@ final class TerminalCenterReattachTests: XCTestCase {
         }
         let hooks = WorkbenchesViewModel.freshStartHooks(
             pool, replaced: replaced, replacedTurns: turns, replacedMark: "2026-12-01T10:00:01.000Z",
-            fresh: "fresh-id", launchGen: launchGen
+            replacedPrompt: "Work.", fresh: "fresh-id", launchGen: launchGen
         )
         try await pool.write { db in
             // The winning wake's resume hook stores the replaced id again.
@@ -1068,6 +1068,8 @@ final class TerminalCenterReattachTests: XCTestCase {
         XCTAssertEqual(restoredTurns, turns, "the undo keeps the run mark")
         let restoredMark = try await pool.read { db in try TerminalSessionQueries.hookPluginMark(db, id: row.id) }
         XCTAssertEqual(restoredMark, "2026-12-01T10:00:01.000Z", "and the plugin's mark")
+        let restoredPrompt = try await pool.read { db in try HeldPromptQueries.held(db, id: row.id) }
+        XCTAssertEqual(restoredPrompt, "Work.", "and the unsent first prompt")
     }
 
     /// codex r2-1 (#2965): the reclaim is the retry's own relaunch: it bumps

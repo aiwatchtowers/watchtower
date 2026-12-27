@@ -72,6 +72,10 @@ struct SessionHostHello: Codable, Equatable {
     /// `FeatureNativeLine`, `DeliverReq.AllowNative`): a host without it
     /// never gets `allow_native` and never answers `unknown`.
     static let nativeLineFeature = "native_line"
+    /// The host watches the plugin of a hook-plugin agent and types a held
+    /// first prompt (Go `FeaturePluginWatch`): an older one would run a
+    /// session Watchman covers with nothing checking it.
+    static let pluginWatchFeature = "plugin_watch"
 }
 
 struct SessionHostErrorMessage: Codable, Equatable {
@@ -158,7 +162,7 @@ final class SessionHostClient {
     /// `spawnRetryStep` for up to `spawnWait`. Concurrent calls share one
     /// attempt.
     func ensureRunning() async -> Bool {
-        if control != nil { return true }
+        if control != nil, connecting == nil { return true }
         if let starting { return await starting.value }
         let task = Task { await self.connectOrSpawn() }
         starting = task
@@ -292,15 +296,18 @@ final class SessionHostClient {
     }
 
     /// The control connection, opened when there is none; concurrent
-    /// callers share one attempt.
+    /// callers share one attempt, its hello included (`replyTimeout` ends a
+    /// hello with no answer).
     private func connectOnce() async -> Bool {
-        if control != nil { return true }
         if let connecting { return await connecting.value }
-        let task = Task { await self.connect() }
+        if control != nil { return true }
+        // Over before any of its callers goes on, in whatever order they do.
+        let task = Task {
+            defer { self.connecting = nil }
+            return await self.connect()
+        }
         connecting = task
-        let connected = await task.value
-        connecting = nil
-        return connected
+        return await task.value
     }
 
     /// The protocol version the connected host speaks: `protocolVersion`
@@ -318,7 +325,9 @@ final class SessionHostClient {
 
     /// The connected host's optional requests from its last HelloOK; nil
     /// until a control connection said Hello. Kept when the connection
-    /// drops: the host that answered last is still the one running.
+    /// drops: the host that answered last is still the one running, and a
+    /// native delivery goes over a connection of its own. A launch asks the
+    /// host anew (`answerForLaunch`).
     private(set) var hostFeatures: [String]?
 
     /// The host is known to lack `PromptState` (spec 2026-11-18 §5): an
@@ -341,24 +350,90 @@ final class SessionHostClient {
     /// restart checks it against `hostPID` before its SIGTERM, so the signal
     /// never reaches a process that took the pid over.
     func helloPID() async -> Int? {
+        try? await ask(version: SessionHostHello.v1, listing: false, within: Self.replyTimeout).pid
+    }
+
+    // MARK: A launch's own question
+
+    /// What the host answers a launch, over a connection of its own.
+    struct Answer {
+        /// The version to say Hello with.
+        let version: Int
+        var pid: Int?
+        var features: [String] = []
+        /// Its runs; empty when not asked for.
+        var sessions: [SessionHostSessionInfo] = []
+    }
+
+    /// How long a launch that may not go without the host's answer waits for
+    /// it (a hook-plugin agent's: the look for a live run, the host's
+    /// features). A machine under heavy load answers after `replyTimeout`.
+    static let launchAnswerTimeout: Duration = .seconds(10)
+    /// The wait of `ask`'s watchdog. A seam for tests.
+    var answerSleep: (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+
+    /// Asks whatever host answers now for its features and, with `listing`,
+    /// its runs, starting a host when none listens. Never over the control
+    /// connection: its requests wait for each other, and the first one
+    /// without an answer in `replyTimeout` fails them all, so a slow answer
+    /// here holds up no other session's launch.
+    func answerForLaunch(listing: Bool) async throws -> Answer {
+        do {
+            return try await askEitherVersion(listing: listing)
+        } catch is NoHost {
+            _ = await ensureRunning() // starts one; its own short wait does not decide
+        }
+        do {
+            return try await askEitherVersion(listing: listing)
+        } catch is NoHost {
+            throw SessionHostError.disconnected
+        }
+    }
+
+    /// The version a launch says Hello with, once the host has shown that it
+    /// answers; nil when it does not.
+    func versionForLaunch() async -> Int? {
+        if control != nil, connecting == nil { return hostVersion }
+        return try? await answerForLaunch(listing: false).version
+    }
+
+    private struct NoHost: Error {}
+
+    private func askEitherVersion(listing: Bool) async throws -> Answer {
+        let limit = Self.launchAnswerTimeout
+        let answer: Answer
+        do {
+            answer = try await ask(version: SessionHostHello.protocolVersion, listing: listing, within: limit)
+        } catch let SessionHostError.host(message) where message.hasPrefix(SessionHostHello.unsupportedVersionPrefix) {
+            answer = try await ask(version: SessionHostHello.v1, listing: listing, within: limit)
+        }
+        // The control connection may not have had this host's hello yet.
+        hostVersion = answer.version
+        hostFeatures = answer.features
+        return answer
+    }
+
+    /// Hello, then with `listing` List, on a new connection closed after.
+    /// Throws `NoHost` when none could be opened.
+    private func ask(version: Int, listing: Bool, within limit: Duration) async throws -> Answer {
         let transport = makeTransport(socketPath)
-        let call = HelloProbe()
+        let call = HostQuestion(version: version, listing: listing, transport: transport)
         defer { transport.close() }
         do {
             try await transport.open(
                 onFrame: { [weak call] frame in call?.received(frame) },
-                onClose: { [weak call] in call?.finish(nil) }
+                onClose: { [weak call] in call?.finish(.failure(SessionHostError.disconnected)) }
             )
         } catch {
-            return nil
+            throw NoHost()
         }
-        let watchdog = Task { [weak call] in
-            try? await Task.sleep(for: Self.replyTimeout)
+        let watchdog = Task { [weak call, answerSleep] in
+            await answerSleep(limit)
             guard !Task.isCancelled else { return }
-            call?.finish(nil)
+            call?.finish(.failure(SessionHostError.disconnected))
         }
         defer { watchdog.cancel() }
-        return await call.run { transport.send(.json(.hello, SessionHostHello(version: SessionHostHello.v1))) }
+        return try await call.run()
     }
 
     /// Whether the connected host has v2's `Deliver`, `Stop` and
@@ -589,36 +664,63 @@ private final class DeliverCall {
     }
 }
 
-/// One `SessionHostClient.helloPID`: Hello, then the HelloOK's pid; an
-/// Error frame or a closed connection ends it with nil.
+/// One `SessionHostClient.ask`: Hello and, with `listing`, List; an Error
+/// frame or a closed connection ends it with an error.
 @MainActor
-private final class HelloProbe {
-    private var continuation: CheckedContinuation<Int?, Never>?
-    private var result: Int??
+private final class HostQuestion {
+    private let version: Int
+    private let listing: Bool
+    private let transport: any SessionHostTransport
+    private var answer: SessionHostClient.Answer
+    private var continuation: CheckedContinuation<SessionHostClient.Answer, any Error>?
+    private var result: Result<SessionHostClient.Answer, any Error>?
 
-    func run(send: () -> Void) async -> Int? {
-        await withCheckedContinuation { continuation in
+    init(version: Int, listing: Bool, transport: any SessionHostTransport) {
+        self.version = version
+        self.listing = listing
+        self.transport = transport
+        answer = SessionHostClient.Answer(version: version)
+    }
+
+    func run() async throws -> SessionHostClient.Answer {
+        try await withCheckedThrowingContinuation { continuation in
             if let result {
-                continuation.resume(returning: result)
+                continuation.resume(with: result)
                 return
             }
             self.continuation = continuation
-            send()
+            transport.send(.json(.hello, SessionHostHello(version: version)))
         }
     }
 
     func received(_ frame: SessionHostFrame) {
+        guard result == nil else { return }
         switch frame.type {
-        case .helloOK: finish((try? frame.decoded(SessionHostHello.self))?.pid)
-        case .error: finish(nil)
-        default: break
+        case .helloOK:
+            let hello = try? frame.decoded(SessionHostHello.self)
+            answer.pid = hello?.pid
+            answer.features = hello?.features ?? []
+            if listing { transport.send(SessionHostFrame(type: .list)) } else { finish(.success(answer)) }
+        case .listed:
+            do {
+                answer.sessions = try frame.decoded(SessionHostListResponse.self).sessions
+                finish(.success(answer))
+            } catch {
+                finish(.failure(error))
+            }
+        case .error:
+            let message = (try? frame.decoded(SessionHostErrorMessage.self).message) ?? "unreadable error"
+            finish(.failure(SessionHostError.host(message)))
+        default:
+            break
         }
     }
 
-    func finish(_ pid: Int?) {
-        guard result == nil else { return }
-        result = .some(pid)
-        continuation?.resume(returning: pid)
+    /// Ends the call once; later results are dropped.
+    func finish(_ result: Result<SessionHostClient.Answer, any Error>) {
+        guard self.result == nil else { return }
+        self.result = result
+        continuation?.resume(with: result)
         continuation = nil
     }
 }
