@@ -129,7 +129,7 @@ package struct DataSessionAgent: SessionAgent {
     }
 
     /// `script` for launch arguments with a session flag: `<binary>
-    /// <launch-args…> <session flag> '<id>' [<prompt flag> "$PROMPT"]`, a new
+    /// <launch-args…> <session flag> '<id>' [<prompt flag> "$PROMPT "]`, a new
     /// session and a resume alike, after the prepared files' notice line, if
     /// any (`TerminalLaunch.launchNoticeEnv`), and their exports, evaluated
     /// after the login profile so it cannot replace them
