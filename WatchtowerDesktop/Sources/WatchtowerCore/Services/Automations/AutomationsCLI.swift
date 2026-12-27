@@ -66,6 +66,12 @@ package struct AutomationsCLI {
         self.runner = runner
     }
 
+    /// See `ProcessCLIRunner.logging(only:)`; any other runner logs nothing.
+    package func logging(only note: String) -> Self {
+        guard let runner = runner as? ProcessCLIRunner else { return self }
+        return Self(runner: runner.logging(only: note))
+    }
+
     // swiftlint:disable:next cyclomatic_complexity
     package static func args(_ op: Op) -> [String] {
         switch op {

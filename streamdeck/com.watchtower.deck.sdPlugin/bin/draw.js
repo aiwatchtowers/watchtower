@@ -15,9 +15,10 @@ const n = (v) => Math.round(v * 10) / 10;
 // Letters as a person sees them: a flag, a joined emoji or a letter with its accent is one, and is never cut.
 const segmenter = new Intl.Segmenter('en', { granularity: 'grapheme' });
 const letters = (s) => Array.from(segmenter.segment(s), (x) => x.segment);
-// The font has no emoji; macOS draws them one em wide.
+// The font has no emoji and no East Asian letters; macOS draws both one em wide.
 const EMOJI = /[\p{Extended_Pictographic}\p{Regional_Indicator}\ufe0f\u20e3]/u;
-const advance = (c) => W[c] || (EMOJI.test(c) ? 1000 : W[c[0]] || 600);
+const WIDE = /[\p{Script=Han}\p{Script=Hangul}\u3000-\u33ff\ufe30-\ufe6f\uff01-\uff60\uffe0-\uffe6]/u;
+const advance = (c) => W[c] || (EMOJI.test(c) || WIDE.test(c) ? 1000 : W[c[0]] || 600);
 const width = (s, size) => letters(s).reduce((sum, c) => sum + advance(c), 0) * size / 1000;
 const svg = (body, grad) => `<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">${grad
   ? `<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${grad[0]}"/><stop offset="1" stop-color="${grad[1]}"/></linearGradient></defs><rect width="144" height="144" fill="url(#g)"/>`
@@ -27,7 +28,8 @@ const text = (s, x, y, size, fill = '#fff', anchor = 'start') =>
 
 // Whole words into lines of the key's width. A word is cut only when it cannot fit alone.
 // One pass: every letter is measured once, and each line carries its width in font units.
-function wrap(str, size) {
+// `hyphen` stands where a word is cut.
+function wrap(str, size, hyphen = '-') {
   const out = [], fits = (units) => units * size / 1000 <= ROOM;
   let used = 0;
   for (const word of str.split(/\s+/).filter(Boolean)) {
@@ -39,7 +41,7 @@ function wrap(str, size) {
       while (from + k < c.length - 1 && (k === 0 || fits(line + w[from + k] + W['-']))) line += w[from + k++];
       for (const most = Math.max(1, c.length - from - 3); k > most;) line -= w[from + --k]; // never leaves one or two letters alone
       if (!k) break; // one letter wider than the key
-      out.push(c.slice(from, from + k).join('') + '-'); from += k; rest -= line;
+      out.push(c.slice(from, from + k).join('') + hyphen); from += k; rest -= line;
     }
     out.push(c.slice(from).join('')); used = rest;
   }
@@ -60,14 +62,14 @@ function block(l, size, fill) {
 }
 function title(s, t, fill) { const p = pages(s); return block(p.list[Math.floor(t / 12) % p.list.length], p.size, fill); }
 
+// The light that runs along the bottom of a key where something works.
+const running = (t) => `<rect y="139" width="144" height="5" fill="#fff" fill-opacity="0.12"/><rect x="${(t % 14) * 16 - 40}" y="139" width="44" height="5" rx="2.5" fill="#fff" fill-opacity="0.85"/>`;
 // A session: the key is its state's colour. Working: a light runs along the bottom.
 // Not live any more: a dark key with a thin line of the colour.
 function session(s, t) {
   const c = TONE[s.tone];
   if (!s.live) return svg(`<rect width="5" height="144" fill="${c.c}" fill-opacity="0.7"/>` + title(s.title, t, '#9aa1ae'), DARK);
-  const x = (t % 14) * 16 - 40;
-  const light = s.face === 'work' ? `<rect y="139" width="144" height="5" fill="#fff" fill-opacity="0.12"/><rect x="${x}" y="139" width="44" height="5" rx="2.5" fill="#fff" fill-opacity="0.85"/>` : '';
-  return svg(title(s.title, t, '#fff') + light, [c.a, c.b]);
+  return svg(title(s.title, t, '#fff') + (s.face === 'work' ? running(t) : ''), [c.a, c.b]);
 }
 // Something that waits for the owner: bright amber; an approval blinks.
 const waiting = (w, t) => svg(title(w.title, t, INK), w.kind === 'hand' && Math.floor(t / 3) % 2 ? PALE : AMBER);
@@ -80,10 +82,6 @@ function arc(level) {
   if (level >= 99.9) return ring(c); // an arc that ends where it starts draws nothing
   const x = n(72 + 58 * Math.sin(a)), y = n(72 - 58 * Math.cos(a));
   return `<path d="M72 14A58 58 0 ${a > Math.PI ? 1 : 0} 1 ${x} ${y}" fill="none" stroke="${c}" stroke-width="11" stroke-linecap="round"/>`;
-}
-function limit(level) {
-  const known = level !== null;
-  return svg(ring('#2a2e38') + (known ? arc(level) : '') + text(known ? level + '%' : '–', 72, 82, 42, '#fff', 'middle') + text('week', 72, 106, 24, '#9aa1ae', 'middle'));
 }
 // The question on the card, read key by key; an answer is one amber key.
 function tape(str, keys) {
@@ -105,7 +103,8 @@ const dimmed = (label, t) => svg(title(label, t, '#9aa1ae'), DARK);
 const STATE = {
   allow: ['Allow on Mac', 'blue'], sending: ['Sending', 'grey'], sent: ['Sent', 'green'], closed: ['Already closed', 'grey'], failed: ['Not sent', 'red'],
   approve: ['Approve', 'amber'], approved: ['Approved', 'green'], off: ['Turn on in Settings', 'blue'], open: ['Open on Mac', 'blue'],
-  allowOnce: ['Allow', 'amber', true], deny: ['Deny', 'red', true], allowed: ['Allowed', 'green', true], denied: ['Denied', 'grey', true]
+  allowOnce: ['Allow', 'amber', true], deny: ['Deny', 'red', true], allowed: ['Allowed', 'green', true], denied: ['Denied', 'grey', true],
+  seeMac: ['See Mac', 'blue'], done: ['Done', 'green'], runFailed: ['Failed', 'red']
 };
 function state(name) {
   const [words, tone, middle] = STATE[name], amber = tone === 'amber', fill = amber ? INK : '#fff';
@@ -142,5 +141,68 @@ function request(summary) {
   }
   return out;
 }
+// The Watchtower logo, 469 units high around (512.5, 511.5).
+const LOGO = 'M478 313L493 305V322L504 317V299L519 291V308L531 302V286L547 277V629H478ZM560 287L572 294V312L560 305ZM581 300L593 307V325L581 318ZM461 403L471 409V424L461 417ZM400 425L412 418V431L420 427V414L433 407V420L441 416V403L453 397V625C453 672 478 698 515 698C552 698 572 668 572 625V488L584 495V508L592 512V500L605 507V520L613 524V512L625 518V630C625 695 585 746 515 746C445 746 400 690 400 625Z';
+const NIGHT = ['#24083a', '#14021f'], GOLD = '#ffa000';
+// The logo `h` high with its middle at (cx, cy).
+function place(h, cx, cy, opacity = 1) {
+  const k = h / 469;
+  return `<path transform="translate(${n(cx - 512.5 * k)} ${n(cy - 511.5 * k)}) scale(${k.toFixed(4)})" d="${LOGO}" fill="${GOLD}" fill-opacity="${n(opacity)}"/>`;
+}
+const logo = () => svg(place(112, 72, 72), NIGHT);
+const benches = (lit) => svg([0, 1, 2, 3].map((i) =>
+  `<rect x="${44 + (i % 2) * 31}" y="${28 + (i >> 1) * 31}" width="25" height="25" rx="5" fill="${lit ? GOLD : '#c9ced8'}"/>`).join('') + text('Benches', 72, 122, 28, '#fff', 'middle'), DARK);
+// What waits elsewhere: dark at zero, else amber; it blinks after a new one.
+function others(count, t, blink) {
+  if (!count) return svg(text('0', 72, 86, 54, '#5d6472', 'middle') + text('others', 72, 120, 28, '#5d6472', 'middle'), DARK);
+  return svg(text(count, 72, 86, 70, INK, 'middle') + text('others', 72, 122, 28, INK, 'middle'), blink && t % 6 < 3 ? PALE : AMBER);
+}
+// One provider's weekly limit; null (no reading) is the empty ring.
+function plan(name, level) {
+  const known = level !== null;
+  return svg(ring('#2a2e38') + (known ? arc(level) : '') + text(known ? level + '%' : '–', 72, 80, 40, '#fff', 'middle') + text(name, 72, 106, 24, '#9aa1ae', 'middle'));
+}
+// As much of a text as fits before an ellipsis.
+function cut(s, size, room) {
+  const c = letters(s), most = room * 1000 / size - W['…'];
+  let k = 0;
+  for (let used = 0; k < c.length && used + advance(c[k]) <= most; k++) used += advance(c[k]);
+  return c.slice(0, k).join('').trimEnd() + '…';
+}
+// A name below a key's top line: the largest size at which it is whole in `max` lines, else the smallest, cut.
+// No word holds a new line, so it marks the wrap's own hyphens apart from the name's.
+function name(s, y0, max, fill) {
+  for (const size of [34, 30, 26]) {
+    const l = wrap(s, size, '\n'), h = size * 1.06, fits = l.length <= max && whole(s, size) && y0 + (l.length - 1) * h <= 132;
+    if (!fits && size !== 26) continue;
+    if (l.length > max) { // the last line goes on into the next one, as far as there is room
+      const last = l[max - 1], next = l[max];
+      l.splice(max - 1, Infinity, cut(last.endsWith('\n') ? last.slice(0, -1) + next : last + ' ' + next, size, ROOM));
+    }
+    return l.map((x, i) => text(x.replace('\n', '-'), PAD, y0 + i * h, size, fill)).join('');
+  }
+}
+// A small line beside a name, from x to the end of the room.
+function small(s, x, y, fill) {
+  const room = ROOM - (x - PAD);
+  return text(width(s, 22) <= room ? s : cut(s, 22, room), x, y, 22, fill);
+}
+// A workbench: its live sessions, what waits there, and the light when a session works.
+function bench({ name: title, live, waits, work }, t) {
+  const size = Math.min(30, 66 / String(waits).length); // three digits and more get smaller, to stay inside the circle
+  const badge = waits ? `<circle cx="116" cy="29" r="20" fill="${GOLD}"/>` + text(waits, 116, 29 + size * 11 / 30, size, INK, 'middle') : '';
+  return svg(text(live + ' live', PAD, 38, 24, '#9aa1ae') + badge + name(title, 82, 2) + (work ? running(t) : ''), ['#2f3646', '#171b25']);
+}
+const all = (count) => svg(text(count, 72, 82, 54, '#fff', 'middle') + text('all', 72, 116, 30, '#9aa1ae', 'middle'), DARK);
+// The looks of an automation that are words alone.
+const WORDS = { sending: 'sending', seeMac: 'seeMac', done: 'done', failed: 'runFailed', notSent: 'failed', off: 'off', allow: 'allow' };
+const play = (fill) => `<path d="M13 16L33 28L13 40Z" fill="${fill}"/>`;
+// An automation. `where` is its workbench on the picker; on an amber key it takes the name's second line, in ink, because grey cannot be read there.
+function auto({ label, where, look }, t) {
+  if (WORDS[look]) return state(WORDS[look]);
+  if (look === 'runAgain') return svg(title('Run? Press again', 0, INK), t % 6 < 3 ? AMBER : PALE);
+  if (look === 'waits') return svg(play(INK) + text('Waits', 40, 38, 26, INK) + name(label, 78, where ? 1 : 2, INK) + (where ? small(where, PAD, 114, INK) : ''), AMBER);
+  return svg(play('#4da3ff') + (where ? small(where, 40, 35, '#9aa1ae') : '') + name(label, 74, 3) + (look === 'running' ? running(t) : ''), DARK);
+}
 const over = (image, layer) => image.replace('</svg>', layer + '</svg>');
-module.exports = { ROOM, letters, advance, request, tool, TONE, svg, session, waiting, more, button, limit, tape, option, dimmed, state, wave, over };
+module.exports = { ROOM, letters, advance, request, tool, TONE, svg, session, waiting, more, button, tape, option, dimmed, state, wave, over, NIGHT, GOLD, n, place, logo, benches, others, plan, bench, all, auto };

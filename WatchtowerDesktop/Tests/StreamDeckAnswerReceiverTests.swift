@@ -61,6 +61,8 @@ final class StreamDeckAnswerReceiverTests: XCTestCase {
                 threadCenter: { nil },
                 commitText: {},
                 isComposing: { false },
+                quickRun: { nil },
+                reply: { _ in },
                 log: { self.log.append($0) })
         }
     }
@@ -277,6 +279,23 @@ final class StreamDeckAnswerReceiverTests: XCTestCase {
 
         // A forged message does not use up the nonce of the real one.
         try await assertAccepted(good, stores: Self.labels[0])
+    }
+
+    /// The owner pressed Always Allow: any program can read this key now, so
+    /// what it signs is not the owner's press any more.
+    func testAgent07_AMessageSignedWithAnOpenedKeyIsRefused() async throws {
+        let ask = try await fileAsk()
+        let opened = try currentKey()
+        let signed = try press(ask)
+        keychain.openToOthers(account: opened.id)
+
+        try await assertRefused(signed, .keyUnreadable, "the key is open")
+        XCTAssertTrue(mac.log.first?.contains("replaced") == true, "\(mac.log)")
+        try await assertRefused(signed, .otherKey, "the same message again")
+        try await assertRefused(try press(ask, key: opened), .otherKey, "a new message under the opened key")
+
+        XCTAssertNotEqual(keys.keyID, opened.id)
+        try await assertAccepted(try press(ask), stores: Self.labels[0])
     }
 
     func testAgent07_LockedScreenWritesNothing() async throws {
