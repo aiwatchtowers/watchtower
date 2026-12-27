@@ -215,7 +215,7 @@ While the Mac is locked and awake, all 32 keys show the animation of the mockup:
 - A press does nothing. This is today's rule for a locked Mac and stays true between the lock and the next frame, and between the unlock and the next poll.
 - It holds only the logo. No name, count or limit is drawn while the Mac is locked, also when the plugin starts on a locked Mac.
 - After the unlock the deck returns to its workbench, or the picker. An open ask stays open, as today.
-- The plugin reads nothing but the lock while the Mac is locked. Today the limits are still read then; that stops, and they are read at once after the unlock. Until the answer the old numbers stay.
+- The plugin reads nothing but the lock while the Mac is locked. Today the limits are still read then; that stops, and they are read at once after the unlock. Until the answer the old numbers stay. If the lock itself cannot be read, no limit is drawn or read until it can.
 - Each of the 88 × 32 pictures is made once per plugin start.
 
 **Falling asleep.** The Mac can fall asleep before a poll sees the lock, and the last picture could then keep the names of asks and sessions. So the plugin starts one small helper, `watch.jxa` (`osascript`, like `post.jxa`), that listens for macOS notifications and prints a line for each:
@@ -228,7 +228,7 @@ While the Mac is locked and awake, all 32 keys show the animation of the mockup:
 
 The Mac waits for a listener of the sleep notification, so the helper holds it for 1 second after the line: time to send the 32 pictures. If the deck keeps its last picture in sleep, that picture is the logo.
 
-From the `sleep` line until waking, the plugin starts no poll, and the result of a poll that was already running is dropped, so names cannot come back over the logo while the Mac is still falling asleep. Waking is one of four things: `systemDidWakeUp`; the `wake` line; a press on any key, which does nothing else; or 240 frame ticks (one minute of running time), for a sleep that was cancelled. Then the plugin polls at once and keeps the logo until the answer: a locked Mac gets the animation, an unlocked one its screen. If the screen has been locked for over 30 minutes, the keys go black again.
+From the `sleep` line until waking, the plugin starts no poll, and the result of a poll that was already running is dropped, so names cannot come back over the logo while the Mac is still falling asleep. Waking is one of four things: `systemDidWakeUp`; the `wake` line; a press on any key from the 8th frame tick after the line on, which does nothing else (an earlier press does nothing: the Mac is still falling asleep, and names must not come back for the night); or 240 frame ticks (one minute of running time), for a sleep that was cancelled. Then the plugin polls at once and keeps the logo until the answer: a locked Mac gets the animation, an unlocked one its screen. If the screen has been locked for over 30 minutes, the keys go black again.
 
 The helper ends itself within 5 seconds when the plugin is gone. If it stops, the plugin starts it again, at most once a minute; without it only the 2-second poll is left. Listening and printing from such a helper was tried on 2026-12-27 with a test notification (18 MB of memory, no processor time while idle); a real sleep was not.
 
