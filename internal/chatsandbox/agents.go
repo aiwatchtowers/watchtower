@@ -19,7 +19,8 @@ type agentSpec struct {
 // folder is relative to a home and env the variable that moves it, "" for none.
 // Only the sign-ins are named, because a person opens these folders for their
 // skills and instructions. A rel ending in "*" is a Prefix family, one
-// ending in "/" a folder, refused whole.
+// ending in "/" a folder, refused whole (keep the slash: without it "opencode/"
+// reads as a harness name to HARNESS-03).
 //
 // The names come from the agents' documentation and sources. A key that a
 // person wrote into another file (opencode.json, config.toml) is not known
