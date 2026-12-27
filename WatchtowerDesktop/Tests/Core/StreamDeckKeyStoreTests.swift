@@ -55,6 +55,150 @@ final class StreamDeckKeyStoreTests: XCTestCase {
         XCTAssertNil(query[kSecUseDataProtectionKeychain as String])
     }
 
+    func testTheListIsReadFromAReferenceNeverTheSecret() {
+        let query = LoginKeychain().referenceQuery(account: "id")
+        XCTAssertEqual(query[kSecClass as String] as? String, kSecClassGenericPassword as String)
+        XCTAssertEqual(query[kSecAttrService as String] as? String, "com.watchtower.deck")
+        XCTAssertEqual(query[kSecAttrAccount as String] as? String, "id")
+        XCTAssertEqual(query[kSecReturnRef as String] as? Bool, true)
+        XCTAssertNil(query[kSecReturnData as String])
+        XCTAssertEqual(query["u_AuthUI"] as? String, "u_AuthUIF")
+        XCTAssertNil(query[kSecUseDataProtectionKeychain as String])
+    }
+
+    /// Reading the list of a locked keychain could show macOS's unlock dialog.
+    func testALockedKeychainIsRefusedBeforeItsListIsRead() {
+        XCTAssertNoThrow(try LoginKeychain.requireUnlocked(kSecUnlockStateStatus | kSecReadPermStatus))
+        for locked in [0, kSecReadPermStatus, kSecReadPermStatus | kSecWritePermStatus] {
+            XCTAssertThrowsError(try LoginKeychain.requireUnlocked(locked), "\(locked)") { error in
+                XCTAssertEqual(error as? StreamDeckKeyError, .keychain(status: errSecInteractionNotAllowed))
+            }
+        }
+    }
+
+    func testTheAccessRule() {
+        let decrypt = kSecACLAuthorizationDecrypt as String
+        let encrypt = kSecACLAuthorizationEncrypt as String
+        let any = kSecACLAuthorizationAny as String
+        let cases: [(String, [KeychainAccessEntry], Bool)] = [
+            ("one program", [.init(authorizations: [decrypt], programs: 1)], false),
+            ("no program", [.init(authorizations: [decrypt], programs: 0)], false),
+            ("two programs", [.init(authorizations: [decrypt], programs: 2)], true),
+            ("every program", [.init(authorizations: [decrypt], programs: nil)], true),
+            ("every program, encryption only", [.init(authorizations: [encrypt], programs: nil)], false),
+            ("two programs, encryption only", [.init(authorizations: [encrypt], programs: 2)], false),
+            ("any authorization, two programs", [.init(authorizations: [any], programs: 2)], true),
+            ("any authorization, one program", [.init(authorizations: [any], programs: 1)], false),
+            // macOS reads an empty list of authorizations as all of them.
+            ("no authorization named, every program", [.init(authorizations: [], programs: nil)], true),
+            ("no authorization named, one program", [.init(authorizations: [], programs: 1)], false),
+            ("a fresh item", [
+                .init(authorizations: [encrypt], programs: nil), .init(authorizations: [encrypt, decrypt], programs: 1)
+            ], false),
+            ("one of two entries is open", [
+                .init(authorizations: [decrypt], programs: 1), .init(authorizations: [decrypt], programs: nil)
+            ], true),
+            ("no entry", [], false)
+        ]
+        for (name, entries, open) in cases {
+            XCTAssertEqual(KeychainAccessEntry.areOpenToOthers(entries), open, name)
+        }
+    }
+
+    func testAKeyOpenToOthersIsReplacedAndNotUsed() throws {
+        let store = makeStore()
+        try store.turnOn()
+        let oldID = try XCTUnwrap(store.keyID)
+        let oldValue = try XCTUnwrap(keychain.items[oldID])
+        keychain.openToOthers(account: oldID)
+        let seen = OSAllocatedUnfairLock(initialState: [String?]())
+        keychain.onAdd = { [suite] in
+            let keyID = UserDefaults(suiteName: suite)?.string(forKey: "streamDeck.keyID")
+            seen.withLock { $0.append(keyID) }
+        }
+
+        XCTAssertThrowsError(try store.key()) { error in
+            XCTAssertEqual(error as? StreamDeckKeyError, .replaced)
+        }
+        XCTAssertEqual(keychain.readAccounts, [], "the opened key was read")
+        // The app may close here: the switch is off then.
+        XCTAssertEqual(seen.withLock { $0 }, [nil])
+        let newID = try XCTUnwrap(store.keyID)
+        XCTAssertNotEqual(newID, oldID)
+        XCTAssertEqual(Array(keychain.items.keys), [newID])
+        XCTAssertNotEqual(keychain.items[newID], oldValue)
+        XCTAssertEqual(log, [])
+
+        XCTAssertEqual(try store.key()?.count, 32)
+        XCTAssertEqual(store.keyID, newID)
+    }
+
+    func testTheReplacementThatCannotBeStoredTurnsTheSwitchOff() throws {
+        let store = makeStore()
+        try store.turnOn()
+        let oldID = try XCTUnwrap(store.keyID)
+        let oldText = try XCTUnwrap(keychain.items[oldID].flatMap { String(data: $0, encoding: .utf8) })
+        keychain.openToOthers(account: oldID)
+        keychain.onAdd = { throw StreamDeckKeyError.keychain(status: errSecInteractionNotAllowed) }
+
+        XCTAssertThrowsError(try store.key()) { error in
+            XCTAssertEqual(error as? StreamDeckKeyError, .replaced)
+        }
+        XCTAssertNil(store.keyID)
+        XCTAssertEqual(keychain.items, [:])
+        XCTAssertEqual(log.count, 1)
+        XCTAssertTrue(log.first?.contains("\(errSecInteractionNotAllowed)") == true, "\(log)")
+        XCTAssertFalse(log.joined().contains(oldText))
+        XCTAssertNil(try store.key())
+    }
+
+    func testAnOpenedItemThatCannotBeDeletedStaysUnused() throws {
+        let store = makeStore()
+        try store.turnOn()
+        let oldID = try XCTUnwrap(store.keyID)
+        keychain.openToOthers(account: oldID)
+        keychain.onDelete = { throw StreamDeckKeyError.keychain(status: errSecInvalidOwnerEdit) }
+
+        XCTAssertThrowsError(try store.key()) { error in
+            XCTAssertEqual(error as? StreamDeckKeyError, .replaced)
+        }
+        XCTAssertNotNil(keychain.items[oldID])
+        XCTAssertNotEqual(try XCTUnwrap(store.keyID), oldID)
+        XCTAssertEqual(try store.key()?.count, 32)
+        XCTAssertFalse(keychain.readAccounts.contains(oldID))
+        XCTAssertEqual(log.count, 1)
+    }
+
+    /// A locked keychain is one such case.
+    func testAListThatCannotBeReadRefusesAndKeepsTheKey() throws {
+        let store = makeStore()
+        try store.turnOn()
+        let keyID = try XCTUnwrap(store.keyID)
+        for status in [errSecInteractionNotAllowed, errSecACLNotSimple] {
+            keychain.listError = .keychain(status: status)
+            XCTAssertThrowsError(try store.key()) { error in
+                XCTAssertEqual(error as? StreamDeckKeyError, .keychain(status: status))
+            }
+            XCTAssertEqual(store.keyID, keyID)
+        }
+        XCTAssertEqual(keychain.readAccounts, [])
+        XCTAssertEqual(keychain.addCount, 1)
+        keychain.listError = nil
+        XCTAssertEqual(try store.key()?.count, 32)
+        XCTAssertEqual(store.keyID, keyID)
+    }
+
+    func testAKeyOnlyTheAppCanReadIsKept() throws {
+        let store = makeStore()
+        try store.turnOn()
+        let keyID = try XCTUnwrap(store.keyID)
+        let key = try XCTUnwrap(try store.key())
+        XCTAssertEqual(try store.key(), key)
+        XCTAssertEqual(store.keyID, keyID)
+        XCTAssertEqual(keychain.addCount, 1)
+        XCTAssertEqual(log, [])
+    }
+
     func testTheKeyIDIsSavedOnlyAfterTheAdd() throws {
         let store = makeStore()
         let seen = OSAllocatedUnfairLock(initialState: [String?]())
