@@ -21,7 +21,6 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	_ "watchtower/internal/harness/opencode"
-	"watchtower/internal/harness/opencode/opencodetest"
 	"watchtower/internal/logredact"
 	"watchtower/internal/providers"
 	"watchtower/internal/sessionhost"
@@ -413,7 +412,6 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 		// whose plugin stays silent, or whose guard is lost.
 		t.Run(c.name+"/unarmed silent session is not stopped", func(t *testing.T) {
 			e := newTwinEnv(t)
-			opencodetest.Guarded(t)
 			_, err := e.db.Exec(`UPDATE terminal_sessions SET kind = 'opencode' WHERE id = ?`, e.session)
 			e.must(err)
 			why := func(lost bool) string {

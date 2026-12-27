@@ -17,7 +17,6 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/opencode"
-	"watchtower/internal/harness/opencode/opencodetest"
 )
 
 // watchDB is the watch's store over a real database: a hook runs before a
@@ -142,7 +141,6 @@ func newPluginStub(t *testing.T, covered bool, prompt string) *pluginStub {
 
 func newPluginStubOn(t *testing.T, covered bool, prompt string, opts Options) *pluginStub {
 	t.Helper()
-	opencodetest.Guarded(t)
 	p := &pluginStub{stubSession: &stubSession{t: t}, hook: &pauseHook{}, ws: t.TempDir()}
 	p.db = watchTestDB(t, p.ws)
 	p.store = &watchDB{DB: p.db, before: map[string]func() error{}}
@@ -1291,7 +1289,6 @@ func TestDeliver_WaitsForHeldPrompt(t *testing.T) {
 // A launch through the host starts the watch and offers the feature; a host
 // without the watch offers none.
 func TestPluginWatch_RunsForALaunch(t *testing.T) {
-	opencodetest.Guarded(t)
 	d := watchTestDB(t, t.TempDir())
 	wb, err := d.CreateWorkbench("acme", t.TempDir())
 	require.NoError(t, err)

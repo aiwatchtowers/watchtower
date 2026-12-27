@@ -84,15 +84,13 @@ func (module) ProviderRow() caps.ModuleRow {
 	}
 }
 
-// Caps marks the sessions Unguarded: Normalize maps only the `shell` tool, so
-// the guard of an armed session would refuse every other tool as unread. The
-// plugin gate (HookPlugin, db.SilentHookPlugin) waits behind it. A run clears
-// the plugin's mark when it starts; until then the run before's mark counts.
-// Before Unguarded goes, the session host's watch must be there to catch a
-// session armed in that gap (#3542).
+// Caps: HookPlugin, since a plugin of ours runs the hooks and OpenCode goes on
+// without it. A session whose plugin has not reported in this run is refused a
+// hand-over (watchmangoal.Enforced), and one an arming covers is stopped by
+// the session host's watch (#3542).
 func (module) Caps() harness.Caps {
 	return harness.Caps{LLM: llmCaps, LaunchViaCLI: true, Session: adapter{}.Caps(), Unsupported: maps.Clone(unsupported),
-		Unguarded: true, HookPlugin: true}
+		HookPlugin: true}
 }
 
 func (module) Setup() harness.Setup { return setup{} }
