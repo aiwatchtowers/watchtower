@@ -176,7 +176,7 @@ func TestResultSize_List(t *testing.T) {
 	files := func(pad string) []codewalk.File {
 		var out []codewalk.File
 		for i := range 300 {
-			out = append(out, codewalk.File{Rel: fmt.Sprintf("%03d%s", i, strings.Repeat("<", 90)), Size: 7})
+			out = append(out, codewalk.File{Rel: fmt.Sprintf("%03d%s", i, strings.Repeat("<", 25)), Size: 7})
 		}
 		out[299].Rel += pad
 		return out

@@ -121,7 +121,7 @@ func TestResultSize_Search(t *testing.T) {
 	page := func(pad string) searchResult {
 		var found []codesearch.Match
 		for i := range 100 {
-			found = append(found, codesearch.Match{Path: "a.txt", Line: i + 1, Text: strings.Repeat("<", 300), Before: []string{}, After: []string{}})
+			found = append(found, codesearch.Match{Path: "a.txt", Line: i + 1, Text: strings.Repeat("<", 90), Before: []string{}, After: []string{}})
 		}
 		found[99].Text += pad
 		r, err := searchPage(found, 7, false)

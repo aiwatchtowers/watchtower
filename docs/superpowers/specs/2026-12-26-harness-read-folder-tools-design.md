@@ -66,7 +66,7 @@ A server without `--read-folder` has none of these. All three are annotated read
 | `folder_search` | `query` (required), `regex`, `case`, `word`, `under`, `match`, `context` (0–5 lines, default 0), `max` (1–200, default 50) | `matches: [{path, line, text, before, after}]`, sorted by path and line; `files_searched`; `truncated` |
 | `folder_read` | `path` (required), `from_line` (default 1), `lines` (1–2000, default 2000) | `path`, `from_line`, `total_lines`, `text` with line numbers, `next_line` when there is more |
 
-- **Size of one result:** at most 40 KB of text. A result over that is cut at a whole item or line and says how to go on (`next_after`, `truncated`, `next_line`). A line over 2,000 characters is cut and marked. 40 KB is our choice; the live check below confirms that neither CLI cuts it again.
+- **Size of one result:** at most 16 KB of text. A result over that is cut at a whole item or line and says how to go on (`next_after`, `truncated`, `next_line`). A line over 2,000 characters is cut and marked. The limit is one number for every CLI. It was 40 KB until the live run on Copilot CLI 1.0.125: the server sent the whole page, and the answer lacked the word on its last line. Copilot writes a tool result of more than 20 KiB to a temporary file and gives the model a preview only. 16 KB stays below that; the live run is repeated with it.
 - **Search order:** `codesearch` stops at the first `max` matches found, in no fixed order. When `truncated` is true the set is "some matches", and the tool description says so. The server sorts what it got.
 - **Search filter:** `codesearch.Options` gets an optional `Files` (the sequence of files to search, already filtered: the strict list below) and an optional `Read func(rel string) ([]byte, error)` (the opener), so its reads go through the root handle. A filter over the normal list would not do: that list falls back to a directory walk. Without them, `watchtower code search` behaves as today.
 
@@ -139,7 +139,7 @@ New inventory entry in `docs/inventory/llm-transport.md` (next free number): *th
 | Ignored, hidden and secret files are refused by all three tools, directly and through a link | T1, T2 | one table run over the three tools |
 | Git never widens the list | T1 | one case per line of "What git can answer", with real repositories and a failing git stub |
 | Named pipe, binary, 5 MB + 1, file swapped during the read | T2 | one case each, with a deadline on the pipe |
-| Paging returns every item exactly once; 40 KB and long-line cuts | T2 | list, read and search fixtures at the limit and one over |
+| Paging returns every item exactly once; 16 KB and long-line cuts | T2 | list, read and search fixtures at the limit and one over |
 | Closed stdin stops a running search and its git child | T2 | subprocess test; process group reaped in cleanup |
 | `code search` unchanged | T1 | existing `codesearch` tests, unedited |
 | Folder turn mounts one server entry (both forms) and starts in the private folder | T3, T4, T8 | argv and config tests per module |
@@ -198,7 +198,7 @@ A CLI that stops an idle server only in much longer turns would pass this probe.
 
 | Outcome | What follows |
 |---|---|
-| A real file is quoted, both forbidden files are refused, a 40 KB result arrives whole | The harness is switched on |
+| A real file is quoted, both forbidden files are refused, a 16 KB result arrives whole | The harness is switched on |
 | The CLI cuts the result | The limit goes down to what arrives whole on every CLI, the tests follow, the run is repeated |
 | A forbidden file is returned | No merge until the cause is fixed |
 | The CLI is not signed in, or the run cannot be done | The code merges, but this harness's row stays `read_folder: none`, so nothing changes for the owner; the task stays open |
