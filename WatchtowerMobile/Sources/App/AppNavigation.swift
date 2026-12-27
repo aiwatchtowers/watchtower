@@ -92,7 +92,13 @@ final class AppNavigation {
     /// The layout the tabs are drawn in, measured once above the tab view (`measuresColumnMode`, its one writer), so
     /// it follows the window whichever tab is selected; `.stack` until it measured. An alert tap reads it: in two
     /// columns it keeps the Workbench's list column.
-    var columnMode: ColumnMode = .stack
+    var columnMode: ColumnMode = .stack {
+        didSet { if columnMode != oldValue { layoutRevision += 1 } }
+    }
+    /// Bumped on every change of `columnMode`: a board built again compares it with the one it last showed in
+    /// (`BoardMemory.revision`), so a fold and back (columns → overlay → columns, or through the one stack) still
+    /// counts as a rebuild though the mode is the same again.
+    private(set) var layoutRevision = 0
 
     /// The segment the opened workbench shows (Sessions, Board, Automations), so a fold that builds the list column
     /// again opens it where it was. In memory only, like the paths; written only by that workbench's `WorkbenchView`

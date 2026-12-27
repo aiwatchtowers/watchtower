@@ -7,11 +7,17 @@ import XCTest
 /// The demo hub hydrated for a hosted workbench screen, and a tap on an accessibility element by its label.
 @MainActor
 enum WorkbenchHostedDemo {
-    static func root(_ test: XCTestCase) async throws -> AppRoot {
+    /// `extra`: records the demo Mac holds besides its seed (sealed by it, before the launch seed).
+    static func root(_ test: XCTestCase, extra: [CloudRecord] = []) async throws -> AppRoot {
         let defaults = try test.makeDefaults()
         let env = AppEnvironment(backend: .inMemoryDemo, defaults: defaults)
+        let transport = InMemoryCloudTransport()
+        if !extra.isEmpty {
+            let sealing = DemoSeed.hubTransport(inner: transport, seq: DemoSeed.hubSeq(defaults: defaults, now: Date()))
+            try await sealing.save(extra)
+        }
         let session = try HubSession(
-            transport: InMemoryCloudTransport(),
+            transport: transport,
             replicaPath: try test.makeReplicaPath(),
             backend: .inMemoryDemo,
             hubID: DemoSeed.primary.hubID,

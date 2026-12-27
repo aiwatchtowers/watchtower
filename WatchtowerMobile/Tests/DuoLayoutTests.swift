@@ -34,8 +34,8 @@ final class DuoLayoutTests: XCTestCase {
         super.tearDown()
     }
 
-    private func hosted(_ view: some View, size: CGSize) async throws -> (AppRoot, HostedStack) {
-        let root = try await WorkbenchHostedDemo.root(self)
+    private func hosted(_ view: some View, size: CGSize, extra: [CloudRecord] = []) async throws -> (AppRoot, HostedStack) {
+        let root = try await WorkbenchHostedDemo.root(self, extra: extra)
         let host = HostedStack(view, env: root.env, linking: root.linking, size: size)
         return (root, host)
     }
@@ -202,9 +202,9 @@ final class DuoLayoutTests: XCTestCase {
 
     /// The Workbench tab hosted alone at `size`, on screen, measured as `RootTabView` measures the tabs; its
     /// workbench screens draw the switcher's items inline, for a test to tap.
-    private func workbenchTab(size: CGSize) async throws -> (AppRoot, HostedStack) {
+    private func workbenchTab(size: CGSize, extra: [CloudRecord] = []) async throws -> (AppRoot, HostedStack) {
         let (root, host) = try await hosted(
-            WorkbenchListView().measuresColumnMode().environment(\.inlineWorkbenchSwitcher, true), size: size)
+            WorkbenchListView().measuresColumnMode().environment(\.inlineWorkbenchSwitcher, true), size: size, extra: extra)
         root.env.navigation.tab = .workbench
         return (root, host)
     }
@@ -978,6 +978,99 @@ final class DuoLayoutTests: XCTestCase {
             XCTAssertFalse(Self.chipSelected(host, "Done"), "the filter is not kept at \(size)")
             XCTAssertTrue(HostedStack.selectedAccessibilityLabels(in: host.window).contains(opening), "the opening filter at \(size)")
         }
+    }
+
+    // MARK: - A long lane (iPhone Duo spec §5: the list scrolls to the row after a mode change)
+
+    private static let deepCard = "Deep lane card"
+    private static let deepNested = "Deep nested card"
+
+    /// Acme's Todo lane made long: 30 high-priority cards on top, then a low group (780) holding 781 and a low card
+    /// (799) at its bottom, both far below the first screen of the left column.
+    private static func longLane() throws -> [CloudRecord] {
+        let now = Date()
+        func target(_ id: Int64, _ json: [String: Any]) throws -> CloudRecord {
+            try DemoSeed.record(
+                kind: .workbenchTarget, id: id, json: DemoSeed.JSON.target(id, workbench: DemoSeed.acmeID, json), modifiedAt: now)
+        }
+        var records = try (700..<730).map { id in
+            try target(Int64(id), ["text": "Filler card \(id)", "priority": "high", "column": "Todo"])
+        }
+        records.append(try target(780, ["text": "Deep group", "priority": "low", "column": "Todo", "children_count": 1]))
+        records.append(try target(781, ["parent_id": 780, "text": Self.deepNested, "priority": "low", "column": "Todo"]))
+        records.append(try target(799, ["text": Self.deepCard, "priority": "low", "column": "Todo"]))
+        return records
+    }
+
+    /// Acme's board under All with the long lane, at `size`.
+    private func longLaneBoard(size: CGSize) async throws -> (AppRoot, HostedStack) {
+        let (root, host) = try await workbenchTab(size: size, extra: try Self.longLane())
+        root.env.navigation.workbenchPath = [Self.acme]
+        try await Self.turn(host, "acme with its segments") { Self.segments(host) != nil }
+        try await Self.pick(host, segment: "Board")
+        try await Self.pick(host, chip: "All")
+        return (root, host)
+    }
+
+    /// A card at the bottom of a long lane, top-level or nested in a folded group: a fold scrolls the rebuilt board
+    /// to it, though its row was far below the rows the lazy stack had built.
+    func testLongLaneCardScrolledAfterFold() async throws {
+        for (id, title) in [(Int64(799), Self.deepCard), (781, Self.deepNested)] {
+            let (root, host) = try await longLaneBoard(size: Self.portrait)
+            defer { host.close() }
+            let navigation = root.env.navigation
+            XCTAssertFalse(Self.onScreenInList(host, title), "\(title) below the first screen")
+            navigation.workbenchPath = [Self.acme, Self.target(id)]
+            try await Self.turn(host, "\(title) alone, Show list on it") {
+                HostedStack.accessibilityLabels(in: host.window).contains("Show list")
+            }
+            host.resize(to: Self.landscape)
+            try await Self.turn(host, "\(title) marked and on screen in the left column") {
+                guard Self.columns(host, list: 2, detail: 2) else { return false }
+                return HostedStack.selectedAccessibilityLabels(in: host.window).contains { $0.contains(title) }
+                    && Self.onScreenInList(host, title)
+            }
+        }
+    }
+
+    /// Two columns → the overlay (the list not drawn) → two columns: the board opens the card's folded lane again and
+    /// scrolls to it, though the column mode is the one the board last showed.
+    func testOverlayRoundTripOpensLaneAndScrolls() async throws {
+        let (root, host) = try await longLaneBoard(size: Self.landscape)
+        defer { host.close() }
+        let navigation = root.env.navigation
+        let hub = root.env.activeHubID
+        root.env.boardFolds.update(hubID: hub, workbenchID: DemoSeed.acmeID) { $0.lanes["lane:Todo"] = false }
+        navigation.workbenchPath = [Self.acme, Self.target(799)]
+        try await Self.turn(host, "the card on the right") { Self.columns(host, list: 2, detail: 2) }
+        XCTAssertFalse(Self.inList(host, Self.deepCard), "the owner's fold hides it")
+        host.resize(to: Self.portrait)
+        try await Self.turn(host, "the card alone, Show list on it") {
+            HostedStack.accessibilityLabels(in: host.window).contains("Show list")
+        }
+        host.resize(to: Self.landscape)
+        try await Self.turn(host, "the lane open, the card on screen in the left column") {
+            Self.columns(host, list: 2, detail: 2) && Self.onScreenInList(host, Self.deepCard)
+        }
+        XCTAssertEqual(root.env.boardFolds.folds(hubID: hub, workbenchID: DemoSeed.acmeID).lanes["lane:Todo"], false, "not stored")
+    }
+
+    /// Two columns → one stack (the card pushed over the board) → two columns: as over the overlay.
+    func testStackRoundTripOpensLaneAndScrolls() async throws {
+        let (root, host) = try await longLaneBoard(size: Self.landscape)
+        defer { host.close() }
+        let navigation = root.env.navigation
+        let hub = root.env.activeHubID
+        root.env.boardFolds.update(hubID: hub, workbenchID: DemoSeed.acmeID) { $0.lanes["lane:Todo"] = false }
+        navigation.workbenchPath = [Self.acme, Self.target(799)]
+        try await Self.turn(host, "the card on the right") { Self.columns(host, list: 2, detail: 2) }
+        host.resize(to: Self.phone)
+        try await Self.turn(host, "the card pushed in the one stack") { host.navigationController?.viewControllers.count == 3 }
+        host.resize(to: Self.landscape)
+        try await Self.turn(host, "the lane open, the card on screen in the left column") {
+            Self.columns(host, list: 2, detail: 2) && Self.onScreenInList(host, Self.deepCard)
+        }
+        XCTAssertEqual(root.env.boardFolds.folds(hubID: hub, workbenchID: DemoSeed.acmeID).lanes["lane:Todo"], false, "not stored")
     }
 
     /// `label` anywhere in the left column.

@@ -19,6 +19,8 @@ struct BoardView: View {
     /// The lanes and groups a column-mode rebuild opened to show the detail's card: view state only, shown over the
     /// owner's `BoardFolds` and never written to them (iPhone Duo spec §5).
     @State private var autoOpen = BoardAutoOpen()
+    /// The scroll to the detail's card a rebuild asked for, run once the rows it opened are in the stack.
+    @State private var scrollRequest: BoardScrollRequest?
     /// The Workbench path's board (`WorkbenchView` on the path): the filter and search outlive a fold, kept per
     /// workbench in `AppNavigation.workbenchBoards`.
     private let remembers: Bool
@@ -47,21 +49,43 @@ struct BoardView: View {
         ScrollViewReader { proxy in
             scroll(board, folds: folds)
                 // A fold builds the board again: with the filter and search it had, at the card the detail shows
-                // (iPhone Duo spec §5).
+                // (iPhone Duo spec §5). A mode change since the board last showed is one, whether or not the board
+                // was on screen in between (the overlay draws no list, the one stack covers it).
                 .onAppear {
-                    if let kept = restoreMemory(), kept.mode != mode {
-                        scrollToOpened(proxy, filter: kept.filter, query: kept.query)
+                    if let kept = restoreMemory(), kept.mode != mode || kept.revision != env.navigation.layoutRevision {
+                        scrollToOpened(filter: kept.filter, query: kept.query)
                     }
+                    rememberMemory()
+                }
+                // A mode change this board stayed on screen through; one it appeared for is already seen above. A
+                // board of another layout still in the tree (the overlay's hidden list) leaves the memory alone: it
+                // would write it back after a segment switch dropped it.
+                .onChange(of: env.navigation.layoutRevision) {
+                    guard remembers, mode == env.navigation.columnMode,
+                          let kept = env.navigation.workbenchBoards[workbenchID] else { return }
+                    if kept.mode != mode { scrollToOpened(filter: chosen, query: query) }
+                    rememberMemory()
                 }
                 .onChange(of: chosen) { rememberMemory() }
                 .onChange(of: query) { rememberMemory() }
                 .onChange(of: workbenchID) { rememberMemory() }
+                .onChange(of: scrollRequest) { _, request in
+                    guard let request else { return }
+                    proxy.scrollTo(request.row, anchor: request.nested == nil ? .center : .top)
+                    guard let nested = request.nested else { return }
+                    // A nested card is inside its top-level card's row, built once that row is on screen.
+                    Task {
+                        await Task.yield()
+                        proxy.scrollTo(WorkbenchRowAnchor.target(nested), anchor: .center)
+                    }
+                }
         }
     }
 
     /// The filter and search this workbench's board had while its Board segment stayed chosen (a fold, the overlay's
     /// Show list), put back; nil when there is none. `WorkbenchView` drops it when the owner leaves the Board segment,
-    /// so Board → Sessions → Board opens the board as before. The kept `mode` tells a column-mode rebuild apart.
+    /// so Board → Sessions → Board opens the board as before. The kept `mode` and `revision` tell a column-mode
+    /// rebuild apart.
     private func restoreMemory() -> BoardMemory? {
         guard remembers else { return nil }
         let kept = env.navigation.workbenchBoards[workbenchID]
@@ -69,12 +93,11 @@ struct BoardView: View {
             chosen = kept.filter
             query = kept.query
         }
-        rememberMemory()
         return kept
     }
 
     private func rememberMemory() {
-        let memory = BoardMemory(filter: chosen, query: query, mode: mode)
+        let memory = BoardMemory(filter: chosen, query: query, mode: mode, revision: env.navigation.layoutRevision)
         guard remembers, env.navigation.workbenchBoards[workbenchID] != memory else { return }
         env.navigation.workbenchBoards[workbenchID] = memory
     }
@@ -82,7 +105,7 @@ struct BoardView: View {
     /// After a column-mode rebuild, the target the detail column shows: the lane and the groups that hold its card
     /// open (under All, in `autoOpen` only) and the board scrolls to the card. A card the filter or search hides stays
     /// hidden: the owner's filter is never changed for it.
-    private func scrollToOpened(_ proxy: ScrollViewProxy, filter: BoardFilter?, query: String) {
+    private func scrollToOpened(filter: BoardFilter?, query: String) {
         guard mode != .stack, case let .target(route)? = env.navigation.workbenchDetailPath.first else { return }
         let board = BoardModel(workbenchID: workbenchID, snapshot: replica.snapshot, filter: filter, query: query, now: now)
         guard let (lane, groups) = board.lanes.lazy.compactMap({ lane in
@@ -93,14 +116,12 @@ struct BoardView: View {
             if !folds.isLaneOpen(lane) { autoOpen.lanes.insert(lane.id) }
             autoOpen.groups.formUnion(groups.filter { !folds.isGroupOpen($0) })
         }
-        // After the rows are laid out: a lazy stack finds only the rows it has built, so the lane's header first, then
-        // the card (a nested one is inside its top-level card's row).
-        let rows = BoardRowKey(board)
-        Task {
-            proxy.scrollTo(rows.lane(lane.id), anchor: .top)
-            await Task.yield()
-            proxy.scrollTo(WorkbenchRowAnchor.target(route.id), anchor: .center)
-        }
+        // The top-level card's own row of the lazy stack, which a scroll reaches built or not; a nested card after it.
+        scrollRequest = BoardScrollRequest(
+            row: BoardRowKey(board).card(groups.first ?? route.id),
+            nested: groups.isEmpty ? nil : route.id,
+            serial: (scrollRequest?.serial ?? 0) + 1
+        )
     }
 
     /// The groups above the card `id`, outermost first; nil when no node under `nodes` is it.
@@ -140,8 +161,10 @@ struct BoardView: View {
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, Spacing.small)
                 }
-                ForEach(board.lanes) { lane in
-                    laneView(lane, folds: folds, rows: BoardRowKey(board))
+                // One view per element (docs/review/review-rules.md, Scrolling): each lane header and each shown
+                // top-level card is its own lazy row.
+                ForEach(Self.rows(board, folds: folds)) { row in
+                    rowView(row, folds: folds).id(row.id)
                 }
             }
             .padding(.horizontal, Spacing.large)
@@ -166,11 +189,28 @@ struct BoardView: View {
         .card()
     }
 
-    /// A lane (mockup 5): its title and count, then its cards. Under All
-    /// (`folds` set) the header folds the lane, remembered; Backlog and Done
-    /// start folded.
+    /// The board's lazy rows: each lane's header, then its top-level cards unless the lane is folded.
+    private static func rows(_ board: BoardModel, folds: BoardFolds?) -> [BoardRow] {
+        let keys = BoardRowKey(board)
+        return board.lanes.flatMap { lane -> [BoardRow] in
+            let header = BoardRow(id: keys.lane(lane.id), content: .lane(lane))
+            guard folds?.isLaneOpen(lane) ?? true else { return [header] }
+            return [header] + lane.nodes.map { BoardRow(id: keys.card($0.id), content: .card($0)) }
+        }
+    }
+
     @ViewBuilder
-    private func laneView(_ lane: BoardLane, folds: BoardFolds?, rows: BoardRowKey) -> some View {
+    private func rowView(_ row: BoardRow, folds: BoardFolds?) -> some View {
+        switch row.content {
+        case let .lane(lane): laneHeader(lane, folds: folds)
+        case let .card(node): nodeView(node, folds: folds)
+        }
+    }
+
+    /// A lane's header (mockup 5): its title and count. Under All (`folds` set) it folds the lane, remembered;
+    /// Backlog and Done start folded.
+    @ViewBuilder
+    private func laneHeader(_ lane: BoardLane, folds: BoardFolds?) -> some View {
         if let folds {
             let isOpen = folds.isLaneOpen(lane)
             Button {
@@ -191,14 +231,8 @@ struct BoardView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(SectionHeader.spokenLabel(lane.title, count: lane.nodes.count))
             .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
-            .id(rows.lane(lane.id))
-            if isOpen {
-                ForEach(lane.nodes) { nodeView($0, folds: folds).id(rows.card($0.id)) }
-            }
         } else {
             SectionHeader(lane.title, count: lane.nodes.count, style: .lane)
-                .id(rows.lane(lane.id))
-            ForEach(lane.nodes) { nodeView($0, folds: nil).id(rows.card($0.id)) }
         }
     }
 
@@ -354,12 +388,32 @@ struct BoardNodeView: View {
     }
 }
 
-/// A board's filter and search kept for a fold (`AppNavigation.workbenchBoards`); nil = the opening filter. `mode` is
-/// the column mode the board last showed in.
+/// A board's filter and search kept for a fold (`AppNavigation.workbenchBoards`); nil = the opening filter. `mode` and
+/// `revision` are the column mode and `AppNavigation.layoutRevision` the board last showed in.
 struct BoardMemory: Equatable {
     var filter: BoardFilter?
     var query: String
     var mode: ColumnMode
+    var revision: Int
+}
+
+/// One row of the board's lazy stack: a lane's header or one of its top-level cards, keyed by `BoardRowKey`.
+struct BoardRow: Identifiable {
+    enum Content {
+        case lane(BoardLane)
+        case card(BoardNode)
+    }
+
+    let id: String
+    let content: Content
+}
+
+/// `BoardView.scrollRequest`: the top-level card's row, the nested card inside it (nil when the row is the card), and
+/// a serial so a second request for the same card scrolls again.
+struct BoardScrollRequest: Equatable {
+    let row: String
+    let nested: Int64?
+    let serial: Int
 }
 
 /// Lanes and groups opened for the detail's card after a column-mode rebuild (`BoardView.autoOpen`).
@@ -376,7 +430,7 @@ struct BoardAutoOpen: Equatable {
     }
 }
 
-/// The lazy rows' identity: a lane header and each top-level card are keyed by the filter and search too. With the
+/// The lazy rows' identity (`BoardRow`): a lane header and each top-level card are keyed by the filter and search too. With the
 /// same identity across a chip change, a card in both the old and the new filter kept the old filter's tree (its
 /// children, no fold).
 struct BoardRowKey {
