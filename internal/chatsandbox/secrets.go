@@ -167,19 +167,27 @@ func ExpandSecrets(homes []string) []SecretPath {
 			out = append(out, SecretPath{Path: p, Kind: kind, Prefix: prefix})
 		}
 	}
-	for _, h := range homes {
-		if !filepath.IsAbs(h) {
+	for _, home := range spellings(homes, homes) {
+		for _, s := range secretSpecs {
+			rel, prefix := strings.CutSuffix(s.rel, "*")
+			add(filepath.Join(home, rel), s.kind, prefix)
+		}
+	}
+	return out
+}
+
+// spellings are the absolute ones of dirs, each as given and, when different,
+// with its symlinks resolved.
+func spellings(dirs, homes []string) []string {
+	var out []string
+	for _, d := range dirs {
+		if !filepath.IsAbs(d) {
 			continue
 		}
-		spellings := []string{filepath.Clean(h)}
-		if r := Resolve(h, homes); r != spellings[0] {
-			spellings = append(spellings, r)
-		}
-		for _, home := range spellings {
-			for _, s := range secretSpecs {
-				rel, prefix := strings.CutSuffix(s.rel, "*")
-				add(filepath.Join(home, rel), s.kind, prefix)
-			}
+		clean := filepath.Clean(d)
+		out = append(out, clean)
+		if r := Resolve(d, homes); r != clean {
+			out = append(out, r)
 		}
 	}
 	return out

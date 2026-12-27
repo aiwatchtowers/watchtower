@@ -44,7 +44,7 @@ With OpenCode or GitHub Copilot, the assistant can read the folder in a question
 In these chats it has no tools that write or send, such as creating a target or a Slack message, and no Quick Connections. Ollama reads no folder.
 
 - **What it sees.** Text files of the folder itself, up to 5 MB each. Files git ignores and build folders such as `node_modules` are not shown. A `.env` file that git does not ignore is read like any other file.
-- **Credential files.** Watchtower leaves out your account's credential files, such as those in `~/.ssh`, when it recognizes them. It can miss one that `~/.ssh` or a similar folder only links to.
+- **Credential files.** Watchtower leaves out your account's credential files, such as those in `~/.ssh`, and the sign-in files of Claude Code, Codex, Copilot, Gemini and OpenCode, when it recognizes them. It can miss one that `~/.ssh` or a similar folder only links to, and one in an agent's folder that you moved. It does not recognize a key you wrote into another settings file yourself.
 - **A repository inside the folder.** Files of a submodule or of another repository inside the folder are neither listed nor read. This is also so when the folder itself is no repository: in a folder that holds several repositories the assistant sees only what is not inside one of them. Bind the workbench to the repository you ask about.
 - **Letter case.** If the workbench is on a folder inside a repository and its name differs from the one git recorded only in capital letters (`src` on disk, `Src` in git), files git already tracks are missing. Give the folder the name git recorded.
 

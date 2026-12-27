@@ -485,7 +485,11 @@ untracked and not ignored. Elsewhere they are the folder's own. Left out are the
 build and tool names of `codewalk`'s `hiddenNames` (`.git`, `node_modules`,
 `.build`, `DerivedData`, `.idea`, …), also when tracked; links, though
 `folder_read` follows one to a listed file; and the account's credential files
-(`chatsandbox`'s list: `~/.ssh`, `~/.aws`, …). Other dotfiles show: a `.env` that
+(`chatsandbox`'s list: `~/.ssh`, `~/.aws`, …) with the sign-ins of other coding
+agents (`chatsandbox.AgentSignIns`, for these tools only: the sign-in files in
+`~/.claude`, `~/.codex`, `~/.copilot` and `~/.gemini`, whose skills and
+instructions stay readable, and all of OpenCode's data folder). A new harness that
+keeps a sign-in in a file adds it there. Other dotfiles show: a `.env` that
 git does not ignore is readable. One result holds at most 16 KB, because
 Copilot CLI writes a tool result over 20 KiB to a file and shows the model only a
 preview; `folder_read` cuts a line at 2,000 characters.
@@ -515,6 +519,11 @@ preview; `folder_read` cuts a line at 2,000 characters.
   recognised, and neither is one at the end of a chain of links that passes
   through another folder of `~/Documents` than the opened one. Links are not
   followed there because that would raise a macOS privacy prompt.
+- **Moved agent folders.** `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `COPILOT_HOME` and
+  the `XDG_*` folders are followed only when the server's environment has the
+  variable. Watchtower started from the Dock does not have one that is set only
+  in the login shell. A key written into another file of an agent
+  (`opencode.json`, `config.toml`) is not recognised.
 
 ## Lessons from Copilot
 

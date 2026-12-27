@@ -25,7 +25,7 @@ Their own file tools cannot be used safely as they are. No capture proves that t
 |---|---|
 | P1 | The tools are our own MCP server, bounded to one folder. The harness's own file and shell tools stay off. |
 | P2 | A folder turn has the folder tools **and** the read-only Watchtower tools, as on Claude and Codex. The spec and plan reviewer has the folder tools only, as today it has no Watchtower tools on any provider. |
-| P3 | The folder tools never return a git-ignored file (a local `.env`, build output), anything under `.git`, or a path on the chat's secret list (`~/.ssh`, `~/.aws` and so on), even inside the folder. **Price:** a question about a local config or a build result gets an answer on Claude and a refusal here. The refusal says why. |
+| P3 | The folder tools never return a git-ignored file (a local `.env`, build output), anything under `.git`, a path on the chat's secret list (`~/.ssh`, `~/.aws` and so on) or a sign-in file of another coding agent (below, "Which files"), even inside the folder. **Price:** a question about a local config or a build result gets an answer on Claude and a refusal here. The refusal says why. |
 | P4 | **A loss, the same as on Codex today:** "Not clear?", the branch reviewer and the spec review thread on OpenCode and Copilot can now propose actions (for example, create a target) and cannot read code. After this change they read code and cannot propose actions. A folder and write tools never go together on a provider without a chat gate: text in a file could make the model use them. The alternative is to leave these three chats without the folder: they keep proposals and still cannot read code. Its cost is one more condition in the Desktop (no folder in these three chats on a `folder_tools` provider without a chat gate) and a test for each chat; T6 does it if you choose it. |
 
 ## What changes per feature
@@ -72,12 +72,27 @@ A server without `--read-folder` has none of these. All three are annotated read
 
 ### Which files
 
-The same set for all three tools: what `codewalk.Files` lists, minus the secret list. For `folder_read`, in order:
+The same set for all three tools: what `codewalk.Files` lists, minus the secret list. That list is the chat's (`chatsandbox.ExpandSecrets`) and, for these tools only, the sign-ins of other coding agents (`chatsandbox.AgentSignIns`). For `folder_read`, in order:
 
 1. The path is relative and stays inside; otherwise "outside the folder".
 2. Links are resolved. The resolved path must be inside the folder, have no hidden component (`.git`, `node_modules`, `.build` … — `codewalk`'s own list), not be ignored by git, and not match `chatsandbox.MatchSecret`. A link to an ignored or secret file is therefore refused too.
 3. The resolved path is opened through the root handle, non-blocking (a named pipe cannot hang the call). The opened file must be a regular one, at most 5 MB, with no NUL byte in its first 8 KB. Type, size and content are read from the open handle, never from the path again.
 4. Step 2 is repeated after the open and must give the same file (`os.SameFile`), and the open file must have the same size and modification time after the read as before it, else "the file changed while it was read; try again".
+
+**Sign-ins of other agents.** A person may open the home folder, or an agent's own folder for its skills, so only the sign-in files are left out and the rest is read:
+
+| Below | Left out |
+|---|---|
+| The home | `.claude.json` and its copies |
+| `.claude`, or `CLAUDE_CONFIG_DIR` | `.credentials*`, `.claude.json*`, `backups` |
+| `.codex`, or `CODEX_HOME` | `auth.json*`, `.credentials*` |
+| `.copilot`, or `COPILOT_HOME` | `config.json*`, `mcp-config.json*`, `providers.json*`, `mcp-oauth-config`, `mcp-secrets` |
+| `.gemini` | `oauth_creds.json*`, `google_accounts.json*`, `gemini-credentials.json*`, the MCP and A2A token files, `.env`, and the sign-in and MCP token files of `antigravity`, `antigravity-acp` and `antigravity-cli` |
+| `.config`, or `XDG_CONFIG_HOME` | `github-copilot` whole, `opencode/service.json*` |
+| `.local/share`, or `XDG_DATA_HOME` | `opencode` whole |
+| `.local/state`, or `XDG_STATE_HOME` | `opencode/service.json*` |
+
+A moved folder is known only when the server's own environment has the variable. **Known limits:** Watchtower started from the Dock does not have a variable that is set only in the login shell, so the sign-ins of that moved folder are then read like other files; a key that a person wrote into another file (`opencode.json`, `config.toml`) is not recognised. The chat's own list and gate do not change.
 
 **What git can answer.** Today `codewalk` falls back to a plain directory walk when git fails or lists nothing, which would show ignored files. For these tools it gets a strict mode:
 

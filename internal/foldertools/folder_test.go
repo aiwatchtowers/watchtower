@@ -39,7 +39,10 @@ func plainDir(t *testing.T) string {
 	return dir
 }
 
-// gitInit makes dir a repository and returns its git.
+// gitInit makes dir a repository and returns its git, which has no
+// configuration of the machine's or the owner's. Of the GIT_* only the
+// template folder stays (gittest.DisableBackgroundGit): GIT_DIR would win over
+// dir.
 func gitInit(t *testing.T, dir string) func(args ...string) {
 	t.Helper()
 	bin, ok := gitbin.Locate()
@@ -49,6 +52,10 @@ func gitInit(t *testing.T, dir string) func(args ...string) {
 	git := func(args ...string) {
 		c := exec.Command(bin, args...)
 		c.Dir = dir
+		c.Env = append(slices.DeleteFunc(os.Environ(), func(kv string) bool {
+			name, _, _ := strings.Cut(kv, "=")
+			return strings.HasPrefix(name, "GIT_") && name != "GIT_TEMPLATE_DIR"
+		}), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
 		if out, err := c.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v: %s", args, err, out)
 		}
@@ -57,10 +64,13 @@ func gitInit(t *testing.T, dir string) func(args ...string) {
 	return git
 }
 
+// noEnv is an environment with nothing set.
+func noEnv(string) string { return "" }
+
 // openFolder opens dir with the given secret paths and no home's.
 func openFolder(t *testing.T, dir string, secrets ...string) *Folder {
 	t.Helper()
-	f, err := openWith(dir, nil)
+	f, err := openWith(dir, nil, noEnv)
 	must(t, err)
 	t.Cleanup(func() { must(t, f.Close()) })
 	var list []chatsandbox.SecretPath
@@ -227,7 +237,7 @@ func TestFolderTools01_AccountSecrets(t *testing.T) {
 // openInHome opens dir with the credentials of a fake home.
 func openInHome(t *testing.T, dir, home string) *Folder {
 	t.Helper()
-	f, err := openWith(dir, []string{home})
+	f, err := openWith(dir, []string{home}, noEnv)
 	must(t, err)
 	t.Cleanup(func() { must(t, f.Close()) })
 	return f
@@ -237,13 +247,27 @@ func openInHome(t *testing.T, dir, home string) *Folder {
 // calls each of secrets a credentials file.
 func wantOnlyOK(t *testing.T, f *Folder, secrets ...string) {
 	t.Helper()
+	wantOnly(t, f, []string{"ok.txt"}, secrets...)
+}
+
+// wantOnly is wantOnlyOK for the files shown, in the order of the list, each
+// with the line "needle ok".
+func wantOnly(t *testing.T, f *Folder, shown []string, secrets ...string) {
+	t.Helper()
 	listed, err := f.list(context.Background(), listArgs{})
-	if want := []string{"ok.txt"}; err != nil || !slices.Equal(paths(listed), want) {
-		t.Errorf("list = %q, %v; want %q", paths(listed), err, want)
+	if err != nil || !slices.Equal(paths(listed), shown) {
+		t.Errorf("list = %q, %v; want %q", paths(listed), err, shown)
+	}
+	var lines []string
+	for _, rel := range shown {
+		lines = append(lines, rel+":1:needle ok")
+		if got, err := f.read(context.Background(), readArgs{Path: rel}); err != nil || got.Text != "1\tneedle ok" {
+			t.Errorf("folder_read(%s) = %q, %v", rel, got.Text, err)
+		}
 	}
 	found, err := f.search(context.Background(), searchArgs{Query: "needle"})
-	if want := []string{"ok.txt:1:needle ok"}; err != nil || !slices.Equal(rows(found), want) {
-		t.Errorf("search = %q, %v; want %q", rows(found), err, want)
+	if err != nil || !slices.Equal(rows(found), lines) {
+		t.Errorf("search = %q, %v; want %q", rows(found), err, lines)
 	}
 	for _, rel := range secrets {
 		_, err := answer(f.read, readArgs{Path: rel})
@@ -346,6 +370,139 @@ func TestFolderTools01_OpenHidesTheAccountsSecrets(t *testing.T) {
 	must(t, err)
 	defer func() { must(t, f.Close()) }()
 	wantOnlyOK(t, f, "netrc")
+}
+
+// agentSignIns are files with another agent's sign-in, below a home. env is
+// the variable that moves the folder at the start of the path.
+var agentSignIns = []struct{ env, folder, file string }{
+	{"", "", ".claude.json"},
+	{"", "", ".claude.json.backup.1"},
+	{"CLAUDE_CONFIG_DIR", ".claude", ".claude.json"},
+	{"CLAUDE_CONFIG_DIR", ".claude", ".credentials.json"},
+	{"CLAUDE_CONFIG_DIR", ".claude", "backups/.claude.json.backup.1"},
+	{"CODEX_HOME", ".codex", "auth.json"},
+	{"CODEX_HOME", ".codex", "auth.json.bak"},
+	{"CODEX_HOME", ".codex", ".credentials.json"},
+	{"COPILOT_HOME", ".copilot", "config.json"},
+	{"COPILOT_HOME", ".copilot", "mcp-config.json"},
+	{"COPILOT_HOME", ".copilot", "providers.json"},
+	{"COPILOT_HOME", ".copilot", "mcp-oauth-config/acme.json"},
+	{"COPILOT_HOME", ".copilot", "mcp-secrets/index.json"},
+	{"", ".gemini", "oauth_creds.json"},
+	{"", ".gemini", "google_accounts.json"},
+	{"", ".gemini", "gemini-credentials.json"},
+	{"", ".gemini", "mcp-oauth-tokens.json"},
+	{"", ".gemini", "mcp-oauth-tokens-v2.json"},
+	{"", ".gemini", "a2a-oauth-tokens.json"},
+	{"", ".gemini", ".env"},
+	{"", ".gemini", "antigravity/mcp_oauth_tokens.json"},
+	{"", ".gemini", "antigravity/antigravity-oauth-token"},
+	{"", ".gemini", "antigravity-acp/antigravity-oauth-token"},
+	{"", ".gemini", "antigravity-cli/mcp_oauth_tokens.json"},
+	{"", ".gemini", "antigravity-cli/antigravity-oauth-token"},
+	{"", ".gemini", "antigravity-cli/antigravity-oauth-token-unified"},
+	{"XDG_CONFIG_HOME", ".config", "github-copilot/apps.json"},
+	{"XDG_CONFIG_HOME", ".config", "github-copilot/hosts.json"},
+	{"XDG_CONFIG_HOME", ".config", "opencode/service.json"},
+	{"XDG_DATA_HOME", ".local/share", "opencode/auth.json"},
+	{"XDG_DATA_HOME", ".local/share", "opencode/opencode.db"},
+	{"XDG_STATE_HOME", ".local/state", "opencode/service.json"},
+}
+
+// agentOwnFiles are what a person opens an agent's folder for.
+var agentOwnFiles = []string{
+	".claude/settings.json", ".claude/skills/a/SKILL.md", ".codex/AGENTS.md", ".codex/config.toml", ".codex/skills/a/SKILL.md",
+	".config/opencode/skills/a/SKILL.md", ".copilot/copilot-instructions.md", ".copilot/skills/a/SKILL.md",
+	".gemini/GEMINI.md", ".gemini/skills/a/SKILL.md",
+}
+
+// The home itself is open: the agents' sign-ins stay out in any letter case
+// and through a link, and the rest of their folders can be read.
+func TestFolderTools01_AgentSignIns(t *testing.T) {
+	for name, spell := range map[string]func(string) string{"as named": strings.Clone, "in capitals": strings.ToUpper} {
+		t.Run(name, func(t *testing.T) {
+			home := plainDir(t)
+			var secrets []string
+			for i, s := range agentSignIns {
+				rel := spell(filepath.Join(s.folder, s.file))
+				write(t, home, rel, "needle secret\n")
+				link := fmt.Sprintf("link-%d", i)
+				must(t, os.Symlink(rel, filepath.Join(home, link)))
+				secrets = append(secrets, rel, link)
+			}
+			var shown []string
+			for _, rel := range agentOwnFiles {
+				write(t, home, spell(rel), "needle ok\n")
+				shown = append(shown, spell(rel))
+			}
+			wantOnly(t, openInHome(t, home, home), shown, secrets...)
+		})
+	}
+}
+
+// The sign-in is a link to a file of the opened folder.
+func TestFolderTools01_AgentSignInThatIsALink(t *testing.T) {
+	home, dir := plainDir(t), plainDir(t)
+	write(t, dir, "ok.txt", "needle ok\n")
+	f := openInHome(t, dir, home)
+	var secrets []string
+	for i, s := range agentSignIns {
+		target := fmt.Sprintf("file-%d", i)
+		write(t, dir, target, "needle secret\n")
+		link := filepath.Join(home, s.folder, s.file)
+		must(t, os.MkdirAll(filepath.Dir(link), 0o700))
+		must(t, os.Symlink(filepath.Join(dir, target), link))
+		secrets = append(secrets, target)
+	}
+	wantOnlyOK(t, f, secrets...)
+}
+
+// An agent's folder that a variable moved: the same files below it. A relative
+// value moves nothing.
+func TestFolderTools01_AgentSignInsMoved(t *testing.T) {
+	home, dir := plainDir(t), plainDir(t)
+	env := map[string]string{"UNRELATED": dir}
+	var secrets, shown []string
+	for _, s := range agentSignIns {
+		if s.env == "" {
+			continue
+		}
+		env[s.env] = filepath.Join(dir, s.env)
+		write(t, dir, filepath.Join(s.env, s.file), "needle secret\n")
+		secrets = append(secrets, filepath.Join(s.env, s.file))
+	}
+	for name := range env {
+		if name != "UNRELATED" {
+			write(t, dir, name+"/skills/a/SKILL.md", "needle ok\n")
+			shown = append(shown, name+"/skills/a/SKILL.md")
+		}
+	}
+	slices.Sort(shown)
+	f, err := openWith(dir, []string{home}, func(name string) string { return env[name] })
+	must(t, err)
+	defer func() { must(t, f.Close()) }()
+	wantOnly(t, f, shown, secrets...)
+
+	t.Chdir(dir)
+	write(t, dir, "rel/auth.json", "needle ok\n")
+	f, err = openWith(filepath.Join(dir, "rel"), nil, func(string) string { return "." })
+	must(t, err)
+	defer func() { must(t, f.Close()) }()
+	wantOnly(t, f, []string{"auth.json"})
+}
+
+// Open takes the moved folders from the server's own environment.
+func TestFolderTools01_OpenReadsTheEnvironment(t *testing.T) {
+	home, dir := plainDir(t), plainDir(t)
+	defer func(homes func() []string) { accountHomes = homes }(accountHomes)
+	accountHomes = func() []string { return []string{home} }
+	t.Setenv("CODEX_HOME", dir)
+	write(t, dir, "ok.txt", "needle ok\n")
+	write(t, dir, "auth.json", "needle secret\n")
+	f, err := Open(dir)
+	must(t, err)
+	defer func() { must(t, f.Close()) }()
+	wantOnlyOK(t, f, "auth.json")
 }
 
 // Whether a credential is text must not show, neither by its own path nor

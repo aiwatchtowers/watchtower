@@ -81,11 +81,12 @@ var accountHomes = chatsandbox.AccountHomes
 // Open opens the folder for the life of the server. path must be absolute
 // and an existing folder.
 func Open(path string) (*Folder, error) {
-	return openWith(path, accountHomes())
+	return openWith(path, accountHomes(), os.Getenv)
 }
 
-// openWith is Open for the credentials of the given homes.
-func openWith(path string, homes []string) (*Folder, error) {
+// openWith is Open for the credentials of the given homes. getenv says where
+// another agent's folder was moved to.
+func openWith(path string, homes []string, getenv func(string) string) (*Folder, error) {
 	if !filepath.IsAbs(path) {
 		return nil, fmt.Errorf("the folder must be an absolute path, got %q", path)
 	}
@@ -96,7 +97,7 @@ func openWith(path string, homes []string) (*Folder, error) {
 	if err != nil {
 		return nil, fmt.Errorf("opening the folder: %w", err)
 	}
-	secrets := chatsandbox.ExpandSecrets(homes)
+	secrets := append(chatsandbox.ExpandSecrets(homes), chatsandbox.AgentSignIns(homes, getenv)...)
 	return &Folder{
 		root: root,
 		secrets: func(folders []string) []chatsandbox.SecretPath {
