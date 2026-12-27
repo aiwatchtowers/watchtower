@@ -79,12 +79,13 @@ struct WorkbenchSessionStrip: View {
     /// to. On the session's own pane it swaps this pane in place (the other
     /// pane of a split stays); over its report or Branch review this pane
     /// shows the session in the remembered mode. A mode already on screen in
-    /// the other pane is disabled, not a click that does nothing. It is never
+    /// the other pane is disabled, not a click that does nothing; one under a
+    /// split's drawer there shows, the drawer closing. It is never
     /// lit: it is an action, not a state.
     private func modeButton() -> some View {
         let layout = vm.layout(projectID: project.id)
         let (label, target) = Self.modeButton(pane: pane, sessionID: sessionID, layout: layout)
-        let shownElsewhere = pane != target && layout.visiblePanes.contains(target)
+        let shownElsewhere = pane != target && vm.uncoveredPanes(projectID: project.id).contains(target)
         return KitStripToggle(label, isOn: Binding(
             get: { false },
             set: { _ in

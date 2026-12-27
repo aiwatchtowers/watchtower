@@ -424,6 +424,7 @@ extension WorkbenchesViewModel {
         beginSwitch(projectID: projectID)
         var updated = layout(projectID: projectID)
         let previous = updated.pane(forSession: id).isWorkchat
+        if showCoveredMode(sessionID: id, projectID: projectID) { return }
         updated.setMode(workchat, sessionID: id)
         setLayout(updated, projectID: projectID)
         await showInPane(slot, item: .session(id), projectID: projectID)
@@ -461,7 +462,7 @@ extension WorkbenchesViewModel {
             return
         }
         updated.toggleMode(sessionID: id)
-        setLayout(updated, projectID: projectID)
+        setLayout(updated, projectID: projectID, asking: .session(id))
     }
 
     private func showSession(_ id: Int64, workchat: Bool, projectID: Int64) async {
@@ -479,7 +480,8 @@ extension WorkbenchesViewModel {
     /// focused agent toggles itself; any other split keeps #711's pick.
     func workchatToggleSession(projectID: Int64) -> Int64? {
         guard let id = workchatToggleCandidate(projectID: projectID),
-              layout(projectID: projectID).togglesVisibly(sessionID: id) else { return nil }
+              layout(projectID: projectID).togglesVisibly(sessionID: id)
+                || coveredMode(sessionID: id, projectID: projectID) != nil else { return nil }
         return id
     }
 
@@ -499,7 +501,7 @@ extension WorkbenchesViewModel {
     /// nothing.
     func workchatTogglePane(projectID: Int64) -> WorkspacePane? {
         guard let id = workchatToggleSession(projectID: projectID) else { return nil }
-        return layout(projectID: projectID).visiblePanes.first { WorkspaceLayout.sessionID(of: $0) == id }
+        return uncoveredPanes(projectID: projectID).first { WorkspaceLayout.sessionID(of: $0) == id }
     }
 
     /// Why ⌃` is off, when Watchman's having the session it picks is the
@@ -530,16 +532,33 @@ extension WorkbenchesViewModel {
 
     /// ⌃` and a session strip's Terminal | Workchat (spec 2026-10-20, call
     /// 8): the slot holding session `id` shows its other mode, in place —
-    /// the other pane of a split stays — and that mode is recorded.
+    /// the other pane of a split stays — and that mode is recorded. The
+    /// other mode under a split's drawer shows instead (`showCoveredMode`).
     func toggleMode(sessionID id: Int64, projectID: Int64) {
         beginSwitch(projectID: projectID)
         var updated = layout(projectID: projectID)
         updated.toggleMode(sessionID: id)
+        if showCoveredMode(sessionID: id, projectID: projectID) { return }
         setLayout(updated, projectID: projectID)
     }
 
     /// The session's Changes pane model, made once per session; nil without
     /// the watchtower CLI (the review runs through `workbench review …`).
+    /// The terminal or Workchat of session `id` under a split's drawer.
+    private func coveredMode(sessionID id: Int64, projectID: Int64) -> WorkspacePane? {
+        coveredPane(projectID: projectID).flatMap { WorkspaceLayout.sessionID(of: $0) == id ? $0 : nil }
+    }
+
+    /// The owner asked for the mode of session `id` that a drawer covers: the
+    /// drawer closes, no pane moves, and that mode is recorded.
+    private func showCoveredMode(sessionID id: Int64, projectID: Int64) -> Bool {
+        guard let pane = coveredMode(sessionID: id, projectID: projectID) else { return false }
+        var updated = layout(projectID: projectID)
+        updated.setMode(pane.isWorkchat, sessionID: id)
+        setLayout(updated, projectID: projectID, asking: pane)
+        return true
+    }
+
     func reviewModel(sessionID: Int64, projectID: Int64) -> ReviewChangesModel? {
         if let model = reviewModels[sessionID] { return model }
         guard let cli else { return nil }

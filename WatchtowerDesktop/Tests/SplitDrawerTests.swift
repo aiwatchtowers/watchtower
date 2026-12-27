@@ -240,6 +240,46 @@ final class SplitDrawerTests: XCTestCase {
         XCTAssertTrue(try lit("Board"))
     }
 
+    /// The covered pane swaps to the mode asked for, and is seen.
+    func testShowInTerminalFromACoveredWorkchatShowsTheTerminal() async throws {
+        let vm = try await page((terminalA, .sessionChat(b.id)))
+        await vm.showAsk(askA, projectID: project)
+        await vm.showTerminalFromWorkchat(sessionID: b.id, projectID: project)
+        XCTAssertEqual(vm.layout(projectID: project).visiblePanes, [terminalA, terminalB])
+        XCTAssertNil(shownAsk(vm))
+    }
+
+    /// The strip's mode button and ⌃` ask for the session's other mode, here the covered pane.
+    func testTheModeButtonShowsACoveredOtherMode() async throws {
+        let vm = try await page((terminalA, .sessionChat(a.id)))
+        let bench = try XCTUnwrap(vm.selectedWorkbench)
+        func button(_ title: String, on pane: WorkspacePane) throws -> InspectableView<ViewType.Toggle> {
+            let strip = WorkbenchSessionStrip(vm: vm, project: bench, pane: pane, sessionID: a.id, isSplit: true, isExpanded: false)
+            return try strip.inspect().find(ViewType.Toggle.self) { try $0.find(text: title).string() == title }
+        }
+        XCTAssertTrue(try button("Workchat", on: terminalA).isDisabled(), "side by side it changes nothing")
+        XCTAssertNil(vm.workchatToggleSession(projectID: project))
+        for (name, act) in [("the strip", { try button("Workchat", on: self.terminalA).tap() }),
+                            ("⌃`", { vm.toggleWorkchat(projectID: self.project) })] as [(String, () throws -> Void)] {
+            await vm.showAsk(askA, projectID: project)
+            XCTAssertEqual(vm.coveredPane(projectID: project), .sessionChat(a.id), name)
+            XCTAssertFalse(try button("Workchat", on: terminalA).isDisabled(), name)
+            XCTAssertEqual(vm.workchatTogglePane(projectID: project), terminalA, name)
+            try act()
+            XCTAssertNil(shownAsk(vm), name)
+            XCTAssertEqual(vm.layout(projectID: project).visiblePanes, [terminalA, .sessionChat(a.id)], name)
+            XCTAssertEqual(vm.layout(projectID: project).pane(forSession: a.id), .sessionChat(a.id), "\(name): the mode is kept")
+        }
+        // Over the session's report the button names its remembered mode.
+        set(vm, (.sessionReport(a.id), terminalA))
+        await vm.showAsk(outside, projectID: project)
+        XCTAssertEqual(vm.coveredPane(projectID: project), terminalA)
+        try button("Terminal", on: .sessionReport(a.id)).tap()
+        for _ in 0..<1000 where shownAsk(vm) != nil { await Task.yield() }
+        XCTAssertNil(shownAsk(vm))
+        XCTAssertEqual(vm.layout(projectID: project).visiblePanes, [.sessionReport(a.id), terminalA])
+    }
+
     /// Only a drawer that was open when the owner clicked may close for what he clicked.
     func testASlowOpenLeavesADrawerThatCameMeanwhile() async throws {
         let vm = try await page((terminalA, .board))
