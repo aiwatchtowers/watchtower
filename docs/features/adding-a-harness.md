@@ -163,7 +163,9 @@ change beyond its capability row.
    capture shows; an unknown one sets `harness.Event.UnreadTool`, which an
    armed session is denied. `Caps.Unguarded` stands beside `HookPlugin` until
    the tools an agent needs are mapped, and its refusal comes first, since a
-   restart would not help. OpenCode is there today (#3542). `Event.UnreadHint`
+   restart would not help. No shipped harness sets it now (OpenCode did until
+   #3542); the refusals are tested with a made-up kind,
+   `opencodetest.Unguarded` or, in Swift, `.bundled(unguarded:)`. `Event.UnreadHint`
    may tell the agent another way to do an unread call; `Event.Files` lists
    the files of a call that changes several, each judged on its own, a deleted
    one also as an `rm`. A module that rebuilds `ToolInput` keeps the original in
