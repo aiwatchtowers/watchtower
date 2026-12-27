@@ -808,7 +808,8 @@ enum AgentRegistryBundled {
         "launch_via_cli": false,
         "assistant_connectors": false,
         "quota": true,
-        "unguarded": true
+        "unguarded": true,
+        "reports_tool_calls": true
       },
       "setup": {
         "version": null,

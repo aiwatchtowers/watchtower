@@ -13,7 +13,12 @@ final class ParkedDelivery: SpecReviewQuestionDelivering {
     let park = FetchPark()
     private(set) var calls = 0
 
-    func deliverSpecReviewQuestion(_ line: String, questionID: Int64, sessionID: Int64) async -> SessionLineDelivery.Delivery {
+    func deliverSpecReviewQuestion(
+        _ line: String,
+        questionID: Int64,
+        sessionID: Int64,
+        onHeldEvent: @escaping (SessionLineDelivery.HeldEvent) -> Void
+    ) async -> SessionLineDelivery.Delivery {
         calls += 1
         if calls > 1 { await park.hold() }
         return .held
@@ -30,7 +35,12 @@ final class GatedDelivery: SpecReviewQuestionDelivering {
     private(set) var waiting = 0
     @ObservationIgnored private var parked: [CheckedContinuation<Void, Never>] = []
 
-    func deliverSpecReviewQuestion(_ line: String, questionID: Int64, sessionID: Int64) async -> SessionLineDelivery.Delivery {
+    func deliverSpecReviewQuestion(
+        _ line: String,
+        questionID: Int64,
+        sessionID: Int64,
+        onHeldEvent: @escaping (SessionLineDelivery.HeldEvent) -> Void
+    ) async -> SessionLineDelivery.Delivery {
         await withCheckedContinuation { continuation in
             parked.append(continuation)
             waiting += 1

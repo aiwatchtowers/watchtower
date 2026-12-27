@@ -12,15 +12,23 @@ package enum KeptToolChanges {
     /// `sessionID` happened. An agent started inside another's terminal keeps
     /// its changes under that terminal's session: only the session's own kind
     /// says anything of it. A folder of changes that cannot be read counts as
-    /// one of any run (`distantFuture`). Read it before the row, as a writer
+    /// one of any run (`distantFuture`), and a session's folder that cannot be
+    /// listed as one of every agent that reports its calls. Read it before the row, as a writer
     /// commits first and then removes the file, and after it, as a hook may
     /// have kept one meanwhile. The folders are beside the real file of a
     /// linked database (Go twin `db.ToolsUnrecorded`).
     package static func unrecorded(databasePath: String, sessionID: Int64) -> [String: Date] {
         let database = URL(fileURLWithPath: databasePath).resolvingSymlinksInPath()
         let session = database.deletingLastPathComponent().appendingPathComponent("sessions/\(sessionID)", isDirectory: true)
-        // Absent, or not to be listed: no agent is known to have kept anything.
-        let folders = (try? FileManager.default.contentsOfDirectory(atPath: session.path)) ?? []
+        let folders: [String]
+        do {
+            folders = try FileManager.default.contentsOfDirectory(atPath: session.path)
+        } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
+            return [:]
+        } catch {
+            let reporters = AgentKind.allCases.filter { $0.row?.caps.reportsToolCalls == true }
+            return Dictionary(uniqueKeysWithValues: reporters.map { ($0.rawValue, .distantFuture) })
+        }
         var newest: [String: Date] = [:]
         for folder in folders where folder.hasPrefix(folderPrefix) {
             newest[String(folder.dropFirst(folderPrefix.count))] = newestChange(in: session.appendingPathComponent(folder).path)

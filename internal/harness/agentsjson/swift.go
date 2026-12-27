@@ -171,6 +171,7 @@ package struct AgentFixtureRow: Sendable {
     package let unguarded: Bool
     package var preparesSession = false
     package var hookPlugin = false
+    package var reportsToolCalls = false
     /// The session capability row's boolean caps by their JSON key.
     package let sessionCaps: [String: Bool]
     package let failureSignal: String
@@ -292,6 +293,9 @@ func writeFixtureRow(b *strings.Builder, r Row) {
 	}
 	if r.Caps.HookPlugin {
 		field("hookPlugin", "true")
+	}
+	if r.Caps.ReportsToolCalls {
+		field("reportsToolCalls", "true")
 	}
 	caps, failure := sessionCapFacts(r.Caps.Session)
 	field("sessionCaps", caps)

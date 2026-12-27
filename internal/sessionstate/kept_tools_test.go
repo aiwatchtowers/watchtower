@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 )
 
@@ -61,6 +63,32 @@ func TestLoad_KeptToolChangeDuringTheRead(t *testing.T) {
 	}}), "kept after the first look at the folder")
 	assert.True(t, open(beforeRow{d, func() { require.NoError(t, d.ApplyKeptToolChanges(row)) }}), "applied before the row's read")
 	assert.Empty(t, db.ToolsUnrecorded(path, row))
+}
+
+// PROJ-12: the folder a refused change would lie in cannot be read, so the
+// calls of an agent that reports them are not known.
+func TestLoad_UnreadableSessionFolderHoldsTheReturn(t *testing.T) {
+	prev := agentkind.Registry()
+	t.Cleanup(agentkind.KeepView())
+	reports := true
+	agentkind.SetView(func() []agentkind.Descriptor {
+		return append(slices.Clone(prev), agentkind.Descriptor{Kind: "agy", ReportsToolCalls: reports})
+	})
+	path := filepath.Join(t.TempDir(), "w.db")
+	d, row := toolRowDB(t, path)
+	open := func() bool {
+		t.Helper()
+		r, err := Load(t.Context(), d, row)
+		require.NoError(t, err)
+		r.RunStartedAt = db.AgentStateStamp(time.Now())
+		return ToolOpen(r)
+	}
+	require.False(t, open(), "no folder")
+	require.NoError(t, os.MkdirAll(filepath.Dir(db.SessionDir(path, row)), 0o700))
+	require.NoError(t, os.WriteFile(db.SessionDir(path, row), nil, 0o600))
+	assert.True(t, open())
+	reports = false
+	assert.False(t, open(), "an agent that reports no tool calls")
 }
 
 // The hook keeps a change by the configured path; SQLite names the file a

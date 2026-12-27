@@ -240,6 +240,7 @@ package enum AgentFixtures {
             launchViaCLI: false,
             assistantConnectors: false,
             unguarded: true,
+            reportsToolCalls: true,
             sessionCaps: ["analytics": false, "analytics_context": false, "app_session_id": false, "background_tasks": false, "claude_session_files": false, "compressed_transcript": false, "elicitation": false, "idle_signal": false, "launch_hooks": true, "midturn_input": false, "permission_wait": false, "phone_input": false, "registry_probe": false, "subagent_feed": false, "wake": false],
             failureSignal: "hook",
             transcriptLookup: "none",
@@ -336,6 +337,7 @@ package struct AgentFixtureRow: Sendable {
     package let unguarded: Bool
     package var preparesSession = false
     package var hookPlugin = false
+    package var reportsToolCalls = false
     /// The session capability row's boolean caps by their JSON key.
     package let sessionCaps: [String: Bool]
     package let failureSignal: String

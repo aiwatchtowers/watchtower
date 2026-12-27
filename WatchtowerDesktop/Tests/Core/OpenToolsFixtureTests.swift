@@ -62,7 +62,8 @@ final class OpenToolsFixtureTests: XCTestCase {
         let session = workspace.appendingPathComponent("sessions/7")
         try FileManager.default.removeItem(at: session)
         try Data().write(to: session)
-        XCTAssertEqual(kept(), [:], "a session folder that cannot be listed names no agent")
+        XCTAssertEqual(kept(), ["agy": .distantFuture], "a session folder that cannot be listed: each agent that reports its calls")
+        XCTAssertNil(kept()["claude"], "an agent that reports none never holds")
     }
 
     /// A database behind a link: the changes lie beside the real file (Go

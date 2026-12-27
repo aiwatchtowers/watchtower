@@ -91,6 +91,27 @@ final class SessionLineDeliveryReviewTests: XCTestCase {
         XCTAssertNil(delivery.lookFirst(sessionID))
     }
 
+    /// PROJ-12 (#3033): a spec review round's and a question's held Return is told to its center, whatever its end.
+    func testASpecReviewLinesHeldReturnEndReachesItsCenter() async {
+        delivery.hasHookState = { _ in true }
+        center.toolCallOpen = { _ in true }
+        var round: [SessionLineDelivery.HeldEvent] = []
+        let sent = await delivery.deliverSpecReviewLine("round 1", askID: 7, sessionID: sessionID) { round.append($0) }
+        XCTAssertEqual(sent, .returnHeld)
+        sessions[0].host.giveUpHeldReturn()
+        XCTAssertEqual(round, [.tried(.typed)])
+
+        sessions[0].onOwnerInput?([0x0D]) // through the pane: the host sees its prompt empty too
+        var question: [SessionLineDelivery.HeldEvent] = []
+        let asked = await delivery.deliverSpecReviewQuestion("Per user?", questionID: 5, sessionID: sessionID) {
+            question.append($0)
+        }
+        XCTAssertEqual(asked, .returnHeld)
+        center.hostLinkMoved(sessionID, connected: false)
+        sessions[0].onExit?(0)
+        XCTAssertEqual(question, [.tried(.unknown)])
+    }
+
     func testOnlyPhoneInputKeepsFormatCharacters() {
         XCTAssertTrue(SessionLineDelivery.LineKey.input("a").keepsFormatCharacters)
         XCTAssertFalse(SessionLineDelivery.LineKey.ask(1).keepsFormatCharacters)

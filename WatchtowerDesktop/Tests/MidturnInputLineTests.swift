@@ -360,7 +360,7 @@ final class MidturnInputLineTests: XCTestCase {
         let control = control()
         func send() async -> WatchmanJournalViewModel.CourierOutcome {
             await AppState.courierLine("Watchman decided: global", itemID: 7, sessionID: session, delivery: delivery,
-                                       control: control, center: center) { true }
+                                       control: control, center: center, mayType: { true }, onHeld: { _ in })
         }
         set(.running, hook: false, mark: true)
         let marked = await send()

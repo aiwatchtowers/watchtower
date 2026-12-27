@@ -554,6 +554,11 @@ final class WatchmanFeedbackPhoneTests: XCTestCase {
         XCTAssertEqual(WatchmanPhoneText.correctionDelivery(refused, verdict: "corrected"),
                        "Not sent — this iPhone may not type into sessions. Retry it in the journal on your tower.")
         XCTAssertEqual(WatchmanPhoneText.correctionDelivery(sent, verdict: "corrected"), "Sent to the session")
+        let unconfirmed = WatchmanSession.Decision(itemID: 12, messageID: 9001, feedback: "corrected",
+                                                   feedbackText: "Drop it", correctionUnconfirmed: true)
+        XCTAssertEqual(WatchmanPhoneText.correctionDelivery(unconfirmed, verdict: "corrected"),
+                       "The session did not confirm it: it may have been sent. Look at its terminal on your tower.",
+                       "no second send is offered (#3033)")
         XCTAssertNil(WatchmanPhoneText.correctionDelivery(unsent, verdict: "ok"))
     }
 

@@ -11,7 +11,14 @@ protocol SpecReviewLineDelivering: AnyObject {
     /// tries it again on its next poll. `.noSession` only when the session
     /// is surely gone: never before the launch's reattach of hosted runs is
     /// done, nor when a new run of it started meanwhile (both `.held`).
-    func deliverSpecReviewLine(_ line: String, askID: Int64, sessionID: Int64) async -> SessionLineDelivery.Delivery
+    /// `.returnHeld` is not its end: `onHeldEvent` hears how the held Return
+    /// ended (`SessionLineDelivery.deliverLine`).
+    func deliverSpecReviewLine(
+        _ line: String,
+        askID: Int64,
+        sessionID: Int64,
+        onHeldEvent: @escaping (SessionLineDelivery.HeldEvent) -> Void
+    ) async -> SessionLineDelivery.Delivery
     /// The round's line will not be asked for again (its loop ended): a
     /// line filed after it in the session's order may go now.
     func forgetSpecReviewLine(askID: Int64)
@@ -21,8 +28,10 @@ protocol SpecReviewLineDelivering: AnyObject {
 }
 
 extension SessionLineDelivery: SpecReviewLineDelivering {
-    func deliverSpecReviewLine(_ line: String, askID: Int64, sessionID: Int64) async -> Delivery {
-        await specReviewLines.send(line, key: .specReview(askID), sessionID: sessionID)
+    func deliverSpecReviewLine(
+        _ line: String, askID: Int64, sessionID: Int64, onHeldEvent: @escaping (HeldEvent) -> Void
+    ) async -> Delivery {
+        await specReviewLines.send(line, key: .specReview(askID), sessionID: sessionID, onHeldEvent: onHeldEvent)
     }
 
     func forgetSpecReviewLine(askID: Int64) {
@@ -35,8 +44,10 @@ extension SessionLineDelivery: SpecReviewLineDelivering {
 
     /// One try of a spec review line (a round's or a thread question's),
     /// in `specReviewLines`' order.
-    func deliverSpecReviewKeyed(_ line: String, key: LineKey, sessionID: Int64) async -> Delivery {
-        var delivery = await deliverLine(line, key: key, sessionID: sessionID) { _ in }
+    func deliverSpecReviewKeyed(
+        _ line: String, key: LineKey, sessionID: Int64, onHeldEvent: @escaping (HeldEvent) -> Void
+    ) async -> Delivery {
+        var delivery = await deliverLine(line, key: key, sessionID: sessionID, onHeldEvent: onHeldEvent)
         // A session not reattached yet after Keep Sessions and Quit or an
         // update is not gone: revealing it would end a live author's loop.
         if delivery == .noSession, !hostRunsSettled || isLive(sessionID) {
@@ -66,7 +77,8 @@ extension SessionLineDelivery: SpecReviewLineDelivering {
 @MainActor
 final class SpecReviewLineOrder {
     typealias Deliver = @MainActor (
-        _ line: String, _ key: SessionLineDelivery.LineKey, _ sessionID: Int64
+        _ line: String, _ key: SessionLineDelivery.LineKey, _ sessionID: Int64,
+        _ onHeldEvent: @escaping (SessionLineDelivery.HeldEvent) -> Void
     ) async -> SessionLineDelivery.Delivery
 
     nonisolated static let staleAfter: TimeInterval = 30
@@ -89,7 +101,13 @@ final class SpecReviewLineOrder {
 
     /// Files `key` in its session's order on its first ask, then tries it
     /// when it is first in line; `.queued` while an earlier line waits.
-    func send(_ line: String, key: SessionLineDelivery.LineKey, sessionID: Int64) async -> SessionLineDelivery.Delivery {
+    /// `onHeldEvent` hears how a Return the host holds ended.
+    func send(
+        _ line: String,
+        key: SessionLineDelivery.LineKey,
+        sessionID: Int64,
+        onHeldEvent: @escaping (SessionLineDelivery.HeldEvent) -> Void
+    ) async -> SessionLineDelivery.Delivery {
         let stamp = now()
         var queue = (queues[sessionID] ?? []).filter {
             $0.key == key || trying.contains($0.key) || stamp.timeIntervalSince($0.lastAsked) <= Self.staleAfter
@@ -102,7 +120,7 @@ final class SpecReviewLineOrder {
         queues[sessionID] = queue
         guard queue.first?.key == key, !trying.contains(key) else { return .queued }
         trying.insert(key)
-        let delivery = await deliver(line, key, sessionID)
+        let delivery = await deliver(line, key, sessionID, onHeldEvent)
         trying.remove(key)
         if delivery != .held, delivery != .queued { forget(key) }
         return delivery
@@ -133,7 +151,9 @@ extension WorkbenchCLI: SpecReviewRevealing {}
 ///   a held or queued line is tried again on the next poll; a line whose
 ///   delivery was not confirmed (`unknown`) is never sent again, after a
 ///   relaunch neither (`unknownKey` in the defaults, per database, while
-///   its round is pending), and its row says so (`unknownAsks`, P25); such
+///   its round is pending), and its row says so (`unknownAsks`, P25); one
+///   whose Return the host holds counts so for a relaunch until its end is
+///   known; such
 ///   a round still ends its loop when its session is gone;
 /// - when the session is not running, the loop ends (`spec-review reveal
 ///   --reason session_gone`, once per ask per run) and the owner gets the ask;
@@ -164,6 +184,9 @@ final class SpecReviewLoopCenter {
     @ObservationIgnored private let pollInterval: Duration
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var pollTask: Task<Void, Never>?
+    /// Rounds whose Return the host holds, as `delivered`: marked `unknown` for a relaunch, their row says nothing
+    /// until that Return ends (`returnEnded`).
+    @ObservationIgnored private var holding: Set<String> = []
     /// Rounds typed this run, as `ask id|finished_at`.
     @ObservationIgnored private var delivered: Set<String> = []
     /// Asks whose loop this run asked the CLI to end.
@@ -213,7 +236,9 @@ final class SpecReviewLoopCenter {
         let stored = unknownRounds
         let kept = stored.intersection(pending.map(Self.key))
         if kept != stored { unknownRounds = kept }
-        let asks = Set(pending.filter { kept.contains(Self.key($0)) }.map(\.askID))
+        holding.formIntersection(kept)
+        let shown = kept.subtracting(holding)
+        let asks = Set(pending.filter { shown.contains(Self.key($0)) }.map(\.askID))
         if asks != unknownAsks { unknownAsks = asks }
     }
 
@@ -286,21 +311,56 @@ final class SpecReviewLoopCenter {
         }
         guard !delivered.contains(key) else { return }
         let line = OwnerAskPrompt.specReviewLine(askID: round.askID, round: round.round, items: round.items)
-        switch await delivery.deliverSpecReviewLine(line, askID: round.askID, sessionID: round.sessionID) {
-        case .submitted, .ownerReturned, .typed, .returnHeld, .copied:
+        var ended = false
+        let sent = await delivery.deliverSpecReviewLine(line, askID: round.askID, sessionID: round.sessionID) { [weak self] event in
+            guard case let .tried(end) = event else { return }
+            ended = true
+            self?.returnEnded(askID: round.askID, key: key, end)
+        }
+        switch sent {
+        case .submitted, .ownerReturned, .typed, .copied:
             delivered.insert(key)
-        case .unknown:
-            // It may have reached the author: never sent again (P25), after
-            // a relaunch neither; the round stays stored for the next brief,
-            // and its row says so.
-            NSLog("SpecReviewLoop: ask %lld: %@", round.askID, SessionLineDelivery.reviewUnknownNote)
+        case .returnHeld:
+            // Its end may have come before this answer: it stands.
+            guard !ended else { return }
+            // The host may press it after this app quits: marked for a relaunch until its end is known.
             delivered.insert(key)
+            holding.insert(key)
             unknownRounds.insert(key)
-            unknownAsks.insert(round.askID)
+        case .unknown:
+            mayHaveGone(askID: round.askID, key: key)
         case .held, .queued:
             break
         case .noSession:
             await revealGone(round.askID)
+        }
+    }
+
+    /// The line may have reached the author: never sent again (P25), after a
+    /// relaunch neither; the round stays stored for the next brief, and its
+    /// row says so.
+    private func mayHaveGone(askID: Int64, key: String) {
+        NSLog("SpecReviewLoop: ask %lld: %@", askID, SessionLineDelivery.reviewUnknownNote)
+        delivered.insert(key)
+        unknownRounds.insert(key)
+        unknownAsks.insert(askID)
+    }
+
+    /// How the Return the host held for a round's line ended. `.noSession`:
+    /// its run ended with nothing sent, so the next pass tries the round
+    /// again (a gone session ends its loop there).
+    private func returnEnded(askID: Int64, key: String, _ end: SessionLineDelivery.Delivery) {
+        switch end {
+        case .held, .queued, .returnHeld:
+            return
+        case .unknown:
+            holding.remove(key)
+            mayHaveGone(askID: askID, key: key)
+        case .submitted, .ownerReturned, .typed, .copied, .noSession:
+            holding.remove(key)
+            unknownRounds.remove(key)
+            unknownAsks.remove(askID)
+            if end == .noSession { delivered.remove(key) } else { delivered.insert(key) }
         }
     }
 

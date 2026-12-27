@@ -309,6 +309,19 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
         feedback == "corrected" && correctionSentAt == nil
     }
 
+    /// The `correction_problem` of a correction its session did not confirm (P25): it may have been sent, so it is
+    /// never offered for a second send, on this Mac or on the phone (Go twin `db.WatchmanCorrectionUnconfirmed`).
+    package static let unconfirmedCorrection =
+        "the session did not confirm it: it may have been sent, so look at its terminal"
+
+    /// The correction may have been sent, with nothing to confirm it (`unconfirmedCorrection`; Go twin
+    /// `db.WatchmanCorrectionMayHaveGone`). A reason stored before that sentence existed counts too.
+    package var correctionUnconfirmed: Bool {
+        correctionUnsent && (correctionProblem == Self.unconfirmedCorrection
+            || (correctionProblem.hasPrefix("the line to session ")
+                && correctionProblem.hasSuffix(" was cut off and may be in its prompt")))
+    }
+
     /// An armed session that stopped and did not go on after Watchman's
     /// pings (tuning spec §4b): parked to the owner, never a decision.
     package var isStall: Bool { kind == "stall" }

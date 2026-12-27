@@ -136,8 +136,8 @@ extension AppState {
             isLive: { [weak self] in self?.sessionLineDelivery?.isLive($0) ?? false },
             deliver: { [weak self] line, itemID, sessionID, onHeld in
                 guard let delivery = self?.sessionLineDelivery else { return .noSession }
-                return await delivery.deliverLine(line, key: .watchmanCorrection(itemID), sessionID: sessionID,
-                                                  onHeldEvent: onHeld)
+                return await Self.correctionLine(line, itemID: itemID, sessionID: sessionID, delivery: delivery,
+                                                 onHeld: onHeld)
             },
             startSession: { [weak self] item, line in
                 guard let workbenches = self?.workbenchesViewModel else {
@@ -156,11 +156,11 @@ extension AppState {
                 let phones = try await MobileHubCLI(runner: ProcessCLIRunner.makeDefault()).phones()
                 return Set(phones.filter(\.typingAllowed).map(\.deviceID))
             },
-            courierDeliver: { [weak self] line, itemID, sessionID, mayType in
+            courierDeliver: { [weak self] line, itemID, sessionID, mayType, onHeld in
                 guard let self, let delivery = sessionLineDelivery,
                       let control = workbenchesViewModel?.sessionControl else { return .delivered(.noSession) }
                 return await Self.courierLine(line, itemID: itemID, sessionID: sessionID, delivery: delivery,
-                                              control: control, center: terminalCenter, mayType: mayType)
+                                              control: control, center: terminalCenter, mayType: mayType, onHeld: onHeld)
             },
             sessionRun: { [weak self] in self?.sessionLineDelivery?.run($0) },
             lookFirst: { [weak self] in self?.sessionLineDelivery?.lookFirst($0) },
@@ -179,6 +179,23 @@ extension AppState {
         }
     }
 
+    /// The journal's own line (Correct…, Retry), PROJ-12's delivery. One cut off mid-way may or may not be in the
+    /// prompt, so it is `.unknown`, as the courier's (`courierLine`); a held line's later try the same.
+    static func correctionLine(
+        _ line: String,
+        itemID: Int64,
+        sessionID: Int64,
+        delivery: SessionLineDelivery,
+        onHeld: @escaping (SessionLineDelivery.HeldEvent) -> Void
+    ) async -> SessionLineDelivery.Delivery {
+        let key = SessionLineDelivery.LineKey.watchmanCorrection(itemID)
+        let sent = await delivery.deliverLine(line, key: key, sessionID: sessionID) { [weak delivery] event in
+            let cutOff = event == .tried(.typed) && delivery?.wasCutOff(key) == true
+            onHeld(cutOff ? .tried(.unknown) : event)
+        }
+        return sent == .typed && delivery.wasCutOff(key) ? .unknown : sent
+    }
+
     /// The courier's line (#2732): PROJ-12's delivery with bracketed paste only (never the clipboard), behind
     /// PROJ-16's condition (2) as a phone's line (`SessionControl.phoneLineGate`, by the agent of the session's row
     /// in `center`, which a launch reattach fills even for a workbench never opened; none = the strict check). A held or
@@ -187,7 +204,7 @@ extension AppState {
     /// during it types nothing (#2811). The window left is the state re-read after the grant read — for a hosted
     /// session that waits for the host's list reply (`SessionHostClient.replyTimeout`, 2 s) — plus the hosted
     /// handoff before the paste (accepted: reading the grant again would reopen the prompt window). A line cut off
-    /// mid-way is `.cutOff`, never sent (#2732 S2).
+    /// mid-way is `.cutOff`, never sent (#2732 S2). `onHeld` hears how a Return the host held ended.
     static func courierLine(
         _ line: String,
         itemID: Int64,
@@ -195,15 +212,15 @@ extension AppState {
         delivery: SessionLineDelivery,
         control: SessionControl,
         center: TerminalCenter,
-        mayType: @escaping SessionLineDelivery.FreshCheck
+        mayType: @escaping SessionLineDelivery.FreshCheck,
+        onHeld: @escaping (SessionLineDelivery.HeldEvent) -> Void
     ) async -> WatchmanJournalViewModel.CourierOutcome {
         let key = SessionLineDelivery.LineKey.input("watchman-correction:\(itemID)")
         let agent: @MainActor () -> AgentKind? = { [weak center] in center?.agent(of: sessionID) }
-        let noHeldEvents: (SessionLineDelivery.HeldEvent) -> Void = { _ in }
         let sent = await delivery.deliverLine(line, key: key, sessionID: sessionID, gate: control.phoneLineGate(agent: agent),
                                               freshCheck: mayType, copyingWithoutPaste: false,
                                               returnCheck: { [weak control] in control?.mayReturn($0) ?? false },
-                                              onHeldEvent: noHeldEvents)
+                                              onHeldEvent: onHeld)
         if sent == .held || sent == .queued { delivery.dropHeld(sessionID: sessionID) { $0 == key } }
         return sent == .typed && delivery.wasCutOff(key) ? .cutOff : .delivered(sent)
     }

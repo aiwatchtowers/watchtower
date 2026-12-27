@@ -10,7 +10,12 @@ import WatchtowerCore
 /// only when the session is surely gone.
 @MainActor
 protocol SpecReviewQuestionDelivering: AnyObject {
-    func deliverSpecReviewQuestion(_ line: String, questionID: Int64, sessionID: Int64) async -> SessionLineDelivery.Delivery
+    func deliverSpecReviewQuestion(
+        _ line: String,
+        questionID: Int64,
+        sessionID: Int64,
+        onHeldEvent: @escaping (SessionLineDelivery.HeldEvent) -> Void
+    ) async -> SessionLineDelivery.Delivery
     /// The question closed before its line went: a line filed after it in
     /// the session's order may go now.
     func forgetSpecReviewQuestion(questionID: Int64)
@@ -25,8 +30,11 @@ extension SpecReviewQuestionDelivering {
 extension SessionLineDelivery: SpecReviewQuestionDelivering {
     /// In the session's spec review order (`SpecReviewLineOrder`), behind a
     /// round's findings line filed before it.
-    func deliverSpecReviewQuestion(_ line: String, questionID: Int64, sessionID: Int64) async -> Delivery {
-        await specReviewLines.send(line, key: .specReviewQuestion(questionID), sessionID: sessionID)
+    func deliverSpecReviewQuestion(
+        _ line: String, questionID: Int64, sessionID: Int64, onHeldEvent: @escaping (HeldEvent) -> Void
+    ) async -> Delivery {
+        await specReviewLines.send(line, key: .specReviewQuestion(questionID), sessionID: sessionID,
+                                   onHeldEvent: onHeldEvent)
     }
 
     func forgetSpecReviewQuestion(questionID: Int64) {
@@ -261,8 +269,14 @@ final class SpecReviewThreadCenter {
     /// One try of a question's line; true when it closed the question (its
     /// session is gone).
     private func deliverQuestion(_ pending: PendingQuestion) async -> Bool {
-        switch await delivery.deliverSpecReviewQuestion(pending.line, questionID: pending.id,
-                                                        sessionID: pending.sessionID) {
+        var ended = false
+        let sent = await delivery.deliverSpecReviewQuestion(pending.line, questionID: pending.id,
+                                                            sessionID: pending.sessionID) { [weak self] event in
+            guard case let .tried(end) = event else { return }
+            ended = true
+            self?.returnEnded(pending, end)
+        }
+        switch sent {
         case .submitted, .ownerReturned:
             undelivered[pending.id] = nil
             delivered.insert(pending.id)
@@ -272,7 +286,8 @@ final class SpecReviewThreadCenter {
             delivered.insert(pending.id)
             tell(pending.thread, Self.typedNotice(lookFirst: delivery.lookFirst(pending.sessionID)))
         case .returnHeld:
-            // The session host sends it; the terminal's bar says if it does not.
+            // The session host sends it; `returnEnded` hears if it does not, maybe before this answer.
+            guard !ended else { break }
             undelivered[pending.id] = nil
             delivered.insert(pending.id)
         case .copied:
@@ -292,6 +307,32 @@ final class SpecReviewThreadCenter {
             return true
         }
         return false
+    }
+
+    /// How the Return the host held for a question's line ended. `.noSession`:
+    /// its run ended with nothing sent, so the next pass tries it again (a
+    /// gone session closes the question there).
+    private func returnEnded(_ pending: PendingQuestion, _ end: SessionLineDelivery.Delivery) {
+        switch end {
+        case .held, .queued, .returnHeld:
+            return
+        case .noSession:
+            delivered.remove(pending.id)
+            undelivered[pending.id] = pending
+            startPolling()
+            return
+        case .submitted, .ownerReturned:
+            break
+        case .typed:
+            tell(pending.thread, Self.typedNotice(lookFirst: delivery.lookFirst(pending.sessionID)))
+        case .copied:
+            tell(pending.thread, Self.copiedNotice)
+        case .unknown:
+            // It may have reached the author: never sent again (P25).
+            tell(pending.thread, SessionLineDelivery.reviewUnknownNote)
+        }
+        undelivered[pending.id] = nil
+        delivered.insert(pending.id)
     }
 
     /// One pass: types the questions not typed yet, then sends the

@@ -188,7 +188,7 @@ final class TerminalCenter {
     /// host may still run them (#1086): the pane shows the disconnected bar
     /// with Reconnect, and no Restart. The state stays `.running` — the run
     /// is not over until the host says so.
-    private(set) var hostLinks: [Int64: HostedTerminalSession.HostLink] = [:]
+    var hostLinks: [Int64: HostedTerminalSession.HostLink] = [:]
     /// Live runs the host holds for a row beside the one the row shows
     /// (#1086: a Restart before this fix could launch one beside a lost
     /// run), by row: never signalled by a reattach, counted live

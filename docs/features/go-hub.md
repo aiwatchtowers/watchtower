@@ -1298,7 +1298,8 @@ its `Options.Watchman`; without it every kind is `not_supported`.
   evidence `{kind: "target", label: "drafted"}` only for a new goal (`SetRequest.DraftedFrom`, the hand-over's
   `drafted_from` param); 0 or absent = typed, or an older tower. `decisions` are the newest 40 decision lines of the
   goal's Watchman chat (`client_key` `watchman:item:N`), newest first, each with its item's judgement, `correction_sent_at` (a correction that reached a session) and `correction_problem`
-  (why the Mac's courier did not send it, absent once sent or from an older Mac); `judgeable` is
+  (why the Mac's courier did not send it, absent once sent or from an older Mac) or `correction_unconfirmed` (it may have
+  been sent, nothing confirmed it; `correction_problem` is absent then); `judgeable` is
   the Desktop's own predicate (`db.WatchmanTwinDecisionSQL`). A line whose item is gone is left out. An older tower
   sends none of them; the phone then shows no History, tag or buttons.
 - **`progress`** (`watchman_progress.go`, from `watchmangoal.LoadProgressOf`; absent for a session with no target that is
@@ -1359,7 +1360,8 @@ its `Options.Watchman`; without it every kind is `not_supported`.
   app's courier types it into the item's session only while that session runs on the Mac with bracketed paste and the
   phone still holds the typing grant (PROJ-16), read right before the try; it never starts a session or copies
   (watchman.md, Correct…). The slice's decision then carries `correction_sent_at` ("Sent to the session"), or
-  `correction_problem` ("Not sent — <reason>. Retry it in the journal on your tower."); with neither the phone says only
+  `correction_problem` ("Not sent — <reason>. Retry it in the journal on your tower."), or `correction_unconfirmed`
+  ("The session did not confirm it: it may have been sent. Look at its terminal on your tower."); with none the phone says only
   "Saved. Your tower sends it to the session when it can." (an older Mac never reports). A corrected text over 4000 characters (or 16000 bytes) is `invalid_params`,
   and the text a result echoes is clipped to the same limit. Learning reads it like a Mac judgement (`TestJournalSource_PhoneJudgementBecomesPrecedent`).
 

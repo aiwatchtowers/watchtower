@@ -190,9 +190,9 @@ final class SessionLineDelivery {
     private var heldReturns: [String: (sessionID: Int64, onEvent: (HeldEvent) -> Void)] = [:]
     /// The spec review lines' own order per session: a round's findings
     /// line and a thread's question go one at a time, in filing order.
-    private(set) lazy var specReviewLines = SpecReviewLineOrder { [weak self] line, key, sessionID in
+    private(set) lazy var specReviewLines = SpecReviewLineOrder { [weak self] line, key, sessionID, onHeldEvent in
         // No delivery left (the app is going away): held, never "no session".
-        await self?.deliverSpecReviewKeyed(line, key: key, sessionID: sessionID) ?? .held
+        await self?.deliverSpecReviewKeyed(line, key: key, sessionID: sessionID, onHeldEvent: onHeldEvent) ?? .held
     }
 
     init(terminalCenter: TerminalCenter?) {

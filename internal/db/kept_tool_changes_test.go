@@ -1,6 +1,7 @@
 package db
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/agentkind"
 )
 
 func fileToolDB(t *testing.T) (d *DB, path string, id int64) {
@@ -212,12 +215,62 @@ func TestProj12_KeptToolChangeOfAnotherAgent(t *testing.T) {
 	assert.JSONEq(t, `{"`+toolConvMain+`":{"5":"2026-12-14T10:00:05.000Z"}}`, storedOpenTools(t, d, id).String)
 }
 
-// The session's own folder that cannot be listed names no agent: nothing holds.
-func TestProj12_UnreadableSessionFolderHoldsNothing(t *testing.T) {
+// reportTools makes the kinds report their tool calls, as a harness module
+// that implements harness.ToolCallReporter does.
+func reportTools(t *testing.T, kinds ...agentkind.Kind) {
+	t.Helper()
+	prev := agentkind.Registry()
+	t.Cleanup(agentkind.KeepView())
+	agentkind.SetView(func() []agentkind.Descriptor {
+		out := slices.Clone(prev)
+		for i := range out {
+			out[i].ReportsToolCalls = slices.Contains(kinds, out[i].Kind)
+		}
+		return out
+	})
+}
+
+// PROJ-12: a session's folder that cannot be listed may hide a change of the
+// row's own agent, so its calls are not known and its Return waits. An agent
+// that reports no tool calls never keeps one: nothing holds there. A folder
+// that is not there is empty.
+func TestProj12_UnreadableSessionFolderHoldsItsOwnAgent(t *testing.T) {
 	d, path, id := fileToolDB(t)
-	require.NoError(t, os.MkdirAll(filepath.Dir(SessionDir(path, id)), 0o700))
-	require.NoError(t, os.WriteFile(SessionDir(path, id), nil, 0o600))
-	assert.False(t, toolsOpen(t, d, id, time.Now()))
+	run := time.Now()
+	dir := SessionDir(path, id)
+	readable := func() {
+		t.Helper()
+		_ = os.Chmod(filepath.Dir(dir), 0o700)
+		_ = os.Chmod(dir, 0o700)
+		require.NoError(t, os.RemoveAll(filepath.Dir(dir)))
+	}
+	t.Cleanup(readable)
+	reportTools(t, agentkind.Codex)
+	assert.False(t, toolsOpen(t, d, id, run), "no folder")
+	for name, breaks := range map[string]func() error{
+		"not a folder": func() error {
+			return errors.Join(os.MkdirAll(filepath.Dir(dir), 0o700), os.WriteFile(dir, nil, 0o600))
+		},
+		"no permission": func() error { return errors.Join(os.MkdirAll(dir, 0o700), os.Chmod(dir, 0)) },
+		"its parent":    func() error { return errors.Join(os.MkdirAll(dir, 0o700), os.Chmod(filepath.Dir(dir), 0)) },
+	} {
+		require.NoError(t, breaks(), name)
+		assert.Equal(t, unknownSince, unrecorded(path, id), name)
+		assert.True(t, toolsOpen(t, d, id, run), name)
+		require.Error(t, d.ApplyKeptToolChanges(id), name)
+		require.Error(t, d.ApplyToolChange(id, ToolChange{Op: ToolCloseAll}, run), "%s: a close it cannot order is no close", name)
+
+		reportTools(t, agentkind.Claude)
+		assert.False(t, toolsOpen(t, d, id, run), "%s: an agent that reports no calls", name)
+		require.NoError(t, d.ApplyKeptToolChanges(id), name)
+		require.NoError(t, d.ApplyToolChange(id, ToolChange{Op: ToolCloseAll}, run), name)
+		reportTools(t, agentkind.Codex)
+
+		readable()
+		assert.False(t, toolsOpen(t, d, id, run), "%s: over once the folder is read again", name)
+	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(dir), 0o700))
+	require.NoError(t, os.WriteFile(dir, nil, 0o600))
 	for _, kind := range []string{"", "../x"} {
 		assert.Error(t, KeepToolChange(path, id, kind, ToolChange{Op: ToolOpen}, time.Now()), kind)
 	}

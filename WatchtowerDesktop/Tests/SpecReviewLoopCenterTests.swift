@@ -9,10 +9,19 @@ private final class FakeLineDelivery: SpecReviewLineDelivering {
     var answers: [SessionLineDelivery.Delivery] = []
     private(set) var lines: [(line: String, askID: Int64, sessionID: Int64)] = []
 
-    func deliverSpecReviewLine(_ line: String, askID: Int64, sessionID: Int64) async -> SessionLineDelivery.Delivery {
+    func deliverSpecReviewLine(
+        _ line: String,
+        askID: Int64,
+        sessionID: Int64,
+        onHeldEvent: @escaping (SessionLineDelivery.HeldEvent) -> Void
+    ) async -> SessionLineDelivery.Delivery {
         lines.append((line, askID, sessionID))
+        onHeld = onHeldEvent
         return answers.isEmpty ? .submitted : answers.removeFirst()
     }
+
+    /// How the last line's held Return ended is told here.
+    private(set) var onHeld: ((SessionLineDelivery.HeldEvent) -> Void)?
 
     private(set) var forgotten: [Int64] = []
     func forgetSpecReviewLine(askID: Int64) { forgotten.append(askID) }
@@ -156,6 +165,74 @@ final class SpecReviewLoopCenterTests: XCTestCase {
         XCTAssertEqual(delivery.lines.count, 2, "the next round goes")
         XCTAssertTrue(center.unknownAsks.isEmpty)
         XCTAssertNil(defaults.dictionary(forKey: SpecReviewLoopCenter.unknownKey), "the old round's mark is gone")
+    }
+
+    private func relaunch() {
+        center.stop()
+        center = SpecReviewLoopCenter(dbPool: pool, delivery: delivery, cli: cli, defaults: defaults)
+    }
+
+    /// PROJ-12 (#3033): the host held the round's Return and nobody saw how it ended: the round's row says so, and
+    /// it is never sent again, after a relaunch neither.
+    func testAHeldRoundWithAnUnknownEndIsShownAndNeverSentAgain() async throws {
+        let ask = try await insertRound()
+        delivery.answers = [.returnHeld]
+        await center.poll()
+        await center.poll()
+        XCTAssertTrue(center.unknownAsks.isEmpty, "the host still holds it: nothing to say yet")
+
+        delivery.onHeld?(.tried(.unknown))
+        XCTAssertEqual(center.unknownAsks, [ask])
+        await center.poll()
+        XCTAssertEqual(center.unknownAsks, [ask])
+
+        relaunch()
+        await center.poll()
+        XCTAssertEqual(center.unknownAsks, [ask], "the relaunched row still says so")
+        XCTAssertEqual(delivery.lines.count, 1, "never sent again")
+    }
+
+    /// The app quits while the host holds the round's Return: the host may press it later, so the relaunched app
+    /// says the round may have gone and does not send it again.
+    func testARoundHeldAtTheQuitIsNotSentAgain() async throws {
+        let ask = try await insertRound()
+        delivery.answers = [.returnHeld]
+        await center.poll()
+
+        relaunch()
+        await center.poll()
+        XCTAssertEqual(delivery.lines.count, 1)
+        XCTAssertEqual(center.unknownAsks, [ask])
+    }
+
+    /// A held Return that went, or that the owner sent or was left, leaves no mark.
+    func testAHeldRoundThatWentLeavesNoMark() async throws {
+        _ = try await insertRound()
+        for end in [SessionLineDelivery.Delivery.submitted, .ownerReturned, .typed] {
+            relaunch()
+            delivery.answers = [.returnHeld]
+            await center.poll()
+            XCTAssertNotNil(defaults.dictionary(forKey: SpecReviewLoopCenter.unknownKey), "marked while held")
+            delivery.onHeld?(.tried(end))
+            XCTAssertNil(defaults.dictionary(forKey: SpecReviewLoopCenter.unknownKey), "\(end)")
+            let sent = delivery.lines.count
+            await center.poll()
+            XCTAssertEqual(delivery.lines.count, sent, "\(end): not sent again this run")
+            XCTAssertTrue(center.unknownAsks.isEmpty)
+        }
+    }
+
+    /// The run ended with the Return held and the pane saw all of it: the round was not sent, so the next pass tries
+    /// it again, and a session that is gone ends the loop.
+    func testAHeldRoundThatNeverWentIsTriedAgain() async throws {
+        let ask = try await insertRound()
+        delivery.answers = [.returnHeld, .noSession]
+        await center.poll()
+        delivery.onHeld?(.tried(.noSession))
+        XCTAssertTrue(center.unknownAsks.isEmpty)
+        await center.poll()
+        XCTAssertEqual(delivery.lines.count, 2)
+        XCTAssertEqual(cli.asks, [ask])
     }
 
     /// Codex r1 #2: the marks are per database — another workspace's

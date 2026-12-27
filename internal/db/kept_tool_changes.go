@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"watchtower/internal/agentkind"
 )
 
 // A tool change the database refused (a held write lock past the hook's
@@ -144,7 +146,9 @@ func keptToolFiles(dir string) (map[string]string, error) {
 // ToolsUnrecorded is, by agent kind, the event stamp of the newest tool change
 // kept under row id: from then on the open calls of a row of that kind are not
 // known, and a reader holds the Return. The kinds of other agents say nothing
-// of the row. A folder of changes that cannot be read counts as one. Read it
+// of the row. A folder of changes that cannot be read counts as one, and a
+// session's folder that cannot be listed as one of every agent that reports its
+// calls (agentkind.ToolCallReporters): it may hide a change of any. Read it
 // before the row, as a writer commits first and then removes the file, and
 // again after it, for a change kept meanwhile; the newer stamp counts.
 // SessionAgentStatus' Swift twin is KeptToolChanges.unrecorded.
@@ -153,13 +157,17 @@ func ToolsUnrecorded(dbPath string, id int64) map[string]string {
 	if root == "" {
 		return nil
 	}
-	// A session's folder that is absent or cannot be listed names no agent
-	// that kept anything: it holds nothing.
 	entries, err := os.ReadDir(root)
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	newest := map[string]string{}
+	if err != nil {
+		for _, kind := range agentkind.ToolCallReporters() {
+			newest[string(kind)] = unknownSince
+		}
+		return newest
+	}
 	for _, e := range entries {
 		kind, ok := strings.CutPrefix(e.Name(), keptToolsPrefix)
 		if !ok {

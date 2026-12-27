@@ -451,6 +451,57 @@ final class TerminalCenterSubmitTests: XCTestCase {
         XCTAssertFalse(center.pasteHints.contains(s.id))
     }
 
+    /// The owner's Return, then the run's end (its host lost or not), before the reply came: the owner sent the line,
+    /// so it is never "not sent".
+    func testARunEndedAfterTheOwnersReturnBeforeItsReply() async throws {
+        try await assertOwnersReturnWinsOverTheRunsEnd(givenUp: false)
+    }
+
+    func testARunEndedAfterTheOwnersReturnWasTakenBeforeItsReply() async throws {
+        try await assertOwnersReturnWinsOverTheRunsEnd(givenUp: true)
+    }
+
+    private func assertOwnersReturnWinsOverTheRunsEnd(givenUp: Bool) async throws {
+        let (_, s, _) = try await runningCodexSession()
+        center.toolCallOpen = { _ in true }
+        let process = processes[0]
+        process.host.beforeTypedReply = { [center] in
+            center?.ownerInput(s.id, [0x0D])
+            if givenUp { process.host.giveUpHeldReturn() }
+            process.onExit?(0)
+        }
+        let delivery = await center.deliver("Go on", sessionID: s.id) { true }
+        XCTAssertEqual(delivery, .ownerReturned)
+        XCTAssertNil(center.heldReturns[s.id])
+    }
+
+    /// A Return typed while the pane has no link to the host never reached it: the run's end stays unknown.
+    func testAReturnTypedWithTheHostAwayIsNotTheOwnersSend() async throws {
+        let (_, s, _) = try await runningCodexSession()
+        center.toolCallOpen = { _ in true }
+        var ends: [TerminalCenter.HeldReturnEnd] = []
+        center.onHeldReturnEnded = { ends.append($1) }
+        _ = await center.deliver("Go on", sessionID: s.id) { true }
+        center.hostLinks[s.id] = .reconnecting
+        center.hostLinkMoved(s.id, connected: false)
+        center.ownerInput(s.id, [0x0D])
+        processes[0].onExit?(0)
+        XCTAssertEqual(ends, [.unknown])
+    }
+
+    /// The same once the line's reply came: the run's end after the owner's Return is his send.
+    func testARunEndedAfterTheOwnersReturnInTheHold() async throws {
+        let (_, s, _) = try await runningCodexSession()
+        center.toolCallOpen = { _ in true }
+        var ends: [TerminalCenter.HeldReturnEnd] = []
+        center.onHeldReturnEnded = { ends.append($1) }
+        _ = await center.deliver("Go on", sessionID: s.id) { true }
+        center.ownerInput(s.id, [0x0D])
+        center.hostLinkMoved(s.id, connected: false)
+        processes[0].onExit?(0)
+        XCTAssertEqual(ends, [.ownerReturned])
+    }
+
     /// PROJ-12: the pane had lost the host during the hold, so the Return may
     /// have gone unseen before the run ended: never "not sent".
     func testProj12_AHoldWhoseHostWasLostEndsUnknown() async throws {

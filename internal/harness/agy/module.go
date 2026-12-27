@@ -100,6 +100,9 @@ func (module) StopContinuation(reason string) []byte       { return stopContinua
 func (module) StopMessage(path string) (string, error)     { return lastMessage(path) }
 func (module) LegacyHookCommands() []harness.LegacyHook    { return nil }
 
+// ReportsToolCalls implements harness.ToolCallReporter.
+func (module) ReportsToolCalls() bool { return adapter{}.ReportsToolCalls() }
+
 // LaunchPending implements harness.LaunchPending: no agy session can be
 // started until the module has its launch recipe.
 func (module) LaunchPending() string { return "its terminal launch is not built yet" }
@@ -119,6 +122,7 @@ var (
 	_ harness.Analytics         = module{}
 	_ harness.SessionAgent      = module{}
 	_ harness.LaunchPending     = module{}
+	_ harness.ToolCallReporter  = module{}
 	_ harness.WorkbenchSetup    = module{}
 	_ devpack.FolderInstaller   = module{}
 	_ harness.StopContinuer     = module{}

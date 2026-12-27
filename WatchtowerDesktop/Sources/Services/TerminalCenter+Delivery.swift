@@ -170,9 +170,10 @@ extension TerminalCenter {
     /// before this reply (another connection).
     private func returnHeldReplied(_ id: String, sessionID: Int64, sameRun: Bool, own: OwnLine?) -> HandoffDelivery {
         if own?.event == .submitted { return .submitted }
+        // Before the run's end: a Return already seen, the owner's too, took the line along.
+        if own?.ownerReturned == true { return .ownerReturned }
         // Its run ended with the Return held: not sent, if the pane saw all of it.
         guard sameRun, states[sessionID] == .running else { return own?.linkDropped == false ? .noSession : .unknown }
-        if own?.ownerReturned == true { return .ownerReturned }
         guard let own, !own.returnGivenUp else { return .pasted }
         holdReturn(sessionID, id: id)
         return .returnHeld(id: id)
@@ -392,7 +393,7 @@ extension TerminalCenter {
         case submitted
         /// The host left it to the owner: the line sits in the prompt.
         case givenUp
-        /// The host left it, after the owner pressed Return himself: nothing is left to press.
+        /// The host left it, or its run ended, after the owner pressed Return himself: nothing is left to press.
         case ownerReturned
         /// Its run ended under the pane's eyes with no event: the line was not sent, and no prompt holds it.
         case sessionEnded
@@ -412,7 +413,13 @@ extension TerminalCenter {
     }
 
     /// The session's run ended, or the pane let it go, with the Return held.
+    /// A Return of the owner's own since the hold began sent the line, whatever
+    /// the pane missed after it.
     func endHeldReturnWithItsRun(_ sessionID: Int64) {
+        if ownerReturnsInHold.contains(sessionID) {
+            if let id = heldReturns[sessionID] { ownLines[id]?.ownerReturned = true }
+            return endHeldReturn(sessionID, as: .ownerReturned)
+        }
         endHeldReturn(sessionID, as: unseenHolds.contains(sessionID) ? .unknown : .sessionEnded)
     }
 
@@ -623,7 +630,8 @@ extension TerminalCenter {
             endTypedBarOfLostEvents(sessionID, bytes)
         case .submit:
             sharedPrompts.remove(sessionID)
-            if heldReturns[sessionID] != nil { ownerReturnsInHold.insert(sessionID) }
+            // One typed while the pane has no link to the host never reached it.
+            if heldReturns[sessionID] != nil, hostLinks[sessionID] == nil { ownerReturnsInHold.insert(sessionID) }
             if let run = runs[sessionID] {
                 // An empty Return can confirm a startup prompt before the first message.
                 if before.hasText { setWorkchatStartupTerminal(false, sessionID: sessionID, run: run) }

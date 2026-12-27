@@ -96,6 +96,9 @@ type Caps struct {
 	PreparesSession bool `json:"prepares_session,omitempty"`
 	// HookPlugin: a plugin of ours runs its hooks (harness.Caps.HookPlugin).
 	HookPlugin bool `json:"hook_plugin,omitempty"`
+	// ReportsToolCalls: its hooks report each tool call's start and end
+	// (harness.ToolCallReporter).
+	ReportsToolCalls bool `json:"reports_tool_calls,omitempty"`
 }
 
 // Setup is how the module's CLI is installed and signed in to; Found,
@@ -283,11 +286,12 @@ func rows() []Row {
 		_, session := harness.As[harness.SessionAgent](h)
 		_, llm := harness.As[harness.LLM](h)
 		_, prepares := harness.As[harness.SessionPreparer](h)
+		tools, reports := harness.As[harness.ToolCallReporter](h)
 		r := Row{ID: string(h.ID()), Label: info.Label, DisplayName: info.DisplayName, ProductName: info.ProductName,
 			Tag: info.Tag, Icon: info.Icon, Tint: info.Tint, DocsURL: info.DocsURL, WireAgent: info.WireAgent,
 			Roles: Roles{Session: session, LLM: llm},
 			Caps: Caps{LaunchViaCLI: c.LaunchViaCLI, AssistantConnectors: c.AssistantConnectors, Quota: c.Quota, Unguarded: c.Unguarded,
-				PreparesSession: prepares, HookPlugin: c.HookPlugin}}
+				PreparesSession: prepares, HookPlugin: c.HookPlugin, ReportsToolCalls: reports && tools.ReportsToolCalls()}}
 		if p, ok := harness.As[harness.LaunchPending](h); ok {
 			r.LaunchPending = p.LaunchPending()
 		}

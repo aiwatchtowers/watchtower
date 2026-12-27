@@ -12,7 +12,7 @@ A Watchman session wears a shield, and its purple colour never stands alone. A w
 
 A session handed over with a goal opens as a Watchman chat, with the goal, **Progress** and the criteria one tap away. Changes Watchman proposes there are cards with **Approve** and **Reject**. **OK** and **Correct…** on a decision send your judgement; the first one wins, wherever it was made.
 
-Your Mac types a correction only into the live session, never starting one or using the clipboard, and only while the phone may type. Until it reports, the phone says "Saved. Your tower sends it to the session when it can." A failed one reads **Not sent — …** with the reason; press **Retry** in the journal on your Mac.
+Your Mac types a correction only into the live session, never starting one or using the clipboard, and only while the phone may type. Until it reports, the phone says "Saved. Your tower sends it to the session when it can." A failed one reads **Not sent — …** with the reason; press **Retry** in the journal on your Mac. One the session did not confirm may have been sent: look at its terminal on your Mac.
 
 ## Using it
 
