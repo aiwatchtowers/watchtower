@@ -46,6 +46,8 @@ One big field: "What matters to you at work?" Under it, up to three guesses coun
 
 Set Up Inbox is the owner's own press, so it calls the model even when background AI is not allowed (`BGAI-02`). If the call fails or no provider is connected, their text stays in the field with the reason, and the guesses marked **Important** can still be saved as rules without AI.
 
+**From any chat.** When the owner asks a chat to set up or change the Inbox, the answer carries a button **Set Up Inbox**. It opens screen 1 with their words already in the field, or with the current rules if the Inbox is set up. The chat itself changes nothing. The button is an ordinary chat action, so it has no mockup of its own.
+
 ### 3. Inbox in daily use
 
 Order: Waiting for you, Today, Folded by your rules, then one line for modules that are not set up.
