@@ -12,7 +12,7 @@ final class CodeEditorStubPage: NSObject {
     /// Every message the page posted, in order.
     private(set) var messages: [[String: Any]] = []
     private var webView = WKWebView()
-    private let window = NSWindow(
+    private let window = KeyWindow(
         contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: .borderless, backing: .buffered, defer: true
     )
     private var waiters: [(type: String, expectation: XCTestExpectation)] = []
@@ -35,7 +35,7 @@ final class CodeEditorStubPage: NSObject {
         let ready = expectation("ready")
         webView.load(URLRequest(url: CodeEditorSchemeHandler.pageURL))
         await arrival(of: ready, timeout: 10)
-        XCTAssertTrue(window.makeFirstResponder(webView))
+        try await pageSees("focus") { XCTAssertTrue(window.makeFirstResponder(webView)) }
         try await run(script)
         XCTAssertEqual(errors, [])
     }
@@ -57,10 +57,15 @@ final class CodeEditorStubPage: NSObject {
 
     /// Another view of the window takes the keyboard; returns once the page has seen it.
     func loseTheKeyboard() async throws {
-        try await run("window.addEventListener('blur', function () { post({ type: 'pageBlur' }); })")
-        let blurred = expectation("pageBlur")
-        window.makeFirstResponder(nil)
-        await arrival(of: blurred)
+        try await pageSees("blur") { window.makeFirstResponder(nil) }
+    }
+
+    /// Runs `change`, then waits for the window event (`focus` or `blur`) it causes in the page.
+    private func pageSees(_ event: String, after change: () -> Void) async throws {
+        try await run("window.addEventListener('\(event)', function () { post({ type: 'page-\(event)' }); }, { once: true })")
+        let seen = expectation("page-\(event)")
+        change()
+        await arrival(of: seen)
     }
 
     private func arrival(of expectation: XCTestExpectation, timeout: TimeInterval = 5) async {
@@ -73,6 +78,12 @@ final class CodeEditorStubPage: NSObject {
         waiters.append((type, expectation))
         return expectation
     }
+}
+
+/// Says it is the key window: macOS 27 gives a page the focus only in one,
+/// and a window that is never ordered in cannot become it.
+private final class KeyWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
 }
 
 extension CodeEditorStubPage: WKScriptMessageHandler {
