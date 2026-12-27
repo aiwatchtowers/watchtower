@@ -23,11 +23,11 @@ Specs: `docs/superpowers/specs/2026-12-25-stream-deck-answers-design.md` (ask #3
 
 The plugin is **installed by hand** and is not part of a release: `make deck-plugin` writes `build/Watchtower.streamDeckPlugin`, and opening that file installs it (Stream Deck software 7.1+). `make app` swaps `build/` out, so build the file again after an app build.
 
-The plugin reads through the installed CLI (`db shell`, `usage plans`), the session host's list, `ioreg` (screen lock), `defaults` (the key id and the three values below) and `pgrep` (is the app running), every 2 s (every 500 ms while a result is unknown, that is while **Sending** or **Not sent** is shown). It reads the plan limits only while the Mac is known to be unlocked: at unlock, then every 60 s. The stored permission requests are a query of their own, run only while a session waits for a permission or a request is on the screen or unsettled. It writes nothing. It posts a notification, only while `/Applications/Watchtower.app` is running, and the logo key starts the app (`open -b com.watchtower.desktop`) when it is not.
+The plugin reads through the installed CLI (`db shell`, `usage plans`), the session host's list, `ioreg` (screen lock), `defaults` (the key id, `streamDeck.workbenchID` and `streamDeck.automationReply`) and `pgrep` (is the app running), every 2 s (every 500 ms while a result is unknown: for an answer, an approval or a decision while **Sending** or **Not sent** is shown, for an automation only while **Sending** is). It reads the plan limits only while the Mac is known to be unlocked: at unlock, then every 60 s. The stored permission requests are a query of their own, run only while a session waits for a permission or a request is on the screen or unsettled. It writes nothing. It posts a notification, only while `/Applications/Watchtower.app` is running, and the logo key starts the app (`open -b com.watchtower.desktop`) when it is not.
 
 ## The app's preferences
 
-The app writes three values that the plugin reads with `defaults`. All are in the app's `UserDefaults`, next to `streamDeck.keyID`.
+The app writes three values in its `UserDefaults`, next to `streamDeck.keyID`. The plugin reads the first and the last with `defaults`; only the app reads `streamDeck.workbenchDatabase`.
 
 | Key | Value | Writer |
 |---|---|---|
@@ -96,12 +96,12 @@ Otherwise the key is **Open on Mac** with one reason: `It has questions to answe
 
 ## The receiver's order of checks
 
-A refusal writes no answer, no decision and no run, and logs one line with a reason and the ask's or the request's number, never a text, a tool name, a key or a MAC (`StreamDeckAnswer: press on ask #<id> refused: <reason>`, `… press on request #<id> …`, `… press on automation #<id> …`; `press refused: <reason>` when no id can be read from the message).
+A refusal writes no answer, no decision and no run, and logs one line with a reason and the ask's or the request's number, never a text, a tool name, a key or a MAC (`StreamDeckAnswer: press on ask #<id> refused: <reason>`, `… press on request #<id> …`, `… press on automation #<id> …`; `press refused: <reason>` when no id can be read from the message). The app's CLI log keeps the same rule for a start from the deck: a failure or a warning of `automations run` is logged with `automation #<id>, from the Stream Deck` in place of the CLI's words, which can hold the automation's name. Starts from the Mac keep them. The plugin's own log lines hold a fixed reason and at most an exit code, a signal or an error code.
 
 All kinds, in this order:
 
 1. The switch is on (`off`); the message is at most 4 KiB and reads as version 1, as version 2 with the verdict `approved`, as version 3 with the behavior `allow` or `deny`, or as version 4 (`unreadable`); it names the current key id (`otherKey`).
-2. `at` is at most 4 s old and 1 s ahead (`old`); the nonce was not used in the last 30 s (`repeated`).
+2. `at` is at most 4 s old and 1 s ahead (`old`); the nonce was not used in the last 30 s (`repeated`). The app forgets the nonces when it quits, so for its first 30 s it also refuses a start of an automation whose `at` is before the second it started in (`old`): a copy of an earlier press could start a second run after the first one ended. The other kinds need no such rule: their ask or request is closed by then.
 3. The screen is unlocked (`locked`) and the workspace is open: the workbenches, or the quick run for an automation (`notOpenYet`).
 4. An answer or an approval: the ask, read from the database, is open in that project (`askClosed`).
 
@@ -136,10 +136,10 @@ Or a start of an automation (after step 3):
 4. The automation, read from the database, is there and is the owner's own (`readFailed`, `automationGone`), may start from the deck: runnable and not one that runs only at the next sync (`notRunnable`), and has no active run (`alreadyRunning`).
 5. The key and the MAC over the stored label and `confirmed_hash` (`keyUnreadable`, `badMAC`), then the nonce, as above.
 6. The switch and key id, the age and the lock are checked again.
-7. A recipe that asks first needs `confirmed` 1 (`needsConfirm`). While an earlier press of the same automation has not finished starting, another one is `alreadyRunning`, unless a start form is open.
-8. `QuickRunCenter.startFromDeck`: the quick run, origin `deck`, with the same finish notice. A recipe with a start form opens the form (the app replies `opened`); a form already open comes forward and nothing starts. A start that fails is `startFailed`.
+7. A recipe that asks first needs `confirmed` 1 (`needsConfirm`), except one with a start form: it takes one press, and the form is the confirmation. While an earlier press of the same automation has not finished starting, another one is `alreadyRunning`, unless a start form is open.
+8. `QuickRunCenter.startFromDeck`: the quick run, origin `deck`, with the same finish notice. A recipe with a start form opens the form (the app replies `opened`); a form already open comes forward and nothing starts. A start that fails is `startFailed`. The label and the confirmed recipe are checked when the press is accepted. A recipe edited and confirmed again while its form is open runs as it is at **Run**, as with the app's own Run button.
 
-A failed read is `readFailed`. An answer, an approval and a decision have no reply message: the plugin reads the result from the database. An automation press gets `refused` for every refusal (when its nonce is readable) and `opened` for a start form; a start without a form gets none, and the plugin sees the run.
+A failed read is `readFailed`. An answer, an approval and a decision have no reply message: the plugin reads the result from the database. An automation press gets `refused` for every refusal (when the message reads as version 4 and its nonce is a lowercase UUID) and `opened` for a start form; a start without a form gets none, and the plugin sees the run.
 
 ## Unfinished comments
 
@@ -177,9 +177,9 @@ The second row is there because the session's state stays "approval" until the a
 ## The deck
 
 - **A workbench** (the main screen), one row each, then the bottom row:
-  - what waits there: asks, waiting agents, reviews and automation runs that wait for an approval. Eight keys, or seven and **More**. Pressing one shows it on the deck and opens it on the Mac; an approval of a run only opens the run on the Mac;
+  - what waits there: asks, waiting agents, reviews and automation runs that wait for an approval. Eight keys, or seven and **+N**, which turns the row. Pressing one shows it on the deck and opens it on the Mac; an approval of a run only opens the run on the Mac;
   - its sessions, running or active in the last 12 h (shell sessions left out), in Watchtower's state colours. More than eight: seven, and **all** with their number, which opens **All sessions** (23 keys a page, **Back** in the last one). Pressing a session opens it on the Mac;
-  - its automations. Eight keys, or seven and **More**, which turns only this row;
+  - its automations. Eight keys, or seven and **+N**, which turns only this row;
   - bottom row: the logo (opens Watchtower, starting it if needed), **Benches**, **Others**, then the **Claude** and **Codex** weekly limits (a press opens plan usage).
 - **The picker** (**Benches**; press it again to go back): every workbench on the first two rows (name, live sessions, how many wait), then the approvals of personal automations and every automation, each with its workbench or `Personal`. Pressing a workbench opens its board on the Mac and shows it on the deck. With no workbench chosen the deck shows the picker.
 - **Others** counts what waits outside the workbench on screen (on the picker, everything). A press goes to the newest new one, then the others in turn: it shows that workbench and the item, and opens it on the Mac. A personal approval only opens its run on the Mac. The key blinks for 30 s after something new arrives (not at the first read).
@@ -230,10 +230,10 @@ A sent press is forgotten after 10 minutes: a later run or refusal is not counte
 
 ## A locked or sleeping Mac
 
-- **Locked:** every key shows a part of an animated logo; after 30 minutes of lock they are black. No ask, session or automation is read, no limit is read, and presses are ignored. The deck sees a lock at its next poll or when the helper says so, so a press in between can happen; the app refuses it.
+- **Locked:** every key shows a part of an animated logo; after 30 minutes of lock they are black. No ask, session or automation is read, no limit is read, and presses are ignored. The deck sees a lock at its next poll or when the helper says so, so a press in between can happen; the app refuses it. When the helper says so while a read asked for at once is still on its way, the plugin also reads the lock alone, so a slow session host or database does not keep names on the keys.
 - **Sleeping:** the helper's `sleep` line stops the polling and puts a still logo on every key. It stays until the lock is read after waking. The deck wakes on the Stream Deck's `systemDidWakeUp`, the helper's `wake` line, or a key pressed 2 s or more after the sleep line (that press does nothing else). A sleep that never came ends after a minute of running.
 - **The helper** (`watch.jxa`) listens to macOS's lock, unlock, sleep and wake notifications and prints one line each. It holds sleep for 1 s so the logo gets to the keys, exits when the plugin is gone (checked every 3 s), and is started again 60 s after it ends.
-- **Its limits:** any program can post the lock notifications, so a line never changes the screen by itself; it only makes the plugin read the lock. Without the helper the deck works on the 2 s poll, and a sleep is not announced. If the lock cannot be read, the keys show **No data** and no limits.
+- **Its limits:** any program can post the lock notifications, so a line never changes the screen by itself; it only makes the plugin read the lock. Without the helper the deck works on the 2 s poll, and a sleep is not announced. If the lock cannot be read, the keys show **No data** and no limits, except while the animated logo or the black screen is up: that stays.
 
 ## Tests
 
@@ -241,7 +241,7 @@ A sent press is forgotten after 10 minutes: a later run or refusal is not counte
 - `make test-swift FILTER='StreamDeck|UnsavedCommentReport|QuickRunCenter'`: messages, key store, receiver, approval, permission requests, automations, the workbench values, the helper script, unfinished comments, switch, delivery.
 - `StreamDeckDeliveryTests` is the one test that puts a press on the real notification bus, from `post.jxa` to the stored answer or decision. It is **skipped when `CI` is set**, so it must pass on a Mac with a login session: `make test-swift FILTER=StreamDeckDeliveryTests`, and check that it reports as passed, not skipped. It uses its own notification name, so a running Watchtower never hears it.
 
-Not checked by hand yet: a real press by the owner on a deck against the installed app, of an option, of **Approve**, or of **Allow** or **Deny**. The owner chose to wait for the release (ask #3080).
+Not checked by hand yet: a real press by the owner on a deck against the installed app, of an option, of **Approve**, of **Allow** or **Deny**, or of an automation. The owner chose to wait for the release (ask #3080).
 
 ## v1 limits
 
@@ -261,10 +261,10 @@ Not checked by hand yet: a real press by the owner on a deck against the install
 - A press refused at the last check (switch off, too old, locked) may already have saved the owner's typed Fix comments. No answer is written.
 - Age, lock and unfinished text are checked up to the hand-over to the app's own answer path, not again inside it, the same as for a click on the Mac.
 - macOS asks for the key once after each start of the Stream Deck software.
-- Any local process can post the notification, so it can fill the log and cause Keychain reads; it cannot write an answer, an approval or a decision without the key.
+- Any local process can post the notification, so it can fill the log and cause Keychain reads; it cannot write an answer, an approval or a decision, or start an automation, without the key.
 - It does not protect against a malicious program running as the owner: it can change the plugin's files, read its memory or trick the owner into pressing Allow (AGENT-07's stated limit).
 - A press accepted in time whose database write itself takes more than 4 s can be saved after the deck says `Not sent`; once `Not sent` is over, the deck does not show that result, and the ask just leaves it. A second press cannot overwrite it.
-- The signed message names no workspace. The app keeps the workspace it opened at launch, and the plugin reads the current `active_workspace`. If that is changed outside the running app, a press is refused unless an open ask in the app's workspace has the same ask id and project, and the same question id and label at that index (a Quick ask) or the same document type and title (a ready review); this lasts until Watchtower restarts. A permission decision is refused then unless the app's workspace has, as the newest pending request of the same session id, the same request id, tool name and summary.
+- The signed message names no workspace. The app keeps the workspace it opened at launch, and the plugin reads the current `active_workspace`. If that is changed outside the running app, a press is refused unless an open ask in the app's workspace has the same ask id and project, and the same question id and label at that index (a Quick ask) or the same document type and title (a ready review); this lasts until Watchtower restarts. A permission decision is refused then unless the app's workspace has, as the newest pending request of the same session id, the same request id, tool name and summary. An automation starts only if the app's workspace has one with the same id, label and confirmed recipe; the run is then in the app's workspace.
 - Wide characters without a measured width (arrows, for example) can run off a key; emoji and Chinese, Japanese and Korean letters are handled.
 - An automation with a start form is filled in on the Mac. The deck shows no inputs, no run history and no reason for **Not sent**.
 - Personal automations have keys only on the picker.
@@ -273,6 +273,7 @@ Not checked by hand yet: a real press by the owner on a deck against the install
 
 On a real deck, with the installed app:
 
+- A press of an automation: without a form, with **Run? Press again**, and with a start form.
 - A plain **Allow** press keeps `streamDeck.keyID`.
 - What the real **Always Allow** button writes to the key's access list.
 - A full sleep and a lock.

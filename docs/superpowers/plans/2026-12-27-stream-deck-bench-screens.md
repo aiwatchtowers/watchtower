@@ -382,7 +382,7 @@ A press remembers its nonce, the time, and the id of the automation's newest run
 - Consumes: `saver.js` (Task 4), `screen.locked` as today
 - Produces, in `sleep.js`:
   - `class Sleeper({ now })`: `lock(isLocked)`, `asleep()`, `awake()`, `tick()`, `state` (`awake`, `saver`, `black` or `asleep`), `picture() -> string[32] | null` (null: the screens draw). `state` leaves `asleep` after 240 ticks; the logo stays until the next `lock(…)`
-  - `watch({ spawn, onLine, log, now })`: runs `osascript -l JavaScript watch.jxa`, gives whole lines, starts it again at most once a minute; `stop()`
+  - `watch({ spawn, onLine, log })`: runs `osascript -l JavaScript watch.jxa`, gives whole lines, starts it again at most once a minute; `stop()`
 - Produces: `watch.jxa` prints `ready` once all four observers are registered, then `lock`, `unlock`, `sleep` or `wake` and a new line for the four notifications of spec §6; it blocks the sleep notification for 1 second after the line; it ends within 5 seconds when its parent process is gone
 
 `plugin.js`: `picture()` wins over `screen.keys()`. A poll carries a number; one that started before the last `sleep` line is dropped when it ends. While `asleep` no poll starts and nothing but the still logo is drawn. A `lock` or `unlock` line only polls. Limits are read only when the Mac is known to be unlocked, and at once after an unlock. Black starts 30 minutes after the lock was seen.
