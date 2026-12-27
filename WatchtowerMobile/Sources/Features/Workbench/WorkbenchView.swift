@@ -11,6 +11,8 @@ import WatchtowerSync
 /// A session row's long press offers Close Session… (phone session close,
 /// mockup screen 6); a close the tower kept or refused opens its session to
 /// show the kept card or the refusal.
+/// Its pushes go on the tab's path (iPhone Duo spec §4): a started session, Project setup and a close result land in
+/// the detail column in two columns and on top of the stack on an iPhone.
 struct WorkbenchView: View {
     enum Segment: String, CaseIterable, Identifiable {
         case sessions = "Sessions"
@@ -30,8 +32,6 @@ struct WorkbenchView: View {
     @State private var showOlder = false
     @State private var addingTarget = false
     @State private var startingSession = false
-    @State private var openSession: SessionRoute?
-    @State private var openSetup = false
     /// The session whose Close Session… waits for the confirmation, and the confirmation shown.
     @State private var closingSession: Int64?
     @State private var closeShown: SessionActionsModel.CloseConfirmation?
@@ -103,13 +103,9 @@ struct WorkbenchView: View {
             NewBoardTargetSheet(replica: replica, writer: writer, images: env.activeSession.stagedImages(workbenchID: workbenchID))
         }
         .sheet(isPresented: $startingSession) {
-            StartSessionSheet(workbenchID: workbenchID, target: nil, fixed: false) { openSession = SessionRoute(id: $0) }
-        }
-        .navigationDestination(item: $openSession) { route in
-            SessionScreen(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
-        }
-        .navigationDestination(isPresented: $openSetup) {
-            ProjectSetupScreen(replica: replica, workbenchID: workbenchID)
+            StartSessionSheet(workbenchID: workbenchID, target: nil, fixed: false) { [navigation = env.navigation] id in
+                Self.openStarted(id, navigation: navigation)
+            }
         }
         .task(id: workbenchID) { feed = givenFeed ?? WatchmanFeedSource(store: env.store, workbenchID: workbenchID) }
         .closeConfirmation(
@@ -122,25 +118,18 @@ struct WorkbenchView: View {
         } message: {
             Text(sendError ?? "")
         }
-        .onChange(of: env.sessionStarts.sessionToOpen(pending: replica.snapshot.pending, workbenchID: workbenchID), initial: true) {
-            openNextClose()
-        }
-        // The next queued close result waits for the screen on top to go.
-        .onChange(of: openSession) { if openSession == nil { openNextClose() } }
+        .closeQueue(workbenchID: workbenchID, replica: replica)
     }
 
-    private func openNextClose() {
-        if let route = Self.nextCloseOpen(
-            env.sessionStarts, pending: replica.snapshot.pending, workbenchID: workbenchID,
-            open: openSession, onScreen: env.navigation.sessionScreenOnTop
-        ) {
-            openSession = route
-        }
+    /// A session New session started: the detail's screen (the right column in two columns, on top of the list on an
+    /// iPhone), in place of what the detail showed.
+    static func openStarted(_ sessionID: Int64, navigation: AppNavigation) {
+        navigation.open(WorkbenchScreen.session(SessionRoute(id: sessionID)), in: .workbench)
     }
 
     /// One step of the list's close opens: the session to push for the next close result `workbenchID`'s list sent,
-    /// marking it handled. While the list's own push shows another session, the next result stays queued (pushing it
-    /// would replace that screen and its card); the list asks again once that screen goes.
+    /// marking it handled. While another session is on top of the path (`open`), the next result stays queued; the
+    /// list asks again once that screen goes.
     static func nextCloseOpen(
         _ starter: SessionStarter, pending: [PendingAction], workbenchID: Int64, open: SessionRoute?, onScreen: AlertDestination?
     ) -> SessionRoute? {
@@ -210,8 +199,11 @@ struct WorkbenchView: View {
     }
 
     private var switcherItems: WorkbenchSwitcherItems {
-        WorkbenchSwitcherItems(
-            workbenches: replica.snapshot.orderedWorkbenches, selection: $workbenchID, openSetup: $openSetup,
+        let navigation = env.navigation
+        let id = workbenchID
+        return WorkbenchSwitcherItems(
+            workbenches: replica.snapshot.orderedWorkbenches, selection: $workbenchID,
+            openSetup: { navigation.open(WorkbenchScreen.setup(workbenchID: id), in: .workbench) },
             hasWorkbench: replica.snapshot.workbench(workbenchID) != nil)
     }
 
@@ -309,6 +301,7 @@ struct WorkbenchView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .selectedRow(env.navigation.isOpen(AskRoute(id: ask.id), in: .workbench))
                         }
                     }
                     .font(.footnote)
@@ -328,6 +321,8 @@ struct WorkbenchView: View {
 /// the Mac's caption and the time, rows split by hairlines; each opens its
 /// workchat; a long press offers what `menu` gives the row (Close Session…).
 private struct SessionCard: View {
+    @Environment(AppEnvironment.self) private var env
+
     let rows: [SessionRowModel]
     let menu: (Int64) -> [WorkchatMenuItem]
     let onClose: (Int64) -> Void
@@ -342,6 +337,8 @@ private struct SessionCard: View {
                     PhoneStateRow(icon: row.icon, title: row.title, metaItems: row.panelMetaItems, time: row.time)
                 }
                 .buttonStyle(.plain)
+                // The row whose session the detail column shows (iPhone Duo spec §5).
+                .selectedRow(env.navigation.isOpen(SessionRoute(id: row.id), in: .workbench))
                 .contextMenu {
                     ForEach(menu(row.id), id: \.self) { item in
                         Button(item.title, systemImage: item.systemImage, role: item.isDestructive ? .destructive : nil) {
@@ -362,7 +359,7 @@ struct WorkbenchSwitcherItems: View {
 
     let workbenches: [Workbench]
     @Binding var selection: Int64
-    @Binding var openSetup: Bool
+    let openSetup: () -> Void
     let hasWorkbench: Bool
 
     var body: some View {
@@ -372,7 +369,54 @@ struct WorkbenchSwitcherItems: View {
             }
         }
         Divider()
-        Button(Self.projectSetupItem, systemImage: "gearshape") { openSetup = true }
+        Button(Self.projectSetupItem, systemImage: "gearshape", action: openSetup)
             .disabled(!hasWorkbench)
+    }
+}
+
+extension View {
+    /// The list's close opens for `workbenchID` (none when nil): each close result its list sent is pushed on top of
+    /// the Workbench path. `WorkbenchView` carries it, and so does the Workbench tab for the workbench its path opens:
+    /// a view a pushed screen covers gets no updates, and a result arriving while a target covers the list still
+    /// lands on top of it. Both ask the same queue on the main actor and the first marks the result handled, so it is
+    /// pushed once.
+    func closeQueue(workbenchID: Int64?, replica: WorkbenchReplicaModel) -> some View {
+        modifier(CloseQueueModifier(workbenchID: workbenchID, replica: replica))
+    }
+}
+
+private struct CloseQueueModifier: ViewModifier {
+    @Environment(AppEnvironment.self) private var env
+    let workbenchID: Int64?
+    let replica: WorkbenchReplicaModel
+
+    func body(content: Content) -> some View {
+        if let workbenchID {
+            content
+                .onChange(
+                    of: env.sessionStarts.sessionToOpen(pending: replica.snapshot.pending, workbenchID: workbenchID),
+                    initial: true
+                ) { openNextClose(workbenchID) }
+                // The next queued close result waits for the session on top to go.
+                .onChange(of: env.navigation.workbenchPath.last) { if sessionOnTop == nil { openNextClose(workbenchID) } }
+        } else {
+            content
+        }
+    }
+
+    /// The session on top of the tab's path, however it was opened: a close result for another session waits for it.
+    private var sessionOnTop: SessionRoute? {
+        if case let .session(route)? = env.navigation.workbenchPath.last { return route }
+        return nil
+    }
+
+    /// A close result is pushed on top of whatever the path shows (a target, an ask), never in its place.
+    private func openNextClose(_ workbenchID: Int64) {
+        if let route = WorkbenchView.nextCloseOpen(
+            env.sessionStarts, pending: replica.snapshot.pending, workbenchID: workbenchID,
+            open: sessionOnTop, onScreen: env.navigation.sessionScreenOnTop
+        ) {
+            env.navigation.workbenchPath.append(.session(route))
+        }
     }
 }

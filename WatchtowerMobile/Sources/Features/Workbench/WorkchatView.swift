@@ -86,6 +86,9 @@ struct WorkchatView: View {
                 ContentUnavailableView("Session not found", systemImage: "terminal", description: Text("It was removed on your tower."))
             }
         }
+        // A readable column on the Duo's inner display (iPhone Duo spec §6); at ≤ 560 pt nothing changes.
+        .frame(maxWidth: PhoneMetrics.readableColumn)
+        .frame(maxWidth: .infinity)
         .background(Color(.systemBackground))
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -94,6 +97,8 @@ struct WorkchatView: View {
                     if let session { liveLine(session) }
                     composer(model.composer)
                 }
+                .frame(maxWidth: PhoneMetrics.readableColumn)
+                .frame(maxWidth: .infinity)
             }
         }
         .toolbar {

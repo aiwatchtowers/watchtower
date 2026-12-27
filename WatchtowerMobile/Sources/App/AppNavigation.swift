@@ -88,6 +88,10 @@ final class AppNavigation {
     /// tab, the backdrop and `open` remove it. Nothing persists it.
     var listOverlay: Set<AppTab> = []
 
+    /// The layout the tabs are drawn in, as the `TabColumns` on screen measured it (every tab has the window's
+    /// width); `.stack` until one did. An alert tap reads it: in two columns it keeps the Workbench's list column.
+    var columnMode: ColumnMode = .stack
+
     /// The alert the last alert tap opened, the screen it pushed and the depth of the Workbench's detail right
     /// after, so an alert for the screen still on top is not shown again (`AlertDestination.foregroundOptions`).
     /// The detail's depth, not the whole path's: "‹" back to the workbench list keeps the screen on the right.
@@ -142,7 +146,9 @@ final class AppNavigation {
     }
 
     /// Selects the Workbench tab and pushes the destination on its stack, from the root. A chat opens on the Chats
-    /// tab and a notice on the tab its deeplink names (`NoticeTab.route`).
+    /// tab and a notice on the tab its deeplink names (`NoticeTab.route`). In `.overlay` and `.columns` only the
+    /// detail starts over: the workbench in the list column stays (iPhone Duo spec §4), and the alert's screen is
+    /// the detail's first.
     func show(_ destination: AlertDestination) {
         if case let .chat(_, conversationID) = destination {
             show(conversation: conversationID)
@@ -154,9 +160,10 @@ final class AppNavigation {
         }
         tab = .workbench
         listOverlay.remove(.workbench)
+        let list = columnMode == .stack ? [] : workbenchListPath
         switch destination {
-        case let .ask(_, askID): workbenchPath = [.ask(AskRoute(id: askID))]
-        case let .session(_, sessionID): workbenchPath = [.session(SessionRoute(id: sessionID))]
+        case let .ask(_, askID): workbenchPath = list + [.ask(AskRoute(id: askID))]
+        case let .session(_, sessionID): workbenchPath = list + [.session(SessionRoute(id: sessionID))]
         case .chat, .notice: workbenchPath = []
         }
         openedAlert = (destination, workbenchDetailPath.count, workbenchDetailPath.last)

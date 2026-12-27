@@ -80,6 +80,7 @@ struct TabColumns<List: View, Detail: View>: View {
             layout(mode)
                 .environment(\.columnMode, mode)
                 .environment(\.columnTab, tab)
+                .onChange(of: mode, initial: true) { env.navigation.columnMode = mode }
         }
     }
 

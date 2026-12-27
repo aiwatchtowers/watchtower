@@ -193,6 +193,8 @@ struct BoardView: View {
 /// indented under it. Under All (`folds` set) its chevron folds them,
 /// remembered, folded until opened; elsewhere every match shows open.
 struct BoardNodeView: View {
+    @Environment(AppEnvironment.self) private var env
+
     let node: BoardNode
     let folds: BoardFolds?
     let onToggle: (Int64) -> Void
@@ -233,6 +235,7 @@ struct BoardNodeView: View {
             RouteLink(BoardTargetRoute(id: node.id)) { cardBody }
                 .buttonStyle(.plain)
                 .overlay(alignment: .trailing) { chevron }
+                .selectedRow(env.navigation.isOpen(BoardTargetRoute(id: node.id), in: .workbench))
         } else {
             cardBody
         }
