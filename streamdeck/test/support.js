@@ -130,4 +130,68 @@ function wellFormed(xml) {
   assert.equal(at, xml.length, 'a raw < in ' + xml);
   assert.deepEqual(open, []);
 }
-module.exports = { fakeHost, execError, workspace, BIN, FIXTURE, KEY_ID, OTHER_KEY_ID, fakeSpawn, settle, option, ask, review, request, snapshot, rig, matches, wellFormed };
+// The screen over these samples, for the tests of what the keys show.
+const { Screen } = require(path.join(BIN, 'screen.js')), D = require(path.join(BIN, 'draw.js'));
+// The sample texts of docs/design/mockups/stream-deck-answers/boards.png.
+const session = (id, tone, face, title) => ({ id, bench: 1, title, tone, face, live: true });
+const SNAPSHOT = {
+  ...snapshot(),
+  sessions: [
+    session(1, 'green', 'work', 'Mail drafts are lost after a restart'), session(2, 'orange', 'wait', 'Flaky API tests'),
+    session(3, 'purple', 'check', 'Search spec'), session(4, 'blue', 'finished', 'Export to CSV'),
+    session(5, 'red', 'failed', 'Relay reconnect'), session(6, 'grey', 'stopped', 'Guide pages')
+  ],
+  wait: [
+    ask(1),
+    review(2, { title: 'Search spec review', review: 'open' })
+  ]
+};
+const LOCKED = { locked: true };
+const screen = (data = SNAPSHOT, answers = rig().answers) => { const s = new Screen(answers, { now: () => 5 }); s.limits({ claude: 22, codex: 11 }); s.update(data); return s; };
+// The screen of one ask, opened by its key.
+function card(item, answers, extra = {}) {
+  const s = screen({ ...SNAPSHOT, wait: [item], ...extra }, answers);
+  s.keys()[0].act();
+  return s;
+}
+const words = (key) => [...key.image.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]);
+const said = (key) => words(key).join(' ');
+const blank = (keys) => keys.forEach((k, i) => assert.deepEqual(k, { image: D.svg('') }, `key ${i}`));
+const EMPTY = { image: D.svg('') };
+// The five workbenches of docs/design/mockups/stream-deck-bench-screens, with the limits of its bottom row.
+const PLACES = ['acme-app', 'website', 'infra', 'mobile', 'notes'];
+const at = (bench, id, title, face = 'work', tone = 'green', live = true) => ({ ...session(id, tone, face, title), bench, live });
+const auto = (id, bench, label, ...runs) => ({
+  id, bench, where: bench === null ? 'Personal' : PLACES[bench - 1], label, hash: 'h', form: 'none', asksFirst: false,
+  runs: runs.map(([run, status, reason = '']) => ({ id: run, status, reason, dry: false }))
+});
+const approval = (id, bench, title, automation = 90) => ({ key: 'm' + id, kind: 'run', id, automation, bench, title, at: null });
+const ACME = {
+  ...snapshot(),
+  benches: PLACES.map((name, i) => ({ id: i + 1, name })),
+  sessions: [
+    at(1, 1, 'Search is slow'), at(1, 2, 'Cache design', 'wait', 'orange'), at(1, 3, 'Release notes', 'finished', 'blue'), at(1, 4, 'Login screen'),
+    at(1, 5, 'macOS 13 support', 'wait', 'orange'), at(1, 6, 'Library tab', 'wait', 'orange'), at(1, 7, 'Flaky tests'), at(1, 8, 'Export to PDF', 'check', 'purple'),
+    at(1, 9, 'Crash on launch'), at(1, 10, 'Dark theme', 'stopped', 'grey', false), at(1, 11, 'Update packages', 'finished', 'blue', false),
+    at(1, 12, 'Old import', 'failed', 'red', false), at(1, 13, 'Guide pages', 'stopped', 'grey', false),
+    at(2, 21, 'Pricing page', 'wait', 'orange'), at(2, 22, 'Blog import'), at(3, 31, 'CI token', 'wait', 'orange'), at(4, 41, 'Push alerts')
+  ],
+  wait: [
+    ask(1, { title: 'Which cache do we use?', session: 2 }), ask(2, { title: 'Drop support for macOS 13?', session: 5 }), ask(3, { title: 'Where does the new tab go?', session: 6 }),
+    ask(4, { title: 'Publish the pricing page?', bench: 2, session: 21 }), ask(5, { title: 'Rotate the CI token now?', bench: 3, session: 31 })
+  ],
+  automations: [
+    auto(1, 1, 'Release'), auto(2, 1, 'New GitHub issues'), auto(3, 1, 'New Linear issues'), auto(4, 1, 'Week plan'), auto(5, 1, 'Clean builds'),
+    auto(6, 3, 'Cost report'), auto(7, 2, 'Deploy site'), auto(8, 2, 'Check links')
+  ]
+};
+const DRAWN = (k) => k.image !== D.svg('');
+const drawn = (keys, from = 0, to = 32) => keys.flatMap((k, i) => (i >= from && i < to && DRAWN(k) ? [i] : []));
+const range = (from, to) => Array.from({ length: to - from }, (_, i) => from + i);
+const list = (length, make) => Array.from({ length }, (_, i) => make(i + 1));
+const picker = (data) => { const s = screen(data); if (s.view !== 'picker') s.keys()[25].act(); return s; };
+const opens = (bench, stamp = 5, data = ACME) => ({ ...data, published: `${bench}:${stamp}` });
+module.exports = {
+  fakeHost, execError, workspace, BIN, FIXTURE, KEY_ID, OTHER_KEY_ID, fakeSpawn, settle, option, ask, review, request, snapshot, rig, matches, wellFormed,
+  session, SNAPSHOT, LOCKED, screen, card, words, said, blank, EMPTY, at, auto, approval, ACME, drawn, range, list, picker, opens
+};
