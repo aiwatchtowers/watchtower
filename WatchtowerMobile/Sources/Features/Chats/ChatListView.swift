@@ -60,6 +60,21 @@ struct ChatsTabView: View {
                     }
             }
         }
+        // The save of a new chat moves the route from here, the send's own news (review round 2): a fold may have
+        // rebuilt the screen it was typed in.
+        .onChange(of: ObjectIdentifier(center), initial: true) {
+            center.onNewChatCreated = { [weak navigation = env.navigation] id, newChat in
+                navigation?.adoptNewChat(id, generation: newChat)
+            }
+        }
+    }
+
+    /// New chat: a fresh screen (`AppNavigation.open` bumps the generation) whose draft is its own, the one before
+    /// parked apart while its first send waits for `chat_new` (`ChatDraftStore.beginNewChat`). Before the screen is
+    /// built, so it starts from its own draft.
+    static func openNewChat(_ navigation: AppNavigation, center: ChatsCenter) {
+        navigation.open(ChatRoute.new, in: .chats)
+        center.drafts.beginNewChat(navigation.newChatGeneration)
     }
 
     private var root: some View {
@@ -94,7 +109,7 @@ struct ChatsTabView: View {
                 ScrollViewReader { proxy in
                     listScreen(gate: gate, now: now)
                         // After a fold the list column is drawn anew at the top: bring the open chat's row back.
-                        .scrollToOpenedRow(env.navigation.chatsPath.first.map { AnyHashable(ChatRoute(id: $0.id)) }, proxy: proxy)
+                        .scrollToOpenedRow(openedRowID(now: now), proxy: proxy)
                 }
             } else {
                 // Scrolls, so a long line at a large text size is read whole.
@@ -122,6 +137,22 @@ struct ChatsTabView: View {
             }
         }
         .onChange(of: gate, initial: true) { center.setGate(gate, host: inputs(now: now).host) }
+    }
+
+    /// The scroll id of the open chat's row in the list: the chat's row, or the search hit it was opened from when
+    /// the chat shows only as that hit (found by a message, not its title; review round 2).
+    private func openedRowID(now: Date) -> AnyHashable? {
+        guard let open = env.navigation.chatsPath.first else { return nil }
+        let chatRow = AnyHashable(ChatRoute(id: open.id))
+        let model = center.listModel
+        let query = center.listQuery
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let result = model.searchResult, result.query == RelayChatClient.searchQuery(query),
+              let hit = result.hits.first(where: { $0.conversationID == open.id && $0.messageID == open.messageID })
+        else { return chatRow }
+        let sections = ChatListSections(model.conversations, now: now, query: query)
+        let titled = sections.sections.contains { $0.conversations.contains { $0.id == open.id } }
+        return titled ? chatRow : AnyHashable(hit)
     }
 
     private func listScreen(gate: ChatsGateModel, now: Date) -> some View {
@@ -294,7 +325,7 @@ struct ChatsTabView: View {
     private func act(_ action: ChatsGateModel.Action) {
         switch action {
         case .newChat:
-            env.navigation.open(ChatRoute.new, in: .chats)
+            Self.openNewChat(env.navigation, center: center)
         case .retry:
             Task { await center.retryList() }
         case .switchToRelay:

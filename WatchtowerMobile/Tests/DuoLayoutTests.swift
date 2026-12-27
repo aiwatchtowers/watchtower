@@ -680,25 +680,34 @@ final class DuoLayoutTests: XCTestCase {
     }
 
     /// Pull to refresh sits on the Inbox detail stack over its destinations, as before the columns, and on the list
-    /// column's root (review I3). A source check: on the simulator no pushed screen shows a refresh control either
-    /// way, so a hosted test cannot tell the placements apart; the list root's is checked hosted below.
+    /// column's root (review I3, round 2). A source check: on the simulator no pushed screen shows a refresh control
+    /// either way, so a hosted test cannot tell the placements apart; the list root's is checked hosted below. The
+    /// body is read without comments and whitespace, so each modifier is checked by what it is attached to: the
+    /// detail's straight after `.nowDestinations` and inside its `NavigationStack` (not after the stack or the
+    /// `detail:` closure), the list's on `root` inside the list column's stack.
     func testInboxRefreshSitsOverTheDestinations() throws {
         let file = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // Tests
             .deletingLastPathComponent() // WatchtowerMobile
             .appendingPathComponent("Sources/Features/Inbox/InboxTabView.swift")
         let source = try String(contentsOf: file, encoding: .utf8)
-        let body = try XCTUnwrap(source.range(of: "TabColumns(tab: .inbox"))
-        let tail = source[body.lowerBound...]
-        let list = try XCTUnwrap(
-            tail.range(of: "NavigationStack { root.refreshable { await env.refresh(.pull) } }"), "the list column's root refreshes"
+        let start = try XCTUnwrap(source.range(of: "TabColumns(tab: .inbox"))
+        let end = try XCTUnwrap(source[start.upperBound...].range(of: "private var root: some View"))
+        let body = source[start.lowerBound..<end.lowerBound]
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { line in line.range(of: "//").map { line[..<$0.lowerBound] } ?? line }
+            .joined()
+            .filter { !$0.isWhitespace }
+        let refresh = ".refreshable{awaitenv.refresh(.pull)}"
+        XCTAssertEqual(body.components(separatedBy: ".refreshable").count - 1, 2, "two refreshables: \(body)")
+        XCTAssertTrue(
+            body.hasPrefix("TabColumns(tab:.inbox,hasDetail:!navigation.inboxPath.isEmpty){NavigationStack{root\(refresh)}}detail:{"),
+            "the list column's root refreshes: \(body)"
         )
-        let destinations = try XCTUnwrap(tail.range(of: ".nowDestinations(replica: env.workbenchReplica)"))
-        let refresh = try XCTUnwrap(tail[destinations.upperBound...].range(of: ".refreshable { await env.refresh(.pull) }"))
-        XCTAssertLessThan(list.lowerBound, destinations.lowerBound)
-        let between = tail[destinations.upperBound..<refresh.lowerBound]
-        XCTAssertFalse(
-            between.contains("NavigationStack") || between.contains("}\n            }"), "the refresh follows the destinations on the detail stack"
+        // The refreshable's `}`, then the detail stack's, the `detail:` closure's and the view body's.
+        XCTAssertTrue(
+            body.hasSuffix(".nowDestinations(replica:env.workbenchReplica)\(refresh)}}}"),
+            "the refresh follows the destinations inside the detail stack: \(body)"
         )
     }
 
@@ -767,15 +776,139 @@ final class DuoLayoutTests: XCTestCase {
         XCTAssertEqual(navigation.chatsPath, [ChatRoute.new])
     }
 
-    /// The conversation screen hands its new chat's saved id to the navigation, where the route changes (review C2).
-    func testTheConversationScreenAdoptsItsNewChat() throws {
-        let file = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent() // Tests
-            .deletingLastPathComponent() // WatchtowerMobile
-            .appendingPathComponent("Sources/Features/Chats/ChatConversationView.swift")
-        let source = try String(contentsOf: file, encoding: .utf8)
-        let saved = try XCTUnwrap(source.range(of: ".onChange(of: conversation.conversationID) {"))
-        XCTAssertTrue(source[saved.upperBound...].prefix(240).contains("env.navigation.adoptNewChat(id)"))
+    /// A fold between a new chat's first send and its `chat_new` reply rebuilds the screen; the saved id still
+    /// becomes the route, and the sent message shows in the chat (review round 2).
+    func testFoldBeforeTheNewChatIsSavedKeepsTheAdoption() async throws {
+        let sleeper = TickSleeper()
+        defer { sleeper.cancelAll() }
+        let recorder = RecordingChatSender()
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        center.apply(ChatsSnapshot(list: ChatFixture.list, searches: [:]))
+        let shot = ChatsShot(
+            center: center, heartbeat: ChatFixture.heartbeat(), route: .hostedRelay(macDeviceID: "mac"), grant: ChatFixture.grant(chat: true)
+        )
+        let (root, host) = try await hosted(ChatsTabView(shot: shot), size: Self.phone)
+        defer { host.close() }
+        let navigation = root.env.navigation
+        ChatsTabView.openNewChat(navigation, center: center)
+        try await Self.turn(host, "the new chat is open") { Self.showsChat(host) }
+        let send = Task { await center.sending.send(.init(conversationID: 0, text: "Plan the launch", restoresDraft: false)) }
+        try await pollBounded({ !((try? recorder.params(ChatNewParams.self)) ?? []).isEmpty }, "chat_new")
+        host.resize(to: Self.inner)
+        try await Self.turn(host, "the new chat is open beside the list") { Self.showsChat(host) }
+
+        center.receiveApplied(Self.applied(1, kind: .chatNew, result: ["conversation_id": .integer(88)]))
+        try await Self.turn(host, "the route names the saved chat") { navigation.chatsPath == [ChatRoute(id: 88)] }
+        try await pollBounded({ (try? recorder.params(ChatTurnParams.self).count) == 1 }, "turn sent")
+        center.receiveApplied(Self.applied(2, kind: .chatTurn, result: ["user_message_id": .integer(5)]))
+        var snapshot = center.snapshot
+        snapshot.feeds[88] = ChatFixture.entry(ChatFixture.feed(88, messages: [ChatFixture.message(5, "user", "Plan the launch")]))
+        center.apply(snapshot)
+        try await Self.turn(host, "the sent message shows in the saved chat") { Self.detailTopShows("Plan the launch", host) }
+        _ = await send.value
+    }
+
+    /// New chat over a New chat is a fresh screen (review round 2).
+    func testNewChatOverANewChatIsFresh() async throws {
+        var last: ChatProbe.Seen?
+        let root = try await WorkbenchHostedDemo.root(self)
+        let navigation = root.env.navigation
+        let host = HostedStack(ChatProbeStack(navigation: navigation) { last = $0 }, env: root.env, linking: root.linking, size: Self.inner)
+        defer { host.close() }
+        navigation.open(ChatRoute.new, in: .chats)
+        try await Self.turn(host, "the new chat is drawn") { last?.route == 0 }
+        let first = last?.build
+        navigation.open(ChatRoute.new, in: .chats)
+        try await Self.turn(host, "the second New chat is a fresh screen") { last?.route == 0 && last?.build != first }
+    }
+
+    /// The fresh screen's composer is empty: New chat over a New chat whose first send waits starts from an empty
+    /// draft (the first one's is parked for its chat, `ChatDraftStore.beginNewChat`).
+    func testNewChatOverANewChatHasAnEmptyComposer() {
+        let center = Self.chatsShot(3).center
+        let navigation = AppNavigation()
+        ChatsTabView.openNewChat(navigation, center: center)
+        center.keepDraft(0, text: "Waiting", quotes: [])
+        _ = center.drafts.creatingNewChat()
+        ChatsTabView.openNewChat(navigation, center: center)
+        let (_, composer) = center.conversation(.new)
+        XCTAssertEqual(composer.draft, "", "the second New chat's composer")
+        XCTAssertEqual(center.drafts.draft(0).text, "")
+    }
+
+    /// A chat found only by a message (its title does not match) is marked and brought into view through its search
+    /// hit after a fold (review round 2).
+    func testFoldScrollsListToTheOpenedSearchHit() async throws {
+        let shot = Self.chatsShot(40)
+        let now = Date()
+        let hits = (1...40).map { index in
+            ChatSearch.Hit(
+                conversationID: Int64(index), title: "Hit \(index)", snippet: "…the \(ChatSearch.markStart)zebra\(ChatSearch.markEnd) line…",
+                messageID: Int64(1_000 + index), date: now.addingTimeInterval(-Double(index) * 60)
+            )
+        }
+        var snapshot = shot.center.snapshot
+        snapshot.searches = [RelayChatClient.searchQuery("zebra"): ChatSearch(query: RelayChatClient.searchQuery("zebra"), hits: hits)]
+        shot.center.apply(snapshot)
+        shot.center.listQuery = "zebra"
+        await shot.center.listModel.search("zebra")
+        let (root, host) = try await hosted(ChatsTabView(shot: shot), size: Self.phone)
+        defer { host.close() }
+        root.env.navigation.chatsPath = [ChatRoute(id: 35, messageID: 1_035)]
+        try await Self.turn(host, "chat 35 is open") { Self.showsChat(host) }
+        host.resize(to: Self.inner)
+        try await Self.turn(host, "hit 35 is in the list column's view") { Self.inboxRow("Hit 35", in: host) != nil }
+    }
+
+    /// Now's Not delivered link carries the route's scroll id only while the Inbox list draws no line of its own: one
+    /// view per id, and a fold's scroll finds the link either way (review round 2).
+    func testNotDeliveredScrollIDHasOneOwner() {
+        let center = InboxCenter.detached()
+        let undelivered = InboxOutboxModel(undeliveredTitle: "Not delivered · 1")
+        center.showForTour(feed: nil, outbox: undelivered)
+        XCTAssertFalse(InboxRootScreen.showsNotDeliveredLine(.ready, center: center), "no feed: no Inbox list")
+        center.showForTour(feed: Self.olderFeed(now: Date()), outbox: undelivered)
+        XCTAssertTrue(InboxRootScreen.showsNotDeliveredLine(.ready, center: center))
+        XCTAssertTrue(InboxRootScreen.showsNotDeliveredLine(.macAway(hub: "Mac", asOf: Date()), center: center))
+        XCTAssertFalse(InboxRootScreen.showsNotDeliveredLine(.policyOff, center: center))
+        center.showForTour(feed: Self.olderFeed(now: Date()))
+        XCTAssertFalse(InboxRootScreen.showsNotDeliveredLine(.ready, center: center), "nothing undelivered in the Inbox")
+        XCTAssertEqual(NowTopBlocks.notDeliveredScrollID(inboxShowsLine: false), AnyHashable(InboxRoute.notDelivered))
+        XCTAssertNotEqual(NowTopBlocks.notDeliveredScrollID(inboxShowsLine: true), AnyHashable(InboxRoute.notDelivered))
+    }
+
+    /// The Older fold opened, the list off screen while the last older card leaves and another comes: the list comes
+    /// back with the fold closed (review round 2).
+    func testOlderFoldClosesWhenNothingOlderLeftOffScreen() async throws {
+        let shot = Self.olderShot()
+        let center = shot.center
+        let fold = InboxPhoneList.OlderFold(count: 2, isOpen: false).label
+        do {
+            let (_, host) = try await hosted(InboxTabView(shot: shot), size: Self.phone)
+            defer { host.close() }
+            try await Self.turn(host, "the Older fold takes the tap") { Self.activate(labelled: fold, in: host) }
+            try await Self.turn(host, "the older rows are drawn") {
+                HostedStack.accessibilityLabels(in: host.window).contains { $0.contains("Old o2") }
+            }
+        }
+        XCTAssertTrue(center.listOlderOpen)
+        let feed = Self.olderFeed(now: Date())
+        center.showForTour(feed: Self.olderFeed(now: Date(), older: false))
+        center.showForTour(feed: feed)
+        let (_, host) = try await hosted(InboxTabView(shot: shot), size: Self.phone)
+        defer { host.close() }
+        try await Self.turn(host, "the list is back with the Older fold") {
+            HostedStack.accessibilityLabels(in: host.window).contains { $0.contains(fold) }
+        }
+        XCTAssertFalse(HostedStack.accessibilityLabels(in: host.window).contains { $0.contains("Old o2") }, "the fold is closed")
+        XCTAssertFalse(center.listOlderOpen)
+    }
+
+    private static func applied(_ index: Int, kind: ActionKind, result: [String: JSONValue]) -> ActionRequestPayload {
+        var echo = ActionRequestPayload(id: RecordingChatSender.actionID(index), kind: kind, entityID: nil, createdAt: ChatFixture.now)
+        echo.status = .applied
+        echo.result = result
+        return echo
     }
 
     // MARK: - Review round 1 helpers
@@ -801,18 +934,25 @@ final class DuoLayoutTests: XCTestCase {
 
     /// One fresh waiting card and two older than 7 days in Release acme 2.0, as `InboxListScreenTests.olderFeed`.
     private static func olderShot() -> InboxShot {
-        typealias Seed = DemoSeed.Inbox
         let now = Date()
+        return shot(olderFeed(now: now), now: now)
+    }
+
+    /// `olderShot`'s feed; without `older`, the fresh card alone.
+    private static func olderFeed(now: Date, older: Bool = true) -> Feed {
+        typealias Seed = DemoSeed.Inbox
         let rootFolder = Seed.folder(Seed.rootID, .root, "Inbox", parent: nil, position: 0, count: 0)
-        var release = Seed.folder(Seed.releaseID, .owner, "Release acme 2.0", parent: Seed.rootID, position: 1, count: 3, waiting: 3)
-        release.waitingOlder = 2
+        var release = Seed.folder(
+            Seed.releaseID, .owner, "Release acme 2.0", parent: Seed.rootID, position: 1, count: older ? 3 : 1, waiting: older ? 3 : 1
+        )
+        release.waitingOlder = older ? 2 : 0
         let fresh = Seed.card("o1", Seed.releaseID, .artifact, "Fresh", source: "Digest", at: now.addingTimeInterval(-600), waiting: 1)
-        let older = [("o2", 9.0), ("o3", 12.0)].map { id, days in
+        let olderCards = [("o2", 9.0), ("o3", 12.0)].map { id, days in
             var card = Seed.card(id, Seed.releaseID, .artifact, "Old \(id)", source: "Digest", at: now.addingTimeInterval(-days * 86_400), waiting: 1)
             card.waitingOlder = 1
             return card
         }
-        return shot(Feed(v: 1, builtAt: "", folders: [rootFolder, release], cards: [fresh] + older), now: now)
+        return Feed(v: 1, builtAt: "", folders: [rootFolder, release], cards: [fresh] + (older ? olderCards : []))
     }
 
     private static func shot(_ feed: Feed, now: Date) -> InboxShot {

@@ -116,6 +116,8 @@ final class RelayChatClient: ChatClient {
 
     private struct WeakConversation {
         weak var model: ChatConversationModel?
+        /// The New chat screen it was built for (`ChatDraftStore.liveNewChat`).
+        var newChat: Int
     }
 
     private struct RecordWaiter {
@@ -151,17 +153,21 @@ final class RelayChatClient: ChatClient {
     /// The relay's echo takes a round trip: the bubble shows at once.
     var provisionalDrawDelay: Duration { .zero }
 
-    /// A new chat's screen: it adopts the chat its first turn creates.
-    func follow(_ model: ChatConversationModel) {
-        newChatScreens = newChatScreens.filter { $0.model != nil } + [WeakConversation(model: model)]
+    /// A new chat's screen, built for New chat `newChat`: it adopts the chat its first turn creates.
+    func follow(_ model: ChatConversationModel, newChat: Int) {
+        newChatScreens = newChatScreens.filter { $0.model != nil } + [WeakConversation(model: model, newChat: newChat)]
     }
 
     /// The center's snapshot now (empty once the center is gone).
     private var snapshot: ChatsSnapshot { center?.snapshot ?? ChatsSnapshot() }
 
-    private func newChatCreated(_ id: Int64) {
+    /// New chat `newChat` was saved as conversation `id` (`ChatSendCoordinator.onNewChatCreated`): every screen built
+    /// for it adopts it, a fold's rebuilt one too; a later New chat's screen stays new.
+    func newChatCreated(_ id: Int64, newChat: Int) {
         newChatScreens = newChatScreens.filter { $0.model != nil }
-        newChatScreens.first { $0.model?.conversationID == nil }?.model?.adopt(id)
+        for screen in newChatScreens where screen.newChat == newChat && screen.model?.conversationID == nil {
+            screen.model?.adopt(id)
+        }
     }
 
     // MARK: - Reachability
@@ -458,7 +464,7 @@ final class RelayChatClient: ChatClient {
             attachmentIDs: request.attachmentIDs, compose: request.compose, restoresDraft: false,
             queued: request.draft?.queued ?? false
         )
-        let outcome = await sender.sendTurn(send, clientKey: request.clientKey) { [weak self] id in self?.newChatCreated(id) }
+        let outcome = await sender.sendTurn(send, clientKey: request.clientKey)
         switch outcome {
         case let .applied(conversation, result):
             if let frozenKey { center?.drafts.forgetFrozenFiles(frozenKey) }

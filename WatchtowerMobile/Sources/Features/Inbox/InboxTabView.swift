@@ -319,8 +319,9 @@ struct InboxRootList: View {
             }
         }
         .padding(.horizontal, Spacing.small)
-        .onChange(of: list.hasOlderFold) { _, hasFold in
-            if !hasFold { center.listOlderOpen = false }
+        // On mount too: the last older row may have left while the list was not drawn (the overlay closed).
+        .onChange(of: list.hasOlderFold, initial: true) { _, hasFold in
+            if !hasFold, center.listOlderOpen { center.listOlderOpen = false }
         }
     }
 }

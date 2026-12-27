@@ -237,6 +237,9 @@ final class ChatsCenter {
     /// Where the reader left this hub's chats; the app gives it (`AppEnvironment.add`).
     var readingPlaces: ChatReadingPlaceStore?
     let sending: ChatSendCoordinator
+    /// Hears a new chat saved by its first send, with its New chat token: the Chats tab hands it to the navigation
+    /// (`AppNavigation.adoptNewChat`), which outlives the screen a fold rebuilds.
+    @ObservationIgnored var onNewChatCreated: ((_ conversation: Int64, _ newChat: Int) -> Void)?
     let copy: ChatOfflineCopy
     /// The hub's copy file did not open: the tab runs on an in-memory copy and says so (`copyNotice`).
     let copyUnavailable: Bool
@@ -292,6 +295,10 @@ final class ChatsCenter {
         prefetch.onPatience = { [weak self] in self?.stepPrefetch() }
         sending.ownsDraft = { [weak self] conversation, key in self?.hasLiveComposer(conversation, sending: key) ?? false }
         sending.onPendingChange = { [weak self] in self?.tuneSessions.forEach { $0.session?.updateHold() } }
+        sending.onNewChatCreated = { [weak self] id, newChat in
+            self?.client.newChatCreated(id, newChat: newChat)
+            self?.onNewChatCreated?(id, newChat)
+        }
         drafts.load(Self.keptDraftFiles(copy))
         drafts.onFilesChange = { conversation, files in Self.keepDraftFiles(files, conversation: conversation, in: copy) }
     }
@@ -381,26 +388,34 @@ final class ChatsCenter {
 
     /// The models of one conversation screen: a saved chat, or a new one (`ChatRoute.new`). The composer starts from
     /// the conversation's kept draft (what was typed before, or a send a relaunch gave back).
-    func conversation(_ route: ChatRoute) -> (ChatConversationModel, ChatComposerModel) {
+    ///
+    /// `newChat` is the New chat screen a `.new` route is built for (`AppNavigation.newChatGeneration`, the token
+    /// `beginNewChat` was given): its draft key, and the chat its first send saves.
+    func conversation(_ route: ChatRoute, newChat: Int? = nil) -> (ChatConversationModel, ChatComposerModel) {
+        let newChat = newChat ?? drafts.liveNewChat
+        // A new chat's key at the time of use: 0, or where a later New chat parked it.
+        let key: @MainActor (ChatConversationModel?) -> Int64 = { [weak self] conversation in
+            conversation?.conversationID ?? self?.drafts.newChatKey(newChat) ?? 0
+        }
         let conversation = ChatConversationModel(
             client: client, conversationID: route.isNew ? nil : route.id, clock: SleepClock(sleep: sleep)
         )
         // Before the hit: its wait is measured from the moment it is set.
         conversation.focusPatience = TimeInterval(RelayChatClient.recordPatience.components.seconds)
         conversation.focusMessageID = route.messageID
-        if route.isNew { client.follow(conversation) }
+        if route.isNew { client.follow(conversation, newChat: newChat) }
         let composer = ChatComposerModel(conversation: conversation)
         if let list = snapshot.list {
             composer.newChatChoices = ChatNewChatChoices(projects: list.projects)
         }
-        let draft = drafts.draft(route.id)
+        let draft = drafts.draft(route.isNew ? drafts.newChatKey(newChat) : route.id)
         composer.absorb(ChatComposerDraft(text: draft.text, quotes: draft.quotes, clientKey: draft.clientKey))
         composer.editing = draft.editing
         composer.routing = draft.routing
         composer.projectID = draft.projectID
         composer.shellFileHooks = ChatShellFileHooks(
             freeze: { [weak self, weak conversation] in
-                self?.drafts.freezeStagedFiles(conversation: conversation?.conversationID ?? 0)
+                self?.drafts.freezeStagedFiles(conversation: key(conversation))
             },
             restore: { [weak self] key in self?.drafts.restoreFrozenFiles(key) },
             discard: { [weak self] key in self?.drafts.discardFrozenFiles(key) }
@@ -408,11 +423,11 @@ final class ChatsCenter {
         // A queued message on its way when the screen was left comes back unsent: into the chat's open composer, or
         // its kept draft (with its key).
         composer.onLateReturn = { [weak self, weak conversation, weak composer] returned in
-            self?.keepLateReturn(returned, conversation: conversation?.conversationID ?? 0, from: composer)
+            self?.keepLateReturn(returned, conversation: key(conversation), from: composer)
         }
         // A Send applied after the screen was left: out of the chat's open composer, or its key out of the kept draft.
         composer.onLateApplied = { [weak self, weak conversation, weak composer] sent in
-            self?.dropLateApplied(sent, conversation: conversation?.conversationID ?? 0, from: composer)
+            self?.dropLateApplied(sent, conversation: key(conversation), from: composer)
         }
         return (conversation, composer)
     }

@@ -85,7 +85,11 @@ final class InboxCenter {
     /// The phone's feed (spec "Phone feed").
     nonisolated static let feedRequest = FeedRequest(limit: 300, clip: true)
 
-    private(set) var feed: Feed?
+    private(set) var feed: Feed? {
+        // A feed with nothing older left closes the Older fold, drawn or not: the fold never reopens by itself when an
+        // older card comes back (Home switches §8, review round 2).
+        didSet { closeOlderFoldWithNothingOlder() }
+    }
     /// The past brief days the hub keeps for the phone (`inbox_brief_day`), by date: read off the main actor at
     /// start and whenever that kind's version moves, never with the feed.
     private(set) var briefDays: [String: InboxCard] = [:]
@@ -759,6 +763,14 @@ final class InboxCenter {
     func resetList() {
         listFilter = .all
         listOlderOpen = false
+    }
+
+    private func closeOlderFoldWithNothingOlder() {
+        guard listOlderOpen, let feed else { return }
+        let list = InboxPhoneList(
+            feed: feed, filter: listFilter, hidden: hidden, now: Date(), expanding: [], earlierFolded: true, olderOpen: false
+        )
+        if !list.hasOlderFold { listOlderOpen = false }
     }
 
     // MARK: - The screenshot tour

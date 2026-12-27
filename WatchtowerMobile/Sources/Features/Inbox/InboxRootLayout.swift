@@ -86,7 +86,10 @@ struct InboxRootScreen: View {
                             }
                             .padding(.horizontal, Spacing.large)
                         case .nowTop:
-                            NowTopBlocks(model: model, banner: nowShot?.banner, termRows: nowShot?.termRows)
+                            NowTopBlocks(
+                                model: model, banner: nowShot?.banner, termRows: nowShot?.termRows,
+                                inboxNotDelivered: Self.showsNotDeliveredLine(state, center: center)
+                            )
                                 .padding(.horizontal, Spacing.large)
                         case .waiting:
                             VStack(alignment: .leading, spacing: 0) {
@@ -117,6 +120,15 @@ struct InboxRootScreen: View {
             }
             // After a fold the list column is drawn anew at the top: bring the opened row back (iPhone Duo spec §5).
             .scrollToOpenedRow(env.navigation.inboxOpened, proxy: proxy)
+        }
+    }
+
+    /// Whether the Inbox list draws its own Not delivered line (`InboxOutboxLines`, the list's cards shown): Now's
+    /// link then leaves the route's scroll id to it, so one view carries it (review round 2).
+    static func showsNotDeliveredLine(_ state: InboxTabState, center: InboxCenter) -> Bool {
+        switch state {
+        case .ready, .macAway: center.feed != nil && center.outbox.undeliveredTitle != nil
+        default: false
         }
     }
 

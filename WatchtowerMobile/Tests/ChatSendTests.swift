@@ -246,6 +246,39 @@ final class ChatSendTests: XCTestCase {
         XCTAssertEqual(next.draft, "", "a second new chat starts empty")
     }
 
+    /// A New chat opened while the one before waits for `chat_new` has a draft of its own: the saved chat takes only
+    /// its own text, the second one's draft stays on its screen, and its route stays `.new` (review round 2).
+    func testASecondNewChatKeepsItsOwnDraft() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let navigation = AppNavigation()
+        center.onNewChatCreated = { [weak navigation] id, newChat in navigation?.adoptNewChat(id, generation: newChat) }
+        ChatsTabView.openNewChat(navigation, center: center)
+        let (first, typedFirst) = screen(center, .new)
+        typedFirst.draft = "From A"
+        center.keepDraft(center.drafts.newChatKey(center.drafts.liveNewChat), text: "From A", quotes: [])
+        let send = Task { await typedFirst.send() }
+        try await poll({ !((try? self.recorder.params(ChatNewParams.self)) ?? []).isEmpty }, "chat_new")
+
+        ChatsTabView.openNewChat(navigation, center: center)
+        let (second, typedSecond) = center.conversation(.new)
+        XCTAssertEqual(typedSecond.draft, "", "the second New chat opens empty")
+        typedSecond.draft = "From B"
+        center.keepDraft(center.drafts.newChatKey(center.drafts.liveNewChat), text: "From B", quotes: [])
+
+        center.receiveApplied(applied(1, kind: .chatNew, result: ["conversation_id": .integer(88)]))
+        try await poll({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "turn sent")
+        XCTAssertEqual(try recorder.params(ChatTurnParams.self).first?.text, "From A")
+        XCTAssertEqual(first.conversationID, 88, "the first screen follows its chat")
+        XCTAssertNil(second.conversationID, "the second is still a new chat")
+        XCTAssertEqual(center.drafts.draft(88).text, "From A", "the saved chat takes the first draft")
+        XCTAssertEqual(center.drafts.draft(0).text, "From B", "the second draft stays where its screen reads it")
+        XCTAssertEqual(typedSecond.draft, "From B")
+        XCTAssertEqual(navigation.chatsPath, [ChatRoute.new], "the shown New chat keeps its route")
+        center.receiveApplied(applied(2, kind: .chatTurn, result: ["user_message_id": .integer(5)]))
+        await send.value
+        XCTAssertEqual(center.drafts.draft(0).text, "From B", "the applied turn clears only the saved chat's draft")
+    }
+
     /// The composer's skill and mentions and the send's client key travel on `chat_turn` (the relay contract).
     func testTheTurnCarriesComposeAndClientKey() async throws {
         let center = ChatFixture.center(recorder, sleeper: sleeper)
