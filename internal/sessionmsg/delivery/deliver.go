@@ -369,9 +369,10 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 		Check: func(ctx context.Context) handlers.CheckAnswer {
 			now := d.now()
 			s, row, err := sessionline.Load(ctx, d.DB, to, live.StartedAt, now)
-			fresh, canSubmit, answersDialog := sessionline.Vouch(row, s, err == nil)
+			fresh, canSubmit, answersDialog, toolOpen := sessionline.Vouch(row, s, err == nil)
 			agent, _ := agentkind.Parse(row.Kind)
-			canSubmit = canSubmit && sessionline.MayReturn(row, now, sessionagent.CapsOf(string(agent)))
+			mayReturn := sessionline.MayReturn(row, now, sessionagent.CapsOf(string(agent)))
+			canSubmit, toolOpen = canSubmit && mayReturn, toolOpen && mayReturn
 			// The paste's pause: a goal line whose session left the goal
 			// meanwhile stays typed, never submitted.
 			if in, err := d.inGoal(ctx, m); err != nil || !in {
@@ -380,7 +381,7 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 				}
 				fresh = false
 			}
-			return handlers.CheckAnswer{Fresh: fresh, CanSubmit: canSubmit, AnswersDialog: answersDialog}
+			return handlers.CheckAnswer{Fresh: fresh, CanSubmit: canSubmit, AnswersDialog: answersDialog, ToolOpen: toolOpen}
 		},
 	})
 	d.settle(context.WithoutCancel(ctx), m, res, err)

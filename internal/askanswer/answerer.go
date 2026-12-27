@@ -101,7 +101,9 @@ type DeliverRequest struct {
 // succeeded, CanSubmit = the Return may follow (the hooks reported this run
 // and no permission prompt shows), AnswersDialog = a permission prompt shows,
 // so the owner's own Return during the pause answered it, not the line.
-type CheckAnswer struct{ Fresh, CanSubmit, AnswersDialog bool }
+// ToolOpen = CanSubmit is false only for an open tool call: the host then
+// keeps the pasted line's Return and presses it once no call is open.
+type CheckAnswer struct{ Fresh, CanSubmit, AnswersDialog, ToolOpen bool }
 
 // DeliverResult is the host's answer: Outcome one of the Deliver* values,
 // Reason why the host held it (prompt_has_text).
@@ -486,8 +488,8 @@ func (a *Answerer) unknown(line heldLine) string {
 func (a *Answerer) lineCheck(sessionID int64, live LiveRun) func(ctx context.Context) CheckAnswer {
 	return func(ctx context.Context) CheckAnswer {
 		s, r, fresh := ReadState(ctx, a.d.DB, sessionID, live, a.d.Clock())
-		fresh, canSubmit, dialog := sessionline.Vouch(r, s, fresh)
-		return CheckAnswer{Fresh: fresh, CanSubmit: canSubmit, AnswersDialog: dialog}
+		fresh, canSubmit, dialog, toolOpen := sessionline.Vouch(r, s, fresh)
+		return CheckAnswer{Fresh: fresh, CanSubmit: canSubmit, AnswersDialog: dialog, ToolOpen: toolOpen}
 	}
 }
 
@@ -498,7 +500,7 @@ func (a *Answerer) lineCheck(sessionID int64, live LiveRun) func(ctx context.Con
 // the paste and again after the pause), and the host holds it rather than
 // paste it beside the owner's draft (HoldIfPromptText). Nothing is ever kept
 // for later — a line the session cannot take now returns DeliveryHeld (a
-// failed read, a permission prompt, the owner's draft, an agent that went on
+// failed read, a permission prompt, an open tool call, the owner's draft, an agent that went on
 // or asked since), DeliveryNoSession or DeliveryCannotType and is not
 // queued; the caller tries again itself. An agent that went on during the
 // pause, or a re-check that could not read the state, gets no Return: the
@@ -536,14 +538,14 @@ func (a *Answerer) SubmitLineNow(ctx context.Context, sessionID int64, stoppedSi
 		}
 		return sessionstate.Resolve(r, now), r, true
 	}
-	if s, r, fresh := read(ctx); !fresh || !sameStop(s, r) || sessionstate.MayShowDialog(r, s) {
+	if s, r, fresh := read(ctx); !fresh || !sameStop(s, r) || sessionstate.MayShowDialog(r, s) || sessionstate.ToolOpen(r) {
 		return DeliveryHeld
 	}
 	// lineCheck's gates and the same stop on one read: a Return only when
 	// that read succeeded and confirms both.
 	check := func(ctx context.Context) CheckAnswer {
 		s, r, fresh := read(ctx)
-		fresh, canSubmit, dialog := sessionline.Vouch(r, s, fresh)
+		fresh, canSubmit, dialog, _ := sessionline.Vouch(r, s, fresh)
 		return CheckAnswer{Fresh: fresh, CanSubmit: canSubmit && sameStop(s, r), AnswersDialog: dialog}
 	}
 	res, err := a.d.Sessions.Deliver(ctx, DeliverRequest{

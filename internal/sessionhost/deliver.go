@@ -97,6 +97,7 @@ const (
 	TypedDialog            = "dialog"              // a permission dialog after the pause
 	TypedCannotSubmit      = "cannot_submit"       // the caller's re-check said no Return
 	TypedTextDuringPause   = "text_during_pause"   // the owner typed during the pause
+	TypedToolOpen          = "tool_open"           // a tool call is open; the Return may still follow (EventSubmitted)
 	TypedOwnerReturnDialog = "owner_return_dialog" // the owner's Return in the pause may have gone into a dialog
 )
 
@@ -147,12 +148,16 @@ type DeliverCheckMsg struct {
 // DeliverCheckReplyMsg answers a DeliverCheck. Fresh: the caller's re-read
 // succeeded. CanSubmit: its conditions for a Return still hold.
 // AnswersDialog: a permission dialog is up, so an owner's Return during the
-// pause may have answered it instead of sending the line.
+// pause may have answered it instead of sending the line. ToolOpen: an open
+// tool call is all that keeps CanSubmit false, so the host holds the Return
+// (holdReturn) and answers typed at once. A host before it leaves the line
+// typed.
 type DeliverCheckReplyMsg struct {
 	ID            string `json:"id"`
 	Fresh         bool   `json:"fresh"`
 	CanSubmit     bool   `json:"can_submit"`
 	AnswersDialog bool   `json:"answers_dialog,omitempty"`
+	ToolOpen      bool   `json:"tool_open,omitempty"`
 }
 
 // DeliveredMsg answers a Deliver.
@@ -173,6 +178,9 @@ type DeliveredMsg struct {
 // `\`, so the pane's mirror of the prompt applies the line's `\` where the
 // host did, whichever of this event and the requester's Delivered comes
 // first. Both are absent from a host before them: the line's `\` is unknown.
+//
+// EventSubmitted carries an ID only for a line told left typed before: its
+// Return was held for an open tool call and went now.
 type DeliveryEventMsg struct {
 	Row             int64  `json:"row"`
 	Run             string `json:"run"`
@@ -329,13 +337,21 @@ func (s *Server) recheck(c *conn, id string, replies <-chan DeliverCheckReplyMsg
 
 // afterPause ends the pause and writes the Return only when the run is the
 // same, the re-check is fresh and allows it, no dialog is up and nothing
-// reached the prompt meanwhile. An owner's submitting Return during the
+// reached the prompt meanwhile; an open tool call hands it to holdReturn. An owner's submitting Return during the
 // pause sent the line, unless the re-check failed or shows a dialog.
 func (s *Server) afterPause(sess *session, req DeliverReq, reply DeliverCheckReplyMsg) DeliveredMsg {
 	sess.wmu.Lock()
 	defer sess.wmu.Unlock()
 	cur := s.lookup(req.Row, req.Run)
 	sess.mu.Lock()
+	draft := sess.prompt.draft.holdsText()
+	if cur == sess && !sess.exited && !sess.reaped && reply.Fresh && reply.ToolOpen && !reply.AnswersDialog &&
+		!sess.prompt.dialog && !sess.prompt.ownerReturnInPause && !draft && s.holds(sess) {
+		sess.mu.Unlock()
+		sess.leftTyped(req.ID, false, false)
+		go s.holdReturn(sess, req)
+		return DeliveredMsg{Outcome: OutcomeTyped, Reason: TypedToolOpen}
+	}
 	ownerReturned := sess.prompt.endPause()
 	if cur != sess || sess.exited || sess.reaped {
 		sess.mu.Unlock()
@@ -346,21 +362,23 @@ func (s *Server) afterPause(sess *session, req DeliverReq, reply DeliverCheckRep
 	switch {
 	case !reply.Fresh:
 		reason = TypedCheckFailed
-	case ownerReturned && dialog:
+	case ownerReturned && (dialog || reply.ToolOpen): // the call may wait at a prompt
 		reason = TypedOwnerReturnDialog
 	case ownerReturned:
 		sess.mu.Unlock()
 		sess.event(EventSubmitted, false)
 		return DeliveredMsg{Outcome: OutcomeSubmitted}
-	case !reply.CanSubmit:
+	case reply.ToolOpen && !draft && !dialog:
+		reason = TypedToolOpen
+	case !reply.CanSubmit && !reply.ToolOpen:
 		reason = TypedCannotSubmit
-	case sess.prompt.draft.holdsText():
+	case draft:
 		reason = TypedTextDuringPause
 	case dialog:
 		reason = TypedDialog
 	}
 	if reason != "" {
-		besideText := sess.prompt.draft.holdsText()
+		besideText := draft
 		sess.prompt.leaveTyped()
 		sess.mu.Unlock()
 		sess.leftTyped(req.ID, besideText, false) // a line with its pause ends in no `\`

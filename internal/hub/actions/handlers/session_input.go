@@ -347,7 +347,8 @@ func (h *Handlers) deliverPhoneLine(ctx context.Context, l phoneLine, live LiveR
 			s, row, fresh := h.readState(ctx, l.sessionID, live)
 			a := vouch(s, row, fresh)
 			agent, _ := agentkind.Parse(row.Kind)
-			a.CanSubmit = a.CanSubmit && sessionline.MayReturn(row, h.d.Clock(), sessionCaps(agent))
+			mayReturn := sessionline.MayReturn(row, h.d.Clock(), sessionCaps(agent))
+			a.CanSubmit, a.ToolOpen = a.CanSubmit && mayReturn, a.ToolOpen && mayReturn
 			return a
 		},
 	})

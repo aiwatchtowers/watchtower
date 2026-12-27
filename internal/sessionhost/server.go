@@ -104,6 +104,14 @@ type Options struct {
 	// rollout watch (spec 2026-11-05 §3.5); nil = the host watches nothing.
 	// Its error is logged, so it must carry no path (FILES-01).
 	CodexWatch func(dbPath string) (CodexWatchStore, error)
+	// ToolGate reads and ends the tool calls open in a watched launch; nil =
+	// no Return is held for one.
+	ToolGate ToolGate
+	// holdEvery replaces HoldEvery (tests only).
+	holdEvery time.Duration
+	// holdEnded runs once a held Return's wait is over, with the event kind it
+	// ended in, "" for a run that ended (tests only).
+	holdEnded func(why string)
 	// Logf receives the watch's lines; nil = the standard logger.
 	Logf func(format string, args ...any)
 	// codexWatchEvery replaces CodexWatchEvery (tests only).
@@ -150,6 +158,9 @@ func NewServer(opts Options) *Server {
 	}
 	if opts.codexWatchEvery <= 0 {
 		opts.codexWatchEvery = CodexWatchEvery
+	}
+	if opts.holdEvery <= 0 {
+		opts.holdEvery = HoldEvery
 	}
 	if opts.Logf == nil {
 		opts.Logf = log.Printf
@@ -458,6 +469,9 @@ func (s *Server) launch(c *conn, bound *session, p []byte) *session {
 		return nil
 	}
 	sess.watched = store != nil
+	if req.Watch != nil {
+		sess.database = req.Watch.Database
+	}
 	if kind := sessionagent.CapsOf(req.Agent).NativeRoute; sess.native.token != "" && kind != "" {
 		sess.native.route = s.opts.newRoute(kind, sess.routeAddress, sess.native.runDone)
 	}
@@ -672,6 +686,7 @@ func (s *Server) stop(c *conn, p []byte) {
 // that did read it forgets the run.
 func (s *Server) watch(sess *session) {
 	code := sess.wait()
+	endedAt := s.opts.Now()
 	if sess.stopWatch != nil {
 		sess.stopWatch()
 	}
@@ -685,6 +700,7 @@ func (s *Server) watch(sess *session) {
 		sess.conn.send(Exit, encode(ExitMsg{Code: code, Requested: sess.requested}))
 	}
 	sess.mu.Unlock()
+	s.toolsEnded(sess, endedAt)
 	s.notify()
 	if s.opts.exitRecorded != nil {
 		s.opts.exitRecorded()

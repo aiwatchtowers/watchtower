@@ -50,6 +50,9 @@ type Row struct {
 	// is under way (#3700, db.OpenTerminalDialog). It moves no state — the
 	// hook writes `approval` for one that stays — but holds lines (DialogUp).
 	TerminalDialog bool
+	// AgentOpenTools is agent_open_tools, the tool calls open now of an agent
+	// that reports no permission prompt; nil = none. ToolOpen reads it.
+	AgentOpenTools *string
 	// RunStartedAt is the start of the live process run in the agent-state
 	// stamp layout; "" = the session is not live. Load leaves it empty: only
 	// the host knows the run.
@@ -173,6 +176,14 @@ func HooksReported(r Row) bool {
 // (db.EventsLost): its state is not known until the session is started again.
 // SessionAgentStatus.eventsLost.
 func EventsLost(r Row) bool { return db.EventsLost(r.Kind, r.AgentWatchIssue) }
+
+// ToolOpen reports whether a tool call opened by the running process is still
+// open, a subagent's too (db.ToolCallOpen). Such a call may be waiting at a
+// permission prompt nothing reports, so a Return of ours is held; the state
+// stays what the hooks say. SessionAgentStatus.toolOpen.
+func ToolOpen(r Row) bool {
+	return r.RunStartedAt != "" && r.AgentOpenTools != nil && db.ToolCallOpen(*r.AgentOpenTools, r.RunStartedAt)
+}
 
 // MayShowDialog reports whether a permission dialog may wait in the session's
 // terminal: one does (NeedsApproval), a call of the session may be drawing one
@@ -358,12 +369,14 @@ SELECT t.kind, t.agent_state, t.agent_state_at, t.finished_at, t.agent_failed_at
        (SELECT COUNT(*) FROM owner_asks a WHERE a.session_id = t.id AND a.status = 'open' AND NOT `+db.AskInSpecLoopSQL("a")+` AND a.kind = 'review'),
        `+db.SpecLoopRoundSQL("t.id")+`,
        EXISTS (SELECT 1 FROM permission_requests p WHERE p.terminal_session_id = t.id
-               AND p.status = 'pending' AND p.terminal_call_id <> '')
+               AND p.status = 'pending' AND p.terminal_call_id <> ''),
+       t.agent_open_tools
 FROM terminal_sessions t WHERE t.id = ? AND t.`+db.NotDeletingSQL, sessionID).Scan(
 		&r.Kind, &r.AgentState, &r.AgentStateAt, &r.FinishedAt, &r.AgentFailedAt,
 		&r.AgentBackground, &r.AgentBackgroundAt, &r.AgentBackgroundShells, &r.ChatQuestionAt, &r.AgentCwdAt,
 		&r.AgentWatchIssue,
-		&r.OpenAsks, &r.OpenQuestionAsks, &r.OpenReviewAsks, &r.SpecReviewRound, &r.TerminalDialog)
+		&r.OpenAsks, &r.OpenQuestionAsks, &r.OpenReviewAsks, &r.SpecReviewRound, &r.TerminalDialog,
+		&r.AgentOpenTools)
 	if err != nil {
 		return Row{}, fmt.Errorf("load session %d state: %w", sessionID, err)
 	}

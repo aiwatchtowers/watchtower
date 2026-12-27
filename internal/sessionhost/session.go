@@ -53,6 +53,7 @@ type session struct {
 	// until a waiter (a test) asks for it. Guarded by mu.
 	ringWritten chan struct{}
 	stopWatch   func() // ends the codex rollout watch; nil = none
+	database    string // the launch's WatchSpec.Database (ToolGate); "" = none
 	watched     bool   // a rollout watch runs for this session (SessionInfo.Watched)
 
 	// wmu orders writes to the PTY: an owner's Input (with its prompt

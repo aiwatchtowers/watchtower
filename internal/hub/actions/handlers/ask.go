@@ -183,8 +183,8 @@ func (h *Handlers) readState(ctx context.Context, sessionID int64, live LiveRun)
 
 // vouch is a delivery check's answer over a readState (sessionline.Vouch).
 func vouch(s sessionstate.State, row sessionstate.Row, fresh bool) CheckAnswer {
-	fresh, canSubmit, answersDialog := sessionline.Vouch(row, s, fresh)
-	return CheckAnswer{Fresh: fresh, CanSubmit: canSubmit, AnswersDialog: answersDialog}
+	fresh, canSubmit, answersDialog, toolOpen := sessionline.Vouch(row, s, fresh)
+	return CheckAnswer{Fresh: fresh, CanSubmit: canSubmit, AnswersDialog: answersDialog, ToolOpen: toolOpen}
 }
 
 // DeliverHeld tries every held answer again (askanswer.Answerer.DeliverHeld,

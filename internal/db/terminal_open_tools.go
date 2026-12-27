@@ -87,24 +87,39 @@ func (t openTools) apply(c ToolChange, stamp string) error {
 	return nil
 }
 
+// readOpenTools reads row id's column through queryRow; found is false for a
+// row that is gone.
+func readOpenTools(queryRow func(string, ...any) *sql.Row, id int64) (raw sql.NullString, found bool, err error) {
+	err = queryRow(`SELECT agent_open_tools FROM terminal_sessions WHERE id = ?`, id).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return raw, false, nil
+	}
+	if err != nil {
+		return raw, false, fmt.Errorf("reading terminal session %d's open tools: %w", id, err)
+	}
+	return raw, true, nil
+}
+
 // ApplyToolChange applies c, an event of time at, to row id's open tool calls:
 // read, changed and written in one write transaction, so hooks of parallel
 // calls and subagents and the session host never lose each other's change. A
 // value that cannot be read stays (its readers hold the Return) until a
-// ToolCloseAll replaces it. A row that is gone changes nothing.
+// ToolCloseAll replaces it. A row that is gone changes nothing. A close over
+// no open call takes no write lock: a call opened since is newer than it.
 func (db *DB) ApplyToolChange(id int64, c ToolChange, at time.Time) error {
+	if c.Op == ToolClose || c.Op == ToolCloseConversation || c.Op == ToolCloseAll {
+		if raw, _, err := readOpenTools(db.QueryRow, id); err != nil || !raw.Valid {
+			return err
+		}
+	}
 	tx, err := db.Begin()
 	if err != nil {
 		return fmt.Errorf("changing terminal session %d's open tools: %w", id, err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	var raw sql.NullString
-	err = tx.QueryRow(`SELECT agent_open_tools FROM terminal_sessions WHERE id = ?`, id).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("reading terminal session %d's open tools: %w", id, err)
+	raw, found, err := readOpenTools(tx.QueryRow, id)
+	if err != nil || !found {
+		return err
 	}
 	doc, ok := decodeOpenTools(raw)
 	if err := doc.apply(c, AgentStateStamp(at)); err != nil {
@@ -133,31 +148,31 @@ func (db *DB) ApplyToolChange(id int64, c ToolChange, at time.Time) error {
 	return nil
 }
 
-// OpenTools reports whether a tool call of row id is open that was opened at
-// or after since, the start of the running process: a call an earlier run left
-// behind is not open. A value that cannot be read counts as open. Only a
-// reader about to press Return asks (GetTerminalSession leaves the column out,
-// as TerminalAgentTurns' is).
+// OpenTools reports whether a tool call of row id is open (ToolCallOpen).
+// GetTerminalSession leaves the column out, as TerminalAgentTurns' is.
 func (db *DB) OpenTools(id int64, since time.Time) (open bool, err error) {
-	var raw sql.NullString
-	err = db.QueryRow(`SELECT agent_open_tools FROM terminal_sessions WHERE id = ?`, id).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+	raw, _, err := readOpenTools(db.QueryRow, id)
+	if err != nil || !raw.Valid {
+		return false, err
 	}
-	if err != nil {
-		return false, fmt.Errorf("reading terminal session %d's open tools: %w", id, err)
-	}
-	doc, ok := decodeOpenTools(raw)
+	return ToolCallOpen(raw.String, AgentStateStamp(since)), nil
+}
+
+// ToolCallOpen reports whether stored, an agent_open_tools value, holds a call
+// opened at or after since, the agent-state stamp of the running process's
+// start: a call an earlier run left behind is not open. A value that cannot
+// be read counts as open.
+func ToolCallOpen(stored, since string) bool {
+	doc, ok := decodeOpenTools(sql.NullString{String: stored, Valid: true})
 	if !ok {
-		return true, nil
+		return true
 	}
-	from := AgentStateStamp(since)
 	for _, steps := range doc {
 		for _, opened := range steps {
-			if opened >= from {
-				return true, nil
+			if opened >= since {
+				return true
 			}
 		}
 	}
-	return false, nil
+	return false
 }
