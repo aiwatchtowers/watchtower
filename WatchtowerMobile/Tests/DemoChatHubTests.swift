@@ -78,10 +78,15 @@ final class DemoChatHubTests: XCTestCase {
         let kinds = Set(parts.map(\.kind))
         XCTAssertTrue(kinds.isSuperset(of: ["steps", "question", "text", "artifact"]), "kinds: \(kinds)")
         let texts = try parts.filter { $0.kind == ChatPartKind.text }.compactMap { try $0.decodePayload(ChatTextPayload.self)?.text }
-        let table = texts.flatMap { $0.split(separator: "\n") }.first { $0.hasPrefix("|") }
-        let columns = try XCTUnwrap(table, "a table").split(separator: "|").count
-        XCTAssertGreaterThanOrEqual(columns, 6, "more columns than a phone fits")
-        XCTAssertTrue(texts.contains { $0.contains("](https://example.com") }, "a link")
+        let table = texts.flatMap { $0.components(separatedBy: "\n") }.filter { $0.hasPrefix("|") }
+        let columns = { (row: String) in row.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) } }
+        XCTAssertGreaterThanOrEqual(columns(try XCTUnwrap(table.first, "a table")).count, 6, "more columns than a phone fits")
+        XCTAssertTrue(columns(try XCTUnwrap(table.dropFirst().first)).allSatisfy { $0 == "---" }, "the delimiter row makes it a table")
+        XCTAssertEqual(Set(table.map { columns($0).count }).count, 1, "every row has a cell per column")
+        let links = try texts.flatMap { text in
+            try AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)).runs.compactMap(\.link)
+        }
+        XCTAssertTrue(links.contains(try XCTUnwrap(URL(string: "https://example.com/releases"))), "a link")
         XCTAssertTrue(texts.contains { $0.contains("```") }, "a code block")
         XCTAssertTrue(texts.contains { $0.split(separator: "\n", omittingEmptySubsequences: false).count >= 50 }, "a reply of 50 lines or more")
 
@@ -97,7 +102,16 @@ final class DemoChatHubTests: XCTestCase {
         XCTAssertEqual(settled.map(\.action.status), ["failed"], "the failed action is inside Worked")
         let denied = try XCTUnwrap(chat.messages.first { $0.parts?.isEmpty == false }, "the reply with the engine's parts")
         XCTAssertEqual(denied.parts?.map(\.kind), ["text", "steps", "approval"], "the engine's part order")
+        XCTAssertEqual(denied.parts?.map(\.fallback.text), [
+            "The summary was not posted.", "Steps:\n- Post to #release (failed)", "Send a Slack message to #release — failed"
+        ], "the engine's fallbacks")
         let action = try XCTUnwrap(settled.first?.action)
+        let payload = try denied.parts?.last?.decodePayload(ChatApprovalPayload.self)
+        XCTAssertEqual(payload?.title, "Send slack message", "the engine's title: the tool's name in words")
+        XCTAssertFalse(action.reason.isEmpty, "the row keeps why it was proposed")
+        XCTAssertEqual(action.reason, action.argString("reason"))
+        XCTAssertEqual(action.argString("channel"), "#release")
+        XCTAssertEqual(SlackSendProposal(action: action)?.target?.label, "#release")
         XCTAssertFalse(AgentActionCard.slackNeedsPick(action, editsSlack: false), "a failed post asks for no workspace")
 
         let answer = try XCTUnwrap(chat.messages.last { $0.role == "assistant" })
@@ -131,10 +145,32 @@ final class DemoChatHubTests: XCTestCase {
         let select = { (messageID: Int64) in
             try XCTUnwrap(hub.respond(kind: .chatBranchSelect, params: try ChatBranchSelectParams(messageID: messageID).wireParams()))
         }
-        XCTAssertEqual(try select(999_999).reason, .notFound)
-        XCTAssertEqual(try select(-1).reason, .invalidParams)
-        XCTAssertEqual(try select(0).reason, .invalidParams)
+        for (messageID, reason) in [(999_999, ActionReason.notFound), (-1, .invalidParams), (0, .invalidParams)] as [(Int64, ActionReason)] {
+            let refusal = try select(messageID)
+            XCTAssertTrue(refusal.refused, "version \(messageID)")
+            XCTAssertEqual(refusal.reason, reason, "version \(messageID)")
+        }
         XCTAssertEqual(try feed(hub, id).messages, before.messages, "a refusal changes nothing")
+    }
+
+    /// The list's line is the hub's own: the last answer's first line of text, cut at 120 characters.
+    func testDemoTurnAndStopSetTheHubsLastLine() throws {
+        let hub = DemoChatHub(transport: InMemoryCloudTransport())
+        let line = { (reply: DemoChatHub.Reply, id: Int64) in
+            let record = try XCTUnwrap(reply.records.first { $0.recordName == ChatList.recordName })
+            return try self.list(record).conversations.first { $0.id == id }?.lastLine
+        }
+        let turn = ChatTurnParams(conversationID: 2, mode: .send, text: "What is due?")
+        let answered = try XCTUnwrap(hub.respond(kind: .chatTurn, params: try turn.wireParams()))
+        XCTAssertEqual(try line(answered, 2), DemoChatHub.lastLine(DemoChatHub.demoAnswer))
+        let release = DemoSeed.Chat.Feeds.release
+        let cancel = ChatCancelParams(conversationID: release, turnID: "demo-turn-release")
+        let stopped = try XCTUnwrap(hub.respond(kind: .chatCancel, params: try cancel.wireParams()))
+        XCTAssertEqual(try line(stopped, release), DemoChatHub.stoppedAnswer)
+
+        XCTAssertEqual(DemoChatHub.lastLine(DemoChatHub.demoAnswer).count, 120)
+        XCTAssertTrue(DemoChatHub.lastLine(DemoChatHub.demoAnswer).hasSuffix("…"))
+        XCTAssertEqual(DemoChatHub.lastLine("\n  Two people\nare left"), "Two people")
     }
 
     func testEveryListedChatHasAFeedThatDecodes() throws {
@@ -343,10 +379,23 @@ final class DemoChatHubTests: XCTestCase {
         _ = try AppRoot.demo(env, defaults: defaults)
         XCTAssertNotNil(env.activeSession.demoChats, "the demo session answers its chats")
         let center = env.activeSession.chats
-        try await poll({ center.snapshot.list != nil && env.workbenchReplica.snapshot.heartbeat != nil }, "the demo list")
+        try await poll({ center.snapshot.list != nil && env.workbenchReplica.snapshot.heartbeat != nil
+            && !env.workbenchReplica.snapshot.grants.isEmpty }, "the demo list")
         XCTAssertFalse(center.prefetches, "the demo writes no feed nobody asked for")
         let client = center.client
-        client.setGate(ChatsGateModel(ChatsGateInputs.current(env, shot: nil, center: center, now: Date())))
+        let inputs = ChatsGateInputs.current(env, shot: nil, center: center, now: Date())
+        client.setGate(ChatsGateModel(inputs))
+
+        // The failed post's card offers no decision here: it says where the retry is, so the demo has none to answer.
+        let notes = try feed(try XCTUnwrap(env.activeSession.demoChats), DemoSeed.Chat.Feeds.notes)
+        let approval = try XCTUnwrap(notes.messages.flatMap { $0.parts ?? [] }.first { $0.kind == ChatPartKind.approval })
+        let card = ChatApprovalCardModel(
+            payload: try XCTUnwrap(try approval.decodePayload(ChatApprovalPayload.self)),
+            permissions: try XCTUnwrap(inputs.grant).permissionsAllowed, online: true, inFlight: false, failure: nil, host: inputs.host,
+            retryDismiss: inputs.heartbeat?.capabilities?.chatRetryAndDismiss == true
+        )
+        XCTAssertEqual(card.settledNote, ChatText.retryElsewhere(.mac))
+        XCTAssertFalse(card.canAnswer)
 
         let roadmap = DemoSeed.Chat.Feeds.roadmap
         let reader = Task { @MainActor in

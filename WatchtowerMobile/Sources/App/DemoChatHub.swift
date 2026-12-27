@@ -285,7 +285,7 @@ final class DemoChatHub {
             entry["title"] = title
             entry["state"] = "read"
             entry["updated_at"] = Self.seconds(stamp)
-            entry["last_line"] = String(Self.demoAnswer.prefix(80))
+            entry["last_line"] = Self.lastLine(Self.demoAnswer)
             entry["lease_owner"] = nil
         }
         let turnID = "demo-turn-\(assistantID)"
@@ -310,7 +310,7 @@ final class DemoChatHub {
         conversations[id] = conversation
         upsertListEntry(id) { entry in
             entry["state"] = "read"
-            entry["last_line"] = Self.stoppedAnswer
+            entry["last_line"] = Self.lastLine(Self.stoppedAnswer)
             entry["lease_owner"] = nil
         }
         return Reply(records: try feedRecords(id) + [try listRecord()])
@@ -476,6 +476,15 @@ final class DemoChatHub {
     private func take() -> Int64 {
         nextID += 1
         return nextID
+    }
+
+    /// The list's line for an answer, as the hub takes it (`chatengine.chatPreview` and its 120-character cut): the first
+    /// line with text. The demo's own answers hold no Markdown to drop.
+    static func lastLine(_ answer: String) -> String {
+        let line = answer.components(separatedBy: "\n").lazy
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty } ?? ""
+        return line.count <= 120 ? line : line.prefix(119) + "…"
     }
 
     private static func seconds(_ date: Date) -> Int { Int(date.timeIntervalSince1970) }

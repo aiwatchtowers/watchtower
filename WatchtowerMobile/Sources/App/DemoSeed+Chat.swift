@@ -187,17 +187,30 @@ extension DemoSeed.Chat {
             let part = { (kind: String, payload: [String: Any], fallback: String) -> [String: Any] in
                 ["kind": kind, "payload": payload, "fallback": ["text": fallback, "actions": [Any]()] as [String: Any]]
             }
-            let args = ##"{"target": {"account_id": 1, "label": "#release", "workspace": "acme"}, "##
-                + ##""text": "Release 1.4 is ready for review."}"##
+            let reason = "You asked to post the release summary."
+            // As `tools.ArgsDisplay` shows the stored call: the model's arguments, then the target the tool pinned.
+            let args = """
+                {
+                  "channel": "#release",
+                  "text": "Release 1.4 is ready for review.",
+                  "reason": "\(reason)",
+                  "target": {
+                    "account_id": 1,
+                    "workspace": "acme",
+                    "channel_id": "C1",
+                    "label": "#release"
+                  }
+                }
+                """
             return [
                 part("text", ["text": notPosted, "text_cut": false], notPosted),
                 part("steps", ["steps": [["name": "send_slack_message", "ok": false, "summary": "Post to #release"]]],
                      "Steps:\n- Post to #release (failed)"),
                 part("approval", [
-                    "id": 61, "tool": "send_slack_message", "title": "Send Slack message", "args_display": args,
-                    "args_sha256": "demo-61", "status": "failed", "external": true,
+                    "id": 61, "tool": "send_slack_message", "title": "Send slack message", "args_display": args,
+                    "args_sha256": "demo-61", "status": "failed", "reason": reason, "external": true,
                     "error": "The demo posts nothing.", "turn_id": "demo", "args_complete": true
-                ], "Send a Slack message — failed")
+                ], "Send a Slack message to #release — failed")
             ]
         }
 
