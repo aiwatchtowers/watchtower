@@ -162,7 +162,7 @@ extension WorkbenchesViewModel {
         beginSwitch(projectID: projectID)
         var updated = layout(projectID: projectID)
         updated.showWorkbenchView(.board)
-        setLayout(updated, projectID: projectID)
+        setLayout(updated, projectID: projectID, asking: .board)
     }
 
     /// A session's analytics (the report's line): the Analytics pane goes
@@ -173,7 +173,7 @@ extension WorkbenchesViewModel {
         beginSwitch(projectID: projectID)
         var updated = layout(projectID: projectID)
         updated.showWorkbenchView(.analytics)
-        setLayout(updated, projectID: projectID)
+        setLayout(updated, projectID: projectID, asking: .analytics)
     }
 
     /// The Board of `projectID` takes the target it should open, once.

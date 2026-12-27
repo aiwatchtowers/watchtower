@@ -564,6 +564,29 @@ final class TuningSessionPanelTests: XCTestCase {
         XCTAssertNil(vm.visibleTuningSessionID(projectID: projectID), "the panel is closed")
     }
 
+    /// Under a split's drawer the tuning Workchat is no session's screen.
+    func testACoveredTuningWorkchatIsNoSessionsScreen() async throws {
+        let live = try await row()
+        let analytics = try await showTuningPanel(live)
+        defer { analytics.hide(workbench: projectID) }
+        let other = try await row()
+        await vm.loadSessions(projectID: projectID)
+        var layout = WorkspaceLayout.default
+        layout.show(.session(other.id))
+        layout.split(with: .analytics)
+        vm.setLayout(layout, projectID: projectID)
+        center.focus(live.id)
+        XCTAssertEqual(vm.ownerPresenceScreen().selectedSession, live.id)
+        let askID = try await pool.write { [projectID] in
+            try TestDatabase.insertOwnerAsk($0, projectID: projectID, sessionID: other.id)
+        }
+        await vm.asks.load(projectID: projectID)
+        vm.asks.openDrawer(askID: askID, projectID: projectID)
+        XCTAssertEqual(vm.coveredPane(projectID: projectID), .analytics)
+        XCTAssertEqual(vm.ownerPresenceScreen(), .init(keyWindowShows: .workbenchSessionWithAskDrawer, selectedSession: other.id))
+        XCTAssertEqual(vm.visibleTuningSessionID(projectID: projectID), live.id)
+    }
+
     /// C8: the owner typing in the tuning Workchat is on that session's
     /// screen.
     func testTheTuningWorkchatIsItsSessionsScreen() async throws {

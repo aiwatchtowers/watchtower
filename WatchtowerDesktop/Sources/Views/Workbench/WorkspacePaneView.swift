@@ -7,24 +7,49 @@ import WatchtowerCore
 /// project's `WorkspaceLayout`. Both slots of a split stay in the view tree
 /// while one is expanded (the other at zero width), so expanding and
 /// collapsing back keeps each pane's own state — a comment draft, the
-/// board's selection.
+/// board's selection. An ask drawer or the agent browser takes the place of
+/// the pane that is not its host (`WorkspaceDrawer`); that pane stays in the
+/// tree too.
 struct WorkspaceAreaView: View {
     @Bindable var vm: WorkbenchesViewModel
     let project: Workbench
 
     var body: some View {
         let layout = vm.layout(projectID: project.id)
-        let slots = [layout.primary] + (layout.secondary.map { [$0] } ?? [])
+        let slots = layout.slots
+        let drawer = vm.splitDrawer(projectID: project.id)
+        let coveredSlot = drawer.flatMap { slots.firstIndex(of: $0.covered) }
         WorkspaceSplitView(
-            panes: slots, expanded: layout.expanded, fraction: layout.dividerFraction,
+            panes: slots, expanded: layout.expanded, fraction: layout.dividerFraction, coveredSlot: coveredSlot,
+            isDrawerExpanded: drawer.map { vm.isExpanded($0, projectID: project.id) } ?? false,
+            onCover: { panes in
+                for pane in panes { vm.paneKeyboard.release(from: pane, projectID: project.id) }
+            },
             onCommit: { vm.setDividerFraction($0, projectID: project.id) },
             pane: { pane in
                 WorkspacePaneView(
                     vm: vm, project: project, pane: pane, isSplit: layout.isSplit,
                     isExpanded: layout.expanded == pane, isHidden: layout.expanded.map { $0 != pane } ?? false
                 )
+                .background(WorkspacePaneProbe(keyboard: vm.paneKeyboard, pane: pane, projectID: project.id))
+            },
+            drawer: {
+                if let drawer { drawerContent(drawer) }
             }
         )
+        // The drawer comes and goes without a layout change.
+        .onChange(of: vm.visibleSession(projectID: project.id)) { vm.refreshStickySection() }
+    }
+
+    private func drawerContent(_ drawer: WorkspaceDrawer) -> some View {
+        let hasAsk = drawer.content.hasAsk
+        let browser = vm.browser(of: drawer, projectID: project.id)
+        return OwnerAskDrawerContent(
+            vm: vm, ask: hasAsk ? vm.asks.drawerAsk(projectID: project.id) : nil,
+            closedList: hasAsk ? vm.asks.drawerClosedList(projectID: project.id) : nil,
+            browser: browser?.isOpen == true ? browser : nil
+        )
+        .environment(\.askDrawerInSplit, true)
     }
 }
 
@@ -222,36 +247,72 @@ extension WorkspacePaneView {
 /// its identity (and state) as the layout changes. The divider follows the
 /// drag live and reports its fraction once, when the drag ends (the layout
 /// persists it). With `expanded` set, that pane takes the whole width.
-struct WorkspaceSplitView<Pane: View>: View {
+/// A drawer lies over the slot `coveredSlot`, whose pane is hidden at its own
+/// size, never removed; the other pane keeps its place and width
+/// (`WorkspaceSplitFrames`).
+struct WorkspaceSplitView<Pane: View, Drawer: View>: View {
     private static var handleWidth: CGFloat { 7 }
     private static var space: String { "workspace-split" }
 
     let panes: [WorkspacePane]
     let expanded: WorkspacePane?
     let fraction: Double
+    var coveredSlot: Int?
+    var isDrawerExpanded = false
+    /// A drawer came over these panes: what has the keyboard there lets go.
+    var onCover: ([WorkspacePane]) -> Void = { _ in }
     let onCommit: (Double) -> Void
     @ViewBuilder let pane: (WorkspacePane) -> Pane
+    @ViewBuilder let drawer: () -> Drawer
     @State private var dragFraction: Double?
     @State private var cursorPushed = false
+    @Environment(\.askDrawerCovers) private var outerCovers
+    @Environment(\.workchatFocusProbeSuppressed) private var outerSuppressed
+
+    /// Two panes on screen: only then a drawer lies over one of them.
+    private var isSplit: Bool { panes.count == 2 && expanded == nil }
 
     var body: some View {
         GeometryReader { geometry in
             let width = geometry.size.width
-            HStack(spacing: 0) {
-                ForEach(Array(panes.enumerated()), id: \.element) { index, item in
-                    if index == 1 && expanded == nil { divider(width: width) }
-                    pane(item)
-                        .frame(width: paneWidth(index: index, item: item, total: width))
-                        // Zero width does not clip: without this its header
-                        // would draw over the expanded pane's controls.
-                        .clipped()
-                        .opacity(isHidden(item) ? 0 : 1)
-                        .disabled(isHidden(item))
-                        .allowsHitTesting(!isHidden(item))
-                        .accessibilityHidden(isHidden(item))
+            let frames = frames(total: width, coveredSlot: isSplit ? coveredSlot : nil, expanded: isDrawerExpanded)
+            ZStack(alignment: .topLeading) {
+                HStack(spacing: 0) {
+                    ForEach(Array(panes.enumerated()), id: \.element) { index, item in
+                        let underDrawer = isSplit && (frames.covers || coveredSlot == index)
+                        let hidden = isHidden(item) || underDrawer
+                        if index == 1 && expanded == nil {
+                            divider(width: width).allowsHitTesting(!frames.covers)
+                        }
+                        pane(item)
+                            .environment(\.askDrawerCovers, outerCovers || underDrawer)
+                            // The drawer's fields lie inside the pane they cover.
+                            .environment(\.workchatFocusProbeSuppressed, outerSuppressed || underDrawer)
+                            .environment(\.askDrawerRoom, isSplit ? .page(fits: hasRoom(total: width)) : .pane)
+                            .frame(width: isSplit ? frames.panes[index] : paneWidth(item: item, total: width))
+                            .frame(width: isSplit ? frames.slots[index] : paneWidth(item: item, total: width), alignment: .leading)
+                            // Zero width does not clip: without this its header
+                            // would draw over the expanded pane's controls.
+                            .clipped()
+                            .opacity(hidden ? 0 : 1)
+                            .disabled(hidden)
+                            .allowsHitTesting(!hidden)
+                            .accessibilityHidden(hidden)
+                    }
+                }
+                if isSplit, coveredSlot != nil {
+                    drawer()
+                        .frame(width: frames.drawer, height: geometry.size.height)
+                        .offset(x: frames.drawerX)
                 }
             }
             .coordinateSpace(name: Self.space)
+            // By slot: a pane that comes into the covered one never had the
+            // keyboard there, a field of the drawer over it may.
+            .onChange(of: isSplit ? coveredSlot : nil) { _, slot in
+                guard let slot else { return }
+                onCover(hasRoom(total: width) ? [panes[slot]] : panes)
+            }
         }
         .onDisappear { popCursor() }
     }
@@ -260,12 +321,29 @@ struct WorkspaceSplitView<Pane: View>: View {
         expanded.map { $0 != item } ?? false
     }
 
-    private func paneWidth(index: Int, item: WorkspacePane, total: CGFloat) -> CGFloat {
-        if let expanded { return expanded == item ? total : 0 }
-        guard panes.count == 2 else { return total }
-        let content = max(0, total - Self.handleWidth)
-        let leading = content * (dragFraction ?? fraction)
-        return index == 0 ? leading : content - leading
+    private func paneWidth(item: WorkspacePane, total: CGFloat) -> CGFloat {
+        expanded.map { $0 == item ? total : 0 } ?? total
+    }
+
+    private func frames(total: CGFloat, coveredSlot: Int?, expanded: Bool) -> WorkspaceSplitFrames {
+        .frames(
+            total: total, handle: Self.handleWidth, fraction: dragFraction ?? fraction, coveredSlot: coveredSlot, expanded: expanded,
+            minDrawer: OwnerAskDrawerLayout.minDrawerWidth, minHost: OwnerAskDrawerLayout.minContentWidth
+        )
+    }
+
+    /// Whether a drawer fits beside its host.
+    private func hasRoom(total: CGFloat) -> Bool {
+        WorkspaceSplitFrames.hasRoom(total: total, handle: Self.handleWidth, minDrawer: OwnerAskDrawerLayout.minDrawerWidth,
+                                     minHost: OwnerAskDrawerLayout.minContentWidth)
+    }
+
+    /// What a drag saves: the divider where it is drawn, which a drawer's
+    /// minimum width may hold back.
+    private func draggedFraction(_ dragged: Double, total: CGFloat) -> Double {
+        let content = total - Self.handleWidth
+        guard coveredSlot != nil, content > 0 else { return dragged }
+        return Double(frames(total: total, coveredSlot: coveredSlot, expanded: false).slots[0] / content)
     }
 
     private func divider(width: CGFloat) -> some View {
@@ -293,7 +371,7 @@ struct WorkspaceSplitView<Pane: View>: View {
                         dragFraction = min(max(raw, range.lowerBound), range.upperBound)
                     }
                     .onEnded { _ in
-                        if let dragFraction { onCommit(dragFraction) }
+                        if let dragFraction { onCommit(draggedFraction(dragFraction, total: width)) }
                         dragFraction = nil
                     }
             )
@@ -307,6 +385,19 @@ struct WorkspaceSplitView<Pane: View>: View {
         guard cursorPushed else { return }
         NSCursor.pop()
         cursorPushed = false
+    }
+}
+
+extension WorkspaceSplitView where Drawer == EmptyView {
+    /// Panes without a drawer.
+    init(
+        panes: [WorkspacePane],
+        expanded: WorkspacePane?,
+        fraction: Double,
+        onCommit: @escaping (Double) -> Void,
+        @ViewBuilder pane: @escaping (WorkspacePane) -> Pane
+    ) {
+        self.init(panes: panes, expanded: expanded, fraction: fraction, onCommit: onCommit, pane: pane) { EmptyView() }
     }
 }
 

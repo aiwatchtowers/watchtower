@@ -230,7 +230,7 @@ extension WorkbenchesViewModel {
         beginSwitch(projectID: projectID)
         var updated = layout(projectID: projectID)
         updated.show(.sessionReport(id))
-        setLayout(updated, projectID: projectID)
+        setLayout(updated, projectID: projectID, asking: .sessionReport(id))
     }
 
     /// A row out of the session lists that keeps its pane in the layout:

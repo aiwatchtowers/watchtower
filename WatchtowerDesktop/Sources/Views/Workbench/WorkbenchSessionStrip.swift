@@ -79,12 +79,13 @@ struct WorkbenchSessionStrip: View {
     /// to. On the session's own pane it swaps this pane in place (the other
     /// pane of a split stays); over its report or Branch review this pane
     /// shows the session in the remembered mode. A mode already on screen in
-    /// the other pane is disabled, not a click that does nothing. It is never
+    /// the other pane is disabled, not a click that does nothing; one under a
+    /// split's drawer there shows, the drawer closing. It is never
     /// lit: it is an action, not a state.
     private func modeButton() -> some View {
         let layout = vm.layout(projectID: project.id)
         let (label, target) = Self.modeButton(pane: pane, sessionID: sessionID, layout: layout)
-        let shownElsewhere = pane != target && layout.visiblePanes.contains(target)
+        let shownElsewhere = pane != target && vm.uncoveredPanes(projectID: project.id).contains(target)
         return KitStripToggle(label, isOn: Binding(
             get: { false },
             set: { _ in
@@ -102,13 +103,14 @@ struct WorkbenchSessionStrip: View {
     }
 
     /// Report or Review (its Branch review pane) of this strip's session: lit while it is on
-    /// screen; on puts it beside its session's terminal (a single pane
-    /// splits), off closes it in a split — a single pane is never removed.
+    /// screen, not under a split's drawer; on puts it beside its session's
+    /// terminal (a single pane splits) and closes that drawer, off closes it in a split — a single pane is never removed.
     private func viewToggle(_ label: String, view: WorkspaceView) -> some View {
         let target: WorkspacePane = view == .report ? .sessionReport(sessionID) : .changes(sessionID)
         let visible = vm.layout(projectID: project.id).visiblePanes
+        let shown = vm.uncoveredPanes(projectID: project.id)
         let isOn = Binding(
-            get: { visible.contains(target) },
+            get: { shown.contains(target) },
             set: { on in
                 if on {
                     vm.showBesideItsSession(target, sessionID: sessionID, projectID: project.id)

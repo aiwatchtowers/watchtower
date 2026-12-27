@@ -143,26 +143,39 @@ extension WorkbenchesViewModel {
         return layout
     }
 
-    func setLayout(_ layout: WorkspaceLayout, projectID: Int64) {
+    /// `asking`: the pane the owner's action asks for; a split's drawer over
+    /// it closes (`uncover`, `closing`). A change the owner did not ask for passes none.
+    func setLayout(
+        _ layout: WorkspaceLayout,
+        projectID: Int64,
+        asking pane: WorkspacePane? = nil,
+        closing: Set<OpenDrawer>? = nil
+    ) {
         let layout = withWatchman(layout)
-        noteFilesReplacing(old: self.layout(projectID: projectID), new: layout, projectID: projectID)
+        let old = self.layout(projectID: projectID)
+        noteFilesReplacing(old: old, new: layout, projectID: projectID)
         layouts[projectID] = layout
         // The ask drawer sits beside its session's terminal: once that
         // session leaves the screen, the drawer (and the stack's highlight)
         // goes with it. The draft stays, and the drawer comes back with the
         // session once its pane measures itself (board #364,
         // `sessionPaneMeasured`).
-        // Either mode of the session keeps it (#711).
-        if let sessionID = asks.drawerAsk(projectID: projectID)?.sessionID,
-           !layout.showsSession(sessionID) {
+        // Either mode of the session keeps it (#711), and so does a Branch
+        // review or an Analytics pane that hosted it already.
+        let tuning = visibleTuningSessionID(projectID: projectID)
+        func isGone(_ id: Int64) -> Bool {
+            !layout.showsSession(id)
+                && (old.showsSession(id) || WorkspaceDrawer.host(ofSession: id, in: layout, tuning: tuning) == nil)
+        }
+        if let sessionID = asks.drawerAsk(projectID: projectID)?.sessionID, isGone(sessionID) {
             asks.hideDrawer(projectID: projectID)
         }
         // So does a session's closed list (#1713); the session-less lists
         // sit over the whole workspace and stay.
-        if let sessionID = asks.drawerClosedList(projectID: projectID)?.sessionID,
-           !layout.showsSession(sessionID) {
+        if let sessionID = asks.drawerClosedList(projectID: projectID)?.sessionID, isGone(sessionID) {
             asks.hideDrawer(projectID: projectID)
         }
+        if let pane { uncover(layout.offered(pane), projectID: projectID, closing: closing) }
         // A session came on screen: its panel section is kept (#480).
         refreshStickySection()
         do {
@@ -1815,7 +1828,13 @@ extension WorkbenchesViewModel {
         // A session put on screen closes the page screen over it: no
         // session is on screen while one is open (spec 2026-10-26 §3.1).
         if isLatest, placement != .background { closePageScreen(projectID: projectID) }
-        if isLatest || updated != layout(projectID: projectID) { setLayout(updated, projectID: projectID) }
+        let isAsked = isLatest && placement != .background && placement != .inPlace && drawerSwitch[projectID] != ticket
+        if isLatest || updated != layout(projectID: projectID) {
+            setLayout(updated, projectID: projectID, asking: isAsked ? updated.pane(forSession: row.id) : nil,
+                      closing: drawersAtSwitch[projectID])
+        }
+        // Placed again after the launch, it closes nothing the owner opened since.
+        if isAsked { drawersAtSwitch[projectID] = [] }
     }
 
     /// Whether `row` is of a kind this build does not know and was refused:
