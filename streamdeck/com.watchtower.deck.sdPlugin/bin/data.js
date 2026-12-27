@@ -166,6 +166,10 @@ async function permissions(run, waiting, ids) {
 async function snapshot(watch = [], run = exec, requests = [], wantsReply = false) {
   // The lock comes first: a locked Mac reads nothing else, and its blank deck does not wait for anything.
   if (/"IOConsoleLocked" = Yes/.test(await run('/usr/sbin/ioreg', ['-n', 'Root', '-d1']))) return { locked: true };
+  // A failure of the rest does not lose the lock's answer: the error carries it.
+  return unlocked(watch, run, requests, wantsReply).catch((e) => { throw Object.assign(e, { locked: false }); });
+}
+async function unlocked(watch, run, requests, wantsReply) {
   const query = (q) => sql(run, q), hosts = live(run);
   const [rows, asks, watched, host, id, benches, recipes, published, appUp, answer] = await Promise.all([
     hosts.then((h) => query(sessionsSQL([...h.map.keys()]))), query(ASKS), results(run, watch), hosts, keyID(run),

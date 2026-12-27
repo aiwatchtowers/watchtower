@@ -561,3 +561,9 @@ test('launch starts the app by its bundle id', async () => {
   assert.deepEqual(calls, [['/usr/bin/open', ['-b', 'com.watchtower.desktop']]]);
   await assert.rejects(data.launch(async (cmd, args) => { throw execError(cmd, args, 1, 'Unable to find application'); }), { message: 'open failed' });
 });
+
+test('a failed read says whether the lock was read', async () => {
+  const broken = async (file) => { if (file === '/usr/sbin/ioreg') return '"IOConsoleLocked" = No'; throw new Error('no database'); };
+  await assert.rejects(data.snapshot([], broken), (e) => e.locked === false);
+  await assert.rejects(data.snapshot([], async () => { throw new Error('no ioreg'); }), (e) => !('locked' in e));
+});
