@@ -373,6 +373,19 @@ final class SplitDrawerTests: XCTestCase {
         XCTAssertEqual(shownAsk(vm), askA, "beside its session it covers nothing")
     }
 
+    /// An answer that reached session A puts A on screen, but never closes B's ask over it.
+    func testAnAnswerToOneSessionLeavesTheOthersAskOpen() async throws {
+        let vm = try await page((terminalA, terminalB))
+        for delivery in [SessionLineDelivery.Delivery.submitted, .typed] {
+            await vm.showAsk(askB, projectID: project)
+            XCTAssertEqual(vm.coveredPane(projectID: project), terminalA)
+            vm.asks.onDelivered?(project, a.id, delivery)
+            XCTAssertEqual(shownAsk(vm), askB, "\(delivery)")
+            XCTAssertFalse(vm.asks.dismissedAskIDs[project]?.contains(askB) ?? false)
+            XCTAssertTrue(vm.isObscured(sessionID: a.id, projectID: project))
+        }
+    }
+
     /// The page became a split while the withdrawn ask was read: its note covers nothing there either.
     func testAWithdrawnQuickAskOpensNoDrawerInASplitThatCameMeanwhile() async throws {
         let vm = try await page((terminalA, .board))

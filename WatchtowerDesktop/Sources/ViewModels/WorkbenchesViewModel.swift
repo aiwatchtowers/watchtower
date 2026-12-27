@@ -1274,13 +1274,15 @@ final class WorkbenchesViewModel {
     /// the terminal; a submitted, held or queued one shows the session in
     /// the mode it was last shown in, and only a terminal takes the keyboard.
     /// A session Watchman has shows its Watchman view either way.
+    /// It follows a delivery, not a click on the pane: another ask over that
+    /// pane, which the owner may be reading, stays; only a browser gives way.
     func showAnsweredSession(_ sessionID: Int64, projectID: Int64, delivery: SessionLineDelivery.Delivery) {
         beginSwitch(projectID: projectID)
         var updated = layout(projectID: projectID)
         let ownerActs = delivery == .typed || delivery == .copied
         let pane = ownerActs ? updated.offered(.session(sessionID)) : updated.pane(forSession: sessionID)
         updated.show(pane)
-        setLayout(updated, projectID: projectID, asking: pane)
+        setLayout(updated, projectID: projectID, asking: pane, closing: openBrowsers(projectID: projectID))
         guard pane == .session(sessionID) else { return }
         terminalCenter?.focus(sessionID)
         terminalCenter?.requestKeyboardFocus(sessionID)

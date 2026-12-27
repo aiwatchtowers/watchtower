@@ -71,10 +71,14 @@ extension WorkbenchesViewModel {
 
     /// The drawers open now on the sessions of the layout, and the asks'.
     func openDrawers(projectID: Int64) -> Set<OpenDrawer> {
-        let browsers = layout(projectID: projectID).shownSessionIDs
+        openBrowsers(projectID: projectID).union([openAsksDrawer(projectID: projectID)].compactMap(\.self))
+    }
+
+    /// The browsers of `openDrawers` alone.
+    func openBrowsers(projectID: Int64) -> Set<OpenDrawer> {
+        Set(layout(projectID: projectID).shownSessionIDs
             .filter { browserPanel($0, projectID: projectID)?.isOpen == true }
-            .map { OpenDrawer.browser(session: $0) }
-        return Set(browsers + [openAsksDrawer(projectID: projectID)].compactMap(\.self))
+            .map { .browser(session: $0) })
     }
 
     private func openAsksDrawer(projectID: Int64) -> OpenDrawer? {
