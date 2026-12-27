@@ -406,6 +406,31 @@ final class SessionHostV2ClientTests: XCTestCase {
         XCTAssertTrue(connection.closed)
     }
 
+    /// #3700: a call that may be drawing its own dialog answers
+    /// `answers_dialog` though the state still says working (Go
+    /// `sessionstate.DialogUp`).
+    func testDeliverCheckNamesATerminalDialog() async throws {
+        let (center, s, _, _) = try await hostedSession()
+        let lines = SessionLineDelivery(terminalCenter: center)
+        lines.hasHookState = { _ in true }
+        lines.refreshStates = { true }
+        var dialog = false
+        lines.needsApproval = { _ in dialog }
+        center.terminalDialogMayBeUp = { _ in dialog }
+
+        let sending = Task { await lines.deliverLine("line", key: .review(1), sessionID: s.id) { _ in } }
+        let connection = try await deliverTransport()
+        let id = try deliverID(connection)
+        dialog = true
+        connection.push(.json(.deliverCheck, DeliverCheck(id: id)))
+        await waitUntil { !connection.sent(.deliverCheckReply).isEmpty }
+        let reply = try XCTUnwrap(connection.sent(.deliverCheckReply).first).decoded(DeliverCheckReply.self)
+        XCTAssertEqual(reply, DeliverCheckReply(id: id, fresh: true, canSubmit: false, answersDialog: true))
+        connection.push(.json(.delivered, DeliveredMessage(id: id, outcome: "typed", reason: "cannot_submit")))
+        let delivery = await sending.value
+        XCTAssertEqual(delivery, .typed)
+    }
+
     /// A DeliverCheck or a Delivered of another request on the connection
     /// is not this delivery's; a permission prompt the states show makes
     /// `can_submit` false.

@@ -1536,6 +1536,39 @@ final class TerminalCenterTests: XCTestCase {
         }
     }
 
+    /// #3700: a computer-use call may draw its dialog while the state still
+    /// says working. The owner's Return in the pause may have gone into it, so
+    /// the line stays typed.
+    func testTheOwnersReturnDuringThePauseOverATerminalDialogLeavesTheLineTyped() async throws {
+        let center = makeCenter(v1Host: true)
+        let s = try row()
+        center.start(s, fresh: true)
+        let session = try XCTUnwrap(sessions.last)
+        var dialog = false
+        center.terminalDialogMayBeUp = { $0 == s.id && dialog }
+        onSleep = {
+            session.onOwnerInput?([0x0D])
+            dialog = true
+        }
+
+        let delivery = await center.deliver("x", sessionID: s.id, submitIf: { true })
+
+        XCTAssertEqual(delivery, .pasted)
+        XCTAssertEqual(session.inputs, [bracketedPasteBytes("x")], "no Return of ours")
+        XCTAssertTrue(center.drafts[s.id]?.holdsText == true, "the next line must not submit it")
+    }
+
+    /// Such a call mostly runs with no dialog drawn: what the owner types
+    /// then is in the prompt, and counts as a draft.
+    func testAKeyTypedWhileATerminalDialogMayBeUpIsADraft() throws {
+        let center = makeCenter(v1Host: true)
+        let s = try row()
+        center.start(s, fresh: true)
+        center.terminalDialogMayBeUp = { _ in true }
+        sessions.last?.onOwnerInput?(Array("a".utf8))
+        XCTAssertTrue(center.drafts[s.id]?.holdsText == true)
+    }
+
     /// Board #388 review (F1): the owner's Return during the pause starts a
     /// turn, so the caller's own condition may fail by the read after it —
     /// a hand-off's session no longer idle at its prompt (its `working`

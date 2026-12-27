@@ -112,9 +112,9 @@ final class SessionLineDelivery {
         case drop
     }
 
-    /// Whether a session's agent waits on a permission prompt (its
-    /// `SessionAgentStatus` is `needsApproval`): a line is held, never
-    /// typed into the prompt.
+    /// Whether a session's agent waits on a permission prompt, or a call of
+    /// it may be drawing its own dialog (`SessionAgentStatus.promptUp`): a
+    /// line is held, never typed into the prompt.
     var needsApproval: (_ sessionID: Int64) -> Bool = { _ in false }
     /// Whether the session's hooks reported during its current run — a
     /// state, or the mark of a run the agent has not turned to yet

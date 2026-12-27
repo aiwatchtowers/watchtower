@@ -76,7 +76,7 @@ struct WorkchatPermissionCard: View {
 
     /// A terminal dialog's note (#3700): Claude Code takes the answer to it
     /// only from its own terminal.
-    static let terminalNote = "Answer this in the terminal: Watchtower cannot answer it from here."
+    static let terminalNote = "Only the terminal can answer this."
 
     /// A call without arguments (`request_full_control`) has nothing to show.
     static func showsSummary(_ prompt: SessionControl.PermissionPrompt) -> Bool {

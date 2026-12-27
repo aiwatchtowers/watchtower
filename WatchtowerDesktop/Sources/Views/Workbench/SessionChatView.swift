@@ -297,7 +297,8 @@ struct SessionChatView: View {
         }
         // Each hook write for the session reads its permission prompt again
         // (its hook writes the row and the state): keyed on the stamp
-        // too, so a second prompt within one state poll is still read.
+        // too, so a second prompt within one state poll is still read, and
+        // on the terminal dialog to show.
         .task(id: WorkchatModel.PermissionReadKey(vm.sessionStatuses[sessionID])) {
             await workchat?.refreshPermission()
         }
@@ -679,7 +680,7 @@ struct SessionChatView: View {
         guard let toID = message.toSessionID, let receiver = vm.session(toID, projectID: projectID) else { return nil }
         let state = vm.sessionState(receiver)
         let hold = PeerBubblePresentation.Hold.of(
-            receiverNeedsApproval: state.kind == .needsApproval,
+            receiverNeedsApproval: state.kind == .needsApproval || vm.sessionStatuses[toID]?.promptUp == true,
             receiverWorking: state.kind == .working || state.kind == .background)
         return PeerBubblePresentation.waiting(title: receiver.title, hold: hold,
                                               daemonRunning: !appState.readinessCenter.daemonDown)

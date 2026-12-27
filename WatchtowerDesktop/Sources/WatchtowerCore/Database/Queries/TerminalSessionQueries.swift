@@ -255,9 +255,12 @@ package enum TerminalSessionQueries {
     /// questions and reviews (#534) and the oldest open ask, with the
     /// workbench name a notice names, and the stamp of the stored working
     /// directory (NULL without migration 00110; the column probe is
-    /// `fetchAgentCwds`', with its `DatabasePool.read` rule). Read-only: Go
-    /// writes these columns.
-    package static func fetchAgentStates(_ db: Database, liveIDs: [Int64]) throws -> [SessionAgentStateRow] {
+    /// `fetchAgentCwds`', with its `DatabasePool.read` rule). `now` decides
+    /// which terminal dialog is old enough to show (`shownDialogID`).
+    /// Read-only: Go writes these columns.
+    package static func fetchAgentStates(
+        _ db: Database, liveIDs: [Int64], now: Date = Date()
+    ) throws -> [SessionAgentStateRow] {
         let marks = liveIDs.isEmpty ? "NULL" : databaseQuestionMarks(count: liveIDs.count)
         let cwdAt = try hasAgentCwd(db) ? "s.agent_cwd_at" : "NULL"
         let watchIssue = try hasColumn(db, "agent_watch_issue") ? "s.agent_watch_issue" : "NULL"
@@ -269,12 +272,12 @@ package enum TerminalSessionQueries {
             (SELECT COUNT(*) FROM session_messages m WHERE m.to_session_id = s.id AND m.state = 'delivered'
              AND m.reason = '\(SessionMessage.typedNotSubmitted)' AND m.prompt_cleared_at IS NULL)
             """ : "0"
-        // Migration 00267 (#3700); a call's dialog is over once its row is closed.
-        let hasDialogs = try db.columns(in: "permission_requests").contains { $0.name == "terminal_call_id" }
-        let dialog = hasDialogs ? """
-            EXISTS(SELECT 1 FROM permission_requests r WHERE r.terminal_session_id = s.id
-             AND r.status = 'pending' AND r.terminal_call_id <> '')
-            """ : "0"
+        // A call's dialog is over once its row is closed (#3700).
+        let openDialogs = try """
+            FROM permission_requests WHERE terminal_session_id = s.id
+             AND status = 'pending' AND \(terminalCallColumn(db)) <> ''
+            """
+        let shownFrom = SessionAgentStatus.formatStamp(now.addingTimeInterval(-SessionAgentStatus.terminalDialogDelay))
         let open = OwnerAskQueries.notInSpecLoop("a")
         return try SessionAgentStateRow.fetchAll(
             db,
@@ -285,7 +288,8 @@ package enum TerminalSessionQueries {
                        s.chat_question, s.chat_question_at,
                        \(cwdAt) AS agent_cwd_at, \(watchIssue) AS agent_watch_issue,
                        \(parent) AS parent_session_id,
-                       \(inPrompt) AS prompt_messages, \(dialog) AS terminal_dialog,
+                       \(inPrompt) AS prompt_messages, EXISTS(SELECT 1 \(openDialogs)) AS terminal_dialog,
+                       (SELECT MAX(id) \(openDialogs) AND created_at <= ?) AS shown_dialog_id,
                        (SELECT COUNT(*) FROM owner_asks a WHERE a.session_id = s.id AND a.status = 'open' AND \(open)) AS open_asks,
                        (SELECT MIN(a.id) FROM owner_asks a WHERE a.session_id = s.id AND a.status = 'open' AND \(open))
                            AS oldest_open_ask_id,
@@ -301,8 +305,14 @@ package enum TerminalSessionQueries {
                   AND ((s.kind IN \(AgentKind.sqlKinds) AND s.project_id IS NOT NULL) OR s.id IN (\(marks)))
                 ORDER BY s.id
                 """,
-            arguments: StatementArguments(liveIDs)
+            arguments: [shownFrom] + StatementArguments(liveIDs)
         )
+    }
+
+    /// `permission_requests.terminal_call_id` (migration 00267, #3700), or
+    /// `''` on a database without it: every request reads as an ordinary one.
+    package static func terminalCallColumn(_ db: Database) throws -> String {
+        try db.columns(in: "permission_requests").contains { $0.name == "terminal_call_id" } ? "terminal_call_id" : "''"
     }
 
     /// The recorded main-agent working directory of workbench `projectID`'s

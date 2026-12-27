@@ -169,17 +169,15 @@ final class SessionControl {
         var answeredInTerminal = false
     }
 
-    /// How long a call that may draw its own dialog runs before its card
-    /// shows, so one that returns at once flashes nothing: Go's
-    /// `terminalDialogDelay` (`cmd/workbench_terminal_dialog.go`).
-    static let terminalDialogDelay: TimeInterval = 3
+    /// How long such a call runs before its card shows.
+    static let terminalDialogDelay = SessionAgentStatus.terminalDialogDelay
 
     /// The session's newest pending permission request; nil when none. A
     /// prompt that can be answered here comes before a terminal dialog.
     func pendingPermission(_ sessionID: Int64) async throws -> PermissionPrompt? {
         let shownFrom = SessionAgentStatus.formatStamp(now().addingTimeInterval(-Self.terminalDialogDelay))
         return try await dbPool.read { db in
-            let call = try Self.terminalCallColumn(db)
+            let call = try TerminalSessionQueries.terminalCallColumn(db)
             guard let row = try Row.fetchOne(
                 db,
                 sql: """
@@ -199,11 +197,6 @@ final class SessionControl {
                 answeredInTerminal: inTerminal
             )
         }
-    }
-
-    /// `terminal_call_id` (migration 00267), or `''` on a database without it.
-    nonisolated private static func terminalCallColumn(_ db: Database) throws -> String {
-        try db.columns(in: "permission_requests").contains { $0.name == "terminal_call_id" } ? "terminal_call_id" : "''"
     }
 
     enum PermissionAnswer: Equatable {
@@ -262,7 +255,7 @@ final class SessionControl {
     /// The row when it is `sessionID`'s request; nil otherwise.
     private func storedRequest(_ requestID: Int64, sessionID: Int64) async throws -> StoredRequest? {
         try await dbPool.read { db in
-            let call = try Self.terminalCallColumn(db)
+            let call = try TerminalSessionQueries.terminalCallColumn(db)
             guard let row = try Row.fetchOne(
                 db,
                 sql: """

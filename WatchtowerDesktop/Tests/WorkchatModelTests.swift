@@ -1231,6 +1231,25 @@ final class WorkchatModelTests: XCTestCase {
         XCTAssertEqual(model.stopError, "A permission prompt is open — answer it on the card or in the terminal")
     }
 
+    /// With a terminal dialog on the card there is nothing to answer there.
+    func testStopRefusedOverATerminalDialogNamesTheTerminalOnly() async throws {
+        let session = try await liveSession()
+        setState(session, .working, terminalDialog: true)
+        let id = try await insertRequest(session)
+        let created = SessionAgentStatus.formatStamp(clock.now.addingTimeInterval(-10))
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE permission_requests SET terminal_call_id = 'toolu_D', created_at = ? WHERE id = ?",
+                           arguments: [created, id])
+        }
+        let model = try makeModel(session)
+        await model.refreshPermission()
+
+        let result = await model.stop()
+
+        XCTAssertEqual(result, .awaitingApproval)
+        XCTAssertEqual(model.stopError, "A permission prompt is open — answer it in the terminal")
+    }
+
     func testStopOnASessionNotRunningSaysWhy() async throws {
         let session = try await liveSession()
         setState(session, .working)
