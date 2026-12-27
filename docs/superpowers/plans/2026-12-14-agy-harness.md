@@ -137,19 +137,24 @@ Merge order into the umbrella: the track merges as one branch `wt/harness-agy` a
 **Depends on:** S1; L0-4. If OpenCode's S3 already added `LaunchRecipe.Optional`, reuse it and skip Step 3's struct change.
 
 **Files:**
-- Create: `internal/harness/agy/launch.go`, `launch_test.go`
+- Create: `internal/harness/agy/launch.go`, `launch_test.go`, `trust.go`, `trust_test.go`
+- Modify: `internal/harness/facets.go` (`PrepareInput.Folder`, `PrepareInput.MainFolder`) and `internal/sessionstart/prepare.go` (fills both; `MainFolder` from `devpack.MainCheckout`, "" when not a linked worktree)
 - Modify: `internal/harness/harness.go` (`LaunchRecipe.Optional [][]string`), `cmd/agents_json.go` (emit `optional`), `internal/harness/harness_test.go` / `launch_recipe_test.go`, Swift launcher (`WatchtowerCore/…/AgentLauncher.swift`) + its test, `internal/tower/api` type if the recipe crosses it (then `make gen-interface`)
 
 **Interfaces:**
 - Produces: `LaunchRecipe{Binary: "agy", Args: ["--mode","accept-edits"], Optional: [["--model","{model}"],["-r","{resume_id}"]]}` plus the brief through `-i <text>` (L0-4: `--prompt-interactive`, no positional prompt; the launcher reads `{brief_file}` into the argument; the stored transcript is checked before `-r`: agy opens an empty conversation for an unknown id without an error); a pair is dropped whole when its placeholder fills empty.
 
-- [ ] **Step 1: Failing tests:** `TestAgyLaunchRecipe` (golden of `agents --json` agy entry), `TestAgyResumeArgv` (stored id → `-r <id>`), `TestAgyResumeWithoutIDStartsFresh` (empty id → no `-r`, row note "started fresh"), `TestAgyResumeMissingTranscriptStartsFresh` (id stored, transcript gone → the same), `TestLaunchRecipe_EmptyOptionalPairDropped` (generic; Claude/Codex recipes byte-identical in `agents --json` golden), Swift `AgentLauncherTests.testEmptyOptionalPairDropped`.
+- Produces: `(Module).PrepareSession` (facet `harness.SessionPreparer`): folder trust only, returns no env and never an error of its own: a launch does not fail for it. In `trust.go`: `func copyTrust(ctx context.Context, settings, record, folder, mainFolder string) error` and `func pruneTrust(ctx context.Context, settings, record string) ([]string, error)`; `CleanupFiles` calls `pruneTrust`, and `PrepareSession` calls it before `copyTrust`. `record` = `<harness.LaunchFilesDir(DBPath)>/agy-trust.json`, `[{"path","main"}]`, 0600, lock file `agy-trust.lock` beside it, wait at most 5 s.
+- Rules (spec D10): both paths are compared and written with links resolved; `copyTrust` writes only when `mainFolder` is in `trustedWorkspaces` and `folder` is not; the record is written before `settings.json`; every other key keeps its bytes (`json.RawMessage`, key order kept); the file is read again right before the rename, one more merge on a change, then give up; a linked `settings.json` is written at its target, with its mode kept. `pruneTrust` removes a recorded path only when it does not exist and its main folder does.
+- Tests use a temporary HOME; no test and no subagent touches the real `~/.gemini`.
+
+- [ ] **Step 1: Failing tests:** `TestAgyTrustCopied` (one entry added, other keys byte-equal, a second launch changes nothing), `TestAgyTrustOnlyFromATrustedMain`, `TestAgyTrustForgedWorktreeLink` (a `.git` file naming a trusted repository that does not name it back → nothing), `TestAgyTrustUnreadableSettings` (missing, broken, list of numbers, read-only folder), `TestAgyTrustCrashBetweenWrites`, `TestAgyTrustSettingsChangedMeanwhile` (changed once → merged; twice → given up, the other writer's bytes stay), `TestAgyTrustRemovedWithItsWorktree`, `TestAgyTrustKeepsOwnerEntry`, `TestAgyTrustKeepsUnmounted`; `TestAgyLaunchRecipe` (golden of `agents --json` agy entry), `TestAgyResumeArgv` (stored id → `-r <id>`), `TestAgyResumeWithoutIDStartsFresh` (empty id → no `-r`, row note "started fresh"), `TestAgyResumeMissingTranscriptStartsFresh` (id stored, transcript gone → the same), `TestLaunchRecipe_EmptyOptionalPairDropped` (generic; Claude/Codex recipes byte-identical in `agents --json` golden), Swift `AgentLauncherTests.testEmptyOptionalPairDropped`.
 - [ ] **Step 2:** run → FAIL.
 - [ ] **Step 3: Implement** the additive field, the JSON key `optional` (omitted when empty, so existing goldens do not change), the Swift fill.
 - [ ] **Step 4:** `go test ./internal/harness/... ./cmd -run 'AgentsJSON|SessionAgentEntry'`, `make gen-interface-check`, `make test-swift FILTER=AgentLauncherTests` → PASS.
-- [ ] **Step 5: Commit** `feat(agy): launch recipe with optional pairs, resume (#3033)`.
+- [ ] **Step 5: Commit** `feat(agy): launch recipe with optional pairs, resume, folder trust (#3033)`.
 
-**Failure tests:** binary missing (S7 not-found cell), restart (`_ResumeArgv`, `_WithoutIDStartsFresh`), the stored conversation gone (`_MissingTranscriptStartsFresh`). **Writers:** none new (recipe is read-only data).
+**Failure tests:** binary missing (S7 not-found cell), restart (`_ResumeArgv`, `_WithoutIDStartsFresh`), the stored conversation gone (`_MissingTranscriptStartsFresh`), folder trust (the `TestAgyTrust*` tests). **Writers:** `trustedWorkspaces` in agy's `settings.json` (agy, the owner, Watchtower) and `agy-trust.json` (Watchtower): the spec's writers table says who wins.
 
 ---
 
