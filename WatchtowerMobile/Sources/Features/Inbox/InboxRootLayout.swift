@@ -85,6 +85,7 @@ struct InboxRootScreen: View {
                                 firstLoadStrip
                             }
                             .padding(.horizontal, Spacing.large)
+                            .padding(.top, RowInsets.flat.top)
                         case .nowTop:
                             NowTopBlocks(
                                 model: model, banner: nowShot?.banner, termRows: nowShot?.termRows,

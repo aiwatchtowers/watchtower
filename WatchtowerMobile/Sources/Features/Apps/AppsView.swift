@@ -48,6 +48,7 @@ struct AppsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Spacing.medium) {
                 TabHeaderRow(now: now, showsFreshness: false)
+                    .padding(.top, RowInsets.flat.top)
                 if let meeting = model.meeting {
                     meetingCard(meeting, range: model.meetingRange)
                 }

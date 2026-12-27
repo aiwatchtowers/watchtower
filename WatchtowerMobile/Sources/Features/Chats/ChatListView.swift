@@ -138,7 +138,9 @@ struct ChatsTabView: View {
                 GeometryReader { proxy in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 0) {
-                            header(gate: gate, now: now).padding(.horizontal, Spacing.large)
+                            header(gate: gate, now: now)
+                                .padding(.horizontal, Spacing.large)
+                                .padding(.top, RowInsets.flat.top)
                             if let notice = center.copyNotice {
                                 Text(notice)
                                     .font(TypeScale.meta)

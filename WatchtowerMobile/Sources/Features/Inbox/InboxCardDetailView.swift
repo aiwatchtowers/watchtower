@@ -276,7 +276,9 @@ struct InboxCardDetailView: View {
     private func bar(_ model: InboxCardModel) -> some View {
         if let state = center.rowState(model.id), case let .refused(_, retry) = state, state.isUndelivered {
             // Not delivered: the card's one action is its named Retry ("Retry Done"), the same action again.
-            PrimaryActionBar(primary: BarAction(title: state.retryTitle) { Task { await center.retry(retry) } })
+            PrimaryActionBar(
+                primary: BarAction(title: state.retryTitle) { Task { await center.retry(retry) } }, capsOnWideScreen: true
+            )
         } else {
             decisionBar(model)
         }
@@ -289,7 +291,8 @@ struct InboxCardDetailView: View {
             },
             secondary: BarAction(title: InboxText.dismiss, isEnabled: !isBusy(model)) {
                 cardVerb(.dismiss, model)
-            }
+            },
+            capsOnWideScreen: true
         )
     }
 

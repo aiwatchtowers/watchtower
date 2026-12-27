@@ -93,6 +93,7 @@ struct WorkbenchListView: View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             TabHeaderRow(now: context.date, showsFreshness: true)
         }
+        .padding(.top, RowInsets.flat.top)
     }
 }
 
