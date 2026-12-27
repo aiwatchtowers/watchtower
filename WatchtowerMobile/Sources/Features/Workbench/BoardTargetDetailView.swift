@@ -131,7 +131,7 @@ struct BoardTargetDetailView: View {
     private func start(_ detail: BoardTargetDetailModel, runner: SessionRunner) {
         let request = StartSessionRequest(
             workbenchID: detail.target.workbenchID, target: detail.target, fixed: true, runner: runner, opens: .localPush(sessionPush))
-        env.navigation.present(.startSession(request), in: sheetTab)
+        env.navigation.present(.startSession(request), in: sheetTab, scope: pushScope)
     }
 
     private static let composerID = "comment-composer"
@@ -336,7 +336,8 @@ struct BoardTargetDetailView: View {
                 }
                 if !detail.isReadOnly {
                     Button {
-                        env.navigation.present(.newTarget(workbenchID: detail.target.workbenchID, parentID: detail.id), in: sheetTab)
+                        env.navigation.present(
+                            .newTarget(workbenchID: detail.target.workbenchID, parentID: detail.id), in: sheetTab, scope: pushScope)
                     } label: {
                         Label("Add sub-target", systemImage: "plus")
                             .frame(maxWidth: .infinity, minHeight: PhoneMetrics.minTouch, alignment: .leading)

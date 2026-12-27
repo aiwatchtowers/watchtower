@@ -175,6 +175,11 @@ final class AppEnvironment {
     /// Adds (or replaces) `session` at the end of the order, with the
     /// scene phase the others have and its role.
     func add(_ session: HubSession) {
+        // A route move replaces the hub's session under the same id, with no hub switch: the Automations runs read
+        // and write through the closed one, so they go (final review C2).
+        if let replaced = sessions[session.hubID], replaced !== session, session.hubID == activeHubID {
+            navigation.forgetAutomationRuns()
+        }
         sessions[session.hubID] = session
         session.chats.readingPlaces = readingPlaces.store(scope: session.hubID)
         if case .available = relay.availability { session.deviceSettings.reportsWorkAlertsOff = true }

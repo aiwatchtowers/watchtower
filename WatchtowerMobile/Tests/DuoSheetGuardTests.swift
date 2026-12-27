@@ -15,12 +15,22 @@ final class DuoSheetGuardTests: XCTestCase {
         // The camera: a capture, no text to lose; a fold closes it as it closes the menu it came from.
         ("Features/Chats/ImageAddMenu.swift", "ChatCameraPicker"),
         ("Features/Workbench/WorkchatView.swift", "WorkchatAgentsSheet"),
-        ("Features/Workbench/SessionChatView.swift", "WorkchatAgentsSheet"),
-        // Not display-only: Watchman's goal form, over the start sheet. Its presenter is the start sheet, which the
-        // host presents (`TabSheet.startSession`), so a fold builds neither again and the goal keeps its text; the
-        // host has one sheet a tab, and moving the goal there would close the start it follows.
-        ("Features/Workbench/StartSessionSheet.swift", "HandOverKeptSheet")
+        ("Features/Workbench/SessionChatView.swift", "WorkchatAgentsSheet")
     ]
+
+    /// Text sheets nested in a host sheet: the file, the view it presents, and the parent view whose body presents it.
+    /// The parent is built only by `TabSheetHost` (`testNestedSheetParentsAreHostSheets`), so a fold builds neither
+    /// again and the nested sheet keeps its text; the host has one sheet a tab, and moving the nested one there would
+    /// close the sheet it sits over.
+    static let nestedInHostSheet: [(file: String, presents: String, parent: String)] = [
+        // Watchman's goal form, over the start sheet (`TabSheet.startSession`).
+        ("Features/Workbench/StartSessionSheet.swift", "HandOverKeptSheet", "StartSessionSheet(")
+    ]
+
+    /// Every presenter the classification knows: display-only and nested.
+    private static var classified: [(file: String, presents: String)] {
+        displayOnlyPresenters + nestedInHostSheet.map { ($0.file, $0.presents) }
+    }
 
     private static let folders = [
         "Features/Inbox", "Features/Now", "Features/Usage", "Features/Chats", "Features/Asks", "Features/Workbench"
@@ -40,24 +50,37 @@ final class DuoSheetGuardTests: XCTestCase {
 
     func testEverySheetIsClassified() throws {
         let presenter = try XCTUnwrap(Self.presenter)
-        var unused = Self.displayOnlyPresenters.map { "\($0.file): \($0.presents)" }
+        var unused = Self.classified.map { "\($0.file): \($0.presents)" }
         for file in try swiftFiles() {
             let text = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
             let source = text as NSString
-            var listed = Self.displayOnlyPresenters.filter { $0.file == file }
+            var listed = Self.classified.filter { $0.file == file }
             for match in presenter.matches(in: text, range: NSRange(location: 0, length: source.length)) {
                 let after = source.substring(with: NSRange(
                     location: match.range.location, length: min(Self.reach, source.length - match.range.location)))
                 let line = source.substring(to: match.range.location).filter { $0 == "\n" }.count + 1
                 guard let index = listed.firstIndex(where: { after.contains($0.presents) }) else {
-                    XCTFail("\(file):\(line): classify this sheet: text → TabSheetHost, display-only → displayOnlyPresenters")
+                    XCTFail("\(file):\(line): classify this sheet: text → TabSheetHost or nestedInHostSheet, display-only → displayOnlyPresenters")
                     continue
                 }
                 unused.removeAll { $0 == "\(file): \(listed[index].presents)" }
                 listed.remove(at: index)
             }
         }
-        XCTAssertEqual(unused, [], "displayOnlyPresenters names a sheet that is gone")
+        XCTAssertEqual(unused, [], "displayOnlyPresenters or nestedInHostSheet names a sheet that is gone")
+    }
+
+    /// A nested text sheet's parent is a host sheet: across all of `Sources` its view is built only in
+    /// `App/TabSheetHost.swift` (final review F3), so no screen a fold builds again can present it.
+    func testNestedSheetParentsAreHostSheets() throws {
+        let files = try allSwiftFiles()
+        for nested in Self.nestedInHostSheet {
+            let builders = try files.filter { file in
+                let text = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
+                return text.contains(nested.parent)
+            }
+            XCTAssertEqual(builders, ["App/TabSheetHost.swift"], "\(nested.parent) is built only by the tab's host")
+        }
     }
 
     /// The host presents every typed sheet, and from one place: the tab's.
@@ -66,6 +89,17 @@ final class DuoSheetGuardTests: XCTestCase {
         let presenter = try XCTUnwrap(Self.presenter)
         let count = presenter.numberOfMatches(in: host, range: NSRange(location: 0, length: (host as NSString).length))
         XCTAssertEqual(count, 1, "one .sheet(item:) for every typed sheet of a tab")
+    }
+
+    /// Every Swift file under `Sources`, relative to it.
+    private func allSwiftFiles() throws -> [String] {
+        guard let walker = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil) else { return [] }
+        var files: [String] = []
+        for case let url as URL in walker where url.pathExtension == "swift" {
+            files.append(String(url.standardizedFileURL.path.dropFirst(sources.standardizedFileURL.path.count + 1)))
+        }
+        XCTAssertFalse(files.isEmpty, "the sources are found")
+        return files.sorted()
     }
 
     /// The Swift files of the tabs' screens, relative to `Sources`.

@@ -8,6 +8,7 @@ struct WatchmanJudgeRow: View {
     let feedback: WatchmanFeedbackModel
     @Environment(AppEnvironment.self) private var env
     @Environment(\.columnTab) private var columnTab
+    @Environment(\.localPushScope) private var pushScope
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
@@ -42,7 +43,7 @@ struct WatchmanJudgeRow: View {
     /// Correct… opens on the tab's host (`TabSheet.watchmanCorrection`), so a fold keeps it and its text.
     private func correct() {
         let request = WatchmanCorrectionRequest(decision: decision, feedback: feedback)
-        env.navigation.present(.watchmanCorrection(request), in: columnTab ?? env.navigation.tab)
+        env.navigation.present(.watchmanCorrection(request), in: columnTab ?? env.navigation.tab, scope: pushScope)
     }
 
     /// The judgement is still going to the tower: its own line says so.

@@ -126,13 +126,18 @@ extension View {
     /// stack when these are its destinations: its first screen is then a `detailRoot`, with no Back to the hint in
     /// `.columns` while it is the only one.
     /// Each screen keys its local pushes by its place on the path (`WorkbenchPathSlot.scope`).
+    /// `.id(slot)`: one screen put in another's place at the same depth (session A by session B, ask A by ask B) is
+    /// a new screen with its own state, not A's view showing B (final review C1, as `InboxDestination`).
     func workbenchDestinations(detail: Int? = nil) -> some View {
         navigationDestination(for: WorkbenchPathSlot.self) { slot in
             if let detail {
-                WorkbenchScreenView(screen: slot.screen).detailRoot(isFirst: detail == 1)
+                WorkbenchScreenView(screen: slot.screen)
+                    .id(slot)
+                    .detailRoot(isFirst: detail == 1)
                     .environment(\.localPushScope, slot.scope)
             } else {
                 WorkbenchScreenView(screen: slot.screen)
+                    .id(slot)
                     .environment(\.localPushScope, slot.scope)
             }
         }

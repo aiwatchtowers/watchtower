@@ -214,6 +214,11 @@ final class SessionStarter {
     private(set) var watchmanAttempts: [StartSubject: WatchmanStartAttempt] = [:]
     /// Why the last Watchman start or its hand-over was not queued; the sheet's alert, until `watchmanSendError = nil`.
     var watchmanSendError: String?
+    /// The session whose hand-over each tab's host start sheet has open over itself (`HandOverKeptSheet`), by tab.
+    /// Written by that start sheet (its Try again opens it, the nested sheet's close clears it); read by the sheet
+    /// and by the `SessionScreen` of that session beside it, which then leaves the goal over the start sheet and does
+    /// not put it in the start sheet's place (final review F2). All on the main actor, the last write wins.
+    var startSheetHandOvers: [AppTab: Int64] = [:]
     /// Session id → the tower's answer to its close (`applied` result); a kept one until Dismiss.
     private(set) var closeResults: [Int64: SessionCloseResult] = [:]
     /// The last close the tower applied as `closed`.

@@ -94,12 +94,11 @@ struct SessionScreenContent: View {
         }
         // The goal sheet opens on the tab's host (`TabSheet.watchmanGoal`), which closes it when the model's form
         // goes; a fold keeps it and what is typed in it (iPhone Duo spec §7, A3).
-        // A start sheet open on the tab draws a hand-over of its own start over itself (`HandOverKeptSheet`): this
-        // screen beside it does not put the goal in the start sheet's place.
+        // A start sheet open on the tab that hands this session over draws the goal over itself (`HandOverKeptSheet`,
+        // `SessionStarter.startSheetHandOvers`): this screen beside it does not put the goal in the start sheet's place.
         .onChange(of: model.form?.id, initial: true) { _, id in
-            guard id != nil else { return }
-            if case .startSession = env.navigation.sheet[sheetTab] { return }
-            env.navigation.present(.watchmanGoal(model), in: sheetTab)
+            guard id != nil, !Self.startSheetHandsOver(sessionID, on: sheetTab, env: env) else { return }
+            env.navigation.present(.watchmanGoal(model), in: sheetTab, scope: pushScope)
         }
         .coversChat(while: model.form != nil)
         .chatCoverScope()
@@ -140,6 +139,12 @@ struct SessionScreenContent: View {
                 }
             }
             .sessionCloseFlow(replica: replica, sessionID: sessionID, shown: $closeShown)
+    }
+
+    /// Whether `tab`'s host start sheet has `sessionID`'s hand-over open over itself (final review F2).
+    static func startSheetHandsOver(_ sessionID: Int64, on tab: AppTab, env: AppEnvironment) -> Bool {
+        guard case .startSession = env.navigation.sheet[tab] else { return false }
+        return env.sessionStarts.startSheetHandOvers[tab] == sessionID
     }
 
     /// What the Watchman chat's ⋯ menu adds to Watchman's entries: Close Session… under the workchat's terms.

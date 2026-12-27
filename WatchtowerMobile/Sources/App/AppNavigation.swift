@@ -59,8 +59,9 @@ final class AppNavigation {
     var workbenchPath: [WorkbenchScreen] = [] {
         didSet {
             if let openedAlert, !alertScreenStands(openedAlert) { self.openedAlert = nil }
-            forgetClosedWorkbench()
+            // The pushes and the sheet first: a start form that closed with its workbench lets its run go too.
             if !localPushes.isEmpty || sheet[.workbench] != nil { pruneLocalPushes() }
+            forgetClosedWorkbench()
         }
     }
 
@@ -68,12 +69,21 @@ final class AppNavigation {
     /// `tabSheetHost` above its columns, so a fold that builds the columns again keeps it and its text. Written by
     /// the screens that open one (`present`), the host (a close) and `resetStacks`; all on the main actor, the last
     /// write wins. In memory only, like the paths. A sheet closes with its opener: once the tab's path it was opened
-    /// on no longer stands (`sheetBases`, the rule of `localPushes`), an alert tap (`show`) or an Inbox reset.
+    /// on no longer stands (`sheetBases`, the rule of `localPushes`), once a local push it was opened inside is
+    /// popped (`sheetOwners`), an alert tap (`show`) or an Inbox reset. A sheet that goes by any of these ways closes
+    /// its model's side too (`TabSheet.left`), so a start form is not presented again by its run's next tap.
     var sheet: [AppTab: TabSheet] = [:] {
-        didSet { sheetBases = sheetBases.filter { sheet[$0.key] != nil } }
+        didSet {
+            sheetBases = sheetBases.filter { sheet[$0.key] != nil }
+            sheetOwners = sheetOwners.filter { sheet[$0.key] != nil }
+            for (tab, old) in oldValue where sheet[tab]?.id != old.id { old.left() }
+        }
     }
     /// The tab's path when its sheet was presented (`present`).
     @ObservationIgnored private var sheetBases: [AppTab: LocalPushEntry.Base] = [:]
+    /// The local pushes the screen that presented the tab's sheet sat in (`present(_:in:scope:)`): once one of them
+    /// is popped (its own Back, an alert tap's `dismissesOwnPushes`, a prune), the sheet closes with its opener.
+    @ObservationIgnored private var sheetOwners: [AppTab: Set<LocalPushKey>] = [:]
 
     /// Each session's workchat draft and each target's comment draft, kept here and not in the screen's `@State`, so
     /// a fold that builds the screen again keeps the typed text and the staged images (iPhone Duo spec §7). Written
@@ -92,11 +102,18 @@ final class AppNavigation {
     /// The screens a screen pushed itself (`navigationDestination(item:/isPresented:)`), kept here and not in the
     /// screen's `@State`, so a fold that builds the stack again pushes them again (iPhone Duo spec §7, A3). Each is
     /// dropped once the path under it changes (`pruneLocalPushes`). In memory only, like the paths.
-    private(set) var localPushes: [LocalPushKey: LocalPushEntry] = [:]
+    private(set) var localPushes: [LocalPushKey: LocalPushEntry] = [:] {
+        didSet {
+            for (tab, owners) in sheetOwners where owners.contains(where: { localPushes[$0] == nil }) { dismissSheet(in: tab) }
+        }
+    }
 
     /// The Automations segment's run of each workbench (its confirmation, start form and line under the rows), kept
     /// here so a fold that builds the segment again keeps the start form's sheet and what its Run does. Not
     /// observed: the segment adds its run while its body is built (`automationRun`), and watches the run itself.
+    /// Dropped with its workbench (`forgetClosedWorkbench`, so a reopened one shows no old line), when the hub's
+    /// session is replaced (`forgetAutomationRuns`: the run holds that session's replica and writer) and on a hub
+    /// switch (`resetStacks`).
     @ObservationIgnored private(set) var automationRuns: [Int64: AutomationRunModel] = [:]
 
     /// `workbenchID`'s run, made by `make` the first time.
@@ -154,8 +171,9 @@ final class AppNavigation {
     private(set) var layoutRevision = 0
 
     /// The segment the opened workbench shows (Sessions, Board, Automations), so a fold that builds the list column
-    /// again opens it where it was. In memory only, like the paths; written only by that workbench's `WorkbenchView`
-    /// on the path. Forgotten once the workbench leaves the path (back to the list, another workbench, an alert tap on
+    /// again opens it where it was. In memory only, like the paths. Written by that workbench's `WorkbenchView` on
+    /// the path (a segment tap) and by `showSessions` (a start's Show sessions opens it on Sessions); both run on the
+    /// main actor, the last write wins. Forgotten once the workbench leaves the path (back to the list, another workbench, an alert tap on
     /// an iPhone): reopened, a workbench opens on Sessions, as on an iPhone today.
     var workbenchSegments: [Int64: WorkbenchView.Segment] = [:]
     /// The opened workbench's board filter and search, kept and forgotten as `workbenchSegments`, and also dropped
@@ -185,11 +203,25 @@ final class AppNavigation {
         return openedAlert.destination
     }
 
-    /// Drops the segment and board memory of every workbench but the one the path opens.
+    /// Drops the segment, board memory and Automations run of every workbench but the one the path opens. A run
+    /// whose start form is still the tab's open sheet stays: the sheet's Run and close reach it.
     private func forgetClosedWorkbench() {
         let opened: Int64? = if case let .workbench(route)? = workbenchPath.first { route.id } else { nil }
         if workbenchSegments.keys.contains(where: { $0 != opened }) { workbenchSegments = workbenchSegments.filter { $0.key == opened } }
         if workbenchBoards.keys.contains(where: { $0 != opened }) { workbenchBoards = workbenchBoards.filter { $0.key == opened } }
+        if automationRuns.keys.contains(where: { $0 != opened }) {
+            let shown: AutomationRunModel? = if case let .startForm(_, .automations(run))? = sheet[.workbench] { run } else { nil }
+            automationRuns = automationRuns.filter { $0.key == opened || $0.value === shown }
+        }
+    }
+
+    /// Drops every Automations run, and a start form one of them has open: the hub's session was replaced under the
+    /// same hub (a route move), so their replica and writer are the closed session's (`AppEnvironment.add`).
+    func forgetAutomationRuns() {
+        for (tab, open) in sheet {
+            if case .startForm(_, .automations) = open { dismissSheet(in: tab) }
+        }
+        automationRuns = [:]
     }
 
     /// Whether the alert's screen is still where the tap put it: the detail at least that deep, with that screen at
@@ -494,11 +526,15 @@ struct LocalPushEntry {
 }
 
 extension AppNavigation {
-    /// Opens `sheet` on `tab`'s host. The same sheet already open stays as it is (its text kept).
-    func present(_ sheet: TabSheet, in tab: AppTab) {
+    /// Opens `sheet` on `tab`'s host. The same sheet already open stays as it is (its text kept). `scope`: the
+    /// presenting screen's `\.localPushScope`; the local pushes it sits in own the sheet, which closes once one of
+    /// them is popped (final review C4).
+    func present(_ sheet: TabSheet, in tab: AppTab, scope: String = "") {
         if self.sheet[tab]?.id == sheet.id { return }
         self.sheet[tab] = sheet
         sheetBases[tab] = base(of: tab)
+        let owners = localPushes.keys.filter { $0.tab == tab && (scope == $0.slot || scope.hasPrefix($0.slot + "/")) }
+        sheetOwners[tab] = owners.isEmpty ? nil : Set(owners)
     }
 
     func dismissSheet(in tab: AppTab) {

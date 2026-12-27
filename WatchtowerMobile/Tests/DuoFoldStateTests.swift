@@ -141,6 +141,50 @@ final class DuoFoldStateTests: XCTestCase {
         }
     }
 
+    /// Final review F2/F3: the session's screen is on the detail, the host's start sheet hands that session over and
+    /// draws the goal over itself (`HandOverKeptSheet`). The screen's own goal watch leaves the start sheet on the
+    /// host, and a fold keeps the start sheet, the nested goal over it and what is typed into the goal.
+    func testFoldKeepsGoalNestedInStartSheet() async throws {
+        var navigation: AppNavigation?
+        try await assertFoldKeepsText(in: .workbench, open: { root, host in
+            let env = root.env
+            navigation = env.navigation
+            env.navigation.workbenchPath = [DuoLayoutTests.acme, DuoLayoutTests.session(10)]
+            try await DuoLayoutTests.turn(host, "the session's screen") {
+                Self.deepest(host) == 3
+            }
+            let request = StartSessionRequest(workbenchID: DemoSeed.acmeID, target: nil, fixed: false, opens: .workbench)
+            env.navigation.present(.startSession(request), in: .workbench)
+            env.sessionStarts.startSheetHandOvers[.workbench] = 10
+            let model = env.watchmanSessions.model(sessionID: 10)
+            model.receive(agent: .claudeCode)
+            model.receive(record: WatchmanSession(sessionID: 10, targetID: 430, armed: false, since: nil, goal: nil,
+                                                  merging: .stored(.umbrella)))
+            model.openHandOver(targetText: "")
+            try await DuoLayoutTests.turn(host, "the goal over the start sheet") { Self.presented(host).count == 2 }
+            guard case .startSession? = env.navigation.sheet[.workbench] else {
+                return XCTFail("the session's screen left the start sheet on the host")
+            }
+        }, after: {
+            guard case .startSession? = navigation?.sheet[.workbench] else { return XCTFail("still the start sheet after the fold") }
+        })
+    }
+
+    /// The goal watch steps aside only for the start sheet that hands over this very session (final review F2).
+    func testOnlyTheHandingOverStartSheetKeepsTheGoalOff() async throws {
+        let root = try await WorkbenchHostedDemo.root(self)
+        let env = root.env
+        XCTAssertFalse(SessionScreenContent.startSheetHandsOver(10, on: .workbench, env: env), "no start sheet")
+        let request = StartSessionRequest(workbenchID: DemoSeed.acmeID, target: nil, fixed: false, opens: .workbench)
+        env.navigation.present(.startSession(request), in: .workbench)
+        XCTAssertFalse(SessionScreenContent.startSheetHandsOver(10, on: .workbench, env: env), "a start sheet handing over none")
+        env.sessionStarts.startSheetHandOvers[.workbench] = 11
+        XCTAssertFalse(SessionScreenContent.startSheetHandsOver(10, on: .workbench, env: env), "another session's hand-over")
+        env.sessionStarts.startSheetHandOvers[.workbench] = 10
+        XCTAssertTrue(SessionScreenContent.startSheetHandsOver(10, on: .workbench, env: env))
+        XCTAssertFalse(SessionScreenContent.startSheetHandsOver(10, on: .inbox, env: env), "another tab's host")
+    }
+
     /// A comment on a review ask's paragraph.
     func testFoldKeepsReviewCommentSheetText() async throws {
         try await assertFoldKeepsText(in: .workbench) { root, host in
@@ -680,7 +724,10 @@ final class DuoFoldStateTests: XCTestCase {
     /// Opens a sheet on `tab` over the app at 402 × 874, types into its first field, folds to 951 × 669: the sheet is
     /// still up on the tab's host with the text in its field.
     private func assertFoldKeepsText(
-        in tab: AppTab, prefilled: String = "", line: UInt = #line, open: (AppRoot, HostedStack) async throws -> Void,
+        in tab: AppTab,
+        prefilled: String = "",
+        line: UInt = #line,
+        open: (AppRoot, HostedStack) async throws -> Void,
         after: () -> Void = {}
     ) async throws {
         let (root, host) = try await hosted(RootTabView())

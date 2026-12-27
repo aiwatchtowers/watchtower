@@ -99,8 +99,7 @@ struct WatchmanListBlock: View {
                     if index > 0 { CardRowDivider() }
                     RouteLink(SessionRoute(id: row.id)) { WatchmanListRowView(row: row) }
                         .buttonStyle(.plain)
-                        .selectedRow(env.navigation.isOpen(SessionRoute(id: row.id), in: .workbench))
-                        .id(WorkbenchRowAnchor.session(row.id))
+                        .openedRow(SessionRoute(id: row.id), in: .workbench, scrollID: WorkbenchRowAnchor.session(row.id))
                         .contextMenu { SessionRowMenu(id: row.id, menu: menu, onClose: onClose) }
                 }
             }

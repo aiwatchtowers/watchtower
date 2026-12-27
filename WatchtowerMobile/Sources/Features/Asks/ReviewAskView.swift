@@ -15,6 +15,7 @@ struct ReviewAskView: View {
     let isEditable: Bool
     @Environment(AppEnvironment.self) private var env
     @Environment(\.columnTab) private var columnTab
+    @Environment(\.localPushScope) private var pushScope
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.regular) {
@@ -47,7 +48,7 @@ struct ReviewAskView: View {
     /// The comment opens on the tab's host (`TabSheet.reviewComment`), so a fold keeps it and its text.
     private func compose(_ paragraph: ReviewParagraph) {
         let request = ReviewCommentRequest(paragraph: paragraph, review: review, model: model)
-        env.navigation.present(.reviewComment(request), in: columnTab ?? env.navigation.tab)
+        env.navigation.present(.reviewComment(request), in: columnTab ?? env.navigation.tab, scope: pushScope)
     }
 
     /// The path, the Mac reviewer's line, the cut notice and the comment hint.

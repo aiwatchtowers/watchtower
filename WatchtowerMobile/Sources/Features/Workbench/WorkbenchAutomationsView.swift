@@ -51,15 +51,22 @@ struct WorkbenchAutomationsView: View {
             Button(AutomationRunText.run) { run.submit(automation, sheet: nil) }
             Button("Cancel", role: .cancel) {}
         }
+        // The dialog closes with the segment; left set, it would come back when the segment shows again (final review
+        // F4). The run this body read, not `self.run`: that would make a run again for a workbench already closed.
+        .onDisappear { [run] in run.flow.confirming = nil }
     }
 
     /// This workbench's run, kept by the navigation (`AppNavigation.automationRuns`); its start form opens on the
     /// Workbench tab's host (`TabSheet.startForm`), so a fold keeps it.
     private var run: AutomationRunModel {
-        let env = env
+        Self.run(workbenchID, replica: replica, writer: writer, env: env)
+    }
+
+    /// The navigation's run for `workbenchID`, made on first use with the replica and writer given.
+    static func run(_ workbenchID: Int64, replica: WorkbenchReplicaModel, writer: BoardWriter, env: AppEnvironment) -> AutomationRunModel {
         let navigation = env.navigation
         return navigation.automationRun(workbenchID) {
-            let run = AutomationRunModel(workbenchID: workbenchID, replica: replica, writer: writer) { env.linkedDevice?.deviceID }
+            let run = AutomationRunModel(workbenchID: workbenchID, replica: replica, writer: writer) { [weak env] in env?.linkedDevice?.deviceID }
             run.presentForm = { [weak run, weak navigation] form in
                 guard let run, let navigation else { return }
                 navigation.present(.startForm(form, .automations(run)), in: .workbench)

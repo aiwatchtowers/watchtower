@@ -31,6 +31,8 @@ struct WorkbenchView: View {
     @State private var segment: Segment
     @State private var showClosed = false
     @State private var showOlder = false
+    /// The opened row inside a fold the list was taken to; the fold's content scrolls on to it once built.
+    @State private var pendingRow: String?
     /// The session whose Close Session… waits for the confirmation, and the confirmation shown.
     @State private var closingSession: Int64?
     @State private var closeShown: SessionActionsModel.CloseConfirmation?
@@ -301,61 +303,73 @@ struct WorkbenchView: View {
     /// so each row is its own link.
     private func sessions(_ menu: WorkbenchMenuModel) -> some View {
         ScrollViewReader { proxy in
-            sessionsScroll(menu)
+            sessionsScroll(menu, proxy)
                 // A fold builds this list again: it opens at the row the detail shows (iPhone Duo spec §5).
                 .onAppear { scrollToOpened(menu, proxy) }
         }
     }
 
     /// The session or ask the detail column shows, when its row is in this list and the list is beside the detail:
-    /// the fold that holds it (older sessions, closed asks) opens and the list scrolls to it.
+    /// the fold that holds it (older sessions, closed asks) opens and the list scrolls to it. A lazy stack has no frame
+    /// for a row it has not built yet, and a row inside a fold may sit below the built rows (a long list): the list goes
+    /// to the fold first, and the fold's content, once built, takes it on to the row (`scrollToPendingRow`).
     private func scrollToOpened(_ menu: WorkbenchMenuModel, _ proxy: ScrollViewProxy) {
-        guard mode != .stack, let anchor = openedAnchor(menu) else { return }
-        let fold = foldAnchor(menu)
-        // After the rows are laid out: a lazy stack has no frame for a row it has not built yet. A row inside a fold may
-        // sit below the built rows (a long list): the list goes to the fold first, so its rows are built, then to the row.
-        Task {
-            if let fold {
-                proxy.scrollTo(fold, anchor: .top)
-                await Task.yield()
+        guard mode != .stack, let anchor = Self.openedAnchor(menu, detail: env.navigation.workbenchDetailPath.first) else {
+            return
+        }
+        switch anchor.fold {
+        case .older?:
+            pendingRow = anchor.row
+            showOlder = true
+        case .closed?:
+            pendingRow = anchor.row
+            showClosed = true
+        case nil:
+            break
+        }
+        // After the rows are laid out.
+        Task { proxy.scrollTo(anchor.fold?.scrollID ?? anchor.row, anchor: anchor.fold == nil ? .center : .top) }
+    }
+
+    /// The fold's content was built: the row the list was taken to the fold for is now there to scroll to.
+    private func scrollToPendingRow(_ proxy: ScrollViewProxy) {
+        guard let row = pendingRow else { return }
+        pendingRow = nil
+        Task { proxy.scrollTo(row, anchor: .center) }
+    }
+
+    /// The fold of Sessions that holds a row.
+    enum RowFold: Equatable {
+        case older, closed
+
+        var scrollID: String {
+            switch self {
+            case .older: WorkbenchRowAnchor.olderFold
+            case .closed: WorkbenchRowAnchor.closedFold
             }
-            proxy.scrollTo(anchor, anchor: .center)
         }
     }
 
-    /// The scroll id of the fold that holds the opened row; nil for a row outside the folds.
-    private func foldAnchor(_ menu: WorkbenchMenuModel) -> String? {
-        switch env.navigation.workbenchDetailPath.first {
-        case let .session(route)? where menu.older.contains(where: { $0.id == route.id }): WorkbenchRowAnchor.olderFold
-        case let .ask(route)? where menu.closedAsks.contains(where: { $0.id == route.id }): WorkbenchRowAnchor.closedFold
-        default: nil
-        }
-    }
-
-    /// The opened row's scroll id, its fold opened; nil when the list has no row for what the detail shows.
-    private func openedAnchor(_ menu: WorkbenchMenuModel) -> String? {
-        switch env.navigation.workbenchDetailPath.first {
+    /// Where the row for `detail` (what the detail column shows) sits in `menu`: its scroll id and the fold that holds
+    /// it, nil for a row outside the folds; nil when the list has no row for it (final review F6: one pure function).
+    static func openedAnchor(_ menu: WorkbenchMenuModel, detail: WorkbenchScreen?) -> (fold: RowFold?, row: String)? {
+        switch detail {
         case let .session(route)?:
-            if menu.older.contains(where: { $0.id == route.id }) {
-                showOlder = true
-            } else if !menu.sections.contains(where: { $0.rows.contains { $0.id == route.id } }),
-                      !menu.watchman.contains(where: { $0.id == route.id }) {
-                return nil
-            }
-            return WorkbenchRowAnchor.session(route.id)
+            let row = WorkbenchRowAnchor.session(route.id)
+            if menu.older.contains(where: { $0.id == route.id }) { return (.older, row) }
+            let listed = menu.sections.contains { $0.rows.contains { $0.id == route.id } }
+                || menu.watchman.contains { $0.id == route.id }
+            return listed ? (nil, row) : nil
         case let .ask(route)?:
-            if menu.closedAsks.contains(where: { $0.id == route.id }) {
-                showClosed = true
-            } else if !menu.unattachedAsks.contains(where: { $0.destination == .ask(route.id) }) {
-                return nil
-            }
-            return WorkbenchRowAnchor.ask(route.id)
+            let row = WorkbenchRowAnchor.ask(route.id)
+            if menu.closedAsks.contains(where: { $0.id == route.id }) { return (.closed, row) }
+            return menu.unattachedAsks.contains { $0.destination == .ask(route.id) } ? (nil, row) : nil
         default:
             return nil
         }
     }
 
-    private func sessionsScroll(_ menu: WorkbenchMenuModel) -> some View {
+    private func sessionsScroll(_ menu: WorkbenchMenuModel, _ proxy: ScrollViewProxy) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 // A record of the workbench switched from never shows on this one.
@@ -383,6 +397,7 @@ struct WorkbenchView: View {
                 if let older = menu.olderLabel {
                     DisclosureGroup(older, isExpanded: $showOlder) {
                         SessionCard(rows: menu.older, menu: listMenu) { askClose($0) }
+                            .onAppear { scrollToPendingRow(proxy) }
                     }
                     .id(WorkbenchRowAnchor.olderFold)
                     .font(.footnote)
@@ -392,19 +407,21 @@ struct WorkbenchView: View {
                 }
                 if let closed = menu.closedLabel {
                     DisclosureGroup(closed, isExpanded: $showClosed) {
-                        ForEach(menu.closedAsks) { ask in
-                            RouteLink(AskRoute(id: ask.id)) {
-                                VStack(alignment: .leading, spacing: Spacing.tight) {
-                                    Text(ask.title).font(TypeScale.rowTitle).foregroundStyle(.primary)
-                                    Text(AskText.status(ask)).font(TypeScale.meta).foregroundStyle(.secondary)
+                        VStack(alignment: .leading) {
+                            ForEach(menu.closedAsks) { ask in
+                                RouteLink(AskRoute(id: ask.id)) {
+                                    VStack(alignment: .leading, spacing: Spacing.tight) {
+                                        Text(ask.title).font(TypeScale.rowTitle).foregroundStyle(.primary)
+                                        Text(AskText.status(ask)).font(TypeScale.meta).foregroundStyle(.secondary)
+                                    }
+                                    .frame(maxWidth: .infinity, minHeight: PhoneMetrics.minTouch, alignment: .leading)
+                                    .contentShape(Rectangle())
                                 }
-                                .frame(maxWidth: .infinity, minHeight: PhoneMetrics.minTouch, alignment: .leading)
-                                .contentShape(Rectangle())
+                                .buttonStyle(.plain)
+                                .openedRow(AskRoute(id: ask.id), in: .workbench, scrollID: WorkbenchRowAnchor.ask(ask.id))
                             }
-                            .buttonStyle(.plain)
-                            .selectedRow(env.navigation.isOpen(AskRoute(id: ask.id), in: .workbench))
-                            .id(WorkbenchRowAnchor.ask(ask.id))
                         }
+                        .onAppear { scrollToPendingRow(proxy) }
                     }
                     .id(WorkbenchRowAnchor.closedFold)
                     .font(.footnote)

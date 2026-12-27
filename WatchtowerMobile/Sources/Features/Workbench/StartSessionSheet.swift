@@ -35,8 +35,9 @@ struct StartSessionSheet: View {
     @State private var startsAnew = false
     /// The kept start sent again from here: a gone target's ends under its own subject, not this form's.
     @State private var retried: String?
-    /// The kept start whose filled hand-over sheet is open.
-    @State private var handingOver: SessionRoute?
+    /// The tab whose host presents this sheet: its kept start's filled hand-over is recorded under it
+    /// (`SessionStarter.startSheetHandOvers`).
+    private let hostTab: AppTab
     /// This sheet to `SessionStarter`, which keeps the start it follows.
     @State private var sheetID = UUID()
     private let openedForWatchman: Bool
@@ -47,8 +48,10 @@ struct StartSessionSheet: View {
         fixed: Bool,
         runner: SessionRunner = .me,
         task: String = "",
+        hostTab: AppTab = .workbench,
         onOpenSession: @escaping (Int64) -> Void
     ) {
+        self.hostTab = hostTab
         self.workbenchID = workbenchID
         fixedTargetID = fixed ? target?.id : nil
         openedForWatchman = fixed && runner == .watchman
@@ -61,6 +64,15 @@ struct StartSessionSheet: View {
     }
 
     private var starter: SessionStarter { env.sessionStarts }
+
+    /// The kept start whose filled hand-over sheet is open over this one.
+    private var handingOver: Binding<SessionRoute?> {
+        let (starter, tab) = (starter, hostTab)
+        return Binding(
+            get: { starter.startSheetHandOvers[tab].map { SessionRoute(id: $0) } },
+            set: { if $0 == nil { starter.startSheetHandOvers[tab] = nil } }
+        )
+    }
 
     private var subject: StartSubject? {
         if draft.isUntargeted { return .untargeted(workbenchID: workbenchID) }
@@ -113,8 +125,8 @@ struct StartSessionSheet: View {
             } message: {
                 Text(shownError ?? "")
             }
-            .sheet(item: $handingOver) { route in
-                HandOverKeptSheet(model: env.watchmanSessions.model(sessionID: route.id)) { handingOver = nil }
+            .sheet(item: handingOver) { route in
+                HandOverKeptSheet(model: env.watchmanSessions.model(sessionID: route.id)) { handingOver.wrappedValue = nil }
             }
         }
         .onAppear {
@@ -142,6 +154,7 @@ struct StartSessionSheet: View {
             watchman?.close()
             if let done = watchmanProgress(now: .now, place: .screen), done.isSeen { starter.forgetWatchmanStart(actionID: done.actionID) }
             starter.sheetClosed(sheetID)
+            starter.startSheetHandOvers[hostTab] = nil
         }
     }
 
@@ -670,8 +683,9 @@ private extension StartSessionSheet {
             (runner, startsAnew) = (.watchman, true)
             updateShown()
         case let .filledSheet(session)?:
+            // Recorded before the form opens: the session's screen beside this sheet reads it when the form shows.
+            starter.startSheetHandOvers[hostTab] = session
             starter.openHandOver(env.watchmanSessions.model(sessionID: session), filledFrom: progress.row, targetText: "")
-            handingOver = SessionRoute(id: session)
             retried = progress.actionID
         case let .handOver(row)?:
             retried = progress.actionID

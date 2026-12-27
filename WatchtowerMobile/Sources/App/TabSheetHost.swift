@@ -42,6 +42,13 @@ enum TabSheet: Identifiable {
         default: true
         }
     }
+
+    /// The sheet left the tab's host, by whatever way (a swipe, a navigation that closed its opener, another sheet in
+    /// its place): an Automations start form is no longer its run's open form, so the run's next tap does not present
+    /// it again (final review C3). The host's `onDismiss` still tells the run it closed (`AutomationRunModel.closed`).
+    @MainActor func left() {
+        if case let .startForm(form, .automations(run)) = self, run.flow.form === form { run.flow.form = nil }
+    }
 }
 
 /// New session from the Workbench header, a target's detail or a session's next-step card.
@@ -176,7 +183,8 @@ private struct TabSheetContent: View {
                 parentID: parentID)
         case let .startSession(request):
             StartSessionSheet(
-                workbenchID: request.workbenchID, target: request.target, fixed: request.fixed, runner: request.runner
+                workbenchID: request.workbenchID, target: request.target, fixed: request.fixed, runner: request.runner,
+                hostTab: tab
             ) { [navigation = env.navigation] id in
                 switch request.opens {
                 case .workbench: WorkbenchView.openStarted(id, navigation: navigation)

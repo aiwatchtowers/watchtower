@@ -561,7 +561,7 @@ struct WorkchatView: View {
         let target = session.targetID.flatMap { id in replica.snapshot.targets.first { $0.id == id } }
         let request = StartSessionRequest(
             workbenchID: session.workbenchID, target: target, fixed: target != nil, opens: .localPush(push(.session)))
-        env.navigation.present(.startSession(request), in: sheetTab)
+        env.navigation.present(.startSession(request), in: sheetTab, scope: pushScope)
     }
 
     private var startingSession: Bool {
