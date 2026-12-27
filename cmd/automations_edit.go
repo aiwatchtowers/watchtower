@@ -438,23 +438,27 @@ func setAutomationsEnabled(cmd *cobra.Command, database *db.DB, arg string, on b
 const contentHashFlag = "content-hash"
 
 // runAutomationsConfirm records the owner's confirmation of the recipe at
-// --hash (spec §2.5 (c)) and --content-hash; without the latter it confirms
-// the text as it was before the owner's window, so an edit made while the
-// window is open is refused. Refused under an AI agent's markers (AGENT-07): an
-// agent must not confirm the manifest it may have written.
+// --hash (spec §2.5 (c)) and of the text the owner's window shows, so an edit
+// made while the window is open is refused. A --content-hash of another text is
+// refused before the window: the owner is not asked about a text the caller did
+// not review. Refused under an AI agent's markers (AGENT-07): an agent must not
+// confirm the manifest it may have written.
 func runAutomationsConfirm(cmd *cobra.Command, args []string) error {
 	if err := refuseUnderAgent("confirm an automation"); err != nil {
 		return err
 	}
-	detail, contentHash := automationConfirmDetailHash(args[0])
-	if cmd.Flags().Changed(contentHashFlag) {
-		contentHash = autoFlags.ContentHash
-	}
-	if err := confirmWithOwner("confirm an automation", detail); err != nil {
-		return err
-	}
 	id, err := parseAutomationID("automation id", args[0])
 	if err != nil {
+		return err
+	}
+	detail, contentHash, err := automationConfirmDetailHash(args[0])
+	if err != nil {
+		return err
+	}
+	if cmd.Flags().Changed(contentHashFlag) && autoFlags.ContentHash != contentHash {
+		return recipeChangedSinceReview(id, fmt.Errorf("automation %d: %w", id, db.ErrHashMismatch))
+	}
+	if err := confirmWithOwner("confirm an automation", detail); err != nil {
 		return err
 	}
 	if autoFlags.Hash == "" {
@@ -470,12 +474,16 @@ func runAutomationsConfirm(cmd *cobra.Command, args []string) error {
 	}
 	if err := database.ConfirmAutomation(id, db.AutomationSeen{ApprovalHash: autoFlags.Hash, ContentHash: contentHash}, time.Now()); err != nil {
 		if errors.Is(err, db.ErrHashMismatch) {
-			return fmt.Errorf("%w — the recipe changed since you reviewed it; check it again with `watchtower automations show %d`", err, id)
+			return recipeChangedSinceReview(id, err)
 		}
 		return err
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Automation #%d confirmed.\n", id)
 	return nil
+}
+
+func recipeChangedSinceReview(id int64, err error) error {
+	return fmt.Errorf("%w — the recipe changed since you reviewed it; check it again with `watchtower automations show %d`", err, id)
 }
 
 // refuseAutomationByPolicy refuses confirming automation id while the
@@ -741,6 +749,11 @@ func runAutomationsDelete(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	if removable {
+		if err := refuseUnindexedEdit(a); err != nil {
+			return err
+		}
+	}
 	if err := database.DeleteIdleAutomation(id, time.Now()); err != nil {
 		if errors.Is(err, db.ErrAutomationActive) {
 			return fmt.Errorf("%w — cancel it first (`watchtower automations cancel <run-id>`)", err)
@@ -756,6 +769,28 @@ func runAutomationsDelete(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("deleted automation %d, but not its recipe file (the next rescan indexes it again, unconfirmed): %w", id, err)
 	}
 	fmt.Fprintf(w, "Deleted automation #%d and %s.\n", id, a.Path)
+	return nil
+}
+
+// refuseUnindexedEdit refuses deleting a while its file holds a text the index
+// has not read: the deletion queues the indexed text, so Restore could not give
+// the newer one back. A file that is gone has nothing to lose. An edit made
+// between this read and the file's removal is still lost.
+func refuseUnindexedEdit(a *db.Automation) error {
+	_, hash, err := automations.ReadRecipeFile(a.Path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if hash != a.ContentHash {
+		rescan := "watchtower automations rescan"
+		if a.Scope == string(automations.ScopeWorkbench) {
+			rescan += fmt.Sprintf(" --workbench %d", a.ProjectID)
+		}
+		return fmt.Errorf("automation %d was not deleted: the recipe changed on disk since it was last read (%s); check it, run `%s` and try again", a.ID, a.Path, rescan)
+	}
 	return nil
 }
 

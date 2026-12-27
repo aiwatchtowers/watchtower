@@ -69,8 +69,8 @@ New table `automation_pushes`, one row per recipe path:
 
 | Writer | What it writes |
 |---|---|
-| `db.ConfirmAutomation` | enqueues `write` with the text for a workbench recipe, in the transaction of the confirmation. The caller says whether the text was saved in the app (`saved_here`). It now takes the content hash of the text the owner saw and refuses (`ErrHashMismatch`) when the row holds another one; `automations confirm` gets `--content-hash`, which the Desktop always passes. This covers the app's save, `confirm`, an approved `save_automation` (Mac, phone or hub) and an installed template once confirmed |
-| `db.DeleteIdleAutomation` | enqueues `delete`, in the transaction that removes the row |
+| `db.ConfirmAutomation` | enqueues `write` with the text for a workbench recipe, in the transaction of the confirmation. The caller says whether the text was saved in the app (`saved_here`). It now takes the content hash of the text the owner saw and refuses (`ErrHashMismatch`) when the row holds another one; `automations confirm` gets `--content-hash`, which the Desktop always passes; a hash that is not the one of the text in the owner's window is refused before the window opens. This covers the app's save, `confirm`, an approved `save_automation` (Mac, phone or hub) and an installed template once confirmed |
+| `db.DeleteIdleAutomation` | enqueues `delete`, in the transaction that removes the row; `automations delete` first refuses a file whose text is not the indexed one, so Restore gives back the text that was deleted |
 | `workbench folder automations --set git --push <path>…` | enqueues the named recipes that are confirmed and that git does not track (D10). Without `--push` it only prints them. A recipe that appeared after the question was asked is therefore not pushed |
 | `automations push` (§3) | results, retry times, `synced`, `notified_at` |
 | `automations push-resolve` (§6) | the owner's choice in **Compare…**, **Restore** |
