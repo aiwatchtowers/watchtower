@@ -28,6 +28,9 @@ public struct ChatRowActions {
     public var canRegenerate: ((ChatFeed.Message) -> Bool)?
     /// Whether a row offers Copy; off for a feed whose rows only show (Workchat).
     public var allowsCopy = true
+    /// A row's Copy, Edit, Regenerate and the phone's "Ask about this" are in a long press on its message instead of
+    /// under it (the phone's Watchman chat); the version switcher and a stopped reply's Regenerate stay under it.
+    public var inMenu = false
 
     public init(
         regenerate: @escaping (Int64) -> Void = { _ in },
@@ -79,6 +82,9 @@ public struct ChatFeedContext {
     public var messageAccessory: ((ChatFeed.Message) -> AnyView?)?
     /// What the app draws over a message (a subagent run's "Task" and "Report" headings); nil draws nothing.
     public var messageHeader: ((ChatFeed.Message) -> AnyView?)?
+    /// What the app draws a message's row in (the phone's Watchman chat: the author's mark beside it); nil, or nil for
+    /// a message, draws the row alone.
+    public var messageFrame: ((ChatFeed.Message, AnyView) -> AnyView?)?
     /// What the app draws after the last message (the Mac's cards of an interrupted turn).
     public var footer: AnyView?
     /// The composer's own send whose message is not in the feed yet, drawn after the messages as a dimmed owner
@@ -385,6 +391,14 @@ public struct ChatFeedRows: View {
         if let header = context.header { items(header) }
     }
 
+    @ViewBuilder private func framedRow(_ row: ChatFeedLayout.Row) -> some View {
+        if case let .message(message, _) = row, let framed = context.messageFrame?(message, AnyView(rowView(row))) {
+            framed
+        } else {
+            rowView(row)
+        }
+    }
+
     private func messageRows(_ rows: [ChatFeedLayout.Row]) -> some View {
         // One view per row: a ForEach element that yields a varying number of views makes the lazy stack build and
         // measure rows off screen on every scroll step (about 30% of the feed's scroll cost).
@@ -393,7 +407,7 @@ public struct ChatFeedRows: View {
                 if case let .message(message, _) = row, let heading = context.messageHeader?(message) {
                     heading
                 }
-                rowView(row)
+                framedRow(row)
                 if case let .message(_, parts) = row, let approveAll = context.partActions.approvals.approveAll,
                    let turn = ApproveAllRow.turn(of: approvalActions(parts)) {
                     ApproveAllRow(turnID: turn, approveAll: approveAll)

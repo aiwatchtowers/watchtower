@@ -8,7 +8,7 @@ struct SessionRowView: View {
     var insets = RowInsets.flat
 
     var body: some View {
-        FlatRow(icon: .session(tone: row.tone, isRing: row.isRing), title: row.title, titleLineLimit: 1, insets: insets) {
+        FlatRow(icon: row.dot, title: row.title, titleLineLimit: 1, insets: insets) {
             MetaLine(items: row.metaItems)
         } trailing: {
             if row.openAsks > 0 {
