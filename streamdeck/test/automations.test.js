@@ -140,9 +140,8 @@ test('the automations read alone fails', async (t) => {
   w.insert('owner_asks', { project_id: id, kind: 'question', title: 'T' });
   const broken = (stderr) => async (cmd, args) => { if (/FROM automations /.test(args.at(-1))) throw execError(cmd, args, 1, stderr); return w.run(cmd, args); };
   const got = await data.snapshot([], broken('Error: no such table: automations\n'));
-  assert.deepEqual([got.automations, got.approvals, got.automationError], [null, [], 'Error: no such table: automations']);
+  assert.deepEqual([got.automations, got.approvals, got.automationError], [null, [], 'db shell: exit code 1']);
   assert.deepEqual([got.benches, got.wait.length, got.sessions, got.appUp], [[{ id, name: 'Acme' }], 1, [], true]);
-  assert.equal((await data.snapshot([], broken(''))).automationError, 'exit code 1');
 });
 
 // Nothing deletes old runs. When the list of runs to read drives the search, it is made once for an automation; as a check on each run

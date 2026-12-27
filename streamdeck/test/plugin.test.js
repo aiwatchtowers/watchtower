@@ -2,12 +2,12 @@
 // how often it polls, and that it ends the Keychain read when it stops.
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path');
-const { BIN, FIXTURE, fakeSpawn, settle, ask, review, request, snapshot } = require('./support.js');
+const { BIN, FIXTURE, fakeSpawn, settle, ask, review, request, snapshot, auto } = require('./support.js');
 
 const bare = (image) => image.replace('data:image/svg+xml;charset=utf8,', '');
 async function start(first) {
   const { spawn, children } = fakeSpawn(), clock = { ms: 1700000000000 };
-  const p = { children, clock, sent: [], shown: [], posted: [], watches: [], requests: [], timers: [], exits: [], limitReads: 0, helper: null, data: first, postError: null, showError: null, launchError: null, launched: 0, replies: [], limits: { claude: 22, codex: 11 } };
+  const p = { children, clock, sent: [], shown: [], posted: [], watches: [], requests: [], timers: [], exits: [], limitReads: 0, helper: null, data: first, postError: null, showError: null, launchError: null, launched: 0, replies: [], limits: { claude: 22, codex: 11 }, lock: false, lockReads: 0 };
   const { KeyReader } = require(path.join(BIN, 'key.js')), { Answerer } = require(path.join(BIN, 'answer.js')), { Screen } = require(path.join(BIN, 'screen.js')), { Sleeper } = require(path.join(BIN, 'sleep.js'));
   const fakes = {
     './screen.js': { Screen: class extends Screen { constructor(a) { super(a, { now: () => clock.ms }); p.screen = this; } } },
@@ -17,10 +17,11 @@ async function start(first) {
       Sleeper: class extends Sleeper { constructor() { super({ now: () => clock.ms }); } },
       watch: ({ onLine, log }) => { p.helper = { onLine, log, stopped: false }; return { stop() { p.helper.stopped = true; } }; }
     },
-    // `data` and `limits`: the answer, the error, or a function that gives one.
+    // `data`, `limits` and `lock`: the answer, the error, or a function that gives one.
     './data.js': {
       snapshot: async (watch, _run, requests, reply) => { p.watches.push(watch); p.requests.push(requests); p.replies.push(reply); if (typeof p.data === 'function') return p.data(watch, requests, reply); if (p.data instanceof Error) throw p.data; return p.data; },
       limits: async () => { p.limitReads++; if (typeof p.limits === 'function') return p.limits(); if (p.limits instanceof Error) throw p.limits; return p.limits; },
+      isLocked: async () => { p.lockReads++; if (typeof p.lock === 'function') return p.lock(); if (p.lock instanceof Error) throw p.lock; return p.lock; },
       show: async (go) => { p.shown.push(go); await p.hold?.(go); if (p.showError) throw p.showError; },
       launch: async () => { p.launched++; if (p.launchError) throw p.launchError; },
       post: async (json) => { p.posted.push(JSON.parse(json)); if (p.postError) throw p.postError; }
@@ -999,4 +1000,162 @@ test('no way of drawing goes past the animation', async () => {
   assert.equal(bare(p.image(0)), frame(0)[0]);
   await p.pass(3000);
   assert.ok(!sentImages(p, mark).some((image) => image.includes('<text')));
+});
+
+// The doubt about one dropped answer must not outlive the sleep: the answer after it can be older than the lock as well.
+test('a retry that a sleep cut off does not let the next old answer through', async () => {
+  const p = await start(snapshot()), reads = [];
+  p.data = () => { const h = held(); reads.push(h); return h.promise; };
+  await p.line('lock'); await p.line('lock');
+  reads[0].ok(snapshot()); await settle();
+  assert.equal(reads.length, 2, 'dropped, and read again');
+  await p.line('sleep'); await p.line('wake');
+  assert.equal(reads.length, 3);
+  await p.line('lock');
+  reads[2].ok(snapshot()); await settle();
+  p.frame();
+  assert.deepEqual(p.images(), STILL);
+  assert.equal(reads.length, 4);
+  reads[3].ok(LOCKED); await settle();
+  assert.deepEqual(p.images(), frame(0));
+});
+
+test('no limits are read while a dropped answer is read again; they are at the next unlocked one', async () => {
+  for (const [kind, end] of Object.entries(notLocked)) {
+    const p = await start(snapshot()), reads = [];
+    p.data = () => { const h = held(); reads.push(h); return h.promise; };
+    await p.line('unlock'); await p.line('lock');
+    end(reads[0]); await settle();
+    await p.pass(3 * MINUTE);
+    assert.equal(p.limitReads, 1, kind);
+    reads[1].ok(snapshot()); await settle();
+    assert.equal(p.limitReads, 2, kind);
+  }
+});
+
+// A poll that read an open lock and now waits for the session host or the database.
+async function hanging() {
+  const p = await start(snapshot({ automations: [auto(7, 1, 'Nightly check')] })), slow = held();
+  p.data = () => slow.promise;
+  await p.line('unlock');
+  return [p, slow];
+}
+test('a lock line while a hurried poll hangs: the logo before the poll ends', async () => {
+  const [p, slow] = await hanging();
+  p.lock = true;
+  await p.line('lock');
+  assert.deepEqual(p.images(), frame(0));
+  assert.equal(p.lockReads, 1);
+  p.data = LOCKED;
+  slow.ok(snapshot()); await settle();
+  p.frame(); p.frame();
+  assert.deepEqual(p.images(), frame(1), 'the old answer is dropped');
+  assert.equal(p.timers.filter((t) => t.ms !== MINUTE).length, 1, 'one poll loop');
+  await p.pass(2 * MINUTE);
+  assert.equal(p.limitReads, 1);
+  // The same from the logo of a sleep, and with a retry under way: the old answer still does not count.
+  const q = await start(snapshot()), reads = [];
+  await q.line('sleep');
+  q.data = () => { const h = held(); reads.push(h); return h.promise; };
+  await q.line('wake'); await q.line('lock');
+  reads[0].ok(snapshot()); await settle();
+  q.lock = true;
+  await q.line('lock');
+  assert.deepEqual(q.images(), frame(0));
+  reads[1].ok(snapshot()); await settle();
+  q.frame();
+  assert.ok(!sentImages(q, 32).some((image) => image.includes('Benches')));
+});
+
+test('many lock lines: one read of the lock at a time, and the last line is answered', async () => {
+  const [p] = await hanging(), before = p.images(), reads = [];
+  p.lock = () => { const h = held(); reads.push(h); return h.promise; };
+  for (let i = 0; i < 50; i++) await p.line('lock');
+  assert.equal(reads.length, 1);
+  reads[0].ok(false); await settle();
+  assert.equal(reads.length, 2, 'the lines that came during the read');
+  assert.deepEqual(p.images(), before);
+  reads[1].ok(true); await settle();
+  assert.equal(reads.length, 2);
+  assert.deepEqual(p.images(), frame(0));
+});
+
+test('a read of the lock that says unlocked, or fails, changes nothing', async () => {
+  for (const lock of [false, new Error('ioreg: timed out')]) {
+    const [p, slow] = await hanging(), before = p.images(), reads = p.watches.length;
+    p.lock = lock;
+    await p.line('lock');
+    p.frame();
+    assert.deepEqual([p.images(), p.watches.length, p.lockReads, p.limitReads, p.logs()], [before, reads, 1, 1, []]);
+    slow.ok(LOCKED); await settle();
+    assert.deepEqual(p.images(), frame(0), 'the poll still counts');
+  }
+});
+
+test('a sleep or a newer poll drops the read of the lock', async () => {
+  const [p] = await hanging(), read = held();
+  p.lock = () => read.promise;
+  await p.line('lock'); await p.line('sleep');
+  read.ok(true); await settle();
+  assert.deepEqual(p.images(), STILL);
+  assert.equal(p.timers.filter((t) => t.ms !== MINUTE).length, 0, 'no poll while asleep');
+  const [q, slow] = await hanging(), before = q.images(), late = held();
+  q.lock = () => late.promise;
+  await q.line('lock');
+  q.data = snapshot({ automations: [auto(7, 1, 'Nightly check')] });
+  slow.ok(LOCKED); await settle(); // the poll ends, and the one that the line asked for says unlocked
+  late.ok(true); await settle();
+  q.frame();
+  assert.deepEqual(q.images(), before);
+});
+
+test('an automation from the press to See Mac', async () => {
+  const automations = [auto(7, 1, 'Nightly check')], p = await start(snapshot({ automations }));
+  await p.press(16);
+  assert.match(p.image(16), />Allow</);
+  p.children[0].exit(0, FIXTURE.key + '\n'); await settle();
+  p.frame();
+  assert.equal(p.pollTimer().ms, 2000);
+  await p.press(16);
+  assert.deepEqual(p.posted.map((m) => [m.v, m.automation, m.confirmed]), [[4, 7, 0]]);
+  assert.match(p.image(16), />Sending</);
+  assert.equal(p.pollTimer().ms, 500);
+  p.data = snapshot({ automations, reply: { nonce: p.posted[0].nonce, result: 'opened' } });
+  await p.poll();
+  assert.equal(p.replies.at(-1), true);
+  p.frame();
+  assert.match(p.image(16), />See Mac</);
+  assert.equal(p.pollTimer().ms, 2000);
+  await p.pass(2000);
+  assert.match(p.image(16), />Nightly</);
+  assert.equal(p.replies.at(-1), false);
+  assert.deepEqual([p.shown, p.logs()], [[], []]);
+});
+
+test('an automation pressed just before a lock: nothing is drawn, and nothing is sent again', async () => {
+  const automations = [auto(7, 1, 'Nightly check')], p = await start(snapshot({ automations }));
+  await p.press(16);
+  p.children[0].exit(0, FIXTURE.key + '\n'); await settle();
+  p.frame();
+  await p.press(16);
+  assert.equal(p.posted.length, 1);
+  p.data = LOCKED;
+  await p.line('lock');
+  const count = p.count();
+  assert.deepEqual(p.images(), frame(0));
+  await p.press(16);
+  await p.pass(10000);
+  assert.ok(!sentImages(p, count).some((image) => image.includes('<text')));
+  p.data = snapshot({ automations });
+  await p.poll(); p.frame();
+  assert.match(p.image(16), />Nightly</, 'the press is forgotten');
+  assert.equal(p.posted.length, 1);
+});
+
+// The engine's own message can quote a value.
+test('an error of the code itself is logged by its name only', async () => {
+  const p = await start(snapshot());
+  p.screen.update = () => { throw new TypeError("Cannot use 'in' operator to search for 'x' in Nightly check"); };
+  await p.poll();
+  assert.deepEqual(p.logs(), ['read failed: TypeError']);
 });

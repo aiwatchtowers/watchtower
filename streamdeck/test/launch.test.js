@@ -162,7 +162,8 @@ test('what cancels the second press', async () => {
 });
 
 test('the row moves under the finger', async () => {
-  const other = { ...auto(8, 1, 'Release'), asksFirst: true }, r = await ready([CAREFUL, other]);
+  // The automation that came there starts with one press, so only the question of the key holds it back.
+  const other = auto(8, 1, 'Release'), r = await ready([CAREFUL, other]);
   r.launches.press(CAREFUL, 16);
   r.read([other, CAREFUL]);
   r.launches.press(other, 16);

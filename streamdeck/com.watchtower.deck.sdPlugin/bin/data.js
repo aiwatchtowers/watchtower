@@ -33,18 +33,18 @@ const REVIEW = `CASE WHEN a.kind<>'review' THEN NULL
   WHEN EXISTS (SELECT 1 FROM json_each(r.ledger) e WHERE json_extract(e.value,'$.verdict') IS NOT 'resolved') THEN 'open' ELSE 'ready' END
   FROM spec_reviews r WHERE r.ask_id=a.id), 'other') END`;
 const ASKS = `SELECT a.id, a.project_id AS bench, a.session_id AS session, a.kind, a.level, a.title, a.payload, a.doc_type, a.created_at AS at, ${REVIEW} AS review FROM owner_asks a WHERE a.status='open' AND ${HIDDEN} ORDER BY a.id DESC;`;
-// Why a command failed. execFile's message is "Command failed: ", the whole command line, then stderr; the SQL holds ids and
-// a time that change from read to read, and the plugin logs a message once until it changes.
-function cause(e, args) {
-  const line = args.join(' '), at = e.message.indexOf(line);
-  if (at < 0) return e.message || 'unknown error';
-  return e.message.slice(at + line.length).trim() || (e.killed ? 'timed out' : 'exit code ' + e.code);
+// The plugin logs these messages, so each is a fixed reason and at most an exit code, a signal or an error code. Node's own message
+// has the command line and the home folder, and stderr can have names: neither gets out of here.
+class Reason extends Error {}
+function because(what, e) {
+  if (e instanceof Reason) return e;
+  const code = typeof e.code === 'number' ? 'exit code ' + e.code : /^E[A-Z0-9_]+$/.test(e.code) && e.code;
+  return new Reason(`${what}: ${e.killed ? 'timed out' : code || e.signal || (e.name === 'Error' ? 'failed' : e.name)}`);
 }
 // The parser's message quotes its input, which holds ask text, and the message goes to the log.
 async function sql(run, q) {
-  const args = ['db', 'shell', '--json', '-c', q];
-  const out = await run(CLI, args).catch((e) => { throw new Error(cause(e, args)); });
-  try { return JSON.parse(out.trim() || '[]'); } catch { throw new Error('db shell printed no JSON'); }
+  const out = await run(CLI, ['db', 'shell', '--json', '-c', q]).catch((e) => { throw because('db shell', e); });
+  try { return JSON.parse(out.trim() || '[]'); } catch { throw new Reason('db shell printed no JSON'); }
 }
 
 function hostList(sock) {
@@ -67,7 +67,7 @@ function hostList(sock) {
   });
 }
 async function live(run) {
-  const dir = (await run('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'])).trim(), map = new Map(); // not TMPDIR: the parent may set its own
+  const dir = (await run('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR']).catch((e) => { throw because('getconf', e); })).trim(), map = new Map(); // not TMPDIR: the parent may set its own
   const socks = fs.readdirSync(dir).filter((f) => /^watchtower-sh-.*\.sock$/.test(f));
   let answered = false;
   for (const f of socks) {
@@ -98,7 +98,7 @@ function state(s, host, children, now = Date.now()) {
 // A preference of the app without its new line, or null: there is no such key.
 async function preference(run, key) {
   try { return (await run('/usr/bin/defaults', ['read', 'com.watchtower.desktop', key])).replace(/\n$/, ''); }
-  catch (e) { if (e.code === 1) return null; throw e; } // 1: no such key. Anything else is a failed read, not "none".
+  catch (e) { if (e.code === 1) return null; throw because('defaults', e); } // 1: no such key. Anything else is a failed read, not "none".
 }
 // The key id Watchtower's switch wrote, or null: the switch is off.
 const keyID = async (run) => (await preference(run, 'streamDeck.keyID'))?.trim() || null;
@@ -159,15 +159,19 @@ async function permissions(run, waiting, ids) {
       newest.set(r.session, r); // by id, so the last one stays; the query has the newest of every waiting agent
     }
     return { newest, statuses, error: '' };
-  } catch (e) { return { newest: new Map(), statuses: null, error: e.message }; }
+  } catch (e) { return { newest: new Map(), statuses: null, error: because('requests', e).message }; }
+}
+async function isLocked(run = exec) {
+  const out = await run('/usr/sbin/ioreg', ['-n', 'Root', '-d1']).catch((e) => { throw because('ioreg', e); });
+  return /"IOConsoleLocked" = Yes/.test(out);
 }
 // `watch`: ids of asks whose result the caller waits for. `requests`: ids of agents' requests to look up.
 // `wantsReply`: a press waits for the app's answer.
 async function snapshot(watch = [], run = exec, requests = [], wantsReply = false) {
   // The lock comes first: a locked Mac reads nothing else, and its blank deck does not wait for anything.
-  if (/"IOConsoleLocked" = Yes/.test(await run('/usr/sbin/ioreg', ['-n', 'Root', '-d1']))) return { locked: true };
+  if (await isLocked(run)) return { locked: true };
   // A failure of the rest does not lose the lock's answer: the error carries it.
-  return unlocked(watch, run, requests, wantsReply).catch((e) => { throw Object.assign(e, { locked: false }); });
+  return unlocked(watch, run, requests, wantsReply).catch((e) => { throw Object.assign(because('snapshot', e), { locked: false }); });
 }
 async function unlocked(watch, run, requests, wantsReply) {
   const query = (q) => sql(run, q), hosts = live(run);
@@ -205,13 +209,12 @@ async function unlocked(watch, run, requests, wantsReply) {
 }
 // The weekly limits in percent; null is an old reading or none. Codex names its week by the length: the highest limit of 7 days.
 async function limits(run = exec) {
-  const args = ['usage', 'plans', '--json', '--provider', 'all'];
   let d;
-  try { d = parsedPlans(await run(CLI, args)); }
+  try { d = parsedPlans(await run(CLI, ['usage', 'plans', '--json', '--provider', 'all'])); }
   catch (e) {
     // The CLI fails when it cannot read one provider, and still prints the other one.
     try { d = parsedPlans(e.stdout); } catch { /* it printed nothing */ }
-    if (!d?.providers?.some((p) => p.status)) throw new Error(cause(e, args));
+    if (!d?.providers?.some((p) => p.status)) throw because('usage plans', e);
   }
   const of = (name, is) => {
     const s = d.providers?.find((p) => p.provider === name)?.status;
@@ -222,7 +225,7 @@ async function limits(run = exec) {
 }
 function parsedPlans(out) {
   try { const d = JSON.parse(out); if (d) return d; } catch { /* its message quotes the input */ }
-  throw new Error('usage plans printed no JSON');
+  throw new Reason('usage plans printed no JSON');
 }
 // Both ways into the app need it running: a notification posted to a closed app is lost.
 async function notify(run, json, ...name) {
@@ -234,4 +237,4 @@ const post = (json, run = exec) => notify(run, json, NOTIFICATION); // a signed 
 async function launch(run = exec) {
   await run('/usr/bin/open', ['-b', 'com.watchtower.desktop']).catch(() => { throw new Error('open failed'); });
 }
-module.exports = { snapshot, limits, launch, show, post, state };
+module.exports = { snapshot, isLocked, limits, launch, show, post, state };

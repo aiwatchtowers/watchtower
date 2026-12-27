@@ -71,9 +71,16 @@ test('a locked Mac is read first and nothing else is read', async () => {
   assert.deepEqual(calls, [IOREG]);
 });
 
+test('the lock alone', async () => {
+  const calls = [], says = (out) => async (cmd) => { calls.push(cmd); return out; };
+  assert.equal(await data.isLocked(says('"IOConsoleLocked" = Yes')), true);
+  assert.equal(await data.isLocked(says('"IOConsoleLocked" = No')), false);
+  assert.deepEqual(calls, [IOREG, IOREG]);
+});
+
 test('a failed lock read is a failed snapshot', async () => {
   const calls = [];
-  await assert.rejects(data.snapshot([], async (cmd) => { calls.push(cmd); throw new Error('no ioreg'); }), /no ioreg/);
+  await assert.rejects(data.snapshot([], async (cmd) => { calls.push(cmd); throw new Error('no ioreg'); }), { message: 'ioreg: failed' });
   assert.deepEqual(calls, [IOREG]);
 });
 
@@ -164,7 +171,7 @@ test('no key id means the switch is off; a read that broke is a failed snapshot'
   assert.equal((await data.snapshot([], commands(t, { keyID: off }).run)).keyID, null);
   assert.equal((await data.snapshot([], commands(t, { keyID: '' }).run)).keyID, null);
   const killed = Object.assign(new Error('timed out'), { code: null, killed: true });
-  await assert.rejects(data.snapshot([], commands(t, { keyID: killed }).run), /timed out/);
+  await assert.rejects(data.snapshot([], commands(t, { keyID: killed }).run), { message: 'defaults: timed out' });
 });
 
 test('the watched asks come with their status and labels', async (t) => {
@@ -371,7 +378,7 @@ test('requests are not read when nobody waits and none is asked for', async (t) 
 
 test('a failed read of the requests keeps the rest', async (t) => {
   const { run } = agents(t, [{ id: 4 }], []);
-  for (const [what, message] of [[() => { throw new Error('database is locked'); }, 'database is locked'], [() => '[{"summary":"rm -', 'db shell printed no JSON']]) {
+  for (const [what, message] of [[() => { throw new Error('database is locked'); }, 'db shell: failed'], [() => '[{"summary":"rm -', 'db shell printed no JSON']]) {
     const got = await data.snapshot([], async (cmd, args) => (/FROM permission_requests/.test(args.at(-1)) ? what() : run(cmd, args)), [5]);
     assert.deepEqual([got.requests, got.requestError], [null, message]);
     assert.deepEqual(hands(got), [BARE]);
@@ -386,7 +393,7 @@ test('a locked Mac reads no request either', async () => {
   assert.deepEqual(calls, [IOREG]);
 });
 
-test('a failed read of the requests says why, without the command', async (t) => {
+test('a failed read of the requests says why, without the command and its words', async (t) => {
   const { run } = agents(t, [{ id: 4 }], []);
   // As Node's execFile makes it: "Command failed: ", the command line, a new line, stderr.
   const failed = (stderr, extra) => async (cmd, args) => {
@@ -396,9 +403,9 @@ test('a failed read of the requests says why, without the command', async (t) =>
   };
   const error = async (fake, ids) => (await data.snapshot([], fake, ids)).requestError;
   for (const ids of [[], [5], [5, 77]]) {
-    assert.equal(await error(failed('Error: database is locked\n'), ids), 'Error: database is locked');
-    assert.equal(await error(failed(''), ids), 'exit code 1');
-    assert.equal(await error(failed('', { code: null, killed: true, signal: 'SIGTERM' }), ids), 'timed out');
+    assert.equal(await error(failed('Error: database is locked\n'), ids), 'db shell: exit code 1');
+    assert.equal(await error(failed('', { code: 'ENOENT' }), ids), 'db shell: ENOENT');
+    assert.equal(await error(failed('', { code: null, killed: true, signal: 'SIGTERM' }), ids), 'db shell: timed out');
   }
 });
 
@@ -497,10 +504,10 @@ test('a locked Mac reads only the lock', async () => {
 });
 
 // The ids and the time in a query change from read to read, and the plugin logs a message once until it changes.
-test('a failed query says why, without the query', async (t) => {
+test('a failed query says why, without the query and the words of the CLI', async (t) => {
   const { run } = workspace(t);
   const broken = async (cmd, args) => { if (args.includes('shell')) throw execError(cmd, args, 1, 'Error: database is locked\n'); return run(cmd, args); };
-  await assert.rejects(data.snapshot([], broken), { message: 'Error: database is locked' });
+  await assert.rejects(data.snapshot([], broken), { message: 'db shell: exit code 1' });
 });
 
 const usage = (...providers) => async () => JSON.stringify({ providers });
@@ -529,7 +536,7 @@ test('an answer with one unreadable provider keeps the other', async () => {
   const fail = (...providers) => async (cmd, args) => { throw Object.assign(execError(cmd, args, 1, 'Error: plan usage operation did not complete\n'), { stdout: JSON.stringify({ providers }) }); };
   const unread = (provider) => ({ provider, ok: false, status: null });
   assert.deepEqual(await data.limits(fail(CLAUDE, unread('codex'))), { claude: 62, codex: null });
-  await assert.rejects(data.limits(fail(unread('claude'), unread('codex'))), { message: 'Error: plan usage operation did not complete' });
+  await assert.rejects(data.limits(fail(unread('claude'), unread('codex'))), { message: 'usage plans: exit code 1' });
 });
 
 test('the weekly Codex limit is the one of 10080 minutes, the highest of several', async () => {
@@ -541,7 +548,7 @@ test('the weekly Codex limit is the one of 10080 minutes, the highest of several
 });
 
 test('a failed call for the limits throws', async () => {
-  await assert.rejects(data.limits(async () => { throw new Error('no CLI'); }), /no CLI/);
+  await assert.rejects(data.limits(async () => { throw new Error('no CLI'); }), { message: 'usage plans: failed' });
   await assert.rejects(data.limits(async () => 'broken'), { message: 'usage plans printed no JSON' });
   await assert.rejects(data.limits(async () => 'null'), { message: 'usage plans printed no JSON' });
 });
@@ -566,4 +573,31 @@ test('a failed read says whether the lock was read', async () => {
   const broken = async (file) => { if (file === '/usr/sbin/ioreg') return '"IOConsoleLocked" = No'; throw new Error('no database'); };
   await assert.rejects(data.snapshot([], broken), (e) => e.locked === false);
   await assert.rejects(data.snapshot([], async () => { throw new Error('no ioreg'); }), (e) => !('locked' in e));
+});
+
+// The plugin logs these messages. Node's own hold the command line, the home folder and what the CLI printed.
+test('a failure is a fixed reason and a code, whichever read it was', async (t) => {
+  const w = workspace(t), PRIVATE = /acme|nightly|spawn|Command|select/i;
+  const errors = {
+    'exit code 1': (cmd, args) => execError(cmd, args, 1, 'Error: automation "Nightly check" of acme\n'), 'exit code 3': (cmd, args) => execError(cmd, args, 3, '/acme/home\n'),
+    ENOENT: () => Object.assign(new Error('spawn /acme/bin/watchtower ENOENT'), { code: 'ENOENT', path: '/acme/bin/watchtower' }),
+    ERR_CHILD_PROCESS_STDIO_MAXBUFFER: () => Object.assign(new RangeError('stdout maxBuffer length exceeded'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }),
+    SIGKILL: (cmd, args) => Object.assign(execError(cmd, args, null, 'acme\n'), { signal: 'SIGKILL' }),
+    'timed out': (cmd, args) => Object.assign(execError(cmd, args, null, 'acme\n'), { killed: true, signal: 'SIGTERM' }),
+    failed: () => Object.assign(new Error('acme'), { code: 'Nightly check' })
+  };
+  const broken = (is, make) => async (cmd, args) => { if (is(cmd, args)) throw make(cmd, args); return w.run(cmd, args); };
+  const shell = (_cmd, args) => args.includes('shell'), about = (table) => (_cmd, args) => new RegExp(`FROM ${table} `).test(args.at(-1));
+  for (const [code, make] of Object.entries(errors)) {
+    const message = async (is) => { let got; await assert.rejects(data.snapshot([], broken(is, make)), (e) => { got = e.message; return true; }); assert.doesNotMatch(got, PRIVATE); return got; };
+    assert.equal(await message((cmd) => cmd === IOREG), 'ioreg: ' + code);
+    assert.equal(await message((cmd) => cmd === '/usr/bin/getconf'), 'getconf: ' + code);
+    assert.equal(await message(shell), 'db shell: ' + code);
+    if (code !== 'exit code 1') assert.equal(await message((_cmd, args) => args.at(-1) === 'streamDeck.keyID'), 'defaults: ' + code);
+    assert.equal((await data.snapshot([], broken(about('automations'), make))).automationError, 'db shell: ' + code);
+    await assert.rejects(data.limits(async (cmd, args) => { throw make(cmd, args); }), { message: 'usage plans: ' + code });
+  }
+  // Not a command: the folder of the session host's sockets, and a value that cannot be read.
+  t.mock.method(require('node:fs'), 'readdirSync', () => { throw Object.assign(new Error("ENOENT: no such file or directory, scandir '/acme'"), { code: 'ENOENT' }); });
+  await assert.rejects(data.snapshot([], w.run), { message: 'snapshot: ENOENT', locked: false });
 });

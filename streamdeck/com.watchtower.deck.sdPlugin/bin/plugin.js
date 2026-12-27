@@ -30,6 +30,8 @@ function draw() {
     send({ event: 'setImage', context, payload: { image: 'data:image/svg+xml;charset=utf8,' + encodeURIComponent(image), target: 0 } });
   }
 }
+// data.js writes the messages of an Error; the engine's own, such as a TypeError's, can quote a value.
+const why = (e) => (e.name === 'Error' ? e.message : e.name);
 // Twice a second while a result is unknown: it shows soon, and a late write shows before Not sent is over.
 function schedule() {
   clearTimeout(timer);
@@ -41,6 +43,7 @@ let polls = 0, hurried = false, again = false;
 // lock is read again, but never twice in a row: any program can post the notification.
 let doubt = false, dropped = false;
 const late = (locked) => (dropped = doubt && !dropped && !locked);
+function retry() { rest(); return poll(true); } // the Mac may be locked: no limits are read until the answer
 async function poll(now = false) {
   clearTimeout(timer); timer = null;
   hurried = now; again = doubt = false;
@@ -48,7 +51,7 @@ async function poll(now = false) {
   try {
     const { watch, requests, reply } = screen.wants(), got = await data.snapshot(watch, undefined, requests, reply);
     if (mine !== polls) return;
-    if (late(got.locked)) return poll(true);
+    if (late(got.locked)) return retry();
     const { place } = screen;
     lock(got.locked);
     screen.update(got); failing = '';
@@ -61,11 +64,11 @@ async function poll(now = false) {
     }
   } catch (e) {
     if (mine !== polls) return;
-    if (late(false)) return poll(true);
+    if (late(false)) return retry();
     if (e.locked === false) lock(false); // the lock was read and the rest was not
     else if (!screen.locked) { rest(); screen.limits({ claude: null, codex: null }); } // nobody knows: no limits until it is
     screen.error = 'x'; draw();
-    if (failing !== e.message) log('read failed: ' + (failing = e.message));
+    if (failing !== why(e)) log('read failed: ' + (failing = why(e)));
   }
   hurried = false;
   if (again) poll(true); else schedule();
@@ -74,6 +77,20 @@ async function poll(now = false) {
 function soon() {
   if (asleep()) return;
   if (hurried) again = true; else poll(true);
+}
+// A lock line during a hurried poll. That one may have read the lock before it, and can wait 8 s for the session host or the
+// database with the names on the keys, so the lock is read alone. Only "locked" counts, and it ends that poll. One read at a time.
+let peeking = false, missed = false;
+async function peek() {
+  if (peeking) { missed = true; return; }
+  peeking = true;
+  const mine = polls, locked = await data.isLocked().catch(() => false);
+  peeking = false;
+  if (locked && mine === polls) {
+    polls++; hurried = again = dropped = missed = false;
+    lock(true); screen.update({ locked: true }); failing = ''; draw();
+    schedule();
+  } else if (missed) { missed = false; if (hurried) peek(); } // a line came during the read
 }
 // What a read said of the lock.
 function lock(locked) {
@@ -86,7 +103,7 @@ let reading = false, limitTimer = null, limitReads = 0;
 async function limits() {
   const mine = ++limitReads;
   let level = { claude: null, codex: null }, failed = '';
-  try { level = await data.limits(); } catch (e) { failed = e.message; }
+  try { level = await data.limits(); } catch (e) { failed = why(e); }
   if (mine !== limitReads) return; // the Mac locked or fell asleep: the old numbers stay
   screen.limits(level);
   if (failed) log('limits failed: ' + failed);
@@ -96,7 +113,7 @@ function rest() { reading = false; limitReads++; clearTimeout(limitTimer); }
 // The Mac falls asleep in a second. No poll starts until it wakes, and one under way is dropped.
 function sleep() {
   clearTimeout(timer); timer = null;
-  polls++; away++; hurried = again = false;
+  polls++; away++; hurried = again = dropped = false;
   rest();
   sleeper.asleep();
   sent.clear(); // to every key, also one that has this picture
@@ -105,7 +122,7 @@ function sleep() {
 function wake() { sleeper.awake(); soon(); }
 // Any program can post the notification behind a line, so a lock line changes nothing by itself.
 function heard(line) {
-  if (line === 'lock') doubt = true;
+  if (line === 'lock') { doubt = true; if (hurried) peek(); }
   if (line === 'lock' || line === 'unlock') soon();
   if (line === 'sleep') sleep();
   if (line === 'wake') wake();
