@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"watchtower/internal/agentkind"
 )
 
 // The drive step's reads and writes (spec 2026-12-01-watchman-autofinish
@@ -72,6 +74,19 @@ const watchmanTargetItemsSQL = `((wi.ref_kind = 'target' AND wi.ref_id = ?1)
 	OR wi.target_id IN (SELECT id FROM down)
 	OR wi.session_id IN (SELECT ts.id FROM terminal_sessions ts WHERE ts.target_id IN (SELECT id FROM down)))`
 
+// pluginStopOpenSQL is an item (alias wi) of RecordPluginStop (?7, ?8 its two
+// texts) that still stops the drive: the owner has not closed it, and no
+// session of the subtree (ticketSubtreeCTE) has started since and reported
+// (with its plugin's mark, for an agent that has a plugin). Seconds are
+// compared: the item keeps no more.
+func pluginStopOpenSQL() string {
+	return `(wi.kind = 'guard' AND wi.outcome = 'parked' AND wi.question IN (?7, ?8)
+	AND wi.owner_done_at IS NULL AND wi.feedback = ''
+	AND NOT EXISTS (SELECT 1 FROM terminal_sessions WHERE target_id IN (SELECT id FROM down) AND ` + NotDeletingSQL + `
+		AND substr(COALESCE(` + runStartExpr + `, created_at), 1, 19) >= substr(wi.created_at, 1, 19)
+		AND CASE WHEN kind IN ` + agentkind.SQLHookPlugins() + ` THEN hook_plugin_at ELSE agent_state_at END IS NOT NULL))`
+}
+
 // targetWorkbench is the workbench target id lives on.
 func (db *DB) targetWorkbench(id int64) (int64, error) {
 	var project sql.NullInt64
@@ -89,7 +104,9 @@ func (db *DB) targetWorkbench(id int64) (int64, error) {
 // item is the owner's until he marks it done); a handover whose next session
 // failed to start or may have started, until the owner marks it done or a
 // real agent session (one that reported, or a confirmed start) was started
-// in the subtree after it — a failed launch's leftover row is no evidence.
+// in the subtree after it — a failed launch's leftover row is no evidence; a
+// session the session host stopped because nothing checked its calls
+// (pluginStopOpenSQL): the next one would most likely fail the same way.
 func (db *DB) WatchmanTargetBusy(targetID int64) (bool, error) {
 	project, err := db.targetWorkbench(targetID)
 	if err != nil {
@@ -105,9 +122,10 @@ func (db *DB) WatchmanTargetBusy(targetID int64) (bool, error) {
 		          AND NOT EXISTS (SELECT 1 FROM terminal_sessions ts WHERE ts.target_id IN (SELECT id FROM down)
 		              AND ts.`+NotDeletingSQL+` AND ts.created_at > COALESCE(wi.decided_at, wi.created_at)
 		              AND (ts.agent_state_at IS NOT NULL
-		                   OR EXISTS (SELECT 1 FROM watchman_starts st WHERE st.ok = 1 AND st.session_id = ts.id)))))))`,
+		                   OR EXISTS (SELECT 1 FROM watchman_starts st WHERE st.ok = 1 AND st.session_id = ts.id))))))
+		  OR `+pluginStopOpenSQL()+`)`,
 		targetID, project, WatchmanStartPending, WatchmanStartClaimed,
-		WatchmanHandoverStartFailedPrefix, WatchmanHandoverMayHaveStarted).Scan(&n)
+		WatchmanHandoverStartFailedPrefix, WatchmanHandoverMayHaveStarted, PluginSilentStop, PluginLostStop).Scan(&n)
 	if err != nil {
 		return false, fmt.Errorf("reading the work in flight on target %d: %w", targetID, err)
 	}

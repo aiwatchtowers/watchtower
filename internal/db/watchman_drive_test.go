@@ -4,11 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/agentkind"
 )
 
 // driveFixture is a workbench with a root target and one leaf under it, the
@@ -112,6 +115,53 @@ func TestWatchmanTargetBusy(t *testing.T) {
 		busy, err = d.WatchmanTargetBusy(root)
 		require.NoError(t, err)
 		assert.False(t, busy, "the same session, kept")
+	})
+	t.Run("a session stopped because nothing checked it", func(t *testing.T) {
+		prev := agentkind.Registry()
+		t.Cleanup(agentkind.KeepView())
+		agentkind.SetView(func() []agentkind.Descriptor {
+			return append(slices.Clone(prev), agentkind.Descriptor{Kind: "newagent", HookPlugin: true})
+		})
+		stop := time.Date(2026, 12, 1, 9, 0, 0, 5e6, time.UTC)
+		for _, why := range []string{PluginSilentStop, PluginLostStop} {
+			d, wb, root, leaf := driveFixture(t)
+			busy := func() bool {
+				t.Helper()
+				b, err := d.WatchmanTargetBusy(root)
+				require.NoError(t, err)
+				return b
+			}
+			exec := func(q string, args ...any) {
+				t.Helper()
+				_, err := d.Exec(q, args...)
+				require.NoError(t, err)
+			}
+			s := driveSession(t, d, wb, leaf)
+			exec(`UPDATE terminal_sessions SET kind = 'newagent' WHERE id = ?`, s)
+			require.NoError(t, d.StartHookPluginRun(s, "uuid", stop.Add(-time.Minute)))
+			require.False(t, busy())
+			require.NoError(t, d.RecordPluginStop(s, AgentStateStamp(stop.Add(-time.Minute)), why, stop))
+			assert.True(t, busy(), why)
+			require.NoError(t, d.RecordHookPluginHeartbeat(s, wb, "uuid", stop.Add(time.Second), ""))
+			assert.True(t, busy(), "a late report of the stopped run")
+
+			require.NoError(t, d.StartHookPluginRun(s, "uuid", stop.Add(time.Minute)))
+			assert.True(t, busy(), "restarted, not reported yet")
+			require.NoError(t, d.RecordHookPluginHeartbeat(s, wb, "uuid", stop.Add(62*time.Second), ""))
+			assert.False(t, busy(), "the restart reported")
+
+			exec(`UPDATE terminal_sessions SET hook_plugin_at = NULL WHERE id = ?`, s)
+			require.True(t, busy())
+			other := driveSession(t, d, wb, leaf)
+			assert.True(t, busy(), "another agent's session, no sign of it yet")
+			exec(`UPDATE terminal_sessions SET agent_state_at = ? WHERE id = ?`, AgentStateStamp(stop.Add(time.Minute)), other)
+			assert.False(t, busy(), "another agent works")
+
+			exec(`DELETE FROM terminal_sessions WHERE id = ?`, other)
+			require.True(t, busy())
+			exec(`UPDATE watchman_items SET owner_done_at = ? WHERE kind = 'guard'`, wmTime(stop))
+			assert.False(t, busy(), "Mark done")
+		}
 	})
 	t.Run("another target's merge", func(t *testing.T) {
 		d, wb, root, _ := driveFixture(t)
