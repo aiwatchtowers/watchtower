@@ -173,6 +173,7 @@ jobs:
               - 'internal/aoh/{lease,peer}/testdata/**'
               - 'streamdeck/testdata/**'
               - 'streamdeck/com.watchtower.deck.sdPlugin/bin/post.jxa'
+              - 'streamdeck/com.watchtower.deck.sdPlugin/bin/watch.jxa'
               - 'internal/db/schema.sql'
               - 'internal/chat/{artifacts_examples,questions_contract}.md'
               # the block card's buttons and limit words (WatchmanBlock tests)
