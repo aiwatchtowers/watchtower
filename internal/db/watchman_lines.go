@@ -31,6 +31,7 @@ type WatchmanLine struct {
 	// WatchmanLineIfUnseen.
 	MarkedAt *time.Time
 	mark     string // the delivery it was read with
+	taken    string // the time of the mark TakeTargetLines gave it
 	// Over: it says nothing any more. Its target was closed after it was
 	// stored, or it asks what holds a target that nothing holds now, or it only
 	// says to go on (goOnLines) with a target that is held again since.
@@ -427,8 +428,46 @@ func (db *DB) EndWatchmanLine(id, session int64, delivery string, now time.Time)
 	return nil
 }
 
+// EndHeldWatchmanLines settles the lines that a launch took (TakeTargetLines)
+// for prompt, the first message stored on the row of session: ended while the
+// row holds it, or, when a run may have sent it (ran), holds none by now. Else
+// nothing says who has them (another launch's prompt, a deleted row, or no
+// prompt and no run), so they wait again: said twice, never lost. A line that
+// is not in this launch's mark any more is left alone, and one whose mark stays
+// on an error is offered again (WatchmanOpeningLostAfter).
+func (db *DB) EndHeldWatchmanLines(session int64, prompt string, ran bool, now time.Time, lines ...WatchmanLine) error {
+	if len(lines) == 0 {
+		return nil
+	}
+	err := db.WithTx(func(tx *sql.Tx) error {
+		var holds bool
+		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM terminal_sessions
+			WHERE id = ? AND (held_prompt = ? OR held_prompt IS NULL AND ?) AND `+NotDeletingSQL+`)`,
+			session, prompt, ran).Scan(&holds); err != nil {
+			return err
+		}
+		for _, l := range lines {
+			at, delivery, by := any(nil), l.mark, int64(0)
+			if holds {
+				at, delivery, by = wmTime(now), WatchmanLineOpened, session
+			} else if l.MarkedAt != nil {
+				at = wmTime(*l.MarkedAt)
+			}
+			if _, err := tx.Exec(`UPDATE watchman_lines SET delivered_at = ?, delivery = ?, session_id = COALESCE(NULLIF(?, 0), session_id)
+				WHERE id = ? AND delivery = '`+WatchmanLineOpening+`' AND delivered_at = ?`, at, delivery, by, l.ID, l.taken); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("ending the owner's lines of terminal session %d: %w", session, err)
+	}
+	return nil
+}
+
 // GiveBackWatchmanLines puts marked lines back as they were read: they reached
-// nobody.
+// nobody. A line that a newer launch has taken since stays that launch's.
 func (db *DB) GiveBackWatchmanLines(lines ...WatchmanLine) error {
 	var errs []error
 	for _, l := range lines {
@@ -436,7 +475,8 @@ func (db *DB) GiveBackWatchmanLines(lines ...WatchmanLine) error {
 		if l.MarkedAt != nil {
 			at = wmTime(*l.MarkedAt)
 		}
-		if _, err := db.Exec(`UPDATE watchman_lines SET delivered_at = ?, delivery = ? WHERE id = ?`, at, l.mark, l.ID); err != nil {
+		if _, err := db.Exec(`UPDATE watchman_lines SET delivered_at = ?, delivery = ? WHERE id = ?
+			AND NOT (? <> '' AND delivery = '`+WatchmanLineOpening+`' AND COALESCE(delivered_at, '') <> ?)`, at, l.mark, l.ID, l.taken, l.taken); err != nil {
 			errs = append(errs, fmt.Errorf("putting the line %d back: %w", l.ID, err))
 		}
 	}
@@ -472,6 +512,7 @@ func (db *DB) TakeTargetLines(ctx context.Context, targetID int64, runs func(ses
 		if _, err := tx.ExecContext(ctx, `UPDATE watchman_lines SET delivered_at = ?, delivery = ? WHERE id = ?`, wmTime(now), WatchmanLineOpening, l.ID); err != nil {
 			return nil, fmt.Errorf("taking the lines of target %d: %w", targetID, err)
 		}
+		l.taken = wmTime(now)
 		taken = append(taken, l)
 	}
 	if err := tx.Commit(); err != nil {

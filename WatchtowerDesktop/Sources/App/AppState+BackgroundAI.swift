@@ -85,6 +85,8 @@ extension AppState {
             fileVault.start()
             Self.agentRegistryLoader.start(center: .default, activation: NSApplication.didBecomeActiveNotification)
         }
+        // The setting at launch counts as read: the file may be bad at the first chat.
+        reloadLocalOnly()
     }
 }
 

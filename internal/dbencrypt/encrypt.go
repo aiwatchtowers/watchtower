@@ -30,6 +30,10 @@ type Options struct {
 	Version string
 	// Force runs even after the failure cap gave up under Version.
 	Force bool
+	// KeepLostKey is for a run nobody asked for (a Linux daemon's start): it
+	// neither replaces a key that does not load nor goes back from a swap
+	// whose key is gone. The key error comes back and every file stays.
+	KeepLostKey bool
 	// Phase, when set, is told "encrypt" before the first export.
 	Phase func(string)
 }
@@ -44,7 +48,7 @@ type Result struct {
 	// KeyID is the key dbkey.json names, set when Files is not empty.
 	KeyID string `json:"key_id,omitempty"`
 	// Skipped: not_due, restored, busy, in_use, disk, interrupted,
-	// unsupported_fs, no_keychain or gave_up.
+	// unsupported_fs or gave_up (no_keychain is in older answers only).
 	Skipped string `json:"skipped,omitempty"`
 	Reason  string `json:"reason,omitempty"`
 	// Error is the failure's sentence, for a failure that is not a skip.
@@ -68,8 +72,10 @@ var (
 	ErrDisk          = errors.New("not enough free disk space to encrypt the database")
 	ErrInterrupted   = errors.New("the database encryption was interrupted")
 	ErrUnsupportedFS = errors.New("the disk the database is on can't swap files safely")
-	ErrNoKeychain    = errors.New("no Keychain to create the database key on")
-	ErrGaveUp        = errors.New("the database encryption failed too often under this version")
+	// ErrNoKeychain: no run returns it any more, a build with no Keychain
+	// makes a key file. Its name stays in the answer format the app parses.
+	ErrNoKeychain = errors.New("no Keychain to create the database key on")
+	ErrGaveUp     = errors.New("the database encryption failed too often under this version")
 	// ErrRestoreUnfinished: a restore of the unencrypted copy is under way
 	// (a "restoring" marker); the run never encrypts, retires or rolls back
 	// then. Finishing it is the restore's resume (resumeRestore).
@@ -170,7 +176,7 @@ var probeNames = [2]string{"dbencrypt.probe-a", "dbencrypt.probe-b"}
 // (§6.3), then exports each plaintext file to an encrypted copy, verifies
 // it, swaps it in and retires the plaintext. Skips come back as their
 // sentinel (ErrBusy, ErrInUse, ErrDisk, ErrInterrupted, ErrUnsupportedFS,
-// ErrNoKeychain, ErrGaveUp) with Result.Skipped set; a dbkey error is
+// ErrGaveUp) with Result.Skipped set; a dbkey error is
 // returned as it is; any other failure fills Result.Error, and the ones
 // spec O12 (a) counts fill Failures and GaveUp.
 func Run(ctx context.Context, dir string, opts Options) (res Result, err error) {
@@ -274,10 +280,16 @@ func (r *run) run() error {
 		return nil
 	}
 
+	if err := refuseTwoPlaintext(states); err != nil {
+		return err
+	}
 	if err := r.repair(states); err != nil {
 		return err
 	}
 	if states, err = Inspect(r.dir); err != nil {
+		return err
+	}
+	if err := refuseTwoPlaintext(states); err != nil {
 		return err
 	}
 	var todo []string
@@ -296,7 +308,8 @@ func (r *run) run() error {
 }
 
 // repair handles what a crashed run left, per file in Files' order (spec
-// §6.3): a temp beside a plaintext file is deleted; a swapped file is
+// §6.3): a temp that is not plaintext beside a plaintext file is deleted (run
+// has refused a plaintext one); a swapped file is
 // retired, or rolled back on positive proof; a non-plaintext temp beside an
 // encrypted file is deleted once the key opens the file; a pending sidecar
 // beside an encrypted watchtower.db is committed.
@@ -310,6 +323,8 @@ func (r *run) repair(states []FileState) error {
 			err = r.finishSwapped(s.Name)
 		case ActionCleanTemp:
 			err = r.cleanTemp(s.Name)
+		case ActionRefuse:
+			err = &TwoPlaintextError{Name: s.Name}
 		case ActionNone, ActionEncrypt, ActionFinishRestore:
 		}
 		if err != nil {
@@ -507,56 +522,65 @@ func fileSize(path string) (int64, error) {
 }
 
 // key is spec §6.2 step 0, for a workspace with no swapped file: dbkey.json's
-// key; else the pending key a crashed run minted, resumed; else a new key,
-// minted only when the Keychain can hold one (R8). A minted or resumed key
-// is kept uncommitted in r.pending until the first swap.
+// key; else the pending key a crashed run minted, resumed; else a new key. A
+// lost key is replaced while no database is encrypted, by the rule a new
+// sign-in follows (Store.ForEncryption); with KeepLostKey its error comes back
+// instead. A minted or resumed key is kept uncommitted in r.pending until the
+// first swap.
 func (r *run) key() ([]byte, error) {
+	load := r.opts.Store.ForEncryption
+	if r.opts.KeepLostKey {
+		if err := r.refuseLostSignIns(); err != nil {
+			return nil, err
+		}
+		load = r.opts.Store.ForEncryptionKeepingKey
+	}
+	key, pending, err := load(r.dir)
+	if err != nil {
+		return nil, err
+	}
+	if pending != nil {
+		r.pending = pending
+		return pending.Key(), nil
+	}
+	return key, nil
+}
+
+// refuseLostSignIns is ErrKeyMissing when dir has no key file and
+// watchtower.db holds a sign-in: it was sealed under a key that is gone, and
+// may come back, so a new key must not take its place. A sign-in saved after
+// this read makes a dbkey.json, which the key load then finds. The handle is
+// closed before any source is taken.
+func (r *run) refuseLostSignIns() error {
 	sidecar, pending, err := keyFiles(r.dir)
+	if err != nil || sidecar || pending {
+		return err
+	}
+	path := r.path(Files[0])
+	state, err := dbfile.Classify(path)
+	if err != nil || state != dbfile.Plaintext {
+		return err
+	}
+	d, err := db.OpenExistingRW(path, inUseBusy)
 	if err != nil {
-		return nil, err
+		return inUse(err)
 	}
-	if sidecar {
-		return r.opts.Store.Existing(r.dir)
+	defer d.Close()
+	// A database older than the table has no sign-in.
+	if ok, err := d.HasColumns("account_secrets", "kind"); err != nil || !ok {
+		return inUse(err)
 	}
-	if pending {
-		p, err := r.opts.Store.Resume(r.dir)
-		switch {
-		case err == nil:
-			r.pending = p
-			return p.Key(), nil
-		case errors.Is(err, fs.ErrExist):
-			// Another process committed it meanwhile.
-			return r.opts.Store.Existing(r.dir)
-		case !errors.Is(err, fs.ErrNotExist):
-			return nil, err
+	var signedIn bool
+	if err := d.QueryRowContext(r.ctx, `SELECT EXISTS (SELECT 1 FROM account_secrets)`).Scan(&signedIn); err != nil {
+		if r.ctx.Err() != nil {
+			return ErrInterrupted
 		}
-		// Resume cleared a pending key that is gone: mint afresh.
+		return inUse(fmt.Errorf("dbencrypt: reading the sign-ins: %w", err))
 	}
-	// A new key never opens a file already encrypted: with one present and
-	// no key file naming its key, that key is lost, not to be replaced.
-	for _, name := range Files {
-		state, err := dbfile.Classify(r.path(name))
-		if err != nil {
-			return nil, err
-		}
-		if state == dbfile.Encrypted {
-			return nil, fmt.Errorf("%w: %s is encrypted and no key file names its key", dbkey.ErrKeyMissing, name)
-		}
+	if signedIn {
+		return fmt.Errorf("%w: %s holds sign-ins and there is no key file", dbkey.ErrKeyMissing, Files[0])
 	}
-	switch kind, err := r.opts.Store.Capability(); {
-	case errors.Is(err, dbkey.ErrUnsupported):
-		return nil, fmt.Errorf("%w: %w", ErrNoKeychain, err)
-	case err != nil:
-		return nil, err
-	case kind != dbkey.KindMac:
-		return nil, fmt.Errorf("%w: this build has no Keychain entitlement", ErrNoKeychain)
-	}
-	p, err := r.opts.Store.Mint(r.dir)
-	if err != nil {
-		return nil, err
-	}
-	r.pending = p
-	return p.Key(), nil
+	return nil
 }
 
 // source is the plaintext database's connection while its file is
@@ -818,7 +842,9 @@ func (r *run) checkCopy(name string, src *sql.Conn, key []byte) (err error) {
 func (r *run) swapFailed(name string, src *source, srcInfo os.FileInfo, err error, first bool) error {
 	if errors.Is(err, fsutil.ErrSwapUnsupported) {
 		aerr := r.abort(name, src, fmt.Errorf("%w: %w", ErrUnsupportedFS, err))
-		if first && r.pending != nil {
+		// Dropping the pending key leaves dbkey.dev alone, which a run with
+		// KeepLostKey never replaces: it keeps the key for the next start.
+		if first && r.pending != nil && !r.opts.KeepLostKey {
 			r.dropPending(r.pending.Sidecar().KeyID)
 			r.pending = nil
 		}
@@ -840,10 +866,18 @@ func (r *run) swapFailed(name string, src *source, srcInfo os.FileInfo, err erro
 // abort undoes a file's steps before its swap (spec §6.1, R11): the copy and
 // its -wal/-shm are removed, the source goes back to journal_mode=WAL when it
 // was switched (a failure there is logged; cause is returned), the source is
-// closed, and a counted cause is counted.
+// closed, and a counted cause is counted. A plaintext temp is not the run's
+// copy (it appeared after run looked): it stays, and the error is
+// ErrTwoPlaintext, not counted.
 func (r *run) abort(name string, src *source, cause error) error {
-	tmp := r.path(name) + SuffixEncrypting
-	removeWithCompanions(tmp)
+	switch err := r.keepPlaintextTemp(name); {
+	case err == nil:
+		removeWithCompanions(r.path(name) + SuffixEncrypting)
+	case errors.Is(err, ErrTwoPlaintext):
+		cause = err
+	default:
+		slog.Warn("dbencrypt: the copy stays, it cannot be read", "file", name+SuffixEncrypting, "err", err)
+	}
 	if src != nil {
 		if src.deleteMode && src.conn != nil {
 			if err := backToWAL(src.conn); err != nil {
@@ -904,8 +938,11 @@ func (r *run) dropPending(keyID string) {
 }
 
 // removeTemp removes name's temp and its companions: a copy a crash left
-// before the swap (spec §6.3 row 1).
+// before the swap (spec §6.3 row 1). It refuses a plaintext temp.
 func (r *run) removeTemp(name string) error {
+	if err := r.keepPlaintextTemp(name); err != nil {
+		return err
+	}
 	tmp := r.path(name) + SuffixEncrypting
 	for _, p := range withCompanions(tmp) {
 		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -914,6 +951,20 @@ func (r *run) removeTemp(name string) error {
 	}
 	r.did = true
 	return fsutil.SyncDir(r.dir)
+}
+
+// keepPlaintextTemp is a *TwoPlaintextError when name's temp is plaintext now,
+// read right before a removal. A temp that cannot be read is an error too: its
+// removal waits for a run that can tell what it is.
+func (r *run) keepPlaintextTemp(name string) error {
+	state, err := dbfile.ClassifyTransient(r.path(name) + SuffixEncrypting)
+	if err != nil {
+		return fmt.Errorf("dbencrypt: %w", err)
+	}
+	if state == dbfile.Plaintext {
+		return &TwoPlaintextError{Name: name}
+	}
+	return nil
 }
 
 // withCompanions is path with its -wal, -shm and -journal.

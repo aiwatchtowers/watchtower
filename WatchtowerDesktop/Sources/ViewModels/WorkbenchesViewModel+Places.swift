@@ -189,10 +189,10 @@ extension WorkbenchesViewModel {
     /// terminal or Workchat first, else the first of its panes, so a split
     /// of one session's terminal and its report draws them once. nil when
     /// no pane on screen is that session's (no session, an expanded other
-    /// pane, a lone Changes pane): the title row carries them then.
+    /// pane, one a drawer covers, a lone Changes pane): the title row carries them then.
     func crumbsPane(projectID: Int64) -> WorkspacePane? {
         guard let owner = pageSessionID(projectID: projectID) else { return nil }
-        let panes = layout(projectID: projectID).visiblePanes.filter { WorkspaceLayout.sessionID(ofAny: $0) == owner }
+        let panes = uncoveredPanes(projectID: projectID).filter { WorkspaceLayout.sessionID(ofAny: $0) == owner }
         return panes.first { WorkspaceLayout.sessionID(of: $0) != nil } ?? panes.first
     }
 

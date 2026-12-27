@@ -165,7 +165,7 @@ func TestLocalOnlyProof_NoOtherCommandPrintsRawText(t *testing.T) {
 	seedCommands(t, e)
 	seedProcessed(t, e)
 	t.Setenv(agentEnvMarkers[0], "1")
-	for _, c := range quietCommands {
+	for _, c := range textlessCommands {
 		args := strings.Fields(c.path + " " + c.args)
 		if c.row != "" {
 			args = append(args, e.id(c.row))
@@ -177,15 +177,15 @@ func TestLocalOnlyProof_NoOtherCommandPrintsRawText(t *testing.T) {
 	assert.Empty(t, marksIn(joinStarts(e.cloud.starts(t))))
 }
 
-// quietCommand is a command that prints what the AI made or no text at all.
-type quietCommand struct {
+// textlessCommand is a command that prints what the AI made or no text at all.
+type textlessCommand struct {
 	path  string // its key in localOnlyDecisions, when it is there
 	args  string
 	row   string // the seeded row whose id is the last argument
 	holds string // what its output holds, from the row it reads
 }
 
-var quietCommands = []quietCommand{
+var textlessCommands = []textlessCommand{
 	{path: "briefing", holds: processed},
 	{path: "briefing list", holds: "1 attention item"},
 	{path: "calendar", holds: processed},
@@ -253,13 +253,13 @@ func TestLocalOnlyProof_EveryQuietCommandIsRun(t *testing.T) {
 		if d.how != rawProcessed {
 			continue
 		}
-		run := slices.ContainsFunc(quietCommands, func(c quietCommand) bool { return c.path == path }) ||
+		run := slices.ContainsFunc(textlessCommands, func(c textlessCommand) bool { return c.path == path }) ||
 			slices.ContainsFunc(processedCommands, func(c string) bool { return c == path || strings.HasPrefix(c, path+" ") })
 		elsewhere, named := quietElsewhere[path]
 		if named {
 			assert.True(t, isProofPath(elsewhere), "%s: no path is called %q", path, elsewhere)
 		}
-		assert.True(t, run || named || quietNotRun[path] != "", "`watchtower %s` says it prints no raw text: add a row to quietCommands", path)
+		assert.True(t, run || named || quietNotRun[path] != "", "`watchtower %s` says it prints no raw text: add a row to textlessCommands", path)
 		assert.False(t, run && quietNotRun[path] != "", "`watchtower %s` is run: the reason is out of date", path)
 	}
 	for _, listed := range []map[string]string{quietElsewhere, quietNotRun} {

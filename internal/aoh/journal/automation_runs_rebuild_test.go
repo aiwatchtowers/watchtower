@@ -17,16 +17,19 @@ import (
 
 // downHarnessRebuilds takes the file from the current version to 261 with the
 // Down of migrations 00262-00265 and of 00268 (permission_requests' terminal_*
-// columns) above them.
+// columns) and 00271 (terminal_sessions' hook_plugin_at and held_prompt) above
+// them.
 func downHarnessRebuilds(t *testing.T, d *sql.DB) {
 	t.Helper()
 	dir := filepath.Join("..", "..", "db", "migrations")
 	files, err := filepath.Glob(filepath.Join(dir, "0026[2-5]_*.sql"))
 	require.NoError(t, err)
-	above, err := filepath.Glob(filepath.Join(dir, "00268_*.sql"))
-	require.NoError(t, err)
-	files = append(files, above...)
-	require.Len(t, files, 5)
+	for _, name := range []string{"00268_*.sql", "00271_*.sql"} {
+		above, err := filepath.Glob(filepath.Join(dir, name))
+		require.NoError(t, err)
+		files = append(files, above...)
+	}
+	require.Len(t, files, 6)
 	only := fstest.MapFS{}
 	for _, f := range files {
 		b, err := os.ReadFile(f)
@@ -54,12 +57,20 @@ func TestAOHTriggersSurviveAutomationRunsRebuild(t *testing.T) {
 			// notifications migrations above them (00252, 00253),
 			// owner_asks.line_unknown (00254) and Watchman's guard passes
 			// and blocks (00259): goose refuses to apply versions below
-			// the file's current one. ai_local_state (00269) and the marks
-			// of merged ideas (00270) and ai_local_outage with
-			// ai_local_sent (00271) go first, then the harness rebuilds
-			// (00262-00265) by their own Down, so the reopen runs them over
-			// the installed triggers too.
-			for _, stmt := range []string{`DROP TABLE ai_local_state`, `DROP TABLE ai_local_outage`, `DROP TABLE ai_local_sent`, `DELETE FROM goose_db_version WHERE version_id > 268`} {
+			// the file's current one. ai_local_state (00272), the marks of
+			// merged ideas (00273), ai_local_outage with ai_local_sent
+			// (00274), the sign-ins (00270) and the
+			// transcripts' prefix index (00269) go first, by hand; then the
+			// harness rebuilds (00262-00265), 00268 and 00271 go
+			// back by their own Down, so the reopen runs them over the
+			// installed triggers too.
+			for _, stmt := range []string{
+				`DROP TABLE ai_local_state`, `DROP TABLE ai_local_outage`, `DROP TABLE ai_local_sent`,
+				`DROP TABLE account_secrets`,
+				`DROP TRIGGER meeting_transcripts_prefix_ai`, `DROP TRIGGER meeting_transcripts_prefix_ad`,
+				`DROP TRIGGER meeting_transcripts_prefix_au`, `DROP TABLE transcripts_prefix_fts`,
+				`DELETE FROM goose_db_version WHERE version_id IN (269, 270, 272, 273, 274)`,
+			} {
 				_, err = d.Exec(stmt)
 				require.NoError(t, err, stmt)
 			}

@@ -151,11 +151,11 @@ func slackConnectReason(err error) string {
 // visible account holds the team. A re-bound hidden row comes back ok and
 // enabled; its data was kept (SLACK-01) and stays. Under the account's
 // token lock the purge is checked once more (a purge that started meanwhile
-// wins, PURGE-02), then the token file is saved first (atomic: a failure
-// leaves the old file and the old token keeps syncing), then the row's
+// wins, PURGE-02), then the token is saved first (atomic: a failure
+// leaves the old one, which keeps syncing), then the row's
 // connection, app, refresh expiry and auth state; a crash between the two
-// is repaired by the next token read, which takes the file's client and app
-// id (the file is the truth). The old token is dropped, not revoked (A21).
+// is repaired by the next token read, which takes the token's client and app
+// id (the saved token is the truth). The old token is dropped, not revoked (A21).
 // The account id, its data and its sync position are never touched, and
 // nothing is soft-removed (SLACK-01). reboundFrom is the client id the row
 // had when this connect moved it to another app, else "". Warnings go to
@@ -337,7 +337,7 @@ func connectSince(preflight string, opened time.Time) string {
 }
 
 // writeSlackGrant checks the grant's identity against existing account id
-// and, when it may be stored, writes the token file and then the row under
+// and, when it may be stored, writes the saved token and then the row under
 // the account's token lock; a slug other than "" then ties the row to that
 // company. since is the caller's first purge check of the row: the check
 // under the lock and the ok hold every purge since then against this login.
@@ -408,7 +408,7 @@ func writeSlackGrant(ctx context.Context, cfg *config.Config, database *db.DB, i
 	return reboundFrom, nil
 }
 
-// slackGrantToken is the token file a grant writes. Its expiries follow
+// slackGrantToken is the saved token a grant writes. Its expiries follow
 // slackauth.IssuedExpiries, as a refresh's do: a rotating token's unstated
 // lifetimes are 12 h (access) and 30 days (refresh).
 func slackGrantToken(g slackconnect.Grant, identity slackIdentity, now time.Time) *watchtowerslack.Token {
@@ -426,7 +426,7 @@ func slackGrantToken(g slackconnect.Grant, identity slackIdentity, now time.Time
 	return tok
 }
 
-// writeSlackGrantRow is the row half of a connect, after the token file:
+// writeSlackGrantRow is the row half of a connect, after the saved token:
 // the connection, the app (an unknown App ID keeps the row's for the same
 // client), the refresh expiry and auth state ok.
 func writeSlackGrantRow(database *db.DB, id int64, identity slackIdentity, user string, tok *watchtowerslack.Token, checkedAt string) error {

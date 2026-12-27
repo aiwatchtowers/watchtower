@@ -57,8 +57,9 @@ public struct FallbackPartView: View {
                 if !fallback.text.isEmpty {
                     Text(fallback.text)
                         .font(.callout)
-                        .textSelection(.enabled)
+                        .chatSelectableText()
                         .fixedSize(horizontal: false, vertical: true)
+                        .chatVoiceOverActions()
                 }
                 let buttons = Self.buttons(fallback)
                 if !buttons.isEmpty {

@@ -84,6 +84,28 @@ final class DatabaseEncryptionStepTests: XCTestCase {
         }
     }
 
+    /// Two unencrypted databases side by side (spec 2026-12-25 D13): the check
+    /// fails with Go's sentence. The step ends quietly, so the launch goes on
+    /// to open the database: no daemon stop, no run, no fresh start offered.
+    func testTwoUnencryptedDatabasesEndTheStepQuietly() async throws {
+        let line = try JSONDecoder().decode(EncryptionRunOutput.self, from: Data(goldenText("check_two_plaintext.json").utf8))
+        let sentence = try XCTUnwrap(line.error)
+        for _ in 0..<2 {
+            calls.clear()
+            logs.clear()
+            let step = makeStep(check: .failure(ProcessEncryptionCLI.Failure.exited(1, detail: sentence)))
+            await step.run { "/db" }
+            XCTAssertEqual(calls.items, ["check"])
+            XCTAssertFalse(step.stoppedDaemon)
+            XCTAssertEqual(step.phase, .finished)
+            XCTAssertNil(step.notice)
+            XCTAssertNil(step.lastCheck)
+            XCTAssertEqual(logs.items.count, 1, "\(logs.items)")
+            XCTAssertTrue(logs.items.first?.hasSuffix(sentence) == true, "\(logs.items)")
+            XCTAssertTrue(sentence.contains("watchtower.db and watchtower.db.encrypting"), sentence)
+        }
+    }
+
     func testResolveDBPathFailureCallsNoCLI() async {
         let step = makeStep(check: .success(.fixture()))
         await step.run { throw URLError(.fileDoesNotExist) }
@@ -215,7 +237,7 @@ final class DatabaseEncryptionStepTests: XCTestCase {
     }
 
     func testExit1FailureShowsFailedNotice() async throws {
-        for name in ["failed.json", "key_missing.json", "locked.json", "orphan_temp.json", "unfinished_restore.json"] {
+        for name in ["failed.json", "key_missing.json", "locked.json", "orphan_temp.json", "two_plaintext.json", "unfinished_restore.json"] {
             logs.clear()
             let output = try await runExit(1, golden: name)
             XCTAssertEqual(output.notice, DatabaseEncryptionCopy.failedNotice, name)

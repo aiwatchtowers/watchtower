@@ -831,6 +831,15 @@ error TEXT NOT NULL DEFAULT '',
 failures INTEGER NOT NULL DEFAULT 0
 )
 
+table	account_secrets
+CREATE TABLE account_secrets (
+kind TEXT NOT NULL,
+account_id INTEGER NOT NULL,
+sealed BLOB NOT NULL,
+updated_at TEXT NOT NULL, -- UTC, milliseconds
+PRIMARY KEY (kind, account_id)
+)
+
 table	agent_actions
 CREATE TABLE agent_actions (
 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -4037,7 +4046,7 @@ delete_requested_at TEXT,
 workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL,
 parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
 launch_gen INTEGER NOT NULL DEFAULT 0,
-claude_session_id TEXT GENERATED ALWAYS AS (agent_session_id) VIRTUAL,
+claude_session_id TEXT GENERATED ALWAYS AS (agent_session_id) VIRTUAL, hook_plugin_at TEXT, held_prompt TEXT,
 CHECK (title != '' AND folder_path != '')
 )
 
@@ -4171,6 +4180,24 @@ CREATE TABLE 'transcripts_fts_docsize'(id INTEGER PRIMARY KEY, sz BLOB)
 
 table	transcripts_fts_idx
 CREATE TABLE 'transcripts_fts_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
+
+table	transcripts_prefix_fts
+CREATE VIRTUAL TABLE transcripts_prefix_fts USING fts5(
+text, content='', contentless_delete=1, detail=none,
+tokenize="unicode61 remove_diacritics 2 categories 'L* N* Co M*'"
+)
+
+table	transcripts_prefix_fts_config
+CREATE TABLE 'transcripts_prefix_fts_config'(k PRIMARY KEY, v) WITHOUT ROWID
+
+table	transcripts_prefix_fts_data
+CREATE TABLE 'transcripts_prefix_fts_data'(id INTEGER PRIMARY KEY, block BLOB)
+
+table	transcripts_prefix_fts_docsize
+CREATE TABLE 'transcripts_prefix_fts_docsize'(id INTEGER PRIMARY KEY, sz BLOB, origin INTEGER)
+
+table	transcripts_prefix_fts_idx
+CREATE TABLE 'transcripts_prefix_fts_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
 
 table	user_analyses
 CREATE TABLE user_analyses (
@@ -4922,6 +4949,31 @@ SELECT NEW.id, NEW.transcript_text, NEW.id, NEW.title
 WHERE NEW.transcript_text != '';
 END
 
+trigger	meeting_transcripts_prefix_ad
+CREATE TRIGGER meeting_transcripts_prefix_ad AFTER DELETE ON meeting_transcripts
+BEGIN
+DELETE FROM transcripts_prefix_fts WHERE rowid = OLD.id;
+END
+
+trigger	meeting_transcripts_prefix_ai
+CREATE TRIGGER meeting_transcripts_prefix_ai AFTER INSERT ON meeting_transcripts
+WHEN NEW.transcript_text != ''
+BEGIN
+DELETE FROM transcripts_prefix_fts WHERE rowid = NEW.id;
+INSERT INTO transcripts_prefix_fts(rowid, text)
+VALUES (NEW.id, replace(replace(NEW.transcript_text, 'ё', 'е'), 'Ё', 'Е'));
+END
+
+trigger	meeting_transcripts_prefix_au
+CREATE TRIGGER meeting_transcripts_prefix_au AFTER UPDATE OF transcript_text ON meeting_transcripts
+WHEN OLD.transcript_text != NEW.transcript_text
+BEGIN
+DELETE FROM transcripts_prefix_fts WHERE rowid = OLD.id;
+INSERT INTO transcripts_prefix_fts(rowid, text)
+SELECT NEW.id, replace(replace(NEW.transcript_text, 'ё', 'е'), 'Ё', 'Е')
+WHERE NEW.transcript_text != '';
+END
+
 trigger	meeting_transcripts_private_delete_recaps
 CREATE TRIGGER meeting_transcripts_private_delete_recaps BEFORE DELETE ON meeting_transcripts
 WHEN OLD.private = 1
@@ -5441,6 +5493,12 @@ GROUP BY up.ancestor
 9	rows_deleted	INTEGER	notnull=1	dflt=0	pk=0
 10	error	TEXT	notnull=1	dflt=''	pk=0
 11	failures	INTEGER	notnull=1	dflt=0	pk=0
+
+## account_secrets
+0	kind	TEXT	notnull=1	dflt=NULL	pk=1
+1	account_id	INTEGER	notnull=1	dflt=NULL	pk=2
+2	sealed	BLOB	notnull=1	dflt=NULL	pk=0
+3	updated_at	TEXT	notnull=1	dflt=NULL	pk=0
 
 ## agent_actions
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1
@@ -8249,6 +8307,8 @@ GROUP BY up.ancestor
 38	workbench_folder_id	INTEGER	notnull=0	dflt=NULL	pk=0
 39	parent_session_id	INTEGER	notnull=0	dflt=NULL	pk=0
 40	launch_gen	INTEGER	notnull=1	dflt=0	pk=0
+41	hook_plugin_at	TEXT	notnull=0	dflt=NULL	pk=0
+42	held_prompt	TEXT	notnull=0	dflt=NULL	pk=0
 
 ## tool_trust
 0	tool	TEXT	notnull=1	dflt=NULL	pk=1
@@ -8374,6 +8434,27 @@ GROUP BY up.ancestor
 1	sz	BLOB	notnull=0	dflt=NULL	pk=0
 
 ## transcripts_fts_idx
+0	segid		notnull=1	dflt=NULL	pk=1
+1	term		notnull=1	dflt=NULL	pk=2
+2	pgno		notnull=0	dflt=NULL	pk=0
+
+## transcripts_prefix_fts
+0	text		notnull=0	dflt=NULL	pk=0
+
+## transcripts_prefix_fts_config
+0	k		notnull=1	dflt=NULL	pk=1
+1	v		notnull=0	dflt=NULL	pk=0
+
+## transcripts_prefix_fts_data
+0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	block	BLOB	notnull=0	dflt=NULL	pk=0
+
+## transcripts_prefix_fts_docsize
+0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	sz	BLOB	notnull=0	dflt=NULL	pk=0
+2	origin	INTEGER	notnull=0	dflt=NULL	pk=0
+
+## transcripts_prefix_fts_idx
 0	segid		notnull=1	dflt=NULL	pk=1
 1	term		notnull=1	dflt=NULL	pk=2
 2	pgno		notnull=0	dflt=NULL	pk=0

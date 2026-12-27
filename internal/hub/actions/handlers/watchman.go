@@ -43,6 +43,8 @@ type WatchmanDeps struct {
 	// prepared (tests) runs when a change that needs a grant is prepared,
 	// right before its grant is read again and it is written.
 	prepared func()
+	// pluginWait (tests) is watchmanStartPluginWait; 0 = that.
+	pluginWait time.Duration
 }
 
 // takeBacks counts the Take backs accepted per session in this process. A

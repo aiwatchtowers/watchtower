@@ -89,6 +89,8 @@ final class StreamDeckPermissionTests: XCTestCase {
                 threadCenter: { nil },
                 commitText: {},
                 isComposing: { false },
+                quickRun: { nil },
+                reply: { _ in },
                 log: { self.log.append($0) })
         }
     }

@@ -109,6 +109,7 @@ func TestWATCHMAN01_OwnersYesAnswersThePrompt(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := newPromptChain(t)
+			setAutoMerge(t, p.d, "off") // the owner's merges
 			p.git("remote", "set-url", "origin", p.remote)
 			p.commit("one")
 			if name == "a pinned merge" {

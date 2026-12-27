@@ -95,7 +95,7 @@ func errConfluenceConsent(account db.JiraAccount) error {
 }
 
 // confluenceScopesOK reports whether account id's stored grant carries the
-// Confluence scopes. A missing token file is simply not granted; any other
+// Confluence scopes. No saved token is simply not granted; any other
 // read or parse failure is an error — a corrupt token must never read as
 // "consent missing" (a re-consent would not be the fix).
 func confluenceScopesOK(workspaceDir string, id int64) (bool, error) {
@@ -113,7 +113,7 @@ type confluenceAccess struct {
 }
 
 // readConfluenceAccess loads account id's token once and reports both scope
-// sets. A missing token file is no access at all; any other read or parse
+// sets. No saved token is no access at all; any other read or parse
 // failure is an error (the confluenceScopesOK rule).
 func readConfluenceAccess(workspaceDir string, id int64) (confluenceAccess, error) {
 	tok, err := jira.NewTokenStore(workspaceDir, id).Load()
@@ -171,7 +171,12 @@ func openConfluenceSession() (*confluenceSession, error) {
 		return nil, err
 	}
 	store := jira.NewTokenStore(cfg.WorkspaceDir(), account.ID)
-	if account.CloudID == "" || !store.Exists() {
+	has, err := store.Exists()
+	if err != nil {
+		database.Close()
+		return nil, err
+	}
+	if account.CloudID == "" || !has {
 		database.Close()
 		return nil, fmt.Errorf("jira account %d has no token or site — run: watchtower jira login --account %d --with-confluence", account.ID, account.ID)
 	}
@@ -600,7 +605,7 @@ func extSyncOptions(cfg *config.Config, logger *log.Logger, budget time.Duration
 		},
 		ScopesOK: func(id int64) (bool, error) { return confluenceScopesOK(wd, id) },
 		Hints: func(id int64) (string, string) {
-			// The engine knows the account id only; its token file tells an
+			// The engine knows the account id only; its saved token tells an
 			// API-token account (whose fix is a new token, not an OAuth login).
 			account := db.JiraAccount{ID: id}
 			if _, err := jira.NewTokenStore(wd, id).LoadAPIToken(); err == nil {

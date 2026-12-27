@@ -207,7 +207,7 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
 
         XCTAssertFalse(try toggle("Session", controls(vm, s.project)).isOn())
         try toggle("Session", controls(vm, s.project)).tap()
-        await untilObserved { layout().isShowingSessionView }
+        await untilObserved { !layout().shownSessionIDs.isEmpty }
         XCTAssertFalse(layout().isSplit, "a single pane is replaced")
         XCTAssertFalse(layout().isShowing(.board))
 
@@ -221,7 +221,7 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
         board.workchatSessions = [s.first.id, s.second.id]
         vm.setLayout(board, projectID: p)
         try toggle("Session", controls(vm, s.project)).tap()
-        await untilObserved { layout().isShowingSessionView }
+        await untilObserved { !layout().shownSessionIDs.isEmpty }
         XCTAssertEqual(layout().visiblePanes.count, 1)
         XCTAssertTrue(layout().visiblePanes[0].isWorkchat, "the remembered mode: \(layout().visiblePanes)")
     }
@@ -269,7 +269,7 @@ final class WorkbenchHeaderControlsTests: XCTestCase {
         XCTAssertFalse(try session.isOn())
 
         try session.tap()
-        await untilObserved { vm.layout(projectID: empty.id).isShowingSessionView }
+        await untilObserved { !vm.layout(projectID: empty.id).shownSessionIDs.isEmpty }
         let rows = try await pool.read { try TerminalSessionQueries.fetchForWorkbench($0, projectID: empty.id) }
         XCTAssertEqual(rows.count, 1, "Terminal's path with none: the most recent session, here a new one")
     }

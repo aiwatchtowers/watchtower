@@ -21,6 +21,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/linear"
+	"watchtower/internal/secretstore/secretstoretest"
 )
 
 func TestResolveLinearAccount(t *testing.T) {
@@ -127,7 +128,7 @@ func TestConnectLinearAccount_DuplicateRefused(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, accounts, 2)
 	assert.Equal(t, "removed", accounts[1].Status)
-	assert.False(t, linear.NewTokenStore(cfg.WorkspaceDir(), accounts[1].ID).Exists())
+	assert.False(t, secretstoretest.Has(t, linear.NewTokenStore(cfg.WorkspaceDir(), accounts[1].ID)))
 }
 
 func TestConnectLinearAccount_RevivesRemoved(t *testing.T) {
@@ -160,7 +161,7 @@ func TestConnectLinearAccount_RevivesRemoved(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, accounts, 2)
 	assert.Equal(t, "removed", accounts[1].Status)
-	assert.False(t, linear.NewTokenStore(cfg.WorkspaceDir(), accounts[1].ID).Exists())
+	assert.False(t, secretstoretest.Has(t, linear.NewTokenStore(cfg.WorkspaceDir(), accounts[1].ID)))
 }
 
 func TestConnectLinearAccount_FailureLeavesNothingHalfConnected(t *testing.T) {
@@ -172,7 +173,7 @@ func TestConnectLinearAccount_FailureLeavesNothingHalfConnected(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, accounts, 1)
 	assert.Equal(t, "removed", accounts[0].Status)
-	assert.False(t, linear.NewTokenStore(cfg.WorkspaceDir(), accounts[0].ID).Exists())
+	assert.False(t, secretstoretest.Has(t, linear.NewTokenStore(cfg.WorkspaceDir(), accounts[0].ID)))
 }
 
 func TestRelinkLinearAccount(t *testing.T) {
@@ -340,7 +341,7 @@ func TestRunLinearRemove_DeletesTokenKeepsData(t *testing.T) {
 	assert.Equal(t, []string{"a"}, revoked)
 	assert.Contains(t, errOut.String(), "Warning: revoking token", "a failed revoke is reported, not fatal")
 	assert.Contains(t, out.String(), "removed")
-	assert.False(t, store.Exists())
+	assert.False(t, secretstoretest.Has(t, store))
 	acct, err := database.GetLinearAccount(id)
 	require.NoError(t, err)
 	assert.Equal(t, "removed", acct.Status)
@@ -366,8 +367,8 @@ func TestRunLinearRemove_WaitsForTokenLock(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	cmd, _, _ := newLinearCmd(ctx)
-	require.ErrorContains(t, runLinearRemove(cmd, []string{strconv.FormatInt(id, 10)}), "deleting token")
-	assert.True(t, store.Exists())
+	require.ErrorContains(t, runLinearRemove(cmd, []string{strconv.FormatInt(id, 10)}), "its sign-in is in use")
+	assert.True(t, secretstoretest.Has(t, store))
 	acct, err := database.GetLinearAccount(id)
 	require.NoError(t, err)
 	assert.Equal(t, "ok", acct.Status)
@@ -505,7 +506,7 @@ func TestLinear03_AccountsJSONAuth(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, linear.NewTokenStore(dir, oauthID).Save(&linear.Token{AccessToken: "a", RefreshToken: "r"}))
 	require.NoError(t, linear.NewTokenStore(dir, keyID).Save(linear.APIKeyToken("k")))
-	require.NoError(t, os.WriteFile(linear.NewTokenStore(dir, corruptID).Path(), []byte("{not json"), 0o600))
+	require.NoError(t, linear.NewTokenStore(dir, corruptID).Item.Save([]byte("{not json")))
 
 	var buf bytes.Buffer
 	require.NoError(t, printLinearAccounts(&buf, database, dir, true))
@@ -534,7 +535,7 @@ func TestLinear03_RemoveAPIKeySkipsRevoke(t *testing.T) {
 
 	cmd, out, errOut := newLinearCmd(context.Background())
 	require.NoError(t, runLinearRemove(cmd, []string{strconv.FormatInt(id, 10)}))
-	assert.False(t, store.Exists())
+	assert.False(t, secretstoretest.Has(t, store))
 	assert.Contains(t, errOut.String(), "revoke it in Linear's settings")
 	assert.NotContains(t, out.String()+errOut.String(), "lin_api_x")
 }

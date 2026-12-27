@@ -13,6 +13,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/purge"
+	"watchtower/internal/secretstore/secretstoretest"
 	watchtowerslack "watchtower/internal/slack"
 )
 
@@ -179,7 +180,7 @@ func TestAddSlackAccount_RefusedWhilePurgeRuns(t *testing.T) {
 		&auth.OAuthResult{AccessToken: "xoxp-new"}, "111.222", "", &bytes.Buffer{})
 	require.ErrorIs(t, err, errLoginDuringPurge)
 	assert.Equal(t, 1, slackAccountCount(t, database))
-	assert.False(t, watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), hidden).Exists())
+	assert.False(t, secretstoretest.Has(t, watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), hidden)))
 	acct, err := database.GetSlackAccount(hidden)
 	require.NoError(t, err)
 	assert.Equal(t, "removed", acct.Status)

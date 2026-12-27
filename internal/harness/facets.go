@@ -82,6 +82,12 @@ const (
 	HookOutsideTouch       = "outside-touch"          // PostToolUse: repositories outside the bench
 )
 
+// LaunchRowAskTool is the tool name the launch-row ask guard
+// (HookAskGuardPreToolUse) denies: Codex's own ask-the-user tool (spec
+// 2026-10-12 §6.4, C9). A module whose tool has another name (OpenCode's
+// question) reads it as this one in Normalize.
+const LaunchRowAskTool = "request_user_input"
+
 // HookEvents is every generic hook, in a fixed order.
 func HookEvents() []string {
 	return []string{HookBrief, HookCheck, HookAskGuardStop, HookAskGuardPreToolUse, HookWatchmanGuard,
@@ -98,6 +104,15 @@ type SessionPreparer interface {
 	// at the same time in another process. An error refuses the launch; its
 	// text carries no content of the owner's files.
 	PrepareSession(ctx context.Context, s PrepareInput) (env []string, err error)
+}
+
+// GuardLossReporter is a HookPlugin module whose plugin says, in a file of the
+// session's own folder, that the pre-tool guard no longer answers: no hook can
+// say it. The file is there while that lasts. The session host reads it and
+// ignores one older than its launch.
+type GuardLossReporter interface {
+	// GuardLostFile is that file's path in rowDir (SessionDir).
+	GuardLostFile(rowDir string) string
 }
 
 // LaunchNoticeEnv is a PrepareSession entry for the person, not the agent: a

@@ -12,13 +12,8 @@ import (
 	"watchtower/internal/aoh/host"
 	"watchtower/internal/aoh/link"
 	"watchtower/internal/aoh/oauth"
-	"watchtower/internal/caldav"
-	"watchtower/internal/calendar"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
-	"watchtower/internal/imap"
-	"watchtower/internal/linear"
-	"watchtower/internal/oauthclient"
 )
 
 // aohRestartExitCode is the daemon's exit code when the config record
@@ -82,55 +77,29 @@ func aohSettings(cfg *config.Config, database *db.DB, configPath, hubDir string,
 }
 
 // aohRemoveAccount removes this host's account id of source the way the
-// owner's remove command for that source does, credentials first: its
-// token, client and credential files go before its row is marked removed
-// (Slack, Jira, Linear) or deleted (Google, mail, calendar), and a failed
-// credential delete stops the removal. So a crash part-way never leaves a
-// removed row with a usable credential beside it, and the next apply, which
-// still finds the account live, finishes it (every step is idempotent).
+// owner's remove command for that source does, sign-in first: its token,
+// client and credentials go before its row is marked removed (Slack, Jira,
+// Linear) or deleted (Google, mail, calendar), and a failed delete of one
+// stops the removal, as does a grant to revoke that cannot be read now (the
+// strict removals). So a crash part-way never leaves a removed row with a
+// usable credential beside it, and the next apply, which still finds the
+// account live, finishes it (every step is idempotent).
 func aohRemoveAccount(ctx context.Context, cfg *config.Config, database *db.DB, source string, id int64, w io.Writer) error {
 	ws := cfg.WorkspaceDir()
 	switch source {
 	case "slack":
-		return removeSlackAccount(ctx, cfg, database, id, w, w)
+		return removeSlackAccount(ctx, cfg, database, id, true, w, w)
 	case "jira":
-		return removeJiraAccount(cfg, database, id)
+		return removeJiraAccount(ctx, cfg, database, id)
 	case "google":
-		tokens := calendar.NewAccountTokenStore(ws, id)
-		if token, err := tokens.Load(); err == nil && token.RefreshToken != "" {
-			if err := calendar.Revoke(ctx, token.RefreshToken); err != nil {
-				fmt.Fprintf(w, "warning: could not revoke the grant at Google: %v\n", err)
-			}
-		}
-		if err := tokens.Delete(); err != nil {
-			return fmt.Errorf("deleting the account's Google token: %w", err)
-		}
-		if err := calendar.NewCredentialStore(ws, id).Delete(); err != nil {
-			return fmt.Errorf("deleting the account's Google credentials: %w", err)
-		}
 		_, err := removeGoogleAccount(ctx, cfg, database, id, w)
 		return err
 	case "linear":
-		if err := revokeAndDeleteLinearToken(ctx, linear.NewTokenStore(ws, id), w); err != nil {
-			return err
-		}
-		if err := oauthclient.NewStore(ws, linearClientVendor, id).Delete(); err != nil {
-			return fmt.Errorf("deleting the account's Linear client: %w", err)
-		}
-		return database.SetLinearAccountRemoved(id)
+		return removeLinearAccount(ctx, ws, database, id, true, w)
 	case "imap":
-		if err := imap.NewCredentialStore(ws, id).Delete(); err != nil {
-			return fmt.Errorf("deleting the account's mail credentials: %w", err)
-		}
-		if err := oauthclient.NewStore(ws, outlookClientVendor, id).Delete(); err != nil {
-			return fmt.Errorf("deleting the account's Microsoft client: %w", err)
-		}
-		return database.DeleteEmailAccount(id)
+		return removeEmailAccount(ctx, ws, database, id)
 	case "calendar":
-		if err := caldav.NewCredentialStore(ws, id).Delete(); err != nil {
-			return fmt.Errorf("deleting the account's calendar credentials: %w", err)
-		}
-		return database.DeleteCalendarAccount(id)
+		return removeCalendarAccount(ctx, ws, database, id)
 	}
 	return fmt.Errorf("no removal for %s accounts", source)
 }

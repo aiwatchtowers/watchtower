@@ -250,6 +250,9 @@ final class MeetingRecorderCenter {
     /// on it silently misses the new row.
     private(set) var savedTick = 0
 
+    /// A transcript landed. Also the seam of view tests, which run no pipeline.
+    func transcriptSaved() { savedTick += 1 }
+
     // MARK: - Legacy single-slot projection
 
     /// Single-slot view of the state above, kept so the recorder UI that still
@@ -1803,7 +1806,7 @@ final class MeetingRecorderCenter {
             jobs.removeAll { $0.id == jobID || ($0.phase.isFailed && $0.audioURL == job.audioURL) }
             recoverable.removeAll { $0.audioURL == job.audioURL }
             onSaved?(result) // before the tick, which reloads the screens
-            savedTick += 1
+            transcriptSaved()
             if !result.segmentsOK {
                 // The CLI dropped the segments file (render mismatch = Go↔Swift
                 // renderer drift, or a malformed payload). The transcript row is

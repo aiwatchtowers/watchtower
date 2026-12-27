@@ -1998,7 +1998,7 @@ extension EmbeddedChatEngineTests {
     func testFooterLineReadsNoTurnStartHook() {
         let calls = Box(0)
         let engine = makeEngine(spec: footerSpec(proposed: "codex", runOptionsCalls: calls))
-        XCTAssertEqual(engine.builtinsNeedClaudeLine, ChatRoutingPresentation.builtinsNeedClaude)
+        XCTAssertEqual(engine.builtinsNeedClaudeLine, ChatRoutingPresentation.builtinsUnavailable)
         _ = engine.builtinsNeedClaudeLine
         XCTAssertEqual(calls.value, 0)
     }
@@ -2013,7 +2013,7 @@ extension EmbeddedChatEngineTests {
         ai.emit(.routing(provider: "codex", model: "m", metadata: nil))
         let routed = await waitForCondition { engine.routedProvider == "codex" }
         XCTAssertTrue(routed)
-        XCTAssertEqual(engine.builtinsNeedClaudeLine, ChatRoutingPresentation.builtinsNeedClaude)
+        XCTAssertEqual(engine.builtinsNeedClaudeLine, ChatRoutingPresentation.builtinsUnavailable)
         ai.emit(.text("ok"))
         ai.finish()
         expectTrue(await waitIdle(engine))

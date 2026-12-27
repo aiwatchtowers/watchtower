@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"os"
 	"os/exec"
@@ -69,6 +70,7 @@ import (
 	"watchtower/internal/prompts"
 	"watchtower/internal/providerhealth"
 	"watchtower/internal/providerrouting"
+	"watchtower/internal/secretstore"
 	"watchtower/internal/service"
 	"watchtower/internal/sessioncleanup"
 	"watchtower/internal/sessionmsg/delivery"
@@ -605,7 +607,7 @@ func detachedChildEnv(environ []string) []string {
 // active_workspace. Slack is optional — without a token the daemon still runs
 // (Calendar, Gmail, Jira keep syncing) and only the Slack phase is skipped.
 // A missing `workspaces.<name>` block is fine too: since Slack multi-account
-// the token lives in slack_token_<id>.json and `auth login` no longer writes
+// the token lives in an account's saved token and `auth login` no longer writes
 // that block, so a fresh install has none. Only a legacy config-embedded
 // token, when present, is still validated for shape. Deliberately dropped
 // with it: the old side effect of rejecting an active_workspace absent from
@@ -748,27 +750,17 @@ func runSync(cmd *cobra.Command, args []string) error {
 	}
 	defer database.Close()
 
-	// Seed slack_accounts from a pre-multi-account legacy token (config.yaml)
-	// before wiring, so a single-account install keeps syncing without a
-	// re-login: the migration seeds row #1 but only Go can move the token out
-	// of config into slack_token_<id>.json, which wireSlackSyncers requires.
+	var slackImport legacyImport
 	// --users-only skips it: it runs beside the daemon, whose own start does
-	// the seeding, and two processes migrating one token would race.
+	// it, and two processes migrating one token would race.
 	if !syncFlagUsersOnly {
-		if _, err := ensureLegacySlackAccount(ctx, cfg, database, logger); err != nil {
-			logger.Printf("slack: failed to seed legacy account: %v", err)
-		}
-		// A17: rows connected before the client id was recorded get it once;
-		// a failure is retried at the next start.
-		if _, err := slackmode.BackfillClientIDs(database); err != nil {
-			logger.Printf("slack: %v", err)
-		}
+		slackImport = prepareSignIns(ctx, cfg, database, logger)
 	}
 	// Wire one Slack sync orchestrator per connected, enabled slack_accounts row.
-	orchestrators := wireSlackSyncers(ctx, database, cfg, logger)
+	orchestrators, unavailable := wireSlackSyncers(ctx, database, cfg, slackImport, logger)
 
 	if syncFlagUsersOnly {
-		return runSyncUsersOnly(ctx, cmd.OutOrStdout(), cfg, database, orchestrators, syncFlagAccount)
+		return runSyncUsersOnly(ctx, cmd.OutOrStdout(), cfg, database, orchestrators, unavailable, syncFlagAccount)
 	}
 
 	// Daemon mode: run periodic syncs until interrupted
@@ -778,6 +770,9 @@ func runSync(cmd *cobra.Command, args []string) error {
 
 	// One-shot sync is a Slack sync — nothing to do without a connected account.
 	if len(orchestrators) == 0 {
+		if err := unavailable.first(); err != nil {
+			return err
+		}
 		return fmt.Errorf("slack is not connected for workspace %q; run 'watchtower auth login' first", cfg.ActiveWorkspace)
 	}
 
@@ -884,7 +879,20 @@ var errStoppedWaitingForKey = errors.New("stopped while waiting for the database
 // until ctx ends (errStoppedWaitingForKey), and one more line when the key
 // comes. Any other error — every other key failure, db.ErrNoKeySource
 // included — is returned at once and never retried (daemonOpenFailed).
+// A plaintext database opens without the key, but its sign-ins are sealed
+// with it and most accounts are wired once, at start: there a locked key is
+// waited for after the open, and a key file others can read fails it.
+// On Linux an old plaintext database is encrypted first, once the schema is
+// current (encryptAtDaemonStart). A plaintext original (`<file>.encrypting`)
+// whose watchtower.db is missing or empty fails the start before anything
+// opens (db.ErrOrphanTemp): it is the only copy of the data. One beside no
+// agentlog.db costs only agent analytics (openAgentLog), and on Linux the
+// encryption step until a person puts the file back.
 func openDaemonDatabase(ctx context.Context, path string, logger *log.Logger) (*db.DB, error) {
+	dir := filepath.Dir(path)
+	if err := db.CheckOrphanTemp(path); err != nil {
+		return nil, err
+	}
 	w := keyWait{logger: logger}
 	if schemaUpgradeDeferred.Load() {
 		if err := w.retry(ctx, upgradeSchemaFormat); err != nil {
@@ -892,16 +900,44 @@ func openDaemonDatabase(ctx context.Context, path string, logger *log.Logger) (*
 		}
 		schemaUpgradeDeferred.Store(false)
 	}
+	if err := encryptAtDaemonStart(ctx, daemonGOOS, dir, keyStore(), logger); err != nil {
+		return nil, err
+	}
 	var database *db.DB
 	err := w.retry(ctx, func() (err error) {
 		database, err = db.Open(path)
 		return err
 	})
-	return database, err
+	if err != nil || database.Keyed() {
+		return database, err
+	}
+	if err := w.whileLocked(ctx, dir); err != nil {
+		return nil, errors.Join(err, database.Close())
+	}
+	return database, nil
+}
+
+// whileLocked waits while dir's key is locked, and returns a key file that
+// others can read (dbkey.ErrKeyFileExposed) at once: no sign-in could be read.
+// Any other answer (there, not made yet, lost) ends the wait with nil; it
+// never makes a key.
+func (w *keyWait) whileLocked(ctx context.Context, dir string) error {
+	keys := keyStore()
+	if keys == nil {
+		return nil
+	}
+	return w.retry(ctx, func() error {
+		key, err := keys.Existing(dir)
+		clear(key)
+		if errors.Is(err, dbkey.ErrLocked) || errors.Is(err, dbkey.ErrKeyFileExposed) {
+			return err
+		}
+		return nil
+	})
 }
 
 // daemonKeyWaitOver ends a locked-key wait in the daemon's log.
-const daemonKeyWaitOver = "Watchtower's database key is available; opening the database."
+const daemonKeyWaitOver = "The wait for Watchtower's database key is over; starting."
 
 // daemonKeyStopHint follows a permanent key failure in the daemon's log. It
 // names a command that starts the stopped service: after a clean exit the
@@ -921,9 +957,15 @@ func daemonKeyStopHint(goos string) string {
 // permanent one (key missing, wrong key, a damaged database, no entitlement,
 // no key source) is a clean exit with a hint, so launchd's KeepAlive
 // (SuccessfulExit false) stops relaunching a daemon that can only fail
-// again; a retryable one (a Keychain error, a damaged key file, a busy key)
-// still exits 1.
+// again; a retryable one (a Keychain error, a damaged key file, a key
+// file others can read, a busy key) still exits 1, and so does an
+// unencrypted original with no database beside it (db.ErrOrphanTemp): the
+// next start works once the file is back.
 func daemonOpenFailed(logger *log.Logger, err error) error {
+	if errors.Is(err, db.ErrOrphanTemp) {
+		logger.Println(orphanTempSentence(err))
+		return fmt.Errorf("opening database: %w", err)
+	}
 	ke, ok := classifyKeyError(err)
 	if !ok {
 		return fmt.Errorf("opening database: %w", err)
@@ -1006,8 +1048,8 @@ func validateUsersOnlyFlags() error {
 // last_sync.json and runs no pipelines: no messages were synced. A failure
 // before any account runs still ends --progress-json output with one line
 // carrying the error, so a UI reading the stream always gets a terminal line.
-func runSyncUsersOnly(ctx context.Context, out io.Writer, cfg *config.Config, database *db.DB, orchestrators []*sync.Orchestrator, accountID int64) error {
-	orchestrators, err := pickUsersOnlyOrchestrators(cfg, database, orchestrators, accountID)
+func runSyncUsersOnly(ctx context.Context, out io.Writer, cfg *config.Config, database *db.DB, orchestrators []*sync.Orchestrator, unavailable unavailableSignIns, accountID int64) error {
+	orchestrators, err := pickUsersOnlyOrchestrators(cfg, database, orchestrators, unavailable, accountID)
 	if err != nil {
 		if syncFlagProgressJSON {
 			printProgressJSON(out, sync.Snapshot{Phase: sync.PhaseDone, StartTime: time.Now()}, err)
@@ -1025,13 +1067,16 @@ func runSyncUsersOnly(ctx context.Context, out io.Writer, cfg *config.Config, da
 
 // pickUsersOnlyOrchestrators narrows the wired orchestrators to accountID (0
 // = all of them). An account wireSlackSyncers did not wire is reported with
-// its real reason — missing, removed, disabled, or its recorded status and
-// error (a missing token file) — and no wired account at all is "not
-// connected", naming an unmigrated legacy config token when one is the cause.
-func pickUsersOnlyOrchestrators(cfg *config.Config, database *db.DB, orchestrators []*sync.Orchestrator, accountID int64) ([]*sync.Orchestrator, error) {
+// its real reason — missing, removed, disabled, a sign-in that cannot be read
+// now, or its recorded status and error (no saved token) — and no wired account
+// at all is the first unavailable sign-in, else "not connected", naming an unmigrated legacy config token when one is the cause.
+func pickUsersOnlyOrchestrators(cfg *config.Config, database *db.DB, orchestrators []*sync.Orchestrator, unavailable unavailableSignIns, accountID int64) ([]*sync.Orchestrator, error) {
 	if accountID == 0 {
 		if len(orchestrators) > 0 {
 			return orchestrators, nil
+		}
+		if err := unavailable.first(); err != nil {
+			return nil, err
 		}
 		if legacySlackConfigToken(cfg) != "" {
 			return nil, fmt.Errorf("slack is not connected for workspace %q: its token is still in config.yaml; run 'watchtower sync' once (or start the daemon) to migrate it", cfg.ActiveWorkspace)
@@ -1053,6 +1098,8 @@ func pickUsersOnlyOrchestrators(cfg *config.Config, database *db.DB, orchestrato
 		return nil, fmt.Errorf("slack account %d was removed; reconnect it with 'watchtower slack login --account %d'", accountID, accountID)
 	case !acct.Enabled:
 		return nil, fmt.Errorf("slack account %d is disabled; enable it with 'watchtower slack enable %d'", accountID, accountID)
+	case unavailable[accountID] != nil:
+		return nil, unavailable.of(accountID)
 	case acct.Error != "":
 		return nil, fmt.Errorf("slack account %d cannot sync (status %s: %s)", accountID, acct.Status, acct.Error)
 	}
@@ -1178,8 +1225,8 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	}
 	// A CLI-only install has no Desktop launch to run db migrate (BACKUP-01).
 	applyBackupExclusion()
-	// O13 (a): the step never runs under the daemon (it holds the file); a
-	// CLI-only install learns here that it is due.
+	// O13 (a): on a Mac the daemon never encrypts; a CLI-only install learns
+	// here that it is due. On Linux openDaemonDatabase has done it already.
 	logEncryptionDue(logger, filepath.Dir(cfg.DBPath()), keyStore())
 	// Name the stored API keys (`aoh llm set-key`) the provider children
 	// get, and the refused key files, by class only.
@@ -1332,17 +1379,18 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	// Seed jira_accounts from a pre-multi-account legacy token file
 	// before wiring, so a single-account install keeps syncing without
 	// a re-login.
-	if _, err := ensureLegacyJiraAccount(cfg, database, logger); err != nil {
-		logger.Printf("jira: failed to seed legacy account: %v", err)
+	var jiraImport, googleImport legacyImport
+	if jiraImport.accountID, jiraImport.err = ensureLegacyJiraAccount(cfg, database, logger); jiraImport.err != nil {
+		logger.Printf("jira: failed to seed legacy account: %v", jiraImport.err)
 	}
 	// Wire one Jira syncer per connected, enabled jira_accounts row.
-	wireJiraSyncers(ctx, d, cfg, database, logger)
+	wireJiraSyncers(ctx, d, cfg, database, jiraImport, logger)
 	wireLinearSyncers(d, cfg, database, logger)
 	// Seed google_accounts from a pre-multi-account legacy token file
 	// before wiring, so a single-account install keeps syncing without
 	// a re-login.
-	if _, err := ensureLegacyGoogleAccount(ctx, cfg, database, logger); err != nil {
-		logger.Printf("google: failed to seed legacy account: %v", err)
+	if googleImport.accountID, googleImport.err = ensureLegacyGoogleAccount(ctx, cfg, database, logger); googleImport.err != nil {
+		logger.Printf("google: failed to seed legacy account: %v", googleImport.err)
 	}
 	// The own-project accounts the policy keeps unwired stay stopped (leases
 	// held) until the next start wires them (POLICY-03).
@@ -1351,7 +1399,7 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 		unwiredGoogle = googleAccountsStopped(policy.Current(), cfg.WorkspaceDir(), googleAccounts)
 	}
 	// Wire one calendar/gmail syncer per connected google_accounts row.
-	calSyncers, gmSyncers := wireGoogleSyncers(ctx, cfg, database, logger)
+	calSyncers, gmSyncers := wireGoogleSyncers(ctx, cfg, database, googleImport, logger)
 	d.SetCalendarSyncers(calSyncers)
 	d.SetGmailSyncers(gmSyncers)
 	// A tightened AllowOwnGoogleProject stops a wired own-project account
@@ -2023,7 +2071,17 @@ func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *to
 func openAgentLog(ctx context.Context, cfg *config.Config, database *db.DB, logger *log.Logger) *agentlogdb.DB {
 	path := agentlogdb.PathFor(cfg.DBPath())
 	al, err := agentlogdb.Open(path)
-	if err != nil {
+	switch {
+	case errors.Is(err, db.ErrOrphanTemp):
+		// The encryption refuses both files over this one, and logs nothing.
+		plaintext := ""
+		if !database.Keyed() {
+			plaintext = " and watchtower.db stays unencrypted"
+		}
+		logger.Printf("%s Until agentlog.db is back and the background sync is restarted, agent analytics are skipped%s.",
+			orphanTempSentence(err), plaintext)
+		return nil
+	case err != nil:
 		logger.Printf("agent analytics: %v; analytics are skipped until the next start", err)
 		return nil
 	}
@@ -2073,23 +2131,25 @@ func remeasureCoachBaselines(cfg *config.Config, database *db.DB, al *agentlogdb
 }
 
 // wireSlackSyncers builds one sync.Orchestrator per connected, enabled Slack
-// account (slack_accounts row) whose per-account token file exists, read
+// account (slack_accounts row) that has a saved token, read
 // through slackauth.LoadFresh (a rotated token is refreshed first). An account
 // with a missing or unreadable token is skipped and logged rather than
 // aborting the rest — the wireImapSyncers/wireGoogleSyncers fan-out pattern.
 // Returns an empty slice when no account is connected (Slack simply doesn't
-// sync; the other sources still run).
-func wireSlackSyncers(ctx context.Context, database *db.DB, cfg *config.Config, logger *log.Logger) []*sync.Orchestrator {
+// sync; the other sources still run). The second result names the accounts whose
+// sign-in cannot be read now (secretstore.ErrUnavailable): their rows stay.
+func wireSlackSyncers(ctx context.Context, database *db.DB, cfg *config.Config, imported legacyImport, logger *log.Logger) ([]*sync.Orchestrator, unavailableSignIns) {
 	accounts, err := database.ListEnabledSlackAccounts()
 	if err != nil {
 		logger.Printf("slack: failed to list accounts: %v", err)
-		return nil
+		return nil, nil
 	}
 	// One detector shared by every account's orchestrator: its known-key cache
 	// is workspace-wide (issue_slack_links is deliberately not account-scoped)
 	// and its only mutable state is behind a mutex.
 	keyDetector := newIssueKeyDetector(cfg, database, logger)
 	var orchestrators []*sync.Orchestrator
+	unavailable := unavailableSignIns{}
 	for _, acct := range accounts {
 		token, err := loadSlackToken(ctx, cfg, database, acct.ID)
 		if errors.Is(err, slackauth.ErrReloginNeeded) {
@@ -2107,11 +2167,19 @@ func wireSlackSyncers(ctx context.Context, database *db.DB, cfg *config.Config, 
 		if err != nil {
 			logger.Printf("slack: account %d: failed to load token: %v", acct.ID, err)
 			recordSlackWireError(database, logger, acct.ID, acct.Status, err)
+			if errors.Is(err, secretstore.ErrUnavailable) {
+				unavailable[acct.ID] = err
+			}
 			continue
 		}
 		if token == nil {
-			logger.Printf("slack: account %d: no token file, skipping", acct.ID)
-			recordSlackWireError(database, logger, acct.ID, acct.Status, fmt.Errorf("no token file — re-login required"))
+			if err := imported.unavailable(acct.ID); err != nil {
+				logger.Printf("slack: account %d: not wired: %v", acct.ID, err)
+				unavailable[acct.ID] = err
+				continue
+			}
+			logger.Printf("slack: account %d: no token, skipping", acct.ID)
+			recordSlackWireError(database, logger, acct.ID, acct.Status, fmt.Errorf("no token — re-login required"))
 			continue
 		}
 		client := newSlackClientForToken(token.AccessToken)
@@ -2125,7 +2193,7 @@ func wireSlackSyncers(ctx context.Context, database *db.DB, cfg *config.Config, 
 		}
 		orchestrators = append(orchestrators, orch)
 	}
-	return orchestrators
+	return orchestrators, unavailable
 }
 
 // recordSlackWireError records a per-account wiring failure (missing/unreadable
@@ -2136,7 +2204,7 @@ func wireSlackSyncers(ctx context.Context, database *db.DB, cfg *config.Config, 
 // so this doesn't churn the status/updated_at on every daemon cycle (the
 // wireGoogleSyncers precedent).
 func recordSlackWireError(database *db.DB, logger *log.Logger, accountID int64, currentStatus string, err error) {
-	if currentStatus != "ok" {
+	if currentStatus != "ok" || errors.Is(err, secretstore.ErrUnavailable) {
 		return
 	}
 	if dbErr := database.SetSlackAccountAuthState(accountID, "error", logredact.Full(err)); dbErr != nil {
@@ -2153,7 +2221,7 @@ func jiraCommentSyncEnabled(cfg *config.Config) bool {
 }
 
 // wireJiraSyncers wires the Atlassian consumers: one Jira syncer per
-// connected, enabled jira_accounts row whose token file exists (only when
+// connected, enabled jira_accounts row that has a saved token (only when
 // cfg.Jira.Enabled, the phase's global on/off switch), and the external
 // knowledge sync engine (when knowledge.connectors.enabled). Both consume the
 // SAME *jira.Client per account (buildAtlassianClients): the client owns the
@@ -2162,11 +2230,11 @@ func jiraCommentSyncEnabled(cfg *config.Config) bool {
 // account records its own auth-state error rather than aborting the wiring
 // step for the others — the wireGoogleSyncers fan-out pattern. Zero accounts
 // is a clean no-op.
-func wireJiraSyncers(ctx context.Context, d *daemon.Daemon, cfg *config.Config, database *db.DB, logger *log.Logger) {
+func wireJiraSyncers(ctx context.Context, d *daemon.Daemon, cfg *config.Config, database *db.DB, imported legacyImport, logger *log.Logger) {
 	if !cfg.Jira.Enabled && !cfg.Knowledge.Connectors.Enabled {
 		return
 	}
-	accounts, clients := buildAtlassianClients(cfg, database, logger)
+	accounts, clients := buildAtlassianClients(cfg, database, imported, logger)
 	if cfg.Jira.Enabled {
 		wireJiraAccountSyncers(ctx, d, cfg, database, accounts, clients, logger)
 	}
@@ -2195,11 +2263,12 @@ func atlassianPDRAccounts(accounts []db.JiraAccount, clients map[int64]*jira.Cli
 }
 
 // buildAtlassianClients builds one *jira.Client per enabled account with a
-// token file and a cloud_id, returning the enabled accounts alongside (in
+// saved token and a cloud_id, returning the enabled accounts alongside (in
 // list order). An account missing either is flagged "error" — only when it
 // is currently "ok", so an account already flagged error/revoked doesn't
-// churn its status on every daemon start.
-func buildAtlassianClients(cfg *config.Config, database *db.DB, logger *log.Logger) ([]db.JiraAccount, map[int64]*jira.Client) {
+// churn its status on every daemon start. An account whose old
+// sign-in the store could not take (imported) keeps its row as it is.
+func buildAtlassianClients(cfg *config.Config, database *db.DB, imported legacyImport, logger *log.Logger) ([]db.JiraAccount, map[int64]*jira.Client) {
 	clients := map[int64]*jira.Client{}
 	accounts, err := database.ListEnabledJiraAccounts()
 	if err != nil {
@@ -2214,7 +2283,15 @@ func buildAtlassianClients(cfg *config.Config, database *db.DB, logger *log.Logg
 			continue
 		}
 		store := jira.NewTokenStore(cfg.WorkspaceDir(), acct.ID)
-		if acct.CloudID == "" || !store.Exists() {
+		has, err := store.Exists()
+		if err != nil {
+			// The sign-in may be fine: the client reads it at every use.
+			logger.Printf("jira: account %d: %v", acct.ID, err)
+		} else if !has && imported.unavailable(acct.ID) != nil {
+			logger.Printf("jira: account %d: not wired: %v", acct.ID, imported.err)
+			continue
+		}
+		if acct.CloudID == "" || (err == nil && !has) {
 			if acct.Status == "ok" {
 				if err := database.SetJiraAccountAuthState(acct.ID, "error", "no token or site — re-login required"); err != nil {
 					logger.Printf("jira: account %d: record auth state: %v", acct.ID, err)
@@ -2224,8 +2301,8 @@ func buildAtlassianClients(cfg *config.Config, database *db.DB, logger *log.Logg
 		}
 		var client *jira.Client
 		if acct.AuthKind == jira.AuthKindAPIToken {
-			if _, err := store.LoadAPIToken(); err != nil {
-				// A damaged token file can never sync: shown on the row, never
+			if _, err := store.LoadAPIToken(); err != nil && !errors.Is(err, secretstore.ErrUnavailable) {
+				// A damaged token can never sync: shown on the row, never
 				// left green (the OAuth branch's rule).
 				logger.Printf("jira: account %d: %v", acct.ID, err)
 				if acct.Status == "ok" {
@@ -2245,7 +2322,7 @@ func buildAtlassianClients(cfg *config.Config, database *db.DB, logger *log.Logg
 			})
 		} else {
 			jiraCfg, _, err := resolveJiraOAuthConfigForAccount(cfg.WorkspaceDir(), acct)
-			if err != nil {
+			if err != nil && !errors.Is(err, secretstore.ErrUnavailable) {
 				logger.Printf("jira: account %d: %v", acct.ID, err)
 				// No client on any layer, or the company's app is not the one
 				// the grant was issued to: the token can never be refreshed —
@@ -2400,15 +2477,37 @@ var (
 	refreshOutlookAccessToken = imap.RefreshAccessToken
 )
 
+// prepareSignIns puts every sign-in of an older version into the store before
+// anything is wired: the pre-multi-account Slack token from config.yaml, so a
+// single-account install keeps syncing without a re-login (the migration
+// seeds row #1, but only Go can move the token wireSlackSyncers requires),
+// then the old files. What cannot move now stays readable and is tried at the
+// next start.
+func prepareSignIns(ctx context.Context, cfg *config.Config, database *db.DB, logger *log.Logger) (slack legacyImport) {
+	if slack.accountID, slack.err = ensureLegacySlackAccount(ctx, cfg, database, logger); slack.err != nil {
+		logger.Printf("slack: failed to seed legacy account: %v", slack.err)
+	}
+	secretstore.MoveAll(cfg.WorkspaceDir(), logger.Printf)
+	// A17: rows connected before the client id was recorded get it once;
+	// a failure is retried at the next start.
+	if _, err := slackmode.BackfillClientIDs(database); err != nil {
+		logger.Printf("slack: %v", err)
+	}
+	return slack
+}
+
 // wireGoogleSyncers builds one calendar.Syncer and/or gmail.Syncer per
-// connected google_accounts row whose token store exists, using each
+// connected google_accounts row that has a token, using each
 // account's own OAuth client credentials when it brought one. A broken
 // account records its own auth-state error (e.g. revoked grants) rather than
 // aborting the wiring step for the others — the calendar/gmail analog of
 // wireImapSyncers/wireCalDAVSyncers. The global cfg.Calendar.Enabled /
 // cfg.Gmail.Enabled toggles gate the corresponding syncer kind across every
 // account, matching every other daemon phase's global on/off switch.
-func wireGoogleSyncers(ctx context.Context, cfg *config.Config, database *db.DB, logger *log.Logger) ([]*calendar.Syncer, []*gmail.Syncer) {
+// An account whose sign-in the store cannot give now
+// (secretstore.ErrUnavailable), or could not take from the old file
+// (imported), is left unwired with its row as it is.
+func wireGoogleSyncers(ctx context.Context, cfg *config.Config, database *db.DB, imported legacyImport, logger *log.Logger) ([]*calendar.Syncer, []*gmail.Syncer) {
 	accounts, err := database.ListGoogleAccounts()
 	if err != nil {
 		logger.Printf("google: failed to list accounts: %v", err)
@@ -2417,8 +2516,13 @@ func wireGoogleSyncers(ctx context.Context, cfg *config.Config, database *db.DB,
 	var calSyncers []*calendar.Syncer
 	var gmSyncers []*gmail.Syncer
 	ownProjectPolicy := policy.Current()
+	// skip leaves the row as it is: the sign-in may be fine.
+	skip := func(id int64, err error) { logger.Printf("google: account %d: not wired: %v", id, err) }
 	for _, acct := range accounts {
-		if stopped, err := googleOwnProjectStopped(ownProjectPolicy, cfg.WorkspaceDir(), acct); err != nil {
+		if stopped, err := googleOwnProjectStopped(ownProjectPolicy, cfg.WorkspaceDir(), acct); errors.Is(err, secretstore.ErrUnavailable) {
+			skip(acct.ID, err)
+			continue
+		} else if err != nil {
 			// The policy forbids own projects and this account's company
 			// cannot be read: not wired, the real problem on the row.
 			logger.Printf("google: %v", err)
@@ -2432,20 +2536,31 @@ func wireGoogleSyncers(ctx context.Context, cfg *config.Config, database *db.DB,
 			continue
 		}
 		store := calendar.NewAccountTokenStore(cfg.WorkspaceDir(), acct.ID)
-		if !store.Exists() {
-			recordGoogleTokenError(database, logger, acct, "no token file — re-login required")
+		token, err := store.Load()
+		if errors.Is(err, fs.ErrNotExist) && imported.unavailable(acct.ID) != nil {
+			err = imported.err
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			recordGoogleTokenError(database, logger, acct, "no token — re-login required")
 			continue
 		}
-		token, err := store.Load()
+		if errors.Is(err, secretstore.ErrUnavailable) {
+			skip(acct.ID, err)
+			continue
+		}
 		if err != nil {
 			logger.Printf("google: account %d: failed to load token: %v", acct.ID, err)
-			recordGoogleTokenError(database, logger, acct, fmt.Sprintf("unreadable token file: %v", err))
+			recordGoogleTokenError(database, logger, acct, fmt.Sprintf("unreadable token: %v", err))
 			continue
 		}
 		// The client is resolved together with the refresh token the clients
 		// keep in memory, so the pair stays one grant's for the daemon's
 		// life; a re-login reaches the daemon at its next wiring.
 		googleCfg, _, err := resolveGoogleOAuthConfigForAccount(cfg.WorkspaceDir(), acct)
+		if errors.Is(err, secretstore.ErrUnavailable) {
+			skip(acct.ID, err)
+			continue
+		}
 		if err != nil {
 			logger.Printf("google: account %d: %v", acct.ID, err)
 			recordGoogleClientError(database, logger, acct, err)
@@ -2476,7 +2591,7 @@ func wireGoogleSyncers(ctx context.Context, cfg *config.Config, database *db.DB,
 	return calSyncers, gmSyncers
 }
 
-// recordGoogleTokenError flags an account whose token file is missing or
+// recordGoogleTokenError flags an account whose saved token is missing or
 // unreadable. Only a currently-"ok" account flips to "error" — one already
 // flagged error/revoked stays as-is, so this doesn't churn the
 // status/updated_at on every daemon start.
@@ -2511,7 +2626,7 @@ func googleClientCheck(workspaceDir string, database *db.DB, id int64) func() er
 // recordGoogleClientError flags an account whose OAuth client cannot be
 // resolved: no client on any layer, or a company app that is not the one its
 // grant was issued to, is Re-login needed (invalid_client / unknown_client,
-// never revoked — #1887 P5); any other failure (a damaged credentials file)
+// never revoked — #1887 P5); any other failure (a damaged saved client)
 // is shown on the row as it is, so an account that cannot sync never stays
 // green. Only an "ok" or "error" row is changed.
 func recordGoogleClientError(database *db.DB, logger *log.Logger, acct db.GoogleAccount, err error) {
@@ -2562,7 +2677,7 @@ func wireImapSyncers(cfg *config.Config, database *db.DB, logger *log.Logger) []
 	}
 	var syncers []*imap.Syncer
 	for _, acct := range accounts {
-		accountCfg, auth := imapAccountAuth(cfg, database, acct, logger)
+		accountCfg, auth, _ := imapAccountAuth(cfg, database, acct, logger)
 		if auth == nil {
 			continue
 		}
@@ -2574,8 +2689,9 @@ func wireImapSyncers(cfg *config.Config, database *db.DB, logger *log.Logger) []
 // imapAccountAuth is one email_accounts row's connection settings and
 // authenticator; a nil authenticator (credentials unreadable, recorded as
 // the account's auth error, or an unknown provider) means the account is
-// skipped.
-func imapAccountAuth(cfg *config.Config, database *db.DB, acct db.EmailAccount, logger *log.Logger) (imap.AccountConfig, imap.Authenticator) {
+// skipped. The error is secretstore.ErrUnavailable alone: the credentials
+// cannot be read now, nothing is recorded.
+func imapAccountAuth(cfg *config.Config, database *db.DB, acct db.EmailAccount, logger *log.Logger) (imap.AccountConfig, imap.Authenticator, error) {
 	accountCfg := imap.AccountConfig{
 		Host: acct.Host, Port: acct.Port,
 		Security: imap.Security(acct.Security), Folder: acct.Folder,
@@ -2586,26 +2702,27 @@ func imapAccountAuth(cfg *config.Config, database *db.DB, acct db.EmailAccount, 
 		creds, err := store.Load()
 		if err != nil {
 			logger.Printf("imap: account %d: failed to load credentials: %v", acct.ID, err)
-			if dbErr := database.SetEmailAccountAuthState(acct.ID, "error", logredact.Full(err)); dbErr != nil {
-				logger.Printf("imap: account %d: record auth state: %v", acct.ID, dbErr)
+			if errors.Is(err, secretstore.ErrUnavailable) {
+				return accountCfg, nil, err
 			}
-			return accountCfg, nil
+			recordEmailAuthError(database, logger, acct.ID, err)
+			return accountCfg, nil, nil
 		}
-		return accountCfg, imap.PasswordAuth{Username: acct.EmailAddress, Password: creds.Password}
+		return accountCfg, imap.PasswordAuth{Username: acct.EmailAddress, Password: creds.Password}, nil
 	case "outlook":
 		if auth := outlookAuthenticator(cfg, database, acct, logger); auth != nil {
-			return accountCfg, auth
+			return accountCfg, auth, nil
 		}
-		return accountCfg, nil
+		return accountCfg, nil, nil
 	}
 	logger.Printf("imap: account %d: unknown provider %q, skipping", acct.ID, acct.Provider)
-	return accountCfg, nil
+	return accountCfg, nil, nil
 }
 
 // wireCalDAVSyncers builds one caldav.Syncer per connected calendar_accounts
 // row — the exact calendar analog of wireImapSyncers. A broken account
 // records its own auth-state error rather than aborting the wiring step for
-// the others; an account whose credential file can't be loaded is marked
+// the others; an account whose credentials can't be loaded is marked
 // status='error' immediately so the Desktop UI shows the problem instead of
 // a silently-dead account.
 func wireCalDAVSyncers(cfg *config.Config, database *db.DB, logger *log.Logger) []*caldav.Syncer {
@@ -2620,6 +2737,9 @@ func wireCalDAVSyncers(cfg *config.Config, database *db.DB, logger *log.Logger) 
 		creds, err := store.Load()
 		if err != nil {
 			logger.Printf("caldav: account %d: failed to load credentials: %v", acct.ID, err)
+			if errors.Is(err, secretstore.ErrUnavailable) {
+				continue // the sign-in may be fine
+			}
 			if dbErr := database.SetCalendarAccountAuthState(acct.ID, "error", logredact.Full(err)); dbErr != nil {
 				logger.Printf("caldav: account %d: record auth state: %v", acct.ID, dbErr)
 			}
@@ -2639,20 +2759,31 @@ func wireCalDAVSyncers(cfg *config.Config, database *db.DB, logger *log.Logger) 
 // skips wiring a syncer for it (mirroring the imap-provider branch above).
 func outlookAuthenticator(cfg *config.Config, database *db.DB, acct db.EmailAccount, logger *log.Logger) imap.Authenticator {
 	store := imap.NewCredentialStore(cfg.WorkspaceDir(), acct.ID)
-	if _, err := store.Load(); err != nil {
+	if _, err := store.Load(); err != nil && !errors.Is(err, secretstore.ErrUnavailable) {
 		logger.Printf("imap: account %d: failed to load credentials: %v", acct.ID, err)
-		if dbErr := database.SetEmailAccountAuthState(acct.ID, "error", logredact.Full(err)); dbErr != nil {
-			logger.Printf("imap: account %d: record auth state: %v", acct.ID, dbErr)
-		}
+		recordEmailAuthError(database, logger, acct.ID, err)
 		return nil
 	}
 
 	return imap.RefreshingXOAUTH2Auth{
 		Username: acct.EmailAddress,
 		RefreshFunc: func(ctx context.Context) (string, error) {
+			// One hold of the account's lock over the load, the request and
+			// the save: a sign-in or a removal meanwhile waits for it, and is
+			// the last word.
+			unlock, err := lockSignIn(ctx, store.Lock)
+			if err != nil {
+				return "", fmt.Errorf("refreshing outlook token for account %d: %w", acct.ID, err)
+			}
+			defer unlock()
 			creds, err := store.Load()
 			if err != nil {
 				return "", fmt.Errorf("loading outlook credentials for account %d: %w", acct.ID, err)
+			}
+			// Microsoft may rotate the refresh token: it is not spent while
+			// the new one could not be saved.
+			if err := store.CheckWritable(); err != nil {
+				return "", fmt.Errorf("refreshing outlook token for account %d: %w", acct.ID, err)
 			}
 			accessToken, newRefreshToken, err := refreshOutlookAccount(ctx, cfg, database, acct.ID, creds.RefreshToken)
 			if err != nil {
@@ -2682,13 +2813,18 @@ func refreshOutlookAccount(ctx context.Context, cfg *config.Config, database *db
 }
 
 // persistRotatedOutlookToken saves the refresh token Microsoft rotated in, if
-// it did; a failed save is logged (the old one may still work once).
+// it did, trying twice; a failed save is logged (the old one may still work
+// once). The caller holds the account's lock.
 func persistRotatedOutlookToken(store *imap.CredentialStore, creds *imap.Credentials, newRefreshToken string, id int64, logger *log.Logger) {
 	if newRefreshToken == "" || newRefreshToken == creds.RefreshToken {
 		return
 	}
 	creds.RefreshToken = newRefreshToken
-	if err := store.Save(creds); err != nil {
+	err := store.Save(creds)
+	if err != nil {
+		err = store.Save(creds)
+	}
+	if err != nil {
 		logger.Printf("imap: account %d: failed to persist rotated refresh token: %v", id, err)
 	}
 }
@@ -2699,6 +2835,15 @@ func persistRotatedOutlookToken(store *imap.CredentialStore, creds *imap.Credent
 func recordOutlookRefreshError(database *db.DB, logger *log.Logger, id int64, err error) {
 	if errors.Is(err, oauthclient.ErrClientRejected) {
 		markClientRejected(database, logger, "outlook", id)
+		return
+	}
+	recordEmailAuthError(database, logger, id, err)
+}
+
+// recordEmailAuthError records err on the mail account's row, unless the
+// sign-in store is not available now: the sign-in may be fine.
+func recordEmailAuthError(database *db.DB, logger *log.Logger, id int64, err error) {
+	if errors.Is(err, secretstore.ErrUnavailable) {
 		return
 	}
 	if dbErr := database.SetEmailAccountAuthState(id, "error", logredact.Full(err)); dbErr != nil {
@@ -2836,13 +2981,13 @@ func printProgressJSON(w io.Writer, snap sync.Snapshot, syncErr error) {
 }
 
 // wireLinearSyncers hands the daemon one Linear syncer per enabled account
-// with a token file (buildLinearSyncers).
+// with a saved token (buildLinearSyncers).
 func wireLinearSyncers(d *daemon.Daemon, cfg *config.Config, database *db.DB, logger *log.Logger) {
 	d.SetLinearSyncers(buildLinearSyncers(cfg, database, logger))
 }
 
-// buildLinearSyncers builds one Linear syncer per enabled account with a token
-// file. An account without one is flagged "error" (only from "ok", so a
+// buildLinearSyncers builds one Linear syncer per enabled account with a saved
+// token. An account without one is flagged "error" (only from "ok", so a
 // revoked account does not churn) — the buildAtlassianClients rule.
 func buildLinearSyncers(cfg *config.Config, database *db.DB, logger *log.Logger) []*linear.Syncer {
 	if !cfg.Linear.Enabled {
@@ -2856,7 +3001,10 @@ func buildLinearSyncers(cfg *config.Config, database *db.DB, logger *log.Logger)
 	var syncers []*linear.Syncer
 	for _, acct := range accounts {
 		store := linear.NewTokenStore(cfg.WorkspaceDir(), acct.ID)
-		if !store.Exists() {
+		if has, err := store.Exists(); err != nil {
+			// The sign-in may be fine: the client reads it at every use.
+			logger.Printf("linear: account %d: %v", acct.ID, err)
+		} else if !has {
 			if acct.Status == "ok" {
 				if err := database.SetLinearAccountAuthState(acct.ID, "error", "no token — re-login required"); err != nil {
 					logger.Printf("linear: account %d: record auth state: %v", acct.ID, err)
@@ -2868,7 +3016,7 @@ func buildLinearSyncers(cfg *config.Config, database *db.DB, logger *log.Logger)
 		// is shown on the row now (from "ok" only for the latter, the
 		// missing-token rule), never left green with no sync. A personal API
 		// key never refreshes, so it needs no client.
-		if !linearAPIKeyAccount(store) && linearClientProblem(cfg.WorkspaceDir(), database, acct, logger) {
+		if !linearNeedsNoClient(store) && linearClientProblem(cfg.WorkspaceDir(), database, acct, logger) {
 			continue
 		}
 		// The client is resolved again at each refresh, under the token
@@ -2884,10 +3032,12 @@ func buildLinearSyncers(cfg *config.Config, database *db.DB, logger *log.Logger)
 	return syncers
 }
 
-// linearAPIKeyAccount reports a token file holding a personal API key.
-func linearAPIKeyAccount(store *linear.TokenStore) bool {
+// linearNeedsNoClient reports a saved token holding a personal API key, or
+// one that cannot be read now and may be that: an OAuth client is resolved at
+// each refresh anyway.
+func linearNeedsNoClient(store *linear.TokenStore) bool {
 	tok, err := store.Load()
-	return err == nil && tok.IsAPIKey()
+	return errors.Is(err, secretstore.ErrUnavailable) || (err == nil && tok.IsAPIKey())
 }
 
 // linearClientProblem records on acct's row an OAuth client it cannot be
@@ -2900,6 +3050,9 @@ func linearClientProblem(workspaceDir string, database *db.DB, acct db.LinearAcc
 		return false
 	}
 	logger.Printf("linear: account %d: %v", acct.ID, err)
+	if errors.Is(err, secretstore.ErrUnavailable) {
+		return false // resolved again at each refresh
+	}
 	if needsCompanyRelogin(err) {
 		markClientRejected(database, logger, "linear", acct.ID)
 	} else if acct.Status == "ok" {
@@ -2942,31 +3095,31 @@ func liveSessions(port *sessionstart.Port) func(context.Context) (map[int64]bool
 }
 
 // encryptionDueLogLine is the daemon's start line while the database is
-// due for encryption on a Mac (O13 (a)).
+// due for encryption (O13 (a)).
 const encryptionDueLogLine = "The database is not encrypted yet. Stop the background sync and run `watchtower db encrypt` to encrypt it."
 
 // logEncryptionDue logs encryptionDueLogLine once when dbencrypt.CheckDir
-// says the step is due and store makes mac keys; nothing for a dev or
-// unsupported store (Linux, a dev build) or when not due. A capability
-// check that fails (the Keychain unreadable) logs one line instead. The check reads
-// only: it takes no lock and writes nothing beside the daemon's open file.
+// says the step is due, on a Mac, a dev build's key file included; nothing
+// when not due or with no store, and nothing on Linux, where
+// encryptAtDaemonStart ran the step and logged why it did not finish. A
+// capability check that fails (the Keychain unreadable) logs one line
+// instead. The check reads only: it takes no lock and writes nothing beside
+// the daemon's open file.
 func logEncryptionDue(logger *log.Logger, dir string, store *dbkey.Store) {
-	if store == nil {
+	if store == nil || daemonGOOS == "linux" {
 		return
 	}
-	kind, err := store.Capability()
-	if errors.Is(err, dbkey.ErrUnsupported) {
-		return
-	}
-	if err != nil {
+	if _, err := store.Capability(); err != nil {
 		logger.Printf("database encryption: could not read this build's key capability: %v", err)
-		return
-	}
-	if kind != dbkey.KindMac {
 		return
 	}
 	c, err := dbencrypt.CheckDir(dir, dbencrypt.Options{Store: store, Version: Version})
 	switch {
+	case errors.Is(err, dbencrypt.ErrOrphanTemp):
+		// openAgentLog says what to do.
+	case errors.Is(err, dbencrypt.ErrTwoPlaintext):
+		s := daemonEncryption{dir: dir, logger: logger}
+		s.logFailure(dbencrypt.Result{}, err)
 	case err != nil:
 		logger.Printf("database encryption: could not check whether it is due: %v", err)
 	case c.Due:

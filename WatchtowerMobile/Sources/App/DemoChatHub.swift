@@ -41,6 +41,13 @@ final class DemoChatHub {
         let createdAt: Date
         /// The files sent with a question (the pills the transcript shows).
         var attachments: [ChatFeed.Attachment] = []
+        var errorCode: String?
+        var errorMessage: String?
+        /// Typed parts; nil: the phone builds them from the flat fields.
+        var parts: [[String: Any]]?
+        var editedArtifacts: [[String: Any]] = []
+        /// The reply's other versions, not on screen (‹ › swaps one in).
+        var otherVersions: [Self] = []
     }
 
     struct Action {
@@ -59,9 +66,22 @@ final class DemoChatHub {
         var artifacts: [[String: Any]] = []
         /// The running turn's id: the chat waits on its approvals until it is stopped.
         var turnID: String?
+        /// The pick of the last turn that carried one, and who answered it.
+        var routing = ChatRouting(mode: "auto")
+        var actualProvider = DemoSeed.Chat.Feeds.provider
+        var actualModel = ""
         var project: ChatList.Project?
         /// A new chat takes its first question as the title, until the owner names it.
         var untitled = false
+
+        /// A turn or a new chat that names a routing sets it; one without keeps what there is.
+        mutating func take(_ pick: ChatRouting?) {
+            guard let pick else { return }
+            let pinned = pick.mode == "pinned"
+            routing = pick
+            actualProvider = (pinned ? pick.provider : nil) ?? DemoSeed.Chat.Feeds.provider
+            actualModel = (pinned ? pick.model : nil) ?? ""
+        }
     }
 
     private let transport: any CloudSyncTransport
@@ -164,7 +184,7 @@ final class DemoChatHub {
         var reason: ActionReason?
         /// Params the demo cannot read or act on.
         static let refusal = Self(refused: true, reason: .invalidParams)
-        /// A chat the demo does not have: the screen says it is gone at once (`RelayChatClient`'s not_found).
+        /// A chat or a message the demo does not have: for a chat, the screen says it is gone at once (`RelayChatClient`'s not_found).
         static let gone = Self(refused: true, reason: .notFound)
     }
 
@@ -181,7 +201,7 @@ final class DemoChatHub {
                 guard conversations[request.conversationID] != nil else { return .gone }
                 return Reply(records: try feedRecords(request.conversationID))
             case .chatNew:
-                return try newChat(projectID: try ChatNewParams(wireParams: params).projectID)
+                return try newChat(try ChatNewParams(wireParams: params))
             case .chatTurn:
                 return try turn(try ChatTurnParams(wireParams: params))
             case .chatCancel:
@@ -201,7 +221,9 @@ final class DemoChatHub {
                 return Reply(result: ["hits": .array([])])
             case .chatSkillsList:
                 return Reply(result: ["skills": .array([])])
-            case .chatPage, .chatBranchSelect:
+            case .chatBranchSelect:
+                return try selectVersion(try ChatBranchSelectParams(wireParams: params).messageID)
+            case .chatPage:
                 return Reply()
             default:
                 // A chat kind the demo has no answer for (the Tune kinds): refused, so its send ends instead of waiting.
@@ -215,11 +237,13 @@ final class DemoChatHub {
 
     // MARK: - Operations
 
-    private func newChat(projectID: Int64?) throws -> Reply {
+    private func newChat(_ params: ChatNewParams) throws -> Reply {
         let id = take()
         // The demo has one project.
-        let project = projectID == DemoSeed.Chat.projectID ? Self.seedProject : nil
-        conversations[id] = Conversation(id: id, title: "New chat", project: project, untitled: true)
+        let project = params.projectID == DemoSeed.Chat.projectID ? Self.seedProject : nil
+        var conversation = Conversation(id: id, title: "New chat", project: project, untitled: true)
+        conversation.take(params.routing)
+        conversations[id] = conversation
         upsertListEntry(id) { entry in
             entry["title"] = "New chat"
             entry["project"] = project.map(Self.projectPayload)
@@ -257,6 +281,7 @@ final class DemoChatHub {
             if conversation.untitled { conversation.title = String(params.text.prefix(40)) }
             conversation.untitled = false
         }
+        conversation.take(params.routing)
         let assistantID = take()
         conversation.messages.append(Message(id: assistantID, role: "assistant", text: Self.demoAnswer, createdAt: stamp))
         conversation.turnID = nil
@@ -266,7 +291,7 @@ final class DemoChatHub {
             entry["title"] = title
             entry["state"] = "read"
             entry["updated_at"] = Self.seconds(stamp)
-            entry["last_line"] = String(Self.demoAnswer.prefix(80))
+            entry["last_line"] = Self.lastLine(Self.demoAnswer)
             entry["lease_owner"] = nil
         }
         let turnID = "demo-turn-\(assistantID)"
@@ -291,7 +316,7 @@ final class DemoChatHub {
         conversations[id] = conversation
         upsertListEntry(id) { entry in
             entry["state"] = "read"
-            entry["last_line"] = Self.stoppedAnswer
+            entry["last_line"] = Self.lastLine(Self.stoppedAnswer)
             entry["lease_owner"] = nil
         }
         return Reply(records: try feedRecords(id) + [try listRecord()])
@@ -319,6 +344,26 @@ final class DemoChatHub {
             return Reply()
         }
         return Reply(records: [try listRecord()])
+    }
+
+    /// Puts another version of a reply on screen. What follows it stays: the demo keeps one branch.
+    private func selectVersion(_ messageID: Int64) throws -> Reply {
+        for (id, var conversation) in conversations {
+            for index in conversation.messages.indices {
+                var shown = conversation.messages[index]
+                if shown.id == messageID { return Reply(records: try feedRecords(id)) }
+                var others = shown.otherVersions
+                guard let other = others.firstIndex(where: { $0.id == messageID }) else { continue }
+                var chosen = others.remove(at: other)
+                shown.otherVersions = []
+                chosen.otherVersions = others + [shown]
+                conversation.messages[index] = chosen
+                conversations[id] = conversation
+                return Reply(records: try feedRecords(id))
+            }
+        }
+        // As the Mac: a message that went is not_found; an id that names none is bad params.
+        return messageID > 0 ? .gone : .refusal
     }
 
     // MARK: - Records
@@ -359,18 +404,18 @@ final class DemoChatHub {
     }
 
     static func feedPayload(_ conversation: Conversation) -> [String: Any] {
-        var head: [String: Any] = ["id": conversation.id, "title": conversation.title, "actual_provider": DemoSeed.Chat.Feeds.provider]
+        var routing: [String: Any] = ["mode": conversation.routing.mode]
+        routing["provider"] = conversation.routing.provider
+        routing["model"] = conversation.routing.model
+        var head: [String: Any] = [
+            "id": conversation.id, "title": conversation.title, "routing": routing,
+            "actual_provider": conversation.actualProvider, "actual_model": conversation.actualModel
+        ]
         if let project = conversation.project { head["project"] = projectPayload(project) }
         if let turnID = conversation.turnID { head["lease"] = ["owner": "hub", "turn_id": turnID] }
         return [
             "conversation": head,
-            "messages": conversation.messages.map { message in
-                [
-                    "id": message.id, "role": message.role, "text": message.text, "status": message.status,
-                    "created_at": seconds(message.createdAt),
-                    "attachments": message.attachments.map { ["id": $0.id, "name": $0.name, "mime": $0.mime, "size": $0.size] }
-                ] as [String: Any]
-            },
+            "messages": conversation.messages.map(messagePayload),
             "actions": conversation.actions.map { action in
                 [
                     "id": action.id, "tool": action.tool, "title": action.title, "args_display": action.argsDisplay,
@@ -380,6 +425,24 @@ final class DemoChatHub {
             },
             "artifacts": conversation.artifacts
         ]
+    }
+
+    private static func messagePayload(_ message: Message) -> [String: Any] {
+        var payload: [String: Any] = [
+            "id": message.id, "role": message.role, "text": message.text, "status": message.status,
+            "created_at": seconds(message.createdAt),
+            "attachments": message.attachments.map { ["id": $0.id, "name": $0.name, "mime": $0.mime, "size": $0.size] },
+            "edited_artifacts": message.editedArtifacts
+        ]
+        payload["error_code"] = message.errorCode
+        payload["error_message"] = message.errorMessage
+        payload["parts"] = message.parts
+        if !message.otherVersions.isEmpty {
+            let ids = ([message.id] + message.otherVersions.map(\.id)).sorted()
+            let index = (ids.firstIndex(of: message.id) ?? 0) + 1
+            payload["siblings"] = ["index": index, "count": ids.count, "ids": ids] as [String: Any]
+        }
+        return payload
     }
 
     private static let seedProject = ChatList.Project(id: DemoSeed.Chat.projectID, name: DemoSeed.Chat.projectName)
@@ -421,6 +484,15 @@ final class DemoChatHub {
         return nextID
     }
 
+    /// The list's line for an answer, as the hub takes it (`chatengine.chatPreview` and its 120-character cut): the first
+    /// line with text, without a heading's marks. The first lines of the demo's answers hold no other Markdown.
+    nonisolated static func lastLine(_ answer: String) -> String {
+        let line = answer.components(separatedBy: "\n").lazy
+            .map { $0.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "^#{1,6} +", with: "", options: .regularExpression) }
+            .first { !$0.isEmpty } ?? ""
+        return line.count <= 120 ? line : line.prefix(119) + "…"
+    }
+
     private static func seconds(_ date: Date) -> Int { Int(date.timeIntervalSince1970) }
 }
 
@@ -452,8 +524,7 @@ extension DemoChatHub {
         ])
         all[Feeds.billing] = Conversation(id: Feeds.billing, title: "Who owns the billing API?", messages: [
             Message(id: 301, role: "user", text: "Who owns the billing API?", createdAt: at(15 * 60)),
-            Message(id: 302, role: "assistant", text: "Colleague B leads it since March; colleague C reviews schema changes.",
-                    createdAt: at(14 * 60))
+            Message(id: 302, role: "assistant", text: Feeds.billingAnswer, createdAt: at(14 * 60))
         ], project: seedProject)
         all[Feeds.vendor] = Conversation(
             id: Feeds.vendor, title: "Draft reply to the vendor",
@@ -471,8 +542,9 @@ extension DemoChatHub {
             Message(id: 502, role: "assistant", text: "Bring the Q3 roadmap status and the hiring plan; the agenda has both.",
                     createdAt: at(4 * 86_400 + 60)),
             Message(id: 503, role: "user", text: "and the open risks?", createdAt: at(4 * 86_400 + 30)),
-            Message(id: 504, role: "assistant", text: "Two: the SSO deadline and the export API.", createdAt: at(4 * 86_400))
+            Message(id: 504, role: "assistant", text: Feeds.risksAnswer, createdAt: at(4 * 86_400))
         ])
+        all[Feeds.notes] = releaseNotes(now: now)
         for (offset, title) in DemoSeed.Chat.olderTitles.enumerated() {
             let id = Int64(100 + offset)
             let day = at(Double(9 + offset * 3) * 86_400)
@@ -482,5 +554,42 @@ extension DemoChatHub {
             ])
         }
         return all
+    }
+
+    /// "Release notes": every piece of the chat screen in one place, neutral samples only.
+    static func releaseNotes(now: Date) -> Conversation {
+        let at = { (offset: TimeInterval) in now.addingTimeInterval(-offset) }
+        let ask = { (id: Int64, text: String, offset: TimeInterval) in
+            Message(id: id, role: "user", text: text, createdAt: at(offset))
+        }
+        let reply = { (id: Int64, text: String, offset: TimeInterval) in
+            Message(id: id, role: "assistant", text: text, createdAt: at(offset))
+        }
+        var draft = reply(603, DemoSeed.Chat.ReleaseNotes.draft, 780)
+        draft.otherVersions = [reply(602, DemoSeed.Chat.ReleaseNotes.longDraft, 790)]
+        var edit = reply(605, "Added the sign-in fix under Fixes, as on [the release page](https://example.com/releases).", 710)
+        edit.editedArtifacts = [["key": "release-notes", "kind": "document", "title": "Release 1.4 notes", "version": 2, "passages": 1]]
+        var failed = reply(611, "", 470)
+        failed.status = "error"
+        failed.errorCode = "provider_unavailable"
+        failed.errorMessage = "The demo pretends the provider stopped here."
+        var denied = reply(613, DemoSeed.Chat.ReleaseNotes.notPosted, 410)
+        denied.parts = DemoSeed.Chat.ReleaseNotes.failedPostParts
+        return Conversation(
+            id: DemoSeed.Chat.Feeds.notes, title: "Release notes",
+            messages: [
+                ask(601, "Draft the release notes for version 1.4", 800), draft,
+                ask(604, "Add the sign-in fix to the notes", 720), edit,
+                ask(606, "Compare the last three releases", 660), reply(607, DemoSeed.Chat.ReleaseNotes.comparison, 650),
+                ask(608, "Walk me through the whole release", 560), reply(609, DemoSeed.Chat.ReleaseNotes.walkthrough, 540),
+                ask(610, "Post the summary to #release", 480), failed,
+                ask(612, "Try again", 420), denied,
+                ask(614, "Who still has to sign off?", 310), reply(615, DemoSeed.Chat.ReleaseNotes.signOff, 300)
+            ],
+            artifacts: [[
+                "key": "release-notes", "kind": "document", "title": "Release 1.4 notes", "version": 2,
+                "content": DemoSeed.Chat.ReleaseNotes.notes
+            ]]
+        )
     }
 }

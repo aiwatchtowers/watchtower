@@ -50,16 +50,15 @@ func (module) Info() harness.Info {
 //
 // No Quota and no ReservePeer: OpenCode reports no plan limits, and it is
 // never a default fallback. No WebSearch: no capture shows how it is offered
-// or bounded. No ReadFolder yet: Client.SetReadFolder works through our own
-// tools, but its live turns have not run (TestFolderLive_Turn, #3712). No
-// Connect: not tried. No Quick Connections: an ACP agent takes a server whole,
-// so its tools cannot be narrowed to the owner's list.
+// or bounded. ReadFolder is by our own tools, never OpenCode's. No Connect:
+// not tried. No Quick Connections: an ACP agent takes a server whole, so its
+// tools cannot be narrowed to the owner's list.
 //
 // No ChatGate, although Client.SetGate can hold every tool call: the chat's
 // gated turns need a harness.GatedChild and a caller that wires SetGate, and
 // a row that promises it without them would let such a turn run ungated.
 var llmCaps = caps.Capabilities{Tools: caps.ToolsWatchtower, ToolEvents: true, TextStream: "token", Usage: "split",
-	CostReported: true, Images: true, ReadFolder: caps.ReadFolderNone, TurnCap: "counted", Interrupt: "in_turn",
+	CostReported: true, Images: true, ReadFolder: caps.ReadFolderFolderTools, TurnCap: "counted", Interrupt: "in_turn",
 	WarmSession: true, Connect: caps.ConnectNone}
 
 // ProviderRow implements harness.ProviderRow; run `make gen-agents` after a
@@ -85,14 +84,13 @@ func (module) ProviderRow() caps.ModuleRow {
 	}
 }
 
-// Caps marks the sessions Unguarded: Normalize maps only the `shell` tool, so
-// the guard of an armed session would refuse every other tool as unread. The
-// plugin gate (HookPlugin) waits behind it. Before Unguarded goes, that gate
-// (db.SilentHookPlugin) must compare the heartbeat with the current run's
-// start: until a new run marks itself, the run before's heartbeat counts.
+// Caps: HookPlugin, since a plugin of ours runs the hooks and OpenCode goes on
+// without it. A session whose plugin has not reported in this run is refused a
+// hand-over (watchmangoal.Enforced), and one an arming covers is stopped by
+// the session host's watch (#3542).
 func (module) Caps() harness.Caps {
 	return harness.Caps{LLM: llmCaps, LaunchViaCLI: true, Session: adapter{}.Caps(), Unsupported: maps.Clone(unsupported),
-		Unguarded: true, HookPlugin: true}
+		HookPlugin: true}
 }
 
 func (module) Setup() harness.Setup { return setup{} }

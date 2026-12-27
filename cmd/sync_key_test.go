@@ -337,6 +337,7 @@ func TestDaemonOpenFailed_Codes(t *testing.T) {
 		{"keychain", &dbkey.OSStatusError{Op: "get", Status: -26276}, false},
 		{"sidecar corrupt", dbkey.ErrSidecarCorrupt, false},
 		{"create busy", dbkey.ErrCreateBusy, false},
+		{"key file exposed", dbkey.ErrKeyFileExposed, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var buf bytes.Buffer

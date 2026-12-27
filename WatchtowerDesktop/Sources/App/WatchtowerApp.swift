@@ -264,7 +264,7 @@ class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
 
     /// Pre-meeting push actions: Join / Join + Record route through the shared
     /// `JoinMeetingAction` ("Join + Record" forces recording regardless of the
-    /// auto-record setting); a plain tap navigates to the Calendar tab.
+    /// auto-record setting); a plain tap shows the event in the Meetings tab.
     /// `openURL` is an injectable seam (the `JoinMeetingAction` convention);
     /// internal rather than private so tests can drive the fallback branches.
     /// It carries no default — `route` is the seam's entry point and owns the one.
@@ -277,7 +277,7 @@ class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
     ) async {
         guard actionID == NotificationService.joinActionID
             || actionID == NotificationService.joinRecordActionID else {
-            appState?.selectedDestination = .calendar
+            showMeeting(userInfo, appState: appState)
             return
         }
 
@@ -307,7 +307,18 @@ class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
             _ = openURL(url)
         } else {
             // Nothing to join: make the tap do something visible instead of
-            // silently nothing — land the user on the Calendar tab.
+            // silently nothing — land the user on the Meetings tab.
+            showMeeting(userInfo, appState: appState)
+        }
+    }
+
+    /// The reminder's event, also over an open search; only the tab when the
+    /// reminder names none.
+    @MainActor
+    private static func showMeeting(_ userInfo: [AnyHashable: Any], appState: AppState?) {
+        if let eventID = userInfo["eventId"] as? String, !eventID.isEmpty {
+            appState?.navigateToCalendarEvent(eventID)
+        } else {
             appState?.selectedDestination = .calendar
         }
     }
@@ -383,6 +394,9 @@ struct WatchtowerApp: App {
         }
         // Likewise the survivor alone answers a press on the owner's Stream Deck.
         StreamDeckAnswerReceiver.observe(.live())
+        // And it alone says which workbench is open. No database is open yet:
+        // `initialize()` runs from the delegate or the window, both after this.
+        AppState.shared.streamDeckWorkbench = StreamDeckWorkbenchPublisher(defaults: .standard)
     }
 
     private var rootContent: some View {

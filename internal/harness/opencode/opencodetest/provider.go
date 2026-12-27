@@ -6,18 +6,17 @@ import (
 	"watchtower/internal/agentkind"
 )
 
-// Guarded makes OpenCode, for the test, an agent Watchman may take. The
-// module is Unguarded until Normalize maps its tools, and that refusal comes
-// before the plugin gate (watchmangoal.Enforced), which a real session thus
-// never reaches; the tests of the gate need an agent that does.
-func Guarded(t testing.TB) {
+// Unguarded makes OpenCode, for the test, an agent whose tool calls nothing
+// checks (harness.Caps.Unguarded). No shipped harness is one; the refusals
+// kept for the next one are tested on an agent that can really be launched.
+func Unguarded(t testing.TB) {
 	t.Helper()
 	prev := agentkind.Registry()
 	t.Cleanup(agentkind.KeepView())
 	marked := append([]agentkind.Descriptor(nil), prev...)
 	for i := range marked {
 		if marked[i].Kind == "opencode" {
-			marked[i].Unguarded = false
+			marked[i].Unguarded = true
 		}
 	}
 	agentkind.SetView(func() []agentkind.Descriptor { return marked })

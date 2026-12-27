@@ -1,6 +1,7 @@
 package watchman
 
 import (
+	"cmp"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -197,6 +198,34 @@ func TestClassify_OwnersOwnLimit(t *testing.T) {
 		}
 	}
 	assert.Equal(t, ClassOwner, Classify(PermissionAsk{Tool: "mcp__acme__deploy"}, extra).Class)
+}
+
+// OpenCode's flat name does not show where the server's name ends.
+func TestClassify_OwnersLimitOnAFlatName(t *testing.T) {
+	for _, c := range []struct {
+		pattern, tool, flat string
+		want                Class
+	}{
+		{"post_note", "mcp__acme__notes_post_note", "acme_notes_post_note", ClassOwner},
+		{"mcp__acme_notes__post_note", "mcp__acme__notes_post_note", "acme_notes_post_note", ClassOwner},
+		{"acme_notes__post_note", "mcp__acme__notes_post_note", "acme_notes_post_note", ClassOwner},
+		{"acme_notes_post_note", "mcp__acme__notes_post_note", "acme_notes_post_note", ClassOwner},
+		{"dot.name", "mcp__c__d_dot_name", "c_d_dot_name", ClassOwner},
+		{"mcp__c.d__dot.name", "mcp__c__d_dot_name", "c_d_dot_name", ClassOwner},
+		{"mcp__c.d__dot.name", "mcp__c__d_other", "c_d_other", ClassPass},
+		{"post_note", "mcp__acme__repost_notes", "acme_repost_notes", ClassPass},
+		// OpenCode's own name of a tool the limits know under another one.
+		{"question", "request_user_input", "question", ClassOwner},
+		{"request_user_input", "request_user_input", "question", ClassOwner},
+		{"webfetch", "WebFetch", "webfetch", ClassOwner},
+		{"fetch", "WebFetch", "webfetch", ClassPass},
+		// Another agent's name says where the server ends.
+		{"note", "mcp__acme__view_note", "", ClassPass},
+		{"acme__view_note", "mcp__my_acme__view_note", "", ClassPass},
+	} {
+		v := Classify(PermissionAsk{Tool: c.tool, FlatTool: c.flat, Summary: "{}"}, []db.WatchmanExtraLimit{{Kind: ExtraLimitTool, Pattern: c.pattern}})
+		assert.Equal(t, c.want, v.Class, "%s on %s", c.pattern, cmp.Or(c.flat, c.tool))
+	}
 }
 
 func TestClassify_KeyAndSystemFiles(t *testing.T) {

@@ -75,11 +75,11 @@ func TestAILocalTest_ModelFlagSavesNothing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			aiLocalFixture(t, ai)
 			asked := otherOllama(t)
-			before := fileText(t)
+			before := configText(t)
 			got := testLocalModel(t, "--model", " other ")
 			assert.True(t, got.OK, got.Text)
 			assert.Equal(t, 65536, got.ContextTokens)
-			assert.Equal(t, before, fileText(t))
+			assert.Equal(t, before, configText(t))
 			assert.Equal(t, name == "another model saved", config.LocalOnlyMarked(flagConfig), "only a saved switch that is on has the marker")
 
 			chats := slices.DeleteFunc(asked(), func(b string) bool { return !strings.HasPrefix(b, "/v1/chat/completions ") })

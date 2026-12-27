@@ -24,7 +24,7 @@ func TestCapabilities_TableMatchesSpec(t *testing.T) {
 		"ollama": {Tools: "watchtower+quick_connections", ToolEvents: true, TextStream: "token", Usage: "totals",
 			ReadFolder: "none", TurnCap: "native", Interrupt: "kill_turn", Connect: "none", LocalServer: true},
 		"opencode": {Tools: "watchtower", ToolEvents: true, TextStream: "token", Usage: "split",
-			CostReported: true, Images: true, ReadFolder: "none", TurnCap: "counted", Interrupt: "in_turn",
+			CostReported: true, Images: true, ReadFolder: "folder_tools", TurnCap: "counted", Interrupt: "in_turn",
 			WarmSession: true, Connect: "none"},
 		"copilot": {Tools: "watchtower", ToolEvents: true, TextStream: "token", Usage: "split",
 			Images: true, ReadFolder: "folder_tools", TurnCap: "counted", Interrupt: "kill_turn", Connect: "none"},

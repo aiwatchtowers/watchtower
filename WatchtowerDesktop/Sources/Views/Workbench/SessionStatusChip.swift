@@ -171,7 +171,8 @@ struct SessionStatusPopover: View {
                         .font(.caption)
                     }
                     row(background, action: "Show in Workchat", disabled: Self.workchatOnScreen(
-                        sessionID: sessionID, layout: vm.layout(projectID: project.id))) {
+                        sessionID: sessionID, layout: vm.layout(projectID: project.id))
+                        && vm.coveredPane(projectID: project.id) != .sessionChat(sessionID)) {
                         Task { await vm.showSession(sessionID, workchat: true, inPane: pane, projectID: project.id) }
                     }
                 }

@@ -434,7 +434,7 @@ rulings asks #827, #881, #883). The hub leaves the test workspace for real data 
   `scripts/check-glibc.sh`, `libcrypto.so.3`) → `watchtower-<v>-linux-<arch>.tar.gz` + `.sha256`; `build-app.sh` adds
   `Watchtower-CLI-<v>-arm64.zip` after notarization. Since database encryption Stage 2 that zip holds the stapled
   helper bundle `Watchtower CLI.app` (the CLI needs its embedded profile for the Keychain access group): the owner links
-  `Watchtower CLI.app/Contents/MacOS/watchtower` onto `PATH`. A Linux host stays plaintext (no key kind off darwin, O1 (a)). Supported Linux: 64-bit, glibc ≥ 2.35, `libssl3`.
+  `Watchtower CLI.app/Contents/MacOS/watchtower` onto `PATH`. On Linux the database is encrypted with a `dev` key file beside it (#994, [db-encryption.md](db-encryption.md)); the daemon encrypts an older plaintext one at its start. Supported Linux: 64-bit, glibc ≥ 2.35, `libssl3`.
 - **Short link retry after pairing** (`internal/hub/runtime.go`): a link change (a phone linked or unlinked) opens a
   window in which the link check runs every 2 s (`linkSoonEvery`) for at most 2 min (`linkSoonFor`) until every linked
   phone holds the hub in a slot — `SLOT_ADDED` is best effort, so otherwise a missed one waited for the next
@@ -1341,10 +1341,12 @@ its `Options.Watchman`; without it every kind is `not_supported`.
 - **Start with Watchman (#3675).** `watchman_start` checks in order: a Watchman (`not_supported`), the grants, the
   params, then `startPlace` with `watchmangoal.Preflight` (before any session: the start's own refusals
   `watchman_working` and `goal_reached`, and the hand-over's `stale`, `merge_unset`, `reviews_unset`, `reviews_changed`), then the uploads.
-  It launches with `StartRequest.ForWatchman`: a default agent Watchman cannot take (`Caps.Unguarded`, OpenCode) is
-  refused before any row, `not_supported` with the agent named. It launches without plan-first, checks Take back again, nudges, names an untargeted session from its brief, and
-  hands the session over through the hand-over's own path (the phone's origin). The phone's answer: a failed echo
-  **with** `session_id` (plus `code` on a `conflict`) means the session runs without Watchman; `outcome_unknown` with
+  It launches with `StartRequest.ForWatchman`: a default agent Watchman cannot take (`Caps.Unguarded`, no shipped one) is
+  refused before any row, `not_supported` with the agent named. It launches without plan-first, checks Take back again, nudges, names an untargeted session from its brief,
+  waits for the plugin of an agent whose hooks run in one (OpenCode) to report, 30 s at most from the run's own mark (`awaitHookPlugin`, #3542;
+  a login profile and a worktree's setup come before it and do not count, a run without a mark is waited for 30 min; a silent plugin is refused by the hand-over, `conflict` `not_agent`, a run that
+  ended meanwhile is `session_not_running`; a session whose target is already with Watchman stays covered either way), and hands the session over through the hand-over's own path (the phone's origin). The phone's answer: a failed echo
+  **with** `session_id` (plus `code` on a `conflict`) means the session runs without Watchman (`session_not_running`: it ended); `outcome_unknown` with
   an id means the hand-over was not confirmed, without one that a session may have started; a failed echo without an
   id means nothing started. It is claimed begun (`NonIdempotentKinds`), echoes `received`, and both kinds expire
   after 24 h (`sessionRequestKinds`). The heartbeat carries `capabilities.watchman_start: "on"` when the hub has a

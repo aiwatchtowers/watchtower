@@ -162,7 +162,7 @@ func apiTokenNetworkDetail(err error) (string, bool) {
 }
 
 // newJiraClientForAccount builds a short-lived client (a CLI command, a
-// tool) of account: Basic auth from its token file for an API-token
+// tool) of account: Basic auth from its saved token for an API-token
 // account, else its OAuth client in the resolver order. The daemon builds
 // its own (buildAtlassianClients), with a refresh source that re-reads the
 // row.

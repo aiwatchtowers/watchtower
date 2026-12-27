@@ -281,7 +281,7 @@ final class HomeViewTests: XCTestCase {
         let slack = GettingReadySourceRow(source: .slack, features: [.digests, .streamDigests, .tracks])
         XCTAssertEqual(GettingReadyZoneView.connectLine(slack), "Connect Slack to get Digests and Track my threads")
         let calendar = GettingReadySourceRow(source: .calendar, features: [.calendar])
-        XCTAssertEqual(GettingReadyZoneView.connectLine(calendar), "Connect a calendar to get Calendar")
+        XCTAssertEqual(GettingReadyZoneView.connectLine(calendar), "Connect a calendar to see your schedule in Meetings")
     }
 
     func testHideButtonCallsHide() throws {

@@ -53,7 +53,7 @@ func SeedLedger(ctx context.Context, database *db.DB, accountsFn func(context.Co
 }
 
 // assertEveryEnabledAccountResolved fails when accountsFn dropped an enabled
-// Slack account (its token file is missing or unreadable). Seeding the rest and
+// Slack account (its saved token is missing or unreadable). Seeding the rest and
 // reporting success would arm the feature with one account's whole history
 // still unseen.
 func assertEveryEnabledAccountResolved(database *db.DB, accounts []Account) error {

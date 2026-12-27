@@ -39,15 +39,15 @@ func TestAILocal_ALostSectionIsDamaged(t *testing.T) {
 			assert.Contains(t, st.Text, "Watchtower's settings can't be read. ")
 			assert.Contains(t, st.Sources, "meetings")
 
-			before := fileText(t)
+			before := configText(t)
 			for _, args := range [][]string{{"--model", "qwen"}, {"--server", "http://localhost:1"}, {"--add-source", "email"}, {"--on-battery=true"}} {
 				_, err := runAILocal(t, append([]string{"set"}, args...)...)
 				require.ErrorContains(t, err, "Watchtower's settings can't be read", "%v", args)
-				assert.Equal(t, before, fileText(t))
+				assert.Equal(t, before, configText(t))
 			}
 
 			assert.Equal(t, aiLocalSetJSON{NeedsConfirmation: true, Waiting: 1}, aiLocalSet(t, "--enabled=false"))
-			assert.Equal(t, before, fileText(t))
+			assert.Equal(t, before, configText(t))
 
 			require.True(t, aiLocalSet(t, "--enabled=true", "--model", "qwen").Saved, "keeping everything here lets nothing go")
 			assert.True(t, savedLocalOnly(t).Covers("meetings"))
@@ -62,7 +62,7 @@ func TestAILocalSet_NeverWritesAnOffNobodyAskedFor(t *testing.T) {
 	assert.Equal(t, "off", aiLocalStatus(t).State, "no trace of earlier use")
 	for _, args := range [][]string{{"--model", "qwen"}, {"--server", os.Getenv("WATCHTOWER_AI_OLLAMA_URL")}} {
 		require.True(t, aiLocalSet(t, args...).Saved)
-		enabled, _ := config.LocalOnlySpelled([]byte(fileText(t)))
+		enabled, _ := config.LocalOnlySpelled([]byte(configText(t)))
 		assert.False(t, enabled, "%v", args)
 	}
 	require.True(t, aiLocalSet(t, "--enabled=true").Saved)
@@ -78,7 +78,7 @@ func TestAILocal_WaitingImagesAloneAreNoTrace(t *testing.T) {
 	holdImage(t, d)
 	assert.Equal(t, "off", aiLocalStatus(t).State)
 	require.True(t, aiLocalSet(t, "--model", "qwen").Saved)
-	enabled, _ := config.LocalOnlySpelled([]byte(fileText(t)))
+	enabled, _ := config.LocalOnlySpelled([]byte(configText(t)))
 	assert.False(t, enabled)
 	assert.True(t, aiLocalSet(t, "--enabled=false").NeedsConfirmation)
 	assert.True(t, aiLocalSet(t, "--enabled=true").Saved, "turning it on asks nothing")
@@ -371,9 +371,9 @@ func TestAILocalSet_AsksWhenTheWorkCannotBeCounted(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			d, _ := aiLocalFixture(t, section(true, "meetings"))
 			prepare(t, d)
-			before := fileText(t)
+			before := configText(t)
 			assert.Equal(t, aiLocalSetJSON{NeedsConfirmation: true, Waiting: 1}, aiLocalSet(t, "--enabled=false"))
-			assert.Equal(t, before, fileText(t))
+			assert.Equal(t, before, configText(t))
 			assert.True(t, aiLocalSet(t, "--enabled=false", "--confirm-waiting", "1").Saved)
 		})
 	}

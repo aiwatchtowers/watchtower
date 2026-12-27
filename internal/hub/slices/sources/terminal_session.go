@@ -159,7 +159,8 @@ type sessionPayload struct {
 	ReportPRLineClipped *bool   `json:"report_pr_line_clipped,omitempty"`
 	// WatchIssue is why the Mac cannot watch a working codex session
 	// (missing/permission/compressed/unreadable, spec 2026-11-05 §3.5), or
-	// `lost`: a session's plugin lost its events (db.WatchIssueCode);
+	// `lost`/`silent`: a session's plugin lost its events or did not
+	// answer (db.WatchIssueCode);
 	// absent when watched. The caption then reads "Working · not watched".
 	WatchIssue *string `json:"watch_issue,omitempty"`
 	// WatchHelp is the Mac's tooltip for WatchIssue (watchHelp, the Swift
@@ -545,8 +546,11 @@ type sessionState struct {
 // session not watched for issue (U6); a code it does not know reads as
 // unreadable. The Kit fixture workbench/watch_help.json pins both.
 func watchHelp(issue string) string {
-	if issue == db.WatchIssueLost {
+	switch issue {
+	case db.WatchIssueLost:
 		return "Watchtower lost this agent's events, so it can't tell what the agent is doing. Start the session again."
+	case db.WatchIssueSilent:
+		return "Watchtower's plugin did not answer, so Watchtower stopped the session. Restart the session."
 	}
 	reason := "Watchtower can't read this session's log."
 	switch issue {

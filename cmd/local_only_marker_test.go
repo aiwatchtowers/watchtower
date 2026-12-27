@@ -178,14 +178,14 @@ func TestAILocalSet_OffByHandLosesTheMarkerAtTheNextWrite(t *testing.T) {
 func TestAILocalSet_OnIsRefusedWithoutTheMarker(t *testing.T) {
 	aiLocalFixture(t, section(false, "slack"))
 	localOllama(t, "OK")
-	before := fileText(t)
+	before := configText(t)
 	dir := filepath.Dir(flagConfig)
 	require.NoError(t, os.WriteFile(flagConfig+".lock", nil, 0o600))
 	require.NoError(t, os.Chmod(dir, 0o500)) // a folder nothing can be written to
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 	_, err := runAILocal(t, "set", "--enabled=true")
 	require.EqualError(t, err, "Couldn't turn this on: Watchtower can't write to its settings folder.")
-	assert.Equal(t, before, fileText(t))
+	assert.Equal(t, before, configText(t))
 }
 
 func TestAILocal_AMissingFileIsRepairedFromTheScreen(t *testing.T) {
@@ -251,7 +251,7 @@ func TestAILocalSet_TheFirstOnHasNothingTicked(t *testing.T) {
 			localOllama(t, "OK")
 			for _, args := range calls {
 				require.True(t, aiLocalSet(t, args...).Saved)
-				assert.Contains(t, fileText(t), "sources: []")
+				assert.Contains(t, configText(t), "sources: []")
 			}
 			assert.Equal(t, "no_source", aiLocalStatus(t).State)
 			assert.Empty(t, keptRawSources())

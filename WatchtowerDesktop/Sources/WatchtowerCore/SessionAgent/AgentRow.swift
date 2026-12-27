@@ -65,8 +65,9 @@ package struct AgentRow: Decodable, Equatable, Sendable {
         /// empty for one without a stand-in, and for a row without the llm role.
         package var reservePeer: String = ""
         /// Nothing checks its tool calls against Watchman's limits yet:
-        /// Watchman takes no session of it (Go's `harness.Caps.Unguarded`).
-        package var unguarded: Bool = false
+        /// Watchman takes no session of it (Go's `harness.Caps.Unguarded`);
+        /// a row that does not say reads as unguarded, as in the Kit.
+        package var unguarded: Bool = true
         /// `launch-args` writes files for one session, and the session's run
         /// records its own start (Go's `harness.SessionPreparer`).
         package var preparesSession: Bool = false
@@ -83,7 +84,7 @@ package struct AgentRow: Decodable, Equatable, Sendable {
             assistantConnectors = c.value("assistant_connectors", false)
             quota = c.value("quota", false)
             reservePeer = (c.optional("llm") as Provider?)?.reservePeer ?? ""
-            unguarded = c.value("unguarded", false)
+            unguarded = c.value("unguarded", true)
             preparesSession = c.value("prepares_session", false)
             hookPlugin = c.value("hook_plugin", false)
         }

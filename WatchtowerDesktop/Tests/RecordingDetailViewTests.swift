@@ -565,8 +565,11 @@ final class RecordingDetailViewTests: XCTestCase {
             try $0.execute(sql: "DELETE FROM ai_local_state")
             try $0.execute(sql: "UPDATE meeting_transcripts SET summary_json = ? WHERE id = 1", arguments: [recapJSON])
         }
-        tick.yield()
-        await pane.until("the line is gone", turns: 5_000) { !pane.shows(waitingLine) }
+        // A look that the pane's restarted wait misses comes again, as every 15 s in the app.
+        await pane.until("the line is gone", turns: 5_000) {
+            tick.yield()
+            return !pane.shows(waitingLine)
+        }
         await pane.settle()
         XCTAssertFalse(pane.shows("Waiting for power"))
     }

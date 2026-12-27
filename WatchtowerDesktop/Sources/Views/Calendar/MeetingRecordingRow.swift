@@ -7,6 +7,10 @@ import WatchtowerCore
 struct MeetingRecordingRow: View {
     let item: RecordingListItem
     let isSelected: Bool
+    /// What the search found, marked in the title.
+    var titleMatches: [Range<String.Index>] = []
+    /// The search's first match outside the title: one more line under the row's.
+    var place: RecordingPlace?
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
@@ -16,7 +20,8 @@ struct MeetingRecordingRow: View {
                 .frame(width: 16)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(item.title)
+                (titleMatches.isEmpty
+                    ? Text(item.title) : Text(RecordingHighlight.text(item.title, matches: titleMatches)))
                     .font(.callout)
                     .lineLimit(2)
 
@@ -34,6 +39,13 @@ struct MeetingRecordingRow: View {
                 }
                 .font(.caption2)
                 .foregroundStyle(.secondary)
+
+                if let place {
+                    Text(Self.placeLine(place))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
             }
 
             Spacer()
@@ -73,5 +85,49 @@ struct MeetingRecordingRow: View {
             return nil
         }
         return eventTitle
+    }
+
+    /// The excerpt with its match marked, after the name of the field it is
+    /// from; what was said in the recording has no name before it.
+    static func placeLine(_ place: RecordingPlace) -> AttributedString {
+        let source = switch place.source {
+        case .event: "Meeting: "
+        case .people: "People: "
+        case .notes: "Notes: "
+        case .transcript: ""
+        }
+        return AttributedString(source) + RecordingHighlight.text(place.excerpt.text, matches: [place.excerpt.match])
+    }
+}
+
+/// Marks the matches of the search in recordings in a text.
+enum RecordingHighlight {
+    struct Piece: Equatable {
+        var text: String
+        let isMatch: Bool
+    }
+
+    static func text(_ text: String, matches: [Range<String.Index>]) -> AttributedString {
+        pieces(of: text, matches: matches).reduce(into: AttributedString()) { marked, piece in
+            var part = AttributedString(piece.text)
+            if piece.isMatch { part.backgroundColor = Color.yellow.opacity(ChipTint.strokeOpacity) }
+            marked += part
+        }
+    }
+
+    /// `text` cut into matched and other parts. A match may end inside a
+    /// Character (a word before U+200D): the whole Character is marked.
+    static func pieces(of text: String, matches: [Range<String.Index>]) -> [Piece] {
+        var pieces: [Piece] = []
+        for index in text.indices {
+            let next = text.index(after: index)
+            let isMatch = matches.contains { $0.lowerBound < next && index < $0.upperBound }
+            if pieces.last?.isMatch == isMatch {
+                pieces[pieces.count - 1].text.append(text[index])
+            } else {
+                pieces.append(Piece(text: String(text[index]), isMatch: isMatch))
+            }
+        }
+        return pieces
     }
 }

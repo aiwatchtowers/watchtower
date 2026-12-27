@@ -32,8 +32,8 @@ package enum ReviewerSurface {
 
     /// How the configured provider reads the folder: Claude through its
     /// read-only file tools, Codex through its shell under the read-only
-    /// sandbox, Copilot through Watchtower's folder tools, Ollama and
-    /// OpenCode not at all (the turn then runs without the folder).
+    /// sandbox, OpenCode through Watchtower's folder tools, Ollama not at
+    /// all (its turn then runs without the folder).
     package enum Reader: Equatable, Sendable {
         case claudeTools, codexSandbox, folderTools, none
 

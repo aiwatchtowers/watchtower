@@ -31,6 +31,17 @@ func loadKeyErrorSentences(t *testing.T) map[string]string {
 	return m
 }
 
+// The Desktop shows the same words (DatabaseManagerOrphanTests.assertOrphan).
+func TestExplainKeyError_OrphanOriginal(t *testing.T) {
+	msg, ok := explainKeyError(fmt.Errorf("opening database: %w", &db.OrphanTempError{Path: "/x/watchtower.db"}))
+	assert.True(t, ok)
+	assert.Equal(t, "Watchtower found watchtower.db.encrypting, an unencrypted copy of its database, "+
+		"but watchtower.db is missing or empty, so it changed nothing. "+
+		"If you moved watchtower.db, stop Watchtower, then put that same file back, with its -wal and -shm if you moved them, not an older copy: Watchtower could then delete watchtower.db.encrypting. "+
+		"If you do not have it, stop Watchtower, move watchtower.db-wal and watchtower.db-shm out of the folder if they are there, "+
+		"then rename watchtower.db.encrypting to watchtower.db.", msg)
+}
+
 // TestExplainKeyError_EachSentinel: every named key failure, wrapped as an
 // opener wraps it, gives its one sentence, equal to its entry in
 // cmd/testdata/dbkey/key_error_sentences.json; ErrNoKeySource has its own, never
@@ -50,6 +61,24 @@ func TestExplainKeyError_EachSentinel(t *testing.T) {
 	require.NotErrorIs(t, unreadable, dbkey.ErrSidecarCorrupt, "the store's raw I/O error, which cmd must classify")
 	require.NotErrorIs(t, unreadable, dbkey.ErrKeyMissing)
 
+	// A key-file workspace without its dbkey.dev, as the real store returns it.
+	dir = t.TempDir()
+	key, err := dbkey.NewStore(nil).ForNew(dir)
+	require.NoError(t, err)
+	clear(key)
+	require.NoError(t, os.Remove(filepath.Join(dir, dbkey.DevKeyFile)))
+	_, keyFileMissing := dbkey.NewStore(nil).Existing(dir)
+	require.ErrorIs(t, keyFileMissing, dbkey.ErrKeyMissing)
+
+	// One whose dbkey.dev others can read.
+	dir = t.TempDir()
+	key, err = dbkey.NewStore(nil).ForNew(dir)
+	require.NoError(t, err)
+	clear(key)
+	require.NoError(t, os.Chmod(filepath.Join(dir, dbkey.DevKeyFile), 0o644))
+	_, keyFileExposed := dbkey.NewStore(nil).Existing(dir)
+	require.Error(t, keyFileExposed)
+
 	wrap := func(err error) error {
 		return fmt.Errorf("opening database: opening database /x/watchtower.db: %w", err)
 	}
@@ -60,6 +89,8 @@ func TestExplainKeyError_EachSentinel(t *testing.T) {
 	}{
 		{"locked", "ErrLocked", "locked", dbkey.ErrLocked, ""},
 		{"key missing", "ErrKeyMissing", "key_missing", dbkey.ErrKeyMissing, ""},
+		{"key file missing", "ErrKeyFileMissing", "key_missing", keyFileMissing, ""},
+		{"key file exposed", "ErrKeyFileExposed", "key_file_exposed", keyFileExposed, ""},
 		{"key missing over a damaged sidecar", "ErrKeyMissing", "key_missing",
 			fmt.Errorf("%w: %w", dbkey.ErrKeyMissing, dbkey.ErrSidecarCorrupt), ""},
 		{"unwrap rejected", "ErrKeyMissing", "key_missing",
@@ -102,6 +133,33 @@ func TestExplainKeyError_EachSentinel(t *testing.T) {
 	} {
 		_, ok := explainKeyError(err)
 		assert.False(t, ok, "%v is no key failure", err)
+	}
+}
+
+// TestForNewOnLinuxReplacesAMacSidecar_NoEntitlementSentence: a Mac's
+// encrypted folder where there is no Keychain. The command answers
+// no_entitlement and its sentence, which offers neither the recovery phrase
+// nor Start Fresh, as an unentitled Mac build does.
+func TestForNewOnLinuxReplacesAMacSidecar_NoEntitlementSentence(t *testing.T) {
+	for _, pendingOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pending only %v", pendingOnly), func(t *testing.T) {
+			w := newKeyWorkspace(t)
+			w.macWorkspace(t)
+			if pendingOnly {
+				require.NoError(t, os.Rename(filepath.Join(w.dir, dbkey.SidecarFile), filepath.Join(w.dir, dbkey.PendingFile)))
+			}
+			linux := dbkey.NewStore(nil)
+			withTestKeyStore(t, linux)
+			_, forNew := linux.ForNew(w.dir)
+			_, open := db.OpenExisting(w.dbPath, 0)
+			for what, err := range map[string]error{"ForNew": forNew, "open": open} {
+				require.Error(t, err, what)
+				ke, ok := classifyKeyError(fmt.Errorf("opening database: %w", err))
+				require.True(t, ok, what)
+				assert.Equal(t, "no_entitlement", ke.code, what)
+				assert.Equal(t, keySentenceNoEntitlement, ke.msg, what)
+			}
+		})
 	}
 }
 

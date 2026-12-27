@@ -20,6 +20,7 @@ import (
 // call, and his yes lets it run.
 func TestGuardStop_ToTheCardAndBack(t *testing.T) {
 	r := newGuardRepo(t)
+	setAutoMerge(t, r.d, "off") // the owner's merges
 	head := guardHead
 	ghAnswers(t, &head)
 	r.git("remote", "set-url", "origin", "git@github.com:acme/x.git") // leak-check:allow

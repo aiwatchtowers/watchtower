@@ -24,6 +24,9 @@ func TestMain(m *testing.M) {
 	if path := os.Getenv(lockProbeEnv); path != "" {
 		os.Exit(runLockProbe(path))
 	}
+	if path := os.Getenv(lockHolderEnv); path != "" {
+		os.Exit(runLockHolder(path))
+	}
 	RegisterKindValidator(testKindValidator)
 	RegisterCoachDestinationCodec(testCoachCodec)
 	RegisterConnectorCallTools(testConnectorCallTools)

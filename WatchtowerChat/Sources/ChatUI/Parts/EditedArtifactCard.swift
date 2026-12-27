@@ -71,6 +71,7 @@ struct ArtifactCardLayout<Trailing: View>: View {
                 Text(title)
                     .font(.callout.weight(.medium))
                     .lineLimit(1)
+                    .chatVoiceOverActions()
                 Text(subtitle).font(.caption).foregroundStyle(.secondary)
                 if let note {
                     Text(note).font(.caption).foregroundStyle(.secondary)
