@@ -11,7 +11,7 @@ A handed session used to show a terminal you were not meant to type in. The view
 <!-- learn
 id: watchman-view-chat-edit
 title: Edit and regenerate in the goal chat
-text: Press **Edit** on your message or **Regenerate** on an answer in the goal chat, then flip between versions. On the phone, press and hold the message.
+text: **Edit** your message or **Regenerate** an answer, then flip versions. On the phone, press and hold the message.
 area: assistant
 level: next
 kind: feature
