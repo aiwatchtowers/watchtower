@@ -160,11 +160,27 @@ struct InboxTabView: View {
                             .detailRoot(isFirst: navigation.inboxPath.count == 1)
                             .onAppear { navigation.noteInboxRoot(route) }
                     }
+                    // A route a `RouteLink` pushed above the first screen, at its place (`InboxPathSlot`).
+                    .navigationDestination(for: InboxPathSlot.self) { slot in
+                        Group {
+                            if let route = slot.route.base as? InboxRoute {
+                                InboxDestination(route: route, center: center, shot: shot)
+                                    .id(slot)
+                                    .detailRoot(isFirst: false)
+                            } else {
+                                NowStackRouteView(route: slot.route, replica: env.workbenchReplica)
+                            }
+                        }
+                        .environment(\.localPushScope, slot.scope)
+                    }
                     .nowDestinations(replica: env.workbenchReplica)
                     // `refresh(.pull)` fetches every slice in one pass: Now's replica and the Inbox feed alike. Here,
                     // over the destinations, every pushed screen has it too, as before the columns.
                     .refreshable { await env.refresh(.pull) }
             }
+            // On the detail stack, so every pushed screen's `RouteLink` pushes at its place (`InboxPathSlot`); the
+            // list column keeps the plain links.
+            .environment(\.routeWrap, .inbox)
         }
     }
 

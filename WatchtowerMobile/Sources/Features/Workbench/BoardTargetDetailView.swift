@@ -13,8 +13,6 @@ struct BoardTargetDetailView: View {
     let replica: WorkbenchReplicaModel
     let writer: BoardWriter
     let targetID: Int64
-    /// The root a reply goes under; nil for a new comment.
-    @State private var replyTo: BoardTargetDetailModel.CommentRow?
     /// The session the start sheet's Open session or Open it goes to.
     @State private var sendError: String?
     @FocusState private var composerFocused: Bool
@@ -121,11 +119,22 @@ struct BoardTargetDetailView: View {
     /// The session started from this target, pushed over it.
     private var sessionPush: LocalPushKey { LocalPushKey(tab: sheetTab, slot: "board-target-\(targetID)-session", scope: pushScope) }
 
-    /// The comment being typed, kept by the navigation so a fold that builds this screen again keeps it (iPhone Duo
-    /// spec §7).
+    /// The comment being typed and the thread it answers, kept by the navigation so a fold that builds this screen
+    /// again keeps both (iPhone Duo spec §7): a reply stays a reply.
+    private var kept: TargetCommentDraft {
+        get { env.navigation.commentDrafts[targetID] ?? TargetCommentDraft() }
+        nonmutating set { env.navigation.commentDrafts[targetID] = newValue.isEmpty ? nil : newValue }
+    }
+
     private var draft: CommentDraft {
-        get { env.navigation.commentDrafts[targetID] ?? CommentDraft() }
-        nonmutating set { env.navigation.commentDrafts[targetID] = newValue.text.isEmpty ? nil : newValue }
+        get { kept.comment }
+        nonmutating set { kept.comment = newValue }
+    }
+
+    /// The root a reply goes under; nil for a new comment.
+    private var replyTo: BoardTargetDetailModel.CommentRow? {
+        get { kept.replyTo }
+        nonmutating set { kept.replyTo = newValue }
     }
 
     private var draftText: Binding<String> {
@@ -411,8 +420,7 @@ struct BoardTargetDetailView: View {
             }
             // A draft edited while it was sending is kept.
             if sent, draft.text == text {
-                draft.text = ""
-                replyTo = nil
+                kept = TargetCommentDraft()
             }
         }
     }
@@ -434,4 +442,13 @@ struct BoardTargetDetailView: View {
             }
         }
     }
+}
+
+/// A target's comment being typed and the root it replies under (nil for a new comment), as the navigation keeps it.
+struct TargetCommentDraft {
+    var comment = CommentDraft()
+    var replyTo: BoardTargetDetailModel.CommentRow?
+
+    var isEmpty: Bool { comment.text.isEmpty && replyTo == nil }
+    var text: String { comment.text }
 }

@@ -407,30 +407,81 @@ final class DuoFoldStateTests: XCTestCase {
 
     // MARK: - Local pushes per screen
 
-    /// Session 11, its target pushed over it, and that target's session 11 pushed over the target: each screen keys
-    /// its own pushes by its place (codex blocker), so the inner session starts with none and backing out is bounded.
+    /// Session 10, its target pushed over it, and the target's session 10 opened from its row as a finger does: each
+    /// screen keys its own pushes by its place (codex blocker), so the inner session does not find the outer one's
+    /// target push and present it too, and backing out is bounded. The row goes through the real `RouteLink`, so a
+    /// place the push leaves out shows here, not only in the keys. SwiftUI keeps a screen pushed by
+    /// `navigationDestination(item:)` above the path's screens, so the inner session lands under the target.
     func testSameSessionTwiceKeepsItsOwnPushes() async throws {
         let (root, host) = try await hosted(Self.workbenchTab())
         defer { host.close() }
         let navigation = root.env.navigation
+        await root.env.deviceSettings.setTypingRequested(true)
         navigation.tab = .workbench
-        navigation.workbenchPath = [DuoLayoutTests.acme, DuoLayoutTests.session(11)]
-        try await DuoLayoutTests.turn(host, "session 11") { Self.deepest(host) == 3 }
-        let target = LocalPushKey(tab: .workbench, slot: "workchat-11-target", scope: "d0")
-        navigation.setLocalPush(BoardTargetRoute(id: 434), for: target)
-        try await DuoLayoutTests.turn(host, "the target over the session") { Self.deepest(host) == 4 }
-        let session = LocalPushKey(tab: .workbench, slot: "board-target-434-session", scope: target.slot)
-        navigation.setLocalPush(SessionRoute(id: 11), for: session)
-        try await DuoLayoutTests.turn(host, "session 11 again over the target") { Self.deepest(host) == 5 }
-        _ = host.pump { false }
-        XCTAssertEqual(Self.deepest(host), 5, "the inner session pushed nothing of the outer one's")
-        XCTAssertEqual(Set(navigation.localPushes.keys), [target, session])
-        navigation.clearLocalPush(session)
-        try await DuoLayoutTests.turn(host, "back on the target") { Self.deepest(host) == 4 }
-        navigation.clearLocalPush(target)
-        try await DuoLayoutTests.turn(host, "back on the session") { Self.deepest(host) == 3 }
-        XCTAssertTrue(navigation.localPushes.isEmpty)
+        navigation.workbenchPath = [DuoLayoutTests.acme, DuoLayoutTests.session(10)]
+        let outer = LocalPushKey(tab: .workbench, slot: "workchat-10-target", scope: "d0")
+        try await assertSameSessionTwice(
+            host, navigation, outer: outer, depth: 3,
+            path: { navigation.workbenchPath.count }, popSession: { navigation.workbenchPath.removeLast() }
+        )
     }
+
+    /// The same on the Inbox: its screens above the first carry their place too (`InboxPathSlot`).
+    func testSameSessionTwiceOnTheInboxKeepsItsOwnPushes() async throws {
+        let (root, host) = try await hosted(RootTabView())
+        defer { host.close() }
+        let navigation = root.env.navigation
+        await root.env.deviceSettings.setTypingRequested(true)
+        navigation.tab = .inbox
+        navigation.inboxPath = NavigationPath([SessionRoute(id: 10)])
+        let outer = LocalPushKey(tab: .inbox, slot: "workchat-10-target", scope: "")
+        try await assertSameSessionTwice(
+            host, navigation, outer: outer, depth: 2,
+            path: { navigation.inboxPath.count }, popSession: { navigation.inboxPath.removeLast() }
+        )
+    }
+
+    /// From session 10 shown `depth` deep: its target pushed under `outer` (the key the session's "Open board target"
+    /// sets), the target's session 10 row tapped; then back out one screen at a time, `popSession` taking the inner
+    /// session off the path.
+    private func assertSameSessionTwice(
+        _ host: HostedStack,
+        _ navigation: AppNavigation,
+        outer: LocalPushKey,
+        depth: Int,
+        line: UInt = #line,
+        path: () -> Int,
+        popSession: () -> Void
+    ) async throws {
+        try await DuoLayoutTests.turn(host, "session 10", line: line) { Self.deepest(host) == depth }
+        XCTAssertFalse(Self.shows(Self.targetSessions, in: host), line: line)
+        let onPath = path()
+        navigation.setLocalPush(BoardTargetRoute(id: 430), for: outer)
+        try await DuoLayoutTests.turn(host, "the target over the session", line: line) {
+            Self.deepest(host) == depth + 1 && Self.shows(Self.targetSessions, in: host)
+        }
+        try await DuoLayoutTests.turn(host, "the target's session row takes the tap", line: line) {
+            Self.activate(host) { label, _ in label.hasPrefix("Session report, ") && label.contains("#430 · ") }
+        }
+        try await DuoLayoutTests.turn(host, "session 10 again on the path", line: line) {
+            path() == onPath + 1 && Self.deepest(host) >= depth + 2
+        }
+        _ = host.pump { false }
+        XCTAssertEqual(Self.deepest(host), depth + 2, "the inner session presented nothing of the outer one's", line: line)
+        XCTAssertEqual(Set(navigation.localPushes.keys), [outer], line: line)
+        navigation.clearLocalPush(outer)
+        try await DuoLayoutTests.turn(host, "the target gone, the inner session on top", line: line) {
+            Self.deepest(host) == depth + 1 && !Self.shows(Self.targetSessions, in: host)
+        }
+        _ = host.pump { false }
+        XCTAssertEqual(Self.deepest(host), depth + 1, "the inner session pushes nothing once the outer one's push went", line: line)
+        popSession()
+        try await DuoLayoutTests.turn(host, "back on the session", line: line) { Self.deepest(host) == depth }
+        XCTAssertTrue(navigation.localPushes.isEmpty, line: line)
+    }
+
+    /// Target 430's "Sessions on it" header: on screen while the target is on top.
+    private static let targetSessions = "Sessions on it, 1"
 
     /// In two columns Back in the list drops the workbench and keeps the session on the right (spec §2): the
     /// session's own push stays with it (codex major).
@@ -481,7 +532,94 @@ final class DuoFoldStateTests: XCTestCase {
     /// A target's unsent comment survives a fold.
     func testFoldKeepsTargetCommentDraft() async throws {
         let navigation = try await assertFoldKeepsTypedText(on: [DuoLayoutTests.acme, DuoLayoutTests.target(434)])
-        XCTAssertEqual(navigation.commentDrafts[434]?.text, Self.typed)
+        XCTAssertEqual(navigation.commentDrafts[434]?.comment.text, Self.typed)
+    }
+
+    /// A reply started on a target, folded, then sent: it goes as a reply to that comment, not as a new one (the
+    /// thread it answers is kept with the text).
+    func testFoldKeepsTheReplyTarget() async throws {
+        let (root, host) = try await hosted(Self.workbenchTab())
+        defer { host.close() }
+        let navigation = root.env.navigation
+        navigation.tab = .workbench
+        navigation.workbenchPath = [DuoLayoutTests.acme, DuoLayoutTests.target(415)]
+        try await DuoLayoutTests.turn(host, "Reply takes the tap") {
+            Self.activate(host) { label, _ in label.hasPrefix("Reply to ") }
+        }
+        var field: UIView?
+        try await DuoLayoutTests.turn(host, "the reply's field") {
+            field = DuoLayoutTests.detailTop(host)?.view.flatMap(Self.editable)
+            return field != nil && Self.shows("Send reply", in: host)
+        }
+        Self.type(Self.typed, into: try XCTUnwrap(field))
+        host.resize(to: DuoLayoutTests.inner)
+        try await DuoLayoutTests.turn(host, "Send reply after the fold") {
+            navigation.columnMode == .columns && Self.isEnabled("Send reply", in: host)
+        }
+        _ = host.pump { false }
+        try await DuoLayoutTests.turn(host, "Send reply takes the tap") { WorkbenchHostedDemo.activate("Send reply") }
+        var sent: PendingAction?
+        try await DuoLayoutTests.turn(host, "the reply in the outbox") {
+            sent = try? root.env.store.pendingActions().last { [.boardCommentAdd, .boardCommentReply].contains($0.action.kind) }
+            return sent != nil
+        }
+        XCTAssertEqual(sent?.action.kind, .boardCommentReply)
+        XCTAssertEqual(sent?.entityRecordName, "workbench_comment-80")
+        try await DuoLayoutTests.turn(host, "the text and the reply leave together") { navigation.commentDrafts[415] == nil }
+    }
+
+    /// An image line the Mac applied while its chat was not on screen: the kept draft settles when the chat comes
+    /// back, so Send is not left off waiting for a change that came before it (codex major).
+    func testAnImageLineSettledWhileTheChatWasGoneFreesSend() async throws {
+        let (root, host) = try await hosted(Self.workbenchTab())
+        defer { host.close() }
+        let navigation = root.env.navigation
+        await root.env.deviceSettings.setTypingRequested(true)
+        navigation.tab = .workbench
+        navigation.workbenchPath = [DuoLayoutTests.acme]
+        let staging = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: staging) }
+        let images = StagedImages(
+            workbenchID: DemoSeed.acmeID, hubID: "hub", deviceID: { "device-1" }, uploader: AppliedUploads(), staging: staging)
+        let draft = navigation.workchatDraft(10)
+        draft.attach(images)
+        draft.text = Self.typed
+        images.add(.camera(try Self.png()))
+        await images.settled()
+        try await draft.send(sessionID: 10, through: root.env.sessionInputs)
+        let id = try XCTUnwrap(draft.sentID, "the image line went")
+        var echo = try XCTUnwrap(root.env.store.pendingActions().first { $0.id == id }).action
+        echo.status = .applied
+        echo.result = ["delivery": .string("submitted")]
+        root.env.sessionInputs.receiveApplied(echo)
+        // Whatever else the line brings (the outbox's own echo, the replica) lands while the chat is still gone.
+        _ = host.pump { false }
+        XCTAssertNotNil(root.env.sessionInputs.lineDeliveries[id], "the Mac's answer is in")
+        XCTAssertTrue(draft.isWaiting, "nothing settles it while the chat is gone")
+        navigation.workbenchPath = [DuoLayoutTests.acme, DuoLayoutTests.session(10)]
+        try await DuoLayoutTests.turn(host, "the draft settles on return") { !draft.isWaiting }
+        XCTAssertEqual(draft.text, "", "the sent text left the composer")
+    }
+
+    /// Tune Inbox outlives the Inbox going back to its root (another hub's Inbox): its chat is not a card's.
+    func testInboxResetKeepsTuneInbox() async throws {
+        let (root, host) = try await hosted(RootTabView())
+        defer { host.close() }
+        let navigation = root.env.navigation
+        navigation.tab = .inbox
+        let chat = root.env.proposalChat { $0.tuneSession(folderID: 7, deviceID: nil) }
+        navigation.present(.tuneChat(chat), in: .inbox)
+        try await DuoLayoutTests.turn(host, "the Tune sheet is up") {
+            Self.presented(host).contains { HostedStack.accessibilityLabels(in: $0.view).contains(TuneText.title) }
+        }
+        let shown = try XCTUnwrap(navigation.sheet[.inbox]?.id)
+        navigation.resetInbox()
+        _ = host.pump { false }
+        XCTAssertEqual(navigation.sheet[.inbox]?.id, shown, "Tune stays on the tab's host")
+        XCTAssertTrue(Self.presented(host).contains { HostedStack.accessibilityLabels(in: $0.view).contains(TuneText.title) })
+        navigation.inboxPath = NavigationPath([InboxRoute.card(DemoSeed.Inbox.roundup)])
+        _ = host.pump { false }
+        XCTAssertEqual(navigation.sheet[.inbox]?.id, shown, "and a push on the new root keeps it")
     }
 
     /// Types into the first field of the screen on top of `path` at 402, folds to 951: the new screen shows the text.
@@ -633,6 +771,40 @@ final class DuoFoldStateTests: XCTestCase {
         return walk(root)
     }
 
+    /// A 4 × 4 PNG.
+    static func png() throws -> Data {
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        }
+        return try XCTUnwrap(image.pngData())
+    }
+
+    /// Activates the first element in the window whose label and traits match: whether one took it.
+    static func activate(_ host: HostedStack, where match: (String, UIAccessibilityTraits) -> Bool) -> Bool {
+        var seen = Set<ObjectIdentifier>()
+        var visited: [NSObject] = []
+        func walk(_ element: NSObject) -> Bool {
+            guard seen.insert(ObjectIdentifier(element)).inserted else { return false }
+            visited.append(element)
+            if let label = element.accessibilityLabel, match(label, element.accessibilityTraits), element.accessibilityActivate() {
+                return true
+            }
+            if let elements = element.accessibilityElements {
+                return elements.compactMap { $0 as? NSObject }.contains(where: walk)
+            }
+            let count = element.accessibilityElementCount()
+            if count != NSNotFound, count > 0,
+               (0..<count).compactMap({ element.accessibilityElement(at: $0) as? NSObject }).contains(where: walk) {
+                return true
+            }
+            return (element as? UIView)?.subviews.contains(where: walk) ?? false
+        }
+        let took = walk(host.window)
+        withExtendedLifetime(visited) {}
+        return took
+    }
+
     /// Whether an element labelled `label` is on screen.
     static func shows(_ label: String, in host: HostedStack) -> Bool {
         !WorkbenchHostedDemo.elements(labelled: label, in: host.window).isEmpty
@@ -663,6 +835,16 @@ final class DuoFoldStateTests: XCTestCase {
             queue += controller.children
         }
         return false
+    }
+}
+
+/// Applies each upload at once.
+@MainActor
+private final class AppliedUploads: WorkbenchUploading {
+    func upload(_ payload: WorkbenchUploadPayload, file: URL) async -> WorkbenchUploadPayload? {
+        var echo = payload
+        echo.status = .applied
+        return echo
     }
 }
 

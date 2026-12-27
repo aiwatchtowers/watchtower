@@ -1662,9 +1662,10 @@ final class DuoLayoutTests: XCTestCase {
             body.hasPrefix("TabColumns(tab:.inbox,hasDetail:!navigation.inboxPath.isEmpty){NavigationStack{root\(refresh)}}detail:{"),
             "the list column's root refreshes: \(body)"
         )
-        // The refreshable's `}`, then the detail stack's, the `detail:` closure's and the view body's.
+        // The refreshable's `}`, then the detail stack's (with its push wrap, `InboxPathSlot`), the `detail:`
+        // closure's and the view body's.
         XCTAssertTrue(
-            body.hasSuffix(".nowDestinations(replica:env.workbenchReplica)\(refresh)}}}"),
+            body.hasSuffix(".nowDestinations(replica:env.workbenchReplica)\(refresh)}.environment(\\.routeWrap,.inbox)}}"),
             "the refresh follows the destinations inside the detail stack: \(body)"
         )
     }

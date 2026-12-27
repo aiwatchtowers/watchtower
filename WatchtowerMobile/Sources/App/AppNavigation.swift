@@ -79,7 +79,7 @@ final class AppNavigation {
     /// a fold that builds the screen again keeps the typed text and the staged images (iPhone Duo spec §7). Written
     /// by those screens only; dropped by a hub switch (`resetStacks`), whose ids are another hub's.
     @ObservationIgnored private var workchatDrafts: [Int64: WorkchatDraft] = [:]
-    var commentDrafts: [Int64: CommentDraft] = [:]
+    var commentDrafts: [Int64: TargetCommentDraft] = [:]
 
     /// `sessionID`'s workchat draft, made the first time.
     func workchatDraft(_ sessionID: Int64) -> WorkchatDraft {
@@ -376,9 +376,15 @@ final class AppNavigation {
         appsPath = NavigationPath([AppsRoute.recordings])
     }
 
-    /// The Inbox stack back at its root: the tab moved to another hub's Inbox (`AppEnvironment.applyRoles`).
+    /// The Inbox stack back at its root: the tab moved to another hub's Inbox (`AppEnvironment.applyRoles`). A card's
+    /// sheet (Reply, Run Now's form) goes with its card; Tune Inbox stays, now on the root: its chat is bound to the
+    /// tower on screen, not to the holder (`ProposalChat`).
     func resetInbox() {
-        dismissSheet(in: .inbox)
+        if case .tuneChat = sheet[.inbox] {
+            sheetBases[.inbox] = .inbox(NavigationPath())
+        } else {
+            dismissSheet(in: .inbox)
+        }
         inboxPath = NavigationPath()
     }
 
@@ -449,6 +455,17 @@ struct WorkbenchPathSlot: Hashable {
     static func binding(_ path: Binding<[WorkbenchScreen]>) -> Binding<[Self]> {
         Binding(get: { slots(path.wrappedValue) }, set: { path.wrappedValue = $0.map(\.screen) })
     }
+}
+
+/// A screen a `RouteLink` pushed on the Inbox stack above its first one (`\.routeWrap == .inbox`), with its place:
+/// the Inbox path is opaque, so the place rides with the value. A screen keys its local pushes by it
+/// (`\.localPushScope`), so the same session twice on the path is two screens, as on the Workbench. Kept in the
+/// path, so a fold keeps it.
+struct InboxPathSlot: Hashable {
+    let route: AnyHashable
+    let depth: Int
+
+    var scope: String { "i\(depth)" }
 }
 
 /// What a local push shows, and the tab's path when it was pushed: the push goes once that path no longer stands.

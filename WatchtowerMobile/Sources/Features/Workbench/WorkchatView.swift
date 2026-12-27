@@ -185,7 +185,10 @@ struct WorkchatView: View {
         .onChange(of: session?.workbenchID, initial: true) { _, id in
             if let id { draft.attach(env.active?.stagedImages(workbenchID: id)) }
         }
-        .onChange(of: DraftProgress(sentID: draft.sentID, lines: lines, deliveries: env.sessionInputs.lineDeliveries)) { _, now in
+        // `initial`: a kept draft's image line may have settled while this chat was gone (iPhone Duo spec §7).
+        .onChange(
+            of: DraftProgress(sentID: draft.sentID, lines: lines, deliveries: env.sessionInputs.lineDeliveries), initial: true
+        ) { _, now in
             draft.settle(lines: now.lines, deliveries: now.deliveries)
         }
         .onAppear {
