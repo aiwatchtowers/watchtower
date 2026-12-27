@@ -1782,6 +1782,22 @@ hook (PROJ-11). The Workbench launch passes `-c
 check_for_update_on_startup=false`, so codex's update notice (where Return
 means "Update now") cannot take a delivered Return.
 
+Since 2026-12-27 (board #3033, Antigravity CLI, owner approved with the spec
+`docs/superpowers/specs/2026-12-13-agy-harness-design.md`, P2): the same gates
+hold for an `agy` session, with one more. agy reports no permission prompt, so
+every tool call its hooks opened and have not closed
+(`terminal_sessions.agent_open_tools`, the main conversation's and a
+subagent's alike) counts as a possible one. A line is then pasted, but its
+Return is held until no call of the run is open: the session host presses it
+if the caller's other gates pass and nothing else reached the prompt. Text or
+a Return of the owner's own meanwhile cancels it, and the line stays typed
+with its bar. The state shown stays `working`. A call is over at its
+`PostToolUse`, at the conversation's `Stop` or next prompt, or at an interrupt
+read from the transcript; a stored value that cannot be read counts as open; a
+call an earlier run left behind does not count. With a v1-only host, which
+cannot hold a Return, the line stays typed for the owner. No other agent
+writes the column, so nothing changes for them.
+
 The diff reviewer (board #328, 2026-10-16) uses the same delivery for its
 rounds: the second fixed line `Review round #<id> sent (<n> comment[s]) — read
 it with get_review <id> using the watchtower-workbench skill.` (Swift
@@ -1817,6 +1833,7 @@ would send the agent to read an answer that is not there — the
 - `WatchtowerDesktop/Tests/CodeNav/CodeHandoffCenterTests.swift` (`testAFailedStateReadAfterTheAnswersPauseLeavesTheLineTyped`, `testProj12_WithoutTheStateHooksAnAnswerIsOnlyPasted` — no state row, an earlier run's state or mark, an unknown value: only pasted, the bar asks for Return; `testProj12_AFreshOrResumedRunWithTheStateHooksGetsTheReturn` — the run's mark gets the Return and no bar, a relaunch's leftover state does not; `testProj12_ACompactWhileIdleKeepsTheReturn` — a mark, then a turn's `waiting`, each across a compaction's id move, read through the real stored-row query; all the wiring through a real `SessionAgentStateCenter`)
 - `cmd/workbench_brief_session_test.go::TestProj12_ANewRunWithTheStateHooksIsMarked` (startup and resume with the state hooks mark the run; without them, or for a nested `claude -p`, nothing is stamped), `cmd/workbench_brief_session_test.go::TestProj12_CompactWhileIdleKeepsTheRunsState` (a `compact` SessionStart onto the same or a new id keeps a turn's `waiting` or the run's mark and its stamp)
 - Codex (2026-10-12, board #399): `WatchtowerDesktop/Tests/TerminalCenterSubmitTests.swift` (`testProj12_CodexAnswerHeldWhileApproval`, `testProj12_CodexAnswerNotSubmittedBeforeHooksReported`, `testProj12_CodexShiftTabKeepsTheDraftState` (#1748)); supporting: `TerminalCenterSubmitTests` (`testCodexSubmitIsBracketedPasteThenCR`, `testCodexMultilineAnswerOnePrompt`, `testCodexDraftTrackingUsesCodexNewline`), `WatchtowerDesktop/Tests/Core/AgentInputProfileTests.swift` (`testClaudeProfileBytesUnchanged`, `testCodexProfileIsCRSubmitWithCtrlJNewline`); every existing PROJ-12 guard unchanged
+- An open tool call (2026-12-27, board #3033): `internal/sessionhost/toolgate_test.go` (`TestProj12_AgyAnswerHeldWhileToolOpen`, `TestProj12_ToolOpenWithoutAGateLeavesTheLineTyped`), `internal/askanswer/toolopen_test.go::TestProj12_AnswerCheckSaysToolOpen`, `WatchtowerDesktop/Tests/TerminalCenterSubmitTests.swift` (`testAnswerHeldWhileToolOpen`, `testAnswerHeldWhileASubagentsToolOpen`, `testAV1HostLeavesTheLineTypedWhileAToolIsOpen`); supporting: `internal/sessionstate/status_test.go::TestToolOpen_LateSetAfterExitIgnored`, `cmd/workbench_hook_agy_test.go` (`TestAgyToolWindowClosedByStop`, `TestAgyToolWindowClosedByTheNextPrompt`, `TestAgyToolWindowNotInheritedByNextRun`, `TestAgyToolWindowClosedByInterrupt`), `WatchtowerDesktop/Tests/Core/TerminalSessionQueriesTests.swift::testOpenToolsRead`
 - `WatchtowerDesktop/Tests/Core/OwnerAskQueriesTests.swift` (`testAnsweringAnAskWithdrawnMeanwhileThrowsNotOpenAndWritesNothing`)
 - `cmd/workbench_brief_test.go::TestProj12_AnsweredAskSurvivesAFullBoard`
 - Events lost (OpenCode, #3394): `internal/askanswer/lost_test.go` (`TestLostEventsHoldEveryLine`, `TestLostEventsAfterThePasteGetNoReturn`, `TestLostEventsReadFromTheMark`), `internal/sessionline/gate_test.go::TestGate_LostEventsHoldEveryState`, `cmd/workbench_opencode_hooks_test.go::TestOpenCodeLostStreamHoldsEveryLine`, `cmd/session_host_watch_test.go::TestLostMarkBelongsToHookPluginsAlone`, `internal/hub/actions/handlers/session_input_test.go::TestOpenCodeLostStreamHoldsThePhoneLine`, `internal/hub/actions/handlers/permission_test.go::TestInterruptWithLostEventsSendsNoEsc`, `internal/sessionmsg/delivery/deliver_test.go::TestProj23_LostEventsHoldTheLine`; Desktop: `SessionLineDeliveryTests` (`testLostEventsHoldEveryLine`, `testLostEventsAfterThePasteGetNoReturn`, `testAnApprovalThenLostStillHoldsUntilANewRun`), `OwnerAsksViewModelTests::testProj12_AnAnswerIsHeldOnceTheEventsAreLost`, `CodeHandoffCenterTests` (`testASessionWithLostEventsGetsNoPasteAndNoReturn`; the read at Send: `testEventsLostSinceTheLastPollGetNoPaste`, `testAnApprovalSinceTheLastPollGetsNoPaste`, `testAFailedStateReadBeforeThePasteGetsNoPaste`, `testARelaunchDuringTheStateReadGetsNoPaste`), `WorkchatModelTests::testLostEventsHoldTheMessageAndTheStop`, `SessionControlTests` (`testLostEventsHoldBothLineChecksAndTheEsc`; the read at Stop: `testInterruptReadsTheStateFresh`, `testInterruptSendsNothingAfterAFailedStateRead`, `testInterruptSendsNothingIntoARunStartedDuringTheRead`), `TerminalCenterSubmitTests::testATypedAnswersBarWithLostEventsSaysToLookAndEndsOnTheReturn`; the mark is no submit: `internal/sessionmsg/delivery/deliver_test.go::TestPromptFlagKeptWhenTheEventsAreLost`
@@ -3405,6 +3422,7 @@ owner never saw.
 
 ## Changelog
 
+- 2026-12-27 (Antigravity CLI, board #3033, **owner approved with the agy spec, P2**): **PROJ-12 amended** — an open tool call of an agent that reports no permission prompt holds a pasted line's Return until the call ends. **PROJ-04** covers the agent's two folder files (`.agents/hooks.json`, `.agents/mcp_config.json`) under its existing rules, guard `internal/harness/agy/workbench_install_test.go::TestProj04_AgyInstallKeepsOwnerHooks`. No guard relaxed or renamed.
 - 2026-12-27 (computer-use dialogs drawn in the terminal, board #3700, **owner approved in ask #3202**): **PROJ-11, PROJ-12 and PROJ-21 amended** — a `request_access` or `request_full_control` call shows as Needs approval 3 s after its start and until its own end, holds lines from its start, and is answered only in the terminal, never from the phone, the Mac card, the Stream Deck or by Watchman. PROJ-16 and PROJ-23 hold their lines through the same gate; their entries are unchanged. An agent stopped by an error while its subagent's dialog is open shows Needs approval, not Error (**owner approved in ask #3213**). No guard relaxed or renamed; new guards are listed in the three entries.
 - 2026-12-26 (allowing or denying an agent's request from the Stream Deck, spec `docs/superpowers/specs/2026-12-26-stream-deck-permissions-design.md` §9, **owner approved in ask #3126**): **PROJ-21 amended** — a press on the deck goes through `SessionControl.answerPermission` with `decidedBy` `"Mac"`, after the receiver's checks. No guard relaxed or renamed; new guard `testProj21_DeckPressStoresTheCardsDecision`.
 - 2026-12-26 (OpenCode checked live, board #3621): wording only, no guard changed. The limit on who sees an OpenCode session's brief is now captured, not presumed (`internal/harness/opencode/testdata/l1live` B10).
