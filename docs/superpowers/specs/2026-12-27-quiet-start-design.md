@@ -34,6 +34,7 @@ Choices made while writing this spec (the builder's part of the design, or a rea
 | C6 | **Remove** also turns the module's switch off when it was on and only lacked a source | Otherwise connecting that source later would start a module nobody can see. **Bring Back** does not turn it on again; Try does |
 | C7 | The Inbox watermark is not moved. What was stored at the deletion is remembered row by row where a time cannot tell old from new | Jira, Linear and calendar are scanned by the source's own dates, and mail and calendar sync rewrite `synced_at`. Moving the watermark would lose a ticket updated before the deletion and synced after it |
 | C8 | Channel statistics lose the open targets made from old Inbox items | The count finds the channel through the deleted item. Keeping it needs a new column on `targets` for one number; the targets themselves are not touched |
+| C9 | Tracks may miss an item deleted before their next scan | Tracks read Inbox items on their own schedule, and what they had not read by `T` is gone, so such an event may be absent from its track. The message, ticket or mail itself stays. Running a tracks scan first would put an AI call before the deletion |
 
 ## Part 1. Inbox
 
@@ -69,13 +70,13 @@ The migration inserts the row with `state = 'new'`. `fresh_start` is `pending` w
 
 **`inbox_items`** gets `rule_action` TEXT (`''`, `top`, `fold`) and `rule_key` TEXT, both default `''`.
 
-**`inbox_fresh_seen`**: what was already stored at the fresh start (1.7). `source` (the account's kind: `google`, `imap`, `jira`, `linear`), `account_id`, `kind` (`mail`, `event`, `issue`, `comment`), `ref` (the record's own id or key), `version`; the primary key is the first four. A calendar event takes the account of its calendar. Empty on a new install.
+**`inbox_fresh_seen`**: what was already stored at the fresh start (1.7). `source` (the account's kind: `google`, `imap`, `calendar`, `jira`, `linear`), `account_id`, `kind` (`mail`, `event`, `issue`, `comment`), `ref` (the record's own id or key), `version`; the primary key is the first four. A Google event takes `google` and the account of its calendar. A CalDAV or ICS event takes `calendar` and the id inside its `calendar_id` (`caldav:<id>`, `ics:<id>`), because `calendar_calendars.account_id` is NULL for those. A calendar that names no account gets 0; the event id alone is unique, so the check still works. Empty on a new install.
 
 **`track_events`** gets `source_permalink` TEXT, default `''` (1.7, Links).
 
 **`module_state`** (part 2): `module_id` TEXT PRIMARY KEY, `set_up_at`, `removed_at`, both nullable.
 
-**Always-on host.** `inbox_rules` and `inbox_setup` are class `Config`: the Mac writes, the host receives. Rule arrays carry namespaced Slack ids, so they need the account mapping `inbox_learned_rules.scope_key` has. `module_state` is `HostLocal`. `inbox_fresh_seen` is class `Journal`, like the `inbox_items` it stands in for, with its account mapped by `source`: the host must know what is old when it runs the detectors. When an account's data is wiped (`docs/features/revoke-purge.md`), its rows here go too.
+**Always-on host.** `inbox_rules` and `inbox_setup` are class `Config`: the Mac writes, the host receives. Rule arrays carry namespaced Slack ids, so they need the account mapping `inbox_learned_rules.scope_key` has. `module_state` is `HostLocal`. `inbox_fresh_seen` is class `Journal`, like the `inbox_items` it stands in for, with its account mapped by `source` and a CalDAV or ICS event id in `ref` mapped by the `@calendar_id` remap, as in `calendar_events`: the host must know what is old when it runs the detectors. When an account's data is wiped (`docs/features/revoke-purge.md`), its rows here go too; `DeleteCalendarAccount` and `DeleteEmailAccount` delete theirs in the same transaction.
 
 ### 1.2 How a rule matches
 
@@ -179,13 +180,14 @@ Nothing else is touched: not targets, chats, asks, `agent_actions`, reminders, d
 | `backfill-mentions` | skips messages stored at or before `T` and says how many |
 | Gmail, IMAP | a message in `inbox_fresh_seen` is skipped for good. `synced_at` is rewritten when a mail is fetched again, so it cannot be the test. `version` is empty: a mail does not change |
 | Calendar | an event in `inbox_fresh_seen` is skipped while its `version` (`updated_at` and `time_changed_at` together) is the same. An invitation that changes later may appear, as today |
-| Jira, Linear issues and comments | the same with `version` = `updated_at`. A ticket updated before `T` but synced after it is not in the table, or has another version, so it arrives |
+| Jira, Linear issues | the same with `version` = `updated_at`. A ticket updated before `T` but synced after it is not in the table, or has another version, so it arrives |
+| Jira, Linear comments | a comment in `inbox_fresh_seen` is skipped for good; `version` is empty. The detectors pick comments by creation time, so editing an old comment makes no item today either |
 | Automation runs that started before `T` | their Inbox cards are dropped at commit; the run ends normally and its journal says why |
 | Day plans, tracks, ideas | the feed does not draw those last changed at or before `T`; their own screens do |
 
-All detectors ask one function, `freshstart.Seen`, so the check exists once. It is a second condition next to the watermark, never instead of it. Rows of `inbox_fresh_seen` are removed at daemon start when they can no longer matter: Jira and Linear rows once the watermark has passed `T`, mail and calendar rows once the record itself is gone. A failed clean-up only leaves rows behind; the next start repeats it.
+All detectors ask one function, `freshstart.Seen`, so the check exists once. It is a second condition next to the watermark, never instead of it. The rows are written once and never cleaned up, except with their account: a mail or an event can leave the database and be fetched again (an ICS feed that was short for one sync), and it must still count as old. The cost is one short row per stored record.
 
-Messages stored but not yet turned into items at `T` are not shown either. That is the price of C1. Tracks read new Inbox items on their own schedule, so an item deleted before their next scan is not read by them.
+Messages stored but not yet turned into items at `T` are not shown either. That is the price of C1. Tracks read new Inbox items on their own schedule, so an item deleted before their next scan is not read by them (C9).
 
 **Races.** The Desktop, the CLI and a run in another process can write at the same time. Whatever commits before the deletion is deleted. Whatever commits after it is kept, except a card from a run that started before `T`. Pressing a button on a card that is gone answers "no longer in the Inbox". An older Desktop or CLI cannot write: the schema is newer than it knows.
 
@@ -360,7 +362,7 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | P9 | A chat's button only opens the screen | 1 | `NavLink` cases: long text, control characters, other parameters; no write on open |
 | P10 | The fresh start deletes exactly the list | 1 | a database with a row in every table; compare every table before and after |
 | P11 | Whole or nothing, once, retried | 1 | a fault at each statement; a second start after success; process killed before commit |
-| P12 | Old things do not return; unseen ones arrive | 1 | for each of Slack, Gmail, IMAP, calendar, Jira issue, Jira comment, Linear issue, Linear comment: stored before `T` gives nothing, also after a re-sync that rewrites `synced_at`; dated before `T` and stored after it gives an item; changed after `T` gives an item. One more with a watermark frozen long before `T` |
+| P12 | Old things do not return; unseen ones arrive | 1 | for each of Slack, Gmail, IMAP, Google calendar, CalDAV, ICS, Jira issue, Jira comment, Linear issue, Linear comment: stored before `T` gives nothing, also after a re-sync that rewrites `synced_at`; dated before `T` (and after the watermark) and stored after it gives an item. For calendar events and Jira and Linear issues: changed after `T` gives an item. For comments: an edit after `T` of one stored before it gives nothing. A calendar with no account does not fail the fresh start. One more with a watermark frozen long before `T` |
 | P13 | A run that started before `T` leaves no card | 1 | run committed after the deletion |
 | P14 | The step waits for the lease | 1 | host holds the lease at start; handback; then it runs once |
 | P15 | Open approvals and target links survive | 1 | approve an action that names a deleted item; open the target's link; an old track event still opens its Slack message |
@@ -378,7 +380,7 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | P27 | The cheat sheet opens without AI | 4 | no provider connected |
 | P28 | At most three lines, each with a reason and a working action | 4 | Go cases: none, many, duplicates, a deleted record; the same fixture on Mac and phone |
 
-| P29 | The clean-up of `inbox_fresh_seen` never brings an old thing back | 1 | clean-up before and after the watermark passes `T`; an account purge removes only its own rows |
+| P29 | A record that left the database and came back still counts as old | 1 | delete and store again a mail, a Google event and an ICS event; removing one account deletes only its own rows; a CalDAV row maps to the host's account id |
 | P30 | More than 20 rules cannot be saved, and the owner sees why | 1 | draft of 22; the save command refuses 21 |
 
 ## Documents changed with the code
