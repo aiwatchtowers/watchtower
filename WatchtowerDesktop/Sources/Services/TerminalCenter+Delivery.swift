@@ -101,15 +101,7 @@ extension TerminalCenter {
         defer { countDelivering(sessionID, native: native, by: -1) }
         replaceBars(sessionID, native: native)
         let endsInBackslash = Self.lineEndsInBackslash(line)
-        if !canSubmit() {
-            logWithheld(sessionID, "the session's state, before the paste")
-        } else if endsInBackslash {
-            // Never asked for, so a host that would still press it (an older
-            // v2 one, adopted across an update) leaves the line typed too.
-            logWithheld(sessionID, "the line ends in a backslash: a Return would be a line break")
-        } else {
-            line.submitIf = true
-        }
+        line.submitIf = asksForReturn(sessionID, canSubmit: canSubmit(), endsInBackslash: endsInBackslash)
         let outcome = await process.deliver(line) { [weak self] in
             let fresh = await refresh()
             // An open tool call alone keeps the Return back: the host holds it (Go `sessionline.Gate`).
@@ -131,11 +123,7 @@ extension TerminalCenter {
         case .typed:
             return .pasted
         case .returnHeld:
-            // Its end may have come before this reply (another connection).
-            if own?.event == .submitted { return .submitted }
-            guard sameRun, let own, !own.returnGivenUp else { return .pasted }
-            holdReturn(sessionID, id: id)
-            return .returnHeld(id: id)
+            return returnHeldReplied(id, sessionID: sessionID, sameRun: sameRun, own: own)
         case let .held(reason):
             logWithheld(sessionID, "held by the session host (\(reason))")
             return .held
@@ -159,6 +147,29 @@ extension TerminalCenter {
         case .noSession:
             return .noSession
         }
+    }
+
+    private func asksForReturn(_ sessionID: Int64, canSubmit: Bool, endsInBackslash: Bool) -> Bool {
+        guard canSubmit else {
+            logWithheld(sessionID, "the session's state, before the paste")
+            return false
+        }
+        guard !endsInBackslash else {
+            // Never asked for, so a host that would still press it (an older
+            // v2 one, adopted across an update) leaves the line typed too.
+            logWithheld(sessionID, "the line ends in a backslash: a Return would be a line break")
+            return false
+        }
+        return true
+    }
+
+    /// The host presses the line's Return itself; its end may have come
+    /// before this reply (another connection).
+    private func returnHeldReplied(_ id: String, sessionID: Int64, sameRun: Bool, own: OwnLine?) -> HandoffDelivery {
+        if own?.event == .submitted { return .submitted }
+        guard sameRun, let own, !own.returnGivenUp else { return .pasted }
+        holdReturn(sessionID, id: id)
+        return .returnHeld(id: id)
     }
 
     /// The next delivery replaces the bars of the last one. A native line

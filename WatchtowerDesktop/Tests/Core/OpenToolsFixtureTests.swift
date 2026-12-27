@@ -57,19 +57,20 @@ final class OpenToolsFixtureTests: XCTestCase {
 
     /// PROJ-12: a change of this run the database missed holds the Return;
     /// one of an earlier run does not, nor for a session with no process.
-    func testProj12_KeptToolChangeHoldsTheReturn() {
+    func testProj12_KeptToolChangeHoldsTheReturn() throws {
         let started = Date(timeIntervalSince1970: 1_790_000_000)
-        func open(_ unrecorded: Date?, started: Date? = started, live: Bool = true) -> Bool? {
+        func open(_ unrecorded: Date?, started: Date? = started, live: Bool = true) throws -> Bool {
             var row = SessionAgentStateRow(id: 7, projectID: 1, title: "S", agentState: nil, agentStateAt: nil, workbenchName: nil)
             row.toolsUnrecordedAt = unrecorded
-            return SessionAgentStatus.resolve([row], liveIDs: live ? [7] : [], startedAt: started.map { [7: $0] } ?? [:],
-                                              now: started ?? Date())[7]?.toolCallOpen
+            let status = SessionAgentStatus.resolve([row], liveIDs: live ? [7] : [], startedAt: started.map { [7: $0] } ?? [:],
+                                                    now: started ?? Date())[7]
+            return try XCTUnwrap(status).toolCallOpen
         }
-        XCTAssertEqual(open(nil), false)
-        XCTAssertEqual(open(started), true)
-        XCTAssertEqual(open(started.addingTimeInterval(-1)), false, "an earlier run's")
-        XCTAssertEqual(open(started.addingTimeInterval(-1), started: nil), true, "the run's start is unknown")
-        XCTAssertEqual(open(.distantFuture), true, "a folder that cannot be read")
-        XCTAssertEqual(open(started, live: false), false, "no process, no prompt")
+        XCTAssertEqual(try open(nil), false)
+        XCTAssertEqual(try open(started), true)
+        XCTAssertEqual(try open(started.addingTimeInterval(-1)), false, "an earlier run's")
+        XCTAssertEqual(try open(started.addingTimeInterval(-1), started: nil), true, "the run's start is unknown")
+        XCTAssertEqual(try open(.distantFuture), true, "a folder that cannot be read")
+        XCTAssertEqual(try open(started, live: false), false, "no process, no prompt")
     }
 }

@@ -1050,7 +1050,7 @@ final class AskFormTests: XCTestCase {
     func testProj12_ATypedAnswerWhoseReturnIsHeldAsksForNothing() async throws {
         for (result, text) in [
             (["delivery": JSONValue.string("typed")], "Typed into the session — press Return on the tower to send it"),
-            (["delivery": .string("typed"), "return_held": .bool(true)], "Typed into the session — it goes by itself when the tool ends"),
+            (["delivery": .string("typed"), "return_held": .bool(true)], "Typed into the session — it goes by itself when the tool ends")
         ] {
             let fixture = try await makeFixture()
             let ask = try makeAsk(140, ["kind": "check", "payload": ["checklist": [["id": "1", "text": "Open"]]]])
