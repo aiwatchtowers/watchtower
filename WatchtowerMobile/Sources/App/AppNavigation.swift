@@ -50,6 +50,7 @@ final class AppNavigation {
     var workbenchPath: [WorkbenchScreen] = [] {
         didSet {
             if let openedAlert, !alertScreenStands(openedAlert) { self.openedAlert = nil }
+            forgetClosedWorkbench()
         }
     }
 
@@ -93,9 +94,18 @@ final class AppNavigation {
     /// columns it keeps the Workbench's list column.
     var columnMode: ColumnMode = .stack
 
-    /// The segment each workbench last showed (Sessions, Board, Automations), so a fold that builds the list column
-    /// again opens it where it was. In memory only, like the paths.
+    /// The segment the opened workbench shows (Sessions, Board, Automations), so a fold that builds the list column
+    /// again opens it where it was. In memory only, like the paths; written only by that workbench's `WorkbenchView`
+    /// on the path. Forgotten once the workbench leaves the path (back to the list, another workbench, an alert tap on
+    /// an iPhone): reopened, a workbench opens on Sessions, as on an iPhone today.
     var workbenchSegments: [Int64: WorkbenchView.Segment] = [:]
+    /// The opened workbench's board filter and search, kept and forgotten as `workbenchSegments`; written only by its
+    /// `BoardView`.
+    var workbenchBoards: [Int64: BoardMemory] = [:]
+
+    /// Bumped by an alert tap (`show(_:)`): the Workbench screens close the screens they pushed themselves
+    /// (`navigationDestination(item:/isPresented:)`, `dismissesOwnPushes`), so the alert's screen is the one on top.
+    private(set) var ownPushDismissals = 0
 
     /// The alert the last alert tap opened, the screen it pushed and the depth of the Workbench's detail right
     /// after, so an alert for the screen still on top is not shown again (`AlertDestination.foregroundOptions`).
@@ -113,6 +123,13 @@ final class AppNavigation {
         guard visibleSessionScreen == nil else { return nil }
         guard tab == .workbench, let openedAlert, workbenchDetailPath.count == openedAlert.depth else { return nil }
         return openedAlert.destination
+    }
+
+    /// Drops the segment and board memory of every workbench but the one the path opens.
+    private func forgetClosedWorkbench() {
+        let opened: Int64? = if case let .workbench(route)? = workbenchPath.first { route.id } else { nil }
+        if workbenchSegments.keys.contains(where: { $0 != opened }) { workbenchSegments = workbenchSegments.filter { $0.key == opened } }
+        if workbenchBoards.keys.contains(where: { $0 != opened }) { workbenchBoards = workbenchBoards.filter { $0.key == opened } }
     }
 
     /// Whether the alert's screen is still where the tap put it: the detail at least that deep, with that screen at
@@ -150,10 +167,12 @@ final class AppNavigation {
         if visibleAlertScreen == screen { visibleAlertScreen = nil }
     }
 
-    /// Selects the Workbench tab and pushes the destination on its stack, from the root. A chat opens on the Chats
-    /// tab and a notice on the tab its deeplink names (`NoticeTab.route`). In `.overlay` and `.columns` the
-    /// alert's screen is pushed on top of the detail: the workbench in the list column and what the detail showed
-    /// stay under it (iPhone Duo spec §4), as a close result is pushed.
+    /// Selects the Workbench tab and opens the destination's screen on top of it. A chat opens on the Chats tab and a
+    /// notice on the tab its deeplink names (`NoticeTab.route`). On an iPhone (`.stack`) the screen is the whole path.
+    /// In `.overlay` and `.columns` it is pushed on top of the detail, unless the detail's top screen is already it:
+    /// the workbench in the list column and what the detail showed stay under it (iPhone Duo spec §4), as a close
+    /// result is pushed. Either way the screens the Workbench's screens pushed themselves close first
+    /// (`ownPushDismissals`), so the requested screen is the visible one, never a second copy under a local one.
     func show(_ destination: AlertDestination) {
         if case let .chat(_, conversationID) = destination {
             show(conversation: conversationID)
@@ -171,6 +190,7 @@ final class AppNavigation {
         case let .session(_, sessionID): screen = .session(SessionRoute(id: sessionID))
         case .chat, .notice: return
         }
+        ownPushDismissals += 1
         if columnMode == .stack {
             workbenchPath = [screen]
         } else if workbenchPath.last != screen {
@@ -277,6 +297,7 @@ final class AppNavigation {
         listOverlay = []
         // Workbench ids are the hub's own.
         workbenchSegments = [:]
+        workbenchBoards = [:]
         openedAlert = nil
         visibleAlertScreen = nil
         visibleSessionScreen = nil

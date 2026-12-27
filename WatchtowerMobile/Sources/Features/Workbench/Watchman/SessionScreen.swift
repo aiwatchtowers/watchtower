@@ -70,6 +70,7 @@ struct SessionScreenContent: View {
                 }
             }
         }
+        .dismissesOwnPushes { route = nil }
         .navigationDestination(item: $route) { route in
             WatchmanDetailView(
                 model: model, feedback: env.watchmanSessions.feedback, route: route,

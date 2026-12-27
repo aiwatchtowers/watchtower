@@ -91,9 +91,12 @@ struct WorkbenchView: View {
         .navigationBarTitleDisplayMode(.inline)
         // Another workbench, or the last automation removed, leaves no Automations segment.
         .onChange(of: segments) { if !segments.contains(segment) { segment = .sessions } }
-        // The segment outlives a fold, which builds this view again (in memory only).
-        .onAppear { if let kept = env.navigation.workbenchSegments[workbenchID], segments.contains(kept) { segment = kept } }
-        .onChange(of: segment) { env.navigation.workbenchSegments[workbenchID] = segment }
+        // The segment outlives a fold, which builds this view again (in memory only); the memory goes with the
+        // workbench leaving the path, so a reopened workbench opens on Sessions (`AppNavigation.workbenchSegments`).
+        .onAppear { restoreSegment() }
+        .onChange(of: segment) { rememberSegment() }
+        // A pick in the switcher: the segment shown now is the new workbench's.
+        .onChange(of: workbenchID) { rememberSegment() }
         .toolbar {
             ToolbarItem(placement: .principal) { switcher }
             // Automations only runs what the Mac has: nothing to add there.
@@ -132,6 +135,20 @@ struct WorkbenchView: View {
             Text(sendError ?? "")
         }
         .closeQueue(workbenchID: workbenchID, replica: replica)
+    }
+
+    private func restoreSegment() {
+        guard onPath else { return }
+        if let kept = env.navigation.workbenchSegments[workbenchID], segments.contains(kept), kept != segment {
+            segment = kept
+        } else {
+            rememberSegment()
+        }
+    }
+
+    private func rememberSegment() {
+        guard onPath, env.navigation.workbenchSegments[workbenchID] != segment else { return }
+        env.navigation.workbenchSegments[workbenchID] = segment
     }
 
     /// A session New session started: the detail's screen (the right column in two columns, on top of the list on an
@@ -273,7 +290,7 @@ struct WorkbenchView: View {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     sessions(self.menu(at: context.date) ?? menu)
                 }
-            case .board: BoardView(replica: replica, writer: writer, workbenchID: menu.id, now: now)
+            case .board: BoardView(replica: replica, writer: writer, workbenchID: menu.id, now: now, remembers: onPath)
             case .automations: WorkbenchAutomationsView(replica: replica, writer: writer, workbenchID: menu.id, now: now)
             }
         }
@@ -290,16 +307,34 @@ struct WorkbenchView: View {
         }
     }
 
-    /// The session the detail column shows, when its row is in this list and the list is beside the detail.
+    /// The session or ask the detail column shows, when its row is in this list and the list is beside the detail:
+    /// the fold that holds it (older sessions, closed asks) opens and the list scrolls to it.
     private func scrollToOpened(_ menu: WorkbenchMenuModel, _ proxy: ScrollViewProxy) {
-        guard mode != .stack, case let .session(route)? = env.navigation.workbenchDetailPath.first else { return }
-        if menu.older.contains(where: { $0.id == route.id }) {
-            showOlder = true
-        } else if !menu.sections.contains(where: { $0.rows.contains { $0.id == route.id } }) {
-            return
-        }
+        guard mode != .stack, let anchor = openedAnchor(menu) else { return }
         // After the rows are laid out: a lazy stack has no frame for a row it has not built yet.
-        Task { proxy.scrollTo(WorkbenchRowAnchor.session(route.id), anchor: .center) }
+        Task { proxy.scrollTo(anchor, anchor: .center) }
+    }
+
+    /// The opened row's scroll id, its fold opened; nil when the list has no row for what the detail shows.
+    private func openedAnchor(_ menu: WorkbenchMenuModel) -> String? {
+        switch env.navigation.workbenchDetailPath.first {
+        case let .session(route)?:
+            if menu.older.contains(where: { $0.id == route.id }) {
+                showOlder = true
+            } else if !menu.sections.contains(where: { $0.rows.contains { $0.id == route.id } }) {
+                return nil
+            }
+            return WorkbenchRowAnchor.session(route.id)
+        case let .ask(route)?:
+            if menu.closedAsks.contains(where: { $0.id == route.id }) {
+                showClosed = true
+            } else if !menu.unattachedAsks.contains(where: { $0.destination == .ask(route.id) }) {
+                return nil
+            }
+            return WorkbenchRowAnchor.ask(route.id)
+        default:
+            return nil
+        }
     }
 
     private func sessionsScroll(_ menu: WorkbenchMenuModel) -> some View {
@@ -345,6 +380,7 @@ struct WorkbenchView: View {
                             }
                             .buttonStyle(.plain)
                             .selectedRow(env.navigation.isOpen(AskRoute(id: ask.id), in: .workbench))
+                            .id(WorkbenchRowAnchor.ask(ask.id))
                         }
                     }
                     .font(.footnote)
@@ -493,6 +529,26 @@ private struct CloseQueueModifier: ViewModifier {
 enum WorkbenchRowAnchor {
     static func session(_ id: Int64) -> String { "session-\(id)" }
     static func target(_ id: Int64) -> String { "target-\(id)" }
+    static func ask(_ id: Int64) -> String { "ask-\(id)" }
+    static func lane(_ id: String) -> String { "lane-\(id)" }
+}
+
+extension View {
+    /// Closes the screens this view pushed itself (a local `navigationDestination` with an item or a flag) on an alert tap
+    /// (`AppNavigation.ownPushDismissals`) while it is on the Workbench tab, so the alert's screen is the one on top.
+    func dismissesOwnPushes(_ dismiss: @escaping () -> Void) -> some View {
+        modifier(OwnPushDismissal(dismiss: dismiss))
+    }
+}
+
+private struct OwnPushDismissal: ViewModifier {
+    @Environment(AppEnvironment.self) private var env
+    @Environment(\.columnTab) private var tab
+    let dismiss: () -> Void
+
+    func body(content: Content) -> some View {
+        content.onChange(of: env.navigation.ownPushDismissals) { if tab == .workbench { dismiss() } }
+    }
 }
 
 extension EnvironmentValues {

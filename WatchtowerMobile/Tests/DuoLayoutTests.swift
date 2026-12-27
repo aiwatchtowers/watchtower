@@ -756,6 +756,219 @@ final class DuoLayoutTests: XCTestCase {
         }
     }
 
+    /// An ask opened from the closed asks: after a fold the list opens Closed, marks the row and scrolls to it.
+    func testClosedAskFoldOpensClosedAfterFold() async throws {
+        let (root, host) = try await workbenchTab(size: Self.landscape)
+        defer { host.close() }
+        let menu = try XCTUnwrap(WorkbenchMenuModel(
+            workbenchID: DemoSeed.acmeID, snapshot: root.env.workbenchReplica.snapshot, now: Date(), asOf: nil))
+        let ask = try XCTUnwrap(menu.closedAsks.last, "a closed ask")
+        root.env.navigation.workbenchPath = [Self.acme, .ask(AskRoute(id: ask.id))]
+        try await Self.turn(host, "the ask on the right") { Self.columns(host, list: 2, detail: 2) }
+        host.resize(to: Self.portrait)
+        try await Self.turn(host, "the ask alone, Show list on it") {
+            HostedStack.accessibilityLabels(in: host.window).contains("Show list")
+        }
+        host.resize(to: Self.landscape)
+        try await Self.turn(host, "Closed open, the row marked and on screen in the left column") {
+            guard Self.columns(host, list: 2, detail: 2) else { return false }
+            return HostedStack.selectedAccessibilityLabels(in: host.window).contains { $0.contains(ask.title) }
+                && Self.onScreenInList(host, ask.title)
+        }
+    }
+
+    /// A target nested under a folded group: after a fold the board opens the group and scrolls to the card.
+    func testNestedTargetScrolledAfterFold() async throws {
+        let (root, host) = try await workbenchTab(size: Self.portrait)
+        defer { host.close() }
+        let navigation = root.env.navigation
+        navigation.workbenchPath = [Self.acme]
+        try await Self.turn(host, "acme with its segments") { Self.segments(host) != nil }
+        try await Self.pick(host, segment: "Board")
+        try await Self.pick(host, chip: "All")
+        let title = "Undo Archive Now"
+        XCTAssertFalse(HostedStack.accessibilityLabels(in: host.window).contains { $0.contains(title) }, "folded under its group")
+        navigation.workbenchPath = [Self.acme, Self.target(416)]
+        try await Self.turn(host, "the target alone, Show list on it") {
+            HostedStack.accessibilityLabels(in: host.window).contains("Show list")
+        }
+        host.resize(to: Self.landscape)
+        try await Self.turn(host, "the nested card marked and on screen in the left column") {
+            guard Self.columns(host, list: 2, detail: 2) else { return false }
+            return HostedStack.selectedAccessibilityLabels(in: host.window).contains { $0.contains(title) }
+                && Self.onScreenInList(host, title)
+        }
+    }
+
+    /// The board's filter and search outlive a fold, per workbench.
+    func testBoardFilterAndSearchSurviveFold() async throws {
+        let (root, host) = try await workbenchTab(size: Self.landscape)
+        defer { host.close() }
+        root.env.navigation.workbenchPath = [Self.acme]
+        try await Self.turn(host, "acme with its segments") {
+            Self.columns(host, list: 2, detail: 1) && Self.segments(host) != nil
+        }
+        try await Self.pick(host, segment: "Board")
+        try await Self.pick(host, chip: "Done")
+        host.resize(to: Self.phone)
+        try await Self.turn(host, "acme in the one stack") {
+            host.navigationController?.viewControllers.count == 2 && Self.segments(host) != nil
+        }
+        _ = host.pump { Self.chipSelected(host, "Done") }
+        XCTAssertTrue(Self.chipSelected(host, "Done"), "the filter again after the fold")
+        let field = try XCTUnwrap(Self.textField(host), "the board's search")
+        field.becomeFirstResponder()
+        field.insertText("lane")
+        let caption = try XCTUnwrap(BoardModel(
+            workbenchID: DemoSeed.acmeID, snapshot: root.env.workbenchReplica.snapshot, filter: .done, query: "lane"
+        ).searchCaption)
+        try await Self.turn(host, "the search caption") { HostedStack.accessibilityLabels(in: host.window).contains(caption) }
+        field.resignFirstResponder()
+        host.resize(to: Self.landscape)
+        try await Self.turn(host, "the search again after the fold") {
+            Self.columns(host, list: 2, detail: 1) && Self.textField(host)?.text == "lane"
+                && HostedStack.accessibilityLabels(in: host.window).contains(caption)
+        }
+    }
+
+    /// On an iPhone the segment is not kept for a workbench reopened from the list: it opens on Sessions, as today.
+    func testReopenedWorkbenchOpensOnSessionsInStack() async throws {
+        let (root, host) = try await workbenchTab(size: Self.phone)
+        defer { host.close() }
+        let navigation = root.env.navigation
+        navigation.workbenchPath = [Self.acme]
+        try await Self.turn(host, "acme pushed") {
+            host.navigationController?.viewControllers.count == 2 && Self.segments(host) != nil
+        }
+        try await Self.pick(host, segment: "Board")
+        navigation.workbenchPath = []
+        try await Self.turn(host, "back on the list") {
+            host.navigationController?.viewControllers.count == 1 && host.navigationController?.transitionCoordinator == nil
+        }
+        navigation.workbenchPath = [Self.acme]
+        try await Self.turn(host, "acme pushed again") {
+            host.navigationController?.viewControllers.count == 2 && host.navigationController?.transitionCoordinator == nil
+                && Self.segments(host) != nil
+        }
+        XCTAssertEqual(Self.selectedSegment(host), "Sessions")
+    }
+
+    /// A workbench picked in the switcher keeps over a fold the segment it showed after the pick.
+    func testSwitchedWorkbenchKeepsSegmentOverFold() async throws {
+        let (root, host) = try await workbenchTab(size: Self.landscape)
+        defer { host.close() }
+        let navigation = root.env.navigation
+        navigation.workbenchPath = [Self.acme]
+        try await Self.turn(host, "acme with its segments") {
+            Self.columns(host, list: 2, detail: 1) && Self.segments(host) != nil
+        }
+        try await Self.pick(host, segment: "Board")
+        let name = try Self.notesName(root)
+        try await Self.turn(host, "the switcher takes the pick") { WorkbenchHostedDemo.activate(name) }
+        try await Self.turn(host, "notes picked") { navigation.workbenchPath == [Self.notes] && Self.segments(host) != nil }
+        _ = host.pump { false }
+        let shown = try XCTUnwrap(Self.selectedSegment(host))
+        host.resize(to: Self.phone)
+        try await Self.turn(host, "notes in the one stack") {
+            host.navigationController?.viewControllers.count == 2 && Self.segments(host) != nil
+        }
+        _ = host.pump { Self.selectedSegment(host) == shown }
+        XCTAssertEqual(Self.selectedSegment(host), shown, "notes shows what it showed")
+    }
+
+    /// An alert for the session on top while its own Report covers it: the Report closes, the session is on top.
+    func testAlertForCoveredSessionClosesItsReport() async throws {
+        let (root, host) = try await workbenchTab(size: Self.landscape)
+        defer { host.close() }
+        let navigation = root.env.navigation
+        navigation.workbenchPath = [Self.acme, Self.session(13)]
+        try await Self.turn(host, "session 13 with its Report") {
+            Self.columns(host, list: 2, detail: 2) && HostedStack.accessibilityLabels(in: host.window).contains("Report")
+        }
+        try await Self.turn(host, "Report takes the tap") { WorkbenchHostedDemo.activate("Report") }
+        try await Self.turn(host, "the report pushed") { Self.columns(host, list: 2, detail: 3) }
+        let hubID = try XCTUnwrap(root.env.activeHubID)
+        navigation.show(.session(hubID: hubID, sessionID: 13))
+        try await Self.turn(host, "the report gone, session 13 on top") { Self.columns(host, list: 2, detail: 2) }
+        XCTAssertEqual(navigation.workbenchPath, [Self.acme, Self.session(13)])
+        XCTAssertEqual(navigation.alertOnScreen, .session(hubID: hubID, sessionID: 13))
+    }
+
+    /// An alert for the ask a session's card opened: one ask screen, not a second copy over the first.
+    func testAlertForAskOpenedFromCardShowsOneAsk() async throws {
+        let (root, host) = try await workbenchTab(size: Self.landscape)
+        defer { host.close() }
+        let navigation = root.env.navigation
+        navigation.workbenchPath = [Self.acme, Self.session(11)]
+        try await Self.turn(host, "session 11 with its ask card") {
+            Self.columns(host, list: 2, detail: 2) && HostedStack.accessibilityLabels(in: host.window).contains("Open")
+        }
+        try await Self.turn(host, "Open takes the tap") { WorkbenchHostedDemo.activate("Open") }
+        try await Self.turn(host, "the ask pushed") { Self.columns(host, list: 2, detail: 3) }
+        let hubID = try XCTUnwrap(root.env.activeHubID)
+        navigation.show(.ask(hubID: hubID, askID: 109))
+        _ = host.pump { false }
+        XCTAssertTrue(Self.columns(host, list: 2, detail: 3), "session 11 and one ask: \(Self.detailStack(host)?.viewControllers.count ?? 0)")
+        XCTAssertEqual(navigation.workbenchPath, [Self.acme, Self.session(11), .ask(AskRoute(id: 109))])
+    }
+
+    /// An alert for another session while a session's card ask covers its session: that session on top.
+    func testAlertOverCardAskShowsOtherSession() async throws {
+        let (root, host) = try await workbenchTab(size: Self.landscape)
+        defer { host.close() }
+        let navigation = root.env.navigation
+        navigation.workbenchPath = [Self.acme, Self.session(11)]
+        try await Self.turn(host, "session 11 with its ask card") {
+            Self.columns(host, list: 2, detail: 2) && HostedStack.accessibilityLabels(in: host.window).contains("Open")
+        }
+        try await Self.turn(host, "Open takes the tap") { WorkbenchHostedDemo.activate("Open") }
+        try await Self.turn(host, "the ask pushed") { Self.columns(host, list: 2, detail: 3) }
+        let hubID = try XCTUnwrap(root.env.activeHubID)
+        navigation.show(.session(hubID: hubID, sessionID: 10))
+        _ = host.pump { false }
+        XCTAssertTrue(Self.columns(host, list: 2, detail: 3), "session 11, then 10: \(Self.detailStack(host)?.viewControllers.count ?? 0)")
+        XCTAssertEqual(navigation.workbenchPath, [Self.acme, Self.session(11), Self.session(10)])
+        XCTAssertEqual(navigation.alertOnScreen, .session(hubID: hubID, sessionID: 10))
+    }
+
+    /// `label` drawn in the left column, inside the window.
+    private static func onScreenInList(_ host: HostedStack, _ label: String) -> Bool {
+        HostedStack.labelledFrames(in: host.window).contains { element in
+            element.label.contains(label) && element.frame.minX < PhoneMetrics.listColumn
+                && element.frame.minY >= 0 && element.frame.maxY <= host.window.bounds.height
+        }
+    }
+
+    /// Picks a segment as a tap would (a segment takes no accessibility activation) and waits for it to show.
+    private static func pick(_ host: HostedStack, segment title: String) async throws {
+        let control = try XCTUnwrap(segments(host))
+        control.selectedSegmentIndex = try XCTUnwrap((0..<control.numberOfSegments).first { control.titleForSegment(at: $0) == title })
+        control.sendActions(for: .valueChanged)
+        try await turn(host, "\(title) shown") { selectedSegment(host) == title && (title != "Board" || showsBoard(host)) }
+    }
+
+    /// Taps the board's filter chip titled `title` and waits for it to be the selected one.
+    private static func pick(_ host: HostedStack, chip title: String) async throws {
+        try await turn(host, "the \(title) chip takes the tap") {
+            guard let label = HostedStack.accessibilityLabels(in: host.window).first(where: { $0.hasPrefix(title) }) else { return false }
+            return WorkbenchHostedDemo.activate(label)
+        }
+        try await turn(host, "the \(title) chip selected") { chipSelected(host, title) }
+    }
+
+    private static func chipSelected(_ host: HostedStack, _ title: String) -> Bool {
+        HostedStack.selectedAccessibilityLabels(in: host.window).contains { $0.hasPrefix(title) }
+    }
+
+    private static func textField(_ host: HostedStack) -> UITextField? {
+        func find(_ view: UIView) -> UITextField? {
+            if let field = view as? UITextField, !field.isHidden, field.window != nil { return field }
+            for subview in view.subviews { if let found = find(subview) { return found } }
+            return nil
+        }
+        return find(host.window)
+    }
+
     private static func notesName(_ root: AppRoot) throws -> String {
         try XCTUnwrap(root.env.workbenchReplica.snapshot.workbench(DemoSeed.notesID)?.name)
     }

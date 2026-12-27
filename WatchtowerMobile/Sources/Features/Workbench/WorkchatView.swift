@@ -111,6 +111,14 @@ struct WorkchatView: View {
                 if let session { menu(session, targetID: model?.targetID) }
             }
         }
+        // An alert tap shows its screen, not one this chat pushed over it.
+        .dismissesOwnPushes {
+            showsReport = false
+            openTarget = nil
+            openAsk = nil
+            openSubagent = nil
+            openSession = nil
+        }
         .navigationDestination(isPresented: $showsReport) {
             SessionReportView(replica: replica, sessionID: sessionID, store: env.store, requester: env.reportRequests)
                 .detailRoot(isFirst: false)

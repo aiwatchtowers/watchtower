@@ -115,6 +115,8 @@ struct WaitingStack<Header: View>: View {
             RouteLink(AskRoute(id: id)) { AskRow(ask: ask, showsChevron: true) }
                 .buttonStyle(.plain)
                 .selectedRow(isOpen(AskRoute(id: id)))
+                // The Workbench list scrolls to the opened ask after a fold (`WorkbenchView.scrollToOpened`).
+                .id(WorkbenchRowAnchor.ask(id))
         case let .session(id):
             RouteLink(SessionRoute(id: id)) { AskRow(ask: ask, showsChevron: true) }
                 .buttonStyle(.plain)

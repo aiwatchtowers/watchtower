@@ -58,6 +58,7 @@ struct SessionChatView: View {
                 )
             }
         }
+        .dismissesOwnPushes { openSubagent = nil }
         .navigationDestination(item: $openSubagent) { route in
             Self(replica: replica, route: route, store: store, requester: requester)
                 .detailRoot(isFirst: false)

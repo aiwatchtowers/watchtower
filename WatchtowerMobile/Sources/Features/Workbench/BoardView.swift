@@ -16,6 +16,9 @@ struct BoardView: View {
     @State private var chosen: BoardFilter?
     @State private var query: String
     @State private var sendError: String?
+    /// The Workbench path's board (`WorkbenchView` on the path): the filter and search outlive a fold, kept per
+    /// workbench in `AppNavigation.workbenchBoards`.
+    private let remembers: Bool
 
     init(
         replica: WorkbenchReplicaModel,
@@ -23,7 +26,8 @@ struct BoardView: View {
         workbenchID: Int64,
         now: Date,
         filter: BoardFilter? = nil,
-        query: String = ""
+        query: String = "",
+        remembers: Bool = false
     ) {
         self.replica = replica
         self.writer = writer
@@ -31,6 +35,7 @@ struct BoardView: View {
         self.now = now
         _chosen = State(initialValue: filter)
         _query = State(initialValue: query)
+        self.remembers = remembers
     }
 
     var body: some View {
@@ -38,16 +43,71 @@ struct BoardView: View {
         let folds = board.folds ? env.boardFolds.folds(hubID: env.activeHubID, workbenchID: workbenchID) : nil
         ScrollViewReader { proxy in
             scroll(board, folds: folds)
-                // A fold builds the board again: it opens at the card the detail shows (iPhone Duo spec §5).
-                .onAppear { scrollToOpened(proxy) }
+                // A fold builds the board again: with the filter and search it had, at the card the detail shows
+                // (iPhone Duo spec §5).
+                .onAppear {
+                    let kept = restoreMemory()
+                    scrollToOpened(proxy, filter: kept.filter, query: kept.query)
+                }
+                .onChange(of: chosen) { rememberMemory() }
+                .onChange(of: query) { rememberMemory() }
+                .onChange(of: workbenchID) { rememberMemory() }
         }
     }
 
-    /// The target the detail column shows, while the board is beside the detail. A card nested under a group is not
-    /// a scroll target; the board stays where it is.
-    private func scrollToOpened(_ proxy: ScrollViewProxy) {
+    /// The filter and search this workbench's board last had, put back; what the board shows now.
+    private func restoreMemory() -> BoardMemory {
+        guard remembers else { return BoardMemory(filter: chosen, query: query) }
+        guard let kept = env.navigation.workbenchBoards[workbenchID] else {
+            rememberMemory()
+            return BoardMemory(filter: chosen, query: query)
+        }
+        chosen = kept.filter
+        query = kept.query
+        return kept
+    }
+
+    private func rememberMemory() {
+        let memory = BoardMemory(filter: chosen, query: query)
+        guard remembers, env.navigation.workbenchBoards[workbenchID] != memory else { return }
+        env.navigation.workbenchBoards[workbenchID] = memory
+    }
+
+    /// The target the detail column shows, while the board is beside the detail: the lane and the groups that hold
+    /// its card open (under All) and the board scrolls to the card. A card the filter or search hides stays hidden:
+    /// the owner's filter is never changed for it.
+    private func scrollToOpened(_ proxy: ScrollViewProxy, filter: BoardFilter?, query: String) {
         guard mode != .stack, case let .target(route)? = env.navigation.workbenchDetailPath.first else { return }
-        Task { proxy.scrollTo(WorkbenchRowAnchor.target(route.id), anchor: .center) }
+        let board = BoardModel(workbenchID: workbenchID, snapshot: replica.snapshot, filter: filter, query: query, now: now)
+        guard let (lane, groups) = board.lanes.lazy.compactMap({ lane in
+            Self.groups(holding: route.id, in: lane.nodes).map { (lane, $0) }
+        }).first else { return }
+        if board.folds {
+            let folds = env.boardFolds.folds(hubID: env.activeHubID, workbenchID: workbenchID)
+            let closed = groups.filter { !folds.isGroupOpen($0) }
+            if !folds.isLaneOpen(lane) || !closed.isEmpty {
+                updateFolds { folds in
+                    if !folds.isLaneOpen(lane) { folds.toggleLane(lane) }
+                    for id in closed { folds.toggleGroup(id) }
+                }
+            }
+        }
+        // After the rows are laid out: a lazy stack finds only the rows it has built, so the lane's row first, then
+        // the card inside it.
+        Task {
+            proxy.scrollTo(WorkbenchRowAnchor.lane(lane.id), anchor: .top)
+            await Task.yield()
+            proxy.scrollTo(WorkbenchRowAnchor.target(route.id), anchor: .center)
+        }
+    }
+
+    /// The groups above the card `id`, outermost first; nil when no node under `nodes` is it.
+    private static func groups(holding id: Int64, in nodes: [BoardNode]) -> [Int64]? {
+        for node in nodes {
+            if node.id == id { return [] }
+            if let below = groups(holding: id, in: node.children) { return [node.id] + below }
+        }
+        return nil
     }
 
     private func scroll(_ board: BoardModel, folds: BoardFolds?) -> some View {
@@ -78,8 +138,14 @@ struct BoardView: View {
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, Spacing.small)
                 }
+                // One lazy row per lane: with the lane's header and cards as separate lazy rows, a card that is in
+                // both the old and the new filter kept the old filter's tree (its children, no fold) after a chip
+                // change.
                 ForEach(board.lanes) { lane in
-                    laneView(lane, folds: folds)
+                    VStack(alignment: .leading, spacing: Spacing.regular) {
+                        laneView(lane, folds: folds)
+                    }
+                    .id(WorkbenchRowAnchor.lane(lane.id))
                 }
             }
             .padding(.horizontal, Spacing.large)
@@ -130,11 +196,11 @@ struct BoardView: View {
             .accessibilityLabel(SectionHeader.spokenLabel(lane.title, count: lane.nodes.count))
             .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
             if isOpen {
-                ForEach(lane.nodes) { nodeView($0, folds: folds).id(WorkbenchRowAnchor.target($0.id)) }
+                ForEach(lane.nodes) { nodeView($0, folds: folds) }
             }
         } else {
             SectionHeader(lane.title, count: lane.nodes.count, style: .lane)
-            ForEach(lane.nodes) { nodeView($0, folds: nil).id(WorkbenchRowAnchor.target($0.id)) }
+            ForEach(lane.nodes) { nodeView($0, folds: nil) }
         }
     }
 
@@ -245,6 +311,7 @@ struct BoardNodeView: View {
 
     private var foldable: Bool { node.hasDisclosure && folds != nil }
 
+    /// Every card, nested ones too, is a scroll target of its own (`BoardView.scrollToOpened`), not its subtree.
     @ViewBuilder
     private var card: some View {
         if node.opensDetail {
@@ -252,6 +319,7 @@ struct BoardNodeView: View {
                 .buttonStyle(.plain)
                 .overlay(alignment: .trailing) { chevron }
                 .selectedRow(env.navigation.isOpen(BoardTargetRoute(id: node.id), in: .workbench))
+                .id(WorkbenchRowAnchor.target(node.id))
         } else {
             cardBody
         }
@@ -279,4 +347,10 @@ struct BoardNodeView: View {
             .accessibilityLabel(isOpen ? "Collapse sub-targets" : "Expand sub-targets")
         }
     }
+}
+
+/// A board's filter and search kept for a fold (`AppNavigation.workbenchBoards`); nil = the opening filter.
+struct BoardMemory: Equatable {
+    var filter: BoardFilter?
+    var query: String
 }
