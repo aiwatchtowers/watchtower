@@ -90,9 +90,12 @@ final class InboxCenter {
     /// start and whenever that kind's version moves, never with the feed.
     private(set) var briefDays: [String: InboxCard] = [:]
     private(set) var hidden = InboxHiddenRows()
-    /// The root list's "All ▾" filter, kept with the hub like the Chats list's search: a fold redraws the list in
-    /// another column (iPhone Duo spec §2), and the filter stays.
+    /// The root list's "All ▾" filter, kept here so a fold, which redraws the list in another column (iPhone Duo
+    /// spec §2), keeps it. A hub switch sets it back to All (`resetList`); nothing persists it.
     var listFilter: InboxListFilter = .all
+    /// The Older fold under All (Home switches §8), here for the same reason: a card opened from it keeps its row
+    /// on screen after a fold. Closed at launch and on a hub switch, never remembered (C18).
+    var listOlderOpen = false
     /// The approval decisions this phone sent that answered `ok`, by row (`a<id>`): a chat's carried card for one never
     /// shows again, while `hidden` forgets a row as soon as an Inbox feed leaves it out (the carried card is drawn
     /// exactly when the Inbox does not hold it, #2985) and the chat's record may still say pending.
@@ -749,6 +752,13 @@ final class InboxCenter {
     func use(dismiss: @escaping (String) -> Void, retryUndelivered: @escaping (String) async throws -> Void) {
         dismissRow = dismiss
         self.retryUndelivered = retryUndelivered
+    }
+
+    /// The root list back at All with Older closed: a hub switch, which before the iPhone Duo also rebuilt the
+    /// list's own state (review M1).
+    func resetList() {
+        listFilter = .all
+        listOlderOpen = false
     }
 
     // MARK: - The screenshot tour

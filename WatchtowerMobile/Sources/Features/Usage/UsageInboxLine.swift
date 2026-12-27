@@ -26,6 +26,7 @@ struct UsageInboxLine: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .openedRow(UsageRoute(), in: .inbox)
                 .accessibilityIdentifier("usage.inboxLine")
             }
         }

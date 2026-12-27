@@ -148,15 +148,22 @@ struct InboxTabView: View {
     var body: some View {
         @Bindable var navigation = env.navigation
         TabColumns(tab: .inbox, hasDetail: !navigation.inboxPath.isEmpty) {
-            NavigationStack { root }
+            NavigationStack { root.refreshable { await env.refresh(.pull) } }
         } detail: {
             NavigationStack(path: $navigation.inboxPath) {
                 ColumnDetailRoot(hint: DetailHint.card) { root }
                     .navigationDestination(for: InboxRoute.self) { route in
+                        // One screen per route (review C1): `open` replaces the route at the same depth, where SwiftUI
+                        // would keep the last screen's state (a card's mark-read) under the new route.
                         InboxDestination(route: route, center: center, shot: shot)
+                            .id(route)
                             .detailRoot(isFirst: navigation.inboxPath.count == 1)
+                            .onAppear { navigation.noteInboxRoot(route) }
                     }
                     .nowDestinations(replica: env.workbenchReplica)
+                    // `refresh(.pull)` fetches every slice in one pass: Now's replica and the Inbox feed alike. Here,
+                    // over the destinations, every pushed screen has it too, as before the columns.
+                    .refreshable { await env.refresh(.pull) }
             }
         }
     }
@@ -171,8 +178,6 @@ struct InboxTabView: View {
         }
         .tabRoot()
         .hubSwitcher()
-        // `refresh(.pull)` fetches every slice in one pass: Now's replica and the Inbox feed alike.
-        .refreshable { await env.refresh(.pull) }
     }
 }
 
@@ -191,6 +196,7 @@ struct InboxDestination: View {
                 InboxFolderView(center: center, folderID: id, inputs: inputs)
             case let .card(id):
                 InboxCardDetailView(center: center, cardID: id, inputs: inputs, shot: shot)
+                    .accessibilityIdentifier(ScreenID.inboxCard)
             case let .row(cardID, row):
                 InboxRowDetailView(center: center, cardID: cardID, rowKey: row, grants: inputs.grants)
             case let .briefDay(date):
@@ -291,21 +297,22 @@ struct InboxRootList: View {
     var revealed: [String: HorizontalEdge] = [:]
     @AppStorage(InboxPhoneList.earlierFoldedKey) private var earlierFolded = true
     @AppStorage(InboxThreadFolds.key) private var threadFolds = ""
-    /// The Older fold under All (Home switches §8): closed on every launch, never remembered (C18); it closes again
-    /// once the list has no fold (another filter, or nothing older left).
-    @State private var olderOpen = false
 
     var body: some View {
+        // The Older fold under All (Home switches §8) is the center's `listOlderOpen`, so a fold keeps a card opened
+        // from it on screen: closed on every launch, never remembered (C18); it closes again once the list has no
+        // fold (another filter, or nothing older left).
+        @Bindable var center = center
         let list = InboxPhoneList(
             feed: feed, filter: filter, hidden: center.hidden, now: inputs.now,
             expanding: InboxThreadFolds.expanding(threadFolds, feedIDs: Set(feed.cards.map(\.id))), earlierFolded: earlierFolded,
-            olderOpen: olderOpen
+            olderOpen: center.listOlderOpen
         )
         VStack(alignment: .leading, spacing: 0) {
             InboxOutboxLines(center: center, macAway: inputs.macAway != nil)
             InboxListView(
                 center: center, feed: feed, list: list, inputs: inputs, earlierFolded: $earlierFolded, threadFolds: $threadFolds,
-                olderOpen: $olderOpen, revealed: revealed
+                olderOpen: $center.listOlderOpen, revealed: revealed
             )
             if let older = InboxListView.olderLine(feed: feed, filter: filter, hidden: center.hidden, now: inputs.now) {
                 InboxFootnote(text: older)
@@ -313,7 +320,7 @@ struct InboxRootList: View {
         }
         .padding(.horizontal, Spacing.small)
         .onChange(of: list.hasOlderFold) { _, hasFold in
-            if !hasFold { olderOpen = false }
+            if !hasFold { center.listOlderOpen = false }
         }
     }
 }
@@ -663,6 +670,7 @@ struct InboxOutboxLines: View {
                 .card(padding: EdgeInsets(top: Spacing.tight, leading: Spacing.medium, bottom: Spacing.tight, trailing: Spacing.medium))
             }
             .buttonStyle(.plain)
+            .openedRow(InboxRoute.notDelivered, in: .inbox)
             .padding(.top, Spacing.regular)
         }
     }

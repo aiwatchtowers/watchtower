@@ -53,7 +53,9 @@ struct ChatsTabView: View {
             NavigationStack(path: $navigation.chatsPath) {
                 ColumnDetailRoot(hint: DetailHint.chat) { root }
                     .navigationDestination(for: ChatRoute.self) { route in
-                        Self.chatScreen(route) { ChatConversationView(route: $0, center: center, shot: shot) }
+                        Self.chatScreen(route, key: navigation.chatScreenKey(route)) {
+                            ChatConversationView(route: $0, center: center, shot: shot)
+                        }
                             .detailRoot(isFirst: navigation.chatsPath.count == 1)
                     }
             }
@@ -72,9 +74,12 @@ struct ChatsTabView: View {
     /// One screen per chat (#3457): a push for another chat replaces the open one's route at the same depth, where
     /// SwiftUI would keep the open screen's state (its conversation model) and show that chat under the new route. A
     /// route of the same chat with another search hit keeps the screen and its place; the hit reaches the feed as
-    /// `focusMessageID`.
-    static func chatScreen<Screen: View>(_ route: ChatRoute, @ViewBuilder _ screen: (ChatRoute) -> Screen) -> some View {
-        screen(route).id(route.id)
+    /// `focusMessageID`. The tab passes `AppNavigation.chatScreenKey` as `key`: each New chat is its own screen,
+    /// and the conversation a new chat's first send saved keeps the screen it was typed in (review C2).
+    static func chatScreen<Screen: View>(
+        _ route: ChatRoute, key: AnyHashable? = nil, @ViewBuilder _ screen: (ChatRoute) -> Screen
+    ) -> some View {
+        screen(route).id(key ?? AnyHashable(route.id))
     }
 
     private func inputs(now: Date) -> ChatsGateInputs {
@@ -215,6 +220,9 @@ struct ChatsTabView: View {
                             // Opened from the list (its root), so it replaces the open chat (iPhone Duo spec §3).
                             env.navigation.open(ChatRoute(id: hit.conversationID, messageID: hit.messageID), in: .chats)
                         }
+                        // Marked while its chat is open (review C5); its own scroll id, as the chat's row keeps the
+                        // chat's route for the fold's scroll.
+                        .openedRow(ChatRoute(id: hit.conversationID), in: .chats, scrollID: AnyHashable(hit))
                         .macsListRow()
                     }
                 } header: {

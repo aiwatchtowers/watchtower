@@ -106,9 +106,10 @@ struct ColumnDetailRoot<Root: View>: View {
 extension View {
     /// A list-column row that opens `route` (iPhone Duo spec §5): marked while its route is the tab's open detail
     /// (`selectedRow`), only in the list column (the same row in a detail screen is never marked), and given the
-    /// route as its scroll id so the list can bring it back into view after a fold (`scrollToOpenedRow`).
-    func openedRow(_ route: some Hashable, in tab: AppTab) -> some View {
-        modifier(OpenedRowModifier(route: AnyHashable(route), tab: tab))
+    /// route as its scroll id so the list can bring it back into view after a fold (`scrollToOpenedRow`). A second
+    /// row for the same route on the same list passes its own `scrollID`, so the list keeps one anchor per route.
+    func openedRow(_ route: some Hashable, in tab: AppTab, scrollID: AnyHashable? = nil) -> some View {
+        modifier(OpenedRowModifier(route: AnyHashable(route), tab: tab, scrollID: scrollID))
     }
 
     /// Brings the list's row for `opened` into view when the list appears outside `.stack` (a fold or the overlay
@@ -124,11 +125,12 @@ private struct OpenedRowModifier: ViewModifier {
 
     let route: AnyHashable
     let tab: AppTab
+    let scrollID: AnyHashable?
 
     func body(content: Content) -> some View {
         content
             .selectedRow(column == .list && env.navigation.isOpen(route, in: tab))
-            .id(route)
+            .id(scrollID ?? route)
     }
 }
 

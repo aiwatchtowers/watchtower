@@ -445,6 +445,8 @@ private struct RelayBannerCard: View {
 private struct NowOutboxGroup: View {
     let rows: NowOutboxRows
 
+    static let notDeliveredScrollID = "now.notDelivered"
+
     var body: some View {
         if let parked = rows.parked {
             VStack(alignment: .leading, spacing: Spacing.tight) {
@@ -486,6 +488,8 @@ private struct NowOutboxGroup: View {
                 .card(padding: EdgeInsets(top: Spacing.tight, leading: Spacing.medium, bottom: Spacing.tight, trailing: Spacing.medium))
             }
             .buttonStyle(.plain)
+            // The Inbox's own Not delivered line opens the same screen and keeps the route as its scroll id.
+            .openedRow(InboxRoute.notDelivered, in: .inbox, scrollID: Self.notDeliveredScrollID)
             .padding(.top, rows.waitingCount == nil ? Spacing.large : Spacing.regular)
         }
     }

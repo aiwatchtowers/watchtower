@@ -72,7 +72,12 @@ struct ChatConversationView: View {
         .onChange(of: composer.draft) { keepDraft() }
         .onChange(of: composer.quotes) { keepDraft() }
         // A new chat saved by its first turn: its late returns now come under the conversation's id.
-        .onChange(of: conversation.conversationID) { _, id in if let id { center.register(composer, for: id) } }
+        // Its route then names the conversation, the screen kept (`AppNavigation.adoptNewChat`, review C2).
+        .onChange(of: conversation.conversationID) { _, id in
+            guard let id else { return }
+            center.register(composer, for: id)
+            if route.isNew { env.navigation.adoptNewChat(id) }
+        }
         .onChange(of: alertScreen) { old, new in
             if let old { env.navigation.screenDisappeared(old) }
             if let new { env.navigation.screenAppeared(new) }

@@ -1,6 +1,7 @@
 import ChatWire
 import SwiftUI
 import UIKit
+import WatchtowerInterface
 import WatchtowerKit
 import WatchtowerSync
 import XCTest
@@ -194,7 +195,7 @@ final class DuoLayoutTests: XCTestCase {
     static let inner = CGSize(width: 951, height: 669)
     static let innerPortrait = CGSize(width: 669, height: 951)
     static let phone = CGSize(width: 402, height: 874)
-    static let outer = CGSize(width: 466, height: 874)
+    static let outer = CGSize(width: 466, height: 678)
 
     /// The app launched on the inner display: the Inbox's list beside "Pick a card", nothing open.
     func testLaunchInColumnsShowsHint() async throws {
@@ -222,24 +223,19 @@ final class DuoLayoutTests: XCTestCase {
         }
     }
 
-    /// An open Inbox card stays open through a fold and a turn to portrait.
+    /// An open Inbox card stays open through a fold and a turn to portrait: the card's screen (its `ScreenID`) on
+    /// top, the path still naming that card.
     func testFoldKeepsInboxCard() async throws {
         let (root, host) = try await hosted(InboxTabView(), size: Self.phone)
         defer { host.close() }
         let route = try await Self.firstCard(root.env, test: self)
         let navigation = root.env.navigation
         navigation.inboxPath = NavigationPath([route])
-        // The card's screen is marked by its own first line: a card's screen need not show its title.
-        var marker: String?
-        try await Self.turn(host, "the card is open") {
-            marker = Self.detailTopLabels(host).first { $0 != "Back" && !$0.contains("scroll bar") }
-            return marker != nil
-        }
-        let line = try XCTUnwrap(marker)
+        try await Self.turn(host, "the card is open") { Self.detailTopIdentifiers(host).contains(ScreenID.inboxCard) }
         for size in [Self.inner, Self.innerPortrait] {
             host.resize(to: size)
-            try await Self.turn(host, "the card (\(line)) is still open at \(size)") { Self.detailTopLabels(host).contains(line) }
-            XCTAssertEqual(navigation.inboxPath.count, 1, "\(size)")
+            try await Self.turn(host, "the card is still open at \(size)") { Self.detailTopIdentifiers(host).contains(ScreenID.inboxCard) }
+            XCTAssertEqual(navigation.inboxPath, NavigationPath([route]), "\(size)")
         }
     }
 
@@ -303,15 +299,24 @@ final class DuoLayoutTests: XCTestCase {
             width = Self.composerRowWidth(host)
             return width > 0
         }
-        // On the phone the row takes the window less the screen's own side margins, uncapped.
-        let margins = Self.phone.width - width
-        XCTAssertTrue((0..<60).contains(margins), "the phone's composer row spans the window less its margins: \(width)")
+        // On the phone the row takes the window less the screen's own side margins, uncapped: the same inset on
+        // each side, no wider than the screen's wide spacing.
+        let phoneRow = try XCTUnwrap(Self.composerRow(host))
+        let leading = phoneRow.minX - host.window.frame.minX
+        let trailing = host.window.frame.maxX - phoneRow.maxX
+        XCTAssertEqual(leading, trailing, accuracy: 1, "the phone's composer row is centred: \(phoneRow)")
+        XCTAssertTrue(leading > 0 && leading <= Spacing.wide, "the phone's composer row spans the window less its margins: \(phoneRow)")
+        let margins = leading + trailing
         host.resize(to: Self.inner)
         try await Self.turn(host, "the composer row is capped at 560") {
             width = Self.composerRowWidth(host)
             return width > 0 && width <= PhoneMetrics.readableColumn
         }
         XCTAssertEqual(width, PhoneMetrics.readableColumn - margins, accuracy: 1, "the readable column less the same margins")
+        // The cap binds: the detail column is wider than the capped row would need, so uncapped it would be wider.
+        let list = try XCTUnwrap(HostedStack.accessibilityFrame(identified: TabColumnsID.list, in: host.window))
+        let detailWidth = host.window.frame.maxX - list.maxX
+        XCTAssertLessThan(width, detailWidth - margins, "the detail (\(detailWidth)) is wider than the capped row")
     }
 
     /// In columns the first detail screen has no Back: there is nothing to go back to but the hint.
@@ -419,8 +424,9 @@ final class DuoLayoutTests: XCTestCase {
         }
     }
 
-    /// The Inbox list's filter stays through a fold (review focus 5): the list in the new column is filtered.
-    func testFoldKeepsInboxSearch() async throws {
+    /// The Inbox list's "All ▾" filter stays through a fold (review focus 5; the Inbox has no search field): the
+    /// list in the new column is filtered.
+    func testFoldKeepsInboxFilter() async throws {
         let (root, host) = try await hosted(InboxTabView(), size: Self.phone)
         defer { host.close() }
         let env = root.env
@@ -491,6 +497,10 @@ final class DuoLayoutTests: XCTestCase {
         detailTop(host)?.viewIfLoaded.map(HostedStack.accessibilityLabels) ?? []
     }
 
+    private static func detailTopIdentifiers(_ host: HostedStack) -> [String] {
+        detailTop(host)?.viewIfLoaded.map(HostedStack.accessibilityIdentifiers) ?? []
+    }
+
     /// A chat's screen is on top of the detail stack: its composer is drawn there.
     private static func showsChat(_ host: HostedStack) -> Bool {
         detailTop(host)?.viewIfLoaded.map { HostedStack.accessibilityIdentifiers(in: $0).contains(composer) } ?? false
@@ -512,11 +522,18 @@ final class DuoLayoutTests: XCTestCase {
 
     /// The open chat's composer row, Add's leading edge to Send's trailing edge; 0 while either is not drawn.
     private static func composerRowWidth(_ host: HostedStack) -> CGFloat {
-        guard showsChat(host), let view = detailTop(host)?.viewIfLoaded else { return 0 }
+        composerRow(host)?.width ?? 0
+    }
+
+    /// The open chat's composer row on screen, Add's leading edge to Send's trailing edge; nil while either is not
+    /// drawn.
+    private static func composerRow(_ host: HostedStack) -> CGRect? {
+        guard showsChat(host), let view = detailTop(host)?.viewIfLoaded else { return nil }
         let elements = accessibilityElements(in: view)
         func frame(_ label: String) -> CGRect? { elements.first { $0.accessibilityLabel == label }?.accessibilityFrame }
-        guard let add = frame("Add"), let send = frame("Send") else { return 0 }
-        return send.maxX - add.minX
+        guard let add = frame("Add"), let send = frame("Send") else { return nil }
+        let top = min(add.minY, send.minY)
+        return CGRect(x: add.minX, y: top, width: send.maxX - add.minX, height: max(add.maxY, send.maxY) - top)
     }
 
     /// Every accessibility element and view under `root`, each once.
@@ -538,6 +555,338 @@ final class DuoLayoutTests: XCTestCase {
         }
         walk(root)
         return visited
+    }
+
+    // MARK: - Inbox and Chats, review round 1
+
+    /// An ask opened from the list over another one at the same depth shows the second ask, never the first's
+    /// state under the new route (review C1).
+    func testSameDepthOpenShowsTheSecondAsk() async throws {
+        let (root, host) = try await hosted(InboxTabView(), size: Self.inner)
+        defer { host.close() }
+        let env = root.env
+        try await pollBounded({ env.workbenchReplica.snapshot.asks.filter { $0.status == .open }.count >= 2 }, "two open asks")
+        let open = env.workbenchReplica.snapshot.asks.filter { $0.status == .open }
+        let first = try XCTUnwrap(open.first)
+        let second = try XCTUnwrap(open.first { !$0.title.contains(first.title) && !first.title.contains($0.title) })
+        env.navigation.open(AskRoute(id: first.id), in: .inbox)
+        try await Self.turn(host, "the first ask is open") { Self.detailTopShows(first.title, host) }
+        env.navigation.open(AskRoute(id: second.id), in: .inbox)
+        try await Self.turn(host, "the second ask replaced it") {
+            Self.detailTopShows(second.title, host) && !Self.detailTopShows(first.title, host)
+        }
+    }
+
+    /// Each Inbox destination is its own screen per route (review C1), as Now's are (the hosted ask test above): a
+    /// card opened over another at the same depth starts with its own state, so its mark-read on open runs. A source
+    /// check: the demo hub never answers a press, so a hosted test cannot see the `read` the second card sends.
+    func testInboxDestinationsAreKeyedByRoute() throws {
+        let sources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // WatchtowerMobile
+            .appendingPathComponent("Sources/Features")
+        let inbox = try String(contentsOf: sources.appendingPathComponent("Inbox/InboxTabView.swift"), encoding: .utf8)
+        let destination = try XCTUnwrap(inbox.range(of: "InboxDestination(route: route, center: center, shot: shot)"))
+        XCTAssertTrue(inbox[destination.upperBound...].prefix(80).contains(".id(route)"), "the Inbox's destination")
+        let now = try String(contentsOf: sources.appendingPathComponent("Now/NowStackRoute.swift"), encoding: .utf8)
+        let nowDestination = try XCTUnwrap(now.range(of: "NowStackDestination("))
+        let call = now[nowDestination.upperBound...]
+        let closing = try XCTUnwrap(call.range(of: ")\n"))
+        XCTAssertTrue(call[closing.upperBound...].prefix(80).contains(".id(route)"), "Now's destination")
+    }
+
+    /// A card opened in the list column marks its row, the others not (review I2).
+    func testOpenedInboxRowIsHighlighted() async throws {
+        let (root, host) = try await hosted(InboxTabView(shot: Self.inboxShot(3)), size: Self.inner)
+        defer { host.close() }
+        _ = try await Self.firstCard(root.env, test: self)
+        // Now's sections come first: the cards' rows may sit below the list column's view.
+        try await Self.turn(host, "the list") { Self.inboxRow(Self.cardTitle(1), in: host, inView: false) != nil }
+        root.env.navigation.open(InboxRoute.card(Self.cardID(2)), in: .inbox)
+        try await Self.turn(host, "row two is selected") {
+            Self.inboxRow(Self.cardTitle(2), in: host, inView: false)?.selected == true
+        }
+        XCTAssertEqual(Self.inboxRow(Self.cardTitle(1), in: host, inView: false)?.selected, false, "row one is not")
+    }
+
+    /// After a fold the Inbox's list column is drawn anew: the open card's row is brought into view (review I2).
+    func testFoldScrollsInboxListToOpenedRow() async throws {
+        let (root, host) = try await hosted(InboxTabView(shot: Self.inboxShot(40)), size: Self.phone)
+        defer { host.close() }
+        root.env.navigation.open(InboxRoute.card(Self.cardID(38)), in: .inbox)
+        try await Self.turn(host, "card 38 is open") { Self.detailTopIdentifiers(host).contains(ScreenID.inboxCard) }
+        host.resize(to: Self.inner)
+        try await Self.turn(host, "row 38 is in the list column's view, marked") {
+            Self.inboxRow(Self.cardTitle(38), in: host)?.selected == true
+        }
+    }
+
+    /// A card pushed from the phone's list (its row's link, or a swipe's Open: a push onto the path, no `open`) is
+    /// the open route too: after a fold its row is marked and in view (review I1).
+    func testStackPushMarksTheRowAfterFold() async throws {
+        let (root, host) = try await hosted(InboxTabView(shot: Self.inboxShot(40)), size: Self.phone)
+        defer { host.close() }
+        let navigation = root.env.navigation
+        let route = InboxRoute.card(Self.cardID(38))
+        navigation.inboxPath.append(route)
+        try await Self.turn(host, "card 38 is open") { Self.detailTopIdentifiers(host).contains(ScreenID.inboxCard) }
+        XCTAssertEqual(navigation.inboxOpened, AnyHashable(route))
+        XCTAssertEqual(Self.inboxRow(Self.cardTitle(38), in: host)?.selected, nil, "no list column on the phone")
+        host.resize(to: Self.inner)
+        try await Self.turn(host, "row 38 is in the list column's view, marked") {
+            Self.inboxRow(Self.cardTitle(38), in: host)?.selected == true
+        }
+    }
+
+    /// A card opened from under the Older fold keeps the fold open through a fold of the phone, its row in view
+    /// and marked (review C6).
+    func testFoldKeepsTheOlderFoldOpen() async throws {
+        let (root, host) = try await hosted(InboxTabView(shot: Self.olderShot()), size: Self.phone)
+        defer { host.close() }
+        let fold = InboxPhoneList.OlderFold(count: 2, isOpen: false).label
+        try await Self.turn(host, "the Older fold takes the tap") { Self.activate(labelled: fold, in: host) }
+        try await Self.turn(host, "the older rows are drawn") {
+            HostedStack.accessibilityLabels(in: host.window).contains { $0.contains("Old o2") }
+        }
+        root.env.navigation.inboxPath.append(InboxRoute.card("o2"))
+        try await Self.turn(host, "the older card is open") { Self.detailTopIdentifiers(host).contains(ScreenID.inboxCard) }
+        host.resize(to: Self.inner)
+        try await Self.turn(host, "the Older fold is still open, the card's row marked") {
+            Self.inboxRow("Old o2", in: host)?.selected == true
+        }
+    }
+
+    /// A hub switch sets the Inbox list back to All with Older closed, as it did when the list held them itself
+    /// (review M1).
+    func testHubSwitchResetsTheInboxList() async throws {
+        let root = try await WorkbenchHostedDemo.root(self)
+        let env = root.env
+        let first = env.inbox
+        first.listFilter = .needsApproval
+        first.listOlderOpen = true
+        let other = try HubSession(
+            transport: InMemoryCloudTransport(), replicaPath: try makeReplicaPath(), backend: .inMemoryDemo,
+            hubID: DemoSeed.secondary.hubID, defaults: try makeDefaults(), recordingsDirectory: try makeRecordingsDirectory()
+        )
+        addTeardownBlock { @MainActor in other.stop() }
+        env.add(other)
+        env.activate(DemoSeed.secondary.hubID)
+        XCTAssertEqual(first.listFilter, .all)
+        XCTAssertFalse(first.listOlderOpen)
+        other.inbox.listFilter = .needsApproval
+        env.activate(DemoSeed.primary.hubID)
+        XCTAssertEqual(env.inbox.listFilter, .all, "back on the first hub: All")
+        XCTAssertEqual(other.inbox.listFilter, .all)
+    }
+
+    /// Pull to refresh sits on the Inbox detail stack over its destinations, as before the columns, and on the list
+    /// column's root (review I3). A source check: on the simulator no pushed screen shows a refresh control either
+    /// way, so a hosted test cannot tell the placements apart; the list root's is checked hosted below.
+    func testInboxRefreshSitsOverTheDestinations() throws {
+        let file = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // WatchtowerMobile
+            .appendingPathComponent("Sources/Features/Inbox/InboxTabView.swift")
+        let source = try String(contentsOf: file, encoding: .utf8)
+        let body = try XCTUnwrap(source.range(of: "TabColumns(tab: .inbox"))
+        let tail = source[body.lowerBound...]
+        let list = try XCTUnwrap(
+            tail.range(of: "NavigationStack { root.refreshable { await env.refresh(.pull) } }"), "the list column's root refreshes"
+        )
+        let destinations = try XCTUnwrap(tail.range(of: ".nowDestinations(replica: env.workbenchReplica)"))
+        let refresh = try XCTUnwrap(tail[destinations.upperBound...].range(of: ".refreshable { await env.refresh(.pull) }"))
+        XCTAssertLessThan(list.lowerBound, destinations.lowerBound)
+        let between = tail[destinations.upperBound..<refresh.lowerBound]
+        XCTAssertFalse(
+            between.contains("NavigationStack") || between.contains("}\n            }"), "the refresh follows the destinations on the detail stack"
+        )
+    }
+
+    /// The Inbox list pulls to refresh on the phone and in the list column.
+    func testInboxListRefreshes() async throws {
+        let (_, host) = try await hosted(InboxTabView(shot: Self.inboxShot(3)), size: Self.phone)
+        defer { host.close() }
+        try await Self.turn(host, "the phone's list pulls to refresh") { Self.refreshes(host.window) }
+        host.resize(to: Self.inner)
+        try await Self.turn(host, "the list column pulls to refresh") {
+            guard let list = HostedStack.accessibilityFrame(identified: TabColumnsID.list, in: host.window) else { return false }
+            return Self.refreshingFrames(host.window).contains { list.contains(CGPoint(x: $0.midX, y: $0.midY)) }
+        }
+    }
+
+    /// A new chat's first send saves it: the Chats path then names the conversation, its screen kept; the next New
+    /// chat is a fresh screen, and a tap on the saved chat's row builds that chat anew (review C2).
+    func testNewChatBecomesItsConversation() async throws {
+        var last: ChatProbe.Seen?
+        let root = try await WorkbenchHostedDemo.root(self)
+        let navigation = root.env.navigation
+        let host = HostedStack(ChatProbeStack(navigation: navigation) { last = $0 }, env: root.env, linking: root.linking, size: Self.phone)
+        defer { host.close() }
+        func settle(_ message: String, line: UInt = #line, _ condition: () -> Bool) async throws {
+            try await Self.turn(host, message, line: line, condition)
+        }
+        navigation.open(ChatRoute.new, in: .chats)
+        try await settle("the new chat is drawn") { last?.route == 0 }
+        let composer = last?.build
+        navigation.adoptNewChat(5)
+        XCTAssertEqual(navigation.chatsPath, [ChatRoute(id: 5)])
+        XCTAssertTrue(navigation.isOpen(ChatRoute(id: 5), in: .chats), "its row is marked")
+        try await settle("the saved chat is drawn on the same screen") { last?.route == 5 }
+        XCTAssertEqual(last?.build, composer, "the composer it was typed in stays")
+
+        navigation.open(ChatRoute.new, in: .chats)
+        XCTAssertEqual(navigation.chatsPath, [ChatRoute.new])
+        try await settle("New chat is a fresh screen") { last?.route == 0 && last?.build != composer }
+        let second = last?.build
+        navigation.adoptNewChat(6)
+        navigation.adoptNewChat(7)
+        XCTAssertEqual(navigation.chatsPath, [ChatRoute(id: 6)], "only a stack at a new chat adopts")
+        navigation.open(ChatRoute(id: 5), in: .chats)
+        try await settle("the first saved chat is built anew") { last?.route == 5 && last?.build != composer && last?.build != second }
+        navigation.resetStacks()
+        XCTAssertEqual(navigation.chatScreenKey(ChatRoute(id: 6)), AnyHashable(Int64(6)), "a hub switch forgets the adoption")
+    }
+
+    /// The saved new chat survives a fold: the list column marks its row and the detail is that chat (review C2).
+    func testFoldAfterFirstSendKeepsTheSavedChat() async throws {
+        let shot = Self.chatsShot(3)
+        let (root, host) = try await hosted(ChatsTabView(shot: shot), size: Self.phone)
+        defer { host.close() }
+        let navigation = root.env.navigation
+        navigation.open(ChatRoute.new, in: .chats)
+        try await Self.turn(host, "the new chat is open") { Self.showsChat(host) }
+        navigation.adoptNewChat(2)
+        host.resize(to: Self.inner)
+        try await Self.turn(host, "the saved chat is open, its row marked") {
+            Self.showsChat(host) && Self.row(2, in: host)?.contains(.selected) == true
+        }
+        navigation.open(ChatRoute.new, in: .chats)
+        try await Self.turn(host, "New chat opens a new one, no row marked") {
+            Self.showsChat(host) && Self.row(2, in: host)?.contains(.selected) == false
+        }
+        XCTAssertEqual(navigation.chatsPath, [ChatRoute.new])
+    }
+
+    /// The conversation screen hands its new chat's saved id to the navigation, where the route changes (review C2).
+    func testTheConversationScreenAdoptsItsNewChat() throws {
+        let file = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // WatchtowerMobile
+            .appendingPathComponent("Sources/Features/Chats/ChatConversationView.swift")
+        let source = try String(contentsOf: file, encoding: .utf8)
+        let saved = try XCTUnwrap(source.range(of: ".onChange(of: conversation.conversationID) {"))
+        XCTAssertTrue(source[saved.upperBound...].prefix(240).contains("env.navigation.adoptNewChat(id)"))
+    }
+
+    // MARK: - Review round 1 helpers
+
+    static func cardID(_ index: Int) -> String { "c\(100 + index)" }
+
+    /// "Item 101" …: each a unique substring of the labels.
+    static func cardTitle(_ index: Int) -> String { "Item \(100 + index)" }
+
+    /// An Inbox over its own center with `count` waiting cards in the root, newest first.
+    private static func inboxShot(_ count: Int) -> InboxShot {
+        typealias Seed = DemoSeed.Inbox
+        let now = Date()
+        let cards = (1...count).map { index in
+            Seed.card(
+                cardID(index), Seed.rootID, .artifact, cardTitle(index), source: "Digest", at: now.addingTimeInterval(-Double(index) * 60),
+                waiting: 1
+            )
+        }
+        let rootFolder = Seed.folder(Seed.rootID, .root, "Inbox", parent: nil, position: 0, count: count, waiting: count)
+        return shot(Feed(v: 1, builtAt: "", folders: [rootFolder], cards: cards), now: now)
+    }
+
+    /// One fresh waiting card and two older than 7 days in Release acme 2.0, as `InboxListScreenTests.olderFeed`.
+    private static func olderShot() -> InboxShot {
+        typealias Seed = DemoSeed.Inbox
+        let now = Date()
+        let rootFolder = Seed.folder(Seed.rootID, .root, "Inbox", parent: nil, position: 0, count: 0)
+        var release = Seed.folder(Seed.releaseID, .owner, "Release acme 2.0", parent: Seed.rootID, position: 1, count: 3, waiting: 3)
+        release.waitingOlder = 2
+        let fresh = Seed.card("o1", Seed.releaseID, .artifact, "Fresh", source: "Digest", at: now.addingTimeInterval(-600), waiting: 1)
+        let older = [("o2", 9.0), ("o3", 12.0)].map { id, days in
+            var card = Seed.card(id, Seed.releaseID, .artifact, "Old \(id)", source: "Digest", at: now.addingTimeInterval(-days * 86_400), waiting: 1)
+            card.waitingOlder = 1
+            return card
+        }
+        return shot(Feed(v: 1, builtAt: "", folders: [rootFolder, release], cards: [fresh] + older), now: now)
+    }
+
+    private static func shot(_ feed: Feed, now: Date) -> InboxShot {
+        let center = InboxCenter.detached()
+        center.showForTour(feed: feed)
+        return InboxShot(center: center, inputs: InboxInputs(capability: "on", hubName: DemoSeed.macName, grants: .all, now: now))
+    }
+
+    /// The list column's element whose label holds `title`, and whether it is marked; nil when the list column does
+    /// not draw it (`inView`: in its view, else anywhere across the column's width).
+    private static func inboxRow(_ title: String, in host: HostedStack, inView: Bool = true) -> (selected: Bool, frame: CGRect)? {
+        guard let list = HostedStack.accessibilityFrame(identified: TabColumnsID.list, in: host.window) else { return nil }
+        let rows = accessibilityElements(in: host.window).compactMap { element -> (selected: Bool, frame: CGRect)? in
+            guard element.accessibilityLabel?.contains(title) == true else { return nil }
+            let frame = element.accessibilityFrame
+            let inside = inView ? list.contains(CGPoint(x: frame.midX, y: frame.midY)) : (list.minX...list.maxX).contains(frame.midX)
+            guard inside else { return nil }
+            return (element.accessibilityTraits.contains(.selected), frame)
+        }
+        return rows.first { $0.selected } ?? rows.first
+    }
+
+    /// Whether the pushed screen shows `text` (in its view or as its title).
+    private static func detailTopShows(_ text: String, _ host: HostedStack) -> Bool {
+        guard let top = detailTop(host) else { return false }
+        return top.navigationItem.title?.contains(text) == true || detailTopLabels(host).contains { $0.contains(text) }
+    }
+
+    /// Activates the first element labelled with `label`, as VoiceOver would; whether one took it.
+    private static func activate(labelled label: String, in host: HostedStack) -> Bool {
+        accessibilityElements(in: host.window).contains { $0.accessibilityLabel?.contains(label) == true && $0.accessibilityActivate() }
+    }
+
+    /// Whether a scroll view under `view` pulls to refresh.
+    private static func refreshes(_ view: UIView) -> Bool {
+        !refreshingFrames(view).isEmpty
+    }
+
+    /// The window frames of the scroll views under `view` that pull to refresh.
+    private static func refreshingFrames(_ view: UIView) -> [CGRect] {
+        let own = (view as? UIScrollView)?.refreshControl != nil ? [view.convert(view.bounds, to: nil)] : []
+        return own + view.subviews.flatMap(refreshingFrames)
+    }
+}
+
+/// A screen whose state is made from the route it is first built for, as `ChatConversationView`'s composer.
+private struct ChatProbe: View {
+    struct Seen: Equatable {
+        let route: Int64
+        let build: UUID
+    }
+
+    let route: ChatRoute
+    let seen: (Seen) -> Void
+    @State private var build = UUID()
+
+    var body: some View {
+        Text("\(route.id)")
+            .onAppear { seen(Seen(route: route.id, build: build)) }
+            .onChange(of: route) { seen(Seen(route: route.id, build: build)) }
+    }
+}
+
+/// The Chats stack's destination as `ChatsTabView` builds it, keyed by `AppNavigation.chatScreenKey`.
+private struct ChatProbeStack: View {
+    @Bindable var navigation: AppNavigation
+    let seen: (ChatProbe.Seen) -> Void
+
+    var body: some View {
+        NavigationStack(path: $navigation.chatsPath) {
+            Color.clear.navigationDestination(for: ChatRoute.self) { route in
+                ChatsTabView.chatScreen(route, key: navigation.chatScreenKey(route)) { ChatProbe(route: $0, seen: seen) }
+            }
+        }
     }
 }
 

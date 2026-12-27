@@ -264,6 +264,7 @@ final class AppEnvironment {
         let switched = activeHubID != hubID
         if switched {
             navigation.resetStacks()
+            for other in sessions.values { other.inbox.resetList() }
         }
         activeHubID = hubID
         if switched {
