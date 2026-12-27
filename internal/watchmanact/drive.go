@@ -89,7 +89,8 @@ func (t *Twin) Drive(ctx context.Context) {
 
 // driveTarget is one target's drive: wait while its merge or handover work
 // is in flight or parked for the owner; start the next session while open
-// leaves are left; finish once nothing is left.
+// leaves are left, unless its starts are held (db.WatchmanDriveHeld, asked
+// again by the claim); finish once nothing is left.
 func (t *Twin) driveTarget(ctx context.Context, a db.WatchmanArmedTarget) error {
 	busy, err := t.d.DB.WatchmanTargetBusy(a.TargetID)
 	if err != nil || busy {
@@ -100,13 +101,16 @@ func (t *Twin) driveTarget(ctx context.Context, a db.WatchmanArmedTarget) error 
 		return err
 	}
 	if len(open) > 0 {
+		if held, err := t.d.DB.WatchmanDriveHeld(ctx, a.TargetID); err != nil || held {
+			return err
+		}
 		// The start path refuses while any session of the subtree is live.
 		folderID, err := t.targetFolderID(a.TargetID)
 		if err != nil {
 			return err
 		}
 		_, _, err = t.startForTarget(ctx, StartReq{WorkbenchID: a.WorkbenchID, TargetID: a.TargetID, Cause: db.WatchmanStartDrive,
-			Brief: fmt.Sprintf("Work on group #%d", a.TargetID), CapCause: fmt.Sprintf("next task #%d", open[0].ID), FolderID: folderID})
+			Brief: fmt.Sprintf("Work on group #%d", a.TargetID), CapCause: fmt.Sprintf("next task #%d", open[0].ID), FolderID: folderID, NextTask: true})
 		return noStaleErr(err)
 	}
 	// A leaf in progress, in review, blocked, snoozed or waiting on an ask is
@@ -379,8 +383,9 @@ func (t *Twin) finishLanded(ctx context.Context, a db.WatchmanArmedTarget, it db
 // (branchCheckout). Never on a fresh branch: its review would not be the
 // umbrella's. A place that cannot be made defers the start to the next
 // look, and the driveMaxFailures-th such failure in a row parks the drive
-// for the owner (placeFailed); one the start path would refuse anyway is not
-// made.
+// for the owner (placeFailed); one the start path would refuse anyway is
+// not made. The hold after a plugin stop is not asked: this session finishes
+// done work, it takes no next task.
 func (t *Twin) startUmbrellaSession(ctx context.Context, a db.WatchmanArmedTarget, dir, umbrella, def string) error {
 	folderID, err := t.targetFolderID(a.TargetID)
 	if err != nil {

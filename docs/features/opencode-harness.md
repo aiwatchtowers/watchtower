@@ -13,8 +13,8 @@ Everything here was captured on OpenCode 2.5.1 with no provider signed in
 |---|---|
 | Watchtower's own AI calls | text and images, tools over MCP, token usage and reported cost |
 | Not in calls | PDF, web search, Quick Connections, an approval gate for OpenCode's own tools (Watchtower's write proposals still wait for approval), reserve provider, plan limits |
-| Workbench sessions | the workbench brief as a file, state, board, asks, comments, resume, Workchat, AI title, analytics, coach and tuning |
-| Not in sessions | permission answers and Interrupt from the phone, idle notices, Watchman |
+| Workbench sessions | the workbench brief as a file, state, board, asks, comments, resume, Workchat, AI title, analytics, coach and tuning, Watchman |
+| Not in sessions | permission answers and Interrupt from the phone, idle notices |
 
 ## Key files
 
@@ -121,7 +121,10 @@ a provider key (`TestOpenCodeAgentClient_Environment`).
 `workbench launch-args` gives the binary, `--standalone` and the names of the
 session and prompt flags; `sessionstart` or the app makes of them a login shell
 command that execs `opencode --standalone -s <id>`, with `-p <prompt>` on a new
-session only. The
+session only. In a session Watchman covers the prompt is no argument: the
+session host types it once the plugin has marked itself
+([adding-a-harness.md](adding-a-harness.md), "The session host watches such a
+run"). The
 app chooses the id (`ses_` and 26 characters); `-s` continues it or creates it,
 so there is no start/resume split. No model is passed: the TUI has no flag and
 keeps the session's last one. `--standalone` keeps the session's environment
@@ -137,6 +140,18 @@ is for calls only. The owner's folder is never written
 (`TestOpenCodeSessionConfigNeverWritesThroughALink`). An owner file that cannot
 be read gives a notice and the session starts without it, unlike a call, which
 fails. Launch notices are printed in the terminal only.
+
+**The ask guard.** OpenCode asks the owner with its `question` tool. The
+module's Normalize reads it as `harness.LaunchRowAskTool`, the name the
+launch-row ask guard denies (Codex's `request_user_input`), so the workbench's
+ask guard mode applies to it (PROJ-13): strict refuses it and names
+`ask_owner`, soft lets it through while the owner is in this session, off never
+refuses. The plugin turns the denial into the tool's error. The name is enough,
+whatever the input holds. When the hook cannot read its row or the database, the
+tool runs, as for Codex. In an armed session the owner counts as away, so strict
+and soft both refuse; with the mode off, or an unreadable database, the question
+opens there and waits for the owner, and nothing reports it (the row reads
+`working`). `TestOpenCodeAskGuard`, `TestOpenCodeQuestionOfAnArmedSession`.
 
 **Permissions.** OpenCode allows what no rule matches. With no `permissions`,
 `permission` or `tools` key in any owner file, Watchtower adds `ask` for
@@ -154,6 +169,47 @@ The run marks itself (`workbench run-started`, else exit 119) and state writes
 order by time; see [adding-a-harness.md](adding-a-harness.md), "plugin of
 ours". A background subagent keeps the session working while it runs
 (`TestOpenCodeIdleWithRunningChildStaysWorking`).
+
+**What the guard reads.** `Normalize` gives a call the name and the fields the
+hard limits know. The payloads are the captures in `testdata/l1live/`.
+
+| OpenCode | Read as |
+|---|---|
+| `shell` | `Bash` |
+| `read`, `write`, `edit` | `Read`, `Write`, `Edit` with an absolute `file_path` |
+| `glob`, `grep` | `Glob`, `Grep`; no `path` is the session's folder |
+| `patch` | `Edit`, every file of its text in `Event.Files`, both names of a move; a deleted file and the old name of a move are also judged as an `rm` |
+| `webfetch`, `websearch`, `skill`, `todowrite`, `subagent`, `execute` | `WebFetch`, `WebSearch`, `Skill`, `TodoWrite`, `Task`, `execute` |
+| `question` | `request_user_input`, the ask guard's tool; no hard limit names it |
+| `<server>_<tool>` with `codemode: true` | `mcp__<server>__<tool>`, split after the first part that names a tracker (`harness.TrackerServer`), else at the first `_` |
+| `watchtower-workbench_<tool>` | our own server, with or without `codemode` |
+
+Everything else is unread, and an armed session has it refused: another tool,
+OpenCode's own tools inside `execute` (`opencode_*`, `automation_*`, `browser_*`), a missing,
+repeated or non-string field, a path with a control character or outer spaces,
+a path in another place of the `machines` flag (`local:/x`, `gpu:~/x`),
+a `***` line of a patch that is not known (a context line that starts so: the
+refusal says to write it as a `-` and a `+` line), and an MCP call from a plugin of an
+older build, which sends no `codemode`. For one of OpenCode's own tools that reads well
+(`Event.OwnTool`) the owner's item says that the tool is not allowed, not that it could
+not be read. A relative path is joined to the event's
+folder and `~/` to the user's home. The input as OpenCode sent it stays in
+`Event.RawInput`: a one-time pass is for all of it and its folder, and the owner
+and Watchman are shown all of it, with secrets cut out (the owner's card shows the
+first 4000 characters and says how many are left). For `shell` the pass is
+for the command and the folder it starts in; the owner is shown the command,
+Watchman the folder too, and `timeout` and `background` are neither shown nor
+part of the pass. `Event.FlatTool` keeps OpenCode's own name of the tool, which an
+owner's limit may name too (`question`, `webfetch`).
+
+The code of an `execute` call is not read; each call it makes is checked. A
+`fetch` in it fires no hook before a tool, only OpenCode's permission check, so
+the plugin's `evaluate` sends it to the guard as `execute.fetch {url, method}`
+whatever OpenCode's own answer is. A `GET` is a `WebFetch`; any other method is
+refused while armed. The refusal is thrown and the request is not sent. When
+the guard hook fails or runs past 5 s the request goes out, as any tool call
+does. The plugin knows the `execute` call by its id; set up again in the middle
+of one (`session.move`), it knows the question by its `method`.
 
 **A failed turn.** The session's own `session.execution.failed` is Claude
 Code's `StopFailure`: the row waits, marked failed, with the error's type name
@@ -239,6 +295,9 @@ a session's.
 | Run cannot mark itself (no database, busy too long) | exit 119, no agent; the launcher writes `agent_error` |
 | Two launches of one row | the host refuses the second; `prepare.lock` orders the file writes; the plugin file holds no session id |
 | Plugin loses the event stream or cannot report it | **Working · not watched**, lines held; the report is retried until stored |
+| Covered session, plugin silent for 20 s or its guard lost | the session host stops the agent, then stores `agent_watch_issue = missing` and a journal item (`TestPluginWatch_StopsSilentArmed`, `TestPluginWatch_GuardLost`) |
+| Host or app closes with the first prompt held | it stays on the row and the next start sends it (`TestLaunch_HeldPromptAfterRestart`) |
+| The Desktop starts a covered session and the host is older, the prompt cannot be stored, or another run began | nothing starts; a stored prompt stays on the row, a Start fresh is undone, and a row that already runs is attached (Swift `SessionHostHeldPromptTests`) |
 | A turn fails and the stop hook records nothing, or its re-prompt fails | the plugin's own `idle` carries the failure (`TestOpenCodeLateFailureLoses`) |
 | Session host closes between a failed turn and its write | the failure is lost; the row keeps its last state until the run ends or a relaunch |
 | Watchtower dies during a call | the prompt stays in OpenCode's database |
@@ -263,8 +322,8 @@ LLMTRANSPORT-01 and the session scenarios (`TestConformance_opencode`,
 AGENTLOG-09 (`TestAGENTLOG09_OpenCodeStoresNoContent`), AGENT-07
 (`OPENCODE_SESSION_ID`, `TestAgent07_CLIApproveRefusedUnderAgent`), COACH-01
 (`TestCOACH01_HarnessDestinationsArePinned`), WATCHMAN-01/-04
-(`TestOpenCodeWatchmanGuardHook`, `TestWatchmanDoesNotTakeOpenCodeYet`,
-`TestWatchmanRefusesToArmOpenCodeWithoutPlugin`), PROJ-12/16/23 (the lost-events
+(`TestOpenCodeWatchmanGuardHook`, `TestWatchmanGuard_SidecarArmsOpenCode`,
+`TestWatchmanTakesOpenCode`, `TestWatchmanRefusesToArmOpenCodeWithoutPlugin`), PROJ-12/16/23 (the lost-events
 tests above).
 
 ## Known limits
@@ -282,8 +341,9 @@ The declared cells are in `conformance.go`.
   works on in the background and asks after the parent's turn too (captured,
   `l1live` A2). `acpkit` refuses a request while no turn runs (read in its code,
   not run against OpenCode).
-- **Watchman** takes no OpenCode session (`Caps.Unguarded`): only the `shell`
-  tool is mapped for its guard (#3542).
+- **Watchman** takes a session only once its plugin reported, and denies a tool
+  the module does not know ("What the guard reads"). Its other limits are in
+  [watchman.md](watchman.md).
 - **State:** no idle notice; no state call after a tool; subagents have no hooks.
 - **Phone:** no permission answer and no Interrupt.
 - **The brief** is not refreshed while a session runs, and `instructions` apply to

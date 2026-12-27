@@ -149,7 +149,7 @@ func (t *Twin) stillStalled(ctx context.Context, s db.ArmedSession, st *db.Watch
 	if asks, err := t.d.DB.WatchmanSessionAskCount(id); err != nil || asks != st.AsksSeen {
 		return false
 	}
-	if pending, err := t.d.DB.WatchmanSessionItemsPending(id); err != nil || pending {
+	if pending, err := t.d.DB.WatchmanSessionItemsPending(id, now); err != nil || pending {
 		return false
 	}
 	_, row, fresh := askanswer.ReadState(ctx, t.d.DB, id, run, now)

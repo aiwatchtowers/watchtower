@@ -11,6 +11,7 @@ extension WorkbenchesViewModel {
     /// far as the owner can tell (PROJ-17).
     func showClosedList(projectID: Int64, sessionID: Int64?, automations: Bool = false) async {
         let ticket = beginSwitch(projectID: projectID)
+        drawerSwitch[projectID] = ticket
         if selectedWorkbenchID != projectID { drill(into: projectID) }
         let key = OwnerAsksViewModel.ClosedListKey(projectID: projectID, sessionID: sessionID, automations: automations)
         if let sessionID {

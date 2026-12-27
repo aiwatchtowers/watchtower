@@ -86,14 +86,14 @@ private struct UprightBarEdges: ViewModifier {
         withoutSystemEdges(content)
             .scaleEffect(y: -1)
             .overlay {
-                // One column over the whole feed: a band alone in the safe area is not moved out of it on iOS 26.
-                VStack(spacing: 0) {
-                    Rectangle().fill(.background).frame(height: insets.top)
-                    Spacer(minLength: 0)
-                    Rectangle().fill(.background).frame(height: insets.bottom)
-                }
-                .ignoresSafeArea(edges: .vertical)
-                .allowsHitTesting(false)
+                // Each band is held to its own end of the screen. In one column they pushed each other over the messages
+                // once the keyboard and the composer were taller than what they left of the feed. The clear view fills
+                // the screen for them: a band alone in the safe area is not moved out of it on iOS 26.
+                Color.clear
+                    .overlay(alignment: .top) { Rectangle().fill(.background).frame(height: insets.top) }
+                    .overlay(alignment: .bottom) { Rectangle().fill(.background).frame(height: insets.bottom) }
+                    .ignoresSafeArea(edges: .vertical)
+                    .allowsHitTesting(false)
             }
     }
 

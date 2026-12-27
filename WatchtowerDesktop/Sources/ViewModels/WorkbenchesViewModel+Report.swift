@@ -162,7 +162,7 @@ extension WorkbenchesViewModel {
         beginSwitch(projectID: projectID)
         var updated = layout(projectID: projectID)
         updated.showWorkbenchView(.board)
-        setLayout(updated, projectID: projectID)
+        setLayout(updated, projectID: projectID, asking: .board)
     }
 
     /// A target the owner just made outside the board: its workbench is
@@ -181,7 +181,7 @@ extension WorkbenchesViewModel {
         beginSwitch(projectID: projectID)
         var updated = layout(projectID: projectID)
         updated.showWorkbenchView(.analytics)
-        setLayout(updated, projectID: projectID)
+        setLayout(updated, projectID: projectID, asking: .analytics)
     }
 
     /// The Board of `projectID` takes the target it should open, once.

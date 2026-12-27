@@ -203,8 +203,7 @@ struct OwnerAskKeyCatcher: NSViewRepresentable {
         /// either way: a refused one must not reach a later drawer's close.
         func handBackKeyboard() {
             let (lender, selection) = (currentLoan.lender, currentLoan.selection)
-            currentLoan.lender = nil
-            currentLoan.selection = nil
+            currentLoan.end()
             guard let lender, !lender.isHiddenOrHasHiddenAncestor,
                   let window = lender.window, window.firstResponder === window,
                   window.makeFirstResponder(lender) else { return }
@@ -282,4 +281,7 @@ final class OwnerAskKeyboardLoan {
     weak var lender: NSView?
     /// A text field lender's caret.
     var selection: NSRange?
+
+    /// Nothing is handed back any more.
+    func end() { (lender, selection) = (nil, nil) }
 }

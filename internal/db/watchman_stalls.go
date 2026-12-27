@@ -487,6 +487,10 @@ func (db *DB) WatchmanSessionAskCount(sessionID int64) (int, error) {
 	return n, nil
 }
 
+// mergeCheckHolds is how long the check of a merge that waits for CI keeps its
+// session off the stall watch.
+const mergeCheckHolds = time.Hour
+
 // WatchmanSessionItemsPending reports whether sessionID has a Watchman item
 // still queued or being decided that it waits on: its code review (or any
 // item not bound to an ask) always; an ask-bound one (a question, a check,
@@ -496,16 +500,19 @@ func (db *DB) WatchmanSessionAskCount(sessionID int64) (int, error) {
 // finish review it waits for counts by itself while queued or deciding, and
 // once that review is done the session is as stopped as it looks (spec
 // 2026-12-08 §3, the deadlock of session 374). A stale item whose ask the
-// owner answered or withdrew does not keep the session off the stall watch.
-func (db *DB) WatchmanSessionItemsPending(sessionID int64) (bool, error) {
+// owner answered or withdrew does not keep the session off the stall watch,
+// and neither does a check of a merge older than mergeCheckHolds: it may wait
+// a day for CI.
+func (db *DB) WatchmanSessionItemsPending(sessionID int64, now time.Time) (bool, error) {
 	var yes bool
 	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM watchman_items i
 		WHERE i.session_id = ? AND i.state IN ('queued','deciding')
 		  AND NOT (i.kind = 'handover' AND i.error = `+watchmanHeldSQL+`)
+		  AND NOT (i.kind = 'guard' AND i.merge_pr != '' AND i.created_at <= ?)
 		  AND (i.ref_kind != 'ask'
 		       OR EXISTS (SELECT 1 FROM owner_asks a WHERE a.id = i.ref_id
 		           AND (a.status = 'open' OR (i.kind = 'handover' AND `+watchmanAskWaitsSQL+`)))))`,
-		sessionID).Scan(&yes); err != nil {
+		sessionID, wmTime(now.Add(-mergeCheckHolds))).Scan(&yes); err != nil {
 		return false, fmt.Errorf("reading the pending watchman items of session %d: %w", sessionID, err)
 	}
 	return yes, nil

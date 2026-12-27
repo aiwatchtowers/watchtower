@@ -167,8 +167,10 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
         expanded = nil
     }
 
-    /// Keeps the primary pane; clears the secondary and any expansion.
-    package mutating func unsplit() {
+    /// Keeps the primary pane, or `pane` when it is the secondary; clears
+    /// the split and any expansion.
+    package mutating func unsplit(keeping pane: WorkspacePane? = nil) {
+        if let pane, pane == secondary { primary = pane }
         secondary = nil
         expanded = nil
     }
@@ -267,7 +269,8 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
         }
     }
 
-    /// Whether a header view button shows as on: that kind of pane is on screen.
+    /// Whether that kind of pane is on screen, under a split's drawer or not
+    /// (the title row lights `WorkbenchesViewModel.uncoveredPanes`).
     package func isShowing(_ view: WorkspaceView) -> Bool {
         visiblePanes.contains(where: view.matches)
     }
@@ -298,11 +301,6 @@ package struct WorkspaceLayout: Codable, Equatable, Sendable {
         } else if primary == .files {
             primary = fallback
         }
-    }
-
-    /// Whether any pane on screen belongs to a session: the Session tab is on.
-    package var isShowingSessionView: Bool {
-        visiblePanes.contains { Self.sessionID(ofAny: $0) != nil }
     }
 
     /// The Session tab turned off: in a split with exactly one pane that is

@@ -42,7 +42,7 @@ func TestOpenCodeModuleInfo(t *testing.T) {
 	assert.False(t, c.Quota)
 	assert.False(t, c.AssistantConnectors)
 	assert.True(t, c.LaunchViaCLI)
-	assert.True(t, c.Unguarded, "Normalize maps only the shell tool: no path arms a session")
+	assert.False(t, c.Unguarded, "the guard reads every tool call or refuses it: Watchman takes its sessions")
 	assert.True(t, c.HookPlugin)
 	assert.Equal(t, caps.Capabilities{Tools: "watchtower", ToolEvents: true, TextStream: "token", Usage: "split",
 		CostReported: true, Images: true, ReadFolder: "folder_tools", TurnCap: "counted", Interrupt: "in_turn", WarmSession: true,

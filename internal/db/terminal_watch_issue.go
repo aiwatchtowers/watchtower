@@ -40,11 +40,21 @@ func EventsLost(kind, issue string) bool {
 	return issue == WatchIssueUnreadable && agentkind.Kind(kind).HookPlugin()
 }
 
+// WatchIssueSilent is what a hook-plugin session shows for a stored `missing`:
+// it has no log to miss, the session host stopped the run because its plugin
+// did not answer (RecordPluginStop, the pair's one writer). Never stored.
+const WatchIssueSilent = "silent"
+
 // WatchIssueCode is the code a session of kind with the stored issue shows:
-// WatchIssueLost when its events are lost, else issue itself.
+// WatchIssueLost when its events are lost, WatchIssueSilent when its plugin
+// did not answer, else issue itself. The Swift twin is
+// SessionAgentStateRow.watchIssueCode.
 func WatchIssueCode(kind, issue string) string {
 	if EventsLost(kind, issue) {
 		return WatchIssueLost
+	}
+	if issue == WatchIssueMissing && agentkind.Kind(kind).HookPlugin() {
+		return WatchIssueSilent
 	}
 	return issue
 }
