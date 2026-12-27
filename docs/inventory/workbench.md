@@ -1680,7 +1680,7 @@ it again once it was cleared; only Go writes it.
 
 (b) While a dialog is open, another tool's result does not clear `approval`; `agent_state_at` may move while the state stays `approval`. The dialog's own `PostToolUse` or `PostToolUseFailure` closes its row and records `working` as any tool's result does.
 
-(c) When the main agent ends its turn while a background subagent's dialog is open, the turn end leaves `approval`, not `waiting`: a Stop for a subagent it lists as running (or one started under it), a StopFailure, whose input lists none, for a subagent whose turn has not ended.
+(c) When the main agent ends its turn while a background subagent's dialog is open, the turn end leaves `approval`, not `waiting`: a Stop for a subagent it lists as running (or one started under it), a StopFailure, whose input lists none, for a subagent whose turn has not ended. The StopFailure half is not part of ask #3202: it waits for the owner's answer in ask #3213.
 
 (d) An interrupted dialog call of a subagent closes its own row and may write `working` over `approval`. That can close an ordinary prompt open beside it as `answered_on_mac` (fails safe: that prompt stays in the terminal).
 
