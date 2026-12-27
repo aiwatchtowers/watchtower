@@ -334,7 +334,10 @@ change beyond its capability row.
    forgotten or said: another conversation on the row (or the same one with
    its transcript at another path) is resumed, and otherwise this launch
    starts nothing and leaves the row to the newer one (`ErrRelaunched`,
-   `startedElsewhere`). The conversation found gone is never resumed. An open
+   `openedElsewhere`), whose own start may still fail. The conversation found
+   gone is never resumed. On the Desktop an open of a row whose open or launch
+   is already under way there only focuses it, with no new `launch_gen`
+   (`TerminalCenter.takeOpen`). An open
    that only adopts the run also moves `launch_gen`; if it comes before the
    sentence is written, the sentence is lost. A path that
    could not be looked at counts as there. With no id the launch leaves the session

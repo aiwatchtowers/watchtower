@@ -378,6 +378,13 @@ final class TerminalCenter {
     /// `launch_via_cli` launches waiting for their `launch-args`, by row; a close
     /// meanwhile drops the entry, and the launch then starts nothing.
     @ObservationIgnored private var pendingLaunches: [Int64: Int] = [:]
+    /// Opens of a row under way (`takeOpen`), from before their write to the
+    /// row until their launch is registered or they gave up. `joined`: the
+    /// switch ticket of the latest open that came meanwhile.
+    @ObservationIgnored private var openings: [Int64: (token: Int, joined: Int?)] = [:]
+    /// What an open of a row does here: launches it, joins the launch that is
+    /// under way (it then only focuses the row), or finds it running.
+    enum OpenTurn: Equatable { case launches(Int), joins, shown }
     /// Sessions whose last launch found no binary for their agent
     /// (`launch-args` exit 3): the typed cause behind their `.unavailable`
     /// text. Gone with the next launch attempt or the session.
@@ -865,6 +872,36 @@ final class TerminalCenter {
     func inputProfile(_ sessionID: Int64) -> AgentInputProfile {
         agent(of: sessionID).map(AgentInputProfile.for) ?? .unidentified
     }
+
+    /// The turn of an open of the row, taken before the open writes to it: a
+    /// second launch generation would refuse the first launch's start notice.
+    /// `.launches` holds the row until `endOpen`, which every exit of that
+    /// open calls; a close (Stop, Start fresh) takes it away.
+    func takeOpen(_ id: Int64, ticket: Int?) -> OpenTurn {
+        if states[id] == .running { return .shown }
+        if openings[id] != nil || pendingLaunches[id] != nil {
+            if let ticket { openings[id]?.joined = ticket }
+            return .joins
+        }
+        lastRun += 1
+        openings[id] = (lastRun, nil)
+        return .launches(lastRun)
+    }
+
+    /// Gives the row back; nothing for an open that holds none, or whose
+    /// hold a close took away.
+    func endOpen(_ id: Int64, _ turn: OpenTurn?) {
+        if case let .launches(token)? = turn, openings[id]?.token == token { openings[id] = nil }
+    }
+
+    /// The switch ticket of the latest open that joined this one.
+    func joinedTicket(_ id: Int64, _ turn: OpenTurn?) -> Int? {
+        guard case let .launches(token)? = turn, let opening = openings[id], opening.token == token else { return nil }
+        return opening.joined
+    }
+
+    /// Whether a launch of the row is under way here and not registered yet.
+    func isLaunching(_ id: Int64) -> Bool { openings[id] != nil || pendingLaunches[id] != nil }
 
     /// `start`, first asking `launch-args` for a `launch_via_cli` agent's row
     /// (spec 2026-10-12 §4.2, §7); any other row starts at once, its command
@@ -1486,6 +1523,7 @@ final class TerminalCenter {
 
     private func forget(_ sessionID: Int64) {
         pendingLaunches[sessionID] = nil
+        openings[sessionID] = nil
         missingAgent[sessionID] = nil
         launchNotice[sessionID] = nil
         states[sessionID] = nil

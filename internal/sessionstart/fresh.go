@@ -36,8 +36,9 @@ type resumeDecision struct {
 // may be there, this launch resumes that and says nothing of it (the session
 // host keeps one run of the two). Else the other launch, whose generation is
 // the row's, is the one that may forget the conversation, start the new one
-// and say so: this one yields (ErrRelaunched). A wake, which was admitted for
-// the conversation it read, is ErrWakeReplaced.
+// and say so: this one yields (ErrRelaunched). A row deleted meanwhile is
+// db.ErrTerminalSessionNotFound. A wake, which was admitted for the
+// conversation it read, is ErrWakeReplaced in each of these cases.
 func (d Deps) conversationToResume(ctx context.Context, row int64, agent agentkind.Kind, l db.SessionLaunch, transcript string) (resumeDecision, error) {
 	h, err := harness.Lookup(harness.ID(agent))
 	if err != nil || !looksAtStoredPath(h) {
@@ -62,7 +63,10 @@ func (d Deps) conversationToResume(ctx context.Context, row int64, agent agentki
 	var now, path string
 	err = d.DB.QueryRowContext(ctx, `SELECT COALESCE(agent_session_id, ''), COALESCE(agent_transcript_path, '')
 		FROM terminal_sessions WHERE id = ?`, row).Scan(&now, &path)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) { // a row gone meanwhile has none
+	if errors.Is(err, sql.ErrNoRows) {
+		return resumeDecision{}, fmt.Errorf("session %d: %w", row, db.ErrTerminalSessionNotFound)
+	}
+	if err != nil {
 		return resumeDecision{}, fmt.Errorf("opening session %d: %w", row, err)
 	}
 	moved := path != "" && path != transcript && !fileGone(path)

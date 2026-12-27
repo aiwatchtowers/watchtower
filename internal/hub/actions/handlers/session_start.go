@@ -32,14 +32,20 @@ const (
 	sessionRestartedMessage = "This session restarted on your tower — stop it again if you mean to"
 )
 
+// StartRelaunchedMessage answers an open that lost its session to another
+// open: whether that one brings the session up is not known here. The
+// Desktop's WorkbenchesViewModel.openedElsewhere is the same sentence.
+const StartRelaunchedMessage = "This session was opened somewhere else at the same moment. If it does not appear, open it again."
+
 // Start refusals the session port answers with (WorkbenchesViewModel's
 // TargetStartError): the target left its board, a start of it is already
-// running, or its session is being cleaned up. Each refuses before anything
-// is launched.
+// running, its session is being cleaned up, or another open took the session
+// (sessionstart.ErrRelaunched). Each refuses before anything is launched.
 var (
 	ErrStartNotOnBoard = errors.New("handlers: the target is not on a workbench board")
 	ErrStartInProgress = errors.New("handlers: a session for this target is being started")
 	ErrStartCleaningUp = errors.New("handlers: this session is being cleaned up")
+	ErrStartRelaunched = errors.New(StartRelaunchedMessage) //nolint:staticcheck // ST1005: an owner-facing sentence, shown as is
 )
 
 // AgentNotFoundError is the port's answer when the agent binary is missing:
@@ -260,6 +266,8 @@ func startFailed(err error) actions.Outcome {
 		return failed(reasonConflict, "A session for this target is being started on your tower")
 	case errors.Is(err, ErrStartCleaningUp):
 		return failed(reasonConflict, "This session is being cleaned up on your tower")
+	case errors.Is(err, ErrStartRelaunched):
+		return failed(reasonConflict, StartRelaunchedMessage)
 	}
 	return writeFailed("session_start: starting the session", err, "Your tower could not start this session")
 }

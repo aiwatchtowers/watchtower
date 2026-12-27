@@ -119,6 +119,52 @@ final class TerminalCenterPerSessionLaunchTests: XCTestCase {
         XCTAssertEqual(center.states[row.id], .running)
     }
 
+    /// A second open while the first one's launch is under way, before the
+    /// CLI is asked and while it answers: one run, and what the CLI said of
+    /// its hooks is on the row (the Workchat reads the hold reason there).
+    func testASecondOpenKeepsTheRunsNotice() async throws {
+        let sentence = Self.hooks("no access")
+        XCTAssertTrue(HookNotice.saysHooksMissing(sentence, agent: try XCTUnwrap(kind.agent).displayName))
+        for whileAnswering in [false, true] {
+            processes = []
+            try relaunchApp()
+            let (row, vm) = (try await row(newWorkbench: whileAnswering), try XCTUnwrap(vm))
+            let cli = WorkbenchCLI(runner: FakeCLIRunner(stdout: Self.answer(notice: sentence, neverRan: true)))
+            var asked = 0
+            center.agentLaunchArgs = {
+                asked += 1
+                if whileAnswering, asked == 1 { await vm.open(row) }
+                return try await cli.launchArgs(agent: $0, workbenchID: $1, session: $2)
+            }
+            let (gate, release) = AsyncStream<Void>.makeStream()
+            if !whileAnswering { vm.hostReattach = Task { for await _ in gate {} } }
+
+            async let first: Void = open(row, in: vm)
+            try await letOpensRun()
+            if !whileAnswering {
+                async let second: Void = open(row, in: vm)
+                try await letOpensRun()
+                release.finish()
+                await second
+            }
+            await first
+
+            let said = try await pool.read {
+                try String.fetchOne($0, sql: "SELECT start_notice FROM terminal_sessions WHERE id = ?", arguments: [row.id])
+            }
+            XCTAssertEqual(launches.count, 1)
+            XCTAssertEqual(said, sentence, "while answering: \(whileAnswering)")
+        }
+    }
+
+    private func open(_ row: TerminalSession, in vm: WorkbenchesViewModel) async { await vm.open(row) }
+
+    /// Lets the opens under way go on as far as they can: each write here is
+    /// a turn for theirs.
+    private func letOpensRun() async throws {
+        for _ in 0..<30 { try await pool.write { try $0.execute(sql: "UPDATE projects SET name = name") } }
+    }
+
     /// The flags and the process environment name the same run and origin.
     func testAnAutomationRunAndItsRestart() async throws {
         let row = try await row(trigger: "schedule")

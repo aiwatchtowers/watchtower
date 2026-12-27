@@ -489,6 +489,9 @@ final class WorkbenchesViewModel {
     /// standalone) — never the shared `errorMessage`, where one project's
     /// failure would follow a switch. The next action on it clears it.
     var sessionActionErrors: [Int64?: String] = [:]
+    /// The row whose open last yielded to another one's, by project
+    /// (`rowRunning`).
+    @ObservationIgnored var yieldedOpens: [Int64?: Int64] = [:]
     /// Why the last list load failed; the next successful load clears it
     /// (kept apart so a load after a failed action does not wipe that error).
     var sessionLoadErrors: [Int64?: String] = [:]
@@ -961,9 +964,7 @@ final class WorkbenchesViewModel {
         }
         terminalCenter?.runMark = { id in try dbPool.read { try TerminalSessionQueries.runMark($0, id: id) } }
         codeFiles.onAutomationRecipesChanged = { [weak self] in self?.automationRecipesChanged(workbenchID: $0) }
-        terminalCenter?.onRowRunning = { [weak self] row in
-            if let target = row.targetID { self?.onWorkStarted?(target) }
-        }
+        terminalCenter?.onRowRunning = { [weak self] in self?.rowRunning($0) }
         terminalCenter?.onSessionExit = { [weak self] id, code, closedByApp in
             self?.sessionExited(id, code: code, closedByApp: closedByApp)
         }

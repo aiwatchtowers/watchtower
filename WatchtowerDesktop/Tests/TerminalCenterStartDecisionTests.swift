@@ -852,7 +852,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         await vm.open(row)
 
         XCTAssertTrue(processes.isEmpty)
-        XCTAssertEqual(vm.sessionActionErrors[p], WorkbenchesViewModel.startedElsewhere)
+        XCTAssertEqual(vm.sessionActionErrors[p], WorkbenchesViewModel.openedElsewhere)
         let kept = try await stored(row.id)
         XCTAssertEqual(kept?.agentSessionID, storedID)
 
@@ -877,7 +877,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         var said = try await notice(row.id)
         XCTAssertTrue(processes.isEmpty)
         XCTAssertEqual(said, "Placed.")
-        XCTAssertEqual(vm.sessionActionErrors[p], WorkbenchesViewModel.startedElsewhere)
+        XCTAssertEqual(vm.sessionActionErrors[p], WorkbenchesViewModel.openedElsewhere)
 
         let kept = try await stored(row.id)
         await vm.open(try XCTUnwrap(kept))
@@ -940,6 +940,163 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         let said = try await notice(row.id)
         XCTAssertEqual(launches.count, 1)
         XCTAssertEqual(said, theirs)
+    }
+
+    // MARK: - A second open while the first one's launch is under way
+
+    private func launchGen(_ id: Int64) async throws -> Int64? {
+        try await pool.read { try Int64.fetchOne($0, sql: "SELECT launch_gen FROM terminal_sessions WHERE id = ?", arguments: [id]) }
+    }
+
+    /// Lets the opens under way go on as far as they can: each write here is
+    /// a turn for theirs.
+    private func letOpensRun() async throws {
+        for _ in 0..<30 { try await pool.write { try $0.execute(sql: "UPDATE projects SET name = name") } }
+    }
+
+    /// The second open arrives while `launch-args` is asked: it is focused
+    /// alone, with no launch of its own that the run's sentence would miss.
+    func testAgyOpenDuringLaunchArgsKeepsTheSentence() async throws {
+        let row = try await agyRow(try await workbench(), id: nil, transcript: nil)
+        let vm = agyVM()
+        let before = try await launchGen(row.id)
+        var asked = 0
+        center.agentLaunchArgs = { [weak self] _, _, _ in
+            guard let self else { throw CancellationError() }
+            asked += 1
+            if asked == 1 { await vm.open(row) }
+            return try argsResult.get()
+        }
+
+        await vm.open(row)
+
+        let (said, after) = (try await notice(row.id), try await launchGen(row.id))
+        XCTAssertEqual(launches.count, 1)
+        XCTAssertEqual(said, HookNotice.startedFresh(.noConversation, agent: AgentKind.agy.displayName))
+        XCTAssertEqual(after, before.map { $0 + 1 })
+        XCTAssertEqual(center.focusOrder.last, row.id)
+    }
+
+    /// The same between the first open's write to the row and its launch.
+    func testAgyOpenBeforeTheLaunchKeepsTheSentence() async throws {
+        let row = try await agyRow(try await workbench(), id: nil, transcript: nil)
+        let vm = agyVM()
+        let before = try await launchGen(row.id)
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        vm.hostReattach = Task { for await _ in gate {} }
+
+        async let first: Void = open(row, in: vm)
+        try await letOpensRun()
+        async let second: Void = open(row, in: vm)
+        try await letOpensRun()
+        XCTAssertTrue(argsCalls.isEmpty, "the first open is not at its launch yet")
+        release.finish()
+        _ = await (first, second)
+
+        let (said, after) = (try await notice(row.id), try await launchGen(row.id))
+        XCTAssertEqual(launches.count, 1)
+        XCTAssertEqual(said, HookNotice.startedFresh(.noConversation, agent: AgentKind.agy.displayName))
+        XCTAssertEqual(after, before.map { $0 + 1 })
+        XCTAssertEqual(center.focusOrder.last, row.id)
+    }
+
+    /// Why the first open started nothing shows on the page of the second,
+    /// which only joined it; a background one is told that it runs already.
+    func testAJoinedOpenShowsWhyNothingStarted() async throws {
+        let p = try await workbench()
+        let row = try await codexRow(p, id: storedID)
+        let vm = makeVM()
+        var background: Error?
+        var asked = 0
+        vm.resolveAgentHome = { _ in
+            asked += 1
+            guard asked == 1 else { return nil } // an open that is not joined comes here again
+            await vm.open(row)
+            do { _ = try await vm.resume(row, placement: .background) } catch { background = error }
+            return nil
+        }
+
+        await vm.open(row)
+
+        XCTAssertEqual(asked, 1)
+        XCTAssertTrue(processes.isEmpty)
+        XCTAssertTrue(vm.sessionActionErrors[p]?.hasPrefix("Could not check Codex's saved sessions") == true,
+                      vm.sessionActionErrors[p] ?? "no error")
+        XCTAssertEqual(background as? WorkbenchesViewModel.TargetStartError, .inProgress)
+    }
+
+    /// An open that started nothing, refused before its launch or by
+    /// `launch-args`, or whose row was gone, leaves the row openable.
+    func testAFailedOpenLeavesTheRowOpenable() async throws {
+        let row = try await codexRow(try await workbench(), id: storedID)
+        let vm = makeVM()
+        rollouts = [storedID]
+        vm.resolveAgentHome = { _ in nil }
+        await vm.open(row)
+        vm.resolveAgentHome = { _ in URL(fileURLWithPath: "/Users/example/.codex") }
+        argsResult = .failure(WorkbenchCLIError.refused("no"))
+        await vm.open(row)
+        XCTAssertTrue(processes.isEmpty)
+        argsResult = .success(Self.codexArgs)
+        try await pool.write {
+            try $0.execute(sql: "CREATE TRIGGER no_touch BEFORE UPDATE OF last_active_at ON terminal_sessions BEGIN SELECT RAISE(ABORT, 'no'); END")
+        }
+        await vm.open(row)
+        XCTAssertTrue(processes.isEmpty)
+        try await pool.write { try $0.execute(sql: "DROP TRIGGER no_touch") }
+
+        await vm.open(row)
+
+        XCTAssertEqual(launches.count, 1)
+        XCTAssertEqual(center.states[row.id], .running)
+    }
+
+    /// Stop, or Start fresh, while a launch is under way ends it: the row
+    /// opens again at once, and Start fresh starts its own run.
+    func testStopAndStartFreshDuringALaunchAreNotJoined() async throws {
+        let p = try await workbench()
+        for startFresh in [false, true] {
+            processes = []
+            let row = try await agyRow(p, id: nil, transcript: nil)
+            let vm = agyVM()
+            var asked = 0
+            center.agentLaunchArgs = { [weak self] _, _, _ in
+                guard let self else { throw CancellationError() }
+                asked += 1
+                if asked == 1, startFresh {
+                    await vm.startFresh(row)
+                } else if asked == 1 {
+                    await center.close(sessionID: row.id)
+                    await vm.open(row)
+                }
+                return try argsResult.get()
+            }
+
+            await vm.open(row)
+
+            XCTAssertEqual(asked, 2)
+            XCTAssertEqual(launches.count, 1)
+            XCTAssertEqual(center.states[row.id], .running)
+        }
+    }
+
+    /// The yield's line goes when the row's run comes up, and not with
+    /// another row's.
+    func testTheYieldLineGoesWithTheRun() async throws {
+        let p = try await workbench()
+        let gone = folder.appendingPathComponent("gone.jsonl").path
+        let row = try await agyRow(p, id: storedID, transcript: gone)
+        let other = try await agyRow(p, id: nil, transcript: nil)
+        let vm = agyVM()
+        relaunchesDuringTheHostCheck(row.id, conversation: storedID, transcript: gone, notice: "")
+        await vm.open(row)
+        XCTAssertEqual(vm.sessionActionErrors[p],
+                       "This session was opened somewhere else at the same moment. If it does not appear, open it again.")
+
+        center.onRowRunning?(other)
+        XCTAssertEqual(vm.sessionActionErrors[p], WorkbenchesViewModel.openedElsewhere)
+        center.onRowRunning?(row)
+        XCTAssertNil(vm.sessionActionErrors[p])
     }
 
     /// The id went before a launch that was refused: the next open still says

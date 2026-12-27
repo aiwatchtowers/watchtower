@@ -21,9 +21,64 @@ struct CodexHomeUnresolved: LocalizedError {
 }
 
 extension WorkbenchesViewModel {
-    /// Why an open launched nothing: another launch took the row and starts
-    /// it. Go's `ErrRelaunched`.
-    static let startedElsewhere = "Another launch of this session is starting it, so nothing more was started; open it again in a moment."
+    /// Why an open launched nothing: another open took the row. Whether that
+    /// one brings it up is not known here. Go's `StartRelaunchedMessage`.
+    static let openedElsewhere = "This session was opened somewhere else at the same moment. If it does not appear, open it again."
+
+    /// A row's run came up: the page's line about its open that yielded goes,
+    /// and its target's work has started.
+    func rowRunning(_ row: TerminalSession) {
+        if let target = row.targetID { onWorkStarted?(target) }
+        guard yieldedOpens[row.projectID] == row.id else { return }
+        yieldedOpens[row.projectID] = nil
+        if sessionActionErrors[row.projectID] == Self.openedElsewhere { sessionActionErrors[row.projectID] = nil }
+    }
+
+    /// An open that joined the launch under way (`takeOpen`): the row is
+    /// focused, if its switch is still the latest, and nothing is started.
+    func focusJoined(_ row: TerminalSession, ticket: Int?) -> TerminalCenter.LiveHostRun {
+        if let ticket, isLatestSwitch(ticket, projectID: row.projectID) { terminalCenter?.focus(row.id) }
+        return .shown
+    }
+
+    /// The write of an open: the row as it is now and the launch generation
+    /// this open gave it — none for a row that is only focused, and a row
+    /// that this open joined (`takeOpen`) is not touched at all. Throws
+    /// once the failure is reported, on the page of the latest open.
+    func touchForOpen(
+        _ session: TerminalSession, turn: TerminalCenter.OpenTurn?, ticket: Int?
+    ) async throws -> (row: TerminalSession, launchGen: Int64?) {
+        // The phone may have marked the row after the Resume's first read: a
+        // mark that is none of this Desktop's own cleanup's refuses the open
+        // here (a row in the Undo window has none of its own).
+        let owned = ownsDeletingRow(session.id)
+        let opened: (row: TerminalSession, launchGen: Int64?)?
+        do {
+            opened = try await dbPool.write { db in
+                guard let current = try TerminalSessionQueries.fetch(db, id: session.id) else {
+                    throw TerminalSessionQueryError.notFound(session.id)
+                }
+                if !owned, try TerminalSessionQueries.deleteRequestMark(db, id: session.id).mark != nil { return nil }
+                if turn == .joins { return (current, nil) }
+                let launchGen = try TerminalSessionQueries.touch(db, id: session.id, launch: turn != .shown)
+                return (try TerminalSessionQueries.fetch(db, id: session.id) ?? current, launchGen)
+            }
+        } catch {
+            let ticket = terminalCenter?.joinedTicket(session.id, turn) ?? ticket
+            let message = await failed(session, "Could not open the session", error, ticket: ticket, background: ticket == nil)
+            // Deleted elsewhere after the checks before this (a phone's close
+            // among them): the caller is told why.
+            if case TerminalSessionQueryError.notFound = error { throw TargetStartError.closedElsewhere }
+            throw TargetStartError.failed(message)
+        }
+        guard let opened else { throw TargetStartError.closingElsewhere }
+        return opened
+    }
+
+    /// A background open that joined a launch still under way is told so.
+    func joinedLaunchCheck(_ row: TerminalSession, turn: TerminalCenter.OpenTurn?) throws {
+        if turn == .joins, terminalCenter?.isLaunching(row.id) == true { throw TargetStartError.inProgress }
+    }
 
     /// The row `activate` launches and, for the row of an agent that mints
     /// its own session id (`AgentSessionCaps.appSessionID` false), whether it
@@ -36,8 +91,8 @@ extension WorkbenchesViewModel {
     /// took the row during the awaits before this, the row is read again. A
     /// conversation that was not found gone is resumed: another id, or the
     /// same one with its transcript at another path. Else this launch yields
-    /// (`yieldToOtherLaunch`): the other one forgets the conversation, starts
-    /// the new one and says so. nil — nothing launches, the failure reported —
+    /// (`yieldToOtherLaunch`): the other one is to forget the conversation,
+    /// start the new one and say so. nil — nothing launches, the failure reported —
     /// then, when the agent's transcript folder could not be listed (the id
     /// stays) and when the reset did not go in; `refusal` is the line
     /// reported. An agent whose stored path is all there is to look at
@@ -108,8 +163,9 @@ extension WorkbenchesViewModel {
         case let .unknown(message), let .elsewhere(message):
             return message
         case .none:
-            reportStartError(Self.startedElsewhere, projectID: row.projectID, ticket: ticket)
-            return Self.startedElsewhere
+            yieldedOpens[row.projectID] = row.id
+            reportStartError(Self.openedElsewhere, projectID: row.projectID, ticket: ticket)
+            return Self.openedElsewhere
         }
     }
 }

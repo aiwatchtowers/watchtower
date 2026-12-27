@@ -814,40 +814,25 @@ extension WorkbenchesViewModel {
             return session
         }
         if let ticket { clearSwitchError(projectID: session.projectID, ticket: ticket) }
-        let opened: (row: TerminalSession, launchGen: Int64?)?
-        // The phone may have marked the row after the Resume's first read: a
-        // mark that is none of this Desktop's own cleanup's refuses the open
-        // here (a row in the Undo window has none of its own).
-        let owned = ownsDeletingRow(session.id)
         // A pane this Desktop holds live — a Start fresh retry waiting on the
         // winner's stop included — is only focused (`activate` adopts it as
         // shown): no launch, so no new generation that would refuse the
-        // retry's reclaim (#2965). Decided before the write.
-        let focusOnly = terminalCenter?.states[session.id] == .running
-        do {
-            opened = try await dbPool.write { db in
-                guard let current = try TerminalSessionQueries.fetch(db, id: session.id) else {
-                    throw TerminalSessionQueryError.notFound(session.id)
-                }
-                if !owned, try TerminalSessionQueries.deleteRequestMark(db, id: session.id).mark != nil { return nil }
-                let launchGen = try TerminalSessionQueries.touch(db, id: session.id, launch: !focusOnly)
-                return (try TerminalSessionQueries.fetch(db, id: session.id) ?? current, launchGen)
-            }
-        } catch TerminalSessionQueryError.notFound {
-            // Deleted elsewhere after the checks above (a phone's close
-            // among them): reported on the page, and the caller told why.
-            _ = await failed(session, "Could not open the session", TerminalSessionQueryError.notFound(session.id),
-                             ticket: ticket, background: ticket == nil)
-            throw TargetStartError.closedElsewhere
-        } catch {
-            throw TargetStartError.failed(
-                await failed(session, "Could not open the session", error, ticket: ticket, background: ticket == nil)
-            )
-        }
-        guard let (row, launchGen) = opened else { throw TargetStartError.closingElsewhere }
+        // retry's reclaim (#2965). A row whose launch is under way here is
+        // only focused too, for that launch's start notice, and is not
+        // touched. Decided before the write.
+        let turn = terminalCenter?.takeOpen(session.id, ticket: ticket)
+        defer { terminalCenter?.endOpen(session.id, turn) }
+        let (row, launchGen) = try await touchForOpen(session, turn: turn, ticket: ticket)
         resumeFailed.remove(row.id)
-        let refusal = await activate(row, fresh: false, prompt: nil, placement: placement, ticket: ticket, launchGen: launchGen)
+        let refusal = await activate(
+            row, fresh: false, prompt: nil, placement: placement, ticket: ticket, launchGen: launchGen, turn: turn
+        )
+        // An open that joined this one is the later switch: its page says why.
+        if let refusal, let joined = terminalCenter?.joinedTicket(row.id, turn) {
+            reportStartError(refusal, projectID: row.projectID, ticket: joined)
+        }
         if checkLaunch {
+            try joinedLaunchCheck(row, turn: turn)
             // The row may still read as it was before: nothing launched.
             if let refusal { throw TargetStartError.failed(refusal) }
             try await launchCheck(row)
@@ -1717,7 +1702,9 @@ extension WorkbenchesViewModel {
     /// never the latest switch: it only starts its session and refreshes the
     /// list. `setup`: the worktree setup command, for a placed row's first
     /// launch only. `launchGen`: the generation a relaunch's own `touch` gave
-    /// the row (`rowToLaunch`); a fresh start needs none. Returns why nothing
+    /// the row (`rowToLaunch`); a fresh start needs none. `turn`: an open's
+    /// (`takeOpen`), given back once the launch is registered; one that joins
+    /// another open's launch starts and checks nothing. Returns why nothing
     /// was launched when the session host could not say whether the
     /// row still runs (#1086) or the agent's saved session could not be
     /// checked or reset (`rowToLaunch`), else nil.
@@ -1729,7 +1716,8 @@ extension WorkbenchesViewModel {
         placement: Placement,
         ticket: Int?,
         setup: String? = nil,
-        launchGen: Int64? = nil
+        launchGen: Int64? = nil,
+        turn: TerminalCenter.OpenTurn? = nil
     ) async -> String? {
         // A row the host still runs is adopted at launch, never relaunched
         // beside it; a launch also waits for the host to take it.
@@ -1737,7 +1725,8 @@ extension WorkbenchesViewModel {
         let isLatest = ticket.map { isLatestSwitch($0, projectID: row.projectID) } ?? false
         let previous = terminalCenter?.focusOrder.last
         if ticket != nil { notYetTitledStreak[row.id] = nil } // the owner is back in it: ask again
-        let gate: TerminalCenter.LiveHostRun = fresh ? .none : await liveHostRunGate(row, ticket: ticket)
+        let gate: TerminalCenter.LiveHostRun = fresh ? .none
+            : turn == .joins ? focusJoined(row, ticket: ticket) : await liveHostRunGate(row, ticket: ticket)
         let launches = gate == .none
         var notPrepared: String?
         let restorable = (!launches || refusedAsUnsupported(row)) ? false : (fresh ? true : await restoreWorktree(row))
@@ -1750,6 +1739,7 @@ extension WorkbenchesViewModel {
             let mode = await center.launch(
                 row, fresh: fresh, prompt: prompt, resume: plan.resume, setup: setup, launchGen: launchGen
             )
+            center.endOpen(row.id, turn)
             // Keyed by the mode, whatever the agent (spec 2026-10-12 §7).
             switch mode {
             case .resumeAgent?:

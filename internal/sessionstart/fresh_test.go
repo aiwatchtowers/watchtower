@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/devpack"
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/agy"
+	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionhost"
 )
 
@@ -273,7 +274,9 @@ func TestAgyResumeYieldsToALaterLaunch(t *testing.T) {
 	_, err := w.db.Exec(`CREATE TRIGGER launched_again AFTER UPDATE OF last_active_at ON terminal_sessions
 		BEGIN UPDATE terminal_sessions SET launch_gen = launch_gen + 1 WHERE id = NEW.id; END`)
 	require.NoError(t, err)
-	require.ErrorIs(t, p.Resume(context.Background(), row), ErrRelaunched)
+	err = p.Resume(context.Background(), row)
+	require.ErrorIs(t, err, ErrRelaunched)
+	assert.ErrorContains(t, err, handlers.StartRelaunchedMessage)
 	assert.Empty(t, w.list())
 	assert.Equal(t, "Placed.", w.startNotice(row))
 
@@ -283,6 +286,19 @@ func TestAgyResumeYieldsToALaterLaunch(t *testing.T) {
 	w.launched(row)
 	assert.Equal(t, "--mode\naccept-edits", w.stubFile("argv", row))
 	assert.Equal(t, "Placed. "+agyFreshGone, w.startNotice(row))
+}
+
+// A row deleted while this reopen looked for its conversation is gone, not
+// being started by another launch.
+func TestAgyResumeOfARowDeletedMeanwhile(t *testing.T) {
+	w := newWorld(t)
+	row := w.agyRow(agyConversation, "")
+	read := db.SessionLaunch{Gen: w.launchGen(row), Conversation: agyConversation}
+	_, err := w.db.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, row)
+	require.NoError(t, err)
+	_, err = w.deps().conversationToResume(context.Background(), row, agentkind.Kind(agy.ID), read, "")
+	require.ErrorIs(t, err, db.ErrTerminalSessionNotFound)
+	assert.NotErrorIs(t, err, ErrRelaunched)
 }
 
 // A row launched again since this launch started keeps what that one says.

@@ -367,6 +367,19 @@ func TestThePortsStartRefusalsAreAnswered(t *testing.T) {
 	}
 }
 
+// Another open took the session at the same moment: a conflict in words that
+// hold whether that one brings it up or not, not a failed write.
+func TestASessionOpenedElsewhereIsAConflict(t *testing.T) {
+	le := startEnv(t)
+	target := le.target(le.wb, 0, "Ship it")
+	le.lp.startErr = fmt.Errorf("session 7: %w", ErrStartRelaunched)
+	out := le.startOutcome(&target, startParams(le.wb, "open_existing", false, nil))
+	want := "This session was opened somewhere else at the same moment. If it does not appear, open it again."
+	if out.Status != wire.StatusFailed || out.Reason != reasonConflict || out.Message != want {
+		t.Fatalf("outcome = %+v; want conflict with %q", out, want)
+	}
+}
+
 // The Mac's default agent cannot be started yet: the phone gets the reason,
 // not the generic failure.
 func TestANotLaunchableAgentFailsWithItsReason(t *testing.T) {
