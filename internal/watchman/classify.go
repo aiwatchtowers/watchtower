@@ -75,7 +75,7 @@ func Classify(r PermissionAsk, extra []db.WatchmanExtraLimit) Verdict {
 		}
 		r = r.readOnce()
 		v := classifyCommand(r, extra)
-		if v.Class == ClassRewrite || !ownerTool(r.Tool, extra) {
+		if v.Class == ClassRewrite || !ownerTool(r, extra) {
 			return v
 		}
 		// The owner keeps every command for himself; what is hidden in one
@@ -90,19 +90,25 @@ func Classify(r PermissionAsk, extra []db.WatchmanExtraLimit) Verdict {
 	}
 	hits := limitSet{}
 	for _, row := range hardLimits {
-		if row.tool != nil && row.limit != LimitOutsideFolder && row.tool(r) {
+		if row.tool != nil && row.limit != LimitOutsideFolder && row.limit != LimitDeleteOutside && row.tool(r) {
 			hits.add(row.limit)
 		}
+	}
+	deleted := deletedFile(r)
+	if deleted.outside {
+		hits.add(LimitDeleteOutside)
 	}
 	if r.toolMovesBase() {
 		hits.add(LimitMainRef)
 	}
-	if ownerTool(r.Tool, extra) {
+	if ownerTool(r, extra) {
 		hits.add(LimitOwner)
 	}
 	switch {
 	case len(hits) > 0:
 		return ownerVerdict(r, hits)
+	case deleted.temp: // as an rm there
+		return limitSet{LimitDeleteOutside: true}.verdict(ClassRewrite, WhyRmTemp)
 	case matchOutsideFolder(r):
 		p, _, _ := filePath(r)
 		return Verdict{Class: ClassReview, Limit: LimitOutsideFolder, Word: Redact(p)}

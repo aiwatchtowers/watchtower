@@ -769,7 +769,7 @@ final class OwnerAsksViewModel {
     /// The owner's close and a delivered answer. The drawer's session's open
     /// asks count as seen — none of them opens the drawer by itself again
     /// (board #364).
-    private func putDrawerAway(projectID: Int64) {
+    func putDrawerAway(projectID: Int64) {
         dismissShownOpenAsk(projectID: projectID)
         hideDrawer(projectID: projectID)
     }

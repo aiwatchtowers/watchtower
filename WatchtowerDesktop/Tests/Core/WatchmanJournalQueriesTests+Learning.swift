@@ -21,9 +21,13 @@ extension WatchmanJournalQueriesTests {
     }
 
     /// Go's `armedSessionsFrom` leaves out a kind Watchman takes no session of, armed by its own row or its target.
+    @MainActor
     func testAnUnguardedAgentsQuestionDoesNotWaitForLearning() throws {
+        let saved = AgentRegistry.shared.snapshot
+        defer { AgentRegistry.shared.replace(saved) }
+        AgentRegistry.shared.replace(.bundled(unguarded: "opencode"))
         let kinds = AgentKind.allCases.map(TerminalSession.Kind.init)
-        let unguarded = try XCTUnwrap(kinds.first { !$0.canBeHandedToWatchman }, "no unguarded agent left: drop this test")
+        let unguarded = try XCTUnwrap(kinds.first { !$0.canBeHandedToWatchman })
         for (scope, ref) in [("session", 10), ("target", 5)] {
             var item = Self.armedQuestion(scope: scope, ref: ref)
             for (kind, want) in [(TerminalSession.Kind.claude, 1), (unguarded, 0)] {

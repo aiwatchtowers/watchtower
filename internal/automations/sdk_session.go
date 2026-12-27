@@ -57,7 +57,8 @@ var sessionOptionKeys = []string{"prompt", "agent", "title", "wait"}
 // otherwise the run resumes when the session finished, failed, was deleted
 // or stopped and returns {session_id, status, summary, error?}, or at once
 // with {session_id, status: "not_watched", summary: "", reason} when the Mac
-// cannot watch it (N6, ask #516: the default, no option; the reason also
+// cannot watch it, or the host stopped it because its hook plugin did not
+// answer (reason silent) (N6, ask #516: the default, no option; the reason also
 // goes to the run log as one log step). A launch the
 // Desktop could not make throws NotAvailable with its reason (R-P5-4). A run
 // starts at most MaxSessionCalls sessions: every session's wait pauses the
@@ -280,7 +281,7 @@ type sessionWait struct {
 
 // ready is the Waiter's check. The ends are read in order: the session row
 // gone, finished (finish_session), failed (agent_failed_at), not watched
-// (agent_watch_issue on a working row, N6), then the Desktop's own report
+// (db.AutomationSessionStep.WatchIssue, N6), then the Desktop's own report
 // (session-ended: stopped, or launch_failed before a launch). An idle turn
 // without finish_session keeps the run waiting (R-P5-3).
 func (w *sessionWait) ready(context.Context) (bool, error) {

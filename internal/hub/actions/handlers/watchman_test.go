@@ -355,19 +355,19 @@ func TestHubWatchmanHandOver_Refusals(t *testing.T) {
 	wantCode(t, e.act("watchman_hand_over", finished, goalOf(0, 0)), "finished")
 	out := e.act("watchman_hand_over", 9999, goalOf(0, 0))
 	wantOutcome(t, out, wire.StatusFailed, reasonNotFound)
-	// OpenCode: not to be taken yet, and that refusal comes before the one of
-	// a plugin that did not report since the launch.
+	// OpenCode: refused while its plugin did not report since the launch.
 	silent := e.agentSession()
 	e.exec(`UPDATE terminal_sessions SET kind = 'opencode' WHERE id = ?`, silent)
 	out = e.act("watchman_hand_over", silent, goalOf(0, 0))
 	wantCode(t, out, "not_agent")
-	if out.Message != watchmangoal.ErrUnguarded.Error() {
+	if !strings.HasPrefix(out.Message, "OpenCode can't enforce Watchman's limits") {
 		t.Errorf("message = %q", out.Message)
 	}
-	opencodetest.Guarded(t)
+	// An agent nothing checks is refused for that first: no restart cures it.
+	opencodetest.Unguarded(t)
 	out = e.act("watchman_hand_over", silent, goalOf(0, 0))
 	wantCode(t, out, "not_agent")
-	if !strings.HasPrefix(out.Message, "OpenCode can't enforce Watchman's limits") {
+	if out.Message != watchmangoal.ErrUnguarded.Error() {
 		t.Errorf("message = %q", out.Message)
 	}
 	e.wantNothingWritten()

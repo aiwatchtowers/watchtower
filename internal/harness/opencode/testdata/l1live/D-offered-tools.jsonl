@@ -1,0 +1,8 @@
+{"kind": "offered", "model": "script-1", "tools": ["edit", "glob", "grep", "question", "read", "shell", "skill", "subagent", "webfetch", "websearch", "write", "execute"]}
+{"kind": "offered", "model": "gpt-5", "tools": ["glob", "grep", "patch", "question", "read", "shell", "skill", "subagent", "webfetch", "websearch", "execute"]}
+{"kind": "offered", "model": "gpt-5-codex", "tools": ["glob", "grep", "patch", "question", "read", "shell", "skill", "subagent", "webfetch", "websearch", "execute"]}
+{"kind": "offered", "model": "gpt-4.1", "tools": ["edit", "glob", "grep", "question", "read", "shell", "skill", "subagent", "webfetch", "websearch", "write", "execute"]}
+{"kind": "offered", "model": "gpt-oss-120b", "tools": ["edit", "glob", "grep", "question", "read", "shell", "skill", "subagent", "webfetch", "websearch", "write", "execute"]}
+{"kind": "offered", "model": "claude-sonnet-5", "tools": ["edit", "glob", "grep", "question", "read", "shell", "skill", "subagent", "webfetch", "websearch", "write", "execute"]}
+{"kind": "offered", "model": "gpt5", "tools": ["edit", "glob", "grep", "question", "read", "shell", "skill", "subagent", "webfetch", "websearch", "write", "execute"]}
+{"kind": "schema", "model": "gpt-5", "tool": "patch", "parameters": {"type": "object", "properties": {"patchText": {"type": "string", "description": "The full patch text describing add, update, and delete operations"}}, "required": ["patchText"], "additionalProperties": false}}

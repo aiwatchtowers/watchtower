@@ -630,6 +630,47 @@ func TestSessionWait_LostEventsEndAsNotWatched(t *testing.T) {
 	})
 }
 
+// The host stopped a session nothing checked: its plugin never loaded and
+// wrote no state, or it did and its guard was lost later. The wait ends as
+// `silent` whatever the state, also after the Desktop reported the stopped
+// terminal. The same stored issue on an agent without a plugin still needs a
+// working row, so that session ends as stopped.
+func TestSessionWait_SilentPluginEndsAsNotWatched(t *testing.T) {
+	t.Cleanup(agentkind.KeepView())
+	agentkind.SetView(func() []agentkind.Descriptor {
+		return []agentkind.Descriptor{
+			{Kind: "opencode", Label: "opencode", DisplayName: "OpenCode", HookPlugin: true},
+			{Kind: "codex", Label: "codex", DisplayName: "Codex"},
+		}
+	})
+	for _, tc := range []struct{ kind, state, status, reason string }{
+		{"opencode", "NULL", "not_watched", db.WatchIssueSilent},
+		{"opencode", "'approval'", "not_watched", db.WatchIssueSilent},
+		{"opencode", "'waiting'", "not_watched", db.WatchIssueSilent},
+		{"codex", "NULL", "stopped", ""},
+		{"codex", "'approval'", "stopped", ""},
+	} {
+		t.Run(tc.kind+" "+tc.state, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newSessFixture(t, "codex")
+				runID, p := s.startSession(t, s.seedSession(t, []string{"session:start"}, "", sessScript))
+				sess := s.launch(t, runID, p.StepID)
+				s.waitReason(t, runID, db.WaitSession)
+				s.setSession(t, sess, `kind = '`+tc.kind+`', agent_state = `+tc.state+`,
+					agent_watch_issue = 'missing', agent_watch_issue_at = '2026-10-14T12:30:02.000Z'`)
+				if ok, err := s.d.EndAutomationSessionStep(p.StepID, db.SessionStepStopped, ""); err != nil || !ok {
+					t.Fatalf("session-ended = (%v, %v); want true", ok, err)
+				}
+				out := summaryObject(t, s.finish(t, runID, db.RunSucceeded, ""))
+				reason, _ := out["reason"].(string)
+				if out["status"] != tc.status || reason != tc.reason {
+					t.Fatalf("script got %v; want status %s, reason %q", out, tc.status, tc.reason)
+				}
+			})
+		})
+	}
+}
+
 // A failure written before the watch issue ends the wait with error: the
 // ends are read deleted, finished, failed, then not watched.
 func TestSessionWait_FailureBeforeWatchIssueEndsWithError(t *testing.T) {

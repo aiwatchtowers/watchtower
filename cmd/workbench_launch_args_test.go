@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -297,4 +298,27 @@ func TestLaunchArgs_PreparedAgentNeedsRow(t *testing.T) {
 	assert.Equal(t, 2, code)
 	assert.Empty(t, out)
 	assert.NoDirExists(t, filepath.Join(ws, "sessions"))
+}
+
+// hold_prompt is there only for a row an arming covers or one that still
+// holds a prompt.
+func TestLaunchArgs_HoldPrompt(t *testing.T) {
+	database, _, row, args := preparedLaunchRow(t, string(opencode.ID))
+	args = append(args, "--row", strconv.FormatInt(row, 10))
+	hold := func(want bool) {
+		t.Helper()
+		out, code := runLaunchArgs(t, args...)
+		require.Equal(t, 0, code, out)
+		assert.Equal(t, want, strings.Contains(strings.ReplaceAll(out, " ", ""), `"hold_prompt":true`), out)
+	}
+	hold(false)
+	_, err := database.ArmWatchman(db.WatchmanArming{Scope: "session", RefID: row, ArmedAt: time.Now(), ArmedBy: "cli"})
+	require.NoError(t, err)
+	hold(true)
+	_, err = database.DeleteWatchmanArming("session", row)
+	require.NoError(t, err)
+	hold(false)
+	_, err = database.HoldPrompt(t.Context(), row, "", "Fix the login")
+	require.NoError(t, err)
+	hold(true)
 }
