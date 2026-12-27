@@ -57,8 +57,11 @@ type HeartbeatFacts struct {
 	StuckSince func() (time.Time, bool)
 	// FirstLoad: the hub sends the first-load hint with the heartbeat's copy
 	// (#3549); false carries no capability.
-	FirstLoad  bool
-	Recordings func() bool
+	FirstLoad bool
+	// WatchmanStart: the hub starts a session with Watchman from the phone
+	// (watchman_start, #3675); false carries no capability.
+	WatchmanStart bool
+	Recordings    func() bool
 	// Chat says whether the AI chat is on and, when off, why (wire.ChatOff*);
 	// nil carries no chat capability.
 	Chat func() (on bool, reason string)
@@ -173,6 +176,9 @@ func (h *heartbeatSource) Items(ctx context.Context) ([]Item, error) {
 	}
 	if h.f.FirstLoad {
 		caps.FirstLoad = wire.FirstLoadOn
+	}
+	if h.f.WatchmanStart {
+		caps.WatchmanStart = wire.WatchmanStartOn
 	}
 	var stuck time.Time
 	if h.f.StuckSince != nil {
