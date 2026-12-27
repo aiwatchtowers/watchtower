@@ -108,7 +108,7 @@ func (j *job) benchFolderOf(ctx context.Context, repo string) (int64, error) {
 		return 0, err
 	}
 	var own sql.NullInt64
-	if err := j.t.d.DB.QueryRowContext(ctx, `SELECT workbench_folder_id FROM terminal_sessions WHERE id = ?`, j.it.SessionID).Scan(&own); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err := j.t.d.DB.QueryRowContext(ctx, `SELECT workbench_folder_id FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, j.it.SessionID).Scan(&own); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("reading the folder of session %d: %w", j.it.SessionID, err)
 	}
 	var found int64
