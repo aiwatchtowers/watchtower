@@ -29,8 +29,9 @@ const (
 var (
 	// ErrAutomationPushNotFound is wrapped when a recipe path has no push row.
 	ErrAutomationPushNotFound = errors.New("no automation push for this recipe")
-	// ErrAutomationPushChanged is wrapped when ResolveAutomationPush was given
-	// a row that a newer save, confirm or delete has replaced.
+	// ErrAutomationPushChanged is wrapped when the row ResolveAutomationPush was
+	// given is no longer the stored one: a newer save, confirm or delete replaced
+	// it, or a push ended.
 	ErrAutomationPushChanged = errors.New("the automation push changed since it was read")
 )
 
@@ -67,10 +68,10 @@ const automationPushCols = `path, workbench_id, op, recipe_text, state, saved_he
 	pushed_blob, pushed_commit, detail, attempts, next_attempt_at, notified_at, queued_at, updated_at`
 
 // enqueueAutomationPush queues op for automation id inside tx, when it is a
-// workbench recipe and matches cond (constant SQL over automations, "" =
-// no more conditions). An enqueue always wins: it raises the generation and clears the
-// last attempt, but keeps what is known about main. saved_here stays 1 when the
-// row already holds the same op and text, so a bare confirm of a saved text
+// workbench recipe and matches cond (constant SQL over automations, "" = no
+// more conditions). An enqueue always wins: it raises the generation and clears
+// the last attempt, but keeps what is known about main. saved_here stays 1 when
+// the row already holds the same op and text, so a bare confirm of a saved text
 // does not turn it into a text nobody saved.
 func enqueueAutomationPush(tx *sql.Tx, id int64, op string, savedHere bool, now time.Time, cond string, condArgs ...any) error {
 	if cond != "" {
@@ -146,75 +147,82 @@ func (db *DB) ListAutomationPushes() ([]AutomationPush, error) {
 	return out, nil
 }
 
-// FinishAutomationPush writes the result of an attempt that read the row at
-// generation. False = a newer save, confirm, delete or owner's choice won (or
-// the row is gone), and nothing was written.
-func (db *DB) FinishAutomationPush(path string, generation int64, r AutomationPushResult, now time.Time) (bool, error) {
+// FinishAutomationPush writes the result of an attempt that started from read,
+// the row as GetAutomationPush or ListAutomationPushes returned it. False = a
+// newer save, confirm, delete or owner's choice won, or the row is gone or
+// belongs to another workbench now, and nothing was written.
+func (db *DB) FinishAutomationPush(read AutomationPush, r AutomationPushResult, now time.Time) (bool, error) {
 	res, err := db.Exec(`UPDATE automation_pushes SET
 		state = ?, detail = ?, attempts = ?, next_attempt_at = ?, pushed_blob = ?, pushed_commit = ?, synced = ?,
 		notified_at = CASE WHEN ? THEN notified_at END, updated_at = ?
-		WHERE path = ? AND generation = ?`,
+		WHERE path = ? AND workbench_id = ? AND generation = ?`,
 		r.State, r.Detail, r.Attempts, nullAutomationTime(r.NextAttemptAt), r.PushedBlob, r.PushedCommit, r.Synced,
-		r.KeepNotified, formatAutomationTime(now), path, generation)
+		r.KeepNotified, formatAutomationTime(now), read.Path, read.WorkbenchID, read.Generation)
 	if err != nil {
-		return false, fmt.Errorf("finishing the push of %s: %w", path, err)
+		return false, fmt.Errorf("finishing the push of %s: %w", read.Path, err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return false, fmt.Errorf("finishing the push of %s: %w", path, err)
+		return false, fmt.Errorf("finishing the push of %s: %w", read.Path, err)
 	}
 	return n == 1, nil
 }
 
-// RecordPushedBlob records what main now holds for path, whatever the row's
-// generation: a push that main took stays true after a newer save.
-func (db *DB) RecordPushedBlob(path, blob, commit string) error {
-	res, err := db.Exec(`UPDATE automation_pushes SET pushed_blob = ?, pushed_commit = ? WHERE path = ?`, blob, commit, path)
+// RecordPushedBlob records what main now holds for read's recipe, whatever the
+// row's generation: a push that main took stays true after a newer save. A row
+// that is gone or belongs to another workbench now is ErrAutomationPushNotFound.
+func (db *DB) RecordPushedBlob(read AutomationPush, blob, commit string) error {
+	res, err := db.Exec(`UPDATE automation_pushes SET pushed_blob = ?, pushed_commit = ?
+		WHERE path = ? AND workbench_id = ?`, blob, commit, read.Path, read.WorkbenchID)
 	if err != nil {
-		return fmt.Errorf("recording the pushed blob of %s: %w", path, err)
+		return fmt.Errorf("recording the pushed blob of %s: %w", read.Path, err)
 	}
-	return requireAutomationPushRow(res, path)
+	return requireAutomationPushRow(res, read.Path)
 }
 
 // MarkAutomationPushNotified records that the owner was told about the row's
-// state at generation. A newer generation has its own state to tell, so then
-// nothing is written and it is not an error.
-func (db *DB) MarkAutomationPushNotified(path string, generation int64, now time.Time) error {
-	_, err := db.Exec(`UPDATE automation_pushes SET notified_at = ? WHERE path = ? AND generation = ?`,
-		formatAutomationTime(now), path, generation)
+// state in read. A newer generation, or the same path in another workbench, has
+// its own state to tell, so then nothing is written and it is not an error.
+func (db *DB) MarkAutomationPushNotified(read AutomationPush, now time.Time) error {
+	_, err := db.Exec(`UPDATE automation_pushes SET notified_at = ?
+		WHERE path = ? AND workbench_id = ? AND generation = ?`,
+		formatAutomationTime(now), read.Path, read.WorkbenchID, read.Generation)
 	if err != nil {
-		return fmt.Errorf("marking the push of %s notified: %w", path, err)
+		return fmt.Errorf("marking the push of %s notified: %w", read.Path, err)
 	}
 	return nil
 }
 
-// ResolveAutomationPush writes the owner's choice: every field of p but the
-// workbench and updated_at, under the next generation, so a running push cannot
-// settle over it. p.Generation is the one the caller read; when the row has
-// moved on since, nothing is written and ErrAutomationPushChanged is returned.
-func (db *DB) ResolveAutomationPush(p AutomationPush, now time.Time) error {
+// ResolveAutomationPush writes the owner's choice over read, the row the choice
+// was made on: every field of p but the key, the workbench and updated_at,
+// under the next generation, so a running push cannot settle over it. When the
+// row has moved on since the read (a newer save, or a push that ended, which
+// keeps the generation), nothing is written and ErrAutomationPushChanged is
+// returned.
+func (db *DB) ResolveAutomationPush(read, p AutomationPush, now time.Time) error {
 	res, err := db.Exec(`UPDATE automation_pushes SET
 		op = ?, recipe_text = ?, state = ?, saved_here = ?, synced = ?, generation = generation + 1,
 		pushed_blob = ?, pushed_commit = ?, detail = ?, attempts = ?, next_attempt_at = ?, notified_at = ?,
 		queued_at = ?, updated_at = ?
-		WHERE path = ? AND generation = ?`,
+		WHERE path = ? AND workbench_id = ? AND generation = ? AND state = ? AND pushed_blob = ? AND pushed_commit = ?`,
 		p.Op, p.RecipeText, p.State, p.SavedHere, p.Synced,
 		p.PushedBlob, p.PushedCommit, p.Detail, p.Attempts, nullAutomationTime(p.NextAttemptAt), nullAutomationTime(p.NotifiedAt),
-		formatAutomationTime(p.QueuedAt), formatAutomationTime(now), p.Path, p.Generation)
+		formatAutomationTime(p.QueuedAt), formatAutomationTime(now),
+		read.Path, read.WorkbenchID, read.Generation, read.State, read.PushedBlob, read.PushedCommit)
 	if err != nil {
-		return fmt.Errorf("resolving the push of %s: %w", p.Path, err)
+		return fmt.Errorf("resolving the push of %s: %w", read.Path, err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("resolving the push of %s: %w", p.Path, err)
+		return fmt.Errorf("resolving the push of %s: %w", read.Path, err)
 	}
 	if n == 1 {
 		return nil
 	}
-	if _, err := db.GetAutomationPush(p.Path); err != nil {
+	if _, err := db.GetAutomationPush(read.Path); err != nil {
 		return err
 	}
-	return fmt.Errorf("%s: %w", p.Path, ErrAutomationPushChanged)
+	return fmt.Errorf("%s: %w", read.Path, ErrAutomationPushChanged)
 }
 
 func requireAutomationPushRow(res sql.Result, path string) error {

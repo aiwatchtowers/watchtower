@@ -75,7 +75,7 @@ New table `automation_pushes`, one row per recipe path:
 | `automations push` (§3) | results, retry times, `synced`, `notified_at` |
 | `automations push-resolve` (§6) | the owner's choice in **Compare…**, **Restore** |
 
-**Who wins a race.** An enqueue always wins: it sets `pending`, clears `detail`, `attempts` and `notified_at`, keeps `pushed_blob` and raises `generation`. The pusher writes a result only `WHERE path = ? AND generation = <the one it read>`, so a save made during a push is pushed next and never marked as pushed. If the older text did reach main, the pusher still records `pushed_blob`, without the generation condition; otherwise the newer save would look like a conflict with somebody else.
+**Who wins a race.** An enqueue always wins: it sets `pending`, clears `detail`, `attempts` and `notified_at`, keeps `pushed_blob` and raises `generation`. The pusher writes a result only `WHERE path = ? AND workbench_id = ? AND generation = ?` with the values it read (a workbench that was removed and added again has a new id), so a save made during a push is pushed next and never marked as pushed. If the older text did reach main, the pusher still records `pushed_blob`, without the generation condition; otherwise the newer save would look like a conflict with somebody else. An owner's choice is refused when `state`, `pushed_blob` or `pushed_commit` changed since the panel read them.
 
 `ConfirmAutomation` cannot tell whether the folder is In Git (no git call inside a transaction), so it enqueues for every workbench recipe, and the pusher sets aside (`idle`) what §1 excludes.
 

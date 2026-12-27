@@ -143,10 +143,12 @@ func TestAutomationIndex_InsertNeverSetsOwnerColumns(t *testing.T) {
 func TestAutomationIndex_ConfirmRefusesStaleHash(t *testing.T) {
 	d := openTestDB(t)
 	id := seedAutomationRow(t, d, "digest", filepath.Join(t.TempDir(), "digest.md"), "h1")
-	if err := d.ConfirmAutomation(id, seenHash("other"), time.Now()); !errors.Is(err, ErrHashMismatch) {
+	seen := AutomationSeen{ApprovalHash: "other", ContentHash: "c-h1"} // only the approval hash is wrong
+	if err := d.ConfirmAutomation(id, seen, time.Now()); !errors.Is(err, ErrHashMismatch) {
 		t.Fatalf("ConfirmAutomation(other) = %v, want ErrHashMismatch", err)
 	}
-	if err := d.ConfirmAutomation(id, seenHash(""), time.Now()); !errors.Is(err, ErrHashMismatch) {
+	seen.ApprovalHash = ""
+	if err := d.ConfirmAutomation(id, seen, time.Now()); !errors.Is(err, ErrHashMismatch) {
 		t.Fatalf("ConfirmAutomation(\"\") = %v, want ErrHashMismatch", err)
 	}
 	if got := mustGetAutomation(t, d, id).ConfirmedHash; got != "" {
@@ -599,7 +601,8 @@ func TestAutomationIndex_ConfirmSetsLastScheduledForNow(t *testing.T) {
 	lastIs("re-confirm", old)
 
 	// A refused confirm moves nothing.
-	if err := d.ConfirmAutomation(id, seenHash("h2"), base.Add(2*time.Hour)); !errors.Is(err, ErrHashMismatch) {
+	seen := AutomationSeen{ApprovalHash: "h2", ContentHash: "c-h1"} // only the approval hash is wrong
+	if err := d.ConfirmAutomation(id, seen, base.Add(2*time.Hour)); !errors.Is(err, ErrHashMismatch) {
 		t.Fatalf("ConfirmAutomation(h2) before the edit = %v, want ErrHashMismatch", err)
 	}
 	lastIs("refused confirm", old)

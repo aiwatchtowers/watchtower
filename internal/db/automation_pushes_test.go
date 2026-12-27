@@ -149,10 +149,10 @@ func TestEnqueue_WinsOverARunningPush(t *testing.T) {
 		State: PushRefusedHook, Detail: "the check said no", Attempts: 3, NextAttemptAt: &next,
 		PushedBlob: "blob0", PushedCommit: "commit0", Synced: true,
 	}
-	ok, err := d.FinishAutomationPush(a.Path, 1, refused, runTestNow)
+	ok, err := d.FinishAutomationPush(*mustGetPush(t, d, a.Path), refused, runTestNow)
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.NoError(t, d.MarkAutomationPushNotified(a.Path, 1, next))
+	require.NoError(t, d.MarkAutomationPushNotified(*mustGetPush(t, d, a.Path), next))
 	read := mustGetPush(t, d, a.Path)
 	require.Equal(t, &next, read.NotifiedAt)
 	require.Equal(t, &next, read.NextAttemptAt)
@@ -167,16 +167,16 @@ func TestEnqueue_WinsOverARunningPush(t *testing.T) {
 	}
 	assert.Equal(t, queued, *mustGetPush(t, d, a.Path))
 
-	ok, err = d.FinishAutomationPush(a.Path, read.Generation, AutomationPushResult{State: PushPushed, PushedBlob: "blob1"}, later)
+	ok, err = d.FinishAutomationPush(*read, AutomationPushResult{State: PushPushed, PushedBlob: "blob1"}, later)
 	require.NoError(t, err)
 	assert.False(t, ok, "the newer save wins")
-	require.NoError(t, d.MarkAutomationPushNotified(a.Path, read.Generation, later))
+	require.NoError(t, d.MarkAutomationPushNotified(*read, later))
 	assert.Equal(t, queued, *mustGetPush(t, d, a.Path), "an older push's result and notice change nothing")
 
-	require.NoError(t, d.RecordPushedBlob(a.Path, "blob1", "commit1"))
+	require.NoError(t, d.RecordPushedBlob(*read, "blob1", "commit1"))
 	queued.PushedBlob, queued.PushedCommit = "blob1", "commit1"
 	assert.Equal(t, queued, *mustGetPush(t, d, a.Path))
-	require.ErrorIs(t, d.RecordPushedBlob("/acme/none.md", "b", "c"), ErrAutomationPushNotFound)
+	require.ErrorIs(t, d.RecordPushedBlob(AutomationPush{Path: "/acme/none.md", WorkbenchID: wb}, "b", "c"), ErrAutomationPushNotFound)
 }
 
 func TestEnqueue_TakesOnlyConfirmedText(t *testing.T) {
@@ -193,11 +193,12 @@ func TestAutomationPush_FinishWritesEveryField(t *testing.T) {
 	d := openTestDB(t)
 	a := pushRecipe(t, d, newTestWorkbench(t, d), "digest", "one", "h1", "c1")
 	confirmPush(t, d, a, true, runTestNow)
-	require.NoError(t, d.MarkAutomationPushNotified(a.Path, 1, runTestNow))
+	read := *mustGetPush(t, d, a.Path)
+	require.NoError(t, d.MarkAutomationPushNotified(read, runTestNow))
 
 	finish := func(r AutomationPushResult) *AutomationPush {
 		t.Helper()
-		ok, err := d.FinishAutomationPush(a.Path, 1, r, runTestNow)
+		ok, err := d.FinishAutomationPush(read, r, runTestNow)
 		require.NoError(t, err)
 		require.True(t, ok)
 		return mustGetPush(t, d, a.Path)
@@ -210,7 +211,8 @@ func TestAutomationPush_FinishWritesEveryField(t *testing.T) {
 		Generation: 1, PushedBlob: "b", PushedCommit: "c", QueuedAt: runTestNow, UpdatedAt: runTestNow,
 	}, *p)
 
-	ok, err := d.FinishAutomationPush("/acme/none.md", 1, AutomationPushResult{State: PushPushed}, runTestNow)
+	read.Path = "/acme/none.md"
+	ok, err := d.FinishAutomationPush(read, AutomationPushResult{State: PushPushed}, runTestNow)
 	require.NoError(t, err)
 	assert.False(t, ok, "a row that is gone takes no result")
 }
@@ -219,20 +221,97 @@ func TestAutomationPush_ResolveWritesTheOwnersChoice(t *testing.T) {
 	d := openTestDB(t)
 	a := pushRecipe(t, d, newTestWorkbench(t, d), "digest", "one", "h1", "c1")
 	require.NoError(t, d.DeleteIdleAutomation(a.ID, runTestNow))
-	p := *mustGetPush(t, d, a.Path)
-	stale := p
+	read := *mustGetPush(t, d, a.Path)
+	p := read
 	later := runTestNow.Add(time.Hour)
 	p.Op, p.RecipeText, p.State, p.SavedHere, p.Synced = PushOpWrite, "main's", PushConflict, false, true
 	p.PushedBlob, p.PushedCommit, p.Detail, p.Attempts = "b", "c", "d", 2
 	p.NextAttemptAt, p.NotifiedAt = &later, &later
-	require.NoError(t, d.ResolveAutomationPush(p, later))
+	require.NoError(t, d.ResolveAutomationPush(read, p, later))
 	p.Generation, p.UpdatedAt = 2, later
 	assert.Equal(t, p, *mustGetPush(t, d, a.Path))
 
-	require.ErrorIs(t, d.ResolveAutomationPush(stale, later), ErrAutomationPushChanged, "a save since the read wins")
+	require.ErrorIs(t, d.ResolveAutomationPush(read, read, later), ErrAutomationPushChanged, "a save since the read wins")
 	assert.Equal(t, p, *mustGetPush(t, d, a.Path))
-	stale.Path = "/acme/none.md"
-	require.ErrorIs(t, d.ResolveAutomationPush(stale, later), ErrAutomationPushNotFound)
+	read.Path = "/acme/none.md"
+	require.ErrorIs(t, d.ResolveAutomationPush(read, read, later), ErrAutomationPushNotFound)
+}
+
+// A push that ended after the owner's panel read the row keeps the generation,
+// so its result is compared too, or the choice would bring the old one back.
+func TestAutomationPush_ResolveRefusesAfterAPushEnded(t *testing.T) {
+	for name, end := range map[string]func(*DB, AutomationPush) error{
+		"finished with a blob": func(d *DB, read AutomationPush) error {
+			_, err := d.FinishAutomationPush(read, AutomationPushResult{State: read.State, PushedBlob: "b1", PushedCommit: "c0"}, runTestNow)
+			return err
+		},
+		"finished with a commit": func(d *DB, read AutomationPush) error {
+			_, err := d.FinishAutomationPush(read, AutomationPushResult{State: read.State, PushedBlob: "b0", PushedCommit: "c1"}, runTestNow)
+			return err
+		},
+		"finished with a state": func(d *DB, read AutomationPush) error {
+			_, err := d.FinishAutomationPush(read, AutomationPushResult{State: PushConflict, PushedBlob: "b0", PushedCommit: "c0"}, runTestNow)
+			return err
+		},
+		"recorded a blob": func(d *DB, read AutomationPush) error { return d.RecordPushedBlob(read, "b1", "c1") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := openTestDB(t)
+			a := pushRecipe(t, d, newTestWorkbench(t, d), "digest", "one", "h1", "c1")
+			confirmPush(t, d, a, true, runTestNow)
+			require.NoError(t, d.RecordPushedBlob(*mustGetPush(t, d, a.Path), "b0", "c0"))
+			read := *mustGetPush(t, d, a.Path)
+			require.NoError(t, end(d, read))
+			ended := *mustGetPush(t, d, a.Path)
+
+			choice := read
+			choice.State, choice.Detail = PushIdle, "the owner's"
+			require.ErrorIs(t, d.ResolveAutomationPush(read, choice, runTestNow), ErrAutomationPushChanged)
+			assert.Equal(t, ended, *mustGetPush(t, d, a.Path))
+		})
+	}
+}
+
+// The path and the generation of a recreated row can equal the old one's; the
+// workbench's id is never used again.
+func TestAutomationPush_LateResultMissesARecreatedWorkbench(t *testing.T) {
+	d := openTestDB(t)
+	folder := t.TempDir()
+	add := func() AutomationPush {
+		t.Helper()
+		wb, err := d.CreateWorkbench("acme", folder)
+		require.NoError(t, err)
+		a := pushRecipe(t, d, wb, "digest", "one", "h1", "c1")
+		confirmPush(t, d, a, true, runTestNow)
+		return *mustGetPush(t, d, a.Path)
+	}
+	old := add()
+	require.NoError(t, d.DeleteWorkbench(old.WorkbenchID))
+	fresh := add()
+	require.Equal(t, old.Path, fresh.Path)
+	require.Equal(t, old.Generation, fresh.Generation)
+	require.NotEqual(t, old.WorkbenchID, fresh.WorkbenchID)
+
+	late := AutomationPushResult{State: PushPushed, PushedBlob: "b", PushedCommit: "c", Synced: true}
+	for name, write := range map[string]func(t *testing.T){
+		"finish": func(t *testing.T) {
+			ok, err := d.FinishAutomationPush(old, late, runTestNow)
+			require.NoError(t, err)
+			assert.False(t, ok)
+		},
+		"record": func(t *testing.T) {
+			assert.ErrorIs(t, d.RecordPushedBlob(old, "b", "c"), ErrAutomationPushNotFound)
+		},
+		"notified": func(t *testing.T) { require.NoError(t, d.MarkAutomationPushNotified(old, runTestNow)) },
+		"resolve": func(t *testing.T) {
+			assert.ErrorIs(t, d.ResolveAutomationPush(old, old, runTestNow), ErrAutomationPushChanged)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			write(t)
+			assert.Equal(t, fresh, *mustGetPush(t, d, fresh.Path))
+		})
+	}
 }
 
 func TestAutomationPush_ListOrder(t *testing.T) {
