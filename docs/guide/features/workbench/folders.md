@@ -103,7 +103,7 @@ Recipes already committed stay in git, listed under **These recipes are still in
 - **Can’t remove <name> from the bench** or **Can’t merge “<B>” yet.** Finish the sessions still running there, or shorten a Watchman goal if the message says so, then try again.
 - **Couldn’t put <name> on the bench: …**, **Couldn’t locate <name>: …** or **Couldn’t merge “<B>”: …** The reason follows the colon. **that workbench is not on the workbench list any more.** means the other bench was deleted or merged meanwhile.
 - **Merged “<B>”, but … failed.** The board, asks and sessions moved; only moving its target images or updating search failed. A folder whose setup failed shows the install icon with **Retry**.
-- **An agent's message is in the prompt.** It was typed but not sent. Click **Show in Terminal** and press Return. With a session started before an update, **Dismiss** clears the note.
+- **An agent's message is in the prompt.** It was typed but not sent. Click **Show in Terminal** and press Return. If the note says that a tool call may still be open, look for a permission prompt first. With a session started before an update, **Dismiss** clears the note.
 - **⏸ Message to … is waiting** in Workchat. The other session is busy or at a prompt; the message goes when it can.
 
 ## Related

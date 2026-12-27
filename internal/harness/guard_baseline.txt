@@ -260,7 +260,7 @@ cmd/workbench_hook.go | ident runCodexAskGuardHook | 1
 cmd/workbench_hook.go | ident runCodexBrief | 1
 cmd/workbench_hook.go | ident runCodexSessionStateHook | 1
 cmd/workbench_hook.go | ident runCodexStopHook | 2
-cmd/workbench_hook_row.go | ident codexHookRow | 2
+cmd/workbench_hook_row.go | ident codexHookRow | 1
 cmd/workbench_hook_row.go | ident noteForeignCodexSession | 1
 cmd/workbench_hook_row.go | ident resolveCodexHookRow | 2
 cmd/workbench_launch_args.go | ident codex | 1
