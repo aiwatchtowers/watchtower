@@ -114,14 +114,6 @@ extension WorkbenchesViewModel {
         return !paneHoldsKeyboard(placed.covered, projectID)
     }
 
-    /// The session pane ⌃` and Esc act on: `visibleSessionPane`'s, or the
-    /// other one while a drawer covers it.
-    func uncoveredSessionPane(projectID: Int64) -> WorkspacePane? {
-        let pane = visibleSessionPane(projectID: projectID)
-        guard let pane, pane == coveredPane(projectID: projectID) else { return pane }
-        return uncoveredPanes(projectID: projectID).first { WorkspaceLayout.sessionID(of: $0) != nil }
-    }
-
     /// Whether the keyboard goes back to what a click in the drawer took it
     /// from: once the drawer is gone. A lender under another drawer by then
     /// loses it: its loan ends here.

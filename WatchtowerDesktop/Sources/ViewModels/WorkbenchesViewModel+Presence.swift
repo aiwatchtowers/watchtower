@@ -21,8 +21,9 @@ extension WorkbenchesViewModel {
         // A page screen (Clean Up, Project setup, Decisions) covers the
         // workspace: the layout's panes stay in the tree but out of sight.
         guard !pageCovered(projectID: projectID) else { return .other }
-        var shown = uncoveredPanes(projectID: projectID).compactMap(WorkspaceLayout.sessionID(of:))
-        if let tuning = visibleTuningSessionID(projectID: projectID),
+        let panes = uncoveredPanes(projectID: projectID)
+        var shown = panes.compactMap(WorkspaceLayout.sessionID(of:))
+        if panes.contains(.analytics), let tuning = visibleTuningSessionID(projectID: projectID),
            tuningPanelState(projectID: projectID) == .running(tuning) {
             shown.append(tuning)
         }

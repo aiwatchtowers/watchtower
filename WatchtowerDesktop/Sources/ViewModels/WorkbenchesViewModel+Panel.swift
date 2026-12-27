@@ -161,11 +161,13 @@ extension WorkbenchesViewModel {
         visibleSessionPane(projectID: projectID).flatMap(WorkspaceLayout.sessionID(of:)).map { .session($0) }
     }
 
-    /// The pane — a terminal or a Workchat — `visibleSession` picks.
+    /// The pane — a terminal or a Workchat — `visibleSession` picks: never
+    /// the one under a split's drawer.
     func visibleSessionPane(projectID: Int64) -> WorkspacePane? {
         let layout = layout(projectID: projectID)
+        let covered = coveredPane(projectID: projectID)
         let candidates = layout.expanded.map { [$0] } ?? [layout.secondary, layout.primary].compactMap(\.self)
-        return candidates.first { WorkspaceLayout.sessionID(of: $0) != nil }
+        return candidates.first { $0 != covered && WorkspaceLayout.sessionID(of: $0) != nil }
     }
 
     /// A workbench page is on screen: ⌘1…⌘9 and ⌘T act on it.
@@ -422,9 +424,9 @@ extension WorkbenchesViewModel {
     /// succeeded keeps it.
     func showSession(_ id: Int64, workchat: Bool, inPane slot: WorkspacePane, projectID: Int64) async {
         beginSwitch(projectID: projectID)
+        if showCoveredMode(sessionID: id, projectID: projectID) { return }
         var updated = layout(projectID: projectID)
         let previous = updated.pane(forSession: id).isWorkchat
-        if showCoveredMode(sessionID: id, projectID: projectID) { return }
         updated.setMode(workchat, sessionID: id)
         setLayout(updated, projectID: projectID)
         await showInPane(slot, item: .session(id), projectID: projectID)
@@ -491,7 +493,7 @@ extension WorkbenchesViewModel {
         let shown = uncoveredPanes(projectID: projectID).compactMap(WorkspaceLayout.sessionID(of:))
         let focused = terminalCenter?.focusOrder.last(where: shown.contains)
         if let focused, !offersSessionViews(focused, projectID: projectID) { return nil }
-        guard let id = uncoveredSessionPane(projectID: projectID).flatMap(WorkspaceLayout.sessionID(of:)) else { return nil }
+        guard let id = visibleSessionPane(projectID: projectID).flatMap(WorkspaceLayout.sessionID(of:)) else { return nil }
         return offersSessionViews(id, projectID: projectID) ? id : focused
     }
 
@@ -536,14 +538,12 @@ extension WorkbenchesViewModel {
     /// other mode under a split's drawer shows instead (`showCoveredMode`).
     func toggleMode(sessionID id: Int64, projectID: Int64) {
         beginSwitch(projectID: projectID)
+        if showCoveredMode(sessionID: id, projectID: projectID) { return }
         var updated = layout(projectID: projectID)
         updated.toggleMode(sessionID: id)
-        if showCoveredMode(sessionID: id, projectID: projectID) { return }
         setLayout(updated, projectID: projectID)
     }
 
-    /// The session's Changes pane model, made once per session; nil without
-    /// the watchtower CLI (the review runs through `workbench review …`).
     /// The terminal or Workchat of session `id` under a split's drawer.
     private func coveredMode(sessionID id: Int64, projectID: Int64) -> WorkspacePane? {
         coveredPane(projectID: projectID).flatMap { WorkspaceLayout.sessionID(of: $0) == id ? $0 : nil }
@@ -559,6 +559,8 @@ extension WorkbenchesViewModel {
         return true
     }
 
+    /// The session's Changes pane model, made once per session; nil without
+    /// the watchtower CLI (the review runs through `workbench review …`).
     func reviewModel(sessionID: Int64, projectID: Int64) -> ReviewChangesModel? {
         if let model = reviewModels[sessionID] { return model }
         guard let cli else { return nil }
@@ -677,6 +679,7 @@ extension WorkbenchesViewModel {
     func openFile(_ relPath: String, root: CodeRoot, preview: Bool) async {
         // An edit still unsent in the preview tab keeps it before a preview
         // open could replace it.
+        let closing = DrawerClosing(opened: openDrawers(projectID: root.workbenchID))
         await codeFiles.pullPending(root)
         codeFiles.open(relPath, root: root, preview: preview)
         showFilesPane(projectID: root.workbenchID, closing: closing)
@@ -699,10 +702,10 @@ extension WorkbenchesViewModel {
         pane: WorkspacePane,
         stillValid: @MainActor () async -> Bool = { true },
         stillCurrent: @MainActor () -> Bool = { true }
-        let closing = DrawerClosing(opened: openDrawers(projectID: root.workbenchID))
     ) async -> Bool {
         let projectID = root.workbenchID
         guard layout(projectID: projectID).visiblePanes.contains(pane) else { return false }
+        let closing = DrawerClosing(opened: openDrawers(projectID: projectID))
         guard await stillValid(), !Task.isCancelled else { return false }
         await codeFiles.pullPending(root)
         // The click's chat left, its pane is off screen or its lookup went stale during the pull: nothing opens,
@@ -725,7 +728,6 @@ extension WorkbenchesViewModel {
 
     /// Open Quickly's ↩ and ⌥↩ (spec §8.1): the file in a preview tab, the
     /// cursor on the target's line (if any) and the keyboard in the editor
-        let closing = DrawerClosing(opened: openDrawers(projectID: projectID))
     /// once it shows. ↩ puts the Files pane on
     /// screen like a FILES click; ⌥↩ (`beside`) puts it beside the pane on
     /// screen, splitting a single pane (`WorkspaceLayout.openBeside`) — the
@@ -734,6 +736,7 @@ extension WorkbenchesViewModel {
     func openFile(at target: OpenQuicklyTarget, root: CodeRoot, beside: Bool, marksAsksSeen: Bool = true) async {
         let location = CodeNavLocation(path: target.path, line: target.line ?? 0, col: target.col ?? 1)
         if let destination = keyDestination(for: root), destination.show(location, root: root) { return }
+        let closing = DrawerClosing(opened: openDrawers(projectID: root.workbenchID), marksSeen: marksAsksSeen)
         await codeFiles.pullPending(root)
         codeFiles.open(target.path, root: root, preview: true)
         codeFiles.requestReveal(target.path, line: target.line, col: target.col, root: root)
@@ -756,7 +759,6 @@ extension WorkbenchesViewModel {
     /// that session is on screen.
     func openTerminalLink(_ location: TerminalPathLinks.Location, workbenchID: Int64, sessionID: Int64) async {
         guard let project = summaries.first(where: { $0.id == workbenchID })?.project else { return }
-        let closing = DrawerClosing(opened: openDrawers(projectID: root.workbenchID), marksSeen: marksAsksSeen)
         let target = OpenQuicklyTarget(path: location.path, line: location.line, col: location.col)
         await openFile(at: target, root: codeRoot(sessionID: sessionID, project: project), beside: true)
     }

@@ -307,6 +307,20 @@ final class SplitDrawerTests: XCTestCase {
         XCTAssertEqual(vm.asks.dismissedAskIDs[project], [askA])
     }
 
+    /// What the page takes its session from is what the owner sees.
+    func testThePagesSessionIsNeverTheCoveredOne() async throws {
+        let vm = try await page((terminalA, terminalB))
+        appState.terminalCenter.focus(b.id)
+        XCTAssertEqual(vm.contextSession(projectID: project)?.id, b.id)
+        XCTAssertEqual(vm.panelSelection, terminalB)
+        XCTAssertEqual(vm.headerSession?.id, b.id)
+        await vm.showAsk(askA, projectID: project)
+        appState.terminalCenter.focus(b.id)
+        XCTAssertEqual(vm.contextSession(projectID: project)?.id, a.id)
+        XCTAssertEqual(vm.panelSelection, terminalA)
+        XCTAssertEqual(vm.headerSession?.id, a.id)
+    }
+
     /// A file link in an ask (ask #1510's default): the file shows, the ask waits on its banner.
     func testAFileLinkShowsTheFileAndLeavesTheAskWaiting() async throws {
         try "package a\n".write(to: folder.appendingPathComponent("a.go"), atomically: true, encoding: .utf8)
@@ -513,6 +527,21 @@ final class SplitDrawerTests: XCTestCase {
         appState.terminalCenter.requestKeyboardFocus(a.id)
         await settleKeyboard()
         XCTAssertFalse(hosted.window.firstResponder === view)
+    }
+
+    /// The panel's kept section is that of the session the owner sees.
+    func testTheKeptPanelSectionFollowsTheDrawer() async throws {
+        let vm = try await page((terminalA, terminalB))
+        vm.asks.closeDrawer(projectID: project)
+        let hosted = try host(vm, width: 1207)
+        defer { hosted.window.close() }
+        XCTAssertEqual(vm.stickySection?.sessionID, b.id)
+        await vm.showAsk(askA, projectID: project)
+        settle()
+        XCTAssertEqual(vm.stickySection?.sessionID, a.id)
+        vm.asks.closeDrawer(projectID: project)
+        settle()
+        XCTAssertEqual(vm.stickySection?.sessionID, b.id)
     }
 
     /// The keyboard in a pane, told from the real first responder.

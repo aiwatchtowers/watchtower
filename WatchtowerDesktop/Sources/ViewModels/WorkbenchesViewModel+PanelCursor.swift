@@ -88,7 +88,7 @@ extension WorkbenchesViewModel {
     /// no terminal to take it: the panel then just lets the keyboard go.
     func returnKeyboardToTerminal(projectID: Int64) -> Bool {
         // A Workchat on screen is no terminal to take it (#711).
-        guard case let .session(id)? = uncoveredSessionPane(projectID: projectID),
+        guard case let .session(id)? = visibleSessionPane(projectID: projectID),
               terminalCenter?.liveIDs.contains(id) == true,
               !isObscured(sessionID: id, projectID: projectID) else { return false }
         terminalCenter?.requestKeyboardFocus(id)
