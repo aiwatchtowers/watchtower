@@ -773,9 +773,9 @@ func runAutomationsDelete(cmd *cobra.Command, args []string) error {
 }
 
 // refuseUnindexedEdit refuses deleting the workbench recipe a while its file
-// holds a text the index has not read: the deletion queues the indexed text, so Restore could not give
-// the newer one back. A file that is gone has nothing to lose. An edit made
-// between this read and the file's removal is still lost.
+// holds a text the index has not read: the deletion queues the indexed text,
+// so Restore could not give the newer one back. A file that is gone has nothing
+// to lose. An edit made between this read and the file's removal is still lost.
 func refuseUnindexedEdit(a *db.Automation) error {
 	_, hash, err := automations.ReadRecipeFile(a.Path)
 	if errors.Is(err, fs.ErrNotExist) {

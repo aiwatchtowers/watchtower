@@ -24,7 +24,7 @@ func (db *DB) DeleteIdleAutomation(id int64, now time.Time) error {
 		if _, err := tx.Exec(deleteRunAsksSQL+` AND `+idle, id, id); err != nil {
 			return fmt.Errorf("deleting the asks of automation %d: %w", id, err)
 		}
-		if err := enqueueAutomationPush(tx, id, PushOpDelete, true, now, idle, id); err != nil {
+		if _, err := enqueueAutomationPush(tx, id, PushOpDelete, true, now, idle, id); err != nil {
 			return err
 		}
 		res, err := tx.Exec(`DELETE FROM automations WHERE id = ? AND `+idle, id, id)

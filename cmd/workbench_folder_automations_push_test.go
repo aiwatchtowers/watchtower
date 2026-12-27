@@ -11,6 +11,7 @@ import (
 
 	"watchtower/internal/automations"
 	"watchtower/internal/db"
+	"watchtower/internal/gitbin"
 	"watchtower/internal/workbenchgit"
 )
 
@@ -160,6 +161,106 @@ func TestFolderAutomations_ReadWithoutGitListsNoCandidates(t *testing.T) {
 	assert.Equal(t, folderCodeGitMissing, res.ErrorCode)
 	assert.True(t, ourAutomationsLine(t, repo))
 	assert.Empty(t, f.pushRows(t))
+}
+
+// confirmInApp confirms the text the index holds, as the recipe's card does.
+func (f folderFixture) confirmInApp(t *testing.T, id int64) *db.Automation {
+	t.Helper()
+	a, err := f.database.GetAutomation(id)
+	require.NoError(t, err)
+	out, err := runAutomations(t, "confirm", idArg(id), "--hash", a.ApprovalHash, "--content-hash", a.ContentHash)
+	require.NoError(t, err, out)
+	return a
+}
+
+// The description is not part of the approval hash: an edit of it outside the
+// app leaves the recipe confirmed, but its text was never approved.
+func TestSetGit_EditedSinceTheAppApprovedIsNoCandidate(t *testing.T) {
+	f := newFolderFixture(t)
+	repo, id := f.gitRepoOnBench(t)
+	f.readAutomations(t, id, "--set", "local")
+	daily := f.inGitRecipe(t, repo, "daily", true)
+	f.confirmInApp(t, daily.ID)
+	edited := strings.Replace(daily.RecipeText, "A CLI test recipe.", "Another description.", 1)
+	require.NoError(t, os.WriteFile(daily.Path, []byte(edited), 0o644))
+	out, err := runAutomations(t, "rescan", "--workbench", f.id())
+	require.NoError(t, err, out)
+	a, err := f.database.GetAutomation(daily.ID)
+	require.NoError(t, err)
+	require.True(t, a.Confirmed())
+	before := f.pushRows(t)
+
+	assert.Empty(t, f.readAutomations(t, id).PushCandidates)
+	res := f.refusedAutomations(t, id, "--set", "git", "--push", daily.Path)
+	assert.Equal(t, folderCodeBadArgs, res.ErrorCode)
+	assert.True(t, ourAutomationsLine(t, repo))
+	assert.Equal(t, before, f.pushRows(t))
+
+	f.confirmInApp(t, daily.ID)
+	assert.Equal(t, candidatesOf(daily), f.readAutomations(t, id).PushCandidates)
+}
+
+func TestSetGit_IgnoredElsewhereQueuesNothing(t *testing.T) {
+	f := newFolderFixture(t)
+	repo, id := f.gitRepoOnBench(t)
+	f.readAutomations(t, id, "--set", "local")
+	daily := f.inGitRecipe(t, repo, "daily", true)
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte(".watchtower/\n"), 0o644))
+
+	res := f.readAutomations(t, id, "--set", "git", "--push", daily.Path)
+	assert.Equal(t, string(workbenchgit.AutomationsIgnoredElsewhere), res.State)
+	assert.Equal(t, []string{}, res.Queued)
+	assert.Empty(t, f.pushRows(t))
+}
+
+// onSecondGitRead runs then when git is located for the second time: in a
+// --set run, after the exclude change and before the queue. then's result is
+// whether git is found.
+func onSecondGitRead(t *testing.T, then func() bool) {
+	t.Helper()
+	prev := folderAutomationsOptions
+	t.Cleanup(func() { folderAutomationsOptions = prev })
+	reads := 0
+	folderAutomationsOptions = func(folder string) workbenchgit.Options {
+		return workbenchgit.Options{Folder: folder, Locate: func() (string, bool) {
+			reads++
+			if reads == 2 && !then() {
+				return "", false
+			}
+			return gitbin.Locate()
+		}}
+	}
+}
+
+func TestSetGit_UnverifiedAfterTheChangeQueuesNothing(t *testing.T) {
+	f := newFolderFixture(t)
+	repo, id := f.gitRepoOnBench(t)
+	f.readAutomations(t, id, "--set", "local")
+	daily := f.inGitRecipe(t, repo, "daily", true)
+	onSecondGitRead(t, func() bool { return false })
+
+	_, err := f.automations(t, id, "--set", "git", "--push", daily.Path)
+	require.ErrorContains(t, err, "run the command again")
+	assert.False(t, ourAutomationsLine(t, repo))
+	assert.Empty(t, f.pushRows(t))
+}
+
+func TestSetGit_QueuedNamesOnlyWhatWasWritten(t *testing.T) {
+	f := newFolderFixture(t)
+	repo, id := f.gitRepoOnBench(t)
+	f.readAutomations(t, id, "--set", "local")
+	daily := f.inGitRecipe(t, repo, "daily", true)
+	weekly := f.inGitRecipe(t, repo, "weekly", true)
+	onSecondGitRead(t, func() bool {
+		// A rescan of another process took daily's confirmation away.
+		_, err := f.database.Exec(`UPDATE automations SET confirmed_hash = '' WHERE id = ?`, daily.ID)
+		assert.NoError(t, err)
+		return true
+	})
+
+	res := f.readAutomations(t, id, "--set", "git", "--push", daily.Path, "--push", weekly.Path)
+	assert.Equal(t, []string{weekly.Path}, res.Queued)
+	require.Len(t, f.pushRows(t), 1)
 }
 
 func TestSetGit_DiesBeforeTheQueue(t *testing.T) {
