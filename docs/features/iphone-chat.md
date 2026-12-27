@@ -101,8 +101,8 @@ difference is a member of `ChatUIStyle` whose default is the Mac's way, and `Pho
   `ChatTitleMenu`). In a saved chat the project is a line of text. The Watchman chat has the model only, the Tune
   sheet has no menu; with nothing to choose the title is plain.
 - **Lines over the field.** Only what is off (`ChatRoutingModel.phoneLines`); with none they take no height. The routing
-  status is still refreshed on a chat change, at a turn's end and on app activation: the hooks sit in the composer's
-  background, not on a line.
+  status comes with the `chat_list` record: the composer's refresh hooks (chat change, turn's end, app activation) do
+  nothing on the phone, whose model has no `onRefresh`.
 - **Limits.** A steps list that folds at the end of a turn while it is partly on screen still moves the text up. The menu
   has no opening animation.
 
@@ -121,7 +121,7 @@ run one after another. The hub's state is in memory and restarts from the seed; 
 the last launch's feeds and searches until a chat opens or the query is asked again (a repeated query is served from that record, as on a linked phone); new chat ids start from the
 launch time. Tests: `DemoChatHubTests`.
 A version switch and a routing pick work in the demo too, and a row's `last_line` is the first text line of the newest
-answer, as the tower writes it. The "Release notes" chat (`DemoSeed+Chat.swift`) holds one of each piece the messenger
+complete answer, as the tower writes it. The "Release notes" chat (`DemoSeed+Chat.swift`) holds one of each piece the messenger
 look draws: versions, an edited artifact with a link, a wide table with code, an answer taller than the screen, a
 failed answer, a failed post folded in "Worked" and a question. It is the chat to open when you check the look or the
 gestures by hand.

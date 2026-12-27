@@ -1,6 +1,6 @@
 # iPhone: AI chat
 
-The Watchtower iPhone app has a **Chats** tab: the same conversations as AI Chat on your Mac, with the same answers, steps, approvals and artifacts. You can ask from the phone, and a question you started on the phone is answered by your tower. It is for anyone who already linked a phone (see [iPhone](iphone.md)).
+The Watchtower iPhone app has a **Chats** tab: the same conversations as AI Chat on your Mac, with the same answers, steps, approvals and artifacts. You can ask from the phone, and a question from the phone is answered by your tower. It is for anyone who already linked a phone (see [iPhone](iphone.md)).
 
 ## Why use it
 <!-- learn: none -->
@@ -12,7 +12,7 @@ A question comes up away from your desk: "what did the vendor say about renewal?
 
 Chat on the phone needs [Relay](iphone-relay.md).
 
-Without it the **Chats** tab says **Chat works over Relay**, with **Switch to Relay…**. With iCloud as the transport, chat stays on the Mac. Chat also needs the Mac's chat permission for this phone, which is on by default, and an up-to-date Watchtower on the Mac (**Update Watchtower on your Mac** otherwise). If your organization limits what phones may read, the tab says **Chat is turned off by your organization**.
+Without it the **Chats** tab says what is missing, for example **Chat works over Relay** with **Switch to Relay…**. With iCloud as the transport, chat stays on the Mac. Chat also needs the Mac's chat permission for this phone, which is on by default, and an up-to-date Watchtower on the Mac (**Update Watchtower on your Mac** otherwise). If your organization limits what phones may read, the tab says **Chat is turned off by your organization**.
 
 ## How it works
 <!-- learn: none -->
@@ -35,18 +35,18 @@ Opening a chat loads its newest 60 messages; **Load earlier messages** brings ol
 ### Ask something
 <!-- learn: none -->
 
-**✎** starts a chat. **@** mentions a person, channel or issue and **/** picks a skill; both show as chips above the field. **+** attaches a photo, a picture from your library or a file (images to 5 MB, PDF to 32 MB, text to 256 KB, 30 MB per message; a large photo is made smaller first). To paste an image, hold the field, tap **Paste**. A message takes 4 images, 32 files; files saved with a draft outlive a restart. Return continues a list, and a long paste becomes a chip you tap to read ([details](ai-chat-composer.md)). While an answer runs, whoever runs it, the round button is a square (**Stop**) while the field is empty and an arrow (**Send**) otherwise: the message waits above the field (**Queued · sends when the answer ends**) with **Edit** and **✕**, and takes the files attached to it. Stopping the answer, a failed answer or leaving the chat puts queued messages back in the field; while the Mac can't be reached they wait (**Queued · sends when Watchtower is back**).
+**✎** starts a chat. **@** mentions a person, channel or issue and **/** picks a skill; both show as chips above the field. **+** attaches a photo, a picture from your library or a file (images to 5 MB, PDF to 32 MB, text to 256 KB, 30 MB per message; a large photo is made smaller first). To paste an image, hold the field, tap **Paste**. A message takes 4 images, 32 files; files saved with a draft outlive a restart. Return continues a list, and a long paste becomes a chip you tap to read ([details](ai-chat-composer.md)). While an answer runs, whoever runs it, the round button is a square (**Stop**) while there is no text, file or quote to send, else an arrow (**Send**): the message waits above the field (**Queued · sends when the answer ends**) with **Edit** and **✕**, and takes the files attached to it. Stopping the answer, a failed answer or leaving the chat puts queued messages back in the field; while the Mac can't be reached they wait (**Queued · sends when Watchtower is back**).
 
 Press and hold a message for its menu:
 
-- **Copy** takes the whole message.
+- **Copy** takes the text.
 - **Ask about this**, on an answer: choose a passage; it waits above the field with a **Comment (optional)** line and goes with your next message.
 - **Edit** (yours) and **Regenerate** (an answer), while no answer runs. Regenerate fails on quota-stopped replies.
-- **Previous version**, **Next version**: when "Version 2 of 2" stands under the message.
+- **Previous version** or **Next version**, while no answer runs: if there is one.
 
-On a question, an approval card or **Worked**, press and hold the title. Tap outside to close it. While the Mac is offline the field and buttons turn off and your text stays.
+On a question, an approval card or **Worked**, press and hold the title. Tap outside the menu to close it. While the Mac is offline the field and buttons turn off and your text stays.
 
-### Choose the model and the project
+### Choose the model
 <!-- learn: none -->
 
 Tap the chat's title. It lists your Mac's models and the **Project**. The model can change between answers, the project only before the first message. **Preferred + reserve · Auto model** lets your tower move to the reserve provider when the preferred one reaches its limit; **Only Claude** keeps the chat on one provider.
