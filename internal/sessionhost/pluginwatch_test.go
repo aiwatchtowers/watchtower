@@ -1022,6 +1022,10 @@ func TestPluginWatch_LostEvents(t *testing.T) {
 		dialog(p)
 		require.False(t, p.tick(2*time.Second))
 		wantBytes(t, p.written(), nil, "into a dialog")
+		_, err := p.db.Exec(`UPDATE terminal_sessions SET agent_state = 'working' WHERE id = 1`)
+		require.NoError(t, err)
+		p.tick(4 * time.Second)
+		wantBytes(t, p.written(), []byte(string(firstPromptPaste)+"\r"), "after the dialog")
 	})
 	t.Run("a permission dialog in the pause", func(t *testing.T) { leftInThePause(t, dialog) })
 	t.Run("in the pause, the read fails", func(t *testing.T) {

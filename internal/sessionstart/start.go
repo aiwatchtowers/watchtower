@@ -1097,16 +1097,15 @@ func (s *newStart) finish(ctx context.Context) error {
 	m := Mode{Agent: string(s.agent), SessionID: s.claudeID, AutomationRunID: s.automationRun,
 		OriginEnv: originEnv(ctx, s.d.DB, s.automationRun)}
 	lines, giveBack := s.takeOwnerLines(ctx, list)
-	started, held := false, false
+	started, held, running := false, false, false
 	defer func() {
 		switch {
 		case started:
-		case held && s.rowKept(ctx): // the row's next run sends them
+		case held && running && s.rowKept(ctx): // the live run has them
 			s.endOwnerLines(lines)
-			// Asked after they ended: a launch that stores its own prompt from
-			// here on gives them back itself (db.HoldPrompt).
-			if s.otherPromptHeld(m.Prompt) {
-				giveBack()
+		case held && s.rowKept(ctx): // the row's next run sends them
+			if err := s.d.DB.EndHeldWatchmanLines(s.id, *m.Prompt, s.d.now(), lines...); err != nil {
+				log.Printf("sessionstart: session %d: %v", s.id, err)
 			}
 		default:
 			giveBack()
@@ -1123,6 +1122,7 @@ func (s *newStart) finish(ctx context.Context) error {
 	held = run.held
 	release()
 	if errors.Is(err, sessionhost.ErrRowRunning) {
+		running = true
 		// Another client (the Desktop) launched the row between the list
 		// above and this launch: the same outcome as the listed collision,
 		// but this start was placed (a worktree start used a spare up), so
@@ -1162,17 +1162,6 @@ func (s *newStart) rowKept(ctx context.Context) bool {
 	var one int
 	return s.d.DB.QueryRowContext(context.WithoutCancel(ctx), `SELECT 1 FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL,
 		s.id).Scan(&one) == nil
-}
-
-// otherPromptHeld reports whether another launch replaced this one's first
-// prompt on the row before it was sent.
-func (s *newStart) otherPromptHeld(ours *string) bool {
-	r, err := s.d.DB.PluginRunOf(s.id)
-	if err != nil {
-		log.Printf("sessionstart: session %d: %v", s.id, err)
-		return false
-	}
-	return ours != nil && r.HeldPrompt != "" && r.HeldPrompt != *ours
 }
 
 // prepareSpare asks for the workbench's next spare once a start's launch

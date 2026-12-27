@@ -112,6 +112,44 @@ func TestHeldPrompt_Command(t *testing.T) {
 	}
 }
 
+// A failed launch ends its owner lines only while the row holds its prompt, and
+// only those nobody took or ended since: a wrong end loses the owner's words.
+func TestEndHeldWatchmanLines(t *testing.T) {
+	const prompt = "Work.\n\nThe owner did it: Sign in."
+	now := time.Now()
+	for _, c := range []struct {
+		name, since, want string // since: what happened after the lines were taken
+	}{
+		{"the row holds it", "", WatchmanLineOpened},
+		{"another prompt", `UPDATE terminal_sessions SET held_prompt = 'other'`, ""},
+		{"no prompt", `UPDATE terminal_sessions SET held_prompt = NULL`, ""},
+		{"its delete was asked for", `UPDATE terminal_sessions SET delete_requested_at = '2026-01-01T00:00:00Z'`, ""},
+		{"the row is gone", `DELETE FROM terminal_sessions`, ""},
+		{"typed elsewhere, another prompt", `UPDATE terminal_sessions SET held_prompt = 'other'; UPDATE watchman_lines SET delivery = 'typed'`, "typed"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			db, wb, id := heldPromptRow(t, prompt, now)
+			res, err := db.Exec(`INSERT INTO targets (text, period_start, period_end, project_id) VALUES ('Ship it', '2026-01-01', '2026-12-31', ?)`, wb)
+			require.NoError(t, err)
+			target, err := res.LastInsertId()
+			require.NoError(t, err)
+			_, err = db.Exec(`INSERT INTO watchman_lines (target_id, line, created_at) VALUES (?, 'The owner did it: Sign in.', ?)`, target, wmTime(now))
+			require.NoError(t, err)
+			lines, err := db.TakeTargetLines(context.Background(), target, func(int64) bool { return false }, now)
+			require.NoError(t, err)
+			require.Len(t, lines, 1)
+			_, err = db.Exec(c.since)
+			require.NoError(t, err)
+			require.NoError(t, db.EndHeldWatchmanLines(id, prompt, now, lines...))
+			var delivery string
+			var waits bool
+			require.NoError(t, db.QueryRow(`SELECT delivery, delivered_at IS NULL FROM watchman_lines`).Scan(&delivery, &waits))
+			assert.Equal(t, c.want, delivery)
+			assert.Equal(t, c.want == "", waits)
+		})
+	}
+}
+
 // The owner's lines in a first prompt never sent wait again when its row goes
 // or another prompt takes its place, and are ended again when it comes back.
 func TestHeldPrompt_GivesBackOwnerLines(t *testing.T) {

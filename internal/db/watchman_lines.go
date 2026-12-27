@@ -427,6 +427,39 @@ func (db *DB) EndWatchmanLine(id, session int64, delivery string, now time.Time)
 	return nil
 }
 
+// EndHeldWatchmanLines ends the lines a launch took for prompt and then failed,
+// the row of session holding it: its next run sends them. When the row holds
+// anything else by now (another launch's prompt, or none: sent, dropped or
+// deleted) nothing says who has them, so they wait again: said twice, never
+// lost. A line no longer marked for a start is left alone, and one whose mark
+// stays on an error is offered again (WatchmanOpeningLostAfter).
+func (db *DB) EndHeldWatchmanLines(session int64, prompt string, now time.Time, lines ...WatchmanLine) error {
+	err := db.WithTx(func(tx *sql.Tx) error {
+		var holds bool
+		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM terminal_sessions WHERE id = ? AND held_prompt = ? AND `+NotDeletingSQL+`)`,
+			session, prompt).Scan(&holds); err != nil {
+			return err
+		}
+		for _, l := range lines {
+			at, delivery, by := any(nil), l.mark, int64(0)
+			if holds {
+				at, delivery, by = wmTime(now), WatchmanLineOpened, session
+			} else if l.MarkedAt != nil {
+				at = wmTime(*l.MarkedAt)
+			}
+			if _, err := tx.Exec(`UPDATE watchman_lines SET delivered_at = ?, delivery = ?, session_id = COALESCE(NULLIF(?, 0), session_id)
+				WHERE id = ? AND delivery = '`+WatchmanLineOpening+`'`, at, delivery, by, l.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("ending the owner's lines of terminal session %d: %w", session, err)
+	}
+	return nil
+}
+
 // GiveBackWatchmanLines puts marked lines back as they were read: they reached
 // nobody.
 func (db *DB) GiveBackWatchmanLines(lines ...WatchmanLine) error {

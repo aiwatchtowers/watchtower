@@ -201,6 +201,12 @@ func TestLaunch_HeldPromptAndOwnerLines(t *testing.T) {
 				assert.NoError(t, os.RemoveAll(s.w.folder))
 			}
 		}, contains: "did not launch", held: earlier, waits: true},
+		{name: "the host refuses it, the prompt is off the row", setup: func(s *start) {
+			s.d.beforeHost = func(row int64) {
+				exec(s.w, `UPDATE terminal_sessions SET held_prompt = NULL WHERE id = ?`, row)
+				assert.NoError(t, os.RemoveAll(s.w.folder))
+			}
+		}, contains: "did not launch", waits: true},
 		{name: "the run did not record itself", setup: func(s *start) {
 			s.d.LaunchWatch = time.Hour // ends with the run
 			s.w.setRefuseMark(true)
