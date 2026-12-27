@@ -26,7 +26,6 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/harness/codex"
-	"watchtower/internal/harness/copilot"
 	"watchtower/internal/harness/ollama"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/providers"
@@ -399,11 +398,7 @@ func readFolderRefusal(r *run, q chat.Querier) chat.Querier {
 	if _, ok := q.(interface{ SetReadFolder(string) }); ok || r.readFolder == "" {
 		return q
 	}
-	name := "ollama"
-	switch q.(type) {
-	case *copilot.Client:
-		name = "copilot"
-	}
+	const name = "ollama"
 	return refusingQuerier{providers.CapabilityError(name, providers.ReviewReadonly,
 		fmt.Errorf("--read-folder: the %s provider has no file tools, so it cannot read the folder", name))}
 }

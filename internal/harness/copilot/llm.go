@@ -86,6 +86,7 @@ type turnRequest struct {
 	user    string
 	images  []string
 	server  *acpkit.MCPServer // ours, still without its name; nil = no tools
+	folder  bool              // server reads a folder: it must live to the end of the answer
 	workDir string            // where the call's folder goes; "" = the temp folder
 	probe   bool              // a connection test: a home in the call's folder, no workspace needed
 
@@ -102,6 +103,21 @@ func turnMarker(json.RawMessage) bool { return true }
 type turnResult struct {
 	prompted bool // Copilot may have seen the prompt (acpkit.Result.Sent)
 	tokens   *llmusage.Tokens
+	// noTools fails a folder turn that nothing else failed, an empty answer
+	// included (toolsFailure): its tools were not there to the end.
+	noTools error
+}
+
+// failed is the failure of a turn that returned res and err; empty = it has no
+// answer.
+func (res turnResult) failed(err error, empty bool) error {
+	switch {
+	case err != nil:
+		return err
+	case empty:
+		return errEmpty()
+	}
+	return res.noTools
 }
 
 // turn runs r and sends its answer to out, which stays open. The error is
@@ -239,7 +255,10 @@ func turn(ctx context.Context, r turnRequest, out chan<- ai.StreamChunk) (turnRe
 	if err := stopError(answer.StopReason); err != nil {
 		return res, err
 	}
-	if watch.mounted {
+	switch {
+	case r.folder: // while Copilot, and so its server, still runs
+		res.noTools = toolsFailure(acpkit.ToolServerAlive(ready))
+	case watch.mounted:
 		if _, err := os.Stat(ready); err != nil {
 			watch.toolsNotStarted()
 		}
@@ -334,9 +353,7 @@ func ask(ctx context.Context, r turnRequest) (string, llmusage.Tokens, error) {
 	start := time.Now()
 	res, err := stream(ctx, r, func(c ai.StreamChunk) { got.add(c) })
 	text := strings.TrimSpace(got.last.String())
-	if err == nil && text == "" {
-		err = errEmpty()
-	}
+	err = res.failed(err, text == "")
 	tokens := finish(ctx, r, start, res, got.all.String(), err)
 	if err != nil {
 		return "", llmusage.Tokens{}, providers.ContextFailure(string(ID), ctx, err)
@@ -437,6 +454,7 @@ type Client struct {
 	mcpEnvVars []string
 	childEnv   []string
 	noServers  bool
+	readFolder string // set: the watchtower MCP server reads this folder
 	toolEvents bool
 	maxTurns   int
 
@@ -458,8 +476,17 @@ func (c *Client) SetMCPArgs(args []string) { c.mcpArgs = args }
 // SetMCPEnvVars names the variables of the child's environment handed to the watchtower MCP server.
 func (c *Client) SetMCPEnvVars(names []string) { c.mcpEnvVars = names }
 
-// SetNoMCPServers runs with no MCP server at all.
+// SetNoMCPServers runs with no MCP server at all; with a folder to read, with
+// the tools of the folder alone.
 func (c *Client) SetNoMCPServers() { c.noServers = true }
+
+// SetReadFolder has Copilot read folder ("" = none) through Watchtower's own
+// tools, its only ones. The call fails when their server did not live to the
+// end of the answer (toolsFailure).
+func (c *Client) SetReadFolder(folder string) { c.readFolder = folder }
+
+// noDatabase tells whether the call has none of Watchtower's data.
+func (c *Client) noDatabase() bool { return c.noServers || c.dbPath == "" }
 
 // SetChildEnv sets the environment Copilot starts from.
 func (c *Client) SetChildEnv(env []string) { c.childEnv = slices.Clone(env) }
@@ -488,18 +515,33 @@ func (c *Client) takeImages() []string {
 
 func (c *Client) request(system, user string) turnRequest {
 	r := turnRequest{env: c.env, base: c.childEnv, model: c.model, system: system, user: user, images: c.takeImages(), maxTurns: c.maxTurns}
-	if c.dbPath != "" && !c.noServers {
-		r.server = c.watchtowerServer()
+	if args := c.serverArgs(); args != nil {
+		r.server, r.folder = c.watchtowerServer(args), c.readFolder != ""
 	}
 	return r
 }
 
-// watchtowerServer is `watchtower mcp` on the client's database. It gets two of
+// serverArgs is the command line of the watchtower MCP server, nil for none.
+// With a folder it takes no other flag of the caller, and the database only
+// when the call may have it.
+func (c *Client) serverArgs() []string {
+	switch {
+	case c.readFolder == "" && c.noDatabase():
+		return nil
+	case c.readFolder == "":
+		return append([]string{"mcp", "--db-path", c.dbPath}, c.mcpArgs...)
+	case c.noDatabase():
+		return []string{"mcp", "--read-folder", c.readFolder, "--folder-only"}
+	}
+	return []string{"mcp", "--read-folder", c.readFolder, "--db-path", c.dbPath}
+}
+
+// watchtowerServer is `watchtower mcp` with args. It gets two of
 // the owner's variables back ("" = none), since Copilot hands down its own
 // environment: COPILOT_HOME, as a Watchtower would take the call's for the
 // owner's, and TMPDIR, as what our server puts there (a held folder that
 // another process reads or sweeps) is not the call's and must not go with it.
-func (c *Client) watchtowerServer() *acpkit.MCPServer {
+func (c *Client) watchtowerServer(args []string) *acpkit.MCPServer {
 	bin, err := os.Executable()
 	if err != nil {
 		bin = "watchtower"
@@ -514,7 +556,7 @@ func (c *Client) watchtowerServer() *acpkit.MCPServer {
 			env[name] = v
 		}
 	}
-	return &acpkit.MCPServer{Command: bin, Env: env, Args: append([]string{"mcp", "--db-path", c.dbPath}, c.mcpArgs...)}
+	return &acpkit.MCPServer{Command: bin, Env: env, Args: args}
 }
 
 // Query implements ai.Provider. Without EmitToolEvents a tool step is only
@@ -549,9 +591,7 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 			}
 		})
 		// In the chat the tool steps can be the whole visible reply.
-		if err == nil && strings.TrimSpace(got.last.String()) == "" && (!c.toolEvents || !got.tools) {
-			err = errEmpty()
-		}
+		err = res.failed(err, strings.TrimSpace(got.last.String()) == "" && (!c.toolEvents || !got.tools))
 		tokens := finish(ctx, r, start, res, got.all.String(), err)
 		if c.toolEvents && res.tokens != nil {
 			send(ai.StreamChunk{Usage: &ai.TurnUsage{Model: r.model, Tokens: tokens}})
@@ -577,10 +617,11 @@ func (c *Client) QuerySync(ctx context.Context, systemPrompt, userMessage, _ str
 	return text, &ai.Usage{Tokens: tokens}, nil
 }
 
-// InvocationProfile marks a run without tools as the reviewers' readonly one;
-// any other keeps its tools and is routed only before it starts.
+// InvocationProfile marks a run without tools, or with a folder's alone, as
+// the reviewers' readonly one; any other keeps its tools and is routed only
+// before it starts.
 func (c *Client) InvocationProfile() providers.InvocationProfile {
-	if c.noServers {
+	if c.noServers || c.readFolder != "" && c.noDatabase() {
 		return providers.ReviewReadonly
 	}
 	return providers.ToolPreflight

@@ -123,6 +123,13 @@ func rpcError(text string) string {
 // "session/cancel", which has none.
 func scripted(t *testing.T, answers map[string]string) (f *fakeCopilot, got string) {
 	t.Helper()
+	return scriptedWith(t, answers, "")
+}
+
+// scriptedWith is scripted with a shell script to run on each $line before its
+// answer. $ready is the ready file our MCP server was given.
+func scriptedWith(t *testing.T, answers map[string]string, first string) (f *fakeCopilot, got string) {
+	t.Helper()
 	all := map[string]string{"initialize": helloAnswer, "session/new": newAnswer, "session/prompt": turnAnswer}
 	for method, text := range answers {
 		all[method] = text
@@ -139,6 +146,7 @@ server=${name:-$server}
 file=$(printf '%s' "$line" | sed -n 's/.*"--ready-file","\([^"]*\)".*/\1/p')
 ready=${file:-$ready}
 case "` + server + `:$line" in slow:*'"method":"session/prompt"'*|:*) if [ -n "$ready" ]; then : > "$ready"; fi ;; esac
+` + first + `
 case "$line" in
 `
 	n := 0

@@ -47,7 +47,8 @@ final class ProviderCapabilitiesTests: XCTestCase {
         XCTAssertEqual(opencode.connect, "none")
         let copilot = try XCTUnwrap(byID["copilot"])
         XCTAssertTrue(copilot.images && copilot.hasTools)
-        XCTAssertFalse(copilot.pdfs || copilot.webSearch || copilot.readsFolder || copilot.chatGate)
+        XCTAssertFalse(copilot.pdfs || copilot.webSearch || copilot.chatGate)
+        XCTAssertEqual(copilot.readFolder, "folder_tools")
         XCTAssertEqual([copilot.reservePeer, copilot.connect], ["", "none"])
         XCTAssertEqual([claude.connect, codex.connect, ollama.connect], ["browser", "words", "none"])
         XCTAssertEqual([claude.chatGate, codex.chatGate, ollama.chatGate], [true, false, false],
