@@ -120,23 +120,43 @@ final class SessionLineDeliveryReviewTests: XCTestCase {
         center.toolCallOpen = { _ in true }
         let sends = WatchmanCorrectionSends()
         let written = OSAllocatedUnfairLock<[WatchmanFeedbackWrite]>(initialState: [])
+        let bothWrites = expectation(description: "the held Return's write, then its end's")
+        bothWrites.expectedFulfillmentCount = 2
         let write: WatchmanCorrectionSends.Write = { change in
             written.withLock { $0.append(change) }
+            bothWrites.fulfill()
             return true
         }
         let item = WatchmanItem(id: 9, workbenchID: 1, workbenchName: "acme", sessionID: sessionID, targetID: 1,
                                 outcome: "answered", question: "Which?", choice: "A", rationale: "", confidence: "low",
                                 category: "design", createdAt: Date(), decidedAt: Date())
+        sends.states[9] = .sending
         let sent = await delivery.deliverLine("use B", key: .watchmanCorrection(9), sessionID: sessionID) {
             sends.heldLineTried($0, item: item, lookFirst: nil, write: write)
         }
         XCTAssertEqual(sent, .returnHeld)
         await sends.settle(sent, item: item, lookFirst: nil, write: write)
         await center.detachAll()
-        await sends.storeProblem(9, WatchmanItem.unconfirmedCorrection, write: write).value // after the end's own write
+        await fulfillment(of: [bothWrites], timeout: 10)
         XCTAssertEqual(Set(written.withLock { $0 }.map { "\($0)" }).count, 1, "\(written.withLock { $0 })")
         XCTAssertEqual(written.withLock { $0 }.last, .correctionProblem(9, WatchmanItem.unconfirmedCorrection))
         XCTAssertEqual(sends.states[9], .done(WatchmanJournalCopy.mayHaveReached(sessionID)))
+    }
+
+    /// The owner closes the session while its Return is held: the pane follows the run no more, but the host may still
+    /// press the Return before the stop takes it down. Its exit is no proof that the line was not sent.
+    func testAHeldReturnOfASessionBeingClosedIsNeverToldAsNotSent() async {
+        delivery.hasHookState = { _ in true }
+        center.toolCallOpen = { _ in true }
+        sessions[0].hosted = true
+        sessions[0].stopAnswer = true
+        sessions[0].exitsAfterStop = true
+        var round: [SessionLineDelivery.HeldEvent] = []
+        let sent = await delivery.deliverSpecReviewLine("round 1", askID: 7, sessionID: sessionID) { round.append($0) }
+        XCTAssertEqual(sent, .returnHeld)
+        await center.close(sessionID: sessionID)
+        XCTAssertEqual(sessions[0].exitWaits.count, 1, "the run's exit came during the close")
+        XCTAssertEqual(round, [.tried(.unknown)])
     }
 
     /// The same quit for a spec review round and a question to the author.

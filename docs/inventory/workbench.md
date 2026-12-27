@@ -1869,9 +1869,9 @@ The held Return in detail (same day, after the task review):
   session is gone, never "typed, press Return", and the Workchat puts the
   text, its files and its pastes back into the field. When the pane had lost
   the host during the hold, or lets go of a run it did not see end (Keep
-  Sessions and Quit, an update), the host may press the Return unseen: the
-  end is unknown, the surfaces say that the line may have been sent, and it is
-  never offered as unsent nor sent again. A Return of the owner's own that
+  Sessions and Quit, an update, the owner's close), the host may press the
+  Return unseen: the end is unknown, the surfaces say that the line may have
+  been sent, and it is never offered as unsent nor sent again. A Return of the owner's own that
   reached the host during the hold wins over both: the end is `ownerReturned`,
   also when the run ends before the delivery's reply. A pane that only
   loses its connection and adopts the same live run again keeps the hold; text

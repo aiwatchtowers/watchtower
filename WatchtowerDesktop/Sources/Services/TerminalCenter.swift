@@ -1133,7 +1133,8 @@ final class TerminalCenter {
             hostLinks[id] = nil
             rememberHeldReturn(id, run: (process as? HostedTerminalSession)?.key?.run)
             answerHints[id] = nil
-            endHeldReturnWithItsRun(id, seenToEnd: true)
+            // A session being closed is not followed any more (`onDeliveryEvent` below): a Return pressed meanwhile was missed.
+            endHeldReturnWithItsRun(id, seenToEnd: process.map { self.processes[id] === $0 } ?? false)
             onSessionExit?(id, code, closedByApp)
             onRowExit?(id)
         }
