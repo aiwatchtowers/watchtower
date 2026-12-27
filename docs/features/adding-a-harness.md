@@ -263,7 +263,8 @@ change beyond its capability row.
    (`launch-args` answers `hold_prompt: true`). The host types it once this
    run's plugin has marked itself and the screen is ready (alternate screen,
    no dialog), and re-reads the row right before the paste and right before the
-   Return: a plugin that lost its events stops both. For 10 s after any other Return,
+   Return: a plugin that lost its events and a reported permission dialog
+   each stop both. For 10 s after any other Return,
    the owner's or Watchtower's, it pastes nothing, since the report of their words drops the
    prompt. Only the plugin's
    report of a prompt clears it, so a restart in between sends it again. One

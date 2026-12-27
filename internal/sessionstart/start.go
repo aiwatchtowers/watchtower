@@ -1103,6 +1103,11 @@ func (s *newStart) finish(ctx context.Context) error {
 		case started:
 		case held && s.rowKept(ctx): // the row's next run sends them
 			s.endOwnerLines(lines)
+			// Asked after they ended: a launch that stores its own prompt from
+			// here on gives them back itself (db.HoldPrompt).
+			if s.otherPromptHeld(m.Prompt) {
+				giveBack()
+			}
 		default:
 			giveBack()
 		}
@@ -1157,6 +1162,17 @@ func (s *newStart) rowKept(ctx context.Context) bool {
 	var one int
 	return s.d.DB.QueryRowContext(context.WithoutCancel(ctx), `SELECT 1 FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL,
 		s.id).Scan(&one) == nil
+}
+
+// otherPromptHeld reports whether another launch replaced this one's first
+// prompt on the row before it was sent.
+func (s *newStart) otherPromptHeld(ours *string) bool {
+	r, err := s.d.DB.PluginRunOf(s.id)
+	if err != nil {
+		log.Printf("sessionstart: session %d: %v", s.id, err)
+		return false
+	}
+	return ours != nil && r.HeldPrompt != "" && r.HeldPrompt != *ours
 }
 
 // prepareSpare asks for the workbench's next spare once a start's launch

@@ -965,8 +965,8 @@ func TestPluginWatch_SlowSetup(t *testing.T) {
 }
 
 // A plugin that lost its events cannot tell an idle agent from one at a
-// dialog: neither the paste nor the Return goes in, on a read that failed
-// either (PROJ-12). The owner is told as for any prompt not sent.
+// dialog: neither the paste nor the Return goes in, on a read that failed or
+// at a reported dialog either (PROJ-12). The owner is told as for any prompt not sent.
 func TestPluginWatch_LostEvents(t *testing.T) {
 	setup := func(t *testing.T) *pluginStub {
 		p := newPluginStub(t, true, firstPrompt)
@@ -1013,6 +1013,17 @@ func TestPluginWatch_LostEvents(t *testing.T) {
 		wantBytes(t, p.written(), nil, "on a read that failed")
 	})
 	t.Run("in the pause", func(t *testing.T) { leftInThePause(t, lost) })
+	dialog := func(p *pluginStub) {
+		_, err := p.db.Exec(`UPDATE terminal_sessions SET agent_state = 'approval' WHERE id = 1`)
+		require.NoError(p.t, err)
+	}
+	t.Run("a permission dialog before the paste", func(t *testing.T) {
+		p := setup(t)
+		dialog(p)
+		require.False(t, p.tick(2*time.Second))
+		wantBytes(t, p.written(), nil, "into a dialog")
+	})
+	t.Run("a permission dialog in the pause", func(t *testing.T) { leftInThePause(t, dialog) })
 	t.Run("in the pause, the read fails", func(t *testing.T) {
 		leftInThePause(t, func(p *pluginStub) {
 			p.store.before["read"] = func() error { return errors.New("database is locked") }

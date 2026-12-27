@@ -413,10 +413,10 @@ func (w *pluginWatch) linesUnread() {
 }
 
 // mayType: the row is this run's, and the plugin answered, or the session needs
-// none and it stayed silent. Never while its events are lost: an agent at a
-// dialog of its own then reads as any other (PROJ-12).
+// none and it stayed silent. Never into a permission dialog, nor while its
+// events are lost: an agent at a dialog then reads as any other (PROJ-12).
 func (w *pluginWatch) mayType(r db.PluginRun) bool {
-	return w.began && r.Start == w.start && !r.EventsLost && (r.Mark != "" || !r.Covered && w.ran() >= pluginGrace)
+	return w.began && r.Start == w.start && !r.EventsLost && !r.Approval && (r.Mark != "" || !r.Covered && w.ran() >= pluginGrace)
 }
 
 // typePrompt pastes the first prompt into a drawn, empty input box and submits
@@ -472,7 +472,8 @@ func (w *pluginWatch) typePrompt() {
 		w.logOnce("reading the row", err)
 	}
 	out := w.s.afterPause(sess, DeliverReq{Row: sess.key.row, Run: sess.key.run},
-		DeliverCheckReplyMsg{Fresh: err == nil, CanSubmit: now.HeldPrompt == r.HeldPrompt && w.mayType(now)})
+		DeliverCheckReplyMsg{Fresh: err == nil, CanSubmit: now.HeldPrompt == r.HeldPrompt && w.mayType(now),
+			AnswersDialog: now.Approval})
 	w.pastedAt = w.running()
 	w.left = out.Outcome == OutcomeTyped
 	if out.Outcome != OutcomeNoSession && !w.marked(r) {

@@ -455,7 +455,7 @@ func newDriveStop(t *testing.T, why string) *driveStop {
 	})
 	d, wb, root, leaf := driveFixture(t)
 	s := &driveStop{t: t, d: d, wb: wb, root: root, leaf: leaf, at: time.Date(2026, 12, 1, 9, 0, 0, 5e6, time.UTC)}
-	s.armAt(s.at.Add(-time.Hour))
+	s.armAt(s.at.Add(-time.Hour), true)
 	s.session = driveSession(t, d, wb, leaf)
 	s.exec(`UPDATE terminal_sessions SET kind = 'newagent' WHERE id = ?`, s.session)
 	require.NoError(t, d.StartHookPluginRun(s.session, "uuid", s.at.Add(-time.Minute)))
@@ -478,9 +478,16 @@ func (s *driveStop) exec(q string, args ...any) {
 	require.NoError(s.t, err)
 }
 
-func (s *driveStop) armAt(at time.Time) {
+// armAt hands the target over at at; anew: after a Take back.
+func (s *driveStop) armAt(at time.Time, anew bool) {
 	s.t.Helper()
-	require.NoError(s.t, s.d.UpsertWatchmanArming(WatchmanArming{Scope: "target", RefID: s.root, ArmedAt: at, ArmedBy: "cli"}))
+	if anew {
+		_, err := s.d.DeleteWatchmanArming("target", s.root)
+		require.NoError(s.t, err)
+	}
+	inserted, err := s.d.ArmWatchman(WatchmanArming{Scope: "target", RefID: s.root, ArmedAt: at, ArmedBy: "cli"})
+	require.NoError(s.t, err)
+	require.Equal(s.t, anew, inserted)
 }
 
 // A session stopped because nothing checked it holds the drive's next start,
@@ -523,13 +530,15 @@ func TestWatchmanDriveHeld_AnotherAgent(t *testing.T) {
 	assert.True(t, s.held(), "deleted")
 }
 
-// The owner's new arming of the target frees the drive; a stop after it holds
-// it again.
+// A Take back and a new hand-over of the target free the drive; a stop after
+// them holds it again.
 func TestWatchmanDriveHeld_ArmedAnew(t *testing.T) {
 	s := newDriveStop(t, PluginLostStop)
-	s.armAt(s.at)
+	s.armAt(s.at, true)
 	assert.True(t, s.held(), "armed in the second of the stop")
-	s.armAt(s.at.Add(time.Minute))
+	s.armAt(s.at.Add(time.Minute), false)
+	assert.True(t, s.held(), "handed over again without a Take back: the arming stays the old one")
+	s.armAt(s.at.Add(time.Minute), true)
 	assert.False(t, s.held())
 	require.NoError(t, s.d.StartHookPluginRun(s.session, "uuid", s.at.Add(2*time.Minute)))
 	require.NoError(t, s.d.RecordPluginStop(s.session, AgentStateStamp(s.at.Add(2*time.Minute)), PluginLostStop, s.at.Add(3*time.Minute)))

@@ -57,7 +57,8 @@ var sessionOptionKeys = []string{"prompt", "agent", "title", "wait"}
 // otherwise the run resumes when the session finished, failed, was deleted
 // or stopped and returns {session_id, status, summary, error?}, or at once
 // with {session_id, status: "not_watched", summary: "", reason} when the Mac
-// cannot watch it (N6, ask #516: the default, no option; the reason also
+// cannot watch it, or the host stopped it because its hook plugin did not
+// answer (reason silent) (N6, ask #516: the default, no option; the reason also
 // goes to the run log as one log step). A launch the
 // Desktop could not make throws NotAvailable with its reason (R-P5-4). A run
 // starts at most MaxSessionCalls sessions: every session's wait pauses the

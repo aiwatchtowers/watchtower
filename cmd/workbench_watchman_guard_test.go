@@ -868,6 +868,31 @@ func TestWatchmanGuard_OpenCodePatchOneRefused(t *testing.T) {
 	}
 }
 
+// One patch with a file that is the owner's and one that needs a rewrite is a
+// rewrite: the owner's pass would let both through (WATCHMAN-01).
+func TestWatchmanGuard_OpenCodePatchRewriteBeforeOwner(t *testing.T) {
+	gone := fmt.Sprintf("/tmp/wt-guard-test-none-%d", os.Getpid())
+	var alone string
+	for _, headers := range [][]string{
+		{"*** Delete File: " + gone},
+		{"*** Add File: opencode.json", "*** Delete File: " + gone},
+		{"*** Delete File: " + gone, "*** Add File: opencode.json"},
+	} {
+		_, folder := guardSession(t, true)
+		var store *countingGuardStore
+		got := runOpenCodeGuard(t, guardDeps(t, &store), folder, patchOf(headers...))
+		if alone == "" {
+			require.NotEmpty(t, got)
+			require.NotContains(t, got, "Parked for the owner")
+			alone = got
+		}
+		assert.Equal(t, alone, got, "%v", headers)
+		for _, it := range guardItems(t) {
+			assert.NotContains(t, it.Question, "opencode.json", "the owner is not asked")
+		}
+	}
+}
+
 // A pass is for the call as OpenCode got it, and so is the text of its check:
 // an argument the limits do not read makes another call.
 func TestWatchmanGuard_OpenCodePassIsForTheWholeInput(t *testing.T) {

@@ -388,8 +388,9 @@ type guardedCall struct {
 	refused []string // the files that verdict's limit stops, of a call that names several
 }
 
-// guardClasses are the classes a call can get, the strictest last.
-var guardClasses = []watchman.Class{watchman.ClassPass, watchman.ClassReview, watchman.ClassRewrite, watchman.ClassOwner}
+// guardClasses are the classes a call can get, the strictest last: no pass, the
+// owner's either, lets a rewrite run (WATCHMAN-01).
+var guardClasses = []watchman.Class{watchman.ClassPass, watchman.ClassReview, watchman.ClassOwner, watchman.ClassRewrite}
 
 // judgeCall describes and judges the call in of an armed session. A call that
 // changes several files is judged once for each of them, and the strictest

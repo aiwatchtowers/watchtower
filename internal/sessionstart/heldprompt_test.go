@@ -194,6 +194,13 @@ func TestLaunch_HeldPromptAndOwnerLines(t *testing.T) {
 		{name: "the host refuses it", setup: func(s *start) {
 			s.d.beforeHost = func(int64) { assert.NoError(t, os.RemoveAll(s.w.folder)) }
 		}, contains: "did not launch", held: "ours"},
+		{name: "the host refuses it, another launch stored its own", setup: func(s *start) {
+			s.d.beforeHost = func(row int64) {
+				_, err := s.w.db.HoldPrompt(context.Background(), row, "", earlier)
+				assert.NoError(t, err)
+				assert.NoError(t, os.RemoveAll(s.w.folder))
+			}
+		}, contains: "did not launch", held: earlier, waits: true},
 		{name: "the run did not record itself", setup: func(s *start) {
 			s.d.LaunchWatch = time.Hour // ends with the run
 			s.w.setRefuseMark(true)

@@ -47,6 +47,7 @@ type PluginRun struct {
 	HeldPrompt string // "" = none
 	Covered    bool   // by an arming, the session's own or its target's
 	EventsLost bool   // the plugin lost OpenCode's events (EventsLost)
+	Approval   bool   // the agent waits at a permission dialog
 }
 
 // MarkedIn reports whether the plugin reported in the run that wrote start on
@@ -71,9 +72,10 @@ func pluginRunOf(ctx context.Context, q interface {
 	var r PluginRun
 	var kind, issue string
 	err := q.QueryRowContext(ctx, `SELECT COALESCE(`+runStartExpr+`, ''), COALESCE(hook_plugin_at, ''), COALESCE(held_prompt, ''),
-			kind, COALESCE(agent_watch_issue, ''), EXISTS (SELECT 1 FROM (`+armedSessionsFrom()+` AND ts.id = ?1))
+			kind, COALESCE(agent_watch_issue, ''), EXISTS (SELECT 1 FROM (`+armedSessionsFrom()+` AND ts.id = ?1)),
+			agent_state IS 'approval'
 		FROM terminal_sessions WHERE id = ?1 AND `+NotDeletingSQL+` AND kind IN `+agentkind.SQLHookPlugins(), id).
-		Scan(&r.Start, &r.Mark, &r.HeldPrompt, &kind, &issue, &r.Covered)
+		Scan(&r.Start, &r.Mark, &r.HeldPrompt, &kind, &issue, &r.Covered, &r.Approval)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrTerminalSessionNotFound
 	}

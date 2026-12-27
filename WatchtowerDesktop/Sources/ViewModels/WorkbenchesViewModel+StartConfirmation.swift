@@ -10,10 +10,11 @@ extension WorkbenchesViewModel {
     static let startConfirmationPolls = 15
     static let startConfirmationPoll: Duration = .milliseconds(200)
     /// How many more looks a launch that has not gone out gets: a host slow
-    /// to answer has `SessionHostClient.launchAnswerTimeout`, and the pane's
-    /// connection its own second. After them the launch is given up, never
+    /// to answer has `SessionHostClient.launchAnswerTimeout`, a host not running yet
+    /// `spawnWait` and a hello's `replyTimeout` before that, and the pane's
+    /// connection its own second: 16 s, and some room. After them the launch is given up, never
     /// left to go out later.
-    static let startSendPolls = 60
+    static let startSendPolls = 90
 
     /// A launch `TerminalCenter` refused (`.unavailable`: the folder is
     /// gone, no valid Claude session id) or could not make (no center) is
