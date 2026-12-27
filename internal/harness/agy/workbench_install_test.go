@@ -194,7 +194,7 @@ func TestProj04_AgyInstallKeepsOwnerHooks(t *testing.T) {
 	assert.NotContains(t, hooks, "workbench hook --agent agy")
 	assert.Contains(t, hooks, "say done")
 	assert.Contains(t, hooks, "make lint")
-	assert.NoFileExists(t, mcpPath(dir))
+	assert.Equal(t, "{}\n", folderText(t, mcpPath(dir)), "the owner's file stays, emptied of ours")
 }
 
 // An owner's own command that only mentions ours is theirs.
@@ -279,7 +279,7 @@ func TestInstallAgy_Atomic(t *testing.T) {
 	assert.NoFileExists(t, hooksPath(dir))
 	left, err := filepath.Glob(filepath.Join(dir, ".agents", ".*"))
 	require.NoError(t, err)
-	assert.Empty(t, left, "no temp file stays")
+	assert.Equal(t, []string{filepath.Join(dir, filepath.FromSlash(devpack.FolderRecordRel))}, left, "no temp file stays")
 
 	part, err := module{}.FolderStatus(t.Context(), o, true)
 	require.NoError(t, err)

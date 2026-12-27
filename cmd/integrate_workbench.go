@@ -273,6 +273,9 @@ func runCodexRemove(ctx context.Context, w io.Writer, p *db.Workbench) error {
 	if sk.State == devpack.StateDrifted || sk.State == devpack.StateForeign {
 		fmt.Fprintf(w, "  kept: skill %s %s%s (%s)\n", sk.Name, sk.State, skillStateNote(sk.State), sk.Path)
 	}
+	if sk.State == "" && rmErr == nil {
+		fmt.Fprintln(w, "  kept: the skills in .agents/skills — another agent of this folder uses them")
+	}
 	fmt.Fprintln(w, "  The hook trust in ~/.codex/config.toml is shared by every workbench and was left in place.")
 	if rmErr != nil {
 		fmt.Fprintf(w, "\nProblems:\n  %v\n", rmErr)

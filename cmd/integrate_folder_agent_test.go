@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -14,6 +17,7 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/config"
+	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/harness"
 )
@@ -49,8 +53,9 @@ func TestIntegrateAgy(t *testing.T) {
 	assert.Contains(t, out, agyHooksFile+": unchanged")
 	_, err = run(true)
 	require.NoError(t, err)
-	assert.NoFileExists(t, hooks)
+	assert.NoDirExists(t, filepath.Dir(hooks), "the skills went with the folder's only agent")
 
+	require.NoError(t, os.MkdirAll(filepath.Dir(hooks), 0o755))
 	require.NoError(t, os.WriteFile(hooks, []byte("{"), 0o644))
 	out, err = run(false)
 	require.ErrorIs(t, err, devpack.ErrMalformedSettings)
@@ -151,4 +156,62 @@ func TestSparePrep_LeavesFolderAgentsToTheClaim(t *testing.T) {
 	useFolderAgents(t, true)
 	_, _ = installIntegrationParts(t.Context(), f.id, f.folder, "", true)
 	assert.NoFileExists(t, filepath.Join(f.folder, agyHooksFile))
+}
+
+// The skills in .agents/skills go with the last agent of the folder that
+// reads them, in either order of removal, and a resync without Codex on this
+// Mac does not take them for its part.
+func TestIntegrateRemove_SharedSkillsStayForTheLastAgent(t *testing.T) {
+	useFakeWorkbenchClaude(t)
+	useFakeCmdCodex(t)
+	h, err := harness.Lookup("agy")
+	require.NoError(t, err)
+	type step struct {
+		name string
+		run  workbenchIntegrateFunc
+	}
+	agyIn, agyOut := step{"agy", folderAgentStep(h, false)}, step{"agy --remove", folderAgentStep(h, true)}
+	codexIn, codexOut := step{"codex", runCodexInstall}, step{"codex --remove", runCodexRemove}
+	resync := step{"resync", func(ctx context.Context, _ io.Writer, p *db.Workbench) error {
+		prev := codexFindBinary
+		codexFindBinary = func() (string, error) { return "", errors.New("none") }
+		defer func() { codexFindBinary = prev }()
+		return resyncCodex(ctx, p, &workbenchResyncJSON{})
+	}}
+	for _, c := range []struct {
+		steps []step
+		left  bool
+	}{
+		{[]step{codexIn, codexOut}, false},
+		{[]step{agyIn, codexIn, codexOut}, true},
+		{[]step{agyIn, codexIn, codexOut, agyOut}, false},
+		{[]step{codexIn, agyIn, codexOut, agyIn, agyOut}, false},
+		{[]step{codexIn, agyIn, agyOut}, true},
+		{[]step{agyIn, codexIn, agyOut}, true},
+		{[]step{agyIn, codexIn, agyOut, codexOut}, false},
+		{[]step{agyIn, resync, agyOut}, false},
+	} {
+		var names []string
+		for _, s := range c.steps {
+			names = append(names, s.name)
+		}
+		t.Run(strings.Join(names, ", "), func(t *testing.T) {
+			p := testWorkbench(t)
+			var out bytes.Buffer
+			for _, s := range c.steps {
+				require.NoError(t, s.run(context.Background(), &out, p), s.name)
+			}
+			for _, name := range []string{devpack.WorkbenchSkillName, devpack.BrowserSkillName} {
+				path := filepath.Join(p.FolderPath, ".agents", "skills", name, "SKILL.md")
+				if c.left {
+					assert.FileExists(t, path)
+				} else {
+					assert.NoFileExists(t, path)
+				}
+			}
+			if !c.left {
+				assert.NoDirExists(t, filepath.Join(p.FolderPath, ".agents"))
+			}
+		})
+	}
 }
