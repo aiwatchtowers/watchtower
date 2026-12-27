@@ -15,8 +15,8 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/llmusage"
-	"watchtower/internal/ollama"
 	"watchtower/internal/providers"
 )
 
@@ -84,7 +84,7 @@ func TestLocal_PromptCountAtTheLimitIsTooLong(t *testing.T) {
 	}{
 		{"under", edge - 1, nil, false},
 		{"at the edge, a good reply", edge, nil, true},
-		{"over, a cut reply", edge + 1, invalid(ollama.ErrCutReply), true},
+		{"over, a cut reply", edge + 1, invalid(localserver.ErrCutReply), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t, config.LocalOnlySlack)
@@ -110,9 +110,9 @@ func TestLocal_PromptCountAtTheLimitIsTooLong(t *testing.T) {
 // up the rest: the server answered it, so the item is to blame.
 func TestLocal_SecondTryOutOfTimeIsTheItems(t *testing.T) {
 	r := newRig(t, config.LocalOnlySlack)
-	r.d.CheckOnThisMac = func(ctx context.Context, _, _ string) (ollama.State, error) {
+	r.d.CheckOnThisMac = func(ctx context.Context, _, _ string) (localserver.State, error) {
 		if err := ctx.Err(); err != nil {
-			return ollama.State{}, err
+			return localserver.State{}, err
 		}
 		return r.state, nil
 	}
@@ -159,7 +159,7 @@ func TestLocal_BatteryIsReadAgainAfterTheSecondLoad(t *testing.T) {
 	checks := 0
 	r.d.OnBattery = func() (bool, error) { return time.Since(start) > 6*time.Minute, nil }
 	check := r.d.CheckLocal
-	r.d.CheckLocal = func(ctx context.Context, url, model string) (ollama.State, error) {
+	r.d.CheckLocal = func(ctx context.Context, url, model string) (localserver.State, error) {
 		if checks++; checks == 2 {
 			time.Sleep(2 * time.Minute)
 		}
@@ -202,21 +202,21 @@ func TestLocal_BatteryIsReadAgainBeforeTheSecondTry(t *testing.T) {
 // a word.
 func TestLocal_WhatChangedDuringTheWaitForTheLockCounts(t *testing.T) {
 	prompt := strings.Repeat("7", 3*(minContextTokens-replyTokens)+3) // too long for the smallest context only
-	here := ollama.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}
-	with := func(contextTokens int) ollama.State {
+	here := localserver.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}
+	with := func(contextTokens int) localserver.State {
 		st := here
 		st.ContextTokens = contextTokens
 		return st
 	}
 	for name, tc := range map[string]struct {
-		state  ollama.State // from the fifth minute on
+		state  localserver.State // from the fifth minute on
 		policy error
 		check  func(t *testing.T, err error)
 	}{
 		"the same server":     {here, nil, func(t *testing.T, err error) { require.NoError(t, err) }},
 		"a smaller context":   {with(minContextTokens), nil, func(t *testing.T, err error) { requireItem(t, err, TooLong) }},
 		"too small a context": {with(4096), nil, func(t *testing.T, err error) { requireWaitReason(t, err, ContextTooSmall) }},
-		"a cloud model under the name": {ollama.State{Reachable: true, Installed: true}, nil,
+		"a cloud model under the name": {localserver.State{Reachable: true, Installed: true}, nil,
 			func(t *testing.T, err error) { requireWaitReason(t, err, NotThisMac) }},
 		"the organization's policy": {here, errors.New("not allowed"), func(t *testing.T, err error) { requireWaitReason(t, err, Policy) }},
 	} {
@@ -225,7 +225,7 @@ func TestLocal_WhatChangedDuringTheWaitForTheLockCounts(t *testing.T) {
 				r := newRig(t, config.LocalOnlySlack)
 				var start time.Time
 				changed := func() bool { return time.Since(start) >= 5*time.Minute }
-				r.d.CheckLocal = func(context.Context, string, string) (ollama.State, error) {
+				r.d.CheckLocal = func(context.Context, string, string) (localserver.State, error) {
 					if changed() {
 						return tc.state, nil
 					}
@@ -259,8 +259,8 @@ func TestLocal_WhatChangedDuringTheWaitForTheLockCounts(t *testing.T) {
 // loaded.
 func TestLocal_ServerGoneDuringTheLoadIsTheServersTrouble(t *testing.T) {
 	r := newRig(t, config.LocalOnlySlack)
-	r.d.CheckLocal = func(context.Context, string, string) (ollama.State, error) {
-		return ollama.State{Installed: true, OnThisMac: true}, errors.New("connection reset")
+	r.d.CheckLocal = func(context.Context, string, string) (localserver.State, error) {
+		return localserver.State{Installed: true, OnThisMac: true}, errors.New("connection reset")
 	}
 	_, err := call(background("digest.channel"), r.wrap())
 	requireWaiting(t, r, err, ServerDown)
@@ -269,9 +269,9 @@ func TestLocal_ServerGoneDuringTheLoadIsTheServersTrouble(t *testing.T) {
 // The server has the model and works on it until the load's own time is over.
 func TestLocal_ALoadThatTakesTooLongIsAModelThatDoesNotLoad(t *testing.T) {
 	r := newRig(t, config.LocalOnlySlack)
-	r.d.CheckLocal = func(ctx context.Context, _, _ string) (ollama.State, error) {
+	r.d.CheckLocal = func(ctx context.Context, _, _ string) (localserver.State, error) {
 		<-ctx.Done()
-		return ollama.State{Installed: true, OnThisMac: true}, ctx.Err()
+		return localserver.State{Installed: true, OnThisMac: true}, ctx.Err()
 	}
 	g := r.wrap()
 	synctest.Test(t, func(t *testing.T) {
@@ -284,9 +284,9 @@ func TestLocal_ALoadThatTakesTooLongIsAModelThatDoesNotLoad(t *testing.T) {
 		require.ErrorIs(t, err, context.Canceled, "the caller stopped it, not the model")
 	})
 
-	r.d.CheckLocal = func(ctx context.Context, _, _ string) (ollama.State, error) {
+	r.d.CheckLocal = func(ctx context.Context, _, _ string) (localserver.State, error) {
 		<-ctx.Done()
-		return ollama.State{}, ctx.Err()
+		return localserver.State{}, ctx.Err()
 	}
 	g = r.wrap()
 	synctest.Test(t, func(t *testing.T) {

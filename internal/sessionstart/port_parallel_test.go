@@ -209,7 +209,7 @@ func TestPortDeliverPassesTheConversation(t *testing.T) {
 	wb, err := database.CreateWorkbench("acme", t.TempDir())
 	require.NoError(t, err)
 	const conv = "0b6c1f7e-3c2a-4d5e-9f10-2a3b4c5d6e7f"
-	_, err = database.Exec(`INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, claude_session_id)
+	_, err = database.Exec(`INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, agent_session_id)
 		VALUES (1, ?, 'claude', 's', '/tmp/acme', ?)`, wb, conv)
 	require.NoError(t, err)
 	_, err = database.Exec(`INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path)

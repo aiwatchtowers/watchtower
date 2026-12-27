@@ -12,7 +12,7 @@ final class BrowserHostIdentityTests: XCTestCase {
 
     override func setUp() async throws {
         space = try BrowserWorkspace()
-        identity = BrowserIdentity(pool: space.pool, dbPath: space.dbPath, claudeConfigDir: "")
+        identity = BrowserIdentity(pool: space.pool, dbPath: space.dbPath, agentConfigDir: "")
     }
 
     override func tearDown() async throws {
@@ -119,9 +119,9 @@ final class BrowserHostIdentityTests: XCTestCase {
         let key = BrowserKey.session(space.session)
         XCTAssertTrue(stands(key, tree))
         XCTAssertTrue(stands(key, tree + "/sub"))
-        identity.claudeConfigDir = "relative"
+        identity.agentConfigDir = "relative"
         XCTAssertFalse(stands(key, tree))
-        identity.claudeConfigDir = ""
+        identity.agentConfigDir = ""
         try write("\(space.dir)/elsewhere/.git", admin + "/gitdir")
         XCTAssertFalse(stands(key, tree), "a copied worktree folder is not linked")
     }

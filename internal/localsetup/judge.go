@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/localserver"
 )
 
 // Judged is a listed model and how it suits this computer.
@@ -15,7 +15,7 @@ type Judged struct {
 	Installed        bool `json:"installed"`
 	FitsMemory       bool `json:"fits_memory"`
 	FitsDisk         bool `json:"fits_disk"` // true for an installed model: it needs no more space
-	NeedsNewerOllama bool `json:"needs_newer_ollama"`
+	NeedsNewerServer bool `json:"needs_newer_server"`
 	Recommended      bool `json:"recommended"` // the first that fits the memory, whatever the disk says
 }
 
@@ -31,9 +31,9 @@ func Judge(models []Model, m Machine, installed []string, version string) []Judg
 		j := Judged{
 			Model:            model,
 			NeedsFreeGB:      gbUp(need),
-			Installed:        slices.ContainsFunc(installed, func(name string) bool { return ollama.SameModel(name, model.Tag) }),
+			Installed:        slices.ContainsFunc(installed, func(name string) bool { return localserver.Registered().SameModel(name, model.Tag) }),
 			FitsMemory:       m.MemoryGB >= model.MinMemoryGB,
-			NeedsNewerOllama: olderThan(version, model.MinOllama),
+			NeedsNewerServer: olderThan(version, model.MinServer),
 		}
 		j.FitsDisk = j.Installed || m.FreeBytes >= need
 		j.Recommended = j.FitsMemory && !recommended

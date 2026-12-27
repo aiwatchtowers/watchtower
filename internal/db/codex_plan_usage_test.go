@@ -159,9 +159,9 @@ func TestCodexPlanUsageMigration_DownUpPreservesClaude(t *testing.T) {
 	assert.Equal(t, "ok", state)
 	require.NoError(t, gooseUp(raw, "migrations"))
 	var plot string
-	require.NoError(t, raw.QueryRow(`SELECT plot_json FROM plan_usage_status WHERE id=1`).Scan(&plot))
+	require.NoError(t, raw.QueryRow(`SELECT plot_json FROM plan_usage_status WHERE provider = 'claude'`).Scan(&plot))
 	assert.Equal(t, "{}", plot)
 	var count int
-	require.NoError(t, raw.QueryRow(`SELECT COUNT(*) FROM codex_plan_usage_samples`).Scan(&count))
+	require.NoError(t, raw.QueryRow(`SELECT COUNT(*) FROM plan_usage_samples WHERE provider = 'codex'`).Scan(&count))
 	assert.Zero(t, count)
 }

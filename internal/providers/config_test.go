@@ -105,9 +105,9 @@ func TestRoutingRevisionTracksInputs(t *testing.T) {
 	}
 }
 
-// revisionConfig pins every bucket's models, so its revision does not move
+// pinnedRevisionConfig pins every bucket's models, so its revision does not move
 // with the registry defaults.
-func revisionConfig() *config.Config {
+func pinnedRevisionConfig() *config.Config {
 	pinned := config.AIProviderConfig{Models: config.AIModels{Light: "light-model", Strong: "strong-model"}}
 	return &config.Config{AI: config.AIConfig{
 		Provider:  "claude",
@@ -120,10 +120,10 @@ func revisionConfig() *config.Config {
 // existed.
 func TestRoutingRevision_UnchangedWithLocalOnlyAtDefaults(t *testing.T) {
 	const beforeLocalOnly = "5228f3d1d7eafac57bcb4066dfed2af65c9c5cb443eac30bbe6f589d4b2c5aa1"
-	if got := RoutingRevision(revisionConfig()); got != beforeLocalOnly {
+	if got := RoutingRevision(pinnedRevisionConfig()); got != beforeLocalOnly {
 		t.Fatalf("revision = %s, want %s", got, beforeLocalOnly)
 	}
-	unticked := revisionConfig()
+	unticked := pinnedRevisionConfig()
 	unticked.AI.LocalOnly.Sources = []string{} // "sources: []" in the file
 	if got := RoutingRevision(unticked); got != beforeLocalOnly {
 		t.Fatalf("revision with an empty source list = %s, want %s", got, beforeLocalOnly)
@@ -137,7 +137,7 @@ func TestRoutingRevision_UnchangedWhileTheChoiceIsToWait(t *testing.T) {
 		beforeTheChoice = "048e6f79e0f2e4e51fba66c3c00ba391c9a23f9429ad17568cd127aa95300105"
 	)
 	for _, choice := range []string{"", config.LocalOnlyWait, "Cloud"} {
-		cfg := revisionConfig()
+		cfg := pinnedRevisionConfig()
 		cfg.AI.LocalOnly.WhenUnavailable = choice
 		if got := RoutingRevision(cfg); got != beforeLocalOnly {
 			t.Fatalf("%q alone: revision = %s, want %s", choice, got, beforeLocalOnly)
@@ -154,7 +154,7 @@ func TestRoutingRevision_UnchangedWhileTheChoiceIsToWait(t *testing.T) {
 func TestRoutingRevision_ChangesWithLocalOnly(t *testing.T) {
 	base := config.LocalOnlyConfig{Enabled: true, Sources: []string{config.LocalOnlySlack}, Model: "local-model"}
 	revision := func(c config.LocalOnlyConfig) string {
-		cfg := revisionConfig()
+		cfg := pinnedRevisionConfig()
 		cfg.AI.LocalOnly = c
 		return RoutingRevision(cfg)
 	}

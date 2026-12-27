@@ -19,7 +19,7 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/fsutil"
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/policy"
 	"watchtower/internal/policy/policytest"
 )
@@ -157,8 +157,8 @@ func TestAILocalTest_Reason(t *testing.T) {
 		}, aiLocalTestJSON{Text: "Waiting for power", Reason: "on_battery"}},
 		"context too small": {func(t *testing.T) {
 			localOllama(t, "OK")
-			aiLocalDeps.CheckLocal = func(context.Context, string, string) (ollama.State, error) {
-				return ollama.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 8192}, nil
+			aiLocalDeps.CheckLocal = func(context.Context, string, string) (localserver.State, error) {
+				return localserver.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 8192}, nil
 			}
 		}, aiLocalTestJSON{Text: "Local model's context is too small", ContextTokens: 8192, Reason: "context_too_small"}},
 		"no answer in time": {func(t *testing.T) {
@@ -176,8 +176,8 @@ func TestAILocalTest_Reason(t *testing.T) {
 			aiLocalTestLimit = 200 * time.Millisecond
 		}, aiLocalTestJSON{Text: "The local model is busy", Reason: "busy"}},
 		"no answer to the prompt": {func(t *testing.T) {
-			aiLocalDeps.CheckLocal = func(context.Context, string, string) (ollama.State, error) {
-				return ollama.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 65536}, nil
+			aiLocalDeps.CheckLocal = func(context.Context, string, string) (localserver.State, error) {
+				return localserver.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 65536}, nil
 			}
 			slowOllama(t, "/v1/chat/completions")
 			aiLocalTestLimit = 200 * time.Millisecond

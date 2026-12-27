@@ -18,8 +18,8 @@ func TestModels_ListIsValid(t *testing.T) {
 		assert.Contains(t, m.Tag, ":", "Ollama lists a model with its tag")
 		assert.Positive(t, m.DownloadGB, m.Name)
 		assert.Positive(t, m.MinMemoryGB, m.Name)
-		_, ok := parseVersion(m.MinOllama)
-		assert.True(t, ok, "%s: %q", m.Name, m.MinOllama)
+		_, ok := parseVersion(m.MinServer)
+		assert.True(t, ok, "%s: %q", m.Name, m.MinServer)
 		for _, key := range []string{m.Name, m.Tag} {
 			assert.False(t, seen[key], "%q is there twice", key)
 			seen[key] = true
@@ -29,9 +29,9 @@ func TestModels_ListIsValid(t *testing.T) {
 
 func TestModels_TheTestedOnes(t *testing.T) {
 	assert.Equal(t, []Model{
-		{Name: "Muse Glimmer 1.5", Tag: museTag, DownloadGB: 19, MinMemoryGB: 64, MinOllama: "0.40.25",
+		{Name: "Muse Glimmer 1.5", Tag: museTag, DownloadGB: 19, MinMemoryGB: 64, MinServer: "0.40.25",
 			Line: "The most accurate in our tests. Slower."},
-		{Name: "Qwen 4 35B", Tag: qwenTag, DownloadGB: 36, MinMemoryGB: 64, MinOllama: "0.40.21",
+		{Name: "Qwen 4 35B", Tag: qwenTag, DownloadGB: 36, MinMemoryGB: 64, MinServer: "0.40.21",
 			Line: "The fastest in our tests. Sometimes puts Chinese characters into answers."},
 	}, Models())
 }

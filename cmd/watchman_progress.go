@@ -113,15 +113,15 @@ func sessionCurrentAction(ctx context.Context, database *db.DB, sessionID int64)
 	}
 	// All, not only those with a transcript: until the current conversation
 	// has one, an older one's last call is not what the agent does.
-	convs, err := a.AllConversations(ctx, database, sess.ID, sess.FolderPath, sess.TranscriptPath.String, sessionFeedDirs())
+	convs, err := a.AllConversations(ctx, database, sess.ID, sess.FolderPath, sess.TranscriptPath.String, sessionFeedEnv())
 	if err != nil {
 		return nil, err
 	}
 	// The ledger is in order of first use, so after a resume of an older
 	// conversation its last one is not the current one.
 	i := len(convs) - 1
-	if sess.ClaudeSessionID.Valid {
-		i = slices.IndexFunc(convs, func(c sessionfeed.Conversation) bool { return c.AgentSessionID == sess.ClaudeSessionID.String })
+	if sess.AgentSessionID.Valid {
+		i = slices.IndexFunc(convs, func(c sessionfeed.Conversation) bool { return c.AgentSessionID == sess.AgentSessionID.String })
 	}
 	if i < 0 || convs[i].Path == "" {
 		return nil, nil

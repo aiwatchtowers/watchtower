@@ -96,7 +96,7 @@ final class LocalModelSetupSheetTests: XCTestCase {
         let installed = try await pressed("Use This Model", .installed)
         await eventually("no download, a test") { self.verbs(installed, "test").count == 1 }
         XCTAssertEqual(installed.puller.started, [])
-        let update = try await pressed("Open ollama.com", .updateOllama)
+        let update = try await pressed("Open ollama.com", .updateServer)
         XCTAssertEqual(update.ollama.siteCount, 1)
 
         let cancelled = try await pressed("Cancel Download", .downloading)
@@ -108,7 +108,7 @@ final class LocalModelSetupSheetTests: XCTestCase {
         }
         let repeated = try await pressed("Try Again", .cancelFailed)
         await eventually("the cancel is repeated") { self.verbs(repeated, "pull").count == 2 }
-        for state in [State.updateOllama, .stopped, .offline, .failed, .timedOut, .contextTooSmall, .testFailed] {
+        for state in [State.updateServer, .stopped, .offline, .failed, .timedOut, .contextTooSmall, .testFailed] {
             let stage = try await pressed("Choose Another Model", state)
             await eventually("\(state) goes to the list") { stage.setup.step == .choose }
         }

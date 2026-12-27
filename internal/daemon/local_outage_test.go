@@ -10,8 +10,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/config"
+	"watchtower/internal/harness/localserver"
+	_ "watchtower/internal/harness/ollama" // the server localserver.Registered finds
 	"watchtower/internal/localonly"
-	"watchtower/internal/ollama"
 	"watchtower/internal/policy/policytest"
 )
 
@@ -25,8 +26,8 @@ func TestWatch_RunsWhileSyncIsPaused(t *testing.T) {
 				return config.AIConfig{OllamaURL: server, LocalOnly: config.LocalOnlyConfig{Model: model}}, nil
 			},
 			Allowed: func(config.AIConfig) bool { return true },
-			Check: func(context.Context, string, string) (ollama.State, error) {
-				return ollama.State{Reachable: true}, nil // without the model
+			Check: func(context.Context, string, string) (localserver.State, error) {
+				return localserver.State{Reachable: true}, nil // without the model
 			},
 			Save: func(o localonly.Outage) error { row = o; return nil },
 			Extend: func(o localonly.Outage, seen time.Time) (bool, error) {

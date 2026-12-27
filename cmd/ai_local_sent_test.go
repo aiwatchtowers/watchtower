@@ -15,8 +15,8 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/localonly"
-	"watchtower/internal/ollama"
 	"watchtower/internal/policy"
 	"watchtower/internal/policy/policytest"
 )
@@ -131,9 +131,9 @@ func TestAILocalStatus_SendingTexts(t *testing.T) {
 // A reason that never leads to sending says that the work waits, also while an
 // open outage of a moment ago is still recorded.
 func TestAILocalStatus_OtherReasonsWaitWhileSendingIsAllowed(t *testing.T) {
-	answers := func(state ollama.State, err error) func(*testing.T) {
+	answers := func(state localserver.State, err error) func(*testing.T) {
 		return func(*testing.T) {
-			aiLocalDeps.CheckLoaded = func(context.Context, string, string) (ollama.State, error) { return state, err }
+			aiLocalDeps.CheckLoaded = func(context.Context, string, string) (localserver.State, error) { return state, err }
 		}
 	}
 	const lockTrouble = "Watchtower can't open the local model's lock file"
@@ -154,9 +154,9 @@ func TestAILocalStatus_OtherReasonsWaitWhileSendingIsAllowed(t *testing.T) {
 			aiLocalLookLimit = 50 * time.Millisecond
 		}, "Local server is slow to answer"},
 		"no valid answer":   {func(t *testing.T) { emptyOllama(t) }, "Local server gives no valid answer"},
-		"not on this Mac":   {answers(ollama.State{}, nil), "Server or model isn't on this Mac"},
-		"context too small": {answers(ollama.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 4096}, nil), "Local model's context is too small"},
-		"unknown error":     {answers(ollama.State{}, errors.New("unknown")), "Local server isn't running"},
+		"not on this Mac":   {answers(localserver.State{}, nil), "Server or model isn't on this Mac"},
+		"context too small": {answers(localserver.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 4096}, nil), "Local model's context is too small"},
+		"unknown error":     {answers(localserver.State{}, errors.New("unknown")), "Local server isn't running"},
 		"on battery": {func(*testing.T) {
 			aiLocalDeps.OnBattery = func() (bool, error) { return true, nil }
 		}, "Waiting for power"},

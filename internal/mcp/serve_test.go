@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -291,4 +294,59 @@ func TestServe_StdoutGone(t *testing.T) {
 	_, err := fmt.Fprintln(stdin, `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
 	require.NoError(t, err)
 	require.Error(t, recv(t, served))
+}
+
+// handshake starts a server with the ready file and takes it past the MCP
+// handshake; before runs while the client has not confirmed it.
+func handshake(t *testing.T, ready string, before func()) {
+	t.Helper()
+	srv := NewServer(seedDB(t), WithReadyFile(ready))
+	in, stdin := io.Pipe()
+	stdout, out := io.Pipe()
+	ctx, stop := context.WithCancel(context.Background())
+	go func() { _ = srv.serve(ctx, in, out); _ = out.Close() }()
+	t.Cleanup(func() { stop(); _ = stdout.Close(); _ = stdin.Close() })
+	replies := bufio.NewScanner(stdout)
+	send := func(line string) {
+		_, err := fmt.Fprintln(stdin, line)
+		require.NoError(t, err)
+	}
+	send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`)
+	require.True(t, replies.Scan())
+	before()
+	send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	send(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+	require.True(t, replies.Scan())
+	require.Contains(t, replies.Text(), `"tools"`)
+}
+
+// The ready file says that a client has the server, not that it was started.
+func TestServeReadyFileOnlyAfterTheHandshake(t *testing.T) {
+	ready := filepath.Join(t.TempDir(), "ready")
+	handshake(t, ready, func() { require.NoFileExists(t, ready) })
+	info, err := os.Lstat(ready)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), info.Mode())
+	handshake(t, ready, func() {}) // an agent CLI can start the server twice
+	require.FileExists(t, ready)
+}
+
+// What is at the path already, or behind a link there, is not the server's.
+func TestServeReadyFileChangesNoOtherFile(t *testing.T) {
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	dir := t.TempDir()
+	theirs, link, dangling := filepath.Join(dir, "theirs"), filepath.Join(dir, "link"), filepath.Join(dir, "dangling")
+	require.NoError(t, os.WriteFile(theirs, []byte("kept"), 0o600))
+	require.NoError(t, os.Symlink(theirs, link))
+	require.NoError(t, os.Symlink(filepath.Join(dir, "nothing"), dangling))
+	for _, ready := range []string{theirs, link, dangling} {
+		handshake(t, ready, func() {})
+		raw, err := os.ReadFile(theirs)
+		require.NoError(t, err)
+		require.Equal(t, "kept", string(raw))
+	}
+	require.NoFileExists(t, filepath.Join(dir, "nothing"))
+	require.NotContains(t, logged.String(), "ready file", "a file that is there is no failure")
 }

@@ -167,8 +167,8 @@ struct LocalModelSetupSheet: View {
         switch action {
         case .close: setup.sheetClosed()
         case .cancel: setup.cancel()
-        case .openSite: setup.openOllamaSite()
-        case .openOllama: setup.openOllama()
+        case .openSite: setup.openServerSite()
+        case .openServer: setup.openServer()
         case .useThisMac: setup.useThisMac()
         case .retry: setup.retry()
         case .download: setup.startDownload()

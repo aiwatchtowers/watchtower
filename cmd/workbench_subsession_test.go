@@ -26,7 +26,7 @@ func TestSubSessionStartRefusesAnUninstalledHome(t *testing.T) {
 	home, err := database.HomeFolder(ctx, wb)
 	require.NoError(t, err)
 	parent, err := database.CreateTerminalSession(ctx, db.NewTerminalSession{WorkbenchID: wb, Kind: "claude",
-		Title: "p", FolderPath: home.FolderPath, ClaudeSessionID: "uuid"})
+		Title: "p", FolderPath: home.FolderPath, AgentSessionID: "uuid"})
 	require.NoError(t, err)
 	sessionHostForTest(t)
 	spawnedFinishes(t)

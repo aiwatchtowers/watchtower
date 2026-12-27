@@ -155,7 +155,7 @@ func TestRawInput_GoesOnlyToAModelOnThisMac(t *testing.T) {
 }
 
 // While the text of a kept source may be in the conversation, the request
-// bypasses HTTP_PROXY (ollama.WithCallOptions).
+// bypasses HTTP_PROXY (localserver.WithCallOptions).
 func TestLocalModel_RequestCarriesCallOptions(t *testing.T) {
 	srv := &localOllama{}
 	c, _ := localLoop(srv.start(t, finalResp("done")), "slack")

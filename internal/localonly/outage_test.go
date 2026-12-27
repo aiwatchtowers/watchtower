@@ -14,7 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/config"
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/localserver"
+	_ "watchtower/internal/harness/ollama" // the server localserver.Registered finds
 	"watchtower/internal/policy"
 	"watchtower/internal/policy/policytest"
 )
@@ -39,7 +40,7 @@ type watchRig struct {
 	now     time.Time
 	ai      config.AIConfig
 	readErr error
-	state   ollama.State
+	state   localserver.State
 	check   stateCheck // replaces state when set
 	asked   int
 	row     *Outage
@@ -52,7 +53,7 @@ type watchRig struct {
 func newWatchRig(t *testing.T) *watchRig {
 	t.Helper()
 	policytest.Set(t, nil)
-	r := &watchRig{t: t, now: outageStart, ai: sendingSettings(), state: ollama.State{Reachable: true}}
+	r := &watchRig{t: t, now: outageStart, ai: sendingSettings(), state: localserver.State{Reachable: true}}
 	r.w = r.watch()
 	return r
 }
@@ -61,7 +62,7 @@ func (r *watchRig) watch() *OutageWatch {
 	return &OutageWatch{
 		Settings: func() (config.AIConfig, error) { return r.ai, r.readErr },
 		Allowed:  SendingAllowed,
-		Check: func(ctx context.Context, url, model string) (ollama.State, error) {
+		Check: func(ctx context.Context, url, model string) (localserver.State, error) {
 			r.asked++
 			if r.check != nil {
 				return r.check(ctx, url, model)
@@ -280,7 +281,7 @@ func TestWatch_RestartsTheCount(t *testing.T) {
 		"clock back":    func(r *watchRig) { r.now = r.now.Add(-time.Hour) },
 		"sleep during a look": func(r *watchRig) {
 			r.now = r.now.Add(time.Minute)
-			r.check = func(context.Context, string, string) (ollama.State, error) {
+			r.check = func(context.Context, string, string) (localserver.State, error) {
 				r.now, r.check = r.now.Add(8*time.Hour), nil
 				return r.state, nil
 			}
@@ -288,19 +289,19 @@ func TestWatch_RestartsTheCount(t *testing.T) {
 			require.False(r.t, r.open())
 		},
 		"one good look": func(r *watchRig) {
-			r.state = ollama.State{Reachable: true, Installed: true, OnThisMac: true}
+			r.state = localserver.State{Reachable: true, Installed: true, OnThisMac: true}
 			r.now = r.now.Add(time.Minute)
 			r.w.Look(context.Background())
 			require.Nil(r.t, r.row)
-			r.state = ollama.State{Reachable: true}
+			r.state = localserver.State{Reachable: true}
 			r.now = r.now.Add(time.Minute)
 		},
 		"a good look whose row stays": func(r *watchRig) {
-			r.state, r.clrErr = ollama.State{Reachable: true, Installed: true, OnThisMac: true}, errors.New("locked")
+			r.state, r.clrErr = localserver.State{Reachable: true, Installed: true, OnThisMac: true}, errors.New("locked")
 			r.now = r.now.Add(time.Minute)
 			r.w.Look(context.Background())
 			require.NotNil(r.t, r.row)
-			r.state, r.clrErr = ollama.State{Reachable: true}, nil
+			r.state, r.clrErr = localserver.State{Reachable: true}, nil
 			r.now = r.now.Add(time.Minute)
 		},
 		"a row nobody here wrote": func(r *watchRig) {
@@ -334,31 +335,31 @@ func TestWatch_OnlyMissingCounts(t *testing.T) {
 	defer broken.Close()
 	stopped := stoppedServer()
 	fails := func(err error) stateCheck {
-		return func(context.Context, string, string) (ollama.State, error) { return ollama.State{}, err }
+		return func(context.Context, string, string) (localserver.State, error) { return localserver.State{}, err }
 	}
-	state := func(st ollama.State) stateCheck {
-		return func(context.Context, string, string) (ollama.State, error) { return st, nil }
+	state := func(st localserver.State) stateCheck {
+		return func(context.Context, string, string) (localserver.State, error) { return st, nil }
 	}
-	late := func(ctx context.Context, _, model string) (ollama.State, error) {
+	late := func(ctx context.Context, _, model string) (localserver.State, error) {
 		ctx, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
 		defer cancel()
-		return ollama.CheckOnThisMac(ctx, stopped, model)
+		return localserver.Registered().CheckOnThisMac(ctx, stopped, model)
 	}
 	for name, tc := range map[string]struct {
 		check  stateCheck
-		answer ollama.Answer
+		answer localserver.Answer
 		counts bool
 	}{
-		"refused":   {realCheck(stopped), ollama.AnswerRefused, true},
-		"no model":  {state(ollama.State{Reachable: true}), ollama.AnswerNoModel, true},
-		"ready":     {state(ollama.State{Reachable: true, Installed: true, OnThisMac: true}), ollama.AnswerReady, false},
-		"late":      {late, ollama.AnswerLate, false},
-		"invalid":   {realCheck(broken.URL), ollama.AnswerInvalid, false},
-		"elsewhere": {state(ollama.State{Reachable: true, Installed: true}), ollama.AnswerElsewhere, false},
-		"unknown":   {fails(errors.New("odd")), ollama.AnswerUnknown, false},
+		"refused":   {realCheck(stopped), localserver.AnswerRefused, true},
+		"no model":  {state(localserver.State{Reachable: true}), localserver.AnswerNoModel, true},
+		"ready":     {state(localserver.State{Reachable: true, Installed: true, OnThisMac: true}), localserver.AnswerReady, false},
+		"late":      {late, localserver.AnswerLate, false},
+		"invalid":   {realCheck(broken.URL), localserver.AnswerInvalid, false},
+		"elsewhere": {state(localserver.State{Reachable: true, Installed: true}), localserver.AnswerElsewhere, false},
+		"unknown":   {fails(errors.New("odd")), localserver.AnswerUnknown, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			require.Equal(t, tc.answer, ollama.AnswerFrom(tc.check(context.Background(), "", "local-model")))
+			require.Equal(t, tc.answer, localserver.AnswerFrom(tc.check(context.Background(), "", "local-model")))
 			r := newWatchRig(t)
 			r.check = tc.check
 			r.looks(1)
@@ -377,9 +378,9 @@ func TestWatch_OnlyMissingCounts(t *testing.T) {
 func TestWatch_ALookHasALimit(t *testing.T) {
 	r := newWatchRig(t)
 	synctest.Test(t, func(t *testing.T) {
-		r.check = func(ctx context.Context, _, _ string) (ollama.State, error) {
+		r.check = func(ctx context.Context, _, _ string) (localserver.State, error) {
 			<-ctx.Done()
-			return ollama.State{}, ctx.Err()
+			return localserver.State{}, ctx.Err()
 		}
 		began := time.Now()
 		r.looks(1)
@@ -502,9 +503,9 @@ func TestWatch_DaemonStartClears(t *testing.T) {
 func TestWatch_ALookCutOffByTheShutdownWritesNothing(t *testing.T) {
 	r := newWatchRig(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	r.check = func(context.Context, string, string) (ollama.State, error) {
+	r.check = func(context.Context, string, string) (localserver.State, error) {
 		cancel()
-		return ollama.State{Reachable: true}, nil
+		return localserver.State{Reachable: true}, nil
 	}
 	r.w.Run(ctx)
 	assert.Equal(t, 1, r.asked)
@@ -579,7 +580,7 @@ func TestWatch_RowCannotBeWritten(t *testing.T) {
 		r := newWatchRig(t)
 		r.looks(31)
 		require.True(t, r.open())
-		r.state, r.clrErr = ollama.State{Reachable: true, Installed: true, OnThisMac: true}, locked
+		r.state, r.clrErr = localserver.State{Reachable: true, Installed: true, OnThisMac: true}, locked
 		for range 3 {
 			r.now = r.now.Add(time.Minute)
 			r.w.Look(context.Background())

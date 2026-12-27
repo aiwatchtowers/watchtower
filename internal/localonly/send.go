@@ -8,7 +8,7 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/policy"
 	"watchtower/internal/providers"
 )
@@ -46,7 +46,7 @@ func (g guard) sendingOpen(ctx context.Context, ai config.AIConfig) (Outage, boo
 		}
 		return Outage{}, false
 	}
-	return o, ok && o.Open(time.Now(), ai.OllamaURL, ai.LocalOnly.Model)
+	return o, ok && o.Open(time.Now(), localserver.Registered().ServerAddress(ai), ai.LocalOnly.Model)
 }
 
 // PlanCall lets pipelines size their work (digest.PlanCall): for the cloud, and
@@ -175,7 +175,7 @@ func (s *cloudSend) stillOpen() (kept []string, outage Outage, err error) {
 		return nil, Outage{}, err
 	}
 	outage, open := c.sendingOpen(c.run, ai)
-	if open && serverKey(ai.OllamaURL) == serverKey(c.ai.OllamaURL) && ollama.SameModel(ai.LocalOnly.Model, c.ai.LocalOnly.Model) {
+	if open && serverKey(localserver.Registered().ServerAddress(ai)) == serverKey(localserver.Registered().ServerAddress(c.ai)) && localserver.Registered().SameModel(ai.LocalOnly.Model, c.ai.LocalOnly.Model) {
 		return kept, outage, nil
 	}
 	if digest.CloudPlanned(c.run) {

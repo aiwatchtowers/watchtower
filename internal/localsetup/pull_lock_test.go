@@ -13,7 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/fsutil"
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/localserver"
+	_ "watchtower/internal/harness/ollama" // the server localserver.Registered finds
 )
 
 // meanwhile runs do once inside the next Run, after it has read the state and
@@ -288,7 +289,7 @@ func TestPullWorker_TimesHaveNoMonotonicClock(t *testing.T) {
 func TestPull_TheStreamIsOverBeforeTheState(t *testing.T) {
 	r := newPullRig(t)
 	gone, release := make(chan struct{}), make(chan struct{})
-	r.p.Pull = func(ctx context.Context, _ string, _ func(ollama.PullProgress)) error {
+	r.p.Pull = func(ctx context.Context, _ string, _ func(localserver.PullProgress)) error {
 		<-ctx.Done()
 		close(gone)
 		<-release

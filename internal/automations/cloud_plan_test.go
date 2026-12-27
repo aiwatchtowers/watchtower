@@ -18,8 +18,9 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness/localserver"
+	_ "watchtower/internal/harness/ollama" // the server localserver.Registered finds
 	"watchtower/internal/localonly"
-	"watchtower/internal/ollama"
 	"watchtower/internal/policy/policytest"
 )
 
@@ -46,11 +47,11 @@ func newOpenGuard(t *testing.T) *openGuard {
 	require.NoError(t, os.MkdirAll(cfg.WorkspaceDir(), 0o700))
 	settings := func() (config.AIConfig, error) { return cfg.AI, nil }
 	g := &openGuard{}
-	check := func(ctx context.Context, url, model string) (ollama.State, error) {
+	check := func(ctx context.Context, url, model string) (localserver.State, error) {
 		if g.back {
 			return onThisMac(ctx, url, model)
 		}
-		return ollama.State{Reachable: true}, nil
+		return localserver.State{Reachable: true}, nil
 	}
 	cloud := genFunc(func(ctx context.Context) (string, *digest.Usage, error) {
 		if err := localonly.CheckLeaving(ctx, settings, false); err != nil {

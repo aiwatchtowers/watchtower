@@ -19,7 +19,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/localserver"
+	_ "watchtower/internal/harness/ollama" // the server localserver.Registered finds
 )
 
 // The test binary with pullHelperEnv set is a process that downloads the model
@@ -54,8 +55,8 @@ func pullHelper(tag string) int {
 func processPuller(dir, url string) Puller {
 	return Puller{
 		Dir: dir,
-		Pull: func(ctx context.Context, model string, progress func(ollama.PullProgress)) error {
-			return ollama.Pull(ctx, url, model, progress)
+		Pull: func(ctx context.Context, model string, progress func(localserver.PullProgress)) error {
+			return localserver.Registered().Pull(ctx, url, model, progress)
 		},
 		Allowed:   func() error { return nil },
 		Machine:   func() (Machine, error) { return Machine{MemoryGB: 64, FreeBytes: plenty}, nil },

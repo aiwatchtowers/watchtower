@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 
 	"watchtower/internal/config"
 
@@ -53,9 +54,24 @@ func MigrateModelBuckets(v *viper.Viper) error {
 func RoutingRevision(cfg *config.Config) string {
 	type models struct{ Light, Strong string }
 	buckets := map[string]models{}
+	// AgentPaths are the pinned binaries of such providers; the others' have
+	// fields of their own.
+	var paths map[string]string
 	for _, p := range All() {
 		l, s := ResolveModelsFor(cfg, p.ID)
+		// A provider added after revisions were stored counts only in a config
+		// that uses it, so every other config keeps its revision.
+		if p.RevisionWhenUsed && l == p.DefaultLight && s == p.DefaultStrong &&
+			!slices.Contains(append([]string{cfg.AI.ConfiguredProviderID(), cfg.AI.Fallback.Provider}, cfg.AI.Fallback.PeerList()...), p.ID) {
+			continue
+		}
 		buckets[p.ID] = models{l, s}
+		if path := cfg.AgentPath(p.ID); p.RevisionWhenUsed && path != "" {
+			if paths == nil {
+				paths = map[string]string{}
+			}
+			paths[p.ID] = path
+		}
 	}
 	preferred := cfg.AI.ConfiguredProviderID()
 	if preferred == "" {
@@ -72,6 +88,12 @@ func RoutingRevision(cfg *config.Config) string {
 	if c.Enabled || len(c.Sources) > 0 || c.Model != "" || c.OnBattery || c.WhenUnavailable != "" {
 		localOnly = &c
 	}
+	// FallbackPeers is set only for a list other than the default, so the
+	// revision of every config without ai.fallback.peers stays what it was.
+	var peers []string
+	if l := cfg.AI.Fallback.PeerList(); !slices.Equal(l, config.DefaultFallbackPeers) {
+		peers = l
+	}
 	payload := struct {
 		Preferred                        string
 		Fallback                         config.AIFallbackConfig
@@ -79,7 +101,9 @@ func RoutingRevision(cfg *config.Config) string {
 		ClaudePath, CodexPath, OllamaURL string
 		ContextBudget, Workers           int
 		LocalOnly                        *config.LocalOnlyConfig `json:",omitempty"`
-	}{preferred, cfg.AI.Fallback, buckets, cfg.ClaudePath, cfg.CodexPath, cfg.AI.OllamaURL, cfg.AI.ContextBudget, cfg.AI.Workers, localOnly}
+		FallbackPeers                    []string                `json:",omitempty"`
+		AgentPaths                       map[string]string       `json:",omitempty"`
+	}{preferred, cfg.AI.Fallback, buckets, cfg.ClaudePath, cfg.CodexPath, cfg.AI.OllamaURL, cfg.AI.ContextBudget, cfg.AI.Workers, localOnly, peers, paths}
 	data, _ := json.Marshal(payload)
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])

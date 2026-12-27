@@ -2,14 +2,38 @@ package journal
 
 import (
 	"context"
+	"database/sql"
+	"os"
 	"path/filepath"
 	"testing"
+	"testing/fstest"
 
+	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
 )
+
+// downHarnessRebuilds takes the file from the current version to 261 with the
+// Down of migrations 00262-00265.
+func downHarnessRebuilds(t *testing.T, d *sql.DB) {
+	t.Helper()
+	dir := filepath.Join("..", "..", "db", "migrations")
+	files, err := filepath.Glob(filepath.Join(dir, "0026[2-5]_*.sql"))
+	require.NoError(t, err)
+	require.Len(t, files, 4)
+	only := fstest.MapFS{}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		require.NoError(t, err)
+		only[filepath.Base(f)] = &fstest.MapFile{Data: b}
+	}
+	p, err := goose.NewProvider(goose.DialectSQLite3, d, only, goose.WithDisableGlobalRegistry(true))
+	require.NoError(t, err)
+	_, err = p.DownTo(context.Background(), 261)
+	require.NoError(t, err)
+}
 
 // TestAOHTriggersSurviveAutomationRunsRebuild: main's migration 00250
 // rebuilds automation_runs on a file whose journal triggers are installed.
@@ -24,9 +48,18 @@ func TestAOHTriggersSurviveAutomationRunsRebuild(t *testing.T) {
 			require.NoError(t, err)
 			// Back to a file before 00250 and 00251, so also before the
 			// notifications migrations above them (00252, 00253),
-			// owner_asks.line_unknown (00254), Watchman's guard passes and
-			// blocks (00259), ai_local_state (00260) and ai_local_outage with
-			// ai_local_sent (00262): goose refuses to apply versions below the file's current one.
+			// owner_asks.line_unknown (00254) and Watchman's guard passes
+			// and blocks (00259): goose refuses to apply versions below
+			// the file's current one. ai_local_state (00266), the marks
+			// of merged ideas (00267) and ai_local_outage with ai_local_sent
+			// (00268) go first, then the harness rebuilds
+			// (00262-00265) by their own Down, so the reopen runs them over
+			// the installed triggers too.
+			for _, stmt := range []string{`DROP TABLE ai_local_state`, `DROP TABLE ai_local_outage`, `DROP TABLE ai_local_sent`, `DELETE FROM goose_db_version WHERE version_id > 265`} {
+				_, err = d.Exec(stmt)
+				require.NoError(t, err, stmt)
+			}
+			downHarnessRebuilds(t, d.DB)
 			for _, stmt := range []string{
 				`DROP TABLE watchman_lines`, `DROP TRIGGER targets_clear_block`,
 				`DROP INDEX idx_watchman_items_guard_open`, `DROP INDEX idx_watchman_items_guard_key`,
@@ -49,7 +82,7 @@ func TestAOHTriggersSurviveAutomationRunsRebuild(t *testing.T) {
 			require.NoError(t, err)
 			_, err = d.Exec(`ALTER TABLE owner_asks DROP COLUMN line_unknown`)
 			require.NoError(t, err)
-			for _, tbl := range []string{"notification_events", "notification_settings", "notification_routes", "ai_local_state", "ai_local_outage", "ai_local_sent"} {
+			for _, tbl := range []string{"notification_events", "notification_settings", "notification_routes"} {
 				_, err = d.Exec(`DROP TABLE ` + tbl)
 				require.NoError(t, err)
 			}

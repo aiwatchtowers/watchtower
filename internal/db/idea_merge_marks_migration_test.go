@@ -8,16 +8,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestMigration00261_MarksIdeasThatReceivedAMerge replays goose to 00260 on a
+// TestMigration00267_MarksIdeasThatReceivedAMerge replays goose to 00266 on a
 // database with merges made before MergeIdeaTx marked them, and checks that
-// 00261 marks each receiving idea once and no other.
-func TestMigration00261_MarksIdeasThatReceivedAMerge(t *testing.T) {
+// 00267 marks each receiving idea once and no other.
+func TestMigration00267_MarksIdeasThatReceivedAMerge(t *testing.T) {
 	t.Parallel()
 	raw, err := sql.Open("sqlite3", ":memory:")
 	require.NoError(t, err)
 	defer raw.Close()
 	raw.SetMaxOpenConns(1)
-	require.NoError(t, gooseUpTo(raw, "migrations", 260))
+	require.NoError(t, gooseUpTo(raw, "migrations", 266))
 	// 2 and 3 were merged into 1, 5 into 4 (marked already); 6 has nothing to
 	// do with a merge.
 	_, err = raw.Exec(`INSERT INTO ideas (id, kind, title, status, merged_into_id, updated_at) VALUES
@@ -31,7 +31,7 @@ func TestMigration00261_MarksIdeasThatReceivedAMerge(t *testing.T) {
 	_, err = raw.Exec(`INSERT INTO kb_dirty (source, key, gen) VALUES ('idea', 'idea:4', 3)`)
 	require.NoError(t, err)
 
-	require.NoError(t, gooseUpTo(raw, "migrations", 261))
+	require.NoError(t, gooseUpTo(raw, "migrations", 267))
 
 	rows, err := raw.Query(`SELECT source || ' ' || key, gen FROM kb_dirty`)
 	require.NoError(t, err)

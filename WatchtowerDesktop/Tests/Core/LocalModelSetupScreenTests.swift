@@ -56,7 +56,7 @@ final class LocalModelSetupScreenTests: XCTestCase {
         "- This Mac: \(memory) GB memory, \(free) GB free. For another model, add it in Ollama and choose it under Local model."
     }
 
-    func testSheetTextsOllama() async {
+    func testSheetTextsServer() async {
         let looking = Self.looking
         await check([
             (.notFound, ["Step 1 of 3", "# Install Ollama",
@@ -102,7 +102,7 @@ final class LocalModelSetupScreenTests: XCTestCase {
             (.installed, head + [
                 "(x) Muse Glimmer 1.5 <Recommended> <Installed>" + Self.museLines, Self.qwenCard, Self.mac(64, 393), "[Cancel] [[Use This Model]]"
             ]),
-            (.updateOllama, [
+            (.updateServer, [
                 "Step 2 of 3", "# Update Ollama", "Muse Glimmer 1.5 needs Ollama 0.40.25 or newer. This Mac has 0.40.10.",
                 "Install the new version from the site. Watchtower goes on when it is running.", "~ Waiting for the new version",
                 "left [Choose Another Model] [Cancel] [[Open ollama.com]]"

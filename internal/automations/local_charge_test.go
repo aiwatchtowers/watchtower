@@ -14,9 +14,10 @@ import (
 	"watchtower/internal/automations"
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness/localserver"
+	_ "watchtower/internal/harness/ollama" // the server localserver.Registered finds
 	"watchtower/internal/llmusage"
 	"watchtower/internal/localonly"
-	"watchtower/internal/ollama"
 	"watchtower/internal/providerrouting"
 )
 
@@ -78,8 +79,8 @@ func tickedRun(t *testing.T, reserveOn bool, tickAt string, sent genFunc) llmusa
 	return llmusage.Tokens{Input: total.InputTokens, Output: total.OutputTokens, Estimated: total.Estimated}
 }
 
-func onThisMac(context.Context, string, string) (ollama.State, error) {
-	return ollama.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}, nil
+func onThisMac(context.Context, string, string) (localserver.State, error) {
+	return localserver.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}, nil
 }
 
 // A prompt the guard stopped at the last moment was sent to nobody: the run pays

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"strconv"
@@ -19,6 +20,8 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionstart"
 	"watchtower/internal/workbenchfolders"
@@ -174,7 +177,7 @@ func init() {
 	start := &cobra.Command{Use: "start", Short: "Start an agent session", Args: cobra.NoArgs, RunE: runWorkbenchSessionStart}
 	start.Flags().Int64Var(&sessionFlagWorkbench, workbenchFlag, 0, "workbench id")
 	start.Flags().Int64Var(&sessionFlagTarget, "target", 0, "the target the session works on (optional)")
-	start.Flags().StringVar(&sessionFlagAgent, "agent", "", "claude or codex (default: workbench.default_agent)")
+	start.Flags().StringVar(&sessionFlagAgent, "agent", "", agentkind.LaunchChoices("or")+" (default: workbench.default_agent)")
 	start.Flags().StringVar(&sessionFlagPlace, "place", "auto", "folder, worktree or auto")
 	start.Flags().StringVar(&sessionFlagTitle, "title", "", "the session's title (default: the target's text, else New session · HH:MM)")
 	start.Flags().Int64Var(&sessionFlagAutomationRun, "automation-run", 0, "the automation run whose session() step starts it")
@@ -260,6 +263,13 @@ func runWorkbenchSessionStart(cmd *cobra.Command, _ []string) error {
 			return sessionStartRefused(cmd, err)
 		}
 		r.FolderID = f.ID
+	}
+	// A start asked for from inside a session Watchman is armed on is
+	// Watchman's (an agent nothing guards is refused).
+	if armed, err := callerWatchmanArmed(database); err != nil {
+		return err
+	} else if armed {
+		ctx = sessionstart.WithWatchmanStart(ctx)
 	}
 	d := sessionStartDeps(cfg, database)
 	res, err := sessionstart.Begin(ctx, d, r)
@@ -454,11 +464,26 @@ func checkSessionCaller(database *db.DB, workbench int64) error {
 	return nil
 }
 
+// callerWatchmanArmed reports whether the terminal session this command runs
+// in (WATCHTOWER_TERMINAL_SESSION_ID) is one Watchman is armed on.
+func callerWatchmanArmed(database *db.DB) (bool, error) {
+	caller, err := envTerminalSession(os.LookupEnv)
+	if err != nil || caller == 0 {
+		return false, err
+	}
+	armed, err := database.WatchmanSessionArmed(caller)
+	if err != nil {
+		return false, fmt.Errorf("reading the calling session: %w", err)
+	}
+	return armed, nil
+}
+
 // sessionStartDeps is what a session start runs against in this process —
 // the CLI's and the Go hub's: the database and its file (the host scope),
 // the host socket (WATCHTOWER_SESSION_HOST_SOCKET or the shared one), this
 // binary for starting a host, and the seams only cmd has: codex's
-// launch-args, the worktree integration, the default agent.
+// launch-args, the per-session launch's host, the worktree integration, the
+// default agent.
 func sessionStartDeps(cfg *config.Config, database *db.DB) sessionstart.Deps {
 	d := sessionstart.Deps{DB: database, DBPath: cfg.DBPath(), Env: configScopeEnv(), ConfigPath: ownConfigPath(),
 		Shell: workbenchSessionShell}
@@ -466,13 +491,18 @@ func sessionStartDeps(cfg *config.Config, database *db.DB) sessionstart.Deps {
 		d.CLIPath = bin
 	}
 	d.DefaultAgent = func() agentkind.Kind { return agentkind.Kind(cfg.Workbench.DefaultAgent) }
-	d.CodexArgs = func(_ context.Context, workbenchID int64) (devpack.LaunchArgs, error) {
+	d.LaunchArgs = func(_ context.Context, agent agentkind.Kind, workbenchID int64) (devpack.LaunchArgs, error) {
 		bin, err := workbenchExecutable()
 		if err != nil {
 			return devpack.LaunchArgs{}, fmt.Errorf("determining the watchtower binary path: %w", err)
 		}
-		return devpack.CodexLaunchArgs(cfg, bin, workbenchID, codexFindBinary, configScopeArgs()...) //nolint:wrapcheck // devpack's own errors (ErrCodexNotFound) are matched
+		overrides := map[harness.ID]harness.Override{codex.ID: {Binary: codexFindBinary}}
+		maps.Copy(overrides, launchArgsOverrides)
+		return cliLaunchArgs(harness.ID(agent), harness.Env{Config: cfg, Overrides: overrides}, bin, workbenchID)
 	}
+	d.LoginEnv = loginShellEnv
+	d.Brief = launchBrief(cfg)
+	d.LaunchHost = func() (sessionstart.LaunchHost, error) { return sessionLaunchHost(cfg) }
 	d.Integrate = installWorktreeIntegration
 	d.InstallFiles = installWorktreeFiles
 	d.PrepareSpare = func(workbenchID int64) { requestSpare(cfg.DBPath(), workbenchID, cfg.ActiveWorkspace) }

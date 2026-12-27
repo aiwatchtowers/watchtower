@@ -130,7 +130,7 @@ func firstOwnerPrompt(ctx context.Context, d *db.DB, sess *db.TerminalSession) (
 		return "", err
 	}
 	for _, c := range convs {
-		feed, err := sessionfeed.Build([]sessionfeed.Conversation{c}, nil, nil)
+		feed, err := sessionfeed.BuildContext(ctx, []sessionfeed.Conversation{c}, nil, nil)
 		if err != nil {
 			return "", err
 		}

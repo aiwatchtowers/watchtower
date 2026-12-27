@@ -26,9 +26,10 @@ import (
 
 	"watchtower/internal/ai"
 	"watchtower/internal/aiconsent"
+	"watchtower/internal/harness/localserver"
+	"watchtower/internal/harness/ollama"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/logredact"
-	"watchtower/internal/ollama"
 	"watchtower/internal/providers"
 	"watchtower/internal/tools"
 )
@@ -117,7 +118,7 @@ func NewClient(model, baseURL string, reg *tools.Registry, b tools.Binding) *Cli
 // NewClientWithOptions is NewClient restricted and metered by opts.
 func NewClientWithOptions(model, baseURL string, reg *tools.Registry, b tools.Binding, opts Options) *Client {
 	if baseURL == "" {
-		baseURL = ollama.DefaultBaseURL
+		baseURL = localserver.DefaultBaseURL
 	}
 	c := &Client{
 		model:   model,
@@ -221,7 +222,7 @@ func (c *Client) run(ctx context.Context, systemPrompt, userMessage string, emit
 	oaTools := append(c.buildTools(), ext.defs...)
 	var usage *ai.Usage
 	var lastContent string
-	turn := localTurn{binding: c.binding, readRaw: ollama.HasCallOptions(ctx)}
+	turn := localTurn{binding: c.binding, readRaw: localserver.HasCallOptions(ctx)}
 
 	for i := 0; i < c.maxIter; i++ {
 		out.startMessage()

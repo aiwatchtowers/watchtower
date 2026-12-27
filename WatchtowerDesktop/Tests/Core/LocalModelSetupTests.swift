@@ -10,7 +10,7 @@ final class LocalModelSetupTests: XCTestCase {
     private let qwen = "qwen4:35b-a3b-nvfp4"
     private let cli = LocalOnlyCLI()
     private let puller = FakePuller()
-    private let ollama = FakeOllamaApp()
+    private let ollama = FakeServerApp()
     private let naps = FakeSleep()
     private var clock = Date(timeIntervalSince1970: 1_800_000_000)
     private var saves = 0
@@ -21,7 +21,7 @@ final class LocalModelSetupTests: XCTestCase {
         let naps = naps
         let countSave: () -> Void = { [weak self] in self?.saves += 1 }
         setup = LocalModelSetup(
-            makeRunner: { cli }, configPath: { "/c.yaml" }, puller: puller, ollama: ollama,
+            makeRunner: { cli }, configPath: { "/c.yaml" }, puller: puller, serverApp: ollama,
             now: { [weak self] in self?.clock ?? .distantPast }, sleep: { try await naps.sleep($0) }, onSaved: countSave
         )
         cli.answer("status", status())
@@ -75,15 +75,15 @@ final class LocalModelSetupTests: XCTestCase {
     ) -> String {
         func model(_ name: String, _ tag: String, needs: Int, installed: Bool, old: Bool, first: Bool) -> String {
             """
-            {"name":"\(name)","tag":"\(tag)","line":"","download_gb":19,"min_memory_gb":\(needs),"min_ollama":"0.40.25","needs_free_gb":29,
-             "installed":\(installed),"fits_memory":\(memory >= needs),"fits_disk":\(disk),"needs_newer_ollama":\(old),
+            {"name":"\(name)","tag":"\(tag)","line":"","download_gb":19,"min_memory_gb":\(needs),"min_server":"0.40.25","needs_free_gb":29,
+             "installed":\(installed),"fits_memory":\(memory >= needs),"fits_disk":\(disk),"needs_newer_server":\(old),
              "recommended":\(first && memory >= needs)}
             """
         }
         return """
         {"models":[\(model("Muse Glimmer 1.5", muse, needs: 64, installed: installed, old: old, first: true)),
          \(model("Qwen 4 35B", qwen, needs: qwenNeeds, installed: false, old: false, first: false))],
-         "ollama":"\(answer)","ollama_text":"\(text)","other_program":\(other),"version":"0.40.10","server":"http://127.0.0.1:11434","memory_gb":\(memory),
+         "server_state":"\(answer)","server_text":"\(text)","other_program":\(other),"version":"0.40.10","server":"http://127.0.0.1:11434","memory_gb":\(memory),
          "free_gb":100,"allowed":\(allowed)}
         """
     }
@@ -280,12 +280,12 @@ final class LocalModelSetupTests: XCTestCase {
         assertCommands(look + ["models", "models"])
     }
 
-    func testOpenOllamaDidNotStartAndIsStillLookedFor() async {
+    func testOpenServerDidNotStartAndIsStillLookedFor() async {
         cli.answer("models", models("refused"))
         await open(.notRunning)
         XCTAssertEqual(naps.asked, [], "nothing polls before the press")
-        setup.openOllama()
-        XCTAssertTrue(setup.isOpeningOllama)
+        setup.openServer()
+        XCTAssertTrue(setup.isOpeningServer)
         await untilObserved { [naps] in naps.asked.count == 1 }
         clock += 29
         cli.answer("models", models("invalid", text: "Local server gives no valid answer"))
@@ -295,7 +295,7 @@ final class LocalModelSetupTests: XCTestCase {
         cli.answer("models", models("refused"))
         await tick()
         XCTAssertEqual(setup.step, .didNotStart)
-        XCTAssertFalse(setup.isOpeningOllama)
+        XCTAssertFalse(setup.isOpeningServer)
 
         setup.retry()
         XCTAssertEqual(setup.step, .notRunning)
@@ -305,11 +305,11 @@ final class LocalModelSetupTests: XCTestCase {
         await until(.choose)
     }
 
-    func testOllamaThatCannotBeOpenedDidNotStart() async {
+    func testServerThatCannotBeOpenedDidNotStart() async {
         cli.answer("models", models("refused"))
         ollama.opens = false
         await open(.notRunning)
-        setup.openOllama()
+        setup.openServer()
         await until(.didNotStart)
     }
 
@@ -318,7 +318,7 @@ final class LocalModelSetupTests: XCTestCase {
         ollama.isHeld = true
         ollama.opens = false
         await open(.notRunning)
-        setup.openOllama()
+        setup.openServer()
         // Without polling beside it, the released call ends in `didNotStart`.
         let limit = Task { [ollama] in
             try await Task.sleep(for: .seconds(5))
@@ -340,7 +340,7 @@ final class LocalModelSetupTests: XCTestCase {
         ollama.release()
         await tick()
         XCTAssertEqual(setup.step, .notRunning, "the late answer is about the first press")
-        XCTAssertTrue(setup.isOpeningOllama)
+        XCTAssertTrue(setup.isOpeningServer)
         cli.answer("models", models())
         naps.tick()
         await until(.choose)
@@ -348,7 +348,7 @@ final class LocalModelSetupTests: XCTestCase {
 
     /// Opened by hand after 'not found' or 'did not start': its first answers
     /// may be slow or unusable.
-    func testAStartingOllamaMayAnswerBadlyFor30Seconds() async {
+    func testAStartingServerMayAnswerBadlyFor30Seconds() async {
         ollama.isInstalled = false
         cli.answer("models", models("refused"))
         await open(.notFound)
@@ -383,25 +383,25 @@ final class LocalModelSetupTests: XCTestCase {
         setup.retry()
         XCTAssertTrue(setup.isLooking)
         await until(.notRunning)
-        setup.openOllama()
+        setup.openServer()
         await untilObserved { [naps] in naps.asked.count == 1 }
         cli.answer("models", models("invalid", text: "invalid", other: true))
         await tick()
         XCTAssertEqual(setup.step, .otherProgram(server: "http://127.0.0.1:11434"))
-        XCTAssertFalse(setup.isOpeningOllama)
+        XCTAssertFalse(setup.isOpeningServer)
         XCTAssertEqual(LocalOnlyCopy.otherProgram(at: "http://127.0.0.1:11434"), "Another program answers at http://127.0.0.1:11434.")
     }
 
-    func testAnOldOllamaIsWaitedForAndThenTheDownloadGoesOn() async {
+    func testAnOldServerIsWaitedForAndThenTheDownloadGoesOn() async {
         cli.answer("models", models(old: true))
         await open(.choose)
         setup.startDownload()
-        await until(.updateOllama)
+        await until(.updateServer)
         XCTAssertEqual(puller.started, [])
         await untilObserved { [naps] in naps.asked.count == 1 }
         cli.answer("models", models("refused"))
         await tick()
-        XCTAssertEqual(setup.step, .updateOllama, "it restarts")
+        XCTAssertEqual(setup.step, .updateServer, "it restarts")
         XCTAssertEqual(setup.list?.isReady, true, "the screen names the version it saw")
         cli.answer("models", models())
         naps.tick()
@@ -497,12 +497,12 @@ final class LocalModelSetupTests: XCTestCase {
         // `kind` "": no last line, the worker was killed or refused to begin.
         let cases: [(kind: String, text: String, step: LocalModelSetup.Step, row: LocalModelSetup.Row?)] = [
             ("offline", "dial tcp: no such host", .offline, .stopped),
-            ("other", "no space left on device", .failed("no space left on device", fromOllama: true), .failed),
-            ("stalled", "The download isn't moving", .failed("The download isn't moving", fromOllama: false), .failed),
-            ("server", "Local server isn't running", .failed("Local server isn't running", fromOllama: false), .failed),
+            ("other", "no space left on device", .failed("no space left on device", fromServer: true), .failed),
+            ("stalled", "The download isn't moving", .failed("The download isn't moving", fromServer: false), .failed),
+            ("server", "Local server isn't running", .failed("Local server isn't running", fromServer: false), .failed),
             ("policy", "Local AI is turned off by your organization", .forbidden, nil),
             ("", "", .stopped, .stopped),
-            ("", refusal, .failed(refusal, fromOllama: false), .failed)
+            ("", refusal, .failed(refusal, fromServer: false), .failed)
         ]
         for (index, (kind, text, step, row)) in cases.enumerated() {
             await open(.choose)
@@ -691,7 +691,7 @@ final class LocalModelSetupTests: XCTestCase {
         let cases: [(String, LocalModelSetup.Step?, LocalModelSetup.Row?)] = [
             (download("stopped"), .stopped, .stopped),
             (download("failed", kind: "offline"), .offline, .stopped),
-            (download("failed", kind: "other", error: "disk"), .failed("disk", fromOllama: true), .failed),
+            (download("failed", kind: "other", error: "disk"), .failed("disk", fromServer: true), .failed),
             (download("failed", kind: "policy"), nil, nil),
             (download("running"), nil, nil),
             ("null", nil, nil)
@@ -746,7 +746,7 @@ final class LocalModelSetupTests: XCTestCase {
             setup.startDownload()
             await untilObserved { [puller] in puller.started.count == index + 1 }
             puller.end("Qwen 4 35B is already downloading")
-            await until(.failed("Qwen 4 35B is already downloading", fromOllama: false))
+            await until(.failed("Qwen 4 35B is already downloading", fromServer: false))
             cli.answer("status", status(download: left))
             setup.cancel()
             await setup.puttingAway?.value

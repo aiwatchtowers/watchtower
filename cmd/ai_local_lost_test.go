@@ -18,8 +18,8 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/localonly"
-	"watchtower/internal/ollama"
 )
 
 // The file lost the setting. The marker is the trace that tells it from one
@@ -261,8 +261,8 @@ func TestAILocal_AFailedLoadIsForgotten(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			d, _ := aiLocalFixture(t, section(true, "slack"))
 			localOllama(t, "OK")
-			up := func(context.Context, string, string) (ollama.State, error) {
-				return ollama.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}, nil
+			up := func(context.Context, string, string) (localserver.State, error) {
+				return localserver.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}, nil
 			}
 			aiLocalDeps.CheckOnThisMac, aiLocalDeps.CheckLoaded = up, up
 			require.NoError(t, d.MarkLocalWaiting("digest.channel", "", time.Now()))
@@ -438,12 +438,12 @@ func TestAILocalTest_EndsAfterItsLimit(t *testing.T) {
 	assert.Equal(t, 5*time.Minute, aiLocalTestLimit)
 	aiLocalFixture(t, section(true, "slack"))
 	aiLocalTestLimit = 50 * time.Millisecond
-	aiLocalDeps.CheckLocal = func(ctx context.Context, _, _ string) (ollama.State, error) {
+	aiLocalDeps.CheckLocal = func(ctx context.Context, _, _ string) (localserver.State, error) {
 		select {
 		case <-ctx.Done():
-			return ollama.State{}, ctx.Err()
+			return localserver.State{}, ctx.Err()
 		case <-time.After(10 * time.Second):
-			return ollama.State{}, context.DeadlineExceeded
+			return localserver.State{}, context.DeadlineExceeded
 		}
 	}
 	assert.Equal(t, aiLocalTestJSON{Text: "The test took too long and was stopped", Reason: "timed_out"}, aiLocalTest(context.Background()))

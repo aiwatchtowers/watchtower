@@ -76,8 +76,8 @@ func TestAILocalModels_JSON(t *testing.T) {
 			aiLocalLookLimit = 500 * time.Millisecond
 			tc.server(t)
 			got := aiLocalModels(t)
-			assert.Equal(t, name, got.Ollama)
-			assert.Equal(t, tc.text, got.OllamaText)
+			assert.Equal(t, name, got.Answer)
+			assert.Equal(t, tc.text, got.AnswerText)
 			assert.Equal(t, os.Getenv("WATCHTOWER_AI_OLLAMA_URL"), got.Server)
 			assert.Equal(t, 64, got.MemoryGB)
 			assert.Equal(t, 412, got.FreeGB)
@@ -118,8 +118,8 @@ func TestAILocalModels_AnotherProgramAtTheAddress(t *testing.T) {
 			t.Cleanup(srv.Close)
 			t.Setenv("WATCHTOWER_AI_OLLAMA_URL", srv.URL)
 			got := aiLocalModels(t)
-			assert.Equal(t, "invalid", got.Ollama)
-			assert.Equal(t, "Local server gives no valid answer", got.OllamaText)
+			assert.Equal(t, "invalid", got.Answer)
+			assert.Equal(t, "Local server gives no valid answer", got.AnswerText)
 			assert.Equal(t, tc.other, got.OtherProgram)
 		})
 	}
@@ -142,8 +142,8 @@ func TestAILocalModels_NoLookThatNobodyNeeds(t *testing.T) {
 			requests := emptyOllama(t)
 			got := aiLocalModels(t)
 			assert.Zero(t, requests.Load())
-			assert.Empty(t, got.Ollama)
-			assert.Empty(t, got.OllamaText)
+			assert.Empty(t, got.Answer)
+			assert.Empty(t, got.AnswerText)
 			assert.Equal(t, os.Getenv("WATCHTOWER_AI_OLLAMA_URL"), got.Server)
 			assert.Len(t, got.Models, 2)
 		})
@@ -166,8 +166,8 @@ func TestAILocalModels_JSONElsewhereGetsNoRequest(t *testing.T) {
 	t.Cleanup(srv.Close)
 	t.Setenv("WATCHTOWER_AI_OLLAMA_URL", strings.Replace(srv.URL, "127.0.0.1", "0.0.0.0", 1))
 	got := aiLocalModels(t)
-	assert.Equal(t, "elsewhere", got.Ollama)
-	assert.Equal(t, "Server or model isn't on this Mac", got.OllamaText)
+	assert.Equal(t, "elsewhere", got.Answer)
+	assert.Equal(t, "Server or model isn't on this Mac", got.AnswerText)
 	assert.Empty(t, got.Version)
 	assert.Zero(t, connections.Load())
 }
@@ -180,12 +180,12 @@ func TestAILocalModels_Wire(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"models":[
 		{"name":"Muse Glimmer 1.5","tag":"muse-glimmer-1.5:30b","line":"The most accurate in our tests. Slower.",
-		 "download_gb":19,"needs_free_gb":29,"min_memory_gb":64,"min_ollama":"0.40.25",
-		 "installed":true,"fits_memory":true,"fits_disk":true,"needs_newer_ollama":true,"recommended":true},
+		 "download_gb":19,"needs_free_gb":29,"min_memory_gb":64,"min_server":"0.40.25",
+		 "installed":true,"fits_memory":true,"fits_disk":true,"needs_newer_server":true,"recommended":true},
 		{"name":"Qwen 4 35B","tag":"qwen4:35b-a3b-nvfp4","line":"The fastest in our tests. Sometimes puts Chinese characters into answers.",
-		 "download_gb":36,"needs_free_gb":46,"min_memory_gb":64,"min_ollama":"0.40.21",
-		 "installed":false,"fits_memory":true,"fits_disk":false,"needs_newer_ollama":true,"recommended":false}],
-		"ollama":"ready","ollama_text":"","other_program":false,"version":"0.40.10","server":"`+os.Getenv("WATCHTOWER_AI_OLLAMA_URL")+`",
+		 "download_gb":36,"needs_free_gb":46,"min_memory_gb":64,"min_server":"0.40.21",
+		 "installed":false,"fits_memory":true,"fits_disk":false,"needs_newer_server":true,"recommended":false}],
+		"server_state":"ready","server_text":"","other_program":false,"version":"0.40.10","server":"`+os.Getenv("WATCHTOWER_AI_OLLAMA_URL")+`",
 		"memory_gb":64,"free_gb":12,"allowed":true}`, out)
 }
 
@@ -198,9 +198,9 @@ func TestAILocalModels_AVersionThatCannotBeRead(t *testing.T) {
 	require.NoError(t, err)
 	var got aiLocalModelsJSON
 	require.NoError(t, json.Unmarshal([]byte(out), &got), out)
-	assert.Equal(t, "ready", got.Ollama)
+	assert.Equal(t, "ready", got.Answer)
 	assert.Empty(t, got.Version)
-	assert.False(t, got.Models[0].NeedsNewerOllama)
+	assert.False(t, got.Models[0].NeedsNewerServer)
 	assert.Contains(t, errOut, "/api/version")
 }
 
@@ -222,7 +222,7 @@ func TestAILocalModels_AVersionThatNeverComes(t *testing.T) {
 	started := time.Now()
 	got := aiLocalModels(t)
 	assert.Less(t, time.Since(started), 5*time.Second, "the look's limit, not the 10 s of one question")
-	assert.Equal(t, "ready", got.Ollama)
+	assert.Equal(t, "ready", got.Answer)
 	assert.Empty(t, got.Version)
 	assert.True(t, got.Models[0].Installed)
 }
@@ -243,7 +243,7 @@ func TestAILocalModels_DamagedSettings(t *testing.T) {
 	aiLocalFixture(t, "  local_only:\n    enabled: true\n    sources: [jira]\n")
 	onMachine(t, localsetup.Machine{MemoryGB: 64}, nil)
 	setupOllama(t, `{"models":[]}`, "0.40.25")
-	assert.Equal(t, "ready", aiLocalModels(t).Ollama)
+	assert.Equal(t, "ready", aiLocalModels(t).Answer)
 
 	require.NoError(t, os.WriteFile(flagConfig, []byte("ai: [broken\n"), 0o600))
 	_, err := runAILocal(t, "models", "--json")

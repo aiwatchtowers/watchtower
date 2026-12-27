@@ -90,8 +90,8 @@ func TestJudge_Version(t *testing.T) {
 		"0.-1.0":      {false, false},
 	} {
 		muse, qwen := judge(t, Machine{MemoryGB: 64, FreeBytes: plenty}, nil, version)
-		assert.Equal(t, needsNewer.muse, muse.NeedsNewerOllama, "%q", version)
-		assert.Equal(t, needsNewer.qwen, qwen.NeedsNewerOllama, "%q", version)
+		assert.Equal(t, needsNewer.muse, muse.NeedsNewerServer, "%q", version)
+		assert.Equal(t, needsNewer.qwen, qwen.NeedsNewerServer, "%q", version)
 	}
 }
 

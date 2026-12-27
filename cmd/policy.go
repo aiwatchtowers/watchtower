@@ -22,6 +22,24 @@ var policyCmd = &cobra.Command{
 
 var policyShowFlagJSON bool
 
+// policyShowDoc is `policy show --json`: the policy, whose keys also carry
+// AllowClaudeAITools under the neutral AllowAssistantConnectors (harness-
+// modules P3 shim: Swift reads the neutral key; the profile key and the old
+// JSON key stay, no removal date).
+type policyShowDoc struct {
+	policy.Policy
+	Keys policyShowKeys `json:"keys"`
+}
+
+// assistantConnectorsKey is the forced assistant-connectors switch (nil:
+// not set), the one read of its profile key here.
+func assistantConnectorsKey(k policy.Keyset) *bool { return k.AllowClaudeAITools }
+
+type policyShowKeys struct {
+	policy.Keyset
+	AllowAssistantConnectors *bool `json:"AllowAssistantConnectors"`
+}
+
 var policyShowCmd = &cobra.Command{
 	Use:   "show [--json]",
 	Short: "Print the effective organization policy",
@@ -39,7 +57,8 @@ var policyShowCmd = &cobra.Command{
 				name := plainCompanyBundle(p.Keys.CompanyBundle)
 				p.Keys.CompanyBundle = &name
 			}
-			b, err := json.Marshal(p)
+			b, err := json.Marshal(policyShowDoc{Policy: p,
+				Keys: policyShowKeys{Keyset: p.Keys, AllowAssistantConnectors: assistantConnectorsKey(p.Keys)}})
 			if err != nil {
 				return err
 			}
@@ -103,7 +122,7 @@ func printPolicy(w io.Writer, p policy.Policy) error {
 		{policy.KeyAllowedQuickConnections, plainList(k.AllowedQuickConnections)},
 		{policy.KeyAllowAutomationShell, plainAllowed(k.AllowAutomationShell)},
 		{policy.KeyAllowedAIProviders, plainList(k.AllowedAIProviders)},
-		{policy.KeyAllowClaudeAITools, plainAllowed(k.AllowClaudeAITools)},
+		{policy.KeyAllowClaudeAITools, plainAllowed(assistantConnectorsKey(k))},
 		{policy.KeyPurgeRevokedData, plainOnOff(k.PurgeRevokedData)},
 		{policy.KeyPurgeGraceHours, plainGraceHours(k.PurgeGraceHours, hasPolicyProblem(p, policy.KeyPurgeGraceHours))},
 		{policy.KeyAllowBackgroundAI, plainAllowed(k.AllowBackgroundAI)},

@@ -109,7 +109,7 @@ func keptConnectorSource(rule config.LocalOnlyConfig, server, tool string) strin
 // Mac — by claude.ai's names and by the account's own (known). With nothing
 // ticked it is the owner's list itself.
 func effectiveDisabledConnectors(cfg *config.Config, known ...chat.MCPServerStatus) []string {
-	out := slices.Clip(cfg.AI.ClaudeAI.DisabledConnectors)
+	out := slices.Clip(switchedOffConnectors(cfg))
 	add := func(name string) {
 		for token := range chat.DisabledConnectorTokens([]string{name}) {
 			if !chat.DisabledConnectorTokens(out)[token] {

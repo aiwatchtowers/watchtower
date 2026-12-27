@@ -80,7 +80,7 @@ final class WorkbenchesViewModelAutoCleanupTests: XCTestCase {
         return try await pool.write {
             try TerminalSessionQueries.create($0, .init(
                 projectID: p, kind: .claude, title: title, targetID: targetID, folderPath: acme,
-                claudeSessionID: UUID().uuidString.lowercased()
+                agentSessionID: UUID().uuidString.lowercased()
             ))
         }
     }
@@ -700,7 +700,7 @@ final class WorkbenchesViewModelAutoCleanupTests: XCTestCase {
         XCTAssertEqual(vm.sessionActionErrors[p], "This session is being closed from your iPhone.")
         XCTAssertFalse(terminals.liveIDs.contains(row.id), "nothing launched")
         let after = try await stored(row.id)
-        XCTAssertEqual(after?.claudeSessionID, row.claudeSessionID, "the agent id was not reset")
+        XCTAssertEqual(after?.agentSessionID, row.agentSessionID, "the agent id was not reset")
         let mark = try await deleteRequestedAt(row.id)
         XCTAssertEqual(mark, Self.hubStamp, "the hub's mark is intact")
     }

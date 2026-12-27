@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"watchtower/internal/fsutil"
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/localonly"
-	"watchtower/internal/ollama"
 )
 
 const (
@@ -37,7 +37,7 @@ var errStalled = refusal("The download isn't moving")
 // process ends.
 type Puller struct {
 	Dir     string // holds the lock, the state and the requests to cancel
-	Pull    func(ctx context.Context, model string, progress func(ollama.PullProgress)) error
+	Pull    func(ctx context.Context, model string, progress func(localserver.PullProgress)) error
 	Allowed func() error // the organization's policy, as it is now
 	Machine func() (Machine, error)
 	// Installed lists the models Ollama has. It is asked only when the disk
@@ -297,7 +297,7 @@ func (p Puller) download(ctx context.Context, m Model, st PullState, out func(Pu
 	w.start(ctx)
 	defer w.stop()
 	for !w.over {
-		var lines chan ollama.PullProgress
+		var lines chan localserver.PullProgress
 		var ended chan error
 		if w.stream != nil {
 			lines, ended = w.stream.lines, w.stream.ended
@@ -342,32 +342,32 @@ type pullWorker struct {
 	awake   time.Duration // the end of the window after a sleep
 	retryAt time.Duration
 
-	prev    ollama.PullProgress // this stream's last line
-	best    int64               // the most bytes seen done
-	lastErr error               // the last break since the last progress
-	judged  int64               // the total the disk was last judged by
+	prev    localserver.PullProgress // this stream's last line
+	best    int64                    // the most bytes seen done
+	lastErr error                    // the last break since the last progress
+	judged  int64                    // the total the disk was last judged by
 }
 
 type pullStream struct {
 	cancel context.CancelFunc
-	lines  chan ollama.PullProgress
+	lines  chan localserver.PullProgress
 	ended  chan error
 }
 
 func (w *pullWorker) start(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
-	s := &pullStream{cancel: cancel, lines: make(chan ollama.PullProgress), ended: make(chan error, 1)}
+	s := &pullStream{cancel: cancel, lines: make(chan localserver.PullProgress), ended: make(chan error, 1)}
 	pull, tag := w.Pull, w.st.Model
 	go func() {
 		defer cancel()
-		s.ended <- pull(ctx, tag, func(line ollama.PullProgress) {
+		s.ended <- pull(ctx, tag, func(line localserver.PullProgress) {
 			select {
 			case s.lines <- line:
 			case <-ctx.Done():
 			}
 		})
 	}()
-	w.stream, w.prev, w.heard = s, ollama.PullProgress{}, w.clock
+	w.stream, w.prev, w.heard = s, localserver.PullProgress{}, w.clock
 }
 
 // stop ends the stream and waits for it, so that two never run at once.
@@ -404,7 +404,7 @@ func (w *pullWorker) look() {
 
 func (w *pullWorker) inWindow() bool { return w.clock < w.awake }
 
-func (w *pullWorker) line(line ollama.PullProgress) {
+func (w *pullWorker) line(line localserver.PullProgress) {
 	w.heard = w.now()
 	// A new try names again what is there already, and Ollama repeats itself
 	// while nothing comes in: neither is progress.
@@ -455,7 +455,7 @@ func (w *pullWorker) diskUnder(least int64) error {
 }
 
 // checking: all bytes are there, and Ollama checks and stores them.
-func checking(line ollama.PullProgress) bool {
+func checking(line localserver.PullProgress) bool {
 	return line.Total > 0 && line.Done >= line.Total && !strings.HasPrefix(line.Status, "pulling")
 }
 
@@ -544,7 +544,7 @@ func (w *pullWorker) finish(state, kind, text string) (PullState, error) {
 }
 
 func pullFailure(err error) (kind, text string) {
-	var said *ollama.PullError
+	var said *localserver.PullError
 	var own refusal
 	switch {
 	case errors.Is(err, errStalled):
@@ -552,7 +552,7 @@ func pullFailure(err error) (kind, text string) {
 	case errors.As(err, &own):
 		return PullServer, own.Error()
 	case !errors.As(err, &said):
-		return PullServer, localonly.ReasonOf(ollama.AnswerOf(err)).Text()
+		return PullServer, localonly.ReasonOf(localserver.AnswerOf(err)).Text()
 	case offline(said.Message):
 		return PullOffline, said.Message
 	}

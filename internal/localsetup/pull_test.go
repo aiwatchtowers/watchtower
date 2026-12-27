@@ -14,21 +14,22 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/localserver"
+	_ "watchtower/internal/harness/ollama" // the server localserver.Registered finds
 )
 
 const waitLimit = 10 * time.Second // for what happens at once unless something is broken
 
 var (
-	errNoNetwork = &ollama.PullError{Message: `pull model manifest: Get "https://registry.example.com/v2/": dial tcp: lookup registry.example.com: no such host`}
-	errDiskFull  = &ollama.PullError{Message: "write error: no space left on device"}
+	errNoNetwork = &localserver.PullError{Message: `pull model manifest: Get "https://registry.example.com/v2/": dial tcp: lookup registry.example.com: no such host`}
+	errDiskFull  = &localserver.PullError{Message: "write error: no space left on device"}
 	errCut       = errors.New("the connection was cut")
 )
 
 // pullCall is one request to the fake Ollama; the test plays Ollama's side.
 type pullCall struct {
 	rig      *pullRig
-	progress func(ollama.PullProgress)
+	progress func(localserver.PullProgress)
 	end      chan error
 	gone     <-chan struct{} // the worker cancelled it
 }
@@ -36,7 +37,7 @@ type pullCall struct {
 // line returns once the worker has dealt with the line, at the clock's time.
 func (c *pullCall) line(status string, done, total int64) {
 	c.rig.t.Helper()
-	c.rig.seen(func() { c.progress(ollama.PullProgress{Status: status, Done: done, Total: total}) })
+	c.rig.seen(func() { c.progress(localserver.PullProgress{Status: status, Done: done, Total: total}) })
 }
 
 // pullRig runs a Puller on a fake clock with fake ticks.
@@ -62,7 +63,7 @@ func newPullRig(t *testing.T) *pullRig {
 	r := &pullRig{t: t, calls: make(chan *pullCall, 1000), now: time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)}
 	r.p = Puller{
 		Dir: t.TempDir(),
-		Pull: func(ctx context.Context, model string, progress func(ollama.PullProgress)) error {
+		Pull: func(ctx context.Context, model string, progress func(localserver.PullProgress)) error {
 			assert.Equal(t, museTag, model)
 			c := &pullCall{rig: r, progress: progress, end: make(chan error, 1), gone: ctx.Done()}
 			r.asked.Add(1)
@@ -452,7 +453,7 @@ func TestPull_DiskFull(t *testing.T) {
 func TestPull_TagIsGone(t *testing.T) {
 	r := newPullRig(t)
 	r.run()
-	r.breaks(r.request(), &ollama.PullError{Message: "pull model manifest: file does not exist"})
+	r.breaks(r.request(), &localserver.PullError{Message: "pull model manifest: file does not exist"})
 	r.failed(PullOther, "pull model manifest: file does not exist")
 }
 

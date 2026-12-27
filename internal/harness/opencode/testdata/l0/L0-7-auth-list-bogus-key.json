@@ -1,0 +1,14 @@
+[
+  {
+    "id": "anthropic",
+    "name": "Anthropic",
+    "connections": [
+      {
+        "type": "credential",
+        "id": "cred_0000",
+        "label": "Anthropic",
+        "method": "key"
+      }
+    ]
+  }
+]

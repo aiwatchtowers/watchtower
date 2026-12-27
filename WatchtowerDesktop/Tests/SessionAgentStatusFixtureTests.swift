@@ -35,6 +35,8 @@ final class SessionAgentStatusFixtureTests: XCTestCase {
         let runStartedAt: String
         /// The row's live sub-sessions (absent = 0).
         let liveChildren: Int?
+        let kind: String?
+        let agentWatchIssue: String?
 
         enum CodingKeys: String, CodingKey {
             case agentState = "agent_state", agentStateAt = "agent_state_at", finishedAt = "finished_at"
@@ -43,7 +45,7 @@ final class SessionAgentStatusFixtureTests: XCTestCase {
             case openAsks = "open_asks"
             case openQuestionAsks = "open_question_asks", openReviewAsks = "open_review_asks"
             case specReviewRound = "spec_review_round", runStartedAt = "run_started_at"
-            case liveChildren = "live_children"
+            case liveChildren = "live_children", kind, agentWatchIssue = "agent_watch_issue"
         }
     }
 
@@ -55,11 +57,16 @@ final class SessionAgentStatusFixtureTests: XCTestCase {
         let needsApproval: Bool
         /// The background shell count shown; absent = 0.
         let backgroundShells: Int?
+        /// Absent = false.
+        let eventsLost: Bool? // swiftlint:disable:this discouraged_optional_boolean
+        /// Absent = `needsApproval`.
+        let mayShowDialog: Bool? // swiftlint:disable:this discouraged_optional_boolean
 
         enum CodingKeys: String, CodingKey {
             case state, idle, working
             case hooksReported = "hooks_reported", needsApproval = "needs_approval"
             case backgroundShells = "background_shells"
+            case eventsLost = "events_lost", mayShowDialog = "may_show_dialog"
         }
     }
 
@@ -96,13 +103,15 @@ final class SessionAgentStatusFixtureTests: XCTestCase {
                 SessionAgentStateRow(id: 100 + Int64(offset), projectID: 1, title: "child", agentState: "working",
                                      agentStateAt: row.runStartedAt, workbenchName: "wb", parentSessionID: 1)
             }
-            let stateRow = SessionAgentStateRow(
+            var stateRow = SessionAgentStateRow(
                 id: 1, projectID: 1, title: "t", agentState: row.agentState, agentStateAt: row.agentStateAt,
                 workbenchName: "wb", finishedAt: row.finishedAt, agentFailedAt: row.agentFailedAt,
                 openAsks: row.openAsks, openQuestionAsks: row.openQuestionAsks, openReviewAsks: row.openReviewAsks,
                 agentBackground: row.agentBackground, agentBackgroundAt: row.agentBackgroundAt,
                 agentBackgroundShells: row.agentBackgroundShells, specReviewRound: row.specReviewRound
             )
+            stateRow.kind = row.kind
+            stateRow.agentWatchIssue = row.agentWatchIssue
             let childIDs = Set(children.map(\.id))
             let status = try XCTUnwrap(SessionAgentStatus.resolve(
                 [stateRow] + children, liveIDs: (live ? Set<Int64>([1]) : []).union(childIDs),
@@ -113,6 +122,8 @@ final class SessionAgentStatusFixtureTests: XCTestCase {
             XCTAssertEqual(SessionControl.isIdle(status), item.expect.idle, item.name)
             XCTAssertEqual(SessionControl.isWorking(status), item.expect.working, item.name)
             XCTAssertEqual(status.state.kind == .needsApproval, item.expect.needsApproval, item.name)
+            XCTAssertEqual(status.eventsLost, item.expect.eventsLost ?? false, item.name)
+            XCTAssertEqual(status.mayShowDialog, item.expect.mayShowDialog ?? item.expect.needsApproval, item.name)
             XCTAssertEqual(status.state.backgroundShells, item.expect.backgroundShells ?? 0, item.name)
         }
     }

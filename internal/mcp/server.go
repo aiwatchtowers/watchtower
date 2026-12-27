@@ -64,6 +64,8 @@ type Server struct {
 	hidden      func() []string
 	// recipeSources is WithRecipeSources' function.
 	recipeSources func(automationID int64) []string
+
+	readyFile string // WithReadyFile
 }
 
 // ServerOption customizes NewServer additively, so existing call sites keep
@@ -131,6 +133,13 @@ func WithHiddenSources(fn func() []string) ServerOption {
 // (tools.Registry.SetRecipeSources) on whichever registry the server mounts.
 func WithRecipeSources(fn func(automationID int64) []string) ServerOption {
 	return func(srv *Server) { srv.recipeSources = fn }
+}
+
+// WithReadyFile makes the server create path once a client confirmed its
+// initialize answer. For a caller whose agent CLI answers all the same when
+// this server never came up.
+func WithReadyFile(path string) ServerOption {
+	return func(srv *Server) { srv.readyFile = path }
 }
 
 // NewServer builds an MCP server over the given database and registers every

@@ -342,7 +342,9 @@ func TestDecideLocalTurns_ModelMustBeOnThisMac(t *testing.T) {
 	cfg := tickedConfig(config.LocalOnlyMeetings)
 	cfg.AI.OllamaURL = srv.URL
 	assert.True(t, replayed(cfg, "ollama"), "a model on this Mac reads its own answers")
-	assert.False(t, replayed(cfg, "claude"))
+	for _, cloud := range []string{"claude", "codex", "opencode", "copilot"} {
+		assert.False(t, replayed(cfg, cloud), cloud)
+	}
 	show = `{"remote_host":"https://example.com","remote_model":"big","details":{"format":""}}`
 	assert.False(t, replayed(cfg, "ollama"), "a cloud model behind the local server")
 	cfg.AI.OllamaURL = "http://192.0.2.1:11434"

@@ -6,21 +6,21 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/localserver"
 )
 
 // ReasonOf is why work waits after an answer that is not AnswerReady.
-func ReasonOf(a ollama.Answer) Reason {
+func ReasonOf(a localserver.Answer) Reason {
 	switch a {
-	case ollama.AnswerNoModel:
+	case localserver.AnswerNoModel:
 		return ModelMissing
-	case ollama.AnswerLate:
+	case localserver.AnswerLate:
 		return ServerSlow
-	case ollama.AnswerInvalid:
+	case localserver.AnswerInvalid:
 		return ServerInvalid
-	case ollama.AnswerElsewhere:
+	case localserver.AnswerElsewhere:
 		return NotThisMac
-	case ollama.AnswerRefused, ollama.AnswerUnknown, ollama.AnswerReady:
+	case localserver.AnswerRefused, localserver.AnswerUnknown, localserver.AnswerReady:
 	}
 	return ServerDown
 }
@@ -36,7 +36,7 @@ func Check(ctx context.Context, ai config.AIConfig, d Deps) error {
 		return err
 	}
 	c := &localCall{guard: g, run: ctx}
-	st, err := g.d.CheckLoaded(ctx, ai.OllamaURL, ai.LocalOnly.Model)
+	st, err := g.d.CheckLoaded(ctx, localserver.Registered().ServerAddress(ai), ai.LocalOnly.Model)
 	notReady := c.ready(st, err)
 	var wait *Waiting
 	if notReady != nil && (!errors.As(notReady, &wait) || !wait.Missing) {
@@ -78,13 +78,13 @@ func Test(ctx context.Context, _ *config.Config, ai config.AIConfig, d Deps) (co
 	// guard waits for nothing but its locks.
 	queued := true
 	load, check := g.d.CheckLocal, g.d.CheckOnThisMac
-	g.d.CheckLocal = func(ctx context.Context, baseURL, model string) (ollama.State, error) {
+	g.d.CheckLocal = func(ctx context.Context, baseURL, model string) (localserver.State, error) {
 		queued = false
 		st, err := load(ctx, baseURL, model)
 		contextTokens, queued = st.ContextTokens, ctx.Err() == nil
 		return st, err
 	}
-	g.d.CheckOnThisMac = func(ctx context.Context, baseURL, model string) (ollama.State, error) {
+	g.d.CheckOnThisMac = func(ctx context.Context, baseURL, model string) (localserver.State, error) {
 		queued = false
 		return check(ctx, baseURL, model)
 	}

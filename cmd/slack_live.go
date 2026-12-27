@@ -215,11 +215,14 @@ func claudeSlackLiveProbe(cfg *config.Config) slacklive.Probe {
 // organization's policy turns the Codex provider off, or Slack is kept on this
 // Mac.
 func codexSlackLiveProbe(cfg *config.Config) slacklive.Probe {
-	if providers.Allowed("codex") != nil {
-		return fixedSlackLiveVerdict("codex", slacklive.StatusNotConnected, slackLiveClassPolicy)
+	var class string
+	switch {
+	case providers.Allowed("codex") != nil:
+		class = slackLiveClassPolicy
+	case cfg.AI.LocalOnly.Covers(config.LocalOnlySlack):
+		class = slackLiveClassLocalOnly
+	default:
+		return slacklive.ProbeCodex
 	}
-	if cfg.AI.LocalOnly.Covers(config.LocalOnlySlack) {
-		return fixedSlackLiveVerdict("codex", slacklive.StatusNotConnected, slackLiveClassLocalOnly)
-	}
-	return slacklive.ProbeCodex
+	return fixedSlackLiveVerdict("codex", slacklive.StatusNotConnected, class)
 }

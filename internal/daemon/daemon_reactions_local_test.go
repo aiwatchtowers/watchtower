@@ -14,8 +14,8 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/localonly"
-	"watchtower/internal/ollama"
 )
 
 // slowReply is a model that works until its call is ended. asked runs when it
@@ -53,11 +53,11 @@ func TestReact03_RunCutOffByItsBudgetIsAnAttempt(t *testing.T) {
 			model := slowReply{func() { asked++; end() }}
 			f := newReactionsFixtureWith(t, clock, func(cfg *config.Config, _ *reactionsGen) digest.Generator {
 				cfg.AI.LocalOnly = config.LocalOnlyConfig{Enabled: tc.local, Model: "local-model", Sources: []string{config.LocalOnlySlack}}
-				check := func(context.Context, string, string) (ollama.State, error) {
+				check := func(context.Context, string, string) (localserver.State, error) {
 					if tc.busy {
 						end() // the wait for the lock comes next
 					}
-					return ollama.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}, nil
+					return localserver.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}, nil
 				}
 				return localonly.Wrap(cfg, model, localonly.Deps{
 					Settings:   func() (config.AIConfig, error) { return cfg.AI, nil },

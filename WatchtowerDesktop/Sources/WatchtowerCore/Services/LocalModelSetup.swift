@@ -12,7 +12,7 @@ package final class LocalModelSetup {
     package enum Step: Equatable, Sendable {
         case tooLittleMemory
         case notFound
-        /// Ollama's app is there; `isOpeningOllama` after the press.
+        /// Ollama's app is there; `isOpeningServer` after the press.
         case notRunning
         case didNotStart
         case otherComputer
@@ -24,12 +24,12 @@ package final class LocalModelSetup {
         /// nothing starts. The CLI's words.
         case settingsUnread(String)
         case choose
-        case updateOllama
+        case updateServer
         case downloading
         case stopped
         case offline
-        /// `fromOllama`: the text is Ollama's own message.
-        case failed(String, fromOllama: Bool)
+        /// `fromServer`: the text is Ollama's own message.
+        case failed(String, fromServer: Bool)
         /// Cancel Download did not work, so the download may still go on. Try
         /// Again repeats the cancel. The reason.
         case cancelFailed(String)
@@ -88,7 +88,7 @@ package final class LocalModelSetup {
     package private(set) var isCancelling = false
     package private(set) var isSaving = false
     /// Open Ollama was pressed, up to 30 seconds ago.
-    package var isOpeningOllama: Bool { openingSince != nil }
+    package var isOpeningServer: Bool { openingSince != nil }
 
     package var chosenModel: LocalModelList.Model? { list?.models.first { $0.tag == chosen?.tag } }
     package var row: Row? { step.flatMap(row(for:)) }
@@ -124,7 +124,7 @@ package final class LocalModelSetup {
     @ObservationIgnored private let makeRunner: @Sendable () -> any CLIRunnerProtocol
     @ObservationIgnored private let configPath: () -> String
     @ObservationIgnored private let puller: any LocalModelPulling
-    @ObservationIgnored private let ollama: any OllamaAppProviding
+    @ObservationIgnored private let serverApp: any LocalServerAppProviding
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let sleep: @MainActor (Duration) async throws -> Void
     @ObservationIgnored private let onSaved: () -> Void
@@ -133,7 +133,7 @@ package final class LocalModelSetup {
         makeRunner: @escaping @Sendable () -> any CLIRunnerProtocol,
         configPath: @escaping () -> String,
         puller: any LocalModelPulling,
-        ollama: any OllamaAppProviding,
+        serverApp: any LocalServerAppProviding,
         now: @escaping () -> Date = Date.init,
         sleep: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         onSaved: @escaping () -> Void = {}
@@ -141,7 +141,7 @@ package final class LocalModelSetup {
         self.makeRunner = makeRunner
         self.configPath = configPath
         self.puller = puller
-        self.ollama = ollama
+        self.serverApp = serverApp
         self.now = now
         self.sleep = sleep
         self.onSaved = onSaved
@@ -197,21 +197,21 @@ package final class LocalModelSetup {
 
     // MARK: - Step 1
 
-    package func openOllama() {
-        guard step == .notRunning || step == .didNotStart, !isOpeningOllama else { return }
+    package func openServer() {
+        guard step == .notRunning || step == .didNotStart, !isOpeningServer else { return }
         step = .notRunning
         run { await self.poll() }
         openingSince = now()
         // Beside the polling: macOS may keep the call, as while it verifies a
         // new app, and 30 seconds are over all the same.
         opening = Task {
-            guard await !self.ollama.open(), !Task.isCancelled, self.isOpeningOllama else { return }
+            guard await !self.serverApp.open(), !Task.isCancelled, self.isOpeningServer else { return }
             self.openingSince = nil
             self.show(.didNotStart)
         }
     }
 
-    package func openOllamaSite() { ollama.openSite() }
+    package func openServerSite() { serverApp.openSite() }
 
     /// Saves the default address.
     package func useThisMac() {
@@ -238,7 +238,7 @@ package final class LocalModelSetup {
     /// Back to the list; a stopped or failed download is put away.
     package func chooseAnotherModel() {
         switch step {
-        case .updateOllama, .stopped, .offline, .failed, .testFailed: break
+        case .updateServer, .stopped, .offline, .failed, .testFailed: break
         default: return
         }
         let left = isLeftDownload ? chosen : nil
@@ -323,7 +323,7 @@ package final class LocalModelSetup {
     package func retry() {
         switch step {
         case .didNotStart:
-            openOllama()
+            openServer()
         case .choose, .otherProgram, .noValidAnswer, .settingsUnread:
             run { await self.look() }
             isLooking = true
@@ -433,28 +433,28 @@ package final class LocalModelSetup {
         } else {
             switch found.serverState {
             case "elsewhere": show(.otherComputer)
-            case "refused": show(ollama.isInstalled ? .notRunning : .notFound)
+            case "refused": show(serverApp.isInstalled ? .notRunning : .notFound)
             case "ready":
                 let model = chosenModel.flatMap { $0.fitsMemory ? $0 : nil } ?? found.models.first(where: \.recommended)
                 chosen = model.map { Chosen(tag: $0.tag, name: $0.name) }
                 progress = nil
                 show(.choose)
-            default: show(found.otherProgram ? .otherProgram(server: found.server) : .noValidAnswer(found.ollamaText))
+            default: show(found.otherProgram ? .otherProgram(server: found.server) : .noValidAnswer(found.serverText))
             }
         }
     }
 
     /// The screens that say they look for Ollama, or wait for it.
-    private var isWaitingForOllama: Bool {
+    private var isWaitingForServer: Bool {
         guard isOpen else { return false }
         switch step {
-        case .notFound, .didNotStart, .updateOllama: return true
-        default: return isOpeningOllama
+        case .notFound, .didNotStart, .updateServer: return true
+        default: return isOpeningServer
         }
     }
 
     private func poll() async {
-        while isWaitingForOllama, !Task.isCancelled {
+        while isWaitingForServer, !Task.isCancelled {
             try? await sleep(Self.pollEvery)
             guard !Task.isCancelled else { return }
             let found = try? await readModels()
@@ -462,11 +462,11 @@ package final class LocalModelSetup {
             if let found, !found.allowed || found.serverState == "elsewhere" || found.otherProgram {
                 openingSince = nil
                 show(found)
-            } else if step == .updateOllama {
+            } else if step == .updateServer {
                 // It restarts for the update, so no answer changes nothing.
                 guard let found, found.isReady else { continue }
                 list = found
-                guard let model = chosenModel, !model.needsNewerOllama else { continue }
+                guard let model = chosenModel, !model.needsNewerServer else { continue }
                 show(Self.next(for: model))
                 return await goOn(with: model)
             } else {
@@ -482,7 +482,7 @@ package final class LocalModelSetup {
         answeringSince = isAnswering ? answeringSince ?? now() : nil
         if found?.isReady != true, let start = openingSince ?? answeringSince,
            now().timeIntervalSince(start) < Self.startLimit { return }
-        let wasOpening = isOpeningOllama
+        let wasOpening = isOpeningServer
         openingSince = nil
         guard let found, isAnswering else {
             // An app installed meanwhile changes nothing: that screen says to open it.
@@ -495,13 +495,13 @@ package final class LocalModelSetup {
     // MARK: Download
 
     private static func next(for model: LocalModelList.Model) -> Step {
-        if model.needsNewerOllama { return .updateOllama }
+        if model.needsNewerServer { return .updateServer }
         return model.installed ? .testing : .downloading
     }
 
     private func goOn(with model: LocalModelList.Model) async {
         switch Self.next(for: model) {
-        case .updateOllama: await poll()
+        case .updateServer: await poll()
         case .testing: await test()
         default: await download()
         }
@@ -540,7 +540,7 @@ package final class LocalModelSetup {
         case "failed":
             if let last { show(Self.end(of: last)) }
         default:
-            show(words.isEmpty ? .stopped : .failed(words, fromOllama: false))
+            show(words.isEmpty ? .stopped : .failed(words, fromServer: false))
         }
     }
 
@@ -555,7 +555,7 @@ package final class LocalModelSetup {
         switch line.errorKind {
         case "offline": return .offline
         case "policy": return .forbidden
-        default: return .failed(line.error, fromOllama: line.errorKind == "other")
+        default: return .failed(line.error, fromServer: line.errorKind == "other")
         }
     }
 

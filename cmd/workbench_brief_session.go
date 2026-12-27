@@ -8,14 +8,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"watchtower/internal/agentkind"
-	"watchtower/internal/codexrun"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionstart"
-	"watchtower/internal/terminal"
 	"watchtower/internal/tools"
 )
 
@@ -64,7 +64,7 @@ var newRunSources = map[string]bool{"startup": true, "resume": true}
 // a row that is gone or already current; an error means the row may still
 // name the previous conversation or keep the previous run's state. Never
 // panics: the hook must exit 0.
-func recordTerminalSessionID(stdin io.Reader, workbenchID int64) (start sessionStart, err error) {
+func recordTerminalSessionID(h harness.Harness, stdin io.Reader, workbenchID int64) (start sessionStart, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			start, err = sessionStart{}, fmt.Errorf("panic: %v", r)
@@ -75,7 +75,7 @@ func recordTerminalSessionID(stdin io.Reader, workbenchID int64) (start sessionS
 		return sessionStart{}, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), sessionStartInputWait)
-	hook, err := readHookEvent(ctx, stdin, hookStdinLimit, agentkind.Claude)
+	hook, err := readHookEvent(ctx, stdin, hookStdinLimit, h)
 	cancel()
 	if errors.Is(err, io.EOF) {
 		return sessionStart{}, nil // a manual run with stdin closed
@@ -88,7 +88,7 @@ func recordTerminalSessionID(stdin io.Reader, workbenchID int64) (start sessionS
 	if !switches && !newRun {
 		return start, nil
 	}
-	if !terminal.IsSessionID(hook.SessionID) {
+	if !harness.ValidSessionID(h.ID(), hook.SessionID) {
 		return start, fmt.Errorf("the %s hook input carries no session id (%q)", hook.Source, briefClip(hook.SessionID, 40))
 	}
 	_, database, err := openJiraCmdDB()
@@ -96,7 +96,7 @@ func recordTerminalSessionID(stdin io.Reader, workbenchID int64) (start sessionS
 		return start, err
 	}
 	defer database.Close()
-	err = applySessionStart(database, rowID, workbenchID, hook.SessionID, hookCwd("SessionStart", "", hook.Cwd),
+	err = applySessionStart(database, rowID, workbenchID, agentkind.Kind(h.ID()), hook.SessionID, hookCwd("SessionStart", "", hook.Cwd),
 		switches, newRun)
 	own, ownErr := rowOnConversation(database, rowID, hook.SessionID)
 	start.own = own
@@ -109,7 +109,7 @@ func recordTerminalSessionID(stdin io.Reader, workbenchID int64) (start sessionS
 // hooks run, no turn yet — PROJ-12's Return, board #396), else clears the
 // previous run's state without a stamp. cwd is the run's working directory
 // (hookCwd), stored with the mark.
-func applySessionStart(database *db.DB, rowID, workbenchID int64, sessionID, cwd string, switches, newRun bool) error {
+func applySessionStart(database *db.DB, rowID, workbenchID int64, kind agentkind.Kind, sessionID, cwd string, switches, newRun bool) error {
 	// Read first: a relaunch without the state hooks and with nothing to
 	// clear must not wait for the write lock.
 	row, err := database.GetTerminalSession(rowID)
@@ -119,7 +119,7 @@ func applySessionStart(database *db.DB, rowID, workbenchID int64, sessionID, cwd
 	if err != nil {
 		return err
 	}
-	if row.Kind != string(agentkind.Claude) {
+	if row.Kind != string(kind) {
 		// A nested claude run from another agent's row (a codex shell)
 		// inherits the env var: it never takes that row, not even a NULL id.
 		return nil
@@ -145,8 +145,8 @@ type sessionStartWrites struct {
 // and the error is returned with the plan.
 func planSessionStart(database *db.DB, row *db.TerminalSession, workbenchID int64, sessionID string,
 	switches, newRun bool) (sessionStartWrites, error) {
-	moveID := switches && row.ClaudeSessionID.String != sessionID
-	if !newRun || (!moveID && row.ClaudeSessionID.String != sessionID) {
+	moveID := switches && row.AgentSessionID.String != sessionID
+	if !newRun || (!moveID && row.AgentSessionID.String != sessionID) {
 		return sessionStartWrites{moveID: moveID}, nil
 	}
 	hooks, err := workbenchHasStateHooks(database, workbenchID)
@@ -191,7 +191,7 @@ func (w sessionStartWrites) apply(database *db.DB, rowID, workbenchID int64, ses
 		// does), and spends that 1 s on the route thread's wait instead.
 		move := stateHookLockWait.until(lockNow().Add(stateHookBudget))
 		if err := move.write(database, func() error {
-			_, err := setTerminalClaudeSessionID(database, rowID, workbenchID, sessionID)
+			_, err := switchTerminalAgentSessionID(database, rowID, workbenchID, sessionID)
 			return err
 		}); err != nil {
 			return err
@@ -213,8 +213,8 @@ func (w sessionStartWrites) apply(database *db.DB, rowID, workbenchID int64, ses
 	return nil
 }
 
-// setTerminalClaudeSessionID is the SessionStart's id move; a seam for tests.
-var setTerminalClaudeSessionID = (*db.DB).SetTerminalClaudeSessionID
+// switchTerminalAgentSessionID is the SessionStart's id move; a seam for tests.
+var switchTerminalAgentSessionID = (*db.DB).SwitchTerminalAgentSessionID
 
 // sessionStartPlan is the id write a Codex SessionStart makes on its row
 // (spec 2026-10-12-codex-workbench-agent §5).
@@ -233,9 +233,9 @@ const (
 	sessionStartNone sessionStartPlan = "none"
 )
 
-// codexSessionSource is ev's source as the Codex mapping reads it: an
+// startSource is ev's source as the Codex mapping reads it: an
 // unknown or missing source is a startup.
-func codexSessionSource(ev hookEvent) string {
+func startSource(ev hookEvent) string {
 	if sessionSwitchSources[ev.Source] || newRunSources[ev.Source] {
 		return ev.Source
 	}
@@ -250,11 +250,11 @@ func codexSessionSource(ev hookEvent) string {
 // startup, unless it is routeThread: under codex-run the screen's own thread
 // as its relay registered it (spec 2026-12-21 P32), so /new's startup moves
 // the row while a nested `codex exec`'s, another id, does not. "" is no
-// thread known. A missing or non-UUID id writes nothing.
-func planCodexSessionStart(stored sql.NullString, ev hookEvent, routeThread string) sessionStartPlan {
-	source := codexSessionSource(ev)
+// thread known. A missing id, or one not in kind's format, writes nothing.
+func planCodexSessionStart(kind string, stored sql.NullString, ev hookEvent, routeThread string) sessionStartPlan {
+	source := startSource(ev)
 	switch {
-	case !terminal.IsSessionID(ev.SessionID):
+	case !harness.ValidSessionID(harness.ID(kind), ev.SessionID):
 		return sessionStartNone
 	case !stored.Valid:
 		return sessionStartSet
@@ -273,14 +273,14 @@ func planCodexSessionStart(stored sql.NullString, ev hookEvent, routeThread stri
 // record: no input, a missing or non-UUID session id, a stale start (one
 // stderr line names a start dropped for another stored id). Never
 // panics: the brief is printed after it whatever it returns.
-func recordCodexSessionStart(stdin io.Reader, stderr io.Writer, database *db.DB, row db.TerminalSession) (start sessionStart, err error) {
+func recordCodexSessionStart(h harness.Harness, stdin io.Reader, stderr io.Writer, database *db.DB, row db.TerminalSession) (start sessionStart, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			start, err = sessionStart{}, fmt.Errorf("panic: %v", r)
 		}
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), sessionStartInputWait)
-	ev, err := readHookEvent(ctx, stdin, hookStdinLimit, agentkind.Codex)
+	ev, err := readHookEvent(ctx, stdin, hookStdinLimit, h)
 	cancel()
 	if errors.Is(err, io.EOF) {
 		return sessionStart{}, nil // a manual run with stdin closed
@@ -289,17 +289,17 @@ func recordCodexSessionStart(stdin io.Reader, stderr io.Writer, database *db.DB,
 		return sessionStart{}, fmt.Errorf("reading the hook input: %w", err)
 	}
 	start.ev = ev
-	thread := codexRouteThread(stderr, row, ev, os.Getenv)
-	if planCodexSessionStart(row.ClaudeSessionID, ev, thread) == sessionStartNone {
-		noteForeignCodexSession(stderr, row, ev.SessionID, "SessionStart ("+codexSessionSource(ev)+")")
+	thread := startRouteThread(stderr, row, ev, os.Getenv)
+	if planCodexSessionStart(row.Kind, row.AgentSessionID, ev, thread) == sessionStartNone {
+		noteForeignCodexSession(stderr, row, ev.SessionID, "SessionStart ("+startSource(ev)+")")
 	}
-	err = applyCodexSessionStart(database, row, ev, thread, hookNow())
+	err = applyLaunchSessionStart(database, row, ev, thread, hookNow())
 	own, ownErr := rowOnConversation(database, row.ID, ev.SessionID)
 	start.own = own
 	return start, errors.Join(err, ownErr)
 }
 
-// codexRouteThread is the thread codex-run's relay registered for this run,
+// startRouteThread is the thread codex-run's relay registered for this run,
 // asked only where it decides the plan: under codex-run, on a startup of an
 // id the row does not store. The relay registers the new thread as it hands
 // the screen the reply, so the hook may come first: it waits for its own id
@@ -307,21 +307,29 @@ func recordCodexSessionStart(stdin io.Reader, stderr io.Writer, database *db.DB,
 // not asked, and when the host does not answer (one stderr line with a code
 // alone) or is too old to tell: the start is then planned as without
 // codex-run.
-func codexRouteThread(stderr io.Writer, row db.TerminalSession, ev hookEvent, getenv func(string) string) string {
-	if codexSessionSource(ev) != "startup" {
+func startRouteThread(stderr io.Writer, row db.TerminalSession, ev hookEvent, getenv func(string) string) string {
+	if startSource(ev) != "startup" {
 		return ""
 	}
-	return askCodexRouteThread(stderr, "workbench brief", row, ev.SessionID, registerRouteWait, getenv)
+	return askRouteThread(stderr, "workbench brief", row, ev.SessionID, registerRouteWait, getenv)
 }
 
-// askCodexRouteThread asks the run's session host for the relay's thread
+// underScreenRelay: this hook runs under a harness's screen relay.
+func underScreenRelay(getenv func(string) string) bool {
+	return slices.ContainsFunc(harness.With[harness.ScreenRelay](), func(h harness.Harness) bool {
+		r, _ := harness.As[harness.ScreenRelay](h)
+		return r.ScreenRelay().Active(getenv)
+	})
+}
+
+// askRouteThread asks the run's session host for the relay's thread
 // when sessionID could be it: under codex-run (its socket, the run token and
 // the host socket in the environment), a valid id that row does not store
 // while it stores one, waiting up to wait for it. The row is compared
 // first, so a hook of the row's own session never dials. "" when not asked
 // or the host does not tell (one stderr line prefixed with what, with a code
 // alone; none for a host from before the relay). A panic costs the line, not the hook.
-func askCodexRouteThread(stderr io.Writer, what string, row db.TerminalSession, sessionID string,
+func askRouteThread(stderr io.Writer, what string, row db.TerminalSession, sessionID string,
 	wait time.Duration, getenv func(string) string) (thread string) {
 	defer func() {
 		if recover() != nil {
@@ -329,11 +337,11 @@ func askCodexRouteThread(stderr io.Writer, what string, row db.TerminalSession, 
 			fmt.Fprintf(stderr, "watchtower: %s: route thread not read: internal_error\n", what)
 		}
 	}()
-	if !terminal.IsSessionID(sessionID) || !row.ClaudeSessionID.Valid || row.ClaudeSessionID.String == sessionID {
+	if !harness.ValidSessionID(harness.ID(row.Kind), sessionID) || !row.AgentSessionID.Valid || row.AgentSessionID.String == sessionID {
 		return ""
 	}
 	token, host := getenv(sessionhost.RunTokenEnv), getenv(sessionhost.RunHostSocketEnv)
-	if getenv(codexrun.SocketEnv) == "" || token == "" || host == "" {
+	if !underScreenRelay(getenv) || token == "" || host == "" {
 		return ""
 	}
 	got, err := sessionstart.Dialer(dialSessionHost).RouteThread(context.Background(), token, sessionID, host, wait)
@@ -347,7 +355,7 @@ func askCodexRouteThread(stderr io.Writer, what string, row db.TerminalSession, 
 	return got
 }
 
-// applyCodexSessionStart makes planCodexSessionStart's writes on row: the id
+// applyLaunchSessionStart makes planCodexSessionStart's writes on row: the id
 // first, so the mark's and the path's guards see the final id, then the
 // run's mark (a codex row has its state hooks by construction, spec §6.3),
 // then the absolute transcript path every accepted start stores, then the
@@ -361,10 +369,10 @@ func askCodexRouteThread(stderr io.Writer, what string, row db.TerminalSession, 
 // session's unchanged compaction, does not wait for the write lock (the
 // clear reads first and writes only a set issue).
 // The mark is stamped at.
-func applyCodexSessionStart(database *db.DB, row db.TerminalSession, ev hookEvent, routeThread string, at time.Time) error {
-	plan := planCodexSessionStart(row.ClaudeSessionID, ev, routeThread)
+func applyLaunchSessionStart(database *db.DB, row db.TerminalSession, ev hookEvent, routeThread string, at time.Time) error {
+	plan := planCodexSessionStart(row.Kind, row.AgentSessionID, ev, routeThread)
 	path := codexPathToStore(row, ev, plan)
-	current := row.ClaudeSessionID.Valid && row.ClaudeSessionID.String == ev.SessionID
+	current := row.AgentSessionID.Valid && row.AgentSessionID.String == ev.SessionID
 	if plan == sessionStartNone && path == "" && !current {
 		return nil
 	}
@@ -374,7 +382,7 @@ func applyCodexSessionStart(database *db.DB, row db.TerminalSession, ev hookEven
 	// The current session with nothing to store (an unchanged compaction)
 	// takes no write lock: only the clear below.
 	if plan != sessionStartNone || path != "" {
-		if moved, err := writeCodexSessionStart(database, row, ev, plan, path, at); err != nil || !moved {
+		if moved, err := writeLaunchSessionStart(database, row, ev, plan, path, at); err != nil || !moved {
 			return err
 		}
 	}
@@ -387,10 +395,10 @@ func applyCodexSessionStart(database *db.DB, row db.TerminalSession, ev hookEven
 	return nil
 }
 
-// writeCodexSessionStart is applyCodexSessionStart's one transaction: the
+// writeLaunchSessionStart is applyLaunchSessionStart's one transaction: the
 // id, the run's mark and the path. moved is false when the id write lost a
 // race, and nothing was written then.
-func writeCodexSessionStart(database *db.DB, row db.TerminalSession, ev hookEvent, plan sessionStartPlan, path string, at time.Time) (moved bool, err error) {
+func writeLaunchSessionStart(database *db.DB, row db.TerminalSession, ev hookEvent, plan sessionStartPlan, path string, at time.Time) (moved bool, err error) {
 	cwd := hookCwd("SessionStart", "", ev.Cwd) // read before the write lock is taken
 	err = database.WithAgentStartTx(func(w db.AgentStartTx) error {
 		ok, err := writeCodexSessionID(w, row, ev, plan)
@@ -425,7 +433,7 @@ func writeCodexSessionID(database db.AgentStartTx, row db.TerminalSession, ev ho
 		return database.SetTerminalAgentSessionID(row.ID, row.WorkbenchID.Int64, ev.SessionID,
 			absTranscriptPath(ev.TranscriptPath))
 	case sessionStartMove:
-		_, err := database.SetTerminalClaudeSessionID(row.ID, row.WorkbenchID.Int64, ev.SessionID)
+		_, err := database.SwitchTerminalAgentSessionID(row.ID, row.WorkbenchID.Int64, ev.SessionID)
 		return err == nil, err
 	case sessionStartMark, sessionStartNone:
 	}
@@ -439,7 +447,7 @@ func codexStartMarksRun(plan sessionStartPlan, ev hookEvent) bool {
 	case sessionStartSet, sessionStartMark:
 		return true
 	case sessionStartMove:
-		return newRunSources[codexSessionSource(ev)]
+		return newRunSources[startSource(ev)]
 	case sessionStartNone:
 	}
 	return false
@@ -455,7 +463,7 @@ func codexPathToStore(row db.TerminalSession, ev hookEvent, plan sessionStartPla
 		return ""
 	case plan == sessionStartMove:
 		return path // the move cleared the old session's path
-	case row.ClaudeSessionID.String == ev.SessionID && row.TranscriptPath.String != path:
+	case row.AgentSessionID.String == ev.SessionID && row.TranscriptPath.String != path:
 		return path
 	}
 	return ""

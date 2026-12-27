@@ -524,7 +524,7 @@ final class HostRestartStep {
                 guard let row = mine[info.row] else { continue }
                 list.merge([HostRestartList.Row(scope: info.scope, rowID: info.row,
                                                 agent: row.kind.agent?.rawValue ?? "",
-                                                resumeID: row.claudeSessionID ?? "")])
+                                                resumeID: row.agentSessionID ?? "")])
             } else {
                 list.merge([HostRestartList.Row(scope: info.scope, rowID: info.row, agent: "", resumeID: "")])
             }

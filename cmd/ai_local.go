@@ -17,11 +17,11 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/localonly"
 	"watchtower/internal/localsetup"
 	"watchtower/internal/media"
 	"watchtower/internal/netsec"
-	"watchtower/internal/ollama"
 	"watchtower/internal/providers"
 )
 
@@ -193,8 +193,9 @@ func runAILocalStatus(cmd *cobra.Command, _ []string) error {
 }
 
 func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
+	server := localserver.Registered()
 	st := aiLocalStatusJSON{
-		Models: []string{}, Allowed: providers.Allowed("ollama") == nil,
+		Models: []string{}, Allowed: providers.Allowed(string(server.ID())) == nil,
 		Download: readDownload(filepath.Dir(localOnlyPath())), ModelNames: map[string]string{},
 	}
 	for _, m := range localsetup.Models() {
@@ -211,8 +212,8 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 	if unread {
 		ai.LocalOnly.Enabled = true // the guard holds everything back
 	}
-	setting := ai.LocalOnly
-	st.Enabled, st.Model, st.Server, st.OnBattery = setting.Enabled, setting.Model, ai.OllamaURL, setting.OnBattery
+	setting, address := ai.LocalOnly, server.ServerAddress(ai)
+	st.Enabled, st.Model, st.Server, st.OnBattery = setting.Enabled, setting.Model, address, setting.OnBattery
 	st.Sources = append([]string{}, setting.Sources...)
 	st.readChoice(file, ai)
 	work, err := st.readWork(file.cfg, setting)
@@ -221,7 +222,7 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 	}
 	since := work.since
 	var seen localLook
-	if st.Allowed && ai.OllamaURL != "" {
+	if st.Allowed && address != "" {
 		seen = lookAtServer(ctx, ai)
 		st.Models = append(st.Models, seen.models...)
 	}
@@ -230,7 +231,7 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 	if unread {
 		noModels := ""
 		if len(st.Models) == 0 {
-			noModels = noModelsText(ai.OllamaURL, seen)
+			noModels = noModelsText(address, seen)
 		}
 		st.State = string(localonly.SettingsUnread)
 		st.Text = file.unreadText(st.Allowed, noModels)
@@ -270,7 +271,7 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 		}
 	default:
 		switch {
-		case sends && missing && work.outage.GoesOn(aiLocalNow(), guarded.OllamaURL, guarded.LocalOnly.Model):
+		case sends && missing && work.outage.GoesOn(aiLocalNow(), localserver.Registered().ServerAddress(guarded), guarded.LocalOnly.Model):
 			st.Text += st.goesToCloud(work, guarded)
 		case sends && missing && work.unread:
 			// The daemon may be sending with the database it holds open.
@@ -324,7 +325,7 @@ func (st *aiLocalStatusJSON) readChoice(file localOnlyFile, ai config.AIConfig) 
 func (st *aiLocalStatusJSON) goesToCloud(work localWork, ai config.AIConfig) string {
 	now, from := aiLocalNow(), work.outage.OpensAt()
 	st.CloudFrom = from.UTC().Format(time.RFC3339)
-	st.Sending = work.sent && work.outage.Open(now, ai.OllamaURL, ai.LocalOnly.Model)
+	st.Sending = work.sent && work.outage.Open(now, localserver.Registered().ServerAddress(ai), ai.LocalOnly.Model)
 	if now.Before(from) {
 		return " · work goes to Claude or Codex from " + sinceText(from, now)
 	}
@@ -351,7 +352,7 @@ func daemonCycleLength(cfg *config.Config) time.Duration {
 // localLook is what the server said within aiLocalLookLimit.
 type localLook struct {
 	models []string
-	state  ollama.State
+	state  localserver.State
 	err    error
 }
 
@@ -363,7 +364,8 @@ func lookAtServer(ctx context.Context, ai config.AIConfig) localLook {
 		model = "" // only the menu needs the server
 	}
 	var l localLook
-	l.models, l.state, l.err = ollama.Look(ctx, ai.OllamaURL, model)
+	server := localserver.Registered()
+	l.models, l.state, l.err = server.Look(ctx, server.ServerAddress(ai), model)
 	return l
 }
 
@@ -375,7 +377,7 @@ func noModelsText(server string, seen localLook) string {
 	case err == nil && !netsec.IsLoopbackHost(u.Hostname()):
 		return localonly.NotThisMac.Text()
 	case seen.err != nil:
-		return localonly.ReasonOf(ollama.AnswerFrom(seen.state, seen.err)).Text()
+		return localonly.ReasonOf(localserver.AnswerFrom(seen.state, seen.err)).Text()
 	}
 	return localonly.ModelMissing.Text()
 }
@@ -407,7 +409,7 @@ func localStateOf(ctx context.Context, ai config.AIConfig, allowed bool, seen lo
 	deps := aiLocalDeps
 	deps.Logf = func(string, ...any) {} // a look at the state is no waiting call
 	if deps.CheckLoaded == nil {
-		deps.CheckLoaded = func(context.Context, string, string) (ollama.State, error) { return seen.state, seen.err }
+		deps.CheckLoaded = func(context.Context, string, string) (localserver.State, error) { return seen.state, seen.err }
 	}
 	err := localonly.Check(ctx, ai, deps)
 	var wait *localonly.Waiting
@@ -569,7 +571,7 @@ func aiLocalTest(ctx context.Context) aiLocalTestJSON {
 	if err != nil {
 		return aiLocalTestJSON{Text: err.Error(), ContextTokens: tokens, Reason: reason}
 	}
-	if aiLocalTestModel == "" || ollama.SameModel(aiLocalTestModel, chosen) {
+	if aiLocalTestModel == "" || localserver.Registered().SameModel(aiLocalTestModel, chosen) {
 		forgetFailedLoad(cfg)
 	}
 	return aiLocalTestJSON{OK: true, Text: "Ready", ContextTokens: tokens}

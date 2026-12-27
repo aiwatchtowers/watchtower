@@ -11,7 +11,7 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/providerrouting"
 )
 
@@ -338,7 +338,7 @@ func TestGuard_TickBeforeTheSendDecidesOnceMore(t *testing.T) {
 	})
 	t.Run("the local model is away", func(t *testing.T) {
 		r := newRig(t)
-		r.state = ollama.State{Reachable: true}
+		r.state = localserver.State{Reachable: true}
 		r.cloud.on = leaf(r, slack)
 		_, err := call(background("digest.channel"), r.wrap())
 		requireWaitReason(t, err, ModelMissing)

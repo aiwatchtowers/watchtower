@@ -9,13 +9,13 @@ package struct LocalModelList: Decodable, Equatable, Sendable {
         package let line: String
         package let downloadGB: Int
         package let minMemoryGB: Int
-        package let minOllama: String
+        package let minServer: String
         /// For the sentence about too little space only: `fitsDisk` decides.
         package let needsFreeGB: Int
         package let installed: Bool
         package let fitsMemory: Bool
         package let fitsDisk: Bool
-        package let needsNewerOllama: Bool
+        package let needsNewerServer: Bool
         package let recommended: Bool
 
         package var id: String { tag }
@@ -24,11 +24,11 @@ package struct LocalModelList: Decodable, Equatable, Sendable {
             case name, tag, line, installed, recommended
             case downloadGB = "download_gb"
             case minMemoryGB = "min_memory_gb"
-            case minOllama = "min_ollama"
+            case minServer = "min_server"
             case needsFreeGB = "needs_free_gb"
             case fitsMemory = "fits_memory"
             case fitsDisk = "fits_disk"
-            case needsNewerOllama = "needs_newer_ollama"
+            case needsNewerServer = "needs_newer_server"
         }
     }
 
@@ -37,7 +37,7 @@ package struct LocalModelList: Decodable, Equatable, Sendable {
     /// as local AI is forbidden or no model fits the memory.
     package let serverState: String
     /// Why it is not ready.
-    package let ollamaText: String
+    package let serverText: String
     /// With invalid: what answers at `server` is not Ollama.
     package let otherProgram: Bool
     /// Ollama's; "" when it could not be read.
@@ -52,8 +52,8 @@ package struct LocalModelList: Decodable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case models, version, server, allowed
-        case serverState = "ollama"
-        case ollamaText = "ollama_text"
+        case serverState = "server_state"
+        case serverText = "server_text"
         case otherProgram = "other_program"
         case memoryGB = "memory_gb"
         case freeGB = "free_gb"
@@ -118,7 +118,7 @@ package protocol LocalModelPulling: AnyObject {
 
 /// Ollama's own app; one from Homebrew has none.
 @MainActor
-package protocol OllamaAppProviding {
+package protocol LocalServerAppProviding {
     var isInstalled: Bool { get }
     /// False when macOS could not open it.
     func open() async -> Bool

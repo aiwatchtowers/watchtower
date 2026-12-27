@@ -16,8 +16,9 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/harness/localserver"
+	_ "watchtower/internal/harness/ollama" // the server localserver.Registered finds
 	"watchtower/internal/localonly"
-	"watchtower/internal/ollama"
 	"watchtower/internal/prompts"
 )
 
@@ -86,8 +87,8 @@ func localRig(t *testing.T) (r *savedRig, modelLock string) {
 	cfg := &config.Config{ActiveWorkspace: "acme"}
 	cfg.AI.LocalOnly = config.LocalOnlyConfig{Enabled: true, Sources: []string{config.LocalOnlyMeetings}, Model: "m"}
 	require.NoError(t, os.MkdirAll(cfg.WorkspaceDir(), 0o700))
-	up := func(context.Context, string, string) (ollama.State, error) {
-		return ollama.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}, nil
+	up := func(context.Context, string, string) (localserver.State, error) {
+		return localserver.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}, nil
 	}
 	r.pipe = New(r.db, cfg, localonly.Wrap(cfg, &savedGen{on: func() error { return errors.New("went to the cloud") }}, localonly.Deps{
 		Settings:   func() (config.AIConfig, error) { return cfg.AI, nil },

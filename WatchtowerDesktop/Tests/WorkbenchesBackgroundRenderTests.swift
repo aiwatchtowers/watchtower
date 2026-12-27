@@ -86,7 +86,7 @@ final class WorkbenchesBackgroundRenderTests: XCTestCase {
             let row = try await manager.dbPool.write { db in
                 try TerminalSessionQueries.create(db, .init(
                     projectID: projectID, kind: .claude, title: title, folderPath: folder.path,
-                    claudeSessionID: UUID().uuidString.lowercased()
+                    agentSessionID: UUID().uuidString.lowercased()
                 ))
             }
             sessions.append(row)

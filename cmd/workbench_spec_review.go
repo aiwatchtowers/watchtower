@@ -149,7 +149,9 @@ func runSpecReviewRun(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
 	}
-	applyProviderOverride(cfg)
+	if err := applyProviderOverride(cfg); err != nil {
+		return err
+	}
 	database, err := db.Open(cfg.DBPath())
 	if err != nil {
 		return fmt.Errorf("opening database: %w", err)
@@ -217,7 +219,7 @@ func specReviewFeed(database *db.DB) func(context.Context, int64) ([]sessionfeed
 		if err != nil {
 			return nil, fmt.Errorf("session %d conversations: %w", id, err)
 		}
-		feed, err := sessionfeed.Build(convs, nil, sessionFeedAskLookup(database, sess.WorkbenchID))
+		feed, err := sessionfeed.BuildContext(ctx, convs, nil, sessionFeedAskLookup(database, sess.WorkbenchID))
 		if err != nil {
 			return nil, fmt.Errorf("session %d feed: %w", id, err)
 		}

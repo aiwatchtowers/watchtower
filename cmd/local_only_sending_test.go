@@ -167,7 +167,7 @@ func TestLocalOnlySending_ProviderOfTheCommand(t *testing.T) {
 	old := flagProvider
 	t.Cleanup(func() { flagProvider = old })
 	flagProvider = "ollama"
-	applyProviderOverride(cfg)
+	require.NoError(t, applyProviderOverride(cfg))
 	require.Equal(t, "ollama", cfg.AI.Provider)
 	_, _, _, err := cliGenerator(cfg).Generate(slackCall(), "s", "u", "")
 	requireLocalWait(t, err)

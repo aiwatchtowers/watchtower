@@ -92,6 +92,7 @@ type WatchmanGoalSession struct {
 // WatchmanGoalSessionsTx lists the armed sessions on targetID or a target
 // under it, by id: WatchmanGoalFacts.Sessions of one goal.
 func WatchmanGoalSessionsTx(tx *sql.Tx, targetID int64) ([]WatchmanGoalSession, error) {
+	//nolint:gosec // G202: armedSessionsFrom is a constant query over constant names and the agent kinds; every value is a bound arg.
 	rows, err := tx.Query(`
 		WITH RECURSIVE tree(id) AS (
 			SELECT ?
@@ -99,7 +100,7 @@ func WatchmanGoalSessionsTx(tx *sql.Tx, targetID int64) ([]WatchmanGoalSession, 
 			SELECT t.id FROM targets t JOIN tree ON t.parent_id = tree.id
 		)
 		SELECT ts.id, ts.project_id, ts.title
-		FROM (`+armedSessionsFrom+`) armed JOIN terminal_sessions ts ON ts.id = armed.id
+		FROM (`+armedSessionsFrom()+`) armed JOIN terminal_sessions ts ON ts.id = armed.id
 		WHERE armed.target_id IN (SELECT id FROM tree) AND ts.`+NotDeletingSQL+` ORDER BY ts.id`, targetID)
 	if err != nil {
 		return nil, fmt.Errorf("listing the armed sessions of target %d: %w", targetID, err)
@@ -140,7 +141,7 @@ func (db *DB) WatchmanGoalBoard(ctx context.Context, workbenchID int64) ([]Watch
 			UNION
 			SELECT tree.root, t.id FROM targets t JOIN tree ON t.parent_id = tree.id
 		),
-		armed AS MATERIALIZED (SELECT id, target_id FROM (`+armedSessionsFrom+`))
+		armed AS MATERIALIZED (SELECT id, target_id FROM (`+armedSessionsFrom()+`))
 		SELECT g.target_id, g.goal, g.revision,
 			(SELECT COUNT(*) FROM watchman_criteria c WHERE c.target_id = g.target_id AND c.verdict = 'met'),
 			(SELECT COUNT(*) FROM watchman_criteria c WHERE c.target_id = g.target_id),

@@ -13,7 +13,7 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/providers"
 )
 
@@ -65,9 +65,10 @@ func (g guard) generateLocal(ctx context.Context, ai config.AIConfig, system, us
 
 	run, stop := untilCancelled(ctx)
 	defer stop()
+	address := localserver.Registered().ServerAddress(ai)
 	c := &localCall{
 		guard: g, run: run, ai: ai, reply: reply,
-		gen: g.d.NewLocal(ai.OllamaURL, ai.LocalOnly.Model), system: system, user: user, session: session,
+		gen: g.d.NewLocal(address, ai.LocalOnly.Model), system: system, user: user, session: session,
 	}
 	unlock, waited, err := c.loadAndLock()
 	if err != nil {
@@ -154,7 +155,7 @@ func promptTokens(system, user string) int64 { return int64(len(system)+len(user
 
 // replyShape is what the local model must answer with.
 type replyShape struct {
-	options ollama.CallOptions
+	options localserver.CallOptions
 	// check, when set, is options.Schema ready to check a reply against.
 	check *jsonschema.Resolved
 }
@@ -163,7 +164,7 @@ type replyShape struct {
 // none is not run: without one the model can answer with an empty result that
 // looks like a good one.
 func (g guard) replyFor(ctx context.Context) (replyShape, error) {
-	r := replyShape{options: ollama.CallOptions{Reasoning: "none"}}
+	r := replyShape{options: localserver.CallOptions{Reasoning: "none"}}
 	tag, _ := digest.SourceFromContext(ctx)
 	row, ok := digest.LocalCallFor(tag)
 	if !ok {
@@ -241,7 +242,7 @@ func (c *localCall) load(ctx context.Context) error {
 	if planned {
 		check = c.d.CheckOnThisMac
 	}
-	st, err := check(ctx, c.ai.OllamaURL, c.ai.LocalOnly.Model)
+	st, err := check(ctx, localserver.Registered().ServerAddress(c.ai), c.ai.LocalOnly.Model)
 	// The server said so, or had the model and did not finish in loadLimit.
 	if err != nil && st.OnThisMac && (st.Reachable || ctx.Err() != nil) && c.run.Err() == nil {
 		return c.waiting(c.run, ModelNotLoaded, err)
@@ -261,7 +262,7 @@ func (c *localCall) load(ctx context.Context) error {
 }
 
 // roomy is a Waiting when the model runs with too small a context.
-func (c *localCall) roomy(st ollama.State) error {
+func (c *localCall) roomy(st localserver.State) error {
 	if st.ContextTokens < minContextTokens {
 		return c.waiting(c.run, ContextTooSmall, fmt.Errorf("the server reports %d tokens", st.ContextTokens))
 	}
@@ -269,18 +270,18 @@ func (c *localCall) roomy(st ollama.State) error {
 }
 
 // ready is nil only when a check confirmed that the model runs on this Mac.
-func (c *localCall) ready(st ollama.State, err error) error {
+func (c *localCall) ready(st localserver.State, err error) error {
 	if c.run.Err() != nil {
 		return c.run.Err()
 	}
-	answer := ollama.AnswerFrom(st, err)
-	if answer == ollama.AnswerReady {
+	answer := localserver.AnswerFrom(st, err)
+	if answer == localserver.AnswerReady {
 		return nil
 	}
 	wait := c.waiting(c.run, ReasonOf(answer), err)
 	// A model this call loaded ended the outage, also one still on record. A
 	// prompt is only given to a loaded model, so none was sent either.
-	wait.Missing = !c.loaded && (answer == ollama.AnswerRefused || answer == ollama.AnswerNoModel)
+	wait.Missing = !c.loaded && (answer == localserver.AnswerRefused || answer == localserver.AnswerNoModel)
 	return wait
 }
 
@@ -316,7 +317,7 @@ func (c *localCall) generate(ctx context.Context) (string, *digest.Usage, error)
 // try sends the prompt once. A cloud model can appear under the same name at
 // any time, so where the model runs is checked right before.
 func (c *localCall) try(ctx context.Context) (string, *digest.Usage, error) {
-	st, err := c.d.CheckOnThisMac(ctx, c.ai.OllamaURL, c.ai.LocalOnly.Model)
+	st, err := c.d.CheckOnThisMac(ctx, localserver.Registered().ServerAddress(c.ai), c.ai.LocalOnly.Model)
 	if ctx.Err() != nil && c.run.Err() == nil {
 		// The first try and the check after it used up the time. The server
 		// answered that check, so it is not to blame.
@@ -331,7 +332,7 @@ func (c *localCall) try(ctx context.Context) (string, *digest.Usage, error) {
 	// The options, even empty, also keep the request on this Mac: no proxy, no
 	// redirect, only a loopback peer; and they report a cut reply.
 	c.sent = true
-	text, usage, _, err := c.gen.Generate(ollama.WithCallOptions(ctx, c.reply.options), c.system, c.user, "")
+	text, usage, _, err := c.gen.Generate(localserver.WithCallOptions(ctx, c.reply.options), c.system, c.user, "")
 	if err == nil || badReply(err) {
 		answeredAt.Store(time.Now().UnixNano())
 	}
@@ -368,19 +369,19 @@ func (c *localCall) explain(ctx context.Context, err error) error {
 		return &ItemError{Kind: TooLong, Cause: err}
 	case category == providers.Model || category == providers.Overload ||
 		category == providers.RateLimit || category == providers.Auth:
-		return c.failed(ollama.AnswerOf(err), category, err)
+		return c.failed(localserver.AnswerOf(err), category, err)
 	}
 	// A dropped connection is the server going away, for example a restart: by
 	// the time it is asked again it may be back, and the item is not to blame.
 	if digest.NetworkFailure(err) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return c.failed(ollama.AnswerOf(err), category, err)
+		return c.failed(localserver.AnswerOf(err), category, err)
 	}
 	return c.itemUnlessDown(BadReply, err)
 }
 
 func badReply(err error) bool {
 	var failure *providers.Failure
-	return errors.Is(err, ollama.ErrCutReply) ||
+	return errors.Is(err, localserver.ErrCutReply) ||
 		(errors.As(err, &failure) && failure.Category == providers.InvalidOutput)
 }
 
@@ -389,19 +390,19 @@ func badReply(err error) bool {
 func (c *localCall) itemUnlessDown(kind ItemKind, cause error) error {
 	ctx, cancel := context.WithTimeout(digest.WithSource(c.run, "probe"), answerLimit)
 	defer cancel()
-	_, _, _, err := c.gen.Generate(ollama.WithCallOptions(ctx, ollama.CallOptions{Reasoning: "none"}), "", probePrompt, "")
+	_, _, _, err := c.gen.Generate(localserver.WithCallOptions(ctx, localserver.CallOptions{Reasoning: "none"}), "", probePrompt, "")
 	switch {
 	case c.run.Err() != nil:
 		return c.run.Err()
 	case err != nil && !badReply(err):
-		return c.failed(ollama.AnswerOf(err), providers.Unknown, cause)
+		return c.failed(localserver.AnswerOf(err), providers.Unknown, cause)
 	}
 	return &ItemError{Kind: kind, Cause: cause}
 }
 
 // failed is a Waiting after a model call. Only the category is logged: a
 // server's own message may quote the prompt.
-func (c *localCall) failed(a ollama.Answer, category providers.ErrorCategory, cause error) error {
+func (c *localCall) failed(a localserver.Answer, category providers.ErrorCategory, cause error) error {
 	r := ReasonOf(a)
 	c.logWaiting(c.run, r, string(category))
 	return &Waiting{Reason: r, Cause: cause}

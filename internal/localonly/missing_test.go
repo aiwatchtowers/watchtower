@@ -14,19 +14,20 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/fsutil"
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/localserver"
+	_ "watchtower/internal/harness/ollama" // the server localserver.Registered finds
 	"watchtower/internal/providers"
 )
 
-type stateCheck = func(context.Context, string, string) (ollama.State, error)
+type stateCheck = func(context.Context, string, string) (localserver.State, error)
 
 // realCheck asks the server at url with the real check, for errors as
 // production has them.
 func realCheck(url string) stateCheck {
-	return func(ctx context.Context, _, model string) (ollama.State, error) {
+	return func(ctx context.Context, _, model string) (localserver.State, error) {
 		ctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 		defer cancel()
-		return ollama.CheckOnThisMac(ctx, url, model)
+		return localserver.Registered().CheckOnThisMac(ctx, url, model)
 	}
 }
 
@@ -50,31 +51,33 @@ func TestWaiting_MissingOnlyBeforeSending(t *testing.T) {
 	defer close(release)
 
 	load := func(check stateCheck) func(*rig) { return func(r *rig) { r.d.CheckLocal = check } }
-	state := func(st ollama.State) func(*rig) { return func(r *rig) { r.state = st } }
+	state := func(st localserver.State) func(*rig) { return func(r *rig) { r.state = st } }
 	for name, tc := range map[string]struct {
 		set     func(*rig)
 		want    Reason
 		missing bool
 	}{
-		"refused":                   {load(realCheck(stopped)), ServerDown, true},
-		"refused right before":      {func(r *rig) { r.d.CheckOnThisMac = realCheck(stopped) }, ServerDown, false},
-		"model not listed":          {state(ollama.State{Reachable: true}), ModelMissing, true},
-		"slow":                      {load(realCheck(silent.URL)), ServerSlow, false},
-		"no valid answer":           {load(realCheck(broken.URL)), ServerInvalid, false},
-		"another program's list":    {load(realCheck(other.URL)), ServerInvalid, false},
-		"an error nobody checked":   {load(func(context.Context, string, string) (ollama.State, error) { return ollama.State{}, errors.New("odd") }), ServerDown, false},
-		"address elsewhere":         {state(ollama.State{}), NotThisMac, false},
-		"cloud model":               {state(ollama.State{Reachable: true, Installed: true}), NotThisMac, false},
-		"context too small":         {state(ollama.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 8_000}), ContextTooSmall, false},
+		"refused":                {load(realCheck(stopped)), ServerDown, true},
+		"refused right before":   {func(r *rig) { r.d.CheckOnThisMac = realCheck(stopped) }, ServerDown, false},
+		"model not listed":       {state(localserver.State{Reachable: true}), ModelMissing, true},
+		"slow":                   {load(realCheck(silent.URL)), ServerSlow, false},
+		"no valid answer":        {load(realCheck(broken.URL)), ServerInvalid, false},
+		"another program's list": {load(realCheck(other.URL)), ServerInvalid, false},
+		"an error nobody checked": {load(func(context.Context, string, string) (localserver.State, error) {
+			return localserver.State{}, errors.New("odd")
+		}), ServerDown, false},
+		"address elsewhere":         {state(localserver.State{}), NotThisMac, false},
+		"cloud model":               {state(localserver.State{Reachable: true, Installed: true}), NotThisMac, false},
+		"context too small":         {state(localserver.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 8_000}), ContextTooSmall, false},
 		"battery":                   {func(r *rig) { r.d.OnBattery = func() (bool, error) { return true, nil } }, OnBattery, false},
 		"policy":                    {func(r *rig) { r.d.Allowed = func() error { return errors.New("no") } }, Policy, false},
 		"a lock that does not open": {func(r *rig) { require.NoError(t, os.Symlink(lockFile, r.lockPath(lockFile))) }, LockFileTrouble, false},
-		"a model that does not load": {load(func(context.Context, string, string) (ollama.State, error) {
-			return ollama.State{Reachable: true, Installed: true, OnThisMac: true}, errors.New("out of memory")
+		"a model that does not load": {load(func(context.Context, string, string) (localserver.State, error) {
+			return localserver.State{Reachable: true, Installed: true, OnThisMac: true}, errors.New("out of memory")
 		}), ModelNotLoaded, false},
-		"refused during the load": {load(func(ctx context.Context, url, model string) (ollama.State, error) {
+		"refused during the load": {load(func(ctx context.Context, url, model string) (localserver.State, error) {
 			_, err := realCheck(stopped)(ctx, url, model)
-			return ollama.State{Installed: true, OnThisMac: true}, err
+			return localserver.State{Installed: true, OnThisMac: true}, err
 		}), ServerInvalid, false},
 		"settings unread": {func(r *rig) { r.readErr = errors.New("damaged") }, SettingsUnread, false},
 	} {
@@ -120,7 +123,7 @@ func TestWaiting_MissingOnlyBeforeSending(t *testing.T) {
 		r := newRig(t, config.LocalOnlySlack)
 		r.local.reply = "not json"
 		asked := 0
-		r.d.CheckOnThisMac = func(ctx context.Context, url, model string) (ollama.State, error) {
+		r.d.CheckOnThisMac = func(ctx context.Context, url, model string) (localserver.State, error) {
 			if asked++; asked == 2 {
 				return realCheck(stopped)(ctx, url, model)
 			}

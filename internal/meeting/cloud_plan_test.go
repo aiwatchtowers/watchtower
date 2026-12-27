@@ -14,8 +14,9 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness/localserver"
+	_ "watchtower/internal/harness/ollama" // the server localserver.Registered finds
 	"watchtower/internal/localonly"
-	"watchtower/internal/ollama"
 	"watchtower/internal/policy/policytest"
 	"watchtower/internal/sessions"
 )
@@ -47,7 +48,9 @@ func sendingRig(t *testing.T, cloud digest.Generator) (r *savedRig, entries *int
 			Model: "m", WhenUnavailable: config.LocalOnlyCloud},
 	}
 	require.NoError(t, os.MkdirAll(cfg.WorkspaceDir(), 0o700))
-	missing := func(context.Context, string, string) (ollama.State, error) { return ollama.State{Reachable: true}, nil }
+	missing := func(context.Context, string, string) (localserver.State, error) {
+		return localserver.State{Reachable: true}, nil
+	}
 	entries = new(int)
 	r.pipe = New(r.db, cfg, localonly.Wrap(cfg, cloud, localonly.Deps{
 		Settings:   func() (config.AIConfig, error) { return cfg.AI, nil },

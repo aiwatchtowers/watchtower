@@ -21,7 +21,8 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/localserver"
+	_ "watchtower/internal/harness/ollama" // the server localserver.Registered finds
 	"watchtower/internal/policy"
 	"watchtower/internal/policy/policytest"
 	"watchtower/internal/providerrouting"
@@ -50,14 +51,14 @@ func newSendRig(t *testing.T) *sendRig {
 	policytest.Set(t, nil)
 	r := &sendRig{rig: newRig(t, config.LocalOnlySlack), age: 31 * time.Minute, seenAgo: time.Minute}
 	r.setting = sendingSettings()
-	r.state = ollama.State{Reachable: true} // the model is not installed
+	r.state = localserver.State{Reachable: true} // the model is not installed
 	settings := r.d.Settings
 	r.d.Settings = func() (config.AIConfig, error) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		return settings()
 	}
-	check := func(context.Context, string, string) (ollama.State, error) {
+	check := func(context.Context, string, string) (localserver.State, error) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		return r.state, nil
@@ -216,16 +217,16 @@ func TestSend_OnlyWhenOpen(t *testing.T) {
 // the lock held.
 func TestSend_MissingUnderTheLock(t *testing.T) {
 	refused := realCheck(stoppedServer())
-	ready := func(context.Context, string, string) (ollama.State, error) {
-		return ollama.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}, nil
+	ready := func(context.Context, string, string) (localserver.State, error) {
+		return localserver.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}, nil
 	}
 	for name, tc := range map[string]struct {
 		after stateCheck
 		want  Reason
 	}{
 		"loaded, then refused": {refused, ServerDown},
-		"loaded, then no such model": {func(context.Context, string, string) (ollama.State, error) {
-			return ollama.State{Reachable: true}, nil
+		"loaded, then no such model": {func(context.Context, string, string) (localserver.State, error) {
+			return localserver.State{Reachable: true}, nil
 		}, ModelMissing},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -241,7 +242,7 @@ func TestSend_MissingUnderTheLock(t *testing.T) {
 		unlock, err := fsutil.LockFile(context.Background(), r.lockPath(lockFile))
 		require.NoError(t, err)
 		loads := 0
-		r.d.CheckLocal = func(ctx context.Context, url, model string) (ollama.State, error) {
+		r.d.CheckLocal = func(ctx context.Context, url, model string) (localserver.State, error) {
 			if loads++; loads > 1 {
 				return refused(ctx, url, model)
 			}
@@ -290,9 +291,9 @@ func TestSend_CallIsPassedWhole(t *testing.T) {
 // or fails as it does today.
 func TestSend_NeverFor(t *testing.T) {
 	stopped := stoppedServer()
-	ready := ollama.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}
+	ready := localserver.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}
 	broken := func(err error) stateCheck {
-		return func(context.Context, string, string) (ollama.State, error) { return ollama.State{}, err }
+		return func(context.Context, string, string) (localserver.State, error) { return localserver.State{}, err }
 	}
 	for name, tc := range map[string]struct {
 		set func(*testing.T, *sendRig)
@@ -318,18 +319,18 @@ func TestSend_NeverFor(t *testing.T) {
 		"settings unread":   {set: func(_ *testing.T, r *sendRig) { r.readErr = errors.New("damaged") }},
 		"slow server":       {set: func(_ *testing.T, r *sendRig) { r.d.CheckLocal = broken(context.DeadlineExceeded) }},
 		"no valid answer":   {set: func(_ *testing.T, r *sendRig) { r.d.CheckLocal = realCheck(brokenServer(t)) }},
-		"address elsewhere": {set: func(_ *testing.T, r *sendRig) { r.state = ollama.State{} }},
-		"model elsewhere":   {set: func(_ *testing.T, r *sendRig) { r.state = ollama.State{Reachable: true, Installed: true} }},
+		"address elsewhere": {set: func(_ *testing.T, r *sendRig) { r.state = localserver.State{} }},
+		"model elsewhere":   {set: func(_ *testing.T, r *sendRig) { r.state = localserver.State{Reachable: true, Installed: true} }},
 		"unknown error":     {set: func(_ *testing.T, r *sendRig) { r.d.CheckLocal = broken(errors.New("odd")) }},
 		"model does not load": {set: func(_ *testing.T, r *sendRig) {
-			r.d.CheckLocal = func(context.Context, string, string) (ollama.State, error) {
-				return ollama.State{Reachable: true, Installed: true, OnThisMac: true}, errors.New("loading the model")
+			r.d.CheckLocal = func(context.Context, string, string) (localserver.State, error) {
+				return localserver.State{Reachable: true, Installed: true, OnThisMac: true}, errors.New("loading the model")
 			}
 		}},
 		"refused during the load": {set: func(_ *testing.T, r *sendRig) {
-			r.d.CheckLocal = func(ctx context.Context, url, model string) (ollama.State, error) {
+			r.d.CheckLocal = func(ctx context.Context, url, model string) (localserver.State, error) {
 				_, err := realCheck(stopped)(ctx, url, model)
-				return ollama.State{Installed: true, OnThisMac: true}, err
+				return localserver.State{Installed: true, OnThisMac: true}, err
 			}
 		}},
 		"a lock that does not open": {set: func(t *testing.T, r *sendRig) {
@@ -493,7 +494,7 @@ func TestSend_LastCheckDecides(t *testing.T) {
 			require.NoError(t, err)
 			time.AfterFunc(time.Minute, func() {
 				r.change(func() {
-					r.state = ollama.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}
+					r.state = localserver.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}
 				})
 				unlock()
 			})
@@ -718,7 +719,7 @@ func TestSend_TenMinutes(t *testing.T) {
 			wg.Go(func() { _, hung = call(background("digest.channel"), g) })
 			time.Sleep(time.Second)
 			r.change(func() {
-				r.state = ollama.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}
+				r.state = localserver.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}
 			})
 			start := time.Now()
 			wg.Go(func() { _, pressed = call(button("inbox.style_sample"), g) })
@@ -847,7 +848,7 @@ func TestSend_ButtonGoesFirst(t *testing.T) {
 
 // Work sized for the cloud goes to neither model once it has to stay here.
 func TestSend_PlannedButBack(t *testing.T) {
-	ready := ollama.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}
+	ready := localserver.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}
 	long := strings.Repeat("7", 64_000*3)
 	for name, tc := range map[string]struct {
 		set   func(*sendRig)
@@ -866,11 +867,11 @@ func TestSend_PlannedButBack(t *testing.T) {
 				tc.set(r)
 				asked := false
 				check := r.d.CheckOnThisMac
-				r.d.CheckOnThisMac = func(ctx context.Context, url, model string) (ollama.State, error) {
+				r.d.CheckOnThisMac = func(ctx context.Context, url, model string) (localserver.State, error) {
 					asked = true
 					return check(ctx, url, model)
 				}
-				r.d.CheckLocal = func(context.Context, string, string) (ollama.State, error) {
+				r.d.CheckLocal = func(context.Context, string, string) (localserver.State, error) {
 					t.Error("the model is loaded for work it does not get")
 					return r.state, nil
 				}

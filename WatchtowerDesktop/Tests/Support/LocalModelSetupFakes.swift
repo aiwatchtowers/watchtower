@@ -44,7 +44,7 @@ package final class FakePuller: LocalModelPulling {
 
 @MainActor
 @Observable
-package final class FakeOllamaApp: OllamaAppProviding {
+package final class FakeServerApp: LocalServerAppProviding {
     package var isInstalled = true
     package var opens = true
     /// macOS keeps the call, as while it verifies a new app.
@@ -99,7 +99,7 @@ package final class LocalModelSetupStage {
     /// The shots of the mockup, by its groups, then the states it lacks.
     package enum State: String, CaseIterable, Sendable {
         case notFound, notRunning, didNotStart, otherComputer, otherProgram, serverSlow, serverInvalid, forbidden
-        case choose, oneFits, tooLittleMemory, littleDisk, installed, updateOllama
+        case choose, oneFits, tooLittleMemory, littleDisk, installed, updateServer
         case downloading, stopped, offline, failed, testing, timedOut, onBattery, contextTooSmall, testFailed, saveFailed, ready
         case first, settingsUnread, busy, lockFile, cancelFailed
         case opening, failedOwnWords, longMessage, sizeUnknown, checkingAgain, cancelling, serverNotSaved
@@ -114,7 +114,7 @@ package final class LocalModelSetupStage {
 
     package let cli = LocalOnlyCLI()
     package let puller = FakePuller()
-    package let ollama = FakeOllamaApp()
+    package let ollama = FakeServerApp()
     package let naps = FakeSleep()
     package let setup: LocalModelSetup
     private let clock = Clock()
@@ -124,7 +124,7 @@ package final class LocalModelSetupStage {
 
     package init() {
         setup = LocalModelSetup(
-            makeRunner: { [cli] in cli }, configPath: { "/c.yaml" }, puller: puller, ollama: ollama,
+            makeRunner: { [cli] in cli }, configPath: { "/c.yaml" }, puller: puller, serverApp: ollama,
             now: { [clock] in clock.now }, sleep: { [naps] in try await naps.sleep($0) }
         )
         cli.answer("status", Self.status())
@@ -172,12 +172,12 @@ package final class LocalModelSetupStage {
         """
         {"models":[
           {"name":"Muse Glimmer 1.5","tag":"\(muse)","line":"The most accurate in our tests. Slower.","download_gb":19,"min_memory_gb":64,
-           "min_ollama":"0.40.25","needs_free_gb":29,"installed":\(installed),"fits_memory":\(memory >= 64),"fits_disk":\(installed || free >= 29),
-           "needs_newer_ollama":\(old),"recommended":\(memory >= 64)},
+           "min_server":"0.40.25","needs_free_gb":29,"installed":\(installed),"fits_memory":\(memory >= 64),"fits_disk":\(installed || free >= 29),
+           "needs_newer_server":\(old),"recommended":\(memory >= 64)},
           {"name":"Qwen 4 35B","tag":"\(qwen)","line":"The fastest in our tests. Sometimes puts Chinese characters into answers.",
-           "download_gb":36,"min_memory_gb":\(qwenNeeds),"min_ollama":"0.40.25","needs_free_gb":46,"installed":false,
-           "fits_memory":\(memory >= qwenNeeds),"fits_disk":\(free >= 46),"needs_newer_ollama":\(old),"recommended":false}],
-         "ollama":"\(answer)","ollama_text":"\(text)","other_program":\(other),"version":"0.40.10","server":"\(server)",
+           "download_gb":36,"min_memory_gb":\(qwenNeeds),"min_server":"0.40.25","needs_free_gb":46,"installed":false,
+           "fits_memory":\(memory >= qwenNeeds),"fits_disk":\(free >= 46),"needs_newer_server":\(old),"recommended":false}],
+         "server_state":"\(answer)","server_text":"\(text)","other_program":\(other),"version":"0.40.10","server":"\(server)",
          "memory_gb":\(memory),"free_gb":\(free),"allowed":\(allowed)}
         """
     }
@@ -189,14 +189,14 @@ package final class LocalModelSetupStage {
         switch state {
         case .notFound, .notRunning, .didNotStart, .opening, .otherComputer, .otherProgram, .serverSlow, .serverInvalid,
              .serverNotSaved, .checkingAgain:
-            await reachOllama(state)
+            await reachServer(state)
         case .forbidden: await look(Self.models("", allowed: false))
         case .choose: await look(Self.models())
         case .oneFits: await look(Self.models(qwenNeeds: 128, free: 180))
         case .tooLittleMemory: await look(Self.models("", memory: 32))
         case .littleDisk: await look(Self.models(free: 12))
         case .installed: await look(Self.models(free: 393, installed: true))
-        case .updateOllama:
+        case .updateServer:
             await look(Self.models(old: true))
             setup.startDownload()
         case .first:
@@ -223,7 +223,7 @@ package final class LocalModelSetupStage {
 
     private func looked() async { _ = await settles { [setup] in setup.step != nil && !setup.isLooking } }
 
-    private func reachOllama(_ state: State) async {
+    private func reachServer(_ state: State) async {
         switch state {
         case .notFound:
             ollama.isInstalled = false
@@ -232,12 +232,12 @@ package final class LocalModelSetupStage {
         case .didNotStart:
             ollama.opens = false
             await look(Self.models("refused"))
-            setup.openOllama()
+            setup.openServer()
             _ = await settles { [setup] in setup.step == .didNotStart }
         case .opening:
             ollama.isHeld = true
             await look(Self.models("refused"))
-            setup.openOllama()
+            setup.openServer()
         case .otherComputer, .serverNotSaved:
             await look(Self.models("elsewhere", server: "http://192.0.2.10:11434"))
             guard state == .serverNotSaved else { return }

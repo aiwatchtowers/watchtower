@@ -118,7 +118,9 @@ func workspaceConfigFromFlags() (*config.Config, error) {
 	if flagWorkspace != "" {
 		cfg.ActiveWorkspace = flagWorkspace
 	}
-	applyProviderOverride(cfg)
+	if err := applyProviderOverride(cfg); err != nil {
+		return nil, err
+	}
 	if err := cfg.ValidateWorkspace(); err != nil {
 		return nil, err
 	}

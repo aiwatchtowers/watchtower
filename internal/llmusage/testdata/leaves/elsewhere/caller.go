@@ -5,8 +5,8 @@ package elsewhere
 import (
 	"context"
 
+	"watchtower/internal/harness/ollama"
 	"watchtower/internal/llmusage"
-	"watchtower/internal/ollama"
 )
 
 type client struct{ r request }

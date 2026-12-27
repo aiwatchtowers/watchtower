@@ -8,8 +8,8 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/daemon"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/localonly"
-	"watchtower/internal/ollama"
 )
 
 // wireLocalOutage gives the daemon the count of how long the local model has
@@ -27,7 +27,7 @@ func newOutageWatch(database *db.DB, logger *log.Logger) *localonly.OutageWatch 
 		Settings: localOnlySettings,
 		// Asked on every look: a link can appear while the daemon runs.
 		Allowed: func(ai config.AIConfig) bool { return localonly.SendingAllowed(ai) && !localHostWaits() },
-		Check:   ollama.CheckOnThisMac,
+		Check:   localserver.Registered().CheckOnThisMac,
 		Save:    func(o localonly.Outage) error { return database.SaveLocalOutage(db.LocalOutage(o)) },
 		Extend: func(o localonly.Outage, seen time.Time) (bool, error) {
 			return database.ExtendLocalOutage(db.LocalOutage(o), seen)

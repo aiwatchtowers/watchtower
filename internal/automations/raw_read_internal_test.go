@@ -14,8 +14,8 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/localonly"
-	"watchtower/internal/ollama"
 	"watchtower/internal/tools"
 )
 
@@ -55,8 +55,8 @@ func guardedPrimitive(t *testing.T, ticked []string, tags []string) (fn Primitiv
 	}
 	cfg.AI.LocalOnly = config.LocalOnlyConfig{Enabled: true, Sources: ticked, Model: "local-model"}
 	cloud, local = &tagGen{}, &tagGen{}
-	ready := func(context.Context, string, string) (ollama.State, error) {
-		return ollama.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}, nil
+	ready := func(context.Context, string, string) (localserver.State, error) {
+		return localserver.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}, nil
 	}
 	gen := localonly.Wrap(cfg, cloud, localonly.Deps{
 		Settings:   func() (config.AIConfig, error) { return cfg.AI, nil },

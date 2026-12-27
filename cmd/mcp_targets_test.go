@@ -158,7 +158,7 @@ func TestAgent08_IntegrateRegistersAndRemovesTargetsServer(t *testing.T) {
 	}, strings.Split(strings.TrimSpace(string(got)), "\n"))
 
 	require.NoError(t, os.Remove(argsFile))
-	captureStdout(t, func() { require.NoError(t, unregisterMCPWithClaudeCode()) })
+	captureStdout(t, func() { require.NoError(t, unregisterUserMCP()) })
 	got, err = os.ReadFile(argsFile)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"mcp remove watchtower", "mcp remove watchtower-targets"},
@@ -180,11 +180,15 @@ func TestAgent08_IntegrateRemoveTreatsAMissingTargetsServerAsRemoved(t *testing.
 	claudeFindBinary = func() string { return fake }
 	t.Setenv("PATH", t.TempDir())
 
-	out := captureStdout(t, func() { require.NoError(t, unregisterMCPWithClaudeCode()) })
+	out := captureStdout(t, func() { require.NoError(t, unregisterUserMCP()) })
 	assert.Contains(t, out, "MCP server watchtower-targets was not registered.")
 	assert.NotContains(t, out, "Could not unregister the MCP server watchtower-targets")
 	assert.Contains(t, out, "Could not unregister the MCP server watchtower ", "a real failure is still reported")
 
-	assert.True(t, mcpServerNotRegistered([]byte("No MCP server found with name: watchtower-targets")), "the older CLI's wording")
-	assert.False(t, mcpServerNotRegistered([]byte("permission denied")))
+	older := strings.Replace(script, "No MCP server named \"watchtower-targets\"", "No MCP server found with name: watchtower-targets", 1)
+	require.NotEqual(t, script, older)
+	require.NoError(t, os.WriteFile(fake, []byte(older), 0o755))
+	out = captureStdout(t, func() { require.NoError(t, unregisterUserMCP()) })
+	assert.Contains(t, out, "MCP server watchtower-targets was not registered.", "the older CLI's wording")
+	assert.Contains(t, out, "Could not unregister the MCP server watchtower ", "permission denied is a failure")
 }

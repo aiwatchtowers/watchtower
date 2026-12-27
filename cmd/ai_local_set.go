@@ -17,10 +17,10 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/localonly"
 	"watchtower/internal/media"
 	"watchtower/internal/netsec"
-	"watchtower/internal/ollama"
 	"watchtower/internal/providers"
 	"watchtower/internal/tools"
 )
@@ -139,7 +139,7 @@ func changeFromFlags(cmd *cobra.Command) (localOnlyChange, error) {
 	}
 	if set("server") {
 		server := strings.TrimSpace(f.server)
-		if err := ollama.CheckAddress(server); err != nil {
+		if err := localserver.Registered().CheckAddress(server); err != nil {
 			return ch, err
 		}
 		ch.server = &server
@@ -242,7 +242,7 @@ var errWaitingWork = errors.New("waiting work would go to the cloud")
 // setLocalOnly applies ch to the file it reads, or writes nothing. The waiting
 // work is counted under the config's write lock, right before the write.
 func setLocalOnly(ctx context.Context, ch localOnlyChange, confirmed int) (aiLocalSetJSON, error) {
-	if providers.Allowed("ollama") != nil && !ch.onlyTurnsOff() {
+	if providers.Allowed(string(localserver.Registered().ID())) != nil && !ch.onlyTurnsOff() {
 		return aiLocalSetJSON{}, errors.New(localonly.Policy.Text())
 	}
 	path := localOnlyPath()
@@ -364,8 +364,10 @@ var errLocalNotSaved = errors.New("Couldn't save this setting.") //nolint:static
 // One that cannot be asked now is saved: the guard checks again before each
 // call. server is the address being saved, nil when it stays.
 func checkOnThisMac(ctx context.Context, ai config.AIConfig, server *string) error {
+	local := localserver.Registered()
+	current := local.ServerAddress(ai)
 	// Both: the environment may name another address than the file.
-	for _, address := range []*string{&ai.OllamaURL, server} {
+	for _, address := range []*string{&current, server} {
 		if address == nil || *address == "" {
 			continue
 		}
@@ -374,14 +376,14 @@ func checkOnThisMac(ctx context.Context, ai config.AIConfig, server *string) err
 		}
 	}
 	model := ai.LocalOnly.Model
-	check := ollama.CheckOnThisMac
+	check := local.CheckOnThisMac
 	if aiLocalDeps.CheckOnThisMac != nil {
 		check = aiLocalDeps.CheckOnThisMac
 	}
 	ctx, cancel := context.WithTimeout(ctx, aiLocalLookLimit)
 	defer cancel()
-	st, err := check(ctx, ai.OllamaURL, model)
-	if ollama.HasCloudName(model) || (err == nil && st.Installed && !st.OnThisMac) {
+	st, err := check(ctx, current, model)
+	if local.HasCloudName(model) || (err == nil && st.Installed && !st.OnThisMac) {
 		return fmt.Errorf("The model %s isn't on this Mac: it runs in the cloud", model) //nolint:staticcheck // ST1005: shown on the settings screen
 	}
 	return nil

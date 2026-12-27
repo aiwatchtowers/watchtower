@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"watchtower/internal/config"
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/policy"
 	"watchtower/internal/providers"
 )
@@ -51,7 +51,7 @@ func (o Outage) Open(now time.Time, baseURL, model string) bool {
 // empty model matches none.
 func (o Outage) GoesOn(now time.Time, baseURL, model string) bool {
 	server := serverKey(baseURL)
-	return server != "" && model != "" && o.Server == server && ollama.SameModel(o.Model, model) && watched(o.Seen, now.Round(0))
+	return server != "" && model != "" && o.Server == server && localserver.Registered().SameModel(o.Model, model) && watched(o.Seen, now.Round(0))
 }
 
 // serverKey is the form in which server addresses are stored and compared. It
@@ -60,7 +60,7 @@ func (o Outage) GoesOn(now time.Time, baseURL, model string) bool {
 // one has no key.
 func serverKey(baseURL string) string {
 	if baseURL == "" {
-		baseURL = ollama.DefaultBaseURL
+		baseURL = localserver.DefaultBaseURL
 	}
 	u, err := url.Parse(baseURL)
 	if err != nil || u.Scheme == "" || u.Host == "" {
@@ -98,7 +98,7 @@ func SendingAllowed(ai config.AIConfig) bool {
 // data, local AI, or the main provider. An allowed reserve does not help: the
 // router never goes from a forbidden main provider to it.
 func SendingForbidden(ai config.AIConfig) bool {
-	return providers.Allowed(ai.ConfiguredProviderID()) != nil || providers.Allowed("ollama") != nil ||
+	return providers.Allowed(ai.ConfiguredProviderID()) != nil || providers.Allowed(string(localserver.Registered().ID())) != nil ||
 		!policy.Current().CloudWhenLocalUnavailableAllowed()
 }
 
@@ -109,7 +109,7 @@ func SendingForbidden(ai config.AIConfig) bool {
 type OutageWatch struct {
 	Settings func() (config.AIConfig, error)
 	Allowed  func(ai config.AIConfig) bool // SendingAllowed, and not the always-on host
-	Check    func(ctx context.Context, baseURL, model string) (ollama.State, error)
+	Check    func(ctx context.Context, baseURL, model string) (localserver.State, error)
 	Save     func(Outage) error
 	// Extend records a later look at o; false when the row is no longer o.
 	Extend func(o Outage, seen time.Time) (bool, error)
@@ -148,15 +148,15 @@ func (w *OutageWatch) Look(ctx context.Context) {
 		w.stop(err)
 		return
 	}
-	server, model := serverKey(ai.OllamaURL), ai.LocalOnly.Model
+	server, model := serverKey(localserver.Registered().ServerAddress(ai)), ai.LocalOnly.Model
 	checkCtx, cancel := context.WithTimeout(ctx, lookLimit)
 	defer cancel()
-	answer := ollama.AnswerFrom(w.Check(checkCtx, ai.OllamaURL, model))
+	answer := localserver.AnswerFrom(w.Check(checkCtx, localserver.Registered().ServerAddress(ai), model))
 	if ctx.Err() != nil {
 		return // the daemon stops: the check was cut off and says nothing
 	}
 	// A row without a server would open for nobody.
-	if server == "" || (answer != ollama.AnswerRefused && answer != ollama.AnswerNoModel) {
+	if server == "" || (answer != localserver.AnswerRefused && answer != localserver.AnswerNoModel) {
 		w.stop(nil)
 		return
 	}
@@ -166,7 +166,7 @@ func (w *OutageWatch) Look(ctx context.Context) {
 	// The row holds whole seconds. Since is rounded up and Seen down: neither
 	// may open sending early or keep it open longer.
 	seen := now.Truncate(time.Second)
-	if w.saved.Server == server && ollama.SameModel(w.saved.Model, model) && watched(w.saved.Seen, now) {
+	if w.saved.Server == server && localserver.Registered().SameModel(w.saved.Model, model) && watched(w.saved.Seen, now) {
 		extended, err := w.Extend(w.saved, seen)
 		if err != nil {
 			w.log(err)

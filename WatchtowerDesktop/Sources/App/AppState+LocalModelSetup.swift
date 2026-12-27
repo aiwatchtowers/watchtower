@@ -9,7 +9,7 @@ extension AppState {
     ) -> LocalModelSetup {
         let configPath = { [sharedConfig] in sharedConfig.connectionConfigPath }
         let onSaved: () -> Void = { [weak self] in
-            self?.sharedConfig.reloadOllamaURL()
+            self?.sharedConfig.reloadLocalServer()
             self?.reloadLocalOnly()
             Task { await self?.localOnlySettings.refresh() }
         }
@@ -17,7 +17,7 @@ extension AppState {
             makeRunner: makeRunner,
             configPath: configPath,
             puller: LocalModelPullStreamer(binaryPath: { ProcessCLIRunner.makeDefault()?.binaryPath }, configPath: configPath),
-            ollama: OllamaApp(),
+            serverApp: LocalServerApp(),
             onSaved: onSaved
         )
     }

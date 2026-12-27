@@ -1,0 +1,12 @@
+step away
+stdout: "{\"decision\":\"block\",\"reason\":\"The owner is not in this session, so a question in the terminal would wait unseen. File it with ask_owner (kind question; one decision with 2-3 short options shows as a one-tap Quick ask), name it as 'ask #\\u003cid\\u003e' in your text, then stop.\"}\n"
+stderr: ""
+state: ""
+question: "-"
+
+step present
+stdout: ""
+stderr: ""
+state: "waiting"
+question: "Use snake_case or camelCase for the new keys?"
+

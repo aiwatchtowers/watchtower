@@ -18,8 +18,8 @@ import (
 // The variables that name a run's own input channel. Claude Code sets its
 // two in its hooks' environment.
 const (
-	claudeSocketEnv = "CLAUDE_CODE_MESSAGING_SOCKET"
-	claudeTokenEnv  = "CLAUDE_CODE_MESSAGING_TOKEN"
+	messagingSocketEnv = "CLAUDE_CODE_MESSAGING_SOCKET"
+	messagingTokenEnv  = "CLAUDE_CODE_MESSAGING_TOKEN"
 )
 
 // registerRouteWait bounds a registration, the dial and the host's answer
@@ -47,7 +47,7 @@ func rowOnConversation(database *db.DB, rowID int64, sessionID string) (bool, er
 	if err != nil {
 		return false, fmt.Errorf("reading the row's conversation: %w", err)
 	}
-	return sessionID != "" && row.ClaudeSessionID.String == sessionID, nil
+	return sessionID != "" && row.AgentSessionID.String == sessionID, nil
 }
 
 // registerStart gives the session host the channel of a start of the row's
@@ -83,13 +83,13 @@ func registerRoute(ctx context.Context, agent string, ev hookEvent, getenv func(
 		Conversation: ev.SessionID,
 	}
 	switch m.Kind {
-	case sessionagent.RouteClaudeSocket:
-		m.Socket, m.Secret = getenv(claudeSocketEnv), getenv(claudeTokenEnv)
+	case sessionagent.RouteMessagingSocket:
+		m.Socket, m.Secret = getenv(messagingSocketEnv), getenv(messagingTokenEnv)
 		m.Transcript = absTranscriptPath(ev.TranscriptPath)
 		if m.Secret == "" {
 			return nil
 		}
-	case sessionagent.RouteCodexAppServer:
+	case sessionagent.RouteAppServer:
 		// codex-run's relay is the run's only writer (P1): it names the
 		// thread the screen shows, which this hook cannot know. A host
 		// without FeatureRouteThread gets no registration at all, so its

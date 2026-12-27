@@ -19,7 +19,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/localserver"
 )
 
 // recorder collects strings from several goroutines.
@@ -74,7 +74,7 @@ func TestLock_WaitingButtonRunsBeforeTheNextBackgroundCall(t *testing.T) {
 // loaded.
 func (r *rig) coldModel(d time.Duration) {
 	var loads atomic.Int64
-	r.d.CheckLocal = func(context.Context, string, string) (ollama.State, error) {
+	r.d.CheckLocal = func(context.Context, string, string) (localserver.State, error) {
 		if loads.Add(1) == 1 {
 			time.Sleep(d)
 		}
@@ -170,7 +170,7 @@ func TestLock_WithoutQueueABusyModelIsNotWaitedFor(t *testing.T) {
 		unlock()
 
 		// Taken between the first look and the call.
-		r.d.CheckLocal = func(context.Context, string, string) (ollama.State, error) {
+		r.d.CheckLocal = func(context.Context, string, string) (localserver.State, error) {
 			unlock, err = fsutil.LockFile(context.Background(), r.lockPath(lockFile))
 			return r.state, err
 		}

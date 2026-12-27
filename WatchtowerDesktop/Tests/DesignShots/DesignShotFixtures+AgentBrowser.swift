@@ -69,7 +69,7 @@ enum AgentBrowserShotFixtures {
         let browser = try await BoundaryFixture(domains, placement: unseen())
         browsers.append(browser)
         try browser.space.execute("""
-            UPDATE terminal_sessions SET kind = 'claude', claude_session_id = '\(UUID().uuidString)', title = 'Invoices by month'
+            UPDATE terminal_sessions SET kind = 'claude', agent_session_id = '\(UUID().uuidString)', title = 'Invoices by month'
             WHERE id = \(browser.space.session)
             """)
         try browser.space.execute("UPDATE browser_grants SET cookie_source = 'logins'")
@@ -261,7 +261,7 @@ enum AgentBrowserShotFixtures {
         browsers.append(browser)
         try browser.space.execute("UPDATE browser_grants SET cookie_source = 'none'")
         guard case let .chat(id) = browser.key else { throw BrowserWire.Failure(.failed, "no chat") }
-        let chat = ChatViewModel(client: RecordingChatClient(), dbPool: browser.space.pool, cliRunner: FakeCLIRunner())
+        let chat = ChatViewModel(client: RecordingChatClient(), dbPool: browser.space.pool, provider: .claude, cliRunner: FakeCLIRunner())
         chats.append(chat)
         let center = BrowserPanelCenter(host: browser.host)
         kept.append(center)

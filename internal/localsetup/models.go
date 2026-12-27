@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/localserver"
 )
 
 // Model is a local model that passed our tests.
@@ -19,7 +19,7 @@ type Model struct {
 	Line        string `json:"line"`
 	DownloadGB  int    `json:"download_gb"` // decimal GB, as Ollama's site has it
 	MinMemoryGB int    `json:"min_memory_gb"`
-	MinOllama   string `json:"min_ollama"` // the smallest version that runs it
+	MinServer   string `json:"min_server"` // the smallest version that runs it
 }
 
 const (
@@ -64,7 +64,7 @@ func Models() []Model { return slices.Clone(models) }
 // Find is the listed model with this name or tag, in any case.
 func Find(nameOrTag string) (Model, bool) {
 	i := slices.IndexFunc(models, func(m Model) bool {
-		return strings.EqualFold(m.Name, nameOrTag) || ollama.SameModel(m.Tag, nameOrTag)
+		return strings.EqualFold(m.Name, nameOrTag) || localserver.Registered().SameModel(m.Tag, nameOrTag)
 	})
 	if i < 0 {
 		return Model{}, false

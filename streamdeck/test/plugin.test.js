@@ -2,18 +2,18 @@
 // how often it polls, and that it ends the Keychain read when it stops.
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path');
-const { BIN, FIXTURE, fakeSpawn, settle, ask, review, snapshot } = require('./support.js');
+const { BIN, FIXTURE, fakeSpawn, settle, ask, review, request, snapshot } = require('./support.js');
 
 async function start(first) {
   const { spawn, children } = fakeSpawn(), clock = { ms: 1700000000000 };
-  const p = { children, clock, sent: [], shown: [], posted: [], watches: [], timers: [], exits: [], data: first, postError: null };
+  const p = { children, clock, sent: [], shown: [], posted: [], watches: [], requests: [], timers: [], exits: [], data: first, postError: null };
   const { KeyReader } = require(path.join(BIN, 'key.js')), { Answerer } = require(path.join(BIN, 'answer.js'));
   const fakes = {
     './screen.js': require(path.join(BIN, 'screen.js')),
     './key.js': { KeyReader: class extends KeyReader { constructor(o) { super({ ...o, spawn }); } } },
     './answer.js': { Answerer: class extends Answerer { constructor(o) { super({ ...o, now: () => clock.ms }); p.answers = this; } } },
     './data.js': {
-      snapshot: async (watch) => { p.watches.push(watch); if (p.data instanceof Error) throw p.data; return p.data; },
+      snapshot: async (watch, _run, requests) => { p.watches.push(watch); p.requests.push(requests); if (p.data instanceof Error) throw p.data; return p.data; },
       week: async () => 62, show: async (go) => { p.shown.push(go); },
       post: async (json) => { p.posted.push(JSON.parse(json)); if (p.postError) throw p.postError; }
     }
@@ -261,4 +261,73 @@ test('an approval that could not be posted is logged without the title', async (
   p.frame();
   assert.match(p.image(8), />Not</);
   assert.deepEqual(p.logs(), ['ask 1 not sent: Watchtower is not running']);
+});
+
+const pending = (id = 5, extra = {}) => snapshot({ wait: [request(id)], requests: new Map([[id, 'pending']]), requestError: '', answered: new Set(), ...extra });
+
+test('Allow from the press to Allowed', async () => {
+  const p = await start(pending());
+  assert.deepEqual(p.requests, [[]]);
+  await p.press(0);
+  assert.deepEqual(p.shown, [{ type: 'project', projectId: '1', pane: 'terminal', subjectId: '1' }]);
+  await p.poll();
+  assert.deepEqual([p.watches.at(-1), p.requests.at(-1)], [[], [5]], 'the request on the screen is read');
+  await p.press(24);
+  assert.match(p.image(24), />Allow</);
+  p.children[0].exit(0, FIXTURE.key + '\n'); await settle();
+  await p.press(24);
+  assert.deepEqual(p.posted, [], 'not before it is drawn live');
+  p.frame();
+  assert.equal(p.pollTimer().ms, 2000);
+  await p.press(24);
+  assert.deepEqual(p.posted.map((m) => [m.v, m.request, m.session, m.behavior]), [[3, 5, 1, 'allow']]);
+  assert.match(p.image(24), />Sending</);
+  assert.equal(p.pollTimer().ms, 500);
+  assert.equal(p.pollTimer().at, p.clock.ms + 500, 'the next read is 500 ms away');
+  const reads = p.requests.length;
+  await p.pass(500);
+  assert.equal(p.requests.length, reads + 1);
+  await p.press(23); // Back: a press on its way is still read
+  await p.poll();
+  assert.deepEqual(p.requests.at(-1), [5]);
+  p.data = snapshot({ wait: [], requests: new Map([[5, 'allowed']]) });
+  await p.poll();
+  assert.equal(p.pollTimer().ms, 2000);
+  await p.poll();
+  assert.deepEqual(p.requests.at(-1), []);
+});
+
+test('a failed read of the requests is logged once until it changes, and the rest goes on', async () => {
+  const failed = (requestError) => snapshot({ wait: [{ key: 'p1', kind: 'hand', title: 'Export to CSV', bench: 1, session: 1 }], requests: null, requestError, answered: new Set() });
+  const p = await start(failed('database is locked'));
+  await p.poll();
+  p.data = { locked: true };
+  await p.poll();
+  p.data = failed('database is locked');
+  await p.poll();
+  assert.deepEqual(p.logs(), ['requests not read: database is locked']);
+  p.frame();
+  assert.match(p.image(0), />Export</);
+  p.data = failed('timed out');
+  await p.poll(); await p.poll();
+  p.data = pending();
+  await p.poll();
+  p.data = failed('timed out');
+  await p.poll();
+  assert.deepEqual(p.logs().slice(1), ['requests not read: timed out', 'requests not read: timed out']);
+});
+
+test('a decision that could not be posted is logged with the number of the request only', async () => {
+  const p = await start(pending());
+  await p.press(0); await p.press(26);
+  p.children[0].exit(0, FIXTURE.key + '\n'); await settle();
+  p.frame();
+  p.postError = new Error('Watchtower is not running');
+  await p.press(26);
+  p.frame();
+  assert.match(p.image(26), />Not</);
+  p.data = pending(5, { wait: [], requests: null, requestError: 'database is locked' });
+  await p.poll();
+  assert.deepEqual(p.logs(), ['request 5 not sent: Watchtower is not running', 'requests not read: database is locked']);
+  assert.doesNotMatch(p.logs().join(), /Bash|git|export/i);
 });

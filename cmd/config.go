@@ -216,6 +216,7 @@ var knownConfigKeys = map[string]bool{
 	"ai.provider":                          true,
 	"ai.fallback.enabled":                  true,
 	"ai.fallback.provider":                 true,
+	"ai.fallback.peers":                    true,
 	"ai.providers.claude.models.light":     true,
 	"ai.providers.claude.models.strong":    true,
 	"ai.providers.codex.models.light":      true,
@@ -330,9 +331,18 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 	}
 	// An unknown agent would read as Claude Code without a word (viper keys
 	// are case-insensitive).
-	if lk == "workbench.default_agent" && !agentkind.IsAgent(value) {
-		return fmt.Errorf("workbench.default_agent must be %s, got %q; nothing was written",
-			agentkind.Choices("or"), value)
+	if lk == "workbench.default_agent" {
+		if _, err := agentkind.ParseLaunchable(value); err != nil {
+			return fmt.Errorf("%w; nothing was written", agentkind.LaunchRefusal("workbench.default_agent", value, err))
+		}
+	}
+
+	// A fallback list entry no provider of this build knows would sit in
+	// the file unused (Load reads such a list and diagnostics report it).
+	if lk == "ai.fallback.peers" {
+		if unknown := config.UnknownFallbackPeers(splitFallbackPeers(value)); len(unknown) > 0 {
+			return fmt.Errorf("ai.fallback.peers: unknown AI provider %q; nothing was written", strings.Join(unknown, ", "))
+		}
 	}
 
 	// A live hub would stay off on a malformed relay origin; "" unsets it
@@ -351,8 +361,16 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	// The legacy path keys (claude_path, codex_path) store agents.<id>.path,
+	// the key Go reads first and the Desktop writes (#2850); the legacy key
+	// itself is left as it was (P3).
+	storedKey := key
+	if id := config.AgentIDForLegacyPathKey(lk); id != "" {
+		storedKey = config.AgentPathKey(id)
+	}
+
 	// Warn on unrecognized keys (allow workspace-level keys like workspaces.*.slack_token)
-	if !knownConfigKeys[key] && !strings.HasPrefix(key, "workspaces.") {
+	if !knownConfigKeys[key] && !strings.HasPrefix(key, "workspaces.") && !config.IsAgentPathKey(storedKey) {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %q is not a recognized config key\n", key)
 	}
 
@@ -375,17 +393,41 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := setAIConfigKey(configPath, key, typedValue); err != nil {
+	if lk == "ai.fallback.peers" {
+		// Stored as a list; "" = the default list.
+		typedValue = append([]string{}, splitFallbackPeers(value)...)
+	}
+	if config.IsAgentPathKey(storedKey) {
+		typedValue = value // a path, even one that reads as a number or a bool
+	}
+	if err := setAIConfigKey(configPath, storedKey, typedValue); err != nil {
 		return err
 	}
 
-	fmt.Fprintf(cmd.OutOrStdout(), "Set %s = %s\n", key, value)
+	if storedKey != key {
+		fmt.Fprintf(cmd.OutOrStdout(), "Set %s = %s (stored under %s, the key Watchtower reads first; %s is left as it was)\n",
+			key, value, storedKey, key)
+	} else {
+		fmt.Fprintf(cmd.OutOrStdout(), "Set %s = %s\n", key, value)
+	}
 	if key == "active_workspace" {
 		if w := config.WorkspaceDatabaseWarning(value); w != "" {
 			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %s\n", w)
 		}
 	}
 	return nil
+}
+
+// splitFallbackPeers is the entries of a comma-separated
+// ai.fallback.peers value (blank entries dropped).
+func splitFallbackPeers(value string) []string {
+	var out []string
+	for _, id := range strings.Split(value, ",") {
+		if id = strings.TrimSpace(id); id != "" {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // claudeAIConfigValue types the claude.ai connector switches (#737), which
@@ -591,6 +633,9 @@ func setAIConfigKey(path, key string, value any) error {
 	})
 }
 
+// fallbackPairKeys are the keys that make up the fallback pair.
+var fallbackPairKeys = map[string]bool{"ai.provider": true, "ai.fallback.provider": true, "ai.fallback.enabled": true, "ai.fallback.peers": true}
+
 func setAIConfigKeyLocked(lk *config.WriteLock, path, key string, value any) error {
 	v := viper.New()
 	v.SetConfigFile(path)
@@ -643,6 +688,15 @@ func setAIConfigKeyLocked(lk *config.WriteLock, path, key string, value any) err
 	}
 	if err := cfg.AI.Validate(); err != nil {
 		return err
+	}
+	// A key of the fallback pair may not leave the enabled fallback with no
+	// pair under a custom ai.fallback.peers list: judged on the staged file,
+	// under the write lock, so neither an env override nor a concurrent
+	// save hides it. Other keys still save on such a file.
+	if fallbackPairKeys[strings.ToLower(key)] && cfg.AI.FallbackPairBroken() {
+		return fmt.Errorf("%s: the enabled fallback pair %s/%s is no pair under ai.fallback.peers %s: "+
+			"disable fallback (ai.fallback.enabled false) or change the reserve (ai.fallback.provider) first; nothing was written",
+			key, id, cfg.AI.Fallback.Provider, strings.Join(cfg.AI.Fallback.PeerList(), ","))
 	}
 	if err := providers.Allowed(id); err != nil {
 		return err

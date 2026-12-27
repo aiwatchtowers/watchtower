@@ -12,10 +12,10 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/localonly"
 	"watchtower/internal/localsetup"
 	"watchtower/internal/netsec"
-	"watchtower/internal/ollama"
 	"watchtower/internal/providers"
 )
 
@@ -99,7 +99,7 @@ func runAILocalPull(cmd *cobra.Command, args []string) error {
 
 func newAILocalPuller(dir string) (localsetup.Puller, error) {
 	allowed := func() error {
-		if providers.Allowed("ollama") != nil {
+		if providers.Allowed(string(localserver.Registered().ID())) != nil {
 			return errors.New(localonly.Policy.Text())
 		}
 		return nil
@@ -114,17 +114,17 @@ func newAILocalPuller(dir string) (localsetup.Puller, error) {
 	if file.cfg == nil {
 		return localsetup.Puller{}, errors.New(file.refusal())
 	}
-	server := file.cfg.AI.OllamaURL
+	server := localserver.Registered().ServerAddress(file.cfg.AI)
 	if server == "" {
-		server = ollama.DefaultBaseURL
+		server = localserver.DefaultBaseURL
 	}
 	if u, err := url.Parse(server); err != nil || !netsec.IsLoopbackHost(u.Hostname()) {
 		return localsetup.Puller{}, errors.New(localonly.NotThisMac.Text())
 	}
 	return localsetup.Puller{
 		Dir: dir,
-		Pull: func(ctx context.Context, model string, progress func(ollama.PullProgress)) error {
-			return ollama.Pull(ctx, server, model, progress)
+		Pull: func(ctx context.Context, model string, progress func(localserver.PullProgress)) error {
+			return localserver.Registered().Pull(ctx, server, model, progress)
 		},
 		Allowed: allowed,
 		Machine: func() (localsetup.Machine, error) {
@@ -137,7 +137,7 @@ func newAILocalPuller(dir string) (localsetup.Puller, error) {
 		Installed: func(ctx context.Context) []string {
 			ctx, cancel := context.WithTimeout(ctx, aiLocalLookLimit)
 			defer cancel()
-			names, _, _ := ollama.Look(ctx, server, "") // no answer: not known to be there
+			names, _, _ := localserver.Registered().Look(ctx, server, "") // no answer: not known to be there
 			return names
 		},
 	}, nil

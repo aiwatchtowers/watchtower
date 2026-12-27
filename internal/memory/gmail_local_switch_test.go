@@ -13,8 +13,9 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness/localserver"
+	_ "watchtower/internal/harness/ollama" // the server localserver.Registered finds
 	"watchtower/internal/localonly"
-	"watchtower/internal/ollama"
 )
 
 const omittedNote = "older message(s) omitted"
@@ -90,8 +91,8 @@ func newSwitchRig(t *testing.T, offAfter int) *switchRig {
 	cfg := &config.Config{ActiveWorkspace: "acme"}
 	require.NoError(t, os.MkdirAll(cfg.WorkspaceDir(), 0o700))
 	cfg.AI.OllamaURL = "http://localhost:11434"
-	state := func(context.Context, string, string) (ollama.State, error) {
-		return ollama.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 32_000}, nil
+	state := func(context.Context, string, string) (localserver.State, error) {
+		return localserver.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 32_000}, nil
 	}
 	r.p.generator = localonly.Wrap(cfg, r.cloud, localonly.Deps{
 		Settings: func() (config.AIConfig, error) {

@@ -18,7 +18,7 @@ import (
 	"watchtower/internal/chat"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/policy/policytest"
 )
 
@@ -111,9 +111,9 @@ func TestLocalOnlyProof_ComposedModelThatLeavesBeforeTheSend(t *testing.T) {
 func TestLocalOnly_OnlyTheWholePromptIsMarkedToStay(t *testing.T) {
 	for _, compose := range []string{"", "inbox_tuning"} {
 		ctx, _, _ := decideFor(context.Background(), t, &embeddedServer{}, compose, true)
-		assert.True(t, ollama.HasCallOptions(ctx), "compose %q", compose)
+		assert.True(t, localserver.HasCallOptions(ctx), "compose %q", compose)
 		ctx, _, _ = decideFor(context.Background(), t, &embeddedServer{remote: "https://cloud.example.com"}, compose, true)
-		assert.False(t, ollama.HasCallOptions(ctx), "compose %q", compose)
+		assert.False(t, localserver.HasCallOptions(ctx), "compose %q", compose)
 	}
 }
 

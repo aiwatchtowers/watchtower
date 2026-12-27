@@ -138,7 +138,7 @@ func seedTrackers(t *testing.T, e *proofEnv, at string) {
 // spec, a code review, a comment, a channel post and a coach proposal.
 func seedWorkbenchRows(t *testing.T, e *proofEnv, wb int64, at string) {
 	t.Helper()
-	session := e.add(t, "session", `INSERT INTO terminal_sessions (project_id, kind, title, target_id, folder_path, claude_session_id, finish_summary)
+	session := e.add(t, "session", `INSERT INTO terminal_sessions (project_id, kind, title, target_id, folder_path, agent_session_id, finish_summary)
 		VALUES (?, 'claude', ?, ?, '/w', 's1', ?)`, wb, processed+" session", e.ids["board target"], processed)
 	e.add(t, "question", `INSERT INTO owner_asks (project_id, session_id, kind, title, payload) VALUES (?, ?, 'question', ?, '{"questions":[]}')`,
 		wb, session, processed+" question")

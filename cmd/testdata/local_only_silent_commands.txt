@@ -4,6 +4,7 @@
 accounts purges
 actions tools
 actions trust
+agents
 agents disable
 agents enable
 agents history
@@ -80,6 +81,7 @@ catchup ack
 channels
 channels exclude
 channels include
+chat connectors
 chat shutdown
 chat-rules list
 chat-rules remove
@@ -199,6 +201,7 @@ integrate claude-code
 integrate codex
 integrate remove
 integrate status
+integrate user-setup
 jira
 jira accounts
 jira add
@@ -392,6 +395,7 @@ workbench review overview
 workbench review revert-hunk
 workbench review send
 workbench review start
+workbench run-started
 workbench session ensure-install
 workbench session finish
 workbench session resume

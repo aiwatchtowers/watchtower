@@ -13,7 +13,7 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/fsutil"
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/localserver"
 )
 
 func TestCheck_GivesTheGuardsReasons(t *testing.T) {
@@ -24,11 +24,11 @@ func TestCheck_GivesTheGuardsReasons(t *testing.T) {
 		"ready":             {func(*rig) {}, ""},
 		"not loaded yet":    {func(r *rig) { r.state.ContextTokens = 0 }, ""},
 		"context too small": {func(r *rig) { r.state.ContextTokens = 4096 }, ContextTooSmall},
-		"model missing":     {func(r *rig) { r.state = ollama.State{Reachable: true} }, ModelMissing},
-		"remote server":     {func(r *rig) { r.state = ollama.State{} }, NotThisMac},
-		"cloud model":       {func(r *rig) { r.state = ollama.State{Reachable: true, Installed: true} }, NotThisMac},
+		"model missing":     {func(r *rig) { r.state = localserver.State{Reachable: true} }, ModelMissing},
+		"remote server":     {func(r *rig) { r.state = localserver.State{} }, NotThisMac},
+		"cloud model":       {func(r *rig) { r.state = localserver.State{Reachable: true, Installed: true} }, NotThisMac},
 		"battery":           {func(r *rig) { r.d.OnBattery = func() (bool, error) { return true, nil } }, OnBattery},
-		"policy goes first": {func(r *rig) { r.d.Allowed, r.state = func() error { return errors.New("no") }, ollama.State{} }, Policy},
+		"policy goes first": {func(r *rig) { r.d.Allowed, r.state = func() error { return errors.New("no") }, localserver.State{} }, Policy},
 		"battery is allowed": {func(r *rig) {
 			r.d.OnBattery, r.setting.LocalOnly.OnBattery = func() (bool, error) { return true, nil }, true
 		}, ""},
@@ -43,8 +43,8 @@ func TestCheck_GivesTheGuardsReasons(t *testing.T) {
 			r.t.Cleanup(unlock)
 		}, ""},
 		"server doesn't answer": {func(r *rig) {
-			r.d.CheckLoaded = func(context.Context, string, string) (ollama.State, error) {
-				return ollama.State{}, errors.New("refused")
+			r.d.CheckLoaded = func(context.Context, string, string) (localserver.State, error) {
+				return localserver.State{}, errors.New("refused")
 			}
 		}, ServerDown},
 	} {
@@ -93,7 +93,7 @@ func TestFailureReason(t *testing.T) {
 
 func TestTest_NothingIsSentToAServerElsewhere(t *testing.T) {
 	r := newRig(t, config.LocalOnlySlack)
-	r.state = ollama.State{}
+	r.state = localserver.State{}
 	_, err := Test(button(""), r.cfg, r.setting, r.d)
 	var w *Waiting
 	require.ErrorAs(t, err, &w)

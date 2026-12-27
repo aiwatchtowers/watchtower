@@ -105,7 +105,8 @@ func connectRunMode(provider string) (connectplay.Mode, error) {
 	c := providers.CapsOf(provider)
 	if !connectGuides(c) {
 		return "", providers.CapabilityError(provider, providers.ToolPreflight,
-			fmt.Errorf("the %s provider cannot guide a connection; set it up by hand or pick Claude or Codex", providers.ByID(provider).ID))
+			fmt.Errorf("the %s provider cannot guide a connection; set it up by hand or pick %s", providers.ByID(provider).ID,
+				providers.Names(func(p providers.Provider) bool { return connectGuides(p.Caps) })))
 	}
 	if connectplay.Mode(aiFlagConnectMode) == connectplay.ModeBrowser && c.Connect == caps.ConnectBrowser {
 		return connectplay.ModeBrowser, nil

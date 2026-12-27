@@ -29,7 +29,7 @@ package struct LocalModelSetupScreen: Equatable, Sendable {
     package enum Action: Equatable, Sendable {
         /// Close leaves everything as it is; Cancel puts it away.
         case close, cancel
-        case openSite, openOllama, useThisMac
+        case openSite, openServer, useThisMac
         case retry, download, chooseAnotherModel, cancelDownload
     }
 
@@ -66,8 +66,8 @@ package struct LocalModelSetupScreen: Equatable, Sendable {
         switch step {
         case .notFound, .notRunning, .didNotStart, .otherComputer, .otherProgram, .noValidAnswer:
             number = 1
-            showOllama(step, setup)
-        case .choose, .updateOllama, .downloading, .stopped, .offline, .failed, .cancelFailed:
+            showServer(step, setup)
+        case .choose, .updateServer, .downloading, .stopped, .offline, .failed, .cancelFailed:
             number = 2
             showModel(step, setup)
         case .testing, .testFailed, .saveFailed, .ready:
@@ -129,13 +129,13 @@ package struct LocalModelSetupScreen: Equatable, Sendable {
     // MARK: Step 1
 
     @MainActor
-    private mutating func showOllama(_ step: LocalModelSetup.Step, _ setup: LocalModelSetup) {
+    private mutating func showServer(_ step: LocalModelSetup.Step, _ setup: LocalModelSetup) {
         switch step {
         case .notRunning:
             title = "Open Ollama"
             lines = [.text("Ollama is installed on this Mac but isn't running.")]
-            var open = Self.main("Open Ollama", .openOllama)
-            if setup.isOpeningOllama {
+            var open = Self.main("Open Ollama", .openServer)
+            if setup.isOpeningServer {
                 lines.append(Self.looking)
                 open.isEnabled = false
             }
@@ -182,10 +182,10 @@ package struct LocalModelSetupScreen: Equatable, Sendable {
         let name = setup.chosen?.name ?? ""
         leading = Self.anotherModel
         switch step {
-        case .updateOllama:
+        case .updateServer:
             title = "Update Ollama"
             lines = [
-                .text("\(name) needs Ollama \(setup.chosenModel?.minOllama ?? "") or newer. This Mac has \(setup.list?.version ?? "")."),
+                .text("\(name) needs Ollama \(setup.chosenModel?.minServer ?? "") or newer. This Mac has \(setup.list?.version ?? "")."),
                 .text("Install the new version from the site. Watchtower goes on when it is running."),
                 .waiting("Waiting for the new version")
             ]
@@ -204,9 +204,9 @@ package struct LocalModelSetupScreen: Equatable, Sendable {
             title = "Download stopped"
             lines = Self.bar(setup.progress) + [.warning("There is no internet connection."), .text("What is already downloaded is kept.")]
             buttons = [Self.cancel, Self.tryAgain]
-        case let .failed(text, fromOllama):
+        case let .failed(text, fromServer):
             title = "Download failed"
-            lines = fromOllama
+            lines = fromServer
                 ? [.warning("Ollama couldn't download \(name)."), .note("Ollama's message: \(text)")]
                 : [.warning(Self.sentence(text))]
             buttons = [Self.cancel, Self.tryAgain]

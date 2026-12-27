@@ -231,13 +231,13 @@ package struct LocalOnlySettings: Equatable, Sendable {
 
     private static func flag(_ value: Any?) throws -> Bool {
         guard let value, !(value is NSNull) else { return false }
-        return try ClaudeAIConnectorSwitches.weakBool(value, key: "ai.local_only")
+        return try AssistantConnectorSwitches.weakBool(value, key: "ai.local_only")
     }
 
     /// A scalar as text; "" for an empty value.
     private static func scalar(_ value: Any?) throws -> String {
         guard let value, !(value is NSNull) else { return "" }
-        guard let text = ClaudeAIConnectorSwitches.scalarText(value) else { throw Refused() }
+        guard let text = AssistantConnectorSwitches.scalarText(value) else { throw Refused() }
         return text
     }
 }
