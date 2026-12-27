@@ -1347,8 +1347,7 @@ func TestLaunchTellsAWatchedRun(t *testing.T) {
 			c.send(Launch, LaunchReq{Row: 1, Run: "r1", Executable: "/bin/sh", Cwd: os.TempDir(), Cols: 80, Rows: 24, Agent: tc.agent,
 				Args: []string{"-c", watchedStub}, Watch: tc.watch, Env: []string{"PATH=/usr/bin:/bin", RunWatchedEnv + "=" + markToken}})
 			c.expect(Launched)
-			sess := srv.lookup(1, "r1")
-			t.Cleanup(func() { _ = syscall.Kill(-sess.pid, syscall.SIGKILL); c.expect(Exit) })
+			t.Cleanup(func() { reap(t, path, SessionInfo{Row: 1, Run: "r1", Pid: srv.lookup(1, "r1").pid}) })
 			out := c.outputUntil(func(s string) bool { return strings.Contains(s, ">") })
 			assert.Contains(t, out, "ready<"+tc.want+">")
 		})

@@ -384,8 +384,9 @@ var openHeartbeatDB = openHookDB
 // guard is registered. Another session's hook says nothing, and so does one of
 // a run its host does not watch (sessionhost.RunWatched; a host of an older
 // build): nothing would stop that run if the guard were lost later, so Watchman
-// must not take it. Its states are recorded as ever, and so is the folder of its
-// hello, which no state write carries.
+// must not take it. Its states are recorded as ever, and so is the folder of a
+// report that names no event (the hello), which no state write carries
+// (db.RecordHookPluginFolder).
 func recordHookPluginHeartbeat(row db.TerminalSession, in hookEvent, at time.Time) error {
 	if !in.ToolGuard || in.SessionID == "" || in.SessionID != row.AgentSessionID.String {
 		return nil
@@ -404,8 +405,7 @@ func recordHookPluginHeartbeat(row db.TerminalSession, in hookEvent, at time.Tim
 	}
 	cwd := hookCwd(in.Event, in.AgentID, in.Cwd)
 	if !watched {
-		_, err := database.SetTerminalAgentCwd(row.ID, row.WorkbenchID.Int64, in.SessionID, cwd, at)
-		return err
+		return database.RecordHookPluginFolder(row.ID, row.WorkbenchID.Int64, in.SessionID, at, cwd)
 	}
 	return database.RecordHookPluginHeartbeat(row.ID, row.WorkbenchID.Int64, in.SessionID, at, cwd)
 }

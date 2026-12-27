@@ -1261,6 +1261,7 @@ func TestWatchmanRefusesARunItsHostDoesNotWatch(t *testing.T) {
 		cwd, err := d.TerminalAgentCwd(row)
 		require.NoError(t, err)
 		assert.Equal(t, "/tmp/acme", cwd.Path, "the hello's folder")
+		assert.False(t, cwd.At.IsZero(), "a run in the same folder stamps it again")
 		openCodeState(t, "session.execution.started", "working", ownEvent)
 		t.Setenv(terminalSessionEnv, "")
 	}

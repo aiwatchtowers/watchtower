@@ -81,6 +81,23 @@ func (db *DB) RecordHookPluginHeartbeat(id, workbenchID int64, sessionID string,
 	return nil
 }
 
+// RecordHookPluginFolder keeps the folder cwd ("" = none) that the plugin of an
+// unmarked run named, as RecordHookPluginHeartbeat would, without the mark: the
+// run's host does not watch the plugin. A new run cleared the folder's time, so
+// the same path is stamped again (SetTerminalAgentCwd would write nothing);
+// after that only another path writes.
+func (db *DB) RecordHookPluginFolder(id, workbenchID int64, sessionID string, at time.Time, cwd string) error {
+	stamp := at.UTC().Format(agentStateAtLayout)
+	if _, err := db.Exec(`UPDATE terminal_sessions SET agent_cwd = ?, agent_cwd_at = ?
+		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLHookPlugins()+` AND agent_session_id = ?
+		  AND hook_plugin_at IS NULL AND `+NotDeletingSQL+`
+		  AND (agent_cwd IS NOT ? OR agent_cwd_at IS NULL) AND `+cwdNewerClause,
+		cwd, stamp, id, workbenchID, sessionID, cwd, cwd, stamp, stamp); err != nil {
+		return fmt.Errorf("recording the plugin's folder of terminal session %d: %w", id, err)
+	}
+	return nil
+}
+
 // HookPluginMarkMissing says row id still waits for its run's mark, so a hook
 // should try to set it. False for a row that has the mark, is gone or is being
 // deleted: there is nothing to write.

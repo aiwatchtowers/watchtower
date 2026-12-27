@@ -184,7 +184,7 @@ The 20 s is measured: in Task 1 the slowest `hello` came 2.89 s after the launch
 
 **Accepted limits.**
 
-- A session that has run under a host of an older build since before an update, and is then moved under a target already handed over (a new target for the session, or its target moved): Watchman takes it, its plugin checks its calls, but that host does not stop it if the check is lost later. Only the arming is gated: leaving such a session out of the coverage would also leave its calls unchecked. It ends with that host, once all its sessions are closed.
+- A session that has run under a host of an older build since before an update, and is then moved under a target already handed over (a new target for the session, or its target moved): Watchman takes it; its calls are checked only if its plugin loaded, and that host stops it neither when the plugin is silent nor when the check is lost. Only the arming is gated: leaving such a session out of the coverage would leave its calls unchecked also when its plugin works. It ends with that host, once all its sessions are closed.
 
 - The host stops the program first and records the stop after it. A drive tick exactly between the two sees neither a live session nor the item, and may start one covered session; the watch covers that one too.
 - With every task done, a session that brings the umbrella to an approved head is started although a stop is open. If the plugin fails there again, that session is stopped and another one follows on a later tick, up to the day's cap of automatic starts.

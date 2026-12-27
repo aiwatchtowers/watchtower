@@ -455,7 +455,8 @@ func TestDrive_SilentPluginStopIsNotRestarted(t *testing.T) {
 		e.wantStarts(e.group(), e.group())
 	})
 	t.Run("handed over anew", func(t *testing.T) {
-		e, _ := stopped(t)
+		e, session := stopped(t)
+		e.finishSession(session) // while it is open, the hand-over is refused (watchmangoal.TargetEnforced)
 		e.disarmTarget()
 		e.armTarget(e.target)
 		e.drive()
