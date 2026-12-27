@@ -280,6 +280,31 @@ final class SplitDrawerTests: XCTestCase {
         XCTAssertEqual(vm.layout(projectID: project).visiblePanes, [.sessionReport(a.id), terminalA])
     }
 
+    /// Its other mode under the drawer is no answer to "Show in Workchat": the pane clicked shows it.
+    func testShowInWorkchatNeverShowsACoveredTerminal() async throws {
+        let vm = try await page((.sessionReport(a.id), terminalA))
+        await vm.showAsk(outside, projectID: project)
+        XCTAssertEqual(vm.coveredPane(projectID: project), terminalA)
+        await vm.showSession(a.id, workchat: true, inPane: .sessionReport(a.id), projectID: project)
+        XCTAssertEqual(vm.uncoveredPanes(projectID: project), [.sessionChat(a.id)])
+        XCTAssertEqual(vm.layout(projectID: project).pane(forSession: a.id), .sessionChat(a.id))
+
+        // The Workchat itself under the drawer is what was asked for.
+        set(vm, (.sessionReport(a.id), .sessionChat(a.id)))
+        await vm.showAsk(outside, projectID: project)
+        XCTAssertEqual(vm.coveredPane(projectID: project), .sessionChat(a.id))
+        let bench = try XCTUnwrap(vm.selectedWorkbench)
+        let popover = SessionStatusPopover(
+            vm: vm, project: bench, sessionID: a.id, pane: .sessionReport(a.id),
+            content: SessionStatusPopoverPresentation.content(
+                state: .live(.background, openAsks: 0, oldestAskID: nil, backgroundAgents: 1, backgroundShells: 0), asks: [], children: [])
+        ) {}
+        XCTAssertFalse(try popover.inspect().find(button: "Show in Workchat").isDisabled(), "the chip offers it")
+        await vm.showSession(a.id, workchat: true, inPane: .sessionReport(a.id), projectID: project)
+        XCTAssertNil(shownAsk(vm))
+        XCTAssertEqual(vm.uncoveredPanes(projectID: project), [.sessionReport(a.id), .sessionChat(a.id)])
+    }
+
     /// Only a drawer that was open when the owner clicked may close for what he clicked.
     func testASlowOpenLeavesADrawerThatCameMeanwhile() async throws {
         let vm = try await page((terminalA, .board))

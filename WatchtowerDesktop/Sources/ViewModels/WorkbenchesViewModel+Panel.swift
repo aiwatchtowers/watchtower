@@ -425,7 +425,10 @@ extension WorkbenchesViewModel {
     /// succeeded keeps it.
     func showSession(_ id: Int64, workchat: Bool, inPane slot: WorkspacePane, projectID: Int64) async {
         beginSwitch(projectID: projectID)
-        if showCoveredMode(sessionID: id, projectID: projectID) { return }
+        if let pane = coveredMode(sessionID: id, projectID: projectID), pane.isWorkchat == workchat {
+            showCoveredMode(pane, sessionID: id, projectID: projectID)
+            return
+        }
         var updated = layout(projectID: projectID)
         let previous = updated.pane(forSession: id).isWorkchat
         updated.setMode(workchat, sessionID: id)
@@ -539,7 +542,10 @@ extension WorkbenchesViewModel {
     /// other mode under a split's drawer shows instead (`showCoveredMode`).
     func toggleMode(sessionID id: Int64, projectID: Int64) {
         beginSwitch(projectID: projectID)
-        if showCoveredMode(sessionID: id, projectID: projectID) { return }
+        if let pane = coveredMode(sessionID: id, projectID: projectID) {
+            showCoveredMode(pane, sessionID: id, projectID: projectID)
+            return
+        }
         var updated = layout(projectID: projectID)
         updated.toggleMode(sessionID: id)
         setLayout(updated, projectID: projectID)
@@ -550,14 +556,12 @@ extension WorkbenchesViewModel {
         coveredPane(projectID: projectID).flatMap { WorkspaceLayout.sessionID(of: $0) == id ? $0 : nil }
     }
 
-    /// The owner asked for the mode of session `id` that a drawer covers: the
-    /// drawer closes, no pane moves, and that mode is recorded.
-    private func showCoveredMode(sessionID id: Int64, projectID: Int64) -> Bool {
-        guard let pane = coveredMode(sessionID: id, projectID: projectID) else { return false }
+    /// The owner asked for the mode of session `id` that a drawer covers
+    /// (`pane`): the drawer closes, no pane moves, and that mode is recorded.
+    private func showCoveredMode(_ pane: WorkspacePane, sessionID id: Int64, projectID: Int64) {
         var updated = layout(projectID: projectID)
         updated.setMode(pane.isWorkchat, sessionID: id)
         setLayout(updated, projectID: projectID, asking: pane)
-        return true
     }
 
     /// The session's Changes pane model, made once per session; nil without
