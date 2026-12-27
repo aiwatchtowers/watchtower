@@ -289,11 +289,12 @@ type Coach interface {
 }
 
 // CoachFolders is a Coach whose instruction files need nothing of their own
-// in the coach: AGENTS.md and skills/<name>/SKILL.md in the owner's folder,
-// AGENTS.md and <repo>/skills/<name>/SKILL.md in a workbench's. The coach
-// writes them through its ordinary file rules, by the neutral destination
-// alone. A module with other rules (a skill in two folders, a budget of its
-// own, an allow list) does not have this facet.
+// in the coach: AGENTS.md (or CoachUserFile) and, with a skill_user
+// destination, skills/<name>/SKILL.md in the owner's folder, AGENTS.md and
+// <repo>/skills/<name>/SKILL.md in a workbench's. The coach writes them
+// through its ordinary file rules, by the neutral destination alone. A module
+// with other rules (a skill in two folders, a budget of its own, an allow
+// list) does not have this facet.
 type CoachFolders interface {
 	Coach
 	// CoachFolders are the agent's config folder in the owner's home and,
@@ -301,6 +302,13 @@ type CoachFolders interface {
 	// PrepareInput.LoginEnv: its variables may move the first one; nil takes
 	// the default below home and reads no environment.
 	CoachFolders(home string, login func() map[string]string) (user, repo string)
+}
+
+// CoachUserFile is a CoachFolders agent whose instruction file in the owner's
+// folder is not AGENTS.md.
+type CoachUserFile interface {
+	// CoachUserFile is that file's name.
+	CoachUserFile() string
 }
 
 // CoachDestinationName is the name of a coach destination a module added

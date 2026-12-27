@@ -40,6 +40,7 @@
       {
         "destination": "repo_agents_md",
         "other_destinations": [
+          "instructions_repo:agy",
           "instructions_repo:opencode"
         ],
         "path": "AGENTS.md",

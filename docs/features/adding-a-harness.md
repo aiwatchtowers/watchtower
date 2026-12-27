@@ -348,7 +348,8 @@ change beyond its capability row.
    `workbench <verb>`; hooks ask `Active`), `GatedChild` (the PATH of a chat
    child the permission gate answers for; required with `Caps.LLM.ChatGate`), `UserMCP` (its CLI registers MCP
    servers for the user), `CoachFolders` (a `Coach` whose files are plain
-   `AGENTS.md` and `skills/<name>/SKILL.md` in its own folders: name them, and
+   `AGENTS.md` and `skills/<name>/SKILL.md` in its own folders: name them (and,
+   with `CoachUserFile`, an owner's file that is not `AGENTS.md`), and
    the coach's and the tuning session's destinations need no code of their
    own; the Desktop's labels and the pinned set of
    `TestCOACH01_HarnessDestinationsArePinned` do), and `Analytics.AnalyticsReport` (`TextVariant`,

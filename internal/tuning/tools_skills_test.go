@@ -755,7 +755,7 @@ func TestTuningTools_OpenCode(t *testing.T) {
 	// measured on OpenCode's sessions, or no session could learn of it.
 	row = find(f.rows(t, "get_agent_instructions", `{}`), map[string]any{"destination": coach.DestRepoAgentsMD})
 	require.NotNil(t, row)
-	assert.Equal(t, []any{"instructions_repo:opencode"}, row["other_destinations"])
+	assert.Equal(t, []any{"instructions_repo:agy", "instructions_repo:opencode"}, row["other_destinations"])
 	assert.Equal(t, "opencode", coach.AgentFor("instructions_repo:opencode"))
 
 	for _, c := range []struct{ dest, skill, after string }{
@@ -779,6 +779,64 @@ func TestTuningTools_OpenCode(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(dir, "AGENTS.md"))
 	require.NoError(t, err)
 	assert.Equal(t, "Shared.\n", string(raw))
+}
+
+// The Antigravity CLI through every tuning tool: the owner's GEMINI.md, the
+// workbench's AGENTS.md and .agents/skills, which Codex reads too. It has no
+// home skills to edit.
+func TestTuningTools_Agy(t *testing.T) {
+	f := proposeFixture(t)
+	f.repoWorkbench(t, map[string]string{
+		".agents/skills/deploy/SKILL.md": "Deploy it.\n",
+		"AGENTS.md":                      "Shared.\n",
+		"GEMINI.md":                      "The owner's.\n",
+	})
+	user := map[string]any{"destination": "instructions_user:agy"}
+	assert.Nil(t, find(f.rows(t, "get_agent_instructions", `{}`), user), "no ~/.gemini: agy is not in use")
+
+	put(t, filepath.Join(f.home, ".gemini", "GEMINI.md"), "Be brief.\n")
+	put(t, filepath.Join(f.home, ".gemini", "config", "skills", "own", "SKILL.md"), "Own.\n")
+	rows := f.rows(t, "get_agent_instructions", `{}`)
+	row := find(rows, user)
+	require.NotNil(t, row)
+	assert.Equal(t, "~/.gemini/GEMINI.md", row["path"])
+	assert.Equal(t, "Be brief.\n", row["text"])
+	assert.Nil(t, find(rows, map[string]any{"path": "GEMINI.md"}), "a repository's GEMINI.md is not the coach's")
+	assert.Nil(t, find(rows, map[string]any{"destination": "instructions_repo:agy"}), "AGENTS.md has one row")
+
+	rows = f.rows(t, "list_skills", `{}`)
+	for agent, dest := range map[string]string{"codex": coach.DestRepoCodexSkill, "agy": "skill_repo:agy"} {
+		row := find(rows, map[string]any{"agent": agent, "scope": "workbench", "name": "deploy"})
+		require.NotNil(t, row, agent)
+		assert.Equal(t, dest, row["destination"])
+		assert.Equal(t, ".agents/skills/deploy/SKILL.md", row["path"])
+	}
+	assert.Nil(t, find(rows, map[string]any{"agent": "agy", "scope": "home"}))
+	out, err := f.call(t, "get_skill", `{"agent":"agy","name":"deploy","scope":"workbench"}`)
+	require.NoError(t, err)
+	assert.Equal(t, "Deploy it.\n", out["text"])
+	_, err = f.call(t, "get_skill", `{"agent":"agy","name":"own"}`)
+	var refused *tools.ValidationError
+	require.ErrorAs(t, err, &refused)
+
+	for _, c := range []struct{ dest, skill, after string }{
+		{"instructions_user:agy", "", "Be brief.\nNew rule."},
+		{"instructions_repo:agy", "", "Shared.\nNew rule."},
+		{"skill_repo:agy", "deploy", "Deploy it.\nNew rule."},
+	} {
+		rc, err := f.propose(0, skillEdit(map[string]any{"destination": c.dest, "skill": c.skill, "kind": "add", "find": "",
+			"replace": "New rule."}))
+		require.NoError(t, err, c.dest)
+		require.Equal(t, "applied", rc.Status, rc.Message)
+		ps, err := f.d.ListCoachProposals("open")
+		require.NoError(t, err)
+		i := slices.IndexFunc(ps, func(p db.CoachProposal) bool { return p.Destination == c.dest })
+		require.GreaterOrEqual(t, i, 0, c.dest)
+		assert.Equal(t, c.after, ps[i].AfterText)
+	}
+	raw, err := os.ReadFile(filepath.Join(f.home, ".gemini", "GEMINI.md"))
+	require.NoError(t, err)
+	assert.Equal(t, "Be brief.\n", string(raw), "only Accept writes")
 }
 
 // A harness module's skills (copilot: ~/.copilot/skills and .github/skills)

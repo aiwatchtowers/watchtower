@@ -471,9 +471,9 @@ const (
 )
 
 // agentInstructions is get_agent_instructions: the four home texts, the
-// AGENTS.md of each harness file agent whose config folder exists (or is only
-// a guess), then the
-// workbench folder's three (when the chat has a workbench).
+// owner's instruction file of each harness file agent whose config folder
+// exists (or is only a guess), then the workbench folder's three (when the
+// chat has a workbench).
 func agentInstructions(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]instructionRow, error) {
 	env, err := deps.coachEnv()
 	if err != nil {
@@ -491,7 +491,7 @@ func agentInstructions(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]ins
 		if _, err := os.Stat(f.User); errors.Is(err, fs.ErrNotExist) && f.Guess == nil {
 			continue // the agent is not in use here
 		}
-		home = append(home, struct{ dest, path string }{f.InstructionsUser, filepath.Join(f.User, "AGENTS.md")})
+		home = append(home, struct{ dest, path string }{f.InstructionsUser, filepath.Join(f.User, f.InstructionsFile)})
 	}
 	for _, h := range home {
 		row := instructionRow{Destination: h.dest, Path: homePath(env.Home, h.path)}

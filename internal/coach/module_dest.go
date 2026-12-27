@@ -159,11 +159,10 @@ func moduleInstructionFile(harnessID string) string {
 
 // ModuleUserSkillDirs are a module's home skill folders: its "~/" entries
 // below e.Home and its absolute ones, in the facet's order; the one in the
-// owner's folder for a module with CoachFolders.
+// owner's folder for a CoachFolders module with a user skill destination.
 func ModuleUserSkillDirs(e Env, harnessID string) []string {
-	if c, ok := coachFoldersOf(harnessID); ok {
-		login, _ := readLogin(e)
-		dir, _ := c.CoachFolders(e.Home, login)
+	if c, ok := coachFoldersOf(harnessID); ok && c.CoachDestinations()[moduleSkillUser] != "" {
+		dir, _ := ownerFolder(e, c)
 		return []string{filepath.Join(dir, "skills")}
 	}
 	c, ok := coachOf(harnessID)
@@ -275,10 +274,10 @@ var errInstructionsFolderMissing = errors.New("its folder does not exist in the 
 // (repoFileOf); in a missing folder it is missing.
 func repoTextKind(rel string) textFile {
 	base := path.Base(rel)
-	return textFile{label: base, tmp: "." + base + ".coach-*",
-		notRegular: fmt.Errorf("%s %w", base, errUnsafeFile), tooBig: fmt.Errorf("%s %w", base, errUnsafeFile),
-		changed: errors.New(base + " changed while it was being written"),
-		missing: fmt.Errorf("%s not found: %w", rel, errInstructionsFolderMissing), createMode: 0o644, folderMustExist: true}
+	kind := instructionFileKind(base)
+	kind.missing = fmt.Errorf("%s not found: %w", rel, errInstructionsFolderMissing)
+	kind.createMode, kind.folderMustExist = 0o644, true
+	return kind
 }
 
 // ModuleSkills is one module's skill destinations for the tuning session's
@@ -313,8 +312,8 @@ func ModuleSkillKinds() []ModuleSkills {
 }
 
 // ModuleInstructionDests are the module workbench instruction-file
-// destinations, sorted, without the ones that edit the workbench's AGENTS.md:
-// that text is repo_agents_md's (textOf).
+// destinations, sorted, without the ones whose file a built-in destination
+// already is (textOf): the workbench's AGENTS.md is repo_agents_md's.
 func ModuleInstructionDests() []string {
 	var out []string
 	for name, class := range moduleDestinations() {

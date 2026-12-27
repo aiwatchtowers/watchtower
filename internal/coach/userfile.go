@@ -192,10 +192,15 @@ var (
 	skillFileKind = textFile{label: "SKILL.md", tmp: ".SKILL.md.coach-*",
 		notRegular: fmt.Errorf("SKILL.md %w", errUnsafeFile), tooBig: fmt.Errorf("SKILL.md %w", errUnsafeFile),
 		changed: errors.New("SKILL.md changed while it was being written"), missing: errSkillNotFound, packCheck: true}
-	agentsMDKind = textFile{label: "AGENTS.md", tmp: ".AGENTS.md.coach-*",
-		notRegular: fmt.Errorf("AGENTS.md %w", errUnsafeFile), tooBig: fmt.Errorf("AGENTS.md %w", errUnsafeFile),
-		changed: errors.New("AGENTS.md changed while it was being written")}
+	agentsMDKind = instructionFileKind("AGENTS.md")
 )
+
+// instructionFileKind is the kind of an agent's instruction file of that name.
+func instructionFileKind(name string) textFile {
+	return textFile{label: name, tmp: "." + name + ".coach-*",
+		notRegular: fmt.Errorf("%s %w", name, errUnsafeFile), tooBig: fmt.Errorf("%s %w", name, errUnsafeFile),
+		changed: errors.New(name + " changed while it was being written")}
+}
 
 // atomic is the writeAtomic kind of f for a file below root.
 func (f textFile) atomic(root string) atomicKind {
