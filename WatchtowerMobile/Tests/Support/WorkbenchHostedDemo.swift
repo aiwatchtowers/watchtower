@@ -8,7 +8,11 @@ import XCTest
 @MainActor
 enum WorkbenchHostedDemo {
     /// `extra`: records the demo Mac holds besides its seed (sealed by it, before the launch seed).
-    static func root(_ test: XCTestCase, extra: [CloudRecord] = []) async throws -> AppRoot {
+    static func root(
+        _ test: XCTestCase,
+        extra: [CloudRecord] = [],
+        makeRecorder: ((RecordingUploader) throws -> PhoneRecorderController)? = nil
+    ) async throws -> AppRoot {
         let defaults = try test.makeDefaults()
         let env = AppEnvironment(backend: .inMemoryDemo, defaults: defaults)
         let transport = InMemoryCloudTransport()
@@ -22,7 +26,8 @@ enum WorkbenchHostedDemo {
             backend: .inMemoryDemo,
             hubID: DemoSeed.primary.hubID,
             defaults: defaults,
-            recordingsDirectory: try test.makeRecordingsDirectory()
+            recordingsDirectory: try test.makeRecordingsDirectory(),
+            makeRecorder: makeRecorder
         )
         test.addTeardownBlock { @MainActor in session.stop() }
         env.add(session)
@@ -52,7 +57,7 @@ enum WorkbenchHostedDemo {
     }
 
     /// Every element labelled `label` under `root`, depth first, an element before those inside it.
-    private static func elements(labelled label: String, in root: NSObject) -> [NSObject] {
+    static func elements(labelled label: String, in root: NSObject) -> [NSObject] {
         var seen = Set<ObjectIdentifier>()
         var visited: [NSObject] = []
         var found: [NSObject] = []

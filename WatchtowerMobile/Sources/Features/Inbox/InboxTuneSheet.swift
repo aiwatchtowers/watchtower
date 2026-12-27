@@ -365,7 +365,7 @@ struct TuneChatPane<Header: View>: View {
 struct InboxTuneInlineButton: View {
     @Environment(AppEnvironment.self) private var env
     let folderID: Int64?
-    @State private var chat: ProposalChat?
+    @Environment(\.columnTab) private var columnTab
 
     var body: some View {
         let replica = env.workbenchReplica.snapshot
@@ -375,15 +375,14 @@ struct InboxTuneInlineButton: View {
             if InboxTune.showsButton(heartbeat: replica.heartbeat, grant: grant), let folderID {
                 Button {
                     let deviceID = env.linkedDevice?.deviceID
-                    chat = env.proposalChat { $0.tuneSession(folderID: folderID, deviceID: deviceID) }
+                    // On the tab's host (`TabSheet.tuneChat`), so a grant or folder change, or a fold, keeps it open.
+                    let chat = env.proposalChat { $0.tuneSession(folderID: folderID, deviceID: deviceID) }
+                    env.navigation.present(.tuneChat(chat), in: columnTab ?? env.navigation.tab)
                 } label: {
                     Label(TuneText.button, systemImage: "slider.horizontal.3")
                 }
                 .frame(minHeight: PhoneMetrics.minTouch)
             }
-        }
-        .sheet(item: $chat) { chat in
-            InboxTuneSheet(session: chat.session, chats: chat.chats, inbox: chat.inbox)
         }
     }
 }

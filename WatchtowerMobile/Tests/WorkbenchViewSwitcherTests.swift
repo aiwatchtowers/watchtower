@@ -61,7 +61,7 @@ private struct WorkbenchPathStack<Root: View>: View {
     @ViewBuilder let root: Root
 
     var body: some View {
-        NavigationStack(path: $navigation.workbenchPath) {
+        NavigationStack(path: WorkbenchPathSlot.binding($navigation.workbenchPath)) {
             root.workbenchDestinations()
         }
     }

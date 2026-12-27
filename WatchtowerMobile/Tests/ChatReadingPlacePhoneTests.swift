@@ -909,7 +909,9 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         let record = WatchmanSession(sessionID: 10, targetID: 430, armed: false, since: nil, goal: nil, merging: .stored(.umbrella))
         sessions.receive(.init(records: [10: record], rows: []))
         let model = sessions.model(sessionID: 10)
+        // The goal sheet opens on its tab's host (`tabSheetHost`, iPhone Duo spec §7), as `RootTabView` hosts it.
         let screen = SessionScreenContent(model: model, replica: env.workbenchReplica, store: chat.demo.store, requester: env.chatRequests)
+            .tabSheetHost(env.navigation.tab)
         let (window, _) = try await openScreen(screen, env: env, rows: Self.entryNames)
         try await assertASheetCovers(window, key: "session:10", names: Self.entryNames, in: env.chats.readingPlaces,
                                      isUnderAScreen: isUnderAScreen, open: {
@@ -946,6 +948,47 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         await settle()
         clock.advance(5)
         XCTAssertEqual(store.record(for: "session:10")?.newest, "e97", "nobody saw the new rows")
+    }
+
+    /// Correct… under a Watchman decision opens on the tab's host (iPhone Duo spec §7, `TabSheet.watchmanCorrection`):
+    /// at its medium height what comes is seen; pulled up it covers the chat, as it did on the chat's own screen
+    /// (Task 6 review I2). The real Correct… button opens it.
+    func testTheCorrectSheetCoversTheChatOnlyAtItsFullHeight() async throws {
+        HostedStack.setAccessibilityAutomation(true)
+        defer { HostedStack.setAccessibilityAutomation(false) }
+        recorder = RecordingChatSender()
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        center.readingPlaces = store
+        let session = try await openedWatchman(center, Self.record(branches: true, messages: Array(Self.messages[100..<195])))
+        let env = try AppEnvironment(backend: .inMemoryDemo, defaults: makeDefaults())
+        let decision = WatchmanSession.Decision(itemID: 12, messageID: 195, sessionID: 10, question: "Keep the v1 reader?", choice: "Keep it")
+        let feedback = WatchmanFeedbackModel(link: .init(send: { _, _, _, _ in }, dismiss: { _ in }, sendError: { _ in "" },
+                                                         undelivered: { "" }))
+        let inbox = InboxInputs(capability: "on", hubName: "Acme Mac", grants: .all, now: ChatFixture.now)
+        let pane = TuneChatPane(
+            session: session, chats: center, inbox: InboxCenter(transport: FakeInboxHub().transport),
+            shot: InboxTuneShot(gate: Self.inputs(), inbox: inbox),
+            messageAccessory: { $0.id == 195 ? AnyView(WatchmanJudgeRow(decision: decision, feedback: feedback)) : nil },
+            header: { EmptyView() }
+        )
+            .tabSheetHost(env.navigation.tab)
+        let (window, _) = try await openScreen(pane, env: env, rows: Self.names(101...195))
+        clock.advance(5)
+        try await turnUntil("Correct… takes the tap") { WorkbenchHostedDemo.activate(WatchmanPhoneText.correct) }
+        try await turnUntil("the sheet is up") { window.rootViewController?.presentedViewController?.view.window != nil }
+        await settle()
+        publish(center, Self.record(branches: true, messages: Array(Self.messages[100..<197])))
+        await settle()
+        clock.advance(5)
+        XCTAssertEqual(store.record(for: "chat:9")?.newest, "m197", "seen over the sheet")
+        let sheet = try XCTUnwrap(window.rootViewController?.presentedViewController?.sheetPresentationController)
+        sheet.selectedDetentIdentifier = .large
+        sheet.delegate?.sheetPresentationControllerDidChangeSelectedDetentIdentifier?(sheet)
+        await settle()
+        publish(center, Self.record(branches: true, messages: Array(Self.messages[100..<200])))
+        await settle()
+        clock.advance(5)
+        XCTAssertEqual(store.record(for: "chat:9")?.newest, "m197", "nobody saw the new rows")
     }
 
     // MARK: - Tune and Watchman

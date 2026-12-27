@@ -96,7 +96,7 @@ extension View {
 }
 
 /// A pushed value through `NowStackScreen.resolve`, a screen of the Inbox's detail stack (iPhone Duo spec §5).
-private struct NowStackRouteView: View {
+struct NowStackRouteView: View {
     @Environment(AppEnvironment.self) private var env
     let route: AnyHashable
     let replica: WorkbenchReplicaModel

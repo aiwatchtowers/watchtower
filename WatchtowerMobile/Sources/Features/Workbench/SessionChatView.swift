@@ -13,8 +13,11 @@ struct SessionChatView: View {
     let replica: WorkbenchReplicaModel
     private let store: ReplicaStore
     private let requester: SessionChatRequester
+    @Environment(AppEnvironment.self) private var env
+    @Environment(\.columnTab) private var columnTab
+    @Environment(\.localPushScope) private var pushScope
     @State private var viewModel: SessionChatViewModel
-    @State private var openSubagent: SessionChatRoute?
+    private let route: SessionChatRoute
     @State private var showsAgents = false
     @State private var doneDisclosure = WorkchatAgents.DoneDisclosure.automatic
 
@@ -22,6 +25,7 @@ struct SessionChatView: View {
         self.replica = replica
         self.store = store
         self.requester = requester
+        self.route = route
         _viewModel = State(initialValue: SessionChatViewModel(
             sessionID: route.sessionID, agentID: route.agentID, toolUseID: route.toolUseID,
             store: store, requester: requester
@@ -52,19 +56,27 @@ struct SessionChatView: View {
                     disclosure: $doneDisclosure,
                     onOpen: { route in
                         showsAgents = false
-                        openSubagent = route
+                        env.navigation.setLocalPush(route, for: subagentPush)
                     },
                     onClose: { showsAgents = false }
                 )
             }
         }
-        .dismissesOwnPushes { openSubagent = nil }
-        .navigationDestination(item: $openSubagent) { route in
+        .dismissesOwnPushes { env.navigation.clearLocalPush(subagentPush) }
+        .navigationDestination(item: env.navigation.localPush(subagentPush, as: SessionChatRoute.self)) { route in
             Self(replica: replica, route: route, store: store, requester: requester)
                 .detailRoot(isFirst: false)
+                .environment(\.localPushScope, subagentPush.slot)
         }
         .onAppear { viewModel.appeared() }
         .onDisappear { viewModel.disappeared() }
+    }
+
+    /// The subagent pushed over this chat, kept in `AppNavigation` so a fold, which builds the stack again, keeps
+    /// it (iPhone Duo spec §7).
+    private var subagentPush: LocalPushKey {
+        LocalPushKey(tab: columnTab ?? env.navigation.tab,
+                     slot: "session-chat-\(route.sessionID)-\(route.agentID ?? "main")-subagent", scope: pushScope)
     }
 
     /// The chat's subagents, built once per render for the button and the sheet.

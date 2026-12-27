@@ -160,11 +160,27 @@ struct InboxTabView: View {
                             .detailRoot(isFirst: navigation.inboxPath.count == 1)
                             .onAppear { navigation.noteInboxRoot(route) }
                     }
+                    // A route a `RouteLink` pushed above the first screen, at its place (`InboxPathSlot`).
+                    .navigationDestination(for: InboxPathSlot.self) { slot in
+                        Group {
+                            if let route = slot.route.base as? InboxRoute {
+                                InboxDestination(route: route, center: center, shot: shot)
+                                    .id(slot)
+                                    .detailRoot(isFirst: false)
+                            } else {
+                                NowStackRouteView(route: slot.route, replica: env.workbenchReplica)
+                            }
+                        }
+                        .environment(\.localPushScope, slot.scope)
+                    }
                     .nowDestinations(replica: env.workbenchReplica)
                     // `refresh(.pull)` fetches every slice in one pass: Now's replica and the Inbox feed alike. Here,
                     // over the destinations, every pushed screen has it too, as before the columns.
                     .refreshable { await env.refresh(.pull) }
             }
+            // On the detail stack, so every pushed screen's `RouteLink` pushes at its place (`InboxPathSlot`); the
+            // list column keeps the plain links.
+            .environment(\.routeWrap, .inbox)
         }
     }
 
@@ -346,13 +362,10 @@ struct InboxListView: View {
     var showsEmpty = true
     /// The tour's rows drawn swiped open, by row id.
     var revealed: [String: HorizontalEdge] = [:]
-    @State private var replying: InboxListReply?
+    @Environment(\.columnTab) private var columnTab
 
     var body: some View {
         content
-            .sheet(item: $replying) { reply in
-                InboxReplySheet(center: center, cardID: reply.cardID, row: reply.row)
-            }
     }
 
     @ViewBuilder
@@ -470,7 +483,8 @@ struct InboxListView: View {
                 env.navigation.inboxPath.append(route)
             }
         case let .reply(row):
-            replying = InboxListReply(cardID: card.id, row: row)
+            // On the tab's host (`TabSheet.reply`), so a fold keeps the sheet and its text.
+            env.navigation.present(.reply(ReplyRequest(center: center, cardID: card.id, row: row)), in: columnTab ?? env.navigation.tab)
         case let .send(build):
             Task { await center.press(build) }
         }
@@ -519,14 +533,6 @@ struct InboxListView: View {
         }
         return folderID.flatMap { InboxFolderModel(feed: feed, folderID: $0, platform: .phone, hidden: hidden, now: now).olderLine }
     }
-}
-
-/// A Reply swipe's sheet: the row it answers on its card.
-struct InboxListReply: Identifiable {
-    let cardID: String
-    let row: InboxRefRowModel
-
-    var id: String { "\(cardID)#\(row.key)" }
 }
 
 extension InboxRowState? {

@@ -55,16 +55,23 @@ extension View {
     func coversChat(while isCovering: Bool) -> some View { modifier(ChatCoverMark(isCovering: isCovering)) }
 }
 
+extension EnvironmentValues {
+    /// The cover of a tab's typed sheets (`tabSheetHost`): a sheet there sits above the columns, outside every screen's
+    /// `chatCoverScope`, so its marks go here, and every chat on the tab reads it beside its own.
+    @Entry var tabSheetCover: ChatCover?
+}
+
 /// Tells its content whether the reader can see it: the scene is active, and neither another screen (a push, another
 /// tab, a full-screen cover) nor a sheet marked `coversChat` covers this one.
 struct ChatScreenSight<Content: View>: View {
     @ViewBuilder let content: (Bool) -> Content
     @Environment(\.scenePhase) private var scenePhase
     @Environment(ChatCover.self) private var cover: ChatCover?
+    @Environment(\.tabSheetCover) private var sheetCover
     @State private var isCovered = false
 
     var body: some View {
-        content(RootTabView.isActive(in: scenePhase) && !isCovered && cover?.isUp != true)
+        content(RootTabView.isActive(in: scenePhase) && !isCovered && cover?.isUp != true && sheetCover?.isUp != true)
             .background(ChatCoverWatcher { if isCovered != $0 { isCovered = $0 } })
     }
 }

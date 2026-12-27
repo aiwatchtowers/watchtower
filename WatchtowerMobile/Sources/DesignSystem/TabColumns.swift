@@ -26,10 +26,10 @@ enum RouteColumn {
     case stack, list
 }
 
-/// What a `RouteLink` in a stack pushes: the plain route, or the route as a `WorkbenchScreen` on the Workbench's
-/// typed path.
+/// What a `RouteLink` in a stack pushes: the plain route, the route as a `WorkbenchScreen` on the Workbench's
+/// typed path, or, above the Inbox's first screen, the route at its place (`InboxPathSlot`).
 enum RouteWrap {
-    case none, workbench
+    case none, workbench, inbox
 }
 
 extension EnvironmentValues {
