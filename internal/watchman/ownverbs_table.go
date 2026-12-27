@@ -20,7 +20,7 @@ type ownCommand struct {
 }
 
 var ownCommands = []ownCommand{
-	{path: "ai query", flags: []string{"--compose=watchman_goal"}},
+	{path: "ai local set"}, {path: "ai query", flags: []string{"--compose=watchman_goal"}},
 	{path: "aoh accept"}, {path: "aoh link"}, {path: "aoh unlink"},
 	{path: "automations auto", unless: "off"}, {path: "automations confirm"}, {path: "automations delete"}, {path: "automations enable"},
 	{path: "automations preview"}, {path: "automations reply"}, {path: "automations reset"},

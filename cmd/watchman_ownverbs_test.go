@@ -32,7 +32,7 @@ var ownerChecks = []string{
 var ownersCommandLines = map[string][]string{
 	"runActionsApply": {"actions apply 5"}, "runActionsApprove": {"actions approve 5"}, "runActionsDismiss": {"actions dismiss 5"}, "runActionsPropose": {"actions propose --tool x"},
 	"runActionsReject": {"actions reject 5"}, "runActionsSettleDraft": {"actions settle-draft 5"}, "runActionsTrust": {"actions trust x execute"},
-	"runAIQuery":   {"ai query --compose watchman_goal"},
+	"runAILocalSet": {"ai local set --enabled=false"}, "runAIQuery": {"ai query --compose watchman_goal"},
 	"runAOHAccept": {"aoh accept --code x"}, "runAOHLink": {"aoh link"}, "runAOHUnlink": {"aoh unlink"},
 	"runAutomationsAuto": {"automations auto 5 x on --hash h"}, "runAutomationsConfirm": {"automations confirm 5 --hash h"}, "runAutomationsDelete": {"automations delete 5"}, "runAutomationsEnable": {"automations enable 5"},
 	"runAutomationsPreview": {"automations preview --stdin"}, "runAutomationsReply": {"automations reply --output 5 --action 1"}, "runAutomationsReset": {"automations reset x"},

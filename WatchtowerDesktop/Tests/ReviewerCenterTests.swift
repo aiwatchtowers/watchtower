@@ -15,6 +15,7 @@ private final class FolderReadingAIService: AIServiceProtocol, @unchecked Sendab
     private var _folders: [String?] = []
     private var _prompts: [String] = []
     init(roundFolders: [Int64: String]) { self.roundFolders = roundFolders }
+    func withPrompt(elsewhere _: String) -> any AIServiceProtocol { self }
     var rounds: [Int64?] { lock.withLock { _rounds } }
     var folders: [String?] { lock.withLock { _folders } }
     var prompts: [String] { lock.withLock { _prompts } }

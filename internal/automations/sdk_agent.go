@@ -2,6 +2,7 @@ package automations
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -248,10 +249,12 @@ func runAgent(env *Env, b Backends, step *Step, req agentCall) (any, error) {
 	binding := env.Binding()
 	binding.AutomationAgent = true
 	var spent agentSpend // what the hooks reported
+	reads := rawReads(env.Journal, b.Registry)
 	ar := AgentRequest{
 		Instruction: req.instruction, Tools: req.effective, DryRun: env.DryRun, Tier: req.tier,
 		Budget: req.budget, Deadline: req.deadline, Binding: binding, RunID: binding.AutomationRunID, Manifest: m,
-		SlackLive: m.SlackLive(),
+		RawSources: sourcesOf(reads),
+		SlackLive:  m.SlackLive(),
 		BeforeModelCall: func() error {
 			if spent.in+spent.out >= int64(req.budget.Tokens) {
 				return &SDKError{Name: ErrNameBudget, Message: "agent(): its token budget is spent"}
@@ -270,7 +273,7 @@ func runAgent(env *Env, b Backends, step *Step, req agentCall) (any, error) {
 	localDeadline := req.minutes > 0 && req.deadline.Before(env.Meter.Deadline())
 	var res AgentResult
 	err = env.MeteredModelCall(step, func(ctx context.Context) (ModelUsage, error) {
-		r, u, err := runAgentChild(ctx, b.Agent, ar, req, localDeadline, &spent)
+		r, u, err := runAgentChild(ctx, b.Agent, ar, req, reads, localDeadline, &spent)
 		res = r
 		return u, err
 	})
@@ -282,21 +285,66 @@ func runAgent(env *Env, b Backends, step *Step, req agentCall) (any, error) {
 		}
 	}
 	if err != nil {
+		if len(res.RawRead) > 0 { // the script sees the error, which may quote what was read
+			step.Finish(db.StepFinish{Status: StepError, Error: err.Error(),
+				ResultSummary: agentSummary(map[string]any{}, "", res.RawRead)})
+		}
 		return nil, err
 	}
 	actions, err := b.DB.AgentActionIDsAfter(tools.AutomationContextType, binding.ContextID, floor)
 	if err != nil {
 		return nil, err
 	}
-	summary := map[string]any{"text": clipUTF8(res.Text, agentStepClip), "actions": actions}
+	summary := map[string]any{"actions": actions}
 	if denied := slackLiveDeniedSummary(res.SlackLiveDenied); denied != nil {
 		summary["slack_live_denied"] = denied
 	}
 	if ar.SlackLive && res.SlackLiveUnavailable != "" {
 		summary["slack_live_unavailable"] = res.SlackLiveUnavailable
 	}
-	step.Finish(db.StepFinish{Status: StepOK, ResultSummary: marshalForStep(summary)})
+	step.Finish(db.StepFinish{Status: StepOK, ResultSummary: agentSummary(summary, res.Text, res.RawRead)})
 	return map[string]any{"text": res.Text, "actions": actions}, nil
+}
+
+// agentSummary is an agent step's summary: fields, the start of the reply and
+// the sources the agent read. The reply is cut until the whole fits
+// StepClipBytes, so that agentStepRawSources can read it back.
+func agentSummary(fields map[string]any, text string, read []string) string {
+	if len(read) > 0 {
+		fields[agentRawSources] = slices.Compact(slices.Sorted(slices.Values(read)))
+	}
+	for text = clipUTF8(text, agentStepClip); ; text = clipUTF8(text, len(text)/2) {
+		fields["text"] = text
+		if s := marshalForStep(fields); len(s) <= StepClipBytes || text == "" {
+			return s
+		}
+	}
+}
+
+// agentRawSources is the key of an agent step's summary that holds
+// AgentResult.RawRead.
+const agentRawSources = "raw_sources"
+
+// agentStepRawSources reads it back. A summary that does not parse was clipped
+// all the same (its other fields are that long), so what the agent read is not
+// known: any source counts.
+func agentStepRawSources(summary string) []string {
+	if summary == "" {
+		return nil // it failed before it read, or has not ended
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(summary), &fields) != nil {
+		return tools.AllLocalSources()
+	}
+	raw, ok := fields[agentRawSources]
+	if !ok {
+		return nil
+	}
+	var sources []string
+	if json.Unmarshal(raw, &sources) != nil {
+		return tools.AllLocalSources()
+	}
+	return sources
 }
 
 // slackLiveDeniedSummary is the agent step's record of the Slack connector
@@ -344,7 +392,7 @@ type agentSpend struct{ in, out int64 }
 // ends first) and returns its result, the usage the hooks did not report,
 // and the script-facing error: a spent time or token budget is a
 // BudgetExceeded.
-func runAgentChild(ctx context.Context, runner AgentRunner, ar AgentRequest, req agentCall, localDeadline bool, spent *agentSpend) (AgentResult, ModelUsage, error) {
+func runAgentChild(ctx context.Context, runner AgentRunner, ar AgentRequest, req agentCall, reads []rawRead, localDeadline bool, spent *agentSpend) (AgentResult, ModelUsage, error) {
 	runCtx := ctx
 	if localDeadline {
 		var cancel context.CancelFunc
@@ -366,6 +414,9 @@ func runAgentChild(ctx context.Context, runner AgentRunner, ar AgentRequest, req
 	if total := spent.in + spent.out + u.InputTokens + u.OutputTokens; err == nil && total > int64(req.budget.Tokens) {
 		err = &SDKError{Name: ErrNameBudget,
 			Message: fmt.Sprintf("agent(): it spent %d tokens, over its budget of %d", total, req.budget.Tokens)}
+	}
+	if refused := keptRefusal(ErrNameTool, "agent()", err, reads); refused != nil {
+		return r, u, refused
 	}
 	return r, u, agentError(err)
 }

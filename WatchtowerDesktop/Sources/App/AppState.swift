@@ -56,6 +56,8 @@ final class AppState {
     let managedPolicy: ManagedPolicyCenter
     @ObservationIgnored private(set) lazy var backgroundAIRefresher = makeBackgroundAIRefresher() // #1886, started with the policy
     var backgroundAIConsentSheet = BackgroundAIConsentSheet() // #1886, AppState+BackgroundAI
+    @ObservationIgnored private(set) lazy var localOnlySettings = makeLocalOnlySettings() // a write or a test outlives the Settings window
+    var localOnly = LocalOnlySettings.off // for what a screen draws, `reloadLocalOnly()`; a press reads the file itself
     var isDBAvailable: Bool { databaseManager != nil }
 
     /// Live per-feature readiness behind the tabs' empty states, here so a
@@ -215,6 +217,8 @@ final class AppState {
 
     /// Same pattern for "generate chapters" runs (Recap tab).
     let transcriptChaptersCenter = TranscriptChaptersCenter()
+
+    let transcriptRecapCenter = TranscriptRecapCenter() // same pattern for "Retry recap" runs
 
     /// Same pattern for a recording's Private toggle and Export runs.
     let recordingActionsCenter = RecordingActionsCenter()
@@ -2018,13 +2022,6 @@ final class AppState {
     @ObservationIgnored private(set) var connectedSourcesRefresh: Task<Void, Never>?
     /// The sidebar counts' build `completeOnboarding()` kicked off (tests cancel it).
     @ObservationIgnored private(set) var sidebarCountsSetup: Task<Void, Never>?
-
-    /// A Slack/Google/Jira/email account-list reload: re-resolves the owner
-    /// (OWNER-02) and the connected sources the sidebar gates on.
-    func accountsChanged() async {
-        await refreshOwner()
-        await refreshConnectedSources()
-    }
 
     /// Re-reads which sources are connected, so a tab whose source was just
     /// connected (or removed) in Settings shows (or hides) at once. A failed

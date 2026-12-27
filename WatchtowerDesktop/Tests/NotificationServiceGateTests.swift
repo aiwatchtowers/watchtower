@@ -397,6 +397,7 @@ final class NotificationServiceGateTests: XCTestCase {
     func testDeeplinkFollowsTheKind() {
         XCTAssertEqual(NotificationKind.meetingTranscript.deeplink, "tab:calendar")
         XCTAssertEqual(NotificationKind.automationDisabled.deeplink, "tab:automations")
+        XCTAssertEqual(NotificationKind.automationNotPushed.deeplink, "tab:automations")
         XCTAssertEqual(NotificationKind.briefingReady.deeplink, "tab:inbox")
         XCTAssertEqual(NotificationKind.agentTargetDone.deeplink, "tab:inbox")
         XCTAssertEqual(NotificationKind.agentTaskNeedsYou.deeplink, "tab:inbox")

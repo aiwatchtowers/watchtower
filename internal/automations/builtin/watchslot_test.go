@@ -20,15 +20,18 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/llmusage"
+	"watchtower/internal/localonly"
+	"watchtower/internal/providerrouting"
 )
 
 // scanGenerator is the custom-track scan's model: it records each prompt and
 // fails a prompt that contains failOn.
 type scanGenerator struct {
-	mu      sync.Mutex
-	prompts []string
-	failOn  string
-	out     string
+	mu       sync.Mutex
+	prompts  []string
+	failOn   string
+	out      string
+	failWith error // what a failing call returns; nil = an outage
 	// in and outTokens are the usage each call reports.
 	in, outTokens int
 }
@@ -38,6 +41,9 @@ func (g *scanGenerator) Generate(_ context.Context, _, user, _ string) (string, 
 	defer g.mu.Unlock()
 	g.prompts = append(g.prompts, user)
 	if g.failOn != "" && strings.Contains(user, g.failOn) {
+		if g.failWith != nil {
+			return "", nil, "", g.failWith
+		}
 		return "", nil, "", errors.New("model down")
 	}
 	out := g.out
@@ -685,5 +691,41 @@ func TestRunWatchSlot_PausedSkipsWithoutGate(t *testing.T) {
 	out = f.runner.RunWatchSlot(context.Background(), gate)
 	if o := outcomeOf(t, out, a.ID); o.RunID != id || o.Status != db.RunSucceeded || gate.calls != 0 {
 		t.Errorf("queued Run Now while paused: %+v, gate calls %d; want run %d succeeded, no gate", o, gate.calls, id)
+	}
+}
+
+// A scan that waits, for the local model or for a provider's quota, fails its
+// run but keeps the track's budget, so the next slot scans the same activity
+// again.
+func TestWatchSlot_WaitKeepsTheBudget(t *testing.T) {
+	for _, wait := range []error{
+		&localonly.Waiting{Reason: localonly.ServerDown},
+		&providerrouting.Deferred{Provider: "claude"},
+	} {
+		t.Run(wait.Error(), func(t *testing.T) { testWatchSlotWaits(t, wait) })
+	}
+}
+
+func testWatchSlotWaits(t *testing.T, wait error) {
+	f := newWatchFixture(t)
+	f.gen.failOn, f.gen.failWith = "watch the refund", wait
+	a := f.addWatch(t, "waits", "watch the refund", true, true)
+	f.seedActivity(t, "the refund was approved")
+
+	for range 4 { // one more than the day's budget of failures
+		if o := outcomeOf(t, f.slot(t), a.ID); o.Status != db.RunFailed {
+			t.Fatalf("slot = %+v; want failed", o)
+		}
+	}
+	if got := f.scan.failed(); len(got) != 0 {
+		t.Errorf("failures = %v; want none", got)
+	}
+	runs := f.runsOf(t, a.ID)
+	if len(runs) != 4 || !strings.Contains(runs[0].Error, wait.Error()) {
+		t.Errorf("runs = %+v; want four with the reason", runs)
+	}
+	f.gen.failOn = ""
+	if o := outcomeOf(t, f.slot(t), a.ID); o.Status != db.RunSucceeded {
+		t.Errorf("slot with the model back = %+v; want succeeded", o)
 	}
 }

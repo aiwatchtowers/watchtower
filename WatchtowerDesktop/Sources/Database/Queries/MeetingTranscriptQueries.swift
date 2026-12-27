@@ -15,12 +15,19 @@ enum MeetingTranscriptQueries {
         try MeetingTranscript.fetchOne(db, key: id)
     }
 
-    /// Transcripts linked to a calendar event, newest first.
+    /// Transcripts linked to a calendar event, newest first, for a list:
+    /// without the transcript's text (empty here, see `fetchText`), segments,
+    /// voices, chapters and notes, which can be large.
     static func fetchForEvent(_ db: Database, eventID: String) throws -> [MeetingTranscript] {
-        try MeetingTranscript
-            .filter(Column("event_id") == eventID)
-            .order(Column("created_at").desc, Column("id").desc)
-            .fetchAll(db)
+        try MeetingTranscript.fetchAll(db, sql: """
+            SELECT id, event_id, title, audio_path, duration_sec, lang_stats, '' AS transcript_text, summary_json,
+                   created_at, updated_at, speaker_names_changed_at, summary_updated_at, private
+            FROM meeting_transcripts WHERE event_id = ? ORDER BY created_at DESC, id DESC
+            """, arguments: [eventID])
+    }
+
+    static func fetchText(_ db: Database, id: Int64) throws -> String? {
+        try String.fetchOne(db, sql: "SELECT transcript_text FROM meeting_transcripts WHERE id = ?", arguments: [id])
     }
 
     /// Ad-hoc transcripts (no calendar event), newest first.

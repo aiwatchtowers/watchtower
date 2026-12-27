@@ -527,8 +527,8 @@ func (c *Client) request(system, user string) turnRequest {
 }
 
 // serverArgs is the command line of the watchtower MCP server, nil for none.
-// With a folder it takes no other flag of the caller, and the database only
-// when the call may have it.
+// With a folder it takes no flag of the caller but its config scope, which
+// goes with the database, and the database only when the call may have it.
 func (c *Client) serverArgs() []string {
 	switch {
 	case c.readFolder == "" && c.noDatabase():
@@ -538,7 +538,7 @@ func (c *Client) serverArgs() []string {
 	case c.noDatabase():
 		return []string{"mcp", "--read-folder", c.readFolder, "--folder-only"}
 	}
-	return []string{"mcp", "--read-folder", c.readFolder, "--db-path", c.dbPath}
+	return append([]string{"mcp", "--read-folder", c.readFolder, "--db-path", c.dbPath}, acpkit.ConfigScope(c.mcpArgs)...)
 }
 
 // watchtowerServer is `watchtower mcp` with args. It gets two of

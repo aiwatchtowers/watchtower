@@ -212,6 +212,8 @@ final class MeetingPrepViewModel {
                 } else {
                     parseCLIOutput(data)
                 }
+            } catch let failure as CLIRunnerError where failure.localWaitReason != nil {
+                error = failure.localWaitReason
             } catch let CLIRunnerError.nonZeroExit(code, stderr) {
                 error = stderr.isEmpty ? emptyStderrError(code) : String(stderr.prefix(300))
             } catch {

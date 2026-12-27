@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 )
 
@@ -65,6 +66,8 @@ func NewListTranscripts() *Tool {
 		InputSchema: mustSchema[listTranscriptsArgs]("list_transcripts"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawFilter,
+		RawSources:  []string{config.LocalOnlyMeetings},
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {
 			var a listTranscriptsArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {
@@ -80,7 +83,7 @@ func NewListTranscripts() *Tool {
 				}
 				rows := make([]transcriptRow, 0, len(hits))
 				for i := range hits {
-					rows = append(rows, renderSearchHit(d, &hits[i]))
+					rows = append(rows, renderSearchHit(d, call, &hits[i]))
 				}
 				return rows, nil
 			}
@@ -118,6 +121,9 @@ func NewGetTranscript() *Tool {
 		InputSchema: mustSchema[getTranscriptArgs]("get_transcript"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawRefuse,
+		RawSources:  []string{config.LocalOnlyMeetings},
+		RawHint:     getTranscriptHint,
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {
 			var a getTranscriptArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {
@@ -166,8 +172,9 @@ func renderTranscriptRow(d *db.DB, tr *db.MeetingTranscript, recap transcriptRec
 // fetching transcript_text for every hit just to render a snippet (the perf
 // guard the Desktop list projection follows). The event title is still resolved
 // (a cheap calendar_events lookup); DurationSec/Summary stay zero for hits.
-func renderSearchHit(d *db.DB, h *db.TranscriptHit) transcriptRow {
+func renderSearchHit(d *db.DB, call Call, h *db.TranscriptHit) transcriptRow {
 	row := transcriptRow{ID: h.ID, Title: h.Title, CreatedAt: h.CreatedAt, Snippet: h.Snippet}
+	call.HideRaw(&row.Snippet, config.LocalOnlyMeetings)
 	if h.EventID != "" {
 		row.EventID = h.EventID
 		if ev, err := d.GetCalendarEventByID(h.EventID); err == nil && ev != nil {

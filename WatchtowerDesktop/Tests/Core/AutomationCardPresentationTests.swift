@@ -1,5 +1,6 @@
 import XCTest
 @testable import WatchtowerCore
+import WatchtowerTestSupport
 
 final class AutomationCardPresentationTests: XCTestCase {
     private typealias ACP = AutomationCardPresentation
@@ -272,6 +273,45 @@ final class AutomationCardPresentationTests: XCTestCase {
         XCTAssertEqual(ACP.stepLine(AutomationRunStep(kind: "tool", name: "list_jira_issues", status: "denied",
                                                       permission: "jira:read@OPS")),
                        "⊘ list_jira_issues — needs jira:read@OPS")
+    }
+
+    /// The sources kept beside a state value are the engine's: the owner sees the value.
+    func testStepLineShowsAStateValueAlone() throws {
+        func line(_ name: String, _ summary: String, kind: String = "state") throws -> String {
+            let db = try TestDatabase.create()
+            let steps = try db.write { db in
+                let automation = try TestDatabase.insertAutomation(db)
+                let run = try TestDatabase.insertAutomationRun(db, automationID: automation)
+                try TestDatabase.insertAutomationStep(db, runID: run, seq: 1, kind: kind, name: name, resultSummary: summary)
+                return try AutomationQueries.fetchSteps(db, runID: run)
+            }
+            return ACP.stepLine(try XCTUnwrap(steps.first))
+        }
+        func shows(_ value: String, for name: String, _ summary: String) throws {
+            let shown = try line(name, summary)
+            XCTAssertTrue(shown.hasSuffix(" — " + value), shown)
+        }
+        try shows(#""text""#, for: "get", #"{"value":"text","raw_sources":["email"]}"#)
+        try shows(#"{"b":1.50,"a":"x \u003cb\u003e"}"#, for: "all",
+                  #"{"value":{"b":1.50,"a":"x \u003cb\u003e"},"raw_sources":[]}"#)
+        try shows(#"",\"raw_sources\":[""#, for: "get", #"{"value":",\"raw_sources\":[","raw_sources":["slack"]}"#)
+        try shows(#"{"k":"xx"#, for: "all", #"{"value":"{\"k\":\"xx","raw_sources":["email","slack"],"cut":true}"#)
+
+        try shows(#""1758000000.000100""#, for: "get", #""1758000000.000100""#)
+        try shows(#"{"value":"before the update"}"#, for: "all", #"{"value":"before the update"}"#)
+        let looksLike = #"{"value":"x","raw_sources":["email"]}"#
+        try shows(looksLike, for: "set", looksLike)
+        XCTAssertTrue(try line("get", looksLike, kind: "tool").hasSuffix(looksLike))
+    }
+
+    /// Go sends a draft's state value alone, so one that looks like the engine's
+    /// own wrapping is the script's.
+    func testDraftStepLineShowsAStateValueAsSent() {
+        let value = #"{"value":"x","raw_sources":["email"]}"#
+        var step = AutomationDraftEntry.Step()
+        (step.kind, step.name, step.status, step.result) = ("state", "get", "ok", value)
+        let shown = ACP.stepLine(AutomationDraftPanelModel.runStep(step))
+        XCTAssertTrue(shown.hasSuffix(" — " + value), shown)
     }
 
     func testShellWarningOnlyWithShellEntries() {

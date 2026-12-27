@@ -287,10 +287,14 @@ func TestDaemon_DayPlanBackoff_SurvivesRestart(t *testing.T) {
 // (0, nil) without ever calling Generate.
 type erroringGenerator struct {
 	calls int
+	err   error // nil = "boom"
 }
 
 func (g *erroringGenerator) Generate(_ context.Context, _, _, _ string) (string, *digest.Usage, string, error) {
 	g.calls++
+	if g.err != nil {
+		return "", nil, "", g.err
+	}
 	return "", nil, "", errors.New("boom")
 }
 

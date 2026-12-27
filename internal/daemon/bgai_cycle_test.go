@@ -28,6 +28,7 @@ import (
 	"watchtower/internal/guide"
 	"watchtower/internal/harness"
 	"watchtower/internal/ideas"
+	"watchtower/internal/meeting"
 	"watchtower/internal/memory"
 	"watchtower/internal/targets"
 	"watchtower/internal/tracks"
@@ -79,7 +80,7 @@ func daemonOrigin(t *testing.T) {
 // aiPipelines are the pipeline_runs names of the phases that call a model.
 var aiPipelines = []string{
 	"briefing", "coach", "custom_tracks", "day_plan", "digests", "history-backfill", "ideas",
-	"jira-boards", "media", "media-describe", "memory", "next_step", "people", "people-backfill",
+	"jira-boards", "media", "media-describe", "meeting_chapters", "meeting_transcript", "memory", "next_step", "people", "people-backfill",
 	"stream-digests", "tracks",
 }
 
@@ -123,6 +124,8 @@ func TestBGAI01_PausedCycleMakesNoModelCall(t *testing.T) {
 	seedThreeDigestChannels(t, database)
 	seedPendingMedia(t, database)
 	newMediaTestPipeline(d, database, gen, &mediaTestOpener{})
+	seedWaitingRecording(t, database, time.Now())
+	d.SetMeetingPipeline(meeting.New(database, cfg, gen, quiet))
 	d.SetTracksPipeline(tracks.New(database, cfg, gen, quiet))
 	d.SetCustomTracksPipeline(customtracks.New(database, gen, cfg.Digest.Language, quiet))
 	d.SetPeoplePipeline(guide.New(database, cfg, gen, quiet))
@@ -246,6 +249,7 @@ func TestBGAI01_PausedCycleMakesNoModelCall(t *testing.T) {
 	assert.Positive(t, gen.calls.Load(), "allowed: the same sequence calls the model")
 	names := pipelineRunNames(t, database)
 	assert.True(t, slices.Contains(names, "digests"), "allowed: the digest phase ran (%v)", names)
+	assert.True(t, slices.Contains(names, "meeting_transcript"), "allowed: the waiting recap was tried (%v)", names)
 	assert.Equal(t, int32(2), jiraSyncs.Load())
 	assert.NotEmpty(t, runsOf(sched), "allowed: the schedule recipe runs")
 	assert.NotEmpty(t, runsOf(event), "allowed: the event recipe runs")

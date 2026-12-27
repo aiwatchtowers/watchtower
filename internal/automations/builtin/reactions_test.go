@@ -9,6 +9,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/llmusage"
+	"watchtower/internal/localonly"
 	"watchtower/internal/reactioncmd"
 )
 
@@ -187,5 +188,21 @@ func TestReactions_ComposeReportsUsage(t *testing.T) {
 	res, err = compose(context.Background(), composeCall(2))
 	if err == nil || res.Usage != want {
 		t.Errorf("failed: usage = %+v, err = %v; want %+v and an error", res.Usage, err, want)
+	}
+}
+
+// A compose that has to wait for the model fails the call with the deferral
+// itself, so the step shows the reason and nothing else.
+func TestReactions_LocalWaitFailsWithTheReason(t *testing.T) {
+	wait := &localonly.Waiting{Reason: localonly.ServerDown}
+	p := &fakeDispatcher{out: reactioncmd.Outcome{Step: reactioncmd.StepRelease, Wait: wait}}
+	s := NewReactionSlot()
+	mustBegin(t, s, 7, reactioncmd.Dispatch{ChannelID: "1:C1", MessageTS: "1.1", Emoji: "bulb"})
+	_, err := ReactionPrimitives(p, s)["reaction.compose"](context.Background(), composeCall(7))
+	if !digest.ProviderDeferred(err) || err.Error() != "Local server isn't running" {
+		t.Fatalf("error = %v, want the wait's reason", err)
+	}
+	if out, ok := s.End(7); !ok || out.Wait == nil {
+		t.Errorf("End(7) = %+v, %v; want the wait for the pass's budget", out, ok)
 	}
 }

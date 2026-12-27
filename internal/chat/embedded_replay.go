@@ -16,6 +16,7 @@ import (
 type EmbeddedReplayRow struct {
 	Role, Status, Text string
 	Files              string
+	Provider           string // who answered an assistant row (WithoutLocalRows); "" when unknown
 }
 
 // filesOnlyText is how the replay shows an owner message of files only. A

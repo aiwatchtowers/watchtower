@@ -96,7 +96,7 @@ The empty pane says "No recap yet" with a status line. The line reads like this:
 | Within ~15 min, After this sync | Digests are scheduled for the next cycle | Wait, or click **Build a recap** |
 | Didn't work yet — retries automatically | The last digest run failed | Click **Build a recap**; the reason shows in the line |
 
-- **"This recap failed to build."** Click **Retry**. A build stuck for more than 30 minutes is marked failed on its own.
+- **"This recap failed to build."** Click **Retry**. A correction you sent is applied again. A build stuck for more than 30 minutes is marked failed on its own.
 - **"Quiet — nothing happened in this window."** The window had no activity. Pick a wider one.
 - **The tab isn't in the menu.** Turn on one of the three features above and connect a source.
 - **A recap misses something.** Digests need a sync first, so build after the last sync, or add a **Correction…**.

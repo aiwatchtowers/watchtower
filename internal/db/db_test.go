@@ -219,6 +219,7 @@ func TestAllTablesExist(t *testing.T) {
 		"handback_log", "handback_applying", "handback_applied", "handback_account_map", "handback_row_order",
 		"handback_ship_state", "handback_batches", "handback_batch_rows", "handback_skipped", "handback_apply_skipped", "handback_ship_saving", "handback_ship_replace", "handback_watermarks", "handback_account_stall", "handback_account_seen", "handback_batch_directory", "handback_host_secret", "owner_actions", "handback_action_outbox", "owner_presses",
 		"handback_purge_generation", "handback_purge_pending", "handback_map_rekey", "handback_purge_relay", "handback_purge_peer",
+		"ai_local_state",
 	}
 
 	for _, table := range expectedTables {

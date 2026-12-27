@@ -286,6 +286,13 @@ type reactionsFixture struct {
 
 func newReactionsFixture(t *testing.T) *reactionsFixture {
 	t.Helper()
+	return newReactionsFixtureWith(t, automations.RealClock{}, func(_ *config.Config, gen *reactionsGen) digest.Generator { return gen })
+}
+
+// newReactionsFixtureWith is newReactionsFixture with the clock of its runs and
+// what stands before gen.
+func newReactionsFixtureWith(t *testing.T, clock automations.Clock, before func(*config.Config, *reactionsGen) digest.Generator) *reactionsFixture {
+	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	cfg, err := config.Load(filepath.Join(t.TempDir(), "absent.yaml"))
 	require.NoError(t, err)
@@ -325,8 +332,8 @@ func newReactionsFixture(t *testing.T) *reactionsFixture {
 	d := newDaemon(nil, cfg)
 	d.SetLogger(l)
 	d.SetDB(database)
-	d.SetReactionCommandsPipeline(reactioncmd.New(database, cfg, gen, reg, accountsFn, l))
-	wireTestBuiltins(t, d, database, cfg, automations.RealClock{})
+	d.SetReactionCommandsPipeline(reactioncmd.New(database, cfg, before(cfg, gen), reg, accountsFn, l))
+	wireTestBuiltins(t, d, database, cfg, clock)
 	d.builtinActive[reactionsID] = true
 	return &reactionsFixture{d: d, db: database, cfg: cfg, gen: gen, lister: lister}
 }

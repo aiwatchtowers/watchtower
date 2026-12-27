@@ -14,7 +14,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
+
 	"watchtower/internal/ai"
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/logredact"
 	"watchtower/internal/providers"
@@ -23,7 +26,7 @@ import (
 // DefaultBaseURL is the default Ollama API endpoint. Kept in sync with
 // config.DefaultOllamaURL (config cannot be imported here without widening
 // this package's dependency surface).
-const DefaultBaseURL = "http://localhost:11434"
+const DefaultBaseURL = localserver.DefaultBaseURL
 
 // Client implements ai.Provider by calling the Ollama OpenAI-compatible API.
 type Client struct {
@@ -59,6 +62,22 @@ type chatRequest struct {
 	Messages      []chatMessage  `json:"messages"`
 	Stream        bool           `json:"stream"`
 	StreamOptions *streamOptions `json:"stream_options,omitempty"`
+
+	// Set from CallOptions only; without them the body stays as it was.
+	ResponseFormat  *responseFormat `json:"response_format,omitempty"`
+	ReasoningEffort string          `json:"reasoning_effort,omitempty"`
+}
+
+// responseFormat asks the server to hold the reply to a JSON schema.
+type responseFormat struct {
+	Type       string      `json:"type"`
+	JSONSchema replySchema `json:"json_schema"`
+}
+
+type replySchema struct {
+	Name   string             `json:"name"`
+	Strict bool               `json:"strict"`
+	Schema *jsonschema.Schema `json:"schema"`
 }
 
 // streamOptions asks a streaming server for a final chunk with the call's
@@ -192,7 +211,7 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 		req.Header.Set("Content-Type", "application/json")
 
 		start := time.Now()
-		resp, err := c.http.Do(req)
+		resp, err := Do(c.http, req)
 		if err != nil {
 			recordOllamaCall(ctx, c.model, start, nil, systemPrompt+userMessage, "", false)
 			errCh <- providers.OllamaRequestFailure(fmt.Errorf("ollama request failed: %w", err))
@@ -325,7 +344,7 @@ func (c *Client) QuerySync(ctx context.Context, systemPrompt, userMessage, _ str
 		recordOllamaCall(ctx, c.model, start, result.Usage, systemPrompt+userMessage, text, ok)
 	}()
 
-	resp, err := c.http.Do(req)
+	resp, err := Do(c.http, req)
 	if err != nil {
 		return "", nil, providers.OllamaRequestFailure(fmt.Errorf("ollama request failed: %w", err))
 	}

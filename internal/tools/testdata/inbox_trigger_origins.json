@@ -1,0 +1,26 @@
+{
+  "comment": "Whose raw text an inbox item's snippet quotes, by its trigger type (Go: inboxTriggerSource, TestInboxTriggerOrigins; Swift: InboxItem.rawOrigin, LocalOnlySettingsTests). none = text of Jira, Linear, the calendar or Watchtower itself; any = unknown, so it is hidden while anything is kept on this Mac.",
+  "origins": {
+    "mention": "slack",
+    "dm": "slack",
+    "thread_reply": "slack",
+    "reaction": "slack",
+    "email_received": "email",
+    "email_cc": "email",
+    "jira_assigned": "none",
+    "jira_comment_mention": "none",
+    "jira_comment_watching": "none",
+    "jira_status_change": "none",
+    "jira_priority_change": "none",
+    "linear_assigned": "none",
+    "linear_comment_mention": "none",
+    "calendar_invite": "none",
+    "calendar_time_change": "none",
+    "calendar_cancelled": "none",
+    "decision_made": "none",
+    "briefing_ready": "none",
+    "target_due": "none",
+    "stream": "any",
+    "teams_message": "any"
+  }
+}

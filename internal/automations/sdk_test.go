@@ -215,6 +215,11 @@ func TestLLM_SchemaRetryOnceThenValidationError(t *testing.T) {
 			if len(calls) != len(tc.replies) {
 				t.Fatalf("generator called %d times; want %d", len(calls), len(tc.replies))
 			}
+			for i, c := range calls {
+				if !c.HasSchema {
+					t.Fatalf("call %d carries no reply schema for a local model", i)
+				}
+			}
 			if len(calls) == 2 && !strings.Contains(calls[1].UserMessage, "not accepted") {
 				t.Fatalf("retry message = %q; want the validation error fed back", calls[1].UserMessage)
 			}

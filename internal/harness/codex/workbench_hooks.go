@@ -118,10 +118,11 @@ func codexGroup(handlers []CodexHook) string {
 // --agent codex`) as codex launch flags: "-c", "<key>=<TOML value>" pairs.
 // Every tool is pre-approved (spec D3; codex otherwise asks before each MCP
 // call), and WATCHTOWER_TERMINAL_SESSION_ID is passed through, since codex
-// starts MCP servers with a filtered environment.
-func CodexMCPOverrides(bin string, workbenchID int64) []string {
+// starts MCP servers with a filtered environment. scope is the server's
+// --config and --workspace when they are not the default ones.
+func CodexMCPOverrides(bin string, workbenchID int64, scope ...string) []string {
 	key := "mcp_servers." + CodexMCPServerName + "."
-	args := []string{"mcp", "--workbench", strconv.FormatInt(workbenchID, 10), "--agent", "codex"}
+	args := append([]string{"mcp", "--workbench", strconv.FormatInt(workbenchID, 10), "--agent", "codex"}, scope...)
 	return []string{
 		"-c", key + "command=" + TOMLString(bin),
 		"-c", key + "args=" + TOMLStringArray(args),
@@ -140,8 +141,9 @@ func CodexMCPOverrides(bin string, workbenchID int64) []string {
 // session natively (it runs plain Codex where it cannot: a line it cannot
 // split, no guard on this system). Args: the codex-run prefix, codex, then
 // its flags: the update check off, the MCP overrides, then the hook
-// overrides (spec §4.2). The caller appends `[resume <id>] -- <prompt>`.
-func CodexLaunchArgs(cfg *config.Config, bin string, workbenchID int64, find func() (string, error)) (devpack.LaunchArgs, error) {
+// overrides (spec §4.2). scope goes to the MCP server (CodexMCPOverrides).
+// The caller appends `[resume <id>] -- <prompt>`.
+func CodexLaunchArgs(cfg *config.Config, bin string, workbenchID int64, find func() (string, error), scope ...string) (devpack.LaunchArgs, error) {
 	codexBin, err := resolveCodexBinary(cfg, find)
 	if err != nil {
 		return devpack.LaunchArgs{}, err
@@ -149,7 +151,7 @@ func CodexLaunchArgs(cfg *config.Config, bin string, workbenchID int64, find fun
 	// The update notice takes Enter as consent to `npm install -g`, and the
 	// Desktop types owner answers into the TUI with Enter.
 	args := []string{"workbench", "codex-run", "--", codexBin, "-c", codexNoUpdateCheck}
-	args = append(args, CodexMCPOverrides(bin, workbenchID)...)
+	args = append(args, CodexMCPOverrides(bin, workbenchID, scope...)...)
 	args = append(args, CodexHookOverrides(CodexHookSet(bin))...)
 	// PathPrepend stays codex's folder: the npm shim finds its node there.
 	return devpack.LaunchArgs{Binary: bin, PathPrepend: filepath.Dir(codexBin), Args: args}, nil

@@ -88,6 +88,7 @@ func NewFindExperts() *Tool {
 		InputSchema: mustSchema[findExpertsArgs]("find_experts"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {
 			var args findExpertsArgs
 			if err := json.Unmarshal(call.Args, &args); err != nil {

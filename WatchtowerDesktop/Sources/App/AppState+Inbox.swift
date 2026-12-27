@@ -47,12 +47,13 @@ extension AppState {
             }
         case let .chat(subject, message):
             await openChatAboutInboxCard(subject, message: message)
-        case let .agent(subject, task, ref):
+        case let .agent(subject, task, ref, byAutomation):
             // The card's buttons already showed the picker where one was
             // needed; what still names no workbench is refused.
             switch InboxAgentHandoff.workbench(for: ref, cardWorkbenchID: subject.workbenchID,
                                                workbenches: inboxWorkbenches) {
-            case .workbench(let id): await handInboxCardToAgent(subject, task: task, workbenchID: id)
+            case .workbench(let id):
+                await handInboxCardToAgent(subject, task: task, workbenchID: id, byAutomation: byAutomation)
             case .pick: actionStripViewModel?.lastError = Self.inboxNoWorkbench
             }
         case let .reply(outputID, action, contentHash):
@@ -112,11 +113,18 @@ extension AppState {
     /// Hand to Agent… and an Agent action: a target on `workbenchID`'s board
     /// with the task's first line as its title and the whole task as its
     /// intent, then Work on It (a session starts), on the Workbench tab.
-    func handInboxCardToAgent(_ subject: InboxCardSubject, task: String, workbenchID: Int64) async {
+    ///
+    /// `byAutomation`: an automation run wrote the task, and it may quote any
+    /// source. While one stays on this Mac the press starts nothing: the task
+    /// opens on the board, where the owner reads it and presses Work on It.
+    func handInboxCardToAgent(
+        _ subject: InboxCardSubject, task: String, workbenchID: Int64, byAutomation: Bool = false
+    ) async {
         guard let workbenches = workbenchesViewModel, let cli = workbenches.cli else {
             actionStripViewModel?.lastError = "The Workbench is not ready."
             return
         }
+        let ownerStarts = byAutomation && !LocalOnlySettings.current().ticked.isEmpty
         let firstLine = InboxCardTexts.targetTitle(fromTask: task)
         let title = firstLine.isEmpty ? Self.inboxTargetFallbackTitle(subject) : firstLine
         let priority = WorkbenchBoardCard.editablePriorities.contains(subject.priority) ? subject.priority : "medium"
@@ -133,6 +141,10 @@ extension AppState {
             return
         }
         selectedDestination = .workbench
+        guard !ownerStarts else {
+            workbenches.showNewTarget(targetID, projectID: workbenchID)
+            return
+        }
         // A failed start is shown on the workbench's own page.
         await workbenches.workOn(targetID: targetID, targetText: title, projectID: workbenchID)
     }
