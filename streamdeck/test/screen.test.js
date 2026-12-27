@@ -3,7 +3,7 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict');
 const path = require('node:path');
-const { BIN, OTHER_KEY_ID, option, ask, review, request, snapshot, rig, matches, session, SNAPSHOT, LOCKED, screen, card, words, said, blank, EMPTY, ACME, drawn } = require('./support.js');
+const { BIN, OTHER_KEY_ID, option, ask, review, request, snapshot, rig, matches, session, SNAPSHOT, LOCKED, screen, card, words, said, blank, EMPTY, ACME, drawn, auto, approval, opens, KEY_ID } = require('./support.js');
 const { Screen } = require(path.join(BIN, 'screen.js')), D = require(path.join(BIN, 'draw.js'));
 
 test('the screen of an ask with three options', () => {
@@ -920,4 +920,129 @@ test('a wave runs over the blank key of such a name, and there is no Allow', () 
     assert.equal(said(keys[24]), 'Open on Mac');
     assert.equal(below(keys), 'Read it on your Mac.');
   }
+});
+
+// The automations of the bench are on keys 16 to 23, and on the picker too, after the personal approvals.
+const RECIPE = auto(7, 1, 'Nightly check'), CAREFUL = { ...auto(8, 1, 'Release'), asksFirst: true };
+const recipes = (...automations) => ({ ...ACME, automations });
+// The screen with the key in memory.
+async function armed(data, options) {
+  const r = rig(options), s = screen(data, r.answers);
+  r.keys.read(KEY_ID); await r.allow();
+  return { r, s, press: (i) => s.keys()[i].act?.(), says: (i) => said(s.keys()[i]), pass: (ms) => { r.clock.ms += ms; s.tick(); } };
+}
+
+test('a press on the bench and on the picker gives the same message', async () => {
+  const messages = [];
+  for (const view of ['bench', 'picker']) {
+    const o = await armed(recipes(RECIPE));
+    if (view === 'picker') o.press(25);
+    assert.equal(o.s.view, view);
+    assert.equal(o.press(16), undefined, 'nothing to show on the Mac');
+    assert.equal(o.says(16), 'Sending');
+    assert.deepEqual([o.s.keys()[16].act, o.s.keys()[16].go], [undefined, undefined]);
+    messages.push(...o.r.posted);
+  }
+  assert.equal(messages.length, 2);
+  assert.deepEqual(messages[0], messages[1]);
+  assert.deepEqual([messages[0].v, messages[0].automation, messages[0].confirmed], [4, 7, 0]);
+});
+
+test('a press on an automation with the switch off: Turn on in Settings, and the app comes to the front', () => {
+  const s = screen({ ...recipes(RECIPE), keyID: null });
+  assert.deepEqual(s.keys()[16].act(), {});
+  assert.equal(said(s.keys()[16]), 'Turn on in Settings');
+});
+
+test('unsettled while an automation is sending, and only then its answer is read', async () => {
+  const o = await armed(recipes(RECIPE));
+  const now = () => [o.s.unsettled, o.s.wants().reply];
+  assert.deepEqual(now(), [false, false]);
+  o.press(16);
+  assert.deepEqual(now(), [true, true]);
+  o.s.update({ ...recipes(RECIPE), reply: { nonce: o.r.posted[0].nonce, result: 'refused' } });
+  assert.deepEqual([o.says(16), ...now()], ['Not sent', false, false]);
+  o.pass(2000);
+  assert.equal(o.says(16), 'Nightly check');
+});
+
+test('any other press forgets the second press, on a key that does nothing too', async () => {
+  // A session, a blank key, the logo, a limit, Benches, All sessions, an ask of the first row.
+  for (const other of [8, 5, 24, 30, 25, 15, 0]) {
+    const o = await armed(recipes(CAREFUL, RECIPE)), go = o.s.keys()[other].go;
+    o.press(16);
+    assert.equal(o.says(16), 'Run? Press again');
+    const shown = o.press(other);
+    if (go && other !== 0) assert.deepEqual(shown ?? go, go, 'the key still does its own work');
+    if (o.s.open) o.press(23);
+    if (o.s.view !== 'bench') o.press(o.s.view === 'picker' ? 25 : 23);
+    assert.equal(o.says(16), 'Release', 'after key ' + other);
+    o.press(16);
+    assert.deepEqual(o.r.posted, []);
+  }
+});
+
+test('a new view forgets the second press, also one the Mac or a failed read brings', async () => {
+  const back = recipes(CAREFUL);
+  const views = [(s) => { s.update(opens(2, 6, back)); s.enter(1); }, (s) => { s.update({ ...back, benches: ACME.benches.slice(1) }); s.update(back); }, (s) => { s.error = 'x'; s.keys(); s.update(back); }];
+  for (const change of views) {
+    const o = await armed(back);
+    o.press(16);
+    assert.equal(o.says(16), 'Run? Press again');
+    change(o.s);
+    assert.deepEqual([o.s.view, o.says(16)], ['bench', 'Release']);
+  }
+});
+
+test('the row moves under the finger: the automation that came there is only asked', async () => {
+  const other = { ...auto(9, 1, 'Clean builds'), asksFirst: true }, plain = auto(9, 1, 'Clean builds');
+  // One is added before it, or it goes away itself.
+  for (const row of [[other, CAREFUL], [plain, CAREFUL], [other], [plain]]) {
+    const o = await armed(recipes(CAREFUL, row[0]));
+    o.press(16);
+    o.s.update(recipes(...row));
+    assert.equal(o.says(16), 'Clean builds');
+    o.press(16);
+    assert.deepEqual(o.r.posted, [], 'neither one is sent');
+    assert.equal(o.says(16), 'Run? Press again');
+    o.press(16);
+    assert.deepEqual(o.r.posted.map((m) => [m.automation, m.confirmed]), [[9, 1]]);
+  }
+  // On its own key a plain one runs at once.
+  const o = await armed(recipes(CAREFUL, plain));
+  o.press(16); o.press(17);
+  assert.deepEqual(o.r.posted.map((m) => [m.automation, m.confirmed]), [[9, 0]]);
+});
+
+test('an automation asks for the key: options and automations are live again when the dialog closes', async () => {
+  const r = rig(), s = screen(recipes(RECIPE), r.answers);
+  s.keys()[16].act();
+  assert.equal(said(s.keys()[16]), 'Allow on Mac');
+  s.keys()[0].act(); s.keys()[8].act(); // an option, while that dialog is open
+  assert.equal(said(s.keys()[8]), 'Allow on Mac');
+  await r.allow();
+  s.tick();
+  assert.equal(said(s.keys()[8]), 'In the database');
+  s.keys()[23].act();
+  assert.equal(said(s.keys()[16]), 'Nightly check');
+  assert.equal(r.children.length, 1, 'one dialog for both');
+  assert.deepEqual(r.posted, []);
+});
+
+test('the Mac locks while an automation is asked or sent', async () => {
+  for (const [a, words] of [[CAREFUL, 'Run? Press again'], [RECIPE, 'Sending']]) {
+    const o = await armed(recipes(a));
+    o.press(16);
+    assert.equal(o.says(16), words);
+    o.s.update(LOCKED);
+    assert.equal(o.s.unsettled, false);
+    blank(o.s.keys());
+    o.s.update(recipes(a));
+    assert.equal(o.says(16), a.label);
+  }
+});
+
+test('a run that waits for an approval is on the first row and Waits on its own key', () => {
+  const s = screen({ ...ACME, wait: [], approvals: [approval(70, 1, 'Nightly check', 7)], automations: [auto(7, 1, 'Nightly check', [70, 'waiting', 'approval'])] });
+  for (const i of [0, 16]) assert.deepEqual([said(s.keys()[i]), s.keys()[i].go], ['Waits Nightly check', { type: 'automation_run', automationId: '7', runId: '70' }]);
 });
