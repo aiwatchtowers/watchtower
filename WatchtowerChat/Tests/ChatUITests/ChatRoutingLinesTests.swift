@@ -131,7 +131,7 @@ final class ChatRoutingLinesTests: XCTestCase {
         var caps = Self.everything
         caps.chatGate = false
         XCTAssertEqual(rig(try catalog(claude: caps)).routing.phoneLines,
-                       [.needsClaude(ChatRoutingPresentation.builtinsNeedClaude)])
+                       [.builtinsUnavailable(ChatRoutingPresentation.builtinsUnavailable)])
     }
 
     /// The card says which provider answers and carries the claude.ai-tools notice: no second line repeats it.

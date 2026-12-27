@@ -314,7 +314,7 @@ package struct ChatSurfaceSpec {
         }
         let catalog = catalog ?? .shared
         guard let row = catalog.provider(provider)?.capabilities, row.chatGateKnown, !row.chatGate else { return nil }
-        return ChatRoutingPresentation.builtinsNeedClaude
+        return ChatRoutingPresentation.builtinsUnavailable
     }
     /// The catalog the surface reads provider rows from; nil = the app's
     /// one (`AIModelCatalog.shared`).

@@ -54,29 +54,29 @@ extension DemoSeed {
                 "conversations": conversations,
                 "projects": [project],
                 "models": [
-                    model("claude", "opus", "Claude"), model("claude", "sonnet", "Claude"),
-                    model("codex", "gpt-5.6-sol", "Codex"), model("codex", "gpt-5.6-luna", "Codex")
+                    model(primaryAgent, "opus"), model(primaryAgent, "sonnet"),
+                    model(secondaryAgent, "gpt-5.6-sol"), model(secondaryAgent, "gpt-5.6-luna")
                 ],
                 "routing": routing
             ]
         }
 
-        private static func model(_ provider: String, _ model: String, _ name: String) -> [String: Any] {
-            ["provider": provider, "model": model, "display_name": name, "images": true, "pdf": true]
+        private static func model(_ agent: (id: String, label: String), _ model: String) -> [String: Any] {
+            ["provider": agent.id, "model": model, "display_name": agent.label, "images": true, "pdf": true]
         }
 
         /// Both providers healthy and able to do everything the chat offers, so no line shows over the field.
         private static var routing: [String: Any] {
-            let row = { (id: String, name: String, peer: String) -> [String: Any] in
-                ["id": id, "display_name": name, "reserve_peer": peer, "images": true, "pdfs": true, "read_folder": true]
+            let row = { (agent: (id: String, label: String), peer: String) -> [String: Any] in
+                ["id": agent.id, "display_name": agent.label, "reserve_peer": peer, "images": true, "pdfs": true, "read_folder": true]
             }
-            var claude = row("claude", "Claude", "codex")
-            claude["claude_ai_tools"] = true
+            var primary = row(primaryAgent, secondaryAgent.id)
+            primary["claude_ai_tools"] = true
             return [
-                "providers": [claude, row("codex", "Codex", "claude")],
+                "providers": [primary, row(secondaryAgent, primaryAgent.id)],
                 "status": [
-                    "preferred_provider": "claude", "enabled": true, "revision": "demo",
-                    "providers": [["provider": "claude", "state": "available"], ["provider": "codex", "state": "available"]]
+                    "preferred_provider": primaryAgent.id, "enabled": true, "revision": "demo",
+                    "providers": [primaryAgent.id, secondaryAgent.id].map { ["provider": $0, "state": "available"] }
                 ] as [String: Any]
             ]
         }

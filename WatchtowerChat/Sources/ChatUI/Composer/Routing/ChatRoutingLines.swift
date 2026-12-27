@@ -8,8 +8,8 @@ enum ChatRoutingLine: Hashable {
     case actual(String)
     /// What the provider lacks.
     case missing(String)
-    /// The chat's commands and file edits need Claude.
-    case needsClaude(String)
+    /// The chat's commands and file edits are not available with this provider.
+    case builtinsUnavailable(String)
     /// The fallback card, with the claude.ai-tools notice when there is one.
     case fallback
     /// The routing status could not be read.
@@ -29,7 +29,7 @@ struct ChatRoutingLines: View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             ForEach(lines, id: \.self) { line in
                 switch line {
-                case let .actual(text), let .missing(text), let .needsClaude(text): style.routingCaption(text, warning: false)
+                case let .actual(text), let .missing(text), let .builtinsUnavailable(text): style.routingCaption(text, warning: false)
                 case let .statusError(text), let .notice(text): style.routingCaption(text, warning: true)
                 case .fallback:
                     if let presentation = model.presentation, let preview = presentation.preview {
