@@ -982,9 +982,9 @@ struct DigestListView: View {
 /// Inline recap for the `.meeting` case of the merged feed. There is no
 /// existing cross-tab navigation target for a specific recording (unlike
 /// digests/targets/tracks/briefings — see AppState's `pendingXID` family:
-/// none of them address the Calendar tab's Events|Recordings split view down
-/// to one recording), so this renders the recap content directly rather than
-/// inventing one; the owner can open the Calendar tab separately to manage
+/// none of them address one recording in the Meetings tab), so this renders
+/// the recap content directly rather than inventing one; the owner can open
+/// the Meetings tab separately to manage
 /// the recording itself (delete, notes, transcript, chat).
 private struct MeetingFeedDetailView: View {
     let recording: RecordingListItem
@@ -1084,7 +1084,7 @@ private struct MeetingFeedDetailView: View {
     /// Event recap wins, falling back to the recording's own summary — the
     /// `RecordingDetailView.load()` precedent (`recap?.parsed ??
     /// row?.parsedSummary`), minus the "from another source" provenance note
-    /// (that nuance belongs to the Recordings tab's editing surface, not this
+    /// (that nuance belongs to the recording's own screen in Meetings, not this
     /// read-only feed preview).
     private func load() async {
         guard let db = appState.databaseManager else {

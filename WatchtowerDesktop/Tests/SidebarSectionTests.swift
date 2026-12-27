@@ -264,13 +264,15 @@ final class SidebarSectionTests: XCTestCase {
     }
 
     /// The Inbox has neither gate (C1: it also holds the briefings, plans,
-    /// tracks and ideas); Calendar has no feature gate, only a source one.
-    func testInboxHasNoGateAndCalendarNeedsItsSource() {
+    /// tracks and ideas), and neither has Meetings: with no calendar it
+    /// offers to connect one and lists the recordings.
+    func testInboxAndMeetingsHaveNoGate() {
         let everythingDisabled: Set<String> = ["secretary-inbox", "briefing", "day-plan"]
         XCTAssertTrue(SidebarDestination.inbox.isVisible(disabledFeatures: everythingDisabled, connected: ConnectedSources(slack: true)))
         XCTAssertTrue(SidebarDestination.inbox.isVisible(disabledFeatures: everythingDisabled, connected: .none))
-        XCTAssertTrue(SidebarDestination.calendar.isVisible(disabledFeatures: everythingDisabled, connected: ConnectedSources(calendar: true)))
-        XCTAssertFalse(SidebarDestination.calendar.isVisible(disabledFeatures: [], connected: .none))
+        XCTAssertTrue(SidebarDestination.calendar.isVisible(disabledFeatures: everythingDisabled, connected: .none))
+        XCTAssertEqual(SidebarDestination.calendar.title, "Meetings")
+        XCTAssertEqual(SidebarDestination.calendar.rawValue, "calendar", "saved selections and tour links use it")
     }
 
     // MARK: - Source-gated visibility
@@ -287,7 +289,8 @@ final class SidebarSectionTests: XCTestCase {
         // Automations' feature is unmanaged by onboarding, so a dev-only
         // install keeps whatever state it has (here: on).
         XCTAssertEqual(Set(visible), [
-            .home, .inbox, .workbench, .automations, .chat, .targets, .connections, .usage, .mcpServer, .notifications
+            .home, .inbox, .workbench, .automations, .calendar, .chat, .targets, .connections, .usage, .mcpServer,
+            .notifications
         ])
     }
 
@@ -302,7 +305,7 @@ final class SidebarSectionTests: XCTestCase {
 
     func testFallbackIsHomeEvenWhenInboxShows() {
         XCTAssertEqual(
-            SidebarDestination.fallbackDestination(current: .calendar, disabled: [], connected: ConnectedSources(slack: true)),
+            SidebarDestination.fallbackDestination(current: .statistics, disabled: [], connected: ConnectedSources(jira: true)),
             .home
         )
     }
@@ -352,7 +355,8 @@ final class SidebarSectionTests: XCTestCase {
     func testSourceMatrix() {
         let cases: [(SidebarDestination, ConnectedSources, Bool)] = [
             (.calendar, ConnectedSources(calendar: true), true),
-            (.calendar, ConnectedSources(slack: true, mail: true, jira: true), false),
+            (.calendar, ConnectedSources(slack: true, mail: true, jira: true), true),
+            (.calendar, .none, true),
             (.statistics, ConnectedSources(mail: true), true),
             (.statistics, ConnectedSources(calendar: true, jira: true), false),
             (.catchUp, ConnectedSources(mail: true), true),
@@ -449,15 +453,9 @@ final class SidebarSectionTests: XCTestCase {
     private func railDot(
         _ item: SidebarDestination,
         count: Int = 0,
-        overdue: Bool = false,
-        calendarConnected: Bool = true
+        overdue: Bool = false
     ) -> Color? {
-        SidebarView.railDotColor(
-            for: item,
-            count: count,
-            overdue: overdue,
-            calendarConnected: calendarConnected
-        )
+        SidebarView.railDotColor(for: item, count: count, overdue: overdue)
     }
 
     func testRailDotFollowsCountAndColour() {
@@ -468,10 +466,8 @@ final class SidebarSectionTests: XCTestCase {
         XCTAssertEqual(railDot(.targets, count: 2), .blue)
     }
 
-    /// Calendar carries no count; its menu indicator maps to a dot.
-    func testRailDotForCalendarConnection() {
+    func testMeetingsNeverHasADot() {
         XCTAssertNil(railDot(.calendar))
-        XCTAssertEqual(railDot(.calendar, calendarConnected: false), .orange)
     }
 
     func testRailHelpAppendsAPositiveCount() {

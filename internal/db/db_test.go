@@ -175,7 +175,7 @@ func TestAllTablesExist(t *testing.T) {
 		"custom_emojis", "tracks", "track_retry_digests",
 		"feedback", "prompts", "prompt_history", "user_profile",
 		"track_events", "situations", "situation_signals",
-		"meeting_transcripts", "voice_prints", "voice_samples", "voice_imports", "voice_label_queue",
+		"meeting_transcripts", "transcripts_prefix_fts", "voice_prints", "voice_samples", "voice_imports", "voice_label_queue",
 		"gmail_messages", "google_accounts", "slack_accounts", "slack_app_setups", "slack_live_status", "chat_turn_leases", "jira_accounts",
 		"email_accounts", "imap_messages", "calendar_accounts",
 		"memory_nodes", "memory_aliases", "memory_node_stats",

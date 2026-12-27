@@ -115,6 +115,68 @@ func TestRun_PreservesRowids(t *testing.T) {
 	}
 }
 
+// The words index of the recordings has no copy of the text to rebuild from,
+// so the export must carry it whole: search, an edit and a delete still work.
+func TestEncrypt_KeepsTranscriptsPrefixIndex(t *testing.T) {
+	w := plainWorkspace(t)
+	exec := func(d *db.DB, stmt string, args ...any) {
+		t.Helper()
+		if _, err := d.Exec(stmt, args...); err != nil {
+			t.Fatalf("exec %q: %v", stmt, err)
+		}
+	}
+	const insert = `INSERT INTO meeting_transcripts (id, title, transcript_text) VALUES (?, 'Sync', ?)`
+	withoutKeySource(t, func() {
+		d, err := db.Open(w.path(Files[0]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Close()
+		exec(d, insert, 1001, "meeting launching")
+		exec(d, insert, 1002, "meeting pricing")
+		exec(d, insert, 1005, "meeting ёлка")
+	})
+	w.mustRun()
+	w.assertState(Files[0], dbfile.Encrypted)
+
+	d, err := db.Open(w.path(Files[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	check := func(step, prefix string, want ...int64) {
+		t.Helper()
+		rows, err := d.Query(`SELECT rowid FROM transcripts_prefix_fts WHERE transcripts_prefix_fts MATCH ? ORDER BY rowid`,
+			`"`+prefix+`"*`)
+		if err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		defer rows.Close()
+		var got []int64
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, id)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: %q finds %v, want %v", step, prefix, got, want)
+		}
+	}
+	check("search", "meetin", 1001, 1002, 1005)
+	check("search", "елк", 1005)
+	exec(d, `UPDATE meeting_transcripts SET transcript_text = 'invoicing' WHERE id = 1001`)
+	check("edit", "invoici", 1001)
+	check("edit", "launchi")
+	exec(d, `DELETE FROM meeting_transcripts WHERE id = 1002`)
+	check("delete", "pricin")
+	check("delete", "meetin", 1005)
+}
+
 // encryptedWatchtower builds a workspace whose watchtower.db is encrypted
 // by store (a Stage 2 install) beside a plaintext agentlog.db.
 func encryptedWatchtower(t *testing.T, kc dbkey.Keychain) *ws {

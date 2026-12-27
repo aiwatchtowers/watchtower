@@ -225,8 +225,8 @@ extension HomeViewTests {
 
         let zone = dayContent(day: Self.sampleDay())
         let scroll = try zone.inspect().find(ViewType.ScrollView.self)
-        XCTAssertNoThrow(try zone.inspect().find(button: "Calendar ›"))
-        XCTAssertThrowsError(try scroll.find(button: "Calendar ›"), "the header stays put")
+        XCTAssertNoThrow(try zone.inspect().find(button: "Meetings ›"))
+        XCTAssertThrowsError(try scroll.find(button: "Meetings ›"), "the header stays put")
         XCTAssertThrowsError(try scroll.find(text: "Day"))
         XCTAssertNoThrow(try scroll.find(text: "15:00"), "the timeline scrolls")
     }

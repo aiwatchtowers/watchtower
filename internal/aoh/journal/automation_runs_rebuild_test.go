@@ -54,9 +54,18 @@ func TestAOHTriggersSurviveAutomationRunsRebuild(t *testing.T) {
 			// notifications migrations above them (00252, 00253),
 			// owner_asks.line_unknown (00254) and Watchman's guard passes
 			// and blocks (00259): goose refuses to apply versions below
-			// the file's current one. The harness rebuilds (00262-00265) go
-			// back by their own Down first, so the reopen runs them over the
+			// the file's current one. The transcripts' prefix index (00269)
+			// goes first, by hand; then the harness rebuilds (00262-00265) and 00268 go
+			// back by their own Down, so the reopen runs them over the
 			// installed triggers too.
+			for _, stmt := range []string{
+				`DROP TRIGGER meeting_transcripts_prefix_ai`, `DROP TRIGGER meeting_transcripts_prefix_ad`,
+				`DROP TRIGGER meeting_transcripts_prefix_au`, `DROP TABLE transcripts_prefix_fts`,
+				`DELETE FROM goose_db_version WHERE version_id > 268`,
+			} {
+				_, err = d.Exec(stmt)
+				require.NoError(t, err, stmt)
+			}
 			downHarnessRebuilds(t, d.DB)
 			for _, stmt := range []string{
 				`DROP TABLE watchman_lines`, `DROP TRIGGER targets_clear_block`,

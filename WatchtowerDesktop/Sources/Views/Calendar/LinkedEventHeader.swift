@@ -14,7 +14,7 @@ import WatchtowerCore
 struct LinkedEventHeader: View {
     /// Resolved link, nil when the event row no longer exists.
     let linkedEvent: CalendarQueries.EventLink?
-    /// Navigate to the Events tab with this event expanded; nil hides the
+    /// Show this event in the Meetings schedule; nil hides the
     /// navigation affordance (the text stays informational).
     let onOpenEvent: ((CalendarQueries.EventLink) -> Void)?
 
@@ -28,7 +28,7 @@ struct LinkedEventHeader: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.blue)
-                .help("Show this event in the Events tab")
+                .help("Show this event in Meetings")
             } else {
                 label(linkedEvent)
                     .foregroundStyle(.secondary)
