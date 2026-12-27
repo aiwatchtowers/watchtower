@@ -180,7 +180,9 @@ repeated or non-string field, a path with a control character or outer spaces,
 a path in another place of the `machines` flag (`local:/x`, `gpu:~/x`),
 a `***` line of a patch that is not known (a context line that starts so: the
 refusal says to write it as a `-` and a `+` line), and an MCP call from a plugin of an
-older build, which sends no `codemode`. A relative path is joined to the event's
+older build, which sends no `codemode`. For one of OpenCode's own tools that reads well
+(`Event.OwnTool`) the owner's item says that the tool is not allowed, not that it could
+not be read. A relative path is joined to the event's
 folder and `~/` to the user's home. The input as OpenCode sent it stays in
 `Event.RawInput`: a one-time pass is for all of it and its folder, and the owner
 and Watchman are shown all of it, with secrets cut out (the owner's card shows the
