@@ -215,5 +215,19 @@ from the registry (<code>agents --json</code>) instead of a fixed Claude/Codex l
   <div class="btns" style="justify-content:flex-end"><span class="muted">Continue unlocks once Antigravity CLI is ready</span><span class="btn" style="opacity:.5">Continue</span></div>
   <p class="diff">Changes: <code>failureMessage</code> gains the <code>capability</code> code, whose words come from the module's reason; layout unchanged.</p>
 </section>
+
+<section class="scene" id="session-start-prompts">
+  <h2>8 · Workbench: a running Antigravity CLI session that has not reported yet</h2>
+  <p class="note">Spec P10 and P11: before the first hook of a run agy may be at its first-run setup, at its folder trust question, or
+  resumed and waiting for a prompt. It reports none of them, so the text names none. The first prompt that agy takes replaces it.</p>
+  <div class="card" style="max-width:380px">
+    <div class="slabel" style="margin-top:0">Session rows</div>
+    <div class="tile sel"><div class="row"><span class="dot ok"></span>Fix the export</div><div class="status" style="margin-left:15px">May be waiting in the terminal</div></div>
+    <div class="tile" style="margin-top:6px"><div class="row"><span class="dot ok"></span>Another agent, same moment</div><div class="status" style="margin-left:15px">Running</div></div>
+    <div class="slabel">Header chip</div>
+    <span class="btn"><span class="dot ok" style="display:inline-block;margin-right:5px"></span>Check terminal</span>
+  </div>
+  <p class="diff">Changes: the text of the existing "Running" state, only for an agent with the capability <code>start_prompts</code>; dot, layout and controls unchanged.</p>
+</section>
 </body>
 </html>

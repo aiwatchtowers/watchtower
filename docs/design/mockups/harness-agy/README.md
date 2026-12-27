@@ -20,6 +20,7 @@ Drawn from: `Views/Onboarding/OnboardingAgentSection.swift` (the "AI agent" card
 | `settings-workbench` | Settings → Workbench, Default Agent = Antigravity CLI while Watchtower AI runs on Claude: the list comes from the registry; the path field shows because Settings → AI shows none for agy |
 | `onboarding-agy-no-background` | agy ready but its private config root is not proven (spec P4): the tile's extra line "Background tasks need another provider"; Continue stays enabled |
 | `onboarding-agy-no-plan` | agy signed in on a Google account with no plan (L0-14): today's failed-check state with the module's reason, Continue disabled with today's hint, no sign-in button |
+| `session-start-prompts` | A running agy session with no hook yet (spec P10, P11): the row says "May be waiting in the terminal", the header chip "Check terminal"; the same row of another agent keeps "Running" |
 
 What changes against today (blue bars in the drawing):
 
