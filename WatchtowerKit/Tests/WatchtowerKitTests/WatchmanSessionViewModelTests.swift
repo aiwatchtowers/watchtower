@@ -142,7 +142,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         _ = try await phone.openFilled()
         await phone.submit()
         XCTAssertEqual(phone.last.entity, "terminal_session-412")
-        XCTAssertEqual(phone.model.waitingText, "Sent — waits for your Mac")
+        XCTAssertEqual(phone.model.waitingText, "Sent — waits for your tower")
         XCTAssertEqual(phone.model.form?.canSubmit, false)
         XCTAssertFalse(phone.model.canHandOver)
         let handOver = phone.last
@@ -190,6 +190,246 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertEqual(relaunched.form?.goal, "Typed goal")
         XCTAssertEqual(relaunched.form?.criteria.map(\.text), ["Typed criterion"])
         XCTAssertEqual(relaunched.form?.draft, WatchmanGoalForm.Draft.none)
+    }
+
+    /// The hand-over after a Watchman start that did not get that far (#3675): the sheet opens with what the owner wrote
+    /// on the start form, and no draft is asked for over it.
+    func testHandOverSheetIsFilledFromAKeptStart() async throws {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(merging: .notSet))
+        let kept = WatchmanStartParams(
+            workbenchID: 1, brief: "Mind the header", goal: "Kept goal", criteria: ["Kept criterion"], revision: 0,
+            autoMerge: "off")
+        phone.model.openHandOver(targetText: "Export", kept: kept)
+        await phone.model.sending?.value
+        let form = try XCTUnwrap(phone.model.form)
+        XCTAssertEqual(form.purpose, .handOver)
+        XCTAssertEqual(form.goal, "Kept goal")
+        XCTAssertEqual(form.criteria.map(\.text), ["Kept criterion"])
+        XCTAssertEqual(form.mergePick, .off)
+        XCTAssertEqual(form.draft, .none)
+        XCTAssertTrue(phone.sent.isEmpty)
+
+        // Watchman works already: nothing to hand over.
+        let armed = Phone()
+        armed.model.receive(record: Phone.record(armed: true, revision: 1))
+        armed.model.openHandOver(targetText: "Export", kept: kept)
+        XCTAssertNil(armed.model.form)
+    }
+
+    /// Watchman has the session through a target above it, without the kept goal: the kept start is still handed over.
+    func testAKeptStartIsHandedOverUnderAnArmedTarget() async throws {
+        func covered(revision: Int = 3) -> WatchmanSession {
+            Phone.record(armed: true, armedTargetID: 300, revision: revision, goal: "Parent goal", merging: .notSet, goalTargetID: 300)
+        }
+        let kept = WatchmanStartParams(
+            workbenchID: 1, brief: nil, goal: "Kept goal", criteria: ["Kept criterion"], revision: 0, autoMerge: "off")
+        let phone = Phone()
+        phone.model.receive(record: covered())
+        XCTAssertFalse(phone.model.canHandOver, "the shield does not offer it")
+        XCTAssertTrue(phone.model.canHandOverKept)
+        phone.model.openHandOver(targetText: "Export")
+        XCTAssertNil(phone.model.form, "nothing kept, nothing to hand over")
+
+        phone.model.openHandOver(targetText: "Export", kept: kept)
+        let form = try XCTUnwrap(phone.model.form)
+        XCTAssertEqual(form.purpose, .handOver)
+        XCTAssertEqual(form.goal, "Kept goal")
+        // The parent's goal moves meanwhile: it is not the one that is written.
+        phone.model.receive(record: covered(revision: 4))
+        XCTAssertFalse(form.isStale)
+        XCTAssertTrue(form.canSubmit)
+        await phone.submit()
+        XCTAssertEqual(phone.last.kind, .watchmanHandOver)
+        XCTAssertEqual(phone.last.params["goal"], .string("Kept goal"))
+        XCTAssertEqual(phone.last.params["target_id"], .integer(Phone.targetID), "its own target, not the armed one")
+        XCTAssertFalse(phone.model.canHandOverKept, "on its way")
+
+        // Applied: the parent's record is not the answer, its own arming is.
+        phone.model.receiveApplied(phone.action(result: ["revision": .integer(1)]))
+        XCTAssertFalse(phone.model.canHandOverKept, "still waited for")
+        phone.model.receive(record: Phone.record(armed: true, revision: 1, goal: "Kept goal"))
+        XCTAssertNil(phone.model.waitingText)
+        XCTAssertFalse(phone.model.canHandOverKept, "Watchman has it with a goal of its own")
+
+        // Handed over elsewhere while the sheet is open: nothing is overwritten unseen.
+        let other = Phone()
+        other.model.receive(record: covered())
+        other.model.openHandOver(targetText: "Export", kept: kept)
+        other.model.receive(record: Phone.record(armed: true, revision: 1, goal: "Another goal"))
+        XCTAssertEqual(other.model.form?.isStale, true)
+        XCTAssertEqual(other.model.form?.goal, "Kept goal")
+    }
+
+    /// The kept goal is never written on an armed target above the session, whenever that one was armed.
+    func testAKeptHandOverIsNoGoalEditOfTheArmedTargetAbove() async throws {
+        let covered = Phone.record(
+            armed: true, armedTargetID: 300, revision: 3, goal: "Parent goal", merging: .notSet, goalTargetID: 300)
+        let kept = WatchmanStartParams(
+            workbenchID: 1, brief: nil, goal: "Kept goal", criteria: ["Kept criterion"], revision: 0, autoMerge: "off")
+
+        // Armed while the sheet is open.
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(merging: .notSet))
+        phone.model.openHandOver(targetText: "Export", kept: kept)
+        phone.model.receive(record: covered)
+        phone.model.reload()
+        XCTAssertEqual(phone.model.form?.purpose, .handOver)
+        XCTAssertEqual(phone.model.form?.goal, "Kept goal")
+        await phone.submit()
+        XCTAssertEqual(phone.last.kind, .watchmanHandOver)
+        XCTAssertEqual(phone.last.params["target_id"], .integer(Phone.targetID))
+
+        // The sheet was closed, and the goal of the target above is edited next.
+        let closed = Phone()
+        closed.model.receive(record: covered)
+        closed.model.openHandOver(targetText: "Export", kept: kept)
+        closed.model.closeForm()
+        closed.model.openGoal(targetText: "Export")
+        XCTAssertEqual(closed.model.form?.purpose, .goal)
+        XCTAssertEqual(closed.model.form?.goal, "Parent goal")
+
+        // Handed over and taken back elsewhere: a goal edit does not turn into a hand-over again.
+        let back = Phone()
+        back.model.receive(record: covered)
+        back.model.openHandOver(targetText: "Export", kept: kept)
+        back.model.receive(record: Phone.record(armed: true, revision: 1, goal: "Another goal"))
+        back.model.reload()
+        XCTAssertEqual(back.model.form?.purpose, .goal)
+        back.model.receive(record: covered)
+        back.model.reload()
+        XCTAssertEqual(back.model.form?.purpose, .goal)
+        XCTAssertEqual(back.model.form?.goal, "Parent goal")
+        back.model.closeForm()
+        back.model.openHandOver(targetText: "Export", kept: kept)
+        XCTAssertEqual(back.model.form?.goal, "Kept goal")
+
+        // An ordinary hand-over does the same once a target above is armed.
+        let plain = Phone()
+        plain.model.receive(record: Phone.record(merging: .notSet))
+        plain.model.openHandOver(targetText: "Export")
+        try XCTUnwrap(plain.model.form).goal = "Typed goal"
+        plain.model.receive(record: covered)
+        plain.model.reload()
+        XCTAssertEqual(plain.model.form?.goal, "Parent goal")
+        plain.model.closeForm()
+        plain.model.receive(record: Phone.record(merging: .notSet))
+        plain.model.openHandOver(targetText: "Export")
+        XCTAssertEqual(plain.model.form?.goal, "Typed goal")
+    }
+
+    /// Each target has its own kept text: a goal sheet of the target above, closed as it was or with an edit, leaves
+    /// the text of the hand-over and its link.
+    func testAClosedGoalSheetOfTheTargetAboveLeavesTheHandOverText() async throws {
+        let covered = Phone.record(
+            armed: true, armedTargetID: 300, revision: 3, goal: "Parent goal", merging: .notSet, goalTargetID: 300)
+        let kept = WatchmanStartParams(
+            workbenchID: 1, brief: nil, goal: "Kept goal", criteria: ["Kept criterion"], revision: 0, autoMerge: "off")
+        for edit in [nil, "Edited parent goal"] {
+            let phone = Phone()
+            phone.model.receive(record: covered)
+            var named: [String] = []
+            phone.model.openHandOver(targetText: "Export", kept: kept) { named.append($0) }
+            try XCTUnwrap(phone.model.form).goal = "Edited hand-over"
+            phone.model.closeForm()
+
+            phone.model.openGoal(targetText: "Export")
+            if let edit { try XCTUnwrap(phone.model.form).goal = edit }
+            phone.model.closeForm()
+            phone.model.openGoal(targetText: "Export")
+            XCTAssertEqual(phone.model.form?.goal, edit ?? "Parent goal")
+            phone.model.closeForm()
+
+            phone.model.openHandOver(targetText: "Export", kept: kept)
+            XCTAssertEqual(phone.model.form?.goal, "Edited hand-over")
+            await phone.submit()
+            XCTAssertEqual(phone.last.params["target_id"], .integer(Phone.targetID))
+            XCTAssertEqual(named, [phone.last.id])
+        }
+    }
+
+    /// An untouched goal sheet follows the record to the session's own target; closed there, it erases nothing.
+    func testAnUntouchedSheetThatFollowedTheRecordLeavesTheKeptText() throws {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(merging: .notSet))
+        phone.model.openHandOver(targetText: "Export")
+        try XCTUnwrap(phone.model.form).goal = "Typed goal"
+        phone.model.closeForm()
+        phone.model.receive(record: Phone.record(
+            armed: true, armedTargetID: 300, revision: 3, goal: "Parent goal", merging: .notSet, goalTargetID: 300))
+        phone.model.openGoal(targetText: "Export")
+        phone.model.receive(record: Phone.record(armed: true, revision: 1, goal: "Own goal", merging: .notSet))
+        XCTAssertEqual(phone.model.form?.goal, "Own goal")
+        phone.model.closeForm()
+        phone.model.openGoal(targetText: "Export")
+        XCTAssertEqual(phone.model.form?.goal, "Typed goal")
+    }
+
+    /// The session got its target only after the sheet was closed: the text comes back in the goal edit.
+    func testTextTypedBeforeTheSessionHadATargetIsRestored() throws {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(targetID: 0, merging: .notSet))
+        phone.model.openHandOver(targetText: "")
+        try XCTUnwrap(phone.model.form).goal = "Early goal"
+        phone.model.closeForm()
+        phone.model.receive(record: Phone.record(armed: true, revision: 1, goal: "Stored goal"))
+        phone.model.openGoal(targetText: "Export")
+        XCTAssertEqual(phone.model.form?.goal, "Early goal")
+    }
+
+    /// The caller hears the id of a hand-over sent from the sheet its kept start filled, and of no other.
+    func testOnlyTheSheetAKeptStartFilledNamesItsHandOver() async throws {
+        let kept = WatchmanStartParams(
+            workbenchID: 1, brief: nil, goal: "Kept goal", criteria: ["Kept criterion"], revision: 0, autoMerge: nil)
+        let phone = Phone()
+        phone.model.receive(record: Phone.record())
+        var named: [String] = []
+        phone.model.openHandOver(targetText: "Export", kept: kept) { named.append($0) }
+        try XCTUnwrap(phone.model.form).goal = "Edited"
+        XCTAssertEqual(named, [])
+        await phone.submit()
+        XCTAssertEqual(named, [phone.last.id])
+
+        // The owner's own text, from a sheet no kept start filled: it fills the sheet the next time, not the kept start.
+        let typed = Phone()
+        _ = try await typed.openFilled()
+        typed.model.closeForm()
+        typed.model.openHandOver(targetText: "Export", kept: kept) { named.append($0) }
+        XCTAssertEqual(typed.model.form?.goal, "Typed goal")
+        await typed.submit()
+        XCTAssertEqual(typed.last.kind, .watchmanHandOver)
+        XCTAssertEqual(named.count, 1)
+    }
+
+    /// What the sheet a kept start filled had typed keeps its link while the sheet is closed, whatever closed it.
+    func testAReopenedSheetStillNamesItsHandOver() async throws {
+        let kept = WatchmanStartParams(
+            workbenchID: 1, brief: nil, goal: "Kept goal", criteria: ["Kept criterion"], revision: 0, autoMerge: nil)
+        enum Closed: CaseIterable { case unsent, refused, beforeTheRefusal, beforeTheReviewsRefusal }
+        for closed in Closed.allCases {
+            let phone = Phone()
+            let set = Phone.reviews([.me, .me, .watchman])
+            phone.model.receive(record: Phone.record(reviews: set))
+            var named: [String] = []
+            phone.model.openHandOver(targetText: "Export", kept: kept) { named.append($0) }
+            try XCTUnwrap(phone.model.form).goal = "Edited"
+            if closed != .unsent { await phone.submit() }
+            let code = closed == .beforeTheReviewsRefusal ? "reviews_changed" : nil
+            if closed == .refused { phone.model.receive(rows: [phone.row(nil, .failed, message: "No")]) }
+            phone.model.closeForm()
+            if closed == .beforeTheRefusal || closed == .beforeTheReviewsRefusal {
+                phone.model.receive(rows: [phone.row(nil, .failed, message: "No", code: code)])
+            }
+            let before = named.count
+            XCTAssertEqual(before, closed == .unsent ? 0 : 1, "\(closed): closing names nothing")
+
+            phone.model.openHandOver(targetText: "Export")
+            XCTAssertEqual(phone.model.form?.goal, "Edited", "\(closed)")
+            if phone.model.canReload { phone.model.reload() }
+            await phone.submit()
+            XCTAssertEqual(named.count, before + 1, "\(closed)")
+            XCTAssertEqual(named.last, phone.last.id, "\(closed)")
+        }
     }
 
     /// A drafted hand-over or goal edit refused while nobody looked, after a relaunch: the sheet opened again still
