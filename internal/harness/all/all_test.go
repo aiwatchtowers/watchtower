@@ -45,3 +45,31 @@ func TestValidKind_OpenCodeNeedsItsSessionID(t *testing.T) {
 		t.Errorf("validKind(opencode, no id) = %v, want %v", err, errAppSessionIDMissing)
 	}
 }
+
+// Only Claude Code draws a dialog of its own (#3700): the same tool name in
+// another agent's hook input, in Claude Code's shape or in camelCase, marks
+// nothing, so its sessions never store a terminal dialog.
+func TestAll_OnlyClaudeDrawsATerminalDialog(t *testing.T) {
+	const tool = "mcp__computer-use__request_access"
+	agents := 0
+	for _, h := range harness.All() {
+		a, ok := harness.As[harness.SessionAgent](h)
+		if !ok {
+			continue
+		}
+		agents++
+		for _, raw := range []string{
+			`{"hook_event_name":"PreToolUse","session_id":"s","tool_use_id":"t","tool_name":"` + tool + `"}`,
+			`{"sessionId":"s","toolCallId":"t","toolName":"` + tool + `","toolArgs":{}}`,
+			`{"event":"tool.execute.before","session_id":"s","payload":{"tool":"` + tool + `","sessionID":"s","id":"t","input":{}}}`,
+		} {
+			ev, err := a.Normalize([]byte(raw))
+			if err == nil && ev.DrawsDialog && h.ID() != "claude" {
+				t.Errorf("%s says %s draws a dialog", h.ID(), raw)
+			}
+		}
+	}
+	if agents < 2 {
+		t.Fatalf("%d session agents registered", agents)
+	}
+}

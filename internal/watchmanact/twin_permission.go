@@ -63,6 +63,10 @@ func (j *job) permission(ctx context.Context) {
 		j.fail(ctx, err)
 		return
 	}
+	if req.TerminalCallID != "" {
+		j.drop() // a terminal dialog (#3700): only the terminal answers it
+		return
+	}
 	j.perm = req
 	if req.Status != db.PermissionPending {
 		j.permissionLost(j.outcome(OutcomeOwnerFirst))

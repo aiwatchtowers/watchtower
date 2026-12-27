@@ -94,7 +94,7 @@ Or a permission decision (after step 3):
 5. The session's newest pending request, read from the database, has the message's id (`requestClosed`).
 6. The key and the MAC over the stored tool name and summary (`keyUnreadable`, `badMAC`), then the nonce, as above.
 7. The switch and key id, the age and the lock are checked again, because the reads take time.
-8. `SessionControl.answerPermission` with `decidedBy` `Mac`, the Mac card's own function. It checks again that the request is pending, that an allow may be given (also with symlinks resolved) and that the session runs, then does one update guarded by `status = 'pending'`. `notFound`/`notPending` = `requestClosed`, `allowBlocked`, `notRunning`, an error = `writeFailed`.
+8. `SessionControl.answerPermission` with `decidedBy` `Mac`, the Mac card's own function. It checks again that the request is pending, that an allow may be given (also with symlinks resolved) and that the session runs, then does one update guarded by `status = 'pending'`. `notFound`/`notPending` = `requestClosed`, `terminalOnly` (a terminal dialog; only an older plugin offers keys for one) keeps its name, `allowBlocked`, `notRunning`, an error = `writeFailed`.
 
 After step 8, whatever its result, an open Workchat card of that session reads the request again (`refreshPermission`), because it would otherwise wait for the next hook write; none is made for it. A denied agent reads "Denied by the owner at the Mac.". The hook allows or denies that one call and never makes a rule.
 
@@ -122,7 +122,7 @@ Sending closes the drawer, so a press is refused while the review has text the o
 
 ## Which agents are on the first row
 
-For each session that waits for a permission the plugin takes its newest stored request:
+For each session that waits for a permission the plugin takes its newest stored ordinary request. A terminal dialog (computer use, `terminal_call_id` set, `session-chat-feed.md`) is never that request, so no **Allow** or **Deny** is drawn for one and an ordinary prompt beside it is still found:
 
 | Newest request | First row |
 |---|---|
@@ -130,6 +130,8 @@ For each session that waits for a permission the plugin takes its newest stored 
 | `allowed` or `denied`, with `created_at` at or after `agent_state_at` | Not on the first row: it is already answered |
 | None, older than `agent_state_at`, `answered_on_mac` or `expired` | The agent waits; its screen shows only **Open on Mac** |
 | The query failed | As the row above; the rest of the deck works as usual, an open request's screen stays, and the failure is logged |
+
+A terminal dialog open for 3 s or more overrides the second row: the agent waits, with **Open on Mac**. On a database from before migration 00268, which has no such column, the same query takes every request as ordinary.
 
 The second row is there because the session's state stays "approval" until the allowed tool ends. **Limit:** if a second prompt without a stored request appears while that tool still runs (a dialog of an MCP server, or an older prompt of a parallel subagent), it is not on the first row. The session's key in the rows below stays orange and opens it.
 
