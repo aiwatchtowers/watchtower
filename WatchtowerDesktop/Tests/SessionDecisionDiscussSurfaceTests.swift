@@ -133,6 +133,16 @@ final class SessionDecisionDiscussSurfaceTests: XCTestCase {
         XCTAssertNil(ollama.runOptions().readFolder, "ai query refuses --read-folder for a provider without file tools")
     }
 
+    func testFolderToolsProviderReadsTheFolderWithoutToolMode() throws {
+        let decision = try insertDecision()
+        let spec = SessionDecisionDiscussSurface.spec(
+            decision: decision, ask: nil, target: nil, conversationID: 9, folder: "/tmp/acme-home",
+            configProvider: { "opencode" }, catalog: catalog)
+        let options = spec.runOptions()
+        XCTAssertEqual(options.readFolder, "/tmp/acme-home")
+        XCTAssertNil(spec.turnToolMode(turnID: "t", options: options, provider: "opencode"))
+    }
+
     func testPurposeIsDecisionDiscuss() throws {
         let decision = try insertDecision()
         let spec = SessionDecisionDiscussSurface.spec(
