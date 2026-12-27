@@ -55,7 +55,8 @@ Cases the spec implies but does not list. Each has a test in the task named.
 | 7. The Others key | Task 6 | Node, screens | hard |
 | 8. A press on an automation | Task 7 | Node, screens | hard |
 | 9. The screensaver and falling asleep | Task 6 | Node, plugin | hard |
-| 10. Label, contracts and docs | Tasks 2, 3, 8, 9 | last | mechanical |
+| 10. Label, contracts and docs | Tasks 2, 3, 8, 9, 11 | last | mechanical |
+| 11. A key opened by "Always Allow" is replaced | none | Swift Core | hard |
 
 `feature/stream-deck-bench-screens` is the umbrella. Tasks 1, 2 and 4 run in parallel; then 3 and 5; then 6; then 7 → 8 beside 9. Each parallel task has its own locked worktree and branch, and the controller merges it into the umbrella locally. Tasks that run at the same time share no file: Task 9 owns `plugin.js`, Tasks 7 and 8 own `screen.js`. What Task 8 needs in `plugin.js` (the fast poll, the answer's read, the log line) is wired in Task 6.
 
@@ -406,7 +407,7 @@ A press remembers its nonce, the time, and the id of the automation's newest run
 
 ### Task 10: Label, contracts and docs
 
-**Weight:** mechanical. **Depends on:** Tasks 2, 3, 8, 9.
+**Weight:** mechanical. **Depends on:** Tasks 2, 3, 8, 9, 11.
 
 **Files:**
 - Modify: `WatchtowerDesktop/Sources/Views/Settings/StreamDeckSection.swift` (`StreamDeckContent.title`), `WatchtowerDesktop/Tests/StreamDeckSectionTests.swift`
@@ -419,6 +420,39 @@ A press remembers its nonce, the time, and the id of the automation's newest run
 - [ ] **Step 3:** Write the documents. The feature note says: the three preferences and who writes them, the follow rule, message version 4, the app's answer, the helper and its limits, and what is still to check on a real deck after the release (full sleep, Elgato's own sleep timer). The guide says what each row does, **Run? Press again**, **See Mac**, **Not sent**, **Others**, and what a locked Mac shows.
 - [ ] **Step 4:** Run `go test ./docs/guide` and `scripts/leak-check.sh origin/main..HEAD`. Expected: PASS. Run `git fetch --tags && git tag --contains 819e4f9c78`. Expected: no output. If there is a tag, tell the controller: the owner is asked before the merge (spec §7).
 - [ ] **Step 5:** Commit: `docs(stream-deck): one workbench at a time, automations and the screensaver`.
+
+---
+
+### Task 11: A key opened by "Always Allow" is replaced
+
+**Weight:** hard. **Depends on:** none. Spec §10, "A key opened by Always Allow".
+
+**Files:**
+- Modify: `WatchtowerDesktop/Sources/WatchtowerCore/Services/StreamDeckKeyStore.swift`, `WatchtowerDesktop/Sources/Views/Settings/StreamDeckSection.swift`, `WatchtowerDesktop/Tests/Support/FakeStreamDeckKeychain.swift`, `WatchtowerDesktop/Tests/Core/StreamDeckKeyStoreTests.swift`, `WatchtowerDesktop/Tests/StreamDeckAnswerReceiverTests.swift`, `WatchtowerDesktop/Tests/StreamDeckSectionTests.swift`, `docs/features/stream-deck.md`, `docs/guide/features/stream-deck.md`
+
+**Interfaces:**
+- `StreamDeckKeychain` gains `func isOpenToOthers(account: String) throws -> Bool`; no item gives `false`. Never shows a dialog, never returns the secret.
+- `StreamDeckKeyError` gains `case replaced`: the key was open and a new one took its place (or the switch went off, when the new one could not be stored).
+- `StreamDeckKeyStore.key()`: list first, then the value. Open: `turnOff()`, `turnOn()`, throw `.replaced`. An error of the list: throw it, keep the key.
+
+`LoginKeychain.isOpenToOthers` takes the item with `kSecReturnRef`, then `SecKeychainItemCopyAccess`, `SecAccessCopyACLList`, `SecACLCopyAuthorizations`, `SecACLCopyContents`. Only entries that authorize `ACLAuthorizationDecrypt` or an "any" authorization count. Open: no application list (nil means every program), or more than one application. These calls are deprecated with no replacement for the login keychain: check that the build and `make lint-swift` accept them.
+
+- [ ] **Step 1:** Write the failing tests.
+
+| Test | Pins |
+|---|---|
+| `testAKeyOpenToOthersIsReplacedAndNotUsed` | `.replaced`, a new id and key, the old item deleted, the value of the old item never read |
+| `testTheReplacementThatCannotBeStoredTurnsTheSwitchOff` | `.replaced`, `keyID` nil, one log line |
+| `testAListThatCannotBeReadRefusesAndKeepsTheKey` | the status is thrown, the same id |
+| `testAKeyOnlyTheAppCanReadIsKept` | the same id and key |
+| `testAgent07_AMessageSignedWithAnOpenedKeyIsRefused` (receiver) | a valid message, the key open: no answer saved; the same message again: refused; a message under the new key: saved |
+| `testTheAccessRule` | the pure rule over app lists: one, none, two, nil, and nil on an entry for encryption only |
+| section test | opening Settings with an open key leaves the switch on with a new key and no error |
+
+- [ ] **Step 2:** Run `make test-swift FILTER='StreamDeckKeyStoreTests|StreamDeckAnswerReceiverTests|StreamDeckSectionTests'`. Expected: FAIL.
+- [ ] **Step 3:** Implement. No test touches a real keychain. The Settings caption's last sentence becomes `If you press Always Allow, Watchtower makes a new key and asks again.` Correct the texts about Always Allow in both docs.
+- [ ] **Step 4:** Run the same filter, `make lint-swift` and `go test ./docs/guide`. Expected: PASS.
+- [ ] **Step 5:** Commit: `fix(desktop): replace a Stream Deck key that Always Allow opened`.
 
 ---
 
