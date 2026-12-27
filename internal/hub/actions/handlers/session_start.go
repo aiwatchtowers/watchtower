@@ -15,6 +15,7 @@ import (
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/wire"
 	"watchtower/internal/sessionagent"
+	"watchtower/internal/workbenchfolders"
 )
 
 // SessionStartStopHandlers' values and messages, verbatim.
@@ -232,7 +233,10 @@ func (h *Handlers) launch(ctx context.Context, req StartRequest) (actions.Outcom
 func startFailed(err error) actions.Outcome {
 	var missing *AgentNotFoundError
 	var pending *agentkind.NotLaunchableError
+	var refusal *workbenchfolders.Refusal
 	switch {
+	case errors.As(err, &refusal) && refusal.Code == workbenchfolders.CodeAgentUnguarded:
+		return failed(reasonNotSupported, refusal.Detail)
 	case errors.As(err, &pending):
 		return failed(reasonNotSupported, pending.Error())
 	case errors.Is(err, harness.ErrUnknown):

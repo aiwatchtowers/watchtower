@@ -22,6 +22,7 @@ import (
 	"watchtower/internal/hub/hostkind"
 	"watchtower/internal/hub/state"
 	"watchtower/internal/policy/policytest"
+	"watchtower/internal/watchmangoal"
 )
 
 // TestSyncDaemon_GoHubStartsOnlyInATestWorkspace: the daemon starts the Go
@@ -175,4 +176,19 @@ func TestPhoneWatchmanDeps_DraftIsTheOwners(t *testing.T) {
 	assert.Equal(t, "watchman.draft", gen.source)
 	_, _, err = deps.Draft(context.Background(), 0, 9999)
 	require.ErrorIs(t, err, sql.ErrNoRows)
+}
+
+// So does the draft of a session not started yet, from the text it is given.
+func TestPhoneWatchmanDeps_DraftFromIsTheOwners(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	gen := &phoneTitleGen{reply: `{"goal":"Ship it","criteria":["Tests pass"]}`}
+	stubDaemonTerminalTitleGenerator(t, gen)
+	deps := phoneWatchmanDeps(&config.Config{ActiveWorkspace: "acme"}, db.OpenTestDB(t), log.New(io.Discard, "", 0))
+	require.NotNil(t, deps.DraftFrom)
+	goal, criteria, err := deps.DraftFrom(context.Background(), watchmangoal.DraftSource{Text: "Fix the login"})
+	require.NoError(t, err)
+	assert.Equal(t, "Ship it", goal)
+	assert.Equal(t, []string{"Tests pass"}, criteria)
+	assert.Equal(t, aiconsent.OriginOwner, gen.origin)
+	assert.Equal(t, "watchman.draft", gen.source)
 }

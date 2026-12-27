@@ -174,3 +174,18 @@ func TestHeartbeatCapabilities_FirstLoad(t *testing.T) {
 		t.Fatalf("payload without the fact: %s", p)
 	}
 }
+
+// TestHeartbeatCarriesTheWatchmanStartCapability: watchman_start (#3675) is
+// "on" with the fact and absent without Watchman, as from an older hub.
+func TestHeartbeatCarriesTheWatchmanStartCapability(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	f := heartbeatFacts(func() time.Time { return now }, nil)
+	f.WatchmanStart = true
+	if p := onlyItem(t, HeartbeatSource(f)).Payload; !bytes.Contains(p, []byte(`"capabilities":{"watchman_start":"on"}`)) {
+		t.Fatalf("payload %s", p)
+	}
+	f.WatchmanStart = false
+	if p := onlyItem(t, HeartbeatSource(f)).Payload; bytes.Contains(p, []byte("watchman_start")) {
+		t.Fatalf("payload without the fact: %s", p)
+	}
+}

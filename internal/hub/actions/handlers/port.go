@@ -54,6 +54,10 @@ type StartRequest struct {
 	// Images are the paths of the phone's images, named on the first
 	// prompt's last line (not sent when OpenExisting resumes a session).
 	Images []string
+	// ForWatchman: the session is handed to Watchman right after the launch.
+	// The start of an agent Watchman cannot take is refused, a
+	// *workbenchfolders.Refusal with CodeAgentUnguarded, before any row.
+	ForWatchman bool
 }
 
 // StartResult is the started row and its state.
