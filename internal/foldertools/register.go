@@ -24,7 +24,8 @@ func (f *Folder) Register(s *mcpsdk.Server) {
 		"around the match, or from the start of a context line. "+
 		"When truncated is true, these are some matches, not the first ones and not all: "+
 		"narrow the search with under, match or a longer query. "+
-		"It is also true when a file changed during the search.", f.search)
+		"It is also true when a file changed during the search, and when one match with its context is too long: "+
+		"then the context lines farthest from it are left out.", f.search)
 	addTool(s, ToolRead, "Read a text file of the folder. Each line of text is its number, a tab and the line; "+
 		"a line over 2000 characters is cut and marked. "+
 		"When next_line is there, more lines follow: pass it as from_line.", f.read)
