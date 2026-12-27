@@ -94,6 +94,9 @@ func (adapter) WireAgent() string { return "agy" }
 // ComposerNewline: no newline key of agy's composer was captured.
 func (adapter) ComposerNewline() []byte { return nil }
 
+// ReportsToolCalls implements sessionagent.HookToolReporter (toolwindow.go).
+func (adapter) ReportsToolCalls() bool { return true }
+
 // ComposerExactBackspace: what Backspace erases was not captured, so it is
 // not claimed.
 func (adapter) ComposerExactBackspace() bool { return false }

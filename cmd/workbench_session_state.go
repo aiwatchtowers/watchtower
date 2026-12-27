@@ -344,7 +344,7 @@ func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stderr io.Writ
 				cwd, err := database.TerminalAgentCwd(row.ID)
 				reported = err == nil && !cwd.At.IsZero() // unread: record it (again)
 			}
-		})
+		}, keepHookToolChange(stderr, at))
 	if !ok {
 		return
 	}
@@ -519,9 +519,23 @@ func recordToolChange(stderr io.Writer, row db.TerminalSession, in hookEvent, at
 		return
 	}
 	fmt.Fprintf(stderr, "watchtower: open tool call not recorded: %s\n", hookErrorText(err))
+	keepToolChange(stderr, row.ID, in, at)
+}
+
+// keepHookToolChange is what a hook does with its event when its row could
+// not be read: the change is kept by the row id its environment names.
+func keepHookToolChange(stderr io.Writer, at time.Time) func(hookEvent) {
+	return func(in hookEvent) {
+		if id, ok := positiveRowID(strings.TrimSpace(os.Getenv(terminalSessionEnv))); ok && in.Tools != nil {
+			keepToolChange(stderr, id, in, at)
+		}
+	}
+}
+
+func keepToolChange(stderr io.Writer, row int64, in hookEvent, at time.Time) {
 	cfg, err := loadCmdConfig()
 	if err == nil {
-		err = db.KeepToolChange(cfg.DBPath(), row.ID, *in.Tools, at)
+		err = db.KeepToolChange(cfg.DBPath(), row, *in.Tools, at)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "watchtower: open tool call not kept either: %s\n", hookErrorText(err))

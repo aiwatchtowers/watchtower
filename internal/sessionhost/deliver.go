@@ -345,12 +345,16 @@ func (s *Server) recheck(c *conn, id string, replies <-chan DeliverCheckReplyMsg
 
 // afterPause ends the pause and writes the Return only when the run is the
 // same, the re-check is fresh and allows it, no dialog is up and nothing
-// reached the prompt meanwhile; an open tool call hands it to holdReturn. An
+// reached the prompt meanwhile, by lookBeforeReturn too; an open tool call
+// hands it to holdReturn. An
 // owner's submitting Return during the pause sent the line, unless the re-check failed or shows a dialog.
 func (s *Server) afterPause(sess *session, req DeliverReq, reply DeliverCheckReplyMsg) DeliveredMsg {
 	sess.wmu.Lock()
 	defer sess.wmu.Unlock()
 	cur := s.lookup(req.Row, req.Run)
+	if cur == sess && reply.Fresh && reply.CanSubmit && !reply.ToolOpen && !reply.AnswersDialog && !sess.promptTouched() {
+		reply = s.lookBeforeReturn(sess, req, reply)
+	}
 	sess.mu.Lock()
 	draft := sess.prompt.draft.holdsText()
 	if cur == sess && !sess.exited && !sess.reaped && reply.Fresh && reply.ToolOpen && !reply.AnswersDialog &&
@@ -400,6 +404,14 @@ func (s *Server) afterPause(sess *session, req DeliverReq, reply DeliverCheckRep
 	}
 	sess.event(EventSubmitted, false)
 	return DeliveredMsg{Outcome: OutcomeSubmitted}
+}
+
+// promptTouched reports what alone keeps a paused line's Return back: the
+// owner's own Return or text, a dialog, an exit.
+func (s *session) promptTouched() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.exited || s.reaped || s.prompt.dialog || s.prompt.ownerReturnInPause || s.prompt.draft.holdsText()
 }
 
 // writeSubmit writes the line's Return (a test's submitWrite instead).

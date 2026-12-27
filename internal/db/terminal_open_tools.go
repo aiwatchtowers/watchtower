@@ -153,13 +153,19 @@ func (db *DB) writeToolChanges(id int64, c *keptToolChange) error {
 		changes = append(changes, *c)
 	}
 	slices.SortStableFunc(changes, func(a, b keptToolChange) int { return strings.Compare(a.At, b.At) })
+	closedAll := "" // the newest close of all, from wherever it was read
+	for _, change := range changes {
+		if !change.unreadable && change.Op == ToolCloseAll {
+			closedAll = change.At
+		}
+	}
 	doc, ok := decodeOpenTools(raw)
 	applied := make([]string, 0, len(changes))
 	for _, change := range changes {
 		if change.unreadable {
 			// Its readers hold the Return: only a close of all, from
 			// after it, ends that.
-			if c != nil && c.Op == ToolCloseAll && change.At <= c.At {
+			if change.At <= closedAll {
 				applied = append(applied, change.file)
 			}
 			continue
@@ -196,10 +202,11 @@ func (db *DB) writeToolChanges(id int64, c *keptToolChange) error {
 // GetTerminalSession leaves the column out, as TerminalAgentTurns' is.
 func (db *DB) OpenTools(id int64, since time.Time) (open bool, err error) {
 	stamp := AgentStateStamp(since)
-	if kept := ToolsUnrecordedAt(db.path(), id); kept != "" && kept >= stamp {
+	kept := ToolsUnrecordedAt(db.path(), id)
+	raw, _, err := readOpenTools(db.QueryRow, id)
+	if kept = max(kept, ToolsUnrecordedAt(db.path(), id)); kept != "" && kept >= stamp {
 		return true, nil
 	}
-	raw, _, err := readOpenTools(db.QueryRow, id)
 	if err != nil || !raw.Valid {
 		return false, err
 	}

@@ -3,6 +3,7 @@ package db
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -130,4 +131,51 @@ func TestKeptToolChange_FilesAndErrors(t *testing.T) {
 	assert.NotContains(t, err.Error(), filepath.Dir(path))
 	assert.Error(t, KeepToolChange("", id, ToolChange{Op: ToolOpen}, at))
 	assert.Empty(t, ToolsUnrecordedAt("", id))
+}
+
+// A database behind a symlink has one folder of kept changes, by whichever of
+// its two paths it is reached.
+func TestKeptToolChange_SymlinkedDatabase(t *testing.T) {
+	_, file, id := fileToolDB(t)
+	link := filepath.Join(t.TempDir(), "link.db")
+	require.NoError(t, os.Symlink(file, link))
+	d, err := Open(link)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = d.Close() })
+	run := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	for _, path := range []string{link, file} {
+		keepTool(t, path, id, ToolOpen, "3", run.Add(time.Second))
+		assert.Equal(t, "2026-12-14T10:00:01.000Z", ToolsUnrecordedAt(link, id))
+		assert.Equal(t, "2026-12-14T10:00:01.000Z", ToolsUnrecordedAt(file, id))
+		require.NoError(t, d.ApplyKeptToolChanges(id))
+		assert.Empty(t, ToolsUnrecordedAt(link, id))
+		assert.Empty(t, ToolsUnrecordedAt(file, id))
+	}
+}
+
+// An unreadable file is retired by a close of all from after it, wherever
+// that close was read from.
+func TestKeptToolChange_HalfWrittenRetiredByAKeptCloseOfAll(t *testing.T) {
+	d, path, id := fileToolDB(t)
+	run := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	half := func(at time.Time) {
+		t.Helper()
+		before := keptNames(t, path, id)
+		keepTool(t, path, id, ToolOpen, "3", at)
+		for _, name := range keptNames(t, path, id) {
+			if !slices.Contains(before, name) {
+				require.NoError(t, os.WriteFile(name, []byte(`{"Op":"op`), 0o600))
+			}
+		}
+	}
+	half(run.Add(time.Second))
+	keepTool(t, path, id, ToolCloseAll, "", run.Add(2*time.Second))
+	half(run.Add(3 * time.Second))
+	require.NoError(t, d.ApplyKeptToolChanges(id))
+	assert.Len(t, keptNames(t, path, id), 1, "the one from after the close stays")
+	assert.Equal(t, "2026-12-14T10:00:03.000Z", ToolsUnrecordedAt(path, id))
+
+	keepTool(t, path, id, ToolCloseAll, "", run.Add(4*time.Second))
+	applyTool(t, d, id, ToolClose, toolConvMain, "9", run.Add(5*time.Second))
+	assert.Empty(t, keptNames(t, path, id), "another change's write applies the kept close")
 }

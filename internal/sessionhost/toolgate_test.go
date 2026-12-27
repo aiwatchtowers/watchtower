@@ -315,3 +315,80 @@ func (st *stubSession) nextLeftTyped() DeliveryEventMsg {
 		}
 	}
 }
+
+// A call that opens in the pause after the paste is seen by a look right
+// before the first Return: it is held, as when the check itself saw one. So
+// is one whose look failed, or whose database did not open.
+func TestProj12_FirstReturnLooksAgainBeforeTheWrite(t *testing.T) {
+	for name, tc := range map[string]struct {
+		open error
+		look gateLook
+	}{
+		"a call opened":              {look: gateLook{toolOpen: true}},
+		"not read":                   {look: gateLook{err: errors.New("busy")}},
+		"the database does not open": {open: errors.New("locked")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, g, done := holdStub(t)
+			if tc.open != nil {
+				g.opens <- tc.open
+			}
+			got := make(chan DeliveredMsg, 1)
+			cl := st.hub()
+			go func() { got <- st.deliver(cl, st.req("answer"), okCheck) }()
+			if tc.open == nil {
+				g.answer(tc.look)
+			}
+			m := <-got
+			wantOutcome(t, m, OutcomeTyped, TypedToolOpen)
+			if !m.ReturnHeld {
+				t.Fatal("the line's Return is not said to be held")
+			}
+			wantBytes(t, st.written(), paste("answer"), "no Return yet")
+			g.answer(gateLook{toolOpen: true})
+			g.answer(gateLook{canSubmit: true})
+			g.answer(gateLook{canSubmit: true})
+			wantHoldEnd(t, done, EventSubmitted)
+			wantBytes(t, st.written(), []byte{0x0D}, "the call closed")
+		})
+	}
+}
+
+// The look passes, and the Return goes at once; it finds the gates shut, and
+// the line is left typed.
+func TestProj12_FirstReturnAfterItsLook(t *testing.T) {
+	for want, l := range map[string]gateLook{OutcomeSubmitted: {canSubmit: true}, OutcomeTyped: {}} {
+		st, g, _ := holdStub(t)
+		got := make(chan DeliveredMsg, 1)
+		cl := st.hub()
+		go func() { got <- st.deliver(cl, st.req("answer"), okCheck) }()
+		g.answer(l)
+		m := <-got
+		if m.Outcome != want || m.ReturnHeld {
+			t.Fatalf("look %+v: got %+v, want %s", l, m, want)
+		}
+		wantClosedOnce(t, g)
+	}
+}
+
+// Nobody answers the look: it ends, and the Return is held.
+func TestProj12_FirstReturnsLookIsBounded(t *testing.T) {
+	g := newFakeToolGate()
+	done := make(chan string, 1)
+	st := newStub(t, Options{ToolGate: g, holdEvery: time.Hour, lastLook: time.Millisecond,
+		holdEnded: func(why string) { done <- why }}, "agy", rawEchoAgent)
+	st.sess.database = "/work/watchtower.db"
+	wantOutcome(t, st.deliver(st.hub(), st.req("answer"), okCheck), OutcomeTyped, TypedToolOpen)
+}
+
+// An agent whose hooks report no tool calls is not looked at again.
+func TestProj12_NoLookForAnAgentWithoutReportedTools(t *testing.T) {
+	g := newFakeToolGate()
+	g.opens <- errors.New("not to be opened")
+	st := newStub(t, Options{ToolGate: g}, "claude", rawEchoAgent)
+	st.sess.database = "/work/watchtower.db"
+	wantOutcome(t, st.deliver(st.hub(), st.req("answer"), okCheck), OutcomeSubmitted, "")
+	if len(g.opens) != 1 {
+		t.Fatal("the database was opened")
+	}
+}

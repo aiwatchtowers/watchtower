@@ -88,13 +88,20 @@ func noteForeignCodexSession(w io.Writer, row db.TerminalSession, incoming, what
 // is one stderr line prefixed with what, and the hook still exits 0 (spec
 // I3: a Codex hook never fails a turn).
 func codexHookRow(h harness.Harness, stderr io.Writer, what string, open func() (*db.DB, error)) (database *db.DB, row db.TerminalSession, ok bool) {
+	database, row, ok, _ = lookUpHookRow(h, stderr, what, open)
+	return database, row, ok
+}
+
+// lookUpHookRow is codexHookRow that also says why there is no row: unread,
+// the database could not be read, after its line; else the hook has none.
+func lookUpHookRow(h harness.Harness, stderr io.Writer, what string, open func() (*db.DB, error)) (database *db.DB, row db.TerminalSession, ok, unread bool) {
 	if strings.TrimSpace(os.Getenv(terminalSessionEnv)) == "" {
-		return nil, db.TerminalSession{}, false
+		return nil, db.TerminalSession{}, false, false
 	}
 	database, err := open()
 	if err != nil {
 		fmt.Fprintf(stderr, "watchtower: %s: %s\n", what, hookErrorText(err))
-		return nil, db.TerminalSession{}, false
+		return nil, db.TerminalSession{}, false, true
 	}
 	row, ok, err = resolveCodexHookRow(database, os.Getenv, agentkind.Kind(h.ID()))
 	if err != nil {
@@ -102,9 +109,9 @@ func codexHookRow(h harness.Harness, stderr io.Writer, what string, open func() 
 	}
 	if !ok {
 		_ = database.Close()
-		return nil, db.TerminalSession{}, false
+		return nil, db.TerminalSession{}, false, err != nil
 	}
-	return database, row, true
+	return database, row, true, false
 }
 
 // openHookDB opens the database the way the state hooks do (migrating it
@@ -121,21 +128,25 @@ func openHookDB() (*db.DB, error) {
 // real failure is one stderr line prefixed with what.
 func readLaunchHook(h harness.Harness, stdin io.Reader, stderr io.Writer, what string, wait time.Duration, limit int64,
 	open func() (*db.DB, error)) (row db.TerminalSession, ev hookEvent, ok bool) {
-	return readLaunchHookLook(h, stdin, stderr, what, wait, limit, open, nil)
+	return readLaunchHookLook(h, stdin, stderr, what, wait, limit, open, nil, nil)
 }
 
 // readLaunchHookLook is readLaunchHook with one more read (look) on the
 // database it opened for the row, so the caller opens none of its own for it.
+// With the row unread, unrecorded gets the event: what it says of the tool
+// calls must not be lost (keepToolChange).
 func readLaunchHookLook(h harness.Harness, stdin io.Reader, stderr io.Writer, what string, wait time.Duration, limit int64,
-	open func() (*db.DB, error), look func(*db.DB, db.TerminalSession)) (row db.TerminalSession, ev hookEvent, ok bool) {
-	database, row, ok := codexHookRow(h, stderr, what, open)
-	if !ok {
+	open func() (*db.DB, error), look func(*db.DB, db.TerminalSession), unrecorded func(hookEvent)) (row db.TerminalSession, ev hookEvent, ok bool) {
+	database, row, ok, unread := lookUpHookRow(h, stderr, what, open)
+	if !ok && (!unread || unrecorded == nil) {
 		return db.TerminalSession{}, hookEvent{}, false
 	}
-	if look != nil {
-		look(database, row)
+	if ok {
+		if look != nil {
+			look(database, row)
+		}
+		_ = database.Close()
 	}
-	_ = database.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	ev, err := readHookEvent(ctx, stdin, limit, h)
 	cancel()
@@ -145,5 +156,8 @@ func readLaunchHookLook(h harness.Harness, stdin io.Reader, stderr io.Writer, wh
 		}
 		return db.TerminalSession{}, hookEvent{}, false
 	}
-	return row, ev, true
+	if !ok {
+		unrecorded(ev)
+	}
+	return row, ev, ok
 }

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -559,4 +560,69 @@ func TestAgyToolEndOverAHeldLock(t *testing.T) {
 		end()
 		assert.False(t, agyToolOpen(t, database, row, started), name)
 	}
+}
+
+// The hook cannot reach its row at all: the call is kept by the row id of its
+// environment, and holds the Return. A Stop hook's change is kept the same way.
+func TestAgyToolHookWithoutItsRowHolds(t *testing.T) {
+	for name, breakDB := range map[string]func(t *testing.T, path string) (repair func()){
+		"the database does not open": func(t *testing.T, path string) func() {
+			saved := path + ".saved"
+			require.NoError(t, os.Rename(path, saved))
+			require.NoError(t, os.WriteFile(path, bytes.Repeat([]byte("not a database "), 400), 0o600))
+			return func() { require.NoError(t, os.Rename(saved, path)) }
+		},
+		"the row cannot be read": func(t *testing.T, path string) func() {
+			rename := func(from, to string) {
+				raw, err := sql.Open("sqlite3", path)
+				require.NoError(t, err)
+				defer raw.Close()
+				_, err = raw.Exec(`PRAGMA legacy_alter_table = ON; ALTER TABLE ` + from + ` RENAME TO ` + to)
+				require.NoError(t, err)
+			}
+			rename("terminal_sessions", "aside")
+			return func() { rename("aside", "terminal_sessions") }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			now := agyClock(t)
+			database, _, row := agyRowFixture(t)
+			path := dbPathOf(t, database)
+			started := now()
+			agyHooks(t, agyPayload(t, "PreInvocation", agyRoot, nil))
+			require.NoError(t, database.Close())
+
+			repair := breakDB(t, path)
+			out, errOut := agyHook(t, agyTool(t, "PreToolUse", agyRoot, 2))
+			assert.Empty(t, out)
+			assert.Contains(t, errOut, "session state not recorded")
+			assert.NotContains(t, errOut, "not kept either")
+			repair()
+			database, err := db.Open(path)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = database.Close() })
+			assert.True(t, agyToolOpen(t, database, row, started), "held")
+			agyHooks(t, agyTool(t, "PostToolUse", agyRoot, 2))
+			assert.False(t, agyToolOpen(t, database, row, started))
+
+			require.NoError(t, database.Close())
+			repair = breakDB(t, path)
+			_, _ = agyHook(t, agyPayload(t, "Stop", agyRoot, nil))
+			repair()
+			assert.NotEmpty(t, db.ToolsUnrecordedAt(path, row), "the Stop's close of all")
+		})
+	}
+}
+
+// Neither the database nor the folder takes the change: agy still goes on.
+func TestAgyToolHookNothingKeptNeverDenies(t *testing.T) {
+	database, _, row := agyRowFixture(t)
+	path := dbPathOf(t, database)
+	require.NoError(t, database.Close())
+	require.NoError(t, os.WriteFile(path, bytes.Repeat([]byte("not a database "), 400), 0o600))
+	require.NoError(t, os.MkdirAll(db.SessionDir(path, row), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(db.SessionDir(path, row), "tools"), nil, 0o600))
+	out, errOut := agyHook(t, agyTool(t, "PreToolUse", agyRoot, 2))
+	assert.Empty(t, out)
+	assert.Contains(t, errOut, "not kept either")
 }

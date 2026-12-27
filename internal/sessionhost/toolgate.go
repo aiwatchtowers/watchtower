@@ -9,8 +9,8 @@ import (
 // for an open tool call may follow.
 const HoldEvery = time.Second
 
-// LastLook bounds the look right before a held Return is written: the
-// session's input waits meanwhile, the owner's keys included.
+// LastLook bounds the look right before a Return is written, held or a line's
+// first: the session's input waits meanwhile, the owner's keys included.
 const LastLook = 250 * time.Millisecond
 
 // ToolGate is the database side of the tool calls open in a run
@@ -55,6 +55,61 @@ func (s *Server) holdReturn(sess *session, req DeliverReq) {
 		}
 	}()
 	s.holdOver(s.watchHeld(ctx, sess, req))
+}
+
+type openedHold struct {
+	hold ToolHold
+	err  error
+}
+
+// lookBeforeReturn is reply as the last look right before a line's first
+// Return corrects it: a call may have opened since the client read for its
+// re-check. It waits at most LastLook in all, the database's opening included;
+// no answer reads as an open call, so the Return is held. An agent whose hooks
+// report no tool calls is not looked at. The caller holds wmu.
+func (s *Server) lookBeforeReturn(sess *session, req DeliverReq, reply DeliverCheckReplyMsg) DeliverCheckReplyMsg {
+	if !sess.profile.ReportsTools || !s.holds(sess) {
+		return reply
+	}
+	opened := make(chan openedHold, 1)
+	go func() {
+		hold, err := s.opts.ToolGate.Open(sess.database, req.Row)
+		opened <- openedHold{hold, err}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), s.opts.lastLook)
+	defer cancel()
+	unread := func(err error) DeliverCheckReplyMsg {
+		s.opts.Logf("session-host: deliver: session %d: the look before the Return: %v", req.Row, err)
+		reply.CanSubmit, reply.ToolOpen = false, true
+		return reply
+	}
+	var o openedHold
+	select {
+	case o = <-opened:
+	case <-ctx.Done():
+		go closeOpened(opened)
+		return unread(ctx.Err())
+	}
+	if o.err != nil {
+		return unread(o.err)
+	}
+	if o.hold == nil {
+		return reply // a file older than the column: nothing to read
+	}
+	defer o.hold.Close()
+	canSubmit, toolOpen, err := o.hold.Look(ctx, sess.startedAt, s.opts.Now(), req.HoldIfPromptText)
+	if err != nil {
+		return unread(err)
+	}
+	reply.CanSubmit, reply.ToolOpen = canSubmit, toolOpen
+	return reply
+}
+
+// closeOpened gives back a handle nobody looks through.
+func closeOpened(opened <-chan openedHold) {
+	if o := <-opened; o.hold != nil {
+		o.hold.Close()
+	}
 }
 
 // watchHeld is holdReturn's loop; its handle is closed whichever way it ends:

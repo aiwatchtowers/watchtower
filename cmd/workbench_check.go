@@ -518,8 +518,8 @@ func runCodexStopHook(ctx context.Context, h harness.Harness, stdin io.Reader, s
 		}
 	}()
 	at := hookNow()
-	row, in, ok := readLaunchHook(h, stdin, stderr, "board drift check skipped", stopHookStdinWait,
-		sessionStateStdinLimit, openHookDB)
+	row, in, ok := readLaunchHookLook(h, stdin, stderr, "board drift check skipped", stopHookStdinWait,
+		sessionStateStdinLimit, openHookDB, nil, keepHookToolChange(stderr, at))
 	if !ok {
 		return false
 	}

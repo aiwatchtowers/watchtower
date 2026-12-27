@@ -105,6 +105,13 @@ type Adapter interface {
 	Binary(e harness.Env) (path, bare string)
 }
 
+// HookToolReporter is an Adapter whose hooks report each tool call's start and
+// end (terminal_sessions.agent_open_tools), because none reports a permission
+// prompt: a Return of ours waits while a call is open.
+type HookToolReporter interface {
+	ReportsToolCalls() bool
+}
+
 // Row is what an adapter reads of a terminal session.
 type Row struct {
 	// SessionID is the agent's own session id (agent_session_id).

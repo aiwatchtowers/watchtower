@@ -365,7 +365,8 @@ func backgroundReport(r Row, now time.Time) (time.Time, bool) {
 // sql.ErrNoRows, as for a row that is gone.
 func Load(ctx context.Context, q Querier, sessionID int64) (Row, error) {
 	r := Row{ID: sessionID}
-	// Before the row: a kept tool change is written there first, then removed.
+	// Before the row, as a kept tool change is written there first and then
+	// removed, and after it, for one kept meanwhile.
 	var file string
 	if err := q.QueryRowContext(ctx, `SELECT COALESCE(MAX(file), '') FROM pragma_database_list WHERE name = 'main'`).Scan(&file); err != nil {
 		return Row{}, fmt.Errorf("load session %d state: %w", sessionID, err)
@@ -391,6 +392,7 @@ FROM terminal_sessions t WHERE t.id = ? AND t.`+db.NotDeletingSQL, sessionID).Sc
 	if err != nil {
 		return Row{}, fmt.Errorf("load session %d state: %w", sessionID, err)
 	}
+	r.ToolsUnrecordedAt = max(r.ToolsUnrecordedAt, db.ToolsUnrecordedAt(file, sessionID))
 	return r, nil
 }
 

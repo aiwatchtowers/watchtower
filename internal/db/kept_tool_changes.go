@@ -40,12 +40,17 @@ func SessionDir(dbPath string, row int64) string {
 	return filepath.Join(filepath.Dir(dbPath), "sessions", strconv.FormatInt(row, 10))
 }
 
+// keptToolsDir is beside the file dbPath leads to: a configured path may be a
+// symlink, while SQLite names the file itself (sessionstate.Load). A symlinked
+// database's folder is therefore not one the sweep of the workspace visits.
 func keptToolsDir(dbPath string, id int64) string {
-	dir := SessionDir(dbPath, id)
-	if dir == "" {
+	if dbPath == "" || id <= 0 {
 		return ""
 	}
-	return filepath.Join(dir, "tools")
+	if file, err := filepath.EvalSymlinks(dbPath); err == nil {
+		dbPath = file
+	}
+	return filepath.Join(SessionDir(dbPath, id), "tools")
 }
 
 // path is the handle's database file, "" in memory.
@@ -129,7 +134,8 @@ func keptToolFiles(dbPath string, id int64) (map[string]string, error) {
 // ToolsUnrecordedAt is the event stamp of the row's newest kept tool change,
 // "" with none: from then on its open calls are not known, and a reader holds
 // the Return. A folder that cannot be read counts as one. Read it before the
-// row: a writer commits first and then removes the file. SessionAgentStatus'
+// row, as a writer commits first and then removes the file, and again after
+// it, for a change kept meanwhile; the newer stamp counts. SessionAgentStatus'
 // Swift twin is KeptToolChanges.unrecordedAt.
 func ToolsUnrecordedAt(dbPath string, id int64) string {
 	files, err := keptToolFiles(dbPath, id)
