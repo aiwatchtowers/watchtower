@@ -295,7 +295,8 @@ func (f textFile) replace(root, path, from, to string, create bool) (existed boo
 
 // userFile is where a file destination lives: its kind, the root below which
 // no folder may be a symlink (the resolved ~/.claude, ~/.agents or Codex
-// home), the path, and whether a missing file may be created (only AGENTS.md).
+// home), the path, and whether a missing file may be created (only an
+// instruction file).
 type userFile struct {
 	kind   textFile
 	root   string

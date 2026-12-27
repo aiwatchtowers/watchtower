@@ -205,6 +205,29 @@ func TestAgyCoach_OwnerEditWins(t *testing.T) {
 	assert.Equal(t, "The owner's edit.", readFile(t, path))
 }
 
+// The owner's edit of GEMINI.md after Accept stays: Rollback refuses, and only
+// his explicit force puts the text from before the proposal back, his later
+// edit lost.
+func TestAgyCoach_RollbackRefusedAfterOwnerEdit(t *testing.T) {
+	d := openDBs(t)
+	a := newApplier(t, d)
+	path := filepath.Join(a.Home, ".gemini", "GEMINI.md")
+	writeFile(t, path, "Before.")
+	id := propose(t, d, db.CoachProposal{Destination: agyUser, BeforeText: "Before.", AfterText: "After."})
+	require.NoError(t, a.acceptErr(id, ""))
+	writeFile(t, path, "After.\nThe owner's line.")
+
+	_, err := a.Rollback(id, false)
+	require.ErrorIs(t, err, ErrChangedSince)
+	assert.Equal(t, "accepted", proposal(t, d, id).Status)
+	assert.Equal(t, "After.\nThe owner's line.", readFile(t, path))
+
+	_, err = a.Rollback(id, true)
+	require.NoError(t, err)
+	assert.Equal(t, "rolled_back", proposal(t, d, id).Status)
+	assert.Equal(t, "Before.", readFile(t, path))
+}
+
 // .agents/skills is one folder for every agent that reads it: a skill edit
 // proposed for one agent is not proposed, and not written, again for the
 // other. Two chats that both pass validation meet at the insert.

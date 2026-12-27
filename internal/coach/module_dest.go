@@ -325,6 +325,47 @@ func ModuleInstructionDests() []string {
 	return out
 }
 
+// ContextFile is a workbench instruction file that an agent reads and no
+// destination edits.
+type ContextFile struct {
+	// Path is relative to the workbench folder.
+	Path string
+	Text string
+	// Err is why the file was not read; it names no folder.
+	Err error
+}
+
+// ContextFiles are folder's existing ContextFile files, sorted by path: every
+// InstructionFiles entry of a module that no instruction destination edits.
+func ContextFiles(folder string) []ContextFile {
+	seen := map[string]bool{}
+	for dest := range repoDestinations {
+		if rel, ok := RepoRelPath(dest, ""); ok { // a skill needs a name
+			seen[rel] = true
+		}
+	}
+	for _, dest := range ModuleInstructionDests() {
+		rel, _ := RepoRelPath(dest, "")
+		seen[rel] = true
+	}
+	var out []ContextFile
+	for _, h := range harness.With[harness.Coach]() {
+		c, _ := harness.As[harness.Coach](h)
+		for _, rel := range c.InstructionFiles() {
+			if seen[rel] {
+				continue
+			}
+			seen[rel] = true
+			raw, _, exists, err := instructionFileKind(path.Base(rel)).read(folder, filepath.Join(folder, filepath.FromSlash(rel)))
+			if exists || err != nil {
+				out = append(out, ContextFile{Path: rel, Text: string(raw), Err: err})
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b ContextFile) int { return strings.Compare(a.Path, b.Path) })
+	return out
+}
+
 // ModuleDestinationAgent is the harness of a module destination ("" for
 // any other name).
 func ModuleDestinationAgent(name string) string {
