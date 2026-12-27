@@ -15,9 +15,10 @@ const n = (v) => Math.round(v * 10) / 10;
 // Letters as a person sees them: a flag, a joined emoji or a letter with its accent is one, and is never cut.
 const segmenter = new Intl.Segmenter('en', { granularity: 'grapheme' });
 const letters = (s) => Array.from(segmenter.segment(s), (x) => x.segment);
-// The font has no emoji; macOS draws them one em wide.
+// The font has no emoji and no East Asian letters; macOS draws both one em wide.
 const EMOJI = /[\p{Extended_Pictographic}\p{Regional_Indicator}\ufe0f\u20e3]/u;
-const advance = (c) => W[c] || (EMOJI.test(c) ? 1000 : W[c[0]] || 600);
+const WIDE = /[\p{Script=Han}\p{Script=Hangul}\u3000-\u33ff\ufe30-\ufe6f\uff01-\uff60\uffe0-\uffe6]/u;
+const advance = (c) => W[c] || (EMOJI.test(c) || WIDE.test(c) ? 1000 : W[c[0]] || 600);
 const width = (s, size) => letters(s).reduce((sum, c) => sum + advance(c), 0) * size / 1000;
 const svg = (body, grad) => `<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">${grad
   ? `<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${grad[0]}"/><stop offset="1" stop-color="${grad[1]}"/></linearGradient></defs><rect width="144" height="144" fill="url(#g)"/>`
@@ -27,7 +28,8 @@ const text = (s, x, y, size, fill = '#fff', anchor = 'start') =>
 
 // Whole words into lines of the key's width. A word is cut only when it cannot fit alone.
 // One pass: every letter is measured once, and each line carries its width in font units.
-function wrap(str, size) {
+// `hyphen` stands where a word is cut.
+function wrap(str, size, hyphen = '-') {
   const out = [], fits = (units) => units * size / 1000 <= ROOM;
   let used = 0;
   for (const word of str.split(/\s+/).filter(Boolean)) {
@@ -39,7 +41,7 @@ function wrap(str, size) {
       while (from + k < c.length - 1 && (k === 0 || fits(line + w[from + k] + W['-']))) line += w[from + k++];
       for (const most = Math.max(1, c.length - from - 3); k > most;) line -= w[from + --k]; // never leaves one or two letters alone
       if (!k) break; // one letter wider than the key
-      out.push(c.slice(from, from + k).join('') + '-'); from += k; rest -= line;
+      out.push(c.slice(from, from + k).join('') + hyphen); from += k; rest -= line;
     }
     out.push(c.slice(from).join('')); used = rest;
   }
@@ -172,15 +174,16 @@ function cut(s, size, room) {
   return c.slice(0, k).join('').trimEnd() + '…';
 }
 // A name below a key's top line: the largest size at which it is whole in `max` lines, else the smallest, cut.
+// No word holds a new line, so it marks the wrap's own hyphens apart from the name's.
 function name(s, y0, max, fill) {
   for (const size of [34, 30, 26]) {
-    const l = wrap(s, size), h = size * 1.06, fits = l.length <= max && whole(s, size) && y0 + (l.length - 1) * h <= 132;
+    const l = wrap(s, size, '\n'), h = size * 1.06, fits = l.length <= max && whole(s, size) && y0 + (l.length - 1) * h <= 132;
     if (!fits && size !== 26) continue;
     if (l.length > max) { // the last line goes on into the next one, as far as there is room
       const last = l[max - 1], next = l[max];
-      l.splice(max - 1, Infinity, cut(last.endsWith('-') ? last.slice(0, -1) + next : last + ' ' + next, size, ROOM));
+      l.splice(max - 1, Infinity, cut(last.endsWith('\n') ? last.slice(0, -1) + next : last + ' ' + next, size, ROOM));
     }
-    return l.map((x, i) => text(x, PAD, y0 + i * h, size, fill)).join('');
+    return l.map((x, i) => text(x.replace('\n', '-'), PAD, y0 + i * h, size, fill)).join('');
   }
 }
 // A small line beside a name, from x to the end of the room.
@@ -190,7 +193,8 @@ function small(s, x, y, fill) {
 }
 // A workbench: its live sessions, what waits there, and the light when a session works.
 function bench({ name: title, live, waits, work }, t) {
-  const badge = waits ? `<circle cx="116" cy="29" r="20" fill="${GOLD}"/>` + text(waits, 116, 40, 30, INK, 'middle') : '';
+  const size = Math.min(30, 66 / String(waits).length); // three digits and more get smaller, to stay inside the circle
+  const badge = waits ? `<circle cx="116" cy="29" r="20" fill="${GOLD}"/>` + text(waits, 116, 29 + size * 11 / 30, size, INK, 'middle') : '';
   return svg(text(live + ' live', PAD, 38, 24, '#9aa1ae') + badge + name(title, 82, 2) + (work ? running(t) : ''), ['#2f3646', '#171b25']);
 }
 const all = (count) => svg(text(count, 72, 82, 54, '#fff', 'middle') + text('all', 72, 116, 30, '#9aa1ae', 'middle'), DARK);

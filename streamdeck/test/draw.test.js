@@ -85,7 +85,31 @@ test('a name or a workbench that is cut ends in an ellipsis', () => {
   assert.match(lines(auto('ready', long))[0].s, /^Nightly.*…$/);
   assert.match(lines(auto('waits', long))[2].s, /^Nightly.*…$/);
   assert.match(lines(auto('ready', null, 0, 'Donaudampfschifffahrtsgesellschaftskapitaenspatentpruefung')).at(-1).s, /[a-z]…$/);
+  // Only a hyphen that the wrap added goes when the text runs on.
+  assert.match(lines(D.bench({ name: 'Weekly report - customer overview', live: 0, waits: 0 }, 0)).at(-1).s, /^report - c.*…$/);
+  assert.match(lines(auto('waits', 'acme', 0, 'Run- verification'))[1].s, /^Run- v.*…$/);
   for (const image of [auto('ready', 'Mobile app'), auto('waits'), D.bench({ name: 'acme-app', live: 0, waits: 0 }, 0)]) assert.ok(!said(image).includes('…'));
+});
+
+test('East Asian letters are one em wide', () => {
+  const wide = '\u672c\u756a\u914d\u4fe1\u30c6\u30b9\u30c8'; // a name of seven letters: Han and katakana
+  for (const c of [...wide, '\u3072', '\u30fc', '\ud55c', '\uff21', '\uff01', '\u3001', '\u300c', '\u{20000}']) assert.equal(D.advance(c), 1000, c);
+  const fits = (l) => assert.ok([...l.s].reduce((em, c) => em + (wide.includes(c) ? 1 : c === '-' ? 0.238 : c === '\u2026' ? 0.9 : NaN), 0) * l.size <= 124 - (l.x - 12), `${l.s} at ${l.size}`);
+  const whole = lines(D.bench({ name: wide, live: 0, waits: 0 }, 0)).slice(1), cut = lines(auto('waits', wide, 0, wide)).slice(1);
+  assert.ok(whole.length === 2 && cut.length === 2);
+  [...whole, ...cut].forEach(fits);
+  assert.equal(whole.map((l) => l.s.replace(/-$/, '')).join(''), wide);
+  for (const l of cut) assert.match(l.s, /…$/);
+});
+
+test('the number of what waits stays inside its circle', () => {
+  const badge = (waits) => lines(D.bench({ name: 'acme', live: 0, waits }, 0))[1];
+  for (const waits of [1, 99]) assert.equal(badge(waits).size, 30);
+  for (const waits of [100, 999, 1000]) {
+    const { s, size } = badge(waits); // a digit is half an em wide and 0.72 em high
+    assert.equal(s, String(waits));
+    assert.ok(Math.hypot(s.length * size / 4, 0.36 * size) <= 20, `${s} at ${size}`);
+  }
 });
 
 test('Others', () => {
