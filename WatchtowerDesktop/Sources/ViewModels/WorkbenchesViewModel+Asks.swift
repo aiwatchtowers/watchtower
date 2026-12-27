@@ -76,15 +76,20 @@ extension WorkbenchesViewModel {
     @discardableResult
     func answerQuick(_ ask: OwnerAsk, with answer: OwnerAskAnswer) async -> OwnerAsksViewModel.AnswerResult {
         let result = await asks.answerQuick(ask, with: answer)
-        guard result == .notOpen, selectedWorkbenchID == ask.projectID, asks.drawerIsEmpty(projectID: ask.projectID),
-              let sessionID = ask.sessionID,
-              layout(projectID: ask.projectID).showsSession(sessionID),
-              !drawsDrawerInSplit(projectID: ask.projectID)
-                || splitDrawer(projectID: ask.projectID)?.content.sessionID == sessionID else { return result }
-        if let closed = await asks.lookUp(askID: ask.id, projectID: ask.projectID), !closed.isOpen {
+        guard result == .notOpen, withdrawnDrawerChangesNoPage(ask) else { return result }
+        // Asked again after the read: the page may have changed meanwhile.
+        if let closed = await asks.lookUp(askID: ask.id, projectID: ask.projectID), !closed.isOpen,
+           withdrawnDrawerChangesNoPage(ask) {
             asks.openDrawer(closed)
         }
         return result
+    }
+
+    private func withdrawnDrawerChangesNoPage(_ ask: OwnerAsk) -> Bool {
+        guard selectedWorkbenchID == ask.projectID, asks.drawerIsEmpty(projectID: ask.projectID),
+              let sessionID = ask.sessionID, layout(projectID: ask.projectID).showsSession(sessionID) else { return false }
+        return !drawsDrawerInSplit(projectID: ask.projectID)
+            || splitDrawer(projectID: ask.projectID)?.content.sessionID == sessionID
     }
 
     /// An `ask #N` clicked in a session's terminal (board #500): that ask's

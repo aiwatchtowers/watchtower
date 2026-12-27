@@ -373,6 +373,30 @@ final class SplitDrawerTests: XCTestCase {
         XCTAssertEqual(shownAsk(vm), askA, "beside its session it covers nothing")
     }
 
+    /// The page became a split while the withdrawn ask was read: its note covers nothing there either.
+    func testAWithdrawnQuickAskOpensNoDrawerInASplitThatCameMeanwhile() async throws {
+        let vm = try await page((terminalA, .board))
+        let ask = try XCTUnwrap(vm.asks.openAsks[project]?.first { $0.id == askA })
+        try await pool.write { [askA] in
+            try $0.execute(sql: "UPDATE owner_asks SET status = 'withdrawn', withdrawn_reason = 'agent' WHERE id = ?", arguments: [askA])
+        }
+        vm.closePane(.board, projectID: project)
+        vm.asks.closeDrawer(projectID: project)
+        // The read keeps the closed ask it found: that is the moment between the two checks.
+        var splits = 0
+        withObservationTracking { _ = vm.asks.shownAsks } onChange: {
+            MainActor.assumeIsolated {
+                splits += 1
+                self.set(vm, (self.terminalA, .board))
+            }
+        }
+        let result = await vm.answerQuick(ask, with: .dismissal)
+        XCTAssertEqual(result, .notOpen)
+        XCTAssertEqual(splits, 1, "the ask was read")
+        XCTAssertNil(shownAsk(vm))
+        XCTAssertEqual(vm.uncoveredPanes(projectID: project), [terminalA, .board])
+    }
+
     /// A file link in an ask (ask #1510's default): the file shows, the ask waits on its banner.
     func testAFileLinkShowsTheFileAndLeavesTheAskWaiting() async throws {
         try "package a\n".write(to: folder.appendingPathComponent("a.go"), atomically: true, encoding: .utf8)
