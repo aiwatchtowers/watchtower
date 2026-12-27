@@ -232,20 +232,35 @@ package struct ProcessCLIRunner: CLIRunnerProtocol {
     /// Where a failed run is logged: `CLILog.failure`, unless the caller logs
     /// its own failures (`quiet()`).
     private let logFailure: @Sendable (_ args: [String], _ exitCode: Int32, _ stderr: String) -> Void
+    /// Where a run that ended well with words on stderr is logged.
+    private let logWarning: @Sendable (_ args: [String], _ stderr: String) -> Void
 
     package init(
         binaryPath: String,
+        logWarning: @escaping @Sendable (_ args: [String], _ stderr: String) -> Void
+            = { CLILog.warning(args: $0, stderr: $1) },
         logFailure: @escaping @Sendable (_ args: [String], _ exitCode: Int32, _ stderr: String) -> Void
             = { CLILog.failure(args: $0, exitCode: $1, stderr: $2) }
     ) {
         self.binaryPath = binaryPath
+        self.logWarning = logWarning
         self.logFailure = logFailure
     }
 
     /// This runner without the `CLILog` failure line, for a caller that logs
     /// its own failure once (a section re-reading every few seconds).
     package func quiet() -> Self {
-        Self(binaryPath: binaryPath) { _, _, _ in }
+        Self(binaryPath: binaryPath, logWarning: logWarning) { _, _, _ in }
+    }
+
+    /// This runner with `note` in its log lines in place of what the CLI
+    /// wrote, for a call whose stderr may hold a name that must stay out of
+    /// the log. The error it throws still carries the CLI's words.
+    package func logging(only note: String) -> Self {
+        Self(
+            binaryPath: binaryPath,
+            logWarning: { [logWarning] args, _ in logWarning(args, note) },
+            logFailure: { [logFailure] args, code, _ in logFailure(args, code, note) })
     }
 
     /// Creates a runner resolving the binary via `Constants.findCLIPath()`.
@@ -408,7 +423,7 @@ package struct ProcessCLIRunner: CLIRunnerProtocol {
             if exitCode != 0 {
                 logFailure(args, exitCode, stderr)
             } else {
-                CLILog.warning(args: args, stderr: stderr)
+                logWarning(args, stderr)
             }
             // Exit 0 with stderr is a warning the child wanted heard; without
             // this it was read off the pipe and dropped on the floor.

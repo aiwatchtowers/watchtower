@@ -247,7 +247,11 @@ package final class QuickRunCenter {
 
     /// `automations run` (after its start form, when it has one), then the finish watch.
     private func launch(_ row: QuickRunRow, origin: Origin) async throws -> Outcome {
-        guard case let .ran(result) = try await viewModel.quickRun(row.startFormSubject) else { return .cancelled }
+        // The log of a press on the deck holds its reason and number only, and the CLI's words can name the automation.
+        let logNote = origin == .deck ? "automation #\(row.id), from the Stream Deck" : nil
+        guard case let .ran(result) = try await viewModel.quickRun(row.startFormSubject, logNote: logNote) else {
+            return .cancelled
+        }
         watched[result.runID] = WatchedRun(automationID: row.id, name: row.name, origin: origin)
         viewModel.noteRunStarted()
         rebuildRows(keepsFailure: origin != .deck)

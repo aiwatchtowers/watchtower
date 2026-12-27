@@ -85,6 +85,19 @@ final class StreamDeckAutomationTests: XCTestCase {
         func dismiss() {}
     }
 
+    /// What a real runner logs.
+    private final class RunnerLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lines: [String] = []
+        func add(_ line: String) { lock.withLock { lines.append(line) } }
+        func take() -> [String] {
+            lock.withLock {
+                defer { lines = [] }
+                return lines
+            }
+        }
+    }
+
     private final class SilentNotifier: AutomationRunNotifying {
         func runFinished(
             name: String, status: AutomationRunStatus, summary: String, error: String, automationID: Int64, runID: Int64
@@ -100,16 +113,22 @@ final class StreamDeckAutomationTests: XCTestCase {
         defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         runner = FakeCLIRunner(stdout: Data(#"{"run_id":1,"coalesced":false,"daemon_running":true}"#.utf8))
         form = FakeStartForm()
-        let cli = AutomationsCLI(runner: runner)
-        let automations = AutomationsViewModel(dbPool: pool, cli: cli) { _ in }
-        automations.launcher = AutomationRunLauncher(cli: cli, presenter: form)
-        center = QuickRunCenter(dbPool: pool, viewModel: automations, notifier: SilentNotifier())
         keychain = FakeStreamDeckKeychain()
         keys = StreamDeckKeyStore(defaults: defaults, keychain: keychain) { _ in }
         try keys.turnOn()
         mac = FakeMac()
-        mac.quickRun = center
+        useQuickRun(over: runner)
         receiver = StreamDeckAnswerReceiver(keys: keys, environment: mac.environment)
+        // The app has run for a while; the relaunch has tests of its own.
+        mac.uptime += .seconds(60)
+    }
+
+    private func useQuickRun(over runner: any CLIRunnerProtocol) {
+        let cli = AutomationsCLI(runner: runner)
+        let automations = AutomationsViewModel(dbPool: pool, cli: cli) { _ in }
+        automations.launcher = AutomationRunLauncher(cli: cli, presenter: form)
+        center = QuickRunCenter(dbPool: pool, viewModel: automations, notifier: SilentNotifier())
+        mac.quickRun = center
     }
 
     override func tearDown() async throws {
@@ -406,9 +425,12 @@ final class StreamDeckAutomationTests: XCTestCase {
         for (error, expected) in [(nil, nil), (failure, Refusal.startFailed)] as [(CLIRunnerError?, Refusal?)] {
             let before = runner.invocations.count
             let (gate, open) = AsyncStream<Void>.makeStream()
-            // Only the first call is held: a wrong second one must not hang.
-            runner.onRun = { [runner] _ in
-                guard runner?.invocations.count == before + 1 else { return }
+            // The first call of this automation is held, whenever the other's
+            // comes. A wrong second one must not hang.
+            let mine = ["automations", "run", String(id), "--json"]
+            let earlier = runner.invocations.count { $0 == mine }
+            runner.onRun = { [runner] args in
+                guard args == mine, runner?.invocations.count(where: { $0 == mine }) == earlier + 1 else { return }
                 for await _ in gate {}
             }
             let raw = try press(id).json()
@@ -438,6 +460,73 @@ final class StreamDeckAutomationTests: XCTestCase {
         receiver = StreamDeckAnswerReceiver(keys: keys, environment: mac.environment)
         mac.now += 5
         try await assertRefused(signed, .old)
+    }
+
+    /// Sooner than that, a press older than the second the app started in is
+    /// refused: another copy of it may have started a run that ended since.
+    func testRightAfterARelaunchAPressFromBeforeItIsTooOld() async throws {
+        let id = try await insert()
+        let signed = try press(id)
+        try await assertStarted(signed)
+        mac.now += 1.5
+        receiver = StreamDeckAnswerReceiver(keys: keys, environment: mac.environment)
+        try await assertRefused(signed, .old, "the same message, no run on record")
+        let runs = try await runCount()
+        XCTAssertEqual(runs, 0)
+        try await assertStarted(try press(id), "the second the app started in")
+
+        // Once the message is too old anyway, a clock set back does not block the deck.
+        mac.uptime += StreamDeckAnswerReceiver.nonceMemory + .seconds(1)
+        mac.now -= 3600
+        try await assertStarted(try press(id), "the clock was set back")
+    }
+
+    // MARK: - The app's log
+
+    /// The CLI's words can hold the automation's name. For a start from the
+    /// deck the runner logs the id instead; the Mac's own ways keep them.
+    func testTheRunnersLogOfADeckPressHasNoWordsOfTheCLI() async throws {
+        let id = try await insert()
+        let withForm = try await insert(slug: "with-form", inputs: Self.inputs)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("deck-log-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try FileManager.default.removeItem(at: folder) }
+        let queued = #"{"run_id":1,"coalesced":false,"daemon_running":true}"#
+        let lines = RunnerLog()
+        func use(exit code: Int) throws {
+            let cli = folder.appendingPathComponent("cli-\(code)")
+            try "#!/bin/sh\necho '\(Self.name): busy' >&2\necho '\(queued)'\nexit \(code)\n"
+                .write(to: cli, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cli.path)
+            useQuickRun(over: ProcessCLIRunner(
+                binaryPath: cli.path,
+                logWarning: { lines.add("\(CLILog.label($0)): \($1)") },
+                logFailure: { lines.add("\(CLILog.label($0)) \($1): \($2)") }))
+        }
+        form.onPresent = { model, submit in _ = await submit(model.payload()) }
+
+        try use(exit: 1)
+        let refusal = await receiver.receive(try press(id).json())
+        XCTAssertEqual(refusal, .startFailed)
+        XCTAssertEqual(lines.take(), ["automations run --json 1: automation #\(id), from the Stream Deck"])
+        _ = await receiver.receive(try press(withForm).json())
+        XCTAssertEqual(
+            lines.take(), ["automations run --json --input 1: automation #\(withForm), from the Stream Deck"])
+        center.reload()
+        let row = try XCTUnwrap(center.rows.first { $0.id == id })
+        _ = await center.activate(row, origin: .palette)
+        XCTAssertEqual(lines.take(), ["automations run --json 1: \(Self.name): busy"])
+
+        // A run the CLI took, with a warning.
+        try use(exit: 0)
+        let started = await receiver.receive(try press(id).json())
+        XCTAssertNil(started)
+        XCTAssertEqual(lines.take(), ["automations run --json: automation #\(id), from the Stream Deck"])
+
+        // No CLI to start: macOS's words hold its path.
+        useQuickRun(over: ProcessCLIRunner(binaryPath: folder.path + "/gone") { lines.add("\($1): \($2)") })
+        _ = await receiver.receive(try press(id).json())
+        XCTAssertEqual(lines.take(), ["-1: automation #\(id), from the Stream Deck"])
     }
 
     func testNoWorkspaceAndAFailedRead() async throws {

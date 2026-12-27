@@ -81,10 +81,14 @@ final class StreamDeckAnswerReceiver {
     private var nonces: [String: Duration] = [:]
     /// Automations whose start has not returned: their run may not be stored yet.
     private var starting: Set<Int64> = []
+    /// When this receiver started: by the wall clock, in whole seconds as a
+    /// press's `at` is, and by `uptime`.
+    private let startedAt: (second: TimeInterval, uptime: Duration)
 
     init(keys: StreamDeckKeyStore, environment: Environment) {
         self.keys = keys
         self.environment = environment
+        startedAt = (environment.now().timeIntervalSince1970.rounded(.down), environment.uptime())
     }
 
     /// The running app's receiver.
@@ -184,6 +188,7 @@ final class StreamDeckAnswerReceiver {
         let envelope = Envelope(press)
         guard envelope.key == keyID else { throw Refused(.otherKey) }
         try checkAge(envelope)
+        if case .automation = press { try checkStart(envelope) }
         guard !isUsed(envelope.nonce) else { throw Refused(.repeated) }
         guard !environment.isLocked() else { throw Refused(.locked) }
         switch press {
@@ -331,6 +336,16 @@ final class StreamDeckAnswerReceiver {
         // In Double: `at` is any Int64, and integer arithmetic could overflow.
         let age = environment.now().timeIntervalSince1970 - Double(press.at)
         guard age <= Self.maxAge, age >= -Self.maxAhead else { throw Refused(.old) }
+    }
+
+    /// The nonces used before a relaunch are gone. A copy of such a press can
+    /// start a second run once the first one ended, so an automation's press
+    /// older than this receiver is refused. Only while a nonce would still be
+    /// remembered: `checkAge` covers the rest, and a wall clock set back later
+    /// must not stop every press.
+    private func checkStart(_ press: Envelope) throws(Refused) {
+        guard environment.uptime() - startedAt.uptime <= Self.nonceMemory else { return }
+        guard Double(press.at) >= startedAt.second else { throw Refused(.old) }
     }
 
     /// The switch, the age and the lock once more, because the reads take time.
