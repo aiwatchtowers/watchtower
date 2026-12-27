@@ -616,7 +616,7 @@ extension QuickRunCenterTests {
         }
         center.lastError = "an earlier error"
 
-        let deck = await center.startFromDeck(try await openRow(center, id)) { XCTFail("no form to open") }
+        let deck = try await center.startFromDeck(try await openRow(center, id)) { XCTFail("no form to open") }
         XCTAssertEqual(deck, .started(runID: 1))
         XCTAssertEqual(center.lastError, "an earlier error")
         XCTAssertEqual(center.watched[1], .init(automationID: id, name: "Nightly check", origin: .deck))

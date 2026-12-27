@@ -183,6 +183,9 @@ package final class QuickRunCenter {
 
     // MARK: - Stream Deck
 
+    /// A start form is up, so `startFromDeck` would only bring it forward.
+    package var formIsOpen: Bool { viewModel.launcher.formIsOpen }
+
     /// The automation a deck key names, as it is now; nil when it is gone.
     package func deckAutomation(id: Int64) async throws -> DeckAutomation? {
         try await dbPool.read { db in
@@ -201,19 +204,15 @@ package final class QuickRunCenter {
     /// it does not ask first. `opened` is called before a start form shows, or
     /// comes forward when one is up already; then nothing starts (D15). The
     /// palette's sheet and `lastError` stay as they are: the deck shows its own
-    /// outcome.
-    package func startFromDeck(_ row: QuickRunRow, opened: () -> Void) async -> Outcome {
+    /// outcome, so a start that failed throws its error.
+    package func startFromDeck(_ row: QuickRunRow, opened: () -> Void) async throws -> Outcome {
         if viewModel.launcher.formIsOpen {
             opened()
             viewModel.launcher.bringOpenFormForward()
             return .cancelled
         }
         if !row.formUnreadable, !row.inputs.isEmpty { opened() }
-        do {
-            return try await launch(row, origin: .deck)
-        } catch {
-            return .refused(AutomationsViewModel.message(for: error))
-        }
+        return try await launch(row, origin: .deck)
     }
 
     // MARK: - Run

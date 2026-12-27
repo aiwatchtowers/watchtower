@@ -79,6 +79,11 @@ final class StreamDeckAnswerReceiver {
     private let environment: Environment
     /// Used nonces and when (`uptime`) each was used.
     private var nonces: [String: Duration] = [:]
+    /// Automations whose start has not returned: their run may not be stored yet.
+    private var starting: Set<Int64> = []
+    /// How many starts of each automation queued a run, so a press whose read
+    /// was older than that run still sees it.
+    private var queued: [Int64: Int] = [:]
 
     init(keys: StreamDeckKeyStore, environment: Environment) {
         self.keys = keys
@@ -295,6 +300,7 @@ final class StreamDeckAnswerReceiver {
     /// form is its own confirmation.
     private func start(_ message: StreamDeckAutomationMessage, _ envelope: Envelope) async throws(Refused) {
         guard let quickRun = environment.quickRun() else { throw Refused(.notOpenYet) }
+        let queuedBefore = queued[message.automation]
         let read: QuickRunCenter.DeckAutomation?
         do {
             read = try await quickRun.deckAutomation(id: message.automation)
@@ -311,9 +317,23 @@ final class StreamDeckAnswerReceiver {
         try use(envelope.nonce)
         try checkAgain(envelope)
         guard !read.row.confirmsFirst || message.confirmed == 1 else { throw Refused(.needsConfirm) }
-        let outcome = await quickRun.startFromDeck(read.row) { reply("opened", to: envelope.nonce) }
-        // The CLI's own words may quote the name, so the log gets the reason only.
-        if case .refused = outcome { throw Refused(.startFailed) }
+        // The read above sees a run only once the CLI has stored it, and the CLI
+        // joins a new run only to one still queued. No suspension from here to
+        // the start. An open form comes forward whoever's it is.
+        let isFirst = starting.insert(message.automation).inserted
+        defer { if isFirst { starting.remove(message.automation) } }
+        guard quickRun.formIsOpen || (isFirst && queued[message.automation] == queuedBefore) else {
+            throw Refused(.alreadyRunning)
+        }
+        do {
+            let outcome = try await quickRun.startFromDeck(read.row) { reply("opened", to: envelope.nonce) }
+            switch outcome {
+            case .started, .coalesced: queued[message.automation, default: 0] += 1
+            default: break // the form closed without Run
+            }
+        } catch {
+            throw Refused(.startFailed, detail: Self.code(of: error))
+        }
     }
 
     private func checkAge(_ press: Envelope) throws(Refused) {
@@ -359,9 +379,15 @@ final class StreamDeckAnswerReceiver {
         return stored
     }
 
-    /// Never the error itself: it may quote a row's text.
+    /// Never the error itself: it may quote a row's text, or the CLI's words.
     private static func code(of error: any Error) -> String {
-        (error as? DatabaseError).map { "SQLite \($0.extendedResultCode.rawValue)" } ?? "\(type(of: error))"
+        switch error {
+        case let error as DatabaseError: "SQLite \(error.extendedResultCode.rawValue)"
+        case CLIRunnerError.nonZeroExit(let code, _): "CLIRunnerError exit \(code)"
+        case CLIRunnerError.binaryNotFound: "CLIRunnerError binaryNotFound"
+        case CLIRunnerError.launchFailed: "CLIRunnerError launchFailed"
+        default: "\(type(of: error))"
+        }
     }
 
     private func signingKey() throws(Refused) -> Data {

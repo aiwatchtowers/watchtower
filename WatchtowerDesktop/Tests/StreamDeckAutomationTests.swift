@@ -397,6 +397,38 @@ final class StreamDeckAutomationTests: XCTestCase {
         XCTAssertEqual(mac.replies.count, 1)
     }
 
+    /// The first press's CLI call has not returned, so no run is stored yet: a
+    /// new press starts no second one. After it ends, either way, one may.
+    func testASecondPressDuringTheCLICallIsRefused() async throws {
+        let id = try await insert()
+        let other = try await insert(slug: "other-check")
+        let failure = CLIRunnerError.nonZeroExit(code: 1, stderr: "busy")
+        for (error, expected) in [(nil, nil), (failure, Refusal.startFailed)] as [(CLIRunnerError?, Refusal?)] {
+            let before = runner.invocations.count
+            let (gate, open) = AsyncStream<Void>.makeStream()
+            // Only the first call is held: a wrong second one must not hang.
+            runner.onRun = { [runner] _ in
+                guard runner?.invocations.count == before + 1 else { return }
+                for await _ in gate {}
+            }
+            let raw = try press(id).json()
+            let first = Task { await receiver.receive(raw) }
+            await runner.untilInvocations(before + 1)
+
+            try await assertRefused(try press(id), .alreadyRunning, "the first is on its way")
+            try await assertRefused(try press(id), .alreadyRunning, "a refusal does not end the first")
+            try await assertStarted(try press(other), "another automation")
+
+            runner.shouldThrow = error
+            open.finish()
+            let refusal = await first.value
+            XCTAssertEqual(refusal, expected)
+            runner.shouldThrow = nil
+            runner.onRun = nil
+            try await assertStarted(try press(id), "after it ended")
+        }
+    }
+
     /// Used nonces are lost with the app, as for the other kinds: the age
     /// refuses the message then.
     func testAfterARelaunchTheSameMessageIsTooOld() async throws {
@@ -420,13 +452,26 @@ final class StreamDeckAutomationTests: XCTestCase {
     func testAnUnreadableFormAndACLIFailureAreRefused() async throws {
         let unreadable = try await insert(
             slug: "unreadable", triggerKind: "button", triggerSpec: Self.asksFirst, inputs: #"[{"key":"x"}]"#)
-        try await assertRefused(try press(unreadable, label: "Check now"), .startFailed, "a form this build cannot read")
+        try await assertRefused(
+            try press(unreadable, label: "Check now"), .startFailed, detail: "FormUnreadable",
+            "a form this build cannot read")
         XCTAssertEqual(form.presented, [])
 
         // Its stderr quotes the name, which the log must not.
         runner.shouldThrow = CLIRunnerError.nonZeroExit(code: 1, stderr: "cannot run: \(Self.name) is not confirmed")
         let plain = try await insert()
-        try await assertRefused(try press(plain), .startFailed, cliCalls: 1, "the CLI refuses")
+        try await assertRefused(
+            try press(plain), .startFailed, detail: "CLIRunnerError exit 1", cliCalls: 1, "the CLI refuses")
+        runner.shouldThrow = CLIRunnerError.binaryNotFound
+        try await assertRefused(
+            try press(plain), .startFailed, detail: "CLIRunnerError binaryNotFound", cliCalls: 1, "no CLI")
+        runner.shouldThrow = CLIRunnerError.launchFailed(underlying: CocoaError(.fileNoSuchFile))
+        try await assertRefused(
+            try press(plain), .startFailed, detail: "CLIRunnerError launchFailed", cliCalls: 1, "no launch")
+        runner.shouldThrow = DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: Self.name))
+        try await assertRefused(
+            try press(plain), .startFailed, detail: "DecodingError", cliCalls: 1, "an answer that does not decode")
+        runner.shouldThrow = CLIRunnerError.nonZeroExit(code: 1, stderr: Self.name)
 
         // Inside a form the form shows the error, and the answer stays.
         let withForm = try await insert(slug: "with-form", inputs: Self.inputs)
@@ -518,6 +563,12 @@ final class StreamDeckAutomationTests: XCTestCase {
         XCTAssertEqual(form.broughtForward, 2)
         XCTAssertEqual(runner.invocations, [])
         XCTAssertEqual(mac.log, [])
+
+        // The closed form leaves the automation free.
+        form.onPresent = { _, _ in }
+        _ = await receiver.receive(try press(withForm).json())
+        XCTAssertEqual(form.presented, [withForm, withForm])
+        XCTAssertEqual(mac.log, [])
     }
 
     // MARK: - What the owner sees on the Mac
@@ -543,7 +594,7 @@ final class StreamDeckAutomationTests: XCTestCase {
         try await assertRefused(try press(asking, label: "Check now"), .needsConfirm)
         assertStays("an earlier error", "a refusal")
         runner.shouldThrow = CLIRunnerError.nonZeroExit(code: 1, stderr: "busy")
-        try await assertRefused(try press(plain), .startFailed, cliCalls: 1)
+        try await assertRefused(try press(plain), .startFailed, detail: "CLIRunnerError exit 1", cliCalls: 1)
         assertStays("an earlier error", "a failure")
 
         // The palette changes the error while the deck's form is up: the CLI
@@ -573,11 +624,13 @@ final class StreamDeckAutomationTests: XCTestCase {
                 .deletingLastPathComponent()
                 .appendingPathComponent("Sources/Services/StreamDeckAnswerReceiver.swift"),
             encoding: .utf8)
+        // Whole lines: a commented-out one does not count.
+        let lines = source.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
         for wiring in [
             "quickRun: { NotificationDelegate.sharedAppState?.quickRunCenter },",
             "reply: { UserDefaults.standard.set($0, forKey: StreamDeckWorkbenchPublisher.automationReplyKey) },"
         ] {
-            XCTAssertTrue(source.contains(wiring), wiring)
+            XCTAssertTrue(lines.contains(wiring), wiring)
         }
         XCTAssertEqual(StreamDeckWorkbenchPublisher.automationReplyKey, "streamDeck.automationReply")
     }
