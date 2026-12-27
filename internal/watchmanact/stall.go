@@ -226,7 +226,7 @@ func (t *Twin) checkStall(ctx context.Context, s db.ArmedSession) {
 	// Waiting on Watchman itself (its code review, a question still open and
 	// queued while it learns, the finish review a held handover waits on):
 	// not stopped — no ping, no park, the count kept.
-	if pending, err := t.d.DB.WatchmanSessionItemsPending(id); err != nil || pending {
+	if pending, err := t.d.DB.WatchmanSessionItemsPending(id, now); err != nil || pending {
 		if err != nil {
 			log.Printf("watchman stall: %v", err)
 		}
