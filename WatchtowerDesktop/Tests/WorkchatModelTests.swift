@@ -1606,7 +1606,7 @@ final class WorkchatModelTests: XCTestCase {
 
     /// The card of a terminal dialog takes no answer; it goes when the call
     /// ends, whose read the key asks for though kind and stamp are the same.
-    func testTerminalDialogCardTakesNoAnswer() async throws {
+    func testProj21_ATerminalDialogCardTakesNoAnswer() async throws {
         let session = try await liveSession()
         setState(session, .needsApproval, terminalDialog: true)
         let id = try await insertRequest(session, summary: "{}")

@@ -1074,7 +1074,7 @@ func TestAnswerer_DeliversToTheSessionTheAskHasAtTheWrite(t *testing.T) {
 // #3700: while a call that may draw a terminal dialog is under way the state
 // still says working, yet nothing is typed; once the call ends lines go. The
 // request itself takes no decision.
-func TestAnswerer_TerminalDialogHoldsLinesAndTakesNoDecision(t *testing.T) {
+func TestProj12_TerminalDialogHoldsTheAnswersLineAndTakesNoDecision(t *testing.T) {
 	e := newEnv(t)
 	s := e.seedAsk()
 	e.exec(`UPDATE owner_asks SET status = 'answered', answer = '{}' WHERE id = ?`, s.ask)
@@ -1106,7 +1106,7 @@ func TestAnswerer_TerminalDialogHoldsLinesAndTakesNoDecision(t *testing.T) {
 
 // #3700: a call that may draw a terminal dialog starts between the read before
 // the paste and the re-check: no Return, the line stays typed.
-func TestAnswerer_TerminalDialogDuringThePauseLeavesTheLineTyped(t *testing.T) {
+func TestProj12_TerminalDialogDuringThePauseLeavesTheLineTyped(t *testing.T) {
 	e := newEnv(t)
 	s := e.seedAsk()
 	e.exec(`UPDATE owner_asks SET status = 'answered', answer = '{}' WHERE id = ?`, s.ask)

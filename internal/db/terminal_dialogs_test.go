@@ -114,7 +114,7 @@ func TestTerminalDialog_CloseIsBoundedByTime(t *testing.T) {
 }
 
 // A newer ordinary prompt supersedes ordinary ones only.
-func TestTerminalDialog_NotSupersededByAnOrdinaryPrompt(t *testing.T) {
+func TestProj21_NewerPromptClosesOlderOrdinaryRowsOnly(t *testing.T) {
 	d, pid, row := openPermissionFixture(t)
 	at := time.Now().UTC().Truncate(time.Millisecond)
 	dialog, err := d.OpenTerminalDialog(dialogAt(row, pid, "toolu_D", at))

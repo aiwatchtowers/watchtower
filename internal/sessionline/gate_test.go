@@ -277,7 +277,7 @@ func TestLoad_StampsTheRunAndResolves(t *testing.T) {
 
 // #3700: a call that may draw a terminal dialog holds lines from its start,
 // before the state says approval, and gives them back when it ends.
-func TestGate_TerminalDialogHoldsWhileWorking(t *testing.T) {
+func TestProj12_TerminalDialogHoldsLinesWhileWorking(t *testing.T) {
 	r := row("claude", "working", runStart.Add(time.Minute))
 	r.TerminalDialog = true
 	if hold, _ := Gate(r, gateNow); hold != HoldNeedsApproval {

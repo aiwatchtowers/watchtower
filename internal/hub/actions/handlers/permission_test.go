@@ -770,7 +770,7 @@ func TestBothKindsAreClaimedBeforeTheirHandler(t *testing.T) {
 
 // #3700: a terminal dialog's request takes no answer from a phone that sends
 // one anyway, neither Allow nor Deny.
-func TestATerminalDialogCannotBeAnswered(t *testing.T) {
+func TestProj21_ATerminalDialogCannotBeAnswered(t *testing.T) {
 	p := newPermEnv(t)
 	sid := p.liveSession("claude")
 	rid := p.permRequest(sid, reqOpt{})

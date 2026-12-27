@@ -588,7 +588,7 @@ final class StreamDeckPermissionTests: XCTestCase {
     /// #3700: only the terminal answers a computer-use dialog. A plugin older
     /// than this change still draws keys for one; its press is refused, and an
     /// ordinary prompt behind it is answered as usual.
-    func testATerminalDialogIsNeverDecidedFromTheDeck() async throws {
+    func testProj21_ATerminalDialogIsNeverDecidedFromTheDeck() async throws {
         let prompt = try await fileRequest()
         let dialog = try await fileRequest(tool: "mcp__computer-use__request_access", summary: #"{"apps":["Notes"]}"#)
         try await execute("""

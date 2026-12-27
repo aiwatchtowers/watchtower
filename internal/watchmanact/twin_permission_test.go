@@ -885,7 +885,7 @@ func TestTwin_PermissionScratchReachesTheModel(t *testing.T) {
 
 // #3700: only the terminal answers a terminal dialog: an item for one is
 // dropped undecided.
-func TestTwin_PermissionTerminalDialogDropsItem(t *testing.T) {
+func TestProj21_WatchmanNeverDecidesATerminalDialog(t *testing.T) {
 	e := newTwinEnv(t)
 	reqID, itemID := e.permission("mcp__computer-use__request_access", `{"apps":["Notes"]}`, false)
 	_, err := e.db.Exec(`UPDATE permission_requests SET terminal_call_id = 'toolu_D' WHERE id = ?`, reqID)

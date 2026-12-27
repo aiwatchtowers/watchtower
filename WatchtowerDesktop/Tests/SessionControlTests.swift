@@ -692,7 +692,7 @@ final class SessionControlTests: XCTestCase {
         XCTAssertEqual(shown?.answeredInTerminal, false)
     }
 
-    func testTerminalDialogTakesNoAnswerAndNoInterrupt() async throws {
+    func testProj21_ATerminalDialogTakesNoAnswerAndNoInterrupt() async throws {
         let session = try await liveSession()
         let id = try await dialog(session, age: 60)
         setState(session, .working, terminalDialog: true)

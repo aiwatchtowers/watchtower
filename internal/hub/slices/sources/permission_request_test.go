@@ -268,7 +268,7 @@ func TestPermissionRequestNilLivenessIsUnsettled(t *testing.T) {
 
 // #3700: a terminal dialog is never published — no phone can answer it — and
 // expires like any request once its session is gone or it is a day old.
-func TestPermissionRequestATerminalDialogIsNotPublishedAndExpires(t *testing.T) {
+func TestProj21_ATerminalDialogIsNotPublishedAndExpires(t *testing.T) {
 	d := openDB(t)
 	wb := seedWorkbench(t, d, "acme")
 	live := seedSession(t, d, wb, "claude")

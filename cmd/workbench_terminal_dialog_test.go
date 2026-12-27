@@ -119,7 +119,7 @@ func (f *dialogFixture) requireOpen(ids ...string) {
 // #3700: the start of either computer-use dialog call records the request
 // before the delay (lines are held) and Needs approval only after it, stamped
 // with the call's start.
-func TestTerminalDialog_ApprovalAfterTheDelay(t *testing.T) {
+func TestProj11_TerminalDialogShowsApprovalAfterTheDelay(t *testing.T) {
 	for _, tool := range []string{accessTool, fullControlTool} {
 		f := newDialogFixture(t)
 		f.during = func() {
@@ -151,7 +151,7 @@ func TestTerminalDialog_OtherToolsOpenNothing(t *testing.T) {
 
 // A call that returns within the delay (granted before, app not found) never
 // shows Needs approval.
-func TestTerminalDialog_QuickReturnNeverShows(t *testing.T) {
+func TestProj11_TerminalDialogEndedInsideTheDelayNeverShows(t *testing.T) {
 	for _, event := range []string{"PostToolUse", "PostToolUseFailure"} {
 		f := newDialogFixture(t)
 		f.during = func() { f.hook(3, f.dialogPayload(event, accessTool, "toolu_D", "")) }
@@ -173,7 +173,7 @@ func TestTerminalDialog_ResultBeforeItsStartOpensNothing(t *testing.T) {
 
 // Another parallel tool's result or a subagent's event leaves the open dialog;
 // its own result (granted, denied or timed out) ends it.
-func TestTerminalDialog_OnlyItsOwnResultClears(t *testing.T) {
+func TestProj11_OnlyItsOwnResultClearsATerminalDialog(t *testing.T) {
 	for _, own := range []string{"PostToolUse", "PostToolUseFailure"} {
 		t.Run(own, func(t *testing.T) {
 			f := newDialogFixture(t)
@@ -194,7 +194,7 @@ func TestTerminalDialog_OnlyItsOwnResultClears(t *testing.T) {
 
 // A parallel tool that ends inside the delay does not keep the dialog from
 // showing.
-func TestTerminalDialog_ParallelResultInsideTheDelay(t *testing.T) {
+func TestProj11_TerminalDialogShowsOverANewerState(t *testing.T) {
 	f := newDialogFixture(t)
 	f.during = func() { f.hook(4, toolEventPayload("PostToolUse", "toolu_B", f.transcript, "")) }
 	f.open(2, "toolu_D")
@@ -213,7 +213,7 @@ func TestTerminalDialog_TwoDialogsEachHold(t *testing.T) {
 
 // An ordinary prompt beside the dialog neither closes it nor is left pending
 // once its tool ran: the permission-wait hook would wait on it for a day.
-func TestTerminalDialog_OrdinaryPromptBesideIt(t *testing.T) {
+func TestProj21_OrdinaryPromptBesideATerminalDialog(t *testing.T) {
 	f := newDialogFixture(t)
 	f.open(2, "toolu_D")
 	id, err := f.database.OpenPermissionRequest(f.row, f.pid, briefLaunchID, "Bash", "ls", false,
@@ -307,7 +307,7 @@ func TestTerminalDialog_LateStartOfAnEndedTurn(t *testing.T) {
 }
 
 // A subagent's dialog is on the same screen: it opens and ends the same way.
-func TestTerminalDialog_InsideASubagent(t *testing.T) {
+func TestProj11_SubagentsTerminalDialogShowsAndEnds(t *testing.T) {
 	f := newDialogFixture(t)
 	f.hook(2, f.dialogPayload("PreToolUse", accessTool, "toolu_D", "agent-1"))
 	f.requireOpen("toolu_D")
@@ -319,6 +319,31 @@ func TestTerminalDialog_InsideASubagent(t *testing.T) {
 	f.hook(11, interruptedCall(f.dialogPayload("PostToolUseFailure", accessTool, "toolu_E", "agent-1")))
 	assert.Equal(t, db.PermissionAnsweredOnMac, f.status("toolu_E"))
 	assert.Equal(t, agentStateWorking, f.state(), "the main agent works on")
+}
+
+// The owner's Esc on a subagent's dialog writes `working` over the approval, so
+// the permission-wait hook of an ordinary prompt open beside it reads the prompt
+// as answered on the Mac.
+func TestProj11_SubagentsInterruptedTerminalDialogClosesAParallelPrompt(t *testing.T) {
+	f := newDialogFixture(t)
+	f.hook(2, f.dialogPayload("PreToolUse", accessTool, "toolu_D", "agent-1"))
+	id, err := f.database.OpenPermissionRequest(f.row, f.pid, briefLaunchID, "Bash", "ls", false,
+		f.base.Add(6*time.Second), db.AgentOrder{})
+	require.NoError(t, err)
+	wait := func() bool {
+		var stderr bytes.Buffer
+		decision, done, err := checkPermissionRequest(&stderr, f.database, id, f.pid, briefLaunchID)
+		require.NoError(t, err)
+		assert.Empty(t, decision)
+		return done
+	}
+	require.False(t, wait(), "both are open")
+
+	f.hook(8, interruptedCall(f.dialogPayload("PostToolUseFailure", accessTool, "toolu_D", "agent-1")))
+	assert.Equal(t, db.PermissionAnsweredOnMac, f.status("toolu_D"))
+	assert.Equal(t, agentStateWorking, f.state())
+	assert.True(t, wait())
+	assert.Equal(t, db.PermissionAnsweredOnMac, permissionStatus(t, f.database, id))
 }
 
 // A nested claude that inherited the row's variable moves nothing.
@@ -358,7 +383,7 @@ func TestTerminalDialog_LostApprovalWrite(t *testing.T) {
 // The main agent's Stop leaves the dialog of a background subagent that works
 // on: Needs approval comes back over the Stop's `waiting`. Every other dialog
 // ends with the turn.
-func TestTerminalDialog_StopKeepsARunningSubagents(t *testing.T) {
+func TestProj11_StopKeepsARunningSubagentsTerminalDialog(t *testing.T) {
 	const running = `[{"id":"agent-1","type":"subagent"}]`
 	f := newDialogFixture(t)
 	f.open(2, "toolu_M")
@@ -377,7 +402,7 @@ func TestTerminalDialog_StopKeepsARunningSubagents(t *testing.T) {
 // A failed main turn lists no tasks: the dialog of a subagent whose turn has
 // not ended stays and Needs approval comes back; a subagent's that ended and
 // the main agent's end with the turn.
-func TestTerminalDialog_StopFailureKeepsARunningSubagents(t *testing.T) {
+func TestProj11_StopFailureKeepsARunningSubagentsTerminalDialog(t *testing.T) {
 	f := newDialogFixture(t)
 	f.hook(2, subagentStart("agent-1", "general-purpose"))
 	f.hook(3, subagentStart("agent-2", "general-purpose"))
