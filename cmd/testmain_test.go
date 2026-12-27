@@ -323,6 +323,19 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
+	// make exports the build profile's app credentials (.env): no test may
+	// read the real ones, or a local `make test` differs from CI. A test that
+	// needs one sets its own fake.
+	for _, name := range []string{
+		"WATCHTOWER_OAUTH_CLIENT_ID", "WATCHTOWER_OAUTH_CLIENT_SECRET", "RETIRED_SLACK_CLIENT_ID",
+		"WATCHTOWER_GOOGLE_CLIENT_ID", "WATCHTOWER_GOOGLE_CLIENT_SECRET",
+		"WATCHTOWER_JIRA_CLIENT_ID", "WATCHTOWER_JIRA_CLIENT_SECRET",
+	} {
+		if err := os.Unsetenv(name); err != nil {
+			fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
+			os.Exit(1)
+		}
+	}
 	// No cmd test writes a real Time Machine exclusion (BACKUP-01); the
 	// backup_exclude tests record the calls through this seam.
 	backupExcludeApply = func([]string) []error { return nil }
