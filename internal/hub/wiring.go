@@ -21,6 +21,7 @@ import (
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/wire"
 	"watchtower/internal/inboxfeed"
+	"watchtower/internal/macload"
 	"watchtower/internal/policy"
 	"watchtower/internal/sessioncleanup"
 	"watchtower/internal/sessionhost"
@@ -113,6 +114,12 @@ type wiring struct {
 	// workbench_only).
 	chatTimer *chatTimer
 	chatPush  *chatPushWatch
+	// macLoad is the mac_load slice and macLoadTimer its loop (nil without
+	// Options.MacLoad or a database file); macLoadOn is what followMacLoad
+	// saw last.
+	macLoad      *sources.MacLoad
+	macLoadTimer *macLoadTimer
+	macLoadOn    bool
 	// tune runs the Inbox Tune chat's turns (nil = no Tune: Options.Tune
 	// unset, not MobileSync allowed, or no database file).
 	tune *tuneRunner
@@ -310,6 +317,17 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 			Turns:     w.tune,
 		}
 	}
+	clock := o.Clock
+	if clock == nil {
+		clock = time.Now
+	}
+	if o.MacLoad != nil && dbPath != "" {
+		w.macLoad = sources.NewMacLoad(sources.MacLoadOptions{
+			Service: o.MacLoad, Path: filepath.Join(filepath.Dir(dbPath), macload.DirName, "phone.json"),
+		})
+		w.macLoadTimer = &macLoadTimer{src: w.macLoad, onRelay: h.onRelay, now: clock, publish: h.publishSoon}
+		w.macLoadOn = w.macLoad.On()
+	}
 	set, err := sources.All(sources.Config{
 		DB: o.DB, Store: st, Watches: watches, Sealer: h.kr, Mode: mode, Live: live,
 		AssetDir: filepath.Join(o.Dir, assetDirName, transcriptAssetDir),
@@ -334,6 +352,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		Notify:           w.notify,
 
 		NotificationSettings: sources.NotificationSettingsFromTower(o.Tower),
+		MacLoad:              w.macLoad,
 	})
 	if err != nil {
 		w.close()
@@ -346,11 +365,10 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		deps.Unfinished = h.sup.unfinished
 	}
 	deps.Chat = h.chatDeps(o, w, dbPath)
+	if w.macLoad != nil {
+		deps.MacLoad = w.macLoad
+	}
 	if set.ChatWatches != nil {
-		clock := o.Clock
-		if clock == nil {
-			clock = time.Now
-		}
 		w.chatTimer = &chatTimer{
 			watches: set.ChatWatches, fresh: o.DB.FreshChatLeases, grant: st.ChatGrantState,
 			available: h.chatAvailable, now: clock, publish: h.publishSoon, grantMoved: h.publishPastRetry,
@@ -552,6 +570,9 @@ func (h *hubRuntime) startWiring(ctx context.Context, w *wiring) {
 			defer h.wg.Done()
 			w.chatTimer.run(ctx)
 		}()
+	}
+	if w.macLoadTimer != nil {
+		h.wg.Go(func() { w.macLoadTimer.run(ctx) })
 	}
 	if w.port != nil {
 		// Ensure the host on start when none answers (a later call dials

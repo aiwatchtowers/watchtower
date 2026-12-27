@@ -277,6 +277,12 @@ func TestWorkbenchOnlyIsTheSourcesList(t *testing.T) {
 // over d: a sidecar, a keyring and o.
 func wiringRig(t *testing.T, o Options) (*hubRuntime, *wiring) {
 	t.Helper()
+	return wiringRigIn(t, o, policy.MobileWorkbenchOnly)
+}
+
+// wiringRigIn is wiringRig under a MobileSync mode.
+func wiringRigIn(t *testing.T, o Options, mode string) (*hubRuntime, *wiring) {
+	t.Helper()
 	st, err := state.Open(filepath.Join(t.TempDir(), "hub"))
 	if err != nil {
 		t.Fatal(err)
@@ -290,18 +296,26 @@ func wiringRig(t *testing.T, o Options) (*hubRuntime, *wiring) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return wiringOver(t, o, mode, st, kr)
+}
+
+// wiringOver is a hub started over a sidecar and a keyring that exist: the
+// first start, or a restart.
+func wiringOver(t *testing.T, o Options, mode string, st *state.Store, kr *identity.Keyring) (*hubRuntime, *wiring) {
+	t.Helper()
 	if o.Clock == nil {
 		o.Clock = time.Now
 	}
 	if o.Dir == "" {
 		o.Dir = t.TempDir()
 	}
-	h := &hubRuntime{sup: &supervisor{o: o, running: o.running}, st: st, kr: kr}
+	h := &hubRuntime{sup: &supervisor{o: o, running: o.running}, st: st, kr: kr, mode: mode}
 	late := func(context.Context, actions.Request, actions.Outcome) error { return nil }
-	w, err := h.buildWiring(o, st, policy.MobileWorkbenchOnly, actions.NewDispatcher(), late)
+	w, err := h.buildWiring(o, st, mode, actions.NewDispatcher(), late)
 	if err != nil {
 		t.Fatal(err)
 	}
+	h.wiring = w
 	return h, w
 }
 

@@ -366,3 +366,24 @@ func TestHistory_ConcurrentUse(t *testing.T) {
 	wg.Wait()
 	assert.Len(t, load(t, h, "hour", historyNow, 180).Points, 60)
 }
+
+func TestHistory_NewestIsTheLastMinuteOfTheWeek(t *testing.T) {
+	h, _ := newHistory(t)
+	_, ok, err := h.Newest(historyNow)
+	require.NoError(t, err)
+	assert.False(t, ok, "nothing collected")
+
+	appendAll(t, h, cpuAt(historyNow.Add(-week-time.Hour), 1))
+	_, ok, err = h.Newest(historyNow)
+	require.NoError(t, err)
+	assert.False(t, ok, "more than a week old")
+
+	last := historyNow.Add(-26 * time.Hour)
+	appendAll(t, h, cpuAt(last, 3), cpuAt(last.Add(-time.Minute), 2),
+		cpuAt(historyNow.Add(time.Hour), 9)) // the clock was set back since
+	got, ok, err := h.Newest(historyNow)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.True(t, got.At.Equal(last))
+	assert.Equal(t, new(3.0), got.CPU)
+}

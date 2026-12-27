@@ -98,6 +98,11 @@ public enum SliceKind: String, Codable, CaseIterable, Sendable {
     /// catalog with every kind's routes, the global rules, `linked_phones`, `phone_limited_to_agents`). Published
     /// under `workbench_only` too.
     case notificationSettings = "notification_settings"
+    /// The Mac's load, published while a phone asks for it (`mac_load_request`): `mac_load-now` as `mac_load.get`
+    /// answers it, and `mac_load-history-<period>` (`hour`, `day`, `week`, `year`) as `mac_load.history` does, plus
+    /// its `period`. The last records stay when nobody looks: `at` and `end` say how old they are. Published under
+    /// `workbench_only` too.
+    case macLoad = "mac_load"
 
     public func recordName(id: String) -> String {
         "\(rawValue)-\(id)"
