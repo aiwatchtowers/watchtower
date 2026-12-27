@@ -41,24 +41,33 @@ func hookOnlyOnMain(ctx context.Context, r *repo, p paths, main MainRef) (string
 		hook = p.topLevel + "/" + hook
 	}
 	info, err := os.Stat(hook)
-	if err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
-		return "", nil
-	}
 	if err != nil && !isMissing(err) {
 		return "", err
 	}
+	runs := err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0
 	trail, err := linkTrail(hook)
 	if err != nil {
 		return "", err
 	}
-	roots, err := workTreeRoots(ctx, r, p.topLevel)
+	if runs && !slices.ContainsFunc(trail, isStub) {
+		return "", nil
+	}
+	trees, err := readWorkTrees(ctx, r, p)
 	if err != nil {
 		return "", err
 	}
 	tree := &hookTree{r: r, commit: main.Commit}
+	if runs {
+		return "", stubStandsAlone(ctx, tree, trees, trail)
+	}
+	return lookUpHook(ctx, tree, trees, hook, trail)
+}
+
+// lookUpHook is the path of main's hook for a place git finds none at.
+func lookUpHook(ctx context.Context, tree *hookTree, trees workTrees, hook string, trail []string) (string, error) {
 	inTree := false
 	for _, path := range trail { // as configured first: a link of this branch may be none of main's
-		for _, rel := range belowRoots(path, roots, p.commonDir) {
+		for _, rel := range trees.below(path) {
 			inTree = true
 			if has, err := tree.has(ctx, rel); err != nil || has {
 				return rel, err
@@ -71,28 +80,82 @@ func hookOnlyOnMain(ctx context.Context, r *repo, p paths, main MainRef) (string
 			return "", err
 		}
 	}
-	if len(belowRoots(last, roots, p.commonDir)) > 0 {
-		return "", nil
+	if rels := trees.below(last); len(rels) > 0 {
+		return "", goneFolder(ctx, tree, last, rels[len(rels)-1])
 	}
-	return "", placeThere(ctx, r, p, hook, last)
+	return "", placeThere(ctx, tree, trees, hook, last)
+}
+
+// isStub: path is the hook husky generates in `_`. It runs the script of
+// the same name one folder up, and passes when that is not there.
+func isStub(path string) bool {
+	dir, _ := splitPath(path)
+	_, name := splitPath(dir)
+	return name == "_"
+}
+
+// stubStandsAlone is an error when a stub on the trail has no script to run
+// in the folder and main has one.
+func stubStandsAlone(ctx context.Context, tree *hookTree, trees workTrees, trail []string) error {
+	for _, path := range trail {
+		if !isStub(path) {
+			continue
+		}
+		stubs, _ := splitPath(path)
+		dir, _ := splitPath(stubs)
+		own := dir + "/" + prePush
+		info, err := os.Stat(own)
+		if err == nil && info.Mode().IsRegular() {
+			return nil
+		}
+		if err != nil && !isMissing(err) {
+			return err
+		}
+		for _, rel := range trees.below(own) {
+			if has, err := tree.has(ctx, rel); err != nil {
+				return err
+			} else if has {
+				return fmt.Errorf("main has the pre-push hook %s, and this branch does not have it yet", rel)
+			}
+		}
+	}
+	return nil
+}
+
+// goneFolder judges a hook that leads to last, at rel below a work tree. A
+// folder that is gone may have been a nested work tree, so main is asked
+// for the end of the path from every folder on.
+func goneFolder(ctx context.Context, tree *hookTree, last, rel string) error {
+	dir, _ := splitPath(last)
+	if _, err := os.Stat(dir); err == nil || !isMissing(err) {
+		return err
+	}
+	for more := true; more; _, rel, more = strings.Cut(rel, "/") {
+		if has, err := tree.has(ctx, rel); err != nil {
+			return err
+		} else if has {
+			return fmt.Errorf("the pre-push hook's place %s is gone, and main may have it at %s", last, rel)
+		}
+	}
+	return nil
 }
 
 // placeThere judges a hook that leads to last, in no work tree. The folder
-// being there without the file is an answer. An error when it is gone, or
-// a link to the file is left: that may have been a work tree git no longer
-// knows. git's own hooks folder may be missing.
-func placeThere(ctx context.Context, r *repo, p paths, hook, last string) error {
+// being there without the file is an answer, unless it may be in a main
+// checkout git does not name. An error when it is gone, or a link to the
+// file is left: that may have been a work tree git no longer knows. git's
+// own hooks folder may be missing.
+func placeThere(ctx context.Context, tree *hookTree, trees workTrees, hook, last string) error {
 	info, err := os.Lstat(hook)
 	dangling := err == nil && info.Mode()&fs.ModeSymlink != 0
 	dir, _ := splitPath(last)
-	if _, err := os.Stat(dir); err == nil && !dangling {
+	if up, name := splitPath(dir); !dangling && name == "hooks" && sameFolder(up, trees.store) {
 		return nil
 	}
-	_, code, err := r.run(withOwnerPush(ctx), "config", "--get", "core.hooksPath")
-	if err != nil && code != 1 { // 1: not set
-		return err
-	}
-	if up, name := splitPath(dir); code == 1 && !dangling && name == "hooks" && sameFolder(up, p.commonDir) {
+	if folder, err := os.Stat(dir); err == nil && !dangling {
+		if trees.unnamed && folder.IsDir() { // hooks off is /dev/null
+			return tree.lacksHook(ctx, last)
+		}
 		return nil
 	}
 	return fmt.Errorf("the pre-push hook's place %s is gone", last)
@@ -161,52 +224,91 @@ func followFirstLink(path string) (here, next string, err error) {
 // splitPath is a path's folder and last part, the folder as written.
 func splitPath(path string) (dir, name string) {
 	i := strings.LastIndex(path, "/")
+	if i == 0 {
+		return "/", path[1:]
+	}
 	return path[:max(i, 0)], path[i+1:]
 }
 
-// workTreeRoots is every registered work tree, one whose folder is gone
-// included, and topLevel, as registered and with its links followed. git's
-// list has not the folder's own one in a submodule, with a separate git dir
-// or when a worktree was moved by hand.
-func workTreeRoots(ctx context.Context, r *repo, topLevel string) ([]string, error) {
-	out, err := r.git(ctx, "worktree", "list", "--porcelain", "-z")
-	if err != nil {
-		return nil, err
-	}
-	paths := []string{topLevel}
-	for field := range bytes.SplitSeq(out, []byte{0}) {
-		if path, ok := strings.CutPrefix(string(field), "worktree "); ok {
-			paths = append(paths, path)
-		}
-	}
-	var roots []string
-	for _, path := range paths {
-		trail, err := linkTrail(path)
-		if err != nil {
-			return nil, err
-		}
-		roots = append(roots, trail[0], trail[len(trail)-1])
-	}
-	return roots, nil
+// workTrees is where a repository's files are checked out.
+type workTrees struct {
+	roots   []string // as registered and with the links followed
+	store   string   // the common git dir
+	unnamed bool     // there is a main checkout, and git does not say where
 }
 
-// belowRoots is path relative to each root that holds it, the nearest first.
-// The search ends at the store, the common git dir: what is in it is in no
-// tree, and git lists the store itself as a work tree in some layouts.
-func belowRoots(path string, roots []string, store string) []string {
-	var rels []string
-	for dir, rel := splitPath(path); ; {
-		if sameFolder(dir, store) {
-			return rels
+// readWorkTrees takes every registered work tree, one whose folder is gone
+// included, and the folder's own: git's list has not that one in a submodule,
+// with a separate git dir or when a worktree was moved by hand.
+func readWorkTrees(ctx context.Context, r *repo, p paths) (workTrees, error) {
+	trees := workTrees{store: p.commonDir}
+	out, err := r.git(ctx, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return trees, err
+	}
+	listed := []string{p.topLevel}
+	bare := false
+	for field := range bytes.SplitSeq(out, []byte{0}) {
+		if path, ok := strings.CutPrefix(string(field), "worktree "); ok {
+			listed = append(listed, path)
 		}
-		isRoot := slices.ContainsFunc(roots, func(root string) bool { return sameFolder(dir, root) })
-		if isRoot && !strings.HasPrefix(rel, "../") {
+		bare = bare || string(field) == "bare"
+	}
+	// The main checkout is listed first. The folder's own is that one when
+	// its git dir is the store.
+	if !bare && len(listed) > 1 && sameFolder(listed[1], p.commonDir) && !sameFolder(p.gitDir, p.commonDir) {
+		checkout, err := mainCheckout(ctx, r, p.commonDir)
+		if err != nil {
+			return trees, err
+		}
+		if trees.unnamed = checkout == ""; !trees.unnamed {
+			listed = append(listed, checkout)
+		}
+	}
+	for _, path := range listed {
+		trail, err := linkTrail(path)
+		if err != nil {
+			return trees, err
+		}
+		trees.roots = append(trees.roots, trail[0], trail[len(trail)-1])
+	}
+	return trees, nil
+}
+
+// mainCheckout is the main work tree that the store's own core.worktree
+// names, as in a submodule; "" when it is not set.
+func mainCheckout(ctx context.Context, r *repo, store string) (string, error) {
+	out, code, err := r.run(ctx, "config", "--file", store+"/config", "--get", "core.worktree")
+	if err != nil && code != 1 { // 1: not set
+		return "", err
+	}
+	path := strings.TrimSuffix(string(out), "\n")
+	if path != "" && !filepath.IsAbs(path) {
+		path = store + "/" + path
+	}
+	return path, nil
+}
+
+// below is path relative to each root that holds it, the nearest first. What
+// is in the store is in no tree: git lists the store itself as a work tree
+// in some layouts. A path that enters the store through a link of a work
+// tree is in that tree up to the link, and main may have a folder there.
+func (w workTrees) below(path string) []string {
+	var rels []string
+	inStore := false
+	for dir, rel := splitPath(path); ; {
+		inStore = inStore || sameFolder(dir, w.store)
+		isRoot := slices.ContainsFunc(w.roots, func(root string) bool { return sameFolder(dir, root) })
+		if isRoot && !inStore && !strings.HasPrefix(rel, "../") {
 			rels = append(rels, rel)
 		}
-		if dir == "" {
+		if dir == "" || dir == "/" {
 			return rels
 		}
 		up, name := splitPath(dir)
+		if info, err := os.Lstat(dir); err == nil && info.Mode()&fs.ModeSymlink != 0 && name != ".git" {
+			inStore = false
+		}
 		dir, rel = up, name+"/"+rel
 	}
 }
