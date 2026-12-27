@@ -12,13 +12,18 @@ final class BottomUpScrollBarEdgeTests: XCTestCase {
     private static let text = "The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog."
     /// Taller than any gap between two lines of text in these feeds, so each band has a whole line in it.
     private static let band: CGFloat = 80
+    private static let composerHeight: CGFloat = 80
+    /// The composer with the keyboard under it: with the tab bar they are taller than what they leave of the feed.
+    /// A part of the screen's height, so that holds on any iPhone.
+    private static let keyboardHeight = UIScreen.main.bounds.height * 0.4
 
     /// A feed in a tab's navigation stack, as the chat screens put it.
     private struct Screen<Feed: View>: View {
         let feed: Feed
         /// A title over the feed, outside it: the feed then has no bar over its top (its top inset is 0).
         let header: Bool
-        let composer: Bool
+        /// The height of what hangs on the feed's bottom, 0 for nothing.
+        let composer: CGFloat
         /// What the bars leave of the feed, in the window.
         let visible: (CGRect) -> Void
 
@@ -33,7 +38,7 @@ final class BottomUpScrollBarEdgeTests: XCTestCase {
                     .navigationTitle("Title")
                     .navigationBarTitleDisplayMode(.inline)
                     .safeAreaInset(edge: .bottom, spacing: 0) {
-                        if composer { PhoneSurface.page.frame(height: 80) }
+                        if composer > 0 { PhoneSurface.page.frame(height: composer) }
                     }
                 }
                 .tabItem { Label("Chats", systemImage: "hammer") }
@@ -47,28 +52,41 @@ final class BottomUpScrollBarEdgeTests: XCTestCase {
         })
     }
 
-    func testALongChatIsDrawnSharp() async throws {
+    private var chat: some View {
         let messages = (1...30).map {
             ChatFeed.Message(id: $0, role: $0.isMultiple(of: 2) ? "user" : "assistant", text: Self.text, status: "complete", createdAt: Date())
         }
         var context = ChatFeedContext()
         context.follow = ChatFeedFollow(conversationID: 1, liveMessageID: nil)
-        try await assertSharp("chat", ChatFeedView(messages: messages, context: context, reader: .none), header: false, composer: true)
+        return ChatFeedView(messages: messages, context: context, reader: .none)
+    }
+
+    func testALongChatIsDrawnSharp() async throws {
+        try await assertSharp("chat", chat, header: false, composer: Self.composerHeight)
+    }
+
+    /// The page's colour under the keyboard once moved up over the newest messages by what the feed was short of.
+    func testALongChatOverTheKeyboardIsDrawnSharp() async throws {
+        try await assertSharp("chat over the keyboard", chat, header: false, composer: Self.keyboardHeight)
+    }
+
+    func testALongWorkchatOverTheKeyboardIsDrawnSharp() async throws {
+        try await assertSharp("workchat over the keyboard", rows, header: true, composer: Self.keyboardHeight)
     }
 
     func testALongSubagentChatIsDrawnSharp() async throws {
-        try await assertSharp("subagent", rows, header: false, composer: false)
+        try await assertSharp("subagent", rows, header: false, composer: 0)
     }
 
     func testALongWorkchatIsDrawnSharp() async throws {
-        try await assertSharp("workchat", rows, header: true, composer: true)
+        try await assertSharp("workchat", rows, header: true, composer: Self.composerHeight)
     }
 
     func testALongWorkchatWithoutAComposerIsDrawnSharp() async throws {
-        try await assertSharp("workchat without a composer", rows, header: true, composer: false)
+        try await assertSharp("workchat without a composer", rows, header: true, composer: 0)
     }
 
-    private func assertSharp(_ name: String, _ feed: some View, header: Bool, composer: Bool) async throws {
+    private func assertSharp(_ name: String, _ feed: some View, header: Bool, composer: CGFloat) async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         for style in [UIUserInterfaceStyle.light, .dark] {
             var visible = CGRect.zero
@@ -86,6 +104,12 @@ final class BottomUpScrollBarEdgeTests: XCTestCase {
             for place in ["newest", "back", "oldest"] {
                 let label = "\(name), \(style == .dark ? "dark" : "light"), \(place)"
                 let shot = try await settled(window, at: place, label)
+                if composer == Self.keyboardHeight {
+                    XCTAssertGreaterThan(window.bounds.maxY - visible.maxY, visible.height, label)
+                    XCTAssertGreaterThan(visible.height, 2 * Self.band, label)
+                } else {
+                    XCTAssertGreaterThan(visible.height, 4 * Self.band, label)
+                }
                 try assertSharp(shot, visible, window, label)
             }
         }
@@ -96,7 +120,6 @@ final class BottomUpScrollBarEdgeTests: XCTestCase {
         let bar = try XCTUnwrap(view(UINavigationBar.self, in: window), label)
         let barEnd = bar.convert(bar.bounds, to: window).maxY
         XCTAssertGreaterThanOrEqual(visible.minY, barEnd - 1, label)
-        XCTAssertGreaterThan(visible.height, 4 * Self.band, label)
         // Text at full contrast all the way, the first band right under what is over the feed, the last right above what is
         // under it.
         let count = Int((visible.height / Self.band).rounded(.up))

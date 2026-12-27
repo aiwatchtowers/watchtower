@@ -3,7 +3,7 @@
 /// dual-path style): the copy must equal Go's file byte for byte, and decode
 /// to the rows Go's adapters report.
 import Foundation
-import WatchtowerKit
+@testable import WatchtowerKit
 import XCTest
 
 final class AgentSessionCapabilitiesTests: XCTestCase {
@@ -51,6 +51,24 @@ final class AgentSessionCapabilitiesTests: XCTestCase {
         XCTAssertFalse(copilot.takesInterrupt)
         XCTAssertTrue(copilot.appSessionID)
         XCTAssertNil(AgentSessionCapabilities.of("shell"))
+    }
+
+    /// No shipped agent is unguarded; the refusal is kept for the next one, and for a row that does not say.
+    func testAnAgentNothingChecksIsNotHandedToWatchman() throws {
+        for agent in ["claude_code", "codex_cli", "opencode", "copilot"] {
+            XCTAssertTrue(AgentSessionCapabilities.canBeHandedToWatchman(wireAgent: agent), agent)
+        }
+        let table = try AgentSessionCapabilities.decode(Data("""
+        {"kinds": [], "agents": {}, "harnesses": [
+          {"id": "a", "wire_agent": "guarded", "caps": {"unguarded": false}},
+          {"id": "b", "wire_agent": "unguarded", "caps": {"unguarded": true}},
+          {"id": "c", "wire_agent": "silent", "caps": {}},
+          {"id": "d", "wire_agent": "", "caps": {"unguarded": false}}
+        ]}
+        """.utf8))
+        for (agent, taken) in [("guarded", true), ("unguarded", false), ("silent", false), ("unknown", false), ("", false)] {
+            XCTAssertEqual(AgentSessionCapabilities.canBeHandedToWatchman(wireAgent: agent, in: table), taken, agent)
+        }
     }
 
     /// A7b: the phone half lists exactly the capability rows' kinds, each

@@ -174,4 +174,21 @@ final class SessionStatePresentationTests: XCTestCase {
             }
         }
     }
+
+    /// The table Go's `watchHelp` is pinned to (`TestWatchHelpMatchesKitFixture`).
+    func testWatchIssueHelpMatchesTheKitFixture() throws {
+        struct Fixture: Decodable { let issues: [String: String] }
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // Core
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // WatchtowerDesktop
+            .deletingLastPathComponent() // repo root
+            .appendingPathComponent("WatchtowerKit/Tests/Fixtures/workbench/watch_help.json")
+        let issues = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url)).issues
+        XCTAssertNotNil(issues["silent"])
+        for (issue, help) in issues {
+            let state = State(kind: .working, live: true, watchIssue: issue)
+            XCTAssertEqual(SessionStatePresentation.watchIssueHelp(for: state), help, issue)
+        }
+    }
 }
