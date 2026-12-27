@@ -160,6 +160,7 @@ func TestAnOpenKeepsAHostedRunAndItsState(t *testing.T) {
 	s, err := database.GetTerminalSession(row)
 	require.NoError(t, err)
 	t.Setenv(terminalSessionEnv, strconv.FormatInt(row, 10)) // as in the run's environment
+	watchedRun(t)
 	id := s.AgentSessionID.String
 	_, errOut, err := runOpenCodeHook(t, "session-state",
 		envelope(t, "session.execution.started", "working", `{"sessionID":"`+id+`"}`, "session_id", id))

@@ -1258,6 +1258,9 @@ func TestWatchmanRefusesARunItsHostDoesNotWatch(t *testing.T) {
 	report := func() {
 		t.Setenv(terminalSessionEnv, id)
 		openCodeState(t, "hello", "", "")
+		cwd, err := d.TerminalAgentCwd(row)
+		require.NoError(t, err)
+		assert.Equal(t, "/tmp/acme", cwd.Path, "the hello's folder")
 		openCodeState(t, "session.execution.started", "working", ownEvent)
 		t.Setenv(terminalSessionEnv, "")
 	}
@@ -1298,6 +1301,15 @@ func TestWatchmanRefusesARunItsHostDoesNotWatch(t *testing.T) {
 	_, _, err = armCLI(t, "arm", "--undo-take-back", "--session", id)
 	require.ErrorIs(t, err, watchmangoal.ErrSilentAgent)
 	assert.Empty(t, armingRows(t))
+
+	// Once the silent session is finished, its target is handed over again.
+	_, _, err = armCLI(t, ways[1]...)
+	require.ErrorIs(t, err, watchmangoal.ErrSilentAgent)
+	_, err = d.Exec(`UPDATE terminal_sessions SET finished_at = '2026-01-01T00:00:00Z' WHERE id = ?`, row)
+	require.NoError(t, err)
+	_, out, err := armCLI(t, ways[1]...)
+	require.NoError(t, err, out)
+	assert.Len(t, armingRows(t), 1)
 }
 
 // The check runs again in the transaction that arms: a session restarted in

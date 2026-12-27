@@ -127,8 +127,9 @@ func (db *DB) WatchmanTargetBusy(targetID int64) (bool, error) {
 // session of its subtree was stopped because nothing checked its calls
 // (RecordPluginStop), so the next one would most likely fail the same way. It
 // holds only that start: done work is still landed, by a session on the
-// umbrella too, and the other starts do not ask. The item holds it until the owner closes it, arms
-// the target anew, or a session of the subtree has started since and ran:
+// umbrella too, and the other starts do not ask. The item holds it until the
+// owner closes it, arms the target anew (refused while a session under it is
+// open and silent, watchmangoal.TargetEnforced), or a session of the subtree has started since and ran:
 // reported by its plugin's mark, for an agent that has a plugin; for another,
 // by any state but a failed launch's (setLaunchError, no run behind it; a real
 // run's failed turn left a cwd or a transcript). Seconds are compared: the

@@ -1348,7 +1348,7 @@ func TestLaunchTellsAWatchedRun(t *testing.T) {
 				Args: []string{"-c", watchedStub}, Watch: tc.watch, Env: []string{"PATH=/usr/bin:/bin", RunWatchedEnv + "=" + markToken}})
 			c.expect(Launched)
 			sess := srv.lookup(1, "r1")
-			t.Cleanup(func() { _ = syscall.Kill(-sess.pid, syscall.SIGKILL) })
+			t.Cleanup(func() { _ = syscall.Kill(-sess.pid, syscall.SIGKILL); c.expect(Exit) })
 			out := c.outputUntil(func(s string) bool { return strings.Contains(s, ">") })
 			assert.Contains(t, out, "ready<"+tc.want+">")
 		})
