@@ -103,8 +103,9 @@ func turnMarker(json.RawMessage) bool { return true }
 type turnResult struct {
 	prompted bool // Copilot may have seen the prompt (acpkit.Result.Sent)
 	tokens   *llmusage.Tokens
-	// noTools fails a folder turn that nothing else failed, an empty answer
-	// included (toolsFailure): its tools were not there to the end.
+	// noTools fails a folder turn whose tools were not there to the end
+	// (toolsFailure). A failure the turn already had goes before it; an empty
+	// answer comes after it, because the lost tools can be why it is empty.
 	noTools error
 }
 
@@ -114,10 +115,12 @@ func (res turnResult) failed(err error, empty bool) error {
 	switch {
 	case err != nil:
 		return err
+	case res.noTools != nil:
+		return res.noTools
 	case empty:
 		return errEmpty()
 	}
-	return res.noTools
+	return nil
 }
 
 // turn runs r and sends its answer to out, which stays open. The error is

@@ -33,7 +33,8 @@ case "$line" in *'"method":"session/new"'*)
 	d='%DIR%'/$$; /bin/mkdir "$d"; /usr/bin/mkfifo "$d/in" "$d/up"
 	%SERVER% "$ready" 0<>"$d/in" >"$d/up" &
 	tools=$!
-	read up < "$d/up"; echo "$$ $tools" >> '%DIR%/pids' ;;
+	echo "$$ $tools" >> '%DIR%/pids'
+	read up < "$d/up" ;;
 esac`
 	serverDies = serverLives + `
 case "$line" in *'"method":"session/prompt"'*) kill -9 $tools; wait $tools 2>/dev/null ;; esac`
@@ -48,7 +49,7 @@ case "$line" in *'"method":"session/new"'*) : > "$ready"; /bin/chmod 000 "$ready
 type folderFake struct {
 	*fakeCopilot
 	got  string // the lines the agent read
-	pids string // "agent server" of each launch whose server came up
+	pids string // "agent server" of each launch that started one
 }
 
 func newFolderFake(t *testing.T, server string, answers map[string]string) *folderFake {
@@ -66,7 +67,7 @@ func newFolderFake(t *testing.T, server string, answers map[string]string) *fold
 		all[method] = text
 	}
 	f := &folderFake{pids: filepath.Join(dir, "pids")}
-	t.Cleanup(func() { killGroups(f.pids) }) // of a turn that left them
+	acpkittest.ReapToolServers(t, f.pids) // of a turn that left them
 	f.fakeCopilot, f.got = scriptedWith(t, all, server)
 	return f
 }
@@ -76,18 +77,6 @@ func (f *folderFake) client(t *testing.T) *Client {
 	c := NewClient("auto", "x.db", f.cfg)
 	c.SetReadFolder(t.TempDir())
 	return c
-}
-
-// killGroups ends the process group of each agent in file whose tool server
-// still lives; the server is in it.
-func killGroups(file string) {
-	raw, _ := os.ReadFile(file)
-	for line := range strings.Lines(string(raw)) {
-		var agent, server int
-		if _, err := fmt.Sscan(line, &agent, &server); err == nil && agent > 1 && server > 1 && syscall.Kill(server, 0) == nil {
-			_ = syscall.Kill(-agent, syscall.SIGKILL)
-		}
-	}
 }
 
 // sessionNew is what one session/new asks for.
@@ -248,6 +237,37 @@ func TestCopilotFolder_ToolsMustLiveToTheEnd(t *testing.T) {
 	}
 }
 
+// An answer with no text says why it has none: the tools were gone, or
+// Copilot had nothing to say.
+func TestCopilotFolder_EmptyAnswer(t *testing.T) {
+	for name, tc := range map[string]struct {
+		server string
+		want   providers.ErrorCategory
+		says   string
+	}{
+		"it lives":           {serverLives, providers.InvalidOutput, "Copilot returned an empty result"},
+		"it never started":   {serverNever, providers.Transport, "Watchtower's tools did not start in Copilot"},
+		"it died on the way": {serverDies, providers.Transport, "Watchtower's tools stopped during the answer"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFolderFake(t, tc.server, map[string]string{"session/prompt": endTurn})
+			check := func(t *testing.T, err error) {
+				t.Helper()
+				assert.Equal(t, tc.want, failureOf(t, err).Category)
+				assert.Contains(t, logredact.Full(err), tc.says)
+			}
+			chunks, errs, sids := f.client(t).Query(ctxFor(t), "", "hi", "")
+			for range chunks { //nolint:revive // there is no text
+			}
+			err := <-errs
+			<-sids
+			check(t, err)
+			_, _, err = f.client(t).QuerySync(ctxFor(t), "", "hi", "")
+			check(t, err)
+		})
+	}
+}
+
 // Without its tools a turn has failed anyway; what failed it first is said.
 func TestCopilotFolder_FirstFailureWins(t *testing.T) {
 	prompt := func(lines string) map[string]string {
@@ -266,7 +286,6 @@ func TestCopilotFolder_FirstFailureWins(t *testing.T) {
 		"refused, then the turn cap": {answers: prompt(responseMark + says("m1", "Hello") + says("", cancelledNotice) + responses(2, responseMark)),
 			turns: 1, want: providers.InvalidOutput, says: "it asked for a permission that Watchtower does not give"},
 		"cancelled":   {answers: prompt(goesOn(turnAnswer)), cancel: true, want: providers.Cancelled, says: "context canceled"},
-		"no answer":   {answers: prompt(endTurn), want: providers.InvalidOutput, says: "Copilot returned an empty result"},
 		"stop reason": {answers: prompt(strings.Replace(turnAnswer, "end_turn", "refusal", 1)), want: providers.Policy, says: "Copilot stopped before the end of its answer: refusal"},
 	} {
 		for server, script := range map[string]string{"never started": serverNever, "died": serverDies} {
@@ -349,7 +368,7 @@ func TestCopilotFolder_AgentClientKeepsTheCapAndLeavesNoProcess(t *testing.T) {
 			require.NoError(t, err)
 			for who, pid := range map[string]int{"the agent": agent, "its tool server": server} {
 				require.Greater(t, pid, 1)
-				// The server is no child of ours: another process reaps it.
+				// The server is no child of ours: with its agent gone, init reaps it.
 				assert.Eventually(t, func() bool { return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) },
 					10*time.Second, 10*time.Millisecond, "%s is gone", who)
 			}

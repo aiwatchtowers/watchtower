@@ -34,6 +34,7 @@ case "$line" in *'"method":"session/new"'*)
 	ready=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"--ready-file","\([^"]*\)".*/\1/p')
 	%SERVER% "$ready" 0<>"$d/in" >"$d/up" &
 	server=$!
+	echo "$$ $server" >> '%DIR%/pids'
 	read up < "$d/up" ;;
 esac`
 	serverDies = serverLives + `
@@ -56,7 +57,9 @@ func folderFake(t *testing.T, server string, answers map[string]string) *fakeLLM
 		for _, arg := range acpkittest.Command(t, acpkittest.ToolServer) {
 			quoted = append(quoted, "'"+arg+"'")
 		}
-		server = strings.NewReplacer("%DIR%", t.TempDir(), "%SERVER%", strings.Join(quoted, " ")).Replace(server)
+		dir := t.TempDir()
+		acpkittest.ReapToolServers(t, filepath.Join(dir, "pids")) // of a turn that left them
+		server = strings.NewReplacer("%DIR%", dir, "%SERVER%", strings.Join(quoted, " ")).Replace(server)
 	}
 	return scriptedWith(t, answers, server)
 }
@@ -156,7 +159,6 @@ func TestOpencodeFolder_NoGateNoKeep(t *testing.T) {
 	pids := filepath.Join(t.TempDir(), "pids")
 	f2 := folderFake(t, serverLives+`
 case "$line" in *'"method":"session/new"'*) echo "$$ $server" >> '`+pids+`' ;; esac`, nil)
-	t.Cleanup(func() { killGroups(pids) }) // of a turn that left them
 	asked := false
 	gate := func(context.Context, Approval) (bool, error) { asked = true; return true, nil }
 
@@ -181,7 +183,7 @@ case "$line" in *'"method":"session/new"'*) echo "$$ $server" >> '`+pids+`' ;; e
 		started := pidPairs(t, pids)
 		require.Len(t, started, n+1)
 		for i, who := range []string{"the agent", "its tool server"} {
-			// The server is no child of ours: its parent's parent reaps it.
+			// The server is no child of ours: with its agent gone, init reaps it.
 			assert.Eventually(t, func() bool { return errors.Is(syscall.Kill(started[n][i], 0), syscall.ESRCH) },
 				10*time.Second, 10*time.Millisecond, "%s is gone after the turn", who)
 		}
@@ -209,18 +211,6 @@ func pidPairs(t *testing.T, file string) [][2]int {
 		all = append(all, pair)
 	}
 	return all
-}
-
-// killGroups ends the process group of each agent in file that still lives; its
-// tool server is in it.
-func killGroups(file string) {
-	raw, _ := os.ReadFile(file)
-	for line := range strings.Lines(string(raw)) {
-		var agent, server int
-		if _, err := fmt.Sscan(line, &agent, &server); err == nil && agent > 1 && syscall.Kill(server, 0) == nil {
-			_ = syscall.Kill(-agent, syscall.SIGKILL)
-		}
-	}
 }
 
 // Two folder turns of one client at once: each has a process, a server and a
@@ -389,6 +379,27 @@ func TestOpencodeFolder_ToolsMustLiveToTheEnd(t *testing.T) {
 	}
 }
 
+// An answer with no text says why it has none: the tools were gone, or
+// OpenCode had nothing to say.
+func TestOpencodeFolder_EmptyAnswer(t *testing.T) {
+	for name, tc := range map[string]struct {
+		server string
+		want   providers.ErrorCategory
+		says   string
+	}{
+		"it lives":           {serverLives, providers.InvalidOutput, "OpenCode returned an empty result"},
+		"it never started":   {serverNever, providers.Transport, "Watchtower's tools did not start in OpenCode"},
+		"it died on the way": {serverDies, providers.Transport, "Watchtower's tools stopped during the answer"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := folderFake(t, tc.server, map[string]string{"session/prompt": `{"jsonrpc":"2.0","id":%ID%,"result":{"stopReason":"end_turn"}}`})
+			_, _, err := f.folderClient(t, "x.db").QuerySync(t.Context(), "", "hi", "")
+			assert.Equal(t, tc.want, failureOf(t, err).Category)
+			assert.Contains(t, logredact.Full(err), tc.says)
+		})
+	}
+}
+
 // Without its tools a turn has failed anyway; what failed it first is said.
 func TestOpencodeFolder_FirstFailureWins(t *testing.T) {
 	for name, tc := range map[string]struct {
@@ -401,7 +412,6 @@ func TestOpencodeFolder_FirstFailureWins(t *testing.T) {
 		"quota":       {answers: map[string]string{"session/prompt": rpcFails("-32603", "x", `{"errorName":"provider.quota"}`)}, want: providers.Quota, says: "OpenCode reached a limit: acp error -32603: x: provider.quota"},
 		"turn cap":    {answers: map[string]string{"session/prompt": toolTurns(3) + stops("end_turn")}, turns: 2, want: providers.Budget, says: "stopped after 2 model turns"},
 		"cancelled":   {answers: map[string]string{"session/prompt": saysHello}, cancel: true, want: providers.Cancelled, says: "context canceled"},
-		"no answer":   {answers: map[string]string{"session/prompt": `{"jsonrpc":"2.0","id":%ID%,"result":{"stopReason":"end_turn"}}`}, want: providers.InvalidOutput, says: "OpenCode returned an empty result"},
 		"stop reason": {answers: map[string]string{"session/prompt": stops("refusal")}, want: providers.Policy, says: "OpenCode stopped before the end of its answer: refusal"},
 	} {
 		for server, script := range map[string]string{"never started": serverNever, "died": serverDies} {

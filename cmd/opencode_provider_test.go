@@ -50,6 +50,7 @@ case "$line" in *'"method":"session/new"'*)
 	folder_ready=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"--ready-file","\([^"]*\)".*/\1/p')
 	%SERVER% "$folder_ready" 0<>in >up &
 	server=$!
+	echo "$$ $server" >> servers
 	read x < up ;;
 esac`
 	folderServerDies = folderServerLives + `
@@ -74,6 +75,7 @@ func newOpenCodeFolderStub(t *testing.T, turn, server string) (*openCodeStub, *c
 	t.Setenv("OPENCODE_CONFIG_DIR", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
 	dir := t.TempDir()
+	acpkittest.ReapToolServers(t, filepath.Join(dir, "servers")) // of a turn that left them
 	for name, text := range map[string]string{
 		"initialize": `{"jsonrpc":"2.0","id":%ID%,"result":{"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":true},"sessionCapabilities":{"delete":{}}}}}`,
 		"new": `{"jsonrpc":"2.0","id":%ID%,"result":{"sessionId":"ses_1","configOptions":[{"type":"select","id":"model","name":"Model","category":"model",` +

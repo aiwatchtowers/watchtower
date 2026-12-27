@@ -509,16 +509,26 @@ func TestSpecReview01_FolderToolsRunWritesOnlyItsRow(t *testing.T) {
 				}))
 				return out
 			}
+			_, err := d.Exec(`INSERT INTO owner_asks (project_id, kind, title, doc_path) SELECT project_id, kind, 'Another', doc_path FROM owner_asks WHERE id = ?`, id)
+			require.NoError(t, err)
+			_, err = d.Exec(`INSERT INTO spec_reviews (ask_id, status, queued_at) SELECT max(id), 'queued', '2026-12-01T00:00:00Z' FROM owner_asks`)
+			require.NoError(t, err)
+			others := func() []string {
+				return queryValues(t, d, fmt.Sprintf(`SELECT * FROM spec_reviews WHERE ask_id != %d`, id))
+			}
+			beforeOthers := others()
+			require.NotEmpty(t, beforeOthers)
 			beforeTables, beforeFolder := tables(), folder()
 			require.NotEmpty(t, beforeTables["owner_asks"])
 
-			_, err := runSpecReview(t, "run", "--ask", itoa(id))
+			_, err = runSpecReview(t, "run", "--ask", itoa(id))
 			require.Equal(t, name == "done", err == nil, "%v", err)
 			row, err := d.GetSpecReview(id)
 			require.NoError(t, err)
 			require.Equal(t, name, row.Status)
 			assert.Equal(t, repo, stub.mcpArgs(t)[2])
 			assert.Equal(t, beforeTables, tables(), "no table but spec_reviews changes")
+			assert.Equal(t, beforeOthers, others(), "nor another ask's review")
 			assert.Equal(t, beforeFolder, folder(), "the folder is untouched")
 		})
 	}

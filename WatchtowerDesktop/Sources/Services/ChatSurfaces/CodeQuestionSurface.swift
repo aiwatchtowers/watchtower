@@ -11,7 +11,8 @@ import WatchtowerInterface
 /// - The main chat's tool set only on a provider with the chat gate (spec
 ///   2026-12-03 §1): `.actionsIfChatGate(surface: "main")` decides per turn,
 ///   as the provider is picked per turn. A codex turn stays a plain
-///   read-folder run — its shell reads under the sandbox with no press, so
+///   read-folder run — its shell reads under the sandbox with no press, and
+///   on a `folder_tools` row Watchtower's folder tools do, so
 ///   it gets no chat tool mode and no Quick Connections; ollama and an
 ///   unknown provider get none either — by the spec (§1: `nil otherwise`),
 ///   unlike the other former draft-only chats, whose ollama turns do.

@@ -192,7 +192,7 @@ final class SpecReviewThreadSurfaceTests: XCTestCase {
         XCTAssertNil(spec.turnToolMode(turnID: "t", options: options, provider: "opencode"))
         let system = spec.systemPrompt()
         XCTAssertTrue(system.contains("folder_list, folder_search and folder_read"))
-        XCTAssertTrue(system.contains("paths are relative to the folder"))
+        XCTAssertTrue(system.contains("paths are relative to the folder. It is the folder the reviewer read."))
         XCTAssertFalse(system.contains("Grep"))
         XCTAssertFalse(system.contains("You cannot read the folder's files"))
     }

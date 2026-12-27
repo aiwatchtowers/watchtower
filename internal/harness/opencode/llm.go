@@ -452,11 +452,11 @@ func (a *agent) turn(ctx context.Context, r turnRequest, start time.Time, blocks
 // call's server is still to be alive here (toolsFailure).
 func settle(ctx context.Context, r turnRequest, start time.Time, res turnResult, got *answer, toolsAreAnAnswer bool, err error) (string, turnResult, llmusage.Tokens, error) {
 	text := strings.TrimSpace(got.last.String())
+	if err == nil && r.ready != "" { // before the empty answer: the lost tools can be why it is empty
+		err = toolsFailure(acpkit.ToolServerAlive(r.ready))
+	}
 	if err == nil && text == "" && (!toolsAreAnAnswer || !got.tools) {
 		err = failure(providers.InvalidOutput, errors.New("OpenCode returned an empty result"))
-	}
-	if err == nil && r.ready != "" {
-		err = toolsFailure(acpkit.ToolServerAlive(r.ready))
 	}
 	if err == nil {
 		providers.NoteHostOutcome(string(ID), nil)

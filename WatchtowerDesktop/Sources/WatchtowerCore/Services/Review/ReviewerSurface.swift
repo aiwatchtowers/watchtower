@@ -6,10 +6,9 @@ import Foundation
 /// - A tool-mode chat on the `main` surface (chat workbench parity, spec
 ///   2026-12-03 §1, D2): the main chat's tool set with the branch thread as
 ///   its context, every write a proposal the owner approves; a turn that
-///   reads the round's folder on a provider without the chat gate (codex)
-///   sends no tool mode (`ChatSurfaceSpec.turnToolMode`). The provider's
-///   own read-only file tools read the folder
-///   the round was taken from, named by the round (`ai query
+///   reads the round's folder on a provider without the chat gate (codex, a
+///   `folder_tools` row) sends no tool mode (`ChatSurfaceSpec.turnToolMode`).
+///   The folder the round was taken from is read as `Reader` says, named by the round (`ai query
 ///   --read-folder-round N`, owner ask #611: the CLI reads the round's
 ///   recorded folder; `--read-folder` stays workbench folders only).
 /// - One thread per branch (`review_reviewer_threads`, migration 00180):

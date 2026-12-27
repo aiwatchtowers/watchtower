@@ -47,7 +47,7 @@ func (s *serving) blockFolderTools(srv *Server) {
 			func(ctx context.Context, _ *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
 				s.entered <- name
 				<-ctx.Done()
-				s.ended <- ctx.Err()
+				s.ended <- fmt.Errorf("%s: %w", name, ctx.Err())
 				return nil, ctx.Err()
 			})
 	}
@@ -158,8 +158,11 @@ func TestServe_FolderCallEndsWithClient(t *testing.T) {
 	t.Run("the client cancels one", func(t *testing.T) {
 		s := serveFolderAndWrite(t)
 		callAll(s)
-		s.send(fmt.Sprintf(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":%d}}`, s.calls))
-		assert.ErrorIs(t, recv(t, s.ended), context.Canceled)
+		second := s.calls - 1 // of the three folder calls
+		s.send(fmt.Sprintf(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":%d}}`, second))
+		err := recv(t, s.ended)
+		assert.ErrorIs(t, err, context.Canceled)
+		assert.ErrorContains(t, err, folderToolNames[1]+":", "the call that was cancelled")
 		select {
 		case err := <-s.ended:
 			t.Errorf("another folder call was cancelled: %v", err)
