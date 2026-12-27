@@ -867,6 +867,7 @@ test("the stop guard refuses by exit code 2: re-prompt, no idle", async () => {
   await w.bell.nth("session-state")
   await w.clock.drained()
   assert.equal(w.states().length, 1) // hello
+  assert.equal(w.clock.hooks, 2) // hello and the guard
 })
 
 test("a turn that fails again after the re-prompt ends: one re-prompt, never a loop", async () => {
@@ -1388,6 +1389,7 @@ test("stream lost while working: neither a silent child nor a stopped guard says
   assert.deepEqual(w.states().at(-1), LOST)
   assert.equal(w.states().filter(([, s]) => s === "idle").length, 0)
   assert.equal(w.bell.of("ask-guard-stop").length, 0)
+  assert.equal(w.clock.hooks, 4) // hello, working twice, the loss
 })
 
 test("stream lost while the stop guard runs: the guard is stopped, no re-prompt, the loss comes last", async () => {
