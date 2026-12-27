@@ -14,6 +14,7 @@ package final class FakeStreamDeckKeychain: StreamDeckKeychain {
         var readAccounts: [String] = []
         var opened: Set<String> = []
         var listError: StreamDeckKeyError?
+        var onList: (@Sendable () -> Void)?
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -46,12 +47,18 @@ package final class FakeStreamDeckKeychain: StreamDeckKeychain {
         get { state.withLock { $0.listError } }
         set { state.withLock { $0.listError = newValue } }
     }
+    /// Runs while an item's access list is read.
+    package var onList: (@Sendable () -> Void)? {
+        get { state.withLock { $0.onList } }
+        set { state.withLock { $0.onList = newValue } }
+    }
     /// What the owner's **Always Allow** does to an item.
     package func openToOthers(account: String) {
         state.withLock { _ = $0.opened.insert(account) }
     }
 
     package func isOpenToOthers(account: String) throws -> Bool {
+        onList?()
         if let listError { throw listError }
         return state.withLock { $0.items[account] != nil && $0.opened.contains(account) }
     }

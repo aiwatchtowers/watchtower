@@ -28,12 +28,12 @@ package protocol StreamDeckKeychain: Sendable {
     func isOpenToOthers(account: String) throws -> Bool
 }
 
-/// One entry of an item's access list: what it allows, and to how many
-/// programs without a dialog.
+/// One entry of an item's access list: what it allows, and to which programs
+/// without a dialog.
 struct KeychainAccessEntry: Equatable {
     let authorizations: [String]
-    /// Nil means every program.
-    let programs: Int?
+    /// What macOS keeps to tell each program by; nil means every program.
+    let programs: [Data]?
 
     /// Whether these authorizations let a program read the secret. macOS reads
     /// an empty list as every authorization.
@@ -42,33 +42,39 @@ struct KeychainAccessEntry: Equatable {
             || authorizations.contains(kSecACLAuthorizationDecrypt as String)
     }
 
-    /// The app that made the item is the only program on its list. The count
-    /// decides, not the path: an update or a move of the app changes the path.
+    /// The app that made the item is the only program on its list. Programs are
+    /// counted over all entries, each one once: the same program in two entries
+    /// is still one. The count decides, not the app's path, which an update or
+    /// a move changes.
     static func areOpenToOthers(_ entries: [Self]) -> Bool {
-        entries.contains { entry in
-            readsSecret(entry.authorizations) && entry.programs.map { $0 > 1 } ?? true
+        var named: Set<Data> = []
+        for entry in entries where readsSecret(entry.authorizations) {
+            guard let programs = entry.programs else { return true }
+            named.formUnion(programs)
         }
+        return named.count > 1
     }
 }
 
 /// The access list of a login keychain item. Its calls are deprecated with no
 /// replacement for that keychain, so they are read through a protocol, as
 /// `authenticationUI` is, and the deprecation is stated once, here.
-protocol KeychainAccessReading {
-    static var itemTypeID: CFTypeID { get }
+protocol KeychainAccessReading<Item> {
+    associatedtype Item
+    var itemTypeID: CFTypeID { get }
     /// The state of the keychain `item` is in. Never unlocks it.
-    static func keychainState(of item: SecKeychainItem) throws -> SecKeychainStatus
+    func keychainState(of item: Item) throws -> SecKeychainStatus
     /// The entries that let a program read the secret. Shows no dialog while
     /// the item's keychain is unlocked.
-    static func secretEntries(of item: SecKeychainItem) throws -> [KeychainAccessEntry]
+    func secretEntries(of item: Item) throws -> [KeychainAccessEntry]
 }
 
-private enum DeprecatedKeychainAccess: KeychainAccessReading {
+private struct DeprecatedKeychainAccess: KeychainAccessReading {
     @available(macOS, deprecated: 10.10)
-    static var itemTypeID: CFTypeID { SecKeychainItemGetTypeID() }
+    var itemTypeID: CFTypeID { SecKeychainItemGetTypeID() }
 
     @available(macOS, deprecated: 10.10)
-    static func keychainState(of item: SecKeychainItem) throws -> SecKeychainStatus {
+    func keychainState(of item: SecKeychainItem) throws -> SecKeychainStatus {
         var keychain: SecKeychain?
         try check(SecKeychainItemCopyKeychain(item, &keychain))
         // Without this, the call below would answer for the default keychain.
@@ -79,7 +85,7 @@ private enum DeprecatedKeychainAccess: KeychainAccessReading {
     }
 
     @available(macOS, deprecated: 10.10)
-    static func secretEntries(of item: SecKeychainItem) throws -> [KeychainAccessEntry] {
+    func secretEntries(of item: SecKeychainItem) throws -> [KeychainAccessEntry] {
         var access: SecAccess?
         try check(SecKeychainItemCopyAccess(item, &access))
         guard let access else { throw StreamDeckKeyError.keychain(status: errSecDecode) }
@@ -101,18 +107,32 @@ private enum DeprecatedKeychainAccess: KeychainAccessReading {
             var description: CFString?
             var prompt = SecKeychainPromptSelector()
             try check(SecACLCopyContents(entry, &programs, &description, &prompt))
-            entries.append(KeychainAccessEntry(
-                authorizations: authorizations, programs: programs.map(CFArrayGetCount)))
+            try entries.append(KeychainAccessEntry(
+                authorizations: authorizations, programs: programs.map(identities)))
         }
         return entries
     }
 
-    private static func check(_ status: OSStatus) throws {
+    @available(macOS, deprecated: 10.10)
+    private func identities(of programs: CFArray) throws -> [Data] {
+        try (programs as [AnyObject]).map { program in
+            guard CFGetTypeID(program) == SecTrustedApplicationGetTypeID() else {
+                throw StreamDeckKeyError.keychain(status: errSecDecode)
+            }
+            var identity: CFData?
+            try check(SecTrustedApplicationCopyData(
+                unsafeDowncast(program, to: SecTrustedApplication.self), &identity))
+            guard let identity else { throw StreamDeckKeyError.keychain(status: errSecDecode) }
+            return identity as Data
+        }
+    }
+
+    private func check(_ status: OSStatus) throws {
         guard status == errSecSuccess else { throw StreamDeckKeyError.keychain(status: status) }
     }
 }
 
-private let keychainAccess: KeychainAccessReading.Type = DeprecatedKeychainAccess.self
+private let keychainAccess: any KeychainAccessReading<SecKeychainItem> = DeprecatedKeychainAccess()
 
 /// `StreamDeckKeychain` over the login keychain, where `/usr/bin/security` can
 /// read the item for the plugin behind macOS's own dialog. So it does not use
@@ -159,16 +179,16 @@ package struct LoginKeychain: StreamDeckKeychain {
             throw StreamDeckKeyError.keychain(status: errSecDecode)
         }
         let item = unsafeDowncast(result, to: SecKeychainItem.self)
-        try Self.requireUnlocked(keychainAccess.keychainState(of: item))
-        return KeychainAccessEntry.areOpenToOthers(try keychainAccess.secretEntries(of: item))
+        return try Self.isOpenToOthers(item, reader: keychainAccess)
     }
 
     /// Reading the access list of a locked keychain could show macOS's unlock
     /// dialog, so a locked one is refused first.
-    static func requireUnlocked(_ state: SecKeychainStatus) throws {
-        guard state & kSecUnlockStateStatus != 0 else {
+    static func isOpenToOthers<Reader: KeychainAccessReading>(_ item: Reader.Item, reader: Reader) throws -> Bool {
+        guard try reader.keychainState(of: item) & kSecUnlockStateStatus != 0 else {
             throw StreamDeckKeyError.keychain(status: errSecInteractionNotAllowed)
         }
+        return KeychainAccessEntry.areOpenToOthers(try reader.secretEntries(of: item))
     }
 
     /// No access attribute of any kind: by default macOS trusts only the app
@@ -258,7 +278,7 @@ package final class StreamDeckKeyStore {
     package func key() throws -> Data? {
         guard let id = keyID else { return nil }
         if try keychain.isOpenToOthers(account: id) {
-            replace()
+            replace(id)
             throw StreamDeckKeyError.replaced
         }
         guard let value = try keychain.read(account: id) else { throw StreamDeckKeyError.missing }
@@ -271,7 +291,10 @@ package final class StreamDeckKeyStore {
     }
 
     /// Off, then on. The switch stays off when the new key cannot be stored.
-    private func replace() {
+    /// Does nothing when `openID` is no longer the saved id: the key in its
+    /// place was not judged.
+    private func replace(_ openID: String) {
+        guard keyID == openID else { return }
         turnOff()
         do {
             try turnOn()

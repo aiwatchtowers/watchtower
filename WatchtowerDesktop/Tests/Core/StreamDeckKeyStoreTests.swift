@@ -67,37 +67,59 @@ final class StreamDeckKeyStoreTests: XCTestCase {
     }
 
     /// Reading the list of a locked keychain could show macOS's unlock dialog.
-    func testALockedKeychainIsRefusedBeforeItsListIsRead() {
-        XCTAssertNoThrow(try LoginKeychain.requireUnlocked(kSecUnlockStateStatus | kSecReadPermStatus))
+    func testALockedKeychainIsRefusedBeforeItsListIsRead() throws {
         for locked in [0, kSecReadPermStatus, kSecReadPermStatus | kSecWritePermStatus] {
-            XCTAssertThrowsError(try LoginKeychain.requireUnlocked(locked), "\(locked)") { error in
+            let reader = FakeAccessReader(state: .success(locked))
+            XCTAssertThrowsError(try LoginKeychain.isOpenToOthers("item", reader: reader), "\(locked)") { error in
                 XCTAssertEqual(error as? StreamDeckKeyError, .keychain(status: errSecInteractionNotAllowed))
             }
+            XCTAssertEqual(reader.calls, ["state"], "the list of a locked keychain was read")
         }
+        let unreadable = FakeAccessReader(state: .failure(.keychain(status: errSecNoSuchKeychain)))
+        XCTAssertThrowsError(try LoginKeychain.isOpenToOthers("item", reader: unreadable)) { error in
+            XCTAssertEqual(error as? StreamDeckKeyError, .keychain(status: errSecNoSuchKeychain))
+        }
+        XCTAssertEqual(unreadable.calls, ["state"])
+
+        let unlocked = FakeAccessReader(state: .success(kSecUnlockStateStatus | kSecReadPermStatus))
+        XCTAssertTrue(try LoginKeychain.isOpenToOthers("item", reader: unlocked))
+        XCTAssertEqual(unlocked.calls, ["state", "list"])
     }
 
     func testTheAccessRule() {
         let decrypt = kSecACLAuthorizationDecrypt as String
         let encrypt = kSecACLAuthorizationEncrypt as String
         let any = kSecACLAuthorizationAny as String
+        let app = Data("app".utf8)
+        let tool = Data("tool".utf8)
         let cases: [(String, [KeychainAccessEntry], Bool)] = [
-            ("one program", [.init(authorizations: [decrypt], programs: 1)], false),
-            ("no program", [.init(authorizations: [decrypt], programs: 0)], false),
-            ("two programs", [.init(authorizations: [decrypt], programs: 2)], true),
+            ("one program", [.init(authorizations: [decrypt], programs: [app])], false),
+            ("no program", [.init(authorizations: [decrypt], programs: [])], false),
+            ("two programs", [.init(authorizations: [decrypt], programs: [app, tool])], true),
             ("every program", [.init(authorizations: [decrypt], programs: nil)], true),
             ("every program, encryption only", [.init(authorizations: [encrypt], programs: nil)], false),
-            ("two programs, encryption only", [.init(authorizations: [encrypt], programs: 2)], false),
-            ("any authorization, two programs", [.init(authorizations: [any], programs: 2)], true),
-            ("any authorization, one program", [.init(authorizations: [any], programs: 1)], false),
+            ("two programs, encryption only", [.init(authorizations: [encrypt], programs: [app, tool])], false),
+            ("any authorization, two programs", [.init(authorizations: [any], programs: [app, tool])], true),
+            ("any authorization, one program", [.init(authorizations: [any], programs: [app])], false),
             // macOS reads an empty list of authorizations as all of them.
             ("no authorization named, every program", [.init(authorizations: [], programs: nil)], true),
-            ("no authorization named, one program", [.init(authorizations: [], programs: 1)], false),
+            ("no authorization named, one program", [.init(authorizations: [], programs: [app])], false),
             ("a fresh item", [
-                .init(authorizations: [encrypt], programs: nil), .init(authorizations: [encrypt, decrypt], programs: 1)
+                .init(authorizations: [encrypt], programs: nil), .init(authorizations: [encrypt, decrypt], programs: [app])
             ], false),
             ("one of two entries is open", [
-                .init(authorizations: [decrypt], programs: 1), .init(authorizations: [decrypt], programs: nil)
+                .init(authorizations: [decrypt], programs: [app]), .init(authorizations: [decrypt], programs: nil)
             ], true),
+            ("two entries, a different program in each", [
+                .init(authorizations: [decrypt], programs: [app]), .init(authorizations: [any], programs: [tool])
+            ], true),
+            // Replacing the key for this would replace it on every press.
+            ("two entries, the same program in both", [
+                .init(authorizations: [decrypt], programs: [app]), .init(authorizations: [any], programs: [app])
+            ], false),
+            ("the other program may only encrypt", [
+                .init(authorizations: [decrypt], programs: [app]), .init(authorizations: [encrypt], programs: [tool])
+            ], false),
             ("no entry", [], false)
         ]
         for (name, entries, open) in cases {
@@ -131,6 +153,26 @@ final class StreamDeckKeyStoreTests: XCTestCase {
 
         XCTAssertEqual(try store.key()?.count, 32)
         XCTAssertEqual(store.keyID, newID)
+    }
+
+    /// Another writer saved an id while the list was read: that key was not
+    /// judged, so it is left alone.
+    func testAKeyThatWasNotJudgedIsNotReplaced() throws {
+        let store = makeStore()
+        try store.turnOn()
+        let judged = try XCTUnwrap(store.keyID)
+        keychain.openToOthers(account: judged)
+        keychain.onList = { [suite] in
+            UserDefaults(suiteName: suite)?.set("another-id", forKey: "streamDeck.keyID")
+        }
+
+        XCTAssertThrowsError(try store.key()) { error in
+            XCTAssertEqual(error as? StreamDeckKeyError, .replaced)
+        }
+        XCTAssertEqual(store.keyID, "another-id")
+        XCTAssertEqual(Array(keychain.items.keys), [judged])
+        XCTAssertEqual(keychain.addCount, 1)
+        XCTAssertEqual(keychain.readAccounts, [])
     }
 
     func testTheReplacementThatCannotBeStoredTurnsTheSwitchOff() throws {
@@ -297,5 +339,26 @@ final class StreamDeckKeyStoreTests: XCTestCase {
         // Nothing is cached: a read that works again gives the key.
         keychain.readResult = nil
         XCTAssertEqual(try store.key()?.count, 32)
+    }
+}
+
+private final class FakeAccessReader: KeychainAccessReading {
+    let itemTypeID = CFStringGetTypeID()
+    private let state: Result<SecKeychainStatus, StreamDeckKeyError>
+    private(set) var calls: [String] = []
+
+    init(state: Result<SecKeychainStatus, StreamDeckKeyError>) {
+        self.state = state
+    }
+
+    func keychainState(of _: String) throws -> SecKeychainStatus {
+        calls.append("state")
+        return try state.get()
+    }
+
+    /// An open item.
+    func secretEntries(of _: String) throws -> [KeychainAccessEntry] {
+        calls.append("list")
+        return [KeychainAccessEntry(authorizations: [], programs: nil)]
     }
 }
