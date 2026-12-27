@@ -194,7 +194,7 @@ copilot/stream no-completion pass
 copilot/stream oversized-line pass
 copilot/stream plain-answer pass
 copilot/stream quick-connection-tool unsupported
-copilot/stream read-folder unsupported
+copilot/stream read-folder pass
 copilot/stream timeout-kill pass
 copilot/stream tool-failed pass
 copilot/stream tool-ok pass

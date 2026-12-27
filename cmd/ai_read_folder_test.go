@@ -128,6 +128,31 @@ func TestAIQueryReadFolder_CodexRefusesToolsChat(t *testing.T) {
 	assert.Empty(t, stdout, "no provider ran")
 }
 
+// So does every provider that reads the folder through Watchtower's own tools:
+// it has no chat gate.
+func TestAIQueryReadFolder_FolderToolsRefusesToolsChat(t *testing.T) {
+	for _, id := range folderToolsProviders(t) {
+		t.Run(id, func(t *testing.T) {
+			f := newReadFolderFixture(t)
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "agent")
+			require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\n: > '"+dir+"/started'\n"), 0o700))
+			config, err := os.OpenFile(f.config, os.O_APPEND|os.O_WRONLY, 0)
+			require.NoError(t, err)
+			_, err = fmt.Fprintf(config, "agents: {%s: {path: %q}}\n", id, bin)
+			require.NoError(t, err)
+			require.NoError(t, config.Close())
+
+			code, stdout, stderr := f.run(t, "--provider", id, "--read-folder", f.folder, "--tools", "chat")
+			assert.Equal(t, 2, code)
+			assert.Contains(t, stderr, "--tools chat needs a provider with the chat gate; the "+id+" provider")
+			assert.Empty(t, stdout, "no provider ran")
+			assert.NoFileExists(t, filepath.Join(dir, "started"), "no process of it started")
+			assert.NoFileExists(t, filepath.Join(filepath.Dir(f.config), "last-args"), "nor of claude")
+		})
+	}
+}
+
 // On claude (the chat gate) a read-folder run takes the chat tools: it runs
 // in the folder with the chat's built-ins behind the gate (#2595 Task 8:
 // the built-ins ship on), as a code question's turn does. The run is this
@@ -227,6 +252,46 @@ func TestAIQuery_ReadFolderToolsChatRoutedToCodexDropsTheTools(t *testing.T) {
 	require.NoError(t, err)
 	cleanup()
 	assert.Contains(t, strings.Join(claudeLeafClient(t, leaf).ArgsForTest("sys", "user"), " "), "--chat")
+}
+
+// The same turn moved to a provider that reads the folder through Watchtower's
+// own tools: the leaf mounts the folder and the read-only server in one entry,
+// no chat tool and no Quick Connection, and the prompt says so once.
+func TestAIQuery_ReadFolderToolsChatRoutedToFolderToolsDropsTheTools(t *testing.T) {
+	for _, id := range folderToolsProviders(t) {
+		assert.True(t, folderDropsChatTools("/work", "chat", id), id)
+		assert.NoError(t, (&toolRouteProvider{readFolder: "/work"}).checkLeaf(id), id)
+	}
+	stub, cfg := newOpenCodeFolderStub(t, openCodeDone, folderServerLives)
+	noOtherReviewer(t, cfg)
+	dbPath := cfg.DBPath()
+	database, err := db.Open(dbPath)
+	require.NoError(t, err)
+	connID, err := database.InsertExternalConnection(db.ExternalConnection{Name: "trello", Kind: "stdio", Command: "npx", Enabled: true})
+	require.NoError(t, err)
+	require.NoError(t, database.SetExternalConnectionTools(connID,
+		[]db.ExternalTool{{Name: "list_boards"}}, time.Now().UTC().Format(time.RFC3339)))
+	require.NoError(t, database.Close())
+	oldTools, oldSurface, oldModel := aiFlagTools, aiFlagSurface, aiFlagModel
+	t.Cleanup(func() { aiFlagTools, aiFlagSurface, aiFlagModel = oldTools, oldSurface, oldModel })
+	aiFlagTools, aiFlagSurface, aiFlagModel = "chat", "main", ""
+	folder := t.TempDir()
+
+	leaf, cleanup, err := routedQueryLeaf(cfg, dbPath, transport.Options{ReadFolder: folder}, "chat")
+	require.NoError(t, err)
+	defer cleanup()
+	text, _, err := leaf.QuerySync(t.Context(), "SYSTEM", "what does this do?", "")
+	require.NoError(t, err)
+	assert.Equal(t, "done", text)
+
+	args := stub.mcpArgs(t) // of the only server
+	require.Len(t, args, 7)
+	assert.Equal(t, []string{"mcp", "--read-folder", folder, "--db-path", dbPath, "--ready-file"}, args[:6], "no chat flag")
+	prompts := stub.prompts(t)
+	require.Len(t, prompts, 1)
+	assert.Equal(t, 1, strings.Count(prompts[0], "THIS TURN RUNS WITHOUT WRITE TOOLS"), "the note is there once")
+	assert.NotContains(t, prompts[0], "trello")
+	stub.assertGone(t)
 }
 
 // claudeLeafClient is the claude client of a one-shot leaf, through the
@@ -363,7 +428,7 @@ ai:
 
 	code, stdout, stderr := f.run(t, "--read-folder", f.folder, "--events", "v2")
 	assert.NotEqual(t, 0, code, "the refusal is a failed command")
-	assert.Contains(t, stderr, "use Claude or Codex for questions about code")
+	assert.Contains(t, stderr, "use Claude, Codex or GitHub Copilot for questions about code")
 	assert.Zero(t, hits.Load(), "no model call")
 
 	var errEv *chat.Event

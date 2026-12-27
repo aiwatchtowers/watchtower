@@ -93,13 +93,13 @@ func homeOf(launch string) string {
 }
 
 // kitFake is a fakeCopilot that plays a scenario of the kit's fake agent,
-// which offers no Copilot options.
-func kitFake(t *testing.T, scenario string) *fakeCopilot {
+// which offers no Copilot options. args are the fake agent's own.
+func kitFake(t *testing.T, scenario string, args ...string) *fakeCopilot {
 	t.Helper()
 	was := sessionOptions
 	sessionOptions = nil
 	t.Cleanup(func() { sessionOptions = was })
-	return installFake(t, acpkittest.Command(t, scenario))
+	return installFake(t, append(acpkittest.Command(t, scenario), args...))
 }
 
 const (
@@ -123,6 +123,13 @@ func rpcError(text string) string {
 // "session/cancel", which has none.
 func scripted(t *testing.T, answers map[string]string) (f *fakeCopilot, got string) {
 	t.Helper()
+	return scriptedWith(t, answers, "")
+}
+
+// scriptedWith is scripted with a shell script to run on each $line before its
+// answer. $ready is the ready file our MCP server was given.
+func scriptedWith(t *testing.T, answers map[string]string, first string) (f *fakeCopilot, got string) {
+	t.Helper()
 	all := map[string]string{"initialize": helloAnswer, "session/new": newAnswer, "session/prompt": turnAnswer}
 	for method, text := range answers {
 		all[method] = text
@@ -139,6 +146,7 @@ server=${name:-$server}
 file=$(printf '%s' "$line" | sed -n 's/.*"--ready-file","\([^"]*\)".*/\1/p')
 ready=${file:-$ready}
 case "` + server + `:$line" in slow:*'"method":"session/prompt"'*|:*) if [ -n "$ready" ]; then : > "$ready"; fi ;; esac
+` + first + `
 case "$line" in
 `
 	n := 0
