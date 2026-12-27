@@ -158,7 +158,11 @@ func waitPermissionDecision(ctx context.Context, h harness.Harness, stdin io.Rea
 	if !allowed {
 		// So is a call Watchman has just allowed: nobody judges it twice.
 		allowed, err = database.AnswerPromptByWatchmansPass(prompt, guardKey(in.ToolName, in.Cwd, in.ToolInput),
-			func() (bool, error) { return stillWatchmans(database, row.ID, in) }, at)
+			func() (bool, error) { return stillWatchmans(database, row.ID, in, false) }, at)
+		if command, ok := bashCommand(in.ToolName, in.ToolInput); ok && err == nil && !allowed {
+			allowed, err = database.AnswerPromptByWatchmansPass(prompt, mergeGuardKey(command),
+				func() (bool, error) { return stillWatchmans(database, row.ID, in, true) }, at)
+		}
 		if err != nil {
 			fmt.Fprintf(stderr, "watchtower: Watchman's yes does not answer this prompt: %s\n", hookErrorText(err))
 			allowed = false
