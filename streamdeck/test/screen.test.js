@@ -20,11 +20,8 @@ const SNAPSHOT = {
     review(2, { title: 'Search spec review', review: 'open' })
   ]
 };
-const screen = (data = SNAPSHOT, answers = rig().answers) => { const s = new Screen(answers); s.level = 62; s.update(data); return s; };
-
-test('the main screen', () => {
-  matches('main.svg', screen().keys());
-});
+const LOCKED = { locked: true };
+const screen = (data = SNAPSHOT, answers = rig().answers) => { const s = new Screen(answers); s.limits({ claude: 22, codex: 11 }); s.update(data); return s; };
 
 // The screen of one ask, opened by its key.
 function card(item, answers, extra = {}) {
@@ -335,7 +332,7 @@ test('the answer is shown on its own screen after the ask left the list, then th
     assert.equal(o.s.open, 'a1');
     o.pass(1);
     assert.equal(o.s.open, null);
-    assert.equal(said(o.s.keys()[24]), 'Mac');
+    assert.equal(said(o.s.keys()[25]), 'Benches');
   }
 });
 
@@ -394,7 +391,7 @@ test('Not sent stays on its screen after the ask left the list, then the main sc
       assert.equal(o.s.open, 'a1');
       o.pass(1);
       assert.equal(o.s.open, null, 'no live key for an ask that is gone');
-      assert.equal(said(o.s.keys()[24]), 'Mac');
+      assert.equal(said(o.s.keys()[25]), 'Benches');
     }
   }
 });
@@ -444,13 +441,24 @@ test('a locked Mac draws 32 empty keys that do nothing', () => {
   for (const k of keys) assert.deepEqual(k, { image: D.svg('') });
 });
 
-test('a failed read draws No data and nothing else', () => {
-  const s = screen();
+test('a failed read: No data, the logo and the limits, and the workbench is kept', () => {
+  const s = screen(ACME), before = s.keys();
+  before[15].act();
   s.error = 'x'; // what plugin.js sets when a read throws
   const keys = s.keys();
   assert.deepEqual(keys[11], { image: D.button('No') });
   assert.deepEqual(keys[12], { image: D.button('data') });
-  keys.forEach((k, i) => { if (i !== 11 && i !== 12) assert.deepEqual(k, { image: D.svg('') }, `key ${i}`); });
+  for (const i of [24, 30, 31]) assert.deepEqual(keys[i], before[i], `key ${i}`);
+  keys.forEach((k, i) => { if (![11, 12, 24, 30, 31].includes(i)) assert.deepEqual(k, { image: D.svg('') }, `key ${i}`); });
+  s.update(ACME);
+  assert.deepEqual([s.bench, s.view], [1, 'sessions']);
+  // The first read fails: the same, and a failed read after a locked one draws no limit.
+  const first = new Screen(rig().answers);
+  first.error = 'x';
+  assert.deepEqual(drawn(first.keys()), [11, 12, 24, 30, 31]);
+  s.update(LOCKED);
+  s.error = 'x';
+  assert.deepEqual(drawn(s.keys()), [11, 12]);
 });
 
 // Every picture goes through encodeURIComponent in the frame timer: half a surrogate pair throws there.
@@ -520,7 +528,6 @@ test('the work of wrapping a long word grows with its length, not with its squar
 });
 
 const blank = (keys) => keys.forEach((k, i) => assert.deepEqual(k, { image: D.svg('') }, `key ${i}`));
-const LOCKED = { locked: true };
 
 test('a locked first snapshot blanks the deck, and unlocking draws it', () => {
   const s = screen(LOCKED);
@@ -542,7 +549,7 @@ test('locking and unlocking keeps the open ask and starts no wave', () => {
   assert.deepEqual(s.keys().map((k) => k.image), before);
 });
 
-const ring = (level) => D.limit(level);
+const ring = (level) => D.plan('Claude', level);
 
 test('a full week is a full circle', () => {
   for (const level of [100, 99.99, 104]) {
@@ -553,23 +560,24 @@ test('a full week is a full circle', () => {
 });
 
 test('an unknown week is the grey ring with a dash', () => {
-  const image = new Screen(rig().answers);
-  image.update(SNAPSHOT);
-  const key = image.keys()[31].image;
+  const s = new Screen(rig().answers);
+  s.update(SNAPSHOT);
+  const key = s.keys()[30].image;
   assert.equal(key, ring(null));
   assert.match(key, /stroke="#2a2e38"/);
   assert.match(key, />–<\/text>/);
-  assert.match(key, />week<\/text>/);
+  assert.match(key, />Claude<\/text>/);
   assert.doesNotMatch(key, /<path|%|#30d158/);
 });
 
-test('a failed limit read drops the old number and is logged', async () => {
-  const s = screen(), logged = [];
-  await s.readLimit(async () => { throw new Error('no CLI'); }, (m) => logged.push(m));
-  assert.equal(s.level, null);
-  assert.deepEqual(logged, ['limits failed: no CLI']);
-  await s.readLimit(async () => 7, () => {});
-  assert.equal(s.level, 7);
+test('both limits, one missing, none after a failure', () => {
+  const s = screen(), limits = () => [30, 31].map((i) => said(s.keys()[i]));
+  assert.deepEqual(limits(), ['22% Claude', '11% Codex']);
+  for (const i of [30, 31]) assert.deepEqual(s.keys()[i].go, { type: 'plan_usage' });
+  s.limits({ claude: null, codex: 0 });
+  assert.deepEqual(limits(), ['– Claude', '0% Codex']);
+  s.limits({ claude: null, codex: null });
+  assert.deepEqual(limits(), ['– Claude', '– Codex']);
 });
 
 // An agent's request on the screen.
@@ -711,7 +719,7 @@ test('a newer request does not take the key', async () => {
     over(o.s.keys(), pressed || 24);
     o.pass(1);
     assert.equal(o.s.open, null);
-    assert.equal(said(o.s.keys()[24]), 'Mac');
+    assert.equal(said(o.s.keys()[25]), 'Benches');
     o.press(0);
     assert.deepEqual(o.s.keys()[8].image, D.request('rm -r build')[0]);
     o.press(26);
@@ -940,5 +948,366 @@ test('a wave runs over the blank key of such a name, and there is no Allow', () 
     assert.match(keys[0].image, /fill="#ffb340" fill-opacity/);
     assert.equal(said(keys[24]), 'Open on Mac');
     assert.equal(below(keys), 'Read it on your Mac.');
+  }
+});
+
+// The five workbenches of docs/design/mockups/stream-deck-bench-screens, with the limits of its bottom row.
+const PLACES = ['acme-app', 'website', 'infra', 'mobile', 'notes'];
+const at = (bench, id, title, face = 'work', tone = 'green', live = true) => ({ ...session(id, tone, face, title), bench, live });
+const auto = (id, bench, label, ...runs) => ({
+  id, bench, where: bench === null ? 'Personal' : PLACES[bench - 1], label, hash: 'h', form: 'none', asksFirst: false,
+  runs: runs.map(([run, status, reason = '']) => ({ id: run, status, reason, dry: false }))
+});
+const approval = (id, bench, title, automation = 90) => ({ key: 'm' + id, kind: 'run', id, automation, bench, title, at: null });
+const ACME = {
+  ...snapshot(),
+  benches: PLACES.map((name, i) => ({ id: i + 1, name })),
+  sessions: [
+    at(1, 1, 'Search is slow'), at(1, 2, 'Cache design', 'wait', 'orange'), at(1, 3, 'Release notes', 'finished', 'blue'), at(1, 4, 'Login screen'),
+    at(1, 5, 'macOS 13 support', 'wait', 'orange'), at(1, 6, 'Library tab', 'wait', 'orange'), at(1, 7, 'Flaky tests'), at(1, 8, 'Export to PDF', 'check', 'purple'),
+    at(1, 9, 'Crash on launch'), at(1, 10, 'Dark theme', 'stopped', 'grey', false), at(1, 11, 'Update packages', 'finished', 'blue', false),
+    at(1, 12, 'Old import', 'failed', 'red', false), at(1, 13, 'Guide pages', 'stopped', 'grey', false),
+    at(2, 21, 'Pricing page', 'wait', 'orange'), at(2, 22, 'Blog import'), at(3, 31, 'CI token', 'wait', 'orange'), at(4, 41, 'Push alerts')
+  ],
+  wait: [
+    ask(1, { title: 'Which cache do we use?', session: 2 }), ask(2, { title: 'Drop support for macOS 13?', session: 5 }), ask(3, { title: 'Where does the new tab go?', session: 6 }),
+    ask(4, { title: 'Publish the pricing page?', bench: 2, session: 21 }), ask(5, { title: 'Rotate the CI token now?', bench: 3, session: 31 })
+  ],
+  automations: [
+    auto(1, 1, 'Release'), auto(2, 1, 'New GitHub issues'), auto(3, 1, 'New Linear issues'), auto(4, 1, 'Week plan'), auto(5, 1, 'Clean builds'),
+    auto(6, 3, 'Cost report'), auto(7, 2, 'Deploy site'), auto(8, 2, 'Check links')
+  ]
+};
+const DRAWN = (k) => k.image !== D.svg('');
+const drawn = (keys, from = 0, to = 32) => keys.flatMap((k, i) => (i >= from && i < to && DRAWN(k) ? [i] : []));
+const range = (from, to) => Array.from({ length: to - from }, (_, i) => from + i);
+const list = (length, make) => Array.from({ length }, (_, i) => make(i + 1));
+const picker = (data) => { const s = screen(data); if (s.view !== 'picker') s.keys()[25].act(); return s; };
+const opens = (bench, stamp = 5, data = ACME) => ({ ...data, published: `${bench}:${stamp}` });
+
+test('one workbench, the picker and all its sessions, as drawn in the mockup', () => {
+  const s = screen(ACME);
+  matches('main.svg', s.keys());
+  s.keys()[25].act();
+  matches('picker.svg', s.keys());
+  s.keys()[25].act();
+  s.keys()[15].act();
+  matches('all-sessions.svg', s.keys());
+});
+
+test('the plugin starts: the published workbench, or the picker', () => {
+  assert.deepEqual([screen(ACME).view, screen(ACME).bench], ['bench', 1]);
+  for (const published of [null, undefined, 'broken', '9:1']) assert.deepEqual([screen({ ...ACME, published }).view, screen({ ...ACME, published }).bench], ['picker', null]);
+});
+
+test('the open workbench is deleted: the picker', () => {
+  const s = screen(ACME);
+  s.keys()[15].act();
+  s.update({ ...ACME, benches: ACME.benches.slice(1) });
+  assert.deepEqual([s.view, s.bench, s.fx], ['picker', null, null]);
+});
+
+test('the Mac opens another workbench: from each view', () => {
+  for (const key of [null, 15, 25]) {
+    const s = screen(ACME);
+    if (key) s.keys()[key].act();
+    s.update(opens(2));
+    assert.deepEqual([s.view, s.bench], ['bench', 2]);
+    assert.equal(said(s.keys()[0]), 'Publish the pricing page?');
+  }
+});
+
+test('an unread string and an unchanged one keep the workbench', () => {
+  const s = screen(ACME);
+  s.enter(2);
+  for (const published of [ACME.published, undefined]) { s.update({ ...ACME, published }); assert.equal(s.bench, 2); }
+});
+
+test("the Mac's echo of a choice", () => {
+  const s = screen(ACME);
+  s.enter(2); s.enter(3);
+  s.update(opens(2, 6));
+  s.update(opens(3, 7));
+  assert.deepEqual([s.view, s.bench], ['bench', 3]);
+  // An echo of the workbench on screen changes nothing on the deck.
+  const many = { ...ACME, sessions: list(30, (i) => at(1, i, 'S' + i)), wait: list(9, (i) => ask(i)), automations: list(9, (i) => auto(i, 1, 'A' + i)) };
+  const same = (go) => {
+    const o = screen(many);
+    go(o);
+    const before = o.keys();
+    o.update(opens(1, 9, many));
+    assert.deepEqual(o.keys().map((k) => k.image), before.map((k) => k.image));
+  };
+  same((o) => { o.keys()[7].act(); o.keys()[23].act(); });
+  same((o) => { o.keys()[15].act(); o.keys()[22].act(); });
+  same((o) => o.keys()[0].act());
+  same((o) => o.keys()[25].act());
+});
+
+test('a switch while an ask is open: it stays, and Back goes to the new workbench', () => {
+  const s = screen(ACME);
+  s.keys()[1].act();
+  const before = s.keys().map((k) => k.image);
+  s.update(opens(3));
+  assert.equal(s.open, 'a2');
+  assert.deepEqual(s.keys().map((k) => k.image), before);
+  s.keys()[23].act();
+  assert.deepEqual([s.open, s.view, s.bench], [null, 'bench', 3]);
+  assert.equal(said(s.keys()[0]), 'Rotate the CI token now?');
+});
+
+test('the four rows', () => {
+  const of = (waits, sessions, automations) => screen({
+    ...ACME, wait: [...list(waits, (i) => ask(i, { title: 'W' + i })), ask(99, { bench: 2, title: 'Elsewhere' })],
+    sessions: [...list(sessions, (i) => at(1, i, 'S' + i)), at(2, 99, 'Elsewhere')], automations: [...list(automations, (i) => auto(i, 1, 'A' + i)), auto(99, 2, 'Elsewhere')]
+  });
+  const row = (s, from) => s.keys().slice(from, from + 8).map(said);
+  const empty = Array(8).fill('');
+  let s = of(0, 0, 0);
+  for (const from of [0, 8, 16]) assert.deepEqual(row(s, from), empty);
+  s = of(8, 8, 8);
+  assert.deepEqual([row(s, 0), row(s, 8), row(s, 16)], [list(8, (i) => 'W' + i), list(8, (i) => 'S' + i), list(8, (i) => 'A' + i)]);
+  s = of(9, 9, 9);
+  assert.deepEqual([row(s, 0), row(s, 8), row(s, 16)], [[...list(7, (i) => 'W' + i), '+2'], [...list(7, (i) => 'S' + i), '9 all'], [...list(7, (i) => 'A' + i), '+2']]);
+  s.keys()[23].act();
+  assert.deepEqual([row(s, 0)[0], row(s, 16)], ['W1', ['A8', 'A9', '', '', '', '', '', '+7']], 'only its own row turns');
+  s.keys()[7].act();
+  assert.deepEqual([row(s, 0), row(s, 16)[0]], [['W8', 'W9', '', '', '', '', '', '+7'], 'A8']);
+  s.keys()[7].act(); s.keys()[23].act();
+  assert.deepEqual([row(s, 0)[0], row(s, 16)[0]], ['W1', 'A1'], 'and back to the first page');
+  for (const n of [23, 24]) assert.equal(row(of(0, n, 0), 8)[7], n + ' all');
+});
+
+test('a press on a session opens it on the Mac', () => {
+  assert.deepEqual(screen(ACME).keys()[9].go, { type: 'project', projectId: '1', pane: 'terminal', subjectId: '2' });
+});
+
+test('an approval on the first row: after the asks, Waits and the name', () => {
+  // Its automation is not among those that can be run: it was disabled meanwhile.
+  const s = screen({ ...ACME, approvals: [approval(70, 1, 'Nightly check'), approval(60, null, 'Mine'), approval(50, 2, 'Other')] }), key = s.keys()[3];
+  assert.equal(said(key), 'Waits Nightly check');
+  assert.deepEqual(key.go, { type: 'automation_run', automationId: '90', runId: '70' });
+  assert.equal(key.act, undefined);
+  assert.deepEqual(drawn(s.keys(), 0, 8), [0, 1, 2, 3]);
+  assert.deepEqual([1, 2, 3, null].map((id) => s.waits(id).map((w) => w.key)), [['a1', 'a2', 'a3', 'm70'], ['a4', 'm50'], ['a5'], ['m60']]);
+});
+
+test('an automation shows and opens its active run, or does nothing', () => {
+  const s = screen({ ...ACME, automations: [
+    auto(1, 1, 'Queued', [11, 'queued'], [10, 'succeeded']), auto(2, 1, 'Running', [21, 'running']), auto(3, 1, 'Waiting', [31, 'waiting', 'session']), auto(4, 1, 'Ended', [41, 'failed']), auto(5, 1, 'Never')
+  ] }), keys = s.keys();
+  const run = (automationId, runId) => ({ type: 'automation_run', automationId, runId });
+  assert.deepEqual(range(16, 21).map((i) => keys[i].go), [run('1', '11'), run('2', '21'), run('3', '31'), undefined, undefined]);
+  assert.deepEqual(range(16, 21).map((i) => keys[i].image), [['Queued', 'running'], ['Running', 'running'], ['Waiting', 'waits'], ['Ended'], ['Never']].map(([label, look]) => D.auto({ label, where: null, look }, 0)));
+  for (const i of range(16, 21)) assert.equal(keys[i].act, undefined);
+});
+
+test('all sessions: opens, turns its page, Back', () => {
+  const of = (n) => ({ ...ACME, sessions: list(n, (i) => at(1, i, 'S' + i)) });
+  let s = screen(of(23));
+  const bottom = s.keys().slice(24);
+  assert.equal(s.keys()[15].go, undefined, 'the Mac does not change');
+  s.keys()[15].act();
+  assert.equal(s.view, 'sessions');
+  assert.deepEqual(s.keys().slice(0, 24).map(said), [...list(23, (i) => 'S' + i), 'Back']);
+  assert.deepEqual(s.keys().slice(24).map((k) => k.image), bottom.map((k) => k.image));
+  assert.deepEqual(s.keys()[22].go, { type: 'project', projectId: '1', pane: 'terminal', subjectId: '23' });
+  s.keys()[23].act();
+  assert.equal(s.view, 'bench');
+  s = screen(of(24));
+  s.keys()[15].act();
+  assert.deepEqual([said(s.keys()[21]), said(s.keys()[22])], ['S22', '+2']);
+  s.keys()[22].act();
+  assert.deepEqual(s.keys().slice(0, 24).map(said), ['S23', 'S24', ...Array(20).fill(''), '+22', 'Back']);
+  s.keys()[23].act(); s.keys()[15].act();
+  assert.equal(said(s.keys()[0]), 'S1', 'it opens on its first page');
+});
+
+test('all sessions closes on a switch and when fewer than nine are left', () => {
+  const of = (n) => ({ ...ACME, sessions: [...list(n, (i) => at(1, i, 'S' + i)), ...list(9, (i) => at(2, 50 + i, 'T' + i))] });
+  const s = screen(of(10));
+  s.keys()[15].act();
+  s.update(of(9));
+  assert.equal(s.view, 'sessions');
+  s.update(of(8));
+  assert.equal(s.view, 'bench');
+  s.update(of(9));
+  s.keys()[15].act();
+  s.update(opens(2, 5, of(9)));
+  assert.deepEqual([s.view, s.bench], ['bench', 2]);
+});
+
+test('the picker: every workbench with its counts', () => {
+  const benches = list(17, (id) => ({ id, name: 'B' + id })), key = (o) => D.bench({ live: 0, waits: 0, work: false, ...o }, 0);
+  const s = picker({ ...ACME, benches, approvals: [approval(70, 1, 'Nightly check')] }), keys = s.keys();
+  assert.equal(keys[0].image, key({ name: 'B1', live: 9, waits: 4, work: true }), 'live sessions only, and the approval counts');
+  assert.equal(keys[2].image, key({ name: 'B3', live: 1, waits: 1 }));
+  assert.equal(keys[4].image, key({ name: 'B5' }));
+  assert.deepEqual([said(keys[14]), said(keys[15])], ['0 live B15', '+2']);
+  keys[15].act();
+  assert.deepEqual(drawn(s.keys(), 0, 16), [0, 1, 15]);
+  assert.match(said(s.keys()[1]), /B17$/);
+  assert.match(said(picker({ ...ACME, benches: benches.slice(0, 16) }).keys()[15]), /B16$/);
+});
+
+test('the picker: a workbench whose working session ended has no light', () => {
+  const s = picker({ ...ACME, sessions: [at(1, 1, 'Ended', 'work', 'green', false)] });
+  assert.equal(s.keys()[0].image, D.bench({ name: 'acme-app', live: 0, waits: 3, work: false }, 0));
+});
+
+test('the picker: personal approvals first, then the automations with their workbench', () => {
+  const data = { ...ACME, approvals: [approval(80, null, 'Second'), approval(75, 1, 'In a workbench'), approval(70, null, 'First')], automations: [auto(1, 1, 'Release', [11, 'running']), auto(9, null, 'Mine')] };
+  const s = picker(data), keys = s.keys();
+  assert.deepEqual(range(16, 21).map((i) => said(keys[i])), ['Waits Second Personal', 'Waits First Personal', 'acme-app Release', 'Personal Mine', '']);
+  assert.deepEqual([keys[16].go, keys[18].go], [{ type: 'automation_run', automationId: '90', runId: '80' }, { type: 'automation_run', automationId: '1', runId: '11' }]);
+  const nine = picker({ ...data, automations: list(7, (i) => auto(i, 2, 'A' + i)) });
+  assert.equal(said(nine.keys()[23]), '+2');
+  nine.keys()[23].act();
+  assert.deepEqual(range(16, 24).map((i) => said(nine.keys()[i])), ['website A6', 'website A7', '', '', '', '', '', '+7']);
+});
+
+test('the picker: a press chooses the workbench on the deck and on the Mac', () => {
+  const s = picker(ACME), key = s.keys()[1];
+  assert.deepEqual(key.go, { type: 'project', projectId: '2', pane: 'board' });
+  key.act();
+  assert.deepEqual([s.view, s.bench, s.fx], ['bench', 2, null]);
+  s.update(ACME);
+  assert.equal(s.bench, 2, 'the old string does not undo it');
+});
+
+test('Benches opens the picker and returns, and does nothing without a workbench', () => {
+  const s = screen(ACME);
+  assert.equal(s.keys()[25].image, D.benches(false));
+  s.keys()[25].act();
+  assert.equal(s.view, 'picker');
+  assert.deepEqual([s.keys()[25].image, s.keys()[25].go], [D.benches(true), undefined]);
+  s.keys()[25].act();
+  assert.deepEqual([s.view, s.bench], ['bench', 1]);
+  assert.deepEqual(screen({ ...ACME, published: null }).keys()[25], { image: D.benches(true) });
+});
+
+test('a page that is gone', () => {
+  const of = (n, benches = n) => ({ ...ACME, wait: list(n, (i) => ask(i)), sessions: list(24, (i) => at(1, i, 'S' + i)), automations: list(n, (i) => auto(i, 1, 'A' + i)), benches: list(benches, (id) => ({ id, name: 'B' + id })) });
+  const s = screen(of(9));
+  s.keys()[7].act(); s.keys()[23].act();
+  s.update(of(8));
+  assert.deepEqual([drawn(s.keys(), 0, 8), said(s.keys()[16])], [range(0, 8), 'A1']);
+  s.update(of(9));
+  s.fx = null;
+  assert.equal(said(s.keys()[16]), 'A1', 'and it does not come back');
+  s.keys()[15].act(); s.keys()[22].act();
+  s.update({ ...of(9), sessions: list(23, (i) => at(1, i, 'S' + i)) });
+  assert.equal(said(s.keys()[0]), 'S1');
+  const p = picker(of(9, 17));
+  p.keys()[15].act(); p.keys()[23].act();
+  p.update(of(8, 16));
+  assert.match(said(p.keys()[0]), /B1$/);
+  assert.equal(said(p.keys()[16]), 'acme-app A1');
+  // From the third page to the second.
+  const three = screen(of(15));
+  three.keys()[7].act(); three.keys()[7].act();
+  three.update(of(14));
+  assert.deepEqual(drawn(three.keys(), 0, 8), range(0, 8));
+  three.keys()[7].act();
+  assert.equal(three.page, 0);
+});
+
+test('the bottom row: the same on the three views, absent on an open ask', () => {
+  const s = screen(ACME), keys = s.keys();
+  assert.deepEqual(keys[24], { image: D.logo(), go: {}, launch: true });
+  assert.equal(keys[26].image, D.others(2, 0, false));
+  assert.deepEqual(Object.keys(keys[26]), ['image']);
+  for (const i of [27, 28, 29]) assert.deepEqual(keys[i], EMPTY);
+  assert.deepEqual([keys[30].image, keys[31].image], [D.plan('Claude', 22), D.plan('Codex', 11)]);
+  s.keys()[15].act();
+  assert.deepEqual(s.keys().slice(24).map((k) => k.image), keys.slice(24).map((k) => k.image));
+  s.keys()[25].act();
+  for (const i of [24, 27, 28, 29, 30, 31]) assert.deepEqual(s.keys()[i], keys[i]);
+  s.update({ ...ACME, wait: [review()] });
+  s.keys()[25].act(); s.keys()[0].act();
+  assert.deepEqual(drawn(s.keys(), 24), [31]);
+  assert.equal(said(s.keys()[31]), 'On Mac');
+});
+
+test('Others counts what waits outside the workbench on screen, and everywhere on the picker', () => {
+  const data = { ...ACME, approvals: [approval(70, 1, 'Here'), approval(60, null, 'Mine'), approval(50, 2, 'Other')] };
+  const s = screen(data), count = () => said(s.keys()[26]);
+  assert.equal(count(), '4 others');
+  s.enter(2);
+  assert.equal(count(), '6 others');
+  s.keys()[25].act();
+  assert.equal(count(), '8 others');
+  assert.equal(said(screen({ ...ACME, wait: [ask()] }).keys()[26]), '0 others');
+});
+
+test('only the automations fail: the third row is empty and the rest works', () => {
+  const failed = { ...ACME, automations: null, approvals: [], automationError: 'database is locked' }, s = screen(failed);
+  assert.deepEqual(drawn(s.keys(), 16, 24), []);
+  assert.deepEqual(drawn(s.keys(), 0, 16), [0, 1, 2, ...range(8, 16)]);
+  s.keys()[25].act();
+  assert.deepEqual(drawn(s.keys(), 0, 24), range(0, 5));
+  // An approval that this read did not have is neither finished nor new.
+  const waits = { ...ACME, approvals: [approval(70, 1, 'Nightly check')] }, o = screen(waits);
+  for (const data of [failed, waits]) { o.update(data); assert.equal(o.fx, null); }
+  o.update(ACME);
+  assert.equal(o.fx.kind, 'boom');
+  // Nor is it new after a start whose first reads did not have the automations.
+  const late = screen(failed);
+  for (const data of [failed, waits]) { late.update(data); assert.equal(late.fx, null); }
+  late.update({ ...ACME, approvals: [approval(71, 1, 'Nightly check'), ...waits.approvals] });
+  assert.deepEqual([late.fx.kind, late.fx.from], ['ripple', 3]);
+});
+
+const WAVE = /fill="#(ffb340|30d158)" fill-opacity/;
+const waves = (s) => s.keys().some((k) => WAVE.test(k.image));
+test('switching starts no wave', () => {
+  const s = screen(ACME);
+  s.update(opens(2)); assert.equal(waves(s), false, 'by the Mac');
+  s.update(opens(1, 6, { ...ACME, wait: [...ACME.wait, ask(8, { bench: 1 })] })); assert.equal(waves(s), false, 'with a new item in the same read');
+  s.update(opens(1, 6)); assert.equal(waves(s), true);
+  s.enter(2); assert.equal(waves(s), false, 'by the deck, and the wave of the last one ends');
+  s.update(opens(1, 6)); assert.equal(waves(s), false);
+  s.keys()[25].act(); assert.equal(waves(s), false);
+  s.keys()[25].act(); assert.equal(waves(s), false);
+});
+
+test('a new item starts the ripple from its key, only in the workbench on screen', () => {
+  const s = screen(ACME), here = ask(8, { title: 'New here' }), there = ask(9, { bench: 2, title: 'New there' });
+  s.update({ ...ACME, wait: [...ACME.wait, there] });
+  assert.equal(s.fx, null);
+  // The item of another workbench stands before it in the list: the place on the row counts.
+  s.update({ ...ACME, wait: [there, ...ACME.wait.slice(0, 3), here, ...ACME.wait.slice(3)] });
+  assert.deepEqual([s.fx.kind, s.fx.from], ['ripple', 3]);
+  s.fx = null;
+  s.update({ ...ACME, wait: [...ACME.wait.slice(0, 3), here] });
+  assert.equal(s.fx, null, 'those that left are elsewhere');
+  s.update({ ...ACME, approvals: [approval(70, 1, 'Nightly check')], wait: [...ACME.wait.slice(0, 3), here] });
+  assert.deepEqual([s.fx.kind, s.fx.from], ['ripple', 4], 'an approval too');
+  // What arrives while another screen is on the deck is not news when the workbench is back.
+  for (const key of [15, 25]) {
+    const o = screen(ACME);
+    o.keys()[key].act();
+    o.update({ ...ACME, wait: [...ACME.wait, here] });
+    assert.equal(waves(o), false);
+  }
+});
+
+test('wants(): the asks and the requests to read next', async () => {
+  const r = rig(), s = card(request(), r.answers);
+  assert.deepEqual([s.wants(), s.unsettled], [{ watch: [], requests: [5], reply: false }, false]);
+  await r.ready();
+  s.answers.press(ask(), 0);
+  assert.deepEqual([s.wants(), s.unsettled], [{ watch: [1], requests: [5], reply: false }, true]);
+});
+
+test('a locked Mac draws nothing on any view, and the unlock brings the view back', () => {
+  for (const key of [15, 25]) {
+    const s = screen(ACME);
+    s.keys()[key].act();
+    const before = s.keys().map((k) => k.image);
+    s.update(LOCKED);
+    blank(s.keys());
+    s.update(ACME);
+    assert.deepEqual(s.keys().map((k) => k.image), before);
   }
 });

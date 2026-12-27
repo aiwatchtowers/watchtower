@@ -199,12 +199,6 @@ async function snapshot(watch = [], run = exec, requests = [], wantsReply = fals
   ];
   return { sessions, wait, hostUp: host.answered, locked: false, keyID: id, watched, requests: asked.statuses, requestError: asked.error, answered, benches, published, appUp, reply: answer, ...recipes };
 }
-async function week(run = exec) {
-  const d = JSON.parse(await run(CLI, ['usage', 'plans', '--json', '--provider', 'claude']));
-  const s = d.providers?.find((p) => p.provider === 'claude')?.status;
-  const l = s?.stale ? null : s?.limits?.find((x) => x.key === 'weekly_all'); // an old reading is no reading
-  return typeof l?.percent === 'number' ? Math.round(l.percent) : null;
-}
 // The weekly limits in percent; null is an old reading or none. Codex names its week by the length: the highest limit of 7 days.
 async function limits(run = exec) {
   const args = ['usage', 'plans', '--json', '--provider', 'all'];
@@ -236,4 +230,4 @@ const post = (json, run = exec) => notify(run, json, NOTIFICATION); // a signed 
 async function launch(run = exec) {
   await run('/usr/bin/open', ['-b', 'com.watchtower.desktop']).catch(() => { throw new Error('open failed'); });
 }
-module.exports = { snapshot, week, limits, launch, show, post, state };
+module.exports = { snapshot, limits, launch, show, post, state };

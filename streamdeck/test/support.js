@@ -80,7 +80,10 @@ const request = (id = 5, extra = {}) => ({
   key: 'r' + id, kind: 'hand', request: id, tool: 'Bash', summary: 'git push origin feature/export-csv\n# Push the export branch', clipped: false,
   title: 'Export to CSV', bench: 1, session: 1, ...extra
 });
-const snapshot = (extra = {}) => ({ locked: false, hostUp: true, sessions: [], wait: [ask()], keyID: KEY_ID, watched: new Map(), ...extra });
+const snapshot = (extra = {}) => ({
+  locked: false, hostUp: true, sessions: [], wait: [ask()], keyID: KEY_ID, watched: new Map(),
+  benches: [{ id: 1, name: 'acme' }], published: '1:1700000000000', appUp: true, reply: null, automations: [], approvals: [], automationError: '', ...extra
+});
 
 // An Answerer over fakes: a clock that moves by hand, posts that are kept, a Keychain read the test ends.
 function rig({ post } = {}) {

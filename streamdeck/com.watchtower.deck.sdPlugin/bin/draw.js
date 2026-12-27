@@ -83,10 +83,6 @@ function arc(level) {
   const x = n(72 + 58 * Math.sin(a)), y = n(72 - 58 * Math.cos(a));
   return `<path d="M72 14A58 58 0 ${a > Math.PI ? 1 : 0} 1 ${x} ${y}" fill="none" stroke="${c}" stroke-width="11" stroke-linecap="round"/>`;
 }
-function limit(level) {
-  const known = level !== null;
-  return svg(ring('#2a2e38') + (known ? arc(level) : '') + text(known ? level + '%' : '–', 72, 82, 42, '#fff', 'middle') + text('week', 72, 106, 24, '#9aa1ae', 'middle'));
-}
 // The question on the card, read key by key; an answer is one amber key.
 function tape(str, keys) {
   const size = whole(str, 33) ? 33 : 28, l = wrap(str, size), out = [];
@@ -209,4 +205,4 @@ function auto({ label, where, look }, t) {
   return svg(play('#4da3ff') + (where ? small(where, 40, 35, '#9aa1ae') : '') + name(label, 74, 3) + (look === 'running' ? running(t) : ''), DARK);
 }
 const over = (image, layer) => image.replace('</svg>', layer + '</svg>');
-module.exports = { ROOM, letters, advance, request, tool, TONE, svg, session, waiting, more, button, limit, tape, option, dimmed, state, wave, over, NIGHT, GOLD, n, place, logo, benches, others, plan, bench, all, auto };
+module.exports = { ROOM, letters, advance, request, tool, TONE, svg, session, waiting, more, button, tape, option, dimmed, state, wave, over, NIGHT, GOLD, n, place, logo, benches, others, plan, bench, all, auto };

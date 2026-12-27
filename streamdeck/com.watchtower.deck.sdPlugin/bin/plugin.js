@@ -6,11 +6,12 @@ const cells = new Map(), sent = new Map(); // context -> key index, context -> t
 const send = (m) => ws.readyState === 1 && ws.send(JSON.stringify(m));
 const log = (message) => send({ event: 'logMessage', payload: { message } });
 const keys = new KeyReader({ log });
+const called = (id) => (typeof id === 'number' ? 'ask ' + id : (id[0] === 'm' ? 'automation ' : 'request ') + id.slice(1));
 const answers = new Answerer({
-  keys, post: (json, id) => data.post(json).catch((e) => { log(`${typeof id === 'number' ? 'ask ' + id : 'request ' + id.slice(1)} not sent: ${e.message}`); throw e; })
+  keys, post: (json, id) => data.post(json).catch((e) => { log(`${called(id)} not sent: ${e.message}`); throw e; })
 });
 const screen = new Screen(answers);
-let failing = '', unread = '', timer = null, fast = false;
+let failing = '', unread = '', unlisted = '', timer = null, fast = false;
 function frame() {
   screen.tick();
   if (!cells.size) return;
@@ -25,24 +26,37 @@ function frame() {
 // Twice a second while a result is unknown: it shows soon, and a late write shows before Not sent is over.
 function schedule() {
   clearTimeout(timer);
-  fast = answers.unsettled; timer = setTimeout(poll, fast ? 500 : 2000);
+  fast = screen.unsettled; timer = setTimeout(poll, fast ? 500 : 2000);
 }
 async function poll() {
   timer = null;
   try {
-    const got = await data.snapshot(answers.watch, undefined, screen.requests);
+    const { watch, requests, reply } = screen.wants(), got = await data.snapshot(watch, undefined, requests, reply);
     screen.update(got); failing = '';
-    if (!got.locked) { // a locked read says nothing of the requests
+    if (!got.locked) { // a locked read says nothing of the rest
       if (got.requestError && got.requestError !== unread) log('requests not read: ' + got.requestError);
       unread = got.requestError || '';
+      if (got.automationError && got.automationError !== unlisted) log('automations not read: ' + got.automationError);
+      unlisted = got.automationError || '';
     }
   }
   catch (e) { screen.error = 'x'; if (failing !== e.message) log('read failed: ' + (failing = e.message)); }
   schedule();
 }
 async function limits() {
-  await screen.readLimit(data.week, log);
+  try { screen.limits(await data.limits()); } catch (e) { screen.limits({ claude: null, codex: null }); log('limits failed: ' + e.message); }
   setTimeout(limits, 60000);
+}
+// Shows a payload on the Mac; the logo's key starts the app when it does not run.
+async function show(go, k, context) {
+  let what = 'show';
+  try {
+    await data.show(go).catch((e) => {
+      if (!k.launch || e.message !== 'Watchtower is not running') throw e;
+      what = 'launch';
+      return data.launch();
+    });
+  } catch (e) { send({ event: 'showAlert', context }); log(`${what} failed: ${e.message}`); }
 }
 ws.onopen = () => { send({ event: arg('-registerEvent'), uuid: arg('-pluginUUID') }); poll(); limits(); setInterval(frame, 250); };
 ws.onclose = () => process.exit(0);
@@ -55,7 +69,8 @@ ws.onmessage = async ({ data: raw }) => {
   if (m.event === 'keyDown' && !screen.locked) { // the keys go blank only at the next frame
     const k = sent.get(m.context); // what the key shows, not what a newer read would put there
     if (!k) return;
-    if (k.act) { k.act(); frame(); if (timer && !fast && answers.unsettled) schedule(); }
-    if (k.go) try { await data.show(k.go); } catch (e) { send({ event: 'showAlert', context: m.context }); log('show failed: ' + e.message); }
+    let go = k.go;
+    if (k.act) { go = k.act() || go; frame(); if (timer && !fast && screen.unsettled) schedule(); }
+    if (go) await show(go, k, m.context);
   }
 };

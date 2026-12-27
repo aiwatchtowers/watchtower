@@ -289,35 +289,6 @@ test('the script posts its object under the given name, delivered at once', () =
   assert.deepEqual(posted, [[FIXTURE.notification, '{"v":1}', 'nil', true]]);
 });
 
-const plans = (claude) => async () => JSON.stringify({ providers: [{ provider: 'claude', ...claude }] });
-
-test('the week limit is a rounded percent', async () => {
-  assert.equal(await data.week(plans({ status: { limits: [{ key: 'weekly_all', percent: 61.6 }] } })), 62);
-});
-
-test('the week limit is asked for Claude only', async () => {
-  const calls = [];
-  await data.week(async (cmd, args) => { calls.push(args); return '{"providers":[]}'; });
-  assert.deepEqual(calls, [['usage', 'plans', '--json', '--provider', 'claude']]);
-});
-
-test('a stale week limit is no value', async () => {
-  const limits = [{ key: 'weekly_all', percent: 61.6 }];
-  assert.equal(await data.week(plans({ status: { stale: true, limits } })), null);
-  assert.equal(await data.week(plans({ status: { stale: false, limits } })), 62);
-});
-
-test('no reading of the week limit is null, not zero', async () => {
-  assert.equal(await data.week(plans({ status: null })), null);
-  assert.equal(await data.week(plans({ status: { limits: null } })), null);
-  assert.equal(await data.week(plans({ status: { limits: [{ key: 'session', percent: 3 }] } })), null);
-  assert.equal(await data.week(async () => '{"providers":[]}'), null);
-});
-
-test('a failed read of the week limit throws', async () => {
-  await assert.rejects(data.week(async () => { throw new Error('no CLI'); }), /no CLI/);
-});
-
 // Agents that wait for a permission, read by the plugin's own queries. `host` stands for the session host: every session given is live.
 const ASKED_AT = '2030-01-01T12:00:00.500Z';
 function agents(t, sessions, requests) {
