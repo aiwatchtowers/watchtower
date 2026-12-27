@@ -146,13 +146,15 @@ The plugin's sign of life moves from `agent_cwd_at` to its own column, `terminal
 | Writer of `hook_plugin_at` | When | Value |
 |---|---|---|
 | `StartHookPluginRun` | the run marks itself, before OpenCode starts | null |
-| `RecordHookPluginHeartbeat` | the plugin's `hello` or any later state or stop hook of the row's own conversation, only if the hook says `tool_guard: true`, the mark is null and the hook is not older than the run's start | the hook's time |
+| `RecordHookPluginHeartbeat` | the plugin's `hello` or any later state or stop hook of the row's own conversation, only if the hook says `tool_guard: true`, the run's own host watches it (below), the mark is null and the hook is not older than the run's start | the hook's time |
 | `ClearTerminalAgentState` | a session start of a run whose folder has no state hooks | null |
 | the Desktop's Start fresh (`TerminalSessionQueries.conversationResetColumns`) | a new conversation on the row | null |
 | the undo of a Start fresh that launched nothing (`TerminalSessionQueries.restoreConversation`) | the replaced conversation comes back, and its run may still be alive; only while no launch came since | the value Start fresh cleared |
 | the host's watch | each tick while this run's `guard-lost` file is there | null |
 
 `tool_guard` says that OpenCode took the plugin's hook before a tool and its permission check, which alone sees a `fetch(…)`. A plugin that loaded without one of them is alive but checks nothing, so it sets no mark, as today, and the watch treats it as silent.
+
+**Only a watched run is marked.** A host that watches a run's plugin puts `WATCHTOWER_RUN_WATCHED` into the run's environment, with the run's own token as its value; the plugin's hooks inherit it, and the hook asks for the mark only when the two are equal (`sessionhost.RunWatched`). A host of an older build does not set it, and one that passes on the variable of an outer run gave this run another token. So a session such a host runs is never marked, whatever its plugin says: its states are recorded, nobody stops it, and every arming refuses it (hand-over, the hand-over of its target, the undo of a take-back). A run dies with its host, so there is no run whose host changes: the owner restarts it under the new host.
 
 Nobody else writes it. The writers of `agent_cwd_at` (`markAgentRunOn`, `SetTerminalAgentCwd`, state writes, clear) no longer touch the mark.
 
@@ -176,12 +178,15 @@ The 20 s is measured: in Task 1 the slowest `hello` came 2.89 s after the launch
 
 **A guard lost later.** The plugin answers at the start, and then the hook program is gone or keeps failing: every call would pass, and the plugin cannot report it through a hook. So the plugin counts `watchman-guard` calls that gave no answer (not started, timed out, bad exit). After three in a row over at least 10 s it writes a file `guard-lost` beside `plugin.log`; the next good answer removes it. The host looks for the file every 2 s for as long as the run lives. File present and the session covered: stop, with the reason. Not covered: nothing is stopped, but the host clears the mark, so a hand-over (of the session or of its target) refuses it as silent. The hand-over reads only the database, never the file. The plugin is the only writer of the file, and the host, its only reader, ignores one that was there before its launch and was not written since (same time of change), so a file of an earlier run refuses nobody. When the guard answers again, the file goes away and the next state hook sets the mark. The 10 s let an app update replace the program without stopping anyone.
 
-**What the owner sees.** One journal item of kind `guard` with the limit `unreadable`: "Stopped: OpenCode did not load Watchtower's plugin, so nothing checked its calls. Restart the session." For a guard lost later: "Stopped: Watchtower's check stopped answering, so nothing checked the last calls." And the session's watch issue `missing`, whose help text on the Mac and the phone says the same for an agent with a plugin (shown as the code `silent`, decided by the registry's `hook_plugin`; never stored). Accepted limit: that text shows only on a working row, so once the run has ended the journal item is what the owner sees. The item goes to Waiting for you, like any other park. Watchman does not restart the session itself: the same plugin would most likely fail again. The drive (the step that starts the next open task) starts none on that target either, until a session under it was started since and reported, or the owner marked the item done or judged it (`TestDrive_SilentPluginStopIsNotRestarted`, `TestWatchmanTargetBusy`).
+**What the owner sees.** One journal item of kind `guard` with the limit `unreadable`: "Stopped: OpenCode did not load Watchtower's plugin, so nothing checked its calls. Restart the session." For a guard lost later: "Stopped: Watchtower's check stopped answering, so nothing checked the last calls." And the session's watch issue `missing`, whose help text on the Mac and the phone says the same for an agent with a plugin (shown as the code `silent`, decided by the registry's `hook_plugin`; never stored). Accepted limit: that text shows only on a working row, so once the run has ended the journal item is what the owner sees. The item goes to Waiting for you, like any other park. Watchman does not restart the session itself: the same plugin would most likely fail again. The drive (the step that starts the next open task) starts none on that target either (`db.WatchmanDriveHeld`), until a session under it was started since and ran (reported, for an agent with a plugin; a launch that failed is no run), or the owner marked the item done, judged it, or handed the target over anew. It holds the start of the next task only: the target is still finished once nothing is open, by a session on its umbrella branch too, and fix sessions, handover starts and stall restarts do not ask it. The drive asks before the start and the claim of the start asks again in its transaction (`TestDrive_SilentPluginStopIsNotRestarted`, `TestDrive_PluginStopBeforeTheClaim`, `TestWatchmanDriveHeld`).
 
-**A host of an older build** outlives an app update. It says in its hello which features it has. A Watchman start, or a launch under an arming, of a `HookPlugin` agent is refused when the host lacks `plugin_watch`: "Restart Watchtower's terminal host, then start the session." The owner's launch outside an arming goes on, unless the row holds a prompt; handing that session over later still checks the mark. This is P8.
+**A host of an older build** outlives an app update. It says in its hello which features it has. A Watchman start, or a launch under an arming, of a `HookPlugin` agent is refused when the host lacks `plugin_watch`: "Restart Watchtower's terminal host, then start the session." The owner's launch outside an arming goes on, unless the row holds a prompt; that session carries no mark, so handing it over later is refused, and the refusal says that after an update the terminal host is restarted first. This is P8.
 
 **Accepted limits.**
 
+- The host stops the program first and records the stop after it. A drive tick exactly between the two sees neither a live session nor the item, and may start one covered session; the watch covers that one too.
+- With every task done, a session that brings the umbrella to an approved head is started although a stop is open. If the plugin fails there again, that session is stopped and another one follows on a later tick, up to the day's cap of automatic starts.
+- A session that released the drive's hold and is then deleted no longer counts: the hold is back until the owner marks the item done.
 - Between the run's start and the stop (20 s and up to two ticks, longer while the database cannot be read) no prompt of ours runs. Only what the owner types there themself runs unchecked.
 - A session that becomes covered while its plugin is silent may run for one more tick, or until the grace ends if that is later.
 - With a clock set back and no read of the row before the launch, this run's start looks older than the launch: a silent covered session is not stopped, and no prompt or line goes in.
@@ -218,7 +223,7 @@ The 20 s is measured: in Task 1 the slowest `hello` came 2.89 s after the launch
 
 Last, after 1 to 5 are merged into the task branch: `Unguarded` leaves `opencode.Caps()`. The hand-over button, Watchman's starts, arming queries and the twin then treat OpenCode as Claude Code and Codex. The field stays in the registry for the next harness.
 
-The iPhone app needs no code change. It reads the capability from its bundled registry (`agent_capabilities.json`), so a phone offers the hand-over after its own update.
+The iPhone app needs no code change. It reads the capability from its bundled registry (`agent_capabilities.json`), so a phone offers the hand-over after its own update. A new phone with an old Mac shows the button and the Mac refuses: nothing is armed.
 
 ## Failure modes
 
@@ -288,6 +293,10 @@ The iPhone app needs no code change. It reads the capability from its bundled re
 | Watch | taken back while the watch decides | coverage is read again right before the stop; after that the owner restarts it | `TestPluginWatch_TakenBack` |
 | Watch | the Mac sleeps during the grace | the grace counts the host's running time, so waking up does not end it at once | `TestPluginWatch_Sleep` |
 | Host | older build without the watch | an armed launch is refused with the reason | `TestStart_HostWithoutPluginWatch` |
+| Host | older build runs an unarmed session whose plugin reports | no mark: the session goes on, hand-over, target and undo are refused; the same session restarted under a new host is taken | `TestWatchmanRefusesARunItsHostDoesNotWatch`, `TestLaunchTellsAWatchedRun`, `TestRunWatched` |
+| Drive | a stop is recorded between the look and the claim | the claim sees it, nothing starts, nothing counts against the day's cap | `TestDrive_PluginStopBeforeTheClaim`, `TestClaimWatchmanStart_DriveHeld` |
+| Drive | the next session's launch fails after a stop | the hold stays | `TestWatchmanDriveHeld_AnotherAgent` |
+| Drive | nothing is open and the stop's item still is | the target is finished | `TestDrive_SilentPluginStopIsNotRestarted` |
 | Arm | process dies before the commit | nothing written | existing arm tests |
 | Arm | a session of the target restarted meanwhile | refused inside the transaction | `TestWatchmanArmTarget_SessionRestartedMeanwhile` |
 
