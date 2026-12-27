@@ -3,6 +3,7 @@ package devpack
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -167,11 +168,27 @@ func linkedAdminDir(gitPath, top string) (string, error) {
 }
 
 // readLine is path's text without the space around it, "" for a path that is
-// not there or is a directory.
+// not there or is no regular file. Opened without blocking and checked once
+// open: a FIFO would hold the caller, and the trust lock with it, for ever.
 func readLine(path string) (string, error) {
-	b, err := os.ReadFile(path)
-	if err != nil && !notThere(err) && !errors.Is(err, syscall.EISDIR) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		if notThere(err) {
+			return "", nil
+		}
 		return "", err //nolint:wrapcheck // the callers only tell it from none
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return "", err //nolint:wrapcheck // as above
+	}
+	if !info.Mode().IsRegular() {
+		return "", nil
+	}
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return "", err //nolint:wrapcheck // as above
 	}
 	return strings.TrimSpace(string(b)), nil
 }

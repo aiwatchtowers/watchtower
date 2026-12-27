@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // linkedWorktree lays out a main checkout and a linked worktree the way git
@@ -408,5 +410,44 @@ func TestWorktreeOf(t *testing.T) {
 		if err == nil || got {
 			t.Errorf("%s cannot be read: %v %v, want an error", filepath.Base(dir), got, err)
 		}
+	}
+}
+
+// A FIFO in the place of a git file is no worktree, and is not waited on: the
+// caller may hold the trust lock.
+func TestMainCheckoutDoesNotWaitOnAFIFO(t *testing.T) {
+	for _, name := range []string{".git", "commondir", "gitdir"} {
+		t.Run(name, func(t *testing.T) {
+			main, wt := linkedWorktree(t)
+			path := filepath.Join(wt, ".git")
+			if name != ".git" {
+				path = filepath.Join(main, ".git", "worktrees", "s1", name)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(path, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan bool, 1)
+			go func() {
+				_, linked := MainCheckout(wt)
+				done <- linked
+			}()
+			select {
+			case linked := <-done:
+				if linked {
+					t.Error("a FIFO made a linked worktree")
+				}
+			case <-time.After(5 * time.Second):
+				t.Error("still waiting on the FIFO")
+				f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0) // lets the reader end
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = f.Close()
+				<-done
+			}
+		})
 	}
 }
