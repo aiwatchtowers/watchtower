@@ -109,6 +109,8 @@ extension AppState {
     /// itself, the owner, the connected sources and the account view models
     /// behind the Connect sheets. Nothing here asks macOS for anything.
     func wireOnboardingDatabase(_ manager: DatabaseManager) async {
+        // Before any view model: an id of another database is gone before one is chosen.
+        streamDeckWorkbench?.databaseOpened(path: manager.dbPool.path)
         databaseManager = manager
         errorMessage = nil
         await refreshOwner()
