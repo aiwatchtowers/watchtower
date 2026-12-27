@@ -298,7 +298,7 @@ func TestAgent03_RecipeEditMakesAutoGrantInactive(t *testing.T) {
 
 	// The owner re-confirms and re-grants the new hash; the run claimed under
 	// the old recipe still does not qualify.
-	require.NoError(t, f.d.ConfirmAutomation(a.ID, edited.ApprovalHash, time.Now()))
+	require.NoError(t, f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: edited.ApprovalHash, ContentHash: edited.ContentHash}, time.Now()))
 	f.grant(t, a.ID, "ext_write")
 	rc, row = f.propose(t, "ext_write", autoBinding(oldRun))
 	f.assertPendingAsk(t, rc, row, "a run claimed with the old recipe_hash")

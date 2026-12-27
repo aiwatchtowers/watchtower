@@ -5047,3 +5047,23 @@ CREATE TABLE IF NOT EXISTS account_secrets (
     updated_at TEXT    NOT NULL,  -- UTC, milliseconds
     PRIMARY KEY (kind, account_id)
 );
+
+-- automation_pushes: approved workbench recipes on their way to the default branch of an In Git folder, one row per recipe path (#3778). No foreign key on path: a deletion outlives its automation. Never journalled.
+CREATE TABLE IF NOT EXISTS automation_pushes (
+    path            TEXT PRIMARY KEY,                    -- absolute recipe path
+    workbench_id    INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    op              TEXT NOT NULL CHECK (op IN ('write','delete')),
+    recipe_text     TEXT NOT NULL,                       -- the exact approved bytes; 'delete': the text that was deleted
+    state           TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','waiting_network','refused_hook','conflict','refused_remote','refused_setup','pushed','idle')), -- idle = nothing to push
+    saved_here      INTEGER NOT NULL DEFAULT 0 CHECK (saved_here IN (0,1)), -- 1 = saved or deleted in the app, 0 = only confirmed
+    generation      INTEGER NOT NULL DEFAULT 1,          -- +1 on every enqueue and owner's choice
+    pushed_blob     TEXT NOT NULL DEFAULT '',            -- the blob last known on main; '' with a pushed_commit = no such file there
+    pushed_commit   TEXT NOT NULL DEFAULT '',            -- main's commit pushed_blob was seen in; '' = nothing known yet
+    detail          TEXT NOT NULL DEFAULT '',            -- git's or the hook's last lines
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT,                                -- RFC 3339 UTC
+    synced          INTEGER NOT NULL DEFAULT 0 CHECK (synced IN (0,1)), -- 1 = the folder was brought into step
+    notified_at     TEXT,                                -- the owner was told about this state
+    queued_at       TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);

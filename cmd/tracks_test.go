@@ -349,7 +349,7 @@ func TestTracksGenerate_RefusedForUnconfirmedCopy(t *testing.T) {
 	assert.NotEqual(t, 0, code)
 	assert.Equal(t, "Track my threads: your edited copy is not confirmed yet — confirm it in Automations → Built in\n", stderr)
 
-	require.NoError(t, c.d.ConfirmAutomation(a.ID, a.ApprovalHash, time.Now()))
+	require.NoError(t, c.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, time.Now()))
 	c.claim(t, c.builtinRow(t, trackMyThreadsID))
 	code, _, stderr = runCLI(t, "tracks", "generate", "--progress-json")
 	assert.NotEqual(t, 0, code)
@@ -595,7 +595,7 @@ func TestTracksInstruction_RefusesEditedRecipe(t *testing.T) {
 	other = strings.Replace(other, "track.scan({ instruction });", "track.scan({ instruction: instruction2 });", 1)
 	edited := c.handEdit(t, a, []byte(other))
 	require.Empty(t, edited.ParseError)
-	require.NoError(t, c.d.ConfirmAutomation(edited.ID, edited.ApprovalHash, time.Now()))
+	require.NoError(t, c.d.ConfirmAutomation(edited.ID, db.AutomationSeen{ApprovalHash: edited.ApprovalHash, ContentHash: edited.ContentHash}, time.Now()))
 	code, _, stderr = runCLI(t, "tracks", "instruction", strconv.Itoa(id), "--text", "watch the invoice")
 	assert.NotEqual(t, 0, code)
 	assert.Equal(t, "This watch was changed in the chat — change it there.\n", stderr)

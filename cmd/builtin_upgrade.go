@@ -300,7 +300,8 @@ func carryCustomPrompts(cfg *config.Config, database *db.DB, e builtin.Entry, no
 	if !row.Overridden || row.ParseError != "" || row.ContentHash != automations.ContentHash(data) {
 		return fmt.Errorf("built-in %s: the carried copy was not indexed as written", e.ID)
 	}
-	if err := database.ConfirmAutomation(row.ID, row.ApprovalHash, now); err != nil {
+	seen := db.AutomationSeen{ApprovalHash: row.ApprovalHash, ContentHash: automations.ContentHash(data)}
+	if err := database.ConfirmAutomation(row.ID, seen, now); err != nil {
 		return fmt.Errorf("confirming the carried copy: %w", err)
 	}
 	logger.Printf("built-in %s: your customised prompts were carried into its edited copy %s", e.ID, path)

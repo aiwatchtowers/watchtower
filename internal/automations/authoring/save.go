@@ -303,7 +303,8 @@ func executeSave(ctx context.Context, d Deps, raw json.RawMessage) (*SaveResult,
 	}
 	// A confirm that changes the hash restarts a schedule from now: no
 	// catch-up for the unconfirmed window (db.ConfirmAutomation).
-	if err := d.DB.ConfirmAutomation(a.ID, p.ApprovalHash, clock.Now()); err != nil {
+	seen := db.AutomationSeen{ApprovalHash: p.ApprovalHash, ContentHash: automations.ContentHash([]byte(p.RecipeText)), SavedHere: true}
+	if err := d.DB.ConfirmAutomation(a.ID, seen, clock.Now()); err != nil {
 		return nil, fmt.Errorf("saved %s but not confirmed: %w", a.Path, err)
 	}
 	return &SaveResult{AutomationID: a.ID, Path: a.Path, ApprovalHash: p.ApprovalHash, Confirmed: true}, nil

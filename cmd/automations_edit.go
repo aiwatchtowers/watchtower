@@ -433,14 +433,24 @@ func setAutomationsEnabled(cmd *cobra.Command, database *db.DB, arg string, on b
 	return nil
 }
 
+// contentHashFlag is confirm's --content-hash: the content hash of the text
+// the caller reviewed.
+const contentHashFlag = "content-hash"
+
 // runAutomationsConfirm records the owner's confirmation of the recipe at
-// --hash (spec §2.5 (c)). Refused under an AI agent's markers (AGENT-07): an
+// --hash (spec §2.5 (c)) and --content-hash; without the latter it confirms
+// the text as it was before the owner's window, so an edit made while the
+// window is open is refused. Refused under an AI agent's markers (AGENT-07): an
 // agent must not confirm the manifest it may have written.
 func runAutomationsConfirm(cmd *cobra.Command, args []string) error {
 	if err := refuseUnderAgent("confirm an automation"); err != nil {
 		return err
 	}
-	if err := confirmWithOwner("confirm an automation", automationConfirmDetail(args[0])); err != nil {
+	detail, contentHash := automationConfirmDetailHash(args[0])
+	if cmd.Flags().Changed(contentHashFlag) {
+		contentHash = autoFlags.ContentHash
+	}
+	if err := confirmWithOwner("confirm an automation", detail); err != nil {
 		return err
 	}
 	id, err := parseAutomationID("automation id", args[0])
@@ -458,7 +468,7 @@ func runAutomationsConfirm(cmd *cobra.Command, args []string) error {
 	if err := refuseAutomationByPolicy(database, id); err != nil {
 		return err
 	}
-	if err := database.ConfirmAutomation(id, autoFlags.Hash, time.Now()); err != nil {
+	if err := database.ConfirmAutomation(id, db.AutomationSeen{ApprovalHash: autoFlags.Hash, ContentHash: contentHash}, time.Now()); err != nil {
 		if errors.Is(err, db.ErrHashMismatch) {
 			return fmt.Errorf("%w — the recipe changed since you reviewed it; check it again with `watchtower automations show %d`", err, id)
 		}
@@ -611,7 +621,8 @@ func runAutomationsSave(cmd *cobra.Command, _ []string) error {
 	}
 	out := saveJSON{AutomationID: a.ID, Path: a.Path, ApprovalHash: a.ApprovalHash}
 	if autoFlags.ConfirmHash != "" {
-		if err := database.ConfirmAutomation(a.ID, autoFlags.ConfirmHash, time.Now()); err != nil {
+		seen := db.AutomationSeen{ApprovalHash: autoFlags.ConfirmHash, ContentHash: automations.ContentHash(data), SavedHere: true}
+		if err := database.ConfirmAutomation(a.ID, seen, time.Now()); err != nil {
 			return fmt.Errorf("saved %s but not confirmed: %w", a.Path, err)
 		}
 		out.Confirmed = true
@@ -730,7 +741,7 @@ func runAutomationsDelete(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := database.DeleteIdleAutomation(id); err != nil {
+	if err := database.DeleteIdleAutomation(id, time.Now()); err != nil {
 		if errors.Is(err, db.ErrAutomationActive) {
 			return fmt.Errorf("%w — cancel it first (`watchtower automations cancel <run-id>`)", err)
 		}
@@ -849,7 +860,8 @@ func saveBuiltinCopy(cmd *cobra.Command, cfg *config.Config, database *db.DB, id
 	}
 	out := saveJSON{AutomationID: a.ID, Path: a.Path, ApprovalHash: a.ApprovalHash, Confirmed: a.Confirmed()}
 	if autoFlags.ConfirmHash != "" {
-		if err := database.ConfirmAutomation(a.ID, autoFlags.ConfirmHash, time.Now()); err != nil {
+		seen := db.AutomationSeen{ApprovalHash: autoFlags.ConfirmHash, ContentHash: automations.ContentHash(data), SavedHere: true}
+		if err := database.ConfirmAutomation(a.ID, seen, time.Now()); err != nil {
 			return fmt.Errorf("saved %s but not confirmed: %w", path, err)
 		}
 		out.Confirmed = true

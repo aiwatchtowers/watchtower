@@ -484,7 +484,7 @@ func startShellRun(t *testing.T, f *exFixture, wb int64, folder, cmd, script, ex
 	if a.ParseError != "" {
 		t.Fatalf("the recipe does not parse: %s", a.ParseError)
 	}
-	if err := f.d.ConfirmAutomation(a.ID, a.ApprovalHash, exStart); err != nil {
+	if err := f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, exStart); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.d.SetAutomationEnabled(a.ID, true, exStart); err != nil {

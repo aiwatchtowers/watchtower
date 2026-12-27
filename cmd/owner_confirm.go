@@ -122,20 +122,27 @@ func recipeConfirmDetail(a *db.Automation) string {
 
 // automationConfirmDetail reads the automation arg names for the window.
 func automationConfirmDetail(arg string) string {
+	detail, _ := automationConfirmDetailHash(arg)
+	return detail
+}
+
+// automationConfirmDetailHash is automationConfirmDetail with the content hash
+// of the text the window shows ("" when it could not be read).
+func automationConfirmDetailHash(arg string) (detail, contentHash string) {
 	id, err := parseAutomationID("automation id", arg)
 	if err != nil {
-		return detailUnavailable(err)
+		return detailUnavailable(err), ""
 	}
 	database, err := openDBFromConfig()
 	if err != nil {
-		return detailUnavailable(err)
+		return detailUnavailable(err), ""
 	}
 	defer database.Close()
 	a, err := database.GetAutomation(id)
 	if err != nil {
-		return detailUnavailable(err)
+		return detailUnavailable(err), ""
 	}
-	return recipeConfirmDetail(a)
+	return recipeConfirmDetail(a), a.ContentHash
 }
 
 // inboxReplyConfirmDetail is the window's text for a Reply press: the

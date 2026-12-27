@@ -329,7 +329,7 @@ func TestDraftAutomation_RefusesDryRunOfUnconfirmedRecipe(t *testing.T) {
 	}
 
 	// Once the owner confirmed it, the same text dry-runs.
-	if err := f.d.ConfirmAutomation(a.ID, a.ApprovalHash, draftNow); err != nil {
+	if err := f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, draftNow); err != nil {
 		t.Fatal(err)
 	}
 	if res, _ := f.call(t, map[string]any{"recipe_text": text}); res.DryRun == nil || res.DryRun.Status != db.RunSucceeded {

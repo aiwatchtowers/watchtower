@@ -48,7 +48,7 @@ type automationsFlags struct {
 	Render            bool     // install-template --render
 	Output            int64    // reply --output
 	Action            int      // reply --action
-	ContentHash       string   // reply --content-hash ("" = not checked)
+	ContentHash       string   // reply and confirm --content-hash (reply: "" = not checked)
 	Slug              string   // validate --slug, with "-" (stdin); preview --slug
 	Stdin             bool     // preview --stdin
 	Builtin           string   // preview --builtin
@@ -134,6 +134,8 @@ func init() {
 	preview.Flags().StringVar(&autoFlags.Slug, "slug", "", "the saved automation the text edits (omit for a new recipe)")
 	preview.Flags().StringVar(&autoFlags.Builtin, "builtin", "", "the built-in the text edits")
 	confirm.Flags().StringVar(&autoFlags.Hash, "hash", "", "the approval hash being confirmed (required)")
+	confirm.Flags().StringVar(&autoFlags.ContentHash, contentHashFlag, "",
+		"the content hash of the recipe text you reviewed; another text is refused (default: the text as it is now)")
 	auto.Flags().StringVar(&autoFlags.Hash, "hash", "", "the approval hash the grant binds to (required for on)")
 	run.Flags().Int64Var(&autoFlags.RerunOf, "rerun-of", 0, "the run this one reruns")
 	run.Flags().StringVar(&autoFlags.Since, "since", "", "a watch recipe's run: scan history from this RFC 3339 instant")

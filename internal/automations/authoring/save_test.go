@@ -59,7 +59,7 @@ func (f *saveFixture) existing(t *testing.T, slug, text string) db.Automation {
 		t.Fatal(err)
 	}
 	a := f.unconfirmed(t, slug, text)
-	if err := f.d.ConfirmAutomation(a.ID, a.ApprovalHash, draftNow); err != nil {
+	if err := f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, draftNow); err != nil {
 		t.Fatal(err)
 	}
 	return f.automation(t, slug)

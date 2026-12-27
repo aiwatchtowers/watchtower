@@ -152,7 +152,7 @@ func (f *watchFixture) addWatch(t *testing.T, slug, instruction string, confirm,
 		t.Fatal(err)
 	}
 	if confirm {
-		if err := f.d.ConfirmAutomation(a.ID, a.ApprovalHash, f.clock.Now()); err != nil {
+		if err := f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, f.clock.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -477,7 +477,7 @@ func TestWatchSlot_InstructionMirroredToTrack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.d.ConfirmAutomation(b.ID, b.ApprovalHash, f.clock.Now()); err != nil {
+	if err := f.d.ConfirmAutomation(b.ID, db.AutomationSeen{ApprovalHash: b.ApprovalHash, ContentHash: b.ContentHash}, f.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
 	f.seedActivity(t, "a chargeback came in")
@@ -626,7 +626,7 @@ func TestWatchSlot_StaleRunNeverOverwritesTheMirror(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.d.ConfirmAutomation(b.ID, b.ApprovalHash, f.clock.Now()); err != nil {
+	if err := f.d.ConfirmAutomation(b.ID, db.AutomationSeen{ApprovalHash: b.ApprovalHash, ContentHash: b.ContentHash}, f.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
 	owner, err := f.d.ResolveOwner()

@@ -76,7 +76,7 @@ func (w *wbE2E) seedRecipe(t *testing.T, slug string) db.Automation {
 	if a.ParseError != "" {
 		t.Fatalf("%s does not parse: %s", slug, a.ParseError)
 	}
-	if err := w.d.ConfirmAutomation(a.ID, a.ApprovalHash, exStart); err != nil {
+	if err := w.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, exStart); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.d.SetAutomationEnabled(a.ID, true, exStart); err != nil {

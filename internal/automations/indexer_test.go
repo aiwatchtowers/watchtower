@@ -91,7 +91,7 @@ func (f *indexerFixture) row(t *testing.T, slug string) *db.Automation {
 func (f *indexerFixture) confirmEnable(t *testing.T, slug string) {
 	t.Helper()
 	a := f.row(t, slug)
-	if err := f.d.ConfirmAutomation(a.ID, a.ApprovalHash, f.clock.now); err != nil {
+	if err := f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, f.clock.now); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.d.SetAutomationEnabled(a.ID, true, f.clock.now); err != nil {

@@ -9,6 +9,7 @@ agent_session_tombstones	Never
 aoh_goose_db_version	HostLocal
 automation_draft_cache	HostLocal
 automation_outputs	JournalOwner
+automation_pushes	HostLocal
 automation_run_replay	Journal
 automation_run_steps	Journal
 automation_runs	Journal

@@ -1072,7 +1072,8 @@ func runTracksInstruction(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := database.ConfirmAutomation(saved.ID, saved.ApprovalHash, time.Now()); err != nil {
+	seen := db.AutomationSeen{ApprovalHash: saved.ApprovalHash, ContentHash: automations.ContentHash(data)}
+	if err := database.ConfirmAutomation(saved.ID, seen, time.Now()); err != nil {
 		return err
 	}
 	if err := database.SetWatchInstruction(t.ID, text); err != nil {

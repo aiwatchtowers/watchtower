@@ -431,28 +431,45 @@ func (db *DB) DisableRunawayAutomation(id int64, reason string, now time.Time) e
 	return requireAutomationRow(res, id)
 }
 
-// ConfirmAutomation records the owner's confirmation of hash. A hash that is
-// empty or not the row's current approval_hash fails with ErrHashMismatch and
-// leaves the row unchanged; a missing row fails with ErrAutomationNotFound.
+// AutomationSeen is what the owner saw when they confirmed.
+type AutomationSeen struct {
+	ApprovalHash, ContentHash string
+	SavedHere                 bool // the text was saved in the app, not only confirmed
+}
+
+// ConfirmAutomation records the owner's confirmation of the recipe in seen
+// and, in the same transaction, queues a workbench recipe's push. A hash that
+// is empty or not the row's current one fails with ErrHashMismatch and leaves
+// everything unchanged; a missing row fails with ErrAutomationNotFound.
 // A confirmation that changes confirmed_hash also sets last_scheduled_for =
 // now, so the scheduler never catches up on the ticks
 // the recipe spent unconfirmed (the same rule as enabling); confirming the
 // already confirmed hash again keeps the schedule point.
-func (db *DB) ConfirmAutomation(id int64, hash string, now time.Time) error {
-	if hash == "" {
+func (db *DB) ConfirmAutomation(id int64, seen AutomationSeen, now time.Time) error {
+	if seen.ApprovalHash == "" || seen.ContentHash == "" {
 		return fmt.Errorf("automation %d: empty hash: %w", id, ErrHashMismatch)
 	}
 	stamp := formatAutomationTime(now)
-	res, err := db.Exec(`UPDATE automations SET
-		last_scheduled_for = CASE WHEN confirmed_hash != ? THEN ? ELSE last_scheduled_for END,
-		confirmed_hash = ?, updated_at = ?
-		WHERE id = ? AND approval_hash = ?`, hash, stamp, hash, stamp, id, hash)
+	var n int64
+	err := db.WithTx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE automations SET
+			last_scheduled_for = CASE WHEN confirmed_hash != ? THEN ? ELSE last_scheduled_for END,
+			confirmed_hash = ?, updated_at = ?
+			WHERE id = ? AND approval_hash = ? AND content_hash = ?`,
+			seen.ApprovalHash, stamp, seen.ApprovalHash, stamp, id, seen.ApprovalHash, seen.ContentHash)
+		if err != nil {
+			return fmt.Errorf("confirming automation %d: %w", id, err)
+		}
+		if n, err = res.RowsAffected(); err != nil {
+			return fmt.Errorf("confirming automation %d: %w", id, err)
+		}
+		if n == 0 {
+			return nil
+		}
+		return enqueueAutomationPush(tx, id, PushOpWrite, seen.SavedHere, now, "")
+	})
 	if err != nil {
-		return fmt.Errorf("confirming automation %d: %w", id, err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("confirming automation %d: %w", id, err)
+		return err
 	}
 	if n == 1 {
 		return nil

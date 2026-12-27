@@ -116,7 +116,7 @@ func TestAutomation_PolicyErrorNeverAutoDisables(t *testing.T) {
 		if a.ParseError != "" {
 			t.Fatalf("does not parse: %s", a.ParseError)
 		}
-		if err := w.d.ConfirmAutomation(a.ID, a.ApprovalHash, exStart); err != nil {
+		if err := w.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, exStart); err != nil {
 			t.Fatal(err)
 		}
 		if err := w.d.SetAutomationEnabled(a.ID, true, exStart); err != nil {

@@ -457,7 +457,7 @@ func TestReactionsBuiltin_UnconfirmedCopyClaimsNothing(t *testing.T) {
 	assert.Empty(t, f.runs(t))
 	assert.Zero(t, f.gen.calls)
 
-	require.NoError(t, f.db.ConfirmAutomation(a.ID, a.ApprovalHash, time.Now()))
+	require.NoError(t, f.db.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, time.Now()))
 	f.poll()
 	assert.Equal(t, []string{"dispatched", "dispatched"}, f.ledger(t), "each reaction once after confirmation")
 	f.poll()
@@ -472,7 +472,7 @@ func TestReactionsBuiltin_ScriptWithoutComposeFinalizesFailed(t *testing.T) {
 	require.Positive(t, i)
 	a := f.writeReactionsCopy(t, []byte(shipped[:i]+"```js\nlog(\"not composing\");\n```\n"))
 	require.Empty(t, a.ParseError)
-	require.NoError(t, f.db.ConfirmAutomation(a.ID, a.ApprovalHash, time.Now()))
+	require.NoError(t, f.db.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, time.Now()))
 	f.lister.set(ownerReaction("111.1", "white_check_mark"))
 
 	f.poll()
@@ -494,7 +494,7 @@ func TestReactionsBuiltin_ScriptThatThrowsFinalizesFailed(t *testing.T) {
 	i := strings.Index(shipped, "```js")
 	require.Positive(t, i)
 	a := f.writeReactionsCopy(t, []byte(shipped[:i]+"```js\nthrow new Error(\"boom\");\n```\n"))
-	require.NoError(t, f.db.ConfirmAutomation(a.ID, a.ApprovalHash, time.Now()))
+	require.NoError(t, f.db.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, time.Now()))
 	f.lister.set(ownerReaction("111.1", "white_check_mark"))
 
 	f.poll()
@@ -562,7 +562,7 @@ func TestReactionsBuiltin_EventsStillPublished(t *testing.T) {
 	assert.Equal(t, 1, published(bus), "an unconfirmed copy still publishes slack.reaction_added")
 	assert.Empty(t, f.ledger(t))
 
-	require.NoError(t, f.db.ConfirmAutomation(a.ID, a.ApprovalHash, time.Now()))
+	require.NoError(t, f.db.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, time.Now()))
 	ts2 := fmt.Sprintf("%d.000200", time.Now().Unix()+5)
 	f.lister.set(ownerReaction(ts, "white_check_mark"), ownerReaction(ts2, "white_check_mark"))
 	f.poll()
