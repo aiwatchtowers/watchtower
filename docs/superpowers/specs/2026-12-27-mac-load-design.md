@@ -2,6 +2,7 @@
 
 **Status:** waiting for the owner's review
 **Target:** #1437
+**Mockup:** [`docs/design/mockups/mac-load/`](../../design/mockups/mac-load/README.md). Where it and this spec differ, this spec wins
 
 ## 1. What and why
 
@@ -55,11 +56,11 @@ Everything is read through system calls. No helper process is started.
 CPU 34%    RAM 41 of 64 GB · swap 2 GB    Disk 212 GB free
 ```
 
-A click opens the charts. The menu bar label itself does not change.
+It sits below the plan cards. A click opens the charts. Without an answer from the daemon the line is not shown. The menu bar label itself does not change.
 
-**Mac, Usage.** A new tab, **This Mac**: the live numbers on top, then CPU, memory with swap, and disk speed over Hour, Day, Week or Year.
+**Mac, Usage.** A new tab, **This Mac**: the live numbers on top, then CPU, memory with swap, and disk speed over Hour, Day, Week or Year. Just after turning on it shows the numbers and says that history starts now. When the daemon does not answer it shows dashes, says that the background service is not running, and asks again every 2 s. The tab is shown only while the switch is on; if it was the selected tab when the switch goes off, Usage shows Plans.
 
-**iPhone, Usage screen.** A section with the same numbers and charts. While it is on screen the phone repeats an "I am looking" request, as the session chat does, and the hub publishes new numbers every 5 s over the relay and every 30 s over iCloud. When the screen closes, publishing stops within 2 minutes. The section always says when its numbers were taken. A hub that does not support this shows no section.
+**iPhone, Usage screen.** A section with the same numbers and charts. While it is on screen the phone repeats an "I am looking" request, as the session chat does, and the hub publishes new numbers every 5 s over the relay and every 30 s over iCloud. When the screen closes, publishing stops within 2 minutes. The section always says when its numbers were taken: before the first answer it says it waits for the Mac, and when the Mac stops answering the last numbers stay with their age. A hub that does not support this shows no section.
 
 **Stream Deck.** Three keys in the bottom row, in the places that are empty today (27, 28, 29), on the workbench screen and the picker:
 
@@ -69,22 +70,35 @@ A click opens the charts. The menu bar label itself does not change.
 ```
 
 - They refresh with the plugin's 2 s poll, and only while those keys are drawn and the Mac is unlocked. The plugin asks the daemon's socket and starts no process for it.
-- Colour: normal, amber, red. CPU and SSD: amber from 80%, red from 95%. RAM follows the system's own memory pressure (normal, warning, critical), because a high percentage alone is normal on macOS.
+- They look like the Claude and Codex keys beside them: a ring, a percentage, a name. CPU and SSD use the same colours as those (orange from 70%, red from 90%). RAM follows the system's own memory pressure (normal, warning, critical), because a high percentage alone is normal on macOS.
 - A press opens the **This Mac** tab.
-- Without an answer from the daemon the keys show a dash; the rest of the deck works as before.
+- Without an answer within 1 s the keys show a dash. The question is asked beside the poll, so a slow daemon never delays the rest of the deck.
 
 **The switch.** Settings → General, **Show this Mac's load**, off by default: other users of the app pay nothing for it. Off means no samples, no tab, no tray line, no phone section and dark deck keys. History already collected stays until it ages out.
 
-## 6. Checks
+## 6. When something fails
+
+| What fails | What happens | Test |
+|---|---|---|
+| The daemon is stopped or hangs | Mac: dashes and a line of text; tray: no line; deck: dashes; phone: the last numbers with their age. Each asks again by itself | Each surface against a socket that is absent and one that never answers |
+| One number cannot be read | That number is absent, the others are shown | A reader that fails for one number |
+| A history file is damaged or cut short | Readable samples are kept, bad lines are skipped, the chart has a gap | A file with a half-written last line and one with garbage |
+| The disk is full or the write fails | The sample is lost and logged once an hour at most; live numbers go on | A writer that fails |
+| The daemon stops while it thins out old samples | The old file stays whole until the new one replaces it | A stop between the two steps |
+| Two daemons overlap at a restart | A minute stored twice counts once | Two samples for one minute |
+| The clock jumps back, or the Mac slept | No negative or huge values: a pair of readings that makes no sense gives no sample | Counters and clock moved back; a gap of hours |
+| The phone disappears without saying so | Publishing stops within 2 minutes of its last request | A watch that is never repeated |
+| Several viewers at once | They share one live sample when it is less than a second old | Three readers at the same moment |
+
+## 7. Checks
 
 - With nobody looking, exactly one sample a minute; after the last viewer leaves, live sampling stops.
 - With the switch off, no sample at all.
 - The numbers agree with Activity Monitor within a few percent.
-- Restart, sleep and a damaged history file: the daemon starts, the chart shows a gap.
 - The daemon's own CPU use before and after, measured over 10 minutes.
 - An older phone, hub or deck plugin keeps working beside a newer one.
 
-## 7. Left to the builder
+## 8. Left to the builder
 
 File format and names, command and record names, how a year of points is thinned out for the phone, chart details within the design kit.
 
@@ -96,4 +110,15 @@ File format and names, command and record names, how a year of points is thinned
 - Shown on the Mac, the iPhone and the Stream Deck, with history — conversation.
 - Collecting must not load the Mac or affect the app — conversation.
 
-Proposed by the agent, for the owner to confirm in this review: the switch is off by default; no alerts; 7 days by minute and a year by hour; the colour thresholds; what a press on a deck key does.
+### Proposed by the agent
+
+The owner confirms these in the review of this spec. If one is refused, only the last column changes.
+
+| Proposal | If refused |
+|---|---|
+| The switch is off by default | It is on by default, for every user |
+| History: 7 days by minute, a year by hour | Other periods; the files grow or shrink |
+| Deck colours as on the plan keys, RAM by memory pressure | Other thresholds, or RAM by percentage |
+| A press on a deck key opens the **This Mac** tab | A press does nothing |
+| A line in the tray popup, a tab in Usage, a section on the phone's Usage screen (changes to existing screens) | The refused place is left out |
+| No alerts | A separate feature with its own spec |
