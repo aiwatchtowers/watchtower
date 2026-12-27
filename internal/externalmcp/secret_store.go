@@ -1,17 +1,16 @@
 // Package externalmcp stores the per-connection secret (env vars for stdio
 // servers, headers for http servers) backing an owner-added Quick Connection
-// as its own 0600 file, never in the database or on argv.
+// in the sealed sign-in store, never in a readable column or on argv.
 package externalmcp
 
 import (
-	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
+	"io/fs"
 	"time"
 
-	"watchtower/internal/fsutil"
+	"watchtower/internal/secretstore"
 )
 
 // OAuthGrant is the OAuth 2.1 grant behind an http connection signed in via
@@ -44,23 +43,25 @@ type Secret struct {
 	OAuth   *OAuthGrant       `json:"oauth,omitempty"`
 }
 
-type SecretStore struct {
-	path string
-}
+// SecretStore keeps one connection's secret; Exists, Delete, Lock and
+// CheckWritable are the sign-in store's. Every chat launch is its own
+// process, and two of them refreshing with the same rotating refresh token
+// burn it: hold the Lock over load, refresh and save, and Load after taking
+// it.
+type SecretStore struct{ secretstore.Item }
 
 func NewSecretStore(workspaceDir string, connectionID int64) *SecretStore {
-	return &SecretStore{
-		path: filepath.Join(workspaceDir, fmt.Sprintf("mcp_secret_%d.json", connectionID)),
-	}
+	return &SecretStore{secretstore.Item{Dir: workspaceDir, Kind: secretstore.MCPSecret, AccountID: connectionID}}
 }
 
+// Load returns nil, nil when no secret is saved.
 func (s *SecretStore) Load() (*Secret, error) {
-	data, err := os.ReadFile(s.path)
+	data, err := s.Item.Load()
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("reading mcp secret: %w", err)
+		return nil, err
 	}
 	var sec Secret
 	if err := json.Unmarshal(data, &sec); err != nil {
@@ -69,102 +70,13 @@ func (s *SecretStore) Load() (*Secret, error) {
 	return &sec, nil
 }
 
-// Save writes sec atomically: it writes to path+".tmp" and renames that
-// over the destination (same directory, so the rename is on one
-// filesystem and atomic). A crash or failure mid-write leaves the previous
-// file (or none) intact rather than a half-written one — load-bearing for
-// callers persisting a just-rotated OAuth token, where a torn write would
-// burn both the old and new refresh token.
-//
-// The temp file is created with O_EXCL rather than via os.WriteFile: a
-// leftover tmpPath from a prior interrupted Save (process killed between
-// the old WriteFile and Rename) could carry a mode wider than 0600 — say,
-// created under a permissive umask by an older build — and os.WriteFile
-// does NOT reset an already-existing file's mode, so writing over it would
-// silently rename that wider-permission file into place as the live
-// secret. A stale *regular file* left at tmpPath is always safe to discard
-// (Save always regenerates it from scratch), so it is removed first, then
-// O_EXCL guarantees the file this call writes is a fresh one created at
-// exactly 0600. Anything else occupying tmpPath (a directory, say) is left
-// alone — O_EXCL then fails loudly rather than this method silently
-// deleting something unexpected.
+// Save has committed sec when it returns nil, and leaves the previous secret
+// as it was when it fails: load-bearing for a just-rotated OAuth token, where
+// a half-done write would burn both the old and the new refresh token.
 func (s *SecretStore) Save(sec *Secret) error {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return fmt.Errorf("creating secret directory: %w", err)
-	}
 	data, err := json.MarshalIndent(sec, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshaling mcp secret: %w", err)
 	}
-
-	tmpPath := s.path + ".tmp"
-	if fi, statErr := os.Lstat(tmpPath); statErr == nil {
-		if fi.Mode().IsRegular() {
-			if err := os.Remove(tmpPath); err != nil {
-				return fmt.Errorf("removing stale temp secret file: %w", err)
-			}
-		}
-	} else if !os.IsNotExist(statErr) {
-		return fmt.Errorf("checking temp secret file: %w", statErr)
-	}
-	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return fmt.Errorf("creating temp secret file: %w", err)
-	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("writing temp secret file: %w", err)
-	}
-	// Sync before rename so the write is durable on disk before the rename
-	// makes it visible — without this, a crash right after Save returns
-	// could still lose the write despite the rename having "completed",
-	// which would defeat the crash-survival contract this method promises
-	// for a just-rotated OAuth token.
-	if err := f.Sync(); err != nil {
-		f.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("syncing temp secret file: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("closing temp secret file: %w", err)
-	}
-	if err := os.Rename(tmpPath, s.path); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("renaming temp secret file into place: %w", err)
-	}
-	return nil
-}
-
-// Lock takes the cross-process lock that serializes a load→refresh→save of
-// this connection's OAuth grant (fsutil.LockFile on a sibling .lock file):
-// every chat launch is its own process, and two of them refreshing with the
-// same rotating refresh token burn it. Re-Load after taking it.
-func (s *SecretStore) Lock(ctx context.Context) (func(), error) {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return nil, fmt.Errorf("creating secret directory: %w", err)
-	}
-	unlock, err := fsutil.LockFile(ctx, s.path+".lock")
-	if err != nil {
-		return nil, fmt.Errorf("locking mcp secret: %w", err)
-	}
-	return unlock, nil
-}
-
-func (s *SecretStore) Delete() error {
-	err := os.Remove(s.path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	return err
-}
-
-func (s *SecretStore) Exists() bool {
-	_, err := os.Stat(s.path)
-	return err == nil
-}
-
-func (s *SecretStore) Path() string {
-	return s.path
+	return s.Item.Save(data)
 }

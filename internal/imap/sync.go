@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/netsec"
 	"watchtower/internal/oauthclient"
+	"watchtower/internal/secretstore"
 	"watchtower/internal/sourcediff"
 )
 
@@ -349,6 +350,9 @@ func (s *Syncer) recordAuthResult(err error) {
 			s.logger.Printf("imap account %d: clear auth state: %v", s.account.ID, dbErr)
 		}
 		return
+	}
+	if errors.Is(err, secretstore.ErrUnavailable) {
+		return // the sign-in may be fine
 	}
 	if errors.Is(err, oauthclient.ErrClientRejected) {
 		// Microsoft refused the Outlook account's OAuth client: Re-login

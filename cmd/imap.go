@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/imap"
+	"watchtower/internal/oauthclient"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -66,23 +68,22 @@ func init() {
 }
 
 // createEmailAccountWithCredentials creates the email_accounts row and then
-// persists its credentials, rolling back the row (best-effort) if the
-// credential save fails. Without this, a save failure after the row already
-// exists leaves an orphaned "ok"-status ghost account: it looks connected in
-// `imap list`/the Desktop UI, but can never actually sync since no
-// credentials were ever written for it. Shared by `imap add` and
-// `outlook login`. Returns the new account's ID on success.
-func createEmailAccountWithCredentials(database *db.DB, workspaceDir string, account db.EmailAccount, creds *imap.Credentials, warnOut io.Writer) (int64, error) {
+// persists its credentials, with the company's Microsoft client when it has
+// one, rolling back the row (best-effort) if a save fails. Without this, a
+// save failure after the row already exists leaves an orphaned "ok"-status
+// ghost account: it looks connected in `imap list`/the Desktop UI, but can
+// never actually sync since no credentials were ever written for it. Shared by
+// `imap add` and `outlook login`. Returns the new account's ID on success.
+func createEmailAccountWithCredentials(ctx context.Context, database *db.DB, workspaceDir string, account db.EmailAccount, creds *imap.Credentials, client *oauthclient.Client, warnOut io.Writer) (int64, error) {
 	id, err := database.CreateEmailAccount(account)
 	if err != nil {
 		return 0, fmt.Errorf("saving account: %w", err)
 	}
-	store := imap.NewCredentialStore(workspaceDir, id)
-	if err := store.Save(creds); err != nil {
+	if err := saveEmailSignIn(ctx, database, workspaceDir, id, creds, client, warnOut); err != nil {
 		if delErr := database.DeleteEmailAccount(id); delErr != nil {
-			fmt.Fprintf(warnOut, "warning: failed to roll back orphaned account %d after credential save failure: %v\n", id, delErr)
+			fmt.Fprintf(warnOut, "warning: failed to roll back orphaned account %d after its sign-in was not saved: %v\n", id, delErr)
 		}
-		return 0, fmt.Errorf("saving credentials: %w", err)
+		return 0, err
 	}
 	return id, nil
 }
@@ -141,11 +142,11 @@ func runImapAdd(cmd *cobra.Command, _ []string) error {
 	}
 	defer database.Close()
 
-	id, err := createEmailAccountWithCredentials(database, cfg.WorkspaceDir(), db.EmailAccount{
+	id, err := createEmailAccountWithCredentials(cmd.Context(), database, cfg.WorkspaceDir(), db.EmailAccount{
 		Provider: "imap", EmailAddress: imapAddFlagUsername,
 		Host: imapAddFlagHost, Port: imapAddFlagPort,
 		Security: security, Folder: folder, Label: imapAddFlagLabel,
-	}, &imap.Credentials{Password: password}, cmd.ErrOrStderr())
+	}, &imap.Credentials{Password: password}, nil, cmd.ErrOrStderr())
 	if err != nil {
 		return err
 	}
@@ -178,10 +179,9 @@ func runImapRemove(cmd *cobra.Command, args []string) error {
 	}
 	defer database.Close()
 
-	if err := database.DeleteEmailAccount(id); err != nil {
+	if err := removeEmailAccount(cmd.Context(), cfg.WorkspaceDir(), database, id); err != nil {
 		return fmt.Errorf("removing account: %w", err)
 	}
-	removeOutlookAccountFiles(cfg.WorkspaceDir(), id, cmd.ErrOrStderr())
 
 	fmt.Fprintf(cmd.OutOrStdout(), "Removed account %d.\n", id)
 	return nil

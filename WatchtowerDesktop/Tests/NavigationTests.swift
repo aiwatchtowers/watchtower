@@ -10,7 +10,7 @@ final class NavigationTests: XCTestCase {
     /// screen; only the splash comes before it.
     func testKeyFailureWinsOverOnboardingAndAmbiguous() {
         let failures: [DatabaseKeyFailure] = [
-            .keyMissing, .wrongKey, .notThisBuild, .locked, .keychain(status: -25293), .sidecarCorrupt
+            .keyMissing, .wrongKey, .notThisBuild, .locked, .keychain(status: -25293), .sidecarCorrupt, .keyFileExposed
         ]
         for failure in failures {
             for ambiguous in [[], ["alpha", "zenith"]] {

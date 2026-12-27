@@ -16,10 +16,11 @@ import (
 	"watchtower/internal/media"
 	"watchtower/internal/oauthclient"
 	"watchtower/internal/policy"
+	"watchtower/internal/secretstore"
 )
 
 // gmailMediaOpener opens Gmail image parts for the media pass through one
-// client per account, built on first use from the account's token file
+// client per account, built on first use from the account's saved token
 // (the wireGoogleSyncers path) and kept for the daemon's life. An account
 // with Gmail off, revoked or signed out opens nothing (media.ErrSourceOff:
 // the row waits); a removed account is media.ErrGone.
@@ -38,7 +39,9 @@ func gmailMediaOpener(cfg *config.Config, database *db.DB) media.GmailOpener {
 			return nil, media.ErrSourceOff
 		}
 		// A policy-stopped own project waits too (POLICY-03).
-		if stopped, _ := googleOwnProjectStopped(policy.Current(), cfg.WorkspaceDir(), acct); stopped {
+		if stopped, err := googleOwnProjectStopped(policy.Current(), cfg.WorkspaceDir(), acct); errors.Is(err, secretstore.ErrUnavailable) {
+			return nil, err
+		} else if stopped {
 			return nil, media.ErrSourceOff
 		}
 		mu.Lock()
@@ -47,7 +50,9 @@ func gmailMediaOpener(cfg *config.Config, database *db.DB) media.GmailOpener {
 			return c, nil
 		}
 		store := calendar.NewAccountTokenStore(cfg.WorkspaceDir(), accountID)
-		if !store.Exists() {
+		if has, err := store.Exists(); err != nil {
+			return nil, fmt.Errorf("gmail account %d: %w", accountID, err)
+		} else if !has {
 			return nil, media.ErrSourceOff // signed out: waits for a re-login
 		}
 		token, err := store.Load()
@@ -88,7 +93,10 @@ func imapMediaOpener(cfg *config.Config, database *db.DB, logger *log.Logger) me
 		if err != nil {
 			return nil, 0, fmt.Errorf("imap account %d: %w", accountID, err)
 		}
-		accountCfg, auth := imapAccountAuth(cfg, database, acct, logger)
+		accountCfg, auth, err := imapAccountAuth(cfg, database, acct, logger)
+		if err != nil {
+			return nil, 0, fmt.Errorf("imap account %d: %w", accountID, err)
+		}
 		if auth == nil {
 			return nil, 0, media.ErrSourceOff // credentials unusable: waits for a re-login
 		}

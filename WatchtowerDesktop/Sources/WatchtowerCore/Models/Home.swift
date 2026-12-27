@@ -131,7 +131,7 @@ package enum HomeLink: Equatable, Sendable {
     /// The Watchman tile's Turn On: Project setup at Watchman of the most recently
     /// used workbench, where its setup is.
     case watchmanTurnOn
-    /// Day's "Calendar ›": the Calendar tab.
+    /// Day's "Meetings ›": the Meetings tab.
     case calendar
     /// A workbench's Waiting for You: the Workbench tab on that workbench,
     /// its sessions panel shown and its oldest ask opened.

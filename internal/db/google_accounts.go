@@ -27,7 +27,7 @@ type GoogleAccount struct {
 	CreatedAt                  string
 	UpdatedAt                  string
 	// CompanySlug ties the account to a company bundle's OAuth client; '' =
-	// our shared client or an own per-account credentials file (migration
+	// our shared client or an own per-account saved client (migration
 	// 00210).
 	CompanySlug string
 }

@@ -462,7 +462,7 @@ func TestExternalSyncWiring_SharesTheJiraClient(t *testing.T) {
 	logger := log.New(io.Discard, "", 0)
 	env.cfg.Knowledge.Connectors.Enabled = true
 
-	accounts, clients := buildAtlassianClients(env.cfg, env.db, logger)
+	accounts, clients := buildAtlassianClients(env.cfg, env.db, legacyImport{}, logger)
 	require.Len(t, accounts, 2)
 	require.Len(t, clients, 1)
 	d := daemon.New(env.cfg)
@@ -488,7 +488,7 @@ func TestExternalSyncWiring_SetsFetcherLogger(t *testing.T) {
 	logger := log.New(io.Discard, "", 0)
 	env.cfg.Knowledge.Connectors.Enabled = true
 
-	accounts, clients := buildAtlassianClients(env.cfg, env.db, logger)
+	accounts, clients := buildAtlassianClients(env.cfg, env.db, legacyImport{}, logger)
 	wireExternalSync(daemon.New(env.cfg), env.cfg, env.db, accounts, clients, logger)
 
 	assert.NotNil(t, env.fetcher.logger, "wireExternalSync must wire the fetcher's SetLogger seam")
@@ -506,7 +506,7 @@ func TestExternalSyncWiring_RegistersConfluenceMedia(t *testing.T) {
 	d := daemon.New(env.cfg)
 	d.SetMediaPipeline(newMediaPipeline(env.cfg, env.db, nil, logger))
 
-	accounts, clients := buildAtlassianClients(env.cfg, env.db, logger)
+	accounts, clients := buildAtlassianClients(env.cfg, env.db, legacyImport{}, logger)
 	wireExternalSync(d, env.cfg, env.db, accounts, clients, logger)
 
 	p := d.MediaPipeline()
@@ -528,7 +528,7 @@ func TestExternalSyncWiring_NoMediaPassIsLogged(t *testing.T) {
 	env.cfg.Knowledge.Connectors.Enabled = true
 	d := daemon.New(env.cfg)
 
-	accounts, clients := buildAtlassianClients(env.cfg, env.db, logger)
+	accounts, clients := buildAtlassianClients(env.cfg, env.db, legacyImport{}, logger)
 	wireExternalSync(d, env.cfg, env.db, accounts, clients, logger)
 	assert.Nil(t, d.MediaPipeline())
 	assert.Equal(t, 1, strings.Count(buf.String(), "no media pass to register with"))
@@ -541,7 +541,7 @@ func TestExternalSyncWiring_OffBuildsNoFetcher(t *testing.T) {
 	env.cfg.Knowledge.Connectors.Enabled = false
 	logger := log.New(io.Discard, "", 0)
 
-	accounts, clients := buildAtlassianClients(env.cfg, env.db, logger)
+	accounts, clients := buildAtlassianClients(env.cfg, env.db, legacyImport{}, logger)
 	wireExternalSync(daemon.New(env.cfg), env.cfg, env.db, accounts, clients, logger)
 	assert.False(t, called)
 }
@@ -744,11 +744,10 @@ func TestJiraReloginOptions_JiraOnlyStaysJiraOnly(t *testing.T) {
 	assert.True(t, opts.WithConfluence)
 }
 
-// corruptJiraToken overwrites account 1's token file with unparseable JSON.
+// corruptJiraToken replaces account 1's token with unparseable JSON.
 func corruptJiraToken(t *testing.T, env *confluenceEnv) {
 	t.Helper()
-	path := jira.NewTokenStore(env.cfg.WorkspaceDir(), 1).Path()
-	require.NoError(t, os.WriteFile(path, []byte("{not json"), 0o600))
+	require.NoError(t, jira.NewTokenStore(env.cfg.WorkspaceDir(), 1).Item.Save([]byte("{not json")))
 }
 
 // A missing token file is "not granted" (no error); a corrupt one is an

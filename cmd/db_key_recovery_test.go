@@ -429,6 +429,7 @@ func TestDBKeyRecovery_JSONGoldens(t *testing.T) {
 			return strings.NewReader("x\n"), []string{"unlock", "--phrase-stdin", "--json"}
 		}, 1)},
 		{name: "sidecar_corrupt", line: direct(dbkey.ErrSidecarCorrupt)},
+		{name: "key_file_exposed", line: direct(dbkey.ErrKeyFileExposed)},
 		{name: "busy", line: direct(dbkey.ErrCreateBusy)},
 		{name: "no_key_source", line: direct(db.ErrNoKeySource)},
 	}

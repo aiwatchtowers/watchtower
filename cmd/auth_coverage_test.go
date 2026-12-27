@@ -14,6 +14,7 @@ import (
 	"watchtower/internal/auth"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/secretstore/secretstoretest"
 	watchtowerslack "watchtower/internal/slack"
 )
 
@@ -75,7 +76,7 @@ func TestSaveAuthResult_Success(t *testing.T) {
 	require.Len(t, accounts, 1)
 
 	store := watchtowerslack.NewTokenStore(cfg.WorkspaceDir(), accounts[0].ID)
-	require.True(t, store.Exists(), "slack_token_%d.json must exist", accounts[0].ID)
+	require.True(t, secretstoretest.Has(t, store), "slack_token_%d.json must exist", accounts[0].ID)
 	tok, err := store.Load()
 	require.NoError(t, err)
 	require.NotNil(t, tok)

@@ -95,6 +95,11 @@ final class GoogleAccountsViewModel {
     /// makes ends in one. Injected by AppState, which re-resolves the owner
     /// identity here (OWNER-01; the CatchUp `onRecapsChanged` precedent).
     var onAccountsChanged: (() async -> Void)?
+    /// Called when one of this model's browser sign-ins starts.
+    @ObservationIgnored var onSignInStarted: (() -> Void)?
+    /// Called after each of them, however it ended. A newer one may run by then.
+    /// Not async: `signInTask` never waits for what others do at its end.
+    @ObservationIgnored var onSignInEnded: (() -> Void)?
 
     /// Cross-process writes (the CLI subprocess, or the daemon's Calendar/Gmail
     /// syncers) don't fire GRDB's ValueObservation, so callers reload on
@@ -292,6 +297,7 @@ final class GoogleAccountsViewModel {
         isConnecting = true
         signIn = place
         error = nil
+        onSignInStarted?()
         process.executableURL = URL(fileURLWithPath: cliPath)
         process.currentDirectoryURL = Constants.processWorkingDirectory()
         authProcess = process
@@ -302,7 +308,10 @@ final class GoogleAccountsViewModel {
             // The login environment is awaited here, off the main actor; a
             // Cancel (or a newer attempt) while it resolves drops this launch.
             process.environment = await environment()
-            guard await MainActor.run(body: { self.authProcess === process }) else { return }
+            guard await MainActor.run(body: { self.authProcess === process }) else {
+                await self.signInEnded()
+                return
+            }
             await beforeLaunch()
             // A Cancel that landed while the launch was under way found
             // nothing running to terminate: stop the child once it exists.
@@ -313,8 +322,11 @@ final class GoogleAccountsViewModel {
             }
             let result = await ProcessPipes.run(process, stdin: stdin, onLaunch: onLaunch).trimmed
             await self.finishSignIn(process, place: place, result: result, failure: failure, daemonPolicy: daemonPolicy)
+            await self.signInEnded()
         }
     }
+
+    private func signInEnded() { onSignInEnded?() }
 
     /// The end of a sign-in run. Cancelled or superseded, it leaves the
     /// state to Cancel and the newer run: a CLI that had already exited 0

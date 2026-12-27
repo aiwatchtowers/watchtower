@@ -14,7 +14,7 @@ final class AppStateOnboardingKeyFailureTests: XCTestCase {
     private var dbPath: String?
 
     private static let failures: [DatabaseKeyFailure] = [
-        .keyMissing, .wrongKey, .notThisBuild, .locked, .keychain(status: -25293), .sidecarCorrupt
+        .keyMissing, .wrongKey, .notThisBuild, .locked, .keychain(status: -25293), .sidecarCorrupt, .keyFileExposed
     ]
     /// Goals' Continue goes to Connect (and opens the database first).
     private static let toConnect = OnboardingRoute(goals: [.tasksAndJira])

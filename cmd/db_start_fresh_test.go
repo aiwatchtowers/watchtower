@@ -248,6 +248,11 @@ func startFreshRefusals() []startFreshRefusal {
 			withTestKeyStore(t, nil)
 			return w
 		}},
+		{name: "key file exposed", code: "key_file_exposed", msg: keySentenceKeyFileExposed, setup: func(t *testing.T) keyWorkspace {
+			w := keyFileWorkspace(t, true)
+			w.chmodKeyFile(t, 0o644)
+			return w
+		}},
 		{name: "daemon running", code: "daemon_running", msg: startFreshDaemonRunning, daemon: true, setup: keyMissingWorkspace},
 		{name: "under an agent", code: "refused_under_agent",
 			msg: "refusing to start fresh under an AI agent (CLAUDECODE is set): the owner decides in Watchtower Desktop (or runs this from a plain Terminal)",
@@ -341,7 +346,7 @@ func TestStartFresh_JSONErrorLine(t *testing.T) {
 		got = append(got, c)
 	}
 	sort.Strings(got)
-	assert.Equal(t, []string{"daemon_running", "keychain", "locked", "no_entitlement", "no_key_source",
+	assert.Equal(t, []string{"daemon_running", "key_file_exposed", "keychain", "locked", "no_entitlement", "no_key_source",
 		"not_needed", "refused_under_agent"}, got)
 }
 
@@ -714,6 +719,7 @@ func TestStartFresh_Goldens(t *testing.T) {
 			})
 			return keyMissingWorkspace(t), false
 		}},
+		{"key_file_exposed", 1, refusal("key_file_exposed")},
 		{"no_key_source", 1, refusal("no_key_source")},
 		{"failed", 1, func(t *testing.T) (keyWorkspace, bool) {
 			stubStartFreshRename(t, func(string, string) error { return errors.New("no space left on device") })

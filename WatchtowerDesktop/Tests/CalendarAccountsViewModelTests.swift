@@ -53,6 +53,104 @@ final class CalendarAccountsViewModelTests: XCTestCase {
         XCTAssertTrue(vm.accounts.isEmpty)
     }
 
+    /// The Meetings tab reads the accounts every 15 s, and the hook reads every
+    /// connected source: it runs for the first good read and for a change only.
+    func testTheHookRunsOnTheFirstGoodReadAndOnAChange() async throws {
+        let pool = try makePool()
+        let vm = CalendarAccountsViewModel(dbPool: pool)
+        var calls = 0
+        vm.onAccountsChanged = { calls += 1 }
+        let hide = "ALTER TABLE calendar_accounts RENAME TO moved"
+        let show = "ALTER TABLE moved RENAME TO calendar_accounts"
+
+        try await pool.write { try $0.execute(sql: hide) }
+        await vm.refreshAsync()
+        XCTAssertEqual(calls, 0, "a failed read")
+        try await pool.write { try $0.execute(sql: show) }
+        await vm.refreshAsync()
+        XCTAssertEqual(calls, 1, "the first good read, though it found none")
+        await vm.refreshAsync()
+        XCTAssertEqual(calls, 1, "nothing changed")
+
+        _ = try await pool.write { try TestDatabase.insertCalendarAccount($0) }
+        await vm.refreshAsync()
+        XCTAssertEqual(calls, 2, "an account came")
+        try await pool.write { try $0.execute(sql: "UPDATE calendar_accounts SET status = 'error'") }
+        await vm.refreshAsync()
+        XCTAssertEqual(calls, 3, "an account broke")
+        await vm.refreshAsync()
+        XCTAssertEqual(calls, 3)
+    }
+
+    /// A change is told until the hook has run to its end: it reads too, and
+    /// that read can fail, or stop because the tab was left.
+    func testAHookThatDidNotFinishRunsAgain() async throws {
+        let pool = try makePool()
+        let vm = CalendarAccountsViewModel(dbPool: pool)
+        var calls = 0
+        vm.onAccountsChanged = {
+            calls += 1
+            if calls == 1 { throw CocoaError(.fileReadUnknown) }
+        }
+        await vm.refreshAsync()
+        XCTAssertEqual(calls, 1)
+        XCTAssertNil(vm.error, "the accounts were read")
+        await vm.refreshAsync()
+        XCTAssertEqual(calls, 2, "nothing changed, but the first call failed")
+        await vm.refreshAsync()
+        XCTAssertEqual(calls, 2, "told")
+
+        var pass: Task<Void, Never>?
+        var isLeft = false
+        var told = 0
+        vm.onAccountsChanged = {
+            if !isLeft {
+                isLeft = true
+                pass?.cancel()
+            }
+            _ = try await pool.read { try CalendarAccountQueries.fetchAll($0) }
+            told += 1
+        }
+        _ = try await pool.write { try TestDatabase.insertCalendarAccount($0) }
+        pass = Task { await vm.refreshAsync() }
+        await pass?.value
+        XCTAssertTrue(isLeft)
+        XCTAssertEqual(told, 0, "the tab was left between the two reads")
+        await vm.refreshAsync()
+        XCTAssertEqual(told, 1)
+    }
+
+    /// The Meetings tab reads the accounts again and again: a good read takes
+    /// back what a failed one said, and neither touches the error of an action.
+    func testGoodReadClearsTheReadErrorButNotAnActionError() async throws {
+        let pool = try makePool()
+        let vm = CalendarAccountsViewModel(dbPool: pool)
+        let hide = "ALTER TABLE calendar_accounts RENAME TO moved_accounts"
+        let show = "ALTER TABLE moved_accounts RENAME TO calendar_accounts"
+        XCTAssertFalse(vm.hasRead)
+
+        try await pool.write { try $0.execute(sql: hide) }
+        await vm.refreshAsync()
+        XCTAssertFalse(vm.hasRead)
+        XCTAssertNotNil(vm.readError)
+        XCTAssertEqual(vm.error, vm.readError)
+
+        try await pool.write { try $0.execute(sql: show) }
+        await vm.refreshAsync()
+        XCTAssertTrue(vm.hasRead)
+        XCTAssertNil(vm.readError)
+        XCTAssertNil(vm.error)
+
+        vm.error = "Remove failed (exit 1)"
+        await vm.refreshAsync()
+        XCTAssertEqual(vm.error, "Remove failed (exit 1)")
+        try await pool.write { try $0.execute(sql: hide) }
+        await vm.refreshAsync()
+        XCTAssertEqual(vm.error, "Remove failed (exit 1)")
+        XCTAssertNotNil(vm.readError)
+        XCTAssertTrue(vm.hasRead, "what was read before still stands")
+    }
+
     // MARK: - remove(_:) args
 
     /// Unlike email (imap remove vs outlook logout), BOTH calendar providers

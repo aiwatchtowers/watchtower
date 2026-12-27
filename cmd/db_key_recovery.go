@@ -103,7 +103,8 @@ const (
 		"it uses a development key that moves with the folder."
 	recoverySentenceNotNeededPlain = "This database doesn't need a recovery phrase: " +
 		"it isn't encrypted, so Migration Assistant carries it as it is."
-	recoverySentenceNoTerminal = "Enter the phrase on a terminal, or pass --phrase-stdin."
+	recoverySentenceEncryptFirst = "Encrypt the database first: run `watchtower db encrypt`, then make a recovery phrase."
+	recoverySentenceNoTerminal   = "Enter the phrase on a terminal, or pass --phrase-stdin."
 )
 
 // maxPhraseInput bounds the stdin line: a phrase with every separator is
@@ -169,6 +170,8 @@ func classifyRecoveryError(err error, dir string) *recoveryError {
 		return e("wrong_key", keySentenceWrongKey)
 	case errors.Is(err, dbkey.ErrRecoveryOtherKey):
 		return e("other_key", recoverySentenceOtherKey)
+	case errors.Is(err, dbkey.ErrRecoveryPlaintext):
+		return e("not_needed", recoverySentenceEncryptFirst)
 	case errors.Is(err, dbkey.ErrRecoveryNotNeeded):
 		if sc, serr := dbkey.ReadSidecar(dir); serr == nil && sc.Kind == dbkey.KindDev {
 			return e("not_needed", recoverySentenceNotNeededDev)

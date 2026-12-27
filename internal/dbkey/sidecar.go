@@ -2,7 +2,9 @@ package dbkey
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
@@ -70,12 +72,29 @@ func validKeyID(id string) bool {
 }
 
 // writeNewFile creates path (it must not exist) at 0600, writes data and
-// fsyncs the file and its directory.
+// fsyncs the file and its directory. A write that fails, as on a full disk,
+// removes the file it created; one that was there before stays.
 func writeNewFile(path string, data []byte) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return fmt.Errorf("dbkey: create %s: %w", filepath.Base(path), err)
 	}
+	if err := fillNewFile(f, path, data); err != nil {
+		return errors.Join(err, removeMade(path))
+	}
+	return nil
+}
+
+// removeMade removes a file this process made in a call that then failed.
+func removeMade(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("dbkey: remove %s: %w", filepath.Base(path), err)
+	}
+	return nil
+}
+
+// fillNewFile is writeNewFile once f is created; it closes f.
+func fillNewFile(f *os.File, path string, data []byte) error {
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
 		return fmt.Errorf("dbkey: write %s: %w", filepath.Base(path), err)

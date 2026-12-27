@@ -21,8 +21,8 @@ import (
 // source's. Enabled is false for a server the source config turned off: it
 // is imported disabled. Secret carries its env vars (stdio) or headers
 // (http), resolved from the environment where the source names a variable;
-// it never leaves this process except into the connection's 0600 secret
-// file.
+// it never leaves this process except into the connection's sealed
+// secret.
 type ImportCandidate struct {
 	Name      string   `json:"name"`
 	Source    string   `json:"source"` // "codex" | "claude"
@@ -257,7 +257,7 @@ func readClaudeServers(path string, getenv func(string) string) ([]ImportCandida
 }
 
 // claudeCandidate maps a Claude Code server. A ${VAR} is expanded only in
-// env and headers, which go to the secret file: the command, arguments and
+// env and headers, which go to the saved secret: the command, arguments and
 // URL are stored in plain columns, so a server that puts a variable there
 // is refused rather than writing its value in the clear.
 func claudeCandidate(c ImportCandidate, s claudeServer, getenv func(string) string) ImportCandidate {

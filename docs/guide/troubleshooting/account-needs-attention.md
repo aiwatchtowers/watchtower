@@ -7,7 +7,7 @@ A service in **Connections** shows a red dot, an account row has a **Re-login** 
 - A red dot on a service. It means at least one of its accounts has a problem. Hover the dot on an account row for the reason.
 - A **Re-login** button (Slack, Google, Jira), or an orange dot for a revoked mail account.
 - "Stopped syncing: this server uses no TLS …" on a mail account, or "… uses plain http …" on a CalDAV calendar.
-- "Google Calendar for <name> can't sync" on the Calendar tab, with **Reconnect**.
+- "Google Calendar for <name> can't sync" on the **Meetings** tab, with **Reconnect**.
 - "Loading history paused — reconnect the account" in the menu bar.
 - A red line saying the account's data will be deleted, or **Data deleted** on the row. This happens only with [revoked-access deletion](../concepts/revoked-access.md) on. A removed or deleted Slack workspace is not listed: its notice is on Home and in a notification.
 

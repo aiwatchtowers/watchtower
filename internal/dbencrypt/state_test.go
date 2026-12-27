@@ -77,9 +77,10 @@ func TestInspect_Actions(t *testing.T) {
 		// (actOrphan: Inspect fails with ErrOrphanTemp).
 		kindNone: {kindNone: ActionNone, kindZero: ActionNone, kindPlaintext: actOrphan, kindEncrypted: ActionNone, kindRetired: ActionNone},
 		kindZero: {kindNone: ActionNone, kindZero: ActionNone, kindPlaintext: actOrphan, kindEncrypted: ActionNone, kindRetired: ActionNone},
-		// Plaintext main: crashed before the swap when a temp exists, of
-		// any content (a zero-byte one included).
-		kindPlaintext: {kindNone: ActionEncrypt, kindZero: ActionCleanThenEncrypt, kindPlaintext: ActionCleanThenEncrypt, kindEncrypted: ActionCleanThenEncrypt, kindRetired: ActionCleanThenEncrypt},
+		// Plaintext main: crashed before the swap when a temp exists (a
+		// zero-byte one included), unless the temp is plaintext too: no run
+		// leaves that, and either file may hold the data (F40).
+		kindPlaintext: {kindNone: ActionEncrypt, kindZero: ActionCleanThenEncrypt, kindPlaintext: ActionRefuse, kindEncrypted: ActionCleanThenEncrypt, kindRetired: ActionCleanThenEncrypt},
 		// Encrypted main: a plaintext temp is the swapped state; any other
 		// temp (zero-byte, retired, a copy) is a leftover of the retire.
 		kindEncrypted: {kindNone: ActionNone, kindZero: ActionCleanTemp, kindPlaintext: ActionRetire, kindEncrypted: ActionCleanTemp, kindRetired: ActionCleanTemp},

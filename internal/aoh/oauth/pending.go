@@ -31,7 +31,7 @@ type pending struct {
 	Redirect  string     `json:"redirect,omitempty"`
 	Authorize *Authorize `json:"authorize,omitempty"`
 	// MCPClient is the client the AOH registered with an MCP server
-	// (secret included); it moves into mcp_secret_<id>.json at redeem.
+	// (secret included); it moves into the connection's saved secret at redeem.
 	MCPClient *Client `json:"mcp_client,omitempty"`
 	MCPMeta   []byte  `json:"mcp_meta,omitempty"`
 	// Redeeming is set before the code goes to the provider: a flow found

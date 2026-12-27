@@ -73,19 +73,22 @@ including the Limited Use requirements.
 ## Data retention and deletion
 
 - Data lives in a local database the user controls. The user can delete it at
-  any time by removing the application-data directory or the token file.
+  any time by removing the application-data directory, which holds the database
+  and the sign-ins sealed inside it.
 - The user can revoke the App's access at any time at
   [Google Account → Security → Third-party access](https://myaccount.google.com/connections),
-  or by deleting the local `google_token.json` (Calendar) or `gmail_token.json`
-  (Gmail) file. Revoking access stops all further synchronization for that
+  or by removing the Google account in the App, which deletes the saved
+  sign-in. Revoking access stops all further synchronization for that
   source.
 
 ## Security
 
-OAuth tokens are stored with restrictive file permissions (owner read/write
-only) in the user's local application-data directory. Because the App runs
-locally, the security of the data also depends on the security of the user's own
-device.
+OAuth tokens are encrypted and stored inside the App's local database, in the
+user's local application-data directory. On macOS the key is kept in the
+Keychain and bound to that computer. On Linux, or in an unsigned build, the key
+is a file beside the database, so a copy of the whole directory can be read.
+Because the App runs locally, the security of the data also
+depends on the security of the user's own device.
 
 ## Children
 

@@ -34,6 +34,7 @@ final class StartFreshAnswerDecodingTests: XCTestCase {
                                                   + "is still beside it. Run `watchtower db encrypt --restore-plaintext` "
                                                   + "to go back to it, or open the Watchtower app."),
         "failed.json": refusal("failed", "Watchtower couldn't set the database aside: no space left on device"),
+        "key_file_exposed.json": refusal("key_file_exposed", DatabaseKeyCopy.keyFileExposedTitle),
         "keychain.json": refusal("keychain", "Watchtower couldn't read its database key. (OSStatus -26276)"),
         "locked.json": refusal("locked",
                                "Watchtower's database key is not available until you log in once after a restart."),
