@@ -238,7 +238,13 @@ package struct PlansEnvelope: Decodable, Sendable {
     }
 
     private static func validateWireKeys(_ data: Data) throws {
-        let root = try requireKeys(JSONSerialization.jsonObject(with: data),
+        var answer = try JSONSerialization.jsonObject(with: data)
+        // The CLI leaves "menu_bar" (its ready menu-bar text) out when it is empty; the app builds its own.
+        if var object = answer as? [String: Any], let text = object.removeValue(forKey: "menu_bar") {
+            guard text is String else { throw PlanUsageStorageError.invalidSnapshot }
+            answer = object
+        }
+        let root = try requireKeys(answer,
                                    ["schema_version", "requested_provider", "refresh_requested", "feature_enabled", "providers"])
         guard let providers = root["providers"] as? [Any] else { throw PlanUsageStorageError.invalidSnapshot }
         for value in providers {
