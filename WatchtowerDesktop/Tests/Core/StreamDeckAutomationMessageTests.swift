@@ -278,6 +278,8 @@ final class StreamDeckAutomationMessageTests: XCTestCase {
                 startable: automation.isDeckStartable, form: form, asksFirst: row.confirmsFirst,
                 label: automation.deckLabel)
             XCTAssertEqual(got, item.expect, item.name)
+            // The MAC signs bytes; `==` holds composed and decomposed text equal.
+            XCTAssertEqual(Array(got.label.utf8), Array(item.expect.label.utf8), item.name)
         }
     }
 
