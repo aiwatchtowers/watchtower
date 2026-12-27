@@ -260,6 +260,30 @@ final class ChatTitleMenuTests: XCTestCase {
         XCTAssertEqual(rig.content().project, .fixed("acme-site"))
     }
 
+    /// The very first list comes while the chat is being made: it is not lost, and the chat keeps its project.
+    func testTheFirstListDuringTheFirstSendIsKept() async throws {
+        let client = FakeChatClient()
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return .applied(.turn(ChatTurnStarted(userMessageID: 1, assistantMessageID: 2, turnID: "t1", conversationID: 12)))
+        }
+        let rig = rig(client: client)
+        rig.composer.newChatChoices = nil
+        rig.composer.projectID = 8
+        rig.composer.draft = "New topic"
+        let send = Task { await rig.composer.send() }
+        guard case .turn? = await client.nextOp() else { return XCTFail("no chat_turn") }
+        rig.composer.offerProjects(projects)
+        await gate.release()
+        let sent = await send.value
+        XCTAssertTrue(sent)
+        XCTAssertEqual(rig.composer.conversation.conversationID, 12)
+        XCTAssertEqual(rig.composer.newChatChoices, ChatNewChatChoices(projects: projects))
+        XCTAssertEqual(rig.composer.projectID, 8)
+        XCTAssertEqual(rig.content().project, .fixed("acme-site"))
+    }
+
     func testARefusedFirstSendDropsAProjectThatIsGone() async throws {
         let (rig, client) = try await sendWhileTheProjectGoes(.refused(code: "invalid", message: "The hub refused it."))
         XCTAssertEqual(rig.content().project, .choose([projects[0]], current: nil))

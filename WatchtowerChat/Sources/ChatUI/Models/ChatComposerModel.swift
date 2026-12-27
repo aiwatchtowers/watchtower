@@ -178,7 +178,11 @@ public final class ChatComposerModel {
             guard creating == nil, let projects = projectsWhileCreating else { return }
             projectsWhileCreating = nil
             // A chat that was made keeps the project it was made with.
-            if conversation.conversationID == nil { offerProjects(projects) }
+            if conversation.conversationID == nil {
+                offerProjects(projects)
+            } else if newChatChoices == nil {
+                newChatChoices = ChatNewChatChoices(projects: projects)
+            }
         }
     }
     /// The newest list's projects that came while the chat was being made.
