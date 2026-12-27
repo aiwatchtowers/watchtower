@@ -23,24 +23,47 @@ var opencodeAdapter = &Adapter{
 	// reset time (harness/opencode/failure.go).
 	QuotaWithoutPlan: true,
 	Caps: Caps{Tools: "watchtower", ToolEvents: true, TextStream: "token", Usage: "split", CostReported: true,
-		Images: true, ReadFolder: "folder_tools", TurnCap: "counted", Interrupt: "in_turn", WarmSession: true, ChildProcess: true,
+		Images: true, ReadFolder: "none", TurnCap: "counted", Interrupt: "in_turn", WarmSession: true, ChildProcess: true,
 		OwnerText: true, FailureSignal: "hook", InterruptSignal: "none", SubagentFeed: true, PhoneInput: true, Analytics: true},
 	Batch: func(r *run) digest.Generator {
 		return opencode.NewGenerator(fakeModel, fakeModel, opencodeConfig())
 	},
-	Stream: func(r *run) chat.Querier {
-		c := opencodeClient(r)
-		if r.maxTurns > 0 {
-			c.SetMaxTurns(r.maxTurns)
-			r.capApplied = true
-		}
-		c.SetReadFolder(r.readFolder)
-		return c
-	},
+	Stream: func(r *run) chat.Querier { return readFolderRefusal(r, "opencode", opencodeStream(r)) },
 	Chat: func(r *run) chat.Backend {
 		return chat.NewTurnBackend(opencodeClient(r), r.chatDB(), r.conv, chat.WithSystemPrompt(sysPrompt))
 	},
 	Session: opencodeSession,
+}
+
+func opencodeStream(r *run) chat.Querier {
+	c := opencodeClient(r)
+	if r.maxTurns > 0 {
+		c.SetMaxTurns(r.maxTurns)
+		r.capApplied = true
+	}
+	c.SetReadFolder(r.readFolder)
+	return c
+}
+
+// opencodeFolderCell runs a folder call on the client itself: the provider's
+// row reads no folder yet, so the suite's own cell is a refusal (#3712).
+func opencodeFolderCell(t *testing.T, file string) *Outcome {
+	t.Helper()
+	direct := *opencodeAdapter
+	direct.Stream = opencodeStream
+	o := runCell(t, &direct, &Scenario{Fixture: Fixture{File: file, ReadFolder: true}}, LevelStream)
+	for _, e := range o.FakeErrors {
+		t.Error(e)
+	}
+	return o
+}
+
+// TestOpencode_FolderTools is the read-folder cell on the client itself.
+func TestOpencode_FolderTools(t *testing.T) {
+	o := opencodeFolderCell(t, "read_folder")
+	if err := (&Cell{O: o, Supported: true}).completed(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // TestOpencode_FolderToolsGone: a folder call whose tool server was not there
@@ -51,10 +74,7 @@ func TestOpencode_FolderToolsGone(t *testing.T) {
 		"read_folder_stopped":     "Watchtower's tools stopped during the answer",
 	} {
 		t.Run(file, func(t *testing.T) {
-			o := runCell(t, opencodeAdapter, &Scenario{Fixture: Fixture{File: file, ReadFolder: true}}, LevelStream)
-			for _, e := range o.FakeErrors {
-				t.Error(e)
-			}
+			o := opencodeFolderCell(t, file)
 			var f *providers.Failure
 			if !errors.As(o.Err, &f) || f.Category != providers.Transport {
 				t.Fatalf("got %v, want a transport failure", o.Err)

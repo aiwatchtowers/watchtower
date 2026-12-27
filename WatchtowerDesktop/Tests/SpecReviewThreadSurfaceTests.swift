@@ -181,15 +181,15 @@ final class SpecReviewThreadSurfaceTests: XCTestCase {
         XCTAssertFalse(system.contains("workbench folder"))
     }
 
-    /// A folder-tools row (opencode's) reads the reviewer's folder with no
+    /// A folder-tools row (copilot's) reads the reviewer's folder with no
     /// tool mode, and its prompt names the folder tools only.
     func testAFolderToolsProviderReadsTheReviewersFolderWithoutToolMode() async throws {
         let conv = try await conversation()
-        let spec = SpecReviewThreadSurface.spec(context: context(provider: AIProvider(registryID: "opencode")),
+        let spec = SpecReviewThreadSurface.spec(context: context(provider: AIProvider(registryID: "copilot")),
                                                 conversationID: conv, dbPool: dbManager.dbPool)
         let options = spec.runOptions()
         XCTAssertEqual(options.readFolderAskID, 9)
-        XCTAssertNil(spec.turnToolMode(turnID: "t", options: options, provider: "opencode"))
+        XCTAssertNil(spec.turnToolMode(turnID: "t", options: options, provider: "copilot"))
         let system = spec.systemPrompt()
         XCTAssertTrue(system.contains("folder_list, folder_search and folder_read"))
         XCTAssertTrue(system.contains("paths are relative to the folder. It is the folder the reviewer read."))

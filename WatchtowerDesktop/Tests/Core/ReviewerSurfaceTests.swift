@@ -186,11 +186,11 @@ final class ReviewerSurfaceTests: XCTestCase {
 
     func testFolderToolsReaderReadsTheRoundsFolderWithoutToolMode() {
         ProviderCatalogFixture.seedShared()
-        let reader = ReviewerSurface.Reader(AIModelCatalog.shared.capabilities(for: "opencode"))
+        let reader = ReviewerSurface.Reader(AIModelCatalog.shared.capabilities(for: "copilot"))
         let spec = ReviewerSurface.spec(context: context, conversationID: 11, reader: { reader }, map: { .empty })
         let options = spec.runOptions()
         XCTAssertEqual(options.readFolderRoundID, 7)
-        XCTAssertNil(spec.turnToolMode(turnID: "t", options: options, provider: "opencode"))
+        XCTAssertNil(spec.turnToolMode(turnID: "t", options: options, provider: "copilot"))
         let prompt = spec.systemPrompt()
         XCTAssertTrue(prompt.contains("paths are relative to the folder"))
         XCTAssertFalse(prompt.contains("Grep"))

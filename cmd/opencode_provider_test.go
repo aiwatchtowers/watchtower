@@ -32,7 +32,14 @@ import (
 // openCodeStub is a signed-in OpenCode 2 whose `acp` answers every prompt with
 // turn. It touches the ready file of the server it is given, as a started
 // `watchtower mcp` would.
-type openCodeStub struct{ dir, bin string }
+type openCodeStub struct {
+	acpStub
+	bin string
+}
+
+// acpStub is what a scripted ACP agent leaves in dir: the lines it read and its
+// pid. name is the agent's, for the messages.
+type acpStub struct{ name, dir string }
 
 func newOpenCodeStub(t *testing.T, turn string) (*openCodeStub, *config.Config) {
 	t.Helper()
@@ -64,6 +71,33 @@ case "$line" in *'"method":"session/prompt"'*) echo up > prompted; while read -r
 // folder call what server says.
 func newOpenCodeFolderStub(t *testing.T, turn, server string) (*openCodeStub, *config.Config) {
 	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("OPENCODE_CONFIG_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	dir := t.TempDir()
+	script := acpStubScript(t, dir, server, map[string]string{
+		"initialize": `{"jsonrpc":"2.0","id":%ID%,"result":{"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":true},"sessionCapabilities":{"delete":{}}}}}`,
+		"new": `{"jsonrpc":"2.0","id":%ID%,"result":{"sessionId":"ses_1","configOptions":[{"type":"select","id":"model","name":"Model","category":"model",` +
+			`"currentValue":"acme/large","options":[{"value":"acme/large","name":"L"}]}]}}`,
+		"prompt": turn + `{"jsonrpc":"2.0","id":%ID%,"result":{"stopReason":"end_turn"}}`,
+		"delete": `{"jsonrpc":"2.0","id":%ID%,"result":{}}`,
+	})
+	bin := opencodetest.FakeBinary(t, opencodetest.Script{
+		"--version":                            {Stdout: "opencode v2.5.1\n"},
+		"auth list --format json --standalone": {Stdout: `[{"id":"acme"}]`},
+		"acp":                                  {Exec: []string{"/bin/sh", "-c", script}},
+	})
+	return &openCodeStub{acpStub: acpStub{name: "OpenCode", dir: dir}, bin: bin}, &config.Config{
+		ActiveWorkspace: "acme", AI: config.AIConfig{Provider: "opencode"},
+		Agents: map[string]config.AgentConfig{"opencode": {Path: bin}},
+	}
+}
+
+// acpStubScript is the shell script of an ACP agent that works in dir and gives
+// each request its answer (session/new is "new"). server is one of the lines
+// above.
+func acpStubScript(t *testing.T, dir, server string, answers map[string]string) string {
+	t.Helper()
 	if strings.Contains(server, "%SERVER%") {
 		var argv []string
 		for _, arg := range acpkittest.Command(t, acpkittest.ToolServer) {
@@ -71,22 +105,12 @@ func newOpenCodeFolderStub(t *testing.T, turn, server string) (*openCodeStub, *c
 		}
 		server = strings.ReplaceAll(server, "%SERVER%", strings.Join(argv, " "))
 	}
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("OPENCODE_CONFIG_DIR", "")
-	t.Setenv("XDG_CONFIG_HOME", "")
-	dir := t.TempDir()
 	acpkittest.ReapToolServers(t, filepath.Join(dir, "servers")) // of a turn that left them
-	for name, text := range map[string]string{
-		"initialize": `{"jsonrpc":"2.0","id":%ID%,"result":{"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":true},"sessionCapabilities":{"delete":{}}}}}`,
-		"new": `{"jsonrpc":"2.0","id":%ID%,"result":{"sessionId":"ses_1","configOptions":[{"type":"select","id":"model","name":"Model","category":"model",` +
-			`"currentValue":"acme/large","options":[{"value":"acme/large","name":"L"}]}]}}`,
-		"prompt": turn + `{"jsonrpc":"2.0","id":%ID%,"result":{"stopReason":"end_turn"}}`,
-		"delete": `{"jsonrpc":"2.0","id":%ID%,"result":{}}`,
-	} {
+	for name, text := range answers {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(text+"\n"), 0o600))
 	}
 	require.NoError(t, syscall.Mkfifo(filepath.Join(dir, "prompted"), 0o600))
-	script := `cd '` + dir + `'; echo $$ > pid
+	return `cd '` + dir + `'; echo $$ > pid
 while IFS= read -r line; do printf '%s\n' "$line" >> got
 ` + server + `
 id=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -95,15 +119,6 @@ if [ -n "$ready" ]; then : > "$ready"; fi
 for m in initialize session/new session/prompt session/delete; do
 case "$line" in *'"method":"'$m'"'*) /usr/bin/sed "s/%ID%/$id/" "${m#session/}" ;; esac
 done; done`
-	bin := opencodetest.FakeBinary(t, opencodetest.Script{
-		"--version":                            {Stdout: "opencode v2.5.1\n"},
-		"auth list --format json --standalone": {Stdout: `[{"id":"acme"}]`},
-		"acp":                                  {Exec: []string{"/bin/sh", "-c", script}},
-	})
-	return &openCodeStub{dir: dir, bin: bin}, &config.Config{
-		ActiveWorkspace: "acme", AI: config.AIConfig{Provider: "opencode"},
-		Agents: map[string]config.AgentConfig{"opencode": {Path: bin}},
-	}
 }
 
 func (s *openCodeStub) launches(t *testing.T) (n int) {
@@ -116,12 +131,12 @@ func (s *openCodeStub) launches(t *testing.T) (n int) {
 	return n
 }
 
-func (s *openCodeStub) prompts(t *testing.T) []string {
+func (s *acpStub) prompts(t *testing.T) []string {
 	t.Helper()
 	return s.requests(t, "session/prompt")
 }
 
-func (s *openCodeStub) requests(t *testing.T, method string) (out []string) {
+func (s *acpStub) requests(t *testing.T, method string) (out []string) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(s.dir, "got"))
 	require.NoError(t, err)
@@ -133,7 +148,7 @@ func (s *openCodeStub) requests(t *testing.T, method string) (out []string) {
 	return out
 }
 
-func (s *openCodeStub) assertGone(t *testing.T) {
+func (s *acpStub) assertGone(t *testing.T) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(s.dir, "pid"))
 	require.NoError(t, err)
@@ -154,11 +169,11 @@ func (s *openCodeStub) assertGone(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 		err = syscall.Kill(-pid, 0)
 	}
-	assert.ErrorIs(t, err, syscall.ESRCH, "OpenCode's process group is gone")
+	assert.ErrorIs(t, err, syscall.ESRCH, "%s's process group is gone", s.name)
 }
 
 // mcpArgs is the arguments of the one MCP server of the stub's one session.
-func (s *openCodeStub) mcpArgs(t *testing.T) []string {
+func (s *acpStub) mcpArgs(t *testing.T) []string {
 	t.Helper()
 	sessions := s.requests(t, "session/new")
 	require.Len(t, sessions, 1)

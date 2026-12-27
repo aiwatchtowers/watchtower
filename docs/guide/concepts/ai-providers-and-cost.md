@@ -21,17 +21,17 @@ since: 0.24.0
 | **OpenCode** | The OpenCode command-line tool, version 2 (`opencode`) | Installed and signed in to a provider in OpenCode |
 | **GitHub Copilot** | The GitHub Copilot command-line tool (`copilot`) | Installed and signed in |
 
-OpenCode sends the text to the AI provider you signed in to in OpenCode. It runs the background features and Watchtower's tools and reads images. It reads a project folder in the chats and reviews about code, with [some limits](#what-opencode-and-github-copilot-read-in-a-folder). It has no PDF reading, web search, commands and file edits, Quick Connections, reserve provider or plan limits in Watchtower. It can also use [a provider from your own `opencode.json`](#use-a-provider-from-your-opencodejson). An automation's `agent()` step gets no provider key from the environment: sign in with `opencode auth login`, or keep the key in a file (below). An `llm()` step works like any other AI call of Watchtower.
+OpenCode sends the text to the AI provider you signed in to in OpenCode. It runs the background features and Watchtower's tools and reads images. It cannot read a project folder here yet: for questions and reviews about code use Claude, Codex or GitHub Copilot. It has no PDF reading, web search, commands and file edits, Quick Connections, reserve provider or plan limits in Watchtower. It can also use [a provider from your own `opencode.json`](#use-a-provider-from-your-opencodejson). An automation's `agent()` step gets no provider key from the environment: sign in with `opencode auth login`, or keep the key in a file (below). An `llm()` step works like any other AI call of Watchtower.
 
-GitHub Copilot runs every background feature, Watchtower's tools and images. It also reads a project folder in the chats and reviews about code, with the same limits. It has no PDF reading, web search, commands and file edits, Quick Connections, reserve provider or plan limits in Watchtower.
+GitHub Copilot runs every background feature, Watchtower's tools and images. It also reads a project folder in the chats and reviews about code, with [some limits](#what-github-copilot-reads-in-a-folder). It has no PDF reading, web search, commands and file edits, Quick Connections, reserve provider or plan limits in Watchtower.
 
 Setup checks the Claude, Codex, OpenCode or Copilot tool and keeps **Continue** off until it finds one ([Set up Watchtower](../start/setup.md)). When no provider is picked and only Codex is installed, setup picks Codex for you. If Watchtower cannot find the tool, set its path under **Settings → System → AI** (the field shows "Auto-detect"), then press **Test connection**. The main chat also has a provider and model pill for switching per chat. If your company's profile limits providers, the provider picker in **Settings → System → AI** lists only those; a configured provider it forbids shows "(not allowed)" there, and every AI call fails until you pick another.
 
-### What OpenCode and GitHub Copilot read in a folder
+### What GitHub Copilot reads in a folder
 <!-- learn
-id: ai-folder-opencode-copilot
-title: Ask about code on OpenCode or Copilot
-text: Select code in **Files** and press ⌘I: the assistant reads the workbench folder, with either provider.
+id: ai-folder-copilot
+title: Ask about code on GitHub Copilot
+text: Select code in **Files** and press ⌘I: the assistant reads the workbench folder on GitHub Copilot too.
 area: development
 level: power
 kind: feature
@@ -39,9 +39,9 @@ since: next
 action: nav:projects
 -->
 
-With OpenCode or GitHub Copilot, the assistant can read the folder in a question about code, **Not clear?**, **Discuss**, spec review and the **Reviewer** of **Branch review**. It only reads.
+With GitHub Copilot, the assistant can read the folder in a question about code, **Not clear?**, **Discuss**, spec review and the **Reviewer** of **Branch review**. It only reads.
 
-In these chats it has no tools that write or send, such as creating a target or a Slack message, and no Quick Connections. Ollama reads no folder.
+In these chats it has no tools that write or send, such as creating a target or a Slack message, and no Quick Connections. OpenCode cannot read a folder in Watchtower yet, and Ollama never does.
 
 - **What it sees.** Text files of the folder itself, up to 5 MB each. Files git ignores and build folders such as `node_modules` are not shown. A `.env` file that git does not ignore is read like any other file.
 - **Credential files.** Watchtower leaves out your account's credential files, such as those in `~/.ssh`, and the sign-in files of Claude Code, Codex, Copilot, Gemini and OpenCode, when it recognizes them. It can miss one that `~/.ssh` or a similar folder only links to, and one in an agent's folder that you moved. It does not recognize a key you wrote into another settings file yourself.

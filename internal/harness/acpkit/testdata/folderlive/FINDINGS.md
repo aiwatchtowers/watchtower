@@ -37,7 +37,7 @@
 | long | 34.4 s, 27.9 s of it after the first tool result | 5 calls, 2312 words |
 | cancelled | 10.9 s | no process left |
 
-**OpenCode v2.5.1.** All four stopped before any request: it was not signed in. Nothing learned.
+**OpenCode v2.5.1.** All four stopped before any request: it was not signed in on the test machine. Nothing learned, so its row stays `read_folder: none` and #3712 stays open until this run is done.
 
 **Limits.** Only the `--folder-only` server ran live, the one with `--db-path` did not. A search match that loses context lines to stay within the limit was not seen live.
 

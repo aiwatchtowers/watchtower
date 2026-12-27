@@ -137,10 +137,10 @@ final class SessionDecisionDiscussSurfaceTests: XCTestCase {
         let decision = try insertDecision()
         let spec = SessionDecisionDiscussSurface.spec(
             decision: decision, ask: nil, target: nil, conversationID: 9, folder: "/tmp/acme-home",
-            configProvider: { "opencode" }, catalog: catalog)
+            configProvider: { "copilot" }, catalog: catalog)
         let options = spec.runOptions()
         XCTAssertEqual(options.readFolder, "/tmp/acme-home")
-        XCTAssertNil(spec.turnToolMode(turnID: "t", options: options, provider: "opencode"))
+        XCTAssertNil(spec.turnToolMode(turnID: "t", options: options, provider: "copilot"))
     }
 
     func testPurposeIsDecisionDiscuss() throws {
