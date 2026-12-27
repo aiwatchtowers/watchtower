@@ -398,7 +398,7 @@ func (w *writeFixture) seedWorkbenchOutputWith(t *testing.T, slug string, perms 
 	if a.ParseError != "" {
 		t.Fatalf("%s does not parse: %s", slug, a.ParseError)
 	}
-	if err := w.d.ConfirmAutomation(a.ID, a.ApprovalHash, exStart); err != nil {
+	if err := w.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, exStart); err != nil {
 		t.Fatalf("confirm %s: %v", slug, err)
 	}
 	if err := w.d.SetAutomationEnabled(a.ID, true, exStart); err != nil {

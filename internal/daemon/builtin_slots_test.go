@@ -193,7 +193,7 @@ func addWatchRecipe(t *testing.T, database *db.DB, cfg *config.Config, slug, ins
 	a, err := automations.NewIndexer(database, ws, clock).WriteRecipe(context.Background(),
 		automations.Scope{Kind: automations.ScopePersonal}, dir, filepath.Join(dir, slug+".md"), data)
 	require.NoError(t, err)
-	require.NoError(t, database.ConfirmAutomation(a.ID, a.ApprovalHash, clock.Now()))
+	require.NoError(t, database.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, clock.Now()))
 	require.NoError(t, database.SetAutomationEnabled(a.ID, true, clock.Now()))
 	a, err = database.GetAutomation(a.ID)
 	require.NoError(t, err)
@@ -471,7 +471,7 @@ func (f *slotFixture) brokenOwnerCopy(t *testing.T, id string) {
 	require.NoError(t, os.WriteFile(path, []byte(broken), 0o600))
 	a, err := builtin.SyncOne(context.Background(), f.db, f.cfg.WorkspaceDir(), f.cfg, id, time.Now())
 	require.NoError(t, err)
-	require.NoError(t, f.db.ConfirmAutomation(a.ID, a.ApprovalHash, time.Now()))
+	require.NoError(t, f.db.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, time.Now()))
 }
 
 // TestIdeaFinder_FailedCopyStampsThrottle: an owner's copy that throws

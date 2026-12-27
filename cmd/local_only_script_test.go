@@ -143,7 +143,7 @@ func TestLocalOnly_BuiltinPromptCarriesNoKeptText(t *testing.T) {
 		`plan.compose({prompt: builtin.defaultPrompt("plan") + "\nAlso consider:\n" + m});`+"\n```\n"), 0o600))
 	a := c.row(t)
 	require.True(t, a.Overridden)
-	require.NoError(t, c.d.ConfirmAutomation(a.ID, a.ApprovalHash, time.Now()))
+	require.NoError(t, c.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, time.Now()))
 
 	code, stderr := executeCLI(t, "day-plan", "generate")
 

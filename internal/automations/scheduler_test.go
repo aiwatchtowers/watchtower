@@ -116,7 +116,7 @@ func (f *schedFixture) seed(t *testing.T, slug, cronExpr, missed string) db.Auto
 	f.writeRecipe(t, slug, cronExpr, missed)
 	a := f.indexed(t, slug)
 	now := f.clock.Now()
-	if err := f.d.ConfirmAutomation(a.ID, a.ApprovalHash, now); err != nil {
+	if err := f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, now); err != nil {
 		t.Fatalf("confirm: %v", err)
 	}
 	if err := f.d.SetAutomationEnabled(a.ID, true, now); err != nil {
@@ -645,7 +645,7 @@ func TestScheduler_ConcurrentConfirmSkipsRow(t *testing.T) {
 			t.Fatal(err)
 		}
 		edited := f.indexed(t, "morning")
-		if err := f.d.ConfirmAutomation(edited.ID, edited.ApprovalHash, f.at(14, 9, 0).Add(30*time.Second)); err != nil {
+		if err := f.d.ConfirmAutomation(edited.ID, db.AutomationSeen{ApprovalHash: edited.ApprovalHash, ContentHash: edited.ContentHash}, f.at(14, 9, 0).Add(30*time.Second)); err != nil {
 			t.Fatal(err)
 		}
 	})

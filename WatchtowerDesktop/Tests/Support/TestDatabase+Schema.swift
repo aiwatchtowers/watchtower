@@ -3037,6 +3037,24 @@ CREATE TABLE IF NOT EXISTS ai_local_state (
     reason_at TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (kind, tag, item)
 );
+CREATE TABLE IF NOT EXISTS automation_pushes (
+    path            TEXT PRIMARY KEY,
+    workbench_id    INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    op              TEXT NOT NULL CHECK (op IN ('write','delete')),
+    recipe_text     TEXT NOT NULL,
+    state           TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','waiting_network','refused_hook','conflict','refused_remote','refused_setup','pushed','idle')),
+    saved_here      INTEGER NOT NULL DEFAULT 0 CHECK (saved_here IN (0,1)),
+    generation      INTEGER NOT NULL DEFAULT 1,
+    pushed_blob     TEXT NOT NULL DEFAULT '',
+    pushed_commit   TEXT NOT NULL DEFAULT '',
+    detail          TEXT NOT NULL DEFAULT '',
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT,
+    synced          INTEGER NOT NULL DEFAULT 0 CHECK (synced IN (0,1)),
+    notified_at     TEXT,
+    queued_at       TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS handback_log (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     tbl            TEXT NOT NULL,

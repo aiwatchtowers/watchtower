@@ -61,7 +61,7 @@ func (s *sessFixture) seedSession(t *testing.T, perms []string, extra, script st
 	if a.ParseError != "" {
 		t.Fatalf("the recipe does not parse: %s", a.ParseError)
 	}
-	if err := s.d.ConfirmAutomation(a.ID, a.ApprovalHash, exStart); err != nil {
+	if err := s.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, exStart); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.d.SetAutomationEnabled(a.ID, true, exStart); err != nil {

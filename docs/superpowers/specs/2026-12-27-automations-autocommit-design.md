@@ -69,13 +69,13 @@ New table `automation_pushes`, one row per recipe path:
 
 | Writer | What it writes |
 |---|---|
-| `db.ConfirmAutomation` | enqueues `write` with the text for a workbench recipe, in the transaction of the confirmation. The caller says whether the text was saved in the app (`saved_here`). It now takes the content hash of the text the owner saw and refuses (`ErrHashMismatch`) when the row holds another one; `automations confirm` gets `--content-hash`, which the Desktop always passes. This covers the app's save, `confirm`, an approved `save_automation` (Mac, phone or hub) and an installed template once confirmed |
-| `db.DeleteIdleAutomation` | enqueues `delete`, in the transaction that removes the row |
+| `db.ConfirmAutomation` | enqueues `write` with the text for a workbench recipe, in the transaction of the confirmation. The caller says whether the text was saved in the app (`saved_here`). It now takes the content hash of the text the owner saw and refuses (`ErrHashMismatch`) when the row holds another one; `automations confirm` gets `--content-hash`, which the Desktop always passes; a hash that is not the one of the text in the owner's window is refused before the window opens. This covers the app's save, `confirm`, an approved `save_automation` (Mac, phone or hub) and an installed template once confirmed |
+| `db.DeleteIdleAutomation` | enqueues `delete`, in the transaction that removes the row; `automations delete` first refuses a file whose text is not the indexed one, so Restore gives back the text that was deleted |
 | `workbench folder automations --set git --push <path>…` | enqueues the named recipes that are confirmed and that git does not track (D10). Without `--push` it only prints them. A recipe that appeared after the question was asked is therefore not pushed |
 | `automations push` (§3) | results, retry times, `synced`, `notified_at` |
 | `automations push-resolve` (§6) | the owner's choice in **Compare…**, **Restore** |
 
-**Who wins a race.** An enqueue always wins: it sets `pending`, clears `detail`, `attempts` and `notified_at`, keeps `pushed_blob` and raises `generation`. The pusher writes a result only `WHERE path = ? AND generation = <the one it read>`, so a save made during a push is pushed next and never marked as pushed. If the older text did reach main, the pusher still records `pushed_blob`, without the generation condition; otherwise the newer save would look like a conflict with somebody else.
+**Who wins a race.** An enqueue always wins: it sets `pending`, clears `detail`, `attempts` and `notified_at`, keeps `pushed_blob` and raises `generation`. The pusher writes a result only `WHERE path = ? AND workbench_id = ? AND generation = ?` with the values it read (a workbench that was removed and added again has a new id), so a save made during a push is pushed next and never marked as pushed. If the older text did reach main, the pusher still records `pushed_blob`, without the generation condition; otherwise the newer save would look like a conflict with somebody else. An owner's choice is refused when `state`, `pushed_blob` or `pushed_commit` changed since the panel read them.
 
 `ConfirmAutomation` cannot tell whether the folder is In Git (no git call inside a transaction), so it enqueues for every workbench recipe, and the pusher sets aside (`idle`) what §1 excludes.
 

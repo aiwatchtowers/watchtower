@@ -25,7 +25,9 @@ func TestLocalOnlyProof_WatchStartedAgainWithoutItsRecipe(t *testing.T) {
 			_, err = e.d.UnbindRemovedWatchTracks()
 			require.NoError(t, err)
 		},
-		"deleted": func(t *testing.T, e *proofEnv, a *db.Automation) { require.NoError(t, e.d.DeleteIdleAutomation(a.ID)) },
+		"deleted": func(t *testing.T, e *proofEnv, a *db.Automation) {
+			require.NoError(t, e.d.DeleteIdleAutomation(a.ID, time.Now()))
+		},
 	} {
 		for _, ticked := range [][]string{proofSources, {"meetings"}} {
 			t.Run(name+", ticked "+strings.Join(ticked, "+"), func(t *testing.T) {

@@ -140,11 +140,11 @@ func TestAutomationAsks_DeleteIdleAutomationDeletesItsAsks(t *testing.T) {
 	ids := runAsks(t, d, wb, run)
 	plain := mustInsertAsk(t, d, questionAsk(wb, "Plain"))
 
-	wantErrIs(t, "delete with an active run", d.DeleteIdleAutomation(a), ErrAutomationActive)
+	wantErrIs(t, "delete with an active run", d.DeleteIdleAutomation(a, runTestNow), ErrAutomationActive)
 	assert.Equal(t, 3, askCount(t, d, ids), "a refused delete deletes nothing")
 
 	mustFinishAutomationRun(t, d, run, RunFinish{Status: RunFailed, ErrorKind: ErrKindInterrupted}, nil)
-	require.NoError(t, d.DeleteIdleAutomation(a))
+	require.NoError(t, d.DeleteIdleAutomation(a, runTestNow))
 	assert.Equal(t, 0, askCount(t, d, ids))
 	assert.Equal(t, 1, askCount(t, d, []int64{plain}))
 }
