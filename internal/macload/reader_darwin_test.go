@@ -70,6 +70,33 @@ func TestReader_ReadsThisMac(t *testing.T) {
 	assert.True(t, second.At.After(first.At))
 }
 
+func TestReader_ReadsDriveBytes(t *testing.T) {
+	c, err := NewReader().Read()
+	require.NoError(t, err)
+	require.Equal(t, c.DiskRead == nil, c.DiskWritten == nil, "one sum without the other")
+	if c.DiskRead == nil {
+		t.Skip("no drive bytes: expected only on a VM whose every drive is virtual")
+	}
+	// This Mac started from one of these drives.
+	assert.Positive(t, *c.DiskRead)
+}
+
+func TestOrNothingRead(t *testing.T) {
+	at := time.Now()
+	c, err := orNothingRead(Counters{At: at})
+	require.ErrorIs(t, err, errNothingRead)
+	assert.Equal(t, Counters{At: at}, c)
+
+	for name, c := range map[string]Counters{
+		"one number":    {At: at, SwapUsed: new(uint64(0))},
+		"pressure only": {At: at, Pressure: PressureNormal},
+	} {
+		got, err := orNothingRead(c)
+		require.NoError(t, err, name)
+		assert.Equal(t, c, got, name)
+	}
+}
+
 func TestReader_ConcurrentReads(t *testing.T) {
 	r := NewReader()
 	var wg sync.WaitGroup

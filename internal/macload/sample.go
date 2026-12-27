@@ -27,7 +27,7 @@ type Counters struct {
 }
 
 // Reader takes readings. It is safe for concurrent use. A number it cannot
-// read is a nil field, not an error.
+// read is a nil field; an error means it read none.
 type Reader interface{ Read() (Counters, error) }
 
 // ErrUnsupported is what Read returns off darwin.

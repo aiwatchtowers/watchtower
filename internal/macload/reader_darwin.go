@@ -78,27 +78,32 @@ static void wt_macload_disk(wt_macload_raw *r) {
 	r->has_disk = 1;
 }
 
-// wt_macload_virtual says whether the driver sits on a disk image. Its bytes
-// also pass through the drive that holds the image, so they are not counted.
-static int wt_macload_virtual(io_registry_entry_t driver) {
+enum { WT_MACLOAD_UNKNOWN, WT_MACLOAD_PHYSICAL, WT_MACLOAD_VIRTUAL };
+
+// wt_macload_kind says what the driver sits on. The bytes of a disk image
+// (virtual) also pass through the drive that holds it, so they are not
+// counted. Unknown: the device is gone, as when an image is being detached.
+static int wt_macload_kind(io_registry_entry_t driver) {
 	io_registry_entry_t device = IO_OBJECT_NULL;
 	if (IORegistryEntryGetParentEntry(driver, kIOServicePlane, &device) != KERN_SUCCESS) {
-		return 0;
+		return WT_MACLOAD_UNKNOWN;
 	}
 	CFTypeRef protocol = IORegistryEntryCreateCFProperty(device,
 		CFSTR(kIOPropertyProtocolCharacteristicsKey), kCFAllocatorDefault, 0);
 	IOObjectRelease(device);
 	if (protocol == NULL) {
-		return 0;
+		return WT_MACLOAD_PHYSICAL; // a device need not state its protocol
 	}
-	int is_virtual = 0;
+	int kind = WT_MACLOAD_PHYSICAL;
 	if (CFGetTypeID(protocol) == CFDictionaryGetTypeID()) {
 		CFTypeRef type = CFDictionaryGetValue((CFDictionaryRef)protocol,
 			CFSTR(kIOPropertyPhysicalInterconnectTypeKey));
-		is_virtual = type != NULL && CFEqual(type, CFSTR(kIOPropertyPhysicalInterconnectTypeVirtual));
+		if (type != NULL && CFEqual(type, CFSTR(kIOPropertyPhysicalInterconnectTypeVirtual))) {
+			kind = WT_MACLOAD_VIRTUAL;
+		}
 	}
 	CFRelease(protocol);
-	return is_virtual;
+	return kind;
 }
 
 static int wt_macload_number(CFDictionaryRef d, CFStringRef key, uint64_t *out) {
@@ -137,7 +142,10 @@ static void wt_macload_io(wt_macload_raw *r) {
 	int found = 0, ok = 1;
 	io_registry_entry_t driver;
 	while ((driver = IOIteratorNext(drivers)) != IO_OBJECT_NULL) {
-		if (!wt_macload_virtual(driver)) {
+		int kind = wt_macload_kind(driver);
+		if (kind == WT_MACLOAD_UNKNOWN) {
+			ok = 0;
+		} else if (kind == WT_MACLOAD_PHYSICAL) {
 			found = 1;
 			ok = wt_macload_add_driver(driver, r) && ok;
 		}
@@ -161,6 +169,7 @@ static wt_macload_raw wt_macload_read(mach_port_t host) {
 import "C"
 
 import (
+	"errors"
 	"sync"
 	"time"
 )
@@ -177,7 +186,7 @@ type darwinReader struct {
 // NewReader returns a Reader over this Mac's own counters.
 func NewReader() Reader { return &darwinReader{} }
 
-// Read never returns an error on darwin.
+// Read returns errNothingRead when every source failed.
 func (r *darwinReader) Read() (Counters, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -207,6 +216,16 @@ func (r *darwinReader) Read() (Counters, error) {
 	c.DiskTotal = ifRead(raw.has_disk, raw.disk_total)
 	c.DiskRead = ifRead(raw.has_io, raw.io_read)
 	c.DiskWritten = ifRead(raw.has_io, raw.io_written)
+	return orNothingRead(c)
+}
+
+var errNothingRead = errors.New("none of the machine's load counters could be read")
+
+// orNothingRead adds errNothingRead to a reading that holds no number.
+func orNothingRead(c Counters) (Counters, error) {
+	if c == (Counters{At: c.At}) {
+		return c, errNothingRead
+	}
 	return c, nil
 }
 
