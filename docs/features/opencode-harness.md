@@ -12,7 +12,7 @@ Everything here was captured on OpenCode 2.5.1 with no provider signed in
 | Area | With OpenCode |
 |---|---|
 | Watchtower's own AI calls | text and images, tools over MCP, token usage and reported cost |
-| Not in calls | PDF, web search, folder reading, Quick Connections, an approval gate for OpenCode's own tools (Watchtower's write proposals still wait for approval), reserve provider, plan limits |
+| Not in calls | PDF, web search, Quick Connections, an approval gate for OpenCode's own tools (Watchtower's write proposals still wait for approval), reserve provider, plan limits |
 | Workbench sessions | the workbench brief as a file, state, board, asks, comments, resume, Workchat, AI title, analytics, coach and tuning |
 | Not in sessions | permission answers and Interrupt from the phone, idle notices, Watchman |
 
@@ -41,6 +41,16 @@ with no memory, and so does a failed or interrupted turn; the chat so far is
 sent ahead of the message, the transcript cut to 24,000 characters (the
 oldest dropped), earlier text files under their own limit
 (`TestOpenCodeChatReplay`). A one-shot call cannot be resumed.
+
+**A folder** (`read_folder: folder_tools`, 2026-12-26). `SetReadFolder` gives
+the call one MCP server, `watchtower mcp --read-folder`: the three folder tools
+and, with a database, Watchtower's read-only tools. OpenCode's own file tools
+stay closed and it does not run in the folder. The call has a process of its
+own, also in a chat that keeps one, and uses no gate. At the end of the turn,
+before OpenCode is closed, the server must still live
+(`acpkit.ToolServerAlive`); otherwise the turn fails as `transport`. Limits:
+[adding-a-harness.md](adding-a-harness.md), "Reading a folder". Tests:
+`internal/harness/opencode/folder_test.go`.
 
 **The private folder.** A call never runs on the owner's config.
 `OPENCODE_CONFIG_DIR` points at `<workspace>/harness/opencode-llm` (no tools),
@@ -261,7 +271,8 @@ tests above).
 
 The declared cells are in `conformance.go`.
 
-- **Calls:** no PDF, web search, folder reading or Quick Connections; a spent
+- **Calls:** no PDF, web search or Quick Connections; a folder is read only
+  through Watchtower's folder tools, without write tools beside it; a spent
   limit is typed, but has no plan numbers; no chat approval gate is wired. An
   automation's turn limit is counted from the steps ACP shows. All tools of one
   message count as one turn as long as OpenCode announces them before the first

@@ -46,6 +46,22 @@ Guards: `cmd/workbench_spec_review_test.go` —
 `TestCodexSpecReview_StopsAtMaxTurnsFromRollout`,
 `TestCodexSpecReview_KeyringSignInKeepsTheOwnersHome`.
 
+**Note (2026-12-26, board #3712):** a provider with folder tools
+(`read_folder: folder_tools`: OpenCode and GitHub Copilot) reviews through its
+module's `NewAgentClient` (`specReviewModuleClient`) with `ReadFolder` set to
+the review's folder, `NoMCP`, and the same cap of `specreview.MaxTurns` (40)
+model turns. Its one MCP server is `watchtower mcp --read-folder <folder>
+--folder-only`: three tools that read the folder (LLMTRANSPORT-02), with no
+database and no config behind them. The CLI's own file and shell tools are
+closed. A run whose tools never started or stopped before the end is `failed`,
+never a result; a cancelled run leaves no process. The organization's policy is
+asked before any client is built (POLICY-03).
+Guards: `cmd/workbench_spec_review_test.go::TestSpecReview01_FolderToolsRunWritesOnlyItsRow`,
+`cmd/workbench_spec_review_test.go::TestSpecReviewModuleClient`,
+`cmd/workbench_spec_review_test.go::TestSpecReview_FolderToolsReviewerReadsUnderTheTurnCap`,
+`cmd/workbench_spec_review_test.go::TestSpecReview_FolderToolsCancelledLeavesNoProcess`,
+`cmd/workbench_spec_review_test.go::TestSpecReview_ToolsStoppedMarksFailed`.
+
 **Locked since:** 2026-10-25
 
 ---
@@ -160,3 +176,4 @@ all of them unreliable.
 - 2026-10-27 (owner, in session: "фиксани" after the plan loop of ask #683): additive, no guard changed. SPECREVIEW-04 gains the exit `owner` — **Show Now** in the stack's Reviewer and author rows (`workbench spec-review reveal --reason owner`); on a first round still queued or running the row becomes a plain review (`LeaveSpecLoop`), the one exit not ending in `loop = 'owner'`. `ask_owner` refuses a plan review while a spec review ask of the same session is open.
 - 2026-11-08 (open-ended loop, Discuss and the summary, board #1036, spec `docs/superpowers/specs/2026-11-08-spec-review-discuss-design.md`, **owner approved in ask #593**): **SPECREVIEW-04 amended** — the cap of 3 becomes a fuse of 8 (`cap`; loops started before, `loop_rules = 0`, keep 3), the new end `stalled`, and a loop can follow the owner's **Request changes** (one ask per loop still); **SPECREVIEW-05 amended** — the explicit-`fixed` continue rule, the closed list along the review chain, the owner's items seeded into a new loop (legacy `changes` answers seed as `oc:` items). Migrations 00177 (`loop_rules`) and 00178 (`spec_review_questions`, `spec_review_thread_findings`, Go the only writer), prompt `review.spec` v4, `answer_review_question` (DEV-06 twenty-one tools), pack v20. Guards added: `TestNextRound_FuseAt8`, `TestNextRound_NoFixHeldStalls`, `TestNextRound_LegacyRulesCapAt3`, `TestRun_SeededRound1VerdictsOwnerItems`, `TestReveal_SeededRoundFailedShowsOwnerItems`; `NextRound` gained a `rules` argument: `TestNextRound_CapMovesOpenToUnsettled` now calls it with the legacy rules (`LegacyMaxLoopRounds`, `loop_rules = 0`) and keeps every assertion ("Not settled in 3 rounds"); the other existing `TestNextRound_*` guards only pass `0` (legacy rules), assertions unchanged. SPECREVIEW-01 (the reviewer still writes only its row; thread rows and questions are written by the CLI and the tool, never by the reviewer) and -03 (every stored quote, theses and thread findings included, is a real substring) unchanged. No guard weakened.
 - 2026-11-18 (Watchman phase 2 Task 11/12, **contracts approved by the owner in ask #1373**, SPECREVIEW-0x): additive, no guard relaxed. SPECREVIEW-05's Observable gains the `item_key` line — the phone's answer comments now carry `item_key` like the Desktop's (one Go builder, `specreview.BuildAnswer`/`AnswerMarks`, pinned by the shared fixture `internal/specreview/testdata/answer_marks.json`), and Watchman's verdict on a spec or plan review of a session handed to it is written through the same builder with its marks in the answer's transaction; guards added. SPECREVIEW-01..04 unchanged.
+- 2026-12-26 (folder tools for OpenCode and Copilot, board #3712): SPECREVIEW-01 gains a note and guards — a provider with folder tools reviews through `NewAgentClient` with `NoMCP`, `ReadFolder` and the cap of 40 model turns; its only server is the folder tools, without a database. Additive, no guard changed.
