@@ -87,7 +87,9 @@ The same set for all three tools: what `codewalk.Files` lists, minus the secret 
 | `.claude`, or `CLAUDE_CONFIG_DIR` | `.credentials*`, `.claude.json*`, `backups` |
 | `.codex`, or `CODEX_HOME` | `auth.json*`, `.credentials*` |
 | `.copilot`, or `COPILOT_HOME` | `config.json*`, `mcp-config.json*`, `providers.json*`, `mcp-oauth-config`, `mcp-secrets` |
-| `.gemini`, also below `GEMINI_CLI_HOME` | `oauth_creds.json*`, `google_accounts.json*`, `gemini-credentials.json*`, the MCP and A2A token files, `.env`, and the sign-in and MCP token files of `antigravity`, `antigravity-acp` and `antigravity-cli` |
+| `.gemini`, also below `GEMINI_CLI_HOME` | `oauth_creds.json*`, `google_accounts.json*`, `gemini-credentials.json*`, the MCP and A2A token files, `.env` |
+| `.cache/.gemini`, also below `GEMINI_CLI_HOME` (Gemini CLI's runtime folder inside `sandbox-exec`) | `google_accounts.json*`, the MCP and A2A token files |
+| `.gemini`, in the home only | the sign-in and MCP token files of `antigravity`, `antigravity-acp` and `antigravity-cli` |
 | `.config`, or `XDG_CONFIG_HOME` | `github-copilot` whole, `opencode/service.json*` |
 | `.config/opencode`, or `OPENCODE_CONFIG_DIR` | `service.json*` |
 | `.local/share`, or `XDG_DATA_HOME` | `opencode` whole |

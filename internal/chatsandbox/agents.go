@@ -18,7 +18,8 @@ type agentSpec struct {
 //
 // folder is relative to a home and env the variable that moves it, "" for none.
 // Only the sign-ins are named, because a person opens these folders for their
-// skills and instructions. A rel ending in "*" is a Prefix family.
+// skills and instructions. A rel ending in "*" is a Prefix family, one
+// ending in "/" a folder, refused whole.
 //
 // The names come from the agents' documentation and sources. A key that a
 // person wrote into another file (opencode.json, config.toml) is not known
@@ -26,27 +27,29 @@ type agentSpec struct {
 var agentSpecs = []agentSpec{
 	{"", "", []string{".claude.json*"}},
 	{"CLAUDE_CONFIG_DIR", ".claude", []string{
-		".credentials*", ".claude.json*", "backups", // backups of .claude.json
+		".credentials*", ".claude.json*", "backups/", // backups of .claude.json
 	}},
 	{"CODEX_HOME", ".codex", []string{
 		"auth.json*", ".credentials*", // the second is the MCP servers'
 	}},
 	{"COPILOT_HOME", ".copilot", []string{
-		"config.json*", "mcp-config.json*", "mcp-oauth-config", "mcp-secrets", "providers.json*",
+		"config.json*", "mcp-config.json*", "mcp-oauth-config/", "mcp-secrets/", "providers.json*",
 	}},
-	// The variable names the home that .gemini is in, not .gemini itself.
+	// The variable names the home that .gemini is in, not .gemini itself. Inside
+	// sandbox-exec the CLI keeps its runtime files in .cache/.gemini instead.
 	{"GEMINI_CLI_HOME", "", []string{
 		".gemini/oauth_creds.json*", ".gemini/google_accounts.json*", ".gemini/gemini-credentials.json*",
 		".gemini/mcp-oauth-tokens*", ".gemini/a2a-oauth-tokens*", ".gemini/.env",
+		".cache/.gemini/google_accounts.json*", ".cache/.gemini/mcp-oauth-tokens*", ".cache/.gemini/a2a-oauth-tokens*",
 	}},
 	{"", ".gemini", []string{
 		"antigravity/antigravity-oauth-token*", "antigravity/mcp_oauth_tokens*",
 		"antigravity-acp/antigravity-oauth-token*", "antigravity-acp/mcp_oauth_tokens*",
 		"antigravity-cli/antigravity-oauth-token*", "antigravity-cli/mcp_oauth_tokens*",
 	}},
-	{"XDG_CONFIG_HOME", ".config", []string{"github-copilot", "opencode/service.json*"}},
+	{"XDG_CONFIG_HOME", ".config", []string{"github-copilot/", "opencode/service.json*"}},
 	{"OPENCODE_CONFIG_DIR", ".config/opencode", []string{"service.json*"}},
-	{"XDG_DATA_HOME", ".local/share", []string{"opencode"}},
+	{"XDG_DATA_HOME", ".local/share", []string{"opencode/"}},
 	{"XDG_STATE_HOME", ".local/state", []string{"opencode/service.json*"}},
 }
 
