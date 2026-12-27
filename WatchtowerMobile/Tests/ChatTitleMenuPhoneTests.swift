@@ -2,8 +2,9 @@
 import ChatWire
 import SwiftUI
 import UIKit
+import WatchtowerE2ETesting
 import WatchtowerKit
-import WatchtowerSync
+@testable import WatchtowerSync
 import XCTest
 @testable import WatchtowerMobile
 
@@ -31,13 +32,14 @@ final class ChatTitleMenuPhoneTests: WatchmanBranchHarness {
         var body: some View { NavigationStack { root } }
     }
 
-    private func open(_ view: some View, floor: TimeInterval = 0) async throws -> UIWindow {
+    /// `env`: the environment the view runs in; nil: the demo's, for a view that takes nothing from it.
+    private func open(_ view: some View, env: AppEnvironment? = nil, floor: TimeInterval = 0) async throws -> UIWindow {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         let animated = UIView.areAnimationsEnabled
         UIView.setAnimationsEnabled(false)
-        window.rootViewController = UIHostingController(
-            rootView: view.environment(AppEnvironment(backend: .inMemoryDemo, defaults: try makeDefaults())))
+        let environment = try env ?? AppEnvironment(backend: .inMemoryDemo, defaults: makeDefaults())
+        window.rootViewController = UIHostingController(rootView: view.environment(environment))
         window.makeKeyAndVisible()
         addTeardownBlock { @MainActor in
             window.isHidden = true
@@ -261,20 +263,31 @@ final class ChatTitleMenuPhoneTests: WatchmanBranchHarness {
     }
 
     /// The screen's own way out and back: the kept draft has the text, not the choices.
-    func testLeavingTheScreenLosesTheChoice() throws {
+    func testLeavingTheScreenLosesTheChoice() async throws {
         let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let screen = mainScreen(center, .new)
         deliverList(center)
-        let (_, left) = center.conversation(.new)
-        let routing = center.routing(left)
-        XCTAssertTrue(routing.pickIfOffered(try XCTUnwrap(routing.menu.flatMap(\.items).first { $0.pick == .provider("codex") })))
-        XCTAssertTrue(left.pickProjectIfOffered(3))
-        left.draft = "Half a question"
-        center.keepDraft(0, text: left.draft, quotes: left.quotes, clientKey: left.keptDraft.clientKey)
+        let left = try await open(screen)
+        for label in ["Only Codex", "acme-platform"] {
+            try XCTUnwrap(action(label, in: try XCTUnwrap(try menu(left))), label).performWithSender(nil, target: nil)
+            await settle()
+            XCTAssertEqual(action(label, in: try XCTUnwrap(try menu(left)))?.state, .on, label)
+        }
+        try XCTUnwrap(all(UITextView.self, in: left).first { $0.isEditable }, "the composer's field").insertText("Half a question")
+        await settle()
+        left.isHidden = true
+        left.rootViewController = nil
+        await settle()
 
-        let (_, next) = center.conversation(.new)
-        XCTAssertEqual(next.draft, "Half a question")
-        XCTAssertTrue(center.routing(next).automatic)
-        XCTAssertNil(next.projectID)
+        let next = try await open(mainScreen(center, .new))
+        XCTAssertEqual(all(UITextView.self, in: next).first { $0.isEditable }?.text, "Half a question")
+        let shown = try XCTUnwrap(try menu(next))
+        for label in ["Preferred + reserve · Auto model", "No project"] {
+            XCTAssertEqual(action(label, in: shown)?.state, .on, label)
+        }
+        for label in ["Only Codex", "acme-platform"] {
+            XCTAssertEqual(action(label, in: shown)?.state, .off, label)
+        }
     }
 
     // MARK: - The panes
@@ -287,8 +300,41 @@ final class ChatTitleMenuPhoneTests: WatchmanBranchHarness {
                  notice: nil, more: false, branches: true, routing: ChatRouting(mode: "auto"), models: list.models)
     }
 
-    /// The Watchman pane under a title that an outer view sets, as `WatchmanChatView` has it.
+    private func readAccessibility() {
+        HostedStack.setAccessibilityAutomation(true)
+        addTeardownBlock { @MainActor in HostedStack.setAccessibilityAutomation(false) }
+    }
+
+    /// The Watchman header's menu, opened, and the header's accessibility labels.
+    private func openedHeader(_ window: UIWindow) async throws -> (lines: [String], labels: [String]) {
+        let bar = try XCTUnwrap(all(UINavigationBar.self, in: window).first)
+        // The bar may be redrawn and laid out a moment after the models are read.
+        let found = { self.all(UIButton.self, in: bar).first { $0.menu != nil } }
+        // The button has no label of its own: it lies over the two-line header, which another bar button would not.
+        let headerFrame = { () -> CGRect? in
+            guard let label = HostedStack.accessibilityLabels(in: bar).first(where: { $0.contains("#412") }) else { return nil }
+            return HostedStack.accessibilityFrames(in: bar, labelled: label).first
+        }
+        // In screen coordinates, as the accessibility frames are.
+        let screenArea = { (button: UIButton) in UIAccessibility.convertToScreenCoordinates(button.bounds, in: button) }
+        // A wait that runs out fails on its own; the assertions below then say what was missing.
+        try? await pollBounded({
+            guard let button = found(), let header = headerFrame(), !header.isEmpty else { return false }
+            return screenArea(button).contains(CGPoint(x: header.midX, y: header.midY))
+        }, "the menu is laid over the header")
+        let button = try XCTUnwrap(found(), "the header has a menu")
+        let header = try XCTUnwrap(headerFrame(), "the header")
+        let area = screenArea(button)
+        XCTAssertFalse(header.isEmpty, "the header's frame \(header)")
+        XCTAssertTrue(area.contains(CGPoint(x: header.midX, y: header.midY)), "the menu \(area) is on the header \(header)")
+        button.sendActions(for: .menuActionTriggered)
+        await settle()
+        return (lines(try XCTUnwrap(button.menu)), HostedStack.accessibilityLabels(in: bar))
+    }
+
+    /// The Watchman pane under the header that `WatchmanChatView` draws: the menu is on the header itself.
     func testWatchmanTitleOffersTheModelOnly() async throws {
+        readAccessibility()
         let center = ChatFixture.center(recorder, sleeper: sleeper)
         deliverList(center)
         let session = try await openedWatchman(center, record)
@@ -296,11 +342,106 @@ final class ChatTitleMenuPhoneTests: WatchmanBranchHarness {
             session, key: .init(sessionID: 412, targetID: 318), chats: center,
             inbox: InboxCenter(transport: FakeInboxHub().transport), shot: InboxTuneShot(gate: Self.inputs(), inbox: Self.inbox)
         ) { EmptyView() }
-        let window = try await open(Host(root: Group { pane }.navigationTitle("#412 Fix login").navigationBarTitleDisplayMode(.inline)))
-        XCTAssertEqual(try item(window).title, "#412 Fix login")
-        let shown = lines(try XCTUnwrap(try menu(window), "the title has a menu"))
+        let window = try await open(Host(root: Group { pane }.navigationBarTitleDisplayMode(.inline).toolbar {
+            ToolbarItem(placement: .principal) {
+                WatchmanTitleMenu(chat: session) { WatchmanScreenTitle(session: 412, title: "Fix login", since: nil) }
+            }
+        }))
+        XCTAssertNil(try menu(window), "one menu, on the header")
+        let (shown, labels) = try await openedHeader(window)
         XCTAssertTrue(shown.contains("Only Codex"), "\(shown)")
         XCTAssertFalse(shown.contains("# Project"), "\(shown)")
+        XCTAssertTrue(labels.contains { $0.contains("#412") && $0.contains("Fix login") }, "\(labels)")
+    }
+
+    /// `WatchmanChatView` itself, on a linked hub: it starts its chat, the hub answers and publishes the chat's record,
+    /// and the view's own header opens the model menu.
+    func testWatchmanScreensHeaderOpensTheModelMenu() async throws {
+        readAccessibility()
+        let (env, session, transport) = try await linkedHub()
+        let model = WatchmanSessionViewModel(
+            sessionID: 412,
+            link: .init(send: { _, _, _, _ in }, dismiss: { _ in }, withdraw: { _ in }, sendError: { _ in "" }, undelivered: { "" }),
+            now: { ChatFixture.now },
+            wait: { _ in try await sleepUntilCancelled() })
+        model.receive(record: WatchmanSession(
+            sessionID: 412, targetID: 318, armed: true, since: ChatFixture.now,
+            goal: .init(targetID: 318, text: "Fix login", revision: 1, criteria: [])))
+        let feedback = WatchmanFeedbackModel(
+            link: .init(send: { _, _, _, _ in }, dismiss: { _ in }, sendError: { _ in "" }, undelivered: { "" }))
+        let window = try await open(Host(root: WatchmanChatView(
+            model: model, feedback: feedback, replica: env.workbenchReplica) { _ in }), env: env)
+
+        let start = { try? session.store.pendingActions().first { $0.action.kind == .watchmanChatStart } }
+        try await pollBounded({ start() != nil }, "watchman_chat_start sent")
+        var echo = try XCTUnwrap(start()).action
+        echo.status = .applied
+        echo.result = ["conversation_id": .integer(Self.chat)]
+        _ = try await session.outbox.applyEcho(echo)
+        let feed = SliceRecord(kind: .tuneFeed, id: "\(Self.chat)", modifiedAt: ChatFixture.now, payload: Data(#"""
+        {"feed":{"conversation":{"id":9,"title":"Goal","routing":{"mode":"auto"},"actual_provider":"","actual_model":"",
+        "routing_reason":""},"messages":[],"has_more":false,"artifacts":[],"actions":[]},
+        "running":false,"stoppable":false,"proposals":null,"more":false,"branches":true,"routing":{"mode":"auto"},
+        "models":[{"provider":"claude","model":"opus","display_name":"Claude","images":true,"pdf":true},
+        {"provider":"codex","model":"gpt-5.6-sol","display_name":"Codex","images":true,"pdf":false}]}
+        """#.utf8))
+        try await publish([CloudRecordFactory.record(for: feed)], transport, session)
+        try await pollBounded({ session.chats.snapshot.tuneFeeds[Self.chat]?.models?.count == 2 }, "the chat's models read")
+        await settle()
+
+        let (shown, labels) = try await openedHeader(window)
+        XCTAssertTrue(shown.contains("Only Codex"), "\(shown)")
+        XCTAssertFalse(shown.contains("# Project"), "\(shown)")
+        XCTAssertTrue(labels.contains { $0.contains("#412") }, "\(labels)")
+    }
+
+    /// A linked hub that is online and lets this phone use chat, in an environment that shows it.
+    private func linkedHub() async throws -> (AppEnvironment, HubSession, InMemoryCloudTransport) {
+        let env = AppEnvironment(backend: .inMemoryDemo, defaults: try makeDefaults())
+        let transport = InMemoryCloudTransport()
+        let deviceID = TestE2E.deviceID.uuidString
+        let session = try HubSession(
+            transport: transport, replicaPath: try makeReplicaPath(), backend: .live, hubID: TestE2E.hubID.uuidString,
+            linkedDevice: LinkedDevice(
+                deviceID: deviceID, name: "Acme iPhone", model: "iPhone", appVersion: "1.0", scope: .private,
+                userRecordName: "_owner-acme"),
+            keys: try TestPhone.keys(), defaults: try makeDefaults(), recordingsDirectory: try makeRecordingsDirectory())
+        closeAtTeardown(session)
+        env.add(session)
+        env.activate(session.hubID)
+        await session.waitForBoot()
+        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        let beat = HeartbeatPayload(
+            updatedAt: now, appVersion: "1", hubID: session.hubID, macName: "Acme Mac", flavor: .default,
+            lastPublishAt: now, lastRelayAt: now, relayBacklog: 0, accounts: [], enabledAt: now, ownerUser: "",
+            sharing: .none, capabilities: HeartbeatCapabilities(chat: "on"))
+        let grant = DeviceGrant(
+            deviceID: deviceID, hubID: session.hubID, name: "Acme iPhone", scope: .private, linked: true, linkedAt: now,
+            typingAllowed: true, startSessionsAllowed: true, chatAllowed: true, decidedAt: now)
+        try await publish([
+            CloudRecordFactory.record(for: beat, modifiedAt: now), CloudRecordFactory.record(for: grant, modifiedAt: now)
+        ], transport, session)
+        try await pollBounded({
+            env.workbenchReplica.snapshot.heartbeat != nil && env.workbenchReplica.snapshot.grant(for: deviceID) != nil
+        }, "the hub's heartbeat and grant read")
+        return (env, session, transport)
+    }
+
+    /// The hub writes `records` and the phone pulls them.
+    private func publish(_ records: [CloudRecord], _ transport: InMemoryCloudTransport, _ session: HubSession) async throws {
+        try await transport.save(try records.map { try TestE2E.sealedDataRecord($0, seq: TestPhone.nextSeqBlock()) })
+        await session.refresh(.pull)
+    }
+
+    /// A chat that is not there yet, or that is shut, has the header and no menu.
+    func testWatchmanTitleIsPlainWithoutAChat() async throws {
+        let window = try await open(Host(root: Color.clear.navigationBarTitleDisplayMode(.inline).toolbar {
+            ToolbarItem(placement: .principal) {
+                WatchmanTitleMenu(chat: nil) { WatchmanScreenTitle(session: 412, title: "Fix login", since: nil) }
+            }
+        }))
+        let bar = try XCTUnwrap(all(UINavigationBar.self, in: window).first)
+        XCTAssertNil(all(UIButton.self, in: bar).lazy.compactMap(\.menu).first)
     }
 
     func testTuneChatHasPlainTitle() async throws {

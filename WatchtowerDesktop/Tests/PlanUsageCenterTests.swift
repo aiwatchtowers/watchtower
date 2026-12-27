@@ -49,8 +49,8 @@ final class PlanUsageCenterTests: XCTestCase {
         """
         try await pool.write { db in
             try db.execute(sql: """
-                INSERT INTO plan_usage_status (id, state, plan, fetched_at, limits_json, breakdown_json, updated_at)
-                VALUES (1, 'ok', 'max', '2026-10-15T09:59:00Z',
+                INSERT INTO plan_usage_status (provider, state, plan, fetched_at, limits_json, breakdown_json, updated_at)
+                VALUES ('claude', 'ok', 'max', '2026-10-15T09:59:00Z',
                 ?, '[]', '2026-10-15T09:59:00Z')
                 """, arguments: [limitsJSON])
         }
@@ -73,7 +73,7 @@ final class PlanUsageCenterTests: XCTestCase {
     func testNoStatusYieldsNoLabelOrRows() async {
         let center = PlanUsageCenter(dbPool: pool, runner: nil, defaults: defaults)
         await center.reload()
-        XCTAssertNil(center.status)
+        XCTAssertNil(center.providerStatus(.claude))
         XCTAssertNil(center.menuBarLabel(showText: true))
         XCTAssertTrue(center.trayLines.isEmpty)
     }
@@ -87,8 +87,8 @@ final class PlanUsageCenterTests: XCTestCase {
         """
         try await pool.write { db in
             try db.execute(sql: """
-                INSERT INTO plan_usage_status (id, state, plan, fetched_at, limits_json, breakdown_json, updated_at)
-                VALUES (1, ?, 'max', ?, ?, '[]', ?)
+                INSERT INTO plan_usage_status (provider, state, plan, fetched_at, limits_json, breakdown_json, updated_at)
+                VALUES ('claude', ?, 'max', ?, ?, '[]', ?)
                 """, arguments: [state, fetchedAt, limits, fetchedAt])
         }
     }
@@ -106,7 +106,7 @@ final class PlanUsageCenterTests: XCTestCase {
                 """)
         }
         await center.reload()
-        XCTAssertNil(center.status)
+        XCTAssertNil(center.providerStatus(.claude))
         XCTAssertEqual(center.backfillLine, "Loading history: 12 of 30 days")
     }
 
@@ -129,8 +129,8 @@ final class PlanUsageCenterTests: XCTestCase {
     func testNonOkStateWithoutLimitsShowsNoLabel() async throws {
         try await pool.write { db in
             try db.execute(sql: """
-                INSERT INTO plan_usage_status (id, state, reason, fetched_at, limits_json, breakdown_json, updated_at)
-                VALUES (1, 'unavailable', 'no_credentials', NULL, '[]', '[]', '2026-10-15T09:59:00Z')
+                INSERT INTO plan_usage_status (provider, state, reason, fetched_at, limits_json, breakdown_json, updated_at)
+                VALUES ('claude', 'unavailable', 'no_credentials', NULL, '[]', '[]', '2026-10-15T09:59:00Z')
                 """)
         }
         let center = PlanUsageCenter(dbPool: pool, runner: nil, defaults: defaults)
@@ -147,8 +147,8 @@ final class PlanUsageCenterTests: XCTestCase {
             try await insertStatus(state: state, fetchedAt: "2026-10-15T09:59:00Z", percent: 92)
             let center = PlanUsageCenter(dbPool: pool, runner: nil, defaults: defaults) { now }
             await center.reload()
-            XCTAssertEqual(center.status?.state, state)
-            XCTAssertEqual(center.status?.limits.count, 2, "\(state): the row really holds limits")
+            XCTAssertEqual(center.providerStatus(.claude)?.state, state)
+            XCTAssertEqual(center.providerStatus(.claude)?.limits.count, 2, "\(state): the row really holds limits")
             XCTAssertNil(center.menuBarLabel(showText: true), state)
             XCTAssertTrue(center.trayLines.isEmpty, state)
         }

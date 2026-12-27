@@ -177,7 +177,7 @@ func ParseSubagent(path, parentReport string) (*Result, error) {
 	}
 	defer func() { _ = f.Close() }()
 	st := newState("", 0, true)
-	res, err := st.run(f, maxLineBytes)
+	res, err := st.run(f, MaxLineBytes)
 	if err != nil {
 		return nil, err
 	}

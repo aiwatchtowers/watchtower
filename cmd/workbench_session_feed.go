@@ -17,6 +17,7 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionfeed"
 	"watchtower/internal/tools"
@@ -84,6 +85,10 @@ type sessionFeedJSON struct {
 	// conversations are absent; omitted when there are none and on a
 	// --subagent read.
 	TranscriptDirs map[string]string `json:"transcript_dirs,omitempty"`
+	// Replaced lists the conversations (with --after) whose entries here are
+	// all there are: the reader replaces what it holds of them instead of
+	// adding to it. Omitted when there are none; only a PulledFeed sets it.
+	Replaced []string `json:"replaced,omitempty"`
 }
 
 type sessionFeedEntryJSON struct {
@@ -194,7 +199,7 @@ func runWorkbenchSessionFeed(cmd *cobra.Command, _ []string) error {
 	}
 	lookup := sessionFeedAskLookup(database, sess.WorkbenchID)
 
-	out, err := buildSessionFeedOutput(id, convs, after, lookup, workbenchSessionFeedFlagSubagent, tail, workbenchSessionFeedFlagBefore)
+	out, err := buildSessionFeedOutput(ctx, id, convs, after, lookup, workbenchSessionFeedFlagSubagent, tail, workbenchSessionFeedFlagBefore)
 	if err != nil {
 		return err
 	}
@@ -245,16 +250,24 @@ func requireAgentSession(sess *db.TerminalSession) error {
 
 // buildSessionFeedOutput reads either one subagent's feed (sub set) or the
 // tab's chat after the cursor.
-func buildSessionFeedOutput(id int64, convs []sessionfeed.Conversation, after *sessionfeed.Cursor, lookup sessionfeed.AskLookup, sub string, tail int, before string) (sessionFeedJSON, error) {
+func buildSessionFeedOutput(ctx context.Context, id int64, convs []sessionfeed.Conversation, after *sessionfeed.Cursor, lookup sessionfeed.AskLookup, sub string, tail int, before string) (sessionFeedJSON, error) {
 	out := sessionFeedJSON{SessionID: id, Entries: []sessionFeedEntryJSON{}, Subagents: []sessionFeedSubagentItemJSON{}, UnknownRecords: map[string]int{}}
 	if sub != "" {
-		res, path, err := sessionfeed.FindSubagent(convs, sub)
+		res, path, err := sessionfeed.FindSubagentContext(ctx, convs, sub)
 		if err != nil {
 			return out, err
 		}
-		codex := strings.HasPrefix(sub, "codex:")
-		out.Activity = sessionFeedActivity(path, codex, !codex)
-		setSessionFeedLive(&out, sessionfeed.Conversation{Path: path, Codex: codex, AgentSessionID: strings.TrimPrefix(sub, "codex:")}, !codex)
+		if path == "" { // a PulledFeed's subagent: no file says what it does now
+			out.LiveError = "Activity unavailable"
+		} else {
+			codex := strings.HasPrefix(sub, "codex:")
+			out.Activity = sessionFeedActivity(path, codex, !codex)
+			h := harness.ID(agentkind.Claude)
+			if codex {
+				h = harness.ID(agentkind.Codex)
+			}
+			setSessionFeedLive(&out, sessionfeed.Conversation{Path: path, Harness: h, AgentSessionID: strings.TrimPrefix(sub, "codex:")}, !codex)
+		}
 		var markers []sessionfeed.Entry
 		for _, e := range res.Entries {
 			if e.Kind == sessionfeed.KindSubagent {
@@ -269,9 +282,9 @@ func buildSessionFeedOutput(id int64, convs []sessionfeed.Conversation, after *s
 	var feed *sessionfeed.Feed
 	var err error
 	if tail > 0 {
-		feed, out.Before, err = sessionfeed.BuildTail(convs, after, lookup, before, tail)
+		feed, out.Before, err = sessionfeed.BuildTailContext(ctx, convs, after, lookup, before, tail)
 	} else {
-		feed, err = sessionfeed.Build(convs, after, lookup)
+		feed, err = sessionfeed.BuildContext(ctx, convs, after, lookup)
 	}
 	if err != nil {
 		return out, err
@@ -282,11 +295,16 @@ func buildSessionFeedOutput(id int64, convs []sessionfeed.Conversation, after *s
 	}
 	if len(convs) > 0 {
 		last := convs[len(convs)-1]
-		out.Activity = sessionFeedActivity(last.Path, last.Codex, false)
 		setSessionFeedLive(&out, last, false)
+		if !last.Pulled() {
+			out.Activity = sessionFeedActivity(last.Path, last.Rollout(), false)
+		} else if out.Live != nil && out.Live.Current != nil {
+			a := out.Live.Current
+			out.Activity = &sessionfeed.Activity{Tool: a.Tool, Summary: a.Summary, StartedAt: a.StartedAt, More: a.More}
+		}
 	}
 	out.Entries, out.Subagents = toSessionFeedEntries(feed.Entries), toSessionFeedSubagentItems(feed.Subagents)
-	out.Skipped = feed.Skipped
+	out.Skipped, out.Replaced = feed.Skipped, feed.Replaced
 	maps.Copy(out.UnknownRecords, feed.Unknown)
 	return out, nil
 }
@@ -296,7 +314,7 @@ func buildSessionFeedOutput(id int64, convs []sessionfeed.Conversation, after *s
 func transcriptDirs(convs []sessionfeed.Conversation) map[string]string {
 	var dirs map[string]string
 	for _, c := range convs {
-		if c.Codex || c.AgentSessionID == "" || c.Path == "" {
+		if c.Rollout() || c.AgentSessionID == "" || c.Path == "" {
 			continue
 		}
 		if dirs == nil {
@@ -338,12 +356,22 @@ func sessionFeedConversations(ctx context.Context, database *db.DB, sess *db.Ter
 	if !ok {
 		return nil, fmt.Errorf("session %d is not an agent session", sess.ID)
 	}
-	return a.Conversations(ctx, database, sess.ID, sess.FolderPath, sess.TranscriptPath.String, sessionFeedDirs())
+	return a.Conversations(ctx, database, sess.ID, sess.FolderPath, sess.TranscriptPath.String, sessionFeedEnv())
 }
 
-// sessionFeedDirs are where this process finds the agents' transcripts.
-func sessionFeedDirs() sessionfeed.Dirs {
-	return sessionfeed.Dirs{ClaudeProjects: filepath.Join(agentsClaudeDir(), "projects"), CodexHome: terminalCodexHome()}
+// sessionFeedEnv is where this process finds the agents' transcripts: each
+// harness's home through this package's test seams (agentsClaudeDir,
+// terminalCodexHome), and the CLI a PulledFeed asks by the config
+// (agents.<id>.path; a config that does not load leaves the module's lookup).
+func sessionFeedEnv() harness.Env {
+	cfg, err := loadWorkbenchCLIConfig()
+	if err != nil {
+		cfg = nil
+	}
+	return harness.Env{Config: cfg, Overrides: map[harness.ID]harness.Override{
+		harness.ID(agentkind.Claude): {Home: func() string { return agentsClaudeDir() }},
+		harness.ID(agentkind.Codex):  {Home: func() string { return terminalCodexHome() }},
+	}}
 }
 
 // sessionOwnerTurns is record_decision's owner_quote reader: the owner's
@@ -361,11 +389,11 @@ func sessionOwnerTurns(database *db.DB) tools.OwnerTurnsFunc {
 		if err != nil {
 			return nil, nil, fmt.Errorf("loading session %d: %w", sess.ID, err)
 		}
-		convs, err := a.AllConversations(ctx, database, sess.ID, loaded.FolderPath, loaded.TranscriptPath.String, sessionFeedDirs())
+		convs, err := a.AllConversations(ctx, database, sess.ID, loaded.FolderPath, loaded.TranscriptPath.String, sessionFeedEnv())
 		if err != nil {
 			return nil, nil, fmt.Errorf("listing session %d's transcripts: %w", sess.ID, err)
 		}
-		turns, missing, err := sessionfeed.OwnerTurns(convs)
+		turns, missing, err := sessionfeed.OwnerTurnsContext(ctx, convs)
 		if err != nil {
 			return nil, nil, fmt.Errorf("reading session %d's transcripts: %w", sess.ID, err)
 		}
@@ -528,7 +556,7 @@ func watchmanSessionFeed(database *db.DB) func(ctx context.Context, sessionID in
 		if err != nil {
 			return nil, err
 		}
-		feed, err := sessionfeed.Build(convs, nil, nil)
+		feed, err := sessionfeed.BuildContext(ctx, convs, nil, nil)
 		if err != nil {
 			return nil, fmt.Errorf("reading the feed of session %d: %w", sessionID, err)
 		}

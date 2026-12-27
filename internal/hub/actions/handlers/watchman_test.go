@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"watchtower/internal/db"
+	"watchtower/internal/harness/opencode/opencodetest"
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/wire"
@@ -61,7 +62,7 @@ func (e *watchmanEnv) git(dir string, args ...string) string {
 
 func (e *watchmanEnv) agentSession() int64 {
 	e.t.Helper()
-	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'claude', 'acme', ?, 'sid-acme')`, e.wb, e.repo)
 	if err != nil {
 		e.t.Fatal(err)
@@ -354,6 +355,21 @@ func TestHubWatchmanHandOver_Refusals(t *testing.T) {
 	wantCode(t, e.act("watchman_hand_over", finished, goalOf(0, 0)), "finished")
 	out := e.act("watchman_hand_over", 9999, goalOf(0, 0))
 	wantOutcome(t, out, wire.StatusFailed, reasonNotFound)
+	// OpenCode: not to be taken yet, and that refusal comes before the one of
+	// a plugin that did not report since the launch.
+	silent := e.agentSession()
+	e.exec(`UPDATE terminal_sessions SET kind = 'opencode' WHERE id = ?`, silent)
+	out = e.act("watchman_hand_over", silent, goalOf(0, 0))
+	wantCode(t, out, "not_agent")
+	if out.Message != watchmangoal.ErrUnguarded.Error() {
+		t.Errorf("message = %q", out.Message)
+	}
+	opencodetest.Guarded(t)
+	out = e.act("watchman_hand_over", silent, goalOf(0, 0))
+	wantCode(t, out, "not_agent")
+	if !strings.HasPrefix(out.Message, "OpenCode can't enforce Watchman's limits") {
+		t.Errorf("message = %q", out.Message)
+	}
 	e.wantNothingWritten()
 
 	e.h.d.Watchman = nil
@@ -486,6 +502,7 @@ func TestWatchmanActGrant(t *testing.T) {
 		"watchman_hand_over": "permissions", "watchman_undo_take_back": "permissions", "watchman_goal_set": "typing",
 		"watchman_goal_edit": "permissions", "watchman_instruction_edit": "permissions",
 		"watchman_take_back": "", "watchman_goal_draft": "", "watchman_feedback": "permissions", "watchman_unknown": "never",
+		"watchman_start": "permissions", "watchman_start_draft": "permissions",
 	} {
 		for _, c := range []struct{ typing, permissions bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
 			e.grant(c.typing, c.permissions)
@@ -496,7 +513,7 @@ func TestWatchmanActGrant(t *testing.T) {
 			}
 		}
 	}
-	if len(watchmanKindGrants) != 8 {
+	if len(watchmanKindGrants) != 10 {
 		t.Errorf("%d kinds in watchmanKindGrants", len(watchmanKindGrants))
 	}
 	e.grant(false, false)

@@ -128,7 +128,8 @@ final class SessionAgentStateCenter {
         self.notificationCenter = notificationCenter
         self.clock = clock
         self.read = read ?? { ids in
-            try await dbPool.read { try TerminalSessionQueries.fetchAgentStates($0, liveIDs: ids) }
+            let now = clock()
+            return try await dbPool.read { try TerminalSessionQueries.fetchAgentStates($0, liveIDs: ids, now: now) }
         }
         prober = probeRunner.map { SessionBackgroundProber(runner: $0) }
         prober?.onSettled = { [weak self] in self?.refresh() }

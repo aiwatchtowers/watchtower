@@ -24,8 +24,8 @@ const (
 	MsgNoDesktop = "The agent browser runs inside the Watchtower app. Open Watchtower and try again."
 	// MsgClosed is F2: the socket ended while a call waited.
 	MsgClosed = "Watchtower closed during the call; the page is gone."
-	// MsgCodexSandbox is F12: the dial was refused with EPERM.
-	MsgCodexSandbox = "the Codex sandbox blocked the connection to Watchtower"
+	// MsgSandboxBlocked is F12: the dial was refused with EPERM.
+	MsgSandboxBlocked = "the Codex sandbox blocked the connection to Watchtower"
 )
 
 // Error is a refused or failed hello or call; Code is one of the Code*

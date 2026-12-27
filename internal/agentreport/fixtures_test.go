@@ -26,6 +26,8 @@ var updateFixtures = flag.Bool("update", false, "update the Desktop agent-report
 const (
 	fixtureSession    = "11111111-aaaa-bbbb-cccc-000000000001"
 	fixtureOldSession = "22222222-aaaa-bbbb-cccc-000000000002"
+	fixtureOpenCode   = "ses_fixture_1"
+	fixtureNotStored  = "ses_fixture_2"
 )
 
 // seedFixtureDB stores one session with the v3 facts that exercises every
@@ -158,6 +160,57 @@ func seedFixtureDB(t *testing.T) (testDBs, int64) {
 	return d, wb
 }
 
+// seedOpenCodeFixtureDB stores one imported OpenCode session as its importer
+// writes it (tools under the report's own names; a failed command and a
+// sub-agent, on a model OpenCode prices at zero) and gives the
+// workbench a second one with nothing imported yet. It has its own database,
+// so the overview fixture stays one harness's.
+func seedOpenCodeFixtureDB(t *testing.T) (testDBs, int64) {
+	t.Helper()
+	d, wb := buildDB(t)
+	require.NoError(t, d.SetWorkbenchAgentAnalytics(wb, true))
+	_, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
+		VALUES (?, 'opencode', 'T', '/w', ?)`, wb, fixtureNotStored)
+	require.NoError(t, err)
+	day := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
+	at := func(v time.Duration) string { return day.Add(v).Format(tsLayout) }
+	path := "opencode:" + fixtureOpenCode
+	var evs []agentlogdb.AgentLogEvent
+	add := func(v time.Duration, e agentlogdb.AgentLogEvent) {
+		e.SessionUUID, e.TS, e.SrcPath, e.SrcOffset = fixtureOpenCode, at(v), path, int64(len(evs))
+		e.Key = fmt.Sprintf("%s:%d", e.Kind, len(evs))
+		evs = append(evs, e)
+	}
+	call := func(v time.Duration, agent string) {
+		add(v, agentlogdb.AgentLogEvent{Kind: "api_call", Name: "m1", AgentID: agent, InputTokens: 10, OutputTokens: 20, CacheReadTokens: 30})
+	}
+	add(0, agentlogdb.AgentLogEvent{Kind: "owner_turn", Trigger: "owner"})
+	call(time.Second, "")
+	add(2*time.Second, agentlogdb.AgentLogEvent{Kind: "tool", Name: "Bash", Target: "make test", Outcome: "pending"})
+	evs[len(evs)-1].Key = "tool:call_1"
+	add(3*time.Second, agentlogdb.AgentLogEvent{Kind: "tool", Name: "Agent", Target: "general", Outcome: "pending"})
+	evs[len(evs)-1].Key = "tool:call_2"
+	call(5*time.Second, "ses_fixture_child")
+	add(6*time.Second, agentlogdb.AgentLogEvent{Kind: "tool", Name: "Read", Target: "main.go", AgentID: "ses_fixture_child", Outcome: "pending"})
+	evs[len(evs)-1].Key = "tool:call_3"
+	call(7*time.Second, "ses_fixture_child")
+	finished := true
+	_, err = d.al.ApplyAgentLogBatch(agentlogdb.AgentLogBatch{
+		File: agentlogdb.AgentLogFile{Path: path, Agent: "opencode", ReadOffset: 1, ParserVersion: 4}, ExpectOffset: -1,
+		Sessions: []agentlogdb.AgentLogSession{{SessionUUID: fixtureOpenCode, Agent: "opencode", ProjectID: &wb, FolderPath: "/w", HomeCWD: "/w",
+			SourcePath: path, StartedAt: at(0), EndedAt: at(9 * time.Second), Model: "m1"}},
+		Events: evs,
+		ToolResults: []agentlogdb.AgentToolResult{
+			{ToolUseID: "call_1", TS: at(4 * time.Second), Outcome: "error", ErrorClass: "exit_code"},
+			{ToolUseID: "call_2", TS: at(8 * time.Second), Outcome: "ok", SpawnedAgentID: "ses_fixture_child"},
+			{ToolUseID: "call_3", TS: at(6500 * time.Millisecond), Outcome: "ok"},
+		},
+		Subagents: []agentlogdb.AgentSubagent{{SessionUUID: fixtureOpenCode, AgentID: "ses_fixture_child", AgentType: "general", Depth: 1, Finished: &finished}},
+	})
+	require.NoError(t, err)
+	return d, wb
+}
+
 // TestDesktopReportFixtures pins the Desktop decoding fixtures to what the
 // builders produce: a renamed or reshaped key on the Go side fails here, and
 // AgentReportDecodingTests fails on the Swift side.
@@ -170,8 +223,18 @@ func TestDesktopReportFixtures(t *testing.T) {
 	det, err := BuildSession(d.DB, d.al, wb, fixtureSession, now, English)
 	require.NoError(t, err)
 
+	od, owb := seedOpenCodeFixtureDB(t)
+	imported, err := BuildSession(od.DB, od.al, owb, fixtureOpenCode, now, English)
+	require.NoError(t, err)
+	require.Len(t, imported.Lanes, 2)
+	require.NotEmpty(t, imported.Commands)
+	notStored, err := BuildSession(od.DB, od.al, owb, fixtureNotStored, now, English)
+	require.NoError(t, err)
+	require.True(t, notStored.NoData)
+
 	dir := filepath.Join("..", "..", "WatchtowerDesktop", "Tests", "Core", "Fixtures")
-	for name, v := range map[string]any{"agent-report-overview.json": ov, "agent-report-session.json": det} {
+	for name, v := range map[string]any{"agent-report-overview.json": ov, "agent-report-session.json": det,
+		"agent-report-session-opencode.json": imported, "agent-report-session-nodata.json": notStored} {
 		got, err := json.MarshalIndent(v, "", "  ")
 		require.NoError(t, err)
 		got = append(got, '\n')

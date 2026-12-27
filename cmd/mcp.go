@@ -9,11 +9,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -53,10 +51,6 @@ only, and nothing else becomes writable. 'watchtower integrate claude-code
 --workbench N' registers this mode in the workbench folder; never register it
 by hand for an unrelated client.
 
-With --browser the server is the agent browser: only the browser tools,
-for the terminal session it runs in, whose workbench it takes; 'watchtower
-browser enable --workbench N' registers it.
-
 With --targets the server is for an agent managing the owner's personal
 targets: the read tools above plus create_personal_targets,
 update_personal_target, delete_personal_target and get_action. Each change
@@ -66,7 +60,12 @@ as watchtower-targets.
 
 --connect <service> is the Watchtower app's connect assistant: it mounts only
 that service's connect tools and works only inside a connect run the app
-started.`,
+started.
+
+--read-folder <path> adds folder_list, folder_search and folder_read for one
+folder's files to the plain read tools; with --folder-only it serves those
+three alone and needs no Watchtower config or database. A coding agent that
+Watchtower starts gets its folder this way.`,
 	PersistentPreRunE: mcpPreRun,
 	RunE:              runMCP,
 }
@@ -78,7 +77,18 @@ started.`,
 // #312). Any other mcp run gets the root's ensureSchemaFormat — cobra runs
 // only the CLOSEST PersistentPreRunE (EnableTraverseRunHooks is unset), so
 // declaring this one replaces the root's unless it calls it.
+//
+// The folder mode's flag check comes first: it refuses every other mode's
+// flag by name, those two included.
 func mcpPreRun(cmd *cobra.Command, args []string) error {
+	if mcpFolderMode(cmd) {
+		if err := checkMCPFolderFlags(cmd); err != nil {
+			return err
+		}
+		if mcpFlagFolderOnly {
+			return nil // reads no config, opens no database
+		}
+	}
 	if cmd.Flags().Changed("project") {
 		return errors.New(preRenameSetupLine(preRenameWorkbenchID([]string{"--project", mcpFlagPreRename})))
 	}
@@ -159,6 +169,11 @@ var (
 	// mcpFlagAutomationReadyFile is touched once the automation server
 	// accepted its binding and serves (the agent() runner's startup record).
 	mcpFlagAutomationReadyFile string
+	// mcpFlagReadyFile is created once a client has the server
+	// (internalmcp.WithReadyFile), in any database mode and in the folder
+	// mode. Unlike the one above it proves the MCP handshake, not only an
+	// accepted start.
+	mcpFlagReadyFile string
 	// mcpFlagConnect is `--connect <service>`: the connect assistant's
 	// tools only (runMCPConnect).
 	mcpFlagConnect string
@@ -182,8 +197,9 @@ func init() {
 	mcpCmd.Flags().BoolVar(&mcpFlagChatBrowser, "chat-browser", false, "offer browser_request to --chat's big chat: --surface main without --context-type (a Claude chat)")
 	mcpCmd.Flags().Int64Var(&mcpFlagAutomationRun, "automation-run", 0, "--surface automation: the running automation run whose agent() child this server serves")
 	mcpCmd.Flags().StringVar(&mcpFlagAutomationReadyFile, "automation-ready-file", "", "--surface automation: a file created once the server accepted the run's binding and serves")
+	mcpCmd.Flags().StringVar(&mcpFlagReadyFile, "ready-file", "", "a file created once an MCP client has finished the handshake with this server")
 	mcpCmd.Flags().StringSliceVar(&mcpFlagAutomationTools, "automation-tools", nil, "--surface automation: the tools the agent() call asked for (comma-separated)")
-	mcpCmd.Flags().StringVar(&mcpFlagAgent, "agent", "", "workbench mode: the coding agent of the session ("+agentkind.Choices("|")+"); labels its comments when no terminal session names it")
+	mcpCmd.Flags().StringVar(&mcpFlagAgent, "agent", "", "workbench mode: the coding agent of the session ("+agentkind.LaunchChoices("|")+"); labels its comments when no terminal session names it")
 	mcpCmd.Flags().StringVar(&mcpFlagConnect, "connect", "", "connect assistant mode: only the connect tools of this service's playbooks, forwarded to the Watchtower app's connect run (never for external clients)")
 	mcpCmd.Flags().BoolVar(&mcpFlagTargets, "targets", false, "personal targets mode: the read tools plus proposals to create, change or delete the owner's personal targets, each waiting for the owner's Approve (installed by 'integrate claude-code')")
 	mcpCmd.Flags().Int64Var(&mcpFlagWorkbench, workbenchFlag, 0, "workbench mode: bind to workbench N and apply its workbench tools directly (installed by 'integrate claude-code --workbench N')")
@@ -777,9 +793,9 @@ func mcpAgent(raw string) (agentkind.Kind, error) {
 	if raw == "" {
 		return "", nil
 	}
-	k, ok := agentkind.Parse(raw)
-	if !ok {
-		return "", fmt.Errorf("--agent must be %s, got %q", agentkind.Choices("or"), raw)
+	k, err := agentkind.ParseLaunchable(raw)
+	if err != nil {
+		return "", agentkind.LaunchRefusal("--agent", raw, err)
 	}
 	return k, nil
 }
@@ -792,6 +808,18 @@ func runMCP(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		return runMCPConnect(cmd.Context(), mcpFlagConnect, os.Getenv)
+	}
+	var folderOpts []internalmcp.ServerOption
+	if mcpFolderMode(cmd) {
+		folder, err := openMCPFolder()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = folder.Close() }() // read-only: nothing to lose
+		if mcpFlagFolderOnly {
+			return serveMCP(cmd, internalmcp.NewFolderServer(folder, internalmcp.WithReadyFile(mcpFlagReadyFile), internalmcp.WithReadyLock()))
+		}
+		folderOpts = []internalmcp.ServerOption{internalmcp.WithFolder(folder), internalmcp.WithReadyLock()}
 	}
 	cfg, err := config.Load(flagConfig)
 	if err != nil {
@@ -821,12 +849,13 @@ func runMCP(cmd *cobra.Command, args []string) error {
 		// One read budget per agent session (READ-01): chat and automation
 		// bindings key on their conversation or run, everything else here.
 		internalmcp.WithReadSession(mcpProcessSessionKey(os.Getenv, os.Getpid())),
+		internalmcp.WithReadyFile(mcpFlagReadyFile),
 	}
 	modeOpts, err := mcpModeOptions(cfg, database, turn, turnFunc)
 	if err != nil {
 		return err
 	}
-	opts = append(opts, modeOpts...)
+	opts = append(append(opts, modeOpts...), folderOpts...)
 	if cfg.Memory.Enabled {
 		opts = append(opts, internalmcp.WithMemoryVault(memoryVaultPath(cfg)))
 		// An automation's reads write nothing: no recall shadow row (D23).
@@ -843,17 +872,7 @@ func runMCP(cmd *cobra.Command, args []string) error {
 	if err := writeAutomationReadyFile(); err != nil {
 		return err
 	}
-	// Told to stop (chat.stopProc's SIGTERM, Claude Code's SIGINT and then
-	// SIGTERM), the server ends the calls that wait for the owner, which
-	// withdraw their card, and gives the others a few seconds. A second signal changes
-	// nothing, so it cannot cut that off; only SIGKILL does.
-	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	err = srv.ServeStdio(ctx)
-	if ctx.Err() != nil && cmd.Context().Err() == nil {
-		return nil // stopped as asked
-	}
-	return err
+	return serveMCP(cmd, srv)
 }
 
 // writeAutomationReadyFile writes --automation-ready-file, when given, once

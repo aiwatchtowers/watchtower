@@ -465,7 +465,7 @@ func assertNoCompletion(c *Cell) error {
 	if f.Category != providers.InvalidOutput && (c.A.Caps.ChildProcess || c.Level != LevelStream || f.Category != providers.Transport) {
 		return fmt.Errorf("category %q, want %q", f.Category, providers.InvalidOutput)
 	}
-	if c.A.Caps.WarmSession && c.Level == LevelChat {
+	if c.A.NoRowWithoutResult && c.Level == LevelChat {
 		// The ledger's v1 limit: a warm chat's usage arrives with the
 		// result line, which this child never writes, so no row.
 		if n := len(c.O.Calls); n != 0 {
@@ -746,7 +746,8 @@ func assertQuickConnection(c *Cell) error {
 
 // assertQuota: a subscription quota is Quota with its reset; a transport
 // with no subscription reads the same quota-like refusal as a rate limit,
-// never as a quota.
+// never as a quota. One that declares QuotaWithoutPlan must type the quota,
+// and claim no reset time.
 func assertQuota(c *Cell) error {
 	if c.Supported {
 		return assertFailure(providers.Quota, chat.CodeRateLimit)(c)
@@ -754,6 +755,12 @@ func assertQuota(c *Cell) error {
 	f, err := c.O.failure()
 	if err != nil {
 		return err
+	}
+	if c.A.QuotaWithoutPlan {
+		if !f.ResetAt.IsZero() {
+			return fmt.Errorf("reset %v, want none: the transport has no plan numbers", f.ResetAt)
+		}
+		return assertFailure(providers.Quota, chat.CodeRateLimit)(c)
 	}
 	if f.Category != providers.RateLimit || !f.ResetAt.IsZero() {
 		return fmt.Errorf("category %q (reset %v), want a rate limit with no reset", f.Category, f.ResetAt)

@@ -54,7 +54,7 @@ var (
 	}
 	// watchmanFeedReader reads a session's chat for the owner-turn source.
 	watchmanFeedReader = func(ctx context.Context, d *db.DB) instructions.FeedReader {
-		return instructions.NewFeedReader(ctx, d, coachSessionDirs())
+		return instructions.NewFeedReader(ctx, d, sessionFeedEnv())
 	}
 	// watchmanLearnerWake wakes a running daemon's Watchman (its learner
 	// and twin) when learning starts — `learn --start` and the first

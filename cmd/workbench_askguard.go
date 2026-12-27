@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"strconv"
 	"strings"
@@ -14,6 +13,7 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/workbenchmethod"
 )
 
@@ -85,24 +85,13 @@ var workbenchAskGuardCmd = &cobra.Command{
 		if workbenchAskGuardFlagPreToolUse == workbenchAskGuardFlagStop {
 			return errors.New("ask-guard runs as one Claude Code hook: --pre-tool-use or --stop")
 		}
-		agent, err := hookAgentFor(cmd, workbenchAskGuardFlagAgent)
-		if err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "watchtower: ask guard skipped: %v\n", err)
-			return nil // never refuse the tool or block the turn over our own flags
-		}
-		if launchHooks(agent) {
-			runCodexAskGuard(cmd)
-			return nil
-		}
+		event := harness.HookAskGuardPreToolUse
 		if workbenchAskGuardFlagStop {
-			ctx := cmd.Context()
-			if ctx == nil {
-				ctx = context.Background()
-			}
-			runAskGuardStop(ctx, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), workbenchAskGuardFlagWorkbench)
-			return nil
+			event = harness.HookAskGuardStop
 		}
-		runAskGuardHook(cmd.InOrStdin(), cmd.OutOrStdout(), workbenchAskGuardFlagWorkbench)
+		// A refused --agent is one stderr line: never refuse the tool or
+		// block the turn over our own flags.
+		runLegacyHook(cmd, "ask-guard", workbenchAskGuardFlagAgent, workbenchAskGuardFlagWorkbench, event, "ask guard skipped")
 		return nil
 	},
 }
@@ -134,43 +123,34 @@ func init() {
 // stdout or stderr either. Once the workbench is found it denies by the
 // workbench's ask guard mode (askToolReasonFor): strict always, soft only
 // while the owner is away, off never.
-func runAskGuardHook(stdin io.Reader, stdout io.Writer, rawID string) {
+func runAskGuardHook(h harness.Harness, stdin io.Reader, stdout io.Writer, rawID string) {
 	defer func() { _ = recover() }()
 	ctx, cancel := context.WithTimeout(context.Background(), askGuardInputWait)
-	in, err := readHookEvent(ctx, stdin, hookStdinLimit, agentkind.Claude)
+	in, err := readHookEvent(ctx, stdin, hookStdinLimit, h)
 	cancel()
 	if err != nil || in.ToolName != askGuardTool {
 		return
 	}
-	reason := askGuardToolReason(rawID, in.SessionID)
+	reason := askGuardToolReason(rawID, in.SessionID, agentkind.Kind(h.ID()))
 	if reason == "" {
 		return
 	}
-	writeToolDenial(stdout, reason)
+	writeToolDenial(stdout, h, reason)
 }
 
-// writeToolDenial prints the PreToolUse output denying the tool with reason
-// (the same JSON for Claude Code and Codex, C7).
-func writeToolDenial(stdout io.Writer, reason string) {
+// writeToolDenial prints h's PreToolUse output denying the tool with reason:
+// its module's own JSON (harness.ToolDenier), else the one Claude Code and
+// Codex read (C7).
+func writeToolDenial(stdout io.Writer, h harness.Harness, reason string) {
+	if d, ok := harness.As[harness.ToolDenier](h); ok {
+		_, _ = stdout.Write(d.ToolDenial(reason))
+		return
+	}
 	var out preToolUseDenial
 	out.HookSpecificOutput.HookEventName = "PreToolUse"
 	out.HookSpecificOutput.PermissionDecision = "deny"
 	out.HookSpecificOutput.PermissionDecisionReason = reason
 	_ = json.NewEncoder(stdout).Encode(out)
-}
-
-// runCodexAskGuard is `workbench ask-guard --agent codex`, the --stop or
-// --pre-tool-use hook on the Codex row it runs in.
-func runCodexAskGuard(cmd *cobra.Command) {
-	if workbenchAskGuardFlagStop {
-		ctx := cmd.Context()
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		runCodexStopHook(ctx, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), true)
-		return
-	}
-	runCodexAskGuardHook(cmd.InOrStdin(), cmd.OutOrStdout())
 }
 
 // runCodexAskGuardHook is runAskGuardHook for Codex: on its row, a
@@ -180,9 +160,9 @@ func runCodexAskGuard(cmd *cobra.Command) {
 // (a missing, locked or unreadable database, a bad row, unreadable input)
 // prints nothing on stdout or stderr, so the tool runs (PROJ-13). The Stop
 // path (runCodexStopHook) keeps its stderr lines.
-func runCodexAskGuardHook(stdin io.Reader, stdout io.Writer) {
+func runCodexAskGuardHook(h harness.Harness, stdin io.Reader, stdout io.Writer) {
 	defer func() { _ = recover() }()
-	row, in, ok := readCodexHook(stdin, io.Discard, "ask guard skipped", askGuardInputWait, hookStdinLimit, openAskGuardDB)
+	row, in, ok := readLaunchHook(h, stdin, io.Discard, "ask guard skipped", askGuardInputWait, hookStdinLimit, openAskGuardDB)
 	if !ok || in.ToolName != codexAskGuardTool {
 		return
 	}
@@ -190,23 +170,23 @@ func runCodexAskGuardHook(stdin io.Reader, stdout io.Writer) {
 	deadline := time.Now().Add(askGuardReadBudget)
 	if database, err := openAskGuardDB(); err == nil {
 		reason = askGuardReasonBy(database, deadline, row.WorkbenchID.Int64, row.ID, false, func(d *db.DB) bool {
-			return askGuardOwnerHereIn(d, row.WorkbenchID.Int64, row.ID, in.SessionID, agentkind.Codex)
+			return askGuardOwnerHereIn(d, row.WorkbenchID.Int64, row.ID, in.SessionID, agentkind.Kind(h.ID()))
 		})
 	}
 	if reason == "" {
 		return
 	}
-	writeToolDenial(stdout, reason)
+	writeToolDenial(stdout, h, reason)
 }
 
 // askGuardToolReason is the denial reason for an AskUserQuestion of
-// conversation claudeID in workbench rawID, "" when the workbench does not
+// conversation claudeID, of an agent of kind, in workbench rawID, "" when the workbench does not
 // exist or cannot be read, or when its ask guard mode lets the tool run (off,
 // or soft with the owner here): the tool runs. It only reads: db.OpenExisting
 // (query_only, never creating or migrating) under askGuardBusyTimeout; a
 // database that does not open, a key failure included, prints nothing
 // (PROJ-13). A var for tests.
-var askGuardToolReason = func(rawID, claudeID string) string {
+var askGuardToolReason = func(rawID, claudeID string, kind agentkind.Kind) string {
 	id, err := strconv.ParseInt(strings.TrimSpace(rawID), 10, 64)
 	if err != nil || id <= 0 {
 		return ""
@@ -228,7 +208,7 @@ var askGuardToolReason = func(rawID, claudeID string) string {
 	// present but unreadable one is strict, never a weaker mode.
 	rowID, _, rowErr := terminalSessionRowID()
 	presence := askGuardOwnerPresence
-	return askGuardReasonBy(database, deadline, id, rowID, rowErr != nil, func(d *db.DB) bool { return presence(d, id, claudeID) })
+	return askGuardReasonBy(database, deadline, id, rowID, rowErr != nil, func(d *db.DB) bool { return presence(d, id, claudeID, kind) })
 }
 
 // askGuardToolMode is the workbench's ask guard mode for a PreToolUse hook
@@ -310,18 +290,18 @@ var askGuardOwnerPresence = askGuardOwnerHere
 
 // askGuardOwnerHere reports whether the owner is in the Desktop terminal
 // session this hook runs in, resolved as the Stop guard does (Part 4.6): a
-// claude row of the workbench running conversation claudeID, a folder with
+// row of kind of the workbench running conversation claudeID, a folder with
 // the core state hooks (without them the Stop guard could not record a
 // plain-text question and would send it back), and a fresh presence write
 // naming the row. Outside such a row, or on any read failure, the owner is
 // away; nothing is printed, on stderr either. A panic here, after the
 // workbench was found, also reads as away: the tool stays denied.
-func askGuardOwnerHere(database *db.DB, workbenchID int64, claudeID string) bool {
+func askGuardOwnerHere(database *db.DB, workbenchID int64, claudeID string, kind agentkind.Kind) bool {
 	rowID, ok, err := terminalSessionRowID()
 	if err != nil || !ok {
 		return false
 	}
-	return askGuardOwnerHereIn(database, workbenchID, rowID, claudeID, agentkind.Claude)
+	return askGuardOwnerHereIn(database, workbenchID, rowID, claudeID, kind)
 }
 
 // askGuardOwnerHereIn is askGuardOwnerHere on row rowID, an agent row of

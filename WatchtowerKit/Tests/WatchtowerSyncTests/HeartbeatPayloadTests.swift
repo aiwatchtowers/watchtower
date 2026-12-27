@@ -76,6 +76,19 @@ final class HeartbeatPayloadTests: XCTestCase {
         XCTAssertFalse(older.capabilities?.pressIDsOn == true)
     }
 
+    /// #3675: "watchman_start":"on" from a hub that serves the kind; nil from an older hub, which would answer it as
+    /// unknown.
+    func testWatchmanStartCapability() throws {
+        let newer = try decode(#""capabilities":{"watchman_start":"on"},"#)
+        XCTAssertEqual(newer.capabilities?.watchmanStart, "on")
+        XCTAssertTrue(newer.capabilities?.watchmanStartOn == true)
+        let off = try decode(#""capabilities":{"watchman_start":"later"},"#)
+        XCTAssertFalse(off.capabilities?.watchmanStartOn == true)
+        let older = try decode(#""capabilities":{"inbox":"on"},"#)
+        XCTAssertNil(older.capabilities?.watchmanStart)
+        XCTAssertFalse(older.capabilities?.watchmanStartOn == true)
+    }
+
     /// #3549: "first_load":"on" from a hub that sends the first-load hint; nil from an older hub.
     func testFirstLoadCapability() throws {
         let newer = try decode(#""capabilities":{"first_load":"on"},"#)

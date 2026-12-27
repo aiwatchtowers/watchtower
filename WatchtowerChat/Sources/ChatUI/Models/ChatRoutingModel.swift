@@ -219,7 +219,7 @@ public final class ChatRoutingModel {
         if let actual = presentation.actual, let asked = askedProvider, presentation.actualProvider != asked,
            state != .fallback, state != .recovered { lines.append(.actual(actual)) }
         if let missing = presentation.missingCapabilities { lines.append(.missing(missing)) }
-        if let line = presentation.builtinsNeedClaudeLine { lines.append(.needsClaude(line)) }
+        if let line = presentation.builtinsUnavailableLine { lines.append(.builtinsUnavailable(line)) }
         if let state, state != .pinned { lines.append(.fallback) }
         if let error = catalog.statusError { lines.append(.statusError(error)) }
         if let notice { lines.append(.notice(notice)) }

@@ -27,7 +27,7 @@ func workbenchSkillByName(name string) (Skill, bool) {
 	case FlowSkillName:
 		return flowSkill(), true
 	case BrowserSkillName:
-		return browserSkill(), true
+		return BrowserPackSkill(), true
 	case LegacySkillName:
 		return legacySkill(), true
 	}
@@ -57,7 +57,7 @@ func WorkbenchSkillCopyUnedited(skillDir string) (bool, error) {
 		return false, fmt.Errorf("reading %s: %w", skillDir, err)
 	}
 	for _, e := range entries {
-		if !e.Type().IsRegular() || (e.Name() != "SKILL.md" && e.Name() != shippedDigestFile) {
+		if !e.Type().IsRegular() || (e.Name() != "SKILL.md" && e.Name() != ShippedDigestFile) {
 			return false, nil
 		}
 	}
@@ -143,7 +143,7 @@ func onlyOurHooks(v any, workbenchID int64) bool {
 			return false
 		}
 		for _, g := range list {
-			m, hooks, ok := groupHooks(g)
+			m, hooks, ok := GroupHooks(g)
 			if !ok {
 				return false
 			}
@@ -176,7 +176,7 @@ func exactGroupMatcher(m map[string]any, spec hookSpec) bool {
 
 // exactHookEntry: h is exactly newOurHookGroup's entry for spec — type
 // command, the install's timeout and async, and a command that is one
-// shell token naming a watchtower binary (any path, quoted as shellQuote
+// shell token naming a watchtower binary (any path, quoted as ShellQuote
 // quotes it) followed by spec's suffix for workbenchID (or its pre-rename
 // spelling), nothing before or after. A prompt hook — the old ask guard,
 // replaced by the command since 2026-10-11 — is not judged ours here.
@@ -213,7 +213,7 @@ func exactHookEntry(h any, spec hookSpec, workbenchID int64) bool {
 			continue
 		}
 		bin := unquoteShellSingle(token)
-		if shellQuote(bin) == token && filepath.Base(bin) == "watchtower" {
+		if ShellQuote(bin) == token && filepath.Base(bin) == "watchtower" {
 			return true
 		}
 	}

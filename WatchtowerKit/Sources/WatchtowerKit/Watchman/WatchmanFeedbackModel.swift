@@ -8,7 +8,7 @@ import WatchtowerSync
 /// The tower's record is the truth. The Mac's journal and this phone judge the same decision on one predicate: the
 /// first judgement wins, and a later different one is refused with the tower's sentence ("You already judged this
 /// decision"); the same judgement sent again is applied again. A judgement waits in the outbox while the Mac sleeps
-/// ("Sent — waits for your Mac") and survives a relaunch there.
+/// ("Sent — waits for your tower") and survives a relaunch there.
 @MainActor
 @Observable
 public final class WatchmanFeedbackModel {

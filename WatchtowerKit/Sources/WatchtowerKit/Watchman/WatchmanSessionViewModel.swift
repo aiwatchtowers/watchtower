@@ -70,6 +70,8 @@ public final class WatchmanSessionViewModel {
         let text: Text
         /// The action that carries it; nil when it was never sent or came back.
         let writeID: String?
+        /// The sheet's `handOverSent`: text a kept start filled keeps its link while the sheet is closed.
+        var handOverSent: (@MainActor (String) -> Void)?
     }
 
     private struct Failure {
@@ -102,11 +104,13 @@ public final class WatchmanSessionViewModel {
     /// How long an applied change waits for a record that shows it.
     static let appliedWait: TimeInterval = 60
     /// How long a draft may take: the tower gives the model 90 s.
-    static let draftWait: TimeInterval = 120
+    public static let draftWait: TimeInterval = 120
 
     public let sessionID: Int64
     /// Nil until the tower publishes one; an older tower never does.
     public private(set) var record: WatchmanSession?
+    /// The agent the session runs, from its `terminal_session` record; nil until that is here.
+    public private(set) var agent: TerminalSessionState.Agent?
     /// The open sheet.
     public private(set) var form: WatchmanGoalForm?
     public private(set) var toast: Toast?
@@ -116,7 +120,8 @@ public final class WatchmanSessionViewModel {
     private var failures: [Failure] = []
 
     /// What a closed sheet had typed, until it lands.
-    @ObservationIgnored private var keptGoal: Kept<WatchmanGoalForm.Typed>?
+    /// By the target it was typed for: text of a hand-over is not a goal for the armed target above, nor the other way.
+    @ObservationIgnored private var keptGoals: [Int64: Kept<WatchmanGoalForm.Typed>] = [:]
     @ObservationIgnored private var keptInstruction: Kept<String>?
     @ObservationIgnored private var draft: (id: String, limit: Date)?
     /// A Take back the tower applied, until the record says whether the session is the owner's now.
@@ -154,7 +159,20 @@ public final class WatchmanSessionViewModel {
     /// A session Watchman has without a goal (handed over before goals) stays in the workchat.
     public var screen: Screen { record?.armed == true && record?.goal != nil ? .watchman : .workchat }
     public var showsWatchmanButton: Bool { record?.armed == true }
-    public var canHandOver: Bool { record?.armed == false && !isWriting(.watchmanHandOver, .watchmanUndoTakeBack) }
+    /// The tower refuses a session whose agent Watchman cannot take, so none is offered for it, nor before the session's
+    /// own record says which agent it runs.
+    private var agentCanBeHandedOver: Bool {
+        agent.map { AgentSessionCapabilities.canBeHandedToWatchman(wireAgent: $0.rawValue) } ?? false
+    }
+    public var canHandOver: Bool {
+        agentCanBeHandedOver && record?.armed == false && !isWriting(.watchmanHandOver, .watchmanUndoTakeBack)
+    }
+    /// A kept start's hand-over also goes when Watchman has the session only through a target above it: that is not a
+    /// hand-over with the owner's goal.
+    public var canHandOverKept: Bool {
+        guard let record, agentCanBeHandedOver else { return false }
+        return !record.hasOwnArming && !isWriting(.watchmanHandOver, .watchmanUndoTakeBack)
+    }
     public var canEditGoal: Bool { record?.armed == true && !isWriting(.watchmanHandOver, .watchmanGoalSet, .watchmanGoalEdit) }
     public var canEditInstruction: Bool {
         record?.hasOwnArming == true && record?.goal != nil && !isWriting(.watchmanHandOver, .watchmanInstructionEdit)
@@ -172,6 +190,16 @@ public final class WatchmanSessionViewModel {
         return record.goal
     }
 
+    public enum ReachedAction: Hashable, Sendable { case finish, newGoal, progress }
+
+    /// The goal-reached card's buttons, in order: a new goal is a hand-over, so only when that is offered.
+    public var reachedActions: [ReachedAction] {
+        var actions: [ReachedAction] = [.finish]
+        if canHandOver { actions.append(.newGoal) }
+        if record?.progress != nil { actions.append(.progress) }
+        return actions
+    }
+
     /// A task of the progress; nil once it is gone.
     public func item(_ targetID: Int64) -> WatchmanProgress.Item? {
         record?.progress?.items.first { $0.targetID == targetID }
@@ -185,10 +213,17 @@ public final class WatchmanSessionViewModel {
 
     // MARK: - The sheets
 
-    /// `targetText`: the goal to start from while the target has none.
-    public func openHandOver(targetText: String) {
-        guard canHandOver else { return }
-        open(editing: false, targetText: targetText)
+    /// `targetText`: the goal to start from while the target has none. `kept`: a start from the phone that did not end
+    /// in a hand-over; its goal, criteria and picks fill the sheet, and no draft is asked for. `sent` hears the id of
+    /// each hand-over sent from the sheet `kept` filled, also once that sheet was closed and opened again. Text of an
+    /// earlier closed sheet goes before `kept`: then `sent` hears nothing, and the `sent` that text came with does.
+    public func openHandOver(
+        targetText: String,
+        kept: WatchmanStartParams? = nil,
+        sent: (@MainActor (_ actionID: String) -> Void)? = nil
+    ) {
+        guard kept == nil ? canHandOver : canHandOverKept else { return }
+        open(editing: false, targetText: targetText, kept: kept, sent: sent)
     }
 
     public func openGoal(targetText: String) {
@@ -210,8 +245,9 @@ public final class WatchmanSessionViewModel {
         dropDraft()
         if form.purpose == .instruction {
             keptInstruction = form.typedInstruction.map { Kept(text: $0, writeID: form.writeID) }
-        } else {
-            keptGoal = form.typed.map { Kept(text: $0, writeID: form.writeID) }
+        } else if let typed = form.typed {
+            // An untouched sheet leaves what waits: it may have followed the record to a target it did not open on.
+            keptGoals[form.targetID] = Kept(text: typed, writeID: form.writeID, handOverSent: form.handOverSent)
         }
         self.form = nil
         if let seen = failures.first(where: { $0.id == form.refusedID }) { forget(seen) }
@@ -219,6 +255,12 @@ public final class WatchmanSessionViewModel {
 
     public func reload() {
         guard let record, let form, form.canReload(record) else { return }
+        if form.movesToTargetAbove(record) {
+            // What was typed waits for its own target; the goal of the one above opens as it is stored.
+            closeForm()
+            open(editing: true, targetText: "")
+            return
+        }
         form.reload(record)
         if form.draft != .running { dropDraft() }
     }
@@ -267,6 +309,10 @@ public final class WatchmanSessionViewModel {
     public func dismissNotice() { notice = nil }
 
     // MARK: - What arrives
+
+    public func receive(agent fresh: TerminalSessionState.Agent?) {
+        if fresh != agent { agent = fresh }
+    }
 
     public func receive(record fresh: WatchmanSession?) {
         guard fresh != record else { return }
@@ -357,6 +403,7 @@ public final class WatchmanSessionViewModel {
         // The newest word on who has the session replaces the older ones, and an edit the older edits.
         let replaced = failures.filter { $0.arms == arms }
         form?.begin(writeID: id)
+        if kind == .watchmanHandOver { form?.handOverSent?(id) }
         writes.append(Write(id: id, kind: kind, step: .sending))
         sending = Task { [link] in
             do {
@@ -376,7 +423,7 @@ public final class WatchmanSessionViewModel {
             writes[index].step = .applied(revision: revision, limit: limit)
         }
         if form?.writeID == id { form = nil }
-        if keptGoal?.writeID == id { keptGoal = nil }
+        keptGoals = keptGoals.filter { $0.value.writeID != id }
         if keptInstruction?.writeID == id { keptInstruction = nil }
     }
 
@@ -467,29 +514,49 @@ public final class WatchmanSessionViewModel {
         default:
             break
         }
-        if let typed { keptGoal = keptGoal ?? Kept(text: typed, writeID: nil) }
-        if action.kind == .watchmanHandOver, WatchmanGoalForm.reviewsCodes.contains(code ?? ""), var kept = keptGoal?.text {
+        guard let typed else { return }
+        let held = keptGoals[typed.targetID] ?? Kept(text: typed, writeID: nil)
+        keptGoals[typed.targetID] = held
+        if action.kind == .watchmanHandOver, WatchmanGoalForm.reviewsCodes.contains(code ?? "") {
+            var kept = held.text
             let asked = (try? WatchmanHandOverParams(wireParams: params))?.reviews?.byDoc.keys
             kept.reviewsCheck = .init(
                 id: action.id, text: text, asked: WatchmanReviewDoc.allCases.filter { asked?.contains($0) == true })
-            keptGoal = Kept(text: kept, writeID: nil)
+            keptGoals[typed.targetID] = Kept(text: kept, writeID: nil, handOverSent: held.handOverSent)
         }
     }
 
     // MARK: - The draft
 
-    private func open(editing: Bool, targetText: String) {
-        guard let record, let purpose = WatchmanGoalForm.purpose(for: record, editing: editing) else { return }
-        let form = WatchmanGoalForm(record: record, purpose: purpose, targetText: targetText)
+    private func open(
+        editing: Bool,
+        targetText: String,
+        kept: WatchmanStartParams? = nil,
+        sent: (@MainActor (String) -> Void)? = nil
+    ) {
+        guard let record else { return }
+        // A kept start is a hand-over even while a target above the session is armed for it: the goal goes on its own.
+        let isKeptHandOver = !editing && kept != nil && !record.hasOwnArming
+        guard let purpose = isKeptHandOver ? .handOver : WatchmanGoalForm.purpose(for: record, editing: editing) else { return }
+        let form = WatchmanGoalForm(record: record, purpose: purpose, targetText: targetText, isOfKeptStart: isKeptHandOver)
         self.form = form
-        if let keptGoal {
+        if let keptGoal = takeKeptGoal(for: form.targetID, isOwn: form.targetID == record.targetID) {
             // Taken into the sheet: from now on the sheet keeps it, and a later save carries it.
             form.restore(keptGoal.text)
-            self.keptGoal = nil
+            form.handOverSent = keptGoal.handOverSent
+        } else if let kept {
+            form.refill(from: kept)
+            form.handOverSent = sent
         } else if record.goal == nil {
             startDraft(form)
         }
         settle()
+    }
+
+    /// Text typed while the session had no target belongs to the one it has got since.
+    private func takeKeptGoal(for target: Int64, isOwn: Bool) -> Kept<WatchmanGoalForm.Typed>? {
+        let early = isOwn ? keptGoals.removeValue(forKey: 0) : nil
+        return keptGoals.removeValue(forKey: target) ?? early
     }
 
     private func startDraft(_ form: WatchmanGoalForm) {
@@ -604,7 +671,9 @@ public final class WatchmanSessionViewModel {
         guard let record else { return false }
         let hasGoal = revision.map { Int64(record.goal?.revision ?? 0) >= $0 } ?? true
         return switch write.kind {
-        case .watchmanHandOver, .watchmanGoalEdit: record.armed && hasGoal
+        // Its own arming: a parent's, there before, is no answer to it.
+        case .watchmanHandOver: record.hasOwnArming && hasGoal
+        case .watchmanGoalEdit: record.armed && hasGoal
         case .watchmanTakeBack: !record.hasOwnArming
         case .watchmanUndoTakeBack: record.armed
         case .watchmanInstructionEdit: true

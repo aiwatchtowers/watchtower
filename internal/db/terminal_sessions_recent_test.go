@@ -13,7 +13,7 @@ func TestListWorkbenchTerminalSessionsSince(t *testing.T) {
 	wb := newTestWorkbench(t, d)
 	ins := func(project any, kind string, sid, transcript any, active string) int64 {
 		t.Helper()
-		res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id,
+		res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id,
 			agent_transcript_path, last_active_at) VALUES (?, ?, 't', '/tmp/acme', ?, ?, ?)`,
 			project, kind, sid, transcript, active)
 		require.NoError(t, err)

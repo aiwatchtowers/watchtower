@@ -29,15 +29,20 @@ const protocol20250618 = "2025-06-18"
 // disconnects, and returns once the calls in flight did. The SDK detaches a
 // call's ctx from the server's and waits for it, so the calls are ended
 // here. One that waits for the owner (tools.Tool.WaitsForOwner) is cancelled
-// at once on either: its question must not outlive the agent. Every other
-// call runs to its end when the client leaves, since what a write did must
-// be recorded though its reply can reach nobody; after ctx ended it has
-// stopGrace for that.
+// at once on either: its question must not outlive the agent. So is a folder
+// tool's (WithFolder), which changes nothing: a search and its git must not
+// outlive their reader. Every other call runs to its end when the client
+// leaves, since what a write did must be recorded though its reply can reach
+// nobody; after ctx ended it has stopGrace for that. The ready file's lock
+// (WithReadyLock) is free once ServeStdio returned.
 func (srv *Server) ServeStdio(ctx context.Context) error {
 	return srv.serve(ctx, os.Stdin, stdoutCloser{os.Stdout})
 }
 
 func (srv *Server) serve(ctx context.Context, in io.ReadCloser, out io.WriteCloser) error {
+	// Deferred first, so that it runs last: a handshake still waiting for the
+	// lock has ended with reading by then.
+	defer srv.readyLock.release()
 	// reading ends, with the reason as its cause, when stdin does.
 	reading, stopReading := context.WithCancelCause(ctx)
 	defer stopReading(nil)
@@ -49,7 +54,7 @@ func (srv *Server) serve(ctx context.Context, in io.ReadCloser, out io.WriteClos
 		return func(call context.Context, method string, req mcpsdk.Request) (mcpsdk.Result, error) {
 			callCtx, cancel := context.WithCancel(call)
 			until := reading
-			if !srv.waitsForOwner(req) {
+			if !srv.endsWithClient(req) {
 				// The SDK cancels every call once one reply cannot be written
 				// (go-sdk v1.6.1 internal/jsonrpc2/conn.go write), which is so
 				// from the moment stdin ended or the server stops. Before that a
@@ -68,6 +73,9 @@ func (srv *Server) serve(ctx context.Context, in io.ReadCloser, out io.WriteClos
 			res, err := next(callCtx, method, req)
 			if init, ok := res.(*mcpsdk.InitializeResult); ok && init != nil && init.ProtocolVersion >= protocol20250618 {
 				noBatches.Store(true)
+			}
+			if err == nil && method == "notifications/initialized" {
+				srv.markReady(reading)
 			}
 			return res, err
 		}
@@ -107,9 +115,17 @@ func within(d time.Duration, done <-chan error) (err error, ok bool) {
 	}
 }
 
-func (srv *Server) waitsForOwner(req mcpsdk.Request) bool {
+// endsWithClient reports whether req is a call that nobody needs once its
+// client left: one that waits for the owner, or a folder tool's.
+func (srv *Server) endsWithClient(req mcpsdk.Request) bool {
 	call, ok := req.(*mcpsdk.CallToolRequest)
 	if !ok || call.Params == nil {
+		return false
+	}
+	if srv.isFolderTool(call.Params.Name) {
+		return true
+	}
+	if srv.registry == nil { // NewFolderServer
 		return false
 	}
 	t, ok := srv.registry.Get(call.Params.Name)

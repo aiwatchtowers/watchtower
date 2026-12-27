@@ -113,7 +113,9 @@ func loadReviewAIConfig() (*config.Config, error) {
 	if flagWorkspace != "" {
 		cfg.ActiveWorkspace = flagWorkspace
 	}
-	applyProviderOverride(cfg)
+	if err := applyProviderOverride(cfg); err != nil {
+		return nil, err
+	}
 	return cfg, nil
 }
 

@@ -199,6 +199,18 @@ func (db *DB) pushPasses(push GuardPush, now time.Time) (passes []pushPass, err 
 // yes still answers the agent's own permission prompt for it.
 const PromptPassFor = 2 * time.Minute
 
+// GuardPassJustUsed reports that the guard hook let a call of the session run
+// by a yes, the owner's or Watchman's, no longer than PromptPassFor before now.
+func (db *DB) GuardPassJustUsed(sessionID int64, now time.Time) (bool, error) {
+	var used bool
+	err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM watchman_items WHERE session_id = ? AND kind = 'guard'
+		AND pass_used_at IS NOT NULL AND datetime(pass_used_at) >= datetime(?))`, sessionID, wmTime(now.Add(-PromptPassFor))).Scan(&used)
+	if err != nil {
+		return false, fmt.Errorf("reading the passes used by session %d: %w", sessionID, err)
+	}
+	return used, nil
+}
+
 // AnswerPromptByOwnersPass answers the permission prompt req of a session with
 // the owner's pass for one of keys, the full call's (answerPromptByPass). A pass
 // of Watchman never counts.
@@ -231,7 +243,7 @@ func (db *DB) answerPromptByPass(req PermissionRequest, keys []string, gave, dec
 	}
 	pass := `SELECT id FROM watchman_items WHERE ` + guardCallSQL(len(args)-1) + ` AND pass_by = ?
 		AND pass_used_at IS NOT NULL AND datetime(pass_used_at) >= datetime(?) AND prompt_used_at IS NULL
-		AND EXISTS (SELECT 1 FROM (` + armedSessionsFrom + ` AND ts.id = ?)) ORDER BY pass_used_at, id LIMIT 1`
+		AND EXISTS (SELECT 1 FROM (` + armedSessionsFrom() + ` AND ts.id = ?)) ORDER BY pass_used_at, id LIMIT 1`
 	args = append(args, gave, wmTime(now.Add(-PromptPassFor)), req.TerminalSessionID)
 	var id int64
 	switch err := db.QueryRow(pass, args...).Scan(&id); {

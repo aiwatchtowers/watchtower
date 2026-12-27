@@ -5,8 +5,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"watchtower/internal/agentkind"
+	"watchtower/internal/config"
+	"watchtower/internal/providers"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -48,6 +53,17 @@ func TestRootCommandPersistentFlags(t *testing.T) {
 	assert.NotNil(t, rootCmd.PersistentFlags().Lookup("workspace"))
 	assert.NotNil(t, rootCmd.PersistentFlags().Lookup("config"))
 	assert.NotNil(t, rootCmd.PersistentFlags().Lookup("verbose"))
+}
+
+// TestProviderHelpNamesTheRegistry: the --provider help lists exactly the
+// ids applyProviderOverride takes, and `ai which` every session agent.
+func TestProviderHelpNamesTheRegistry(t *testing.T) {
+	ids := providers.IDs()
+	assert.Contains(t, rootCmd.PersistentFlags().Lookup("provider").Usage, "("+strings.Join(ids, "|")+")")
+	for _, id := range ids {
+		assert.True(t, config.KnownAIProvider(id), id)
+	}
+	assert.Contains(t, aiWhichCmd.Long, "--provider "+agentkind.Choices("or")+":")
 }
 
 func TestDefaultConfigPath(t *testing.T) {

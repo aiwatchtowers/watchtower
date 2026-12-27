@@ -1,0 +1,32 @@
+{
+  "entries": [
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "kind": "brief",
+      "at": "2026-01-01T00:00:02Z",
+      "text": "Watchtower workbench #1 example brief",
+      "conversation": "conformance"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000005",
+      "kind": "agent",
+      "at": "2026-01-01T00:00:05Z",
+      "text": "example answer",
+      "conversation": "conformance"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000013",
+      "kind": "owner",
+      "at": "2026-01-01T00:00:13Z",
+      "text": "example question",
+      "conversation": "conformance"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000017",
+      "kind": "agent",
+      "at": "2026-01-01T00:00:17Z",
+      "text": "example reply",
+      "conversation": "conformance"
+    }
+  ]
+}

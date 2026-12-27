@@ -73,22 +73,25 @@ final class SessionControlTests: XCTestCase {
             let project = try TestDatabase.insertWorkbench(db, folder: acme)
             return try TerminalSessionQueries.create(db, .init(
                 projectID: project, kind: kind, title: "Ship it", folderPath: acme,
-                claudeSessionID: kind == .claude ? UUID().uuidString.lowercased() : nil
+                agentSessionID: kind == .claude ? UUID().uuidString.lowercased() : nil
             ))
         }
         workbenchID = try XCTUnwrap(session.projectID)
         center.start(session, fresh: true,
-                     codex: kind == .codex ? CodexLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "", args: []) : nil)
+                     launchArgs: kind == .codex ? AgentLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "", args: []) : nil)
         XCTAssertTrue(center.liveIDs.contains(session.id))
         return session.id
     }
 
     private func setState(
-        _ sessionID: Int64, _ kind: SessionSwitcherPresentation.State.Kind, at: String? = "2026-10-12T10:00:00.000Z"
+        _ sessionID: Int64,
+        _ kind: SessionSwitcherPresentation.State.Kind,
+        at: String? = "2026-10-12T10:00:00.000Z",
+        terminalDialog: Bool = false
     ) {
         statuses[sessionID] = SessionAgentStatus(
             sessionID: sessionID, workbenchID: workbenchID, workbenchName: "acme", title: "Ship it",
-            state: .init(kind: kind, live: true), at: at
+            state: .init(kind: kind, live: true), at: at, terminalDialog: terminalDialog
         )
     }
 
@@ -132,6 +135,25 @@ final class SessionControlTests: XCTestCase {
         setState(session, .needsApproval)
 
         XCTAssertEqual(try makeControl().lineCheck(session), .hold(.needsApproval))
+    }
+
+    /// Lost events hold every line and the Esc, whatever kind the row reads:
+    /// a permission prompt may be up unseen.
+    func testLostEventsHoldBothLineChecksAndTheEsc() async throws {
+        let session = try await liveSession()
+        for kind in [SessionSwitcherPresentation.State.Kind.working, .stopped, .waitingOnAsk] {
+            statuses[session] = SessionAgentStatus(
+                sessionID: session, workbenchID: workbenchID, workbenchName: "acme", title: "Ship it",
+                state: .init(kind: kind, live: true, eventsLost: true), at: "2026-10-12T10:00:00.000Z"
+            )
+            let control = try makeControl()
+
+            XCTAssertEqual(control.lineCheck(session), .hold(.eventsLost), "\(kind)")
+            XCTAssertEqual(control.workchatLineCheck(session), .hold(.eventsLost), "\(kind)")
+            let interrupted = try await control.interrupt(session)
+            XCTAssertEqual(interrupted, .eventsLost, "\(kind)")
+        }
+        XCTAssertTrue(typed.isEmpty, "no Esc into a prompt nobody sees")
     }
 
     func testLineHoldsAgentBusyWhenWorking() async throws {
@@ -481,6 +503,62 @@ final class SessionControlTests: XCTestCase {
         XCTAssertEqual(typed, [[0x1B]])
     }
 
+    /// The states are read at Stop, not taken from the last poll: what was
+    /// stored since then sends no Esc.
+    func testInterruptReadsTheStateFresh() async throws {
+        let session = try await liveSession()
+        let newer: [(SessionSwitcherPresentation.State, SessionControl.InterruptResult)] = [
+            (.init(kind: .working, live: true, eventsLost: true), .eventsLost),
+            (.init(kind: .needsApproval, live: true), .awaitingApproval),
+            (.init(kind: .stopped, live: true), .notWorking)
+        ]
+        for (state, expected) in newer {
+            setState(session, .working)
+            delivery.refreshStates = { [self] in
+                statuses[session] = SessionAgentStatus(
+                    sessionID: session, workbenchID: workbenchID, workbenchName: "acme", title: "Ship it",
+                    state: state, at: "2026-10-12T10:00:00.000Z"
+                )
+                return true
+            }
+
+            let result = try await makeControl().interrupt(session)
+
+            XCTAssertEqual(result, expected)
+        }
+        XCTAssertTrue(typed.isEmpty, "no Esc")
+    }
+
+    func testInterruptSendsNothingAfterAFailedStateRead() async throws {
+        let session = try await liveSession()
+        setState(session, .working)
+        delivery.refreshStates = { false }
+
+        let result = try await makeControl().interrupt(session)
+
+        XCTAssertEqual(result, .stateReadFailed)
+        XCTAssertTrue(typed.isEmpty)
+    }
+
+    /// The Esc is for the run the owner stopped, not for the next one.
+    func testInterruptSendsNothingIntoARunStartedDuringTheRead() async throws {
+        let session = try await liveSession()
+        let stored = try await pool.read { try TerminalSessionQueries.fetch($0, id: session) }
+        let row = try XCTUnwrap(stored)
+        setState(session, .working)
+        delivery.refreshStates = { [self] in
+            processes[0].exit(0)
+            center.start(row, fresh: false)
+            return true
+        }
+
+        let result = try await makeControl().interrupt(session)
+
+        XCTAssertEqual(result, .notRunning)
+        XCTAssertTrue(center.liveIDs.contains(session), "the next run is up")
+        XCTAssertTrue(typed.isEmpty)
+    }
+
     // MARK: - Permission
 
     func testAnswerAllowUpdatesPendingRow() async throws {
@@ -555,5 +633,94 @@ final class SessionControlTests: XCTestCase {
         XCTAssertEqual(prompt, SessionControl.PermissionPrompt(id: newest, toolName: "Bash", summary: "newest", allowBlock: nil))
         let none = try await control.pendingPermission(session + 1)
         XCTAssertNil(none, "another session's rows are not its prompt")
+    }
+
+    // MARK: - Terminal dialogs (#3700)
+
+    @discardableResult
+    private func dialog(_ sessionID: Int64, age: TimeInterval) async throws -> Int64 {
+        let id = try await request(sessionID, tool: "mcp__computer-use__request_access", summary: #"{"apps":["Notes"]}"#)
+        let created = SessionAgentStatus.formatStamp(clock.now.addingTimeInterval(-age))
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE permission_requests SET terminal_call_id = 'toolu_' || id, created_at = ? WHERE id = ?",
+                           arguments: [created, id])
+        }
+        return id
+    }
+
+    /// Lines wait from the call's start, while the state still says working,
+    /// and go once its request is closed.
+    func testTerminalDialogHoldsLinesWhileWorking() async throws {
+        let session = try await liveSession()
+        let control = try makeControl()
+        for kind in [SessionSwitcherPresentation.State.Kind.working, .stopped] {
+            setState(session, kind, terminalDialog: true)
+            XCTAssertEqual(control.workchatLineCheck(session), .hold(.needsApproval))
+            XCTAssertEqual(control.lineCheck(session), .hold(.needsApproval))
+        }
+        setState(session, .working)
+        XCTAssertEqual(control.workchatLineCheck(session), .go)
+    }
+
+    /// The card waits `terminalDialogDelay`, so a call that returns at once
+    /// shows none.
+    func testTerminalDialogCardWaitsTheDelay() async throws {
+        let session = try await liveSession()
+        let id = try await dialog(session, age: SessionControl.terminalDialogDelay - 0.5)
+        let control = try makeControl()
+        let early = try await control.pendingPermission(session)
+        XCTAssertNil(early)
+
+        clock.advance(0.6)
+        let shown = try await control.pendingPermission(session)
+
+        XCTAssertEqual(shown, SessionControl.PermissionPrompt(
+            id: id, toolName: "mcp__computer-use__request_access", summary: #"{"apps":["Notes"]}"#,
+            allowBlock: nil, answeredInTerminal: true
+        ))
+    }
+
+    /// The prompt Watchtower can answer comes first, though it is the older.
+    func testOrdinaryPromptComesBeforeATerminalDialog() async throws {
+        let session = try await liveSession()
+        let ordinary = try await request(session)
+        try await dialog(session, age: 60)
+
+        let shown = try await makeControl().pendingPermission(session)
+
+        XCTAssertEqual(shown?.id, ordinary)
+        XCTAssertEqual(shown?.answeredInTerminal, false)
+    }
+
+    func testProj21_ATerminalDialogTakesNoAnswerAndNoInterrupt() async throws {
+        let session = try await liveSession()
+        let id = try await dialog(session, age: 60)
+        setState(session, .working, terminalDialog: true)
+        let control = try makeControl()
+
+        for allow in [true, false] {
+            let answer = try await control.answerPermission(requestID: id, sessionID: session, allow: allow, decidedBy: "Mac")
+            XCTAssertEqual(answer, .terminalOnly)
+        }
+        let stored = try XCTUnwrap(try row(id))
+        XCTAssertEqual(stored["status"], "pending")
+        XCTAssertNil(stored["decided_by"] as String?)
+        let interrupt = try await control.interrupt(session)
+        XCTAssertEqual(interrupt, .awaitingApproval, "an Esc would answer the dialog")
+    }
+
+    /// A database the daemon has not migrated yet keeps its ordinary card.
+    func testPermissionReadWithoutTheTerminalCallColumn() async throws {
+        let session = try await liveSession()
+        let id = try await request(session)
+        try await pool.write { db in
+            try db.execute(sql: "DROP INDEX idx_permission_requests_terminal_call")
+            try db.execute(sql: "ALTER TABLE permission_requests DROP COLUMN terminal_call_id")
+        }
+        let control = try makeControl()
+        let shown = try await control.pendingPermission(session)
+        XCTAssertEqual(shown?.id, id)
+        let answer = try await control.answerPermission(requestID: id, sessionID: session, allow: false, decidedBy: "Mac")
+        XCTAssertEqual(answer, .applied("denied"))
     }
 }

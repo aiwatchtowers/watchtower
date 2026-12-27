@@ -256,17 +256,18 @@ package final class DaemonManager {
     }
 
     /// The environment the daemon is launched with: `base` plus the login
-    /// shell's `CODEX_HOME` when it is an absolute path. Nothing else is taken
-    /// from `login` (PATH and the rest stay the app's), and `login == nil`
-    /// (the shell did not answer) leaves `base` as it is. The daemon's Codex
-    /// rollout reader only trusts files under its own `$CODEX_HOME`, which an
-    /// app launched from the Dock does not have.
+    /// shell's agent homes (`Constants.agentHomeVariables`), each when it is
+    /// an absolute path. Nothing else is taken from `login` (PATH and the
+    /// rest stay the app's), and `login == nil` (the shell did not answer)
+    /// leaves `base` as it is. The daemon's transcript readers only trust
+    /// files under their agent's own home, which an app launched from the
+    /// Dock does not have.
     nonisolated static func daemonEnvironment(
         base: [String: String], login: [String: String]?
     ) -> [String: String] {
         var env = base
-        if let home = login?["CODEX_HOME"], home.hasPrefix("/") {
-            env["CODEX_HOME"] = home
+        for name in Constants.agentHomeVariables {
+            if let home = login?[name], home.hasPrefix("/") { env[name] = home }
         }
         return env
     }

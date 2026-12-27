@@ -37,7 +37,7 @@ public struct ChatRoutingAccessory: View {
             if let actual = presentation.actual { style.routingCaption(actual, warning: false) }
             // U3: what the provider lacks (images among them, U1).
             if let missing = presentation.missingCapabilities { style.routingCaption(missing, warning: false) }
-            if let line = presentation.builtinsNeedClaudeLine { style.routingCaption(line, warning: false) }
+            if let line = presentation.builtinsUnavailableLine { style.routingCaption(line, warning: false) }
             if let preview = presentation.preview {
                 Self.fallbackCard(preview, notice: presentation.nativeToolsNotice, model: model, style: style,
                                   enabled: !isBusy && reachable)

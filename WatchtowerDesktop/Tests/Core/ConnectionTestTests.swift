@@ -41,7 +41,7 @@ struct ConnectionTestTests {
         let want: String
     }
 
-    /// `internal/codex/testdata/turn_failures.json` pins Go's
+    /// `internal/harness/codex/testdata/turn_failures.json` pins Go's
     /// `codex.failedTurn` too: the same codex output reads the same in the
     /// app's errors and in Test Connection (dual path).
     private static func turnFailureCases() throws -> [TurnFailureCase] {
@@ -50,7 +50,7 @@ struct ConnectionTestTests {
             .deletingLastPathComponent() // Tests
             .deletingLastPathComponent() // WatchtowerDesktop
             .deletingLastPathComponent() // repo root
-            .appendingPathComponent("internal/codex/testdata/turn_failures.json")
+            .appendingPathComponent("internal/harness/codex/testdata/turn_failures.json")
         return try JSONDecoder().decode([TurnFailureCase].self, from: Data(contentsOf: url))
     }
 

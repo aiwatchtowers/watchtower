@@ -84,7 +84,7 @@ final class TuningSessionPanelTests: XCTestCase {
         try await pool.write { [projectID, folder] db in
             try TerminalSessionQueries.create(db, .init(
                 projectID: workbench ?? projectID, kind: .claude, title: title, folderPath: folder,
-                claudeSessionID: UUID().uuidString.lowercased()
+                agentSessionID: UUID().uuidString.lowercased()
             ))
         }
     }

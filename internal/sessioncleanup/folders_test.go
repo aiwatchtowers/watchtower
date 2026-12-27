@@ -255,7 +255,7 @@ func TestProj18_RemovedFolderIsNeverACandidate(t *testing.T) {
 	}
 
 	// A session of the bench that declares it keeps it as a workbench folder.
-	row, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, created_at)
+	row, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, created_at)
 		VALUES (?, 'claude', 'one', ?, 'c1', ?)`, wb, f.repo, f.sessionCreated.UTC().Format(time.RFC3339))
 	if err != nil {
 		t.Fatal(err)

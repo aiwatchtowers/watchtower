@@ -19,9 +19,9 @@ import (
 	"watchtower/internal/automations"
 	"watchtower/internal/automations/automationstest"
 	"watchtower/internal/chat"
-	"watchtower/internal/codex"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/policy/policytest"
 	"watchtower/internal/slackconnector"
 )

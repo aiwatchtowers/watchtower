@@ -1,5 +1,6 @@
 import ChatWire
 import SwiftUI
+import WatchtowerDesign
 
 /// What the menu on a chat's title offers now (#3691): the model choices, then the project.
 struct ChatTitleMenuContent: Equatable {
@@ -65,11 +66,57 @@ public struct ChatTitleMenu: ToolbarContent {
     public var body: some ToolbarContent {
         let content = ChatTitleMenuContent.make(routing: routing, composer: composer, offersProject: offersProject, listed: listed)
         if !content.isEmpty {
-            ToolbarTitleMenu {
-                if let routing { models(content, routing: routing) }
-                if let project = content.project { projectSection(project) }
+            ToolbarTitleMenu { ChatTitleMenuItems(content: content, routing: routing, composer: composer) }
+        }
+    }
+}
+
+/// The same menu on a title that the screen draws itself (the phone's Watchman chat): the bar gives a principal item no
+/// title menu. With nothing to choose it is the plain title.
+public struct ChatTitleMenuButton<Title: View>: View {
+    private let routing: ChatRoutingModel?
+    private let composer: ChatComposerModel
+    private let offersProject: Bool
+    private let title: Title
+
+    public init(
+        routing: ChatRoutingModel?, composer: ChatComposerModel, offersProject: Bool, @ViewBuilder title: () -> Title
+    ) {
+        self.routing = routing
+        self.composer = composer
+        self.offersProject = offersProject
+        self.title = title()
+    }
+
+    public var body: some View {
+        let content = ChatTitleMenuContent.make(routing: routing, composer: composer, offersProject: offersProject)
+        if content.isEmpty {
+            title
+        } else {
+            Menu {
+                ChatTitleMenuItems(content: content, routing: routing, composer: composer)
+            } label: {
+                HStack(spacing: Spacing.small) {
+                    title.foregroundStyle(.primary)
+                    Image(systemName: "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
             }
         }
+    }
+}
+
+/// The menu's lines: the models, then the project.
+private struct ChatTitleMenuItems: View {
+    let content: ChatTitleMenuContent
+    let routing: ChatRoutingModel?
+    let composer: ChatComposerModel
+
+    var body: some View {
+        if let routing { models(content, routing: routing) }
+        if let project = content.project { projectSection(project) }
     }
 
     private func models(_ content: ChatTitleMenuContent, routing: ChatRoutingModel) -> some View {

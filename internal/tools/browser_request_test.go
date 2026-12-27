@@ -40,7 +40,7 @@ func browserSession(t *testing.T, d *db.DB) (wb, session int64) {
 	require.NoError(t, err)
 	wb, err = res.LastInsertId()
 	require.NoError(t, err)
-	res, err = d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err = d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'claude', 't', ?, 'uuid')`, wb, folder)
 	require.NoError(t, err)
 	session, err = res.LastInsertId()

@@ -5,10 +5,10 @@ import WatchtowerDesign
 
 /// A failed or cut reply (the `error` part): the phrase for its code, the session's own text under it, and Retry when a
 /// retry can help (`ChatErrorText`, shared with Go's fallback). A cut reply (`partial`, not the quota) offers Continue.
-struct ErrorPartView: View {
-    static let retryLabel = "Retry"
-    static let continueLabel = "Continue"
-    static let reviewActionsLabel = "Review actions"
+public struct ErrorPartView: View {
+    public static let retryLabel = "Retry"
+    public static let continueLabel = "Continue"
+    public static let reviewActionsLabel = "Review actions"
 
     let payload: ChatErrorPayload
     let context: ChatPartContext
@@ -30,7 +30,7 @@ struct ErrorPartView: View {
         return { review(context.message.id) }
     }
 
-    var body: some View {
+    public var body: some View {
         let content = ChatErrorCardContent(
             code: payload.code, message: ChatErrorText.message(for: payload.code, provider: context.provider),
             detail: ChatErrorText.detail(payload.message), retry: retry, continueStopped: continueStopped,
@@ -50,11 +50,13 @@ struct ErrorPartView: View {
                       systemImage: "exclamationmark.triangle")
                     .font(.callout)
                     .foregroundStyle(Tone.error)
+                    .chatVoiceOverActions()
                 if let detail = ChatErrorText.detail(payload.message) {
                     Text(detail)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
+                        .chatSelectableText()
+                        .chatVoiceOverActions()
                 }
                 HStack(spacing: Spacing.regular) {
                     if let retry {

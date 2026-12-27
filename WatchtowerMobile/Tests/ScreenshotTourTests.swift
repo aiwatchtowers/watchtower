@@ -287,7 +287,7 @@ final class ScreenshotTourTests: XCTestCase {
         )
         rows += try await captureComposerFrames(host: host, list: list) + captureRoutingFrames(host: host, list: list)
         rows += try await captureConversations(host: host, list: list, heartbeat: on, relay: relay, grant: approving, now: now)
-        rows += try await captureUnifiedChatMocks(host: host)
+        rows += try await captureUnifiedChatMocks(host: host) + captureMessageMenus(host: host, list: list, heartbeat: on, grant: approving, now: now)
 
         // 1d: the Mac asleep (its heartbeat 40 min old), the last list the phone holds.
         let stale = now.addingTimeInterval(-2_400)
@@ -389,7 +389,7 @@ final class ScreenshotTourTests: XCTestCase {
                 """.utf8)) : nil
             let routing = ChatList.Routing(providers: [
                 .init(id: "claude", displayName: "Claude", reservePeer: "codex", images: true, pdfs: true, readFolder: true,
-                      claudeAITools: true),
+                      assistantConnectors: true),
                 .init(id: "codex", displayName: "Codex", reservePeer: "claude", images: true, readFolder: true)
             ], status: status, error: error)
             return ChatList(conversations: list.conversations, projects: list.projects, models: list.models, routing: routing)

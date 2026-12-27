@@ -17,11 +17,13 @@ package extension TestInboxFeeds {
     }
 
     /// An approval as the feed words it: `title`, `summary` lines, and Go's
-    /// target-button state of its row (`target` "" for none).
+    /// target-button state of its row (`target` "" for none). `toolClass`
+    /// is "" as Go sends it for a tool with no class; nil would read as an
+    /// older tower and fail closed (must be seen).
     static func approval(
         title: String, summary: [String] = [], target: String = "", superseded: Bool = false
     ) -> Approval {
-        Approval(tool: "create_target", title: title, summary: summary.joined(separator: "\n"),
+        Approval(tool: "create_target", toolClass: "", title: title, summary: summary.joined(separator: "\n"),
                  argsSHA256: "", status: "pending", error: "", proposer: "", reason: "", editOnMac: false, recipient: "",
                  target: target, targetNote: "", targetUntil: "", superseded: superseded, disclosure: "",
                  recipeText: "", diff: [], recipeClipped: false)

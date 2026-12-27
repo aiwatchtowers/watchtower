@@ -376,7 +376,7 @@ func (db *DB) PromoteWatchmanHandover(it WatchmanItem, held bool) (promoted, ins
 			return nil
 		}
 		var armed int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM (`+armedSessionsFrom+` AND ts.id = ?)`, it.SessionID).Scan(&armed); err != nil {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM (`+armedSessionsFrom()+` AND ts.id = ?)`, it.SessionID).Scan(&armed); err != nil {
 			return err
 		}
 		if armed == 0 {
@@ -532,7 +532,7 @@ func (db *DB) watchmanMissedWaitPoints(session int64) ([]WatchmanItem, error) {
 		UNION ALL
 		SELECT 'permission', r.id, r.workbench_id, 0, '', r.tool_name, r.summary
 		FROM permission_requests r
-		WHERE r.terminal_session_id = ? AND r.status = 'pending'
+		WHERE r.terminal_session_id = ? AND r.status = 'pending' AND r.terminal_call_id = ''
 		  AND NOT EXISTS (SELECT 1 FROM watchman_items w WHERE w.ref_kind = 'permission' AND w.ref_id = r.id)
 		ORDER BY 1, 2`, session, session)
 	if err != nil {
@@ -585,7 +585,7 @@ var watchmanLeasable = `((state IN ('queued','waiting_fix') AND (not_before IS N
 func (db *DB) leaseWatchmanItem(now time.Time, lease time.Duration, eligible func(WatchmanItem) bool, armedOnly bool) (*WatchmanItem, error) {
 	armed := ""
 	if armedOnly {
-		armed = ` AND ` + watchmanItemArmedSQL
+		armed = ` AND ` + watchmanItemArmedSQL()
 	}
 	nowS := wmTime(now)
 	until := now.Add(lease)
@@ -861,13 +861,18 @@ func (db *DB) SetWatchmanItemError(id int64, was, errText string) (bool, error) 
 	return n > 0, err
 }
 
+var errWatchmanStepOver = errors.New("the owed step is over")
+
 // ClaimWatchmanItemStep is SetWatchmanItemError for a step that is tried a
 // bounded number of times: it also counts the try in attempts (reset by
 // ResetWatchmanItemAttemptsTx when the step became owed) and returns the
 // count. The claim also requires the start's arming (watchmanStartArmed: the
 // session's row or an armed target covering the destination) in the same
 // statement; claimed false when the
-// error was no longer was or the item is no longer armed.
+// error was no longer was or the item is no longer armed. A handover whose ask
+// is gone is not claimed; one once
+// refused for an unguarded agent is also not claimed when its start is over
+// (watchmanStartOverTx) or another handover's start on its target is under way.
 func (db *DB) ClaimWatchmanItemStep(id int64, was, errText string) (tries int, claimed bool, err error) {
 	err = db.WithTx(func(tx *sql.Tx) error {
 		//nolint:gosec // G202: watchmanStartArmed is a constant predicate built once from a constant table name; every value is a bound arg.
@@ -880,9 +885,29 @@ func (db *DB) ClaimWatchmanItemStep(id int64, was, errText string) (tries int, c
 		if n, _ := res.RowsAffected(); n == 0 {
 			return nil
 		}
+		over, refused, err := watchmanStartOverTx(context.Background(), tx, id)
+		if err != nil {
+			return err
+		}
+		if over == WatchmanOverHandoverGone {
+			return errWatchmanStepOver // rolls the claim back
+		}
+		if refused {
+			var other bool
+			if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM watchman_items o JOIN watchman_items wi ON wi.id = ? AND o.target_id = wi.target_id
+				WHERE o.kind = 'handover' AND o.state = 'done' AND o.error = ? AND o.id <> wi.id)`, id, errText).Scan(&other); err != nil {
+				return err
+			}
+			if over != "" || other {
+				return errWatchmanStepOver
+			}
+		}
 		claimed = true
 		return tx.QueryRow(`SELECT attempts FROM watchman_items WHERE id = ?`, id).Scan(&tries)
 	})
+	if errors.Is(err, errWatchmanStepOver) {
+		return 0, false, nil
+	}
 	if err != nil {
 		return 0, false, fmt.Errorf("claiming watchman item %d step: %w", id, err)
 	}
@@ -939,7 +964,7 @@ func watchmanHandoverArmedOn(arming string) string {
 // ends it before the PR's CI is through), so they are armed by the session's
 // arming row or a target (watchmanHandoverArmed); every other kind needs a
 // live armed session.
-var watchmanItemArmedSQL = watchmanItemArmedOn(watchmanArmingTable)
+func watchmanItemArmedSQL() string { return watchmanItemArmedOn(watchmanArmingTable) }
 
 func watchmanItemArmedOn(arming string) string {
 	return `(CASE WHEN watchman_items.kind IN ('handover', 'merge') THEN ` + watchmanHandoverArmedOn(arming) + `
@@ -962,14 +987,7 @@ func watchmanStartArmedOn(arming string) string {
 // own target does not count (WatchmanItemArmed's lease fallback).
 func (db *DB) WatchmanStartArmed(sessionID, targetID int64) (bool, error) {
 	var n int
-	err := db.QueryRow(`WITH RECURSIVE up(id) AS (
-			SELECT ? WHERE ? > 0
-			UNION
-			SELECT t.parent_id FROM targets t JOIN up ON t.id = up.id WHERE t.parent_id IS NOT NULL
-		)
-		SELECT COUNT(*) FROM watchman_arming
-		WHERE (scope = 'session' AND ref_id = ?) OR (scope = 'target' AND ref_id IN (SELECT id FROM up))`,
-		targetID, targetID, sessionID).Scan(&n)
+	err := db.QueryRow(watchmanStartArmedSQL, targetID, sessionID).Scan(&n)
 	if err != nil {
 		return false, fmt.Errorf("checking watchman start arming of session %d / target %d: %w", sessionID, targetID, err)
 	}

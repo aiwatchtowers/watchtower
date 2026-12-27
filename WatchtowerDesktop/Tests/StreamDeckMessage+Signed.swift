@@ -39,3 +39,24 @@ extension StreamDeckReviewMessage {
         String(bytes: try JSONEncoder().encode(self), encoding: .utf8) ?? ""
     }
 }
+
+extension StreamDeckPermissionMessage {
+    /// This press with the MAC the plugin would put on it (spec 2026-12-26
+    /// Stream Deck permissions §3), written apart from the app's own signing.
+    /// `key` is the 32 decoded bytes; `kind` is another one only to forge.
+    func signed(
+        key bytes: Data, toolName: String, summary: String, kind: String = "watchtower-deck-permission"
+    ) -> StreamDeckPermissionMessage {
+        let fields = [
+            kind, "\(v)", key, "\(request)", "\(session)", toolName, summary, behavior.rawValue, nonce, "\(at)"
+        ].map { "\($0.utf8.count):\($0)" }.joined()
+        let code = HMAC<SHA256>.authenticationCode(for: Data(fields.utf8), using: SymmetricKey(data: bytes))
+        return StreamDeckPermissionMessage(
+            v: v, key: key, request: request, session: session, behavior: behavior, nonce: nonce, at: at,
+            mac: code.map { String(format: "%02x", $0) }.joined())
+    }
+
+    func json() throws -> String {
+        String(bytes: try JSONEncoder().encode(self), encoding: .utf8) ?? ""
+    }
+}

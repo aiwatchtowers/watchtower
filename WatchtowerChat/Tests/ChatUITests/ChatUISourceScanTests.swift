@@ -59,6 +59,13 @@ final class ChatUISourceScanTests: XCTestCase {
             // The row every chat draws (main, embedded, Workchat, phone) and the question card that posts the owner's
             // picked answers through the screen (unified chat T12).
             "Feed/ChatMessageRow.swift",
+            // The phone's message menu: it calls the row's closures only.
+            "Feed/ChatMessageMenu.swift", "Feed/ChatMessageMenuModel.swift", "Feed/ChatMenuPlacement.swift",
+            // The press targets on the parts: they call the action the row sets.
+            "Feed/ChatPressTarget.swift",
+            // The menu's host and layer, the pressed message's copy, and the passage sheet the menu opens.
+            "Feed/ChatMessageMenuHost.swift", "Feed/ChatMessageMenuLayer.swift", "Feed/ChatOwnerMessageBubble.swift",
+            "Platform/iOS/ChatPassageSheet+Phone.swift", "Platform/macOS/ChatPassageSheet+Mac.swift",
             "Parts/QuestionPartView.swift",
             "Artifacts/ArtifactViewer.swift",
             // The phone's artifact viewer controls and the sources list (final review M2).

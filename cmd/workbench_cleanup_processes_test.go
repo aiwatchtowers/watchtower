@@ -234,7 +234,7 @@ func TestProj18_ProcessListingSignalsNothing(t *testing.T) {
 func TestCleanupProcesses_RefusedRowNamesTheUnfinishedDescendant(t *testing.T) {
 	f := newCleanupFixture(t)
 	root, procs := f.heldWorktree(t)
-	res, err := f.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, created_at)
+	res, err := f.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, created_at)
 		VALUES (?, 'claude', 'T2', ?, 'c-descendant', ?)`, f.wb, f.repo, time.Now().UTC().Format(time.RFC3339))
 	require.NoError(t, err)
 	child, err := res.LastInsertId()

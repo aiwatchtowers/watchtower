@@ -5,6 +5,10 @@ import SwiftUI
 /// chips through this, from the phone's DesignSystem (`Card`, `ChatCardButtonStyle`, the chip on `Fill.card`).
 /// Injected once on the conversation screen and its sheets (`ChatConversationView.style`).
 struct PhoneChatStyle: ChatUIStyle {
+    /// Which chat it draws: the Watchman chat's round button, Send and Stop, is in Watchman's purple.
+    enum Look { case chat, watchman }
+    var look = Look.chat
+
     func primaryButton(_ title: String, action: @escaping () -> Void) -> AnyView {
         AnyView(Button(title, action: action).buttonStyle(ChatCardButtonStyle(fill: PhoneTone.accent.color, label: .white)))
     }
@@ -21,8 +25,9 @@ struct PhoneChatStyle: ChatUIStyle {
         AnyView(
             Text(title)
                 .font(TypeScale.pill)
-                .foregroundStyle(.secondary)
                 .lineLimit(1)
+                // After the line limit, on the view: `Text`'s own `.secondary` would dim the owner bubble's white.
+                .foregroundStyle(.secondary)
                 .padding(.horizontal, Spacing.regular)
                 .padding(.vertical, Spacing.small)
                 .background(Fill.card, in: Capsule())
@@ -67,11 +72,92 @@ extension PhoneChatStyle {
             Button(action: action) {
                 Image(systemName: isStreaming ? "stop.fill" : "arrow.up")
             }
-            .buttonStyle(ChatRoundButtonStyle())
+            .buttonStyle(ChatRoundButtonStyle(tone: look == .watchman ? .purple : .accent))
             .disabled(!active)
             .accessibilityLabel(isStreaming ? ChatComposerModel.stopLabel : ChatComposerModel.sendLabel)
             .accessibilityIdentifier(isStreaming ? "chat.composer.stop" : "chat.composer.send")
         )
+    }
+}
+
+/// The rows of a messenger: the owner's words in an accent bubble on the right, the tower's in a grey one on the left.
+extension PhoneChatStyle {
+    /// Three white levels: the bubble's chips and files ask for `.secondary`, which stays white on the accent.
+    func ownerBubble(_ content: AnyView) -> AnyView {
+        AnyView(
+            Self.bubble(content.foregroundStyle(.white, .white, .white).tint(.white), fill: ChatBubble.fill(.owner) ?? .accentColor)
+                .padding(.leading, bubbleInset)
+        )
+    }
+
+    func replyBubble(_ content: AnyView) -> AnyView {
+        AnyView(Self.bubble(HuggingWidth { content }, fill: PhoneSurface.replyBubble).padding(.trailing, bubbleInset))
+    }
+
+    private static func bubble(_ content: some View, fill: Color) -> some View {
+        content
+            .padding(.horizontal, Spacing.medium)
+            .padding(.vertical, Spacing.regular)
+            .background(fill, in: RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous))
+    }
+
+    /// What the tower did is a quiet line over its answer.
+    var stepsFirst: Bool { true }
+    var actionsInMenu: Bool { true }
+    var bubbleInset: CGFloat { Spacing.hero }
+    var stepsHeaderColor: Color? { PhoneTone.secondary.color }
+
+    /// The error's words and buttons without a card of their own: the reply's bubble is around them.
+    func errorCard(_ content: ChatErrorCardContent) -> AnyView? {
+        AnyView(VStack(alignment: .leading, spacing: Spacing.small) {
+            Label(content.message, systemImage: "exclamationmark.triangle")
+                .font(.callout)
+                .foregroundStyle(PhoneTone.red.color)
+                .chatVoiceOverActions()
+            if let detail = content.detail {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(PhoneTone.secondary.color)
+                    .chatSelectableText()
+                    .chatVoiceOverActions()
+            }
+            // Under each other where the text is too large for one line.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Spacing.regular) { errorButtons(content) }
+                VStack(alignment: .leading, spacing: Spacing.regular) { errorButtons(content) }
+            }
+        })
+    }
+
+    @ViewBuilder
+    private func errorButtons(_ content: ChatErrorCardContent) -> some View {
+        if let retry = content.retry {
+            secondaryButton(ErrorPartView.retryLabel, action: retry).accessibilityIdentifier("chat.error.retry")
+        }
+        if let continueStopped = content.continueStopped {
+            secondaryButton(ErrorPartView.continueLabel, action: continueStopped)
+        }
+        if let reviewActions = content.reviewActions {
+            secondaryButton(ErrorPartView.reviewActionsLabel, action: reviewActions)
+        }
+    }
+}
+
+/// Its content at the width it needs, at most the offered one: an answer's text fills any width it is given
+/// (`MarkdownRuns`), a bubble hugs a short one. A wide table or code line gets the offered width and scrolls in it.
+private struct HuggingWidth: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        return content.sizeThatFits(ProposedViewSize(width: width(of: content, in: proposal.width), height: nil))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: nil))
+    }
+
+    private func width(of content: LayoutSubview, in offered: CGFloat?) -> CGFloat {
+        let needed = content.sizeThatFits(.unspecified).width
+        return offered.map { min(needed, $0) } ?? needed
     }
 }
 
@@ -161,13 +247,16 @@ private struct ChatCardButtonLabel: View {
 
 /// The composer's round button: a symbol in an accent circle of the touch size, on the card fill when off.
 private struct ChatRoundButtonStyle: ButtonStyle {
+    let tone: PhoneTone
+
     func makeBody(configuration: Configuration) -> some View {
-        ChatRoundButtonLabel(configuration: configuration)
+        ChatRoundButtonLabel(configuration: configuration, tone: tone)
     }
 }
 
 private struct ChatRoundButtonLabel: View {
     let configuration: ButtonStyleConfiguration
+    let tone: PhoneTone
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
@@ -175,7 +264,7 @@ private struct ChatRoundButtonLabel: View {
             .font(TypeScale.rowEmphasis)
             .foregroundStyle(isEnabled ? Color.white : Color.secondary)
             .frame(width: PhoneMetrics.minTouch, height: PhoneMetrics.minTouch)
-            .background(isEnabled ? PhoneTone.accent.color : Fill.card, in: Circle())
+            .background(isEnabled ? tone.color : Fill.card, in: Circle())
             .contentShape(Circle())
             .opacity(configuration.isPressed ? PhoneOpacity.pressed : 1)
     }

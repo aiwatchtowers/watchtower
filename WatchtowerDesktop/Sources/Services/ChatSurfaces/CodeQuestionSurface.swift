@@ -11,15 +11,17 @@ import WatchtowerInterface
 /// - The main chat's tool set only on a provider with the chat gate (spec
 ///   2026-12-03 §1): `.actionsIfChatGate(surface: "main")` decides per turn,
 ///   as the provider is picked per turn. A codex turn stays a plain
-///   read-folder run — its shell reads under the sandbox with no press, so
+///   read-folder run — its shell reads under the sandbox with no press, and
+///   on a `folder_tools` row Watchtower's folder tools do, so
 ///   it gets no chat tool mode and no Quick Connections; ollama and an
 ///   unknown provider get none either — by the spec (§1: `nil otherwise`),
 ///   unlike the other former draft-only chats, whose ollama turns do.
 /// - Reading more of the folder (owner decision 1, confirmed 2026-10-03 —
 ///   ruling R55): the provider's own read-only file tools, run in the
 ///   workbench folder by `ai query --read-folder` when its capability row
-///   reads folders; a transport that does not is told so, and its
-///   conversation shows `cannotReadFilesNotice` once.
+///   reads folders (for `folder_tools`, Watchtower's folder tools); a
+///   transport that does not is told so, and its conversation shows
+///   `cannotReadFilesNotice` once.
 /// - Stored as `chat_conversations` rows with `context_type =
 ///   'code_question'` and `context_id = '<workbench>:<path>:<line>'` (owner
 ///   decision 2), which the main chat's list and searches never read
@@ -84,13 +86,15 @@ enum CodeQuestionSurface {
         return created.conversationID
     }
 
-    /// The conversation's pick; the default for a row that has none.
+    /// The conversation's pick; the default for a row that has none. A
+    /// stored provider no LLM row has is kept: its turn is refused as an
+    /// unknown provider, never run on the default (spec P1).
     static func modelChoice(conversationID: Int64, dbPool: DatabasePool) throws -> ModelChoice {
         guard let row = try dbPool.read({ try ChatConversationQueries.fetchByID($0, id: conversationID) }) else {
             throw ChatContextGoneError()
         }
-        guard let provider = row.provider.flatMap(AIProvider.init(rawValue:)) else { return defaultModelChoice() }
-        return ModelChoice(provider: provider, model: row.model ?? "")
+        guard let provider = row.provider, !provider.isEmpty else { return defaultModelChoice() }
+        return ModelChoice(provider: AIProvider(registryID: provider), model: row.model ?? "")
     }
 
     static func setModelChoice(_ choice: ModelChoice, conversationID: Int64, writes: ChatWrites) async throws {
@@ -138,9 +142,11 @@ enum CodeQuestionSurface {
         let runOptions = { @MainActor () -> ChatRunOptions in
             noteTurnStart(conversationID: conversationID, unread: AIModelCatalog.shared.unreadReason != nil)
             let choice = currentChoice()
-            return ChatRunOptions(provider: choice.provider.rawValue,
+            let provider = choice.provider.rawValue
+            return ChatRunOptions(provider: provider,
                                   model: choice.model.isEmpty ? nil : choice.model,
-                                  readFolder: capabilities(choice).readsFolder ? workbench.folderPath : nil)
+                                  readFolder: capabilities(choice).readsFolder ? workbench.folderPath : nil,
+                                  refusal: AIProvider(rawValue: provider) == nil ? AIProvider.unknownLabel(provider) : nil)
         }
         let proposedProvider = { @MainActor () -> String? in currentChoice().provider.rawValue }
         return ChatSurfaceSpec(
@@ -213,7 +219,7 @@ enum CodeQuestionSurface {
 
     /// What the transport can do with the folder (ruling R55), worded for
     /// how its row says it reads: file tools (Read/Grep/Glob/LS), a shell
-    /// under a read-only sandbox, or not at all.
+    /// under a read-only sandbox, Watchtower's folder tools, or not at all.
     static func readingInstructions(_ capabilities: ProviderCapabilities) -> String {
         switch capabilities.readFolder {
         case "tools":
@@ -228,6 +234,8 @@ enum CodeQuestionSurface {
             files of the folder (cat, ls, rg, grep, sed -n, head) are fine when the answer needs them; paths are \
             relative to the folder. Never modify, create or delete anything, and do not reach the web.
             """
+        case "folder_tools":
+            ProviderCapabilities.folderToolsReading
         default:
             """
             You cannot read any other file, run commands or reach the web: answer from the code above only, and \

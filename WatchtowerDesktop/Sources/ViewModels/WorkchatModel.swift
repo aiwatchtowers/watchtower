@@ -12,6 +12,7 @@ import WatchtowerCore
 protocol WorkchatControl: AnyObject {
     func lineCheck(_ sessionID: Int64) -> SessionControl.LineCheck
     func workchatLineCheck(_ sessionID: Int64) -> SessionControl.LineCheck
+    func mayReturn(_ sessionID: Int64) -> Bool
     func isWorking(_ sessionID: Int64) -> Bool
     func interrupt(_ sessionID: Int64) async throws -> SessionControl.InterruptResult
     func pendingPermission(_ sessionID: Int64) async throws -> SessionControl.PermissionPrompt?
@@ -102,6 +103,8 @@ final class WorkchatModel {
     /// Codex, whose mid-turn MCP forms raise no state), a shell and a kind
     /// not known yet keep the phone's busy hold.
     var holdsUntilIdle: Bool { agent.map { !caps($0).takesLineWhileWorking } ?? true }
+    /// Watchtower lost the session's events: a permission prompt may be up unseen.
+    var eventsLost: Bool { lineDelivery.eventsLost(sessionID) }
     /// The session capability rows (`AgentSessionCaps.of`; tests swap them).
     @ObservationIgnored private let caps: (AgentKind) -> AgentSessionCaps
     /// The session's terminal prompt line as its screen shows it (`TerminalCenter.promptPreview`):
@@ -221,13 +224,16 @@ final class WorkchatModel {
             id: id, text: text, sentAt: now(), state: .sending, typedText: typed, attachmentPaths: paths
         ))
         let delivery = await lineDelivery.deliverLine(
-            text, key: .workchat(id), sessionID: sessionID, gate: gate(id, besideText: false)
-        ) { [weak self] event in
-            switch event {
-            case .awaitingApproval: self?.setHoldReason(id, .needsApproval)
-            case let .tried(delivery): self?.settle(id, delivery)
+            text, key: .workchat(id), sessionID: sessionID, gate: gate(id, besideText: false),
+            returnCheck: { [weak control] in control?.mayReturn($0) ?? false },
+            onHeldEvent: { [weak self] event in
+                switch event {
+                case .awaitingApproval: self?.setHoldReason(id, .needsApproval)
+                case .eventsLost: self?.setHoldReason(id, .eventsLost)
+                case let .tried(delivery): self?.settle(id, delivery)
+                }
             }
-        }
+        )
         settle(id, delivery)
     }
 
@@ -256,10 +262,14 @@ final class WorkchatModel {
     private func holdReason(_ id: UUID) -> WorkchatOutgoing.HoldReason? {
         switch lineDelivery.holdCause(.workchat(id)) {
         case .needsApproval?: .needsApproval
+        case .eventsLost?: .eventsLost
         case .gate?:
             switch gateHolds[id] {
             case .needsApproval?: .needsApproval
+            case .eventsLost?: .eventsLost
             case .agentBusy?: .agentBusy
+            case .noTurnYet?: .noTurnYet
+            case .hooksMissing?: .hooksMissing
             case .promptHasText?: .promptHasText
             case nil: nil
             }
@@ -488,7 +498,13 @@ final class WorkchatModel {
         switch result {
         case .awaitingApproval:
             // The prompt is drawn before its card shows.
-            stopError = "A permission prompt is open — answer it on the card or in the terminal"
+            stopError = permission?.answeredInTerminal == true
+                ? "A permission prompt is open — answer it in the terminal"
+                : "A permission prompt is open — answer it on the card or in the terminal"
+        case .eventsLost:
+            stopError = "Watchtower lost this agent's events, so a permission prompt may be open — stop it in the terminal"
+        case .stateReadFailed:
+            stopError = "Could not read the agent's state, so it was not stopped — try again, or stop it in the terminal"
         case .notRunning:
             stopError = "The session is not running"
         case .sent, .notWorking:
@@ -506,15 +522,26 @@ final class WorkchatModel {
     struct PermissionReadKey: Hashable {
         let kind: SessionSwitcherPresentation.State.Kind?
         let at: String?
+        /// A terminal dialog opened or ended (#3700): one that ends beside an
+        /// ordinary prompt changes neither the kind nor the stamp.
+        let terminalDialog: Bool
+        /// The request the card shows: it changes when an ordinary prompt
+        /// opens or is decided beside a dialog, when a dialog passes the
+        /// delay over a state that is already Needs approval, and when the
+        /// newer of two ends. The state poll reads it each second, changes or
+        /// not.
+        let shownRequestID: Int64?
 
         init(_ status: SessionAgentStatus?) {
             kind = status?.state.kind
             at = status?.at
+            terminalDialog = status?.terminalDialog ?? false
+            shownRequestID = status?.shownRequestID
         }
     }
 
     /// Reads the session's pending permission request again. Called on each
-    /// hook write for the session (the pane's `.task(id:)` over
+    /// hook write for the session and when another request is to show (the pane's `.task(id:)` over
     /// `PermissionReadKey`) and after an answer; no timer of its own. A read that
     /// fails keeps the card as it was.
     func refreshPermission() async {
@@ -537,7 +564,7 @@ final class WorkchatModel {
     /// update the phone uses. Answered elsewhere → the card leaves; an allow
     /// that may not be given here keeps the card with Deny only.
     func answer(allow: Bool) async {
-        guard let prompt = permission, !answering else { return }
+        guard let prompt = permission, !prompt.answeredInTerminal, !answering else { return }
         answering = true
         defer { answering = false }
         permissionError = nil
@@ -553,7 +580,7 @@ final class WorkchatModel {
             return
         }
         switch result {
-        case .applied, .notPending, .notFound:
+        case .applied, .notPending, .notFound, .terminalOnly:
             permission = nil
             await refreshPermission()
         case let .allowBlocked(block):

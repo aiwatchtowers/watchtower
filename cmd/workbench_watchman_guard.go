@@ -18,6 +18,7 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
 )
@@ -75,12 +76,8 @@ var workbenchWatchmanGuardCmd = &cobra.Command{
 	Args:               cobra.ArbitraryArgs,
 	FParseErrWhitelist: cobra.FParseErrWhitelist{UnknownFlags: true},
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		agent, err := hookAgentFor(cmd, workbenchWatchmanGuardFlagAgent)
-		if err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "watchtower: watchman guard skipped: %s\n", hookErrorText(err))
-			return nil
-		}
-		runWatchmanGuard(cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), agent, defaultWatchmanGuardDeps())
+		runLegacyHook(cmd, "watchman-guard", workbenchWatchmanGuardFlagAgent, workbenchWatchmanGuardFlagWorkbench,
+			harness.HookWatchmanGuard, "watchman guard skipped")
 		return nil
 	},
 }
@@ -100,7 +97,9 @@ type watchmanGuardStore interface {
 	RetakePushPass(sessionID int64, keys []string, push string, now time.Time) (bool, error)
 	QueueGuardCheck(c db.GuardCall, now time.Time) (id int64, inserted bool, err error)
 	RecordGuardRewrite(c db.GuardCall, now time.Time) error
+	GuardPassJustUsed(sessionID int64, now time.Time) (bool, error)
 	ParkWatchmanGuard(it db.WatchmanItem, at time.Time) error
+	EndTerminalDialog(d db.TerminalDialog) error
 	Close() error
 }
 
@@ -229,13 +228,14 @@ func readGuardStore(store watchmanGuardStore, rowID int64) (r watchmanGuardRead)
 // armed and whether the denial was printed, for the panic path.
 type watchmanGuardRun struct {
 	stdout, stderr io.Writer
+	h              harness.Harness
 	armed, denied  bool
 }
 
 func (g *watchmanGuardRun) deny(reason string) {
 	if !g.denied {
 		g.denied = true
-		writeToolDenial(g.stdout, reason)
+		writeToolDenial(g.stdout, g.h, reason)
 	}
 }
 
@@ -253,20 +253,23 @@ func (g *watchmanGuardRun) warn(format string, args ...any) {
 // database, or a sidecar marked limits-unavailable), a sidecar that exists
 // but cannot be read, a panic. The database not read within
 // watchmanGuardReadBudget → the arm sidecar decides (with the owner's
-// limits it carries), nothing is journalled and no pass is looked up.
-func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, agent agentkind.Kind, deps watchmanGuardDeps) {
+// limits it carries), nothing is journalled and no pass is looked up. There an
+// armed target or an unreadable sidecar means armed, except for a kind Watchman
+// takes no session of (agentkind.Kind.Unguarded): that one is armed only when
+// it is listed.
+func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, h harness.Harness, deps watchmanGuardDeps) {
 	rowID, ok, err := terminalSessionRowID()
 	if !ok || err != nil {
 		return
 	}
-	g := &watchmanGuardRun{stdout: stdout, stderr: stderr}
+	g := &watchmanGuardRun{stdout: stdout, stderr: stderr, h: h}
 	defer func() {
 		if p := recover(); p != nil && g.armed {
 			g.deny(watchmanGuardReason(watchman.LimitUnreadable))
 		}
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), askGuardInputWait)
-	in, inErr := readHookEvent(ctx, stdin, hookStdinLimit, agent)
+	in, inErr := readHookEvent(ctx, stdin, hookStdinLimit, h)
 	cancel()
 	inputOK := inErr == nil && in.ToolName != ""
 
@@ -299,12 +302,17 @@ func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, agent agentkind
 	}
 	if read.err != nil {
 		g.warn("%s; the arm sidecar decides", hookErrorText(read.err))
+		// Watchman takes no session of an unguarded kind, so only a session the
+		// sidecar names (another agent's, this one run inside it) is armed.
+		neverArmed := agentkind.Kind(h.ID()).Unguarded()
 		sc, err := deps.sidecar()
-		if err != nil { // a sidecar that is there but cannot be read: armed, unreadable
+		if err != nil && neverArmed {
+			g.warn("%s", hookErrorText(err))
+		} else if err != nil { // a sidecar that is there but cannot be read: armed, unreadable
 			g.warn("%s", hookErrorText(err))
 			g.armed, unreadable = true, true
 		} else {
-			g.armed = slices.Contains(sc.Sessions, rowID) || sc.TargetsArmed
+			g.armed = slices.Contains(sc.Sessions, rowID) || (sc.TargetsArmed && !neverArmed)
 			unreadable = unreadable || sc.LimitsUnavailable // not all the owner's limits are in it
 		}
 		ask.Worktrees, extra = sidecarWorktreesOf(sc, in.Cwd), sc.Limits
@@ -315,13 +323,14 @@ func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, agent agentkind
 		return
 	}
 	stop := guardStop{run: g, deps: deps, read: read, in: in, session: rowID, dir: dir}
+	defer stop.endDialog()
 	if !inputOK || unreadable {
 		if inErr != nil {
 			g.warn("the hook input: %v", inErr)
 		}
 		g.deny(watchmanGuardReason(watchman.LimitUnreadable))
 		stop.park(db.WatchmanItem{ParkReason: string(watchman.LimitUnreadable), Question: watchmanGuardLine(watchman.LimitUnreadable,
-			cmp.Or(in.ToolName, "(unknown tool)"), "the hook input or the owner's limits could not be read")})
+			cmp.Or(in.ToolName, in.UnreadTool, "(unknown tool)"), "the hook input or the owner's limits could not be read")})
 		return
 	}
 	command := describeCall(&ask, in, dir, deps.branchIn)
@@ -332,6 +341,18 @@ func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, agent agentkind
 	}
 	if stop.verdict.Class != watchman.ClassPass {
 		stop.answer()
+	}
+}
+
+// endDialog ends the terminal dialog (#3700) of a call the guard denied: the
+// call never runs, so no result of it comes, and the state hook of the same
+// call may already have opened one. Without the database the turn's end does.
+func (s guardStop) endDialog() {
+	if !s.run.denied || s.read.err != nil || !s.in.OpensTerminalDialog() {
+		return
+	}
+	if err := s.read.store.EndTerminalDialog(terminalDialogOf(s.session, s.read.session.WorkbenchID, s.in, s.deps.now())); err != nil {
+		s.run.warn("the denied call's dialog was not closed: %v", err)
 	}
 }
 

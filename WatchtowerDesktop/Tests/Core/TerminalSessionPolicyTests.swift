@@ -1,3 +1,4 @@
+import WatchtowerTestSupport
 import XCTest
 @testable import WatchtowerCore
 
@@ -11,7 +12,7 @@ final class TerminalSessionPolicyTests: XCTestCase {
     ) -> TerminalSession {
         TerminalSession(
             id: id, projectID: 1, kind: kind, title: "t\(id)", titleSource: source, targetID: target,
-            folderPath: "/tmp", claudeSessionID: nil, createdAt: "2026-09-30T09:00:00Z",
+            folderPath: "/tmp", agentSessionID: nil, createdAt: "2026-09-30T09:00:00Z",
             lastActiveAt: active)
     }
 
@@ -63,8 +64,10 @@ final class TerminalSessionPolicyTests: XCTestCase {
     }
 
     func testAgentKindNamesAndSQLList() {
-        XCTAssertEqual(AgentKind.allCases.map(\.displayName), ["Claude Code", "Codex"])
-        XCTAssertEqual(AgentKind.sqlKinds, "('claude','codex')")
+        XCTAssertEqual(AgentKind.allCases.map(\.displayName), ["Claude Code", "Codex", "OpenCode", "Copilot"])
+        XCTAssertEqual(AgentKind.allCases.map(\.displayName), AgentFixtures.rows.filter(\.session).map(\.displayName))
+        XCTAssertEqual(AgentKind.sqlKinds, "(" + AgentFixtures.sessionKinds.map { "'\($0)'" }.joined(separator: ",") + ")")
+        XCTAssertEqual(AgentKind.sqlKinds, "('claude','codex','opencode','copilot')")
     }
 
     func testSessionForTargetPicksMostRecent() {

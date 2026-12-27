@@ -116,9 +116,11 @@ public final class ChatComposerModel {
         get { picker.skill }
         set { picker.skill = newValue }
     }
-    /// The routing the next turn (or a new conversation) asks for; nil keeps the conversation's own (a new one is
-    /// automatic). Set by a pick (`ChatRoutingModel`: the pill, the title's menu) and by a kept draft.
-    public var routing: ChatRouting?
+    /// The conversation's pick (`ChatConversationModel.routing`): Regenerate, Retry and Continue carry it too.
+    public var routing: ChatRouting? {
+        get { conversation.routing }
+        set { conversation.routing = newValue }
+    }
     /// The project of a new conversation.
     public var projectID: Int64?
     /// Editing this owner message instead of sending a new one.
@@ -176,7 +178,11 @@ public final class ChatComposerModel {
             guard creating == nil, let projects = projectsWhileCreating else { return }
             projectsWhileCreating = nil
             // A chat that was made keeps the project it was made with.
-            if conversation.conversationID == nil { offerProjects(projects) }
+            if conversation.conversationID == nil {
+                offerProjects(projects)
+            } else if newChatChoices == nil {
+                newChatChoices = ChatNewChatChoices(projects: projects)
+            }
         }
     }
     /// The newest list's projects that came while the chat was being made.
@@ -801,7 +807,8 @@ public final class ChatComposerModel {
             isSending = false
             checkQueue()
         }
-        let request = ChatTurnRequest(conversationID: conversationID, mode: .send, text: text, clientKey: UUID().uuidString)
+        let request = ChatTurnRequest(conversationID: conversationID, mode: .send, text: text, routing: routing,
+                                      clientKey: UUID().uuidString)
         conversation.countOwnSend()
         switch await conversation.sendTurn(request) {
         case .applied?:
@@ -826,8 +833,8 @@ public final class ChatComposerModel {
             isSending = false
             checkQueue()
         }
-        let request = ChatTurnRequest(conversationID: conversationID, mode: .send, text: "", artifactCommentIDs: ids,
-                                      clientKey: UUID().uuidString)
+        let request = ChatTurnRequest(conversationID: conversationID, mode: .send, text: "", routing: routing,
+                                      artifactCommentIDs: ids, clientKey: UUID().uuidString)
         conversation.countOwnSend()
         switch await conversation.sendTurn(request) {
         case .applied?:

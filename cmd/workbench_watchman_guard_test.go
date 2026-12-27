@@ -19,6 +19,7 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
 )
@@ -117,6 +118,24 @@ func TestWATCHMAN01_HardLimitsDeniedWhileArmed(t *testing.T) {
 		v := watchmanGuardDecision(hookEvent{ToolName: ask.Tool}, true, ask, extra)
 		assert.Equal(t, watchman.ClassPass, v.Class, "%s %s: %s", ask.Tool, ask.Summary, v.Limit)
 	}
+	// The same shell rows as OpenCode's plugin sends them.
+	t.Run("opencode", func(t *testing.T) {
+		for _, tc := range cases {
+			if tc.ask.Tool != "Bash" {
+				continue
+			}
+			in, err := readHookEvent(context.Background(), strings.NewReader(envelope(t, "tool.execute.before", "", shellCall(tc.ask.Summary))),
+				hookStdinLimit, hookModule(t, "opencode"))
+			require.NoError(t, err)
+			ask := tc.ask
+			ask.Tool, ask.Summary = in.ToolName, watchmanGuardSummary(in)
+			v := watchmanGuardDecision(in, true, ask, extra)
+			assert.Equal(t, watchman.ClassOwner, v.Class, tc.ask.Summary)
+			assert.Equal(t, tc.limit, v.Limit, tc.ask.Summary)
+			v = watchmanGuardDecision(in, false, ask, extra)
+			assert.Equal(t, watchman.ClassPass, v.Class, tc.ask.Summary)
+		}
+	})
 }
 
 // countingGuardStore records each store call the guard makes.
@@ -236,7 +255,11 @@ func guardInput(t *testing.T, tool string, input any, cwd string) string {
 
 func runGuardHook(deps watchmanGuardDeps, input string) (stdout, stderr string) {
 	var out, errOut bytes.Buffer
-	runWatchmanGuard(strings.NewReader(input), &out, &errOut, agentkind.Claude, deps)
+	h, err := harness.Lookup(harness.ID(agentkind.Claude))
+	if err != nil {
+		panic(err) // the claude module registers at init
+	}
+	runWatchmanGuard(strings.NewReader(input), &out, &errOut, h, deps)
 	return out.String(), errOut.String()
 }
 
@@ -499,6 +522,16 @@ func (s blockedGuardStore) QueueGuardCheck(db.GuardCall, time.Time) (int64, bool
 func (s blockedGuardStore) RecordGuardRewrite(db.GuardCall, time.Time) error {
 	<-s.release
 	return nil
+}
+
+func (s blockedGuardStore) EndTerminalDialog(db.TerminalDialog) error {
+	<-s.release
+	return errors.New("interrupted")
+}
+
+func (s blockedGuardStore) GuardPassJustUsed(int64, time.Time) (bool, error) {
+	<-s.release
+	return false, errors.New("database is locked")
 }
 
 func (blockedGuardStore) Close() error { return nil }
@@ -1375,8 +1408,57 @@ func TestWatchmanGuard_DeniedBeforeTheItemIsWritten(t *testing.T) {
 			}
 			return s, err
 		}
-		runWatchmanGuard(strings.NewReader(guardInput(t, "Bash", map[string]string{"command": command}, folder)), &out, &errOut, agentkind.Claude, deps)
+		runWatchmanGuard(strings.NewReader(guardInput(t, "Bash", map[string]string{"command": command}, folder)), &out, &errOut, hookModule(t, "claude"), deps)
 		assert.True(t, wrote, command)
 		assert.Contains(t, store.calls, want)
+	}
+}
+
+// A computer-use call the guard denied never runs, so its terminal dialog
+// (#3700) is over at once, whichever of the call's two hooks came first. A
+// call it lets run keeps its dialog.
+func TestWatchmanGuard_DeniedCallEndsItsDialog(t *testing.T) {
+	for name, tc := range map[string]struct {
+		limit      string
+		stateFirst bool
+		want       string
+	}{
+		"denied, the state hook first": {accessTool, true, db.PermissionAnsweredOnMac},
+		"denied, the guard first":      {accessTool, false, db.PermissionAnsweredOnMac},
+		"let run":                      {"Bash", true, db.PermissionPending},
+	} {
+		t.Run(name, func(t *testing.T) {
+			id, folder := guardSession(t, true)
+			var path string
+			d := openAgentsTestMain(t, &path)
+			_, _, err := d.AddWatchmanExtraLimit("tool", tc.limit, "cli")
+			require.NoError(t, err)
+			row, err := d.GetTerminalSession(id)
+			require.NoError(t, err)
+			_, err = d.SwitchTerminalAgentSessionID(id, row.WorkbenchID.Int64, "sid")
+			require.NoError(t, err)
+			var store *countingGuardStore
+			deps := guardDeps(t, &store)
+			dialog := db.TerminalDialog{SessionRowID: id, WorkbenchID: row.WorkbenchID.Int64, SessionID: "sid", CallID: "toolu_D",
+				ToolName: accessTool, At: deps.now()}
+			start := func() {
+				_, err := d.OpenTerminalDialog(dialog)
+				require.NoError(t, err)
+			}
+			if tc.stateFirst {
+				start()
+			}
+			input := strings.Replace(guardInput(t, accessTool, map[string]any{"apps": []string{"Notes"}}, folder),
+				`{`, `{"tool_use_id":"toolu_D",`, 1)
+			out, errOut := runGuardHook(deps, input)
+			assert.Empty(t, errOut)
+			assert.Equal(t, tc.want != db.PermissionPending, guardDenial(t, out) != "")
+			if !tc.stateFirst {
+				start()
+			}
+			var status string
+			require.NoError(t, d.QueryRow(`SELECT status FROM permission_requests WHERE terminal_call_id = 'toolu_D'`).Scan(&status))
+			assert.Equal(t, tc.want, status)
+		})
 	}
 }

@@ -59,7 +59,7 @@ func TestRetryAction_AppliedIsAlreadyAndPendingIsChanged(t *testing.T) {
 
 func TestRetryAction_SessionCallIsUnsupported(t *testing.T) {
 	d, _, reg := approvalRig(t, nil)
-	if err := reg.Register(tools.NewClaudeAIConnectorCall()); err != nil {
+	if err := reg.Register(tools.NewConnectorCall("claude_ai_connector_call")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.Exec(`UPDATE agent_actions SET tool = 'claude_ai_connector_call', status = 'failed' WHERE id = 1`); err != nil {
@@ -168,7 +168,7 @@ func TestRetryNote_BySurface(t *testing.T) {
 
 func TestDismissAction_OnlyAnUnknownOutcomeAndTwiceIsAlready(t *testing.T) {
 	d, _, reg := approvalRig(t, nil)
-	if err := reg.Register(tools.NewClaudeAIConnectorCall()); err != nil {
+	if err := reg.Register(tools.NewConnectorCall("claude_ai_connector_call")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.Exec(`UPDATE agent_actions SET status = 'failed', error = 'boom' WHERE id = 1`); err != nil {

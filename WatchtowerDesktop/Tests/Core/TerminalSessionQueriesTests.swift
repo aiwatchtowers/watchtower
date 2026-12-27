@@ -7,7 +7,7 @@ final class TerminalSessionQueriesTests: XCTestCase {
     private func claude(_ project: Int64?, _ title: String = "Session", target: Int64? = nil)
         -> TerminalSessionQueries.NewSession {
         .init(projectID: project, kind: .claude, title: title, targetID: target,
-              folderPath: "/tmp/acme", claudeSessionID: UUID().uuidString)
+              folderPath: "/tmp/acme", agentSessionID: UUID().uuidString)
     }
 
     private func codex(_ project: Int64?, _ title: String = "Codex") -> TerminalSessionQueries.NewSession {
@@ -22,15 +22,15 @@ final class TerminalSessionQueriesTests: XCTestCase {
             XCTAssertEqual(row.kind, .codex)
             XCTAssertEqual(row.kind.agent, .codex)
             XCTAssertTrue(row.kind.isAgent)
-            XCTAssertNil(row.claudeSessionID, "Codex mints its id: a new codex row has none")
+            XCTAssertNil(row.agentSessionID, "Codex mints its id: a new codex row has none")
             XCTAssertNil(row.transcriptPath)
             let path = "/Users/example/.codex/sessions/2026/10/12/rollout-x.jsonl"
             try db.execute(
-                sql: "UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = ? WHERE id = ?",
+                sql: "UPDATE terminal_sessions SET agent_session_id = ?, agent_transcript_path = ? WHERE id = ?",
                 arguments: ["00000000-0000-7000-8000-000000000001", path, row.id]
             )
             let stored = try XCTUnwrap(TerminalSessionQueries.fetch(db, id: row.id))
-            XCTAssertEqual(stored.claudeSessionID, "00000000-0000-7000-8000-000000000001")
+            XCTAssertEqual(stored.agentSessionID, "00000000-0000-7000-8000-000000000001")
             XCTAssertEqual(stored.transcriptPath, path)
             XCTAssertEqual(try TerminalSessionQueries.fetchForWorkbench(db, projectID: project).map(\.id), [row.id])
         }
@@ -41,7 +41,7 @@ final class TerminalSessionQueriesTests: XCTestCase {
         try queue.write { db in
             for id in [nil, ""] as [String?] {
                 let new = TerminalSessionQueries.NewSession(
-                    projectID: nil, kind: .claude, title: "s", folderPath: "/tmp/acme", claudeSessionID: id
+                    projectID: nil, kind: .claude, title: "s", folderPath: "/tmp/acme", agentSessionID: id
                 )
                 XCTAssertThrowsError(try TerminalSessionQueries.create(db, new), "id \(String(describing: id))") {
                     XCTAssertEqual($0 as? TerminalSessionQueryError, .missingSessionID)
@@ -52,8 +52,25 @@ final class TerminalSessionQueriesTests: XCTestCase {
             let shell = try TerminalSessionQueries.create(
                 db, .init(projectID: nil, kind: .shell, title: "zsh", folderPath: "/tmp/acme")
             )
-            XCTAssertNil(shell.claudeSessionID)
-            XCTAssertNil(try TerminalSessionQueries.create(db, codex(nil)).claudeSessionID)
+            XCTAssertNil(shell.agentSessionID)
+            XCTAssertNil(try TerminalSessionQueries.create(db, codex(nil)).agentSessionID)
+        }
+    }
+
+    /// 00262 dropped the schema's kind CHECK: the Desktop writer refuses a
+    /// kind this build does not know itself, and writes nothing.
+    func testInsertUnsupportedKindIsRejected() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            for raw in ["gemini", ""] {
+                let new = TerminalSessionQueries.NewSession(
+                    projectID: nil, kind: .unsupported(raw), title: "s", folderPath: "/tmp/acme", agentSessionID: "g-1"
+                )
+                XCTAssertThrowsError(try TerminalSessionQueries.create(db, new), "kind \(raw)") {
+                    XCTAssertEqual($0 as? TerminalSessionQueryError, .unsupportedKind(raw))
+                }
+            }
+            XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM terminal_sessions"), 0)
         }
     }
 
@@ -64,18 +81,18 @@ final class TerminalSessionQueriesTests: XCTestCase {
             let cx = try TerminalSessionQueries.create(db, codex(project))
             let cl = try TerminalSessionQueries.create(db, claude(project))
             try db.execute(
-                sql: "UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = ? WHERE id IN (?, ?)",
+                sql: "UPDATE terminal_sessions SET agent_session_id = ?, agent_transcript_path = ? WHERE id IN (?, ?)",
                 arguments: ["00000000-0000-7000-8000-000000000002", "/Users/example/t.jsonl", cx.id, cl.id]
             )
             try TerminalSessionQueries.resetAgentSession(db, id: cx.id)
             try TerminalSessionQueries.resetAgentSession(db, id: cl.id)
 
             let codexRow = try XCTUnwrap(TerminalSessionQueries.fetch(db, id: cx.id))
-            XCTAssertNil(codexRow.claudeSessionID)
+            XCTAssertNil(codexRow.agentSessionID)
             XCTAssertNil(codexRow.transcriptPath)
             XCTAssertEqual(codexRow.title, "Codex", "the row and its name stay")
             let claudeRow = try XCTUnwrap(TerminalSessionQueries.fetch(db, id: cl.id))
-            XCTAssertEqual(claudeRow.claudeSessionID, "00000000-0000-7000-8000-000000000002",
+            XCTAssertEqual(claudeRow.agentSessionID, "00000000-0000-7000-8000-000000000002",
                            "a claude row keeps its id")
             XCTAssertEqual(claudeRow.transcriptPath, "/Users/example/t.jsonl")
             // Resetting an already reset codex row is a no-op, not an error.
@@ -102,7 +119,7 @@ final class TerminalSessionQueriesTests: XCTestCase {
         )
     }
 
-    /// Board #552: "Start fresh" clears what Go's `SetTerminalClaudeSessionID`
+    /// Board #552: "Start fresh" clears what Go's `SwitchTerminalAgentSessionID`
     /// (claude) and `SetTerminalAgentSessionID` (codex) clear on a
     /// conversation change, and keeps what they keep.
     private func assertConversationCleared(_ db: Database, id: Int64, _ label: String) throws {
@@ -125,17 +142,17 @@ final class TerminalSessionQueriesTests: XCTestCase {
             let project = try TestDatabase.insertWorkbench(db)
             let cl = try TerminalSessionQueries.create(db, claude(project))
             let cx = try TerminalSessionQueries.create(db, codex(project))
-            try db.execute(sql: "UPDATE terminal_sessions SET claude_session_id = ? WHERE id = ?",
+            try db.execute(sql: "UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?",
                            arguments: ["00000000-0000-7000-8000-000000000003", cx.id])
             try seedConversation(db, id: cl.id)
             try seedConversation(db, id: cx.id)
 
-            try TerminalSessionQueries.replaceClaudeSessionID(db, id: cl.id, uuid: "new-id")
-            XCTAssertEqual(try TerminalSessionQueries.fetch(db, id: cl.id)?.claudeSessionID, "new-id")
+            try TerminalSessionQueries.replaceAgentSessionID(db, id: cl.id, uuid: "new-id")
+            XCTAssertEqual(try TerminalSessionQueries.fetch(db, id: cl.id)?.agentSessionID, "new-id")
             try assertConversationCleared(db, id: cl.id, "claude")
 
             try TerminalSessionQueries.resetAgentSession(db, id: cx.id)
-            XCTAssertNil(try TerminalSessionQueries.fetch(db, id: cx.id)?.claudeSessionID)
+            XCTAssertNil(try TerminalSessionQueries.fetch(db, id: cx.id)?.agentSessionID)
             try assertConversationCleared(db, id: cx.id, "codex")
         }
     }
@@ -348,12 +365,12 @@ final class TerminalSessionQueriesTests: XCTestCase {
         }
     }
 
-    func testReplaceClaudeSessionIDAndDelete() throws {
+    func testReplaceAgentSessionIDAndDelete() throws {
         let queue = try TestDatabase.create()
         try queue.write { db in
             let row = try TerminalSessionQueries.create(db, claude(nil))
-            try TerminalSessionQueries.replaceClaudeSessionID(db, id: row.id, uuid: "new-id")
-            XCTAssertEqual(try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID, "new-id")
+            try TerminalSessionQueries.replaceAgentSessionID(db, id: row.id, uuid: "new-id")
+            XCTAssertEqual(try TerminalSessionQueries.fetch(db, id: row.id)?.agentSessionID, "new-id")
             try TerminalSessionQueries.delete(db, id: row.id)
             XCTAssertNil(try TerminalSessionQueries.fetch(db, id: row.id))
         }
@@ -366,12 +383,12 @@ final class TerminalSessionQueriesTests: XCTestCase {
         let queue = try TestDatabase.create()
         try queue.write { db in
             let row = try TerminalSessionQueries.create(db, claude(nil))
-            let old = try XCTUnwrap(row.claudeSessionID)
+            let old = try XCTUnwrap(row.agentSessionID)
             let turns = #"{"since":"2026-12-01T10:00:00Z","turns":3}"#
             try db.execute(sql: "UPDATE terminal_sessions SET agent_turns = ? WHERE id = ?", arguments: [turns, row.id])
             let before = try TerminalSessionQueries.agentTurns(db, id: row.id)
             XCTAssertEqual(before, turns)
-            try TerminalSessionQueries.replaceClaudeSessionID(db, id: row.id, uuid: "fresh-id")
+            try TerminalSessionQueries.replaceAgentSessionID(db, id: row.id, uuid: "fresh-id")
             var launchGen = try XCTUnwrap(TerminalSessionQueries.touch(db, id: row.id))
             XCTAssertNil(try TerminalSessionQueries.agentTurns(db, id: row.id), "Start fresh drops the run mark")
             XCTAssertTrue(try TerminalSessionQueries.restoreConversation(
@@ -379,17 +396,17 @@ final class TerminalSessionQueriesTests: XCTestCase {
                 agentTurns: before
             ))
             let restored = try XCTUnwrap(TerminalSessionQueries.fetch(db, id: row.id))
-            XCTAssertEqual(restored.claudeSessionID, old)
+            XCTAssertEqual(restored.agentSessionID, old)
             XCTAssertEqual(restored.transcriptPath, "/tmp/acme/old.jsonl")
             XCTAssertEqual(try TerminalSessionQueries.agentTurns(db, id: row.id), before, "the undo keeps the run mark")
 
-            try TerminalSessionQueries.replaceClaudeSessionID(db, id: row.id, uuid: "fresh-id")
+            try TerminalSessionQueries.replaceAgentSessionID(db, id: row.id, uuid: "fresh-id")
             launchGen = try XCTUnwrap(TerminalSessionQueries.touch(db, id: row.id))
-            try db.execute(sql: "UPDATE terminal_sessions SET claude_session_id = 'hook-id' WHERE id = ?", arguments: [row.id])
+            try db.execute(sql: "UPDATE terminal_sessions SET agent_session_id = 'hook-id' WHERE id = ?", arguments: [row.id])
             XCTAssertFalse(try TerminalSessionQueries.restoreConversation(
                 db, id: row.id, replaced: "fresh-id", launchGen: launchGen, sessionID: old, transcriptPath: nil, agentTurns: before
             ))
-            XCTAssertEqual(try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID, "hook-id")
+            XCTAssertEqual(try TerminalSessionQueries.fetch(db, id: row.id)?.agentSessionID, "hook-id")
             XCTAssertNil(try TerminalSessionQueries.agentTurns(db, id: row.id), "the hook's row is left as it is")
         }
     }
@@ -401,7 +418,7 @@ final class TerminalSessionQueriesTests: XCTestCase {
         let queue = try TestDatabase.create()
         try queue.write { db in
             let row = try TerminalSessionQueries.create(db, codex(nil))
-            try db.execute(sql: "UPDATE terminal_sessions SET claude_session_id = 'old-id' WHERE id = ?", arguments: [row.id])
+            try db.execute(sql: "UPDATE terminal_sessions SET agent_session_id = 'old-id' WHERE id = ?", arguments: [row.id])
             try TerminalSessionQueries.resetAgentSession(db, id: row.id)
             let launchGen = try XCTUnwrap(TerminalSessionQueries.touch(db, id: row.id))
             let reopened = try XCTUnwrap(TerminalSessionQueries.touch(db, id: row.id)) // the reopen, before its launch
@@ -409,7 +426,7 @@ final class TerminalSessionQueriesTests: XCTestCase {
             XCTAssertFalse(try TerminalSessionQueries.restoreConversation(
                 db, id: row.id, replaced: nil, launchGen: launchGen, sessionID: "old-id", transcriptPath: nil, agentTurns: nil
             ))
-            XCTAssertNil(try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID, "the reopen's launch decides the id")
+            XCTAssertNil(try TerminalSessionQueries.fetch(db, id: row.id)?.agentSessionID, "the reopen's launch decides the id")
         }
     }
 
@@ -436,7 +453,7 @@ final class TerminalSessionQueriesTests: XCTestCase {
         let queue = try TestDatabase.create()
         try queue.write { db in
             let row = try TerminalSessionQueries.create(db, codex(nil))
-            try db.execute(sql: "UPDATE terminal_sessions SET claude_session_id = 'old-id' WHERE id = ?", arguments: [row.id])
+            try db.execute(sql: "UPDATE terminal_sessions SET agent_session_id = 'old-id' WHERE id = ?", arguments: [row.id])
             try TerminalSessionQueries.resetAgentSession(db, id: row.id)
             let first = try XCTUnwrap(TerminalSessionQueries.touch(db, id: row.id))
             try TerminalSessionQueries.resetAgentSession(db, id: row.id)
@@ -444,11 +461,11 @@ final class TerminalSessionQueriesTests: XCTestCase {
             XCTAssertFalse(try TerminalSessionQueries.restoreConversation(
                 db, id: row.id, replaced: nil, launchGen: first, sessionID: "old-id", transcriptPath: nil, agentTurns: nil
             ), "the older attempt's undo")
-            XCTAssertNil(try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID)
+            XCTAssertNil(try TerminalSessionQueries.fetch(db, id: row.id)?.agentSessionID)
             XCTAssertTrue(try TerminalSessionQueries.restoreConversation(
                 db, id: row.id, replaced: nil, launchGen: second, sessionID: "old-id", transcriptPath: nil, agentTurns: nil
             ), "the newer attempt's undo")
-            XCTAssertEqual(try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID, "old-id")
+            XCTAssertEqual(try TerminalSessionQueries.fetch(db, id: row.id)?.agentSessionID, "old-id")
         }
     }
 
@@ -479,12 +496,12 @@ final class TerminalSessionQueriesTests: XCTestCase {
         let queue = try TestDatabase.create()
         try queue.write { db in
             let row = try TerminalSessionQueries.create(db, claude(nil))
-            let old = try XCTUnwrap(row.claudeSessionID)
-            try TerminalSessionQueries.replaceClaudeSessionID(db, id: row.id, uuid: "fresh-id")
+            let old = try XCTUnwrap(row.agentSessionID)
+            try TerminalSessionQueries.replaceAgentSessionID(db, id: row.id, uuid: "fresh-id")
             let started = try XCTUnwrap(TerminalSessionQueries.touch(db, id: row.id))
             // The winner's hook writes the replaced id back, with its run's state.
             try db.execute(sql: """
-                UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = '/tmp/acme/old.jsonl',
+                UPDATE terminal_sessions SET agent_session_id = ?, agent_transcript_path = '/tmp/acme/old.jsonl',
                 agent_turns = json_object('since', 'x') WHERE id = ?
                 """, arguments: [old, row.id])
             let reclaimedGen = try XCTUnwrap(
@@ -492,7 +509,7 @@ final class TerminalSessionQueriesTests: XCTestCase {
             )
             XCTAssertEqual(reclaimedGen, started + 1, "the retry is a launch")
             let reclaimed = try XCTUnwrap(TerminalSessionQueries.fetch(db, id: row.id))
-            XCTAssertEqual(reclaimed.claudeSessionID, "fresh-id")
+            XCTAssertEqual(reclaimed.agentSessionID, "fresh-id")
             XCTAssertNil(reclaimed.transcriptPath)
             XCTAssertNil(try String.fetchOne(db, sql: "SELECT agent_turns FROM terminal_sessions WHERE id = ?", arguments: [row.id]))
             let again = try TerminalSessionQueries.reclaimFreshConversation(
@@ -509,15 +526,15 @@ final class TerminalSessionQueriesTests: XCTestCase {
             let current = try XCTUnwrap(Int64.fetchOne(db, sql: "SELECT launch_gen FROM terminal_sessions WHERE id = ?", arguments: [row.id]))
             XCTAssertEqual(current, held + 1, "a refused reclaim bumps nothing")
 
-            try db.execute(sql: "UPDATE terminal_sessions SET claude_session_id = 'third-id' WHERE id = ?", arguments: [row.id])
+            try db.execute(sql: "UPDATE terminal_sessions SET agent_session_id = 'third-id' WHERE id = ?", arguments: [row.id])
             XCTAssertNil(try TerminalSessionQueries.reclaimFreshConversation(db, id: row.id, fresh: "fresh-id", winner: old, launchGen: current))
-            XCTAssertEqual(try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID, "third-id")
+            XCTAssertEqual(try TerminalSessionQueries.fetch(db, id: row.id)?.agentSessionID, "third-id")
 
             try db.execute(sql: """
-                UPDATE terminal_sessions SET claude_session_id = ?, delete_requested_at = '2026-12-13T10:00:00Z' WHERE id = ?
+                UPDATE terminal_sessions SET agent_session_id = ?, delete_requested_at = '2026-12-13T10:00:00Z' WHERE id = ?
                 """, arguments: [old, row.id])
             XCTAssertNil(try TerminalSessionQueries.reclaimFreshConversation(db, id: row.id, fresh: "fresh-id", winner: old, launchGen: current))
-            XCTAssertEqual(try TerminalSessionQueries.fetch(db, id: row.id)?.claudeSessionID, old)
+            XCTAssertEqual(try TerminalSessionQueries.fetch(db, id: row.id)?.agentSessionID, old)
 
             try TerminalSessionQueries.delete(db, id: row.id)
             XCTAssertNil(try TerminalSessionQueries.reclaimFreshConversation(db, id: row.id, fresh: "fresh-id", winner: old, launchGen: current))
@@ -730,10 +747,10 @@ final class TerminalSessionQueriesTests: XCTestCase {
             let project = try TestDatabase.insertWorkbench(db)
             let worktree = "/tmp/acme/.claude/worktrees/export"
             let shell = try TerminalSessionQueries.create(db, .init(
-                projectID: project, kind: .shell, title: "zsh — export", folderPath: worktree, claudeSessionID: nil
+                projectID: project, kind: .shell, title: "zsh — export", folderPath: worktree, agentSessionID: nil
             ))
             let deleted = try TerminalSessionQueries.create(db, .init(
-                projectID: project, kind: .shell, title: "zsh — acme", folderPath: "/tmp/acme", claudeSessionID: nil
+                projectID: project, kind: .shell, title: "zsh — acme", folderPath: "/tmp/acme", agentSessionID: nil
             ))
             try db.execute(sql: "UPDATE terminal_sessions SET delete_requested_at = '2026-12-01T10:00:00Z' WHERE id = ?",
                            arguments: [deleted.id])
@@ -753,7 +770,7 @@ final class TerminalSessionQueriesTests: XCTestCase {
         try queue.write { db in
             let project = try TestDatabase.insertWorkbench(db)
             let shell = try TerminalSessionQueries.create(db, .init(
-                projectID: project, kind: .shell, title: "zsh — acme", folderPath: "/tmp/acme", claudeSessionID: nil
+                projectID: project, kind: .shell, title: "zsh — acme", folderPath: "/tmp/acme", agentSessionID: nil
             ))
             try db.execute(sql: """
                 UPDATE terminal_sessions SET agent_cwd = '/tmp/acme/.claude/worktrees/elsewhere',
@@ -950,6 +967,78 @@ final class TerminalSessionQueriesTests: XCTestCase {
             XCTAssertEqual(row.openReviewAsks, 0)
             try db.execute(sql: "UPDATE spec_reviews SET loop = 'owner'")
             XCTAssertEqual(try TerminalSessionQueries.fetchAgentStates(db, liveIDs: []).first?.openReviewAsks, 1)
+        }
+    }
+
+    // MARK: - Terminal dialogs (#3700)
+
+    /// Only a pending request of a terminal-only call marks the row; a
+    /// database without the column reads none. The status keeps it for a
+    /// live session alone.
+    func testFetchAgentStatesReadsATerminalDialog() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            let project = try TestDatabase.insertWorkbench(db, name: "acme")
+            let id = try TerminalSessionQueries.create(db, claude(project, "Asking")).id
+            func dialog() throws -> Bool { try XCTUnwrap(TerminalSessionQueries.fetchAgentStates(db, liveIDs: []).first).terminalDialog }
+            try db.execute(sql: """
+                INSERT INTO permission_requests (terminal_session_id, workbench_id, tool_name, status, created_at)
+                VALUES (?, ?, 'Bash', 'pending', '2026-12-26T10:00:00.000Z')
+                """, arguments: [id, project])
+            XCTAssertFalse(try dialog(), "an ordinary prompt")
+            try db.execute(sql: "UPDATE permission_requests SET terminal_call_id = 'toolu_D'")
+            XCTAssertTrue(try dialog())
+            let rows = try TerminalSessionQueries.fetchAgentStates(db, liveIDs: [])
+            XCTAssertEqual(SessionAgentStatus.resolve(rows, liveIDs: [id], startedAt: [:], now: Date())[id]?.promptUp, true)
+            XCTAssertEqual(SessionAgentStatus.resolve(rows, liveIDs: [], startedAt: [:], now: Date())[id]?.promptUp, false)
+            try db.execute(sql: "UPDATE permission_requests SET status = 'expired'")
+            XCTAssertFalse(try dialog(), "closed")
+            try db.execute(sql: "UPDATE permission_requests SET status = 'pending'")
+            try db.execute(sql: "DROP INDEX idx_permission_requests_terminal_call")
+            try db.execute(sql: "ALTER TABLE permission_requests DROP COLUMN terminal_call_id")
+            XCTAssertFalse(try dialog(), "a database without the column")
+        }
+    }
+
+    /// The request the card shows: a pending ordinary prompt first, then the
+    /// newest dialog past the delay; one still inside it holds lines and is
+    /// not shown. Deciding the ordinary one beside an open dialog moves the id.
+    func testFetchAgentStatesReadsTheRequestToShow() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            let project = try TestDatabase.insertWorkbench(db, name: "acme")
+            let id = try TerminalSessionQueries.create(db, claude(project, "Asking")).id
+            let now = Date(timeIntervalSince1970: 1_790_000_000)
+            func insert(_ call: String, age: TimeInterval) throws -> Int64 {
+                try db.execute(sql: """
+                    INSERT INTO permission_requests (terminal_session_id, workbench_id, tool_name, status, created_at, terminal_call_id)
+                    VALUES (?, ?, 'mcp__computer-use__request_access', 'pending', ?, ?)
+                    """, arguments: [id, project, SessionAgentStatus.formatStamp(now.addingTimeInterval(-age)), call])
+                return db.lastInsertedRowID
+            }
+            func row(after seconds: TimeInterval = 0) throws -> SessionAgentStateRow {
+                // An id among the arguments too: the stamp is bound before it.
+                try XCTUnwrap(TerminalSessionQueries.fetchAgentStates(
+                    db, liveIDs: [id], now: now.addingTimeInterval(seconds)
+                ).first)
+            }
+            let older = try insert("toolu_A", age: 10)
+            let newer = try insert("toolu_B", age: 1)
+            let ordinary = try insert("", age: 0)
+            XCTAssertEqual(try row(after: 2).shownRequestID, ordinary, "an ordinary prompt comes first, with no delay")
+            try db.execute(sql: "UPDATE permission_requests SET status = 'allowed' WHERE id = ?", arguments: [ordinary])
+            XCTAssertEqual(try row().shownRequestID, older, "the newer one is inside the delay")
+            XCTAssertEqual(try row(after: 2).shownRequestID, newer)
+            let rows = [try row(after: 2)]
+            XCTAssertEqual(SessionAgentStatus.resolve(rows, liveIDs: [id], startedAt: [:], now: now)[id]?.shownRequestID, newer)
+            XCTAssertNil(SessionAgentStatus.resolve(rows, liveIDs: [], startedAt: [:], now: now)[id]?.shownRequestID)
+            try db.execute(sql: "UPDATE permission_requests SET status = 'answered_on_mac' WHERE id = ?", arguments: [newer])
+            XCTAssertEqual(try row(after: 2).shownRequestID, older)
+            XCTAssertNil(try row(after: -20).shownRequestID)
+            XCTAssertTrue(try row(after: -20).terminalDialog, "held without the delay")
+            try db.execute(sql: "DROP INDEX idx_permission_requests_terminal_call")
+            try db.execute(sql: "ALTER TABLE permission_requests DROP COLUMN terminal_call_id")
+            XCTAssertEqual(try row(after: -20).shownRequestID, older, "a database without the column: every request is ordinary")
         }
     }
 }

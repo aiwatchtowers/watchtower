@@ -1,0 +1,18 @@
+# opencode --version: opencode v2.5.1
+## isolated HOME, own managed service port (49377), signed out
+$ opencode auth list --format json
+[]
+exit=0
+$ opencode auth list
+No authenticated integrations
+exit=0
+$ opencode auth list --format json --standalone  (isolated HOME)
+[]
+exit=0
+## default managed-service port 49374 held by another HOME's service (failure shape, stack trimmed)
+Server process exited with code 1
+Error: Managed service port 49374 on 127.0.0.1 is already in use by another process. Configure another port with `opencode service set port <port>` and start the service again.
+exit=1 (stdout empty, message on stderr)
+## owner HOME (read-only), shape only
+$ opencode auth list --format json  -> "[]
+", exit 0

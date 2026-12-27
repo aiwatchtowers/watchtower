@@ -17,6 +17,8 @@ public protocol ChatUIStyle {
     func questionOtherField(text: Binding<String>, placeholder: String, onSubmit: (() -> Void)?) -> AnyView
     /// The owner's bubble around its content.
     func ownerBubble(_ content: AnyView) -> AnyView
+    /// A reply's text or error around its content (the phone's grey bubble). The default draws the content as it is.
+    func replyBubble(_ content: AnyView) -> AnyView
     /// A row's Copy.
     func copyButton(_ action: @escaping () -> Void) -> AnyView
     /// A row's actions show only while the pointer is over it (and on the last row).
@@ -35,6 +37,14 @@ public protocol ChatUIStyle {
     var actionsOnCompleteRepliesOnly: Bool { get }
     /// A reply's tool steps come before its text (the Mac's embedded chats); off, they follow it (Go's part order).
     var stepsFirst: Bool { get }
+    /// A message's actions open in a menu on a long press (the phone) and its row shows no buttons. It needs a
+    /// `chatMessageMenuHost` around the feed; without one the row keeps its buttons.
+    var actionsInMenu: Bool { get }
+    /// The free width beside a bubble, inside `ownerBubble` (before it) and `replyBubble` (after it): the open menu
+    /// rounds the end of a bubble it had to cut.
+    var bubbleInset: CGFloat { get }
+    /// The colour of the "Worked · N steps" words (grey on the phone); nil keeps the system's.
+    var stepsHeaderColor: Color? { get }
     /// One tool step's line drawn by the app (the Mac's embedded chats name the call from its arguments); nil draws
     /// ChatUI's own line.
     func stepLine(_ step: ChatStepLine, turnRunning: Bool) -> AnyView?
@@ -48,6 +58,8 @@ public protocol ChatUIStyle {
     func composerFieldBackground(_ field: AnyView) -> AnyView
     /// The composer's Send, or Stop while a turn runs; off when `active` is false.
     func sendStopButton(isStreaming: Bool, active: Bool, action: @escaping () -> Void) -> AnyView
+    /// The Send of the default `sendStopButton`; the default is `primaryButton` with its label.
+    func sendButton(_ action: @escaping () -> Void) -> AnyView
     /// One attachment chip of the draft.
     func attachmentChip(_ chip: ChatAttachmentChipContent) -> AnyView
     /// A picked mention or skill, with its remove.
@@ -152,6 +164,8 @@ extension ChatUIStyle {
         )
     }
 
+    public func replyBubble(_ content: AnyView) -> AnyView { content }
+
     public func copyButton(_ action: @escaping () -> Void) -> AnyView {
         secondaryButton(ChatMessageRow.copyLabel, action: action)
     }
@@ -169,6 +183,9 @@ extension ChatUIStyle {
     public var actionsOnCompleteRepliesOnly: Bool { false }
 
     public var stepsFirst: Bool { false }
+    public var actionsInMenu: Bool { false }
+    public var bubbleInset: CGFloat { 0 }
+    public var stepsHeaderColor: Color? { nil }
     public func stepLine(_ step: ChatStepLine, turnRunning: Bool) -> AnyView? { nil }
 
     public func listRow(_ content: ChatListRowContent) -> AnyView? { nil }
@@ -188,9 +205,13 @@ extension ChatUIStyle {
                 .disabled(!active)
                 .accessibilityIdentifier("chat.composer.stop"))
         }
-        return AnyView(primaryButton(ChatComposerModel.sendLabel, action: action)
+        return AnyView(sendButton(action)
             .disabled(!active)
             .accessibilityIdentifier("chat.composer.send"))
+    }
+
+    public func sendButton(_ action: @escaping () -> Void) -> AnyView {
+        primaryButton(ChatComposerModel.sendLabel, action: action)
     }
 
     public func attachmentChip(_ chip: ChatAttachmentChipContent) -> AnyView {

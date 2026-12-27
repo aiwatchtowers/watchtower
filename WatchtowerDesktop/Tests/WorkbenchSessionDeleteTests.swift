@@ -113,7 +113,7 @@ final class WorkbenchSessionDeleteTests: XCTestCase {
         let row = try await pool.write {
             try TerminalSessionQueries.create($0, .init(
                 projectID: p, kind: .claude, title: "Idle", targetID: nil, folderPath: acme,
-                claudeSessionID: UUID().uuidString.lowercased()
+                agentSessionID: UUID().uuidString.lowercased()
             ))
         }
         await vm.reload()
@@ -482,7 +482,7 @@ final class WorkbenchSessionDeleteTests: XCTestCase {
         let other = try await pool.write { db -> Int64 in
             try TerminalSessionQueries.create(db, .init(
                 projectID: row.projectID, kind: .claude, title: "Other", targetID: nil, folderPath: row.folderPath,
-                claudeSessionID: UUID().uuidString.lowercased()
+                agentSessionID: UUID().uuidString.lowercased()
             )).id
         }
 

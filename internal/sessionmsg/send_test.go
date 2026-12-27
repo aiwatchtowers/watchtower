@@ -57,7 +57,7 @@ func (b *bench) session(t *testing.T, wb int64, kind, title string, parent int64
 	// A session that has run before: its last run's SessionStart left the
 	// run's mark (MarkTerminalAgentRun's agent_state_at and agent_turns, no
 	// state), so a stopped one is wakeable, not agentbus's not_started.
-	res, err := b.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id,
+	res, err := b.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id,
 		workbench_folder_id, parent_session_id, agent_state_at, agent_turns)
 		VALUES (?, ?, ?, ?, 'c-'||abs(random()), ?, ?, ?, json_object('since', ?))`,
 		project, kind, title, b.dir, folder, par, benchRunMark, benchRunMark)

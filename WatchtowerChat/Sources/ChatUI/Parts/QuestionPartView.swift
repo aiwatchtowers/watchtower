@@ -110,6 +110,7 @@ public struct QuestionPartView: View {
         let entry = answered?[question.id] ?? picks[question.id] ?? .init()
         return VStack(alignment: .leading, spacing: Spacing.compact) {
             QuestionMarkdown(text: question.question).font(.callout.weight(.semibold))
+                .chatPressTarget(String(Self.inline(question.question).characters), id: "question:\(question.id)")
             ForEach(Array(question.options.enumerated()), id: \.element.label) { index, option in
                 optionRow(option, in: question, selected: entry.labels.contains(option.label))
                     .help(draft?.optionHelp?(index) ?? "")

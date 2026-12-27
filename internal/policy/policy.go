@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"watchtower/internal/companybundle"
+	"watchtower/internal/providers/caps"
 	"watchtower/internal/slackconnect"
 )
 
@@ -60,7 +61,6 @@ var ReservedKeys = []string{KeyRequireDatabaseEncryption, KeyRetentionDays, KeyB
 // The closed value sets.
 var (
 	knownSources    = []string{"slack", "google", "imap", "caldav", "jira", "linear"}
-	knownProviders  = []string{"claude", "codex", "ollama"}
 	mobileSyncModes = []string{MobileAllowed, MobileWorkbenchOnly, MobileOff}
 )
 
@@ -150,7 +150,7 @@ func Normalize(raw map[string]any) Policy {
 		ks.AllowAutomationShell = n.boolean(KeyAllowAutomationShell, v, false)
 	}
 	if v, ok := raw[KeyAllowedAIProviders]; ok {
-		ks.AllowedAIProviders = n.list(KeyAllowedAIProviders, v, closedSet(knownProviders))
+		ks.AllowedAIProviders = n.list(KeyAllowedAIProviders, v, knownProvider)
 	}
 	if v, ok := raw[KeyAllowClaudeAITools]; ok {
 		ks.AllowClaudeAITools = n.boolean(KeyAllowClaudeAITools, v, false)
@@ -200,6 +200,15 @@ func closedSet(set []string) entryCheck {
 		}
 		return ProblemUnknownValue
 	}
+}
+
+// knownProvider accepts an AI provider this binary knows (the capability
+// table and the registered harness modules), not a hand-written list.
+func knownProvider(s string) string {
+	if caps.Known(s) {
+		return ""
+	}
+	return ProblemUnknownValue
 }
 
 func connectionEntry(s string) string {

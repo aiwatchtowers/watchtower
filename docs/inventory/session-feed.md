@@ -22,7 +22,7 @@
 
 **Test guards:**
 - `internal/sessionfeed/feed_test.go::TestFeed01_ReaderLeavesTranscriptUntouched`
-- `internal/sessionfeed/codex_test.go::TestFeed01_CodexReaderLeavesTranscriptUntouched`
+- `internal/harness/codex/feed_rollout_test.go::TestFeed01_CodexReaderLeavesTranscriptUntouched`
 - `internal/sessionfeed/compressed_test.go::TestFeed01_CompressedRolloutReadLeavesFileUntouched`
 - `internal/db/terminal_session_agent_sessions_test.go::TestTerminalAgentSessions_RecordsEachID`
 - `internal/db/terminal_session_agent_sessions_test.go::TestMigration00127_Backfill`
@@ -42,7 +42,7 @@
 - `internal/sessionfeed/parse_test.go::TestParse_StreamedMessageOnce`
 - `internal/sessionfeed/parse_test.go::TestParse_StripsSystemReminder`
 - `internal/sessionfeed/parse_test.go::TestParse_NoticesAreEvents`
-- `internal/sessionfeed/codex_test.go::TestParseCodex_OwnerAgentBriefAskAnswer` (Codex: dialog only)
+- `internal/harness/codex/feed_rollout_test.go::TestParseCodex_OwnerAgentBriefAskAnswer` (Codex: dialog only)
 - `internal/sessionfeed/compressed_test.go::TestParseCodex_CompressedRolloutGivesEntries` (Codex: the same dialog from a compressed rollout)
 - `internal/sessionfeed/compressed_test.go::TestParseCodex_QueuedOwnerLine` (Codex: no queued shape)
 
@@ -52,7 +52,7 @@
 
 **Status:** Enforced
 
-**Observable:** `workbench session-feed --json` emits `session_id`, `cursor`, `entries`, `activity`, `subagents`, `skipped`, `unknown_records`; `live`, `live_ok` and optional `live_error` are additive Desktop hint fields (ask #932, 2026-11-02); `live` also carries `steps` and `steps_more` (additive, spec 2026-11-19); `transcript_dirs` (conversation id → transcript directory, Claude Code only, omitted when empty and on `--subagent`) is additive (#2201, 2026-11-24, owner approved in ask #1830); `activity` is `null` or `{tool, summary, started_at, more}` (the agent's open tool call, read from the transcript tail at request time, independent of `--after`); an entry has `id`, `kind`, `at`, `text`, `conversation` and, when set, `ask_id`, `title`, `via`, `event_type`, `subagent`, `task` (a task-notification event only: `task_id`, `tool_use_id`, `status`, `summary`, `result`, `output_file`, `tokens`, `tool_uses`, `duration_ms`, `kind` `agent`|`command`, `exit_code` omitted when absent; additive, 2026-11-24); a `subagent` object has `tool_use_id`, `agent_id`, `type`, `description`, `status`. With `--tail N [--before ID]`, `entries` is the page, `cursor` and `subagents` stay those of a full read, and `before` (the id of the page's first entry) is printed, omitted when empty; a `subagents` item's `subagent` object also carries `started_at` (entries keep the five keys). The Desktop decodes these; renaming a key breaks the app silently.
+**Observable:** `workbench session-feed --json` emits `session_id`, `cursor`, `entries`, `activity`, `subagents`, `skipped`, `unknown_records`; `live`, `live_ok` and optional `live_error` are additive Desktop hint fields (ask #932, 2026-11-02); `live` also carries `steps` and `steps_more` (additive, spec 2026-11-19); `transcript_dirs` (conversation id → transcript directory, Claude Code only, omitted when empty and on `--subagent`) is additive (#2201, 2026-11-24, owner approved in ask #1830); `activity` is `null` or `{tool, summary, started_at, more}` (the agent's open tool call, read from the transcript tail at request time, independent of `--after`); `replaced` (conversation ids, omitted when empty) names the conversations an `--after` answer holds whole again, so the reader puts them in place of the ones it has instead of appending (additive, #3395, 2026-12-24, owner approved in ask #3030); an entry has `id`, `kind`, `at`, `text`, `conversation` and, when set, `ask_id`, `title`, `via`, `event_type`, `subagent`, `task` (a task-notification event only: `task_id`, `tool_use_id`, `status`, `summary`, `result`, `output_file`, `tokens`, `tool_uses`, `duration_ms`, `kind` `agent`|`command`, `exit_code` omitted when absent; additive, 2026-11-24); a `subagent` object has `tool_use_id`, `agent_id`, `type`, `description`, `status`. With `--tail N [--before ID]`, `entries` is the page, `cursor` and `subagents` stay those of a full read, and `before` (the id of the page's first entry) is printed, omitted when empty; a `subagents` item's `subagent` object also carries `started_at` (entries keep the five keys). The Desktop decodes these; renaming a key breaks the app silently.
 
 **Test guards:**
 - `cmd/workbench_session_feed_test.go::TestSessionFeedJSON_PinnedKeys`
@@ -101,8 +101,22 @@
 
 **Locked since:** 2026-12-08
 
+## FEED-07 — Copilot's event log is only read
+
+**Status:** Enforced
+
+**Observable:** the feed and turn readers of a Copilot session leave its `events.jsonl` as it is: the same bytes, the same modification time and no file beside it.
+
+**Why locked:** Copilot is the file's only writer and resumes from it; a write of ours could cost the owner the conversation. It is FEED-01's read-only rule for a third transcript format.
+
+**Test guards:**
+- `internal/harness/copilot/feed_events_test.go::TestFeed01_CopilotReaderLeavesTranscriptUntouched`
+
+**Locked since:** 2026-12-25
+
 ## Changelog
 
+- 2026-12-25 (Copilot documentation, #3084): FEED-07 added for Copilot's `events.jsonl`; its guard exists since the Copilot feed reader. No other entry changed.
 - 2026-12-13 (phone live feedback, #2935-#2939, owner approval ask #2453, decision #99; spec `docs/superpowers/specs/2026-12-13-phone-live-feedback-design.md`): FEED-05 amended — the payload gains the additive `activity` object (exact keys in the text above). Strengthening of the guard, none relaxed: `TestFeed05_MatchesKitFixtureKeys` now pins `activity` against the Kit fixture (every key, nested), its presence on a live main chat and its absence on the tail and on a subagent payload. The 5-minute watch, in-memory payloads, FEED-02 kinds and the caps are unchanged.
 - 2026-12-08 (board #2713, final review fix wave; owner-delegated rulings in the plan ledger): strengthening, no guard relaxed. FEED-05: the tail carries `partial: true` (`TestFeed05_MatchesKitFixtureKeys` now also pins its presence on the tail and absence on the full and short payloads; Kit fixture `session_chat.json` gains the key). FEED-06: a frozen hub (Mac removed the phone / keybox revoked) drops the kept chats and candidates, a format wipe drops them, an idle index pass still prunes, an unreadable record falls back to the kept copy, a partial record leaves a fuller kept copy on screen, a copy on screen ages out; guards added as listed. `testRecordDeletedUnderAnOpenScreenKeepsTheKeptCopy` now counts only the record's 60 s waits (the kept copy's age-out recheck sleeps through the same seam), a stricter check.
 
@@ -127,3 +141,4 @@
 - 2026-11-24, ask #1757: FEED-03 additive `task` object on task-notification event entries (omitted elsewhere); no key renamed or removed, no guard weakened. `TestSessionFeedJSON_PinnedKeys` now also pins the `task` key set on the event and its absence on other entries. Guards added: `internal/sessionfeed/parse_test.go::TestNoticeTask_Fields`, `TestNoticeTask_Command`, `TestNoticeTask_NoUsage`, `TestNoticeTask_Truncated`, `internal/sessionfeed/feed_test.go::TestBuild_TaskResultFromHandback`.
 - 2026-11-24 (#2201 Task 4, fix round 4): FEED-03 additive top-level `transcript_dirs` on main reads (omitempty; absent on `--subagent` and Codex reads); no key renamed or removed, no guard weakened. `TestSessionFeedJSON_PinnedKeys` now pins `transcript_dirs` in the main read's key set and its value; `TestSessionFeed_SubagentDrillIn`'s key set is unchanged; `TestSessionFeed_CodexSessionReturnsEntries` asserts its absence. Owner approved in ask #1830.
 - 2026-11-25 (#2393, owner in conversation): FEED-03 semantics narrowed for Claude main sessions only — `agents_state` stays `known` when the transcript is longer than the live window or more than 128 finished agents exist, since the sidecar metadata lists every launched agent; Codex and sidechain cuts stay `unknown`. `TestLiveUnavailableInputsNeverReportZeroAgents` unchanged. Tests added: `internal/sessionfeed/live_agents_count_test.go`.
+- 2026-12-24 (#3395, OpenCode feed; owner approved in ask #3030): FEED-03 additive top-level `replaced` (omitempty; set only on an `--after` read of a rebuilt conversation, so Claude Code, Codex and Ollama output is unchanged); no key renamed or removed, no guard changed. Tests: `internal/sessionfeed::TestPulledFeedNamesAReplacedConversation`, `SessionFeedStoreTests` (`testReplacedConversation…`).

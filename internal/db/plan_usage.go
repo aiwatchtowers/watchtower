@@ -17,7 +17,7 @@ type PlanUsageSample struct {
 	ResetsAt time.Time
 }
 
-// PlanUsageStatus is the singleton plan_usage_status row the daemon writes and
+// PlanUsageStatus is Claude's plan_usage_status row (provider claude) the daemon writes and
 // the Desktop and `usage plan` read; LimitsJSON already carries the projection.
 type PlanUsageStatus struct {
 	State, Reason, Plan       string
@@ -66,7 +66,7 @@ func (db *DB) InsertPlanUsageSamplesContext(ctx context.Context, samples []PlanU
 	}
 	defer tx.Rollback() // no-op after Commit
 	for _, s := range samples {
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO plan_usage_samples (taken_at, limit_key, percent, resets_at) VALUES (?, ?, ?, ?)`,
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO plan_usage_samples (provider, scope, taken_at, limit_key, percent, resets_at) VALUES ('claude', '', ?, ?, ?, ?)`,
 			planTime(s.TakenAt), s.LimitKey, s.Percent, planTime(s.ResetsAt)); err != nil {
 			return fmt.Errorf("plan usage samples: insert %s: %w", s.LimitKey, err)
 		}
@@ -88,7 +88,7 @@ func (db *DB) PlanUsageSamplesSince(limitKey string, since time.Time) ([]PlanUsa
 
 func (db *DB) PlanUsageSamplesSinceContext(ctx context.Context, limitKey string, since time.Time) ([]PlanUsageSample, error) {
 	rows, err := db.QueryContext(ctx, `SELECT taken_at, percent, resets_at FROM plan_usage_samples
-		WHERE limit_key = ? AND taken_at >= ? ORDER BY taken_at`, limitKey, planTime(since))
+		WHERE provider = 'claude' AND scope = '' AND limit_key = ? AND taken_at >= ? ORDER BY taken_at`, limitKey, planTime(since))
 	if err != nil {
 		return nil, fmt.Errorf("plan usage samples: query %s: %w", limitKey, err)
 	}
@@ -117,7 +117,7 @@ func (db *DB) PrunePlanUsageSamples(before time.Time) (int64, error) {
 }
 
 func (db *DB) PrunePlanUsageSamplesContext(ctx context.Context, before time.Time) (int64, error) {
-	res, err := db.ExecContext(ctx, `DELETE FROM plan_usage_samples WHERE taken_at < ?`, planTime(before))
+	res, err := db.ExecContext(ctx, `DELETE FROM plan_usage_samples WHERE provider = 'claude' AND taken_at < ?`, planTime(before))
 	if err != nil {
 		return 0, fmt.Errorf("plan usage samples: prune: %w", err)
 	}
@@ -139,9 +139,9 @@ func (db *DB) UpsertPlanUsageStatusContext(ctx context.Context, s PlanUsageStatu
 		s.PlotJSON = "{}"
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO plan_usage_status
-		(id, state, reason, plan, fetched_at, last_error, last_error_at, limits_json, breakdown_json, updated_at, plot_json, publication_proof)
-		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET state=excluded.state, reason=excluded.reason, plan=excluded.plan,
+		(provider, state, reason, plan, fetched_at, last_error, last_error_at, limits_json, breakdown_json, updated_at, plot_json, publication_proof)
+		VALUES ('claude', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(provider) DO UPDATE SET state=excluded.state, reason=excluded.reason, plan=excluded.plan,
 		fetched_at=excluded.fetched_at, last_error=excluded.last_error, last_error_at=excluded.last_error_at,
 		limits_json=excluded.limits_json, breakdown_json=excluded.breakdown_json, updated_at=excluded.updated_at, plot_json=excluded.plot_json, publication_proof=excluded.publication_proof`,
 		s.State, s.Reason, s.Plan, planNullTime(s.FetchedAt), s.LastError, planNullTime(s.LastErrorAt),
@@ -168,7 +168,7 @@ func (db *DB) GetPlanUsageStatusContext(ctx context.Context) (*PlanUsageStatus, 
 	var fetched, lastErrAt sql.NullString
 	var updated string
 	err := db.QueryRowContext(ctx, `SELECT state, reason, plan, fetched_at, last_error, last_error_at, limits_json, breakdown_json, updated_at, plot_json, publication_proof
-		FROM plan_usage_status WHERE id = 1`).Scan(&s.State, &s.Reason, &s.Plan, &fetched, &s.LastError, &lastErrAt, &s.LimitsJSON, &s.BreakdownJSON, &updated, &s.PlotJSON, &s.PublicationProof)
+		FROM plan_usage_status WHERE provider = 'claude'`).Scan(&s.State, &s.Reason, &s.Plan, &fetched, &s.LastError, &lastErrAt, &s.LimitsJSON, &s.BreakdownJSON, &updated, &s.PlotJSON, &s.PublicationProof)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

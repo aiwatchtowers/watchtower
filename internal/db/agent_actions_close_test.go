@@ -43,7 +43,7 @@ func getAction(t *testing.T, d *DB, id int64) *AgentAction {
 func countAwaiting(t *testing.T, d *DB, id int64) int {
 	t.Helper()
 	var n int
-	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM agent_actions WHERE id = ? AND `+AwaitingOwnerClause, id).Scan(&n))
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM agent_actions WHERE id = ? AND `+AwaitingOwnerClause(), id).Scan(&n))
 	return n
 }
 
@@ -293,7 +293,7 @@ func TestCloseStaleAgentActions_NeverASessionAppliedCall(t *testing.T) {
 	d := openTestDB(t)
 	now := time.Now().UTC()
 	var ids []int64
-	for _, tool := range SessionAppliedTools {
+	for _, tool := range SessionAppliedTools() {
 		for _, status := range []string{"pending", "failed"} {
 			id := insertCloseAction(t, d, AgentAction{Tool: tool, Status: status})
 			_, err := d.Exec(`UPDATE agent_actions SET error = 'session ended while the call ran; outcome unknown' WHERE id = ? AND status = 'failed'`, id)
@@ -319,7 +319,7 @@ func TestSessionAppliedToolsMatchFixture(t *testing.T) {
 	require.NoError(t, err)
 	var want []string
 	require.NoError(t, json.Unmarshal(raw, &want))
-	assert.Equal(t, want, SessionAppliedTools)
+	assert.Equal(t, want, SessionAppliedTools())
 }
 
 // closeIDs is CloseStaleAgentActions' closed rows, every reason.
@@ -420,4 +420,87 @@ func TestCloseStaleAgentActions_BothRulesCloseOnce(t *testing.T) {
 	assert.Empty(t, closed.Expired)
 	assert.Equal(t, []string{ActionRef(id)}, refs)
 	assert.Equal(t, SlackWorkspaceGone, getAction(t, d, id).Error)
+}
+
+// TestConnectorCallSQLFollowsTheRegisteredNames (harness modules Task 9):
+// the "waits on the owner" SQL, the needs-approval run's clause and the stale
+// sweep read the registered connector-call names, so a second module's
+// connector tool is settled like claude.ai's and an unregistered name is an
+// ordinary tool.
+// The registration is process-global: these tests swap it, so they never
+// call t.Parallel and no parallel test of this package reads it meanwhile.
+func TestConnectorCallSQLFollowsTheRegisteredNames(t *testing.T) {
+	RegisterConnectorCallTools(func() []string { return []string{"other_connector_call"} })
+	t.Cleanup(func() { RegisterConnectorCallTools(testConnectorCallTools) })
+	d := openTestDB(t)
+	now := time.Now().UTC()
+	failed := func(tool, errText string) int64 {
+		id := insertCloseAction(t, d, AgentAction{Tool: tool, Status: "failed"})
+		_, err := d.Exec(`UPDATE agent_actions SET error = ? WHERE id = ?`, errText, id)
+		require.NoError(t, err)
+		ageAction(t, d, id, now.Add(-ApprovalMaxWait-24*time.Hour))
+		return id
+	}
+	settled := failed("other_connector_call", "connector refused")
+	unknown := failed("other_connector_call", "session ended while the call ran; outcome unknown")
+	ordinary := failed("unregistered_call", "connector refused")
+
+	assert.Equal(t, 0, countAwaiting(t, d, settled), "a settled connector call waits on nobody")
+	assert.Equal(t, 1, countAwaiting(t, d, unknown), "an unknown outcome waits for Dismiss")
+	assert.Equal(t, 1, countAwaiting(t, d, ordinary), "an unregistered name is an ordinary failed row")
+	var open int
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM agent_actions WHERE id IN (?, ?) AND `+openActionClause(),
+		settled, unknown).Scan(&open))
+	assert.Equal(t, 1, open, "the needs-approval run's clause: only the unknown outcome")
+	assert.Contains(t, SessionAppliedTools(), "other_connector_call")
+
+	closed, err := closeIDs(d, now)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{ordinary}, closed, "the sweep leaves both connector calls to their session and Dismiss")
+}
+
+// With nothing registered (a process or test binary that reaches db without
+// internal/harness/all) the stored name still counts: claude_ai_connector_call
+// is data every existing row carries, so it is db's floor. A settled failed
+// call waits on nobody, an unknown outcome still waits for Dismiss, and the
+// sweep closes neither (AGENT-05, AGENT-07).
+func TestConnectorCallStoredNameIsTheFloor(t *testing.T) {
+	RegisterConnectorCallTools(nil)
+	t.Cleanup(func() { RegisterConnectorCallTools(testConnectorCallTools) })
+	assert.Equal(t, []string{"claude_ai_connector_call"}, ConnectorCallTools())
+	assert.Equal(t, []string{"builtin_tool_call", "claude_ai_connector_call"}, SessionAppliedTools())
+	d := openTestDB(t)
+	now := time.Now().UTC()
+	failed := func(errText string) int64 {
+		id := insertCloseAction(t, d, AgentAction{Tool: "claude_ai_connector_call", Status: "failed"})
+		_, err := d.Exec(`UPDATE agent_actions SET error = ? WHERE id = ?`, errText, id)
+		require.NoError(t, err)
+		ageAction(t, d, id, now.Add(-ApprovalMaxWait-24*time.Hour))
+		return id
+	}
+	settled := failed("connector refused")
+	unknown := failed(sessionEndedUnknown)
+	assert.Equal(t, 0, countAwaiting(t, d, settled), "a settled connector call waits on nobody")
+	assert.Equal(t, 1, countAwaiting(t, d, unknown), "an unknown outcome waits for Dismiss")
+	closed, err := closeIDs(d, now)
+	require.NoError(t, err)
+	assert.Empty(t, closed, "the sweep never dismisses a connector call")
+
+	// A registered name adds to the floor, once.
+	RegisterConnectorCallTools(func() []string { return []string{"claude_ai_connector_call", "other_connector_call"} })
+	assert.Equal(t, []string{"claude_ai_connector_call", "other_connector_call"}, ConnectorCallTools())
+}
+
+// A name with a single quote is escaped in the IN list, never closing the
+// SQL string early.
+func TestConnectorCallInQuotesNames(t *testing.T) {
+	assert.Equal(t, `'a''b','c'`, sqlStrings([]string{"a'b", "c"}))
+	assert.Equal(t, ``, sqlStrings(nil))
+	RegisterConnectorCallTools(func() []string { return []string{"it's_a_call"} })
+	t.Cleanup(func() { RegisterConnectorCallTools(testConnectorCallTools) })
+	d := openTestDB(t)
+	id := insertCloseAction(t, d, AgentAction{Tool: "it's_a_call", Status: "failed"})
+	_, err := d.Exec(`UPDATE agent_actions SET error = 'x' WHERE id = ?`, id)
+	require.NoError(t, err)
+	assert.Equal(t, 0, countAwaiting(t, d, id), "the quoted name matches its row")
 }

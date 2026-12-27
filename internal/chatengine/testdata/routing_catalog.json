@@ -8,7 +8,8 @@
       "pdfs": true,
       "read_folder": true,
       "claude_ai_tools": true,
-      "chat_gate": true
+      "chat_gate": true,
+      "assistant_connectors": true
     },
     {
       "id": "codex",
@@ -18,7 +19,8 @@
       "pdfs": false,
       "read_folder": true,
       "claude_ai_tools": false,
-      "chat_gate": false
+      "chat_gate": false,
+      "assistant_connectors": false
     }
   ],
   "status": {

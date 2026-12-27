@@ -1,0 +1,16 @@
+[
+  {
+    "ID": "5:codex:primary:10080",
+    "Label": "",
+    "Used": 40,
+    "Limit": 100,
+    "ResetsAt": "2026-11-04T09:00:00Z"
+  },
+  {
+    "ID": "5:codex:secondary:300",
+    "Label": "",
+    "Used": 20,
+    "Limit": 100,
+    "ResetsAt": "2026-11-02T11:00:00Z"
+  }
+]

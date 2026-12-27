@@ -318,6 +318,15 @@ final class SessionAgentStatusTests: XCTestCase {
         }
     }
 
+    /// #3700: a background subagent's call may draw its dialog over a turn
+    /// that ended.
+    func testNotAtPromptWhileATerminalDialogMayBeUp() {
+        let status = SessionAgentStatus(sessionID: 1, workbenchID: 7, workbenchName: "acme", title: "s",
+                                        state: .live(.stopped), at: "t", terminalDialog: true)
+        XCTAssertFalse(status.isAtPrompt)
+        XCTAssertTrue(status.promptUp)
+    }
+
     // MARK: - Ready to check (#534)
 
     private func kindOf(_ input: SessionAgentStateRow, live: Bool = true) -> SessionSwitcherPresentation.State.Kind {
@@ -593,6 +602,18 @@ final class SessionAgentStatusTests: XCTestCase {
             SessionStatePresentation.watchIssueHelp(for: SessionAgentStatus.effective(row: unknown, live: true, startedAt: started, now: readAt)),
             "Watchtower can't read this session's log. Watching starts again with the next prompt.",
             "a code the table does not know reads as unreadable"
+        )
+        var lost = watched
+        lost.agentWatchIssue = "unreadable"
+        XCTAssertFalse(lost.eventsLost, "a log that cannot be read")
+        lost.kind = "opencode"
+        XCTAssertTrue(lost.eventsLost)
+        let lostState = SessionAgentStatus.effective(row: lost, live: true, startedAt: started, now: readAt)
+        XCTAssertEqual(lostState.watchIssue, "lost")
+        XCTAssertEqual(SessionStatePresentation.caption(for: lostState), "Working · not watched")
+        XCTAssertEqual(
+            SessionStatePresentation.watchIssueHelp(for: lostState),
+            "Watchtower lost this agent's events, so it can't tell what the agent is doing. Start the session again."
         )
 
         var asks = watched

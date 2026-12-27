@@ -246,6 +246,14 @@ func TestAIBackground_ConsentText(t *testing.T) {
 	ollama := consentText("ollama", "", 5, 7)
 	assert.Contains(t, ollama, "These runs use Ollama / Local, the model server set in Settings → AI.")
 	assert.NotContains(t, ollama, "subscription")
+
+	opencode := consentText("opencode", "", 5, 7)
+	assert.Contains(t, opencode, "Watchtower uses OpenCode on this Mac")
+	assert.Contains(t, opencode, "These runs use the AI provider you signed in to in OpenCode: OpenCode sends it the text of each run, and the runs count toward your limits or your bill there, the same as when you use OpenCode yourself. Watchtower never pays for, sees or shares your sign-in.")
+
+	copilot := consentText("copilot", "", 5, 7)
+	assert.Contains(t, copilot, "Watchtower uses GitHub Copilot on this Mac")
+	assert.Contains(t, copilot, "These runs use your own GitHub Copilot plan and count toward its usage limits, the same as when you use GitHub Copilot yourself.")
 }
 
 func TestConfigSet_RefusesBackgroundRunsKey(t *testing.T) {
@@ -382,7 +390,7 @@ var modelHelperFiles = map[string]string{
 	"actions_registry.go":        "connect_jira_board's board analyzer in the tool registry (no command of its own; the long-lived checkedAIClient asks consent per call)",
 	"automations_registry.go":    "the authoring generator of automations preview and the MCP tool registry (no command of its own)",
 	"root.go":                    "the interactive REPL: the bare root command, a terminal only",
-	"sync.go":                    "the daemon's post-sync pipelines: sync --daemon is background by role; sync's other forms (--now, stop, --users-only) call no model",
+	"sync.go":                    "the daemon's post-sync pipelines: sync --daemon is background by role; sync's other forms (--now, stop, --users-only) call no model; the phone's watchman_goal_draft and watchman_start_draft are the owner's taps (aiconsent.WithOwnerStarted)",
 }
 
 func loadModelCommands(t *testing.T) [][]string {
@@ -636,6 +644,8 @@ func TestAIBackground_ConsentTextSharedGolden(t *testing.T) {
 		}{
 			{"claude", "", 15, 30}, {"codex", "claude", 5, 7}, {"claude", "codex", 5, 7},
 			{"ollama", "", 5, 7}, {"ollama", "codex", 15, 30}, {"claude", "ollama", 15, 30}, {"codex", "codex", 15, 30},
+			{"opencode", "", 5, 7},
+			{"copilot", "", 5, 7},
 		} {
 			g := consentGolden{Agent: c.agent, Reserve: c.reserve, PollMinutes: c.poll, BackfillDays: c.backfill}
 			out = append(out, parseConsentText(t, g, consentText(c.agent, c.reserve, c.poll, c.backfill)))

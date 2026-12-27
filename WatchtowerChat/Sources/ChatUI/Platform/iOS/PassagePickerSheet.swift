@@ -8,7 +8,7 @@ import WatchtowerDesign
 /// Mac quotes from a selection in the feed, `ChatSelectionQuote`).
 public struct PassagePickerSheet: View {
     public static let hint = "Select the part you want to ask about."
-    public static let askLabel = "Ask about this"
+    public static let askLabel = ChatMessageMenuItem.askLabel
     public static let cancelLabel = "Cancel"
 
     let text: String

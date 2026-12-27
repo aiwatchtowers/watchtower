@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,11 +22,13 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/connectplay"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
+	"watchtower/internal/harness/llmclient"
+	"watchtower/internal/harness/ollama"
 	"watchtower/internal/inboxtune"
 	"watchtower/internal/instructions"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/logredact"
-	"watchtower/internal/ollama"
 	"watchtower/internal/orchestrator"
 	"watchtower/internal/providerrouting"
 	"watchtower/internal/providers"
@@ -112,7 +115,7 @@ var aiCmd = &cobra.Command{
 var aiQueryCmd = &cobra.Command{
 	Use:   "query",
 	Short: "Stream an AI query through the configured provider",
-	Long:  "Sends a prompt to the configured AI provider (Claude or Codex) and streams the response as JSON lines. Intended for programmatic use by the desktop app.",
+	Long:  "Sends a prompt to the configured AI provider (" + providers.Names(func(providers.Provider) bool { return true }) + ") and streams the response as JSON lines. Intended for programmatic use by the desktop app.",
 	Args:  cobra.MaximumNArgs(1),
 	RunE:  runAIQuery,
 }
@@ -146,12 +149,12 @@ var aiTestCmd = &cobra.Command{
 	RunE:              runAITest,
 }
 
-// aiWhichCmd reports the claude/codex executable Go's own lookup would run.
+// aiWhichCmd reports the agent executable Go's own lookup would run.
 var aiWhichCmd = &cobra.Command{
 	Use:               "which",
 	PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
 	Short:             "Print the agent CLI binary watchtower would run",
-	Long:              "Prints {\"provider\",\"path\",\"found\"} for --provider claude|codex: the configured claude_path/codex_path when it is an executable file, else the same lookup every spawn uses. Read-only: no request, no auth read, no config write.",
+	Long:              "Prints {\"provider\",\"path\",\"found\"} for --provider " + agentkind.Choices("or") + ": the configured agents.<id>.path (else the legacy claude_path/codex_path) when it is an executable file, else the same lookup every spawn uses. Read-only: no request, no auth read, no config write.",
 	RunE:              runAIWhich,
 }
 
@@ -212,7 +215,7 @@ func init() {
 	aiQueryCmd.Flags().Int64Var(&aiFlagChatWorkbench, chatWorkbenchFlag, 0, "workbench for --tools chat when the chat's context names none (the New automation chat's)")
 	aiQueryCmd.Flags().StringVar(&aiFlagEvents, "events", "v1", "output protocol: v1 (text/reset/session_id/done) or v2 (chat events)")
 	aiQueryCmd.Flags().StringVar(&aiFlagReadFolder, "read-folder", "",
-		"run in this workbench folder with the provider's own read-only file tools (claude, codex); exit 2 if it is not a workbench folder")
+		"run in this workbench folder with read-only file tools, on a provider that can read folders; exit 2 if it is not a workbench folder")
 	aiQueryCmd.Flags().Int64Var(&aiFlagReadFolderAsk, "read-folder-ask", 0,
 		"run, like --read-folder, in the folder the reviewer of spec/plan review ask N read; exit 2 if it is no such ask")
 	aiQueryCmd.Flags().Int64Var(&aiFlagReadFolderRound, "read-folder-round", 0,
@@ -485,10 +488,10 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		emitError(enc, fmt.Sprintf("loading config: %v", err))
 		return nil
 	}
-	if flagWorkspace != "" {
-		cfg.ActiveWorkspace = flagWorkspace
+	if err := applyFlagOverrides(cfg); err != nil {
+		emitError(enc, err.Error())
+		return nil
 	}
-	applyProviderOverride(cfg)
 	if err := cfg.ValidateWorkspace(); err != nil {
 		emitError(enc, fmt.Sprintf("invalid config: %v", err))
 		return nil
@@ -591,7 +594,8 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		// answer (spec 2026-11-05 §3.3, read_folder none). A routed query
 		// checks the provider it selects (toolRouteProvider).
 		return refuseQuery(enc, providers.CapabilityError(cfg.AI.Provider, providers.ReviewReadonly,
-			fmt.Errorf("--read-folder: the %s provider has no file tools, so it cannot read the folder; use Claude or Codex for questions about code", cfg.AI.Provider)))
+			fmt.Errorf("--read-folder: the %s provider has no file tools, so it cannot read the folder; use %s for questions about code", cfg.AI.Provider,
+				providers.Names(func(p providers.Provider) bool { return p.Caps.ReadsFolder() }))))
 	}
 
 	ctx, err = queryContext(ctx, aiFlagPurpose)
@@ -685,7 +689,11 @@ func runAITest(_ *cobra.Command, _ []string) error {
 	if flagWorkspace != "" {
 		cfg.ActiveWorkspace = flagWorkspace
 	}
-	applyProviderOverride(cfg)
+	if applyProviderOverride(cfg) != nil {
+		// The Desktop's onboarding parses this probe's JSON: an unknown
+		// --provider keeps its "Unknown AI provider" answer below.
+		cfg.AI.Provider = flagProvider
+	}
 	wireLLMUsage(cfg)
 
 	_, model := providers.ResolveModelsFor(cfg, cfg.AI.Provider)
@@ -704,11 +712,13 @@ func runAITest(_ *cobra.Command, _ []string) error {
 			return enc.Encode(map[string]any{"ok": false, "error": "CLI path is unavailable for HTTP providers", "provider": cfg.AI.Provider, "model": model})
 		}
 		leafCfg.ClaudePath, leafCfg.CodexPath = aiTestCLIPath, aiTestCLIPath
+		// A map of its own: cfg's is shared.
+		leafCfg.Agents = map[string]config.AgentConfig{cfg.AI.Provider: {Path: aiTestCLIPath}}
 	}
 	// Consent and the policy per call (BGAI-02): the owner's own test runs;
 	// a background child of this command is refused while paused.
 	gen := policyCheckedGenerator{
-		inner:    transport.For(cfg.AI.Provider).NewGenerator(transport.Options{Config: &leafCfg, Model: model, IsolatedChild: true}),
+		inner:    transport.For(cfg.AI.Provider).NewGenerator(transport.Options{Config: &leafCfg, Model: model, IsolatedChild: true, ConnectionTest: true}),
 		provider: cfg.AI.Provider,
 	}
 	ctx, shutdown := notifyShutdownContext(context.Background(), stderrLogf)
@@ -716,18 +726,54 @@ func runAITest(_ *cobra.Command, _ []string) error {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	err = providers.Allowed(cfg.AI.Provider)
+	if err == nil && aiTestCLIPath != "" {
+		err = checkTestCLIPath(ctx, &leafCfg)
+	}
+	var answered string
 	if err == nil {
-		err = runConnectionProbe(ctx, cfg.AI.Provider, gen)
+		answered, err = runConnectionProbe(ctx, cfg.AI.Provider, gen)
 	}
 	if err != nil {
 		return enc.Encode(map[string]any{"ok": false, "error": connectionTestError(err), "error_code": connectionTestCode(err), "provider": cfg.AI.Provider, "model": model})
 	}
 
+	// With no model asked for, the CLI chose: name the one that answered.
 	return enc.Encode(map[string]any{
 		"ok":       true,
 		"provider": cfg.AI.Provider,
-		"model":    model,
+		"model":    cmp.Or(model, answered),
 	})
+}
+
+// errTestCLIPath is a --cli-path that the provider's module will not run.
+var errTestCLIPath = errors.New("the CLI at this path cannot be used")
+
+// checkTestCLIPath refuses a --cli-path that a module building its own clients
+// would replace with the CLI its finder knows (a missing file, an old
+// version, for OpenCode a relative path): the test would pass on another binary
+// than the one named.
+// The claude and codex transports run the path as it is. It can run the CLI's
+// version check, so it comes behind the policy and the consent. The finder is
+// off here: no other binary runs.
+func checkTestCLIPath(ctx context.Context, cfg *config.Config) error {
+	if err := aiconsent.Check(ctx); err != nil {
+		return err
+	}
+	h, _ := harness.Lookup(harness.ID(cfg.AI.Provider))
+	if h == nil {
+		return nil // no module: nothing to find
+	}
+	if _, builds := harness.As[llmclient.Builder](h); !builds || h.Setup() == nil {
+		return nil
+	}
+	noFinder := func() (string, error) { return "", errTestCLIPath }
+	env := harness.Env{Config: cfg, Overrides: map[harness.ID]harness.Override{h.ID(): {Binary: noFinder}}}
+	// A module may answer a relative path as the absolute one of the same file.
+	asked, err := filepath.Abs(aiTestCLIPath)
+	if bin, _ := h.Setup().Binary(env); err != nil || bin == "" || filepath.Clean(bin) != asked {
+		return providers.WithFailure(cfg.AI.Provider, providers.Transport, errTestCLIPath)
+	}
+	return nil
 }
 
 // The Desktop boundary contains classifications, never arbitrary child stderr,
@@ -746,6 +792,9 @@ func connectionTestError(err error) string {
 	}
 	if errors.Is(err, errProbeNonceMissing) { // error_code stays invalid_output
 		return "Codex answered but ignored Watchtower's instructions. Update the Codex CLI, or check its config, and test again."
+	}
+	if errors.Is(err, errTestCLIPath) {
+		return "The CLI at this path cannot be used. Give the full path of a supported version, or clear it to find the CLI automatically."
 	}
 	var failure *providers.Failure
 	if errors.As(err, &failure) {
@@ -787,10 +836,9 @@ func runAIModels(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
 	}
-	if flagWorkspace != "" {
-		cfg.ActiveWorkspace = flagWorkspace
+	if err := applyFlagOverrides(cfg); err != nil {
+		return err
 	}
-	applyProviderOverride(cfg)
 
 	ctx, cancel := notifyShutdownContext(context.Background(), stderrLogf)
 	defer cancel()
@@ -798,6 +846,9 @@ func runAIModels(cmd *cobra.Command, _ []string) error {
 	out := aiModelsOutput{ActiveProvider: providers.ByID(cfg.AI.Provider).ID}
 	for _, p := range providers.All() {
 		entry := aiModelsProvider{Provider: p}
+		// The Desktop's reserve picker reads capabilities.reserve_peer:
+		// derived from the effective fallback list, never the table's.
+		entry.Caps.ReservePeer = providers.CatalogPeer(p.ID, cfg, providers.Wired)
 		entry.ResolvedLight, entry.ResolvedStrong = providers.ResolveModelsFor(cfg, p.ID)
 		entry.Models = p.KnownModels
 		if sub := p.Subscription; sub != (providers.Subscription{}) {
@@ -829,8 +880,8 @@ func runAIModels(cmd *cobra.Command, _ []string) error {
 			active = "*"
 		}
 		fmt.Fprintf(w, "%s %s (%s)\n", active, p.DisplayName, p.ID)
-		fmt.Fprintf(w, "    light:  %s\n", orPickHint(p.ResolvedLight))
-		fmt.Fprintf(w, "    strong: %s\n", orPickHint(p.ResolvedStrong))
+		fmt.Fprintf(w, "    light:  %s\n", modelOrHint(p, p.ResolvedLight))
+		fmt.Fprintf(w, "    strong: %s\n", modelOrHint(p, p.ResolvedStrong))
 		if p.LiveModels {
 			switch {
 			case p.Error != "":
@@ -845,10 +896,13 @@ func runAIModels(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-// orPickHint renders an unresolved (empty) model as an instruction instead
-// of a blank — only ollama can resolve empty, since it ships no default.
-func orPickHint(model string) string {
+// modelOrHint renders an empty model of p instead of a blank: a local server
+// has no default, so there it is an instruction; a CLI picks one itself.
+func modelOrHint(p aiModelsProvider, model string) string {
 	if model == "" {
+		if !p.LiveModels {
+			return "(provider default)"
+		}
 		return "(not set — pick a model, e.g. via ai.models.strong)"
 	}
 	return model
@@ -1143,9 +1197,13 @@ func chatMCPArgs() []string {
 // WATCHTOWER_CONFIG_PATH default included — is joined to this process's
 // working folder; an absolute one goes as given (never cleaned: through a
 // symlink, "a/link/.." is not "a"). --workspace is a name, not a path.
-func configScopeArgs() []string {
+func configScopeArgs() []string { return configScopeArgsOver(defaultConfigPath()) }
+
+// configScopeArgsOver is configScopeArgs for a child that reads known, when
+// absolute, without being told.
+func configScopeArgsOver(known string) []string {
 	var args []string
-	if flagConfig != "" && (flagConfig != defaultConfigPath() || !filepath.IsAbs(flagConfig)) {
+	if flagConfig != "" && (flagConfig != known || !filepath.IsAbs(flagConfig)) {
 		path := flagConfig
 		if !filepath.IsAbs(path) {
 			if cwd, err := os.Getwd(); err == nil {
@@ -1180,7 +1238,7 @@ func runAIWhich(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
 	}
-	path, bare := sessionagent.MustFor(kind).Binary(cfg, sessionagent.Finders{Claude: claudeFindBinary, Codex: codexFindBinary})
+	path, bare := sessionagent.MustFor(kind).Binary(agentSeamsEnv(cfg))
 	if path == bare || !isExecutableFile(path) {
 		path = ""
 	}

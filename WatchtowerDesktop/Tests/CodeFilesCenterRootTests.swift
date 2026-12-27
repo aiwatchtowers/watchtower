@@ -489,7 +489,7 @@ final class CodeFilesActiveRootTests: XCTestCase {
         (project, sessionID) = try await pool.write { db -> (Workbench, Int64) in
             let id = try TestDatabase.insertWorkbench(db, name: "acme", folder: folder.path)
             let row = try TerminalSessionQueries.create(db, .init(
-                projectID: id, kind: .claude, title: "s", folderPath: folder.path, claudeSessionID: "11111111-2222-3333-4444-555555555555"
+                projectID: id, kind: .claude, title: "s", folderPath: folder.path, agentSessionID: "11111111-2222-3333-4444-555555555555"
             ))
             try db.execute(
                 sql: "UPDATE terminal_sessions SET agent_cwd = ?, agent_cwd_at = ? WHERE id = ?",

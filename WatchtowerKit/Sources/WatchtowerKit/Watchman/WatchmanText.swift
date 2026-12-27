@@ -2,7 +2,7 @@ import Foundation
 
 /// The sentences of the Watchman mode on the phone; the Mac's sheet says the same (`WatchmanArmingCopy`).
 public enum WatchmanText {
-    public static let sentWaits = "Sent — waits for your Mac"
+    public static let sentWaits = "Sent — waits for your tower"
     public static let needsGoal = "Hand over needs a goal and a criterion"
     public static let changedElsewhere = "Changed elsewhere — reload"
     public static let drafting = "Drafting…"

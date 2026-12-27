@@ -1,7 +1,7 @@
 // Command fakecli is the one fake CLI of the transport contract suite
 // (internal/transporttest). The suite builds it once and installs it under
-// the names `claude` and `codex`; a fixture file named by the environment
-// tells it what to do.
+// the names of the CLIs it stands in for; a fixture file named by the
+// environment tells it what to do.
 //
 // Environment:
 //
@@ -10,6 +10,9 @@
 //	                    is appended here: {"pid","pgid","argv"} /
 //	                    {"grandchild"} / {"fake_error"}
 //	WT_FAKECLI_VERSION  what `--version` prints (default "fakecli 0.0.0")
+//	WT_FAKECLI_ANSWERS  a JSON object from a command line ("name arg ...") to
+//	                    what it prints: a question a transport asks before
+//	                    its call, neither logged nor counted
 //	WT_FAKECLI_HANG     set: a FIFO the fake writes "hang" to when it
 //	                    reaches a hang directive (the suite's deadline
 //	                    passes on it, not on a clock)
@@ -31,8 +34,18 @@
 //	argv-has <text>      exit 97 unless the space-joined argv contains <text>
 //	argv-lacks <text>    exit 97 if the space-joined argv contains <text>
 //	stdin-has <text>     read stdin lines until one contains <text>; exit 98 at EOF
+//	stdin-end            read stdin to its end: an agent lives until its client
+//	                     leaves, and its tool server with it
+//	no-ready-file        from here on, do not make the ready file of a
+//	                     watchtower server that session/new names
+//	stop-tool-server     let go of the lock on the ready file, as a server
+//	                     that ended; the file stays
 //	rollout <line>       append <line> to the run's codex rollout under
 //	                     $CODEX_HOME/sessions (a codex run in its own home)
+//
+// A session/new that names a watchtower server with --ready-file makes that
+// file and holds a shared lock on it to the end of the process, as the server
+// does.
 //
 // Reaching the end of the section exits 0.
 package main
@@ -41,6 +54,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -56,6 +70,7 @@ const (
 	envFixture    = "WT_FAKECLI_FIXTURE"
 	envLog        = "WT_FAKECLI_LOG"
 	envVersion    = "WT_FAKECLI_VERSION"
+	envAnswers    = "WT_FAKECLI_ANSWERS"
 	envGrandchild = "WT_FAKECLI_GRANDCHILD"
 	envHang       = "WT_FAKECLI_HANG"
 
@@ -63,6 +78,9 @@ const (
 	exitStdin   = 98
 	exitFixture = 96
 )
+
+// readyFileRE finds `watchtower mcp --ready-file` in a session/new request.
+var readyFileRE = regexp.MustCompile(`"session/new".*"--ready-file","([^"]+)"`)
 
 var padRE = regexp.MustCompile(`\{\{pad:(\d+)\}\}`)
 
@@ -72,6 +90,10 @@ func main() {
 		sleepForever()
 	}
 	args := os.Args[1:]
+	if answer, ok := fixedAnswer(strings.Join(append([]string{filepath.Base(os.Args[0])}, args...), " ")); ok {
+		fmt.Println(answer)
+		return
+	}
 	if len(args) == 1 && args[0] == "--version" {
 		v := os.Getenv(envVersion)
 		if v == "" {
@@ -89,6 +111,21 @@ func main() {
 		fail(exitFixture, "fakecli: %v", err)
 	}
 	run(section, args)
+}
+
+// fixedAnswer is the suite's answer to the command line cmd under
+// WT_FAKECLI_ANSWERS, if it has one.
+func fixedAnswer(cmd string) (string, bool) {
+	raw := os.Getenv(envAnswers)
+	if raw == "" {
+		return "", false
+	}
+	var answers map[string]string
+	if err := json.Unmarshal([]byte(raw), &answers); err != nil {
+		fail(exitFixture, "fakecli: %s: %v", envAnswers, err)
+	}
+	answer, ok := answers[cmd]
+	return answer, ok
 }
 
 // invocationIndex counts the invocations logged before this one.
@@ -209,8 +246,18 @@ func run(lines []string, argv []string) {
 			if strings.Contains(joined, arg) {
 				fail(exitArgv, "fakecli: argv has %q", arg)
 			}
+		case "no-ready-file":
+			noReadyFile = true
+		case "stop-tool-server":
+			if toolServer == nil {
+				fail(exitFixture, "fakecli: stop-tool-server: none runs")
+			}
+			_ = toolServer.Close()
+			toolServer = nil
 		case "rollout":
 			appendRollout(arg)
+		case "stdin-end":
+			_, _ = io.Copy(io.Discard, os.Stdin)
 		case "stdin-has":
 			if stdin == nil {
 				stdin = bufio.NewReaderSize(os.Stdin, 1<<20)
@@ -256,6 +303,9 @@ func appendRollout(line string) {
 func waitStdin(r *bufio.Reader, want string) {
 	for {
 		line, err := r.ReadString('\n')
+		if m := readyFileRE.FindStringSubmatch(line); m != nil {
+			startToolServer(m[1])
+		}
 		if strings.Contains(line, want) {
 			return
 		}
@@ -263,6 +313,29 @@ func waitStdin(r *bufio.Reader, want string) {
 			fail(exitStdin, "fakecli: stdin ended without %q", want)
 		}
 	}
+}
+
+var (
+	// toolServer is the locked ready file of the watchtower server the fake
+	// stands in for; nil = none.
+	toolServer  *os.File
+	noReadyFile bool // the directive no-ready-file
+)
+
+// startToolServer makes the ready file and locks it, as `watchtower mcp` does
+// when its client is there. The kernel drops the lock with the process.
+func startToolServer(path string) {
+	if noReadyFile {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		fail(exitFixture, "fakecli: ready file: %v", err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		fail(exitFixture, "fakecli: locking the ready file: %v", err)
+	}
+	toolServer = f // a file that is not kept would be closed by its finalizer
 }
 
 func spawnGrandchild() {

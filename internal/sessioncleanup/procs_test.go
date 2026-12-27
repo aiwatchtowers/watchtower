@@ -18,6 +18,7 @@ import (
 
 	"github.com/creack/pty"
 
+	"watchtower/internal/harness"
 	"watchtower/internal/sessionstart"
 )
 
@@ -654,6 +655,24 @@ func TestParseProcArgs(t *testing.T) {
 		got, err := parseProcArgs(c.buf)
 		if got != c.want || (err != nil) != c.fails {
 			t.Errorf("%s: parseProcArgs = %+v, %v; want %+v, error %v", c.label, got, err, c.want, c.fails)
+		}
+	}
+}
+
+// Every registered harness's CLI is protected by the name its module states,
+// beside what was protected before; another program is not.
+func TestProtectedExeCoversTheRegistry(t *testing.T) {
+	for exe, want := range map[string]bool{
+		"/wt/bin/copilot": true, "/wt/bin/claude": true, "/wt/bin/codex": true, "/wt/bin/watchtower": true,
+		"/wt/claude/versions/2.1.296": true, "": true, "/wt/bin/stub": false, "/wt/copilot/stub": false, "/wt/bin/copilot-fan": false,
+	} {
+		if got := protectedExe(exe); got != want {
+			t.Errorf("protectedExe(%q) = %v, want %v", exe, got, want)
+		}
+	}
+	for _, h := range harness.All() {
+		if s := h.Setup(); s != nil && len(s.LoginArgv()) > 0 && !protectedExe("/wt/bin/"+s.LoginArgv()[0]) {
+			t.Errorf("%s: its CLI is not protected", h.ID())
 		}
 	}
 }

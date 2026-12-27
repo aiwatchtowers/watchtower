@@ -1576,6 +1576,153 @@
     "needs_approval": false,
     "background_shells": 0
    }
+  },
+  {
+   "name": "lost events over working",
+   "row": {
+    "kind": "opencode",
+    "agent_state": "working",
+    "agent_state_at": "2026-10-31T09:30:00.000Z",
+    "finished_at": null,
+    "agent_failed_at": null,
+    "agent_background": null,
+    "agent_background_at": null,
+    "agent_background_shells": null,
+    "open_asks": 0,
+    "open_question_asks": 0,
+    "open_review_asks": 0,
+    "spec_review_round": 0,
+    "run_started_at": "2026-10-31T09:00:00.000Z",
+    "live_children": 0,
+    "agent_watch_issue": "unreadable"
+   },
+   "expect": {
+    "state": "working",
+    "hooks_reported": false,
+    "idle": false,
+    "working": true,
+    "needs_approval": false,
+    "events_lost": true,
+    "may_show_dialog": true,
+    "background_shells": 0
+   }
+  },
+  {
+   "name": "lost events, then a late idle",
+   "row": {
+    "kind": "opencode",
+    "agent_state": "waiting",
+    "agent_state_at": "2026-10-31T09:30:00.000Z",
+    "finished_at": null,
+    "agent_failed_at": null,
+    "agent_background": null,
+    "agent_background_at": null,
+    "agent_background_shells": null,
+    "open_asks": 0,
+    "open_question_asks": 0,
+    "open_review_asks": 0,
+    "spec_review_round": 0,
+    "run_started_at": "2026-10-31T09:00:00.000Z",
+    "live_children": 0,
+    "agent_watch_issue": "unreadable"
+   },
+   "expect": {
+    "state": "working",
+    "hooks_reported": false,
+    "idle": false,
+    "working": true,
+    "needs_approval": false,
+    "events_lost": true,
+    "may_show_dialog": true,
+    "background_shells": 0
+   }
+  },
+  {
+   "name": "lost events, then a late permission prompt",
+   "row": {
+    "kind": "opencode",
+    "agent_state": "approval",
+    "agent_state_at": "2026-10-31T09:30:00.000Z",
+    "finished_at": null,
+    "agent_failed_at": null,
+    "agent_background": null,
+    "agent_background_at": null,
+    "agent_background_shells": null,
+    "open_asks": 0,
+    "open_question_asks": 0,
+    "open_review_asks": 0,
+    "spec_review_round": 0,
+    "run_started_at": "2026-10-31T09:00:00.000Z",
+    "live_children": 0,
+    "agent_watch_issue": "unreadable"
+   },
+   "expect": {
+    "state": "working",
+    "hooks_reported": false,
+    "idle": false,
+    "working": true,
+    "needs_approval": false,
+    "events_lost": true,
+    "may_show_dialog": true,
+    "background_shells": 0
+   }
+  },
+  {
+   "name": "codex's unreadable rollout loses no events",
+   "row": {
+    "kind": "codex",
+    "agent_state": "waiting",
+    "agent_state_at": "2026-10-31T09:30:00.000Z",
+    "finished_at": null,
+    "agent_failed_at": null,
+    "agent_background": null,
+    "agent_background_at": null,
+    "agent_background_shells": null,
+    "open_asks": 0,
+    "open_question_asks": 0,
+    "open_review_asks": 0,
+    "spec_review_round": 0,
+    "run_started_at": "2026-10-31T09:00:00.000Z",
+    "live_children": 0,
+    "agent_watch_issue": "unreadable"
+   },
+   "expect": {
+    "state": "stopped",
+    "hooks_reported": true,
+    "idle": true,
+    "working": false,
+    "needs_approval": false,
+    "background_shells": 0
+   }
+  },
+  {
+   "name": "an opencode permission prompt",
+   "row": {
+    "kind": "opencode",
+    "agent_state": "approval",
+    "agent_state_at": "2026-10-31T09:30:00.000Z",
+    "finished_at": null,
+    "agent_failed_at": null,
+    "agent_background": null,
+    "agent_background_at": null,
+    "agent_background_shells": null,
+    "open_asks": 0,
+    "open_question_asks": 0,
+    "open_review_asks": 0,
+    "spec_review_round": 0,
+    "run_started_at": "2026-10-31T09:00:00.000Z",
+    "live_children": 0,
+    "agent_watch_issue": null
+   },
+   "expect": {
+    "state": "needs_approval",
+    "hooks_reported": true,
+    "idle": false,
+    "working": false,
+    "needs_approval": true,
+    "may_show_dialog": true,
+    "background_shells": 0
+   }
   }
  ],
  "note": "idle/working/needs_approval mirror SessionControl.isIdle / isWorking and the lineCheck needs-approval test (Swift)"

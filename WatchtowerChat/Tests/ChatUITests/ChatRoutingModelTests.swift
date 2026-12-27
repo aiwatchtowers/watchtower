@@ -15,7 +15,7 @@ final class ChatRoutingModelTests: XCTestCase {
     private func catalog(status: String? = ChatRoutingModelTests.status, statusError: String? = nil) throws -> ChatRoutingCatalog {
         ChatRoutingCatalog(providers: [
             .init(id: "claude", displayName: "Claude", reservePeer: "codex", models: ["opus", "haiku"],
-                  caps: ChatProviderCaps(images: true, pdfs: true, readFolder: true, claudeAITools: true)),
+                  caps: ChatProviderCaps(images: true, pdfs: true, readFolder: true, assistantConnectors: true)),
             .init(id: "codex", displayName: "Codex", reservePeer: "claude", models: ["gpt-5.6-sol"],
                   caps: ChatProviderCaps(images: true, readFolder: true))
         ], status: try status.map { try ChatRoutingStatus.parse(Data($0.utf8)) }, statusError: statusError)
@@ -297,5 +297,71 @@ final class ChatRoutingModelTests: XCTestCase {
             """)
         off.show(9, actual: "codex", reason: "quota_exhausted")
         XCTAssertEqual(off.routing.capabilities?.pdfs, true, "fallback off: a historical reserve does not gate")
+    }
+
+    // MARK: - A pick goes with every turn
+
+    /// The routing of the one turn `press` sends in chat 7 after `pick`.
+    private func routing(
+        _ pick: ChatRouting?,
+        of press: (ChatConversationModel, ChatComposerModel) async -> Void
+    ) async throws -> (mode: ChatTurnMode, routing: ChatRouting?) {
+        let client = FakeChatClient()
+        let conversation = ChatConversationModel(client: client, conversationID: 7, clock: ManualClock())
+        defer { conversation.stop() }
+        let composer = ChatComposerModel(conversation: conversation)
+        conversation.store.apply(.snapshot(ChatUIFixtures.feed(messages: [
+            ChatUIFixtures.message(1, role: "user", text: "Hi"), ChatUIFixtures.message(2)
+        ])))
+        composer.routing = pick
+        await press(conversation, composer)
+        XCTAssertEqual(client.ops.count, 1)
+        guard case let .turn(request)? = client.ops.first else { throw FakeChatClient.Broken() }
+        return (request.mode, request.routing)
+    }
+
+    private let codex = ChatRouting(mode: "pinned", provider: "codex")
+
+    func testRegenerateCarriesThePick() async throws {
+        let sent = try await routing(codex) { conversation, _ in await conversation.regenerate(2) }
+        XCTAssertEqual(sent.mode, .regenerate)
+        XCTAssertEqual(sent.routing, codex)
+    }
+
+    func testRetryCarriesThePick() async throws {
+        let sent = try await routing(codex) { conversation, _ in await conversation.retry(2) }
+        XCTAssertEqual(sent.mode, .retry)
+        XCTAssertEqual(sent.routing, codex)
+    }
+
+    func testContinueCarriesThePick() async throws {
+        let sent = try await routing(codex) { conversation, _ in await conversation.continueStopped(2) }
+        XCTAssertEqual(sent.mode, .continue)
+        XCTAssertEqual(sent.routing, codex)
+    }
+
+    func testAFixedTextCarriesThePick() async throws {
+        let sent = try await routing(codex) { _, composer in await composer.sendFixed("Yes") }
+        XCTAssertEqual(sent.routing, codex)
+    }
+
+    func testArtifactCommentsCarryThePick() async throws {
+        let sent = try await routing(codex) { _, composer in _ = await composer.sendArtifactComments([1]) }
+        XCTAssertEqual(sent.routing, codex)
+    }
+
+    /// With no pick the engine keeps the conversation's own routing.
+    func testWithoutAPickNoTurnCarriesARouting() async throws {
+        let presses: [(ChatConversationModel, ChatComposerModel) async -> Void] = [
+            { conversation, _ in await conversation.regenerate(2) },
+            { conversation, _ in await conversation.retry(2) },
+            { conversation, _ in await conversation.continueStopped(2) },
+            { _, composer in await composer.sendFixed("Yes") },
+            { _, composer in _ = await composer.sendArtifactComments([1]) }
+        ]
+        for press in presses {
+            let sent = try await routing(nil, of: press)
+            XCTAssertNil(sent.routing, "\(sent.mode)")
+        }
     }
 }

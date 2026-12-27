@@ -232,7 +232,7 @@ final class PlansUsageTests: XCTestCase {
         let fetched = try XCTUnwrap(wire.line?.startAt)
         let plot = try PlanUsagePlot.decode(text, fetchedAt: fetched, limits: [value])
         let status = PlanUsageStatus(state: "ok", reason: "", plan: "", fetchedAt: fetched, lastError: "",
-                                     limits: [value], breakdown: [], plot: plot,
+                                     limits: [value], breakdown: [], provider: .claude, plot: plot,
                                      history: [value.key: [PlanUsageSample(takenAt: fetched, percent: 40, resetsAt: value.resetsAt)]],
                                      publicationIntegrity: .verified)
         XCTAssertEqual(try status.forecast(for: value, now: fetched).line, wire.line)

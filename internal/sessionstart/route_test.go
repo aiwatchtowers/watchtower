@@ -79,7 +79,7 @@ func registered(sessionhost.FrameType, []byte) (sessionhost.FrameType, []byte) {
 }
 
 func TestRegisterRouteCodexNeedsTheRouteThreadHost(t *testing.T) {
-	codex := sessionhost.RegisterRouteMsg{RunToken: "tok", Kind: sessionagent.RouteCodexAppServer, Socket: "/s/cx-00000001"}
+	codex := sessionhost.RegisterRouteMsg{RunToken: "tok", Kind: sessionagent.RouteAppServer, Socket: "/s/cx-00000001"}
 	t.Run("an old host is sent nothing", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			h := &fakeRouteHost{features: oldHost, reply: registered}
@@ -107,7 +107,7 @@ func TestRegisterRouteCodexNeedsTheRouteThreadHost(t *testing.T) {
 	t.Run("Claude's channel needs no feature", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			h := &fakeRouteHost{features: oldHost, reply: registered}
-			m := sessionhost.RegisterRouteMsg{RunToken: "tok", Kind: sessionagent.RouteClaudeSocket, Socket: "/s/c.sock", Secret: "x", Conversation: "conv"}
+			m := sessionhost.RegisterRouteMsg{RunToken: "tok", Kind: sessionagent.RouteMessagingSocket, Socket: "/s/c.sock", Secret: "x", Conversation: "conv"}
 			if err := Dialer(h.dial).RegisterRoute(t.Context(), m, "host.sock", time.Second); err != nil {
 				t.Fatalf("RegisterRoute = %v", err)
 			}

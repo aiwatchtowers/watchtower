@@ -8,7 +8,7 @@ import XCTest
 final class ChatTitleMenuTests: XCTestCase {
     private let projects = [ChatList.Project(id: 7, name: "acme-platform"), ChatList.Project(id: 8, name: "acme-site")]
 
-    private let everything = ChatProviderCaps(images: true, pdfs: true, readFolder: true, claudeAITools: true, chatGate: true)
+    private let everything = ChatProviderCaps(images: true, pdfs: true, readFolder: true, assistantConnectors: true, chatGate: true)
 
     private struct Rig {
         let client: FakeChatClient
@@ -257,6 +257,30 @@ final class ChatTitleMenuTests: XCTestCase {
     func testAListDuringTheFirstSendKeepsTheSentProject() async throws {
         let started = ChatTurnStarted(userMessageID: 1, assistantMessageID: 2, turnID: "t1", conversationID: 12)
         let (rig, _) = try await sendWhileTheProjectGoes(.applied(.turn(started)))
+        XCTAssertEqual(rig.content().project, .fixed("acme-site"))
+    }
+
+    /// The very first list comes while the chat is being made: it is not lost, and the chat keeps its project.
+    func testTheFirstListDuringTheFirstSendIsKept() async throws {
+        let client = FakeChatClient()
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return .applied(.turn(ChatTurnStarted(userMessageID: 1, assistantMessageID: 2, turnID: "t1", conversationID: 12)))
+        }
+        let rig = rig(client: client)
+        rig.composer.newChatChoices = nil
+        rig.composer.projectID = 8
+        rig.composer.draft = "New topic"
+        let send = Task { await rig.composer.send() }
+        guard case .turn? = await client.nextOp() else { return XCTFail("no chat_turn") }
+        rig.composer.offerProjects(projects)
+        await gate.release()
+        let sent = await send.value
+        XCTAssertTrue(sent)
+        XCTAssertEqual(rig.composer.conversation.conversationID, 12)
+        XCTAssertEqual(rig.composer.newChatChoices, ChatNewChatChoices(projects: projects))
+        XCTAssertEqual(rig.composer.projectID, 8)
         XCTAssertEqual(rig.content().project, .fixed("acme-site"))
     }
 

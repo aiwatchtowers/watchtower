@@ -116,7 +116,7 @@ struct SessionChatView: View {
             let current = status.flatMap { $0.state.live ? $0 : nil }
             // Read the observable draft only when a reported turn would take the live terminal off screen.
             if current?.at != nil, !(terminalAlreadyShown && hasDraft()) { return nil }
-            if current == nil, session.claudeSessionID != nil, !terminalAlreadyShown, !terminalVisible { return .loading }
+            if current == nil, session.agentSessionID != nil, !terminalAlreadyShown, !terminalVisible { return .loading }
             return terminalVisible ? .inTerminalPane : .inWorkchat
         }
     }
@@ -297,7 +297,8 @@ struct SessionChatView: View {
         }
         // Each hook write for the session reads its permission prompt again
         // (its hook writes the row and the state): keyed on the stamp
-        // too, so a second prompt within one state poll is still read.
+        // too, so a second prompt within one state poll is still read, and
+        // on the terminal dialog to show.
         .task(id: WorkchatModel.PermissionReadKey(vm.sessionStatuses[sessionID])) {
             await workchat?.refreshPermission()
         }
@@ -651,6 +652,7 @@ struct SessionChatView: View {
                     working: workingForInput,
                     holdsUntilIdle: workchat.holdsUntilIdle,
                     holdPreview: workchat.holdPreview(for: line.id),
+                    eventsLost: workchat.eventsLost,
                     onSendTogether: { Task { await workchat.sendTogether(line.id) } },
                     onCancel: { workchat.cancel(line.id) },
                     onShowTerminal: showInTerminal
@@ -679,7 +681,8 @@ struct SessionChatView: View {
         guard let toID = message.toSessionID, let receiver = vm.session(toID, projectID: projectID) else { return nil }
         let state = vm.sessionState(receiver)
         let hold = PeerBubblePresentation.Hold.of(
-            receiverNeedsApproval: state.kind == .needsApproval,
+            receiverNeedsApproval: state.kind == .needsApproval || vm.sessionStatuses[toID]?.promptUp == true,
+            receiverEventsLost: state.eventsLost,
             receiverWorking: state.kind == .working || state.kind == .background)
         return PeerBubblePresentation.waiting(title: receiver.title, hold: hold,
                                               daemonRunning: !appState.readinessCenter.daemonDown)
