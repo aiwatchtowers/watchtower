@@ -38,9 +38,21 @@ When only the owner can decide, the card also shows a banner like today's "Needs
 
 The recipe works on this Mac in every case.
 
+## Added after the first approval (ask #3240)
+
+The spec review found cases the first round had no screen for. They are under **Added after the first approval** in the mockup.
+
+- **Compare…** opens in the side panel, main's text beside this Mac's. **Keep Mine** puts the owner's text on `main`. **Take Main's** replaces the recipe on this Mac. Closing the panel changes nothing.
+- **A deleted recipe that is still on `main`** stays in the list as "Deleted here, still on main" until it is settled. If somebody else changed it, the button is **Compare…**. If a hook refused the deletion, the buttons are **Restore** (puts the recipe back, turned off) and **Try Again**.
+- **git could not sign in, or does not know the author's name:** the banner "Could not push to main" with git's own line and **Try Again**; one notification per folder.
+- **Switching a folder to In Git** asks first, but only when it already has approved recipes that are not in git: "Push 2 recipes to main?", with their names.
+- **Words when a hook refuses.** The app does not know the check's name or the line it objects to. The banner shows the last line the check printed; the list row and the notification say "the repository's check refused it". This replaces the first round's "Leak Check found an email address on line 12".
+- **With the app closed** nothing is pushed. The recipe goes out the next time the app opens.
+- **A branch without the repository's hook file:** the app runs the hook from a temporary checkout of `main`, so the check is not skipped. No screen.
+
 ## Unchanged
 
-**Only on This Mac** and **Remove from Git…** work as they do today. Leak Check runs through the repository's own pre-push hook; a repository without hooks gets no check.
+**Only on This Mac** and **Remove from Git…** work as they do today. Leak Check runs through the repository's own pre-push hook; a repository that has no hook gets no check.
 
 ## Checked in throwaway repositories (git 2.54)
 
