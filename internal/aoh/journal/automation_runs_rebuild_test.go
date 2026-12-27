@@ -18,13 +18,13 @@ import (
 // downHarnessRebuilds takes the file from the current version to 261 with the
 // Down of migrations 00262-00265 and of 00268 (permission_requests' terminal_*
 // columns), 00271 (terminal_sessions' hook_plugin_at and held_prompt) and
-// 00272 (automation_pushes) above them.
+// 00274 (automation_pushes) above them.
 func downHarnessRebuilds(t *testing.T, d *sql.DB) {
 	t.Helper()
 	dir := filepath.Join("..", "..", "db", "migrations")
 	files, err := filepath.Glob(filepath.Join(dir, "0026[2-5]_*.sql"))
 	require.NoError(t, err)
-	for _, name := range []string{"00268_*.sql", "00271_*.sql", "00272_*.sql"} {
+	for _, name := range []string{"00268_*.sql", "00271_*.sql", "00274_*.sql"} {
 		above, err := filepath.Glob(filepath.Join(dir, name))
 		require.NoError(t, err)
 		files = append(files, above...)
@@ -59,7 +59,7 @@ func TestAOHTriggersSurviveAutomationRunsRebuild(t *testing.T) {
 			// and blocks (00259): goose refuses to apply versions below
 			// the file's current one. The sign-ins (00270) and the
 			// transcripts' prefix index (00269) go first, by hand; then the
-			// harness rebuilds (00262-00265), 00268, 00271 and 00272 go
+			// harness rebuilds (00262-00265), 00268, 00271 and 00274 go
 			// back by their own Down, so the reopen runs them over the
 			// installed triggers too.
 			for _, stmt := range []string{
