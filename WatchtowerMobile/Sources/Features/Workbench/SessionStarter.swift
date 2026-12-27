@@ -701,8 +701,10 @@ final class SessionStarter {
         dropSeen()
     }
 
-    func sheetClosed(_ id: UUID) {
+    /// The start sheet `id` closed; on `tab`'s host it takes its open hand-over with it (`startSheetHandOvers`).
+    func sheetClosed(_ id: UUID, on tab: AppTab? = nil) {
         sheets[id] = nil
+        if let tab { startSheetHandOvers[tab] = nil }
         dropSeen()
     }
 
@@ -796,6 +798,14 @@ final class SessionStarter {
     /// Opens `model`'s hand-over sheet, filled from the kept start `row` unless it has text of its own: the hand-over sent
     /// from the sheet `row` filled settles that start, also when it was closed and opened again in between.
     /// Closing alone settles nothing.
+    /// The start sheet's Try again on a kept start that reopens its filled hand-over over that sheet on `tab`'s
+    /// host: recorded before the form opens, so the session's screen beside the sheet reads it when the form shows and
+    /// leaves the goal over the start sheet (final review F2).
+    func retryFilledSheet(_ model: WatchmanSessionViewModel, session: Int64, filledFrom row: PendingAction?, on tab: AppTab) {
+        startSheetHandOvers[tab] = session
+        openHandOver(model, filledFrom: row, targetText: "")
+    }
+
     func openHandOver(_ model: WatchmanSessionViewModel, filledFrom row: PendingAction?, targetText: String) {
         let kept = row.flatMap { try? WatchmanStartParams(wireParams: $0.action.params) }
         model.openHandOver(targetText: targetText, kept: kept) { [weak self] in self?.filledHandOvers[$0] = row?.id }

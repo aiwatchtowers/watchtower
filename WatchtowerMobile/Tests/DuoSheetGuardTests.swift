@@ -22,9 +22,10 @@ final class DuoSheetGuardTests: XCTestCase {
     /// The parent is built only by `TabSheetHost` (`testNestedSheetParentsAreHostSheets`), so a fold builds neither
     /// again and the nested sheet keeps its text; the host has one sheet a tab, and moving the nested one there would
     /// close the sheet it sits over.
+    /// `parent`: the type name of the host sheet it sits over, declared in `file`.
     static let nestedInHostSheet: [(file: String, presents: String, parent: String)] = [
         // Watchman's goal form, over the start sheet (`TabSheet.startSession`).
-        ("Features/Workbench/StartSessionSheet.swift", "HandOverKeptSheet", "StartSessionSheet(")
+        ("Features/Workbench/StartSessionSheet.swift", "HandOverKeptSheet", "StartSessionSheet")
     ]
 
     /// Every presenter the classification knows: display-only and nested.
@@ -75,9 +76,11 @@ final class DuoSheetGuardTests: XCTestCase {
     func testNestedSheetParentsAreHostSheets() throws {
         let files = try allSwiftFiles()
         for nested in Self.nestedInHostSheet {
-            let builders = try files.filter { file in
+            // `Parent(`, `Parent.init(`, with any space or line break before the parenthesis.
+            let construction = try NSRegularExpression(pattern: #"\b"# + nested.parent + #"\s*(\.init)?\s*\("#)
+            let builders = try files.filter { $0 != nested.file }.filter { file in
                 let text = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
-                return text.contains(nested.parent)
+                return construction.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length)) != nil
             }
             XCTAssertEqual(builders, ["App/TabSheetHost.swift"], "\(nested.parent) is built only by the tab's host")
         }

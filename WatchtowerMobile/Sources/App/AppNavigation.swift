@@ -175,7 +175,15 @@ final class AppNavigation {
     /// the path (a segment tap) and by `showSessions` (a start's Show sessions opens it on Sessions); both run on the
     /// main actor, the last write wins. Forgotten once the workbench leaves the path (back to the list, another workbench, an alert tap on
     /// an iPhone): reopened, a workbench opens on Sessions, as on an iPhone today.
-    var workbenchSegments: [Int64: WorkbenchView.Segment] = [:]
+    var workbenchSegments: [Int64: WorkbenchView.Segment] = [:] {
+        didSet {
+            // Leaving Automations closes its Run confirmation: left set, it would come back with the segment (final
+            // review F4). A fold builds the segment again without a write here, so it keeps the dialog.
+            for (id, run) in automationRuns where oldValue[id] == .automations && workbenchSegments[id] != .automations {
+                run.flow.confirming = nil
+            }
+        }
+    }
     /// The opened workbench's board filter and search, kept and forgotten as `workbenchSegments`, and also dropped
     /// when the owner leaves its Board segment. Written by its `BoardView` (the filter, search and column mode) and
     /// cleared by its `WorkbenchView` (a segment change); both run on the main actor, so the last write wins.

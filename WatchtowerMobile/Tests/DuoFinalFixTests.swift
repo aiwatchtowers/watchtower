@@ -171,4 +171,111 @@ final class DuoFinalFixTests: XCTestCase {
         XCTAssertNil(WorkbenchView.openedAnchor(menu, detail: DuoLayoutTests.target(430)), "a target is not in Sessions")
         XCTAssertNil(WorkbenchView.openedAnchor(menu, detail: nil))
     }
+
+    /// Round 2: a row outside the folds or in a fold already open is scrolled to straight away, nothing left
+    /// pending; a closed fold is scrolled to and opens, its row waiting for the fold's content.
+    func testOpenedScrollGoesStraightToARowInAnOpenFold() {
+        let row = WorkbenchRowAnchor.session(7)
+        let open = WorkbenchView.OpenedScroll((.older, row)) { _ in true }
+        XCTAssertEqual(open, WorkbenchView.OpenedScroll((nil, row)) { _ in false }, "as a row outside the folds")
+        XCTAssertEqual(open.target, row)
+        XCTAssertFalse(open.atTop)
+        XCTAssertNil(open.pending, "nothing waits for a fold already built")
+
+        let closed = WorkbenchView.OpenedScroll((.closed, row)) { $0 == .older }
+        XCTAssertEqual(closed.target, WorkbenchView.RowFold.closed.scrollID)
+        XCTAssertTrue(closed.atTop)
+        XCTAssertEqual(closed.pending, .init(fold: .closed, row: row))
+    }
+
+    // MARK: - Round 2: the goal sheet and the Run confirmation
+
+    /// Item 1: the session's goal sheet closed from the navigation's side (here `dismissSheet`, as an alert tap or a
+    /// pop does) closes the cached model's form, keeping what was typed: opening the session again shows no goal
+    /// sheet, and the next hand-over opens with the text.
+    func testANavigationDismissalClosesTheGoalAndKeepsItsText() async throws {
+        let root = try await WorkbenchHostedDemo.root(self)
+        let host = HostedStack(RootTabView(), env: root.env, linking: root.linking, size: DuoLayoutTests.phone)
+        defer { host.close() }
+        let navigation = root.env.navigation
+        navigation.tab = .workbench
+        // The session's record and agent as the replica would hold them (the demo's session 10 has neither; the
+        // center's replica watch may hand its own state in meanwhile, so it is fed again before the second open).
+        let feed = {
+            root.env.watchmanSessions.receive(.init(records: [10: WatchmanSession(
+                sessionID: 10, targetID: 430, armed: false, since: nil, goal: nil, merging: .stored(.umbrella))],
+                agents: [10: .claudeCode]))
+        }
+        feed()
+        let model = root.env.watchmanSessions.model(sessionID: 10)
+        navigation.workbenchPath = [DuoLayoutTests.acme, DuoLayoutTests.session(10)]
+        model.openHandOver(targetText: "")
+        try await DuoLayoutTests.turn(host, "the goal sheet on the host") {
+            if case .watchmanGoal? = navigation.sheet[.workbench] { true } else { false }
+        }
+        model.form?.goal = "typed-goal"
+
+        navigation.dismissSheet(in: .workbench)
+        XCTAssertNil(model.form, "the form closes with the sheet")
+        navigation.workbenchPath = [DuoLayoutTests.acme]
+        try await DuoLayoutTests.turn(host, "back on the workbench") { navigation.workbenchPath.count == 1 }
+        try await DuoLayoutTests.turn(host, "the dismissed sheet gone") { DuoFoldStateTests.presented(host).isEmpty }
+        navigation.workbenchPath = [DuoLayoutTests.acme, DuoLayoutTests.session(10)]
+        _ = host.pump { false }
+        XCTAssertNil(navigation.sheet[.workbench], "no stale goal sheet on the session opened again")
+        XCTAssertTrue(DuoFoldStateTests.presented(host).isEmpty, "nothing presented over it")
+
+        feed()
+        XCTAssertTrue(model.canHandOver)
+        model.openHandOver(targetText: "")
+        XCTAssertEqual(model.form?.goal, "typed-goal", "the draft is kept")
+    }
+
+    /// Item 3: a fold keeps the Run confirmation up; only leaving the segment closes it.
+    func testAFoldKeepsTheRunConfirmation() async throws {
+        let root = try await WorkbenchHostedDemo.root(self)
+        let host = HostedStack(RootTabView(), env: root.env, linking: root.linking, size: DuoLayoutTests.phone)
+        defer { host.close() }
+        let navigation = root.env.navigation
+        navigation.tab = .workbench
+        navigation.workbenchSegments[DemoSeed.acmeID] = .automations
+        navigation.workbenchPath = [DuoLayoutTests.acme]
+        try await DuoLayoutTests.turn(host, "the Automations segment shows") { navigation.automationRuns[DemoSeed.acmeID] != nil }
+        let run = try XCTUnwrap(navigation.automationRuns[DemoSeed.acmeID])
+        let release = try XCTUnwrap(root.env.workbenchReplica.snapshot.workbench(DemoSeed.acmeID)?.automations?.first)
+        run.tap(release)
+        XCTAssertEqual(run.flow.confirming, release)
+        _ = host.pump { false }
+
+        host.resize(to: DuoLayoutTests.inner)
+        try await DuoLayoutTests.turn(host, "two columns") { navigation.columnMode == .columns }
+        _ = host.pump { false }
+        XCTAssertTrue(navigation.automationRuns[DemoSeed.acmeID] === run, "the same run")
+        XCTAssertEqual(run.flow.confirming, release, "the confirmation is still up after the fold")
+    }
+
+    /// Item 3: switching the segment closes the confirmation, and leaving the workbench drops the run with it, so
+    /// neither comes back when Automations shows again.
+    func testLeavingTheSegmentClosesTheRunConfirmation() async throws {
+        let env = try await WorkbenchHostedDemo.root(self).env
+        let navigation = env.navigation
+        navigation.workbenchPath = [DuoLayoutTests.acme]
+        navigation.workbenchSegments[DemoSeed.acmeID] = .automations
+        let release = try XCTUnwrap(env.workbenchReplica.snapshot.workbench(DemoSeed.acmeID)?.automations?.first)
+        let run = WorkbenchAutomationsView.run(DemoSeed.acmeID, replica: env.workbenchReplica, writer: env.boardWriter, env: env)
+        run.tap(release)
+
+        navigation.workbenchSegments[DemoSeed.acmeID] = .automations
+        XCTAssertEqual(run.flow.confirming, release, "a write of the same segment leaves it")
+        navigation.workbenchSegments[DemoSeed.acmeID] = .board
+        XCTAssertNil(run.flow.confirming, "the segment switch closes it")
+
+        navigation.workbenchSegments[DemoSeed.acmeID] = .automations
+        run.tap(release)
+        navigation.workbenchPath = []
+        navigation.workbenchPath = [DuoLayoutTests.acme]
+        let back = WorkbenchAutomationsView.run(DemoSeed.acmeID, replica: env.workbenchReplica, writer: env.boardWriter, env: env)
+        XCTAssertFalse(back === run, "the closed workbench's run is gone")
+        XCTAssertNil(back.flow.confirming, "no confirmation when the workbench opens again")
+    }
 }

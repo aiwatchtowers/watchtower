@@ -219,9 +219,10 @@ final class WatchmanStartHub {
         starter.sheet(id, shows: subject)
     }
 
-    func closeSheet(_ subject: StartSubject = target) {
+    /// `tab`: the host the sheet sat on, which its open hand-over leaves with it.
+    func closeSheet(_ subject: StartSubject = target, on tab: AppTab? = nil) {
         guard let id = sheets.removeValue(forKey: subject) else { return }
-        starter.sheetClosed(id)
+        starter.sheetClosed(id, on: tab)
     }
 
     /// The start sent from its sheet, which stays open, with its row.

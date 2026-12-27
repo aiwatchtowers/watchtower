@@ -32,7 +32,7 @@ struct WorkbenchView: View {
     @State private var showClosed = false
     @State private var showOlder = false
     /// The opened row inside a fold the list was taken to; the fold's content scrolls on to it once built.
-    @State private var pendingRow: String?
+    @State private var pendingRow: OpenedScroll.Pending?
     /// The session whose Close Session… waits for the confirmation, and the confirmation shown.
     @State private var closingSession: Int64?
     @State private var closeShown: SessionActionsModel.CloseConfirmation?
@@ -306,6 +306,9 @@ struct WorkbenchView: View {
             sessionsScroll(menu, proxy)
                 // A fold builds this list again: it opens at the row the detail shows (iPhone Duo spec §5).
                 .onAppear { scrollToOpened(menu, proxy) }
+                // A fold closed before its content took the list on: a later open must not jump to that row.
+                .onChange(of: showOlder) { _, shown in if !shown, pendingRow?.fold == .older { pendingRow = nil } }
+                .onChange(of: showClosed) { _, shown in if !shown, pendingRow?.fold == .closed { pendingRow = nil } }
         }
     }
 
@@ -315,27 +318,47 @@ struct WorkbenchView: View {
     /// to the fold first, and the fold's content, once built, takes it on to the row (`scrollToPendingRow`).
     private func scrollToOpened(_ menu: WorkbenchMenuModel, _ proxy: ScrollViewProxy) {
         guard mode != .stack, let anchor = Self.openedAnchor(menu, detail: env.navigation.workbenchDetailPath.first) else {
+            pendingRow = nil
             return
         }
-        switch anchor.fold {
-        case .older?:
-            pendingRow = anchor.row
-            showOlder = true
-        case .closed?:
-            pendingRow = anchor.row
-            showClosed = true
-        case nil:
-            break
+        let scroll = OpenedScroll(anchor) { $0 == .older ? showOlder : showClosed }
+        pendingRow = scroll.pending
+        switch scroll.pending?.fold {
+        case .older?: showOlder = true
+        case .closed?: showClosed = true
+        case nil: break
         }
         // After the rows are laid out.
-        Task { proxy.scrollTo(anchor.fold?.scrollID ?? anchor.row, anchor: anchor.fold == nil ? .center : .top) }
+        Task { proxy.scrollTo(scroll.target, anchor: scroll.atTop ? .top : .center) }
     }
 
-    /// The fold's content was built: the row the list was taken to the fold for is now there to scroll to.
-    private func scrollToPendingRow(_ proxy: ScrollViewProxy) {
-        guard let row = pendingRow else { return }
+    /// `fold`'s content was built: the row the list was taken to that fold for is now there to scroll to.
+    private func scrollToPendingRow(in fold: RowFold, _ proxy: ScrollViewProxy) {
+        guard let pending = pendingRow, pending.fold == fold else { return }
         pendingRow = nil
-        Task { proxy.scrollTo(row, anchor: .center) }
+        Task { proxy.scrollTo(pending.row, anchor: .center) }
+    }
+
+    /// Where the list goes for the opened row (final review F6 round 2): straight to a row outside the folds or in a
+    /// fold already open; to a closed fold, which opens and takes the list on to the row once its content is built.
+    struct OpenedScroll: Equatable {
+        /// The row a closed fold's content scrolls on to.
+        struct Pending: Equatable {
+            let fold: RowFold
+            let row: String
+        }
+
+        let target: String
+        let atTop: Bool
+        let pending: Pending?
+
+        init(_ anchor: (fold: RowFold?, row: String), expanded: (RowFold) -> Bool) {
+            if let fold = anchor.fold, !expanded(fold) {
+                (target, atTop, pending) = (fold.scrollID, true, Pending(fold: fold, row: anchor.row))
+            } else {
+                (target, atTop, pending) = (anchor.row, false, nil)
+            }
+        }
     }
 
     /// The fold of Sessions that holds a row.
@@ -397,7 +420,7 @@ struct WorkbenchView: View {
                 if let older = menu.olderLabel {
                     DisclosureGroup(older, isExpanded: $showOlder) {
                         SessionCard(rows: menu.older, menu: listMenu) { askClose($0) }
-                            .onAppear { scrollToPendingRow(proxy) }
+                            .onAppear { scrollToPendingRow(in: .older, proxy) }
                     }
                     .id(WorkbenchRowAnchor.olderFold)
                     .font(.footnote)
@@ -421,7 +444,7 @@ struct WorkbenchView: View {
                                 .openedRow(AskRoute(id: ask.id), in: .workbench, scrollID: WorkbenchRowAnchor.ask(ask.id))
                             }
                         }
-                        .onAppear { scrollToPendingRow(proxy) }
+                        .onAppear { scrollToPendingRow(in: .closed, proxy) }
                     }
                     .id(WorkbenchRowAnchor.closedFold)
                     .font(.footnote)
@@ -441,8 +464,6 @@ struct WorkbenchView: View {
 /// the Mac's caption and the time, rows split by hairlines; each opens its
 /// workchat; a long press offers what `menu` gives the row (Close Session…).
 private struct SessionCard: View {
-    @Environment(AppEnvironment.self) private var env
-
     let rows: [SessionRowModel]
     let menu: (Int64) -> [WorkchatMenuItem]
     let onClose: (Int64) -> Void
@@ -458,8 +479,7 @@ private struct SessionCard: View {
                 }
                 .buttonStyle(.plain)
                 // The row whose session the detail column shows (iPhone Duo spec §5).
-                .selectedRow(env.navigation.isOpen(SessionRoute(id: row.id), in: .workbench))
-                .id(WorkbenchRowAnchor.session(row.id))
+                .openedRow(SessionRoute(id: row.id), in: .workbench, scrollID: WorkbenchRowAnchor.session(row.id))
                 .contextMenu { SessionRowMenu(id: row.id, menu: menu, onClose: onClose) }
             }
         }

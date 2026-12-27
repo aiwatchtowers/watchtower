@@ -51,9 +51,8 @@ struct WorkbenchAutomationsView: View {
             Button(AutomationRunText.run) { run.submit(automation, sheet: nil) }
             Button("Cancel", role: .cancel) {}
         }
-        // The dialog closes with the segment; left set, it would come back when the segment shows again (final review
-        // F4). The run this body read, not `self.run`: that would make a run again for a workbench already closed.
-        .onDisappear { [run] in run.flow.confirming = nil }
+        // A fold builds the segment again and keeps the dialog: it closes only once the segment is left
+        // (`AppNavigation.workbenchSegments`) or the run is dropped with its workbench (final review F4).
     }
 
     /// This workbench's run, kept by the navigation (`AppNavigation.automationRuns`); its start form opens on the

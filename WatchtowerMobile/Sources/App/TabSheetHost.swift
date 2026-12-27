@@ -45,9 +45,16 @@ enum TabSheet: Identifiable {
 
     /// The sheet left the tab's host, by whatever way (a swipe, a navigation that closed its opener, another sheet in
     /// its place): an Automations start form is no longer its run's open form, so the run's next tap does not present
-    /// it again (final review C3). The host's `onDismiss` still tells the run it closed (`AutomationRunModel.closed`).
+    /// it again (final review C3), and the goal form closes on its model, keeping what was typed for the next open
+    /// (`closeForm`): the model outlives the screen (`WatchmanSessionCenter`), whose form watch would present the old
+    /// sheet again on the session's next open. The host's `onDismiss` still tells the run it closed
+    /// (`AutomationRunModel.closed`). A fold never comes here: it builds the columns again, not the tab's `sheet`.
     @MainActor func left() {
-        if case let .startForm(form, .automations(run)) = self, run.flow.form === form { run.flow.form = nil }
+        switch self {
+        case let .startForm(form, .automations(run)) where run.flow.form === form: run.flow.form = nil
+        case let .watchmanGoal(model): model.closeForm()
+        default: break
+        }
     }
 }
 

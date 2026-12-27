@@ -153,8 +153,7 @@ struct StartSessionSheet: View {
             images?.clear()
             watchman?.close()
             if let done = watchmanProgress(now: .now, place: .screen), done.isSeen { starter.forgetWatchmanStart(actionID: done.actionID) }
-            starter.sheetClosed(sheetID)
-            starter.startSheetHandOvers[hostTab] = nil
+            starter.sheetClosed(sheetID, on: hostTab)
         }
     }
 
@@ -683,9 +682,7 @@ private extension StartSessionSheet {
             (runner, startsAnew) = (.watchman, true)
             updateShown()
         case let .filledSheet(session)?:
-            // Recorded before the form opens: the session's screen beside this sheet reads it when the form shows.
-            starter.startSheetHandOvers[hostTab] = session
-            starter.openHandOver(env.watchmanSessions.model(sessionID: session), filledFrom: progress.row, targetText: "")
+            starter.retryFilledSheet(env.watchmanSessions.model(sessionID: session), session: session, filledFrom: progress.row, on: hostTab)
             retried = progress.actionID
         case let .handOver(row)?:
             retried = progress.actionID

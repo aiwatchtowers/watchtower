@@ -54,6 +54,48 @@ final class AutomationRunModelTests: XCTestCase {
         XCTAssertNil(run.flow.message)
     }
 
+    /// A start form's Run sends through the writer's sheet path: one run, carrying the sheet's values. The demo's
+    /// running "Changelog check" (no confirmation, no form) stands in for the replica's record: Run is checked
+    /// against it, and a running automation still takes a run.
+    func testAFormSheetsRunSendsTheSheet() async throws {
+        let env = try await demo()
+        env.navigation.workbenchPath = [DuoLayoutTests.acme]
+        let run = run(env)
+        let changelog = try XCTUnwrap(env.workbenchReplica.snapshot.workbench(DemoSeed.acmeID)?.automations?.first { $0.id == 72 })
+        let sheet = StartFormSheetModel(name: changelog.name, fields: changelog.inputs)
+
+        run.submit(changelog, sheet: sheet)
+        try await poll({ self.sentRuns(env) == 1 }, "the sheet's run is sent")
+        let row = try XCTUnwrap(try env.activeSession.store.pendingActions().first { $0.action.kind == .automationRun })
+        XCTAssertEqual(row.entityRecordName, BoardWriter.automationRecordName(72))
+        XCTAssertNil(run.flow.message)
+    }
+
+    /// A Run on an automation that changed meanwhile waits for its sheet to close, then takes the new route: here the
+    /// confirmation the replica's record now asks for. Nothing is sent before it.
+    func testARerouteTakesItsRouteOnceTheSheetClosed() async throws {
+        let env = try await demo()
+        env.navigation.workbenchPath = [DuoLayoutTests.acme]
+        let run = run(env)
+        let release = try release(env)
+        run.tap(try withForm(env))
+        let form = try XCTUnwrap(run.flow.form)
+        // Presented without a form or a confirmation; the replica's record asks first now.
+        let presented = WorkbenchAutomation(id: release.id, name: release.name, kind: release.kind, asksFirst: false, state: .runnable)
+
+        run.submit(presented, sheet: form)
+        XCTAssertEqual(run.flow.pendingReroute, release)
+        XCTAssertEqual(run.flow.message, StartFormText.changed)
+        XCTAssertNil(run.flow.confirming, "the sheet is still up: nothing presents yet")
+
+        env.navigation.dismissSheet(in: .workbench)
+        run.closed()
+        XCTAssertNil(run.flow.pendingReroute)
+        XCTAssertEqual(run.flow.confirming, release, "the new route: the confirmation")
+        XCTAssertNil(env.navigation.sheet[.workbench])
+        XCTAssertEqual(sentRuns(env), 0)
+    }
+
     /// A form opens on the Workbench tab's host, as the run's own sheet.
     func testAFormTapPresentsTheFormOnTheWorkbenchHost() async throws {
         let env = try await demo()
