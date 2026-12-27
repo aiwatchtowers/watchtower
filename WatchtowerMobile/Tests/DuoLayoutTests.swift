@@ -931,6 +931,60 @@ final class DuoLayoutTests: XCTestCase {
         XCTAssertEqual(navigation.alertOnScreen, .session(hubID: hubID, sessionID: 10))
     }
 
+    /// A fold opens the lane the owner folded, to show the detail's card, on screen only: the owner's folds keep it
+    /// closed, and a Sessions → Board switch (no fold) shows it closed again.
+    func testAutoOpenedLaneIsNotStored() async throws {
+        let (root, host) = try await workbenchTab(size: Self.portrait)
+        defer { host.close() }
+        let navigation = root.env.navigation
+        let store = root.env.boardFolds
+        let hub = root.env.activeHubID
+        navigation.workbenchPath = [Self.acme]
+        try await Self.turn(host, "acme with its segments") { Self.segments(host) != nil }
+        try await Self.pick(host, segment: "Board")
+        try await Self.pick(host, chip: "All")
+        store.update(hubID: hub, workbenchID: DemoSeed.acmeID) { $0.lanes["lane:Todo"] = false }
+        let card = "Search the board from the phone, #434"
+        navigation.workbenchPath = [Self.acme, Self.target(434)]
+        try await Self.turn(host, "the target alone, Show list on it") {
+            HostedStack.accessibilityLabels(in: host.window).contains("Show list")
+        }
+        host.resize(to: Self.landscape)
+        try await Self.turn(host, "the folded lane open, its card on screen in the left column") {
+            Self.columns(host, list: 2, detail: 2) && Self.onScreenInList(host, card)
+        }
+        XCTAssertEqual(store.folds(hubID: hub, workbenchID: DemoSeed.acmeID).lanes["lane:Todo"], false, "the owner's fold is kept")
+        try await Self.pick(host, segment: "Sessions")
+        try await Self.pick(host, segment: "Board")
+        try await Self.pick(host, chip: "All")
+        _ = host.pump { false }
+        XCTAssertFalse(Self.inList(host, card), "a segment switch shows the owner's fold")
+    }
+
+    /// Board → Sessions → Board opens the board as before, in one stack and in two columns: the filter is kept only
+    /// over a fold.
+    func testSegmentSwitchResetsBoardFilter() async throws {
+        for size in [Self.phone, Self.landscape] {
+            let (root, host) = try await workbenchTab(size: size)
+            defer { host.close() }
+            root.env.navigation.workbenchPath = [Self.acme]
+            try await Self.turn(host, "acme with its segments at \(size)") { Self.segments(host) != nil }
+            try await Self.pick(host, segment: "Board")
+            let opening = try XCTUnwrap(HostedStack.selectedAccessibilityLabels(in: host.window).first { $0 != "Board" })
+            try await Self.pick(host, chip: "Done")
+            try await Self.pick(host, segment: "Sessions")
+            try await Self.pick(host, segment: "Board")
+            _ = host.pump { false }
+            XCTAssertFalse(Self.chipSelected(host, "Done"), "the filter is not kept at \(size)")
+            XCTAssertTrue(HostedStack.selectedAccessibilityLabels(in: host.window).contains(opening), "the opening filter at \(size)")
+        }
+    }
+
+    /// `label` anywhere in the left column.
+    private static func inList(_ host: HostedStack, _ label: String) -> Bool {
+        HostedStack.labelledFrames(in: host.window).contains { $0.label.contains(label) && $0.frame.minX < PhoneMetrics.listColumn }
+    }
+
     /// `label` drawn in the left column, inside the window.
     private static func onScreenInList(_ host: HostedStack, _ label: String) -> Bool {
         HostedStack.labelledFrames(in: host.window).contains { element in
@@ -944,7 +998,15 @@ final class DuoLayoutTests: XCTestCase {
         let control = try XCTUnwrap(segments(host))
         control.selectedSegmentIndex = try XCTUnwrap((0..<control.numberOfSegments).first { control.titleForSegment(at: $0) == title })
         control.sendActions(for: .valueChanged)
-        try await turn(host, "\(title) shown") { selectedSegment(host) == title && (title != "Board" || showsBoard(host)) }
+        try await turn(host, "\(title) shown") {
+            guard selectedSegment(host) == title else { return false }
+            switch title {
+            case "Board": return showsBoard(host)
+            // The board gone (its All chip), so a pick back to Board builds a new one.
+            case "Sessions": return !HostedStack.accessibilityLabels(in: host.window).contains { $0.hasPrefix("All, ") }
+            default: return true
+            }
+        }
     }
 
     /// Taps the board's filter chip titled `title` and waits for it to be the selected one.

@@ -99,8 +99,9 @@ final class AppNavigation {
     /// on the path. Forgotten once the workbench leaves the path (back to the list, another workbench, an alert tap on
     /// an iPhone): reopened, a workbench opens on Sessions, as on an iPhone today.
     var workbenchSegments: [Int64: WorkbenchView.Segment] = [:]
-    /// The opened workbench's board filter and search, kept and forgotten as `workbenchSegments`; written only by its
-    /// `BoardView`.
+    /// The opened workbench's board filter and search, kept and forgotten as `workbenchSegments`, and also dropped
+    /// when the owner leaves its Board segment. Written by its `BoardView` (the filter, search and column mode) and
+    /// cleared by its `WorkbenchView` (a segment change); both run on the main actor, so the last write wins.
     var workbenchBoards: [Int64: BoardMemory] = [:]
 
     /// Bumped by an alert tap (`show(_:)`): the Workbench screens close the screens they pushed themselves

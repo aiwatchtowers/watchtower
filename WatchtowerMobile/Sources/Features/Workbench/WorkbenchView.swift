@@ -94,7 +94,12 @@ struct WorkbenchView: View {
         // The segment outlives a fold, which builds this view again (in memory only); the memory goes with the
         // workbench leaving the path, so a reopened workbench opens on Sessions (`AppNavigation.workbenchSegments`).
         .onAppear { restoreSegment() }
-        .onChange(of: segment) { rememberSegment() }
+        .onChange(of: segment) { old, _ in
+            // The owner leaving the Board segment: the board opens as before next time (its filter and search are
+            // kept only while Board stays chosen, `BoardView.restoreMemory`).
+            if old == .board, onPath { env.navigation.workbenchBoards[workbenchID] = nil }
+            rememberSegment()
+        }
         // A pick in the switcher: the segment shown now is the new workbench's.
         .onChange(of: workbenchID) { rememberSegment() }
         .toolbar {
@@ -530,7 +535,6 @@ enum WorkbenchRowAnchor {
     static func session(_ id: Int64) -> String { "session-\(id)" }
     static func target(_ id: Int64) -> String { "target-\(id)" }
     static func ask(_ id: Int64) -> String { "ask-\(id)" }
-    static func lane(_ id: String) -> String { "lane-\(id)" }
 }
 
 extension View {
