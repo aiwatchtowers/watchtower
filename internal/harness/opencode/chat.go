@@ -2,6 +2,7 @@ package opencode
 
 import (
 	"context"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"watchtower/internal/ai"
+	"watchtower/internal/chatsandbox"
 	"watchtower/internal/config"
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/acpkit"
@@ -25,6 +27,7 @@ type Client struct {
 	signIn     signIn
 	model      string
 	dbPath     string
+	readFolder string
 	mcpArgs    []string
 	mcpEnvVars []string
 	childEnv   []string
@@ -61,12 +64,20 @@ func NewClient(model, dbPath string, cfg *config.Config) *Client {
 // SetMCPArgs sets the extra flags of the watchtower MCP server.
 func (c *Client) SetMCPArgs(args []string) { c.mcpArgs = args }
 
+// SetReadFolder makes every call a read-only look at folder ("" = not): its
+// only tools are the folder tools of `watchtower mcp --read-folder`, with
+// Watchtower's read tools on the client's database, or without them when it
+// has none or runs with SetNoMCPServers. A folder call has a process of its
+// own, also under KeepSession, uses no gate, and fails when that server did
+// not live to the end of the answer. OpenCode does not run in folder.
+func (c *Client) SetReadFolder(folder string) { c.readFolder = folder }
+
 // SetMCPEnvVars names the variables of the child's environment handed to the
 // watchtower MCP server.
 func (c *Client) SetMCPEnvVars(names []string) { c.mcpEnvVars = names }
 
 // SetNoMCPServers runs with no MCP server and no other tool at all, also when
-// a gate is set.
+// a gate is set; only a read folder's own tools stay (SetReadFolder).
 func (c *Client) SetNoMCPServers() { c.noServers = true }
 
 // SetChildEnv sets the environment OpenCode starts from.
@@ -159,6 +170,11 @@ func (c *Client) request(system, user string) turnRequest {
 		env: c.env, signIn: &c.signIn, base: c.childEnv, model: c.model, system: system, user: user,
 		replay: replay, images: images, gate: c.gate, maxTurns: c.maxTurns,
 	}
+	if c.readFolder != "" {
+		r.folder, r.gate, r.tools = true, nil, ownTools
+		r.mcp = []acpkit.MCPServer{c.watchtowerServer()}
+		return r
+	}
 	if c.dbPath != "" && !c.noServers {
 		r.mcp = []acpkit.MCPServer{c.watchtowerServer()}
 		r.tools = ownTools
@@ -172,7 +188,23 @@ func (c *Client) request(system, user string) turnRequest {
 	return r
 }
 
-// watchtowerServer is `watchtower mcp` on the client's database.
+// folderOnly reports whether a folder call has nothing but the folder tools.
+func (c *Client) folderOnly() bool { return c.noServers || c.dbPath == "" }
+
+// serverArgs are the flags of the watchtower MCP server. The one of a folder
+// call takes no other flag, so mcpArgs stay out; open adds its ready file.
+func (c *Client) serverArgs() []string {
+	switch {
+	case c.readFolder == "":
+		return append([]string{"mcp", "--db-path", c.dbPath}, c.mcpArgs...)
+	case c.folderOnly():
+		return []string{"mcp", "--read-folder", c.readFolder, "--folder-only"}
+	}
+	return []string{"mcp", "--read-folder", c.readFolder, "--db-path", c.dbPath}
+}
+
+// watchtowerServer is `watchtower mcp` for the client's calls. With a folder it
+// gets the owner's variables that move the agents' folders.
 func (c *Client) watchtowerServer() acpkit.MCPServer {
 	bin, err := os.Executable()
 	if err != nil {
@@ -188,10 +220,10 @@ func (c *Client) watchtowerServer() acpkit.MCPServer {
 			env[name] = v
 		}
 	}
-	return acpkit.MCPServer{
-		Name: serverName, Command: bin, Env: env,
-		Args: append([]string{"mcp", "--db-path", c.dbPath}, c.mcpArgs...),
+	if c.readFolder != "" {
+		maps.Copy(env, chatsandbox.MovedAgentFolders(base))
 	}
+	return acpkit.MCPServer{Name: serverName, Command: bin, Env: env, Args: c.serverArgs()}
 }
 
 // call is one admitted turn, with toolsAreAnAnswer as in settle. The id is of the
@@ -201,7 +233,7 @@ func (c *Client) call(ctx context.Context, r turnRequest, sessionID string, tool
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(c.closed, cancel)()
-	if !c.keep {
+	if !c.keep || r.folder {
 		text, res, tokens, err = oneShot(ctx, r, toolsAreAnAnswer, each)
 		return text, "", res, tokens, err
 	}
@@ -336,10 +368,11 @@ func (c *Client) QuerySync(ctx context.Context, systemPrompt, userMessage, sessi
 	return text, &ai.Usage{Tokens: tokens}, nil
 }
 
-// InvocationProfile marks a run without tools as the reviewers' readonly one;
-// any other keeps its tools and is routed only before it starts.
+// InvocationProfile marks a run without tools, or with the folder tools
+// alone, as the reviewers' readonly one; any other keeps its tools and is
+// routed only before it starts.
 func (c *Client) InvocationProfile() providers.InvocationProfile {
-	if c.noServers {
+	if c.noServers || c.readFolder != "" && c.folderOnly() {
 		return providers.ReviewReadonly
 	}
 	return providers.ToolPreflight

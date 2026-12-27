@@ -365,6 +365,21 @@ func TestSpecReview01_RunWritesOnlyItsRow(t *testing.T) {
 	assert.Equal(t, beforeTables, dumpTables(t, f.d), "no table but spec_reviews changes")
 	assert.Equal(t, beforeFolder, folderState(t, f.folder), "the folder is untouched")
 
+	// So does a run on a provider that reads the folder through Watchtower's
+	// own tools (the real reviewer: cmd's TestSpecReview01_FolderToolsRunWritesOnlyItsRow).
+	fOwn, askOwn := runFixture(t)
+	fOwn.write(t, "docs/specs/x-design.md", runDoc)
+	beforeOwn, beforeOwnFolder := dumpTables(t, fOwn.d), folderState(t, fOwn.folder)
+	deps := fOwn.deps(&fakeAgent{out: runReply, codeRead: true})
+	deps.Provider = "opencode"
+	require.NoError(t, Run(context.Background(), deps, askOwn))
+	row, err = fOwn.d.GetSpecReview(askOwn)
+	require.NoError(t, err)
+	require.Equal(t, "done", row.Status)
+	assert.Equal(t, "opencode", row.Provider)
+	assert.Equal(t, beforeOwn, dumpTables(t, fOwn.d), "no table but spec_reviews changes")
+	assert.Equal(t, beforeOwnFolder, folderState(t, fOwn.folder), "the folder is untouched")
+
 	// A failing run writes only its row too.
 	f2, askID2 := runFixture(t)
 	before2 := dumpTables(t, f2.d)

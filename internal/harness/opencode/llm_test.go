@@ -140,6 +140,13 @@ func rpcFails(code, message, data string) string {
 // fake agent has not.
 func scripted(t *testing.T, answers map[string]string) *fakeLLM {
 	t.Helper()
+	return scriptedWith(t, answers, "")
+}
+
+// scriptedWith is scripted whose agent runs the shell lines first for each
+// request ($line), before it answers.
+func scriptedWith(t *testing.T, answers map[string]string, first string) *fakeLLM {
+	t.Helper()
 	all := map[string]string{
 		"initialize": helloAnswer, "session/new": newSession(paidModel), "session/prompt": stops("end_turn"), "session/delete": deleted,
 	}
@@ -150,6 +157,7 @@ func scripted(t *testing.T, answers map[string]string) *fakeLLM {
 	got := filepath.Join(dir, "got")
 	script := `echo $$ > '` + got + `.pid'
 while IFS= read -r line; do printf '%s\n' "$line" >> '` + got + `'
+` + first + `
 id=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"id":\([0-9]*\).*/\1/p')
 case "$line" in
 `

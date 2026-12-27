@@ -232,7 +232,7 @@ enum SpecReviewThreadSurface {
     }
 
     /// `capabilities` words the folder section for how the row reads (file
-    /// tools, a read-only shell sandbox) or says there is no folder.
+    /// tools, a read-only shell sandbox, Watchtower's folder tools) or says there is no folder.
     static func buildSystemPrompt(context: SpecReviewThreadContext, capabilities: ProviderCapabilities) -> String {
         let reading = !capabilities.readsFolder
             ? """
@@ -241,6 +241,7 @@ enum SpecReviewThreadSurface {
             """
             : CodeQuestionSurface.readingInstructions(capabilities)
                 .replacingOccurrences(of: "workbench folder", with: "folder the reviewer read")
+                + (capabilities.readFolder == "folder_tools" ? " It is the folder the reviewer read." : "")
         return """
         \(intro(itemKey: context.itemKey))
 
