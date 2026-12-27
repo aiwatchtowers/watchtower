@@ -38,8 +38,6 @@ func (module) ReplayFailure(recorded []byte) error {
 	return typeFailure(&acpkit.RPCError{Code: line.Error.Code, Message: line.Error.Message, Data: line.Error.Data}, "")
 }
 
-const noSessionRow = "the module has no session row in the transport suite yet"
-
 // unsupported are the conformance cells agy cannot pass, with why.
 var unsupported = map[string]string{
 	"feed/seq-gap":                          "agy has no export to fetch a lost record from: its transcript is the only source",
@@ -49,23 +47,13 @@ var unsupported = map[string]string{
 	"llm/stream/quick-connection-tool":      "the tool guard allows the watchtower server alone, so quick connections are not mounted (no quick_connections capability)",
 	"setup/auth/signed_out":                 "the sign-in state is the exit of `agy login --status`, not a home folder: the suite's binary exits 0, which reads as signed in (TestAgyAuthStatus covers the other exits)",
 	"setup/auth/unknown":                    "the sign-in state is the exit of `agy login --status`, not a home folder: the suite's binary exits 0, which reads as signed in (TestAgyAuthStatus covers the other exits)",
-	"session/session-analytics":             noSessionRow,
-	"session/session-compressed-transcript": noSessionRow,
-	"session/session-failure":               noSessionRow,
-	"session/session-foreign-id":            noSessionRow,
-	"session/session-idle-notice":           noSessionRow,
-	"session/session-interrupt":             noSessionRow,
-	"session/session-midturn-line":          noSessionRow,
-	"session/session-not-watched":           noSessionRow,
-	"session/session-older-event":           noSessionRow,
-	"session/session-permission":            noSessionRow,
-	"session/session-phone-refusals":        noSessionRow,
-	"session/session-prompt":                noSessionRow,
-	"session/session-start-sources":         noSessionRow,
-	"session/session-stop":                  noSessionRow,
-	"session/session-subagent-feed":         noSessionRow,
-	"session/session-subagents":             noSessionRow,
-	"session/session-tool":                  noSessionRow,
-	"session/session-transcript":            noSessionRow,
-	"session/session-unreadable-rollout":    noSessionRow,
+	"session/session-analytics":             "agent analytics has no reader of agy's transcripts yet (no analytics capability; its importer is a later task)",
+	"session/session-compressed-transcript": "agy writes no compressed transcript (no compressed_transcript capability); one found compressed is shown as an unknown format",
+	"session/session-idle-notice":           "no agy hook reports an idle prompt (no idle_signal capability)",
+	"session/session-midturn-line":          "a line is held while agy works: no hook reports a question it asks mid-turn (no midturn_input and no elicitation capability)",
+	"session/session-not-watched":           "a failed turn comes from the Stop hook, not from a transcript watch (no transcript_watch capability); the watch reads interrupts only",
+	"session/session-permission":            "no agy hook reports its permission prompt, so the row stays working (no permission_wait capability)",
+	"session/session-phone-refusals":        "agy sessions have no permission wait for the phone to refuse (no permission_wait capability)",
+	"session/session-subagents":             "agy has no subagent start or stop hook (no subagent_turns capability); the main Stop says whether anything still runs (fullyIdle)",
+	"session/session-unreadable-rollout":    "a failed turn comes from the Stop hook, not from a transcript watch (no transcript_watch capability); the watch reads interrupts only",
 }

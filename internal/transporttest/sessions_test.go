@@ -118,6 +118,7 @@ func (ag *sessionAgent) conversation() string {
 type hookCall struct {
 	event   string
 	payload string // cmd/testdata/<payload>; "" = minimal
+	line    int    // the line of a payload file with one event a line, from 1
 	set     map[string]any
 }
 
@@ -404,16 +405,22 @@ func writeOpenCodeLog(t *testing.T, path, kind string) {
 	raw = bytes.ReplaceAll(raw, []byte(`"conformance"`), []byte(`"`+opencodeSessionID+`"`))
 	raw = bytes.ReplaceAll(raw, []byte(`"Check the acme build."`), []byte(`"please add a flag"`)) // the suite's prompt
 	if kind == "zstd" {
-		enc, err := zstd.NewWriter(nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw = enc.EncodeAll(raw, nil)
-		if err := enc.Close(); err != nil {
-			t.Fatal(err)
-		}
+		raw = zstdOf(t, raw)
 	}
 	writeFile(t, path, string(raw))
+}
+
+func zstdOf(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	enc, err := zstd.NewWriter(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := enc.EncodeAll(raw, nil)
+	if err := enc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 // claudeSettingsHooks reads the command hooks of a Claude Code settings file.
@@ -502,12 +509,26 @@ func (e *sessionEnv) payload(c hookCall) []byte {
 		if err != nil {
 			e.t.Fatal(err)
 		}
+		if c.line > 0 {
+			lines := bytes.Split(raw, []byte("\n"))
+			if c.line > len(lines) {
+				e.t.Fatalf("%s has no line %d", c.payload, c.line)
+			}
+			raw = lines[c.line-1]
+		}
 		if err := json.Unmarshal(raw, &m); err != nil {
 			e.t.Fatal(err)
 		}
 	}
 	m["cwd"] = e.folder
-	if _, camel := m["sessionId"]; camel {
+	if _, conversation := m["conversationId"]; conversation {
+		// Antigravity's own names. The captured line is the event itself.
+		if m["hookEventName"] != c.event {
+			e.t.Fatalf("%s line %d is %v, not %s", c.payload, c.line, m["hookEventName"], c.event)
+		}
+		m["conversationId"], m["rootConversationId"] = e.sessionID, e.sessionID
+		m["transcriptPath"] = strings.ReplaceAll(e.transcript, sessionID, e.sessionID)
+	} else if _, camel := m["sessionId"]; camel {
 		// Copilot's own names; the payload's shape says which event it is.
 		m["sessionId"] = e.sessionID
 		if _, ok := m["transcriptPath"]; ok {
@@ -777,9 +798,10 @@ func (e *sessionEnv) feed() (entries, subagents int, liveOK bool, err error) {
 	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
 		return 0, 0, false, fmt.Errorf("session-feed output: %w", err)
 	}
-	// A reader's own "couldn't read the transcript" card is no entry of it.
+	// A reader's own card ("couldn't read the transcript", "not in a format we
+	// know") is no entry of it.
 	for _, m := range out.Entries {
-		if !strings.HasSuffix(m.ID, ":feed-error") {
+		if !strings.HasSuffix(m.ID, ":feed-error") && !strings.HasSuffix(m.ID, ":feed-format") {
 			entries++
 		}
 	}
@@ -830,6 +852,8 @@ func (e *sessionEnv) importAnalytics(ag *sessionAgent) (string, error) {
 			b.Write(append(raw, '\n'))
 		}
 		writeFile(t, e.transcript, b.String())
+	case "agy":
+		writeAgyTranscript(t, e.transcript, "plain")
 	default:
 		file := "session_rollout_ok.jsonl"
 		if ag.kind == "copilot" {
@@ -1045,6 +1069,15 @@ var sessionScenarios = []*Scenario{
 		}),
 	sessionScenario("session-permission", []Cap{CapPermissionWait}, "", []sessionStep{stepPrompt, stepPermission},
 		func(c *Cell, r *sessionResult) error {
+			if !c.Supported && !hooksReportPermission(c.A.Name) {
+				// The prompt is seen by nobody: the row stays working, and
+				// there is no request to answer.
+				if r.PullErr == nil || !slices.Equal(r.States, []string{"working", "working"}) || r.PendingPermissions != 0 {
+					return fmt.Errorf("without a permission hook the row went %v with %d pending requests (%v)",
+						r.States, r.PendingPermissions, r.PullErr)
+				}
+				return nil
+			}
 			if err := wantStates("working", "approval")(c, r); err != nil {
 				return err
 			}
@@ -1313,6 +1346,19 @@ var sessionScenarios = []*Scenario{
 			}
 			return nil
 		}),
+}
+
+// hooksReportPermission: a hook of the agent carries its permission prompt, so
+// the prompt must show as "approval". An adapter without a hook table (Copilot
+// installs its own hook file) counts as one that does.
+func hooksReportPermission(name string) bool {
+	a, ok := sessionagent.Of(name)
+	if !ok || len(a.HookSpecs()) == 0 {
+		return true
+	}
+	return slices.ContainsFunc(a.HookSpecs(), func(h sessionagent.HookSpec) bool {
+		return h.Event == "PermissionRequest" || h.Event == "Notification"
+	})
 }
 
 // hooksOnly is the unsupported branch of the transcript-watch rows: an
