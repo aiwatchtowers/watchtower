@@ -2009,15 +2009,6 @@ final class AppState {
         return center
     }
 
-    func initGoogleAccounts(dbPool: DatabasePool) {
-        let vm = GoogleAccountsViewModel(dbPool: dbPool, readsAccountFlags: !Self.runsUnderXCTest)
-        vm.onAccountsChanged = { [weak self] in await self?.accountsChanged() }
-        vm.refresh()
-        googleAccountsViewModel = vm
-        // The sidebar reads its `calendar`, so it needs the pool from the start.
-        adopt(.shared, dbPool: dbPool)
-    }
-
     @ObservationIgnored private var ownerGeneration = 0
     @ObservationIgnored private var appliedOwnerGeneration = 0
     @ObservationIgnored private var connectedSourcesGeneration = 0
