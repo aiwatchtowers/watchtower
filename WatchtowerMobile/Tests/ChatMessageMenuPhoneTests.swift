@@ -350,17 +350,34 @@ final class ChatMessageMenuPhoneTests: WatchmanBranchHarness {
 
     func testOwnMessageIsLifted() async throws {
         let file = ChatFeed.Attachment(id: 1, name: "plan.pdf", mime: "application/pdf", size: 120_000)
-        for (name, text) in [("text, skill and file", "Use skill notes: load it with load_skill first.\n\nLook"), ("a file alone", "")] {
+        // A file alone has no words to copy.
+        for (name, text, items) in [
+            ("text, skill and file", "Use skill notes: load it with load_skill first.\n\nLook", ["chat.menu.copy", "chat.menu.edit"]),
+            ("a file alone", "", ["chat.menu.edit"])
+        ] {
             let own = ChatFeed.Message(id: 1, role: "user", text: text, createdAt: ChatFixture.now, attachments: [file])
             _ = try await openMain([own, Self.last("assistant")])
             try await assertLifted("own", name: name)
-            XCTAssertEqual(menuItems, ["chat.menu.copy", "chat.menu.edit"], name)
+            XCTAssertEqual(menuItems, items, name)
             let lifted = try element("chat.menu.lifted")
-            let item = try element("chat.menu.copy").frame
+            let item = try element(items[0]).frame
             XCTAssertEqual(item.maxX, lifted.frame.maxX, accuracy: 1, "\(name): the menu is at the bubble's right edge")
             XCTAssertGreaterThanOrEqual(item.minY, lifted.frame.maxY, name)
             XCTAssertFalse(lifted.label.isEmpty, name)
         }
+    }
+
+    /// Nothing can be done to a file alone while an answer runs: no press target takes the touch, VoiceOver has no
+    /// action, and a press that comes anyway opens no empty menu.
+    func testAMessageWithoutItemsOpensNoMenu() async throws {
+        let file = ChatFeed.Attachment(id: 1, name: "plan.pdf", mime: "application/pdf", size: 120_000)
+        let own = ChatFeed.Message(id: 1, role: "user", text: "", createdAt: ChatFixture.now, attachments: [file])
+        _ = try await openMain([own], lease: ChatFeed.Lease(owner: "hub", turnID: "t1"))
+        let place = try record.place("own")
+        XCTAssertEqual(place.action.items, [])
+        place.action.press(place.id, place.title, place.frame)
+        await settle()
+        XCTAssertFalse(isUp)
     }
 
     func testAReplysTextIsLifted() async throws {
@@ -378,6 +395,26 @@ final class ChatMessageMenuPhoneTests: WatchmanBranchHarness {
         XCTAssertGreaterThan(lifted.height, 200)
         XCTAssertLessThan(lifted.maxY, try element("chat.menu.copy").frame.minY)
         XCTAssertGreaterThanOrEqual(lifted.minY, window.safeAreaInsets.top)
+    }
+
+    /// The bubble's own edge, beside its words: the same colour down a whole piece, faded at the end of a cut one. An own
+    /// message: a reply's grey is nearly the cover's.
+    func testOnlyACutPieceFadesAtItsEnd() async throws {
+        for (name, text, isCut) in [("tall", (1...60).map { "Line \($0)." }.joined(separator: "\n\n"), true),
+                                    ("short", "One.\n\nTwo.\n\nThree.", false)] {
+            _ = try await openMain([ChatFixture.message(2, "user", text)])
+            _ = try await press("own")
+            let lifted = try element("chat.menu.lifted").frame
+            func grey(_ y: CGFloat) throws -> Int { Int(try picture(CGRect(x: lifted.maxX - 5, y: y, width: 1, height: 1))[0]) }
+            // At the height where the round corner has just begun.
+            let (middle, end) = (try grey(lifted.midY), try grey(lifted.maxY - Radius.bubble))
+            if isCut {
+                XCTAssertGreaterThan(abs(middle - end), 20, name)
+            } else {
+                XCTAssertEqual(middle, end, accuracy: 1, name)
+            }
+            close()
+        }
     }
 
     func testEditedArtifactIsLifted() async throws {
@@ -564,6 +601,7 @@ final class ChatMessageMenuPhoneTests: WatchmanBranchHarness {
 
         publish(chat.center, [message, Self.last()])
         await settle()
+        XCTAssertFalse(isUp, "the menu does not come back with its message")
         _ = try await press("text#0")
         publish(chat.center, [ChatFixture.message(3, "assistant", "Other"), ChatFixture.message(4, "assistant", Self.tall)])
         await settle()

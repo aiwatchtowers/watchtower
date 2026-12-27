@@ -25,10 +25,11 @@ final class ChatMessageMenuTests: XCTestCase {
         text: String = "Hi.",
         status: String = ChatMessageStatus.complete,
         siblings: ChatFeed.Siblings = ChatFeed.Siblings(),
+        errorCode: String? = nil,
         errorMessage: String? = nil,
         parts: [ChatPart]? = nil
     ) -> ChatFeed.Message {
-        ChatFeed.Message(id: 11, role: role, text: text, status: status, errorMessage: errorMessage,
+        ChatFeed.Message(id: 11, role: role, text: text, status: status, errorCode: errorCode, errorMessage: errorMessage,
                          createdAt: ChatUIFixtures.date, siblings: siblings, parts: parts)
     }
 
@@ -122,6 +123,34 @@ final class ChatMessageMenuTests: XCTestCase {
 
     func testSiblingsWithoutIDsGiveNoVersionItems() {
         XCTAssertEqual(items(message(siblings: .init(index: 1, count: 2, ids: []))), [.copy, .ask, .regenerate])
+    }
+
+    /// An error with no words of the answer: its detail can be copied, there is no passage to ask about.
+    func testAReplyWithNoWordsHasNoAsk() {
+        let failed = message(text: " \n", status: ChatMessageStatus.error, errorMessage: "It broke.")
+        XCTAssertEqual(items(failed), [.copy, .regenerate])
+        XCTAssertFalse(perform(.ask, on: [failed]))
+    }
+
+    func testNothingToCopyHasNoCopy() {
+        let own = message(role: "user", text: "")
+        XCTAssertEqual(items(own), [.edit])
+        XCTAssertEqual(items(own, running: true), [])
+        XCTAssertFalse(perform(.copy, on: [own]))
+        // Only the skill's line, which the bubble shows as a chip.
+        XCTAssertEqual(items(message(role: "user", text: "Use skill review: load it with load_skill first.\n\n")), [.edit])
+        let silent = message(text: "", status: ChatMessageStatus.partial)
+        XCTAssertEqual(items(silent), [.regenerate])
+        XCTAssertEqual(items(silent, running: true), [])
+        let card = ChatPart(kind: "poll", payload: nil, fallback: ChatPartFallback(text: "A poll"))
+        XCTAssertEqual(items(message(text: "", parts: [card])), [.copy, .regenerate])
+    }
+
+    /// The hub never runs it again (`ChatMessageRow.isQuotaStopped`).
+    func testAReplyStoppedByTheQuotaHasNoRegenerate() {
+        let stopped = message(text: "Half", status: ChatMessageStatus.error, siblings: Self.versions, errorCode: "quota_exhausted")
+        XCTAssertEqual(items(stopped), [.copy, .ask, .previousVersion(10), .nextVersion(12)])
+        XCTAssertFalse(perform(.regenerate, on: [stopped]))
     }
 
     // MARK: - Actions

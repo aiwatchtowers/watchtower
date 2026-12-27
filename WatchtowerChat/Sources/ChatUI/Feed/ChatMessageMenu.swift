@@ -23,7 +23,8 @@ enum ChatMessageMenuItem: Hashable {
     }
 }
 
-/// What a message's menu offers and does: the same actions, under the same conditions, as the row's buttons.
+/// What a message's menu offers and does: the same actions, under the same conditions, as the row's buttons, and none
+/// that would do nothing.
 @MainActor
 enum ChatMessageMenu {
     /// The items in the menu's order; none for a message whose row shows no actions.
@@ -38,11 +39,12 @@ enum ChatMessageMenu {
                                           allowsRegenerate: rowActions.allowsRegenerate) != .none else { return [] }
         let isOwner = message.role == "user"
         var items: [ChatMessageMenuItem] = []
-        if rowActions.allowsCopy { items.append(.copy) }
-        if !isOwner, rowActions.quote != nil { items.append(.ask) }
+        if rowActions.allowsCopy, hasCopyText(message) { items.append(.copy) }
+        if !isOwner, rowActions.quote != nil, !isBlank(message.text) { items.append(.ask) }
         guard !isTurnRunning else { return items }
         if isOwner, rowActions.allowsEdit, rowActions.canEdit?(message) ?? true { items.append(.edit) }
-        if !isOwner, rowActions.allowsRegenerate, rowActions.canRegenerate?(message) ?? true { items.append(.regenerate) }
+        if !isOwner, rowActions.allowsRegenerate, !ChatMessageRow.isQuotaStopped(message.errorCode),
+           rowActions.canRegenerate?(message) ?? true { items.append(.regenerate) }
         if let id = version(-1, of: siblings) { items.append(.previousVersion(id)) }
         if let id = version(1, of: siblings) { items.append(.nextVersion(id)) }
         return items
@@ -55,6 +57,15 @@ enum ChatMessageMenu {
         return siblings.ids[target - 1]
     }
 
+    /// `copyText` is not empty. A row asks this at every update: a message with words, nearly every one, is told by them
+    /// alone, and only one without has its parts looked through.
+    private static func hasCopyText(_ message: ChatFeed.Message) -> Bool {
+        guard message.role != "user" else { return !isBlank(copyText(message)) }
+        return !isBlank(ChatQuestionParser.readableText(message.text)) || !copyText(message).isEmpty
+    }
+
+    private static func isBlank(_ text: String) -> Bool { text.allSatisfy(\.isWhitespace) }
+
     /// An owner message's own words; a reply's readable text, then the detail of its error and the text of its fallback
     /// cards, which cannot be selected on the phone.
     static func copyText(_ message: ChatFeed.Message) -> String {
@@ -65,7 +76,7 @@ enum ChatMessageMenu {
             + parts.compactMap(errorDetail)
             + parts.compactMap { fallbackText($0, of: message, besides: words) }
         return texts
-            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .filter { !isBlank($0) }
             .joined(separator: "\n\n")
     }
 
