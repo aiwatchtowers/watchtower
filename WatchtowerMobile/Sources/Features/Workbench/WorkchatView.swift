@@ -113,19 +113,24 @@ struct WorkchatView: View {
         }
         .navigationDestination(isPresented: $showsReport) {
             SessionReportView(replica: replica, sessionID: sessionID, store: env.store, requester: env.reportRequests)
+                .detailRoot(isFirst: false)
         }
         .navigationDestination(item: $openTarget) { route in
             BoardTargetDetailView(replica: replica, writer: env.boardWriter, targetID: route.id)
+                .detailRoot(isFirst: false)
         }
         .navigationDestination(item: $openAsk) { route in
             // Back is the way to this session: the form hides its Open session (#1786).
             AskView(replica: replica, drafts: env.askDrafts, answerer: env.askAnswerer, askID: route.id, openedFromSessionID: sessionID)
+                .detailRoot(isFirst: false)
         }
         .navigationDestination(item: $openSubagent) { route in
             SessionChatView(replica: replica, route: route, store: env.store, requester: env.chatRequests)
+                .detailRoot(isFirst: false)
         }
         .navigationDestination(item: $openSession) { route in
             SessionScreen(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
+                .detailRoot(isFirst: false)
         }
         .sheet(isPresented: $showsAgents) {
             if let model {

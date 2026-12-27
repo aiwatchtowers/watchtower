@@ -195,13 +195,16 @@ final class DuoLayoutTests: XCTestCase {
     private static let outer = CGSize(width: 466, height: 678)
     private static let phone = CGSize(width: 402, height: 874)
     private static let acme = WorkbenchScreen.workbench(WorkbenchRoute(id: DemoSeed.acmeID))
+    private static let notes = WorkbenchScreen.workbench(WorkbenchRoute(id: DemoSeed.notesID))
 
     private static func session(_ id: Int64) -> WorkbenchScreen { .session(SessionRoute(id: id)) }
     private static func target(_ id: Int64) -> WorkbenchScreen { .target(BoardTargetRoute(id: id)) }
 
-    /// The Workbench tab hosted alone at `size`, on screen.
+    /// The Workbench tab hosted alone at `size`, on screen, measured as `RootTabView` measures the tabs; its
+    /// workbench screens draw the switcher's items inline, for a test to tap.
     private func workbenchTab(size: CGSize) async throws -> (AppRoot, HostedStack) {
-        let (root, host) = try await hosted(WorkbenchListView(), size: size)
+        let (root, host) = try await hosted(
+            WorkbenchListView().measuresColumnMode().environment(\.inlineWorkbenchSwitcher, true), size: size)
         root.env.navigation.tab = .workbench
         return (root, host)
     }
@@ -391,10 +394,10 @@ final class DuoLayoutTests: XCTestCase {
     }
 
     /// A session alert tapped while the left column shows another workbench (Review Focus 3): that workbench stays,
-    /// the session opens on the right. On an iPhone the stack starts from the list, as today.
+    /// the session opens on the right on top of what it showed. On an iPhone the stack starts from the list, as today.
     func testSessionPushWithOtherWorkbenchInList() async throws {
-        let notes = WorkbenchScreen.workbench(WorkbenchRoute(id: DemoSeed.notesID))
-        for (size, path) in [(Self.landscape, [notes, Self.session(10)]), (Self.phone, [Self.session(10)])] {
+        let notes = Self.notes
+        for (size, path) in [(Self.landscape, [notes, Self.target(500), Self.session(10)]), (Self.phone, [Self.session(10)])] {
             let (root, host) = try await workbenchTab(size: size)
             defer { host.close() }
             let navigation = root.env.navigation
@@ -404,8 +407,8 @@ final class DuoLayoutTests: XCTestCase {
             navigation.show(.session(hubID: hubID, sessionID: 10))
             XCTAssertEqual(navigation.workbenchPath, path, "\(size)")
             if size == Self.landscape {
-                try await Self.turn(host, "notes on the left, the session on the right") {
-                    Self.columns(host, list: 2, detail: 2)
+                try await Self.turn(host, "notes on the left, the session over the target on the right") {
+                    Self.columns(host, list: 2, detail: 3)
                 }
             } else {
                 try await Self.turn(host, "the session over the list") { host.navigationController?.viewControllers.count == 2 }
@@ -482,6 +485,298 @@ final class DuoLayoutTests: XCTestCase {
             let selected = HostedStack.selectedAccessibilityLabels(in: host.window)
             return selected.contains { $0.contains("Session report") } && !selected.contains { $0.contains("Board lanes") }
         }
+    }
+
+    // MARK: - Workbench, review round 1
+
+    /// The layout `show()` reads follows the window while another tab is selected (the Apps tab here): folded to
+    /// an iPhone's width there, an alert opens over the list alone; unfolded there, the workbench stays on the left.
+    func testColumnModeFollowsWidthOnOtherTab() async throws {
+        let root = try await WorkbenchHostedDemo.root(self)
+        let navigation = root.env.navigation
+        let hubID = try XCTUnwrap(root.env.activeHubID)
+        navigation.tab = .workbench
+        navigation.workbenchPath = [Self.acme]
+        let host = HostedStack(RootTabView(), env: root.env, linking: root.linking, size: Self.landscape)
+        defer { host.close() }
+        try await Self.turn(host, "two columns measured") { navigation.columnMode == .columns }
+        navigation.tab = .apps
+        _ = host.pump { false }
+        host.resize(to: Self.phone)
+        _ = host.pump { navigation.columnMode == .stack }
+        navigation.show(.session(hubID: hubID, sessionID: 10))
+        XCTAssertEqual(navigation.workbenchPath, [Self.session(10)], "an iPhone's stack, no workbench under it")
+
+        navigation.tab = .apps
+        navigation.workbenchPath = [Self.acme]
+        _ = host.pump { false }
+        host.resize(to: Self.landscape)
+        _ = host.pump { navigation.columnMode == .columns }
+        navigation.show(.session(hubID: hubID, sessionID: 10))
+        XCTAssertEqual(navigation.workbenchPath, [Self.acme, Self.session(10)], "the workbench kept in the left column")
+    }
+
+    /// Picking another workbench in the switcher of the one in the left column opens it there: the right column
+    /// empties, and the path is that workbench alone.
+    func testSwitcherOpensWorkbenchOnPath() async throws {
+        let (root, host) = try await workbenchTab(size: Self.landscape)
+        defer { host.close() }
+        let navigation = root.env.navigation
+        navigation.workbenchPath = [Self.acme, Self.session(10)]
+        try await Self.turn(host, "acme and session 10") { Self.columns(host, list: 2, detail: 2) }
+        let name = try Self.notesName(root)
+        try await Self.turn(host, "the switcher takes the pick") { WorkbenchHostedDemo.activate(name) }
+        try await Self.turn(host, "notes on the left, the hint on the right") {
+            navigation.workbenchPath == [Self.notes] && Self.columns(host, list: 2, detail: 1)
+        }
+        XCTAssertTrue(HostedStack.accessibilityLabels(in: host.window).contains(DetailHint.session))
+    }
+
+    /// A fold after a switch keeps the workbench switched to.
+    func testFoldAfterSwitchKeepsWorkbench() async throws {
+        let (root, host) = try await workbenchTab(size: Self.landscape)
+        defer { host.close() }
+        let navigation = root.env.navigation
+        navigation.workbenchPath = [Self.acme]
+        try await Self.turn(host, "acme on the left") { Self.columns(host, list: 2, detail: 1) }
+        let name = try Self.notesName(root)
+        try await Self.turn(host, "the switcher takes the pick") { WorkbenchHostedDemo.activate(name) }
+        try await Self.turn(host, "notes picked") { navigation.workbenchPath == [Self.notes] }
+        host.resize(to: Self.phone)
+        try await Self.turn(host, "notes in the one stack") {
+            host.navigationController?.viewControllers.count == 2 && host.navigationController?.transitionCoordinator == nil
+        }
+        XCTAssertEqual(navigation.workbenchPath, [Self.notes])
+        XCTAssertFalse(HostedStack.accessibilityLabels(in: host.window).contains { $0.contains("Board lanes") }, "no acme rows")
+    }
+
+    /// On an iPhone, a close result for the workbench switched away from is not pushed over the new one.
+    func testCloseResultAfterSwitchStaysQueued() async throws {
+        let (root, host) = try await workbenchTab(size: Self.phone)
+        defer { host.close() }
+        let navigation = root.env.navigation
+        navigation.workbenchPath = [Self.acme]
+        try await Self.turn(host, "acme open") { host.navigationController?.viewControllers.count == 2 }
+        let name = try Self.notesName(root)
+        try await Self.turn(host, "the switcher takes the pick") { WorkbenchHostedDemo.activate(name) }
+        try await Self.turn(host, "notes picked") { navigation.workbenchPath == [Self.notes] }
+        try await keptClose(root, sessionID: 15)
+        XCTAssertFalse(host.pump { navigation.workbenchPath.count > 1 }, "not pushed over notes")
+        XCTAssertEqual(navigation.workbenchPath, [Self.notes])
+        XCTAssertEqual(root.env.sessionStarts.keptToOpen[15], DemoSeed.acmeID, "queued for acme")
+    }
+
+    /// Back in the left column (to the list) keeps the right column's stack: the tab's view tree does not change
+    /// shape with the workbench gone.
+    func testDetailSurvivesListBack() async throws {
+        let (root, host) = try await workbenchTab(size: Self.landscape)
+        defer { host.close() }
+        let navigation = root.env.navigation
+        navigation.workbenchPath = [Self.acme, Self.session(10)]
+        try await Self.turn(host, "acme and session 10") { Self.columns(host, list: 2, detail: 2) }
+        let detail = try XCTUnwrap(Self.detailStack(host))
+        let screen = try XCTUnwrap(detail.topViewController)
+        navigation.workbenchListPath = []
+        try await Self.turn(host, "the list on the left, the session on the right") { Self.columns(host, list: 1, detail: 2) }
+        XCTAssertEqual(navigation.workbenchPath, [Self.session(10)])
+        XCTAssertTrue(Self.detailStack(host) === detail, "the same detail stack")
+        XCTAssertTrue(Self.detailStack(host)?.topViewController === screen, "the same session screen")
+    }
+
+    /// A close result pushed while the portrait list overlay is open closes the overlay: the result shows.
+    func testCloseResultClosesListOverlay() async throws {
+        let (root, host) = try await workbenchTab(size: Self.portrait)
+        defer { host.close() }
+        let navigation = root.env.navigation
+        navigation.workbenchPath = [Self.acme, Self.target(430)]
+        try await Self.turn(host, "the target with Show list") {
+            HostedStack.accessibilityLabels(in: host.window).contains("Show list")
+        }
+        navigation.listOverlay.insert(.workbench)
+        try await Self.turn(host, "the list over the target") {
+            HostedStack.accessibilityIdentifiers(in: host.window).contains(TabColumnsID.list)
+        }
+        try await keptClose(root, sessionID: 15)
+        try await Self.turn(host, "the session pushed, the overlay closed") {
+            navigation.workbenchPath == [Self.acme, Self.target(430), Self.session(15)] && navigation.listOverlay.isEmpty
+        }
+    }
+
+    /// A fold builds the list column again at the row the right column shows, even one below the first screen.
+    func testFoldScrollsListToOpenedRow() async throws {
+        let (root, host) = try await workbenchTab(size: Self.phone)
+        defer { host.close() }
+        let menu = try XCTUnwrap(WorkbenchMenuModel(
+            workbenchID: DemoSeed.acmeID, snapshot: root.env.workbenchReplica.snapshot, now: Date(), asOf: nil))
+        let row = try XCTUnwrap(menu.sections.last?.rows.last, "the list's last row")
+        let navigation = root.env.navigation
+        navigation.workbenchPath = [Self.acme, Self.session(row.id)]
+        try await Self.turn(host, "the session open") { host.navigationController?.viewControllers.count == 3 }
+        host.resize(to: Self.landscape)
+        try await Self.turn(host, "the row on screen in the left column") {
+            guard Self.columns(host, list: 2, detail: 2) else { return false }
+            return HostedStack.labelledFrames(in: host.window).contains { element in
+                element.label.contains(row.title) && element.frame.minX < PhoneMetrics.listColumn
+                    && element.frame.minY >= 0 && element.frame.maxY <= Self.landscape.height
+            }
+        }
+    }
+
+    /// An open ask's row in the waiting stack is marked selected while the right column shows it.
+    func testWaitingAskRowIsHighlighted() async throws {
+        let root = try await WorkbenchHostedDemo.root(self)
+        let snapshot = root.env.workbenchReplica.snapshot
+        let asks = snapshot.openAsks(in: DemoSeed.acmeID)
+            .filter { [109, 111].contains($0.id) }
+            .map { WaitingCardModel($0, snapshot: snapshot, now: Date()) }
+        XCTAssertEqual(asks.count, 2)
+        root.env.navigation.workbenchPath = [Self.acme, .ask(AskRoute(id: 109))]
+        let host = HostedStack(TabColumns(tab: .workbench, hasDetail: true) {
+            WaitingStack(asks: asks)
+        } detail: {
+            NavigationStack { Self.filling("The detail").detailRoot(isFirst: true) }
+        }, env: root.env, linking: root.linking, size: Self.landscape)
+        defer { host.close() }
+        try await Self.turn(host, "ask 109's row marked") {
+            let selected = HostedStack.selectedAccessibilityLabels(in: host.window)
+            return selected.contains { $0.contains("Which menu wording?") }
+                && !selected.contains { $0.contains("Check the archive menu") }
+        }
+    }
+
+    /// The segment a workbench showed survives a fold, which builds its screen again.
+    func testSegmentSurvivesFold() async throws {
+        let (root, host) = try await workbenchTab(size: Self.landscape)
+        defer { host.close() }
+        root.env.navigation.workbenchPath = [Self.acme]
+        try await Self.turn(host, "acme with its segments") {
+            Self.columns(host, list: 2, detail: 1) && Self.segments(host) != nil
+        }
+        // A segment takes no accessibility activation: the control is driven as a tap would.
+        let control = try XCTUnwrap(Self.segments(host))
+        control.selectedSegmentIndex = try XCTUnwrap(
+            (0..<control.numberOfSegments).first { control.titleForSegment(at: $0) == "Board" })
+        control.sendActions(for: .valueChanged)
+        try await Self.turn(host, "the board shown") { Self.selectedSegment(host) == "Board" && Self.showsBoard(host) }
+        host.resize(to: Self.phone)
+        try await Self.turn(host, "acme in the one stack") {
+            host.navigationController?.viewControllers.count == 2 && Self.segments(host) != nil
+        }
+        _ = host.pump { Self.selectedSegment(host) == "Board" && Self.showsBoard(host) }
+        XCTAssertEqual(Self.selectedSegment(host), "Board", "the board again after the fold")
+        XCTAssertTrue(Self.showsBoard(host), "the board's cards")
+    }
+
+    /// A screen a detail screen pushes itself (an ask opened from a session's card) carries Show list in the
+    /// overlay, and Back.
+    func testLocalDestinationShowsListInOverlay() async throws {
+        let (root, host) = try await workbenchTab(size: Self.portrait)
+        defer { host.close() }
+        root.env.navigation.workbenchPath = [Self.acme, Self.session(11)]
+        let stack = { Self.stacks(host).first { $0.viewControllers.count >= 2 } }
+        try await Self.turn(host, "session 11 with its ask card") {
+            stack()?.viewControllers.count == 2 && HostedStack.accessibilityLabels(in: host.window).contains("Open")
+        }
+        try await Self.turn(host, "Open takes the tap") { WorkbenchHostedDemo.activate("Open") }
+        try await Self.turn(host, "the ask pushed, with Show list and Back") {
+            stack()?.viewControllers.count == 3 && stack()?.transitionCoordinator == nil
+                && stack()?.topViewController?.navigationItem.hidesBackButton == false
+                && HostedStack.accessibilityLabels(in: host.window).contains("Show list")
+        }
+        XCTAssertEqual(root.env.navigation.workbenchPath, [Self.acme, Self.session(11)], "a local push")
+    }
+
+    /// In two columns a session's chat sits in the readable column: no element wider than it, all inside it.
+    func testWorkchatContentIsReadableInColumns() async throws {
+        let (root, host) = try await workbenchTab(size: Self.landscape)
+        defer { host.close() }
+        root.env.navigation.workbenchPath = [Self.acme, Self.session(10)]
+        try await Self.turn(host, "session 10 on the right") { Self.columns(host, list: 2, detail: 2) }
+        let detail = try XCTUnwrap(Self.detailStack(host))
+        let column = detail.view.convert(detail.view.bounds, to: host.window)
+        let bar = detail.navigationBar.convert(detail.navigationBar.bounds, to: host.window)
+        let readable = column.insetBy(dx: (column.width - PhoneMetrics.readableColumn) / 2, dy: 0)
+        XCTAssertGreaterThan(column.width, PhoneMetrics.readableColumn, "the column is wider than the readable one")
+        var content: [(label: String, frame: CGRect)] = []
+        try await Self.turn(host, "the chat drawn") {
+            content = HostedStack.labelledFrames(in: host.window).filter {
+                $0.frame.minX >= column.minX && $0.frame.minY > bar.maxY && !$0.frame.isEmpty
+            }
+            return content.count > 3
+        }
+        let outside = content.filter { $0.frame.minX < readable.minX - 0.5 || $0.frame.maxX > readable.maxX + 0.5 }
+        XCTAssertTrue(outside.isEmpty, "outside the readable column \(readable): \(outside)")
+    }
+
+    /// Popped back to one screen, the right column's first screen hides Back again.
+    func testPopBackHidesBackAgain() async throws {
+        let (root, host) = try await workbenchTab(size: Self.landscape)
+        defer { host.close() }
+        let navigation = root.env.navigation
+        navigation.workbenchPath = [Self.acme, Self.session(10), Self.target(430)]
+        try await Self.turn(host, "Back on the second screen") {
+            Self.columns(host, list: 2, detail: 3)
+                && Self.detailStack(host)?.topViewController?.navigationItem.hidesBackButton == false
+        }
+        navigation.workbenchPath.removeLast()
+        try await Self.turn(host, "no Back on the first screen again") {
+            Self.columns(host, list: 2, detail: 2)
+                && Self.detailStack(host)?.topViewController?.navigationItem.hidesBackButton == true
+        }
+    }
+
+    /// A close result while an ask is open on the right is pushed over the ask.
+    func testCloseResultPushesOverOpenAsk() async throws {
+        let (root, host) = try await workbenchTab(size: Self.landscape)
+        defer { host.close() }
+        let navigation = root.env.navigation
+        navigation.workbenchPath = [Self.acme, .ask(AskRoute(id: 109))]
+        try await Self.turn(host, "the ask on the right") { Self.columns(host, list: 2, detail: 2) }
+        try await keptClose(root, sessionID: 15)
+        try await Self.turn(host, "the session over the ask") { Self.columns(host, list: 2, detail: 3) }
+        XCTAssertEqual(navigation.workbenchPath, [Self.acme, .ask(AskRoute(id: 109)), Self.session(15)])
+    }
+
+    /// Review Focus 3 in the inner portrait: a session alert opens over what the detail showed, the other
+    /// workbench kept under it, Show list on the session.
+    func testSessionAlertInOverlayKeepsWorkbench() async throws {
+        let (root, host) = try await workbenchTab(size: Self.portrait)
+        defer { host.close() }
+        let navigation = root.env.navigation
+        navigation.workbenchPath = [Self.notes, Self.target(500)]
+        try await Self.turn(host, "the target with Show list") {
+            HostedStack.accessibilityLabels(in: host.window).contains("Show list")
+        }
+        let hubID = try XCTUnwrap(root.env.activeHubID)
+        navigation.show(.session(hubID: hubID, sessionID: 10))
+        XCTAssertEqual(navigation.workbenchPath, [Self.notes, Self.target(500), Self.session(10)])
+        try await Self.turn(host, "the session over the target, Show list on it") {
+            Self.stacks(host).contains { $0.viewControllers.count == 3 && $0.transitionCoordinator == nil }
+                && HostedStack.accessibilityLabels(in: host.window).contains("Show list")
+        }
+    }
+
+    private static func notesName(_ root: AppRoot) throws -> String {
+        try XCTUnwrap(root.env.workbenchReplica.snapshot.workbench(DemoSeed.notesID)?.name)
+    }
+
+    /// The Workbench's segmented control (Sessions | Board), when one is on screen.
+    private static func segments(_ host: HostedStack) -> UISegmentedControl? {
+        func find(_ view: UIView) -> UISegmentedControl? {
+            if let control = view as? UISegmentedControl, !control.isHidden, control.window != nil { return control }
+            for subview in view.subviews { if let found = find(subview) { return found } }
+            return nil
+        }
+        return find(host.window)
+    }
+
+    /// The Acme board's top card is on screen.
+    private static func showsBoard(_ host: HostedStack) -> Bool {
+        HostedStack.accessibilityLabels(in: host.window).contains { $0.contains("Board archive") }
+    }
+
+    private static func selectedSegment(_ host: HostedStack) -> String? {
+        segments(host).flatMap { $0.selectedSegmentIndex >= 0 ? $0.titleForSegment(at: $0.selectedSegmentIndex) : nil }
     }
 }
 

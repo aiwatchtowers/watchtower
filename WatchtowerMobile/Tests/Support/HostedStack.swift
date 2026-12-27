@@ -145,6 +145,17 @@ extension HostedStack {
         }.first.map { NSCoder.cgRect(for: $0) }
     }
 
+    /// The screen frame of every labelled element under `root`, with its label.
+    static func labelledFrames(in root: UIView) -> [(label: String, frame: CGRect)] {
+        let separator = "\u{1F}"
+        return accessibilityStrings(in: root) { element in
+            element.accessibilityLabel.flatMap { $0.isEmpty ? nil : NSCoder.string(for: element.accessibilityFrame) + separator + $0 }
+        }.compactMap { line in
+            let parts = line.components(separatedBy: separator)
+            return parts.count == 2 ? (parts[1], NSCoder.cgRect(for: parts[0])) : nil
+        }
+    }
+
     /// Every accessibility identifier under `root`.
     static func accessibilityIdentifiers(in root: UIView) -> [String] {
         // SwiftUI's elements answer the identification selector without declaring the protocol.

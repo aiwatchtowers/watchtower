@@ -60,6 +60,7 @@ struct SessionChatView: View {
         }
         .navigationDestination(item: $openSubagent) { route in
             Self(replica: replica, route: route, store: store, requester: requester)
+                .detailRoot(isFirst: false)
         }
         .onAppear { viewModel.appeared() }
         .onDisappear { viewModel.disappeared() }

@@ -145,7 +145,7 @@ struct WorkbenchScreenView: View {
         let replica = env.workbenchReplica
         switch screen {
         case let .workbench(route):
-            WorkbenchView(replica: replica, writer: env.boardWriter, workbenchID: route.id)
+            WorkbenchView(replica: replica, writer: env.boardWriter, workbenchID: route.id, onPath: true)
         case let .target(route):
             BoardTargetDetailView(replica: replica, writer: env.boardWriter, targetID: route.id)
         case let .session(route):

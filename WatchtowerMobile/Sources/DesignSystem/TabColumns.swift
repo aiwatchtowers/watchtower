@@ -80,7 +80,6 @@ struct TabColumns<List: View, Detail: View>: View {
             layout(mode)
                 .environment(\.columnMode, mode)
                 .environment(\.columnTab, tab)
-                .onChange(of: mode, initial: true) { env.navigation.columnMode = mode }
         }
     }
 
@@ -159,4 +158,28 @@ enum TabColumnsID {
     static let list = "tabColumns.list"
     static let detail = "tabColumns.detail"
     static let closeList = "Close list"
+}
+
+extension View {
+    /// Measures the layout mode from this view's width, safe-area insets included (as `TabColumns` does), into
+    /// `AppNavigation.columnMode`: its one writer. Put above the tab view, which is on screen whichever tab is
+    /// selected, so a fold on the Apps tab still reaches `show()`.
+    func measuresColumnMode() -> some View {
+        modifier(ColumnModeMeter())
+    }
+}
+
+private struct ColumnModeMeter: ViewModifier {
+    @Environment(AppEnvironment.self) private var env
+
+    func body(content: Content) -> some View {
+        content.background {
+            GeometryReader { proxy in
+                let mode = ColumnMode(width: proxy.size.width + proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing)
+                Color.clear
+                    .accessibilityHidden(true)
+                    .onChange(of: mode, initial: true) { env.navigation.columnMode = mode }
+            }
+        }
+    }
 }

@@ -111,6 +111,7 @@ struct BoardTargetDetailView: View {
         }
         .navigationDestination(item: $openSession) { route in
             SessionScreen(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
+                .detailRoot(isFirst: false)
         }
     }
 

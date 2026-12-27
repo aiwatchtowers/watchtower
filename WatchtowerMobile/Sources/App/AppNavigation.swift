@@ -88,9 +88,14 @@ final class AppNavigation {
     /// tab, the backdrop and `open` remove it. Nothing persists it.
     var listOverlay: Set<AppTab> = []
 
-    /// The layout the tabs are drawn in, as the `TabColumns` on screen measured it (every tab has the window's
-    /// width); `.stack` until one did. An alert tap reads it: in two columns it keeps the Workbench's list column.
+    /// The layout the tabs are drawn in, measured once above the tab view (`measuresColumnMode`, its one writer), so
+    /// it follows the window whichever tab is selected; `.stack` until it measured. An alert tap reads it: in two
+    /// columns it keeps the Workbench's list column.
     var columnMode: ColumnMode = .stack
+
+    /// The segment each workbench last showed (Sessions, Board, Automations), so a fold that builds the list column
+    /// again opens it where it was. In memory only, like the paths.
+    var workbenchSegments: [Int64: WorkbenchView.Segment] = [:]
 
     /// The alert the last alert tap opened, the screen it pushed and the depth of the Workbench's detail right
     /// after, so an alert for the screen still on top is not shown again (`AlertDestination.foregroundOptions`).
@@ -146,9 +151,9 @@ final class AppNavigation {
     }
 
     /// Selects the Workbench tab and pushes the destination on its stack, from the root. A chat opens on the Chats
-    /// tab and a notice on the tab its deeplink names (`NoticeTab.route`). In `.overlay` and `.columns` only the
-    /// detail starts over: the workbench in the list column stays (iPhone Duo spec §4), and the alert's screen is
-    /// the detail's first.
+    /// tab and a notice on the tab its deeplink names (`NoticeTab.route`). In `.overlay` and `.columns` the
+    /// alert's screen is pushed on top of the detail: the workbench in the list column and what the detail showed
+    /// stay under it (iPhone Duo spec §4), as a close result is pushed.
     func show(_ destination: AlertDestination) {
         if case let .chat(_, conversationID) = destination {
             show(conversation: conversationID)
@@ -160,11 +165,17 @@ final class AppNavigation {
         }
         tab = .workbench
         listOverlay.remove(.workbench)
-        let list = columnMode == .stack ? [] : workbenchListPath
+        let screen: WorkbenchScreen
         switch destination {
-        case let .ask(_, askID): workbenchPath = list + [.ask(AskRoute(id: askID))]
-        case let .session(_, sessionID): workbenchPath = list + [.session(SessionRoute(id: sessionID))]
-        case .chat, .notice: workbenchPath = []
+        case let .ask(_, askID): screen = .ask(AskRoute(id: askID))
+        case let .session(_, sessionID): screen = .session(SessionRoute(id: sessionID))
+        case .chat, .notice: return
+        }
+        if columnMode == .stack {
+            workbenchPath = [screen]
+        } else if workbenchPath.last != screen {
+            // The same screen already on top is not stacked twice.
+            workbenchPath.append(screen)
         }
         openedAlert = (destination, workbenchDetailPath.count, workbenchDetailPath.last)
     }
@@ -264,6 +275,8 @@ final class AppNavigation {
         appsPath = NavigationPath()
         workbenchPath = []
         listOverlay = []
+        // Workbench ids are the hub's own.
+        workbenchSegments = [:]
         openedAlert = nil
         visibleAlertScreen = nil
         visibleSessionScreen = nil

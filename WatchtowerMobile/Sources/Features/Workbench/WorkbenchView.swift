@@ -24,6 +24,7 @@ struct WorkbenchView: View {
     }
 
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.columnMode) private var mode
     let replica: WorkbenchReplicaModel
     let writer: BoardWriter
     @State private var workbenchID: Int64
@@ -44,6 +45,11 @@ struct WorkbenchView: View {
     /// The switcher's items drawn on the screen as well as in the title menu (tests only: a hosted `Menu` never shows
     /// its items, so a test taps them here, wired to this view's own selection and Project setup).
     private let inlineSwitcher: Bool
+    /// The same, for the `WorkbenchView` the Workbench tab builds on its path (`\.inlineWorkbenchSwitcher`).
+    @Environment(\.inlineWorkbenchSwitcher) private var inlineFromEnvironment
+    /// Opened on the Workbench path (`WorkbenchScreenView`): picking another workbench in the title switcher opens it
+    /// on the path, so a fold, the tab's close queue and the detail all follow the new one.
+    private let onPath: Bool
 
     /// `segment` and `feed` are for the screenshot tour and the tests; the app always opens Sessions over the replica.
     init(
@@ -52,7 +58,8 @@ struct WorkbenchView: View {
         workbenchID: Int64,
         segment: Segment = .sessions,
         feed: WatchmanFeedSource? = nil,
-        inlineSwitcher: Bool = false
+        inlineSwitcher: Bool = false,
+        onPath: Bool = false
     ) {
         self.replica = replica
         self.writer = writer
@@ -60,6 +67,7 @@ struct WorkbenchView: View {
         _segment = State(initialValue: segment)
         givenFeed = feed
         self.inlineSwitcher = inlineSwitcher
+        self.onPath = onPath
         _feed = State(initialValue: feed)
     }
 
@@ -76,11 +84,16 @@ struct WorkbenchView: View {
             }
         }
         .safeAreaInset(edge: .top) {
-            if inlineSwitcher { VStack(alignment: .leading) { switcherItems } }
+            if inlineSwitcher || inlineFromEnvironment {
+                VStack(alignment: .leading) { switcherItems.inline() }
+            }
         }
         .navigationBarTitleDisplayMode(.inline)
         // Another workbench, or the last automation removed, leaves no Automations segment.
         .onChange(of: segments) { if !segments.contains(segment) { segment = .sessions } }
+        // The segment outlives a fold, which builds this view again (in memory only).
+        .onAppear { if let kept = env.navigation.workbenchSegments[workbenchID], segments.contains(kept) { segment = kept } }
+        .onChange(of: segment) { env.navigation.workbenchSegments[workbenchID] = segment }
         .toolbar {
             ToolbarItem(placement: .principal) { switcher }
             // Automations only runs what the Mac has: nothing to add there.
@@ -202,9 +215,19 @@ struct WorkbenchView: View {
         let navigation = env.navigation
         let id = workbenchID
         return WorkbenchSwitcherItems(
-            workbenches: replica.snapshot.orderedWorkbenches, selection: $workbenchID,
+            workbenches: replica.snapshot.orderedWorkbenches, selection: selection,
             openSetup: { navigation.open(WorkbenchScreen.setup(workbenchID: id), in: .workbench) },
             hasWorkbench: replica.snapshot.workbench(workbenchID) != nil)
+    }
+
+    /// The switcher's pick. On the path it opens the workbench there: the list column shows it and the detail of the
+    /// one switched from empties (`AppNavigation.workbenchListPath`).
+    private var selection: Binding<Int64> {
+        Binding(get: { workbenchID }, set: { [onPath, navigation = env.navigation] id in
+            workbenchID = id
+            // The same workbench again keeps the detail (`workbenchListPath`).
+            if onPath { navigation.open(WorkbenchRoute(id: id), in: .workbench) }
+        })
     }
 
     private var switcher: some View {
@@ -260,6 +283,26 @@ struct WorkbenchView: View {
     /// card per section, the older fold, then the closed asks. A `ScrollView`,
     /// so each row is its own link.
     private func sessions(_ menu: WorkbenchMenuModel) -> some View {
+        ScrollViewReader { proxy in
+            sessionsScroll(menu)
+                // A fold builds this list again: it opens at the row the detail shows (iPhone Duo spec §5).
+                .onAppear { scrollToOpened(menu, proxy) }
+        }
+    }
+
+    /// The session the detail column shows, when its row is in this list and the list is beside the detail.
+    private func scrollToOpened(_ menu: WorkbenchMenuModel, _ proxy: ScrollViewProxy) {
+        guard mode != .stack, case let .session(route)? = env.navigation.workbenchDetailPath.first else { return }
+        if menu.older.contains(where: { $0.id == route.id }) {
+            showOlder = true
+        } else if !menu.sections.contains(where: { $0.rows.contains { $0.id == route.id } }) {
+            return
+        }
+        // After the rows are laid out: a lazy stack has no frame for a row it has not built yet.
+        Task { proxy.scrollTo(WorkbenchRowAnchor.session(route.id), anchor: .center) }
+    }
+
+    private func sessionsScroll(_ menu: WorkbenchMenuModel) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 // A record of the workbench switched from never shows on this one.
@@ -339,6 +382,7 @@ private struct SessionCard: View {
                 .buttonStyle(.plain)
                 // The row whose session the detail column shows (iPhone Duo spec §5).
                 .selectedRow(env.navigation.isOpen(SessionRoute(id: row.id), in: .workbench))
+                .id(WorkbenchRowAnchor.session(row.id))
                 .contextMenu {
                     ForEach(menu(row.id), id: \.self) { item in
                         Button(item.title, systemImage: item.systemImage, role: item.isDestructive ? .destructive : nil) {
@@ -361,11 +405,33 @@ struct WorkbenchSwitcherItems: View {
     @Binding var selection: Int64
     let openSetup: () -> Void
     let hasWorkbench: Bool
+    /// Drawn on a screen (tests only): each workbench a button, as a `Picker` outside a `Menu` is a menu button
+    /// whose items a hosted test cannot reach.
+    private var isInline = false
+
+    init(workbenches: [Workbench], selection: Binding<Int64>, openSetup: @escaping () -> Void, hasWorkbench: Bool) {
+        self.workbenches = workbenches
+        _selection = selection
+        self.openSetup = openSetup
+        self.hasWorkbench = hasWorkbench
+    }
+
+    func inline() -> Self {
+        var items = self
+        items.isInline = true
+        return items
+    }
 
     var body: some View {
-        Picker("Workbench", selection: $selection) {
+        if isInline {
             ForEach(workbenches) { workbench in
-                Text(workbench.name).tag(workbench.id)
+                Button(workbench.name) { selection = workbench.id }
+            }
+        } else {
+            Picker("Workbench", selection: $selection) {
+                ForEach(workbenches) { workbench in
+                    Text(workbench.name).tag(workbench.id)
+                }
             }
         }
         Divider()
@@ -390,18 +456,17 @@ private struct CloseQueueModifier: ViewModifier {
     let workbenchID: Int64?
     let replica: WorkbenchReplicaModel
 
+    /// One structure whether or not a workbench is open: a branch on the id would rebuild the whole tab, its detail
+    /// stack included, each time Back empties the list column.
     func body(content: Content) -> some View {
-        if let workbenchID {
-            content
-                .onChange(
-                    of: env.sessionStarts.sessionToOpen(pending: replica.snapshot.pending, workbenchID: workbenchID),
-                    initial: true
-                ) { openNextClose(workbenchID) }
-                // The next queued close result waits for the session on top to go.
-                .onChange(of: env.navigation.workbenchPath.last) { if sessionOnTop == nil { openNextClose(workbenchID) } }
-        } else {
-            content
-        }
+        content
+            .onChange(of: queued, initial: true) { openNextClose() }
+            // The next queued close result waits for the session on top to go.
+            .onChange(of: env.navigation.workbenchPath.last) { if sessionOnTop == nil { openNextClose() } }
+    }
+
+    private var queued: Int64? {
+        workbenchID.flatMap { env.sessionStarts.sessionToOpen(pending: replica.snapshot.pending, workbenchID: $0) }
     }
 
     /// The session on top of the tab's path, however it was opened: a close result for another session waits for it.
@@ -411,12 +476,26 @@ private struct CloseQueueModifier: ViewModifier {
     }
 
     /// A close result is pushed on top of whatever the path shows (a target, an ask), never in its place.
-    private func openNextClose(_ workbenchID: Int64) {
+    /// The list overlay closes with the push: the result would land behind it, unseen.
+    private func openNextClose() {
+        guard let workbenchID else { return }
         if let route = WorkbenchView.nextCloseOpen(
             env.sessionStarts, pending: replica.snapshot.pending, workbenchID: workbenchID,
             open: sessionOnTop, onScreen: env.navigation.sessionScreenOnTop
         ) {
+            env.navigation.listOverlay.remove(.workbench)
             env.navigation.workbenchPath.append(.session(route))
         }
     }
+}
+
+/// The scroll ids of the Workbench's rows, so a list built again by a fold scrolls to the row the detail shows.
+enum WorkbenchRowAnchor {
+    static func session(_ id: Int64) -> String { "session-\(id)" }
+    static func target(_ id: Int64) -> String { "target-\(id)" }
+}
+
+extension EnvironmentValues {
+    /// Tests only: the Workbench tab's `WorkbenchView` draws its switcher's items on the screen (`inlineSwitcher`).
+    @Entry var inlineWorkbenchSwitcher = false
 }

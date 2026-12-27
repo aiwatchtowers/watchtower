@@ -11,6 +11,7 @@ struct BoardView: View {
     let workbenchID: Int64
     let now: Date
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.columnMode) private var mode
     /// The owner's chip; nil = the opening filter (`BoardFilter.opening`).
     @State private var chosen: BoardFilter?
     @State private var query: String
@@ -35,6 +36,21 @@ struct BoardView: View {
     var body: some View {
         let board = BoardModel(workbenchID: workbenchID, snapshot: replica.snapshot, filter: chosen, query: query, now: now)
         let folds = board.folds ? env.boardFolds.folds(hubID: env.activeHubID, workbenchID: workbenchID) : nil
+        ScrollViewReader { proxy in
+            scroll(board, folds: folds)
+                // A fold builds the board again: it opens at the card the detail shows (iPhone Duo spec §5).
+                .onAppear { scrollToOpened(proxy) }
+        }
+    }
+
+    /// The target the detail column shows, while the board is beside the detail. A card nested under a group is not
+    /// a scroll target; the board stays where it is.
+    private func scrollToOpened(_ proxy: ScrollViewProxy) {
+        guard mode != .stack, case let .target(route)? = env.navigation.workbenchDetailPath.first else { return }
+        Task { proxy.scrollTo(WorkbenchRowAnchor.target(route.id), anchor: .center) }
+    }
+
+    private func scroll(_ board: BoardModel, folds: BoardFolds?) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Spacing.regular) {
                 // The board's search: title, #number or branch (#1781).
@@ -114,11 +130,11 @@ struct BoardView: View {
             .accessibilityLabel(SectionHeader.spokenLabel(lane.title, count: lane.nodes.count))
             .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
             if isOpen {
-                ForEach(lane.nodes) { nodeView($0, folds: folds) }
+                ForEach(lane.nodes) { nodeView($0, folds: folds).id(WorkbenchRowAnchor.target($0.id)) }
             }
         } else {
             SectionHeader(lane.title, count: lane.nodes.count, style: .lane)
-            ForEach(lane.nodes) { nodeView($0, folds: nil) }
+            ForEach(lane.nodes) { nodeView($0, folds: nil).id(WorkbenchRowAnchor.target($0.id)) }
         }
     }
 
