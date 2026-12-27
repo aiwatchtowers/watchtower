@@ -206,4 +206,20 @@ extension TerminalCenter {
     func runRecord(of sessionID: Int64) -> SessionRunRecord {
         process(for: sessionID)?.runRecord ?? .unknown
     }
+
+    /// The session's last run ended without its mark: no agent ran.
+    func endedUnmarked(_ sessionID: Int64) -> Bool {
+        processes[sessionID]?.endedUnmarked ?? false
+    }
+
+    /// The live sessions the session host runs — the ones a quit can keep.
+    var liveHostedCount: Int {
+        liveIDs.filter { processes[$0]?.isHosted == true || extraHostRuns[$0] != nil }.count
+    }
+
+    /// Reads the runs' marks from `dbPool` and stores held first prompts there.
+    func useRows(of dbPool: DatabasePool) {
+        runMark = { id in try dbPool.read { try TerminalSessionQueries.runMark($0, id: id) } }
+        heldPrompts = .init(dbPool)
+    }
 }

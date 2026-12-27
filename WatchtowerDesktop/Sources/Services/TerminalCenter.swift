@@ -1170,11 +1170,6 @@ final class TerminalCenter {
         states[id] = .running
     }
 
-    /// The session's last run ended without its mark: no agent ran.
-    func endedUnmarked(_ sessionID: Int64) -> Bool {
-        processes[sessionID]?.endedUnmarked ?? false
-    }
-
     // MARK: Reattach at launch (board #496)
 
     /// Takes over a run the session host still holds for `session` — one
@@ -1476,11 +1471,6 @@ final class TerminalCenter {
             forget(id)
         }
         await closeAll()
-    }
-
-    /// The live sessions the session host runs — the ones a quit can keep.
-    var liveHostedCount: Int {
-        liveIDs.filter { processes[$0]?.isHosted == true || extraHostRuns[$0] != nil }.count
     }
 
     /// The rows' run marker is gone from the database
