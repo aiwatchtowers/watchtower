@@ -147,6 +147,15 @@ All writers run on the main actor (`AppNavigation` is `@MainActor`):
 
 `AppNavigation.columnMode`, which `show()` reads to keep or drop the list column, has one writer: `measuresColumnMode()` above the tab view in `RootTabView`, on screen whichever tab is selected, so a fold on the Apps tab still reaches it. `TabColumns` measures its own width for its layout and writes nothing. `workbenchSegments` (the segment each workbench last showed, in memory only) is written by `WorkbenchView` alone.
 
+The state the tasks added beside the paths, all in memory and on the main actor, the last write winning:
+
+- `layoutRevision`: bumped only by `columnMode`'s `didSet`; `BoardView` compares it with `BoardMemory.revision` to tell a rebuild after a fold.
+- `workbenchBoards` (a workbench's board filter and search): written by its `BoardView`, cleared by its `WorkbenchView` when it leaves the Board segment, forgotten with `workbenchSegments`.
+- `ownPushDismissals`: bumped only by an alert tap (`show(_:)`); the Workbench screens that pushed a screen of their own close it.
+- `listOverlay`: "Show list" inserts the tab; the backdrop, `open(_:in:)` and a hub switch remove it.
+- `sheet` (one typed sheet per tab, A3): `present(_:in:)` from the screens that open one; `dismissSheet(in:)` from the tab's `tabSheetHost` (a close, or a sheet whose source is gone), from the prune when the path it was opened on no longer stands (an alert tap that replaces the path closes it this way) and from `resetInbox`, which keeps Tune Inbox; `resetStacks` empties it.
+- `workchatDrafts` and `commentDrafts`: written by the workchat and the target screen that own them; `resetStacks` drops them.
+
 There is no asynchronous read-modify-write: each write is one synchronous assignment, so the last write on the main thread wins. A notification tap during a fold writes the path; the new layout reads that path. The Workbench detail binding reads the prefix at set time, so a detail pop that lands after the left column changed cannot bring back the old workbench. A Back pop that SwiftUI delivers after `show()` replaced the path can overwrite it — that is today's behaviour in `.stack` and is not changed.
 
 ## 9. Failure paths
