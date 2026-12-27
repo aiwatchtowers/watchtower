@@ -1,10 +1,10 @@
 # Asks
 
-An ask brings you a review, a manual check or a decision from a workbench agent. You can let it work unattended and answer when needed.
+An ask brings you a review, a manual check or a decision from a workbench agent. It can work unattended; you answer when needed.
 
 ## Why use it
 
-A question typed into a terminal is easy to miss and blocks the agent until you see it. An ask is filed on the board instead. The agent keeps working on what doesn't depend on your answer, and every open ask from every session waits in one list.
+A question in a terminal is easy to miss and blocks the agent. An ask is filed on the board instead. The agent goes on with what doesn't depend on your answer, and all open asks wait in one list.
 
 ## How it works
 
@@ -18,7 +18,9 @@ The agent files an ask through a Watchtower tool. There are three kinds, and two
 
 **Full** asks open in a drawer next to the session's terminal. A **Quick** ask is one question with two or three short options; it never opens the drawer by itself. It shows as buttons on a banner over the terminal. Reviews and checks are always Full.
 
-After selecting or copying text in the drawer, click the terminal once to resume typing in that session. If the terminal had focus before you selected the text, closing the drawer also returns the keyboard to it.
+With two panes side by side, the drawer takes the place of the pane beside the session. Close it, or click that pane's tab or session, and the pane is back as you left it; your draft stays.
+
+After selecting or copying text in the drawer, click the terminal to type there again. If it had the keyboard, closing the drawer returns it.
 
 Review links open text in **Files**, PNG/JPEG/GIF/WebP in your image app, and web pages in your browser. Local links must name an existing file inside the ask session’s folder.
 
@@ -108,7 +110,7 @@ since: 0.24.0
 action: nav:projects
 -->
 
-Click one of the option buttons on the banner. The option the agent recommends comes first and is highlighted. **Reply…** swaps the buttons for a one-line field (at most 500 characters), and **Details** opens the ask in the drawer.
+Click one of the option buttons on the banner. The option the agent recommends comes first and is highlighted. **Reply…** opens a one-line field (at most 500 characters), **Details** the drawer.
 
 ### Use the keyboard
 <!-- learn
@@ -122,7 +124,7 @@ since: 0.24.0
 action: hotkey:waiting-for-you
 -->
 
-Press **⌃⌘A** (Workbench › **Show Waiting for You**) anywhere in the workbench window to put the keyboard on the oldest ask. It is the only key that takes the keyboard from the terminal. After that:
+Press **⌃⌘A** (Workbench › **Show Waiting for You**) in the workbench window to go to the oldest ask. It is the only key that takes the keyboard from the terminal. After that:
 
 - **J** / **K** move between asks. **Return** opens one.
 - **1**–**3** answer a Quick ask with that button.
@@ -137,7 +139,7 @@ Watchtower notifies you when an agent files an ask (**Agent asks: <title>**). Se
 
 ## When it's empty or wrong
 
-- **The drawer did not open.** The pane may be too narrow for it beside the terminal; use **Open** on the banner. Or you closed it with **Later**; it stays closed until the next Full ask.
+- **The drawer did not open.** There was no room, or you were typing in the pane it would cover; use **Open** on the banner. Or you closed it with **Later**; it stays closed until the next Full ask.
 - **The answer did not reach the agent.** Follow the highlighted line over the terminal. If the ask shows **May not have reached the session. The answer is saved.**, it is not sent again: the agent reads it in its next brief.
 - **Withdrawn or Replaced.** The agent withdrew the ask or filed a newer round. It moves to **▸ N closed**.
 - **No Not clear?** Review asks have none; it sits under each question and, as **?**, on each check step.
