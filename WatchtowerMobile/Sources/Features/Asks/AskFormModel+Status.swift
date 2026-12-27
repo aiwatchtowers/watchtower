@@ -40,7 +40,7 @@ extension AskFormModel {
     }
 
     /// The echoes that say the line has not reached the agent yet; a `delivered` ask outdates them.
-    private static let waitingDeliveries: Set<AskDelivery> = [.unknown, .held, .queued]
+    private static let waitingDeliveries: Set<AskDelivery> = [.unknown, .held, .queued, .typedReturnHeld]
 
     /// The newest round of a review chain after `askID` (`previous_ask_id`
     /// links), when it is open.

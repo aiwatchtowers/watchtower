@@ -13,12 +13,16 @@ enum AskDelivery: String, Equatable {
     /// The line went through the session's own channel, which did not
     /// confirm it: it may have arrived and is not sent again (P25).
     case unknown
+    /// `typed` with `result.return_held`: the tower presses Return itself
+    /// when the agent's tool ends (PROJ-12).
+    case typedReturnHeld = "typed_return_held"
 
     /// The short line shown under an answered ask.
     var text: String {
         switch self {
         case .submitted: "Sent to the session"
         case .typed: "Typed into the session — press Return on the tower to send it"
+        case .typedReturnHeld: SessionInputDelivery.returnHeldText
         case .held: "Held until the session is free"
         case .queued: "Queued behind another answer to the session"
         case .copied: "On the tower's clipboard — paste it into the session"
@@ -158,6 +162,9 @@ final class AskAnswerer {
         var delivery: AskDelivery?
         if case let .string(value)? = action.result?["delivery"] {
             delivery = AskDelivery(rawValue: value)
+        }
+        if delivery == .typed, action.result?["return_held"] == .bool(true) {
+            delivery = .typedReturnHeld
         }
         applied[askID] = AppliedAnswer(delivery: delivery)
         drafts.discard(askID)

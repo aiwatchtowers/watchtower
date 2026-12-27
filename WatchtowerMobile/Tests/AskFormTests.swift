@@ -1046,6 +1046,25 @@ final class AskFormTests: XCTestCase {
         XCTAssertNil(AskDelivery(rawValue: "from_a_newer_mac"))
     }
 
+    /// PROJ-12: the tower waits with the Return while a tool of the agent runs, so the phone asks for none.
+    func testProj12_ATypedAnswerWhoseReturnIsHeldAsksForNothing() async throws {
+        for (result, text) in [
+            (["delivery": JSONValue.string("typed")], "Typed into the session — press Return on the tower to send it"),
+            (["delivery": .string("typed"), "return_held": .bool(true)], "Typed into the session — it goes by itself when the tool ends"),
+        ] {
+            let fixture = try await makeFixture()
+            let ask = try makeAsk(140, ["kind": "check", "payload": ["checklist": [["id": "1", "text": "Open"]]]])
+            let model = AskViewModel(askID: 140, drafts: fixture.drafts, answerer: fixture.answerer)
+            model.setNote("All good")
+            await model.send(ask)
+
+            try await echo(fixture, .applied, result: result)
+            try await poll { fixture.answerer.applied[140] != nil }
+
+            XCTAssertEqual(try formOf(model, try replica([ask], store: fixture.store)).status, .applied(text))
+        }
+    }
+
     func testAnInvalidAnswerEchoShowsTheMacsMessageAndKeepsTheDraft() async throws {
         let fixture = try await makeFixture()
         let ask = try makeAsk(140, ["kind": "check", "payload": ["checklist": [["id": "1", "text": "Open"]]]])
