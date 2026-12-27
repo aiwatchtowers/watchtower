@@ -606,7 +606,7 @@ func TestCloseStaleGuardChecks(t *testing.T) {
 	ids := map[int64]int64{}
 	for _, s := range []int64{5, 6, 7, 8} {
 		if s != 8 { // 8 is gone
-			_, err := d.Exec(`INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, claude_session_id) VALUES (?, 1, 'claude', 'acme', '/tmp/acme', ?)`, s, fmt.Sprint("sid-", s))
+			_, err := d.Exec(`INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, agent_session_id) VALUES (?, 1, 'claude', 'acme', '/tmp/acme', ?)`, s, fmt.Sprint("sid-", s))
 			require.NoError(t, err)
 		}
 		id, _, err := d.QueueGuardCheck(wmGuardCall(s, "k1"), wmGuardNow)

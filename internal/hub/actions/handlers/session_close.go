@@ -408,6 +408,21 @@ func (h *Handlers) closeForget(ctx context.Context, sessionID int64, launch uint
 	}
 }
 
+// closeRemoveFolder removes the deleted session's own folder
+// (SessionFolderRemover). A failure is logged: the daemon's sweep takes the
+// folder later, and the close is done either way.
+func (h *Handlers) closeRemoveFolder(ctx context.Context, sessionID int64) {
+	r, ok := h.d.Sessions.(SessionFolderRemover)
+	if !ok {
+		return
+	}
+	rctx, cancel := context.WithTimeout(ctx, closeHostCallTimeout)
+	defer cancel()
+	if err := r.RemoveSessionFolder(rctx, sessionID); err != nil {
+		log.Printf("hub handlers: session %d: %s", sessionID, failureClass("session_close: removing the session folder", err))
+	}
+}
+
 // closeHostLive is Live bounded by closeHostCallTimeout.
 func (h *Handlers) closeHostLive(ctx context.Context, sessionID int64) (LiveRun, bool, error) {
 	lctx, cancel := context.WithTimeout(ctx, closeHostCallTimeout)
@@ -463,6 +478,7 @@ func (h *Handlers) closeDelete(ctx context.Context, sessionID int64, stamp strin
 		return []CloseItem{{Kind: "session", Name: closeItemSession, Reason: closeReasonDeleteFailed}}
 	}
 	if deleted {
+		h.closeRemoveFolder(ctx, sessionID)
 		return nil
 	}
 	switch mark, gone, ok := h.closeRowMark(sessionID); {

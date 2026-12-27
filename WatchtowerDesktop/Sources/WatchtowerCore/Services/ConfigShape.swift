@@ -3,8 +3,8 @@ import Foundation
 /// Whether Go takes a config.yaml as settings at all (`config.LoadBytes`). A
 /// file it refuses over any key is one the CLI and the daemon cannot read, so
 /// the app must not read a part of it as if nothing were wrong
-/// (`LocalOnlySettings`). `keys` and `reservePeers` are generated from Go; the rules
-/// here are those of its weak decoding and of `AIConfig.Validate`. A value
+/// (`LocalOnlySettings`). `keys` is generated from Go, the
+/// providers are the agent registry's; the rules here are those of its weak decoding and of `AIConfig.Validate`. A value
 /// that only Go's rarest conversions would take ("0x10" as text) counts as
 /// refused.
 enum ConfigShape {
@@ -18,15 +18,32 @@ enum ConfigShape {
         var buckets: Set<String> = []
         guard fits(root, at: [], &leaves, &buckets) else { return false }
         func text(_ path: String) -> String {
-            leaves[path].flatMap(ClaudeAIConnectorSwitches.scalarText) ?? ""
+            leaves[path].flatMap(AssistantConnectorSwitches.scalarText) ?? ""
         }
-        let provider = text("ai.provider").isEmpty ? defaultProvider : text("ai.provider")
+        let registry = AgentRegistry.shared.snapshot
+        func knows(_ id: String) -> Bool { registry.row(id)?.roles.llm == true }
+        func peer(of id: String) -> String { registry.row(id)?.caps.reservePeer ?? "" }
+        let usual = registry.primaryProvider
+        let provider = text("ai.provider").isEmpty ? usual : text("ai.provider")
         let reserve = text("ai.fallback.provider")
-        let isReserveOn = leaves["ai.fallback.enabled"].flatMap { try? ClaudeAIConnectorSwitches.weakBool($0, key: "") } ?? false
-        guard reservePeers[provider] != nil, buckets.allSatisfy({ reservePeers[$0] != nil }) else { return false }
+        let isReserveOn = leaves["ai.fallback.enabled"].flatMap { try? AssistantConnectorSwitches.weakBool($0, key: "") } ?? false
+        guard knows(provider), buckets.allSatisfy(knows) else { return false }
+        if !reserve.isEmpty, !knows(reserve) || reserve == provider { return false }
+        // Go takes any reserve beside a list of the owner's own.
+        if hasCustomPeers(leaves["ai.fallback.peers"], usual: [usual, peer(of: usual)]) { return true }
         if reserve.isEmpty { return !isReserveOn }
-        guard let peer = reservePeers[reserve], !peer.isEmpty, reserve != provider else { return false }
-        return !isReserveOn || (peer == provider && reservePeers[provider] == reserve)
+        guard !peer(of: reserve).isEmpty else { return false }
+        return !isReserveOn || (peer(of: reserve) == provider && peer(of: provider) == reserve)
+    }
+
+    /// Go's `AIFallbackConfig.customPeers`: one text is a list split at the
+    /// commas, blank entries do not count, no entries are the default list.
+    private static func hasCustomPeers(_ value: Any?, usual: [String]) -> Bool {
+        guard let value else { return false }
+        let entries = (value as? [Any])?.map { AssistantConnectorSwitches.scalarText($0) ?? "" }
+            ?? (AssistantConnectorSwitches.scalarText(value) ?? "").components(separatedBy: ",")
+        let peers = entries.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        return !peers.isEmpty && peers != usual
     }
 
     /// Walks the document as viper flattens it: keys in lower case, a dot
@@ -74,16 +91,16 @@ enum ConfigShape {
 
     private static func takes(_ value: Any, as kind: Kind) -> Bool {
         let text = value as? String
-        let isScalar = ClaudeAIConnectorSwitches.scalarText(value) != nil
+        let isScalar = AssistantConnectorSwitches.scalarText(value) != nil
         switch kind {
         case .section: return false
-        case .flag: return (try? ClaudeAIConnectorSwitches.weakBool(value, key: "")) != nil
+        case .flag: return (try? AssistantConnectorSwitches.weakBool(value, key: "")) != nil
         case .number: return text.map { $0.isEmpty || Int($0) != nil } ?? isScalar
         case .duration: return text.map(isDuration) ?? isScalar
         case .text: return isScalar
         case .texts:
             guard let list = value as? [Any] else { return isScalar }
-            return list.allSatisfy { $0 is NSNull || ClaudeAIConnectorSwitches.scalarText($0) != nil }
+            return list.allSatisfy { $0 is NSNull || AssistantConnectorSwitches.scalarText($0) != nil }
         }
     }
 

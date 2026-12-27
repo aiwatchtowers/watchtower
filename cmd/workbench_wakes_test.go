@@ -75,7 +75,7 @@ func TestSessionResumeCLI_JSON(t *testing.T) {
 	prev := finishLaunchWatch
 	finishLaunchWatch = time.Nanosecond
 	t.Cleanup(func() { finishLaunchWatch = prev })
-	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'claude', 's', ?, '0f8fad5b-d9cb-469f-a165-70867728950e')`, wb, folder)
 	require.NoError(t, err)
 	sid, err := res.LastInsertId()

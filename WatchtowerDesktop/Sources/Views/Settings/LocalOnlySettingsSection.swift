@@ -89,7 +89,7 @@ struct LocalOnlySettingsForm: View {
         SettingRow(title: Copy.server) {
             TextField(Copy.server, text: Binding(
                 get: { model.serverDraft ?? status.server }, set: { model.serverDraft = $0 }
-            ), prompt: Text(ProviderSettingsCopy.defaultOllamaURL))
+            ), prompt: Text(ProviderSettingsCopy.defaultServerURL))
                 .textFieldStyle(.kit)
                 .frame(width: Self.fieldWidth, alignment: .trailing)
                 .focused($serverFocused)

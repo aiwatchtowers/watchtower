@@ -13,6 +13,7 @@ import (
 	"watchtower/internal/chat"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/harnesstest"
 	"watchtower/internal/policy/policytest"
 	"watchtower/internal/providerhealth"
 	"watchtower/internal/providerrouting"
@@ -394,4 +395,84 @@ func TestSessionAttachmentCapability_MatchesTheCodexClient(t *testing.T) {
 	var q chat.Querier = c
 	_, ok := q.(interface{ SetImages([]string) })
 	require.True(t, ok, "the codex chat client takes images")
+}
+
+// A sticky reserve is swapped in only for a pair the effective peers list
+// holds: a chat sticky on codex under peers [claude] runs claude (codex is
+// excluded), and a new chat with no reserve under a custom list runs the
+// preferred provider instead of an empty sticky id.
+func TestAISessionRoutingBrokenCustomPairIgnoresSticky(t *testing.T) {
+	for name, tc := range map[string]struct {
+		fallback config.AIFallbackConfig
+		sticky   string
+	}{
+		"sticky reserve the list excludes": {config.AIFallbackConfig{Enabled: true, Provider: "codex", Peers: []string{"claude"}}, "codex"},
+		"no reserve, new chat":             {config.AIFallbackConfig{Enabled: true, Peers: []string{"claude", "codex", "ollama"}}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cleanup := setupWatchTestEnv(t)
+			t.Cleanup(cleanup)
+			resetAISessionFlags(t)
+			policytest.Set(t, nil)
+			t.Setenv("ANTHROPIC_API_KEY", "test-key")
+			oldProvider := flagProvider
+			flagProvider = ""
+			t.Cleanup(func() { flagProvider = oldProvider })
+			cfg, err := config.Load(flagConfig)
+			require.NoError(t, err)
+			cfg.AI.Provider, cfg.AI.ConfiguredProvider = "claude", "claude"
+			cfg.AI.Fallback = tc.fallback
+			database := db.OpenTestDB(t)
+			_, err = database.Exec(`INSERT INTO chat_conversations(id,created_at,updated_at) VALUES(1,1,1)`)
+			require.NoError(t, err)
+			if tc.sticky != "" {
+				require.NoError(t, database.SetChatActual(1, tc.sticky, "reserve-model", "quota_exhausted"))
+			}
+			conv, err := database.GetChatConversation(1)
+			require.NoError(t, err)
+			require.Equal(t, "preferred_reserve", conv.RoutingMode)
+			cmd := &cobra.Command{}
+			cmd.SetErr(io.Discard)
+			cmd.Flags().String("model", "", "")
+			backend, err := routedSessionBackend(cmd, cfg, database, filepath.Join(t.TempDir(), "chat.db"), conv, "", nil, 0, nil, func() {})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = backend.Close() })
+			ready := backend.(interface{ RoutingEvent() chat.Event }).RoutingEvent()
+			require.Equal(t, "claude", ready.Provider)
+			require.Equal(t, "fallback_disabled", ready.Reason)
+			conv, err = database.GetChatConversation(1)
+			require.NoError(t, err)
+			require.Equal(t, "claude", conv.ActualProvider)
+		})
+	}
+}
+
+// The unwired refusal judges the provider the conversation uses: a chat
+// pinned to a working provider opens while the global preference is unwired.
+func TestAISessionRoutingPinnedChatOpensWithUnwiredPreference(t *testing.T) {
+	cleanup := setupWatchTestEnv(t)
+	t.Cleanup(cleanup)
+	resetAISessionFlags(t)
+	policytest.Set(t, nil)
+	t.Setenv("ANTHROPIC_API_KEY", "test-key")
+	unwired := harnesstest.RegisterUnwiredLLM(t)
+	oldProvider := flagProvider
+	flagProvider = ""
+	t.Cleanup(func() { flagProvider = oldProvider })
+	cfg, err := config.Load(flagConfig)
+	require.NoError(t, err)
+	cfg.AI.Provider, cfg.AI.ConfiguredProvider = unwired, unwired
+	database := db.OpenTestDB(t)
+	_, err = database.Exec(`INSERT INTO chat_conversations(id,created_at,updated_at) VALUES(1,1,1)`)
+	require.NoError(t, err)
+	require.NoError(t, database.SetChatRouting(1, "pinned", "claude", ""))
+	conv, err := database.GetChatConversation(1)
+	require.NoError(t, err)
+	cmd := &cobra.Command{}
+	cmd.SetErr(io.Discard)
+	cmd.Flags().String("model", "", "")
+	backend, err := routedSessionBackend(cmd, cfg, database, filepath.Join(t.TempDir(), "chat.db"), conv, "", nil, 0, nil, func() {})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = backend.Close() })
+	require.Equal(t, "claude", backend.(interface{ RoutingEvent() chat.Event }).RoutingEvent().Provider)
 }

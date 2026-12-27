@@ -159,6 +159,33 @@ func TestRoutingReloadPublishesItsOwnLocalOnlySources(t *testing.T) {
 	require.True(t, r.current.Load().cfg.AI.LocalOnly.Covers(config.LocalOnlySlack), "a published generation is immutable")
 }
 
+// A new binary path alone reaches the running daemon, for every provider that
+// runs a child: the ack must not claim a path that the calls do not use.
+func TestRoutingReloadPathOnlyChangePublishes(t *testing.T) {
+	for _, p := range providers.All() {
+		if !providers.RunsChild(p.ID) {
+			continue
+		}
+		t.Run(p.ID, func(t *testing.T) {
+			r := testDaemonRouting(t)
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			var ack routingApplication
+			refresh := func(bin string) *routingGeneration {
+				text := "ai:\n  provider: " + p.ID + "\nagents:\n  " + p.ID + ":\n    path: " + bin + "\n"
+				require.NoError(t, fsutil.WriteFileAtomic(path, []byte(text), 0o600))
+				r.refresh(path, "run-one", func(_ string, a routingApplication) error { ack = a; return nil }, log.New(io.Discard, "", 0))
+				return r.current.Load()
+			}
+			old := refresh("/opt/old")
+			next := refresh("/opt/new")
+			require.NotSame(t, old, next)
+			require.Equal(t, "/opt/new", next.cfg.AgentPath(p.ID))
+			require.Equal(t, next.revision, ack.Revision)
+			require.NotEqual(t, old.revision, ack.Revision)
+		})
+	}
+}
+
 func TestRoutingSavedVersionAtomicReplacementEqualTimestamp(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	require.NoError(t, fsutil.WriteFileAtomic(path, []byte("same"), 0600))

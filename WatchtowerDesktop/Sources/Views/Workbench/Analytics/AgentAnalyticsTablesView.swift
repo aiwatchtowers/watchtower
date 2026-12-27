@@ -155,11 +155,11 @@ struct AgentSessionCostText: View {
     let session: AgentSessionRow
 
     var body: some View {
-        if AgentAnalyticsFormat.hasNoPrice(session) {
-            Text(AgentAnalyticsFormat.noPrice)
+        if let help = AgentAnalyticsFormat.sessionCostHelp(session) {
+            Text(AgentAnalyticsFormat.sessionCostCell(session))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-                .help("Watchtower has no price for these calls; their tokens still count")
+                .help(help)
         } else {
             Text(AgentAnalyticsFormat.cost(session.costUSD)).monospacedDigit().lineLimit(1)
         }

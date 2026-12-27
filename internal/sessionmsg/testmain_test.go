@@ -7,6 +7,7 @@ import (
 
 	"watchtower/internal/aiconsent/aiconsenttest"
 	"watchtower/internal/db"
+	_ "watchtower/internal/harness/all" // the wake checks read the session kinds' caps
 )
 
 // TestMain installs the db schema template cache before running tests, so

@@ -35,7 +35,7 @@ func (st *stubSession) childToken() string {
 
 func claudeAddress(token, suffix string) RegisterRouteMsg {
 	return RegisterRouteMsg{
-		RunToken: token, Kind: sessionagent.RouteClaudeSocket, Socket: "/tmp/acme/" + suffix + ".sock",
+		RunToken: token, Kind: sessionagent.RouteMessagingSocket, Socket: "/tmp/acme/" + suffix + ".sock",
 		Secret: "secret-" + suffix, Conversation: "conversation-" + suffix, Transcript: "/tmp/acme/" + suffix + ".jsonl",
 	}
 }
@@ -116,7 +116,7 @@ func TestRegisterRouteFindsTheRunByToken(t *testing.T) {
 
 func TestRegisterRouteFindsACodexRun(t *testing.T) {
 	st := newStub(t, Options{}, "codex", tokenStub)
-	want := RegisterRouteMsg{RunToken: st.childToken(), Kind: sessionagent.RouteCodexAppServer,
+	want := RegisterRouteMsg{RunToken: st.childToken(), Kind: sessionagent.RouteAppServer,
 		Socket: "/tmp/acme/c.sock", Conversation: "thread-a"}
 	if err := st.hub().RegisterRoute(ctxT(t), want); err != nil {
 		t.Fatal(err)
@@ -186,7 +186,7 @@ func TestRegisterRouteRefusesABadRoute(t *testing.T) {
 	}
 	for name, change := range map[string]func(*RegisterRouteMsg){
 		"no kind":             func(m *RegisterRouteMsg) { m.Kind = "" },
-		"another agent":       func(m *RegisterRouteMsg) { m.Kind = sessionagent.RouteCodexAppServer },
+		"another agent":       func(m *RegisterRouteMsg) { m.Kind = sessionagent.RouteAppServer },
 		"relative socket":     func(m *RegisterRouteMsg) { m.Socket = "a.sock" },
 		"no secret":           func(m *RegisterRouteMsg) { m.Secret = "" },
 		"no conversation":     func(m *RegisterRouteMsg) { m.Conversation = "" },
@@ -203,7 +203,7 @@ func TestRegisterRouteRefusesABadRoute(t *testing.T) {
 
 	codex := launchStub(t, st.srv, st.path, 2, "codex", tokenStub)
 	wantRefused(t, cl.RegisterRoute(ctxT(t), RegisterRouteMsg{RunToken: codex.childToken(),
-		Kind: sessionagent.RouteCodexAppServer, Socket: "c.sock"}), ErrorBadRoute)
+		Kind: sessionagent.RouteAppServer, Socket: "c.sock"}), ErrorBadRoute)
 	wantNoAddress(t, codex.sess)
 }
 
@@ -213,7 +213,7 @@ func TestRegisterRouteKeepsACodexRunsEmptyThread(t *testing.T) {
 	st := newStub(t, Options{}, "codex", tokenStub)
 	cl, token := st.hub(), st.childToken()
 	for _, thread := range []string{"thread-a", "", "thread-b"} {
-		m := RegisterRouteMsg{RunToken: token, Kind: sessionagent.RouteCodexAppServer,
+		m := RegisterRouteMsg{RunToken: token, Kind: sessionagent.RouteAppServer,
 			Socket: "/tmp/acme/c.sock", Conversation: thread}
 		if err := cl.RegisterRoute(ctxT(t), m); err != nil {
 			t.Fatal(err)
@@ -237,7 +237,7 @@ func TestRegisterRouteIgnoresAnOlderRevision(t *testing.T) {
 	cl, token := st.hub(), st.childToken()
 	reg := func(thread string, rev uint64) RegisterRouteMsg {
 		t.Helper()
-		m := RegisterRouteMsg{RunToken: token, Kind: sessionagent.RouteCodexAppServer,
+		m := RegisterRouteMsg{RunToken: token, Kind: sessionagent.RouteAppServer,
 			Socket: "/tmp/acme/c.sock", Conversation: thread, Revision: rev}
 		if err := cl.RegisterRoute(ctxT(t), m); err != nil {
 			t.Fatal(err)
@@ -280,7 +280,7 @@ func TestRouteThreadAnswersOnlyTheLiveRun(t *testing.T) {
 	}
 	register := func(tok, thread string) {
 		t.Helper()
-		if err := cl.RegisterRoute(ctxT(t), RegisterRouteMsg{RunToken: tok, Kind: sessionagent.RouteCodexAppServer,
+		if err := cl.RegisterRoute(ctxT(t), RegisterRouteMsg{RunToken: tok, Kind: sessionagent.RouteAppServer,
 			Socket: "/tmp/acme/c.sock", Conversation: thread}); err != nil {
 			t.Fatal(err)
 		}
@@ -455,7 +455,7 @@ func TestRegisterRouteNeverLeaksSecrets(t *testing.T) {
 			}
 		}
 	}
-	if s := fmt.Sprint(good); !strings.Contains(s, sessionagent.RouteClaudeSocket) {
+	if s := fmt.Sprint(good); !strings.Contains(s, sessionagent.RouteMessagingSocket) {
 		t.Errorf("String = %q, want the kind", s)
 	}
 }

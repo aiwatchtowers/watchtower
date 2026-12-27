@@ -295,6 +295,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		AssetDir: filepath.Join(o.Dir, assetDirName, transcriptAssetDir),
 		Home:     home, Away: away, Active: h.phoneLinked, View: h.sup.desktopView,
 		Activity:       o.Activity,
+		AgentEnv:       o.AgentEnv,
 		OnChatChange:   func() { h.publishSoon(slices.KindSessionChat) },
 		OnReportChange: func() { h.publishSoon(reportKinds...) },
 		OnGitChange:    func() { h.publishSoon("workbench") },

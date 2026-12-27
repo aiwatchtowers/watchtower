@@ -165,6 +165,6 @@ extension BoundaryFixture {
 
     func makeAgent(_ session: Int64, kind: String = "claude") throws {
         let own = kind == "claude" ? "'\(UUID().uuidString)'" : "NULL"
-        try space.execute("UPDATE terminal_sessions SET kind = '\(kind)', claude_session_id = \(own), title = 'Invoices' WHERE id = \(session)")
+        try space.execute("UPDATE terminal_sessions SET kind = '\(kind)', agent_session_id = \(own), title = 'Invoices' WHERE id = \(session)")
     }
 }

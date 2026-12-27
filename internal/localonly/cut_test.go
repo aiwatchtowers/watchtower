@@ -13,7 +13,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/localserver"
 )
 
 // A caller's own time that runs out while the model works at the prompt can be
@@ -35,9 +35,9 @@ func TestCutAsTimeout(t *testing.T) {
 			r := newRig(t, config.LocalOnlySlack)
 			r.local.on = slow(9 * time.Minute)
 			if tc.loads {
-				r.d.CheckLocal = func(ctx context.Context, _, _ string) (ollama.State, error) {
+				r.d.CheckLocal = func(ctx context.Context, _, _ string) (localserver.State, error) {
 					<-ctx.Done()
-					return ollama.State{Installed: true, OnThisMac: true}, ctx.Err()
+					return localserver.State{Installed: true, OnThisMac: true}, ctx.Err()
 				}
 			}
 			g := r.wrap()

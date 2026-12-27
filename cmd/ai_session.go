@@ -16,9 +16,9 @@ import (
 	"watchtower/internal/agentbrowser"
 	"watchtower/internal/ai"
 	"watchtower/internal/chat"
-	"watchtower/internal/claude"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/providers"
 	"watchtower/internal/skills"
 	"watchtower/internal/tools"
@@ -143,7 +143,9 @@ func openAISessionConversation(convID int64, dbPathFlag string) (*config.Config,
 	if flagWorkspace != "" {
 		cfg.ActiveWorkspace = flagWorkspace
 	}
-	applyProviderOverride(cfg)
+	if err := applyProviderOverride(cfg); err != nil {
+		return nil, nil, "", nil, err
+	}
 	if err := cfg.ValidateWorkspace(); err != nil {
 		return nil, nil, "", nil, fmt.Errorf("invalid config: %w", err)
 	}

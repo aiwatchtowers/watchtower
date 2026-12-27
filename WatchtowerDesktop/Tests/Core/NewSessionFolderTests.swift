@@ -9,7 +9,7 @@ final class NewSessionFolderTests: XCTestCase {
     private func session(folder: Int64?) -> TerminalSession {
         var row = TerminalSession(
             id: 7, projectID: 1, kind: .claude, title: "Session", titleSource: .auto, targetID: nil,
-            folderPath: "/tmp/hub", claudeSessionID: "uuid", createdAt: "2026-11-18T10:00:00Z",
+            folderPath: "/tmp/hub", agentSessionID: "uuid", createdAt: "2026-11-18T10:00:00Z",
             lastActiveAt: "2026-11-18T10:00:00Z"
         )
         row.workbenchFolderID = folder

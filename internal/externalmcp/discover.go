@@ -16,8 +16,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"watchtower/internal/claude"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/claude"
 )
 
 // ServerSpec is what ListTools needs to reach one connection's server: the

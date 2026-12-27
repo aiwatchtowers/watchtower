@@ -46,7 +46,7 @@ func (w *upkeepWorld) upkeep() func(context.Context, time.Time) {
 func (w *upkeepWorld) quietHolder(t *testing.T, key string) int64 {
 	t.Helper()
 	old := w.now.Add(-48 * time.Hour)
-	res, err := w.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, agent_state_at, last_active_at)
+	res, err := w.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, agent_state_at, last_active_at)
 		VALUES (?, 'claude', 's', '/tmp/acme', 'uuid', ?, ?)`, w.wb, db.AgentStateStamp(old), old.Format(time.RFC3339))
 	require.NoError(t, err)
 	id, err := res.LastInsertId()

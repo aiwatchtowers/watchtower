@@ -74,7 +74,8 @@ extension WorkbenchesViewModel {
         /// The iPhone is closing this session (the hub marked its row and
         /// has not decided): it does not resume.
         case closingElsewhere
-        /// The row is gone: the iPhone closed it.
+        /// The row is gone: the iPhone closed it; or the session was closed
+        /// while its start was being confirmed (`confirmStart`).
         case closedElsewhere
     }
 
@@ -334,7 +335,7 @@ extension WorkbenchesViewModel {
         let row = await createAndStart(
             .init(projectID: projectID, kind: .shell,
                   title: TerminalSessionNaming.shell(shellPath: terminalCenter?.shell(), folder: place.folderPath),
-                  folderPath: place.folderPath, claudeSessionID: nil, workbenchFolderID: place.workbenchFolderID),
+                  folderPath: place.folderPath, agentSessionID: nil, workbenchFolderID: place.workbenchFolderID),
             prompt: nil,
             placement: placement,
             ticket: ticket
@@ -354,7 +355,7 @@ extension WorkbenchesViewModel {
             : TerminalSessionNaming.shell(shellPath: terminalCenter?.shell(), folder: folder.path)
         let row = await createAndStart(
             .init(projectID: nil, kind: kind, title: title, folderPath: folder.path,
-                  claudeSessionID: kind.agent.flatMap(Self.newSessionID)),
+                  agentSessionID: kind.agent.flatMap(Self.newSessionID)),
             prompt: nil,
             ticket: beginSwitch(projectID: nil)
         )
@@ -378,7 +379,7 @@ extension WorkbenchesViewModel {
     ) async -> TerminalSession? {
         await createAndStart(
             .init(projectID: project.id, kind: TerminalSession.Kind(agent), title: title,
-                  folderPath: project.folderPath, claudeSessionID: Self.newSessionID(for: agent)),
+                  folderPath: project.folderPath, agentSessionID: Self.newSessionID(for: agent)),
             prompt: prompt,
             placement: placement,
             ticket: ticket ?? beginSwitch(projectID: project.id),
@@ -395,7 +396,7 @@ extension WorkbenchesViewModel {
         let agent = currentDefaultAgent()
         return try await createAndActivate(
             .init(projectID: project.id, kind: TerminalSession.Kind(agent), title: TuningChatTexts.title,
-                  folderPath: project.folderPath, claudeSessionID: Self.newSessionID(for: agent)),
+                  folderPath: project.folderPath, agentSessionID: Self.newSessionID(for: agent)),
             prompt: brief, placement: .background, ticket: nil, checkLaunch: true,
             placing: (project, .folder, nil, .home)
         )
@@ -535,7 +536,7 @@ extension WorkbenchesViewModel {
         // No ticket: a failure is the caller's, never put on the owner's page.
         try await startInWorkbench(r.projectID, prompt: r.prompt, placement: .background, ticket: nil) { project in
             .init(projectID: project.id, kind: TerminalSession.Kind(r.agent), title: r.title,
-                  folderPath: project.folderPath, claudeSessionID: Self.newSessionID(for: r.agent),
+                  folderPath: project.folderPath, agentSessionID: Self.newSessionID(for: r.agent),
                   automationRunID: r.runID)
         }
     }
@@ -549,7 +550,7 @@ extension WorkbenchesViewModel {
         let agent = currentDefaultAgent()
         return try await startInWorkbench(projectID, prompt: prompt, placement: .background, ticket: nil) { project in
             .init(projectID: project.id, kind: TerminalSession.Kind(agent), title: title,
-                  folderPath: project.folderPath, claudeSessionID: Self.newSessionID(for: agent))
+                  folderPath: project.folderPath, agentSessionID: Self.newSessionID(for: agent))
         }
     }
 
@@ -655,7 +656,7 @@ extension WorkbenchesViewModel {
             .init(projectID: found.project.id, kind: TerminalSession.Kind(agent),
                   title: text.isEmpty ? "Target #\(targetID)" : text,
                   targetID: targetID, folderPath: found.project.folderPath,
-                  claudeSessionID: Self.newSessionID(for: agent)),
+                  agentSessionID: Self.newSessionID(for: agent)),
             prompt: planFirst ? "\(brief) \(TerminalLaunch.planFirstSuffix)" : brief,
             placement: placement,
             ticket: ticket,
@@ -849,7 +850,7 @@ extension WorkbenchesViewModel {
         if checkLaunch {
             // The row may still read as it was before: nothing launched.
             if let refusal { throw TargetStartError.failed(refusal) }
-            try launchCheck(row)
+            try await launchCheck(row)
         }
         return row
     }
@@ -906,7 +907,7 @@ extension WorkbenchesViewModel {
                 // The run mark Start fresh clears, for its undo (#2965).
                 let turns = try TerminalSessionQueries.agentTurns(db, id: session.id)
                 if let uuid {
-                    try TerminalSessionQueries.replaceClaudeSessionID(db, id: session.id, uuid: uuid)
+                    try TerminalSessionQueries.replaceAgentSessionID(db, id: session.id, uuid: uuid)
                 } else {
                     try TerminalSessionQueries.resetAgentSession(db, id: session.id)
                 }
@@ -953,7 +954,7 @@ extension WorkbenchesViewModel {
     /// is pending, and who wins:
     /// - the Desktop's open and another Start fresh (`touch`, in the
     ///   transaction that reads the id they launch) and Go's reopen
-    ///   (`UPDATE … launch_gen + 1 … RETURNING claude_session_id`): each
+    ///   (`UPDATE … launch_gen + 1 … RETURNING agent_session_id`): each
     ///   bumps the generation, so a later undo is refused; an undo that
     ///   committed first is the id that launch reads. An open of a row
     ///   whose pane this Desktop holds live (the retry's own pane among
@@ -974,9 +975,9 @@ extension WorkbenchesViewModel {
     ///   new one to the undo, which still owns the row. A launch by anyone
     ///   else between Start fresh and the reclaim refuses it: the retry ends
     ///   with no undo, and the newer launch keeps the row.
-    /// - the agent's SessionStart hooks (`SetTerminalClaudeSessionID`,
+    /// - the agent's SessionStart hooks (`SwitchTerminalAgentSessionID`,
     ///   `SetTerminalAgentSessionID`): store an id without a launch; the
-    ///   undo's `claude_session_id IS fresh` refuses after another id.
+    ///   undo's `agent_session_id IS fresh` refuses after another id.
     /// - the undo itself: once, since afterwards the id is no longer fresh.
     /// An app crash with the undo pending loses the token (it lives in
     /// memory): no undo, the row stays on the fresh id. A session host
@@ -999,10 +1000,10 @@ extension WorkbenchesViewModel {
                     }
                     return gen == held
                 } catch {
-                    // Unproven is not owned: a run that may be newer is never stopped.
+                    // Unproven, not lost: the retry says so and never stops a run on it.
                     NSLog("WorkbenchesViewModel: could not read session %lld's launch generation for Start fresh: %@",
                           replaced.id, error.localizedDescription)
-                    return false
+                    throw error
                 }
             },
             reclaim: {
@@ -1010,7 +1011,7 @@ extension WorkbenchesViewModel {
                     let held = token.launchGen
                     let gen = try await dbPool.write { db in
                         try TerminalSessionQueries.reclaimFreshConversation(
-                            db, id: replaced.id, fresh: fresh, winner: replaced.claudeSessionID, launchGen: held
+                            db, id: replaced.id, fresh: fresh, winner: replaced.agentSessionID, launchGen: held
                         )
                     }
                     guard let gen else { return false }
@@ -1019,7 +1020,7 @@ extension WorkbenchesViewModel {
                 } catch {
                     NSLog("WorkbenchesViewModel: could not take session %lld back for Start fresh: %@",
                           replaced.id, error.localizedDescription)
-                    return false
+                    throw error
                 }
             },
             undo: {
@@ -1028,13 +1029,15 @@ extension WorkbenchesViewModel {
                     try await dbPool.write { db in
                         try TerminalSessionQueries.restoreConversation(
                             db, id: replaced.id, replaced: fresh, launchGen: gen,
-                            sessionID: replaced.claudeSessionID, transcriptPath: replaced.transcriptPath,
+                            sessionID: replaced.agentSessionID, transcriptPath: replaced.transcriptPath,
                             agentTurns: replacedTurns
                         )
                     }
                 } catch {
+                    // Once only: the pane says that it was not given back.
                     NSLog("WorkbenchesViewModel: could not restore session %lld's conversation: %@",
                           replaced.id, error.localizedDescription)
+                    throw error
                 }
             }
         )
@@ -1114,19 +1117,22 @@ extension WorkbenchesViewModel {
     /// (no owner message yet) cost no AI call and must not use the budget up
     /// before the owner has typed; `maxNotYetTitledPolls` of those in a row
     /// pause the poll for that session until the owner switches back to it. A session with no transcript yet cannot
-    /// have one, so it spawns no CLI at all. Failures are logged, never shown.
+    /// have one, so it spawns no CLI at all (`TerminalCenter.mayHaveOwnerText`). Failures are logged, never shown.
     func refreshTitle(sessionID: Int64) async {
         guard let titleService else { return }
         let row: TerminalSession?
+        let reportedState: Bool
         do {
-            row = try await dbPool.read { try TerminalSessionQueries.fetch($0, id: sessionID) }
+            (row, reportedState) = try await dbPool.read {
+                (try TerminalSessionQueries.fetch($0, id: sessionID), try TerminalSessionQueries.hasReportedState($0, id: sessionID))
+            }
         } catch {
             NSLog("WorkbenchesViewModel: could not read session %lld for its title: %@", sessionID, error.localizedDescription)
             return
         }
         guard let row, TerminalSessionPolicy.needsTitle(row, attempts: titleAttempts[sessionID, default: 0]),
               notYetTitledStreak[sessionID, default: 0] < Self.maxNotYetTitledPolls,
-              row.claudeSessionID != nil, terminalCenter?.hasTranscript(row) ?? true else { return }
+              row.agentSessionID != nil, terminalCenter?.mayHaveOwnerText(row, reportedState: reportedState) ?? true else { return }
         do {
             if try await titleService(row).written {
                 notYetTitledStreak[sessionID] = nil
@@ -1153,10 +1159,10 @@ extension WorkbenchesViewModel {
     /// The center's exit hook: a relaunch of a stored id (a resume, or a
     /// `--session-id` when no transcript was found) that exits non-zero within
     /// `resumeFailureWindow` of launch is a failed resume. 127 is not: Claude
-    /// Code was not found, and Start fresh would fail the same way. An exit
-    /// Watchtower did not cause (`closedByApp` false) also starts the
-    /// automatic cleanup of a finished placed session
-    /// (`startPlacedCleanup`), which decides itself whether the row
+    /// Code was not found, and Start fresh would fail the same way. Nor is a
+    /// run that ended without the record of its start: no agent ran. An exit Watchtower
+    /// did not cause (`closedByApp` false) also starts the automatic cleanup of
+    /// a finished placed session (`startPlacedCleanup`), which decides itself whether the row
     /// qualifies.
     func sessionExited(_ id: Int64, code: Int32?, closedByApp: Bool = false) {
         // A row marked deleted whose run outlived the last launch (board
@@ -1168,7 +1174,8 @@ extension WorkbenchesViewModel {
             Task.detached(priority: .utility) { store.remove(sessionID: id) }
         }
         guard let started = resumeStarts.removeValue(forKey: id) else { return }
-        if let code, code != 0, code != 127, now().timeIntervalSince(started) < Self.resumeFailureWindow {
+        if let code, code != 0, code != 127, terminalCenter?.endedUnmarked(id) != true,
+           now().timeIntervalSince(started) < Self.resumeFailureWindow {
             resumeFailed.insert(id)
         }
     }
@@ -1242,7 +1249,7 @@ extension WorkbenchesViewModel {
     /// (`AgentSessionCaps.appSessionID`, Claude Code's `--session-id`), or nil
     /// for an agent that mints its own (its first SessionStart stores it).
     private static func newSessionID(for agent: AgentKind) -> String? {
-        agent.session.caps.appSessionID ? UUID().uuidString.lowercased() : nil
+        agent.session.caps.appSessionID ? agent.session.newSessionID() : nil
     }
 
     func project(id: Int64) async -> Workbench? {
@@ -1261,6 +1268,19 @@ extension WorkbenchesViewModel {
     /// target's text (the worktree's name), for `placementForNewSession`,
     /// and the bench folder it starts in (Go's start only, `startInGo`).
     typealias SessionPlacing = (project: Workbench, choice: WorktreeChoice, targetText: String?, folder: StartFolder)
+
+    /// Why a new session of `agent` is refused before anything is written,
+    /// nil when it may start. An agent no registry row has (an unknown
+    /// `workbench.default_agent`) is refused by name before the policy reads
+    /// it: never run as another (spec P1); then one whose launch is not built
+    /// yet, with its reason; then an agent the organization's policy forbids
+    /// (#608). `createAndActivate` checks every start with it;
+    /// the hand-off sheet asks it before it closes.
+    func newSessionRefusal(agent: AgentKind) -> String? {
+        guard agent.isKnown else { return AgentChoicePresentation.unknownDefaultAgentRefusal(agent) }
+        if let refusal = agent.launchRefusal { return refusal }
+        return ConnectionTest.policyRefusal(provider: agent.rawValue, policy: managedPolicy())
+    }
 
     /// The created row, or nil when it could not be written (the error is
     /// reported already).
@@ -1305,8 +1325,8 @@ extension WorkbenchesViewModel {
         // phone, drift Fix, an automation's session()): an agent the
         // organization's policy forbids (#608) is never started — nor counts
         // as a start, so the start in flight stays the latest (#1190).
-        if let agent = new.kind.agent,
-           let refusal = ConnectionTest.policyRefusal(provider: agent.rawValue, policy: managedPolicy()) {
+        // `case .agent`, not `kind.agent`: that one hides an unknown agent.
+        if case let .agent(agent) = new.kind, let refusal = newSessionRefusal(agent: agent) {
             reportStartError(refusal, projectID: new.projectID, ticket: ticket)
             throw TargetStartError.failed(refusal)
         }
@@ -1361,7 +1381,7 @@ extension WorkbenchesViewModel {
                 + setup.trimmingCharacters(in: .whitespacesAndNewlines)
             setStartNotice(line, projectID: projectID, start: start, appending: true)
         }
-        if checkLaunch { try launchCheck(row) }
+        if checkLaunch { try await launchCheck(row) }
         return row
     }
 
@@ -1512,6 +1532,7 @@ extension WorkbenchesViewModel {
             throw await failedMove(row, message: notice ?? reason, ticket: ticket, start: start)
         }
         setStartNotice(placing.folder.notice, notice, projectID: projectID, start: start)
+        noteHookSentence(of: notice, row: id, agent: agent, projectID: projectID)
         let isLatest = ticket.map { isLatestSwitch($0, projectID: projectID) } ?? false
         let previous = terminalCenter?.focusOrder.last
         if ticket != nil { notYetTitledStreak[id] = nil }
@@ -1519,7 +1540,7 @@ extension WorkbenchesViewModel {
         placeInLayout(row, fresh: true, placement: placement, ticket: ticket)
         await loadSessions(projectID: projectID)
         if isLatest, let previous, previous != id { await refreshTitle(sessionID: previous) }
-        if checkLaunch { try goLaunchCheck(row, outcome: outcome, agent: agent) }
+        if checkLaunch { try await goLaunchCheck(row, outcome: outcome, agent: agent, wait: wait) }
         return row
     }
 
@@ -1634,19 +1655,6 @@ extension WorkbenchesViewModel {
         return .failed(message)
     }
 
-    /// `launchCheck` for a Go start: a missing agent — Go's reason, or a run
-    /// that exited 127 at once — is `agentNotFound`.
-    private func goLaunchCheck(_ row: TerminalSession, outcome: GoLaunchOutcome, agent: AgentKind) throws {
-        switch outcome {
-        case let .failed(reason) where reason == GoSessionStartContract.agentNotFoundReason(agent.rawValue):
-            throw TargetStartError.agentNotFound(agent)
-        case let .launched(info) where info.exited && info.code == 127:
-            throw TargetStartError.agentNotFound(agent)
-        default:
-            try launchCheck(row)
-        }
-    }
-
     /// The pane line of a start Go could not finish: a missing agent as the
     /// Swift launch shows it (`TerminalLaunch.exitMessage`), else Go's reason
     /// after the app's prefix, as the host-down line is.
@@ -1690,28 +1698,6 @@ extension WorkbenchesViewModel {
         }
     }
 
-    /// A launch `TerminalCenter` refused (`.unavailable`: the folder is
-    /// gone, no valid Claude session id) or could not make (no center) is
-    /// the caller's failure, thrown, never a success. It is only logged: a
-    /// background session has no pane to show it, and an on-screen one
-    /// shows `.unavailable` in its pane already.
-    private func launchCheck(_ row: TerminalSession) throws {
-        guard let failure = launchFailure(row) else { return }
-        NSLog("WorkbenchesViewModel: session %lld did not launch: %@", row.id, failure)
-        if let agent = terminalCenter?.missingAgent[row.id] { throw TargetStartError.agentNotFound(agent) }
-        throw TargetStartError.failed(failure)
-    }
-
-    /// Why `row`'s launch did not run — no process state (no terminal center,
-    /// or it never started) or a launch `TerminalCenter` refused — else nil.
-    private func launchFailure(_ row: TerminalSession) -> String? {
-        switch terminalCenter?.states[row.id] {
-        case nil: "Session #\(row.id) did not start."
-        case let .unavailable(reason)?: reason
-        default: nil
-        }
-    }
-
     /// An owner's switch reports on the page (`reportSwitchError`); a
     /// background start (no ticket) only logs — its caller gets the error,
     /// and the owner's page is not its to change.
@@ -1752,7 +1738,7 @@ extension WorkbenchesViewModel {
             let row = plan.row
             await ensureInstallBeforeLaunch(row)
             let mode = await center.launch(
-                row, fresh: fresh, prompt: prompt, codexResume: plan.codexResume, setup: setup
+                row, fresh: fresh, prompt: prompt, resume: plan.resume, setup: setup
             )
             // Keyed by the mode, whatever the agent (spec 2026-10-12 §7).
             switch mode {
@@ -1768,6 +1754,7 @@ extension WorkbenchesViewModel {
             default:
                 resumeStarts[row.id] = nil
             }
+            showLaunchNotice(center.launchNotice[row.id], of: row)
             // Asked again: a later switch may have begun during the awaits.
             if let ticket, isLatestSwitch(ticket, projectID: row.projectID) { center.focus(row.id) }
         }
@@ -1963,9 +1950,9 @@ extension WorkbenchesViewModel {
     /// not go in; `refusal` is the line reported.
     private func rowToLaunch(
         _ row: TerminalSession, fresh: Bool, center: TerminalCenter, ticket: Int?, refusal: inout String?
-    ) async -> (row: TerminalSession, codexResume: Bool?)? { // swiftlint:disable:this discouraged_optional_boolean
+    ) async -> (row: TerminalSession, resume: Bool?)? { // swiftlint:disable:this discouraged_optional_boolean
         guard let agent = row.kind.agent, !agent.session.caps.appSessionID else { return (row, nil) }
-        guard !fresh, row.claudeSessionID != nil || row.transcriptPath != nil else { return (row, false) }
+        guard !fresh, row.agentSessionID != nil || row.transcriptPath != nil else { return (row, false) }
         // The stored rollout path needs no home. Past it, never reset an id
         // on a lookup in a home that is not the login shell's: an
         // unresolved environment is "unknown", not "no rollout".
@@ -1980,7 +1967,7 @@ extension WorkbenchesViewModel {
             return nil
         }
         NSLog("WorkbenchesViewModel: %@ session %lld starts anew: no transcript for id %@ (stored path %@) under %@",
-              agent.displayName, row.id, row.claudeSessionID ?? "none", row.transcriptPath ?? "none", agentHome.path)
+              agent.displayName, row.id, row.agentSessionID ?? "none", row.transcriptPath ?? "none", agentHome.path)
         do {
             let reset = try await dbPool.write { db in
                 try TerminalSessionQueries.resetAgentSession(db, id: row.id)
@@ -2051,6 +2038,7 @@ extension WorkbenchesViewModel {
     func forgetProcessState(_ sessionID: Int64) {
         resumeStarts[sessionID] = nil
         resumeFailed.remove(sessionID)
+        launchNoticeLines[sessionID] = nil
         // A deleted session's overview run never outlives it.
         reviewModels.removeValue(forKey: sessionID)?.shutDown()
         feedStores[sessionID] = nil

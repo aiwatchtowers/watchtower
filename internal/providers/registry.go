@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"watchtower/internal/config"
 	"watchtower/internal/providers/caps"
@@ -48,24 +49,20 @@ type Provider struct {
 	// AI consent text of `watchtower ai background allow` (spec
 	// 2026-11-17-background-ai-consent-design.md §5.1).
 	Subscription Subscription `json:"-"`
+	// RevisionWhenUsed keeps the provider out of RoutingRevision until the
+	// config names it or its models: without it, each stored revision would
+	// change with the release that adds the provider. Every row a module
+	// declares has it (moduleProvider).
+	RevisionWhenUsed bool `json:"-"`
 }
 
 // Subscription is how the consent text names a provider that runs on the
 // owner's own plan.
-type Subscription struct {
-	// AgentName is the agent the owner runs ("Claude Code").
-	AgentName string
-	// Plan is the plan its runs draw on ("your Claude subscription").
-	Plan string
-	// Usage completes "These runs use …": the plan and the limits the runs
-	// count toward.
-	Usage string
-	// Limit names whose usage limit a switch to the reserve follows
-	// ("Claude's").
-	Limit string
-}
+type Subscription = caps.Subscription
 
-// registry order is the display order in UIs.
+// registry order is the display order in UIs. The rows here are followed by
+// the ones the harness modules declare themselves (caps.ModuleRows): a new
+// provider adds none here.
 var registry = []Provider{
 	{
 		ID:            "claude",
@@ -117,9 +114,22 @@ var registry = []Provider{
 	},
 }
 
-// init fills each row's Caps from the capability table by its id; a
-// registry id without a row is a bug, caught at start.
+// moduleProvider is the registry row of a module's own row.
+func moduleProvider(r caps.ModuleRow) Provider {
+	return Provider{
+		ID: r.ID, DisplayName: r.DisplayName, Kind: r.Kind, DefaultLight: r.DefaultLight, DefaultStrong: r.DefaultStrong,
+		LiveModels: r.LiveModels, KnownModels: r.KnownModels, ReportName: r.ReportName, ReportOption: r.ReportOption,
+		Subscription: r.Subscription, RevisionWhenUsed: true,
+	}
+}
+
+// init adds the modules' rows (package caps refuses a second row for an id),
+// then fills each row's Caps from the capability table by its id; a registry
+// id without a row is a bug, caught at start.
 func init() {
+	for _, r := range caps.ModuleRows() {
+		registry = append(registry, moduleProvider(r))
+	}
 	for i := range registry {
 		c, ok := caps.For(registry[i].ID)
 		if !ok {
@@ -129,10 +139,43 @@ func init() {
 	}
 }
 
+// capsView is the harness registry's transport rows, installed by
+// internal/harness at init (this package sits below harness, so the
+// registry hands its view down instead of being imported). Nil, or false
+// for an id, leaves that provider's row from the caps table.
+var capsView atomic.Pointer[func(id string) (Capabilities, bool)]
+
+// SetCapsView installs the harness registry's view of the transport rows:
+// a provider whose module is registered with the LLM facet takes its Caps
+// from the module. internal/harness calls it once, from its init.
+func SetCapsView(f func(id string) (Capabilities, bool)) { capsView.Store(&f) }
+
+// rows is every provider, in display order, with the registered modules'
+// caps over the table's.
+func rows() []Provider {
+	out := make([]Provider, len(registry))
+	copy(out, registry)
+	f := capsView.Load()
+	if f == nil || *f == nil {
+		return out
+	}
+	for i := range out {
+		if c, ok := (*f)(out[i].ID); ok {
+			// ReservePeer stays the table's: it only seeds
+			// config.DefaultFallbackPeers. Routing reads the config's
+			// fallback list (ReservePeer, PairsFor over ai.fallback.peers).
+			c.ReservePeer = out[i].Caps.ReservePeer
+			out[i].Caps = c
+		}
+	}
+	return out
+}
+
 // IDs is every registered provider id, in display order.
 func IDs() []string {
-	out := make([]string, len(registry))
-	for i, p := range registry {
+	reg := rows()
+	out := make([]string, len(reg))
+	for i, p := range reg {
 		out[i] = p.ID
 	}
 	return out
@@ -165,15 +208,14 @@ func CheckRegistryRows(table string, rows []string) error {
 
 // All returns the registry in display order.
 func All() []Provider {
-	out := make([]Provider, len(registry))
-	copy(out, registry)
+	out := rows()
 	return out
 }
 
 // Lookup returns the provider registered under id exactly; ok is false for
 // an unknown or empty id (ByID would fall back to claude).
 func Lookup(id string) (p Provider, ok bool) {
-	for _, r := range registry {
+	for _, r := range rows() {
 		if r.ID == id {
 			return r, true
 		}
@@ -184,12 +226,13 @@ func Lookup(id string) (p Provider, ok bool) {
 // ByID looks a provider up by id. An unknown or empty id resolves to claude,
 // mirroring the historical "anything but codex is claude" wiring.
 func ByID(id string) Provider {
-	for _, p := range registry {
+	reg := rows()
+	for _, p := range reg {
 		if p.ID == id {
 			return p
 		}
 	}
-	return registry[0]
+	return reg[0]
 }
 
 // ResolveModelsFor returns the concrete light/strong models the given

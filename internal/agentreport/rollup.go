@@ -167,7 +167,7 @@ func (r roller) run(ctx context.Context, projectID int64, folder string, now tim
 	if folder != "" {
 		ds := diskSizes(folder)
 		if err := r.al.SnapshotDisk(projectID, today, agentlogdb.DiskSnapshot{
-			ClaudeMDBytes: ds.ClaudeMDBytes, ClaudeMDLines: ds.ClaudeMDLines, RulesBytes: ds.RulesBytes}); err != nil {
+			InstructionsBytes: ds.InstructionsBytes, InstructionsLines: ds.InstructionsLines, RulesBytes: ds.RulesBytes}); err != nil {
 			errs = append(errs, err)
 		}
 	}

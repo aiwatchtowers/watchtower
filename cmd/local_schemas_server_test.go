@@ -25,8 +25,9 @@ import (
 	"watchtower/internal/briefing"
 	"watchtower/internal/digest"
 	"watchtower/internal/guide"
+	"watchtower/internal/harness/localserver"
+	"watchtower/internal/harness/ollama"
 	"watchtower/internal/meeting"
-	"watchtower/internal/ollama"
 	"watchtower/internal/reactioncmd"
 	"watchtower/internal/tools"
 )
@@ -87,7 +88,7 @@ func schemaProbes() []schemaProbe {
 // run sends the probe and checks the reply. A refused schema comes back as the
 // generator's error.
 func (p schemaProbe) run(ctx context.Context, gen digest.Generator) (string, error) {
-	ctx = ollama.WithCallOptions(digest.WithSource(ctx, p.tag), ollama.CallOptions{Schema: p.schema, Reasoning: "none"})
+	ctx = localserver.WithCallOptions(digest.WithSource(ctx, p.tag), localserver.CallOptions{Schema: p.schema, Reasoning: "none"})
 	reply, _, _, err := gen.Generate(ctx, schemaProbeSystem, schemaProbeUser, "")
 	if err != nil {
 		return "", fmt.Errorf("the call failed: %w", err)
@@ -206,7 +207,7 @@ func TestLocalBytesPerToken_RealServer(t *testing.T) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 		defer cancel()
-		ctx = ollama.WithCallOptions(ctx, ollama.CallOptions{Reasoning: "none"})
+		ctx = localserver.WithCallOptions(ctx, localserver.CallOptions{Reasoning: "none"})
 		_, usage, _, err := gen.Generate(ctx, "Answer with the word ok.", text, "")
 		require.NoError(t, err)
 		require.NotNil(t, usage, "the server reports no usage")

@@ -313,7 +313,8 @@ func repoRoot(t *testing.T) string {
 // TestWithoutAgentMarkers: every agent marker goes (CLAUDECODE among them),
 // a name that only starts like one and every other entry stay.
 func TestWithoutAgentMarkers(t *testing.T) {
-	env := []string{"CLAUDECODE=1", "CODEX_THREAD_ID=t", "CODEX_SANDBOX=seatbelt", TerminalSessionEnv + "=4", RunMarkerEnv + "=7",
+	env := []string{"CLAUDECODE=1", "CODEX_THREAD_ID=t", "CODEX_SANDBOX=seatbelt",
+		"COPILOT_CLI=1", "OPENCODE_SESSION_ID=ses_x", TerminalSessionEnv + "=4", RunMarkerEnv + "=7",
 		"CLAUDECODE_EXTRA=x", "HOME=/home/u", "PATH=/bin"}
 	got := WithoutAgentMarkers(env)
 	want := []string{"CLAUDECODE_EXTRA=x", "HOME=/home/u", "PATH=/bin"}

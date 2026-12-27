@@ -15,8 +15,8 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/localonly"
-	"watchtower/internal/ollama"
 )
 
 // slowModel answers after nine minutes, or stops with its context.
@@ -50,8 +50,8 @@ func TestRunner_CancelAfterTheBudgetStopsALocalCall(t *testing.T) {
 	cfg := &config.Config{ActiveWorkspace: "acme"}
 	require.NoError(t, os.MkdirAll(cfg.WorkspaceDir(), 0o700))
 	cfg.AI.LocalOnly = config.LocalOnlyConfig{Enabled: true, Model: "local-model", Sources: []string{config.LocalOnlySlack}}
-	here := func(context.Context, string, string) (ollama.State, error) {
-		return ollama.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}, nil
+	here := func(context.Context, string, string) (localserver.State, error) {
+		return localserver.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}, nil
 	}
 	gen := localonly.Wrap(cfg, slowModel{}, localonly.Deps{
 		Settings:   func() (config.AIConfig, error) { return cfg.AI, nil },

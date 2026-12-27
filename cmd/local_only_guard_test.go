@@ -89,6 +89,7 @@ var localOnlyDecisions = map[string]rawDecision{
 	"mcp":             {rawElsewhere, "its reads pass the tool registry"},
 	"tools call":      {rawElsewhere, "its reads pass the tool registry"},
 	"workbench brief": {rawElsewhere, "its recent documents use the knowledge search filter"},
+	"workbench hook":  {rawElsewhere, "its brief is workbench brief's; the other hooks print no synced text"},
 
 	"briefing":                             {rawProcessed, "the AI's briefing"},
 	"briefing list":                        {rawProcessed, "dates and counts"},

@@ -21,8 +21,10 @@ import (
 // a same-package record* helper that does). A function that runs claude or
 // codex for a model answer never belongs here: it records.
 var knownNonLLMExec = map[string]string{
+	"acpkit.(*Conn).spawn":               "starts a harness module's ACP agent and runs no turn itself; the module's LLM facet records each turn (Copilot: copilot.recordCall; OpenCode: opencode.recordTurn, TestOpenCodeLLMUSAGE01_EachTurnRecordsOnce)",
 	"hub.(*tuneRunner).command":          "spawns the daemon's own `watchtower ai query --persist --compose inbox_tuning` child for a phone Tune turn; the child records its model call itself (ai query's usage), so the hub records nothing (no double count)",
 	"cmd.execCheckinSpawner":             "spawns the daemon's own `watchtower ai query --checkin` child for a Watchman check-in; the child records its model call itself (purpose watchman.checkin), so the spawner records nothing (no double count)",
+	"acpkittest.spawnGrandchild":         "the fake ACP agent (tests only) starting its own copy as a grandchild",
 	"agentfiles.WorktreeRoots":           "git worktree list",
 	"agentbrowser.runCommand":            "runs macOS `security find-generic-password` to read a browser's Safe Storage key for the cookie import, no model call",
 	"auth.IsCertTrusted":                 "security verify-cert on the local TLS certificate",
@@ -34,13 +36,11 @@ var knownNonLLMExec = map[string]string{
 	"chatengine.execStart":               "re-execs this binary as the chat engine's `ai session` child, which records its own calls",
 	"chatengine.psArgs":                  "ps -o args (the orphan sweep's command-line check)",
 	"chatengine.(*Engine).listenStart":   "re-execs this binary as a detached `ai session --listen`, which records its own calls",
-	"claude.loginShellPATH":              "login shell `echo $PATH`",
-	"claude.loginShellWhich":             "login shell `which claude`",
 	"claude.readLoginShellEnvUntil":      "login shell `env -0`",
 	"claude.loginShellPATHUntil":         "login shell `echo $PATH` for the usage reader, bounded by the poll",
 	"claude.AuthRoute":                   "claude auth status --json: the CLI's own sign-in state for the always-on host's llm_route, no model call",
 	"claude.usageProcess":                "claude -p get_usage control request: Claude Code's own usage read, no turn, no model call",
-	"claudesession.SystemProcs.Start":    "ps -o lstart",
+	"sessionagent.SystemProcs.Start":     "ps -o lstart",
 	"cmd.runSubSessionStart":             "starts this binary's `workbench session start --parent` for a sub-session; the child agent's model calls record in its own process",
 	"cmd.LaunchWatchmanBacktest":         "starts this binary's detached `watchman backtest`, whose own model calls record in that process",
 	"cmd.LaunchSpecReview":               "starts this binary's `workbench spec-review run`, whose reviewer call records in that process",
@@ -48,9 +48,9 @@ var knownNonLLMExec = map[string]string{
 	"cmd.execCommandRunner":              "claude mcp add/remove/get for the workbench install (MCP config, no model call)",
 	"cmd.execCommandOutput":              "gh api for Watchman's branch-protection check (no model call)",
 	"cmd.gitCurrentBranch":               "git rev-parse --abbrev-ref HEAD for the watchman-guard hook (no model call)",
-	"cmd.registerOneMCPServer":           "runs the claude CLI's mcp add, not an LLM call",
+	"claude.registerOneMCPServer":        "runs the claude CLI's mcp add, not an LLM call",
 	"cmd.runCompanyChainChild":           "runs this binary's google/jira/outlook/linear sign-in for the company connect chain (OAuth, no model call)",
-	"cmd.unregisterMCPWithClaudeCode":    "runs the claude CLI's mcp remove, not an LLM call",
+	"claude.module.UnregisterUserMCP":    "runs the claude CLI's mcp remove, not an LLM call",
 	"cmd.runQuickSync":                   "runs this binary's `sync`, which records its own calls",
 	"cmd.runServiceCommand":              "systemctl/launchctl/loginctl for `service install|uninstall|status` (no model call)",
 	"cmd.detachedChild":                  "re-execs this binary as the detached daemon, which records its own calls",
@@ -58,9 +58,11 @@ var knownNonLLMExec = map[string]string{
 	"codewalk.gitCheckIgnore":            "git check-ignore",
 	"codewalk.gitListFiles":              "git ls-files",
 	"codex.codexVersion":                 "codex --version probe",
-	"codex.loginShellPATH":               "login shell `echo $PATH`",
-	"codex.loginShellWhich":              "login shell `which codex`",
 	"codex.appServerProcess":             "codex app-server for hook trust and quota reads, no model call",
+	"opencode.runEnv":                    "opencode --version, auth list and models (sign-in state, the Settings model list) and the login shell's PATH and environment, no model call",
+	"opencode.runExport":                 "opencode session export: prints a stored chat for the session feed, no model call",
+	"harness.loginShellOutput":           "unexported; its callers LoginShellPATH and LoginShellWhich run only `echo $PATH` and `which <bare binary name>`, for the binary lookups, no model call",
+	"copilot.probeAuth":                  "copilot sessions list --remote --json: the sign-in probe, lists the account's remote sessions, no model call",
 	"daemon.runPSLocaleIndependent":      "ps -p",
 	"externalmcp.stdioTransport":         "starts an owner Quick Connection's MCP server (a tool server, not an LLM) to list its tools",
 	"extract.(*Extractor).runPDFHelper":  "our own PDF helper executable",
@@ -389,7 +391,7 @@ type site struct {
 // leafSites are b's process starts, its uses of ollama.Do (which sends model
 // requests, so in any package) and, in an LLM package, its HTTP calls.
 func leafSites(b fnBody, llmPkg bool) []site {
-	ollamaName, inOllama := importName(b.f, "watchtower/internal/ollama"), b.f.Name.Name == "ollama"
+	ollamaName, inOllama := importName(b.f, "watchtower/internal/harness/ollama"), b.f.Name.Name == "ollama"
 	execName, osName := importName(b.f, "os/exec"), importName(b.f, "os")
 	sysName, ptyName := importName(b.f, "syscall"), importName(b.f, "github.com/creack/pty")
 	httpName := ""

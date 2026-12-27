@@ -315,3 +315,125 @@ test('no reading of the week limit is null, not zero', async () => {
 test('a failed read of the week limit throws', async () => {
   await assert.rejects(data.week(async () => { throw new Error('no CLI'); }), /no CLI/);
 });
+
+// Agents that wait for a permission, read by the plugin's own queries. `host` stands for the session host: every session given is live.
+const ASKED_AT = '2030-01-01T12:00:00.500Z';
+function agents(t, sessions, requests) {
+  const db = new DatabaseSync(':memory:'), { run, calls } = commands(t, { asks: [row([QUESTION])] });
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE permission_requests (id INTEGER PRIMARY KEY, terminal_session_id INTEGER, tool_name TEXT, summary TEXT, summary_clipped INTEGER, status TEXT, created_at TEXT)`);
+  const put = db.prepare('INSERT INTO permission_requests VALUES (?, ?, ?, ?, ?, ?, ?)');
+  for (const r of requests) put.run(r.id, r.session ?? 4, r.tool ?? 'Bash', r.summary ?? ' ls  -la\n', r.clipped ?? 0, r.status ?? 'pending', r.at ?? ASKED_AT);
+  const queries = [], rows = sessions.map((s) => ({ bench: 3, title: 'Mail drafts', st: 'approval', at: ASKED_AT, seen: ASKED_AT, ...s }));
+  const fake = async (cmd, args) => {
+    const q = args.at(-1);
+    if (args.includes('shell') && /FROM permission_requests/.test(q)) { queries.push(q); return JSON.stringify(db.prepare(q).all()); }
+    if (args.includes('shell') && /FROM terminal_sessions/.test(q)) return JSON.stringify(rows);
+    return run(cmd, args);
+  };
+  // The host's list is the one read that does not go through `run`.
+  const net = require('node:net'), { EventEmitter } = require('node:events');
+  t.mock.method(fs, 'readdirSync', () => ['watchtower-sh-1.sock']);
+  t.mock.method(net, 'connect', () => {
+    const c = Object.assign(new EventEmitter(), { destroy() {}, write() {} });
+    const body = Buffer.from(JSON.stringify({ sessions: rows.map((r) => ({ row: r.id, started_at_ms: Date.parse(ASKED_AT) - 60e3 })) })), head = Buffer.alloc(5);
+    head[0] = 0x86; head.writeUInt32BE(body.length, 1);
+    queueMicrotask(() => c.emit('data', Buffer.concat([head, body])));
+    return c;
+  });
+  return { run: fake, queries, calls };
+}
+const hands = (got) => got.wait.filter((w) => w.kind === 'hand');
+const BARE = { key: 'p4', kind: 'hand', title: 'Mail drafts', bench: 3, session: 4 };
+const WITH = (id, extra = {}) => ({ key: 'r' + id, kind: 'hand', request: id, tool: 'Bash', summary: ' ls  -la\n', clipped: false, title: 'Mail drafts', bench: 3, session: 4, ...extra });
+const BEFORE = '2030-01-01T11:59:59.500Z', AFTER = '2030-01-01T12:00:01.500Z';
+
+const NEWEST = [
+  // what, the session's requests, the waiting agent (null: not in the list)
+  ['pending', [{ id: 5 }], WITH(5)],
+  ['pending, stored before the state', [{ id: 5, at: BEFORE }], WITH(5)],
+  ['allowed one second before the state', [{ id: 5, status: 'allowed', at: BEFORE }], BARE],
+  ['allowed in the same moment', [{ id: 5, status: 'allowed' }], null],
+  ['the same moment, written another way', [{ id: 5, status: 'allowed', at: '2030-01-01T14:00:00.5+02:00' }], null],
+  ['allowed after the state', [{ id: 5, status: 'allowed', at: AFTER }], null],
+  ['denied one second before the state', [{ id: 5, status: 'denied', at: BEFORE }], BARE],
+  ['denied in the same moment', [{ id: 5, status: 'denied' }], null],
+  ['denied after the state', [{ id: 5, status: 'denied', at: AFTER }], null],
+  ['no request', [], BARE],
+  ['answered on the Mac', [{ id: 5, status: 'answered_on_mac', at: AFTER }], BARE],
+  ['expired', [{ id: 5, status: 'expired', at: AFTER }], BARE],
+  ['an unreadable time', [{ id: 5, status: 'allowed', at: 'soon' }], BARE],
+  ['an older allowed one under a newer pending one', [{ id: 5, status: 'allowed', at: AFTER }, { id: 6, at: BEFORE }], WITH(6)],
+  ['an older pending one under a newer allowed one', [{ id: 5 }, { id: 6, status: 'allowed' }], null],
+  ['shortened, of another tool', [{ id: 5, clipped: 1, tool: 'WebFetch', summary: 'https://example.com' }], WITH(5, { clipped: true, tool: 'WebFetch', summary: 'https://example.com' })]
+];
+for (const [what, requests, want] of NEWEST) {
+  test(`the newest request: ${what}`, async (t) => {
+    const got = await data.snapshot([], agents(t, [{ id: 4 }], requests).run);
+    assert.deepEqual(hands(got), want ? [want] : []);
+    assert.deepEqual(got.answered, new Set(want ? [] : [4]));
+    assert.deepEqual([got.requests, got.requestError], [new Map(), '']);
+    assert.deepEqual(got.sessions.map((s) => [s.id, s.name]), [[4, 'approval']], "the session's own key stays orange");
+  });
+}
+
+test('two agents wait', async (t) => {
+  const { run, queries } = agents(t, [{ id: 4 }, { id: 9, title: 'Search spec' }, { id: 10, st: 'working' }], [{ id: 5, session: 9 }, { id: 6 }, { id: 7, session: 10 }]);
+  const got = await data.snapshot([], run);
+  assert.deepEqual(hands(got), [WITH(6), WITH(5, { session: 9, title: 'Search spec' })]);
+  assert.equal(queries.length, 1);
+});
+
+test('requests asked for come with their status', async (t) => {
+  const stored = [{ id: 1, status: 'allowed' }, { id: 2, status: 'expired', session: 9 }, { id: 3 }];
+  const { run } = agents(t, [{ id: 4, st: 'working' }], stored);
+  const got = await data.snapshot([], run, [1, 2, 3, 8]);
+  assert.deepEqual(got.requests, new Map([[1, 'allowed'], [2, 'expired'], [3, 'pending'], [8, null]]));
+  assert.deepEqual([hands(got), got.answered], [[], new Set()], 'an agent that works does not wait');
+});
+
+test('a request asked for is not taken for the newest one of its session', async (t) => {
+  const { run } = agents(t, [{ id: 4 }], [{ id: 5 }, { id: 6, status: 'answered_on_mac' }]);
+  const got = await data.snapshot([], run, [5]);
+  assert.deepEqual([hands(got), got.requests], [[BARE], new Map([[5, 'pending']])]);
+});
+
+test('requests are not read when nobody waits and none is asked for', async (t) => {
+  const { run, queries } = agents(t, [{ id: 4, st: 'working' }], [{ id: 5 }]);
+  const got = await data.snapshot([], run);
+  assert.deepEqual(queries, []);
+  assert.deepEqual([got.requests, got.requestError, got.answered], [null, '', new Set()]);
+});
+
+test('a failed read of the requests keeps the rest', async (t) => {
+  const { run } = agents(t, [{ id: 4 }], []);
+  for (const [what, message] of [[() => { throw new Error('database is locked'); }, 'database is locked'], [() => '[{"summary":"rm -', 'db shell printed no JSON']]) {
+    const got = await data.snapshot([], async (cmd, args) => (/FROM permission_requests/.test(args.at(-1)) ? what() : run(cmd, args)), [5]);
+    assert.deepEqual([got.requests, got.requestError], [null, message]);
+    assert.deepEqual(hands(got), [BARE]);
+    assert.deepEqual(got.wait.filter((w) => w.ask).map((w) => w.ask), [7]);
+    assert.deepEqual(got.sessions.map((s) => s.id), [4]);
+  }
+});
+
+test('a locked Mac reads no request either', async () => {
+  const calls = [];
+  assert.deepEqual(await data.snapshot([], async (cmd) => { calls.push(cmd); return '"IOConsoleLocked" = Yes'; }, [5]), { locked: true });
+  assert.deepEqual(calls, [IOREG]);
+});
+
+test('a failed read of the requests says why, without the command', async (t) => {
+  const { run } = agents(t, [{ id: 4 }], []);
+  // As Node's execFile makes it: "Command failed: ", the command line, a new line, stderr.
+  const failed = (stderr, extra) => async (cmd, args) => {
+    if (!/FROM permission_requests/.test(args.at(-1))) return run(cmd, args);
+    const line = [cmd, ...args].join(' ');
+    throw Object.assign(new Error('Command failed: ' + line + '\n' + stderr), { code: 1, killed: false, signal: null, cmd: line, ...extra });
+  };
+  const error = async (fake, ids) => (await data.snapshot([], fake, ids)).requestError;
+  for (const ids of [[], [5], [5, 77]]) {
+    assert.equal(await error(failed('Error: database is locked\n'), ids), 'Error: database is locked');
+    assert.equal(await error(failed(''), ids), 'exit code 1');
+    assert.equal(await error(failed('', { code: null, killed: true, signal: 'SIGTERM' }), ids), 'timed out');
+  }
+});

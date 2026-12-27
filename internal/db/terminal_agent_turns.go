@@ -152,7 +152,7 @@ func (db *DB) RecordTerminalAgentTurn(id, workbenchID int64, sessionID, agentID 
 	defer func() { _ = tx.Rollback() }()
 	var raw sql.NullString
 	err = tx.QueryRow(`SELECT agent_turns FROM terminal_sessions
-		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND claude_session_id = ?`,
+		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND agent_session_id = ?`,
 		id, workbenchID, sessionID).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

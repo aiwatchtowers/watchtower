@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ import (
 	"watchtower/internal/llmusage"
 	"watchtower/internal/logredact"
 	"watchtower/internal/prompts"
+	"watchtower/internal/providers"
 	watchtowerslack "watchtower/internal/slack"
 	"watchtower/internal/textutil"
 )
@@ -260,6 +262,18 @@ func (p *Pipeline) markBackfillFailed(err error, channelIDs ...string) {
 		b.failed[id] = true
 	}
 	b.errs = append(b.errs, err)
+}
+
+// limited reports whether a call of the running backfill met a spent AI limit:
+// the chunk is retried as a whole, so its other batches would only meet it
+// too. Never outside a backfill (nil).
+func (b *backfillScope) limited() bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.ContainsFunc(b.errs, providers.IsQuota)
 }
 
 // SetJiraKeyDetector sets an optional Jira key detector for linking digest decisions to Jira issues.
@@ -1238,7 +1252,7 @@ func (p *Pipeline) runBatches(ctx context.Context, batches [][]batchEntry, total
 	for range min(workers, len(batches)) {
 		wg.Go(func() {
 			for batch := range batchCh {
-				if ctx.Err() != nil {
+				if ctx.Err() != nil || p.backfill.limited() {
 					return
 				}
 				if p.processEntries(ctx, batch, total, agg, nowUnix) {

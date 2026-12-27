@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -208,18 +209,19 @@ type textKey struct {
 }
 
 // keyOf normalises a destination's identity: wb only for per-workbench texts,
-// prompt only for prompt additions, skill only for skill destinations.
+// prompt only for prompt additions, skill only for skill destinations, one
+// dest for the destinations that share a file (textOf).
 func keyOf(dest string, wb int64, prompt, skill string) textKey {
-	if globalDestinations[dest] {
+	if isGlobalDest(dest) {
 		wb = 0
 	}
 	if dest != DestPromptAdd {
 		prompt = ""
 	}
-	if !skillDestinations[dest] {
+	if !isSkillDest(dest) {
 		skill = ""
 	}
-	return textKey{dest, wb, prompt, skill}
+	return textKey{textOf(dest), wb, prompt, skill}
 }
 
 // weeklyOpen counts the open proposals that hold a weekly slot: a chat
@@ -241,7 +243,8 @@ func weeklyOpen(open []db.CoachProposal) int {
 // (agentreport.ValidSignal: a reply with no signal writes nothing); evidence
 // keeps only refs of in.Signals and must rest on minDistinctSources distinct
 // sources (recounted here, never taken from the model) and fits the signal
-// (signalFits); find is "" (append) or occurs exactly
+// (signalFits), and an allow rule never rests on the hints of other agents
+// (foreignRef); find is "" (append) or occurs exactly
 // once; the resulting text passes ValidateAfter; its fingerprint is not one of
 // in's proposals or an earlier one of this reply; and no other open or kept
 // proposal edits the same text (accepting one would supersede the other).
@@ -262,7 +265,7 @@ func Validate(raw string, in Inputs) ([]db.CoachProposal, error) {
 	if slots <= 0 {
 		return nil, nil
 	}
-	// shown is every hint of the inputs by its key (<id>@wb<n>) with its
+	// shown is every hint of the inputs by its key (hintID) with its
 	// counter ("" when it stayed at 0); fired is the ID of each hint whose
 	// counter fired on any workbench. A cited hint shown this period is
 	// judged by its own counter; any other citation (no usable workbench, a
@@ -317,8 +320,13 @@ func Validate(raw string, in Inputs) ([]db.CoachProposal, error) {
 		if !ok || busy[key] {
 			continue
 		}
-		evidence, sources := citedEvidence(m.Evidence, refs)
-		if sources < minDistinctSources || !signalFits(m.Signal, m.Evidence, measured) {
+		cited := m.Evidence
+		if m.Destination == DestSettingsAllow {
+			agent := AgentFor(m.Destination)
+			cited = slices.DeleteFunc(slices.Clone(cited), func(ref string) bool { return foreignRef(in.Signals, ref, agent) })
+		}
+		evidence, sources := citedEvidence(cited, refs)
+		if sources < minDistinctSources || !signalFits(m.Signal, cited, measured) {
 			continue
 		}
 		after, ok := applyEdit(t, m.Find, m.Replace)
@@ -373,7 +381,8 @@ func noneConflict(cited []string, measured func(key, id string) string) (ref, id
 
 // hintID splits a ref starting "hint:": id is the part before any "@",
 // trimmed ("" when there is none); key is "<id>@wb<n>" when the ref ends in
-// a usable "@wb<n>", else id alone. ok is false for any other ref.
+// a usable "@wb<n>", with ":<agent>" when the ref names one (hintRef), else
+// id alone. ok is false for any other ref.
 func hintID(ref string) (id, key string, ok bool) {
 	rest, ok := strings.CutPrefix(ref, "hint:")
 	if !ok {
@@ -381,9 +390,14 @@ func hintID(ref string) (id, key string, ok bool) {
 	}
 	id, wb, _ := strings.Cut(rest, "@")
 	id = strings.TrimSpace(id)
+	wb, agent, _ := strings.Cut(wb, ":")
 	if n, isWB := strings.CutPrefix(wb, "wb"); isWB {
 		if v, err := strconv.ParseInt(n, 10, 64); err == nil && id != "" {
-			return id, fmt.Sprintf("%s@wb%d", id, v), true
+			key = fmt.Sprintf("%s@wb%d", id, v)
+			if agent = strings.TrimSpace(agent); agent != "" {
+				key += ":" + agent
+			}
+			return id, key, true
 		}
 	}
 	return id, id, true
@@ -412,6 +426,22 @@ func fingerprint(key textKey, before, after string) (fp string, ok bool) {
 	return fmt.Sprintf("%s|%d|%s|%s|%s", key.dest, key.wb, name, r, a), true
 }
 
+// foreignRef is whether every signal of the ref rests on other agents than
+// agent; false for a ref the inputs do not have.
+func foreignRef(sigs []Signal, ref, agent string) bool {
+	found := false
+	for _, s := range sigs {
+		if s.Ref != strings.TrimSpace(ref) {
+			continue
+		}
+		if s.backsAgent(agent) {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
 // citedEvidence keeps the cited refs found in the input (deduplicated, in
 // order, at most maxEvidence stored) and counts their distinct sources.
 func citedEvidence(cited []string, refs map[string]bool) ([]db.CoachEvidence, int) {
@@ -438,7 +468,8 @@ func citedEvidence(cited []string, refs map[string]bool) ([]db.CoachEvidence, in
 
 // sourceOf maps a signal ref to its evidence kind and its source: one spec
 // review ("ask:<id>"), session ("s<id>"), chat ("c<id>"), review round
-// ("round:<id>"), hint ("hint:<id>@wb<id>") or folded instruction suggestion
+// ("round:<id>"), hint ("hint:<id>@wb<id>": the hints several agents
+// have of one id are one source, whatever their agent part) or folded instruction suggestion
 // ("sg:<id>", ImportSuggestions). An unknown shape has no kind.
 func sourceOf(ref string) (kind, source string) {
 	switch {
@@ -454,7 +485,12 @@ func sourceOf(ref string) (kind, source string) {
 		src, _, _ := strings.Cut(ref, "#")
 		return "review_round", src
 	case strings.HasPrefix(ref, "hint:"):
-		return "hint", ref
+		id, rest, _ := strings.Cut(ref, "@")
+		wb, _, split := strings.Cut(rest, ":")
+		if !split {
+			return "hint", ref
+		}
+		return "hint", id + "@" + wb
 	case len(ref) > 1 && (ref[0] == 's' || ref[0] == 'c'):
 		if _, err := strconv.ParseInt(ref[1:], 10, 64); err != nil {
 			return "", ""
@@ -496,7 +532,13 @@ func applyEdit(t CurrentText, find, replace string) (string, bool) {
 		}
 		switch {
 		case t.Destination == DestCodexRulesAllow:
-			after = appendCodexRules(t.Text, replace)
+			// Unreachable without the module: reading a Codex rules
+			// destination (userFileOf) already fails with ErrNoCodexModule.
+			d, err := codexRules()
+			if err != nil {
+				return "", false
+			}
+			after = d.CoachAppendRules(t.Text, replace)
 		case t.Text == "":
 			after = replace
 		case strings.HasSuffix(t.Text, "\n"):
@@ -515,7 +557,7 @@ func applyEdit(t CurrentText, find, replace string) (string, bool) {
 		after = t.Text[:i] + replace + t.Text[i+len(find):]
 	}
 	if lineDestinations[t.Destination] || t.Destination == DestSettingsAllow {
-		after = strings.Join(nonEmptyLines(after), "\n")
+		after = strings.Join(NonEmptyLines(after), "\n")
 	}
 	return after, true
 }
@@ -549,10 +591,11 @@ func kindFits(kind, before, after string) bool {
 // overlay one line per row, at most packOverlayMaxRunes in all, for a skill
 // the pack ships.
 func ValidateAfter(t CurrentText, after string) error {
-	switch t.Destination {
+	switch destClass(t.Destination) {
 	case DestSession, DestProcedure, DestChat, DestClaudeMDUser,
 		DestClaudeSkillUser, DestCodexSkillUser, DestCodexAgentsMDUser,
-		DestRepoClaudeMD, DestRepoAgentsMD, DestRepoClaudeSkill, DestRepoCodexSkill, DestRepoWorkflow:
+		DestRepoClaudeMD, DestRepoAgentsMD, DestRepoClaudeSkill, DestRepoCodexSkill, DestRepoWorkflow,
+		moduleSkillUser, moduleInstructionsUser, moduleSkillRepo, moduleInstructionsRepo:
 		if t.Budget > 0 && utf8.RuneCountInString(strings.TrimSpace(after)) > t.Budget {
 			return fmt.Errorf("the text is over its budget of %d characters", t.Budget)
 		}
@@ -562,7 +605,7 @@ func ValidateAfter(t CurrentText, after string) error {
 			return err
 		}
 		total := 0
-		for _, line := range nonEmptyLines(after) {
+		for _, line := range NonEmptyLines(after) {
 			if err := prompts.ValidateAddition(line); err != nil {
 				return err
 			}
@@ -574,11 +617,11 @@ func ValidateAfter(t CurrentText, after string) error {
 		return nil
 	case DestSettingsAllow:
 		had := map[string]bool{}
-		for _, r := range nonEmptyLines(t.Text) {
+		for _, r := range NonEmptyLines(t.Text) {
 			had[r] = true
 		}
 		now := map[string]bool{}
-		for _, r := range nonEmptyLines(after) {
+		for _, r := range NonEmptyLines(after) {
 			now[r] = true
 			if !had[r] && !SafeAllowRule(r) {
 				return fmt.Errorf("allow rule %q is not a safe read, search, build or test command", r)
@@ -594,13 +637,17 @@ func ValidateAfter(t CurrentText, after string) error {
 		}
 		return nil
 	case DestCodexRulesAllow:
-		return validateCodexRules(t.Text, after)
+		d, err := codexRules()
+		if err != nil {
+			return err
+		}
+		return d.CoachValidateRules(t.Text, after)
 	case DestPackOverlay:
 		if !slices.Contains(devpack.PackSkillNames(), t.Skill) {
 			return fmt.Errorf("%s is not a Watchtower pack skill", t.Skill)
 		}
 		total := 0
-		for _, line := range nonEmptyLines(after) {
+		for _, line := range NonEmptyLines(after) {
 			if strings.ContainsRune(line, '\r') {
 				return errors.New("every overlay line must be one line")
 			}
@@ -635,6 +682,10 @@ var safeAllowVerbs = map[string]bool{
 	"cargo test": true, "npm test": true, "pytest": true,
 }
 
+// SafeAllowVerbs lists safeAllowVerbs, sorted; the Codex harness module's
+// rules table mirrors it.
+func SafeAllowVerbs() []string { return slices.Sorted(maps.Keys(safeAllowVerbs)) }
+
 // SafeAllowRule is whether rule is exactly Bash(<verb>:*) for a verb in
 // safeAllowVerbs. A bare Bash, any other tool and any other shape are refused.
 func SafeAllowRule(rule string) bool {
@@ -646,7 +697,8 @@ func SafeAllowRule(rule string) bool {
 	return ok && safeAllowVerbs[verb]
 }
 
-func nonEmptyLines(s string) []string {
+// NonEmptyLines is the trimmed non-blank lines of s.
+func NonEmptyLines(s string) []string {
 	var out []string
 	for _, l := range strings.Split(s, "\n") {
 		if l = strings.TrimSpace(l); l != "" {

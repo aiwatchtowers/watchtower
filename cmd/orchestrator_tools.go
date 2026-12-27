@@ -52,7 +52,8 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 			return portOf().Live(ctx, sessionID)
 		},
 		Start: func(ctx context.Context, r orchestrator.StartRequest) (orchestrator.StartResult, error) {
-			res, err := portOf().Start(ctx, orchestratorStartRequest(r))
+			// The Watchman chat's model starts it: Watchman's start.
+			res, err := portOf().Start(sessionstart.WithWatchmanStart(ctx), orchestratorStartRequest(r))
 			return orchestrator.StartResult{SessionID: res.SessionID, State: res.State}, err
 		},
 		StartIn: func(ctx context.Context, p watchmanact.StartPlace) (int64, error) {
@@ -66,6 +67,9 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 		CheckFolder: func(ctx context.Context, wb, folderID int64, sub bool) error {
 			return sessionstart.CheckFolder(ctx, database, wb, folderID, sub) //nolint:wrapcheck // a Refusal naming the folder
 		},
+		CheckAgent: func(ctx context.Context, agent string) error {
+			return portOf().CheckWatchmanStart(ctx, agent) //nolint:wrapcheck // a Refusal naming the agent
+		},
 		Answer: func(ctx context.Context, r askanswer.AnswerRequest) (askanswer.Result, error) {
 			// A fresh Answerer per call, with no held store: a line it holds
 			// dies with it, and the tool queues it as a chat message instead.
@@ -77,6 +81,9 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 			func(ctx context.Context) (map[int64]time.Time, error) { return portOf().Runs(ctx) }),
 		NotifyClosed: func(ctx context.Context, workbenchID, sessionID int64) error {
 			return notifySessionClosed(ctx, hubWriteDir, hub.DialContext, workbenchID, sessionID)
+		},
+		RemoveFolder: func(ctx context.Context, sessionID int64) error {
+			return portOf().RemoveSessionFolder(ctx, sessionID)
 		},
 		WakeMessages:    func() { wakeSessionMessages(cfg) },
 		WakeAutomations: func() { _, _ = wakeAutomations(cfg) },

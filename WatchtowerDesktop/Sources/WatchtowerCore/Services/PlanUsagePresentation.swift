@@ -2,7 +2,8 @@ import Foundation
 
 package enum PlanUsageTone: Equatable, Sendable { case normal, warning, critical, muted }
 
-/// Pure text and tone rules for the Claude plan limits surfaces.
+/// Pure text and tone rules for the plan limits surfaces; the copy that
+/// names a provider takes its registry row's name.
 package enum PlanUsagePresentation {
     package static let staleAfter: TimeInterval = 15 * 60
 
@@ -78,9 +79,11 @@ package enum PlanUsagePresentation {
     /// Banner above the limits for a non-ok state; nil when nothing is wrong.
     package static func banner(_ s: PlanUsageStatus, now: Date) -> String? {
         switch s.state {
-        case "unavailable": return "Sign in to Claude Code to see your plan limits."
-        case "stale": return "Your Claude Code sign-in expired — open Claude Code to refresh it."
-        case "disabled": return "Claude plan limits are turned off in Features."
+        case "unavailable": return "Sign in to \(s.provider.displayName) to see your plan limits."
+        case "stale":
+            let name = s.provider.displayName
+            return "Your \(name) sign-in expired — open \(name) to refresh it."
+        case "disabled": return "\(s.provider.title) plan limits are turned off in Features."
         case "error":
             var detail = s.lastError
             while detail.hasSuffix(".") { detail.removeLast() }

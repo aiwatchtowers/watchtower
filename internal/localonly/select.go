@@ -15,7 +15,7 @@ import (
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/powerstate"
 	"watchtower/internal/providers"
 )
@@ -34,11 +34,11 @@ type Deps struct {
 	Consent   func(ctx context.Context) error // background-AI consent
 	Allowed   func() error                    // the organization's policy on local AI
 	OnBattery func() (bool, error)
-	// CheckLocal, CheckLoaded and CheckOnThisMac are ollama's functions of
-	// these names.
-	CheckLocal     func(ctx context.Context, baseURL, model string) (ollama.State, error)
-	CheckLoaded    func(ctx context.Context, baseURL, model string) (ollama.State, error)
-	CheckOnThisMac func(ctx context.Context, baseURL, model string) (ollama.State, error)
+	// CheckLocal, CheckLoaded and CheckOnThisMac are localserver.Server's
+	// methods of these names.
+	CheckLocal     func(ctx context.Context, baseURL, model string) (localserver.State, error)
+	CheckLoaded    func(ctx context.Context, baseURL, model string) (localserver.State, error)
+	CheckOnThisMac func(ctx context.Context, baseURL, model string) (localserver.State, error)
 	NewLocal       func(baseURL, model string) digest.Generator
 	Logf           func(format string, args ...any)
 }
@@ -48,22 +48,22 @@ func (d Deps) withDefaults() Deps {
 		d.Consent = aiconsent.Check
 	}
 	if d.Allowed == nil {
-		d.Allowed = func() error { return providers.Allowed("ollama") }
+		d.Allowed = func() error { return providers.Allowed(string(localserver.Registered().ID())) }
 	}
 	if d.OnBattery == nil {
 		d.OnBattery = powerstate.OnBattery
 	}
 	if d.CheckLocal == nil {
-		d.CheckLocal = ollama.CheckLocal
+		d.CheckLocal = localserver.Registered().CheckLocal
 	}
 	if d.CheckLoaded == nil {
-		d.CheckLoaded = ollama.CheckLoaded
+		d.CheckLoaded = localserver.Registered().CheckLoaded
 	}
 	if d.CheckOnThisMac == nil {
-		d.CheckOnThisMac = ollama.CheckOnThisMac
+		d.CheckOnThisMac = localserver.Registered().CheckOnThisMac
 	}
 	if d.NewLocal == nil {
-		d.NewLocal = func(baseURL, model string) digest.Generator { return ollama.NewGenerator(model, model, baseURL) }
+		d.NewLocal = localserver.Registered().NewServerGenerator
 	}
 	if d.Logf == nil {
 		d.Logf = log.Printf

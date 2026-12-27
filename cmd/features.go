@@ -582,6 +582,9 @@ func setConfigKeyUnderLock(lk *config.WriteLock, configPath, key string, value a
 	} else if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
 		return fmt.Errorf("creating config dir: %w", err)
 	}
+	if err := config.AgentPathParentError(v, key); err != nil {
+		return err
+	}
 	v.Set(key, value)
 	return writeConfigAtomic(lk, v, configPath)
 }

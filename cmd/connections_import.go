@@ -10,12 +10,12 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"watchtower/internal/claude"
-	"watchtower/internal/codex"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/externalmcp"
+	"watchtower/internal/harness/claude"
+	"watchtower/internal/harness/codex"
 )
 
 // connectionsImportCmd turns the MCP servers of the owner's own codex and

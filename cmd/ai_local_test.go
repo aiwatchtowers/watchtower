@@ -20,8 +20,8 @@ import (
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/localonly"
-	"watchtower/internal/ollama"
 	"watchtower/internal/policy"
 	"watchtower/internal/policy/policytest"
 )
@@ -117,9 +117,9 @@ func TestAILocalStatus_EveryState(t *testing.T) {
 	at := now.Add(-time.Hour)
 	const since = " · work has been waiting since 14:20"
 	forbid := map[string]any{policy.KeyAllowedAIProviders: []any{"claude"}}
-	server := func(state ollama.State, err error) func() {
+	server := func(state localserver.State, err error) func() {
 		return func() {
-			aiLocalDeps.CheckLoaded = func(context.Context, string, string) (ollama.State, error) { return state, err }
+			aiLocalDeps.CheckLoaded = func(context.Context, string, string) (localserver.State, error) { return state, err }
 		}
 	}
 	for name, tc := range map[string]struct {
@@ -131,10 +131,10 @@ func TestAILocalStatus_EveryState(t *testing.T) {
 		"off":                {section(false), nil, nil, "off", ""},
 		"ready":              {section(true, "slack"), nil, nil, "ready", "Ready"},
 		"no source":          {section(true), nil, nil, "no_source", "Choose at least one source: nothing is protected yet"},
-		"server stopped":     {section(true, "slack"), server(ollama.State{}, errors.New("refused")), nil, "server_down", "Local server isn't running" + since},
-		"model missing":      {section(true, "slack"), server(ollama.State{Reachable: true}, nil), nil, "model_missing", "Model isn't installed" + since},
-		"not on this Mac":    {section(true, "slack"), server(ollama.State{}, nil), nil, "not_this_mac", "Server or model isn't on this Mac" + since},
-		"context too small":  {section(true, "slack"), server(ollama.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 4096}, nil), nil, "context_too_small", "Local model's context is too small" + since},
+		"server stopped":     {section(true, "slack"), server(localserver.State{}, errors.New("refused")), nil, "server_down", "Local server isn't running" + since},
+		"model missing":      {section(true, "slack"), server(localserver.State{Reachable: true}, nil), nil, "model_missing", "Model isn't installed" + since},
+		"not on this Mac":    {section(true, "slack"), server(localserver.State{}, nil), nil, "not_this_mac", "Server or model isn't on this Mac" + since},
+		"context too small":  {section(true, "slack"), server(localserver.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 4096}, nil), nil, "context_too_small", "Local model's context is too small" + since},
 		"on battery":         {section(true, "slack"), func() { aiLocalDeps.OnBattery = func() (bool, error) { return true, nil } }, nil, "on_battery", "Waiting for power" + since},
 		"forbidden, was on":  {section(true, "slack"), nil, forbid, "policy", "Local AI is turned off by your organization" + since},
 		"forbidden, was off": {section(false, "slack"), nil, forbid, "managed", "Managed by your organization"},
@@ -174,8 +174,8 @@ func TestAILocalStatus_NamesALockFileThatDoesNotOpen(t *testing.T) {
 
 func TestAILocalTest_NamesAModelThatDoesNotLoad(t *testing.T) {
 	aiLocalFixture(t, section(true, "slack"))
-	aiLocalDeps.CheckLocal = func(context.Context, string, string) (ollama.State, error) {
-		return ollama.State{Reachable: true, Installed: true, OnThisMac: true}, errors.New("out of memory")
+	aiLocalDeps.CheckLocal = func(context.Context, string, string) (localserver.State, error) {
+		return localserver.State{Reachable: true, Installed: true, OnThisMac: true}, errors.New("out of memory")
 	}
 	out, err := runAILocal(t, "test", "--json")
 	require.NoError(t, err)

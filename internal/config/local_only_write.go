@@ -45,20 +45,20 @@ func SaveLocalOnly(path string, read, next []byte, last func() error) error {
 }
 
 // RewriteLocalOnly returns a config.yaml's bytes with c as ai.local_only, in
-// one section that spells every key, and with ollamaURL, when given, as
+// one section that spells every key, and with serverURL, when given, as
 // ai.ollama_url ("" drops the key). Without sayEnabled the file does not say
 // enabled: a daemon that saw the switch on takes only a written off as off, so
 // one that nobody chose must not appear. Every other spelling of these keys goes,
 // so a file that LoadBytes refuses for its ai.local_only is repaired and none
 // can override the new values. All else keeps its place, case and comments.
-func RewriteLocalOnly(data []byte, c LocalOnlyConfig, sayEnabled bool, ollamaURL *string) ([]byte, error) {
+func RewriteLocalOnly(data []byte, c LocalOnlyConfig, sayEnabled bool, serverURL *string) ([]byte, error) {
 	doc, comments, err := configDocument(data)
 	if err != nil {
 		return nil, err
 	}
 	root := doc.Content[0]
 	dropYAMLKeys(root, func(key string) bool {
-		return key == "ai.local_only" || strings.HasPrefix(key, "ai.local_only.") || (ollamaURL != nil && key == "ai.ollama_url")
+		return key == "ai.local_only" || strings.HasPrefix(key, "ai.local_only.") || (serverURL != nil && key == "ai.ollama_url")
 	})
 	ai, err := yamlSection(root, "ai")
 	if err != nil {
@@ -88,11 +88,11 @@ func RewriteLocalOnly(data []byte, c LocalOnlyConfig, sayEnabled bool, ollamaURL
 	}
 	putYAMLNode(ai, "local_only", section)
 	switch {
-	case ollamaURL == nil:
-	case *ollamaURL == "":
+	case serverURL == nil:
+	case *serverURL == "":
 		dropYAMLKeys(ai, func(key string) bool { return key == "ollama_url" })
 	default:
-		if err := setYAMLKey(ai, "ollama_url", *ollamaURL); err != nil {
+		if err := setYAMLKey(ai, "ollama_url", *serverURL); err != nil {
 			return nil, err
 		}
 	}

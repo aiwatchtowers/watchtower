@@ -5,7 +5,7 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/localserver"
 )
 
 // Check says why a call that must stay on this Mac would wait now: a Waiting,
@@ -18,7 +18,7 @@ func Check(ctx context.Context, ai config.AIConfig, d Deps) error {
 		return err
 	}
 	c := &localCall{guard: g, run: ctx}
-	st, err := g.d.CheckLoaded(ctx, ai.OllamaURL, ai.LocalOnly.Model)
+	st, err := g.d.CheckLoaded(ctx, localserver.Registered().ServerAddress(ai), ai.LocalOnly.Model)
 	if err := c.ready(st, err); err != nil {
 		return err
 	}
@@ -39,7 +39,7 @@ func Check(ctx context.Context, ai config.AIConfig, d Deps) error {
 func Test(ctx context.Context, _ *config.Config, ai config.AIConfig, d Deps) (contextTokens int, err error) {
 	g := guard{d: d.withDefaults()}
 	check := g.d.CheckLocal
-	g.d.CheckLocal = func(ctx context.Context, baseURL, model string) (ollama.State, error) {
+	g.d.CheckLocal = func(ctx context.Context, baseURL, model string) (localserver.State, error) {
 		st, err := check(ctx, baseURL, model)
 		contextTokens = st.ContextTokens
 		return st, err

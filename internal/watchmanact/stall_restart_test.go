@@ -20,6 +20,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/logredact"
+	"watchtower/internal/workbenchfolders"
 )
 
 // restartEnv is a stallEnv whose target is armed and whose twin can stop and
@@ -109,7 +110,7 @@ func (e *restartEnv) wire() {
 		if p.FolderID != 0 {
 			folder = p.FolderID
 		}
-		res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, workbench_folder_id)
+		res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, workbench_folder_id)
 			VALUES (?, ?, 'New session', ?, 'uuid2', ?, ?)`, p.WorkbenchID, p.Agent, p.Dir, p.TargetID, folder)
 		e.must(err)
 		id, _ := res.LastInsertId()
@@ -558,7 +559,7 @@ func TestStall_CannotStartParksWithoutStop(t *testing.T) {
 }
 
 func (e *restartEnv) addSession() int64 {
-	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
 		VALUES (?, 'claude', 'Other', '/tmp/acme', 'uuid3', ?)`, e.wb, e.target)
 	e.must(err)
 	id, _ := res.LastInsertId()
@@ -572,7 +573,7 @@ func TestStall_OtherTargetsSessionDoesNotBlock(t *testing.T) {
 		VALUES ('Another', 'custom', 'project', '2026-11-21', '2026-11-21', 'chat', ?)`, e.wb)
 	e.must(err)
 	otherTarget, _ := res.LastInsertId()
-	res, err = e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+	res, err = e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
 		VALUES (?, 'claude', 'Other', '/tmp/acme', 'uuid4', ?)`, e.wb, otherTarget)
 	e.must(err)
 	other, _ := res.LastInsertId()
@@ -727,7 +728,7 @@ func TestStall_DaemonDiesAfterStartSettlesByTheLink(t *testing.T) {
 				StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
 			e.must(err)
 			require.True(t, ok)
-			e.must(e.db.MarkWatchmanStartOK(id, newID))
+			e.must(e.db.MarkWatchmanStartMade(context.Background(), id, newID, ""))
 			e.setLive(e.session, c.oldLive)
 			e.setLive(newID, c.replacement)
 			if !c.replacement {
@@ -784,7 +785,7 @@ func TestStall_ClaimOfAnotherSessionIsNotAdopted(t *testing.T) {
 		StartedAt: at, Replaces: other}, MaxStartsPerDay, at.Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
-	e.must(e.db.MarkWatchmanStartOK(id, other))
+	e.must(e.db.MarkWatchmanStartMade(context.Background(), id, other, ""))
 	e.setLive(e.session, false)
 	e.twin = e.newTwin()
 	e.wire()
@@ -973,7 +974,7 @@ func TestStall_EarlierEpisodesClaimIsNotReused(t *testing.T) {
 		StartedAt: stallT0.Add(-time.Hour), Replaces: e.session}, MaxStartsPerDay, stallT0.Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
-	e.must(e.db.MarkWatchmanStartOK(id, old))
+	e.must(e.db.MarkWatchmanStartMade(context.Background(), id, old, ""))
 	e.markOwed()
 	e.setLive(e.session, false)
 	e.twin = e.newTwin()
@@ -1046,7 +1047,7 @@ func TestStall_ReplacementDeletedBeforeRecovery(t *testing.T) {
 		StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
-	e.must(e.db.MarkWatchmanStartOK(id, gone))
+	e.must(e.db.MarkWatchmanStartMade(context.Background(), id, gone, ""))
 	_, err = e.db.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, gone)
 	e.must(err)
 	e.setLive(e.session, false)
@@ -1146,7 +1147,7 @@ func TestStall_AgentErrorOnARunningReplacementIsNotAFailedLaunch(t *testing.T) {
 		StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
-	e.must(e.db.MarkWatchmanStartOK(id, running))
+	e.must(e.db.MarkWatchmanStartMade(context.Background(), id, running, ""))
 	e.setLive(e.session, false)
 	e.twin = e.newTwin()
 	e.wire()
@@ -1319,4 +1320,27 @@ func TestStall_RestartDefersWhenTheCarriedAsksCannotBeRead(t *testing.T) {
 	e.check(at.Add(time.Second))
 	require.Len(t, e.placed(), 1, "the next tick starts it")
 	require.Contains(t, e.placed()[0].Brief, "handover_ask_id "+strconv.FormatInt(ask, 10))
+}
+
+// A stalled session of an agent nothing guards is not stopped for a restart
+// that would be refused: one card tells the owner and the stall is closed.
+func TestStall_UnguardedAgentIsNotRestarted(t *testing.T) {
+	e := newRestartEnv(t)
+	var asked []string
+	e.twin.d.CheckAgent = func(_ context.Context, agent string) error {
+		asked = append(asked, agent)
+		return &workbenchfolders.Refusal{Code: workbenchfolders.CodeAgentUnguarded, Agent: agent, Detail: "Watchman can't start sessions of Acme"}
+	}
+	at := e.decide(e.stalledAfterThreePings())
+	require.Equal(t, []string{"claude"}, asked, "the stalled session's own agent, not the default")
+	require.Empty(t, e.stopped())
+	require.Empty(t, e.placed())
+	require.Zero(t, e.startRows())
+	require.Equal(t, 1, e.capCards(), "the start-failure card")
+	require.Zero(t, e.stallItemCount())
+	require.NotNil(t, e.rowOf(e.session).ParkedAt)
+
+	e.now = at.Add(StartRetryAfter + time.Minute)
+	e.check(e.now)
+	require.Equal(t, 1, e.capCards())
 }

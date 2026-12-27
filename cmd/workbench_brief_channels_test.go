@@ -135,7 +135,7 @@ func TestBrief_CodexHintFollowsTheSource(t *testing.T) {
 			out, _ := runCodexHook(t, tc.payload, "brief", "--agent", "codex")
 			assert.Equal(t, tc.hint, strings.Contains(out, "Unread in channels: bench 1"), tc.name)
 			if tc.name != "clear" && tc.name != "fork" {
-				assert.Equal(t, sid, storedClaudeSessionID(t, database, row), "the session is still recorded")
+				assert.Equal(t, sid, storedAgentSessionID(t, database, row), "the session is still recorded")
 			}
 		})
 	}

@@ -133,11 +133,11 @@ func TestUpsertDaily_ReplacesAndSnapshotFirstWins(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, none)
 
-	require.NoError(t, d.SnapshotDisk(7, "2026-10-01", DiskSnapshot{ClaudeMDBytes: 10, ClaudeMDLines: 2, RulesBytes: 3}))
-	require.NoError(t, d.SnapshotDisk(7, "2026-10-01", DiskSnapshot{ClaudeMDBytes: 99}))
+	require.NoError(t, d.SnapshotDisk(7, "2026-10-01", DiskSnapshot{InstructionsBytes: 10, InstructionsLines: 2, RulesBytes: 3}))
+	require.NoError(t, d.SnapshotDisk(7, "2026-10-01", DiskSnapshot{InstructionsBytes: 99}))
 	snaps, err := d.DiskSnapshots(7)
 	require.NoError(t, err)
-	assert.Equal(t, []DiskSnapshot{{Day: "2026-10-01", ClaudeMDBytes: 10, ClaudeMDLines: 2, RulesBytes: 3}}, snaps)
+	assert.Equal(t, []DiskSnapshot{{Day: "2026-10-01", InstructionsBytes: 10, InstructionsLines: 2, RulesBytes: 3}}, snaps)
 }
 
 // Codex review #1: adopting a deleted workbench's sessions moves its daily

@@ -17,11 +17,12 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/asks"
-	"watchtower/internal/claude"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness"
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/workbenchmethod"
@@ -491,7 +492,7 @@ func classifyAskGuard(parent context.Context, gen digest.Generator, message stri
 // terminal gone) cancel the model call, whose process group is killed and
 // reaped before the hook returns; a signal at any point before the output
 // writes nothing more and prints nothing on stdout.
-func runAskGuardStop(parent context.Context, stdin io.Reader, stdout, stderr io.Writer, rawID string) {
+func runAskGuardStop(parent context.Context, h harness.Harness, stdin io.Reader, stdout, stderr io.Writer, rawID string) {
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(stderr, "watchtower: ask guard skipped: %v\n", r)
@@ -500,7 +501,7 @@ func runAskGuardStop(parent context.Context, stdin io.Reader, stdout, stderr io.
 	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	at := hookNow().Truncate(time.Millisecond)
-	in, workbenchID, cfg, ok := askGuardStopSetup(ctx, stdin, stderr, rawID)
+	in, workbenchID, cfg, ok := askGuardStopSetup(ctx, h, stdin, stderr, rawID)
 	if !ok {
 		return
 	}
@@ -509,7 +510,7 @@ func runAskGuardStop(parent context.Context, stdin io.Reader, stdout, stderr io.
 	}
 	rowID, inSession := askGuardSessionRow(stderr, in.SessionID)
 	decideAskGuardStop(ctx, stdout, stderr, cfg, in, at,
-		askGuardTarget{workbenchID: workbenchID, rowID: rowID, inSession: inSession, kind: agentkind.Claude})
+		askGuardTarget{workbenchID: workbenchID, rowID: rowID, inSession: inSession, kind: agentkind.Kind(h.ID())})
 }
 
 // askGuardTarget is the session a Stop guard decides for: workbench
@@ -599,9 +600,9 @@ func askGuardCancelled(ctx context.Context, stderr io.Writer) bool {
 // askGuardStopSetup reads the hook input (at most askGuardInputWait), the
 // workbench id and the config; false when any of them fails, which ends the
 // turn (a config failure is one stderr line; a bad input or id is silent).
-func askGuardStopSetup(ctx context.Context, stdin io.Reader, stderr io.Writer, rawID string) (hookEvent, int64, *config.Config, bool) {
+func askGuardStopSetup(ctx context.Context, h harness.Harness, stdin io.Reader, stderr io.Writer, rawID string) (hookEvent, int64, *config.Config, bool) {
 	inCtx, cancel := context.WithTimeout(ctx, askGuardInputWait)
-	in, err := readHookEvent(inCtx, stdin, sessionStateStdinLimit, agentkind.Claude)
+	in, err := readHookEvent(inCtx, stdin, sessionStateStdinLimit, h)
 	cancel()
 	if err != nil {
 		return in, 0, nil, false
@@ -692,7 +693,7 @@ func askGuardSchemaReady(database *db.DB) error {
 		table string
 		cols  []string
 	}{
-		{"terminal_sessions", []string{"chat_question", "chat_question_at"}},
+		{"terminal_sessions", []string{"chat_question", "chat_question_at", "agent_session_id"}},
 		{"owner_presence", []string{"session_id", "seen_at"}},
 	} {
 		has, err := database.HasColumns(need.table, need.cols...)
@@ -745,7 +746,7 @@ func (g *askGuardSession) resolve(now time.Time) (askGuardResolution, error) {
 		return askGuardResolution{}, err
 	}
 	if !row.WorkbenchID.Valid || row.WorkbenchID.Int64 != g.workbenchID || row.Kind != string(g.kind) ||
-		row.ClaudeSessionID.String != g.claudeID {
+		row.AgentSessionID.String != g.claudeID {
 		return askGuardResolution{}, nil
 	}
 	g.matched = true
@@ -799,10 +800,28 @@ func askGuardSessionArmed(database *db.DB, rowID int64, sidecar string) (armed, 
 
 // hasStateHooks reports whether the session's folder has the core state
 // hooks: read from the folder for Claude Code; true by construction for
-// Codex, whose whole hook set arrives in one launch (spec 2026-10-12 §6.3).
+// Codex, whose whole hook set arrives in one launch (spec 2026-10-12 §6.3);
+// for an agent with a user-level hook file (harness.UserHooks), only while
+// that file is Watchtower's whole one — edited, it may lack them. The home
+// is this hook's own: the agent that runs it hands its environment down, so
+// no login shell is asked.
 func (g *askGuardSession) hasStateHooks() (bool, error) {
 	if sessionagent.CapsOf(string(g.kind)).LaunchHooks {
-		return true, nil
+		h, err := harness.Lookup(harness.ID(g.kind))
+		if err != nil {
+			return true, nil //nolint:nilerr // no module: today's answer
+		}
+		hooks, ok := harness.As[harness.UserHooks](h)
+		if !ok {
+			return true, nil
+		}
+		a, ok := sessionagent.For(g.kind)
+		if !ok {
+			return false, nil
+		}
+		home := a.Home(launchEnv(nil))
+		return hooks.UserHooksInstalled(harness.Env{Overrides: map[harness.ID]harness.Override{
+			h.ID(): {Home: func() string { return home }}}}) == nil, nil
 	}
 	return workbenchHasStateHooks(g.database, g.workbenchID)
 }

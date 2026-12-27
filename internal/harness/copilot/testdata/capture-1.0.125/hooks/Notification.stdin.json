@@ -1,0 +1,9 @@
+{
+ "sessionId": "00000000-0000-4000-8000-000000000033",
+ "timestamp": 0,
+ "cwd": "example",
+ "message": "example",
+ "title": "Permission needed",
+ "hook_event_name": "Notification",
+ "notification_type": "permission_prompt"
+}

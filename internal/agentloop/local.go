@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/tools"
 )
 
@@ -18,7 +18,7 @@ var errModelLeftThisMac = errors.New("the model is no longer confirmed to run on
 // with LocalModel as the last check found it, and readRaw says that a tool was
 // read as a local model, so the conversation may hold raw text from then on. It
 // is set from the start when the caller marked the turn as one that must stay on
-// this Mac (ollama.WithCallOptions): its user message may hold such text.
+// this Mac (localserver.WithCallOptions): its user message may hold such text.
 type localTurn struct {
 	binding tools.Binding
 	readRaw bool
@@ -37,7 +37,7 @@ func (c *Client) beforeRequest(ctx context.Context, turn *localTurn) (context.Co
 	if !turn.readRaw && len(hidden) == 0 {
 		return ctx, nil
 	}
-	st, err := ollama.CheckOnThisMac(ctx, c.baseURL, c.model)
+	st, err := localserver.Registered().CheckOnThisMac(ctx, c.baseURL, c.model)
 	if err != nil || !st.OnThisMac {
 		if turn.readRaw {
 			if err != nil {
@@ -52,6 +52,6 @@ func (c *Client) beforeRequest(ctx context.Context, turn *localTurn) (context.Co
 	}
 	turn.binding.LocalModel = true
 	// Without options the request could go through a proxy, or to a peer that
-	// is not this Mac (ollama.Do).
-	return ollama.WithCallOptions(ctx, ollama.CallOptions{}), nil
+	// is not this Mac (the module's Do).
+	return localserver.WithCallOptions(ctx, localserver.CallOptions{}), nil
 }

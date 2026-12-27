@@ -13,8 +13,8 @@ import (
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/llmusage"
-	"watchtower/internal/ollama"
 	"watchtower/internal/providerrouting"
 )
 
@@ -87,7 +87,7 @@ type rig struct {
 	cfg     *config.Config
 	setting config.AIConfig // what the next call reads
 	readErr error
-	state   ollama.State
+	state   localserver.State
 	local   *fakeGen
 	cloud   *cloudGen
 	d       Deps
@@ -99,14 +99,14 @@ func newRig(t *testing.T, ticked ...string) *rig {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	r := &rig{t: t, cfg: &config.Config{ActiveWorkspace: "acme"},
-		state: ollama.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000},
+		state: localserver.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000},
 		local: &fakeGen{reply: `{"text":"local"}`}, cloud: &cloudGen{fakeGen{reply: "cloud"}}}
 	require.NoError(t, os.MkdirAll(r.cfg.WorkspaceDir(), 0o700))
 	r.cfg.AI.OllamaURL = "http://localhost:11434"
 	r.cfg.AI.LocalOnly = config.LocalOnlyConfig{Enabled: true, Sources: ticked, Model: "local-model"}
 	r.setting = r.cfg.AI
-	check := func(name string) func(context.Context, string, string) (ollama.State, error) {
-		return func(context.Context, string, string) (ollama.State, error) {
+	check := func(name string) func(context.Context, string, string) (localserver.State, error) {
+		return func(context.Context, string, string) (localserver.State, error) {
 			r.checks.add(name)
 			return r.state, nil
 		}

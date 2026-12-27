@@ -16,9 +16,9 @@ import (
 	"watchtower/internal/briefing"
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/localonly"
-	"watchtower/internal/ollama"
 )
 
 // On This Mac Only with an always-on host: the Mac ticks a source, goes to
@@ -108,9 +108,9 @@ func (w *localWorld) morning() {
 // guarded is the host's models behind the guard, which reads the host's own
 // config.yaml.
 func (w *localWorld) guarded(cfg *config.Config, id string) digest.Generator {
-	state := func(context.Context, string, string) (ollama.State, error) {
+	state := func(context.Context, string, string) (localserver.State, error) {
 		has := w.model[id]
-		return ollama.State{Reachable: has, Installed: has, OnThisMac: has, ContextTokens: 64_000}, nil
+		return localserver.State{Reachable: has, Installed: has, OnThisMac: has, ContextTokens: 64_000}, nil
 	}
 	return localonly.Wrap(cfg, w.cloud[id], localonly.Deps{
 		Settings: func() (config.AIConfig, error) {

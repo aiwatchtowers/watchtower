@@ -22,7 +22,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/powerstate"
 	"watchtower/internal/providers"
 )
@@ -101,26 +101,26 @@ func TestLocal_NotReadyWaits(t *testing.T) {
 		{"policy", func(r *rig) { r.d.Allowed = func() error { return errors.New("not allowed") } }, Policy},
 		{"battery", func(r *rig) { r.d.OnBattery = func() (bool, error) { return true, nil } }, OnBattery},
 		{"server down", func(r *rig) {
-			r.d.CheckLocal = func(context.Context, string, string) (ollama.State, error) { return ollama.State{}, down }
+			r.d.CheckLocal = func(context.Context, string, string) (localserver.State, error) { return localserver.State{}, down }
 		}, ServerDown},
 		{"model does not load", func(r *rig) {
-			r.d.CheckLocal = func(context.Context, string, string) (ollama.State, error) {
-				return ollama.State{Reachable: true, Installed: true, OnThisMac: true}, errors.New("out of memory")
+			r.d.CheckLocal = func(context.Context, string, string) (localserver.State, error) {
+				return localserver.State{Reachable: true, Installed: true, OnThisMac: true}, errors.New("out of memory")
 			}
 		}, ModelNotLoaded},
-		{"address elsewhere", func(r *rig) { r.state = ollama.State{} }, NotThisMac},
-		{"model missing", func(r *rig) { r.state = ollama.State{Reachable: true} }, ModelMissing},
-		{"cloud model", func(r *rig) { r.state = ollama.State{Reachable: true, Installed: true} }, NotThisMac},
+		{"address elsewhere", func(r *rig) { r.state = localserver.State{} }, NotThisMac},
+		{"model missing", func(r *rig) { r.state = localserver.State{Reachable: true} }, ModelMissing},
+		{"cloud model", func(r *rig) { r.state = localserver.State{Reachable: true, Installed: true} }, NotThisMac},
 		{"context too small", func(r *rig) { r.state.ContextTokens = minContextTokens - 1 }, ContextTooSmall},
 		{"context unknown", func(r *rig) { r.state.ContextTokens = 0 }, ContextTooSmall},
 		{"moved elsewhere before the call", func(r *rig) {
-			r.d.CheckOnThisMac = func(context.Context, string, string) (ollama.State, error) {
-				return ollama.State{Reachable: true, Installed: true}, nil
+			r.d.CheckOnThisMac = func(context.Context, string, string) (localserver.State, error) {
+				return localserver.State{Reachable: true, Installed: true}, nil
 			}
 		}, NotThisMac},
 		{"gone before the call", func(r *rig) {
-			r.d.CheckOnThisMac = func(context.Context, string, string) (ollama.State, error) {
-				return ollama.State{OnThisMac: true}, down
+			r.d.CheckOnThisMac = func(context.Context, string, string) (localserver.State, error) {
+				return localserver.State{OnThisMac: true}, down
 			}
 		}, ServerDown},
 		{"no workspace folder", func(r *rig) { r.t.Setenv("HOME", filepath.Join(r.t.TempDir(), "missing")) }, LockFileTrouble},
@@ -189,7 +189,7 @@ func TestLocal_ChecksTheAddressAndModelOfTheMoment(t *testing.T) {
 	r := newRig(t, config.LocalOnlySlack)
 	r.setting.OllamaURL, r.setting.LocalOnly.Model = "http://127.0.0.1:9", "other-model"
 	var seen []string
-	check := func(_ context.Context, url, model string) (ollama.State, error) {
+	check := func(_ context.Context, url, model string) (localserver.State, error) {
 		seen = append(seen, url+" "+model)
 		return r.state, nil
 	}
@@ -241,7 +241,7 @@ func TestLocal_ItemErrors(t *testing.T) {
 		{"not JSON", always("sorry", nil), BadReply, 2},
 		{"off the schema", always(`{"other":1}`, nil), BadReply, 2},
 		{"empty", always("", invalid(errors.New("empty result"))), BadReply, 2},
-		{"cut", always("", invalid(ollama.ErrCutReply)), BadReply, 2},
+		{"cut", always("", invalid(localserver.ErrCutReply)), BadReply, 2},
 		{"refused by a working server", always("", providers.OllamaFailure(400, "bad request", errors.New("HTTP 400"))), BadReply, 2},
 		{"crashes the model", always("", providers.OllamaFailure(500, "runner stopped", errors.New("HTTP 500"))), BadReply, 2},
 		{"over the context", always("", providers.OllamaFailure(400, "context length exceeded", errors.New("HTTP 400"))), TooLong, 1},
@@ -397,10 +397,10 @@ func TestLocal_EndedContextStartsNothing(t *testing.T) {
 func TestLocal_CancelDuringACheckIsACancel(t *testing.T) {
 	r := newRig(t, config.LocalOnlySlack)
 	ctx, cancel := context.WithCancel(background("digest.channel"))
-	r.d.CheckLocal = func(ctx context.Context, _, _ string) (ollama.State, error) {
+	r.d.CheckLocal = func(ctx context.Context, _, _ string) (localserver.State, error) {
 		cancel()
 		<-ctx.Done()
-		return ollama.State{}, ctx.Err()
+		return localserver.State{}, ctx.Err()
 	}
 	_, err := call(ctx, r.wrap())
 	assert.ErrorIs(t, err, context.Canceled)
@@ -479,6 +479,6 @@ func TestLocal_FreeTextIsSentWithCallOptions(t *testing.T) {
 	var item *ItemError
 	require.ErrorAs(t, err, &item)
 	assert.Equal(t, BadReply, item.Kind)
-	assert.ErrorIs(t, item.Cause, ollama.ErrCutReply)
+	assert.ErrorIs(t, item.Cause, localserver.ErrCutReply)
 	assert.Equal(t, []string{"medium", "medium"}, efforts.all())
 }

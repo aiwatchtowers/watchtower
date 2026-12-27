@@ -140,7 +140,7 @@ func TestBrowserAllowRule_RemoveKeepsTheOwnersAndDropsEmptyFile(t *testing.T) {
 			t.Fatalf("remove %d: %v", i, err)
 		}
 	}
-	if exists(settingsFile(folder)) {
+	if Exists(settingsFile(folder)) {
 		t.Fatalf("an empty settings file must be dropped")
 	}
 	writeTestFile(t, settingsFile(folder), `{"permissions":{"allow":["Bash(ls:*)","`+browserAllowRule(spacedBin)+`","`+cleanupAllowRule(spacedBin)+`"]}}`)
@@ -225,7 +225,7 @@ func TestInstallWorkbench_BrowserSkillFailsHalfWay(t *testing.T) {
 	if err == nil {
 		t.Fatalf("a failed skill write must be reported")
 	}
-	if !rep.BrowserPermissionChanged || !exists(workbenchSkillFile(folder)) {
+	if !rep.BrowserPermissionChanged || !Exists(workbenchSkillFile(folder)) {
 		t.Fatalf("the other steps must still run: %+v", rep)
 	}
 	if err := os.Remove(filepath.Join(folder, ".claude", "skills", BrowserSkillName)); err != nil {
@@ -249,7 +249,7 @@ func TestRemoveWorkbench_BrowserSkillGoesWhenSettingsAreMalformed(t *testing.T) 
 	if err := RemoveWorkbench(context.Background(), o); err == nil {
 		t.Fatalf("a malformed file must be reported")
 	}
-	if exists(browserSkillFile(folder)) {
+	if Exists(browserSkillFile(folder)) {
 		t.Fatalf("the skill must be removed despite the settings failure")
 	}
 	if err := RemoveWorkbench(context.Background(), o); err == nil {
@@ -268,7 +268,7 @@ func TestRemoveWorkbench_RemovesBrowserSkillAndAllowLineTwice(t *testing.T) {
 			t.Fatalf("remove %d: %v", i, err)
 		}
 	}
-	if exists(browserSkillFile(folder)) || exists(settingsFile(folder)) {
+	if Exists(browserSkillFile(folder)) || Exists(settingsFile(folder)) {
 		t.Fatalf("something is left")
 	}
 }
@@ -276,26 +276,26 @@ func TestRemoveWorkbench_RemovesBrowserSkillAndAllowLineTwice(t *testing.T) {
 func TestInstallCodex_BrowserSkillCopyEqualsClaudeCopy(t *testing.T) {
 	folder := fakeRepo(t)
 	o := codexOpts(folder)
-	if _, err := InstallCodex(context.Background(), o, codexNotFound); err != nil {
+	if _, err := InstallCodexForTest(context.Background(), o); err != nil {
 		t.Fatal(err)
 	}
 	_, body := BrowserSkill()
 	if readTestFile(t, codexBrowserSkillFile(folder)) != string(body) {
 		t.Fatalf("the codex copy differs from the embedded skill")
 	}
-	if !slices.Contains(codexExcludeLines, ".agents/skills/"+BrowserSkillName+"/") {
+	if !strings.Contains(readTestFile(t, filepath.Join(folder, ".git", "info", "exclude")), ".agents/skills/"+BrowserSkillName+"/\n") {
 		t.Fatalf("exclude line missing")
 	}
 	// Twice, then remove twice.
-	if _, err := InstallCodex(context.Background(), o, codexNotFound); err != nil {
+	if _, err := InstallCodexForTest(context.Background(), o); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
-		if _, err := RemoveCodex(context.Background(), o); err != nil {
+		if _, err := RemoveCodexForTest(context.Background(), o); err != nil {
 			t.Fatalf("remove %d: %v", i, err)
 		}
 	}
-	if exists(codexBrowserSkillFile(folder)) || exists(filepath.Join(folder, ".agents")) {
+	if Exists(codexBrowserSkillFile(folder)) || Exists(filepath.Join(folder, ".agents")) {
 		t.Fatalf("something is left")
 	}
 }

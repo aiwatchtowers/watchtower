@@ -125,7 +125,7 @@ func TestClaudeMD_ChangedBeforeRenameRefused(t *testing.T) {
 
 func TestClaudeMD_OversizeAndSpecialNotRead(t *testing.T) {
 	home := t.TempDir()
-	p := writeMD(t, home, strings.Repeat("a", claudeMDMaxBytes+1))
+	p := writeMD(t, home, strings.Repeat("a", ClaudeMDMaxBytes+1))
 	_, err := readClaudeMD(p)
 	require.ErrorIs(t, err, errClaudeMDTooBig)
 	require.NoError(t, os.Remove(p))
@@ -209,7 +209,7 @@ func TestWriteCut_UnreadableClaudeMDFilesNoCut(t *testing.T) {
 	d := openDBs(t)
 	home := t.TempDir()
 	p := db.CoachProposal{ID: 1, Destination: DestClaudeMDUser, BeforeText: "", AfterText: "Rule.", Title: "t", Metric: "corrections"}
-	md := writeMD(t, home, strings.Repeat("a", claudeMDMaxBytes+1))
+	md := writeMD(t, home, strings.Repeat("a", ClaudeMDMaxBytes+1))
 	wrote, err := writeCut(d.DB, d.al, home, p, 0, applyNow)
 	require.NoError(t, err)
 	assert.False(t, wrote, "oversize")

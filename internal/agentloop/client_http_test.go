@@ -9,11 +9,11 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/tools"
 )
 
-// A call marked with ollama.CallOptions reaches a server on this Mac directly,
+// A call marked with localserver.CallOptions reaches a server on this Mac directly,
 // whatever proxy is set; an ordinary one keeps using the proxy.
 func TestChat_CallWithOptionsSkipsTheProxy(t *testing.T) {
 	var direct, proxied atomic.Int32
@@ -37,7 +37,7 @@ func TestChat_CallWithOptionsSkipsTheProxy(t *testing.T) {
 	t.Cleanup(func() { def.Proxy = old })
 
 	c := NewClient("m", strings.Replace(server.URL, "127.0.0.1", "LOCALHOST", 1), nil, tools.Binding{})
-	if _, err := c.chat(ollama.WithCallOptions(t.Context(), ollama.CallOptions{}), nil, nil, nil); err != nil {
+	if _, err := c.chat(localserver.WithCallOptions(t.Context(), localserver.CallOptions{}), nil, nil, nil); err != nil {
 		t.Fatalf("chat with options: %v", err)
 	}
 	if direct.Load() != 1 || proxied.Load() != 0 {

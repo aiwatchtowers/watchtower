@@ -383,6 +383,38 @@ func TestInsertChatCoachProposal_TextBusy(t *testing.T) {
 	assert.NotZero(t, id)
 }
 
+// Two destination names of one text (the caller names the others) hold it for
+// each other, whichever came first; another workbench's text is free.
+func TestInsertChatCoachProposal_SameTextBusy(t *testing.T) {
+	names := [2]string{"repo_agents_md", "repo_claude_md"}
+	for _, order := range [][2]string{names, {names[1], names[0]}} {
+		d := openTestDB(t)
+		now := time.Date(2026, 11, 10, 9, 0, 0, 0, time.UTC)
+		wb, err := d.CreateWorkbench("a", t.TempDir())
+		require.NoError(t, err)
+		other, err := d.CreateWorkbench("b", t.TempDir())
+		require.NoError(t, err)
+		insert := func(fp, dest, same string, wb int64) (int64, error) {
+			p := coachFixture(fp)
+			p.Destination, p.WorkbenchID = dest, wb
+			return d.InsertChatCoachProposal(p, nil, now, same)
+		}
+		open, err := insert("fp-1", order[0], order[1], wb)
+		require.NoError(t, err)
+		_, err = insert("fp-2", order[1], order[0], wb)
+		require.ErrorIs(t, err, ErrCoachTextBusy)
+		assert.Contains(t, err.Error(), fmt.Sprintf("#%d", open))
+		_, err = insert("fp-3", order[1], order[0], other)
+		require.NoError(t, err)
+		n, err := d.CountOpenCoachProposals()
+		require.NoError(t, err)
+		assert.Equal(t, 2, n)
+
+		_, err = insert("fp-4", order[1], "no_such_name", wb)
+		require.ErrorContains(t, err, "unknown coach destination", "a name nobody knows never skips the check")
+	}
+}
+
 func TestInsertChatCoachProposal_FingerprintConflictIsZero(t *testing.T) {
 	d := openTestDB(t)
 	now := time.Date(2026, 11, 10, 9, 0, 0, 0, time.UTC)

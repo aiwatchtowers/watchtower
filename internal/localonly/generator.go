@@ -13,7 +13,7 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/providers"
 )
 
@@ -58,9 +58,10 @@ func (g guard) generateLocal(ctx context.Context, ai config.AIConfig, system, us
 
 	run, stop := untilCancelled(ctx)
 	defer stop()
+	address := localserver.Registered().ServerAddress(ai)
 	c := &localCall{
-		guard: g, run: run, setting: ai.LocalOnly, url: ai.OllamaURL, model: ai.LocalOnly.Model, reply: reply,
-		gen: g.d.NewLocal(ai.OllamaURL, ai.LocalOnly.Model), system: system, user: user,
+		guard: g, run: run, setting: ai.LocalOnly, url: address, model: ai.LocalOnly.Model, reply: reply,
+		gen: g.d.NewLocal(address, ai.LocalOnly.Model), system: system, user: user,
 	}
 	unlock, waited, err := c.loadAndLock()
 	if err != nil {
@@ -143,7 +144,7 @@ func promptTokens(system, user string) int64 { return int64(len(system)+len(user
 
 // replyShape is what the local model must answer with.
 type replyShape struct {
-	options ollama.CallOptions
+	options localserver.CallOptions
 	// check, when set, is options.Schema ready to check a reply against.
 	check *jsonschema.Resolved
 }
@@ -152,7 +153,7 @@ type replyShape struct {
 // none is not run: without one the model can answer with an empty result that
 // looks like a good one.
 func (g guard) replyFor(ctx context.Context) (replyShape, error) {
-	r := replyShape{options: ollama.CallOptions{Reasoning: "none"}}
+	r := replyShape{options: localserver.CallOptions{Reasoning: "none"}}
 	tag, _ := digest.SourceFromContext(ctx)
 	row, ok := digest.LocalCallFor(tag)
 	if !ok {
@@ -238,7 +239,7 @@ func (c *localCall) load(ctx context.Context) error {
 }
 
 // roomy is a Waiting when the model runs with too small a context.
-func (c *localCall) roomy(st ollama.State) error {
+func (c *localCall) roomy(st localserver.State) error {
 	if st.ContextTokens < minContextTokens {
 		return c.waiting(c.run, ContextTooSmall, fmt.Errorf("the server reports %d tokens", st.ContextTokens))
 	}
@@ -246,7 +247,7 @@ func (c *localCall) roomy(st ollama.State) error {
 }
 
 // ready is nil only when a check confirmed that the model runs on this Mac.
-func (c *localCall) ready(st ollama.State, err error) error {
+func (c *localCall) ready(st localserver.State, err error) error {
 	switch {
 	case c.run.Err() != nil:
 		return c.run.Err()
@@ -301,7 +302,7 @@ func (c *localCall) try(ctx context.Context) (string, *digest.Usage, error) {
 	// The options, even empty, also keep the request on this Mac: no proxy, no
 	// redirect, only a loopback peer; and they report a cut reply.
 	c.sent = true
-	text, usage, _, err := c.gen.Generate(ollama.WithCallOptions(ctx, c.reply.options), c.system, c.user, "")
+	text, usage, _, err := c.gen.Generate(localserver.WithCallOptions(ctx, c.reply.options), c.system, c.user, "")
 	if err == nil || badReply(err) {
 		answeredAt.Store(time.Now().UnixNano())
 	}
@@ -351,7 +352,7 @@ func (c *localCall) explain(ctx context.Context, err error) error {
 
 func badReply(err error) bool {
 	var failure *providers.Failure
-	return errors.Is(err, ollama.ErrCutReply) ||
+	return errors.Is(err, localserver.ErrCutReply) ||
 		(errors.As(err, &failure) && failure.Category == providers.InvalidOutput)
 }
 
@@ -360,7 +361,7 @@ func badReply(err error) bool {
 func (c *localCall) itemUnlessDown(kind ItemKind, cause error) error {
 	ctx, cancel := context.WithTimeout(digest.WithSource(c.run, "probe"), answerLimit)
 	defer cancel()
-	_, _, _, err := c.gen.Generate(ollama.WithCallOptions(ctx, ollama.CallOptions{Reasoning: "none"}), "", probePrompt, "")
+	_, _, _, err := c.gen.Generate(localserver.WithCallOptions(ctx, localserver.CallOptions{Reasoning: "none"}), "", probePrompt, "")
 	switch {
 	case c.run.Err() != nil:
 		return c.run.Err()

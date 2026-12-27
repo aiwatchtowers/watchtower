@@ -17,8 +17,8 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/localonly"
-	"watchtower/internal/ollama"
 )
 
 // Files that do not say the switch is off, whatever they look like.
@@ -126,8 +126,8 @@ func (blockingLocal) Generate(ctx context.Context, _, _, _ string) (string, *dig
 // passed: notifyShutdownContext marks its context (localonly.WithStop).
 func TestShutdown_StopsALocalCallPastItsCallersDeadline(t *testing.T) {
 	cfg, _ := localOnlyConfig(t, slackTicked)
-	here := func(context.Context, string, string) (ollama.State, error) {
-		return ollama.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}, nil
+	here := func(context.Context, string, string) (localserver.State, error) {
+		return localserver.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}, nil
 	}
 	gen := localonly.Wrap(cfg, &reloadGenerator{provider: "cloud"}, localonly.Deps{
 		Settings:   func() (config.AIConfig, error) { return cfg.AI, nil },

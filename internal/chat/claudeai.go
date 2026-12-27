@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"watchtower/internal/claude"
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/policy"
 	"watchtower/internal/providers"
 )
@@ -52,7 +52,7 @@ func ClaudeAIAvailability(env []string, provider, surface string) (on bool, reas
 	if !policy.ClaudeAIToolsAllowed() { // AllowClaudeAITools (#608), checked first
 		return false, claudeAIPolicyOff
 	}
-	if !providers.CapsOf(provider).ClaudeAITools {
+	if !providers.CapsOf(provider).AssistantConnectors {
 		return false, "claude.ai tools need the Claude provider."
 	}
 	if surface != "main" {

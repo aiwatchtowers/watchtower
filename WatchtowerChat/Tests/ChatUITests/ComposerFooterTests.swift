@@ -11,7 +11,7 @@ final class ComposerFooterTests: XCTestCase {
 
     func testNoChatGateProviderShowsClaudeOnlyLine() {
         let copy = "Commands and file edits in chats need the Claude provider for now"
-        let claude = ChatProviderCaps(images: true, pdfs: true, readFolder: true, claudeAITools: true, chatGate: true)
+        let claude = ChatProviderCaps(images: true, pdfs: true, readFolder: true, assistantConnectors: true, chatGate: true)
         let codex = ChatProviderCaps(images: true, readFolder: true, chatGate: false)
         let ollama = ChatProviderCaps(chatGate: false)
         XCTAssertNil(line(claude))
