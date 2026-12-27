@@ -37,7 +37,7 @@ type watchmanStartRequest struct {
 // Everything that can refuse is checked before the launch; the hand-over
 // checks it again in its own write. A failed answer without a session_id
 // started nothing; one with it kept the session, which then runs without
-// Watchman. Held {session_id} comes at the launch (withStartedSession); the
+// Watchman, or ended (session_not_running). Held {session_id} comes at the launch (withStartedSession); the
 // end is applied {session_id, target_id, warning?}.
 func (h *Handlers) watchmanStart(ctx context.Context, r actions.Request) actions.Outcome {
 	if h.d.Watchman == nil {
@@ -109,11 +109,10 @@ const (
 // ended meanwhile; a look at the host that failed says nothing.
 func (h *Handlers) awaitHookPlugin(ctx context.Context, deps watchmangoal.Deps, sessionID int64) *actions.Outcome {
 	wait := cmp.Or(h.d.Watchman.pluginWait, watchmanStartPluginWait)
-	ctx, cancel := context.WithTimeout(ctx, watchmanStartPluginCap)
-	defer cancel()
+	began := time.Now()
 	t := time.NewTicker(min(wait, watchmanStartPluginPoll))
 	defer t.Stop()
-	var marked time.Time // the first look that saw the run's mark
+	var since time.Time // the run's mark is seen, or cannot be read, since then
 	for {
 		if _, silent, err := db.SilentHookPlugin(ctx, h.d.DB, sessionID); err == nil && !silent {
 			return nil
@@ -121,20 +120,21 @@ func (h *Handlers) awaitHookPlugin(ctx context.Context, deps watchmangoal.Deps, 
 		if deps.InWrite() != nil {
 			return nil
 		}
-		if _, live, err := h.d.Sessions.Live(ctx, sessionID); err == nil && !live {
+		if run, live, err := h.closeHostLive(ctx, sessionID); err == nil && (!live || run.Exited) {
 			o := failed(reasonSessionNotRunning, watchmanStartEndedMsg)
 			return &o
 		}
-		if marked.IsZero() {
-			// A read that fails starts the clock too: it may never work.
-			mark, err := h.d.DB.SessionRunMark(ctx, sessionID)
+		mark, err := h.d.DB.SessionRunMark(ctx, sessionID)
+		switch {
+		case err == nil && mark == "":
+			since = time.Time{}
+		case since.IsZero():
+			since = time.Now()
 			if err != nil {
 				log.Printf("hub handlers: %s", failureClass("waiting for a started session's plugin", err))
 			}
-			if err != nil || mark != "" {
-				marked = time.Now()
-			}
-		} else if time.Since(marked) >= wait {
+		}
+		if !since.IsZero() && time.Since(since) >= wait || since.IsZero() && time.Since(began) >= watchmanStartPluginCap {
 			return nil
 		}
 		select {

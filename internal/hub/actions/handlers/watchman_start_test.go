@@ -34,11 +34,13 @@ type rowPort struct {
 	started func(sid int64)
 }
 
-// end takes session id's run away from the host.
+// end ends session id's run; the host keeps its record.
 func (p *rowPort) end(id int64) {
 	p.fakePort.mu.Lock()
 	defer p.fakePort.mu.Unlock()
-	delete(p.live, id)
+	run := p.live[id]
+	run.Exited = true
+	p.live[id] = run
 }
 
 func (p *rowPort) Start(ctx context.Context, r StartRequest) (StartResult, error) {
@@ -381,9 +383,9 @@ func (e *watchmanStartEnv) pluginStart(wait time.Duration, then func(sid int64))
 	e.t.Helper()
 	e.port.kind = "opencode"
 	e.h.d.Watchman.pluginWait = wait
-	done := make(chan struct{})
-	e.t.Cleanup(func() { <-done })
 	e.port.started = func(sid int64) {
+		done := make(chan struct{})
+		e.t.Cleanup(func() { <-done })
 		go func() {
 			defer close(done)
 			then(sid)
@@ -451,7 +453,9 @@ func TestWatchmanStart_PluginWaitEndsEarly(t *testing.T) {
 	})
 	t.Run("taken back", func(t *testing.T) {
 		e := newWatchmanStartEnv(t)
-		e.pluginStart(time.Hour, func(sid int64) { e.h.d.Running.takeBacks.add(sid) })
+		e.pluginStart(time.Hour, func(int64) {})
+		// It runs right after the start read the Take backs so far.
+		e.h.d.NudgeSlices = func([]string) { e.h.d.Running.takeBacks.add(e.port.ids[0]) }
 		_, out := e.start(nil, e.startOf("Fix the login", 0))
 		wantCode(t, out, "taken_back")
 		e.kept(out)
