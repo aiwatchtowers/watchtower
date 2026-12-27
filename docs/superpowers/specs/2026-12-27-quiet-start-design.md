@@ -1,0 +1,389 @@
+# Quiet start — spec
+
+**Design (approved, ask #3265):** [design.md](../../design/mockups/quiet-start/design.md)
+**Mockups:** [index.html](../../design/mockups/quiet-start/index.html), screens 1–8
+**Umbrella branch:** `feature/quiet-start`. Every task merges there; one PR goes from it to `main`.
+
+A new user should see only what is theirs. The Inbox asks what matters, turns the answer into rules the owner can read, and shows the rest as folded. Modules nobody has set up look the same everywhere. A target is created as written. Help is one press away.
+
+This file says what to build and how it fails. The plan splits it into tasks. Someone on another computer must be able to work from this file, the design and the plan alone.
+
+## Decisions
+
+| # | Decision | Source |
+|---|---|---|
+| D1 | Before setup the Inbox shows one big field and up to three guesses with "is this important?" | ask #3261 |
+| D2 | Enter in a new target only creates it. AI is behind a separate Brainstorm button, which asks questions first | ask #3261 |
+| D3 | Every module that is not set up only marks its presence, with **Try** and **Remove** | ask #3261 |
+| D4 | There is no user-facing "erase" command. The release clears the Inbox once and offers to start afresh | ask #3261 |
+| D5 | Everything in the Inbox is deleted. No archive, no undo | ask #3264 |
+| D6 | Onboarding goals start unchosen. This reverses ask #756 | ask #3264 |
+| D7 | `TGT-BRIEF-02` changes: the assistant gets the brief on Brainstorm, not on Enter | ask #3264 |
+| D8 | The lists of what is deleted and kept, open approvals and agent questions kept, and the one-time exception to `FOLDER-01` | ask #3265 |
+| D9 | This session writes documents only. The work is an umbrella built on several computers | ask #3261 |
+
+Choices made while writing this spec (the builder's part of the design, or a reading of it):
+
+| # | Choice | Why |
+|---|---|---|
+| C1 | "Older than the deletion" means **already stored in Watchtower at that moment**, not "posted before it" | A message posted while the Mac was asleep and synced after the update has never been shown. Dropping it would lose it silently, which `INBOX-09` exists to prevent |
+| C2 | The deletion is a step at daemon start, not a database migration | A failing migration stops the app from opening. The design wants the old Inbox to stay and the next launch to retry |
+| C3 | The rule result is stored on the item, computed in Go in the same transaction that writes the item or the rules | Home, the badge, the feed and the "Waiting for me" automation read items with their own SQL. One column gives all of them the same answer |
+| C4 | The short brief is a view over today's brief, not a new prompt version | The brief already carries links, due dates and reasons. No new cost and no prompt evaluation |
+| C5 | Old `briefings` rows are deleted, not only hidden | The design lists old briefs as deleted. Today's brief is then written again on its schedule: one extra model call, once |
+| C6 | **Remove** also turns the module's switch off when it was on and only lacked a source | Otherwise connecting that source later would start a module nobody can see |
+
+## Part 1. Inbox
+
+### 1.1 Data
+
+One SQL migration, the next free number (`00274` when this was written), with `schema.sql`, `TestAllTablesExist` and both generated snapshots.
+
+**`inbox_rules`**
+
+| Column | Meaning |
+|---|---|
+| `rule_key` TEXT PRIMARY KEY | random id; never reused |
+| `action` | `top` or `fold` |
+| `senders`, `channels`, `projects`, `kinds` | JSON arrays; `[]` = any |
+| `label` | the line the owner reads |
+| `origin` | `words` or `guess` |
+| `position`, `created_at` | order and age |
+
+`kinds` holds `mention`, `dm`, `thread_reply`, `reaction`, `assigned`, `comment`, `email`. A rule with all four arrays empty is refused. At most 20 rules.
+
+**`inbox_setup`**, one row (`id = 1`)
+
+| Column | Meaning |
+|---|---|
+| `state` | `new`, `rules` or `skipped` |
+| `words` | what the owner wrote |
+| `revision` | compare-and-set, as in `inbox_folder_state` |
+| `fresh_start` | `none`, `pending` or `done` |
+| `fresh_start_at` | the moment of deletion, Unix seconds; 0 = never |
+| `fresh_start_error`, `updated_at` | last failure; last write |
+
+The migration inserts the row with `state = 'new'`. `fresh_start` is `pending` when the database already holds an `inbox_items` or `briefings` row, an `automation_outputs` row of kind `inbox`, or an owner folder, else `none`. A new install therefore never sees the "starts fresh" line. A restored backup from an older version is `pending` again, which is right: it holds an old Inbox.
+
+**`inbox_items`** gets `rule_action` TEXT (`''`, `top`, `fold`) and `rule_key` TEXT, both default `''`.
+
+**`module_state`** (part 2): `module_id` TEXT PRIMARY KEY, `set_up_at`, `removed_at`, both nullable.
+
+**Always-on host.** `inbox_rules` and `inbox_setup` are class `Config`: the Mac writes, the host receives. Rule arrays carry namespaced Slack ids, so they need the account mapping `inbox_learned_rules.scope_key` has. `module_state` is `HostLocal`.
+
+### 1.2 How a rule matches
+
+A pure Go function in a new package `internal/inboxrules`: `Match(rules, item) (action, ruleKey)`.
+
+- All non-empty arrays must match; inside an array any value is enough.
+- `projects` compares the source (Jira or Linear) and the key's prefix. Jira and Linear items carry no sender, so a rule naming only a person never matches them.
+- One Slack channel item can hold messages of several people. `top` matches when **any** of its messages matches. `fold` matches only when **all** of them match, so nobody's message is folded because of a neighbour's.
+- `fold` matches a direct message only when the rule names its sender.
+- `top` beats `fold`. Among equals the lower `position` gives the `rule_key`.
+- Only the triggers in `db.InboxFeedTriggers` are matched. Approvals, reminders and agent questions are not inbox items and never reach the function.
+
+### 1.3 Who writes the result
+
+| Writer | When | Transaction |
+|---|---|---|
+| `CreateInboxItem` and the merge of a new message into a channel item | a detector or `backfill-mentions` stores something | reads the rules and writes the result in the item's own transaction |
+| Saving the rules | Looks Right, Remove in Learned Rules | writes the rules, `state`, `revision` and re-matches every open item in one transaction |
+| Daemon start, and the end of a host handback | self-repair, and items the host wrote under older rules | re-matches every open item in one transaction |
+
+Write transactions start `BEGIN IMMEDIATE`, so they run one after another. If a detector commits first, the save re-matches its item. If the save commits first, the detector reads the new rules. Either way the last state follows the current rules.
+
+Two windows saving at once: the save carries the `revision` it was shown. The second is refused, writes nothing, and reloads the current list with the owner's words kept in the field.
+
+### 1.4 What reads the result
+
+- **Feed.** `inboxfeed.Build` gives folded items a new group `folded`, after Today and Earlier. Each row carries the rule's label. The feed gains optional fields: `setup {state, fresh_start, waiting}` and `folded` (the count).
+- **Order.** In Waiting for you: approvals, reminders, `top` items, the rest.
+- **"Waiting for me".** `OpenInboxItems` leaves out folded items in SQL, before its limit of 200, and puts `top` first. `WaitingFingerprint` reads through the same function, so a new folded item starts no run and therefore no notification. A card written before a rule changed hides its folded rows when the feed is built.
+- **Counts.** The folder counts, the Mac badge (Go's count) and Home's Waiting for you leave folded items out. Home's Swift query and its Go twin get the same clause, pinned by `open_items.json`.
+- **Unchanged readers.** Catch-Up, tracks and channel statistics still see every item. `list_inbox` returns folded items too, marked `folded`.
+
+Answering, closing or snoozing works on a folded item as on any other. Nothing deletes it.
+
+### 1.5 Screens 1 and 2
+
+While `state = 'new'` the Inbox shows, top to bottom: open approvals (`APPROVAL-01`), the "starts fresh" line when `fresh_start = 'done'`, the field, the guesses, **Set Up Inbox**, and **Just show what waits for me**. The last one carries the number of items already waiting, so the screen does not hide them silently. Detectors, the badge and notifications work as before during this time.
+
+**Guesses.** A tower read, `inbox.setup.get`, counts the last 14 days in SQL:
+
+| Guess | Counted | Shown from |
+|---|---|---|
+| Person | messages of theirs the owner answered | 5 |
+| Channel | mentions of the owner | 3 |
+| Project | open tickets assigned to the owner | 2 |
+
+One per type, the largest; a tie goes to the most recent. People with a bot account and the owner are left out. **Not really** drops the guess from this setup only.
+
+**The model call.** A CLI command, `watchtower inbox setup draft --json`, like `watchman goal draft`: the cheap tier, one call, 90 seconds, prints JSON, writes nothing. The words come on standard input, never in the arguments (`CHAT-04`). The prompt gets the words, the guesses marked Important, and a numbered list of names: up to 50 people, 50 channels and 30 projects, the most active first. The model answers with numbers from that list, so it cannot invent an id. An answer with an unknown number, a wrong action or a broken shape loses that line, and the line is shown as "can't be a rule".
+
+The answer is a list of rules (`action`, numbers, `kinds`, `label`) and a list of wishes that cannot be a rule, each in the owner's words.
+
+The command is the owner's gesture: it runs without background consent (`BGAI-02`) and is refused under an agent. It is classified for On This Mac Only (`LOCAL-02`): when a source whose names are in the list is ticked, it goes to the local model or stops with that reason.
+
+**Screen 2** shows each rule with **Remove**, the impossible wishes, **Looks Right** and **Edit My Words**. Looks Right calls the tower command `inbox.setup.save` (Mac only) with the rules and the revision. With no rules left it still saves, as `rules`.
+
+**Just show what waits for me** saves `skipped` and touches no rules.
+
+**Tune** gets "What matters to you": the same screen with the saved words and rules. A new draft replaces the shown list only; the saved one changes at Looks Right.
+
+**Learned Rules** gets a section "Inbox" listing `inbox_rules`, each with Remove. The present sections keep their data and their effect.
+
+| Failure | What the owner sees | State |
+|---|---|---|
+| No provider, no network, timeout, unreadable answer | the words stay, the reason under the field, **Save My Guesses** when at least one is Important | nothing written |
+| The app quits during the call | screen 1 again; the words are kept as a draft on this Mac | nothing written; the CLI process ends with the app |
+| The save fails | screen 2 stays with the reason and Try Again | rolled back |
+| No synced data yet | only the field | — |
+
+### 1.6 From any chat
+
+The chat rules on every chat surface teach one more link: `watchtower-nav://inbox-setup?words=…`. It is drawn as a button **Set Up Inbox**. It opens screen 1 with the words in the field, or, when the Inbox is set up, "What matters to you" with the current rules and the words. It sends nothing and saves nothing.
+
+`NavLink` accepts the `words` parameter for this destination only: percent-decoded, control characters removed, at most 1,000 characters. Any other unknown screen or parameter is still rejected. Text from synced messages could make the model offer such a button; the owner sees the words before anything happens, and Looks Right is still needed. On the iPhone the button is drawn as the line "Set up the Inbox on your Mac".
+
+### 1.7 The fresh start after the update
+
+**When.** At daemon start, before `wireBuiltins`, so before any automation, detector or built-in upgrade. It runs only when `fresh_start = 'pending'` and this Mac holds the write lease (`AOH-01`). If the always-on host holds it, the step waits and runs when the handback is finished. The host never runs it.
+
+**What, in one transaction:**
+
+1. Take the moment `T` = now, inside the transaction.
+2. Delete all `inbox_items` (their `situation_signals` go with them).
+3. Delete all `automation_outputs` of kind `inbox`, done and dismissed ones included, and all `briefings`. Outputs of kind `report` and `briefing` are not Inbox cards and stay.
+4. Delete `inbox_folder_routes`, then owner folders, children before parents. Root and Needs approval stay. Raise the folder revision.
+5. Set `inbox_last_processed_ts` to `T` in every `workspace` row, if it is lower.
+6. Set `fresh_start = 'done'`, `fresh_start_at = T`, `fresh_start_error = ''`.
+
+Nothing else is touched: not targets, chats, asks, `agent_actions`, reminders, day plans, tracks, ideas, automations, learned rules or synced data. `day_plans.briefing_id` becomes NULL by its foreign key. Built-in routes to a non-root folder are not planted again, because the folder they named is gone; the automation posts to the main Inbox.
+
+**On screen.** The old Inbox stays until the commit; then the feed reloads by itself. Approvals stay throughout: with their living cards gone, the feed draws the native card.
+
+**Old things must not come back:**
+
+| Source | Rule |
+|---|---|
+| Slack, Gmail, IMAP | the watermark is `T`; they compare the time a message was stored |
+| `backfill-mentions` | skips messages stored at or before `T` and says how many |
+| Calendar | sync rewrites `synced_at`, so an event whose own `updated_at` and `time_changed_at` are at or before `T` is skipped |
+| Jira, Linear | an issue updated after `T` is new activity and may appear, as it does today after its item was closed |
+| Automation runs that started before `T` | their Inbox cards are dropped at commit; the run ends normally and its journal says why |
+| Day plans, tracks, ideas | the feed does not draw those last changed at or before `T`; their own screens do |
+
+Messages stored but not yet turned into items at `T` are not shown either. That is the price of C1, and it is the same as `FEAT-03`'s "resume from now".
+
+**Races.** The Desktop, the CLI and a run in another process can write at the same time. Whatever commits before the deletion is deleted. Whatever commits after it is kept, except a card from a run that started before `T`. Pressing a button on a card that is gone answers "no longer in the Inbox". An older Desktop or CLI cannot write: the schema is newer than it knows.
+
+| Failure | Result |
+|---|---|
+| Any statement fails, or the disk is full | rolled back; the old Inbox stays; the error is written in its own transaction and to the log; the next daemon start tries again |
+| The Mac loses power midway | SQLite rolls back; still `pending`; the next start tries again |
+| Power is lost after the commit | `done`; never runs again |
+| The error itself cannot be written | log only; still `pending` |
+| The daemon does not start | the old Inbox stays until it does |
+
+**Links.** A target made from an Inbox item keeps its text and its link to the original message. An open approval that names an Inbox item can still be approved, edited and dismissed. Agent actions work on their own rows.
+
+### 1.8 iPhone
+
+The phone draws the same feed: folded group, short brief, approvals. While `setup.state = 'new'` it shows the line from screen 8 below what waits. An older phone app ignores the new fields and shows the old layout. Cards deleted on the Mac disappear from the phone with the next slice, as today.
+
+## Part 2. Modules
+
+### 2.1 One table, one component
+
+`TabEmptyState` grows into a module table with one row per module: id, name, one sentence, what it needs, the setup step, the tab. `ModuleNotSetUpView` draws a row in two sizes, compact and full tab.
+
+Modules: Workbench, Watchman, Meetings, Catch Up, Digests, People, Memory, Statistics, Tracks, Morning brief, Idea finder, Track my threads. Inbox, Home, Targets, Connections and Automations have no row and cannot be removed. Chats, Usage, MCP Server, Notifications and Learn are not modules: nothing about them waits for setup.
+
+### 2.2 When a module is "not set up"
+
+Not set up = `set_up_at` is NULL **and** (its switch is off, or it needs a source, a folder or a confirmation).
+
+- The migration sets `set_up_at` for every module that already has output, with one `INSERT … SELECT` per module. It runs before the fresh start deletes briefs and cards, so clearing the Inbox cannot make a used module look new.
+- After that the Desktop sets it the first time readiness finds output. For Workbench that is the first folder, for Watchman the first workbench handed to it.
+- Once set it never goes back. An empty but used module shows its ordinary empty state.
+- Until readiness is known, nothing is drawn. No flash of Try on a used module.
+
+A module that is on, has its source, and has no output yet is "getting ready", as today.
+
+### 2.3 Try and Remove
+
+**Try** opens the module's setup step: its switch, the missing source in Connections, or an explanation. It never opens a macOS panel directly.
+
+**Remove** is offered only while the module is not set up. If its switch is on, it is turned off first through the Feature Manager, with that manager's own message about dependants (`FEAT-04`). Then `removed_at` is written. A removed module is gone from Home, the sidebar and the Inbox line. If its tab was open, the app goes to Home.
+
+It comes back from the sidebar's Hidden list and from Settings → Features, which lists every removed module with **Bring Back**. Bringing back clears the mark and leaves the switch alone.
+
+The present sidebar hiding of used tabs stays in `UserDefaults`. The Hidden list shows both kinds, once each.
+
+**Races and failures.** The Desktop is the only writer of `module_state` after the migration. Remove writes only where `set_up_at` is NULL; setting it up also clears `removed_at`. So "set up" always wins. If turning the switch off fails, nothing is marked and the reason is shown. If the app quits between the two writes, the module is off and still visible with Try.
+
+### 2.4 Where it shows
+
+- **Home:** at most two compact rows, in the table's order, then "N more". The Home grid closes the gap when Watchman is absent.
+- **Inbox:** one line, "Not set up: … Show", for Morning brief, Idea finder and Track my threads. It is drawn by the Mac only and is not part of the feed. It appears only after setup.
+- **Tab:** the full size.
+
+At the default window size with Inbox set up, rows and lines about modules that are not set up take at most 15% of the height of Home and of the Inbox.
+
+### 2.5 First workbench
+
+With no workbench, the tab, Home's Try and the empty state all lead to the full-size explanation. Only **Choose Folder…** there opens the macOS panel. Cancelling the panel returns to the explanation. With one workbench or more, adding another works as today.
+
+### 2.6 Onboarding goals
+
+The goals start unchosen. Continue works with none chosen and still goes through Connect. What is chosen turns on; everything else is off and shows Try. Knowledge search and attention detection stay always on. An existing install keeps its switches. Running onboarding again shows the goals as they are on now, not empty.
+
+## Part 3. New target
+
+- **Create** (Enter) is the prominent button. The first non-empty line is the title; everything after it is the description. If that line is longer than the 120-character limit, the title is cut and the whole line opens the description, so no text is lost. No AI, no due date.
+- **Brainstorm** (⌘Enter) creates the target the same way, then opens its chat with the brainstorm instructions.
+- **Split into several…** is "Extract with AI" with a new name.
+- Shift+Enter is a new line, as now. The iPhone sheet does not change.
+
+**Brainstorm instructions** are their own block, placed before the ready-answers block that must end the prompt. They say: ask at most three questions, one at a time, with ready answers where they fit; stop at "Enough, write it down"; then propose the text; never apply it; set a due date only if the owner named one. The app does not rely on the wording: in a brainstorm chat an `execute` action is shown as a proposal until the owner accepts the first one. The mark is kept with the chat, so a restart does not lose it.
+
+| Failure | Result |
+|---|---|
+| Creating fails | the sheet stays open with the text and the reason |
+| No provider, or the chat is busy | the target exists; the text waits in the chat's box |
+| The app quits during a reply | the target and the partial reply stay; Retry continues |
+| The app quits before the first message is sent | the target stays with its full text; Brainstorm can be opened from it |
+| Two quick presses of Enter | one target; the second press is ignored while the first is being saved |
+
+The Desktop is the only writer at creation. Afterwards the owner's edit and an accepted proposal follow the present rules for target edits.
+
+## Part 4. Help and the short brief
+
+### 4.1 Help
+
+`ScreenHelpButton` in the design kit, in the top right corner of every tab's header. It opens the help chat that ⌘/ opens, with the tab's name and three ready questions from one table keyed by `SidebarDestination`. Pressing a question sends it. On Chats the "?" opens the same panel; ⌘/ there still puts the cursor in the composer.
+
+In the Inbox it replaces the reaction "?". "Which reactions are commands?" is one of its three questions and opens the cheat sheet directly, without AI.
+
+With no provider the panel shows the questions disabled and today's reason; the cheat sheet still opens. A chat already running keeps its reply, and the ready question waits in the box.
+
+### 4.2 Short brief
+
+Go computes up to three lines when it builds the feed, so the Mac and the phone match. A brief item qualifies when it is about the owner's own work and has a reason:
+
+- an `attention` item whose source is an Inbox item, a target, a ticket or an event; its reason is the item's own;
+- a `your_day` item with a target or a track and a due date; its reason is the date ("Due tomorrow").
+
+Order: overdue or due today, then attention by priority, then the rest. Two items about one record count once. Each line has one action: **Reply** for a message that waits, **Prepare** for an event, else **Open**. An action whose record is gone is not drawn, and that item does not qualify.
+
+Everything else is behind **What else happened**, unchanged. With no line that qualifies, the brief says "Nothing of yours is urgent today" and offers the rest. An old stored brief reads the same way.
+
+## Contracts
+
+| Contract | Change | Approval |
+|---|---|---|
+| `TGT-BRIEF-02` | brief on Brainstorm, not on Enter | asks #3264, #3265 |
+| `FOLDER-01` | one-time exception in the text; the guard is unchanged | ask #3265 |
+| `INBOX-09` | a second watermark write from outside the pipeline, next to `FEAT-03`'s. The rule "a failure never advances it" and every guard are unchanged | follows from the deletion in ask #3265; named to the owner with this spec |
+
+New contracts, written into `docs/inventory/` with their guards:
+
+- `INBOX-10`: a folded item is counted, can be opened, never notifies, and is never deleted by a rule. `top` wins. A direct message is folded only by its sender's name.
+- `INBOX-11`: the fresh start runs once, whole or not at all, and never touches an approval.
+- `MODULE-01`: a module that has produced something is never shown as not set up and cannot be removed.
+
+Unchanged and checked: `APPROVAL-01`, `INBOX-02`, `INBOX-05`, `BGAI-01`, `BGAI-02`, `LOCAL-01`, `FEAT-01`, `FEAT-02`, `AUTO-04`, `AOH-01`, `CHAT-04`, `LEARN-01`, `TGT-BRIEF-01`, `TGT-BRIEF-03`.
+
+## Guard tests that read the touched code
+
+Found by search, not by running them. "Fails" means it fails until the named fix, which belongs in the same task.
+
+| Test | Fails? | Fix |
+|---|---|---|
+| `TestAllTablesExist`, `TestSchemaGolden`, `TestDesktopTestSchema` | yes | add the tables; regenerate with `-update` |
+| `TestAOHColumnAllowListCoversSchema`, `TestAOHClassTableMatchesPlan`, `TestAOHNamespacedSlackIDsDeclared` | yes | declare class, columns and account mapping |
+| `TestAOHRemapCoversHostLocalIDs` | no | `rule_key` is text, not a local id |
+| `TestChangeTables_CoverEveryTableBuildReads` | yes | add `inbox_rules`, `inbox_setup` |
+| `TestInbox04` in `schema_contracts_test.go` | no | the new columns do not touch its CHECKs |
+| `automation_runs_rebuild_test.go` | maybe: it replays late migrations | if so, let it replay the new one; assertions stay |
+| `TestInterfaceVersionIsTheOutputHash`, `TestEveryRegisteredTypeHasAGolden` | yes | `make gen-interface`, new goldens |
+| `TestBGAI02_HubAndChatEngineMakeNoInProcessModelCall` | no | the model call is a CLI command |
+| `TestLocalOnly_EveryCommandDecided`, `TestModelCommands_ExistInCLI`, Swift `ModelCommandsTests` | yes | classify `inbox setup draft`; add it to both maps |
+| `internal/prompts` count and pin tests | yes | register the new prompt; `briefing.daily` is not touched |
+| `system_prompt_main.golden` | yes | regenerate; only the new link rule may differ |
+| `NavLinkTests` | no | unknown screens are still rejected; add cases |
+| `TestFolder01_DeleteMovesContentsUp`, `TestFolder02_*` | no | `Store.Delete` and `Route` are not changed |
+| `TestApproval01_*` | no | must pass unchanged |
+| `TestInbox09_*`, `TestInboxDetectors_ReadARangeNotTheTable` | no | must pass unchanged; the calendar check is a new test |
+| `inbox_feed_cases.json`, `strip_test.go`, `open_items.json` | the last one yes | add folded cases; present cases keep their results |
+| `builtin/waiting_test.go`, `waiting_for_me_test.go` | no | items without a rule behave as before; add cases |
+| `TestLIVE01_ReaderList` | maybe, if a new reader touches a listed table | add the reader to the list |
+| `ReplySchema` and `localReplySchemas` tests | yes | add the draft's schema |
+| `EmptyStateCopyCoverageTests`, `EmptyStateTabWiringTests`, `FeatureEmptyStateViewTests`, `HomeLinkTests`, `HomeViewTests*`, `InboxDayPaneTests`, `GettingReadyTests`, `WatchmanJournalCopyTests` | yes | new copy and two buttons; each case is kept for the new component |
+| `FeatureReadinessTests`, `SidebarSectionTests` | no | readiness and sections keep their meaning; add cases |
+| `ViewDatabaseWriteCallSiteTests` | no | writes go through a view model |
+| `OnboardingGoalsModelTests`, `OnboardingFeaturePlanTests` | yes | the default is empty (D6) |
+| `ComposedTextRedrawTests`, `TargetBriefCenterTests`, `TargetComposerLogicTests` | yes | Enter creates only (D7) |
+| `TargetChatViewModelTests` (the prompt ends with the questions block) | no | the new block goes before it |
+| `ActionStripActionsViewTests`, `InboxReadingPaneTests`, `NoOwnerEmptyStateViewTests` | yes | the cheat sheet is opened from the shared "?" |
+| `docs/guide` size and link tests | maybe | keep pages under 8 KB |
+
+A guard is never relaxed to pass. If one listed as "no" fails, stop and ask the owner.
+
+## Promises and their tests
+
+Each row becomes at least one task check in the plan. Tests use fake clocks and never wait in real time.
+
+| # | Promise | Part | Test |
+|---|---|---|---|
+| P1 | Matching follows 1.2 in full | 1 | `internal/inboxrules`: table test with the mixed-sender channel item and both direct-message cases |
+| P2 | An item always follows the current rules, whoever commits last | 1 | both orders of save and detector write; daemon start repairs a stale result |
+| P3 | A stale save writes nothing | 1 | two saves with one revision |
+| P4 | Folded: counted, opens, not in badge, no notification, not deleted | 1 | feed, count and fingerprint cases; Home's Swift and Go queries on one fixture |
+| P5 | Rules never hide an approval | 1 | `TestApproval01_*` with a rule that would match everything |
+| P6 | Setup saves nothing before Looks Right, on every failure in 1.5 | 1 | CLI writes no row; view model per failure; app quit mid-call |
+| P7 | The model cannot introduce an unknown person or channel | 1 | draft parsing with foreign numbers and broken JSON |
+| P8 | The setup call respects On This Mac Only and needs no background consent | 1 | CLI tests with the source ticked and with consent off |
+| P9 | A chat's button only opens the screen | 1 | `NavLink` cases: long text, control characters, other parameters; no write on open |
+| P10 | The fresh start deletes exactly the list | 1 | a database with a row in every table; compare every table before and after |
+| P11 | Whole or nothing, once, retried | 1 | a fault at each statement; a second start after success; process killed before commit |
+| P12 | Old things do not return; unseen ones arrive | 1 | per source in 1.7: stored before `T` gives nothing; posted before and stored after gives an item |
+| P13 | A run that started before `T` leaves no card | 1 | run committed after the deletion |
+| P14 | The step waits for the lease | 1 | host holds the lease at start; handback; then it runs once |
+| P15 | Open approvals and target links survive | 1 | approve an action that names a deleted item; open the target's link |
+| P16 | A new install does not see the line | 1 | migration on an empty and on a used database |
+| P17 | The phone shows the line until setup, and an old phone still decodes | 1 | Kit decoding with and without the fields; view test |
+| P18 | A used module is never "not set up", also after the fresh start | 2 | migration plus the fresh start, for every module |
+| P19 | Remove and Bring Back act on Home, sidebar, Inbox line and Settings together | 2 | view model test for each surface; quit between the two writes |
+| P20 | Set up wins over Remove | 2 | both orders |
+| P21 | No macOS panel without an explanation | 2 | every first-workbench entry point |
+| P22 | Suggestions take at most 15% | 2 | layout test on Home and Inbox at the default size |
+| P23 | Goals start empty, Connect is still shown, a second run keeps what is on | 2 | onboarding model and state machine |
+| P24 | Create keeps every character and calls no AI | 3 | one line, many lines, a 300-character first line; a provider that fails the test if called |
+| P25 | Brainstorm creates first and never applies by itself | 3 | an `execute` reply becomes a proposal; restart in between; no provider |
+| P26 | The same "?" on every tab with three questions | 4 | a test over all `SidebarDestination` cases |
+| P27 | The cheat sheet opens without AI | 4 | no provider connected |
+| P28 | At most three lines, each with a reason and a working action | 4 | Go cases: none, many, duplicates, a deleted record; the same fixture on Mac and phone |
+
+## Documents changed with the code
+
+- `docs/features/`: new `quiet-start.md` with its summary in the README and its line in `CLAUDE.md`; updates to `inbox-core.md`, `inbox-folders.md`, `target-brief-chat.md`, `feature-manager.md`, `first-run.md`, `onboarding-v2.md`, `in-app-help.md`, `always-on-hub.md`.
+- `docs/inventory/`: the contracts above.
+- `docs/guide/`: Inbox, new target, first run, help. The release notes say plainly that the Inbox is cleared.
+
+## Order and gates
+
+Four parts, as in the design. Parts 2, 3 and 4 can start at once on different computers. Shared edges:
+
+- The migration is one task, first, for parts 1 and 2 together. No other task adds a migration.
+- The Inbox's "Not set up" line needs parts 1 and 2.
+- The fresh start is the last task of part 1.
+- Both the "?" and part 1 touch the Inbox header. The "?" task goes first.
+
+The umbrella is not merged to `main` in pieces: a release with the fresh start but without setup would leave an empty Inbox. Each task runs only its package's tests. The full set of CI jobs runs once before a task merges into the umbrella, and once on the umbrella before its PR.
+
+The fresh start is tried on a **copy** of a real database before the PR, never with a repo-built binary on the live one.
+
+## Not in this work
+
+New sources or detectors, AI ranking, a user-facing erase, setup from the iPhone, changes to workbenches or to Watchman's decisions, and a rule like "only when something breaks".
