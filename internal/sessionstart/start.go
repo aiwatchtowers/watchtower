@@ -1101,12 +1101,8 @@ func (s *newStart) finish(ctx context.Context) error {
 	defer func() {
 		switch {
 		case started:
-		case held && running && s.rowKept(ctx): // the live run has them
-			s.endOwnerLines(lines)
-		case held && s.rowKept(ctx): // the row's next run sends them
-			if err := s.d.DB.EndHeldWatchmanLines(s.id, *m.Prompt, s.d.now(), lines...); err != nil {
-				log.Printf("sessionstart: session %d: %v", s.id, err)
-			}
+		case held && s.rowKept(ctx): // the live run or the row's next one sends them
+			s.endHeldLines(*m.Prompt, running, lines)
 		default:
 			giveBack()
 		}
@@ -1136,7 +1132,11 @@ func (s *newStart) finish(ctx context.Context) error {
 	// Only now: a process that died since the lines were taken leaves them for
 	// the next start (db.WatchmanOpeningLostAfter), so what the row or the run
 	// already has is said once more, never lost.
-	s.endOwnerLines(lines)
+	if held {
+		s.endHeldLines(*m.Prompt, true, lines)
+	} else {
+		s.endOwnerLines(lines)
+	}
 	// The owner's delete (the Desktop's Undo batch committing) can land
 	// between the check above and the launch: a run whose row is gone is
 	// stopped at once, never left running; so is a row whose delete was

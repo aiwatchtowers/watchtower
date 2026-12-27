@@ -31,6 +31,7 @@ type WatchmanLine struct {
 	// WatchmanLineIfUnseen.
 	MarkedAt *time.Time
 	mark     string // the delivery it was read with
+	taken    string // the time of the mark TakeTargetLines gave it
 	// Over: it says nothing any more. Its target was closed after it was
 	// stored, or it asks what holds a target that nothing holds now, or it only
 	// says to go on (goOnLines) with a target that is held again since.
@@ -427,17 +428,22 @@ func (db *DB) EndWatchmanLine(id, session int64, delivery string, now time.Time)
 	return nil
 }
 
-// EndHeldWatchmanLines ends the lines a launch took for prompt and then failed,
-// the row of session holding it: its next run sends them. When the row holds
-// anything else by now (another launch's prompt, or none: sent, dropped or
-// deleted) nothing says who has them, so they wait again: said twice, never
-// lost. A line no longer marked for a start is left alone, and one whose mark
-// stays on an error is offered again (WatchmanOpeningLostAfter).
-func (db *DB) EndHeldWatchmanLines(session int64, prompt string, now time.Time, lines ...WatchmanLine) error {
+// EndHeldWatchmanLines settles the lines that a launch took (TakeTargetLines)
+// for prompt, the first message stored on the row of session: ended while the
+// row holds it, or, when a run may have sent it (ran), holds none by now. Else
+// nothing says who has them (another launch's prompt, a cleared or deleted
+// row), so they wait again: said twice, never lost. A line that is not in this
+// launch's mark any more is left alone, and one whose mark stays on an error
+// is offered again (WatchmanOpeningLostAfter).
+func (db *DB) EndHeldWatchmanLines(session int64, prompt string, ran bool, now time.Time, lines ...WatchmanLine) error {
+	if len(lines) == 0 {
+		return nil
+	}
 	err := db.WithTx(func(tx *sql.Tx) error {
 		var holds bool
-		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM terminal_sessions WHERE id = ? AND held_prompt = ? AND `+NotDeletingSQL+`)`,
-			session, prompt).Scan(&holds); err != nil {
+		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM terminal_sessions
+			WHERE id = ? AND (held_prompt = ? OR held_prompt IS NULL AND ?) AND `+NotDeletingSQL+`)`,
+			session, prompt, ran).Scan(&holds); err != nil {
 			return err
 		}
 		for _, l := range lines {
@@ -448,7 +454,7 @@ func (db *DB) EndHeldWatchmanLines(session int64, prompt string, now time.Time, 
 				at = wmTime(*l.MarkedAt)
 			}
 			if _, err := tx.Exec(`UPDATE watchman_lines SET delivered_at = ?, delivery = ?, session_id = COALESCE(NULLIF(?, 0), session_id)
-				WHERE id = ? AND delivery = '`+WatchmanLineOpening+`'`, at, delivery, by, l.ID); err != nil {
+				WHERE id = ? AND delivery = '`+WatchmanLineOpening+`' AND delivered_at = ?`, at, delivery, by, l.ID, l.taken); err != nil {
 				return err
 			}
 		}
@@ -505,6 +511,7 @@ func (db *DB) TakeTargetLines(ctx context.Context, targetID int64, runs func(ses
 		if _, err := tx.ExecContext(ctx, `UPDATE watchman_lines SET delivered_at = ?, delivery = ? WHERE id = ?`, wmTime(now), WatchmanLineOpening, l.ID); err != nil {
 			return nil, fmt.Errorf("taking the lines of target %d: %w", targetID, err)
 		}
+		l.taken = wmTime(now)
 		taken = append(taken, l)
 	}
 	if err := tx.Commit(); err != nil {

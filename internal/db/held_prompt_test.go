@@ -112,20 +112,24 @@ func TestHeldPrompt_Command(t *testing.T) {
 	}
 }
 
-// A failed launch ends its owner lines only while the row holds its prompt, and
-// only those nobody took or ended since: a wrong end loses the owner's words.
+// A launch ends its owner lines only while the row holds its prompt or a run
+// may have sent it, and only those nobody took or ended since: a wrong end loses the owner's words.
 func TestEndHeldWatchmanLines(t *testing.T) {
 	const prompt = "Work.\n\nThe owner did it: Sign in."
 	now := time.Now()
 	for _, c := range []struct {
 		name, since, want string // since: what happened after the lines were taken
+		ran               bool
 	}{
-		{"the row holds it", "", WatchmanLineOpened},
-		{"another prompt", `UPDATE terminal_sessions SET held_prompt = 'other'`, ""},
-		{"no prompt", `UPDATE terminal_sessions SET held_prompt = NULL`, ""},
-		{"its delete was asked for", `UPDATE terminal_sessions SET delete_requested_at = '2026-01-01T00:00:00Z'`, ""},
-		{"the row is gone", `DELETE FROM terminal_sessions`, ""},
-		{"typed elsewhere, another prompt", `UPDATE terminal_sessions SET held_prompt = 'other'; UPDATE watchman_lines SET delivery = 'typed'`, "typed"},
+		{name: "the row holds it", want: WatchmanLineOpened},
+		{name: "a run sent it", since: `UPDATE terminal_sessions SET held_prompt = NULL`, ran: true, want: WatchmanLineOpened},
+		{name: "a run, another prompt", since: `UPDATE terminal_sessions SET held_prompt = 'other'`, ran: true},
+		{name: "another prompt", since: `UPDATE terminal_sessions SET held_prompt = 'other'`},
+		{name: "no prompt", since: `UPDATE terminal_sessions SET held_prompt = NULL`},
+		{name: "its delete was asked for", since: `UPDATE terminal_sessions SET delete_requested_at = '2026-01-01T00:00:00Z'`},
+		{name: "the row is gone", since: `DELETE FROM terminal_sessions`, ran: true},
+		{name: "typed elsewhere", since: `UPDATE terminal_sessions SET held_prompt = 'other'; UPDATE watchman_lines SET delivery = 'typed'`, want: "typed"},
+		{name: "taken by a newer launch", since: `UPDATE terminal_sessions SET held_prompt = 'other'; UPDATE watchman_lines SET delivered_at = '2099-01-01T00:00:00Z'`, want: WatchmanLineOpening},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			db, wb, id := heldPromptRow(t, prompt, now)
@@ -140,7 +144,7 @@ func TestEndHeldWatchmanLines(t *testing.T) {
 			require.Len(t, lines, 1)
 			_, err = db.Exec(c.since)
 			require.NoError(t, err)
-			require.NoError(t, db.EndHeldWatchmanLines(id, prompt, now, lines...))
+			require.NoError(t, db.EndHeldWatchmanLines(id, prompt, c.ran, now, lines...))
 			var delivery string
 			var waits bool
 			require.NoError(t, db.QueryRow(`SELECT delivery, delivered_at IS NULL FROM watchman_lines`).Scan(&delivery, &waits))

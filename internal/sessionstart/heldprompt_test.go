@@ -211,6 +211,14 @@ func TestLaunch_HeldPromptAndOwnerLines(t *testing.T) {
 			s.d.LaunchWatch = time.Hour // ends with the run
 			s.w.setRefuseMark(true)
 		}, is: ErrRunNotMarked, held: "ours"},
+		{name: "the run did not record itself, another launch stored its own", setup: func(s *start) {
+			s.d.LaunchWatch = time.Hour
+			s.w.setRefuseMark(true)
+			s.d.beforeHost = func(row int64) {
+				_, err := s.w.db.HoldPrompt(context.Background(), row, "", earlier)
+				assert.NoError(t, err)
+			}
+		}, is: ErrRunNotMarked, held: earlier, waits: true},
 		{name: "already running", setup: func(s *start) { races(s, nil) }, is: ErrAlreadyLaunched, waits: true},
 		{name: "already running with a prompt of its own", setup: func(s *start) {
 			_, err := s.w.db.HoldPrompt(context.Background(), s.row, "", earlier)
