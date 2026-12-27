@@ -776,7 +776,9 @@ func runOpenCodeGuard(t *testing.T, deps watchmanGuardDeps, folder, payload stri
 // armed, and runs while it is not.
 func TestWatchmanGuard_OpenCodeUnread(t *testing.T) {
 	const unreadable = "Parked for the owner: unreadable — continue with other work"
+	const own = "OpenCode's own tool, not allowed while Watchman has the session"
 	calls := []struct{ tool, payload, want string }{
+		{"opencode_session_rename", openCodeCall("opencode_session_rename", true, map[string]any{"title": "x"}), unreadable},
 		{"a_tool", openCodeCall("a_tool", false, map[string]any{}), unreadable},
 		{"write", openCodeCall("write", false, map[string]any{"path": 7, "content": "x"}), unreadable},
 		{"opencode_worktree_create", openCodeCall("opencode_worktree_create", true, map[string]any{}), unreadable},
@@ -816,7 +818,12 @@ func TestWatchmanGuard_OpenCodeUnread(t *testing.T) {
 			}
 			require.Len(t, items, len(calls))
 			for i, c := range calls {
-				assert.True(t, strings.HasPrefix(items[i].Question, "unreadable — "+c.tool), items[i].Question)
+				why := "the hook input or the owner's limits could not be read"
+				if strings.HasPrefix(c.tool, "opencode_") {
+					why = own
+				}
+				assert.Equal(t, "unreadable — "+c.tool+": "+why, items[i].Question)
+				assert.Equal(t, "unreadable", items[i].ParkReason)
 			}
 		})
 	}

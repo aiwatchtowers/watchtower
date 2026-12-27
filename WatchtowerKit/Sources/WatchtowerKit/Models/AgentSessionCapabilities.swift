@@ -196,8 +196,12 @@ public struct AgentSessionCapabilities: Decodable, Equatable, Sendable {
     /// not offered: nothing here says that Watchman can check its tool calls, and the Mac answers the same for a kind
     /// it does not know. The entry comes with the app's update; a session already handed over shows as such.
     public static func canBeHandedToWatchman(wireAgent: String) -> Bool {
+        canBeHandedToWatchman(wireAgent: wireAgent, in: bundledTable)
+    }
+
+    static func canBeHandedToWatchman(wireAgent: String, in table: Table) -> Bool {
         guard !wireAgent.isEmpty else { return false }
-        return bundledTable.harnesses?.first { $0.wireAgent == wireAgent }?.caps?.unguarded == false
+        return table.harnesses?.first { $0.wireAgent == wireAgent }?.caps?.unguarded == false
     }
 
     /// `kind`'s row (a stored `terminal_sessions.kind`); nil for a kind that

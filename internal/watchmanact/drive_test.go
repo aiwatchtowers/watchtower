@@ -411,6 +411,113 @@ func TestDrive_ParkedHandoverBlocks(t *testing.T) {
 	})
 }
 
+// A session the session host stopped because nothing checked its calls is not
+// replaced: the same plugin would most likely fail again, up to the day's cap.
+// The owner's restart, once it reported, or his Mark done lets the drive on.
+func TestDrive_SilentPluginStopIsNotRestarted(t *testing.T) {
+	stopped := func(t *testing.T) (e *driveEnv, session int64) {
+		e = newDriveEnv(t)
+		e.leaf("next", "todo")
+		e.drive()
+		e.wantStarts(e.group())
+		e.must(e.db.QueryRow(`SELECT MAX(id) FROM terminal_sessions`).Scan(&session))
+		_, err := e.db.Exec(`UPDATE terminal_sessions SET kind = 'opencode', agent_state = NULL, agent_state_at = NULL WHERE id = ?`, session)
+		e.must(err)
+		e.must(e.db.StartHookPluginRun(session, "uuid", e.now()))
+		run, err := e.db.PluginRunOf(session)
+		e.must(err)
+		e.advance(25 * time.Second)
+		e.must(e.db.RecordPluginStop(session, run.Start, db.PluginSilentStop, e.now()))
+		e.port.mu.Lock()
+		delete(e.port.live, session)
+		e.port.mu.Unlock()
+		for range 3 {
+			e.advance(time.Hour)
+			e.drive()
+		}
+		e.wantStarts(e.group())
+		return e, session
+	}
+	t.Run("restarted by the owner", func(t *testing.T) {
+		e, session := stopped(t)
+		e.must(e.db.StartHookPluginRun(session, "uuid", e.now()))
+		e.drive()
+		e.wantStarts(e.group())
+		e.must(e.db.RecordHookPluginHeartbeat(session, e.wb, "uuid", e.now(), ""))
+		e.drive()
+		e.wantStarts(e.group(), e.group())
+	})
+	t.Run("marked done", func(t *testing.T) {
+		e, session := stopped(t)
+		_, err := e.db.Exec(`UPDATE watchman_items SET owner_done_at = ? WHERE session_id = ?`, e.now().UTC().Format(time.RFC3339), session)
+		e.must(err)
+		e.drive()
+		e.wantStarts(e.group(), e.group())
+	})
+	t.Run("handed over anew", func(t *testing.T) {
+		e, session := stopped(t)
+		e.finishSession(session) // while it is open, the hand-over is refused (watchmangoal.TargetEnforced)
+		e.disarmTarget()
+		e.armTarget(e.target)
+		e.drive()
+		e.wantStarts(e.group(), e.group())
+	})
+	t.Run("the target is still finished", func(t *testing.T) {
+		e, _ := stopped(t)
+		_, err := e.db.Exec(`UPDATE targets SET status = 'done' WHERE parent_id = ?`, e.target)
+		e.must(err)
+		e.mergeDone(e.leaf("landed", "done"), OutcomeMerged, "PR #7 into main")
+		held, err := e.db.WatchmanDriveHeld(context.Background(), e.target)
+		e.must(err)
+		require.True(t, held)
+		e.drive()
+		e.wantStarts(e.group())
+		e.wantFinished("PR #7")
+	})
+	t.Run("the umbrella still gets its session", func(t *testing.T) {
+		e, _ := stopped(t)
+		_, err := e.db.Exec(`UPDATE targets SET status = 'done' WHERE parent_id = ?`, e.target)
+		e.must(err)
+		e.umbrella()
+		held, err := e.db.WatchmanDriveHeld(context.Background(), e.target)
+		e.must(err)
+		require.True(t, held)
+		e.drive()
+		e.wantStarts(e.group(), umbrellaBrief(e.target, "feature/x", "main"))
+	})
+}
+
+// A stop recorded between the drive's look and its claim is seen by the
+// claim: nothing starts, no card.
+func TestDrive_PluginStopBeforeTheClaim(t *testing.T) {
+	e := newDriveEnv(t)
+	e.leaf("next", "todo")
+	e.advance(time.Minute) // the fixture's own session is older than the stop
+	session := e.newSession(e.target)
+	_, err := e.db.Exec(`UPDATE terminal_sessions SET kind = 'opencode', agent_state = NULL, agent_state_at = NULL WHERE id = ?`, session)
+	e.must(err)
+	e.must(e.db.StartHookPluginRun(session, "uuid", e.now()))
+	run, err := e.db.PluginRunOf(session)
+	e.must(err)
+	e.finishSession(session)
+	looks := 0
+	e.twin.d.LiveForTarget = func(context.Context, int64, int64) (int64, bool, error) {
+		if looks++; looks == 1 {
+			held, err := e.db.WatchmanDriveHeld(context.Background(), e.target)
+			e.must(err)
+			require.False(t, held)
+			e.must(e.db.RecordPluginStop(session, run.Start, db.PluginLostStop, e.now()))
+		}
+		return 0, false, nil
+	}
+	e.drive()
+	require.NotZero(t, looks, "the start path was reached before the stop")
+	e.wantStarts()
+	n, err := e.db.CountWatchmanStartsUnder(e.target, e.now().Add(-time.Hour))
+	e.must(err)
+	assert.Zero(t, n)
+}
+
 // The db copies of the twin's handover start errors stay the twin's.
 func TestDrive_HandoverErrorsMatchTheTwin(t *testing.T) {
 	assert.Equal(t, startFailedPrefix, db.WatchmanHandoverStartFailedPrefix)

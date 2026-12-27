@@ -29,6 +29,9 @@ type Event struct {
 	// UnreadHint is another way to do what an unread call wanted, for the
 	// agent that is refused it; "" when the module knows none.
 	UnreadHint string `json:"-"`
+	// OwnTool says of an unread call that it is readable, but calls one of the
+	// agent's own tools that no limit describes: the owner is told so.
+	OwnTool bool `json:"-"`
 	// Files are the files of one call that changes several (OpenCode's
 	// patch): the guard judges each one as a ToolName call with that
 	// file_path. nil for a call whose ToolInput names all it touches.

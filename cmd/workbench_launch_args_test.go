@@ -19,7 +19,6 @@ import (
 	"watchtower/internal/devpack"
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/opencode"
-	"watchtower/internal/harness/opencode/opencodetest"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionhost"
 )
@@ -304,7 +303,6 @@ func TestLaunchArgs_PreparedAgentNeedsRow(t *testing.T) {
 // hold_prompt is there only for a row an arming covers or one that still
 // holds a prompt.
 func TestLaunchArgs_HoldPrompt(t *testing.T) {
-	opencodetest.Guarded(t)
 	database, _, row, args := preparedLaunchRow(t, string(opencode.ID))
 	args = append(args, "--row", strconv.FormatInt(row, 10))
 	hold := func(want bool) {

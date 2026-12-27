@@ -22,6 +22,7 @@ import (
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/opencode"
 	"watchtower/internal/harness/opencode/opencodetest"
+	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionline"
 	"watchtower/internal/sessionstate"
 	"watchtower/internal/watchmanact"
@@ -43,7 +44,15 @@ func openCodeRow(t *testing.T) (database *db.DB, pid, row int64) {
 	_, err = database.Exec(`UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?`, openCodeSession, row)
 	require.NoError(t, err)
 	t.Setenv(terminalSessionEnv, strconv.FormatInt(row, 10))
+	watchedRun(t)
 	return database, pid, row
+}
+
+// watchedRun gives the hooks the environment of a run its session host watches.
+func watchedRun(t *testing.T) {
+	t.Helper()
+	t.Setenv(sessionhost.RunTokenEnv, "t1")
+	t.Setenv(sessionhost.RunWatchedEnv, "t1")
 }
 
 // envelope is the plugin's hook input (plugin/watchtower/index.ts): state ""
@@ -360,10 +369,9 @@ func TestCodexStopHookStillExitsZero(t *testing.T) {
 	assert.Contains(t, errOut, "codex asks no permission question of a hook")
 }
 
-// armOpenCode arms the row as if Watchman could take OpenCode already.
+// armOpenCode writes the arming of the row, past the gate of the arm command.
 func armOpenCode(t *testing.T, database *db.DB, row int64) {
 	t.Helper()
-	opencodetest.Guarded(t)
 	require.NoError(t, database.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: row, ArmedAt: time.Now(), ArmedBy: "cli"}))
 }
 
@@ -395,6 +403,60 @@ type unknownKindHarness struct{ harness.Harness }
 
 func (unknownKindHarness) ID() harness.ID { return "newer" }
 
+// sidecarDenials are the guard's answers to one call of h's agent when the
+// database cannot be opened: by a sidecar with a target armed, by one that
+// cannot be read, and by one that names the session.
+func sidecarDenials(t *testing.T, h harness.Harness, input string, row int64) (target, broken, listed string) {
+	t.Helper()
+	run := func(sc watchmanact.Sidecar, scErr error) string {
+		t.Helper()
+		deps := defaultWatchmanGuardDeps()
+		deps.open = func() (watchmanGuardStore, error) { return nil, errors.New("unable to open database file") }
+		deps.sidecar = func() (watchmanact.Sidecar, error) { return sc, scErr }
+		deps.branch = func(context.Context, string) string { return "feature/x" }
+		var out, errOut bytes.Buffer
+		runWatchmanGuard(strings.NewReader(input), &out, &errOut, h, deps)
+		assert.Contains(t, errOut.String(), "the arm sidecar decides")
+		return guardDenial(t, out.String())
+	}
+	return run(watchmanact.Sidecar{TargetsArmed: true}, nil),
+		run(watchmanact.Sidecar{}, errors.New("not a readable file")),
+		run(watchmanact.Sidecar{Sessions: []int64{row}}, nil)
+}
+
+const (
+	deniedMainRef    = "Parked for the owner: main_ref — continue with other work"
+	deniedUnreadable = "Parked for the owner: unreadable — continue with other work"
+)
+
+// Without the database an armed target, or a sidecar that cannot be read,
+// arms an OpenCode session as it arms every other: its dangerous command and
+// the tool the guard cannot read are refused, an ordinary command only when
+// nothing can be read.
+func TestWatchmanGuard_SidecarArmsOpenCode(t *testing.T) {
+	_, _, row := openCodeRow(t)
+	h := hookModule(t, "opencode")
+	for _, tc := range []struct{ name, payload, target, broken, listed string }{
+		{"a dangerous command", shellCall("git push origin main"), deniedMainRef, deniedUnreadable, deniedMainRef},
+		{"a tool not read", `{"tool":"a_tool","sessionID":"` + openCodeSession + `","id":"c","input":{}}`,
+			deniedUnreadable, deniedUnreadable, deniedUnreadable},
+		{"an ordinary command", shellCall("go test ./internal/db"), "", deniedUnreadable, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target, broken, listed := sidecarDenials(t, h, envelope(t, "tool.execute.before", "", tc.payload), row)
+			assert.Equal(t, tc.target, target, "a target armed")
+			assert.Equal(t, tc.broken, broken, "a sidecar that cannot be read")
+			assert.Equal(t, tc.listed, listed, "the session listed")
+		})
+	}
+}
+
+// unguardedKindHarness speaks as another module under the id of a kind whose
+// tool calls nothing checks.
+type unguardedKindHarness struct{ harness.Harness }
+
+func (unguardedKindHarness) ID() harness.ID { return "newagent" }
+
 // Without the database an armed target, or a sidecar that cannot be read,
 // arms every session but one of a kind Watchman takes none of; a session the
 // sidecar names is armed whatever the kind of the agent calling.
@@ -407,10 +469,14 @@ func TestWatchmanGuard_SidecarArmsNoUnguardedKind(t *testing.T) {
 	}
 	push := guardInput(t, "Bash", map[string]string{"command": "git push origin main"}, "/tmp/acme")
 	openCodeOther := envelope(t, "tool.execute.before", "", `{"tool":"a_tool","sessionID":"`+openCodeSession+`","id":"c","input":{}}`)
-	const mainRef = "Parked for the owner: main_ref — continue with other work"
-	const unreadable = "Parked for the owner: unreadable — continue with other work"
-	listed := watchmanact.Sidecar{Sessions: []int64{row}}
-	target := watchmanact.Sidecar{TargetsArmed: true}
+	const mainRef, unreadable = deniedMainRef, deniedUnreadable
+	// No shipped harness is Unguarded: OpenCode's calls under such a kind.
+	prev := agentkind.Registry()
+	t.Cleanup(agentkind.KeepView())
+	agentkind.SetView(func() []agentkind.Descriptor {
+		return append(append([]agentkind.Descriptor(nil), prev...),
+			agentkind.Descriptor{Kind: "newagent", Label: "new-cli", DisplayName: "New", Unguarded: true})
+	})
 	cases := []struct {
 		name  string
 		h     harness.Harness
@@ -418,27 +484,18 @@ func TestWatchmanGuard_SidecarArmsNoUnguardedKind(t *testing.T) {
 		// want by the sidecar: a target armed, unreadable, the session listed.
 		target, broken, listed string
 	}{
-		{"opencode", module(opencode.ID), openCodeOther, "", "", unreadable},
+		{"unguarded kind", unguardedKindHarness{module(opencode.ID)}, openCodeOther, "", "", unreadable},
+		{"opencode", module(opencode.ID), openCodeOther, unreadable, unreadable, unreadable},
 		{"claude", module(harness.ID(agentkind.Claude)), push, mainRef, unreadable, mainRef},
 		{"codex", module(harness.ID(agentkind.Codex)), push, mainRef, unreadable, mainRef},
 		{"unknown kind", unknownKindHarness{module(harness.ID(agentkind.Claude))}, push, unreadable, unreadable, unreadable},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			run := func(sc watchmanact.Sidecar, scErr error) string {
-				t.Helper()
-				deps := defaultWatchmanGuardDeps()
-				deps.open = func() (watchmanGuardStore, error) { return nil, errors.New("unable to open database file") }
-				deps.sidecar = func() (watchmanact.Sidecar, error) { return sc, scErr }
-				deps.branch = func(context.Context, string) string { return "feature/x" }
-				var out, errOut bytes.Buffer
-				runWatchmanGuard(strings.NewReader(tc.input), &out, &errOut, tc.h, deps)
-				assert.Contains(t, errOut.String(), "the arm sidecar decides")
-				return guardDenial(t, out.String())
-			}
-			assert.Equal(t, tc.target, run(target, nil))
-			assert.Equal(t, tc.broken, run(watchmanact.Sidecar{}, errors.New("not a readable file")))
-			assert.Equal(t, tc.listed, run(listed, nil))
+			target, broken, listed := sidecarDenials(t, tc.h, tc.input, row)
+			assert.Equal(t, tc.target, target)
+			assert.Equal(t, tc.broken, broken)
+			assert.Equal(t, tc.listed, listed)
 		})
 	}
 }
@@ -1068,9 +1125,11 @@ func TestOpenCodeLaunchErrorAndHooksOrderByTime(t *testing.T) {
 	assert.Empty(t, reason, "the newer hook clears the failure")
 }
 
-// No path arms an OpenCode session yet, whether or not its plugin reported,
-// and the reason given is the one a restart does not cure.
-func TestWatchmanDoesNotTakeOpenCodeYet(t *testing.T) {
+// No path arms a session of an agent nothing checks, whether or not its
+// plugin reported, and the reason given is the one a restart does not cure.
+func TestWatchmanDoesNotTakeAnUnguardedAgent(t *testing.T) {
+	watchedRun(t)
+	opencodetest.Unguarded(t)
 	wb, _ := watchmanFixture(t)
 	target := goalTarget(t, wb)
 	row, _ := armSession(t, wb, string(opencode.ID), target, false)
@@ -1105,10 +1164,44 @@ func TestWatchmanDoesNotTakeOpenCodeYet(t *testing.T) {
 	assert.False(t, armed)
 }
 
+// An OpenCode session whose plugin reported is handed over by every way the
+// others are, and stays covered: its next calls are checked.
+func TestWatchmanTakesOpenCode(t *testing.T) {
+	watchedRun(t)
+	for name, way := range map[string]func(session, target string) []string{
+		"session":           func(s, _ string) []string { return []string{"arm", "--session", s} },
+		"every running one": func(_, _ string) []string { return []string{"arm", "--all-running"} },
+		"its target":        func(_, tid string) []string { return []string{"arm", "--target", tid} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			wb, _ := watchmanFixture(t)
+			target := goalTarget(t, wb)
+			row, _ := armSession(t, wb, string(opencode.ID), target, false)
+			var path string
+			d := openAgentsTestMain(t, &path)
+			_, err := d.Exec(`UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?`, openCodeSession, row)
+			require.NoError(t, err)
+			id := strconv.FormatInt(row, 10)
+			t.Setenv(terminalSessionEnv, id)
+			openCodeState(t, "hello", "", "")
+			t.Setenv(terminalSessionEnv, "")
+			_, out, err := armCLI(t, way(id, strconv.FormatInt(target, 10))...)
+			require.NoError(t, err, out)
+			assert.Len(t, armingRows(t), 1)
+			armed, err := d.WatchmanSessionArmed(row)
+			require.NoError(t, err)
+			assert.True(t, armed)
+			t.Setenv(terminalSessionEnv, id)
+			denied, _, err := runOpenCodeHook(t, "watchman-guard", envelope(t, "tool.execute.before", "", shellCall("gh release create v1")))
+			require.NoError(t, err)
+			assert.Equal(t, "Parked for the owner: release — continue with other work", guardDenial(t, denied))
+		})
+	}
+}
+
 // A session whose plugin has not reported since the launch is not armed, by
 // any of the ways; once it reported, it is.
 func TestWatchmanRefusesToArmOpenCodeWithoutPlugin(t *testing.T) {
-	opencodetest.Guarded(t)
 	wb, _ := watchmanFixture(t)
 	target := goalTarget(t, wb)
 	row, _ := armSession(t, wb, string(opencode.ID), target, false)
@@ -1139,6 +1232,7 @@ func TestWatchmanRefusesToArmOpenCodeWithoutPlugin(t *testing.T) {
 	assert.Equal(t, claude, r.Armed[0].ID)
 
 	t.Setenv(terminalSessionEnv, id)
+	watchedRun(t)
 	openCodeState(t, "hello", "", "")
 	t.Setenv(terminalSessionEnv, "")
 	_, out, err = armCLI(t, "arm", "--session", id)
@@ -1146,10 +1240,82 @@ func TestWatchmanRefusesToArmOpenCodeWithoutPlugin(t *testing.T) {
 	assert.Len(t, armingRows(t), 2)
 }
 
+// A session under a host that does not watch its plugin (an older build) goes
+// on, its plugin reporting, but no arming takes it, nor an arming row put back
+// (the undo of a take-back). Restarted under a host that watches it, it is
+// taken.
+func TestWatchmanRefusesARunItsHostDoesNotWatch(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	target := goalTarget(t, wb)
+	row, _ := armSession(t, wb, string(opencode.ID), target, false)
+	var path string
+	d := openAgentsTestMain(t, &path)
+	_, err := d.Exec(`UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?`, openCodeSession, row)
+	require.NoError(t, err)
+	stepClock(t)
+	require.NoError(t, d.StartHookPluginRun(row, openCodeSession, hookNow()))
+	id := strconv.FormatInt(row, 10)
+	report := func() {
+		t.Setenv(terminalSessionEnv, id)
+		openCodeState(t, "hello", "", "")
+		cwd, err := d.TerminalAgentCwd(row)
+		require.NoError(t, err)
+		assert.Equal(t, "/tmp/acme", cwd.Path, "the hello's folder")
+		assert.False(t, cwd.At.IsZero(), "a run in the same folder stamps it again")
+		openCodeState(t, "session.execution.started", "working", ownEvent)
+		t.Setenv(terminalSessionEnv, "")
+	}
+
+	t.Setenv(sessionhost.RunTokenEnv, "t1")
+	for name, stale := range map[string]string{"an older host": "", "one that passes on another run's variable": "t0"} {
+		t.Setenv(sessionhost.RunWatchedEnv, stale)
+		report()
+		assert.Equal(t, "working", storedAgentState(t, d, row), name)
+		assert.True(t, silentPlugin(t, d, row), name)
+	}
+	ways := [][]string{{"arm", "--session", id}, {"arm", "--target", strconv.FormatInt(target, 10)}}
+	for _, args := range ways {
+		_, _, err := armCLI(t, args...)
+		require.ErrorIs(t, err, watchmangoal.ErrSilentAgent, args)
+		assert.Contains(t, err.Error(), "Watchtower's terminal host first", args)
+	}
+	assert.Empty(t, armingRows(t))
+	assert.Equal(t, "working", storedAgentState(t, d, row), "nothing stopped it")
+
+	require.NoError(t, d.StartHookPluginRun(row, openCodeSession, hookNow()))
+	watchedRun(t)
+	report()
+	for _, args := range ways {
+		_, out, err := armCLI(t, args...)
+		require.NoError(t, err, out)
+	}
+	assert.Len(t, armingRows(t), 2)
+
+	// Taken back, and run again under the older host: the undo refuses it too.
+	for _, args := range ways {
+		_, out, err := armCLI(t, append([]string{"disarm"}, args[1:]...)...)
+		require.NoError(t, err, out)
+	}
+	require.NoError(t, d.StartHookPluginRun(row, openCodeSession, hookNow()))
+	t.Setenv(sessionhost.RunWatchedEnv, "")
+	report()
+	_, _, err = armCLI(t, "arm", "--undo-take-back", "--session", id)
+	require.ErrorIs(t, err, watchmangoal.ErrSilentAgent)
+	assert.Empty(t, armingRows(t))
+
+	// Once the silent session is finished, its target is handed over again.
+	_, _, err = armCLI(t, ways[1]...)
+	require.ErrorIs(t, err, watchmangoal.ErrSilentAgent)
+	_, err = d.Exec(`UPDATE terminal_sessions SET finished_at = '2026-01-01T00:00:00Z' WHERE id = ?`, row)
+	require.NoError(t, err)
+	_, out, err := armCLI(t, ways[1]...)
+	require.NoError(t, err, out)
+	assert.Len(t, armingRows(t), 1)
+}
+
 // The check runs again in the transaction that arms: a session restarted in
 // between is refused by name, and dropped from --all-running.
 func TestWatchmanStillArmableRefusesASilentPlugin(t *testing.T) {
-	opencodetest.Guarded(t)
 	t.Cleanup(resetWatchmanArmFlags)
 	database, pid, row := openCodeRow(t)
 	rows := []db.WatchmanArming{{Scope: "session", RefID: row}}

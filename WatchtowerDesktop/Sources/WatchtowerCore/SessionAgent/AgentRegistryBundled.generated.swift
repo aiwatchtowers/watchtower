@@ -626,7 +626,7 @@ enum AgentRegistryBundled {
         "launch_via_cli": true,
         "assistant_connectors": false,
         "quota": false,
-        "unguarded": true,
+        "unguarded": false,
         "prepares_session": true,
         "hook_plugin": true
       },

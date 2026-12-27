@@ -482,6 +482,21 @@ func TestOpenCodeMCPName(t *testing.T) {
 	} {
 		assert.Equal(t, c.want, mcpToolName(c.tool, c.codemode), "%s %t", c.tool, c.codemode)
 	}
+	for _, c := range []struct {
+		tool, codemode, input string
+		own                   bool
+	}{
+		{"opencode_session_rename", "true", `{"title":"x"}`, true},
+		{"automation_list", "true", `{}`, true},
+		{"opencode_session_rename", "true", `"x"`, false}, // does not read
+		{"opencode_session_rename", "false", `{}`, false},
+		{"acme__linear", "true", `{}`, false},
+		{"my_linear_save_issue", "true", `{}`, false},
+	} {
+		ev := input(t, "tool.execute.before", "", `{"tool":"`+c.tool+`","codemode":`+c.codemode+`,"input":`+c.input+`}`)
+		assert.Equal(t, c.own, ev.OwnTool, "%s %s", c.tool, c.input)
+		assert.False(t, ev.OwnTool && ev.ToolName != "", "still refused")
+	}
 	for _, codemode := range []string{`"true"`, `1`, `null`, `false`} {
 		ev := input(t, "tool.execute.before", "", `{"tool":"acme_do_it","codemode":`+codemode+`,"input":{}}`)
 		assert.Empty(t, ev.ToolName, codemode)

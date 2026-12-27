@@ -20,6 +20,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
+	"watchtower/internal/sessionhost"
 	"watchtower/internal/terminal"
 )
 
@@ -380,9 +381,18 @@ var openHeartbeatDB = openHookDB
 // recordHookPluginHeartbeat records that the session's plugin is there
 // (db.RecordHookPluginHeartbeat), from any state or stop hook of the row's own
 // session, its state-less hello included, that says the plugin's pre-tool
-// guard is registered. Another session's hook says nothing.
+// guard is registered. Another session's hook says nothing, and so does one of
+// a run its host does not watch (sessionhost.RunWatched; a host of an older
+// build): nothing would stop that run if the guard were lost later, so Watchman
+// must not take it. Its states are recorded as ever, and so is the folder of a
+// report that names no event (the hello), which no state write carries
+// (db.RecordHookPluginFolder).
 func recordHookPluginHeartbeat(row db.TerminalSession, in hookEvent, at time.Time) error {
 	if !in.ToolGuard || in.SessionID == "" || in.SessionID != row.AgentSessionID.String {
+		return nil
+	}
+	watched := sessionhost.RunWatched(os.Getenv)
+	if !watched && in.Event != "" {
 		return nil
 	}
 	database, err := openHeartbeatDB()
@@ -393,7 +403,11 @@ func recordHookPluginHeartbeat(row db.TerminalSession, in hookEvent, at time.Tim
 	if err := database.SetBusyTimeout(sessionRecordBusyTimeout); err != nil {
 		return err
 	}
-	return database.RecordHookPluginHeartbeat(row.ID, row.WorkbenchID.Int64, in.SessionID, at, hookCwd(in.Event, in.AgentID, in.Cwd))
+	cwd := hookCwd(in.Event, in.AgentID, in.Cwd)
+	if !watched {
+		return database.RecordHookPluginFolder(row.ID, row.WorkbenchID.Int64, in.SessionID, at, cwd)
+	}
+	return database.RecordHookPluginHeartbeat(row.ID, row.WorkbenchID.Int64, in.SessionID, at, cwd)
 }
 
 // recordSentPrompt records that the agent took a prompt of the user, which ends

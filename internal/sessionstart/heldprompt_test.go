@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
-	"watchtower/internal/harness/opencode/opencodetest"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/workbenchfolders"
@@ -35,7 +34,6 @@ func (w *world) heldPrompt(row int64) string {
 // A launch an arming covers keeps the first prompt on the row; one outside an
 // arming passes it. One that cannot be stored starts nothing.
 func TestLaunch_CoveredPromptWaits(t *testing.T) {
-	opencodetest.Guarded(t)
 	start := func(t *testing.T, w *world, d Deps, armed bool) (row, tid int64, err error) {
 		tid = w.target("Ship it")
 		if armed {
@@ -76,7 +74,6 @@ func TestLaunch_CoveredPromptWaits(t *testing.T) {
 // A session stopped before its first prompt went in still has it: the next
 // run's host types it.
 func TestLaunch_HeldPromptAfterRestart(t *testing.T) {
-	opencodetest.Guarded(t)
 	w := newWorld(t)
 	d := w.preparedDeps()
 	writeScript(t, filepath.Join(w.stub, "bin", "agent2"), "out='"+w.stub+"'\nrow=\"$"+SessionRowEnv+"\"\n"+
@@ -104,7 +101,6 @@ func TestLaunch_HeldPromptAfterRestart(t *testing.T) {
 // A host from before the plugin watch would type no prompt and stop no silent
 // session: what needs it is refused, the rest starts as before.
 func TestStart_HostWithoutPluginWatch(t *testing.T) {
-	opencodetest.Guarded(t)
 	for _, c := range []struct {
 		name    string
 		setup   func(w *world, row, tid int64)
@@ -158,7 +154,6 @@ func TestStart_HostWithoutPluginWatch(t *testing.T) {
 // does, and for the next session when it went nowhere. Never both, and never
 // neither.
 func TestLaunch_HeldPromptAndOwnerLines(t *testing.T) {
-	opencodetest.Guarded(t)
 	const did, earlier = "The owner did it: Sign in.", "earlier words"
 	type start struct {
 		w      *world
@@ -287,7 +282,6 @@ func TestLaunch_HeldPromptAndOwnerLines(t *testing.T) {
 // A launcher that dies between storing the first message and ending its lines
 // leaves both: the lines are said again, never lost.
 func TestLaunch_DiesWithOwnerLinesStored(t *testing.T) {
-	opencodetest.Guarded(t)
 	w := newWorld(t)
 	d := w.preparedDeps()
 	tid := w.target("Ship it")

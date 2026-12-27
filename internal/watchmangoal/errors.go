@@ -24,7 +24,9 @@ var (
 	// against the hard limits yet (agentkind.Descriptor.Unguarded).
 	ErrUnguarded = errors.New("Watchman cannot take this agent's sessions yet") //nolint:staticcheck // ST1005: shown to the owner as is
 	// ErrSilentAgent: a session whose hooks a plugin of ours runs, and that
-	// plugin did not report since the launch. It comes as a SilentAgentError.
+	// plugin did not report since the launch, or the session host is of a build
+	// that does not watch the plugin (the mark, terminal_sessions.hook_plugin_at,
+	// is missing either way). It comes as a SilentAgentError.
 	ErrSilentAgent = errors.New("can't enforce Watchman's limits")
 	// ErrTakenBack: the owner took the session back after the hand-over began.
 	ErrTakenBack = errors.New("This session was taken back after this — hand it over again if you mean to") //nolint:staticcheck // ST1005: shown to the owner as is
@@ -48,7 +50,8 @@ type SilentAgentError struct{ Agent agentkind.Kind }
 
 func (e *SilentAgentError) Error() string {
 	return e.Agent.DisplayName() + " " + ErrSilentAgent.Error() +
-		" in this session: its Watchtower plugin did not report. Restart the session, then hand it over"
+		" in this session: its Watchtower plugin did not report, or a terminal host from before an update runs it." +
+		" Restart the session (after an update, Watchtower's terminal host first), then hand it over"
 }
 
 func (e *SilentAgentError) Unwrap() error { return ErrSilentAgent }

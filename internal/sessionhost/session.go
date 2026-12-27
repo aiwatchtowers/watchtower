@@ -81,8 +81,9 @@ type session struct {
 	killTime  *time.Timer
 }
 
-// startSession launches req under a fresh PTY with exactly req.Env.
-func startSession(req LaunchReq, launch uint64, ringSize int, now time.Time, hostSocket string) (*session, error) {
+// startSession launches req under a fresh PTY with req.Env and the run's own
+// variables (childEnv); watched says the host watches the run's plugin.
+func startSession(req LaunchReq, launch uint64, ringSize int, now time.Time, hostSocket string, watched bool) (*session, error) {
 	if req.Executable == "" {
 		return nil, errors.New("launch: empty executable")
 	}
@@ -94,7 +95,7 @@ func startSession(req LaunchReq, launch uint64, ringSize int, now time.Time, hos
 		native.turn = make(chan struct{}, 1)
 		native.runDone = make(chan struct{})
 	}
-	cmd.Env = childEnv(req.Env, native.token, hostSocket)
+	cmd.Env = childEnv(req.Env, native.token, hostSocket, watched)
 	cmd.Dir = req.Cwd
 	ptmx, err := pty.StartWithAttrs(cmd, &pty.Winsize{Rows: req.Rows, Cols: req.Cols},
 		&syscall.SysProcAttr{Setsid: true, Setctty: true})

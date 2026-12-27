@@ -27,6 +27,7 @@ import (
 	"watchtower/internal/fsutil"
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/opencode"
+	"watchtower/internal/harness/opencode/opencodetest"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/workbenchfolders"
@@ -840,6 +841,7 @@ func TestStartRefusesAnUnknownProvider(t *testing.T) {
 // other agent picked, whether it was asked for by name or is the default. The
 // same start by the owner runs.
 func TestWatchmanStartRefusesAnUnguardedAgent(t *testing.T) {
+	opencodetest.Unguarded(t)
 	w := newWorld(t)
 	d := w.preparedDeps()
 	watchman := WithWatchmanStart(context.Background())
@@ -866,9 +868,24 @@ func TestWatchmanStartRefusesAnUnguardedAgent(t *testing.T) {
 	assert.True(t, IsWatchmanStart(watchman))
 }
 
+// Watchman starts OpenCode as it starts the others, asked for by name or as
+// the default.
+func TestWatchmanStartTakesOpenCode(t *testing.T) {
+	w := newWorld(t)
+	d := w.preparedDeps()
+	for _, agent := range []string{"", string(opencode.ID)} {
+		require.NoError(t, newPort(d, nil).CheckWatchmanStart(context.Background(), agent))
+		res, err := Begin(WithWatchmanStart(context.Background()), d,
+			handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship it " + agent)), Agent: agent, Place: "folder"})
+		require.NoError(t, err, agent)
+		assert.Equal(t, string(opencode.ID), w.row(res.SessionID).kind)
+	}
+}
+
 // The check follows the default agent as it is set now, and leaves every
 // other refusal to the start itself.
 func TestCheckWatchmanStart(t *testing.T) {
+	opencodetest.Unguarded(t)
 	def := opencode.ID
 	d := newWorld(t).preparedDeps()
 	d.DefaultAgent = func() agentkind.Kind { return agentkind.Kind(def) }

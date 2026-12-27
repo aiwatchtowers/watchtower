@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 	"watchtower/internal/harness/opencode"
 	"watchtower/internal/harness/opencode/opencodetest"
@@ -74,7 +73,6 @@ func TestWatchmanArmTarget_SessionRestartedMeanwhile(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			opencodetest.Guarded(t)
 			wb, _ := watchmanFixture(t)
 			target := goalTarget(t, wb)
 			var path string
@@ -109,7 +107,6 @@ func TestWatchmanArmTarget_SessionRestartedMeanwhile(t *testing.T) {
 
 	// A refused arm keeps the stored instruction too.
 	t.Run("instructions", func(t *testing.T) {
-		opencodetest.Guarded(t)
 		wb, _ := watchmanFixture(t)
 		target := goalTarget(t, wb)
 		var path string
@@ -127,7 +124,6 @@ func TestWatchmanArmTarget_SessionRestartedMeanwhile(t *testing.T) {
 
 	// --all-running writes session rows only: the silent one is left out.
 	t.Run("every running one", func(t *testing.T) {
-		opencodetest.Guarded(t)
 		wb, _ := watchmanFixture(t)
 		target := goalTarget(t, wb)
 		var path string
@@ -149,15 +145,7 @@ func TestWatchmanArmTarget_SessionRestartedMeanwhile(t *testing.T) {
 // A target does not cover a session of a kind Watchman cannot take, so a
 // silent one under it refuses nothing and is not handed over.
 func TestWatchmanArmTarget_UnguardedKindRestartedMeanwhile(t *testing.T) {
-	marked := append([]agentkind.Descriptor(nil), agentkind.Registry()...)
-	for i := range marked {
-		if marked[i].Kind == agentkind.Kind(opencode.ID) {
-			marked[i].Unguarded = true
-		}
-	}
-	t.Cleanup(agentkind.KeepView())
-	agentkind.SetView(func() []agentkind.Descriptor { return marked })
-
+	opencodetest.Unguarded(t)
 	base := time.Now().Add(-time.Minute)
 	wb, _ := watchmanFixture(t)
 	target := goalTarget(t, wb)
@@ -195,7 +183,6 @@ func TestWatchmanArmTarget_ArmedFirst(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			opencodetest.Guarded(t)
 			wb, _ := watchmanFixture(t)
 			target := goalTarget(t, wb)
 			var path string

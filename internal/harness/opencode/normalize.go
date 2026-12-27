@@ -212,7 +212,7 @@ func uniqueKeys(raw []byte) bool {
 
 // unread makes ev a call that cannot be read: only its name and id are left.
 func unread(ev *harness.Event, payload map[string]json.RawMessage) {
-	ev.ToolName, ev.ToolInput, ev.Files, ev.FlatTool, ev.RawInput, ev.UnreadHint = "", nil, nil, "", nil, ""
+	ev.ToolName, ev.ToolInput, ev.Files, ev.FlatTool, ev.RawInput, ev.UnreadHint, ev.OwnTool = "", nil, nil, "", nil, "", false
 	ev.UnreadTool, _ = text(payload, "tool")
 	ev.ToolUseID, _ = text(payload, "id")
 }
@@ -248,6 +248,7 @@ func readCall(ev *harness.Event, payload map[string]json.RawMessage) {
 		return
 	}
 	if codemode {
+		ev.OwnTool = ownTool(tool)
 		return
 	}
 	switch tool {

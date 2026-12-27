@@ -13,8 +13,8 @@ Everything here was captured on OpenCode 2.5.1 with no provider signed in
 |---|---|
 | Watchtower's own AI calls | text and images, tools over MCP, token usage and reported cost |
 | Not in calls | PDF, web search, folder reading, Quick Connections, an approval gate for OpenCode's own tools (Watchtower's write proposals still wait for approval), reserve provider, plan limits |
-| Workbench sessions | the workbench brief as a file, state, board, asks, comments, resume, Workchat, AI title, analytics, coach and tuning |
-| Not in sessions | permission answers and Interrupt from the phone, idle notices, Watchman |
+| Workbench sessions | the workbench brief as a file, state, board, asks, comments, resume, Workchat, AI title, analytics, coach and tuning, Watchman |
+| Not in sessions | permission answers and Interrupt from the phone, idle notices |
 
 ## Key files
 
@@ -180,7 +180,9 @@ repeated or non-string field, a path with a control character or outer spaces,
 a path in another place of the `machines` flag (`local:/x`, `gpu:~/x`),
 a `***` line of a patch that is not known (a context line that starts so: the
 refusal says to write it as a `-` and a `+` line), and an MCP call from a plugin of an
-older build, which sends no `codemode`. A relative path is joined to the event's
+older build, which sends no `codemode`. For one of OpenCode's own tools that reads well
+(`Event.OwnTool`) the owner's item says that the tool is not allowed, not that it could
+not be read. A relative path is joined to the event's
 folder and `~/` to the user's home. The input as OpenCode sent it stays in
 `Event.RawInput`: a one-time pass is for all of it and its folder, and the owner
 and Watchman are shown all of it, with secrets cut out (the owner's card shows the
@@ -310,8 +312,8 @@ LLMTRANSPORT-01 and the session scenarios (`TestConformance_opencode`,
 AGENTLOG-09 (`TestAGENTLOG09_OpenCodeStoresNoContent`), AGENT-07
 (`OPENCODE_SESSION_ID`, `TestAgent07_CLIApproveRefusedUnderAgent`), COACH-01
 (`TestCOACH01_HarnessDestinationsArePinned`), WATCHMAN-01/-04
-(`TestOpenCodeWatchmanGuardHook`, `TestWatchmanDoesNotTakeOpenCodeYet`,
-`TestWatchmanRefusesToArmOpenCodeWithoutPlugin`), PROJ-12/16/23 (the lost-events
+(`TestOpenCodeWatchmanGuardHook`, `TestWatchmanGuard_SidecarArmsOpenCode`,
+`TestWatchmanTakesOpenCode`, `TestWatchmanRefusesToArmOpenCodeWithoutPlugin`), PROJ-12/16/23 (the lost-events
 tests above).
 
 ## Known limits
@@ -328,8 +330,9 @@ The declared cells are in `conformance.go`.
   works on in the background and asks after the parent's turn too (captured,
   `l1live` A2). `acpkit` refuses a request while no turn runs (read in its code,
   not run against OpenCode).
-- **Watchman** takes no OpenCode session (`Caps.Unguarded`): only the `shell`
-  tool is mapped for its guard (#3542).
+- **Watchman** takes a session only once its plugin reported, and denies a tool
+  the module does not know ("What the guard reads"). Its other limits are in
+  [watchman.md](watchman.md).
 - **State:** no idle notice; no state call after a tool; subagents have no hooks.
 - **Phone:** no permission answer and no Interrupt.
 - **The brief** is not refreshed while a session runs, and `instructions` apply to

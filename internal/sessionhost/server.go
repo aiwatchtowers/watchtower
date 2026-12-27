@@ -466,7 +466,7 @@ func (s *Server) launch(c *conn, bound *session, p []byte) *session {
 		return nil
 	}
 	launch := s.launches[req.Row] + 1
-	sess, err := startSession(req, launch, s.opts.RingSize, s.opts.Now(), s.socket)
+	sess, err := startSession(req, launch, s.opts.RingSize, s.opts.Now(), s.socket, plugin != nil)
 	if err != nil {
 		s.mu.Unlock()
 		closeStore()

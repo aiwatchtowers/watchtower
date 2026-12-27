@@ -330,9 +330,13 @@ func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, h harness.Harne
 		if !inputOK && in.UnreadHint != "" {
 			reason += " (" + in.UnreadHint + ")"
 		}
+		why := "the hook input or the owner's limits could not be read"
+		if in.OwnTool && inErr == nil && !unreadable {
+			why = agentkind.Kind(h.ID()).DisplayName() + "'s own tool, not allowed while Watchman has the session"
+		}
 		g.deny(reason)
 		stop.park(db.WatchmanItem{ParkReason: string(watchman.LimitUnreadable), Question: watchmanGuardLine(watchman.LimitUnreadable,
-			cmp.Or(in.ToolName, in.UnreadTool, "(unknown tool)"), "the hook input or the owner's limits could not be read")})
+			cmp.Or(in.ToolName, in.UnreadTool, "(unknown tool)"), why)})
 		return
 	}
 	stop.guardedCall = judgeCall(ask, in, dir, deps.branchIn, extra)
