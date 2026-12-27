@@ -187,7 +187,7 @@ Tests use real git in temporary repositories with a bare `origin` (`gittest.Disa
 | Test | Breaks? | What changes |
 |---|---|---|
 | `TestAllTablesExist`, `TestSchemaGolden`, `TestDesktopTestSchema` | yes | add the table, regenerate |
-| `internal/aoh/journal/tables_test.go` (tables sent to the always-on host) | to be checked in T1 | the queue belongs to one Mac's checkout and is not sent; if the test wants every table classified, it is listed as local |
+| `internal/aoh/journal/tables_test.go` (tables sent to the always-on host) | yes, until the table has a class | `internal/aoh/journal/tables.go` lists it as `HostLocal`: the queue belongs to one Mac's checkout and is never sent |
 | `TestCatalog_Table`, `commands_test.go:145`, `testdata/catalog.json`, `NotificationRuleTests.swift:68` | yes | 23 kinds become 24; no assertion is relaxed |
 | `FolderAutomationsViewModelTests` (`testCaptionsPerState`, `testInGitWithUntrackedRecipesWarns`) | yes | the new captions; the warning test gets a queued and a not-queued case |
 | `AutomationListSectionsTests` | no | the row line gains a case and keeps the old ones |
