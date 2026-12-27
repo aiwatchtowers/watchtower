@@ -13,6 +13,7 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
+	_ "watchtower/internal/harness/all" // the real agents: agy is Unguarded
 )
 
 func newSession(t *testing.T, d *db.DB, wb int64, kind string, target int64) int64 {
@@ -242,6 +243,7 @@ func TestHandOver_RefusedForFinishedSession(t *testing.T) {
 // A session of an agent whose tool calls nothing checks is refused on both
 // ways back to armed: the hand-over and the undo of a Take back.
 func TestHandOver_RefusedForUnguardedAgent(t *testing.T) {
+	refusedHandOver(t, "agy", "", ErrUnguarded)
 	t.Cleanup(agentkind.KeepView())
 	agentkind.SetView(func() []agentkind.Descriptor {
 		return []agentkind.Descriptor{{Kind: "newagent", Label: "new-cli", DisplayName: "New", Unguarded: true}}

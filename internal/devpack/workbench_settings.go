@@ -1212,6 +1212,12 @@ func outsideRoot(realRoot, target string) bool {
 // so a symlinked settings or exclude file keeps pointing at its target
 // instead of being replaced by a plain file.
 func AtomicWriteFile(path string, data []byte, mode os.FileMode) error {
+	return AtomicWriteFileIf(path, data, mode, func() error { return nil })
+}
+
+// AtomicWriteFileIf is AtomicWriteFile that asks ok right before the rename:
+// its error is returned as it is and path stays untouched.
+func AtomicWriteFileIf(path string, data []byte, mode os.FileMode, ok func() error) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("creating %s: %w", dir, err)
@@ -1235,6 +1241,9 @@ func AtomicWriteFile(path string, data []byte, mode os.FileMode) error {
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("closing %s: %w", tmp.Name(), err)
+	}
+	if err := ok(); err != nil {
+		return err
 	}
 	if err := os.Rename(tmp.Name(), path); err != nil {
 		return fmt.Errorf("replacing %s: %w", path, err)

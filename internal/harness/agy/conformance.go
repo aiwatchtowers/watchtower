@@ -38,7 +38,7 @@ func (module) ReplayFailure(recorded []byte) error {
 	return typeFailure(&acpkit.RPCError{Code: line.Error.Code, Message: line.Error.Message, Data: line.Error.Data}, "")
 }
 
-const noSessionRow = "the module has no session row in the transport suite until its launch, hooks and feed land"
+const noSessionRow = "the module has no session row in the transport suite until its launch and feed land"
 
 // unsupported are the conformance cells agy cannot pass, with why.
 var unsupported = map[string]string{

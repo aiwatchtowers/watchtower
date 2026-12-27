@@ -23,10 +23,6 @@ import (
 	"watchtower/internal/sessionagent"
 )
 
-// codexExcludeLines are the folder-relative paths the codex install makes
-// git-invisible: the skill copies, nothing else.
-var codexExcludeLines = []string{".agents/skills/" + devpack.WorkbenchSkillName + "/", devpack.CodexFlowExcludeLine, ".agents/skills/" + devpack.BrowserSkillName + "/"}
-
 // ErrCodexHooksNotEditable means a folder's .codex/config.toml holds our
 // imported hooks in a shape the installer does not rewrite in place (an
 // inline array, say). The file is left byte-identical; the owner removes
@@ -168,22 +164,12 @@ func InstallCodex(ctx context.Context, o devpack.WorkbenchInstallOptions, srv fu
 	}
 	var st CodexStatus
 	var errs []error
-	if _, err := devpack.EnsureGitExclude(ctx, o.Folder, codexExcludeLines); err != nil {
+	if _, err := devpack.EnsureGitExclude(ctx, o.Folder, devpack.AgentsSkillExcludeLines); err != nil {
 		errs = append(errs, err)
 	}
-	var sk devpack.SkillStatus
-	if err := devpack.SkillDirsInside(o.Folder, o.CodexSkillsDir(), o.CoreSkill(), o.FlowSkill(), devpack.BrowserPackSkill()); err != nil {
-		errs = append(errs, err)
-	} else {
-		var flow devpack.SkillStatus
-		var pairErrs []error
-		sk, flow, st.SingleFileLayout, pairErrs = devpack.InstallSkillPair(o.CodexSkillsDir(), o)
-		st.FlowState = flow.State
-		errs = append(errs, pairErrs...)
-		if _, err := devpack.InstallSkill(o.CodexSkillsDir(), devpack.BrowserPackSkill()); err != nil {
-			errs = append(errs, err)
-		}
-	}
+	sk, flow, singleFile, skillErrs := devpack.InstallAgentsSkills(o)
+	st.FlowState, st.SingleFileLayout = flow.State, singleFile
+	errs = append(errs, skillErrs...)
 	st.SkillState, st.Skill = sk.State, sk.Path != "" // the core copy went in, whatever became of the preset
 	var err error
 	st.DuplicatesRemoved, err = dedupeImportedHooks(o.Folder, o.WorkbenchID)
@@ -231,7 +217,7 @@ func RemoveCodex(ctx context.Context, o devpack.WorkbenchInstallOptions) (devpac
 	if _, err := dedupeImportedHooks(o.Folder, o.WorkbenchID); err != nil {
 		errs = append(errs, err)
 	}
-	if err := devpack.RemoveGitExclude(ctx, o.Folder, devpack.GoneExcludeLines(o.Folder, codexExcludeLines)); err != nil {
+	if err := devpack.RemoveGitExclude(ctx, o.Folder, devpack.GoneExcludeLines(o.Folder, devpack.AgentsSkillExcludeLines)); err != nil {
 		errs = append(errs, err)
 	}
 	return sk, errors.Join(errs...)

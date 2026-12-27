@@ -4,6 +4,7 @@ package agy
 import (
 	"maps"
 
+	"watchtower/internal/devpack"
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/llmclient"
 	"watchtower/internal/providers/caps"
@@ -58,7 +59,7 @@ var llmCaps = caps.Capabilities{
 
 // Caps implements harness.Harness.
 func (module) Caps() harness.Caps {
-	return harness.Caps{LLM: llmCaps, Quota: llmCaps.Quota, Session: adapter{}.Caps(), Unsupported: maps.Clone(unsupported)}
+	return harness.Caps{LLM: llmCaps, Quota: llmCaps.Quota, Session: adapter{}.Caps(), Unguarded: true, Unsupported: maps.Clone(unsupported)}
 }
 
 // ProviderRow implements harness.ProviderRow; run `make gen-agents` after a
@@ -95,6 +96,8 @@ func (module) ComposerExactBackspace() bool                { return adapter{}.Co
 func (module) NotFoundReason() string                      { return adapter{}.NotFoundReason() }
 func (module) NotFoundMessage() string                     { return adapter{}.NotFoundMessage() }
 func (module) StoresTranscriptPath() bool                  { return adapter{}.StoresTranscriptPath() }
+func (module) StopContinuation(reason string) []byte       { return stopContinuation(reason) }
+func (module) StopMessage(path string) (string, error)     { return lastMessage(path) }
 func (module) LegacyHookCommands() []harness.LegacyHook    { return nil }
 
 // LaunchPending implements harness.LaunchPending: no agy session can be
@@ -110,12 +113,16 @@ func (module) AnalyticsRoots(harness.Env) []string { return nil }
 func (module) AnalyticsReport() harness.AnalyticsReport { return harness.AnalyticsReport{} }
 
 var (
-	_ harness.LLM           = module{}
-	_ harness.ProviderRow   = module{}
-	_ llmclient.Builder     = module{}
-	_ harness.Analytics     = module{}
-	_ harness.SessionAgent  = module{}
-	_ harness.LaunchPending = module{}
-	_ harness.PlanUsage     = module{}
-	_ harness.Presenter     = module{}
+	_ harness.LLM               = module{}
+	_ harness.ProviderRow       = module{}
+	_ llmclient.Builder         = module{}
+	_ harness.Analytics         = module{}
+	_ harness.SessionAgent      = module{}
+	_ harness.LaunchPending     = module{}
+	_ harness.WorkbenchSetup    = module{}
+	_ devpack.FolderInstaller   = module{}
+	_ harness.StopContinuer     = module{}
+	_ harness.StopMessageReader = module{}
+	_ harness.PlanUsage         = module{}
+	_ harness.Presenter         = module{}
 )

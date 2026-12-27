@@ -348,7 +348,12 @@ func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stderr io.Writ
 	if !ok {
 		return
 	}
-	row = followRouteThread(stderr, row, in, at, os.Getenv, openHookDB)
+	recordToolChange(stderr, row, in, at)
+	if in.MovesRow {
+		row = followHookConversation(stderr, row, in, at, openHookDB)
+	} else {
+		row = followRouteThread(stderr, row, in, at, os.Getenv, openHookDB)
+	}
 	if launchStateEvent(h, in.Event) {
 		noteForeignCodexSession(stderr, row, in.SessionID, in.Event)
 	}
@@ -443,13 +448,45 @@ func followRouteThread(stderr io.Writer, row db.TerminalSession, in hookEvent, a
 	}
 	start := in
 	start.Source = "startup"
+	return startOnRow(stderr, row, start, at.Add(-time.Millisecond), open)
+}
+
+// followHookConversation applies an event that names the conversation the
+// terminal is on now (Event.MovesRow) to row as a SessionStart of it: the
+// row's first conversation, or another one, which replaces the stored one.
+// So the last conversation seen in the terminal is the row's.
+//
+// Any event that is no SessionStart comes with a state of its own, so its
+// run's mark is 1 ms older (see followRouteThread). One of the conversation
+// the row already has marks no run: it stores a changed transcript path at
+// most, and its state replaces what an earlier run left.
+func followHookConversation(stderr io.Writer, row db.TerminalSession, in hookEvent, at time.Time,
+	open func() (*db.DB, error)) db.TerminalSession {
+	start := in
+	start.Source = "startup"
+	if in.Event != "SessionStart" {
+		at = at.Add(-time.Millisecond)
+		if row.AgentSessionID.String == in.SessionID {
+			if path := absTranscriptPath(in.TranscriptPath); path == "" || path == row.TranscriptPath.String {
+				return row
+			}
+			start.Source = "compact" // the same run
+		}
+	}
+	return startOnRow(stderr, row, start, at, open)
+}
+
+// startOnRow makes start's writes on row, moving it to start's conversation,
+// and returns the row as stored after them.
+func startOnRow(stderr io.Writer, row db.TerminalSession, start hookEvent, at time.Time,
+	open func() (*db.DB, error)) db.TerminalSession {
 	database, err := open()
 	if err != nil {
 		fmt.Fprintf(stderr, "watchtower: session state: row not moved to the resumed thread: %s\n", hookErrorText(err))
 		return row
 	}
 	defer database.Close()
-	if err := applyLaunchSessionStart(database, row, start, thread, at.Add(-time.Millisecond)); err != nil {
+	if err := applyLaunchSessionStart(database, row, start, start.SessionID, at); err != nil {
 		fmt.Fprintf(stderr, "watchtower: session state: row not moved to the resumed thread: %v\n", err)
 		return row
 	}
@@ -459,6 +496,25 @@ func followRouteThread(stderr io.Writer, row db.TerminalSession, in hookEvent, a
 		return row
 	}
 	return *moved
+}
+
+// recordToolChange applies what the event says about row's open tool calls
+// (Event.Tools). It counts for every event, a subagent's and one with no state
+// included: a permission prompt of any of them may be on the screen.
+func recordToolChange(stderr io.Writer, row db.TerminalSession, in hookEvent, at time.Time) {
+	if in.Tools == nil {
+		return
+	}
+	database, err := openHookDB()
+	if err == nil {
+		defer database.Close()
+		if err = database.SetBusyTimeout(sessionRecordBusyTimeout); err == nil {
+			err = database.ApplyToolChange(row.ID, *in.Tools, at)
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "watchtower: open tool call not recorded: %s\n", hookErrorText(err))
+	}
 }
 
 // recordCodexHookState records a Codex state event of row's session (spec

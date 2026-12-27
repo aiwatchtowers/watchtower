@@ -41,9 +41,17 @@ enum AgentRegistryBundled {
   ],
   "agents": {
     "agy": {
-      "state_events": [],
-      "failure_signal": "none",
-      "interrupt_signal": "none",
+      "state_events": [
+        "SessionStart",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "Stop",
+        "StopFailure",
+        "Interrupt"
+      ],
+      "failure_signal": "hook",
+      "interrupt_signal": "pull",
       "idle_signal": false,
       "permission_wait": false,
       "midturn_input": false,
@@ -53,7 +61,7 @@ enum AgentRegistryBundled {
       "compressed_transcript": false,
       "subagent_feed": false,
       "analytics": false,
-      "launch_hooks": false,
+      "launch_hooks": true,
       "background_tasks": false,
       "app_session_id": false,
       "analytics_context": false,
@@ -749,9 +757,17 @@ enum AgentRegistryBundled {
       },
       "caps": {
         "session": {
-          "state_events": [],
-          "failure_signal": "none",
-          "interrupt_signal": "none",
+          "state_events": [
+            "SessionStart",
+            "UserPromptSubmit",
+            "PreToolUse",
+            "PostToolUse",
+            "Stop",
+            "StopFailure",
+            "Interrupt"
+          ],
+          "failure_signal": "hook",
+          "interrupt_signal": "pull",
           "idle_signal": false,
           "permission_wait": false,
           "midturn_input": false,
@@ -761,7 +777,7 @@ enum AgentRegistryBundled {
           "compressed_transcript": false,
           "subagent_feed": false,
           "analytics": false,
-          "launch_hooks": false,
+          "launch_hooks": true,
           "background_tasks": false,
           "app_session_id": false,
           "analytics_context": false,
@@ -792,7 +808,7 @@ enum AgentRegistryBundled {
         "launch_via_cli": false,
         "assistant_connectors": false,
         "quota": true,
-        "unguarded": false
+        "unguarded": true
       },
       "setup": {
         "version": null,

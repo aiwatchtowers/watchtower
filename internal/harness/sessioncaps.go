@@ -49,9 +49,11 @@ type SessionCaps struct {
 	// Analytics: the session's transcript is imported into agent analytics
 	// (AGENTLOG-01..07).
 	Analytics bool `json:"analytics"`
-	// LaunchHooks: the whole hook set arrives with the launch (its flags, or
-	// the session's own plugin), the same in every folder, and a hook finds its row (and workbench) through
-	// WATCHTOWER_TERMINAL_SESSION_ID (`--agent <kind>`); otherwise the hooks
+	// LaunchHooks: a hook finds its row (and workbench) through
+	// WATCHTOWER_TERMINAL_SESSION_ID (`--agent <kind>`), and the hook set is the
+	// same in every folder: it arrives with the launch (its flags, or the
+	// session's own plugin), or lies in a file of the folder that names no
+	// workbench (a devpack.FolderInstaller). Otherwise the hooks
 	// are installed into the folder and name the workbench (`--workbench N`).
 	LaunchHooks bool `json:"launch_hooks"`
 	// BackgroundTasks: the agent's Stop and SubagentStop list the background

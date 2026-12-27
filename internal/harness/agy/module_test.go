@@ -19,7 +19,7 @@ import (
 
 func has[T any](h harness.Harness) bool { _, ok := harness.As[T](h); return ok }
 
-// The module's names and capabilities, and no facet it does not serve yet.
+// The module's names and capabilities, and no facet it does not serve.
 func TestAgyModuleInfo(t *testing.T) {
 	h, err := harness.Lookup("agy")
 	require.NoError(t, err)
@@ -38,7 +38,7 @@ func TestAgyModuleInfo(t *testing.T) {
 	assert.Empty(t, c.LLM.ReservePeer, "nothing falls back to or from agy silently")
 	assert.False(t, c.Session.AppSessionID, "agy makes its own conversation id")
 	assert.False(t, c.Session.PermissionWait)
-	assert.False(t, c.Session.LaunchHooks)
+	assert.True(t, c.Session.LaunchHooks, "a hook finds its row by the terminal's variable")
 	assert.False(t, c.Session.Analytics)
 	assert.NotNil(t, c.Session.StateEvents, "the registry JSON carries a list, never null")
 	assert.Equal(t, harness.PhoneCaps{}, c.Session.Phone())
@@ -81,8 +81,6 @@ func TestAgyAdapterAnswersNothingYet(t *testing.T) {
 	outcome, _, err := a.Probe(sessionagent.Row{}, nil, time.Time{})
 	require.NoError(t, err)
 	assert.Equal(t, sessionagent.ProbeUnknown, outcome)
-	_, pulls := a.Watch()
-	assert.False(t, pulls)
 	_, err = a.Normalize(nil)
 	assert.ErrorIs(t, err, io.EOF)
 	_, err = a.Normalize([]byte("not json"))

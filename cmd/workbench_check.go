@@ -494,7 +494,7 @@ func runStopHook(ctx context.Context, h harness.Harness, stdin io.Reader, stdout
 		}
 		cacheDir = driftCacheDir(cfg)
 		turnEndErr := markStopTurnEnd(database, id, in)
-		if blocked := stopHookDrift(ctx, stdout, stderr, database, id, cacheDir); blocked {
+		if blocked := stopHookDrift(ctx, h, stdout, stderr, database, id, cacheDir); blocked {
 			// No state write follows to record it again and report it.
 			if turnEndErr != nil {
 				fmt.Fprintf(stderr, "watchtower: turn end not recorded: %v\n", turnEndErr)
@@ -523,7 +523,17 @@ func runCodexStopHook(ctx context.Context, h harness.Harness, stdin io.Reader, s
 	if !ok {
 		return false
 	}
+	recordToolChange(stderr, row, in, at)
 	noteForeignCodexSession(stderr, row, in.SessionID, "Stop state")
+	if !h.Caps().HookPlugin && in.Event != "Stop" {
+		// The agent's one Stop event can also mean a failure, or a turn that
+		// goes on (Event says which): no end to check.
+		if err := recordCodexHookState(h, stderr, row, in, at); err != nil {
+			reportStateHookError(stderr, err)
+			return false
+		}
+		return true
+	}
 	cfg, database, err := openJiraCmdDB()
 	if err != nil {
 		fmt.Fprintf(stderr, "watchtower: board drift check skipped%s: %s\n", stopStateLost(in.SessionID), hookErrorText(err))
@@ -534,15 +544,16 @@ func runCodexStopHook(ctx context.Context, h harness.Harness, stdin io.Reader, s
 		// An older launch also runs this drift-only hook. Its independent
 		// decision cannot declare the session idle.
 		if !in.StopHookActive {
-			stopHookDrift(ctx, stdout, stderr, database, row.WorkbenchID.Int64, driftCacheDir(cfg))
+			stopHookDrift(ctx, h, stdout, stderr, database, row.WorkbenchID.Int64, driftCacheDir(cfg))
 		}
 		return true
 	}
 	if err := storeStopTranscript(h, database, row, in); err != nil {
 		fmt.Fprintf(stderr, "watchtower: transcript path not recorded: %s\n", hookErrorText(err))
 	}
+	in.LastAssistantMessage = stopMessage(h, stderr, row, in)
 	out := &printedWriter{w: stdout}
-	if codexCombinedStopBlocked(ctx, out, stderr, cfg, database, row, in, at) {
+	if codexCombinedStopBlocked(ctx, h, out, stderr, cfg, database, row, in, at) {
 		return out.printed // false: interrupted, or the block did not reach the agent
 	}
 	if err := recordCodexStopState(database, row, in, at); err != nil {
@@ -550,6 +561,22 @@ func runCodexStopHook(ctx context.Context, h harness.Harness, stdin io.Reader, s
 		return false
 	}
 	return in.SessionID != "" && in.SessionID == row.AgentSessionID.String // another session's Stop wrote nothing
+}
+
+// stopMessage is the message the Stop ends with: the event's own, else what
+// the module reads from the row's transcript (harness.StopMessageReader). The
+// path is the event's, for the row's own conversation only.
+func stopMessage(h harness.Harness, stderr io.Writer, row db.TerminalSession, in hookEvent) string {
+	r, ok := harness.As[harness.StopMessageReader](h)
+	path := absTranscriptPath(in.TranscriptPath)
+	if !ok || in.LastAssistantMessage != "" || path == "" || in.SessionID != row.AgentSessionID.String {
+		return in.LastAssistantMessage
+	}
+	text, err := r.StopMessage(path)
+	if err != nil {
+		fmt.Fprintf(stderr, "watchtower: ask guard: the last message not read: %s\n", hookErrorText(err))
+	}
+	return text
 }
 
 // printedWriter remembers whether everything written to w got there.
@@ -663,13 +690,20 @@ var stopHookCheck = checkWorkbench
 
 // stopHookDrift runs the drift check and prints the block JSON when git
 // certainly disagrees with the board; true when it blocked the stop.
-func stopHookDrift(ctx context.Context, stdout, stderr io.Writer, database *db.DB, id int64, cacheDir string) bool {
-	return writeStopBlock(stdout, stopHookDriftReason(ctx, stderr, database, id, cacheDir))
+func stopHookDrift(ctx context.Context, h harness.Harness, stdout, stderr io.Writer, database *db.DB, id int64, cacheDir string) bool {
+	return writeStopBlock(stdout, h, stopHookDriftReason(ctx, stderr, database, id, cacheDir))
 }
 
-func writeStopBlock(stdout io.Writer, reason string) bool {
+// writeStopBlock prints h's Stop output sending the turn back with reason: its
+// module's own JSON (harness.StopContinuer), else the one Claude Code and
+// Codex read. False, and nothing printed, without a reason.
+func writeStopBlock(stdout io.Writer, h harness.Harness, reason string) bool {
 	if reason == "" {
 		return false
+	}
+	if c, ok := harness.As[harness.StopContinuer](h); ok {
+		_, _ = stdout.Write(c.StopContinuation(reason))
+		return true
 	}
 	_ = json.NewEncoder(stdout).Encode(stopHookOutput{Decision: "block", Reason: reason})
 	return true

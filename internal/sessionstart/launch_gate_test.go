@@ -11,6 +11,7 @@ import (
 	"watchtower/internal/harness/harnesstest"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionhost"
+	"watchtower/internal/workbenchfolders"
 )
 
 // notLaunchableKind is a registered session agent whose launch is not built
@@ -76,4 +77,14 @@ func TestFinishRefusesANotLaunchableRow(t *testing.T) {
 	require.ErrorContains(t, err, "not available yet")
 	_, live := findRun(w.list(), sessionhost.Scope(w.dbPath), row)
 	assert.False(t, live, "nothing launched")
+}
+
+// P9: a start Watchman makes of agy is refused by name; the owner's is not.
+// The check itself, as agy has no launch yet and is refused before it.
+func TestWatchmanStartsNoAgySession(t *testing.T) {
+	var refusal *workbenchfolders.Refusal
+	require.ErrorAs(t, checkGuarded(WithWatchmanStart(t.Context()), "agy"), &refusal)
+	assert.Equal(t, CodeAgentUnguarded, refusal.Code)
+	assert.Equal(t, "agy", refusal.Agent)
+	require.NoError(t, checkGuarded(t.Context(), "agy"))
 }

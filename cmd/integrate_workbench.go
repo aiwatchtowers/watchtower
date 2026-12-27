@@ -125,7 +125,8 @@ var installPreset = func(id int64, folder string) string {
 
 // removeWorkbenchInstall is `workbench delete`'s folder cleanup (PROJ-02),
 // assigned to workbenchRemoveInstall in integrate.go's init: the Claude Code
-// install, then the codex part (the hook trust in ~/.codex is shared by
+// install, then the parts of the agents with files of their own in the folder,
+// then the codex part with the skills they share (the hook trust in ~/.codex is shared by
 // every folder and stays), then what the agent browser's first engine left.
 func removeWorkbenchInstall(ctx context.Context, _ *config.Config, p *db.Workbench) error {
 	o, err := workbenchInstallOptions(p)
@@ -136,9 +137,10 @@ func removeWorkbenchInstall(ctx context.Context, _ *config.Config, p *db.Workben
 	if !isExistingDir(p.FolderPath) { // the Claude removal already said so
 		return err
 	}
+	agentsErr := removeFolderAgents(ctx, o)
 	_, codexErr := codex.RemoveCodex(ctx, o)
 	_, browserErr := removeOldBrowserEntry(ctx, p)
-	return errors.Join(err, codexErr, browserErr)
+	return errors.Join(err, agentsErr, codexErr, browserErr)
 }
 
 // unregisterOldBrowser is devpack.UnregisterBrowserMCP; a var so a test can
@@ -608,8 +610,10 @@ func statusParts(ctx context.Context, st devpack.WorkbenchStatus, folder ...harn
 	for _, a := range sessionagent.All() {
 		id := string(a.Kind())
 		if i := slices.IndexFunc(folder, func(p harness.WorkbenchPart) bool { return p.ID == id }); i >= 0 {
-			parts = append(parts, folder[i])
-			continue
+			if a.Kind().LaunchError() == nil {
+				parts = append(parts, folder[i])
+				continue
+			}
 		}
 		p := harness.WorkbenchPart{ID: id, State: harness.PartAbsent,
 			Skill: st.Skill.State != devpack.StateMissing, GroupPrompt: st.GroupPrompt,
@@ -702,7 +706,15 @@ func runWorkbenchStatus(ctx context.Context, w io.Writer, p *db.Workbench, asJSO
 	if err != nil {
 		return err
 	}
-	parts := []harness.WorkbenchPart{st.Part(legacyNotice(st.Legacy, p.ID)), cs.Part()}
+	cfg, err := config.Load(flagConfig)
+	if err != nil {
+		cfg = nil // the agents' own lookup, without a configured path
+	}
+	folderParts, err := folderAgentParts(statusCtx, o, cfg)
+	if err != nil {
+		return err
+	}
+	parts := append([]harness.WorkbenchPart{st.Part(legacyNotice(st.Legacy, p.ID)), cs.Part()}, folderParts...)
 	for i := range parts {
 		parts[i].RepairArgv = integrateRepairArgv(harness.ID(parts[i].ID), p.ID)
 	}
@@ -758,6 +770,9 @@ func runWorkbenchStatus(ctx context.Context, w io.Writer, p *db.Workbench, asJSO
 		fmt.Fprintf(w, "  old skill %s %s%s (%s)\n", devpack.LegacySkillName, s, skillStateNote(st.LegacySkill.State), st.LegacySkill.Path)
 	}
 	fmt.Fprintf(w, "  codex    %s\n", codexStatusLine(cs))
+	for _, part := range folderParts {
+		fmt.Fprintf(w, "  %-8s %s\n", part.ID, strings.ReplaceAll(part.Summary, "\n", "\n           "))
+	}
 	return nil
 }
 
