@@ -230,6 +230,16 @@ final class AskExplainSurfaceTests: XCTestCase {
         XCTAssertNil(spec("claude", AIModelCatalog(providers: [])).runOptions().readFolder)
     }
 
+    func testFolderToolsProviderReadsTheFolderWithoutToolMode() throws {
+        let ask = try fx.insertAsk()
+        let spec = AskExplainSurface.spec(ask: ask, item: .question(1), contextID: "1:1:q1", conversationID: 7,
+                                          folder: "/tmp/acme-explain", target: nil,
+                                          configProvider: { "opencode" }, catalog: fx.catalog)
+        let options = spec.runOptions()
+        XCTAssertEqual(options.readFolder, "/tmp/acme-explain")
+        XCTAssertNil(spec.turnToolMode(turnID: "t", options: options, provider: "opencode"))
+    }
+
     func testOllamaTurnRunsWithoutAFolder() async throws {
         let ask = try fx.insertAsk()
         fx.configProvider = "ollama"

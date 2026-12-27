@@ -18,8 +18,9 @@ import WatchtowerInterface
 /// - Reading more of the folder (owner decision 1, confirmed 2026-10-03 —
 ///   ruling R55): the provider's own read-only file tools, run in the
 ///   workbench folder by `ai query --read-folder` when its capability row
-///   reads folders; a transport that does not is told so, and its
-///   conversation shows `cannotReadFilesNotice` once.
+///   reads folders (for `folder_tools`, Watchtower's folder tools); a
+///   transport that does not is told so, and its conversation shows
+///   `cannotReadFilesNotice` once.
 /// - Stored as `chat_conversations` rows with `context_type =
 ///   'code_question'` and `context_id = '<workbench>:<path>:<line>'` (owner
 ///   decision 2), which the main chat's list and searches never read
@@ -217,7 +218,7 @@ enum CodeQuestionSurface {
 
     /// What the transport can do with the folder (ruling R55), worded for
     /// how its row says it reads: file tools (Read/Grep/Glob/LS), a shell
-    /// under a read-only sandbox, or not at all.
+    /// under a read-only sandbox, Watchtower's folder tools, or not at all.
     static func readingInstructions(_ capabilities: ProviderCapabilities) -> String {
         switch capabilities.readFolder {
         case "tools":
@@ -232,6 +233,8 @@ enum CodeQuestionSurface {
             files of the folder (cat, ls, rg, grep, sed -n, head) are fine when the answer needs them; paths are \
             relative to the folder. Never modify, create or delete anything, and do not reach the web.
             """
+        case "folder_tools":
+            ProviderCapabilities.folderToolsReading
         default:
             """
             You cannot read any other file, run commands or reach the web: answer from the code above only, and \
