@@ -189,7 +189,7 @@ Not checked by hand yet: a real press by the owner on a deck against the install
 - It does not protect against a malicious program running as the owner: it can change the plugin's files, read its memory or trick the owner into pressing Allow (AGENT-07's stated limit).
 - A press accepted in time whose database write itself takes more than 4 s can be saved after the deck says `Not sent`; once `Not sent` is over, the deck does not show that result, and the ask just leaves it. A second press cannot overwrite it.
 - The signed message names no workspace. The app keeps the workspace it opened at launch, and the plugin reads the current `active_workspace`. If that is changed outside the running app, a press is refused unless an open ask in the app's workspace has the same ask id and project, and the same question id and label at that index (a Quick ask) or the same document type and title (a ready review); this lasts until Watchtower restarts. A permission decision is refused then unless the app's workspace has, as the newest pending request of the same session id, the same request id, tool name and summary.
-- Wide characters without a measured width (Chinese, Japanese, arrows) can run off a key; emoji are handled.
+- Wide characters without a measured width (arrows, for example) can run off a key; emoji and Chinese, Japanese and Korean letters are handled.
 
 ## Keychain check
 

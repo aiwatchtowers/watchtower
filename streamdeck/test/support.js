@@ -112,4 +112,19 @@ function matches(name, keys, columns) {
   if (process.env.UPDATE_SNAPSHOTS) fs.writeFileSync(file, got);
   assert.equal(got, fs.readFileSync(file, 'utf8'), name);
 }
-module.exports = { fakeHost, execError, workspace, BIN, FIXTURE, KEY_ID, OTHER_KEY_ID, fakeSpawn, settle, option, ask, review, request, snapshot, rig, matches };
+// Every tag is closed in order, and nothing outside a tag or in an attribute is a raw < or &.
+function wellFormed(xml) {
+  const open = [];
+  let at = 0;
+  for (const m of xml.matchAll(/<(\/?)([\w]+)((?: [\w:-]+="[^"<]*")*)(\/?)>|[^<]+/g)) {
+    assert.equal(m.index, at, 'a raw < in ' + xml);
+    at += m[0].length;
+    assert.doesNotMatch(m[0], /&(?!(amp|lt|gt|quot);)/);
+    if (!m[2]) assert.ok(open.length, 'text outside the root');
+    else if (m[1]) assert.equal(open.pop(), m[2]);
+    else if (!m[4]) open.push(m[2]);
+  }
+  assert.equal(at, xml.length, 'a raw < in ' + xml);
+  assert.deepEqual(open, []);
+}
+module.exports = { fakeHost, execError, workspace, BIN, FIXTURE, KEY_ID, OTHER_KEY_ID, fakeSpawn, settle, option, ask, review, request, snapshot, rig, matches, wellFormed };
