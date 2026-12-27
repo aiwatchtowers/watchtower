@@ -70,6 +70,8 @@ final class StreamDeckApprovalTests: XCTestCase {
                     self.onLastLook?()
                     return self.composing
                 },
+                quickRun: { nil },
+                reply: { _ in },
                 log: { self.log.append($0) })
         }
 

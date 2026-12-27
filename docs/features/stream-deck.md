@@ -49,7 +49,10 @@ All three are separate from `NotificationForwarding`, which stays navigation-onl
 - **Never rewritten:** a newer build of the app may not change the item, so a new key is a new item under a new id.
 - **Off:** the key id is removed first, so every message is refused from then on; then the item is deleted. A failed delete is logged and ignored.
 - **App:** reads the item without ever showing a dialog. **Plugin:** runs `/usr/bin/security find-generic-password … -w` on the first press of an option, **Approve**, **Allow** or **Deny**, and macOS asks. That press is not sent. The key stays in memory only, never in a file, a log or a command's arguments; it is dropped when the key id changes or the plugin stops. Either one also ends a `security` still waiting.
-- **Allow, not Always Allow:** Always Allow trusts the `security` tool, which any program can run. The remedy is to turn the switch off and on.
+- **Allow, not Always Allow:** Always Allow trusts the `security` tool, which any program can run, so from then on any program could read the key. So `key()` reads the item's access list before the value (`isOpenToOthers`). The key is open when an entry for reading the secret (decrypt, any, or no authorization named, which macOS reads as any) allows every program, or when such entries together name more than one program (the same program in two entries counts once). The list of a fresh item also has an entry that lets every program encrypt; it does not count. The count decides, not the app's path, which an update or a move changes.
+- **An open key is replaced, never used:** the store turns the switch off and on (a new item under a new id) and throws `replaced`, so the message is refused as `keyUnreadable`, and the next press makes macOS ask for the new key. If the new key cannot be stored, or the app closes between the two steps, the switch is off. An old item that cannot be deleted stays unused. Opening Settings replaces an open key too, and shows no error.
+- **A list that cannot be read** refuses the message and keeps the key. So does a locked keychain (`errSecInteractionNotAllowed`): reading the list then could show macOS's unlock dialog, so the state is checked first. A keychain that locks between the two calls is not covered.
+- **Always Allow pressed between the list and the value:** the message checked then was signed before the list was read, so it still counts; the next call sees the open list and replaces the key.
 - One Keychain read at a time, whatever ask is on the screen.
 
 ## Which reviews are ready
@@ -203,5 +206,6 @@ Checked by hand on 2026-12-25, macOS 27.0.1 (26A434), before any product code (G
 | a second version of that app, same signature (an app update) | — | the key |
 | a program with another signature, no dialog allowed | — | refused, `-25293` |
 
-- Allow is good for one read: `security` was still not in the item's access list after three reads, so macOS asks again each time. Always Allow was not tested; it would let every process that runs `security` read the key.
+- Allow is good for one read: `security` was still not in the item's access list after three reads, so macOS asks again each time. Always Allow was not tested here; it would let every process that runs `security` read the key, so the app replaces such a key (see [The key's life](#the-keys-life)).
+- The access list was read on 2026-12-27 in a throwaway keychain file, with the calls `LoginKeychain.isOpenToOthers` makes and dialogs switched off. A fresh item: encrypt, every program; decrypt, derive, export, MAC and sign, one program; change the list, none. That is not open. The same with `/usr/bin/security` added: two programs on the second entry, so open. What the **Always Allow** button itself writes was not checked.
 - The first four Allow reads were meant to include a Deny; the owner reported pressing Allow in them. The dialogs were seen by the owner, not recorded by the check.

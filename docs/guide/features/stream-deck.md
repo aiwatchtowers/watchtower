@@ -87,7 +87,7 @@ The deck shows the command itself for Bash, but only the file's path for Edit, W
 
 ### Why Allow and not Always Allow
 
-In the macOS dialog, **Allow** lets the deck read the key this once. **Always Allow** lets any program on your Mac read it without asking; if you pressed it, turn the switch off and on to make a new key.
+In the macOS dialog, **Allow** lets the deck read the key this once. **Always Allow** lets any program read it, so Watchtower makes a new key: the next press shows **Not sent**, the one after it asks again.
 
 ### What the keys tell you after a press
 
