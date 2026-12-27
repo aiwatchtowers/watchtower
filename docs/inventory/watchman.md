@@ -91,6 +91,11 @@ Two modes read the same table: the twin and the backtest are **strict** (every s
 - `internal/watchmanact/goal_reached_test.go::TestWATCHMAN04_GoalReachedHandsBack` (a reached goal takes the hand-over away: the session's next question is not leased, its ask stays open and no model is called to decide it)
 - supporting: `internal/watchman/mode_test.go::TestMode`, `TestMode_ReadsNothingElse`; `internal/watchmanact/twin_test.go::TestTwin_ActsWhileOwnerPresent` (D47), `TestTwin_DisarmLeavesQueued`, `TestTwin_ArmingReadErrorLeavesQueued`, `TestTwin_DecidingItemFinishesAfterDisarm`, `TestTwin_HandoverStartStopsWhenDisarmed`, `TestTwin_HandoverStartNeedsTheDestinationArmed`; `internal/watchmanact/githooks_test.go::TestPrePush_UnarmedPassesThrough`; `cmd/workbench_watchman_guard_test.go::TestWatchmanGuard_UnarmedReadsOneRow`; `cmd/watchman_arming_test.go::TestWatchmanArm_RefusedUnderAgent`; `internal/watchmanact/stall_test.go::TestStall_DisarmBeforeDeliveryNoPing` (the stall watch re-reads the arming right before each ping); the iPhone's path (ask #2337): `internal/hub/actions/handlers/watchman_test.go::TestWatchmanActGrant` (every kind against every grant), `TestWatchmanActGrant_EarlierLink`, `TestHubWatchmanHandOver_NoGrantNotPermitted`, `TestHubWatchman_GrantReadAgainBeforeWrite`, `TestHubWatchmanTakeBack_StoresUndoCopy` (Take back without a grant), `TestHubWatchmanTakeBack_SupersedesHeldHandOver`, `TestHubWatchmanTakeBack_SupersedesHeldUndo`; `cmd/ai_query_compose_watchman_test.go::TestWatchmanGoalTools_NotOnOtherServers` (the goal chat's write tools are on no session, main-chat or automation server; it took over the console's `TestWATCHMAN04_OrchestratorToolsNotOnSessionMCP`, #3058)
 
+**Added 2026-12-26 (#3675, owner approval ask #3143, additive):** the owner's iPhone also arms through `watchman_start` (a session started with Watchman), with the start grants **and** `permissions`, by the same `HandOver` and origin: no new kind of writer. Guards:
+- `internal/hub/actions/handlers/watchman_start_test.go::TestWatchmanStart_RefusalsStartNothing` (grants and refusals: no session, no arming)
+- `internal/hub/actions/handlers/watchman_start_test.go::TestWatchmanStart_GrantRemovedAfterLaunch`, `::TestWatchmanStart_TakenBackAfterLaunch` (the session runs, nothing is armed)
+- `internal/sessionstart/prepare_test.go::TestWatchmanStartRefusesAnUnguardedAgent` (`ForWatchman`: an agent whose tool calls nothing checks is refused, no session)
+
 **Locked since:** 2026-11-18
 
 ## WATCHMAN-05 — the guard hook is installed only through `integrate` with the other workbench hooks
@@ -173,12 +178,17 @@ Two modes read the same table: the twin and the backtest are **strict** (every s
 - `internal/hub/actions/handlers/watchman_test.go::TestHubWatchmanHandOver_MergeUnset`
 - `cmd/watchman_reviews_test.go::TestWatchmanArm_NoHandOverBeforeWhoMerges`
 
+**Added 2026-12-26 (#3675, owner approval ask #3143, additive):** `watchman_start` checks the merge and review choices before a session starts (with the hand-over's own exceptions), and again in the hand-over's transaction. Guards:
+- `internal/watchmangoal/preflight_test.go::TestPreflight_MatchesHandOver` (the check before the start refuses what `HandOver` refuses)
+- `internal/hub/actions/handlers/watchman_start_test.go::TestWatchmanStart_RefusalsStartNothing`
+
 **Locked since:** 2026-12-10
 
 ---
 
 ## Changelog
 
+- 2026-12-26 — starting Watchman from the iPhone (#3675, **owner approval ask #3143**): additive, no guard relaxed or renamed. **WATCHMAN-04** gains the `watchman_start` block with its guards (`TestWatchmanStart_RefusalsStartNothing`, `_GrantRemovedAfterLaunch`, `_TakenBackAfterLaunch`); **WATCHMAN-09** gains the check of the merge and review choices before a session starts, and again in the hand-over's transaction (guards `TestPreflight_MatchesHandOver`, `TestWatchmanStart_RefusalsStartNothing`).
 - 2026-12-25 (Copilot, board #3035, **owner approved in ask #3052**): WATCHMAN-05 widened: the guard is also in Copilot's user-level hook file, written by a Copilot launch or `integrate user-setup`. The Claude Code and Codex paths are unchanged. No guard relaxed or renamed.
 - 2026-12-24 — the OpenCode harness's hooks (#3393, spec `docs/superpowers/specs/2026-12-13-opencode-harness-design.md`, approved in ask #2637): additive, no guard relaxed — **WATCHMAN-04** gains the `permission-evaluate` hook as an actor and `TestWATCHMAN04_NothingActsOnUnarmedSession` its row `no permission-evaluate opinion` (never armed; armed then disarmed); `TestWATCHMAN01_HardLimitsDeniedWhileArmed` gains the case `opencode`. An agent whose hooks run in a plugin of ours is handed over only after its plugin reported, with its guard before a tool registered, since the session's start; OpenCode sessions are not handed over at all yet (`Caps.Unguarded`, #3542).
 - 2026-12-15 — one Watchman (#3058, **owner approval ask #2622**): the project console, its turn path, its tools, Now and undo are removed. **WATCHMAN-04 amended:** the orchestrator chat leaves the arming's writers (old `armed_by = 'orchestrator'` rows stay as data); `HandOver` drops the `orchestrator` origin. Guards removed with the code they pinned: `TestWATCHMAN04_OrchestratorArmsOnlyInOwnerTurn`, `TestWATCHMAN04_OrchestratorTurnsOnOnlyByHandOver`, `TestWATCHMAN04_OrchestratorToolsNotOnSessionMCP` (its goal-chat half lives on as `cmd/ai_query_compose_watchman_test.go::TestWatchmanGoalTools_NotOnOtherServers`) and the `TestOrchestratorHandOver_*`/`TestOrchestratorTurnOn_StdoutStaysClean` supporting tests; `TestHandOver_WithoutReviews` loses only the `orchestrator` row. WATCHMAN-01/03/06 and `TestWATCHMAN04_NothingActsOnUnarmedSession` are unchanged.

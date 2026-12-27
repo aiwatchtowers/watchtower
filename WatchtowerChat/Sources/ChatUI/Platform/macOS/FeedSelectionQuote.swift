@@ -27,4 +27,15 @@ struct ChatQuoteRowAction: View {
         EmptyView()
     }
 }
+
+/// The Mac quotes by selecting in the feed, so its message menu has no "Ask about this".
+struct ChatQuotePicker: ViewModifier {
+    static let label: String? = nil
+
+    @Binding var isPresented: Bool
+    let text: String
+    let onQuote: ((String) -> Void)?
+
+    func body(content: Content) -> some View { content }
+}
 #endif

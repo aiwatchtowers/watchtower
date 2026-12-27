@@ -27,15 +27,7 @@ struct WatchmanGoalSheet: View {
                 // Shown whenever there is one, stale or not: a restored or reloaded text over a goal saved elsewhere
                 // keeps the saved one in view, so nothing is overwritten unseen.
                 if let saved = form.savedElsewhere {
-                    Section {
-                        VStack(alignment: .leading, spacing: Spacing.small) {
-                            Text(WatchmanPhoneText.savedElsewhere).font(.footnote.weight(.semibold))
-                            Text(saved.goal).font(.footnote)
-                            ForEach(Array(saved.criteria.enumerated()), id: \.offset) { _, text in
-                                Text("• \(text)").font(.footnote).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
+                    Section { WatchmanSavedElsewhere(goal: saved.goal, criteria: saved.criteria) }
                 }
                 if form.purpose == .instruction {
                     Section {
@@ -43,7 +35,7 @@ struct WatchmanGoalSheet: View {
                             .lineLimit(3...10)
                             .disabled(form.isReadOnly)
                     } footer: {
-                        problemText(form.instructionProblem)
+                        WatchmanProblemText(form.instructionProblem)
                     }
                 } else {
                     goalSections
@@ -81,13 +73,8 @@ struct WatchmanGoalSheet: View {
 
     @ViewBuilder private var goalSections: some View {
         Section {
-            TextField(WatchmanPhoneText.goal, text: $form.goal, axis: .vertical).lineLimit(2...6)
-                .disabled(form.isReadOnly)
-            if form.draft == .running {
-                Label(WatchmanText.drafting, systemImage: "sparkles").font(.footnote).foregroundStyle(.secondary)
-            } else if form.draft == .failed {
-                Text(WatchmanText.draftFailed).font(.footnote).foregroundStyle(.secondary)
-            }
+            WatchmanGoalTextField(form: form)
+            WatchmanDraftLine(draft: form.draft)
         } header: {
             HStack(spacing: Spacing.small) {
                 Text(WatchmanPhoneText.goal)
@@ -97,7 +84,7 @@ struct WatchmanGoalSheet: View {
                 }
             }
         } footer: {
-            problemText(form.goalProblem)
+            WatchmanProblemText(form.goalProblem)
         }
         Section {
             ForEach($form.criteria) { $criterion in
@@ -114,23 +101,18 @@ struct WatchmanGoalSheet: View {
             Text(WatchmanPhoneText.doneWhen)
         } footer: {
             if let problem = form.criteriaProblem {
-                problemText(problem)
+                WatchmanProblemText(problem)
             } else if !form.isFilled, form.purpose == .handOver {
                 Text(WatchmanText.needsGoal)
             }
         }
         if !form.reviewRows.isEmpty {
             Section {
-                WatchmanReviewRows(docs: form.reviewRows, selection: form.reviewPick, isEnabled: !form.isReadOnly) {
-                    form.pickReview($0, $1)
-                }
+                WatchmanReviewFields(form: form)
             } header: {
                 Text(WatchmanText.reviewsBlockTitle)
             } footer: {
-                VStack(alignment: .leading, spacing: Spacing.small) {
-                    if let meanwhile = form.reviewsSetMeanwhile { Text(meanwhile) }
-                    if let hint = form.reviewHint { Text(hint) }
-                }
+                WatchmanReviewNotes(form: form)
             }
         } else if let line = form.reviewsUnreadableLine {
             Section { Text(line).font(.footnote).foregroundStyle(PhoneTone.red.color) }
@@ -139,22 +121,11 @@ struct WatchmanGoalSheet: View {
         }
         if form.asksMerging {
             Section(WatchmanText.mergingQuestion) {
-                Picker(WatchmanText.mergingQuestion, selection: $form.mergePick) {
-                    ForEach(WatchmanAutoMerge.allCases, id: \.self) { choice in
-                        Text(WatchmanText.mergingChoice(choice)).tag(Optional(choice))
-                    }
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
-                .disabled(form.isReadOnly)
+                WatchmanMergeChoice(form: form).pickerStyle(.inline)
             }
         } else if let line = form.mergingLine {
             Section { Text(line).font(.footnote).foregroundStyle(.secondary) }
         }
-    }
-
-    @ViewBuilder private func problemText(_ text: String?) -> some View {
-        if let text { Text(text).foregroundStyle(PhoneTone.red.color) }
     }
 
     private var title: String {

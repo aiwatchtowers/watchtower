@@ -40,7 +40,21 @@ final class BrowserPopupTests: XCTestCase {
         let before = clicks(page)
         try await page.run("window.next = '\(url)'")
         try page.click(in: XCTUnwrap(page.view.window))
-        await eventually("the page had the press", line: line) { clicks(page) > before }
+        let facts = { self.pressFacts(page) }
+        await eventually("the page had the press", line: line, facts: facts) { clicks(page) > before }
+    }
+
+    /// Where a press that never came got lost, for the log of a hung run: the page's own
+    /// word follows in a line of its own, and stays out when the page answers nothing.
+    private func pressFacts(_ page: BoundaryFixture) -> String {
+        Task {
+            let state = "JSON.stringify({ mouse: window.mouse, clicks: document.body.dataset.clicks, "
+                + "shown: document.visibilityState, focus: document.hasFocus(), "
+                + "asked: performance.getEntriesByType('resource').map(entry => entry.name) })"
+            let answer = try? await page.text(state)
+            NSLog("the page says: %@", answer ?? "an error")
+        }
+        return "loading: \(page.view.isLoading), wheel: \(page.instance.wheel.holder), requests: \(page.proxy.requests)"
     }
 
     /// The owner opens `url` in a window, which comes.

@@ -685,6 +685,9 @@ func parseChoice(place string) (Choice, error) {
 // refusal, or an existing session reopened). done releases the target and
 // the in-flight row.
 func begin(ctx context.Context, d Deps, r handlers.StartRequest) (st *newStart, done func(), res handlers.StartResult, err error) {
+	if r.ForWatchman {
+		ctx = WithWatchmanStart(ctx)
+	}
 	choice, err := parseChoice(r.Place)
 	if err != nil {
 		return nil, nil, res, err
@@ -822,8 +825,9 @@ const CodeAgentUnguarded = workbenchfolders.CodeAgentUnguarded
 
 type watchmanStartKey struct{}
 
-// WithWatchmanStart marks ctx as a start Watchman makes, not the owner: one
-// of an Unguarded agent is refused (checkGuarded).
+// WithWatchmanStart marks ctx as a start Watchman makes, or one the owner
+// makes to hand to it (StartRequest.ForWatchman): one of an Unguarded agent
+// is refused (checkGuarded).
 func WithWatchmanStart(ctx context.Context) context.Context {
 	return context.WithValue(ctx, watchmanStartKey{}, true)
 }
