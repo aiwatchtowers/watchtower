@@ -30,7 +30,8 @@ const BusyAfterSubmit = 30 * time.Second
 // Gate is the session condition for a line right before its paste, from the
 // session's state row (RunStartedAt set for the live run) and its agent's
 // capability row: hold is "" when the line may go, HoldNeedsApproval at a
-// permission prompt, HoldAgentBusy when the session's events are lost
+// permission prompt or while a terminal dialog may be up
+// (sessionstate.DialogUp), HoldAgentBusy when the session's events are lost
 // (sessionstate.EventsLost), when the agent is neither idle nor working, or
 // works and its row does not TakesLineWhileWorking (an MCP form it opens
 // mid-turn would take the line). A run's mark with no turn yet is
@@ -49,7 +50,7 @@ func GateWith(row sessionstate.Row, now time.Time, caps sessionagent.Caps) (hold
 	s := sessionstate.Resolve(row, now)
 	working := sessionstate.IsWorking(s) && caps.Phone().InputWhileWorking
 	switch {
-	case sessionstate.NeedsApproval(s):
+	case sessionstate.DialogUp(row, s):
 		return HoldNeedsApproval, false
 	case sessionstate.EventsLost(row):
 		return HoldAgentBusy, false

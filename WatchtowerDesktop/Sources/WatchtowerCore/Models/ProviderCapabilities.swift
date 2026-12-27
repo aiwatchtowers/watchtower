@@ -19,7 +19,7 @@ package struct ProviderCapabilities: Decodable, Equatable, Sendable {
     package let images: Bool
     package let pdfs: Bool
     package let webSearch: Bool
-    /// none | tools | shell_sandbox.
+    /// none | tools | shell_sandbox | folder_tools.
     package let readFolder: String
     /// native | counted | none.
     package let turnCap: String
@@ -127,6 +127,10 @@ package struct ProviderCapabilities: Decodable, Equatable, Sendable {
     package var hasTools: Bool { !tools.isEmpty && tools != "none" }
     /// The owner's Quick Connections reach the transport.
     package var takesQuickConnections: Bool { tools == "watchtower+quick_connections" }
+    /// What a prompt tells a model whose `read_folder` is `folder_tools`:
+    /// the names of the tools Watchtower serves for the folder.
+    package static let folderToolsReading =
+        "Read the code with folder_list, folder_search and folder_read; paths are relative to the folder."
     /// The transport reads a folder's files itself.
     package var readsFolder: Bool { !readFolder.isEmpty && readFolder != "none" }
     /// How the connect assistant can run on this provider; a value this

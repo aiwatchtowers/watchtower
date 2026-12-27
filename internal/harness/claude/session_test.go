@@ -188,3 +188,27 @@ func TestUsageCommand_ConfiguredFileWins(t *testing.T) {
 	assert.Equal(t, bin, got)
 	assert.NotEmpty(t, env)
 }
+
+// #3700: exactly the two calls whose dialog Claude Code draws itself, on
+// every tool event of theirs; no other tool of the same server.
+func TestNormalize_DrawsDialog(t *testing.T) {
+	for tool, want := range map[string]bool{
+		"mcp__computer-use__request_access":       true,
+		"mcp__computer-use__request_full_control": true,
+		"mcp__computer-use__release_full_control": false,
+		"mcp__computer-use__screenshot":           false,
+		"request_access":                          false,
+		"Bash":                                    false,
+	} {
+		for _, event := range []string{"PreToolUse", "PostToolUse", "PostToolUseFailure"} {
+			ev, err := module{}.Normalize([]byte(`{"hook_event_name":"` + event + `","session_id":"s","tool_use_id":"toolu_D","tool_name":"` + tool + `"}`))
+			require.NoError(t, err)
+			assert.Equal(t, want, ev.DrawsDialog, "%s of %s", event, tool)
+			assert.Equal(t, want && event == "PreToolUse", ev.OpensTerminalDialog(), "%s of %s", event, tool)
+			assert.Equal(t, want && event != "PreToolUse", ev.EndsTerminalDialog(), "%s of %s", event, tool)
+		}
+	}
+	ev, err := module{}.Normalize([]byte(`{"hook_event_name":"PreToolUse","session_id":"s","tool_name":"mcp__computer-use__request_access"}`))
+	require.NoError(t, err)
+	assert.False(t, ev.OpensTerminalDialog(), "a call with no id opens nothing")
+}

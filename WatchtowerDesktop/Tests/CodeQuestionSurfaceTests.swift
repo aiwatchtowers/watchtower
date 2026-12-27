@@ -261,6 +261,38 @@ final class CodeQuestionSurfaceTests: XCTestCase {
         XCTAssertTrue(CodeQuestionSurface.readingInstructions(.none).contains("You cannot read any other file"))
     }
 
+    /// Each `read_folder` value names its own way of reading and no other's.
+    func testReadingInstructionsNameOnlyTheRowsOwnTools() {
+        let markers = ["tools": "Read, Grep, Glob and LS", "shell_sandbox": "read-only sandbox",
+                       "folder_tools": "folder_list, folder_search and folder_read",
+                       "none": "You cannot read any other file"]
+        for value in markers.keys {
+            let text = CodeQuestionSurface.readingInstructions(ProviderCapabilities(readFolder: value))
+            for (other, marker) in markers {
+                XCTAssertEqual(text.contains(marker), other == value, "\(value): \(marker)")
+            }
+        }
+        let folderTools = CodeQuestionSurface.readingInstructions(ProviderCapabilities(readFolder: "folder_tools"))
+        XCTAssertTrue(folderTools.contains("paths are relative to the folder"))
+        XCTAssertFalse(folderTools.contains("Grep"))
+    }
+
+    func testFolderToolsTurnSendsReadFolderWithoutToolMode() async throws {
+        let conv = try await conversation(.init(provider: AIProvider(registryID: "copilot"), model: ""))
+        let ai = ScriptedAIService()
+        let engine = makeSurfaceEngine(spec(conv), dbPool: dbManager.dbPool, ai: ai)
+
+        await turn(engine, ai, "Explain this.")
+        let call = try XCTUnwrap(ai.calls.first)
+        XCTAssertEqual(call.provider, "copilot")
+        XCTAssertEqual(call.readFolder, "/work/acme")
+        XCTAssertNil(call.toolMode, "no chat gate: a folder turn gets no chat tools")
+        let system = try XCTUnwrap(call.systemPrompt)
+        XCTAssertTrue(system.contains("folder_list, folder_search and folder_read"))
+        XCTAssertFalse(system.contains("You cannot read any other file"))
+        XCTAssertFalse(system.contains("AGENT ACTIONS"))
+    }
+
     /// A turn started after the catalog read failed had no folder and says
     /// why, whatever the provider and whatever a later read says; an unread
     /// catalog with no failure says nothing it cannot know.

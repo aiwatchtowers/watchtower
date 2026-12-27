@@ -16,25 +16,33 @@ struct WorkchatPermissionCard: View {
             Text(Self.title(toolName: prompt.toolName))
                 .fontWeight(.semibold)
                 .foregroundStyle(.orange)
-            Text(prompt.summary)
-                .font(.system(.callout, design: .monospaced))
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Spacing.regular)
-                .padding(.vertical, Spacing.compact)
-                .background(Surface.text, in: RoundedRectangle(cornerRadius: Radius.control))
-            if let block = prompt.allowBlock {
+            if Self.showsSummary(prompt) {
+                Text(prompt.summary)
+                    .font(.system(.callout, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Spacing.regular)
+                    .padding(.vertical, Spacing.compact)
+                    .background(Surface.text, in: RoundedRectangle(cornerRadius: Radius.control))
+            }
+            if prompt.answeredInTerminal {
+                Text(Self.terminalNote)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if let block = prompt.allowBlock {
                 Text(Self.note(block))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             HStack(spacing: Spacing.compact) {
-                if prompt.allowBlock == nil {
-                    Button("Allow") { answer(true) }
-                        .buttonStyle(.kitPrimary)
+                if !prompt.answeredInTerminal {
+                    if prompt.allowBlock == nil {
+                        Button("Allow") { answer(true) }
+                            .buttonStyle(.kitPrimary)
+                    }
+                    Button("Deny") { answer(false) }
+                        .buttonStyle(.kitSecondary)
                 }
-                Button("Deny") { answer(false) }
-                    .buttonStyle(.kitSecondary)
                 Button("Show in Terminal", action: onShowTerminal)
                     .buttonStyle(.kitSecondary)
             }
@@ -60,8 +68,19 @@ struct WorkchatPermissionCard: View {
         switch toolName {
         case "Bash": "Claude wants to run a command"
         case "Edit", "Write", "NotebookEdit": "Claude wants to edit a file"
+        case "mcp__computer-use__request_access": "Claude asks for access to apps"
+        case "mcp__computer-use__request_full_control": "Claude asks to take over the screen"
         default: toolName.isEmpty ? "Claude asks for permission" : "Claude wants to use \(toolName)"
         }
+    }
+
+    /// A terminal dialog's note (#3700): Claude Code takes the answer to it
+    /// only from its own terminal.
+    static let terminalNote = "Only the terminal can answer this."
+
+    /// A call without arguments (`request_full_control`) has nothing to show.
+    static func showsSummary(_ prompt: SessionControl.PermissionPrompt) -> Bool {
+        !prompt.answeredInTerminal || !["", "{}"].contains(prompt.summary)
     }
 
     /// Why Allow is missing, in the Mac's words (the phone's `note` sends

@@ -27,6 +27,7 @@ import (
 	"watchtower/internal/externalmcp"
 	"watchtower/internal/extract"
 	"watchtower/internal/gittest"
+	"watchtower/internal/harness/acpkit/acpkittest"
 	_ "watchtower/internal/harness/all"
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/harness/codex/codexrun"
@@ -75,6 +76,8 @@ import (
 // binary, which would ignore the unknown arguments and run the whole suite
 // again — so a cmd test that syncs a PDF must be served the parse here.
 func TestMain(m *testing.M) {
+	// The stand-in tool server of a scripted ACP agent (openCodeStub).
+	acpkittest.Main(os.Getenv(acpkittest.EnvScenario))
 	// Read tests' audit lines stay out of the machine's unified log.
 	auditlog.SetSinkForTest(func(string) {})
 	// Background AI reads allowed unless a test injects a consent reader.

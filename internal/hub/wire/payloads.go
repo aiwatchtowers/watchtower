@@ -273,7 +273,15 @@ type HeartbeatCapabilities struct {
 	// heartbeat copy (#3549): FirstLoadOn; absent from an older hub, whose
 	// phone then does not wait for a hint.
 	FirstLoad string `json:"first_load,omitempty"`
+	// WatchmanStart says the hub takes watchman_start and
+	// watchman_start_draft (#3675): WatchmanStartOn; absent without Watchman
+	// and from an older hub, whose phone then does not offer the start.
+	WatchmanStart string `json:"watchman_start,omitempty"`
 }
+
+// WatchmanStartOn is the watchman_start capability of a hub that starts a
+// session with Watchman.
+const WatchmanStartOn = "on"
 
 // FirstLoadOn is the first_load capability of a hub that sends the first-load
 // hint.

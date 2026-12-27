@@ -11,7 +11,7 @@ import (
 )
 
 // LocalOutage is how long the local model has been missing (ai_local_outage,
-// see 00268).
+// see 00271).
 type LocalOutage struct {
 	Since time.Time
 	Seen  time.Time // the last look that found it missing
@@ -121,7 +121,7 @@ func busyUntilDeadline(ctx context.Context, conn *sql.Conn) (restore func() erro
 }
 
 // LocalSent is one call of ticked data sent to a provider because the local
-// model was missing (ai_local_sent, see 00268).
+// model was missing (ai_local_sent, see 00271).
 type LocalSent struct {
 	ID       int64
 	At       time.Time

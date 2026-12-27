@@ -17,7 +17,7 @@ extension HubSession {
         chats.start(store: store)
         let hubName: @MainActor () -> String = { [weak self] in self?.displayName ?? "" }
         inbox.hubName = hubName
-        watchman.start(hubName: hubName)
+        watchman.start(hubName: hubName, sessionStarts: sessionStarts)
         notificationSettings.hubName = hubName
         notificationSettings.observe()
         inbox.observe(store: store, outbox: outbox)

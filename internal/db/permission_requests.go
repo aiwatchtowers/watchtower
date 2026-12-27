@@ -39,14 +39,20 @@ type PermissionRequest struct {
 	Status            string
 	CreatedAt         time.Time
 	DecidedAt         sql.NullString // agent-state stamp layout
-	DecidedBy         sql.NullString // the phone's name, "Mac" for the Desktop's Workchat card, "watchman" for the twin, PermissionByOwnersPass; NULL otherwise
+	// TerminalCallID is the tool_use_id of a call whose dialog only the
+	// terminal can answer (terminal_dialogs.go); "" = an ordinary prompt.
+	TerminalCallID string
+	DecidedBy      sql.NullString // the phone's name, "Mac" for the Desktop's Workchat card, "watchman" for the twin, PermissionByOwnersPass; NULL otherwise
 }
 
 // OpenPermissionRequest records the session's agent state `approval` at time at
 // (SetTerminalAgentState's own guarded UPDATE; a guard that holds the write
 // back does not stop the request), then in one short transaction marks the
 // session's older pending requests answered_on_mac (one prompt at a time per
-// session) and inserts the new one pending. It returns the new row's id.
+// session) and inserts the new one pending. It returns the new row's id. A
+// terminal dialog's row (TerminalCallID) is not superseded: its own call says
+// when it ended; while one is open the approval's stamp moves to at, so the
+// Workchat reads the new prompt (its state was `approval` already).
 func (db *DB) OpenPermissionRequest(sessionRowID, workbenchID int64, sessionID string, toolName, summary string,
 	summaryClipped bool, at time.Time, order AgentOrder) (int64, error) {
 	if _, err := db.SetTerminalAgentState(sessionRowID, workbenchID, sessionID, "approval", at, "", nil, false, order); err != nil {
@@ -78,13 +84,17 @@ func (db *DB) OpenPermissionRequest(sessionRowID, workbenchID int64, sessionID s
 	return id, nil
 }
 
+// closeOlderPrompts closes the session's pending ordinary prompts for a newer
+// one, waiting or answered at once by a pass. An open terminal dialog stays,
+// and the approval's stamp then moves to stamp: the state does not change, but
+// the prompt the Workchat shows does.
 func closeOlderPrompts(tx *sql.Tx, sessionRowID int64, stamp string) error {
 	if _, err := tx.Exec(`UPDATE permission_requests SET status = ?, decided_at = ?
-		WHERE terminal_session_id = ? AND status = ?`,
+		WHERE terminal_session_id = ? AND status = ? AND terminal_call_id = ''`,
 		PermissionAnsweredOnMac, stamp, sessionRowID, PermissionPending); err != nil {
 		return fmt.Errorf("closing older permission requests of session %d: %w", sessionRowID, err)
 	}
-	return nil
+	return bumpApprovalOverDialog(tx, sessionRowID, stamp)
 }
 
 // GetPermissionRequest reads one request; read-only. A created_at that is
@@ -93,9 +103,9 @@ func (db *DB) GetPermissionRequest(id int64) (*PermissionRequest, error) {
 	var r PermissionRequest
 	var created string
 	err := db.QueryRow(`SELECT id, terminal_session_id, workbench_id, tool_name, summary, summary_clipped, status,
-		created_at, decided_at, decided_by FROM permission_requests WHERE id = ?`, id).
+		created_at, decided_at, decided_by, terminal_call_id FROM permission_requests WHERE id = ?`, id).
 		Scan(&r.ID, &r.TerminalSessionID, &r.WorkbenchID, &r.ToolName, &r.Summary, &r.SummaryClipped, &r.Status,
-			&created, &r.DecidedAt, &r.DecidedBy)
+			&created, &r.DecidedAt, &r.DecidedBy, &r.TerminalCallID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrPermissionRequestNotFound
 	}

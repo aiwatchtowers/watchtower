@@ -24,13 +24,15 @@ enum CodeHandoffTarget: Hashable {
 struct CodeHandoffSessionChoice: Identifiable, Equatable {
     let session: TerminalSession
     let state: SessionSwitcherPresentation.State
+    /// A call that may be drawing its own dialog in the terminal (#3700).
+    var terminalDialog = false
 
     var id: Int64 { session.id }
     /// A Return would answer the permission prompt it shows.
-    var isWaitingForApproval: Bool { state.kind == .needsApproval }
+    var isWaitingForApproval: Bool { state.kind == .needsApproval || terminalDialog }
     /// A paste would go into the permission prompt it shows, or may show
     /// with nobody to tell (Watchtower lost the agent's events).
-    var takesNoText: Bool { state.mayShowDialog }
+    var takesNoText: Bool { state.mayShowDialog || terminalDialog }
 }
 
 /// "Hand to Session" (⌥⌘↩, spec 2026-10-02 §9.5; board #399), on
@@ -122,7 +124,10 @@ final class CodeHandoffCenter {
         guard let vm = workbenches, let live = terminalCenter?.liveIDs else { return [] }
         return vm.orderedSessions(projectID: workbenchID)
             .filter { $0.kind.isAgent && live.contains($0.id) }
-            .map { CodeHandoffSessionChoice(session: $0, state: vm.sessionControlState($0)) }
+            .map {
+                CodeHandoffSessionChoice(session: $0, state: vm.sessionControlState($0),
+                                         terminalDialog: vm.agentStates?.statuses[$0.id]?.terminalDialog ?? false)
+            }
     }
 
     /// The sheet's new-session entries, one per agent in a fixed order, each

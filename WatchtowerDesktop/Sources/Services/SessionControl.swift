@@ -59,7 +59,7 @@ final class SessionControl {
     /// submitted), the owner's text in the prompt.
     func lineCheck(_ sessionID: Int64) -> LineCheck {
         guard let current = status(sessionID) else { return .sessionGone }
-        if current.state.kind == .needsApproval { return .hold(.needsApproval) }
+        if current.promptUp { return .hold(.needsApproval) }
         if current.eventsLost { return .hold(.eventsLost) }
         guard isIdle(sessionID, status: current), !justSubmitted(sessionID, status: current) else {
             guard waitsForFirstTurn(sessionID, status: current) else { return .hold(.agentBusy) }
@@ -80,7 +80,7 @@ final class SessionControl {
     /// form it opens mid-turn raises no state) keeps `lineCheck`.
     func workchatLineCheck(_ sessionID: Int64) -> LineCheck {
         guard let current = status(sessionID) else { return .sessionGone }
-        if current.state.kind == .needsApproval { return .hold(.needsApproval) }
+        if current.promptUp { return .hold(.needsApproval) }
         if current.eventsLost { return .hold(.eventsLost) }
         guard isIdle(sessionID, status: current) || Self.isWorking(current) else { return .hold(.agentBusy) }
         if justSubmitted(sessionID, status: current) { return .hold(.agentBusy) }
@@ -229,25 +229,37 @@ final class SessionControl {
         let summary: String
         /// Why only a deny may answer it here; nil when an allow may.
         let allowBlock: PermissionAllowBlock?
+        /// A dialog Claude Code draws itself (computer use, #3700): only the
+        /// terminal answers it, so there is neither Allow nor Deny here.
+        var answeredInTerminal = false
     }
 
-    /// The session's newest pending permission request; nil when none.
+    /// How long such a call runs before its card shows.
+    static let terminalDialogDelay = SessionAgentStatus.terminalDialogDelay
+
+    /// The session's pending permission request to show; nil when none
+    /// (`TerminalSessionQueries.shownRequestClause`: a prompt that can be
+    /// answered here comes before a terminal dialog).
     func pendingPermission(_ sessionID: Int64) async throws -> PermissionPrompt? {
-        try await dbPool.read { db in
+        let shownFrom = SessionAgentStatus.formatStamp(now().addingTimeInterval(-Self.terminalDialogDelay))
+        return try await dbPool.read { db in
+            let call = try TerminalSessionQueries.terminalCallColumn(db)
             guard let row = try Row.fetchOne(
                 db,
                 sql: """
-                    SELECT id, tool_name, summary, summary_clipped FROM permission_requests
-                    WHERE terminal_session_id = ? AND status = 'pending'
-                    ORDER BY id DESC LIMIT 1
+                    SELECT id, tool_name, summary, summary_clipped, \(call) <> '' AS in_terminal FROM permission_requests
+                    WHERE terminal_session_id = ? \(TerminalSessionQueries.shownRequestClause(call: call))
                     """,
-                arguments: [sessionID]
+                arguments: [sessionID, shownFrom]
             ) else { return nil }
             let toolName: String = row["tool_name"]
             let summary: String = row["summary"]
+            let inTerminal: Bool = row["in_terminal"]
             return PermissionPrompt(
                 id: row["id"], toolName: toolName, summary: summary,
-                allowBlock: Self.allowBlock(toolName: toolName, summary: summary, clippedByGo: row["summary_clipped"])
+                allowBlock: inTerminal ? nil
+                    : Self.allowBlock(toolName: toolName, summary: summary, clippedByGo: row["summary_clipped"]),
+                answeredInTerminal: inTerminal
             )
         }
     }
@@ -259,11 +271,14 @@ final class SessionControl {
         /// Not pending (any more): its status, `""` when the row is gone.
         case notPending(String)
         case allowBlocked(PermissionAllowBlock)
+        /// A terminal dialog: neither Allow nor Deny is taken (#3700).
+        case terminalOnly
         case notRunning
     }
 
     /// Decides one request of `sessionID`. Order: the row exists (else
-    /// `notFound`) and is pending (else `notPending`) → an allow that may
+    /// `notFound`) and is pending (else `notPending`) → it is no terminal
+    /// dialog (else `terminalOnly`) → an allow that may
     /// be given (`PermissionAllowBlock`; a deny always may) → the session
     /// runs → one guarded `UPDATE … WHERE status = 'pending'`, so an answer
     /// that got there first leaves this one `notPending`. Only the hook's
@@ -271,6 +286,7 @@ final class SessionControl {
     func answerPermission(requestID: Int64, sessionID: Int64, allow: Bool, decidedBy: String) async throws -> PermissionAnswer {
         guard let current = try await storedRequest(requestID, sessionID: sessionID) else { return .notFound }
         guard current.status == "pending" else { return .notPending(current.status) }
+        guard !current.answeredInTerminal else { return .terminalOnly }
         if allow, let block = current.allowBlock { return .allowBlocked(block) }
         guard terminalCenter.liveIDs.contains(sessionID) else { return .notRunning }
         let decided = allow ? "allowed" : "denied"
@@ -298,22 +314,25 @@ final class SessionControl {
         let status: String
         /// Why only a deny may answer it; nil when an allow may.
         let allowBlock: PermissionAllowBlock?
+        let answeredInTerminal: Bool
     }
 
     /// The row when it is `sessionID`'s request; nil otherwise.
     private func storedRequest(_ requestID: Int64, sessionID: Int64) async throws -> StoredRequest? {
         try await dbPool.read { db in
+            let call = try TerminalSessionQueries.terminalCallColumn(db)
             guard let row = try Row.fetchOne(
                 db,
                 sql: """
-                    SELECT status, tool_name, summary, summary_clipped FROM permission_requests
+                    SELECT status, tool_name, summary, summary_clipped, \(call) <> '' AS in_terminal FROM permission_requests
                     WHERE id = ? AND terminal_session_id = ?
                     """,
                 arguments: [requestID, sessionID]
             ) else { return nil }
             return StoredRequest(
                 status: row["status"],
-                allowBlock: Self.allowBlock(toolName: row["tool_name"], summary: row["summary"], clippedByGo: row["summary_clipped"])
+                allowBlock: Self.allowBlock(toolName: row["tool_name"], summary: row["summary"], clippedByGo: row["summary_clipped"]),
+                answeredInTerminal: row["in_terminal"]
             )
         }
     }

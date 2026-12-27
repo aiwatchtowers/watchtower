@@ -3738,9 +3738,13 @@ CREATE TABLE IF NOT EXISTS permission_requests (
     status              TEXT NOT NULL CHECK (status IN ('pending','allowed','denied','answered_on_mac','expired')),
     created_at          TEXT NOT NULL,                       -- agent-state stamp layout
     decided_at          TEXT,
-    decided_by          TEXT                                 -- the phone's name, or 'watchman'; NULL otherwise
+    decided_by          TEXT,                                -- the phone's name, or 'watchman'; NULL otherwise
+    terminal_call_id    TEXT NOT NULL DEFAULT '',            -- 00268: tool_use_id of a dialog only the terminal answers; '' = an ordinary prompt
+    terminal_agent_id   TEXT NOT NULL DEFAULT ''             -- 00268: the subagent that made that call; '' = the main agent
 );
 CREATE INDEX IF NOT EXISTS idx_permission_requests_session ON permission_requests(terminal_session_id, status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_permission_requests_terminal_call
+    ON permission_requests(terminal_session_id, terminal_call_id) WHERE terminal_call_id <> '';
 
 -- Agent instructions (00137): the owner's global session instructions / target procedure
 -- (one row per scope; an empty body deletes the row) and mined repeat suggestions.
@@ -5001,7 +5005,7 @@ CREATE TABLE IF NOT EXISTS notification_events (
 );
 CREATE INDEX IF NOT EXISTS idx_notification_events_created ON notification_events(created_at, key);
 
--- ai_local_state: work kept for the local model ("On This Mac Only", see 00266). Holds ids, codes and counts, never text of messages. reason (a localonly.Reason code) and reason_at: why the last call of a waiting row did not run and when, '' = not noted or it reached the model. kind: waiting (model unavailable; at = the earliest wait), failing (attempts so far, 0 = tried without a failure that counts; at = the last one), skipped (given up on after 3 failures, or, a recap or chapters, after one try of the local model or 3 timeouts of the cloud model: attempts 0 = too long, 1 = failed, 3 = no answer in time; at = the time of the skip). Failing and skipped rows are deleted 30 days after at, waiting rows never by age. tag = the AI call's tag, item = an id its pipeline chooses ('' = the whole tag), at = UTC '2006-01-02T15:04:05Z'.
+-- ai_local_state: work kept for the local model ("On This Mac Only", see 00269). Holds ids, codes and counts, never text of messages. reason (a localonly.Reason code) and reason_at: why the last call of a waiting row did not run and when, '' = not noted or it reached the model. kind: waiting (model unavailable; at = the earliest wait), failing (attempts so far, 0 = tried without a failure that counts; at = the last one), skipped (given up on after 3 failures, or, a recap or chapters, after one try of the local model or 3 timeouts of the cloud model: attempts 0 = too long, 1 = failed, 3 = no answer in time; at = the time of the skip). Failing and skipped rows are deleted 30 days after at, waiting rows never by age. tag = the AI call's tag, item = an id its pipeline chooses ('' = the whole tag), at = UTC '2006-01-02T15:04:05Z'.
 CREATE TABLE IF NOT EXISTS ai_local_state (
     kind     TEXT NOT NULL CHECK (kind IN ('waiting', 'failing', 'skipped')),
     tag      TEXT NOT NULL,
@@ -5013,7 +5017,7 @@ CREATE TABLE IF NOT EXISTS ai_local_state (
     PRIMARY KEY (kind, tag, item)
 );
 
--- ai_local_outage: at most one row, present while the local model is missing (see 00268). since = first found missing, seen = the last look that found it missing, both UTC '2006-01-02T15:04:05Z'; server and model = what was looked for, '' matches none.
+-- ai_local_outage: at most one row, present while the local model is missing (see 00271). since = first found missing, seen = the last look that found it missing, both UTC '2006-01-02T15:04:05Z'; server and model = what was looked for, '' matches none.
 CREATE TABLE IF NOT EXISTS ai_local_outage (
     id     INTEGER PRIMARY KEY CHECK (id = 1),
     since  TEXT NOT NULL,
@@ -5022,7 +5026,7 @@ CREATE TABLE IF NOT EXISTS ai_local_outage (
     model  TEXT NOT NULL DEFAULT ''
 );
 
--- ai_local_sent: calls of ticked data sent to a provider because the local model was missing (see 00268). Never text or message ids. at = UTC '2006-01-02T15:04:05Z', tag = the AI call's tag, sources = JSON array of the ticked sources, outage = the since of the outage the call belongs to. Rows are deleted 30 days after at.
+-- ai_local_sent: calls of ticked data sent to a provider because the local model was missing (see 00271). Never text or message ids. at = UTC '2006-01-02T15:04:05Z', tag = the AI call's tag, sources = JSON array of the ticked sources, outage = the since of the outage the call belongs to. Rows are deleted 30 days after at.
 CREATE TABLE IF NOT EXISTS ai_local_sent (
     id       INTEGER PRIMARY KEY,
     at       TEXT NOT NULL,

@@ -15,6 +15,7 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"watchtower/internal/db"
+	"watchtower/internal/foldertools"
 	"watchtower/internal/tools"
 )
 
@@ -66,6 +67,9 @@ type Server struct {
 	recipeSources func(automationID int64) []string
 
 	readyFile string // WithReadyFile
+	readyLock readyLock
+
+	folder *foldertools.Folder // WithFolder
 }
 
 // ServerOption customizes NewServer additively, so existing call sites keep
@@ -142,9 +146,8 @@ func WithReadyFile(path string) ServerOption {
 	return func(srv *Server) { srv.readyFile = path }
 }
 
-// NewServer builds an MCP server over the given database and registers every
-// domain tool.
-func NewServer(database *db.DB, opts ...ServerOption) *Server {
+// newBareServer is a server with its options applied and no tool.
+func newBareServer(opts []ServerOption) *Server {
 	srv := &Server{s: mcpsdk.NewServer(&mcpsdk.Implementation{
 		Name:    "watchtower",
 		Title:   "Watchtower",
@@ -153,6 +156,13 @@ func NewServer(database *db.DB, opts ...ServerOption) *Server {
 	for _, opt := range opts {
 		opt(srv)
 	}
+	return srv
+}
+
+// NewServer builds an MCP server over the given database and registers every
+// domain tool.
+func NewServer(database *db.DB, opts ...ServerOption) *Server {
+	srv := newBareServer(opts)
 	// Dev mode supplies no registry: build the read-only one so the migrated
 	// read tools mount. Chat mode's WithRegistry already set a registry (with
 	// write tools) and mountWrites=true. Either way the migrated reads dispatch
@@ -191,6 +201,9 @@ func NewServer(database *db.DB, opts ...ServerOption) *Server {
 	registerRegistry(srv.s, database, srv.registry, srv.binding, srv.mountWrites, callHooks{
 		filter: srv.toolFilter, gate: srv.callGate, resultCheck: srv.resultCheck,
 	})
+	if srv.folder != nil {
+		srv.folder.Register(srv.s)
+	}
 
 	return srv
 }

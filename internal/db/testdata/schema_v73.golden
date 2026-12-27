@@ -540,6 +540,10 @@ CREATE INDEX idx_period_summaries_period ON period_summaries(period_from, period
 index	idx_permission_requests_session
 CREATE INDEX idx_permission_requests_session ON permission_requests(terminal_session_id, status)
 
+index	idx_permission_requests_terminal_call
+CREATE UNIQUE INDEX idx_permission_requests_terminal_call
+ON permission_requests(terminal_session_id, terminal_call_id) WHERE terminal_call_id <> ''
+
 index	idx_pipeline_runs_host_origin
 CREATE UNIQUE INDEX idx_pipeline_runs_host_origin ON pipeline_runs(host, origin_id)
 
@@ -3327,7 +3331,7 @@ status TEXT NOT NULL CHECK (status IN ('pending','allowed','denied','answered_on
 created_at TEXT NOT NULL,
 decided_at TEXT,
 decided_by TEXT
-)
+, terminal_call_id TEXT NOT NULL DEFAULT '', terminal_agent_id TEXT NOT NULL DEFAULT '')
 
 table	pipeline_runs
 CREATE TABLE pipeline_runs (
@@ -7612,6 +7616,8 @@ GROUP BY up.ancestor
 7	created_at	TEXT	notnull=1	dflt=NULL	pk=0
 8	decided_at	TEXT	notnull=0	dflt=NULL	pk=0
 9	decided_by	TEXT	notnull=0	dflt=NULL	pk=0
+10	terminal_call_id	TEXT	notnull=1	dflt=''	pk=0
+11	terminal_agent_id	TEXT	notnull=1	dflt=''	pk=0
 
 ## pipeline_runs
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1

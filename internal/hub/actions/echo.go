@@ -2,6 +2,7 @@ package actions
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -196,6 +197,33 @@ func decodeStored(b []byte) (Outcome, bool) {
 		}
 	}
 	return o, true
+}
+
+// KeepInterrupted puts result into the outcome_unknown r is answered with
+// when the hub stops before r's own outcome is committed. It writes in the
+// caller's transaction, during r's handler; once r is decided it changes
+// nothing.
+func KeepInterrupted(tx *sql.Tx, r Request, result map[string]any) error {
+	o := failed(reasonOutcomeUnknown, restartedMessage)
+	o.Result = result
+	echo, err := encodeStored(o)
+	if err != nil {
+		return err
+	}
+	var seq uint64
+	if r.Action.ActionSeq != nil {
+		seq = *r.Action.ActionSeq
+	}
+	return state.KeepBegunEcho(tx, mailbox{linkedAt: r.LinkedAt}.ledgerKey(r.RecordName, seq), echo)
+}
+
+// interrupted is the answer of a begun record: the one KeepInterrupted
+// stored, or a plain outcome_unknown.
+func interrupted(stored []byte) Outcome {
+	if o, ok := decodeStored(stored); ok {
+		return o
+	}
+	return failed(reasonOutcomeUnknown, restartedMessage)
 }
 
 // echoPayload is the action rewritten with o (the Swift echoRecord): the
