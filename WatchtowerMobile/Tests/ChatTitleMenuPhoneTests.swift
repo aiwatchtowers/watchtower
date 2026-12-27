@@ -308,7 +308,16 @@ final class ChatTitleMenuPhoneTests: WatchmanBranchHarness {
     /// The Watchman header's menu, opened, and the header's accessibility labels.
     private func openedHeader(_ window: UIWindow) async throws -> (lines: [String], labels: [String]) {
         let bar = try XCTUnwrap(all(UINavigationBar.self, in: window).first)
-        let button = try XCTUnwrap(all(UIButton.self, in: bar).first { $0.menu != nil }, "the header has a menu")
+        // The bar may be redrawn a moment after the models are read.
+        let found = { self.all(UIButton.self, in: bar).first { $0.menu != nil } }
+        try await pollBounded({ found() != nil }, "the header has a menu")
+        let button = try XCTUnwrap(found())
+        // The button has no label of its own: it lies over the two-line header, which another bar button would not.
+        let label = try XCTUnwrap(HostedStack.accessibilityLabels(in: bar).first { $0.contains("#412") }, "the header")
+        let header = try XCTUnwrap(HostedStack.accessibilityFrames(in: bar, labelled: label).first)
+        let area = button.convert(button.bounds, to: nil)
+        XCTAssertGreaterThan(header.width, 0)
+        XCTAssertTrue(area.contains(CGPoint(x: header.midX, y: header.midY)), "the menu \(area) is on the header \(header)")
         button.sendActions(for: .menuActionTriggered)
         await settle()
         return (lines(try XCTUnwrap(button.menu)), HostedStack.accessibilityLabels(in: bar))
