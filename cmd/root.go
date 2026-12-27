@@ -26,6 +26,7 @@ import (
 	"watchtower/internal/logredact"
 	"watchtower/internal/providers"
 	"watchtower/internal/repl"
+	"watchtower/internal/secretstore"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -52,13 +53,14 @@ var rootCmd = &cobra.Command{
 // the flag in config. Skips silently when no config / no DB exists. It
 // also points the LLM call records at their spool first (wireLLMUsage).
 //
-// The daemon (sync --daemon) whose upgrade meets a key failure does not exit
-// here: it marks the upgrade deferred and runs it in openDaemonDatabase,
-// which waits out a locked key and logs any other key failure
-// (daemonOpenFailed); this pre-run has no log yet.
+// The daemon (sync --daemon) whose upgrade meets a key failure, or an
+// unencrypted original with no database beside it, does not exit here: it
+// marks the upgrade deferred and runs it in openDaemonDatabase, which waits
+// out a locked key and logs any other failure of these (daemonOpenFailed);
+// this pre-run has no log yet.
 func ensureSchemaFormat(cmd *cobra.Command, _ []string) error {
 	err := upgradeSchemaFormat()
-	if _, keyErr := classifyKeyError(err); keyErr && cmd == syncCmd && syncFlagDaemon {
+	if _, keyErr := explainKeyError(err); keyErr && cmd == syncCmd && syncFlagDaemon {
 		schemaUpgradeDeferred.Store(true)
 		return nil
 	}
@@ -165,17 +167,23 @@ func wireAIConsent() {
 }
 
 // keyStore is the process's one database key store, on the system Keychain
-// (dbkey.SystemKeychain is nil off darwin: no key kind there, new files stay
-// plaintext). A var so tests swap it (withTestKeyStore); nil means no key
-// source.
+// (dbkey.SystemKeychain is nil off darwin: the store then makes dev keys, a
+// file beside the database). A var so tests swap it (withTestKeyStore); nil
+// means no key source.
 var keyStore = sync.OnceValue(func() *dbkey.Store { return dbkey.NewStore(dbkey.SystemKeychain()) })
 
-// wireKeySource installs keyStore as every opener's key source. It runs for
-// every command (cobra.OnInitialize), including the ones whose own
-// PersistentPreRunE replaces the root's (db compact, diagnostics, mcp, the
-// hooks…), and before lookupRunTrigger's first open. internal/* tests never
-// install it, so they stay plaintext.
+// secretBackend builds the store of the accounts' sign-ins, which takes its
+// key from the source wireKeySource installs. A var so tests swap it, as
+// keyStore (withTestKeyStore).
+var secretBackend = func() secretstore.Backend { return db.NewSecretBackend(nil) }
+
+// wireKeySource installs keyStore as every opener's key source, and the
+// sign-in store. It runs for every command (cobra.OnInitialize), including
+// the ones whose own PersistentPreRunE replaces the root's (db compact,
+// diagnostics, mcp, the hooks…), and before lookupRunTrigger's first open.
+// internal/* tests never install it, so they stay plaintext.
 func wireKeySource() {
+	secretstore.SetBackend(secretBackend())
 	if s := keyStore(); s != nil {
 		db.SetKeySource(s)
 		return

@@ -15,6 +15,16 @@ func (s *Store) SetRand(r io.Reader) { s.rand = r }
 // SetNow replaces the clock for created_at and set-aside stamps.
 func (s *Store) SetNow(now func() time.Time) { s.now = now }
 
+// ReadDevKey is readDevKey.
+var ReadDevKey = readDevKey
+
+// SetReadBack replaces the read that checks a new dbkey.dev, until the
+// returned restore.
+func (s *Store) SetReadBack(fn func(dir string) ([]byte, error)) (restore func()) {
+	s.readBack = fn
+	return func() { s.readBack = readDevKey }
+}
+
 // UpdateFixtures reports whether -update was given.
 func UpdateFixtures() bool { return *update }
 

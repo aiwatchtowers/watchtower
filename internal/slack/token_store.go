@@ -1,15 +1,14 @@
 package slack
 
 import (
-	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
+	"io/fs"
 	"strings"
 	"time"
 
-	"watchtower/internal/fsutil"
+	"watchtower/internal/secretstore"
 )
 
 type Token struct {
@@ -22,7 +21,7 @@ type Token struct {
 	Scope string `json:"scope,omitempty"`
 	// RefreshToken, ExpiresAt and RefreshExpiresAt are set only for a token
 	// with rotation; a token without them (the retired shared app, a company
-	// app without rotation, files written earlier) is used as is.
+	// app without rotation, tokens saved earlier) is used as is.
 	RefreshToken     string    `json:"refresh_token,omitempty"`
 	ExpiresAt        time.Time `json:"expires_at,omitzero"`
 	RefreshExpiresAt time.Time `json:"refresh_expires_at,omitzero"`
@@ -30,8 +29,8 @@ type Token struct {
 	// a refresh that left an expiry inside its window is not repeated.
 	RefreshedAt time.Time `json:"refreshed_at,omitzero"`
 	// ClientID and AppID name the Slack app the token was issued through.
-	// When they differ from the account row, the file is the truth (A6);
-	// empty on files written before they were recorded.
+	// When they differ from the account row, the token is the truth (A6);
+	// empty on tokens saved before they were recorded.
 	ClientID string `json:"client_id,omitempty"`
 	AppID    string `json:"app_id,omitempty"`
 }
@@ -54,23 +53,23 @@ func (t *Token) HasScope(scope string) bool {
 	return false
 }
 
-type TokenStore struct {
-	path string
-}
+// TokenStore keeps one Slack account's token; Exists, Delete, Lock and
+// CheckWritable are the sign-in store's. Every save and every refresh holds
+// the Lock, and a waiter loads again after taking it.
+type TokenStore struct{ secretstore.Item }
 
 func NewTokenStore(workspaceDir string, accountID int64) *TokenStore {
-	return &TokenStore{
-		path: filepath.Join(workspaceDir, fmt.Sprintf("slack_token_%d.json", accountID)),
-	}
+	return &TokenStore{secretstore.Item{Dir: workspaceDir, Kind: secretstore.SlackToken, AccountID: accountID}}
 }
 
+// Load returns nil, nil when no token is saved.
 func (s *TokenStore) Load() (*Token, error) {
-	data, err := os.ReadFile(s.path)
+	data, err := s.Item.Load()
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("reading slack token: %w", err)
+		return nil, err
 	}
 	var token Token
 	if err := json.Unmarshal(data, &token); err != nil {
@@ -80,43 +79,9 @@ func (s *TokenStore) Load() (*Token, error) {
 }
 
 func (s *TokenStore) Save(t *Token) error {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return fmt.Errorf("creating token directory: %w", err)
-	}
 	data, err := json.MarshalIndent(t, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshaling slack token: %w", err)
 	}
-	return fsutil.WriteFileAtomic(s.path, data, 0o600)
-}
-
-// Lock takes the per-account flock (<token file>.lock) that every token-file
-// write and every refresh holds; the returned func releases it. A waiter
-// re-reads the file after taking the lock.
-func (s *TokenStore) Lock(ctx context.Context) (func(), error) {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return nil, fmt.Errorf("creating token directory: %w", err)
-	}
-	unlock, err := fsutil.LockFile(ctx, s.path+".lock")
-	if err != nil {
-		return nil, fmt.Errorf("locking slack token: %w", err)
-	}
-	return unlock, nil
-}
-
-func (s *TokenStore) Delete() error {
-	err := os.Remove(s.path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	return err
-}
-
-func (s *TokenStore) Exists() bool {
-	_, err := os.Stat(s.path)
-	return err == nil
-}
-
-func (s *TokenStore) Path() string {
-	return s.path
+	return s.Item.Save(data)
 }

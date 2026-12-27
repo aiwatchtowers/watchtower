@@ -261,7 +261,16 @@ func (c *Client) refreshIfCurrent(ctx context.Context, usedToken string) error {
 	return err
 }
 
+// refreshAndSave spends old's one-use refresh token and saves what came for
+// it; the caller holds the lock. A store that cannot save is found first, so
+// the refresh token is not spent for nothing; a failed save is tried once more.
+// A caller that gave up before the request sends none; once it is sent, the
+// answer is saved whatever becomes of the caller (the HTTP client's timeout
+// bounds it).
 func (c *Client) refreshAndSave(ctx context.Context, old *Token) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	cfg := c.cfg
 	if c.oauthSource != nil {
 		var err error
@@ -269,7 +278,10 @@ func (c *Client) refreshAndSave(ctx context.Context, old *Token) (string, error)
 			return "", fmt.Errorf("resolving the OAuth client: %w", err)
 		}
 	}
-	nt, err := refreshToken(ctx, cfg, old.RefreshToken, c.tokenEndpoint())
+	if err := c.store.CheckWritable(); err != nil {
+		return "", fmt.Errorf("the token is not refreshed, the new one could not be saved: %w", err)
+	}
+	nt, err := refreshToken(context.WithoutCancel(ctx), cfg, old.RefreshToken, c.tokenEndpoint())
 	if err != nil {
 		return "", err
 	}
@@ -277,7 +289,9 @@ func (c *Client) refreshAndSave(ctx context.Context, old *Token) (string, error)
 		nt.Scope = old.Scope
 	}
 	if err := c.store.Save(nt); err != nil {
-		return "", fmt.Errorf("saving refreshed token: %w", err)
+		if retryErr := c.store.Save(nt); retryErr != nil {
+			return "", fmt.Errorf("saving refreshed token: %w", retryErr)
+		}
 	}
 	c.logger.Printf("linear: access token refreshed")
 	return nt.AccessToken, nil

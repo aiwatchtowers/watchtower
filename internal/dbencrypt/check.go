@@ -7,7 +7,6 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/dbfile"
-	"watchtower/internal/dbkey"
 )
 
 // Check is the outcome of CheckDir, printed by `db encrypt --check --json`.
@@ -25,7 +24,8 @@ type Check struct {
 	FreeDiskBytes  int64 `json:"free_disk_bytes"`
 	NeedsDiskBytes int64 `json:"needs_disk_bytes"`
 	DiskOK         bool  `json:"disk_ok"`
-	// Skipped: "no_keychain", "gave_up" or "restored" (then Due is false).
+	// Skipped: "gave_up" or "restored" (then Due is false); older versions
+	// also answered "no_keychain".
 	Skipped  string `json:"skipped"`
 	Failures int    `json:"failures"`
 	// Swapped: some file is encrypted beside its plaintext original (a
@@ -38,7 +38,8 @@ type Check struct {
 	RestoreOffered bool `json:"restore_offered"`
 }
 
-// CheckDir reports whether Run has work in dir, by reads only: file headers
+// CheckDir reports whether Run has work in dir, or the error Run refuses the
+// files with (ErrOrphanTemp, ErrTwoPlaintext), by reads only: file headers
 // and sizes, the volume's free space, the Keychain's capability, and the
 // failure counter (readFailures: an immutable read-only connection keyed
 // with Store.LoadPending, which promotes nothing; unread, as 0, beside a
@@ -58,6 +59,9 @@ func CheckDir(dir string, opts Options) (Check, error) {
 	if marker != nil && marker.State == RestoreRestored && marker.Version == opts.Version {
 		c.Skipped = "restored"
 		return c, nil
+	}
+	if err := refuseTwoPlaintext(states); err != nil {
+		return c, err
 	}
 	sidecar, pending, err := keyFiles(dir)
 	if err != nil {
@@ -90,7 +94,7 @@ func CheckDir(dir string, opts Options) (Check, error) {
 			c.Reason = "leftover"
 		case ActionRetire, ActionCleanTemp, ActionFinishRestore:
 			repair = true
-		case ActionNone:
+		case ActionNone, ActionRefuse: // refused above
 		}
 		if s.Main == dbfile.Plaintext && !s.Restoring {
 			path := filepath.Join(dir, s.Name)
@@ -129,11 +133,7 @@ func CheckDir(dir string, opts Options) (Check, error) {
 			if opts.Store == nil {
 				return c, errors.New("dbencrypt: no key store")
 			}
-			switch kind, err := opts.Store.Capability(); {
-			case errors.Is(err, dbkey.ErrUnsupported) || (err == nil && kind != dbkey.KindMac):
-				c.Skipped = "no_keychain"
-				return c, nil
-			case err != nil:
+			if _, err := opts.Store.Capability(); err != nil {
 				return c, err
 			}
 		}

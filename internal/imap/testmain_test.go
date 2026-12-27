@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"watchtower/internal/db"
+	"watchtower/internal/secretstore"
+	"watchtower/internal/secretstore/secretstoretest"
 )
 
 // TestMain installs the db schema template cache before running tests.
@@ -16,5 +18,6 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
 		os.Exit(1)
 	}
+	secretstore.SetBackend(secretstoretest.New())
 	os.Exit(m.Run())
 }

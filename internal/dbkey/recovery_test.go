@@ -567,6 +567,31 @@ func TestCreateRecovery_RequiresMacKey(t *testing.T) {
 	})
 }
 
+// Unlock refuses a phrase beside a plaintext database, so none is made there.
+func TestCreateRecoveryRefusesBesideAPlaintextDatabase(t *testing.T) {
+	dir := t.TempDir()
+	s, f := newMacStore(t)
+	seedMacKey(t, f, dir, recID, randomKey(t))
+	writeFile(t, dir, "watchtower.db", plaintextPage)
+	from := len(f.Calls())
+	before := dirNames(t, dir)
+	_, err := s.CreateRecovery(dir)
+	if !errors.Is(err, dbkey.ErrRecoveryNotNeeded) || !strings.Contains(err.Error(), "encrypt the database first") {
+		t.Fatalf("CreateRecovery = %v, want the refusal to say what to do first", err)
+	}
+	if after := dirNames(t, dir); !slices.Equal(before, after) {
+		t.Fatalf("files %v -> %v", before, after)
+	}
+	if calls := f.Calls()[from:]; len(calls) != 0 {
+		t.Fatalf("Keychain calls %v", calls)
+	}
+	// Once it is encrypted, the phrase is made.
+	writeFile(t, dir, "watchtower.db", encryptedPage)
+	if _, err := s.CreateRecovery(dir); err != nil {
+		t.Fatalf("CreateRecovery beside an encrypted database: %v", err)
+	}
+}
+
 func TestRecovery_RealKDFRoundTrip(t *testing.T) {
 	t.Cleanup(dbkey.UseRealKDF())
 	w := newRecWorkspace(t)

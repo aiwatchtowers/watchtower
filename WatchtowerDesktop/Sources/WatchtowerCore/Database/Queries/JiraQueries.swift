@@ -59,26 +59,13 @@ package enum JiraQueries {
 
     // MARK: - Connection Status
 
-    /// Check if any Jira token file exists in any workspace directory —
-    /// the legacy jira_token.json or a per-account jira_token_<id>.json
-    /// (multi-account, migration 00049).
-    package static func isConnected() -> Bool {
-        let basePath = Constants.databasePath
-        let fileManager = FileManager.default
-        guard let contents = try? fileManager.contentsOfDirectory(
-            atPath: basePath
-        ) else {
-            return false
-        }
-        for dir in contents {
-            guard let files = try? fileManager.contentsOfDirectory(atPath: "\(basePath)/\(dir)") else {
-                continue
-            }
-            if files.contains(where: { $0.hasPrefix("jira_token") && $0.hasSuffix(".json") }) {
-                return true
-            }
-        }
-        return false
+    /// Whether any Jira account is active: a `jira_accounts` row that is
+    /// neither removed nor purged.
+    package static func isConnected(_ db: Database) throws -> Bool {
+        try Bool.fetchOne(
+            db,
+            sql: "SELECT EXISTS(SELECT 1 FROM jira_accounts WHERE status NOT IN ('removed', 'purged'))"
+        ) ?? false
     }
 
     // MARK: - Boards

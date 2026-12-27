@@ -33,7 +33,7 @@ func TestTokenStore_RefreshFieldsRoundTrip(t *testing.T) {
 	// A token without rotation writes none of the new keys.
 	plain := NewTokenStore(dir, 4)
 	require.NoError(t, plain.Save(&Token{AccessToken: "xoxp-plain", TeamID: "T0ACME"}))
-	raw, err := os.ReadFile(plain.Path())
+	raw, err := plain.Item.Load()
 	require.NoError(t, err)
 	for _, key := range []string{"refresh_token", "expires_at", "refresh_expires_at", "client_id", "app_id"} {
 		assert.NotContains(t, string(raw), `"`+key+`"`)
@@ -61,8 +61,8 @@ func TestTokenStore_Lock(t *testing.T) {
 	store := NewTokenStore(dir, 6)
 	unlock, err := store.Lock(context.Background())
 	require.NoError(t, err)
-	_, err = os.Stat(store.Path() + ".lock")
-	require.NoError(t, err, "the lock lives beside the token file")
+	_, err = os.Stat(filepath.Join(dir, "slack_token_6.json.lock"))
+	require.NoError(t, err, "the lock keeps its name")
 
 	// A second holder waits; a cancelled context gives up.
 	ctx, cancel := context.WithCancel(context.Background())

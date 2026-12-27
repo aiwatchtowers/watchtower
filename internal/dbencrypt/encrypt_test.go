@@ -242,28 +242,8 @@ func TestRun_KeyOrigin(t *testing.T) {
 			t.Errorf("agentlog.db does not open with the dev key: %v", err)
 		}
 	})
-	noKeychain := func(t *testing.T, kc dbkey.Keychain) {
-		w := plainWorkspace(t)
-		w.install(dbkey.NewStore(kc))
-		before := snapshot(t, w.dir)
-		res, err := w.run()
-		if !errors.Is(err, ErrNoKeychain) || res.Skipped != "no_keychain" {
-			t.Fatalf("Run = %+v, %v; want ErrNoKeychain", res, err)
-		}
-		assertSnapshot(t, w.dir, before)
-	}
-	t.Run("dev capability", func(t *testing.T) { noKeychain(t, dbkeytest.NoEntitlement()) })
-	t.Run("unsupported", func(t *testing.T) { noKeychain(t, nil) })
-	t.Run("sidecar key missing", func(t *testing.T) {
-		w := plainWorkspace(t)
-		writeSidecar(t, w.dir, dbkey.SidecarFile, "00112233445566778899aabbccddeeff", dbkey.KindMac)
-		before := snapshot(t, w.dir)
-		_, err := w.run()
-		if !errors.Is(err, dbkey.ErrKeyMissing) {
-			t.Fatalf("Run: %v; want ErrKeyMissing", err)
-		}
-		assertSnapshot(t, w.dir, before)
-	})
+	// A dev key and a lost key: TestEncryptWithADevKey and
+	// TestEncryptReplacesALostKey.
 }
 
 func writeSidecar(t *testing.T, dir, name, id string, kind dbkey.Kind) {
@@ -518,9 +498,24 @@ func TestRun_NotCountedFailures(t *testing.T) {
 			_, err := w.run()
 			return err
 		},
+		"exposed key file": func(t *testing.T, w *ws) error {
+			key, err := dbkey.NewStore(nil).ForNew(w.dir)
+			clear(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(w.path(dbkey.DevKeyFile), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			before := snapshot(t, w.dir)
+			_, err = w.run()
+			assertSnapshot(t, w.dir, before)
+			return err
+		},
 	}
 	want := map[string]error{"busy": ErrBusy, "in use": ErrInUse, "disk": ErrDisk,
-		"interrupted": ErrInterrupted, "unsupported": ErrUnsupportedFS, "locked": dbkey.ErrLocked}
+		"interrupted": ErrInterrupted, "unsupported": ErrUnsupportedFS, "locked": dbkey.ErrLocked,
+		"exposed key file": dbkey.ErrKeyFileExposed}
 	for name, run := range cases {
 		t.Run(name, func(t *testing.T) {
 			w := plainWorkspace(t)

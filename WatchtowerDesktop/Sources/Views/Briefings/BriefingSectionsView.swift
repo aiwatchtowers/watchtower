@@ -44,6 +44,8 @@ struct BriefingSectionsView: View {
     var onOpen: (BriefingLink) -> Void = { _ in }
     var onMakeTask: (BriefingTaskSource) async -> String? = { _ in nil }
 
+    /// Optional: the view also renders without an app state (its tests).
+    @Environment(AppState.self) private var appState: AppState?
     @State private var makingTask = false
     @State private var makeTaskError: String?
     @State private var jiraConnected = false
@@ -64,10 +66,10 @@ struct BriefingSectionsView: View {
     }
 
     /// Jira link badges need the connection and site; both are read off the
-    /// main thread (a directory listing and a database read), once per
-    /// appearance.
+    /// main thread (database reads), once per appearance.
     private func loadJiraConfig() async {
-        jiraConnected = await Task.detached { JiraQueries.isConnected() }.value
+        let pool = appState?.databaseManager?.dbPool
+        jiraConnected = (try? await pool?.read { try JiraQueries.isConnected($0) }) ?? false
         jiraSiteURL = await JiraConfigHelper.siteURL()
     }
 
