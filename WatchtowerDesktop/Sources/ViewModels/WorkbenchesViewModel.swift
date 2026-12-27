@@ -1014,6 +1014,7 @@ final class WorkbenchesViewModel {
             agentStates?.statuses[id]?.mayShowDialog == true
         }
         terminalCenter?.terminalDialogMayBeUp = { [weak agentStates] id in agentStates?.statuses[id]?.terminalDialog == true }
+        terminalCenter?.toolCallOpen = { [weak agentStates] id in agentStates?.statuses[id]?.toolCallOpen == true }
         terminalCenter?.eventsLost = { [weak agentStates] id in agentStates?.statuses[id]?.eventsLost == true }
         // The states' hooks are single slots: `follow` set them for the held
         // lines; these keep that call and add the panel's and the places'.

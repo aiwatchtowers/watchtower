@@ -109,8 +109,10 @@ extension TerminalCenter {
         }
         let outcome = await process.deliver(line) { [weak self] in
             let fresh = await refresh()
+            // An open tool call alone keeps the Return back: the host holds it (Go `sessionline.Gate`).
+            let may = canSubmit(), open = self?.toolCallOpen(sessionID) ?? false
             let reply = DeliverCheckReply(
-                fresh: fresh, canSubmit: canSubmit(), answersDialog: self?.dialogMayBeUp(sessionID) ?? true
+                fresh: fresh, canSubmit: may && !open, answersDialog: self?.dialogMayBeUp(sessionID) ?? true, toolOpen: may && open
             )
             if !reply.fresh { self?.logWithheld(sessionID, "the state read after the pause failed") }
             return reply
@@ -124,7 +126,8 @@ extension TerminalCenter {
         case .submitted:
             return .submitted
         case .typed:
-            return .pasted
+            // Held for an open tool call, and pressed before this reply came.
+            return own?.event == .submitted ? .submitted : .pasted
         case let .held(reason):
             logWithheld(sessionID, "held by the session host (\(reason))")
             return .held
@@ -192,7 +195,7 @@ extension TerminalCenter {
         }
         // `own`, not the entry: the reply drops an entry its event applied, and
         // with it the owner's dismissal of the hint that event showed.
-        guard let own, own.event != .pastedOver, !own.hint.isFinal else { return }
+        guard let own, own.event != .pastedOver, own.event != .submitted, !own.hint.isFinal else { return }
         showPasteHint(sessionID, for: id)
     }
 
@@ -294,8 +297,22 @@ extension TerminalCenter {
             lineLeftTyped(sessionID, id: event.id, endsInBackslash: event.endsInBackslash)
             if event.besideText { sharedPrompts.insert(sessionID) }
         case .submitted:
-            break
+            if let id = event.id { heldLineSubmitted(sessionID, id: id) }
         }
+    }
+
+    /// The host pressed the Return it held for an open tool call: the line it
+    /// had named as left typed is sent, so the bars that ask for its Return
+    /// go. The prompt is empty again, unless the owner's key reached the Mac
+    /// since: the host may have read that key after its Return.
+    private func heldLineSubmitted(_ sessionID: Int64, id: String) {
+        guard let held = heldLines[sessionID], held.id == id else { return }
+        heldLines[sessionID] = nil
+        ownLines[id]?.event = .submitted
+        dropPasteHint(sessionID)
+        if answerHints[sessionID] == .typed { answerHints[sessionID] = nil }
+        guard held.keys == ownerKeys[sessionID, default: 0] else { return leaveDraftInexact(sessionID) }
+        drafts[sessionID] = nil
     }
 
     /// Sends each live session's host whether a permission dialog is up
@@ -371,13 +388,21 @@ extension TerminalCenter {
         var event = LineEvent.pending
     }
 
+    /// A line the host named as left typed, and the owner's key count then.
+    struct HeldLine: Equatable {
+        let id: String
+        let keys: Int
+    }
+
     /// The event stream and one own line: its `left_typed` has not come
     /// (`pending`), came (`leftTyped`), or a paste cleared the hint after it
-    /// (`pastedOver`: a later line's paste; the line's reply shows nothing).
+    /// (`pastedOver`: a later line's paste; the line's reply shows nothing),
+    /// or came and the host then pressed the Return it held (`submitted`).
     enum LineEvent: Equatable {
         case pending
         case leftTyped
         case pastedOver
+        case submitted
     }
 
     /// One own line's paste hint. `cleared` (a paste, the next delivery) is
@@ -406,6 +431,9 @@ extension TerminalCenter {
     /// as a `\` (a Return holds). Known limit: a key the Mac fed just before its own line's
     /// request but the host read after the paste counts as before it.
     func lineLeftTyped(_ sessionID: Int64, id: String?, endsInBackslash: Bool?) { // swiftlint:disable:this discouraged_optional_boolean
+        if let id, heldLines[sessionID]?.id != id, ownLines[id]?.applied != true {
+            heldLines[sessionID] = HeldLine(id: id, keys: ownLines[id]?.keysAtStart ?? ownerKeys[sessionID, default: 0])
+        }
         var fresh = false
         if let id, var own = ownLines[id] {
             guard !own.applied else {

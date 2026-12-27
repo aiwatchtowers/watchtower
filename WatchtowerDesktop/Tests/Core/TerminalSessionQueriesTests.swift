@@ -1041,4 +1041,38 @@ final class TerminalSessionQueriesTests: XCTestCase {
             XCTAssertEqual(try row(after: -20).shownRequestID, older, "a database without the column: every request is ordinary")
         }
     }
+
+    /// `agent_open_tools` is read by Go's rules (`db.ToolCallOpen`): a call
+    /// opened during this run is open, whichever conversation made it; NULL
+    /// and an earlier run's are none; a value that cannot be read is open.
+    func testOpenToolsRead() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            let project = try TestDatabase.insertWorkbench(db, name: "acme", folder: "/tmp/acme")
+            let session = try TerminalSessionQueries.create(db, claude(project, "Session"))
+            let started = Date(timeIntervalSince1970: 1_790_000_000)
+            func at(_ offset: TimeInterval) -> String { SessionAgentStatus.formatStamp(started.addingTimeInterval(offset)) }
+            func open(_ stored: String?, live: Bool = true, started: Date? = started) throws -> Bool {
+                try db.execute(sql: "UPDATE terminal_sessions SET agent_open_tools = ? WHERE id = ?", arguments: [stored, session.id])
+                let row = try XCTUnwrap(TerminalSessionQueries.fetchAgentStates(db, liveIDs: []).first)
+                XCTAssertEqual(row.agentOpenTools, stored)
+                let statuses = SessionAgentStatus.resolve([row], liveIDs: live ? [row.id] : [],
+                                                          startedAt: started.map { [row.id: $0] } ?? [:], now: Date())
+                return try XCTUnwrap(statuses[row.id]).toolCallOpen
+            }
+            XCTAssertFalse(try open(nil))
+            XCTAssertFalse(try open("{}"))
+            XCTAssertTrue(try open(#"{"a":{"1":"\#(at(0))"}}"#), "opened as the run started")
+            XCTAssertTrue(try open(#"{"a":{"1":"\#(at(-9))"},"b":{"7":"\#(at(9))"}}"#), "a subagent's call")
+            XCTAssertFalse(try open(#"{"a":{"1":"\#(at(-9))"}}"#), "an earlier run left it")
+            XCTAssertTrue(try open("not json"))
+            XCTAssertTrue(try open(#"{"a":{"1":"yesterday"}}"#))
+            XCTAssertTrue(try open(#"{"a":{"1":"\#(at(-9))"}}"#, started: nil), "the run's start is unknown")
+            XCTAssertFalse(try open(#"{"a":{"1":"\#(at(9))"}}"#, live: false), "no process, no prompt")
+
+            try db.execute(sql: "ALTER TABLE terminal_sessions DROP COLUMN agent_open_tools")
+            XCTAssertNil(try XCTUnwrap(TerminalSessionQueries.fetchAgentStates(db, liveIDs: []).first).agentOpenTools,
+                         "a database without the column")
+        }
+    }
 }

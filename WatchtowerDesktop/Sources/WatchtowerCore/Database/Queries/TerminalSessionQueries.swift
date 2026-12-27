@@ -307,6 +307,7 @@ package enum TerminalSessionQueries {
         let watchIssue = try hasColumn(db, "agent_watch_issue") ? "s.agent_watch_issue" : "NULL"
         let shells = try hasColumn(db, "agent_background_shells") ? "s.agent_background_shells" : "NULL"
         let startNotice = try hasColumn(db, "start_notice") ? "s.start_notice" : "NULL"
+        let openTools = try hasColumn(db, "agent_open_tools") ? "s.agent_open_tools" : "NULL"
         // Migration 00209 brought both the sub-session link and session_messages.
         let multiFolder = try hasColumn(db, "parent_session_id")
         let parent = multiFolder ? "s.parent_session_id" : "NULL"
@@ -331,7 +332,7 @@ package enum TerminalSessionQueries {
                        s.agent_background, s.agent_background_at, \(shells) AS agent_background_shells,
                        s.chat_question, s.chat_question_at,
                        \(cwdAt) AS agent_cwd_at, \(watchIssue) AS agent_watch_issue,
-                       \(parent) AS parent_session_id, \(startNotice) AS start_notice,
+                       \(parent) AS parent_session_id, \(startNotice) AS start_notice, \(openTools) AS agent_open_tools,
                        \(inPrompt) AS prompt_messages, EXISTS(SELECT 1 \(openDialogs)) AS terminal_dialog,
                        (SELECT id FROM permission_requests WHERE terminal_session_id = s.id \(shownRequest)) AS shown_request_id,
                        (SELECT COUNT(*) FROM owner_asks a WHERE a.session_id = s.id AND a.status = 'open' AND \(open)) AS open_asks,

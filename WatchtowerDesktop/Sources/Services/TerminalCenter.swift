@@ -229,6 +229,8 @@ final class TerminalCenter {
     /// The app's own v2 deliveries, by request id, until both their `left_typed`
     /// event and their reply are in, or they end otherwise (`OwnLine`).
     @ObservationIgnored var ownLines: [String: OwnLine] = [:]
+    /// The last line each session's host named as left typed (`HeldLine`).
+    @ObservationIgnored var heldLines: [Int64: HeldLine] = [:]
     /// Sessions whose prompt holds a line the host left without its Return
     /// next to other text not submitted (its `left_typed` event with
     /// `beside_text`, board #380). The pane's "press Return" bar says the
@@ -254,6 +256,9 @@ final class TerminalCenter {
     /// Whether a call of the session may be drawing a dialog of its own that
     /// its state does not show yet (#3700). Set by `WorkbenchesViewModel`.
     @ObservationIgnored var terminalDialogMayBeUp: (_ sessionID: Int64) -> Bool = { _ in false }
+    /// Whether a tool call of the session is open (`SessionAgentStatus.toolCallOpen`): a line is pasted, its Return
+    /// held. Set by `WorkbenchesViewModel`.
+    @ObservationIgnored var toolCallOpen: (_ sessionID: Int64) -> Bool = { _ in false }
     /// Whether a Return may have gone, or would go, into a dialog (Go
     /// `sessionstate.MayShowDialog`): only the two checks after a line's pause ask
     /// it. What the owner types is judged by `inputAnswersDialog` alone: such
@@ -819,10 +824,11 @@ final class TerminalCenter {
             // ours). The caller's other conditions do not count — the
             // owner's Return starts a turn, and its `working` may land
             // before the read.
-            return dialogMayBeUp(sessionID)
+            return dialogMayBeUp(sessionID) || toolCallOpen(sessionID)
                 ? .withheld("a permission prompt after the owner's Return in the pause") : .ownerSent
         }
         guard canSubmit() else { return .withheld("the session's state, after the pause") }
+        guard !toolCallOpen(sessionID) else { return .withheld("a tool call is open") }
         guard drafts[sessionID]?.holdsText != true else { return .withheld("text reached the prompt during the pause") }
         return .pressReturn
     }
@@ -1490,6 +1496,7 @@ final class TerminalCenter {
         workchatStartupRuns[sessionID] = nil
         clearPromptDraft(sessionID)
         ownerKeys[sessionID] = nil
+        heldLines[sessionID] = nil
         sentPromptHints[sessionID] = nil
         clipboardHints.remove(sessionID)
         pasteHints.remove(sessionID)

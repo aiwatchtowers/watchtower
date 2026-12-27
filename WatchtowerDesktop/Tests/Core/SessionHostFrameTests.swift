@@ -75,6 +75,9 @@ final class SessionHostFrameTests: XCTestCase {
             "id", "row", "run", "launch", "text", "keep_line_breaks", "keep_format", "settle_ms", "submit_if", "hold_if_prompt_text"
         ])
         XCTAssertEqual(try keys(DeliverCheckReply(id: "d1", fresh: true, canSubmit: false)), ["id", "fresh", "can_submit", "answers_dialog"])
+        let held = DeliverCheckReply(id: "d1", fresh: true, canSubmit: false, toolOpen: true)
+        XCTAssertEqual(try keys(held), ["id", "fresh", "can_submit", "answers_dialog", "tool_open"], "omitted while false, as Go's")
+        XCTAssertEqual(try JSONDecoder().decode(DeliverCheckReply.self, from: JSONEncoder().encode(held)), held)
         XCTAssertEqual(try keys(SessionHostPromptHint(row: 1, run: "r", dialog: true)), ["row", "run", "dialog"])
         XCTAssertEqual(try keys(SessionHostStopRequest(row: 1, run: "r", launch: 2)), ["row", "run", "launch"])
         // Go `InputToReq.Data` is a `[]byte`: base64 in the JSON, as `Data` encodes.

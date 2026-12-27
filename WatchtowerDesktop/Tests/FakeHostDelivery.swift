@@ -69,11 +69,14 @@ final class FakeHostDelivery {
     private var pausing = 0
     private var textDuringPause = false
     private var ownerReturnedInPause = false
+    /// The line whose Return waits for the open tool calls to end (Go `holdReturn`).
+    private(set) var heldReturn: SessionDeliverLine?
 
     /// A new process run: an empty prompt.
     func newRun() {
         run += 1
         leftTyped = false
+        heldReturn = nil
         draft = DraftModel()
     }
 
@@ -147,10 +150,11 @@ final class FakeHostDelivery {
         guard run == started else { return .noSession }
         if ownerReturnedInPause {
             // The owner's Return sent it, unless the re-check cannot vouch.
-            guard reply.fresh, !reply.answersDialog else { return leaveTyped(line, besideText: false) }
+            guard reply.fresh, !reply.answersDialog, !reply.toolOpen else { return leaveTyped(line, besideText: false) }
             send(.submitted)
             return .submitted
         }
+        if reply.fresh, reply.toolOpen, !reply.answersDialog, !textDuringPause { heldReturn = line }
         guard reply.fresh, reply.canSubmit, !reply.answersDialog, !textDuringPause else {
             return leaveTyped(line, besideText: textDuringPause)
         }
@@ -158,6 +162,18 @@ final class FakeHostDelivery {
         draft = DraftModel()
         send(.submitted)
         return .submitted
+    }
+
+    /// The last open tool call ended: the held Return goes, its event naming
+    /// the line. The host's own gates (the owner typed meanwhile) are its Go
+    /// tests' (`toolgate_test.go`).
+    func releaseHeldReturn() {
+        guard let line = heldReturn else { return }
+        heldReturn = nil
+        leftTyped = false
+        draft = DraftModel()
+        write([0x0D])
+        event(SessionHostDeliveryEvent(row: 0, run: "", kind: .submitted, id: line.id))
     }
 
     /// A fake process's `onOwnerInput`: the center's callback, with the

@@ -253,6 +253,108 @@ final class TerminalCenterSubmitTests: XCTestCase {
         XCTAssertEqual(slept, [AgentInputProfile.codex.submitSettle], "an answer's pause")
     }
 
+    // MARK: - An open tool call holds the Return
+
+    /// PROJ-12: an open tool call may wait at a permission prompt its agent
+    /// does not report, so an answer is pasted and its Return left to the
+    /// host, which presses it once the call ends: the pane then shows the
+    /// line as sent. A subagent's call holds as the main conversation's does.
+    func testAnswerHeldWhileToolOpen() async throws {
+        try await assertAnswerHeld(whileACallIsOpenIn: "main")
+    }
+
+    func testAnswerHeldWhileASubagentsToolOpen() async throws {
+        try await assertAnswerHeld(whileACallIsOpenIn: "subagent")
+    }
+
+    private func assertAnswerHeld(whileACallIsOpenIn conversation: String) async throws {
+        let run = Date(timeIntervalSince1970: 1_790_000_000)
+        let during = SessionAgentStatus.formatStamp(run.addingTimeInterval(5))
+        let (p, s, askID) = try await runningCodexSession()
+        let vm = makeVM()
+        var stored: String? = #"{"\#(conversation)":{"4":"\#(during)"}}"#
+        center.toolCallOpen = { id in id == s.id && SessionAgentStatus.toolCallOpen(stored, startedAt: run) }
+        let host = processes[0].host
+        let ask = try await pickedAsk(vm, project: p, id: askID)
+
+        let delivery = await vm.asks.answer(ask)
+
+        XCTAssertEqual(delivery, .typed)
+        XCTAssertEqual(host.lines.map(\.submitIf), [true], "the Return is asked for: the host holds it")
+        XCTAssertEqual(host.replies.map(\.toolOpen), [true])
+        XCTAssertEqual(host.replies.map(\.canSubmit), [false])
+        XCTAssertEqual(typed.count, 1, "only the paste: a Return may answer the call's prompt")
+        XCTAssertEqual(center.answerHints[s.id], .typed)
+        XCTAssertTrue(center.promptHoldsText(s.id))
+
+        stored = nil
+        host.releaseHeldReturn()
+
+        XCTAssertEqual(typed.last, AgentInputProfile.codex.submit)
+        XCTAssertNil(center.answerHints[s.id], "nothing is left to press")
+        XCTAssertFalse(center.pasteHints.contains(s.id))
+        XCTAssertFalse(center.promptHoldsText(s.id), "the prompt is empty again")
+    }
+
+    /// The caller's own condition gone (another turn began) with a call open:
+    /// the line stays typed, as today, and no Return is held for it.
+    func testAnOpenToolHoldsNoReturnTheCallerNoLongerWants() async throws {
+        let (_, s, _) = try await runningCodexSession()
+        center.toolCallOpen = { _ in true }
+        var may = true
+        processes[0].host.pause = { _ in may = false }
+
+        let delivery = await center.deliver("Go on", sessionID: s.id) { may }
+
+        XCTAssertEqual(delivery, .pasted)
+        XCTAssertEqual(processes[0].host.replies.map(\.toolOpen), [false])
+        XCTAssertNil(processes[0].host.heldReturn)
+    }
+
+    /// The owner's key reached the Mac before the held Return's event: the
+    /// key may sit in the prompt after it, so the draft stays.
+    func testAKeyTypedAsTheHeldReturnGoesStaysADraft() async throws {
+        let (_, s, _) = try await runningCodexSession()
+        center.toolCallOpen = { _ in true }
+        _ = await center.deliver("Go on", sessionID: s.id) { true }
+        XCTAssertTrue(center.pasteHints.contains(s.id))
+
+        center.ownerInput(s.id, Array("x".utf8))
+        processes[0].host.releaseHeldReturn()
+
+        XCTAssertFalse(center.pasteHints.contains(s.id), "the line itself went")
+        XCTAssertTrue(center.promptHoldsText(s.id))
+    }
+
+    /// The host may press the held Return before its reply reaches the app
+    /// (events travel on another connection): the line counts as sent.
+    func testAHeldLineSentBeforeItsReplyIsSubmitted() async throws {
+        let (_, s, _) = try await runningCodexSession()
+        center.toolCallOpen = { _ in true }
+        let host = processes[0].host
+        host.beforeTypedReply = { host.releaseHeldReturn() }
+
+        let delivery = await center.deliver("Go on", sessionID: s.id) { true }
+
+        XCTAssertEqual(delivery, .submitted)
+        XCTAssertFalse(center.promptHoldsText(s.id))
+        XCTAssertFalse(center.pasteHints.contains(s.id))
+    }
+
+    /// A v1-only host cannot hold a Return: the app leaves the line typed for
+    /// the owner. Nor does the owner's Return in the pause count as the
+    /// line's: it may have answered the call's prompt.
+    func testAV1HostLeavesTheLineTypedWhileAToolIsOpen() async throws {
+        let (_, s, _) = try await runningV1CodexSession()
+        center.toolCallOpen = { _ in true }
+
+        let delivery = await center.deliver("Go on", sessionID: s.id) { true }
+
+        XCTAssertEqual(delivery, .pasted)
+        XCTAssertEqual(typed, [paste("Go on")])
+        XCTAssertTrue(center.pasteHints.contains(s.id))
+    }
+
     /// PROJ-12: until Codex's hooks report this run nothing vouches that no
     /// approval prompt is up, so the line is only pasted: the host is asked
     /// for no Return.

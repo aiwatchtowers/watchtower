@@ -94,6 +94,11 @@ package struct SessionAgentStateRow: Decodable, FetchableRecord, Equatable, Send
     /// prompt, else the newest dialog past
     /// `SessionAgentStatus.terminalDialogDelay`. nil with neither.
     package var shownRequestID: Int64?
+    /// `terminal_sessions.agent_open_tools` (migration 00269, Go writes): the
+    /// tool calls open now, JSON conversation -> step -> stamp, of an agent
+    /// that reports no permission prompt; nil = none, or a database without
+    /// the column. Read through `SessionAgentStatus.toolCallOpen`.
+    package var agentOpenTools: String?
     /// `terminal_sessions.start_notice` (migration 00184), which every launch keeps current (`HookNotice`); nil = none,
     /// or a database without the column.
     package var startNotice: String?
@@ -126,8 +131,10 @@ package struct SessionAgentStateRow: Decodable, FetchableRecord, Equatable, Send
         promptMessages: Int = 0,
         terminalDialog: Bool = false,
         shownRequestID: Int64? = nil,
+        agentOpenTools: String? = nil,
         startNotice: String? = nil
     ) {
+        self.agentOpenTools = agentOpenTools
         self.shownRequestID = shownRequestID
         self.terminalDialog = terminalDialog
         self.startNotice = startNotice
@@ -203,6 +210,7 @@ package struct SessionAgentStateRow: Decodable, FetchableRecord, Equatable, Send
         case parentSessionID = "parent_session_id"
         case promptMessages = "prompt_messages"
         case terminalDialog = "terminal_dialog"
+        case agentOpenTools = "agent_open_tools"
         case shownRequestID = "shown_request_id"
         case startNotice = "start_notice"
     }
@@ -238,6 +246,11 @@ package struct SessionAgentStatus: Equatable, Sendable {
     /// A call of this live session may be drawing a dialog of its own in
     /// the terminal (`SessionAgentStateRow.terminalDialog`, #3700).
     package let terminalDialog: Bool
+    /// A tool call of this run is open, in any conversation of the session's
+    /// terminal (`toolCallOpen(_:startedAt:)`): it may wait at a permission
+    /// prompt its agent does not report, so a line's Return is held. The
+    /// state shown stays `working`.
+    package let toolCallOpen: Bool
     /// The request the Workchat's card shows, by its id
     /// (`SessionAgentStateRow.shownRequestID`). It can move with nothing else
     /// here changing: a dialog passes the delay by the clock alone, and an
@@ -266,11 +279,13 @@ package struct SessionAgentStatus: Equatable, Sendable {
         finishedAt: String? = nil,
         messageInPrompt: Bool = false,
         terminalDialog: Bool = false,
+        toolCallOpen: Bool = false,
         shownRequestID: Int64? = nil,
         hooksMissing: Bool = false
     ) {
         self.shownRequestID = shownRequestID
         self.terminalDialog = terminalDialog
+        self.toolCallOpen = toolCallOpen
         self.hooksMissing = hooksMissing
         self.messageInPrompt = messageInPrompt
         self.sessionID = sessionID
@@ -395,6 +410,19 @@ package struct SessionAgentStatus: Equatable, Sendable {
         return at >= startedAt
     }
 
+    /// Whether `stored`, an `agent_open_tools` value, holds a call opened
+    /// during the run started at `startedAt` (Go `db.ToolCallOpen`): a call an
+    /// earlier run left behind is not open. A value that cannot be read, or a
+    /// run whose start is unknown, counts as open: it only holds a Return.
+    package static func toolCallOpen(_ stored: String?, startedAt: Date?) -> Bool {
+        guard let stored else { return false }
+        guard let calls = try? JSONDecoder().decode([String: [String: String]].self, from: Data(stored.utf8)) else { return true }
+        return calls.values.flatMap(\.values).contains { stamp in
+            guard let opened = parseStamp(stamp), let startedAt else { return true }
+            return opened >= startedAt
+        }
+    }
+
     /// The agent's turn is over and it sits at its prompt: a trusted
     /// `waiting` of the current run (stopped, failed, background agents
     /// running, or finished/waiting on an ask/ready to check over a turn
@@ -489,6 +517,7 @@ package struct SessionAgentStatus: Equatable, Sendable {
                 finishedAt: row.finishedAt,
                 messageInPrompt: row.promptMessages > 0,
                 terminalDialog: live && row.terminalDialog,
+                toolCallOpen: live && toolCallOpen(row.agentOpenTools, startedAt: startedAt[row.id]),
                 shownRequestID: live ? row.shownRequestID : nil,
                 hooksMissing: HookNotice.saysHooksMissing(row.startNotice ?? "", agent: row.agent?.displayName ?? "")
             )

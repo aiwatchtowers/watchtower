@@ -309,18 +309,22 @@ package struct DeliverCheck: Codable, Equatable, Sendable {
 /// Go `DeliverCheckReplyMsg`. `fresh`: the re-read succeeded; `canSubmit`:
 /// the caller's conditions for a Return still hold; `answersDialog`: a
 /// permission dialog is up, so an owner's Return in the pause may have
-/// answered it.
+/// answered it. `toolOpen`: only an open tool call keeps the Return back: the
+/// host holds it and presses it once no call is open (a host before the field
+/// leaves the line typed).
 package struct DeliverCheckReply: Codable, Equatable, Sendable {
     package var id: String
     package let fresh: Bool
     package let canSubmit: Bool
     package let answersDialog: Bool
+    package let toolOpen: Bool
 
-    package init(id: String = "", fresh: Bool, canSubmit: Bool, answersDialog: Bool = false) {
+    package init(id: String = "", fresh: Bool, canSubmit: Bool, answersDialog: Bool = false, toolOpen: Bool = false) {
         self.id = id
         self.fresh = fresh
         self.canSubmit = canSubmit
         self.answersDialog = answersDialog
+        self.toolOpen = toolOpen
     }
 
     package init(from decoder: any Decoder) throws {
@@ -329,12 +333,23 @@ package struct DeliverCheckReply: Codable, Equatable, Sendable {
         fresh = try container.decode(Bool.self, forKey: .fresh)
         canSubmit = try container.decode(Bool.self, forKey: .canSubmit)
         answersDialog = try container.decodeIfPresent(Bool.self, forKey: .answersDialog) ?? false
+        toolOpen = try container.decodeIfPresent(Bool.self, forKey: .toolOpen) ?? false
+    }
+
+    package func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(fresh, forKey: .fresh)
+        try container.encode(canSubmit, forKey: .canSubmit)
+        try container.encode(answersDialog, forKey: .answersDialog)
+        if toolOpen { try container.encode(true, forKey: .toolOpen) } // omitempty, as Go's
     }
 
     enum CodingKeys: String, CodingKey {
         case id, fresh
         case canSubmit = "can_submit"
         case answersDialog = "answers_dialog"
+        case toolOpen = "tool_open"
     }
 }
 
@@ -404,7 +419,8 @@ package struct SessionHostDeliveryEvent: Codable, Equatable, Sendable {
     package let besideText: Bool
     /// With `leftTyped`: the delivery's request id (the requester's own, so
     /// the app tells its own line from another client's by it). nil from a
-    /// host before it.
+    /// host before it. With `submitted`: only for a line first told left
+    /// typed, whose Return an open tool call held; nil for any other.
     package let id: String?
     /// With `leftTyped`: whether the line left typed ends in `\`. nil from a
     /// host before it: unknown, read as possible.
