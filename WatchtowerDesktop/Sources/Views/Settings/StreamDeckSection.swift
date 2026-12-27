@@ -109,7 +109,8 @@ struct StreamDeckSection: View {
 /// The section's rows as drawn: the toggle, its caption and, under it, what
 /// went wrong with the key.
 struct StreamDeckContent: View {
-    static let title = "Answer asks, approve reviews and allow agents' requests from the Stream Deck"
+    static let title =
+        "Answer asks, approve reviews, allow agents' requests and run automations from the Stream Deck"
     static let caption = "macOS asks once after each start of the Stream Deck software. "
         + "Press Allow, not Always Allow. If you press Always Allow, Watchtower makes a new key and asks again."
 
