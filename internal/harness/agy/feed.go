@@ -25,11 +25,14 @@ import (
 
 const (
 	problemSuffix = ":feed-error"
-	problemText   = "Part of this chat may be missing here; the terminal has all of it. Watchtower tries again by itself."
-	formatSuffix  = ":feed-format"
-	formatTitle   = "This Antigravity writes a chat format Watchtower does not know"
-	tooLongTitle  = "A part of this chat is too long to show here"
-	formatText    = "Part of this chat is not shown here; the terminal has all of it. A newer Watchtower may read it."
+	problemTitle  = "Couldn't read Antigravity's transcript"
+	// agentSuffix is the same notice about a subagent's transcript.
+	agentSuffix  = ":feed-agent-error"
+	problemText  = "Part of this chat may be missing here; the terminal has all of it. Watchtower tries again by itself."
+	formatSuffix = ":feed-format"
+	formatTitle  = "This Antigravity writes a chat format Watchtower does not know"
+	tooLongTitle = "A part of this chat is too long to show here"
+	formatText   = "Part of this chat is not shown here; the terminal has all of it. A newer Watchtower may read it."
 	// tailBytes before the cursor tell whether the file is still the one that was read.
 	tailBytes = 4 << 10
 	// lookback is how far before a cursor a call or a subagent is searched.
@@ -39,12 +42,13 @@ const (
 // errSubagent is a subagent's chat that could not be read.
 var errSubagent = errors.New("couldn't read Antigravity's transcript of this agent")
 
-// position is a cursor's content. failed and format say which notices the
-// caller has already.
+// position is a cursor's content. failed, format and lost say which notices
+// the caller has already.
 type position struct {
 	off            int64
 	tail           uint64 // hash of the bytes before off
 	failed, format bool
+	lost           bool // see mapper.lostAgent
 	broken         bool // not a mark of ours
 }
 
@@ -56,8 +60,8 @@ func positionOf(c *sessionfeed.Cursor) position {
 	tail, flags, _ := strings.Cut(c.Mark, ".")
 	var err, err2 error
 	p.tail, err = strconv.ParseUint(tail, 10, 64)
-	n, err2 := strconv.ParseUint(flags, 10, 2)
-	p.failed, p.format = n&1 != 0, n&2 != 0
+	n, err2 := strconv.ParseUint(flags, 10, 3)
+	p.failed, p.format, p.lost = n&1 != 0, n&2 != 0, n&4 != 0
 	p.broken = err != nil || err2 != nil
 	return p
 }
@@ -69,6 +73,9 @@ func (p position) mark() string {
 	}
 	if p.format {
 		flags |= 2
+	}
+	if p.lost {
+		flags |= 4
 	}
 	return strconv.FormatUint(p.tail, 10) + "." + strconv.Itoa(flags)
 }
@@ -144,7 +151,7 @@ func readChat(ctx context.Context, c sessionfeed.Conversation, f io.ReaderAt, si
 		from, tail = position{}, nil
 	}
 	m := newMapper(c.AgentSessionID)
-	m.told, m.tail = from.format, tail
+	m.told, m.lost, m.tail = from.format, from.lost, tail
 	m.started = func(child string) (time.Time, bool, error) { return startedBy(c, child) }
 	if from.off > 0 {
 		m.earlier = func() (*mapper, error) {
@@ -171,7 +178,7 @@ func readChat(ctx context.Context, c sessionfeed.Conversation, f io.ReaderAt, si
 	m.end()
 	// The hash is of what was read, not of the file as it is by now: a change
 	// in between shows at the next read.
-	next := position{off: end, format: m.told, tail: tailHash(m.tail)}
+	next := position{off: end, format: m.told, lost: m.lost, tail: tailHash(m.tail)}
 	if fits && p.failed {
 		m.put(notice(problemSuffix, "Antigravity's transcript is readable again", ""))
 	}
@@ -185,7 +192,7 @@ func problem(c sessionfeed.Conversation, p position) *sessionfeed.Result {
 	m := newMapper(c.AgentSessionID)
 	m.partial = true
 	if !p.failed {
-		m.put(notice(problemSuffix, "Couldn't read Antigravity's transcript", problemText))
+		m.put(notice(problemSuffix, problemTitle, problemText))
 	}
 	res := m.result()
 	p.failed = true

@@ -240,49 +240,153 @@ func TestAgyDeclinedSiblingEndsTheTurn(t *testing.T) {
 	assert.False(t, turn.Aborted)
 }
 
-// A subagent's transcript that is there but cannot be read is a failed read,
-// said once, not another's child. A missing one or a link is no proof.
-func TestAgyFeedChildCannotBeRead(t *testing.T) {
-	problem := []shown{{"event", "Couldn't read Antigravity's transcript", problemText}}
-	stranger := []shown{{"event", "Message from another agent", "pear"}}
+// Results that come in another order than the calls cost no subagent, in the
+// chat and on the live line.
+func TestAgyFeedLateSubagentResults(t *testing.T) {
+	calls := func(cs ...string) string { // a tool's name, or a subagent's role
+		var out []string
+		for _, c := range cs {
+			if c == "run_command" || c == "read_file" {
+				out = append(out, `{"name":"`+c+`","args":{}}`)
+				continue
+			}
+			out = append(out, `{"name":"invoke_subagent","args":{"Role":"`+c+`"}}`)
+		}
+		return stepLine(stepModel, "", `,"tool_calls":[`+strings.Join(out, ",")+`]`)
+	}
+	ended := func(status string) string {
+		return strings.Replace(resultLine("x"), `"DONE"`, `"`+status+`"`, 1)
+	}
+	kid, other := resultLine(createdKid), resultLine(strings.Replace(createdKid, kidID, rootID, 1))
+	array := `{"step_index":1,"type":"GENERIC","status":"DONE","content":[{"text":"x"}]}` + "\n"
 	for name, c := range map[string]struct {
-		breaks func(kid string) error
+		text string
+		want map[string]string // subagent -> role
+	}{
+		"ERROR first":              {calls("A", "run_command") + ended("ERROR") + kid, map[string]string{kidID: "A"}},
+		"CANCELED first":           {calls("A", "run_command") + ended("CANCELED") + kid, map[string]string{kidID: "A"}},
+		"DONE first":               {calls("A", "run_command") + ended("DONE") + kid, map[string]string{kidID: "A"}},
+		"two, ERROR first":         {calls("A", "B", "run_command") + ended("ERROR") + kid + other, map[string]string{kidID: "B", rootID: "A"}},
+		"first one's body unknown": {calls("A", "B", "read_file") + array + kid + ended("DONE"), map[string]string{kidID: "B"}},
+	} {
+		chat, live := map[string]string{}, map[string]string{}
+		for _, e := range readFeed(t, convAt(transcriptWith(t, c.text)), nil).Entries {
+			if e.Subagent != nil {
+				chat[e.Subagent.AgentID] = e.Subagent.Description
+			}
+		}
+		for _, a := range lastLive(t, c.text) {
+			live[a.Ref.AgentID] = a.Ref.Description
+		}
+		assert.Equal(t, c.want, chat, name)
+		if name != "first one's body unknown" { // the live line passes over such a result: there B has A's role
+			assert.Equal(t, c.want, live, name)
+		}
+	}
+}
+
+// denyAccess takes all access to path away until the test ends; the test is
+// skipped where that denies nothing (root).
+func denyAccess(t *testing.T, path string) {
+	t.Helper()
+	st, err := os.Stat(path)
+	require.NoError(t, err)
+	require.NoError(t, os.Chmod(path, 0))
+	t.Cleanup(func() { _ = os.Chmod(path, st.Mode().Perm()) })
+	if f, err := os.Open(path); err == nil {
+		_ = f.Close()
+		t.Skip("access cannot be denied here")
+	}
+}
+
+// A subagent's transcript that is there but cannot be read is said once and
+// proves nothing; the chat goes on. A missing one or a link is no failure.
+func TestAgyFeedChildCannotBeRead(t *testing.T) {
+	problem := shown{"event", "Couldn't read Antigravity's transcript", problemText}
+	stranger := shown{"event", "Message from another agent", "pear"}
+	one, two := shown{"owner", "", "one"}, shown{"owner", "", "two"}
+	for name, c := range map[string]struct {
+		breaks func(t *testing.T, kid string) error
 		failed bool
 	}{
-		"file without access":   {func(k string) error { return os.Chmod(k, 0) }, true},
-		"folder without access": {func(k string) error { return os.Chmod(filepath.Dir(k), 0) }, true},
-		"missing":               {os.Remove, false},
-		"a link": {func(k string) error {
+		"file without access":   {func(t *testing.T, k string) error { denyAccess(t, k); return nil }, true},
+		"folder without access": {func(t *testing.T, k string) error { denyAccess(t, filepath.Dir(k)); return nil }, true},
+		"missing":               {func(_ *testing.T, k string) error { return os.Remove(k) }, false},
+		"a link": {func(_ *testing.T, k string) error {
 			return errors.Join(os.Rename(k, k+".old"), os.Symlink(k+".old", k))
 		}, false},
-		"a link to itself": {func(k string) error { return errors.Join(os.Remove(k), os.Symlink(k, k)) }, false},
-		"a folder":         {func(k string) error { return errors.Join(os.Remove(k), os.Mkdir(k, 0o700)) }, false},
+		"a link to itself": {func(_ *testing.T, k string) error { return errors.Join(os.Remove(k), os.Symlink(k, k)) }, false},
+		"a folder":         {func(_ *testing.T, k string) error { return errors.Join(os.Remove(k), os.Mkdir(k, 0o700)) }, false},
 	} {
-		brain, path := brainWith(t)
-		conv, kid := convAt(path), filepath.Join(logsIn(brain, kidID), fullTranscript)
-		t.Cleanup(func() { _ = os.Chmod(filepath.Dir(kid), 0o700) })
-		require.NoError(t, os.WriteFile(path, []byte(userLine("one")), 0o600))
-		before := readFeed(t, conv, nil)
-		require.NoError(t, os.WriteFile(path, []byte(userLine("one")+messageLine(kidID, "pear")), 0o600))
-		require.NoError(t, c.breaks(kid), name)
-		after := readFeed(t, conv, cursorOf(t, before))
-		if !c.failed {
-			assert.Equal(t, stranger, shownIn(after.Entries), name)
-			continue
-		}
-		assert.Equal(t, problem, shownIn(after.Entries), name)
-		assert.Equal(t, before.Offset, after.Offset, name)
-		still := readFeed(t, conv, cursorOf(t, after))
-		assert.Empty(t, still.Entries, "%s: said once", name)
-		assert.True(t, still.Partial, name)
-		assert.Equal(t, before.Offset, still.Offset, name)
+		t.Run(name, func(t *testing.T) {
+			brain, path := brainWith(t)
+			conv, kid := convAt(path), filepath.Join(logsIn(brain, kidID), fullTranscript)
+			put := func(text string) int64 {
+				require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+				return int64(len(text))
+			}
+			text := userLine("one")
+			put(text)
+			before := readFeed(t, conv, nil)
+			text += messageLine(kidID, "pear") + userLine("two")
+			size := put(text)
+			require.NoError(t, c.breaks(t, kid))
 
-		require.NoError(t, os.Chmod(filepath.Dir(kid), 0o700))
-		require.NoError(t, os.Chmod(kid, 0o600))
-		good := shownIn(readFeed(t, conv, cursorOf(t, still)).Entries)
-		assert.Contains(t, good, shown{"event", "Agent answered", "pear"}, name)
-		assert.Contains(t, good, shown{"event", "Antigravity's transcript is readable again", ""}, name)
+			want := []shown{stranger, two}
+			if c.failed {
+				want = []shown{problem, stranger, two}
+			}
+			after := readFeed(t, conv, cursorOf(t, before))
+			assert.Equal(t, want, shownIn(after.Entries))
+			assert.Equal(t, size, after.Offset)
+			assert.Equal(t, c.failed, after.Partial)
+			whole := readFeed(t, conv, nil)
+			assert.Equal(t, append([]shown{one}, want...), shownIn(whole.Entries))
+			assert.Equal(t, size, whole.Offset)
+
+			// Said once, and a read that asks no subagent does not take it back.
+			text += userLine("two")
+			put(text)
+			next := readFeed(t, conv, cursorOf(t, after))
+			assert.Equal(t, []shown{two}, shownIn(next.Entries))
+			text += messageLine(kidID, "pear")
+			put(text)
+			again := readFeed(t, conv, cursorOf(t, next))
+			assert.Equal(t, []shown{stranger}, shownIn(again.Entries))
+			assert.Equal(t, c.failed, again.Partial)
+
+			// The chat's own failure is another one: its end says nothing of the subagent.
+			require.NoError(t, os.Rename(path, path+".away"))
+			gone := readFeed(t, conv, cursorOf(t, again))
+			require.Len(t, gone.Entries, 1)
+			require.NoError(t, os.Rename(path+".away", path))
+			back := readFeed(t, conv, cursorOf(t, gone))
+			require.Len(t, back.Entries, 1)
+			assert.Equal(t, gone.Entries[0].ID, back.Entries[0].ID)
+			if c.failed {
+				assert.NotEqual(t, after.Entries[0].ID, back.Entries[0].ID)
+			}
+		})
 	}
+}
+
+// An old subagent that cannot be read is no matter of a message from another.
+func TestAgyFeedUnreadableChildInTheLookBack(t *testing.T) {
+	brain, path := brainWith(t)
+	conv := convAt(path)
+	old := filepath.Join(logsIn(brain, rootID), fullTranscript)
+	require.NoError(t, os.MkdirAll(filepath.Dir(old), 0o700))
+	require.NoError(t, os.WriteFile(old, []byte(messageLine(parentID, "go")), 0o600))
+	text := userLine("one") + messageLine(rootID, "old")
+	require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+	before := readFeed(t, conv, nil)
+	denyAccess(t, old)
+	text += messageLine(kidID, "pear")
+	require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+	after := readFeed(t, conv, cursorOf(t, before))
+	assert.Equal(t, []shown{{"subagent", "", kidID + "   finished"}, {"event", "Agent answered", "pear"}}, shownIn(after.Entries))
+	assert.EqualValues(t, len(text), after.Offset)
+	assert.False(t, after.Partial)
 }
 
 func TestAgyFeedChildFirstLine(t *testing.T) {

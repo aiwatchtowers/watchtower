@@ -1,6 +1,7 @@
 package agy
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -147,6 +148,7 @@ type call struct {
 	name  string
 	args  map[string]json.RawMessage
 	ended bool // it has its result
+	made  bool // and that named the subagent it started
 }
 
 // newCall reads a call. The short transcript has each argument as JSON inside
@@ -194,33 +196,29 @@ func (cs calls) next() int {
 	return slices.IndexFunc(cs, func(c call) bool { return !c.ended })
 }
 
-// end gives a call a result of this status that names no subagent. An
-// invoke_subagent call that went well names one, so a good result is of
-// another call while one waits.
-func (cs calls) end(status string) {
-	i := -1
-	if status == stepDone {
-		i = slices.IndexFunc(cs, func(c call) bool { return !c.ended && c.name != toolSubagent })
-	}
-	if i < 0 {
-		i = cs.next()
-	}
-	if i >= 0 {
+// end gives the next call its result.
+func (cs calls) end() {
+	if i := cs.next(); i >= 0 {
 		cs[i].ended = true
 	}
 }
 
 // result ends the call s is the result of. ok: it started the subagent child.
 // Another tool can print the same text, so without an invoke_subagent call
-// that still waits for its result it is no subagent.
+// that still has no child it is no subagent; with one, as after a failed
+// invocation, nothing tells it from a late result.
 func (cs calls) result(s feedStep) (c call, child string, ok bool) {
+	free := func(c call) bool { return c.name == toolSubagent && !c.made }
 	child, ok = s.createdChild()
-	i := slices.IndexFunc(cs, func(c call) bool { return !c.ended && c.name == toolSubagent })
+	i := cs.next()
+	if ok && (i < 0 || !free(cs[i])) {
+		i = slices.IndexFunc(cs, free)
+	}
 	if !ok || i < 0 {
-		cs.end(s.Status)
+		cs.end()
 		return call{}, "", false
 	}
-	cs[i].ended = true
+	cs[i].ended, cs[i].made = true, true
 	return cs[i], child, true
 }
 
@@ -245,12 +243,13 @@ type mapper struct {
 	at      time.Time // the last step's
 	alien   bool      // the last line is no step of agy's
 	told    bool      // the format notice was given
+	lost    bool      // lostAgent's notice was given
 	partial bool
 	tail    []byte // see read
 
 	calls   calls
-	planned bool     // calls are of an answer that was read
-	results []string // the status of each result before the first answer
+	planned bool // calls are of an answer that was read
+	results int  // results before the first answer
 	kids    map[string]sessionfeed.SubagentRef
 	// earlier maps the lines before this read's first, for what a line refers
 	// back to; nil when there are none or they were read. failed is its error.
@@ -305,7 +304,7 @@ func (m *mapper) kid(child string) (sessionfeed.SubagentRef, bool) {
 	if !ok && m.started != nil {
 		at, mine, err := m.started(child)
 		if err != nil {
-			m.failed = err
+			m.lostAgent()
 		}
 		if ok = mine; ok {
 			ref = newRef(call{}, child, at)
@@ -313,6 +312,22 @@ func (m *mapper) kid(child string) (sessionfeed.SubagentRef, bool) {
 		}
 	}
 	return ref, ok
+}
+
+// lostAgent says once that a subagent's transcript could not be read: the
+// subagent counts as unknown, and the chat goes on. No later read takes it
+// back, as none knows which subagent it was.
+func (m *mapper) lostAgent() {
+	m.partial = true
+	if m.lost {
+		return
+	}
+	m.lost = true
+	e := notice(agentSuffix, problemTitle, problemText)
+	if !m.at.IsZero() {
+		e.At = m.at
+	}
+	m.put(e)
 }
 
 // recall adds what the last lookback bytes before this read say. It runs only
@@ -323,17 +338,14 @@ func (m *mapper) recall() {
 	}
 	e, err := m.earlier()
 	m.earlier = nil
-	if err == nil {
-		err = e.failed
-	}
 	if err != nil {
 		m.failed = err
 		return
 	}
 	if !m.planned {
 		m.calls, m.planned = e.calls, e.planned
-		for _, status := range m.results {
-			m.calls.end(status)
+		for range m.results {
+			m.calls.end()
 		}
 	}
 	for id, ref := range e.kids {
@@ -349,6 +361,9 @@ func (m *mapper) line(off int64, line []byte) {
 	if line == nil { // perhaps the owner's text
 		m.skipped++
 		m.notShown(m.at, tooLongTitle)
+		return
+	}
+	if len(bytes.TrimSpace(line)) == 0 {
 		return
 	}
 	s, kind := decodeStep(line)
@@ -369,7 +384,7 @@ func (m *mapper) line(off int64, line []byte) {
 		m.count(s.Type)
 		m.otherFormat(s.at())
 		if s.Type == stepResult {
-			m.endCall(s.Status)
+			m.endCall()
 		}
 		return
 	case lineStep:
@@ -486,7 +501,7 @@ func (m *mapper) toolResult(s feedStep) {
 		}
 		return
 	}
-	m.results = append(m.results, s.Status)
+	m.results++
 	if !ok {
 		return
 	}
@@ -498,12 +513,12 @@ func (m *mapper) toolResult(s feedStep) {
 }
 
 // endCall is a result that cannot be read.
-func (m *mapper) endCall(status string) {
+func (m *mapper) endCall() {
 	if !m.planned {
-		m.results = append(m.results, status)
+		m.results++
 		return
 	}
-	m.calls.end(status)
+	m.calls.end()
 }
 
 // system is a message no one typed: a subagent's to its parent, the parent's
