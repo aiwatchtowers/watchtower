@@ -406,6 +406,31 @@ final class SessionHostV2ClientTests: XCTestCase {
         XCTAssertTrue(connection.closed)
     }
 
+    /// #3700: a call that may be drawing its own dialog answers
+    /// `answers_dialog` though the state still says working (Go
+    /// `sessionstate.DialogUp`).
+    func testDeliverCheckNamesATerminalDialog() async throws {
+        let (center, s, _, _) = try await hostedSession()
+        let lines = SessionLineDelivery(terminalCenter: center)
+        lines.hasHookState = { _ in true }
+        lines.refreshStates = { true }
+        var dialog = false
+        lines.needsApproval = { _ in dialog }
+        center.terminalDialogMayBeUp = { _ in dialog }
+
+        let sending = Task { await lines.deliverLine("line", key: .review(1), sessionID: s.id) { _ in } }
+        let connection = try await deliverTransport()
+        let id = try deliverID(connection)
+        dialog = true
+        connection.push(.json(.deliverCheck, DeliverCheck(id: id)))
+        await waitUntil { !connection.sent(.deliverCheckReply).isEmpty }
+        let reply = try XCTUnwrap(connection.sent(.deliverCheckReply).first).decoded(DeliverCheckReply.self)
+        XCTAssertEqual(reply, DeliverCheckReply(id: id, fresh: true, canSubmit: false, answersDialog: true))
+        connection.push(.json(.delivered, DeliveredMessage(id: id, outcome: "typed", reason: "cannot_submit")))
+        let delivery = await sending.value
+        XCTAssertEqual(delivery, .typed)
+    }
+
     /// A DeliverCheck or a Delivered of another request on the connection
     /// is not this delivery's; a permission prompt the states show makes
     /// `can_submit` false.
@@ -670,6 +695,7 @@ final class SessionHostV2ClientTests: XCTestCase {
         XCTAssertTrue(center.sendInterrupt(sessionID: s.id))
         transport.push(SessionHostFrame(type: .output, payload: Array("\u{1b}[c".utf8)))
         view.send(source: view, data: Array("y".utf8)[...])
+        await drainMainQueueTurn()
 
         let inputTo = try transport.sent(.inputTo).map { try $0.decoded(SessionHostInputTo.self) }
         XCTAssertEqual(inputTo.count, 2)
@@ -686,8 +712,15 @@ final class SessionHostV2ClientTests: XCTestCase {
         let view = try XCTUnwrap(hosted.view as? PalettedTerminalView)
         transport.push(SessionHostFrame(type: .output, payload: Array("\u{1b}[?1004h".utf8)))
 
-        view.getTerminal().setTerminalFocus(false)
-        view.getTerminal().setTerminalFocus(true)
+        let window = AlwaysKeyWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 500),
+                                     styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView?.addSubview(view)
+        XCTAssertTrue(window.makeFirstResponder(view))
+        XCTAssertTrue(window.makeFirstResponder(nil))
+        XCTAssertTrue(window.makeFirstResponder(view))
+        await drainMainQueueTurn()
 
         let sent = try transport.sent(.inputTo).flatMap { try Array($0.decoded(SessionHostInputTo.self).data) }
         XCTAssertTrue(String(bytes: sent, encoding: .utf8)?.hasSuffix("\u{1b}[O\u{1b}[I") == true, "the focus-out and focus-in reports")

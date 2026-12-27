@@ -6,7 +6,7 @@ import XCTest
 final class ComposerFooterTests: XCTestCase {
     private func line(_ caps: ChatProviderCaps?) -> String? {
         ChatRoutingPresentation(pair: nil, automatic: false, actualProvider: nil, actualModel: nil, reason: nil,
-                                health: nil, busy: false, capabilities: caps).builtinsNeedClaudeLine
+                                health: nil, busy: false, capabilities: caps).builtinsUnavailableLine
     }
 
     func testNoChatGateProviderShowsClaudeOnlyLine() {

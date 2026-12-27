@@ -1070,3 +1070,63 @@ func TestAnswerer_DeliversToTheSessionTheAskHasAtTheWrite(t *testing.T) {
 		t.Fatalf("delivered = %+v, want one line into session %d", lines, replacement)
 	}
 }
+
+// #3700: while a call that may draw a terminal dialog is under way the state
+// still says working, yet nothing is typed; once the call ends lines go. The
+// request itself takes no decision.
+func TestProj12_TerminalDialogHoldsTheAnswersLineAndTakesNoDecision(t *testing.T) {
+	e := newEnv(t)
+	s := e.seedAsk()
+	e.exec(`UPDATE owner_asks SET status = 'answered', answer = '{}' WHERE id = ?`, s.ask)
+	e.port.start(s.session)
+	e.hooksReport(s.session, "waiting")
+	e.exec(`INSERT INTO permission_requests (terminal_session_id, workbench_id, tool_name, status, created_at, terminal_call_id)
+		SELECT id, project_id, 'mcp__computer-use__request_access', 'pending', '2026-01-01T00:00:00.000Z', 'toolu_D'
+		FROM terminal_sessions WHERE id = ?`, s.session)
+	var reqID int64
+	if err := e.db.QueryRow(`SELECT id FROM permission_requests`).Scan(&reqID); err != nil {
+		t.Fatal(err)
+	}
+	for _, allow := range []bool{true, false} {
+		if ok, err := e.a.ClosePermission(context.Background(), PermissionDecision{RequestID: reqID, SessionID: s.session, Allow: allow}); ok || err != nil {
+			t.Fatalf("allow %v closed a terminal dialog: %v, %v", allow, ok, err)
+		}
+	}
+	if got := e.a.SubmitLineNow(context.Background(), s.session, e.stopOf(s.session), "ping", nil); got != DeliveryHeld {
+		t.Fatalf("into a terminal dialog: %q", got)
+	}
+	if n := len(e.port.lines()); n != 0 {
+		t.Fatalf("typed into a terminal dialog (%d)", n)
+	}
+	e.exec(`UPDATE permission_requests SET status = 'answered_on_mac'`)
+	if got := e.a.SubmitLineNow(context.Background(), s.session, e.stopOf(s.session), "ping", nil); got != DeliverySubmitted {
+		t.Fatalf("after the call ended: %q", got)
+	}
+}
+
+// #3700: a call that may draw a terminal dialog starts between the read before
+// the paste and the re-check: no Return, the line stays typed.
+func TestProj12_TerminalDialogDuringThePauseLeavesTheLineTyped(t *testing.T) {
+	e := newEnv(t)
+	s := e.seedAsk()
+	e.exec(`UPDATE owner_asks SET status = 'answered', answer = '{}' WHERE id = ?`, s.ask)
+	e.port.start(s.session)
+	e.hooksReport(s.session, "waiting")
+	e.port.onDeliver = func(DeliverRequest) {
+		e.exec(`INSERT INTO permission_requests (terminal_session_id, workbench_id, tool_name, status, created_at, terminal_call_id)
+			SELECT id, project_id, 'mcp__computer-use__request_access', 'pending', '2026-01-01T00:00:00.000Z', 'toolu_D'
+			FROM terminal_sessions WHERE id = ?`, s.session)
+	}
+	e.port.result = DeliverResult{Outcome: DeliverTyped, Reason: "cannot_submit"}
+	if got := e.a.SubmitLineNow(context.Background(), s.session, e.stopOf(s.session), "ping", nil); got != DeliveryTyped {
+		t.Fatalf("a dialog during the pause: %q, want typed", got)
+	}
+	e.port.mu.Lock()
+	defer e.port.mu.Unlock()
+	if len(e.port.checks) != 1 {
+		t.Fatalf("checks = %+v, want one", e.port.checks)
+	}
+	if c := e.port.checks[0]; !c.Fresh || c.CanSubmit || !c.AnswersDialog {
+		t.Fatalf("check = %+v, want a fresh one refusing the Return over a dialog", c)
+	}
+}

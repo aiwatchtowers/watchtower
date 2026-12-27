@@ -17,6 +17,8 @@ public protocol ChatUIStyle {
     func questionOtherField(text: Binding<String>, placeholder: String, onSubmit: (() -> Void)?) -> AnyView
     /// The owner's bubble around its content.
     func ownerBubble(_ content: AnyView) -> AnyView
+    /// A reply's text or error around its content (the phone's grey bubble). The default draws the content as it is.
+    func replyBubble(_ content: AnyView) -> AnyView
     /// A row's Copy.
     func copyButton(_ action: @escaping () -> Void) -> AnyView
     /// A row's actions show only while the pointer is over it (and on the last row).
@@ -35,6 +37,14 @@ public protocol ChatUIStyle {
     var actionsOnCompleteRepliesOnly: Bool { get }
     /// A reply's tool steps come before its text (the Mac's embedded chats); off, they follow it (Go's part order).
     var stepsFirst: Bool { get }
+    /// A message's actions open in a menu on a long press (the phone) and its row shows no buttons. It needs a
+    /// `chatMessageMenuHost` around the feed; without one the row keeps its buttons.
+    var actionsInMenu: Bool { get }
+    /// The free width beside a bubble, inside `ownerBubble` (before it) and `replyBubble` (after it): the open menu
+    /// rounds the end of a bubble it had to cut.
+    var bubbleInset: CGFloat { get }
+    /// The colour of the "Worked · N steps" words (grey on the phone); nil keeps the system's.
+    var stepsHeaderColor: Color? { get }
     /// One tool step's line drawn by the app (the Mac's embedded chats name the call from its arguments); nil draws
     /// ChatUI's own line.
     func stepLine(_ step: ChatStepLine, turnRunning: Bool) -> AnyView?
@@ -80,6 +90,9 @@ public protocol ChatUIStyle {
 
     // MARK: The routing pill (#1822 T17). The defaults draw the phone's look; the Mac's DesignKitChatStyle its own.
 
+    /// The model and the project are picked in the chat's title (the phone): the composer has no pill and no project
+    /// menu, only a routing line when something is off. The default is off.
+    var routingInTitle: Bool { get }
     /// The routing pill's label (the menu's button); `enabled` is false while a turn runs.
     func routingPillLabel(_ label: String, enabled: Bool) -> AnyView
     /// A routing line under the pill's accessory: the actual provider, what it lacks (secondary), or a notice and the
@@ -151,6 +164,8 @@ extension ChatUIStyle {
         )
     }
 
+    public func replyBubble(_ content: AnyView) -> AnyView { content }
+
     public func copyButton(_ action: @escaping () -> Void) -> AnyView {
         secondaryButton(ChatMessageRow.copyLabel, action: action)
     }
@@ -168,6 +183,9 @@ extension ChatUIStyle {
     public var actionsOnCompleteRepliesOnly: Bool { false }
 
     public var stepsFirst: Bool { false }
+    public var actionsInMenu: Bool { false }
+    public var bubbleInset: CGFloat { 0 }
+    public var stepsHeaderColor: Color? { nil }
     public func stepLine(_ step: ChatStepLine, turnRunning: Bool) -> AnyView? { nil }
 
     public func listRow(_ content: ChatListRowContent) -> AnyView? { nil }
@@ -343,6 +361,8 @@ extension ChatUIStyle {
                 .textSelection(.enabled)
         )
     }
+
+    public var routingInTitle: Bool { false }
 
     public func routingPillLabel(_ label: String, enabled: Bool) -> AnyView {
         chip(label + " ⌄")

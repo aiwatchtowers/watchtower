@@ -1,4 +1,5 @@
 import SwiftUI
+import ChatUI
 import ChatWire
 import WatchtowerKit
 
@@ -23,6 +24,21 @@ struct WatchmanScreenTitle: View {
             }
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
+        }
+    }
+}
+
+/// The Watchman screen's header with the model of the next turn in its menu (#3691); plain while there is no chat or it
+/// is shut.
+struct WatchmanTitleMenu<Title: View>: View {
+    let chat: InboxTuneSession?
+    @ViewBuilder let title: () -> Title
+
+    var body: some View {
+        if let chat, case .chat = chat.content {
+            ChatTitleMenuButton(routing: chat.routing, composer: chat.composer, offersProject: false, title: title)
+        } else {
+            title()
         }
     }
 }

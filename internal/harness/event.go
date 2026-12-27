@@ -34,6 +34,11 @@ type Event struct {
 	// state of this run can be known any more (db.MarkHookPluginLost). Such a
 	// hook names no Event.
 	StateLost bool `json:"-"`
+	// DrawsDialog: the event is of a tool whose dialog the agent draws in the
+	// terminal itself, with no permission hook, so its tool hooks are what says
+	// one may be open (#3700). The module's Normalize says it; only Claude
+	// Code's does.
+	DrawsDialog bool `json:"-"`
 	// ToolUseID with TranscriptPath places a PostToolUse against the last
 	// Stop (board #368).
 	ToolUseID string `json:"tool_use_id"`
@@ -97,6 +102,18 @@ func (ev Event) SubagentToolStart() bool {
 // and a subagent's records nothing.
 func (ev Event) InterruptedTool() bool {
 	return ev.Event == "PostToolUseFailure" && ev.IsInterrupt
+}
+
+// OpensTerminalDialog says the event is the start of a call that may draw a
+// dialog only the terminal can answer; a subagent's counts, it is on the same
+// screen. A call without an id opens nothing: nothing could close it.
+func (ev Event) OpensTerminalDialog() bool {
+	return ev.Event == "PreToolUse" && ev.DrawsDialog && ev.ToolUseID != ""
+}
+
+// EndsTerminalDialog says the event is the end of such a call.
+func (ev Event) EndsTerminalDialog() bool {
+	return ev.ToolEvent() && ev.Event != "PreToolUse" && ev.DrawsDialog && ev.ToolUseID != ""
 }
 
 // FailureText is a StopFailure's error type, or "" when the field is missing

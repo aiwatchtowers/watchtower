@@ -182,6 +182,7 @@ extension AgentActionCard {
     /// call's headline, the kind's title the label before it.
     @ViewBuilder
     func builtinHeader(_ proposal: BuiltinCallProposal?, state: BuiltinCallProposal.State) -> some View {
+        let pressID = "approval:\(action.id)"
         let titles = Self.headerTitles(
             presentation: presentation, cardTitle: Self.builtinTitle(for: action, proposal: proposal),
             headline: ActionHeadline.headline(for: action, proposal: proposal)
@@ -194,11 +195,13 @@ extension AgentActionCard {
                     external: false, kind: .waiting, label: titles.label
                 ))
             }
+            .chatPressTarget(titles.title, id: pressID)
         } else {
             style.approvalHeader(ChatApprovalHeader(
                 title: titles.title, status: Self.builtinStatus(for: action, proposal: proposal, now: Date(), state: state),
                 external: false, kind: Self.builtinHeaderKind(state), label: titles.label
             ))
+            .chatPressTarget(titles.title, id: pressID)
         }
     }
 

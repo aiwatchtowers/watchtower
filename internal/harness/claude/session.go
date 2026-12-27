@@ -105,7 +105,19 @@ func HookSpecs() []sessionagent.HookSpec {
 	return append([]sessionagent.HookSpec(nil), claudeHookSpecs...)
 }
 
-func (adapter) Normalize(raw []byte) (sessionagent.Event, error) { return harness.DecodeEvent(raw) }
+// dialogTools are the tools whose dialog Claude Code draws itself, with no
+// PermissionRequest hook (#3700): app access and "Take over the screen?" of
+// its computer-use MCP server.
+var dialogTools = map[string]bool{
+	"mcp__computer-use__request_access":       true,
+	"mcp__computer-use__request_full_control": true,
+}
+
+func (adapter) Normalize(raw []byte) (sessionagent.Event, error) {
+	ev, err := harness.DecodeEvent(raw)
+	ev.DrawsDialog = dialogTools[ev.ToolName]
+	return ev, err
+}
 
 // Home is ~/.claude (never $CLAUDE_CONFIG_DIR), or e's Claude override.
 func (adapter) Home(e harness.Env) string { return home(e) }
