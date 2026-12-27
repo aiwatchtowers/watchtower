@@ -874,8 +874,6 @@ final class AppState {
         Constants.prewarmResolvedEnvironment()
         // Before anything a key decides starts (the mobile hub, the pickers).
         startPolicyAndConsentRefresh()
-        // The setting at launch counts as read: the file may be bad at the first chat.
-        reloadLocalOnly()
         // Text older versions handed the CLI through temp files (now stdin).
         Task.detached(priority: .utility) {
             StaleTempSweep.run(in: FileManager.default.temporaryDirectory)
@@ -2033,13 +2031,6 @@ final class AppState {
     @ObservationIgnored private(set) var connectedSourcesRefresh: Task<Void, Never>?
     /// The sidebar counts' build `completeOnboarding()` kicked off (tests cancel it).
     @ObservationIgnored private(set) var sidebarCountsSetup: Task<Void, Never>?
-
-    /// A Slack/Google/Jira/email account-list reload: re-resolves the owner
-    /// (OWNER-02) and the connected sources the sidebar gates on.
-    func accountsChanged() async {
-        await refreshOwner()
-        await refreshConnectedSources()
-    }
 
     /// Re-reads which sources are connected, so a tab whose source was just
     /// connected (or removed) in Settings shows (or hides) at once. A failed
