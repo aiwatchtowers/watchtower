@@ -21,7 +21,8 @@ var redactionRules = []struct {
 	{"macOS home path", regexp.MustCompile(`/Users/[^/\s"\\]+`), func(m string) bool { return m == "/Users/user" }},
 	{"Linux home path", regexp.MustCompile(`/home/[^/\s"\\]+`), func(m string) bool { return m == "/home/user" }},
 	{"email", regexp.MustCompile(`[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+\.)+[A-Za-z]{2,}`), func(m string) bool { return strings.HasSuffix(m, "@example.com") }},
-	{"UUID", regexp.MustCompile(`(?i)\b[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\b`), func(m string) bool { return m == zeroUUID }},
+	// The last digit may tell a parent from its subagent.
+	{"UUID", regexp.MustCompile(`(?i)\b[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\b`), func(m string) bool { return m[:len(m)-1] == zeroUUID[:len(zeroUUID)-1] }},
 	{"temporary folder", regexp.MustCompile(`/private/|/var/folders/|/tmp/`), func(string) bool { return false }},
 	{"name of a live run's root", regexp.MustCompile(`agy-probe`), func(string) bool { return false }},
 	{"call id", regexp.MustCompile(`\bcall_\d{6,}`), func(string) bool { return false }},
