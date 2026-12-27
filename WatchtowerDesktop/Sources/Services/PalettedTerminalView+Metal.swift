@@ -24,9 +24,10 @@ extension PalettedTerminalView {
     /// Core Graphics.
     func updateMetalForWindow() {
         guard window != nil else { return }
-        if !isUsingMetalRenderer, !Self.metalUnavailable, metalRendererStatus.state != .fellBackToCoreGraphics {
+        if !isUsingMetalRenderer, !Self.metalUnavailable, !metalStarted {
             do {
                 try Self.startMetal(self)
+                metalStarted = isUsingMetalRenderer
             } catch {
                 Self.metalUnavailable = true
                 Self.log.warning("terminal Metal renderer unavailable, using Core Graphics: \(String(describing: error), privacy: .public)")
@@ -36,26 +37,46 @@ extension PalettedTerminalView {
         keepLayerBackgroundUnderMetal()
     }
 
-    /// SwiftTerm's MTKView paints the cells. Let AppKit focus and send the
+    /// SwiftTerm's Metal surface among this view's subviews: a view backed by
+    /// a `CAMetalLayer` since 1.99 (its class is internal), an `MTKView` when
+    /// `usesMetalLayerSurface` is off.
+    static func isMetalSurface(_ view: NSView) -> Bool {
+        view is MTKView || view.layer is CAMetalLayer
+    }
+
+    /// SwiftTerm's Metal surface paints the cells. Let AppKit focus and send the
     /// click to the terminal when it hits that surface. Its controls (such
     /// as the scroller and Find field) still receive their own clicks.
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)
-        return hit is MTKView && hit?.superview === self ? self : hit
+        guard let hit, hit.superview === self, Self.isMetalSurface(hit) else { return hit }
+        return self
     }
 
-    /// Redraws one Metal view; a seam for tests.
-    static var redrawMetal: (MTKView) -> Void = { $0.setNeedsDisplay($0.bounds) }
+    /// Redraws one Metal surface; a seam for tests.
+    static var redrawMetal: (NSView) -> Void = redrawMetalSurface
 
-    /// Under Metal SwiftTerm 1.20 draws the cursor inside the frame, from
+    /// An `MTKView` draws on `setNeedsDisplay`; a `CAMetalLayer` surface
+    /// ignores it, and the terminal's render loop draws the next frame. The
+    /// request waits there while the window is hidden, and never holds the
+    /// main thread for a drawable.
+    static func redrawMetalSurface(_ surface: NSView) {
+        if surface is MTKView {
+            surface.setNeedsDisplay(surface.bounds)
+        } else {
+            (surface.superview as? TerminalView)?.requestRedraw()
+        }
+    }
+
+    /// Under Metal SwiftTerm draws the cursor inside the frame, from
     /// `hasFocus` as it is when the frame draws — no longer a layer of its
     /// own that follows focus by itself (board #2126). AppKit does not
     /// resign a first responder that leaves its window, so a session
     /// switched away and back kept its old focus and drew a stale cursor.
     /// So on every move into a window and on every key or occlusion change
     /// of that window the focus is taken from the window's first responder
-    /// (SwiftTerm still ANDs in key status), and the Metal frame is asked
-    /// for at once rather than only through SwiftTerm's deferred request.
+    /// (SwiftTerm still ANDs in key status), and a Metal frame is asked for,
+    /// which a paused `MTKView` or a view not yet laid out needs.
     func syncFocusWithWindow() {
         guard let window else { return }
         hasFocus = window.firstResponder === self
@@ -63,13 +84,12 @@ extension PalettedTerminalView {
     }
 
     /// The one entry every Metal redraw request goes through (#2554). A
-    /// paused `MTKView` draws only on `setNeedsDisplay` with a non-empty
-    /// rect while it is in a window and has a size; a request made before
-    /// that (a new host's container still 0×0) would be lost, and a draw at
-    /// zero size gets no drawable and no retry from SwiftTerm. So such a
-    /// request is owed instead and paid on the first moment the view can
-    /// draw: now, and once more on the next main-queue turn, after
-    /// SwiftUI's layout of that turn. Core Graphics draws through
+    /// request made before the view is in a window and has a size (a new
+    /// host's container still 0×0) would be lost: a draw at zero size gets
+    /// no drawable and no retry from SwiftTerm. So such a request is owed
+    /// instead and paid on the first moment the view can draw: now, and
+    /// once more on the next main-queue turn, after SwiftUI's layout of
+    /// that turn. Core Graphics draws through
     /// `draw(_:)` and needs none of it.
     func requestMetalFrame() {
         guard window != nil, !bounds.isEmpty else {
@@ -116,8 +136,8 @@ extension PalettedTerminalView {
 
     private func redrawMetalViews() {
         guard isUsingMetalRenderer else { return }
-        for case let metal as MTKView in subviews {
-            Self.redrawMetal(metal)
+        for surface in subviews where Self.isMetalSurface(surface) {
+            Self.redrawMetal(surface)
         }
     }
 
@@ -186,13 +206,13 @@ extension PalettedTerminalView {
     /// position only after `didAddSubview`, so a Metal view added later
     /// (GPU recovery) has the overlays lifted on the next main-queue turn.
     func liftOverlaysIfMetalView(_ added: NSView) {
-        guard added is MTKView else { return }
+        guard Self.isMetalSurface(added) else { return }
         DispatchQueue.main.async { [weak self] in self?.liftOverlaysAboveMetal() }
     }
 
     /// Every subview but the Metal view goes back on top, in its order.
     private func liftOverlaysAboveMetal() {
-        for overlay in subviews where !(overlay is MTKView) {
+        for overlay in subviews where !Self.isMetalSurface(overlay) {
             addSubview(overlay, positioned: .above, relativeTo: nil)
         }
     }

@@ -18,6 +18,7 @@ final class ChatMessageFrameTests: XCTestCase {
 
     private struct SpyStyle: ChatUIStyle {
         let drawn: Drawn
+        var actionsInMenu = false
 
         func primaryButton(_ title: String, action: @escaping () -> Void) -> AnyView {
             drawn.sends.append(title)
@@ -51,12 +52,18 @@ final class ChatMessageFrameTests: XCTestCase {
         }
     }
 
-    private func draw(_ context: ChatFeedContext, _ drawn: Drawn, _ messages: [ChatFeed.Message] = [
-        .init(id: 1, role: "assistant", text: "Kept the old reader.", createdAt: Date()),
-        .init(id: 2, role: "user", text: "Good.", createdAt: Date())
-    ]) {
+    private static var pair: [ChatFeed.Message] {
+        [
+            .init(id: 1, role: "assistant", text: "Kept the old reader.", createdAt: Date()),
+            .init(id: 2, role: "user", text: "Good.", createdAt: Date())
+        ]
+    }
+
+    private func draw(_ context: ChatFeedContext, _ drawn: Drawn, _ shown: [ChatFeed.Message]? = nil, inMenu: Bool = false) {
+        let messages = shown ?? Self.pair
         let view = NSHostingView(rootView: ChatFeedView(messages: messages, context: context, reader: .none)
-            .environment(\.chatUIStyle, SpyStyle(drawn: drawn))
+            .chatMessageMenuHost(messages: messages, context: context)
+            .environment(\.chatUIStyle, SpyStyle(drawn: drawn, actionsInMenu: inMenu))
             .frame(width: 400, height: 400))
         view.frame.size = view.fittingSize
         view.layoutSubtreeIfNeeded()
@@ -66,10 +73,8 @@ final class ChatMessageFrameTests: XCTestCase {
         let plain = Drawn()
         draw(ChatFeedContext(), plain)
         XCTAssertGreaterThan(plain.copies, 0)
-        var context = ChatFeedContext()
-        context.rowActions.inMenu = true
         let inMenu = Drawn()
-        draw(context, inMenu)
+        draw(ChatFeedContext(), inMenu, inMenu: true)
         XCTAssertEqual(inMenu.copies, 0)
     }
 
@@ -82,10 +87,8 @@ final class ChatMessageFrameTests: XCTestCase {
         XCTAssertTrue(ChatMessageRow.isBlank(stopped, parts: [], isTurnRunning: false))
         XCTAssertFalse(ChatMessageRow.isBlank(stopped, parts: [], isTurnRunning: true), "it says Thinking…")
         XCTAssertFalse(ChatMessageRow.isBlank(stopped, parts: [ChatMessageParts.textPart("hi", cut: false)], isTurnRunning: false))
-        var context = ChatFeedContext()
-        context.rowActions.inMenu = true
         let drawn = Drawn()
-        draw(context, drawn, [stopped])
+        draw(ChatFeedContext(), drawn, [stopped], inMenu: true)
         XCTAssertGreaterThan(drawn.copies, 0)
     }
 

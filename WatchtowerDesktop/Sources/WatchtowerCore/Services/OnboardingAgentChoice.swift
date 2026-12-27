@@ -38,7 +38,7 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
         case idle
         /// `<agent> auth login` / `codex login` runs in the panel.
         case running
-        /// It ended without signing in (non-zero exit, or stopped).
+        /// It ended without signing in (non-zero exit; nil: killed or stopped).
         case ended(Int32?)
     }
 
@@ -287,7 +287,8 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
     }
 
     /// The process ended; `0` means signed in — the caller checks again.
-    package mutating func signInEnded(exitCode: Int32) {
+    /// `exitCode` is nil when a signal killed the command.
+    package mutating func signInEnded(exitCode: Int32?) {
         signIn = exitCode == 0 ? .idle : .ended(exitCode)
         // A finished update: the caller probes again (`applyLoginProbe`).
         if exitCode == 0, let agent = selected, outdated.contains(agent) {
