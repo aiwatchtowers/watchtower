@@ -76,12 +76,11 @@ func (adapter) Caps() sessionagent.Caps {
 
 func (adapter) WireAgent() string { return "agy" }
 
-// ComposerNewline: no newline key of agy's composer was captured.
-func (adapter) ComposerNewline() []byte { return nil }
+// ComposerNewline: LF (Ctrl-J) inserts a line break, CR submits (L0-6).
+func (adapter) ComposerNewline() []byte { return []byte{0x0A} }
 
-// ComposerExactBackspace: what Backspace erases was not captured, so it is
-// not claimed.
-func (adapter) ComposerExactBackspace() bool { return false }
+// ComposerExactBackspace: Backspace erases one character (L0-6).
+func (adapter) ComposerExactBackspace() bool { return true }
 
 func (adapter) NotFoundReason() string { return "agent_not_found" }
 

@@ -837,8 +837,9 @@ enum AgentRegistryBundled {
       "session": {
         "input": {
           "submit": "\r",
+          "newline": "\n",
           "settle_ms": 500,
-          "exact_draft": false,
+          "exact_draft": true,
           "paste_settle_ms": 150
         },
         "transcript_lookup": "stored_path",
