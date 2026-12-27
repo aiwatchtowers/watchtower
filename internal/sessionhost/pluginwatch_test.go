@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -1319,4 +1320,53 @@ func TestPluginWatch_RunsForALaunch(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = oldClient.Close() })
 	assert.False(t, oldClient.Supports(FeaturePluginWatch))
+}
+
+// watchedStub prints whether the run's hooks may say that its host watches it.
+const watchedStub = `if [ -n "$WATCHTOWER_RUN_TOKEN" ] && [ "$WATCHTOWER_RUN_WATCHED" = "$WATCHTOWER_RUN_TOKEN" ]; then printf 'ready<watched>'; else printf 'ready<%s>' "${WATCHTOWER_RUN_WATCHED-unset}"; fi; exec cat`
+
+// Only a run whose plugin the host watches is told so, whatever the app's own
+// environment carries from an outer run.
+func TestLaunchTellsAWatchedRun(t *testing.T) {
+	watching := Options{Logf: t.Logf, PluginWatch: func(string) (PluginWatchStore, error) { return nil, errors.New("no database") }}
+	spec := &WatchSpec{Agent: "opencode", Database: "/work/watchtower.db"}
+	for name, tc := range map[string]struct {
+		opts  Options
+		agent string
+		watch *WatchSpec
+		want  string
+	}{
+		"watched":                   {watching, "opencode", spec, "watched"},
+		"a host without the watch":  {Options{}, "opencode", spec, "unset"},
+		"an agent without a plugin": {watching, "claude", nil, "unset"},
+		"a shell":                   {watching, "", nil, "unset"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path, srv := startHost(t, tc.opts)
+			c := dial(t, path)
+			c.send(Launch, LaunchReq{Row: 1, Run: "r1", Executable: "/bin/sh", Cwd: os.TempDir(), Cols: 80, Rows: 24, Agent: tc.agent,
+				Args: []string{"-c", watchedStub}, Watch: tc.watch, Env: []string{"PATH=/usr/bin:/bin", RunWatchedEnv + "=" + markToken}})
+			c.expect(Launched)
+			sess := srv.lookup(1, "r1")
+			t.Cleanup(func() { _ = syscall.Kill(-sess.pid, syscall.SIGKILL) })
+			out := c.outputUntil(func(s string) bool { return strings.Contains(s, ">") })
+			assert.Contains(t, out, "ready<"+tc.want+">")
+		})
+	}
+}
+
+// A host of an older build passes on what the app's environment carries, with
+// a fresh token of its own: that is no watched run.
+func TestRunWatched(t *testing.T) {
+	for name, tc := range map[string]struct {
+		env  map[string]string
+		want bool
+	}{
+		"watched":                {map[string]string{RunTokenEnv: "a", RunWatchedEnv: "a"}, true},
+		"another run's variable": {map[string]string{RunTokenEnv: "b", RunWatchedEnv: "a"}, false},
+		"an older host":          {map[string]string{RunTokenEnv: "a"}, false},
+		"no host":                {nil, false},
+	} {
+		assert.Equal(t, tc.want, RunWatched(func(k string) string { return tc.env[k] }), name)
+	}
 }

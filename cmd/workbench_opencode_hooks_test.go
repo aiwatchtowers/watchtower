@@ -22,6 +22,7 @@ import (
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/opencode"
 	"watchtower/internal/harness/opencode/opencodetest"
+	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionline"
 	"watchtower/internal/sessionstate"
 	"watchtower/internal/watchmanact"
@@ -43,7 +44,15 @@ func openCodeRow(t *testing.T) (database *db.DB, pid, row int64) {
 	_, err = database.Exec(`UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?`, openCodeSession, row)
 	require.NoError(t, err)
 	t.Setenv(terminalSessionEnv, strconv.FormatInt(row, 10))
+	watchedRun(t)
 	return database, pid, row
+}
+
+// watchedRun gives the hooks the environment of a run its session host watches.
+func watchedRun(t *testing.T) {
+	t.Helper()
+	t.Setenv(sessionhost.RunTokenEnv, "t1")
+	t.Setenv(sessionhost.RunWatchedEnv, "t1")
 }
 
 // envelope is the plugin's hook input (plugin/watchtower/index.ts): state ""
@@ -1119,6 +1128,7 @@ func TestOpenCodeLaunchErrorAndHooksOrderByTime(t *testing.T) {
 // No path arms a session of an agent nothing checks, whether or not its
 // plugin reported, and the reason given is the one a restart does not cure.
 func TestWatchmanDoesNotTakeAnUnguardedAgent(t *testing.T) {
+	watchedRun(t)
 	opencodetest.Unguarded(t)
 	wb, _ := watchmanFixture(t)
 	target := goalTarget(t, wb)
@@ -1157,6 +1167,7 @@ func TestWatchmanDoesNotTakeAnUnguardedAgent(t *testing.T) {
 // An OpenCode session whose plugin reported is handed over by every way the
 // others are, and stays covered: its next calls are checked.
 func TestWatchmanTakesOpenCode(t *testing.T) {
+	watchedRun(t)
 	for name, way := range map[string]func(session, target string) []string{
 		"session":           func(s, _ string) []string { return []string{"arm", "--session", s} },
 		"every running one": func(_, _ string) []string { return []string{"arm", "--all-running"} },
@@ -1221,11 +1232,72 @@ func TestWatchmanRefusesToArmOpenCodeWithoutPlugin(t *testing.T) {
 	assert.Equal(t, claude, r.Armed[0].ID)
 
 	t.Setenv(terminalSessionEnv, id)
+	watchedRun(t)
 	openCodeState(t, "hello", "", "")
 	t.Setenv(terminalSessionEnv, "")
 	_, out, err = armCLI(t, "arm", "--session", id)
 	require.NoError(t, err, out)
 	assert.Len(t, armingRows(t), 2)
+}
+
+// A session under a host that does not watch its plugin (an older build) goes
+// on, its plugin reporting, but no arming takes it, nor an arming row put back
+// (the undo of a take-back). Restarted under a host that watches it, it is
+// taken.
+func TestWatchmanRefusesARunItsHostDoesNotWatch(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	target := goalTarget(t, wb)
+	row, _ := armSession(t, wb, string(opencode.ID), target, false)
+	var path string
+	d := openAgentsTestMain(t, &path)
+	_, err := d.Exec(`UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?`, openCodeSession, row)
+	require.NoError(t, err)
+	stepClock(t)
+	require.NoError(t, d.StartHookPluginRun(row, openCodeSession, hookNow()))
+	id := strconv.FormatInt(row, 10)
+	report := func() {
+		t.Setenv(terminalSessionEnv, id)
+		openCodeState(t, "hello", "", "")
+		openCodeState(t, "session.execution.started", "working", ownEvent)
+		t.Setenv(terminalSessionEnv, "")
+	}
+
+	t.Setenv(sessionhost.RunTokenEnv, "t1")
+	for name, stale := range map[string]string{"an older host": "", "one that passes on another run's variable": "t0"} {
+		t.Setenv(sessionhost.RunWatchedEnv, stale)
+		report()
+		assert.Equal(t, "working", storedAgentState(t, d, row), name)
+		assert.True(t, silentPlugin(t, d, row), name)
+	}
+	ways := [][]string{{"arm", "--session", id}, {"arm", "--target", strconv.FormatInt(target, 10)}}
+	for _, args := range ways {
+		_, _, err := armCLI(t, args...)
+		require.ErrorIs(t, err, watchmangoal.ErrSilentAgent, args)
+		assert.Contains(t, err.Error(), "Watchtower's terminal host first", args)
+	}
+	assert.Empty(t, armingRows(t))
+	assert.Equal(t, "working", storedAgentState(t, d, row), "nothing stopped it")
+
+	require.NoError(t, d.StartHookPluginRun(row, openCodeSession, hookNow()))
+	watchedRun(t)
+	report()
+	for _, args := range ways {
+		_, out, err := armCLI(t, args...)
+		require.NoError(t, err, out)
+	}
+	assert.Len(t, armingRows(t), 2)
+
+	// Taken back, and run again under the older host: the undo refuses it too.
+	for _, args := range ways {
+		_, out, err := armCLI(t, append([]string{"disarm"}, args[1:]...)...)
+		require.NoError(t, err, out)
+	}
+	require.NoError(t, d.StartHookPluginRun(row, openCodeSession, hookNow()))
+	t.Setenv(sessionhost.RunWatchedEnv, "")
+	report()
+	_, _, err = armCLI(t, "arm", "--undo-take-back", "--session", id)
+	require.ErrorIs(t, err, watchmangoal.ErrSilentAgent)
+	assert.Empty(t, armingRows(t))
 }
 
 // The check runs again in the transaction that arms: a session restarted in

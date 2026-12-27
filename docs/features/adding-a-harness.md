@@ -155,7 +155,9 @@ change beyond its capability row.
    Watchman takes a session only after a `session-state` hook of its plugin
    came in since the launch (`db.SilentHookPlugin`). That heartbeat counts
    only with `harness.Event.ToolGuard`, the plugin's word that the
-   hooks its guard needs are registered; the state is recorded without it too. The
+   hooks its guard needs are registered, and only in a run its session host
+   watches (`sessionhost.RunWatched`; a host without `plugin_watch` sets no
+   `WATCHTOWER_RUN_WATCHED`); the state is recorded without either. The
    heartbeat is `terminal_sessions.hook_plugin_at` (migration 00266), written
    once per run by the first state or stop hook that carries it, so a lost
    hello costs nothing; a working folder heard (`agent_cwd_at`) is no
