@@ -52,20 +52,16 @@ func openCodexWatchStore(dbPath string) (sessionhost.CodexWatchStore, error) {
 // A concurrent new turn wins; the bridge still writes only over working.
 // No hook closes the tool calls of an aborted turn either, so that is done
 // here, whatever the state write decides.
-func recordCodexPull(database *db.DB, row db.CodexWatchRow, turn sessionfeed.Turn) error {
+func recordCodexPull(database *db.DB, row db.CodexWatchRow, turn sessionfeed.Turn) (err error) {
 	if turn.At.IsZero() {
 		return nil
 	}
-	err := recordPulledTurn(database, row, turn)
-	if !turn.Aborted {
-		return err
+	if turn.Aborted {
+		defer func() {
+			err = errors.Join(err, database.ApplyToolChange(row.ID,
+				db.ToolChange{Op: db.ToolCloseConversation, Conversation: row.SessionID}, turn.At))
+		}()
 	}
-	return errors.Join(err, database.ApplyToolChange(row.ID,
-		db.ToolChange{Op: db.ToolCloseConversation, Conversation: row.SessionID}, turn.At))
-}
-
-// recordPulledTurn is recordCodexPull's state write.
-func recordPulledTurn(database *db.DB, row db.CodexWatchRow, turn sessionfeed.Turn) error {
 	puller, ok := sessionagent.PullerOf(row.Kind)
 	if !ok {
 		return fmt.Errorf("terminal session %d: kind %q has no pulled turn ends", row.ID, row.Kind)

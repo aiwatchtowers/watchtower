@@ -198,18 +198,18 @@ func RemoveCodex(ctx context.Context, o devpack.WorkbenchInstallOptions) (devpac
 	}
 	var errs []error
 	var sk devpack.SkillStatus
-	err := devpack.SkillDirsInside(o.Folder, o.CodexSkillsDir(), o.CoreSkill(), o.FlowSkill(), devpack.BrowserPackSkill())
+	err := devpack.SkillDirsInside(o.Folder, o.AgentsSkillsDir(), o.CoreSkill(), o.FlowSkill(), devpack.BrowserPackSkill())
 	if err == nil {
-		if sk, err = devpack.RemoveSkill(o.CodexSkillsDir(), o.CoreSkill()); err != nil {
+		if sk, err = devpack.RemoveSkill(o.AgentsSkillsDir(), o.CoreSkill()); err != nil {
 			errs = append(errs, err)
 		}
-		if _, err := devpack.RemoveSkill(o.CodexSkillsDir(), o.FlowSkill()); err != nil {
+		if _, err := devpack.RemoveSkill(o.AgentsSkillsDir(), o.FlowSkill()); err != nil {
 			errs = append(errs, err)
 		}
-		if _, err := devpack.RemoveSkill(o.CodexSkillsDir(), devpack.BrowserPackSkill()); err != nil {
+		if _, err := devpack.RemoveSkill(o.AgentsSkillsDir(), devpack.BrowserPackSkill()); err != nil {
 			errs = append(errs, err)
 		}
-		devpack.RemoveIfEmpty(o.CodexSkillsDir())
+		devpack.RemoveIfEmpty(o.AgentsSkillsDir())
 		devpack.RemoveIfEmpty(filepath.Join(o.Folder, ".agents"))
 	} else {
 		errs = append(errs, err)
@@ -238,7 +238,7 @@ func StatusCodex(ctx context.Context, o devpack.WorkbenchInstallOptions, resolve
 		return CodexStatus{}, codexFolderGone(o)
 	}
 	var st CodexStatus
-	sk, err := devpack.StatusSkill(o.CodexSkillsDir(), o.CoreSkill())
+	sk, err := devpack.StatusSkill(o.AgentsSkillsDir(), o.CoreSkill())
 	if err != nil {
 		return CodexStatus{}, err
 	}

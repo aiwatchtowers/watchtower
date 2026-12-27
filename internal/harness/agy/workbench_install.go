@@ -176,7 +176,7 @@ func (module) FolderStatus(_ context.Context, o devpack.WorkbenchInstallOptions,
 	if err := checkInstall(o); err != nil {
 		return p, err
 	}
-	sk, err := devpack.StatusSkill(o.CodexSkillsDir(), o.CoreSkill())
+	sk, err := devpack.StatusSkill(o.AgentsSkillsDir(), o.CoreSkill())
 	if err != nil {
 		return p, fmt.Errorf("agy: reading the skill copy: %w", err)
 	}

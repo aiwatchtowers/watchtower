@@ -357,7 +357,7 @@ func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stderr io.Writ
 	if launchStateEvent(h, in.Event) {
 		noteForeignCodexSession(stderr, row, in.SessionID, in.Event)
 	}
-	err := recordCodexHookState(h, stderr, row, in, at)
+	err := recordLaunchHookState(h, stderr, row, in, at)
 	if plugin && !reported {
 		err = errors.Join(err, recordHookPluginHeartbeat(row, in, at))
 	}
@@ -517,7 +517,7 @@ func recordToolChange(stderr io.Writer, row db.TerminalSession, in hookEvent, at
 	}
 }
 
-// recordCodexHookState records a Codex state event of row's session (spec
+// recordLaunchHookState records a launch-hook agent's state event of row's session (spec
 // §6.3) the way the Claude Code hook does, with two differences: the
 // subagent turns count the background agents themselves (Codex sends no
 // background_tasks), and a main-thread tool result is ordered by time only —
@@ -527,7 +527,7 @@ func recordToolChange(stderr io.Writer, row db.TerminalSession, in hookEvent, at
 // state write comes the session's worktree ledger, as for Claude Code. Every
 // event clears the row's watch issue (spec 2026-11-05 §3.5), except the one
 // that says a plugin lost its events: it sets one.
-func recordCodexHookState(h harness.Harness, stderr io.Writer, row db.TerminalSession, in hookEvent, at time.Time) error {
+func recordLaunchHookState(h harness.Harness, stderr io.Writer, row db.TerminalSession, in hookEvent, at time.Time) error {
 	if in.StateLost {
 		return recordHookPluginLost(row, in, at)
 	}

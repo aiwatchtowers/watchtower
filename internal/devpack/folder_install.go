@@ -42,13 +42,13 @@ type FolderFile struct {
 
 // AgentsSkillExcludeLines are the folder-relative paths InstallAgentsSkills
 // writes, for the exclude file.
-var AgentsSkillExcludeLines = []string{".agents/skills/" + WorkbenchSkillName + "/", CodexFlowExcludeLine, ".agents/skills/" + BrowserSkillName + "/"}
+var AgentsSkillExcludeLines = []string{".agents/skills/" + WorkbenchSkillName + "/", AgentsFlowExcludeLine, ".agents/skills/" + BrowserSkillName + "/"}
 
 // InstallAgentsSkills installs the workbench, preset and browser skills into
 // .agents/skills, the copy every agent that reads this folder shares (the
 // same bytes as the Claude copy, I7).
 func InstallAgentsSkills(o WorkbenchInstallOptions) (core, flow SkillStatus, singleFile bool, errs []error) {
-	dir := o.CodexSkillsDir()
+	dir := o.AgentsSkillsDir()
 	if err := SkillDirsInside(o.Folder, dir, o.CoreSkill(), o.FlowSkill(), BrowserPackSkill()); err != nil {
 		return core, flow, false, []error{err}
 	}

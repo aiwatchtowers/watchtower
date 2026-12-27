@@ -528,7 +528,7 @@ func runCodexStopHook(ctx context.Context, h harness.Harness, stdin io.Reader, s
 	if !h.Caps().HookPlugin && in.Event != "Stop" {
 		// The agent's one Stop event can also mean a failure, or a turn that
 		// goes on (Event says which): no end to check.
-		if err := recordCodexHookState(h, stderr, row, in, at); err != nil {
+		if err := recordLaunchHookState(h, stderr, row, in, at); err != nil {
 			reportStateHookError(stderr, err)
 			return false
 		}

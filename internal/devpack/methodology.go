@@ -49,8 +49,8 @@ const (
 
 // The exclude lines of the preset in each agent's skills directory.
 const (
-	flowExcludeLine      = ".claude/skills/" + FlowSkillName + "/"
-	CodexFlowExcludeLine = ".agents/skills/" + FlowSkillName + "/"
+	flowExcludeLine       = ".claude/skills/" + FlowSkillName + "/"
+	AgentsFlowExcludeLine = ".agents/skills/" + FlowSkillName + "/"
 )
 
 // adoptShippedSingleFile records the digest beside a core skill in skillsDir
@@ -219,7 +219,7 @@ func SyncMethodology(ctx context.Context, o WorkbenchInstallOptions) (Methodolog
 		out          *SkillStatus
 	}{
 		{o.skillsDir(), flowExcludeLine, &rep.Claude},
-		{o.CodexSkillsDir(), CodexFlowExcludeLine, &rep.Codex},
+		{o.AgentsSkillsDir(), AgentsFlowExcludeLine, &rep.Codex},
 	} {
 		if err := SkillDirsInside(o.Folder, d.dir, o.CoreSkill(), o.FlowSkill()); err != nil {
 			errs = append(errs, err)

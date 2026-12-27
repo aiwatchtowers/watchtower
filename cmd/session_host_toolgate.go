@@ -12,6 +12,9 @@ import (
 	"watchtower/internal/sessionline"
 )
 
+// toolGateBusy is how long the gate's statements wait for another writer.
+const toolGateBusy = 2 * time.Second
+
 // sessionToolGate is the session host's sessionhost.ToolGate over the
 // launch's database: opened per call, as a Return is held rarely and a run
 // exits once.
@@ -20,7 +23,7 @@ type sessionToolGate struct{}
 // openToolGateDB opens the existing file only, with no migration (see
 // openCodexWatchStore); nil, nil for a file older than the column.
 func openToolGateDB(dbPath string) (*db.DB, error) {
-	d, err := db.OpenExistingRW(dbPath, codexWatchBusy)
+	d, err := db.OpenExistingRW(dbPath, toolGateBusy)
 	if err != nil {
 		return nil, logredact.Errorf("opening the database: %s", logredact.Text(err.Error()))
 	}
