@@ -930,6 +930,115 @@ final class SessionAgentStateCenterTests: XCTestCase {
         XCTAssertTrue(transport.sent(.deliver).isEmpty)
     }
 
+    // MARK: - Terminal dialogs (#3700)
+
+    private func openDialog(_ row: TerminalSession, _ call: String, at offset: TimeInterval) async throws -> Int64 {
+        let created = stamp(offset)
+        return try await pool.write { db in
+            try db.execute(sql: """
+                INSERT INTO permission_requests (terminal_session_id, workbench_id, tool_name, status, created_at, terminal_call_id)
+                VALUES (?, ?, 'mcp__computer-use__request_access', 'pending', ?, ?)
+                """, arguments: [row.id, row.projectID, created, call])
+            return db.lastInsertedRowID
+        }
+    }
+
+    /// The app's own reader and a live session that needs approval since
+    /// second 1, with the control its card reads through.
+    private func dialogFixture(_ clock: ManualClock) async throws -> (SessionAgentStateCenter, TerminalSession, SessionControl) {
+        let now: @Sendable () -> Date = { clock.now }
+        let center = SessionAgentStateCenter(
+            dbPool: pool, terminalCenter: terminals, notifier: notifier, routes: TestNotificationRoutes().store,
+            notificationCenter: activations, clock: now
+        )
+        center.sleep = LoopTicker().sleep
+        centers.append(center)
+        let row = try await session()
+        terminals.start(row, fresh: true)
+        try hookWrites(row.id, "approval", at: 1)
+        let control = SessionControl(
+            dbPool: pool, terminalCenter: terminals, lineDelivery: SessionLineDelivery(terminalCenter: terminals),
+            status: { [weak center] in center?.statuses[$0] }, now: now
+        )
+        return (center, row, control)
+    }
+
+    /// The state is Needs approval already when a dialog opens, and nothing
+    /// in the row changes any more: the poll's clock alone brings its card.
+    func testADialogOverAnApprovalIsReadOncePastTheDelay() async throws {
+        let clock = ManualClock(started.addingTimeInterval(12.5))
+        let (center, row, control) = try await dialogFixture(clock)
+        let dialog = try await openDialog(row, "toolu_D", at: 10)
+        await center.poll()
+        let before = try XCTUnwrap(center.statuses[row.id])
+        XCTAssertEqual(before.state.kind, .needsApproval)
+        XCTAssertTrue(before.terminalDialog, "lines are held before the card shows")
+        let hidden = try await control.pendingPermission(row.id)
+        XCTAssertNil(hidden, "2.5 s old")
+
+        clock.now = started.addingTimeInterval(13.1)
+        await center.poll()
+
+        let after = try XCTUnwrap(center.statuses[row.id])
+        XCTAssertEqual(after.at, before.at)
+        XCTAssertEqual(after.state.kind, before.state.kind)
+        XCTAssertNotEqual(WorkchatModel.PermissionReadKey(before), WorkchatModel.PermissionReadKey(after))
+        let shown = try await control.pendingPermission(row.id)
+        XCTAssertEqual(shown?.id, dialog)
+    }
+
+    /// Two dialogs, the one on the card ends: kind, stamp and the open flag
+    /// stay the same, and the card turns to the other.
+    func testTheOlderDialogIsReadWhenTheNewerEnds() async throws {
+        let clock = ManualClock(started.addingTimeInterval(20))
+        let (center, row, control) = try await dialogFixture(clock)
+        let older = try await openDialog(row, "toolu_A", at: 10)
+        let newer = try await openDialog(row, "toolu_B", at: 11)
+        await center.poll()
+        let before = try XCTUnwrap(center.statuses[row.id])
+        let first = try await control.pendingPermission(row.id)
+        XCTAssertEqual(first?.id, newer)
+
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE permission_requests SET status = 'answered_on_mac' WHERE id = ?", arguments: [newer])
+        }
+        await center.poll()
+
+        let after = try XCTUnwrap(center.statuses[row.id])
+        XCTAssertEqual(after.at, before.at)
+        XCTAssertEqual(after.terminalDialog, before.terminalDialog)
+        XCTAssertNotEqual(WorkchatModel.PermissionReadKey(before), WorkchatModel.PermissionReadKey(after))
+        let shown = try await control.pendingPermission(row.id)
+        XCTAssertEqual(shown?.id, older)
+    }
+
+    /// The hand-off refuses a session whose call may be drawing a dialog,
+    /// though its state still says working.
+    func testCodeHandoffRefusesASessionWithATerminalDialog() async throws {
+        let row = try await session()
+        terminals.start(row, fresh: true)
+        try hookWrites(row.id, "working", at: 1)
+        _ = try await openDialog(row, "toolu_D", at: 2)
+        let center = makeCenter()
+        await center.poll()
+        let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults,
+                                      terminalCenter: terminals, agentStates: center)
+        let projectID = try XCTUnwrap(row.projectID)
+        vm.terminalSessions = [projectID: [row]]
+        let project = try await pool.read { db in try XCTUnwrap(try WorkbenchQueries.fetch(db, id: projectID)) }
+        let handoff = CodeHandoffCenter()
+        handoff.terminalCenter = terminals
+        handoff.workbenches = vm
+        handoff.handQuery("why", project: project, origin: .init(path: "", line: 0, selection: nil))
+        XCTAssertEqual(vm.sessionState(row).kind, .working)
+        XCTAssertEqual(handoff.choices(workbenchID: projectID).map(\.isWaitingForApproval), [true])
+
+        let sent = await handoff.send(to: .session(row.id), workbenchID: projectID)
+
+        XCTAssertFalse(sent)
+        XCTAssertTrue(processes.flatMap(\.inputs).isEmpty)
+    }
+
     func testATransitionWithTheAppInactivePostsOneNotice() async throws {
         let center = makeCenter()
         let row = try await session(title: "Release work")

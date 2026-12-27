@@ -16,13 +16,17 @@ import (
 )
 
 // downHarnessRebuilds takes the file from the current version to 261 with the
-// Down of migrations 00262-00265.
+// Down of migrations 00262-00265 and of 00268 (permission_requests' terminal_*
+// columns) above them.
 func downHarnessRebuilds(t *testing.T, d *sql.DB) {
 	t.Helper()
 	dir := filepath.Join("..", "..", "db", "migrations")
 	files, err := filepath.Glob(filepath.Join(dir, "0026[2-5]_*.sql"))
 	require.NoError(t, err)
-	require.Len(t, files, 4)
+	above, err := filepath.Glob(filepath.Join(dir, "00268_*.sql"))
+	require.NoError(t, err)
+	files = append(files, above...)
+	require.Len(t, files, 5)
 	only := fstest.MapFS{}
 	for _, f := range files {
 		b, err := os.ReadFile(f)
@@ -50,15 +54,16 @@ func TestAOHTriggersSurviveAutomationRunsRebuild(t *testing.T) {
 			// notifications migrations above them (00252, 00253),
 			// owner_asks.line_unknown (00254) and Watchman's guard passes
 			// and blocks (00259): goose refuses to apply versions below
-			// the file's current one. The sign-ins (00267) and the
-			// transcripts' prefix index (00266) go first, by hand; then the harness rebuilds (00262-00265) go
+			// the file's current one. The sign-ins (00270) and the
+			// transcripts' prefix index (00269) go first, by hand; then the
+			// harness rebuilds (00262-00265) and 00268 go
 			// back by their own Down, so the reopen runs them over the
 			// installed triggers too.
 			for _, stmt := range []string{
 				`DROP TABLE account_secrets`,
 				`DROP TRIGGER meeting_transcripts_prefix_ai`, `DROP TRIGGER meeting_transcripts_prefix_ad`,
 				`DROP TRIGGER meeting_transcripts_prefix_au`, `DROP TABLE transcripts_prefix_fts`,
-				`DELETE FROM goose_db_version WHERE version_id > 265`,
+				`DELETE FROM goose_db_version WHERE version_id > 268`,
 			} {
 				_, err = d.Exec(stmt)
 				require.NoError(t, err, stmt)

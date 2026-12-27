@@ -1783,7 +1783,7 @@ CREATE TABLE IF NOT EXISTS permission_requests (
   created_at          TEXT NOT NULL,
   decided_at          TEXT,
   decided_by          TEXT
-);
+, terminal_call_id TEXT NOT NULL DEFAULT '', terminal_agent_id TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS reaction_events (
     account_id INTEGER NOT NULL,
     channel_id TEXT    NOT NULL,
@@ -3624,6 +3624,8 @@ CREATE INDEX IF NOT EXISTS idx_terminal_sessions_project ON terminal_sessions(pr
 CREATE INDEX IF NOT EXISTS idx_terminal_sessions_target ON terminal_sessions(target_id);
 CREATE INDEX IF NOT EXISTS idx_terminal_sessions_parent ON terminal_sessions(parent_session_id);
 CREATE INDEX IF NOT EXISTS coach_proposals_conversation ON coach_proposals(conversation_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_permission_requests_terminal_call
+    ON permission_requests(terminal_session_id, terminal_call_id) WHERE terminal_call_id <> '';
 CREATE INDEX IF NOT EXISTS idx_handback_log_shipped_seq ON handback_log(shipped_seq);
 CREATE INDEX IF NOT EXISTS idx_handback_log_account ON handback_log(account_source, account_id);
 CREATE INDEX IF NOT EXISTS idx_handback_log_key ON handback_log(tbl, nkey, id);

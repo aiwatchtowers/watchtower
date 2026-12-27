@@ -2,9 +2,11 @@ package transporttest
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +15,8 @@ import (
 	"watchtower/internal/digest"
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/copilot"
+	"watchtower/internal/logredact"
+	"watchtower/internal/providers"
 )
 
 // copilotAdapter drives the fake CLI as `copilot --acp`. A turn is one
@@ -22,7 +26,7 @@ var copilotAdapter = &Adapter{
 	Name:     "copilot",
 	Provider: "copilot",
 	Caps: Caps{Tools: "watchtower", ToolEvents: true, TextStream: "token", Usage: "split",
-		Images: true, ReadFolder: "none", TurnCap: "counted", Interrupt: "kill_turn", ChildProcess: true,
+		Images: true, ReadFolder: "folder_tools", TurnCap: "counted", Interrupt: "kill_turn", ChildProcess: true,
 		FailureSignal: "none", InterruptSignal: "pull", PhoneInput: true, Analytics: true,
 		SessionStart: true, OwnerText: true, ToolState: true},
 	Batch: func(r *run) digest.Generator { return copilot.NewGenerator(fakeModel, fakeModel, copilotConfig()) },
@@ -32,12 +36,39 @@ var copilotAdapter = &Adapter{
 			c.SetMaxTurns(r.maxTurns)
 			r.capApplied = true
 		}
-		return readFolderRefusal(r, c)
+		c.SetReadFolder(r.readFolder)
+		return c
 	},
 	Chat: func(r *run) chat.Backend {
 		return chat.NewTurnBackend(copilotClient(r), r.chatDB(), r.conv, chat.WithSystemPrompt(sysPrompt))
 	},
 	Session: copilotSession,
+}
+
+// TestCopilot_FolderToolsGone: a folder call whose tool server was not there
+// to the end is no good answer, though Copilot gave one.
+func TestCopilot_FolderToolsGone(t *testing.T) {
+	for file, want := range map[string]string{
+		"read_folder_not_started": "Watchtower's tools did not start in Copilot",
+		"read_folder_stopped":     "Watchtower's tools stopped during the answer",
+	} {
+		t.Run(file, func(t *testing.T) {
+			o := runCell(t, copilotAdapter, &Scenario{Fixture: Fixture{File: file, ReadFolder: true}}, LevelStream)
+			for _, e := range o.FakeErrors {
+				t.Error(e)
+			}
+			var f *providers.Failure
+			if !errors.As(o.Err, &f) || f.Category != providers.Transport {
+				t.Fatalf("got %v, want a transport failure", o.Err)
+			}
+			if full := logredact.Full(o.Err); !strings.Contains(full, want) {
+				t.Errorf("got %q, want %q", full, want)
+			}
+			if !strings.Contains(o.text(), "It says hello.") {
+				t.Errorf("the answer is missing: %q", o.text())
+			}
+		})
+	}
 }
 
 // copilotConfig names the fake binary and a workspace under the suite's

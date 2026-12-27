@@ -1151,6 +1151,39 @@ final class SessionLineDeliveryTests: XCTestCase {
         XCTAssertTrue(vm.lineDelivery.heldKeys(sessionID: s.id).isEmpty)
     }
 
+    /// #3700, the app's wiring: while a call may be drawing its own dialog the
+    /// state says working, yet a line is held and a Return counts as one that
+    /// may answer the dialog; the owner's keys still count as a draft.
+    func testProj12_ATerminalDialogHoldsLinesWhileTheStateSaysWorking() async throws {
+        let (project, _, _) = try await seed()
+        let acme = folder.path
+        let s = try await pool.write { d in // the state poll reads agent sessions only, no shell
+            try TerminalSessionQueries.create(d, .init(projectID: project, kind: .claude, title: "c",
+                                                       folderPath: acme,
+                                                       agentSessionID: UUID().uuidString.lowercased()))
+        }
+        center.start(s, fresh: true)
+        let stamp = SessionAgentStatus.formatStamp(Date().addingTimeInterval(1))
+        let agentStates = SessionAgentStateCenter(
+            dbPool: pool, terminalCenter: center, interval: .seconds(3600), notifier: RecordingSessionNotifier(),
+            notificationCenter: NotificationCenter()
+        ) { _ in
+            [SessionAgentStateRow(id: s.id, projectID: project, title: "s", agentState: "working", agentStateAt: stamp,
+                                  workbenchName: "acme", kind: "claude", terminalDialog: true)]
+        }
+        let vm = makeVM(agentStates: agentStates)
+        let read = await agentStates.poll()
+        XCTAssertTrue(read)
+
+        let delivery = await vm.lineDelivery.deliverLine(Self.otherLine, key: .input("action-4"), sessionID: s.id) { _ in }
+
+        XCTAssertEqual(delivery, .held)
+        XCTAssertTrue(typed.isEmpty)
+        XCTAssertEqual(agentStates.statuses[s.id]?.state.kind, .working)
+        XCTAssertTrue(center.dialogMayBeUp(s.id))
+        XCTAssertFalse(center.inputAnswersDialog(s.id))
+    }
+
     /// Spec 2026-11-24-workchat-polish §6.2: a line held because the prompt
     /// holds the owner's text (the phone's line, over its gate's
     /// `promptHasText`) is checked again on every change of the draft — not

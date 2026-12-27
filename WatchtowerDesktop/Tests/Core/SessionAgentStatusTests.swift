@@ -318,6 +318,15 @@ final class SessionAgentStatusTests: XCTestCase {
         }
     }
 
+    /// #3700: a background subagent's call may draw its dialog over a turn
+    /// that ended.
+    func testNotAtPromptWhileATerminalDialogMayBeUp() {
+        let status = SessionAgentStatus(sessionID: 1, workbenchID: 7, workbenchName: "acme", title: "s",
+                                        state: .live(.stopped), at: "t", terminalDialog: true)
+        XCTAssertFalse(status.isAtPrompt)
+        XCTAssertTrue(status.promptUp)
+    }
+
     // MARK: - Ready to check (#534)
 
     private func kindOf(_ input: SessionAgentStateRow, live: Bool = true) -> SessionSwitcherPresentation.State.Kind {

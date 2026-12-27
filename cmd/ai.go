@@ -215,7 +215,7 @@ func init() {
 	aiQueryCmd.Flags().Int64Var(&aiFlagChatWorkbench, chatWorkbenchFlag, 0, "workbench for --tools chat when the chat's context names none (the New automation chat's)")
 	aiQueryCmd.Flags().StringVar(&aiFlagEvents, "events", "v1", "output protocol: v1 (text/reset/session_id/done) or v2 (chat events)")
 	aiQueryCmd.Flags().StringVar(&aiFlagReadFolder, "read-folder", "",
-		"run in this workbench folder with the provider's own read-only file tools (claude, codex); exit 2 if it is not a workbench folder")
+		"run in this workbench folder with read-only file tools, on a provider that can read folders; exit 2 if it is not a workbench folder")
 	aiQueryCmd.Flags().Int64Var(&aiFlagReadFolderAsk, "read-folder-ask", 0,
 		"run, like --read-folder, in the folder the reviewer of spec/plan review ask N read; exit 2 if it is no such ask")
 	aiQueryCmd.Flags().Int64Var(&aiFlagReadFolderRound, "read-folder-round", 0,
