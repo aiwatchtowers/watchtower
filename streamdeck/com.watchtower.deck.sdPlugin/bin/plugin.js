@@ -37,13 +37,18 @@ function schedule() {
 }
 // Only the newest poll counts. `hurried`: it did not wait for its turn. `again`: a line came during such a poll.
 let polls = 0, hurried = false, again = false;
+// `doubt`: a lock line came during this poll, so an answer that is not "locked" can be older than the lock. It is dropped and the
+// lock is read again, but never twice in a row: any program can post the notification.
+let doubt = false, dropped = false;
+const late = (locked) => (dropped = doubt && !dropped && !locked);
 async function poll(now = false) {
   clearTimeout(timer); timer = null;
-  hurried = now; again = false;
+  hurried = now; again = doubt = false;
   const mine = ++polls;
   try {
     const { watch, requests, reply } = screen.wants(), got = await data.snapshot(watch, undefined, requests, reply);
     if (mine !== polls) return;
+    if (late(got.locked)) return poll(true);
     const { place } = screen;
     lock(got.locked);
     screen.update(got); failing = '';
@@ -56,7 +61,9 @@ async function poll(now = false) {
     }
   } catch (e) {
     if (mine !== polls) return;
+    if (late(false)) return poll(true);
     if (e.locked === false) lock(false); // the lock was read and the rest was not
+    else if (!screen.locked) { rest(); screen.limits({ claude: null, codex: null }); } // nobody knows: no limits until it is
     screen.error = 'x'; draw();
     if (failing !== e.message) log('read failed: ' + (failing = e.message));
   }
@@ -98,6 +105,7 @@ function sleep() {
 function wake() { sleeper.awake(); soon(); }
 // Any program can post the notification behind a line, so a lock line changes nothing by itself.
 function heard(line) {
+  if (line === 'lock') doubt = true;
   if (line === 'lock' || line === 'unlock') soon();
   if (line === 'sleep') sleep();
   if (line === 'wake') wake();
@@ -130,7 +138,7 @@ ws.onmessage = async ({ data: raw }) => {
   if (m.event === 'willAppear') { const c = m.payload.coordinates; if (c && c.row < 4 && c.column < 8) { cells.set(m.context, c.row * 8 + c.column); sent.delete(m.context); } }
   if (m.event === 'willDisappear') { cells.delete(m.context); sent.delete(m.context); }
   if (m.event === 'systemDidWakeUp') wake();
-  if (m.event === 'keyDown' && asleep()) wake(); // and nothing else
+  if (m.event === 'keyDown' && asleep()) { if (sleeper.wakes) wake(); } // and nothing else
   else if (m.event === 'keyDown' && !screen.locked && !sleeper.picture()) { // a key keeps its press until it is drawn again
     const k = sent.get(m.context); // what the key shows, not what a newer read would put there
     if (!k) return;

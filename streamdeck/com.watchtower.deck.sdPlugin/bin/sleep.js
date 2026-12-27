@@ -4,6 +4,7 @@ const child = require('node:child_process'), path = require('node:path');
 const { frame, STILL, BLACK } = require('./saver.js');
 const NIGHT = 30 * 60e3; // locked for this long, the keys go black
 const CANCELLED = 240; // ticks, one minute of running time: a sleep that never came is over
+const HELD = 8; // ticks, two seconds: macOS still waits for the helper, and a press must not bring the names back
 const AGAIN = 60e3;
 const ALL_BLACK = STILL.map(() => BLACK);
 class Sleeper {
@@ -23,6 +24,8 @@ class Sleeper {
   }
   asleep() { this.slept = 0; this.logo = true; }
   awake() { this.slept = null; }
+  // Whether a press ends the sleep.
+  get wakes() { return this.slept !== null && this.slept >= HELD; }
   tick() {
     this.t++;
     if (this.slept !== null && ++this.slept >= CANCELLED) this.awake();

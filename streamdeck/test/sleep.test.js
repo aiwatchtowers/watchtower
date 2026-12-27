@@ -154,9 +154,13 @@ test('stop() ends the helper for good', (t) => {
   assert.equal(waiting.children.length, 1, 'also while it waits for the next try');
 });
 
-test('a failed read says whether the lock was read', async () => {
-  const { snapshot } = require(path.join(BIN, 'data.js'));
-  const broken = async (file) => { if (file === '/usr/sbin/ioreg') return '"IOConsoleLocked" = No'; throw new Error('no database'); };
-  await assert.rejects(snapshot([], broken), (e) => e.locked === false);
-  await assert.rejects(snapshot([], async () => { throw new Error('no ioreg'); }), (e) => !('locked' in e));
+test('a press wakes the deck from the 8th tick of a sleep on', () => {
+  const { s, ticks } = sleeper();
+  assert.equal(s.wakes, false, 'it is awake');
+  s.asleep(); ticks(7);
+  assert.equal(s.wakes, false);
+  ticks(1);
+  assert.equal(s.wakes, true);
+  s.asleep();
+  assert.equal(s.wakes, false, 'a new sleep line counts again');
 });

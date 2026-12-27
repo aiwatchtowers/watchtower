@@ -736,7 +736,7 @@ test('asleep, no poll starts and none ends on the keys', async () => {
 
 const WAYS = {
   systemDidWakeUp: (p) => p.event('systemDidWakeUp'), 'the wake line': (p) => p.line('wake'),
-  'a press': (p) => p.press(24), '240 ticks': async (p) => { for (let i = 0; i < 240; i++) p.frame(); await settle(); }
+  'a press': (p) => { for (let i = 0; i < 8; i++) p.frame(); return p.press(24); }, '240 ticks': async (p) => { for (let i = 0; i < 240; i++) p.frame(); await settle(); }
 };
 test('four ways to wake: one poll at once, and the logo until the answer', async () => {
   for (const [way, wake] of Object.entries(WAYS)) for (const locked of [true, false]) {
@@ -851,11 +851,90 @@ test('a failed read of the lock keeps the animation, black and the logo of a sle
   await q.pass(10000);
   assert.deepEqual(q.images(), STILL, 'nobody knows if the Mac locked while it slept');
   assert.ok(!sentImages(q, 64).some((image) => image.includes('<text')));
-  // Known to be unlocked: a failed read as any other.
-  const r = await start(snapshot());
-  r.data = lockError();
-  await r.poll();
-  assert.match(r.image(11), />No</); assert.match(r.image(30), />22%</);
+});
+
+test('a failed read of the lock on an unlocked Mac: No data, and the limits stop until the lock is known', async () => {
+  for (const flight of [false, true]) {
+    const p = await start(snapshot()), read = held();
+    if (flight) { p.limits = () => read.promise; await p.pass(MINUTE); }
+    const reads = p.limitReads;
+    p.data = lockError();
+    await p.poll();
+    read.ok({ claude: 22, codex: 11 }); await settle();
+    p.frame();
+    const quiet = () => {
+      assert.match(p.image(11), />No</); assert.match(p.image(24), /<svg/);
+      for (const [key, name] of [[30, 'Claude'], [31, 'Codex']]) { assert.match(p.image(key), new RegExp(`>${name}<`)); assert.doesNotMatch(p.image(key), /%</); }
+    };
+    quiet();
+    await p.pass(3 * MINUTE);
+    quiet();
+    assert.equal(p.limitReads, reads);
+    p.limits = { claude: 7, codex: 8 };
+    p.data = snapshot();
+    await p.poll(); p.frame();
+    assert.equal(p.limitReads, reads + 1, 'at once');
+    assert.match(p.image(30), />7%</);
+  }
+});
+
+// The deck shows the animation or the logo, and a poll of a line or a press is under way.
+const CAUGHT = {
+  'locked, an unlock line': async () => { const p = await start(LOCKED); return [p, () => p.line('unlock')]; },
+  'asleep, a wake line': async () => { const p = await start(snapshot()); await p.line('sleep'); return [p, () => p.line('wake')]; },
+  'asleep, a press': async () => { const p = await start(snapshot()); await p.line('sleep'); await p.pass(2000); return [p, () => p.press(0)]; }
+};
+const notLocked = { 'a good read': (h) => h.ok(snapshot()), 'a failed one': (h) => h.no(Object.assign(new Error('no CLI'), { locked: false })) };
+test('an unlocked answer older than a lock line is not applied', async () => {
+  for (const [from, caught] of Object.entries(CAUGHT)) for (const [kind, end] of Object.entries(notLocked)) {
+    const [p, go] = await caught(), before = p.images(), reads = [], limits = p.limitReads, polls = p.watches.length;
+    p.data = () => { const h = held(); reads.push(h); return h.promise; };
+    await go();
+    await p.line('lock');
+    const count = p.count();
+    end(reads[0]); await settle();
+    assert.equal(p.watches.length, polls + 2, 'the next read starts at once');
+    assert.deepEqual([p.images(), p.limitReads, p.count()], [before, limits, count], `${from}, ${kind}`);
+    reads[1].ok(LOCKED); await settle();
+    assert.deepEqual([p.images(), p.limitReads, p.logs()], [frame(0), limits, []], `${from}, ${kind}`);
+    assert.equal(p.timers.filter((t) => t.ms !== MINUTE).length, 1, 'one poll loop');
+  }
+});
+
+test('a flood of lock lines does not hold an unlocked deck on the logo', async () => {
+  const p = await start(snapshot()), before = p.images(), reads = [];
+  await p.line('sleep');
+  p.data = () => { const h = held(); reads.push(h); return h.promise; };
+  await p.line('wake');
+  const answer = async (data) => { for (let i = 0; i < 5; i++) await p.line('lock'); reads.at(-1).ok(data); await settle(); p.frame(); };
+  await answer(snapshot());
+  assert.deepEqual(p.images(), STILL);
+  await answer(snapshot());
+  assert.deepEqual(p.images(), before, 'every second answer counts');
+  await answer(snapshot({ wait: TWO }));
+  assert.deepEqual(p.images(), before);
+  await answer(snapshot({ wait: TWO }));
+  assert.notDeepEqual(p.images(), before);
+  // A locked answer is never skipped.
+  await answer(LOCKED);
+  assert.deepEqual(p.images()[0], frame(0)[0]);
+});
+
+test('a press while macOS still waits to sleep does nothing; the wake line works at once', async () => {
+  const p = await start(snapshot());
+  await p.line('sleep');
+  const reads = p.watches.length;
+  for (let i = 0; i < 7; i++) p.frame();
+  await p.press(24);
+  assert.deepEqual([p.images(), p.watches.length, p.shown], [STILL, reads, []]);
+  p.frame();
+  await p.press(24);
+  assert.deepEqual([p.watches.length, p.shown], [reads + 1, []]);
+  for (const wake of [(q) => q.line('wake'), (q) => q.event('systemDidWakeUp')]) {
+    const q = await start(snapshot()), n = q.watches.length;
+    await q.line('sleep'); await wake(q);
+    assert.equal(q.watches.length, n + 1);
+  }
 });
 
 test('a choice that waits its turn is dropped when the Mac locks or falls asleep', async () => {
