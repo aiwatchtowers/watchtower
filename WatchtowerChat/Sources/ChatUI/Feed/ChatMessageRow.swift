@@ -81,7 +81,7 @@ public struct ChatMessageRow: View {
     private var reply: some View {
         VStack(alignment: .leading, spacing: Spacing.regular) {
             ForEach(ChatReplyPieces.split(replyParts, context: context)) { piece in
-                if Self.reactsOnTitle(piece, context: context) {
+                if Self.reactsOnTitle(piece) {
                     pieceView(piece)
                 } else {
                     pieceView(piece).chatPressTarget(nil, id: piece.id)
@@ -159,8 +159,7 @@ public struct ChatMessageRow: View {
     }
 
     private func drawn(_ piece: ChatReplyPiece, style: any ChatUIStyle) -> AnyView {
-        let view = ChatPartRegistry.view(for: piece.part, context: context)
-        return piece.kind == .bubble ? style.replyBubble(view) : view
+        piece.kind == .bubble ? style.replyBubble(piece.view) : piece.view
     }
 
     private func editedCard(_ artifact: ChatFeed.EditedArtifact) -> EditedArtifactCard {
@@ -275,9 +274,8 @@ public struct ChatMessageRow: View {
 
     /// A question, an approval and "Worked" have touches of their own (fields, options, buttons): only their titles open
     /// the menu, each with its own target. One this build cannot read is a plain fallback card, a target like any other.
-    static func reactsOnTitle(_ piece: ChatReplyPiece, context: ChatPartContext) -> Bool {
-        [ChatPartKind.question, ChatPartKind.approval, ChatPartKind.steps].contains(piece.part.kind)
-            && ChatPartRegistry.viewType(for: piece.part, context: context) != FallbackPartView.self
+    static func reactsOnTitle(_ piece: ChatReplyPiece) -> Bool {
+        !piece.isFallback && [ChatPartKind.question, ChatPartKind.approval, ChatPartKind.steps].contains(piece.part.kind)
     }
 
     /// Nil: the actions are the row's buttons. A message without items keeps an empty action, so its views are not

@@ -1,4 +1,5 @@
 import ChatWire
+import SwiftUI
 
 /// One piece of a reply as the feed draws it: its words sit in a bubble (`ChatUIStyle.replyBubble`), its cards, steps
 /// and notes stand on the page.
@@ -9,6 +10,10 @@ struct ChatReplyPiece: Identifiable {
     let id: String
     let kind: Kind
     let part: ChatPart
+    /// The part's own view, made once with what it says of itself (`ChatPartRegistry.resolve`).
+    let view: AnyView
+    /// This build cannot read the part: `view` is its fallback card.
+    let isFallback: Bool
 }
 
 enum ChatReplyPieces {
@@ -16,15 +21,11 @@ enum ChatReplyPieces {
     /// part that draws its fallback, which is a card. Pure.
     static func split(_ parts: [ChatPart], context: ChatPartContext) -> [ChatReplyPiece] {
         zip(ChatMessageRow.partIDs(parts), parts).map { id, part in
-            ChatReplyPiece(id: id, kind: kind(of: part, context: context), part: part)
-        }
-    }
-
-    private static func kind(of part: ChatPart, context: ChatPartContext) -> ChatReplyPiece.Kind {
-        switch part.kind {
-        case ChatPartKind.text, ChatPartKind.error:
-            ChatPartRegistry.viewType(for: part, context: context) == FallbackPartView.self ? .page : .bubble
-        default: .page
+            let (type, view) = ChatPartRegistry.resolve(part, context: context)
+            let isFallback = type == FallbackPartView.self
+            let isWords = [ChatPartKind.text, ChatPartKind.error].contains(part.kind)
+            return ChatReplyPiece(id: id, kind: isWords && !isFallback ? .bubble : .page, part: part, view: view,
+                                  isFallback: isFallback)
         }
     }
 }

@@ -65,12 +65,19 @@ public struct ChatPartRegistry {
 
     /// The part's view; its fallback when the kind is unknown or its payload unreadable.
     public static func view(for part: ChatPart, context: ChatPartContext) -> AnyView {
-        table[part.kind]?.render(part, context) ?? AnyView(FallbackPartView(fallback: part.fallback, actions: context.actions))
+        resolve(part, context: context).view
     }
 
     /// The view type `view(for:context:)` draws for `part`.
     public static func viewType(for part: ChatPart, context: ChatPartContext) -> Any.Type {
-        guard let entry = table[part.kind], entry.render(part, context) != nil else { return FallbackPartView.self }
-        return entry.type
+        resolve(part, context: context).type
+    }
+
+    /// The view and its type at once: the payload is decoded for either, so a caller that needs both asks once.
+    static func resolve(_ part: ChatPart, context: ChatPartContext) -> (type: Any.Type, view: AnyView) {
+        guard let entry = table[part.kind], let view = entry.render(part, context) else {
+            return (FallbackPartView.self, AnyView(FallbackPartView(fallback: part.fallback, actions: context.actions)))
+        }
+        return (entry.type, view)
     }
 }

@@ -33,6 +33,7 @@ final class ChatReplyPiecesTests: XCTestCase {
         let pieces = split(parts)
         XCTAssertEqual(pieces.map(\.kind), [.bubble, .page, .bubble])
         XCTAssertEqual(pieces.map(\.id), ["text#0", "a7", "text#1"])
+        XCTAssertEqual(pieces.map(\.isFallback), [false, false, false])
         XCTAssertEqual(pieces.map(\.part), parts)
     }
 
@@ -45,12 +46,19 @@ final class ChatReplyPiecesTests: XCTestCase {
         let unreadable = part(ChatPartKind.error, .object(["code": .integer(7)]))
         for part in [part(ChatPartKind.error), unreadable, part(ChatPartKind.text)] {
             XCTAssertEqual(split([part]).map(\.kind), [.page], part.kind)
+            XCTAssertEqual(split([part]).map(\.isFallback), [true], part.kind)
         }
     }
 
     func testCardsAloneStandOnThePage() {
         let pieces = split([part(ChatPartKind.question), part(ChatPartKind.artifact)])
         XCTAssertEqual(pieces.map(\.kind), [.page, .page])
+    }
+
+    /// Only a card this build can read has a title to press.
+    func testOnlyAReadableCardReactsOnItsTitle() {
+        XCTAssertEqual(split([approval(7), part(ChatPartKind.approval), text]).map(ChatMessageRow.reactsOnTitle),
+                       [true, false, false])
     }
 
     func testUnknownKindStandsOnThePage() {
