@@ -431,10 +431,10 @@ func (db *DB) EndWatchmanLine(id, session int64, delivery string, now time.Time)
 // EndHeldWatchmanLines settles the lines that a launch took (TakeTargetLines)
 // for prompt, the first message stored on the row of session: ended while the
 // row holds it, or, when a run may have sent it (ran), holds none by now. Else
-// nothing says who has them (another launch's prompt, a cleared or deleted
-// row), so they wait again: said twice, never lost. A line that is not in this
-// launch's mark any more is left alone, and one whose mark stays on an error
-// is offered again (WatchmanOpeningLostAfter).
+// nothing says who has them (another launch's prompt, a deleted row, or no
+// prompt and no run), so they wait again: said twice, never lost. A line that
+// is not in this launch's mark any more is left alone, and one whose mark stays
+// on an error is offered again (WatchmanOpeningLostAfter).
 func (db *DB) EndHeldWatchmanLines(session int64, prompt string, ran bool, now time.Time, lines ...WatchmanLine) error {
 	if len(lines) == 0 {
 		return nil
@@ -467,7 +467,7 @@ func (db *DB) EndHeldWatchmanLines(session int64, prompt string, ran bool, now t
 }
 
 // GiveBackWatchmanLines puts marked lines back as they were read: they reached
-// nobody.
+// nobody. A line that a newer launch has taken since stays that launch's.
 func (db *DB) GiveBackWatchmanLines(lines ...WatchmanLine) error {
 	var errs []error
 	for _, l := range lines {
@@ -475,7 +475,8 @@ func (db *DB) GiveBackWatchmanLines(lines ...WatchmanLine) error {
 		if l.MarkedAt != nil {
 			at = wmTime(*l.MarkedAt)
 		}
-		if _, err := db.Exec(`UPDATE watchman_lines SET delivered_at = ?, delivery = ? WHERE id = ?`, at, l.mark, l.ID); err != nil {
+		if _, err := db.Exec(`UPDATE watchman_lines SET delivered_at = ?, delivery = ? WHERE id = ?
+			AND NOT (? <> '' AND delivery = '`+WatchmanLineOpening+`' AND COALESCE(delivered_at, '') <> ?)`, at, l.mark, l.ID, l.taken, l.taken); err != nil {
 			errs = append(errs, fmt.Errorf("putting the line %d back: %w", l.ID, err))
 		}
 	}

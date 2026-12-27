@@ -150,6 +150,10 @@ func TestEndHeldWatchmanLines(t *testing.T) {
 			require.NoError(t, db.QueryRow(`SELECT delivery, delivered_at IS NULL FROM watchman_lines`).Scan(&delivery, &waits))
 			assert.Equal(t, c.want, delivery)
 			assert.Equal(t, c.want == "", waits)
+			// Giving them back leaves a newer launch's mark alone too.
+			require.NoError(t, db.GiveBackWatchmanLines(lines...))
+			require.NoError(t, db.QueryRow(`SELECT delivered_at IS NULL FROM watchman_lines`).Scan(&waits))
+			assert.Equal(t, c.want != WatchmanLineOpening, waits)
 		})
 	}
 }
