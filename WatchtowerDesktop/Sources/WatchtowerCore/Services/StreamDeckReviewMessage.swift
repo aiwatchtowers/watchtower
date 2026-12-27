@@ -43,6 +43,7 @@ package enum StreamDeckPress: Equatable, Sendable {
     case answer(StreamDeckMessage)
     case review(StreamDeckReviewMessage)
     case permission(StreamDeckPermissionMessage)
+    case automation(StreamDeckAutomationMessage)
 
     private struct Version: Decodable {
         let v: Int
@@ -60,6 +61,8 @@ package enum StreamDeckPress: Equatable, Sendable {
             return .review(message)
         case 3:
             return StreamDeckPermissionMessage.parse(raw).map(Self.permission)
+        case 4:
+            return StreamDeckAutomationMessage.parse(raw).map(Self.automation)
         default:
             return nil
         }
