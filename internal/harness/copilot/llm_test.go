@@ -93,13 +93,13 @@ func homeOf(launch string) string {
 }
 
 // kitFake is a fakeCopilot that plays a scenario of the kit's fake agent,
-// which offers no Copilot options.
-func kitFake(t *testing.T, scenario string) *fakeCopilot {
+// which offers no Copilot options. args are the fake agent's own.
+func kitFake(t *testing.T, scenario string, args ...string) *fakeCopilot {
 	t.Helper()
 	was := sessionOptions
 	sessionOptions = nil
 	t.Cleanup(func() { sessionOptions = was })
-	return installFake(t, acpkittest.Command(t, scenario))
+	return installFake(t, append(acpkittest.Command(t, scenario), args...))
 }
 
 const (

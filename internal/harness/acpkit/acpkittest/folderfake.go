@@ -1,0 +1,119 @@
+package acpkittest
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"runtime"
+	"slices"
+	"strings"
+
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"watchtower/internal/foldertools"
+	"watchtower/internal/fsutil"
+)
+
+const (
+	// FolderServer is the scenario of a stand-in for `watchtower mcp
+	// --read-folder`: the real folder tools, and the lock on the ready file,
+	// from the same arguments.
+	FolderServer = "a folder server"
+	// FolderAgent is the scenario of an agent that uses the MCP server it is
+	// given: it reads each file that the prompt names, searches for each quoted
+	// word, and answers with the last lines of what it got. Without a file it
+	// answers with the words. Its one argument is how the CLI writes a tool's
+	// name, of the server's and the tool's ("%s_%s").
+	FolderAgent = "a folder agent"
+	// FolderAgentStalls is FolderAgent that waits for a cancel after its first
+	// tool result.
+	FolderAgentStalls = "a folder agent that stalls"
+)
+
+func runFolderServer() {
+	fifo := report()
+	after := func(flag string) string { return os.Args[slices.Index(os.Args, flag)+1] }
+	folder, err := foldertools.Open(after("--read-folder"))
+	if err != nil {
+		panic(err)
+	}
+	var lock any // held to the end: the lock goes with its file
+	server := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "watchtower"}, &mcpsdk.ServerOptions{
+		InitializedHandler: func(ctx context.Context, _ *mcpsdk.InitializedRequest) {
+			held, err := fsutil.LockFileSharedNoFollow(ctx, after("--ready-file"))
+			if err != nil {
+				panic(err)
+			}
+			lock = held
+		},
+	})
+	folder.Register(server)
+	_ = server.Run(context.Background(), &mcpsdk.StdioTransport{}) // until stdin ends
+	runtime.KeepAlive(fifo)
+	runtime.KeepAlive(&lock)
+}
+
+// mount starts the server of session/new m, in this process's group.
+func (a *fakeAgent) mount(m inbound) {
+	server := m.Params.MCPServers[0]
+	cmd := exec.Command(server.Command, server.Args...)
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "ACPKIT_") }) // it is no fake
+	for _, v := range server.Env {
+		cmd.Env = append(cmd.Env, v.Name+"="+v.Value)
+	}
+	session, err := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "agent"}, nil).Connect(context.Background(), &mcpsdk.CommandTransport{Command: cmd}, nil)
+	if err != nil {
+		panic(err)
+	}
+	if _, err := session.ListTools(context.Background(), nil); err != nil { // the server is up when the turn begins
+		panic(err)
+	}
+	a.tools, a.server = session, server.Name
+}
+
+func (a *fakeAgent) playFolder(m inbound) {
+	var asked strings.Builder
+	for _, block := range m.Params.Prompt {
+		asked.WriteString(block.Text)
+	}
+	files := promptFiles.FindAllString(asked.String(), -1)
+	var words, said []string
+	for _, w := range promptWords.FindAllStringSubmatch(asked.String(), -1) {
+		words = append(words, w[1])
+	}
+	if len(files) == 0 {
+		words, said = nil, words
+	}
+	for i, value := range append(files, words...) {
+		tool, arg := foldertools.ToolRead, "path"
+		if i >= len(files) {
+			tool, arg = foldertools.ToolSearch, "query"
+		}
+		id, args := fmt.Sprintf("call-%d", i), map[string]any{arg: value}
+		input, _ := json.Marshal(args)
+		a.update(m.Params.SessionID, fmt.Sprintf(`{"sessionUpdate":"tool_call","toolCallId":%q,"name":%q,"title":"t","status":"in_progress","rawInput":%s}`,
+			id, fmt.Sprintf(os.Args[1], a.server, tool), input))
+		result, err := a.tools.CallTool(context.Background(), &mcpsdk.CallToolParams{Name: tool, Arguments: args})
+		if err != nil {
+			panic(err)
+		}
+		a.update(m.Params.SessionID, fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":"completed"}`, id))
+		text := result.Content[0].(*mcpsdk.TextContent).Text
+		var page struct{ Text string }
+		if json.Unmarshal([]byte(text), &page) == nil {
+			text = page.Text
+		}
+		said = append(said, value+": "+text[strings.LastIndex(text, "\n")+1:])
+		if a.scenario == FolderAgentStalls {
+			for a.receive().Method != "session/cancel" {
+			}
+			a.send(`{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}`, m.ID)
+			return
+		}
+	}
+	text, _ := json.Marshal(strings.Join(said, "\n"))
+	a.update(m.Params.SessionID, `{"sessionUpdate":"agent_message_chunk","messageId":"m1","content":{"type":"text","text":`+string(text)+`}}`)
+	a.send(`{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}`, m.ID)
+}

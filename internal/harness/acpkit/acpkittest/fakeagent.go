@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"watchtower/internal/fsutil"
 )
 
@@ -25,10 +27,12 @@ import (
 // One of turns answers every prompt with that turn. Any other scenario is a "+"
 // list of oddities (the words given to has; "ok" is none), and a prompt is
 // the script of its own turn (see play). "replay" answers from the capture
-// EnvReplay, and ToolServer is no agent.
+// EnvReplay, and ToolServer and FolderServer are no agents. A test process that
+// a client started as the server of a FolderTurn is that server's wrapper.
 func Main(scenario string) {
 	switch scenario {
 	case "":
+		tapFolderServer()
 		return
 	case grandchild:
 		runGrandchild()
@@ -36,6 +40,8 @@ func Main(scenario string) {
 		runReplay()
 	case ToolServer:
 		runToolServer(os.Args[1])
+	case FolderServer:
+		runFolderServer()
 	default:
 		runAgent(scenario)
 	}
@@ -137,6 +143,9 @@ type fakeAgent struct {
 	effort   string
 	sessions int
 	usr1     chan os.Signal
+
+	tools  *mcpsdk.ClientSession // of FolderAgent's MCP server
+	server string                // its name
 }
 
 func (a *fakeAgent) has(what string) bool {
@@ -183,6 +192,15 @@ type inbound struct {
 		Prompt    []struct {
 			Text string `json:"text"`
 		} `json:"prompt"`
+		MCPServers []struct {
+			Name    string   `json:"name"`
+			Command string   `json:"command"`
+			Args    []string `json:"args"`
+			Env     []struct {
+				Name  string `json:"name"`
+				Value string `json:"value"`
+			} `json:"env"`
+		} `json:"mcpServers"`
 	} `json:"params"`
 	Result struct { // of the host's answer to a request
 		Outcome struct {
@@ -209,6 +227,10 @@ func (a *fakeAgent) receive() inbound {
 
 // prompt answers a prompt with the turn of the scenario, or with its own.
 func (a *fakeAgent) prompt(m inbound) {
+	if a.tools != nil {
+		a.playFolder(m)
+		return
+	}
 	if steps, ok := turns[a.scenario]; ok {
 		a.play(m, steps)
 		return
@@ -296,7 +318,7 @@ var oddities = []string{
 // checkScenario panics for a scenario that is neither one of turns nor a "+"
 // list of oddities.
 func checkScenario(scenario string) {
-	if _, ok := turns[scenario]; ok {
+	if _, ok := turns[scenario]; ok || scenario == FolderAgent || scenario == FolderAgentStalls {
 		return
 	}
 	for word := range strings.SplitSeq(scenario, "+") {
@@ -471,6 +493,9 @@ func (a *fakeAgent) newSession(m inbound) {
 			a.send(`{"jsonrpc":"2.0","method":"session/update","params":{"n":%d}}`, n)
 			a.send(`{"jsonrpc":"2.0","method":"_vendor/news","params":{}}`)
 		}
+	}
+	if a.scenario == FolderAgent || a.scenario == FolderAgentStalls {
+		a.mount(m)
 	}
 	id := "s"
 	if a.sessions++; a.sessions > 1 {
