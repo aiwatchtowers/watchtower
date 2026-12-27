@@ -321,6 +321,22 @@ final class SplitDrawerTests: XCTestCase {
         XCTAssertEqual(vm.headerSession?.id, a.id)
     }
 
+    /// A withdrawn Quick ask's note covers no pane the owner has there.
+    func testAWithdrawnQuickAskOpensNoDrawerInASplit() async throws {
+        let vm = try await page((terminalA, .board))
+        let ask = try XCTUnwrap(vm.asks.openAsks[project]?.first { $0.id == askA })
+        try await pool.write { [askA] in
+            try $0.execute(sql: "UPDATE owner_asks SET status = 'withdrawn', withdrawn_reason = 'agent' WHERE id = ?", arguments: [askA])
+        }
+        let result = await vm.answerQuick(ask, with: .dismissal)
+        XCTAssertEqual(result, .notOpen)
+        XCTAssertNil(shownAsk(vm))
+        XCTAssertNotNil(vm.asks.quickAnswered[askA], "the notice says it")
+        vm.closePane(.board, projectID: project)
+        await vm.answerQuick(ask, with: .dismissal)
+        XCTAssertEqual(shownAsk(vm), askA, "beside its session it covers nothing")
+    }
+
     /// A file link in an ask (ask #1510's default): the file shows, the ask waits on its banner.
     func testAFileLinkShowsTheFileAndLeavesTheAskWaiting() async throws {
         try "package a\n".write(to: folder.appendingPathComponent("a.go"), atomically: true, encoding: .utf8)

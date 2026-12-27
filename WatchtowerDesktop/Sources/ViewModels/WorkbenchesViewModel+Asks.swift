@@ -70,13 +70,17 @@ extension WorkbenchesViewModel {
     /// meanwhile (E29) nothing is written or typed and its card leaves with
     /// the reload; its drawer opens read-only on the "withdrawn" note only
     /// where it changes no page — its workbench selected, its session's
-    /// pane on screen, no drawer open — else the notice alone says so.
+    /// pane on screen, no drawer open, and in a split only behind its
+    /// session's browser, which has the other pane's place already — else
+    /// the notice alone says so.
     @discardableResult
     func answerQuick(_ ask: OwnerAsk, with answer: OwnerAskAnswer) async -> OwnerAsksViewModel.AnswerResult {
         let result = await asks.answerQuick(ask, with: answer)
         guard result == .notOpen, selectedWorkbenchID == ask.projectID, asks.drawerIsEmpty(projectID: ask.projectID),
               let sessionID = ask.sessionID,
-              layout(projectID: ask.projectID).showsSession(sessionID) else { return result }
+              layout(projectID: ask.projectID).showsSession(sessionID),
+              !drawsDrawerInSplit(projectID: ask.projectID)
+                || splitDrawer(projectID: ask.projectID)?.content.sessionID == sessionID else { return result }
         if let closed = await asks.lookUp(askID: ask.id, projectID: ask.projectID), !closed.isOpen {
             asks.openDrawer(closed)
         }
