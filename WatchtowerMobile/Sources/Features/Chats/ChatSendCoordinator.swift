@@ -628,6 +628,12 @@ final class ChatSendCoordinator {
     @ObservationIgnored var ownsDraft: (_ conversation: Int64, _ clientKey: String) -> Bool = { _, _ in false }
     /// Hears a send ending or a recovered one settling: what holds Send may have moved.
     @ObservationIgnored var onPendingChange: (() -> Void)?
+    /// Hears a new chat saved by its first send: the screens and the navigation follow it from here, not from a view
+    /// that a fold may have rebuilt (iPhone Duo review round 2).
+    @ObservationIgnored var onNewChatCreated: ((_ conversation: Int64) -> Void)?
+    /// A new chat's first send waits for `chat_new`: New chat shows that chat until it is saved or refused (one New
+    /// chat at a time, iPhone Duo review round 3). Nothing persists it.
+    private(set) var isCreatingNewChat = false
     @ObservationIgnored private var waiters: [String: CheckedContinuation<Echo, Never>] = [:]
     /// Echoes that came before their waiter. Only a send in flight can still claim one: a send's own are dropped
     /// when it ends, and every one once no send is in flight (an applied chat_new/chat_turn of no send here).
@@ -697,7 +703,10 @@ final class ChatSendCoordinator {
         )
         if conversation == 0 {
             let created: Int64
-            switch await create(request, record: &record) {
+            isCreatingNewChat = true
+            let outcome = await create(request, record: &record)
+            isCreatingNewChat = false
+            switch outcome {
             case let .success(id): created = id
             case let .failure(refusal): return refusal.lost ? .lost : .refused(refusal.reason, refusal.message)
             }
@@ -711,6 +720,7 @@ final class ChatSendCoordinator {
             record.conversationID = created
             keep(record)
             onCreated?(created)
+            onNewChatCreated?(created)
         }
         let uploaded: [Int64]
         switch await upload(request, conversation: conversation, record: &record) {

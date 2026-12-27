@@ -5,6 +5,8 @@ import SwiftUI
 /// prominent one; Retry is secondary.
 struct ChatsGateMessage: View {
     let model: ChatsGateModel
+    /// New chat is off while another New chat's send is on its way (`ChatsTabView.offersNewChat`).
+    var offersNewChat = true
     let act: (ChatsGateModel.Action) -> Void
 
     var body: some View {
@@ -39,7 +41,7 @@ struct ChatsGateMessage: View {
         case .retry:
             Button(title, action: tap).buttonStyle(SecondaryActionStyle())
         case .newChat:
-            Button(title, action: tap).buttonStyle(ProminentActionStyle()).disabled(!model.canCreate)
+            Button(title, action: tap).buttonStyle(ProminentActionStyle()).disabled(!model.canCreate || !offersNewChat)
         case .switchToRelay:
             Button(title, action: tap).buttonStyle(ProminentActionStyle())
         }

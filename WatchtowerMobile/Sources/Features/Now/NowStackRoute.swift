@@ -33,6 +33,7 @@ enum NowStackScreen: Equatable {
 /// pushed): which screen a push drew, for the hosted stack tests.
 enum ScreenID {
     static let notDelivered = "screen.notDelivered"
+    static let inboxCard = "screen.inboxCard"
     static let event = "screen.event"
     static let recordings = "screen.recordings"
     static let recap = "screen.recap"
@@ -94,14 +95,19 @@ extension View {
     }
 }
 
-/// A pushed value through `NowStackScreen.resolve`.
+/// A pushed value through `NowStackScreen.resolve`, a screen of the Inbox's detail stack (iPhone Duo spec §5).
 private struct NowStackRouteView: View {
+    @Environment(AppEnvironment.self) private var env
     let route: AnyHashable
     let replica: WorkbenchReplicaModel
 
     var body: some View {
         if let screen = NowStackScreen.resolve(route) {
+            // One screen per route (review C1), as `InboxTabView`'s own destinations.
             NowStackDestination(screen: screen, replica: replica)
+                .id(route)
+                .detailRoot(isFirst: env.navigation.inboxPath.count == 1)
+                .onAppear { env.navigation.noteInboxRoot(route) }
         }
     }
 }

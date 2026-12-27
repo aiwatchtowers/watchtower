@@ -34,6 +34,12 @@ final class AppNavigation {
     var tab: RootTabView.Tab = .inbox
     /// The Chats tab's stack: a conversation, a new chat.
     var chatsPath: [ChatRoute] = []
+    /// Each New chat gets a screen of its own (`chatScreenKey`): bumped whenever `open` shows `ChatRoute.new`, so a
+    /// second New chat at the same depth builds a fresh composer. Nothing persists it.
+    private var newChatGeneration = 0
+    /// The new chat whose first send saved it (`adoptNewChat`): its route now names the conversation, and its screen
+    /// keeps the key it was built under, so the live composer stays.
+    private var adoptedNewChat: (id: Int64, generation: Int)?
     /// The Inbox tab's stack: its own screens (`InboxRoute`: a folder, a card, a row's detail, Not delivered) and
     /// the ones Now's stack pushed (`NowStackScreen`: an ask, a session, an event, a recap).
     var inboxPath = NavigationPath() {
@@ -173,7 +179,12 @@ final class AppNavigation {
             inboxPath = NavigationPath([route])
             inboxOpened = AnyHashable(route)
         case .chats:
-            if let chat = route as? ChatRoute { chatsPath = [chat] }
+            guard let chat = route as? ChatRoute else { return }
+            if chat.isNew {
+                newChatGeneration += 1
+                adoptedNewChat = nil
+            }
+            chatsPath = [chat]
         case .workbench:
             guard let screen = WorkbenchScreen(route) else { return }
             if screen.isWorkbench {
@@ -184,6 +195,33 @@ final class AppNavigation {
         case .apps:
             break
         }
+    }
+
+    /// The Inbox detail's first screen appeared (`InboxTabView`): a push from the root in `.stack` (a row's link, a
+    /// swipe's Open) records its route as `open` does, so after a fold its row is marked and scrolled to (iPhone Duo
+    /// spec §5, review I1). A screen deeper than the first changes nothing.
+    func noteInboxRoot(_ route: some Hashable) {
+        guard inboxPath.count == 1 else { return }
+        let opened = AnyHashable(route)
+        if inboxOpened != opened { inboxOpened = opened }
+    }
+
+    /// The identity of a chat screen on the Chats stack (`ChatsTabView.chatScreen`, #3457): the conversation's id;
+    /// a New chat's generation, so each New chat is a fresh screen; and that same generation for the conversation a
+    /// new chat became (`adoptNewChat`), so its first send does not rebuild the composer it was typed in.
+    func chatScreenKey(_ route: ChatRoute) -> AnyHashable {
+        if route.isNew { return AnyHashable("new-\(newChatGeneration)") }
+        if let adoptedNewChat, adoptedNewChat.id == route.id { return AnyHashable("new-\(adoptedNewChat.generation)") }
+        return AnyHashable(route.id)
+    }
+
+    /// A new chat's first send saved it as conversation `id` (review C2): the Chats stack's `.new` becomes that
+    /// conversation's route, so its row is marked, a fold reopens the saved chat and the next New chat opens a fresh
+    /// one. The screen stays (`chatScreenKey`). A stack no longer at a new chat changes nothing.
+    func adoptNewChat(_ id: Int64) {
+        guard chatsPath.first?.isNew == true else { return }
+        adoptedNewChat = (id, newChatGeneration)
+        chatsPath[0] = ChatRoute(id: id)
     }
 
     /// Whether `route` is what the tab's detail shows from its list (the row to mark, iPhone Duo spec §5): the
@@ -253,6 +291,7 @@ final class AppNavigation {
     /// switch (multi-hub spec §5.6), which also rebuilds the tab tree.
     func resetStacks() {
         chatsPath = []
+        adoptedNewChat = nil
         inboxPath = NavigationPath()
         appsPath = NavigationPath()
         workbenchPath = []

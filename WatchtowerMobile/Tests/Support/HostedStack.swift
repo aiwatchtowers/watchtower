@@ -149,6 +149,26 @@ extension HostedStack {
         }
     }
 
+    /// The frame of the first element whose accessibility identifier is `identifier`, in screen coordinates.
+    static func accessibilityFrame(identified identifier: String, in root: UIView) -> CGRect? {
+        identified(identifier, in: root) { NSCoder.string(for: $0.accessibilityFrame) }.first.map { NSCoder.cgRect(for: $0) }
+    }
+
+    /// The traits of the first element whose accessibility identifier is `identifier`; nil when none is drawn.
+    static func accessibilityTraits(identified identifier: String, in root: UIView) -> UIAccessibilityTraits? {
+        identified(identifier, in: root) { String($0.accessibilityTraits.rawValue) }.first
+            .flatMap(UInt64.init).map(UIAccessibilityTraits.init(rawValue:))
+    }
+
+    private static func identified(_ identifier: String, in root: UIView, _ read: (NSObject) -> String) -> [String] {
+        let selector = #selector(getter: UIAccessibilityIdentification.accessibilityIdentifier)
+        return accessibilityStrings(in: root) { element in
+            guard element.responds(to: selector),
+                  element.perform(selector)?.takeUnretainedValue() as? String == identifier else { return nil }
+            return read(element)
+        }
+    }
+
     private static func accessibilityStrings(
         in root: UIView, skippingHidden: Bool = false, _ read: (NSObject) -> String?
     ) -> [String] {
