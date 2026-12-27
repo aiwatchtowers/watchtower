@@ -59,7 +59,8 @@ extension ScreenshotTourTests {
         init(isOwn: Bool) { self.isOwn = isOwn }
 
         func placed(_ place: ChatPressPlace) {
-            guard place.title == nil, (place.id == ChatMessageRow.ownPieceID) == isOwn else { return }
+            // The answer's text, not its sources, which are a target too.
+            guard place.title == nil, place.id == (isOwn ? ChatMessageRow.ownPieceID : "text#0") else { return }
             press?.cancel()
             press = Task {
                 guard (try? await Task.sleep(for: .milliseconds(700))) != nil else { return }

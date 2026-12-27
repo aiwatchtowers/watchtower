@@ -86,7 +86,9 @@ final class ScreenshotHost {
             if HostedStack.accessibilityIdentifiers(in: window).contains(identifier) {
                 // It may have come only now: its opening animation is still to end.
                 try await Task.sleep(for: .milliseconds(600))
-                return
+                // It may have gone in that time (a menu that closed again).
+                if HostedStack.accessibilityIdentifiers(in: window).contains(identifier) { return }
+                break
             }
             try await Task.sleep(for: .milliseconds(100))
         }

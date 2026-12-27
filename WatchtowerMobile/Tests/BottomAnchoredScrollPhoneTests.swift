@@ -872,6 +872,25 @@ extension BottomAnchoredScrollPhoneTests {
         }
     }
 
+    /// The bubbles of `base`, and how tall the tallest reply on the screen has been.
+    private struct MeasuredReplyStyle: ChatUIStyle {
+        final class Heights { var tallest: CGFloat = 0 }
+
+        let base: any ChatUIStyle
+        let heights = Heights()
+
+        func primaryButton(_ title: String, action: @escaping () -> Void) -> AnyView { base.primaryButton(title, action: action) }
+        func secondaryButton(_ title: String, action: @escaping () -> Void) -> AnyView { base.secondaryButton(title, action: action) }
+        func card<C: View>(@ViewBuilder _ content: () -> C) -> AnyView { base.card(content) }
+        func chip(_ title: String) -> AnyView { base.chip(title) }
+        func ownerBubble(_ content: AnyView) -> AnyView { base.ownerBubble(content) }
+        func replyBubble(_ content: AnyView) -> AnyView {
+            AnyView(base.replyBubble(content).onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                heights.tallest = max(heights.tallest, $0)
+            })
+        }
+    }
+
     /// Opens the feed in a window of its own and closes it once `measure` is done; returns what `measure` counted.
     private func withFeed(
         _ source: CostSource,
@@ -973,7 +992,7 @@ extension BottomAnchoredScrollPhoneTests {
     func testAGrowingReplyInABubbleOnThePhone() throws {
         let messages = Self.costMessages(60)
         let longer = String(repeating: "One more line of an answer that streams in.\n\n", count: 30)
-        func growth(_ style: any ChatUIStyle) throws -> UInt64 {
+        func growth(_ style: any ChatUIStyle, afterStep: () -> Void = {}) throws -> UInt64 {
             let source = CostSource(messages, shown: 60)
             return try withFeed(source, at: nil, style: style) { _ in
                 letTheOpeningLand()
@@ -984,9 +1003,21 @@ extension BottomAnchoredScrollPhoneTests {
                         errorCode: nil, createdAt: Date(timeIntervalSince1970: 0), steps: [], parts: nil
                     )
                     turn(6)
+                    afterStep()
                 }
                 return Self.instructions() - start
             }
+        }
+        // The same steps, not timed: the answer grows on the screen, step by step. The scroll's own height does not tell,
+        // it guesses the older rows.
+        for base in [PlainChatUIStyle(), PhoneChatStyle()] as [any ChatUIStyle] {
+            let style = MeasuredReplyStyle(base: base)
+            var tallest: [CGFloat] = []
+            _ = try growth(style) { tallest.append(style.heights.tallest) }
+            XCTAssertEqual(tallest.count, 10)
+            XCTAssertGreaterThan(tallest[9], tallest[4], "\(type(of: base)): \(tallest)")
+            // Thirty paragraphs of one line each.
+            XCTAssertGreaterThan(tallest[9], 30 * 17, "\(type(of: base)): \(tallest)")
         }
         let costs = try medians([{ try growth(PlainChatUIStyle()) }, { try growth(PhoneChatStyle()) }])
         print("PhoneBubbleCost plain=\(costs[0] / 1_000_000)M bubble=\(costs[1] / 1_000_000)M ratio=\(costs[1] / costs[0])")

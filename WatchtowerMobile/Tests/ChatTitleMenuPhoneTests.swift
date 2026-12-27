@@ -261,20 +261,31 @@ final class ChatTitleMenuPhoneTests: WatchmanBranchHarness {
     }
 
     /// The screen's own way out and back: the kept draft has the text, not the choices.
-    func testLeavingTheScreenLosesTheChoice() throws {
+    func testLeavingTheScreenLosesTheChoice() async throws {
         let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let screen = mainScreen(center, .new)
         deliverList(center)
-        let (_, left) = center.conversation(.new)
-        let routing = center.routing(left)
-        XCTAssertTrue(routing.pickIfOffered(try XCTUnwrap(routing.menu.flatMap(\.items).first { $0.pick == .provider("codex") })))
-        XCTAssertTrue(left.pickProjectIfOffered(3))
-        left.draft = "Half a question"
-        center.keepDraft(0, text: left.draft, quotes: left.quotes, clientKey: left.keptDraft.clientKey)
+        let left = try await open(screen)
+        for label in ["Only Codex", "acme-platform"] {
+            try XCTUnwrap(action(label, in: try XCTUnwrap(try menu(left))), label).performWithSender(nil, target: nil)
+            await settle()
+            XCTAssertEqual(action(label, in: try XCTUnwrap(try menu(left)))?.state, .on, label)
+        }
+        try XCTUnwrap(all(UITextView.self, in: left).first { $0.isEditable }, "the composer's field").insertText("Half a question")
+        await settle()
+        left.isHidden = true
+        left.rootViewController = nil
+        await settle()
 
-        let (_, next) = center.conversation(.new)
-        XCTAssertEqual(next.draft, "Half a question")
-        XCTAssertTrue(center.routing(next).automatic)
-        XCTAssertNil(next.projectID)
+        let next = try await open(mainScreen(center, .new))
+        XCTAssertEqual(all(UITextView.self, in: next).first { $0.isEditable }?.text, "Half a question")
+        let shown = try XCTUnwrap(try menu(next))
+        for label in ["Preferred + reserve · Auto model", "No project"] {
+            XCTAssertEqual(action(label, in: shown)?.state, .on, label)
+        }
+        for label in ["Only Codex", "acme-platform"] {
+            XCTAssertEqual(action(label, in: shown)?.state, .off, label)
+        }
     }
 
     // MARK: - The panes
