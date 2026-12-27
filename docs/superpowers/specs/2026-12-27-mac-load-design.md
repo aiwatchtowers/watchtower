@@ -134,4 +134,5 @@ The owner confirms these in the review of this spec. If one is refused, only the
 | A press on a deck key opens the **This Mac** tab | A press does nothing |
 | A line in the tray popup, a tab in Usage, a section on the phone's Usage screen (changes to existing screens) | The refused place is left out |
 | The phone refreshes every 5 s over the relay, every 30 s over iCloud | Slower refresh, less traffic; faster costs the Mac more |
+| Load limit: 0.1% of one core with nobody looking, 0.5% with the deck connected (daemon and plugin together) | With a lower limit the deck keys refresh less often than every 2 s |
 | No alerts | A separate feature with its own spec |
