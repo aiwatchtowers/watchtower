@@ -99,11 +99,33 @@ private struct TabSheetHost: ViewModifier {
     let tab: AppTab
     /// The sheet a swipe or the sheet's own dismiss closed, for its close to reach its model (`dismissed`).
     @State private var closing: TabSheet?
+    /// What the sheet marks `coversChat` (Watchman's Correct… at its large height): the chats on the tab read it.
+    @State private var cover = ChatCover()
 
     func body(content: Content) -> some View {
-        content.sheet(item: shown, onDismiss: dismissed) { sheet in
-            TabSheetContent(sheet: sheet, tab: tab)
+        content
+            .environment(\.tabSheetCover, cover)
+            .sheet(item: shown, onDismiss: dismissed) { sheet in
+                TabSheetContent(sheet: sheet, tab: tab)
+                    .environment(cover)
+                    .environment(\.tabSheetCover, cover)
+            }
+            // A card's Reply or start form closes once the card left the feed or was hidden: its opener went too.
+            .onChange(of: cardGone, initial: true) { _, gone in
+                if gone { env.navigation.dismissSheet(in: tab) }
+            }
+    }
+
+    /// Whether the sheet open on the tab belongs to an Inbox card that is gone.
+    private var cardGone: Bool {
+        let card: (center: InboxCenter, id: String)? = switch env.navigation.sheet[tab] {
+        case let .reply(request)?: (request.center, request.cardID)
+        case let .startForm(_, .inboxCard(model, center, _))?: (center, model.id)
+        default: nil
         }
+        guard let card else { return false }
+        guard let found = card.center.card(card.id) else { return true }
+        return card.center.hidden.isHidden(card: found)
     }
 
     private var shown: Binding<TabSheet?> {

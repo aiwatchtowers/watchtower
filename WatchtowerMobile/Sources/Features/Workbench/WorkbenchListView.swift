@@ -30,7 +30,7 @@ struct WorkbenchListView: View {
     var body: some View {
         @Bindable var navigation = env.navigation
         return TabColumns(tab: .workbench, hasDetail: !navigation.workbenchDetailPath.isEmpty) {
-            NavigationStack(path: $navigation.workbenchListPath) {
+            NavigationStack(path: WorkbenchPathSlot.binding($navigation.workbenchListPath)) {
                 root.workbenchDestinations()
             }
         } detail: {
@@ -109,11 +109,11 @@ private struct WorkbenchDetailColumn<Root: View>: View {
     var body: some View {
         @Bindable var navigation = env.navigation
         if mode == .stack {
-            NavigationStack(path: $navigation.workbenchPath) {
+            NavigationStack(path: WorkbenchPathSlot.binding($navigation.workbenchPath)) {
                 root.workbenchDestinations()
             }
         } else {
-            NavigationStack(path: $navigation.workbenchDetailPath) {
+            NavigationStack(path: WorkbenchPathSlot.binding($navigation.workbenchDetailPath)) {
                 DetailHint(text: navigation.workbenchListPath.isEmpty ? DetailHint.workbench : DetailHint.session)
                     .workbenchDestinations(detail: navigation.workbenchDetailPath.count)
             }
@@ -125,12 +125,15 @@ extension View {
     /// Every screen of the Workbench's typed path (iPhone Duo spec §4). `detail` is the depth of the detail column's
     /// stack when these are its destinations: its first screen is then a `detailRoot`, with no Back to the hint in
     /// `.columns` while it is the only one.
+    /// Each screen keys its local pushes by its place on the path (`WorkbenchPathSlot.scope`).
     func workbenchDestinations(detail: Int? = nil) -> some View {
-        navigationDestination(for: WorkbenchScreen.self) { screen in
+        navigationDestination(for: WorkbenchPathSlot.self) { slot in
             if let detail {
-                WorkbenchScreenView(screen: screen).detailRoot(isFirst: detail == 1)
+                WorkbenchScreenView(screen: slot.screen).detailRoot(isFirst: detail == 1)
+                    .environment(\.localPushScope, slot.scope)
             } else {
-                WorkbenchScreenView(screen: screen)
+                WorkbenchScreenView(screen: slot.screen)
+                    .environment(\.localPushScope, slot.scope)
             }
         }
     }

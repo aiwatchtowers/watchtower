@@ -25,9 +25,9 @@ struct WorkchatView: View {
 
     @Environment(AppEnvironment.self) private var env
     @Environment(\.columnTab) private var columnTab
+    @Environment(\.localPushScope) private var pushScope
     let replica: WorkbenchReplicaModel
     @State private var chat: SessionChatViewModel
-    @State private var draft = WorkchatDraft()
     @State private var confirmingStop = false
     /// The close confirmation on screen.
     @State private var closeShown: SessionActionsModel.CloseConfirmation?
@@ -61,6 +61,9 @@ struct WorkchatView: View {
     }
 
     private var sessionID: Int64 { chat.sessionID }
+
+    /// The composer's draft, kept by the navigation so a fold that builds this chat again keeps it (iPhone Duo spec §7).
+    private var draft: WorkchatDraft { env.navigation.workchatDraft(sessionID) }
 
     /// This screen as a work alert names it: its own alerts stay quiet while it is on top, since its permission
     /// card asks the same thing. The Watchman chat has no such card and keeps them.
@@ -115,24 +118,29 @@ struct WorkchatView: View {
         .navigationDestination(isPresented: env.navigation.localFlag(push(.report))) {
             SessionReportView(replica: replica, sessionID: sessionID, store: env.store, requester: env.reportRequests)
                 .detailRoot(isFirst: false)
+                .environment(\.localPushScope, push(.report).slot)
         }
         .navigationDestination(item: env.navigation.localPush(push(.target), as: BoardTargetRoute.self)) { route in
             BoardTargetDetailView(replica: replica, writer: env.boardWriter, targetID: route.id)
                 .detailRoot(isFirst: false)
+                .environment(\.localPushScope, push(.target).slot)
         }
         .navigationDestination(item: env.navigation.localPush(push(.ask), as: AskRoute.self)) { route in
             // Back is the way to this session: the form hides its Open session (#1786).
             AskView(replica: replica, drafts: env.askDrafts, answerer: env.askAnswerer, askID: route.id, openedFromSessionID: sessionID)
                 .accessibilityIdentifier(ScreenID.ask)
                 .detailRoot(isFirst: false)
+                .environment(\.localPushScope, push(.ask).slot)
         }
         .navigationDestination(item: env.navigation.localPush(push(.subagent), as: SessionChatRoute.self)) { route in
             SessionChatView(replica: replica, route: route, store: env.store, requester: env.chatRequests)
                 .detailRoot(isFirst: false)
+                .environment(\.localPushScope, push(.subagent).slot)
         }
         .navigationDestination(item: env.navigation.localPush(push(.session), as: SessionRoute.self)) { route in
             SessionScreen(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
                 .detailRoot(isFirst: false)
+                .environment(\.localPushScope, push(.session).slot)
         }
         .sheet(isPresented: $showsAgents) {
             if let model {
@@ -492,6 +500,7 @@ struct WorkchatView: View {
                 }
             }
         } else if let bar = state.bar {
+            @Bindable var draft = draft
             WorkchatComposerBar(
                 text: $draft.typedText,
                 mode: bar.mode,
@@ -526,7 +535,7 @@ struct WorkchatView: View {
     private var sheetTab: AppTab { columnTab ?? env.navigation.tab }
 
     private func push(_ push: Push) -> LocalPushKey {
-        LocalPushKey(tab: sheetTab, slot: "workchat-\(sessionID)-\(push.rawValue)")
+        LocalPushKey(tab: sheetTab, slot: "workchat-\(sessionID)-\(push.rawValue)", scope: pushScope)
     }
 
     private func open(_ push: Push, _ value: some Hashable) {

@@ -15,6 +15,7 @@ struct SessionChatView: View {
     private let requester: SessionChatRequester
     @Environment(AppEnvironment.self) private var env
     @Environment(\.columnTab) private var columnTab
+    @Environment(\.localPushScope) private var pushScope
     @State private var viewModel: SessionChatViewModel
     private let route: SessionChatRoute
     @State private var showsAgents = false
@@ -65,6 +66,7 @@ struct SessionChatView: View {
         .navigationDestination(item: env.navigation.localPush(subagentPush, as: SessionChatRoute.self)) { route in
             Self(replica: replica, route: route, store: store, requester: requester)
                 .detailRoot(isFirst: false)
+                .environment(\.localPushScope, subagentPush.slot)
         }
         .onAppear { viewModel.appeared() }
         .onDisappear { viewModel.disappeared() }
@@ -74,7 +76,7 @@ struct SessionChatView: View {
     /// it (iPhone Duo spec §7).
     private var subagentPush: LocalPushKey {
         LocalPushKey(tab: columnTab ?? env.navigation.tab,
-                     slot: "session-chat-\(route.sessionID)-\(route.agentID ?? "main")-subagent")
+                     slot: "session-chat-\(route.sessionID)-\(route.agentID ?? "main")-subagent", scope: pushScope)
     }
 
     /// The chat's subagents, built once per render for the button and the sheet.

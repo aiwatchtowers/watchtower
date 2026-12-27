@@ -78,30 +78,25 @@ final class DuoFoldStateTests: XCTestCase {
         }
     }
 
-    /// An Inbox card's Run now with a start form.
+    /// An Inbox card's Run Now with a start form, tapped in the card's menu.
     func testFoldKeepsInboxCardStartFormSheetText() async throws {
-        try await assertFoldKeepsText(in: .inbox) { root, _ in
-            let env = root.env
-            _ = try await DuoLayoutTests.firstCard(env, test: self)
-            let card = try XCTUnwrap(env.inbox.feed?.cards.first { $0.id == DemoSeed.Inbox.roundup })
-            env.navigation.inboxPath = NavigationPath([InboxRoute.card(card.id)])
-            let model = InboxCardModel(card: card, platform: .phone, grants: .all, blocksReadable: InboxCardDocument.readable(card),
-                                       now: Date(), hidden: env.inbox.hidden)
-            let form = StartFormSheetModel(name: card.title, fields: [Self.textField])
-            env.navigation.present(.startForm(form, .inboxCard(model, center: env.inbox, host: .mac)), in: .inbox)
+        try await assertFoldKeepsText(in: .inbox) { root, host in
+            try await Self.openRunNow(root.env, host, test: self)
         }
     }
 
-    /// Correct… on a Watchman decision.
+    /// Correct… on a Watchman decision, tapped on the decision's screen.
     func testFoldKeepsWatchmanCorrectionSheetText() async throws {
-        try await assertFoldKeepsText(in: .workbench) { root, _ in
-            root.env.navigation.workbenchPath = [DuoLayoutTests.acme, DuoLayoutTests.session(10)]
+        try await assertFoldKeepsText(in: .workbench) { root, host in
+            let navigation = root.env.navigation
             let decision = WatchmanSession.Decision(
                 itemID: 12, messageID: 9001, sessionID: 10, question: "Keep the v1 reader?", choice: "Keep it")
-            let feedback = WatchmanFeedbackModel(link: .init(send: { _, _, _, _ in }, dismiss: { _ in }, sendError: { _ in "" },
-                                                             undelivered: { "" }))
-            root.env.navigation.present(.watchmanCorrection(WatchmanCorrectionRequest(decision: decision, feedback: feedback)),
-                                        in: .workbench)
+            let goal = WatchmanSession.Goal(targetID: 430, text: "Ship the reader", revision: 1, criteria: [], decisions: [decision])
+            root.env.watchmanSessions.receive(.init(records: [10: WatchmanSession(
+                sessionID: 10, targetID: 430, armed: false, since: nil, goal: goal, merging: .stored(.umbrella))], rows: []))
+            navigation.workbenchPath = [DuoLayoutTests.acme, DuoLayoutTests.session(10)]
+            navigation.setLocalPush(WatchmanRoute.decision(12), for: LocalPushKey(tab: .workbench, slot: "session-10-watchman", scope: "d0"))
+            try await DuoLayoutTests.turn(host, "Correct… takes the tap") { WorkbenchHostedDemo.activate(WatchmanPhoneText.correct) }
         }
     }
 
@@ -120,8 +115,9 @@ final class DuoFoldStateTests: XCTestCase {
             model.openHandOver(targetText: "")
             kept = model
             root.env.navigation.present(.watchmanGoal(model), in: .workbench)
+        } after: {
+            XCTAssertNotNil(kept?.form, "the form stays open")
         }
-        XCTAssertNotNil(kept?.form, "the form stays open")
     }
 
     /// A comment on a review ask's paragraph.
@@ -338,9 +334,184 @@ final class DuoFoldStateTests: XCTestCase {
         XCTAssertFalse(DuoLayoutTests.chipSelected(host, "All"))
     }
 
+    // MARK: - A sheet goes with its opener
+
+    /// An alert tap over New session in one stack opens the session in place of the list that opened the sheet: the
+    /// sheet goes with its opener, and no push is left (review I1).
+    func testAlertTapClosesTheTabSheet() async throws {
+        let (navigation, host) = try await alertTapOverNewSession(at: DuoLayoutTests.phone)
+        defer { host.close() }
+        XCTAssertEqual(navigation.workbenchPath, [DuoLayoutTests.session(11)])
+        XCTAssertNil(navigation.sheet[.workbench], "the sheet went with its opener")
+        try await DuoLayoutTests.turn(host, "nothing presented") { Self.presented(host).isEmpty }
+        XCTAssertTrue(navigation.localPushes.isEmpty, "no push left")
+    }
+
+    /// In two columns the alert's session opens in the detail and the list that opened the sheet stays: so does the
+    /// sheet, as a fold keeps it.
+    func testAlertTapInColumnsKeepsTheListsSheet() async throws {
+        let (navigation, host) = try await alertTapOverNewSession(at: DuoLayoutTests.inner)
+        defer { host.close() }
+        XCTAssertEqual(navigation.workbenchPath, [DuoLayoutTests.acme, DuoLayoutTests.session(11)])
+        XCTAssertNotNil(navigation.sheet[.workbench], "the opener stands")
+        XCTAssertTrue(navigation.localPushes.isEmpty, "no push left")
+    }
+
+    /// The Sessions list of Acme at `size`, its New session sheet up, then an alert tap for session 11.
+    private func alertTapOverNewSession(at size: CGSize) async throws -> (AppNavigation, HostedStack) {
+        let (root, host) = try await hosted(RootTabView(), size: size)
+        let navigation = root.env.navigation
+        navigation.tab = .workbench
+        navigation.workbenchSegments[DemoSeed.acmeID] = .sessions
+        navigation.workbenchPath = [DuoLayoutTests.acme]
+        try await DuoLayoutTests.turn(host, "\(size): the Sessions list") { Self.shows("New session", in: host) }
+        DuoLayoutTests.tapBarButton("New session", in: host)
+        try await DuoLayoutTests.turn(host, "\(size): New session is up") {
+            navigation.sheet[.workbench] != nil && !Self.presented(host).isEmpty
+        }
+        navigation.show(.session(hubID: try XCTUnwrap(root.env.activeHubID), sessionID: 11))
+        return (navigation, host)
+    }
+
+    /// The Inbox back at its root (another hub's Inbox) closes Run Now's form: its card went.
+    func testInboxResetClosesRunNowSheet() async throws {
+        let navigation = try await openRunNowSheet { env in env.navigation.resetInbox() }
+        XCTAssertTrue(navigation.inboxPath.isEmpty)
+    }
+
+    /// The card leaving the feed closes its Run Now form, though the path still shows the card's place.
+    func testCardLeavingTheFeedClosesItsSheet() async throws {
+        _ = try await openRunNowSheet { env in
+            var feed = try XCTUnwrap(env.inbox.feed)
+            feed.cards.removeAll { $0.id == DemoSeed.Inbox.roundup }
+            env.inbox.apply(feed)
+        }
+    }
+
+    /// Opens Run Now's form over the roundup card, runs `change`, and waits for the form to close.
+    private func openRunNowSheet(_ change: (AppEnvironment) throws -> Void, line: UInt = #line) async throws -> AppNavigation {
+        let (root, host) = try await hosted(RootTabView())
+        defer { host.close() }
+        let navigation = root.env.navigation
+        navigation.tab = .inbox
+        try await Self.openRunNow(root.env, host, test: self)
+        try await DuoLayoutTests.turn(host, "Run Now's form is up", line: line) {
+            navigation.sheet[.inbox] != nil && Self.presented(host).last?.view.flatMap(Self.editable) != nil
+        }
+        try change(root.env)
+        try await DuoLayoutTests.turn(host, "the form closed", line: line) {
+            navigation.sheet[.inbox] == nil && Self.presented(host).isEmpty
+        }
+        return navigation
+    }
+
+    // MARK: - Local pushes per screen
+
+    /// Session 11, its target pushed over it, and that target's session 11 pushed over the target: each screen keys
+    /// its own pushes by its place (codex blocker), so the inner session starts with none and backing out is bounded.
+    func testSameSessionTwiceKeepsItsOwnPushes() async throws {
+        let (root, host) = try await hosted(Self.workbenchTab())
+        defer { host.close() }
+        let navigation = root.env.navigation
+        navigation.tab = .workbench
+        navigation.workbenchPath = [DuoLayoutTests.acme, DuoLayoutTests.session(11)]
+        try await DuoLayoutTests.turn(host, "session 11") { Self.deepest(host) == 3 }
+        let target = LocalPushKey(tab: .workbench, slot: "workchat-11-target", scope: "d0")
+        navigation.setLocalPush(BoardTargetRoute(id: 434), for: target)
+        try await DuoLayoutTests.turn(host, "the target over the session") { Self.deepest(host) == 4 }
+        let session = LocalPushKey(tab: .workbench, slot: "board-target-434-session", scope: target.slot)
+        navigation.setLocalPush(SessionRoute(id: 11), for: session)
+        try await DuoLayoutTests.turn(host, "session 11 again over the target") { Self.deepest(host) == 5 }
+        _ = host.pump { false }
+        XCTAssertEqual(Self.deepest(host), 5, "the inner session pushed nothing of the outer one's")
+        XCTAssertEqual(Set(navigation.localPushes.keys), [target, session])
+        navigation.clearLocalPush(session)
+        try await DuoLayoutTests.turn(host, "back on the target") { Self.deepest(host) == 4 }
+        navigation.clearLocalPush(target)
+        try await DuoLayoutTests.turn(host, "back on the session") { Self.deepest(host) == 3 }
+        XCTAssertTrue(navigation.localPushes.isEmpty)
+    }
+
+    /// In two columns Back in the list drops the workbench and keeps the session on the right (spec §2): the
+    /// session's own push stays with it (codex major).
+    func testBackInTheListKeepsTheDetailsPushes() async throws {
+        let (root, host) = try await hosted(Self.workbenchTab(), size: DuoLayoutTests.inner)
+        defer { host.close() }
+        let navigation = root.env.navigation
+        navigation.tab = .workbench
+        navigation.workbenchPath = [DuoLayoutTests.acme, DuoLayoutTests.session(11)]
+        try await DuoLayoutTests.turn(host, "Open takes the tap") { WorkbenchHostedDemo.activate("Open") }
+        try await DuoLayoutTests.turn(host, "the ask pushed") { Self.topShows(ScreenID.ask, host) }
+        let pushed = Set(navigation.localPushes.keys)
+        XCTAssertFalse(pushed.isEmpty)
+        navigation.workbenchListPath = []
+        XCTAssertEqual(navigation.workbenchPath, [DuoLayoutTests.session(11)])
+        XCTAssertEqual(Set(navigation.localPushes.keys), pushed, "the session's push stays")
+        _ = host.pump { false }
+        XCTAssertTrue(Self.topShows(ScreenID.ask, host), "the ask still over the session")
+    }
+
+    /// Which paths a push or a sheet stands on, and the places the Workbench's stacks give their screens.
+    func testAPushStandsWhileItsScreensDo() {
+        let acme = DuoLayoutTests.acme, notes = WorkbenchScreen.workbench(WorkbenchRoute(id: DemoSeed.notesID))
+        let session = DuoLayoutTests.session(11), target = DuoLayoutTests.target(434)
+        XCTAssertTrue(AppNavigation.stands([acme, session], in: [session]), "Back in the list")
+        XCTAssertTrue(AppNavigation.stands([acme, session], in: [acme, session, target]))
+        XCTAssertFalse(AppNavigation.stands([acme, session], in: [acme]))
+        XCTAssertFalse(AppNavigation.stands([acme, session], in: [notes, session]))
+        XCTAssertFalse(AppNavigation.stands([acme, session], in: [acme, target]))
+        XCTAssertTrue(AppNavigation.stands([acme], in: [acme, session]))
+        XCTAssertFalse(AppNavigation.stands([acme], in: [session]), "the workbench's own push goes with it")
+        XCTAssertFalse(AppNavigation.stands([acme], in: [notes]))
+        XCTAssertTrue(AppNavigation.stands([], in: [notes]))
+        XCTAssertEqual(WorkbenchPathSlot.slots([acme, session, session]).map(\.depth), [0, 0, 1])
+        XCTAssertEqual(WorkbenchPathSlot.slots([session, session]).map(\.depth), [0, 1], "the same places without the workbench")
+        XCTAssertNotEqual(LocalPushKey(tab: .workbench, slot: "workchat-11-target", scope: "d0"),
+                          LocalPushKey(tab: .workbench, slot: "workchat-11-target", scope: "d1"))
+    }
+
+    // MARK: - Drafts on the Workbench
+
+    /// A workchat's typed text survives a fold: the navigation keeps the draft, the new composer shows it.
+    func testFoldKeepsWorkchatDraft() async throws {
+        let navigation = try await assertFoldKeepsTypedText(on: [DuoLayoutTests.acme, DuoLayoutTests.session(10)])
+        XCTAssertEqual(navigation.workchatDraft(10).typedText, Self.typed)
+    }
+
+    /// A target's unsent comment survives a fold.
+    func testFoldKeepsTargetCommentDraft() async throws {
+        let navigation = try await assertFoldKeepsTypedText(on: [DuoLayoutTests.acme, DuoLayoutTests.target(434)])
+        XCTAssertEqual(navigation.commentDrafts[434]?.text, Self.typed)
+    }
+
+    /// Types into the first field of the screen on top of `path` at 402, folds to 951: the new screen shows the text.
+    private func assertFoldKeepsTypedText(on path: [WorkbenchScreen], line: UInt = #line) async throws -> AppNavigation {
+        let (root, host) = try await hosted(Self.workbenchTab())
+        defer { host.close() }
+        let navigation = root.env.navigation
+        await root.env.deviceSettings.setTypingRequested(true)
+        navigation.tab = .workbench
+        navigation.workbenchPath = path
+        var field: UIView?
+        try await DuoLayoutTests.turn(host, "the screen's field", line: line) {
+            field = DuoLayoutTests.detailTop(host)?.view.flatMap(Self.editable)
+            return field != nil
+        }
+        Self.type(Self.typed, into: try XCTUnwrap(field, line: line))
+        try await DuoLayoutTests.turn(host, "the text typed", line: line) { Self.texts(in: host.window).contains(Self.typed) }
+        host.resize(to: DuoLayoutTests.inner)
+        try await DuoLayoutTests.turn(host, "two columns", line: line) {
+            navigation.columnMode == .columns && Self.texts(in: host.window).contains(Self.typed)
+        }
+        _ = host.pump { false }
+        XCTAssertTrue(Self.texts(in: host.window).contains(Self.typed), "the typed text after the fold", line: line)
+        return navigation
+    }
+
     // MARK: - Helpers
 
     private static let textField = StartFormField(key: "note", label: "Note", type: .text, options: [], defaultValue: nil, required: false)
+    private static let textFieldJSON = #"[{"key":"note","label":"Note","type":"text","required":false}]"#
 
     /// The Workbench tab alone, measured as `RootTabView` measures it.
     private static func workbenchTab() -> some View {
@@ -350,7 +521,7 @@ final class DuoFoldStateTests: XCTestCase {
     /// Opens a sheet on `tab` over the app at 402 × 874, types into its first field, folds to 951 × 669: the sheet is
     /// still up on the tab's host with the text in its field.
     private func assertFoldKeepsText(
-        in tab: AppTab, line: UInt = #line, open: (AppRoot, HostedStack) async throws -> Void
+        in tab: AppTab, line: UInt = #line, open: (AppRoot, HostedStack) async throws -> Void, after: () -> Void = {}
     ) async throws {
         let (root, host) = try await hosted(RootTabView())
         defer { host.close() }
@@ -363,12 +534,47 @@ final class DuoFoldStateTests: XCTestCase {
             return field != nil && navigation.sheet[tab] != nil
         }
         let shown = try XCTUnwrap(navigation.sheet[tab]?.id, line: line)
+        let sheet = Self.presented(host).last
         Self.type(Self.typed, into: try XCTUnwrap(field, line: line))
         host.resize(to: DuoLayoutTests.inner)
-        try await DuoLayoutTests.turn(host, "the sheet and its text after the fold", line: line) {
-            navigation.columnMode == .columns && Self.presented(host).contains { Self.texts(in: $0.view).contains(Self.typed) }
+        try await DuoLayoutTests.turn(host, "two columns under a sheet at rest", line: line) {
+            navigation.columnMode == .columns && Self.presented(host).last.map { $0.transitionCoordinator == nil && $0.view.window != nil } == true
         }
+        // The fold's rebuild settles first: the text is read off the sheet shown after it, not one on its way out.
+        _ = host.pump { false }
+        let live = try XCTUnwrap(Self.presented(host).last, "a sheet after the fold", line: line)
+        XCTAssertTrue(live === sheet, "the same sheet controller", line: line)
+        XCTAssertTrue(Self.texts(in: live.view).contains(Self.typed), "the typed text on the sheet after the fold", line: line)
         XCTAssertEqual(navigation.sheet[tab]?.id, shown, "the same sheet on the tab's host", line: line)
+        // Before the window closes: closing it dismisses the sheet as a swipe does.
+        after()
+    }
+
+    /// The roundup card with a text field on its start form, opened, and Run Now tapped in its menu as a finger does.
+    static func openRunNow(_ env: AppEnvironment, _ host: HostedStack, test: XCTestCase) async throws {
+        _ = try await DuoLayoutTests.firstCard(env, test: test)
+        var feed = try XCTUnwrap(env.inbox.feed)
+        let index = try XCTUnwrap(feed.cards.firstIndex { $0.id == DemoSeed.Inbox.roundup })
+        feed.cards[index].automation?.inputs = try RawJSON(data: Data(textFieldJSON.utf8))
+        env.inbox.apply(feed)
+        env.navigation.inboxPath = NavigationPath([InboxRoute.card(DemoSeed.Inbox.roundup)])
+        try await DuoLayoutTests.turn(host, "the card's menu opens") { WorkbenchHostedDemo.activate(InboxPhoneText.more) }
+        try await DuoLayoutTests.turn(host, "the menu's Run Now") { shows(InboxText.runNow, in: host) }
+        try await DuoLayoutTests.turn(host, "Run Now takes the tap") { WorkbenchHostedDemo.activate(InboxText.runNow) }
+    }
+
+    /// The deepest stack on screen, in screens.
+    static func deepest(_ host: HostedStack) -> Int {
+        var queue = host.window.rootViewController.map { [$0] } ?? []
+        var depth = 0
+        while !queue.isEmpty {
+            let controller = queue.removeFirst()
+            if let stack = controller as? UINavigationController, stack.view.window != nil {
+                depth = max(depth, stack.viewControllers.count)
+            }
+            queue += controller.children
+        }
+        return depth
     }
 
     /// The controllers presented over the window, the first presented by its root.

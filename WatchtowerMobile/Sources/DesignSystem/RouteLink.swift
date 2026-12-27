@@ -4,8 +4,8 @@ import SwiftUI
 /// that also run in the Workbench's stack.
 ///
 /// - In a stack (`\.routeColumn == .stack`, the default and every detail column): a `NavigationLink(value:)` —
-///   today's push, chevron, swipe back and accessibility. The value is the route, or `WorkbenchScreen(route)` under
-///   `\.routeWrap == .workbench`, the Workbench's typed path.
+///   today's push, chevron, swipe back and accessibility. The value is the route, or `WorkbenchScreen(route)` at its
+///   place (`WorkbenchPathSlot`) under `\.routeWrap == .workbench`, the Workbench's typed path.
 /// - In a list column (`.list`): a button that opens the route as the tab's detail (`AppNavigation.open(_:in:)`),
 ///   replacing what is open there and closing the list overlay. The tab is the `TabColumns`' one, else the selected
 ///   tab (a row is tapped on the tab on screen).
@@ -45,7 +45,9 @@ struct RouteLink<Route: Hashable, Label: View>: View {
     @ViewBuilder
     private var workbenchLink: some View {
         if let screen = workbenchScreen {
-            NavigationLink(value: screen) { label }
+            // At its place on the path: above every screen over the workbench now (`WorkbenchPathSlot`).
+            let depth = env.navigation.workbenchPath.filter { !$0.isWorkbench }.count
+            NavigationLink(value: WorkbenchPathSlot(screen: screen, depth: screen.isWorkbench ? 0 : depth)) { label }
         } else {
             NavigationLink(value: route) { label }
         }

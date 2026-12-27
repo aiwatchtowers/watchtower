@@ -31,6 +31,7 @@ struct SessionScreen: View {
 struct SessionScreenContent: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.columnTab) private var columnTab
+    @Environment(\.localPushScope) private var pushScope
     let model: WatchmanSessionViewModel
     let replica: WorkbenchReplicaModel
     let store: ReplicaStore
@@ -45,7 +46,7 @@ struct SessionScreenContent: View {
     private var sheetTab: AppTab { columnTab ?? env.navigation.tab }
 
     /// The Watchman screen pushed over this one, kept by the navigation (`localPush`) so a fold pushes it again.
-    private var routeKey: LocalPushKey { LocalPushKey(tab: sheetTab, slot: "session-\(sessionID)-watchman") }
+    private var routeKey: LocalPushKey { LocalPushKey(tab: sheetTab, slot: "session-\(sessionID)-watchman", scope: pushScope) }
 
     private var route: WatchmanRoute? {
         get { env.navigation.localPush(routeKey, as: WatchmanRoute.self).wrappedValue }
@@ -88,6 +89,7 @@ struct SessionScreenContent: View {
                 inChat: model.screen == .watchman ? { self.route = nil } : nil
             ) { self.route = $0 }
             .detailRoot(isFirst: false)
+            .environment(\.localPushScope, routeKey.slot)
         }
         // The goal sheet opens on the tab's host (`TabSheet.watchmanGoal`), which closes it when the model's form
         // goes; a fold keeps it and what is typed in it (iPhone Duo spec §7, A3).

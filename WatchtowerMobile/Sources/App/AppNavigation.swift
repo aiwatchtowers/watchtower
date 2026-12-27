@@ -45,7 +45,7 @@ final class AppNavigation {
     var inboxPath = NavigationPath() {
         didSet {
             if inboxPath.isEmpty { inboxOpened = nil }
-            if !localPushes.isEmpty { pruneLocalPushes() }
+            if !localPushes.isEmpty || sheet[.inbox] != nil { pruneLocalPushes() }
         }
     }
     /// The route `open` put on the Inbox stack, kept beside the opaque path so the list column can mark its row
@@ -60,15 +60,34 @@ final class AppNavigation {
         didSet {
             if let openedAlert, !alertScreenStands(openedAlert) { self.openedAlert = nil }
             forgetClosedWorkbench()
-            if !localPushes.isEmpty { pruneLocalPushes() }
+            if !localPushes.isEmpty || sheet[.workbench] != nil { pruneLocalPushes() }
         }
     }
 
     /// The sheet that takes typed text open on each tab (iPhone Duo spec §7, A3), presented by the tab's
     /// `tabSheetHost` above its columns, so a fold that builds the columns again keeps it and its text. Written by
     /// the screens that open one (`present`), the host (a close) and `resetStacks`; all on the main actor, the last
-    /// write wins. In memory only, like the paths.
-    var sheet: [AppTab: TabSheet] = [:]
+    /// write wins. In memory only, like the paths. A sheet closes with its opener: once the tab's path it was opened
+    /// on no longer stands (`sheetBases`, the rule of `localPushes`), an alert tap (`show`) or an Inbox reset.
+    var sheet: [AppTab: TabSheet] = [:] {
+        didSet { sheetBases = sheetBases.filter { sheet[$0.key] != nil } }
+    }
+    /// The tab's path when its sheet was presented (`present`).
+    @ObservationIgnored private var sheetBases: [AppTab: LocalPushEntry.Base] = [:]
+
+    /// Each session's workchat draft and each target's comment draft, kept here and not in the screen's `@State`, so
+    /// a fold that builds the screen again keeps the typed text and the staged images (iPhone Duo spec §7). Written
+    /// by those screens only; dropped by a hub switch (`resetStacks`), whose ids are another hub's.
+    @ObservationIgnored private var workchatDrafts: [Int64: WorkchatDraft] = [:]
+    var commentDrafts: [Int64: CommentDraft] = [:]
+
+    /// `sessionID`'s workchat draft, made the first time.
+    func workchatDraft(_ sessionID: Int64) -> WorkchatDraft {
+        if let draft = workchatDrafts[sessionID] { return draft }
+        let draft = WorkchatDraft()
+        workchatDrafts[sessionID] = draft
+        return draft
+    }
 
     /// The screens a screen pushed itself (`navigationDestination(item:/isPresented:)`), kept here and not in the
     /// screen's `@State`, so a fold that builds the stack again pushes them again (iPhone Duo spec §7, A3). Each is
@@ -231,6 +250,8 @@ final class AppNavigation {
         case let .session(_, sessionID): screen = .session(SessionRoute(id: sessionID))
         case .chat, .notice: return
         }
+        // A sheet whose opener the new path drops closes with it (`pruneLocalPushes`): in one stack the alert's
+        // screen replaces the list; in two columns the list that opened it stays.
         ownPushDismissals += 1
         if columnMode == .stack {
             workbenchPath = [screen]
@@ -357,6 +378,7 @@ final class AppNavigation {
 
     /// The Inbox stack back at its root: the tab moved to another hub's Inbox (`AppEnvironment.applyRoles`).
     func resetInbox() {
+        dismissSheet(in: .inbox)
         inboxPath = NavigationPath()
     }
 
@@ -378,15 +400,55 @@ final class AppNavigation {
         sheet = [:]
         localPushes = [:]
         automationRuns = [:]
+        workchatDrafts = [:]
+        commentDrafts = [:]
     }
 }
 
 // MARK: - Sheets and local pushes that outlive a fold (iPhone Duo spec §7, A3)
 
 /// One screen a screen pushed itself, by the tab it is on and a slot its owner names (`"workchat-11-report"`).
+/// `scope` is the place of the screen that pushes (`\.localPushScope`): two screens of the same session or target
+/// on one stack never share a push.
 struct LocalPushKey: Hashable {
     let tab: AppTab
     let slot: String
+
+    init(tab: AppTab, slot: String, scope: String = "") {
+        self.tab = tab
+        self.slot = scope.isEmpty ? slot : "\(scope)/\(slot)"
+    }
+}
+
+extension EnvironmentValues {
+    /// Where the screen sits, for its local pushes' keys (`LocalPushKey.scope`): `d<depth>` on the Workbench's path
+    /// (`WorkbenchPathSlot`), a local push's own key inside it, empty elsewhere. Mode-independent, so a fold keeps it.
+    @Entry var localPushScope = ""
+}
+
+/// One screen of the Workbench's path at its place: `depth` counts the screens above the workbench under it, the
+/// same in one stack and in the detail column, and through Back in the list column. The stacks push and bind these
+/// (`WorkbenchPathSlot.slots`), so a screen keys its local pushes by its place (`\.localPushScope`), and the same
+/// session twice on the path is two screens.
+struct WorkbenchPathSlot: Hashable {
+    let screen: WorkbenchScreen
+    let depth: Int
+
+    var scope: String { "d\(depth)" }
+
+    static func slots(_ screens: [WorkbenchScreen], from start: Int = 0) -> [Self] {
+        var depth = start
+        return screens.map { screen in
+            defer { if !screen.isWorkbench { depth += 1 } }
+            return Self(screen: screen, depth: depth)
+        }
+    }
+
+    /// `path` as the slots a `NavigationStack` binds; a write keeps only the screens.
+    @MainActor
+    static func binding(_ path: Binding<[WorkbenchScreen]>) -> Binding<[Self]> {
+        Binding(get: { slots(path.wrappedValue) }, set: { path.wrappedValue = $0.map(\.screen) })
+    }
 }
 
 /// What a local push shows, and the tab's path when it was pushed: the push goes once that path no longer stands.
@@ -407,6 +469,7 @@ extension AppNavigation {
     func present(_ sheet: TabSheet, in tab: AppTab) {
         if self.sheet[tab]?.id == sheet.id { return }
         self.sheet[tab] = sheet
+        sheetBases[tab] = base(of: tab)
     }
 
     func dismissSheet(in tab: AppTab) {
@@ -436,27 +499,47 @@ extension AppNavigation {
 
     func setLocalPush(_ value: (some Hashable)?, for key: LocalPushKey) {
         guard let value else { return clearLocalPush(key) }
-        let base: LocalPushEntry.Base = switch key.tab {
+        localPushes[key] = LocalPushEntry(value: AnyHashable(value), base: base(of: key.tab))
+    }
+
+    private func base(of tab: AppTab) -> LocalPushEntry.Base {
+        switch tab {
         case .workbench: .workbench(workbenchPath)
         case .inbox: .inbox(inboxPath)
         case .chats, .apps: .other
         }
-        localPushes[key] = LocalPushEntry(value: AnyHashable(value), base: base)
     }
 
-    /// Drops the local pushes whose path no longer stands: the Workbench's when the screens under it changed or
-    /// went; the Inbox's (an opaque path) when it is shorter, or as long but another path.
+    /// Drops the local pushes, and the tab's sheet, whose path no longer stands (`stands`).
     fileprivate func pruneLocalPushes() {
-        let kept = localPushes.filter { _, entry in
-            switch entry.base {
-            case let .workbench(base):
-                workbenchPath.count >= base.count && Array(workbenchPath.prefix(base.count)) == base
-            case let .inbox(base):
-                inboxPath.count > base.count || inboxPath == base
-            case .other:
-                true
-            }
-        }
+        let kept = localPushes.filter { stands($0.value.base) }
         if kept.count != localPushes.count { localPushes = kept }
+        for (tab, base) in sheetBases where !stands(base) { dismissSheet(in: tab) }
+    }
+
+    /// Whether a path a push or a sheet was made on still stands. The Workbench's: the same workbench, and the
+    /// detail under the pusher still there, wherever the workbench is (Back in the list column drops the workbench
+    /// and keeps the detail, iPhone Duo spec §2); a push the workbench itself made needs that workbench. The
+    /// Inbox's (an opaque path): longer, or as long and the same path.
+    private func stands(_ base: LocalPushEntry.Base) -> Bool {
+        switch base {
+        case let .workbench(base):
+            Self.stands(base, in: workbenchPath)
+        case let .inbox(base):
+            inboxPath.count > base.count || inboxPath == base
+        case .other:
+            true
+        }
+    }
+
+    static func stands(_ base: [WorkbenchScreen], in path: [WorkbenchScreen]) -> Bool {
+        func split(_ screens: [WorkbenchScreen]) -> (WorkbenchScreen?, ArraySlice<WorkbenchScreen>) {
+            screens.first?.isWorkbench == true ? (screens.first, screens.dropFirst()) : (nil, screens[...])
+        }
+        let (baseWorkbench, baseDetail) = split(base)
+        let (workbench, detail) = split(path)
+        if let baseWorkbench, let workbench, baseWorkbench != workbench { return false }
+        if baseDetail.isEmpty { return baseWorkbench == nil || workbench == baseWorkbench }
+        return detail.starts(with: baseDetail)
     }
 }

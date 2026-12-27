@@ -9,10 +9,10 @@ import WatchtowerKit
 struct BoardTargetDetailView: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.columnTab) private var columnTab
+    @Environment(\.localPushScope) private var pushScope
     let replica: WorkbenchReplicaModel
     let writer: BoardWriter
     let targetID: Int64
-    @State private var draft = CommentDraft()
     /// The root a reply goes under; nil for a new comment.
     @State private var replyTo: BoardTargetDetailModel.CommentRow?
     /// The session the start sheet's Open session or Open it goes to.
@@ -109,6 +109,7 @@ struct BoardTargetDetailView: View {
         .navigationDestination(item: env.navigation.localPush(sessionPush, as: SessionRoute.self)) { route in
             SessionScreen(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
                 .detailRoot(isFirst: false)
+                .environment(\.localPushScope, sessionPush.slot)
         }
     }
 
@@ -118,7 +119,18 @@ struct BoardTargetDetailView: View {
     private var sheetTab: AppTab { columnTab ?? env.navigation.tab }
 
     /// The session started from this target, pushed over it.
-    private var sessionPush: LocalPushKey { LocalPushKey(tab: sheetTab, slot: "board-target-\(targetID)-session") }
+    private var sessionPush: LocalPushKey { LocalPushKey(tab: sheetTab, slot: "board-target-\(targetID)-session", scope: pushScope) }
+
+    /// The comment being typed, kept by the navigation so a fold that builds this screen again keeps it (iPhone Duo
+    /// spec §7).
+    private var draft: CommentDraft {
+        get { env.navigation.commentDrafts[targetID] ?? CommentDraft() }
+        nonmutating set { env.navigation.commentDrafts[targetID] = newValue.text.isEmpty ? nil : newValue }
+    }
+
+    private var draftText: Binding<String> {
+        Binding(get: { draft.text }, set: { draft.text = $0 })
+    }
 
     /// Rows of one kind on one card, a hairline between each two.
     private func cardRows<Item: Identifiable>(_ items: [Item], @ViewBuilder row: @escaping (Item) -> some View) -> some View {
@@ -355,7 +367,7 @@ struct BoardTargetDetailView: View {
                 }
             }
             HStack(alignment: .bottom, spacing: Spacing.regular) {
-                TextField(replyTo == nil ? "Add a comment" : "Reply", text: $draft.text, axis: .vertical)
+                TextField(replyTo == nil ? "Add a comment" : "Reply", text: draftText, axis: .vertical)
                     .lineLimit(1...5)
                     .focused($composerFocused)
                     .padding(Spacing.regular)
