@@ -175,15 +175,11 @@ func (c *Client) noDatabase() bool { return c.noServers || c.dbPath == "" }
 
 // serverArgs are the arguments of the run's one MCP server; nil = no server.
 func (c *Client) serverArgs() []string {
-	switch {
-	case c.readFolder == "" && c.noDatabase():
-		return nil
-	case c.readFolder == "":
-		return append([]string{"mcp", "--db-path", c.dbPath}, c.mcpArgs...)
-	case c.noDatabase():
-		return []string{"mcp", "--read-folder", c.readFolder, "--folder-only"}
+	db := c.dbPath
+	if c.noDatabase() {
+		db = ""
 	}
-	return []string{"mcp", "--read-folder", c.readFolder, "--db-path", c.dbPath}
+	return acpkit.ToolServerArgs(c.readFolder, db, c.mcpArgs)
 }
 
 // watchtowerServer is this program as the MCP server with args. That of a

@@ -423,9 +423,9 @@ name (`checkMCPFolderFlags`, `cmd/mcp_folder.go`); the global flags (`--config`,
 **To switch it on:**
 
 1. `NewQuerier` and `NewAgentClient` honour `Options.ReadFolder` and `NoMCP`;
-   `MaxTurns` is `NewAgentClient`'s alone. The modules pass the folder on with their client's
-   `SetReadFolder`. A folder call then has exactly one MCP server entry, one of
-   the two above; it leaves the caller's extra server flags (`SetMCPArgs`) out,
+   `MaxTurns` is `NewAgentClient`'s alone. The modules pass the
+   folder on with their client's `SetReadFolder`. A folder call then has exactly
+   one MCP server entry, one of the two above (`acpkit.ToolServerArgs`); it leaves the caller's extra server flags (`SetMCPArgs`) out,
    uses no gate and no kept session, and does not start the CLI in the folder,
    so the folder's own config and instructions are not loaded.
 2. The CLI's own file, shell and web tools stay closed, as in every call.
@@ -434,7 +434,7 @@ name (`checkMCPFolderFlags`, `cmd/mcp_folder.go`); the global flags (`--config`,
    the agent is closed (closing it ends the server too), call
    `acpkit.ToolServerAlive(readyFile)`. `ErrToolsNotStarted`, `ErrToolsStopped`
    and a check that failed each make the turn a `transport` failure, never an
-   answer. The first failure of the turn stays its reason. The check sees that
+   answer; `acpkit.ToolsLost(err, "<product name>")` is its text for the owner. The first failure of the turn stays its reason. The check sees that
    moment only: a server that died and was started again passes.
 4. Set `ReadFolder: caps.ReadFolderFolderTools` and run `make gen-agents`, then
    regenerate `ai_models_capabilities.json` (item 7 above). The Desktop, the
