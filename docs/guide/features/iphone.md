@@ -189,6 +189,7 @@ Not syncing? See [The iPhone is not syncing](../troubleshooting/iphone-not-synci
 
 - [iPhone: permission prompts and interrupts](iphone-agent-prompts.md)
 - [iPhone: work alerts](iphone-alerts.md)
+- [iPhone: a foldable iPhone](iphone-foldable.md): two columns on the inner display.
 - [Menu bar and updates](menu-bar-and-updates.md) keeps the Mac side running.
 
 For developers: [docs/features/mobile-companion.md](../../features/mobile-companion.md)

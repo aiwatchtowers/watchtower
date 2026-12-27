@@ -17,7 +17,7 @@
 | A fold loses nothing typed: every sheet that takes text (new target, start session, reply, automation run form (`StartFormSheet`, from the Automations segment and from an Inbox card), Watchman correction, Watchman goal (`WatchmanGoalSheet`), review comment, tune chat) is presented from the tab's host above the layout, so it stays open with its text; sheets that only show something (agents, artifact, sources, subscription) close and lose nothing | the design's promise "folding keeps the opened item" (ask #3171) |
 | After a fold the list scrolls to the opened row (top when nothing is open); the exact offset is not kept | own choice: the list is rebuilt in another container on a fold; the opened row is what the owner was looking at |
 | "‹" back to the workbench list keeps the right column; picking another workbench replaces it | own choice: closing what is open on the right without a word would surprise; the shape (a detail with no workbench in the left column) is the one `show()` already produces |
-| Inner portrait (669 pt wide: the inner display is 2007 px across in portrait at @3x, read from `simctl`) has not been run on the simulator: running it needs a Device Hub rotation under full-screen control, and the approval timed out while the owner was away. It is B2's first step and a gate: B3 and B4 do not start until it is run, and this spec is corrected first if the app differs | own choice |
+| Inner portrait is 669×951 pt (the inner display is 2007×2853 px in portrait at @3x, measured with `simctl`); the hosted tests run every layout at that size and at 951×669. A live fold on the device simulator was not run: it needs a Device Hub rotation under full-screen control (owner decision #739) | own choice |
 | The live camera cannot be checked on the simulator; A4 names it as a device-only remainder | target #3379 intent |
 
 ## Approaches considered
@@ -145,7 +145,7 @@ All writers run on the main actor (`AppNavigation` is `@MainActor`):
 - the title switcher on a `WorkbenchView` opened on the path: `navigation.open(WorkbenchRoute, in: .workbench)`, which replaces the list column and empties the detail of the workbench switched from;
 - `InboxCardDetailView.swift:270` (append in the detail).
 
-`AppNavigation.columnMode`, which `show()` reads to keep or drop the list column, has one writer: `measuresColumnMode()` above the tab view in `RootTabView`, on screen whichever tab is selected, so a fold on the Apps tab still reaches it. `TabColumns` measures its own width for its layout and writes nothing. `workbenchSegments` (the segment each workbench last showed, in memory only) is written by `WorkbenchView` alone.
+`AppNavigation.columnMode`, which `show()` reads to keep or drop the list column, has one writer: `measuresColumnMode()` above the tab view in `RootTabView`, on screen whichever tab is selected, so a fold on the Apps tab still reaches it. `TabColumns` measures its own width for its layout and writes nothing. `workbenchSegments` (the segment each workbench last showed, in memory only) is written by `WorkbenchView` (a segment tap) and by `AppNavigation.showSessions` (a start's Show sessions puts the workbench on Sessions); both on the main actor, the last write wins.
 
 The state the tasks added beside the paths, all in memory and on the main actor, the last write winning:
 

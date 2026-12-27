@@ -54,6 +54,7 @@ Per-feature notes — architecture, contracts, dual paths, v1 limits — live in
 - Session chat feed — `session-chat-feed.md`
 - Diff reviewer / Branch review — `diff-reviewer.md`
 - Mobile companion — `mobile-companion.md`
+- iPhone Duo — two columns on the inner display — `iphone-duo.md`
 - Relay client — `relay-client.md`
 - AI chat on the iPhone, over the relay — `iphone-chat.md`
 - Unified chat — one Go engine, `chat.sock`, shared ChatUI for the Mac and the iPhone — `unified-chat.md`
