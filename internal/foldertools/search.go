@@ -147,7 +147,33 @@ func searchPage(found []codesearch.Match, files int, truncated bool) (searchResu
 		}
 		rows = append(rows, foundLine{Path: m.Path, Line: m.Line, Text: m.Text, Before: m.Before, After: m.After})
 	}
-	return fit(len(rows), func(k int) searchResult {
+	page := func(k int) searchResult {
 		return searchResult{Matches: rows[:k], FilesSearched: files, Truncated: truncated || k < len(rows)}
-	})
+	}
+	// fit always gives one row, so the first must fit alone.
+	for len(rows) > 0 {
+		text, err := encode(page(1))
+		if err != nil {
+			return searchResult{}, err
+		}
+		if len(text) <= MaxResultBytes || !rows[0].dropContext() {
+			break
+		}
+		truncated = true
+	}
+	return fit(len(rows), page)
+}
+
+// dropContext takes away the context line farthest from the match, of two as
+// far the one before it. It is false when there is none.
+func (l *foundLine) dropContext() bool {
+	switch {
+	case len(l.Before)+len(l.After) == 0:
+		return false
+	case len(l.Before) >= len(l.After):
+		l.Before = l.Before[1:]
+	default:
+		l.After = l.After[:len(l.After)-1]
+	}
+	return true
 }

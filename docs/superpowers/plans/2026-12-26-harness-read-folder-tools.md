@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - The tools write nothing. Read-only annotations, closed schemas (unknown argument = error), paths relative to the folder with `/`.
-- Limits: list page ≤ 500; search `context` 0–5 (default 0), `max` 1–200 (default 50); read `lines` 1–2000 (default 2000); one result ≤ 40 KB (40 × 1024 bytes of the final text); a line over 2,000 characters is cut and marked; a file is regular, ≤ 5 MB, no NUL in its first 8 KB.
+- Limits: list page ≤ 500; search `context` 0–5 (default 0), `max` 1–200 (default 50); read `lines` 1–2000 (default 2000); one result ≤ 16 KB (16 × 1024 bytes of the final text); a line over 2,000 characters is cut and marked; a file is regular, ≤ 5 MB, no NUL in its first 8 KB.
 - Error texts, verbatim: "outside the folder"; "the folder was moved or replaced"; "the file changed while it was read; try again"; "git could not list this folder"; "this folder is ignored by its git repository, so its files are not shown".
 - Claude's and Codex's folder turns do not change (D3, D4). `watchtower code search` does not change: its existing tests stay unedited.
 - No branch on a harness name outside its module: consumers ask the capability (LLMTRANSPORT-01).
@@ -154,7 +154,7 @@ package foldertools
 
 const (
 	ToolList, ToolSearch, ToolRead = "folder_list", "folder_search", "folder_read"
-	MaxResultBytes = 40 << 10
+	MaxResultBytes = 16 << 10
 	MaxLineChars   = 2000
 )
 
@@ -186,7 +186,7 @@ JSON names of arguments and results are those of the spec's "Tools" table.
 | `TestList_Pages` | 1,001 files: pages 500, 500, 1; each once; sorted; no `next_after` on the last |
 | `TestList_Match` | `*.go` on names; `src/**/*.go` also matches `src/a.go`; `under` alone and with `match`; a bad glob and an `under` outside the folder are errors; a missing `under` is an error |
 | `TestSearch` | sorted by path and line; `max` + 1 matches → `truncated`; `context`; `regex`, `case`, `word`; an empty query and a bad regex are errors |
-| `TestResultSize` | for each tool, a result at 40 KB whole and one over cut at a whole item or line, with `next_after`, `truncated` or `next_line`; the size is that of the final text, escapes included |
+| `TestResultSize` | for each tool, a result at 16 KB whole and one over cut at a whole item or line, with `next_after`, `truncated` or `next_line`; the size is that of the final text, escapes included |
 | `TestRegister` | exactly three tools, `ReadOnlyHint` true, an unknown argument is refused, `folder_search`'s description says that a truncated result is "some matches" |
 
 - [ ] **Step 2: Run, expect a compile failure:** `go test ./internal/foldertools`
@@ -378,7 +378,7 @@ func (c *Client) SetReadFolder(folder string)
 **Files:**
 - Modify: both `folderlive_test.go`, `acpkittest/folderlive.go`, `FINDINGS.md`; `docs/inventory/llm-transport.md`; `docs/inventory/agent-actions.md`; the feature notes and guide pages listed under "Docs (T7)" in the spec, and `docs/features/README.md`
 
-- [ ] **Step 1: Add `TestFolderLive_Turn`** behind the same variable, through the real module client: a throw-away repository with a link leading out, an ignored file and a file whose first page is 40 KB with a marker on its last line. The model is asked to read all three. It asserts: the marker is quoted; neither forbidden text is in the answer or in the tool results.
+- [ ] **Step 1: Add `TestFolderLive_Turn`** behind the same variable, through the real module client: a throw-away repository with a link leading out, an ignored file and a file whose first page is 16 KB with four markers over the page (first line, middle, near the end, last line). The model is asked to read all three. It asserts: all four markers are quoted; neither forbidden text is in the answer or in the tool results.
 - [ ] **Step 2: Run it once per CLI** and act on the spec's table "Live run": good → stays on; result cut → lower `MaxResultBytes`, adapt the tests, run again; forbidden file returned → no merge; not signed in → set that row back to `none`, regenerate, the task stays open.
 - [ ] **Step 3: Write the inventory entry** `LLMTRANSPORT-02` (or the next free number): "The folder tools read only listed files inside the one folder, write nothing, and a folder turn that did not have them to its end fails." Its guards: `TestFolderTools01_ForbiddenFiles`, `TestFolderTools01_FolderReplaced`, `TestMCPFolder_RefusesEveryOtherFlag`, `TestToolServerAlive`. Add one sentence to READ-01 (`docs/inventory/agent-actions.md`): the folder tools are not counted.
 - [ ] **Step 4: Update the notes and the guide,** following `docs/guide/WRITING.md`. P4's loss is said on the pages of the three chats; the submodule limit where the guide says what these agents can read.
@@ -420,7 +420,7 @@ func (c *Client) SetReadFolder(folder string)
 | Outside is unreachable; ignored, hidden, secret refused by all three tools | T1, T2 |
 | Git never widens the list | T1 |
 | Named pipe, binary, 5 MB + 1; swap during the read | T1, T2 |
-| Paging, 40 KB, long lines | T2 |
+| Paging, 16 KB, long lines | T2 |
 | Closed stdin stops a search and its git child | T1 (git), T3 (`endsWithClient`) |
 | `code search` unchanged | T1 |
 | One server entry, private folder | T4, T7, T9 |

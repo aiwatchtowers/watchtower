@@ -33,8 +33,13 @@ import (
 )
 
 const (
-	// MaxResultBytes is the most text one result holds, as it is sent.
-	MaxResultBytes = 40 << 10
+	// MaxResultBytes is the most text one result holds, as it is sent. Copilot
+	// CLI writes a tool result of more than 20 KiB to a file and shows the model
+	// a preview of it alone, so a longer result would lose lines unseen. A single
+	// search match over the limit loses context lines; a list entry or a read
+	// line comes whole, and is over it only with a path of many hundred
+	// characters that JSON escapes.
+	MaxResultBytes = 16 << 10
 	// MaxLineChars is where folder_read cuts a line.
 	MaxLineChars = 2000
 )

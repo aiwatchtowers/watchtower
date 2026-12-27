@@ -270,7 +270,7 @@ func TestRead_NotText(t *testing.T) {
 
 func TestResultSize_Read(t *testing.T) {
 	page := func(pad string) readResult {
-		text := strings.Repeat(strings.Repeat("\"", 499)+"\n", 40) + pad + "\n"
+		text := strings.Repeat(strings.Repeat("\"", 199)+"\n", 40) + pad + "\n"
 		r, err := readPage("a.txt", []byte(text), 1, 2000)
 		must(t, err)
 		return r
