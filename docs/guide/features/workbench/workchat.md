@@ -89,11 +89,11 @@ since: 0.24.0
 action: nav:projects
 -->
 
-When the agent asks for a permission, a card such as **Claude wants to run a command** shows the request, with **Allow**, **Deny** and **Show in Terminal**. Your answer counts for this one call. Codex sessions get no card.
+When the agent asks for a permission, a card such as **Claude wants to run a command** shows the request, with **Allow**, **Deny** and **Show in Terminal**. Your answer counts for this one call. Codex sessions get no card: use the terminal.
 
-A shortened request, or an edit of Watchtower or shell settings, gets **Deny** only. To allow it, click **Show in Terminal** and answer there. **Show in Terminal** also makes the terminal the session's mode, unless the terminal already showed.
+A shortened request, or an edit of Watchtower or shell settings, gets **Deny** only. To allow it, click **Show in Terminal** and answer there. It also makes the terminal the session's mode, unless the terminal already showed.
 
-Computer-use dialogs (access to apps or the screen) get a card with **Show in Terminal** only: answer there. Your messages wait.
+Computer-use dialogs (access to apps or the screen) get only **Show in Terminal**: answer there. Your messages wait until you do.
 
 ### Answer the agent's asks
 
@@ -160,9 +160,9 @@ While the agent works, the line reads **This turn · N steps** with the step tha
 
 - **Activity unavailable** or **Activity out of date · …**. The live hint could not refresh, or is more than ten seconds old. Timers stop and the agent count becomes unknown; click **Retry**.
 - **⌃` does nothing.** No session is on screen, or both its modes show side by side in the split: pick a session, or turn the split off.
-- **Stop says A permission prompt is open — answer it on the card or in the terminal.** Esc would answer the prompt, so Stop holds back.
+- **Stop says A permission prompt is open.** Esc would answer the prompt, so Stop holds back.
 - **Could not read the permission prompt.** Watchtower could not read its database. Answer in the terminal; the next update tries again.
-- **No permission card, but the session says Needs approval.** It was not reported. Answer in the terminal.
+- **No permission card, but the session says Needs approval.** The agent sent no details. Answer in the terminal.
 - **Your line says Waiting: the terminal prompt holds text.** Your words wait for an empty prompt; Watchtower's only when typed in. Send or erase it; **Send together** types it beside your text, and your next Return sends both.
 - **⌘V of files copied in Finder adds nothing.** Drag the files onto the field, or use the paperclip.
 
