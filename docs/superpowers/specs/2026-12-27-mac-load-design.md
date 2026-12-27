@@ -46,7 +46,7 @@ Everything is read through system calls. No helper process is started.
 - **Sleep:** the timer never wakes the Mac or keeps it awake. A time without samples is a gap in the chart, not a zero.
 - **Errors:** a number that cannot be read is absent, never 0. A failed history write is logged and does not affect the daemon's other work.
 
-**Budget:** under 0.1% of one core on average with nobody looking. A probe on the owner's kind of machine read CPU, memory, swap and disk space in microseconds; disk speed was not in that probe and is measured during the work.
+**Budget:** under 0.1% of one core on average with nobody looking. With the deck on somebody looks all the time the Mac is unlocked, so that case has its own limit: the daemon and the plugin together use at most 0.5% of one core more than before, measured with the deck connected. A probe on the owner's kind of machine read CPU, memory, swap and disk space in microseconds; disk speed was not in that probe and is measured during the work.
 
 ## 5. What the owner sees
 
@@ -58,11 +58,11 @@ CPU 34%    RAM 41 of 64 GB · swap 2 GB    Disk 212 GB free
 
 It sits below the plan cards. A click opens the charts. Without an answer from the daemon the line is not shown. The menu bar label itself does not change.
 
-**Mac, Usage.** A new tab, **This Mac**: the live numbers on top, then CPU, memory with swap, and disk speed over Hour, Day, Week or Year. Just after turning on it shows the numbers and says that history starts now. When the daemon does not answer it shows dashes, says that the background service is not running, and asks again every 2 s. The tab is shown only while the switch is on; if it was the selected tab when the switch goes off, Usage shows Plans.
+**Mac, Usage.** A new tab, **This Mac**: the live numbers on top, then CPU, memory with swap, disk space and disk speed over Hour, Day, Week or Year. Just after turning on it shows the numbers and says that history starts now. When the daemon does not answer it shows dashes, says that the background service is not running, and asks again every 2 s. The tab is shown only while the switch is on; if it was the selected tab when the switch goes off, Usage shows Plans.
 
-**iPhone, Usage screen.** A section with the same numbers and charts. While it is on screen the phone repeats an "I am looking" request, as the session chat does, and the hub publishes new numbers every 5 s over the relay and every 30 s over iCloud. When the screen closes, publishing stops within 2 minutes. The section always says when its numbers were taken: before the first answer it says it waits for the Mac, and when the Mac stops answering the last numbers stay with their age. A hub that does not support this shows no section.
+**iPhone, Usage screen.** A section with the same numbers and charts. While it is on screen the phone repeats an "I am looking" request every minute, and the hub publishes new numbers every 5 s over the relay and every 30 s over iCloud. The idea is the session chat's, but the term is this feature's own: a request counts for 2 minutes, not 5, so publishing stops within 2 minutes after the screen closes. The section does not depend on the plan limits: it is also there when no limits were published or the organization's policy hides them, where the screen is empty today. The section always says when its numbers were taken: before the first answer it says it waits for the Mac, and when the Mac stops answering the last numbers stay with their age. A hub that does not support this shows no section.
 
-**Stream Deck.** Three keys in the bottom row, in the places that are empty today (27, 28, 29), on the workbench screen and the picker:
+**Stream Deck.** Three keys in the bottom row, in the places that are empty today (27, 28, 29), on every screen that has that row: a workbench, all its sessions, the picker:
 
 ```
 [Logo][Benches][Others][ CPU ][ RAM ][ SSD ][Claude][Codex]
@@ -71,7 +71,7 @@ It sits below the plan cards. A click opens the charts. Without an answer from t
 
 - They refresh with the plugin's 2 s poll, and only while those keys are drawn and the Mac is unlocked. The plugin asks the daemon's socket and starts no process for it.
 - They look like the Claude and Codex keys beside them: a ring, a percentage, a name. CPU and SSD use the same colours as those (orange from 70%, red from 90%). RAM follows the system's own memory pressure (normal, warning, critical), because a high percentage alone is normal on macOS.
-- A press opens the **This Mac** tab.
+- A press opens the **This Mac** tab. It is navigation only, like a press on the Claude key.
 - Without an answer within 1 s the keys show a dash. The question is asked beside the poll, so a slow daemon never delays the rest of the deck.
 
 **The switch.** Settings → General, **Show this Mac's load**, off by default: other users of the app pay nothing for it. Off means no samples, no tab, no tray line, no phone section and dark deck keys. History already collected stays until it ages out.
@@ -94,11 +94,23 @@ It sits below the plan cards. A click opens the charts. Without an answer from t
 
 - With nobody looking, exactly one sample a minute; after the last viewer leaves, live sampling stops.
 - With the switch off, no sample at all.
+- The Mac falls asleep on its own while the daemon collects and the deck is connected, and the daemon holds no power assertion for this feature.
+- With the deck connected, the limit of section 4, measured over 10 minutes.
+- The deck's bottom row is the same on its three screens (the existing test, extended).
 - The numbers agree with Activity Monitor within a few percent.
 - The daemon's own CPU use before and after, measured over 10 minutes.
 - An older phone, hub or deck plugin keeps working beside a newer one.
 
-## 8. Left to the builder
+## 8. Contracts
+
+No contract in `docs/inventory/` changes and no guard test is relaxed. Near this work:
+
+- AGENT-07, PROJ-12, PROJ-21, AUTO-09 (the deck): the new keys only show numbers and open a screen; they decide nothing and send no signed message.
+- FILES-01: logs get no names or text; the history files hold numbers and times only.
+- BACKUP-01: the history files are in the workspace folder, which stays out of Time Machine.
+- PLANUSAGE-01 to 04: the plan limits are neither read nor changed.
+
+## 9. Left to the builder
 
 File format and names, command and record names, how a year of points is thinned out for the phone, chart details within the design kit.
 
@@ -121,4 +133,5 @@ The owner confirms these in the review of this spec. If one is refused, only the
 | Deck colours as on the plan keys, RAM by memory pressure | Other thresholds, or RAM by percentage |
 | A press on a deck key opens the **This Mac** tab | A press does nothing |
 | A line in the tray popup, a tab in Usage, a section on the phone's Usage screen (changes to existing screens) | The refused place is left out |
+| The phone refreshes every 5 s over the relay, every 30 s over iCloud | Slower refresh, less traffic; faster costs the Mac more |
 | No alerts | A separate feature with its own spec |
