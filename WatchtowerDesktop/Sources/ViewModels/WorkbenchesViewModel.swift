@@ -529,6 +529,9 @@ final class WorkbenchesViewModel {
     /// waits for it, so a row whose run the host still holds is adopted,
     /// not relaunched beside it.
     @ObservationIgnored var hostReattach: Task<Void, Never>?
+    /// The loop that adopts runs started outside the app
+    /// (`followOutsideRuns`).
+    @ObservationIgnored var outsideRunsLoop: Task<Void, Never>?
     /// The v1-host restart's list (`HostRestartList`, go hub spec §8 p. 4b),
     /// read by the reattach and the attachment sweep; nil (tests, unless
     /// they set one) = no list.

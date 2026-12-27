@@ -1890,6 +1890,7 @@ final class AppState {
             vm.hostRestartListURL = HostRestartList.defaultURL() // the reattach leaves the restart's rows to it
         }
         vm.startHostReattach()
+        vm.followOutsideRuns() // sub-sessions and woken sessions go live without a click
         // Board #1716: sessions whose delete cleanup a quit or crash cut short are cleaned again, once.
         Task { [weak vm] in await vm?.requeueDeletingRowsAtLaunch() }
         startHostRestart() // after the reattach: it stops what the reattach adopted

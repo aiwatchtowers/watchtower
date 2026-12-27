@@ -16,7 +16,7 @@ A folder belongs to one bench only. Removing it from the bench takes out Watchto
 
 ### Sub-sessions in other folders
 
-An agent starts a sub-session in another folder of the bench when its task needs work there. The sub-session gets the brief, works in its own folder and sends its finish summary back to the session that started it.
+An agent starts a sub-session in another folder of the bench when its task needs work there. The sub-session gets the brief, works in its own folder and sends its finish summary back to the session that started it. It shows its state in the panel within a few seconds; you do not need to open it.
 
 The panel shows a sub-session nested under its parent, and the parent's line adds **· N sub-sessions**. A sub-session's strip ends with **↖ from “<parent>”**; click it to open the parent. A parent whose turn is over while a sub-session still works reads **Sub-sessions working**, and sends no notice until the last one stops. An open ask, a permission prompt or its own work shows instead.
 
