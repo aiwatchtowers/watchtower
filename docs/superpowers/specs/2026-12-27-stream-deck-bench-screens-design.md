@@ -299,7 +299,7 @@ PROJ-12 and PROJ-21 do not change.
 
 Added after the approval, on the owner's word (ask #3210). Today "Always Allow" in macOS's dialog puts `/usr/bin/security` on the key's access list, and from then on any program can read the key without a dialog and sign presses with it.
 
-**What the app does.** Each time `StreamDeckKeyStore.key()` reads the key, it first reads the item's access list. The app that made the item is the only program on it. If the list for reading the secret has more than one program, or any program is allowed, the key counts as open: the store makes a new key under a new id and throws, so the message is refused. A list that cannot be read also refuses the message, but keeps the key. The count is used, not the app's path, because an update or a move changes the path.
+**What the app does.** Each time `StreamDeckKeyStore.key()` reads the key, it first reads the item's access list. The app that made the item is the only program on it. If the list for reading the secret has more than one program, or any program is allowed, the key counts as open: the store makes a new key under a new id and throws, so the message is refused. A list that cannot be read also refuses the message, but keeps the key. So does a locked keychain: its state is checked before the list is read, because reading the list could show macOS's unlock dialog. The count is used, not the app's path, because an update or a move changes the path.
 
 **What the owner sees.** The press shows `Not sent`; the next one shows macOS's dialog again, for the new key. **Allow** works as before.
 
