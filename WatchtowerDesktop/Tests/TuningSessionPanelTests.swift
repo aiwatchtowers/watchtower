@@ -263,6 +263,32 @@ final class TuningSessionPanelTests: XCTestCase {
         XCTAssertFalse(vm.layout(projectID: projectID).showsSession(stopped.id), "off screen: the Analytics pane stays")
     }
 
+    /// Tune on a session the owner is opening right now joins that open: the
+    /// panel follows the session's live state, not a failed start.
+    func testTuneDuringAnOpenOfTheSessionIsNoFailure() async throws {
+        let stopped = try await row()
+        try await pool.write {
+            try $0.execute(sql: "UPDATE terminal_sessions SET kind = 'codex' WHERE id = ?", arguments: [stopped.id])
+        }
+        let read = try await pool.read { try TerminalSessionQueries.fetch($0, id: stopped.id) }
+        let codex = try XCTUnwrap(read)
+        store(codex.id)
+        center.rolloutExists = { _, _, _ in false }
+        let home = PauseOnce()
+        vm.resolveAgentHome = { _ in await home.pass(); return nil }
+        let vm = try XCTUnwrap(vm)
+
+        async let opened: Void = vm.open(codex)
+        await home.reached()
+        await vm.tuneSession(projectID: projectID)
+
+        XCTAssertEqual(vm.tuningState[projectID], .running(codex.id))
+        XCTAssertTrue(startCalls.isEmpty, "no new session")
+        XCTAssertEqual(storedID, codex.id)
+        home.open()
+        await opened
+    }
+
     /// The session list is not loaded first: Tune reads the process from
     /// the terminal center and loads the list for the panel's header.
     func testRunningSessionIsShownAsItIs() async throws {

@@ -385,6 +385,8 @@ final class TerminalCenter {
     /// What an open of a row does here: launches it, joins the launch that is
     /// under way (it then only focuses the row), or finds it running.
     enum OpenTurn: Equatable { case launches(Int), joins, shown }
+    /// Tests only: an open of the row has taken this turn.
+    @ObservationIgnored var onTakeOpen: ((Int64, OpenTurn) -> Void)?
     /// Sessions whose last launch found no binary for their agent
     /// (`launch-args` exit 3): the typed cause behind their `.unavailable`
     /// text. Gone with the next launch attempt or the session.
@@ -878,6 +880,12 @@ final class TerminalCenter {
     /// `.launches` holds the row until `endOpen`, which every exit of that
     /// open calls; a close (Stop, Start fresh) takes it away.
     func takeOpen(_ id: Int64, ticket: Int?) -> OpenTurn {
+        let turn = nextTurn(id, ticket: ticket)
+        onTakeOpen?(id, turn)
+        return turn
+    }
+
+    private func nextTurn(_ id: Int64, ticket: Int?) -> OpenTurn {
         if states[id] == .running { return .shown }
         if openings[id] != nil || pendingLaunches[id] != nil {
             if let ticket { openings[id]?.joined = ticket }
@@ -888,16 +896,24 @@ final class TerminalCenter {
         return .launches(lastRun)
     }
 
+    /// Whether the open may still act on the row: false once a close (Stop,
+    /// Start fresh, a quit) took its turn away. One that holds no turn of its
+    /// own (it joined, found the row running, or is a first start) may.
+    func holdsOpen(_ id: Int64, _ turn: OpenTurn?) -> Bool {
+        guard case let .launches(token)? = turn else { return true }
+        return openings[id]?.token == token
+    }
+
     /// Gives the row back; nothing for an open that holds none, or whose
     /// hold a close took away.
     func endOpen(_ id: Int64, _ turn: OpenTurn?) {
-        if case let .launches(token)? = turn, openings[id]?.token == token { openings[id] = nil }
+        if case .launches? = turn, holdsOpen(id, turn) { openings[id] = nil }
     }
 
     /// The switch ticket of the latest open that joined this one.
     func joinedTicket(_ id: Int64, _ turn: OpenTurn?) -> Int? {
-        guard case let .launches(token)? = turn, let opening = openings[id], opening.token == token else { return nil }
-        return opening.joined
+        guard case .launches? = turn, holdsOpen(id, turn) else { return nil }
+        return openings[id]?.joined
     }
 
     /// Whether a launch of the row is under way here and not registered yet.
@@ -1440,6 +1456,10 @@ final class TerminalCenter {
     /// then a kill after `killGrace` while it is still alive. Either way its
     /// exit is not the session's own (no PROJ-18 cleanup).
     func close(sessionID: Int64) async {
+        // The open and the launch under way end here, before any await: one
+        // that comes while the run stops (a Restart) is not this close's.
+        openings[sessionID] = nil
+        pendingLaunches[sessionID] = nil
         // A disconnected run's stop may not reach it: the host is asked again below (#1086).
         let wasDisconnected = hostLinks[sessionID] != nil
         guard let process = processes.removeValue(forKey: sessionID) else {
@@ -1478,7 +1498,8 @@ final class TerminalCenter {
     /// Closes every matching session at once, so the wait is one grace, not
     /// N — the quit path (all) and project delete (that project's ids).
     func closeAll(where predicate: (Int64) -> Bool = { _ in true }) async {
-        let ids = Set(processes.keys).union(states.keys).union(pendingLaunches.keys).union(extraHostRuns.keys).filter(predicate)
+        let starting = Set(pendingLaunches.keys).union(openings.keys)
+        let ids = starting.union(processes.keys).union(states.keys).union(extraHostRuns.keys).filter(predicate)
         await withTaskGroup(of: Void.self) { group in
             for id in ids {
                 group.addTask { @MainActor in await self.close(sessionID: id) }
@@ -1522,8 +1543,8 @@ final class TerminalCenter {
     }
 
     private func forget(_ sessionID: Int64) {
-        pendingLaunches[sessionID] = nil
-        openings[sessionID] = nil
+        // A Restart's run came up while the close waited: the row is its own.
+        guard processes[sessionID] == nil else { return }
         missingAgent[sessionID] = nil
         launchNotice[sessionID] = nil
         states[sessionID] = nil

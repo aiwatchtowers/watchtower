@@ -948,12 +948,6 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         try await pool.read { try Int64.fetchOne($0, sql: "SELECT launch_gen FROM terminal_sessions WHERE id = ?", arguments: [id]) }
     }
 
-    /// Lets the opens under way go on as far as they can: each write here is
-    /// a turn for theirs.
-    private func letOpensRun() async throws {
-        for _ in 0..<30 { try await pool.write { try $0.execute(sql: "UPDATE projects SET name = name") } }
-    }
-
     /// The second open arrives while `launch-args` is asked: it is focused
     /// alone, with no launch of its own that the run's sentence would miss.
     func testAgyOpenDuringLaunchArgsKeepsTheSentence() async throws {
@@ -982,13 +976,15 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         let row = try await agyRow(try await workbench(), id: nil, transcript: nil)
         let vm = agyVM()
         let before = try await launchGen(row.id)
+        let turns = OpenTurns(center)
         let (gate, release) = AsyncStream<Void>.makeStream()
         vm.hostReattach = Task { for await _ in gate {} }
 
         async let first: Void = open(row, in: vm)
-        try await letOpensRun()
+        await turns.reached(1)
         async let second: Void = open(row, in: vm)
-        try await letOpensRun()
+        await turns.reached(2)
+        XCTAssertEqual(turns.taken.last, .joins)
         XCTAssertTrue(argsCalls.isEmpty, "the first open is not at its launch yet")
         release.finish()
         _ = await (first, second)
@@ -1077,6 +1073,265 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
             XCTAssertEqual(asked, 2)
             XCTAssertEqual(launches.count, 1)
             XCTAssertEqual(center.states[row.id], .running)
+        }
+    }
+
+    /// Why nothing started shows on the joined open's page when `launch-args`
+    /// refuses too, not only in the pane.
+    func testAJoinedOpenShowsARefusedLaunch() async throws {
+        let p = try await workbench()
+        let row = try await agyRow(p, id: nil, transcript: nil)
+        let vm = agyVM()
+        var asked = 0
+        center.agentLaunchArgs = { _, _, _ in
+            asked += 1
+            if asked == 1 { await vm.open(row) }
+            throw WorkbenchCLIError.refused("no")
+        }
+
+        await vm.open(row)
+
+        guard case let .unavailable(reason)? = center.states[row.id] else { return XCTFail("refused") }
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(vm.sessionActionErrors[p], reason)
+    }
+
+    // MARK: - Where an open gives the row back
+
+    /// A running Claude session the owner is in: every open of another row
+    /// asks for its title last, and the first such call is held by `title`.
+    private func previousSession(_ p: Int64, in vm: WorkbenchesViewModel, title: PauseOnce) async throws {
+        center.transcriptExists = { _ in true }
+        let previous = try await claudeRow(p)
+        await vm.open(previous)
+        XCTAssertEqual(center.focusOrder.last, previous.id)
+        processes = []
+        vm.titleService = { row in
+            if row.id == previous.id { await title.pass() }
+            return .init(title: "", written: false)
+        }
+    }
+
+    private func claudeRow(_ p: Int64) async throws -> TerminalSession {
+        let dir = folder.appendingPathComponent("acme").path
+        return try await pool.write { db in
+            try TerminalSessionQueries.create(db, .init(projectID: p, kind: .claude, title: "t", folderPath: dir,
+                                                        agentSessionID: UUID().uuidString.lowercased()))
+        }
+    }
+
+    /// An open refused by the host's gate is over at once: while it still
+    /// waits for the previous session's title, the next open launches.
+    func testAnOpenRefusedByTheGateIsNotJoined() async throws {
+        let p = try await workbench()
+        for agy in [false, true] {
+            let vm = agyVM()
+            let title = PauseOnce()
+            try await previousSession(p, in: vm, title: title)
+            let row = agy ? try await agyRow(p, id: nil, transcript: nil) : try await claudeRow(p)
+            center.legacySessionHosts = [SessionHostClient(socketPath: "/tmp/wt-none.sock") { nil }]
+            center.legacyHostListens = { _ in true } // it listens and never answers
+
+            async let first: Void = open(row, in: vm)
+            await title.reached()
+            XCTAssertTrue(processes.isEmpty)
+            XCTAssertTrue(vm.sessionActionErrors[p]?.contains("nothing was started") == true)
+            center.legacyHostListens = { _ in false }
+            await vm.open(row)
+
+            XCTAssertEqual(launches.count, 1, "agy: \(agy)")
+            XCTAssertEqual(center.states[row.id], .running)
+            title.open()
+            await first
+            XCTAssertEqual(launches.count, 1)
+            XCTAssertNil(vm.sessionActionErrors[p])
+            await center.closeAll()
+        }
+    }
+
+    /// The same for an open that yielded to another launch of the row.
+    func testAnOpenThatYieldedIsNotJoined() async throws {
+        let p = try await workbench()
+        let vm = agyVM()
+        let title = PauseOnce()
+        try await previousSession(p, in: vm, title: title)
+        let gone = folder.appendingPathComponent("gone.jsonl").path
+        let row = try await agyRow(p, id: storedID, transcript: gone)
+        relaunchesDuringTheHostCheck(row.id, conversation: storedID, transcript: gone, notice: "")
+
+        async let first: Void = open(row, in: vm)
+        await title.reached()
+        XCTAssertEqual(vm.sessionActionErrors[p], WorkbenchesViewModel.openedElsewhere)
+        await vm.open(row)
+
+        XCTAssertEqual(launches.count, 1)
+        title.open()
+        await first
+        XCTAssertEqual(launches.count, 1)
+    }
+
+    // MARK: - An open whose row was taken from it
+
+    private enum Taker: CaseIterable { case stop, startFresh, quit }
+
+    private func take(_ row: TerminalSession, by taker: Taker, in vm: WorkbenchesViewModel) async {
+        switch taker {
+        case .stop: await center.close(sessionID: row.id)
+        case .startFresh: await vm.startFresh(row)
+        case .quit: await center.closeAll()
+        }
+    }
+
+    /// What a stopped open leaves: nothing of its own over the newer state.
+    private func assertOver(_ row: TerminalSession, taker: Taker, vm: WorkbenchesViewModel, _ what: String) throws {
+        let p = try XCTUnwrap(row.projectID)
+        let fresh = taker == .startFresh
+        XCTAssertEqual(launches.count, fresh ? 1 : 0, what)
+        XCTAssertEqual(center.states[row.id], fresh ? .running : nil, what)
+        XCTAssertNil(vm.sessionActionErrors[p], what)
+        XCTAssertEqual(center.focusOrder.contains(row.id), fresh, what)
+        XCTAssertEqual(vm.layout(projectID: p).showsSession(row.id), fresh, what)
+        XCTAssertFalse(center.isLaunching(row.id), what)
+    }
+
+    /// Stop, Start fresh or a quit while an open still prepares, before
+    /// `launch-args`: the open launches nothing and reports nothing.
+    func testAnOpenStoppedBeforeLaunchArgsLaunchesNothing() async throws {
+        let p = try await workbench()
+        for taker in Taker.allCases {
+            for homeFound in [true, false] {
+                processes = []
+                argsCalls = []
+                let row = try await codexRow(p, id: storedID)
+                rollouts = [storedID]
+                let vm = makeVM()
+                let home = PauseOnce()
+                vm.resolveAgentHome = { _ in
+                    await home.pass()
+                    return homeFound ? URL(fileURLWithPath: "/Users/example/.codex") : nil
+                }
+
+                async let first: Void = open(row, in: vm)
+                await home.reached()
+                await take(row, by: taker, in: vm)
+                home.open()
+                await first
+
+                let what = "\(taker), home found: \(homeFound)"
+                try assertOver(row, taker: taker, vm: vm, what)
+                XCTAssertEqual(argsCalls.count, taker == .startFresh ? 1 : 0, what)
+            }
+        }
+    }
+
+    /// The same while `launch-args` is asked, whatever it then answers.
+    func testAnOpenStoppedDuringLaunchArgsLaunchesNothing() async throws {
+        let p = try await workbench()
+        for taker in Taker.allCases {
+            for answers in [true, false] {
+                processes = []
+                let row = try await agyRow(p, id: nil, transcript: nil)
+                let vm = agyVM()
+                let args = PauseOnce()
+                var asked = 0
+                center.agentLaunchArgs = { [weak self] _, _, _ in
+                    guard let self else { throw CancellationError() }
+                    asked += 1
+                    let isFirst = asked == 1
+                    await args.pass()
+                    if isFirst, !answers { throw WorkbenchCLIError.refused("no") }
+                    return try argsResult.get()
+                }
+
+                async let first: Void = open(row, in: vm)
+                await args.reached()
+                await take(row, by: taker, in: vm)
+                args.open()
+                await first
+
+                try assertOver(row, taker: taker, vm: vm, "\(taker), answers: \(answers)")
+            }
+        }
+    }
+
+    /// A close that still waits for the process takes nothing from a Restart
+    /// that came once the run had ended.
+    func testAFinishingCloseLeavesANewerOpenAlone() async throws {
+        let p = try await workbench()
+        let row = try await codexRow(p, id: storedID)
+        rollouts = [storedID]
+        let vm = makeVM()
+        await vm.open(row)
+        let turns = OpenTurns(center)
+        let home = PauseOnce()
+        vm.resolveAgentHome = { _ in
+            await home.pass()
+            return URL(fileURLWithPath: "/Users/example/.codex")
+        }
+        var restart: Task<Void, Never>?
+        let process = try XCTUnwrap(processes.last)
+        (process.hosted, process.stopAnswer, process.exitsAfterStop) = (true, true, true)
+        process.afterExit = {
+            restart = Task { await vm.open(row) }
+            await home.reached()
+        }
+
+        await center.close(sessionID: row.id)
+        async let second: Void = open(row, in: vm)
+        await turns.reached(2)
+        home.open()
+        await second
+        await restart?.value
+
+        XCTAssertEqual(turns.taken.last, .joins, "the Restart still holds the row")
+        XCTAssertEqual(launches.count, 2)
+        XCTAssertEqual(center.states[row.id], .running)
+    }
+
+    /// The same when the Restart's run is up before the close is done.
+    func testAFinishingCloseLeavesANewerRunAlone() async throws {
+        let row = try await claudeRow(try await workbench())
+        let vm = makeVM()
+        await vm.open(row)
+        let process = try XCTUnwrap(processes.last)
+        (process.hosted, process.stopAnswer, process.exitsAfterStop) = (true, true, true)
+        process.afterExit = { await vm.open(row) }
+
+        await center.close(sessionID: row.id)
+
+        XCTAssertEqual(launches.count, 2)
+        XCTAssertEqual(center.states[row.id], .running)
+        XCTAssertTrue(center.liveIDs.contains(row.id))
+    }
+
+    /// The relaunch after the session host's restart finds the owner's own
+    /// open under way: not decided yet, whatever the pane said before.
+    func testARelaunchThatJoinsALaunchIsNotAFailure() async throws {
+        let p = try await workbench()
+        for refusedBefore in [false, true] {
+            processes = []
+            let row = try await codexRow(p, id: storedID)
+            rollouts = [storedID]
+            let vm = makeVM()
+            if refusedBefore { center.refuseLaunch(row, reason: "earlier") }
+            let args = PauseOnce()
+            center.agentLaunchArgs = { [weak self] _, _, _ in
+                await args.pass()
+                guard let self else { throw CancellationError() }
+                return try argsResult.get()
+            }
+
+            async let first: Void = open(row, in: vm)
+            await args.reached()
+            let outcome = await vm.relaunchAfterHostRestart(rowID: row.id)
+            args.open()
+            await first
+
+            guard case .notYet = outcome else { return XCTFail("\(outcome)") }
+            XCTAssertEqual(center.states[row.id], .running)
+            XCTAssertEqual(launches.count, 1)
+            let again = await vm.relaunchAfterHostRestart(rowID: row.id)
+            XCTAssertEqual(again, .launched)
         }
     }
 

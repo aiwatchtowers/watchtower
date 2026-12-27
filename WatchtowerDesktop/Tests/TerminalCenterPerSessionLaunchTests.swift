@@ -130,6 +130,7 @@ final class TerminalCenterPerSessionLaunchTests: XCTestCase {
             try relaunchApp()
             let (row, vm) = (try await row(newWorkbench: whileAnswering), try XCTUnwrap(vm))
             let cli = WorkbenchCLI(runner: FakeCLIRunner(stdout: Self.answer(notice: sentence, neverRan: true)))
+            let turns = OpenTurns(center)
             var asked = 0
             center.agentLaunchArgs = {
                 asked += 1
@@ -140,10 +141,10 @@ final class TerminalCenterPerSessionLaunchTests: XCTestCase {
             if !whileAnswering { vm.hostReattach = Task { for await _ in gate {} } }
 
             async let first: Void = open(row, in: vm)
-            try await letOpensRun()
             if !whileAnswering {
+                await turns.reached(1)
                 async let second: Void = open(row, in: vm)
-                try await letOpensRun()
+                await turns.reached(2)
                 release.finish()
                 await second
             }
@@ -152,18 +153,13 @@ final class TerminalCenterPerSessionLaunchTests: XCTestCase {
             let said = try await pool.read {
                 try String.fetchOne($0, sql: "SELECT start_notice FROM terminal_sessions WHERE id = ?", arguments: [row.id])
             }
+            XCTAssertEqual(turns.taken.last, .joins)
             XCTAssertEqual(launches.count, 1)
             XCTAssertEqual(said, sentence, "while answering: \(whileAnswering)")
         }
     }
 
     private func open(_ row: TerminalSession, in vm: WorkbenchesViewModel) async { await vm.open(row) }
-
-    /// Lets the opens under way go on as far as they can: each write here is
-    /// a turn for theirs.
-    private func letOpensRun() async throws {
-        for _ in 0..<30 { try await pool.write { try $0.execute(sql: "UPDATE projects SET name = name") } }
-    }
 
     /// The flags and the process environment name the same run and origin.
     func testAnAutomationRunAndItsRestart() async throws {
