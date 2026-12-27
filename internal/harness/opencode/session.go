@@ -181,7 +181,11 @@ func (adapter) LaunchCommand(s sessionagent.Start) sessionagent.LaunchCommand {
 	}
 	words = append(words, sessionagent.ShellQuote(s.Binary.SessionFlag), sessionagent.ShellQuote(s.SessionID))
 	if prompt != nil {
-		words = append(words, sessionagent.ShellQuote(s.Binary.PromptFlag), `"$`+sessionagent.FirstPromptEnv+`"`)
+		// The space closes a list a short "/word" or a last "@word" opens,
+		// which would take the Return (as pluginWatch.typePrompt); an empty
+		// prompt stays empty.
+		env := sessionagent.FirstPromptEnv
+		words = append(words, sessionagent.ShellQuote(s.Binary.PromptFlag), `"${`+env+`:+$`+env+` }"`)
 	}
 	return sessionagent.LaunchCommand{
 		Command: loginCommand,
