@@ -308,15 +308,24 @@ final class ChatTitleMenuPhoneTests: WatchmanBranchHarness {
     /// The Watchman header's menu, opened, and the header's accessibility labels.
     private func openedHeader(_ window: UIWindow) async throws -> (lines: [String], labels: [String]) {
         let bar = try XCTUnwrap(all(UINavigationBar.self, in: window).first)
-        // The bar may be redrawn a moment after the models are read.
+        // The bar may be redrawn and laid out a moment after the models are read.
         let found = { self.all(UIButton.self, in: bar).first { $0.menu != nil } }
-        try await pollBounded({ found() != nil }, "the header has a menu")
-        let button = try XCTUnwrap(found())
         // The button has no label of its own: it lies over the two-line header, which another bar button would not.
-        let label = try XCTUnwrap(HostedStack.accessibilityLabels(in: bar).first { $0.contains("#412") }, "the header")
-        let header = try XCTUnwrap(HostedStack.accessibilityFrames(in: bar, labelled: label).first)
-        let area = button.convert(button.bounds, to: nil)
-        XCTAssertGreaterThan(header.width, 0)
+        let headerFrame = { () -> CGRect? in
+            guard let label = HostedStack.accessibilityLabels(in: bar).first(where: { $0.contains("#412") }) else { return nil }
+            return HostedStack.accessibilityFrames(in: bar, labelled: label).first
+        }
+        // In screen coordinates, as the accessibility frames are.
+        let screenArea = { (button: UIButton) in UIAccessibility.convertToScreenCoordinates(button.bounds, in: button) }
+        // A wait that runs out fails on its own; the assertions below then say what was missing.
+        try? await pollBounded({
+            guard let button = found(), let header = headerFrame(), !header.isEmpty else { return false }
+            return screenArea(button).contains(CGPoint(x: header.midX, y: header.midY))
+        }, "the menu is laid over the header")
+        let button = try XCTUnwrap(found(), "the header has a menu")
+        let header = try XCTUnwrap(headerFrame(), "the header")
+        let area = screenArea(button)
+        XCTAssertFalse(header.isEmpty, "the header's frame \(header)")
         XCTAssertTrue(area.contains(CGPoint(x: header.midX, y: header.midY)), "the menu \(area) is on the header \(header)")
         button.sendActions(for: .menuActionTriggered)
         await settle()
