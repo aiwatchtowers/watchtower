@@ -293,6 +293,20 @@ New guard test: `testAuto09_DeckPressOnlyQueues`.
 
 PROJ-12 and PROJ-21 do not change.
 
+### A key opened by "Always Allow"
+
+Added after the approval, on the owner's word (ask #3210). Today "Always Allow" in macOS's dialog puts `/usr/bin/security` on the key's access list, and from then on any program can read the key without a dialog and sign presses with it.
+
+**What the app does.** Each time `StreamDeckKeyStore.key()` reads the key, it first reads the item's access list. The app that made the item is the only program on it. If the list for reading the secret has more than one program, or any program is allowed, the key counts as open: the store makes a new key under a new id and throws, so the message is refused. A list that cannot be read also refuses the message, but keeps the key. The count is used, not the app's path, because an update or a move changes the path.
+
+**What the owner sees.** The press shows `Not sent`; the next one shows macOS's dialog again, for the new key. **Allow** works as before.
+
+**Approaches not taken.** Handing the key out through the Watchtower CLI: any program can run the CLI, so the hole stays. Handing it out from the app over a socket with the app's own dialog: a new channel and window, and the plugin runs in a general `node`, whose signature does not say which script it runs.
+
+**Failures.** The new key cannot be stored: the switch is off and the log says so. The app closes between removing the old id and saving the new one: the switch is off. The old item cannot be deleted: it stays unused, since its id is no longer accepted. **Writers.** Only `StreamDeckKeyStore`, on the main actor, writes the key id; two messages are checked one after the other, and the second one, signed under the old id, is refused.
+
+**Limits.** A program running as the owner can still change the plugin's files, read its memory, or show the dialog itself and wait for **Allow**. The list was read on a throwaway keychain with `security` added by command (2026-12-27); what the real **Always Allow** button writes is checked by hand after the release.
+
 ## 11. Existing tests
 
 No guard test is relaxed or renamed.
@@ -323,6 +337,8 @@ No guard test is relaxed or renamed.
 | 5 | The plugin's screens (§3–§6, §9) | 1, 4 | Each table of §3, §4, §5 and §9 row by row: 8, 9, 23 and 24 sessions, 8 and 9 automations, 16 and 17 workbenches; a deck choice against an old and a changed published value; the workbench deleted; a switch while an ask is open; **Others** at zero, newest first, ties, repeated presses that reach every item of three workbenches and a personal one and start again, a new item between presses, without a session, blinking for 30 s and not on the first read; each row of the press table before the later ones; **Waits**; a run that waits for an approval on the first row, in **Others** and on the picker; a personal one that is disabled or built-in, first on the picker; the end of a dry run; the second press in time, late, on another key, after a changed recipe, after a lock; **Sending**, **See Mac**, **Done**, **Failed**, **Not sent**, with a form: opened, refused, no answer; a run that ends between two polls; the logo with and without the app; the locked deck from the first poll, its loop, no text in any of its pictures, presses ignored; no limits read while locked and one at the unlock; black after 30 minutes and an unlock then; `watch.jxa`: a `lock` line only polls, `sleep` sends the logo to all 32 keys, from black ones too; a poll due after the `sleep` line does not start and one in flight is dropped, on an unlocked Mac too; each of the four ways of waking, none of them before it happens; a broken line, its restart at most once a minute, its end with the plugin; `systemDidWakeUp` polls; only changed keys are sent; switching starts no wave; plugin restart; snapshots against the mockup |
 | 6 | The label and the documents (§7, §10) | 3, 5 | `StreamDeckSectionTests`; `go test ./docs/guide`; the leak check; the release check of §7. Documents: AGENT-07, AUTO-09, `docs/features/stream-deck.md` and its summary, the guide pages `features/stream-deck.md`, `reference/settings.md` and the guide's contents |
 
+Added later (ask #3210): a key opened by "Always Allow" is replaced (§10); depends on nothing. Tests: an open key is refused and replaced, also when the new one cannot be stored; a list that cannot be read refuses and keeps the key; a key only the app can read is kept; a message signed with an opened key saves no answer.
+
 Tasks 1, 2 and 4 can run in parallel; then 3 and 5.
 
 The check on a real deck, full sleep included, needs an installed build. It happens after the release, as decided in ask #3080, and is recorded in the feature note.
@@ -335,6 +351,7 @@ The check on a real deck, full sleep included, needs an installed build. It happ
 - The deck and the Mac move together — ask #3198.
 - One switch, off by default; a press on the deck counts as the owner's click on the Mac — ask #3108 and conversation, for the earlier steps.
 - Wait for the release to check on the device — ask #3080.
+- The weak point of "Always Allow" is fixed now, as its own target — ask #3210. How (§10) is my call.
 - My calls, open to correction. The states missing from the approved mockup are drawn in its `automation-states.png`:
   - **Others** and the amber counts on the picker include agents that wait for a permission, not only asks as the mockup's text says. Those agents are on the first row today; otherwise the deck would hide them (§4).
   - **Others** opens the newest item on the deck as well as its session on the Mac (§4).
