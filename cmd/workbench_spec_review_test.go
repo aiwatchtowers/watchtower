@@ -390,18 +390,59 @@ func TestSpecReviewModuleClient(t *testing.T) {
 	assert.NotPanics(t, cleanup)
 }
 
-// copilotReviewer is the reviewer on a scripted Copilot.
-func copilotReviewer(t *testing.T, turn, server string) (*copilotStub, *specReviewCLIAgent) {
-	t.Helper()
-	stub, cfg := newCopilotFolderStub(t, turn, server)
-	noOtherReviewer(t, cfg)
-	return stub, &specReviewCLIAgent{cfg: cfg, model: "auto"}
+// folderToolsStub is the scripted agent of a folderToolsReviewer.
+type folderToolsStub struct {
+	acpStub
+	bin      string
+	launches func(*testing.T) int
 }
 
-// On Copilot the reviewer has the folder tools as its one server, with no
-// database, and the turn cap of the other reviewers.
+// folderToolsReviewer is a provider that reads a folder through Watchtower's
+// tools, and its scripted agent.
+type folderToolsReviewer struct {
+	name, model string
+	says        func(text string) string // an answer of one model turn
+	turns       func(n int) string       // an answer of n model turns
+	stub        func(t *testing.T, turn, server string) (*folderToolsStub, *config.Config)
+}
+
+var folderToolsReviewers = []folderToolsReviewer{
+	{"opencode", "acme/large", openCodeSays, openCodeTurns, func(t *testing.T, turn, server string) (*folderToolsStub, *config.Config) {
+		t.Helper()
+		s, cfg := newOpenCodeFolderStub(t, turn, server)
+		return &folderToolsStub{s.acpStub, s.bin, s.launches}, cfg
+	}},
+	{"copilot", "auto", copilotSays, copilotTurns, func(t *testing.T, turn, server string) (*folderToolsStub, *config.Config) {
+		t.Helper()
+		s, cfg := newCopilotFolderStub(t, turn, server)
+		return &folderToolsStub{s.acpStub, s.bin, s.launches}, cfg
+	}},
+}
+
+// eachFolderToolsReviewer runs test on every folder_tools provider.
+func eachFolderToolsReviewer(t *testing.T, test func(t *testing.T, r folderToolsReviewer)) {
+	t.Helper()
+	for _, r := range folderToolsReviewers {
+		t.Run(r.name, func(t *testing.T) { test(t, r) })
+	}
+}
+
+func (r folderToolsReviewer) agent(t *testing.T, turn, server string) (*folderToolsStub, *specReviewCLIAgent) {
+	t.Helper()
+	stub, cfg := r.stub(t, turn, server)
+	noOtherReviewer(t, cfg)
+	return stub, &specReviewCLIAgent{cfg: cfg, model: r.model}
+}
+
+// The reviewer has the folder tools as its one server, with no database, and
+// the turn cap of the other reviewers.
 func TestSpecReview_FolderToolsReviewerReadsUnderTheTurnCap(t *testing.T) {
-	stub, agent := copilotReviewer(t, copilotTurns(specreview.MaxTurns), folderServerLives)
+	eachFolderToolsReviewer(t, testFolderToolsTurnCap)
+}
+
+func testFolderToolsTurnCap(t *testing.T, r folderToolsReviewer) {
+	t.Helper()
+	stub, agent := r.agent(t, r.turns(specreview.MaxTurns), folderServerLives)
 	folder := t.TempDir()
 	out, codeRead, err := agent.Review(t.Context(), folder, "sys", "user")
 	require.NoError(t, err)
@@ -412,7 +453,7 @@ func TestSpecReview_FolderToolsReviewerReadsUnderTheTurnCap(t *testing.T) {
 	assert.Equal(t, []string{"mcp", "--read-folder", folder, "--folder-only", "--ready-file"}, args[:5])
 	stub.assertGone(t)
 
-	stub, agent = copilotReviewer(t, copilotTurns(specreview.MaxTurns+1), folderServerLives)
+	stub, agent = r.agent(t, r.turns(specreview.MaxTurns+1), folderServerLives)
 	_, _, err = agent.Review(t.Context(), t.TempDir(), "sys", "user")
 	var f *providers.Failure
 	require.ErrorAs(t, err, &f)
@@ -423,7 +464,12 @@ func TestSpecReview_FolderToolsReviewerReadsUnderTheTurnCap(t *testing.T) {
 
 // A review cancelled in the middle of its answer leaves no process.
 func TestSpecReview_FolderToolsCancelledLeavesNoProcess(t *testing.T) {
-	stub, agent := copilotReviewer(t, copilotSays("done"), folderServerSilent)
+	eachFolderToolsReviewer(t, testFolderToolsCancelled)
+}
+
+func testFolderToolsCancelled(t *testing.T, r folderToolsReviewer) {
+	t.Helper()
+	stub, agent := r.agent(t, r.says("done"), folderServerSilent)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	prompted, err := os.OpenFile(filepath.Join(stub.dir, "prompted"), os.O_RDWR, 0) // never waits for a writer
@@ -445,11 +491,11 @@ func TestSpecReview_FolderToolsCancelledLeavesNoProcess(t *testing.T) {
 	stub.assertGone(t)
 }
 
-// specReviewOnCopilot is a queued spec review ask whose `spec-review run`
-// uses the scripted Copilot.
-func specReviewOnCopilot(t *testing.T, turn, server string) (d *db.DB, askID int64, repo string, stub *copilotStub) {
+// ask is a queued spec review ask whose `spec-review run` uses the scripted
+// agent.
+func (r folderToolsReviewer) ask(t *testing.T, turn, server string) (d *db.DB, askID int64, repo string, stub *folderToolsStub) {
 	t.Helper()
-	stub, cfg := newCopilotFolderStub(t, turn, server)
+	stub, cfg := r.stub(t, turn, server)
 	noOtherReviewer(t, cfg)
 	d, askID, repo = specReviewAsk(t)
 	raw, err := json.Marshal(map[string]any{ // YAML too
@@ -467,18 +513,23 @@ const specReviewReply = `{"summary":"Looks right.","agreements":[],"decided_alon
 // A reviewer whose tool server never came, or died before the answer, marks
 // the run failed: an answer from the prompt alone is never stored as a review.
 func TestSpecReview_ToolsStoppedMarksFailed(t *testing.T) {
+	eachFolderToolsReviewer(t, testFolderToolsStopped)
+}
+
+func testFolderToolsStopped(t *testing.T, r folderToolsReviewer) {
+	t.Helper()
 	for name, tc := range map[string]struct{ server, reason string }{
 		"it never started":   {folderServerNever, "tools did not start"},
 		"it died on the way": {folderServerDies, "tools stopped during the answer"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			d, id, _, stub := specReviewOnCopilot(t, copilotSays(specReviewReply), tc.server)
+			d, id, _, stub := r.ask(t, r.says(specReviewReply), tc.server)
 			_, err := runSpecReview(t, "run", "--ask", itoa(id))
 			require.ErrorContains(t, err, tc.reason)
 			row, err := d.GetSpecReview(id)
 			require.NoError(t, err)
 			assert.Equal(t, "failed", row.Status)
-			assert.Contains(t, row.Reason, "copilot reviewer")
+			assert.Contains(t, row.Reason, r.name+" reviewer")
 			assert.Contains(t, row.Reason, tc.reason)
 			assert.Empty(t, row.Result)
 			assert.Equal(t, 1, stub.launches(t), "no second try")
@@ -490,9 +541,14 @@ func TestSpecReview_ToolsStoppedMarksFailed(t *testing.T) {
 // BEHAVIOR SPECREVIEW-01 on a folder_tools provider: the run writes its own
 // spec_reviews row, and neither another table nor the folder.
 func TestSpecReview01_FolderToolsRunWritesOnlyItsRow(t *testing.T) {
+	eachFolderToolsReviewer(t, testFolderToolsRunWritesOnlyItsRow)
+}
+
+func testFolderToolsRunWritesOnlyItsRow(t *testing.T, r folderToolsReviewer) {
+	t.Helper()
 	for name, server := range map[string]string{"done": folderServerLives, "failed": folderServerDies} {
 		t.Run(name, func(t *testing.T) {
-			d, id, repo, stub := specReviewOnCopilot(t, copilotSays(specReviewReply), server)
+			d, id, repo, stub := r.ask(t, r.says(specReviewReply), server)
 			tables := func() map[string][]string {
 				out := map[string][]string{}
 				for _, table := range queryValues(t, d, `SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'spec_reviews'`) {
