@@ -23,6 +23,8 @@ extension ScreenshotTourTests {
             ("C4a", "chat-menu-answer", done, false), ("C4b", "chat-menu-own", done, true), ("C4c", "chat-menu-tall", tall, false)
         ]
         let holds: @Sendable (Duration) async throws -> Void = { _ in try await Task.sleep(for: .seconds(86_400)) }
+        HostedStack.setAccessibilityAutomation(true)
+        defer { HostedStack.setAccessibilityAutomation(false) }
         var rows: [ScreenshotHost.IndexRow] = []
         for frame in frames {
             let center = ChatsCenter(sender: ChatSender { _, _, _ in "" }, sleep: holds)
@@ -33,7 +35,12 @@ extension ScreenshotTourTests {
             let chats = ChatsShot(center: center, heartbeat: heartbeat, route: .hostedRelay(macDeviceID: "mac"), grant: grant)
             let screen = RootTabView(chatsShot: chats)
                 .environment(\.chatPressPlaced) { presser.placed($0) }
-            try await host.captureThree("\(frame.number)-\(frame.slug)", screen, settle: .milliseconds(1_800))
+            // At the narrow frame's text size the owner's message is above the screen, so not drawn and not pressed: the
+            // feed scrolls to its oldest end first.
+            try await host.captureThree(
+                "\(frame.number)-\(frame.slug)", screen,
+                settle: .milliseconds(1_800), narrowScroll: frame.isOwn ? Self.toTheEnd : nil, needs: "chat.menu.layer"
+            )
             rows.append(ScreenshotHost.IndexRow(
                 number: frame.number, view: "ChatMessageMenuLayer", source: "WatchtowerChat/Sources/ChatUI/Feed/ChatMessageMenuLayer.swift",
                 reached: "full app, the menu open, light/dark/narrow"
