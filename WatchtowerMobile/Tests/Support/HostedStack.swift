@@ -119,6 +119,15 @@ extension HostedStack {
         }
     }
 
+    /// The identifiers of the elements under `root` that are not dimmed (`notEnabled`).
+    static func enabledIdentifiers(in root: UIView) -> [String] {
+        let selector = #selector(getter: UIAccessibilityIdentification.accessibilityIdentifier)
+        return accessibilityStrings(in: root) { element in
+            guard element.responds(to: selector), !element.accessibilityTraits.contains(.notEnabled) else { return nil }
+            return element.perform(selector)?.takeUnretainedValue() as? String
+        }
+    }
+
     private static func accessibilityStrings(in root: UIView, _ read: (NSObject) -> String?) -> [String] {
         var labels: [String] = []
         var seen = Set<ObjectIdentifier>()

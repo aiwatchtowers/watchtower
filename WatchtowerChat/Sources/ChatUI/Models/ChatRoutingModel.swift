@@ -98,10 +98,13 @@ public final class ChatRoutingModel {
     // MARK: - State
 
     /// The provider automatic routing heads: the status's, else the configured one, else the catalog's first.
-    public var preferredProvider: String {
+    public var preferredProvider: String { knownPreferred ?? catalog?.providers.first?.id ?? "" }
+
+    /// The preferred provider the status or the configuration names; nil: only a guess is left.
+    private var knownPreferred: String? {
         if let named = catalog?.status?.preferredProvider, !named.isEmpty { return named }
         if let configuredPreferred, !configuredPreferred.isEmpty { return configuredPreferred }
-        return catalog?.providers.first?.id ?? ""
+        return nil
     }
 
     private var savedConversation: ChatFeed.Conversation? {
@@ -154,6 +157,17 @@ public final class ChatRoutingModel {
                          models: catalog?.provider(provider)?.models ?? [])
     }
 
+    /// `menu` for a chat's title (the phone). Empty with no provider to pin: a failed read of the hub's providers leaves
+    /// none, and the hub refuses a pin without one. A pinned model the list no longer has gets a line of its own, so
+    /// the present choice has a name; picking it changes nothing.
+    var titleMenu: [ChatRoutingMenuSection] {
+        guard showsPill, !provider.isEmpty else { return [] }
+        let model = model
+        guard !model.isEmpty, let last = menu.last, !last.items.contains(where: { $0.pick == .model(model) }) else { return menu }
+        let missing = ChatRoutingMenuItem(label: model, pick: .model(model))
+        return menu.dropLast() + [ChatRoutingMenuSection(title: last.title, items: last.items + [missing])]
+    }
+
     /// The capability row of the provider the chat runs (or would run) on; nil when the catalog's rows are not the
     /// transport table's.
     /// main's rule: the actual provider's row only while an automatic chat (fallback not off) runs on the preferred
@@ -188,7 +202,49 @@ public final class ChatRoutingModel {
         )
     }
 
+    /// The provider the saved chat's own routing asks for (automatic: the preferred one); nil: not known, so nothing
+    /// may be said about the reply. A pick for the next turn is not read: it says nothing about the last reply.
+    var askedProvider: String? {
+        guard let saved = savedConversation, saved.routing.mode == "pinned" else { return knownPreferred }
+        return saved.routing.provider.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// The lines over the field where the model is picked in the title (the phone, #3691): only what is off, in the
+    /// accessory's order. Empty: nothing shows. A pinned choice alone is not off, and the fallback card names the
+    /// provider that answers, so neither adds a line.
+    var phoneLines: [ChatRoutingLine] {
+        guard let catalog, let presentation else { return [] }
+        let state = presentation.preview?.state
+        var lines: [ChatRoutingLine] = []
+        if let actual = presentation.actual, let asked = askedProvider, presentation.actualProvider != asked,
+           state != .fallback, state != .recovered { lines.append(.actual(actual)) }
+        if let missing = presentation.missingCapabilities { lines.append(.missing(missing)) }
+        if let line = presentation.builtinsNeedClaudeLine { lines.append(.needsClaude(line)) }
+        if let state, state != .pinned { lines.append(.fallback) }
+        if let error = catalog.statusError { lines.append(.statusError(error)) }
+        if let notice { lines.append(.notice(notice)) }
+        return lines
+    }
+
+    /// Whether `item` is the present choice: the automatic one, or the pinned provider and its model.
+    func isCurrent(_ item: ChatRoutingMenuItem) -> Bool {
+        let now = current
+        return switch item.pick {
+        case .automatic: now.automatic
+        case .provider(let id): !now.automatic && id == now.provider
+        case .model(let model): !now.automatic && model == now.model
+        }
+    }
+
     // MARK: - Picks
+
+    /// Picks `item` only while the menu offers it: the list may change, or a turn may start, under an open menu.
+    /// False: nothing changed.
+    func pickIfOffered(_ item: ChatRoutingMenuItem) -> Bool {
+        guard showsPill, !isBusy, !provider.isEmpty, menu.contains(where: { $0.items.contains(item) }) else { return false }
+        pick(item)
+        return true
+    }
 
     public func pick(_ item: ChatRoutingMenuItem) {
         switch item.pick {

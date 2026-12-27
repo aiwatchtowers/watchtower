@@ -5,6 +5,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 import XCTest
+@testable import WatchtowerMobile
 
 /// The phone's composer field (#2833 §4.7), through the real `ChatComposerField` in a window: a long paste or long
 /// link becomes a chip (the binding keeps the expanded text), an image paste is as before, the real caret reaches
@@ -747,5 +748,72 @@ final class ChatComposerPhoneTests: XCTestCase {
 
         XCTAssertEqual(box.cursor?.0, log(20) + " @al")
         XCTAssertEqual(box.cursor?.1, (log(20) + " @al").utf16.count)
+    }
+
+    // MARK: - The round button (#3691)
+
+    private struct ButtonCase {
+        let name: String
+        let text: String
+        let streaming: Bool
+        let canStop: Bool
+        let mode: ComposerButtonMode
+    }
+
+    /// The phone's Send and Stop keep their ids, labels and on/off states; only the look is a circle.
+    func testRoundButton() throws {
+        HostedStack.setAccessibilityAutomation(true)
+        defer { HostedStack.setAccessibilityAutomation(false) }
+        let cases = [
+            ButtonCase(name: "idle, empty", text: "", streaming: false, canStop: true, mode: .sendButton(active: false)),
+            ButtonCase(name: "idle, text", text: "Hi", streaming: false, canStop: true, mode: .sendButton(active: true)),
+            ButtonCase(name: "running, empty", text: "", streaming: true, canStop: true, mode: .stopButton(active: true)),
+            ButtonCase(name: "running, text", text: "Hi", streaming: true, canStop: true, mode: .sendButton(active: true)),
+            ButtonCase(name: "running elsewhere", text: "", streaming: true, canStop: false, mode: .stopButton(active: false))
+        ]
+        for item in cases {
+            XCTAssertEqual(ComposerButtonMode.resolve(isStreaming: item.streaming, sendWhileStreaming: true,
+                                                      canSend: !item.text.isEmpty, canStop: item.canStop), item.mode, item.name)
+            var config = ChatComposerFieldConfig(placeholder: "Message", chipsKey: key)
+            config.sendWhileStreaming = true
+            let window = show(ChatComposerField(
+                text: .constant(item.text), isStreaming: item.streaming, config: config,
+                onSend: {}, onStop: item.canStop ? {} : nil
+            ).environment(\.chatUIStyle, PhoneChatStyle()))
+            let (id, label, active) = switch item.mode {
+            case let .sendButton(active): ("chat.composer.send", "Send", active)
+            case let .stopButton(active): ("chat.composer.stop", "Stop", active)
+            }
+            var ids: [String] = []
+            XCTAssertTrue(pump {
+                ids = HostedStack.accessibilityIdentifiers(in: window)
+                return ids.contains(id)
+            }, "\(item.name): \(Set(ids))")
+            XCTAssertEqual(Set(ids).intersection(["chat.composer.send", "chat.composer.stop"]), [id], item.name)
+            XCTAssertTrue(HostedStack.accessibilityLabels(in: window).contains(label), item.name)
+            XCTAssertEqual(HostedStack.enabledIdentifiers(in: window).contains(id), active, item.name)
+        }
+    }
+
+    func testRoundButtonIsACircleOfTouchSize() {
+        for streaming in [false, true] {
+            for active in [false, true] {
+                let button = PhoneChatStyle().sendStopButton(isStreaming: streaming, active: active) {}
+                let size = UIHostingController(rootView: button).sizeThatFits(in: CGSize(width: 390, height: 300))
+                XCTAssertEqual(size.width, size.height)
+                XCTAssertGreaterThanOrEqual(size.width, 44)
+            }
+        }
+    }
+
+    private func show(_ view: some View) -> UIWindow {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: UIScreen.main.bounds)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 300)
+        window.rootViewController = UIHostingController(rootView: view)
+        window.makeKeyAndVisible()
+        self.window?.isHidden = true
+        self.window = window
+        return window
     }
 }

@@ -78,6 +78,9 @@ public protocol ChatUIStyle {
 
     // MARK: The routing pill (#1822 T17). The defaults draw the phone's look; the Mac's DesignKitChatStyle its own.
 
+    /// The model and the project are picked in the chat's title (the phone): the composer has no pill and no project
+    /// menu, only a routing line when something is off. The default is off.
+    var routingInTitle: Bool { get }
     /// The routing pill's label (the menu's button); `enabled` is false while a turn runs.
     func routingPillLabel(_ label: String, enabled: Bool) -> AnyView
     /// A routing line under the pill's accessory: the actual provider, what it lacks (secondary), or a notice and the
@@ -337,6 +340,8 @@ extension ChatUIStyle {
                 .textSelection(.enabled)
         )
     }
+
+    public var routingInTitle: Bool { false }
 
     public func routingPillLabel(_ label: String, enabled: Bool) -> AnyView {
         chip(label + " ⌄")
