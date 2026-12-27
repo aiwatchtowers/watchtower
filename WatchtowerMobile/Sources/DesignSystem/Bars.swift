@@ -37,6 +37,9 @@ struct BarAction {
 struct PrimaryActionBar: View {
     let primary: BarAction
     var secondary: BarAction?
+    /// Caps each button on a wide display (the Done / Dismiss pair); nil
+    /// shares the whole bar.
+    var maxButtonWidth: CGFloat?
 
     /// The buttons' titles in reading order: the secondary first.
     var titles: [String] {
@@ -48,10 +51,12 @@ struct PrimaryActionBar: View {
             Button(secondary.title, action: secondary.action)
                 .buttonStyle(SecondaryActionStyle())
                 .disabled(!secondary.isEnabled)
+                .frame(maxWidth: maxButtonWidth)
         }
         Button(primary.title, action: primary.action)
             .buttonStyle(ProminentActionStyle())
             .disabled(!primary.isEnabled)
+            .frame(maxWidth: maxButtonWidth)
     }
 
     var body: some View {
@@ -62,6 +67,8 @@ struct PrimaryActionBar: View {
                 HStack(spacing: Spacing.regular) { buttons }
                 VStack(spacing: Spacing.regular) { buttons }
             }
+            // Capped buttons stay centred in the bar.
+            .frame(maxWidth: .infinity)
         }
     }
 }

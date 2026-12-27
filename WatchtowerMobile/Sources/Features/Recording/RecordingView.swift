@@ -249,6 +249,8 @@ private struct RecordingSavedView: View {
 
                 Button("See recordings") { env.showRecordings() }
                     .buttonStyle(ProminentActionStyle())
+                    .frame(maxWidth: PhoneMetrics.gateButton)
+                    .frame(maxWidth: .infinity)
             }
         }
     }

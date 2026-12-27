@@ -289,7 +289,8 @@ struct InboxCardDetailView: View {
             },
             secondary: BarAction(title: InboxText.dismiss, isEnabled: !isBusy(model)) {
                 cardVerb(.dismiss, model)
-            }
+            },
+            maxButtonWidth: PhoneMetrics.gateButton
         )
     }
 

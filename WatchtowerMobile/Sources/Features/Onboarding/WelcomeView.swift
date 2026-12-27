@@ -166,6 +166,7 @@ struct WelcomeView: View {
                 Label(PairingText.scanButton, systemImage: "qrcode.viewfinder")
             }
             .buttonStyle(ProminentActionStyle())
+            .frame(maxWidth: PhoneMetrics.gateButton)
             NavigationLink {
                 MacNotShowingView()
             } label: {
