@@ -153,6 +153,10 @@ public enum ActionKind: String, Codable, CaseIterable {
     /// Entity: the target, or none; params: the workbench and the task's text. Writes nothing. The echo's result is the
     /// goal and criteria for `watchmanStart`'s form, stored or drafted. May come late (`held` first).
     case watchmanStartDraft = "watchman_start_draft"
+    /// No entity; params: `period` (`hour`, `day`, `week` or `year`). Asks the hub to publish the Mac's load and that
+    /// period's chart for 2 minutes from `created_at`: repeat it every minute while the screen shows them. Needs no
+    /// grant. `failed` with `not_supported` while the owner's switch is off.
+    case macLoadRequest = "mac_load_request"
 }
 
 /// Wire status of one action record (spec §5.2). Only the Mac moves a record

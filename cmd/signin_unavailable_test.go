@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/jira"
+	"watchtower/internal/macload"
 	"watchtower/internal/policy/policytest"
 	"watchtower/internal/secretstore"
 	"watchtower/internal/secretstore/secretstoretest"
@@ -178,7 +179,7 @@ func TestSyncDaemon_LegacyImportUnavailableLeavesTheRows(t *testing.T) {
 	startChatEngineFn = func(context.Context, *config.Config, func() bool, *log.Logger) (*chatengine.Engine, func()) {
 		return nil, func() {}
 	}
-	startGoHubFn = func(context.Context, *config.Config, *db.DB, *tower.Tower, notifyPhones, *chatengine.Engine, *log.Logger) func() {
+	startGoHubFn = func(context.Context, *config.Config, *db.DB, *tower.Tower, notifyPhones, *macload.Service, *chatengine.Engine, *log.Logger) func() {
 		return func() {}
 	}
 	ctx, cancel := context.WithCancel(context.Background())

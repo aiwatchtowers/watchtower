@@ -639,6 +639,9 @@ func (h *hubRuntime) heartbeat(st *state.Store, name string) slices.HeartbeatFac
 	if h.sup.o.DB != nil {
 		f.Accounts = slices.DBAccounts(h.sup.o.DB)
 	}
+	if h.wiring != nil && h.wiring.macLoad != nil {
+		f.MacLoad = h.wiring.macLoad.On
+	}
 	return f
 }
 

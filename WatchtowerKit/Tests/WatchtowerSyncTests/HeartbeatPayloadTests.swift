@@ -89,6 +89,18 @@ final class HeartbeatPayloadTests: XCTestCase {
         XCTAssertFalse(older.capabilities?.watchmanStartOn == true)
     }
 
+    /// "mac_load":"on" while the owner's switch is; nil while it is off, off a Mac and from an older hub.
+    func testMacLoadCapability() throws {
+        let measuring = try decode(#""capabilities":{"mac_load":"on"},"#)
+        XCTAssertEqual(measuring.capabilities?.macLoad, "on")
+        XCTAssertTrue(measuring.capabilities?.macLoadOn == true)
+        let other = try decode(#""capabilities":{"mac_load":"later"},"#)
+        XCTAssertFalse(other.capabilities?.macLoadOn == true)
+        let older = try decode(#""capabilities":{"inbox":"on"},"#)
+        XCTAssertNil(older.capabilities?.macLoad)
+        XCTAssertFalse(older.capabilities?.macLoadOn == true)
+    }
+
     /// #3549: "first_load":"on" from a hub that sends the first-load hint; nil from an older hub.
     func testFirstLoadCapability() throws {
         let newer = try decode(#""capabilities":{"first_load":"on"},"#)

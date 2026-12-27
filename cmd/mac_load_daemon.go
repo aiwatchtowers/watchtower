@@ -17,7 +17,7 @@ func newMacLoad(cfg *config.Config, logger *log.Logger) *macload.Service {
 	sw := &macLoadSwitch{path: flagConfig, load: config.Load, logf: logger.Printf, on: cfg.MacLoad.Enabled}
 	return macload.NewService(macload.Options{
 		Reader:  macload.NewReader(),
-		History: macload.OpenHistory(filepath.Join(cfg.WorkspaceDir(), "macload")),
+		History: macload.OpenHistory(filepath.Join(cfg.WorkspaceDir(), macload.DirName)),
 		Enabled: sw.enabled,
 		Now:     time.Now,
 		Logf:    logger.Printf,

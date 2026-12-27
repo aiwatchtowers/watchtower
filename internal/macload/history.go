@@ -23,6 +23,12 @@ const (
 	PeriodYear Period = "year"
 )
 
+// Periods are all there are, shortest first.
+var Periods = []Period{PeriodHour, PeriodDay, PeriodWeek, PeriodYear}
+
+// DirName is the history's folder in the workspace folder.
+const DirName = "macload"
+
 const (
 	week = 7 * 24 * time.Hour
 	year = 365 * 24 * time.Hour
@@ -167,6 +173,23 @@ func inSteps(samples []Sample, start, end time.Time, step time.Duration) []Sampl
 	}
 	sortByTime(points)
 	return points
+}
+
+// Newest returns the last minute collected in the week before now, with that
+// minute's time; false when there is none.
+func (h *History) Newest(now time.Time) (Sample, bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	from := now.Add(-week)
+	samples, err := h.read(minuteFiles, from, now)
+	if err != nil {
+		return Sample{}, false, err
+	}
+	samples = slices.DeleteFunc(samples, func(s Sample) bool { return s.At.Before(from) || s.At.After(now) })
+	if len(samples) == 0 {
+		return Sample{}, false, nil
+	}
+	return slices.MaxFunc(samples, func(a, b Sample) int { return a.At.Compare(b.At) }), true, nil
 }
 
 // hoursNotIn averages the minutes between from and to into hours, and returns

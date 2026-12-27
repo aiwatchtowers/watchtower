@@ -82,6 +82,11 @@ func (s *Service) Load(p Period, maxPoints int) (Series, error) {
 	return s.o.History.Load(p, s.o.Now(), maxPoints)
 }
 
+// Newest returns the last minute collected, whether or not the switch is on.
+func (s *Service) Newest() (Sample, bool, error) {
+	return s.o.History.Newest(s.o.Now())
+}
+
 // Run takes one sample a minute while the switch is on, and tidies the
 // history at start and each hour. It returns when ctx ends, or once the
 // reader says that this machine cannot be read.
@@ -106,7 +111,7 @@ func (s *Service) Run(ctx context.Context) {
 		reading() // so that the first sample has a CPU number
 	}
 	var sampled, tidied time.Time // the last minute and hour done, by wall time
-	for !s.isUnsupported() {
+	for !s.Unsupported() {
 		if hour := hourFiles.slotOf(s.o.Now()); !hour.Equal(tidied) {
 			tidied = hour
 			if err := s.o.History.Tidy(s.o.Now()); err != nil {
@@ -255,7 +260,9 @@ func (s *Service) read(ctx context.Context) (Counters, error) {
 	}
 }
 
-func (s *Service) isUnsupported() bool {
+// Unsupported says whether the reader answered that this machine's load cannot
+// be read. It takes no sample: false until the reader was asked.
+func (s *Service) Unsupported() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.unsupported
