@@ -1,6 +1,7 @@
 package opencode
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -86,6 +87,36 @@ func TestOpenCodeOwnerTextLeavesOutTheBriefOfAStartedRow(t *testing.T) {
 	assert.Empty(t, titleText(t, row), "a brief alone names nothing")
 	row.Briefed = false
 	assert.Equal(t, "Write the docs page.", titleText(t, row), "the owner's own launch prompt counts")
+}
+
+// A first prompt the terminal host typed (terminal_sessions.held_prompt) is in
+// the log as one from the launch argument is, so it is read as the brief too.
+func TestOpenCodeOwnerText_HeldPrompt(t *testing.T) {
+	var items []string
+	for line := range strings.Lines(captured(t, "../l1live/D-typed-prompt.jsonl")) {
+		var l struct {
+			Data struct {
+				Type string
+				Data json.RawMessage
+			}
+		}
+		require.NoError(t, json.Unmarshal([]byte(line), &l))
+		if l.Data.Type == inboxEnqueued {
+			items = append(items, string(l.Data.Data))
+		}
+	}
+	require.GreaterOrEqual(t, len(items), 2, "a typed one, then one from the argument")
+	for i, item := range items[:2] {
+		var data map[string]any
+		require.NoError(t, json.Unmarshal([]byte(item), &data))
+		delete(data, "sessionID")
+		raw, err := json.Marshal(data)
+		require.NoError(t, err)
+		row, _ := ownerLog(t, ev(16, inboxEnqueued, string(raw)), typed(17, "msg_2", "Add a table."))
+		assert.Equal(t, "acme first task SCRIPT=go\nAdd a table.", titleText(t, row), i)
+		row.Briefed = true
+		assert.Equal(t, "Add a table.", titleText(t, row), i)
+	}
 }
 
 // What the feed shows of the recorded logs as the owner's is what the title

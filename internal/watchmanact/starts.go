@@ -56,6 +56,9 @@ type StartReq struct {
 	// FolderID is the workbench folder the session is started for (0 = the
 	// home folder): the replaced or fixed session's, the target's.
 	FolderID int64
+	// NextTask marks the drive's start for open leaves: the claim refuses it
+	// while the drive is held (db.WatchmanDriveHeld).
+	NextTask bool
 	// Wanted, when set, is asked last before the start is claimed; false
 	// starts nothing (errStartUnwanted), the request settled by Wanted itself.
 	Wanted func() bool
@@ -358,7 +361,7 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 		return false, 0, errStartUnwanted
 	}
 	now := t.d.Clock()
-	id, res, err := t.d.DB.ClaimWatchmanStartArmed(ctx, db.WatchmanStart{TargetID: r.TargetID, RootID: root, Cause: r.Cause, ItemID: r.ItemID, StartedAt: now, Replaces: r.Replacing},
+	id, res, err := t.d.DB.ClaimWatchmanStartArmed(ctx, db.WatchmanStart{TargetID: r.TargetID, RootID: root, Cause: r.Cause, ItemID: r.ItemID, StartedAt: now, Replaces: r.Replacing, NextTask: r.NextTask},
 		MaxStartsPerDay, now.Add(-startWindow))
 	if err != nil {
 		return false, 0, err
@@ -366,6 +369,8 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 	switch res {
 	case db.WatchmanClaimMade:
 	case db.WatchmanClaimDisarmed: // taken back since canStart: nothing starts, no card
+		return false, 0, nil
+	case db.WatchmanClaimHeld: // a session was stopped as unchecked since the drive's look: its item waits for the owner
 		return false, 0, nil
 	case db.WatchmanClaimMoved: // its armed target changed since the resolve: the next pass resolves again
 		return false, 0, fmt.Errorf("%w: target %d: its armed target %d changed before the claim", errStartStale, r.TargetID, root)

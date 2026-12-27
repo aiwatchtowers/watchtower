@@ -5,6 +5,15 @@ import GRDB
 /// it. Home and the sidebar follow the new account all the same, and an event
 /// link that waited for a calendar goes when none came.
 extension AppState {
+    func initGoogleAccounts(dbPool: DatabasePool) {
+        let vm = GoogleAccountsViewModel(dbPool: dbPool, readsAccountFlags: !Self.runsUnderXCTest)
+        vm.onAccountsChanged = { [weak self] in await self?.accountsChanged() }
+        vm.refresh()
+        googleAccountsViewModel = vm
+        // The sidebar reads its `calendar`, so it needs the pool from the start.
+        adopt(.shared, dbPool: dbPool)
+    }
+
     /// Gives `flow` its database, and hears of its end. The app's one flow
     /// (`GoogleConnectFlow.shared`) is made before any database is open.
     func adopt(_ flow: GoogleConnectFlow, dbPool: DatabasePool) {

@@ -52,7 +52,9 @@ var workbenchLaunchArgsCmd = &cobra.Command{
 		"--session or --row for an agent that needs it) exits 2 with a message on stderr.\n\n" +
 		"An agent whose sessions need files of their own (launch_pending in `watchtower agents --json`)\n" +
 		"needs --row N, the terminal session: its files are written with the id the row holds and \"env\"\n" +
-		"has their entries too; when they cannot be written, exit 1 and {\"error\":\"prepare_failed\"}.\n\n" +
+		"has their entries too; when they cannot be written, exit 1 and {\"error\":\"prepare_failed\"}.\n" +
+		"\"hold_prompt\": true: store the first prompt in the row's held_prompt and leave it out of the\n" +
+		"args; the session host (it must offer plugin_watch) types it once Watchtower's plugin answered.\n\n" +
 		"Any other agent whose session id the app chooses (caps.session.app_session_id) needs --session\n" +
 		"<id> and --row N, the row it runs on: its launch files are written for that session, and\n" +
 		"its user-level hooks (integrate user-setup). For a session an automation run started pass\n" +
@@ -105,14 +107,14 @@ var workbenchLaunchArgsCmd = &cobra.Command{
 			return err
 		}
 		if _, ok := harness.As[harness.SessionPreparer](h); ok {
-			env, err := prepareLaunchRow(ctx, cfg, string(h.ID()), launchArgsFlagWorkbench, launchArgsFlagRow)
+			env, hold, err := prepareLaunchRow(ctx, cfg, string(h.ID()), launchArgsFlagWorkbench, launchArgsFlagRow)
 			if err != nil {
 				if werr := writeJSON(cmd.OutOrStdout(), map[string]string{"error": "prepare_failed"}); werr != nil {
 					return werr
 				}
 				return &exitCodeError{code: 1, err: err}
 			}
-			out.Env = append(out.Env, env...)
+			out.Env, out.HoldPrompt = append(out.Env, env...), hold
 		}
 		return writeJSON(cmd.OutOrStdout(), out)
 	},
@@ -140,22 +142,23 @@ func cliLaunchArgs(id harness.ID, e harness.Env, bin string, workbenchID int64) 
 // Desktop starts it, with the session id the row holds: the Desktop stored
 // it before it asked. The row is only read: whether this launch gets to run is
 // the session host's answer, and the run marks itself (workbench run-started).
-func prepareLaunchRow(ctx context.Context, cfg *config.Config, agent string, workbenchID, rowID int64) ([]string, error) {
+// hold: the caller stores the first prompt on the row instead of passing it.
+func prepareLaunchRow(ctx context.Context, cfg *config.Config, agent string, workbenchID, rowID int64) (env []string, hold bool, err error) {
 	bin, err := workbenchExecutable()
 	if err != nil {
-		return nil, fmt.Errorf("determining the watchtower binary path: %w", err)
+		return nil, false, fmt.Errorf("determining the watchtower binary path: %w", err)
 	}
 	database, err := db.OpenExistingRW(cfg.DBPath(), launchArgsBusy)
 	if err != nil {
-		return nil, fmt.Errorf("opening the database: %w", err)
+		return nil, false, fmt.Errorf("opening the database: %w", err)
 	}
 	defer database.Close()
 	row, err := database.GetTerminalSession(rowID)
 	if err != nil {
-		return nil, fmt.Errorf("reading terminal session %d: %w", rowID, err)
+		return nil, false, fmt.Errorf("reading terminal session %d: %w", rowID, err)
 	}
 	if row.Kind != agent || row.WorkbenchID.Int64 != workbenchID {
-		return nil, fmt.Errorf("terminal session %d is not a %s session of workbench %d", rowID, agent, workbenchID)
+		return nil, false, fmt.Errorf("terminal session %d is not a %s session of workbench %d", rowID, agent, workbenchID)
 	}
 	// The caller learns from the host that the row runs already; the brief of
 	// that run stays.
@@ -163,8 +166,15 @@ func prepareLaunchRow(ctx context.Context, cfg *config.Config, agent string, wor
 	if !launchRowRuns(ctx, cfg, rowID) {
 		brief = launchBrief(cfg)(ctx, database, sessionstart.BriefRequest{Workbench: workbenchID, Row: rowID, Agent: agent})()
 	}
-	return sessionstart.PrepareSession(ctx, agent, row.FolderPath, harness.PrepareInput{Workspace: filepath.Dir(cfg.DBPath()), DBPath: cfg.DBPath(),
-		Row: rowID, SessionID: row.AgentSessionID.String, HookBinary: bin, LoginEnv: loginShellEnv, Brief: brief}, workbenchID) //nolint:wrapcheck // says what failed
+	env, err = sessionstart.PrepareSession(ctx, agent, row.FolderPath, harness.PrepareInput{Workspace: filepath.Dir(cfg.DBPath()), DBPath: cfg.DBPath(),
+		Row: rowID, SessionID: row.AgentSessionID.String, HookBinary: bin, LoginEnv: loginShellEnv, Brief: brief}, workbenchID)
+	if err != nil {
+		return nil, false, err //nolint:wrapcheck // says what failed
+	}
+	if hold, err = sessionstart.HoldsPrompt(database, agent, rowID); err != nil {
+		return nil, false, err //nolint:wrapcheck // says what failed
+	}
+	return env, hold, nil
 }
 
 // launchRowRunsWait bounds the question whether the row runs, the dial and
@@ -183,6 +193,10 @@ func launchRowRuns(ctx context.Context, cfg *config.Config, rowID int64) bool {
 type launchArgsOutput struct {
 	harness.LaunchArgs
 	Notice string `json:"notice,omitempty"`
+	// HoldPrompt: the first prompt is no launch argument. The caller stores it
+	// in the row's held_prompt and launches only on a session host with
+	// sessionhost.FeaturePluginWatch, which types it.
+	HoldPrompt bool `json:"hold_prompt,omitempty"`
 }
 
 // launchArgsFor makes h's launch: with its session's files and its hooks

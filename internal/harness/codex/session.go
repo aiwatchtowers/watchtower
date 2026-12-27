@@ -47,7 +47,7 @@ var codexHookSpecs = []sessionagent.HookSpec{
 	{Event: "SubagentStop", Subcommand: "workbench session-state --agent codex", TimeoutSec: 5},
 	// Interrupt (the owner's Esc) ends the turn with no Stop: board #959.
 	{Event: "Interrupt", Subcommand: "workbench session-state --agent codex", TimeoutSec: 5},
-	{Event: "PreToolUse", Matcher: "request_user_input", Subcommand: "workbench ask-guard --agent codex --pre-tool-use", TimeoutSec: 5},
+	{Event: "PreToolUse", Matcher: harness.LaunchRowAskTool, Subcommand: "workbench ask-guard --agent codex --pre-tool-use", TimeoutSec: 5},
 	// The Watchman guard, every tool (no matcher), in its own group after the
 	// ask guard's so that group's trust key stays.
 	{Event: "PreToolUse", Subcommand: "workbench watchman-guard --agent codex", TimeoutSec: 5, Group: 1},

@@ -452,3 +452,27 @@ func TestCodexDeniedToolThenFailedTurn(t *testing.T) {
 	require.NotNil(t, got.AgentFailure)
 	require.Equal(t, "other", got.AgentFailure.Error)
 }
+
+// The plugin watch opens the launch's database under the same rules: one
+// without its columns is refused, a current one reads the row.
+func TestPluginWatch_OpensOnlyADatabaseWithItsColumns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "watchtower.db")
+	database, err := db.Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = database.Close() })
+	store, err := openPluginWatchStore(path)
+	require.NoError(t, err)
+	_, err = store.PluginRunOf(1)
+	require.ErrorIs(t, err, db.ErrTerminalSessionNotFound)
+	require.NoError(t, store.Close())
+
+	_, err = database.Exec(`ALTER TABLE terminal_sessions DROP COLUMN held_prompt`)
+	require.NoError(t, err)
+	store, err = openPluginWatchStore(path)
+	require.ErrorContains(t, err, "no watch columns")
+	assert.Nil(t, store)
+	store, err = openPluginWatchStore(filepath.Join(t.TempDir(), "absent.db"))
+	require.Error(t, err)
+	assert.Nil(t, store)
+	assert.NotContains(t, err.Error(), "absent.db", "FILES-01")
+}

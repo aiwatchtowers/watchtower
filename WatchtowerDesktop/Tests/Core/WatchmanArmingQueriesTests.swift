@@ -160,9 +160,13 @@ final class WatchmanArmingQueriesTests: XCTestCase {
     /// A session of an agent Watchman cannot take is not held, by its own row
     /// or by an armed target over it, and names no target once finished; the
     /// strip offers it no hand-over. Its neighbour under the target is held.
+    @MainActor
     func testUnguardedAgentsSessionIsNeverHeld() throws {
+        let saved = AgentRegistry.shared.snapshot
+        defer { AgentRegistry.shared.replace(saved) }
+        AgentRegistry.shared.replace(.bundled(unguarded: "opencode"))
         let kinds = AgentKind.allCases.map(TerminalSession.Kind.init)
-        let unguarded = try XCTUnwrap(kinds.first { !$0.canBeHandedToWatchman }, "no unguarded agent left: drop this test")
+        let unguarded = try XCTUnwrap(kinds.first { !$0.canBeHandedToWatchman })
         XCTAssertEqual(unguarded.agent?.row?.caps.unguarded, true)
         XCTAssertTrue(TerminalSession.Kind.claude.canBeHandedToWatchman)
         XCTAssertFalse(TerminalSession.Kind.shell.canBeHandedToWatchman)
@@ -181,6 +185,22 @@ final class WatchmanArmingQueriesTests: XCTestCase {
             }
             XCTAssertEqual(
                 try WatchmanArmingQueries.armedTargets(db, overFinished: [covered, neighbour]), [neighbour: [target]])
+        }
+    }
+
+    /// Every agent as shipped is held by its own row and by its target's.
+    func testEveryShippedAgentsSessionIsHeld() throws {
+        for kind in AgentKind.allCases.map(TerminalSession.Kind.init) {
+            XCTAssertTrue(kind.canBeHandedToWatchman, kind.rawValue)
+            try pool.write { db in
+                let target = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+                try TestDatabase.armWatchman(db, "target", target, at: Self.early)
+                let direct = try session(db, kind: kind)
+                try TestDatabase.armWatchman(db, "session", direct, at: Self.late)
+                let covered = try session(db, target: target, kind: kind)
+                let held = Set(try WatchmanArmingQueries.armedSessions(db).keys)
+                XCTAssertTrue(held.isSuperset(of: [direct, covered]), kind.rawValue)
+            }
         }
     }
 

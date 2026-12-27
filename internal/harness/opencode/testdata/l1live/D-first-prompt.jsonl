@@ -1,0 +1,31 @@
+{"kind": "run", "how": "new session, prompt by -p"}
+{"seq": 15, "kind": "event", "data": {"type": "session.created", "data": {"sessionID": "ses_00000000000000000000000000", "projectID": "project", "location": {"directory": "$SCRATCH/repo"}, "subpath": "", "slug": "lucky-island", "agent": "build", "model": {"id": "script-1", "providerID": "stub"}, "version": "2.5.1"}}}
+{"seq": 16, "kind": "event", "data": {"type": "session.inbox.enqueued", "data": {"sessionID": "ses_00000000000000000000000000", "inboxID": "msg_2b0e978b30012MgP5DYZX3ccYq", "item": {"type": "user", "payload": {"text": "acme first task SCRIPT=env", "files": [], "agents": []}, "delivery": "steer"}}}}
+{"seq": 17, "kind": "event", "data": {"type": "session.execution.started", "data": {"sessionID": "ses_00000000000000000000000000"}}}
+{"seq": 46, "kind": "event", "data": {"type": "session.execution.succeeded", "data": {"sessionID": "ses_00000000000000000000000000"}}}
+{"kind": "screen", "shows": "the prompt and the answer"}
+{"kind": "run", "how": "new session, no prompt; the plugin calls ctx.session.prompt after its hooks are registered; the same after a wait of 6 s"}
+{"seq": 2, "kind": "first.call", "data": {}}
+{"seq": 3, "kind": "first.error", "data": {"name": "Session.NotFoundError", "tag": "Session.NotFoundError", "message": ""}}
+{"kind": "screen", "shows": "the empty home screen, no turn"}
+{"kind": "run", "how": "new session, no prompt; the plugin calls ctx.session.create({id, location}), then ctx.session.prompt"}
+{"seq": 2, "kind": "first.call", "data": {}}
+{"seq": 3, "kind": "first.created", "data": {"id": "ses_00000000000000000000000000", "projectID": "project", "cost": 0, "tokens": {"input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}}, "time": {"created": 1798264426510, "updated": 1798264426510}, "location": {"directory": "$SCRATCH/repo"}}}
+{"seq": 4, "kind": "event", "data": {"type": "session.created", "data": {"sessionID": "ses_00000000000000000000000000", "projectID": "project", "location": {"directory": "$SCRATCH/repo"}, "subpath": "", "slug": "stellar-wolf", "version": "2.5.1"}}}
+{"seq": 18, "kind": "first.result", "data": {"id": "msg_2b0e99010001MXGlIjts3BGikM", "sessionID": "ses_00000000000000000000000000", "time": {"created": 1798264426600}, "type": "user", "payload": {"text": "acme first task SCRIPT=env"}, "delivery": "steer"}}
+{"seq": 20, "kind": "event", "data": {"type": "session.inbox.enqueued", "data": {"sessionID": "ses_00000000000000000000000000", "inboxID": "msg_2b0e99010001MXGlIjts3BGikM", "item": {"type": "user", "payload": {"text": "acme first task SCRIPT=env"}, "delivery": "steer"}}}}
+{"seq": 21, "kind": "event", "data": {"type": "session.execution.started", "data": {"sessionID": "ses_00000000000000000000000000"}}}
+{"seq": 50, "kind": "event", "data": {"type": "session.execution.succeeded", "data": {"sessionID": "ses_00000000000000000000000000"}}}
+{"kind": "screen", "shows": "the empty home screen; the turn ran, neither prompt nor answer is shown"}
+{"kind": "run", "how": "the session exists before the launch; the plugin calls ctx.session.prompt"}
+{"seq": 12, "kind": "event", "data": {"type": "session.inbox.enqueued", "data": {"sessionID": "ses_00000000000000000000000000", "inboxID": "msg_2b0e945210019TAooHl3XmuZXK", "item": {"type": "user", "payload": {"text": "seed SCRIPT=plain", "files": []}, "delivery": "steer"}}}}
+{"seq": 13, "kind": "event", "data": {"type": "session.execution.started", "data": {"sessionID": "ses_00000000000000000000000000"}}}
+{"seq": 26, "kind": "event", "data": {"type": "session.execution.succeeded", "data": {"sessionID": "ses_00000000000000000000000000"}}}
+{"seq": 2, "kind": "first.call", "data": {}}
+{"seq": 16, "kind": "first.result", "data": {"id": "msg_2b0e94832001BbbNCj4uFdHrxG", "sessionID": "ses_00000000000000000000000000", "time": {"created": 1798264408195}, "type": "user", "payload": {"text": "acme first task SCRIPT=env"}, "delivery": "steer"}}
+{"seq": 18, "kind": "event", "data": {"type": "session.inbox.enqueued", "data": {"sessionID": "ses_00000000000000000000000000", "inboxID": "msg_2b0e94832001BbbNCj4uFdHrxG", "item": {"type": "user", "payload": {"text": "acme first task SCRIPT=env"}, "delivery": "steer"}}}}
+{"seq": 19, "kind": "event", "data": {"type": "session.execution.started", "data": {"sessionID": "ses_00000000000000000000000000"}}}
+{"seq": 46, "kind": "event", "data": {"type": "session.execution.succeeded", "data": {"sessionID": "ses_00000000000000000000000000"}}}
+{"kind": "screen", "shows": "the prompt and the answer"}
+{"kind": "env", "how": "the plugin reads the variable, then deletes it from process.env", "plugin_reads": true, "shell_tool_sees": false, "hook_program_sees": false, "mcp_server_sees": false, "run_started_sees": true}
+{"kind": "env", "how": "control: not deleted", "plugin_reads": true, "shell_tool_sees": true, "hook_program_sees": true, "mcp_server_sees": true, "run_started_sees": true}

@@ -45,8 +45,8 @@ var writeFile = fsutil.WriteFileAtomic
 // a config never names a file that is not there. Two launchers of one row
 // take turns (prepare.lock) and write the same content but for the brief: each
 // brings its own, built before the lock, and the last to write stands. One
-// that died half-way is repaired by the next. The plugin's events.jsonl and
-// plugin.log are never
+// that died half-way is repaired by the next. The plugin's events.jsonl,
+// plugin.log and guard-lost are never
 // touched, nor is anything in the owner's folder.
 func (module) PrepareSession(ctx context.Context, s harness.PrepareInput) ([]string, error) {
 	if !filepath.IsAbs(s.Workspace) || !filepath.IsAbs(s.DBPath) || s.Row <= 0 {
@@ -377,3 +377,11 @@ func ownerSkills(raw json.RawMessage) (all []json.RawMessage, unusable []string)
 }
 
 var _ harness.SessionPreparer = module{}
+
+// guardLostName is the plugin's file that says its guard no longer answers.
+const guardLostName = "guard-lost"
+
+// GuardLostFile implements harness.GuardLossReporter.
+func (module) GuardLostFile(rowDir string) string {
+	return filepath.Join(rowDir, bareName, guardLostName)
+}

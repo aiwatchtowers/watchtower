@@ -43,6 +43,14 @@ func (s *newStart) endOwnerLines(lines []db.WatchmanLine) {
 	}
 }
 
+// endHeldLines is endOwnerLines for a first message stored on the row: ran, a
+// run may have sent it by now.
+func (s *newStart) endHeldLines(prompt string, ran bool, lines []db.WatchmanLine) {
+	if err := s.d.DB.EndHeldWatchmanLines(s.id, prompt, ran, s.d.now(), lines...); err != nil {
+		log.Printf("sessionstart: session %d: %v", s.id, err)
+	}
+}
+
 // openingText is the first message: the prompt, the owner's lines and, last,
 // the paths of the phone's images.
 func (s *newStart) openingText(lines []db.WatchmanLine) string {

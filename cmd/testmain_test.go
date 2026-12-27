@@ -317,7 +317,7 @@ func TestMain(m *testing.M) {
 	}
 	// A suite run inside a workbench session holds that run's channel: no
 	// hook under test may register at the owner's session host.
-	for _, name := range []string{sessionhost.RunTokenEnv, sessionhost.RunHostSocketEnv, messagingSocketEnv, messagingTokenEnv, codexrun.SocketEnv} {
+	for _, name := range []string{sessionhost.RunTokenEnv, sessionhost.RunHostSocketEnv, sessionhost.RunWatchedEnv, messagingSocketEnv, messagingTokenEnv, codexrun.SocketEnv} {
 		if err := os.Unsetenv(name); err != nil {
 			fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
 			os.Exit(1)
