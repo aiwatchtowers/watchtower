@@ -45,7 +45,7 @@ func TestOpenCodeModuleInfo(t *testing.T) {
 	assert.False(t, c.Unguarded, "the guard reads every tool call or refuses it: Watchman takes its sessions")
 	assert.True(t, c.HookPlugin)
 	assert.Equal(t, caps.Capabilities{Tools: "watchtower", ToolEvents: true, TextStream: "token", Usage: "split",
-		CostReported: true, Images: true, ReadFolder: "none", TurnCap: "counted", Interrupt: "in_turn", WarmSession: true,
+		CostReported: true, Images: true, ReadFolder: "folder_tools", TurnCap: "counted", Interrupt: "in_turn", WarmSession: true,
 		Connect: "none"}, c.LLM, "no quota, no reserve peer, no chat gate")
 	assert.True(t, c.Session.AppSessionID)
 	assert.False(t, c.Session.PermissionWait, "P4")

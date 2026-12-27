@@ -54,6 +54,7 @@ final class WorkbenchesViewModel {
                 drilledWorkbenchID = nil
             }
             refreshStickySection()
+            if let selectedWorkbenchID, selectedWorkbenchID != oldValue { workbenchOpened?(selectedWorkbenchID) }
         }
     }
     private(set) var isCreating = false
@@ -685,6 +686,9 @@ final class WorkbenchesViewModel {
     /// AppState lets the code questions forget it (their rows went with the
     /// delete). Calling it twice is harmless.
     var onWorkbenchRemoved: ((Int64) -> Void)?
+    /// Another workbench is selected, for the Stream Deck. Only the running
+    /// app sets it, so a test's view model writes no preferences.
+    @ObservationIgnored var workbenchOpened: ((Int64) -> Void)?
     /// Whether the Workbench tab is what the owner is looking at (AppState:
     /// sidebar on Projects, main window visible). The git status refresh
     /// runs only then. Unwired = never on screen.

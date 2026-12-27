@@ -5,15 +5,17 @@ import WatchtowerCore
 
 /// Answers a Quick ask from an option pressed on the owner's Stream Deck (spec
 /// 2026-12-25 Stream Deck answers §5, AGENT-07), approves a finished document
-/// review from its **Approve** (spec 2026-12-25 Stream Deck reviews §4), and
+/// review from its **Approve** (spec 2026-12-25 Stream Deck reviews §4),
 /// allows or denies an agent's permission request (spec 2026-12-26 Stream Deck
-/// permissions §4, PROJ-21). The message comes over the distributed
+/// permissions §4, PROJ-21), and starts an automation (spec 2026-12-27 Stream
+/// Deck workbench screens §5, AUTO-09). The message comes over the distributed
 /// notification bus, where any process of this user can post, so it counts
 /// only with a valid MAC under the key in the login keychain, young, not
 /// repeated, and with the screen unlocked. It then runs the function the
 /// card's own button runs. A refusal stores no answer and no decision and
 /// shows nothing, except that a verified approval's refusal says why in the
-/// review's drawer.
+/// review's drawer, and that every refused automation is answered `refused`
+/// for the plugin to show.
 ///
 /// Apart from `NotificationForwarding`, which stays navigation-only.
 @MainActor
@@ -36,6 +38,10 @@ final class StreamDeckAnswerReceiver {
         /// one, an allow may not be given here, the session does not run, only
         /// its terminal answers it, or the decision was not stored.
         case requestClosed, allowBlocked, notRunning, terminalOnly, writeFailed
+        /// An automation only: it is gone or not the owner's, it may not run
+        /// now, a run of it has not ended, it asks first, or its run or start
+        /// form failed.
+        case automationGone, notRunnable, alreadyRunning, needsConfirm, startFailed
     }
 
     struct Environment {
@@ -51,6 +57,10 @@ final class StreamDeckAnswerReceiver {
         var commitText: () -> Void
         /// Whether a field holds such text now.
         var isComposing: () -> Bool
+        /// The app's one quick run; nil until the workspace is open.
+        var quickRun: () -> QuickRunCenter?
+        /// Stores the answer to an automation press where the plugin reads it.
+        var reply: (String) -> Void
         var log: (String) -> Void
     }
 
@@ -69,10 +79,16 @@ final class StreamDeckAnswerReceiver {
     private let environment: Environment
     /// Used nonces and when (`uptime`) each was used.
     private var nonces: [String: Duration] = [:]
+    /// Automations whose start has not returned: their run may not be stored yet.
+    private var starting: Set<Int64> = []
+    /// When this receiver started: by the wall clock, in whole seconds as a
+    /// press's `at` is, and by `uptime`.
+    private let startedAt: (second: TimeInterval, uptime: Duration)
 
     init(keys: StreamDeckKeyStore, environment: Environment) {
         self.keys = keys
         self.environment = environment
+        startedAt = (environment.now().timeIntervalSince1970.rounded(.down), environment.uptime())
     }
 
     /// The running app's receiver.
@@ -89,6 +105,8 @@ final class StreamDeckAnswerReceiver {
                 threadCenter: { NotificationDelegate.sharedAppState?.specReviewThreadCenter },
                 commitText: { ComposedText.commit() },
                 isComposing: { ComposedText.isComposing },
+                quickRun: { NotificationDelegate.sharedAppState?.quickRunCenter },
+                reply: { UserDefaults.standard.set($0, forKey: StreamDeckWorkbenchPublisher.automationReplyKey) },
                 log: log))
     }
 
@@ -106,8 +124,9 @@ final class StreamDeckAnswerReceiver {
         }
     }
 
-    /// Nil when a permission's decision was stored, or an answer was handed to
-    /// `answerQuick`, which reports its own failures on the Mac.
+    /// Nil when a permission's decision was stored, an answer was handed to
+    /// `answerQuick`, which reports its own failures on the Mac, or an
+    /// automation started, or its start form showed.
     @discardableResult
     func receive(_ raw: String) async -> Refusal? {
         let press = StreamDeckPress.parse(raw)
@@ -119,8 +138,17 @@ final class StreamDeckAnswerReceiver {
             let line = Self.subject(of: press, raw: raw).map { "press on \($0) refused" } ?? "press refused"
             let detail = error.detail.map { " (\($0))" } ?? ""
             environment.log("StreamDeckAnswer: \(line): \(error.refusal.rawValue)\(detail)")
+            if case .automation(let message) = press { reply("refused", to: message.nonce) }
             return error.refusal
         }
+    }
+
+    /// Answers an automation press. A nonce is stored only as the plugin writes
+    /// it, a lower-case UUID: the message may be anyone's, and any other text
+    /// could hold a colon or be as long as the message.
+    private func reply(_ answer: String, to nonce: String) {
+        guard UUID(uuidString: nonce)?.uuidString.lowercased() == nonce else { return }
+        environment.reply("\(nonce):\(answer)")
     }
 
     /// What a log line calls the thing pressed; nil when the message names none.
@@ -129,6 +157,7 @@ final class StreamDeckAnswerReceiver {
         case .answer(let message): "ask #\(message.ask)"
         case .review(let message): "ask #\(message.ask)"
         case .permission(let message): "request #\(message.request)"
+        case .automation(let message): "automation #\(message.automation)"
         // An answer of a version this app does not know still names its ask.
         case nil: StreamDeckMessage.parse(raw).map { "ask #\($0.ask)" }
         }
@@ -145,26 +174,34 @@ final class StreamDeckAnswerReceiver {
             case .answer(let message): (key, nonce, at) = (message.key, message.nonce, message.at)
             case .review(let message): (key, nonce, at) = (message.key, message.nonce, message.at)
             case .permission(let message): (key, nonce, at) = (message.key, message.nonce, message.at)
+            case .automation(let message): (key, nonce, at) = (message.key, message.nonce, message.at)
             }
         }
     }
 
     /// The checks in the spec's order: what needs no read first, then the ask
-    /// or the request as stored, then the MAC, which covers what is stored.
+    /// the request or the automation as stored, then the MAC, which covers what
+    /// is stored.
     private func handle(_ press: StreamDeckPress?) async throws(Refused) {
         guard let keyID = keys.keyID else { throw Refused(.off) }
         guard let press else { throw Refused(.unreadable) }
         let envelope = Envelope(press)
         guard envelope.key == keyID else { throw Refused(.otherKey) }
         try checkAge(envelope)
+        if case .automation = press { try checkStart(envelope) }
         guard !isUsed(envelope.nonce) else { throw Refused(.repeated) }
         guard !environment.isLocked() else { throw Refused(.locked) }
-        guard let workbenches = environment.workbenches() else { throw Refused(.notOpenYet) }
         switch press {
-        case .answer(let message): try await answer(message, envelope, in: workbenches)
-        case .review(let message): try await approve(message, envelope, in: workbenches)
-        case .permission(let message): try await decide(message, envelope, in: workbenches)
+        case .answer(let message): try await answer(message, envelope, in: openWorkbenches())
+        case .review(let message): try await approve(message, envelope, in: openWorkbenches())
+        case .permission(let message): try await decide(message, envelope, in: openWorkbenches())
+        case .automation(let message): try await start(message, envelope)
         }
+    }
+
+    private func openWorkbenches() throws(Refused) -> WorkbenchesViewModel {
+        guard let workbenches = environment.workbenches() else { throw Refused(.notOpenYet) }
+        return workbenches
     }
 
     private func answer(
@@ -260,10 +297,56 @@ final class StreamDeckAnswerReceiver {
         }
     }
 
+    /// Starts the automation the deck showed, by the app's own quick run: the
+    /// CLI queues the run and refuses it again under its own rules (AUTO-09).
+    /// `confirmed` is the second press on a recipe that asks first; a start
+    /// form is its own confirmation.
+    private func start(_ message: StreamDeckAutomationMessage, _ envelope: Envelope) async throws(Refused) {
+        guard let quickRun = environment.quickRun() else { throw Refused(.notOpenYet) }
+        let read: QuickRunCenter.DeckAutomation?
+        do {
+            read = try await quickRun.deckAutomation(id: message.automation)
+        } catch {
+            throw Refused(.readFailed, detail: Self.code(of: error))
+        }
+        guard let read, read.automation.origin == .owner else { throw Refused(.automationGone) }
+        guard read.automation.isDeckStartable else { throw Refused(.notRunnable) }
+        guard !read.hasActiveRun else { throw Refused(.alreadyRunning) }
+        // Both as stored: the press counts only for the recipe the deck showed.
+        guard message.hasValidMAC(
+            key: try signingKey(), label: read.automation.deckLabel, confirmedHash: read.automation.confirmedHash
+        ) else { throw Refused(.badMAC) }
+        try use(envelope.nonce)
+        try checkAgain(envelope)
+        guard !read.row.confirmsFirst || message.confirmed == 1 else { throw Refused(.needsConfirm) }
+        // The read above sees a run only once the CLI has stored it, and the CLI
+        // joins a new run only to one still queued. No suspension from here to
+        // the start. An open form comes forward whoever's it is.
+        let isFirst = starting.insert(message.automation).inserted
+        defer { if isFirst { starting.remove(message.automation) } }
+        guard quickRun.formIsOpen || isFirst else { throw Refused(.alreadyRunning) }
+        do {
+            // A form closed without Run is no refusal.
+            _ = try await quickRun.startFromDeck(read.row) { reply("opened", to: envelope.nonce) }
+        } catch {
+            throw Refused(.startFailed, detail: Self.code(of: error))
+        }
+    }
+
     private func checkAge(_ press: Envelope) throws(Refused) {
         // In Double: `at` is any Int64, and integer arithmetic could overflow.
         let age = environment.now().timeIntervalSince1970 - Double(press.at)
         guard age <= Self.maxAge, age >= -Self.maxAhead else { throw Refused(.old) }
+    }
+
+    /// The nonces used before a relaunch are gone. A copy of such a press can
+    /// start a second run once the first one ended, so an automation's press
+    /// older than this receiver is refused. Only while a nonce would still be
+    /// remembered: `checkAge` covers the rest, and a wall clock set back later
+    /// must not stop every press.
+    private func checkStart(_ press: Envelope) throws(Refused) {
+        guard environment.uptime() - startedAt.uptime <= Self.nonceMemory else { return }
+        guard Double(press.at) >= startedAt.second else { throw Refused(.old) }
     }
 
     /// The switch, the age and the lock once more, because the reads take time.
@@ -303,9 +386,15 @@ final class StreamDeckAnswerReceiver {
         return stored
     }
 
-    /// Never the error itself: it may quote a row's text.
+    /// Never the error itself: it may quote a row's text, or the CLI's words.
     private static func code(of error: any Error) -> String {
-        (error as? DatabaseError).map { "SQLite \($0.extendedResultCode.rawValue)" } ?? "\(type(of: error))"
+        switch error {
+        case let error as DatabaseError: "SQLite \(error.extendedResultCode.rawValue)"
+        case CLIRunnerError.nonZeroExit(let code, _): "CLIRunnerError exit \(code)"
+        case CLIRunnerError.binaryNotFound: "CLIRunnerError binaryNotFound"
+        case CLIRunnerError.launchFailed: "CLIRunnerError launchFailed"
+        default: "\(type(of: error))"
+        }
     }
 
     private func signingKey() throws(Refused) -> Data {

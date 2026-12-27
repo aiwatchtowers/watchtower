@@ -380,6 +380,9 @@ struct WatchtowerApp: App {
         }
         // Likewise the survivor alone answers a press on the owner's Stream Deck.
         StreamDeckAnswerReceiver.observe(.live())
+        // And it alone says which workbench is open. No database is open yet:
+        // `initialize()` runs from the delegate or the window, both after this.
+        AppState.shared.streamDeckWorkbench = StreamDeckWorkbenchPublisher(defaults: .standard)
     }
 
     private var rootContent: some View {
