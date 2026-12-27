@@ -44,7 +44,7 @@ ask closed:  terminal |    board
 
 - The covered pane is closed, or the split is turned off, while the drawer is open: the drawer moves beside the host, as today, with its draft.
 - The host pane is replaced while the drawer is open: the same rules as today for an ask whose session left the screen.
-- The ask is withdrawn or answered elsewhere: the drawer closes as today and the covered pane returns.
+- The ask is withdrawn or answered elsewhere: the drawer stays with the ask read-only, as in a single pane today; the covered pane returns once the owner closes it.
 
 ## Contracts
 
