@@ -749,7 +749,7 @@ func runAutomationsDelete(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if removable {
+	if removable && a.Scope == string(automations.ScopeWorkbench) {
 		if err := refuseUnindexedEdit(a); err != nil {
 			return err
 		}
@@ -772,8 +772,8 @@ func runAutomationsDelete(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// refuseUnindexedEdit refuses deleting a while its file holds a text the index
-// has not read: the deletion queues the indexed text, so Restore could not give
+// refuseUnindexedEdit refuses deleting the workbench recipe a while its file
+// holds a text the index has not read: the deletion queues the indexed text, so Restore could not give
 // the newer one back. A file that is gone has nothing to lose. An edit made
 // between this read and the file's removal is still lost.
 func refuseUnindexedEdit(a *db.Automation) error {
@@ -785,10 +785,7 @@ func refuseUnindexedEdit(a *db.Automation) error {
 		return err
 	}
 	if hash != a.ContentHash {
-		rescan := "watchtower automations rescan"
-		if a.Scope == string(automations.ScopeWorkbench) {
-			rescan += fmt.Sprintf(" --workbench %d", a.ProjectID)
-		}
+		rescan := fmt.Sprintf("watchtower automations rescan --workbench %d", a.ProjectID)
 		return fmt.Errorf("automation %d was not deleted: the recipe changed on disk since it was last read (%s); check it, run `%s` and try again", a.ID, a.Path, rescan)
 	}
 	return nil
