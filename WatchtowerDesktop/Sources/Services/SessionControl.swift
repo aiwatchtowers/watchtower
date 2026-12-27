@@ -237,8 +237,9 @@ final class SessionControl {
     /// How long such a call runs before its card shows.
     static let terminalDialogDelay = SessionAgentStatus.terminalDialogDelay
 
-    /// The session's newest pending permission request; nil when none. A
-    /// prompt that can be answered here comes before a terminal dialog.
+    /// The session's pending permission request to show; nil when none
+    /// (`TerminalSessionQueries.shownRequestClause`: a prompt that can be
+    /// answered here comes before a terminal dialog).
     func pendingPermission(_ sessionID: Int64) async throws -> PermissionPrompt? {
         let shownFrom = SessionAgentStatus.formatStamp(now().addingTimeInterval(-Self.terminalDialogDelay))
         return try await dbPool.read { db in
@@ -247,8 +248,7 @@ final class SessionControl {
                 db,
                 sql: """
                     SELECT id, tool_name, summary, summary_clipped, \(call) <> '' AS in_terminal FROM permission_requests
-                    WHERE terminal_session_id = ? AND status = 'pending' AND (\(call) = '' OR created_at <= ?)
-                    ORDER BY in_terminal, id DESC LIMIT 1
+                    WHERE terminal_session_id = ? \(TerminalSessionQueries.shownRequestClause(call: call))
                     """,
                 arguments: [sessionID, shownFrom]
             ) else { return nil }

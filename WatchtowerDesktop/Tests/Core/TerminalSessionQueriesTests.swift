@@ -1000,9 +1000,10 @@ final class TerminalSessionQueriesTests: XCTestCase {
         }
     }
 
-    /// The dialog to show is the newest one past the delay; one still inside
-    /// it holds lines and is not shown.
-    func testFetchAgentStatesReadsTheDialogToShow() throws {
+    /// The request the card shows: a pending ordinary prompt first, then the
+    /// newest dialog past the delay; one still inside it holds lines and is
+    /// not shown. Deciding the ordinary one beside an open dialog moves the id.
+    func testFetchAgentStatesReadsTheRequestToShow() throws {
         let queue = try TestDatabase.create()
         try queue.write { db in
             let project = try TestDatabase.insertWorkbench(db, name: "acme")
@@ -1023,19 +1024,21 @@ final class TerminalSessionQueriesTests: XCTestCase {
             }
             let older = try insert("toolu_A", age: 10)
             let newer = try insert("toolu_B", age: 1)
-            _ = try insert("", age: 10)
-            XCTAssertEqual(try row().shownDialogID, older, "the newer one is inside the delay, the last is an ordinary prompt")
-            XCTAssertEqual(try row(after: 2).shownDialogID, newer)
+            let ordinary = try insert("", age: 0)
+            XCTAssertEqual(try row(after: 2).shownRequestID, ordinary, "an ordinary prompt comes first, with no delay")
+            try db.execute(sql: "UPDATE permission_requests SET status = 'allowed' WHERE id = ?", arguments: [ordinary])
+            XCTAssertEqual(try row().shownRequestID, older, "the newer one is inside the delay")
+            XCTAssertEqual(try row(after: 2).shownRequestID, newer)
             let rows = [try row(after: 2)]
-            XCTAssertEqual(SessionAgentStatus.resolve(rows, liveIDs: [id], startedAt: [:], now: now)[id]?.shownDialogID, newer)
-            XCTAssertNil(SessionAgentStatus.resolve(rows, liveIDs: [], startedAt: [:], now: now)[id]?.shownDialogID)
+            XCTAssertEqual(SessionAgentStatus.resolve(rows, liveIDs: [id], startedAt: [:], now: now)[id]?.shownRequestID, newer)
+            XCTAssertNil(SessionAgentStatus.resolve(rows, liveIDs: [], startedAt: [:], now: now)[id]?.shownRequestID)
             try db.execute(sql: "UPDATE permission_requests SET status = 'answered_on_mac' WHERE id = ?", arguments: [newer])
-            XCTAssertEqual(try row(after: 2).shownDialogID, older)
-            XCTAssertNil(try row(after: -20).shownDialogID)
+            XCTAssertEqual(try row(after: 2).shownRequestID, older)
+            XCTAssertNil(try row(after: -20).shownRequestID)
             XCTAssertTrue(try row(after: -20).terminalDialog, "held without the delay")
             try db.execute(sql: "DROP INDEX idx_permission_requests_terminal_call")
             try db.execute(sql: "ALTER TABLE permission_requests DROP COLUMN terminal_call_id")
-            XCTAssertNil(try row(after: 2).shownDialogID, "a database without the column")
+            XCTAssertEqual(try row(after: -20).shownRequestID, older, "a database without the column: every request is ordinary")
         }
     }
 }

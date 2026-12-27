@@ -525,21 +525,23 @@ final class WorkchatModel {
         /// A terminal dialog opened or ended (#3700): one that ends beside an
         /// ordinary prompt changes neither the kind nor the stamp.
         let terminalDialog: Bool
-        /// The dialog to show: it changes when one passes the delay over a
-        /// state that is already Needs approval, and when the newer of two
-        /// ends. The state poll reads it each second, changes or not.
-        let shownDialogID: Int64?
+        /// The request the card shows: it changes when an ordinary prompt
+        /// opens or is decided beside a dialog, when a dialog passes the
+        /// delay over a state that is already Needs approval, and when the
+        /// newer of two ends. The state poll reads it each second, changes or
+        /// not.
+        let shownRequestID: Int64?
 
         init(_ status: SessionAgentStatus?) {
             kind = status?.state.kind
             at = status?.at
             terminalDialog = status?.terminalDialog ?? false
-            shownDialogID = status?.shownDialogID
+            shownRequestID = status?.shownRequestID
         }
     }
 
     /// Reads the session's pending permission request again. Called on each
-    /// hook write for the session and when another dialog is to show (the pane's `.task(id:)` over
+    /// hook write for the session and when another request is to show (the pane's `.task(id:)` over
     /// `PermissionReadKey`) and after an answer; no timer of its own. A read that
     /// fails keeps the card as it was.
     func refreshPermission() async {

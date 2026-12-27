@@ -297,7 +297,7 @@ package enum TerminalSessionQueries {
     /// workbench name a notice names, and the stamp of the stored working
     /// directory (NULL without migration 00110; the column probe is
     /// `fetchAgentCwds`', with its `DatabasePool.read` rule). `now` decides
-    /// which terminal dialog is old enough to show (`shownDialogID`).
+    /// which terminal dialog is old enough to show (`shownRequestID`).
     /// Read-only: Go writes these columns.
     package static func fetchAgentStates(
         _ db: Database, liveIDs: [Int64], now: Date = Date()
@@ -315,10 +315,12 @@ package enum TerminalSessionQueries {
              AND m.reason = '\(SessionMessage.typedNotSubmitted)' AND m.prompt_cleared_at IS NULL)
             """ : "0"
         // A call's dialog is over once its row is closed (#3700).
-        let openDialogs = try """
+        let call = try terminalCallColumn(db)
+        let openDialogs = """
             FROM permission_requests WHERE terminal_session_id = s.id
-             AND status = 'pending' AND \(terminalCallColumn(db)) <> ''
+             AND status = 'pending' AND \(call) <> ''
             """
+        let shownRequest = shownRequestClause(call: call)
         let shownFrom = SessionAgentStatus.formatStamp(now.addingTimeInterval(-SessionAgentStatus.terminalDialogDelay))
         let open = OwnerAskQueries.notInSpecLoop("a")
         return try SessionAgentStateRow.fetchAll(
@@ -331,7 +333,7 @@ package enum TerminalSessionQueries {
                        \(cwdAt) AS agent_cwd_at, \(watchIssue) AS agent_watch_issue,
                        \(parent) AS parent_session_id, \(startNotice) AS start_notice,
                        \(inPrompt) AS prompt_messages, EXISTS(SELECT 1 \(openDialogs)) AS terminal_dialog,
-                       (SELECT MAX(id) \(openDialogs) AND created_at <= ?) AS shown_dialog_id,
+                       (SELECT id FROM permission_requests WHERE terminal_session_id = s.id \(shownRequest)) AS shown_request_id,
                        (SELECT COUNT(*) FROM owner_asks a WHERE a.session_id = s.id AND a.status = 'open' AND \(open)) AS open_asks,
                        (SELECT MIN(a.id) FROM owner_asks a WHERE a.session_id = s.id AND a.status = 'open' AND \(open))
                            AS oldest_open_ask_id,
@@ -349,6 +351,20 @@ package enum TerminalSessionQueries {
                 """,
             arguments: [shownFrom] + StatementArguments(liveIDs)
         )
+    }
+
+    /// The request a session's permission card shows, as the tail of a query
+    /// over `permission_requests` that has picked the session: a pending
+    /// ordinary prompt first, then the newest terminal dialog created by the
+    /// one bound stamp (now less `SessionAgentStatus.terminalDialogDelay`).
+    /// The state poll and the card's read share it, so the card is read again
+    /// whenever it has another request to show. `call` is
+    /// `terminalCallColumn`'s.
+    package static func shownRequestClause(call: String) -> String {
+        """
+        AND status = 'pending' AND (\(call) = '' OR created_at <= ?)
+        ORDER BY \(call) <> '', id DESC LIMIT 1
+        """
     }
 
     /// `permission_requests.terminal_call_id` (migration 00268, #3700), or

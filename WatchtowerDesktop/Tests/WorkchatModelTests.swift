@@ -1641,6 +1641,45 @@ final class WorkchatModelTests: XCTestCase {
         XCTAssertNil(model.permission)
     }
 
+    /// An ordinary prompt decided elsewhere beside an open dialog moves
+    /// neither the kind, the stamp nor the dialog flag; the key still changes
+    /// and the card turns to the dialog.
+    func testDecidingThePromptBesideADialogTurnsTheCardToTheDialog() async throws {
+        let session = try await liveSession()
+        let dialog = try await insertRequest(session, summary: "{}")
+        let ordinary = try await insertRequest(session, summary: "{}")
+        let created = SessionAgentStatus.formatStamp(clock.now.addingTimeInterval(-10))
+        try await pool.write { db in
+            try db.execute(
+                sql: "UPDATE permission_requests SET terminal_call_id = 'toolu_D', created_at = ? WHERE id = ?",
+                arguments: [created, dialog]
+            )
+        }
+        let now = clock.now
+        func key() async throws -> WorkchatModel.PermissionReadKey {
+            let rows = try await pool.read { db in
+                try TerminalSessionQueries.fetchAgentStates(db, liveIDs: [session], now: now)
+            }
+            let statuses = SessionAgentStatus.resolve(rows, liveIDs: [session], startedAt: [:], now: now)
+            return WorkchatModel.PermissionReadKey(try XCTUnwrap(statuses[session]))
+        }
+        let model = try makeModel(session)
+        await model.refreshPermission()
+        XCTAssertEqual(model.permission?.id, ordinary)
+        let before = try await key()
+
+        // As the phone, the Stream Deck or Watchman decide it: the row alone.
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE permission_requests SET status = 'allowed' WHERE id = ?", arguments: [ordinary])
+        }
+
+        let after = try await key()
+        XCTAssertNotEqual(before, after)
+        await model.refreshPermission()
+        XCTAssertEqual(model.permission?.id, dialog)
+        XCTAssertEqual(model.permission?.answeredInTerminal, true)
+    }
+
     // MARK: - Paste tokens (#2065 §6)
 
     private func imagePath(_ model: WorkchatModel, _ number: Int) throws -> String {

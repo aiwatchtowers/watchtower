@@ -89,9 +89,11 @@ package struct SessionAgentStateRow: Decodable, FetchableRecord, Equatable, Send
     /// wait from the call's start, before the state says approval. False for
     /// a database without the column.
     package var terminalDialog: Bool
-    /// The newest such row past `SessionAgentStatus.terminalDialogDelay`:
-    /// the one the Workchat's card shows. nil while the call is younger.
-    package var shownDialogID: Int64?
+    /// The request the Workchat's card shows
+    /// (`TerminalSessionQueries.shownRequestClause`): a pending ordinary
+    /// prompt, else the newest dialog past
+    /// `SessionAgentStatus.terminalDialogDelay`. nil with neither.
+    package var shownRequestID: Int64?
     /// `terminal_sessions.start_notice` (migration 00184), which every launch keeps current (`HookNotice`); nil = none,
     /// or a database without the column.
     package var startNotice: String?
@@ -123,10 +125,10 @@ package struct SessionAgentStateRow: Decodable, FetchableRecord, Equatable, Send
         parentSessionID: Int64? = nil,
         promptMessages: Int = 0,
         terminalDialog: Bool = false,
-        shownDialogID: Int64? = nil,
+        shownRequestID: Int64? = nil,
         startNotice: String? = nil
     ) {
-        self.shownDialogID = shownDialogID
+        self.shownRequestID = shownRequestID
         self.terminalDialog = terminalDialog
         self.startNotice = startNotice
         self.parentSessionID = parentSessionID
@@ -201,7 +203,7 @@ package struct SessionAgentStateRow: Decodable, FetchableRecord, Equatable, Send
         case parentSessionID = "parent_session_id"
         case promptMessages = "prompt_messages"
         case terminalDialog = "terminal_dialog"
-        case shownDialogID = "shown_dialog_id"
+        case shownRequestID = "shown_request_id"
         case startNotice = "start_notice"
     }
 }
@@ -236,10 +238,11 @@ package struct SessionAgentStatus: Equatable, Sendable {
     /// A call of this live session may be drawing a dialog of its own in
     /// the terminal (`SessionAgentStateRow.terminalDialog`, #3700).
     package let terminalDialog: Bool
-    /// The dialog the Workchat's card shows, by its request id
-    /// (`SessionAgentStateRow.shownDialogID`). It moves with the clock alone:
-    /// a dialog may pass the delay with nothing else in the row changing.
-    package let shownDialogID: Int64?
+    /// The request the Workchat's card shows, by its id
+    /// (`SessionAgentStateRow.shownRequestID`). It can move with nothing else
+    /// here changing: a dialog passes the delay by the clock alone, and an
+    /// ordinary prompt is decided beside an open dialog.
+    package let shownRequestID: Int64?
     /// How long a call that may draw its own dialog runs before it shows, so
     /// one that returns at once flashes nothing: Go's `terminalDialogDelay`
     /// (`cmd/workbench_terminal_dialog.go`).
@@ -263,10 +266,10 @@ package struct SessionAgentStatus: Equatable, Sendable {
         finishedAt: String? = nil,
         messageInPrompt: Bool = false,
         terminalDialog: Bool = false,
-        shownDialogID: Int64? = nil,
+        shownRequestID: Int64? = nil,
         hooksMissing: Bool = false
     ) {
-        self.shownDialogID = shownDialogID
+        self.shownRequestID = shownRequestID
         self.terminalDialog = terminalDialog
         self.hooksMissing = hooksMissing
         self.messageInPrompt = messageInPrompt
@@ -486,7 +489,7 @@ package struct SessionAgentStatus: Equatable, Sendable {
                 finishedAt: row.finishedAt,
                 messageInPrompt: row.promptMessages > 0,
                 terminalDialog: live && row.terminalDialog,
-                shownDialogID: live ? row.shownDialogID : nil,
+                shownRequestID: live ? row.shownRequestID : nil,
                 hooksMissing: HookNotice.saysHooksMissing(row.startNotice ?? "", agent: row.agent?.displayName ?? "")
             )
         }
