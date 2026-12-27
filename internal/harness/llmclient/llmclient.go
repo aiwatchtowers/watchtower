@@ -96,8 +96,10 @@ type Builder interface {
 	// replays the history into each, or into a new session only when the
 	// client can keep one).
 	NewQuerier(o Options) ai.Provider
-	// NewAgentClient is the headless child of one automation agent() call,
-	// a background role whoever started the run, with its cleanup.
+	// NewAgentClient is the headless child of one automation agent() call or
+	// of one spec review, a background role whoever started the run, with its
+	// cleanup. The spec review sets ReadFolder, NoMCP and MaxTurns: a module
+	// whose Caps say folder_tools must honour all three here.
 	NewAgentClient(o Options) (ai.Provider, func(), error)
 }
 
