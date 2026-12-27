@@ -32,7 +32,7 @@ It has failed, even if it works, when:
 - an open approval is ever hidden or lost;
 - setup feels like a form, or cannot be skipped;
 - the Inbox hides something and does not say so;
-- the update puts away anything beyond what this document names, or deletes a message or a card.
+- the update deletes anything beyond what this document names.
 
 ## Screens
 
@@ -87,18 +87,19 @@ The same "?" in the same corner of each tab. It opens the help chat that ⌘/ op
 
 ### 8. After the update, and on the iPhone
 
-The first launch of the new version empties the Inbox once and shows screen 1 with a line saying what happened. Old items are **put away, not deleted**: detectors look at existing items to avoid repeats, and targets and Catch-Up refer to them, so deleting would bring old items back and break links. On screen the result is the same, and a mistake can be undone.
+The first launch of the new version deletes everything in the Inbox once and shows screen 1 with a line saying what happened. The owner chose deletion over an archive (ask #3264). There is no undo.
 
-| Put away | Kept as is |
+| Deleted | Kept |
 |---|---|
-| Inbox items and cards, including old briefs, day plans, tracks and ideas shown there | Targets, workbenches, chats, meetings; the day plans, tracks and ideas themselves |
-| Owner-made Inbox folders are removed the usual way; their automations post to the main Inbox | Automations and their settings |
-| | Learned rules and the assistant profile |
+| All Inbox items, including messages still waiting for an answer | Targets, workbenches, chats, meetings |
+| All Inbox cards, including old briefs | Automations and their settings |
+| Owner-made Inbox folders and their routes; those automations post to the main Inbox | Learned rules and the assistant profile |
 | | Synced Slack, mail, calendar, Jira data and knowledge |
-| | Every open approval and every open question from an agent |
-| | Messages from the last 7 days that still wait for the owner's answer: they are there after setup |
+| | Every open approval and every open question from an agent: they are not Inbox data, the Inbox only shows them |
 
-It runs in one transaction, once per database, and is recorded. If it fails, the old Inbox stays as it was and the next launch tries again. A new install has nothing to put away and does not see the line.
+- **Old items must not come back.** Some detectors look for an existing item to avoid a repeat. The moment of deletion is recorded, and nothing older than it creates an item or a card. Day plans, tracks and ideas from before it stay in their own places and are not drawn in the Inbox.
+- **Links to deleted items.** A target made from an Inbox item keeps its text and its link to the original message. An open approval that came from an Inbox item still works.
+- **Failure.** The deletion runs in one transaction, once per database, and is recorded. If it fails, the old Inbox stays as it was and the next launch tries again. A new install has nothing to delete and does not see the line.
 
 The iPhone keeps showing approvals and what waits for the owner, with a line "Set up the Inbox on your Mac" until that is done. Notifications work as before on both devices.
 
@@ -128,8 +129,9 @@ Approving this design approves these changes:
 
 - **`TGT-BRIEF-02`**: the assistant is handed the brief on **Brainstorm**, not on Enter. The target is still created first, locally, without AI.
 - **Onboarding goals** start unchosen. This reverses an earlier owner decision (#756).
+- **`FOLDER-01`**: deleting a folder never deletes what is in it. The one-time deletion after the update is the only exception; the owner's own folder deletion works as before.
 
-Checked and left as they are: `INBOX-05` (the Inbox gets its own rules), `FOLDER-01` (folders are removed the usual way), `BGAI-02`, `APPROVAL-01`.
+Checked and left as they are: `INBOX-05` (the Inbox gets its own rules), `BGAI-02`, `APPROVAL-01`.
 
 If the spec finds another contract that has to change, it comes back to the owner separately.
 
