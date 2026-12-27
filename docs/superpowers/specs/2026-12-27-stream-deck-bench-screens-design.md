@@ -214,7 +214,7 @@ While the Mac is locked and awake, all 32 keys show the animation of the mockup:
 - After 30 minutes locked, all keys go black and the plugin draws nothing until the unlock, except the logo before sleep (below). So the deck does not shine all night. A lock after that starts the animation again.
 - A press does nothing. This is today's rule for a locked Mac and stays true between the lock and the next frame, and between the unlock and the next poll.
 - It holds only the logo. No name, count or limit is drawn while the Mac is locked, also when the plugin starts on a locked Mac.
-- After the unlock the deck returns to its workbench, or the picker. An open ask is closed, as today.
+- After the unlock the deck returns to its workbench, or the picker. An open ask stays open, as today.
 - The plugin reads nothing but the lock while the Mac is locked. Today the limits are still read then; that stops, and they are read at once after the unlock. Until the answer the old numbers stay.
 - Each of the 88 × 32 pictures is made once per plugin start.
 
