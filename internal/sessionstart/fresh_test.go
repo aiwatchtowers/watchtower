@@ -218,15 +218,25 @@ func TestAgyResumeBesideAnotherLaunchLeavesNoSentence(t *testing.T) {
 }
 
 // The Desktop's Start fresh, another launch or a hook changed the row after
-// this reopen's touch: its conversation is not taken off the row, nothing is
-// said to be gone, and this launch resumes the one that is there.
+// this reopen's touch: its conversation is not taken off the row and nothing
+// is said to be gone. A conversation that this launch did not find gone is
+// resumed; with none, the row is the other launch's to start (ErrRelaunched).
 func TestAgyResumeFreshLeavesALaterConversation(t *testing.T) {
 	const later = "00000000-0000-4000-8000-0000000000a2"
-	for name, c := range map[string]struct{ set, want string }{
-		"a hook stored another":   {`agent_session_id = '` + later + `'`, later},
-		"another launch, its own": {`agent_session_id = '` + later + `', launch_gen = launch_gen + 1`, later},
-		"launched again":          {`launch_gen = launch_gen + 1`, agyConversation},
-		"started fresh":           {`agent_session_id = NULL, launch_gen = launch_gen + 1`, ""},
+	const gone = "/nowhere/at/all"
+	there := agyTranscript(t)
+	for name, c := range map[string]struct {
+		set    string
+		want   string // the conversation resumed; "" yields
+		stored string // the id the row keeps
+	}{
+		"a hook stored another":   {`agent_session_id = '` + later + `'`, later, later},
+		"another launch, its own": {`agent_session_id = '` + later + `', launch_gen = launch_gen + 1`, later, later},
+		"launched again":          {`launch_gen = launch_gen + 1`, "", agyConversation},
+		"its transcript moved": {`launch_gen = launch_gen + 1, agent_transcript_path = '` + there + `'`,
+			agyConversation, agyConversation},
+		"moved to nowhere": {`launch_gen = launch_gen + 1, agent_transcript_path = '` + gone + `'`, "", agyConversation},
+		"started fresh":    {`agent_session_id = NULL, launch_gen = launch_gen + 1`, "", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)
@@ -236,11 +246,15 @@ func TestAgyResumeFreshLeavesALaterConversation(t *testing.T) {
 			require.NoError(t, err)
 			d := w.deps()
 			got, err := d.conversationToResume(context.Background(), row, agentkind.Kind(agy.ID), read, "")
-			require.NoError(t, err)
+			if c.want == "" {
+				require.ErrorIs(t, err, ErrRelaunched)
+			} else {
+				require.NoError(t, err)
+			}
 			assert.Equal(t, c.want, got.conversation)
 			d.sayHowItStarted(context.Background(), row, read.Gen, got)
 			id, _ := w.conversation(row)
-			assert.Equal(t, c.want, id)
+			assert.Equal(t, c.stored, id)
 			assert.Equal(t, "Placed.", w.startNotice(row))
 
 			d.wake = &WakeGuard{} // a wake runs the conversation it was admitted for, or none
@@ -248,6 +262,27 @@ func TestAgyResumeFreshLeavesALaterConversation(t *testing.T) {
 			assert.ErrorIs(t, err, ErrWakeReplaced)
 		})
 	}
+}
+
+// Two opens of a row whose conversation is gone: the older one launches
+// nothing, and the newer one starts the only run and says how.
+func TestAgyResumeYieldsToALaterLaunch(t *testing.T) {
+	w := newWorld(t)
+	p := w.agyPort()
+	row := w.agyRow(agyConversation, "/nowhere/at/all")
+	_, err := w.db.Exec(`CREATE TRIGGER launched_again AFTER UPDATE OF last_active_at ON terminal_sessions
+		BEGIN UPDATE terminal_sessions SET launch_gen = launch_gen + 1 WHERE id = NEW.id; END`)
+	require.NoError(t, err)
+	require.ErrorIs(t, p.Resume(context.Background(), row), ErrRelaunched)
+	assert.Empty(t, w.list())
+	assert.Equal(t, "Placed.", w.startNotice(row))
+
+	_, err = w.db.Exec(`DROP TRIGGER launched_again`)
+	require.NoError(t, err)
+	require.NoError(t, p.Resume(context.Background(), row))
+	w.launched(row)
+	assert.Equal(t, "--mode\naccept-edits", w.stubFile("argv", row))
+	assert.Equal(t, "Placed. "+agyFreshGone, w.startNotice(row))
 }
 
 // A row launched again since this launch started keeps what that one says.

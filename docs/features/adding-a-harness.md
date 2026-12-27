@@ -329,8 +329,14 @@ change beyond its capability row.
    path is all there is to look at, on both sides. With no path, or nothing
    at it, a relaunch or a wake forgets the id and starts fresh with the third
    sentence above (`conversationToResume`, `rowToLaunch`), said only once the
-   run is up; when another launch or a hook changed the row meanwhile, nothing
-   is forgotten or said and the row's conversation is resumed. A path that
+   run is up and only while the row is still at that launch's `launch_gen`.
+   When another launch or a hook changed the row meanwhile, nothing is
+   forgotten or said: another conversation on the row (or the same one with
+   its transcript at another path) is resumed, and otherwise this launch
+   starts nothing and leaves the row to the newer one (`ErrRelaunched`,
+   `startedElsewhere`). The conversation found gone is never resumed. An open
+   that only adopts the run also moves `launch_gen`; if it comes before the
+   sentence is written, the sentence is lost. A path that
    could not be looked at counts as there. With no id the launch leaves the session
    flag out (`sessionagent.FlagLaunchCommand`, `DataSessionAgent.flagScript`).
    An agent that may ask in its terminal before its first hook (sign-in,

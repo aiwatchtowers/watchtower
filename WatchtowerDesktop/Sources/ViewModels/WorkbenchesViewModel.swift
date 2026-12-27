@@ -917,9 +917,11 @@ final class WorkbenchesViewModel {
     let cli: WorkbenchCLI?
     let defaults: UserDefaults
 
-    private static func recordHookNotice(_ sentence: String?, row: Int64, agent: AgentKind, in dbPool: DatabasePool) async {
+    private static func recordHookNotice(
+        _ sentence: String?, row: Int64, launchGen: Int64?, agent: AgentKind, in dbPool: DatabasePool
+    ) async {
         do {
-            try await HookNotice.record(sentence, row: row, agent: agent.displayName, in: dbPool)
+            try await HookNotice.record(sentence, row: row, launchGen: launchGen, agent: agent.displayName, in: dbPool)
         } catch {
             NSLog("WorkbenchesViewModel: session %lld: the start notice was not recorded: %@", row, error.localizedDescription)
         }
@@ -951,7 +953,7 @@ final class WorkbenchesViewModel {
             let service = TerminalTitleService(runner: cli.runner)
             titleService = { try await service.title(session: $0) }
             terminalCenter?.agentLaunchArgs = { try await cli.launchArgs(agent: $0, workbenchID: $1, session: $2) }
-            terminalCenter?.recordHookNotice = { [dbPool] in await Self.recordHookNotice($2, row: $0, agent: $1, in: dbPool) }
+            terminalCenter?.recordHookNotice = { [dbPool] in await Self.recordHookNotice($3, row: $0, launchGen: $1, agent: $2, in: dbPool) }
             let automations = AutomationsCLI(runner: cli.runner)
             asks.wakeAutomations = { try await automations.wake() }
             rescanAutomations = { try await automations.rescan(workbenchID: $0) }

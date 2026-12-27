@@ -31,10 +31,13 @@ type resumeDecision struct {
 // new conversation's hook stores its own id. A look at the file that fails is
 // no proof that it is gone.
 //
-// A row that another launch or a hook changed since keeps what it has: this
-// launch resumes the conversation the row holds by now and says nothing of
-// it (the session host keeps one run of the two); a wake, which was admitted
-// for the one it read, is ErrWakeReplaced.
+// A row that another launch or a hook changed since keeps what it has. When it
+// holds another conversation by now, or the same one with a transcript that
+// may be there, this launch resumes that and says nothing of it (the session
+// host keeps one run of the two). Else the other launch, whose generation is
+// the row's, is the one that may forget the conversation, start the new one
+// and say so: this one yields (ErrRelaunched). A wake, which was admitted for
+// the conversation it read, is ErrWakeReplaced.
 func (d Deps) conversationToResume(ctx context.Context, row int64, agent agentkind.Kind, l db.SessionLaunch, transcript string) (resumeDecision, error) {
 	h, err := harness.Lookup(harness.ID(agent))
 	if err != nil || !looksAtStoredPath(h) {
@@ -56,32 +59,30 @@ func (d Deps) conversationToResume(ctx context.Context, row int64, agent agentki
 	if d.wake != nil {
 		return resumeDecision{}, ErrWakeReplaced
 	}
-	var now string
-	err = d.DB.QueryRowContext(ctx, `SELECT COALESCE(agent_session_id, '') FROM terminal_sessions WHERE id = ?`, row).Scan(&now)
+	var now, path string
+	err = d.DB.QueryRowContext(ctx, `SELECT COALESCE(agent_session_id, ''), COALESCE(agent_transcript_path, '')
+		FROM terminal_sessions WHERE id = ?`, row).Scan(&now, &path)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) { // a row gone meanwhile has none
 		return resumeDecision{}, fmt.Errorf("opening session %d: %w", row, err)
+	}
+	moved := path != "" && path != transcript && !fileGone(path)
+	if now == "" || now == l.Conversation && !moved {
+		return resumeDecision{}, fmt.Errorf("session %d: %w", row, ErrRelaunched)
 	}
 	return resumeDecision{conversation: now}, nil
 }
 
 // sayHowItStarted puts what was decided into row's start notice, once the run
 // of the launch gen is up: a launch that did not start says nothing. A row
-// launched again since is left to that launch. A process that ends before
-// this leaves the notice as it was.
+// launched again since is left to that launch (recordHookNotice): also when the
+// other open only found this run and launched none, since the row does not say
+// which run it holds; the notice then stays as it was, as it does when this
+// process ends before the write.
 func (d Deps) sayHowItStarted(ctx context.Context, row, gen int64, r resumeDecision) {
 	if r.speaker == nil {
 		return
 	}
-	ctx = context.WithoutCancel(ctx)
-	var now int64
-	err := d.DB.QueryRowContext(ctx, `SELECT launch_gen FROM terminal_sessions WHERE id = ?`, row).Scan(&now)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && now != gen {
-		return
-	}
-	if err == nil {
-		err = d.recordHookNotice(ctx, row, r.speaker, r.sentence)
-	}
-	if err != nil {
+	if err := d.recordHookNotice(context.WithoutCancel(ctx), row, gen, r.speaker, r.sentence); err != nil {
 		log.Printf("sessionstart: session %d: the start notice was not recorded (%s)", row, errClass(err))
 	}
 }

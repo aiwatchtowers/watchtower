@@ -75,13 +75,20 @@ package enum HookNotice {
     /// Puts the sentences of one launch into the row's start notice: the
     /// notice is read, then written only while it still reads the same;
     /// another writer's text wins and is looked at once more. A row that is
-    /// gone or marked for deletion is left as it is.
-    package static func record(_ sentence: String?, row id: Int64, agent displayName: String, in database: any DatabaseWriter) async throws {
+    /// gone, marked for deletion or launched again since `launchGen` (nil: a
+    /// first start or Start fresh, which any generation may hold) is left as
+    /// it is.
+    package static func record(
+        _ sentence: String?, row id: Int64, launchGen: Int64? = nil, agent displayName: String, in database: any DatabaseWriter
+    ) async throws {
         for _ in 0..<2 {
-            guard let held = try await database.read({ try TerminalSessionQueries.startNotice($0, id: id) }) else { return }
+            guard let held = try await database.read({ try TerminalSessionQueries.startNotice($0, id: id, launchGen: launchGen) }) else { return }
             let next = replacing(in: held, agent: displayName, with: sentence)
             if next == held { return }
-            if try await database.write({ try TerminalSessionQueries.replaceStartNotice($0, id: id, held: held, with: next) }) { return }
+            let written = try await database.write {
+                try TerminalSessionQueries.replaceStartNotice($0, id: id, launchGen: launchGen, held: held, with: next)
+            }
+            if written { return }
         }
         throw HookNoticeError.keepsChanging
     }

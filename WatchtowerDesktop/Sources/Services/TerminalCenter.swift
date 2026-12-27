@@ -357,9 +357,12 @@ final class TerminalCenter {
     @ObservationIgnored var runMark: ((_ rowID: Int64) throws -> String?)?
     /// Puts what one per-session launch says about the agent's hooks (nil:
     /// they went in) into the row's start notice (`HookNotice.record`),
-    /// before the process starts, as Go's start does. A failure is logged and
+    /// before the process starts, as Go's start does, while the row is still
+    /// at `launchGen` (nil: whatever it is at). A failure is logged and
     /// the launch goes on: the next launch writes the sentence again.
-    @ObservationIgnored var recordHookNotice: ((_ row: Int64, _ agent: AgentKind, _ sentence: String?) async -> Void)?
+    @ObservationIgnored var recordHookNotice: (
+        (_ row: Int64, _ launchGen: Int64?, _ agent: AgentKind, _ sentence: String?) async -> Void
+    )?
     /// Start fresh's row hooks per row (#2965), taken by the row's next
     /// hosted launch: refused because another run older than Start fresh
     /// holds the row (`stillOwns`), that launch stops the run, `reclaim`s
@@ -869,14 +872,16 @@ final class TerminalCenter {
     /// workbench (its MCP server and hooks are the workbench's). No binary
     /// found, or a failed call, launches nothing and says why in
     /// the pane (`.unavailable`). A second call while one waits, or a close
-    /// meanwhile, launches nothing. Returns the mode it launched.
+    /// meanwhile, launches nothing. `launchGen`: the row's generation of a
+    /// relaunch, for its start notice (`recordHookNotice`). Returns the mode it launched.
     @discardableResult
     func launch(
         _ session: TerminalSession,
         fresh: Bool,
         prompt: String? = nil,
         resume: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
-        setup: String? = nil
+        setup: String? = nil,
+        launchGen: Int64? = nil
     ) async -> TerminalLaunch.Mode? {
         guard let agent = session.kind.agent, agent.row?.caps.launchViaCLI == true else {
             return start(session, fresh: fresh, prompt: prompt, setup: setup)
@@ -912,7 +917,7 @@ final class TerminalCenter {
                 // Closed, or replaced by a newer launch, meanwhile: the row's
                 // notice is that launch's to write.
                 guard pendingLaunches[id] == token else { return nil }
-                if perSession { await recordHookNotice?(id, agent, args.notice) }
+                if perSession { await recordHookNotice?(id, launchGen, agent, args.notice) }
             } while perSession && pendingLaunches[id] == token && launchSession(session) != asked
         } catch {
             guard pendingLaunches[id] == token else { return nil }

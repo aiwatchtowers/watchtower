@@ -767,14 +767,16 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
 
     /// Another launch of the row (the hub's): the generation bumps, and its
     /// first hook stores the conversation and says why it started.
-    nonisolated private static func relaunchElsewhere(_ pool: DatabasePool, _ id: Int64, conversation: String?, notice: String) {
+    nonisolated private static func relaunchElsewhere(
+        _ pool: DatabasePool, _ id: Int64, conversation: String?, transcript: String? = "/Users/example/later.jsonl", notice: String
+    ) {
         XCTAssertNoThrow(try pool.write { db in
             try db.execute(
                 sql: """
                     UPDATE terminal_sessions SET launch_gen = launch_gen + 1, agent_session_id = ?,
-                    agent_transcript_path = '/Users/example/later.jsonl', start_notice = ? WHERE id = ?
+                    agent_transcript_path = ?, start_notice = ? WHERE id = ?
                     """,
-                arguments: [conversation, notice, id]
+                arguments: [conversation, transcript, notice, id]
             )
         })
     }
@@ -816,20 +818,128 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         XCTAssertNil(vm.startNotice[p])
     }
 
-    /// The other launch has no conversation yet: nothing to resume, and no
-    /// sentence of ours over what it wrote.
-    func testAgyRelaunchElsewhereWithoutAConversationSaysNothing() async throws {
+    /// The other launch has forgotten the conversation already and is to start
+    /// a new one: nothing is launched here, and nothing said over what it wrote.
+    func testAgyRelaunchElsewhereWithoutAConversationYields() async throws {
         let p = try await workbench()
         let row = try await agyRow(p, id: storedID, transcript: folder.appendingPathComponent("gone.jsonl").path)
         let vm = agyVM()
-        relaunchesDuringTheHostCheck(row.id, conversation: nil, notice: "Placed.")
+        relaunchesDuringTheHostCheck(row.id, conversation: nil, transcript: nil, notice: "Placed.")
 
         await vm.open(row)
 
         let said = try await notice(row.id)
-        XCTAssertTrue(lastScript.hasSuffix(" '/opt/example/agy'"), lastScript)
+        XCTAssertTrue(processes.isEmpty)
         XCTAssertEqual(said, "Placed.")
         XCTAssertNil(vm.startNotice[p])
+    }
+
+    /// Another launch bumped the generation and the row still names the
+    /// conversation found gone: this one never resumes it. It launches
+    /// nothing and says why; the next open, the newest launch, starts fresh.
+    func testCodexRelaunchElsewhereNeverResumesTheConversationFoundGone() async throws {
+        let p = try await workbench()
+        let gone = "/Users/example/gone.jsonl"
+        let row = try await codexRow(p, id: storedID, transcript: gone)
+        let vm = makeVM()
+        var done = false
+        vm.resolveAgentHome = { [pool, storedID] _ in
+            if !done, let pool { Self.relaunchElsewhere(pool, row.id, conversation: storedID, transcript: gone, notice: "") }
+            done = true
+            return URL(fileURLWithPath: "/Users/example/.codex")
+        }
+
+        await vm.open(row)
+
+        XCTAssertTrue(processes.isEmpty)
+        XCTAssertEqual(vm.sessionActionErrors[p], WorkbenchesViewModel.startedElsewhere)
+        let kept = try await stored(row.id)
+        XCTAssertEqual(kept?.agentSessionID, storedID)
+
+        await vm.open(try XCTUnwrap(kept))
+
+        XCTAssertEqual(launches.count, 1)
+        XCTAssertFalse(lastScript.contains(storedID), lastScript)
+        XCTAssertNil(vm.sessionActionErrors[p])
+        let after = try await stored(row.id)
+        XCTAssertNil(after?.agentSessionID)
+    }
+
+    func testAgyRelaunchElsewhereNeverResumesTheConversationFoundGone() async throws {
+        let p = try await workbench()
+        let gone = folder.appendingPathComponent("gone.jsonl").path
+        let row = try await agyRow(p, id: storedID, transcript: gone, notice: "Placed.")
+        let vm = agyVM()
+        relaunchesDuringTheHostCheck(row.id, conversation: storedID, transcript: gone, notice: "Placed.")
+
+        await vm.open(row)
+
+        var said = try await notice(row.id)
+        XCTAssertTrue(processes.isEmpty)
+        XCTAssertEqual(said, "Placed.")
+        XCTAssertEqual(vm.sessionActionErrors[p], WorkbenchesViewModel.startedElsewhere)
+
+        let kept = try await stored(row.id)
+        await vm.open(try XCTUnwrap(kept))
+
+        said = try await notice(row.id)
+        XCTAssertEqual(launches.count, 1)
+        XCTAssertTrue(lastScript.hasSuffix(" '/opt/example/agy'"), lastScript)
+        XCTAssertEqual(said, "Placed. " + HookNotice.startedFresh(.conversationGone, agent: AgentKind.agy.displayName))
+    }
+
+    /// The same conversation at another path is looked at again: there, it is resumed.
+    func testAgyRelaunchElsewhereThatMovedTheTranscriptResumesIt() async throws {
+        let p = try await workbench()
+        let row = try await agyRow(p, id: storedID, transcript: folder.appendingPathComponent("gone.jsonl").path)
+        let there = folder.appendingPathComponent("there.jsonl")
+        try Data("{}".utf8).write(to: there)
+        let vm = agyVM()
+        relaunchesDuringTheHostCheck(row.id, conversation: storedID, transcript: there.path, notice: "Placed.")
+
+        await vm.open(row)
+
+        let said = try await notice(row.id)
+        XCTAssertTrue(lastScript.hasSuffix(" '-r' '\(storedID)'"), lastScript)
+        XCTAssertEqual(said, "Placed.")
+    }
+
+    /// Two opens at once of a row whose conversation is gone: one run, and
+    /// never of that conversation.
+    func testTwoOpensOfAGoneConversationStartOneFreshRun() async throws {
+        let p = try await workbench()
+        let codex = try await codexRow(p, id: storedID, transcript: "/Users/example/gone.jsonl")
+        let vm = makeVM()
+
+        async let first: Void = open(codex, in: vm)
+        async let second: Void = open(codex, in: vm)
+        _ = await (first, second)
+
+        XCTAssertEqual(launches.count, 1)
+        XCTAssertFalse(lastScript.contains(storedID), lastScript)
+        XCTAssertEqual(center.states[codex.id], .running)
+    }
+
+    private func open(_ row: TerminalSession, in vm: WorkbenchesViewModel) async { await vm.open(row) }
+
+    /// The hub launches the row while this open's launch is prepared: what
+    /// that launch says stays, with none of ours beside it.
+    func testAgyLaunchElsewhereDuringTheLaunchKeepsItsSentence() async throws {
+        let p = try await workbench()
+        let row = try await agyRow(p, id: nil, transcript: nil)
+        let vm = agyVM()
+        let theirs = HookNotice.startedFresh(.conversationGone, agent: AgentKind.agy.displayName)
+        center.agentLaunchArgs = { [weak self, pool] _, _, _ in
+            guard let self, let pool else { throw CancellationError() }
+            Self.relaunchElsewhere(pool, row.id, conversation: nil, transcript: nil, notice: theirs)
+            return try argsResult.get()
+        }
+
+        await vm.open(row)
+
+        let said = try await notice(row.id)
+        XCTAssertEqual(launches.count, 1)
+        XCTAssertEqual(said, theirs)
     }
 
     /// The id went before a launch that was refused: the next open still says
@@ -854,11 +964,15 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
 
     /// The launch asks the earlier session hosts for the row before it looks
     /// at the conversation: the other launch happens there, once.
-    private func relaunchesDuringTheHostCheck(_ id: Int64, conversation: String?, notice: String) {
+    private func relaunchesDuringTheHostCheck(
+        _ id: Int64, conversation: String?, transcript: String? = "/Users/example/later.jsonl", notice: String
+    ) {
         center.legacySessionHosts = [SessionHostClient(socketPath: "/tmp/wt-none.sock") { nil }]
         var done = false
         center.legacyHostListens = { [pool] _ in
-            if !done, let pool { Self.relaunchElsewhere(pool, id, conversation: conversation, notice: notice) }
+            if !done, let pool {
+                Self.relaunchElsewhere(pool, id, conversation: conversation, transcript: transcript, notice: notice)
+            }
             done = true
             return false
         }

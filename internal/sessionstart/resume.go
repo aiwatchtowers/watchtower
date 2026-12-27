@@ -80,6 +80,12 @@ func (e *NoRowGuardError) Error() string {
 
 func (e *NoRowGuardError) Unwrap() error { return ErrNoRowGuard }
 
+// ErrRelaunched is a reopen's answer when another launch took the row after
+// this one read it and nothing of the row is left for this one to resume: its
+// conversation is gone, or that launch has forgotten it already. The other
+// launch starts the new conversation and says so; nothing was launched here.
+var ErrRelaunched = errors.New("another launch of this session is starting it; open it again in a moment")
+
 // WakeGuard narrows Resume to the deliverer's wake.
 type WakeGuard struct {
 	// LockWait bounds the wait for the row's reopen lock (the deliverer

@@ -297,7 +297,7 @@ func (p launchPlan) forSession(ctx context.Context, d Deps, wb, row, gen int64, 
 		d.failLaunch(ctx, row, of, failNotice, "the launch could not be prepared: "+err.Error())
 		return nil, "", fmt.Errorf("session %d did not launch: %w", row, err)
 	}
-	if err := d.recordHookNotice(context.WithoutCancel(ctx), row, p.agent, setupNotice); err != nil {
+	if err := d.recordHookNotice(context.WithoutCancel(ctx), row, gen, p.agent, setupNotice); err != nil {
 		log.Printf("sessionstart: session %d: the start notice was not recorded (%s)", row, errClass(err))
 	}
 	if failNotice != "" { // "" leaves the row's notice, and the sentence in it
@@ -309,12 +309,13 @@ func (p launchPlan) forSession(ctx context.Context, d Deps, wb, row, gen int64, 
 // recordHookNotice puts what this launch of agent says ("" for nothing)
 // into row's start notice (withHookNotice). The write holds only while the
 // notice is the one read: another writer's (the Desktop's) wins, and this
-// looks at it once more. A row marked for deletion is left as it is.
-func (d Deps) recordHookNotice(ctx context.Context, row int64, agent harness.Harness, sentence string) error {
+// looks at it once more. A row marked for deletion, or launched again since
+// this launch (gen, its launch_gen), is left as it is.
+func (d Deps) recordHookNotice(ctx context.Context, row, gen int64, agent harness.Harness, sentence string) error {
 	for range 2 {
 		var held string
-		err := d.DB.QueryRowContext(ctx, `SELECT COALESCE(start_notice, '') FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL,
-			row).Scan(&held)
+		err := d.DB.QueryRowContext(ctx, `SELECT COALESCE(start_notice, '') FROM terminal_sessions
+			WHERE id = ? AND launch_gen = ? AND `+db.NotDeletingSQL, row, gen).Scan(&held)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -325,18 +326,18 @@ func (d Deps) recordHookNotice(ctx context.Context, row int64, agent harness.Har
 		if next == held {
 			return nil
 		}
-		if swapped, err := d.swapStartNotice(ctx, row, held, next); err != nil || swapped {
+		if swapped, err := d.swapStartNotice(ctx, row, gen, held, next); err != nil || swapped {
 			return err
 		}
 	}
 	return errors.New("the start notice keeps changing")
 }
 
-// swapStartNotice writes next where row still holds held and is not marked
-// for deletion, and reports whether it wrote.
-func (d Deps) swapStartNotice(ctx context.Context, row int64, held, next string) (bool, error) {
+// swapStartNotice writes next where row still holds held, belongs to the
+// launch gen and is not marked for deletion, and reports whether it wrote.
+func (d Deps) swapStartNotice(ctx context.Context, row, gen int64, held, next string) (bool, error) {
 	res, err := d.DB.ExecContext(ctx, `UPDATE terminal_sessions SET start_notice = NULLIF(?, '')
-		WHERE id = ? AND COALESCE(start_notice, '') = ? AND `+db.NotDeletingSQL, next, row, held)
+		WHERE id = ? AND launch_gen = ? AND COALESCE(start_notice, '') = ? AND `+db.NotDeletingSQL, next, row, gen, held)
 	if err != nil {
 		return false, fmt.Errorf("recording the start notice of session %d: %w", row, err)
 	}

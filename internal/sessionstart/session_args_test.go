@@ -307,9 +307,29 @@ func TestRecordHookNoticeLeavesADeletingRow(t *testing.T) {
 	row := w.perSessionRow()
 	require.NoError(t, w.db.SetTerminalSessionStartNotice(context.Background(), row, "Placed."))
 	w.markDeleting(row) // between the read and the write
-	swapped, err := w.deps().swapStartNotice(context.Background(), row, "Placed.", "x")
+	swapped, err := w.deps().swapStartNotice(context.Background(), row, newRowGen, "Placed.", "x")
 	require.NoError(t, err)
 	assert.False(t, swapped)
-	require.NoError(t, w.deps().recordHookNotice(context.Background(), row, agent, "x"))
+	require.NoError(t, w.deps().recordHookNotice(context.Background(), row, newRowGen, agent, "x"))
 	assert.Equal(t, "Placed.", w.startNotice(row))
+}
+
+// Only the launch that owns the row writes its sentence: an older one's, late,
+// neither replaces nor joins a newer launch's, launched after the read too.
+func TestRecordHookNoticeLeavesALaterLaunch(t *testing.T) {
+	w := newWorld(t)
+	agent, err := harness.Lookup(perSessionKind)
+	require.NoError(t, err)
+	row := w.perSessionRow()
+	require.NoError(t, w.db.SetTerminalSessionStartNotice(context.Background(), row, "Placed."))
+	_, err = w.db.Exec(`UPDATE terminal_sessions SET launch_gen = ? WHERE id = ?`, newRowGen+1, row) // between the read and the write
+	require.NoError(t, err)
+	swapped, err := w.deps().swapStartNotice(context.Background(), row, newRowGen, "Placed.", "x")
+	require.NoError(t, err)
+	assert.False(t, swapped)
+	assert.Equal(t, "Placed.", w.startNotice(row))
+	require.NoError(t, w.deps().recordHookNotice(context.Background(), row, newRowGen, agent, "x"))
+	assert.Equal(t, "Placed.", w.startNotice(row))
+	require.NoError(t, w.deps().recordHookNotice(context.Background(), row, newRowGen+1, agent, "x"))
+	assert.Equal(t, "Placed. x", w.startNotice(row))
 }
