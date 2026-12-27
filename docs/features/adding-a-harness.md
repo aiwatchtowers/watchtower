@@ -422,8 +422,8 @@ name (`checkMCPFolderFlags`, `cmd/mcp_folder.go`); the global flags (`--config`,
 
 **To switch it on:**
 
-1. `NewQuerier` and `NewAgentClient` honour `Options.ReadFolder`, `NoMCP` and
-   `MaxTurns`. The modules pass the folder on with their client's
+1. `NewQuerier` and `NewAgentClient` honour `Options.ReadFolder` and `NoMCP`;
+   `MaxTurns` is `NewAgentClient`'s alone. The modules pass the folder on with their client's
    `SetReadFolder`. A folder call then has exactly one MCP server entry, one of
    the two above; it leaves the caller's extra server flags (`SetMCPArgs`) out,
    uses no gate and no kept session, and does not start the CLI in the folder,

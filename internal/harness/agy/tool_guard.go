@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 
 	"watchtower/internal/ai"
 	"watchtower/internal/harness/acpkit"
@@ -21,9 +23,10 @@ import (
 const serverName = "watchtower"
 
 // agy's own tools that a chat with our server may use: the first runs a tool of
-// an MCP server, the second reads that tool's description from a file agy wrote
-// under its root (capture acp_agent_file_mcp_turn), and the third lists the
-// resources of a server, of which ours has none (acp_list_resources).
+// an MCP server, the second reads a file agy wrote under its root, that tool's
+// description (capture acp_agent_file_mcp_turn) or its long result
+// (storedShape), and the third lists the resources of a server, of which ours
+// has none (acp_list_resources).
 const (
 	mcpTool  = "call_mcp_tool"
 	readTool = "read_file"
@@ -31,8 +34,9 @@ const (
 )
 
 // toolGuard bounds the tools of a chat: mcpTool and listTool to our own server,
-// and readTool to the descriptions of our own tools. Anything else ends the run:
-// the process group is killed and the turn fails, whatever it answered.
+// and readTool to the descriptions of our own tools and to their long results,
+// which agy stores in files. Anything else ends the run: the process group is
+// killed and the turn fails, whatever it answered.
 //
 // The kit's MustAsk cannot do this: agy lists resources unasked, and reads
 // the description unasked when the ask rule does not hold, so MustAsk would kill
@@ -65,14 +69,15 @@ func newToolGuard(mounted bool, root string, kill func()) *toolGuard {
 }
 
 // Decide implements acpkit.PermissionGate: yes to a call of our own server, to
-// a read of the description of one of its tools and to a list of its resources.
+// a read of the description or of a stored result of one of its tools and to a
+// list of its resources.
 func (g *toolGuard) Decide(_ context.Context, r acpkit.PermissionRequest) (bool, error) {
 	ours := false
 	switch r.Name {
 	case mcpTool:
 		_, _, ours = ownCall(r.RawInput)
 	case readTool:
-		ours = g.ownDescription(r.RawInput)
+		ours = g.ownRead(r.RawInput)
 	case listTool:
 		ours = ownList(r.RawInput)
 	}
@@ -122,11 +127,11 @@ func (g *toolGuard) err() error {
 }
 
 // pass is what the reader sees of c: our tools named as the other providers
-// name them, and no step that reads a description or lists resources: those are
-// agy's own business, and a read's hold a path of the owner's home. The kit sends a
-// step's boundary ahead of the step, and a reader starts the answer over at it.
-// So the boundary waits until the step is known: it goes out ahead of a shown
-// one and is dropped with a hidden one.
+// name them, a stored result as its text, and no step that reads a file or
+// lists resources: those are agy's own business, and a read's hold a path of the
+// owner's home. The kit sends a step's boundary ahead of the step, and a reader
+// starts the answer over at it. So the boundary waits until the step is known: it
+// goes out ahead of a shown one and is dropped with a hidden one.
 func (g *toolGuard) pass(c ai.StreamChunk) []ai.StreamChunk {
 	if g.err() != nil {
 		return nil
@@ -156,6 +161,9 @@ func (g *toolGuard) step(c ai.StreamChunk) (_ ai.StreamChunk, show bool) {
 	if named.Done {
 		named.Name = g.names[named.ID]
 		show = !g.hidden[named.ID] && named.Name != ""
+		if show {
+			named.Result = g.shownResult(named.Result)
+		}
 		delete(g.names, named.ID)
 		delete(g.hidden, named.ID)
 		return c, show
@@ -171,7 +179,7 @@ func (g *toolGuard) step(c ai.StreamChunk) (_ ai.StreamChunk, show bool) {
 		g.names[named.ID] = named.Name
 		return c, true
 	case readTool:
-		if g.mounted && g.ownDescription(named.Args) {
+		if g.mounted && g.ownRead(named.Args) {
 			g.hidden[named.ID] = true
 			return c, false
 		}
@@ -206,6 +214,12 @@ func ownList(input json.RawMessage) bool {
 	return ok && text(in["ServerName"]) == serverName
 }
 
+// ownRead reports whether a readTool call reads what agy wrote of our tools: a
+// description or a stored result.
+func (g *toolGuard) ownRead(input json.RawMessage) bool {
+	return g.ownDescription(input) || g.ownStoredResult(input)
+}
+
 // ownDescription reports whether a readTool call reads the description of one
 // of our tools: <private root>/…/mcp/watchtower/<tool>.json, that is there and,
 // with its links resolved, is still a file directly in such a folder.
@@ -215,20 +229,30 @@ func ownList(input json.RawMessage) bool {
 // more would be let through.
 func (g *toolGuard) ownDescription(input json.RawMessage) bool {
 	in, ok := capturedFields(input, "Path")
-	path := text(in["Path"])
-	if !ok || path != filepath.Clean(path) {
+	if !ok {
 		return false
 	}
+	path := text(in["Path"])
 	tool, isJSON := strings.CutSuffix(filepath.Base(path), ".json")
-	if !isJSON || !toolName.MatchString(tool) || !g.inDescriptions(path) {
+	if !isJSON || !toolName.MatchString(tool) {
 		return false
+	}
+	_, ok = ownFile(path, g.inDescriptions)
+	return ok
+}
+
+// ownFile is the file at path with its links resolved. ok only when path is
+// clean, ours says yes to it and to the resolved one, and a regular file is there.
+func ownFile(path string, ours func(string) bool) (target string, ok bool) {
+	if path != filepath.Clean(path) || !ours(path) {
+		return "", false
 	}
 	target, err := filepath.EvalSymlinks(path)
-	if err != nil || !g.inDescriptions(target) {
-		return false
+	if err != nil || !ours(target) {
+		return "", false
 	}
 	info, err := os.Lstat(target)
-	return err == nil && info.Mode().IsRegular()
+	return target, err == nil && info.Mode().IsRegular()
 }
 
 // inDescriptions reports whether path is directly in a folder of the root that
@@ -241,6 +265,72 @@ func (g *toolGuard) inDescriptions(path string) bool {
 		}
 	}
 	return false
+}
+
+// storedShape is where agy keeps a tool result that is too long for it, below a
+// private root. Live turns of agy 1.5.30 (2026-12-27): 9022 bytes went to the
+// model as they were; about 10.3 KB went to such a file, the call's whole result
+// was its file:// address, and the model read it with readTool.
+var storedShape = regexp.MustCompile(`^/(?:[^/]+/)*brain/[A-Za-z0-9-]{1,64}/\.system_generated/steps/[0-9]{1,9}/output\.txt$`)
+
+// lineNumber is the value of a stored read's StartLine or EndLine.
+var lineNumber = regexp.MustCompile(`^[0-9]{1,9}$`)
+
+// ownStoredResult reports whether a readTool call reads a stored result, all of
+// it or a range of lines. The place alone tells: the file is not remembered from
+// the call's result, since Decide does not run on the reader's goroutine and can
+// come before it. All results of a root are of the tools this guard let run.
+func (g *toolGuard) ownStoredResult(input json.RawMessage) bool {
+	in, ok := capturedFields(input, "Path", "StartLine", "EndLine")
+	if !ok {
+		return false
+	}
+	for _, name := range []string{"StartLine", "EndLine"} {
+		if value, given := in[name]; given && !lineNumber.Match(value) {
+			return false
+		}
+	}
+	_, ok = ownFile(text(in["Path"]), g.isStoredResult)
+	return ok
+}
+
+// isStoredResult reports whether path has a stored result's place in the root.
+func (g *toolGuard) isStoredResult(path string) bool {
+	return slices.ContainsFunc(g.roots, func(root string) bool {
+		rest, in := strings.CutPrefix(path, root)
+		return in && storedShape.MatchString(rest)
+	})
+}
+
+const (
+	// maxStoredResult is the most of a stored result the reader is shown.
+	maxStoredResult = 1 << 20
+	// storedResultGone is shown for one that cannot be read.
+	storedResultGone = "The result was too long to show here."
+)
+
+// shownResult is a result of our tool as the reader sees it. The address of a
+// stored one holds the owner's home, so the reader gets the file's text, or
+// that there is none; any other result is as it came.
+func (g *toolGuard) shownResult(result string) string {
+	path, isFile := strings.CutPrefix(result, "file://")
+	if !isFile || !g.isStoredResult(filepath.Clean(path)) {
+		return result
+	}
+	target, ok := ownFile(path, g.isStoredResult)
+	if !ok {
+		return storedResultGone
+	}
+	f, err := os.OpenFile(target, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) // no link or pipe put there since
+	if err != nil {
+		return storedResultGone
+	}
+	defer f.Close()
+	stored, err := io.ReadAll(io.LimitReader(f, maxStoredResult))
+	if err != nil {
+		return storedResultGone
+	}
+	return strings.ToValidUTF8(string(stored), "") // the bound can cut a character
 }
 
 // capturedFields is the fields of a tool's input. The names are matched as

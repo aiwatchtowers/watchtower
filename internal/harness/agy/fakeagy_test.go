@@ -381,7 +381,7 @@ func appendLine(path, line string) error {
 const dataMark = "$DATA"
 
 // fillRoot writes what agy keeps in its root: configuration, a conversation,
-// the descriptions of our tools. Beside those are a link out of the root, one to
+// the descriptions of our tools, a stored result. Beside those are a link out of the root, one to
 // the conversation and a folder.
 func fillRoot(gemini, data string, locked bool) error {
 	tools := filepath.Join(data, "mcp", serverName)
@@ -398,7 +398,10 @@ func fillRoot(gemini, data string, locked bool) error {
 			return err
 		}
 	}
+	stored := data + storedAt
 	if err := errors.Join(
+		os.MkdirAll(filepath.Dir(stored), 0o700),
+		os.WriteFile(stored, []byte(storedText), 0o600),
 		os.Symlink("/etc/hosts", filepath.Join(tools, "linked.json")),
 		os.Symlink(filepath.Join(data, "conversations", "x.json"), filepath.Join(tools, "conversation.json")),
 		os.Mkdir(filepath.Join(tools, "folder.json"), 0o700),

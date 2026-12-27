@@ -65,9 +65,9 @@ const settingsFile = "settings.json"
 
 // The permission rules of a root. Without them agy reads files without asking,
 // and tells of a read only when it is done (toolGuard). With our server mounted
-// agy has to read the descriptions of its tools, so it asks for a read and the
-// guard answers first; a deny would win over the ask. Any other call has no
-// tools, a chat's too, and its reads are denied.
+// agy has to read the descriptions of its tools and their long results, so it
+// asks for a read and the guard answers first; a deny would win over the ask.
+// Any other call has no tools, a chat's too, and its reads are denied.
 //
 // Live runs of agy 1.5.30 (2026-12-26): under the ask rule it asked for reads,
 // and under the deny one it refused them, each inside the call's folder and

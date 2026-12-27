@@ -248,8 +248,21 @@ func TestAgyFolder_ToolsMustLiveToTheEnd(t *testing.T) {
 			}
 			f := newFolderFake(t, tc.server)
 			calls := ledger(t)
+			// The host's status holds a refused sign-in, of a provider with a
+			// key of its own: only a good call clears it.
+			refused := providers.WithFailure("claude", providers.Auth, errors.New("401"))
+			note := func() { providers.NoteHostOutcome(string(ID), refused) }
+			note()
+			t.Cleanup(func() { providers.NoteHostOutcome(string(ID), nil) })
 			check := func(t *testing.T, n int, err error) {
 				t.Helper()
+				reason := providers.LastHostReason(string(ID), "")
+				if tc.text == "" {
+					assert.Empty(t, reason, "the call says the route works")
+				} else {
+					assert.Equal(t, providers.ReasonLoginExpired, reason, "lost tools say nothing about the route")
+				}
+				note()
 				require.Len(t, calls(), n, "the model was called")
 				row := calls()[n-1]
 				assert.Equal(t, tc.text == "", row.OK)
