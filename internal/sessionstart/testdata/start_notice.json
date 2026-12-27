@@ -5,6 +5,8 @@
     "now": "Watchtower's Copilot hooks are not installed, so the board will not follow this session: other. Watchtower tries again at the next start.",
     "doubt": "Watchtower could not check for an earlier Copilot conversation of this session: the folder /opt/acme is not there. A new conversation starts.",
     "path": "Watchtower could not check for an earlier Copilot conversation of this session: the Copilot folder /Volumes/My disk. v1.2/earlier conversation of this session: a/.copilot is not there. A new conversation starts.",
+    "fresh": "This Copilot session started fresh: its saved conversation is gone. Your next message begins a new conversation.",
+    "noid": "This Copilot session started fresh: it has no saved conversation yet. Your next message begins a new conversation.",
     "setup": "The worktree setup command did not run — run it in the terminal: "
   },
   "cases": [
@@ -169,6 +171,42 @@
       "held": "Watchtower could not check for an earlier Copilot conversation of this session: x. Moved. Watchtower's Copilot hooks are not installed, so the board will not follow this session: x. Moved. {doubt} {old}",
       "sentence": "{doubt}",
       "want": "Watchtower could not check for an earlier Copilot conversation of this session: x. Moved. Watchtower's Copilot hooks are not installed, so the board will not follow this session: x. Moved. {doubt}"
+    },
+    {
+      "name": "fresh added",
+      "held": "Placed.",
+      "sentence": "{fresh}",
+      "want": "Placed. {fresh}"
+    },
+    {
+      "name": "fresh replaced",
+      "held": "Placed. {noid} Setup failed.",
+      "sentence": "{fresh}",
+      "want": "Placed. Setup failed. {fresh}"
+    },
+    {
+      "name": "fresh cleared",
+      "held": "Placed. {fresh} {setup}make",
+      "sentence": "",
+      "want": "Placed. {setup}make"
+    },
+    {
+      "name": "fresh beside the other two",
+      "held": "{old} {fresh} {doubt} {noid}",
+      "sentence": "{now} {fresh}",
+      "want": "{now} {fresh}"
+    },
+    {
+      "name": "a fresh head without its end",
+      "held": "This Copilot session started fresh: x. Moved.",
+      "sentence": "",
+      "want": "This Copilot session started fresh: x. Moved."
+    },
+    {
+      "name": "another agent's fresh start",
+      "held": "This Acme session started fresh: x. Your next message begins a new conversation.",
+      "sentence": "",
+      "want": "This Acme session started fresh: x. Your next message begins a new conversation."
     }
   ]
 }

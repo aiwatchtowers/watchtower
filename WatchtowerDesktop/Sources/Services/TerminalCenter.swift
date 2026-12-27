@@ -1119,7 +1119,8 @@ final class TerminalCenter {
         }
         process.onOwnerInput = { [weak self] bytes in self?.ownerInput(id, bytes) }
         hostLinks[id] = nil
-        let marks = session.kind.agent?.row?.caps.preparesSession == true
+        // Its hook plugin's run marks itself; any other agent's first hook does.
+        let marks = session.kind.agent?.row?.caps.hookPlugin == true
         (process as? HostedTerminalSession)?.runMark = marks ? runMark.map { read in { try read(id) } } : nil
         (process as? HostedTerminalSession)?.onHostLinkChange = { [weak self, weak process] link in
             guard let self, let process, processes[id] === process else { return }

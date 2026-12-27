@@ -84,6 +84,11 @@ type SessionCaps struct {
 	// 2026-12-21-native-session-delivery): RouteMessagingSocket,
 	// RouteAppServer, or "" for an agent that has none.
 	NativeRoute string `json:"native_route"`
+	// StartPrompts: the agent can stop at a prompt of its own before its
+	// first hook (a first-run setup, a folder trust question), so a live
+	// session without a hook in this run may be waiting for the owner. Shown
+	// only; holding lines until the first hook is every agent's rule.
+	StartPrompts bool `json:"start_prompts"`
 }
 
 // The kinds of SessionCaps.NativeRoute. The values are stored in

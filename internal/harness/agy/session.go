@@ -16,9 +16,9 @@ import (
 	"watchtower/internal/terminal"
 )
 
-// adapter is the Antigravity CLI as a workbench session agent. The launch, the hooks,
-// the transcript and the pull signals are not here yet: each answers that
-// there is none.
+// adapter is the Antigravity CLI as a workbench session agent. Its launch is in
+// launch.go; the hooks, the transcript and the pull signals are not here yet:
+// each answers that there is none.
 type adapter struct{}
 
 func (adapter) Kind() sessionagent.Kind { return agentkind.Kind(ID) }
@@ -28,7 +28,7 @@ func (adapter) HookSpecs() []sessionagent.HookSpec { return nil }
 func (adapter) Normalize(raw []byte) (sessionagent.Event, error) { return harness.DecodeEvent(raw) }
 
 // Home is agy's data folder: the Env override, else
-// ~/.gemini/antigravity-cli. Nothing reads it yet.
+// ~/.gemini/antigravity-cli.
 func (adapter) Home(e harness.Env) string {
 	if o, ok := e.Overrides[ID]; ok && o.Home != nil {
 		return o.Home()
@@ -62,13 +62,15 @@ func (adapter) Watch() (sessionagent.Puller, bool) { return nil, false }
 
 func (adapter) NewProgramStatus() sessionagent.ProgramStatus { return nil }
 
-// Caps is only what works today, which is nothing: every signal and every
-// phone input stays off until the task that brings it. AppSessionID is off
-// for good: agy makes its own conversation id.
+// Caps is only what works today: every signal and every phone input stays off
+// until the task that brings it. AppSessionID is off for good: agy makes its
+// own conversation id. StartPrompts: its first-run setup and the question
+// whether to trust a folder come before its first hook.
 func (adapter) Caps() sessionagent.Caps {
 	return sessionagent.Caps{
 		StateEvents:   []string{},
 		FailureSignal: sessionagent.SignalNone, InterruptSignal: sessionagent.SignalNone,
+		StartPrompts: true,
 	}
 }
 
@@ -80,17 +82,6 @@ func (adapter) ComposerNewline() []byte { return nil }
 // ComposerExactBackspace: what Backspace erases was not captured, so it is
 // not claimed.
 func (adapter) ComposerExactBackspace() bool { return false }
-
-// LaunchCommand has no launch to run yet (the module is LaunchPending): a
-// start that gets here all the same ends 127, the not-found path, and never
-// runs a bare agy without the workbench's tools and brief.
-func (adapter) LaunchCommand(s sessionagent.Start) sessionagent.LaunchCommand {
-	cmd := sessionagent.LaunchCommand{Command: "exit 127"}
-	if !s.Resume {
-		cmd.Prompt = s.Prompt
-	}
-	return cmd
-}
 
 func (adapter) NotFoundReason() string { return "agent_not_found" }
 

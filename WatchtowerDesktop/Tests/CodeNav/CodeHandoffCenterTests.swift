@@ -885,7 +885,8 @@ final class CodeHandoffCenterTests: XCTestCase {
         let kinds = handoff.choices(workbenchID: project.id).map(\.session.kind)
         XCTAssertEqual(Set(kinds), [.claude, .codex], "both agents' running sessions are offered")
         XCTAssertEqual(handoff.newSessionChoices(workbenchID: project.id).map(\.title),
-                       ["New Claude Code session", "New Codex session", "New OpenCode session", "New Copilot session"])
+                       ["New Claude Code session", "New Codex session", "New OpenCode session",
+                        "New Antigravity session", "New Copilot session"])
 
         vm.readDefaultAgent = { .codex }
         await vm.reload()
@@ -910,9 +911,9 @@ final class CodeHandoffCenterTests: XCTestCase {
         let choices = handoff.newSessionChoices(workbenchID: project.id)
         XCTAssertEqual(choices.map(\.title), [
             "New Claude Code session", "New Codex session (not installed)", "New OpenCode session (not installed)",
-            "New Copilot session (not installed)"
+            "New Antigravity session (not installed)", "New Copilot session (not installed)"
         ])
-        XCTAssertEqual(choices.map(\.isAvailable), [true, false, false, false],
+        XCTAssertEqual(choices.map(\.isAvailable), [true, false, false, false, false],
                        "a CLI whose status does not name an agent cannot start it")
         XCTAssertEqual(handoff.defaultTarget(workbenchID: project.id), .newSession(.claude))
     }
@@ -939,7 +940,7 @@ final class CodeHandoffCenterTests: XCTestCase {
             XCTAssertEqual(status.agents.map(\.id), ["claude", "codex", "opencode", "agy", "copilot"])
             XCTAssertFalse(status.needsRepair, "a missing Copilot asks for no Repair")
 
-            let expected: [AgentKind: Bool] = [.claude: true, .codex: true, .opencode: true, .copilot: found]
+            let expected: [AgentKind: Bool] = [.claude: true, .codex: true, .opencode: true, .agy: true, .copilot: found]
             let menu = AgentChoicePresentation.newSessionAgentChoices { vm.agentAvailable($0, projectID: project.id) }
             XCTAssertEqual(availability(menu), expected, "New session")
             XCTAssertEqual(availability(handoff.newSessionChoices(workbenchID: project.id)), expected, "Hand to session")

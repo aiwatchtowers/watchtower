@@ -129,3 +129,4 @@ setup/auth/signed_out unsupported: the sign-in state is the exit of `agy login -
 setup/auth/unknown unsupported: the sign-in state is the exit of `agy login --status`, not a home folder: the suite's binary exits 0, which reads as signed in (TestAgyAuthStatus covers the other exits)
 setup/install-recipe pass
 setup/login pass
+setup/workbench-user-install pass

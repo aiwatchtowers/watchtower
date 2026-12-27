@@ -63,6 +63,16 @@ final class HookNoticeTests: XCTestCase {
         XCTAssertEqual(HookNotice.sentences(in: old + doubt, agent: "Acme"), [])
     }
 
+    /// Go's `freshNotice` with both of its reasons.
+    func testStartedFreshIsGosSentence() throws {
+        let texts = try table().texts
+        let gone = HookNotice.startedFresh(.conversationGone, agent: "Copilot")
+        XCTAssertEqual(gone, texts["fresh"])
+        XCTAssertEqual(HookNotice.startedFresh(.noConversation, agent: "Copilot"), texts["noid"])
+        XCTAssertEqual(HookNotice.sentences(in: "Placed. " + gone + " Setup failed.", agent: "Copilot"), [gone])
+        XCTAssertFalse(HookNotice.saysHooksMissing(gone, agent: "Copilot"))
+    }
+
     // MARK: - The row
 
     private func withRow(_ body: (DatabasePool, Int64) async throws -> Void) async throws {

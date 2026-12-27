@@ -60,6 +60,55 @@ type LaunchCommand struct {
 	Runs bool
 }
 
+// flagLoginCommand is FlagLaunchCommand's login shell command: /bin/sh reads
+// the script from LaunchScriptEnv, so only /bin/sh ever parses values.
+const flagLoginCommand = `exec /bin/sh -c 'eval "$` + LaunchScriptEnv + `"'`
+
+// FlagLaunchCommand runs an agent as `workbench launch-args` resolved it
+// (s.Binary) when that answer has a session flag: `<binary> <args…>
+// [<session flag> <id>] [<prompt flag> "$PROMPT"]`, a new session and a resume
+// alike. Without an id the session flag goes too: behind it the agent would
+// read an empty id or the next flag. A resume has no prompt.
+// PrepareSession's notice line is printed first and unset; its exports are
+// evaluated after the login profile, so a profile never replaces them. With no
+// binary the start exits 127, the not-found path. Swift twin:
+// DataSessionAgent.flagScript.
+func FlagLaunchCommand(s Start) LaunchCommand {
+	var prompt *string
+	if !s.Resume && s.Prompt != nil {
+		p := *s.Prompt
+		if strings.HasPrefix(p, "-") {
+			p = " " + p // else read as a flag
+		}
+		prompt = &p
+	}
+	if s.Binary == nil {
+		return LaunchCommand{Command: "exit 127", Prompt: prompt}
+	}
+	notice := `"$` + harness.LaunchNoticeEnv + `"`
+	script := `[ -z ` + notice + ` ] || printf '%s\n' ` + notice + `; eval "$` + harness.LaunchExportsEnv + `"; `
+	if s.Binary.PathPrepend != "" {
+		script += "PATH=" + ShellQuote(s.Binary.PathPrepend) + `:"$PATH" `
+	}
+	words := []string{"exec", "env", "-u", FirstPromptEnv, "-u", LaunchScriptEnv,
+		"-u", harness.LaunchNoticeEnv, "-u", harness.LaunchExportsEnv, ShellQuote(s.Binary.Binary)}
+	for _, a := range s.Binary.Args {
+		words = append(words, ShellQuote(a))
+	}
+	if s.SessionID != "" {
+		words = append(words, ShellQuote(s.Binary.SessionFlag), ShellQuote(s.SessionID))
+	}
+	if prompt != nil {
+		words = append(words, ShellQuote(s.Binary.PromptFlag), `"$`+FirstPromptEnv+`"`)
+	}
+	return LaunchCommand{
+		Command: flagLoginCommand,
+		Env:     []string{LaunchScriptEnv + "=" + script + strings.Join(words, " ")},
+		Prompt:  prompt,
+		Runs:    true,
+	}
+}
+
 // ShellQuote wraps v in POSIX single quotes; each single quote inside is
 // written as quote, backslash, quote, quote (the shell idiom for a quote).
 func ShellQuote(v string) string {

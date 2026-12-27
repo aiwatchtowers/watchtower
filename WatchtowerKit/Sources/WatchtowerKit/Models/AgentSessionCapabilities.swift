@@ -41,6 +41,9 @@ public struct AgentSessionCapabilities: Decodable, Equatable, Sendable {
     /// The channel the session host sends a line through past the terminal;
     /// "" = none. Go's `Caps.NativeRoute`.
     public let nativeRoute: String
+    /// The agent can stop at a prompt of its own before its first hook (its
+    /// first-run setup, a folder trust question). Go's `Caps.StartPrompts`.
+    public let startPrompts: Bool
 
     enum CodingKeys: String, CodingKey {
         case stateEvents = "state_events"
@@ -62,6 +65,7 @@ public struct AgentSessionCapabilities: Decodable, Equatable, Sendable {
         case claudeSessionFiles = "claude_session_files"
         case wake
         case nativeRoute = "native_route"
+        case startPrompts = "start_prompts"
     }
 
     /// A line may go into the session while its agent works: mid-turn input,

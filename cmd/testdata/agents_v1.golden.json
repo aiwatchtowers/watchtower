@@ -51,7 +51,8 @@
           "analytics_context": true,
           "claude_session_files": true,
           "wake": true,
-          "native_route": "claude_socket"
+          "native_route": "claude_socket",
+          "start_prompts": false
         },
         "llm": {
           "tools": "watchtower+quick_connections",
@@ -238,7 +239,8 @@
           "analytics_context": false,
           "claude_session_files": false,
           "wake": false,
-          "native_route": "codex_appserver"
+          "native_route": "codex_appserver",
+          "start_prompts": false
         },
         "llm": {
           "tools": "watchtower+quick_connections",
@@ -460,7 +462,8 @@
           "analytics_context": false,
           "claude_session_files": false,
           "wake": false,
-          "native_route": ""
+          "native_route": "",
+          "start_prompts": false
         },
         "llm": {
           "tools": "watchtower",
@@ -604,7 +607,8 @@
           "analytics_context": false,
           "claude_session_files": false,
           "wake": false,
-          "native_route": ""
+          "native_route": "",
+          "start_prompts": true
         },
         "llm": {
           "tools": "watchtower",
@@ -621,15 +625,16 @@
           "warm_session": true,
           "claude_ai_tools": false,
           "reserve_peer": "",
-          "quota": false,
+          "quota": true,
           "connect": "none",
           "chat_gate": false,
           "assistant_connectors": false
         },
-        "launch_via_cli": false,
+        "launch_via_cli": true,
         "assistant_connectors": false,
-        "quota": false,
-        "unguarded": false
+        "quota": true,
+        "unguarded": false,
+        "prepares_session": true
       },
       "setup": {
         "found": false,
@@ -673,7 +678,7 @@
           "exact_draft": false,
           "paste_settle_ms": 150
         },
-        "transcript_lookup": "none",
+        "transcript_lookup": "stored_path",
         "worktree_dir": "",
         "settings_dirs": [],
         "env_scrub": [],
@@ -681,11 +686,22 @@
           ".local/bin/"
         ]
       },
-      "launch_pending": "its terminal launch is not built yet",
+      "launch_pending": "",
       "plan_usage": {
-        "has_usage": false,
+        "has_usage": true,
+        "title": "Antigravity",
+        "layout": "grouped",
         "notify": false,
-        "surface_breakdown": false
+        "storage": "legacy",
+        "surface_breakdown": false,
+        "optional": true,
+        "messages": {
+          "cli_missing": "Install Antigravity CLI, then retry.",
+          "unsupported_cli": "Update Antigravity CLI to read plan limits, then retry.",
+          "no_credentials": "Sign in to Antigravity CLI, then retry.",
+          "unsupported_auth": "Antigravity CLI has no plan limits for this account.",
+          "cloud_providers": {}
+        }
       },
       "copy": {
         "not_installed": "Antigravity CLI is not installed. Install it with `curl -fsSL https://antigravity.google/cli/install.sh | bash`, then run `agy login`.",
@@ -736,7 +752,8 @@
           "analytics_context": false,
           "claude_session_files": false,
           "wake": false,
-          "native_route": ""
+          "native_route": "",
+          "start_prompts": false
         },
         "llm": {
           "tools": "watchtower",

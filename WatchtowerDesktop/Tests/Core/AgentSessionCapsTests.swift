@@ -29,6 +29,7 @@ final class AgentSessionCapsTests: XCTestCase {
             XCTAssertEqual(row.failureSignal == "pull", caps.rolloutWatch && !caps.pullEndsApproval, kind.rawValue)
             XCTAssertEqual(row.sessionCaps["launch_hooks"], caps.launchHooks, kind.rawValue)
             XCTAssertEqual(row.sessionCaps["app_session_id"], caps.appSessionID, kind.rawValue)
+            XCTAssertEqual(row.sessionCaps["start_prompts"], caps.startPrompts, kind.rawValue)
             XCTAssertEqual(row.sessionCaps["analytics_context"], caps.analyticsContext, kind.rawValue)
         }
         XCTAssertEqual(AgentSessionCaps.of(AgentKind(registryID: "gemini")), .none, "an unknown agent has no caps")

@@ -1375,6 +1375,28 @@ func (db *DB) SetSessionLaunchError(ctx context.Context, id int64, l SessionLaun
 	return err
 }
 
+// ClearSessionConversation forgets the conversation l of row id, whose
+// transcript is gone, before the launch that starts a new one: its id, its
+// transcript path and everything kept per conversation, the run mark included
+// (the Desktop's resetAgentSession clears the same). false when the row was
+// launched again since (launch_gen), holds another conversation or is gone:
+// nothing is written then.
+func (db *DB) ClearSessionConversation(ctx context.Context, id int64, l SessionLaunch) (bool, error) {
+	res, err := db.ExecContext(ctx, `UPDATE terminal_sessions SET agent_session_id = NULL, agent_transcript_path = NULL,
+		agent_turn_end = NULL, agent_tool_run = 0,
+		agent_background = NULL, agent_background_at = NULL, agent_background_shells = NULL,
+		chat_question = NULL, chat_question_at = NULL, agent_turns = NULL
+		WHERE id = ? AND launch_gen = ? AND agent_session_id = ?`, id, l.Gen, l.Conversation)
+	if err != nil {
+		return false, fmt.Errorf("clearing the conversation of terminal session %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("clearing the conversation of terminal session %d: %w", id, err)
+	}
+	return n > 0, nil
+}
+
 // SessionRunMark reads row id's run mark: the stamp the row's last run wrote
 // before its agent started (StartHookPluginRun; for another agent its
 // SessionStart hook's), "" when there is none. Every other writer of

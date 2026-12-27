@@ -94,6 +94,13 @@ package struct AgentKind: RawRepresentable, Hashable, Sendable {
         sqlList(allCases.filter { $0.row?.caps.unguarded == true })
     }
 
+    /// The kinds that mint their own session id
+    /// (`AgentSessionCaps.appSessionID` false), as an SQL list; `()` when
+    /// there is none.
+    package static var sqlOwnSessionIDKinds: String {
+        sqlList(allCases.filter { !$0.session.caps.appSessionID })
+    }
+
     private static func sqlList(_ kinds: [Self]) -> String {
         "(" + kinds.map { "'\($0.rawValue)'" }.joined(separator: ",") + ")"
     }

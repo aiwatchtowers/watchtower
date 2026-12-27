@@ -112,7 +112,8 @@ extension WorkbenchesViewModel {
     /// whose id the app chooses, `TerminalCenter.hasConversation` (its
     /// transcript, or its valid stored id when it has no transcript to look
     /// up), else the agent's own (Codex's rollout at its stored path, else in
-    /// the login shell's home). A check that could not look is a failure with
+    /// the login shell's home; Antigravity's transcript at its stored path
+    /// alone). A check that could not look is a failure with
     /// its reason, never "no conversation". A shell has nothing to resume and
     /// just opens; a kind this build does not know runs nothing (A7b).
     private func hasConversationToResume(
@@ -127,6 +128,7 @@ extension WorkbenchesViewModel {
             do {
                 if agent.session.caps.appSessionID { return .success(try center.hasConversation(row)) }
                 if try center.resumesStoredID(row, home: nil) { return .success(true) }
+                if agent.session.looksUpStoredPathAlone { return .success(false) }
                 guard let home = await resolveAgentHome(agent) else {
                     return .failure(HostRestartCheckFailure(Self.hostRestartHomeUnchecked(agent)))
                 }

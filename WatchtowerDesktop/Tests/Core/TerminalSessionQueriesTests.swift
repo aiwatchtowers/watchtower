@@ -157,6 +157,31 @@ final class TerminalSessionQueriesTests: XCTestCase {
         }
     }
 
+    /// Every agent that mints its own id is reset, and only those.
+    func testResetAgentSessionFollowsWhoMintsTheID() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            let project = try TestDatabase.insertWorkbench(db)
+            for kind in AgentKind.allCases {
+                let row = try TerminalSessionQueries.create(db, .init(
+                    projectID: project, kind: .agent(kind), title: "s", folderPath: "/tmp/acme",
+                    agentSessionID: kind.session.caps.appSessionID ? "old-id" : nil
+                ))
+                try db.execute(sql: "UPDATE terminal_sessions SET agent_session_id = 'old-id' WHERE id = ?", arguments: [row.id])
+                try seedConversation(db, id: row.id)
+                try TerminalSessionQueries.resetAgentSession(db, id: row.id)
+                let after = try XCTUnwrap(TerminalSessionQueries.fetch(db, id: row.id))
+                if kind.session.caps.appSessionID {
+                    XCTAssertEqual(after.agentSessionID, "old-id", kind.rawValue)
+                } else {
+                    XCTAssertNil(after.agentSessionID, kind.rawValue)
+                    try assertConversationCleared(db, id: row.id, kind.rawValue)
+                }
+            }
+            XCTAssertFalse(AgentKind.agy.session.caps.appSessionID)
+        }
+    }
+
     func testResetAgentSessionLeavesAClaudeRowsConversationUntouched() throws {
         let queue = try TestDatabase.create()
         try queue.write { db in

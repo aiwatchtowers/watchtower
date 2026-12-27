@@ -186,7 +186,8 @@ func TestForSessionForeignHookFileIsANotice(t *testing.T) {
 	assert.Equal(t, "Placed.", w.startNotice(row))
 }
 
-// Only the agent's own sentences, the hooks' and the earlier conversation's,
+// Only the agent's own sentences, the hooks', the earlier conversation's and
+// the fresh start's,
 // are taken out of a notice, every copy of them.
 // The shared table of the Go/Swift pair: HookNoticeTests (Desktop) runs the
 // same file. {name} in a case is one of its texts.
@@ -205,6 +206,8 @@ func TestWithHookNotice(t *testing.T) {
 	assert.Equal(t, hookNotice(agent, errors.New("a: b. c")), f.Texts["old"])
 	assert.Equal(t, hookNotice(agent, errors.New("other")), f.Texts["now"])
 	assert.Equal(t, checkNotice(agent, "the folder /opt/acme is not there"), f.Texts["doubt"])
+	assert.Equal(t, freshNotice(agent, freshConversationGone), f.Texts["fresh"])
+	assert.Equal(t, freshNotice(agent, freshNoConversation), f.Texts["noid"])
 	assert.Equal(t, SetupNotRunPrefix, f.Texts["setup"])
 	var pairs []string
 	for name, text := range f.Texts {

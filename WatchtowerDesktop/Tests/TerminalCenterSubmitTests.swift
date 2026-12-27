@@ -271,6 +271,68 @@ final class TerminalCenterSubmitTests: XCTestCase {
         XCTAssertEqual(center.answerHints[s.id], .typed)
     }
 
+    /// An agy session relaunched on its conversation, an hour after its last
+    /// run reported `waiting`, with two open asks; `hasHookState` is the
+    /// states' own answer (`SessionAgentStatus.hooksReported`).
+    private func resumedAgySession(fresh: Bool) async throws -> (vm: WorkbenchesViewModel, project: Int64, row: Int64, asks: [Int64]) {
+        let acme = folder.path
+        let old = "00000000-0000-4000-8000-000000000033"
+        let started = try XCTUnwrap(SessionAgentStatus.parseStamp("2026-12-14T10:00:00.000Z"))
+        let (project, session, asks) = try await pool.write { d in
+            let p = try TestDatabase.insertWorkbench(d, folder: acme)
+            let s = try TerminalSessionQueries.create(d, .init(projectID: p, kind: .agy, title: "agy", folderPath: acme))
+            if !fresh {
+                try d.execute(sql: """
+                    UPDATE terminal_sessions SET agent_session_id = ?, agent_state = 'waiting', agent_state_at = '2026-12-14T09:00:00.000Z'
+                    WHERE id = ?
+                    """, arguments: [old, s.id])
+            }
+            let asks = try (0..<2).map { _ in try TestDatabase.insertOwnerAsk(d, projectID: p, sessionID: s.id, payload: Self.questions) }
+            return (p, try XCTUnwrap(try TerminalSessionQueries.fetch(d, id: s.id)), asks)
+        }
+        let mode = center.start(
+            session, fresh: fresh,
+            launchArgs: AgentLaunchArgs(binary: "/opt/example/agy", pathPrepend: "", args: [], sessionFlag: "-r", promptFlag: "-i"),
+            resume: !fresh
+        )
+        XCTAssertEqual(mode, fresh ? .newAgent(.agy, sessionID: nil, prompt: nil) : .resumeAgent(.agy, sessionID: old))
+        let vm = makeVM()
+        vm.asks.hasHookState = { [pool] id in
+            let rows = (try? pool?.read { try TerminalSessionQueries.fetchAgentStates($0, liveIDs: [id], now: started) }) ?? []
+            return SessionAgentStatus.resolve(rows, liveIDs: [id], startedAt: [id: started], now: started)[id]?.hooksReported == true
+        }
+        return (vm, project, session.id, asks)
+    }
+
+    /// Nothing of this run has reported: the answer is pasted and its Return
+    /// withheld; the run's first hook lets the next one go.
+    private func assertNoReturnBeforeTheRunsFirstHook(fresh: Bool) async throws {
+        let (vm, project, row, asks) = try await resumedAgySession(fresh: fresh)
+        let early = try await pickedAsk(vm, project: project, id: asks[0])
+        let first = await vm.asks.answer(early)
+
+        XCTAssertEqual(first, .typed)
+        XCTAssertEqual(processes[0].host.lines.map(\.submitIf), [false])
+        XCTAssertFalse(typed.joined().contains(0x0D), "no Return may answer a dialog no hook reports")
+
+        try await pool.write {
+            try $0.execute(sql: "UPDATE terminal_sessions SET agent_state = 'working', agent_state_at = '2026-12-14T10:00:05.000Z' WHERE id = ?",
+                           arguments: [row])
+        }
+        XCTAssertTrue(vm.asks.hasHookState(row), "the owner's first prompt ran the first hook")
+    }
+
+    /// P11: a resumed agy reports nothing until its first prompt; what the
+    /// earlier run left on the row vouches for nothing.
+    func testNoReturnAfterResumeWithoutPrompt() async throws {
+        try await assertNoReturnBeforeTheRunsFirstHook(fresh: false)
+    }
+
+    /// P10: a new agy may be at its sign-in or folder-trust question.
+    func testNoReturnBeforeFirstHook() async throws {
+        try await assertNoReturnBeforeTheRunsFirstHook(fresh: true)
+    }
+
     /// The events were lost between an answer's paste and its Return: the
     /// drawer and the pane's bar say to look at the terminal first, and the
     /// owner's Return ends the bar although every key there may answer a

@@ -666,4 +666,98 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
             XCTAssertNil(error as? WorkbenchCLIError, "only exit 3 is not-found")
         }
     }
+
+    // MARK: - An agent known by its stored path alone (Antigravity)
+
+    private func agyRow(_ project: Int64, id: String?, transcript: String?, notice: String = "") async throws -> TerminalSession {
+        let dir = folder.appendingPathComponent("acme").path
+        return try await pool.write { db in
+            let row = try TerminalSessionQueries.create(db, .init(projectID: project, kind: .agy, title: "a", folderPath: dir))
+            try db.execute(
+                sql: "UPDATE terminal_sessions SET agent_session_id = ?, agent_transcript_path = ?, start_notice = ? WHERE id = ?",
+                arguments: [id, transcript, notice, row.id]
+            )
+            return try XCTUnwrap(try TerminalSessionQueries.fetch(db, id: row.id))
+        }
+    }
+
+    private func agyVM() -> WorkbenchesViewModel {
+        argsResult = .success(AgentLaunchArgs(
+            binary: "/opt/example/agy", pathPrepend: "", args: [], sessionFlag: "-r", promptFlag: "-i"
+        ))
+        let vm = makeVM()
+        vm.resolveAgentHome = { _ in XCTFail("the stored path needs no home"); return nil }
+        return vm
+    }
+
+    private func notice(_ id: Int64) async throws -> String? {
+        try await pool.read {
+            try String.fetchOne($0, sql: "SELECT COALESCE(start_notice, '') FROM terminal_sessions WHERE id = ?", arguments: [id])
+        }
+    }
+
+    /// The transcript is there: the conversation resumes, and the sentence of
+    /// an earlier fresh start goes.
+    func testAgyRelaunchResumesByItsStoredPath() async throws {
+        let p = try await workbench()
+        let file = folder.appendingPathComponent("t.jsonl")
+        try Data("{}".utf8).write(to: file)
+        let old = HookNotice.startedFresh(.conversationGone, agent: AgentKind.agy.displayName)
+        let row = try await agyRow(p, id: storedID, transcript: file.path, notice: "Placed. " + old)
+        let vm = agyVM()
+
+        await vm.open(row)
+
+        XCTAssertTrue(lastScript.hasSuffix(" '-r' '\(storedID)'"), lastScript)
+        let (after, said) = (try await stored(row.id), try await notice(row.id))
+        XCTAssertEqual(after?.agentSessionID, storedID)
+        XCTAssertEqual(said, "Placed.")
+        XCTAssertNil(vm.startNotice[p])
+    }
+
+    /// The transcript is gone: the id goes with it, the session starts fresh
+    /// without a session flag, and the notice says why.
+    func testAgyRelaunchWithoutItsTranscriptStartsFresh() async throws {
+        let p = try await workbench()
+        let row = try await agyRow(p, id: storedID, transcript: folder.appendingPathComponent("gone.jsonl").path)
+        let vm = agyVM()
+
+        await vm.open(row)
+
+        XCTAssertTrue(lastScript.hasSuffix(" '/opt/example/agy'"), lastScript)
+        let (after, said) = (try await stored(row.id), try await notice(row.id))
+        XCTAssertNil(after?.agentSessionID)
+        XCTAssertNil(after?.transcriptPath)
+        let sentence = HookNotice.startedFresh(.conversationGone, agent: AgentKind.agy.displayName)
+        XCTAssertEqual(said, sentence)
+        XCTAssertEqual(vm.startNotice[p], sentence)
+    }
+
+    /// A row whose first run ended before any hook has no id to resume.
+    func testAgyRelaunchWithoutAnIDStartsFresh() async throws {
+        let p = try await workbench()
+        let row = try await agyRow(p, id: nil, transcript: nil)
+        let vm = agyVM()
+
+        await vm.open(row)
+
+        XCTAssertTrue(lastScript.hasSuffix(" '/opt/example/agy'"), lastScript)
+        let said = try await notice(row.id)
+        XCTAssertEqual(said, HookNotice.startedFresh(.noConversation, agent: AgentKind.agy.displayName))
+    }
+
+    /// A launch that did not start says nothing of a fresh session.
+    func testAgyRelaunchThatDoesNotStartLeavesNoSentence() async throws {
+        let p = try await workbench()
+        let row = try await agyRow(p, id: nil, transcript: nil)
+        let vm = agyVM()
+        argsResult = .failure(WorkbenchCLIError.refused("no"))
+
+        await vm.open(row)
+
+        XCTAssertTrue(processes.isEmpty)
+        let said = try await notice(row.id)
+        XCTAssertEqual(said, "")
+        XCTAssertNil(vm.startNotice[p])
+    }
 }

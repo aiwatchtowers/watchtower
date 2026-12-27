@@ -3,7 +3,8 @@ import GRDB
 
 /// The sentences a row's start notice (`terminal_sessions.start_notice`)
 /// says about the launch of an agent launched per session: hooks that did not
-/// go in, and an earlier conversation that could not be checked for.
+/// go in, and an earlier conversation that could not be checked for; and about
+/// a relaunch that had no conversation to resume (`startedFresh`).
 /// Go twin, a dual path: `withHookNotice` and `recordHookNotice`
 /// (internal/sessionstart/session_args.go); `HookNoticeTests` and Go's
 /// `TestWithHookNotice` run one table (testdata/start_notice.json).
@@ -19,8 +20,22 @@ package enum HookNotice {
             ("Watchtower's \(displayName) hooks are not installed, so the board will not follow this session: ",
              ". Watchtower tries again at the next start."),
             ("Watchtower could not check for an earlier \(displayName) conversation of this session: ",
-             ". A new conversation starts.")
+             ". A new conversation starts."),
+            ("This \(displayName) session started fresh: ", ". Your next message begins a new conversation.")
         ]
+    }
+
+    /// Why a relaunch started fresh. Go's `freshNoConversation` and
+    /// `freshConversationGone` (internal/sessionstart/session_args.go).
+    package enum FreshReason: String {
+        case noConversation = "it has no saved conversation yet"
+        case conversationGone = "its saved conversation is gone"
+    }
+
+    /// The sentence of a relaunch that resumed nothing. Go's `freshNotice`.
+    package static func startedFresh(_ reason: FreshReason, agent displayName: String) -> String {
+        let frame = frames(displayName)[2]
+        return frame.head + reason.rawValue + frame.tail
     }
 
     /// `held` with the agent's sentences, every copy of them, replaced by
@@ -41,7 +56,7 @@ package enum HookNotice {
     }
 
     /// The agent's sentences in `held`, each once: the hooks', then the
-    /// earlier conversation's.
+    /// earlier conversation's, then the fresh start's.
     package static func sentences(in held: String, agent displayName: String) -> [String] {
         split(held, agent: displayName).found.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
     }

@@ -643,6 +643,22 @@ final class HostRestartStepTests: XCTestCase {
         XCTAssertNil(try list())
     }
 
+    /// An agent whose stored path is all there is to look at needs no login
+    /// shell: without its transcript there is no conversation to go back to.
+    func testAStoredPathRowIsCheckedWithoutAHome() async throws {
+        vm.resolveAgentHome = { _ in XCTFail("the stored path needs no home"); return nil }
+        let row = try await sessionRow(kind: .agy)
+        await launch(listing: [run(row.id, pid: 5150)])
+        let step = makeStep()
+        await step.runIfNeeded()
+        await step.pressContinue()
+
+        XCTAssertEqual(step.phase, .finished)
+        XCTAssertEqual(factoryCalls, 0)
+        XCTAssertTrue(vm.resumeFailed.contains(row.id))
+        XCTAssertNil(try list())
+    }
+
     /// F5: a row that could not even be read stays in the list for Retry.
     func testARowThatCannotBeReadStaysInTheList() async throws {
         let row = try await sessionRow()

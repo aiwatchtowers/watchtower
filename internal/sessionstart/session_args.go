@@ -93,6 +93,23 @@ const (
 	checkNoticeTail = ". A new conversation starts."
 )
 
+// freshNoticeHead and freshNoticeTail frame the sentence for a session that
+// was opened again and has no conversation to go back to (freshNotice).
+const (
+	freshNoticeHead = "This %s session started fresh: "
+	freshNoticeTail = ". Your next message begins a new conversation."
+)
+
+// Why a session started fresh. Swift: HookNotice.
+const (
+	freshNoConversation   = "it has no saved conversation yet"
+	freshConversationGone = "its saved conversation is gone"
+)
+
+func freshNotice(agent harness.Harness, why string) string {
+	return fmt.Sprintf(freshNoticeHead, agent.Info().DisplayName) + why + freshNoticeTail
+}
+
 func checkNotice(agent harness.Harness, why string) string {
 	return fmt.Sprintf(checkNoticeHead, agent.Info().DisplayName) + why + checkNoticeTail
 }
@@ -102,7 +119,7 @@ func hookNotice(agent harness.Harness, err error) string {
 }
 
 // withHookNotice is the start notice held with agent's sentences of earlier
-// launches (hookNotice, checkNotice), every copy of them, replaced by
+// launches (hookNotice, checkNotice, freshNotice), every copy of them, replaced by
 // sentence, this launch's ("" = it has none). A sentence runs from its tail
 // back to the nearest head of its kind; everything else (the placement, the
 // setup command, a head without its tail) stays. The setup command's line
@@ -111,7 +128,8 @@ func hookNotice(agent harness.Harness, err error) string {
 // testdata/start_notice.json.
 func withHookNotice(held string, agent harness.Harness, sentence string) string {
 	kept := []string{held}
-	for _, frame := range [][2]string{{hookNoticeHead, hookNoticeTail}, {checkNoticeHead, checkNoticeTail}} {
+	for _, frame := range [][2]string{{hookNoticeHead, hookNoticeTail}, {checkNoticeHead, checkNoticeTail},
+		{freshNoticeHead, freshNoticeTail}} {
 		head := fmt.Sprintf(frame[0], agent.Info().DisplayName)
 		for i := 0; i < len(kept); i++ { // the text after a sentence is the next part
 			first := strings.Index(kept[i], head)

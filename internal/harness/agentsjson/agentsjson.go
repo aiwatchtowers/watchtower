@@ -91,10 +91,11 @@ type Caps struct {
 	Quota               bool                 `json:"quota"`
 	// Unguarded: Watchman takes no session of it (harness.Caps.Unguarded).
 	Unguarded bool `json:"unguarded"`
-	// PreparesSession: launch-args writes files for one session
-	// (harness.SessionPreparer), and the session's run marks itself.
+	// PreparesSession: launch-args prepares files for one session
+	// (harness.SessionPreparer).
 	PreparesSession bool `json:"prepares_session,omitempty"`
-	// HookPlugin: a plugin of ours runs its hooks (harness.Caps.HookPlugin).
+	// HookPlugin: a plugin of ours runs its hooks, and the session's run marks
+	// itself (harness.Caps.HookPlugin).
 	HookPlugin bool `json:"hook_plugin,omitempty"`
 }
 

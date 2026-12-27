@@ -514,9 +514,10 @@ package enum TerminalSessionQueries {
         try db.requireUpdated(orThrow: TerminalSessionQueryError.notFound(id))
     }
 
-    /// "Start fresh" on a codex row: NULLs the stored session id and
-    /// transcript path, so the next launch starts a new Codex session whose
-    /// first SessionStart reports the new id, and clears the old
+    /// "Start fresh" on the row of an agent that mints its own session id
+    /// (`AgentSessionCaps.appSessionID` false: Codex, Antigravity): NULLs the
+    /// stored session id and transcript path, so the next launch starts a new
+    /// session whose first hook reports the new id, and clears the old
     /// conversation's columns, run mark included, as `replaceAgentSessionID`
     /// does. Go's first Codex SessionStart (`SetTerminalAgentSessionID`)
     /// clears the same ones, run mark included, when it stores the id, and
@@ -528,7 +529,7 @@ package enum TerminalSessionQueries {
             sql: """
                 UPDATE terminal_sessions SET agent_session_id = NULL, agent_transcript_path = NULL,
                 \(try conversationResetColumns(db))
-                WHERE id = ? AND kind = 'codex'
+                WHERE id = ? AND kind IN \(AgentKind.sqlOwnSessionIDKinds)
                 """,
             arguments: [id]
         )

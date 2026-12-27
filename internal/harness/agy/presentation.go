@@ -8,14 +8,14 @@ import (
 // Presentation is the module's UI copy and the Desktop's terminal profile.
 // The composer's keys were not captured: Enter submits and the pauses are
 // the other agents', no newline key and no exact Backspace is claimed. The
-// Desktop has no reader of agy's transcript, and its binary lookup probes
-// the install script's ~/.local/bin, as findBinary does.
+// Desktop finds a conversation by the transcript path the hooks stored on the
+// row, and its binary lookup probes the install script's ~/.local/bin, as findBinary does.
 func (module) Presentation() harness.Presentation {
 	return harness.Presentation{
 		Session: &harness.SessionProfile{
 			Input: harness.InputProfile{Submit: "\r", ExactDraft: adapter{}.ComposerExactBackspace(),
 				SettleMS: 500, PasteSettleMS: 150},
-			TranscriptLookup: "none",
+			TranscriptLookup: harness.LookupStoredPath,
 			SettingsDirs:     []string{},
 			EnvScrub:         []string{},
 			PathProbeDirs:    []string{".local/bin/"},
