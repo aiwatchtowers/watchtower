@@ -81,9 +81,6 @@ final class StreamDeckAnswerReceiver {
     private var nonces: [String: Duration] = [:]
     /// Automations whose start has not returned: their run may not be stored yet.
     private var starting: Set<Int64> = []
-    /// How many starts of each automation queued a run, so a press whose read
-    /// was older than that run still sees it.
-    private var queued: [Int64: Int] = [:]
 
     init(keys: StreamDeckKeyStore, environment: Environment) {
         self.keys = keys
@@ -300,7 +297,6 @@ final class StreamDeckAnswerReceiver {
     /// form is its own confirmation.
     private func start(_ message: StreamDeckAutomationMessage, _ envelope: Envelope) async throws(Refused) {
         guard let quickRun = environment.quickRun() else { throw Refused(.notOpenYet) }
-        let queuedBefore = queued[message.automation]
         let read: QuickRunCenter.DeckAutomation?
         do {
             read = try await quickRun.deckAutomation(id: message.automation)
@@ -322,15 +318,10 @@ final class StreamDeckAnswerReceiver {
         // the start. An open form comes forward whoever's it is.
         let isFirst = starting.insert(message.automation).inserted
         defer { if isFirst { starting.remove(message.automation) } }
-        guard quickRun.formIsOpen || (isFirst && queued[message.automation] == queuedBefore) else {
-            throw Refused(.alreadyRunning)
-        }
+        guard quickRun.formIsOpen || isFirst else { throw Refused(.alreadyRunning) }
         do {
-            let outcome = try await quickRun.startFromDeck(read.row) { reply("opened", to: envelope.nonce) }
-            switch outcome {
-            case .started, .coalesced: queued[message.automation, default: 0] += 1
-            default: break // the form closed without Run
-            }
+            // A form closed without Run is no refusal.
+            _ = try await quickRun.startFromDeck(read.row) { reply("opened", to: envelope.nonce) }
         } catch {
             throw Refused(.startFailed, detail: Self.code(of: error))
         }
