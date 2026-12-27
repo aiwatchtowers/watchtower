@@ -212,3 +212,25 @@ func TestDenyGuardStop_EndsWatchmansMerge(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, lost)
 }
+
+// A stop the agent went on without is settled with no word about the merge:
+// Watchman's check and pass of it stay.
+func TestSettleGuardStop_KeepsWatchmansMerge(t *testing.T) {
+	d := ownerStopDB(t)
+	home, err := d.HomeFolderID(context.Background(), 1)
+	require.NoError(t, err)
+	settle := func() {
+		id := ownerStop(t, d, 1, "call", wmGuardNow, func(it *WatchmanItem) { it.MergePR = &GuardPR{Repo: "acme/x", Number: 48} })
+		require.NoError(t, d.WithTx(func(tx *sql.Tx) error { _, err := d.SettleGuardStopTx(tx, id, wmGuardNow); return err }))
+		open, err := d.GuardStopOpen(context.Background(), id, wmGuardNow)
+		require.NoError(t, err)
+		assert.False(t, open)
+	}
+	id, lease := wmMergeCheck(t, d, 1, wmGuardNow)
+	settle()
+	ok, err := wmAllowMerge(t, d, id, lease, "pinned", GuardPR{Repo: "acme/x", Number: 48, Head: "abc"}, home, wmGuardNow)
+	require.NoError(t, err)
+	require.True(t, ok)
+	settle()
+	assert.True(t, wmTakePass(t, d, 1, GuardByWatchman, wmGuardNow, "pinned").Passed)
+}

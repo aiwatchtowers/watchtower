@@ -341,6 +341,13 @@ func (db *DB) DenyGuardStopTx(tx *sql.Tx, itemID int64, now time.Time) (settled 
 	})
 }
 
+// SettleGuardStopTx settles a stop the agent went on without, and the
+// session's same ones: nobody said no, so Watchman's own check or pass of the
+// pull request stays. settled as in AllowGuardStopTx.
+func (db *DB) SettleGuardStopTx(tx *sql.Tx, itemID int64, now time.Time) (settled bool, err error) {
+	return answerGuardStop(tx, itemID, now, func(*WatchmanItem) error { return settleGuardStops(tx, now, `id = ?`, itemID) })
+}
+
 // answerGuardStop runs answer on the open stop itemID and settles the same
 // ones of its session.
 func answerGuardStop(tx *sql.Tx, itemID int64, now time.Time, answer func(*WatchmanItem) error) (settled bool, err error) {
