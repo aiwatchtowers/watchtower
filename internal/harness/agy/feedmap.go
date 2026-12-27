@@ -218,6 +218,9 @@ func (cs calls) result(s feedStep) (c call, child string, ok bool) {
 		cs.end()
 		return call{}, "", false
 	}
+	if cs[i].ended { // the result it was given is of another call
+		cs.end()
+	}
 	cs[i].ended, cs[i].made = true, true
 	return cs[i], child, true
 }
@@ -323,7 +326,7 @@ func (m *mapper) lostAgent() {
 		return
 	}
 	m.lost = true
-	e := notice(agentSuffix, problemTitle, problemText)
+	e := notice(agentSuffix, problemTitle, lostAgentText)
 	if !m.at.IsZero() {
 		e.At = m.at
 	}

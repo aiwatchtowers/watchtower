@@ -27,12 +27,14 @@ const (
 	problemSuffix = ":feed-error"
 	problemTitle  = "Couldn't read Antigravity's transcript"
 	// agentSuffix is the same notice about a subagent's transcript.
-	agentSuffix  = ":feed-agent-error"
-	problemText  = "Part of this chat may be missing here; the terminal has all of it. Watchtower tries again by itself."
-	formatSuffix = ":feed-format"
-	formatTitle  = "This Antigravity writes a chat format Watchtower does not know"
-	tooLongTitle = "A part of this chat is too long to show here"
-	formatText   = "Part of this chat is not shown here; the terminal has all of it. A newer Watchtower may read it."
+	agentSuffix = ":feed-agent-error"
+	problemText = "Part of this chat may be missing here; the terminal has all of it. Watchtower tries again by itself."
+	// lostAgentText makes no promise: no later read takes that notice back.
+	lostAgentText = "Part of this chat may be missing here; the terminal has all of it."
+	formatSuffix  = ":feed-format"
+	formatTitle   = "This Antigravity writes a chat format Watchtower does not know"
+	tooLongTitle  = "A part of this chat is too long to show here"
+	formatText    = "Part of this chat is not shown here; the terminal has all of it. A newer Watchtower may read it."
 	// tailBytes before the cursor tell whether the file is still the one that was read.
 	tailBytes = 4 << 10
 	// lookback is how far before a cursor a call or a subagent is searched.

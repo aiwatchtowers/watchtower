@@ -240,34 +240,38 @@ func TestAgyDeclinedSiblingEndsTheTurn(t *testing.T) {
 	assert.False(t, turn.Aborted)
 }
 
+// answerWith is an answer with the calls cs: a tool's name, or a subagent's role.
+func answerWith(cs ...string) string {
+	var out []string
+	for _, c := range cs {
+		if c == "run_command" || c == "read_file" {
+			out = append(out, `{"name":"`+c+`","args":{}}`)
+			continue
+		}
+		out = append(out, `{"name":"invoke_subagent","args":{"Role":"`+c+`"}}`)
+	}
+	return stepLine(stepModel, "", `,"tool_calls":[`+strings.Join(out, ",")+`]`)
+}
+
+// endedAs is a tool's result of that status.
+func endedAs(status string) string {
+	return strings.Replace(resultLine("x"), `"DONE"`, `"`+status+`"`, 1)
+}
+
 // Results that come in another order than the calls cost no subagent, in the
 // chat and on the live line.
 func TestAgyFeedLateSubagentResults(t *testing.T) {
-	calls := func(cs ...string) string { // a tool's name, or a subagent's role
-		var out []string
-		for _, c := range cs {
-			if c == "run_command" || c == "read_file" {
-				out = append(out, `{"name":"`+c+`","args":{}}`)
-				continue
-			}
-			out = append(out, `{"name":"invoke_subagent","args":{"Role":"`+c+`"}}`)
-		}
-		return stepLine(stepModel, "", `,"tool_calls":[`+strings.Join(out, ",")+`]`)
-	}
-	ended := func(status string) string {
-		return strings.Replace(resultLine("x"), `"DONE"`, `"`+status+`"`, 1)
-	}
 	kid, other := resultLine(createdKid), resultLine(strings.Replace(createdKid, kidID, rootID, 1))
 	array := `{"step_index":1,"type":"GENERIC","status":"DONE","content":[{"text":"x"}]}` + "\n"
 	for name, c := range map[string]struct {
 		text string
 		want map[string]string // subagent -> role
 	}{
-		"ERROR first":              {calls("A", "run_command") + ended("ERROR") + kid, map[string]string{kidID: "A"}},
-		"CANCELED first":           {calls("A", "run_command") + ended("CANCELED") + kid, map[string]string{kidID: "A"}},
-		"DONE first":               {calls("A", "run_command") + ended("DONE") + kid, map[string]string{kidID: "A"}},
-		"two, ERROR first":         {calls("A", "B", "run_command") + ended("ERROR") + kid + other, map[string]string{kidID: "B", rootID: "A"}},
-		"first one's body unknown": {calls("A", "B", "read_file") + array + kid + ended("DONE"), map[string]string{kidID: "B"}},
+		"ERROR first":              {answerWith("A", "run_command") + endedAs("ERROR") + kid, map[string]string{kidID: "A"}},
+		"CANCELED first":           {answerWith("A", "run_command") + endedAs("CANCELED") + kid, map[string]string{kidID: "A"}},
+		"DONE first":               {answerWith("A", "run_command") + endedAs("DONE") + kid, map[string]string{kidID: "A"}},
+		"two, ERROR first":         {answerWith("A", "B", "run_command") + endedAs("ERROR") + kid + other, map[string]string{kidID: "B", rootID: "A"}},
+		"first one's body unknown": {answerWith("A", "B", "read_file") + array + kid + endedAs("DONE"), map[string]string{kidID: "B"}},
 	} {
 		chat, live := map[string]string{}, map[string]string{}
 		for _, e := range readFeed(t, convAt(transcriptWith(t, c.text)), nil).Entries {
@@ -283,6 +287,30 @@ func TestAgyFeedLateSubagentResults(t *testing.T) {
 			assert.Equal(t, c.want, live, name)
 		}
 	}
+}
+
+// A result a subagent's creation comes after was another call's: no command
+// stays in the live line when every call has its result.
+func TestAgyLiveLateSubagentResults(t *testing.T) {
+	kid, other := resultLine(createdKid), resultLine(strings.Replace(createdKid, kidID, rootID, 1))
+	for name, text := range map[string]string{
+		"DONE first":                     answerWith("A", "run_command") + endedAs("DONE") + kid,
+		"ERROR first":                    answerWith("A", "run_command") + endedAs("ERROR") + kid,
+		"CANCELED first":                 answerWith("A", "run_command") + endedAs("CANCELED") + kid,
+		"in call order":                  answerWith("A", "run_command") + kid + endedAs("DONE"),
+		"two, the command first":         answerWith("A", "B", "run_command") + endedAs("DONE") + kid + other,
+		"two, the command in the middle": answerWith("A", "B", "run_command") + kid + endedAs("DONE") + other,
+		"two, in call order":             answerWith("A", "B", "run_command") + kid + other + endedAs("DONE"),
+	} {
+		live, err := sessionfeed.LiveOf(convAt(transcriptWith(t, text)), false, time.Now())
+		require.NoError(t, err, name)
+		require.NotNil(t, live, name)
+		assert.Empty(t, live.Current, name)
+	}
+	live, err := sessionfeed.LiveOf(convAt(transcriptWith(t, answerWith("A", "run_command")+kid)), false, time.Now())
+	require.NoError(t, err)
+	require.NotNil(t, live)
+	assert.NotEmpty(t, live.Current, "the command still runs")
 }
 
 // denyAccess takes all access to path away until the test ends; the test is
@@ -302,7 +330,8 @@ func denyAccess(t *testing.T, path string) {
 // A subagent's transcript that is there but cannot be read is said once and
 // proves nothing; the chat goes on. A missing one or a link is no failure.
 func TestAgyFeedChildCannotBeRead(t *testing.T) {
-	problem := shown{"event", "Couldn't read Antigravity's transcript", problemText}
+	assert.NotContains(t, lostAgentText, "again", "nothing reads that transcript again")
+	problem := shown{"event", "Couldn't read Antigravity's transcript", lostAgentText}
 	stranger := shown{"event", "Message from another agent", "pear"}
 	one, two := shown{"owner", "", "one"}, shown{"owner", "", "two"}
 	for name, c := range map[string]struct {
