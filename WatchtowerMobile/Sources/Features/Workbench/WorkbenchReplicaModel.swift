@@ -18,6 +18,8 @@ struct WorkbenchReplicaSnapshot: Equatable {
     /// The Claude Code permission prompts live board sessions wait on
     /// (#517); the hub publishes only pending ones.
     var permissionRequests: [PermissionRequest] = []
+    /// What Watchman has of each unfinished session; empty from a hub older than the slice.
+    var watchmanSessions: [WatchmanSession] = []
     var heartbeat: HeartbeatPayload?
     /// The hub's `device_grant` records (spec §4.13); `grant(for:)` picks
     /// this phone's. An undecodable one is left out.
@@ -41,7 +43,8 @@ struct WorkbenchReplicaSnapshot: Equatable {
     /// The slice kinds this snapshot decodes.
     static let kinds: [SliceKind] = [
         Workbench.sliceKind, WorkbenchTarget.sliceKind, TerminalSessionState.sliceKind,
-        OwnerAsk.sliceKind, WorkbenchComment.sliceKind, PermissionRequest.sliceKind, .heartbeat, .deviceGrant
+        OwnerAsk.sliceKind, WorkbenchComment.sliceKind, PermissionRequest.sliceKind, WatchmanSession.sliceKind,
+        .heartbeat, .deviceGrant
     ]
 
     /// Reads from an ALREADY-OPEN database, so it runs inside a
@@ -57,6 +60,9 @@ struct WorkbenchReplicaSnapshot: Equatable {
         snapshot.comments = try snapshot.decodeAll(WorkbenchComment.self, store: store, from: db, cache: cache, versions: versions)
         snapshot.permissionRequests = try snapshot.decodeAll(
             PermissionRequest.self, store: store, from: db, cache: cache, versions: versions
+        )
+        snapshot.watchmanSessions = try snapshot.decodeAll(
+            WatchmanSession.self, store: store, from: db, cache: cache, versions: versions
         )
         snapshot.heartbeat = try cache.value(HeartbeatPayload.recordName, version: versions[.heartbeat] ?? 0) {
             try ReplicaStore.heartbeat(from: db, store: store)

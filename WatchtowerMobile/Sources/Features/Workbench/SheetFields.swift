@@ -5,14 +5,17 @@ import SwiftUI
 /// fill under a hairline.
 struct SheetField<Content: View>: View {
     let label: String
+    /// Beside the label, as "Drafted from #432".
+    var badge: PillItem?
     @ViewBuilder let content: Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
-            Text(label)
-                .font(TypeScale.meta)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, Spacing.small)
+            HStack(spacing: Spacing.regular) {
+                Text(label).font(TypeScale.meta).foregroundStyle(.secondary)
+                if let badge { Pill(item: badge) }
+            }
+            .padding(.horizontal, Spacing.small)
             content
                 .font(TypeScale.rowTitle)
                 .padding(.horizontal, Spacing.cozy)

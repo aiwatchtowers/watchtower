@@ -160,6 +160,152 @@ func (h *Handlers) withLateOutcome(ctx context.Context, r actions.Request, name,
 	return actions.Outcome{Status: wire.StatusHeld}
 }
 
+// withSession puts the started session's id (0: none yet) into o's result.
+func withSession(o actions.Outcome, sessionID int64) actions.Outcome {
+	if sessionID == 0 {
+		return o
+	}
+	result := map[string]any{"session_id": sessionID}
+	for k, v := range o.Result {
+		if k != "session_id" {
+			result[k] = v
+		}
+	}
+	o.Result = result
+	return o
+}
+
+// withStartedSession is withLateOutcome for work that starts a session and
+// then goes on (watchman_start, #3675): the phone gets the session as soon as
+// it runs, not when the work ends. launched stores the id and lets the handler
+// answer held {"session_id"}. The id goes, in one transaction, into the row
+// and into the action's begun ledger record, so a process that stops later
+// leaves it for the next one's outcome_unknown: before held is committed the
+// next pass answers from the ledger and the row is dropped, after it the row
+// is echoed late. Work calls it once, right after the launch. A launch past
+// the deadline finds its row there already and writes its id into it.
+//
+// Every outcome after launched carries the session's id: a failed one with an
+// id means the session was started. Without a late-echo writer, or when the
+// row cannot be stored, the work goes on with no early answer, and a deadline
+// that passes then answers outcome_unknown with the id.
+func (h *Handlers) withStartedSession(ctx context.Context, r actions.Request,
+	work func(ctx context.Context, launched func(sessionID int64)) actions.Outcome) actions.Outcome {
+	s, name := h.d.Running, r.Action.Kind
+	var (
+		mu      sync.Mutex // guards the three below, and serializes the row's writes
+		session int64
+		kept    bool // the row is stored: the answer is held, the outcome a late echo
+		over    bool // answered outcome_unknown: nothing echoes the outcome
+	)
+	ready := make(chan struct{}) // closed when launched kept the row
+	launched := func(id int64) {
+		mu.Lock()
+		defer mu.Unlock()
+		session = id
+		switch {
+		case over || h.d.LateEcho == nil:
+		case kept:
+			if err := h.runningSession(r, id); err != nil {
+				log.Printf("hub handlers: a running %s's session was not kept: %v", name, err)
+			}
+		default:
+			if err := h.keepRunning(r, id); err != nil {
+				log.Printf("hub handlers: a started %s was not kept: %v", name, err)
+				return
+			}
+			kept = true
+			close(ready)
+		}
+	}
+	s.wg.Add(1) // before the work starts, so Wait never misses it
+	done := h.run(ctx, name, func(ctx context.Context) actions.Outcome { return work(ctx, launched) })
+	t := time.NewTimer(h.d.Timeout)
+	defer t.Stop()
+	var o actions.Outcome
+	ended := false
+	select {
+	case o = <-done:
+		ended = true
+	case <-ready:
+	case <-t.C:
+	case <-ctx.Done():
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if ended && !kept {
+		s.wg.Done()
+		return withSession(o, session)
+	}
+	if !kept {
+		// The deadline: before the launch, or after one whose row could not
+		// be stored (not tried again).
+		err := errors.New("its row was refused at the launch")
+		if session == 0 && h.d.LateEcho != nil {
+			err = h.keepRunning(r, 0)
+		}
+		if err != nil {
+			over = true
+			s.wg.Done()
+			log.Printf("hub handlers: a %s past its deadline was not kept: %v", name, err)
+			return withSession(failed(reasonOutcomeUnknown, startTimeoutMessage), session)
+		}
+		kept = true
+	}
+	go func() {
+		defer s.wg.Done()
+		if !ended {
+			o = <-done
+		}
+		mu.Lock()
+		o := withSession(o, session)
+		mu.Unlock()
+		if s.afterWork != nil {
+			s.afterWork()
+		}
+		s.lateEcho(r, o)
+	}()
+	return withSession(actions.Outcome{Status: wire.StatusHeld}, session)
+}
+
+// keepRunning stores r as running, with its session's id when it is known,
+// and marks it live first: a hub started meanwhile must not take the row for
+// a dead process's.
+func (h *Handlers) keepRunning(r actions.Request, sessionID int64) error {
+	s, k := h.d.Running, keyOf(r)
+	s.mu.Lock()
+	s.live[k] = true
+	s.mu.Unlock()
+	err := h.saveRunningSession(r, sessionID)
+	if err != nil {
+		s.mu.Lock()
+		delete(s.live, k)
+		s.mu.Unlock()
+	}
+	return err
+}
+
+// runningSession writes the session's id into r's row, through the sidecar of
+// the hub attached last: the one that accepted r may be closed by now.
+func (h *Handlers) runningSession(r actions.Request, sessionID int64) error {
+	s := h.d.Running
+	s.mu.Lock()
+	st := s.st
+	s.mu.Unlock()
+	if st == nil {
+		st = h.d.Store
+	}
+	return st.WithTx(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE running_actions SET session_id = ? WHERE record_name = ? AND linked_at = ?`,
+			sessionID, r.RecordName, r.LinkedAt.UnixMilli())
+		if err != nil {
+			return err
+		}
+		return keepInterruptedSession(tx, r, sessionID)
+	})
+}
+
 // lateEcho writes a running action's late outcome through the attached hub
 // and forgets its row. A late echo the processor refuses as undecided (the
 // apply that answered held never committed, the phone was re-linked or
@@ -227,7 +373,8 @@ func (s *Running) lateEcho(r actions.Request, o actions.Outcome) {
 // and writes nothing): work still live in this
 // process goes on (its echo comes when it ends), work that ended while no
 // hub was attached is echoed with its own outcome, and the rest — work of a
-// process that stopped — is echoed outcome_unknown, never run again. Rows
+// process that stopped — is echoed outcome_unknown (with the session it had
+// started, when the row names one), never run again. Rows
 // that cannot be read leave the kept outcomes for the next start.
 func (h *Handlers) StartRunning() {
 	// The held phone lines' owed late echoes start here too (#2573).
@@ -246,7 +393,8 @@ func (h *Handlers) StartRunning() {
 		return
 	}
 	var todo []lateOutcome
-	for _, r := range reqs {
+	for _, kept := range reqs {
+		r := kept.r
 		k := keyOf(r)
 		if s.live[k] {
 			continue
@@ -255,7 +403,7 @@ func (h *Handlers) StartRunning() {
 		if ok {
 			delete(s.done, k)
 		} else {
-			late = lateOutcome{r, failed(reasonOutcomeUnknown, restartedRunningMessage)}
+			late = lateOutcome{r, withSession(failed(reasonOutcomeUnknown, restartedRunningMessage), kept.session)}
 		}
 		s.live[k] = true // ours to decide now
 		todo = append(todo, late)
@@ -329,7 +477,11 @@ func (h *Handlers) StopRunning() {
 }
 
 // saveRunning keeps r as running past its deadline: its identity only.
-func (h *Handlers) saveRunning(r actions.Request) error {
+func (h *Handlers) saveRunning(r actions.Request) error { return h.saveRunningSession(r, 0) }
+
+// saveRunningSession is saveRunning with the id of the session r started
+// (0: none known).
+func (h *Handlers) saveRunningSession(r actions.Request, sessionID int64) error {
 	if h.d.Store == nil {
 		return errors.New("no sidecar")
 	}
@@ -344,11 +496,20 @@ func (h *Handlers) saveRunning(r actions.Request) error {
 	created := float64(a.CreatedAt.UnixMilli()) / 1000
 	return h.d.Store.WithTx(context.Background(), func(tx *sql.Tx) error {
 		_, err := tx.Exec(`INSERT INTO running_actions
-			(record_name, linked_at, device_id, action_id, kind, entity_id, action_seq, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			r.RecordName, r.LinkedAt.UnixMilli(), r.Device.String(), a.ID, a.Kind, a.EntityID, seq, created)
-		return err
+			(record_name, linked_at, device_id, action_id, kind, entity_id, action_seq, created_at, session_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0))`,
+			r.RecordName, r.LinkedAt.UnixMilli(), r.Device.String(), a.ID, a.Kind, a.EntityID, seq, created, sessionID)
+		if err != nil || sessionID == 0 {
+			return err
+		}
+		return keepInterruptedSession(tx, r, sessionID)
 	})
+}
+
+// keepInterruptedSession leaves the session's id in the ledger too: until
+// held is committed, the ledger and not the row answers a restart.
+func keepInterruptedSession(tx *sql.Tx, r actions.Request, sessionID int64) error {
+	return actions.KeepInterrupted(tx, r, map[string]any{"session_id": sessionID})
 }
 
 func forgetRunning(st *state.Store, k runKey) error {
@@ -358,20 +519,29 @@ func forgetRunning(st *state.Store, k runKey) error {
 	})
 }
 
+// runningAction is a kept row: its request and the session it started (0:
+// none known).
+type runningAction struct {
+	r       actions.Request
+	session int64
+}
+
 // runningActions reads every kept running action as the request its late
 // echo answers: the stored identity, with empty params (the phone decodes
-// params as an object). A row whose device id does not parse is dropped.
-func runningActions(st *state.Store) ([]actions.Request, error) {
+// params as an object), and the session it started. A row whose device id
+// does not parse is dropped.
+func runningActions(st *state.Store) ([]runningAction, error) {
 	type row struct {
 		record, device, id, kind string
 		link                     int64
 		entity                   sql.NullString
 		seq                      sql.NullInt64
 		created                  float64
+		session                  sql.NullInt64
 	}
 	var rows []row
 	err := st.ReadTx(context.Background(), func(tx *sql.Tx) error {
-		rs, err := tx.Query(`SELECT record_name, linked_at, device_id, action_id, kind, entity_id, action_seq, created_at
+		rs, err := tx.Query(`SELECT record_name, linked_at, device_id, action_id, kind, entity_id, action_seq, created_at, session_id
 			FROM running_actions ORDER BY rowid`)
 		if err != nil {
 			return err
@@ -379,7 +549,7 @@ func runningActions(st *state.Store) ([]actions.Request, error) {
 		defer rs.Close()
 		for rs.Next() {
 			var r row
-			if err := rs.Scan(&r.record, &r.link, &r.device, &r.id, &r.kind, &r.entity, &r.seq, &r.created); err != nil {
+			if err := rs.Scan(&r.record, &r.link, &r.device, &r.id, &r.kind, &r.entity, &r.seq, &r.created, &r.session); err != nil {
 				return err
 			}
 			rows = append(rows, r)
@@ -389,7 +559,7 @@ func runningActions(st *state.Store) ([]actions.Request, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading running actions: %w", err)
 	}
-	out := make([]actions.Request, 0, len(rows))
+	out := make([]runningAction, 0, len(rows))
 	for _, r := range rows {
 		device, err := secure.ParseID(r.device)
 		if err != nil {
@@ -410,7 +580,10 @@ func runningActions(st *state.Store) ([]actions.Request, error) {
 			seq := uint64(r.seq.Int64)
 			a.ActionSeq = &seq
 		}
-		out = append(out, actions.Request{Device: device, RecordName: r.record, LinkedAt: time.UnixMilli(r.link), Action: a})
+		out = append(out, runningAction{
+			r:       actions.Request{Device: device, RecordName: r.record, LinkedAt: time.UnixMilli(r.link), Action: a},
+			session: r.session.Int64,
+		})
 	}
 	return out, nil
 }

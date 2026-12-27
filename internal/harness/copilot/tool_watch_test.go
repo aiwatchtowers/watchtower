@@ -10,6 +10,7 @@ import (
 
 	"watchtower/internal/ai"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness/acpkit"
 	"watchtower/internal/logredact"
 	"watchtower/internal/providers"
 )
@@ -241,7 +242,7 @@ func wantToolsNotStarted(t *testing.T, f *fakeCopilot) {
 	t.Helper()
 	calls := ledger(t)
 	_, _, err := NewClient("auto", "x.db", f.cfg).QuerySync(ctxFor(t), "", "hi", "")
-	if got := failureOf(t, err); got.Category != providers.Transport || !errors.Is(err, ErrToolsNotStarted) || !errors.Is(err, digest.ErrAICall) {
+	if got := failureOf(t, err); got.Category != providers.Transport || !errors.Is(err, acpkit.ErrToolsNotStarted) || !errors.Is(err, digest.ErrAICall) {
 		t.Errorf("%s %v, want an outage", got.Category, err)
 	}
 	if text := logredact.Full(err); !strings.Contains(text, "Watchtower's tools did not start") {

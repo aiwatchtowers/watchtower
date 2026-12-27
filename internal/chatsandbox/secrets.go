@@ -167,19 +167,27 @@ func ExpandSecrets(homes []string) []SecretPath {
 			out = append(out, SecretPath{Path: p, Kind: kind, Prefix: prefix})
 		}
 	}
-	for _, h := range homes {
-		if !filepath.IsAbs(h) {
+	for _, home := range spellings(homes, homes) {
+		for _, s := range secretSpecs {
+			rel, prefix := strings.CutSuffix(s.rel, "*")
+			add(filepath.Join(home, rel), s.kind, prefix)
+		}
+	}
+	return out
+}
+
+// spellings are the absolute ones of dirs, each as given and, when different,
+// with its symlinks resolved.
+func spellings(dirs, homes []string) []string {
+	var out []string
+	for _, d := range dirs {
+		if !filepath.IsAbs(d) {
 			continue
 		}
-		spellings := []string{filepath.Clean(h)}
-		if r := Resolve(h, homes); r != spellings[0] {
-			spellings = append(spellings, r)
-		}
-		for _, home := range spellings {
-			for _, s := range secretSpecs {
-				rel, prefix := strings.CutSuffix(s.rel, "*")
-				add(filepath.Join(home, rel), s.kind, prefix)
-			}
+		clean := filepath.Clean(d)
+		out = append(out, clean)
+		if r := Resolve(d, homes); r != clean {
+			out = append(out, r)
 		}
 	}
 	return out
@@ -236,6 +244,66 @@ func WithAliases(list []SecretPath, homes []string, allowed ...string) []SecretP
 		}
 	}
 	return out
+}
+
+// MemberAliases are the places that links directly inside list's secret
+// folders and Prefix families lead to now: a dotfiles repository can hold
+// the credential itself, with ~/.aws/credentials a link to it. WithAliases
+// follows an entry's own path only. homes and allowed are as for
+// WithAliases. Each folder is read once, and also where a link stands for
+// the folder; one that is missing or cannot be read has no links here, and
+// a link that leads nowhere has no place. A link deeper inside a secret
+// folder is not found.
+func MemberAliases(list []SecretPath, homes []string, allowed ...string) []SecretPath {
+	allowed = Exempt(allowed, homes)
+	homes = homeSpellings(homes)
+	// members is a folder and the start of the names in it that are secret.
+	type members struct{ dir, prefix string }
+	read := map[members]bool{}
+	var out []SecretPath
+	for _, s := range list {
+		folder, prefix := filepath.Clean(s.Path), ""
+		if s.Prefix {
+			folder, prefix = filepath.Dir(folder), strings.ToLower(filepath.Base(folder))
+		}
+		if !filepath.IsAbs(folder) {
+			continue
+		}
+		dir, err := walk(folder, homes, allowed, true)
+		if err != nil || read[members{dir, prefix}] {
+			continue
+		}
+		read[members{dir, prefix}] = true
+		for _, name := range linksIn(dir) {
+			if !strings.HasPrefix(strings.ToLower(name), prefix) {
+				continue
+			}
+			if p, err := walkFrom(dir, name, homes, allowed, true, nil); err == nil {
+				out = append(out, SecretPath{Path: p, Kind: s.Kind})
+			}
+		}
+	}
+	return out
+}
+
+// linksIn are the names of the links in dir, a path already walked; none
+// when dir is no folder or cannot be read.
+func linksIn(dir string) []string {
+	// Looked at first: opening a named pipe to read it as a folder would wait.
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var links []string
+	for _, e := range entries {
+		if e.Type()&fs.ModeSymlink != 0 {
+			links = append(links, e.Name())
+		}
+	}
+	return links
 }
 
 // IsSecret reports whether path names a secret path of this account or

@@ -49,10 +49,11 @@ func (module) Info() harness.Info {
 // llmCaps is the transport's capability row.
 //
 // No Quota and no ReservePeer: OpenCode reports no plan limits, and it is
-// never a default fallback. No WebSearch and no ReadFolder: no capture shows
-// how either is offered or bounded. No Connect: not tried. No Quick
-// Connections: an ACP agent takes a server whole, so its tools cannot be
-// narrowed to the owner's list.
+// never a default fallback. No WebSearch: no capture shows how it is offered
+// or bounded. No ReadFolder yet: Client.SetReadFolder works through our own
+// tools, but its live turns have not run (TestFolderLive_Turn, #3712). No
+// Connect: not tried. No Quick Connections: an ACP agent takes a server whole,
+// so its tools cannot be narrowed to the owner's list.
 //
 // No ChatGate, although Client.SetGate can hold every tool call: the chat's
 // gated turns need a harness.GatedChild and a caller that wires SetGate, and

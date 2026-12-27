@@ -33,9 +33,9 @@ final class StreamDeckAnswerReceiver {
         /// finished, or a Fix comment could not be saved.
         case notApprovable, commentOpen, commentNotSaved
         /// A permission request only: it is not the session's newest pending
-        /// one, an allow may not be given here, the session does not run, or
-        /// the decision was not stored.
-        case requestClosed, allowBlocked, notRunning, writeFailed
+        /// one, an allow may not be given here, the session does not run, only
+        /// its terminal answers it, or the decision was not stored.
+        case requestClosed, allowBlocked, notRunning, terminalOnly, writeFailed
     }
 
     struct Environment {
@@ -256,6 +256,7 @@ final class StreamDeckAnswerReceiver {
         case .notFound, .notPending: .requestClosed
         case .allowBlocked: .allowBlocked
         case .notRunning: .notRunning
+        case .terminalOnly: .terminalOnly
         }
     }
 

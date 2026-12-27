@@ -23,6 +23,7 @@ import (
 	"watchtower/internal/chat"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/acpkit/acpkittest"
 	"watchtower/internal/harness/opencode/opencodetest"
 	"watchtower/internal/policy/policytest"
 	"watchtower/internal/providers/transport"
@@ -31,40 +32,93 @@ import (
 // openCodeStub is a signed-in OpenCode 2 whose `acp` answers every prompt with
 // turn. It touches the ready file of the server it is given, as a started
 // `watchtower mcp` would.
-type openCodeStub struct{ dir, bin string }
+type openCodeStub struct {
+	acpStub
+	bin string
+}
+
+// acpStub is what a scripted ACP agent leaves in dir: the lines it read and its
+// pid. name is the agent's, for the messages.
+type acpStub struct{ name, dir string }
 
 func newOpenCodeStub(t *testing.T, turn string) (*openCodeStub, *config.Config) {
+	t.Helper()
+	return newOpenCodeFolderStub(t, turn, folderServerNever)
+}
+
+// What becomes of the tool server of a folder call in the stub: shell lines it
+// runs for each request ($line), before it answers. The server is another
+// process, a stand-in for `watchtower mcp` that locks the ready file.
+const (
+	folderServerNever = ""
+	folderServerLives = `
+case "$line" in *'"method":"session/new"'*)
+	/usr/bin/mkfifo in up
+	folder_ready=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"--ready-file","\([^"]*\)".*/\1/p')
+	%SERVER% "$folder_ready" 0<>in >up &
+	server=$!
+	echo "$$ $server" >> servers
+	read x < up ;;
+esac`
+	folderServerDies = folderServerLives + `
+case "$line" in *'"method":"session/prompt"'*) kill -9 $server; wait $server 2>/dev/null ;; esac`
+	// The prompt is never answered; the FIFO "prompted" tells the test that it came.
+	folderServerSilent = folderServerLives + `
+case "$line" in *'"method":"session/prompt"'*) echo up > prompted; while read -r x; do :; done; exit ;; esac`
+)
+
+// newOpenCodeFolderStub is newOpenCodeStub that does with the tool server of a
+// folder call what server says.
+func newOpenCodeFolderStub(t *testing.T, turn, server string) (*openCodeStub, *config.Config) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("OPENCODE_CONFIG_DIR", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
 	dir := t.TempDir()
-	for name, text := range map[string]string{
+	script := acpStubScript(t, dir, server, map[string]string{
 		"initialize": `{"jsonrpc":"2.0","id":%ID%,"result":{"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":true},"sessionCapabilities":{"delete":{}}}}}`,
 		"new": `{"jsonrpc":"2.0","id":%ID%,"result":{"sessionId":"ses_1","configOptions":[{"type":"select","id":"model","name":"Model","category":"model",` +
 			`"currentValue":"acme/large","options":[{"value":"acme/large","name":"L"}]}]}}`,
 		"prompt": turn + `{"jsonrpc":"2.0","id":%ID%,"result":{"stopReason":"end_turn"}}`,
 		"delete": `{"jsonrpc":"2.0","id":%ID%,"result":{}}`,
-	} {
+	})
+	bin := opencodetest.FakeBinary(t, opencodetest.Script{
+		"--version":                            {Stdout: "opencode v2.5.1\n"},
+		"auth list --format json --standalone": {Stdout: `[{"id":"acme"}]`},
+		"acp":                                  {Exec: []string{"/bin/sh", "-c", script}},
+	})
+	return &openCodeStub{acpStub: acpStub{name: "OpenCode", dir: dir}, bin: bin}, &config.Config{
+		ActiveWorkspace: "acme", AI: config.AIConfig{Provider: "opencode"},
+		Agents: map[string]config.AgentConfig{"opencode": {Path: bin}},
+	}
+}
+
+// acpStubScript is the shell script of an ACP agent that works in dir and gives
+// each request its answer (session/new is "new"). server is one of the lines
+// above.
+func acpStubScript(t *testing.T, dir, server string, answers map[string]string) string {
+	t.Helper()
+	if strings.Contains(server, "%SERVER%") {
+		var argv []string
+		for _, arg := range acpkittest.Command(t, acpkittest.ToolServer) {
+			argv = append(argv, "'"+arg+"'")
+		}
+		server = strings.ReplaceAll(server, "%SERVER%", strings.Join(argv, " "))
+	}
+	acpkittest.ReapToolServers(t, filepath.Join(dir, "servers")) // of a turn that left them
+	for name, text := range answers {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(text+"\n"), 0o600))
 	}
-	script := `cd '` + dir + `'; echo $$ > pid
+	require.NoError(t, syscall.Mkfifo(filepath.Join(dir, "prompted"), 0o600))
+	return `cd '` + dir + `'; echo $$ > pid
 while IFS= read -r line; do printf '%s\n' "$line" >> got
+` + server + `
 id=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"id":\([0-9]*\).*/\1/p')
 ready=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"--automation-ready-file","\([^"]*\)".*/\1/p')
 if [ -n "$ready" ]; then : > "$ready"; fi
 for m in initialize session/new session/prompt session/delete; do
 case "$line" in *'"method":"'$m'"'*) /usr/bin/sed "s/%ID%/$id/" "${m#session/}" ;; esac
 done; done`
-	bin := opencodetest.FakeBinary(t, opencodetest.Script{
-		"--version":                            {Stdout: "opencode v2.5.1\n"},
-		"auth list --format json --standalone": {Stdout: `[{"id":"acme"}]`},
-		"acp":                                  {Exec: []string{"/bin/sh", "-c", script}},
-	})
-	return &openCodeStub{dir: dir, bin: bin}, &config.Config{
-		ActiveWorkspace: "acme", AI: config.AIConfig{Provider: "opencode"},
-		Agents: map[string]config.AgentConfig{"opencode": {Path: bin}},
-	}
 }
 
 func (s *openCodeStub) launches(t *testing.T) (n int) {
@@ -77,19 +131,24 @@ func (s *openCodeStub) launches(t *testing.T) (n int) {
 	return n
 }
 
-func (s *openCodeStub) prompts(t *testing.T) (out []string) {
+func (s *acpStub) prompts(t *testing.T) []string {
+	t.Helper()
+	return s.requests(t, "session/prompt")
+}
+
+func (s *acpStub) requests(t *testing.T, method string) (out []string) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(s.dir, "got"))
 	require.NoError(t, err)
 	for line := range strings.Lines(string(raw)) {
-		if strings.Contains(line, `"method":"session/prompt"`) {
+		if strings.Contains(line, `"method":"`+method+`"`) {
 			out = append(out, line)
 		}
 	}
 	return out
 }
 
-func (s *openCodeStub) assertGone(t *testing.T) {
+func (s *acpStub) assertGone(t *testing.T) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(s.dir, "pid"))
 	require.NoError(t, err)
@@ -110,10 +169,34 @@ func (s *openCodeStub) assertGone(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 		err = syscall.Kill(-pid, 0)
 	}
-	assert.ErrorIs(t, err, syscall.ESRCH, "OpenCode's process group is gone")
+	assert.ErrorIs(t, err, syscall.ESRCH, "%s's process group is gone", s.name)
 }
 
-const openCodeDone = `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"agent_message_chunk","messageId":"m1","content":{"type":"text","text":"done"}}}}` + "\n"
+// mcpArgs is the arguments of the one MCP server of the stub's one session.
+func (s *acpStub) mcpArgs(t *testing.T) []string {
+	t.Helper()
+	sessions := s.requests(t, "session/new")
+	require.Len(t, sessions, 1)
+	var m struct {
+		Params struct {
+			MCPServers []struct {
+				Args []string `json:"args"`
+			} `json:"mcpServers"`
+		} `json:"params"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(sessions[0]), &m))
+	require.Len(t, m.Params.MCPServers, 1)
+	return m.Params.MCPServers[0].Args
+}
+
+// openCodeSays is an answer of one model turn with text.
+func openCodeSays(text string) string {
+	quoted, _ := json.Marshal(text)
+	return `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"agent_message_chunk","messageId":"m1","content":{"type":"text","text":` +
+		string(quoted) + `}}}}` + "\n"
+}
+
+var openCodeDone = openCodeSays("done")
 
 // openCodeTurns is an answer of n model turns, one tool call in each but the
 // last.
