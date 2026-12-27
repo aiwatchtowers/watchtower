@@ -15,6 +15,9 @@ extension TerminalCenter {
         /// Pasted; the host presses Return itself once the open tool call
         /// ends (`heldReturns`). `onHeldReturnEnded` says how line `id` ended.
         case returnHeld(id: String)
+        /// Pasted; the host gave up the Return it held after the owner had
+        /// pressed his own there: nothing is left to press.
+        case ownerReturned
         /// Bracketed paste was off: on the clipboard (`clipboardHints`).
         case copied
         /// `holdIfPromptText` and the prompt held text: nothing written.
@@ -167,7 +170,9 @@ extension TerminalCenter {
     /// before this reply (another connection).
     private func returnHeldReplied(_ id: String, sessionID: Int64, sameRun: Bool, own: OwnLine?) -> HandoffDelivery {
         if own?.event == .submitted { return .submitted }
-        guard sameRun else { return .noSession } // its run ended with the Return held
+        // Its run ended with the Return held: not sent, if the pane saw all of it.
+        guard sameRun, states[sessionID] == .running else { return own?.linkDropped == false ? .noSession : .unknown }
+        if own?.ownerReturned == true { return .ownerReturned }
         guard let own, !own.returnGivenUp else { return .pasted }
         holdReturn(sessionID, id: id)
         return .returnHeld(id: id)
@@ -348,6 +353,7 @@ extension TerminalCenter {
         endHeldReturn(sessionID, as: .givenUp)
         heldReturns[sessionID] = id
         ownerReturnsInHold.remove(sessionID)
+        if hostLinks[sessionID] != nil || ownLines[id]?.linkDropped == true { unseenHolds.insert(sessionID) }
     }
 
     /// The host gave the held Return up (the owner typed, another line came):
@@ -359,7 +365,8 @@ extension TerminalCenter {
         heldLines[sessionID] = nil
         leaveDraftInexact(sessionID)
         if ownerReturnsInHold.contains(sessionID) {
-            endHeldReturn(sessionID, as: .givenUp) // may show an answer's typed bar
+            if let id = heldReturns[sessionID] { ownLines[id]?.ownerReturned = true }
+            endHeldReturn(sessionID, as: .ownerReturned)
             dropPasteHint(sessionID)
             if answerHints[sessionID] == .typed { answerHints[sessionID] = nil }
             return
@@ -369,14 +376,29 @@ extension TerminalCenter {
         endHeldReturn(sessionID, as: .givenUp)
     }
 
+    /// The pane lost the session's host, or has it back.
+    /// While it is away the host may press a Return it holds: the mark stays
+    /// when the link is back, as a finished run reads connected right before
+    /// its exit.
+    func hostLinkMoved(_ sessionID: Int64, connected: Bool) {
+        guard !connected else { return }
+        if heldReturns[sessionID] != nil { unseenHolds.insert(sessionID) }
+        for (id, own) in ownLines where own.sessionID == sessionID { ownLines[id]?.linkDropped = true }
+    }
+
     /// How a Return the host held ended.
     enum HeldReturnEnd: Equatable {
         /// The host pressed it.
         case submitted
         /// The host left it to the owner: the line sits in the prompt.
         case givenUp
-        /// Its run ended with no event: the line was not sent, and no prompt holds it.
+        /// The host left it, after the owner pressed Return himself: nothing is left to press.
+        case ownerReturned
+        /// Its run ended under the pane's eyes with no event: the line was not sent, and no prompt holds it.
         case sessionEnded
+        /// Its run ended, but the pane had lost the run's host for a while
+        /// since the hold began: the host may have pressed the Return unseen.
+        case unknown
     }
 
     /// Nothing holds the session's Return any more (`end`). Known limit: an
@@ -385,7 +407,13 @@ extension TerminalCenter {
     func endHeldReturn(_ sessionID: Int64, as end: HeldReturnEnd) {
         guard let id = heldReturns.removeValue(forKey: sessionID) else { return }
         ownerReturnsInHold.remove(sessionID)
+        unseenHolds.remove(sessionID)
         onHeldReturnEnded?(id, end)
+    }
+
+    /// The session's run ended, or the pane let it go, with the Return held.
+    func endHeldReturnWithItsRun(_ sessionID: Int64) {
+        endHeldReturn(sessionID, as: unseenHolds.contains(sessionID) ? .unknown : .sessionEnded)
     }
 
     /// A Return the host held when the pane saw its run end, and the bar that
@@ -412,6 +440,7 @@ extension TerminalCenter {
     func restoreHeldReturn(_ sessionID: Int64, info: SessionHostSessionInfo) {
         guard let hold = endedHolds.removeValue(forKey: sessionID), hold.run == info.run, !info.exited else { return }
         heldReturns[sessionID] = hold.id
+        unseenHolds.insert(sessionID)
         leaveDraftInexact(sessionID)
         if hold.answerBar { answerHints[sessionID] = .typed }
         if hold.pasteBar { pasteHints.insert(sessionID) }
@@ -490,6 +519,10 @@ extension TerminalCenter {
         var event = LineEvent.pending
         /// The host held the line's Return and gave it up.
         var returnGivenUp = false
+        /// The owner had pressed Return himself before the host gave it up.
+        var ownerReturned = false
+        /// The pane lost the session's host while the line was under way.
+        var linkDropped = false
     }
 
     /// A line the host named as left typed, and the owner's key count then.

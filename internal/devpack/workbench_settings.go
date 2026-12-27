@@ -1309,28 +1309,31 @@ func EnsureGitExclude(ctx context.Context, dir string, lines []string) ([]string
 // Lines outside the block are the owner's and are never touched. Like
 // EnsureGitExclude, a write runs under the exclude lock, waited for with ctx.
 func RemoveGitExclude(ctx context.Context, dir string, lines []string) error {
-	return removeGitExclude(ctx, dir, func() []string { return lines })
+	_, err := removeGitExclude(ctx, dir, func() []string { return lines })
+	return err
 }
 
 // removeGitExclude is RemoveGitExclude with the lines asked for at each read
 // of the file, so once more under the lock.
-func removeGitExclude(ctx context.Context, dir string, lines func() []string) error {
+func removeGitExclude(ctx context.Context, dir string, lines func() []string) (removed []string, err error) {
 	loc, ok, err := locateGitExclude(dir)
 	if err != nil || !ok {
-		return err
+		return nil, err
 	}
-	return editGitExclude(ctx, loc, func(doc *excludeDoc) bool {
+	err = editGitExclude(ctx, loc, func(doc *excludeDoc) bool {
+		removed = nil // the edit runs again under the lock
 		drop := map[string]bool{}
 		for _, l := range lines() {
-			drop[loc.anchor(l)] = true
+			p := loc.anchor(l)
+			if slices.ContainsFunc(doc.block, func(b string) bool { return trimCR(b) == p }) {
+				drop[p] = true
+				removed = append(removed, l)
+			}
 		}
-		kept := slices.DeleteFunc(slices.Clone(doc.block), func(p string) bool { return drop[trimCR(p)] })
-		if len(kept) == len(doc.block) {
-			return false
-		}
-		doc.block = kept
-		return true
+		doc.block = slices.DeleteFunc(slices.Clone(doc.block), func(p string) bool { return drop[trimCR(p)] })
+		return len(removed) > 0
 	})
+	return removed, err
 }
 
 // editGitExclude applies edit, which reports whether it changed the doc, to

@@ -53,7 +53,7 @@ type Row struct {
 	// AgentOpenTools is agent_open_tools, the tool calls open now of an agent
 	// that reports no permission prompt; nil = none. ToolOpen reads it.
 	AgentOpenTools *string
-	// ToolsUnrecordedAt is db.ToolsUnrecordedAt: the stamp of a change of
+	// ToolsUnrecordedAt is db.ToolsUnrecorded of the row's own kind: the stamp of a change of
 	// those calls the database refused; "" = none.
 	ToolsUnrecordedAt string
 	// RunStartedAt is the start of the live process run in the agent-state
@@ -371,7 +371,7 @@ func Load(ctx context.Context, q Querier, sessionID int64) (Row, error) {
 	if err := q.QueryRowContext(ctx, `SELECT COALESCE(MAX(file), '') FROM pragma_database_list WHERE name = 'main'`).Scan(&file); err != nil {
 		return Row{}, fmt.Errorf("load session %d state: %w", sessionID, err)
 	}
-	r.ToolsUnrecordedAt = db.ToolsUnrecordedAt(file, sessionID)
+	kept := db.ToolsUnrecorded(file, sessionID)
 	err := q.QueryRowContext(ctx, `
 SELECT t.kind, t.agent_state, t.agent_state_at, t.finished_at, t.agent_failed_at,
        t.agent_background, t.agent_background_at, t.agent_background_shells, t.chat_question_at, t.agent_cwd_at,
@@ -392,7 +392,7 @@ FROM terminal_sessions t WHERE t.id = ? AND t.`+db.NotDeletingSQL, sessionID).Sc
 	if err != nil {
 		return Row{}, fmt.Errorf("load session %d state: %w", sessionID, err)
 	}
-	r.ToolsUnrecordedAt = max(r.ToolsUnrecordedAt, db.ToolsUnrecordedAt(file, sessionID))
+	r.ToolsUnrecordedAt = max(kept[r.Kind], db.ToolsUnrecorded(file, sessionID)[r.Kind])
 	return r, nil
 }
 

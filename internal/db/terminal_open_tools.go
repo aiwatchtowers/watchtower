@@ -89,21 +89,29 @@ func (t openTools) apply(c ToolChange, stamp string) error {
 	return nil
 }
 
-// readOpenTools reads row id's column through queryRow; found is false for a
-// row that is gone.
-func readOpenTools(queryRow func(string, ...any) *sql.Row, id int64) (raw sql.NullString, found bool, err error) {
-	err = queryRow(`SELECT agent_open_tools FROM terminal_sessions WHERE id = ?`, id).Scan(&raw)
+// openToolsRow is what the row says of its open tool calls; found is false for
+// a row that is gone.
+type openToolsRow struct {
+	raw   sql.NullString
+	kind  string
+	found bool
+}
+
+// readOpenTools reads row id through queryRow.
+func readOpenTools(queryRow func(string, ...any) *sql.Row, id int64) (r openToolsRow, err error) {
+	err = queryRow(`SELECT agent_open_tools, kind FROM terminal_sessions WHERE id = ?`, id).Scan(&r.raw, &r.kind)
 	if errors.Is(err, sql.ErrNoRows) {
-		return raw, false, nil
+		return r, nil
 	}
 	if err != nil {
-		return raw, false, fmt.Errorf("reading terminal session %d's open tools: %w", id, err)
+		return r, fmt.Errorf("reading terminal session %d's open tools: %w", id, err)
 	}
-	return raw, true, nil
+	r.found = true
+	return r, nil
 }
 
 // ApplyToolChange applies c, an event of time at, to row id's open tool calls,
-// after every kept change of the row (KeepToolChange): read, changed and
+// after every kept change of the row's own agent (KeepToolChange): read, changed and
 // written in one write transaction, so hooks of parallel calls and subagents
 // and the session host never lose each other's change. A value that cannot be
 // read stays (its readers hold the Return) until a ToolCloseAll replaces it. A
@@ -115,18 +123,23 @@ func (db *DB) ApplyToolChange(id int64, c ToolChange, at time.Time) error {
 	default:
 		return fmt.Errorf("terminal session %d: unknown tool change %q", id, c.Op)
 	}
-	if c.Op != ToolOpen && ToolsUnrecordedAt(db.path(), id) == "" {
-		if raw, _, err := readOpenTools(db.QueryRow, id); err != nil || !raw.Valid {
+	if c.Op != ToolOpen {
+		kept := ToolsUnrecorded(db.path(), id)
+		if row, err := readOpenTools(db.QueryRow, id); err != nil || (!row.raw.Valid && kept[row.kind] == "") {
 			return err
 		}
 	}
 	return db.writeToolChanges(id, &keptToolChange{ToolChange: c, At: AgentStateStamp(at)})
 }
 
-// ApplyKeptToolChanges applies the kept changes of row id, if any.
+// ApplyKeptToolChanges applies the kept changes of row id's own agent, if any.
 func (db *DB) ApplyKeptToolChanges(id int64) error {
-	if ToolsUnrecordedAt(db.path(), id) == "" {
+	kept := ToolsUnrecorded(db.path(), id)
+	if len(kept) == 0 {
 		return nil
+	}
+	if row, err := readOpenTools(db.QueryRow, id); err != nil || kept[row.kind] == "" {
+		return err
 	}
 	return db.writeToolChanges(id, nil)
 }
@@ -141,11 +154,11 @@ func (db *DB) writeToolChanges(id int64, c *keptToolChange) error {
 		return fmt.Errorf("changing terminal session %d's open tools: %w", id, err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	raw, found, err := readOpenTools(tx.QueryRow, id)
-	if err != nil || !found {
+	row, err := readOpenTools(tx.QueryRow, id)
+	if err != nil || !row.found {
 		return err
 	}
-	changes, err := readKeptToolChanges(db.path(), id)
+	changes, err := readKeptToolChanges(db.path(), id, row.kind)
 	if err != nil {
 		return fmt.Errorf("terminal session %d: %w", id, err)
 	}
@@ -159,7 +172,7 @@ func (db *DB) writeToolChanges(id int64, c *keptToolChange) error {
 			closedAll = change.At
 		}
 	}
-	doc, ok := decodeOpenTools(raw)
+	doc, ok := decodeOpenTools(row.raw)
 	applied := make([]string, 0, len(changes))
 	for _, change := range changes {
 		if change.unreadable {
@@ -186,7 +199,7 @@ func (db *DB) writeToolChanges(id int64, c *keptToolChange) error {
 		}
 		next = sql.NullString{String: string(body), Valid: true}
 	}
-	if ok && next != raw {
+	if ok && next != row.raw {
 		if _, err := tx.Exec(`UPDATE terminal_sessions SET agent_open_tools = ? WHERE id = ?`, next, id); err != nil {
 			return fmt.Errorf("writing terminal session %d's open tools: %w", id, err)
 		}
@@ -198,19 +211,19 @@ func (db *DB) writeToolChanges(id int64, c *keptToolChange) error {
 }
 
 // OpenTools reports whether a tool call of row id is open (ToolCallOpen), or
-// a change of its calls is only kept (ToolsUnrecordedAt).
+// a change of its calls is only kept (ToolsUnrecorded).
 // GetTerminalSession leaves the column out, as TerminalAgentTurns' is.
 func (db *DB) OpenTools(id int64, since time.Time) (open bool, err error) {
 	stamp := AgentStateStamp(since)
-	kept := ToolsUnrecordedAt(db.path(), id)
-	raw, _, err := readOpenTools(db.QueryRow, id)
-	if kept = max(kept, ToolsUnrecordedAt(db.path(), id)); kept != "" && kept >= stamp {
-		return true, nil
-	}
-	if err != nil || !raw.Valid {
+	kept := ToolsUnrecorded(db.path(), id)
+	row, err := readOpenTools(db.QueryRow, id)
+	if err != nil {
 		return false, err
 	}
-	return ToolCallOpen(raw.String, stamp), nil
+	if at := max(kept[row.kind], ToolsUnrecorded(db.path(), id)[row.kind]); at != "" && at >= stamp {
+		return true, nil
+	}
+	return row.raw.Valid && ToolCallOpen(row.raw.String, stamp), nil
 }
 
 // ToolCallOpen reports whether stored, an agent_open_tools value, holds a call

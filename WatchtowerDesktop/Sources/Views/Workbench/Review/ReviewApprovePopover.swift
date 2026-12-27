@@ -70,11 +70,15 @@ enum ReviewApprovePresentation {
 
     /// The banner's delivery part, and whether Open Workchat applies: only
     /// when the line reached the session.
-    static func delivery(_ delivery: SessionLineDelivery.Delivery?) -> (text: String, reached: Bool) {
+    static func delivery(
+        _ delivery: SessionLineDelivery.Delivery?, lookFirst: String? = nil
+    ) -> (text: String, reached: Bool) {
         switch delivery {
         case .submitted: ("the agent got the line", true)
         case .returnHeld: ("line pasted — \(WorkchatOutgoing.goesByItself)", true)
-        case .typed: ("line pasted — press Return in the terminal", true)
+        case .typed:
+            (lookFirst.map { "line pasted, not sent. \($0)" } ?? "line pasted — press Return in the terminal", true)
+        case .ownerReturned: ("line pasted — \(WorkchatOutgoing.ownerPressedReturn)", true)
         case .copied: ("copied — paste it into the terminal", false)
         case .queued: ("the agent gets the line next", false)
         // It may have arrived; never sent again (P25).
@@ -199,7 +203,7 @@ struct ReviewApprovedBanner: View {
     var openWorkchat: (() -> Void)?
 
     var body: some View {
-        let delivery = ReviewApprovePresentation.delivery(model.lastSend)
+        let delivery = ReviewApprovePresentation.delivery(model.lastSend, lookFirst: model.lineLookFirst)
         VStack(alignment: .leading, spacing: Spacing.tight) {
             HStack(spacing: Spacing.compact) {
                 Image(systemName: "checkmark.seal.fill").foregroundStyle(Tone.success)

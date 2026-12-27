@@ -22,12 +22,15 @@ func fileToolDB(t *testing.T) (d *DB, path string, id int64) {
 
 func keepTool(t *testing.T, path string, id int64, op ToolOp, step string, at time.Time) {
 	t.Helper()
-	require.NoError(t, KeepToolChange(path, id, ToolChange{Op: op, Conversation: toolConvMain, Step: step}, at))
+	require.NoError(t, KeepToolChange(path, id, "codex", ToolChange{Op: op, Conversation: toolConvMain, Step: step}, at))
 }
+
+// unrecorded is what the readers of a codex row (toolRow) see of its folder.
+func unrecorded(path string, id int64) string { return ToolsUnrecorded(path, id)["codex"] }
 
 func keptNames(t *testing.T, path string, id int64) []string {
 	t.Helper()
-	names, err := filepath.Glob(filepath.Join(SessionDir(path, id), "tools", "*"))
+	names, err := filepath.Glob(filepath.Join(SessionDir(path, id), "tools-*", "*"))
 	require.NoError(t, err)
 	return names
 }
@@ -37,9 +40,9 @@ func keptNames(t *testing.T, path string, id int64) []string {
 func TestKeptToolChange_HoldsUntilTheNextWrite(t *testing.T) {
 	d, path, id := fileToolDB(t)
 	run := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
-	assert.Empty(t, ToolsUnrecordedAt(path, id))
+	assert.Empty(t, unrecorded(path, id))
 	keepTool(t, path, id, ToolOpen, "3", run.Add(time.Second))
-	assert.Equal(t, "2026-12-14T10:00:01.000Z", ToolsUnrecordedAt(path, id))
+	assert.Equal(t, "2026-12-14T10:00:01.000Z", unrecorded(path, id))
 	assert.True(t, toolsOpen(t, d, id, run))
 	assert.False(t, toolsOpen(t, d, id, run.Add(time.Minute)), "a file from before the run")
 
@@ -125,12 +128,12 @@ func TestKeptToolChange_FilesAndErrors(t *testing.T) {
 	// A folder that is not one: nobody knows, and the error names no path.
 	require.NoError(t, os.RemoveAll(filepath.Dir(names[0])))
 	require.NoError(t, os.WriteFile(filepath.Dir(names[0]), nil, 0o600))
-	assert.Equal(t, unknownSince, ToolsUnrecordedAt(path, id))
-	err = KeepToolChange(path, id, ToolChange{Op: ToolOpen, Conversation: "a", Step: "1"}, at)
+	assert.Equal(t, unknownSince, unrecorded(path, id))
+	err = KeepToolChange(path, id, "codex", ToolChange{Op: ToolOpen, Conversation: "a", Step: "1"}, at)
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), filepath.Dir(path))
-	assert.Error(t, KeepToolChange("", id, ToolChange{Op: ToolOpen}, at))
-	assert.Empty(t, ToolsUnrecordedAt("", id))
+	assert.Error(t, KeepToolChange("", id, "codex", ToolChange{Op: ToolOpen}, at))
+	assert.Empty(t, unrecorded("", id))
 }
 
 // A database behind a symlink has one folder of kept changes, by whichever of
@@ -145,11 +148,11 @@ func TestKeptToolChange_SymlinkedDatabase(t *testing.T) {
 	run := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
 	for _, path := range []string{link, file} {
 		keepTool(t, path, id, ToolOpen, "3", run.Add(time.Second))
-		assert.Equal(t, "2026-12-14T10:00:01.000Z", ToolsUnrecordedAt(link, id))
-		assert.Equal(t, "2026-12-14T10:00:01.000Z", ToolsUnrecordedAt(file, id))
+		assert.Equal(t, "2026-12-14T10:00:01.000Z", unrecorded(link, id))
+		assert.Equal(t, "2026-12-14T10:00:01.000Z", unrecorded(file, id))
 		require.NoError(t, d.ApplyKeptToolChanges(id))
-		assert.Empty(t, ToolsUnrecordedAt(link, id))
-		assert.Empty(t, ToolsUnrecordedAt(file, id))
+		assert.Empty(t, unrecorded(link, id))
+		assert.Empty(t, unrecorded(file, id))
 	}
 }
 
@@ -173,9 +176,49 @@ func TestKeptToolChange_HalfWrittenRetiredByAKeptCloseOfAll(t *testing.T) {
 	half(run.Add(3 * time.Second))
 	require.NoError(t, d.ApplyKeptToolChanges(id))
 	assert.Len(t, keptNames(t, path, id), 1, "the one from after the close stays")
-	assert.Equal(t, "2026-12-14T10:00:03.000Z", ToolsUnrecordedAt(path, id))
+	assert.Equal(t, "2026-12-14T10:00:03.000Z", unrecorded(path, id))
 
 	keepTool(t, path, id, ToolCloseAll, "", run.Add(4*time.Second))
 	applyTool(t, d, id, ToolClose, toolConvMain, "9", run.Add(5*time.Second))
 	assert.Empty(t, keptNames(t, path, id), "another change's write applies the kept close")
+}
+
+// PROJ-12: a row reads and applies the changes of its own agent only. Another
+// agent's, one that names none, and a folder of them nobody can read hold
+// nothing there, however damaged, and stay out of the row for good.
+func TestProj12_KeptToolChangeOfAnotherAgent(t *testing.T) {
+	d, path, id := fileToolDB(t)
+	run := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	require.NoError(t, KeepToolChange(path, id, "agy", ToolChange{Op: ToolOpen, Conversation: "a", Step: "1"}, run.Add(time.Second)))
+	require.NoError(t, KeepToolChange(path, id, "agy", ToolChange{Op: "?"}, run.Add(time.Second)))
+	require.NoError(t, os.WriteFile(filepath.Join(SessionDir(path, id), "tools-other"), nil, 0o600))
+	old := filepath.Join(SessionDir(path, id), "tools")
+	require.NoError(t, os.Mkdir(old, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(old, "9790000005000-1.json"), []byte(`{"Op":"open","Conversation":"a","Step":"1"}`), 0o600))
+	assert.False(t, toolsOpen(t, d, id, run))
+
+	require.NoError(t, d.ApplyKeptToolChanges(id))
+	applyTool(t, d, id, ToolClose, toolConvMain, "9", run.Add(2*time.Second))
+	assert.False(t, storedOpenTools(t, d, id).Valid)
+	applyTool(t, d, id, ToolOpen, toolConvMain, "3", run.Add(3*time.Second))
+	assert.JSONEq(t, `{"`+toolConvMain+`":{"3":"2026-12-14T10:00:03.000Z"}}`, storedOpenTools(t, d, id).String)
+	applyTool(t, d, id, ToolCloseAll, "", "", run.Add(4*time.Second))
+	assert.False(t, toolsOpen(t, d, id, run))
+
+	// The row's own agent's still holds beside them.
+	keepTool(t, path, id, ToolOpen, "5", run.Add(5*time.Second))
+	assert.True(t, toolsOpen(t, d, id, run))
+	require.NoError(t, d.ApplyKeptToolChanges(id))
+	assert.JSONEq(t, `{"`+toolConvMain+`":{"5":"2026-12-14T10:00:05.000Z"}}`, storedOpenTools(t, d, id).String)
+}
+
+// The session's own folder that cannot be listed names no agent: nothing holds.
+func TestProj12_UnreadableSessionFolderHoldsNothing(t *testing.T) {
+	d, path, id := fileToolDB(t)
+	require.NoError(t, os.MkdirAll(filepath.Dir(SessionDir(path, id)), 0o700))
+	require.NoError(t, os.WriteFile(SessionDir(path, id), nil, 0o600))
+	assert.False(t, toolsOpen(t, d, id, time.Now()))
+	for _, kind := range []string{"", "../x"} {
+		assert.Error(t, KeepToolChange(path, id, kind, ToolChange{Op: ToolOpen}, time.Now()), kind)
+	}
 }

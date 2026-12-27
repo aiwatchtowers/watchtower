@@ -75,6 +75,22 @@ final class SessionLineDeliveryReviewTests: XCTestCase {
         XCTAssertEqual(delivery.heldKeys(sessionID: sessionID), [.review(7)])
     }
 
+    /// PROJ-12 (#3033): the host gave the held Return up after the owner's
+    /// own: the round's line has its own outcome, never `.typed`.
+    func testAReviewLineTheOwnerReturnedHimself() async {
+        delivery.hasHookState = { _ in true }
+        center.toolCallOpen = { _ in true }
+        var tried: [SessionLineDelivery.HeldEvent] = []
+        let result = await delivery.deliverLine("review 7", key: .review(7), sessionID: sessionID) { tried.append($0) }
+        XCTAssertEqual(result, .returnHeld)
+        XCTAssertEqual(delivery.lookFirst(sessionID), WorkchatOutgoing.lookFirstToolOpen)
+        center.ownerInput(sessionID, [0x0D])
+        sessions[0].host.giveUpHeldReturn()
+        XCTAssertEqual(tried, [.tried(.ownerReturned)])
+        center.toolCallOpen = { _ in false }
+        XCTAssertNil(delivery.lookFirst(sessionID))
+    }
+
     func testOnlyPhoneInputKeepsFormatCharacters() {
         XCTAssertTrue(SessionLineDelivery.LineKey.input("a").keepsFormatCharacters)
         XCTAssertFalse(SessionLineDelivery.LineKey.ask(1).keepsFormatCharacters)

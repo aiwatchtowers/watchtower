@@ -163,6 +163,7 @@ extension AppState {
                                               control: control, center: terminalCenter, mayType: mayType)
             },
             sessionRun: { [weak self] in self?.sessionLineDelivery?.run($0) },
+            lookFirst: { [weak self] in self?.sessionLineDelivery?.lookFirst($0) },
             merged: Self.watchmanMerged(tower: screenTower)
         )
     }

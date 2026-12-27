@@ -15,6 +15,9 @@ private final class FakeQuestionDelivery: SpecReviewQuestionDelivering {
         return answers.isEmpty ? .submitted : answers.removeFirst()
     }
 
+    var look: String?
+    func lookFirst(_ sessionID: Int64) -> String? { look }
+
     private(set) var forgotten: [Int64] = []
     func forgetSpecReviewQuestion(questionID: Int64) { forgotten.append(questionID) }
 }
@@ -290,6 +293,25 @@ final class SpecReviewThreadCenterTests: XCTestCase {
         delivery.answers = [.copied]
         await askAuthor("Calendar day?")
         await waitUntil { self.systemRows(engine).contains(SpecReviewThreadCenter.copiedNotice) }
+    }
+
+    /// PROJ-12 (#3033): left typed while a tool call may still be open, the
+    /// thread says to look at the terminal first; the owner's own Return
+    /// leaves nothing to say.
+    func testTypedWithACallOpenSaysToLookFirst() async throws {
+        let make = try await engineMaker(chats)
+        await center.register(thread: thread, engine: make)
+        delivery.answers = [.typed]
+        delivery.look = WorkchatOutgoing.lookFirstToolOpen
+        await askAuthor()
+        let engine = try XCTUnwrap(make())
+        // The notice itself is the event, whatever it says; bounded, so a
+        // notice that never comes fails here instead of hanging the run.
+        let deadline = ContinuousClock.now + .seconds(10)
+        while systemRows(engine).isEmpty, ContinuousClock.now < deadline { await Task.yield() }
+        let rows = systemRows(engine)
+        XCTAssertTrue(rows.contains { $0.contains(WorkchatOutgoing.lookFirstToolOpen) }, "\(rows)")
+        XCTAssertFalse(rows.contains(SpecReviewThreadCenter.typedNotice))
     }
 
     /// A refusal for a thread whose chat is not loaded is not lost: it

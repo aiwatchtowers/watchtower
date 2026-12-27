@@ -192,6 +192,7 @@ final class WorkchatOutgoingTests: XCTestCase {
         XCTAssertEqual(caption(), "Typed into the terminal, not sent. \(WorkchatOutgoing.lookFirstToolOpen) ·")
         XCTAssertEqual(caption(lost: true), "Typed into the terminal, not sent. \(WorkchatOutgoing.lookFirst) ·")
         XCTAssertEqual(caption(.returnHeld), "Typed into the terminal, \(WorkchatOutgoing.goesByItself)")
+        XCTAssertEqual(caption(.unconfirmed), "The session ended before this was confirmed: it may have been sent")
     }
 
     /// Spec §6.3: a queued line's caption says why it waits; the hold reason

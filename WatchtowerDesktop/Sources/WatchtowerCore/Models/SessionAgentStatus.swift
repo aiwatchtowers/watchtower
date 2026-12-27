@@ -99,8 +99,8 @@ package struct SessionAgentStateRow: Decodable, FetchableRecord, Equatable, Send
     /// that reports no permission prompt; nil = none, or a database without
     /// the column. Read through `SessionAgentStatus.toolCallOpen`.
     package var agentOpenTools: String?
-    /// `KeptToolChanges.unrecordedAt`: from then on `agentOpenTools` misses a
-    /// call. Set by the reader of the rows, not a column.
+    /// `KeptToolChanges.unrecorded` of the row's own kind: from then on
+    /// `agentOpenTools` misses a call. Set by the reader of the rows, not a column.
     package var toolsUnrecordedAt: Date?
     /// `terminal_sessions.start_notice` (migration 00184), which every launch keeps current (`HookNotice`); nil = none,
     /// or a database without the column.

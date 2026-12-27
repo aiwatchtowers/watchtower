@@ -264,6 +264,7 @@ func (p *Port) Deliver(ctx context.Context, r handlers.DeliverRequest) (handlers
 		Row: info.Row, Run: info.Run, Launch: info.Launch, Text: r.Text,
 		KeepLineBreaks: r.KeepLineBreaks, KeepFormat: r.KeepFormat, SettleMs: int(r.Settle / time.Millisecond),
 		SubmitIf: pre.Fresh && (pre.CanSubmit || pre.ToolOpen), HoldIfPromptText: r.HoldIfPromptText,
+		NeverHold: r.NeverHold,
 	}
 	if r.AllowNative {
 		// No conversation id (none recorded, or the row not read) leaves the

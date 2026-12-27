@@ -179,6 +179,8 @@ final class WatchmanJournalViewModel {
         /// The session's current run (`TerminalCenter.runs`); nil = none. A line held in one run never goes into
         /// another (PROJ-16's held-line rule, #2732 J3).
         var sessionRun: @MainActor (_ sessionID: Int64) -> Int? = { _ in nil }
+        /// What a line left typed says in place of "press Return" (`SessionLineDelivery.lookFirst`).
+        var lookFirst: @MainActor (_ sessionID: Int64) -> String? = { _ in nil }
         var merged: @Sendable (_ itemID: Int64, _ anyway: Bool) async throws -> Void = { _, _ in
             throw WatchmanCorrectionError(reason: "the journal is read-only here")
         }
@@ -1026,8 +1028,8 @@ final class WatchmanJournalViewModel {
             return await courierFailed(item.id, WatchmanJournalCopy.cutOff(item.sessionID))
         }
         switch delivery {
-        case .submitted, .typed, .returnHeld:
-            if let sent = Self.sentText(delivery, sessionID: item.sessionID) { sends[item.id] = .done(sent) }
+        case .submitted, .ownerReturned, .typed, .returnHeld:
+            if let sent = sentText(delivery, item.sessionID) { sends[item.id] = .done(sent) }
             await markSent(item.id)
         case .held, .queued:
             courierHeld[item.id] = CourierHold(run: run)
@@ -1153,12 +1155,13 @@ final class WatchmanJournalViewModel {
             // closed): the app's store and the write are held, not the journal.
             let store = correctionSends
             let write = actions.write
+            let lookFirst = actions.lookFirst
             let delivery = await actions.deliver(line, item.id, item.sessionID) { [weak self] event in
                 // As `markSent`: a held line that reached its session drops a reason still waiting for its write.
                 if case let .tried(tried) = event, Self.reachedSession(tried) { self?.unstoredProblems[item.id] = nil }
-                Self.heldLineTried(event, item: item, store: store, write: write)
+                Self.heldLineTried(event, item: item, store: store, write: write, lookFirst: lookFirst)
             }
-            if let sent = Self.sentText(delivery, sessionID: item.sessionID) {
+            if let sent = sentText(delivery, item.sessionID) {
                 sends[item.id] = .done(sent)
                 if Self.reachedSession(delivery) { await markSent(item.id) }
                 return
@@ -1205,12 +1208,13 @@ final class WatchmanJournalViewModel {
         _ event: SessionLineDelivery.HeldEvent,
         item: WatchmanItem,
         store: WatchmanCorrectionSends,
-        write: @escaping @Sendable (WatchmanFeedbackWrite) async throws -> Bool
+        write: @escaping @Sendable (WatchmanFeedbackWrite) async throws -> Bool,
+        lookFirst: @MainActor (_ sessionID: Int64) -> String?
     ) {
         // Not on a permission prompt anybody can see: only that it waits.
         if event == .eventsLost { store.states[item.id] = .done(WatchmanJournalCopy.waitingForSession(item.sessionID)) }
         guard case let .tried(delivery) = event else { return }
-        if let sent = sentText(delivery, sessionID: item.sessionID) {
+        if let sent = sentText(delivery, sessionID: item.sessionID, lookFirst: lookFirst(item.sessionID)) {
             store.states[item.id] = .done(sent)
             if reachedSession(delivery) { Task { await markSent(item.id, write: write) } }
         } else {
@@ -1231,21 +1235,30 @@ final class WatchmanJournalViewModel {
     }
 
     /// The line is in the session's prompt (submitted, or typed for the
-    /// owner's Return), so it is stamped sent. On the clipboard only, held or
+    /// owner's Return), or may have gone (`.unknown`: never offered for a
+    /// second send), so it is stamped sent. On the clipboard only, held or
     /// queued it is not: a relaunch shows Not sent with Retry (the owner's).
     private static func reachedSession(_ delivery: SessionLineDelivery.Delivery) -> Bool {
-        delivery == .submitted || delivery == .typed || delivery == .returnHeld
+        [.submitted, .ownerReturned, .typed, .returnHeld, .unknown].contains(delivery)
+    }
+
+    private func sentText(_ delivery: SessionLineDelivery.Delivery, _ sessionID: Int64) -> String? {
+        Self.sentText(delivery, sessionID: sessionID, lookFirst: actions.lookFirst(sessionID))
     }
 
     /// Where a delivered line went; nil = no session took it.
-    private static func sentText(_ delivery: SessionLineDelivery.Delivery, sessionID: Int64) -> String? {
+    private static func sentText(
+        _ delivery: SessionLineDelivery.Delivery, sessionID: Int64, lookFirst: String?
+    ) -> String? {
         switch delivery {
         case .submitted: WatchmanJournalCopy.sentToSession(sessionID)
-        case .typed: WatchmanJournalCopy.typedIntoSession(sessionID)
+        case .typed: WatchmanJournalCopy.typedIntoSession(sessionID, lookFirst: lookFirst)
+        case .ownerReturned: WatchmanJournalCopy.ownerReturnedInSession(sessionID)
         case .returnHeld: WatchmanJournalCopy.returnHeldInSession(sessionID)
         case .copied: WatchmanJournalCopy.copiedForSession(sessionID)
         case .held, .queued: WatchmanJournalCopy.heldForSession(sessionID)
-        case .noSession, .unknown: nil
+        case .unknown: WatchmanJournalCopy.mayHaveReached(sessionID)
+        case .noSession: nil
         }
     }
 

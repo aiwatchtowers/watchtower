@@ -422,6 +422,8 @@ final class TerminalCenterSubmitTests: XCTestCase {
         processes[0].host.giveUpHeldReturn()
         XCTAssertNil(center.answerHints[s.id])
         XCTAssertFalse(center.pasteHints.contains(s.id))
+        XCTAssertEqual(vm.asks.answerNotices[askID], .delivered(.ownerReturned))
+        XCTAssertFalse(try XCTUnwrap(vm.asks.answerNotices[askID]).text.contains("press Return"))
 
         // The next hold starts anew: given up without the owner's Return, it asks for it.
         _ = await center.deliver("Go on", sessionID: s.id) { true }
@@ -433,6 +435,62 @@ final class TerminalCenterSubmitTests: XCTestCase {
         center.ownerInput(s.id, [0x0D])
         processes[0].host.giveUpHeldReturn()
         XCTAssertFalse(center.pasteHints.contains(s.id), "the bar that said it goes by itself goes too")
+    }
+
+    /// The owner's Return, then the give-up, both before the reply came.
+    func testAReturnGivenUpAfterTheOwnersReturnBeforeItsReply() async throws {
+        let (_, s, _) = try await runningCodexSession()
+        center.toolCallOpen = { _ in true }
+        let host = processes[0].host
+        host.beforeTypedReply = { [center] in
+            center?.ownerInput(s.id, [0x0D])
+            host.giveUpHeldReturn()
+        }
+        let delivery = await center.deliver("Go on", sessionID: s.id) { true }
+        XCTAssertEqual(delivery, .ownerReturned)
+        XCTAssertFalse(center.pasteHints.contains(s.id))
+    }
+
+    /// PROJ-12: the pane had lost the host during the hold, so the Return may
+    /// have gone unseen before the run ended: never "not sent".
+    func testProj12_AHoldWhoseHostWasLostEndsUnknown() async throws {
+        let (p, s, askID) = try await runningCodexSession()
+        let vm = makeVM()
+        center.toolCallOpen = { _ in true }
+        let ask = try await pickedAsk(vm, project: p, id: askID)
+        _ = await vm.asks.answer(ask)
+
+        center.hostLinkMoved(s.id, connected: false)
+        center.hostLinkMoved(s.id, connected: true) // as a finished run reads just before its exit
+        processes[0].onExit?(0)
+
+        XCTAssertNil(center.heldReturns[s.id])
+        XCTAssertEqual(vm.asks.answerNotices[askID], .delivered(.unknown))
+        XCTAssertEqual(vm.asks.answerNotices[askID]?.text, OwnerAsksViewModel.answerUnknownNote)
+    }
+
+    /// The same when the run ended before the reply came.
+    func testAHoldWhoseRunEndedBeforeItsReply() async throws {
+        try await assertHoldEndedBeforeItsReply(hostLost: false, .noSession)
+    }
+
+    func testAHoldWhoseHostWasLostBeforeItsReply() async throws {
+        try await assertHoldEndedBeforeItsReply(hostLost: true, .unknown)
+    }
+
+    private func assertHoldEndedBeforeItsReply(
+        hostLost: Bool, _ expected: TerminalCenter.HandoffDelivery, line: UInt = #line
+    ) async throws {
+        let (_, s, _) = try await runningCodexSession()
+        center.toolCallOpen = { _ in true }
+        let process = processes[0]
+        process.host.beforeTypedReply = { [center] in
+            if hostLost { center?.hostLinkMoved(s.id, connected: false) }
+            process.onExit?(0)
+        }
+        let delivery = await center.deliver("Go on", sessionID: s.id) { true }
+        XCTAssertEqual(delivery, expected, line: line)
+        XCTAssertNil(center.heldReturns[s.id], "nothing holds a Return in a dead run", line: line)
     }
 
     /// The run ends with the Return held: no event comes, nothing goes by

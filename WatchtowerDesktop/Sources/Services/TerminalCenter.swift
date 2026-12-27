@@ -236,6 +236,9 @@ final class TerminalCenter {
     var heldReturns: [Int64: String] = [:]
     /// Sessions whose owner pressed Return himself since the hold began.
     @ObservationIgnored var ownerReturnsInHold: Set<Int64> = []
+    /// Sessions whose hold may have ended unseen: the pane had lost the host
+    /// since the hold began (`hostLinkMoved`).
+    @ObservationIgnored var unseenHolds: Set<Int64> = []
     /// The hold each session's run had when the pane saw it end (`restoreHeldReturn`).
     @ObservationIgnored var endedHolds: [Int64: EndedHold] = [:]
     /// The held Return of line `id` ended (`HeldReturnEnd`).
@@ -1130,7 +1133,7 @@ final class TerminalCenter {
             hostLinks[id] = nil
             rememberHeldReturn(id, run: (process as? HostedTerminalSession)?.key?.run)
             answerHints[id] = nil
-            endHeldReturn(id, as: .sessionEnded)
+            endHeldReturnWithItsRun(id)
             onSessionExit?(id, code, closedByApp)
             onRowExit?(id)
         }
@@ -1141,6 +1144,7 @@ final class TerminalCenter {
         (process as? HostedTerminalSession)?.onHostLinkChange = { [weak self, weak process] link in
             guard let self, let process, processes[id] === process else { return }
             hostLinks[id] = link == .connected ? nil : link
+            hostLinkMoved(id, connected: link == .connected)
         }
         process.onDeliveryEvent = { [weak self, weak process] event in
             guard let self, let process, processes[id] === process else { return }
@@ -1171,7 +1175,7 @@ final class TerminalCenter {
         // waits for a Return there (board #389), and its host has no hint.
         clearPromptDraft(id)
         pasteHints.remove(id)
-        endHeldReturn(id, as: .sessionEnded)
+        endHeldReturnWithItsRun(id)
         sentPromptHints[id] = nil
         states[id] = .running
     }
@@ -1510,7 +1514,7 @@ final class TerminalCenter {
         clearPromptDraft(sessionID)
         ownerKeys[sessionID] = nil
         heldLines[sessionID] = nil
-        endHeldReturn(sessionID, as: .sessionEnded)
+        endHeldReturnWithItsRun(sessionID)
         endedHolds[sessionID] = nil
         sentPromptHints[sessionID] = nil
         clipboardHints.remove(sessionID)

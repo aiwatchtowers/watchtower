@@ -149,10 +149,10 @@ struct ReviewToolbar: View {
         return "\(p.viewedLines)/\(p.totalLines) lines · \(p.chaptersDone)/\(p.chapterCount) chapters · \(time) active"
     }
 
-    static func deliveryText(_ delivery: SessionLineDelivery.Delivery?) -> String? {
+    static func deliveryText(_ delivery: SessionLineDelivery.Delivery?, lookFirst: String? = nil) -> String? {
         switch delivery {
         case .returnHeld: "Line pasted — \(WorkchatOutgoing.goesByItself)"
-        case .typed: "Line pasted — press Return in the terminal"
+        case .typed: lookFirst.map { "Line pasted, not sent. \($0)" } ?? "Line pasted — press Return in the terminal"
         case .copied: "Copied — paste it into the terminal"
         case .held: "Will be sent when the agent's turn ends"
         case .unknown: SessionLineDelivery.reviewUnknownNote
@@ -201,7 +201,7 @@ struct ReviewBanners: View {
             ReviewBanner(text: "The diff is too large; later files show without hunks")
         }
         // An approved round says how its line went in its own banner.
-        if model.round?.outcome != "approved", let text = ReviewToolbar.deliveryText(model.lastSend) {
+        if model.round?.outcome != "approved", let text = ReviewToolbar.deliveryText(model.lastSend, lookFirst: model.lineLookFirst) {
             ReviewBanner(text: text)
         }
         if let error = model.lastError {

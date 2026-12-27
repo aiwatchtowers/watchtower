@@ -133,7 +133,7 @@ func readLaunchHook(h harness.Harness, stdin io.Reader, stderr io.Writer, what s
 
 // readLaunchHookLook is readLaunchHook with one more read (look) on the
 // database it opened for the row, so the caller opens none of its own for it.
-// With the row unread, unrecorded gets the event: what it says of the tool
+// With the row unread, unrecorded, when the agent has one, gets the event: what it says of the tool
 // calls must not be lost (keepToolChange).
 func readLaunchHookLook(h harness.Harness, stdin io.Reader, stderr io.Writer, what string, wait time.Duration, limit int64,
 	open func() (*db.DB, error), look func(*db.DB, db.TerminalSession), unrecorded func(hookEvent)) (row db.TerminalSession, ev hookEvent, ok bool) {

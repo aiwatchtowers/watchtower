@@ -65,7 +65,7 @@ func TestToolGate_HoldRecordsKeptCallsAndCloses(t *testing.T) {
 	require.NoError(t, err)
 	hold, err := sessionToolGate{}.Open(path, row)
 	require.NoError(t, err)
-	require.NoError(t, db.KeepToolChange(path, row, db.ToolChange{Op: db.ToolOpen, Conversation: "a", Step: "1"}, now))
+	require.NoError(t, db.KeepToolChange(path, row, "codex", db.ToolChange{Op: db.ToolOpen, Conversation: "a", Step: "1"}, now))
 	look := func() (bool, bool, error) { return hold.Look(context.Background(), now.Add(-time.Minute), now, false) }
 	can, open, err := look()
 	require.NoError(t, err)
@@ -73,7 +73,7 @@ func TestToolGate_HoldRecordsKeptCallsAndCloses(t *testing.T) {
 	assert.True(t, open)
 
 	require.NoError(t, hold.CatchUp())
-	assert.Empty(t, db.ToolsUnrecordedAt(path, row))
+	assert.Empty(t, db.ToolsUnrecorded(path, row))
 	require.NoError(t, database.ApplyToolChange(row, db.ToolChange{Op: db.ToolClose, Conversation: "a", Step: "1"}, now))
 	can, open, err = look()
 	require.NoError(t, err)

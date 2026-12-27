@@ -2,36 +2,47 @@ import Foundation
 
 /// The tool changes an agent's hook could not write to the database (Go
 /// `db.KeepToolChange`): files `<event's unix ms>-<random>.json` in
-/// `<workspace>/sessions/<row>/tools`. A session with one has open calls the
-/// database does not know of, so its Return waits. Go writes, applies and
-/// removes them; this only reads their names.
+/// `<workspace>/sessions/<row>/tools-<agent>`. A session with one of its own
+/// agent has open calls the database does not know of, so its Return waits.
+/// Go writes, applies and removes them; this only reads their names.
 package enum KeptToolChanges {
-    /// When the newest kept change of session `sessionID` happened; nil =
-    /// none. A folder that cannot be read counts as one of any run
-    /// (`distantFuture`). Read it before the row, as a writer commits first and
-    /// then removes the file, and after it, as a hook may have kept one
-    /// meanwhile. The folder is beside the real file of a linked database (Go
-    /// twin `db.ToolsUnrecordedAt`).
-    package static func unrecordedAt(databasePath: String, sessionID: Int64) -> Date? {
+    private static let folderPrefix = "tools-"
+
+    /// By `terminal_sessions.kind`, when the newest change kept under session
+    /// `sessionID` happened. An agent started inside another's terminal keeps
+    /// its changes under that terminal's session: only the session's own kind
+    /// says anything of it. A folder of changes that cannot be read counts as
+    /// one of any run (`distantFuture`). Read it before the row, as a writer
+    /// commits first and then removes the file, and after it, as a hook may
+    /// have kept one meanwhile. The folders are beside the real file of a
+    /// linked database (Go twin `db.ToolsUnrecorded`).
+    package static func unrecorded(databasePath: String, sessionID: Int64) -> [String: Date] {
         let database = URL(fileURLWithPath: databasePath).resolvingSymlinksInPath()
-        let folder = database.deletingLastPathComponent()
-            .appendingPathComponent("sessions/\(sessionID)/tools", isDirectory: true)
-        let names: [String]
+        let session = database.deletingLastPathComponent().appendingPathComponent("sessions/\(sessionID)", isDirectory: true)
+        // Absent, or not to be listed: no agent is known to have kept anything.
+        let folders = (try? FileManager.default.contentsOfDirectory(atPath: session.path)) ?? []
+        var newest: [String: Date] = [:]
+        for folder in folders where folder.hasPrefix(folderPrefix) {
+            newest[String(folder.dropFirst(folderPrefix.count))] = newestChange(in: session.appendingPathComponent(folder).path)
+        }
+        return newest
+    }
+
+    /// `unrecorded` of each session, off the caller's actor.
+    package static func unrecorded(databasePath: String, sessionIDs: [Int64]) async -> [Int64: [String: Date]] {
+        var found: [Int64: [String: Date]] = [:]
+        for id in sessionIDs { found[id] = unrecorded(databasePath: databasePath, sessionID: id) }
+        return found
+    }
+
+    private static func newestChange(in folder: String) -> Date? {
         do {
-            names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            return try FileManager.default.contentsOfDirectory(atPath: folder).compactMap(stamp).max()
         } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
             return nil
         } catch {
             return .distantFuture
         }
-        return names.compactMap(stamp).max()
-    }
-
-    /// `unrecordedAt` of each session, off the caller's actor.
-    package static func unrecorded(databasePath: String, sessionIDs: [Int64]) async -> [Int64: Date] {
-        var found: [Int64: Date] = [:]
-        for id in sessionIDs { found[id] = unrecordedAt(databasePath: databasePath, sessionID: id) }
-        return found
     }
 
     /// The event time in a kept change's name; nil for any other file.

@@ -139,16 +139,19 @@ final class SessionAgentStateCenter {
         prober?.onSettled = { [weak self] in self?.refresh() }
     }
 
-    /// `rows` with each session's kept tool change. Looked for before the read
+    /// `rows` with the newest tool change each session's own agent kept (another agent's says nothing of it). Looked for before the read
     /// (a kept change's file goes only after its commit) and after it (a hook
     /// may have kept one meanwhile): the newer counts, as Go's `sessionstate.Load`.
     static func rowsWithKeptChanges(
-        unrecorded: () async -> [Int64: Date], rows read: () async throws -> [SessionAgentStateRow]
+        unrecorded: () async -> [Int64: [String: Date]], rows read: () async throws -> [SessionAgentStateRow]
     ) async rethrows -> [SessionAgentStateRow] {
         let before = await unrecorded()
         var rows = try await read()
-        let kept = await before.merging(unrecorded(), uniquingKeysWith: max)
-        for index in rows.indices { rows[index].toolsUnrecordedAt = kept[rows[index].id] }
+        let after = await unrecorded()
+        for index in rows.indices {
+            guard let kind = rows[index].kind else { continue }
+            rows[index].toolsUnrecordedAt = [before, after].compactMap { $0[rows[index].id]?[kind] }.max()
+        }
         return rows
     }
 

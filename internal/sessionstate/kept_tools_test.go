@@ -57,10 +57,10 @@ func TestLoad_KeptToolChangeDuringTheRead(t *testing.T) {
 	}
 	require.False(t, open(d))
 	assert.True(t, open(beforeRow{d, func() {
-		require.NoError(t, db.KeepToolChange(path, row, db.ToolChange{Op: db.ToolOpen, Conversation: "a", Step: "1"}, run.Add(time.Second)))
+		require.NoError(t, db.KeepToolChange(path, row, "agy", db.ToolChange{Op: db.ToolOpen, Conversation: "a", Step: "1"}, run.Add(time.Second)))
 	}}), "kept after the first look at the folder")
 	assert.True(t, open(beforeRow{d, func() { require.NoError(t, d.ApplyKeptToolChanges(row)) }}), "applied before the row's read")
-	assert.Empty(t, db.ToolsUnrecordedAt(path, row))
+	assert.Empty(t, db.ToolsUnrecorded(path, row))
 }
 
 // The hook keeps a change by the configured path; SQLite names the file a
@@ -74,7 +74,7 @@ func TestLoad_KeptToolChangeOfASymlinkedDatabase(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = d.Close() })
 	run := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
-	require.NoError(t, db.KeepToolChange(link, row, db.ToolChange{Op: db.ToolOpen, Conversation: "a", Step: "1"}, run))
+	require.NoError(t, db.KeepToolChange(link, row, "agy", db.ToolChange{Op: db.ToolOpen, Conversation: "a", Step: "1"}, run))
 	r, err := Load(t.Context(), d, row)
 	require.NoError(t, err)
 	assert.Equal(t, db.AgentStateStamp(run), r.ToolsUnrecordedAt)

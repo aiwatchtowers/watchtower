@@ -24,6 +24,8 @@ final class WatchmanCorrectTests: XCTestCase {
         var starts: [(item: Int64, line: String)] = []
         var routes: [WorkbenchRoute] = []
         var heldCallback: ((SessionLineDelivery.HeldEvent) -> Void)?
+        /// Why a line left typed says to look first (`Actions.lookFirst`).
+        var look: String?
         /// The courier's lines (`Actions.courierDeliver`).
         var courierLines: [(line: String, itemID: Int64, sessionID: Int64)] = []
         /// The phones that may type into sessions, read before each courier sweep.
@@ -136,7 +138,8 @@ final class WatchmanCorrectTests: XCTestCase {
                 guard await mayType() else { return .delivered(.noSession) }
                 return recorder.courierCutOff ? .cutOff : .delivered(recorder.courierDelivery)
             },
-            sessionRun: { _ in recorder.run }
+            sessionRun: { _ in recorder.run },
+            lookFirst: { _ in recorder.look }
         )
         let morning = date("2026-11-17T09:00:00Z")
         let vm = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, now: { recorder.now ?? morning },
@@ -374,6 +377,39 @@ final class WatchmanCorrectTests: XCTestCase {
         stoppedRecorder.heldCallback?(.tried(.noSession))
         XCTAssertEqual(stopped.page?.decided.first?.sendLine, "Not sent — the session stopped before it went")
         XCTAssertEqual(stopped.page?.decided.first?.sendFailed, true)
+    }
+
+    /// PROJ-12 (#3033): a correction left typed while a call may be open says
+    /// to look first; one the owner sent himself asks for nothing.
+    func testACorrectionWhoseHeldReturnEnded() async {
+        let recorder = Recorder()
+        recorder.look = WorkchatOutgoing.lookFirstToolOpen
+        let vm = model([item()], recorder: recorder, delivery: .returnHeld)
+        await correct(vm)
+        recorder.heldCallback?(.tried(.typed))
+        XCTAssertEqual(vm.page?.decided.first?.sendLine,
+                       "Typed into session 3, not sent. \(WorkchatOutgoing.lookFirstToolOpen)")
+        recorder.heldCallback?(.tried(.ownerReturned))
+        XCTAssertEqual(vm.page?.decided.first?.sendLine, WatchmanJournalCopy.ownerReturnedInSession(3))
+        XCTAssertEqual(vm.page?.decided.first?.sendFailed, false)
+    }
+
+    /// The session ended and nobody saw whether the correction went: never
+    /// "Not sent" with Retry, never a new session with the same line.
+    func testACorrectionThatMayHaveGoneIsNeverSentAgain() async {
+        let recorder = Recorder()
+        let held = model([item()], recorder: recorder, delivery: .returnHeld)
+        await correct(held)
+        recorder.heldCallback?(.tried(.unknown))
+        XCTAssertEqual(held.page?.decided.first?.sendLine, WatchmanJournalCopy.mayHaveReached(3))
+        XCTAssertEqual(held.page?.decided.first?.sendFailed, false)
+
+        let first = Recorder()
+        let vm = model([item()], recorder: first, delivery: .unknown)
+        await correct(vm)
+        XCTAssertTrue(first.starts.isEmpty, "no second copy in a new session")
+        XCTAssertEqual(vm.page?.decided.first?.sendLine, WatchmanJournalCopy.mayHaveReached(3))
+        XCTAssertEqual(first.writes.last, .correctionSent(1826))
     }
 
     /// Open session puts the item's session on its workbench page.

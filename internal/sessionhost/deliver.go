@@ -137,6 +137,11 @@ type DeliverReq struct {
 	AllowNative bool `json:"allow_native,omitempty"`
 	// Conversation is the conversation id the caller's row holds.
 	Conversation string `json:"conversation,omitempty"`
+	// NeverHold: a Return an open tool call keeps back is never held
+	// (holdReturn), the line stays typed: a goal chat's line, whose caller is
+	// not asked again whether the session is still the goal's. A host that
+	// does not know the field holds it.
+	NeverHold bool `json:"never_hold,omitempty"`
 }
 
 // DeliverCheckMsg asks the requesting connection, after the pause, to
@@ -346,7 +351,7 @@ func (s *Server) recheck(c *conn, id string, replies <-chan DeliverCheckReplyMsg
 // afterPause ends the pause and writes the Return only when the run is the
 // same, the re-check is fresh and allows it, no dialog is up and nothing
 // reached the prompt meanwhile, by lookBeforeReturn too; an open tool call
-// hands it to holdReturn. An
+// hands it to holdReturn, or leaves a NeverHold line typed. An
 // owner's submitting Return during the pause sent the line, unless the re-check failed or shows a dialog.
 func (s *Server) afterPause(sess *session, req DeliverReq, reply DeliverCheckReplyMsg) DeliveredMsg {
 	sess.wmu.Lock()
@@ -357,7 +362,7 @@ func (s *Server) afterPause(sess *session, req DeliverReq, reply DeliverCheckRep
 	}
 	sess.mu.Lock()
 	draft := sess.prompt.draft.holdsText()
-	if cur == sess && !sess.exited && !sess.reaped && reply.Fresh && reply.ToolOpen && !reply.AnswersDialog &&
+	if !req.NeverHold && cur == sess && !sess.exited && !sess.reaped && reply.Fresh && reply.ToolOpen && !reply.AnswersDialog &&
 		!sess.prompt.dialog && !sess.prompt.ownerReturnInPause && !draft && s.holds(sess) {
 		sess.mu.Unlock()
 		noBackslash := false

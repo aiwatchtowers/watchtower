@@ -86,13 +86,15 @@ const SubmitSettle = 500 * time.Millisecond
 // the owner's draft, a pending Return or a line left typed (every phone line
 // of PROJ-16 sets it; an answer's line does not). AllowNative lets the host
 // hand the line to the agent's own channel instead of the prompt (an answer's
-// and a review round's line only; the zero value pastes).
+// and a review round's line only; the zero value pastes). NeverHold leaves the
+// line typed where the host would hold its Return for an open tool call (a goal
+// chat's line).
 type DeliverRequest struct {
 	SessionID                                    int64
 	Run                                          uint64
 	Text                                         string
 	KeepLineBreaks, KeepFormat, HoldIfPromptText bool
-	AllowNative                                  bool
+	AllowNative, NeverHold                       bool
 	Settle                                       time.Duration
 	Check                                        func(ctx context.Context) CheckAnswer
 }

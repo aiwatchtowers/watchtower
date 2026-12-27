@@ -1857,31 +1857,54 @@ The held Return in detail (same day, after the task review):
   it into a held one. An agent that reports its permission prompts gets no
   such look; its Return goes as before.
 - A given-up Return is asked for as "press Return" only while no call is open.
-  While one is, or may be, the bar, the ask, the Workchat and the notice of a
-  line left in the prompt say to look at the terminal first. Nothing is asked
-  for when what gave it up was the owner's own Return.
-- A run that ends with the Return held sent nothing: the line's sender hears
-  that the session is gone, never "typed, press Return". A pane that only
-  loses its connection and adopts the same live run again keeps the hold. A
+  While one is, or may be, the bar, the ask, the Workchat, the review toolbar
+  and its approved banner, the spec review thread, the Watchman journal and
+  the notice of a line left in the prompt say to look at the terminal first.
+  Nothing is asked for when what gave it up was the owner's own Return: that
+  is an end of its own (`ownerReturned`), which every one of them shows as
+  "you pressed Return there" or not at all.
+- A run that ends with the Return held sent nothing, when the pane was
+  connected to its host the whole time: the line's sender hears that the
+  session is gone, never "typed, press Return", and the Workchat puts the
+  text, its files and its pastes back into the field. When the pane had lost
+  the host during the hold, the host may have pressed the Return unseen: the
+  end is unknown, the surfaces say that the line may have been sent, and it is
+  never offered as unsent nor sent again. A pane that only
+  loses its connection and adopts the same live run again keeps the hold; text
+  the Workchat had put back leaves the field when that line goes after all,
+  unless the owner changed it. A
   give-up the pane missed while it was away is not told to it afterwards: its
   bar goes on saying that the line goes by itself.
 - A tool change a hook could not write to the database (a lock held past the
-  hook's wait) is kept as a file under `<workspace>/sessions/<row>/tools/`,
-  0600, with the operation, conversation and step and nothing of the payload.
+  hook's wait) is kept as a file under
+  `<workspace>/sessions/<row>/tools-<agent>/`, 0600, with the operation,
+  conversation and step and nothing of the payload. `<agent>` is the agent
+  whose hook wrote it, not the row's: an agent started inside another agent's
+  terminal inherits that row's id. Every reader and the catch-up look only at
+  the folder of the row's own agent, so a change of another agent, or one with
+  no agent named, never holds a Return there and is never applied. An agent
+  that reports no tool calls never writes one, so nothing holds on its row.
   While one of this run is there, the host and the Desktop read the calls as
   open. The next tool or turn write of the row, or the hold itself, applies
-  and deletes them; process exit, a new run and the row's deletion clear them.
+  and deletes them; process exit and a new run clear them, and the row's
+  deletion too, except where the configured database path is a link (known
+  limit: the folder beside the real file stays).
   A crash between the write and the delete applies them again, which at worst
   holds until the turn or the process ends. The folder lies beside the real
   database file when the configured path is a link. Readers look for the files
   before and after they read the row. A file that cannot be read holds until a
   close of all calls newer than it is applied, from a hook or another file.
 - A hook that cannot open the database, or find its row, keeps the change the
-  same way, under the row id its terminal was started with. When the file
+  same way, under the row id its terminal was started with, in its own agent's
+  folder. Only an agent that reports its tool calls does this. When the file
   cannot be written either, the call goes unseen: the hook never denies a tool
   call and never waits for one, so nothing holds the Return then.
 - A goal line is never held this way (it stays typed): its session may have
-  left the goal by the time the tool ends.
+  left the goal by the time the tool ends. Its request says so (`never_hold`,
+  sent only for a goal line), so the last look before the write leaves it
+  typed as well when it finds a call, fails or times out. A host from before
+  the field accepts the request and ignores it: that last look may still turn
+  a goal line into a held one there.
 
 The diff reviewer (board #328, 2026-10-16) uses the same delivery for its
 rounds: the second fixed line `Review round #<id> sent (<n> comment[s]) — read

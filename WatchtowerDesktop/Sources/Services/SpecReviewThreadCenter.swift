@@ -14,6 +14,12 @@ protocol SpecReviewQuestionDelivering: AnyObject {
     /// The question closed before its line went: a line filed after it in
     /// the session's order may go now.
     func forgetSpecReviewQuestion(questionID: Int64)
+    /// What a line left typed says in place of "press Return" (`SessionLineDelivery.lookFirst`).
+    func lookFirst(_ sessionID: Int64) -> String?
+}
+
+extension SpecReviewQuestionDelivering {
+    func lookFirst(_ sessionID: Int64) -> String? { nil }
 }
 
 extension SessionLineDelivery: SpecReviewQuestionDelivering {
@@ -72,6 +78,10 @@ final class SpecReviewThreadCenter {
     nonisolated static let notReachedNotice = "The question may not have reached the author"
     nonisolated static let typedNotice =
         "The question to the author is typed into their session — press Return there to send it."
+    /// `typedNotice`, or why to look at the terminal before that Return.
+    nonisolated static func typedNotice(lookFirst: String?) -> String {
+        lookFirst.map { "The question to the author is typed into their session, not sent. \($0)" } ?? typedNotice
+    }
     nonisolated static let copiedNotice =
         "The question to the author is copied — paste it into their session and press Return."
 
@@ -253,14 +263,14 @@ final class SpecReviewThreadCenter {
     private func deliverQuestion(_ pending: PendingQuestion) async -> Bool {
         switch await delivery.deliverSpecReviewQuestion(pending.line, questionID: pending.id,
                                                         sessionID: pending.sessionID) {
-        case .submitted:
+        case .submitted, .ownerReturned:
             undelivered[pending.id] = nil
             delivered.insert(pending.id)
         case .typed:
             // In the session, not sent: the owner presses Return.
             undelivered[pending.id] = nil
             delivered.insert(pending.id)
-            tell(pending.thread, Self.typedNotice)
+            tell(pending.thread, Self.typedNotice(lookFirst: delivery.lookFirst(pending.sessionID)))
         case .returnHeld:
             // The session host sends it; the terminal's bar says if it does not.
             undelivered[pending.id] = nil

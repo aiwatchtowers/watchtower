@@ -348,12 +348,22 @@ package enum WatchmanJournalCopy {
         "Sent to session \(sessionID)"
     }
 
-    package static func typedIntoSession(_ sessionID: Int64) -> String {
-        "Typed into session \(sessionID) — press Return there to send it"
+    package static func typedIntoSession(_ sessionID: Int64, lookFirst: String? = nil) -> String {
+        if let lookFirst { return "Typed into session \(sessionID), not sent. \(lookFirst)" }
+        return "Typed into session \(sessionID) — press Return there to send it"
     }
 
     package static func returnHeldInSession(_ sessionID: Int64) -> String {
         "Typed into session \(sessionID) — \(WorkchatOutgoing.goesByItself)"
+    }
+
+    package static func ownerReturnedInSession(_ sessionID: Int64) -> String {
+        "Typed into session \(sessionID) — \(WorkchatOutgoing.ownerPressedReturn)"
+    }
+
+    /// Nobody here saw whether the line went: never "Not sent", never sent again.
+    package static func mayHaveReached(_ sessionID: Int64) -> String {
+        "Session \(sessionID) did not confirm it: it may have been sent"
     }
 
     package static func copiedForSession(_ sessionID: Int64) -> String {

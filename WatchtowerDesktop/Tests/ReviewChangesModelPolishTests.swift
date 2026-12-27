@@ -157,4 +157,33 @@ extension ReviewChangesModelTests {
         retry(.unknown)
         XCTAssertEqual(h.model.lastSend, .unknown)
     }
+
+    /// PROJ-12 (#3033): the toolbar and the approved banner ask for no Return
+    /// the owner pressed already, and say to look first while a call is open.
+    func testARoundLinesTextAfterItsHeldReturnEnded() async throws {
+        let h = try harness()
+        h.baseScript()
+        h.cli.script(["send": #"{"ok":true,"sent":true,"comments":1,"line":"review 7"}"#])
+        h.sink.result = .returnHeld
+        await h.model.open()
+        try await h.db.write { db in
+            _ = try ReviewQueries.addDraft(db, roundID: 7, path: "a.go", side: "new", startLine: 1, endLine: 1,
+                                           anchor: CommentAnchor(quote: "x", prefix: "", suffix: "", heading: ""), treeSHA: "t7", body: "x")
+        }
+        await h.model.send()
+        let retry = try XCTUnwrap(h.sink.onRetry)
+        retry(.typed)
+        h.sink.look = WorkchatOutgoing.lookFirstToolOpen
+        XCTAssertEqual(ReviewToolbar.deliveryText(h.model.lastSend, lookFirst: h.model.lineLookFirst),
+                       "Line pasted, not sent. \(WorkchatOutgoing.lookFirstToolOpen)")
+        XCTAssertEqual(ReviewApprovePresentation.delivery(h.model.lastSend, lookFirst: h.model.lineLookFirst).text,
+                       "line pasted, not sent. \(WorkchatOutgoing.lookFirstToolOpen)")
+        h.sink.look = nil
+        XCTAssertEqual(ReviewToolbar.deliveryText(h.model.lastSend, lookFirst: h.model.lineLookFirst),
+                       "Line pasted — press Return in the terminal")
+        retry(.ownerReturned)
+        XCTAssertNil(ReviewToolbar.deliveryText(h.model.lastSend, lookFirst: h.model.lineLookFirst))
+        XCTAssertTrue(ReviewApprovePresentation.delivery(h.model.lastSend).reached)
+        XCTAssertFalse(ReviewApprovePresentation.delivery(h.model.lastSend).text.contains("press Return"))
+    }
 }

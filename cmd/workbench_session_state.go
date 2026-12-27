@@ -344,7 +344,7 @@ func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stderr io.Writ
 				cwd, err := database.TerminalAgentCwd(row.ID)
 				reported = err == nil && !cwd.At.IsZero() // unread: record it (again)
 			}
-		}, keepHookToolChange(stderr, at))
+		}, keepHookToolChange(h, stderr, at))
 	if !ok {
 		return
 	}
@@ -519,23 +519,29 @@ func recordToolChange(stderr io.Writer, row db.TerminalSession, in hookEvent, at
 		return
 	}
 	fmt.Fprintf(stderr, "watchtower: open tool call not recorded: %s\n", hookErrorText(err))
-	keepToolChange(stderr, row.ID, in, at)
+	keepToolChange(stderr, row.ID, row.Kind, in, at)
 }
 
-// keepHookToolChange is what a hook does with its event when its row could
-// not be read: the change is kept by the row id its environment names.
-func keepHookToolChange(stderr io.Writer, at time.Time) func(hookEvent) {
+// keepHookToolChange is what h's hook does with its event when its row could
+// not be read: the change is kept by the row id its environment names, as h's
+// own (the terminal may be another agent's). nil for an agent whose hooks
+// report no tool calls: it has nothing to keep.
+func keepHookToolChange(h harness.Harness, stderr io.Writer, at time.Time) func(hookEvent) {
+	a, _ := sessionagent.Of(string(h.ID()))
+	if r, ok := a.(sessionagent.HookToolReporter); !ok || !r.ReportsToolCalls() {
+		return nil
+	}
 	return func(in hookEvent) {
 		if id, ok := positiveRowID(strings.TrimSpace(os.Getenv(terminalSessionEnv))); ok && in.Tools != nil {
-			keepToolChange(stderr, id, in, at)
+			keepToolChange(stderr, id, string(h.ID()), in, at)
 		}
 	}
 }
 
-func keepToolChange(stderr io.Writer, row int64, in hookEvent, at time.Time) {
+func keepToolChange(stderr io.Writer, row int64, kind string, in hookEvent, at time.Time) {
 	cfg, err := loadCmdConfig()
 	if err == nil {
-		err = db.KeepToolChange(cfg.DBPath(), row, *in.Tools, at)
+		err = db.KeepToolChange(cfg.DBPath(), row, kind, *in.Tools, at)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "watchtower: open tool call not kept either: %s\n", hookErrorText(err))

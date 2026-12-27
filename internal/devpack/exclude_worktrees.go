@@ -25,17 +25,14 @@ const (
 // from every other worktree of its repository: they share one info/exclude.
 // Worktrees that cannot be listed keep every line. The paths are looked at
 // under the exclude lock, and once more after the write: an install that made
-// its file in between may have found the line still there and left it so.
+// its file in between may have found the line still there and left it so. Only
+// a line this removed comes back.
 func RemoveGoneGitExclude(ctx context.Context, dir string, lines []string) error {
-	var dropped []string
-	err := removeGitExclude(ctx, dir, func() []string {
-		dropped = goneEverywhere(dir, lines)
-		return dropped
-	})
+	removed, err := removeGitExclude(ctx, dir, func() []string { return goneEverywhere(dir, lines) })
 	if err != nil {
 		return err
 	}
-	back := slices.DeleteFunc(slices.Clone(dropped), func(l string) bool {
+	back := slices.DeleteFunc(slices.Clone(removed), func(l string) bool {
 		return slices.Contains(goneEverywhere(dir, lines), l)
 	})
 	if len(back) == 0 {

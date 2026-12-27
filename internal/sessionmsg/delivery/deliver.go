@@ -365,7 +365,7 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 	}
 	res, err := d.Port.Deliver(ctx, handlers.DeliverRequest{
 		SessionID: to, Run: live.Run, Text: d.wokeText(ctx, m, live.StartedAt), KeepLineBreaks: true, HoldIfPromptText: true, Settle: submitSettle,
-		AllowNative: goesNative(m),
+		AllowNative: goesNative(m), NeverHold: m.GoalTargetID.Valid,
 		Check: func(ctx context.Context) handlers.CheckAnswer {
 			now := d.now()
 			s, row, err := sessionline.Load(ctx, d.DB, to, live.StartedAt, now)
@@ -373,7 +373,8 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 			agent, _ := agentkind.Parse(row.Kind)
 			mayReturn := sessionline.MayReturn(row, now, sessionagent.CapsOf(string(agent)))
 			// The host holds a Return for an open tool call without asking
-			// about the goal again, so a goal's line stays typed instead.
+			// about the goal again, so a goal's line stays typed instead
+			// (NeverHold, for a call the host's own last look finds).
 			canSubmit, toolOpen = canSubmit && mayReturn, toolOpen && mayReturn && !m.GoalTargetID.Valid
 			// The paste's pause: a goal line whose session left the goal
 			// meanwhile stays typed, never submitted.

@@ -565,13 +565,8 @@ func TestAgyToolEndOverAHeldLock(t *testing.T) {
 // The hook cannot reach its row at all: the call is kept by the row id of its
 // environment, and holds the Return. A Stop hook's change is kept the same way.
 func TestAgyToolHookWithoutItsRowHolds(t *testing.T) {
-	for name, breakDB := range map[string]func(t *testing.T, path string) (repair func()){
-		"the database does not open": func(t *testing.T, path string) func() {
-			saved := path + ".saved"
-			require.NoError(t, os.Rename(path, saved))
-			require.NoError(t, os.WriteFile(path, bytes.Repeat([]byte("not a database "), 400), 0o600))
-			return func() { require.NoError(t, os.Rename(saved, path)) }
-		},
+	for name, damage := range map[string]func(t *testing.T, path string) (repair func()){
+		"the database does not open": breakDB,
 		"the row cannot be read": func(t *testing.T, path string) func() {
 			rename := func(from, to string) {
 				raw, err := sql.Open("sqlite3", path)
@@ -592,7 +587,7 @@ func TestAgyToolHookWithoutItsRowHolds(t *testing.T) {
 			agyHooks(t, agyPayload(t, "PreInvocation", agyRoot, nil))
 			require.NoError(t, database.Close())
 
-			repair := breakDB(t, path)
+			repair := damage(t, path)
 			out, errOut := agyHook(t, agyTool(t, "PreToolUse", agyRoot, 2))
 			assert.Empty(t, out)
 			assert.Contains(t, errOut, "session state not recorded")
@@ -606,10 +601,10 @@ func TestAgyToolHookWithoutItsRowHolds(t *testing.T) {
 			assert.False(t, agyToolOpen(t, database, row, started))
 
 			require.NoError(t, database.Close())
-			repair = breakDB(t, path)
+			repair = damage(t, path)
 			_, _ = agyHook(t, agyPayload(t, "Stop", agyRoot, nil))
 			repair()
-			assert.NotEmpty(t, db.ToolsUnrecordedAt(path, row), "the Stop's close of all")
+			assert.NotEmpty(t, db.ToolsUnrecorded(path, row)["agy"], "the Stop's close of all")
 		})
 	}
 }
@@ -621,7 +616,7 @@ func TestAgyToolHookNothingKeptNeverDenies(t *testing.T) {
 	require.NoError(t, database.Close())
 	require.NoError(t, os.WriteFile(path, bytes.Repeat([]byte("not a database "), 400), 0o600))
 	require.NoError(t, os.MkdirAll(db.SessionDir(path, row), 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(db.SessionDir(path, row), "tools"), nil, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(db.SessionDir(path, row), "tools-agy"), nil, 0o600))
 	out, errOut := agyHook(t, agyTool(t, "PreToolUse", agyRoot, 2))
 	assert.Empty(t, out)
 	assert.Contains(t, errOut, "not kept either")

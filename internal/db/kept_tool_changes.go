@@ -15,8 +15,13 @@ import (
 // A tool change the database refused (a held write lock past the hook's
 // budget) is kept as one small file in the session's folder, or a reader
 // would take the call for closed and a Return of ours could answer its
-// permission prompt. Its name alone, `<event's unix ms>-<random>.json`, tells
-// a reader that the row's calls are not known since then.
+// permission prompt. Its name alone, `tools-<agent>/<event's unix ms>-<random>.json`,
+// tells a reader that the row's calls are not known since then.
+//
+// The folder names the agent whose hook wrote it. A hook that cannot read the
+// database has the row id of its terminal only, and an agent started inside
+// another's terminal inherits that one's: such a change is in a folder the
+// row's own agent never has, so no reader counts it and nobody applies it.
 //
 // Written by the agent's hook only (KeepToolChange). Taken back by whoever
 // next writes the row's calls (writeToolChanges): the next tool or turn hook,
@@ -25,9 +30,13 @@ import (
 // (sessionstart.SweepSessionDirs). A file its writer died in the middle of
 // says the same by its name and stays until a close of all calls.
 
-const keptToolSuffix = ".json"
+const (
+	keptToolSuffix = ".json"
+	// keptToolsPrefix starts the name of an agent's folder of kept changes.
+	keptToolsPrefix = "tools-"
+)
 
-// unknownSince is ToolsUnrecordedAt's answer when the folder cannot be read:
+// unknownSince is ToolsUnrecorded's answer for a folder that cannot be read:
 // later than every run's start.
 const unknownSince = "9999-12-31T23:59:59.999Z"
 
@@ -40,17 +49,18 @@ func SessionDir(dbPath string, row int64) string {
 	return filepath.Join(filepath.Dir(dbPath), "sessions", strconv.FormatInt(row, 10))
 }
 
-// keptToolsDir is beside the file dbPath leads to: a configured path may be a
-// symlink, while SQLite names the file itself (sessionstate.Load). A symlinked
-// database's folder is therefore not one the sweep of the workspace visits.
-func keptToolsDir(dbPath string, id int64) string {
+// keptToolsRoot holds the agents' folders of kept changes, beside the file
+// dbPath leads to: a configured path may be a symlink, while SQLite names the
+// file itself (sessionstate.Load). A symlinked database's folder is therefore
+// not one the sweep of the workspace visits.
+func keptToolsRoot(dbPath string, id int64) string {
 	if dbPath == "" || id <= 0 {
 		return ""
 	}
 	if file, err := filepath.EvalSymlinks(dbPath); err == nil {
 		dbPath = file
 	}
-	return filepath.Join(SessionDir(dbPath, id), "tools")
+	return SessionDir(dbPath, id)
 }
 
 // path is the handle's database file, "" in memory.
@@ -70,14 +80,18 @@ type keptToolChange struct {
 	unreadable bool
 }
 
-// KeepToolChange keeps c, an event of time at of row id that could not be
-// written to the database at dbPath. The file holds ids and a time, nothing
-// of the call itself. An error names no path (FILES-01).
-func KeepToolChange(dbPath string, id int64, c ToolChange, at time.Time) error {
-	dir := keptToolsDir(dbPath, id)
-	if dir == "" {
+// KeepToolChange keeps c, an event of time at that the hook of agent kind had
+// for row id and could not write to the database at dbPath. The file holds ids
+// and a time, nothing of the call itself. An error names no path (FILES-01).
+func KeepToolChange(dbPath string, id int64, kind string, c ToolChange, at time.Time) error {
+	root := keptToolsRoot(dbPath, id)
+	if root == "" {
 		return errors.New("keeping a tool change: the database has no file")
 	}
+	if kind == "" || filepath.Base(kind) != kind {
+		return errors.New("keeping a tool change: no agent to keep it for")
+	}
+	dir := filepath.Join(root, keptToolsPrefix+kind)
 	body, err := json.Marshal(c)
 	if err != nil {
 		return fmt.Errorf("keeping a tool change: %w", err)
@@ -106,12 +120,8 @@ func pathless(err error) error {
 	return err
 }
 
-// keptToolFiles lists the row's kept changes by name: file -> event stamp.
-func keptToolFiles(dbPath string, id int64) (map[string]string, error) {
-	dir := keptToolsDir(dbPath, id)
-	if dir == "" {
-		return nil, nil
-	}
+// keptToolFiles lists one agent's kept changes by name: file -> event stamp.
+func keptToolFiles(dir string) (map[string]string, error) {
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -131,26 +141,48 @@ func keptToolFiles(dbPath string, id int64) (map[string]string, error) {
 	return files, nil
 }
 
-// ToolsUnrecordedAt is the event stamp of the row's newest kept tool change,
-// "" with none: from then on its open calls are not known, and a reader holds
-// the Return. A folder that cannot be read counts as one. Read it before the
-// row, as a writer commits first and then removes the file, and again after
-// it, for a change kept meanwhile; the newer stamp counts. SessionAgentStatus'
-// Swift twin is KeptToolChanges.unrecordedAt.
-func ToolsUnrecordedAt(dbPath string, id int64) string {
-	files, err := keptToolFiles(dbPath, id)
-	if err != nil {
-		return unknownSince
+// ToolsUnrecorded is, by agent kind, the event stamp of the newest tool change
+// kept under row id: from then on the open calls of a row of that kind are not
+// known, and a reader holds the Return. The kinds of other agents say nothing
+// of the row. A folder of changes that cannot be read counts as one. Read it
+// before the row, as a writer commits first and then removes the file, and
+// again after it, for a change kept meanwhile; the newer stamp counts.
+// SessionAgentStatus' Swift twin is KeptToolChanges.unrecorded.
+func ToolsUnrecorded(dbPath string, id int64) map[string]string {
+	root := keptToolsRoot(dbPath, id)
+	if root == "" {
+		return nil
 	}
-	newest := ""
-	for _, at := range files {
-		newest = max(newest, at)
+	// A session's folder that is absent or cannot be listed names no agent
+	// that kept anything: it holds nothing.
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	newest := map[string]string{}
+	for _, e := range entries {
+		kind, ok := strings.CutPrefix(e.Name(), keptToolsPrefix)
+		if !ok {
+			continue
+		}
+		files, err := keptToolFiles(filepath.Join(root, e.Name()))
+		if err != nil {
+			newest[kind] = unknownSince
+			continue
+		}
+		for _, at := range files {
+			newest[kind] = max(newest[kind], at)
+		}
 	}
 	return newest
 }
 
-func readKeptToolChanges(dbPath string, id int64) ([]keptToolChange, error) {
-	files, err := keptToolFiles(dbPath, id)
+func readKeptToolChanges(dbPath string, id int64, kind string) ([]keptToolChange, error) {
+	root := keptToolsRoot(dbPath, id)
+	if root == "" {
+		return nil, nil
+	}
+	files, err := keptToolFiles(filepath.Join(root, keptToolsPrefix+kind))
 	if err != nil {
 		return nil, err
 	}

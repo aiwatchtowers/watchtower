@@ -1,6 +1,7 @@
 package sessionhost
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -373,12 +374,100 @@ func TestProj12_FirstReturnAfterItsLook(t *testing.T) {
 
 // Nobody answers the look: it ends, and the Return is held.
 func TestProj12_FirstReturnsLookIsBounded(t *testing.T) {
-	g := newFakeToolGate()
+	st := unansweredLook(t)
+	wantOutcome(t, st.deliver(st.hub(), st.req("answer"), okCheck), OutcomeTyped, TypedToolOpen)
+}
+
+func unansweredLook(t *testing.T) *stubSession {
+	t.Helper()
 	done := make(chan string, 1)
-	st := newStub(t, Options{ToolGate: g, holdEvery: time.Hour, lastLook: time.Millisecond,
+	st := newStub(t, Options{ToolGate: newFakeToolGate(), holdEvery: time.Hour, lastLook: time.Millisecond,
 		holdEnded: func(why string) { done <- why }}, "agy", rawEchoAgent)
 	st.sess.database = "/work/watchtower.db"
-	wantOutcome(t, st.deliver(st.hub(), st.req("answer"), okCheck), OutcomeTyped, TypedToolOpen)
+	return st
+}
+
+// A line that is never held (a goal's: nothing would ask again whether the
+// session is still the goal's) stays typed when the look right before the
+// Return does not clear, whatever the reason, and when the check itself saw
+// the call.
+func TestProj12_NeverHeldLineStaysTyped(t *testing.T) {
+	check := func(t *testing.T, st *stubSession, m DeliveredMsg, done <-chan string) {
+		t.Helper()
+		wantOutcome(t, m, OutcomeTyped, TypedToolOpen)
+		if m.ReturnHeld {
+			t.Fatal("the Return is held")
+		}
+		wantBytes(t, st.written(), paste("goal line"), "no Return")
+		select {
+		case why := <-done:
+			t.Fatalf("a hold ended: %s", why)
+		default:
+		}
+		st.sess.mu.Lock()
+		defer st.sess.mu.Unlock()
+		if !st.sess.prompt.holdsText() {
+			t.Fatal("the line is not in the prompt for the next delivery")
+		}
+	}
+	line := func(st *stubSession) DeliverReq {
+		r := st.req("goal line")
+		r.NeverHold = true
+		return r
+	}
+	for name, tc := range map[string]struct {
+		open error
+		look gateLook
+	}{
+		"a call opened":              {look: gateLook{toolOpen: true}},
+		"not read":                   {look: gateLook{err: errors.New("busy")}},
+		"the database does not open": {open: errors.New("locked")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, g, done := holdStub(t)
+			if tc.open != nil {
+				g.opens <- tc.open
+			}
+			got := make(chan DeliveredMsg, 1)
+			cl := st.hub()
+			go func() { got <- st.deliver(cl, line(st), okCheck) }()
+			if tc.open == nil {
+				g.answer(tc.look)
+			}
+			check(t, st, <-got, done)
+		})
+	}
+	t.Run("the look has no answer in time", func(t *testing.T) {
+		st := unansweredLook(t)
+		check(t, st, st.deliver(st.hub(), line(st), okCheck), nil)
+	})
+	t.Run("the check saw the call", func(t *testing.T) {
+		st, _, done := holdStub(t)
+		check(t, st, st.deliver(st.hub(), line(st), toolOpenCheck), done)
+	})
+	t.Run("the look clears", func(t *testing.T) {
+		st, g, _ := holdStub(t)
+		got := make(chan DeliveredMsg, 1)
+		cl := st.hub()
+		go func() { got <- st.deliver(cl, line(st), okCheck) }()
+		g.answer(gateLook{canSubmit: true})
+		wantOutcome(t, <-got, OutcomeSubmitted, "")
+	})
+}
+
+// never_hold is absent unless set, and a host that does not know it (one from
+// before it: DeliverReq without the field) still takes the request.
+func TestDeliverReqNeverHoldIsOptional(t *testing.T) {
+	if b := encode(DeliverReq{ID: "1"}); bytes.Contains(b, []byte("never_hold")) {
+		t.Fatalf("sent for every line: %s", b)
+	}
+	var old struct {
+		ID   string `json:"id"`
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(encode(DeliverReq{ID: "1", Text: "goal line", NeverHold: true}), &old); err != nil || old.Text != "goal line" {
+		t.Fatalf("an older host reads %+v, %v", old, err)
+	}
 }
 
 // An agent whose hooks report no tool calls is not looked at again.

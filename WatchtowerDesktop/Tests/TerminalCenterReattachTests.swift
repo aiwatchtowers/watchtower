@@ -625,6 +625,8 @@ final class TerminalCenterReattachTests: XCTestCase {
         hosted.onDeliveryEvent?(event(.leftTyped, held: true))
         XCTAssertEqual(center.heldReturns[row.id], "l1")
 
+        hosted.onHostLinkChange?(.reconnecting)
+        hosted.onHostLinkChange?(.connected)
         hosted.onExit?(nil)
         XCTAssertNil(center.heldReturns[row.id])
         center.adopt(row, info: info("run-h"))
@@ -634,7 +636,7 @@ final class TerminalCenterReattachTests: XCTestCase {
         hosted.onDeliveryEvent?(event(.submitted))
         XCTAssertNil(center.heldReturns[row.id])
         XCTAssertFalse(center.pasteHints.contains(row.id))
-        XCTAssertEqual(ends, [.sessionEnded, .submitted])
+        XCTAssertEqual(ends, [.unknown, .submitted], "the host may have pressed it while the pane was away")
 
         hosted.onDeliveryEvent?(event(.leftTyped, held: true))
         hosted.onExit?(nil)

@@ -59,6 +59,23 @@ func TestRemoveGoneGitExclude_AnotherWorktreeInstallsMeanwhile(t *testing.T) {
 	}
 }
 
+// The owner makes a file of that name between the two looks, and our block
+// never held its line: the second look adds none.
+func TestRemoveGoneGitExclude_AddsNoLineItDidNotRemove(t *testing.T) {
+	const theirs = ".agy/theirs.json"
+	main, _, exclude := hiddenIn(t)
+	atExcludeStep(t, excludeStepWrite, func() {
+		for _, l := range []string{theirs, goneLine} {
+			file := filepath.Join(main, filepath.FromSlash(l))
+			require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
+			require.NoError(t, os.WriteFile(file, nil, 0o644))
+		}
+	})
+	require.NoError(t, RemoveGoneGitExclude(t.Context(), main, []string{theirs, goneLine}))
+	assert.NotContains(t, readText(t, exclude), theirs)
+	assert.Contains(t, readText(t, exclude), "/"+goneLine+"\n", "the line it did remove is back")
+}
+
 func TestRemoveGoneGitExclude(t *testing.T) {
 	remove := func(t *testing.T, dir string) {
 		t.Helper()

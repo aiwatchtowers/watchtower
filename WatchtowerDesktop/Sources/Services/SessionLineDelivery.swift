@@ -1,4 +1,5 @@
 import Foundation
+import WatchtowerCore
 
 /// The one path a line takes into a Claude Code session's prompt for the
 /// app — an owner ask's answer (PROJ-12), and the phone's session input
@@ -34,8 +35,13 @@ final class SessionLineDelivery {
         /// Pasted; the session host presses Return itself once the agent's
         /// open tool call ends. How it ended comes as one more
         /// `HeldEvent.tried`: `.submitted`, `.typed` when the host left the
-        /// Return to the owner, or `.noSession` when its run ended first.
+        /// Return to the owner, `.ownerReturned` when he had pressed it
+        /// already, `.noSession` when its run ended first, or `.unknown` when
+        /// the run ended and nobody here saw whether the Return went.
         case returnHeld
+        /// Pasted, its Return held by the host, and then the owner pressed
+        /// Return there himself: nothing is left to press, no hint asks.
+        case ownerReturned
         /// Bracketed paste was off: on the clipboard, nothing typed.
         case copied
         /// The session waits on a permission prompt, or its state could not
@@ -51,7 +57,9 @@ final class SessionLineDelivery {
         /// It went through the session's own channel (`goesNative`), which
         /// did not confirm it, or its delivery broke after the request went
         /// out: it may have reached the session. Never typed, never sent
-        /// again, never queued (P25); the answer or review stays saved.
+        /// again, never queued (P25); the answer or review stays saved. The
+        /// same for a line whose run ended while its Return was held, when the
+        /// pane had lost the host meanwhile.
         case unknown
     }
 
@@ -196,6 +204,12 @@ final class SessionLineDelivery {
     /// Whether a tool call of the session is open (`TerminalCenter.toolCallOpen`).
     func toolCallOpen(_ sessionID: Int64) -> Bool { terminalCenter?.toolCallOpen(sessionID) ?? false }
 
+    /// What a surface says in place of "press Return" about a line left typed
+    /// in the session (`WorkchatOutgoing.lookFirst`); nil = the plain words.
+    func lookFirst(_ sessionID: Int64) -> String? {
+        WorkchatOutgoing.lookFirst(eventsLost: eventsLost(sessionID), toolOpen: toolCallOpen(sessionID))
+    }
+
     /// The line `key` just came to `delivery`: a Return the host holds is
     /// told to `onEvent` once it ends.
     private func followHeldReturn(_ delivery: Delivery, key: LineKey, sessionID: Int64, onEvent: @escaping (HeldEvent) -> Void) {
@@ -209,13 +223,15 @@ final class SessionLineDelivery {
         guard let line = heldReturns[id] else { return }
         // Kept when the run ended: the pane may take the same run over again
         // (`TerminalCenter.adopt`), and its host then says how the Return ended.
-        if end != .sessionEnded { heldReturns[id] = nil }
+        if end != .sessionEnded, end != .unknown { heldReturns[id] = nil }
         switch end {
         case .submitted:
             lastSubmit[line.sessionID] = now()
             line.onEvent(.tried(.submitted))
         case .givenUp: line.onEvent(.tried(.typed))
+        case .ownerReturned: line.onEvent(.tried(.ownerReturned))
         case .sessionEnded: line.onEvent(.tried(.noSession))
+        case .unknown: line.onEvent(.tried(.unknown))
         }
     }
 
@@ -543,6 +559,7 @@ final class SessionLineDelivery {
         case let .returnHeld(id):
             returnHeldIDs[key] = id
             return .returnHeld
+        case .ownerReturned: return .ownerReturned
         case .mayBeTyped:
             cutOff.insert(key)
             return .typed

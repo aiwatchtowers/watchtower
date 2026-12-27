@@ -82,6 +82,7 @@ func TestGoalLine_TypedWhileStillTheGoals(t *testing.T) {
 			assert.Equal(t, "delivered", g.row(t, id).state)
 			require.Len(t, g.port.checks, 1)
 			assert.True(t, g.port.checks[0].Fresh, "a line still the goal's is submitted")
+			assert.True(t, g.port.deliveries()[0].NeverHold, "the host asks nobody about the goal again")
 		})
 	}
 }
@@ -238,6 +239,7 @@ func TestGoalLine_OpenToolCallIsNotHandedToTheHold(t *testing.T) {
 			assert.True(t, check.Fresh)
 			assert.False(t, check.CanSubmit)
 			assert.Equal(t, !goal, check.ToolOpen)
+			assert.Equal(t, goal, g.port.deliveries()[0].NeverHold)
 		})
 	}
 }

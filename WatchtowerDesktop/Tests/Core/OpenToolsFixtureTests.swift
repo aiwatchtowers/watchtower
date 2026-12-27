@@ -34,33 +34,43 @@ final class OpenToolsFixtureTests: XCTestCase {
 
     // MARK: - Kept tool changes
 
-    /// The newest change the database missed, by its file's name; any other
-    /// file is none, and a folder that cannot be read counts for every run.
-    func testKeptToolChangesUnrecordedAt() throws {
+    /// The newest change the database missed, by its file's name and its
+    /// agent's folder; any other file is none, a folder no agent is named by
+    /// neither, and one that cannot be read counts for every run of its agent.
+    func testKeptToolChangesUnrecorded() throws {
         let workspace = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: workspace) }
         let database = workspace.appendingPathComponent("watchtower.db").path
-        let tools = workspace.appendingPathComponent("sessions/7/tools")
-        XCTAssertNil(KeptToolChanges.unrecordedAt(databasePath: database, sessionID: 7), "no folder")
+        func kept(_ id: Int64 = 7) -> [String: Date] { KeptToolChanges.unrecorded(databasePath: database, sessionID: id) }
+        let tools = workspace.appendingPathComponent("sessions/7/tools-agy")
+        XCTAssertEqual(kept(), [:], "no folder")
 
         try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
         for name in ["1790000005000-a1.json", "1790000009500-b2.json", "notes.json", "1790000099000-c3.tmp", "x-1.json"] {
             try Data("{}".utf8).write(to: tools.appendingPathComponent(name))
         }
-        XCTAssertEqual(KeptToolChanges.unrecordedAt(databasePath: database, sessionID: 7), Date(timeIntervalSince1970: 1_790_000_009.5))
-        XCTAssertNil(KeptToolChanges.unrecordedAt(databasePath: database, sessionID: 8), "another session")
+        let kindless = workspace.appendingPathComponent("sessions/7/tools")
+        try FileManager.default.createDirectory(at: kindless, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: kindless.appendingPathComponent("1790000099000-a1.json"))
+        XCTAssertEqual(kept(), ["agy": Date(timeIntervalSince1970: 1_790_000_009.5)])
+        XCTAssertEqual(kept(8), [:], "another session")
 
         try FileManager.default.removeItem(at: tools)
         try Data().write(to: tools)
-        XCTAssertEqual(KeptToolChanges.unrecordedAt(databasePath: database, sessionID: 7), .distantFuture, "not a folder")
+        XCTAssertEqual(kept(), ["agy": .distantFuture], "not a folder")
+
+        let session = workspace.appendingPathComponent("sessions/7")
+        try FileManager.default.removeItem(at: session)
+        try Data().write(to: session)
+        XCTAssertEqual(kept(), [:], "a session folder that cannot be listed names no agent")
     }
 
     /// A database behind a link: the changes lie beside the real file (Go
-    /// `db.keptToolsDir`), so both processes read one folder.
+    /// `db.keptToolsRoot`), so both processes read one folder.
     func testKeptToolChangesFollowALinkedDatabase() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let tools = root.appendingPathComponent("real/sessions/7/tools")
+        let tools = root.appendingPathComponent("real/sessions/7/tools-agy")
         try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("linked"), withIntermediateDirectories: true)
         let real = root.appendingPathComponent("real/watchtower.db"), link = root.appendingPathComponent("linked/watchtower.db")
@@ -68,7 +78,7 @@ final class OpenToolsFixtureTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
         try Data("{}".utf8).write(to: tools.appendingPathComponent("1790000005000-a1.json"))
         for path in [real.path, link.path] {
-            XCTAssertEqual(KeptToolChanges.unrecordedAt(databasePath: path, sessionID: 7), Date(timeIntervalSince1970: 1_790_000_005))
+            XCTAssertEqual(KeptToolChanges.unrecorded(databasePath: path, sessionID: 7), ["agy": Date(timeIntervalSince1970: 1_790_000_005)])
         }
     }
 
