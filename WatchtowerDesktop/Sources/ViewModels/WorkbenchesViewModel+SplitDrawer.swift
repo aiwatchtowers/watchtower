@@ -72,8 +72,15 @@ extension WorkbenchesViewModel {
     /// The keyboard goes to what he asked for, not back to what a click in
     /// the drawer took it from. `closing`: the drawers open when an action that
     /// waited began — one that came meanwhile stays; nil: it did not wait.
+    /// The browser of `pane`'s own session, back once the ask over it is gone,
+    /// comes beside it, not expanded over it.
     func uncover(_ pane: WorkspacePane, projectID: Int64, closing: Set<OpenDrawer>? = nil) {
-        while let drawer = splitDrawer(projectID: projectID), drawer.covered == pane {
+        var hasClosed = false
+        while let drawer = splitDrawer(projectID: projectID) {
+            guard drawer.covered == pane else {
+                if hasClosed, drawer.host == pane { browser(of: drawer, projectID: projectID)?.setExpanded(false) }
+                return
+            }
             let shown: OpenDrawer? = switch drawer.content {
             case .asks: openAsksDrawer(projectID: projectID)
             case let .browser(id): .browser(session: id)
@@ -83,6 +90,7 @@ extension WorkbenchesViewModel {
             case let .browser(id): browserPanel(id, projectID: projectID)?.close()
             case .ask, .closedList: asks.putDrawerAway(projectID: projectID)
             }
+            hasClosed = true
             asks.keyboardLoan(projectID: projectID).end()
         }
     }

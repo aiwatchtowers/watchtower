@@ -244,6 +244,22 @@ final class BrowserSessionPanelTests: XCTestCase {
         XCTAssertTrue(page.panel.isOffered, "the chip brings it back")
     }
 
+    /// The ask over the pane asked for goes; that session's own browser, expanded before, comes back beside it.
+    func testAskingForAPaneCollapsesItsOwnExpandedBrowser() async throws {
+        let page = try await page(fits: true)
+        let (other, second) = try await split(page)
+        second.open()
+        second.setExpanded(true)
+        _ = await page.vm.showAsk(try await ask(page), projectID: page.project)
+        XCTAssertEqual(drawer(page), .asks(sessionID: page.session))
+        XCTAssertEqual(covered(page, other), [false, true])
+        page.vm.setLayout(page.vm.layout, projectID: page.project, asking: .session(other))
+        XCTAssertNil(drawerAsk(page))
+        XCTAssertEqual(drawer(page), .browser(sessionID: other))
+        XCTAssertFalse(second.isExpanded)
+        XCTAssertEqual(covered(page, other), [true, false])
+    }
+
     /// The keyboard goes back to its lender once the drawer is gone, not under the next drawer.
     func testALenderUnderAnotherDrawerGetsNoKeyboard() async throws {
         let page = try await page(fits: true)
