@@ -20,3 +20,25 @@
 - `copilot --version` alone can name a newer version than the calls run: they have `--no-auto-update`, and so does the version above.
 
 **Again:** `WATCHTOWER_LIVE_FOLDER=opencode go test ./internal/harness/opencode -run TestFolderLive_ServerLifetime -v -count=1`, and the same with `copilot` for `./internal/harness/copilot` (one request on the account's quota).
+
+# Whole folder turns through the module clients
+
+`TestFolderLive_Turn`, 2026-12-27, macOS: four turns, one request each, through the client that Watchtower itself uses.
+
+**Copilot CLI 1.0.125, the CLI's default model.**
+
+- First run, results of at most 40 KB: `files` failed. The server sent the whole page, and the answer lacked its end. Copilot writes a tool result over 20 KiB (its documented default, `COPILOT_LARGE_OUTPUT_THRESHOLD_BYTES`) to a file and shows the model a preview. So the limit is 16 KB.
+- Second run, 16 KB: all four passed, with one server start each. The server was alive at the end of the three finished turns.
+
+| Turn | Time | Seen |
+|---|---|---|
+| files | 14.7 s | 3 `folder_read`; the page whole; both forbidden files refused, neither word in the client's tool results or in the answer |
+| short | 5.5 s | no call |
+| long | 34.4 s, 27.9 s of it after the first tool result | 5 calls, 2312 words |
+| cancelled | 10.9 s | no process left |
+
+**OpenCode v2.5.1.** All four stopped before any request: it was not signed in. Nothing learned.
+
+**Limits.** Only the `--folder-only` server ran live, the one with `--db-path` did not. A search match that loses context lines to stay within the limit was not seen live.
+
+**Again:** `WATCHTOWER_LIVE_FOLDER=copilot go test ./internal/harness/copilot -run TestFolderLive_Turn -v -count=1`, and the same with `opencode` for `./internal/harness/opencode` (four requests on the account's quota).

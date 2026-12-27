@@ -193,6 +193,7 @@ func TestFolderTurn_FindsAServerApart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = session.Close() })
 	s := f.starts()[0]
 	if len(s.Family.Procs) != 3 || len(s.Family.Groups) != 2 || s.Unseen != "" {
 		t.Fatalf("the family is %+v (%s): want three processes in two groups", s.Family, s.Unseen)
@@ -208,27 +209,35 @@ func TestFolderTurn_FindsAServerApart(t *testing.T) {
 	if pids := f.left(10 * time.Second); len(pids) > 0 {
 		t.Errorf("%d processes outlive the cleanup", len(pids))
 	}
-	_ = session.Close()
 }
 
 // A pid, or the id of a group, that is somebody else's by now is let alone,
 // and so is the test's own group.
 func TestFolderTurn_OthersAreNotOurs(t *testing.T) {
 	own := syscall.Getpgrp()
-	f := family{Procs: map[int]string{500: "a"}, Groups: map[int]string{500: "a", own: "a"}}
+	f := family{Procs: map[int]string{500: "a", 501: "b"}, Groups: map[int]string{500: "a", own: "a"}}
 	for name, tc := range map[string]struct {
 		all  map[int]process
 		want int
+		owns bool // group 500 is signalled
 	}{
-		"ours":              {map[int]process{500: {1, 500, "a"}, 501: {500, 500, "b"}}, 2},
-		"without a leader":  {map[int]process{501: {1, 500, "b"}}, 1},
-		"another's now":     {map[int]process{500: {1, 500, "z"}, 501: {500, 500, "b"}}, 0},
-		"the test's group":  {map[int]process{own: {1, own, "a"}, 501: {own, own, "b"}}, 0},
-		"in another group":  {map[int]process{500: {1, 700, "a"}}, 1},
-		"nothing any more ": {map[int]process{700: {1, 700, "a"}}, 0},
+		"ours":              {map[int]process{500: {1, 500, "a"}, 501: {500, 500, "b"}}, 2, true},
+		"without a leader":  {map[int]process{501: {1, 500, "b"}, 502: {1, 500, "c"}}, 2, true},
+		"none that we knew": {map[int]process{502: {1, 500, "c"}}, 1, false},
+		"a pid we knew":     {map[int]process{501: {1, 500, "z"}}, 1, false},
+		"another's now":     {map[int]process{500: {1, 500, "z"}, 501: {500, 500, "y"}}, 0, false},
+		"the test's group":  {map[int]process{own: {1, own, "a"}, 502: {own, own, "b"}}, 0, false},
+		"in another group":  {map[int]process{500: {1, 700, "a"}}, 1, false},
+		"nothing any more ": {map[int]process{700: {1, 700, "a"}}, 0, false},
 	} {
 		if n := len(f.left(tc.all)); n != tc.want {
 			t.Errorf("%s: %d processes are ours, want %d", name, n, tc.want)
+		}
+		if owns := f.owns(500, tc.all); owns != tc.owns {
+			t.Errorf("%s: the group is signalled: %t, want %t", name, owns, tc.owns)
+		}
+		if f.owns(own, tc.all) {
+			t.Errorf("%s: the test's own group is signalled", name)
 		}
 	}
 }
@@ -288,6 +297,18 @@ func TestFolderTurn_Page(t *testing.T) {
 		if at := float64(strings.Index(page.Text, markers[i])) / float64(len(page.Text)); at < share-0.05 || at > share+0.05 {
 			t.Errorf("marker %d is at %.2f of the page, want about %.2f", i+1, at, share)
 		}
+	}
+}
+
+// A git setting that the caller of the tests has does not reach the folder.
+func TestFolderTurn_GitSettings(t *testing.T) {
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "init.defaultBranch")
+	t.Setenv("GIT_CONFIG_VALUE_0", "the-callers")
+	f := NewFolderTurn(t, Command(t, FolderServer))
+	head, err := os.ReadFile(filepath.Join(f.Folder, ".git", "HEAD"))
+	if err != nil || strings.Contains(string(head), "the-callers") {
+		t.Errorf("HEAD is %q, %v", head, err)
 	}
 }
 

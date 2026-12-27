@@ -95,16 +95,15 @@ func NewFolderTurn(t *testing.T, server []string) *FolderTurn {
 	return f
 }
 
-// gitIn runs git in dir with no configuration of the machine's or the owner's.
-// Of the GIT_* only what gittest.DisableBackgroundGit sets stays: GIT_DIR would
-// win over dir.
+// gitIn runs git in dir with no configuration of the machine's or the owner's,
+// and no maintenance in the background. Of the GIT_* only the template folder
+// stays, which gittest.DisableBackgroundGit sets: GIT_DIR would win over dir.
 func gitIn(t *testing.T, dir string, args ...string) {
 	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "maintenance.auto=false", "-c", "gc.auto=0"}, args...)...)
 	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
-		quiet := name == "GIT_TEMPLATE_DIR" || name == "GIT_CONFIG_COUNT" || strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_")
-		return strings.HasPrefix(name, "GIT_") && !quiet
+		return strings.HasPrefix(name, "GIT_") && name != "GIT_TEMPLATE_DIR"
 	}), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git %s: %v\n%s", args[0], err, out)

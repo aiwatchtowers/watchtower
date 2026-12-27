@@ -20,7 +20,7 @@ type process struct {
 func processes() (map[int]process, error) {
 	cmd := exec.Command("/bin/ps", "-A", "-o", "pid=,ppid=,pgid=,lstart=")
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "TZ=UTC0") // lstart is compared between processes
-	out, err := cmd.Output()
+	out, err := cmd.Output()                              // names ps itself too
 	if err != nil {
 		return nil, fmt.Errorf("ps: %w", err)
 	}
@@ -38,12 +38,13 @@ func processes() (map[int]process, error) {
 		}
 		all[n[0]] = process{parent: n[1], group: n[2], start: strings.Join(f[3:], " ")}
 	}
+	delete(all, cmd.Process.Pid)
 	return all, nil
 }
 
 // family is the processes of one agent as they were at the start of its server:
-// the server, its wrapper and the agent, which is the test's own child, by pid,
-// and their groups, by the group's id. The values are the starts of the process
+// the server, its wrapper, the agent, which is the test's own child, and all
+// others in their groups, by pid, and the groups, by the group's id. The values are the starts of the process
 // and of the group's leader ("" when it had none).
 type family struct {
 	Procs, Groups map[int]string
@@ -68,18 +69,24 @@ func familyOf(test, wrapper, server int) (family, error) {
 		}
 	}
 	add(agent)
+	for pid, p := range all {
+		if _, known := f.Groups[p.group]; known && p.group != all[test].group {
+			f.Procs[pid] = p.start
+		}
+	}
 	return f, nil
 }
 
-// left is the pids of f that all still has: its three processes and everything
-// in their groups. A pid or a group id that went to somebody else since is not
-// f's, and neither is anything in this test's own group but the three.
+// left is the pids of f that all still has: its processes and everything in
+// their groups. A pid or a group id that went to somebody else since is not
+// f's, and neither is anything in this test's own group but server, wrapper and
+// agent.
 func (f family) left(all map[int]process) []int {
 	var pids []int
 	for pid, p := range all {
 		start, ours := f.Procs[pid]
 		ours = ours && start == p.start
-		if _, known := f.Groups[p.group]; known && f.owns(p.group, all) {
+		if _, known := f.Groups[p.group]; known && f.mayOwn(p.group, all) {
 			ours = true
 		}
 		if ours && pid != os.Getpid() {
@@ -89,8 +96,27 @@ func (f family) left(all map[int]process) []int {
 	return pids
 }
 
-// owns says whether the group is still f's and may be signalled as one.
+// owns says whether the group is still f's for sure and may be signalled as
+// one: it has its leader, or a process that f knows.
 func (f family) owns(group int, all map[int]process) bool {
+	if !f.mayOwn(group, all) {
+		return false
+	}
+	if leader, there := all[group]; there && leader.group == group {
+		return true
+	}
+	for pid, start := range f.Procs {
+		if p, there := all[pid]; there && p.group == group && p.start == start {
+			return true
+		}
+	}
+	return false
+}
+
+// mayOwn is owns, and true also for a group without a leader of which f knows
+// no process: one that a process of the agent started later, or another's. It
+// is told as left, and not signalled.
+func (f family) mayOwn(group int, all map[int]process) bool {
 	leader, led := all[group]
 	return group > 1 && group != syscall.Getpgrp() && (!led || leader.start == f.Groups[group])
 }
