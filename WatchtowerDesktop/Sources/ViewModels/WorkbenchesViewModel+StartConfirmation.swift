@@ -44,7 +44,7 @@ extension WorkbenchesViewModel {
     }
 
     /// Waits for the mark of a run whose agent marks each run before it starts
-    /// (`SessionRunRecord`); any other run passes at once. The mark says that
+    /// (`SessionRunRecord`); any other run passes once its Launch went out. The mark says that
     /// it started; over without one, or `failed`, says that no agent ran. A
     /// run still going unmarked after the last look counts as running (a slow
     /// login profile), unless the host had listed it as exited; its looks begin
@@ -58,19 +58,22 @@ extension WorkbenchesViewModel {
     ) async throws {
         guard let center = terminalCenter else { return }
         let opened = center.process(for: row.id) != nil
+        // The launch this start made: a reopen meanwhile has a pane of its own.
+        let pane = center.process(for: row.id) as? HostedTerminalSession
+        let sending = pane?.launchUnsent == true
         var record = center.runRecord(of: row.id)
         var looks = 0, unsent = 0
-        while record == .pending, looks < Self.startConfirmationPolls {
+        while record == .pending || pane?.launchUnsent == true, looks < Self.startConfirmationPolls {
             if await failed() {
                 record = .missing
                 break
             }
-            if !center.launchIsUnsent(row.id) {
+            if pane?.launchUnsent != true {
                 looks += 1
             } else if unsent < Self.startSendPolls {
                 unsent += 1
             } else {
-                center.giveUpUnsentLaunch(row.id)
+                pane?.giveUpUnsentLaunch()
                 record = center.runRecord(of: row.id)
                 break
             }
@@ -83,6 +86,8 @@ extension WorkbenchesViewModel {
         if center.process(for: row.id) == nil, opened || center.states[row.id] == .running {
             throw TargetStartError.closedElsewhere
         }
+        // With no mark to go by, a launch that ended before the host had it.
+        if sending, record == .unknown, let pane, pane.exited, pane.neverStarted { record = .unreached }
         switch record {
         case .missing: throw notStarted(row, GoSessionStartContract.runNotMarkedReason)
         case .pending where listedExited: throw notStarted(row, GoSessionStartContract.runNotMarkedReason)

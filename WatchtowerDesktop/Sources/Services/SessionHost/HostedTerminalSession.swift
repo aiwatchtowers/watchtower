@@ -46,7 +46,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// The host answered Launched or Attached: the connection holds the run.
     private var bound = false
     /// The current run is over (or none started): its output is ignored.
-    private var exited = true
+    private(set) var exited = true
     /// A Start fresh launch (#2965), set by `TerminalCenter` for the next
     /// `start` only: a launch the host refuses because another run holds
     /// the row is not attached (that run keeps the conversation Start fresh
@@ -155,6 +155,8 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// `detach` came before the host reported the run's pid, so the app
     /// could not hang it up: it is hung up once the pid arrives.
     private var hangUpOnBind = false
+    /// The run of a closed Start fresh whose row is free again (`releaseFresh`).
+    private var releasedRun: String?
     /// The current launch's Launch frame has not gone to the host: it still
     /// starts it, or waits for its answer. Never true for an attach.
     private(set) var launchUnsent = false
@@ -604,6 +606,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
             await sleep(Self.settleWait)
             guard let self, key == released, freshRetry == nil, unsettledFresh != nil else { return }
             Self.logger.error("the session host did not say whether a closed Start fresh runs; its row is free")
+            releasedRun = released?.run
             settleFresh(started: true)
         }
     }
@@ -846,6 +849,12 @@ final class HostedTerminalSession: TerminalSessionProcess {
            let live = refusal?.run, let key {
             if let fresh {
                 freshRefused(fresh, winner: live)
+                return
+            }
+            // The row was let go of before this answer (`releaseFresh`): the
+            // live run may be the owner's next start, never hung up here.
+            if releasedRun == key.run {
+                finishRun(code: nil, forget: false)
                 return
             }
             // Another client launched the row first (the host keeps one

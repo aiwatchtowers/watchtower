@@ -134,17 +134,6 @@ extension TerminalCenter {
         (process(for: id) as? HostedTerminalSession)?.cancelUnsentLaunch()
     }
 
-    /// The pane's launch has not reached the host yet: it still starts it, or
-    /// waits for its answer.
-    func launchIsUnsent(_ id: Int64) -> Bool {
-        (process(for: id) as? HostedTerminalSession)?.launchUnsent ?? false
-    }
-
-    /// Ends a launch that is still unsent: its caller stops waiting for it.
-    func giveUpUnsentLaunch(_ id: Int64) {
-        (process(for: id) as? HostedTerminalSession)?.giveUpUnsentLaunch()
-    }
-
     /// Row `id` is an unsettled Start fresh's, with no pane to focus: a
     /// reopen may neither write to it nor launch it.
     func freshStartBlocks(_ id: Int64) -> Bool {

@@ -1140,6 +1140,39 @@ final class SessionHostHeldPromptTests: XCTestCase {
         second.detachFromHost()
     }
 
+    /// The host refuses the closed launch only after the owner started the row
+    /// again: that run is neither attached by the closed pane nor hung up.
+    func testALateRefusalOfAReleasedStartFreshLeavesTheNextRunAlone() async throws {
+        let row = try await usedRow()
+        let vm = try viewModel()
+        var signals: [String] = []
+        client.signalGroup = { pid, signal in signals.append("\(pid) \(signal)") }
+        let step = await hold(.launchSent, row, vm)
+        await vm.startFresh(row, placement: .inPlace)
+        await wait(for: "the launch", step.reached)
+        let (hosted, transport) = try await connected(row)
+        await center.close(sessionID: row.id)
+        await step.goOn()
+        await settled(row)
+        await vm.open(row, placement: .inPlace)
+        let (second, _) = try await connected(row)
+        let next = try XCTUnwrap(second.key)
+        XCTAssertNotEqual(next.run, hosted.key?.run)
+
+        transport.push(.json(.error, SessionHostErrorMessage(
+            message: "launch: session row \(next.row) already running", code: SessionHostErrorMessage.rowRunning, run: next.run
+        )))
+        await hosted.connecting?.value
+        for attached in transports where !attached.sent(.attach).isEmpty {
+            attached.push(.json(.attached, SessionHostSessionInfo(
+                row: next.row, run: next.run, pid: 777, startedAtMs: 1, exited: false, code: nil
+            )))
+        }
+        XCTAssertEqual(signals, [])
+        XCTAssertTrue(transports.allSatisfy { $0.sent(.attach).isEmpty })
+        second.detachFromHost()
+    }
+
     /// Its run is up, unmarked, and does not end when it is stopped.
     func testAClosedStartFreshWhoseRunDoesNotEndFreesTheRow() async throws {
         let row = try await usedRow()
@@ -1226,16 +1259,19 @@ final class SessionHostHeldPromptTests: XCTestCase {
         XCTAssertEqual(waits, [])
         let patient = await center.stopLiveHostRuns(of: row.id, session: row, patient: true)
         XCTAssertNil(patient)
+        await wait(for: "the wait began") { !waits.isEmpty } // the answer may come first
         XCTAssertEqual(waits, [SessionHostClient.launchAnswerTimeout])
     }
 
     /// A background start is a success only once its Launch went out; one that
     /// does not go out in time is given up and never does.
     func testABackgroundStartIsNoSuccessBeforeItsLaunchIsSent() async throws {
-        for answers in [true, false] {
+        // Also with no run mark to go by, as for most agents.
+        for (answers, marks) in [(true, true), (false, true), (true, false), (false, false)] {
             try tearDownAndSetUp()
             let row = try await usedRow()
             let vm = try viewModel()
+            if !marks { center.runMark = nil } // the view model sets it
             silenceThePane()
             var looks = 0
             vm.startConfirmationSleep = { _ in
@@ -1253,7 +1289,7 @@ final class SessionHostHeldPromptTests: XCTestCase {
             }
             if answers {
                 XCTAssertNil(thrown)
-                XCTAssertEqual(looks, 20 + WorkbenchesViewModel.startConfirmationPolls)
+                XCTAssertEqual(looks, 20 + (marks ? WorkbenchesViewModel.startConfirmationPolls : 0))
                 XCTAssertEqual(try launches.count, 1)
             } else {
                 XCTAssertEqual(thrown, .failed(GoSessionStartWait.noReason))

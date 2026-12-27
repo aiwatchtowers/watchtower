@@ -191,7 +191,7 @@ The 20 s is measured: in Task 1 the slowest `hello` came 2.89 s after the launch
 - A prompt that was sent, whose report was lost, on a row that is then deleted or gets another prompt: the owner's lines in it are said a second time.
 - The undo of a Start fresh can bring back a prompt with an owner's line that another session took meanwhile: that line is said twice, never lost.
 - The undo of a Start fresh lives in the app's memory. It is lost when the app dies before the Start fresh is settled, when the app quits after the launch went out and before the host's answer (its run may live), or when the quit's 2 s are over first. The row then keeps the new conversation, and the unsent prompt is gone.
-- A Start fresh closed after its Launch went out, on a host that never answers, is let go without an undo 10 s later: if nothing ran, the row keeps the empty new conversation and its unsent prompt is gone.
+- A Start fresh closed after its Launch went out, on a host that never answers, is let go without an undo 10 s later: if nothing ran, the row keeps the empty new conversation and its unsent prompt is gone. A refusal of that launch that comes later touches no other run of the row (`testALateRefusalOfAReleasedStartFreshLeavesTheNextRunAlone`).
 - Another window of the app takes over a run that has not marked itself, and that run then ends unmarked: the first window lost the run from sight and cannot tell that nothing started, so nothing is undone.
 - A Go reopen that took the row and then failed to launch still counts as the newer launch: the undo leaves the row to it.
 - The host stops a run before it writes the reason. An automation that reads the session in between gets `stopped`, not `silent`.
