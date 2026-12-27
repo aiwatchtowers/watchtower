@@ -2,7 +2,7 @@
 
 **Mockups:** [index.html](index.html) (eight screens, numbered as below)
 **Umbrella branch:** `feature/quiet-start`
-**Status:** waiting for the owner's approval. No product code before the spec and the plan are approved.
+**Status:** approved by the owner (ask #3265). No product code before the spec and the plan are approved.
 
 ## Why
 
