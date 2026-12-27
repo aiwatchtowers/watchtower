@@ -26,9 +26,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/harness/codex"
-	"watchtower/internal/harness/copilot"
 	"watchtower/internal/harness/ollama"
-	"watchtower/internal/harness/opencode"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/providers"
 	"watchtower/internal/tools"
@@ -94,7 +92,7 @@ type Caps struct {
 	Images       bool
 	PDFs         bool
 	WebSearch    bool
-	ReadFolder   string // none / tools / shell_sandbox
+	ReadFolder   string // none / tools / shell_sandbox / folder_tools
 	TurnCap      string // native / counted / none
 	Interrupt    string // in_turn / kill_turn
 	WarmSession  bool
@@ -334,7 +332,7 @@ var adapters = []*Adapter{
 		Stream: func(r *run) chat.Querier {
 			c := ollama.NewClient(fakeModel, r.serverURL())
 			c.EmitToolEvents() // `ai query --events v2`
-			return readFolderRefusal(r, c)
+			return readFolderRefusal(r, "ollama", c)
 		},
 	},
 	{
@@ -342,7 +340,7 @@ var adapters = []*Adapter{
 		Provider: "ollama",
 		Caps: Caps{Tools: "watchtower+quick_connections", ToolEvents: true, TextStream: "token", Usage: "totals",
 			ReadFolder: "none", TurnCap: "native", Interrupt: "kill_turn"},
-		Stream: func(r *run) chat.Querier { return readFolderRefusal(r, runtimeB(r)) },
+		Stream: func(r *run) chat.Querier { return readFolderRefusal(r, "ollama", runtimeB(r)) },
 		Chat: func(r *run) chat.Backend {
 			return chat.NewTurnBackend(runtimeB(r), r.chatDB(), r.conv, chat.WithSystemPrompt(sysPrompt))
 		},
@@ -394,18 +392,11 @@ func runtimeB(r *run) *agentloop.Client {
 }
 
 // readFolderRefusal is `ai query --read-folder`'s rule in cmd/ai.go: a
-// client with no SetReadFolder is refused with a capability error before
-// it is called (L9).
-func readFolderRefusal(r *run, q chat.Querier) chat.Querier {
-	if _, ok := q.(interface{ SetReadFolder(string) }); ok || r.readFolder == "" {
+// provider whose row reads no folder is refused with a capability error
+// before its client is called (L9), also when the client could (opencode).
+func readFolderRefusal(r *run, name string, q chat.Querier) chat.Querier {
+	if r.readFolder == "" || providers.ByID(name).Caps.ReadsFolder() {
 		return q
-	}
-	name := "ollama"
-	switch q.(type) {
-	case *copilot.Client:
-		name = "copilot"
-	case *opencode.Client:
-		name = "opencode"
 	}
 	return refusingQuerier{providers.CapabilityError(name, providers.ReviewReadonly,
 		fmt.Errorf("--read-folder: the %s provider has no file tools, so it cannot read the folder", name))}

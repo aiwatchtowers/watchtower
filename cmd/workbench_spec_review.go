@@ -89,16 +89,17 @@ func init() {
 }
 
 // specReviewAgentFactory builds the reviewer agent; tests swap it so no test
-// reaches claude or codex.
+// reaches a real provider.
 var specReviewAgentFactory = func(cfg *config.Config, model string) specreview.Agent {
 	return &specReviewCLIAgent{cfg: cfg, model: model}
 }
 
-// specReviewCLIAgent is the configured provider in read-folder mode with no
-// MCP server at all (no watchtower tools, none of the owner's): claude with
-// Read/Grep/Glob/LS only and no folder settings, codex under its read-only
-// sandbox, both in their own process group. Ollama has no file tools: the
-// same prompt, answered from the data alone.
+// specReviewCLIAgent is the configured provider in read-folder mode, in its own
+// process group, with no MCP server of the owner's and none with company data:
+// claude with Read/Grep/Glob/LS only and no folder settings, codex under its
+// read-only sandbox, a folder_tools provider with `watchtower mcp
+// --folder-only` as its one server. Ollama has no file tools: the same prompt,
+// answered from the data alone.
 type specReviewCLIAgent struct {
 	cfg   *config.Config
 	model string
