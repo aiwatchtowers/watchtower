@@ -223,6 +223,28 @@ struct CLIRunnerTests {
         }
     }
 
+    /// Records what a runner logs as a failure.
+    final class FailureLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lines: [String] = []
+        var count: Int { lock.lock(); defer { lock.unlock() }; return lines.count }
+        func record(_ args: [String], _ code: Int32, _ stderr: String) {
+            lock.lock(); lines.append("\(args) \(code) \(stderr)"); lock.unlock()
+        }
+    }
+
+    @Test("ProcessCLIRunner logs every failure, a repeat too; its quiet copy logs none")
+    func processRunnerLogsEachFailure() async {
+        let log = FailureLog()
+        let runner = ProcessCLIRunner(binaryPath: "/bin/sh") { log.record($0, $1, $2) }
+        for _ in 0..<2 { _ = try? await runner.run(args: ["-c", "echo broken 1>&2; exit 1"]) }
+        #expect(log.count == 2, "every CLI caller logs each failure, as before")
+        let quiet = runner.quiet()
+        #expect(quiet.binaryPath == runner.binaryPath)
+        for _ in 0..<2 { _ = try? await quiet.run(args: ["-c", "echo broken 1>&2; exit 1"]) }
+        #expect(log.count == 2, "a caller that logs its own failure gets no CLILog line")
+    }
+
     @Test("ProcessCLIRunner returns stderr in error message")
     func processRunnerStderr() async {
         let runner = ProcessCLIRunner(binaryPath: "/bin/sh")

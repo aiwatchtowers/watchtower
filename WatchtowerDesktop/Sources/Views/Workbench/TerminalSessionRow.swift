@@ -284,14 +284,14 @@ extension View {
 /// accessibility label is the state's caption.
 struct SessionLiveDot: View {
     let state: SessionSwitcherPresentation.State
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Image(systemName: SessionStatePresentation.isRing(state) ? "circle" : "circle.fill")
-            .font(.system(size: IconSize.stateDot))
-            .foregroundStyle(SessionStatePresentation.color(for: state).color)
-            // Background agents run: the dot pulses; Reduce Motion keeps it still.
-            .symbolEffect(.pulse, isActive: SessionStatePresentation.pulses(state) && !reduceMotion)
+        // Background agents run: the dot pulses.
+        PulsingSymbol(SessionStatePresentation.isRing(state) ? "circle" : "circle.fill",
+                      font: .system(size: IconSize.stateDot),
+                      color: SessionStatePresentation.color(for: state).color,
+                      isActive: SessionStatePresentation.pulses(state))
+            .accessibilityElement(children: .ignore)
             .accessibilityLabel(SessionStatePresentation.caption(for: state))
     }
 }

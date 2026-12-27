@@ -26,7 +26,10 @@ import (
 	"watchtower/internal/digest"
 	"watchtower/internal/gittest"
 	"watchtower/internal/guide"
+	_ "watchtower/internal/harness/all" // the coach destination codec, installed as main installs it
 	"watchtower/internal/inbox"
+	"watchtower/internal/secretstore"
+	"watchtower/internal/secretstore/secretstoretest"
 	watchtowerslack "watchtower/internal/slack"
 	"watchtower/internal/sync"
 	"watchtower/internal/tracks"
@@ -48,6 +51,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
 		os.Exit(1)
 	}
+	secretstore.SetBackend(secretstoretest.New())
 	os.Exit(m.Run())
 }
 

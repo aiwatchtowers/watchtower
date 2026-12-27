@@ -35,8 +35,11 @@ package enum TestDatabase {
         return (pool, path)
     }
 
-    /// Clean up temp DB files
+    /// Closes the path's pool and removes its files. XCTest keeps every test
+    /// instance (and the pool in its property) until the process ends; left
+    /// open, a full run's pools pass the 10 240 descriptors `posix_spawn` maps.
     package static func cleanup(path: String) {
+        try? TestDatabasePools.pool(at: path)?.close()
         let fm = FileManager.default
         for suffix in ["", "-wal", "-shm"] {
             try? fm.removeItem(atPath: path + suffix)

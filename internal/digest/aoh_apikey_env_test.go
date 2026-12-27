@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"watchtower/internal/harness/claude"
 	"watchtower/internal/providers"
 )
 
@@ -34,7 +35,7 @@ func lastEnv(env []string, name string) string {
 func TestAOHStoredKeyReachesClaudeGeneratorChild(t *testing.T) {
 	storeAOHTestKey(t, "claude", "sk-digest-test") // leak-check:allow
 	t.Setenv("ANTHROPIC_API_KEY", "stale")
-	if got := lastEnv(claudeChildEnv(), "ANTHROPIC_API_KEY"); got != "sk-digest-test" {
+	if got := lastEnv(claude.ChildEnv(nil, "CLAUDECODE"), "ANTHROPIC_API_KEY"); got != "sk-digest-test" {
 		t.Fatalf("child key %q", got)
 	}
 }

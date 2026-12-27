@@ -175,7 +175,7 @@ func TestAllTablesExist(t *testing.T) {
 		"custom_emojis", "tracks", "track_retry_digests",
 		"feedback", "prompts", "prompt_history", "user_profile",
 		"track_events", "situations", "situation_signals",
-		"meeting_transcripts", "voice_prints", "voice_samples", "voice_imports", "voice_label_queue",
+		"meeting_transcripts", "transcripts_prefix_fts", "voice_prints", "voice_samples", "voice_imports", "voice_label_queue",
 		"gmail_messages", "google_accounts", "slack_accounts", "slack_app_setups", "slack_live_status", "chat_turn_leases", "jira_accounts",
 		"email_accounts", "imap_messages", "calendar_accounts",
 		"memory_nodes", "memory_aliases", "memory_node_stats",
@@ -209,12 +209,12 @@ func TestAllTablesExist(t *testing.T) {
 		"terminal_session_worktrees", "terminal_session_agent_sessions", "agent_session_tombstones",
 		"notification_routes", "notification_settings", "notification_events",
 		"automations", "automation_runs", "automation_run_steps", "automation_run_replay", "automation_state", "automation_outputs",
-		"plan_usage_samples", "plan_usage_status", "codex_plan_usage_samples", "codex_plan_usage_status",
+		"plan_usage_samples", "plan_usage_status",
 		"linear_accounts", "linear_teams", "linear_sync_state", "linear_issues", "linear_comments",
 		"linear_issue_history", "linear_cycles", "linear_projects", "linear_relations", "linear_user_map",
 		"plan_usage_samples", "plan_usage_status", "history_backfill",
 		"automation_tool_grants", "linear_workflow_states", "linear_labels", "builtin_migrations",
-		"db_maintenance", "account_purges", "spec_reviews", "spec_review_marks", "spec_review_questions", "spec_review_thread_findings", "learn_seen", "coach_proposals", "prompt_additions", "skill_pack_overlays", "llm_calls", "llm_daily",
+		"db_maintenance", "account_purges", "account_secrets", "spec_reviews", "spec_review_marks", "spec_review_questions", "spec_review_thread_findings", "learn_seen", "coach_proposals", "prompt_additions", "skill_pack_overlays", "llm_calls", "llm_daily",
 		"inbox_folders", "inbox_folder_state", "inbox_folder_routes", "tower_requests",
 		"handback_log", "handback_applying", "handback_applied", "handback_account_map", "handback_row_order",
 		"handback_ship_state", "handback_batches", "handback_batch_rows", "handback_skipped", "handback_apply_skipped", "handback_ship_saving", "handback_ship_replace", "handback_watermarks", "handback_account_stall", "handback_account_seen", "handback_batch_directory", "handback_host_secret", "owner_actions", "handback_action_outbox", "owner_presses",
@@ -1370,4 +1370,14 @@ func TestKBFTSTriggersSync(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, d.QueryRow(`SELECT count(*) FROM kb_fts WHERE kb_fts MATCH '"договор"*'`).Scan(&n))
 	assert.Equal(t, 0, n)
+}
+
+// Path names the opened file; a database in memory has none.
+func TestDBPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "w.db")
+	d, err := Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = d.Close() })
+	assert.Equal(t, path, d.Path())
+	assert.Empty(t, OpenTestDB(t).Path())
 }

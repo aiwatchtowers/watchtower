@@ -7,6 +7,7 @@
 package caps
 
 import (
+	"encoding/json"
 	"maps"
 	"slices"
 )
@@ -14,6 +15,8 @@ import (
 // Values of the string fields.
 const (
 	ToolsNone = "none"
+	// ToolsWatchtower is the watchtower tools alone.
+	ToolsWatchtower = "watchtower"
 	// ToolsWithConnections is the watchtower tools plus the owner's Quick
 	// Connections.
 	ToolsWithConnections = "watchtower+quick_connections"
@@ -21,6 +24,9 @@ const (
 	ReadFolderNone         = "none"
 	ReadFolderTools        = "tools"
 	ReadFolderShellSandbox = "shell_sandbox"
+	// ReadFolderFolderTools: Watchtower's own folder tools
+	// (`mcp --read-folder`), the CLI's file tools closed.
+	ReadFolderFolderTools = "folder_tools"
 
 	// Connect: how the provider's agent can guide a connection (spec
 	// 2026-11-21 agent connect). Browser drives the owner's browser, words
@@ -45,14 +51,16 @@ type Capabilities struct {
 	Images       bool   `json:"images"`
 	PDFs         bool   `json:"pdfs"`
 	WebSearch    bool   `json:"web_search"`
-	// ReadFolder: none | tools | shell_sandbox.
+	// ReadFolder: none | tools | shell_sandbox | folder_tools.
 	ReadFolder string `json:"read_folder"`
 	// TurnCap: native | counted | none (unit: model turns).
 	TurnCap string `json:"turn_cap"`
 	// Interrupt: in_turn | kill_turn.
-	Interrupt     string `json:"interrupt"`
-	WarmSession   bool   `json:"warm_session"`
-	ClaudeAITools bool   `json:"claude_ai_tools"`
+	Interrupt   string `json:"interrupt"`
+	WarmSession bool   `json:"warm_session"`
+	// AssistantConnectors: the provider reaches the owner's account
+	// connectors (claude.ai tools); old wire key claude_ai_tools.
+	AssistantConnectors bool `json:"claude_ai_tools"`
 	// ReservePeer is the provider a fallback pairs this one with; "" =
 	// none, so this provider is never in a fallback pair (ask #937's rule).
 	ReservePeer string `json:"reserve_peer"`
@@ -69,11 +77,23 @@ type Capabilities struct {
 	ChatGate bool `json:"chat_gate"`
 }
 
-// table is every provider's row, by provider id.
+// MarshalJSON writes the row with the neutral assistant_connectors key
+// beside claude_ai_tools, same value (harness-modules P3 shim: Swift reads
+// the neutral key; the old one stays for older readers, no removal date).
+func (c Capabilities) MarshalJSON() ([]byte, error) {
+	type plain Capabilities
+	return json.Marshal(struct {
+		plain
+		Neutral bool `json:"assistant_connectors"`
+	}{plain(c), c.AssistantConnectors})
+}
+
+// table is every provider's row, by provider id: the ones written here, and
+// the ones the harness modules declare themselves (module_rows.go).
 var table = map[string]Capabilities{
 	"claude": {Tools: ToolsWithConnections, ToolEvents: true, TextStream: "token", Usage: "split",
 		CostReported: true, Images: true, PDFs: true, WebSearch: true, ReadFolder: ReadFolderTools,
-		TurnCap: "native", Interrupt: "in_turn", WarmSession: true, ClaudeAITools: true,
+		TurnCap: "native", Interrupt: "in_turn", WarmSession: true, AssistantConnectors: true,
 		ReservePeer: "codex", Quota: true, Connect: ConnectBrowser, ChatGate: true},
 	// WebSearch: the chat session's codex runs search the cached index
 	// (codex.Client.SetWebSearch, ask #533); every other codex run has it off.
@@ -101,11 +121,3 @@ func (c Capabilities) HasTools() bool { return c.Tools != "" && c.Tools != Tools
 
 // ReadsFolder reports whether the transport can read a folder's files.
 func (c Capabilities) ReadsFolder() bool { return c.ReadFolder != "" && c.ReadFolder != ReadFolderNone }
-
-// Pairs reports whether preferred and reserve form a fallback pair: each
-// is the other's reserve peer.
-func Pairs(preferred, reserve string) bool {
-	p, ok := For(preferred)
-	r, rok := For(reserve)
-	return ok && rok && reserve != "" && p.ReservePeer == reserve && r.ReservePeer == preferred
-}

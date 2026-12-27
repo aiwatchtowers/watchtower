@@ -10,7 +10,7 @@ final class SessionNestingPresentationTests: XCTestCase {
     private func session(_ id: Int64, parent: Int64? = nil, folder: Int64? = nil) -> TerminalSession {
         var row = TerminalSession(
             id: id, projectID: 1, kind: .claude, title: "Session \(id)", titleSource: .auto, targetID: nil,
-            folderPath: "/tmp/acme", claudeSessionID: "uuid", createdAt: "2026-11-18T10:00:00Z",
+            folderPath: "/tmp/acme", agentSessionID: "uuid", createdAt: "2026-11-18T10:00:00Z",
             lastActiveAt: "2026-11-18T10:00:00Z"
         )
         row.parentSessionID = parent
@@ -115,6 +115,13 @@ final class SessionNestingPresentationTests: XCTestCase {
         XCTAssertEqual(Copy.promptNotice, "An agent's message is in the prompt. Press Return in the terminal to send it.")
         XCTAssertEqual(Copy.showInTerminal, "Show in Terminal")
         XCTAssertEqual(Copy.dismiss, "Dismiss")
+    }
+
+    func testPromptNoticeWithLostEventsSaysToLookFirst() {
+        XCTAssertEqual(Copy.promptNotice(eventsLost: false), Copy.promptNotice)
+        let lost = Copy.promptNotice(eventsLost: true)
+        XCTAssertTrue(lost.hasSuffix(WorkchatOutgoing.lookFirst), lost)
+        XCTAssertFalse(lost.contains(Copy.promptNotice))
     }
 
     func testDismissOnlyWithAnOldHost() {

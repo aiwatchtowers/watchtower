@@ -46,7 +46,7 @@ func mergedFixture(t *testing.T) *db.DB {
 		(120, 'UI', '2026-09-28', '2026-10-05', 100, 'in_progress', 1, 'feature/x-ui'),
 		(121, 'g', '2026-09-28', '2026-10-05', 120, 'in_progress', 1, 'wt/g'),
 		(122, 'h', '2026-09-28', '2026-10-05', 120, 'todo', 1, 'feature/x-ui');
-		INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, claude_session_id) VALUES
+		INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, agent_session_id) VALUES
 		(1, 1, 'claude', 'S1', 100, '/tmp/acme', 'u1');
 		INSERT INTO workbench_pr_states (project_id, workbench_folder_id, ref, state, checked_at) VALUES
 		(1, 1, 'into:feature/x:wt/a', 'merged', '2026-10-02T12:00:00Z'),
@@ -463,7 +463,7 @@ func siblingsBoard(t *testing.T, n int) (*db.DB, []string) {
 		INSERT INTO targets (id, text, period_start, period_end, parent_id, status, project_id, branch) VALUES
 		(100, 'Epic', '2026-09-28', '2026-10-05', NULL, 'in_progress', 1, 'feature/x'),
 		(110, 'Group', '2026-09-28', '2026-10-05', 100, 'in_progress', 1, '');
-		INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, claude_session_id) VALUES
+		INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, agent_session_id) VALUES
 		(1, 1, 'claude', 'S1', 100, '/tmp/acme', 'u1')`)
 	var want, rows []string
 	for i := range n {

@@ -22,7 +22,8 @@ enum TabSheet: Identifiable {
     var id: String {
         switch self {
         case let .newTarget(workbenchID, parentID): "new-target-\(workbenchID)-\(parentID.map(String.init) ?? "root")"
-        case let .startSession(request): "start-session-\(request.workbenchID)-\(request.target?.id.description ?? "none")"
+        case let .startSession(request):
+            "start-session-\(request.workbenchID)-\(request.target?.id.description ?? "none")-\(request.runner)"
         case let .reply(request): "reply-\(request.cardID)-\(request.row.id)"
         case let .startForm(model, _): "start-form-\(String(describing: ObjectIdentifier(model)))"
         case let .watchmanCorrection(request): "watchman-correction-\(request.decision.itemID)"
@@ -48,6 +49,8 @@ struct StartSessionRequest {
     let workbenchID: Int64
     let target: WorkbenchTarget?
     let fixed: Bool
+    /// Who runs the session: the owner, or Watchman (a target's Watchman button).
+    var runner: SessionRunner = .me
     /// Where the started session opens.
     let opens: StartedSessionOpen
 }
@@ -172,7 +175,9 @@ private struct TabSheetContent: View {
                 replica: env.workbenchReplica, writer: env.boardWriter, images: env.activeSession.stagedImages(workbenchID: workbenchID),
                 parentID: parentID)
         case let .startSession(request):
-            StartSessionSheet(workbenchID: request.workbenchID, target: request.target, fixed: request.fixed) { [navigation = env.navigation] id in
+            StartSessionSheet(
+                workbenchID: request.workbenchID, target: request.target, fixed: request.fixed, runner: request.runner
+            ) { [navigation = env.navigation] id in
                 switch request.opens {
                 case .workbench: WorkbenchView.openStarted(id, navigation: navigation)
                 case let .localPush(key): navigation.setLocalPush(SessionRoute(id: id), for: key)

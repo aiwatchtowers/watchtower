@@ -1,5 +1,6 @@
 import XCTest
 @testable import WatchtowerCore
+import WatchtowerTestSupport
 
 private actor Calls {
     var located: [String] = []
@@ -180,5 +181,111 @@ final class OnboardingAgentCheckTests: XCTestCase {
         XCTAssertEqual(result.otherProviderFailure, "Couldn’t reach it.")
         XCTAssertEqual(result.statuses[.claude], .ready)
         XCTAssertEqual(result.statuses[.codex], .ready)
+    }
+
+    // MARK: OpenCode
+
+    private static let openCodeOnly: [Agent: String] = [.opencode: "/opt/bin/opencode"]
+
+    func testOpenCodeStatusFromTheTest() async {
+        let cases: [(String?, OnboardingAgentChoice.Status)] = [
+            (nil, .ready),
+            ("auth", .signedOut),
+            ("policy", .forbidden),
+            // A failed test. A sign-in state Go cannot tell is no failure: the
+            // call goes on, and OpenCode's own answer to it is the result.
+            ("capability", .failed(OnboardingAgentChoice.failureMessage(.opencode, code: "capability", error: "boom")))
+        ]
+        let help: @Sendable (Agent, String) async -> String? = { _, _ in "  opencode auth login\n" }
+        for (code, want) in cases {
+            let answer = code.map { Result(ok: false, errorCode: $0, error: "boom") } ?? Result(ok: true)
+            let result = await OnboardingAgentCheck.run(probes(
+                located: Self.openCodeOnly, help: help, calls: Calls()
+            ) { _, _ in answer })
+            XCTAssertEqual(result.statuses[.opencode], want, code ?? "ok")
+        }
+    }
+
+    func testMissingOrForbiddenOpenCodeCostsNoRequest() async {
+        for (allowed, want) in [(true, OnboardingAgentChoice.Status.notInstalled), (false, .forbidden)] {
+            let calls = Calls()
+            let policy: @Sendable (Agent) -> Bool = { allowed || $0 != .opencode }
+            let result = await OnboardingAgentCheck.run(probes(
+                allowed: policy, located: [:], calls: calls
+            ) { _, _ in Result(ok: true) })
+            XCTAssertEqual(result.statuses[.opencode], want)
+            let tested = await calls.tested
+            XCTAssertEqual(tested, [])
+        }
+    }
+
+    func testSignedOutOpenCodeWithItsLoginHelpIsNotOutdated() async {
+        let helpSeen = Calls()
+        let help: @Sendable (Agent, String) async -> String? = { agent, exe in
+            await helpSeen.help("\(agent.rawValue)=\(exe)")
+            return "USAGE\n  $ opencode auth login [url]\n"
+        }
+        let result = await OnboardingAgentCheck.run(probes(
+            located: Self.openCodeOnly, help: help, calls: Calls()
+        ) { _, _ in Result(ok: false, errorCode: "auth") })
+        XCTAssertEqual(result.statuses[.opencode], .signedOut)
+        XCTAssertEqual(result.outdated, [])
+        let helped = await helpSeen.helped
+        XCTAssertEqual(helped, ["opencode=/opt/bin/opencode"])
+    }
+
+    // MARK: A known agent that cannot start yet, configured as the provider
+
+    /// Registers `sample-agent`, launch-pending unless told otherwise; the
+    /// registry is put back after the test.
+    @MainActor
+    private func registerSample(launchPending: String = "not built yet") {
+        let saved = AgentRegistry.shared.snapshot
+        addTeardownBlock { @MainActor in AgentRegistry.shared.replace(saved) }
+        AgentRegistry.shared.replace(.bundled(adding: "sample-agent", displayName: "Sample", launchPending: launchPending))
+    }
+
+    func testPendingAgentProviderWorkingIsTheOtherProvider() async {
+        await registerSample()
+        let calls = Calls()
+        let result = await OnboardingAgentCheck.run(probes(configured: "sample-agent", calls: calls) { _, _ in Result(ok: true) })
+        XCTAssertEqual(result.otherProvider, "Sample")
+        XCTAssertNil(result.otherProviderFailure)
+        let located = await calls.located
+        let tested = await calls.tested
+        XCTAssertTrue(located.isEmpty)
+        XCTAssertEqual(tested, ["<configured>"])
+    }
+
+    func testPendingAgentProviderFailingChecksTheAgents() async {
+        await registerSample()
+        let result = await OnboardingAgentCheck.run(probes(configured: "sample-agent", calls: Calls()) { provider, _ in
+            provider == nil ? Result(ok: false, errorCode: "transport") : Result(ok: true)
+        })
+        XCTAssertEqual(result.otherProvider, "Sample")
+        XCTAssertEqual(result.otherProviderFailure, "Couldn’t reach it.")
+        XCTAssertEqual(result.statuses[.claude], .ready)
+        XCTAssertNil(result.statuses[Agent(registryID: "sample-agent")])
+    }
+
+    func testTilesOnlySkipsTheConfiguredProvider() async {
+        await registerSample()
+        let calls = Calls()
+        let result = await OnboardingAgentCheck.runTiles(probes(configured: "sample-agent", calls: calls) { _, _ in Result(ok: true) })
+        XCTAssertNil(result.otherProvider)
+        XCTAssertEqual(result.statuses[.claude], .ready)
+        let tested = await calls.tested
+        XCTAssertEqual(Set(tested), ["claude", "codex"])
+    }
+
+    /// Once it can start, the same agent is one of the tiles.
+    func testLaunchableConfiguredAgentIsNoOtherProvider() async {
+        await registerSample(launchPending: "")
+        let calls = Calls()
+        let result = await OnboardingAgentCheck.run(probes(configured: "sample-agent", located: [:], calls: calls) { _, _ in Result(ok: true) })
+        XCTAssertNil(result.otherProvider)
+        XCTAssertEqual(result.statuses[Agent(registryID: "sample-agent")], .notInstalled)
+        let tested = await calls.tested
+        XCTAssertEqual(tested, [])
     }
 }

@@ -100,6 +100,8 @@ struct WorkbenchView: View {
         }
         // A pick in the switcher: the segment shown now is the new workbench's.
         .onChange(of: workbenchID) { rememberSegment() }
+        // Show sessions from a Watchman start: a workbench screen already on the stack goes to its Sessions.
+        .onChange(of: env.navigation.sessionsAsked) { segment = .sessions }
         .toolbar {
             ToolbarItem(placement: .principal) { switcher }
             // Automations only runs what the Mac has: nothing to add there.
@@ -294,8 +296,8 @@ struct WorkbenchView: View {
         }
     }
 
-    /// Sessions (spec §5.5, mockup 2; #1788): the Watchman's merge cards, one
-    /// card per section, the older fold, then the closed asks. A `ScrollView`,
+    /// Sessions (spec §5.5, mockup 2; #1788): the Watchman's merge cards, the
+    /// asks, With Watchman (#3675), one card per section, the older fold, then the closed asks. A `ScrollView`,
     /// so each row is its own link.
     private func sessions(_ menu: WorkbenchMenuModel) -> some View {
         ScrollViewReader { proxy in
@@ -309,8 +311,25 @@ struct WorkbenchView: View {
     /// the fold that holds it (older sessions, closed asks) opens and the list scrolls to it.
     private func scrollToOpened(_ menu: WorkbenchMenuModel, _ proxy: ScrollViewProxy) {
         guard mode != .stack, let anchor = openedAnchor(menu) else { return }
-        // After the rows are laid out: a lazy stack has no frame for a row it has not built yet.
-        Task { proxy.scrollTo(anchor, anchor: .center) }
+        let fold = foldAnchor(menu)
+        // After the rows are laid out: a lazy stack has no frame for a row it has not built yet. A row inside a fold may
+        // sit below the built rows (a long list): the list goes to the fold first, so its rows are built, then to the row.
+        Task {
+            if let fold {
+                proxy.scrollTo(fold, anchor: .top)
+                await Task.yield()
+            }
+            proxy.scrollTo(anchor, anchor: .center)
+        }
+    }
+
+    /// The scroll id of the fold that holds the opened row; nil for a row outside the folds.
+    private func foldAnchor(_ menu: WorkbenchMenuModel) -> String? {
+        switch env.navigation.workbenchDetailPath.first {
+        case let .session(route)? where menu.older.contains(where: { $0.id == route.id }): WorkbenchRowAnchor.olderFold
+        case let .ask(route)? where menu.closedAsks.contains(where: { $0.id == route.id }): WorkbenchRowAnchor.closedFold
+        default: nil
+        }
     }
 
     /// The opened row's scroll id, its fold opened; nil when the list has no row for what the detail shows.
@@ -319,7 +338,8 @@ struct WorkbenchView: View {
         case let .session(route)?:
             if menu.older.contains(where: { $0.id == route.id }) {
                 showOlder = true
-            } else if !menu.sections.contains(where: { $0.rows.contains { $0.id == route.id } }) {
+            } else if !menu.sections.contains(where: { $0.rows.contains { $0.id == route.id } }),
+                      !menu.watchman.contains(where: { $0.id == route.id }) {
                 return nil
             }
             return WorkbenchRowAnchor.session(route.id)
@@ -346,20 +366,25 @@ struct WorkbenchView: View {
                     WatchmanMergeCards(rows: merges) { params in Task { await client.tap(params) } }
                 }
                 if !menu.unattachedAsks.isEmpty {
-                    SectionHeader("Asks", count: menu.unattachedAsks.count, tone: .waitingForYou)
+                    SectionHeader("Asks", count: menu.unattachedAsks.count, tone: .waitingForYou, style: .title)
                     WaitingStack(asks: menu.unattachedAsks)
+                }
+                if !menu.watchman.isEmpty {
+                    SectionHeader(WatchmanPhoneText.withWatchman, count: menu.watchman.count, tone: .purple, style: .title)
+                    WatchmanListBlock(rows: menu.watchman, menu: listMenu) { askClose($0) }
                 }
                 if let empty = menu.sessionsEmptyText {
                     Text(empty).foregroundStyle(.secondary).padding(.top, Spacing.large)
                 }
                 ForEach(menu.sections) { section in
-                    SectionHeader(section.title, count: section.rows.count, tone: section.tone)
+                    SectionHeader(section.title, count: section.rows.count, tone: section.tone, style: .title)
                     SessionCard(rows: section.rows, menu: listMenu) { askClose($0) }
                 }
                 if let older = menu.olderLabel {
                     DisclosureGroup(older, isExpanded: $showOlder) {
                         SessionCard(rows: menu.older, menu: listMenu) { askClose($0) }
                     }
+                    .id(WorkbenchRowAnchor.olderFold)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, Spacing.small)
@@ -381,6 +406,7 @@ struct WorkbenchView: View {
                             .id(WorkbenchRowAnchor.ask(ask.id))
                         }
                     }
+                    .id(WorkbenchRowAnchor.closedFold)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, Spacing.small)
@@ -417,13 +443,7 @@ private struct SessionCard: View {
                 // The row whose session the detail column shows (iPhone Duo spec §5).
                 .selectedRow(env.navigation.isOpen(SessionRoute(id: row.id), in: .workbench))
                 .id(WorkbenchRowAnchor.session(row.id))
-                .contextMenu {
-                    ForEach(menu(row.id), id: \.self) { item in
-                        Button(item.title, systemImage: item.systemImage, role: item.isDestructive ? .destructive : nil) {
-                            if item == .close { onClose(row.id) }
-                        }
-                    }
-                }
+                .contextMenu { SessionRowMenu(id: row.id, menu: menu, onClose: onClose) }
             }
         }
         .card(padding: PhoneStateRow.plateInsets)
@@ -528,6 +548,8 @@ enum WorkbenchRowAnchor {
     static func session(_ id: Int64) -> String { "session-\(id)" }
     static func target(_ id: Int64) -> String { "target-\(id)" }
     static func ask(_ id: Int64) -> String { "ask-\(id)" }
+    static let olderFold = "fold-older"
+    static let closedFold = "fold-closed"
 }
 
 extension View {

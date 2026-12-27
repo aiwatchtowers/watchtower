@@ -9,8 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -21,14 +19,15 @@ import (
 	"watchtower/internal/auth"
 	"watchtower/internal/oauthpage"
 	"watchtower/internal/oauthpage/oauthpagetest"
+	"watchtower/internal/secretstore"
+	"watchtower/internal/secretstore/secretstoretest"
 )
 
 func TestTokenStore_RoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	store := NewTokenStore(dir)
+	store := NewAccountTokenStore(dir, 3)
 
-	assert.False(t, store.Exists(), "fresh dir should have no token")
-	assert.Equal(t, filepath.Join(dir, "google_token.json"), store.Path())
+	assert.False(t, secretstoretest.Has(t, store), "fresh dir should have no token")
 
 	tok := &OAuthToken{
 		AccessToken:  "ya29.a0",
@@ -37,12 +36,9 @@ func TestTokenStore_RoundTrip(t *testing.T) {
 		Expiry:       "2026-04-02T12:00:00Z",
 	}
 	require.NoError(t, store.Save(tok))
-	assert.True(t, store.Exists())
+	assert.True(t, secretstoretest.Has(t, store))
 
-	// File mode must be 0600 (secret).
-	info, err := os.Stat(store.Path())
-	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	secretstoretest.NoFiles(t, dir)
 
 	loaded, err := store.Load()
 	require.NoError(t, err)
@@ -51,17 +47,17 @@ func TestTokenStore_RoundTrip(t *testing.T) {
 	assert.Equal(t, tok.Expiry, loaded.Expiry)
 
 	require.NoError(t, store.Delete())
-	assert.False(t, store.Exists())
+	assert.False(t, secretstoretest.Has(t, store))
 
-	// Delete on a missing file is idempotent.
+	// Delete with nothing saved is idempotent.
 	require.NoError(t, store.Delete())
 }
 
 func TestTokenStore_LoadCorrupt(t *testing.T) {
 	dir := t.TempDir()
-	store := NewTokenStore(dir)
+	store := NewAccountTokenStore(dir, 3)
 
-	require.NoError(t, os.WriteFile(store.Path(), []byte("not json"), 0o600))
+	require.NoError(t, store.Item.Save([]byte("not json")))
 
 	_, err := store.Load()
 	require.Error(t, err)
@@ -69,7 +65,7 @@ func TestTokenStore_LoadCorrupt(t *testing.T) {
 }
 
 func TestTokenStore_LoadMissing(t *testing.T) {
-	store := NewTokenStore(t.TempDir())
+	store := NewAccountTokenStore(t.TempDir(), 3)
 	_, err := store.Load()
 	require.Error(t, err)
 }
@@ -677,12 +673,8 @@ func TestOAuthToken_JSONShape(t *testing.T) {
 	}
 }
 
-func TestAccountTokenStore_Path(t *testing.T) {
-	dir := t.TempDir()
-	store := NewAccountTokenStore(dir, 3)
-
-	path := store.Path()
-	assert.Equal(t, filepath.Join(dir, "google_token_3.json"), path)
+func TestAccountTokenStore_Item(t *testing.T) {
+	assert.Equal(t, secretstore.Item{Dir: "ws", Kind: secretstore.GoogleToken, AccountID: 3}, NewAccountTokenStore("ws", 3).Item)
 }
 
 // mustTime parses an RFC3339 timestamp or fails the test setup at compile time.

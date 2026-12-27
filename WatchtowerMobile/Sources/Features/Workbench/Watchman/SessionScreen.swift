@@ -60,7 +60,7 @@ struct SessionScreenContent: View {
                 WorkchatView(
                     replica: replica, sessionID: sessionID, store: store, requester: requester,
                     readingPlaces: env.chats.readingPlaces,
-                    handOver: model.canHandOver ? { model.openHandOver(targetText: targetText) } : nil)
+                    handOver: model.canHandOver ? { openHandOver() } : nil)
             case .watchman:
                 watchmanChat
             }
@@ -76,7 +76,8 @@ struct SessionScreenContent: View {
             if let toast = model.toast { WatchmanToastView(toast: toast) { model.undo() } }
         }
         .toolbar {
-            if model.showsWatchmanButton {
+            // The Watchman chat has these entries in its one ⋯ menu.
+            if model.showsWatchmanButton, model.screen == .workchat {
                 ToolbarItem(placement: .topBarTrailing) {
                     WatchmanMenu(model: model, open: { route = $0 }, editGoal: { model.openGoal(targetText: targetText) })
                 }
@@ -93,8 +94,12 @@ struct SessionScreenContent: View {
         }
         // The goal sheet opens on the tab's host (`TabSheet.watchmanGoal`), which closes it when the model's form
         // goes; a fold keeps it and what is typed in it (iPhone Duo spec §7, A3).
+        // A start sheet open on the tab draws a hand-over of its own start over itself (`HandOverKeptSheet`): this
+        // screen beside it does not put the goal in the start sheet's place.
         .onChange(of: model.form?.id, initial: true) { _, id in
-            if id != nil { env.navigation.present(.watchmanGoal(model), in: sheetTab) }
+            guard id != nil else { return }
+            if case .startSession = env.navigation.sheet[sheetTab] { return }
+            env.navigation.present(.watchmanGoal(model), in: sheetTab)
         }
         .coversChat(while: model.form != nil)
         .chatCoverScope()
@@ -109,7 +114,7 @@ struct SessionScreenContent: View {
         env.activeHubID.map { .session(hubID: $0, sessionID: sessionID) }
     }
 
-    /// The Watchman chat, with the workchat's Close Session… (phone session close) in its own ⋯ menu, the close's
+    /// The Watchman chat, with Watchman's entries and the workchat's Close Session… in its one ⋯ menu, the close's
     /// rows and kept card over the chat, the confirmation and the way back once the tower closed the session.
     private var watchmanChat: some View {
         let actions = SessionActionsModel.current(sessionID, snapshot: replica.snapshot, env: env, now: .now)
@@ -118,26 +123,26 @@ struct SessionScreenContent: View {
                 SessionCloseStatusView(actions: actions, sessionID: sessionID, snapshot: replica.snapshot, now: .now)
             }
             .toolbar {
-                let items = Self.watchmanMenu(actions: actions)
-                if !items.isEmpty {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Menu {
-                            ForEach(items, id: \.self) { item in
-                                Button(item.title, systemImage: item.systemImage, role: item.isDestructive ? .destructive : nil) {
-                                    if item == .close { closeShown = actions?.closeConfirmation }
-                                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        WatchmanMenuItems(model: model, open: { route = $0 }, editGoal: { model.openGoal(targetText: targetText) })
+                        let items = Self.watchmanMenu(actions: actions)
+                        if !items.isEmpty { Divider() }
+                        ForEach(items, id: \.self) { item in
+                            Button(item.title, systemImage: item.systemImage, role: item.isDestructive ? .destructive : nil) {
+                                if item == .close { closeShown = actions?.closeConfirmation }
                             }
-                        } label: {
-                            Image(systemName: "ellipsis.circle").frame(minWidth: PhoneMetrics.minTouch, minHeight: PhoneMetrics.minTouch)
                         }
-                        .accessibilityLabel("Session actions")
+                    } label: {
+                        Image(systemName: "ellipsis.circle").frame(minWidth: PhoneMetrics.minTouch, minHeight: PhoneMetrics.minTouch)
                     }
+                    .accessibilityLabel("Session actions")
                 }
             }
             .sessionCloseFlow(replica: replica, sessionID: sessionID, shown: $closeShown)
     }
 
-    /// The Watchman chat's ⋯ menu: Close Session… under the same terms as the workchat's; empty hides the menu.
+    /// What the Watchman chat's ⋯ menu adds to Watchman's entries: Close Session… under the workchat's terms.
     static func watchmanMenu(actions: SessionActionsModel?) -> [WorkchatMenuItem] {
         actions.map(WorkchatModel.listMenu) ?? []
     }
@@ -148,7 +153,18 @@ struct SessionScreenContent: View {
         return replica.snapshot.targets.first { $0.id == targetID }?.text ?? ""
     }
 
-    private func reached(_ action: WatchmanReachedCard.Action) {
+    /// The hand-over sheet, filled from a start of this phone the tower did not confirm or whose hand-over it refused.
+    /// `orUnnamed`: also from one that may have started this session; not for the next goal of a session.
+    private func openHandOver(orUnnamed: Bool = true) {
+        let session = replica.snapshot.session(sessionID)
+        let kept = session.flatMap {
+            env.sessionStarts.keptWatchmanStart(
+                forSession: sessionID, target: $0.targetID, workbench: $0.workbenchID, orUnnamed: orUnnamed)
+        }
+        env.sessionStarts.openHandOver(model, filledFrom: kept, targetText: targetText)
+    }
+
+    private func reached(_ action: WatchmanSessionViewModel.ReachedAction) {
         switch action {
         case .finish:
             Task {
@@ -158,7 +174,7 @@ struct SessionScreenContent: View {
                     finishError = BoardWriteText.sendError(error)
                 }
             }
-        case .newGoal: model.openHandOver(targetText: targetText)
+        case .newGoal: openHandOver(orUnnamed: false)
         case .progress: route = .progress
         }
     }

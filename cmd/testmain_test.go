@@ -21,16 +21,19 @@ import (
 	"watchtower/internal/browserwire/wiretest"
 	"watchtower/internal/calendar"
 	"watchtower/internal/chat/listenstub"
-	"watchtower/internal/codex"
-	"watchtower/internal/codexrun"
 	"watchtower/internal/db"
 	"watchtower/internal/dbkey"
 	"watchtower/internal/devpack"
 	"watchtower/internal/externalmcp"
 	"watchtower/internal/extract"
 	"watchtower/internal/gittest"
+	"watchtower/internal/harness/acpkit/acpkittest"
+	_ "watchtower/internal/harness/all"
+	"watchtower/internal/harness/codex"
+	"watchtower/internal/harness/codex/codexrun"
 	"watchtower/internal/ownerconfirm"
 	"watchtower/internal/policy"
+	"watchtower/internal/secretstore"
 	"watchtower/internal/sessioncleanup"
 	"watchtower/internal/sessionhost"
 )
@@ -73,6 +76,8 @@ import (
 // binary, which would ignore the unknown arguments and run the whole suite
 // again — so a cmd test that syncs a PDF must be served the parse here.
 func TestMain(m *testing.M) {
+	// The stand-in tool server of a scripted ACP agent (openCodeStub).
+	acpkittest.Main(os.Getenv(acpkittest.EnvScenario))
 	// Read tests' audit lines stay out of the machine's unified log.
 	auditlog.SetSinkForTest(func(string) {})
 	// Background AI reads allowed unless a test injects a consent reader.
@@ -81,6 +86,10 @@ func TestMain(m *testing.M) {
 	// Keychain: no key source unless a test installs a fake store
 	// (withTestKeyStore), so every file a test creates stays plaintext.
 	keyStore = func() *dbkey.Store { return nil }
+	// Sign-ins are sealed under a fixed test key instead (testSignIns), on those plaintext
+	// databases.
+	secretBackend = func() secretstore.Backend { return newTestSignIns() }
+	secretstore.SetBackend(secretBackend())
 	// No cmd test runs the real claude or codex through the workbench
 	// install/removal runner: a test that needs them sets its own fake;
 	// one that forgets gets this error instead of the machine's CLI.
@@ -100,7 +109,11 @@ func TestMain(m *testing.M) {
 	if os.Getenv(runCLIEnv) == "1" {
 		// The codex-run test's socket folder (test binary only).
 		if dir := os.Getenv(testCodexSocketDirEnv); dir != "" {
-			codexSocketDir = func() (string, error) { return dir, nil }
+			relaySocketDir = func() (string, error) { return dir, nil }
+		}
+		// The joined run-started test's busy bound (test binary only).
+		if busy, err := time.ParseDuration(os.Getenv(testRunStartedBusyEnv)); err == nil {
+			runStartedBusy = busy
 		}
 		// The consent end-to-end test's CLI reads ai.background_runs from
 		// its config.yaml, as the shipped binary does (test binary only).
@@ -171,6 +184,7 @@ func TestMain(m *testing.M) {
 			kc.Fail("GetWrapped", dbkey.ErrLocked)
 			s := dbkey.NewStore(kc)
 			keyStore = func() *dbkey.Store { return s }
+			secretBackend = func() secretstore.Backend { return db.NewSecretBackend(nil) }
 		}
 		// The chat's leaf moved after compose, before the start commit.
 		if leaf := os.Getenv(composeLeafBeforeStartEnv); leaf != "" {
@@ -211,6 +225,12 @@ func TestMain(m *testing.M) {
 	// to list tools (QC-02); tests that need a listing stub it themselves.
 	listServerTools = func(context.Context, externalmcp.ServerSpec) ([]db.ExternalTool, error) {
 		return nil, errors.New("tools/list is stubbed out in cmd tests")
+	}
+	// No cmd test may touch the developer's own Copilot home, nor ask a
+	// login shell for it: the variable is set, and names no folder.
+	if err := os.Setenv("COPILOT_HOME", "/nonexistent/copilot-home"); err != nil {
+		fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
+		os.Exit(1)
 	}
 	// No cmd test may run a real codex (its app-server writes
 	// ~/.codex/config.toml): codex is not found unless a test says otherwise.
@@ -297,7 +317,7 @@ func TestMain(m *testing.M) {
 	}
 	// A suite run inside a workbench session holds that run's channel: no
 	// hook under test may register at the owner's session host.
-	for _, name := range []string{sessionhost.RunTokenEnv, sessionhost.RunHostSocketEnv, claudeSocketEnv, claudeTokenEnv, codexrun.SocketEnv} {
+	for _, name := range []string{sessionhost.RunTokenEnv, sessionhost.RunHostSocketEnv, messagingSocketEnv, messagingTokenEnv, codexrun.SocketEnv} {
 		if err := os.Unsetenv(name); err != nil {
 			fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
 			os.Exit(1)

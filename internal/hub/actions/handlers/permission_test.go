@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"watchtower/internal/hub/secure"
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/wire"
+	"watchtower/internal/sessionagent"
 )
 
 // escPort records every Interrupt (one Esc through InputTo) beside the fake
@@ -105,7 +107,7 @@ func (p *permEnv) liveSession(kind string) int64 {
 	if p.wb == 0 {
 		p.wb = p.workbench()
 	}
-	res, err := p.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := p.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, ?, 'Ship it', '/tmp/acme', CASE WHEN ? = 'claude' THEN lower(hex(randomblob(16))) END)`, p.wb, kind, kind)
 	if err != nil {
 		p.t.Fatal(err)
@@ -591,6 +593,33 @@ func TestInterruptWithAPendingRequestFailsNotWorking(t *testing.T) {
 	}
 }
 
+// Lost events: the row reads working, but a dialog nobody reported may be up,
+// and an Esc would answer it.
+func TestInterruptWithLostEventsSendsNoEsc(t *testing.T) {
+	p := newPermEnv(t)
+	sid := p.liveSession("claude")
+	p.setState(sid, "working")
+	p.exec(`UPDATE terminal_sessions SET kind = 'opencode', agent_session_id = 'ses_lost' WHERE id = ?`, sid)
+	wb, err := strconv.ParseInt(p.scalar(`SELECT project_id FROM terminal_sessions WHERE id = ?`, sid), 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.db.MarkHookPluginLost(sid, wb, "ses_lost", p.now); err != nil {
+		t.Fatal(err)
+	}
+	// No hook-plugin kind takes a phone's Stop today; one that does must not
+	// answer a dialog with it.
+	withSessionCaps(t, "opencode", sessionagent.CapsOf("claude"))
+
+	got := p.interrupt(sid, time.Second)
+
+	wantOutcome(t, got, wire.StatusFailed, reasonNotWorking)
+	wantMessage(t, got, promptMayBeOpenMessage)
+	if got := p.esc.interrupts(); len(got) != 0 {
+		t.Fatalf("interrupts = %v", got)
+	}
+}
+
 func TestInterruptWhenIdleFailsNotWorking(t *testing.T) {
 	p := newPermEnv(t)
 	sid := p.liveSession("claude")
@@ -736,5 +765,24 @@ func TestBothKindsAreClaimedBeforeTheirHandler(t *testing.T) {
 		if len(NudgeTable[k]) == 0 {
 			t.Fatalf("%s has no NudgeTable entry", k)
 		}
+	}
+}
+
+// #3700: a terminal dialog's request takes no answer from a phone that sends
+// one anyway, neither Allow nor Deny.
+func TestProj21_ATerminalDialogCannotBeAnswered(t *testing.T) {
+	p := newPermEnv(t)
+	sid := p.liveSession("claude")
+	rid := p.permRequest(sid, reqOpt{})
+	if _, err := p.db.Exec(`UPDATE permission_requests SET terminal_call_id = 'toolu_D' WHERE id = ?`, rid); err != nil {
+		t.Fatal(err)
+	}
+	for _, behavior := range []string{"allow", "deny"} {
+		got := p.answer(sid, rid, behavior)
+		wantOutcome(t, got, wire.StatusFailed, reasonAnswerOnMac)
+		wantMessage(t, got, terminalDialogMessage)
+	}
+	if got := p.rowStatus(rid); got != "pending" {
+		t.Fatalf("status = %q, want pending", got)
 	}
 }

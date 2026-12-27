@@ -1505,6 +1505,38 @@ BEGIN
     WHERE NEW.transcript_text != '';
 END;
 
+-- Unstemmed words of the same transcripts, for the Meetings tab's search of
+-- half-typed words (migration 00269). Contentless: rowid =
+-- meeting_transcripts.id, no text can be read back; "ё" is indexed as "е".
+-- M* keeps combining marks (Hindi, pointed Hebrew) inside a word.
+-- owner-only: includes private recordings; no Go reader (MEETPRIV-02)
+CREATE VIRTUAL TABLE IF NOT EXISTS transcripts_prefix_fts USING fts5(
+    text, content='', contentless_delete=1, detail=none,
+    tokenize="unicode61 remove_diacritics 2 categories 'L* N* Co M*'"
+);
+
+CREATE TRIGGER IF NOT EXISTS meeting_transcripts_prefix_ai AFTER INSERT ON meeting_transcripts
+WHEN NEW.transcript_text != ''
+BEGIN
+    DELETE FROM transcripts_prefix_fts WHERE rowid = NEW.id;
+    INSERT INTO transcripts_prefix_fts(rowid, text)
+    VALUES (NEW.id, replace(replace(NEW.transcript_text, 'ё', 'е'), 'Ё', 'Е'));
+END;
+
+CREATE TRIGGER IF NOT EXISTS meeting_transcripts_prefix_ad AFTER DELETE ON meeting_transcripts
+BEGIN
+    DELETE FROM transcripts_prefix_fts WHERE rowid = OLD.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS meeting_transcripts_prefix_au AFTER UPDATE OF transcript_text ON meeting_transcripts
+WHEN OLD.transcript_text != NEW.transcript_text
+BEGIN
+    DELETE FROM transcripts_prefix_fts WHERE rowid = OLD.id;
+    INSERT INTO transcripts_prefix_fts(rowid, text)
+    SELECT NEW.id, replace(replace(NEW.transcript_text, 'ё', 'е'), 'Ё', 'Е')
+    WHERE NEW.transcript_text != '';
+END;
+
 -- Voice registry (migration 00080, spec
 -- docs/superpowers/specs/2026-09-28-voice-registry-design.md): voice_prints
 -- is one row per known person, learned from manual speaker renames in the
@@ -2899,16 +2931,18 @@ CREATE INDEX IF NOT EXISTS idx_project_comments_target   ON project_comments(tar
 CREATE INDEX IF NOT EXISTS idx_project_comments_parent   ON project_comments(parent_id);
 
 -- Embedded terminal sessions; project_id NULL = a standalone terminal.
--- kind 'claude' and 'codex' are agent sessions (Claude Code, Codex CLI).
+-- kind 'shell' is a plain terminal; any other kind is the id of a harness
+-- module (internal/harness) running an agent session. Go validates the kind on
+-- insert (db.RegisterKindValidator); the table names no agent (00262).
 CREATE TABLE IF NOT EXISTS terminal_sessions (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
     project_id        INTEGER REFERENCES projects(id) ON DELETE CASCADE,
-    kind              TEXT NOT NULL CHECK(kind IN ('claude','codex','shell')),
+    kind              TEXT NOT NULL CHECK(kind <> ''),
     title             TEXT NOT NULL,
     title_source      TEXT NOT NULL DEFAULT 'auto' CHECK(title_source IN ('auto','ai','user')),
     target_id         INTEGER REFERENCES targets(id) ON DELETE SET NULL,
     folder_path       TEXT NOT NULL,
-    claude_session_id TEXT, -- the agent's own session id (Claude Code or Codex); NULL on a shell row, and on a codex row until its first SessionStart
+    agent_session_id  TEXT, -- the agent's own session id (00262, was claude_session_id); NULL on a shell row, and on an agent row until the agent reports one
     created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     last_active_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     closed_at         TEXT, -- legacy, unused since 2026-10-01 (no Close action): not a "session open" flag
@@ -2935,15 +2969,15 @@ CREATE TABLE IF NOT EXISTS terminal_sessions (
     worktree_base     TEXT, -- the commit the branch was cut from; NULL with worktree_branch (00114)
     automation_run_id INTEGER REFERENCES automation_runs(id) ON DELETE SET NULL, -- the automation run that started the session (00122); NULL = none
     target_bound_at   TEXT, -- when Go last re-bound target_id after launch (set_session_target / `workbench session-target`), RFC 3339 UTC; NULL when unbound or never re-bound (the binding stamp is then created_at) (00168)
-    agent_watch_issue TEXT CHECK(agent_watch_issue IN ('missing','permission','compressed','unreadable')), -- why the session host's codex rollout watch cannot read a working codex row's rollout (00175, Go only); NULL = watched; the next hook event clears it
+    agent_watch_issue TEXT CHECK(agent_watch_issue IN ('missing','permission','compressed','unreadable')), -- why a working row is not watched (00175, Go only): the session host cannot read its codex rollout, until the next hook event, or its plugin lost its events, until the next run; NULL = watched
     agent_watch_issue_at TEXT, -- when that issue was written, agent_state_at format; NULL with agent_watch_issue
     start_notice      TEXT, -- Go's start (`workbench session start`): the owner's line about the place (worktree warnings, "Started in the folder: …", the setup command that did not run, a failed move); NULL/'' = nothing to say (00179)
     delete_requested_at TEXT, -- the owner confirmed the delete and its background cleanup has not finished (Desktop only, 00192); NULL = not deleting
     workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, -- the workbench folder the session was started for (its cwd is that folder or a worktree of it); NULL = a standalone terminal, or a row the Desktop wrote without the CLI (read as the home folder) (00209)
     parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL, -- the session that started this one as a sub-session; NULL = none (00209)
     launch_gen        INTEGER NOT NULL DEFAULT 0, -- bumped by every launch of the row, in the statement or transaction that reads the conversation id it launches (Desktop open, Start fresh, Go reopen); Start fresh's undo writes only while it still holds the value Start fresh got (00237)
-    CHECK (title != '' AND folder_path != ''),
-    CHECK (kind <> 'claude' OR claude_session_id IS NOT NULL)
+    claude_session_id TEXT GENERATED ALWAYS AS (agent_session_id) VIRTUAL, -- read-only alias of agent_session_id for binaries built before 00262 (an adopted session host's watch); never read or written by current code (00262)
+    CHECK (title != '' AND folder_path != '')
 );
 CREATE INDEX IF NOT EXISTS idx_terminal_sessions_project ON terminal_sessions(project_id, last_active_at);
 CREATE INDEX IF NOT EXISTS idx_terminal_sessions_target ON terminal_sessions(target_id);
@@ -3101,13 +3135,15 @@ CREATE TABLE IF NOT EXISTS spec_review_thread_findings (
 -- repository (repo_*) destinations, and origin/skill/conversation_id/
 -- written_branch/measure_from. 00218 (coach v2): signal/signal_arg,
 -- context_baseline/context_value and the not_measured verdict.
+-- 00265 (harness modules): destination is neutral, harness names the
+-- harness of an instructions/skill/allow destination (e.g. instructions_user
+-- + claude is the owner's ~/.claude/CLAUDE.md).
 CREATE TABLE IF NOT EXISTS coach_proposals (
     id            INTEGER PRIMARY KEY,
     fingerprint   TEXT NOT NULL UNIQUE,
     kind          TEXT NOT NULL CHECK (kind IN ('add','cut','replace')),
-    destination   TEXT NOT NULL CHECK (destination IN ('session','procedure','chat','prompt_addition','claude_settings_allow','claude_md_user',
-                  'claude_skill_user','codex_skill_user','pack_overlay','codex_agents_md_user','codex_rules_allow',
-                  'repo_claude_md','repo_agents_md','repo_claude_skill','repo_codex_skill','repo_workflow')),
+    destination   TEXT NOT NULL CHECK (destination IN ('session','procedure','chat','prompt_addition','pack_overlay','repo_workflow',
+                  'instructions_user','instructions_repo','skill_user','skill_repo','settings_allow','rules_allow')),
     workbench_id  INTEGER REFERENCES projects(id) ON DELETE CASCADE, -- NULL = global
     prompt_id     TEXT NOT NULL DEFAULT '',
     title         TEXT NOT NULL,
@@ -3136,7 +3172,9 @@ CREATE TABLE IF NOT EXISTS coach_proposals (
     signal           TEXT NOT NULL DEFAULT '', -- 00218: the per-session signal the edit targets ('' = before v2)
     signal_arg       TEXT NOT NULL DEFAULT '', -- 00218: the signal's argument (denied: a shell verb or tool name)
     context_baseline REAL,                     -- 00218: the workbench-wide metric at Accept (NULL = before v2)
-    context_value    REAL                      -- 00218: the workbench-wide metric at the verdict
+    context_value    REAL,                     -- 00218: the workbench-wide metric at the verdict
+    harness          TEXT CHECK (harness IS NULL OR harness <> ''), -- 00265: the harness (id) of a harness-specific destination, NULL otherwise
+    CHECK ((harness IS NULL) = (destination IN ('session','procedure','chat','prompt_addition','pack_overlay','repo_workflow')))
 );
 CREATE INDEX IF NOT EXISTS coach_proposals_conversation ON coach_proposals(conversation_id);
 
@@ -3207,8 +3245,8 @@ CREATE TABLE IF NOT EXISTS terminal_session_worktrees (
 CREATE INDEX IF NOT EXISTS idx_terminal_session_worktrees_root ON terminal_session_worktrees(root);
 
 -- Every agent session id a terminal tab has had (00127); the tab's own
--- claude_session_id holds only the latest. Filled by AFTER INSERT / AFTER UPDATE
--- OF claude_session_id triggers on terminal_sessions; ids and times only.
+-- agent_session_id holds only the latest. Filled by AFTER INSERT / AFTER UPDATE
+-- OF agent_session_id triggers on terminal_sessions; ids and times only.
 CREATE TABLE IF NOT EXISTS terminal_session_agent_sessions (
     terminal_session_id INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
     agent_session_id    TEXT NOT NULL,
@@ -3495,33 +3533,26 @@ SELECT o.id AS output_id,
 FROM automation_outputs o LEFT JOIN inbox_folder_routes r ON r.automation_id = o.automation_id
 WHERE o.kind = 'inbox';
 
--- Claude plan usage: one row per poll per limit (percent of the 5h/7d windows), pruned after 8 days.
+-- Plan usage samples, every provider (harness id; 00264): one row per poll per
+-- limit; scope is the 64-character identity scope, '' for a provider without
+-- one (Codex's is always set); a scoped or Codex sample's percent is 0..100.
+-- Pruned after 8 days by each provider's writer.
 CREATE TABLE IF NOT EXISTS plan_usage_samples (
-    taken_at   TEXT NOT NULL,
+    provider   TEXT NOT NULL CHECK (provider <> ''),
+    scope      TEXT NOT NULL DEFAULT '' CHECK (scope = '' OR length(scope) = 64),
     limit_key  TEXT NOT NULL,
+    taken_at   TEXT NOT NULL,
     percent    REAL NOT NULL,
     resets_at  TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (limit_key, taken_at)
+    PRIMARY KEY (provider, scope, limit_key, taken_at),
+    CHECK (scope = '' OR (percent >= 0 AND percent <= 100)),
+    CHECK (provider <> 'codex' OR (length(scope) = 64 AND percent >= 0 AND percent <= 100))
 );
 
--- Claude plan usage: singleton status row (id = 1) the daemon writes; limits_json carries the projection.
+-- Plan usage status, one row per provider (harness id; 00264) its poller
+-- writes; limits_json carries the projection.
 CREATE TABLE IF NOT EXISTS plan_usage_status (
-    id             INTEGER PRIMARY KEY CHECK (id = 1),
-    state          TEXT NOT NULL CHECK (state IN ('ok','stale','unavailable','error','disabled')),
-    reason         TEXT NOT NULL DEFAULT '',
-    plan           TEXT NOT NULL DEFAULT '',
-    fetched_at     TEXT,
-    last_error     TEXT NOT NULL DEFAULT '',
-    last_error_at  TEXT,
-    limits_json    TEXT NOT NULL DEFAULT '[]',
-    breakdown_json TEXT NOT NULL DEFAULT '[]',
-    updated_at     TEXT NOT NULL,
-    plot_json      TEXT NOT NULL DEFAULT '{}',
-    publication_proof TEXT NOT NULL DEFAULT ''
-);
-
-CREATE TABLE IF NOT EXISTS codex_plan_usage_status (
-    id                     INTEGER PRIMARY KEY CHECK (id = 1),
+    provider               TEXT NOT NULL PRIMARY KEY CHECK (provider <> ''),
     state                  TEXT NOT NULL CHECK (state IN ('ok','stale','unavailable','error','disabled')),
     reason                 TEXT NOT NULL DEFAULT '',
     plan                   TEXT NOT NULL DEFAULT '',
@@ -3537,15 +3568,6 @@ CREATE TABLE IF NOT EXISTS codex_plan_usage_status (
     identity_known         INTEGER NOT NULL DEFAULT 0 CHECK (identity_known IN (0,1)),
     ordinary_usage_allowed INTEGER CHECK (ordinary_usage_allowed IN (0,1)),
     CHECK ((identity_known = 0 AND scope = '') OR (identity_known = 1 AND length(scope) = 64))
-);
-
-CREATE TABLE IF NOT EXISTS codex_plan_usage_samples (
-    scope      TEXT NOT NULL CHECK (length(scope) = 64),
-    limit_key  TEXT NOT NULL,
-    taken_at   TEXT NOT NULL,
-    percent    REAL NOT NULL CHECK (percent >= 0 AND percent <= 100),
-    resets_at  TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (scope, limit_key, taken_at)
 );
 
 
@@ -3748,9 +3770,13 @@ CREATE TABLE IF NOT EXISTS permission_requests (
     status              TEXT NOT NULL CHECK (status IN ('pending','allowed','denied','answered_on_mac','expired')),
     created_at          TEXT NOT NULL,                       -- agent-state stamp layout
     decided_at          TEXT,
-    decided_by          TEXT                                 -- the phone's name, or 'watchman'; NULL otherwise
+    decided_by          TEXT,                                -- the phone's name, or 'watchman'; NULL otherwise
+    terminal_call_id    TEXT NOT NULL DEFAULT '',            -- 00268: tool_use_id of a dialog only the terminal answers; '' = an ordinary prompt
+    terminal_agent_id   TEXT NOT NULL DEFAULT ''             -- 00268: the subagent that made that call; '' = the main agent
 );
 CREATE INDEX IF NOT EXISTS idx_permission_requests_session ON permission_requests(terminal_session_id, status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_permission_requests_terminal_call
+    ON permission_requests(terminal_session_id, terminal_call_id) WHERE terminal_call_id <> '';
 
 -- Agent instructions (00137): the owner's global session instructions / target procedure
 -- (one row per scope; an empty body deletes the row) and mined repeat suggestions.
@@ -4139,9 +4165,10 @@ BEGIN
 END;
 
 -- Slack Live probe verdict per workspace and provider (00188). team_id '' = workspace not identified.
+-- provider is the id of the harness whose Slack Live check wrote the row (00263).
 CREATE TABLE IF NOT EXISTS slack_live_status (
     team_id      TEXT NOT NULL,
-    provider     TEXT NOT NULL CHECK (provider IN ('claude','codex')),
+    provider     TEXT NOT NULL CHECK (provider <> ''),
     status       TEXT NOT NULL CHECK (status IN ('ok','not_connected','needs_admin','no_plan','unavailable')),
     error_class  TEXT NOT NULL DEFAULT '',
     connector_id TEXT NOT NULL DEFAULT '',                    -- the Codex Slack app id the probe saw; '' for Claude
@@ -5009,3 +5036,12 @@ CREATE TABLE IF NOT EXISTS notification_events (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_notification_events_created ON notification_events(created_at, key);
+
+-- account_secrets: the sign-ins of the connected accounts, sealed (internal/db/secrets.go): not readable with SQL. kind = secretstore.Kind, account_id = that connector's account row. Never journalled.
+CREATE TABLE IF NOT EXISTS account_secrets (
+    kind       TEXT    NOT NULL,
+    account_id INTEGER NOT NULL,
+    sealed     BLOB    NOT NULL,
+    updated_at TEXT    NOT NULL,  -- UTC, milliseconds
+    PRIMARY KEY (kind, account_id)
+);

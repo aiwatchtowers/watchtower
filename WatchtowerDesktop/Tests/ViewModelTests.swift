@@ -371,9 +371,9 @@ final class AIProviderTests: XCTestCase {
         let go = Set(ProviderCatalogFixture.providers().map(\.id))
         let swift = Set(AIProvider.allCases.map(\.rawValue))
         XCTAssertTrue(go.subtracting(swift).isEmpty,
-                      "the Go catalog has provider(s) \(go.subtracting(swift).sorted()) that AIProvider lacks: add the case")
+                      "the Go catalog has provider(s) \(go.subtracting(swift).sorted()) that the agent registry has no LLM row for")
         XCTAssertTrue(swift.subtracting(go).isEmpty,
-                      "AIProvider has \(swift.subtracting(go).sorted()) that the Go catalog does not list: remove the case")
+                      "the agent registry has LLM row(s) \(swift.subtracting(go).sorted()) that the Go catalog does not list")
     }
 
     func testNamesAndMenuComeFromTheCatalog() {
@@ -429,6 +429,55 @@ final class TracksViewModelTests: XCTestCase {
         XCTAssertEqual(vm.updatedCount, 1)
         XCTAssertEqual(vm.workspaceDomain, "acme")
         XCTAssertFalse(vm.isLoading)
+    }
+
+    /// One track with a linked Jira issue, on a connected site.
+    private func insertTrackWithJiraIssue() throws {
+        try dbManager.dbPool.write { db in
+            try TestDatabase.insertWorkspace(db)
+            try TestDatabase.insertTrack(db, text: "Fix the bug", hasUpdates: true)
+            let account = try TestDatabase.insertJiraAccount(db)
+            try TestDatabase.insertJiraIssue(db, account: account, key: "PROJ-1")
+            try db.execute(sql: "INSERT INTO issue_slack_links (issue_key, track_id, link_type) VALUES ('PROJ-1', 1, 'track')")
+        }
+    }
+
+    /// The Jira status is read off the main thread, so a load can finish first.
+    @MainActor
+    func testJiraIssuesArriveWhenLoadRunsBeforeTheStatus() async throws {
+        try insertTrackWithJiraIssue()
+        let vm = TracksViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
+
+        vm.load() // no suspension since init: the status read has not answered
+        XCTAssertFalse(vm.isJiraConnected)
+        XCTAssertTrue(vm.jiraIssues(for: 1).isEmpty)
+
+        await vm.jiraStatusRead?.value
+        XCTAssertTrue(vm.isJiraConnected)
+        XCTAssertEqual(vm.jiraIssues(for: 1).map(\.key), ["PROJ-1"])
+    }
+
+    @MainActor
+    func testJiraIssuesArriveWhenTheStatusAnswersBeforeLoad() async throws {
+        try insertTrackWithJiraIssue()
+        let vm = TracksViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
+
+        await vm.jiraStatusRead?.value
+        vm.load()
+
+        XCTAssertEqual(vm.jiraIssues(for: 1).map(\.key), ["PROJ-1"])
+    }
+
+    @MainActor
+    func testTheJiraStatusReadDoesNotKeepTheViewModelAlive() async {
+        var vm: TracksViewModel? = TracksViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
+        let read = vm?.jiraStatusRead
+        weak var released: TracksViewModel?
+        released = vm
+        vm = nil
+
+        XCTAssertNil(released)
+        await read?.value
     }
 
     @MainActor

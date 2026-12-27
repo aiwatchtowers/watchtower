@@ -52,9 +52,11 @@ final class StreamDeckSectionTests: XCTestCase {
         XCTAssertTrue(makeSwitch().isShown)
     }
 
-    /// One switch covers answers and approvals, and the label says both.
+    /// One switch covers answers, approvals, requests and automations, and the label says all four.
     func testTheLabelNamesApprovals() {
-        XCTAssertEqual(StreamDeckContent.title, "Answer asks and approve reviews from the Stream Deck")
+        XCTAssertEqual(
+            StreamDeckContent.title,
+            "Answer asks, approve reviews, allow agents' requests and run automations from the Stream Deck")
     }
 
     /// The stored setting did not change with the label.
@@ -96,6 +98,37 @@ final class StreamDeckSectionTests: XCTestCase {
         keychain.readResult = nil
         model.refresh()
         XCTAssertNil(model.error)
+    }
+
+    /// Opening Settings after Always Allow: the new key is in place, so there
+    /// is nothing for the owner to do.
+    func testRefreshReplacesAnOpenKeyWithoutAnError() throws {
+        let model = makeSwitch()
+        model.set(true)
+        let opened = try XCTUnwrap(makeKeys().keyID)
+        keychain.openToOthers(account: opened)
+        model.refresh()
+        XCTAssertTrue(model.isOn)
+        XCTAssertNil(model.error)
+        XCTAssertEqual(log.count, 1, "\(log)")
+        let replaced = try XCTUnwrap(makeKeys().keyID)
+        XCTAssertNotEqual(replaced, opened)
+        XCTAssertEqual(Array(keychain.items.keys), [replaced])
+    }
+
+    func testRefreshShowsTheSwitchOffWhenTheNewKeyCannotBeStored() throws {
+        let model = makeSwitch()
+        model.set(true)
+        keychain.openToOthers(account: try XCTUnwrap(makeKeys().keyID))
+        keychain.onAdd = { throw StreamDeckKeyError.keychain(status: errSecInteractionNotAllowed) }
+        model.refresh()
+        XCTAssertFalse(model.isOn)
+        XCTAssertNil(makeKeys().keyID)
+    }
+
+    func testTheCaptionSaysWhatAlwaysAllowDoes() {
+        XCTAssertTrue(StreamDeckContent.caption.hasSuffix(
+            "If you press Always Allow, Watchtower makes a new key and asks again."), StreamDeckContent.caption)
     }
 
     func testRefreshKeepsAWriteErrorUntilTheNextSwitchAction() {

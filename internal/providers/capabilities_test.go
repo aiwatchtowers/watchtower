@@ -16,13 +16,18 @@ func TestCapabilities_TableMatchesSpec(t *testing.T) {
 	want := map[string]Capabilities{
 		"claude": {Tools: "watchtower+quick_connections", ToolEvents: true, TextStream: "token", Usage: "split",
 			CostReported: true, Images: true, PDFs: true, WebSearch: true, ReadFolder: "tools", TurnCap: "native",
-			Interrupt: "in_turn", WarmSession: true, ClaudeAITools: true, ReservePeer: "codex", Quota: true,
+			Interrupt: "in_turn", WarmSession: true, AssistantConnectors: true, ReservePeer: "codex", Quota: true,
 			Connect: "browser", ChatGate: true},
 		"codex": {Tools: "watchtower+quick_connections", ToolEvents: true, TextStream: "message", Usage: "split",
 			Images: true, WebSearch: true, ReadFolder: "shell_sandbox", TurnCap: "counted", Interrupt: "kill_turn",
 			ReservePeer: "claude", Quota: true, Connect: "words"},
 		"ollama": {Tools: "watchtower+quick_connections", ToolEvents: true, TextStream: "token", Usage: "totals",
 			ReadFolder: "none", TurnCap: "native", Interrupt: "kill_turn", Connect: "none"},
+		"opencode": {Tools: "watchtower", ToolEvents: true, TextStream: "token", Usage: "split",
+			CostReported: true, Images: true, ReadFolder: "folder_tools", TurnCap: "counted", Interrupt: "in_turn",
+			WarmSession: true, Connect: "none"},
+		"copilot": {Tools: "watchtower", ToolEvents: true, TextStream: "token", Usage: "split",
+			Images: true, ReadFolder: "folder_tools", TurnCap: "counted", Interrupt: "kill_turn", Connect: "none"},
 	}
 	for _, p := range All() {
 		got, ok := CapsFor(p.ID)
@@ -43,7 +48,7 @@ func TestCapabilities_OneProviderSet(t *testing.T) {
 		assert.True(t, ok, "%s: no capability row", p.ID)
 		assert.True(t, config.KnownAIProvider(p.ID), "%s: not a known config provider", p.ID)
 	}
-	for _, id := range []string{"claude", "codex", "ollama", "gemini", ""} {
+	for _, id := range []string{"claude", "codex", "ollama", "opencode", "copilot", "gemini", ""} {
 		_, inTable := CapsFor(id)
 		assert.Equal(t, config.KnownAIProvider(id), inTable, id)
 	}
@@ -51,9 +56,11 @@ func TestCapabilities_OneProviderSet(t *testing.T) {
 	assert.Equal(t, Capabilities{}, CapsOf("gemini"), "an unknown id takes nothing")
 	assert.True(t, RunsChild("claude"))
 	assert.True(t, RunsChild("codex"))
+	assert.True(t, RunsChild("opencode"))
+	assert.True(t, RunsChild("copilot"))
 	assert.False(t, RunsChild("ollama"))
 	assert.False(t, RunsChild("gemini"))
-	assert.True(t, Pairs("", "codex"), `"" pairs as the default provider`)
+	assert.True(t, PairsFor(nil, "", "codex"), `"" pairs as the default provider`)
 }
 
 // The JSON keys the Desktop decodes (ProviderCapabilities.swift).
@@ -69,14 +76,15 @@ func TestCapabilities_JSONKeysPinned(t *testing.T) {
 	}
 	assert.ElementsMatch(t, []string{"tools", "tool_events", "text_stream", "usage", "cost_reported", "images",
 		"pdfs", "web_search", "read_folder", "turn_cap", "interrupt", "warm_session", "claude_ai_tools",
-		"reserve_peer", "quota", "connect", "chat_gate"}, keys)
+		"reserve_peer", "quota", "connect", "chat_gate", "assistant_connectors"}, keys)
+	assert.Equal(t, m["claude_ai_tools"], m["assistant_connectors"], "the P3 shim: both keys, same value")
 }
 
 // The chat gate (chat workbench parity, 2026-12-03): only claude holds each
 // tool call of a chat run for the owner, so only claude runs a read-folder
 // turn with the chat tools; codex's shell and ollama's runtime B do not.
 func TestCaps_ChatGateOnlyClaude(t *testing.T) {
-	want := map[string]bool{"claude": true, "codex": false, "ollama": false}
+	want := map[string]bool{"claude": true, "codex": false, "ollama": false, "opencode": false, "copilot": false}
 	for _, p := range All() {
 		got, ok := CapsFor(p.ID)
 		require.True(t, ok, p.ID)
@@ -90,7 +98,7 @@ func TestCaps_ChatGateOnlyClaude(t *testing.T) {
 // codex stays words until its browser path passes (S3); every registry
 // provider names a value, so the Desktop never guesses one.
 func TestCaps_ConnectColumn(t *testing.T) {
-	want := map[string]string{"claude": "browser", "codex": "words", "ollama": "none"}
+	want := map[string]string{"claude": "browser", "codex": "words", "ollama": "none", "opencode": "none", "copilot": "none"}
 	for _, p := range All() {
 		got, ok := CapsFor(p.ID)
 		require.True(t, ok, p.ID)
@@ -123,10 +131,10 @@ func TestCapabilities_SatisfiesProfile(t *testing.T) {
 // The fallback pair is data: each side names the other as its reserve
 // peer; ollama has none.
 func TestCapabilities_PairsFromReservePeer(t *testing.T) {
-	assert.True(t, Pairs("claude", "codex"))
-	assert.True(t, Pairs("codex", "claude"))
-	assert.False(t, Pairs("ollama", "claude"))
-	assert.False(t, Pairs("claude", "ollama"))
-	assert.False(t, Pairs("claude", "claude"))
-	assert.False(t, Pairs("claude", ""))
+	assert.True(t, PairsFor(nil, "claude", "codex"))
+	assert.True(t, PairsFor(nil, "codex", "claude"))
+	assert.False(t, PairsFor(nil, "ollama", "claude"))
+	assert.False(t, PairsFor(nil, "claude", "ollama"))
+	assert.False(t, PairsFor(nil, "claude", "claude"))
+	assert.False(t, PairsFor(nil, "claude", ""))
 }

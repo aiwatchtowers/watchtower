@@ -8,10 +8,10 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"watchtower/internal/ai"
-	"watchtower/internal/codex"
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
-	"watchtower/internal/ollama"
+	"watchtower/internal/harness/codex"
+	"watchtower/internal/harness/ollama"
 )
 
 // TestLLMTRANSPORT01_ConstructorsCoverRegistry: the one factory builds

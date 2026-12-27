@@ -95,7 +95,7 @@ func dialPeer(ctx context.Context, sock string) (net.Conn, ownerconfirm.PeerToke
 	case ctx.Err() != nil:
 		return nil, none, ctx.Err()
 	case errors.Is(err, syscall.EPERM):
-		return nil, none, &Error{Code: CodeNoDesktop, Message: MsgCodexSandbox}
+		return nil, none, &Error{Code: CodeNoDesktop, Message: MsgSandboxBlocked}
 	default:
 		return nil, none, &Error{Code: CodeNoDesktop, Message: MsgNoDesktop}
 	}

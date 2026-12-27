@@ -33,7 +33,9 @@ type Row struct {
 	AgentBackgroundAt *string
 	ChatQuestionAt    *string
 	AgentCwdAt        *string
-	AgentBackground   *int
+	// AgentWatchIssue is agent_watch_issue; "" = none.
+	AgentWatchIssue string
+	AgentBackground *int
 	// AgentBackgroundShells is agent_background_shells (board #1712).
 	AgentBackgroundShells *int
 	// Open asks of the session; the question and review ones are subsets.
@@ -44,6 +46,10 @@ type Row struct {
 	// hidden in the spec review's author loop (db.AskInSpecLoopSQL); 0 = none.
 	// Those asks are in none of the counts above.
 	SpecReviewRound int
+	// TerminalDialog: a call that may draw a dialog only the terminal answers
+	// is under way (#3700, db.OpenTerminalDialog). It moves no state — the
+	// hook writes `approval` for one that stays — but holds lines (DialogUp).
+	TerminalDialog bool
 	// RunStartedAt is the start of the live process run in the agent-state
 	// stamp layout; "" = the session is not live. Load leaves it empty: only
 	// the host knows the run.
@@ -158,8 +164,24 @@ func resolveOwn(r Row, now time.Time) State {
 }
 
 // HooksReported reports whether the hooks wrote during the current run (a state or the run's
-// mark), so a permission prompt on screen would show as needs_approval.
-func HooksReported(r Row) bool { return r.RunStartedAt != "" && (trustedHook(r) != "" || runMarked(r)) }
+// mark) and are still heard, so a permission prompt on screen would show as needs_approval.
+func HooksReported(r Row) bool {
+	return r.RunStartedAt != "" && !EventsLost(r) && (trustedHook(r) != "" || runMarked(r))
+}
+
+// EventsLost reports whether the session's plugin lost its events in this run
+// (db.EventsLost): its state is not known until the session is started again.
+// SessionAgentStatus.eventsLost.
+func EventsLost(r Row) bool { return db.EventsLost(r.Kind, r.AgentWatchIssue) }
+
+// MayShowDialog reports whether a permission dialog may wait in the session's
+// terminal: one does (NeedsApproval), a call of the session may be drawing one
+// (DialogUp), or nobody can tell (EventsLost). It is
+// the one test before every paste, Return and Esc of ours, since each of them
+// could answer the dialog. s is Resolve's answer over r.
+// Swift's TerminalCenter.dialogMayBeUp (SessionAgentStatus.mayShowDialog alone
+// leaves the call out: the keys the owner types are judged by it).
+func MayShowDialog(r Row, s State) bool { return DialogUp(r, s) || EventsLost(r) }
 
 // TrustedHookAt is SessionAgentStatus.at: the agent_state_at of the hook
 // state Resolve trusts (a known state written during the current run); ""
@@ -208,11 +230,23 @@ func MayEscalate(r Row) bool { return r.LiveChildren == 0 }
 // on the needs-approval kind).
 func NeedsApproval(s State) bool { return s == StateNeedsApproval }
 
+// DialogUp reports whether a line typed now could answer a dialog: the state
+// is Needs approval, or a call that draws a terminal dialog is under way and
+// its `approval` is not written yet (the hook waits a few seconds, #3700).
+func DialogUp(r Row, s State) bool { return NeedsApproval(s) || r.TerminalDialog }
+
 // trustedHook is the stored hook state when the session is live and it was
 // written at or after the run's start; "" otherwise (an unreadable stamp or an
-// unknown value counts as none).
+// unknown value counts as none). Once the run's events are lost it is
+// `working`, whatever a hook still under way then wrote.
 func trustedHook(r Row) string {
-	if r.AgentState == nil || !writtenThisRun(r) {
+	if !writtenThisRun(r) {
+		return ""
+	}
+	if EventsLost(r) {
+		return "working"
+	}
+	if r.AgentState == nil {
 		return ""
 	}
 	switch s := *r.AgentState; s {
@@ -318,14 +352,18 @@ func Load(ctx context.Context, q Querier, sessionID int64) (Row, error) {
 	err := q.QueryRowContext(ctx, `
 SELECT t.kind, t.agent_state, t.agent_state_at, t.finished_at, t.agent_failed_at,
        t.agent_background, t.agent_background_at, t.agent_background_shells, t.chat_question_at, t.agent_cwd_at,
+       COALESCE(t.agent_watch_issue, ''),
        (SELECT COUNT(*) FROM owner_asks a WHERE a.session_id = t.id AND a.status = 'open' AND NOT `+db.AskInSpecLoopSQL("a")+`),
        (SELECT COUNT(*) FROM owner_asks a WHERE a.session_id = t.id AND a.status = 'open' AND NOT `+db.AskInSpecLoopSQL("a")+` AND a.kind = 'question'),
        (SELECT COUNT(*) FROM owner_asks a WHERE a.session_id = t.id AND a.status = 'open' AND NOT `+db.AskInSpecLoopSQL("a")+` AND a.kind = 'review'),
-       `+db.SpecLoopRoundSQL("t.id")+`
+       `+db.SpecLoopRoundSQL("t.id")+`,
+       EXISTS (SELECT 1 FROM permission_requests p WHERE p.terminal_session_id = t.id
+               AND p.status = 'pending' AND p.terminal_call_id <> '')
 FROM terminal_sessions t WHERE t.id = ? AND t.`+db.NotDeletingSQL, sessionID).Scan(
 		&r.Kind, &r.AgentState, &r.AgentStateAt, &r.FinishedAt, &r.AgentFailedAt,
 		&r.AgentBackground, &r.AgentBackgroundAt, &r.AgentBackgroundShells, &r.ChatQuestionAt, &r.AgentCwdAt,
-		&r.OpenAsks, &r.OpenQuestionAsks, &r.OpenReviewAsks, &r.SpecReviewRound)
+		&r.AgentWatchIssue,
+		&r.OpenAsks, &r.OpenQuestionAsks, &r.OpenReviewAsks, &r.SpecReviewRound, &r.TerminalDialog)
 	if err != nil {
 		return Row{}, fmt.Errorf("load session %d state: %w", sessionID, err)
 	}

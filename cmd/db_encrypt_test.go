@@ -392,6 +392,41 @@ func TestDBEncrypt_NotRefusedUnderAgent(t *testing.T) {
 	assert.FileExists(t, filepath.Join(w.dir, "watchtower.db.bak-1"))
 }
 
+// F40: the manual command keeps an unencrypted .encrypting file beside an
+// unencrypted database, --force included. Every form gives the one sentence
+// and changes nothing; with one file left the encryption runs.
+func TestDBEncrypt_TwoUnencryptedDatabases(t *testing.T) {
+	for _, name := range dbencrypt.Files {
+		t.Run(name, func(t *testing.T) {
+			w, _ := encryptWorkspace(t)
+			if name != "watchtower.db" {
+				writeSQLiteCopy(t, w.dir, name, 4096)
+			}
+			w.secondPlaintext(t, name)
+			before := dirContents(t, w.dir)
+			for _, args := range [][]string{nil, {"--force"}, {"--check"}, {"--json"}, {"--if-due", "--json"}, {"--check", "--json"}} {
+				code, stdout, stderr := runDBEncryptCLI(t, args...)
+				assert.Equal(t, 1, code, "%q", args)
+				assert.Contains(t, stderr, twoPlaintextText(name), "%q", args)
+				if slices.Contains(args, "--json") {
+					res := decodeEncryptResult(t, lastLineOf(stdout))
+					assert.Equal(t, twoPlaintextText(name), res.Error, "%q", args)
+					assert.Zero(t, res.Failures, "%q", args)
+				}
+				after := dirContents(t, w.dir)
+				delete(after, dbkey.LockFile)
+				delete(after, dbencrypt.LockFile)
+				assert.Equal(t, before, after, "%q", args)
+			}
+			if name == "watchtower.db" {
+				w.moveAway(t, name+".encrypting")
+				code, _, stderr := runDBEncryptCLI(t)
+				assert.Equal(t, 0, code, stderr)
+			}
+		})
+	}
+}
+
 // TestDBEncrypt_ExitCodes: each outcome's exit and skipped (Decision 10);
 // the result line is the last stdout line, after a stray line.
 func TestDBEncrypt_ExitCodes(t *testing.T) {
@@ -416,6 +451,7 @@ func TestDBEncrypt_ExitCodes(t *testing.T) {
 		{"key_missing", dbencrypt.Result{}, fmt.Errorf("%w: watchtower.db is encrypted and no key file names its key", dbkey.ErrKeyMissing), 1, "", keySentenceKeyMissing},
 		{"locked", dbencrypt.Result{}, dbkey.ErrLocked, 1, "", keySentenceLocked},
 		{"orphan_temp", dbencrypt.Result{}, fmt.Errorf("%w: x.encrypting is plaintext", dbencrypt.ErrOrphanTemp), 1, "", encryptSentenceOrphanTemp},
+		{"two_plaintext", dbencrypt.Result{}, &dbencrypt.TwoPlaintextError{Name: "agentlog.db"}, 1, "", twoPlaintextText("agentlog.db")},
 		{"restore_unfinished", dbencrypt.Result{}, dbencrypt.ErrRestoreUnfinished, 1, "", encryptSentenceRestoreUnfinished},
 		{"failed", dbencrypt.Result{Error: "export: disk I/O error", Failures: 1}, errors.New("export: disk I/O error"), 1, "", "export: disk I/O error"},
 	}
@@ -637,6 +673,12 @@ func TestDBEncrypt_Goldens(t *testing.T) {
 		{"locked", nil, 1, encryptGoldenRun(dbencrypt.Result{DurationMS: 4}, dbkey.ErrLocked)},
 		{"orphan_temp", nil, 1, encryptGoldenRun(dbencrypt.Result{DurationMS: 1},
 			fmt.Errorf("%w: watchtower.db.encrypting is plaintext and watchtower.db is missing or empty", dbencrypt.ErrOrphanTemp))},
+		{"two_plaintext", nil, 1, encryptGoldenRun(dbencrypt.Result{DurationMS: 1}, &dbencrypt.TwoPlaintextError{Name: "watchtower.db"})},
+		{"check_two_plaintext", []string{"--check"}, 1, func(t *testing.T) {
+			stubEncryptCheck(t, func(string, dbencrypt.Options) (dbencrypt.Check, error) {
+				return dbencrypt.Check{Files: []string{}}, &dbencrypt.TwoPlaintextError{Name: "watchtower.db"}
+			})
+		}},
 		{"unfinished_restore", nil, 1, encryptGoldenRun(dbencrypt.Result{DurationMS: 1}, dbencrypt.ErrRestoreUnfinished)},
 	}
 	for _, r := range rows {
@@ -856,9 +898,10 @@ func currentDBPath(t *testing.T) string {
 }
 
 // TestRunSyncDaemon_LogsWhenEncryptionDue (O13 (a)): the daemon's start logs
-// one line when the step is due and the store makes mac keys; none when not
-// due, and none for a dev or unsupported store.
+// one line when the step is due, whatever kind of key the store makes; none
+// when not due or with no store.
 func TestRunSyncDaemon_LogsWhenEncryptionDue(t *testing.T) {
+	setDaemonGOOS(t, "darwin")
 	logOnce := func(t *testing.T, dir string, store *dbkey.Store) string {
 		t.Helper()
 		var buf bytes.Buffer
@@ -875,13 +918,8 @@ func TestRunSyncDaemon_LogsWhenEncryptionDue(t *testing.T) {
 		withTestKeyStore(t, dbkey.NewStore(kc))
 		assert.Empty(t, logOnce(t, w.dir, dbkey.NewStore(kc)))
 	})
-	t.Run("dev store", func(t *testing.T) {
+	t.Run("no store", func(t *testing.T) {
 		w, _ := encryptWorkspace(t)
-		assert.Empty(t, logOnce(t, w.dir, devKeyStore()))
-	})
-	t.Run("unsupported store", func(t *testing.T) {
-		w, _ := encryptWorkspace(t)
-		assert.Empty(t, logOnce(t, w.dir, dbkey.NewStore(nil)))
 		assert.Empty(t, logOnce(t, w.dir, nil))
 	})
 	t.Run("capability check fails", func(t *testing.T) {
@@ -891,6 +929,53 @@ func TestRunSyncDaemon_LogsWhenEncryptionDue(t *testing.T) {
 		assert.Equal(t, 1, strings.Count(got, "\n"), "one line: %q", got)
 		assert.Contains(t, got, "keychain unavailable")
 	})
+}
+
+// TestLogEncryptionDueForADevKey: a dev build on a Mac logs the same line
+// until the database is encrypted. On Linux the daemon's start encrypts and
+// logs its own lines, so this one, which names the app, stays out.
+func TestLogEncryptionDueForADevKey(t *testing.T) {
+	noKeychain := func() *dbkey.Store { return dbkey.NewStore(nil) }
+	for name, tc := range map[string]struct {
+		goos  string
+		store func() *dbkey.Store
+		want  string
+	}{
+		"darwin, no keychain":    {"darwin", noKeychain, encryptionDueLogLine + "\n"},
+		"darwin, no entitlement": {"darwin", devKeyStore, encryptionDueLogLine + "\n"},
+		"linux":                  {"linux", noKeychain, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setDaemonGOOS(t, tc.goos)
+			store := tc.store
+			w, _ := encryptWorkspace(t)
+			withTestKeyStore(t, store())
+			var buf bytes.Buffer
+			logger := log.New(&buf, "", 0)
+			logEncryptionDue(logger, w.dir, store())
+			assert.Equal(t, tc.want, buf.String())
+
+			code, stdout, stderr := runDBEncryptCLI(t, "--json")
+			require.Equal(t, 0, code, "stdout %q, stderr %q", stdout, stderr)
+			buf.Reset()
+			logEncryptionDue(logger, w.dir, store())
+			assert.Empty(t, buf.String(), "encrypted: nothing is due")
+		})
+	}
+}
+
+// TestDBEncrypt_NoKeyStore: a process with no key store encrypts nothing; it
+// must never make a key of its own.
+func TestDBEncrypt_NoKeyStore(t *testing.T) {
+	w, _ := encryptWorkspace(t)
+	withTestKeyStore(t, nil)
+	code, _, _ := runDBEncryptCLI(t, "--json")
+	assert.NotEqual(t, 0, code)
+	assert.NoFileExists(t, filepath.Join(w.dir, dbkey.SidecarFile))
+	assert.NoFileExists(t, filepath.Join(w.dir, dbkey.DevKeyFile))
+	state, err := dbfile.Classify(w.dbPath)
+	require.NoError(t, err)
+	assert.Equal(t, dbfile.Plaintext, state)
 }
 
 // TestDBEncrypt_DiskSentence: spec §6.5's disk notice, with the sizes the

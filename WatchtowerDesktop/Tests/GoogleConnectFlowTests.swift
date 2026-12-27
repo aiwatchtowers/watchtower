@@ -66,18 +66,79 @@ final class GoogleConnectFlowTests: XCTestCase {
         XCTAssertEqual(args, ["google", "login", "--account", "5", "--app-return", "--calendar", "--gmail"])
     }
 
+    // MARK: - Calendar status
+
+    func testFailedStatusReadKeepsIsConnected() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        addTeardownBlock { TestDatabase.cleanup(path: path) }
+        let pool = manager.dbPool
+        _ = try await pool.write { try TestDatabase.insertGoogleAccount($0, calendarEnabled: true) }
+        let hide = "ALTER TABLE google_accounts RENAME TO moved_accounts"
+        let show = "ALTER TABLE moved_accounts RENAME TO google_accounts"
+
+        let status = GoogleAuthService()
+        try await pool.write { try $0.execute(sql: hide) }
+        status.configure(dbPool: pool)
+        await status.checkStatusAsync()
+        XCTAssertFalse(status.hasRead, "a failed first read says nothing")
+        XCTAssertTrue(status.readFailed)
+
+        try await pool.write { try $0.execute(sql: show) }
+        await status.checkStatusAsync()
+        XCTAssertTrue(status.hasRead)
+        XCTAssertFalse(status.readFailed)
+        XCTAssertTrue(status.isConnected)
+
+        try await pool.write { try $0.execute(sql: hide) }
+        await status.checkStatusAsync()
+        XCTAssertTrue(status.isConnected, "the last good read stands")
+        XCTAssertTrue(status.hasRead)
+        XCTAssertTrue(status.readFailed)
+
+        try await pool.write { db in
+            try db.execute(sql: show)
+            try db.execute(sql: "DELETE FROM google_accounts")
+        }
+        await status.checkStatusAsync()
+        XCTAssertFalse(status.isConnected)
+        XCTAssertFalse(status.readFailed)
+    }
+
+    /// The tab was left while its status was read: that is no failure.
+    func testACancelledStatusReadIsNotAFailure() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        addTeardownBlock { TestDatabase.cleanup(path: path) }
+        _ = try await manager.dbPool.write { try TestDatabase.insertGoogleAccount($0, calendarEnabled: true) }
+        let status = GoogleAuthService()
+        status.configure(dbPool: manager.dbPool)
+        await status.checkStatusAsync()
+        XCTAssertTrue(status.isConnected)
+
+        let read = Task { await status.checkStatusAsync() }
+        read.cancel()
+        await read.value
+        XCTAssertFalse(status.readFailed)
+        XCTAssertTrue(status.isConnected, "the last good read stands")
+        XCTAssertTrue(status.hasRead)
+    }
+
+    /// No database yet: nothing was read, so nothing is known and nothing failed.
+    func testCheckWithoutADatabaseIsNotARead() async {
+        let status = GoogleAuthService()
+        await status.checkStatusAsync()
+        XCTAssertFalse(status.hasRead)
+        XCTAssertFalse(status.readFailed)
+        XCTAssertFalse(status.isConnected)
+
+        let presence = CalendarPresence.next(
+            after: .checking, google: status.hasRead ? status.isConnected : nil, other: false,
+            readFailed: status.readFailed, signInRunning: false)
+        XCTAssertEqual(presence, .checking)
+        XCTAssertEqual(presence.linkAction(signInRunning: false), .wait)
+    }
+
     // MARK: - cancel() state machine (N1)
-    //
-    // connect()'s actual race (cancel() landing in the window between
-    // isRunning=true and loginProcess being assigned, while an in-flight
-    // Task is mid-DB-read) isn't unit-testable here: it needs a real CLI
-    // process launch (`Constants.findCLIPath()`, environment-dependent —
-    // see GoogleAccountsViewModelTests' equivalent reentrancy tests, which
-    // for the same reason only ever exercise the "already busy" guard, never
-    // the path that reaches the CLI) and real async timing to land inside a
-    // one-await-point window. What IS testable without either: cancel()'s
-    // safety on the "nothing in flight" edge, which exercises the new
-    // `connectTask?.cancel()` line's nil-optional path.
+
     func testCancelWithNoActiveConnectIsSafeNoop() {
         let flow = GoogleConnectFlow()
         flow.cancel()
@@ -85,5 +146,88 @@ final class GoogleConnectFlowTests: XCTestCase {
         // Calling it twice must also be safe (connectTask already nil).
         flow.cancel()
         XCTAssertFalse(flow.isRunning)
+    }
+
+    /// Cancel, Connect again, and only then the first CLI exits: the second
+    /// sign-in still runs and can still be cancelled.
+    func testACancelledRunThatEndsLateLeavesTheNewerOneAlone() async throws {
+        let stubborn = try GatedLoginStub(ignoreTerm: true)
+        let second = try GatedLoginStub()
+        addTeardownBlock { stubborn.reap(); second.reap() }
+        var paths = [stubborn.path, second.path]
+        let flow = GoogleConnectFlow(
+            cliPath: { paths.removeFirst() }, restartDaemon: {}, loginEnvironment: { [:] })
+        addTeardownBlock { @MainActor in flow.cancel() }
+
+        flow.connect()
+        let old = try XCTUnwrap(flow.connectTask)
+        let oldPID = try await stubborn.nextRun(or: old)
+        flow.cancel()
+        flow.connect()
+        let new = try XCTUnwrap(flow.connectTask)
+        _ = try await second.nextRun(or: new)
+
+        await stubborn.release(oldPID, exitCode: 1, or: old)
+        await old.value
+        XCTAssertTrue(flow.isRunning)
+        XCTAssertNil(flow.error)
+        XCTAssertEqual(flow.connectTask, new, "the newer run's handle")
+        guard flow.connectTask == new else { return }
+
+        flow.cancel()
+        // Nobody opens its gate, so it ends only because Cancel terminated it.
+        await new.value
+        XCTAssertFalse(flow.isRunning)
+    }
+
+    /// The CLI saved the account, and then came Cancel: the daemon wires its
+    /// syncers only when it starts, so it restarts as after a sign-in.
+    func testCancelAfterTheAccountWasSavedRestartsTheDaemonOnce() async throws {
+        let restarts = try await restartsOfACancelledSignIn { db in
+            _ = try TestDatabase.insertGoogleAccount(db, email: "anna@example.com", calendarEnabled: true)
+        }
+        XCTAssertEqual(restarts, 1)
+    }
+
+    func testCancelWithNothingNewDoesNotRestartTheDaemon() async throws {
+        let nothing = try await restartsOfACancelledSignIn { _ in }
+        XCTAssertEqual(nothing, 0)
+        // The mail was connected before, and the sign-in asked for the calendar only.
+        let before = try await restartsOfACancelledSignIn(before: { db in
+            _ = try TestDatabase.insertGoogleAccount(db, email: "anna@example.com", gmailEnabled: true)
+        }, saves: { _ in })
+        XCTAssertEqual(before, 0)
+    }
+
+    /// Signs in for the calendar, runs `saves` as the CLI would, and cancels.
+    private func restartsOfACancelledSignIn(
+        before: @escaping @Sendable (Database) throws -> Void = { _ in },
+        saves: @escaping @Sendable (Database) throws -> Void
+    ) async throws -> Int {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        addTeardownBlock { TestDatabase.cleanup(path: path) }
+        try await manager.dbPool.write(before)
+        let stub = try GatedLoginStub()
+        addTeardownBlock { stub.reap() }
+        let daemon = FakeDaemonRestarter()
+        let flow = GoogleConnectFlow(
+            cliPath: { stub.path }, restartDaemon: { await daemon.restartLogging() }, loginEnvironment: { [:] })
+        flow.configure(dbPool: manager.dbPool)
+        await flow.calendar.checkStatusAsync()
+        await flow.gmail.checkStatusAsync()
+        flow.includeGmail = false
+        let (ended, end) = AsyncStream<Void>.makeStream()
+        flow.onSignInEnded = { end.yield() }
+
+        flow.connect()
+        let run = try XCTUnwrap(flow.connectTask)
+        _ = try await stub.nextRun(or: run)
+        try await manager.dbPool.write(saves)
+        flow.cancel()
+        for await _ in ended { break }
+        await flow.restartTask?.value
+        XCTAssertNil(flow.error)
+        XCTAssertFalse(flow.isRunning)
+        return daemon.restartCount
     }
 }

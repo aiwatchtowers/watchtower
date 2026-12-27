@@ -30,7 +30,7 @@ kind: tip
 since: 0.35.0
 -->
 
-The database is encrypted with a key bound to this Mac ([Privacy](../concepts/privacy.md#your-database-is-locked-to-this-mac)), so `sqlite3` cannot read it. These commands work on it.
+The database is encrypted, on a Mac with a key bound to that Mac ([Privacy](../concepts/privacy.md#your-database-is-locked-to-this-mac)) and on Linux with the key in the file `dbkey.dev`, so `sqlite3` cannot read it. These commands work on it.
 
 | Command | What it does |
 |---|---|
@@ -39,7 +39,7 @@ The database is encrypted with a key bound to this Mac ([Privacy](../concepts/pr
 | `watchtower db key recovery create [--json]` | Make a recovery phrase for moving to a new Mac and show it once. Creating again replaces it: the old phrase stops working with this file |
 | `watchtower db key recovery unlock [--phrase-stdin] [--json]` | On the new Mac, unlock the database with the phrase, typed without echo or read from one line of stdin, never taken as an argument. The recovery file stays: make a new phrase or forget it afterwards |
 | `watchtower db key recovery forget [--json]` | Delete the recovery file. Copies of the folder made earlier keep theirs and still open with the old phrase |
-| `watchtower db encrypt [--check \| --if-due] [--force] [--json]` | Encrypt a database an earlier version made, once; the app does it at its first launch after the update, so you need this only on a Mac without the app. Stop the background sync first (`watchtower sync stop`): it refuses while the sync runs. `--check` only says whether it is due, `--if-due` runs only then, `--force` runs anyway (while the sync runs, or after 3 failed attempts under this version). Exit codes: 0 done or nothing to do, 1 error, 2 not enough disk space, 3 the background sync is running, 4 interrupted, 5 another process has the database open, 6 another encryption is running, 7 the disk can't swap files safely |
+| `watchtower db encrypt [--check \| --if-due] [--force] [--json]` | Encrypt a database an earlier version made, once. The app does it at its first launch after the update, and on Linux the background sync does it at its next start; run it yourself on a Mac without the app. It refuses when a database and its `.encrypting` file are [both unencrypted](../troubleshooting/database-cannot-be-unlocked.md#fix). Stop the background sync first (`watchtower sync stop`): it refuses while the sync runs. `--check` only says whether it is due, `--if-due` runs only then, `--force` runs anyway (while the sync runs, or after 3 failed attempts under this version). Exit codes: 0 done or nothing to do, 1 error, 2 not enough disk space, 3 the background sync is running, 4 interrupted, 5 another process has the database open, 6 another encryption is running, 7 the disk can't swap files safely |
 | `watchtower db encrypt --restore-plaintext [--json]` | Go back to the unencrypted copy when an encryption stopped half-way and its key is gone for good. The encrypted file is kept as `<name>.unreadable-<time>`, and encryption is not tried again until the next update. Refused while the background sync runs and while the key may still come back |
 | `watchtower db plaintext-copies [--json]` | List older unencrypted copies of the database in its folder, such as a `watchtower.db.bak-…`, with their sizes |
 | `watchtower db plaintext-copies --delete <name>… [--json]` | Delete the named copies with their `-wal`, `-shm` and `-journal` files. If any name is not a plaintext copy, nothing is deleted |
@@ -107,7 +107,7 @@ Some commands are yours alone: `actions approve`, `dismiss`, `apply`, `settle-dr
 
 - The buttons in the app never ask: the app confirms its own commands.
 - With the app closed, the command is refused with **open Watchtower to confirm this**.
-- A coding agent's shell (Claude Code, Codex, a workbench terminal) is refused outright, without a window.
+- A coding agent's shell (Claude Code, Codex, GitHub Copilot, OpenCode, a workbench terminal) is refused outright, without a window.
 - One window at a time: a second command is refused with **another confirmation is already open**.
 - Only a properly signed Watchtower app is trusted to confirm. An unsigned or self-built app is refused, its own buttons included, unless both it and the CLI are development builds started with `WATCHTOWER_DEV_TRUST_UNSIGNED_DESKTOP=1`; even then the app must carry the identifier `com.watchtower.desktop`.
 
@@ -184,7 +184,7 @@ Commands for an [always-on host](../start/always-on-host.md). Add `--json` to `s
 | `watchtower usage plans --json [--now] [--provider all\|claude\|codex]` | Separate subscription snapshots; `--now` refreshes selected sources, with partial results on failure |
 | `watchtower usage llm [--since today\|week\|7d\|30d] [--json]` | AI calls, tokens and cost: Watchtower, your automations, chats, workbenches ([AI providers, models and cost](../concepts/ai-providers-and-cost.md)) |
 | `watchtower prompts`, `tune` | Prompt templates and feedback-based tuning |
-| `--provider claude\|codex\|ollama` | Per-command provider override |
+| `--provider claude\|codex\|ollama\|opencode\|copilot` | Per-command provider override |
 
 `terminal` and `chat` are helpers the Desktop app calls; `ai` is too, apart from `ai models` and `ai background`.
 

@@ -124,14 +124,14 @@ may ask for checked, like Settings' Add Google sheet, and either can be
 unchecked there. Since #1887 D11 the public build's shared Google app asks
 for Calendar only: Gmail starts off and disabled with a note (Gmail then
 connects in Connections → Google); a flavored build keeps both checked.
-A calendar granted this way makes the Calendar tab show (the source rule
-below; Calendar has no feature rule) and turns `calendar.enabled` on
+A calendar granted this way fills the Meetings tab, which is always shown
+(no feature or source rule, #274), and turns `calendar.enabled` on
 (`recordGoogleConnection`), with or without the Meetings goal; the goal
 still decides only the `briefing` feature.
 
 **Sidebar visibility.** A tab shows when its feature rule AND its source
-rule hold (`SidebarDestination.isVisible`, `ConnectedSources`): Calendar
-needs a calendar; Statistics needs Slack or mail; Catch-Up needs any source
+rule hold (`SidebarDestination.isVisible`, `ConnectedSources`): Meetings
+has neither (always shown, #274); Statistics needs Slack or mail; Catch-Up needs any source
 (Slack, mail, Jira, Linear or a calendar). Inbox has neither rule since C1 (it
 also holds the briefings, plans, tracks and ideas, whose tabs had none); Catch-Up needs
 `secretary-inbox`, `slack-digests` or `stream-digests` on (owner decision
@@ -143,7 +143,7 @@ for good with its × (`sidebar_connect_row_dismissed`).
 
 **C1, the one Inbox (2026-10-22, board #861):** the Briefings, Day Plan,
 Tracks and Ideas destinations are gone; the root items are Home, Targets,
-Workbench, Automations and Calendar, and FOCUS is Catch-Up and Inbox (since the Inbox redesign, #2427, the Inbox sits at the root under Home and FOCUS is Catch-Up alone). Their
+Workbench, Automations and Calendar (now named Meetings), and FOCUS is Catch-Up and Inbox (since the Inbox redesign, #2427, the Inbox sits at the root under Home and FOCUS is Catch-Up alone). Their
 output is the Inbox's Day, Tracks and Ideas filters (since Inbox builder B the
 Morning brief, Track my threads and Idea finder root entries, see
 [inbox-folders.md](inbox-folders.md)), and the Inbox has no
@@ -230,8 +230,34 @@ here."; every recheck shows Checking… with the buttons that would start
 another run disabled); a CLI too old
 for its login command is updated first, by the way it was installed, and
 never in a loop. With no agent the setup panel shows the curl installers
-and **Other ways to install**; a provider set elsewhere (Ollama / Local)
-shows one line and is tested as before.
+and **Other ways to install**; a provider set elsewhere (Ollama / Local, or
+a known agent whose sessions cannot start yet, `launch_pending`) shows one
+line and is tested as before. When the test of such a pending agent fails, the
+tiles come back with nothing preselected and a **Check again** button, so only
+the owner's pick replaces it. `ai.provider` has two writers here, Settings → AI
+and this step's Continue, and the later choice wins: the step remembers the
+provider configured when its check started and at the owner's last tap, and when
+Settings has since changed it (any change of the trimmed id), Continue (or
+Watchtower becoming the active app) writes nothing, drops the stale result and
+an older tap, and checks the new provider; the owner then presses Continue
+again. The same comparison runs once more after Continue's own CLI steps, right
+before the goals are saved. A tap made after the change wins, also while that
+check runs and also when Settings moved to Ollama, unless the tapped agent is
+not ready and the configured one passed (then the configured one stays and
+nothing is written). A change during the check runs one more. A sign-in belongs
+to the agent it was opened for: a change of the selection, whoever makes it,
+resets it and stops its terminal. When Settings moves to the agent already
+selected, the selection does not change, so its sign-in stays open. Ollama set
+under the step never traps the owner: when its test passes, Continue goes on
+with it, and when it fails, the tiles come back with a ready agent preselected
+as on a first check. An id Watchtower does not know has no such way out: it
+comes from a hand edit of `config.yaml` or from another version (`config set`
+refuses it), Go's `config.Load` then refuses the whole file, so `ai test` and
+every tile's `ai which` fail and Continue stays blocked, with nothing written,
+until the file is fixed (repair from the step: #3586). One window stays open: a
+Settings write that lands inside Continue's own `config set ai.provider` call is
+overwritten by it (the last write of the file wins); a later one is caught by
+the second comparison.
 
 **People load.** A Slack account connected during onboarding (or one
 already there on a relaunch mid-onboarding) starts `watchtower sync --users-only --progress-json

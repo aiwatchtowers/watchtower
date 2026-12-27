@@ -267,7 +267,13 @@ func TestAOHLLMRoute(t *testing.T) {
 	home := t.TempDir()
 	keys := filepath.Join(home, "keys")
 	route := func(provider, keyDir, home, codexHome, cli string) string {
-		r, _ := aohLLMRoute(provider, keyDir, nil, home, codexHome, cli)
+		getenv := func(name string) string {
+			if name == "CODEX_HOME" {
+				return codexHome
+			}
+			return ""
+		}
+		r, _ := aohLLMRoute(provider, keyDir, getenv, home, cli)
 		return r
 	}
 	assert.Empty(t, route("claude", keys, home, "", ""), "no CLI answer yet: not known")
@@ -297,18 +303,18 @@ func TestAOHLLMRoute(t *testing.T) {
 		}
 		return ""
 	}
-	r, _ := aohLLMRoute("claude", "", env, t.TempDir(), "", "")
+	r, _ := aohLLMRoute("claude", "", env, t.TempDir(), "")
 	assert.Equal(t, hub.AOHLLMRouteKey, r, "claude's key in the daemon's env")
-	r, _ = aohLLMRoute("codex", "", env, t.TempDir(), "", "")
+	r, _ = aohLLMRoute("codex", "", env, t.TempDir(), "")
 	assert.Equal(t, hub.AOHLLMRouteNone, r, "claude's env key is not codex's")
 
 	require.NoError(t, os.WriteFile(providers.APIKeyPath(keys, "claude"), []byte("sk-x"), 0o644)) // leak-check:allow
-	_, problem := aohLLMRoute("codex", keys, nil, home, "", "")
+	_, problem := aohLLMRoute("codex", keys, nil, home, "")
 	assert.Empty(t, problem, "another provider's refused key is not codex's problem")
-	r, problem = aohLLMRoute("claude", keys, nil, t.TempDir(), "", hub.AOHLLMRouteNone)
+	r, problem = aohLLMRoute("claude", keys, nil, t.TempDir(), hub.AOHLLMRouteNone)
 	assert.Equal(t, hub.AOHLLMRouteNone, r, "a refused key and a signed-out CLI")
 	assert.NotEmpty(t, problem, "a key the loader refuses is named")
-	r, problem = aohLLMRoute("claude", keys, env, t.TempDir(), "", "")
+	r, problem = aohLLMRoute("claude", keys, env, t.TempDir(), "")
 	assert.Equal(t, hub.AOHLLMRouteKey, r, "the env key works")
 	assert.NotEmpty(t, problem, "a refused stored key is still named next to an env key")
 }

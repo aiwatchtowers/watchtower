@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/secretstore/secretstoretest"
 )
 
 func openPurgeDB(t *testing.T) *db.DB {
@@ -78,9 +79,7 @@ func TestPurge02_RunFinishesPurged(t *testing.T) {
 			execAll(t, d, c.seed...)
 			dir := t.TempDir()
 			for _, name := range c.tokens {
-				if err := os.WriteFile(filepath.Join(dir, name), []byte(`{}`), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				seedSignIn(t, filepath.Join(dir, name), `{}`)
 			}
 			p := scheduledRow(t, d, c.source, 1)
 			done, err := Run(context.Background(), d, dir, p, setting(true), time.Minute)
@@ -96,8 +95,8 @@ func TestPurge02_RunFinishesPurged(t *testing.T) {
 				t.Fatalf("account after purge: %s enabled=%d", status, enabled)
 			}
 			for _, name := range c.tokens {
-				if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
-					t.Errorf("%s still on disk (%v)", name, err)
+				if secretstoretest.Saved(t, filepath.Join(dir, name)) {
+					t.Errorf("%s still saved", name)
 				}
 			}
 			all, err := d.ListAccountPurges(false)
@@ -126,22 +125,20 @@ func TestPurge02_ClientFileGoesWithItsAccountOnly(t *testing.T) {
 			kept := []string{c.source + "_client_10.json", c.source + "_token_10.json", c.source + "_client_2.json",
 				c.sibling + "_client_1.json", "google_credentials_1.json"}
 			for _, name := range slices.Concat(gone, kept) {
-				if err := os.WriteFile(filepath.Join(dir, name), []byte(`{"client_id":"x"}`), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				seedSignIn(t, filepath.Join(dir, name), `{"client_id":"x"}`)
 			}
 			done, err := Run(context.Background(), d, dir, scheduledRow(t, d, c.source, 1), setting(true), time.Minute)
 			if err != nil || !done {
 				t.Fatalf("Run = %v, %v", done, err)
 			}
 			for _, name := range gone {
-				if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
-					t.Errorf("%s still on disk (%v)", name, err)
+				if secretstoretest.Saved(t, filepath.Join(dir, name)) {
+					t.Errorf("%s still saved", name)
 				}
 			}
 			for _, name := range kept {
-				if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
-					t.Errorf("%s must stay: %v", name, err)
+				if !secretstoretest.Saved(t, filepath.Join(dir, name)) {
+					t.Errorf("%s must stay", name)
 				}
 			}
 		})
@@ -153,9 +150,7 @@ func TestPurge02_ClientFileGoesWithItsAccountOnly(t *testing.T) {
 		dir := t.TempDir()
 		files := []string{"jira_token_1.json", "jira_client_1.json"}
 		for _, name := range files {
-			if err := os.WriteFile(filepath.Join(dir, name), []byte(`{}`), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			seedSignIn(t, filepath.Join(dir, name), `{}`)
 		}
 		p := scheduledRow(t, d, "jira", 1)
 		execAll(t, d, `UPDATE account_purges SET state = 'running', started_at = '2026-01-01T00:00:00Z'`)
@@ -167,8 +162,8 @@ func TestPurge02_ClientFileGoesWithItsAccountOnly(t *testing.T) {
 			t.Fatalf("Run = %v, %v", done, err)
 		}
 		for _, name := range files {
-			if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
-				t.Errorf("%s of a re-logged account must stay: %v", name, err)
+			if !secretstoretest.Saved(t, filepath.Join(dir, name)) {
+				t.Errorf("%s of a re-logged account must stay", name)
 			}
 		}
 	})
@@ -271,7 +266,7 @@ func TestRun_CancelledRowNotPurged(t *testing.T) {
 }
 
 // Review #601: a Re-login while the purge runs keeps the account and its
-// sign-in: the rows deleted so far stay deleted, the token file stays, the
+// sign-in: the rows deleted so far stay deleted, the token stays, the
 // account is not marked purged, and the ledger row is done with a note.
 func TestRun_ReloginDuringRunKeepsAccountAndTokens(t *testing.T) {
 	d := openPurgeDB(t)
@@ -279,9 +274,7 @@ func TestRun_ReloginDuringRunKeepsAccountAndTokens(t *testing.T) {
 		`INSERT INTO jira_boards (account_id, id, name) VALUES (1, 7, 'A')`)
 	dir := t.TempDir()
 	token := filepath.Join(dir, "jira_token_1.json")
-	if err := os.WriteFile(token, []byte(`{}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	seedSignIn(t, token, `{}`)
 	p := scheduledRow(t, d, "jira", 1)
 	// Started earlier, then the Re-login: access confirmed after the start.
 	execAll(t, d, `UPDATE account_purges SET state = 'running', started_at = '2026-01-01T00:00:00Z'`)
@@ -293,8 +286,8 @@ func TestRun_ReloginDuringRunKeepsAccountAndTokens(t *testing.T) {
 	if err != nil || !done {
 		t.Fatalf("Run = %v, %v", done, err)
 	}
-	if _, err := os.Stat(token); err != nil {
-		t.Fatalf("the token of a re-logged account must stay: %v", err)
+	if !secretstoretest.Saved(t, token) {
+		t.Fatal("the token of a re-logged account must stay")
 	}
 	var status string
 	if err := d.QueryRow(`SELECT status FROM jira_accounts WHERE id = 1`).Scan(&status); err != nil || status != "ok" {
@@ -332,9 +325,9 @@ func TestPurge02_RepeatedFailureEndsFailed(t *testing.T) {
 	}
 }
 
-// PURGE-02 (review #601): a token file that cannot be deleted fails the
+// PURGE-02 (review #601): a token whose old file cannot be deleted fails the
 // purge before it is marked done — the account is not reported purged while
-// its sign-in is still on disk — and the next cycle retries.
+// its sign-in is still saved — and the next cycle retries.
 func TestRun_TokenDeleteFailureKeepsRunning(t *testing.T) {
 	d := openPurgeDB(t)
 	execAll(t, d, `INSERT INTO slack_accounts (id, team_id, status) VALUES (1, 'T1', 'revoked')`)
@@ -485,9 +478,7 @@ func TestPurgeRun_VerifyLeftRowsFails(t *testing.T) {
 	)
 	dir := t.TempDir()
 	token := filepath.Join(dir, "slack_token_1.json")
-	if err := os.WriteFile(token, []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	seedSignIn(t, token, "{}")
 	p := scheduledRow(t, d, "slack", 1)
 	afterSteps = func() {
 		execAll(t, d, `INSERT INTO messages (channel_id, ts, user_id, text) VALUES ('1:C1', '9.0', '1:U1', 'late')`)
@@ -508,8 +499,8 @@ func TestPurgeRun_VerifyLeftRowsFails(t *testing.T) {
 	if err := d.QueryRow(`SELECT status FROM slack_accounts WHERE id = 1`).Scan(&status); err != nil || status != "revoked" {
 		t.Fatalf("account status = %q %v; want revoked", status, err)
 	}
-	if _, err := os.Stat(token); err != nil {
-		t.Fatalf("the token file stays: %v", err)
+	if !secretstoretest.Saved(t, token) {
+		t.Fatal("the token stays")
 	}
 }
 
@@ -660,7 +651,7 @@ func TestPurgeRun_VerifyUsesTheExecutedStepList(t *testing.T) {
 // TestPurgeRun_VerifyPausesOnShutdownOrBudget (#1769 fix round 1, F3): the
 // verify count runs under Run's context and budget; a shutdown or a spent
 // budget there is a pause — the row stays running with no failure counted,
-// the token file stays — and the next cycle finishes.
+// the token stays — and the next cycle finishes.
 func TestPurgeRun_VerifyPausesOnShutdownOrBudget(t *testing.T) {
 	cases := []struct {
 		name string
@@ -678,9 +669,7 @@ func TestPurgeRun_VerifyPausesOnShutdownOrBudget(t *testing.T) {
 			)
 			dir := t.TempDir()
 			token := filepath.Join(dir, "slack_token_1.json")
-			if err := os.WriteFile(token, []byte("{}"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			seedSignIn(t, token, "{}")
 			p := scheduledRow(t, d, "slack", 1)
 			fake := time.Now()
 			clock = func() time.Time { return fake }
@@ -697,8 +686,8 @@ func TestPurgeRun_VerifyPausesOnShutdownOrBudget(t *testing.T) {
 			if err != nil || len(open) != 1 || open[0].State != "running" || open[0].Error != "" {
 				t.Fatalf("after the pause: %+v %v", open, err)
 			}
-			if _, err := os.Stat(token); err != nil {
-				t.Fatalf("the token file stays: %v", err)
+			if !secretstoretest.Saved(t, token) {
+				t.Fatal("the token stays")
 			}
 			afterSteps = func() {}
 			done, err = Run(context.Background(), d, dir, open[0], setting(true), time.Minute)

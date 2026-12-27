@@ -13,7 +13,6 @@ struct BoardTargetDetailView: View {
     let replica: WorkbenchReplicaModel
     let writer: BoardWriter
     let targetID: Int64
-    /// The session the start sheet's Open session or Open it goes to.
     @State private var sendError: String?
     @FocusState private var composerFocused: Bool
     /// The board's Show done switch (#1191): one remembered choice.
@@ -94,11 +93,20 @@ struct BoardTargetDetailView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !detail.isReadOnly {
-                PrimaryActionBar(primary: BarAction(title: "Work on it in a session") {
-                    let request = StartSessionRequest(
-                        workbenchID: detail.target.workbenchID, target: detail.target, fixed: true, opens: .localPush(sessionPush))
-                    env.navigation.present(.startSession(request), in: sheetTab)
-                })
+                BottomActionBar {
+                    // Side by side; stacked when a large text size does not fit both.
+                    ViewThatFits(in: .horizontal) {
+                        // Equal shares would wrap the longer label.
+                        HStack(spacing: Spacing.regular) {
+                            sessionButton(detail).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                            watchmanButton(detail).lineLimit(1)
+                        }
+                        VStack(spacing: Spacing.regular) {
+                            sessionButton(detail)
+                            watchmanButton(detail)
+                        }
+                    }
+                }
             }
         }
         // New sub-target and New session open on the tab's host (`TabSheet`), and the started session is a push the
@@ -109,6 +117,21 @@ struct BoardTargetDetailView: View {
                 .detailRoot(isFirst: false)
                 .environment(\.localPushScope, sessionPush.slot)
         }
+    }
+
+    private func sessionButton(_ detail: BoardTargetDetailModel) -> some View {
+        Button("Work on it in a session") { start(detail, runner: .me) }.buttonStyle(SecondaryActionStyle())
+    }
+
+    private func watchmanButton(_ detail: BoardTargetDetailModel) -> some View {
+        WatchmanActionButton(title: WatchmanPhoneText.watchmanAccessibility) { start(detail, runner: .watchman) }
+    }
+
+    /// New session, by the owner or handed to Watchman, on the tab's host.
+    private func start(_ detail: BoardTargetDetailModel, runner: SessionRunner) {
+        let request = StartSessionRequest(
+            workbenchID: detail.target.workbenchID, target: detail.target, fixed: true, runner: runner, opens: .localPush(sessionPush))
+        env.navigation.present(.startSession(request), in: sheetTab)
     }
 
     private static let composerID = "comment-composer"
@@ -210,9 +233,18 @@ struct BoardTargetDetailView: View {
     /// The start's stage while a session is on its way.
     @ViewBuilder
     private func startProgress(_ detail: BoardTargetDetailModel) -> some View {
-        if let progress = StartProgressModel.of(
-            targetID: detail.id, attempt: env.sessionStarts.attempts[detail.id], snapshot: replica.snapshot, now: .now
-        ) {
+        let ordinary = StartProgressModel.of(
+            targetID: detail.id, attempt: env.sessionStarts.attempts[detail.id], snapshot: replica.snapshot, now: .now)
+        let subject = StartSubject.target(detail.id)
+        let watchman = WatchmanStartProgress.of(
+            subject, attempt: env.sessionStarts.watchmanAttempts[subject], snapshot: replica.snapshot, now: .now)
+        if let watchman, let caption = watchman.caption, watchman.comesBefore(ordinary) {
+            Text(caption)
+                .font(TypeScale.meta)
+                .foregroundStyle(watchman.isFailed ? PhoneTone.red.color : Color.secondary)
+                .padding(.horizontal, Spacing.small)
+                .accessibilityLabel("Watchman start: \(caption)")
+        } else if let progress = ordinary {
             Text(progress.caption)
                 .font(TypeScale.meta)
                 .foregroundStyle(progress.failure == nil ? Color.secondary : PhoneTone.red.color)

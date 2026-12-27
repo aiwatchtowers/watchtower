@@ -230,6 +230,10 @@ type Deps struct {
 	// no naming here (the provisional title stays until the Mac's title
 	// poll names the session).
 	NameSession func(sessionID int64, brief string)
+	// NudgeSlices publishes slice kinds now, as an applied action's nudge
+	// does (actions.Config.Nudge): for a session that is started while its
+	// action still runs. It must not block; nil = the next cycle does it.
+	NudgeSlices func(kinds []string)
 	// Watchman is what the hand-over to Watchman from the phone runs on; nil
 	// = the watchman_* kinds are refused not_supported.
 	Watchman *WatchmanDeps
@@ -426,6 +430,21 @@ func (h *Handlers) withTimeout(ctx context.Context, name, msg string, work func(
 // (or the pass) ends first, later delivers the outcome once the work ends: it
 // is never cut mid-write.
 func (h *Handlers) await(ctx context.Context, name string, work func(context.Context) actions.Outcome) (o actions.Outcome, later <-chan actions.Outcome) {
+	done := h.run(ctx, name, work)
+	t := time.NewTimer(h.d.Timeout)
+	defer t.Stop()
+	select {
+	case o := <-done:
+		return o, nil
+	case <-t.C:
+	case <-ctx.Done():
+	}
+	return actions.Outcome{}, done
+}
+
+// run starts work in its own goroutine, on a context the pass cannot cancel,
+// and delivers its outcome (a panic's is write_failed).
+func (h *Handlers) run(ctx context.Context, name string, work func(context.Context) actions.Outcome) <-chan actions.Outcome {
 	done := make(chan actions.Outcome, 1)
 	go func() {
 		defer func() {
@@ -436,15 +455,7 @@ func (h *Handlers) await(ctx context.Context, name string, work func(context.Con
 		}()
 		done <- work(context.WithoutCancel(ctx))
 	}()
-	t := time.NewTimer(h.d.Timeout)
-	defer t.Stop()
-	select {
-	case o := <-done:
-		return o, nil
-	case <-t.C:
-	case <-ctx.Done():
-	}
-	return actions.Outcome{}, done
+	return done
 }
 
 // failed is a failed outcome; an empty message becomes reason's

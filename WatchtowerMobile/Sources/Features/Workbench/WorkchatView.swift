@@ -3,7 +3,7 @@ import SwiftUI
 import WatchtowerKit
 import WatchtowerSync
 
-struct SessionRoute: Hashable {
+struct SessionRoute: Hashable, Identifiable {
     let id: Int64
 }
 
@@ -103,6 +103,12 @@ struct WorkchatView: View {
             if let badge = model?.agents.badge {
                 ToolbarItem(placement: .topBarTrailing) {
                     WorkchatAgentsButton(badge: badge) { showsAgents = true }
+                }
+            }
+            if let session, WorkchatModel.showsShield(menuItems(session, targetID: model?.targetID)) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { run(.handToWatchman) } label: { WatchmanShieldFace() }
+                        .accessibilityLabel(WatchmanPhoneText.handToWatchman)
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -515,9 +521,13 @@ struct WorkchatView: View {
         }
     }
 
+    private func menuItems(_ session: TerminalSessionState, targetID: Int64?) -> [WorkchatMenuItem] {
+        WorkchatModel.menu(actions: actions(session, now: .now), targetID: targetID, handsOver: handOver != nil)
+    }
+
     private func menu(_ session: TerminalSessionState, targetID: Int64?) -> some View {
         Menu {
-            ForEach(WorkchatModel.menu(actions: actions(session, now: .now), targetID: targetID, handsOver: handOver != nil), id: \.self) { item in
+            ForEach(menuItems(session, targetID: targetID), id: \.self) { item in
                 if item.startsSection { Divider() }
                 Button(item.title, systemImage: item.systemImage, role: item.isDestructive ? .destructive : nil) { run(item) }
             }

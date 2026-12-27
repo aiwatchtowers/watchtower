@@ -11,7 +11,7 @@ A handed session used to show a terminal you were not meant to type in. The view
 <!-- learn
 id: watchman-view-chat-edit
 title: Edit and regenerate in the goal chat
-text: Press **Edit** on your message or **Regenerate** on an answer in the goal chat, then flip between versions.
+text: **Edit** your message or **Regenerate** an answer, then flip versions. On the phone, press and hold the message.
 area: assistant
 level: next
 kind: feature
@@ -19,9 +19,9 @@ since: 0.33.0
 -->
 Talk to Watchman about the goal: ask how far it is, or ask it to change the goal, the criteria or its instruction. By default it acts right away, with no card to approve, and the chat shows what it did and what it replaced ("Was: …"). A tool you unchecked under **Watchman** in **Run without approval in:** (Settings → Profile → Assistant tools), or that was already set that way, still waits for **Approve**. Attach a screenshot, a PDF or a text file as in any chat: the paperclip, drag and drop, or paste on the Mac; **+** (Photo Library, Camera, Files) or paste on the phone. A message can be files alone.
 
-The chat works like any chat: quote part of an answer into your next message, **Edit** a message of yours, **Regenerate** an answer, and flip between versions with the arrows. On the phone the same controls show once your Mac is updated; the phone shows the last 60 messages and says "Earlier messages are on your tower" above them, so an older message can be edited only on the Mac.
+The chat works like any chat: quote part of an answer into your next message, **Edit** a message of yours, **Regenerate** an answer, and flip between versions with the arrows. On the phone, press and hold a message for the same actions (once your Mac is updated); the phone shows the last 60 messages and says "Earlier messages are on your tower" above them; edit an older one on the Mac.
 
-The pill under the message field picks who answers: **Auto** (the provider in Settings) or **Claude** or **Codex**. The pick is saved for this chat at once and applies from the next message, also one sent from the phone. If it can't be saved, the pill keeps the old pick and a line says why.
+The pill under the message field (on the phone: a tap on the title) picks who answers: **Auto** (the provider in Settings) or **Claude** or **Codex**. On the Mac the pick is saved at once and applies from the next message, also one from the phone; if it can't be saved, the old pick stays and a line says why. On the phone it goes with your next message.
 
 ### What the chat does to the goal's sessions
 <!-- learn
@@ -58,7 +58,7 @@ A press on either bar under the goal opens the whole picture: the counters, a ta
 When every criterion is met, Watchman stops, gives the session back and posts a report in the chat: the criteria, the tasks merged, its decisions, and what is left for you (for example, merging the umbrella into main). **Finish session** cleans the session up, **New goal…** hands it over again, **Progress ›** shows how it got there. The view stays as it is after a restart, so you can read the report before you go back to the terminal.
 
 ### On the iPhone
-A session handed over with a goal opens a Watchman chat on the phone, with the goal, Progress and the criteria one tap away. **Hand to Watchman** is in the session's **⋯** menu. The changes Watchman proposes in its chat are cards there too, with **Approve** and **Reject**, as soon as the chat shows them. **OK** and **Correct…** on a decision work there too: the phone sends your judgement, and the first one wins, wherever it was made. A correction is typed into the session only by your Mac, only into the live session, and only while the phone may type into it; until your Mac reports, the phone says "Saved. Your tower sends it to the session when it can."; if your Mac could not send it, the decision says "Not sent — …" with the reason, and you press **Retry** in the journal on your Mac. The automatic send never starts a new session and never touches the clipboard, and each time it tries to send a correction it checks again that the phone may still type into the session.
+A session handed over with a goal opens a Watchman chat on the phone, and Watchman can be started there too: see [iPhone: Watchman](iphone-watchman.md).
 
 ## Using it
 <!-- learn: none -->

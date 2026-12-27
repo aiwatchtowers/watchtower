@@ -54,6 +54,25 @@ final class DuoFoldStateTests: XCTestCase {
         }
     }
 
+    /// A target's Watchman button (#3675): the start sheet opens on the host as Watchman's, and a fold keeps it so,
+    /// with its text.
+    func testFoldKeepsWatchmanStartSheetText() async throws {
+        var navigation: AppNavigation?
+        // The brief comes filled with the target's line; the typing goes after it.
+        try await assertFoldKeepsText(in: .workbench, prefilled: "Work on target #434.", open: { root, host in
+            navigation = root.env.navigation
+            root.env.navigation.workbenchPath = [DuoLayoutTests.acme, DuoLayoutTests.target(434)]
+            try await DuoLayoutTests.turn(host, "the target's Watchman button") {
+                WorkbenchHostedDemo.activate(WatchmanPhoneText.watchmanAccessibility)
+            }
+        }, after: {
+            guard case let .startSession(request)? = navigation?.sheet[.workbench] else {
+                return XCTFail("the start sheet on the host")
+            }
+            XCTAssertEqual(request.runner, .watchman, "still Watchman's start after the fold")
+        })
+    }
+
     /// A ref row's Reply in the Inbox.
     func testFoldKeepsReplySheetText() async throws {
         try await assertFoldKeepsText(in: .inbox) { root, host in
@@ -110,6 +129,8 @@ final class DuoFoldStateTests: XCTestCase {
                 link: .init(send: { _, _, _, _ in }, dismiss: { _ in }, withdraw: { _ in }, sendError: { _ in "" }, undelivered: { "" }),
                 now: { Date() },
                 wait: { _ in try await sleepUntilCancelled() })
+            // Only a session whose agent Watchman can take is handed over (main's agent rule).
+            model.receive(agent: .claudeCode)
             model.receive(record: WatchmanSession(sessionID: 10, targetID: 430, armed: false, since: nil, goal: nil,
                                                   merging: .stored(.umbrella)))
             model.openHandOver(targetText: "")
@@ -659,7 +680,8 @@ final class DuoFoldStateTests: XCTestCase {
     /// Opens a sheet on `tab` over the app at 402 × 874, types into its first field, folds to 951 × 669: the sheet is
     /// still up on the tab's host with the text in its field.
     private func assertFoldKeepsText(
-        in tab: AppTab, line: UInt = #line, open: (AppRoot, HostedStack) async throws -> Void, after: () -> Void = {}
+        in tab: AppTab, prefilled: String = "", line: UInt = #line, open: (AppRoot, HostedStack) async throws -> Void,
+        after: () -> Void = {}
     ) async throws {
         let (root, host) = try await hosted(RootTabView())
         defer { host.close() }
@@ -682,7 +704,7 @@ final class DuoFoldStateTests: XCTestCase {
         _ = host.pump { false }
         let live = try XCTUnwrap(Self.presented(host).last, "a sheet after the fold", line: line)
         XCTAssertTrue(live === sheet, "the same sheet controller", line: line)
-        XCTAssertTrue(Self.texts(in: live.view).contains(Self.typed), "the typed text on the sheet after the fold", line: line)
+        XCTAssertTrue(Self.texts(in: live.view).contains(prefilled + Self.typed), "the typed text on the sheet after the fold", line: line)
         XCTAssertEqual(navigation.sheet[tab]?.id, shown, "the same sheet on the tab's host", line: line)
         // Before the window closes: closing it dismisses the sheet as a swipe does.
         after()

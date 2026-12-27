@@ -14,8 +14,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/claudesession"
 	"watchtower/internal/db"
+	"watchtower/internal/sessionagent"
 )
 
 const (
@@ -43,7 +43,7 @@ func (psFailingProcs) Exists(int) bool { return true }
 
 func (psFailingProcs) Start(int) (string, error) { return "", errors.New("signal: killed") }
 
-func useProbeProcs(t *testing.T, p claudesession.ProcInfo) {
+func useProbeProcs(t *testing.T, p sessionagent.ProcInfo) {
 	t.Helper()
 	orig := probeProcs
 	probeProcs = p
@@ -55,7 +55,7 @@ func useProbeProcs(t *testing.T, p claudesession.ProcInfo) {
 type registrySetup struct {
 	name  string
 	entry string // registry entry JSON for probePID; "" = none
-	procs claudesession.ProcInfo
+	procs sessionagent.ProcInfo
 }
 
 func registryEntry(status string) string {

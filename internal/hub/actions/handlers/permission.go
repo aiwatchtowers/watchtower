@@ -30,6 +30,7 @@ const (
 	permissionTimeoutMessage = "Your tower did not finish this in time — check the session there"
 	answeredOnMacMessage     = "Answered on your tower"
 	tooLateMessage           = "Too late — answer on your tower"
+	terminalDialogMessage    = "Only the terminal on your tower can answer this one"
 	sessionGoneMessage       = "This session no longer exists on your tower"
 	promptMayBeOpenMessage   = "A permission prompt may be open — answer it on your tower or with Deny"
 	notRunningMessage        = "This session is not running on your tower"
@@ -110,6 +111,9 @@ func (h *Handlers) applyPermissionAnswer(ctx context.Context, r actions.Request)
 	if stored.status != "pending" {
 		return notPending(stored.status)
 	}
+	if stored.terminalOnly {
+		return failed(reasonAnswerOnMac, terminalDialogMessage)
+	}
 	if allow {
 		if block, blocked := storedAllowBlock(stored.tool, stored.summary, stored.clipped); blocked {
 			return failed(reasonAnswerOnMac, allowBlockNotes[block])
@@ -168,14 +172,17 @@ func notPending(status string) actions.Outcome {
 type storedPermission struct {
 	status, tool, summary string
 	clipped               bool
+	// terminalOnly is a terminal dialog's request (#3700): no hook waits on
+	// an answer to it.
+	terminalOnly bool
 }
 
 // storedRequest is the row when it is sessionID's request; found is false
 // otherwise.
 func (h *Handlers) storedRequest(ctx context.Context, requestID, sessionID int64) (storedPermission, bool, error) {
 	var p storedPermission
-	err := h.d.DB.QueryRowContext(ctx, `SELECT status, tool_name, summary, summary_clipped FROM permission_requests
-		WHERE id = ? AND terminal_session_id = ?`, requestID, sessionID).Scan(&p.status, &p.tool, &p.summary, &p.clipped)
+	err := h.d.DB.QueryRowContext(ctx, `SELECT status, tool_name, summary, summary_clipped, terminal_call_id <> '' FROM permission_requests
+		WHERE id = ? AND terminal_session_id = ?`, requestID, sessionID).Scan(&p.status, &p.tool, &p.summary, &p.clipped, &p.terminalOnly)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, false, nil
 	}
@@ -188,10 +195,11 @@ func (h *Handlers) storedRequest(ctx context.Context, requestID, sessionID int64
 // TakesInterrupt (else not_supported: Codex) → running → its resolved state is
 // Working (Agents working included; never Running, which is no turn
 // reported, and never Needs approval: an Esc must not answer a prompt; else
-// not_working) → the action at most InterruptMaxAge old (else expired) → no
-// pending permission request (Claude Code draws a prompt before its hook
-// reports it, so the state may still say Working; else not_working with the
-// prompt message). Claimed begun before the handler, never held or retried.
+// not_working; nor once the session's events are lost, when nobody can tell
+// a dialog is up: not_working with the prompt message) → the action at most
+// InterruptMaxAge old (else expired) → no pending permission request (Claude
+// Code draws a prompt before its hook reports it, so the state may still say
+// Working; else not_working with the prompt message). Claimed begun before the handler, never held or retried.
 func (h *Handlers) sessionInterrupt(ctx context.Context, r actions.Request) actions.Outcome {
 	return h.withTimeout(ctx, "session_interrupt", permissionTimeoutMessage, func(ctx context.Context) actions.Outcome {
 		return h.applySessionInterrupt(ctx, r)
@@ -227,7 +235,11 @@ func (h *Handlers) applySessionInterrupt(ctx context.Context, r actions.Request)
 	if !running || live.Exited {
 		return failed(reasonSessionNotRunning, notRunningMessage)
 	}
-	if s, _, fresh := h.readState(ctx, sessionID, live); !fresh || !sessionstate.IsWorking(s) {
+	s, row, fresh := h.readState(ctx, sessionID, live)
+	if fresh && sessionstate.EventsLost(row) {
+		return failed(reasonNotWorking, promptMayBeOpenMessage)
+	}
+	if !fresh || !sessionstate.IsWorking(s) {
 		return failed(reasonNotWorking, notWorkingMessage)
 	}
 	if h.d.Clock().Sub(r.Action.CreatedAt.Time) > InterruptMaxAge {

@@ -15,7 +15,7 @@ struct ChatAnswerText: View {
 
     var body: some View {
         if isOwner {
-            Text(text).font(.callout).textSelection(.enabled)
+            Text(text).font(.callout).chatSelectableText()
         } else {
             MarkdownRuns(text: text)
         }
@@ -136,7 +136,7 @@ private struct MarkdownBlockRun: View {
         switch block {
         case let .code(_, code):
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(code).font(MarkdownRuns.codeFont).textSelection(.enabled).padding(Spacing.regular)
+                Text(code).font(MarkdownRuns.codeFont).chatSelectableText().chatVoiceOverActions().padding(Spacing.regular)
             }
             .background(Fill.card, in: RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
         case let .table(table):

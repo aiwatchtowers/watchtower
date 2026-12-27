@@ -6,10 +6,9 @@ import Foundation
 /// - A tool-mode chat on the `main` surface (chat workbench parity, spec
 ///   2026-12-03 §1, D2): the main chat's tool set with the branch thread as
 ///   its context, every write a proposal the owner approves; a turn that
-///   reads the round's folder on a provider without the chat gate (codex)
-///   sends no tool mode (`ChatSurfaceSpec.turnToolMode`). The provider's
-///   own read-only file tools read the folder
-///   the round was taken from, named by the round (`ai query
+///   reads the round's folder on a provider without the chat gate (codex, a
+///   `folder_tools` row) sends no tool mode (`ChatSurfaceSpec.turnToolMode`).
+///   The folder the round was taken from is read as `Reader` says, named by the round (`ai query
 ///   --read-folder-round N`, owner ask #611: the CLI reads the round's
 ///   recorded folder; `--read-folder` stays workbench folders only).
 /// - One thread per branch (`review_reviewer_threads`, migration 00180):
@@ -33,15 +32,18 @@ package enum ReviewerSurface {
 
     /// How the configured provider reads the folder: Claude through its
     /// read-only file tools, Codex through its shell under the read-only
-    /// sandbox, Ollama not at all (its turn then runs without the folder).
+    /// sandbox, OpenCode through Watchtower's folder tools, Ollama not at
+    /// all (its turn then runs without the folder).
     package enum Reader: Equatable, Sendable {
-        case claudeTools, codexSandbox, none
+        case claudeTools, codexSandbox, folderTools, none
 
-        /// The row's `read_folder`: file tools, a read-only shell sandbox, or nothing.
+        /// The row's `read_folder`: file tools, a read-only shell sandbox,
+        /// Watchtower's folder tools, or nothing.
         package init(_ capabilities: ProviderCapabilities) {
             switch capabilities.readFolder {
             case "tools": self = .claudeTools
             case "shell_sandbox": self = .codexSandbox
+            case "folder_tools": self = .folderTools
             default: self = .none
             }
         }
@@ -219,6 +221,8 @@ package enum ReviewerSurface {
             (cat, ls, rg, grep, sed -n, head, git log, git show, git diff) are fine; paths are relative to the folder. \
             Never modify, create or delete anything, and do not reach the web.
             """
+        case .folderTools:
+            ProviderCapabilities.folderToolsReading
         case .none:
             """
             You cannot read any file, run commands or reach the web: answer from the branch map only, and say so \

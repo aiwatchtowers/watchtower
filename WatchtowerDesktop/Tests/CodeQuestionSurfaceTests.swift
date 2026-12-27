@@ -96,6 +96,23 @@ final class CodeQuestionSurfaceTests: XCTestCase {
                        .init(provider: .codex, model: "gpt-5.4"))
     }
 
+    /// A conversation stored with a provider no LLM row has keeps it: its
+    /// turn is refused as an unknown provider (the engine), never run on the
+    /// configured default (spec P1, HARNESS-02).
+    func testAStoredUnknownProviderIsKeptNotTheDefault() async throws {
+        let conv = try await conversation(.init(provider: .codex, model: "m"))
+        try await dbManager.dbPool.write { db in
+            try db.execute(sql: "UPDATE chat_conversations SET provider = 'gemini' WHERE id = ?", arguments: [conv])
+        }
+        let choice = try CodeQuestionSurface.modelChoice(conversationID: conv, dbPool: dbManager.dbPool)
+        XCTAssertEqual(choice, .init(provider: AIProvider(registryID: "gemini"), model: "m"))
+        let options = spec(conv).runOptions()
+        XCTAssertEqual(options.provider, "gemini")
+        XCTAssertEqual(options.refusal, "unknown provider gemini")
+        let known = try await conversation(.init(provider: .codex, model: ""))
+        XCTAssertNil(spec(known).runOptions().refusal)
+    }
+
     /// The default tier is preselected: the configured provider, "Auto".
     func testDefaultChoiceIsTheConfiguredProviderOnAuto() {
         XCTAssertEqual(CodeQuestionSurface.defaultModelChoice(configProvider: "codex"), .init(provider: .codex, model: ""))
@@ -242,6 +259,38 @@ final class CodeQuestionSurfaceTests: XCTestCase {
         XCTAssertTrue(CodeQuestionSurface.readingInstructions(ProviderCapabilities(readFolder: "shell_sandbox"))
             .contains("read-only sandbox"))
         XCTAssertTrue(CodeQuestionSurface.readingInstructions(.none).contains("You cannot read any other file"))
+    }
+
+    /// Each `read_folder` value names its own way of reading and no other's.
+    func testReadingInstructionsNameOnlyTheRowsOwnTools() {
+        let markers = ["tools": "Read, Grep, Glob and LS", "shell_sandbox": "read-only sandbox",
+                       "folder_tools": "folder_list, folder_search and folder_read",
+                       "none": "You cannot read any other file"]
+        for value in markers.keys {
+            let text = CodeQuestionSurface.readingInstructions(ProviderCapabilities(readFolder: value))
+            for (other, marker) in markers {
+                XCTAssertEqual(text.contains(marker), other == value, "\(value): \(marker)")
+            }
+        }
+        let folderTools = CodeQuestionSurface.readingInstructions(ProviderCapabilities(readFolder: "folder_tools"))
+        XCTAssertTrue(folderTools.contains("paths are relative to the folder"))
+        XCTAssertFalse(folderTools.contains("Grep"))
+    }
+
+    func testFolderToolsTurnSendsReadFolderWithoutToolMode() async throws {
+        let conv = try await conversation(.init(provider: AIProvider(registryID: "opencode"), model: ""))
+        let ai = ScriptedAIService()
+        let engine = makeSurfaceEngine(spec(conv), dbPool: dbManager.dbPool, ai: ai)
+
+        await turn(engine, ai, "Explain this.")
+        let call = try XCTUnwrap(ai.calls.first)
+        XCTAssertEqual(call.provider, "opencode")
+        XCTAssertEqual(call.readFolder, "/work/acme")
+        XCTAssertNil(call.toolMode, "no chat gate: a folder turn gets no chat tools")
+        let system = try XCTUnwrap(call.systemPrompt)
+        XCTAssertTrue(system.contains("folder_list, folder_search and folder_read"))
+        XCTAssertFalse(system.contains("You cannot read any other file"))
+        XCTAssertFalse(system.contains("AGENT ACTIONS"))
     }
 
     /// A turn started after the catalog read failed had no folder and says

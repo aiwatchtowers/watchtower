@@ -14,7 +14,7 @@ import (
 // one.
 func Allowed(id string) error {
 	if id == "" {
-		id = "claude"
+		id = config.DefaultAIProvider
 	}
 	if !config.KnownAIProvider(id) {
 		return fmt.Errorf("unknown AI provider %q", id)

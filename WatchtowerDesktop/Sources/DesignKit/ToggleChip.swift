@@ -21,20 +21,20 @@ public struct ToggleChip: View {
 
     let title: String
     let state: State
+    /// A longer title is cut with an ellipsis; nil shows it whole.
+    let maxTitleWidth: CGFloat?
     let action: () -> Void
 
-    public init(title: String, state: State, action: @escaping () -> Void) {
+    public init(title: String, state: State, maxTitleWidth: CGFloat? = nil, action: @escaping () -> Void) {
         self.title = title
         self.state = state
+        self.maxTitleWidth = maxTitleWidth
         self.action = action
     }
 
     public var body: some View {
         Button(action: action) {
-            Text(title)
-                .font(.caption.weight(.medium))
-                .lineLimit(1)
-                .fixedSize()
+            label
                 .padding(.horizontal, Spacing.regular)
                 .padding(.vertical, Spacing.tight)
                 .frame(minWidth: 52)
@@ -49,6 +49,15 @@ public struct ToggleChip: View {
         .accessibilityLabel(title)
         .accessibilityValue(accessibilityValue)
         .accessibilityAddTraits(state == .on ? .isSelected : [])
+    }
+
+    @ViewBuilder private var label: some View {
+        let text = Text(title).font(.caption.weight(.medium)).lineLimit(1)
+        if let maxTitleWidth {
+            CappedWidth(maxWidth: maxTitleWidth) { text }
+        } else {
+            text.fixedSize()
+        }
     }
 
     private var fill: Color {

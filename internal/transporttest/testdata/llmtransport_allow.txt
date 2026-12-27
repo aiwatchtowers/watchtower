@@ -15,23 +15,12 @@ cmd/connections_import.go | runConnectionsImport | "codex" | 1 | permanent: the 
 cmd/generator.go | codexEnvSkips | "http" | 1 | permanent: a Quick Connection's MCP transport kind ("http" vs "stdio"), not an LLM transport
 cmd/generator.go | connectionServer | "http" | 1 | permanent: a Quick Connection's MCP transport kind ("http" vs "stdio"), not an LLM transport
 cmd/integrate_workbench.go | execCommandRunner | "claude" | 1 | permanent: resolves the claude binary for `claude mcp add` (install plumbing, no model call)
-cmd/workbench_brief_session.go | applySessionStart | agentkind.Claude | 1 | permanent: identity check, a Claude Code hook acts on its own agent's row only (a nested run of another agent inherits the terminal env var)
-cmd/workbench_hook_row.go | resolveCodexHookRow | agentkind.Codex | 1 | permanent: identity check, a Codex hook acts on its own agent's row only (a nested run of another agent inherits the terminal env var)
-internal/config/ai_routing.go | KnownAIProvider | "claude" | 1 | permanent: validates a stored provider id against the known set (config/database decoder)
-internal/config/ai_routing.go | KnownAIProvider | "codex" | 1 | permanent: validates a stored provider id against the known set (config/database decoder)
-internal/config/ai_routing.go | KnownAIProvider | "ollama" | 1 | permanent: validates a stored provider id against the known set (config/database decoder)
 internal/confluenceedit/xhtml.go | safeHref | "http" | 1 | permanent: URL scheme check, not an LLM transport
-internal/db/chat_routing.go | (*DB).SetChatRouting | "claude" | 1 | permanent: validates a stored provider id against the known set (config/database decoder)
-internal/db/chat_routing.go | (*DB).SetChatRouting | "codex" | 1 | permanent: validates a stored provider id against the known set (config/database decoder)
-internal/db/chat_routing.go | (*DB).SetChatRouting | "ollama" | 1 | permanent: validates a stored provider id against the known set (config/database decoder)
 internal/externalmcp/discover.go | discoveryTransport | "http" | 1 | permanent: a Quick Connection's MCP transport kind ("http" vs "stdio"), not an LLM transport
 internal/externalmcp/importsrc.go | claudeCandidate | "http" | 1 | permanent: a Quick Connection's MCP transport kind ("http" vs "stdio"), not an LLM transport
 internal/hub/hub.go | FromEnv | "http" | 1 | permanent: URL scheme check, not an LLM transport
 internal/hub/origin.go | CheckRelayOrigin | "http" | 1 | permanent: URL scheme check (relay origin http only for loopback), not an LLM transport
 internal/mcpoauth/discovery.go | requireSecure | "http" | 1 | permanent: URL scheme check, not an LLM transport
 internal/policy/policy.go | Policy.ConnectionAllowed | "http" | 1 | permanent: a Quick Connection's MCP transport kind ("http" vs "stdio"), not an LLM transport
-internal/providerrouting/router.go | configProvider | "claude" | 1 | permanent: validates a stored provider id against the known set (config decoder)
-internal/providerrouting/router.go | configProvider | "codex" | 1 | permanent: validates a stored provider id against the known set (config decoder)
-internal/providerrouting/router.go | configProvider | "ollama" | 1 | permanent: validates a stored provider id against the known set (config decoder)
 internal/sessioncleanup/deps.go | protectedExe | "claude" | 1 | permanent: process names protected from cleanup (executable path convention)
 internal/sessioncleanup/deps.go | protectedExe | "codex" | 1 | permanent: process names protected from cleanup (executable path convention)

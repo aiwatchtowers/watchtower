@@ -271,8 +271,8 @@ func TestSyncUsersOnly_SkippedAccountNamesItsReason(t *testing.T) {
 
 	stdout, _, err := runRootCmd(t, []*cobra.Command{syncCmd},
 		"sync", "--users-only", "--account", "2", "--progress-json", "--config", configPath)
-	require.ErrorContains(t, err, "slack account 2 cannot sync (status error: no token file")
-	assert.Contains(t, lastProgressLine(t, stdout).Error, "no token file")
+	require.ErrorContains(t, err, "slack account 2 cannot sync (status error: no token — re-login required")
+	assert.Contains(t, lastProgressLine(t, stdout).Error, "no token — re-login required")
 
 	_, _, err = runRootCmd(t, []*cobra.Command{syncCmd},
 		"sync", "--users-only", "--account", "3", "--config", configPath)

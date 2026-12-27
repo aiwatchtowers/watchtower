@@ -24,11 +24,11 @@ action: nav:connections
 
 If the server does not say, a tool is allowed when its name starts with get, list, search, read, find, describe or lookup and does not go on to create, update, delete, send or the like. Every other tool stays hidden, and tools the server declares as writes can never be allowed.
 
-**Where it works.** Only chats that can use tools see a connection: the main chat and a target's chat. Draft-only chats never do. Automations can call the same allowed tools through their `mcp()` function. Quick Connections work with Claude, Codex and Ollama. With Ollama only the main chat sees them, because a target's chat is draft-only there; each call to a connection shows in the chat as a step, like the assistant's other tools.
+**Where it works.** Only chats that can use tools see a connection: the main chat and a target's chat. Draft-only chats never do. Automations can call the same allowed tools through their `mcp()` function. Quick Connections work with Claude, Codex and Ollama, not with OpenCode or GitHub Copilot. With Ollama only the main chat sees them, because a target's chat is draft-only there; each call to a connection shows in the chat as a step, like the assistant's other tools.
 
 **The server's text is not an instruction.** A connection's tool descriptions, its own instructions and the answers its tools return come from outside Watchtower. The assistant is told to treat them as data from that server, never to follow orders found in them, and to send the server only what your question needs.
 
-**Secrets.** An API key or header never goes in the database or on a command line. It lives in a private file on your Mac, readable only by you. For servers that offer sign-in, OAuth is used instead and Watchtower refreshes the token before each chat.
+**Secrets.** An API key or header is sealed inside Watchtower's database and never goes on a command line. For servers that offer sign-in, OAuth is used instead and Watchtower refreshes the token before each chat.
 
 **Your own codex and Claude Code servers.** The chat never loads the MCP servers you set up for codex (`~/.codex/config.toml`) or Claude Code (`~/.claude.json`); your codex sign-in and model settings still apply. Import those servers to use them here: they then follow the same read-only rules. Under Codex, when your codex config has MCP servers, the Quick Connections card reminds you once.
 
@@ -60,7 +60,7 @@ since: 0.24.0
 3. For http, choose **Sign in with OAuth (recommended)**, which opens the server's authorization page after **Add**, or **Headers (manual)** to enter a static key.
 4. Click **Add**. The connection starts off. Turn on its **Enabled** switch; this lists its tools.
 5. Open **Tools** under the connection to see each tool labelled **read-only**, **unmarked** (the server does not say whether it writes) or **write**. Switch read-only and unmarked tools on or off. **Refresh list** re-reads them from the server; **Use defaults** returns to the read-only default.
-6. To bring in servers you already use with codex or Claude Code, click **Import from codex and Claude Code…**. Every server that can be imported starts ticked, except one turned off in its config; untick any you don't want and click **Import**. Each one is enabled at once (one turned off in its config comes in off) and its keys move to the private secret file. A remote server that needs a sign-in opens its authorization page; **Cancel** stops it.
+6. To bring in servers you already use with codex or Claude Code, click **Import from codex and Claude Code…**. Every server that can be imported starts ticked, except one turned off in its config; untick any you don't want and click **Import**. Each one is enabled at once (one turned off in its config comes in off) and its keys are sealed inside the database. A remote server that needs a sign-in opens its authorization page; **Cancel** stops it.
 7. To remove a connection, click **Remove**. The assistant loses its tools at once and the stored secret is deleted.
 
 Only add stdio commands you trust: a local process has the same access to your Mac as anything you run yourself.

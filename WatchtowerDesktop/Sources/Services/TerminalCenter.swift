@@ -83,12 +83,19 @@ protocol TerminalSessionProcess: AnyObject {
     /// The current run never reached a process (the session host could
     /// not be reached or started): its exit is not the session's own.
     var neverStarted: Bool { get }
+    /// What the row says of the current run, for an agent whose runs mark
+    /// themselves before the agent starts; `.unknown` for any other.
+    var runRecord: SessionRunRecord { get }
+    /// The run is over and `runRecord` is `.missing`, with no read of the row.
+    var endedUnmarked: Bool { get }
 }
 
 extension TerminalSessionProcess {
     var isHosted: Bool { false }
     var isHostWatched: Bool { false }
     var neverStarted: Bool { false }
+    var runRecord: SessionRunRecord { .unknown }
+    var endedUnmarked: Bool { runRecord == .missing }
     var exitRequested: Bool { false }
     /// A test fake stands in for a v2 host unless it says otherwise.
     var hostDelivers: Bool { true }
@@ -244,6 +251,21 @@ final class TerminalCenter {
     /// Whether the session's agent shows a permission dialog right now (its
     /// agent status is `needsApproval`). Set by `WorkbenchesViewModel`.
     @ObservationIgnored var inputAnswersDialog: (_ sessionID: Int64) -> Bool = { _ in false }
+    /// Whether a call of the session may be drawing a dialog of its own that
+    /// its state does not show yet (#3700). Set by `WorkbenchesViewModel`.
+    @ObservationIgnored var terminalDialogMayBeUp: (_ sessionID: Int64) -> Bool = { _ in false }
+    /// Whether a Return may have gone, or would go, into a dialog (Go
+    /// `sessionstate.MayShowDialog`): only the two checks after a line's pause ask
+    /// it. What the owner types is judged by `inputAnswersDialog` alone: such
+    /// a call is mostly under way with no dialog drawn, and text typed into
+    /// the prompt then must count as a draft, or the next line's Return would
+    /// send it too.
+    func dialogMayBeUp(_ sessionID: Int64) -> Bool {
+        inputAnswersDialog(sessionID) || terminalDialogMayBeUp(sessionID)
+    }
+    /// Whether the session's events are lost (`SessionAgentStatus.eventsLost`):
+    /// `inputAnswersDialog` then holds for the rest of the run.
+    @ObservationIgnored var eventsLost: (_ sessionID: Int64) -> Bool = { _ in false }
     /// Session ids the owner focused, most recent last, without duplicates —
     /// fed to `TerminalSessionPolicy.activeSession`.
     private(set) var focusOrder: [Int64] = []
@@ -309,17 +331,35 @@ final class TerminalCenter {
     /// nothing listens on, is no host. A seam for tests.
     @ObservationIgnored var legacyHostListens: (String) -> Bool = { SessionHostPaths.socketListens($0) }
     @ObservationIgnored var shell: () -> String? = { ProcessInfo.processInfo.environment["SHELL"] }
-    /// Whether Claude Code has a transcript for a session id. A seam for tests.
+    /// Whether a "session_file" agent has a transcript for a session id. A seam for tests.
     @ObservationIgnored var transcriptExists: (String) -> Bool = { ClaudeTranscript.exists(sessionID: $0) }
-    /// Whether Codex has a rollout for a session id (`CodexRollout`), given
-    /// the path its SessionStart stored; throws when Codex's sessions folder
-    /// could not be listed. A seam for tests.
-    @ObservationIgnored var codexRolloutExists: (_ sessionID: String, _ storedPath: String?, _ codexHome: URL?) throws -> Bool = {
+    /// Whether a "rollout" agent has a rollout for a session id
+    /// (`CodexRollout`), given the path its SessionStart stored; throws when
+    /// its sessions folder could not be listed. A seam for tests.
+    @ObservationIgnored var rolloutExists: (_ sessionID: String, _ storedPath: String?, _ codexHome: URL?) throws -> Bool = {
         try CodexRollout.exists(sessionID: $0, storedPath: $1, codexHome: $2)
     }
-    /// `watchtower workbench launch-args` for a Codex session of a workbench
-    /// (`WorkbenchCLI.launchArgs`); nil when there is no CLI to ask.
-    @ObservationIgnored var codexLaunchArgs: ((_ workbenchID: Int64) async throws -> CodexLaunchArgs)?
+    /// Whether a "session_state" agent has an event log for a session id
+    /// (`SessionStateTranscript`), given the path its hook stored. A seam for tests.
+    @ObservationIgnored var sessionStateExists: (_ sessionID: String, _ storedPath: String?, _ home: URL?) -> Bool = {
+        SessionStateTranscript.exists(sessionID: $0, storedPath: $1, home: $2)
+    }
+    /// `watchtower workbench launch-args` for a `launch_via_cli` agent's
+    /// session of a workbench (`WorkbenchCLI.launchArgs`), which also writes
+    /// the files the row's session needs; `session` names its id only for an
+    /// agent launched per session (`AgentRow.perSessionLaunch`). Nil when
+    /// there is no CLI to ask.
+    @ObservationIgnored var agentLaunchArgs: ((
+        _ agent: AgentKind, _ workbenchID: Int64, _ session: AgentLaunchSession
+    ) async throws -> AgentLaunchArgs)?
+    /// The mark a row's latest run left before its agent started
+    /// (`TerminalSessionQueries.runMark`), for the agents whose runs do.
+    @ObservationIgnored var runMark: ((_ rowID: Int64) throws -> String?)?
+    /// Puts what one per-session launch says about the agent's hooks (nil:
+    /// they went in) into the row's start notice (`HookNotice.record`),
+    /// before the process starts, as Go's start does. A failure is logged and
+    /// the launch goes on: the next launch writes the sentence again.
+    @ObservationIgnored var recordHookNotice: ((_ row: Int64, _ agent: AgentKind, _ sentence: String?) async -> Void)?
     /// Start fresh's row hooks per row (#2965), taken by the row's next
     /// hosted launch: refused because another run older than Start fresh
     /// holds the row (`stillOwns`), that launch stops the run, `reclaim`s
@@ -328,17 +368,21 @@ final class TerminalCenter {
     /// The caller drops an entry no launch took.
     @ObservationIgnored var freshStartHooks: [Int64: FreshStartHooks] = [:]
     struct FreshStartHooks {
-        let stillOwns: @MainActor () async -> Bool
-        let reclaim: @MainActor () async -> Bool
-        let undo: @MainActor () async -> Void
+        let stillOwns: @MainActor () async throws -> Bool
+        let reclaim: @MainActor () async throws -> Bool
+        let undo: @MainActor () async throws -> Void
     }
-    /// Codex launches waiting for their `launch-args`, by row; a close
+    /// `launch_via_cli` launches waiting for their `launch-args`, by row; a close
     /// meanwhile drops the entry, and the launch then starts nothing.
     @ObservationIgnored private var pendingLaunches: [Int64: Int] = [:]
     /// Sessions whose last launch found no binary for their agent
     /// (`launch-args` exit 3): the typed cause behind their `.unavailable`
     /// text. Gone with the next launch attempt or the session.
     @ObservationIgnored private(set) var missingAgent: [Int64: AgentKind] = [:]
+    /// What `launch-args` said the owner should know about a session's last
+    /// launch (`AgentLaunchArgs.notice`). Gone with the next launch attempt
+    /// or the session.
+    @ObservationIgnored private(set) var launchNotice: [Int64: String] = [:]
     /// Every process exit, after `states` records it (the VM's resume-failure
     /// check and placed-session cleanup): session id, exit code, and whether
     /// it is not the session's own exit — Watchtower closed the terminal
@@ -768,14 +812,14 @@ final class TerminalCenter {
     private func afterPause(_ sessionID: Int64, run: Int, fresh: Bool, canSubmit: () -> Bool) -> AfterPause {
         guard fresh else { return .withheld("the state read after the pause failed") }
         if ownerReturnsInPause.contains(run) {
-            // `inputAnswersDialog` may have been up to a second stale when
+            // `dialogMayBeUp` may have been up to a second stale when
             // that Return came, so it may have gone into a dialog shown
             // during the pause: re-asked after the read, a dialog keeps the
             // line typed (the bar may be a false one, never a Return of
             // ours). The caller's other conditions do not count — the
             // owner's Return starts a turn, and its `working` may land
             // before the read.
-            return inputAnswersDialog(sessionID)
+            return dialogMayBeUp(sessionID)
                 ? .withheld("a permission prompt after the owner's Return in the pause") : .ownerSent
         }
         guard canSubmit() else { return .withheld("the session's state, after the pause") }
@@ -797,11 +841,15 @@ final class TerminalCenter {
         return true
     }
 
-    /// The pause between a hand-off's paste and its Return in a Claude Code
-    /// session (`AgentInputProfile.pasteSettle`).
-    nonisolated static let submitDelay: Duration = AgentInputProfile.claude.pasteSettle
+    /// The pause between a hand-off's paste and its Return in a session of
+    /// the registry's primary agent (`AgentInputProfile.pasteSettle`).
+    nonisolated static var submitDelay: Duration { primaryAgentInput.pasteSettle }
     /// The same pause for an ask's answer (`AgentInputProfile.submitSettle`).
-    nonisolated static let answerSubmitDelay: Duration = AgentInputProfile.claude.submitSettle
+    nonisolated static var answerSubmitDelay: Duration { primaryAgentInput.submitSettle }
+    /// The primary agent's composer profile; `.unidentified` without one.
+    nonisolated static var primaryAgentInput: AgentInputProfile {
+        AgentInputProfile.for(.primary)
+    }
 
     /// The agent a session runs, from its row; nil for a shell or a session
     /// this center never started.
@@ -815,10 +863,11 @@ final class TerminalCenter {
         agent(of: sessionID).map(AgentInputProfile.for) ?? .unidentified
     }
 
-    /// `start`, first asking `launch-args` for a `codex` row (spec
-    /// 2026-10-12 §4.2, §7); any other row starts at once. A Codex launch
-    /// needs a workbench (its MCP server and hooks are the workbench's). No
-    /// `codex` found, or a failed call, launches nothing and says why in
+    /// `start`, first asking `launch-args` for a `launch_via_cli` agent's row
+    /// (spec 2026-10-12 §4.2, §7); any other row starts at once, its command
+    /// built from the registry recipe with no CLI call. Such a launch needs a
+    /// workbench (its MCP server and hooks are the workbench's). No binary
+    /// found, or a failed call, launches nothing and says why in
     /// the pane (`.unavailable`). A second call while one waits, or a close
     /// meanwhile, launches nothing. Returns the mode it launched.
     @discardableResult
@@ -826,30 +875,45 @@ final class TerminalCenter {
         _ session: TerminalSession,
         fresh: Bool,
         prompt: String? = nil,
-        codexResume: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
+        resume: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
         setup: String? = nil
     ) async -> TerminalLaunch.Mode? {
-        guard let agent = session.kind.agent, agent.session.caps.launchHooks else {
+        guard let agent = session.kind.agent, agent.row?.caps.launchViaCLI == true else {
             return start(session, fresh: fresh, prompt: prompt, setup: setup)
         }
         let id = session.id
         guard states[id] != .running, pendingLaunches[id] == nil else { return nil }
         rows[id] = session
         missingAgent[id] = nil
+        launchNotice[id] = nil
         guard let workbenchID = session.projectID else {
             states[id] = .unavailable("\(agent.displayName) sessions run in a workbench.")
             return nil
         }
-        guard let codexLaunchArgs else {
+        guard let agentLaunchArgs else {
             states[id] = .unavailable("\(agent.displayName) cannot be launched: the watchtower CLI is not available.")
             return nil
         }
+        // The CLI writes files under the session's id: checked before it is asked.
+        let perSession = agent.row?.perSessionLaunch == true
+        if agent.session.caps.appSessionID, chosenSessionID(session, agent: agent) == nil { return nil }
         lastRun += 1
         let token = lastRun
         pendingLaunches[id] = token
-        let args: CodexLaunchArgs
+        var args: AgentLaunchArgs
         do {
-            args = try await codexLaunchArgs(workbenchID)
+            var asked: AgentLaunchSession
+            // Asked once more when the run marker was dropped meanwhile: the
+            // files the CLI wrote and the launch's environment must agree (a
+            // dropped marker never comes back).
+            repeat {
+                asked = launchSession(session)
+                args = try await agentLaunchArgs(agent, workbenchID, asked)
+                // Closed, or replaced by a newer launch, meanwhile: the row's
+                // notice is that launch's to write.
+                guard pendingLaunches[id] == token else { return nil }
+                if perSession { await recordHookNotice?(id, agent, args.notice) }
+            } while perSession && pendingLaunches[id] == token && launchSession(session) != asked
         } catch {
             guard pendingLaunches[id] == token else { return nil }
             pendingLaunches[id] = nil
@@ -860,7 +924,33 @@ final class TerminalCenter {
         }
         guard pendingLaunches[id] == token else { return nil }
         pendingLaunches[id] = nil
-        return start(session, fresh: fresh, prompt: prompt, codex: args, codexResume: codexResume, setup: setup)
+        let mode = start(session, fresh: fresh, prompt: prompt, launchArgs: args, resume: resume, setup: setup)
+        if mode != nil { launchNotice[id] = args.notice }
+        return mode
+    }
+
+    /// The row as `launch-args` is told about it: the same run marker and
+    /// origin the process gets (`run`). The row alone for an agent not
+    /// launched per session.
+    private func launchSession(_ session: TerminalSession) -> AgentLaunchSession {
+        guard session.kind.agent?.row?.perSessionLaunch == true else { return AgentLaunchSession(rowID: session.id) }
+        let marker = runMarker(session)
+        return AgentLaunchSession(sessionID: session.agentSessionID, rowID: session.id,
+                                  automationRunID: marker.run, isBackground: !marker.origin.isEmpty)
+    }
+
+    /// The automation run and the background origin a launch of the row
+    /// carries; none once its marker was dropped (`dropAutomationRun`).
+    private func runMarker(_ session: TerminalSession) -> (run: Int64?, origin: [String]) {
+        droppedRunMarkers.contains(session.id) ? (nil, []) : (session.automationRunID, session.agentOriginEnvironment)
+    }
+
+    /// The row's app-chosen session id; nil, the row `.unavailable`, when it
+    /// holds none in the agent's format.
+    private func chosenSessionID(_ session: TerminalSession, agent: AgentKind) -> String? {
+        if let id = session.agentSessionID, agent.session.isValidSessionID(id) { return id }
+        states[session.id] = .unavailable("This session has no valid \(agent.displayName) session id.")
+        return nil
     }
 
     /// Shows `session` as `.unavailable(reason)` without launching it: a
@@ -880,12 +970,12 @@ final class TerminalCenter {
     /// — always uses `--session-id` with the optional fixed `prompt`; either
     /// way the process gets the row id (`TerminalLaunch.sessionRowEnv`), so
     /// the project hook can store the id `/clear` moves Claude Code to. A
-    /// `codex` row runs `codex` as `launch` resolved it (`codex`): it resumes
+    /// `launch_via_cli` row runs its agent as `launch` resolved it (`launchArgs`): it resumes
     /// a stored id whose rollout exists, and otherwise starts a new Codex
     /// session (`newAgent` with no id; the caller drops the stored id first). A
     /// `shell` row runs the login shell alone. After an exit it relaunches in
     /// the same process view (scrollback kept). A missing folder or a stored
-    /// Claude id that is not a canonical UUID (it goes into a shell command)
+    /// id not of its agent's format (it goes into a shell command)
     /// launches nothing. Returns the mode it launched, nil when it launched
     /// nothing.
     @discardableResult
@@ -893,8 +983,8 @@ final class TerminalCenter {
         _ session: TerminalSession,
         fresh: Bool,
         prompt: String? = nil,
-        codex: CodexLaunchArgs? = nil,
-        codexResume: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
+        launchArgs: AgentLaunchArgs? = nil,
+        resume: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
         setup: String? = nil
     ) -> TerminalLaunch.Mode? {
         let id = session.id
@@ -918,8 +1008,8 @@ final class TerminalCenter {
             states[id] = .unavailable("The folder \(session.folderPath) no longer exists.")
             return nil
         }
-        guard let mode = mode(for: session, fresh: fresh, prompt: prompt, codexResume: codexResume) else { return nil }
-        if let agent = mode.agent, agent.session.caps.launchHooks, codex == nil {
+        guard let mode = mode(for: session, fresh: fresh, prompt: prompt, resume: resume, launchArgs: launchArgs) else { return nil }
+        if let agent = mode.agent, agent.row?.caps.launchViaCLI == true, launchArgs == nil {
             states[id] = .unavailable("\(agent.displayName) cannot be launched without its launch arguments.")
             return nil
         }
@@ -927,30 +1017,39 @@ final class TerminalCenter {
             states[id] = .unavailable(Self.noSessionHostReason)
             return nil
         }
-        run(session, process: process, mode: mode, codex: codex, setup: setup)
+        run(session, process: process, mode: mode, launchArgs: launchArgs, setup: setup)
         return mode
     }
 
     /// The launch `start` makes for the row; nil (the row `.unavailable`)
     /// for the row of an agent whose id the app chooses
     /// (`AgentSessionCaps.appSessionID`) without a valid id. The row of an
-    /// agent that mints its own resumes as `codexResume` says when the caller
+    /// agent that mints its own resumes as `resume` says when the caller
     /// decided it (`resumesStoredID`, one walk of the transcript tree); else
     /// it looks for the transcript here.
     private func mode(
-        for session: TerminalSession, fresh: Bool, prompt: String?, codexResume: Bool? // swiftlint:disable:this discouraged_optional_boolean
+        for session: TerminalSession,
+        fresh: Bool,
+        prompt: String?,
+        resume: Bool?, // swiftlint:disable:this discouraged_optional_boolean
+        launchArgs: AgentLaunchArgs?
     ) -> TerminalLaunch.Mode? {
         guard let agent = session.kind.agent else { return .shell }
         if agent.session.caps.appSessionID {
-            guard let uuid = session.claudeSessionID, TerminalLaunch.isValidSessionID(uuid) else {
-                states[session.id] = .unavailable("This session has no valid \(agent.displayName) session id.")
-                return nil
-            }
+            guard let uuid = chosenSessionID(session, agent: agent) else { return nil }
             if fresh { return .newAgent(agent, sessionID: uuid, prompt: prompt) }
-            return hasTranscript(session) ? .resumeAgent(agent, sessionID: uuid) : .newAgent(agent, sessionID: uuid, prompt: nil)
+            // The CLI looked in the agent's own home (Go `sessionstart.resumes`): a
+            // session it never created has nothing to resume, unless its hook
+            // stored a transcript path.
+            let resumes = if agent.row?.perSessionLaunch == true, let launchArgs {
+                !launchArgs.neverRan || !(session.transcriptPath ?? "").isEmpty
+            } else {
+                hasTranscript(session)
+            }
+            return resumes ? .resumeAgent(agent, sessionID: uuid) : .newAgent(agent, sessionID: uuid, prompt: nil)
         }
-        if !fresh, let id = session.claudeSessionID, TerminalLaunch.isValidSessionID(id),
-           codexResume ?? hasTranscript(session) {
+        if !fresh, let id = session.agentSessionID, agent.session.isValidSessionID(id),
+           resume ?? hasTranscript(session) {
             return .resumeAgent(agent, sessionID: id)
         }
         return .newAgent(agent, sessionID: nil, prompt: fresh ? prompt : nil)
@@ -960,22 +1059,45 @@ final class TerminalCenter {
         _ session: TerminalSession,
         process: any TerminalSessionProcess,
         mode: TerminalLaunch.Mode,
-        codex: CodexLaunchArgs?,
+        launchArgs: AgentLaunchArgs?,
         setup: String?
     ) {
         wire(process, session: session, startedAt: now())
         if let hooks = freshStartHooks.removeValue(forKey: session.id), let hosted = process as? HostedTerminalSession {
             let id = session.id
+            var prepare: (@MainActor () async throws -> TerminalLaunch)?
+            // Another agent's arguments do not depend on the row's conversation.
+            if launchArgs != nil, session.kind.agent?.row?.caps.preparesSession == true {
+                prepare = { [weak self] in
+                    guard let self else { throw CancellationError() }
+                    let again = try await self.launchArgsAgain(session)
+                    return self.terminalLaunch(session, mode: mode, launchArgs: again, setup: setup)
+                }
+            }
             hosted.freshStart = .init(stillOwns: hooks.stillOwns, stopLive: { [weak self] run in
                 guard let self else { return Self.stopCancelledReason }
                 return await stopLiveHostRuns(of: id, only: run)
-            }, reclaim: hooks.reclaim, undo: hooks.undo)
+            }, reclaim: hooks.reclaim, prepare: prepare, undo: hooks.undo)
         }
-        let runMarked = !droppedRunMarkers.contains(session.id)
-        process.start(.make(shell: shell(), folder: session.folderPath, mode: mode, rowID: session.id, codex: codex, setup: setup,
-                            automationRunID: runMarked ? session.automationRunID : nil,
-                            originEnvironment: runMarked ? session.agentOriginEnvironment : []))
+        process.start(terminalLaunch(session, mode: mode, launchArgs: launchArgs, setup: setup))
         onRowRunning?(session)
+    }
+
+    private func terminalLaunch(
+        _ session: TerminalSession, mode: TerminalLaunch.Mode, launchArgs: AgentLaunchArgs?, setup: String?
+    ) -> TerminalLaunch {
+        let marker = runMarker(session)
+        return .make(shell: shell(), folder: session.folderPath, mode: mode, rowID: session.id, launchArgs: launchArgs, setup: setup,
+                     automationRunID: marker.run, originEnvironment: marker.origin)
+    }
+
+    /// `launch-args` once more for the row of a running launch (a Start fresh
+    /// retry): the CLI prepares the files for the id the row holds now.
+    private func launchArgsAgain(_ session: TerminalSession) async throws -> AgentLaunchArgs {
+        guard let agent = session.kind.agent, let workbenchID = session.projectID, let agentLaunchArgs else {
+            throw WorkbenchCLIError.refused("the watchtower CLI is not available")
+        }
+        return try await agentLaunchArgs(agent, workbenchID, launchSession(session))
     }
 
     /// Registers `process` as the row's current run, `.running` from
@@ -997,6 +1119,8 @@ final class TerminalCenter {
         }
         process.onOwnerInput = { [weak self] bytes in self?.ownerInput(id, bytes) }
         hostLinks[id] = nil
+        let marks = session.kind.agent?.row?.caps.preparesSession == true
+        (process as? HostedTerminalSession)?.runMark = marks ? runMark.map { read in { try read(id) } } : nil
         (process as? HostedTerminalSession)?.onHostLinkChange = { [weak self, weak process] link in
             guard let self, let process, processes[id] === process else { return }
             hostLinks[id] = link == .connected ? nil : link
@@ -1032,6 +1156,17 @@ final class TerminalCenter {
         pasteHints.remove(id)
         sentPromptHints[id] = nil
         states[id] = .running
+    }
+
+    /// What the row says of the session's current or last run
+    /// (`TerminalSessionProcess.runRecord`).
+    func runRecord(of sessionID: Int64) -> SessionRunRecord {
+        processes[sessionID]?.runRecord ?? .unknown
+    }
+
+    /// The session's last run ended without its mark: no agent ran.
+    func endedUnmarked(_ sessionID: Int64) -> Bool {
+        processes[sessionID]?.endedUnmarked ?? false
     }
 
     // MARK: Reattach at launch (board #496)
@@ -1346,6 +1481,7 @@ final class TerminalCenter {
     private func forget(_ sessionID: Int64) {
         pendingLaunches[sessionID] = nil
         missingAgent[sessionID] = nil
+        launchNotice[sessionID] = nil
         states[sessionID] = nil
         // A row with other runs not stopped stays known (workbench delete, live checks).
         if extraHostRuns[sessionID] == nil { rows[sessionID] = nil }
@@ -1381,567 +1517,6 @@ final class TerminalCenter {
     private func isRunning(_ sessionID: Int64, _ pid: pid_t) -> Bool {
         states[sessionID] == .running && signaller.isAlive(pid)
     }
-}
-
-/// The embedded terminal's colours, harmonised with the app's dark system
-/// palette. Pinned to dark whatever the app appearance: Claude Code runs in
-/// the terminal with its dark theme and emits truecolor text a light
-/// background would make unreadable.
-enum TerminalPalette {
-    /// The Projects workspace's backdrop (`NSColor.detailBackground`) as the
-    /// dark appearance resolves it, in concrete sRGB (SwiftTerm would capture
-    /// a dynamic colour once anyway); #1e1e1e, the macOS 14+ value, only if
-    /// that resolution fails. The terminal's default background: OSC 11
-    /// reports it, and per-cell reverse video and the text under the block
-    /// cursor draw in it.
-    static let background: NSColor = {
-        var resolved = srgb(0x1E1E1E)
-        NSAppearance(named: .darkAqua)?.performAsCurrentDrawingAppearance {
-            if let color = NSColor.detailBackground.usingColorSpace(.sRGB) { resolved = color }
-        }
-        return resolved
-    }()
-
-    /// Under a dark appearance the default background is fully transparent:
-    /// the Projects workspace's `detailBackground()` shows through, so the
-    /// terminal is one surface with the page header above it and the
-    /// selected session tab beside it, whatever colour the running SDK
-    /// resolves that backdrop to. Under a light appearance it is the opaque
-    /// dark `background`, a dark block in the light workspace.
-    ///
-    /// Known SwiftTerm limits at opacity 0 (its internal code reads the raw
-    /// background): whole-screen reverse video (DECSCNM, a visual bell) draws
-    /// default text invisible, and IME marked text gets no backing.
-    static func backgroundOpacity(for appearance: NSAppearance) -> CGFloat {
-        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 0 : 1
-    }
-
-    static let foreground = srgb(0xE5E5EA)
-    static let caret = srgb(0x0A84FF)
-    static let selectionBackground = srgb(0x0A84FF, alpha: 0.35)
-    static let selectionForeground = srgb(0xFFFFFF)
-
-    /// The 16 ANSI colours (black, red, green, yellow, blue, magenta, cyan,
-    /// white, then the bright row): Apple's dark system colours, as hex
-    /// because `NSColor.system*` resolves to different values across macOS
-    /// releases. Blue is #409cff in both rows: #0a84ff misses 4.5:1 contrast
-    /// on the workspace backdrop.
-    static let ansi: [SwiftTerm.Color] = [
-        0x1C1C1E, 0xFF453A, 0x30D158, 0xFFD60A, 0x409CFF, 0xBF5AF2, 0x64D2FF, 0xD1D1D6,
-        0x8E8E93, 0xFF6961, 0x5DE07F, 0xFFE066, 0x409CFF, 0xDA8FFF, 0x8AE0FF, 0xFFFFFF
-    ].map { (rgb: UInt32) in
-        let (red, green, blue) = channels(rgb)
-        return SwiftTerm.Color(red8: red, green8: green, blue8: blue)
-    }
-
-    private static func srgb(_ rgb: UInt32, alpha: CGFloat = 1) -> NSColor {
-        let (red, green, blue) = channels(rgb)
-        return NSColor(srgbRed: CGFloat(red) / 255, green: CGFloat(green) / 255, blue: CGFloat(blue) / 255, alpha: alpha)
-    }
-
-    private static func channels(_ rgb: UInt32) -> (UInt16, UInt16, UInt16) {
-        (UInt16(rgb >> 16 & 0xFF), UInt16(rgb >> 8 & 0xFF), UInt16(rgb & 0xFF))
-    }
-}
-
-/// The terminal view's `terminalDelegate`: everything goes to the view as
-/// SwiftTerm set it up, except an OSC 52 clipboard **read** (`ESC ] 52 ; c ; ?`),
-/// which gets nothing — so output printed in the terminal (a `cat` of a repo
-/// file, a tool's stdout) cannot read the owner's clipboard back into the
-/// pty. OSC 52 **write** still reaches the view: copying from Claude Code,
-/// vim or tmux keeps working. SwiftTerm's `clipboardRead` is public, not
-/// open, so it cannot be overridden in the subclass.
-///
-/// Forwards all eleven `TerminalViewDelegate` requirements of SwiftTerm
-/// 1.20 (`TerminalClipboardReadGuardTests` pins each one). A requirement a
-/// later SwiftTerm adds with a default implementation compiles without a
-/// forward here — add it on a SwiftTerm bump.
-@MainActor
-final class TerminalClipboardReadGuard: TerminalViewDelegate {
-    /// The view itself in the app; a spy in tests.
-    private unowned let view: any TerminalViewDelegate
-
-    init(view: any TerminalViewDelegate) {
-        self.view = view
-    }
-
-    nonisolated func clipboardRead(source: TerminalView) -> Data? { nil }
-
-    // SwiftTerm calls its delegate on the main thread (it is fed there).
-    nonisolated func clipboardCopy(source: TerminalView, content: Data) {
-        MainActor.assumeIsolated { view.clipboardCopy(source: source, content: content) }
-    }
-
-    nonisolated func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
-        MainActor.assumeIsolated { view.sizeChanged(source: source, newCols: newCols, newRows: newRows) }
-    }
-
-    nonisolated func setTerminalTitle(source: TerminalView, title: String) {
-        MainActor.assumeIsolated { view.setTerminalTitle(source: source, title: title) }
-    }
-
-    nonisolated func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
-        MainActor.assumeIsolated { view.hostCurrentDirectoryUpdate(source: source, directory: directory) }
-    }
-
-    nonisolated func send(source: TerminalView, data: ArraySlice<UInt8>) {
-        MainActor.assumeIsolated { view.send(source: source, data: data) }
-    }
-
-    nonisolated func scrolled(source: TerminalView, position: Double) {
-        MainActor.assumeIsolated { view.scrolled(source: source, position: position) }
-    }
-
-    nonisolated func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
-        MainActor.assumeIsolated { view.requestOpenLink(source: source, link: link, params: params) }
-    }
-
-    nonisolated func bell(source: TerminalView) {
-        MainActor.assumeIsolated { view.bell(source: source) }
-    }
-
-    nonisolated func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {
-        MainActor.assumeIsolated { view.iTermContent(source: source, content: content) }
-    }
-
-    nonisolated func rangeChanged(source: TerminalView, startY: Int, endY: Int) {
-        MainActor.assumeIsolated { view.rangeChanged(source: source, startY: startY, endY: endY) }
-    }
-}
-
-/// A terminal view in `TerminalPalette`'s colours.
-final class PalettedTerminalView: LocalProcessTerminalView {
-    /// The view's `terminalDelegate` (held here: that property is weak).
-    private var clipboardGuard: TerminalClipboardReadGuard?
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        // OSC 52 read off (board #564): printed output must not read the
-        // clipboard back into the pty. OSC 52 write stays on.
-        let delegateGuard = TerminalClipboardReadGuard(view: self)
-        clipboardGuard = delegateGuard
-        terminalDelegate = delegateGuard
-        installColors(TerminalPalette.ansi)
-        nativeForegroundColor = TerminalPalette.foreground
-        caretColor = TerminalPalette.caret
-        // Explicit and opaque: by default the character under the block
-        // cursor draws in the (possibly transparent) default background.
-        caretTextColor = TerminalPalette.background
-        selectedTextBackgroundColor = TerminalPalette.selectionBackground
-        selectedTextForegroundColor = TerminalPalette.selectionForeground
-        applyBackground()
-        syncMouseReporting()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not used")
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyBackground()
-    }
-
-    /// Its window's key and occlusion observers; `viewDidMoveToWindow` (Metal and focus) is in PalettedTerminalView+Metal.swift.
-    var windowFocusObservers: NotificationObservers?
-    /// A Metal frame was asked for while the view could not draw one (no
-    /// window, empty bounds); paid by `requestMetalFrame` when it can (#2554).
-    var metalFrameOwed = false
-
-    // MARK: Selection under streaming output
-
-    /// SwiftTerm clears the selection on every feed and line feed while
-    /// `allowMouseReporting` is on, whether or not the program asked for
-    /// the mouse — so Claude Code's spinner wiped an owner's selection
-    /// within a fraction of a second. Every mouse report SwiftTerm sends
-    /// also needs `mouseMode` on, so tying the flag to it changes nothing
-    /// else. SwiftTerm's `mouseModeChanged` is not open, so the flag is
-    /// synced after each output chunk (and after a reset): a chunk that
-    /// turns mouse tracking on is read with the old flag, the next one
-    /// with the new. While a program tracks the mouse, a shift-drag
-    /// selection is still cleared by its output — SwiftTerm's own rule.
-    func syncMouseReporting() {
-        allowMouseReporting = getTerminal().mouseMode != .off
-    }
-
-    /// The process's output, as the session host sends it.
-    func feedOutput(_ bytes: ArraySlice<UInt8>) {
-        feed(byteArray: bytes)
-        syncMouseReporting()
-    }
-
-    override func dataReceived(slice: ArraySlice<UInt8>) {
-        feedOutput(slice)
-    }
-
-    // MARK: Owner input (board #364)
-
-    /// `TerminalSessionProcess.onOwnerInput`.
-    var onOwnerInput: (([UInt8]) -> Void)?
-    /// `TerminalSessionProcess.onOwnerFocus`.
-    var onOwnerFocus: (() -> Void)?
-    /// Set while bytes that are not the owner's pass through `send(source:data:)`.
-    private var forwardingAppInput = false
-
-    /// The app's own bytes (`TerminalSessionProcess.sendInput`), through
-    /// SwiftTerm's input path but not counted as the owner's.
-    func sendAppInput(_ bytes: [UInt8]) {
-        forwardingAppInput = true
-        defer { forwardingAppInput = false }
-        send(data: bytes[...])
-    }
-
-    /// The terminal's own replies reach the process through here, then
-    /// `send(source:data:)`: focus reports, device attributes and mouse
-    /// reports — so an owner's click in a mouse-reporting program is
-    /// deliberately not counted as input; only keystrokes and pastes are.
-    override func send(source: Terminal, data: ArraySlice<UInt8>) {
-        if dropsTerminalReplies { return }
-        forwardingAppInput = true
-        defer { forwardingAppInput = false }
-        super.send(source: source, data: data)
-    }
-
-    /// Every byte for the process: keystrokes and pastes are the owner's.
-    /// A hosted session's bytes go to the session host instead, marked
-    /// whether they are the owner's (the host counts only those as a draft).
-    override func send(source: TerminalView, data: ArraySlice<UInt8>) {
-        let owner = !forwardingAppInput
-        if owner { onOwnerInput?(Array(data)) }
-        if let hostInput {
-            hostInput(Array(data), owner)
-            return
-        }
-        super.send(source: source, data: data)
-    }
-
-    // MARK: Session host (board #496)
-
-    /// Set for a hosted session: the bytes for the process go here, not
-    /// to the (never started) local process. `owner` is false for the
-    /// terminal's own replies and the app's input (`forwardingAppInput`).
-    var hostInput: ((_ bytes: [UInt8], _ owner: Bool) -> Void)?
-    /// Set for a hosted session: the terminal's new columns and rows.
-    var hostResize: ((_ cols: Int, _ rows: Int) -> Void)?
-    /// While set, the terminal's own replies (`send(source: Terminal, …)`)
-    /// are dropped: a hosted session's replay re-runs old queries.
-    var dropsTerminalReplies = false
-    /// The size last reported through `hostResize`.
-    private var hostSize: (cols: Int, rows: Int)?
-
-    /// SwiftTerm's `sizeChanged(source:newCols:newRows:)` is public, not
-    /// open: the grid's new size is read here, after SwiftTerm resized it.
-    override func setFrameSize(_ newSize: NSSize) {
-        let oldSize = bounds.size
-        super.setFrameSize(newSize)
-        requestMetalFrameAfterResize(from: oldSize)
-        guard hostResize != nil else { return }
-        let terminal = getTerminal()
-        if let hostSize, hostSize.cols == terminal.cols, hostSize.rows == terminal.rows { return }
-        reportHostSize()
-    }
-
-    /// Reports the current size through `hostResize`, changed or not (an
-    /// attach: the host nudges the child to redraw).
-    func reportHostSize() {
-        let terminal = getTerminal()
-        hostSize = (terminal.cols, terminal.rows)
-        hostResize?(terminal.cols, terminal.rows)
-    }
-
-    // MARK: path:line links (spec 2026-10-02 §9.5)
-
-    /// The folder `path:line` links resolve in, asked at each click (the
-    /// session's code root); nil = SwiftTerm's own handling (a standalone
-    /// terminal).
-    private var pathLinkFolderSource: (() -> String)?
-    /// The last folder asked and its path with symlinks resolved, read once
-    /// per folder: `TerminalPathLinks` refuses outside paths without
-    /// touching the disk (ruling R53).
-    private var pathLinkFolderCache: (folder: String, realPath: String?)?
-    private var openPathLink: ((TerminalPathLinks.Location) -> Void)?
-    private var openedLinkThisClick = false
-
-    func setPathLinks(folder: @escaping () -> String, open: @escaping (TerminalPathLinks.Location) -> Void) {
-        pathLinkFolderSource = folder
-        pathLinkFolderCache = nil
-        openPathLink = open
-    }
-
-    /// The folder links resolve in now, with its real path.
-    private func pathLinkFolder() -> (folder: String, realPath: String?)? {
-        guard let folder = pathLinkFolderSource?() else { return nil }
-        if let cache = pathLinkFolderCache, cache.folder == folder { return cache }
-        let entry = (folder: folder, realPath: TerminalPathLinks.FileSystem.live.realPath(folder))
-        pathLinkFolderCache = entry
-        return entry
-    }
-
-    /// SwiftTerm's ⌘-click on a link it detected: a file of the folder
-    /// opens in Files, a web URL keeps SwiftTerm's handler, anything else
-    /// (a path or `file://` outside the folder, a missing file) is no link.
-    override func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
-        openedLinkThisClick = true
-        let folder = pathLinkFolder()
-        switch Self.linkAction(for: link, folder: folder?.folder, folderRealPath: folder?.realPath) {
-        case let .open(location): openPathLink?(location)
-        case .systemHandler: super.requestOpenLink(source: source, link: link, params: params)
-        case .none: break
-        }
-    }
-
-    /// What a ⌘-clicked link does: in a workbench session a file of the
-    /// folder opens in Files (`TerminalPathLinks.action`); SwiftTerm's own
-    /// handler gets only a URL the app-wide allowlist permits
-    /// (`AllowedURLSchemes`: no `smb://`, `x-apple.systempreferences:`, …,
-    /// and in a standalone terminal no bare path either).
-    static func linkAction(for link: String, folder: String?, folderRealPath: String?) -> TerminalPathLinks.LinkAction {
-        if let folder {
-            let action = TerminalPathLinks.action(for: link, folder: folder, folderRealPath: folderRealPath)
-            guard action == .systemHandler else { return action }
-        }
-        guard let url = URL(string: link), AllowedURLSchemes.permits(url) else { return .none }
-        return .systemHandler
-    }
-
-    /// SwiftTerm detects no quoted path with a space (`"a b.txt":1`): a
-    /// ⌘-click it left alone is looked up here in the clicked line — the
-    /// rows a long path wrapped over joined back. A click on an `ask #N`
-    /// opens that ask (board #500) as `OwnerAskTerminalLinks.click` says.
-    override func mouseUp(with event: NSEvent) {
-        openedLinkThisClick = false
-        super.mouseUp(with: event)
-        if !openedLinkThisClick, let askID = askLinkID(at: event) {
-            clickedAskLink(askID, event: event)
-            return
-        }
-        guard !openedLinkThisClick, event.modifierFlags.contains(.command), event.clickCount == 1, !selectionActive,
-              let openPathLink, let cell = cell(at: event),
-              let hit = TerminalPathLinks.logicalLine(rows: screenRows(), row: cell.row, column: cell.col),
-              let candidate = TerminalPathLinks.candidate(inLine: hit.line, at: hit.column),
-              // Asked only for a path under the cursor: the root lookup
-              // (and its realpath) is not every ⌘-click's cost.
-              let folder = pathLinkFolder(),
-              let location = TerminalPathLinks.resolve(candidate, folder: folder.folder, folderRealPath: folder.realPath)
-        else { return }
-        openPathLink(location)
-    }
-
-    // MARK: ask #N links (board #500)
-
-    private var askLinkLookUp: ((Int64) async -> OwnerAsk?)?
-    private var openAskLink: ((Int64) -> Void)?
-    /// SwiftTerm's `mouseMoved` cannot be overridden from here (it is
-    /// `public`, not `open`): a tracking area of our own reports the
-    /// pointer to this object instead.
-    private lazy var askHoverTracker = AskLinkHoverTracker(view: self)
-    private var askHoverTracking: NSTrackingArea?
-    /// The link under the pointer, its card shown or being looked up.
-    private var askHover = OwnerAskTerminalLinks.Hover()
-    private var askCard: NSPopover?
-    /// A plain click's open, waiting out a double click.
-    private var pendingAskOpen: Task<Void, Never>?
-
-    func setAskLinks(lookUp: @escaping (Int64) async -> OwnerAsk?, open: @escaping (Int64) -> Void) {
-        askLinkLookUp = lookUp
-        openAskLink = open
-        if askHoverTracking == nil {
-            let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-                                      owner: askHoverTracker, userInfo: nil)
-            addTrackingArea(area)
-            askHoverTracking = area
-        }
-    }
-
-    /// The `ask #N` at the event's cell, by the number alone (whether it is
-    /// this workbench's ask is `askLinkLookUp`'s); nil without ask links.
-    private func askLinkID(at event: NSEvent) -> Int64? {
-        guard askLinkLookUp != nil, let cell = cell(at: event),
-              let hit = TerminalPathLinks.logicalLine(rows: screenRows(), row: cell.row, column: cell.col)
-        else { return nil }
-        return OwnerAskTerminalLinks.askID(inLine: hit.line, at: hit.column)
-    }
-
-    private func clickedAskLink(_ askID: Int64, event: NSEvent) {
-        let terminal = getTerminal()
-        let click = OwnerAskTerminalLinks.click(
-            clickCount: event.clickCount, command: event.modifierFlags.contains(.command), selectionActive: selectionActive,
-            mouseReporting: allowMouseReporting && terminal.mouseMode != .off
-        )
-        switch click {
-        case .openNow:
-            closeAskCard()
-            openAskLink?(askID)
-        case .openAfterDoubleClick:
-            pendingAskOpen = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
-                guard !Task.isCancelled, let self else { return }
-                self.closeAskCard()
-                self.openAskLink?(askID)
-            }
-        case .ignore:
-            break
-        }
-    }
-
-    /// A second click of a double or triple click cancels the first one's
-    /// open; any new click does.
-    /// A click also makes this the active session (`onOwnerFocus`):
-    /// SwiftTerm's `becomeFirstResponder` is not open to override.
-    override func mouseDown(with event: NSEvent) {
-        pendingAskOpen?.cancel()
-        pendingAskOpen = nil
-        if let window, window.firstResponder !== self {
-            window.makeFirstResponder(self)
-        }
-        onOwnerFocus?()
-        super.mouseDown(with: event)
-    }
-
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
-        super.viewWillMove(toWindow: newWindow)
-        pendingAskOpen?.cancel()
-        pendingAskOpen = nil
-        closeAskCard()
-    }
-
-    fileprivate func askLinkHovered(_ event: NSEvent) {
-        guard let askID = askLinkID(at: event) else {
-            closeAskCard()
-            return
-        }
-        guard let askLinkLookUp, let token = askHover.enter(askID) else {
-            // Still over the link whose card is up: keep the hand.
-            if askCard != nil { NSCursor.pointingHand.set() }
-            return
-        }
-        closeCard()
-        let anchor = cellRect(at: event)
-        Task { @MainActor [weak self] in
-            // A number naming no ask of this workbench shows nothing.
-            guard let ask = await askLinkLookUp(askID), let self, self.askHover.isCurrent(token), self.window != nil
-            else { return }
-            self.showAskCard(ask, at: anchor)
-        }
-    }
-
-    /// The pointer left the link (or the view its window): no card, no hand.
-    fileprivate func closeAskCard() {
-        askHover.leave()
-        closeCard()
-    }
-
-    private func closeCard() {
-        guard let askCard else { return }
-        askCard.close()
-        self.askCard = nil
-        NSCursor.iBeam.set()
-    }
-
-    private func showAskCard(_ ask: OwnerAsk, at anchor: NSRect) {
-        closeCard()
-        let popover = NSPopover()
-        popover.behavior = .semitransient
-        popover.animates = false
-        popover.contentViewController = NSHostingController(rootView: OwnerAskLinkCard(ask: ask))
-        popover.show(relativeTo: anchor, of: self, preferredEdge: .maxY)
-        askCard = popover
-        NSCursor.pointingHand.set()
-    }
-
-    /// The cell under the pointer, in this view's coordinates (`cell(at:)`'s
-    /// grid); a zero rect at the pointer off the grid.
-    private func cellRect(at event: NSEvent) -> NSRect {
-        guard let cell = cell(at: event), let size = cellSize() else {
-            return NSRect(origin: convert(event.locationInWindow, from: nil), size: .zero)
-        }
-        return NSRect(x: CGFloat(cell.col) * size.width, y: frame.height - CGFloat(cell.row + 1) * size.height,
-                      width: size.width, height: size.height)
-    }
-
-    /// The visible rows, one character per cell (an empty cell a space, the
-    /// cell a wide character spills into `TerminalPathLinks.wideSpill`),
-    /// with their soft-wrap marks.
-    private func screenRows() -> [TerminalPathLinks.Row] {
-        let terminal = getTerminal()
-        return (0..<terminal.rows).map { row in
-            guard let line = terminal.getLine(row: row) else { return TerminalPathLinks.Row(text: "", continuesAbove: false) }
-            var text = ""
-            for col in 0..<line.count {
-                let cell = line[col]
-                if cell.getCharacter() != "\u{0}" {
-                    text.append(terminal.getCharacter(for: cell))
-                } else {
-                    text.append(col > 0 && line[col - 1].width == 2 ? TerminalPathLinks.wideSpill : " ")
-                }
-            }
-            return TerminalPathLinks.Row(text: text, continuesAbove: line.isWrapped)
-        }
-    }
-
-    /// The visible row and column under the pointer, by SwiftTerm's own
-    /// cell size (the font's "W" advance on the pixel grid; the optimal
-    /// frame's height over the rows).
-    private func cell(at event: NSEvent) -> (row: Int, col: Int)? {
-        let terminal = getTerminal()
-        guard terminal.cols > 0, let size = cellSize() else { return nil }
-        let point = convert(event.locationInWindow, from: nil)
-        let row = Int((frame.height - point.y) / size.height)
-        let col = Int(point.x / size.width)
-        guard (0..<terminal.rows).contains(row), (0..<terminal.cols).contains(col) else { return nil }
-        return (row, col)
-    }
-
-    /// One cell's size; nil before the terminal has rows.
-    private func cellSize() -> NSSize? {
-        let terminal = getTerminal()
-        guard terminal.rows > 0 else { return nil }
-        let scale = window?.backingScaleFactor ?? 2
-        let advance = font.advancement(forGlyph: font.glyph(withName: "W")).width
-        let cellHeight = getOptimalFrameSize().height / CGFloat(terminal.rows)
-        guard cellHeight > 0 else { return nil }
-        return NSSize(width: max(1, (advance * scale).rounded() / scale), height: cellHeight)
-    }
-
-    /// SwiftTerm's ⌘-hover link preview is the one text field it adds; it
-    /// draws its text in the default background, invisible at opacity 0.
-    override func didAddSubview(_ subview: NSView) {
-        super.didAddSubview(subview)
-        (subview as? NSTextField)?.textColor = TerminalPalette.background
-        liftOverlaysIfMetalView(subview)
-    }
-
-    /// Through `backgroundOpacity`, not a bare `nativeBackgroundColor`: its
-    /// setter also flushes SwiftTerm's colour cache, so text already drawn
-    /// does not keep the previous background. Either setter repaints the
-    /// layer the host's margin mirrors — an appearance change re-applies the
-    /// palette background over any OSC 11 colour the program set.
-    private func applyBackground() {
-        nativeBackgroundColor = TerminalPalette.background
-        backgroundOpacity = TerminalPalette.backgroundOpacity(for: effectiveAppearance)
-        keepLayerBackgroundUnderMetal()
-    }
-}
-
-/// The owner of `PalettedTerminalView`'s ask-link tracking area: moves over
-/// the terminal show an `ask #N`'s card, leaving it closes the card.
-@MainActor
-private final class AskLinkHoverTracker: NSResponder {
-    private weak var view: PalettedTerminalView?
-
-    init(view: PalettedTerminalView) {
-        self.view = view
-        super.init()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not used")
-    }
-
-    override func mouseMoved(with event: NSEvent) { view?.askLinkHovered(event) }
-    override func mouseExited(with event: NSEvent) { view?.closeAskCard() }
 }
 
 extension TerminalLaunch {

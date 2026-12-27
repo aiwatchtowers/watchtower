@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"fmt"
 	"time"
+
+	"watchtower/internal/agentkind"
 )
 
 // RecentWorkbenchSession is an agent terminal session of a workbench, as the
@@ -19,10 +21,10 @@ type RecentWorkbenchSession struct {
 // ListWorkbenchTerminalSessionsSince lists the agent sessions (claude, codex)
 // bound to a workbench and active at or after since, oldest id first.
 func (db *DB) ListWorkbenchTerminalSessionsSince(since time.Time) ([]RecentWorkbenchSession, error) {
-	rows, err := db.Query(`SELECT id, project_id, kind, folder_path, claude_session_id, agent_transcript_path, last_active_at,
+	rows, err := db.Query(`SELECT id, project_id, kind, folder_path, agent_session_id, agent_transcript_path, last_active_at,
 			automation_run_id IS NOT NULL
 		FROM terminal_sessions
-		WHERE project_id IS NOT NULL AND kind IN ('claude','codex') AND last_active_at >= ? AND `+NotDeletingSQL+`
+		WHERE project_id IS NOT NULL AND kind IN `+agentkind.SQLKinds()+` AND last_active_at >= ? AND `+NotDeletingSQL+`
 		ORDER BY id`, since.UTC().Format(time.RFC3339))
 	if err != nil {
 		return nil, fmt.Errorf("listing recent workbench sessions: %w", err)

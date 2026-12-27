@@ -38,7 +38,7 @@ final class WorkbenchesViewModelSessionTargetTests: XCTestCase {
             let pid = try TestDatabase.insertWorkbench(db, name: "acme", folder: "/tmp/acme")
             return try TerminalSessionQueries.create(db, .init(
                 projectID: pid, kind: .claude, title: "s", folderPath: "/tmp/acme",
-                claudeSessionID: UUID().uuidString.lowercased()
+                agentSessionID: UUID().uuidString.lowercased()
             ))
         }
     }

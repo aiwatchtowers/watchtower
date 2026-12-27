@@ -504,7 +504,7 @@ func TestHintsC5_CodexPauses(t *testing.T) {
 	_, _, by = walkSpend(codex, s, nil, nil, time.Time{}, time.Time{})
 	hs := hintsOf(Hints(weekInput(7, by)), "C5")
 	require.Len(t, hs, 1)
-	assert.Equal(t, English.f("c5.action.compaction"), hs[0].Action)
+	assert.Equal(t, English.f("c5.action.compaction.any"), hs[0].Action, "no wording of Codex's own: the neutral one")
 	assert.Contains(t, hs[0].Finding, "after compactions")
 	assert.NotContains(t, hs[0].Finding, "pause", "compactions only: the finding names no pauses")
 }
@@ -512,7 +512,7 @@ func TestHintsC5_CodexPauses(t *testing.T) {
 // C4's advice is the harness's with the larger share of the code read.
 func TestHintsC4_ActionByProvider(t *testing.T) {
 	mixed := func(codex, claude float64) Hint {
-		spend := map[string]*DaySpend{"x": {period: periodSpend{codex: true, bashRead: codex}}, "y": {period: periodSpend{bashRead: claude}}}
+		spend := map[string]*DaySpend{"x": {period: periodSpend{agent: agentlog.AgentCodex, bashRead: codex}}, "y": {period: periodSpend{bashRead: claude}}}
 		hs := hintsOf(Hints(weekInput(7, spend)), "C4")
 		require.Len(t, hs, 1)
 		return hs[0]
@@ -529,7 +529,7 @@ func TestHintsC4_ActionByProvider(t *testing.T) {
 	assert.Contains(t, cl.Finding, "Read, Grep and Glob")
 	assert.NotEqual(t, English.f("c4.action"), English.f("c4.action.codex"))
 	ru := hintsOf(Hints(func() HintInput {
-		in := weekInput(7, map[string]*DaySpend{"x": {period: periodSpend{codex: true, bashRead: 10}}})
+		in := weekInput(7, map[string]*DaySpend{"x": {period: periodSpend{agent: agentlog.AgentCodex, bashRead: 10}}})
 		in.Lang = Russian
 		return in
 	}()), "C4")
@@ -546,7 +546,7 @@ func TestHintsC4_ActionByProvider(t *testing.T) {
 		"each harness's own way of reading code would save about $19.00 a week: Codex $10.00, Claude $9.00", both.Finding)
 	assert.NotContains(t, both.Finding, "rg and capped output", "no one harness's tool is the saver")
 	bothRu := hintsOf(Hints(func() HintInput {
-		in := weekInput(7, map[string]*DaySpend{"x": {period: periodSpend{codex: true, bashRead: 20}}, "y": {period: periodSpend{bashRead: 18}}})
+		in := weekInput(7, map[string]*DaySpend{"x": {period: periodSpend{agent: agentlog.AgentCodex, bashRead: 20}}, "y": {period: periodSpend{bashRead: 18}}})
 		in.Lang = Russian
 		return in
 	}()), "C4")
@@ -706,4 +706,37 @@ func allRulesInput() (HintInput, evset) {
 		"s2": {UUID: "s2", Subagents: Subagents{Foreground: 3, AvgParallel: 1}, CostUSD: 100, CacheReadShare: 0.1},
 	}
 	return in, s
+}
+
+// Copilot reads AGENTS.md and has its own view, rg and glob tools: C4 names
+// them, not Claude Code's, and a pause is no re-write of its cache.
+func TestHintsC4_CopilotAdvice(t *testing.T) {
+	for _, lang := range []Lang{English, Russian} {
+		in := weekInput(7, map[string]*DaySpend{"x": {period: periodSpend{agent: "copilot", bashRead: 10}}})
+		in.Lang = lang
+		hs := hintsOf(Hints(in), "C4")
+		require.Len(t, hs, 1)
+		assert.Contains(t, hs[0].Action, "AGENTS.md")
+		assert.Contains(t, hs[0].Action, "view, rg")
+		assert.NotContains(t, hs[0].Action, "CLAUDE.md")
+		assert.Contains(t, hs[0].Finding, "view, rg")
+		assert.NotContains(t, hs[0].Finding, "Read, Grep")
+	}
+	assert.False(t, pauseExpires("copilot"))
+}
+
+// OpenCode reads AGENTS.md and has its own read, grep and glob tools: C4 never
+// sends its owner to CLAUDE.md.
+func TestHintsC4_OpenCodeAdvice(t *testing.T) {
+	for _, lang := range []Lang{English, Russian} {
+		in := weekInput(7, map[string]*DaySpend{"x": {period: periodSpend{agent: "opencode", bashRead: 10}}})
+		in.Lang = lang
+		hs := hintsOf(Hints(in), "C4")
+		require.Len(t, hs, 1)
+		assert.Contains(t, hs[0].Action, "AGENTS.md")
+		assert.Contains(t, hs[0].Action, "read, grep")
+		assert.NotContains(t, hs[0].Action, "CLAUDE.md")
+		assert.Contains(t, hs[0].Finding, "read, grep")
+		assert.NotContains(t, hs[0].Finding, "Read, Grep")
+	}
 }

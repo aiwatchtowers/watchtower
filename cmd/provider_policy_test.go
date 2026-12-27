@@ -19,6 +19,7 @@ import (
 	"watchtower/internal/chat"
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness/llmclient"
 	"watchtower/internal/policy"
 	"watchtower/internal/policy/policytest"
 	"watchtower/internal/providers/transport"
@@ -76,6 +77,47 @@ func TestProviderPolicy_GeneratorRefusesNoFallback(t *testing.T) {
 	assert.True(t, errors.Is(statErr, os.ErrNotExist), "no provider process started")
 }
 
+// A spec review never leaves for a provider the policy forbids: no client of
+// its module is built and no process starts, its own or an allowed one's. A
+// provider in the list still reviews.
+func TestProviderPolicy_SpecReviewRefused(t *testing.T) {
+	for _, id := range append([]string{"claude", "codex"}, folderToolsProviders(t)...) {
+		review := func(t *testing.T, allowed, bin string) (built int, err error) {
+			policytest.Set(t, map[string]any{"AllowedAIProviders": []any{allowed}})
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("CODEX_HOME", t.TempDir())
+			builds := recordModuleBuilds(t, func(llmclient.Options) (ai.Provider, func(), error) {
+				return answeringProvider{text: "ok"}, nil, nil
+			})
+			cfg := &config.Config{ClaudePath: bin, CodexPath: bin, AI: config.AIConfig{Provider: id}}
+			_, _, err = (&specReviewCLIAgent{cfg: cfg, model: "strong"}).Review(t.Context(), t.TempDir(), "sys", "user")
+			return len(*builds), err
+		}
+		t.Run(id+"/forbidden", func(t *testing.T) {
+			other := "claude"
+			if id == other {
+				other = "codex"
+			}
+			bin, marker := writeMarkerStub(t)
+			built, err := review(t, other, bin)
+			assert.ErrorIs(t, err, policy.ErrNotAllowed)
+			assert.Zero(t, built, "no module client is built")
+			assert.NoFileExists(t, marker, "no provider process started")
+		})
+		t.Run(id+"/allowed", func(t *testing.T) {
+			stub := newClaudeStub(t, "not a CLI answer")
+			built, err := review(t, id, stub.path)
+			assert.NotErrorIs(t, err, policy.ErrNotAllowed)
+			if id == "claude" || id == "codex" {
+				assert.FileExists(t, filepath.Join(stub.dir, "argv"), "the reviewer ran")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, 1, built)
+		})
+	}
+}
+
 type countingGenerator struct{ calls int }
 
 func (g *countingGenerator) Generate(context.Context, string, string, string) (string, *digest.Usage, string, error) {
@@ -108,7 +150,7 @@ func TestProviderPolicy_ProviderFlagRefused(t *testing.T) {
 	flagProvider = "ollama"
 	t.Cleanup(func() { flagProvider = orig })
 	cfg := &config.Config{}
-	applyProviderOverride(cfg)
+	require.NoError(t, applyProviderOverride(cfg))
 	_, _, _, err := cliGenerator(cfg).Generate(context.Background(), "", "", "")
 	require.ErrorIs(t, err, policy.ErrNotAllowed)
 	assert.Contains(t, err.Error(), "AI provider ollama")

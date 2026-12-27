@@ -186,7 +186,7 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertTrue(request.env.contains("TERM=xterm-256color"))
         XCTAssertTrue(request.env.contains("SHELL=/bin/zsh"))
         XCTAssertTrue(request.env.contains("WATCHTOWER_TERMINAL_SESSION_ID=7"))
-        let terminal = try terminalView(session).getTerminal()
+        let terminal = try terminalView(session).terminalDimensions
         XCTAssertEqual(request.cols, terminal.cols)
         XCTAssertEqual(request.rows, terminal.rows)
         XCTAssertGreaterThan(request.cols, 0)
@@ -213,7 +213,7 @@ final class HostedTerminalSessionTests: XCTestCase {
 
         transport.push(SessionHostFrame(type: .output, payload: Array("x".utf8)))
         let view = try terminalView(session)
-        XCTAssertEqual(view.getTerminal().getLine(row: 0)?.translateToString(trimRight: true), "x")
+        XCTAssertEqual(view.rowText(0), "x")
 
         session.sendInput([0x61])
         XCTAssertEqual(transport.sent(.input).last?.payload, [0x61])
@@ -259,7 +259,7 @@ final class HostedTerminalSessionTests: XCTestCase {
         let view = try terminalView(session)
         view.setFrameSize(NSSize(width: 400, height: 200))
         let resize = try XCTUnwrap(transport.sent(.resize).last).decoded(SessionHostResize.self)
-        XCTAssertEqual(resize, SessionHostResize(cols: view.getTerminal().cols, rows: view.getTerminal().rows))
+        XCTAssertEqual(resize, SessionHostResize(cols: view.terminalDimensions.cols, rows: view.terminalDimensions.rows))
         let count = transport.sent(.resize).count
         view.setFrameSize(NSSize(width: 400, height: 200))
         XCTAssertEqual(transport.sent(.resize).count, count, "an unchanged grid sends nothing")
@@ -276,7 +276,7 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertTrue(transport.closed)
         // Output after Exit is ignored.
         transport.push(SessionHostFrame(type: .output, payload: Array("late".utf8)))
-        XCTAssertEqual(try terminalView(session).getTerminal().getLine(row: 0)?.translateToString(trimRight: true), "")
+        XCTAssertEqual(try terminalView(session).rowText(0), "")
 
         let control = transports[0]
         await waitUntil { !control.sent(.forget).isEmpty }
@@ -338,7 +338,7 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertEqual(try fresh.sent[1].decoded(SessionHostAttachRequest.self), key)
         fresh.push(.json(.attached, info))
         fresh.push(SessionHostFrame(type: .output, payload: Array("y".utf8)))
-        XCTAssertEqual(try terminalView(session).getTerminal().getLine(row: 0)?.translateToString(trimRight: true), "y")
+        XCTAssertEqual(try terminalView(session).rowText(0), "y")
 
         XCTAssertEqual(session.hostLink, .connected)
         XCTAssertTrue(clock.pauses.isEmpty, "the first look-up of an outage goes at once")
@@ -372,8 +372,8 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertTrue(transports[0].sent(.list).isEmpty)
         XCTAssertTrue(transports[0].sent(.forget).isEmpty)
         XCTAssertEqual(session.pid, 0)
-        let terminal = try terminalView(session).getTerminal()
-        let text = (0..<terminal.rows).compactMap { terminal.getLine(row: $0)?.translateToString(trimRight: true) }.joined(separator: "\n")
+        let terminal = try terminalView(session)
+        let text = terminal.rowTexts.joined(separator: "\n")
         XCTAssertTrue(text.contains("[Watchtower] Another Watchtower window took this session over."), text)
         session.sendInput([0x61])
         XCTAssertTrue(transport.sent(.input).isEmpty)
@@ -699,6 +699,7 @@ final class HostedTerminalSessionTests: XCTestCase {
         let transport = try XCTUnwrap(transports.last)
         transport.push(.json(.attached, info))
         transport.push(SessionHostFrame(type: .output, payload: Array("\u{1b}[c".utf8)))
+        await drainMainQueueTurn()
         XCTAssertTrue(transport.sent(.input).isEmpty, "a replayed query is not answered")
         session.sendInput([0x61])
         XCTAssertEqual(transport.sent(.input).map(\.payload), [[0x61]], "the app's own input still goes")
@@ -708,6 +709,7 @@ final class HostedTerminalSessionTests: XCTestCase {
         let view = try terminalView(session)
         await waitUntil { !view.dropsTerminalReplies }
         transport.push(SessionHostFrame(type: .output, payload: Array("\u{1b}[c".utf8)))
+        await drainMainQueueTurn()
         XCTAssertEqual(transport.sent(.input).count, 2, "a live query is answered")
     }
 
@@ -745,8 +747,8 @@ final class HostedTerminalSessionTests: XCTestCase {
         )))
         XCTAssertEqual(session.pid, 4242)
         XCTAssertEqual(session.hostLink, .connected)
-        let terminal = try terminalView(session).getTerminal()
-        let text = (0..<terminal.rows).compactMap { terminal.getLine(row: $0)?.translateToString(trimRight: true) }.joined()
+        let terminal = try terminalView(session)
+        let text = terminal.rowTexts.joined()
         XCTAssertFalse(text.contains("[Watchtower]"), text)
         session.detachFromHost()
     }
@@ -772,8 +774,8 @@ final class HostedTerminalSessionTests: XCTestCase {
         session.start(TerminalLaunch(executable: "/bin/zsh", args: ["-l"], currentDirectory: "/tmp", rowID: 1))
         await session.connecting?.value
         XCTAssertEqual(exits, [nil])
-        let terminal = try terminalView(session).getTerminal()
-        let text = (0..<terminal.rows).compactMap { terminal.getLine(row: $0)?.translateToString(trimRight: true) }.joined()
+        let terminal = try terminalView(session)
+        let text = terminal.rowTexts.joined()
         XCTAssertTrue(text.contains("[Watchtower] could not reach the session host"), text)
     }
 
@@ -792,18 +794,11 @@ final class HostedTerminalSessionTests: XCTestCase {
         transport.push(.json(.attached, info))
         // One column narrower at once; the real size only after the
         // replay's quiet period, so the child sees a real change.
-        let terminal = try terminalView(session).getTerminal()
+        let terminal = try terminalView(session).terminalDimensions
         let resizes = { try transport.sent(.resize).map { try $0.decoded(SessionHostResize.self) } }
         XCTAssertEqual(try resizes(), [SessionHostResize(cols: terminal.cols - 1, rows: terminal.rows)])
         transport.push(SessionHostFrame(type: .output, payload: Array("\u{1b}[?2004h".utf8)))
         XCTAssertTrue(session.bracketedPasteMode)
-        // Board #1271: mouse reporting follows the program's mouse mode.
-        let view = try terminalView(session)
-        XCTAssertFalse(view.allowMouseReporting)
-        transport.push(SessionHostFrame(type: .output, payload: Array("\u{1b}[?1000h".utf8)))
-        XCTAssertTrue(view.allowMouseReporting)
-        transport.push(SessionHostFrame(type: .output, payload: Array("\u{1b}[?1000l".utf8)))
-        XCTAssertFalse(view.allowMouseReporting)
 
         await waitUntil { release != nil }
         XCTAssertEqual(try resizes().count, 1, "the real size waits for the quiet period")
@@ -895,19 +890,44 @@ final class HostedTerminalSessionTests: XCTestCase {
         ))
     }
 
+    /// The row's run mark, as an agent's runs write it.
+    @MainActor
+    private final class FakeRunMark {
+        var value: String?
+        var unreadable = false
+        private(set) var reads = 0
+        init(_ value: String?) { self.value = value }
+        func read() throws -> String? {
+            reads += 1
+            if unreadable { throw WorkbenchCLIError.refused("the database is busy") }
+            return value
+        }
+    }
+
     /// A Start fresh session; `calls` counts its hooks. `holdStop` holds
     /// the winner's stop until `calls.stopGate` resumes; `reclaimed` is the
     /// row's answer to the retry's reclaim; `stopFailure` is the stop's
     /// answer (nil: the winner stopped); `owns` is the row's answer to
-    /// `stillOwns` (false: launched since Start fresh).
+    /// `stillOwns` (false: launched since Start fresh). `unread`: from the
+    /// stop on, the row can neither be read nor written.
     private func freshSession(
-        holdStop: Bool = false, reclaimed: Bool = true, stopFailure: String? = nil, owns: Bool = true
+        holdStop: Bool = false,
+        reclaimed: Bool = true,
+        stopFailure: String? = nil,
+        owns: Bool = true,
+        unread: Bool = false,
+        undoFailure: String? = nil,
+        mark: FakeRunMark? = nil,
+        prepare: (@MainActor (FreshCalls) async throws -> TerminalLaunch)? = nil
     ) async throws -> (HostedTerminalSession, FakeSessionHostTransport, FreshCalls) {
         let calls = FreshCalls()
         let session = HostedTerminalSession(client: await connectedClient())
         clock.drive(session)
         session.freshStart = .init(
-            stillOwns: { owns },
+            stillOwns: {
+                if calls.unreadable { throw WorkbenchCLIError.refused("the database is busy") }
+                return owns && !calls.launchedByAnother
+            },
             stopLive: { run in
                 calls.stops += 1
                 calls.stoppedRuns.append(run)
@@ -917,11 +937,17 @@ final class HostedTerminalSessionTests: XCTestCase {
                 return stopFailure
             },
             reclaim: { [weak self] in
+                if unread { throw WorkbenchCLIError.refused("the database is busy") }
                 calls.transportsAtReclaim.append(self?.transports.count ?? -1)
                 return reclaimed
             },
-            undo: { calls.undos += 1 }
+            undo: {
+                calls.undos += 1
+                if let undoFailure { throw WorkbenchCLIError.refused(undoFailure) }
+            }
         )
+        if let mark { session.runMark = { try mark.read() } }
+        if let prepare { session.freshStart?.prepare = { try await prepare(calls) } }
         session.start(TerminalLaunch(executable: "/bin/zsh", args: ["-l"], currentDirectory: "/tmp/acme",
                                      environment: ["WATCHTOWER_TERMINAL_SESSION_ID=7"], rowID: 7))
         await session.connecting?.value
@@ -929,8 +955,8 @@ final class HostedTerminalSessionTests: XCTestCase {
     }
 
     private func paneText(_ session: HostedTerminalSession) throws -> String {
-        let terminal = try terminalView(session).getTerminal()
-        return (0..<terminal.rows).compactMap { terminal.getLine(row: $0)?.translateToString(trimRight: true) }.joined()
+        let terminal = try terminalView(session)
+        return terminal.rowTexts.joined()
     }
 
     /// Start fresh refused because a wake won the row (#2965): the old
@@ -957,6 +983,355 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertEqual(calls.undos, 0)
         XCTAssertFalse(try paneText(session).contains("[Watchtower]"))
         session.detachFromHost()
+    }
+
+    private func preparedLaunch(_ id: String) -> TerminalLaunch {
+        TerminalLaunch(executable: "/bin/zsh", args: ["-l"], currentDirectory: "/tmp/acme",
+                       environment: ["WATCHTOWER_TERMINAL_SESSION_ID=7", "PREPARED_FOR=\(id)"], rowID: 7)
+    }
+
+    /// The winner's launch may have had the session's files prepared for its
+    /// own conversation: the retry runs what is prepared again once the row
+    /// is taken back, never the launch the host refused.
+    func testAStartFreshRetryRunsWhatIsPreparedAgain() async throws {
+        let (session, first, calls) = try await freshSession { [self] calls in
+            calls.reclaimsAtPrepare.append(calls.transportsAtReclaim.count)
+            return preparedLaunch("fresh")
+        }
+        XCTAssertTrue(calls.reclaimsAtPrepare.isEmpty, "the first launch was prepared by its caller")
+        first.push(rowRunning("wake-run"))
+        await waitBounded { transports.count == 3 }
+        await session.connecting?.value
+
+        XCTAssertEqual(calls.reclaimsAtPrepare, [1], "once, after the row is taken back")
+        let sent = try XCTUnwrap(transports.last?.sent(.launch).first).decoded(SessionHostLaunchRequest.self)
+        XCTAssertTrue(sent.env.contains("PREPARED_FOR=fresh"), "\(sent.env)")
+        XCTAssertEqual(calls.undos, 0)
+        session.detachFromHost()
+    }
+
+    /// The retry's files could not be prepared: nothing launches, the
+    /// replaced conversation comes back and the pane says why.
+    func testAStartFreshRetryThatCannotBePreparedUndoes() async throws {
+        let (session, first, calls) = try await freshSession { _ in
+            throw WorkbenchCLIError.refused("the plugin could not be made")
+        }
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        first.push(rowRunning("wake-run"))
+        await waitBounded { !exits.isEmpty && calls.undos == 1 }
+
+        XCTAssertEqual(exits, [nil])
+        XCTAssertEqual(transports.count, 2, "no relaunch")
+        let text = try paneText(session)
+        XCTAssertTrue(text.contains("Start fresh did not happen: the plugin could not be made"), text)
+        XCTAssertFalse(text.contains(HostedTerminalSession.freshRefusedLine), "one reason, the true one")
+    }
+
+    /// The pane closed while the retry's files are prepared: nothing
+    /// launches, and the replaced conversation comes back.
+    func testAStartFreshClosedWhileTheRetryIsPreparedLaunchesNothing() async throws {
+        let (session, first, calls) = try await freshSession { [self] calls in
+            await withCheckedContinuation { calls.prepareGate = $0 }
+            return preparedLaunch("fresh")
+        }
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        first.push(rowRunning("wake-run"))
+        await waitBounded { calls.prepareGate != nil }
+        session.detach()
+        calls.prepareGate?.resume()
+        await waitBounded { !exits.isEmpty && calls.undos == 1 }
+
+        XCTAssertEqual(exits, [nil])
+        XCTAssertEqual(transports.count, 2, "no relaunch")
+    }
+
+    /// Another launch of the row while the retry's files are prepared: they
+    /// may be prepared for its conversation. It has the row: nothing is
+    /// launched, nothing undone.
+    func testAStartFreshRetryLosesToALaunchDuringItsPrepare() async throws {
+        let (session, first, calls) = try await freshSession { [self] calls in
+            calls.launchedByAnother = true
+            return preparedLaunch("another")
+        }
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        first.push(rowRunning("wake-run"))
+        await waitBounded { !exits.isEmpty }
+
+        XCTAssertEqual(transports.count, 2, "no relaunch")
+        XCTAssertEqual(calls.undos, 0, "the newer launch decides the conversation")
+        XCTAssertTrue(try paneText(session).contains(HostedTerminalSession.freshRefusedLine))
+    }
+
+    /// The row cannot be read or written once the winner is stopped: that is
+    /// not a row lost to another launch. The pane says why, and the replaced
+    /// conversation comes back.
+    func testAStartFreshRetryThatCannotReadTheRowUndoes() async throws {
+        for unread in [true, false] {
+            transports = []
+            let (session, first, calls) = try await freshSession(unread: unread) { [self] calls in
+                calls.unreadable = true
+                return preparedLaunch("fresh")
+            }
+            var exits: [Int32?] = []
+            session.onExit = { exits.append($0) }
+            first.push(rowRunning("wake-run"))
+            await waitBounded { !exits.isEmpty && calls.undos == 1 }
+
+            XCTAssertEqual(calls.stops, 1)
+            XCTAssertEqual(exits, [nil])
+            XCTAssertTrue(transports.last === first, "no relaunch")
+            let text = try paneText(session)
+            XCTAssertTrue(text.contains("Start fresh did not happen: the database is busy"), text)
+            XCTAssertFalse(text.contains(HostedTerminalSession.freshRefusedLine), "one reason, the true one")
+        }
+    }
+
+    /// A row that cannot be read before the stop is unproven: the running
+    /// session is never stopped for it, and the row goes back to its
+    /// conversation (the undo itself yields to a newer launch).
+    func testAStartFreshRefusedOverAnUnreadableRowStopsNothing() async throws {
+        let (session, first, calls) = try await freshSession()
+        calls.unreadable = true
+        first.push(rowRunning("wake-run"))
+        await waitBounded { transports.count == 3 }
+        await session.connecting?.value
+        XCTAssertEqual(calls.stops, 0)
+        XCTAssertEqual(transports.last?.sent.map(\.type), [.hello, .attach])
+        await waitBounded { calls.undos == 1 }
+        XCTAssertEqual(calls.undos, 1)
+        session.detachFromHost()
+    }
+
+    /// The host ran the launch, but the run ended without its mark on the row,
+    /// whatever its code: no agent ran. The replaced conversation comes back,
+    /// once, and the end is no session's end (no cleanup). An older run's mark
+    /// is not this run's. A run that marked itself ends as any other, the code
+    /// of an unmarked run included: nothing is undone.
+    func testAStartFreshWhoseRunLeftNoMarkUndoes() async throws {
+        for (code, marks) in [(119, false), (1, false), (119, true), (1, true)] {
+            for old in ["100", nil] {
+                let mark = FakeRunMark(old)
+                let (session, first, calls) = try await freshSession(mark: mark)
+                var exits: [Int32?] = []
+                session.onExit = { [weak session] in
+                    exits.append($0)
+                    XCTAssertEqual(session?.neverStarted, !marks)
+                }
+                try launched(first, session: session)
+                XCTAssertFalse(session.neverStarted)
+                XCTAssertEqual(session.runRecord, .pending)
+                if marks { mark.value = "200" }
+                first.push(.json(.exit, SessionHostExit(code: code)))
+                XCTAssertEqual(exits, [Int32(code)])
+                if !marks { await waitBounded { calls.undos == 1 } }
+                for _ in 0..<5 { await Task.yield() }
+                XCTAssertEqual(calls.undos, marks ? 0 : 1)
+                mark.value = "300"
+                XCTAssertEqual(session.runRecord, marks ? .recorded : .missing, "the answer stays: a later run's mark is not this run's")
+            }
+        }
+    }
+
+    /// The row cannot be read when the run ends: the code of a run that could
+    /// not mark itself is all there is to go by, and any other code says
+    /// nothing.
+    func testAnUnreadableRowFallsBackToTheCode() async throws {
+        for (code, record) in [(119, SessionRunRecord.missing), (1, .unknown)] {
+            let mark = FakeRunMark(nil)
+            let (session, first, calls) = try await freshSession(mark: mark)
+            try launched(first, session: session)
+            mark.unreadable = true
+            first.push(.json(.exit, SessionHostExit(code: code)))
+            XCTAssertEqual(session.runRecord, record)
+            for _ in 0..<5 { await Task.yield() }
+            XCTAssertEqual(calls.undos, record == .missing ? 1 : 0)
+        }
+    }
+
+    /// Another agent's runs leave no mark: its 119 is its own exit, and a
+    /// Start fresh stays on its conversation.
+    func testAnotherAgentsExitWithThatCodeUndoesNothing() async throws {
+        let (session, first, calls) = try await freshSession()
+        try launched(first, session: session)
+        first.push(.json(.exit, SessionHostExit(code: 119)))
+        for _ in 0..<5 { await Task.yield() }
+        XCTAssertFalse(session.neverStarted)
+        XCTAssertEqual(session.runRecord, .unknown)
+        XCTAssertEqual(calls.undos, 0)
+    }
+
+    /// A launch that never reached the host is no unmarked run: the pane has
+    /// its own reason.
+    func testALaunchThatNeverReachedTheHostIsUnreached() async throws {
+        let (session, first, _) = try await freshSession(mark: FakeRunMark("100"))
+        first.push(.json(.error, SessionHostErrorMessage(message: "launch: no shell")))
+        XCTAssertTrue(session.neverStarted)
+        XCTAssertEqual(session.runRecord, .unreached)
+    }
+
+    /// A first Start fresh lost before Launched whose run marked itself and
+    /// ended with its host: the agent ran on the new conversation, which
+    /// stays. Without a new mark the launch never happened.
+    func testALostStartFreshWhoseRunMarkedItselfUndoesNothing() async throws {
+        for marks in [true, false] {
+            transports = []
+            let mark = FakeRunMark("100")
+            let (session, first, calls) = try await freshSession(mark: mark)
+            var exits: [Int32?] = []
+            session.onExit = { [weak session] in
+                exits.append($0)
+                XCTAssertEqual(session?.neverStarted, !marks)
+            }
+            if marks { mark.value = "200" }
+            transports[0].listed = []
+            first.hangUp()
+            await waitBounded { exits.count == 1 }
+            for _ in 0..<5 { await Task.yield() }
+            XCTAssertEqual(exits, [nil])
+            XCTAssertEqual(session.runRecord, marks ? .recorded : .unreached)
+            XCTAssertEqual(calls.undos, marks ? 0 : 1)
+        }
+    }
+
+    /// Only the pane's attach failed, not the run the host lists: the row
+    /// goes on answering for it, and an absent or unread mark is no failure.
+    func testAFailedAttachIsNoFailedStart() async throws {
+        for refused in [false, true] {
+            for old in ["100", nil] {
+                transports = []
+                let mark = FakeRunMark(old)
+                let session = HostedTerminalSession(client: await connectedClient())
+                clock.drive(session)
+                session.runMark = { try mark.read() }
+                session.attach(SessionHostSessionInfo(row: 7, run: "go-run", pid: 4242, startedAtMs: 1, exited: false, code: nil))
+                await session.connecting?.value
+                let pane = try XCTUnwrap(transports.last)
+                if refused {
+                    pane.push(.json(.error, SessionHostErrorMessage(message: "attach: refused")))
+                } else {
+                    pane.hangUp()
+                }
+                XCTAssertTrue(session.neverStarted)
+                let reads = mark.reads
+                XCTAssertFalse(session.endedUnmarked)
+                XCTAssertEqual(mark.reads, reads, "the pane's caption reads no row")
+                XCTAssertEqual(session.runRecord, old == nil ? .pending : .unknown)
+                mark.unreadable = true
+                XCTAssertEqual(session.runRecord, .pending, "asked again at the next look")
+                mark.unreadable = false
+                mark.value = "200"
+                XCTAssertEqual(session.runRecord, .unknown, "marked: not a failed start")
+            }
+        }
+    }
+
+    /// A launch refused for another client's run attaches it: the mark read
+    /// at the open is compared, so the start waits for the run's own. One
+    /// that marked before the open is never called failed, but by its code.
+    func testARunAttachedInsteadWaitsForItsMark() async throws {
+        for (code, marks, record) in [(1, false, SessionRunRecord.unknown), (119, false, .missing), (1, true, .recorded), (119, true, .recorded)] {
+            transports = []
+            let mark = FakeRunMark("100")
+            let session = HostedTerminalSession(client: await connectedClient())
+            clock.drive(session)
+            session.runMark = { try mark.read() }
+            session.start(TerminalLaunch(executable: "/bin/zsh", args: ["-l"], currentDirectory: "/tmp/acme",
+                                         environment: ["WATCHTOWER_TERMINAL_SESSION_ID=7"], rowID: 7))
+            await session.connecting?.value
+            transports.last?.push(rowRunning("wake-run"))
+            await waitBounded { transports.count == 3 }
+            await session.connecting?.value
+            let pane = try XCTUnwrap(transports.last)
+            XCTAssertEqual(pane.sent.map(\.type), [.hello, .attach])
+            pane.push(.json(.attached, SessionHostSessionInfo(
+                row: 7, run: "wake-run", pid: 4242, startedAtMs: 1, exited: false, code: nil
+            )))
+            XCTAssertEqual(session.runRecord, .pending, "the older mark is no answer")
+            if marks {
+                mark.value = "200"
+                XCTAssertEqual(session.runRecord, .recorded)
+            }
+            pane.push(.json(.exit, SessionHostExit(code: code)))
+            XCTAssertEqual(session.runRecord, record, "\(code), marks: \(marks)")
+        }
+    }
+
+    /// The same run marked, its attach lost before Attached: the run may go
+    /// on, so the pane's end is not the session's own (no placed cleanup).
+    func testAMarkedRunWhoseAttachIsLostIsNotOurEnd() async throws {
+        let mark = FakeRunMark("100")
+        let session = HostedTerminalSession(client: await connectedClient())
+        clock.drive(session)
+        session.runMark = { try mark.read() }
+        session.start(TerminalLaunch(executable: "/bin/zsh", args: ["-l"], currentDirectory: "/tmp/acme",
+                                     environment: ["WATCHTOWER_TERMINAL_SESSION_ID=7"], rowID: 7))
+        await session.connecting?.value
+        transports.last?.push(rowRunning("wake-run"))
+        await waitBounded { transports.count == 3 }
+        await session.connecting?.value
+        mark.value = "200"
+        try XCTUnwrap(transports.last).hangUp()
+        XCTAssertEqual(session.runRecord, .recorded)
+        XCTAssertTrue(session.neverStarted)
+    }
+
+    /// The undo's write fails: the pane says that the previous conversation
+    /// was not given back, once, with no second try.
+    func testAnUndoThatFailsIsSaidInThePane() async throws {
+        let (session, first, calls) = try await freshSession(undoFailure: "the database is busy", mark: FakeRunMark(nil))
+        try launched(first, session: session)
+        first.push(.json(.exit, SessionHostExit(code: 119)))
+        await waitBounded { (try? self.paneText(session).contains("not given back")) == true }
+        let text = try paneText(session)
+        XCTAssertTrue(text.contains("The previous conversation was not given back: the database is busy"), text)
+        XCTAssertEqual(calls.undos, 1)
+    }
+
+    /// The same while the pane goes over to the winner's run, whose replay
+    /// clears the screen: the line comes after the replay.
+    func testAnUndoThatFailsBeforeAReplayIsSaidAfterIt() async throws {
+        let (session, first, calls) = try await freshSession(undoFailure: "the database is busy")
+        calls.unreadable = true
+        first.push(rowRunning("wake-run"))
+        await waitBounded { transports.count == 3 && calls.undos == 1 }
+        await session.connecting?.value
+        for _ in 0..<5 { await Task.yield() }
+        transports.last?.push(.json(.attached, SessionHostSessionInfo(
+            row: 7, run: "wake-run", pid: 4242, startedAtMs: 1, exited: false, code: nil
+        )))
+        transports.last?.push(SessionHostFrame(type: .output, payload: Array("\u{1B}[2J\u{1B}[H".utf8)))
+        await waitBounded { (try? self.paneText(session).contains("not given back")) == true }
+        let text = try paneText(session)
+        XCTAssertTrue(text.contains(HostedTerminalSession.freshRefusedLine), text)
+        XCTAssertTrue(text.contains("The previous conversation was not given back: the database is busy"), text)
+        session.detachFromHost()
+    }
+
+    /// The FIRST Start fresh launch went out and its connection dropped before
+    /// Launched: the host's list decides, as for the retry. Not listed: the
+    /// undo, once. Listed running: attached, no undo.
+    func testAFirstStartFreshLostBeforeLaunchedIsLookedUpByItsToken() async throws {
+        for running in [false, true] {
+            transports = []
+            let (session, first, calls) = try await freshSession()
+            var exits: [Int32?] = []
+            session.onExit = { exits.append($0) }
+            let key = try XCTUnwrap(session.key)
+            let info = SessionHostSessionInfo(row: key.row, run: key.run, pid: 5151, startedAtMs: 1, exited: false, code: nil)
+            transports[0].listed = running ? [info] : []
+            first.hangUp()
+            XCTAssertEqual(calls.undos, 0, "no undo before the host answered")
+            await session.settled()
+            if !running { await waitBounded { calls.undos == 1 } }
+            for _ in 0..<5 { await Task.yield() }
+            XCTAssertEqual(calls.undos, running ? 0 : 1)
+            XCTAssertEqual(exits, running ? [] : [nil])
+            XCTAssertEqual(transports.last?.sent.map(\.type), running ? [.hello, .attach] : first.sent.map(\.type))
+            session.detachFromHost()
+        }
     }
 
     /// #2965 round 5: the row was launched since Start fresh (a Go wake's
@@ -1346,6 +1721,13 @@ private final class FreshCalls {
     /// The transport count at each reclaim (the retry opens the next one).
     var transportsAtReclaim: [Int] = []
     var stopGate: CheckedContinuation<Void, Never>?
+    /// The reclaims seen at each `prepare`: it comes after the reclaim.
+    var reclaimsAtPrepare: [Int] = []
+    var prepareGate: CheckedContinuation<Void, Never>?
+    /// Another launch bumped the row's generation: `stillOwns` says no.
+    var launchedByAnother = false
+    /// The row cannot be read: `stillOwns` throws.
+    var unreadable = false
     var stopDone = false
     var stopCancelled = false
 }

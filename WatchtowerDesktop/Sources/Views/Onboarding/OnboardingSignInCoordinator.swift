@@ -24,7 +24,7 @@ final class OnboardingSignInCoordinator {
     typealias Agent = OnboardingAgentChoice.Agent
     typealias MakeSession = @MainActor (
         _ environment: [String: String],
-        _ onExit: @escaping (Int32) -> Void
+        _ onExit: @escaping (Int32?) -> Void
     ) -> any OnboardingSignInRunning
 
     /// Choose the executable… could not write the config.
@@ -62,6 +62,7 @@ final class OnboardingSignInCoordinator {
         self.makeSession = makeSession
         self.configPath = configPath
         self.pickExecutable = pickExecutable
+        model.onSignInClosed = { [weak self] in self?.closeIfSettled() }
         // No queue: the block runs inside the post, before the app exits
         // (deinit does not run on quit). The notification comes on the main
         // thread.
@@ -88,16 +89,18 @@ final class OnboardingSignInCoordinator {
     /// never restarted in place).
     func open() async {
         guard let command = model.agentChoice.terminalCommand else { return }
+        // The old terminal's exit must not end the new run.
+        session?.stop()
         model.signInStarted()
         generation += 1
         let run = generation
         let env = await loginEnvironment()
         guard run == generation, model.agentChoice.signIn == .running else { return }
-        session?.stop()
         sessionRun = run
         let made = makeSession(env) { [weak self] code in
-            // Only the current terminal's exit counts.
-            guard let self, self.sessionRun == run else { return }
+            // Only the current terminal's exit counts, and only while the
+            // model still runs its sign-in.
+            guard let self, self.sessionRun == run, self.model.agentChoice.signIn == .running else { return }
             self.exited(code)
         }
         session = made
@@ -150,7 +153,7 @@ final class OnboardingSignInCoordinator {
     }
 
     /// Choose the executable…: the picked file becomes the agent's
-    /// `claude_path` / `codex_path`, then the agents are checked again.
+    /// `agents.<id>.path`, then the agents are checked again.
     func chooseExecutable(for agent: Agent) async {
         guard let path = pickExecutable(agent) else { return }
         do {
@@ -173,7 +176,7 @@ final class OnboardingSignInCoordinator {
 
     /// The recheck after an exit can take seconds: a stop in the meantime
     /// (the step left, Cancel, quit, another tile) means no new terminal.
-    private func exited(_ code: Int32) {
+    private func exited(_ code: Int32?) {
         let run = generation
         exitHandling = Task { [weak self, model] in
             await model.signInEnded(exitCode: code)

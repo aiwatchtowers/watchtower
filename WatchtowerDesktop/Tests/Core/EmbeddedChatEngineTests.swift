@@ -880,6 +880,25 @@ final class EmbeddedChatEngineTests: XCTestCase {
         XCTAssertEqual(engine.bannerError, message)
     }
 
+    /// A turn whose options carry a refusal (a code question pinned to a
+    /// provider no LLM row has) is refused before anything runs, saying so:
+    /// never sent to another provider (spec P1, HARNESS-02).
+    func testATurnWithARefusalIsRefusedNotRerouted() async throws {
+        var outcome: EmbeddedChatEngine.TurnOutcome?
+        let engine = makeEngine(spec: switchingSpec {
+            ChatRunOptions(provider: "gemini", refusal: AIProvider.unknownLabel("gemini"))
+        })
+        engine.onTurnFinished = { outcome = $0 }
+        engine.send("hi")
+        await engine.finished()
+        XCTAssertTrue(ai.calls.isEmpty, "no run on any provider")
+        XCTAssertEqual(engine.draft, "hi", "the text goes back to the composer")
+        XCTAssertEqual(engine.bannerError, "Couldn't send: unknown provider gemini")
+        guard case .notStarted(let message) = outcome else { return XCTFail("\(String(describing: outcome))") }
+        XCTAssertEqual(message, "Couldn't send: unknown provider gemini")
+        XCTAssertTrue(try rows().isEmpty, "nothing written")
+    }
+
     /// Every provider's turn is a fresh run (#604 G11): each gets the system
     /// prompt and, after the first, the replayed history; no session id is
     /// sent or kept, whoever answered before.
@@ -1978,7 +1997,7 @@ extension EmbeddedChatEngineTests {
     func testFooterLineReadsNoTurnStartHook() {
         let calls = Box(0)
         let engine = makeEngine(spec: footerSpec(proposed: "codex", runOptionsCalls: calls))
-        XCTAssertEqual(engine.builtinsNeedClaudeLine, ChatRoutingPresentation.builtinsNeedClaude)
+        XCTAssertEqual(engine.builtinsNeedClaudeLine, ChatRoutingPresentation.builtinsUnavailable)
         _ = engine.builtinsNeedClaudeLine
         XCTAssertEqual(calls.value, 0)
     }
@@ -1993,7 +2012,7 @@ extension EmbeddedChatEngineTests {
         ai.emit(.routing(provider: "codex", model: "m", metadata: nil))
         let routed = await waitForCondition { engine.routedProvider == "codex" }
         XCTAssertTrue(routed)
-        XCTAssertEqual(engine.builtinsNeedClaudeLine, ChatRoutingPresentation.builtinsNeedClaude)
+        XCTAssertEqual(engine.builtinsNeedClaudeLine, ChatRoutingPresentation.builtinsUnavailable)
         ai.emit(.text("ok"))
         ai.finish()
         expectTrue(await waitIdle(engine))

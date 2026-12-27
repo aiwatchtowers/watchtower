@@ -1118,19 +1118,17 @@ var Tables = map[string]TableSpec{
 		Columns:    []string{"id", "paused_mac", "paused_phone", "quiet_enabled", "quiet_start_min", "quiet_end_min", "phone_mode", "reminder_minutes", "imported_at", "updated_at", "quiet_tz"},
 	},
 	// Per-host state: each host keeps its own.
-	"calendar_accounts":        {Class: HostLocal}, // per-host grants (§5.1); no watermark to project
-	"email_accounts":           {Class: HostLocal}, // per-host grants (§5.1); watermarks in Projections
-	"google_accounts":          {Class: HostLocal}, // per-host grants (§5.1); watermarks in Projections
-	"jira_accounts":            {Class: HostLocal}, // per-host grants (§5.1); watermarks in Projections
-	"linear_accounts":          {Class: HostLocal}, // per-host grants (§5.1); watermarks in Projections
-	"slack_accounts":           {Class: HostLocal}, // per-host grants (§5.1); watermarks in Projections
-	"slack_app_setups":         {Class: HostLocal}, // Mac-side app creation state
-	"slack_live_status":        {Class: HostLocal}, // per-host connector state
-	"codex_plan_usage_samples": {Class: HostLocal}, // meters of this host's own logins
+	"calendar_accounts": {Class: HostLocal}, // per-host grants (§5.1); no watermark to project
+	"email_accounts":    {Class: HostLocal}, // per-host grants (§5.1); watermarks in Projections
+	"google_accounts":   {Class: HostLocal}, // per-host grants (§5.1); watermarks in Projections
+	"jira_accounts":     {Class: HostLocal}, // per-host grants (§5.1); watermarks in Projections
+	"linear_accounts":   {Class: HostLocal}, // per-host grants (§5.1); watermarks in Projections
+	"slack_accounts":    {Class: HostLocal}, // per-host grants (§5.1); watermarks in Projections
+	"slack_app_setups":  {Class: HostLocal}, // Mac-side app creation state
+	"slack_live_status": {Class: HostLocal}, // per-host connector state
 	// per-day rollup of this host's llm_calls, imported peer calls included;
 	// derived, so shipping it would count the peer's calls twice
 	"llm_daily":                 {Class: HostLocal},
-	"codex_plan_usage_status":   {Class: HostLocal}, // meters of this host's own logins
 	"plan_usage_samples":        {Class: HostLocal}, // meters of this host's own logins
 	"plan_usage_status":         {Class: HostLocal}, // meters of this host's own logins
 	"db_maintenance":            {Class: HostLocal}, // per-file maintenance state
@@ -1199,6 +1197,7 @@ var Tables = map[string]TableSpec{
 	"orchestrator_turns":        {Class: Never}, // Watchman orchestrator chat
 	"orchestrator_undo":         {Class: Never}, // Watchman orchestrator chat
 	"orchestrator_answers":      {Class: Never}, // Watchman orchestrator, workbench asks
+	"account_secrets":           {Class: Never}, // sealed sign-ins: the key stays on the Mac
 	"browser_grants":            {Class: Never}, // agent browser, workbench sessions
 	"browser_logins":            {Class: Never}, // agent browser saved cookies: private
 	"browser_sign_ins":          {Class: Never}, // agent browser sign-in asks
@@ -1213,6 +1212,7 @@ var Tables = map[string]TableSpec{
 	"meeting_transcripts":       {Class: Never}, // transcripts, audio paths and chapters (MEETPRIV)
 	"pending_transcripts":       {Class: Never}, // transcripts (MEETPRIV)
 	"transcripts_fts":           {Class: Never}, // transcript search index (MEETPRIV)
+	"transcripts_prefix_fts":    {Class: Never}, // transcript word index, private recordings included (MEETPRIV)
 	"voice_imports":             {Class: Never}, // voice prints (MEETPRIV)
 	"voice_label_queue":         {Class: Never}, // voice prints (MEETPRIV)
 	"voice_prints":              {Class: Never}, // voice prints (MEETPRIV)

@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/policy/policytest"
+	"watchtower/internal/secretstore/secretstoretest"
 	"watchtower/internal/slackconnect"
 )
 
@@ -576,7 +577,7 @@ func TestSlackConnectServe_ReconnectHoldsEarlyPurgeCheck(t *testing.T) {
 
 		ev := h.expect(t, "failed")
 		assert.Equal(t, "purge_running", ev["reason"], ev)
-		assert.False(t, env.store(id).Exists(), "no token left after the purge's delete")
+		assert.False(t, secretstoretest.Has(t, env.store(id)), "no token left after the purge's delete")
 		assert.Equal(t, "purged", env.account(t, id).Status)
 	})
 	t.Run("purge before the check revives", func(t *testing.T) {
@@ -592,7 +593,7 @@ func TestSlackConnectServe_ReconnectHoldsEarlyPurgeCheck(t *testing.T) {
 		h.callback(t, "code-1")
 
 		assert.Equal(t, float64(id), h.expect(t, "connected")["account_id"])
-		assert.True(t, env.store(id).Exists())
+		assert.True(t, secretstoretest.Has(t, env.store(id)))
 		assert.Equal(t, "ok", env.account(t, id).Status)
 	})
 }

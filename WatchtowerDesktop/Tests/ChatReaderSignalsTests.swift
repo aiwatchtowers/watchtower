@@ -39,7 +39,7 @@ final class ChatReaderSignalsTests: XCTestCase {
             guard case .turn = op else { return nil }
             return .applied(.turn(ChatTurnStarted(userMessageID: 101, assistantMessageID: 102, turnID: "t1")))
         }
-        let vm = ChatViewModel(client: client, dbPool: pool)
+        let vm = ChatViewModel(client: client, dbPool: pool, provider: .claude)
         defer { vm.conversation.stop() }
         vm.select(conversationID: 4)
         vm.conversation.stop()
@@ -173,7 +173,7 @@ final class ChatReaderSignalsTests: XCTestCase {
         let client = RecordingChatClient()
         // The bubble stays on its way: each run of the thread's body asks the client for its stage.
         client.beforeAnswer = { _ in try? await Task.sleep(for: .seconds(600)) }
-        let vm = ChatViewModel(client: client, dbPool: pool)
+        let vm = ChatViewModel(client: client, dbPool: pool, provider: .claude)
         defer { vm.conversation.stop() }
         vm.select(conversationID: 4)
         vm.conversation.stop()
@@ -426,6 +426,7 @@ final class ChatReaderSignalsTests: XCTestCase {
     private final class HoldingControl: WorkchatControl {
         func lineCheck(_ sessionID: Int64) -> SessionControl.LineCheck { .hold(.agentBusy) }
         func workchatLineCheck(_ sessionID: Int64) -> SessionControl.LineCheck { .hold(.agentBusy) }
+        func mayReturn(_ sessionID: Int64) -> Bool { true }
         func isWorking(_ sessionID: Int64) -> Bool { false }
         func interrupt(_ sessionID: Int64) async throws -> SessionControl.InterruptResult { .notWorking }
         func pendingPermission(_ sessionID: Int64) async throws -> SessionControl.PermissionPrompt? { nil }

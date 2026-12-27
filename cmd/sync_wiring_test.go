@@ -87,12 +87,12 @@ func TestWireGoogleSyncers_PerAccountIsolation(t *testing.T) {
 	require.NoError(t, database.SetGoogleAccountAuthState(revokedNoToken, "revoked", "user revoked access"))
 	corrupt := newGoogleAccount(t, database, cfg, "corrupt token", "")
 	require.NoError(t, os.MkdirAll(cfg.WorkspaceDir(), 0o700))
-	require.NoError(t, os.WriteFile(calendar.NewAccountTokenStore(cfg.WorkspaceDir(), corrupt).Path(), []byte("{not json"), 0o600))
+	require.NoError(t, calendar.NewAccountTokenStore(cfg.WorkspaceDir(), corrupt).Item.Save([]byte("{not json")))
 	calRevoked := newGoogleAccount(t, database, cfg, "calendar revoked", "rt-cal-revoked")
 	healthy := newGoogleAccount(t, database, cfg, "healthy", "rt-healthy")
 
 	calSeen, gmSeen := stubGoogleClients(t, map[string]bool{"rt-cal-revoked": true}, nil)
-	cal, gm := wireGoogleSyncers(context.Background(), cfg, database, quietTestLogger())
+	cal, gm := wireGoogleSyncers(context.Background(), cfg, database, legacyImport{}, quietTestLogger())
 
 	assert.Len(t, cal, 1, "only the healthy account gets a calendar syncer")
 	assert.Len(t, gm, 2, "a calendar failure must not cost the same account its gmail syncer")
@@ -101,13 +101,13 @@ func TestWireGoogleSyncers_PerAccountIsolation(t *testing.T) {
 
 	status, msg := googleStatus(t, database, noToken)
 	assert.Equal(t, "error", status)
-	assert.Contains(t, msg, "no token file")
+	assert.Contains(t, msg, "no token — re-login required")
 	status, msg = googleStatus(t, database, revokedNoToken)
 	assert.Equal(t, "revoked", status, "wiring must not overwrite an existing non-ok status")
 	assert.Equal(t, "user revoked access", msg)
 	status, msg = googleStatus(t, database, corrupt)
 	assert.Equal(t, "error", status, "an unreadable token file must surface, not leave a silently dead ok account")
-	assert.Contains(t, msg, "unreadable token file")
+	assert.Contains(t, msg, "unreadable token: ")
 	status, _ = googleStatus(t, database, calRevoked)
 	assert.Equal(t, "revoked", status, "ErrAuthRevoked records revoked, not a plain error")
 	status, _ = googleStatus(t, database, healthy)
@@ -124,7 +124,7 @@ func TestWireGoogleSyncers_GlobalTogglesGateEachKind(t *testing.T) {
 	newGoogleAccount(t, database, cfg, "a", "rt-a")
 
 	calSeen, _ := stubGoogleClients(t, nil, nil)
-	cal, gm := wireGoogleSyncers(context.Background(), cfg, database, quietTestLogger())
+	cal, gm := wireGoogleSyncers(context.Background(), cfg, database, legacyImport{}, quietTestLogger())
 	assert.Empty(t, cal)
 	assert.Len(t, gm, 1)
 	assert.Empty(t, *calSeen, "a disabled calendar phase must not build a calendar client")
@@ -152,7 +152,7 @@ func TestBuildAtlassianClients_StatusWriter(t *testing.T) {
 	require.NoError(t, database.SetJiraAccountAuthState(revoked, "revoked", "grant revoked"))
 	healthy := create("cloud-d", "healthy", true)
 
-	accounts, clients := buildAtlassianClients(cfg, database, quietTestLogger())
+	accounts, clients := buildAtlassianClients(cfg, database, legacyImport{}, quietTestLogger())
 
 	assert.Len(t, accounts, 4)
 	assert.Len(t, clients, 1)

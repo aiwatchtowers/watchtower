@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
+
 	"watchtower/internal/agentbus"
 	"watchtower/internal/agentkind"
 	"watchtower/internal/aiconsent"
@@ -69,8 +71,16 @@ type startSessionArgs struct {
 	Brief    string `json:"brief" jsonschema:"the sub-session's task, at most 20000 characters"`
 	Title    string `json:"title,omitempty" jsonschema:"optional title, at most 200 characters"`
 	TargetID int64  `json:"target_id,omitempty" jsonschema:"the target it works on (optional)"`
-	Agent    string `json:"agent,omitempty" jsonschema:"claude or codex (default: this session's agent)"`
+	Agent    string `json:"agent,omitempty"` // described in startSessionSchema
 	Reason   string `json:"reason" jsonschema:"one sentence: why this work goes to a sub-session"`
+}
+
+// startSessionSchema is startSessionArgs' schema with the agent argument
+// naming the registered agents, which a struct tag cannot.
+func startSessionSchema() *jsonschema.Schema {
+	schema := mustSchema[startSessionArgs]("start_session")
+	schema.Properties["agent"].Description = agentkind.Choices("or") + " (default: this session's agent)"
+	return schema
 }
 
 // startSessionResult is start_session's answer: folder is the folder's
@@ -98,7 +108,7 @@ func NewStartSession(sessionEnv func() string, deps SessionDeps) *Tool {
 			"arrives as `[Message to #<id> not delivered: the sub-session did not start: …]`. At most 3 levels deep and 6 " +
 			"live under one root session (`limit`); a folder without Watchtower's install is refused (`not_installed`). " +
 			"Applied immediately.",
-		InputSchema: mustSchema[startSessionArgs]("start_session"),
+		InputSchema: startSessionSchema(),
 		Access:      AccessWrite,
 		Surfaces:    sessionToolSurfaces,
 		Validate: func(_ context.Context, _ *db.DB, raw json.RawMessage) error {
@@ -118,7 +128,7 @@ func NewStartSession(sessionEnv func() string, deps SessionDeps) *Tool {
 			if a.TargetID < 0 {
 				return &ValidationError{Msg: "target_id must be positive"}
 			}
-			return validateEnum("agent", a.Agent, string(agentkind.Claude), string(agentkind.Codex))
+			return validateEnum("agent", a.Agent, agentkind.LaunchableNames()...)
 		},
 		Scope: func(ctx context.Context, d *db.DB, raw json.RawMessage, b Binding) error {
 			var a startSessionArgs
@@ -194,11 +204,16 @@ func startPlan(ctx context.Context, d *db.DB, b Binding, sessionEnv func() strin
 // parent's), the brief on stdin and the JSON answer.
 func startArgs(wb int64, parent *db.TerminalSession, folder db.WorkbenchFolder, a startSessionArgs) []string {
 	agent := a.Agent
-	if agent == "" {
+	if agent == "" && agentkind.Kind(parent.Kind).LaunchError() == nil {
 		agent = parent.Kind
 	}
 	args := []string{"--workbench", strconv.FormatInt(wb, 10), "--folder", strconv.FormatInt(folder.ID, 10),
-		"--parent", strconv.FormatInt(parent.ID, 10), "--agent", agent, "--brief-stdin", "--json"}
+		"--parent", strconv.FormatInt(parent.ID, 10)}
+	// A parent whose agent no start can run yet leaves the default agent.
+	if agent != "" {
+		args = append(args, "--agent", agent)
+	}
+	args = append(args, "--brief-stdin", "--json")
 	if t := strings.TrimSpace(a.Title); t != "" {
 		args = append(args, "--title", t)
 	}
@@ -490,7 +505,7 @@ func listSessions(ctx context.Context, d *db.DB, wb, sender int64, runs map[int6
 		COALESCE(worktree_branch, ''), finish_summary, COALESCE(agent_state_at, created_at),
 		julianday(COALESCE(agent_state_at, created_at)), julianday('now', ?)
 		FROM terminal_sessions
-		WHERE project_id = ? AND kind IN ('claude', 'codex') AND `+db.NotDeletingSQL+window+`
+		WHERE project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND `+db.NotDeletingSQL+window+`
 		ORDER BY `+order, args...)
 	if err != nil {
 		return nil, fmt.Errorf("listing the sessions of workbench %d: %w", wb, err)
@@ -570,7 +585,7 @@ func listSessions(ctx context.Context, d *db.DB, wb, sender int64, runs map[int6
 // is agentbus.Wakeable's to decide, so the directory and delivery agree. A
 // pending first launch reads false there: its run mark and transcript path
 // are written only at its SessionStart (MarkTerminalAgentRun, the Codex
-// hook), so Wakeable refuses it as never run (ReasonNotStarted, ranSQL). A
+// hook), so Wakeable refuses it as never run (ReasonNotStarted, db.TerminalRanSQL). A
 // failed read is false and never fails list_sessions: the field is a hint,
 // the deliverer decides on its own tick. Background AI paused reads false
 // (agentbus.HeldByConsent), as the deliverer then holds the wake.

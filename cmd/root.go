@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,7 +24,9 @@ import (
 	"watchtower/internal/fsutil"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/logredact"
+	"watchtower/internal/providers"
 	"watchtower/internal/repl"
+	"watchtower/internal/secretstore"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -50,13 +53,14 @@ var rootCmd = &cobra.Command{
 // the flag in config. Skips silently when no config / no DB exists. It
 // also points the LLM call records at their spool first (wireLLMUsage).
 //
-// The daemon (sync --daemon) whose upgrade meets a key failure does not exit
-// here: it marks the upgrade deferred and runs it in openDaemonDatabase,
-// which waits out a locked key and logs any other key failure
-// (daemonOpenFailed); this pre-run has no log yet.
+// The daemon (sync --daemon) whose upgrade meets a key failure, or an
+// unencrypted original with no database beside it, does not exit here: it
+// marks the upgrade deferred and runs it in openDaemonDatabase, which waits
+// out a locked key and logs any other failure of these (daemonOpenFailed);
+// this pre-run has no log yet.
 func ensureSchemaFormat(cmd *cobra.Command, _ []string) error {
 	err := upgradeSchemaFormat()
-	if _, keyErr := classifyKeyError(err); keyErr && cmd == syncCmd && syncFlagDaemon {
+	if _, keyErr := explainKeyError(err); keyErr && cmd == syncCmd && syncFlagDaemon {
 		schemaUpgradeDeferred.Store(true)
 		return nil
 	}
@@ -110,6 +114,7 @@ func upgradeSchemaFormat() error {
 
 // Execute runs the root command and returns the exit code.
 func Execute() int {
+	addRelayRunCmds()
 	role := initProcessOrigin(os.Args[1:], os.Getenv)
 	lockmetrics.SetProcessRole(role)
 	llmusage.SetProcess(role, surfaceFor(role, os.Args[1:]))
@@ -162,17 +167,23 @@ func wireAIConsent() {
 }
 
 // keyStore is the process's one database key store, on the system Keychain
-// (dbkey.SystemKeychain is nil off darwin: no key kind there, new files stay
-// plaintext). A var so tests swap it (withTestKeyStore); nil means no key
-// source.
+// (dbkey.SystemKeychain is nil off darwin: the store then makes dev keys, a
+// file beside the database). A var so tests swap it (withTestKeyStore); nil
+// means no key source.
 var keyStore = sync.OnceValue(func() *dbkey.Store { return dbkey.NewStore(dbkey.SystemKeychain()) })
 
-// wireKeySource installs keyStore as every opener's key source. It runs for
-// every command (cobra.OnInitialize), including the ones whose own
-// PersistentPreRunE replaces the root's (db compact, diagnostics, mcp, the
-// hooks…), and before lookupRunTrigger's first open. internal/* tests never
-// install it, so they stay plaintext.
+// secretBackend builds the store of the accounts' sign-ins, which takes its
+// key from the source wireKeySource installs. A var so tests swap it, as
+// keyStore (withTestKeyStore).
+var secretBackend = func() secretstore.Backend { return db.NewSecretBackend(nil) }
+
+// wireKeySource installs keyStore as every opener's key source, and the
+// sign-in store. It runs for every command (cobra.OnInitialize), including
+// the ones whose own PersistentPreRunE replaces the root's (db compact,
+// diagnostics, mcp, the hooks…), and before lookupRunTrigger's first open.
+// internal/* tests never install it, so they stay plaintext.
 func wireKeySource() {
+	secretstore.SetBackend(secretBackend())
 	if s := keyStore(); s != nil {
 		db.SetKeySource(s)
 		return
@@ -253,7 +264,7 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&flagWorkspace, "workspace", "", "workspace name to use")
 	rootCmd.PersistentFlags().StringVar(&flagConfig, "config", defaultConfigPath(), "path to config file")
 	rootCmd.PersistentFlags().BoolVarP(&flagVerbose, "verbose", "v", false, "enable verbose output")
-	rootCmd.PersistentFlags().StringVar(&flagProvider, "provider", "", "AI provider to use (claude|codex|ollama)")
+	rootCmd.PersistentFlags().StringVar(&flagProvider, "provider", "", "AI provider to use ("+strings.Join(providers.IDs(), "|")+")")
 }
 
 // defaultConfigPath honors WATCHTOWER_CONFIG_PATH when set, so a dev/verification
@@ -286,7 +297,9 @@ func runREPL(cmd *cobra.Command, args []string) error {
 	if flagWorkspace != "" {
 		cfg.ActiveWorkspace = flagWorkspace
 	}
-	applyProviderOverride(cfg)
+	if err := applyProviderOverride(cfg); err != nil {
+		return err
+	}
 	if err := cfg.ValidateWorkspace(); err != nil {
 		return fmt.Errorf("invalid config: %w", err)
 	}

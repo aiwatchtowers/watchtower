@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/agentlogdb"
 	"watchtower/internal/agentreport"
 	"watchtower/internal/coach"
@@ -675,10 +676,27 @@ func TestCoachStatus_AgentFlag(t *testing.T) {
 	assert.InDelta(t, 0.0, *codex, 1e-9, "Codex sessions only")
 	assert.Equal(t, all, corrections("--agent", "all"))
 
+	// With no session of an agent every metric is unknown, not 0.
+	out, err := runCoach(t, "", "status", "--agent", "opencode", "--json")
+	require.NoError(t, err, out)
+	var none coachStatusJSON
+	require.NoError(t, json.Unmarshal([]byte(out), &none))
+	assert.Nil(t, none.Metrics.Corrections.Value)
+	assert.Nil(t, none.Metrics.TaskCostUSD.Value)
+	assert.Nil(t, none.Metrics.OwnerLoop.Value)
+
+	// OpenCode sessions count like any other agent's.
+	seedCoachAgentSession(t, al, "opencode", "so", wb, tid, 1)
+	opencode, all := corrections("--agent", "opencode"), corrections()
+	require.NotNil(t, opencode)
+	require.NotNil(t, all)
+	assert.InDelta(t, 1.0, *opencode, 1e-9)
+	assert.InDelta(t, 3.0, *all, 1e-9)
+
 	for _, bad := range []string{"gemini", ""} {
 		_, err := runCoach(t, "", "status", "--agent", bad)
 		require.Error(t, err, bad)
-		assert.Contains(t, err.Error(), "--agent must be all, claude or codex")
+		assert.Contains(t, err.Error(), "--agent must be all, "+agentkind.Choices("or"))
 	}
 }
 
@@ -837,9 +855,15 @@ func TestRemeasureCoachBaselines_SkipsWithoutAgentLogOrLock(t *testing.T) {
 	done, err = d.CoachBaselinesPerAgentDone()
 	require.NoError(t, err)
 	assert.False(t, done, "busy lock: left for the next Judge")
+	done, err = d.CoachBaselinesMeasuredDone()
+	require.NoError(t, err)
+	assert.False(t, done, "and so is the second one")
 	unlock()
 	remeasureCoachBaselines(cfg, d, al, log.New(&logs, "", 0))
 	done, err = d.CoachBaselinesPerAgentDone()
+	require.NoError(t, err)
+	assert.True(t, done)
+	done, err = d.CoachBaselinesMeasuredDone()
 	require.NoError(t, err)
 	assert.True(t, done)
 }

@@ -115,7 +115,7 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
         let row = try await pool.write { db in
             try TerminalSessionQueries.create(db, .init(
                 projectID: projectID, kind: .claude, title: "agent", folderPath: folderPath,
-                claudeSessionID: UUID().uuidString.lowercased(), workbenchFolderID: folderID
+                agentSessionID: UUID().uuidString.lowercased(), workbenchFolderID: folderID
             ))
         }
         await vm.loadSessions(projectID: projectID)
@@ -132,7 +132,7 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
         let shell = try XCTUnwrap(all.first)
         XCTAssertEqual(shell.kind, .shell)
         XCTAssertEqual(shell.projectID, projectID)
-        XCTAssertNil(shell.claudeSessionID)
+        XCTAssertNil(shell.agentSessionID)
         XCTAssertEqual(shell.title, "zsh — acme")
         XCTAssertEqual(shell.folderPath, acme)
         XCTAssertEqual(vm.layout(projectID: projectID).visiblePanes, [.session(shell.id)])
@@ -416,7 +416,7 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
         let projectID = projectID
         let shell = try await pool.write { db in
             try TerminalSessionQueries.create(db, .init(
-                projectID: projectID, kind: .shell, title: "zsh — export", folderPath: worktree.path, claudeSessionID: nil
+                projectID: projectID, kind: .shell, title: "zsh — export", folderPath: worktree.path, agentSessionID: nil
             ))
         }
         await vm.loadSessions(projectID: projectID)
@@ -956,7 +956,7 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
         let shell = try await pool.write { db in
             try TerminalSessionQueries.create(db, .init(
                 projectID: projectID, kind: .shell, title: "zsh — site", folderPath: sitePath,
-                claudeSessionID: nil, workbenchFolderID: site
+                agentSessionID: nil, workbenchFolderID: site
             ))
         }
         await vm.loadSessions(projectID: projectID)
@@ -1091,6 +1091,23 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
         vm.selectedWorkbenchID = projectID
         XCTAssertTrue(WorkbenchCommands.sessionKeysEnabled(menu), "a workbench page: both on")
         XCTAssertFalse(WorkbenchCommands.sessionKeysEnabled(WorkbenchMenuContext(vm: vm, paletteOpen: true) {}))
+    }
+
+    /// The strip's Watchman control and the goal-reached card's "New goal…" go by the session's kind.
+    func testOnlyASessionOfAKindWatchmanTakesIsOffered() async throws {
+        let unguarded = try XCTUnwrap(AgentKind.allCases.map(TerminalSession.Kind.init).first { !$0.canBeHandedToWatchman },
+                                      "no unguarded agent left: drop it from this test")
+        let projectID = projectID
+        let folder = acme
+        for (kind, offered) in [(TerminalSession.Kind.claude, true), (.codex, true), (unguarded, false), (.shell, false)] {
+            let row = try await pool.write { db in
+                try TerminalSessionQueries.create(db, .init(
+                    projectID: projectID, kind: kind, title: "row", folderPath: folder, agentSessionID: UUID().uuidString.lowercased()))
+            }
+            XCTAssertFalse(vm.offersWatchman(row.id, projectID: projectID), "not listed yet")
+            await vm.loadSessions(projectID: projectID)
+            XCTAssertEqual(vm.offersWatchman(row.id, projectID: projectID), offered, kind.rawValue)
+        }
     }
 
     func testNewTerminalCommandStartsOneShellOnTheWorkbenchPage() async throws {

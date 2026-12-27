@@ -139,7 +139,8 @@ struct InboxTuneShot {
 /// The Tune sheet (inbox redesign spec, "Phone Tune over the hub"): `ChatUI`'s feed and composer over
 /// `TuneChatClient` — "Tune Inbox", Close leading, "Tell me what to change…"; no paperclip, routing pill, pickers,
 /// regenerate or edit; Stop only on this phone's own turn; the proposals strip; Send held with "Waiting for your Mac…"
-/// while the Mac is away (the Watchman goal chat has the paperclip and the model pill). A reply that ends after the
+/// while the Mac is away (the Watchman goal chat has the paperclip, and its
+/// models in the title). A reply that ends after the
 /// sheet closed is in the record when it opens again (no push).
 struct InboxTuneSheet: View {
     @Environment(\.dismiss) private var dismiss
@@ -165,7 +166,7 @@ struct InboxTuneSheet: View {
 /// The Tune chat's feed, notices, proposals and composer, inside the Tune sheet or under a session's Watchman status
 /// card (`header`). It marks the session visible while it is on screen.
 struct TuneChatPane<Header: View>: View {
-    private static var style: any ChatUIStyle { PhoneChatStyle() }
+    private var style: any ChatUIStyle { PhoneChatStyle(look: look) }
 
     @Environment(AppEnvironment.self) private var env
     @Environment(\.openURL) private var openURL
@@ -173,8 +174,13 @@ struct TuneChatPane<Header: View>: View {
     let chats: ChatsCenter
     let inbox: InboxCenter
     var shot: InboxTuneShot?
-    /// What is drawn under a message: the Watchman chat's OK / Correct… on a decision line; nil draws nothing.
-    var messageAccessory: ((ChatFeed.Message) -> AnyView?)?
+    /// What a message is drawn in (the Watchman chat's shield, name and time beside its text, OK / Correct… under a
+    /// decision); nil, or nil for a message, draws the message alone.
+    var messageFrame: ((ChatFeed.Message, AnyView) -> AnyView?)?
+    /// What stands in the feed's place before the first message (the Watchman chat's journal lines); nil: the empty feed.
+    var intro: AnyView?
+    /// `.watchman`: the Watchman chat's Send in its colour, its messages from the top.
+    var look = PhoneChatStyle.Look.chat
     /// The Watchman chat's composer takes files (the + menu, paste, the pills), as the main chat's; the Inbox Tune
     /// sheet's takes none (the hub refuses files on any chat but a Watchman goal chat).
     var takesFiles = false
@@ -201,7 +207,7 @@ struct TuneChatPane<Header: View>: View {
                 ScrollView {
                     ArtifactViewer(artifact: artifact, openURL: { openURL($0) }, copy: { UIPasteboard.general.string = $0 })
                         .padding(Spacing.large)
-                        .environment(\.chatUIStyle, Self.style)
+                        .environment(\.chatUIStyle, style)
                 }
                 .navigationTitle(artifact.title)
                 .navigationBarTitleDisplayMode(.inline)
@@ -227,7 +233,7 @@ struct TuneChatPane<Header: View>: View {
             switch session.content {
             case .chat:
                 chat(inputs)
-                    .environment(\.chatUIStyle, Self.style)
+                    .environment(\.chatUIStyle, style)
                     .environment(\.chatHostText, .phone(gateInputs.heartbeat?.macName ?? ""))
             case let .blocked(title, line):
                 VStack(spacing: Spacing.regular) {
@@ -245,15 +251,20 @@ struct TuneChatPane<Header: View>: View {
         let conversation = session.conversation
         let tune = conversation.conversationID.flatMap(session.client.tuneFeed)
         var context = session.feedContext(openURL: { openURL($0) }, copy: { UIPasteboard.general.string = $0 })
-        context.messageAccessory = messageAccessory
+        context.messageFrame = messageFrame
+        if look == .watchman { context.follow?.anchorsBottom = false }
         // The hub that made the chat keeps its place, whichever hub is on screen.
         context.readingPlace = conversation.conversationID.flatMap { chats.readingPlace(ChatReadingPlaceKey.conversation($0)) }
         return VStack(spacing: 0) {
-            ChatScreenSight { [context] isInSight in
-                var context = context
-                context.isInSight = isInSight
-                return ChatFeedView(messages: conversation.messages, context: context,
-                                    reader: conversation.readerSignals(of: session.composer))
+            if let intro, Self.isBlank(context, messages: conversation.messages.count) {
+                intro.frame(maxHeight: .infinity)
+            } else {
+                ChatScreenSight { [context] isInSight in
+                    var context = context
+                    context.isInSight = isInSight
+                    return ChatFeedView(messages: conversation.messages, context: context,
+                                        reader: conversation.readerSignals(of: session.composer))
+                }
             }
             ForEach([session.notice, tune?.notice, fileLine].compactMap { $0 }.filter { !$0.isEmpty }, id: \.self) { line in
                 Text(line)
@@ -288,11 +299,18 @@ struct TuneChatPane<Header: View>: View {
                 ChatComposerView(model: session.composer, field: session.fieldConfig, onSend: send)
             }
         }
+        .chatMessageMenuHost(messages: conversation.messages, context: context)
         .onChange(of: session.composer.draft) { session.keepDraft() }
         .onChange(of: session.composer.quotes) { session.keepDraft() }
         .onChange(of: session.currentHold) { session.updateHold() }
         .onChange(of: files.isEmpty, initial: true) { _, empty in session.composer.hasShellAttachments = takesFiles && !empty }
         .onChange(of: ChatConversationView.imageRoom(files)) { _, room in if room > 0 { capRefused = false } }
+    }
+
+    /// Nothing said, on its way or to report yet: the feed would be blank, so the intro may stand in its place.
+    static func isBlank(_ context: ChatFeedContext, messages: Int) -> Bool {
+        messages == 0 && !context.isTurnRunning && context.provisional == nil && context.footer == nil
+            && context.notice == nil && context.staleLine == nil && !context.hasEarlier && context.earlierLine == nil
     }
 
     // MARK: - Files (the Watchman chat only)
@@ -408,6 +426,6 @@ extension View {
 
 extension TuneChatPane where Header == EmptyView {
     init(session: InboxTuneSession, chats: ChatsCenter, inbox: InboxCenter, shot: InboxTuneShot?) {
-        self.init(session: session, chats: chats, inbox: inbox, shot: shot, messageAccessory: nil) { EmptyView() }
+        self.init(session: session, chats: chats, inbox: inbox, shot: shot, messageFrame: nil) { EmptyView() }
     }
 }

@@ -109,7 +109,7 @@ func TestRollupDaily_CatchesUpMissedDays(t *testing.T) {
 	}
 	snaps, err := al.DiskSnapshots(wb)
 	require.NoError(t, err)
-	assert.Equal(t, []agentlogdb.DiskSnapshot{{Day: "2026-10-10", ClaudeMDBytes: 8, ClaudeMDLines: 2}}, snaps)
+	assert.Equal(t, []agentlogdb.DiskSnapshot{{Day: "2026-10-10", InstructionsBytes: 8, InstructionsLines: 2}}, snaps)
 
 	res, err = RollupDaily(context.Background(), al, wb, folder, now.Add(time.Hour), rollupZone, 0)
 	require.NoError(t, err)

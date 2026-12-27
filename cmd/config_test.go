@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/config"
 )
 
@@ -126,7 +127,7 @@ func TestConfigSet_DefaultAgentIsValidated(t *testing.T) {
 		require.Error(t, err, "%q", bad)
 		err = configSetCmd.RunE(configSetCmd, []string{"Workbench.Default_Agent", bad})
 		require.Error(t, err, "%q", bad)
-		assert.Contains(t, err.Error(), "must be claude or codex")
+		assert.Contains(t, err.Error(), "must be "+agentkind.Choices("or"))
 	}
 	data, err := os.ReadFile(configPath)
 	require.NoError(t, err)

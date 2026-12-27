@@ -15,7 +15,7 @@ since: 0.24.0
 
 - **Try:** pick your goals, connect Slack or Google, and press **Continue**.
 - **See:** Home opens, and the first sync starts in the background.
-- **Needs:** the Claude Code or Codex command-line tool, installed and signed in; **Continue** stays off until it is found.
+- **Needs:** the Claude Code, Codex, OpenCode or GitHub Copilot command-line tool, installed and signed in; **Continue** stays off until it is found.
 
 Most tabs are empty for the first few minutes, and each one says what will land there and when. Details: [Set up Watchtower](setup.md), and [How Watchtower works](../concepts/how-watchtower-works.md) for what the sync does every 15 minutes.
 
@@ -63,9 +63,9 @@ Details: [Targets](../features/targets.md) and [Inbox](../features/inbox.md).
 
 Your calendar is synced by now, so use it.
 
-- **Try:** open **Calendar**, click an event with other people and click **Prepare**. Later, click **Record** on a call.
+- **Try:** open **Meetings**, click an event with other people and click **Prepare**. Later, click **Record** on a call.
 - **See:** talking points, open items and a **Missing Context** note for attendees it could not match. A recording gets a transcript, a recap and action items.
-- **Needs:** a connected calendar, or the tab stays hidden. Recording needs macOS 14.4 or later and two macOS permissions on first use.
+- **Needs:** a connected calendar for your meetings. Recording works without one, and needs macOS 14.4 or later and two macOS permissions on first use.
 
 Details: [Calendar and meeting prep](../features/calendar-and-meeting-prep.md) and [Meeting recording](../features/meeting-recording.md).
 
@@ -83,7 +83,7 @@ Details: [Chats](../features/ai-chat.md), [Digests](../features/digests.md) and 
 
 - **Try:** open **Workbench**, pick a repository folder, and let the agent propose a first board. Click **Work on It** on a target and come back later to answer its asks.
 - **See:** a terminal with the agent running, and the proposal as an ask in **Waiting for you**. Nothing is created until you agree.
-- **Needs:** Claude Code or Codex in the embedded terminal; no switch to turn on.
+- **Needs:** Claude Code, Codex, OpenCode or GitHub Copilot in the embedded terminal; no switch to turn on.
 
 Details: [Workbench](../features/workbench/README.md).
 

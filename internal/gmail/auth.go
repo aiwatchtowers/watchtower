@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,7 +16,7 @@ import (
 
 	"watchtower/internal/auth"
 	"watchtower/internal/dpop"
-	"watchtower/internal/fsutil"
+	"watchtower/internal/secretstore"
 )
 
 const (
@@ -61,34 +60,24 @@ type OAuthToken struct {
 	Scope        string `json:"scope,omitempty"`
 }
 
-// TokenStore persists and loads OAuth2 refresh/access tokens.
-type TokenStore struct {
-	path string // ~/.local/share/watchtower/{workspace}/gmail_token.json
-}
-
-// NewTokenStore creates a TokenStore for the given workspace directory.
-func NewTokenStore(workspaceDir string) *TokenStore {
-	return &TokenStore{
-		path: filepath.Join(workspaceDir, "gmail_token.json"),
-	}
-}
+// TokenStore keeps one Google account's token, the same one as
+// calendar.TokenStore; Exists, Delete and Lock are the sign-in store's.
+type TokenStore struct{ secretstore.Item }
 
 // NewAccountTokenStore creates a TokenStore for the given workspace directory and account ID.
-// Note: Both calendar and gmail packages use the same google_token_{id}.json file.
 func NewAccountTokenStore(workspaceDir string, accountID int64) *TokenStore {
-	return &TokenStore{
-		path: filepath.Join(workspaceDir, fmt.Sprintf("google_token_%d.json", accountID)),
-	}
+	return &TokenStore{secretstore.Item{Dir: workspaceDir, Kind: secretstore.GoogleToken, AccountID: accountID}}
 }
 
-// Path returns the token file path.
-func (s *TokenStore) Path() string {
-	return s.path
+// LegacyTokenFile is calendar.LegacyTokenFile for that install's Gmail
+// sign-in.
+func LegacyTokenFile(workspaceDir string) string {
+	return filepath.Join(workspaceDir, "gmail_token.json")
 }
 
-// Load reads the token from disk.
+// Load returns an fs.ErrNotExist error when no token is saved.
 func (s *TokenStore) Load() (*OAuthToken, error) {
-	data, err := os.ReadFile(s.path)
+	data, err := s.Item.Load()
 	if err != nil {
 		return nil, err
 	}
@@ -99,31 +88,13 @@ func (s *TokenStore) Load() (*OAuthToken, error) {
 	return &token, nil
 }
 
-// Save writes the token to disk atomically (fsutil.WriteFileAtomic).
+// Save replaces the token.
 func (s *TokenStore) Save(token *OAuthToken) error {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return fmt.Errorf("creating token directory: %w", err)
-	}
 	data, err := json.MarshalIndent(token, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshaling token: %w", err)
 	}
-	return fsutil.WriteFileAtomic(s.path, data, 0o600)
-}
-
-// Delete removes the token file.
-func (s *TokenStore) Delete() error {
-	err := os.Remove(s.path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	return err
-}
-
-// Exists checks whether a token file is present.
-func (s *TokenStore) Exists() bool {
-	_, err := os.Stat(s.path)
-	return err == nil
+	return s.Item.Save(data)
 }
 
 // LoginOptions configures the Login flow behaviour.

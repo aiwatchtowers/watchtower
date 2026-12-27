@@ -6,12 +6,14 @@ import os
 
 /// One hub's Watchman mode: one model per session for the hub session's lifetime, so a hand-over's late outcome lands
 /// on the session it was made for and what was typed in a closed sheet outlives the screen. It reads the replica's
-/// `watchman_session` records and the outbox's rows of the Watchman kinds under one observation.
+/// `watchman_session` records, the agent of each `terminal_session` and the outbox's rows of the Watchman kinds under one observation.
 @MainActor
 final class WatchmanSessionCenter {
     private static let logger = Logger(subsystem: "com.watchtower.mobile", category: "watchman-session")
 
     var hubName: @MainActor () -> String = { "" }
+    /// Every change of the records or of the starts' rows.
+    var onRecords: @MainActor ([WatchmanSession]) -> Void = { _ in }
 
     private let store: ReplicaStore
     private let outbox: ActionOutbox
@@ -23,9 +25,19 @@ final class WatchmanSessionCenter {
     private var state = State()
     private var observation: ResilientObservation?
 
+    /// The two fields of a `terminal_session` record read here, on every change of the replica.
+    private struct SessionAgent: SliceMirror {
+        static let sliceKind = SliceKind.terminalSession
+        let id: Int64
+        let agent: TerminalSessionState.Agent
+    }
+
     struct State: Equatable {
         var records: [Int64: WatchmanSession] = [:]
+        var agents: [Int64: TerminalSessionState.Agent] = [:]
         var rows: [PendingAction] = []
+        /// The starts from the phone: a kept one is settled by its session's record, whichever of the two comes last.
+        var starts: [PendingAction] = []
     }
 
     /// `now` is the outbox's clock: it stamps the rows the models time.
@@ -72,6 +84,7 @@ final class WatchmanSessionCenter {
             try await sleep(.seconds(max(0, moment.timeIntervalSince(now()))))
         }
         models[sessionID] = model
+        model.receive(agent: state.agents[sessionID])
         model.receive(record: state.records[sessionID])
         model.receive(rows: state.rows)
         return model
@@ -113,15 +126,22 @@ final class WatchmanSessionCenter {
         )
     }
 
-    /// A record that does not decode is skipped: that session opens as it did before Watchman (its workchat).
+    /// A record that does not decode is skipped: that session opens as it did before Watchman (its workchat), and one
+    /// whose agent is not known is not offered to Watchman.
     nonisolated static func read(store: ReplicaStore, from db: Database) throws -> State {
         var state = State()
         for payload in try store.payloads(of: .watchmanSession, from: db) {
             guard let record = try? WatchmanSession.decode(payload: payload) else { continue }
             state.records[record.sessionID] = record
         }
+        for payload in try store.payloads(of: .terminalSession, from: db) {
+            guard let session = try? SessionAgent.decode(payload: payload) else { continue }
+            state.agents[session.id] = session.agent
+        }
         let kinds = WatchmanSessionViewModel.kinds.union(WatchmanFeedbackModel.kinds)
-        state.rows = try store.pendingActions(from: db).filter { kinds.contains($0.action.kind) }
+        let pending = try store.pendingActions(from: db)
+        state.rows = pending.filter { kinds.contains($0.action.kind) }
+        state.starts = pending.filter { $0.action.kind == .watchmanStart }
         return state
     }
 
@@ -134,6 +154,7 @@ final class WatchmanSessionCenter {
     func receive(_ next: State) {
         let old = state
         state = next
+        for (id, model) in models { model.receive(agent: next.agents[id]) }
         for (id, model) in models where old.records[id] != next.records[id] {
             model.receive(record: next.records[id])
         }
@@ -141,6 +162,7 @@ final class WatchmanSessionCenter {
             models.values.forEach { $0.receive(rows: next.rows) }
             feedback.receive(rows: next.rows)
         }
+        if old.records != next.records || old.starts != next.starts { onRecords(Array(next.records.values)) }
         if old.records != next.records { feedback.receive(records: Array(next.records.values)) }
     }
 }

@@ -45,7 +45,7 @@ extension TerminalCenter {
     /// pause (`delay`, nil = the agent profile's `pasteSettle`), its
     /// re-check finds `refresh` succeeded (the caller re-reads the agent
     /// state, its poll may be up to 1 s stale), `canSubmit` still holds and
-    /// no permission dialog is up (`inputAnswersDialog`) — and only into the
+    /// no permission dialog is up (`dialogMayBeUp`) — and only into the
     /// same process run and a prompt that held nothing before and after the
     /// pause, which the host keeps (`internal/sessionhost/deliver.go`). An
     /// owner's submitting Return in the pause sent the line unless that
@@ -110,7 +110,7 @@ extension TerminalCenter {
         let outcome = await process.deliver(line) { [weak self] in
             let fresh = await refresh()
             let reply = DeliverCheckReply(
-                fresh: fresh, canSubmit: canSubmit(), answersDialog: self?.inputAnswersDialog(sessionID) ?? true
+                fresh: fresh, canSubmit: canSubmit(), answersDialog: self?.dialogMayBeUp(sessionID) ?? true
             )
             if !reply.fresh { self?.logWithheld(sessionID, "the state read after the pause failed") }
             return reply
@@ -163,7 +163,7 @@ extension TerminalCenter {
             return
         }
         switch answerHints[sessionID] {
-        case .held?, .stillHeld?, .queued?: answerHints[sessionID] = nil
+        case .held?, .stillHeld?, .heldEventsLost?, .queued?: answerHints[sessionID] = nil
         case .typed?, .copied?, nil: break
         }
     }
@@ -188,7 +188,7 @@ extension TerminalCenter {
         guard native, outcome == .typed, sameRun else { return }
         switch answerHints[sessionID] {
         case .typed?, .copied?: answerHints[sessionID] = nil
-        case .held?, .stillHeld?, .queued?, nil: break
+        case .held?, .stillHeld?, .heldEventsLost?, .queued?, nil: break
         }
         // `own`, not the entry: the reply drops an entry its event applied, and
         // with it the owner's dismissal of the hint that event showed.
@@ -305,7 +305,7 @@ extension TerminalCenter {
     func syncPromptHints() {
         for id in liveIDs {
             guard let process = processes[id] else { continue }
-            let dialog = inputAnswersDialog(id)
+            let dialog = inputAnswersDialog(id) // not `dialogMayBeUp`: the host judges the owner's keys by it
             guard sentPromptHints[id] != dialog else { continue }
             // Recorded only once sent: a hint the run could not take yet
             // (not bound) goes on the next read.
@@ -442,17 +442,23 @@ extension TerminalCenter {
     /// dialog input changes nothing). A submit in a line's pause sent that line;
     /// any other key but Shift+Tab there reaches the pasted line: inexact. A copied
     /// answer's hint turns into "press Return" (the paste was the first step); a
-    /// typed one has done its job; a held one waits for its delivery.
+    /// typed one has done its job; a held one waits for its delivery. With the
+    /// events lost every key reads as a dialog's until the run ends, so there
+    /// the owner's Return, which a typed line's bar asks for, ends that bar.
     func ownerInput(_ sessionID: Int64, _ bytes: [UInt8]) {
         // Taken out of `drafts` and compared by its length only, so the run's
         // buffer has one owner and a key appends to it in place, never copies it.
         var draft = drafts.removeValue(forKey: sessionID) ?? DraftModel()
         let before = (draft.count, draft.exact, hasText: draft.holdsText)
         let inPause = runs[sessionID].map { pendingReturns.contains($0) && !ownerReturnsInPause.contains($0) } ?? false // line unsent
+        // Not `dialogMayBeUp`: with no dialog drawn yet the keys go into the prompt.
         let key = draft.feed(bytes, profile: inputProfile(sessionID), dialog: inputAnswersDialog(sessionID))
         switch key {
         case .ignored:
-            break
+            if answerHints[sessionID] == .typed, eventsLost(sessionID) {
+                var keys = DraftModel()
+                if keys.feed(bytes, profile: inputProfile(sessionID), dialog: false) == .submit { answerHints[sessionID] = nil }
+            }
         case .submit:
             sharedPrompts.remove(sessionID)
             if let run = runs[sessionID] {
@@ -470,7 +476,7 @@ extension TerminalCenter {
         ownerKeys[sessionID, default: 0] += 1
         if (draft.count, draft.exact, draft.holdsText) != before { onDraftChanged?(sessionID) }
         switch answerHints[sessionID] {
-        case nil, .held?, .stillHeld?, .queued?: break
+        case nil, .held?, .stillHeld?, .heldEventsLost?, .queued?: break
         case .copied?: answerHints[sessionID] = .typed
         case .typed?: answerHints[sessionID] = nil
         }
@@ -499,14 +505,10 @@ extension TerminalCenter {
 
 extension PalettedTerminalView {
     /// The text of the cursor's screen row; nil while the view is scrolled back
-    /// (`getLine` reads the rows shown, the cursor's row is the live screen's).
+    /// (the snapshot holds the rows shown, the cursor's row is the live screen's).
     func cursorRowText() -> String? {
         guard !canScroll || scrollPosition >= 1 else { return nil }
-        let terminal = getTerminal()
-        guard let line = terminal.getLine(row: terminal.getCursorLocation().y) else { return nil }
-        return (0..<line.count).reduce(into: "") { text, col in
-            let cell = line[col]
-            if cell.getCharacter() != "\u{0}" { text.append(terminal.getCharacter(for: cell)) }
-        }
+        let screen = terminalStateSnapshot()
+        return screen.visibleRows.first { $0.row == screen.cursor.row }?.text
     }
 }

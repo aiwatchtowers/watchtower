@@ -38,10 +38,12 @@ package struct StreamDeckReviewMessage: Codable, Equatable, Sendable {
     }
 }
 
-/// A press on the Stream Deck, of either version.
+/// A press on the Stream Deck, of any version.
 package enum StreamDeckPress: Equatable, Sendable {
     case answer(StreamDeckMessage)
     case review(StreamDeckReviewMessage)
+    case permission(StreamDeckPermissionMessage)
+    case automation(StreamDeckAutomationMessage)
 
     private struct Version: Decodable {
         let v: Int
@@ -57,6 +59,10 @@ package enum StreamDeckPress: Equatable, Sendable {
         case 2:
             guard let message = StreamDeckReviewMessage.parse(raw), message.verdict == "approved" else { return nil }
             return .review(message)
+        case 3:
+            return StreamDeckPermissionMessage.parse(raw).map(Self.permission)
+        case 4:
+            return StreamDeckAutomationMessage.parse(raw).map(Self.automation)
         default:
             return nil
         }

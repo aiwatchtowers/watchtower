@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 	"watchtower/internal/watchman"
 )
@@ -196,6 +197,8 @@ func readSession(tx *sql.Tx, id int64) (session, error) {
 		return session{}, ErrSessionNotAgent
 	case finished:
 		return session{}, ErrSessionFinished
+	case agentkind.Kind(kind).Unguarded():
+		return session{}, ErrUnguarded
 	}
 	s.workbench = workbench.Int64
 	return s, nil
@@ -300,6 +303,15 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 				return err
 			}
 		}
+		// A session without a row of its own gets one below, under an armed
+		// target as well: Watchman's limits must hold in it.
+		if own, err := hasOwnArming(tx, r.SessionID); err != nil {
+			return err
+		} else if !own {
+			if err := Enforced(ctx, tx, r.SessionID); err != nil {
+				return err
+			}
+		}
 		if res.TurnedOn, err = plan.WriteTx(tx, now); err != nil {
 			return err
 		}
@@ -327,7 +339,7 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 		}
 		if !covered && !r.OnlyArmed {
 			// Who merges first: the hand-over sheet asks it first.
-			if err := mergeChosen(tx, s.workbench); err != nil {
+			if err := mergeChosen(tx, s.workbench, nil); err != nil {
 				return err
 			}
 			if err := db.StoreWatchmanReviews(tx, s.workbench, reviews, now); err != nil {
@@ -383,15 +395,19 @@ func SetSessionInstruction(deps Deps, sessionID int64, text string) error {
 // ownArming is ErrTakenBack when sessionID has no arming row of its own; an
 // armed target above it does not count.
 func ownArming(tx *sql.Tx, sessionID int64) error {
-	var own bool
-	err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM watchman_arming WHERE scope = 'session' AND ref_id = ?)`, sessionID).Scan(&own)
-	if err != nil {
-		return fmt.Errorf("reading the arming of session %d: %w", sessionID, err)
-	}
-	if !own {
+	own, err := hasOwnArming(tx, sessionID)
+	if err == nil && !own {
 		return ErrTakenBack
 	}
-	return nil
+	return err
+}
+
+func hasOwnArming(tx *sql.Tx, sessionID int64) (own bool, err error) {
+	err = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM watchman_arming WHERE scope = 'session' AND ref_id = ?)`, sessionID).Scan(&own)
+	if err != nil {
+		return false, fmt.Errorf("reading the arming of session %d: %w", sessionID, err)
+	}
+	return own, nil
 }
 
 // ownArmedAt is the armed_at of sessionID's own arming row, read in tx.
@@ -550,27 +566,33 @@ func newHandOversWhere(ctx context.Context, q db.Querier, rows []db.WatchmanArmi
 }
 
 func setAutoMerge(tx *sql.Tx, workbench int64, value string, now time.Time) error {
-	settings, err := db.WatchmanEffectiveSettings(tx, workbench)
-	if err != nil {
+	stored, err := mergeStored(tx, workbench)
+	if err != nil || stored {
 		return err
-	}
-	if settings.Values["auto_merge"].Source == "project" {
-		return nil
 	}
 	_, err = db.SetWatchmanProjectSetting(tx, workbench, "auto_merge", value, now)
 	return err
 }
 
+// mergeStored reports whether workbench has an auto_merge row of its own.
+func mergeStored(q db.Querier, workbench int64) (bool, error) {
+	settings, err := db.WatchmanEffectiveSettings(q, workbench)
+	if err != nil {
+		return false, err
+	}
+	return settings.Values["auto_merge"].Source == "project", nil
+}
+
 // mergeChosen is ErrAutoMergeUnset when workbench has no auto_merge row of its
-// own, read in tx after the request's AutoMerge was written: a new hand-over
-// never arms on the default. A row removed after the caller read it counts as
-// missing.
-func mergeChosen(tx *sql.Tx, workbench int64) error {
-	settings, err := db.WatchmanEffectiveSettings(tx, workbench)
+// own and given is nil: a new hand-over never arms on the default. HandOver
+// reads it in its transaction after the request's AutoMerge was written, so it
+// gives none; a row removed after the caller read it counts as missing.
+func mergeChosen(q db.Querier, workbench int64, given *string) error {
+	stored, err := mergeStored(q, workbench)
 	if err != nil {
 		return err
 	}
-	if settings.Values["auto_merge"].Source != "project" {
+	if !stored && given == nil {
 		return ErrAutoMergeUnset
 	}
 	return nil
@@ -605,7 +627,7 @@ func TakeBack(ctx context.Context, deps Deps, sessionID int64, origin string) (T
 		}
 		if _, err := readSession(tx, sessionID); err == nil {
 			res.Undoable = true
-		} else if !errors.Is(err, ErrSessionFinished) && !errors.Is(err, ErrSessionNotAgent) && !errors.Is(err, sql.ErrNoRows) {
+		} else if !errors.Is(err, ErrSessionFinished) && !errors.Is(err, ErrSessionNotAgent) && !errors.Is(err, ErrUnguarded) && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 		return db.SaveWatchmanTakebackTx(tx, sessionID, db.WatchmanTakeback{Scope: a.Scope, RefID: a.RefID, ArmedBy: a.ArmedBy, TakenAt: res.TakenAt})
@@ -633,6 +655,9 @@ func coveringTarget(ctx context.Context, tx *sql.Tx, sessionID int64) (int64, er
 func UndoTakeBack(ctx context.Context, deps Deps, sessionID int64, takenAt time.Time) (SyncResult, error) {
 	return deps.write(ctx, func(tx *sql.Tx) error {
 		if _, err := readSession(tx, sessionID); err != nil {
+			return err
+		}
+		if err := Enforced(ctx, tx, sessionID); err != nil {
 			return err
 		}
 		b, err := db.TakeWatchmanTakebackTx(tx, sessionID)

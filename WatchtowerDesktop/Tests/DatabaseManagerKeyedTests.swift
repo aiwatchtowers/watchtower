@@ -48,7 +48,9 @@ final class DatabaseManagerKeyedTests: XCTestCase {
     func testWrongKeyIsWrongKey() throws {
         try makeDevWorkspace()
         // Another valid dev key: it loads, and does not open the file.
-        try Data(repeating: 0x5a, count: 32).write(to: directory.appendingPathComponent("dbkey.dev"))
+        let otherKey = directory.appendingPathComponent("dbkey.dev")
+        try Data(repeating: 0x5a, count: 32).write(to: otherKey)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: otherKey.path)
 
         XCTAssertThrowsError(try DatabaseManager(path: dbPath, keyStore: Self.unentitledStore())) { error in
             XCTAssertEqual(error as? DatabaseKeyFailure, .wrongKey)

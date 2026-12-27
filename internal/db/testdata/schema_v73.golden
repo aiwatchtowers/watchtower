@@ -537,6 +537,10 @@ CREATE INDEX idx_period_summaries_period ON period_summaries(period_from, period
 index	idx_permission_requests_session
 CREATE INDEX idx_permission_requests_session ON permission_requests(terminal_session_id, status)
 
+index	idx_permission_requests_terminal_call
+CREATE UNIQUE INDEX idx_permission_requests_terminal_call
+ON permission_requests(terminal_session_id, terminal_call_id) WHERE terminal_call_id <> ''
+
 index	idx_pipeline_runs_host_origin
 CREATE UNIQUE INDEX idx_pipeline_runs_host_origin ON pipeline_runs(host, origin_id)
 
@@ -822,6 +826,15 @@ finished_at TEXT NOT NULL DEFAULT '',
 rows_deleted INTEGER NOT NULL DEFAULT 0,
 error TEXT NOT NULL DEFAULT '',
 failures INTEGER NOT NULL DEFAULT 0
+)
+
+table	account_secrets
+CREATE TABLE account_secrets (
+kind TEXT NOT NULL,
+account_id INTEGER NOT NULL,
+sealed BLOB NOT NULL,
+updated_at TEXT NOT NULL, -- UTC, milliseconds
+PRIMARY KEY (kind, account_id)
 )
 
 table	agent_actions
@@ -1492,9 +1505,8 @@ CREATE TABLE "coach_proposals" (
 id INTEGER PRIMARY KEY,
 fingerprint TEXT NOT NULL UNIQUE,
 kind TEXT NOT NULL CHECK (kind IN ('add','cut','replace')),
-destination TEXT NOT NULL CHECK (destination IN ('session','procedure','chat','prompt_addition','claude_settings_allow','claude_md_user',
-'claude_skill_user','codex_skill_user','pack_overlay','codex_agents_md_user','codex_rules_allow',
-'repo_claude_md','repo_agents_md','repo_claude_skill','repo_codex_skill','repo_workflow')),
+destination TEXT NOT NULL CHECK (destination IN ('session','procedure','chat','prompt_addition','pack_overlay','repo_workflow',
+'instructions_user','instructions_repo','skill_user','skill_repo','settings_allow','rules_allow')),
 workbench_id INTEGER REFERENCES projects(id) ON DELETE CASCADE, -- NULL = global
 prompt_id TEXT NOT NULL DEFAULT '',
 title TEXT NOT NULL,
@@ -1523,37 +1535,9 @@ revert_pr_url TEXT NOT NULL DEFAULT '',
 signal TEXT NOT NULL DEFAULT '', -- the per-signal measure the edit targets ('' = before v2)
 signal_arg TEXT NOT NULL DEFAULT '', -- the signal's argument (denied: a shell verb or tool name)
 context_baseline REAL, -- the workbench-wide metric at Accept (NULL = before v2)
-context_value REAL -- the workbench-wide metric at the verdict
-)
-
-table	codex_plan_usage_samples
-CREATE TABLE codex_plan_usage_samples (
-scope TEXT NOT NULL CHECK (length(scope) = 64),
-limit_key TEXT NOT NULL,
-taken_at TEXT NOT NULL,
-percent REAL NOT NULL CHECK (percent >= 0 AND percent <= 100),
-resets_at TEXT NOT NULL DEFAULT '',
-PRIMARY KEY (scope, limit_key, taken_at)
-)
-
-table	codex_plan_usage_status
-CREATE TABLE codex_plan_usage_status (
-id INTEGER PRIMARY KEY CHECK (id = 1),
-state TEXT NOT NULL CHECK (state IN ('ok','stale','unavailable','error','disabled')),
-reason TEXT NOT NULL DEFAULT '',
-plan TEXT NOT NULL DEFAULT '',
-fetched_at TEXT,
-last_error TEXT NOT NULL DEFAULT '',
-last_error_at TEXT,
-limits_json TEXT NOT NULL DEFAULT '[]',
-breakdown_json TEXT NOT NULL DEFAULT '[]',
-updated_at TEXT NOT NULL,
-plot_json TEXT NOT NULL DEFAULT '{}',
-publication_proof TEXT NOT NULL DEFAULT '',
-scope TEXT NOT NULL DEFAULT '',
-identity_known INTEGER NOT NULL DEFAULT 0 CHECK (identity_known IN (0,1)),
-ordinary_usage_allowed INTEGER CHECK (ordinary_usage_allowed IN (0,1)),
-CHECK ((identity_known = 0 AND scope = '') OR (identity_known = 1 AND length(scope) = 64))
+context_value REAL, -- the workbench-wide metric at the verdict
+harness TEXT CHECK (harness IS NULL OR harness <> ''), -- the harness of a harness-specific destination
+CHECK ((harness IS NULL) = (destination IN ('session','procedure','chat','prompt_addition','pack_overlay','repo_workflow')))
 )
 
 table	custom_emojis
@@ -3321,7 +3305,7 @@ status TEXT NOT NULL CHECK (status IN ('pending','allowed','denied','answered_on
 created_at TEXT NOT NULL,
 decided_at TEXT,
 decided_by TEXT
-)
+, terminal_call_id TEXT NOT NULL DEFAULT '', terminal_agent_id TEXT NOT NULL DEFAULT '')
 
 table	pipeline_runs
 CREATE TABLE pipeline_runs (
@@ -3364,17 +3348,21 @@ created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 , host TEXT NOT NULL DEFAULT '', origin_id INTEGER)
 
 table	plan_usage_samples
-CREATE TABLE plan_usage_samples (
-taken_at TEXT NOT NULL,
+CREATE TABLE "plan_usage_samples" (
+provider TEXT NOT NULL CHECK (provider <> ''),
+scope TEXT NOT NULL DEFAULT '' CHECK (scope = '' OR length(scope) = 64),
 limit_key TEXT NOT NULL,
+taken_at TEXT NOT NULL,
 percent REAL NOT NULL,
 resets_at TEXT NOT NULL DEFAULT '',
-PRIMARY KEY (limit_key, taken_at)
+PRIMARY KEY (provider, scope, limit_key, taken_at),
+CHECK (scope = '' OR (percent >= 0 AND percent <= 100)),
+CHECK (provider <> 'codex' OR (length(scope) = 64 AND percent >= 0 AND percent <= 100))
 )
 
 table	plan_usage_status
-CREATE TABLE plan_usage_status (
-id INTEGER PRIMARY KEY CHECK (id = 1),
+CREATE TABLE "plan_usage_status" (
+provider TEXT NOT NULL PRIMARY KEY CHECK (provider <> ''),
 state TEXT NOT NULL CHECK (state IN ('ok','stale','unavailable','error','disabled')),
 reason TEXT NOT NULL DEFAULT '',
 plan TEXT NOT NULL DEFAULT '',
@@ -3383,8 +3371,14 @@ last_error TEXT NOT NULL DEFAULT '',
 last_error_at TEXT,
 limits_json TEXT NOT NULL DEFAULT '[]',
 breakdown_json TEXT NOT NULL DEFAULT '[]',
-updated_at TEXT NOT NULL
-, plot_json TEXT NOT NULL DEFAULT '{}', publication_proof TEXT NOT NULL DEFAULT '')
+updated_at TEXT NOT NULL,
+plot_json TEXT NOT NULL DEFAULT '{}',
+publication_proof TEXT NOT NULL DEFAULT '',
+scope TEXT NOT NULL DEFAULT '',
+identity_known INTEGER NOT NULL DEFAULT 0 CHECK (identity_known IN (0,1)),
+ordinary_usage_allowed INTEGER CHECK (ordinary_usage_allowed IN (0,1)),
+CHECK ((identity_known = 0 AND scope = '') OR (identity_known = 1 AND length(scope) = 64))
+)
 
 table	project_comments
 CREATE TABLE "project_comments" (
@@ -3794,9 +3788,9 @@ updated_at TEXT NOT NULL
 )
 
 table	slack_live_status
-CREATE TABLE slack_live_status (
-team_id TEXT NOT NULL, -- '' = workspace not identified
-provider TEXT NOT NULL CHECK (provider IN ('claude','codex')),
+CREATE TABLE "slack_live_status" (
+team_id TEXT NOT NULL,
+provider TEXT NOT NULL CHECK (provider <> ''),
 status TEXT NOT NULL CHECK (status IN ('ok','not_connected','needs_admin','no_plan','unavailable')),
 error_class TEXT NOT NULL DEFAULT '',
 connector_id TEXT NOT NULL DEFAULT '',
@@ -3978,12 +3972,12 @@ table	terminal_sessions
 CREATE TABLE "terminal_sessions" (
 id INTEGER PRIMARY KEY AUTOINCREMENT,
 project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
-kind TEXT NOT NULL CHECK(kind IN ('claude','codex','shell')),
+kind TEXT NOT NULL CHECK(kind <> ''),
 title TEXT NOT NULL,
 title_source TEXT NOT NULL DEFAULT 'auto' CHECK(title_source IN ('auto','ai','user')),
 target_id INTEGER REFERENCES targets(id) ON DELETE SET NULL,
 folder_path TEXT NOT NULL,
-claude_session_id TEXT,
+agent_session_id TEXT,
 created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
 last_active_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
 closed_at TEXT,
@@ -4000,11 +3994,25 @@ agent_background_at TEXT,
 chat_question TEXT,
 chat_question_at TEXT,
 agent_turns TEXT,
-agent_transcript_path TEXT, agent_cwd TEXT, agent_cwd_at TEXT, cleanup_result TEXT, cleanup_at TEXT, worktree_branch TEXT, worktree_base TEXT, automation_run_id INTEGER REFERENCES automation_runs(id) ON DELETE SET NULL, target_bound_at TEXT, agent_watch_issue TEXT
-CHECK(agent_watch_issue IN ('missing','permission','compressed','unreadable')), agent_watch_issue_at TEXT, start_notice TEXT, agent_background_shells INTEGER
-CHECK (agent_background_shells IS NULL OR agent_background_shells >= 0), delete_requested_at TEXT, workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL, launch_gen INTEGER NOT NULL DEFAULT 0,
-CHECK (title != '' AND folder_path != ''),
-CHECK (kind <> 'claude' OR claude_session_id IS NOT NULL)
+agent_transcript_path TEXT,
+agent_cwd TEXT,
+agent_cwd_at TEXT,
+cleanup_result TEXT,
+cleanup_at TEXT,
+worktree_branch TEXT,
+worktree_base TEXT,
+automation_run_id INTEGER REFERENCES automation_runs(id) ON DELETE SET NULL,
+target_bound_at TEXT,
+agent_watch_issue TEXT CHECK(agent_watch_issue IN ('missing','permission','compressed','unreadable')),
+agent_watch_issue_at TEXT,
+start_notice TEXT,
+agent_background_shells INTEGER CHECK (agent_background_shells IS NULL OR agent_background_shells >= 0),
+delete_requested_at TEXT,
+workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL,
+parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
+launch_gen INTEGER NOT NULL DEFAULT 0,
+claude_session_id TEXT GENERATED ALWAYS AS (agent_session_id) VIRTUAL,
+CHECK (title != '' AND folder_path != '')
 )
 
 table	tool_trust
@@ -4137,6 +4145,24 @@ CREATE TABLE 'transcripts_fts_docsize'(id INTEGER PRIMARY KEY, sz BLOB)
 
 table	transcripts_fts_idx
 CREATE TABLE 'transcripts_fts_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
+
+table	transcripts_prefix_fts
+CREATE VIRTUAL TABLE transcripts_prefix_fts USING fts5(
+text, content='', contentless_delete=1, detail=none,
+tokenize="unicode61 remove_diacritics 2 categories 'L* N* Co M*'"
+)
+
+table	transcripts_prefix_fts_config
+CREATE TABLE 'transcripts_prefix_fts_config'(k PRIMARY KEY, v) WITHOUT ROWID
+
+table	transcripts_prefix_fts_data
+CREATE TABLE 'transcripts_prefix_fts_data'(id INTEGER PRIMARY KEY, block BLOB)
+
+table	transcripts_prefix_fts_docsize
+CREATE TABLE 'transcripts_prefix_fts_docsize'(id INTEGER PRIMARY KEY, sz BLOB, origin INTEGER)
+
+table	transcripts_prefix_fts_idx
+CREATE TABLE 'transcripts_prefix_fts_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
 
 table	user_analyses
 CREATE TABLE user_analyses (
@@ -4688,8 +4714,8 @@ INSERT OR IGNORE INTO agent_session_tombstones (agent_session_id, deleted_at)
 SELECT agent_session_id, strftime('%Y-%m-%dT%H:%M:%SZ','now')
 FROM terminal_session_agent_sessions WHERE terminal_session_id = OLD.id;
 INSERT OR IGNORE INTO agent_session_tombstones (agent_session_id, deleted_at)
-SELECT OLD.claude_session_id, strftime('%Y-%m-%dT%H:%M:%SZ','now')
-WHERE OLD.claude_session_id IS NOT NULL;
+SELECT OLD.agent_session_id, strftime('%Y-%m-%dT%H:%M:%SZ','now')
+WHERE OLD.agent_session_id IS NOT NULL;
 END
 
 trigger	automation_runs_replay_cleanup
@@ -4885,6 +4911,31 @@ BEGIN
 DELETE FROM transcripts_fts WHERE rowid = OLD.id;
 INSERT INTO transcripts_fts(rowid, text, transcript_id, title)
 SELECT NEW.id, NEW.transcript_text, NEW.id, NEW.title
+WHERE NEW.transcript_text != '';
+END
+
+trigger	meeting_transcripts_prefix_ad
+CREATE TRIGGER meeting_transcripts_prefix_ad AFTER DELETE ON meeting_transcripts
+BEGIN
+DELETE FROM transcripts_prefix_fts WHERE rowid = OLD.id;
+END
+
+trigger	meeting_transcripts_prefix_ai
+CREATE TRIGGER meeting_transcripts_prefix_ai AFTER INSERT ON meeting_transcripts
+WHEN NEW.transcript_text != ''
+BEGIN
+DELETE FROM transcripts_prefix_fts WHERE rowid = NEW.id;
+INSERT INTO transcripts_prefix_fts(rowid, text)
+VALUES (NEW.id, replace(replace(NEW.transcript_text, 'ё', 'е'), 'Ё', 'Е'));
+END
+
+trigger	meeting_transcripts_prefix_au
+CREATE TRIGGER meeting_transcripts_prefix_au AFTER UPDATE OF transcript_text ON meeting_transcripts
+WHEN OLD.transcript_text != NEW.transcript_text
+BEGIN
+DELETE FROM transcripts_prefix_fts WHERE rowid = OLD.id;
+INSERT INTO transcripts_prefix_fts(rowid, text)
+SELECT NEW.id, replace(replace(NEW.transcript_text, 'ё', 'е'), 'Ё', 'Е')
 WHERE NEW.transcript_text != '';
 END
 
@@ -5195,18 +5246,18 @@ END
 
 trigger	terminal_session_agent_sessions_ai
 CREATE TRIGGER terminal_session_agent_sessions_ai AFTER INSERT ON terminal_sessions
-WHEN NEW.claude_session_id IS NOT NULL
+WHEN NEW.agent_session_id IS NOT NULL
 BEGIN
 INSERT OR IGNORE INTO terminal_session_agent_sessions (terminal_session_id, agent_session_id, first_seen_at)
-VALUES (NEW.id, NEW.claude_session_id, strftime('%Y-%m-%dT%H:%M:%SZ','now'));
+VALUES (NEW.id, NEW.agent_session_id, strftime('%Y-%m-%dT%H:%M:%SZ','now'));
 END
 
 trigger	terminal_session_agent_sessions_au
-CREATE TRIGGER terminal_session_agent_sessions_au AFTER UPDATE OF claude_session_id ON terminal_sessions
-WHEN NEW.claude_session_id IS NOT NULL
+CREATE TRIGGER terminal_session_agent_sessions_au AFTER UPDATE OF agent_session_id ON terminal_sessions
+WHEN NEW.agent_session_id IS NOT NULL
 BEGIN
 INSERT OR IGNORE INTO terminal_session_agent_sessions (terminal_session_id, agent_session_id, first_seen_at)
-VALUES (NEW.id, NEW.claude_session_id, strftime('%Y-%m-%dT%H:%M:%SZ','now'));
+VALUES (NEW.id, NEW.agent_session_id, strftime('%Y-%m-%dT%H:%M:%SZ','now'));
 END
 
 trigger	trg_automations_delete_watch_track
@@ -5407,6 +5458,12 @@ GROUP BY up.ancestor
 9	rows_deleted	INTEGER	notnull=1	dflt=0	pk=0
 10	error	TEXT	notnull=1	dflt=''	pk=0
 11	failures	INTEGER	notnull=1	dflt=0	pk=0
+
+## account_secrets
+0	kind	TEXT	notnull=1	dflt=NULL	pk=1
+1	account_id	INTEGER	notnull=1	dflt=NULL	pk=2
+2	sealed	BLOB	notnull=1	dflt=NULL	pk=0
+3	updated_at	TEXT	notnull=1	dflt=NULL	pk=0
 
 ## agent_actions
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1
@@ -6054,30 +6111,7 @@ GROUP BY up.ancestor
 30	signal_arg	TEXT	notnull=1	dflt=''	pk=0
 31	context_baseline	REAL	notnull=0	dflt=NULL	pk=0
 32	context_value	REAL	notnull=0	dflt=NULL	pk=0
-
-## codex_plan_usage_samples
-0	scope	TEXT	notnull=1	dflt=NULL	pk=1
-1	limit_key	TEXT	notnull=1	dflt=NULL	pk=2
-2	taken_at	TEXT	notnull=1	dflt=NULL	pk=3
-3	percent	REAL	notnull=1	dflt=NULL	pk=0
-4	resets_at	TEXT	notnull=1	dflt=''	pk=0
-
-## codex_plan_usage_status
-0	id	INTEGER	notnull=0	dflt=NULL	pk=1
-1	state	TEXT	notnull=1	dflt=NULL	pk=0
-2	reason	TEXT	notnull=1	dflt=''	pk=0
-3	plan	TEXT	notnull=1	dflt=''	pk=0
-4	fetched_at	TEXT	notnull=0	dflt=NULL	pk=0
-5	last_error	TEXT	notnull=1	dflt=''	pk=0
-6	last_error_at	TEXT	notnull=0	dflt=NULL	pk=0
-7	limits_json	TEXT	notnull=1	dflt='[]'	pk=0
-8	breakdown_json	TEXT	notnull=1	dflt='[]'	pk=0
-9	updated_at	TEXT	notnull=1	dflt=NULL	pk=0
-10	plot_json	TEXT	notnull=1	dflt='{}'	pk=0
-11	publication_proof	TEXT	notnull=1	dflt=''	pk=0
-12	scope	TEXT	notnull=1	dflt=''	pk=0
-13	identity_known	INTEGER	notnull=1	dflt=0	pk=0
-14	ordinary_usage_allowed	INTEGER	notnull=0	dflt=NULL	pk=0
+33	harness	TEXT	notnull=0	dflt=NULL	pk=0
 
 ## custom_emojis
 0	name	TEXT	notnull=0	dflt=NULL	pk=1
@@ -7580,6 +7614,8 @@ GROUP BY up.ancestor
 7	created_at	TEXT	notnull=1	dflt=NULL	pk=0
 8	decided_at	TEXT	notnull=0	dflt=NULL	pk=0
 9	decided_by	TEXT	notnull=0	dflt=NULL	pk=0
+10	terminal_call_id	TEXT	notnull=1	dflt=''	pk=0
+11	terminal_agent_id	TEXT	notnull=1	dflt=''	pk=0
 
 ## pipeline_runs
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1
@@ -7624,13 +7660,15 @@ GROUP BY up.ancestor
 17	origin_id	INTEGER	notnull=0	dflt=NULL	pk=0
 
 ## plan_usage_samples
-0	taken_at	TEXT	notnull=1	dflt=NULL	pk=2
-1	limit_key	TEXT	notnull=1	dflt=NULL	pk=1
-2	percent	REAL	notnull=1	dflt=NULL	pk=0
-3	resets_at	TEXT	notnull=1	dflt=''	pk=0
+0	provider	TEXT	notnull=1	dflt=NULL	pk=1
+1	scope	TEXT	notnull=1	dflt=''	pk=2
+2	limit_key	TEXT	notnull=1	dflt=NULL	pk=3
+3	taken_at	TEXT	notnull=1	dflt=NULL	pk=4
+4	percent	REAL	notnull=1	dflt=NULL	pk=0
+5	resets_at	TEXT	notnull=1	dflt=''	pk=0
 
 ## plan_usage_status
-0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+0	provider	TEXT	notnull=1	dflt=NULL	pk=1
 1	state	TEXT	notnull=1	dflt=NULL	pk=0
 2	reason	TEXT	notnull=1	dflt=''	pk=0
 3	plan	TEXT	notnull=1	dflt=''	pk=0
@@ -7642,6 +7680,9 @@ GROUP BY up.ancestor
 9	updated_at	TEXT	notnull=1	dflt=NULL	pk=0
 10	plot_json	TEXT	notnull=1	dflt='{}'	pk=0
 11	publication_proof	TEXT	notnull=1	dflt=''	pk=0
+12	scope	TEXT	notnull=1	dflt=''	pk=0
+13	identity_known	INTEGER	notnull=1	dflt=0	pk=0
+14	ordinary_usage_allowed	INTEGER	notnull=0	dflt=NULL	pk=0
 
 ## project_comments
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1
@@ -8172,7 +8213,7 @@ GROUP BY up.ancestor
 4	title_source	TEXT	notnull=1	dflt='auto'	pk=0
 5	target_id	INTEGER	notnull=0	dflt=NULL	pk=0
 6	folder_path	TEXT	notnull=1	dflt=NULL	pk=0
-7	claude_session_id	TEXT	notnull=0	dflt=NULL	pk=0
+7	agent_session_id	TEXT	notnull=0	dflt=NULL	pk=0
 8	created_at	TEXT	notnull=1	dflt=strftime('%Y-%m-%dT%H:%M:%SZ','now')	pk=0
 9	last_active_at	TEXT	notnull=1	dflt=strftime('%Y-%m-%dT%H:%M:%SZ','now')	pk=0
 10	closed_at	TEXT	notnull=0	dflt=NULL	pk=0
@@ -8331,6 +8372,27 @@ GROUP BY up.ancestor
 1	sz	BLOB	notnull=0	dflt=NULL	pk=0
 
 ## transcripts_fts_idx
+0	segid		notnull=1	dflt=NULL	pk=1
+1	term		notnull=1	dflt=NULL	pk=2
+2	pgno		notnull=0	dflt=NULL	pk=0
+
+## transcripts_prefix_fts
+0	text		notnull=0	dflt=NULL	pk=0
+
+## transcripts_prefix_fts_config
+0	k		notnull=1	dflt=NULL	pk=1
+1	v		notnull=0	dflt=NULL	pk=0
+
+## transcripts_prefix_fts_data
+0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	block	BLOB	notnull=0	dflt=NULL	pk=0
+
+## transcripts_prefix_fts_docsize
+0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	sz	BLOB	notnull=0	dflt=NULL	pk=0
+2	origin	INTEGER	notnull=0	dflt=NULL	pk=0
+
+## transcripts_prefix_fts_idx
 0	segid		notnull=1	dflt=NULL	pk=1
 1	term		notnull=1	dflt=NULL	pk=2
 2	pgno		notnull=0	dflt=NULL	pk=0

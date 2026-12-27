@@ -145,7 +145,7 @@ public struct AgentActionCard: View {
     /// The card's title: the screen's own (save_automation), else the catalog's; a payload-drawn card of a tool the
     /// catalog does not know keeps the engine's title rather than the raw tool id.
     static func cardTitle(for action: ChatAgentAction, fallback: String?) -> String {
-        if !action.argsStored, ActionToolCatalog.info(for: action.tool) == nil, let fallback, !fallback.isEmpty {
+        if !action.argsStored, ActionToolCatalog.info(for: action) == nil, let fallback, !fallback.isEmpty {
             return fallback
         }
         return title(for: action)
@@ -190,7 +190,7 @@ public struct AgentActionCard: View {
 
     /// The shared human name (`ActionToolCatalog`) — the same words the Inbox cheat sheet and Settings use.
     static func title(for action: ChatAgentAction) -> String {
-        action.isBrowserCard ? BrowserCardProposal.headline(for: action) : ActionToolCatalog.title(for: action.tool)
+        action.isBrowserCard ? BrowserCardProposal.headline(for: action) : ActionToolCatalog.title(for: action)
     }
 
     /// The per-tool lines (`ChatWire.ActionSummaryLines`).
@@ -221,7 +221,7 @@ public struct AgentActionCard: View {
 
     static func statusLabel(for action: ChatAgentAction, sessionHolds: Bool) -> String {
         if action.isInterrupted { return "Interrupted" }
-        if action.tool == ConnectorCallProposal.tool {
+        if ConnectorCallProposal.isConnectorCall(action) {
             return ConnectorCallProposal.statusLabel(for: action, sessionHolds: sessionHolds)
         }
         if action.isBrowserCard { return BrowserCardProposal.statusLabel(for: action) }
@@ -283,6 +283,7 @@ public struct AgentActionCard: View {
                     status: Self.statusLabel(for: action, sessionHolds: sessionHolds),
                     external: action.external, kind: Self.headerKind(for: action), label: titles.label
                 ))
+                .chatPressTarget(titles.title, id: "approval:\(action.id)")
             }
             if isBuiltin {
                 BuiltinCallDetails(action: action, proposal: builtin, cutNote: hostText.builtinCallCut, outcome: rule,
@@ -345,6 +346,8 @@ public struct AgentActionCard: View {
                 decision(connector: connector, builtin: builtin)
             }
         }
+        // The owner copies ids and commands out of a card, in a feed where a long press opens the message's menu too.
+        .environment(\.chatTextSelectable, true)
         if presentation == .details {
             cardBody
         } else {

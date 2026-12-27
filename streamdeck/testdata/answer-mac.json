@@ -1,5 +1,5 @@
 {
-  "about": "Shared by the Swift and the Node tests: the signed Stream Deck answer (docs/superpowers/specs/2026-12-25-stream-deck-answers-design.md, section 4). The key is a test key, bytes 0 to 31. question_id and label are signed but never sent. review_examples holds the signed approvals, version 2 (docs/superpowers/specs/2026-12-25-stream-deck-reviews-design.md, section 3): doc_type and title are signed as stored, spaces included, and never sent.",
+  "about": "Shared by the Swift and the Node tests: the signed Stream Deck answer (docs/superpowers/specs/2026-12-25-stream-deck-answers-design.md, section 4). The key is a test key, bytes 0 to 31. question_id and label are signed but never sent. review_examples holds the signed approvals, version 2 (docs/superpowers/specs/2026-12-25-stream-deck-reviews-design.md, section 3): doc_type and title are signed as stored, spaces included, and never sent. permission_examples holds the signed permission decisions, version 3 (docs/superpowers/specs/2026-12-26-stream-deck-permissions-design.md, section 3): tool_name and summary are signed as stored, line breaks and tabs included, and never sent. automation_examples holds the signed automation starts, version 4 (docs/superpowers/specs/2026-12-27-stream-deck-bench-screens-design.md, section 5): label (the one shown on the key) and confirmed_hash are signed and never sent.",
   "notification": "com.watchtower.desktop.deck-answer",
   "limits": {
     "app_max_age_s": 4,
@@ -81,6 +81,102 @@
       "nonce": "00000000-0000-4000-8000-000000000003",
       "at": 1700000000,
       "mac": "cdf1170b06232ed6b2420cbc1399e37e6152b80457958db8121aa7df2552d9e0"
+    }
+  ],
+  "permission_examples": [
+    {
+      "v": 3,
+      "key": "11111111-1111-4111-8111-111111111111",
+      "request": 41,
+      "session": 3,
+      "tool_name": "Bash",
+      "summary": "git status --short",
+      "behavior": "allow",
+      "nonce": "00000000-0000-4000-8000-000000000001",
+      "at": 1700000000,
+      "mac": "8730a05b04bda44771855110b98bfb4124606d86f445fda8e215a1c3decf2ddb"
+    },
+    {
+      "v": 3,
+      "key": "11111111-1111-4111-8111-111111111111",
+      "request": 42,
+      "session": 3,
+      "tool_name": "Bash",
+      "summary": "for f in *.log; do\n    echo   \"$f\"\n\trm -- \"$f\"\ndone",
+      "behavior": "deny",
+      "nonce": "00000000-0000-4000-8000-000000000002",
+      "at": 1700000000,
+      "mac": "49e04f44a5d96481a2626c31448f6af5edff78350691ae912f8cbd15e0fae573"
+    },
+    {
+      "v": 3,
+      "key": "11111111-1111-4111-8111-111111111111",
+      "request": 43,
+      "session": 4,
+      "tool_name": "Bash",
+      "summary": "echo \"Привет, мир\" > «заметка».txt",
+      "behavior": "allow",
+      "nonce": "00000000-0000-4000-8000-000000000003",
+      "at": 1700000000,
+      "mac": "7427fcc8cf8f29108faf1701a23f5d2affa6e764df8c208870ec916226c32c4f"
+    },
+    {
+      "v": 3,
+      "key": "11111111-1111-4111-8111-111111111111",
+      "request": 44,
+      "session": 4,
+      "tool_name": "WebFetch",
+      "summary": "",
+      "behavior": "deny",
+      "nonce": "00000000-0000-4000-8000-000000000004",
+      "at": 1700000000,
+      "mac": "0477c253627e391d4dcc8937a5a8cc9cd7bd2448783b382273fec3f3473c53d4"
+    }
+  ],
+  "automation_examples": [
+    {
+      "v": 4,
+      "key": "11111111-1111-4111-8111-111111111111",
+      "automation": 11,
+      "label": "Check the build",
+      "confirmed_hash": "b82d8ad75e82188048ddb81cc157a3d0036c8a85dced888c6c367c58becb154d",
+      "confirmed": 0,
+      "nonce": "00000000-0000-4000-8000-000000000001",
+      "at": 1700000000,
+      "mac": "16088b62a118f4bf8b06197ed488233845def7d91737a5c704a2a02cde7e3d64"
+    },
+    {
+      "v": 4,
+      "key": "11111111-1111-4111-8111-111111111111",
+      "automation": 12,
+      "label": "Ночная проверка «acme» \"v2\"",
+      "confirmed_hash": "979b93f958bbdb5c84d11cd718fbe708f72d610671dc0b14ff42551375066d6d",
+      "confirmed": 0,
+      "nonce": "00000000-0000-4000-8000-000000000002",
+      "at": 1700000000,
+      "mac": "81a533669924629da6af2c047c804d6a91f5c4be6d934fcc9442be1ac9dd4c2d"
+    },
+    {
+      "v": 4,
+      "key": "11111111-1111-4111-8111-111111111111",
+      "automation": 13,
+      "label": "nightly-check",
+      "confirmed_hash": "88351ab8dd85b24f7c104fcdd3f9a39636be64f08c507b5a6bd4e9624b70b1dc",
+      "confirmed": 0,
+      "nonce": "00000000-0000-4000-8000-000000000003",
+      "at": 1700000000,
+      "mac": "7c3ef0543b196135c22defa64edd5eadfd0118ee5fc842c6e0d9ab3bf809f333"
+    },
+    {
+      "v": 4,
+      "key": "11111111-1111-4111-8111-111111111111",
+      "automation": 14,
+      "label": "Deploy acme",
+      "confirmed_hash": "4a5a9c0d35e888ad88e1b5ad5740bbb1ce63fbc7de1f08f5bcdb033d33c21fb9",
+      "confirmed": 1,
+      "nonce": "00000000-0000-4000-8000-000000000004",
+      "at": 1700000000,
+      "mac": "4c79e553de46c2eac9a496454d307672150b6ff87ea48528679cb61e2b8bb808"
     }
   ]
 }

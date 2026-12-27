@@ -154,7 +154,15 @@ package struct CalendarEvent: FetchableRecord, Identifiable, Equatable {
     /// an owner-only set would silently narrow the pool to the owner and
     /// strip every colleague's name.
     package var attendeesIncludingOrganizer: [EventAttendee] {
-        let attendees = parsedAttendees.filter {
+        Self.attendeesIncludingOrganizer(parsedAttendees, organizerEmail: organizerEmail)
+    }
+
+    /// The same rule for a reader that has only the two columns.
+    package static func attendeesIncludingOrganizer(
+        _ attendees: [EventAttendee],
+        organizerEmail: String
+    ) -> [EventAttendee] {
+        let attendees = attendees.filter {
             let email = $0.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             return !email.hasSuffix("@resource.calendar.google.com")
         }

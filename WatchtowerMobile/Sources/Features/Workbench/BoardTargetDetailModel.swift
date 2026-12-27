@@ -116,7 +116,10 @@ struct BoardTargetDetailModel {
             more: target.childrenCount - childTargets.count - archivedHeld
         )
         childrenHeader = childCounter.map { "Sub-targets · \($0)" } ?? "Sub-targets"
-        sessions = target.sessionIDs.compactMap(snapshot.session).map { SessionRowModel($0, now: now) }
+        let armed = Set(snapshot.watchmanSessions.filter(\.armed).map(\.sessionID))
+        sessions = target.sessionIDs.compactMap(snapshot.session).map {
+            SessionRowModel($0, now: now, withWatchman: armed.contains($0.id))
+        }
         asks = snapshot.openAsks(in: target.workbenchID)
             .filter { $0.targetID == target.id }
             .map { WaitingCardModel($0, snapshot: snapshot, now: now) }

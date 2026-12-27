@@ -453,6 +453,37 @@ func TestClose_NoticePanicAfterDeleteIsClosed(t *testing.T) {
 	assert.True(t, gone)
 }
 
+// TestClose_RemovesTheSessionFolder: the closed session's own folder goes
+// right after its row, and a failed or panicked removal is not the close's
+// (the daemon's sweep takes the folder). A close that keeps the row keeps
+// the folder.
+func TestClose_RemovesTheSessionFolder(t *testing.T) {
+	for name, set := range map[string]func(*fakeSessions){
+		"removed":  func(*fakeSessions) {},
+		"failed":   func(f *fakeSessions) { f.removeErr = errors.New("host down") },
+		"panicked": func(f *fakeSessions) { f.removePanic = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newGoalFx(t)
+			set(fx.fake)
+			rc := fx.closeOn(fx.in)
+			require.Equal(t, "applied", rc.Status, rc.Error)
+			assert.Equal(t, fmt.Sprintf("Closed #%d: removed the worktree and the branch", fx.in), resultOf(t, rc).Line)
+			assert.Equal(t, []int64{fx.in}, fx.fake.removed)
+			assert.Equal(t, []bool{false}, fx.fake.removedLive, "only once the row is gone")
+		})
+	}
+	t.Run("row kept", func(t *testing.T) {
+		fx := newGoalFx(t)
+		fx.fake.closeFn = func(context.Context, int64, int64) (CloseOutcome, error) {
+			return CloseOutcome{Kept: []string{"worktree wt: uncommitted changes"}}, nil
+		}
+		rc := fx.closeOn(fx.in)
+		require.Equal(t, "applied", rc.Status, rc.Error)
+		assert.Empty(t, fx.fake.removed)
+	})
+}
+
 // TestClose_KeptItemsKeepRow: a cleanup that kept work leaves the row
 // unmarked and lists what it kept.
 func TestClose_KeptItemsKeepRow(t *testing.T) {

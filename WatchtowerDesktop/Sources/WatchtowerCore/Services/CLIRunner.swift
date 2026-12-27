@@ -229,9 +229,38 @@ package enum CLILog {
 package struct ProcessCLIRunner: CLIRunnerProtocol {
     /// Absolute path to the watchtower binary.
     package let binaryPath: String
+    /// Where a failed run is logged: `CLILog.failure`, unless the caller logs
+    /// its own failures (`quiet()`).
+    private let logFailure: @Sendable (_ args: [String], _ exitCode: Int32, _ stderr: String) -> Void
+    /// Where a run that ended well with words on stderr is logged.
+    private let logWarning: @Sendable (_ args: [String], _ stderr: String) -> Void
 
-    package init(binaryPath: String) {
+    package init(
+        binaryPath: String,
+        logWarning: @escaping @Sendable (_ args: [String], _ stderr: String) -> Void
+            = { CLILog.warning(args: $0, stderr: $1) },
+        logFailure: @escaping @Sendable (_ args: [String], _ exitCode: Int32, _ stderr: String) -> Void
+            = { CLILog.failure(args: $0, exitCode: $1, stderr: $2) }
+    ) {
         self.binaryPath = binaryPath
+        self.logWarning = logWarning
+        self.logFailure = logFailure
+    }
+
+    /// This runner without the `CLILog` failure line, for a caller that logs
+    /// its own failure once (a section re-reading every few seconds).
+    package func quiet() -> Self {
+        Self(binaryPath: binaryPath, logWarning: logWarning) { _, _, _ in }
+    }
+
+    /// This runner with `note` in its log lines in place of what the CLI
+    /// wrote, for a call whose stderr may hold a name that must stay out of
+    /// the log. The error it throws still carries the CLI's words.
+    package func logging(only note: String) -> Self {
+        Self(
+            binaryPath: binaryPath,
+            logWarning: { [logWarning] args, stderr in logWarning(args, stderr.isEmpty ? "" : note) },
+            logFailure: { [logFailure] args, code, _ in logFailure(args, code, note) })
     }
 
     /// Creates a runner resolving the binary via `Constants.findCLIPath()`.
@@ -353,7 +382,7 @@ package struct ProcessCLIRunner: CLIRunnerProtocol {
         } catch {
             // The binary store mid-replace, or a copy that lost its exec bit:
             // ~30 call sites turn this into one line of UI and nothing else.
-            CLILog.failure(args: args, exitCode: -1, stderr: error.localizedDescription)
+            logFailure(args, -1, error.localizedDescription)
             throw CLIRunnerError.launchFailed(underlying: error)
         }
 
@@ -385,16 +414,16 @@ package struct ProcessCLIRunner: CLIRunnerProtocol {
             }
             if let deadline, deadline.fired, process.terminationReason == .uncaughtSignal {
                 let note = "timed out after \(Int(timeout ?? 0)) s"
-                CLILog.failure(args: args, exitCode: -1, stderr: note)
+                logFailure(args, -1, note)
                 throw CLIRunnerError.nonZeroExit(code: -1, stderr: note)
             }
             let exitCode = process.terminationStatus
             let stderr = String(data: stderrData, encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if exitCode != 0 {
-                CLILog.failure(args: args, exitCode: exitCode, stderr: stderr)
+                logFailure(args, exitCode, stderr)
             } else {
-                CLILog.warning(args: args, stderr: stderr)
+                logWarning(args, stderr)
             }
             // Exit 0 with stderr is a warning the child wanted heard; without
             // this it was read off the pipe and dropped on the floor.

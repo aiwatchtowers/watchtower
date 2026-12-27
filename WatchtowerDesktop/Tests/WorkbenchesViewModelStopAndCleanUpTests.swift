@@ -101,7 +101,7 @@ final class WorkbenchesViewModelStopAndCleanUpTests: XCTestCase {
             let workbenchID = try TestDatabase.insertWorkbench(db, name: "acme", folder: acme)
             return try TerminalSessionQueries.create(db, .init(
                 projectID: workbenchID, kind: .claude, title: "T", targetID: nil, folderPath: acme,
-                claudeSessionID: UUID().uuidString.lowercased()
+                agentSessionID: UUID().uuidString.lowercased()
             ))
         }
         let workbenchID = try XCTUnwrap(row.projectID)

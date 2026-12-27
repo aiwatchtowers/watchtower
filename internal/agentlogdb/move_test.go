@@ -159,8 +159,10 @@ func TestMoveFromMain_CopiesAllRows(t *testing.T) {
 		trigger, outcome, error_class, duration_ms, skill, input_tokens, output_tokens, cache_read_tokens,
 		cache_write_5m_tokens, cache_write_1h_tokens, speed, service_tier, cost_usd, price_version, cost_estimated,
 		lines_added, lines_removed, src_path, src_offset, spawned_agent_id, background FROM agent_log_events ORDER BY id`
+	const sessions = `SELECT session_uuid, agent, project_id, folder_path, home_cwd, terminal_session_id, source_path,
+		git_branch, model, started_at, ended_at, reported_cost_usd FROM agent_log_sessions ORDER BY session_uuid`
 	wantTotals := dump(t, f.main, totals)
-	wantSessions := dump(t, f.main, `SELECT * FROM agent_log_sessions ORDER BY session_uuid`)
+	wantSessions := dump(t, f.main, sessions)
 	wantEvents := dump(t, f.main, events)
 	wantFiles := dump(t, f.main, `SELECT * FROM agent_log_files ORDER BY path`)
 
@@ -169,7 +171,7 @@ func TestMoveFromMain_CopiesAllRows(t *testing.T) {
 	assert.Equal(t, []int{3, 3, 12}, want)
 	assert.Equal(t, want, f.counts(t, f.al))
 	assert.Equal(t, wantTotals, dump(t, f.al, totals))
-	assert.Equal(t, wantSessions, dump(t, f.al, `SELECT * FROM agent_log_sessions ORDER BY session_uuid`),
+	assert.Equal(t, wantSessions, dump(t, f.al, sessions),
 		"sessions whose transcript is gone are moved as they are")
 	assert.Equal(t, wantEvents, dump(t, f.al, events))
 	assert.Equal(t, wantFiles, dump(t, f.al, `SELECT * FROM agent_log_files ORDER BY path`),

@@ -4,7 +4,7 @@ On the iPhone, a Workbench session opens as its chat: what you and the agent sai
 
 ## Why use it
 
-Follow an agent away from your desk, add a line, answer its question.
+Follow an agent, write to it, answer it.
 
 ## How it works
 <!-- learn
@@ -21,7 +21,7 @@ No terminal output reaches the phone. The Mac sends the dialog while the screen 
 
 The phone keeps up to 20 chats from the last 7 days, encrypted. A kept chat shows at once with **as of 12 min ago** under it until the fresh one arrives. A long chat can show its newest 40 messages first, under **Loading earlier messages…**. A chat opens where you left it: [Where a chat opens](where-a-chat-opens.md).
 
-A Claude Code session takes your line while it works, at its next step. A Codex session takes it when idle; while it works, the Mac holds it. A refused line shows the Mac's reason. Writing needs **Type into sessions from this phone**, and typing allowed on the Mac; see [Let the phone do more](iphone.md#let-the-phone-do-more).
+A Claude Code session takes your line while it works, at its next step. A Codex, OpenCode or Copilot session takes it once idle; the Mac holds it. A refusal shows the reason. Writing needs **Type into sessions from this phone**, and typing allowed on the Mac; see [Let the phone do more](iphone.md#let-the-phone-do-more).
 
 ## Using it
 
@@ -36,9 +36,9 @@ kind: feature
 since: 0.28.3
 -->
 
-The top of **Inbox** is the old Now. The top row is the status chip and its actions (**All ▾**, **Tune** on Inbox, New chat on Chats). It starts with your tower: **MacBook Pro · online**, or **asleep · last seen 40 min ago** once its heartbeat is over 35 minutes old. Then:
+The top of **Inbox** is the old Now. The top row is the status chip and its actions (**All ▾**, **Tune** on Inbox, New chat on Chats). It starts with your tower: **MacBook Pro · online**, or **asleep · last seen 40 min ago** after 35 minutes without a heartbeat. Then:
 
-- **Waiting for you**, newest first, while something waits: asks, permission prompts, failed runs you can **Continue**. Suggested answers are one-tap chips; many or long ones open via **Answer…**. Once answered, it shows **Sending answer…**, **Answer waiting to send**, **Answer not delivered** with **Retry**, or why the tower refused it, with **Retry** if trying again can help, else **Dismiss**. Past 20: **N more on your tower**.
+- **Waiting for you**, newest first, while something waits: asks, permission prompts, failed runs you can **Continue**. Suggested answers are one-tap chips; many or long ones open via **Answer…**. Once answered, it shows **Sending answer…**, **Answer waiting to send**, **Answer not delivered** with **Retry**, or why the tower refused it, with **Retry** if a retry can help, else **Dismiss**. Past 20: **N more on your tower**.
 - **Working**: sessions at work, with a timer (**as of 40 min ago** while the Mac is asleep).
 - **Ended**: sessions that stopped, finished or failed in the last 24 hours. One with an open ask shows as that ask. **Clear** hides them all on this phone; **Seen** (hold) hides one.
 - **Next meeting**, with **Record** from 10 minutes before it starts to 10 minutes after. **Apps** shows it too if today. The Mac's Inbox follows **Ended**.
@@ -108,7 +108,7 @@ Type into **Message the session…** and send; **+** [adds images](iphone-images
 
 ### Stop, finish or see the report
 
-**⋯** has **Stop**, **Finish** (wrap up), **Interrupt**, **Report and timeline**, **Open board target** and [**Close Session…**](iphone-close-session.md). **Stop**, **Interrupt**, **Close Session…** need **Type into sessions** on, and typing allowed on the Mac. Codex takes no phone **Interrupt**.
+**⋯** has **Stop**, **Finish** (wrap up), **Interrupt**, **Report and timeline**, **Open board target** and [**Close Session…**](iphone-close-session.md). **Stop**, **Interrupt**, **Close Session…** need **Type into sessions** and typing allowed on the Mac. Codex, OpenCode and Copilot take no phone **Interrupt**.
 
 ### Find a target on the board
 <!-- learn
@@ -167,6 +167,7 @@ Not syncing? See [The iPhone is not syncing](../troubleshooting/iphone-not-synci
 ## Related
 
 - [iPhone](iphone.md)
+- [iPhone: Watchman](iphone-watchman.md)
 - [iPhone: permission prompts and interrupts](iphone-agent-prompts.md)
 - [Sessions](workbench/sessions.md)
 - [iPhone: work alerts](iphone-alerts.md)

@@ -27,7 +27,7 @@ import (
 func browserVerbFixture(t *testing.T) (database *db.DB, wb, session int64, desk *wiretest.Desktop) {
 	t.Helper()
 	database, wb, folder, _ := browserCLIFixture(t)
-	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id) VALUES (?, 'claude', 't', ?, 'uuid')`, wb, folder)
+	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id) VALUES (?, 'claude', 't', ?, 'uuid')`, wb, folder)
 	require.NoError(t, err)
 	session, err = res.LastInsertId()
 	require.NoError(t, err)
@@ -196,11 +196,11 @@ func TestBrowserVerbs_SandboxBlocksTheDatabase(t *testing.T) {
 	require.NoError(t, os.Remove(cfg.DBPath()))
 	require.NoError(t, os.Mkdir(cfg.DBPath(), 0o700)) // cannot be opened as a database
 	browserDial = func(context.Context, string, browserwire.Hello) (*browserwire.Client, error) {
-		return nil, &browserwire.Error{Code: browserwire.CodeNoDesktop, Message: browserwire.MsgCodexSandbox}
+		return nil, &browserwire.Error{Code: browserwire.CodeNoDesktop, Message: browserwire.MsgSandboxBlocked}
 	}
 	_, err = runBrowserCmd(t, "read")
 	assert.Equal(t, 3, exitCodeOf(err))
-	assert.Contains(t, err.Error(), browserwire.MsgCodexSandbox)
+	assert.Contains(t, err.Error(), browserwire.MsgSandboxBlocked)
 
 	browserDial = func(context.Context, string, browserwire.Hello) (*browserwire.Client, error) {
 		return nil, &browserwire.Error{Code: browserwire.CodeNoDesktop, Message: browserwire.MsgNoDesktop}
@@ -224,7 +224,7 @@ func TestBrowserVerbs_KeyErrorShowsTheSentence(t *testing.T) {
 			kc.Fail("GetWrapped", dbkey.ErrLocked)
 			withTestKeyStore(t, dbkey.NewStore(kc))
 		}},
-		{"dev key file missing", keySentenceKeyMissing, func(t *testing.T, w keyWorkspace) {
+		{"dev key file missing", keySentenceKeyFileMissing, func(t *testing.T, w keyWorkspace) {
 			w.writeEncrypted(t, devKeyStore(), "watchtower.db")
 			require.NoError(t, os.Remove(filepath.Join(w.dir, dbkey.DevKeyFile)))
 			withTestKeyStore(t, devKeyStore())
@@ -343,7 +343,7 @@ func TestBrowserVerbs_OldSchemaFormat(t *testing.T) {
 			w.writeEncrypted(t, devKeyStore(), "watchtower.db")
 			require.NoError(t, os.Remove(filepath.Join(w.dir, dbkey.DevKeyFile)))
 			withTestKeyStore(t, devKeyStore())
-		}, 1, browserwire.CodeFailed, keySentenceKeyMissing},
+		}, 1, browserwire.CodeFailed, keySentenceKeyFileMissing},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

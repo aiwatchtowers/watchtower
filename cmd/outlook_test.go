@@ -84,7 +84,7 @@ func TestFinishOutlookLogin_ScopeRejectedNeverPersists(t *testing.T) {
 	defer database.Close()
 
 	token := &imap.MicrosoftOAuthToken{RefreshToken: "rt", Scope: "openid email offline_access"}
-	_, err = finishOutlookLogin(database, cfg.WorkspaceDir(), "me@example.com", token, "", "", imap.MicrosoftOAuthConfig{}, &strings.Builder{})
+	_, err = finishOutlookLogin(t.Context(), database, cfg.WorkspaceDir(), "me@example.com", token, "", "", imap.MicrosoftOAuthConfig{}, &strings.Builder{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "IMAP")
 
@@ -107,7 +107,7 @@ func TestFinishOutlookLogin_GrantedScopePersists(t *testing.T) {
 	defer database.Close()
 
 	token := &imap.MicrosoftOAuthToken{RefreshToken: "rt", Scope: "openid email offline_access https://outlook.office.com/IMAP.AccessAsUser.All"}
-	id, err := finishOutlookLogin(database, cfg.WorkspaceDir(), "me@example.com", token, "", "", imap.MicrosoftOAuthConfig{}, &strings.Builder{})
+	id, err := finishOutlookLogin(t.Context(), database, cfg.WorkspaceDir(), "me@example.com", token, "", "", imap.MicrosoftOAuthConfig{}, &strings.Builder{})
 	require.NoError(t, err)
 
 	acct, err := database.GetEmailAccount(id)

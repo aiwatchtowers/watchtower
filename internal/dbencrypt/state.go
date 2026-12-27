@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"watchtower/internal/db"
 	"watchtower/internal/dbfile"
 )
 
@@ -33,10 +34,27 @@ const (
 
 // ErrOrphanTemp is returned by Inspect when a plaintext temp sits beside a
 // missing or zero-byte database: the temp is the only copy of the data. It is
-// never read as "nothing to do": a later open would create a fresh encrypted
-// database beside it, and the next Inspect would read that pair as the
-// swapped state and retire (delete) the data.
-var ErrOrphanTemp = errors.New("dbencrypt: plaintext temp beside no database")
+// never read as "nothing to do": beside a fresh database the next Inspect
+// would read the pair as the swapped state, or as a crash before the swap,
+// and the run would delete the data. internal/db's openers refuse to make
+// that fresh database with the same error.
+var ErrOrphanTemp = db.ErrOrphanTemp
+
+// ErrTwoPlaintext is a plaintext temp beside a plaintext database. A run's
+// own copy is encrypted, and no stage of a run, a rollback or a restore ends
+// with this pair: a person put one of the files there, and nothing says which
+// one holds the data. Run and CheckDir return it as a *TwoPlaintextError and
+// change nothing; internal/db opens the database as usual.
+var ErrTwoPlaintext = errors.New("two unencrypted databases")
+
+// TwoPlaintextError is ErrTwoPlaintext for the database Name.
+type TwoPlaintextError struct{ Name string }
+
+func (e *TwoPlaintextError) Error() string {
+	return fmt.Sprintf("dbencrypt: %v: %s and %s", ErrTwoPlaintext, e.Name, e.Name+SuffixEncrypting)
+}
+
+func (e *TwoPlaintextError) Unwrap() error { return ErrTwoPlaintext }
 
 // Files are the databases the step encrypts, in the order it handles them.
 var Files = []string{"watchtower.db", "agentlog.db"}
@@ -63,8 +81,8 @@ const (
 	ActionNone Action = iota
 	// ActionEncrypt: a plaintext database and no temp.
 	ActionEncrypt
-	// ActionCleanThenEncrypt: a plaintext database and a temp of any
-	// content: crashed before the swap; delete the temp, then encrypt.
+	// ActionCleanThenEncrypt: a plaintext database and a temp that is not
+	// plaintext: crashed before the swap; delete the temp, then encrypt.
 	ActionCleanThenEncrypt
 	// ActionRetire: an encrypted database beside the plaintext original:
 	// crashed after the swap, before the retire.
@@ -77,6 +95,9 @@ const (
 	// the restore's resume finishes it from the files (spec §6.3.1) and sets
 	// the encrypted file aside, never deletes it.
 	ActionFinishRestore
+	// ActionRefuse: a plaintext database and a plaintext temp
+	// (ErrTwoPlaintext): a person decides which one to keep.
+	ActionRefuse
 )
 
 // String names the action for messages and test output.
@@ -94,6 +115,8 @@ func (a Action) String() string {
 		return "clean_temp"
 	case ActionFinishRestore:
 		return "finish_restore"
+	case ActionRefuse:
+		return "refuse"
 	}
 	return fmt.Sprintf("Action(%d)", int(a))
 }
@@ -120,10 +143,14 @@ func (f FileState) Action() Action {
 	}
 	switch f.Main {
 	case dbfile.Plaintext:
-		if !f.TempExists {
+		switch {
+		case !f.TempExists:
 			return ActionEncrypt
+		case f.Temp == dbfile.Plaintext:
+			return ActionRefuse
+		default:
+			return ActionCleanThenEncrypt
 		}
-		return ActionCleanThenEncrypt
 	case dbfile.Encrypted:
 		switch {
 		case !f.TempExists:
@@ -136,6 +163,18 @@ func (f FileState) Action() Action {
 	case dbfile.Absent:
 	}
 	return ActionNone
+}
+
+// refuseTwoPlaintext is a *TwoPlaintextError for the first file whose action
+// is ActionRefuse. Run and CheckDir ask it about every file before either
+// does anything, so one such pair also holds back the other database.
+func refuseTwoPlaintext(states []FileState) error {
+	for _, s := range states {
+		if s.Action() == ActionRefuse {
+			return &TwoPlaintextError{Name: s.Name}
+		}
+	}
+	return nil
 }
 
 // Inspect reads the state of every file in Files under dir, in Files' order,
@@ -173,8 +212,7 @@ func Inspect(dir string) ([]FileState, error) {
 			}
 		}
 		if s.Main == dbfile.Absent && s.Temp == dbfile.Plaintext {
-			return nil, fmt.Errorf("%w: %s is plaintext and %s is missing or empty",
-				ErrOrphanTemp, temp, filepath.Join(dir, name))
+			return nil, fmt.Errorf("dbencrypt: inspect: %w", &db.OrphanTempError{Path: filepath.Join(dir, name)})
 		}
 		states = append(states, s)
 	}

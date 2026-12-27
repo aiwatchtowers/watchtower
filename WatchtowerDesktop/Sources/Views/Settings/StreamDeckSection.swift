@@ -51,12 +51,16 @@ final class StreamDeckSwitch {
     var isShown: Bool { isOn || isInstalled }
 
     /// Looks for the plugin, reads the switch and, when it is on, tries its
-    /// key without a macOS dialog.
+    /// key without a macOS dialog. That replaces a key other programs can read,
+    /// or turns the switch off when it cannot, so the switch is read after it.
     func refresh() {
         isInstalled = fileExists(pluginFolder.path)
-        isOn = keys.keyID != nil
+        defer { isOn = keys.keyID != nil }
         do {
             _ = try keys.key() // reads no Keychain when off
+            readError = nil
+        } catch StreamDeckKeyError.replaced {
+            log("Stream Deck: other programs could read the key, so it was not used")
             readError = nil
         } catch {
             log("Stream Deck: could not read the key: \(error)")
@@ -105,9 +109,10 @@ struct StreamDeckSection: View {
 /// The section's rows as drawn: the toggle, its caption and, under it, what
 /// went wrong with the key.
 struct StreamDeckContent: View {
-    static let title = "Answer asks and approve reviews from the Stream Deck"
+    static let title =
+        "Answer asks, approve reviews, allow agents' requests and run automations from the Stream Deck"
     static let caption = "macOS asks once after each start of the Stream Deck software. "
-        + "Press Allow, not Always Allow. If you pressed Always Allow, turn this off and on again."
+        + "Press Allow, not Always Allow. If you press Always Allow, Watchtower makes a new key and asks again."
 
     let isOn: Bool
     let error: String?

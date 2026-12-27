@@ -21,9 +21,9 @@ func (db *DB) WithAgentStartTx(fn func(AgentStartTx) error) error {
 	return db.WithTx(func(tx *sql.Tx) error { return fn(AgentStartTx{tx: tx}) })
 }
 
-// SetTerminalClaudeSessionID is DB.SetTerminalClaudeSessionID inside the transaction.
-func (w AgentStartTx) SetTerminalClaudeSessionID(id, workbenchID int64, sessionID string) (bool, error) {
-	return setClaudeSessionIDOn(w.tx, id, workbenchID, sessionID)
+// SwitchTerminalAgentSessionID is DB.SwitchTerminalAgentSessionID inside the transaction.
+func (w AgentStartTx) SwitchTerminalAgentSessionID(id, workbenchID int64, sessionID string) (bool, error) {
+	return switchAgentSessionIDOn(w.tx, id, workbenchID, sessionID)
 }
 
 // SetTerminalAgentSessionID is DB.SetTerminalAgentSessionID inside the transaction.

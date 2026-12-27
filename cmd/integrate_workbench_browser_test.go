@@ -34,7 +34,7 @@ func TestIntegrateWorkbenchRemove_NamesAKeptBrowserSkill(t *testing.T) {
 func TestPrintWorkbenchLeftovers_NamesBrowserPermissionAndPreset(t *testing.T) {
 	var out bytes.Buffer
 	printWorkbenchLeftovers(&out, devpack.WorkbenchStatus{
-		ClaudeFound:       true,
+		CLIFound:          true,
 		BrowserPermission: true,
 		Flow:              devpack.SkillStatus{Name: devpack.FlowSkillName, State: devpack.StateDrifted, Path: "/f/skill"},
 	})
@@ -44,7 +44,7 @@ func TestPrintWorkbenchLeftovers_NamesBrowserPermissionAndPreset(t *testing.T) {
 
 	out.Reset()
 	missing := devpack.SkillStatus{State: devpack.StateMissing}
-	printWorkbenchLeftovers(&out, devpack.WorkbenchStatus{ClaudeFound: true,
+	printWorkbenchLeftovers(&out, devpack.WorkbenchStatus{CLIFound: true,
 		Skill: missing, Flow: missing, Browser: missing, LegacySkill: missing})
 	assert.Contains(t, out.String(), "Nothing left installed.", "a clean folder still says so")
 }

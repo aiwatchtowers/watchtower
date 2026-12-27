@@ -15,7 +15,11 @@ final class DuoSheetGuardTests: XCTestCase {
         // The camera: a capture, no text to lose; a fold closes it as it closes the menu it came from.
         ("Features/Chats/ImageAddMenu.swift", "ChatCameraPicker"),
         ("Features/Workbench/WorkchatView.swift", "WorkchatAgentsSheet"),
-        ("Features/Workbench/SessionChatView.swift", "WorkchatAgentsSheet")
+        ("Features/Workbench/SessionChatView.swift", "WorkchatAgentsSheet"),
+        // Not display-only: Watchman's goal form, over the start sheet. Its presenter is the start sheet, which the
+        // host presents (`TabSheet.startSession`), so a fold builds neither again and the goal keeps its text; the
+        // host has one sheet a tab, and moving the goal there would close the start it follows.
+        ("Features/Workbench/StartSessionSheet.swift", "HandOverKeptSheet")
     ]
 
     private static let folders = [

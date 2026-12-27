@@ -232,7 +232,7 @@ final class PlansUsageTests: XCTestCase {
         let fetched = try XCTUnwrap(wire.line?.startAt)
         let plot = try PlanUsagePlot.decode(text, fetchedAt: fetched, limits: [value])
         let status = PlanUsageStatus(state: "ok", reason: "", plan: "", fetchedAt: fetched, lastError: "",
-                                     limits: [value], breakdown: [], plot: plot,
+                                     limits: [value], breakdown: [], provider: .claude, plot: plot,
                                      history: [value.key: [PlanUsageSample(takenAt: fetched, percent: 40, resetsAt: value.resetsAt)]],
                                      publicationIntegrity: .verified)
         XCTAssertEqual(try status.forecast(for: value, now: fetched).line, wire.line)
@@ -243,6 +243,23 @@ final class PlansUsageTests: XCTestCase {
         }
         let empty = try PlansEnvelope.decode(JSONSerialization.data(withJSONObject: XCTUnwrap(cases["empty"])))
         XCTAssertEqual(empty.providers.map(\.provider), [.claude, .codex])
+    }
+
+    /// The CLI's own golden, "menu_bar" included: what a successful Retry reads.
+    func testTheCLIAnswerForAllProvidersDecodes() throws {
+        let envelope = try PlansEnvelope.decode(sharedFixture("../../../cmd/testdata/usage_plans.golden.json"))
+        XCTAssertEqual(envelope.providers.map(\.provider), PlanUsageProvider.allCases)
+    }
+
+    func testOnlyTheMenuBarTextMayBeAddedToTheAnswer() throws {
+        let data = try sharedFixture("../../../cmd/testdata/usage_plans.golden.json")
+        let answer = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertNotNil(answer["menu_bar"] as? String)
+        for (key, value) in [("menu_bar", 1 as Any), ("unknown", "text" as Any)] {
+            var changed = answer
+            changed[key] = value
+            XCTAssertThrowsError(try PlansEnvelope.decode(JSONSerialization.data(withJSONObject: changed)), key)
+        }
     }
 
     func testMalformedPlotIsDistinctFromLegacyDefault() throws {

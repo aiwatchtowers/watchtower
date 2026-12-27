@@ -170,6 +170,13 @@ extension CoachProposal {
         case "repo_claude_skill": return named("Workbench Claude skill")
         case "repo_codex_skill": return named("Workbench Codex skill")
         case "repo_workflow": return "Workbench workflow.md"
+        case "instructions_user:opencode": return "OpenCode AGENTS.md"
+        case "skill_user:opencode": return named("OpenCode skill")
+        case "instructions_repo:opencode": return "Workbench AGENTS.md"
+        case "skill_repo:opencode": return named("Workbench OpenCode skill")
+        case "skill_user:copilot": return named("Copilot skill")
+        case "instructions_repo:copilot": return "Workbench copilot-instructions.md"
+        case "skill_repo:copilot": return named("Workbench Copilot skill")
         default: break
         }
         let base: String
@@ -192,11 +199,12 @@ extension CoachProposal {
     package var repoRelativePath: String? {
         switch destination {
         case "repo_claude_md": return "CLAUDE.md"
-        case "repo_agents_md": return "AGENTS.md"
+        case "repo_agents_md", "instructions_repo:opencode": return "AGENTS.md"
+        case "instructions_repo:copilot": return ".github/copilot-instructions.md"
         case "repo_workflow": return ".watchtower/workflow.md"
-        case "repo_claude_skill", "repo_codex_skill":
+        case "repo_claude_skill", "repo_codex_skill", "skill_repo:opencode", "skill_repo:copilot":
             guard let skill, skill.wholeMatch(of: Self.skillName) != nil else { return nil }
-            let top = destination == "repo_claude_skill" ? ".claude" : ".agents"
+            let top = ["repo_claude_skill": ".claude", "repo_codex_skill": ".agents", "skill_repo:copilot": ".github"][destination] ?? ".opencode"
             return "\(top)/skills/\(skill)/SKILL.md"
         default: return nil
         }

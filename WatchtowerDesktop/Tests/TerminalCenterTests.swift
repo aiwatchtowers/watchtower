@@ -37,6 +37,7 @@ final class FakeTerminalSession: TerminalSessionProcess {
     private(set) var stopRequests = 0
     private(set) var promptHints: [Bool] = []
     var isHostWatched = false
+    var runRecord = SessionRunRecord.unknown
 
     /// `view`: a test that needs the terminal to take the keyboard passes
     /// one that accepts first responder.
@@ -173,7 +174,7 @@ final class TerminalCenterTests: XCTestCase {
         return try queue.write { d in
             try TerminalSessionQueries.create(d, .init(
                 projectID: projectID, kind: kind, title: "s",
-                folderPath: path ?? folder.path, claudeSessionID: kind == .claude ? uuid : nil
+                folderPath: path ?? folder.path, agentSessionID: kind == .claude ? uuid : nil
             ))
         }
     }
@@ -228,7 +229,7 @@ final class TerminalCenterTests: XCTestCase {
         XCTAssertEqual(sessions.first?.launches.count, 1)
         XCTAssertEqual(launch.executable, "/bin/zsh")
         XCTAssertEqual(launch.currentDirectory, folder.path)
-        let uuid = try XCTUnwrap(s.claudeSessionID)
+        let uuid = try XCTUnwrap(s.agentSessionID)
         XCTAssertEqual(launch.args.last,
                        "exec /bin/sh -c 'exec env -u WATCHTOWER_FIRST_PROMPT claude --session-id \(uuid) \"$WATCHTOWER_FIRST_PROMPT\"'")
         XCTAssertEqual(launch.environment.last, "WATCHTOWER_FIRST_PROMPT=\(TerminalLaunch.firstRunPrompt)")
@@ -286,8 +287,8 @@ final class TerminalCenterTests: XCTestCase {
         XCTAssertEqual(center.states[s.id], .exited(nil))
         XCTAssertEqual(exits, [nil])
         XCTAssertEqual(ownExits, 0, "a run that never started is no natural exit: no worktree cleanup follows")
-        let terminal = try XCTUnwrap(hosted.view as? PalettedTerminalView).getTerminal()
-        let text = (0..<terminal.rows).compactMap { terminal.getLine(row: $0)?.translateToString(trimRight: true) }.joined()
+        let terminal = try XCTUnwrap(hosted.view as? PalettedTerminalView)
+        let text = terminal.rowTexts.joined()
         XCTAssertTrue(text.contains("[Watchtower] the session host is not running"), text)
 
         hostUp = true
@@ -430,10 +431,10 @@ final class TerminalCenterTests: XCTestCase {
     func testNonFreshStartResumesTheStoredSession() throws {
         let center = makeCenter()
         let s = try row()
-        transcripts = [try XCTUnwrap(s.claudeSessionID)]
+        transcripts = [try XCTUnwrap(s.agentSessionID)]
         center.start(s, fresh: false)
         let args = try XCTUnwrap(sessions.first?.launches.first?.args)
-        XCTAssertEqual(args.last, "exec claude --resume \(try XCTUnwrap(s.claudeSessionID))")
+        XCTAssertEqual(args.last, "exec claude --resume \(try XCTUnwrap(s.agentSessionID))")
         XCTAssertFalse(args.joined(separator: " ").contains("--session-id"))
     }
 
@@ -444,7 +445,7 @@ final class TerminalCenterTests: XCTestCase {
         let s = try row()
         center.start(s, fresh: false, prompt: TerminalLaunch.firstRunPrompt)
         XCTAssertEqual(sessions.first?.launches.first?.args.last,
-                       "exec claude --session-id \(try XCTUnwrap(s.claudeSessionID))")
+                       "exec claude --session-id \(try XCTUnwrap(s.agentSessionID))")
     }
 
     func testInvalidSessionIDIsUnavailableEvenWithATranscriptLookup() throws {
@@ -453,7 +454,7 @@ final class TerminalCenterTests: XCTestCase {
         center.transcriptExists = { _ in asked = true; return true }
         let s = try row()
         try queue.write { d in
-            try d.execute(sql: "UPDATE terminal_sessions SET claude_session_id = ? WHERE id = ?",
+            try d.execute(sql: "UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?",
                           arguments: ["NOT-A-UUID", s.id])
         }
         let tampered = try XCTUnwrap(queue.read { try TerminalSessionQueries.fetch($0, id: s.id) })
@@ -494,7 +495,7 @@ final class TerminalCenterTests: XCTestCase {
         let center = makeCenter()
         let s = try row()
         try queue.write { d in
-            try d.execute(sql: "UPDATE terminal_sessions SET claude_session_id = ? WHERE id = ?",
+            try d.execute(sql: "UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?",
                           arguments: ["x; rm -rf ~", s.id])
         }
         let tampered = try XCTUnwrap(queue.read { try TerminalSessionQueries.fetch($0, id: s.id) })
@@ -549,7 +550,7 @@ final class TerminalCenterTests: XCTestCase {
         let center = makeCenter()
         let s = try row()
         center.start(s, fresh: true, prompt: TerminalLaunch.firstRunPrompt)
-        transcripts = [try XCTUnwrap(s.claudeSessionID)]
+        transcripts = [try XCTUnwrap(s.agentSessionID)]
         sessions[0].exit(0)
         XCTAssertEqual(center.states[s.id], .exited(0))
         XCTAssertTrue(center.liveIDs.isEmpty)
@@ -1395,7 +1396,7 @@ final class TerminalCenterTests: XCTestCase {
     func testCursorRowTextIsTheLiveScreensAndNoneWhenScrolledBack() throws {
         let view = PalettedTerminalView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
         let history = (1...80).map { "line \($0)\r\n" }.joined()
-        view.feedOutput(Array((history + "> look at the window").utf8)[...])
+        view.feed(byteArray: Array((history + "> look at the window").utf8)[...])
 
         XCTAssertEqual(view.cursorRowText(), "> look at the window")
         view.scrollUp(lines: 10)

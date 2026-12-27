@@ -22,7 +22,8 @@ struct WatchmanSessionActions {
     /// The journal lists the same stopped commands.
     var rereadJournal: () async -> Void = {}
     var finish: () -> Void = {}
-    var newGoal: () -> Void = {}
+    /// Opens the arm sheet; nil when the session cannot be handed over (no button then).
+    var newGoal: (() -> Void)?
     /// Scrolls the chat to a decision's line; nil when the chat has none for it.
     var inChat: (WatchmanItem) -> (() -> Void)? = { _ in nil }
     /// Where the decision's correction went (the journal's send line); failed: Retry is offered.
