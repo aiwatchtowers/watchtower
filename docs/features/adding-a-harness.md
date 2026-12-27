@@ -301,10 +301,11 @@ change beyond its capability row.
    Resources: `TerminalSessionState.Agent.knownValues` reads its
    `wire_agent` values from there. An agent with `launch_via_cli` needs no
    Swift launch code: the Desktop calls `workbench launch-args` before each
-   start and resume (`AgentRow.perSessionLaunch`), and its two sentences in
+   start and resume (`AgentRow.perSessionLaunch`), and its three sentences in
    `start_notice` (its hooks did not go in; an earlier conversation could not
-   be checked for) are a Go/Swift pair (`withHookNotice`, `HookNotice.swift`).
-   Every launch removes all copies of both, then adds its own; a sentence's
+   be checked for; the session started fresh, having none to resume) are a
+   Go/Swift pair (`withHookNotice`, `HookNotice.swift`).
+   Every launch removes all copies of them, then adds its own; a sentence's
    head without its ending is kept as someone else's text. Both sides run one
    table, `internal/sessionstart/testdata/start_notice.json`.
    `AgentKindRegistryTests` (Desktop) and
@@ -322,7 +323,29 @@ change beyond its capability row.
    Desktop has for the agent's conversations; `"none"` means "not known",
    never "no conversation": after a session host restart such a row is
    relaunched with its valid stored id (`TerminalCenter.hasConversation`,
-   `testAnAgentWithoutATranscriptLookupIsRelaunched`). The AI title of such
+   `testAnAgentWithoutATranscriptLookupIsRelaunched`).
+   `"stored_path"` (`harness.LookupStoredPath`) is for an agent that mints
+   its own id and whose transcript path comes from a hook: the row's stored
+   path is all there is to look at, on both sides. With no path, or nothing
+   at it, a relaunch or a wake forgets the id and starts fresh with the third
+   sentence above (`conversationToResume`, `rowToLaunch`), said only once the
+   run is up and only while the row is still at that launch's `launch_gen`.
+   When another launch or a hook changed the row meanwhile, nothing is
+   forgotten or said: another conversation on the row (or the same one with
+   its transcript at another path) is resumed, and otherwise this launch
+   starts nothing and leaves the row to the newer one (`ErrRelaunched`,
+   `openedElsewhere`), whose own start may still fail. The conversation found
+   gone is never resumed. On the Desktop an open of a row whose open or launch
+   is already under way there only focuses it, with no new `launch_gen`
+   (`TerminalCenter.takeOpen`). An open
+   that only adopts the run also moves `launch_gen`; if it comes before the
+   sentence is written, the sentence is lost. A path that
+   could not be looked at counts as there. With no id the launch leaves the session
+   flag out (`sessionagent.FlagLaunchCommand`, `DataSessionAgent.flagScript`).
+   An agent that may ask in its terminal before its first hook (sign-in,
+   folder trust) sets `SessionCaps.StartPrompts`: the Desktop says "May be
+   waiting in the terminal" instead of "Running" until the run's first hook;
+   lines are held until then for every agent anyway. The AI title of such
    a row is asked for once its hooks reported a turn
    (`TerminalCenter.mayHaveOwnerText`); the module's `Transcript(row).OwnerText`
    gives the owner's words, from `Row.Dir` (`harness.SessionDir`) when the

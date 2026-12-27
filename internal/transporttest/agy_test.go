@@ -16,8 +16,7 @@ import (
 
 // agyAdapter drives the fake CLI as `agy acp`. A chat keeps one process and
 // session over its turns; every other call is a process of its own, under a
-// private root in the suite's HOME. It has no session row yet: the module is
-// LaunchPending.
+// private root in the suite's HOME.
 //
 // Its unsupported cells: no PDF or web search (agy's llm_caps), no Quick
 // Connections (the tool guard allows the watchtower server alone).

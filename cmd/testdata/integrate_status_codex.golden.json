@@ -71,11 +71,16 @@
       "id": "agy",
       "found": true,
       "skill": true,
-      "mcp": null,
+      "mcp": false,
       "group_prompt": true,
       "state": "not_set_up",
-      "summary": "Antigravity sessions are not available yet in this version: its terminal launch is not built yet",
-      "repair_argv": []
+      "summary": "Antigravity CLI: not set up",
+      "repair_argv": [
+        "integrate",
+        "agy",
+        "--workbench",
+        "7"
+      ]
     },
     {
       "id": "copilot",

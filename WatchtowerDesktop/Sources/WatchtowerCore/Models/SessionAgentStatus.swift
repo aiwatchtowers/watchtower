@@ -354,7 +354,8 @@ package struct SessionAgentStatus: Equatable, Sendable {
             backgroundAgents: background?.agents ?? 0, backgroundShells: background?.shells ?? 0,
             openQuestionAsks: row.openQuestionAsks, openReviewAsks: row.openReviewAsks,
             watchIssue: row.eventsLost ? "lost" : row.agentWatchIssue, specReviewRound: row.specReviewRound,
-            liveSubSessions: liveChildren, eventsLost: row.eventsLost
+            liveSubSessions: liveChildren, eventsLost: row.eventsLost,
+            startPrompts: row.agent?.session.caps.startPrompts == true
         )
     }
 

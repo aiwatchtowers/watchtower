@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // linkedWorktree lays out a main checkout and a linked worktree the way git
@@ -134,6 +136,29 @@ func TestMainCheckout(t *testing.T) {
 	}
 	if _, linked := MainCheckout(t.TempDir()); linked {
 		t.Fatal("a folder outside git is not linked")
+	}
+}
+
+// A folder with an admin dir of its own that names the repository is not one
+// of its worktrees: the repository does not list it.
+func TestMainCheckoutRejectsAForgedAdminDir(t *testing.T) {
+	main, _ := linkedWorktree(t)
+	dir := t.TempDir()
+	admin := filepath.Join(dir, "worktrees", "s1")
+	if err := os.MkdirAll(admin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for path, text := range map[string]string{
+		filepath.Join(dir, ".git"):        "gitdir: " + admin,
+		filepath.Join(admin, "gitdir"):    filepath.Join(dir, ".git"),
+		filepath.Join(admin, "commondir"): filepath.Join(main, ".git"),
+	} {
+		if err := os.WriteFile(path, []byte(text+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, linked := MainCheckout(dir); linked {
+		t.Fatalf("a forged admin dir made the folder a worktree of %s", got)
 	}
 }
 
@@ -353,5 +378,76 @@ func TestMainCheckoutBacklinkThroughASymlinkThenDotDot(t *testing.T) {
 	}
 	if got, linked := MainCheckout(wt); !linked || got != main {
 		t.Fatalf("symlink then ..: %q %v", got, linked)
+	}
+}
+
+// WorktreeOf tells a certain "no" from a look that failed.
+func TestWorktreeOf(t *testing.T) {
+	main, wt := linkedWorktree(t)
+	other, otherWT := linkedWorktree(t)
+	for name, c := range map[string]struct {
+		folder, main string
+		want         bool
+	}{
+		"its worktree":                  {wt, main, true},
+		"a folder in its worktree":      {filepath.Join(wt, "pkg", "x"), main, true},
+		"the repository itself":         {main, main, false},
+		"another repository":            {other, main, false},
+		"another repository's worktree": {otherWT, main, false},
+		"no repository":                 {t.TempDir(), main, false},
+	} {
+		if got, err := WorktreeOf(c.folder, c.main); err != nil || got != c.want {
+			t.Errorf("%s: %v %v, want %v", name, got, err, c.want)
+		}
+	}
+	list := filepath.Join(main, ".git", "worktrees")
+	for _, dir := range []string{wt, list} {
+		if err := os.Chmod(dir, 0); err != nil {
+			t.Fatal(err)
+		}
+		got, err := WorktreeOf(wt, main)
+		_ = os.Chmod(dir, 0o755)
+		if err == nil || got {
+			t.Errorf("%s cannot be read: %v %v, want an error", filepath.Base(dir), got, err)
+		}
+	}
+}
+
+// A FIFO in the place of a git file is no worktree, and is not waited on: the
+// caller may hold the trust lock.
+func TestMainCheckoutDoesNotWaitOnAFIFO(t *testing.T) {
+	for _, name := range []string{".git", "commondir", "gitdir"} {
+		t.Run(name, func(t *testing.T) {
+			main, wt := linkedWorktree(t)
+			path := filepath.Join(wt, ".git")
+			if name != ".git" {
+				path = filepath.Join(main, ".git", "worktrees", "s1", name)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(path, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan bool, 1)
+			go func() {
+				_, linked := MainCheckout(wt)
+				done <- linked
+			}()
+			select {
+			case linked := <-done:
+				if linked {
+					t.Error("a FIFO made a linked worktree")
+				}
+			case <-time.After(5 * time.Second):
+				t.Error("still waiting on the FIFO")
+				f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0) // lets the reader end
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = f.Close()
+				<-done
+			}
+		})
 	}
 }

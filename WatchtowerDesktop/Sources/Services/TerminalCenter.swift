@@ -374,9 +374,12 @@ final class TerminalCenter {
     @ObservationIgnored var runMark: ((_ rowID: Int64) throws -> String?)?
     /// Puts what one per-session launch says about the agent's hooks (nil:
     /// they went in) into the row's start notice (`HookNotice.record`),
-    /// before the process starts, as Go's start does. A failure is logged and
+    /// before the process starts, as Go's start does, while the row is still
+    /// at `launchGen` (nil: whatever it is at). A failure is logged and
     /// the launch goes on: the next launch writes the sentence again.
-    @ObservationIgnored var recordHookNotice: ((_ row: Int64, _ agent: AgentKind, _ sentence: String?) async -> Void)?
+    @ObservationIgnored var recordHookNotice: (
+        (_ row: Int64, _ launchGen: Int64?, _ agent: AgentKind, _ sentence: String?) async -> Void
+    )?
     /// Start fresh's row hooks per row (#2965), taken by the row's next
     /// hosted launch: refused because another run older than Start fresh
     /// holds the row (`stillOwns`), that launch stops the run, `reclaim`s
@@ -392,6 +395,15 @@ final class TerminalCenter {
     /// `launch_via_cli` launches waiting for their `launch-args`, by row; a close
     /// meanwhile drops the entry, and the launch then starts nothing.
     @ObservationIgnored private var pendingLaunches: [Int64: Int] = [:]
+    /// Opens of a row under way (`takeOpen`), from before their write to the
+    /// row until their launch is registered or they gave up. `joined`: the
+    /// switch ticket of the latest open that came meanwhile.
+    @ObservationIgnored private var openings: [Int64: (token: Int, joined: Int?)] = [:]
+    /// What an open of a row does here: launches it, joins the launch that is
+    /// under way (it then only focuses the row), or finds it running.
+    enum OpenTurn: Equatable { case launches(Int), joins, shown }
+    /// Tests only: an open of the row has taken this turn.
+    @ObservationIgnored var onTakeOpen: ((Int64, OpenTurn) -> Void)?
     /// Sessions whose last launch found no binary for their agent
     /// (`launch-args` exit 3): the typed cause behind their `.unavailable`
     /// text. Gone with the next launch attempt or the session.
@@ -881,20 +893,66 @@ final class TerminalCenter {
         agent(of: sessionID).map(AgentInputProfile.for) ?? .unidentified
     }
 
+    /// The turn of an open of the row, taken before the open writes to it: a
+    /// second launch generation would refuse the first launch's start notice.
+    /// `.launches` holds the row until `endOpen`, which every exit of that
+    /// open calls; a close (Stop, Start fresh) takes it away.
+    func takeOpen(_ id: Int64, ticket: Int?) -> OpenTurn {
+        let turn = nextTurn(id, ticket: ticket)
+        onTakeOpen?(id, turn)
+        return turn
+    }
+
+    private func nextTurn(_ id: Int64, ticket: Int?) -> OpenTurn {
+        if states[id] == .running { return .shown }
+        if openings[id] != nil || pendingLaunches[id] != nil {
+            if let ticket { openings[id]?.joined = ticket }
+            return .joins
+        }
+        lastRun += 1
+        openings[id] = (lastRun, nil)
+        return .launches(lastRun)
+    }
+
+    /// Whether the open may still act on the row: false once a close (Stop,
+    /// Start fresh, a quit) took its turn away. One that holds no turn of its
+    /// own (it joined, found the row running, or is a first start) may.
+    func holdsOpen(_ id: Int64, _ turn: OpenTurn?) -> Bool {
+        guard case let .launches(token)? = turn else { return true }
+        return openings[id]?.token == token
+    }
+
+    /// Gives the row back; nothing for an open that holds none, or whose
+    /// hold a close took away.
+    func endOpen(_ id: Int64, _ turn: OpenTurn?) {
+        if case .launches? = turn, holdsOpen(id, turn) { openings[id] = nil }
+    }
+
+    /// The switch ticket of the latest open that joined this one.
+    func joinedTicket(_ id: Int64, _ turn: OpenTurn?) -> Int? {
+        guard case .launches? = turn, holdsOpen(id, turn) else { return nil }
+        return openings[id]?.joined
+    }
+
+    /// Whether a launch of the row is under way here and not registered yet.
+    func isLaunching(_ id: Int64) -> Bool { openings[id] != nil || pendingLaunches[id] != nil }
+
     /// `start`, first asking `launch-args` for a `launch_via_cli` agent's row
     /// (spec 2026-10-12 §4.2, §7); any other row starts at once, its command
     /// built from the registry recipe with no CLI call. Such a launch needs a
     /// workbench (its MCP server and hooks are the workbench's). No binary
     /// found, or a failed call, launches nothing and says why in
     /// the pane (`.unavailable`). A second call while one waits, or a close
-    /// meanwhile, launches nothing. Returns the mode it launched.
+    /// meanwhile, launches nothing. `launchGen`: the row's generation of a
+    /// relaunch, for its start notice (`recordHookNotice`). Returns the mode it launched.
     @discardableResult
     func launch(
         _ session: TerminalSession,
         fresh: Bool,
         prompt: String? = nil,
         resume: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
-        setup: String? = nil
+        setup: String? = nil,
+        launchGen: Int64? = nil
     ) async -> TerminalLaunch.Mode? {
         guard let agent = session.kind.agent, agent.row?.caps.launchViaCLI == true else {
             return start(session, fresh: fresh, prompt: prompt, setup: setup)
@@ -930,7 +988,7 @@ final class TerminalCenter {
                 // Closed, or replaced by a newer launch, meanwhile: the row's
                 // notice is that launch's to write.
                 guard pendingLaunches[id] == token else { return nil }
-                if perSession { await recordHookNotice?(id, agent, args.notice) }
+                if perSession { await recordHookNotice?(id, launchGen, agent, args.notice) }
             } while perSession && pendingLaunches[id] == token && launchSession(session) != asked
         } catch {
             guard pendingLaunches[id] == token else { return nil }
@@ -1140,7 +1198,8 @@ final class TerminalCenter {
         }
         process.onOwnerInput = { [weak self] bytes in self?.ownerInput(id, bytes) }
         hostLinks[id] = nil
-        let marks = session.kind.agent?.row?.caps.preparesSession == true
+        // Its hook plugin's run marks itself; any other agent's first hook does.
+        let marks = session.kind.agent?.row?.caps.hookPlugin == true
         (process as? HostedTerminalSession)?.runMark = marks ? runMark.map { read in { try read(id) } } : nil
         (process as? HostedTerminalSession)?.onHostLinkChange = { [weak self, weak process] link in
             guard let self, let process, processes[id] === process else { return }
@@ -1421,6 +1480,10 @@ final class TerminalCenter {
     /// then a kill after `killGrace` while it is still alive. Either way its
     /// exit is not the session's own (no PROJ-18 cleanup).
     func close(sessionID: Int64) async {
+        // The open and the launch under way end here, before any await: one
+        // that comes while the run stops (a Restart) is not this close's.
+        openings[sessionID] = nil
+        pendingLaunches[sessionID] = nil
         // A disconnected run's stop may not reach it: the host is asked again below (#1086).
         let wasDisconnected = hostLinks[sessionID] != nil
         guard let process = processes.removeValue(forKey: sessionID) else {
@@ -1459,7 +1522,8 @@ final class TerminalCenter {
     /// Closes every matching session at once, so the wait is one grace, not
     /// N — the quit path (all) and project delete (that project's ids).
     func closeAll(where predicate: (Int64) -> Bool = { _ in true }) async {
-        let ids = Set(processes.keys).union(states.keys).union(pendingLaunches.keys).union(extraHostRuns.keys).filter(predicate)
+        let starting = Set(pendingLaunches.keys).union(openings.keys)
+        let ids = starting.union(processes.keys).union(states.keys).union(extraHostRuns.keys).filter(predicate)
         await withTaskGroup(of: Void.self) { group in
             for id in ids {
                 group.addTask { @MainActor in await self.close(sessionID: id) }
@@ -1503,7 +1567,8 @@ final class TerminalCenter {
     }
 
     private func forget(_ sessionID: Int64) {
-        pendingLaunches[sessionID] = nil
+        // A Restart's run came up while the close waited: the row is its own.
+        guard processes[sessionID] == nil else { return }
         missingAgent[sessionID] = nil
         launchNotice[sessionID] = nil
         states[sessionID] = nil

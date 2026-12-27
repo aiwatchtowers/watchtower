@@ -76,12 +76,6 @@ func (module) HookConfigPaths(folder string) []string {
 func (module) InstallUser(harness.Env, string) error { return nil }
 func (module) RemoveUser(harness.Env) error          { return nil }
 
-// CleanupFiles implements harness.WorkbenchSetup: a session leaves no file of
-// its own yet.
-func (module) CleanupFiles(string, func() (map[string]bool, error)) ([]string, error) {
-	return nil, nil
-}
-
 // folderEdit is one file's edit: want is its new content from the present
 // one, nil for no file.
 type folderEdit struct {

@@ -489,6 +489,9 @@ final class WorkbenchesViewModel {
     /// standalone) — never the shared `errorMessage`, where one project's
     /// failure would follow a switch. The next action on it clears it.
     var sessionActionErrors: [Int64?: String] = [:]
+    /// The row whose open last yielded to another one's, by project
+    /// (`rowRunning`).
+    @ObservationIgnored var yieldedOpens: [Int64?: Int64] = [:]
     /// Why the last list load failed; the next successful load clears it
     /// (kept apart so a load after a failed action does not wipe that error).
     var sessionLoadErrors: [Int64?: String] = [:]
@@ -917,9 +920,11 @@ final class WorkbenchesViewModel {
     let cli: WorkbenchCLI?
     let defaults: UserDefaults
 
-    private static func recordHookNotice(_ sentence: String?, row: Int64, agent: AgentKind, in dbPool: DatabasePool) async {
+    private static func recordHookNotice(
+        _ sentence: String?, row: Int64, launchGen: Int64?, agent: AgentKind, in dbPool: DatabasePool
+    ) async {
         do {
-            try await HookNotice.record(sentence, row: row, agent: agent.displayName, in: dbPool)
+            try await HookNotice.record(sentence, row: row, launchGen: launchGen, agent: agent.displayName, in: dbPool)
         } catch {
             NSLog("WorkbenchesViewModel: session %lld: the start notice was not recorded: %@", row, error.localizedDescription)
         }
@@ -963,7 +968,7 @@ final class WorkbenchesViewModel {
             let service = TerminalTitleService(runner: cli.runner)
             titleService = { try await service.title(session: $0) }
             terminalCenter?.agentLaunchArgs = { try await cli.launchArgs(agent: $0, workbenchID: $1, session: $2) }
-            terminalCenter?.recordHookNotice = { [dbPool] in await Self.recordHookNotice($2, row: $0, agent: $1, in: dbPool) }
+            terminalCenter?.recordHookNotice = { [dbPool] in await Self.recordHookNotice($3, row: $0, launchGen: $1, agent: $2, in: dbPool) }
             let automations = AutomationsCLI(runner: cli.runner)
             asks.wakeAutomations = { try await automations.wake() }
             rescanAutomations = { try await automations.rescan(workbenchID: $0) }
@@ -971,9 +976,7 @@ final class WorkbenchesViewModel {
         }
         terminalCenter?.runMark = { id in try dbPool.read { try TerminalSessionQueries.runMark($0, id: id) } }
         codeFiles.onAutomationRecipesChanged = { [weak self] in self?.automationRecipesChanged(workbenchID: $0) }
-        terminalCenter?.onRowRunning = { [weak self] row in
-            if let target = row.targetID { self?.onWorkStarted?(target) }
-        }
+        terminalCenter?.onRowRunning = { [weak self] in self?.rowRunning($0) }
         terminalCenter?.onSessionExit = { [weak self] id, code, closedByApp in
             self?.sessionExited(id, code: code, closedByApp: closedByApp)
         }

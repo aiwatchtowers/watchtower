@@ -128,7 +128,13 @@ type PrepareInput struct {
 	// this one, whatever config its own environment would find.
 	DBPath string
 	Row    int64
-	// SessionID is the row's agent session id (ValidSessionID).
+	// Folder is the folder the agent starts in, its links resolved.
+	// MainFolder is the repository's main folder when Folder lies in a linked
+	// git worktree whose repository names it back (devpack.MainCheckout); ""
+	// for any other folder.
+	Folder, MainFolder string
+	// SessionID is the row's agent session id (ValidSessionID); "" for a new
+	// session of an agent that mints its own.
 	SessionID string
 	// HookBinary is the watchtower binary the agent's hooks and its workbench
 	// MCP server run; MCPArgs is that server's arguments.

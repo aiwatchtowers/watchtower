@@ -166,20 +166,28 @@ package enum TerminalSessionQueries {
     }
 
     /// The row's start notice as `HookNotice` edits it, "" for none; nil when
-    /// the row is gone or marked for deletion.
-    static func startNotice(_ db: Database, id: Int64) throws -> String? {
+    /// the row is gone, marked for deletion or past the launch `launchGen`
+    /// (nil: any launch).
+    static func startNotice(_ db: Database, id: Int64, launchGen: Int64?) throws -> String? {
         try String.fetchOne(
-            db, sql: "SELECT COALESCE(start_notice, '') FROM terminal_sessions WHERE id = ? AND delete_requested_at IS NULL",
-            arguments: [id]
+            db, sql: """
+                SELECT COALESCE(start_notice, '') FROM terminal_sessions
+                WHERE id = ? AND launch_gen = COALESCE(?, launch_gen) AND delete_requested_at IS NULL
+                """,
+            arguments: [id, launchGen]
         )
     }
 
-    /// Writes the start notice while it still reads `held`; false when
-    /// another writer changed it (or the row is gone).
-    static func replaceStartNotice(_ db: Database, id: Int64, held: String, with next: String) throws -> Bool {
+    /// Writes the start notice while it still reads `held` and the row is at
+    /// the launch `launchGen` (nil: any); false when another writer changed
+    /// it, the row was launched again, or it is gone.
+    static func replaceStartNotice(_ db: Database, id: Int64, launchGen: Int64?, held: String, with next: String) throws -> Bool {
         try db.execute(
-            sql: "UPDATE terminal_sessions SET start_notice = NULLIF(?, '') WHERE id = ? AND COALESCE(start_notice, '') = ?",
-            arguments: [next, id, held]
+            sql: """
+                UPDATE terminal_sessions SET start_notice = NULLIF(?, '')
+                WHERE id = ? AND launch_gen = COALESCE(?, launch_gen) AND COALESCE(start_notice, '') = ?
+                """,
+            arguments: [next, id, launchGen, held]
         )
         return db.changesCount > 0
     }
@@ -515,9 +523,10 @@ package enum TerminalSessionQueries {
         try db.requireUpdated(orThrow: TerminalSessionQueryError.notFound(id))
     }
 
-    /// "Start fresh" on a codex row: NULLs the stored session id and
-    /// transcript path, so the next launch starts a new Codex session whose
-    /// first SessionStart reports the new id, and clears the old
+    /// "Start fresh" on the row of an agent that mints its own session id
+    /// (`AgentSessionCaps.appSessionID` false): NULLs the
+    /// stored session id and transcript path, so the next launch starts a new
+    /// session whose first hook reports the new id, and clears the old
     /// conversation's columns, run mark included, as `replaceAgentSessionID`
     /// does. Go's first Codex SessionStart (`SetTerminalAgentSessionID`)
     /// clears the same ones, run mark included, when it stores the id, and
@@ -529,13 +538,33 @@ package enum TerminalSessionQueries {
             sql: """
                 UPDATE terminal_sessions SET agent_session_id = NULL, agent_transcript_path = NULL,
                 \(try conversationResetColumns(db))
-                WHERE id = ? AND kind = 'codex'
+                WHERE id = ? AND kind IN \(AgentKind.sqlOwnSessionIDKinds)
                 """,
             arguments: [id]
         )
         if db.changesCount == 0, try fetch(db, id: id) == nil {
             throw TerminalSessionQueryError.notFound(id)
         }
+    }
+
+    /// `resetAgentSession` for a relaunch that found nothing to resume: only
+    /// while the row still holds the conversation it looked for (`checked`)
+    /// and nobody launched the row since (`launch_gen` still `launchGen`, the
+    /// one its own `touch` returned; nil matches no row). Go's
+    /// `ClearSessionConversation`. False: another launch or its hook owns the
+    /// row now, and nothing changed. Throws `notFound` when the row is gone.
+    package static func forgetConversation(_ db: Database, id: Int64, checked: String?, launchGen: Int64?) throws -> Bool {
+        try db.execute(
+            sql: """
+                UPDATE terminal_sessions SET agent_session_id = NULL, agent_transcript_path = NULL,
+                \(try conversationResetColumns(db))
+                WHERE id = ? AND kind IN \(AgentKind.sqlOwnSessionIDKinds) AND agent_session_id IS ? AND launch_gen = ?
+                """,
+            arguments: [id, checked, launchGen]
+        )
+        if db.changesCount > 0 { return true }
+        if try fetch(db, id: id) == nil { throw TerminalSessionQueryError.notFound(id) }
+        return false
     }
 
     /// The row's raw `agent_turns` (its run mark, among the turn counts);

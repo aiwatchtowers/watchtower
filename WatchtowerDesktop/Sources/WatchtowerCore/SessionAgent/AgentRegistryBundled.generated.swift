@@ -67,7 +67,8 @@ enum AgentRegistryBundled {
       "analytics_context": false,
       "claude_session_files": false,
       "wake": false,
-      "native_route": ""
+      "native_route": "",
+      "start_prompts": true
     },
     "claude": {
       "state_events": [
@@ -100,7 +101,8 @@ enum AgentRegistryBundled {
       "analytics_context": true,
       "claude_session_files": true,
       "wake": true,
-      "native_route": "claude_socket"
+      "native_route": "claude_socket",
+      "start_prompts": false
     },
     "codex": {
       "state_events": [
@@ -130,7 +132,8 @@ enum AgentRegistryBundled {
       "analytics_context": false,
       "claude_session_files": false,
       "wake": false,
-      "native_route": "codex_appserver"
+      "native_route": "codex_appserver",
+      "start_prompts": false
     },
     "copilot": {
       "state_events": [
@@ -159,7 +162,8 @@ enum AgentRegistryBundled {
       "analytics_context": false,
       "claude_session_files": false,
       "wake": false,
-      "native_route": ""
+      "native_route": "",
+      "start_prompts": false
     },
     "opencode": {
       "state_events": [
@@ -187,7 +191,8 @@ enum AgentRegistryBundled {
       "analytics_context": false,
       "claude_session_files": false,
       "wake": false,
-      "native_route": ""
+      "native_route": "",
+      "start_prompts": false
     }
   },
   "v": 1,
@@ -242,7 +247,8 @@ enum AgentRegistryBundled {
           "analytics_context": true,
           "claude_session_files": true,
           "wake": true,
-          "native_route": "claude_socket"
+          "native_route": "claude_socket",
+          "start_prompts": false
         },
         "llm": {
           "tools": "watchtower+quick_connections",
@@ -424,7 +430,8 @@ enum AgentRegistryBundled {
           "analytics_context": false,
           "claude_session_files": false,
           "wake": false,
-          "native_route": "codex_appserver"
+          "native_route": "codex_appserver",
+          "start_prompts": false
         },
         "llm": {
           "tools": "watchtower+quick_connections",
@@ -636,7 +643,8 @@ enum AgentRegistryBundled {
           "analytics_context": false,
           "claude_session_files": false,
           "wake": false,
-          "native_route": ""
+          "native_route": "",
+          "start_prompts": false
         },
         "llm": {
           "tools": "watchtower",
@@ -783,7 +791,8 @@ enum AgentRegistryBundled {
           "analytics_context": false,
           "claude_session_files": false,
           "wake": false,
-          "native_route": ""
+          "native_route": "",
+          "start_prompts": true
         },
         "llm": {
           "tools": "watchtower",
@@ -805,10 +814,11 @@ enum AgentRegistryBundled {
           "chat_gate": false,
           "assistant_connectors": false
         },
-        "launch_via_cli": false,
+        "launch_via_cli": true,
         "assistant_connectors": false,
         "quota": true,
         "unguarded": true,
+        "prepares_session": true,
         "reports_tool_calls": true
       },
       "setup": {
@@ -844,11 +854,12 @@ enum AgentRegistryBundled {
       "session": {
         "input": {
           "submit": "\r",
+          "newline": "\n",
           "settle_ms": 500,
-          "exact_draft": false,
+          "exact_draft": true,
           "paste_settle_ms": 150
         },
-        "transcript_lookup": "none",
+        "transcript_lookup": "stored_path",
         "worktree_dir": "",
         "settings_dirs": [],
         "env_scrub": [],
@@ -856,7 +867,7 @@ enum AgentRegistryBundled {
           ".local/bin/"
         ]
       },
-      "launch_pending": "its terminal launch is not built yet",
+      "launch_pending": "",
       "plan_usage": {
         "has_usage": true,
         "title": "Antigravity",
@@ -922,7 +933,8 @@ enum AgentRegistryBundled {
           "analytics_context": false,
           "claude_session_files": false,
           "wake": false,
-          "native_route": ""
+          "native_route": "",
+          "start_prompts": false
         },
         "llm": {
           "tools": "watchtower",

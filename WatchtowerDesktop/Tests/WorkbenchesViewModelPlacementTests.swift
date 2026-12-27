@@ -39,7 +39,7 @@ final class WorkbenchesViewModelPlacementTests: XCTestCase {
         /// Runs when `worktree create` is called.
         var onCreate: (@Sendable () async -> Void)?
         /// Runs when `worktree ensure` is called (the CLI re-adds the directory).
-        var onEnsure: (@Sendable () -> Void)?
+        var onEnsure: (@Sendable () async -> Void)?
 
         var ensureCalls: [[String]] { calls.filter { $0.starts(with: ["workbench", "worktree", "ensure"]) } }
 
@@ -58,7 +58,7 @@ final class WorkbenchesViewModelPlacementTests: XCTestCase {
             }
             if args.starts(with: ["workbench", "worktree", "ensure"]) {
                 let custom = lock.withLock { ensureReply }
-                onEnsure?()
+                await onEnsure?()
                 return Data((custom ?? #"""
                     {"workbench_id":\#(workbenchID),"created":true,"path":"\#(worktree)","cwd":"\#(worktree)",
                      "branch":"wt/x","base":"a1b2c3d4e5f6","base_branch":"main","base_dirty":false,
@@ -548,6 +548,68 @@ final class WorkbenchesViewModelPlacementTests: XCTestCase {
 
         XCTAssertEqual(center.states[row.id], .unavailable("The worktree \(worktree) could not be restored: busy"))
         XCTAssertTrue(launches.isEmpty)
+    }
+
+    private static let refusedEnsure = #"""
+        {"workbench_id":1,"created":false,"path":"","cwd":"","branch":"","base":"","base_branch":"",
+         "base_dirty":false,"included":[],"include_warnings":[],"refused":"path_in_use","refused_detail":"busy"}
+        """#
+
+    /// A worktree refusal ends the open at once: while it still waits for the
+    /// previous session's title, the next open launches.
+    func testAnOpenWithoutItsWorktreeIsNotJoined() async throws {
+        let p = try await workbench()
+        let runner = PlacementRunner(workbenchID: p, worktree: worktree)
+        runner.setEnsureReply(Self.refusedEnsure)
+        let vm = await makeVM(runner)
+        center.transcriptExists = { _ in true }
+        let previous = try await liveRow(p, folder: acme)
+        center.focus(previous.id)
+        let row = try await placedRow(p, gone: true)
+        let title = PauseOnce()
+        vm.titleService = { row in
+            if row.id == previous.id { await title.pass() }
+            return .init(title: "", written: false)
+        }
+
+        async let first: Void = vm.open(row)
+        await title.reached()
+        XCTAssertEqual(center.states[row.id], .unavailable("The worktree \(worktree) could not be restored: busy"))
+        try FileManager.default.createDirectory(at: worktreeURL, withIntermediateDirectories: true)
+        await vm.open(row)
+
+        XCTAssertEqual(launches.filter { $0.currentDirectory == worktree }.count, 1)
+        title.open()
+        await first
+        XCTAssertEqual(launches.filter { $0.currentDirectory == worktree }.count, 1)
+        XCTAssertEqual(center.states[row.id], .running)
+    }
+
+    /// An open that joined the refused one is told on its page; one whose row
+    /// was closed meanwhile leaves neither a line nor a state behind.
+    func testAWorktreeRefusalReachesAJoinedOpenAndNoClosedRow() async throws {
+        let p = try await workbench()
+        for closed in [false, true] {
+            let runner = PlacementRunner(workbenchID: p, worktree: worktree)
+            runner.setEnsureReply(Self.refusedEnsure)
+            let vm = await makeVM(runner)
+            let row = try await placedRow(p, gone: FileManager.default.fileExists(atPath: worktree))
+            let ensure = PauseOnce()
+            runner.onEnsure = { await ensure.pass() }
+            let turns = OpenTurns(center)
+
+            async let first: Void = vm.open(row)
+            await ensure.reached()
+            if closed { await center.close(sessionID: row.id) } else { await vm.open(row) }
+            ensure.open()
+            await first
+
+            let refusal = "The worktree \(worktree) could not be restored: busy"
+            XCTAssertEqual(turns.taken.count, closed ? 1 : 2)
+            XCTAssertEqual(vm.sessionActionErrors[p], closed ? nil : refusal)
+            XCTAssertEqual(center.states[row.id], closed ? nil : .unavailable(refusal))
+            XCTAssertTrue(launches.isEmpty)
+        }
     }
 
     func testResumeWhenEnsureFindsTheDirectoryLaunches() async throws {

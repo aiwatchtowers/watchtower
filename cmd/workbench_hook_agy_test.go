@@ -18,11 +18,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionfeed"
 	"watchtower/internal/sessionline"
+	"watchtower/internal/sessionstart"
 	"watchtower/internal/sessionstate"
 	"watchtower/internal/terminal"
 	"watchtower/internal/watchmangoal"
@@ -467,6 +469,56 @@ func TestAgyNoSessionStartResumeFresh(t *testing.T) {
 
 	agyHooks(t, agyPayload(t, "PreInvocation", agyRoot, nil))
 	assert.Equal(t, agyRoot, codexRow(t, database, row).AgentSessionID.String, "the next run has one")
+}
+
+// The hooks and the relaunch joined: the id and the transcript path that the
+// first PreInvocation stores are what the next open resumes with `-r`; when
+// the transcript is gone by then, the open starts a new conversation and the
+// next hook stores that one.
+func TestAgyHooksThenRelaunchResumes(t *testing.T) {
+	database, _, row := agyRowFixture(t)
+	agyClock(t)
+	_, err := database.Exec(`UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, t.TempDir(), row)
+	require.NoError(t, err)
+	dir := filepath.Dir(sessionHostForTest(t))
+	launched := filepath.Join(dir, "launched.txt")
+	stub := filepath.Join(dir, "agyshell") // records the agent's command line, then stays
+	require.NoError(t, os.WriteFile(stub, []byte("#!/bin/sh\nprintf '%s\\n' \"$WATCHTOWER_CODEX_COMMAND\" > '"+
+		launched+".tmp' && mv '"+launched+".tmp' '"+launched+"'\nexec /bin/sleep 30\n"), 0o700))
+	workbenchSessionShell = stub // restored by sessionHostForTest's cleanup
+	orig := launchArgsOverrides
+	t.Cleanup(func() { launchArgsOverrides = orig })
+	launchArgsOverrides = map[harness.ID]harness.Override{"agy": {
+		Binary: func() (string, error) { return "/opt/acme/bin/agy", nil }}}
+	cfg, err := config.Load(flagConfig)
+	require.NoError(t, err)
+	reopen := func() string {
+		t.Helper()
+		_ = os.Remove(launched)
+		p := sessionstart.NewPort(sessionStartDeps(cfg, database), nil)
+		defer func() { _ = p.Close() }()
+		require.NoError(t, p.Resume(t.Context(), row))
+		waitFor(t, "the stub's command", func() bool { _, err := os.Stat(launched); return err == nil })
+		b, err := os.ReadFile(launched)
+		require.NoError(t, err)
+		require.NoError(t, p.Stop(t.Context(), row))
+		return string(b)
+	}
+
+	transcript := filepath.Join(t.TempDir(), "transcript_full.jsonl")
+	require.NoError(t, os.WriteFile(transcript, []byte("{}\n"), 0o600))
+	agyHooks(t, agyPayload(t, "PreInvocation", agyRoot, map[string]any{"transcriptPath": transcript}))
+	require.Equal(t, transcript, storedTranscript(t, database, row))
+	assert.Regexp(t, `-r'? '?`+agyRoot, reopen())
+	assert.Equal(t, agyRoot, codexRow(t, database, row).AgentSessionID.String)
+
+	require.NoError(t, os.Remove(transcript))
+	fresh := reopen()
+	assert.Contains(t, fresh, "/opt/acme/bin/agy")
+	assert.NotContains(t, fresh, agyRoot)
+	assert.False(t, codexRow(t, database, row).AgentSessionID.Valid)
+	agyHooks(t, agyPayload(t, "PreInvocation", agyOther, nil))
+	assert.Equal(t, agyOther, codexRow(t, database, row).AgentSessionID.String)
 }
 
 // P9: Watchman cannot take an agy session: arming it is refused, an armed

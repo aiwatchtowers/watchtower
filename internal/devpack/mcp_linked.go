@@ -2,10 +2,14 @@ package devpack
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 // Claude Code keys the `local` MCP scope of a linked git worktree under the
@@ -60,74 +64,152 @@ var claudeConfigPath = func() string {
 }
 
 // MainCheckout reports whether folder lies in a linked git worktree and, when
-// it does, the same place in the main checkout (the common git dir's parent,
-// plus folder's path below the worktree top). It reads files only: a linked
-// worktree's `.git` is a file naming its admin dir, and that dir's
-// `commondir` names the repository's. A plain checkout, a submodule, a bare
-// repository or anything unreadable reports linked=false, so the caller keeps
-// its ordinary behaviour.
+// it does, the repository's main folder: the root, also for a folder below
+// the worktree's top. It reads files only: a linked worktree's `.git` is a
+// file naming its admin dir, and that dir's `commondir` names the
+// repository's, which must name it back (pointsBack, adminOf). A plain
+// checkout, a submodule, a bare repository, a forged link or anything
+// unreadable reports linked=false, so the caller keeps its ordinary
+// behaviour.
 func MainCheckout(folder string) (main string, linked bool) {
+	main, err := mainCheckout(folder)
+	return main, err == nil && main != ""
+}
+
+// WorktreeOf reports whether folder lies in a linked worktree of the
+// repository whose main folder is main. An error means that it could not be
+// looked at, so false is not known.
+func WorktreeOf(folder, main string) (bool, error) {
+	got, err := mainCheckout(folder)
+	if err != nil || got == "" {
+		return false, err
+	}
+	return sameFile(got, main)
+}
+
+// mainCheckout is MainCheckout, "" for a folder that is certainly in no
+// linked worktree and an error for one that could not be looked at.
+func mainCheckout(folder string) (string, error) {
 	top := folder
 	for {
-		if _, err := os.Lstat(filepath.Join(top, ".git")); err == nil {
+		_, err := os.Lstat(filepath.Join(top, ".git"))
+		if err == nil {
 			break
+		}
+		if !notThere(err) {
+			return "", err //nolint:wrapcheck // the callers only tell it from none
 		}
 		parent := filepath.Dir(top)
 		if parent == top {
-			return "", false
+			return "", nil
 		}
 		top = parent
 	}
-	adminDir, ok := linkedAdminDir(filepath.Join(top, ".git"), top)
-	if !ok {
-		return "", false
+	adminDir, err := linkedAdminDir(filepath.Join(top, ".git"), top)
+	if err != nil || adminDir == "" {
+		return "", err
 	}
-	b, err := os.ReadFile(filepath.Join(adminDir, "commondir"))
-	if err != nil {
-		return "", false
+	common, err := readLine(filepath.Join(adminDir, "commondir"))
+	if err != nil || common == "" {
+		return "", err
 	}
-	common := strings.TrimSpace(string(b))
 	if !filepath.IsAbs(common) {
 		common = filepath.Join(adminDir, common)
 	}
 	common = filepath.Clean(common)
 	if filepath.Base(common) != ".git" {
-		return "", false
+		return "", nil
 	}
-	if !pointsBack(adminDir, top) {
-		return "", false
+	if ok, err := pointsBack(adminDir, top); err != nil || !ok {
+		return "", err
 	}
-	return filepath.Dir(common), true
+	if ok, err := adminOf(adminDir, common); err != nil || !ok {
+		return "", err
+	}
+	return filepath.Dir(common), nil
+}
+
+// adminOf reports whether adminDir is an admin dir git keeps in the common
+// dir (`<common>/worktrees/<name>`). Any folder can hold a `commondir` and a
+// `gitdir` file; only the repository's own list makes a checkout its worktree.
+func adminOf(adminDir, common string) (bool, error) {
+	return sameFile(filepath.Dir(adminDir), filepath.Join(common, "worktrees"))
 }
 
 // pointsBack reports whether the admin dir's `gitdir` file names top's `.git`:
 // a copied worktree folder keeps a pointer to the original and is not linked.
-func pointsBack(adminDir, top string) bool {
-	got, err := backlink(adminDir)
-	if err != nil {
-		return false
+func pointsBack(adminDir, top string) (bool, error) {
+	got, err := readLine(filepath.Join(adminDir, "gitdir"))
+	if err != nil || got == "" {
+		return false, err
 	}
-	a, aErr := os.Stat(got)
-	w, wErr := os.Stat(filepath.Join(top, ".git"))
-	return aErr == nil && wErr == nil && os.SameFile(a, w)
+	if !filepath.IsAbs(got) { // worktree.useRelativePaths: relative to the admin dir
+		got = adminDir + string(filepath.Separator) + got // uncleaned: a symlink before ".." resolves as the OS does
+	}
+	return sameFile(got, filepath.Join(top, ".git"))
 }
 
-// linkedAdminDir returns the admin dir a worktree's `.git` file points at;
-// ok is false when `.git` is a directory or not a gitdir pointer.
-func linkedAdminDir(gitPath, top string) (string, bool) {
-	b, err := os.ReadFile(gitPath)
+// linkedAdminDir returns the admin dir a worktree's `.git` file points at, ""
+// when `.git` is a directory or not a gitdir pointer.
+func linkedAdminDir(gitPath, top string) (string, error) {
+	line, err := readLine(gitPath)
 	if err != nil {
-		return "", false
+		return "", err
 	}
-	dir, found := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir:")
+	dir, found := strings.CutPrefix(line, "gitdir:")
 	if !found {
-		return "", false
+		return "", nil
 	}
 	dir = strings.TrimSpace(dir)
 	if !filepath.IsAbs(dir) {
 		dir = filepath.Join(top, dir)
 	}
-	return filepath.Clean(dir), true
+	return filepath.Clean(dir), nil
+}
+
+// readLine is path's text without the space around it, "" for a path that is
+// not there or is no regular file. Opened without blocking and checked once
+// open: a FIFO would hold the caller, and the trust lock with it, for ever.
+func readLine(path string) (string, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		if notThere(err) {
+			return "", nil
+		}
+		return "", err //nolint:wrapcheck // the callers only tell it from none
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return "", err //nolint:wrapcheck // as above
+	}
+	if !info.Mode().IsRegular() {
+		return "", nil
+	}
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return "", err //nolint:wrapcheck // as above
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+// sameFile reports whether both paths are one file; one that is not there is
+// not.
+func sameFile(a, b string) (bool, error) {
+	ai, aErr := os.Stat(a)
+	bi, bErr := os.Stat(b)
+	if notThere(aErr) || notThere(bErr) {
+		return false, nil
+	}
+	if err := errors.Join(aErr, bErr); err != nil {
+		return false, err
+	}
+	return os.SameFile(ai, bi), nil
+}
+
+// notThere says that a look failed because the path certainly does not exist.
+func notThere(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
 // mcpRegisteredInConfig reads projects[project].mcpServers[watchtower-workbench]

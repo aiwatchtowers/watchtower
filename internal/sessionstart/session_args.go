@@ -93,6 +93,24 @@ const (
 	checkNoticeTail = ". A new conversation starts."
 )
 
+// freshNoticeHead and freshNoticeTail frame the sentence for a session that
+// was opened again and has no conversation to go back to (freshNotice).
+const (
+	freshNoticeHead = "This %s session started fresh: "
+	freshNoticeTail = ". Your next message begins a new conversation."
+)
+
+// Why a session started fresh. Swift: HookNotice. The first is also the next
+// try's, when the launch that gave a lost conversation up did not start.
+const (
+	freshNoConversation   = "it has no saved conversation"
+	freshConversationGone = "its saved conversation is gone"
+)
+
+func freshNotice(agent harness.Harness, why string) string {
+	return fmt.Sprintf(freshNoticeHead, agent.Info().DisplayName) + why + freshNoticeTail
+}
+
 func checkNotice(agent harness.Harness, why string) string {
 	return fmt.Sprintf(checkNoticeHead, agent.Info().DisplayName) + why + checkNoticeTail
 }
@@ -102,7 +120,7 @@ func hookNotice(agent harness.Harness, err error) string {
 }
 
 // withHookNotice is the start notice held with agent's sentences of earlier
-// launches (hookNotice, checkNotice), every copy of them, replaced by
+// launches (hookNotice, checkNotice, freshNotice), every copy of them, replaced by
 // sentence, this launch's ("" = it has none). A sentence runs from its tail
 // back to the nearest head of its kind; everything else (the placement, the
 // setup command, a head without its tail) stays. The setup command's line
@@ -111,7 +129,8 @@ func hookNotice(agent harness.Harness, err error) string {
 // testdata/start_notice.json.
 func withHookNotice(held string, agent harness.Harness, sentence string) string {
 	kept := []string{held}
-	for _, frame := range [][2]string{{hookNoticeHead, hookNoticeTail}, {checkNoticeHead, checkNoticeTail}} {
+	for _, frame := range [][2]string{{hookNoticeHead, hookNoticeTail}, {checkNoticeHead, checkNoticeTail},
+		{freshNoticeHead, freshNoticeTail}} {
 		head := fmt.Sprintf(frame[0], agent.Info().DisplayName)
 		for i := 0; i < len(kept); i++ { // the text after a sentence is the next part
 			first := strings.Index(kept[i], head)
@@ -278,7 +297,7 @@ func (p launchPlan) forSession(ctx context.Context, d Deps, wb, row, gen int64, 
 		d.failLaunch(ctx, row, of, failNotice, "the launch could not be prepared: "+err.Error())
 		return nil, "", fmt.Errorf("session %d did not launch: %w", row, err)
 	}
-	if err := d.recordHookNotice(context.WithoutCancel(ctx), row, p.agent, setupNotice); err != nil {
+	if err := d.recordHookNotice(context.WithoutCancel(ctx), row, gen, p.agent, setupNotice); err != nil {
 		log.Printf("sessionstart: session %d: the start notice was not recorded (%s)", row, errClass(err))
 	}
 	if failNotice != "" { // "" leaves the row's notice, and the sentence in it
@@ -290,12 +309,13 @@ func (p launchPlan) forSession(ctx context.Context, d Deps, wb, row, gen int64, 
 // recordHookNotice puts what this launch of agent says ("" for nothing)
 // into row's start notice (withHookNotice). The write holds only while the
 // notice is the one read: another writer's (the Desktop's) wins, and this
-// looks at it once more. A row marked for deletion is left as it is.
-func (d Deps) recordHookNotice(ctx context.Context, row int64, agent harness.Harness, sentence string) error {
+// looks at it once more. A row marked for deletion, or launched again since
+// this launch (gen, its launch_gen), is left as it is.
+func (d Deps) recordHookNotice(ctx context.Context, row, gen int64, agent harness.Harness, sentence string) error {
 	for range 2 {
 		var held string
-		err := d.DB.QueryRowContext(ctx, `SELECT COALESCE(start_notice, '') FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL,
-			row).Scan(&held)
+		err := d.DB.QueryRowContext(ctx, `SELECT COALESCE(start_notice, '') FROM terminal_sessions
+			WHERE id = ? AND launch_gen = ? AND `+db.NotDeletingSQL, row, gen).Scan(&held)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -306,18 +326,18 @@ func (d Deps) recordHookNotice(ctx context.Context, row int64, agent harness.Har
 		if next == held {
 			return nil
 		}
-		if swapped, err := d.swapStartNotice(ctx, row, held, next); err != nil || swapped {
+		if swapped, err := d.swapStartNotice(ctx, row, gen, held, next); err != nil || swapped {
 			return err
 		}
 	}
 	return errors.New("the start notice keeps changing")
 }
 
-// swapStartNotice writes next where row still holds held and is not marked
-// for deletion, and reports whether it wrote.
-func (d Deps) swapStartNotice(ctx context.Context, row int64, held, next string) (bool, error) {
+// swapStartNotice writes next where row still holds held, belongs to the
+// launch gen and is not marked for deletion, and reports whether it wrote.
+func (d Deps) swapStartNotice(ctx context.Context, row, gen int64, held, next string) (bool, error) {
 	res, err := d.DB.ExecContext(ctx, `UPDATE terminal_sessions SET start_notice = NULLIF(?, '')
-		WHERE id = ? AND COALESCE(start_notice, '') = ? AND `+db.NotDeletingSQL, next, row, held)
+		WHERE id = ? AND launch_gen = ? AND COALESCE(start_notice, '') = ? AND `+db.NotDeletingSQL, next, row, gen, held)
 	if err != nil {
 		return false, fmt.Errorf("recording the start notice of session %d: %w", row, err)
 	}

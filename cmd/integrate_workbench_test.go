@@ -774,8 +774,8 @@ func TestIntegrateStatusCompat(t *testing.T) {
 	if len(parts) != 5 {
 		t.Fatalf("agents[] = %+v", parts)
 	}
-	for i, id := range []string{"opencode", "agy", "copilot"} {
-		flagged := parts[2+i]
+	for i, id := range map[int]string{2: "opencode", 4: "copilot"} {
+		flagged := parts[i]
 		wantState := harness.PartReady
 		if agentkind.Kind(id).LaunchError() != nil {
 			wantState = harness.PartNotSetUp
@@ -784,6 +784,13 @@ func TestIntegrateStatusCompat(t *testing.T) {
 			flagged.GroupPrompt != old.GroupPrompt || flagged.Summary == "" || flagged.RepairArgv == nil || len(flagged.RepairArgv) != 0 {
 			t.Fatalf("%s part = %+v", id, flagged)
 		}
+	}
+	// One that keeps its files in the folder is set up only with them there
+	// (TestIntegrateStatus_FolderAgentSetUp), and says how.
+	wantArgv := integrateRepairArgv("agy", p.ID)
+	if agy := parts[3]; agy.ID != "agy" || !agy.Found || agy.State != harness.PartNotSetUp || agy.Skill || agy.GroupPrompt ||
+		agy.MCP == nil || *agy.MCP || agy.Summary == "" || !slices.Equal(agy.RepairArgv, wantArgv) {
+		t.Fatalf("agy part = %+v", agy)
 	}
 	parts = parts[:2]
 	if len(parts) != 2 || parts[0].ID != string(devpack.WorkbenchAgent) || parts[1].ID != "codex" {

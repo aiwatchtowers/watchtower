@@ -834,6 +834,60 @@ final class TerminalCenterReattachTests: XCTestCase {
         XCTAssertEqual(exits.map(\.1), [3])
     }
 
+    /// An open that adopted a live run is over at once: the run ends while it
+    /// still waits for the previous session's title, and the next open launches.
+    func testAnOpenThatAdoptedARunIsNotJoinedOnceItEnded() async throws {
+        let row = try await endedRow()
+        let previous = try await pool.write { db in
+            try TerminalSessionQueries.create(db, .init(
+                projectID: row.projectID, kind: .claude, title: "p", folderPath: row.folderPath,
+                agentSessionID: UUID().uuidString.lowercased()
+            ))
+        }
+        center.start(previous, fresh: true)
+        center.focus(previous.id)
+        control.listed = [SessionHostSessionInfo(row: row.id, run: "run-live", pid: 7700, startedAtMs: 1, exited: false, code: nil)]
+        let title = PauseOnce()
+        vm.titleService = { row in
+            if row.id == previous.id { await title.pass() }
+            return .init(title: "", written: false)
+        }
+        let vm = try XCTUnwrap(vm)
+
+        async let first: Void = vm.open(row)
+        await title.reached()
+        let adopted = try XCTUnwrap(center.process(for: row.id) as? HostedTerminalSession)
+        await adopted.connecting?.value
+        control.listed = []
+        let session = try XCTUnwrap(transports.last)
+        let info = SessionHostSessionInfo(row: row.id, run: "run-live", pid: 7700, startedAtMs: 1, exited: true, code: 0)
+        session.push(.json(.attached, info))
+        session.push(.json(.exit, SessionHostExit(code: 0, requested: false)))
+        XCTAssertEqual(center.states[row.id], .exited(0))
+        let turns = OpenTurns(center)
+        await vm.open(row)
+
+        guard case .launches? = turns.taken.last else { return XCTFail("joined an open that is over") }
+        XCTAssertEqual(center.states[row.id], .running)
+        title.open()
+        await first
+    }
+
+    /// An open taken over by Start fresh while the host lists the row's run
+    /// does not adopt it.
+    func testAStoppedOpenAdoptsNothing() async throws {
+        let row = try await sessionRow()
+        let turn = center.takeOpen(row.id, ticket: nil)
+        control.listed = [SessionHostSessionInfo(row: row.id, run: "run-live", pid: 7700, startedAtMs: 1, exited: false, code: nil)]
+        await center.close(sessionID: row.id)
+
+        let answer = await center.adoptLiveHostRun(row, turn: turn)
+
+        XCTAssertEqual(answer, .none)
+        XCTAssertNil(center.process(for: row.id))
+        XCTAssertNil(center.states[row.id])
+    }
+
     /// Start fresh never runs beside a live run of the row the host holds:
     /// it is stopped first.
     func testStartFreshStopsALiveHostRunFirst() async throws {

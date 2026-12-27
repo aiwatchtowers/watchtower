@@ -32,7 +32,7 @@ func TestAgyModuleInfo(t *testing.T) {
 	c := h.Caps()
 	assert.True(t, c.Quota)
 	assert.False(t, c.AssistantConnectors)
-	assert.False(t, c.LaunchViaCLI)
+	assert.True(t, c.LaunchViaCLI)
 	assert.Equal(t, llmCaps, c.LLM)
 	assert.Equal(t, caps.ToolsWatchtower, c.LLM.Tools)
 	assert.Empty(t, c.LLM.ReservePeer, "nothing falls back to or from agy silently")
@@ -54,21 +54,8 @@ func TestAgyModuleInfo(t *testing.T) {
 	assert.Empty(t, a.AnalyticsRoots(harness.Env{}))
 	assert.Equal(t, harness.AnalyticsReport{}, a.AnalyticsReport())
 	assert.False(t, has[harness.Launcher](h))
-	assert.False(t, has[harness.CLILauncher](h))
-}
-
-// No start of agy is offered, and one that gets through never runs a bare
-// agy: it ends 127, its prompt kept for the refusal.
-func TestAgyLaunchPending(t *testing.T) {
-	p, ok := harness.As[harness.LaunchPending](New())
-	require.True(t, ok)
-	assert.NotEmpty(t, p.LaunchPending())
-	prompt := "hello"
-	cmd := adapter{}.LaunchCommand(sessionagent.Start{Prompt: &prompt})
-	assert.Equal(t, "exit 127", cmd.Command)
-	assert.False(t, cmd.Runs)
-	assert.Equal(t, &prompt, cmd.Prompt)
-	assert.Nil(t, adapter{}.LaunchCommand(sessionagent.Start{Prompt: &prompt, Resume: true}).Prompt)
+	assert.True(t, has[harness.CLILauncher](h))
+	assert.False(t, has[harness.LaunchPending](h))
 }
 
 // What later tasks bring answers "nothing here", never a made-up state.

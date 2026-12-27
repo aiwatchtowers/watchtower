@@ -76,6 +76,10 @@ package enum SessionSwitcherPresentation {
         /// Watchtower lost the agent's events (`SessionAgentStateRow.eventsLost`),
         /// for every kind: the kind is then the last known, not what is so.
         package let eventsLost: Bool
+        /// The agent may be asking something in its terminal that no hook
+        /// reports (`AgentSessionCaps.startPrompts`); false for every kind but
+        /// `running`: a reported state or the process's end settles it.
+        package let startPrompts: Bool
 
         /// `openQuestionAsks` nil = every open ask is a question: the
         /// reading before asks had kinds here, so a state built without them
@@ -93,10 +97,12 @@ package enum SessionSwitcherPresentation {
             watchIssue: String? = nil,
             specReviewRound: Int = 0,
             liveSubSessions: Int = 0,
-            eventsLost: Bool = false
+            eventsLost: Bool = false,
+            startPrompts: Bool = false
         ) {
             self.kind = kind
             self.eventsLost = eventsLost
+            self.startPrompts = kind == .running && startPrompts
             self.liveSubSessions = liveSubSessions
             self.live = live
             self.openAsks = openAsks

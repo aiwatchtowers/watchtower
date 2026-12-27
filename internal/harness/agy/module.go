@@ -24,8 +24,9 @@ func init() { harness.Register(New()) }
 func New() harness.Harness { return module{} }
 
 // module is the Antigravity harness: Setup, the provider row and the LLM
-// transport over ACP (llm.go, chat.go, clients.go), a session agent that cannot be started yet
-// (LaunchPending), and the plan-usage reader the daemon polls (plan_usage.go).
+// transport over ACP (llm.go, chat.go, clients.go), a session agent started
+// through `workbench launch-args` (launch.go, with the folder trust of
+// trust.go), and the plan-usage reader the daemon polls (plan_usage.go).
 // It serves no feed facet, and its analytics import nothing.
 type module struct{}
 
@@ -59,7 +60,7 @@ var llmCaps = caps.Capabilities{
 
 // Caps implements harness.Harness.
 func (module) Caps() harness.Caps {
-	return harness.Caps{LLM: llmCaps, Quota: llmCaps.Quota, Session: adapter{}.Caps(), Unguarded: true, Unsupported: maps.Clone(unsupported)}
+	return harness.Caps{LLM: llmCaps, Quota: llmCaps.Quota, Session: adapter{}.Caps(), LaunchViaCLI: true, Unguarded: true, Unsupported: maps.Clone(unsupported)}
 }
 
 // ProviderRow implements harness.ProviderRow; run `make gen-agents` after a
@@ -103,10 +104,6 @@ func (module) LegacyHookCommands() []harness.LegacyHook    { return nil }
 // ReportsToolCalls implements harness.ToolCallReporter.
 func (module) ReportsToolCalls() bool { return adapter{}.ReportsToolCalls() }
 
-// LaunchPending implements harness.LaunchPending: no agy session can be
-// started until the module has its launch recipe.
-func (module) LaunchPending() string { return "its terminal launch is not built yet" }
-
 // AnalyticsRoots implements harness.Analytics: no folder is scanned
 // (Caps().Session.Analytics is off) until the module reads its transcripts.
 func (module) AnalyticsRoots(harness.Env) []string { return nil }
@@ -121,7 +118,6 @@ var (
 	_ llmclient.Builder         = module{}
 	_ harness.Analytics         = module{}
 	_ harness.SessionAgent      = module{}
-	_ harness.LaunchPending     = module{}
 	_ harness.ToolCallReporter  = module{}
 	_ harness.WorkbenchSetup    = module{}
 	_ devpack.FolderInstaller   = module{}

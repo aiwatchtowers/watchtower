@@ -75,27 +75,30 @@ func TestIntegrateAgy(t *testing.T) {
 	assert.Error(t, func() error { _, _, err := runRootCmd(t, nil, "integrate", "agy"); return err }(), "--workbench is required")
 }
 
-// While the agent cannot be started its row is not set up, whatever the
-// folder holds: the same words as before, and no argv.
-func TestIntegrateStatus_FolderAgentPending(t *testing.T) {
+// A folder that holds all of the agent's files is set up, in both forms of
+// the status; before that it is not.
+func TestIntegrateStatus_FolderAgentSetUp(t *testing.T) {
 	useFakeWorkbenchClaude(t)
 	useCopilotBinary(t, "/opt/acme/bin/copilot")
 	p := repoWorkbench(t)
 	h, err := harness.Lookup("agy")
 	require.NoError(t, err)
-	if _, pending := harness.As[harness.LaunchPending](h); !pending {
-		t.Skip("agy starts now")
-	}
 	var out bytes.Buffer
+	part := func() harness.WorkbenchPart {
+		t.Helper()
+		out.Reset()
+		require.NoError(t, runWorkbenchStatus(context.Background(), &out, p, true))
+		var st workbenchStatusJSON
+		require.NoError(t, json.Unmarshal(out.Bytes(), &st))
+		i := slices.IndexFunc(st.Agents, func(a harness.WorkbenchPart) bool { return a.ID == "agy" })
+		require.GreaterOrEqual(t, i, 0)
+		return st.Agents[i]
+	}
+	assert.Equal(t, harness.PartNotSetUp, part().State)
 	require.NoError(t, folderAgentStep(h, false)(context.Background(), &out, p))
-	out.Reset()
-	require.NoError(t, runWorkbenchStatus(context.Background(), &out, p, true))
-	var st workbenchStatusJSON
-	require.NoError(t, json.Unmarshal(out.Bytes(), &st))
-	i := slices.IndexFunc(st.Agents, func(a harness.WorkbenchPart) bool { return a.ID == "agy" })
-	require.GreaterOrEqual(t, i, 0)
-	assert.Equal(t, harness.PartNotSetUp, st.Agents[i].State)
-	assert.Empty(t, st.Agents[i].RepairArgv)
+	set := part()
+	assert.Equal(t, harness.PartReady, set.State)
+	assert.Equal(t, integrateRepairArgv("agy", p.ID), set.RepairArgv)
 
 	out.Reset()
 	require.NoError(t, runWorkbenchStatus(context.Background(), &out, p, false))

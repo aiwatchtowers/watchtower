@@ -139,7 +139,8 @@ func cliLaunchArgs(id harness.ID, e harness.Env, bin string, workbenchID int64) 
 // prepareLaunchRow writes the files of terminal session rowID before the
 // Desktop starts it, with the session id the row holds: the Desktop stored
 // it before it asked. The row is only read: whether this launch gets to run is
-// the session host's answer, and the run marks itself (workbench run-started).
+// the session host's answer, and the run marks itself (workbench run-started)
+// or its first hook does.
 func prepareLaunchRow(ctx context.Context, cfg *config.Config, agent string, workbenchID, rowID int64) ([]string, error) {
 	bin, err := workbenchExecutable()
 	if err != nil {

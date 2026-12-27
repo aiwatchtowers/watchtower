@@ -100,6 +100,38 @@ final class TerminalSessionQueriesTests: XCTestCase {
         }
     }
 
+    /// The reset of a launch clears only the conversation that launch looked
+    /// at: a later launch, or a later conversation of its own, keeps the row.
+    func testForgetConversationLeavesALaterLaunchAlone() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            let project = try TestDatabase.insertWorkbench(db)
+            let id = try TerminalSessionQueries.create(db, codex(project)).id
+            let (old, new) = ("00000000-0000-7000-8000-000000000002", "00000000-0000-7000-8000-000000000003")
+            try db.execute(
+                sql: "UPDATE terminal_sessions SET agent_session_id = ?, agent_transcript_path = '/Users/example/t.jsonl' WHERE id = ?",
+                arguments: [new, id]
+            )
+            let gen = try XCTUnwrap(TerminalSessionQueries.touch(db, id: id))
+
+            XCTAssertFalse(try TerminalSessionQueries.forgetConversation(db, id: id, checked: old, launchGen: gen))
+            XCTAssertFalse(try TerminalSessionQueries.forgetConversation(db, id: id, checked: nil, launchGen: gen))
+            XCTAssertFalse(try TerminalSessionQueries.forgetConversation(db, id: id, checked: new, launchGen: gen - 1))
+            let kept = try XCTUnwrap(TerminalSessionQueries.fetch(db, id: id))
+            XCTAssertEqual(kept.agentSessionID, new)
+            XCTAssertEqual(kept.transcriptPath, "/Users/example/t.jsonl")
+
+            XCTAssertTrue(try TerminalSessionQueries.forgetConversation(db, id: id, checked: new, launchGen: gen))
+            let cleared = try XCTUnwrap(TerminalSessionQueries.fetch(db, id: id))
+            XCTAssertNil(cleared.agentSessionID)
+            XCTAssertNil(cleared.transcriptPath)
+
+            XCTAssertThrowsError(try TerminalSessionQueries.forgetConversation(db, id: id + 1, checked: nil, launchGen: gen)) {
+                XCTAssertEqual($0 as? TerminalSessionQueryError, .notFound(id + 1))
+            }
+        }
+    }
+
     /// Seeds every per-conversation column (and the ones a conversation
     /// change keeps) with a non-empty value, as the previous conversation's
     /// hooks left them.
@@ -154,6 +186,31 @@ final class TerminalSessionQueriesTests: XCTestCase {
             try TerminalSessionQueries.resetAgentSession(db, id: cx.id)
             XCTAssertNil(try TerminalSessionQueries.fetch(db, id: cx.id)?.agentSessionID)
             try assertConversationCleared(db, id: cx.id, "codex")
+        }
+    }
+
+    /// Every agent that mints its own id is reset, and only those.
+    func testResetAgentSessionFollowsWhoMintsTheID() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            let project = try TestDatabase.insertWorkbench(db)
+            for kind in AgentKind.allCases {
+                let row = try TerminalSessionQueries.create(db, .init(
+                    projectID: project, kind: .agent(kind), title: "s", folderPath: "/tmp/acme",
+                    agentSessionID: kind.session.caps.appSessionID ? "old-id" : nil
+                ))
+                try db.execute(sql: "UPDATE terminal_sessions SET agent_session_id = 'old-id' WHERE id = ?", arguments: [row.id])
+                try seedConversation(db, id: row.id)
+                try TerminalSessionQueries.resetAgentSession(db, id: row.id)
+                let after = try XCTUnwrap(TerminalSessionQueries.fetch(db, id: row.id))
+                if kind.session.caps.appSessionID {
+                    XCTAssertEqual(after.agentSessionID, "old-id", kind.rawValue)
+                } else {
+                    XCTAssertNil(after.agentSessionID, kind.rawValue)
+                    try assertConversationCleared(db, id: row.id, kind.rawValue)
+                }
+            }
+            XCTAssertFalse(AgentKind.agy.session.caps.appSessionID)
         }
     }
 

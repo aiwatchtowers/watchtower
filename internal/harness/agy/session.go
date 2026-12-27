@@ -16,8 +16,8 @@ import (
 	"watchtower/internal/terminal"
 )
 
-// adapter is the Antigravity CLI as a workbench session agent. The launch and
-// the feed are not here yet: each answers that there is none.
+// adapter is the Antigravity CLI as a workbench session agent. Its launch is in
+// launch.go; the feed is not here yet: it answers that there is none.
 type adapter struct{}
 
 func (adapter) Kind() sessionagent.Kind { return agentkind.Kind(ID) }
@@ -80,37 +80,27 @@ func (adapter) NewProgramStatus() sessionagent.ProgramStatus { return nil }
 // Caps is only what works today: every phone input stays off until the task
 // that brings it. AppSessionID is off for good: agy makes its own conversation
 // id. Its hooks are in the folder, but they find the row the way a launch's do
-// (LaunchHooks): one file serves every workbench of the folder.
+// (LaunchHooks): one file serves every workbench of the folder. StartPrompts:
+// its first-run setup and the question whether to trust a folder come before
+// its first hook.
 func (adapter) Caps() sessionagent.Caps {
 	return sessionagent.Caps{
 		StateEvents:   []string{"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "StopFailure", "Interrupt"},
 		FailureSignal: sessionagent.SignalHook, InterruptSignal: sessionagent.SignalPull,
-		LaunchHooks: true,
+		LaunchHooks: true, StartPrompts: true,
 	}
 }
 
 func (adapter) WireAgent() string { return "agy" }
 
-// ComposerNewline: no newline key of agy's composer was captured.
-func (adapter) ComposerNewline() []byte { return nil }
+// ComposerNewline: LF (Ctrl-J) inserts a line break, CR submits (L0-6).
+func (adapter) ComposerNewline() []byte { return []byte{0x0A} }
 
 // ReportsToolCalls implements sessionagent.HookToolReporter (toolwindow.go).
 func (adapter) ReportsToolCalls() bool { return true }
 
-// ComposerExactBackspace: what Backspace erases was not captured, so it is
-// not claimed.
-func (adapter) ComposerExactBackspace() bool { return false }
-
-// LaunchCommand has no launch to run yet (the module is LaunchPending): a
-// start that gets here all the same ends 127, the not-found path, and never
-// runs a bare agy without the workbench's tools and brief.
-func (adapter) LaunchCommand(s sessionagent.Start) sessionagent.LaunchCommand {
-	cmd := sessionagent.LaunchCommand{Command: "exit 127"}
-	if !s.Resume {
-		cmd.Prompt = s.Prompt
-	}
-	return cmd
-}
+// ComposerExactBackspace: Backspace erases one character (L0-6).
+func (adapter) ComposerExactBackspace() bool { return true }
 
 func (adapter) NotFoundReason() string { return "agent_not_found" }
 

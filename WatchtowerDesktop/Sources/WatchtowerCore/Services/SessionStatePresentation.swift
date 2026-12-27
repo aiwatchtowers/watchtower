@@ -88,7 +88,7 @@ package enum SessionStatePresentation {
         case .failed:
             errorCaption(state.error)
         case .running:
-            "Running"
+            state.startPrompts ? "May be waiting in the terminal" : "Running"
         case .notStarted:
             "Not running"
         }
@@ -110,7 +110,7 @@ package enum SessionStatePresentation {
         case .stopped: "Idle"
         case .subSessionsWorking: "Sub-sessions"
         case .failed: "Error"
-        case .running: "Running"
+        case .running: state.startPrompts ? "Check terminal" : "Running"
         case .notStarted: "Not running"
         }
     }

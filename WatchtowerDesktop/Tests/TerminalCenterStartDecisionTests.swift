@@ -666,4 +666,727 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
             XCTAssertNil(error as? WorkbenchCLIError, "only exit 3 is not-found")
         }
     }
+
+    // MARK: - An agent known by its stored path alone (Antigravity)
+
+    private func agyRow(_ project: Int64, id: String?, transcript: String?, notice: String = "") async throws -> TerminalSession {
+        let dir = folder.appendingPathComponent("acme").path
+        return try await pool.write { db in
+            let row = try TerminalSessionQueries.create(db, .init(projectID: project, kind: .agy, title: "a", folderPath: dir))
+            try db.execute(
+                sql: "UPDATE terminal_sessions SET agent_session_id = ?, agent_transcript_path = ?, start_notice = ? WHERE id = ?",
+                arguments: [id, transcript, notice, row.id]
+            )
+            return try XCTUnwrap(try TerminalSessionQueries.fetch(db, id: row.id))
+        }
+    }
+
+    private func agyVM() -> WorkbenchesViewModel {
+        argsResult = .success(AgentLaunchArgs(
+            binary: "/opt/example/agy", pathPrepend: "", args: [], sessionFlag: "-r", promptFlag: "-i"
+        ))
+        let vm = makeVM()
+        vm.resolveAgentHome = { _ in XCTFail("the stored path needs no home"); return nil }
+        return vm
+    }
+
+    private func notice(_ id: Int64) async throws -> String? {
+        try await pool.read {
+            try String.fetchOne($0, sql: "SELECT COALESCE(start_notice, '') FROM terminal_sessions WHERE id = ?", arguments: [id])
+        }
+    }
+
+    /// The transcript is there: the conversation resumes, and the sentence of
+    /// an earlier fresh start goes.
+    func testAgyRelaunchResumesByItsStoredPath() async throws {
+        let p = try await workbench()
+        let file = folder.appendingPathComponent("t.jsonl")
+        try Data("{}".utf8).write(to: file)
+        let old = HookNotice.startedFresh(.conversationGone, agent: AgentKind.agy.displayName)
+        let row = try await agyRow(p, id: storedID, transcript: file.path, notice: "Placed. " + old)
+        let vm = agyVM()
+
+        await vm.open(row)
+
+        XCTAssertTrue(lastScript.hasSuffix(" '-r' '\(storedID)'"), lastScript)
+        let (after, said) = (try await stored(row.id), try await notice(row.id))
+        XCTAssertEqual(after?.agentSessionID, storedID)
+        XCTAssertEqual(said, "Placed.")
+        XCTAssertNil(vm.startNotice[p])
+    }
+
+    /// The transcript is gone: the id goes with it, the session starts fresh
+    /// without a session flag, and the notice says why.
+    func testAgyRelaunchWithoutItsTranscriptStartsFresh() async throws {
+        let p = try await workbench()
+        let row = try await agyRow(p, id: storedID, transcript: folder.appendingPathComponent("gone.jsonl").path)
+        let vm = agyVM()
+
+        await vm.open(row)
+
+        XCTAssertTrue(lastScript.hasSuffix(" '/opt/example/agy'"), lastScript)
+        let (after, said) = (try await stored(row.id), try await notice(row.id))
+        XCTAssertNil(after?.agentSessionID)
+        XCTAssertNil(after?.transcriptPath)
+        let sentence = HookNotice.startedFresh(.conversationGone, agent: AgentKind.agy.displayName)
+        XCTAssertEqual(said, sentence)
+        XCTAssertEqual(vm.startNotice[p], sentence)
+    }
+
+    /// A row whose first run ended before any hook has no id to resume.
+    func testAgyRelaunchWithoutAnIDStartsFresh() async throws {
+        let p = try await workbench()
+        let row = try await agyRow(p, id: nil, transcript: nil)
+        let vm = agyVM()
+
+        await vm.open(row)
+
+        XCTAssertTrue(lastScript.hasSuffix(" '/opt/example/agy'"), lastScript)
+        let said = try await notice(row.id)
+        XCTAssertEqual(said, HookNotice.startedFresh(.noConversation, agent: AgentKind.agy.displayName))
+    }
+
+    /// A launch that did not start says nothing of a fresh session.
+    func testAgyRelaunchThatDoesNotStartLeavesNoSentence() async throws {
+        let p = try await workbench()
+        let row = try await agyRow(p, id: nil, transcript: nil)
+        let vm = agyVM()
+        argsResult = .failure(WorkbenchCLIError.refused("no"))
+
+        await vm.open(row)
+
+        XCTAssertTrue(processes.isEmpty)
+        let said = try await notice(row.id)
+        XCTAssertEqual(said, "")
+        XCTAssertNil(vm.startNotice[p])
+    }
+
+    /// The conversation a relaunch by the hub gives the row while this open
+    /// is still deciding.
+    private let laterID = "0199d1c2-7a3b-7c4d-8e5f-0a1b2c3d4e60"
+
+    /// Another launch of the row (the hub's): the generation bumps, and its
+    /// first hook stores the conversation and says why it started.
+    nonisolated private static func relaunchElsewhere(
+        _ pool: DatabasePool, _ id: Int64, conversation: String?, transcript: String? = "/Users/example/later.jsonl", notice: String
+    ) {
+        XCTAssertNoThrow(try pool.write { db in
+            try db.execute(
+                sql: """
+                    UPDATE terminal_sessions SET launch_gen = launch_gen + 1, agent_session_id = ?,
+                    agent_transcript_path = ?, start_notice = ? WHERE id = ?
+                    """,
+                arguments: [conversation, transcript, notice, id]
+            )
+        })
+    }
+
+    /// The hub relaunches the row while the login shell answers: its
+    /// conversation stays and is the one resumed.
+    func testCodexRelaunchElsewhereKeepsItsConversation() async throws {
+        let row = try await codexRow(try await workbench(), id: storedID, transcript: "/Users/example/gone.jsonl")
+        let vm = makeVM()
+        vm.resolveAgentHome = { [pool, laterID] _ in
+            if let pool { Self.relaunchElsewhere(pool, row.id, conversation: laterID, notice: "") }
+            return URL(fileURLWithPath: "/Users/example/.codex")
+        }
+
+        await vm.open(row)
+
+        let after = try await stored(row.id)
+        XCTAssertEqual(after?.agentSessionID, laterID)
+        XCTAssertEqual(after?.transcriptPath, "/Users/example/later.jsonl")
+        XCTAssertTrue(lastScript.hasSuffix(" resume '\(laterID)'"), lastScript)
+    }
+
+    /// The same for an agent known by its stored path: the later conversation
+    /// is resumed, and the other launch's sentence stays, with none of ours.
+    func testAgyRelaunchElsewhereKeepsItsConversation() async throws {
+        let p = try await workbench()
+        let row = try await agyRow(p, id: storedID, transcript: folder.appendingPathComponent("gone.jsonl").path)
+        let vm = agyVM()
+        let theirs = HookNotice.startedFresh(.noConversation, agent: AgentKind.agy.displayName)
+        relaunchesDuringTheHostCheck(row.id, conversation: laterID, notice: theirs)
+
+        await vm.open(row)
+
+        let (after, said) = (try await stored(row.id), try await notice(row.id))
+        XCTAssertEqual(after?.agentSessionID, laterID)
+        XCTAssertEqual(after?.transcriptPath, "/Users/example/later.jsonl")
+        XCTAssertTrue(lastScript.hasSuffix(" '-r' '\(laterID)'"), lastScript)
+        XCTAssertEqual(said, theirs)
+        XCTAssertNil(vm.startNotice[p])
+    }
+
+    /// The other launch has forgotten the conversation already and is to start
+    /// a new one: nothing is launched here, and nothing said over what it wrote.
+    func testAgyRelaunchElsewhereWithoutAConversationYields() async throws {
+        let p = try await workbench()
+        let row = try await agyRow(p, id: storedID, transcript: folder.appendingPathComponent("gone.jsonl").path)
+        let vm = agyVM()
+        relaunchesDuringTheHostCheck(row.id, conversation: nil, transcript: nil, notice: "Placed.")
+
+        await vm.open(row)
+
+        let said = try await notice(row.id)
+        XCTAssertTrue(processes.isEmpty)
+        XCTAssertEqual(said, "Placed.")
+        XCTAssertNil(vm.startNotice[p])
+    }
+
+    /// Another launch bumped the generation and the row still names the
+    /// conversation found gone: this one never resumes it. It launches
+    /// nothing and says why; the next open, the newest launch, starts fresh.
+    func testCodexRelaunchElsewhereNeverResumesTheConversationFoundGone() async throws {
+        let p = try await workbench()
+        let gone = "/Users/example/gone.jsonl"
+        let row = try await codexRow(p, id: storedID, transcript: gone)
+        let vm = makeVM()
+        var done = false
+        vm.resolveAgentHome = { [pool, storedID] _ in
+            if !done, let pool { Self.relaunchElsewhere(pool, row.id, conversation: storedID, transcript: gone, notice: "") }
+            done = true
+            return URL(fileURLWithPath: "/Users/example/.codex")
+        }
+
+        await vm.open(row)
+
+        XCTAssertTrue(processes.isEmpty)
+        XCTAssertEqual(vm.sessionActionErrors[p], WorkbenchesViewModel.openedElsewhere)
+        let kept = try await stored(row.id)
+        XCTAssertEqual(kept?.agentSessionID, storedID)
+
+        await vm.open(try XCTUnwrap(kept))
+
+        XCTAssertEqual(launches.count, 1)
+        XCTAssertFalse(lastScript.contains(storedID), lastScript)
+        XCTAssertNil(vm.sessionActionErrors[p])
+        let after = try await stored(row.id)
+        XCTAssertNil(after?.agentSessionID)
+    }
+
+    func testAgyRelaunchElsewhereNeverResumesTheConversationFoundGone() async throws {
+        let p = try await workbench()
+        let gone = folder.appendingPathComponent("gone.jsonl").path
+        let row = try await agyRow(p, id: storedID, transcript: gone, notice: "Placed.")
+        let vm = agyVM()
+        relaunchesDuringTheHostCheck(row.id, conversation: storedID, transcript: gone, notice: "Placed.")
+
+        await vm.open(row)
+
+        var said = try await notice(row.id)
+        XCTAssertTrue(processes.isEmpty)
+        XCTAssertEqual(said, "Placed.")
+        XCTAssertEqual(vm.sessionActionErrors[p], WorkbenchesViewModel.openedElsewhere)
+
+        let kept = try await stored(row.id)
+        await vm.open(try XCTUnwrap(kept))
+
+        said = try await notice(row.id)
+        XCTAssertEqual(launches.count, 1)
+        XCTAssertTrue(lastScript.hasSuffix(" '/opt/example/agy'"), lastScript)
+        XCTAssertEqual(said, "Placed. " + HookNotice.startedFresh(.conversationGone, agent: AgentKind.agy.displayName))
+    }
+
+    /// The same conversation at another path is looked at again: there, it is resumed.
+    func testAgyRelaunchElsewhereThatMovedTheTranscriptResumesIt() async throws {
+        let p = try await workbench()
+        let row = try await agyRow(p, id: storedID, transcript: folder.appendingPathComponent("gone.jsonl").path)
+        let there = folder.appendingPathComponent("there.jsonl")
+        try Data("{}".utf8).write(to: there)
+        let vm = agyVM()
+        relaunchesDuringTheHostCheck(row.id, conversation: storedID, transcript: there.path, notice: "Placed.")
+
+        await vm.open(row)
+
+        let said = try await notice(row.id)
+        XCTAssertTrue(lastScript.hasSuffix(" '-r' '\(storedID)'"), lastScript)
+        XCTAssertEqual(said, "Placed.")
+    }
+
+    /// Two opens at once of a row whose conversation is gone: one run, and
+    /// never of that conversation.
+    func testTwoOpensOfAGoneConversationStartOneFreshRun() async throws {
+        let p = try await workbench()
+        let codex = try await codexRow(p, id: storedID, transcript: "/Users/example/gone.jsonl")
+        let vm = makeVM()
+
+        async let first: Void = open(codex, in: vm)
+        async let second: Void = open(codex, in: vm)
+        _ = await (first, second)
+
+        XCTAssertEqual(launches.count, 1)
+        XCTAssertFalse(lastScript.contains(storedID), lastScript)
+        XCTAssertEqual(center.states[codex.id], .running)
+    }
+
+    private func open(_ row: TerminalSession, in vm: WorkbenchesViewModel) async { await vm.open(row) }
+
+    /// The hub launches the row while this open's launch is prepared: what
+    /// that launch says stays, with none of ours beside it.
+    func testAgyLaunchElsewhereDuringTheLaunchKeepsItsSentence() async throws {
+        let p = try await workbench()
+        let row = try await agyRow(p, id: nil, transcript: nil)
+        let vm = agyVM()
+        let theirs = HookNotice.startedFresh(.conversationGone, agent: AgentKind.agy.displayName)
+        center.agentLaunchArgs = { [weak self, pool] _, _, _ in
+            guard let self, let pool else { throw CancellationError() }
+            Self.relaunchElsewhere(pool, row.id, conversation: nil, transcript: nil, notice: theirs)
+            return try argsResult.get()
+        }
+
+        await vm.open(row)
+
+        let said = try await notice(row.id)
+        XCTAssertEqual(launches.count, 1)
+        XCTAssertEqual(said, theirs)
+    }
+
+    // MARK: - A second open while the first one's launch is under way
+
+    private func launchGen(_ id: Int64) async throws -> Int64? {
+        try await pool.read { try Int64.fetchOne($0, sql: "SELECT launch_gen FROM terminal_sessions WHERE id = ?", arguments: [id]) }
+    }
+
+    /// The second open arrives while `launch-args` is asked: it is focused
+    /// alone, with no launch of its own that the run's sentence would miss.
+    func testAgyOpenDuringLaunchArgsKeepsTheSentence() async throws {
+        let row = try await agyRow(try await workbench(), id: nil, transcript: nil)
+        let vm = agyVM()
+        let before = try await launchGen(row.id)
+        var asked = 0
+        center.agentLaunchArgs = { [weak self] _, _, _ in
+            guard let self else { throw CancellationError() }
+            asked += 1
+            if asked == 1 { await vm.open(row) }
+            return try argsResult.get()
+        }
+
+        await vm.open(row)
+
+        let (said, after) = (try await notice(row.id), try await launchGen(row.id))
+        XCTAssertEqual(launches.count, 1)
+        XCTAssertEqual(said, HookNotice.startedFresh(.noConversation, agent: AgentKind.agy.displayName))
+        XCTAssertEqual(after, before.map { $0 + 1 })
+        XCTAssertEqual(center.focusOrder.last, row.id)
+    }
+
+    /// The same between the first open's write to the row and its launch.
+    func testAgyOpenBeforeTheLaunchKeepsTheSentence() async throws {
+        let row = try await agyRow(try await workbench(), id: nil, transcript: nil)
+        let vm = agyVM()
+        let before = try await launchGen(row.id)
+        let turns = OpenTurns(center)
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        vm.hostReattach = Task { for await _ in gate {} }
+
+        async let first: Void = open(row, in: vm)
+        await turns.reached(1)
+        async let second: Void = open(row, in: vm)
+        await turns.reached(2)
+        XCTAssertEqual(turns.taken.last, .joins)
+        XCTAssertTrue(argsCalls.isEmpty, "the first open is not at its launch yet")
+        release.finish()
+        _ = await (first, second)
+
+        let (said, after) = (try await notice(row.id), try await launchGen(row.id))
+        XCTAssertEqual(launches.count, 1)
+        XCTAssertEqual(said, HookNotice.startedFresh(.noConversation, agent: AgentKind.agy.displayName))
+        XCTAssertEqual(after, before.map { $0 + 1 })
+        XCTAssertEqual(center.focusOrder.last, row.id)
+    }
+
+    /// Why the first open started nothing shows on the page of the second,
+    /// which only joined it; a background one is told that it runs already.
+    func testAJoinedOpenShowsWhyNothingStarted() async throws {
+        let p = try await workbench()
+        let row = try await codexRow(p, id: storedID)
+        let vm = makeVM()
+        var background: Error?
+        var asked = 0
+        vm.resolveAgentHome = { _ in
+            asked += 1
+            guard asked == 1 else { return nil } // an open that is not joined comes here again
+            await vm.open(row)
+            do { _ = try await vm.resume(row, placement: .background) } catch { background = error }
+            return nil
+        }
+
+        await vm.open(row)
+
+        XCTAssertEqual(asked, 1)
+        XCTAssertTrue(processes.isEmpty)
+        XCTAssertTrue(vm.sessionActionErrors[p]?.hasPrefix("Could not check Codex's saved sessions") == true,
+                      vm.sessionActionErrors[p] ?? "no error")
+        XCTAssertEqual(background as? WorkbenchesViewModel.TargetStartError, .inProgress)
+    }
+
+    /// An open that started nothing, refused before its launch or by
+    /// `launch-args`, or whose row was gone, leaves the row openable.
+    func testAFailedOpenLeavesTheRowOpenable() async throws {
+        let row = try await codexRow(try await workbench(), id: storedID)
+        let vm = makeVM()
+        rollouts = [storedID]
+        vm.resolveAgentHome = { _ in nil }
+        await vm.open(row)
+        vm.resolveAgentHome = { _ in URL(fileURLWithPath: "/Users/example/.codex") }
+        argsResult = .failure(WorkbenchCLIError.refused("no"))
+        await vm.open(row)
+        XCTAssertTrue(processes.isEmpty)
+        argsResult = .success(Self.codexArgs)
+        try await pool.write {
+            try $0.execute(sql: "CREATE TRIGGER no_touch BEFORE UPDATE OF last_active_at ON terminal_sessions BEGIN SELECT RAISE(ABORT, 'no'); END")
+        }
+        await vm.open(row)
+        XCTAssertTrue(processes.isEmpty)
+        try await pool.write { try $0.execute(sql: "DROP TRIGGER no_touch") }
+
+        await vm.open(row)
+
+        XCTAssertEqual(launches.count, 1)
+        XCTAssertEqual(center.states[row.id], .running)
+    }
+
+    /// Stop, or Start fresh, while a launch is under way ends it: the row
+    /// opens again at once, and Start fresh starts its own run.
+    func testStopAndStartFreshDuringALaunchAreNotJoined() async throws {
+        let p = try await workbench()
+        for startFresh in [false, true] {
+            processes = []
+            let row = try await agyRow(p, id: nil, transcript: nil)
+            let vm = agyVM()
+            var asked = 0
+            center.agentLaunchArgs = { [weak self] _, _, _ in
+                guard let self else { throw CancellationError() }
+                asked += 1
+                if asked == 1, startFresh {
+                    await vm.startFresh(row)
+                } else if asked == 1 {
+                    await center.close(sessionID: row.id)
+                    await vm.open(row)
+                }
+                return try argsResult.get()
+            }
+
+            await vm.open(row)
+
+            XCTAssertEqual(asked, 2)
+            XCTAssertEqual(launches.count, 1)
+            XCTAssertEqual(center.states[row.id], .running)
+        }
+    }
+
+    /// Why nothing started shows on the joined open's page when `launch-args`
+    /// refuses too, not only in the pane.
+    func testAJoinedOpenShowsARefusedLaunch() async throws {
+        let p = try await workbench()
+        let row = try await agyRow(p, id: nil, transcript: nil)
+        let vm = agyVM()
+        var asked = 0
+        center.agentLaunchArgs = { _, _, _ in
+            asked += 1
+            if asked == 1 { await vm.open(row) }
+            throw WorkbenchCLIError.refused("no")
+        }
+
+        await vm.open(row)
+
+        guard case let .unavailable(reason)? = center.states[row.id] else { return XCTFail("refused") }
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(vm.sessionActionErrors[p], reason)
+    }
+
+    // MARK: - Where an open gives the row back
+
+    /// A running Claude session the owner is in: every open of another row
+    /// asks for its title last, and the first such call is held by `title`.
+    private func previousSession(_ p: Int64, in vm: WorkbenchesViewModel, title: PauseOnce) async throws {
+        center.transcriptExists = { _ in true }
+        let previous = try await claudeRow(p)
+        await vm.open(previous)
+        XCTAssertEqual(center.focusOrder.last, previous.id)
+        processes = []
+        vm.titleService = { row in
+            if row.id == previous.id { await title.pass() }
+            return .init(title: "", written: false)
+        }
+    }
+
+    private func claudeRow(_ p: Int64) async throws -> TerminalSession {
+        let dir = folder.appendingPathComponent("acme").path
+        return try await pool.write { db in
+            try TerminalSessionQueries.create(db, .init(projectID: p, kind: .claude, title: "t", folderPath: dir,
+                                                        agentSessionID: UUID().uuidString.lowercased()))
+        }
+    }
+
+    /// An open refused by the host's gate is over at once: while it still
+    /// waits for the previous session's title, the next open launches.
+    func testAnOpenRefusedByTheGateIsNotJoined() async throws {
+        let p = try await workbench()
+        for agy in [false, true] {
+            let vm = agyVM()
+            let title = PauseOnce()
+            try await previousSession(p, in: vm, title: title)
+            let row = agy ? try await agyRow(p, id: nil, transcript: nil) : try await claudeRow(p)
+            center.legacySessionHosts = [SessionHostClient(socketPath: "/tmp/wt-none.sock") { nil }]
+            center.legacyHostListens = { _ in true } // it listens and never answers
+
+            async let first: Void = open(row, in: vm)
+            await title.reached()
+            XCTAssertTrue(processes.isEmpty)
+            XCTAssertTrue(vm.sessionActionErrors[p]?.contains("nothing was started") == true)
+            center.legacyHostListens = { _ in false }
+            await vm.open(row)
+
+            XCTAssertEqual(launches.count, 1, "agy: \(agy)")
+            XCTAssertEqual(center.states[row.id], .running)
+            title.open()
+            await first
+            XCTAssertEqual(launches.count, 1)
+            XCTAssertNil(vm.sessionActionErrors[p])
+            await center.closeAll()
+        }
+    }
+
+    /// The same for an open that yielded to another launch of the row.
+    func testAnOpenThatYieldedIsNotJoined() async throws {
+        let p = try await workbench()
+        let vm = agyVM()
+        let title = PauseOnce()
+        try await previousSession(p, in: vm, title: title)
+        let gone = folder.appendingPathComponent("gone.jsonl").path
+        let row = try await agyRow(p, id: storedID, transcript: gone)
+        relaunchesDuringTheHostCheck(row.id, conversation: storedID, transcript: gone, notice: "")
+
+        async let first: Void = open(row, in: vm)
+        await title.reached()
+        XCTAssertEqual(vm.sessionActionErrors[p], WorkbenchesViewModel.openedElsewhere)
+        await vm.open(row)
+
+        XCTAssertEqual(launches.count, 1)
+        title.open()
+        await first
+        XCTAssertEqual(launches.count, 1)
+    }
+
+    // MARK: - An open whose row was taken from it
+
+    private enum Taker: CaseIterable { case stop, startFresh, quit }
+
+    private func take(_ row: TerminalSession, by taker: Taker, in vm: WorkbenchesViewModel) async {
+        switch taker {
+        case .stop: await center.close(sessionID: row.id)
+        case .startFresh: await vm.startFresh(row)
+        case .quit: await center.closeAll()
+        }
+    }
+
+    /// What a stopped open leaves: nothing of its own over the newer state.
+    private func assertOver(_ row: TerminalSession, taker: Taker, vm: WorkbenchesViewModel, _ what: String) throws {
+        let p = try XCTUnwrap(row.projectID)
+        let fresh = taker == .startFresh
+        XCTAssertEqual(launches.count, fresh ? 1 : 0, what)
+        XCTAssertEqual(center.states[row.id], fresh ? .running : nil, what)
+        XCTAssertNil(vm.sessionActionErrors[p], what)
+        XCTAssertEqual(center.focusOrder.contains(row.id), fresh, what)
+        XCTAssertEqual(vm.layout(projectID: p).showsSession(row.id), fresh, what)
+        XCTAssertFalse(center.isLaunching(row.id), what)
+    }
+
+    /// Stop, Start fresh or a quit while an open still prepares, before
+    /// `launch-args`: the open launches nothing and reports nothing.
+    func testAnOpenStoppedBeforeLaunchArgsLaunchesNothing() async throws {
+        let p = try await workbench()
+        for taker in Taker.allCases {
+            for homeFound in [true, false] {
+                processes = []
+                argsCalls = []
+                let row = try await codexRow(p, id: storedID)
+                rollouts = [storedID]
+                let vm = makeVM()
+                let home = PauseOnce()
+                vm.resolveAgentHome = { _ in
+                    await home.pass()
+                    return homeFound ? URL(fileURLWithPath: "/Users/example/.codex") : nil
+                }
+
+                async let first: Void = open(row, in: vm)
+                await home.reached()
+                await take(row, by: taker, in: vm)
+                home.open()
+                await first
+
+                let what = "\(taker), home found: \(homeFound)"
+                try assertOver(row, taker: taker, vm: vm, what)
+                XCTAssertEqual(argsCalls.count, taker == .startFresh ? 1 : 0, what)
+            }
+        }
+    }
+
+    /// The same while `launch-args` is asked, whatever it then answers.
+    func testAnOpenStoppedDuringLaunchArgsLaunchesNothing() async throws {
+        let p = try await workbench()
+        for taker in Taker.allCases {
+            for answers in [true, false] {
+                processes = []
+                let row = try await agyRow(p, id: nil, transcript: nil)
+                let vm = agyVM()
+                let args = PauseOnce()
+                var asked = 0
+                center.agentLaunchArgs = { [weak self] _, _, _ in
+                    guard let self else { throw CancellationError() }
+                    asked += 1
+                    let isFirst = asked == 1
+                    await args.pass()
+                    if isFirst, !answers { throw WorkbenchCLIError.refused("no") }
+                    return try argsResult.get()
+                }
+
+                async let first: Void = open(row, in: vm)
+                await args.reached()
+                await take(row, by: taker, in: vm)
+                args.open()
+                await first
+
+                try assertOver(row, taker: taker, vm: vm, "\(taker), answers: \(answers)")
+            }
+        }
+    }
+
+    /// A close that still waits for the process takes nothing from a Restart
+    /// that came once the run had ended.
+    func testAFinishingCloseLeavesANewerOpenAlone() async throws {
+        let p = try await workbench()
+        let row = try await codexRow(p, id: storedID)
+        rollouts = [storedID]
+        let vm = makeVM()
+        await vm.open(row)
+        let turns = OpenTurns(center)
+        let home = PauseOnce()
+        vm.resolveAgentHome = { _ in
+            await home.pass()
+            return URL(fileURLWithPath: "/Users/example/.codex")
+        }
+        var restart: Task<Void, Never>?
+        let process = try XCTUnwrap(processes.last)
+        (process.hosted, process.stopAnswer, process.exitsAfterStop) = (true, true, true)
+        process.afterExit = {
+            restart = Task { await vm.open(row) }
+            await home.reached()
+        }
+
+        await center.close(sessionID: row.id)
+        async let second: Void = open(row, in: vm)
+        await turns.reached(2)
+        home.open()
+        await second
+        await restart?.value
+
+        XCTAssertEqual(turns.taken.last, .joins, "the Restart still holds the row")
+        XCTAssertEqual(launches.count, 2)
+        XCTAssertEqual(center.states[row.id], .running)
+    }
+
+    /// The same when the Restart's run is up before the close is done.
+    func testAFinishingCloseLeavesANewerRunAlone() async throws {
+        let row = try await claudeRow(try await workbench())
+        let vm = makeVM()
+        await vm.open(row)
+        let process = try XCTUnwrap(processes.last)
+        (process.hosted, process.stopAnswer, process.exitsAfterStop) = (true, true, true)
+        process.afterExit = { await vm.open(row) }
+
+        await center.close(sessionID: row.id)
+
+        XCTAssertEqual(launches.count, 2)
+        XCTAssertEqual(center.states[row.id], .running)
+        XCTAssertTrue(center.liveIDs.contains(row.id))
+    }
+
+    /// The relaunch after the session host's restart finds the owner's own
+    /// open under way: not decided yet, whatever the pane said before.
+    func testARelaunchThatJoinsALaunchIsNotAFailure() async throws {
+        let p = try await workbench()
+        for refusedBefore in [false, true] {
+            processes = []
+            let row = try await codexRow(p, id: storedID)
+            rollouts = [storedID]
+            let vm = makeVM()
+            if refusedBefore { center.refuseLaunch(row, reason: "earlier") }
+            let args = PauseOnce()
+            center.agentLaunchArgs = { [weak self] _, _, _ in
+                await args.pass()
+                guard let self else { throw CancellationError() }
+                return try argsResult.get()
+            }
+
+            async let first: Void = open(row, in: vm)
+            await args.reached()
+            let outcome = await vm.relaunchAfterHostRestart(rowID: row.id)
+            args.open()
+            await first
+
+            guard case .notYet = outcome else { return XCTFail("\(outcome)") }
+            XCTAssertEqual(center.states[row.id], .running)
+            XCTAssertEqual(launches.count, 1)
+            let again = await vm.relaunchAfterHostRestart(rowID: row.id)
+            XCTAssertEqual(again, .launched)
+        }
+    }
+
+    /// The yield's line goes when the row's run comes up, and not with
+    /// another row's.
+    func testTheYieldLineGoesWithTheRun() async throws {
+        let p = try await workbench()
+        let gone = folder.appendingPathComponent("gone.jsonl").path
+        let row = try await agyRow(p, id: storedID, transcript: gone)
+        let other = try await agyRow(p, id: nil, transcript: nil)
+        let vm = agyVM()
+        relaunchesDuringTheHostCheck(row.id, conversation: storedID, transcript: gone, notice: "")
+        await vm.open(row)
+        XCTAssertEqual(vm.sessionActionErrors[p],
+                       "This session was opened somewhere else at the same moment. If it does not appear, open it again.")
+
+        center.onRowRunning?(other)
+        XCTAssertEqual(vm.sessionActionErrors[p], WorkbenchesViewModel.openedElsewhere)
+        center.onRowRunning?(row)
+        XCTAssertNil(vm.sessionActionErrors[p])
+    }
+
+    /// The id went before a launch that was refused: the next open still says
+    /// something true, that there is no saved conversation.
+    func testAgyRetryAfterARefusedLaunchSaysWhy() async throws {
+        let p = try await workbench()
+        let row = try await agyRow(p, id: storedID, transcript: folder.appendingPathComponent("gone.jsonl").path)
+        let vm = agyVM()
+        let works = argsResult
+        argsResult = .failure(WorkbenchCLIError.refused("no"))
+        await vm.open(row)
+        let refused = try await notice(row.id)
+        XCTAssertEqual(refused, "")
+
+        argsResult = works
+        let current = try await stored(row.id)
+        await vm.open(try XCTUnwrap(current))
+
+        let said = try await notice(row.id)
+        XCTAssertEqual(said, HookNotice.startedFresh(.noConversation, agent: AgentKind.agy.displayName))
+    }
+
+    /// The launch asks the earlier session hosts for the row before it looks
+    /// at the conversation: the other launch happens there, once.
+    private func relaunchesDuringTheHostCheck(
+        _ id: Int64, conversation: String?, transcript: String? = "/Users/example/later.jsonl", notice: String
+    ) {
+        center.legacySessionHosts = [SessionHostClient(socketPath: "/tmp/wt-none.sock") { nil }]
+        var done = false
+        center.legacyHostListens = { [pool] _ in
+            if !done, let pool {
+                Self.relaunchElsewhere(pool, id, conversation: conversation, transcript: transcript, notice: notice)
+            }
+            done = true
+            return false
+        }
+    }
 }
