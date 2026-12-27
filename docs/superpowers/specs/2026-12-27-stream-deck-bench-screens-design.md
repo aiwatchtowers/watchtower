@@ -154,7 +154,7 @@ The first row that applies decides:
 | 3 | The plugin has no key yet | **Allow on Mac** while the Keychain dialog is open. Nothing is sent. The owner allows it and presses again, as for an answer |
 | 4 | The app is not running | **Not sent** at once |
 | 5 | It has a start form | Sends the message. The form opens on the Mac and is the confirmation, as in the app |
-| 6 | It asks first (`confirm: true`) | **Run? Press again** for 5 seconds; nothing is sent. A second press on it sends the message. Any other press, a new screen, a changed recipe or label, or the end of the 5 seconds cancels it |
+| 6 | It asks first (`confirm: true`) | **Run? Press again** for 5 seconds; nothing is sent. A second press on that key sends the message. A press on another key, a new screen, a failed read, a changed recipe or label, or the end of the 5 seconds cancels it |
 | 7 | Otherwise | Sends the message |
 
 The question belongs to the key that was pressed. Only that key shows it, and only while it holds the same automation, recipe and label; if the row moves, the moved key is an ordinary one. For those 5 seconds, or while the key still shows the question, a press on it confirms exactly what it shows or only asks, also where rows 5 and 7 would send; the second press sends with `confirmed` `1`. This ends with the confirming press, the end of the time, a press on another key, a new screen that the owner opens on the deck, or a lock. A failed read, a view that a read brings and a press on that key that starts nothing do not end it.
