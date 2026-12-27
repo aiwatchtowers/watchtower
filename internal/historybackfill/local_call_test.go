@@ -16,6 +16,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/harness/localserver"
+	_ "watchtower/internal/harness/ollama" // the server localserver.Registered finds
 	"watchtower/internal/localonly"
 )
 
