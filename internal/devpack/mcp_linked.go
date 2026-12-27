@@ -63,9 +63,10 @@ var claudeConfigPath = func() string {
 // it does, the same place in the main checkout (the common git dir's parent,
 // plus folder's path below the worktree top). It reads files only: a linked
 // worktree's `.git` is a file naming its admin dir, and that dir's
-// `commondir` names the repository's. A plain checkout, a submodule, a bare
-// repository or anything unreadable reports linked=false, so the caller keeps
-// its ordinary behaviour.
+// `commondir` names the repository's, which must name it back (pointsBack,
+// adminOf). A plain checkout, a submodule, a bare repository, a forged link or
+// anything unreadable reports linked=false, so the caller keeps its ordinary
+// behaviour.
 func MainCheckout(folder string) (main string, linked bool) {
 	top := folder
 	for {
@@ -94,10 +95,19 @@ func MainCheckout(folder string) (main string, linked bool) {
 	if filepath.Base(common) != ".git" {
 		return "", false
 	}
-	if !pointsBack(adminDir, top) {
+	if !pointsBack(adminDir, top) || !adminOf(adminDir, common) {
 		return "", false
 	}
 	return filepath.Dir(common), true
+}
+
+// adminOf reports whether adminDir is an admin dir git keeps in the common
+// dir (`<common>/worktrees/<name>`). Any folder can hold a `commondir` and a
+// `gitdir` file; only the repository's own list makes a checkout its worktree.
+func adminOf(adminDir, common string) bool {
+	a, aErr := os.Stat(filepath.Dir(adminDir))
+	w, wErr := os.Stat(filepath.Join(common, "worktrees"))
+	return aErr == nil && wErr == nil && os.SameFile(a, w)
 }
 
 // pointsBack reports whether the admin dir's `gitdir` file names top's `.git`:

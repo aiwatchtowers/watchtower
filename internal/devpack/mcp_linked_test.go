@@ -137,6 +137,29 @@ func TestMainCheckout(t *testing.T) {
 	}
 }
 
+// A folder with an admin dir of its own that names the repository is not one
+// of its worktrees: the repository does not list it.
+func TestMainCheckoutRejectsAForgedAdminDir(t *testing.T) {
+	main, _ := linkedWorktree(t)
+	dir := t.TempDir()
+	admin := filepath.Join(dir, "worktrees", "s1")
+	if err := os.MkdirAll(admin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for path, text := range map[string]string{
+		filepath.Join(dir, ".git"):        "gitdir: " + admin,
+		filepath.Join(admin, "gitdir"):    filepath.Join(dir, ".git"),
+		filepath.Join(admin, "commondir"): filepath.Join(main, ".git"),
+	} {
+		if err := os.WriteFile(path, []byte(text+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, linked := MainCheckout(dir); linked {
+		t.Fatalf("a forged admin dir made the folder a worktree of %s", got)
+	}
+}
+
 func TestMainCheckoutRejectsACopiedWorktree(t *testing.T) {
 	_, wt := linkedWorktree(t)
 	// The admin dir's backlink names another checkout: this folder was copied.
