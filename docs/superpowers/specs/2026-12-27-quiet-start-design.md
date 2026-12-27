@@ -1,7 +1,7 @@
 # Quiet start — spec
 
 **Design (approved, ask #3265):** [design.md](../../design/mockups/quiet-start/design.md)
-**Mockups:** [index.html](../../design/mockups/quiet-start/index.html), screens 1–12. Screens 9–12 were drawn with this spec and are approved together with it
+**Mockups:** [index.html](../../design/mockups/quiet-start/index.html), screens 1–13. Screens 9–12 were drawn with this spec and are approved together with it; screen 13 comes from the plan's review and is approved with the plan
 **Umbrella branch:** `feature/quiet-start`. Every task merges there; one PR goes from it to `main`.
 
 A new user should see only what is theirs. The Inbox asks what matters, turns the answer into rules the owner can read, and shows the rest as folded. Modules nobody has set up look the same everywhere. A target is created as written. Help is one press away.
@@ -115,7 +115,7 @@ Answering, closing or snoozing works on a folded item as on any other. Nothing d
 
 While `state = 'new'` the Inbox shows, top to bottom: open approvals (`APPROVAL-01`), the line about the clearing, the field, the guesses, **Set Up Inbox**, and **Just show what waits for me**. The last one carries the number of items already waiting, so the screen does not hide them silently. Detectors, the badge and notifications work as before during this time.
 
-**The line about the clearing** is shown in every state, above the field or at the top of the list. The clearing can wait for the host or fail, and the owner may set up the Inbox meanwhile; it must not then empty silently. While `pending`: "Watchtower will clear the old Inbox once. What you set up now stays.", with the last failure's reason when there is one. When `done`: the "starts fresh" line of screen 8, until the owner sets up, skips or closes it. The clearing keeps `inbox_rules` and the setup's state, words and revision.
+**The line about the clearing** is shown in every state, above the field or at the top of the list. The clearing can wait for the host or fail, and the owner may set up the Inbox meanwhile; it must not then empty silently. While `pending`: "Watchtower will clear the old Inbox once, with its folders. Your words and rules stay. A folder you make before that is deleted too.", with the last failure's reason when there is one. When `done`: the "starts fresh" line of screen 8, until the owner sets up, skips or closes it. The iPhone shows the same line and closes it for itself (screen 13). The clearing keeps `inbox_rules` and the setup's state, words and revision.
 
 **Guesses.** A tower read, `inbox.setup.get`, counts the last 14 days in SQL:
 
@@ -205,7 +205,7 @@ Messages stored but not yet turned into items at `T` are not shown either. That 
 
 ### 1.8 iPhone
 
-The phone draws the same feed: folded group, short brief, approvals. While `setup.state = 'new'` it shows the line from screen 8 below what waits. An older phone app ignores the new fields and shows the old layout. Cards deleted on the Mac disappear from the phone with the next slice, as today.
+The phone draws the same feed: folded group, short brief, approvals. While `setup.state = 'new'` it shows the line from screen 8 below what waits. The line about the clearing (1.5) stands on top in every state. An older phone app ignores the new fields and shows the old layout. Cards deleted on the Mac disappear from the phone with the next slice, as today.
 
 ## Part 2. Modules
 
@@ -261,7 +261,7 @@ The goals start unchosen. Continue works with none chosen and still goes through
 - **Split into several…** is "Extract with AI" with a new name.
 - Shift+Enter is a new line, as now. The iPhone sheet does not change.
 
-**Brainstorm instructions** are their own block, placed before the ready-answers block that must end the prompt. They say: ask at most three questions, one at a time, with ready answers where they fit; stop at "Enough, write it down"; then propose the text; never apply it; set a due date only if the owner named one. The app does not rely on the wording: in a brainstorm chat an `execute` action is shown as a proposal until the owner accepts the first one, and until then a write tool the owner had trusted to run without asking waits for Approve too. The mark is kept with the chat, so a restart does not lose it.
+**Brainstorm instructions** are their own block, placed before the ready-answers block that must end the prompt. They say: ask at most three questions, one at a time, with ready answers where they fit; stop at "Enough, write it down"; then propose the text; never apply it; set a due date only if the owner named one. The app does not rely on the wording: in a brainstorm chat an `execute` action is shown as a proposal until the owner accepts the first one, and until then a write tool the owner had trusted to run without asking waits for Approve too. The mark is kept with the chat, so a restart does not lose it. While it is on, the chat says "Brainstorm: every change waits for your Approve" with an **End Brainstorm** button, for the owner who writes the target without accepting anything; it brings the ordinary behaviour back.
 
 | Failure | Result |
 |---|---|
@@ -269,6 +269,7 @@ The goals start unchosen. Continue works with none chosen and still goes through
 | No provider, or the chat is busy | the target exists; the text waits in the chat's box |
 | The app quits during a reply | the target and the partial reply stay; Retry continues |
 | The app quits before the first message is sent | the target stays with its full text; Brainstorm can be opened from it |
+| A proposal is applied but the end of the brainstorm cannot be saved | the change stays; the chat keeps asking until the next accepted proposal or End Brainstorm |
 | Two quick presses of Enter | one target; the second press is ignored while the first is being saved |
 
 The Desktop is the only writer at creation. Afterwards the owner's edit and an accepted proposal follow the present rules for target edits.

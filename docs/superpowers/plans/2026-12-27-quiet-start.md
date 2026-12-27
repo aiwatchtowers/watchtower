@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go 1.26, SQLite (goose, SQLCipher), SwiftUI macOS 14+ with GRDB (`WatchtowerDesktop/`), the generated `WatchtowerInterface/` package, `WatchtowerKit/`, SwiftUI iOS 17+ (`WatchtowerMobile/`).
 
-**Spec:** [docs/superpowers/specs/2026-12-27-quiet-start-design.md](../specs/2026-12-27-quiet-start-design.md) (approved, ask #3271). Design and mockups, screens 1–12: [quiet-start](../../design/mockups/quiet-start/design.md). Section numbers (§), P, C and D numbers below are the spec's.
+**Spec:** [docs/superpowers/specs/2026-12-27-quiet-start-design.md](../specs/2026-12-27-quiet-start-design.md) (approved, ask #3271). Design and mockups, screens 1–13: [quiet-start](../../design/mockups/quiet-start/design.md). Section numbers (§), P, C and D numbers below are the spec's.
 
 ## Global Constraints
 
@@ -420,17 +420,26 @@ func TestInboxSetupDraft_Timeout(t *testing.T) // context deadline from a fake f
 
 ### Task 6: The list on the Mac and the iPhone
 
-**Depends on:** T3. **Weight:** hard. **Covers:** §1.4 (drawing), §1.8, P17.
+**Depends on:** T3. **Weight:** hard. **Covers:** §1.4 (drawing), §1.5 (the line about the clearing), §1.8, P17, P31 (phone), screen 13.
 
 **Files:**
 - Modify: `WatchtowerInterface/Sources/WatchtowerInterface/Inbox/InboxListModel.swift`, `WatchtowerInterface/Sources/WatchtowerInterface/Text/TowerText.swift`, `WatchtowerDesktop/Sources/Views/Inbox/List/*`, `WatchtowerMobile/Sources/Features/Inbox/{InboxPhoneList,InboxPhoneText,InboxTabView}.swift`, `WatchtowerKit/Sources/WatchtowerSync/Sync/SliceRecord.swift` if it copies feed fields
 - Test: `WatchtowerInterface/Tests/WatchtowerInterfaceTests/Inbox/`, `WatchtowerDesktop/Tests/InboxListPanelTests.swift`, a new `WatchtowerMobile/Tests/InboxQuietStartTests.swift`, Kit slice tests
 
-**Interfaces — Consumes:** `CardGroup.folded`, `Feed.setup`, `Feed.folded`, `LegacyItem.rule`. **Produces:** `InboxListModel.folded: InboxFoldedGroup?` with `count: Int`, `entries: [InboxListEntry]`.
+**Interfaces — Consumes:** `CardGroup.folded`, `Feed.setup`, `Feed.folded`, `LegacyItem.rule`. **Produces:** `InboxListModel.folded: InboxFoldedGroup?` with `count: Int`, `entries: [InboxListEntry]`; `InboxFreshStartNotice.line(setup: FeedSetup, closedAt: Int64) -> InboxFreshStartNotice?`, a pure function in `WatchtowerInterface/Sources/WatchtowerInterface/Inbox/InboxFreshStartNotice.swift` that both apps use:
+
+| `fresh_start` | State | Line |
+|---|---|---|
+| `pending`, no error | any | "Watchtower will clear the old Inbox once, with its folders. Your words and rules stay. A folder you make before that is deleted too." |
+| `pending`, error | any | the same, and "It did not work last time: <reason>. It tries again when Watchtower starts." |
+| `done`, moment not closed | any | screen 8: "The Inbox starts fresh in this version" and its second line |
+| `none`, or `done` and closed | any | none |
+
+The phone draws the line on top of the Inbox in every state, above the approvals, with a Close button once it says `done`. It keeps its own `closedAt` in its UserDefaults, so closing on one device does not close it on the other.
 
 The group is last, closed by default, titled "Folded by your rules · N". Opened rows show the rule's label as their second line. It is shown under All only, and not while `setup.state` is `new`. Its open state is kept while the window or the app lives. When `Feed.folded` is more than the rows it got, the Mac ends the group with **Show 200 More**, which asks for the feed with `FoldedLimit` raised by 200 (kept while the window lives); the phone ends it with "N more on your Mac". The phone's line while `new`: "Set up the Inbox on your Mac" / "Tell it what matters to you, and it shows here too."
 
-- [ ] **Step 1: Write the failing tests:** `testFoldedGroupIsLastAndClosed`, `testFoldedCardNeverCountsAsWaiting`, `testShowMoreRaisesTheLimitUntilAllAreShown`, `testNoShowMoreWhenAllAreHere`, phone `testMoreFoldedOnTheMacLine`, `testFeedWithoutNewFieldsDecodes` (setup nil, folded 0, list as before), `testOldClientDrawsFoldedCardAsMessages` (an `.unknown` group normalises to today or earlier with waiting 0), phone `testSetupLineOnlyWhileNew` (approvals and waiting rows above it; gone at `rules` and `skipped`), Kit `testSliceKeepsSetupFields`.
+- [ ] **Step 1: Write the failing tests:** `testFoldedGroupIsLastAndClosed`, `testFoldedCardNeverCountsAsWaiting`, `testShowMoreRaisesTheLimitUntilAllAreShown`, `testNoShowMoreWhenAllAreHere`, phone `testMoreFoldedOnTheMacLine`, `testFreshStartNoticeTable` (every row of the table, in states new, rules and skipped), phone `testClearingLineWhenAlreadySetUp` (pending, failed, done; closed stays closed after a restart; a later `fresh_start_at` shows it again), `testFeedWithoutNewFieldsDecodes` (setup nil, folded 0, list as before), `testOldClientDrawsFoldedCardAsMessages` (an `.unknown` group normalises to today or earlier with waiting 0), phone `testSetupLineOnlyWhileNew` (approvals and waiting rows above it; gone at `rules` and `skipped`), Kit `testSliceKeepsSetupFields`.
 - [ ] **Step 2:** Run `make interface-test FILTER=Inbox`. Expected: FAIL.
 - [ ] **Step 3:** Implement. **Step 4:** run it again, then `make test-swift FILTER='InboxListPanelTests|InboxListKeysTests|ActionStripAllKindsTests'`, `make kit-test FILTER=Slice`, `make mobile-test MOBILE_FILTER=InboxQuietStartTests`. Expected: PASS.
 - [ ] **Step 5:** Look at it: `make desktop-shots DESKTOP_SHOTS=<dir>` against screen 3, `make mobile-shots` against screen 8. Commit `feat(inbox): folded group and the phone's setup line`.
@@ -441,7 +450,7 @@ The group is last, closed by default, titled "Folded by your rules · N". Opened
 
 ### Task 7: The setup screens on the Mac
 
-**Depends on:** T4, T5, T6, T17. **Weight:** hard. **Covers:** §1.5 screens 1, 2, 9, 10, 11, P6 (view model), P30 (screen).
+**Depends on:** T4, T5, T6, T17. **Weight:** hard. **Covers:** §1.5 screens 1, 2, 9, 10, 11, 13, P6 (view model), P30 (screen).
 
 **Files:**
 - Create: `WatchtowerDesktop/Sources/ViewModels/InboxSetupViewModel.swift`, `WatchtowerDesktop/Sources/Views/Inbox/Setup/{InboxSetupView,InboxSetupCheckView,InboxGuessRow}.swift`, `WatchtowerDesktop/Tests/InboxSetupViewModelTests.swift`
@@ -490,20 +499,12 @@ func testSkipSavesSkippedAndNoRules() async
 func testNoDataShowsOnlyTheField() async
 func testNewDraftInTuneReplacesTheShownListOnly() async
 func testLearnedRulesRemoveSavesTheRest() async
-func testFreshStartNoticeTable()                  // every row of the table in Step 3, in states new, rules and skipped
 func testSetUpWhilePendingThenCleared() async     // rules saved while pending; done arrives: the line shows, the rules are still there
 func testApprovalsAreAboveTheSetup()              // the setup view's model lists the feed's approvals first
 ```
 
 - [ ] **Step 2:** Run `make test-swift FILTER=InboxSetupViewModelTests`. Expected: FAIL.
-- [ ] **Step 3:** Implement from the design kit; read `docs/design/desktop-style-guide.md` first. The line about the clearing comes from one pure function, `InboxFreshStartNotice.line(setup: FeedSetup, closedAt: Int64) -> InboxFreshStartNotice?`:
-
-| `fresh_start` | State | Line |
-|---|---|---|
-| `pending`, no error | any | "Watchtower will clear the old Inbox once. What you set up now stays." |
-| `pending`, error | any | the same, and "It did not work last time: <reason>. It tries again when Watchtower starts." |
-| `done`, moment not closed | any | screen 8: "The Inbox starts fresh in this version" and its second line |
-| `none`, or `done` and closed | any | none |
+- [ ] **Step 3:** Implement from the design kit; read `docs/design/desktop-style-guide.md` first. The line about the clearing is `InboxFreshStartNotice` from Task 6, drawn as on screen 13.
 
 It is drawn above the field while the state is `new` and at the top of the list otherwise. Looks Right and Skip, pressed while it says `done`, close it; in the list it has a close button. `closedAt` is the `fresh_start_at` it was closed for, in UserDefaults. A `pending` line cannot be closed.
 - [ ] **Step 4:** Run `make test-swift FILTER='InboxSetupViewModelTests|InboxLearnedRules|InboxTuningPanel|InboxReadingPane|ComposedTextRedrawTests'` and `make lint-swift`. Expected: PASS.
@@ -788,8 +789,13 @@ The mark is written as `open` in the transaction that creates the conversation, 
 | From | Event | To |
 |---|---|---|
 | `''`, `accepted` | the owner presses Brainstorm on the target | `open` |
-| `open` | the owner accepts the first `watchtower-action` card | `accepted`, in the transaction that marks the card applied |
-| `open` | dismiss, Retry, restart, approving a write tool's card | `open` |
+| `open` | the first `watchtower-action` card the owner accepts is applied, by `approve` or `approveAll` | `accepted` |
+| `open` | the owner presses End Brainstorm | `''` |
+| `open` | a card that failed to apply, dismiss, Retry, restart, approving a write tool's card | `open` |
+
+A card's state lives in memory only, so `accepted` is a write of its own: `approve` and `approveAll` call one helper, `brainstormAccepted()`, right after `applyLive` succeeds (in a batch, after its first success) and before the follow-up is sent. The auto-apply path in `surfaceActions` never calls it. If that write fails, or the app quits before it, the change stays applied and the mark stays `open`, in memory too: the chat goes on asking, and the next accepted card or End Brainstorm writes it again. The helper updates only a row that is still `open`.
+
+While the mark is `open`, the chat shows a line above its input, as on screen 13: "Brainstorm: every change waits for your Approve" and **End Brainstorm**. It covers the owner who dismisses the proposal and writes the target by hand. A failed End shows its reason and the line stays. The Desktop is the only writer of the mark; Go only reads it.
 
 In Go, `resolveTrust` reads the mark by `Binding.ConversationID` right after the `AskFirst` check, so before `DirectApply` and the stored trust: `open` answers `TrustAsk`, and so does a failed read. `func (db *DB) ChatBrainstormOpen(ctx context.Context, conversationID int64) (bool, error)`; conversation 0 is not open. The owner's Approve is not affected.
 
@@ -804,7 +810,7 @@ of the target with an update_intent action in propose mode. Never apply it
 yourself. Set a due date only if the owner named one.
 ```
 
-- [ ] **Step 1: Write the failing tests.** Go: `TestBrainstorm_StandingTrustWaitsForApprove` (trust `execute` on the target surface: pending while `open`, applied after `accepted`, applied in another chat), `TestBrainstorm_MarkUnreadableAsks`, `TestBrainstorm_ApproveStillApplies`. Swift: `testSecondBrainstormOpensItAgain`, `testExecuteBecomesAProposalWhileOpen`, `testAfterTheFirstAcceptExecuteAppliesAsToday`, `testDismissKeepsItOpen`, `testMarkSurvivesARestart` (a new view model on the same database: still a proposal), `testRetryAfterAPartialReplyKeepsTheMark`, `testBrainstormBlockIsBeforeTheQuestionsBlock`, `testOrdinaryChatPromptIsUnchanged` (byte-equal), `testBusyChatPutsTheTextInTheBox`, `testFailedMarkSendsNothing` (the write fails: no message goes out and the reason is shown). **Step 2:** `go test ./internal/tools/ -run Brainstorm` and `make test-swift FILTER=TargetChatViewModelTests`: FAIL.
+- [ ] **Step 1: Write the failing tests.** Go: `TestBrainstorm_StandingTrustWaitsForApprove` (trust `execute` on the target surface: pending while `open`, applied after `accepted`, applied in another chat), `TestBrainstorm_MarkUnreadableAsks`, `TestBrainstorm_ApproveStillApplies`. Swift: `testSecondBrainstormOpensItAgain`, `testExecuteBecomesAProposalWhileOpen`, `testAfterTheFirstAcceptExecuteAppliesAsToday`, `testDismissKeepsItOpen`, `testApproveAllEndsIt`, `testApproveAllWithOnlyFailuresKeepsItOpen`, `testFailedAcceptedWriteKeepsAsking` (the change is applied, the next `execute` is still a proposal), `testEndBrainstormRestoresExecute`, `testFailedEndKeepsTheLine`, `testMarkSurvivesARestart` (a new view model on the same database: still a proposal), `testRetryAfterAPartialReplyKeepsTheMark`, `testBrainstormBlockIsBeforeTheQuestionsBlock`, `testOrdinaryChatPromptIsUnchanged` (byte-equal), `testBusyChatPutsTheTextInTheBox`, `testFailedMarkSendsNothing` (the write fails: no message goes out and the reason is shown). **Step 2:** `go test ./internal/tools/ -run Brainstorm` and `make test-swift FILTER=TargetChatViewModelTests`: FAIL.
 - [ ] **Step 3:** Implement. **Step 4:** `go test ./internal/tools/ ./internal/db/` and `FILTER='TargetChatViewModelTests|TargetBriefCenterTests|ChatConversationQueriesTests|TargetActionExecutorTests'`: PASS, `TGT-BRIEF-01` and `-03` guards unchanged. **Step 5:** commit `feat(targets): brainstorm asks first and only proposes`.
 
 ---
@@ -882,7 +888,7 @@ JSON names are snake_case. Attention `source_type` that qualify: `inbox`, `targe
 
 - [ ] **Step 1:** Write the documents after `docs/guide/WRITING.md`; pages stay under 8 KB. `features/inbox-tune.md` says that a channel entry whose older messages are gone is not folded by a rule that names people. The release notes start with: "This version clears your Inbox once, folders included. Targets, chats, automations and synced messages stay." Run `go test ./docs/guide/ ./internal/kb/ ./internal/learn/`. Expected: PASS.
 - [ ] **Step 2: Rehearse on a copy.** The owner names the database. Make the copy with the **installed** app's tools, into a new workspace folder outside the repo; a repo-built binary opens only that copy, with syncing and model calls off. A database encrypted for the installed app may refuse a repo-built binary (`docs/features/db-encryption.md`): then the rehearsal uses a signed test build, never the live file. Check: the counts per table before and after differ only as `TestFreshStart_DeletesExactlyTheList` allows; the open approvals are the same; the step's duration (write it in the PR; if the write lock is held longer than 5 seconds, tell the owner before the PR); a second start deletes nothing; no old item returns after one detector pass. Only counts and durations go into the report, no content. Ask the owner before deleting the copy.
-- [ ] **Step 3:** Walk through screens 1–12 in the built app on a fresh workspace and on the copy, and on the iPhone simulator.
+- [ ] **Step 3:** Walk through screens 1–13 in the built app on a fresh workspace and on the copy, and on the iPhone simulator.
 - [ ] **Step 4:** Merge `origin/main` into the umbrella, renumber the migration if needed, run the full gate, then the final review of the whole branch (`debate-review`, whose panel has codex in it). Fix until it converges.
 - [ ] **Step 5:** `scripts/leak-check.sh origin/main..HEAD`, push, one PR `feature/quiet-start` → `main`. Its body names the rehearsal's result, the Linux jobs CI must run, and that the release clears the Inbox. Merge only when CI is green, read from the jobs' conclusions.
 
@@ -904,4 +910,4 @@ JSON names are snake_case. Attention `source_type` that qualify: `inbox`, `targe
 | P8 | 5 | P18 | 1, 10 | P28 | 18 |
 | P9 | 8 | P19 | 11, 12, 19 | P29 | 1, 9 |
 | P10 | 10 | P20 | 11 | P30 | 4, 5, 7 |
-| P31 | 3, 7, 10 | | | | |
+| P31 | 3, 6, 7, 10 | | | | |
