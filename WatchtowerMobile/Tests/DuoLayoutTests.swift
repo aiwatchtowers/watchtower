@@ -808,32 +808,50 @@ final class DuoLayoutTests: XCTestCase {
         _ = await send.value
     }
 
-    /// New chat over a New chat is a fresh screen (review round 2).
+    /// New chat over an unsent New chat is a fresh screen over the same draft 0 (review rounds 2 and 3).
     func testNewChatOverANewChatIsFresh() async throws {
         var last: ChatProbe.Seen?
         let root = try await WorkbenchHostedDemo.root(self)
         let navigation = root.env.navigation
+        let center = Self.chatsShot(3).center
         let host = HostedStack(ChatProbeStack(navigation: navigation) { last = $0 }, env: root.env, linking: root.linking, size: Self.inner)
         defer { host.close() }
-        navigation.open(ChatRoute.new, in: .chats)
+        ChatsTabView.openNewChat(navigation, center: center)
         try await Self.turn(host, "the new chat is drawn") { last?.route == 0 }
         let first = last?.build
-        navigation.open(ChatRoute.new, in: .chats)
+        center.keepDraft(0, text: "Typed", quotes: [])
+        ChatsTabView.openNewChat(navigation, center: center)
         try await Self.turn(host, "the second New chat is a fresh screen") { last?.route == 0 && last?.build != first }
+        XCTAssertEqual(center.conversation(.new).1.draft, "Typed", "on the same draft 0")
     }
 
-    /// The fresh screen's composer is empty: New chat over a New chat whose first send waits starts from an empty
-    /// draft (the first one's is parked for its chat, `ChatDraftStore.beginNewChat`).
-    func testNewChatOverANewChatHasAnEmptyComposer() {
-        let center = Self.chatsShot(3).center
-        let navigation = AppNavigation()
+    /// One New chat at a time (review round 3): New chat while the first send waits for `chat_new` keeps the screen
+    /// on display (its sent bubble with it), no second composer.
+    func testNewChatWhileTheFirstSendWaitsKeepsItsScreen() async throws {
+        let sleeper = TickSleeper()
+        defer { sleeper.cancelAll() }
+        let recorder = RecordingChatSender()
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        var last: ChatProbe.Seen?
+        let root = try await WorkbenchHostedDemo.root(self)
+        let navigation = root.env.navigation
+        center.onNewChatCreated = { [weak navigation] id in navigation?.adoptNewChat(id) }
+        let host = HostedStack(ChatProbeStack(navigation: navigation) { last = $0 }, env: root.env, linking: root.linking, size: Self.inner)
+        defer { host.close() }
         ChatsTabView.openNewChat(navigation, center: center)
-        center.keepDraft(0, text: "Waiting", quotes: [])
-        _ = center.drafts.creatingNewChat()
+        try await Self.turn(host, "the new chat is drawn") { last?.route == 0 }
+        let first = try XCTUnwrap(last?.build)
+        let send = Task { await center.sending.send(.init(conversationID: 0, text: "From A", restoresDraft: false)) }
+        try await pollBounded({ !((try? recorder.params(ChatNewParams.self)) ?? []).isEmpty }, "chat_new")
         ChatsTabView.openNewChat(navigation, center: center)
-        let (_, composer) = center.conversation(.new)
-        XCTAssertEqual(composer.draft, "", "the second New chat's composer")
-        XCTAssertEqual(center.drafts.draft(0).text, "")
+        _ = host.pump { false }
+        XCTAssertEqual(navigation.chatsPath, [ChatRoute.new])
+        XCTAssertEqual(last?.build, first, "the waiting New chat's own screen")
+        center.receiveApplied(Self.applied(1, kind: .chatNew, result: ["conversation_id": .integer(88)]))
+        try await Self.turn(host, "the route names the saved chat") { navigation.chatsPath == [ChatRoute(id: 88)] }
+        XCTAssertEqual(last?.build, first, "adopted on the same screen")
+        sleeper.cancelAll()
+        send.cancel()
     }
 
     /// A chat found only by a message (its title does not match) is marked and brought into view through its search
@@ -902,6 +920,18 @@ final class DuoLayoutTests: XCTestCase {
         }
         XCTAssertFalse(HostedStack.accessibilityLabels(in: host.window).contains { $0.contains("Old o2") }, "the fold is closed")
         XCTAssertFalse(center.listOlderOpen)
+    }
+
+    /// The Older fold's check reads the filter as the screen shows it: a folder filter whose folder is gone shows
+    /// All, whose Older fold stays open over a feed update (review round 3).
+    func testOlderFoldStaysOpenUnderAVanishedFolderFilter() {
+        let center = Self.olderShot().center
+        center.listFilter = .folder(9_999)
+        center.listOlderOpen = true
+        center.showForTour(feed: Self.olderFeed(now: Date()))
+        XCTAssertTrue(center.listOlderOpen, "All still has older rows")
+        center.showForTour(feed: Self.olderFeed(now: Date(), older: false))
+        XCTAssertFalse(center.listOlderOpen, "nothing older left: the fold closes")
     }
 
     private static func applied(_ index: Int, kind: ActionKind, result: [String: JSONValue]) -> ActionRequestPayload {

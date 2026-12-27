@@ -421,58 +421,6 @@ final class ChatDraftStore {
         update(conversation) { $0.attachments.removeAll(where: delivered) }
     }
 
-    // MARK: - New chats (iPhone Duo review round 2)
-
-    /// The New chat screen on display (`AppNavigation.newChatGeneration`): its draft is the one under 0. 0 before
-    /// any New chat was opened through `beginNewChat`.
-    @ObservationIgnored private(set) var liveNewChat = 0
-    /// New chats whose first send waits for `chat_new`.
-    @ObservationIgnored private var creating: Set<Int> = []
-    /// A new chat left while its `chat_new` was on its way: its draft, out of 0 so the next New chat starts empty
-    /// and the reply moves only this one (`newChatKey`).
-    @ObservationIgnored private var parked: [Int: Int64] = [:]
-
-    /// The draft key of new chat `token`: 0, or the key its draft was parked under.
-    func newChatKey(_ token: Int) -> Int64 { parked[token] ?? 0 }
-
-    /// A New chat `token` opens. While the shown one's first send waits for `chat_new`, its draft leaves 0 for a key
-    /// of its own, so the new screen starts empty and the reply carries only the first one's text and files into its
-    /// conversation. Without a send on its way the new-chat draft stays shared, as before. An older token changes
-    /// nothing.
-    func beginNewChat(_ token: Int) {
-        guard token > liveNewChat else { return }
-        if creating.contains(liveNewChat), parked[liveNewChat] == nil {
-            // Never a conversation id: those are positive.
-            let key = -Int64(liveNewChat) - 1
-            parked[liveNewChat] = key
-            move(from: 0, to: key)
-        }
-        liveNewChat = token
-    }
-
-    /// The first send of the shown new chat starts `chat_new`; returns its token.
-    func creatingNewChat() -> Int {
-        creating.insert(liveNewChat)
-        return liveNewChat
-    }
-
-    /// `chat_new` of new chat `token` was applied as `conversation`: its draft becomes the conversation's.
-    func createdNewChat(_ token: Int, as conversation: Int64) {
-        let key = newChatKey(token)
-        creating.remove(token)
-        parked[token] = nil
-        move(from: key, to: conversation)
-    }
-
-    /// `chat_new` of new chat `token` did not go through. A parked draft comes back under 0 when the new chat shown
-    /// there has none; else it stays apart, its key kept, so a late return of the send lands with it.
-    func newChatFailed(_ token: Int) {
-        creating.remove(token)
-        guard let key = parked[token], draft(0) == ChatDraft() else { return }
-        parked[token] = nil
-        move(from: key, to: 0)
-    }
-
     /// A new chat's draft becomes its conversation's.
     func move(from old: Int64, to new: Int64) {
         guard let draft = drafts.removeValue(forKey: old) else { return }
@@ -680,9 +628,12 @@ final class ChatSendCoordinator {
     @ObservationIgnored var ownsDraft: (_ conversation: Int64, _ clientKey: String) -> Bool = { _, _ in false }
     /// Hears a send ending or a recovered one settling: what holds Send may have moved.
     @ObservationIgnored var onPendingChange: (() -> Void)?
-    /// Hears a new chat saved by its first send, with the New chat screen it was typed in (`ChatDraftStore.liveNewChat`
-    /// then): the screens and the navigation follow it from here, not from a view that a fold may have rebuilt.
-    @ObservationIgnored var onNewChatCreated: ((_ conversation: Int64, _ newChat: Int) -> Void)?
+    /// Hears a new chat saved by its first send: the screens and the navigation follow it from here, not from a view
+    /// that a fold may have rebuilt (iPhone Duo review round 2).
+    @ObservationIgnored var onNewChatCreated: ((_ conversation: Int64) -> Void)?
+    /// A new chat's first send waits for `chat_new`: New chat shows that chat until it is saved or refused (one New
+    /// chat at a time, iPhone Duo review round 3). Nothing persists it.
+    private(set) var isCreatingNewChat = false
     @ObservationIgnored private var waiters: [String: CheckedContinuation<Echo, Never>] = [:]
     /// Echoes that came before their waiter. Only a send in flight can still claim one: a send's own are dropped
     /// when it ends, and every one once no send is in flight (an applied chat_new/chat_turn of no send here).
@@ -752,25 +703,24 @@ final class ChatSendCoordinator {
         )
         if conversation == 0 {
             let created: Int64
-            // The New chat screen this send came from: a later New chat parks its draft apart (`beginNewChat`).
-            let newChat = drafts.creatingNewChat()
-            switch await create(request, record: &record) {
+            isCreatingNewChat = true
+            let outcome = await create(request, record: &record)
+            isCreatingNewChat = false
+            switch outcome {
             case let .success(id): created = id
-            case let .failure(refusal):
-                drafts.newChatFailed(newChat)
-                return refusal.lost ? .lost : .refused(refusal.reason, refusal.message)
+            case let .failure(refusal): return refusal.lost ? .lost : .refused(refusal.reason, refusal.message)
             }
             pending[0] = nil
             pending[created] = PendingTurn(
                 conversationID: created, mode: request.mode, text: request.text, attachments: names, clientKey: clientKey
             )
-            drafts.createdNewChat(newChat, as: created)
+            drafts.move(from: 0, to: created)
             self.created[clientKey] = created
             conversation = created
             record.conversationID = created
             keep(record)
             onCreated?(created)
-            onNewChatCreated?(created, newChat)
+            onNewChatCreated?(created)
         }
         let uploaded: [Int64]
         switch await upload(request, conversation: conversation, record: &record) {

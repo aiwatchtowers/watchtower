@@ -36,7 +36,7 @@ final class AppNavigation {
     var chatsPath: [ChatRoute] = []
     /// Each New chat gets a screen of its own (`chatScreenKey`): bumped whenever `open` shows `ChatRoute.new`, so a
     /// second New chat at the same depth builds a fresh composer. Nothing persists it.
-    private(set) var newChatGeneration = 0
+    private var newChatGeneration = 0
     /// The new chat whose first send saved it (`adoptNewChat`): its route now names the conversation, and its screen
     /// keeps the key it was built under, so the live composer stays.
     private var adoptedNewChat: (id: Int64, generation: Int)?
@@ -217,11 +217,9 @@ final class AppNavigation {
 
     /// A new chat's first send saved it as conversation `id` (review C2): the Chats stack's `.new` becomes that
     /// conversation's route, so its row is marked, a fold reopens the saved chat and the next New chat opens a fresh
-    /// one. The screen stays (`chatScreenKey`). A stack no longer at a new chat changes nothing, and neither does the
-    /// save of an earlier New chat than the one shown (`generation`, the send's `ChatsCenter.onNewChatCreated` token;
-    /// nil is the one shown).
-    func adoptNewChat(_ id: Int64, generation: Int? = nil) {
-        guard chatsPath.first?.isNew == true, (generation ?? newChatGeneration) == newChatGeneration else { return }
+    /// one. The screen stays (`chatScreenKey`). A stack no longer at a new chat changes nothing.
+    func adoptNewChat(_ id: Int64) {
+        guard chatsPath.first?.isNew == true else { return }
         adoptedNewChat = (id, newChatGeneration)
         chatsPath[0] = ChatRoute(id: id)
     }

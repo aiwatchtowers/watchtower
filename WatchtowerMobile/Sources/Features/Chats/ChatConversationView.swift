@@ -33,17 +33,12 @@ struct ChatConversationView: View {
     /// A pick or paste was refused at the 4-image cap; reset once there is room again.
     @State private var capRefused = false
     @State private var camera = false
-    /// The New chat screen this one was built for (`ChatDraftStore.liveNewChat`): its draft key until the chat is
-    /// saved (`draftKey`), and the save its models follow.
-    @State private var newChat: Int
 
     init(route: ChatRoute, center: ChatsCenter, shot: ChatsShot? = nil) {
         self.route = route
         self.center = center
         self.shot = shot
-        let newChat = center.drafts.liveNewChat
-        _newChat = State(initialValue: newChat)
-        let (conversation, composer) = center.conversation(route, newChat: newChat)
+        let (conversation, composer) = center.conversation(route)
         _conversation = State(initialValue: conversation)
         _composer = State(initialValue: composer)
         _routing = State(initialValue: center.routing(composer))
@@ -90,7 +85,7 @@ struct ChatConversationView: View {
         .onAppear {
             if let alertScreen { env.navigation.screenAppeared(alertScreen) }
             center.composerAppeared(composer)
-            center.register(composer, for: conversation.conversationID ?? (route.isNew ? draftKey : route.id))
+            center.register(composer, for: conversation.conversationID ?? route.id)
             composer.rejoin()
         }
         .onDisappear {
@@ -122,7 +117,7 @@ struct ChatConversationView: View {
     @ViewBuilder
     private func screen(inputs: ChatsGateInputs) -> some View {
         let gate = ChatsGateModel(inputs)
-        let hold = center.hold(conversation.conversationID, composerSending: composer.isSending, host: inputs.host)
+        let hold = center.hold(route, conversation.conversationID, composerSending: composer.isSending, host: inputs.host)
         ChatScreenSight { isInSight in
             ChatUI.ChatConversationView(
                 conversation: conversation, composer: composer, partActions: partActions(inputs),
@@ -174,9 +169,9 @@ struct ChatConversationView: View {
     /// The phone's line over the feed, newest concern first.
     private var topLine: String? {
         if let attachNotice { return attachNotice }
-        if let id = conversation.conversationID ?? (route.isNew ? draftKey : nil), let notice = center.drafts.draft(id).notice { return notice }
+        if let id = conversation.conversationID ?? (route.isNew ? 0 : nil), let notice = center.drafts.draft(id).notice { return notice }
         if conversation.feed?.conversation.lease?.waitingSlot == true { return Self.waitingForSlot }
-        if let cap = Self.capNotice(refused: capRefused, files: center.drafts.draft(draftKey).attachments) {
+        if let cap = Self.capNotice(refused: capRefused, files: center.drafts.draft(conversation.conversationID ?? 0).attachments) {
             return cap
         }
         return nil
@@ -211,7 +206,7 @@ struct ChatConversationView: View {
         .padding(.horizontal, Spacing.large)
     }
 
-    private var imageRoom: Int { Self.imageRoom(center.drafts.draft(draftKey).attachments) }
+    private var imageRoom: Int { Self.imageRoom(center.drafts.draft(conversation.conversationID ?? 0).attachments) }
 
     /// The images the draft still has room for.
     static func imageRoom(_ files: [ComposerAttachment]) -> Int {
@@ -233,11 +228,11 @@ struct ChatConversationView: View {
     }
 
     /// Files wait in the draft: a saved chat may send them with no text.
-    private var hasFiles: Bool { !center.drafts.draft(draftKey).attachments.isEmpty }
+    private var hasFiles: Bool { !center.drafts.draft(conversation.conversationID ?? 0).attachments.isEmpty }
 
     /// The files waiting to go with the next send (mockup 2b's pills), as the shared composer's chips.
     private var draftFiles: ChatComposerShellFiles? {
-        let key = draftKey
+        let key = conversation.conversationID ?? 0
         return Self.draftFiles(center.drafts.draft(key).attachments, center: center, conversation: key)
     }
 
@@ -325,12 +320,8 @@ struct ChatConversationView: View {
                        runningTurnID: conversation.runningTurnID, builtinAlways: builtinAlways)
     }
 
-    /// Where this screen's draft is kept: its conversation, or its new chat's key (0, or apart once a later New chat
-    /// parked it, `ChatDraftStore.beginNewChat`).
-    private var draftKey: Int64 { conversation.conversationID ?? center.drafts.newChatKey(newChat) }
-
     private func keepDraft() {
-        center.keepDraft(draftKey, text: composer.draft, quotes: composer.quotes,
+        center.keepDraft(conversation.conversationID ?? 0, text: composer.draft, quotes: composer.quotes,
                          clientKey: composer.keptDraft.clientKey)
     }
 
@@ -340,13 +331,13 @@ struct ChatConversationView: View {
     /// first). False when refused (the reason shows over the feed).
     @discardableResult
     private func attach(data: Data, fileName: String) -> Bool {
-        let notice = Self.stageImage(data, name: fileName, center: center, conversation: draftKey)
+        let notice = Self.stageImage(data, name: fileName, center: center, conversation: conversation.conversationID ?? 0)
         show(notice)
         return notice == nil
     }
 
     private func add(_ pick: ImagePick) {
-        Self.stage(pick, center: center, conversation: draftKey).forEach(show)
+        Self.stage(pick, center: center, conversation: conversation.conversationID ?? 0).forEach(show)
     }
 
     /// One staged file's outcome over the feed: "Up to 4 images" while the draft stays full, any other refusal as

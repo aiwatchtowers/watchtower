@@ -63,18 +63,19 @@ struct ChatsTabView: View {
         // The save of a new chat moves the route from here, the send's own news (review round 2): a fold may have
         // rebuilt the screen it was typed in.
         .onChange(of: ObjectIdentifier(center), initial: true) {
-            center.onNewChatCreated = { [weak navigation = env.navigation] id, newChat in
-                navigation?.adoptNewChat(id, generation: newChat)
-            }
+            center.onNewChatCreated = { [weak navigation = env.navigation] id in navigation?.adoptNewChat(id) }
         }
     }
 
-    /// New chat: a fresh screen (`AppNavigation.open` bumps the generation) whose draft is its own, the one before
-    /// parked apart while its first send waits for `chat_new` (`ChatDraftStore.beginNewChat`). Before the screen is
-    /// built, so it starts from its own draft.
+    /// New chat: a fresh screen (`AppNavigation.open` bumps the generation). One New chat at a time (review round 3):
+    /// while a new chat's first send waits for `chat_new`, New chat shows that chat — the screen on display when it
+    /// is open, else a screen over the same draft — so no second composer shares its draft.
     static func openNewChat(_ navigation: AppNavigation, center: ChatsCenter) {
+        if center.sending.isCreatingNewChat, navigation.chatsPath == [ChatRoute.new] {
+            navigation.listOverlay.remove(.chats)
+            return
+        }
         navigation.open(ChatRoute.new, in: .chats)
-        center.drafts.beginNewChat(navigation.newChatGeneration)
     }
 
     private var root: some View {

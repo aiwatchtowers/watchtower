@@ -116,8 +116,6 @@ final class RelayChatClient: ChatClient {
 
     private struct WeakConversation {
         weak var model: ChatConversationModel?
-        /// The New chat screen it was built for (`ChatDraftStore.liveNewChat`).
-        var newChat: Int
     }
 
     private struct RecordWaiter {
@@ -153,19 +151,19 @@ final class RelayChatClient: ChatClient {
     /// The relay's echo takes a round trip: the bubble shows at once.
     var provisionalDrawDelay: Duration { .zero }
 
-    /// A new chat's screen, built for New chat `newChat`: it adopts the chat its first turn creates.
-    func follow(_ model: ChatConversationModel, newChat: Int) {
-        newChatScreens = newChatScreens.filter { $0.model != nil } + [WeakConversation(model: model, newChat: newChat)]
+    /// A new chat's screen: it adopts the chat its first turn creates.
+    func follow(_ model: ChatConversationModel) {
+        newChatScreens = newChatScreens.filter { $0.model != nil } + [WeakConversation(model: model)]
     }
 
     /// The center's snapshot now (empty once the center is gone).
     private var snapshot: ChatsSnapshot { center?.snapshot ?? ChatsSnapshot() }
 
-    /// New chat `newChat` was saved as conversation `id` (`ChatSendCoordinator.onNewChatCreated`): every screen built
-    /// for it adopts it, a fold's rebuilt one too; a later New chat's screen stays new.
-    func newChatCreated(_ id: Int64, newChat: Int) {
+    /// The new chat was saved as conversation `id` (`ChatSendCoordinator.onNewChatCreated`): every new-chat screen
+    /// alive adopts it, one a fold rebuilt too. There is one New chat at a time (`ChatsTabView.openNewChat`).
+    func newChatCreated(_ id: Int64) {
         newChatScreens = newChatScreens.filter { $0.model != nil }
-        for screen in newChatScreens where screen.newChat == newChat && screen.model?.conversationID == nil {
+        for screen in newChatScreens where screen.model?.conversationID == nil {
             screen.model?.adopt(id)
         }
     }

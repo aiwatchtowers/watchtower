@@ -767,8 +767,11 @@ final class InboxCenter {
 
     private func closeOlderFoldWithNothingOlder() {
         guard listOlderOpen, let feed else { return }
+        let now = Date()
+        // The filter as the screen shows it (`InboxRootScreen`): All once the chosen folder is gone (review round 3).
+        let filter = InboxFilterMenu(feed: feed, hidden: hidden, now: now).shown(listFilter)
         let list = InboxPhoneList(
-            feed: feed, filter: listFilter, hidden: hidden, now: Date(), expanding: [], earlierFolded: true, olderOpen: false
+            feed: feed, filter: filter, hidden: hidden, now: now, expanding: [], earlierFolded: true, olderOpen: false
         )
         if !list.hasOlderFold { listOlderOpen = false }
     }
