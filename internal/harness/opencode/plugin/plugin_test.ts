@@ -671,8 +671,10 @@ test("the stop guard refuses by exit code 2: re-prompt, no idle", async () => {
   const prompted = w.nextPrompt()
   await w.emit("session.execution.failed", { sessionID: OWN, error: { type: "x" } }, 1)
   assert.equal((await prompted).text, "Move the target")
+  await w.bell.nth("session-state")
   await w.clock.drained()
   assert.equal(w.states().length, 1) // hello
+  assert.equal(w.clock.hooks, 2) // hello and the guard
 })
 
 test("a turn that fails again after the re-prompt ends: one re-prompt, never a loop", async () => {
@@ -1183,13 +1185,18 @@ test("stream lost while working: neither a silent child nor a stopped guard says
   await w.start()
   await w.child()
   await w.emit("session.execution.started", { sessionID: OWN })
+  await w.bell.nth("session-state", 2)
   await w.emit("session.execution.succeeded", { sessionID: OWN }) // the child still runs
+  await w.bell.nth("session-state", 3)
   await loseStream()
+  await w.bell.nth("session-state", 4) // before the clock moves: the jump would time out a hook still running
+  await w.clock.drained()
   w.clock.advance(11 * MINUTE)
   await w.clock.drained()
   assert.deepEqual(w.states().at(-1), LOST)
   assert.equal(w.states().filter(([, s]) => s === "idle").length, 0)
   assert.equal(w.bell.of("ask-guard-stop").length, 0)
+  assert.equal(w.clock.hooks, 4) // hello, working twice, the loss
 })
 
 test("stream lost while the stop guard runs: the guard is stopped, no re-prompt, the loss comes last", async () => {
