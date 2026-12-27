@@ -1,0 +1,879 @@
+# Quiet Start Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** A new user sees only what is theirs: the Inbox is set up from their own words, unused modules look the same everywhere, a target is created as written, and help is one press away.
+
+**Architecture:** Go owns the Inbox rules: one matching function, its result stored on each item, and every reader takes it from there. The one-time deletion is a daemon step in one transaction, not a migration. The Desktop owns module state and draws the setup, the module rows, the target sheet and the "?"; the short brief is computed in Go, so the Mac and the phone match.
+
+**Tech Stack:** Go 1.26, SQLite (goose, SQLCipher), SwiftUI macOS 14+ with GRDB (`WatchtowerDesktop/`), the generated `WatchtowerInterface/` package, `WatchtowerKit/`, SwiftUI iOS 17+ (`WatchtowerMobile/`).
+
+**Spec:** [docs/superpowers/specs/2026-12-27-quiet-start-design.md](../specs/2026-12-27-quiet-start-design.md) (approved, ask #3271). Design and mockups, screens 1–12: [quiet-start](../../design/mockups/quiet-start/design.md). Section numbers (§), P, C and D numbers below are the spec's.
+
+## Global Constraints
+
+- UI words are copied verbatim from the spec and the mockup. Repo text and UI strings are in English.
+- One migration, Task 1. No other task adds one. If its number is taken at merge time, renumber it.
+- At most 20 rules: "Up to 20 rules. Remove 2 to go on" (the number is how many are too many). Nothing is dropped silently.
+- Only triggers in `db.InboxFeedTriggers` are matched. No rule ever touches an approval, a reminder or an agent question.
+- `inbox_last_processed_ts` is never written by the fresh start.
+- The fresh start is one transaction: whole, or not at all. No model call, network or rendering inside a write transaction.
+- The setup draft: cheap tier, one call, 90 seconds, words on standard input, writes nothing.
+- The Desktop is the only writer of `module_state` after the migration.
+- No guard test is relaxed, renamed or split. A guard the spec's table marks "no", or one outside the table, that turns red: stop and ask the owner.
+- Tests use a fake clock and a temporary database and never wait on real time. A test that starts a process kills its group in `t.Cleanup`.
+- Public repo: neutral samples (`acme`, `example.com`, "Colleague A"), no live data. A repo-built binary never opens the live database.
+
+## Decisions this plan adds to the spec
+
+1. **Folded items are one card**, id `legacy:folded`, group `folded`, title "Folded by your rules", of the existing legacy kind `messages`. Each `LegacyItem` carries the new optional `rule`. An older phone does not know the group and draws the card as an ordinary Messages entry that waits for nothing; it needs no new kind.
+2. **Folded rows inside a card written earlier are removed in Go**, from the card's body, while the feed is built. Every client gets this at once.
+3. **"Open item" for re-matching** is `status IN ('pending', 'snoozed') AND archived_at IS NULL`: a snoozed item comes back later and must follow the current rules then. **Reopening** a closed item and **removing one message** of a channel item match it again too; the spec's writer table does not name these two.
+4. **The brainstorm mark** is `chat_conversations.brainstorm` (`''`, `open`, `accepted`), in Task 1's migration. So Task 16 waits for Task 1; the rest of part 3 does not.
+5. **`inbox.setup.save` refuses a call that came through the hub** with `CodeUnsupported`: `tower.Spec` has no Mac-only flag, so the handler reads `Origin.Transport`.
+6. **The draft's standard input is JSON**, `{"words": "...", "important": [{"kind": "person", "id": "..."}]}`: the marked guesses must reach the prompt too.
+7. **The fresh start is tried once per daemon process.** After a failure the daemon goes on with the old Inbox and the next start tries again (§1.7). The re-match runs at start and each time the lease comes back.
+8. **A standing trust the owner gave a write tool in target chats still applies in a brainstorm chat.** It is the owner's own setting. The gate covers `watchtower-action` blocks, which the model marks `execute` by itself.
+
+## Review Focus
+
+- **The owner closes an item, sets rules, then reopens it:** it follows the rules of now, not of then (T2 `TestReopen_MatchesCurrentRules`).
+- **A person named in a rule wrote from two Slack accounts, or by mail in another letter case:** the mail address matches in any case; the other Slack account is another sender, and its messages stay visible (T2 `TestMatch_EmailCaseAndSecondAccount`).
+- **The words are empty and one guess is Important:** Set Up Inbox works and gives a rule; with no words and no marked guess it is disabled (T7 `testSetUpNeedsWordsOrAGuess`).
+- **The owner removes the last rule in Learned Rules:** every folded item comes back into the list, and setup does not open again (T4 `TestSetupSave_NoRulesUnfoldsAndStaysSetUp`).
+- **The app is open on a card when the fresh start deletes it:** the pane closes with "no longer in the Inbox", and nothing else is pressed by mistake (T10 `testOpenCardGoneAfterFreshStart`).
+
+## Branches, lanes and gates
+
+`feature/quiet-start` is the umbrella. Each task has its own branch `feature/quiet-start-tNN` and its own worktree, and is merged into the umbrella with `git merge --no-ff` after its review.
+
+| Lane | Tasks | Can start |
+|---|---|---|
+| A, Inbox | T1 → T2 → T3, T4 → T5, T6 → T7 → T8; T9 → T10 | at once |
+| B, modules | T11 → T12, T13, T14; then T19 | after T1 |
+| C, new target | T15 → T16 | T15 at once, T16 after T1 |
+| D, help and brief | T17, T18 | at once |
+| last | T20 | after everything |
+
+T3 and T4 may run side by side after T2. T7 also waits for T17 (both edit the Inbox header). T9 waits for T3; T10 for T4 and T9; T10 is the last task of part 1 to merge. T18 and T3 both edit `internal/inboxfeed` and the tower API: whoever merges second runs `make gen-interface` again and never merges generated files by hand.
+
+**On another computer.** Clone, `git fetch`, `git switch feature/quiet-start`, `make hooks` once, then `git worktree add ../qs-tNN -b feature/quiet-start-tNN`. Read this plan, the spec, the design and the `docs/features/` note the task names. The Watchtower board is local to one Mac, so progress is kept in git: **the merge commit into the umbrella is named `quiet start TNN: <title>`**, and `git log --merges feature/quiet-start` shows what is done. Before starting a task, push its empty branch: a branch on the remote means the task is taken. Before merging, fetch and merge the umbrella into the task branch; after merging, push the umbrella. If the push is refused, fetch, merge, run the task's tests again, push. Never force.
+
+**Checks.** An implementer runs only the commands its task names, plus `make lint-diff` (Go) or `make lint-swift` (Swift). The implementer is the `implementer` agent; the reviewer's list is `docs/review/review-rules.md`, and `codex-review` runs beside it on the same range.
+
+**Gate before a task merges into the umbrella, and once more on the umbrella before its PR.** Save every output to a file and read the exit code. If a command fails, find the cause before running it again.
+
+```bash
+gofmt -l cmd internal && go build ./... && go vet ./...
+make test && make lint-all && make test-scripts && make hub-smoke
+make test-race SHARD=1/3   # then 2/3 and 3/3
+make test-codeindex-full && make deck-test && make chattext-test
+go test ./docs/guide/ ./internal/kb/ ./internal/chat/ ./internal/learn/ ./internal/connectplay/
+make test-swift && make test-swift-strict-pool
+scripts/fetch-monaco.sh && make editor-bridge-check
+make mobile-build && make mobile-test   # StoreKit suites need an iOS 26.4 simulator
+scripts/leak-check.sh origin/main..HEAD
+```
+
+Compare the list with `.github/workflows/*.yml` before the first gate: the workflow files win. The Linux jobs cannot run on a Mac; name them in the report.
+
+**Guard suites a filtered run misses.** The spec's table "Guard tests that read the touched code" says for each guard whether it should turn red and how to mend it; the task that changes the code mends it in the same commit. Every brief names those that apply: `go test ./cmd/ -run 'LocalOnly|ModelCommands|ReplySchema|LIVE01' -timeout 20m`, `go test ./internal/db/ -run 'LIVE01|Schema|AllTables|Purge02'`, `go test ./internal/aoh/...`, `go test ./internal/tower/...`, `go test ./internal/prompts/ ./internal/chat/`, `make kit-test`, `make interface-test`.
+
+---
+
+### Task 1: The migration
+
+**Depends on:** none. **Weight:** hard. **Covers:** §1.1, §2.2 (first bullet), P16, P18 (first half).
+
+**Files:**
+- Create: `internal/db/migrations/00274_quiet_start.sql`, `internal/db/quiet_start_migration_test.go`
+- Modify: `internal/db/schema.sql`, `internal/db/db_test.go` (`TestAllTablesExist`), `internal/aoh/journal/tables.go`, `account.go`, `internal/aoh/config/{publish,apply}.go`, `internal/db/account_purge_steps.go`, `calendar_accounts.go` (`DeleteCalendarAccount`), `email_accounts.go` (`DeleteEmailAccount`)
+- Regenerate: schema golden, `WatchtowerDesktop/Tests/Support/TestDatabase+Schema.swift`, AOH golden rows
+- Test: also `internal/aoh/journal/tables_test.go`, `account_purge_steps_test.go`
+
+**Interfaces — Produces:** the tables and columns of §1.1 with those exact names, plus `chat_conversations.brainstorm TEXT NOT NULL DEFAULT '' CHECK (brainstorm IN ('', 'open', 'accepted'))`. Module ids in `module_state`: `workbench`, `watchman`, `meetings`, `catch-up`, `digests`, `people`, `memory`, `statistics`, `tracks`, `morning-brief`, `idea-finder`, `track-my-threads`.
+
+Follow the `add-migration` skill. Only new tables and `ADD COLUMN`, so no table rebuild. CHECKs on `action`, `origin`, `state`, `fresh_start` and `id = 1`. `set_up_at` and `removed_at` are Unix seconds. A module has output when one of these holds a row; one `INSERT … SELECT` each:
+
+| Module | Output |
+|---|---|
+| `workbench` | `projects` |
+| `watchman` | `watchman_arming` or `watchman_workbenches` |
+| `meetings` | `calendar_events` or `meeting_transcripts` |
+| `catch-up` | `catchup_recaps` |
+| `digests` | `digests` or `stream_digests` |
+| `people` | `people_cards` |
+| `memory` | `memory_nodes` |
+| `statistics` | `messages` |
+| `tracks` | `tracks` |
+| `morning-brief`, `idea-finder`, `track-my-threads` | `automation_outputs` or a succeeded `automation_runs` row of that built-in; Morning brief also `briefings`, Idea finder also `ideas` |
+
+Task 11 reads the same table to set the mark later.
+
+- [ ] **Step 1: Write the failing tests**
+
+```go
+func TestQuietStart_EmptyDatabase(t *testing.T)
+// state "new", fresh_start "none", fresh_start_at 0; module_state has no row with set_up_at
+func TestQuietStart_UsedDatabase(t *testing.T)
+// one subtest per trigger, each alone gives fresh_start "pending":
+//   inbox_items row; briefings row; automation_outputs kind inbox; owner folder.
+// An automation_outputs row of kind report alone gives "none"
+func TestQuietStart_ModulesWithOutputAreSetUp(t *testing.T)
+// one subtest per module id: output present → set_up_at not NULL; the other eleven stay unset
+func TestPurge02_FreshSeenGoesWithItsAccount(t *testing.T)
+// two google accounts, a caldav and an imap account: deleting one removes only its rows
+func TestAOH_FreshSeenAndRulesAreRemapped(t *testing.T)
+// a caldav event's ref and account_id, and a rule's senders and channels, map to the host's account ids
+```
+
+Rows are inserted at version 273 and then migrated, as the existing migration tests do.
+
+- [ ] **Step 2:** Run `go test ./internal/db/ ./internal/aoh/... -run 'QuietStart|Purge02|AOH'`. Expected: FAIL, no such table.
+- [ ] **Step 3:** Write the migration and declare every table: `inbox_rules`, `inbox_setup` class Config; `inbox_fresh_seen` class Journal with its account by `@source` and `ref` by `@calendar_id`; `module_state` HostLocal. The JSON arrays of `inbox_rules` need a remap of each element: add a rule beside `@learned_rule_scope` in `account.go`, reusing its Slack id mapping; mail addresses and `kinds` pass unchanged.
+- [ ] **Step 4:** Regenerate: `go test ./internal/db/ -run 'TestSchemaGolden|TestDesktopTestSchema' -update`. Then run `go test ./internal/db/ ./internal/aoh/... ./internal/inboxfeed/`. Expected: PASS. If `internal/aoh/journal/automation_runs_rebuild_test.go` fails, let it replay 00274; its assertions stay.
+- [ ] **Step 5:** Commit `feat(db): quiet start tables`.
+
+**When it fails:** goose runs the file in one transaction, so a failure or a killed process leaves version 273 and the next open starts over. A waiter gets `db.ErrMigrationInProgress`. Test `TestQuietStart_FailedMigrationLeavesOldSchema`: with a table named `inbox_rules` already present the migration fails and `inbox_items` has no `rule_action`.
+
+---
+
+### Task 2: Rules: matching and every writer
+
+**Depends on:** T1. **Weight:** hard. **Covers:** §1.2, §1.3, P1, P2, P3, `INBOX-10` (matching part).
+
+**Files:**
+- Create: `internal/inboxrules/match.go`, `internal/inboxrules/match_test.go`, `internal/db/inbox_rules.go`, `internal/db/inbox_rules_test.go`
+- Modify: `internal/db/inbox.go:64` (`CreateInboxItem`), `:115` (`UpdateInboxItemSnippet`), `:255` (reopen), `internal/db/inbox_mentions.go:246,253`, `internal/db/slack_deletions.go:90`, `internal/daemon/aoh_gate.go`, `cmd/sync.go` (before `wireBuiltins`, :1419)
+- Test: `internal/daemon/aoh_gate_test.go`
+
+**Interfaces — Produces:**
+
+```go
+package inboxrules // imports no internal/db, so db can import it
+
+type Rule struct {
+	Key, Action, Label, Origin           string
+	Senders, Channels, Projects, Kinds   []string // projects are "jira:KEY" or "linear:KEY"
+	Position                             int
+}
+type Item struct {
+	Trigger, Channel, Project string // Project "" when not a ticket
+	Messages []Message               // one per message the item holds; at least one
+}
+type Message struct{ Sender, Kind string } // Sender "" for Jira and Linear
+
+const MaxRules = 20
+var ErrTooManyRules, ErrEmptyRule error
+func Validate(rules []Rule) error
+func Match(rules []Rule, item Item) (action, ruleKey string)
+
+package db
+
+type InboxSetup struct {
+	State, Words                string
+	Revision, FreshStartAt      int64
+	FreshStart, FreshStartError string
+}
+func (db *DB) InboxSetup(ctx context.Context) (InboxSetup, []inboxrules.Rule, error)
+func (db *DB) SaveInboxSetup(ctx context.Context, state, words string, revision int64, rules []inboxrules.Rule) (int64, error)
+// ErrInboxRevisionConflict when revision is not the stored one
+func (db *DB) RematchOpenInboxItems(ctx context.Context) (changed int, err error)
+```
+
+`kinds` from triggers: `mention`, `dm`, `thread_reply`, `reaction` as they are; `jira_assigned`, `linear_assigned` → `assigned`; `jira_comment_mention`, `linear_comment_mention` → `comment`; `email_received` → `email`. `Item.Messages` comes from the `mentions` JSON when it has entries, else from `sender_user_id` and the trigger.
+
+An item whose older messages fell off (`mentions_earlier > 0`) is never folded by a rule that names senders: their senders are not known. A corrupt `mentions` JSON gives no action.
+
+Every writer in the Modify list reads the rules and writes `rule_action` and `rule_key` in the transaction of its own write, through one helper `applyInboxRules(tx, itemID)`. `CreateInboxItem` keeps its signature and becomes one `WithTx`.
+
+- [ ] **Step 1: Write the failing tests**
+
+```go
+func TestMatch(t *testing.T) // table; name → want action
+// empty rules → ""
+// sender+kind both must match; one of two senders is enough
+// project "jira:DEMO" does not match Linear DEMO, nor Jira DEMO2-1
+// person-only rule never matches a Jira item
+// channel item by A and B: top A → top; fold A → ""; fold A,B → fold
+// dm: fold kinds [dm] → ""; fold senders [A] → fold; top kinds [dm] → top
+// top position 5 beats fold position 1; two tops → lower position's key
+// target_due with a rule that would match everything → ""
+// mentions_earlier > 0 with fold senders [A] → ""
+func TestMatch_EmailCaseAndSecondAccount(t *testing.T)
+func TestValidate(t *testing.T) // 20 ok; 21 → ErrTooManyRules; four empty arrays → ErrEmptyRule
+
+func TestRules_SaveThenDetector(t *testing.T)     // P2: new item gets the new rule
+func TestRules_DetectorThenSave(t *testing.T)     // P2: stored item is re-matched
+func TestRules_MergeChangesResult(t *testing.T)   // fold A; B writes in the same channel item → ""
+func TestRules_DeletedMessageRematches(t *testing.T) // B's message is deleted → folded again
+func TestReopen_MatchesCurrentRules(t *testing.T)
+func TestRules_StaleSaveWritesNothing(t *testing.T) // P3: ErrInboxRevisionConflict; rules, state, items as before
+func TestRules_FaultRollsBack(t *testing.T) // fault("…") as in wipe_llm.go, at each statement of the save
+func TestRematch_RepairsAndIsQuiet(t *testing.T) // a stale row is fixed; a second call changes 0 rows and updated_at stays
+
+func TestLeaseBack_RematchesOnce(t *testing.T) // fake LeaseSource: held at start → 1; lost → 0; back → 1 before the first gated phase
+```
+
+- [ ] **Step 2:** Run `go test ./internal/inboxrules/ ./internal/db/ ./internal/daemon/ -run 'Match|Validate|Rules_|Reopen|Rematch|LeaseBack'`. Expected: FAIL.
+- [ ] **Step 3:** Implement. In the daemon add
+
+```go
+// SetOnLeaseHeld sets the step that runs before any gated work each time
+// this process begins to hold the writer lease; an unlinked daemon holds it
+// from the start.
+func (d *Daemon) SetOnLeaseHeld(step func(context.Context))
+// RunLeaseHeldStep runs it now if the lease is held. cmd/sync.go calls it
+// before wireBuiltins.
+func (d *Daemon) RunLeaseHeldStep(ctx context.Context)
+```
+
+Call it also in the held branch of `leaseAllows` and in `AutomationsWriter`, serialised by a mutex as `ensureBuiltinsSwept` is; ask the lease again after it. The step's phase name must not enter the phase order: `TestAOHGatedPhasesWrapped` and the `topLevelCallOrder` tests stay green unchanged. Here the step calls `RematchOpenInboxItems`; T10 puts the fresh start before it.
+- [ ] **Step 4:** Run the same command, then `go test ./internal/inbox/ ./internal/daemon/`. Expected: PASS, `TestInbox04`, `TestInbox09_*` unchanged.
+- [ ] **Step 5:** Commit `feat(inbox): rules decide top and fold`.
+
+**Writers and races:** detectors (any process), the save, the repair step. `BEGIN IMMEDIATE` puts them in a row; the last one always read the current rules. **Failures:** a failed match write rolls the item back and the detector's watermark stays, so the item is found again; a failed repair is logged and runs again at the next start or handback.
+
+---
+
+### Task 3: Readers: feed, Waiting for me, counts
+
+**Depends on:** T2. **Weight:** hard. **Covers:** §1.4, P4, P5.
+
+**Files:**
+- Modify: `internal/db/inbox_open.go`, `internal/tower/api/inbox.go`, `internal/inboxfeed/{build,cards,counts,legacy,reffacts,groups,limit,changetables}.go`, `internal/automations/builtin/waiting.go:82-108`, `internal/tools/automation_reads.go` (`list_inbox`), `WatchtowerDesktop/Sources/WatchtowerCore/Database/Queries/HomeFeedQueries.swift:84,106`
+- Fixtures: `internal/inbox/testdata/open_items.json`, `internal/inboxfeed/testdata/inbox_feed_cases.json`
+- Test: `internal/db/inbox_open_test.go`, `internal/inboxfeed/{build,counts,changetables,cases}_test.go`, `internal/automations/builtin/waiting_test.go`, `WatchtowerDesktop/Tests/Core/HomeFeedQueriesTests.swift`
+
+**Interfaces — Produces:**
+
+```go
+// api/inbox.go, all optional (omitempty, swift:"zero"); FeedVersion stays 1
+GroupFolded CardGroup = "folded"
+type FeedSetup struct {
+	State      string `json:"state"`
+	FreshStart string `json:"fresh_start"`
+	Waiting    int    `json:"waiting"`
+}
+// Feed:       Setup *FeedSetup `json:"setup,omitempty"`; Folded int `json:"folded,omitempty"`
+// LegacyItem: Rule string `json:"rule,omitempty"` — the rule's label
+
+// internal/db
+func FoldedInboxItemsTx(ctx context.Context, tx *sql.Tx, now time.Time, limit int) ([]OpenInboxItem, error)
+```
+
+`openInboxClause` gains `AND rule_action != 'fold'`, so its callers follow; ordering becomes `rule_action = 'top'` first, then as today. `internal/inboxfeed/groups.go` puts `folded` after Earlier. The folded card has `Waiting` 0, `Unread` false, no facts that wait, at most 200 rows, newest first; `Feed.Folded` is the full count. `Setup.Waiting` counts what waits, approvals left out. A folder's own list shows the folded card only under the root folder.
+
+- [ ] **Step 1: Write the failing tests**
+
+```go
+func TestOpenInboxItems_LeavesFoldedOutBeforeTheLimit(t *testing.T)
+// 200 folded newer items and one older open one: the open one is returned
+func TestOpenInboxItems_TopFirst(t *testing.T)
+func TestFeed_FoldedCard(t *testing.T)
+// 3 folded: group "folded", last in the feed, Waiting 0, Rule on each row, Folded == 3, folder counts and badge without them
+func TestFeed_OldCardHidesFoldedRows(t *testing.T) // body written before the rule: row gone, other rows byte-equal
+func TestFeed_RulesNeverHideAnApproval(t *testing.T) // P5: every kind of rule present; same approvals as without rules
+func TestFeed_SetupFields(t *testing.T) // new, rules, skipped; Waiting is the number of open items
+func TestWaitingFingerprint_FoldedItemStartsNoRun(t *testing.T) // fingerprint unchanged
+func TestListInbox_MarksFolded(t *testing.T)
+func TestAnswerCloseSnoozeOnAFoldedItem(t *testing.T) // each works; the row stays
+```
+
+Swift `testFoldedItemsAreNotWaiting` reads the new cases of `open_items.json`; the present cases keep their results.
+
+- [ ] **Step 2:** Run `go test ./internal/db/ ./internal/inboxfeed/ ./internal/automations/builtin/ ./internal/tools/` with `-run 'Folded|TopFirst|OpenInbox|SetupFields|RulesNever|ListInbox|Snooze'`. Expected: FAIL.
+- [ ] **Step 3:** Implement; add `inbox_rules` and `inbox_setup` to `ChangeTables`; run `make gen-interface` and add goldens.
+- [ ] **Step 4:** Run those packages in full plus `go test ./internal/tower/... ./internal/hub/slices/...`, `go test ./internal/db/ -run LIVE01`, `make interface-test`, `make test-swift FILTER=HomeFeedQueriesTests`. Expected: PASS, `TestApproval01_*` unchanged.
+- [ ] **Step 5:** Commit `feat(inbox): folded items leave the counts and get their own group`.
+
+**Race:** the feed reads in one read transaction, so a save in between gives the old feed whole and the change event builds the new one. **Restart:** nothing is kept outside the database.
+
+---
+
+### Task 4: `inbox.setup.get` and `inbox.setup.save`
+
+**Depends on:** T2. **Weight:** hard. **Covers:** §1.5 (guesses, save), P3, P6 (save), P30.
+
+**Files:**
+- Create: `internal/inboxsetup/{candidates,guesses,register}.go` and tests, `internal/tower/api/inbox_setup.go`
+- Modify: `internal/tower/commands/commands.go` (`RegisterAll`), generated Swift
+
+**Interfaces — Produces:**
+
+```go
+// api
+type InboxRule struct {
+	Key, Action, Label, Origin         string
+	Senders, Channels, Projects, Kinds []string
+}
+type InboxGuess struct {
+	Kind  string // person, channel, project
+	ID    string // what goes into the rule's array
+	Name  string
+	Count int
+	Rule  InboxRule // what Important saves without AI; origin guess
+}
+type InboxSetupGetRequest struct{}
+type InboxSetupGetResponse struct {
+	State, Words, FreshStart string
+	Revision, FreshStartAt   int64
+	Waiting                  int
+	HasData                  bool // false: only the field is shown
+	Rules                    []InboxRule
+	Guesses                  []InboxGuess
+}
+type InboxSetupSaveRequest struct {
+	State, Words string // rules or skipped
+	Revision     int64
+	Rules        []InboxRule
+}
+type InboxSetupSaveResponse struct{ Revision int64 }
+
+// inboxsetup
+type Candidate struct{ Kind, ID, Name string; Count int; LastAt time.Time }
+func Guesses(ctx context.Context, q Queryer, now time.Time) ([]api.InboxGuess, error)
+func Candidates(ctx context.Context, q Queryer, now time.Time) ([]Candidate, error) // ≤50 people, ≤50 channels, ≤30 projects, most active first
+func Register(r *tower.Registry, d *db.DB, now func() time.Time)
+```
+
+JSON tags are snake_case, as in the rest of `api`. "Answered" = the owner wrote later in the same DM or thread within 14 days. Labels of guess rules: "Messages to you from <name>", "Messages to you in #<name>", "Tickets assigned to you in <key>"; all `top`. A save with `skipped` leaves the rules as they are. New rules get a random `rule_key`; a rule sent with a key it already had keeps it and its `created_at`. The request ledger makes a repeated save with one request id one save.
+
+- [ ] **Step 1: Write the failing tests**
+
+```go
+func TestGuesses_Thresholds(t *testing.T) // person 4 → none, 5 → shown; channel 2/3; project 1/2; 15 days old does not count
+func TestGuesses_TieGoesToTheMostRecent(t *testing.T)
+func TestGuesses_NoBotNoOwner(t *testing.T) // the owner in each of two Slack accounts
+func TestCandidates_LimitsAndOrder(t *testing.T) // 60/60/40 → 50/50/30
+func TestSetupGet_NoData(t *testing.T) // HasData false, no guesses, no error
+func TestSetupSave_RefusesHub(t *testing.T) // Origin.Transport "hub" → CodeUnsupported, nothing written; "socket" → saved
+func TestSetupSave_Refuses21(t *testing.T) // P30, message "Up to 20 rules. Remove 1 to go on"
+func TestSetupSave_StaleRevision(t *testing.T) // refused as stale; the stored list unchanged
+func TestSetupSave_NoRulesUnfoldsAndStaysSetUp(t *testing.T) // state "rules", every rule_action ""
+func TestSetupSave_SkippedTouchesNoRules(t *testing.T)
+```
+
+- [ ] **Step 2:** Run `go test ./internal/inboxsetup/`. Expected: FAIL.
+- [ ] **Step 3:** Implement; `make gen-interface`; goldens for both commands.
+- [ ] **Step 4:** Run `go test ./internal/inboxsetup/ ./internal/tower/...`, `go test ./internal/db/ -run LIVE01`, `make interface-test`. Expected: PASS. If `TestLIVE01_ReaderList` fails, add the new reader to its list.
+- [ ] **Step 5:** Commit `feat(inbox): setup read and save commands`.
+
+**Failures:** any error in the save rolls all of it back; the daemon dying before the answer leaves either the old or the new list whole, and the app reads `inbox.setup.get` again before it offers Try Again.
+
+---
+
+### Task 5: `watchtower inbox setup draft`
+
+**Depends on:** T4. **Weight:** hard. **Covers:** §1.5 (the model call), P6 (CLI), P7, P8, P30 (draft).
+
+**Files:**
+- Create: `cmd/inbox_setup_draft.go`, `cmd/inbox_setup_draft_test.go`, `internal/inboxsetup/draft.go`, `internal/inboxsetup/draft_test.go`
+- Modify: `internal/prompts/defaults.go` (prompt `inbox.setup`), `cmd/local_wait_test.go:75`, `cmd/audit_cli_test.go:492`, `cmd/local_schemas*`, `WatchtowerDesktop/Sources/WatchtowerCore/Services/ModelCommands.swift:58`
+
+**Interfaces — Consumes:** `Candidates`, `inboxrules.Validate`. **Produces:**
+
+```go
+type DraftInput struct {
+	Words     string `json:"words"`
+	Important []struct{ Kind, ID string } `json:"important"` // json kind, id
+}
+type Draft struct {
+	Rules  []api.InboxRule `json:"rules"`
+	Wishes []string        `json:"wishes"` // the owner's words that can't be a rule
+}
+func ParseDraft(reply string, names []Candidate) (Draft, error) // error only when nothing can be read
+```
+
+Follow the `add-ai-prompt` skill and the shape of `cmd/watchman_goal_draft.go` (its 90 s const, `workspaceConfigFromFlags`, `writeJSON`, the factory variable). Works on both the Claude and the Codex provider. The database is opened read-only. The names are data in the prompt, numbered from 1; the prompt says "at most 20 rules" and that wishes keep the owner's words. A draft of more than 20 rules is printed whole; the screen makes the owner remove some.
+
+- [ ] **Step 1: Write the failing tests**
+
+```go
+func TestParseDraft(t *testing.T) // table
+// valid → rules with ids taken from the numbered list
+// number 999, action "hide", kind "phone", all arrays empty → that line becomes a wish, the others stay
+// not JSON, or no rules and no wishes → error
+func TestDraft_22RulesAreAllReturned(t *testing.T)
+func TestInboxSetupDraft_WritesNothing(t *testing.T) // every table compared before and after, on success and on failure
+func TestInboxSetupDraft_WordsNotInArguments(t *testing.T) // the words are not in the provider stub's argv
+func TestInboxSetupDraft_RefusedUnderAnAgent(t *testing.T)
+func TestInboxSetupDraft_NoBackgroundConsentNeeded(t *testing.T)
+func TestInboxSetupDraft_LocalOnlySource(t *testing.T) // Slack ticked: local model called; none available: stops with that reason, no cloud call
+func TestInboxSetupDraft_Timeout(t *testing.T) // context deadline from a fake factory: a clear error, exit != 0
+```
+
+- [ ] **Step 2:** Run `go test ./internal/inboxsetup/ ./cmd/ -run 'ParseDraft|Draft_|InboxSetupDraft'`. Expected: FAIL.
+- [ ] **Step 3:** Implement and register everywhere the guards ask.
+- [ ] **Step 4:** Run `go test ./internal/inboxsetup/ ./internal/prompts/`, `go test ./cmd/ -run 'InboxSetupDraft|LocalOnly|ModelCommands|ReplySchema|Audit' -timeout 20m`, `make test-swift FILTER=ModelCommandsTests`. Expected: PASS.
+- [ ] **Step 5:** Commit `feat(inbox): draft rules from the owner's words`.
+
+**Failures:** the command has no state, so a killed or failed call leaves nothing behind.
+
+---
+
+### Task 6: The list on the Mac and the iPhone
+
+**Depends on:** T3. **Weight:** hard. **Covers:** §1.4 (drawing), §1.8, P17.
+
+**Files:**
+- Modify: `WatchtowerInterface/Sources/WatchtowerInterface/Inbox/InboxListModel.swift`, `WatchtowerInterface/Sources/WatchtowerInterface/Text/TowerText.swift`, `WatchtowerDesktop/Sources/Views/Inbox/List/*`, `WatchtowerMobile/Sources/Features/Inbox/{InboxPhoneList,InboxPhoneText,InboxTabView}.swift`, `WatchtowerKit/Sources/WatchtowerSync/Sync/SliceRecord.swift` if it copies feed fields
+- Test: `WatchtowerInterface/Tests/WatchtowerInterfaceTests/Inbox/`, `WatchtowerDesktop/Tests/InboxListPanelTests.swift`, a new `WatchtowerMobile/Tests/InboxQuietStartTests.swift`, Kit slice tests
+
+**Interfaces — Consumes:** `CardGroup.folded`, `Feed.setup`, `Feed.folded`, `LegacyItem.rule`. **Produces:** `InboxListModel.folded: InboxFoldedGroup?` with `count: Int`, `entries: [InboxListEntry]`.
+
+The group is last, closed by default, titled "Folded by your rules · N". Opened rows show the rule's label as their second line. It is shown under All only, and not while `setup.state` is `new`. Its open state is kept while the window or the app lives. The phone's line while `new`: "Set up the Inbox on your Mac" / "Tell it what matters to you, and it shows here too."
+
+- [ ] **Step 1: Write the failing tests:** `testFoldedGroupIsLastAndClosed`, `testFoldedCardNeverCountsAsWaiting`, `testFeedWithoutNewFieldsDecodes` (setup nil, folded 0, list as before), `testOldClientDrawsFoldedCardAsMessages` (an `.unknown` group normalises to today or earlier with waiting 0), phone `testSetupLineOnlyWhileNew` (approvals and waiting rows above it; gone at `rules` and `skipped`), Kit `testSliceKeepsSetupFields`.
+- [ ] **Step 2:** Run `make interface-test FILTER=Inbox`. Expected: FAIL.
+- [ ] **Step 3:** Implement. **Step 4:** run it again, then `make test-swift FILTER='InboxListPanelTests|InboxListKeysTests|ActionStripAllKindsTests'`, `make kit-test FILTER=Slice`, `make mobile-test MOBILE_FILTER=InboxQuietStartTests`. Expected: PASS.
+- [ ] **Step 5:** Look at it: `make desktop-shots DESKTOP_SHOTS=<dir>` against screen 3, `make mobile-shots` against screen 8. Commit `feat(inbox): folded group and the phone's setup line`.
+
+**Failures:** the phone offline keeps the last slice; a Mac that goes back to an older version sends no `setup`, and the line is not drawn.
+
+---
+
+### Task 7: The setup screens on the Mac
+
+**Depends on:** T4, T5, T6, T17. **Weight:** hard. **Covers:** §1.5 screens 1, 2, 9, 10, 11, P6 (view model), P30 (screen).
+
+**Files:**
+- Create: `WatchtowerDesktop/Sources/ViewModels/InboxSetupViewModel.swift`, `WatchtowerDesktop/Sources/Views/Inbox/Setup/{InboxSetupView,InboxSetupCheckView,InboxGuessRow}.swift`, `WatchtowerDesktop/Tests/InboxSetupViewModelTests.swift`
+- Modify: `Views/Inbox/ActionStripView.swift` (the Inbox root: it holds the list and the reading pane), `Views/Inbox/Tune/InboxTuningPanel.swift`, `Views/Inbox/InboxLearnedRulesView.swift`, `ViewModels/InboxLearnedRulesViewModel.swift`, `AppState+Tower.swift`
+
+**Interfaces — Produces:**
+
+```swift
+@MainActor @Observable final class InboxSetupViewModel {
+    enum Screen: Equatable { case words, drafting, check, failed(String) }
+    enum Mode { case firstSetup, edit }              // edit = Tune
+    private(set) var screen: Screen
+    var words: String                                // kept as a draft in UserDefaults
+    var guessAnswers: [InboxGuess.ID: Bool]          // true = Important
+    private(set) var rules: [InboxRule]
+    private(set) var wishes: [String]
+    private(set) var saveError: String?
+    var canSetUp: Bool { get }                       // words or an Important guess
+    var tooManyLine: String? { get }                 // non-nil disables Looks Right
+    init(mode: Mode, tower: InboxSetupTower, draft: InboxSetupDrafting, defaults: UserDefaults)
+    func load() async
+    func setUp() async
+    func saveGuesses()                               // to the check screen, without AI
+    func remove(rule: InboxRule)
+    func looksRight() async
+    func skip() async                                // Just show what waits for me
+    func receive(words: String)                      // T8
+}
+```
+
+`InboxSetupTower` and `InboxSetupDrafting` are the two protocols the tests fake. The drafting process is a child of the app, ended with its process group on quit, on closing the pane and after 90 seconds. "Not really" is kept in memory only. The kept words draft is removed after a successful save. "Save My Guesses" opens the check screen: nothing is saved before Looks Right (§1.5). The skip button carries the number: "Just show what waits for me · N", without it at 0. A trash press in Learned Rules saves the list without that rule and the revision shown.
+
+- [ ] **Step 1: Write the failing tests**
+
+```swift
+func testNothingIsSavedBeforeLooksRight() async   // load, setUp, remove: 0 save calls
+func testSetUpNeedsWordsOrAGuess()
+func testDraftFailureKeepsWordsAndOffersGuesses() async // each of: no provider, network, timeout, unreadable
+func testSaveMyGuessesOnlyWithAnImportantOne()
+func testQuitDuringTheCallKeepsTheWords() async   // a new view model on the same defaults: screen .words, same words, 0 saves
+func testStaleSaveReloadsAndKeepsWords() async
+func testSaveFailureStaysOnTheCheckScreen() async
+func testTwentyTwoRules()                         // "Up to 20 rules. Remove 2 to go on"; after two removals nil
+func testNoRulesLeftStillSaves() async
+func testSkipSavesSkippedAndNoRules() async
+func testNoDataShowsOnlyTheField() async
+func testNewDraftInTuneReplacesTheShownListOnly() async
+func testLearnedRulesRemoveSavesTheRest() async
+func testApprovalsAreAboveTheSetup()              // the setup view's model lists the feed's approvals first
+```
+
+- [ ] **Step 2:** Run `make test-swift FILTER=InboxSetupViewModelTests`. Expected: FAIL.
+- [ ] **Step 3:** Implement from the design kit; read `docs/design/desktop-style-guide.md` first. "The Inbox starts fresh in this version" and its second line (screen 8) are drawn above the field when `freshStart == "done"` and the state is `new`.
+- [ ] **Step 4:** Run `make test-swift FILTER='InboxSetupViewModelTests|InboxLearnedRules|InboxTuningPanel|InboxReadingPane|ComposedTextRedrawTests'` and `make lint-swift`. Expected: PASS.
+- [ ] **Step 5:** Compare shots with screens 1, 2, 9, 10, 11 in light and dark. Commit `feat(inbox): set up from the owner's words`.
+
+**Race:** two windows, or the app and Tune: the revision decides, the second reloads with its words kept. **Tower unreachable:** the present Inbox error is shown, never the setup screen, since the state is not known.
+
+---
+
+### Task 8: The Set Up Inbox button in chats
+
+**Depends on:** T7. **Weight:** mechanical. **Covers:** §1.6, P9.
+
+**Files:**
+- Modify: `WatchtowerChatText/Sources/WatchtowerChatText/NavLink.swift`, `WatchtowerChat/Sources/ChatUI/Text/AllowedURLSchemes.swift`, `WatchtowerChat/Sources/ChatUI/Platform/macOS/{MarkdownView,MarkdownTextRun}.swift`, the phone's Markdown drawing, `WatchtowerDesktop/Sources/App/AppState+HelpChat.swift` (`openNavLink`), `internal/chat/prompt_sections.go:124`
+- Test: `WatchtowerDesktop/Tests/Core/NavLinkTests.swift`, `WatchtowerChatText` tests, `internal/chat` golden, a phone Markdown test
+
+**Interfaces — Produces:** `NavLink.inboxSetupWords(from url: URL) -> String?`: `""` without `words`; nil for another host, another or a repeated parameter, a path, a fragment, a user or a port.
+
+- [ ] **Step 1: Write the failing tests:** `testInboxSetupWords` (percent-decoded; a newline kept as a space; `\u{0}`, `\u{202E}` and other control or direction characters removed; 1,001 characters → the first 1,000), `testOtherParametersAreRejected`, `testWordsOnAnotherScreenAreRejected`, `testOpeningTheLinkSavesNothing` (a tower fake counts 0 calls to save), `testWhenSetUpItOpensTune`, phone `testSetUpButtonIsALineOnThePhone` ("Set up the Inbox on your Mac"). **Step 2:** run `make chattext-test`: FAIL.
+- [ ] **Step 3:** Implement. The words typed in the field before the button was pressed are not lost: the new words go after them on a new line. The chat rule names the link only for a request to set up or change what the Inbox shows.
+- [ ] **Step 4:** Run `make chattext-test`, `make test-swift FILTER='NavLinkTests|HelpChatPolicyTests'`, `go test ./internal/chat/` (`-update` for `system_prompt_main.golden`; only the link rule may differ), `make mobile-test MOBILE_FILTER=Markdown`. Expected: PASS. Commit `feat(chat): a button that opens the Inbox setup`.
+
+**Failure:** a link that cannot be read is plain text, as unknown screens are today.
+
+---
+
+### Task 9: What was already seen
+
+**Depends on:** T3. **Weight:** hard. **Covers:** §1.7 "Old things must not come back", C1, C7, P12, P29.
+
+**Files:**
+- Create: `internal/freshstart/{seen,version}.go`, `internal/freshstart/seen_test.go`, `internal/inbox/fresh_start_detect_test.go`
+- Modify: `internal/inbox/{gmail,imap,calendar,jira,linear}_detector.go`, the Slack candidate queries in `pipeline.go`, `backfill.go`
+
+**Interfaces — Produces:**
+
+```go
+package freshstart
+
+type Kind string // mail, event, issue, comment
+type Record struct {
+	Source    string // google, imap, calendar, jira, linear
+	AccountID int64
+	Kind      Kind
+	Ref, Version string
+}
+// Snapshot is the set stored at the fresh start; T is 0 when there was none.
+type Snapshot struct{ T int64 /* … */ }
+func Load(ctx context.Context, q Queryer) (*Snapshot, error)
+func (s *Snapshot) Seen(r Record) bool
+func (s *Snapshot) MessageSeen(syncedAt int64) bool // Slack: T > 0 && syncedAt < T
+type Event struct{ Start, End, Status string; AllDay bool; Attendees []string }
+func EventVersion(e Event, ownerEmails []string) string
+func EventAccount(calendarID string, accountID *int64) (source string, account int64)
+```
+
+`EventVersion` is `<start>|<end>|<status>|<owner>`: moments as Unix seconds, an all-day event as its two dates, `owner` is `yes`, `no` or `unknown`. `Seen` treats `unknown` in the stored version as equal to anything. Each detector loads one snapshot per pass and asks after its read; the read, its range and the watermark do not change. `BackfillMentionsResult` gains `Stored int`, printed as "N were stored before the Inbox was cleared".
+
+- [ ] **Step 1: Write the failing tests**
+
+`TestFreshStart_OldThingsStayGone`: a table over Slack, Gmail, IMAP, Google calendar, CalDAV, ICS, Jira issue, Jira comment, Linear issue, Linear comment. Each source runs these cases; the wanted result is "item" or "none":
+
+| Case | Result |
+|---|---|
+| stored before `T` | none |
+| stored before `T`, synced again after it (`synced_at` rewritten where the source does so) | none |
+| dated before `T` and after the watermark, first stored after `T` | item |
+| the same, with a watermark frozen long before `T` | item |
+| row deleted and stored again after `T` | none |
+| Jira, Linear issue changed after `T` | item |
+| comment stored before `T`, edited after it | none |
+| event moved, cancelled, or the owner added after `T` | item |
+| event deleted, then stored again with another time | item |
+| event with a new title, a new `updated_at` or the owner's answer | none |
+| ICS event without LAST-MODIFIED whose DTSTAMP changes on each export | none |
+| owner's email unknown at `T`, known later | none |
+
+Also `TestEventVersion_SameMomentOtherZone`, `TestEventVersion_AllDayIgnoresZone`, `TestSlack_TheSecondOfTStillArrives`, `TestBackfill_SkipsAndSaysHowMany`, `TestSnapshot_NoFreshStart` (nothing is ever seen), `TestEventAccount` (`caldav:7`, `ics:9`, a Google calendar, a calendar with no account → 0).
+
+- [ ] **Step 2:** Run `go test ./internal/freshstart/ ./internal/inbox/ -run 'FreshStart|EventVersion|Snapshot|EventAccount|Backfill|TheSecond'`. Expected: FAIL.
+- [ ] **Step 3:** Implement. Until T10 the tests write the snapshot rows by hand.
+- [ ] **Step 4:** Run `go test ./internal/freshstart/ ./internal/inbox/ ./internal/calendar/... ./cmd/ -run 'FreshStart|Inbox09|Detect|Backfill|EventVersion|Snapshot' -timeout 20m`. Expected: PASS, `TestInbox09_*` and `TestInboxDetectors_ReadARangeNotTheTable` unchanged.
+- [ ] **Step 5:** Commit `feat(inbox): detectors know what was seen before the fresh start`.
+
+**Failure:** the snapshot cannot be read → the detector's pass fails and the watermark stays; it never treats an old record as new.
+
+---
+
+### Task 10: The fresh start
+
+**Depends on:** T4, T7, T9. **Weight:** hard. **Covers:** §1.7, D4, D5, D8, P10–P15, P18 (second half), `INBOX-11`, the `FOLDER-01` exception.
+
+**Files:**
+- Create: `internal/freshstart/run.go`, `internal/freshstart/run_test.go`, `cmd/fresh_start_test.go`
+- Modify: `cmd/sync.go` (the lease step from T2), `internal/db/automation_runs.go` (`commitRunTx`), `internal/inboxfeed/{legacy,act,approvals}.go`, `internal/db/track_events.go:299,306,353,413`, `WatchtowerDesktop/.../TrackEventQueries.swift:35`, the Inbox pane for a gone card, `docs/inventory/{inbox-pulse,inbox-folders}.md`
+
+**Interfaces — Produces:**
+
+```go
+// Run does §1.7's seven steps in one transaction. Done is false when
+// fresh_start was not pending. On an error it stores fresh_start_error in a
+// second transaction and returns the first error.
+func Run(ctx context.Context, d *db.DB, now func() time.Time) (done bool, err error)
+```
+
+The lease step in `cmd/sync.go` becomes: if this process has not tried yet and this Mac is not the always-on host, `Run`; then `RematchOpenInboxItems`. `pending` is read again inside the transaction, so two daemons cannot both delete. The host never calls `Run`, whatever `inbox_setup` says there.
+
+`commitRunTx` compares `automation_runs.started_at` (ISO text, whole seconds) with `T`: for a run with `started_at <= T` (same second counts as before) its outputs of kind `inbox` are dropped and one journal line is written, "The Inbox was cleared while this ran, so its card was not added". Reports and briefing outputs are kept. The feed's legacy readers of day plans, tracks and ideas add "changed after `T`".
+
+- [ ] **Step 1: Write the failing tests**
+
+```go
+func TestFreshStart_DeletesExactlyTheList(t *testing.T)
+// P10: a row in every table of the schema (fails when a new table has none). Compare all tables before and after.
+// Changed: inbox_items, situation_signals, automation_outputs(kind inbox), briefings, inbox_folder_routes,
+// inbox_folders(owner), inbox_folder_state, inbox_setup, inbox_fresh_seen, track_events.source_permalink,
+// day_plans.briefing_id. inbox_last_processed_ts is equal
+func TestFreshStart_FaultAtEachStatement(t *testing.T) // P11: all tables equal, still pending, error stored; the next Run works
+func TestFreshStart_ErrorCannotBeWritten(t *testing.T) // still pending, no panic
+func TestFreshStart_KilledBeforeCommit(t *testing.T)   // helper process killed inside the transaction; reopened: pending, old rows
+func TestFreshStart_OnlyOnce(t *testing.T)             // a second Run, and two at once: one deletion
+func TestFreshStart_NotOnANewInstall(t *testing.T)
+func TestFreshStart_RunStartedBefore(t *testing.T)     // P13: no card, run succeeded, journal line; a run started after T keeps its card
+func TestFreshStart_ApprovalsAndLinksSurvive(t *testing.T) // P15: approve, edit, dismiss an action naming a deleted item; target's link; track event's Slack link
+func TestFreshStart_UsedModulesStaySetUp(t *testing.T) // P18: module_state equal for all twelve
+func TestFreshStart_AccountlessCalendar(t *testing.T)
+func TestFreshStart_NestedFolders(t *testing.T)        // children before parents; Root and Needs approval stay; revision +1
+func TestFeed_NothingOldIsDrawnAfterT(t *testing.T)    // day plan, track, idea last changed at T: not drawn; T+1: drawn
+func TestAct_GoneCard(t *testing.T)                    // "no longer in the Inbox"
+
+func TestDaemon_FreshStartWaitsForTheLease(t *testing.T)
+// P14: held by the host → 0 runs; handback finished → 1, before the first detector and before a built-in; a later loss and return → 0 more
+func TestDaemon_HostNeverRunsIt(t *testing.T)
+func TestDaemon_FailureLetsTheDaemonStart(t *testing.T) // old Inbox served; no second try in this process
+func TestAOH_HandoverAfterFreshStart(t *testing.T)      // the host's copy has no old item and knows what is seen
+```
+
+Swift `testOldTrackEventKeepsItsSlackLink`, `testOpenCardGoneAfterFreshStart`.
+
+- [ ] **Step 2:** Run `go test ./internal/freshstart/ ./internal/daemon/ ./internal/inboxfeed/ -run 'FreshStart|NothingOld|GoneCard|HostNever|FailureLets'`. Expected: FAIL.
+- [ ] **Step 3:** Implement with the `fault("…")` seam of `internal/db/wipe_llm.go`, one name per statement. Events are read into memory first, then written: no open rows during writes.
+- [ ] **Step 4:** Run `go test ./internal/freshstart/ ./internal/daemon/ ./internal/inboxfeed/ ./internal/automations/... ./internal/aoh/... ./internal/inbox/ ./internal/db/`, `go test ./cmd/ -run 'FreshStart|AOH' -timeout 20m`, `make test-swift FILTER='TrackEventQueries|InboxReadingPane|InboxTrackPane'`. Expected: PASS, `TestFolder01_*`, `TestFolder02_*`, `TestApproval01_*` unchanged.
+- [ ] **Step 5:** Write `INBOX-10`, `INBOX-11` and the one-time `FOLDER-01` exception (ask #3265). Commit `feat(inbox): start fresh once`.
+
+**Writers and races:** the Desktop, the CLI, runs and detectors write the same tables; `BEGIN IMMEDIATE` orders them, what commits first is deleted, what commits later stays, except a card of a run from before `T`.
+
+---
+
+### Task 11: The module table and its state
+
+**Depends on:** T1. **Weight:** hard. **Covers:** §2.1–2.3, P19 (state), P20.
+
+**Files:**
+- Create: `WatchtowerDesktop/Sources/WatchtowerCore/Services/ModuleTable.swift`, `WatchtowerCore/Database/Queries/ModuleStateQueries.swift`, `WatchtowerDesktop/Sources/Services/ModuleStateStore.swift`, `Views/Components/ModuleNotSetUpView.swift`, `Tests/Core/ModuleTableTests.swift`, `Tests/Core/ModuleStateQueriesTests.swift`, `Tests/ModuleStateStoreTests.swift`
+- Modify: `Views/Components/TabEmptyState.swift`, `WatchtowerCore/Services/EmptyStateCopy.swift:59`, `WatchtowerCore/Database/Queries/ReadinessQueries.swift`
+
+**Interfaces — Produces:**
+
+```swift
+package enum ModuleID: String, CaseIterable, Sendable { // rawValue as in T1, this order everywhere
+    case workbench, watchman, meetings, catchUp = "catch-up", digests, people, memory, statistics, tracks
+    case morningBrief = "morning-brief", ideaFinder = "idea-finder", trackMyThreads = "track-my-threads"
+}
+package struct ModuleRow: Sendable { let id: ModuleID; let name, sentence: String; let needs: ModuleNeed; let tab: SidebarDestination? }
+package enum ModuleNeed: Equatable, Sendable { case nothing, source(ReadinessFeature), folder, workbench }
+package enum ModuleTable { static let rows: [ModuleRow] }
+
+package enum ModuleStateQueries { // writes happen only here
+    static func fetch(_ db: Database) throws -> [ModuleID: ModuleState]
+    static func withOutput(_ db: Database) throws -> Set<ModuleID>          // T1's table
+    static func markSetUp(_ db: Database, _ id: ModuleID, at: Int64) throws // clears removed_at; keeps the first set_up_at
+    static func remove(_ db: Database, _ id: ModuleID, at: Int64) throws -> Bool // only WHERE set_up_at IS NULL
+    static func bringBack(_ db: Database, _ id: ModuleID) throws
+}
+@MainActor @Observable final class ModuleStateStore {
+    enum Presence { case unknown, notSetUp, gettingReady, setUp, removed }
+    func presence(_ id: ModuleID) -> Presence
+    var notSetUp: [ModuleRow] { get }; var removed: [ModuleRow] { get }
+    func tryModule(_ id: ModuleID) -> ModuleStep   // .turnOn, .connect(source), .explain
+    func remove(_ id: ModuleID) async -> String?   // nil, or the reason nothing was removed
+    func bringBack(_ id: ModuleID) async
+    func outputsChanged(_ found: Set<ModuleID>) async // from ModuleStateQueries.withOutput
+}
+struct ModuleNotSetUpView: View { enum Size { case compact, full } }
+```
+
+If `SidebarDestination` cannot be seen from Core, `tab` is its raw value. Words for Workbench, Watchman and Idea finder come from screens 4, 5 and 12; the other sentences reuse `EmptyStateCopyTable`. Every not-set-up case of `TabEmptyState` draws `ModuleNotSetUpView(.full)`; its "getting ready" and "used but empty" cases stay.
+
+- [ ] **Step 1: Write the failing tests:** `testEveryModuleHasARow` (12 rows; name, sentence and need not empty), `testUnknownReadinessDrawsNothing`, `testOnWithSourceAndNoOutputIsGettingReady`, `testSetUpNeverGoesBack` (output gone, switch off), `testSetUpThenRemove` and `testRemoveThenSetUp` (P20: both end set up, not removed), `testRemoveTurnsTheSwitchOffFirst`, `testRemoveWithAFailedSwitchMarksNothing`, `testQuitBetweenTheTwoWrites` (a new store: off, visible, Try), `testBringBackLeavesItOffAndTryTurnsItOn`, `testRemoveOffersNothingWhenSetUp`, `testFailedWriteShowsTheReason`, `testOutputTableMatchesTheMigration` (one row per output table: `withOutput` names that module and no other).
+- [ ] **Step 2:** Run `make test-swift FILTER='ModuleTableTests|ModuleStateQueriesTests|ModuleStateStoreTests'`. Expected: FAIL.
+- [ ] **Step 3:** Implement. **Step 4:** the same, plus `FILTER='EmptyState|InboxDayPaneTests|FeatureReadinessTests|GettingReadyTests|WatchmanJournalCopyTests|ViewDatabaseWriteCallSiteTests'`. Expected: PASS; each present case is kept for the new component.
+- [ ] **Step 5:** Commit `feat(desktop): one look for a module that is not set up`.
+
+**Writers and races:** only the Desktop writes; two windows share one store; the SQL condition decides Remove against set up.
+
+---
+
+### Task 12: Modules on Home, in the sidebar and in Settings
+
+**Depends on:** T11. **Weight:** hard. **Covers:** §2.3, §2.4 (Home, sidebar, tab), P19, P22 (Home), `MODULE-01`.
+
+**Files:**
+- Modify: `Views/Home/{HomeView.swift:269-323,HomeGridLayout.swift}`, `Views/Sidebar/SidebarView.swift:55-66,420-441`, `Views/Settings/{FeatureManagerSection,FeaturesSettings}.swift`, `App/Navigation.swift:517` (`fallbackDestination`), the module tabs' callers of `TabEmptyState`, `docs/inventory/features.md`
+- Test: `HomeViewTests*.swift`, `SidebarSectionTests.swift`, `HomeLinkTests.swift`, a new `Tests/ModuleSurfacesTests.swift`
+
+**Interfaces — Consumes:** `ModuleStateStore`. **Produces:** `HomeModuleRows(rows: [ModuleRow], isUnfolded: Bool) -> (shown: [ModuleRow], more: Int)`; `HiddenItems.merged(userHidden:removed:) -> [HiddenItem]`; `HomeGridHeights.watchman` becomes `CGFloat?`, and nil closes the gap.
+
+- [ ] **Step 1: Write the failing tests:** `testHomeShowsTwoRowsThenMore` (5 → 2 and "3 more"; unfolded → 5; leaving Home folds it), `testRemovedModuleIsGoneEverywhere` and `testBringBackShowsItEverywhere` (Home, sidebar, tab, Settings from one store), `testOpenTabOfARemovedModuleGoesHome`, `testHiddenListHasEachItemOnce` (hidden by the user and removed), `testBringBackFromHiddenListKeepsTheUserHiding`, `testGridClosesTheGapWithoutWatchman`, `testHomeSuggestionsTakeAtMost15Percent` (default window size, Inbox set up, all 12 modules not set up), `testUsedModuleHasNoRemove`.
+- [ ] **Step 2:** Run `make test-swift FILTER='ModuleSurfacesTests|HomeViewTests|SidebarSectionTests|HomeLinkTests'`. Expected: FAIL.
+- [ ] **Step 3:** Implement; "Removed modules" in Settings appears only when there is one (screen 12). **Step 4:** the same filter: PASS.
+- [ ] **Step 5:** Compare shots with screens 4, 5 and 12. Write `MODULE-01`. Commit `feat(desktop): try, remove and bring back modules`.
+
+**Failure and restart:** every surface reads the store, which reads the table; nothing is kept in a view except whether Home is unfolded.
+
+---
+
+### Task 13: The first workbench is explained before a panel opens
+
+**Depends on:** T11. **Weight:** mechanical. **Covers:** §2.5, P21.
+
+**Files:** Modify `Views/Workbench/WorkbenchesView.swift:140,218,272,282`, `ViewModels/WorkbenchesViewModel.swift`, Home's workbench empty state. Test `Tests/WorkbenchFirstFolderTests.swift` (create).
+
+**Interfaces — Produces:** `WorkbenchesViewModel.addWorkbench(from: WorkbenchEntry) -> WorkbenchStep` with `WorkbenchEntry: CaseIterable { tab, home, emptyState, menu, chooseFolderButton }` and `WorkbenchStep { explain, openPanel }`.
+
+- [ ] **Step 1: Write the failing tests:** `testNoWorkbenchEveryEntryExplains` (over `allCases`; only `chooseFolderButton` gives `.openPanel`), `testWithAWorkbenchThePanelOpensAsToday`, `testCancelReturnsToTheExplanation`, `testFirstFolderMarksTheModuleSetUp`, `testFailedCreationStaysOnTheExplanationWithTheReason`. **Step 2:** `make test-swift FILTER=WorkbenchFirstFolderTests`: FAIL.
+- [ ] **Step 3:** Implement with the words of screen 5; `NSOpenPanel` is opened in one place only. **Step 4:** the same plus `FILTER='WorkbenchesViewModel|EmptyStateTabWiringTests'`: PASS. **Step 5:** commit `feat(workbench): explain before the first folder`.
+
+**Restart** in the middle: no workbench was written, so the explanation is shown again.
+
+---
+
+### Task 14: Onboarding goals start unchosen
+
+**Depends on:** T1. **Weight:** mechanical. **Covers:** §2.6, D6, P23.
+
+**Files:** Modify `WatchtowerCore/Services/OnboardingGoalsModel.swift:106-309`, `App/OnboardingGoalsModel+Production.swift`, `WatchtowerCore/Services/OnboardingStateMachineV2.swift:62`. Test `OnboardingGoalsModelTests`, `OnboardingFeaturePlanTests`, `OnboardingGoalsStepTests`, `Tests/Core/OnboardingStateMachineV2Tests.swift`.
+
+**Interfaces:** `OnboardingGoalsModel` keeps its API; only a first run's starting set changes, to empty.
+
+- [ ] **Step 1: Write the failing tests:** `testFirstRunStartsEmpty`, `testContinueWithNothingChosenTurnsAllOffExceptAlwaysOn` (knowledge search and attention detection stay on), `testConnectIsStillShownWithNoGoals`, `testRerunShowsWhatIsOnNow`, `testQuitOnTheGoalsStepKeepsTheChoice` (saved goals win over the empty default), `testFailedSubmitStaysOnTheStep`, `testExistingInstallKeepsItsSwitches`. **Step 2:** `make test-swift FILTER=Onboarding`: FAIL.
+- [ ] **Step 3:** Implement. **Step 4:** the same: PASS. **Step 5:** commit `feat(onboarding): goals start unchosen`, naming asks #756 and #3264 in the body.
+
+---
+
+### Task 15: New target: Create, Brainstorm, Split into several
+
+**Depends on:** none. **Weight:** hard. **Covers:** part 3 (sheet), D2, D7, P24, P25 (creation).
+
+**Files:** Modify `Views/Targets/CreateTargetSheet.swift:228,313`, `WatchtowerCore/Services/TargetComposerLogic.swift:15`, `docs/inventory/targets.md` (`TGT-BRIEF-02`), `docs/features/target-brief-chat.md`. Create `ViewModels/TargetCreationModel.swift`, `Tests/TargetCreationModelTests.swift`. Test also `TargetComposerLogicTests`, `ComposedTextRedrawTests`.
+
+**Interfaces — Produces:**
+
+```swift
+package static func split(_ text: String) -> (title: String, intent: String) // TargetComposerLogic; title ≤ 120 characters
+@MainActor @Observable final class TargetCreationModel {
+    private(set) var isCreating: Bool; private(set) var errorText: String?
+    func create(_ text: String, prefill: TargetPrefill?) async -> Target?
+    func brainstorm(_ text: String, prefill: TargetPrefill?) async -> Target? // create, then TargetBriefCenter.startBrief(target:text:)
+}
+```
+
+- [ ] **Step 1: Write the failing tests:** `testSplitKeepsEveryCharacter` (one line → intent `""`; many lines → the rest, unchanged; empty first lines skipped; a 300-character line → its first 120 as the title and the whole line first in the intent; 120 → not cut; 121 emoji of several code points → counted as characters), `testCreateCallsNoAI` (a brief centre that fails the test), `testCreateSetsNoDueDate`, `testCreateFailureKeepsTheTextAndTheReason`, `testTwoQuickEntersMakeOneTarget`, `testBrainstormCreatesFirst` (the row exists when the centre is called), `testBrainstormWithoutAProviderKeepsTheTarget` (the text is in the chat's box), `testPrefillStillLinksItsSource`, `testBlankTextCannotBeCreated`. **Step 2:** `make test-swift FILTER='TargetCreationModelTests|TargetComposerLogicTests'`: FAIL.
+- [ ] **Step 3:** Implement: Create is prominent on Enter, Brainstorm on ⌘Enter, Shift+Enter a new line, "Split into several…" runs `runExtract` unchanged. Text still being composed or dictated is committed first (`ComposedText.commit()`). Rewrite `TGT-BRIEF-02` to the wording of D7 with asks #3264 and #3265. **Step 4:** the same plus `FILTER='ComposedTextRedrawTests|TargetBriefCenterTests'`: PASS. **Step 5:** compare with screen 6, commit `feat(targets): Enter only creates`.
+
+**Restart** after creation and before the first message: the target has its full text; its page offers Brainstorm while its chat is empty (`testBrainstormFromTheTargetPage`).
+
+---
+
+### Task 16: The brainstorm chat never applies by itself
+
+**Depends on:** T1, T15. **Weight:** hard. **Covers:** part 3 (instructions), P25.
+
+**Files:** Modify `ViewModels/TargetChatViewModel.swift:422-470,540,561,1037`, `Services/TargetBriefCenter.swift:162`, `WatchtowerCore/Database/Queries/ChatConversationQueries.swift`. Test `TargetChatViewModelTests`, `TargetBriefCenterTests`, `Tests/Core/ChatConversationQueriesTests.swift`.
+
+**Interfaces — Produces:** `enum BrainstormState: String { case none = "", open, accepted }`; `ChatConversationQueries.setBrainstorm(_ db: Database, conversationID: Int64, _ state: BrainstormState) throws`; `startBrief(target:text:brainstorm: Bool)`; `buildSystemPrompt` gains `brainstorm: Bool`.
+
+The mark is written as `open` in the transaction that creates the conversation, before the first message is sent. In `surfaceActions`, while the state is `open`, no action applies by itself and the card is a proposal. Accepting the first card writes `accepted` in the transaction that marks the card applied; dismissing changes nothing. The transition is one way: a second Brainstorm on the same target sets `open` again.
+
+The new block goes directly before `ChatQuestionsContract.promptBlock`:
+
+```text
+BRAINSTORM: The owner wants to think this target through before it is worked on.
+Ask at most three questions, one at a time, each about what would change the
+target most. Offer ready answers where they fit. When the owner says "Enough,
+write it down", or after the third answer, stop asking. Then propose the text
+of the target with an update_intent action in propose mode. Never apply it
+yourself. Set a due date only if the owner named one.
+```
+
+- [ ] **Step 1: Write the failing tests:** `testExecuteBecomesAProposalWhileOpen`, `testAfterTheFirstAcceptExecuteAppliesAsToday`, `testDismissKeepsItOpen`, `testMarkSurvivesARestart` (a new view model on the same database: still a proposal), `testRetryAfterAPartialReplyKeepsTheMark`, `testBrainstormBlockIsBeforeTheQuestionsBlock`, `testOrdinaryChatPromptIsUnchanged` (byte-equal), `testBusyChatPutsTheTextInTheBox`, `testFailedMarkSendsNothing` (the write fails: no message goes out and the reason is shown). **Step 2:** `make test-swift FILTER=TargetChatViewModelTests`: FAIL.
+- [ ] **Step 3:** Implement. **Step 4:** `FILTER='TargetChatViewModelTests|TargetBriefCenterTests|ChatConversationQueriesTests|TargetActionExecutorTests'`: PASS, `TGT-BRIEF-01` and `-03` guards unchanged. **Step 5:** commit `feat(targets): brainstorm asks first and only proposes`.
+
+---
+
+### Task 17: The same "?" on every tab
+
+**Depends on:** none. **Weight:** hard. **Covers:** §4.1, P26, P27.
+
+**Files:** Create `DesignKit/ScreenHelpButton.swift`, `WatchtowerCore/Services/ScreenHelpTable.swift`, `Tests/ScreenHelpTests.swift`. Modify each tab's header, `App/AppState+HelpChat.swift:39`, `Views/Chat/HelpChatPanel.swift`, `Views/Inbox/ActionStripView.swift`, `Views/Inbox/ReactionCheatSheetView.swift`, `docs/features/in-app-help.md`.
+
+**Interfaces — Produces:**
+
+```swift
+struct ScreenHelp { let title: String; let questions: [ScreenQuestion] } // exactly three
+enum ScreenQuestion: Equatable { case ask(String), reactionCheatSheet }
+enum ScreenHelpTable { static func help(for: SidebarDestination) -> ScreenHelp } // a switch without default
+struct ScreenHelpButton: View { init(destination: SidebarDestination) }
+```
+
+Questions for all 16 cases are written in this task: short, answerable from `docs/guide/`, and for Targets those of screen 7. The title is "About <tab>".
+
+- [ ] **Step 1: Write the failing tests:** `testEveryDestinationHasThreeQuestions` (over `allCases`: three, different, none empty), `testEveryTabHeaderHasTheButton` (the wiring over `allCases`), `testPressingAQuestionSendsIt`, `testNoProviderDisablesQuestionsAndShowsTheReason`, `testCheatSheetOpensWithoutAProvider` (P27: no chat call), `testRunningReplyIsKeptAndTheQuestionWaitsInTheBox`, `testOnChatsTheButtonOpensThePanelAndCommandSlashTheComposer`, `testInboxHasOneQuestionMark`. **Step 2:** `make test-swift FILTER=ScreenHelpTests`: FAIL.
+- [ ] **Step 3:** Implement. The question is sent with `openHelpChat(prefill:)`'s own screen context. **Step 4:** `FILTER='ScreenHelpTests|HelpChatPolicyTests|ActionStripActionsViewTests|InboxReadingPaneTests|NoOwnerEmptyStateViewTests'`: PASS. **Step 5:** shots of every tab: the button is in the same place. Commit `feat(help): the same question mark on every tab`.
+
+**Failure and restart:** the panel's present errors and Retry apply; a question not yet sent when the app quits is not sent later.
+
+---
+
+### Task 18: The short brief
+
+**Depends on:** none (merges with T3 as the lanes section says). **Weight:** hard. **Covers:** §4.2, C4, P28.
+
+**Files:** Create `internal/inboxfeed/shortbrief.go`, `shortbrief_test.go`, `internal/inboxfeed/testdata/short_brief_cases.json`. Modify `internal/tower/api/inbox.go`, `internal/inboxfeed/legacy.go:153,549`, `WatchtowerInterface/…/Inbox/`, the Mac's brief card, `WatchtowerMobile/Sources/Features/Inbox/`. Test the interface package, `Tests/InboxShortBriefTests.swift`, a phone test.
+
+**Interfaces — Produces:**
+
+```go
+type BriefLine struct { // LegacySection.Short *ShortBrief, omitempty
+	Title, Reason string
+	Action        BriefAction // reply, prepare, open
+	RefKind       string      // inbox_item, target, track, issue, event
+	RefID         string
+}
+type ShortBrief struct{ Lines []BriefLine } // non-nil with no lines: "Nothing of yours is urgent today"
+func shortBrief(b *briefing.DailyBriefing, facts briefFacts, today time.Time) *api.ShortBrief
+```
+
+JSON names are snake_case. Attention `source_type` that qualify: `inbox`, `target`, `jira`, and `calendar` or `event`; `track`, `digest`, `people`, `project` and `automation` do not. An attention item without a reason does not qualify. Reply needs an open inbox item from a person whose source can be answered; else Open. `issue` opens through the present issue link. Reasons for dates: "Overdue since <date>", "Due today", "Due tomorrow", "Due <weekday, date>". "One record" is the same kind and id; a target and the inbox item it was made from are one record. The attention item's reason is kept.
+
+- [ ] **Step 1: Write the failing tests**, all from `short_brief_cases.json`, read by Go and by the interface package: none → empty lines; seven → three in the spec's order; attention and `your_day` about one target → one line; a deleted item, a done target, a cancelled event → not a line; no reason, no due date → not a line; an old brief without the newer fields; a `source_id` that is not a number; the same brief the day after (yesterday's "Due today" reads "Overdue since …"). Then `testNoShortBriefFromAnOlderTowerDrawsTheOldCard`, `testWhatElseHappenedHoldsTheRestUnchanged`, `testEachActionOpensItsRecord`, and on the phone `testShortBriefMatchesTheMac`. **Step 2:** `go test ./internal/inboxfeed/ -run ShortBrief`: FAIL.
+- [ ] **Step 3:** Implement; facts come from the feed's own read transaction; `make gen-interface`. **Step 4:** `go test ./internal/inboxfeed/ ./internal/tower/... ./internal/hub/slices/...`, `go test ./internal/db/ -run LIVE01`, `make interface-test`, `make test-swift FILTER='InboxShortBrief|InboxDayPaneTests|InboxBrief'`, `make mobile-test MOBILE_FILTER=Brief`: PASS. **Step 5:** compare with screen 3, commit `feat(inbox): a brief of at most three lines`.
+
+**Race:** a record closed after the feed was built: the press answers as any press on a closed record does, and the next feed has no such line. **Failure:** a brief that cannot be read gives `Short` nil and the present card.
+
+---
+
+### Task 19: The Inbox line "Not set up"
+
+**Depends on:** T7, T12. **Weight:** mechanical. **Covers:** §2.4 (Inbox), P19 (Inbox line), P22 (Inbox).
+
+**Files:** Create `Views/Inbox/List/InboxNotSetUpLine.swift`, `Tests/InboxNotSetUpLineTests.swift`. Modify `Views/Inbox/List/InboxListPanel.swift`.
+
+**Interfaces — Consumes:** `ModuleStateStore.notSetUp`, `Feed.setup`. **Produces:** `InboxNotSetUpLine.modules(store:setupState:) -> [ModuleRow]`.
+
+- [ ] **Step 1: Write the failing tests:** `testLineNamesOnlyTheThreeInboxModules`, `testNoLineWhileNewOrUnknown`, `testLineAfterSkippedToo`, `testShowUnfoldsCompactRows`, `testRemoveInTheLineRemovesItOnHomeToo`, `testNoModulesNoLine`, `testInboxSuggestionsTakeAtMost15Percent` (default size). **Step 2:** `make test-swift FILTER=InboxNotSetUpLineTests`: FAIL.
+- [ ] **Step 3:** Implement: "Not set up: Idea finder, Track my threads" and **Show**, below the folded group. **Step 4:** the same: PASS. **Step 5:** compare with screen 3, commit `feat(inbox): one line for what is not set up`.
+
+---
+
+### Task 20: Documents, a rehearsal on a copy, the gate and the PR
+
+**Depends on:** all. **Weight:** hard. **Covers:** "Documents changed with the code", "Order and gates".
+
+**Files:** Create `docs/features/quiet-start.md`. Modify `docs/features/README.md`, `CLAUDE.md` (one line), `docs/features/{inbox-core,inbox-folders,target-brief-chat,feature-manager,first-run,onboarding-v2,in-app-help,always-on-hub}.md`, `docs/guide/features/{inbox,inbox-tune,targets,briefings,home}.md`, the first-run pages in `docs/guide/start/`, the shortcuts in `docs/guide/reference/`, the release notes.
+
+- [ ] **Step 1:** Write the documents after `docs/guide/WRITING.md`; pages stay under 8 KB. The release notes start with: "This version clears your Inbox once, folders included. Targets, chats, automations and synced messages stay." Run `go test ./docs/guide/ ./internal/kb/ ./internal/learn/`. Expected: PASS.
+- [ ] **Step 2: Rehearse on a copy.** The owner names the database. Make the copy with the **installed** app's tools, into a new workspace folder outside the repo; a repo-built binary opens only that copy, with syncing and model calls off. A database encrypted for the installed app may refuse a repo-built binary (`docs/features/db-encryption.md`): then the rehearsal uses a signed test build, never the live file. Check: the counts per table before and after differ only as `TestFreshStart_DeletesExactlyTheList` allows; the open approvals are the same; the step's duration (write it in the PR; if the write lock is held longer than 5 seconds, tell the owner before the PR); a second start deletes nothing; no old item returns after one detector pass. Only counts and durations go into the report, no content. Ask the owner before deleting the copy.
+- [ ] **Step 3:** Walk through screens 1–12 in the built app on a fresh workspace and on the copy, and on the iPhone simulator.
+- [ ] **Step 4:** Merge `origin/main` into the umbrella, renumber the migration if needed, run the full gate, then the final review of the whole branch (`debate-review`, whose panel has codex in it). Fix until it converges.
+- [ ] **Step 5:** `scripts/leak-check.sh origin/main..HEAD`, push, one PR `feature/quiet-start` → `main`. Its body names the rehearsal's result, the Linux jobs CI must run, and that the release clears the Inbox. Merge only when CI is green, read from the jobs' conclusions.
+
+**A failure after the release:** the deletion cannot be undone (D5). A failed fresh start leaves the old Inbox and tries again at the next start; the reason is in `inbox_setup.fresh_start_error` and the daemon log.
+
+---
+
+## Where each promise is tested
+
+| Promise | Task | Promise | Task | Promise | Task |
+|---|---|---|---|---|---|
+| P1 | 2 | P11 | 10 | P21 | 13 |
+| P2 | 2 | P12 | 9 | P22 | 12, 19 |
+| P3 | 2, 4 | P13 | 10 | P23 | 14 |
+| P4 | 3 | P14 | 10 | P24 | 15 |
+| P5 | 3 | P15 | 10 | P25 | 15, 16 |
+| P6 | 4, 5, 7 | P16 | 1 | P26 | 17 |
+| P7 | 5 | P17 | 6 | P27 | 17 |
+| P8 | 5 | P18 | 1, 10 | P28 | 18 |
+| P9 | 8 | P19 | 11, 12, 19 | P29 | 1, 9 |
+| P10 | 10 | P20 | 11 | P30 | 4, 5, 7 |
