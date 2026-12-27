@@ -216,6 +216,34 @@ final class BrowserSessionPanelTests: XCTestCase {
 
     // MARK: - In a split
 
+    /// Closed while it was expanded, a panel comes back beside its session.
+    func testAReopenedPanelIsNotExpanded() async throws {
+        let page = try await page(fits: true)
+        let (other, _) = try await split(page)
+        page.panel.open()
+        OwnerAskDrawerExpansion(asks: page.vm.asks, browser: page.panel, hasAsk: false).toggle()
+        XCTAssertEqual(covered(page, other), [true, true])
+        page.panel.close()
+        XCTAssertEqual(covered(page, other), [false, false])
+        page.panel.open()
+        XCTAssertFalse(page.panel.isExpanded)
+        XCTAssertEqual(covered(page, other), [false, true])
+    }
+
+    /// Asked for, the covered pane is seen: the ask goes and the browser under it too.
+    func testAskingForTheCoveredPaneClosesTheAskAndTheBrowser() async throws {
+        let page = try await page(fits: true)
+        page.vm.layout.split(with: .board)
+        page.panel.open()
+        _ = await page.vm.showAsk(try await ask(page), projectID: page.project)
+        XCTAssertNotNil(drawerAsk(page))
+        page.vm.showTargetOnBoard(1, projectID: page.project)
+        XCTAssertNil(drawer(page))
+        XCTAssertNil(drawerAsk(page))
+        XCTAssertFalse(page.panel.isOpen)
+        XCTAssertTrue(page.panel.isOffered, "the chip brings it back")
+    }
+
     /// The keyboard goes back to its lender once the drawer is gone, not under the next drawer.
     func testALenderUnderAnotherDrawerGetsNoKeyboard() async throws {
         let page = try await page(fits: true)

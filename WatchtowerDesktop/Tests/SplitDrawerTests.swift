@@ -307,6 +307,17 @@ final class SplitDrawerTests: XCTestCase {
         XCTAssertEqual(vm.asks.dismissedAskIDs[project], [askA])
     }
 
+    func testABackgroundOrInPlaceOpenClosesNothing() async throws {
+        let vm = try await page((terminalA, terminalB))
+        let row = try XCTUnwrap(vm.session(b.id, projectID: project))
+        for placement in [WorkbenchesViewModel.Placement.background, .inPlace] {
+            await vm.showAsk(askA, projectID: project)
+            await vm.open(row, placement: placement)
+            XCTAssertEqual(shownAsk(vm), askA, "\(placement)")
+            XCTAssertEqual(vm.coveredPane(projectID: project), terminalB, "\(placement)")
+        }
+    }
+
     /// What the page takes its session from is what the owner sees.
     func testThePagesSessionIsNeverTheCoveredOne() async throws {
         let vm = try await page((terminalA, terminalB))
@@ -388,6 +399,17 @@ final class SplitDrawerTests: XCTestCase {
         vm.asks.closeDrawer(projectID: project)
         vm.toggleSplit(projectID: project)
         XCTAssertEqual(vm.layout(projectID: project).visiblePanes, [.board], "with no drawer the first pane stays")
+    }
+
+    /// Branch review hosts its session's ask: it keeps it as the terminal does.
+    func testABranchReviewKeepsItsDrawerUntilItIsReplaced() async throws {
+        let vm = try await page((.changes(a.id), .board))
+        vm.asks.openDrawer(askID: askA, projectID: project)
+        XCTAssertEqual(vm.splitDrawer(projectID: project), .init(content: .asks(sessionID: a.id), host: .changes(a.id), covered: .board))
+        vm.setDividerFraction(0.7, projectID: project)
+        XCTAssertEqual(shownAsk(vm), askA)
+        await vm.showInPane(.changes(a.id), item: .analytics, projectID: project)
+        XCTAssertNil(shownAsk(vm))
     }
 
     func testTheDrawerLeavesWithAReplacedHost() async throws {
@@ -545,6 +567,25 @@ final class SplitDrawerTests: XCTestCase {
         XCTAssertFalse(hosted.window.firstResponder === view)
     }
 
+    /// Every host stands aside: one drawer on the page, in the covered pane's place.
+    func testEveryHostsDrawerIsDrawnOnce() async throws {
+        let vm = try await page((terminalA, .board))
+        vm.asks.closeDrawer(projectID: project)
+        let hosted = try host(vm, width: 1207)
+        defer { hosted.window.close() }
+        for (host, ask) in [(.sessionChat(a.id), askA), (.changes(a.id), askA), (.changes(a.id), outside), (terminalA, outside)]
+            as [(WorkspacePane, Int64)] {
+            vm.asks.closeDrawer(projectID: project)
+            set(vm, (host, .board))
+            vm.asks.openDrawer(askID: ask, projectID: project)
+            settle()
+            let drawers = catchers(in: hosted.window.contentView)
+            XCTAssertEqual(drawers.count, 1, "\(host), ask \(ask)")
+            let drawer = try XCTUnwrap(drawers.first)
+            XCTAssertEqual(drawer.convert(drawer.bounds, to: nil).minX, 607, accuracy: 1, "\(host), ask \(ask)")
+        }
+    }
+
     /// The panel's kept section is that of the session the owner sees.
     func testTheKeptPanelSectionFollowsTheDrawer() async throws {
         let vm = try await page((terminalA, terminalB))
@@ -558,6 +599,33 @@ final class SplitDrawerTests: XCTestCase {
         vm.asks.closeDrawer(projectID: project)
         settle()
         XCTAssertEqual(vm.stickySection?.sessionID, b.id)
+    }
+
+    private func field(in view: NSView?) -> NSTextField? {
+        guard let view else { return nil }
+        if let field = view as? NSTextField, field.isEditable { return field }
+        return view.subviews.lazy.compactMap { self.field(in: $0) }.first
+    }
+
+    /// B7 as the app reads it: a text field of the Board has the keyboard.
+    func testAFieldOfTheOtherPaneHoldsTheDrawerBack() async throws {
+        appState.databaseManager = DatabaseManager(pool: pool)
+        let vm = try await page((terminalA, .board), readsKeyboard: true)
+        // Too narrow for a drawer until the field has the keyboard.
+        let hosted = try host(vm, width: 520)
+        defer { hosted.window.close() }
+        let field = try XCTUnwrap(field(in: hosted.window.contentView), "the Board's search")
+        await settleKeyboard()
+        hosted.window.makeFirstResponder(field)
+        XCTAssertTrue(field.currentEditor() != nil && hosted.window.firstResponder === field.currentEditor())
+        XCTAssertEqual([terminalA, .board].filter { vm.paneHoldsKeyboard($0, project) }, [.board])
+        hosted.window.setContentSize(NSSize(width: 1207, height: 500))
+        settle()
+        XCTAssertTrue(vm.asks.roomySessions.contains(a.id))
+        XCTAssertNil(shownAsk(vm))
+        hosted.window.makeFirstResponder(nil)
+        vm.openNewAsk(projectID: project)
+        XCTAssertEqual(shownAsk(vm), askA)
     }
 
     /// The keyboard in a pane, told from the real first responder.
