@@ -1,6 +1,6 @@
 # Automations commit themselves in In Git folders
 
-**Target:** #3778. **Design:** first round approved (ask #3240), the added screens in ask #3242, [design.md](../../design/mockups/automations-autocommit/design.md), [mockup](../../design/mockups/automations-autocommit/index.html).
+**Target:** #3778. **Design:** approved in two rounds (asks #3240 and #3242), [design.md](../../design/mockups/automations-autocommit/design.md), [mockup](../../design/mockups/automations-autocommit/index.html).
 
 ## Problem
 
@@ -10,14 +10,14 @@ In a bench folder set to **In Git** the app writes `<folder>/.watchtower/automat
 
 - D1. In an In Git folder the app commits the recipe at once, by itself. — conversation
 - D2. No Commit or Push buttons and no work for the owner in the project; the app does everything, including the push to `main`. This overturns D4 of the 2026-12-03 spec ("the app never commits", ask #2073) for saves, edits, deletes and approvals; **Remove from Git…** keeps D4. — conversation
-- D3. The behaviour, the card line, the banners, the list row, the Project Setup captions and the three cases that notify. — ask #3240
+- D3. The behaviour, the card line, the banners, the list row, the Project Setup captions and the cases that notify. — ask #3240, extended by ask #3242
 - D4. Leak Check runs through the repository's own pre-push hook; a repository without hooks gets no check. — this spec (session decision #740)
 - D5. The queue is a database table, written in the same transaction as the owner's approval. The folder's In Git state stays read from git and is not stored. — this spec
 - D6. Only the Desktop starts the push, through a CLI verb. The daemon never does: it must not reach the Keychain, the ssh agent or a privacy-protected folder. With the app closed, a push waits for its next launch, and the file stays untracked until then. — ask #3242
 - D7. The push uses the owner's own git setup (hooks, credential helpers, ssh agent) with every prompt off, not `gh`: it must work for any host and behave as the owner's own `git push`. — this spec
 - D8. The commit is built without a work tree and pushed from the bench folder, so the hook runs from the checkout the owner has. — this spec, from the experiments in §9
 - D9. **Compare…** opens in the side panel and offers **Keep Mine** and **Take Main's**. — ask #3242
-- D10. Choosing **In Git** in a folder that has confirmed recipes outside git asks first, with their names, then queues exactly those. — ask #3242 Recipes left untracked before this feature ships are not pushed until the owner saves or confirms them, or makes that choice again.
+- D10. Choosing **In Git** in a folder that has confirmed recipes outside git asks first, with their names, then queues exactly those. Recipes left untracked before this feature ships are not pushed until the owner saves or confirms them, or makes that choice again. — ask #3242
 - D11. A failed sign-in, or a missing git identity, has its own banner with git's own words and **Try Again**, and one notification per folder. — ask #3242
 - D12. A deleted recipe that is still on main stays in the list until it is settled. — ask #3242
 - D13. The queue keeps the approved text itself, and that text is what gets pushed, never the file as it is at push time. The approval hash leaves out the name, the description, the button label and `pause_timeout_hours`, so a "still confirmed" file can hold text nobody approved. — this spec
@@ -129,7 +129,7 @@ For an unhandled `refused_hook`, `conflict`, `refused_remote` or `refused_setup`
 
 ## 6. What the owner sees
 
-As approved in ask #3240 and proposed in ask #3242. `automations git-status --json` gives the Desktop, per workbench recipe, the line and the banner to show, from the queue row and the folder's state.
+As approved in asks #3240 and #3242. `automations git-status --json` gives the Desktop, per workbench recipe, the line and the banner to show, from the queue row and the folder's state.
 
 | State | Card line | Banner | Button |
 |---|---|---|---|
