@@ -1,0 +1,446 @@
+// Package gitpush sends the approved recipes of In Git folders to their
+// repository's main (spec 2026-12-27, sections 1 to 3): `watchtower
+// automations push` is its only caller. The daemon never pushes, so it must
+// not import this package (TestDaemonNeverImportsGitpush).
+package gitpush
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"watchtower/internal/automations"
+	"watchtower/internal/db"
+	"watchtower/internal/fsutil"
+	"watchtower/internal/workbenchgit"
+)
+
+const (
+	lockFile   = "automation-push.lock"
+	scratchDir = "automation-push"
+	recipeExt  = ".md"
+
+	maxRaces = 3
+	// deleteGrace is how long a deletion waits for its file to go: the row is
+	// queued before the file is removed.
+	deleteGrace = time.Minute
+)
+
+// ErrNotRetryable is wrapped when Request.Path names a recipe that only the
+// owner's choice or a new save moves on.
+var ErrNotRetryable = errors.New("the recipe waits for a new save or the owner's choice")
+
+// Runner sends the queue. One process at a time runs per workspace.
+type Runner struct {
+	DB           *db.DB
+	WorkspaceDir string
+	Clock        automations.Clock
+	// GitOptions are a folder's git options; nil is the plain ones.
+	GitOptions func(folder string) workbenchgit.Options
+	// Step brings folder into step with the recipe that main holds now; false
+	// or an error is tried again later. nil means there is nothing to do.
+	Step func(ctx context.Context, folder db.WorkbenchFolder, p db.AutomationPush, main workbenchgit.MainRef) (bool, error)
+
+	// after is a seam for tests: "built", "pushed" or "written". An error ends
+	// the run there, as a crash would.
+	after func(point string) error
+}
+
+// Request chooses the rows of a run; the zero one takes those that are due.
+type Request struct {
+	RetryNow bool   // ignore the wait, and try the refused folders again
+	Path     string // only this recipe, now
+}
+
+// RowResult is a row as the run left it.
+type RowResult struct {
+	Path        string `json:"path"`
+	WorkbenchID int64  `json:"workbench_id"`
+	Op          string `json:"op"`
+	State       string `json:"state"`
+	Detail      string `json:"detail"`
+	Generation  int64  `json:"generation"`
+}
+
+// Report is what a run did. Busy: another process has the queue, and nothing
+// was done.
+type Report struct {
+	Busy    bool        `json:"busy"`
+	Results []RowResult `json:"results"`
+}
+
+// Run sends the rows req asks for, oldest first, and records what became of
+// each. A refused push is a result, not an error; an error ends the run, and
+// the rows not reached stay as they are for the next one.
+func (r *Runner) Run(ctx context.Context, req Request) (Report, error) {
+	rep := Report{Results: []RowResult{}}
+	unlock, ok, err := fsutil.TryLockFile(filepath.Join(r.WorkspaceDir, lockFile))
+	if err != nil {
+		return rep, fmt.Errorf("locking the automation push queue: %w", err)
+	}
+	if !ok {
+		rep.Busy = true
+		return rep, nil
+	}
+	defer unlock()
+
+	rows, err := r.DB.ListAutomationPushes()
+	if err != nil {
+		return rep, err
+	}
+	due, err := dueRows(rows, req, r.Clock.Now())
+	if err != nil {
+		return rep, err
+	}
+	s := newSession(r, req)
+	for _, p := range due {
+		if err := ctx.Err(); err != nil {
+			return rep, err
+		}
+		if err := s.handle(ctx, p); err != nil {
+			return rep, err
+		}
+		now, err := r.current(p.Path)
+		if err != nil {
+			return rep, err
+		}
+		if now != nil {
+			rep.Results = append(rep.Results, rowResult(*now))
+		}
+	}
+	if req.RetryNow {
+		return rep, s.learnMains(ctx)
+	}
+	return rep, nil
+}
+
+func rowResult(p db.AutomationPush) RowResult {
+	return RowResult{Path: p.Path, WorkbenchID: p.WorkbenchID, Op: p.Op, State: p.State, Detail: p.Detail, Generation: p.Generation}
+}
+
+// current is the stored row of path, nil when it is gone.
+func (r *Runner) current(path string) (*db.AutomationPush, error) {
+	p, err := r.DB.GetAutomationPush(path)
+	if errors.Is(err, db.ErrAutomationPushNotFound) {
+		return nil, nil
+	}
+	return p, err
+}
+
+func (r *Runner) reached(point string) error {
+	if r.after == nil {
+		return nil
+	}
+	return r.after(point)
+}
+
+func (r *Runner) scratch() string { return filepath.Join(r.WorkspaceDir, scratchDir) }
+
+func (r *Runner) options(folder string) workbenchgit.Options {
+	var o workbenchgit.Options
+	if r.GitOptions != nil {
+		o = r.GitOptions(folder)
+	}
+	o.Folder, o.Scratch = folder, r.scratch()
+	return o
+}
+
+// session is one run under the lock.
+type session struct {
+	*Runner
+	byPath bool // the owner asked for this very recipe
+	mains  *mains
+}
+
+func newSession(r *Runner, req Request) *session {
+	return &session{Runner: r, byPath: req.Path != "", mains: newMains(filepath.Join(r.scratch(), mainBranchesFile))}
+}
+
+// handle does what one row needs.
+func (s *session) handle(ctx context.Context, p db.AutomationPush) error {
+	stepOnly := p.State == db.PushPushed || p.State == db.PushIdle && !p.Synced
+	if stepOnly {
+		return s.resumeStep(ctx, p)
+	}
+	rc, reason, err := s.locate(ctx, p)
+	if err != nil {
+		return s.failed(ctx, p, err)
+	}
+	if reason != "" {
+		return s.setAside(p, reason)
+	}
+	if p.Op == db.PushOpDelete {
+		present, err := filePresent(p.Path)
+		if err != nil {
+			return s.failed(ctx, p, err)
+		}
+		if present {
+			return s.awaitRemoval(p)
+		}
+	}
+	for range maxRaces {
+		raced, err := s.send(ctx, p, rc)
+		if !raced || err != nil {
+			return err
+		}
+	}
+	return s.fail(p, failMoment, "Somebody else keeps pushing to main at the same time.")
+}
+
+// recipe is where a row's recipe lives.
+type recipe struct {
+	folder    db.WorkbenchFolder
+	o         workbenchgit.Options
+	rel, slug string
+	key       string // the repository, as mains knows it
+}
+
+// recipeFolder is the folder whose automations directory holds path.
+func recipeFolder(path string) string {
+	return filepath.Dir(filepath.Dir(filepath.Dir(path)))
+}
+
+// locate finds the row's folder; reason says why the recipe stays on this
+// Mac.
+func (s *session) locate(ctx context.Context, p db.AutomationPush) (rc recipe, reason string, err error) {
+	dir := recipeFolder(p.Path)
+	slug, isRecipe := strings.CutSuffix(filepath.Base(p.Path), recipeExt)
+	if !isRecipe || automations.WorkbenchDir(dir) != filepath.Dir(p.Path) {
+		return rc, "The file is not a workbench recipe.", nil
+	}
+	folder, err := s.DB.LiveFolderByPath(ctx, s.DB, dir)
+	if errors.Is(err, db.ErrWorkbenchNotFound) || err == nil && folder.WorkbenchID != p.WorkbenchID {
+		return rc, "The folder left the workbench.", nil
+	}
+	if err != nil {
+		return rc, "", err
+	}
+	rc = recipe{folder: *folder, o: s.options(folder.FolderPath), slug: slug}
+	fa, err := workbenchgit.ReadFolderAutomations(ctx, rc.o)
+	if err != nil {
+		return rc, "", err
+	}
+	if fa.State != workbenchgit.AutomationsGit {
+		return rc, "The folder's automations are not kept in git.", nil
+	}
+	if rc.rel, err = filepath.Rel(dir, p.Path); err != nil {
+		return rc, "", err
+	}
+	rc.key, err = repositoryKey(folder.FolderPath)
+	return rc, "", err
+}
+
+func filePresent(path string) (bool, error) {
+	_, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// awaitRemoval waits for a deleted recipe's file to go. One that stays is
+// indexed again by the next scan, so main keeps it too.
+func (s *session) awaitRemoval(p db.AutomationPush) error {
+	due := p.QueuedAt.Add(deleteGrace)
+	if !s.Clock.Now().Before(due) {
+		return s.setAside(p, "The recipe's file is still in the folder.")
+	}
+	return s.finish(p, db.AutomationPushResult{State: db.PushPending, Attempts: p.Attempts, NextAttemptAt: &due})
+}
+
+// send compares the row's text with a fresh main and pushes it when it has
+// to. raced: main moved meanwhile, and nothing was written.
+func (s *session) send(ctx context.Context, p db.AutomationPush, rc recipe) (raced bool, err error) {
+	main, err := s.mains.fetch(ctx, rc.key, rc.o)
+	if noOrigin(err) {
+		return false, s.setAside(p, "The repository has no origin.")
+	}
+	if err != nil {
+		return false, s.fetchFailed(ctx, p, err)
+	}
+	approved, v, err := compare(ctx, rc, p, main)
+	if err != nil {
+		return false, s.failed(ctx, p, err)
+	}
+	switch v {
+	case verdictAlreadyThere:
+		return false, s.onMain(ctx, p, rc, approved, main)
+	case verdictIdle:
+		return false, s.setAside(p, "The text is committed on the folder's branch.")
+	case verdictConflict:
+		return false, s.settle(p, db.PushConflict, "")
+	case verdictPush:
+	}
+	return s.push(ctx, p, rc, main)
+}
+
+// compare is what the row needs against main, with the approved text's blob.
+func compare(ctx context.Context, rc recipe, p db.AutomationPush, main workbenchgit.MainRef) (approved string, v verdict, err error) {
+	versions, err := workbenchgit.ReadRecipeVersions(ctx, rc.o, rc.rel, main)
+	if err != nil {
+		return "", "", err
+	}
+	if p.Op == db.PushOpWrite {
+		if approved, err = workbenchgit.RecipeBlobID(ctx, rc.o, []byte(p.RecipeText)); err != nil {
+			return "", "", err
+		}
+	}
+	behind, err := workbenchgit.IsAncestor(ctx, rc.o, p.PushedCommit, versions.MergeBaseCommit)
+	if err != nil {
+		return "", "", err
+	}
+	return approved, decide(p, versions, approved, behind), nil
+}
+
+// push makes the commit and pushes it, unless the row changed meanwhile.
+func (s *session) push(ctx context.Context, p db.AutomationPush, rc recipe, main workbenchgit.MainRef) (raced bool, err error) {
+	commit, blob, err := workbenchgit.BuildRecipeCommit(ctx, rc.o, workbenchgit.RecipeCommit{
+		Rel: rc.rel, Slug: rc.slug, Delete: p.Op == db.PushOpDelete, Text: []byte(p.RecipeText), Main: main,
+	})
+	if err != nil {
+		return false, s.failed(ctx, p, err)
+	}
+	if err := s.reached("built"); err != nil {
+		return false, err
+	}
+	// The owner's choices and saves do not take the lock: the row may ask for
+	// something else by now.
+	now, err := s.current(p.Path)
+	if err != nil || now == nil || now.Generation != p.Generation || now.WorkbenchID != p.WorkbenchID {
+		return false, err
+	}
+	outcome, err := workbenchgit.PushRecipeCommit(ctx, rc.o, commit, main)
+	if err != nil {
+		return false, s.failed(ctx, p, err)
+	}
+	if err := s.reached("pushed"); err != nil {
+		return false, err
+	}
+	switch outcome.Verdict {
+	case workbenchgit.PushOK:
+		s.mains.moved(rc.key)
+		return false, s.onMain(ctx, p, rc, blob, workbenchgit.MainRef{Branch: main.Branch, Commit: commit})
+	case workbenchgit.PushRaced:
+		s.mains.moved(rc.key)
+		return true, nil
+	case workbenchgit.PushRemoteRefused:
+		return false, s.settle(p, db.PushRefusedRemote, outcome.Detail)
+	case workbenchgit.PushHookRefused:
+		return false, s.settle(p, db.PushRefusedHook, outcome.Detail)
+	case workbenchgit.PushTimedOut:
+		return false, s.fail(p, failPushTime, "The repository's pre-push hook did not finish in 5 minutes.")
+	default:
+		return false, s.fail(p, failureOf(errors.New(outcome.Detail)), outcome.Detail)
+	}
+}
+
+// onMain records that main holds the row's text as blob, seen in main.Commit,
+// and brings the folder into step.
+func (s *session) onMain(ctx context.Context, p db.AutomationPush, rc recipe, blob string, main workbenchgit.MainRef) error {
+	res := db.AutomationPushResult{State: db.PushPushed, PushedBlob: blob, PushedCommit: main.Commit}
+	written, err := s.DB.FinishAutomationPush(p, res, s.Clock.Now())
+	if err != nil {
+		return err
+	}
+	if !written {
+		return s.recordPushed(p, blob, main.Commit)
+	}
+	if err := s.reached("written"); err != nil {
+		return err
+	}
+	p.State, p.PushedBlob, p.PushedCommit, p.Synced, p.Attempts = res.State, blob, main.Commit, false, 0
+	return s.step(ctx, p, rc.folder, main)
+}
+
+// recordPushed keeps what main took on a row that changed during the push: a
+// newer save, or a merge that gave it to another workbench. Without it the
+// next run would read the app's own push as somebody else's change.
+func (s *session) recordPushed(p db.AutomationPush, blob, commit string) error {
+	err := s.DB.RecordPushedBlob(p, blob, commit)
+	if !errors.Is(err, db.ErrAutomationPushNotFound) {
+		return err
+	}
+	now, err := s.current(p.Path)
+	if err != nil || now == nil {
+		return err
+	}
+	return s.DB.RecordPushedBlob(*now, blob, commit)
+}
+
+// resumeStep tries the folder step of a row again. A row set aside, or in a
+// folder that is no longer pushed from, has nothing to bring into step.
+func (s *session) resumeStep(ctx context.Context, p db.AutomationPush) error {
+	if p.State == db.PushIdle || s.Step == nil {
+		return s.stepDone(p)
+	}
+	rc, reason, err := s.locate(ctx, p)
+	if err != nil {
+		return s.stepFailed(ctx, p, err)
+	}
+	if reason != "" {
+		return s.stepDone(p)
+	}
+	main, found, err := s.mains.local(ctx, rc.key, rc.o)
+	if err == nil && !found {
+		err = errors.New("the folder has no origin/main yet")
+	}
+	if err != nil {
+		return s.stepFailed(ctx, p, err)
+	}
+	return s.step(ctx, p, rc.folder, main)
+}
+
+func (s *session) step(ctx context.Context, p db.AutomationPush, folder db.WorkbenchFolder, main workbenchgit.MainRef) error {
+	if s.Step == nil {
+		return s.stepDone(p)
+	}
+	synced, err := s.Step(ctx, folder, p, main)
+	if err != nil || !synced {
+		return s.stepFailed(ctx, p, err)
+	}
+	return s.stepDone(p)
+}
+
+func (s *session) stepDone(p db.AutomationPush) error {
+	return s.finish(p, db.AutomationPushResult{State: p.State, Synced: true, KeepNotified: true})
+}
+
+// stepFailed plans the step's next try; err may be nil.
+func (s *session) stepFailed(ctx context.Context, p db.AutomationPush, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	res := db.AutomationPushResult{State: p.State, Attempts: p.Attempts + 1, KeepNotified: true}
+	if err != nil {
+		res.Detail = cutDetail(err.Error())
+	}
+	res.NextAttemptAt = s.in(stepWait(res.Attempts))
+	return s.finish(p, res)
+}
+
+func (s *session) setAside(p db.AutomationPush, reason string) error {
+	return s.finish(p, db.AutomationPushResult{State: db.PushIdle, Detail: reason, Synced: true})
+}
+
+// settle ends the row in a state that no timer moves on. The owner was told
+// once when it was in the same state before.
+func (s *session) settle(p db.AutomationPush, state, detail string) error {
+	return s.finish(p, db.AutomationPushResult{State: state, Detail: cutDetail(detail), KeepNotified: state == p.State})
+}
+
+// finish writes res over p and keeps what is known about main. A row that
+// changed meanwhile keeps its newer state.
+func (s *session) finish(p db.AutomationPush, res db.AutomationPushResult) error {
+	res.PushedBlob, res.PushedCommit = p.PushedBlob, p.PushedCommit
+	_, err := s.DB.FinishAutomationPush(p, res, s.Clock.Now())
+	return err
+}
+
+func (s *session) in(wait time.Duration) *time.Time {
+	at := s.Clock.Now().Add(wait)
+	return &at
+}

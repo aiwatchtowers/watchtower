@@ -1,0 +1,850 @@
+package gitpush
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/db"
+	"watchtower/internal/devpack"
+	"watchtower/internal/workbenchgit"
+)
+
+const forkDetail = "git reads origin from one repository and pushes to another. Give origin one address, then press Try Again."
+
+// onBothSides puts text on main and on the folder's branch, pushed by hand.
+func (r *rig) onBothSides(slug, text string) {
+	r.t.Helper()
+	r.commit(slug, text)
+	gitIn(r.t, r.work, "push", "-q", "origin", "main")
+}
+
+func TestPush_SendsApprovedTextNotLaterEdit(t *testing.T) {
+	r := newRig(t)
+	r.save("digest", v1)
+	writeFile(t, r.path("digest"), v2, 0o644)
+
+	rep := r.run(Request{})
+	assert.Equal(t, []RowResult{{Path: r.path("digest"), WorkbenchID: r.wb, Op: "write", State: "pushed", Generation: 1}}, rep.Results)
+	assert.Equal(t, v1, r.onMain("digest"))
+	got, err := os.ReadFile(r.path("digest"))
+	require.NoError(t, err)
+	assert.Equal(t, v2, string(got), "the later edit stays")
+
+	p := r.wantState("digest", db.PushPushed)
+	assert.Equal(t, r.blob(v1), p.PushedBlob)
+	assert.Equal(t, gitIn(t, r.origin, "rev-parse", "main"), p.PushedCommit)
+	assert.Equal(t, "automations: add digest", gitIn(t, r.origin, "log", "-1", "--format=%s", "main"))
+}
+
+func TestPush_BackToHeadTextAfterOwnPush(t *testing.T) {
+	r := newRig(t)
+	r.onBothSides("digest", v1)
+	r.save("digest", v2)
+	r.run(Request{})
+	require.Equal(t, v2, r.onMain("digest"))
+
+	r.save("digest", v1)
+	r.run(Request{})
+	r.wantState("digest", db.PushPushed)
+	assert.Equal(t, v1, r.onMain("digest"))
+}
+
+func TestPush_BackToAbsentAfterOwnPush(t *testing.T) {
+	r := newRig(t)
+	r.save("digest", v1)
+	r.run(Request{})
+	require.Equal(t, v1, r.onMain("digest"))
+
+	r.queueDelete("digest", false)
+	r.run(Request{})
+	p := r.wantState("digest", db.PushPushed)
+	assert.Empty(t, r.onMain("digest"))
+	assert.Empty(t, p.PushedBlob, "main has no such file now")
+	assert.NotEmpty(t, p.PushedCommit)
+}
+
+func TestPush_BackToTextCommittedOnBranch(t *testing.T) {
+	r := newRig(t)
+	r.save("digest", v2)
+	r.run(Request{})
+	r.commit("digest", v2)
+	r.save("digest", v3)
+	r.run(Request{})
+	require.Equal(t, v3, r.onMain("digest"))
+
+	r.save("digest", v2)
+	r.run(Request{})
+	r.wantState("digest", db.PushPushed)
+	assert.Equal(t, v2, r.onMain("digest"))
+}
+
+func TestPush_ConfirmedBranchTextIsNotSent(t *testing.T) {
+	for name, tc := range map[string]struct {
+		before func(r *rig)
+		main   string
+	}{
+		"never pushed": {func(*rig) {}, ""},
+		"pushed before": {func(r *rig) {
+			r.save("digest", v1)
+			r.run(Request{})
+			r.wantState("digest", db.PushPushed)
+		}, v1},
+		"main once equal to it": {func(r *rig) {
+			r.onBothSides("digest", v1)
+			r.confirm("digest", v1)
+			r.run(Request{})
+			r.wantState("digest", db.PushPushed)
+		}, v1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			tc.before(r)
+			r.commit("digest", v2)
+			r.confirm("digest", v2)
+			r.run(Request{})
+			r.wantState("digest", db.PushIdle)
+			assert.Equal(t, tc.main, r.onMain("digest"))
+		})
+	}
+}
+
+func TestPush_SavedBranchTextIsSent(t *testing.T) {
+	r := newRig(t)
+	r.commit("digest", v1)
+	r.save("digest", v1)
+	r.run(Request{})
+	r.wantState("digest", db.PushPushed)
+	assert.Equal(t, v1, r.onMain("digest"))
+}
+
+func TestPush_SaveBringsBackPushedDeletion(t *testing.T) {
+	r := newRig(t)
+	r.onBothSides("digest", v1)
+	r.save("digest", v1)
+	r.queueDelete("digest", false)
+	r.run(Request{})
+	r.wantState("digest", db.PushPushed)
+	require.Empty(t, r.onMain("digest"))
+
+	r.save("digest", v1) // HEAD still has it
+	r.run(Request{})
+	r.wantState("digest", db.PushPushed)
+	assert.Equal(t, v1, r.onMain("digest"))
+}
+
+func TestPush_IdleKeepsPushedBlob(t *testing.T) {
+	r := newRig(t)
+	r.save("digest", v1)
+	r.run(Request{})
+	before := r.wantState("digest", db.PushPushed)
+
+	r.commit("digest", v2)
+	r.confirm("digest", v2)
+	r.run(Request{})
+	p := r.wantState("digest", db.PushIdle)
+	assert.Equal(t, r.blob(v1), p.PushedBlob)
+	assert.Equal(t, before.PushedCommit, p.PushedCommit)
+}
+
+func TestPush_SomebodyRevertedOursIsConflict(t *testing.T) {
+	r := newRig(t)
+	r.onBothSides("digest", v1)
+	r.save("digest", v2)
+	r.run(Request{})
+	require.Equal(t, v2, r.onMain("digest"))
+	r.colleague("digest", v1)
+
+	r.save("digest", v3)
+	r.run(Request{})
+	p := r.wantState("digest", db.PushConflict)
+	assert.Equal(t, v1, r.onMain("digest"))
+	assert.Equal(t, r.blob(v2), p.PushedBlob)
+	assert.Nil(t, p.NextAttemptAt)
+}
+
+func TestPush_DeleteConflict(t *testing.T) {
+	r := newRig(t)
+	r.onBothSides("digest", v1)
+	r.save("digest", v1)
+	r.colleague("digest", v2)
+	r.queueDelete("digest", false)
+	r.run(Request{})
+	r.wantState("digest", db.PushConflict)
+	assert.Equal(t, v2, r.onMain("digest"))
+}
+
+// Set aside.
+
+func (r *rig) leaveBench() {
+	_, err := r.d.Exec(`UPDATE workbench_folders SET removed_at = '2026-12-27T09:00:00Z' WHERE folder_path = ?`, r.work)
+	require.NoError(r.t, err)
+}
+
+func (r *rig) onlyOnThisMac() {
+	_, err := devpack.EnsureGitExclude(context.Background(), r.work, []string{devpack.AutomationsExcludeLine})
+	require.NoError(r.t, err)
+}
+
+func (r *rig) wantSetAside(slug string) {
+	r.t.Helper()
+	r.run(Request{})
+	p := r.wantState(slug, db.PushIdle)
+	assert.Nil(r.t, p.NextAttemptAt)
+	assert.Empty(r.t, r.onMain(slug))
+}
+
+func TestPush_FolderLeftTheBench(t *testing.T) {
+	r := newRig(t)
+	r.save("digest", v1)
+	r.leaveBench()
+	r.wantSetAside("digest")
+}
+
+func TestPush_FolderIsLocalOnly(t *testing.T) {
+	r := newRig(t)
+	r.save("digest", v1)
+	r.onlyOnThisMac()
+	r.wantSetAside("digest")
+}
+
+func TestPush_NoOriginRemote(t *testing.T) {
+	r := newRig(t)
+	r.save("digest", v1)
+	gitIn(t, r.work, "remote", "remove", "origin")
+	r.wantSetAside("digest")
+}
+
+func TestPush_DeletedFileStillPresent(t *testing.T) {
+	r := newRig(t)
+	r.onBothSides("digest", v1)
+	r.save("digest", v1)
+	r.queueDelete("digest", true)
+	r.run(Request{})
+	p := r.wantState("digest", db.PushPending)
+	require.NotNil(t, p.NextAttemptAt)
+	assert.Equal(t, rigNow.Add(time.Minute), *p.NextAttemptAt)
+
+	r.clock.Advance(59 * time.Second)
+	r.run(Request{RetryNow: true})
+	r.wantState("digest", db.PushPending)
+
+	r.clock.Advance(time.Second)
+	r.run(Request{})
+	r.wantState("digest", db.PushIdle)
+	assert.Equal(t, v1, r.onMain("digest"))
+}
+
+// Results.
+
+func TestPush_ResultTable(t *testing.T) {
+	for name, tc := range map[string]struct {
+		prepare  func(r *rig)
+		runs     int
+		state    string
+		attempts int
+		next     time.Duration // 0: none
+		detail   string
+	}{
+		"pushed":            {func(*rig) {}, 1, db.PushPushed, 0, 0, ""},
+		"already on main":   {func(r *rig) { r.colleague("digest", v1) }, 1, db.PushPushed, 0, 0, ""},
+		"raced":             {func(r *rig) { writeFile(r.t, r.refLock(), "", 0o644) }, 1, db.PushPending, 1, 30 * time.Second, ""},
+		"server refuses":    {(*rig).serverRefuses, 1, db.PushRefusedRemote, 0, 0, "main is protected"},
+		"hook refuses":      {(*rig).hookRefuses, 1, db.PushRefusedHook, 0, 0, "acme check failed"},
+		"offline":           {(*rig).offline, 1, db.PushWaitingNetwork, 1, 30 * time.Second, ""},
+		"offline for long":  {(*rig).offline, 4, db.PushWaitingNetwork, 4, 30 * time.Minute, ""},
+		"fails once":        {(*rig).badAddress, 1, db.PushPending, 1, 30 * time.Second, "nowhere.git"},
+		"fails twice":       {(*rig).badAddress, 2, db.PushPending, 2, 2 * time.Minute, "nowhere.git"},
+		"fails three times": {(*rig).badAddress, 3, db.PushRefusedSetup, 0, 0, "nowhere.git"},
+		"push times out":    {(*rig).pushesTimeOut, 2, db.PushPending, 2, 2 * time.Minute, ""},
+		"push times out three times": {(*rig).pushesTimeOut, 3, db.PushRefusedHook, 0, 0,
+			"The repository's pre-push hook did not finish in 5 minutes."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			r.save("digest", v1)
+			tc.prepare(r)
+			for range tc.runs {
+				if next := r.row("digest").NextAttemptAt; next != nil {
+					r.clock.Set(*next)
+				}
+				require.Len(t, r.run(Request{}).Results, 1)
+			}
+			p := r.wantState("digest", tc.state)
+			assert.Equal(t, tc.attempts, p.Attempts)
+			if tc.next == 0 {
+				assert.Nil(t, p.NextAttemptAt)
+			} else if assert.NotNil(t, p.NextAttemptAt) {
+				assert.Equal(t, r.clock.Now().Add(tc.next), *p.NextAttemptAt)
+			}
+			assert.Contains(t, p.Detail, tc.detail)
+			assert.NotContains(t, p.Detail, "failed to push some refs")
+		})
+	}
+}
+
+func TestPush_RacedThreeTimesWaits(t *testing.T) {
+	r := newRig(t)
+	tries := filepath.Join(r.root, "tries")
+	r.script(filepath.Join(r.work, ".git/hooks/pre-push"), "echo try >> '"+tries+"'")
+	writeFile(t, r.refLock(), "", 0o644)
+	r.save("digest", v1)
+	r.run(Request{})
+	r.wantState("digest", db.PushPending)
+	log, err := os.ReadFile(tries)
+	require.NoError(t, err)
+	assert.Equal(t, 3, strings.Count(string(log), "try"))
+
+	require.NoError(t, os.Remove(r.refLock()))
+	assert.Empty(t, r.run(Request{}).Results, "not before its time")
+	r.clock.Advance(30 * time.Second)
+	r.run(Request{})
+	r.wantState("digest", db.PushPushed)
+}
+
+func TestPush_NetworkWaitDoesNotCountAsFailures(t *testing.T) {
+	r := newRig(t)
+	r.save("digest", v1)
+	next := func(state string, attempts int) {
+		t.Helper()
+		r.run(Request{RetryNow: true})
+		assert.Equal(t, attempts, r.wantState("digest", state).Attempts)
+	}
+	r.offline()
+	for i := range 3 {
+		next(db.PushWaitingNetwork, i+1)
+	}
+	r.badAddress()
+	next(db.PushPending, 1)
+	next(db.PushPending, 2)
+	r.offline()
+	next(db.PushWaitingNetwork, 1)
+	r.badAddress()
+	next(db.PushPending, 1)
+	next(db.PushPending, 2)
+	next(db.PushRefusedSetup, 0)
+}
+
+func TestPush_RefusedAgainKeepsNotifiedAt(t *testing.T) {
+	r := newRig(t)
+	r.serverRefuses()
+	r.save("digest", v1)
+	r.run(Request{})
+	told := r.wantState("digest", db.PushRefusedRemote)
+	require.NoError(t, r.d.MarkAutomationPushNotified(told, r.clock.Now()))
+
+	r.run(Request{RetryNow: true})
+	assert.NotNil(t, r.wantState("digest", db.PushRefusedRemote).NotifiedAt, "refused again: silent")
+
+	r.offline()
+	r.run(Request{RetryNow: true})
+	p := r.wantState("digest", db.PushRefusedRemote)
+	assert.NotNil(t, p.NotifiedAt, "nothing was learned offline")
+	assert.Contains(t, p.Detail, "main is protected")
+	r.online()
+
+	r.serverAccepts()
+	r.hookRefuses()
+	r.run(Request{RetryNow: true})
+	assert.Nil(t, r.wantState("digest", db.PushRefusedHook).NotifiedAt, "another refusal is news")
+}
+
+func TestPush_EmptyOriginIsRefusedSetup(t *testing.T) {
+	r := newRig(t)
+	r.save("digest", v1)
+	gitIn(t, r.root, "init", "-q", "--bare", "empty.git")
+	r.setURL(filepath.Join(r.root, "empty.git"))
+	r.run(Request{})
+	assert.Contains(t, r.wantState("digest", db.PushRefusedSetup).Detail, "origin has no default branch")
+}
+
+func TestPush_ForkPushURLIsRefusedSetup(t *testing.T) {
+	r := newRig(t)
+	r.save("digest", v1)
+	gitIn(t, r.root, "init", "-q", "--bare", "fork.git")
+	gitIn(t, r.work, "remote", "set-url", "--push", "origin", filepath.Join(r.root, "fork.git"))
+	r.run(Request{})
+	assert.Equal(t, forkDetail, r.wantState("digest", db.PushRefusedSetup).Detail)
+
+	gitIn(t, r.work, "remote", "set-url", "--push", "origin", r.origin)
+	r.run(Request{Path: r.path("digest")})
+	r.wantState("digest", db.PushPushed)
+	assert.Equal(t, v1, r.onMain("digest"))
+
+	// One repository over https and over ssh: the run gets as far as the network.
+	r.save("digest", v2)
+	r.setURL("https://127.0.0.1:1/acme/repo.git")
+	gitIn(t, r.work, "remote", "set-url", "--push", "origin", "git@127.0.0.1:acme/repo.git")
+	r.run(Request{})
+	r.wantState("digest", db.PushWaitingNetwork)
+}
+
+// main has a husky hook, and this checkout never ran husky's install: nobody
+// can tell that the hook would run, so nothing goes out and the owner is told.
+func TestPush_HookPlaceNotProvenIsRefusedSetup(t *testing.T) {
+	r := newRig(t)
+	dir := r.colleagueClone()
+	r.script(filepath.Join(dir, ".husky/pre-push"), "exit 0")
+	gitIn(t, dir, "add", "-A")
+	gitIn(t, dir, "commit", "-q", "-m", "husky")
+	gitIn(t, dir, "push", "-q", "origin", "HEAD")
+	gitIn(t, r.work, "config", "core.hooksPath", ".husky/_")
+	r.save("digest", v1)
+	for range 3 {
+		r.run(Request{RetryNow: true})
+		assert.Contains(t, r.row("digest").Detail, ".husky/pre-push")
+	}
+	r.wantState("digest", db.PushRefusedSetup)
+	assert.Empty(t, r.onMain("digest"))
+}
+
+// A lock another git left is trouble of this moment, not of the setup.
+func TestPush_LocalTroubleNeverRefusesSetup(t *testing.T) {
+	r := newRig(t)
+	r.save("digest", v1)
+	r.colleague("other", v1)
+	lock := filepath.Join(r.work, ".git/refs/remotes/origin/main.lock")
+	writeFile(t, lock, "", 0o644)
+	for i := range 4 {
+		r.run(Request{RetryNow: true})
+		p := r.wantState("digest", db.PushPending)
+		assert.Equal(t, i+1, p.Attempts)
+		assert.Contains(t, p.Detail, "File exists")
+	}
+	require.NoError(t, os.Remove(lock))
+	r.run(Request{RetryNow: true})
+	r.wantState("digest", db.PushPushed)
+}
+
+// Due rows.
+
+func TestPush_DueRows(t *testing.T) {
+	due := func(r *rig, req Request) []string {
+		r.t.Helper()
+		var slugs []string
+		for _, res := range r.run(req).Results {
+			slugs = append(slugs, strings.TrimSuffix(filepath.Base(res.Path), ".md"))
+		}
+		return slugs
+	}
+	t.Run("the retry steps", func(t *testing.T) {
+		r := newRig(t)
+		r.offline()
+		r.save("digest", v1)
+		require.Equal(t, []string{"digest"}, due(r, Request{}))
+		for _, wait := range []time.Duration{30 * time.Second, 2 * time.Minute, 10 * time.Minute, 30 * time.Minute, 30 * time.Minute} {
+			r.clock.Advance(wait - time.Second)
+			assert.Empty(t, due(r, Request{}), "before %s", wait)
+			r.clock.Advance(time.Second)
+			assert.Equal(t, []string{"digest"}, due(r, Request{}), "at %s", wait)
+		}
+	})
+	t.Run("retry now", func(t *testing.T) {
+		r := newRig(t)
+		r.offline()
+		r.save("digest", v1)
+		due(r, Request{})
+		r.online()
+		assert.Equal(t, []string{"digest"}, due(r, Request{RetryNow: true}))
+		r.wantState("digest", db.PushPushed)
+
+		r.serverRefuses()
+		r.save("digest", v2)
+		due(r, Request{})
+		r.wantState("digest", db.PushRefusedRemote)
+		assert.Empty(t, due(r, Request{}))
+		assert.Equal(t, []string{"digest"}, due(r, Request{RetryNow: true}))
+
+		r.serverAccepts()
+		r.hookRefuses()
+		due(r, Request{RetryNow: true})
+		r.wantState("digest", db.PushRefusedHook)
+		assert.Empty(t, due(r, Request{RetryNow: true}), "only a new save clears a hook's refusal")
+	})
+	t.Run("one path", func(t *testing.T) {
+		r := newRig(t)
+		r.onBothSides("digest", v1)
+		r.save("digest", v1)
+		r.save("other", v1)
+		r.queueDelete("digest", true)
+		r.clock.Advance(time.Minute)
+		due(r, Request{Path: r.path("digest")})
+		r.wantState("digest", db.PushIdle)
+		r.wantState("other", db.PushPending)
+
+		require.NoError(t, os.Remove(r.path("digest")))
+		assert.Empty(t, due(r, Request{RetryNow: true, Path: ""})[1:], "an idle deletion waits for the owner")
+		r.wantState("digest", db.PushIdle)
+		due(r, Request{Path: r.path("digest")})
+		r.wantState("digest", db.PushPushed)
+
+		_, err := r.runner.Run(context.Background(), Request{Path: r.path("unknown")})
+		assert.ErrorIs(t, err, db.ErrAutomationPushNotFound)
+	})
+	t.Run("one path that waits for a decision", func(t *testing.T) {
+		r := newRig(t)
+		r.hookRefuses()
+		r.save("hooked", v1)
+		r.colleague("changed", v2)
+		r.save("changed", v1)
+		r.run(Request{})
+		r.wantState("hooked", db.PushRefusedHook)
+		r.wantState("changed", db.PushConflict)
+		require.NoError(t, os.Remove(filepath.Join(r.work, ".git/hooks/pre-push")))
+		for _, slug := range []string{"hooked", "changed"} {
+			before := r.row(slug)
+			_, err := r.runner.Run(context.Background(), Request{Path: r.path(slug)})
+			require.ErrorIs(t, err, ErrNotRetryable, slug)
+			assert.Equal(t, before, r.row(slug))
+		}
+	})
+	t.Run("a refused deletion can be tried again", func(t *testing.T) {
+		r := newRig(t)
+		r.onBothSides("digest", v1)
+		r.save("digest", v1)
+		r.hookRefuses()
+		r.queueDelete("digest", false)
+		r.run(Request{})
+		r.wantState("digest", db.PushRefusedHook)
+		require.NoError(t, os.Remove(filepath.Join(r.work, ".git/hooks/pre-push")))
+		r.run(Request{Path: r.path("digest")})
+		r.wantState("digest", db.PushPushed)
+		assert.Empty(t, r.onMain("digest"))
+	})
+	t.Run("a new save takes the folder's refused rows", func(t *testing.T) {
+		r := newRig(t)
+		r.serverRefuses()
+		r.save("remote", v1)
+		r.run(Request{})
+		r.serverAccepts()
+		r.save("setup", v1)
+		_, err := r.d.Exec(`UPDATE automation_pushes SET state = 'refused_setup' WHERE path = ?`, r.path("setup"))
+		require.NoError(t, err)
+		elsewhere := r.folder("elsewhere", "main")
+		r.approveIn(r.bench("second", elsewhere), elsewhere, "far", v1, true)
+		_, err = r.d.Exec(`UPDATE automation_pushes SET state = 'refused_setup' WHERE path = ?`, recipeIn(elsewhere, "far"))
+		require.NoError(t, err)
+		require.Empty(t, due(r, Request{}))
+
+		r.clock.Advance(time.Second)
+		r.save("fresh", v1)
+		assert.ElementsMatch(t, []string{"remote", "setup", "fresh"}, due(r, Request{}))
+	})
+	t.Run("the folder step", func(t *testing.T) {
+		r := newRig(t)
+		var steps int
+		ready := false
+		r.runner.Step = func(context.Context, db.WorkbenchFolder, db.AutomationPush, workbenchgit.MainRef) (bool, error) {
+			steps++
+			return ready, nil
+		}
+		r.save("digest", v1)
+		r.run(Request{})
+		p := r.wantState("digest", db.PushPushed)
+		require.False(t, p.Synced)
+		require.Equal(t, 1, p.Attempts)
+		assert.Equal(t, r.clock.Now().Add(30*time.Second), *p.NextAttemptAt)
+
+		assert.Empty(t, due(r, Request{}))
+		r.offline() // the step needs no network
+		r.clock.Advance(30 * time.Second)
+		assert.Equal(t, []string{"digest"}, due(r, Request{}))
+		p = r.wantState("digest", db.PushPushed)
+		assert.Equal(t, r.clock.Now().Add(2*time.Minute), *p.NextAttemptAt)
+		assert.Equal(t, []string{"digest"}, due(r, Request{RetryNow: true}))
+		assert.Equal(t, r.clock.Now().Add(2*time.Minute), *r.row("digest").NextAttemptAt)
+
+		ready = true
+		r.clock.Advance(2 * time.Minute)
+		due(r, Request{})
+		p = r.wantState("digest", db.PushPushed)
+		assert.True(t, p.Synced)
+		assert.Zero(t, p.Attempts)
+		assert.Nil(t, p.NextAttemptAt)
+		assert.Equal(t, 4, steps)
+		assert.Empty(t, due(r, Request{RetryNow: true}))
+	})
+}
+
+func TestPush_StepSeesWhatWasPushed(t *testing.T) {
+	r := newRig(t)
+	r.runner.Step = func(_ context.Context, folder db.WorkbenchFolder, p db.AutomationPush, main workbenchgit.MainRef) (bool, error) {
+		assert.Equal(t, r.work, folder.FolderPath)
+		assert.Equal(t, r.blob(v1), p.PushedBlob)
+		assert.Equal(t, db.PushPushed, p.State)
+		assert.Equal(t, workbenchgit.MainRef{Branch: "main", Commit: gitIn(t, r.origin, "rev-parse", "main")}, main)
+		return false, assert.AnError
+	}
+	r.save("digest", v1)
+	r.run(Request{})
+	p := r.wantState("digest", db.PushPushed)
+	assert.False(t, p.Synced)
+	assert.Contains(t, p.Detail, assert.AnError.Error())
+	r.clock.Advance(30 * time.Second)
+	r.run(Request{})
+	assert.Equal(t, 2, r.row("digest").Attempts, "the same main from the local ref")
+}
+
+func TestPush_IdleRowIsSynced(t *testing.T) {
+	for name, prepare := range map[string]func(r *rig){
+		"left the bench": func(r *rig) { r.save("digest", v1); r.leaveBench() },
+		"local only":     func(r *rig) { r.save("digest", v1); r.onlyOnThisMac() },
+		"no origin":      func(r *rig) { r.save("digest", v1); gitIn(r.t, r.work, "remote", "remove", "origin") },
+		"on its branch":  func(r *rig) { r.commit("digest", v1); r.confirm("digest", v1) },
+		"file present": func(r *rig) {
+			r.save("digest", v1)
+			r.queueDelete("digest", true)
+			r.clock.Advance(time.Minute)
+		},
+		"idle and not synced": func(r *rig) {
+			r.commit("digest", v1)
+			r.confirm("digest", v1)
+			_, err := r.d.Exec(`UPDATE automation_pushes SET state = 'idle'`)
+			require.NoError(r.t, err)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			r.runner.Step = func(context.Context, db.WorkbenchFolder, db.AutomationPush, workbenchgit.MainRef) (bool, error) {
+				t.Error("an idle row has nothing to step")
+				return false, nil
+			}
+			prepare(r)
+			r.run(Request{})
+			assert.True(t, r.wantState("digest", db.PushIdle).Synced)
+			r.clock.Advance(24 * time.Hour)
+			assert.Empty(t, r.run(Request{RetryNow: true}).Results)
+		})
+	}
+}
+
+// main's name.
+
+func (r *rig) localMain() string {
+	r.t.Helper()
+	main, _, err := workbenchgit.LocalMain(context.Background(), workbenchgit.Options{Folder: r.work}, RememberedMain(r.root, r.work))
+	require.NoError(r.t, err)
+	return main.Branch
+}
+
+func TestPush_RetryNowLearnsMain(t *testing.T) {
+	r := newRigOn(t, "trunk")
+	r.save("digest", v1)
+	_, err := r.d.Exec(`DELETE FROM automation_pushes`)
+	require.NoError(t, err)
+	require.Empty(t, r.localMain())
+
+	r.offline()
+	r.run(Request{RetryNow: true})
+	assert.Empty(t, r.localMain(), "offline changes nothing")
+	r.online()
+	r.run(Request{})
+	assert.Empty(t, r.localMain(), "only a launch asks")
+
+	r.run(Request{RetryNow: true})
+	assert.Equal(t, "trunk", r.localMain())
+	r.runner = r.newRunner() // a restart
+	r.run(Request{RetryNow: true})
+	assert.Equal(t, "trunk", r.localMain())
+
+	// Renamed, and the owner's own fetch dropped the old name.
+	gitIn(t, r.origin, "branch", "-m", "trunk", "release")
+	gitIn(t, r.work, "fetch", "-q", "--prune", "origin")
+	r.run(Request{RetryNow: true})
+	assert.Equal(t, "release", r.localMain())
+
+	// Renamed again; the old name is still here, and the next push asks.
+	gitIn(t, r.origin, "branch", "-m", "release", "next")
+	r.save("digest", v2)
+	r.run(Request{})
+	r.wantState("digest", db.PushPushed)
+	assert.Equal(t, "next", r.localMain())
+}
+
+func TestMainBranches_BrokenFileIsEmpty(t *testing.T) {
+	r := newRigOn(t, "trunk")
+	file := filepath.Join(r.root, "automation-push", "main-branches.json")
+	assert.Empty(t, readMainBranches(file), "missing")
+	writeFile(t, file, `{"half`, 0o600)
+	assert.Empty(t, readMainBranches(file))
+	assert.Empty(t, RememberedMain(r.root, r.work))
+
+	r.save("digest", v1)
+	r.run(Request{})
+	r.wantState("digest", db.PushPushed)
+	assert.Equal(t, "trunk", RememberedMain(r.root, r.work))
+}
+
+func TestMainBranches_WriteFailureDoesNotStopThePush(t *testing.T) {
+	r := newRig(t)
+	writeFile(t, filepath.Join(r.root, "automation-push", "main-branches.json", "in-the-way"), "", 0o600)
+	r.save("digest", v1)
+	r.run(Request{})
+	r.wantState("digest", db.PushPushed)
+}
+
+// Races and crashes.
+
+func TestPush_ManyRecipesInOneRun(t *testing.T) {
+	r := newRig(t)
+	r.onBothSides("gone", v1)
+	r.save("gone", v1)
+	r.queueDelete("gone", false)
+	for _, slug := range []string{"one", "two", "three"} {
+		r.clock.Advance(time.Second)
+		r.save(slug, v1)
+	}
+	rep := r.run(Request{})
+	require.Len(t, rep.Results, 4)
+	for _, res := range rep.Results {
+		assert.Equal(t, db.PushPushed, res.State, res.Path)
+	}
+	assert.Equal(t, "automations: add three\nautomations: add two\nautomations: add one\nautomations: delete gone",
+		gitIn(t, r.origin, "log", "-4", "--format=%s", "main"), "one commit each, in the order they were queued")
+}
+
+func TestPush_SaveDuringPushStaysPending(t *testing.T) {
+	r := newRig(t)
+	r.save("digest", v1)
+	r.at("pushed", func() { r.save("digest", v2) })
+	rep := r.run(Request{})
+	p := r.wantState("digest", db.PushPending)
+	assert.Equal(t, v2, p.RecipeText)
+	assert.Equal(t, r.blob(v1), p.PushedBlob)
+	assert.Equal(t, []RowResult{{Path: p.Path, WorkbenchID: r.wb, Op: "write", State: "pending", Generation: 2}}, rep.Results)
+
+	r.run(Request{})
+	r.wantState("digest", db.PushPushed)
+	assert.Equal(t, v2, r.onMain("digest"))
+}
+
+func TestPush_ResumesAfterCrash(t *testing.T) {
+	t.Run("built", func(t *testing.T) {
+		r := newRig(t)
+		r.save("digest", v1)
+		status := gitIn(t, r.work, "status", "--porcelain")
+		r.crashAt("built")
+		assert.Empty(t, r.onMain("digest"))
+		assert.Equal(t, status, gitIn(t, r.work, "status", "--porcelain"))
+		r.wantState("digest", db.PushPending)
+		r.run(Request{})
+		r.wantState("digest", db.PushPushed)
+		assert.Equal(t, v1, r.onMain("digest"))
+	})
+	t.Run("pushed", func(t *testing.T) {
+		r := newRig(t)
+		r.save("digest", v1)
+		r.crashAt("pushed")
+		require.Equal(t, v1, r.onMain("digest"))
+		r.wantState("digest", db.PushPending)
+		commits := r.commits()
+		r.run(Request{})
+		p := r.wantState("digest", db.PushPushed)
+		assert.Equal(t, r.blob(v1), p.PushedBlob)
+		assert.Equal(t, commits, r.commits())
+	})
+	t.Run("written", func(t *testing.T) {
+		r := newRig(t)
+		r.save("digest", v1)
+		r.crashAt("written")
+		require.False(t, r.wantState("digest", db.PushPushed).Synced)
+		r.run(Request{})
+		assert.True(t, r.wantState("digest", db.PushPushed).Synced)
+	})
+}
+
+func TestPush_ChecksTheGenerationRightBeforePushing(t *testing.T) {
+	r := newRig(t)
+	r.save("digest", v1)
+	r.at("built", func() { r.save("digest", v2) })
+	r.run(Request{})
+	assert.Empty(t, r.onMain("digest"), "the old text stays here")
+	assert.Equal(t, int64(2), r.wantState("digest", db.PushPending).Generation)
+	r.run(Request{})
+	assert.Equal(t, v2, r.onMain("digest"))
+}
+
+func TestPush_WorkbenchMergeDuringPushKeepsTheBlob(t *testing.T) {
+	r := newRig(t)
+	merged := r.bench("merged", filepath.Join(r.root, "merged"))
+	r.save("digest", v1)
+	r.at("pushed", func() {
+		for _, q := range []string{`UPDATE automation_pushes SET workbench_id = ?`, `UPDATE workbench_folders SET workbench_id = ?, position = 7 WHERE folder_path LIKE '%/work'`} {
+			_, err := r.d.Exec(q, merged)
+			require.NoError(t, err)
+		}
+	})
+	r.run(Request{})
+	p := r.wantState("digest", db.PushPending)
+	assert.Equal(t, merged, p.WorkbenchID)
+	assert.Equal(t, r.blob(v1), p.PushedBlob)
+	assert.NotEmpty(t, p.PushedCommit)
+
+	commits := r.commits()
+	r.run(Request{})
+	r.wantState("digest", db.PushPushed)
+	assert.Equal(t, commits, r.commits())
+}
+
+func TestPush_RowGoneDuringPush(t *testing.T) {
+	r := newRig(t)
+	r.save("digest", v1)
+	r.at("pushed", func() {
+		_, err := r.d.Exec(`DELETE FROM automation_pushes`)
+		require.NoError(t, err)
+	})
+	assert.Empty(t, r.run(Request{}).Results)
+	assert.Equal(t, v1, r.onMain("digest"))
+}
+
+func TestPush_TwoClonesPushTheSameRepository(t *testing.T) {
+	r := newRig(t)
+	clone := r.folder("clone", "main")
+	gitIn(t, clone, "pull", "-q", "origin", "main")
+	second := r.bench("second", clone)
+	r.save("digest", v1)
+	r.clock.Advance(time.Second)
+	r.approveIn(second, clone, "other", v1, true)
+	r.clock.Advance(time.Second)
+	r.approveIn(second, clone, "digest", v2, true)
+	r.at("built", func() { r.colleague("third", v3) }) // and somebody else is first
+	r.run(Request{})
+
+	r.wantState("digest", db.PushPushed)
+	assert.Equal(t, v1, r.onMain("digest"))
+	assert.Equal(t, v1, r.onMain("other"))
+	assert.Equal(t, v3, r.onMain("third"))
+	p, err := r.d.GetAutomationPush(recipeIn(clone, "digest"))
+	require.NoError(t, err)
+	assert.Equal(t, db.PushConflict, p.State, "never over the other clone's text")
+}
+
+func TestPush_SecondProcessIsBusy(t *testing.T) {
+	r := newRig(t)
+	r.save("digest", v1)
+	var rep Report
+	var err error
+	r.at("built", func() { rep, err = r.newRunner().Run(context.Background(), Request{RetryNow: true}) })
+	r.run(Request{})
+	require.NoError(t, err)
+	assert.Equal(t, Report{Busy: true, Results: []RowResult{}}, rep)
+	r.wantState("digest", db.PushPushed)
+}
+
+func TestPush_StoppedRunLeavesTheRow(t *testing.T) {
+	r := newRig(t)
+	r.save("digest", v1)
+	before := r.row("digest")
+	ctx, stop := context.WithCancel(context.Background())
+	r.at("built", stop)
+	_, err := r.runner.Run(ctx, Request{})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, before, r.row("digest"))
+	assert.Empty(t, r.onMain("digest"))
+}

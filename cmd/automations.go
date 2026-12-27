@@ -52,6 +52,9 @@ type automationsFlags struct {
 	Slug              string   // validate --slug, with "-" (stdin); preview --slug
 	Stdin             bool     // preview --stdin
 	Builtin           string   // preview --builtin
+	RetryNow          bool     // push --retry-now
+	Notified          string   // push --notified
+	Generation        int64    // push --generation
 }
 
 var autoFlags automationsFlags
@@ -151,8 +154,9 @@ func init() {
 		"the 0-based index of the Reply button in the card's flattened action list: the card's own actions, then each block action in document order (required)")
 	reply.Flags().StringVar(&autoFlags.ContentHash, "content-hash", "",
 		"the content hash of the card as drawn: the press is refused when the card changed since")
+	push := newAutomationsPushCmd()
 	automationsCmd.AddCommand(list, show, validate, rescan, run, dryRun, cancel, runs, steps, enable, disable,
-		confirm, save, del, outputs, wake, auto, reply, reset, upgrade, preview)
+		confirm, save, del, outputs, wake, auto, reply, reset, upgrade, preview, push)
 }
 
 // openAutomationsCmd loads the config and opens the database with the
