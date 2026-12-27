@@ -53,6 +53,19 @@ Reads are free within the recipe's permissions. Writes (a Jira comment, a Slack 
 
 A run waiting on you pauses and resumes after you decide. After its pause timeout (72 hours by default) it ends as expired.
 
+### Recipes that read a source kept on this Mac
+<!-- learn: none -->
+
+While Slack, Email or Meetings is ticked under **On This Mac Only**, a recipe still reads it, and its `llm()` calls run on your local model. After that read, or after an `agent()` step on your local model that read it, the run sends nothing to a cloud model: `agent()` works only with a model on this Mac, and `session()` and the `plan.compose()` step fail with "Slack is kept on this Mac…". The message names the step that read the source. Put the failing step before the read or in a recipe of its own, use `llm()` instead, or untick the source. A session that waits for the app is checked once more when it starts.
+
+Text a recipe saves with `state.set` keeps its source. When a later run gets it back with `state.get` or `state.all`, that counts as reading the source, so the same steps fail. Dates, times, numbers and yes/no values don't count with `state.get`; with `state.all` they do, since it lists their names too. A value saved before this rule counts as any source the recipe may read or could read in an earlier run, until the recipe saves it again.
+
+If a watch you changed in the chat may read a ticked source, or could before you changed it, chats and agents that open its track don't see the watch instruction, since it may quote that text. The same goes for a track whose watch was deleted, while any source is ticked. If you press **Start Watching** on it again, chats and agents don't see the new recipe's text either, and neither does the chat that edits it; the recipe says `instruction_origin: unknown`. You still see the instruction on the track, and the scan still uses it.
+
+**When the local model is away**, a run whose `llm()` step needs it fails and is not repeated on its own, a scheduled one included. That holds on your Mac and on an [always-on host](../start/always-on-host.md). Start the model, then press **Rerun** in the automation's **History**.
+
+On This Mac Only covers models only. What a recipe passes to `mcp()` or `shell()` goes to that server or command, so check those steps before you confirm the recipe.
+
 ### Auto grants
 <!-- learn
 id: safety-auto-grants

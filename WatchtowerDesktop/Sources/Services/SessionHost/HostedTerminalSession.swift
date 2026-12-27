@@ -290,7 +290,8 @@ final class HostedTerminalSession: TerminalSessionProcess {
     var bracketedPasteMode: Bool { terminal.terminalInputStateSnapshot()?.bracketedPasteMode ?? false }
 
     /// Launches `launch` in the host under a fresh run token, with the
-    /// launch's environment (`processEnvironment`) and the
+    /// launch's environment (`processEnvironment(app:)`), the app's config
+    /// file set past the owner's profile (`withConfigFile`), and the
     /// view's size when the request goes out. A launch with no row has no
     /// host key: it is reported as an exit at once.
     func start(_ launch: TerminalLaunch) {
@@ -316,11 +317,12 @@ final class HostedTerminalSession: TerminalSessionProcess {
         let scope = scope()
         let agent = agent(row)
         let watch = watch(row)
+        let launch = launch.withConfigFile(Constants.configPath)
         connect(key) { [weak self, terminal] in
             self?.markCheck.readBefore()
             return .json(.launch, SessionHostLaunchRequest(
                 row: key.row, run: key.run, executable: launch.executable, args: launch.args,
-                env: launch.processEnvironment, cwd: launch.currentDirectory,
+                env: launch.processEnvironment(), cwd: launch.currentDirectory,
                 cols: terminal.terminalDimensions.cols, rows: terminal.terminalDimensions.rows, scope: scope, agent: agent,
                 watch: watch
             ))

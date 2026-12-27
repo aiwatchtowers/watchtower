@@ -100,6 +100,9 @@ type Step struct {
 	rec     *db.AutomationRunReplay
 	recDone bool
 	adopted bool // a resumed run's open waiting step (adopt)
+	// stateSources are the sources a state read's value came from
+	// (finishStateRead), nil for another step.
+	stateSources *[]string
 }
 
 // Begin records the start of a call; args is stored as JSON clipped to
@@ -378,7 +381,8 @@ func (s *Step) dropHold() {
 func (s *Step) SetPermission(entry string) { s.permission = entry }
 
 // Mark is the one non-final update (a call that waits): it sets status and,
-// from link, only the non-zero ActionID/AskID/SessionID; the step stays open.
+// from link, only the non-zero ActionID/AskID/SessionID and a non-empty
+// ResultSummary (Finish replaces it); the step stays open.
 func (s *Step) Mark(status string, link db.StepFinish) error {
 	j := s.j
 	j.mu.Lock()
@@ -397,6 +401,9 @@ func (s *Step) Mark(status string, link db.StepFinish) error {
 		j.waitRecorded = link.Replay != nil
 	}
 	row.Status = status
+	if link.ResultSummary != "" {
+		row.ResultSummary = link.ResultSummary
+	}
 	applyStepLinks(row, link)
 	return nil
 }
@@ -467,7 +474,8 @@ func (s *Step) Denied(needed string) {
 
 // Finish closes the step with f. Now and DurationMS default to the journal's
 // clock; tokens default to what Usage recorded; Permission defaults to
-// SetPermission's entry. Summary and error are clipped to StepClipBytes.
+// SetPermission's entry. Summary and error are clipped to StepClipBytes; a state
+// read's sources go around the clipped value and make the row longer.
 func (s *Step) Finish(f db.StepFinish) {
 	j := s.j
 	j.mu.Lock()
@@ -481,6 +489,10 @@ func (s *Step) Finish(f db.StepFinish) {
 	if s.hold {
 		s.pending = &f
 		return
+	}
+	// After the hold: a held close comes here a second time.
+	if s.stateSources != nil && f.Status == StepOK {
+		f.ResultSummary = wrapStateRead(f.ResultSummary, s.stateSources)
 	}
 	if j.db != nil && s.id != 0 {
 		f.Replay = s.replayRowLocked(false)

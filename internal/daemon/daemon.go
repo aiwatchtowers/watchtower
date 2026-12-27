@@ -38,11 +38,13 @@ import (
 	"watchtower/internal/kb"
 	"watchtower/internal/linear"
 	"watchtower/internal/media"
+	"watchtower/internal/meeting"
 	"watchtower/internal/memory"
 	"watchtower/internal/oauthclient"
 
 	"watchtower/internal/automations/authoring"
 	"watchtower/internal/customtracks"
+	"watchtower/internal/localonly"
 	"watchtower/internal/logredact"
 	"watchtower/internal/reactioncmd"
 	"watchtower/internal/sessions"
@@ -188,6 +190,7 @@ type Daemon struct {
 	pdrIncomplete    map[int64]int       // incomplete PDR runs in a row per account, in memory
 	externalSync     ExternalSyncRunner
 	mediaPipe        *media.Pipeline
+	meetingPipe      *meeting.Pipeline
 	// sweepLinkMedia is the media phase's link-row sweep; nil =
 	// mediaPipe.Sweep. A seam so tests can make it fail.
 	sweepLinkMedia  func(context.Context) (int64, error)
@@ -221,10 +224,12 @@ type Daemon struct {
 	lastPeople          time.Time // when people cards last ran (once per day)
 	lastBriefing        time.Time // when briefing last ran (once per day)
 	lastIdeas           time.Time // when the ideas registry last ran (throttled by ideas.mine_interval_hours); ideasMu
+	ideasWaitedAt       time.Time // when an ideas run last started and had to wait for the model; ideasMu
 	lastCoach           time.Time // when the agent coach last ran (weekly, no catch-up)
 	lastCoachFailed     time.Time // when the coach's last run failed (retried a day later)
 	lastCoachCommits    time.Time // when the coach's daily commit check last ran (in memory: a restart checks again)
 	lastLLMPrune        time.Time // when phaseLLMLedger last pruned llm_calls (once per day)
+	lastLocalStatePrune time.Time // when phaseLocalState last pruned ai_local_state (once per day)
 	lastIdeasLockSkip   time.Time // when phaseIdeas last LOGGED a lock-held skip (GB7 — throttles the log line, not the skip itself)
 	lastStreams         time.Time // when the stage-1 stream digests last ran (throttled by streams.interval_hours, decoupled from ideas.enabled)
 	lastStreamsLockSkip time.Time // when phaseStreamDigests last LOGGED a lock-held skip (the lastIdeasLockSkip precedent)
@@ -248,10 +253,10 @@ type Daemon struct {
 	rollupMu   gosync.Mutex
 	lastRollup map[int64]rollupState
 
-	// ideasMu guards lastIdeas and lastIdeasLockSkip on every path: the Idea
-	// finder's gate reads them on the slot's goroutine and its primitive
-	// stamps lastIdeas on the script's, which can outlive the slot; the
-	// legacy phaseIdeas takes it too.
+	// ideasMu guards lastIdeas, ideasWaitedAt and lastIdeasLockSkip on
+	// every path: the Idea finder's gate reads them on the slot's goroutine
+	// and its primitive stamps them on the script's, which can outlive the
+	// slot; the legacy phaseIdeas takes it too.
 	ideasMu gosync.Mutex
 	// tracksMu guards tracksRanAt (when tracks.extract last started, set by
 	// runTracksTracked on the script's goroutine) and tracksFailedAt (a Track
@@ -279,6 +284,10 @@ type Daemon struct {
 	rollupAttempts      int
 	peopleAttemptDate   string // YYYY-MM-DD the counter below is for
 	peopleAttempts      int
+
+	// mentionsBackfilled is the mentionsMark of the last mention backfill that
+	// succeeded (onSlackBackfillDone); in memory only.
+	mentionsBackfilled string
 
 	// noOwnerLoggedDay maps a phase to the UTC day its "no owner identity"
 	// skip line was last printed (logNoOwnerOnce).
@@ -740,6 +749,7 @@ func (d *Daemon) runSync(ctx, fetchCtx context.Context) {
 	// First of all: this cycle's AI usage counts the calls other processes
 	// spooled since the last one.
 	d.phaseLLMLedger(ctx)
+	d.phaseLocalState(ctx)
 	// Every cycle, before the fetches: the keep-awake hold while anything
 	// is handed to Watchman, the arm sidecar, the slept-through gaps.
 	d.phaseWatchmanUpkeep(ctx)
@@ -851,6 +861,8 @@ func (d *Daemon) runSync(ctx, fetchCtx context.Context) {
 	d.phaseTranscriptAudioCleanup()
 	// Before the index, so this cycle's descriptions are searchable now.
 	d.aiPhase(ctx, "media", d.phaseMediaDescribe)
+	d.aohPhaseEnd() // ungated, and a local model takes minutes over each
+	d.aiPhase(ctx, "waiting-recaps", d.phaseWaitingRecaps)
 	d.phaseKnowledgeIndex(ctx)
 	// Watchman's learning, profiles and weekly backtest (background AI).
 	d.phaseWatchmanAI(ctx)
@@ -1666,6 +1678,11 @@ func (d *Daemon) phaseChannelDigests(ctx context.Context) {
 	d.digestPipe.DeferredSchedule = true
 	d.trackedPipelineRun("digests", func() pipelineRunStats {
 		n, usage, err := d.digestPipe.RunChannelDigestsOnly(ctx)
+		// Here and not in the pipeline: localonly builds on package digest. A
+		// run with no digest and no error may have made no call at all.
+		if d.db != nil && (err != nil || n > 0) {
+			localonly.NoteCall(ctx, d.db, d.logger.Printf, "digest.channel", err)
+		}
 		switch {
 		case err != nil:
 			d.logger.Printf("digest error: %v", err)
@@ -2016,6 +2033,9 @@ func (d *Daemon) runTracksTracked(run func() (int, int, error)) (int, int, error
 		} else if n > 0 || updated > 0 {
 			d.logger.Printf("tracks: created %d, updated %d", n, updated)
 		}
+		if errors.Is(runErr, tracks.ErrStillRunning) {
+			return pipelineRunStats{err: runErr} // the rest is the other run's
+		}
 		inTok, outTok, cost, totalAPI := d.tracksPipe.AccumulatedUsage()
 		stats := pipelineRunStats{
 			items: n + updated, inTok: inTok, outTok: outTok,
@@ -2105,6 +2125,8 @@ func (d *Daemon) prunePreUpgradePeopleCards(ctx context.Context) {
 // People.Enabled alone would still create an empty pipeline_runs row every
 // throttle window instead of skipping outright. Dual path with the Desktop's
 // readiness "Needs Slack Digests" (ReadinessFeature.runsOnlyWithDigests, #575).
+// A run that left people waiting for the local model does not stamp the
+// throttle: the next cycles run for them alone, until the day ends.
 func (d *Daemon) phasePeopleCards(ctx context.Context) {
 	// The one-time upgrade prune runs whatever the generation gates say:
 	// stored cards of non-partners must go even when no card is made (A13).
@@ -2116,11 +2138,17 @@ func (d *Daemon) phasePeopleCards(ctx context.Context) {
 		return
 	}
 	d.peoplePipe.DeferredSchedule = true
-	if err := d.peoplePipe.Preflight(ctx); err != nil {
-		if !digest.ProviderDeferred(err) && !isBenignShutdownErr(ctx, err) {
-			d.logger.Printf("people preflight error: %v", err)
+	waiting, err := d.peoplePipe.HasWaiting()
+	if err != nil {
+		d.logger.Printf("people: %v", err)
+	}
+	if !waiting { // else the run needs only the local model
+		if err := d.peoplePipe.Preflight(ctx); err != nil {
+			if !digest.ProviderDeferred(err) && !isBenignShutdownErr(ctx, err) {
+				d.logger.Printf("people preflight error: %v", err)
+			}
+			return
 		}
-		return
 	}
 	now := time.Now()
 	if !d.lastPeople.IsZero() && now.Sub(d.lastPeople) < 24*time.Hour {
@@ -2282,8 +2310,8 @@ func (d *Daemon) phaseIdeas(ctx context.Context) {
 }
 
 // runIdeasTracked runs one ideas run (run) as pipeline_runs "ideas" and
-// stamps the lastIdeas throttle whenever it ran, error or not: the legacy
-// phase's run and the ideas.consolidate primitive's.
+// stamps the lastIdeas throttle whenever it ran, error or not, unless it has
+// to wait for the model: the legacy phase's run and the ideas.consolidate primitive's.
 func (d *Daemon) runIdeasTracked(run func() (int, error)) (int, error) {
 	now := time.Now()
 	var proposed int
@@ -2311,9 +2339,15 @@ func (d *Daemon) runIdeasTracked(run func() (int, error)) (int, error) {
 		// unconsumed material simply waits. Retrying an erroring pipeline on
 		// the very next cycle buys nothing but repeated AI cost — and one
 		// stuck account would otherwise pin the whole phase to every cycle.
+		// A run that has to wait for the model did not run: it is due again
+		// next cycle.
 		d.ideasMu.Lock()
-		d.lastIdeas = now
-		d.saveLastIdeas()
+		if digest.ProviderDeferred(runErr) {
+			d.ideasWaitedAt = now
+		} else {
+			d.lastIdeas = now
+			d.saveLastIdeas()
+		}
 		d.ideasMu.Unlock()
 		inTok, outTok, cost, totalAPI := d.ideasPipe.AccumulatedUsage()
 		return pipelineRunStats{items: proposed, inTok: inTok - inTok0, outTok: outTok - outTok0, cost: cost - cost0, totalAPI: totalAPI - totalAPI0, err: runErr}
@@ -2401,7 +2435,9 @@ func (d *Daemon) phaseReactionCommands(ctx context.Context) {
 	// A reaction from the owner's dictionary is the owner's gesture (D3):
 	// the poll and the runs it dispatches are owner-started, so they run
 	// while background AI is paused.
-	ctx = aiconsent.WithOwnerStarted(ctx)
+	// Nobody watches the poll, though: a command that has to wait for the
+	// local model is background work that waits.
+	ctx = localonly.WithBackgroundWait(aiconsent.WithOwnerStarted(ctx))
 	if !d.config.ReactionCommands.Enabled {
 		// Nobody polls, so reactions placed now must not fire when the
 		// feature comes back: clear the event seed stamps (a no-op read when
@@ -2692,9 +2728,9 @@ func (d *Daemon) phaseBriefingAt(ctx context.Context, now time.Time) {
 			// A real failure (AI generate/parse/store error) reached this
 			// point — RunForDate's benign skips (no owner, handled above;
 			// "no data yet", (0, nil)) never consume budget; only a real
-			// error does. A refusal because background AI is paused is
-			// deferred, not an attempt.
-			if !errors.Is(err, aiconsent.ErrPaused) {
+			// error does. A refusal because background AI is paused, and a
+			// call that has to wait for the local model, are deferred, not an attempt.
+			if !errors.Is(err, aiconsent.ErrPaused) && localonly.AsWait(err) == nil {
 				d.recordBriefingAttempt(today)
 			}
 			d.logger.Printf("briefing error: %v", err)

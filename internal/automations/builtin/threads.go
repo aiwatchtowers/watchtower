@@ -2,6 +2,7 @@ package builtin
 
 import (
 	"context"
+	"errors"
 
 	"watchtower/internal/automations"
 	"watchtower/internal/tracks"
@@ -40,6 +41,9 @@ func TrackMyThreadsPrimitives(p TracksRunner, h ThreadsHooks) map[string]automat
 				created, updated, err = h.Track(run)
 			} else {
 				created, updated, err = run()
+			}
+			if errors.Is(err, tracks.ErrStillRunning) {
+				return automations.PrimitiveResult{}, err // the rest is the other run's
 			}
 			res := automations.PrimitiveResult{Status: "done", Note: p.LastPromptNote(),
 				Fields: map[string]any{"created": created, "updated": updated},

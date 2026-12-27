@@ -319,7 +319,7 @@ extension AppState {
         provider: String,
         panelDraftBox: PanelDraftBox,
         onSaved: @escaping (Int64?) -> Void,
-        makeSpec: @escaping (@escaping @MainActor (Date?) -> String?) -> ChatSurfaceSpec
+        makeSpec: @escaping (@escaping @MainActor (ChatTurnInput) -> String?) -> ChatSurfaceSpec
     ) -> AutomationEditorChat {
         AutomationEditorChat(
             conversationID: conversationID, dbPool: pool,

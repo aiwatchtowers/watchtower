@@ -171,6 +171,23 @@ final class AutomationFormTests: XCTestCase {
         }
     }
 
+    /// A watch recipe's mark that nobody knows where its instruction came from
+    /// (Go `InstructionOriginLine`) survives the form, which does not show it.
+    func testFormKeepsTheInstructionOrigin() throws {
+        let line = "\ninstruction_origin: unknown\n"
+        for marked in [true, false] {
+            let recipe = Fixtures.recipe.replacingOccurrences(of: "\nname:", with: line + "name:")
+            XCTAssertNotEqual(recipe, Fixtures.recipe)
+            let json = try Fixtures.showJSON(text: marked ? recipe : Fixtures.recipe)
+            let detail = try JSONDecoder().decode(AutomationDetail.self, from: json)
+            let form = AutomationFormModel(detail: detail)
+            form.fields.name = "Weekly digest"
+            form.fields.budgetMinutes = 7
+            XCTAssertTrue(form.renderedText().contains("name: \"Weekly digest\"\n"))
+            XCTAssertEqual(form.renderedText().components(separatedBy: line).count, marked ? 2 : 1)
+        }
+    }
+
     func testNameOnlyEditPausesNoGrants() throws {
         let form = AutomationFormModel(detail: try Fixtures.detail())
         form.fields.name = "Weekly digest"

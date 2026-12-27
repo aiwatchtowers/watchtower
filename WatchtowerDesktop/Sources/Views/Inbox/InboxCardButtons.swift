@@ -35,6 +35,8 @@ struct InboxCardButtons: View {
 
     @State private var picking: AgentPick?
     @Environment(\.inboxShownPrimaries) private var shownPrimaries
+    /// Nil in a test or a design shot of the buttons alone.
+    @Environment(AppState.self) private var appState: AppState?
 
     var body: some View {
         let actions = drawsOwnActions ? InboxCardAction.ownActions(card) : []
@@ -123,7 +125,8 @@ struct InboxCardButtons: View {
         switch action.kind {
         case .link(let url): url.absoluteString
         case .chat: "Opens Chats with this card"
-        case let .agent(task, ref): InboxCardTexts.agentActionHelp(task, workbench: workbenchName(for: ref))
+        case let .agent(task, ref):
+            InboxCardTexts.agentActionHelp(task, workbench: workbenchName(for: ref), localOnly: appState?.localOnly ?? .off)
         case .reply: "Sends this choice to the automation"
         case .target: "Proposes a task; you approve it"
         }
@@ -142,7 +145,7 @@ struct InboxCardButtons: View {
         InboxCommonRow(
             subject: InboxCardSubject(card),
             link: card.link.isEmpty ? nil : URL(string: card.link),
-            discussMessage: InboxCardTexts.discussMessage(card),
+            discussMessage: discussMessage,
             navScreens: navScreens,
             workbenches: workbenches,
             isWriting: isWriting,
@@ -154,6 +157,8 @@ struct InboxCardButtons: View {
             }
         }
     }
+
+    private func discussMessage() -> String { InboxCardTexts.discussMessage(card) }
 }
 
 // MARK: - The workbench picker
@@ -166,7 +171,7 @@ extension InboxCardButtons {
     private func pick(_ workbenchID: Int64) {
         guard let pick = picking else { return }
         picking = nil
-        onCommand(.agent(InboxCardSubject(card), task: pick.task, workbench: .id(workbenchID)))
+        onCommand(.agent(InboxCardSubject(card), task: pick.task, workbench: .id(workbenchID), byAutomation: true))
     }
 }
 

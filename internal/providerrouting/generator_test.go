@@ -181,6 +181,76 @@ func TestSharedPoolLimitAndDeadlineIncludesQueue(t *testing.T) {
 	})
 }
 
+// The route's own deadline is the cap on daemon calls, so it is marked like
+// digest.WithCallTimeout's, and callers see nothing else that is new.
+func TestRouteMarksItsOwnDeadlineOnly(t *testing.T) {
+	quota := providers.WithFailure("claude", providers.Quota, errors.New("limit"))
+	for name, tc := range map[string]struct {
+		refused  bool          // claude has no quota left, codex hangs
+		busy     bool          // no worker is free
+		busyNext bool          // the only worker is taken once claude refused
+		caller   time.Duration // the caller's own deadline
+		want     bool
+	}{
+		"preferred hangs":                {want: true},
+		"reserve hangs":                  {refused: true, want: true},
+		"no free worker":                 {busy: true},
+		"no free worker for the reserve": {refused: true, busyNext: true},
+		"caller's deadline":              {caller: time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				pool := sessions.NewSessionPool(1)
+				t.Cleanup(pool.Close)
+				other := sessions.NewSessionPool(1)
+				t.Cleanup(other.Close)
+				if tc.busy {
+					if _, err := pool.Acquire(context.Background()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.busyNext {
+					if _, err := other.Acquire(context.Background()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				factory := func(p string) digest.Generator {
+					leaf := &fakeLeaf{call: func(ctx context.Context, _, _, _ string) (string, *digest.Usage, string, error) {
+						if err := digest.CheckSend(ctx); err != nil { // as cmd's leaf
+							return "", nil, "", err
+						}
+						if tc.refused && p == "claude" {
+							return "", nil, "", quota
+						}
+						<-ctx.Done()
+						return "", nil, "", ctx.Err()
+					}}
+					if p == "codex" {
+						return digest.NewPooledGenerator(leaf, other)
+					}
+					return digest.NewPooledGenerator(leaf, pool)
+				}
+				gen := WrapGenerator(routeConfig(), &fakeLeaf{}, factory, GeneratorOptions{Router: &Router{Allowed: func(string) error { return nil }}, Timeout: time.Minute})
+				ctx := context.Background()
+				if tc.caller > 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, tc.caller)
+					defer cancel()
+				}
+				_, _, _, err := gen.Generate(ctx, "", "", "")
+				var failure *providers.Failure
+				if !errors.Is(err, context.DeadlineExceeded) || err.Error() != context.DeadlineExceeded.Error() ||
+					errors.Is(err, digest.ErrAICall) || errors.As(err, &failure) {
+					t.Fatalf("callers see another error: %v", err)
+				}
+				if digest.HitCallCap(err) != tc.want {
+					t.Fatalf("marked = %v, want %v", !tc.want, tc.want)
+				}
+			})
+		})
+	}
+}
+
 func TestBothLeavesShareOneConcurrencyLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		pool := sessions.NewSessionPool(1)

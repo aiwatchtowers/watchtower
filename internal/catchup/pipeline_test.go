@@ -16,6 +16,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
 	"watchtower/internal/prompts"
 )
 
@@ -317,6 +318,22 @@ func TestRun_AIFailureMarksRecapFailed(t *testing.T) {
 	r, _ := d.GetCatchupRecap(res.RecapID)
 	assert.Equal(t, "failed", r.Status)
 	assert.NotEmpty(t, r.Error)
+}
+
+// Work kept on this Mac fails at once: the owner reads the reason alone, on the
+// recap and on the digests the run made first.
+func TestRun_LocalWaitShowsTheReasonAlone(t *testing.T) {
+	wait := &localonly.Waiting{Reason: localonly.ServerDown}
+	p, d := newPipeline(t, &mockGenerator{err: wait}, &fakeTopUp{channelErr: fmt.Errorf("digesting C1: %w", wait)})
+	seedDigest(t, d, 1500, 1900)
+	res, err := p.Run(context.Background(), RunOptions{Spec: WindowSpec{From: time.Unix(1000, 0)}})
+	require.NoError(t, err)
+	assert.Equal(t, wait.Error(), res.Error)
+	assert.Equal(t, wait.Error(), res.Coverage.TopupError)
+	r, err := d.GetCatchupRecap(res.RecapID)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", r.Status)
+	assert.Equal(t, wait.Error(), r.Error)
 }
 
 func TestRun_GeneratorErrorMarksRecapFailed(t *testing.T) {

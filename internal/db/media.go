@@ -335,7 +335,9 @@ func (db *DB) SweepLinkMedia(ctx context.Context) (int64, error) {
 // next_try_at after now (DeferMedia), after the cursor in
 // (from_owner DESC, id) order — the owner's own items first. A link row or
 // an external "url:" image row is never listed (KB-04), even if one exists.
-func (db *DB) ListPendingMedia(ctx context.Context, visionOK bool, now time.Time, after MediaCursor, limit int) ([]MediaItem, error) {
+// Rows of the hidden parent kinds are left out and keep their status
+// (CountHeldMedia counts them).
+func (db *DB) ListPendingMedia(ctx context.Context, visionOK bool, now time.Time, after MediaCursor, limit int, hidden ...string) ([]MediaItem, error) {
 	if limit <= 0 {
 		return nil, fmt.Errorf("listing pending media: limit %d is not positive", limit)
 	}
@@ -345,6 +347,12 @@ func (db *DB) ListPendingMedia(ctx context.Context, visionOK bool, now time.Time
 		  AND next_try_at <= ?
 		  AND NOT (` + linkMediaWhere + `)`
 	args := []any{visionOK, mediaTime(now)}
+	if len(hidden) > 0 {
+		q += ` AND parent_kind NOT IN (?` + strings.Repeat(",?", len(hidden)-1) + `)`
+		for _, k := range hidden {
+			args = append(args, k)
+		}
+	}
 	if after.ID > 0 {
 		q += ` AND (from_owner < ? OR (from_owner = ? AND id > ?))`
 		args = append(args, after.FromOwner, after.FromOwner, after.ID)
@@ -368,6 +376,30 @@ func (db *DB) ListPendingMedia(ctx context.Context, visionOK bool, now time.Time
 		return nil, fmt.Errorf("listing pending media: %w", err)
 	}
 	return out, nil
+}
+
+// CountHeldMedia counts the images of parentKinds still waiting for a
+// description: what the pass would work once those kinds are no longer
+// hidden from ListPendingMedia. A deferred row, or one waiting for a
+// vision-capable provider, waits too.
+func (db *DB) CountHeldMedia(parentKinds []string) (int, error) {
+	if len(parentKinds) == 0 {
+		return 0, nil
+	}
+	args := make([]any, len(parentKinds))
+	for i, k := range parentKinds {
+		args[i] = k
+	}
+	var n int
+	err := db.QueryRow(`SELECT COUNT(*) FROM media_items
+		WHERE status IN ('pending', 'unavailable')
+		  AND content_at >= (SELECT start_at FROM media_state WHERE id = 1)
+		  AND NOT (`+linkMediaWhere+`)
+		  AND parent_kind IN (?`+strings.Repeat(",?", len(parentKinds)-1)+`)`, args...).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("counting held media: %w", err)
+	}
+	return n, nil
 }
 
 // FindDescribedMedia returns an 'ok' row with contentKey in scope — a

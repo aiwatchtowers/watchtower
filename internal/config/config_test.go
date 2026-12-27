@@ -205,6 +205,100 @@ func TestConfig_PlanUsageDefaults(t *testing.T) {
 	assert.False(t, off.PlanUsage.Enabled)
 }
 
+func TestLocalOnly_Defaults(t *testing.T) {
+	cfg, err := Load(writeTestConfig(t, ""))
+	require.NoError(t, err)
+	assert.Equal(t, LocalOnlyConfig{}, cfg.AI.LocalOnly)
+}
+
+func TestLocalOnly_LoadsEveryField(t *testing.T) {
+	cfg, err := Load(writeTestConfig(t,
+		"ai:\n  local_only:\n    enabled: true\n    sources: [slack, meetings]\n    model: local-model\n    on_battery: true\n"))
+	require.NoError(t, err)
+	assert.Equal(t, LocalOnlyConfig{
+		Enabled: true, Sources: []string{LocalOnlySlack, LocalOnlyMeetings}, Model: "local-model", OnBattery: true,
+	}, cfg.AI.LocalOnly)
+}
+
+func TestLocalOnly_CoversNeedsTheSwitch(t *testing.T) {
+	c := LocalOnlyConfig{Sources: []string{LocalOnlySlack}, Model: "local-model"}
+	assert.False(t, c.Covers(LocalOnlySlack), "ticked, but the switch is off")
+	c.Enabled = true
+	assert.True(t, c.Covers(LocalOnlySlack))
+	assert.False(t, c.Covers(LocalOnlyEmail), "not ticked")
+}
+
+// An invalid value fails the load, so nothing runs on a guess about what may
+// leave the Mac.
+func TestLoad_InvalidLocalOnlyFails(t *testing.T) {
+	_, err := Load(writeTestConfig(t, "ai:\n  local_only:\n    sources: [jira]\n"))
+	var invalid *InvalidValueError
+	require.ErrorAs(t, err, &invalid)
+}
+
+func TestLoad_LocalOnlyIgnoresTheEnvironment(t *testing.T) {
+	// Every key is in the file: viper overrides only the keys it knows.
+	path := writeTestConfig(t,
+		"ai:\n  local_only:\n    enabled: true\n    sources: [slack]\n    model: local-model\n    on_battery: false\n")
+	for env, value := range map[string]string{
+		"WATCHTOWER_AI_LOCAL_ONLY_ENABLED":    "false",
+		"WATCHTOWER_AI_LOCAL_ONLY_SOURCES":    "email",
+		"WATCHTOWER_AI_LOCAL_ONLY_MODEL":      "other-model",
+		"WATCHTOWER_AI_LOCAL_ONLY_ON_BATTERY": "true",
+		"WATCHTOWER_AI_LOCAL_ONLY":            "x",
+		"WATCHTOWER_AI":                       "x",
+	} {
+		t.Run(env, func(t *testing.T) {
+			t.Setenv(env, value)
+			cfg, err := Load(path)
+			require.NoError(t, err)
+			assert.Equal(t, LocalOnlyConfig{
+				Enabled: true, Sources: []string{LocalOnlySlack}, Model: "local-model",
+			}, cfg.AI.LocalOnly)
+		})
+	}
+}
+
+func TestLoad_AmbiguousLocalOnlyIsRefused(t *testing.T) {
+	const on = "ai:\n  local_only:\n    enabled: true\n    sources: [slack]\n    model: local-model\n"
+	for name, tc := range map[string]struct{ body, key string }{
+		"key":           {on + "    Enabled: false\n", "ai.local_only.enabled"},
+		"section":       {on + "  Local_Only:\n    enabled: false\n", "ai.local_only"},
+		"ai section":    {on + "AI:\n  local_only:\n    enabled: false\n", "ai"},
+		"no exact case": {"ai:\n  local_only:\n    Model: a\n    MODEL: b\n", "ai.local_only.model"},
+
+		"second ai, section in the first":  {on + "AI:\n  workers: 2\n", "ai"},
+		"second ai, section in the second": {"AI:\n  provider: claude\n" + on, "ai"},
+
+		"dotted section beside the nested one":  {on + "ai.local_only:\n  enabled: false\n", "ai.local_only"},
+		"dotted root key beside the nested one": {on + "AI.Local_Only.Enabled: false\n", "AI.Local_Only.Enabled"},
+		"dotted ai key beside the nested one":   {on + "  Local_Only.enabled: false\n", "ai.Local_Only.enabled"},
+		"dotted root key alone":                 {"ai.local_only.enabled: true\n", "ai.local_only.enabled"},
+		"dotted ai key alone":                   {"ai:\n  local_only.enabled: true\n", "ai.local_only.enabled"},
+
+		"key beside a non-string key":     {on + "    1: x\n    Enabled: false\n", "ai.local_only.enabled"},
+		"section beside a non-string key": {on + "  1: x\n  Local_Only:\n    enabled: false\n", "ai.local_only"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Load(writeTestConfig(t, tc.body))
+			var invalid *InvalidValueError
+			require.ErrorAs(t, err, &invalid)
+			assert.Contains(t, err.Error(), `"`+tc.key+`"`)
+			assert.Contains(t, err.Error(), "write it once")
+		})
+	}
+}
+
+func TestLoad_UnambiguousLocalOnlyLoads(t *testing.T) {
+	cfg, err := Load(writeTestConfig(t, "AI:\n  Local_Only:\n    Enabled: true\n    Model: local-model\n"))
+	require.NoError(t, err, "one spelling, whatever its case")
+	assert.True(t, cfg.AI.LocalOnly.Enabled)
+
+	cfg, err = Load(writeTestConfig(t, "AI:\n  provider: claude\nai:\n  workers: 2\n"))
+	require.NoError(t, err, "two ai sections without local_only load as before the setting")
+	assert.Equal(t, LocalOnlyConfig{}, cfg.AI.LocalOnly)
+}
+
 func TestValidate_Valid(t *testing.T) {
 	cfg := &Config{
 		ActiveWorkspace: "test",

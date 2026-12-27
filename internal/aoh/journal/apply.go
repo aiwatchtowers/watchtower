@@ -1041,8 +1041,12 @@ func (a *applier) updateByAltKey(ctx context.Context, spec TableSpec, table stri
 // kbSources are the tables whose applied rows mark the knowledge index
 // dirty, with the SRCDEL-03 key of a row (schema.sql's kb_dirty triggers:
 // messages_kb_dirty, gmail_messages_kb_dirty, jira_comments_kb_dirty, and
-// internal/kb's source keys).
+// internal/kb's source keys). An idea has no trigger, but its row and its
+// quotes arrive with the peer's times, which the index cursor here may have
+// passed.
 var kbSources = map[string][2]string{
+	"ideas":         {"idea", `'idea:' || id`},
+	"idea_mentions": {"idea", `'idea:' || idea_id`},
 	"messages": {"slack", `CASE WHEN COALESCE(thread_ts, '') != '' THEN 'slack:thread:' || channel_id || ':' || thread_ts
 		ELSE 'slack:day:' || channel_id || ':' || date(ts_unix, 'unixepoch') END`},
 	"gmail_messages": {"gmail", `'gmail:' || account_id || ':' || CASE WHEN thread_id = '' THEN 'm:' || id ELSE thread_id END`},

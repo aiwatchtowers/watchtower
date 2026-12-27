@@ -265,7 +265,7 @@ func (p *Pipeline) applyProposeNew(op beliefOpJSON, kept []episodeRef, now time.
 	}
 	subject, err := Resolve(p.vault, p.db, op.Subject)
 	if err != nil || subject.Type != "entity" {
-		p.logf("memory: beliefs: propose-new subject %q does not resolve to an entity", op.Subject)
+		p.logf("memory: beliefs: a propose-new subject does not resolve to an entity")
 		return Node{}, false
 	}
 

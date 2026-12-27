@@ -124,6 +124,42 @@ func passageArgs(base int, old, text string) string {
 	return fmt.Sprintf(`{"key":"q4","base_version":%d,"edits":[{"old_text":%q,"new_text":%q}],"reason":"r"}`, base, old, text)
 }
 
+// The new version belongs to the answer that edits, so an edit by a cloud
+// answer would pass the local model's text off as the cloud model's.
+func TestArtifactEdit_LocalVersionStaysOnThisMac(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ticked        bool
+		made, editing string // providers of the two answers
+		refused       bool
+	}{
+		"cloud edits a local version":        {true, "ollama", "claude", true},
+		"unknown edits a local version":      {true, "ollama", "", true},
+		"local edits its own version":        {true, "ollama", "ollama", false},
+		"local edits a cloud version":        {true, "claude", "ollama", false},
+		"cloud edits a cloud version":        {true, "claude", "codex", false},
+		"nothing ticked, cloud edits local":  {false, "ollama", "claude", false},
+		"cloud edits a version of old times": {true, "", "claude", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newArtifactEditEnv(t, openDB(t))
+			e.exec(t, `UPDATE chat_messages SET provider = NULLIF(?, '') WHERE id = ?`, tc.made, e.earlier)
+			e.exec(t, `UPDATE chat_messages SET provider = NULLIF(?, '') WHERE id = ?`, tc.editing, e.answer)
+			db.LeaveOutLocalTurns = func() bool { return tc.ticked }
+			t.Cleanup(func() { db.LeaveOutLocalTurns = nil })
+			if !tc.refused {
+				e.applied(t, passageArgs(3, "two", "TWO"))
+				assert.Equal(t, e.answer, e.versions(t)[1].Message)
+				return
+			}
+			// Also with a wrong base or passage: the reason names no text.
+			for _, args := range []string{passageArgs(3, "two", "TWO"), passageArgs(2, "two", "TWO"), passageArgs(3, "guess", "x")} {
+				e.refused(t, args, `version 3 of artifact "q4" was made by the local model and stays on this Mac`)
+			}
+			assert.Len(t, e.versions(t), 1)
+		})
+	}
+}
+
 func TestArtifactEdit_NewVersionThenInPlace(t *testing.T) {
 	e := newArtifactEditEnv(t, openDB(t))
 	got := e.applied(t, passageArgs(3, "two", "TWO"))

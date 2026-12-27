@@ -91,6 +91,31 @@ func TestChannelIDsWithoutLastRead(t *testing.T) {
 
 // --- digests.go ---
 
+// A long window is digested in pieces, and several can fall into one minute.
+func TestDeduplicateChannelDigests_KeepsPiecesThatFollowEachOther(t *testing.T) {
+	db := openTestDB(t)
+	add := func(from, to float64, summary string) {
+		t.Helper()
+		_, err := db.UpsertDigest(Digest{ChannelID: "1:C1", Type: "channel", PeriodFrom: from, PeriodTo: to, Summary: summary, Model: "m"})
+		require.NoError(t, err)
+	}
+	add(6000, 6010, "first")
+	add(6010, 6020, "second, made twice")
+	add(6020, 6030, "third")
+	add(6011, 6020, "second")
+
+	n, err := db.DeduplicateChannelDigests()
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), n)
+	left, err := db.GetDigests(DigestFilter{ChannelID: "1:C1"})
+	require.NoError(t, err)
+	var summaries []string
+	for _, d := range left {
+		summaries = append(summaries, d.Summary)
+	}
+	assert.ElementsMatch(t, []string{"first", "second", "third"}, summaries)
+}
+
 func TestDeduplicateChannelDigests(t *testing.T) {
 	db := openTestDB(t)
 

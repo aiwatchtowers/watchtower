@@ -65,7 +65,7 @@ func (module) CLILaunchArgs(e harness.Env, s harness.SessionLaunch) (harness.Lau
 	if o, ok := e.Overrides[ID]; ok && o.Binary != nil {
 		find = o.Binary
 	}
-	la, err := CodexLaunchArgs(e.Config, s.CLI, s.WorkbenchID, find)
+	la, err := CodexLaunchArgs(e.Config, s.CLI, s.WorkbenchID, find, s.MCPArgs...)
 	if errors.Is(err, devpack.ErrCodexNotFound) {
 		return la, fmt.Errorf("%w: %w", harness.ErrBinaryNotFound, err)
 	}

@@ -49,7 +49,8 @@ func startSlackLiveProbe(ctx context.Context, provider string) {
 	if err != nil {
 		return
 	}
-	c := exec.CommandContext(ctx, exe, "slack", "live", "probe", "--provider", provider, "--if-older", "24h")
+	args := append([]string{"slack", "live", "probe", "--provider", provider, "--if-older", "24h"}, configScopeArgs()...)
+	c := exec.CommandContext(ctx, exe, args...)
 	reap := ai.ConfigureChild(c)
 	if err := c.Start(); err != nil {
 		reap()
