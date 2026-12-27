@@ -3,37 +3,8 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict');
 const path = require('node:path');
-const { BIN, OTHER_KEY_ID, option, ask, review, request, snapshot, rig, matches } = require('./support.js');
+const { BIN, OTHER_KEY_ID, option, ask, review, request, snapshot, rig, matches, session, SNAPSHOT, LOCKED, screen, card, words, said, blank, EMPTY, ACME, drawn, auto, approval, opens, KEY_ID } = require('./support.js');
 const { Screen } = require(path.join(BIN, 'screen.js')), D = require(path.join(BIN, 'draw.js'));
-
-// The sample texts of docs/design/mockups/stream-deck-answers/boards.png.
-const session = (id, tone, face, title) => ({ id, bench: 1, title, tone, face, live: true });
-const SNAPSHOT = {
-  ...snapshot(),
-  sessions: [
-    session(1, 'green', 'work', 'Mail drafts are lost after a restart'), session(2, 'orange', 'wait', 'Flaky API tests'),
-    session(3, 'purple', 'check', 'Search spec'), session(4, 'blue', 'finished', 'Export to CSV'),
-    session(5, 'red', 'failed', 'Relay reconnect'), session(6, 'grey', 'stopped', 'Guide pages')
-  ],
-  wait: [
-    ask(1),
-    review(2, { title: 'Search spec review', review: 'open' })
-  ]
-};
-const screen = (data = SNAPSHOT, answers = rig().answers) => { const s = new Screen(answers); s.level = 62; s.update(data); return s; };
-
-test('the main screen', () => {
-  matches('main.svg', screen().keys());
-});
-
-// The screen of one ask, opened by its key.
-function card(item, answers, extra = {}) {
-  const s = screen({ ...SNAPSHOT, wait: [item], ...extra }, answers);
-  s.keys()[0].act();
-  return s;
-}
-const words = (key) => [...key.image.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]);
-const said = (key) => words(key).join(' ');
 
 test('the screen of an ask with three options', () => {
   matches('ask.svg', card(ask()).keys());
@@ -335,7 +306,7 @@ test('the answer is shown on its own screen after the ask left the list, then th
     assert.equal(o.s.open, 'a1');
     o.pass(1);
     assert.equal(o.s.open, null);
-    assert.equal(said(o.s.keys()[24]), 'Mac');
+    assert.equal(said(o.s.keys()[25]), 'Benches');
   }
 });
 
@@ -394,7 +365,7 @@ test('Not sent stays on its screen after the ask left the list, then the main sc
       assert.equal(o.s.open, 'a1');
       o.pass(1);
       assert.equal(o.s.open, null, 'no live key for an ask that is gone');
-      assert.equal(said(o.s.keys()[24]), 'Mac');
+      assert.equal(said(o.s.keys()[25]), 'Benches');
     }
   }
 });
@@ -444,13 +415,24 @@ test('a locked Mac draws 32 empty keys that do nothing', () => {
   for (const k of keys) assert.deepEqual(k, { image: D.svg('') });
 });
 
-test('a failed read draws No data and nothing else', () => {
-  const s = screen();
+test('a failed read: No data, the logo and the limits, and the workbench is kept', () => {
+  const s = screen(ACME), before = s.keys();
+  before[15].act();
   s.error = 'x'; // what plugin.js sets when a read throws
   const keys = s.keys();
   assert.deepEqual(keys[11], { image: D.button('No') });
   assert.deepEqual(keys[12], { image: D.button('data') });
-  keys.forEach((k, i) => { if (i !== 11 && i !== 12) assert.deepEqual(k, { image: D.svg('') }, `key ${i}`); });
+  for (const i of [24, 30, 31]) assert.deepEqual(keys[i], before[i], `key ${i}`);
+  keys.forEach((k, i) => { if (![11, 12, 24, 30, 31].includes(i)) assert.deepEqual(k, { image: D.svg('') }, `key ${i}`); });
+  s.update(ACME);
+  assert.deepEqual([s.bench, s.view], [1, 'sessions']);
+  // The first read fails: the same, and a failed read after a locked one draws no limit.
+  const first = new Screen(rig().answers);
+  first.error = 'x';
+  assert.deepEqual(drawn(first.keys()), [11, 12, 24, 30, 31]);
+  s.update(LOCKED);
+  s.error = 'x';
+  assert.deepEqual(drawn(s.keys()), [11, 12]);
 });
 
 // Every picture goes through encodeURIComponent in the frame timer: half a surrogate pair throws there.
@@ -519,9 +501,6 @@ test('the work of wrapping a long word grows with its length, not with its squar
   assert.ok(reads(1800) <= once * 2.1);
 });
 
-const blank = (keys) => keys.forEach((k, i) => assert.deepEqual(k, { image: D.svg('') }, `key ${i}`));
-const LOCKED = { locked: true };
-
 test('a locked first snapshot blanks the deck, and unlocking draws it', () => {
   const s = screen(LOCKED);
   assert.equal(s.keys().length, 32);
@@ -542,7 +521,7 @@ test('locking and unlocking keeps the open ask and starts no wave', () => {
   assert.deepEqual(s.keys().map((k) => k.image), before);
 });
 
-const ring = (level) => D.limit(level);
+const ring = (level) => D.plan('Claude', level);
 
 test('a full week is a full circle', () => {
   for (const level of [100, 99.99, 104]) {
@@ -553,27 +532,27 @@ test('a full week is a full circle', () => {
 });
 
 test('an unknown week is the grey ring with a dash', () => {
-  const image = new Screen(rig().answers);
-  image.update(SNAPSHOT);
-  const key = image.keys()[31].image;
+  const s = new Screen(rig().answers);
+  s.update(SNAPSHOT);
+  const key = s.keys()[30].image;
   assert.equal(key, ring(null));
   assert.match(key, /stroke="#2a2e38"/);
   assert.match(key, />–<\/text>/);
-  assert.match(key, />week<\/text>/);
+  assert.match(key, />Claude<\/text>/);
   assert.doesNotMatch(key, /<path|%|#30d158/);
 });
 
-test('a failed limit read drops the old number and is logged', async () => {
-  const s = screen(), logged = [];
-  await s.readLimit(async () => { throw new Error('no CLI'); }, (m) => logged.push(m));
-  assert.equal(s.level, null);
-  assert.deepEqual(logged, ['limits failed: no CLI']);
-  await s.readLimit(async () => 7, () => {});
-  assert.equal(s.level, 7);
+test('both limits, one missing, none after a failure', () => {
+  const s = screen(), limits = () => [30, 31].map((i) => said(s.keys()[i]));
+  assert.deepEqual(limits(), ['22% Claude', '11% Codex']);
+  for (const i of [30, 31]) assert.deepEqual(s.keys()[i].go, { type: 'plan_usage' });
+  s.limits({ claude: null, codex: 0 });
+  assert.deepEqual(limits(), ['– Claude', '0% Codex']);
+  s.limits({ claude: null, codex: null });
+  assert.deepEqual(limits(), ['– Claude', '– Codex']);
 });
 
 // An agent's request on the screen.
-const EMPTY = { image: D.svg('') };
 const AGENT_ROUTE = { type: 'project', projectId: '1', pane: 'terminal', subjectId: '1' };
 const bare = (session = 1) => ({ key: 'p' + session, kind: 'hand', title: 'Export to CSV', bench: 1, session });
 const good = (wait, requests = [], answered = []) => ({ ...SNAPSHOT, wait, requests: new Map(requests), requestError: '', answered: new Set(answered) });
@@ -711,7 +690,7 @@ test('a newer request does not take the key', async () => {
     over(o.s.keys(), pressed || 24);
     o.pass(1);
     assert.equal(o.s.open, null);
-    assert.equal(said(o.s.keys()[24]), 'Mac');
+    assert.equal(said(o.s.keys()[25]), 'Benches');
     o.press(0);
     assert.deepEqual(o.s.keys()[8].image, D.request('rm -r build')[0]);
     o.press(26);
@@ -941,4 +920,281 @@ test('a wave runs over the blank key of such a name, and there is no Allow', () 
     assert.equal(said(keys[24]), 'Open on Mac');
     assert.equal(below(keys), 'Read it on your Mac.');
   }
+});
+
+// The automations of the bench are on keys 16 to 23, and on the picker too, after the personal approvals.
+const RECIPE = auto(7, 1, 'Nightly check'), CAREFUL = { ...auto(8, 1, 'Release'), asksFirst: true };
+const recipes = (...automations) => ({ ...ACME, automations });
+// A press as plugin.js takes it from the key drawn last; returns what the Mac is shown.
+function tap(s, i, k = s.keys()[i]) { let { go } = k; if (k.act) go = k.act() || go; return go; }
+// The screen with the key in memory.
+async function armed(data, options) {
+  const r = rig(options), s = screen(data, r.answers);
+  r.keys.read(KEY_ID); await r.allow();
+  return { r, s, press: (i) => tap(s, i), says: (i) => said(s.keys()[i]), pass: (ms) => { r.clock.ms += ms; s.tick(); } };
+}
+
+test('a press on the bench and on the picker gives the same message', async () => {
+  const messages = [];
+  for (const view of ['bench', 'picker']) {
+    const o = await armed(recipes(RECIPE));
+    if (view === 'picker') o.press(25);
+    assert.equal(o.s.view, view);
+    assert.equal(o.press(16), undefined, 'nothing to show on the Mac');
+    assert.equal(o.says(16), 'Sending');
+    assert.deepEqual([o.s.keys()[16].act, o.s.keys()[16].go], [undefined, undefined]);
+    messages.push(...o.r.posted);
+  }
+  assert.equal(messages.length, 2);
+  assert.deepEqual(messages[0], messages[1]);
+  assert.deepEqual([messages[0].v, messages[0].automation, messages[0].confirmed], [4, 7, 0]);
+});
+
+test('a press on an automation with the switch off: Turn on in Settings, and the app comes to the front', () => {
+  const s = screen({ ...recipes(RECIPE), keyID: null });
+  assert.deepEqual(s.keys()[16].act(), {});
+  assert.equal(said(s.keys()[16]), 'Turn on in Settings');
+});
+
+test('unsettled while an automation is sending, and only then its answer is read', async () => {
+  const o = await armed(recipes(RECIPE));
+  const now = () => [o.s.unsettled, o.s.wants().reply];
+  assert.deepEqual(now(), [false, false]);
+  o.press(16);
+  assert.deepEqual(now(), [true, true]);
+  o.s.update({ ...recipes(RECIPE), reply: { nonce: o.r.posted[0].nonce, result: 'refused' } });
+  assert.deepEqual([o.says(16), ...now()], ['Not sent', false, false]);
+  o.pass(2000);
+  assert.equal(o.says(16), 'Nightly check');
+});
+
+// A session, a blank key, the logo, a limit, Benches, Others, All sessions, an ask of the first row.
+for (const other of [8, 5, 24, 30, 25, 26, 15, 0]) test(`any other press forgets the second press: key ${other}`, async () => {
+  const data = recipes(CAREFUL, RECIPE), o = await armed(data), calm = screen(data);
+  o.press(16);
+  assert.equal(o.says(16), 'Run? Press again');
+  const did = (s, go) => [go, s.view, s.bench, s.open];
+  assert.deepEqual(did(o.s, o.press(other)), did(calm, tap(calm, other)), 'it still does its own work');
+  assert.equal(o.s.launches.asked, null, 'at once, not by the way back');
+  if (o.s.open) o.press(23);
+  if (o.s.view !== 'bench' || o.s.bench !== 1) o.s.enter(1);
+  assert.equal(o.says(16), 'Release');
+  o.press(16);
+  assert.deepEqual(o.r.posted, []);
+});
+
+test('a new view the Mac or a failed read brings forgets the second press', async () => {
+  // The same automation is on key 16 of both views, so the key says at once whether the question is over.
+  const back = recipes(CAREFUL), ways = [
+    ['picker', (s) => s.update({ ...back, published: null })],
+    ['picker', (s) => s.update({ ...back, benches: ACME.benches.slice(1) })],
+    ['bench', (s) => { s.error = 'x'; s.keys(); s.update(back); }]
+  ];
+  for (const [view, change] of ways) {
+    const o = await armed(back);
+    o.press(16);
+    assert.equal(o.says(16), 'Run? Press again');
+    change(o.s);
+    assert.equal(o.s.view, view);
+    assert.match(o.says(16), /Release$/);
+    o.press(16);
+    assert.deepEqual([o.says(16), o.r.posted.length], ['Run? Press again', 0]);
+  }
+});
+
+// The question belongs to the key that was pressed. PUT comes to that key, 16, while the finger is on its way to it.
+const PUT = auto(9, 1, 'Clean builds'), sentBy = (o) => o.r.posted.map((m) => [m.automation, m.confirmed]);
+async function asking(...rest) {
+  const o = await armed(recipes(CAREFUL, ...rest));
+  o.press(16);
+  assert.equal(o.says(16), 'Run? Press again');
+  return o;
+}
+function onlyAsks(o, text = 'Clean builds') {
+  assert.equal(o.says(16), text);
+  o.press(16);
+  assert.deepEqual([o.says(16), o.r.posted.length], ['Run? Press again', 0]);
+}
+
+test('the row moves: the moved key is an ordinary one, and a press there asks anew', async () => {
+  const o = await asking();
+  o.s.update(recipes(PUT, CAREFUL));
+  assert.deepEqual([o.says(16), o.says(17)], ['Clean builds', 'Release']);
+  o.press(17);
+  assert.deepEqual([o.says(16), o.says(17), o.r.posted.length], ['Clean builds', 'Run? Press again', 0]);
+  o.press(16);
+  assert.deepEqual(sentBy(o), [[9, 0]], 'the press on key 17 ended the question of key 16');
+});
+
+test('the row moves: the key that asked only asks', async () => {
+  const o = await asking();
+  o.s.update(recipes(PUT, CAREFUL));
+  o.s.keys();
+  onlyAsks(o);
+  assert.equal(o.says(17), 'Release');
+});
+
+test('the row moves away and back: the key shows its question again', async () => {
+  const o = await asking();
+  o.s.update(recipes(PUT, CAREFUL)); o.s.keys();
+  o.s.update(recipes(CAREFUL));
+  assert.equal(o.says(16), 'Run? Press again');
+  o.press(16);
+  assert.deepEqual(sentBy(o), [[8, 1]]);
+});
+
+const failedRead = (o) => { o.s.error = 'x'; assert.equal(o.says(11), 'No'); };
+for (const [what, there] of [['another automation', PUT], ['the same recipe, edited so that it no longer asks', { ...CAREFUL, hash: 'i', asksFirst: false }]]) {
+  test('a failed read, then on the key that asked: ' + what, async () => {
+    const o = await asking();
+    failedRead(o);
+    o.s.update(recipes(there));
+    onlyAsks(o, there.label);
+  });
+}
+
+for (const [key, name] of [[24, 'the logo'], [30, 'a limit'], [5, 'a blank key']]) test('No data: a press on another key ends the question: ' + name, async () => {
+  const o = await asking(), calm = screen(recipes(CAREFUL));
+  failedRead(o); calm.error = 'x';
+  assert.deepEqual(o.press(key), tap(calm, key), 'it still does its own work');
+  o.s.update(recipes(PUT));
+  o.press(16);
+  assert.deepEqual(sentBy(o), [[9, 0]]);
+});
+
+test('No data: a press on the key that asked, blank now, does not end it', async () => {
+  const o = await asking();
+  failedRead(o);
+  o.press(16);
+  o.s.update(recipes(PUT));
+  onlyAsks(o);
+});
+
+// A press on the key that asked, which starts nothing.
+const NOTHING = {
+  'a blank key': (o) => { o.s.update(recipes()); assert.equal(o.press(16), undefined); },
+  'a running one': (o) => { o.s.update(recipes(auto(10, 1, 'Deploy site', [12, 'running']))); assert.equal(o.press(16).runId, '12'); },
+  'Not sent': (o) => { o.s.update({ ...recipes(PUT), appUp: false }); o.press(16); assert.equal(o.says(16), 'Not sent'); o.pass(2000); },
+  'a press while it shows Not sent': (o) => { NOTHING['Not sent'](o); o.s.update({ ...recipes(PUT), appUp: false }); o.s.launches.show(9, 'notSent'); assert.equal(o.press(16), undefined); o.pass(2000); }
+};
+for (const [name, press] of Object.entries(NOTHING)) test('a press on the key that asked which starts nothing does not end it: ' + name, async () => {
+  const o = await asking();
+  press(o);
+  o.s.update(recipes(PUT));
+  onlyAsks(o);
+});
+
+test('a press that asks again starts new 5 s', async () => {
+  const o = await asking();
+  o.pass(4000);
+  o.s.update(recipes(PUT));
+  onlyAsks(o);
+  o.pass(4999);
+  assert.equal(o.says(16), 'Run? Press again');
+  o.pass(1);
+  assert.equal(o.says(16), 'Clean builds');
+});
+
+test('a view the Mac opens under the finger: what is on that key now is only asked', async () => {
+  for (const extra of [{}, { form: 'readable' }]) {
+    const there = { ...auto(9, 2, 'Deploy site'), ...extra }, data = recipes(CAREFUL, there), o = await armed(data);
+    o.press(16);
+    o.s.update(opens(2, 6, data));
+    assert.deepEqual([o.s.bench, o.says(16)], [2, 'Deploy site']);
+    o.press(16);
+    assert.deepEqual([o.says(16), o.r.posted.length], ['Run? Press again', 0]);
+    o.press(16);
+    assert.deepEqual(o.r.posted.map((m) => [m.automation, m.confirmed]), [[9, 1]]);
+  }
+  // After its 5 s, or on another key, or in a view the owner chose, a press is an ordinary one.
+  const there = [auto(9, 2, 'Deploy site'), auto(10, 2, 'Check links')], data = recipes(CAREFUL, ...there);
+  for (const [key, go] of [[16, (o) => { o.s.update(opens(2, 6, data)); o.pass(5000); }], [17, (o) => o.s.update(opens(2, 6, data))], [16, (o) => o.s.enter(2)]]) {
+    const o = await armed(data);
+    o.press(16);
+    go(o);
+    o.press(key);
+    assert.deepEqual(o.r.posted.map((m) => [m.automation, m.confirmed]), [[key - 7, 0]]);
+  }
+});
+
+test('a recipe edited under the finger, so that it no longer asks, is only asked', async () => {
+  for (const form of ['none', 'readable']) {
+    const o = await armed(recipes(CAREFUL)), edited = { ...CAREFUL, hash: 'i', asksFirst: false, form };
+    o.press(16);
+    o.s.update(recipes(edited));
+    assert.equal(o.says(16), 'Release');
+    o.press(16);
+    assert.deepEqual([o.says(16), o.r.posted.length], ['Run? Press again', 0]);
+    o.press(16);
+    assert.deepEqual(o.r.posted.map((m) => m.confirmed), [1]);
+  }
+});
+
+test('the question is over but still on the key: a press only asks again', async () => {
+  const plain = auto(9, 1, 'Clean builds'), o = await armed(recipes(CAREFUL));
+  o.press(16);
+  o.s.update(recipes(plain));
+  o.press(16);
+  const drawn = o.s.keys()[16];
+  assert.equal(said(drawn), 'Run? Press again');
+  o.r.clock.ms += 5000; // no frame yet
+  tap(o.s, 16, drawn);
+  assert.deepEqual([o.says(16), o.r.posted.length], ['Run? Press again', 0]);
+  o.pass(5000);
+  assert.equal(o.says(16), 'Clean builds');
+  o.press(16);
+  assert.deepEqual(o.r.posted.map((m) => m.confirmed), [0], 'redrawn without the question: an ordinary press');
+});
+
+test('the row moves under the finger: the automation that came there is only asked', async () => {
+  const other = { ...auto(9, 1, 'Clean builds'), asksFirst: true }, plain = auto(9, 1, 'Clean builds');
+  // One is added before it, or it goes away itself.
+  for (const row of [[other, CAREFUL], [plain, CAREFUL], [other], [plain]]) {
+    const o = await armed(recipes(CAREFUL, row[0]));
+    o.press(16);
+    o.s.update(recipes(...row));
+    assert.equal(o.says(16), 'Clean builds');
+    o.press(16);
+    assert.deepEqual(o.r.posted, [], 'neither one is sent');
+    assert.equal(o.says(16), 'Run? Press again');
+    o.press(16);
+    assert.deepEqual(o.r.posted.map((m) => [m.automation, m.confirmed]), [[9, 1]]);
+  }
+  // On its own key a plain one runs at once.
+  const o = await armed(recipes(CAREFUL, plain));
+  o.press(16); o.press(17);
+  assert.deepEqual(o.r.posted.map((m) => [m.automation, m.confirmed]), [[9, 0]]);
+});
+
+test('an automation asks for the key: options and automations are live again when the dialog closes', async () => {
+  const r = rig(), s = screen(recipes(RECIPE), r.answers);
+  s.keys()[16].act();
+  assert.equal(said(s.keys()[16]), 'Allow on Mac');
+  s.keys()[0].act(); s.keys()[8].act(); // an option, while that dialog is open
+  assert.equal(said(s.keys()[8]), 'Allow on Mac');
+  await r.allow();
+  s.tick();
+  assert.equal(said(s.keys()[8]), 'In the database');
+  s.keys()[23].act();
+  assert.equal(said(s.keys()[16]), 'Nightly check');
+  assert.equal(r.children.length, 1, 'one dialog for both');
+  assert.deepEqual(r.posted, []);
+});
+
+test('the Mac locks while an automation is asked or sent', async () => {
+  for (const [a, words] of [[CAREFUL, 'Run? Press again'], [RECIPE, 'Sending']]) {
+    const o = await armed(recipes(a));
+    o.press(16);
+    assert.equal(o.says(16), words);
+    o.s.update(LOCKED);
+    assert.equal(o.s.unsettled, false);
+    blank(o.s.keys());
+    o.s.update(recipes(a));
+    assert.equal(o.says(16), a.label);
+  }
+});
+
+test('a run that waits for an approval is on the first row and Waits on its own key', () => {
+  const s = screen({ ...ACME, wait: [], approvals: [approval(70, 1, 'Nightly check', 7)], automations: [auto(7, 1, 'Nightly check', [70, 'waiting', 'approval'])] });
+  for (const i of [0, 16]) assert.deepEqual([said(s.keys()[i]), s.keys()[i].go], ['Waits Nightly check', { type: 'automation_run', automationId: '7', runId: '70' }]);
 });

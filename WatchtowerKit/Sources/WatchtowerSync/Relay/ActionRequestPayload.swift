@@ -145,6 +145,14 @@ public enum ActionKind: String, Codable, CaseIterable {
     /// "corrected") and `text` (the correction). The first judgement wins, the Mac's or the phone's: the same one again
     /// is applied, another is `judged`, an item that is no twin decision `not_judgeable`. Needs the `permissions` grant.
     case watchmanFeedback = "watchman_feedback"
+    /// Entity: the target, or none; params: the workbench, the task's text and images, and the goal. Starts a new
+    /// session and hands it to Watchman. A late kind: `held` with `result.session_id` once the session runs, then
+    /// `applied`; a `failed` with a `session_id` means the session runs. Needs the start grants (as
+    /// `sessionStart`) and `permissions`.
+    case watchmanStart = "watchman_start"
+    /// Entity: the target, or none; params: the workbench and the task's text. Writes nothing. The echo's result is the
+    /// goal and criteria for `watchmanStart`'s form, stored or drafted. May come late (`held` first).
+    case watchmanStartDraft = "watchman_start_draft"
 }
 
 /// Wire status of one action record (spec §5.2). Only the Mac moves a record

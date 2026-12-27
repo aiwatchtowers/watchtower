@@ -143,6 +143,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [iPhone: first sync](features/iphone-first-sync.md) — the loading screen after linking: the percent, Open now, and what to do when it is slow or stops
 - [iPhone: permission prompts and interrupts](features/iphone-agent-prompts.md) — allow or deny a Claude Code permission prompt and interrupt a working agent from your phone
 - [iPhone: AI chat](features/iphone-chat.md) — ask and read your AI chats from the phone; a turn started there is answered by your Mac. Needs Relay
+- [iPhone: Watchman](features/iphone-watchman.md) — tell which sessions Watchman has, start one with Watchman from a board target, and what to press when a start did not finish
 - [iPhone: the workchat](features/iphone-workbench.md) — follow a session's chat, answer what waits on you and write to the agent from your phone, even while it works
 - [iPhone: images](features/iphone-images.md) — paste or attach pictures to a session line, a new session or a new target from your phone
 - [iPhone: close a session](features/iphone-close-session.md) — stop a session and remove its worktree and branch from your phone, when nothing unsaved is left
@@ -152,7 +153,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [iPhone: delete your Relay account](features/iphone-relay-delete.md) — erasing the account from the phone, and cancelling the subscription in Apple's subscriptions
 - [Headless host](features/headless-host.md) — run your workbenches on a Linux box or a Mac without the app, as a service; a host links a phone only over Relay
 - [Menu bar and updates](features/menu-bar-and-updates.md) — what the menu shows, what closing and quitting do, and how updates arrive
-- [Stream Deck](features/stream-deck.md) — see what waits for you on an Elgato Stream Deck XL, answer short asks, approve finished reviews and allow or deny an agent's request with a key press
+- [Stream Deck](features/stream-deck.md) — see what waits for you on an Elgato Stream Deck XL, answer short asks, approve finished reviews, allow or deny an agent's request and run automations with a key press
 - [Notifications](features/notifications.md) — choose where each kind of notification goes, Mac, iPhone or both, with pause, quiet hours and when the iPhone gets them
 - [Claude Code integration](features/claude-code-integration.md) — let your coding agent query Watchtower through a read-only MCP server and three skills, and propose changes to your targets for your Approve
 

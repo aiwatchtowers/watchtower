@@ -103,15 +103,7 @@ struct WorkchatComposerBar: View {
                     .padding(.vertical, Spacing.regular)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button(action: onSend) {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.title)
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(
-                            model.canSend ? Color.white : Color.secondary,
-                            model.canSend ? Color.accentColor : Fill.card
-                        )
-                        .frame(minWidth: PhoneMetrics.minTouch, minHeight: PhoneMetrics.minTouch)
-                        .contentShape(Rectangle())
+                    RoundSendLabel()
                 }
                 .buttonStyle(.plain)
                 .disabled(!model.canSend)

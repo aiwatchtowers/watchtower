@@ -5,12 +5,43 @@ import SwiftUI
 /// chips through this, from the phone's DesignSystem (`Card`, `ChatCardButtonStyle`, the chip on `Fill.card`).
 /// Injected once on the conversation screen and its sheets (`ChatConversationView.style`).
 struct PhoneChatStyle: ChatUIStyle {
+    /// Which chat it draws: the Watchman chat has its own Send and owner bubble.
+    enum Look { case chat, watchman }
+    var look = Look.chat
+
     func primaryButton(_ title: String, action: @escaping () -> Void) -> AnyView {
         AnyView(Button(title, action: action).buttonStyle(ChatCardButtonStyle(fill: PhoneTone.accent.color, label: .white)))
     }
 
     func secondaryButton(_ title: String, action: @escaping () -> Void) -> AnyView {
         AnyView(Button(title, action: action).buttonStyle(ChatCardButtonStyle(fill: Fill.card, label: .primary)))
+    }
+
+    /// The Watchman chat's Send is the session composer's round ↑, in Watchman's purple.
+    func sendButton(_ action: @escaping () -> Void) -> AnyView {
+        switch look {
+        case .chat: primaryButton(ChatComposerModel.sendLabel, action: action)
+        case .watchman:
+            AnyView(Button(action: action) { RoundSendLabel(tone: .purple) }
+                .buttonStyle(.plain)
+                .accessibilityLabel(ChatComposerModel.sendLabel))
+        }
+    }
+
+    /// The Watchman chat is the other mode of a session's screen: the owner's words look as in the session
+    /// (`ChatBubble`), solid accent with white text.
+    func ownerBubble(_ content: AnyView) -> AnyView {
+        switch look {
+        case .chat: PlainChatUIStyle().ownerBubble(content)
+        case .watchman:
+            AnyView(content
+                .foregroundStyle(ChatBubble.textColor(.owner))
+                .tint(ChatBubble.textColor(.owner))
+                .padding(.horizontal, Spacing.medium)
+                .padding(.vertical, Spacing.regular)
+                .background(Color.accentColor, in: RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous))
+                .padding(.leading, Spacing.hero))
+        }
     }
 
     func card<C: View>(@ViewBuilder _ content: () -> C) -> AnyView {

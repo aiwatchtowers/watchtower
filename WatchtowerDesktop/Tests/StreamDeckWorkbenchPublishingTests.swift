@@ -146,10 +146,15 @@ final class StreamDeckWorkbenchPublishingTests: XCTestCase {
         let app = try String(
             contentsOf: desktop.appendingPathComponent("Sources/App/WatchtowerApp.swift"), encoding: .utf8)
         let statement = "AppState.shared.streamDeckWorkbench = StreamDeckWorkbenchPublisher(defaults: .standard)"
-        XCTAssertEqual(app.components(separatedBy: statement).count, 2, "set once")
-        let set = try XCTUnwrap(app.range(of: statement))
-        let exit = try XCTUnwrap(app.range(of: "deadline: .now() + Self.duplicateGraceWindow) { exit(0) }"))
-        let duplicateReturn = try XCTUnwrap(app.range(of: "return\n", range: exit.upperBound..<app.endIndex))
-        XCTAssertGreaterThan(set.lowerBound, duplicateReturn.upperBound)
+        // A commented-out line does not count.
+        let lines = app.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        let isSet = { (line: String) in !line.hasPrefix("//") && line.contains(statement) }
+        XCTAssertEqual(lines.count(where: isSet), 1, "set once")
+        let set = try XCTUnwrap(lines.firstIndex(where: isSet))
+        let exit = try XCTUnwrap(lines.firstIndex { line in
+            !line.hasPrefix("//") && line.contains("deadline: .now() + Self.duplicateGraceWindow) { exit(0) }")
+        })
+        let duplicateReturn = try XCTUnwrap(lines[exit...].firstIndex(of: "return"))
+        XCTAssertGreaterThan(set, duplicateReturn)
     }
 }

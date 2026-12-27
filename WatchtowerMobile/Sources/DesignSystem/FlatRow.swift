@@ -62,6 +62,8 @@ enum FlatRowIcon: Equatable {
     case symbol(String, tone: PhoneTone)
     case session(tone: PhoneTone, isRing: Bool)
     case state(glyph: String, tone: PhoneTone)
+    /// Watchman has the session; the meta line says so in words.
+    case watchman
 }
 
 /// A row's plate, the Desktop's `.kitRow` on the phone: clear at rest,
@@ -121,6 +123,8 @@ struct FlatRow<Meta: View, Trailing: View>: View {
             SessionDot(tone: tone, isRing: isRing)
         case let .state(glyph, tone):
             StateMark(glyph: glyph, tone: tone)
+        case .watchman:
+            WatchmanShield(size: PhoneMetrics.iconColumn).accessibilityHidden(true)
         }
     }
 }
@@ -241,19 +245,30 @@ struct SectionHeader: View {
 
     /// The `.title` count as the mockup's pill (13 pt bold) in the tone. Black digits: white on system orange is
     /// about 2.2:1 (light, #FF9500) and 2.1:1 (dark, #FF9F0A), black is 9.5:1 and 10.2:1 (WCAG relative luminance),
-    /// over the 4.5:1 a small number needs.
+    /// over the 4.5:1 a small number needs. On purple they are white, as in its mockup, and the pill
+    /// is darker than the tone (`titleBadgeFill`).
     private func titleBadge(_ count: Int) -> some View {
         Text("\(count)")
             .font(TypeScale.titleBadge)
             .monospacedDigit()
-            .foregroundStyle(Self.titleBadgeInk)
+            .foregroundStyle(Self.titleBadgeInk(on: tone))
             .padding(.horizontal, Spacing.compact)
             .padding(.vertical, Spacing.tight)
-            .background(tone.color, in: Capsule())
+            .background(Self.titleBadgeFill(tone), in: Capsule())
     }
 
-    /// The `.title` count's digits over a tone fill.
-    static let titleBadgeInk = Color.black
+    /// The `.title` count's digits over `titleBadgeFill`.
+    static func titleBadgeInk(on tone: PhoneTone) -> Color { tone == .purple ? .white : .black }
+
+    /// The pill as drawn: the tone, and purple darker, since white digits on the plain one are under 4.5:1.
+    static func titleBadgeFill(_ tone: PhoneTone) -> Color {
+        guard tone == .purple else { return tone.color }
+        return Color(UIColor { traits in
+            var (red, green, blue, alpha): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+            UIColor(tone.color).resolvedColor(with: traits).getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+            return UIColor(red: red * 0.8, green: green * 0.8, blue: blue * 0.8, alpha: alpha)
+        })
+    }
 
     private var font: Font {
         switch style {

@@ -568,6 +568,68 @@ final class QuickRunCenterTests: XCTestCase {
 }
 
 extension QuickRunCenterTests {
+    private func openRow(_ center: QuickRunCenter, _ id: Int64) async throws -> QuickRunRow {
+        let found = try await center.deckAutomation(id: id)
+        return try XCTUnwrap(found).row
+    }
+
+    /// One read: the automation, the row a start needs, and whether a run of
+    /// this automation has not ended.
+    func testDeckAutomationReadsTheRowAndItsActiveRun() async throws {
+        let formID = try insertFormRecipe()
+        let other = try await pool.write { db in
+            let other = try TestDatabase.insertAutomation(db, slug: "nightly-check", name: "Nightly check")
+            try TestDatabase.insertAutomationRun(db, automationID: other, status: "running")
+            return other
+        }
+        let (center, _) = make(FakeCLIRunner())
+
+        let form = try await center.deckAutomation(id: formID)
+        XCTAssertEqual(form?.automation.id, formID)
+        XCTAssertEqual(form?.row.id, formID)
+        XCTAssertEqual(form?.row.name, "ACME report")
+        XCTAssertEqual(form?.row.inputs.map(\.key), ["project", "days"])
+        XCTAssertEqual(form?.hasActiveRun, false, "another automation's run does not count")
+
+        let running = try await center.deckAutomation(id: other)
+        XCTAssertEqual(running?.hasActiveRun, true)
+        let gone = try await center.deckAutomation(id: other + 1)
+        XCTAssertNil(gone)
+    }
+
+    /// The names' read after a deck start is the palette's business only: the
+    /// run started, and the error the palette and the "Run?" sheet show stays.
+    func testAFailedReadOfTheNamesAfterADeckStart() async throws {
+        let id = try await pool.write { db in
+            try TestDatabase.insertAutomation(db, slug: "nightly-check", name: "Nightly check")
+        }
+        let runner = FakeCLIRunner(stdout: Self.runJSON(1))
+        let (center, _) = make(runner)
+        let picked = try row(center, id)
+        let pool = try XCTUnwrap(pool)
+        runner.onRun = { _ in
+            do {
+                try await pool.write { db in try db.execute(sql: "ALTER TABLE projects RENAME TO projects_gone") }
+            } catch {
+                XCTFail("\(error)")
+            }
+        }
+        center.lastError = "an earlier error"
+
+        let deck = try await center.startFromDeck(try await openRow(center, id)) { XCTFail("no form to open") }
+        XCTAssertEqual(deck, .started(runID: 1))
+        XCTAssertEqual(center.lastError, "an earlier error")
+        XCTAssertEqual(center.watched[1], .init(automationID: id, name: "Nightly check", origin: .deck))
+        XCTAssertEqual(runner.invocations, [["automations", "run", String(id), "--json"]])
+
+        try await pool.write { db in try db.execute(sql: "ALTER TABLE projects_gone RENAME TO projects") }
+        let palette = await center.activate(picked, origin: .palette)
+        XCTAssertEqual(palette, .started(runID: 1))
+        XCTAssertEqual(center.lastError?.hasPrefix("Could not read workbenches"), true, center.lastError ?? "nil")
+    }
+}
+
+extension QuickRunCenterTests {
     /// The automation is held only while one Run's CLI call is on its way:
     /// after a refusal the form stays up with the automation free, and the
     /// corrected retry in the same form runs.
