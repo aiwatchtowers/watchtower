@@ -282,6 +282,7 @@ package struct AgentRow: Decodable, Equatable, Sendable {
         package var storage: String = ""
         package var defaultBucket: String?
         package var surfaceBreakdown: Bool = false
+        package var isOptional: Bool = false
         package var messages = Messages()
 
         init() {}
@@ -295,6 +296,7 @@ package struct AgentRow: Decodable, Equatable, Sendable {
             storage = c.value("storage", "")
             defaultBucket = c.optional("default_bucket")
             surfaceBreakdown = c.value("surface_breakdown", false)
+            isOptional = c.value("optional", false)
             messages = c.optional("messages") ?? Messages()
         }
     }

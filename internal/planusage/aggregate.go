@@ -74,6 +74,7 @@ type ReadStore interface {
 	GetCodexPlanUsageStatus() (*db.CodexPlanUsageStatus, error)
 	PlanUsageHistory(string, time.Time, time.Time, time.Time) ([]db.PlanUsageSample, error)
 	CodexPlanUsageHistory(string, string, time.Time, time.Time, time.Time) ([]db.PlanUsageSample, error)
+	PlanUsageOf(string) db.PlanUsageRows
 }
 
 func publicTime(t *time.Time) *time.Time {
@@ -86,7 +87,7 @@ func publicTime(t *time.Time) *time.Time {
 
 // ReadStatus uses only already-published data. It never fetches or writes.
 func ReadStatus(store ReadStore, provider string, enabled bool, now time.Time) (*PublicStatus, error) {
-	source, ok := subscriptionSources[provider]
+	source, ok := findSource(provider)
 	if !ok {
 		return nil, errors.New("plan usage: unknown subscription source")
 	}
@@ -231,6 +232,13 @@ func Collect(ctx context.Context, requested string, refresh, enabled bool, read 
 	return out
 }
 
+// absent reports an optional source whose CLI is not installed and whose
+// limits were never read: no failure of a request for every source.
+func absent(p ProviderResult) bool {
+	src, _ := findSource(p.Provider)
+	return src.optional && p.Error != nil && p.Error.Code == CodeCLIMissing && (p.Status == nil || p.Status.FetchedAt == nil)
+}
+
 // ExitCode centralizes the priority, including disabled + retained read failure.
 func ExitCode(e Envelope, signal int) int {
 	if signal == 2 {
@@ -243,7 +251,7 @@ func ExitCode(e Envelope, signal int) int {
 		return 3
 	}
 	for _, p := range e.Providers {
-		if !p.OK {
+		if !p.OK && (e.RequestedProvider != "all" || !absent(p)) {
 			return 1
 		}
 	}

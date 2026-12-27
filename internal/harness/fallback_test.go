@@ -20,9 +20,9 @@ func fallbackRegistry() *registry {
 	r.register(quotaLLM("third"))
 	r.register(fakeLLM{fake{id: "noquota", caps: llmCaps}})
 	r.register(fakeSession{fake{id: "sessiononly", caps: Caps{Session: SessionCaps{IdleSignal: true}}}})
-	// OpenCode and Antigravity with an LLM facet: they report no plan quota.
+	// OpenCode reports no plan quota; Antigravity does.
 	r.register(fakeLLM{fake{id: "opencode", caps: llmCaps}})
-	r.register(fakeLLM{fake{id: "agy", caps: llmCaps}})
+	r.register(quotaLLM("agy"))
 	return r
 }
 
@@ -73,22 +73,31 @@ func TestFallbackDefaultPairOnly(t *testing.T) {
 		t.Errorf("listed: codex is not in the list, got reserve %q", got)
 	}
 
-	// OpenCode and Antigravity are never a reserve and have none: not under
-	// the default list, not when the owner lists them.
+	// Under the default list neither OpenCode nor Antigravity has a reserve
+	// (that neither is one is checked above).
 	for _, id := range []ID{"opencode", "agy"} {
-		if got := reserveOf(t, r, id, nil); got != "" {
-			t.Errorf("default list: %s has reserve %q, want none", id, got)
+		for _, cfg := range []*config.Config{nil, {}, withPeers()} {
+			if got := reserveOf(t, r, id, cfg); got != "" {
+				t.Errorf("default list: %s has reserve %q, want none", id, got)
+			}
 		}
-		with := withPeers("claude", string(id), "codex")
-		if got := reserveOf(t, r, "claude", with); got != "codex" {
-			t.Errorf("%s listed: reserve of claude = %q, want codex", id, got)
-		}
-		if got := reserveOf(t, r, id, with); got != "" {
-			t.Errorf("%s listed: it has reserve %q, want none", id, got)
-		}
-		if got := reserveOf(t, r, "claude", withPeers("claude", string(id))); got != "" {
-			t.Errorf("%s the only peer: reserve of claude = %q, want none", id, got)
-		}
+	}
+
+	// Antigravity has a quota, so the owner may list it by hand.
+	if got := reserveOf(t, r, "claude", withPeers("claude", "agy")); got != "agy" {
+		t.Errorf("agy listed: reserve of claude = %q, want agy", got)
+	}
+
+	// OpenCode, without a quota, is no reserve and has none when listed too.
+	with := withPeers("claude", "opencode", "codex")
+	if got := reserveOf(t, r, "claude", with); got != "codex" {
+		t.Errorf("opencode listed: reserve of claude = %q, want codex", got)
+	}
+	if got := reserveOf(t, r, "opencode", with); got != "" {
+		t.Errorf("opencode listed: it has reserve %q, want none", got)
+	}
+	if got := reserveOf(t, r, "claude", withPeers("claude", "opencode")); got != "" {
+		t.Errorf("opencode the only peer: reserve of claude = %q, want none", got)
 	}
 
 	skips := withPeers("claude", "sessiononly", "noquota", "ghost", "codex")

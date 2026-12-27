@@ -76,8 +76,8 @@ type UsageOptions struct {
 	MinGap time.Duration // 0 = usageMinGap (30 s)
 }
 
-// Usage is the `usage` slice (#2819), one record `usage-tower`: the Claude
-// and Codex plan limits as planusage.ReadStatus publishes them (never
+// Usage is the `usage` slice (#2819), one record `usage-tower`: every
+// source's plan limits as planusage.ReadStatus publishes them (never
 // fetched here, never written) and the tower's AI spend for today, 7 days
 // and 30 days. Every commit marks the kind dirty and the spend reads the
 // whole ledger, so the payload is rebuilt at most once per MinGap; in

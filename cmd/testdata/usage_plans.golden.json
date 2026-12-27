@@ -62,6 +62,13 @@
       "error": null,
       "refresh_outcome": "not_requested",
       "status": null
+    },
+    {
+      "provider": "agy",
+      "ok": true,
+      "error": null,
+      "refresh_outcome": "not_requested",
+      "status": null
     }
   ],
   "menu_bar": "Claude 5h 40% · 7d 12%"

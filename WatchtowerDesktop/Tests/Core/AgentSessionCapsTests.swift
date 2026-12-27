@@ -144,7 +144,7 @@ final class AgentSessionCapsTests: XCTestCase {
             XCTAssertEqual(usage.tint, row.tint, kind.rawValue)
             XCTAssertEqual(usage.icon, row.icon, kind.rawValue)
         }
-        XCTAssertEqual(withoutPlan, ["opencode", "agy", "copilot"], "Claude and Codex keep the checks above")
+        XCTAssertEqual(withoutPlan, ["opencode", "copilot"], "the others keep the checks above")
     }
 
 }

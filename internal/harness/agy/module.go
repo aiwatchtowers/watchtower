@@ -24,9 +24,8 @@ func New() harness.Harness { return module{} }
 
 // module is the Antigravity harness: Setup, the provider row and the LLM
 // transport over ACP (llm.go, chat.go, clients.go), a session agent that cannot be started yet
-// (LaunchPending), and the plan-usage reader, which nothing polls yet
-// (Caps().Quota is off). It serves no feed facet, and its analytics import
-// nothing.
+// (LaunchPending), and the plan-usage reader the daemon polls (plan_usage.go).
+// It serves no feed facet, and its analytics import nothing.
 type module struct{}
 
 // ID implements harness.Harness.
@@ -48,16 +47,18 @@ func (module) Info() harness.Info {
 
 // llmCaps are the transport's capabilities. No ChatGate: agy runs
 // list_resources unasked, so the owner cannot be asked about every call
-// (toolGuard). No Quota: no quota refusal has been captured, so no plan numbers
-// are known.
+// (toolGuard). Quota is the plan-usage reader; no quota refusal of a call has
+// been captured. It makes agy no default reserve of another provider: ReservePeer is
+// empty.
 var llmCaps = caps.Capabilities{
 	Tools: caps.ToolsWatchtower, ToolEvents: true, TextStream: "token", Usage: "split", Images: true,
 	ReadFolder: caps.ReadFolderFolderTools, TurnCap: "counted", Interrupt: "in_turn", WarmSession: true, Connect: caps.ConnectNone,
+	Quota: true,
 }
 
 // Caps implements harness.Harness.
 func (module) Caps() harness.Caps {
-	return harness.Caps{LLM: llmCaps, Session: adapter{}.Caps(), Unsupported: maps.Clone(unsupported)}
+	return harness.Caps{LLM: llmCaps, Quota: llmCaps.Quota, Session: adapter{}.Caps(), Unsupported: maps.Clone(unsupported)}
 }
 
 // ProviderRow implements harness.ProviderRow; run `make gen-agents` after a

@@ -32,21 +32,10 @@ var withPlanUsageTimeout = func(ctx context.Context) (context.Context, context.C
 	return context.WithTimeout(ctx, planUsageTimeout)
 }
 
-// Reason codes of a failed read, in the words of the spec. Package planusage
-// does not have them yet (its CodeParse is the nearest to codeFormat), so a
-// poller would store both as "network": before one polls agy, they must be in
-// planusage/codes.go and in the Swift app's public set.
-const (
-	// codeFailed: agy did not answer: it did not start or ended with an
-	// error, which is also how it says that it is signed out.
-	codeFailed = "failed"
-	// codeFormat: agy ended well and its answer is not one we can read.
-	codeFormat = "format"
-)
-
-// PlanUsageError is ReadPlanUsage's failure. Code is codeFailed, codeFormat,
-// planusage.CodeTimeout, CodeCancelled or CodeCLIMissing: a fixed word, with
-// nothing agy printed.
+// PlanUsageError is ReadPlanUsage's failure. Code is one of planusage's
+// CodeFailed (agy did not start or ended with an error, which is also how it
+// says that it is signed out), CodeFormat, CodeTimeout, CodeCancelled and
+// CodeCLIMissing: a fixed word, with nothing agy printed.
 type PlanUsageError struct{ Code string }
 
 func (e *PlanUsageError) Error() string { return "agy usage: " + e.Code }
@@ -89,9 +78,9 @@ func readPlanUsage(ctx context.Context, bin string) ([]byte, error) {
 	case ctx.Err() != nil:
 		return nil, &PlanUsageError{Code: planusage.CodeTimeout}
 	case out.over:
-		return nil, &PlanUsageError{Code: codeFormat}
+		return nil, &PlanUsageError{Code: planusage.CodeFormat}
 	case err != nil && !errors.Is(err, exec.ErrWaitDelay):
-		return nil, &PlanUsageError{Code: codeFailed}
+		return nil, &PlanUsageError{Code: planusage.CodeFailed}
 	}
 	return out.data, nil
 }
@@ -135,9 +124,16 @@ type usageAnswer struct {
 // is a short plain word and never free text.
 var windowName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$`)
 
-// windowLabels are the labels of the windows known by name; any other window
-// is labelled with its own name.
-var windowLabels = map[string]string{"weekly": "Weekly", "5h": "5 hours"}
+// windows are the label and the length of the windows known by name; any
+// other window is labelled with its own name and has no known length. "weekly"
+// is agy's word; "5h" is a guess, no account with that window was seen.
+var windows = map[string]struct {
+	label  string
+	length time.Duration
+}{
+	"weekly": {"Weekly", 7 * 24 * time.Hour},
+	"5h":     {"5 hours", 5 * time.Hour},
+}
 
 // parsePlanUsage is the answer's windows, sorted by id. Several model groups
 // can share a window: the one with the least left stands for it, on a tie
@@ -145,19 +141,19 @@ var windowLabels = map[string]string{"weekly": "Weekly", "5h": "5 hours"}
 // answer, as in the Codex reader: leaving it out could hide the limit that
 // is nearly used up. A bucket without a reset time has a zero ResetsAt.
 func parsePlanUsage(raw []byte) ([]harness.UsageBucket, error) {
-	unreadable := &PlanUsageError{Code: codeFormat}
+	unreadable := &PlanUsageError{Code: planusage.CodeFormat}
 	var answer usageAnswer
 	if json.Unmarshal(raw, &answer) != nil || answer.Status != "SUCCESS" || answer.Command.Name != "usage" {
 		return nil, unreadable
 	}
-	windows := map[string]harness.UsageBucket{}
+	byWindow := map[string]harness.UsageBucket{}
 	for _, group := range answer.Command.Data.Groups {
 		for _, b := range group.Buckets {
 			if !windowName.MatchString(b.Window) || b.Remaining == nil || *b.Remaining < 0 || *b.Remaining > 1 {
 				return nil, unreadable
 			}
-			bucket := harness.UsageBucket{ID: string(ID) + ":" + b.Window, Label: windowLabels[b.Window],
-				Used: 100 - 100**b.Remaining, Limit: 100}
+			bucket := harness.UsageBucket{ID: string(ID) + ":" + b.Window, Label: windows[b.Window].label,
+				Used: 100 - 100**b.Remaining, Limit: 100, Window: windows[b.Window].length}
 			if bucket.Label == "" {
 				bucket.Label = b.Window
 			}
@@ -168,17 +164,17 @@ func parsePlanUsage(raw []byte) ([]harness.UsageBucket, error) {
 				}
 				bucket.ResetsAt = reset.UTC()
 			}
-			kept, ok := windows[b.Window]
+			kept, ok := byWindow[b.Window]
 			if !ok || bucket.Used > kept.Used || bucket.Used == kept.Used && bucket.ResetsAt.After(kept.ResetsAt) {
-				windows[b.Window] = bucket
+				byWindow[b.Window] = bucket
 			}
 		}
 	}
-	if len(windows) == 0 {
+	if len(byWindow) == 0 {
 		return nil, unreadable
 	}
-	out := make([]harness.UsageBucket, 0, len(windows))
-	for _, bucket := range windows {
+	out := make([]harness.UsageBucket, 0, len(byWindow))
+	for _, bucket := range byWindow {
 		out = append(out, bucket)
 	}
 	slices.SortFunc(out, func(a, b harness.UsageBucket) int { return strings.Compare(a.ID, b.ID) })

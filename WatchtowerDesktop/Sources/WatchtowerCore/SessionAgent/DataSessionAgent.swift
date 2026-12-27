@@ -290,6 +290,7 @@ extension SubscriptionUsagePolicy {
             icon: row?.icon ?? "",
             suppliesSurfaceBreakdown: usage?.surfaceBreakdown ?? false,
             sendsNotifications: usage?.notify ?? false,
+            isOptional: usage?.isOptional ?? false,
             messages: SubscriptionUsageMessages(
                 cliMissing: messages?.cliMissing ?? "", unsupportedCLI: messages?.unsupportedCLI ?? "",
                 noCredentials: messages?.noCredentials ?? "", unsupportedAuth: messages?.unsupportedAuth ?? "",

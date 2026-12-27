@@ -33,6 +33,7 @@ extension AIProvider {
 extension PlanUsageProvider {
     package static let claude = PlanUsageProvider(registryID: "claude")
     package static let codex = PlanUsageProvider(registryID: "codex")
+    package static let agy = PlanUsageProvider(registryID: "agy")
 }
 
 /// What Go's harness registry says of each row, for the tests that compare
@@ -46,7 +47,7 @@ package enum AgentFixtures {
     /// The LLM rows' ids (the chat's providers), in the registry's order.
     package static let llmProviders: [String] = ["claude", "codex", "ollama", "opencode", "agy", "copilot"]
     /// The rows with plan usage, in the registry's order.
-    package static let planUsageProviders: [String] = ["claude", "codex"]
+    package static let planUsageProviders: [String] = ["claude", "codex", "agy"]
     /// Every stored tool name of the connector_call class.
     package static let connectorCallToolNames: Set<String> = ["claude_ai_connector_call"]
     package static let rows: [AgentFixtureRow] = [
@@ -259,10 +260,10 @@ package enum AgentFixtures {
             legacyPathKey: "",
             nativeRoots: [".local/bin/"],
             updateKinds: ["native"],
-            hasPlanUsage: false,
-            planTitle: "",
-            planLayout: "",
-            planStorage: "",
+            hasPlanUsage: true,
+            planTitle: "Antigravity",
+            planLayout: "grouped",
+            planStorage: "legacy",
             planDefaultBucket: nil,
             planSurfaceBreakdown: false,
             planNotify: false

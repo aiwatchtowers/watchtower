@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -21,7 +22,7 @@ import (
 )
 
 var usagePlansCmd = &cobra.Command{
-	Use: "plans", Short: "Claude and Codex subscription limits, history and forecasts",
+	Use: "plans", Short: "Subscription limits, history and forecasts",
 	// Read-only invocations must never enter the root's schema-upgrade hook.
 	PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
 	Args: func(_ *cobra.Command, args []string) error {
@@ -43,7 +44,7 @@ var flagUsagePlansNow, flagUsagePlansJSON bool
 func init() {
 	usagePlansCmd.Flags().BoolVar(&flagUsagePlansJSON, "json", false, "print JSON")
 	usagePlansCmd.Flags().BoolVar(&flagUsagePlansNow, "now", false, "refresh selected subscriptions")
-	usagePlansCmd.Flags().StringVar(&flagUsagePlansProvider, "provider", "all", "subscriptions: all, claude or codex")
+	usagePlansCmd.Flags().StringVar(&flagUsagePlansProvider, "provider", "all", "subscriptions: all, "+strings.Join(planusage.Sources(), ", "))
 	usagePlansCmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError("%v", err) })
 	usageCmd.AddCommand(usagePlansCmd)
 }

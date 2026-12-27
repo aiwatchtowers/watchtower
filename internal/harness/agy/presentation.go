@@ -20,6 +20,19 @@ func (module) Presentation() harness.Presentation {
 			EnvScrub:         []string{},
 			PathProbeDirs:    []string{".local/bin/"},
 		},
+		// Grouped: the menu bar shows the window with the highest use, whichever
+		// windows the account has.
+		PlanUsage: harness.PlanUsageCopy{
+			HasUsage: true, Title: "Antigravity", Layout: "grouped", Notify: false,
+			Storage: "legacy", SurfaceBreakdown: false, Optional: true,
+			Messages: &harness.PlanUsageMessages{
+				CLIMissing:      "Install Antigravity CLI, then retry.",
+				UnsupportedCLI:  "Update Antigravity CLI to read plan limits, then retry.",
+				NoCredentials:   "Sign in to Antigravity CLI, then retry.",
+				UnsupportedAuth: "Antigravity CLI has no plan limits for this account.",
+				CloudProviders:  map[string]string{},
+			},
+		},
 		Copy: harness.Copy{
 			NotInstalled:     "Antigravity CLI is not installed. Install it with `" + setup{}.InstallRecipe().Native + "`, then run `agy login`.",
 			Delete:           "Its process stops and it leaves the list. Antigravity's own conversation files are kept.",

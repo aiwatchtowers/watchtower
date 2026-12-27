@@ -10,12 +10,13 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/daemon"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/harness/claude"
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/planusage"
 )
 
-// Both subscription readers share the feature gate, not their timers or failures.
+// The subscription readers share the feature gate, not their timers or failures.
 func wirePlanUsage(d *daemon.Daemon, database *db.DB, cfg *config.Config, logger *log.Logger) {
 	providers := newPlanProviders(database, cfg, logger)
 	d.SetPlanUsage(providers, func() error {
@@ -65,7 +66,7 @@ func newPlanProviders(database *db.DB, cfg *config.Config, logger *log.Logger) p
 		env := append(os.Environ(), "PATH="+codex.RuntimePATH())
 		return codex.ReadUsage(ctx, codex.FindBinary(latest.CodexPath), env, codex.OwnerHome())
 	}}
-	return planusage.Providers{
+	providers := planusage.Providers{
 		&planusage.Provider{Name: "claude", Workspace: cfg.WorkspaceDir(), Enabled: planUsageEnabled, Logger: logger,
 			Poll: claudePoller.PollOnce, MarkDisabled: func(ctx context.Context) error { return planusage.MarkDisabledContext(ctx, database, time.Now()) }},
 		&planusage.Provider{Name: "codex", Workspace: cfg.WorkspaceDir(), Enabled: planUsageEnabled, Logger: logger, Poll: codexPoller.PollOnce,
@@ -81,4 +82,26 @@ func newPlanProviders(database *db.DB, cfg *config.Config, logger *log.Logger) p
 				return database.UpsertCodexPlanUsageStatusContext(ctx, *st)
 			}},
 	}
+	for _, h := range planusage.ModuleSources() {
+		providers = append(providers, newModulePlanProvider(database, cfg, logger, h))
+	}
+	return providers
+}
+
+// newModulePlanProvider polls a module's own plan-usage reader into the
+// module's rows; the config is re-read at every poll.
+func newModulePlanProvider(database *db.DB, cfg *config.Config, logger *log.Logger, h harness.Harness) *planusage.Provider {
+	id := string(h.ID())
+	rows := database.PlanUsageOf(id)
+	reader, _ := harness.As[harness.PlanUsage](h) // every ModuleSources entry has it
+	poller := &planusage.Poller{Store: rows, Now: time.Now, Logger: logger, ErrorPrefix: planusage.SourceTitle(id) + " usage",
+		ReadBuckets: func(ctx context.Context) ([]harness.UsageBucket, error) {
+			latest, err := config.Load(flagConfig)
+			if err != nil {
+				return nil, &planusage.OperationError{Code: planusage.CodeStorage, Cause: err}
+			}
+			return reader.ReadPlanUsage(ctx, harness.Env{Config: latest})
+		}}
+	return &planusage.Provider{Name: id, Workspace: cfg.WorkspaceDir(), Enabled: planUsageEnabled, Logger: logger, Poll: poller.PollOnce,
+		MarkDisabled: func(ctx context.Context) error { return planusage.MarkDisabledContext(ctx, rows, time.Now()) }}
 }

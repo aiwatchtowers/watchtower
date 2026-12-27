@@ -1398,7 +1398,7 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	if automationsOK {
 		wireAutomations(d, cfg, database, gen, logger)
 	}
-	// Subscription limits: independent Claude and Codex readers (no AI).
+	// Subscription limits: one independent reader per source (no AI).
 	wirePlanUsage(d, database, cfg, logger)
 	// Refresh the shipped assistant skills in the workspace. Log-only: a skills
 	// directory we cannot write is not a reason to refuse to run the daemon.

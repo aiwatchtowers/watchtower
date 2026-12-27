@@ -777,14 +777,14 @@
           "warm_session": true,
           "claude_ai_tools": false,
           "reserve_peer": "",
-          "quota": false,
+          "quota": true,
           "connect": "none",
           "chat_gate": false,
           "assistant_connectors": false
         },
         "launch_via_cli": false,
         "assistant_connectors": false,
-        "quota": false,
+        "quota": true,
         "unguarded": false
       },
       "setup": {
@@ -834,9 +834,20 @@
       },
       "launch_pending": "its terminal launch is not built yet",
       "plan_usage": {
-        "has_usage": false,
+        "has_usage": true,
+        "title": "Antigravity",
+        "layout": "grouped",
         "notify": false,
-        "surface_breakdown": false
+        "storage": "legacy",
+        "surface_breakdown": false,
+        "optional": true,
+        "messages": {
+          "cli_missing": "Install Antigravity CLI, then retry.",
+          "unsupported_cli": "Update Antigravity CLI to read plan limits, then retry.",
+          "no_credentials": "Sign in to Antigravity CLI, then retry.",
+          "unsupported_auth": "Antigravity CLI has no plan limits for this account.",
+          "cloud_providers": {}
+        }
       },
       "copy": {
         "not_installed": "Antigravity CLI is not installed. Install it with `curl -fsSL https://antigravity.google/cli/install.sh | bash`, then run `agy login`.",

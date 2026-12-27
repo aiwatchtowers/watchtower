@@ -44,7 +44,9 @@ the chat engine's routing catalog. An entry counts only when its module has the
 `LLM` facet and `Caps.Quota`; a registered harness that is not in the list is
 never picked (`TestRouterCustomPeersDriveTheReserve`). OpenCode reports
 no quota, so it is never a reserve and has none, listed or not
-(`TestOpenCodeNeverTakesOverClaudeQuota`). A custom list never
+(`TestOpenCodeNeverTakesOverClaudeQuota`). Antigravity has a quota but is in no
+default list; it is a reserve only when the owner writes it into the list
+(`TestFallbackDefaultPairOnly`). A custom list never
 fails Load, so a pair the Desktop writes cannot lock the owner out: a reserve
 outside the list, an enabled fallback without a reserve, or an entry no
 provider knows is reported by diagnostics as "reserve invalid"

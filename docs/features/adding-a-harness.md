@@ -654,14 +654,19 @@ ordinary row. `ai session`'s gate stores the tool of the one module whose caps c
 `claude_ai_tools` also carry the neutral `assistant_connectors` with the same value
 (`caps.Capabilities`, `chatengine.RoutingProvider`); the old key stays for older readers.
 
-A harness with its own plan usage (a third plan-usage module) also touches two places
-phase 0 leaves fixed:
+A harness with its own plan usage needs no host change (`agy` is the example):
 
-- `watchtower usage plans --provider` (`cmd/usage_plans.go`): its help names Claude and
-  Codex only; the new id goes into the help and its tests.
-- The compact layout reads the window keys `session`/`weekly_all` (`internal/planusage/menubar.go`,
-  the Desktop's compact panel); a module with other windows brings namespaced keys and
-  their readers.
+- The module implements `harness.PlanUsage`, sets `Caps.Quota` (and `Caps.LLM.Quota`) and
+  fills `plan_usage` in its presentation: title, messages, layout `grouped`, storage
+  `legacy`, `optional` when most owners do not have its CLI.
+  `planusage.ModuleSources` then gives it a poller, a `usage plans` source and a lock file;
+  the `--provider` help comes from the same list.
+- Buckets carry namespaced keys (`agy:5h`) and the window's length (`UsageBucket.Window`).
+  The compact layout reads the keys `session`/`weekly_all`, so it stays Claude's.
+- A failure is an `OperationError` with a code from `internal/planusage/codes.go`. A new code
+  goes there and into `PlansOperationError.codes` in Swift
+  (`TestPlanUsageCodes_SwiftPublicSetMatches`).
+- `plan_usage.notify` stays off: only one row may notify (PLANUSAGE-03).
 
 ## Lessons from OpenCode
 

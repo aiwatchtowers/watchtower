@@ -174,6 +174,10 @@ type PlanUsageCopy struct {
 	DefaultBucket string `json:"default_bucket,omitempty"`
 	// SurfaceBreakdown: the usage splits by surface (CLI, web, …).
 	SurfaceBreakdown bool `json:"surface_breakdown"`
+	// Optional: the owner may well not have this agent. While its CLI is
+	// missing and its limits were never read, its card says so without a
+	// warning on the whole screen.
+	Optional bool `json:"optional,omitempty"`
 	// Messages is the panel's wording of the plan-limit failure codes.
 	Messages *PlanUsageMessages `json:"messages,omitempty"`
 }

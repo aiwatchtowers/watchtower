@@ -192,12 +192,17 @@ func (db *DB) CodexPlanUsageHistoryContext(ctx context.Context, scope, key strin
 // PlanUsageHistory is the published, same-reset view of Claude's existing data.
 // Its schema deliberately has no new identity requirement.
 func (db *DB) PlanUsageHistory(key string, since, published, reset time.Time) ([]PlanUsageSample, error) {
+	return db.PlanUsageOf("").PlanUsageHistory(key, since, published, reset)
+}
+
+// PlanUsageHistory is the same for the rows' provider.
+func (r PlanUsageRows) PlanUsageHistory(key string, since, published, reset time.Time) ([]PlanUsageSample, error) {
 	if published.IsZero() || reset.IsZero() {
 		return []PlanUsageSample{}, nil
 	}
-	rows, err := db.Query(`SELECT taken_at, percent, resets_at FROM plan_usage_samples
-		WHERE provider = 'claude' AND scope = '' AND limit_key=? AND taken_at>=? AND taken_at<=? AND resets_at>=? AND resets_at<=? ORDER BY taken_at`,
-		key, planTime(since), planTime(published), planTime(reset.Add(-time.Minute)), planTime(reset.Add(time.Minute)))
+	rows, err := r.db.Query(`SELECT taken_at, percent, resets_at FROM plan_usage_samples
+		WHERE provider = `+planProviderSQL+` AND scope = '' AND limit_key=? AND taken_at>=? AND taken_at<=? AND resets_at>=? AND resets_at<=? ORDER BY taken_at`,
+		r.provider, key, planTime(since), planTime(published), planTime(reset.Add(-time.Minute)), planTime(reset.Add(time.Minute)))
 	if err != nil {
 		return nil, fmt.Errorf("plan usage: query published history: %w", err)
 	}

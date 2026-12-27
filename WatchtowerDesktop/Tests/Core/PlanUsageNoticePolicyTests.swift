@@ -19,6 +19,13 @@ final class PlanUsageNoticePolicyTests: XCTestCase {
         XCTAssertEqual(first.notices.count, 1)
         let second = PlanUsageNoticePolicy.evaluate(s, sent: first.sent, now: now)
         XCTAssertTrue(second.notices.isEmpty)
+
+        let bucket = st([lim("agy:5h", 92, "safe")])
+        let once = PlanUsageNoticePolicy.evaluate(bucket, sent: first.sent, now: now)
+        XCTAssertEqual(once.notices.count, 1)
+        XCTAssertTrue(PlanUsageNoticePolicy.evaluate(bucket, sent: once.sent, now: now).notices.isEmpty)
+        let next = st([lim("agy:5h", 92, "safe", resetIn: 6 * 3600)])
+        XCTAssertEqual(PlanUsageNoticePolicy.evaluate(next, sent: once.sent, now: now).notices.count, 1, "the next window")
     }
 
     func testNinetyPercentIsSeparateFromWillHit() {

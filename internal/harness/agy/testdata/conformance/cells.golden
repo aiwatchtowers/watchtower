@@ -5,7 +5,7 @@
 agy/batch fail-auth pass
 agy/batch fail-model pass
 agy/batch fail-overload pass
-agy/batch fail-quota unsupported
+agy/batch fail-quota pass
 agy/batch fail-rate-limit pass
 agy/batch no-completion pass
 agy/batch oversized-line pass
@@ -15,7 +15,7 @@ agy/batch usage-cache pass
 agy/chat fail-auth pass
 agy/chat fail-model pass
 agy/chat fail-overload pass
-agy/chat fail-quota unsupported
+agy/chat fail-quota pass
 agy/chat fail-rate-limit pass
 agy/chat image pass
 agy/chat interrupt-text pass
@@ -35,7 +35,7 @@ agy/chat web-search unsupported
 agy/stream fail-auth pass
 agy/stream fail-model pass
 agy/stream fail-overload pass
-agy/stream fail-quota unsupported
+agy/stream fail-quota pass
 agy/stream fail-rate-limit pass
 agy/stream no-completion pass
 agy/stream oversized-line pass
@@ -58,7 +58,7 @@ failure/rate-limit pass
 llm/batch/fail-auth pass
 llm/batch/fail-model pass
 llm/batch/fail-overload pass
-llm/batch/fail-quota unsupported: no quota refusal of agy has been captured, so no plan numbers are known (no quota capability)
+llm/batch/fail-quota pass
 llm/batch/fail-rate-limit pass
 llm/batch/no-completion pass
 llm/batch/oversized-line pass
@@ -68,7 +68,7 @@ llm/batch/usage-cache pass
 llm/chat/fail-auth pass
 llm/chat/fail-model pass
 llm/chat/fail-overload pass
-llm/chat/fail-quota unsupported: no quota refusal of agy has been captured, so no plan numbers are known (no quota capability)
+llm/chat/fail-quota pass
 llm/chat/fail-rate-limit pass
 llm/chat/image pass
 llm/chat/interrupt-text pass
@@ -88,7 +88,7 @@ llm/chat/web-search unsupported: the agent file leaves agy no web search, and a 
 llm/stream/fail-auth pass
 llm/stream/fail-model pass
 llm/stream/fail-overload pass
-llm/stream/fail-quota unsupported: no quota refusal of agy has been captured, so no plan numbers are known (no quota capability)
+llm/stream/fail-quota pass
 llm/stream/fail-rate-limit pass
 llm/stream/no-completion pass
 llm/stream/oversized-line pass

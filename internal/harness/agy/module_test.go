@@ -30,7 +30,7 @@ func TestAgyModuleInfo(t *testing.T) {
 	assert.Equal(t, "agy", info.WireAgent)
 
 	c := h.Caps()
-	assert.False(t, c.Quota)
+	assert.True(t, c.Quota)
 	assert.False(t, c.AssistantConnectors)
 	assert.False(t, c.LaunchViaCLI)
 	assert.Equal(t, llmCaps, c.LLM)

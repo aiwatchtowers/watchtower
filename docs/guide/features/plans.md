@@ -1,11 +1,11 @@
 # Plans and subscription limits
 
-**Usage → Plans** brings your Claude and Codex subscription limits together. Each subscription keeps its own percentages, reset times and forecast; API call costs are on **Usage → Watchtower**.
+**Usage → Plans** brings your Claude, Codex and Antigravity subscription limits together. Each subscription keeps its own percentages, reset times and forecast; API call costs are on **Usage → Watchtower**.
 
 ## Why use it
 <!-- learn
 id: plans-subscription-limits
-title: Watch Claude and Codex limits
+title: Watch your subscription limits
 text: **Usage → Plans** shows each subscription's usage history and forecast before its own reset.
 area: setup
 level: next
@@ -14,7 +14,7 @@ since: 0.28.0
 action: nav:usage
 requires: feature:claude-plan-limits
 replaces: [ai-plan-limits]
-changed: Plans adds Codex subscription limits and independent refresh beside Claude.
+changed: Plans adds Antigravity subscription limits beside Claude and Codex.
 -->
 
 Watch your remaining allowance before starting a long session. Open the menu bar to see every current quota, including additional Codex buckets, and update one source without waiting for the other.
@@ -22,15 +22,15 @@ Watch your remaining allowance before starting a long session. Open the menu bar
 ## How it works
 <!-- learn: none -->
 
-Watchtower asks your installed Claude Code for its plan usage (the numbers `/usage` shows) and reads your Codex limits, independently every five minutes. It never reads your Claude sign-in. Reading the limits makes no AI model call. Failures back off to at most thirty minutes; the app rereads saved snapshots every thirty seconds.
+Watchtower asks your installed Claude Code for its plan usage (the numbers `/usage` shows) and reads your Codex and Antigravity limits the same way, each on its own every five minutes. It never reads your Claude or Antigravity sign-in. Reading the limits makes no AI model call. Failures back off to at most thirty minutes; the app rereads saved snapshots every thirty seconds.
 
 The solid chart is usage history; the dashed line is the forecast at your recent pace. A forecast needs at least fifteen minutes of observations in the same window. Old data, an expired prediction or an unconfirmed Codex account hides the forecast with an explanation.
 
 When Codex cannot confirm the account, only that response's current numbers appear; another account's history is never reused.
 
-The menu bar keeps Claude's five-hour and weekly counters. Codex shows one quota: a reached limit first, otherwise the soonest forecast hit, otherwise the highest percentage. Its label uses that quota's actual duration.
+The menu bar keeps Claude's five-hour and weekly counters. Codex and Antigravity show one quota each: a reached limit first, otherwise the soonest forecast hit, otherwise the highest percentage. Its label uses that quota's actual duration.
 
-Stale Codex numbers disappear from the bar; the popup keeps the provider's status and retry action.
+Stale Codex and Antigravity numbers disappear from the bar; the popup keeps the provider's status and retry action. Antigravity shows only the windows its tool reports, which can be the weekly one alone.
 
 Claude's system notifications warn once per limit and window: when the 5-hour or weekly limit is forecast to run out before it resets, and when any limit reaches 90%. Their switch is the **Plan limits** row of **Account & System** in [Notifications](notifications.md), for the Mac and the iPhone. Codex information stays on Plans and in the menu.
 
@@ -41,16 +41,16 @@ Follow a service restriction message even when a quota's forecast stays below it
 
 1. Open **Usage → Plans**. The cards show each subscription separately.
 2. Pick **Weekly** or **5 hours** to inspect that window. A source without the selected window explains the absence.
-3. Press the header's **Refresh** to update both sources, or **Refresh** / **Retry** on one card to update just that source.
+3. Press the header's **Refresh** to update every source, or **Refresh** / **Retry** on one card to update just that source.
 4. Open the menu bar for all quotas and provider actions. Press a quota or **Open Plans** to return to the screen.
 5. The status line at the bottom of the main window shows the same counters. Click them to open Plans.
-6. Use **Show limits in the menu bar** to show or hide both counters next to the menu bar icon. **Subscription plan limits** in **Settings → Features** switches both readers on or off.
+6. Use **Show limits in the menu bar** to show or hide the counters next to the menu bar icon. **Subscription plan limits** in **Settings → Features** switches all the readers on or off.
 
 ### On the iPhone
 <!-- learn
 id: iphone-usage
 title: Plan limits and AI spend on your phone
-text: Open **Usage** in **Apps** to see your Claude and Codex plan limits and AI spend, read-only.
+text: Open **Usage** in **Apps** to see your plan limits and AI spend, read-only.
 area: iphone
 level: next
 kind: feature
@@ -67,11 +67,13 @@ Your Mac publishes a change within about 90 seconds, and the phone shows it on i
 - **No plan data:** sign in to the corresponding installed command-line tool, then retry. Codex needs a ChatGPT subscription sign-in; an API key alone supplies no subscription quotas.
 - **Claude Code not signed in with a plan:** sign in to Claude Code with your Claude plan, then press **Refresh**. With an API key or Bedrock, Vertex or Foundry set for Watchtower, plan limits don't apply.
 - **Claude Code missing or too old:** install or update Claude Code, then retry.
+- **No Antigravity on this Mac:** its card says **Install Antigravity CLI, then retry.** You can ignore it: nothing warns about a tool you never used.
+- **Couldn't update Antigravity limits. Retry to update.:** the tool answered with an error, often because it is signed out. Sign in to Antigravity CLI, then press **Retry**. The card keeps the last numbers meanwhile.
 - **Unsupported Codex tool:** update Codex, then retry. Watchtower does not start a login flow for you.
 - **Codex installed with npm shows no numbers:** Watchtower looks for Node.js in the usual nvm, Volta, fnm, local-bin and Homebrew folders when it reads the limits, so the app needs no special launch. If your Node.js lives in another folder, link it into one of those folders.
 - **Collecting data:** leave the reader running for at least fifteen minutes. A changed reset window or account starts a new history, and so does an early reset by the provider.
 - **Forecast needs an update:** refresh; the previous predicted hit time has passed.
-- **Saved limits could not be read:** retry. One provider's error leaves the other provider usable.
+- **Saved limits could not be read:** retry. One provider's error leaves the others usable.
 
 The quotas are information only and do not pause Watchtower's work. For high AI consumption, follow [Plan limits and high cost](../troubleshooting/plan-limits-or-high-cost.md).
 

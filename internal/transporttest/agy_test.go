@@ -20,15 +20,15 @@ import (
 // LaunchPending.
 //
 // Its unsupported cells: no PDF or web search (agy's llm_caps), no Quick
-// Connections (the tool guard allows the watchtower server alone), and
-// no Caps.Quota: no quota refusal has been captured.
+// Connections (the tool guard allows the watchtower server alone).
 var agyAdapter = &Adapter{
 	Name:     "agy",
 	Provider: "agy",
 	// A spent limit is typed as a quota (harness/agy/failure.go). No quota
-	// refusal has been captured, so no plan numbers or reset time are known.
-	QuotaWithoutPlan: true,
-	Caps: Caps{Tools: "watchtower", ToolEvents: true, TextStream: "token", Usage: "split",
+	// refusal has been captured: the words in testdata/agy/fail_quota*.jsonl
+	// are made up, so fail-quota shows that our words are typed, not that agy
+	// says them.
+	Caps: Caps{Quota: true, Tools: "watchtower", ToolEvents: true, TextStream: "token", Usage: "split",
 		Images: true, ReadFolder: "folder_tools", TurnCap: "counted", Interrupt: "in_turn", WarmSession: true, ChildProcess: true},
 	Batch: func(*run) digest.Generator {
 		return agy.NewGenerator(fakeModel, fakeModel, agyConfig())

@@ -154,11 +154,14 @@ func TestUsageSourcePayloadMatchesFixture(t *testing.T) {
 	if p.Schema != 1 || !p.PlansEnabled || p.SpendError != "" || p.Spend == nil || len(p.Spend.Periods) != 3 {
 		t.Fatalf("payload %s", got)
 	}
-	if len(p.Plans) != 2 || p.Plans[0].Provider != "claude" || p.Plans[1].Provider != "codex" {
+	if len(p.Plans) != 3 || p.Plans[0].Provider != "claude" || p.Plans[1].Provider != "codex" || p.Plans[2].Provider != "agy" {
 		t.Fatalf("plans %+v", p.Plans)
 	}
 	if p.Plans[0].Title != "Claude" || p.Plans[0].Tool != "Claude Code" || p.Plans[1].Title != "Codex" || p.Plans[1].Tool != "Codex" {
 		t.Fatalf("plan titles/tools %+v", p.Plans)
+	}
+	if p.Plans[2].Title != "Antigravity" || p.Plans[2].Tool == "" {
+		t.Fatalf("agy title/tool %+v", p.Plans[2])
 	}
 	if today := p.Spend.Periods[0]; today.Start.After(p.GeneratedAt.Time) || !p.GeneratedAt.Before(today.End.Time) {
 		t.Fatalf("today [%v, %v) does not hold generated_at %v", today.Start, today.End, p.GeneratedAt)

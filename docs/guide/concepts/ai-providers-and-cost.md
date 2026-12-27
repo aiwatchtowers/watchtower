@@ -26,7 +26,7 @@ OpenCode sends the text to the AI provider you signed in to in OpenCode. It runs
 
 GitHub Copilot runs every background feature, Watchtower's tools and images. It also reads a project folder in the chats and reviews about code, with [some limits](#what-github-copilot-reads-in-a-folder). It has no PDF reading, web search, commands and file edits, Quick Connections, reserve provider or plan limits in Watchtower.
 
-Antigravity does the same as GitHub Copilot here, and reads a project folder with the same limits.
+Antigravity does the same as GitHub Copilot here, and reads a project folder with the same limits. Unlike GitHub Copilot, it shows its [plan limits](../features/plans.md).
 
 Setup checks the Claude, Codex, OpenCode or Copilot tool and keeps **Continue** off until it finds one ([Set up Watchtower](../start/setup.md)). When no provider is picked and only Codex is installed, setup picks Codex for you. If Watchtower cannot find the tool, set its path under **Settings → System → AI** (the field shows "Auto-detect"), then press **Test connection**. The main chat also has a provider and model pill for switching per chat. If your company's profile limits providers, the provider picker in **Settings → System → AI** lists only those; a configured provider it forbids shows "(not allowed)" there, and every AI call fails until you pick another.
 
@@ -188,7 +188,7 @@ changed: Usage now shows every AI call by job, with cost, on the Watchtower tab.
 
 **Usage** has four tabs:
 
-- **Plans**: Claude and Codex subscription limits, history and forecasts ([Plans and subscription limits](../features/plans.md)).
+- **Plans**: Claude, Codex and Antigravity subscription limits, history and forecasts ([Plans and subscription limits](../features/plans.md)).
 - **Watchtower**: what Watchtower, your automations and your chats spend on AI, for **Today**, **7 days** or **30 days**. A totals row shows calls, fresh input, cache, output and cost for Watchtower, your automations and chats together, the same total Home shows; workbenches are not in it. Below it, **Watchtower collecting and processing** lists each job (digests, briefing, ideas, memory, images, built-in automations and so on) with calls, tokens, output, cost and tokens per call, and its own tokens and cost next to the title. **Your automations** is a separate section with one row per automation of your own. Tokens everywhere on the tab count fresh input, cache and output together, so the rows add up to their section's title. **Chats and workbenches** shows one line each: your chats, and workbench sessions plus the helper calls Watchtower makes for workbenches. Workbench sessions count only for workbenches with analytics on; the tab names the ones left out.
 - **Progress**: history of the background runs and their steps, without tokens.
 - **Usage**: pick a day to see its run log, one entry per background run with status, duration, items and errors. It shows no tokens or money; **Open Watchtower tab** takes you there.
@@ -205,7 +205,7 @@ For a terminal, `watchtower usage llm` prints the same numbers ([Command-line re
 ## Claude plan limits
 <!-- learn: none -->
 
-**Usage → Plans** shows Claude and Codex subscription limits separately, with history, forecasts and independent refresh. Claude's limits belong to the account, so chats and Claude Code draw from the same windows.
+**Usage → Plans** shows Claude, Codex and Antigravity subscription limits separately, with history, forecasts and independent refresh. Claude's limits belong to the account, so chats and Claude Code draw from the same windows.
 
 Both readers use existing sign-ins without AI model calls. The common **Subscription plan limits** feature switches them off together. Claude's limit notices have their own switch, the **Plan limits** row in [Notifications](../features/notifications.md); Codex adds information to Plans and the menu.
 

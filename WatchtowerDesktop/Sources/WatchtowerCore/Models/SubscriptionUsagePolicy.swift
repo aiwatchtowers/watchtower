@@ -26,6 +26,9 @@ package struct SubscriptionUsagePolicy: Sendable {
     package var retainsSavedLimits: Bool { storage == .legacy }
     package let suppliesSurfaceBreakdown: Bool
     package let sendsNotifications: Bool
+    /// The owner may well not have this agent: a missing CLI that was never
+    /// read is no warning.
+    package let isOptional: Bool
     package let messages: SubscriptionUsageMessages
     package var legacyDurations: Bool { storage == .legacy }
 }

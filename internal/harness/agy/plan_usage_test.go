@@ -53,23 +53,31 @@ func TestAgyPlanUsageParse(t *testing.T) {
 		got, err := parsePlanUsage(readFile(t, capturedUsage))
 		require.NoError(t, err)
 		assert.Equal(t, []harness.UsageBucket{
-			{ID: "agy:5h", Label: "5 hours", Used: 65, Limit: 100, ResetsAt: time.Date(2026, 12, 15, 11, 30, 0, 0, time.UTC)},
-			{ID: "agy:weekly", Label: "Weekly", Used: 40, Limit: 100, ResetsAt: time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)},
+			{ID: "agy:5h", Label: "5 hours", Used: 65, Limit: 100, Window: 5 * time.Hour, ResetsAt: time.Date(2026, 12, 15, 11, 30, 0, 0, time.UTC)},
+			{ID: "agy:weekly", Label: "Weekly", Used: 40, Limit: 100, Window: 7 * 24 * time.Hour, ResetsAt: time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)},
 		}, got)
 	})
 	t.Run("one window alone, nothing used", func(t *testing.T) {
 		got, err := parsePlanUsage([]byte(oneBucket(`"window":"weekly","remaining_fraction":1,"reset_time":"2026-12-22T08:00:00Z"`)))
 		require.NoError(t, err)
-		assert.Equal(t, []harness.UsageBucket{{ID: "agy:weekly", Label: "Weekly", Used: 0, Limit: 100,
+		assert.Equal(t, []harness.UsageBucket{{ID: "agy:weekly", Label: "Weekly", Used: 0, Limit: 100, Window: 7 * 24 * time.Hour,
 			ResetsAt: time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)}}, got)
+	})
+	// What agy 1.5.30 answers for an account with a weekly limit alone.
+	t.Run("weekly alone, partly used", func(t *testing.T) {
+		got, err := parsePlanUsage([]byte(oneBucket(`"id":"gemini-weekly","window":"weekly","remaining_fraction":0.57,"reset_time":"2026-12-22T08:00:00Z"`)))
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		assert.Equal(t, "agy:weekly", got[0].ID)
+		assert.InDelta(t, 43, got[0].Used, 1e-9)
 	})
 	// One bucket per window: the least left, on a tie the later reset, in
 	// whatever order the groups come.
 	t.Run("groups that share a window", func(t *testing.T) {
 		raw := readFile(t, "testdata/usage/two_groups_synthetic.json")
 		want := []harness.UsageBucket{
-			{ID: "agy:5h", Label: "5 hours", Used: 50, Limit: 100, ResetsAt: time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)},
-			{ID: "agy:weekly", Label: "Weekly", Used: 75, Limit: 100, ResetsAt: time.Date(2026, 12, 22, 19, 0, 0, 0, time.UTC)},
+			{ID: "agy:5h", Label: "5 hours", Used: 50, Limit: 100, Window: 5 * time.Hour, ResetsAt: time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)},
+			{ID: "agy:weekly", Label: "Weekly", Used: 75, Limit: 100, Window: 7 * 24 * time.Hour, ResetsAt: time.Date(2026, 12, 22, 19, 0, 0, 0, time.UTC)},
 		}
 		got, err := parsePlanUsage(raw)
 		require.NoError(t, err)
@@ -111,7 +119,7 @@ func TestAgyPlanUsageParse(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			got, err := parsePlanUsage([]byte(raw))
 			assert.Nil(t, got)
-			assert.Equal(t, codeFormat, usageCode(t, err))
+			assert.Equal(t, planusage.CodeFormat, usageCode(t, err))
 		})
 	}
 }
@@ -150,13 +158,13 @@ func TestAgyPlanUsage_ReasonCodesOnly(t *testing.T) {
 	require.NoError(t, err)
 	answer := oneBucket(`"window":"weekly","remaining_fraction":1`)
 	for _, c := range []struct{ name, body, want string }{
-		{"exit 3", `echo "token ` + secret + `" >&2; exit 3`, codeFailed},
-		{"signed out", `/bin/cat '` + signedOut + `'; exit 1`, codeFailed},
-		{"a good answer, then an error", `echo '` + answer + `'; exit 1`, codeFailed},
-		{"crash part-way", `printf '%s' '{"status":"SUCCESS","comm'; kill -9 $$`, codeFailed},
-		{"cut short", `printf '%s' '{"status":"SUCCESS","comm'`, codeFormat},
-		{"unknown JSON", `echo '{"account":"` + secret + `"}'`, codeFormat},
-		{"no end", `exec /usr/bin/yes ` + secret, codeFormat},
+		{"exit 3", `echo "token ` + secret + `" >&2; exit 3`, planusage.CodeFailed},
+		{"signed out", `/bin/cat '` + signedOut + `'; exit 1`, planusage.CodeFailed},
+		{"a good answer, then an error", `echo '` + answer + `'; exit 1`, planusage.CodeFailed},
+		{"crash part-way", `printf '%s' '{"status":"SUCCESS","comm'; kill -9 $$`, planusage.CodeFailed},
+		{"cut short", `printf '%s' '{"status":"SUCCESS","comm'`, planusage.CodeFormat},
+		{"unknown JSON", `echo '{"account":"` + secret + `"}'`, planusage.CodeFormat},
+		{"no end", `exec /usr/bin/yes ` + secret, planusage.CodeFormat},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got, err := module{}.ReadPlanUsage(context.Background(), envWith(writeAgy(t, t.TempDir(), c.body)))
@@ -170,7 +178,7 @@ func TestAgyPlanUsage_ReasonCodesOnly(t *testing.T) {
 	})
 	t.Run("does not start", func(t *testing.T) {
 		_, err := module{}.ReadPlanUsage(context.Background(), envWith(filepath.Join(t.TempDir(), "agy")))
-		assert.Equal(t, codeFailed, usageCode(t, err))
+		assert.Equal(t, planusage.CodeFailed, usageCode(t, err))
 	})
 	// Sizes only: a failing run must not print what leaked.
 	if logs.Len() != 0 {
@@ -198,7 +206,7 @@ func TestAgyPlanUsage_Origin(t *testing.T) {
 			seen := filepath.Join(t.TempDir(), "origin")
 			bin := writeAgy(t, t.TempDir(), `echo "${`+aiconsent.EnvOrigin+`-unset} ${`+aiconsent.EnvAdmitted+`-unset}" > '`+seen+`'; exit 1`)
 			_, err := module{}.ReadPlanUsage(c.ctx, envWith(bin))
-			assert.Equal(t, codeFailed, usageCode(t, err))
+			assert.Equal(t, planusage.CodeFailed, usageCode(t, err))
 			assert.Equal(t, c.want, string(readFile(t, seen)))
 		})
 	}
@@ -210,8 +218,8 @@ func TestAgyPlanUsage_Origin(t *testing.T) {
 func TestAgyPlanUsage_LeftoverChild(t *testing.T) {
 	for _, c := range []struct{ name, answer, exit, want string }{
 		{"whole answer", oneBucket(`"window":"weekly","remaining_fraction":1`), "0", ""},
-		{"cut answer", `{"status":"SUCCESS","comm`, "0", codeFormat},
-		{"exit 1", oneBucket(`"window":"weekly","remaining_fraction":1`), "1", codeFailed},
+		{"cut answer", `{"status":"SUCCESS","comm`, "0", planusage.CodeFormat},
+		{"exit 1", oneBucket(`"window":"weekly","remaining_fraction":1`), "1", planusage.CodeFailed},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			bin := copilottest.Write(t, copilottest.Fake{}, true) // for its pipe and its cleanup; the script is this test's

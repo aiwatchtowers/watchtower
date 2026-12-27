@@ -97,7 +97,7 @@ func TestSourceTitleAndTool(t *testing.T) {
 	require.Equal(t, "acme", SourceTitle("acme"))
 	require.Equal(t, "acme", SourceTool("acme"))
 	for _, source := range Sources() {
-		require.NotEmpty(t, subscriptionSources[source].title, source)
-		require.NotEmpty(t, subscriptionSources[source].tool, source)
+		require.NotEmpty(t, SourceTitle(source), source)
+		require.NotEmpty(t, SourceTool(source), source)
 	}
 }

@@ -44,7 +44,7 @@ package struct PlansPopupPresentation: Sendable {
         canRefresh = screen.enabled && !screen.isRefreshing
         if screen.isRefreshing {
             freshness = PlansPopupCopy.refreshing
-        } else if screen.providers.contains(where: { $0.hasError || ($0.status != nil && $0.presentation.isStale) }) {
+        } else if screen.providers.contains(where: \.needsAttention) {
             freshness = PlansPopupCopy.attention
         } else if Set(screen.providers.map { $0.presentation.freshness }).count == 1 {
             freshness = screen.providers.first?.presentation.freshness ?? PlansPopupCopy.notUpdated

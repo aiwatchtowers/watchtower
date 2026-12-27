@@ -64,7 +64,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 
 ## Insights
 
-- [Plans and subscription limits](features/plans.md) — separate Claude and Codex limits, history, forecasts and menu bar actions
+- [Plans and subscription limits](features/plans.md) — separate Claude, Codex and Antigravity limits, history, forecasts and menu bar actions
 - [Digests](features/digests.md) — per-channel, daily, mail, Jira and meeting summaries in one feed, with a journal of decisions
 - [People](features/people.md) — a card per colleague with style, role and tips, plus a team summary
 - [Statistics](features/statistics.md) — channel and user activity, and the mute switch that decides what the AI reads

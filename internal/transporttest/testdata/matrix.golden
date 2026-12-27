@@ -5,7 +5,7 @@
 agy/batch fail-auth pass
 agy/batch fail-model pass
 agy/batch fail-overload pass
-agy/batch fail-quota unsupported
+agy/batch fail-quota pass
 agy/batch fail-rate-limit pass
 agy/batch no-completion pass
 agy/batch oversized-line pass
@@ -15,7 +15,7 @@ agy/batch usage-cache pass
 agy/chat fail-auth pass
 agy/chat fail-model pass
 agy/chat fail-overload pass
-agy/chat fail-quota unsupported
+agy/chat fail-quota pass
 agy/chat fail-rate-limit pass
 agy/chat image pass
 agy/chat interrupt-text pass
@@ -35,7 +35,7 @@ agy/chat web-search unsupported
 agy/stream fail-auth pass
 agy/stream fail-model pass
 agy/stream fail-overload pass
-agy/stream fail-quota unsupported
+agy/stream fail-quota pass
 agy/stream fail-rate-limit pass
 agy/stream no-completion pass
 agy/stream oversized-line pass

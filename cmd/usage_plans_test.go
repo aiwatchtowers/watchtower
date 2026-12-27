@@ -106,7 +106,7 @@ func TestUsagePlans_ReadOnlyNoMigrationsOrCreate(t *testing.T) {
 					want = 3
 				}
 				require.Equal(t, want, plansCommandCode(err))
-				require.Len(t, e.Providers, 2)
+				require.Len(t, e.Providers, 3)
 				require.Equal(t, enabled, e.FeatureEnabled)
 				after, err := os.ReadFile(path)
 				require.NoError(t, err)
@@ -155,7 +155,7 @@ func TestUsagePlans_ReadStatusSelectionAndLocalProvider(t *testing.T) {
 	flagUsagePlansProvider = "all"
 	e, _, err = runUsagePlansCmd(t, "--json")
 	require.Equal(t, 1, plansCommandCode(err))
-	require.Len(t, e.Providers, 2)
+	require.Len(t, e.Providers, 3)
 	require.True(t, e.Providers[0].OK)
 	require.False(t, e.Providers[1].OK)
 	require.Nil(t, e.Providers[1].Status)
@@ -245,7 +245,7 @@ func TestUsagePlans_SignalPriorityOverDisabledAndStorage(t *testing.T) {
 			var e planusage.Envelope
 			require.NoError(t, json.Unmarshal(out.Bytes(), &e))
 			require.False(t, e.FeatureEnabled)
-			require.Len(t, e.Providers, 2)
+			require.Len(t, e.Providers, 3)
 			for _, p := range e.Providers {
 				require.False(t, p.OK)
 				require.Nil(t, p.Status)
@@ -284,4 +284,23 @@ func TestUsagePlansJSON(t *testing.T) {
 	want, err := os.ReadFile(golden)
 	require.NoError(t, err)
 	assert.Equal(t, string(want), pretty.String())
+}
+
+// An optional source without its CLI and without a reading does not fail a
+// request for every source; asked for by name, once read, or for any other
+// reason, it does. Claude and Codex always do.
+func TestUsagePlans_OptionalSourceWithoutCLI(t *testing.T) {
+	fetched := time.Date(2026, 10, 15, 9, 0, 0, 0, time.UTC)
+	code := func(requested, provider, reason string, st *planusage.PublicStatus) int {
+		return planusage.ExitCode(planusage.Envelope{RequestedProvider: requested, RefreshRequested: true, FeatureEnabled: true,
+			Providers: []planusage.ProviderResult{{Provider: provider, Error: &planusage.PublicError{Code: reason}, Status: st}}}, 0)
+	}
+	require.Equal(t, 0, code("all", "agy", planusage.CodeCLIMissing, nil))
+	require.Equal(t, 0, code("all", "agy", planusage.CodeCLIMissing, &planusage.PublicStatus{State: "unavailable"}))
+	require.Equal(t, 1, code("agy", "agy", planusage.CodeCLIMissing, nil))
+	require.Equal(t, 1, code("all", "agy", planusage.CodeFailed, nil))
+	require.Equal(t, 1, code("all", "agy", planusage.CodeCLIMissing, &planusage.PublicStatus{FetchedAt: &fetched}))
+	for _, provider := range []string{"claude", "codex"} {
+		require.Equal(t, 1, code("all", provider, planusage.CodeCLIMissing, nil), provider)
+	}
 }

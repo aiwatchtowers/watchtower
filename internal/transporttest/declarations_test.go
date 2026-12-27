@@ -65,7 +65,7 @@ func TestQuotaWithoutPlan_Declared(t *testing.T) {
 		}
 	}
 	slices.Sort(declared)
-	if want := []string{"agy", "opencode"}; !slices.Equal(declared, want) {
+	if want := []string{"opencode"}; !slices.Equal(declared, want) {
 		t.Errorf("transports declaring QuotaWithoutPlan: %v, want %v", declared, want)
 	}
 }

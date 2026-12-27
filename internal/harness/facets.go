@@ -191,6 +191,8 @@ type UsageBucket struct {
 	Used     float64
 	Limit    float64
 	ResetsAt time.Time
+	// Window is the length of the limit's window; 0 is unknown.
+	Window time.Duration `json:",omitempty"`
 }
 
 // Analytics imports the agent's transcripts into agent analytics.

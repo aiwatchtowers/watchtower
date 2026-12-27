@@ -96,4 +96,143 @@ final class PlanUsagePresentationTests: XCTestCase {
                                   lastError: "HTTP 500.", limits: [], breakdown: [], provider: .claude)
         XCTAssertEqual(PlanUsagePresentation.banner(err, now: now), "Couldn't update: HTTP 500.")
     }
+
+    // MARK: Buckets of a module's own reader (agy)
+
+    private func agyLimit(_ window: String, _ percent: Double, state: String = "collecting", minutes: Int? = nil) -> PlanUsageLimit {
+        PlanUsageLimit(key: "agy:\(window)", label: window == "5h" ? "5 hours" : "Weekly", group: window == "5h" ? "session" : "weekly",
+                       percent: percent, resetsAt: now.addingTimeInterval(3 * 3600), severity: nil,
+                       projection: PlanUsageProjection(state: state, hitAt: nil, ratePerHour: 0),
+                       windowDurationMinutes: minutes ?? (window == "5h" ? 300 : 10080))
+    }
+
+    private func reading(
+        _ provider: PlanUsageProvider, _ limits: [PlanUsageLimit], state: String = "ok", reason: String = "", fetchedAgo: TimeInterval? = 60
+    ) -> PlanUsageStatus {
+        PlanUsageStatus(state: state, reason: reason, plan: "", fetchedAt: fetchedAgo.map { now.addingTimeInterval(-$0) },
+                        lastError: "", limits: limits, breakdown: [], provider: provider)
+    }
+
+    private func screen(_ statuses: [PlanUsageStatus], errors: [PlanUsageProvider: PlansOperationError] = [:]) -> PlansScreenPresentation {
+        PlansScreenPresentation(statuses: Dictionary(uniqueKeysWithValues: statuses.map { ($0.provider, $0) }), errors: errors, now: now)
+    }
+
+    /// Claude's, Codex's and then the module's card, in the registry's order;
+    /// each row is a bucket the reader gave.
+    func testAgyBucketsInCard() throws {
+        let model = screen([reading(.agy, [agyLimit("5h", 65), agyLimit("weekly", 40)])])
+        XCTAssertEqual(model.providers.map(\.id), [.claude, .codex, .agy])
+        let card = model.providers[2]
+        XCTAssertEqual(card.presentation.title, "Antigravity")
+        XCTAssertEqual(card.presentation.limits.map(\.title), ["5 hours", "Weekly"])
+        XCTAssertEqual(card.session?.percent, "65 %")
+        XCTAssertEqual(card.primary?.percent, "40 %")
+        let popup = PlansPopupPresentation(screen: model).providers[2]
+        XCTAssertEqual(popup.groups.map(\.title), ["5 hours", "Weekly"])
+        XCTAssertEqual(popup.groups.flatMap(\.quotas).map(\.duration), ["5h", "7d"])
+        XCTAssertEqual(popup.groups.flatMap(\.quotas).filter(\.isSelected).map(\.id), ["agy:5h"])
+        let tray = try PlansPresentation.tray(reading(.agy, [agyLimit("5h", 65), agyLimit("weekly", 40)]), now: now)
+        XCTAssertEqual(tray.count, 2)
+        XCTAssertTrue(tray[0].hasPrefix("Antigravity · 5 hours: 65 %"), tray[0])
+        XCTAssertTrue(tray[1].hasPrefix("Antigravity · Weekly: 40 %"), tray[1])
+    }
+
+    /// An account may have the weekly window alone: no surface has a 5-hour
+    /// row for it.
+    func testAgyWeeklyWindowAlone() throws {
+        let status = reading(.agy, [agyLimit("weekly", 43)])
+        let model = screen([status])
+        let card = model.providers[2]
+        XCTAssertEqual(card.presentation.limits.map(\.key), ["agy:weekly"])
+        XCTAssertNil(card.session)
+        XCTAssertEqual(card.primary?.percent, "43 %")
+        XCTAssertTrue(card.otherLimits.isEmpty)
+        let popup = PlansPopupPresentation(screen: model).providers[2]
+        XCTAssertEqual(popup.groups.flatMap(\.quotas).map(\.duration), ["7d"])
+        XCTAssertEqual(try PlansPresentation.tray(status, now: now).count, 1)
+        XCTAssertEqual(try PlansPresentation.menuBar([.agy: status], show: true, now: now), "Antigravity 7d 43%")
+    }
+
+    /// The menu bar shows the window with the highest use, after Claude's and
+    /// Codex's; a used-up one leads with the mark.
+    func testAgyMenuBarLine() throws {
+        let claude = status([limit("session", 4), limit("weekly_all", 59)])
+        func line(_ limits: [PlanUsageLimit]) throws -> String? {
+            try PlansPresentation.menuBar([.claude: claude, .agy: reading(.agy, limits)], show: true, now: now)
+        }
+        XCTAssertEqual(try line([agyLimit("5h", 65), agyLimit("weekly", 40)]), "Claude 5h 4% · 7d 59% · Antigravity 5h 65%")
+        XCTAssertEqual(try line([agyLimit("5h", 65), agyLimit("weekly", 80)]), "Claude 5h 4% · 7d 59% · Antigravity 7d 80%")
+        XCTAssertEqual(try line([agyLimit("weekly", 100, state: "hit")]), "⚠︎ Claude 5h 4% · 7d 59% · Antigravity 7d 100%")
+    }
+
+    /// A failed refresh keeps the last numbers in the card with the usual
+    /// line; the menu bar drops them, as they may be long out of date.
+    func testAgyStaleSampleKept() throws {
+        for (code, text) in [("timeout", "The refresh timed out. Try again."),
+                             ("failed", "Couldn't update Antigravity limits. Retry to update."),
+                             ("format", "Couldn't update Antigravity limits. Retry to update.")] {
+            let status = reading(.agy, [agyLimit("weekly", 43)], state: "error", reason: code, fetchedAgo: 120)
+            let model = screen([status])
+            let card = model.providers[2]
+            XCTAssertEqual(card.presentation.summary, text)
+            XCTAssertEqual(card.presentation.limits.map(\.percent), ["43 %"], code)
+            XCTAssertEqual(card.presentation.limits.first?.tone, .muted)
+            XCTAssertTrue(card.hasError)
+            XCTAssertNil(try PlansPresentation.menuBar([.agy: status], show: true, now: now), code)
+            let popup = PlansPopupPresentation(screen: model).providers[2]
+            XCTAssertFalse(popup.groups.flatMap(\.quotas).contains(where: \.isSelected), "not in the menu bar")
+            XCTAssertTrue(PlansOperationError.codes.contains(code))
+        }
+    }
+
+    /// Without the CLI and without a reading ever, the card says what to
+    /// install; the screen does not warn an owner of Claude and Codex alone.
+    func testMissingOptionalCLIRaisesNoWarning() {
+        let claude = reading(.claude, [limit("session", 4), limit("weekly_all", 20)])
+        let codex = reading(.codex, [agyLimit("weekly", 10)])
+        let plain = screen([claude, codex])
+        for model in [
+            screen([claude, codex, reading(.agy, [], state: "unavailable", reason: "cli_missing", fetchedAgo: nil)]),
+            screen([claude, codex], errors: [.agy: PlansOperationError(code: "cli_missing")])
+        ] {
+            XCTAssertFalse(model.warning)
+            XCTAssertNotEqual(model.statusTitle, "Some providers need attention")
+            XCTAssertFalse(model.statusTitle.hasPrefix("Showing"))
+            XCTAssertEqual(model.providers[2].presentation.summary, "Install Antigravity CLI, then retry.")
+            XCTAssertTrue(model.providers[2].showsSummary)
+            let popup = PlansPopupPresentation(screen: model)
+            XCTAssertNotEqual(popup.freshness, PlansPopupCopy.attention)
+            XCTAssertEqual(popup.providers[2].message, "Install Antigravity CLI, then retry.")
+            XCTAssertEqual(popup.providers[2].messageTone, .muted)
+        }
+        XCTAssertFalse(plain.warning)
+        // Once read, or for a provider that is not optional, it is a warning.
+        XCTAssertTrue(screen([claude, codex, reading(.agy, [], state: "unavailable", reason: "cli_missing")]).warning)
+        XCTAssertTrue(screen([claude, reading(.codex, [], state: "unavailable", reason: "cli_missing", fetchedAgo: nil)]).warning)
+        XCTAssertTrue(screen([claude, codex, reading(.agy, [], state: "error", reason: "failed", fetchedAgo: nil)]).warning)
+    }
+
+    /// The screen names the provider that has not been read, not the first
+    /// other one.
+    func testSoleProviderNamesTheUnreadOne() {
+        let claude = reading(.claude, [limit("session", 4), limit("weekly_all", 20)])
+        let model = screen([claude])
+        XCTAssertEqual(model.statusTitle, "Showing Claude only")
+        XCTAssertEqual(model.statusDetail, "Codex limits aren't available yet. Refresh Codex to add them.")
+        let only = screen([reading(.agy, [agyLimit("weekly", 43)])])
+        XCTAssertEqual(only.statusTitle, "Showing Antigravity only")
+        XCTAssertEqual(only.statusDetail, "Claude limits aren't available yet. Refresh Claude to add them.")
+        // A provider that failed is not one still to be read.
+        let failed = screen([claude, reading(.codex, [], state: "unavailable", reason: "no_credentials", fetchedAgo: nil)])
+        XCTAssertEqual(failed.statusTitle, "Some providers need attention")
+    }
+
+    /// Never read yet, as right after an update: the other two plans read as they did before.
+    func testUnreadOptionalProviderChangesNoHeadline() {
+        let model = screen([reading(.claude, [limit("session", 4), limit("weekly_all", 20)]), reading(.codex, [agyLimit("weekly", 10)])])
+        XCTAssertFalse(model.warning)
+        XCTAssertNotEqual(model.statusTitle, "Some providers need attention")
+        XCTAssertFalse(model.statusTitle.hasPrefix("Showing"))
+        XCTAssertNotEqual(PlansPopupPresentation(screen: model).freshness, PlansPopupCopy.attention)
+    }
 }
