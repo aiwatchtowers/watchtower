@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import WatchtowerInterface
 import WatchtowerKit
 import WatchtowerSync
 import XCTest
@@ -190,21 +191,44 @@ final class DuoLayoutTests: XCTestCase {
 
     // MARK: - Button caps and chip spacing (A2)
 
-    /// On the inner display in landscape the buttons that would stretch across it stop at `gateButton`: the Inbox
-    /// card's Done and Dismiss, Welcome's scan and the saved recording's "See recordings".
+    /// On the inner display in landscape the buttons that would stretch across it stop at `gateButton`, centred:
+    /// the Inbox card's Done and Dismiss, its Retry after a press that was not delivered, Welcome's scan and the
+    /// saved recording's "See recordings".
     func testGateButtonsCappedAt951() async throws {
         let size = CGSize(width: 951, height: 669)
         let (root, card) = try await hosted(try Self.inboxCard(), size: size)
+        defer { card.close() }
         try await assertCapped([InboxText.done, InboxText.dismiss], in: card)
-        card.close()
+
+        let request = ActRequest(requestID: "r", target: DemoSeed.Inbox.roundup, verb: .done, params: ActParams())
+        let undelivered = [DemoSeed.Inbox.roundup: InboxRowState.refused("Not delivered", .outbox(actionID: "a1", request))]
+        let retry = HostedStack(try Self.inboxCard(rows: undelivered), env: root.env, linking: root.linking, size: size)
+        defer { retry.close() }
+        try await assertCapped(["Retry Done"], in: retry)
 
         let welcome = HostedStack(WelcomeView(), env: root.env, linking: root.linking, size: size)
+        defer { welcome.close() }
         try await assertCapped([PairingText.scanButton], in: welcome)
-        welcome.close()
 
         let recording = HostedStack(RecordingView(), env: try await savedRecordingEnv(), linking: root.linking, size: size)
         defer { recording.close() }
         try await assertCapped(["See recordings"], in: recording)
+    }
+
+    /// A compact iPhone keeps the full-width scan button: capped, its title and icon wrap to two lines.
+    func testScanButtonFullWidthOnCompactPhone() async throws {
+        let root = try await WorkbenchHostedDemo.root(self)
+        let welcome = HostedStack(WelcomeView(), env: root.env, linking: root.linking, size: CGSize(width: 402, height: 874))
+        defer { welcome.close() }
+        var frame: CGRect?
+        try await Self.turn(welcome, "the scan button is drawn") {
+            frame = HostedStack.accessibilityFrame(labelled: PairingText.scanButton, in: welcome.window)
+            return frame != nil
+        }
+        // Every turn, so a cap applied after the first layout would be seen.
+        _ = welcome.pump { false }
+        frame = HostedStack.accessibilityFrame(labelled: PairingText.scanButton, in: welcome.window)
+        XCTAssertGreaterThan(try XCTUnwrap(frame).width, PhoneMetrics.gateButton)
     }
 
     /// On the outer display the hub chip of a tab root keeps the header row's top spacing under the safe area:
@@ -234,21 +258,24 @@ final class DuoLayoutTests: XCTestCase {
         }
     }
 
+    /// Each button no wider than `gateButton`, and the buttons together centred in the window.
     private func assertCapped(_ labels: [String], in host: HostedStack, line: UInt = #line) async throws {
-        for label in labels {
-            var frame: CGRect?
-            try await Self.turn(host, "\(label) is drawn", line: line) {
-                frame = HostedStack.accessibilityFrame(labelled: label, in: host.window)
-                return frame != nil
-            }
-            XCTAssertLessThanOrEqual(try XCTUnwrap(frame).width, PhoneMetrics.gateButton, label, line: line)
+        let frames = { labels.compactMap { HostedStack.accessibilityFrame(labelled: $0, in: host.window) } }
+        try await Self.turn(host, "\(labels) are drawn", line: line) { frames().count == labels.count }
+        // The cap follows the measured width, a layout pass after the first.
+        _ = host.pump { frames().allSatisfy { $0.width <= PhoneMetrics.gateButton } }
+        let drawn = frames()
+        for (label, frame) in zip(labels, drawn) {
+            XCTAssertLessThanOrEqual(frame.width, PhoneMetrics.gateButton, label, line: line)
         }
+        let union = drawn.dropFirst().reduce(try XCTUnwrap(drawn.first)) { $0.union($1) }
+        XCTAssertEqual(union.midX, host.window.bounds.midX, accuracy: 1, "\(labels) centred", line: line)
     }
 
-    /// The demo's roundup card, which carries the Done and Dismiss bar.
-    private static func inboxCard() throws -> some View {
+    /// The demo's roundup card, which carries the Done and Dismiss bar; `rows` sets its press states.
+    private static func inboxCard(rows: [String: InboxRowState] = [:]) throws -> some View {
         let center = InboxCenter.detached()
-        center.showForTour(feed: DemoSeed.Inbox.feed(now: Date()))
+        center.showForTour(feed: DemoSeed.Inbox.feed(now: Date()), rows: rows)
         let inputs = InboxInputs(capability: "on", hubName: "Acme", grants: .all, now: Date(), host: .mac, startSessions: true)
         return NavigationStack {
             InboxCardDetailView(center: center, cardID: DemoSeed.Inbox.roundup, inputs: inputs, shot: nil)

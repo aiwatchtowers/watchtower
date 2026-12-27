@@ -1,5 +1,41 @@
 import SwiftUI
 
+extension EnvironmentValues {
+    /// The screen or column is at least `overlayMinWidth` wide, published by `readsScreenWidth`.
+    @Entry fileprivate var isWideScreen = false
+}
+
+private struct ScreenWidthReader: ViewModifier {
+    @State private var isWide = false
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: Bool.self) { $0.size.width >= PhoneMetrics.overlayMinWidth } action: { isWide = $0 }
+            .environment(\.isWideScreen, isWide)
+    }
+}
+
+private struct GateButtonCap: ViewModifier {
+    @Environment(\.isWideScreen) private var isWide
+    let applies: Bool
+
+    func body(content: Content) -> some View {
+        content.frame(maxWidth: applies && isWide ? PhoneMetrics.gateButton : nil)
+    }
+}
+
+extension View {
+    /// Goes on a view as wide as its screen or column: a `gateButtonCap` below it follows that width.
+    func readsScreenWidth() -> some View {
+        modifier(ScreenWidthReader())
+    }
+
+    /// Stops a full-width button at `gateButton` on a wide screen; on a narrower one it changes nothing.
+    func gateButtonCap(_ applies: Bool = true) -> some View {
+        modifier(GateButtonCap(applies: applies))
+    }
+}
+
 /// An opaque bottom bar (mockups' `.primarybar`, design pass spec §2.10): a
 /// hairline on top, the content padded 16 × 10, on
 /// `Color(.systemBackground)` down to the screen edge. Goes in
@@ -37,9 +73,8 @@ struct BarAction {
 struct PrimaryActionBar: View {
     let primary: BarAction
     var secondary: BarAction?
-    /// Caps each button on a wide display (the Done / Dismiss pair); nil
-    /// shares the whole bar.
-    var maxButtonWidth: CGFloat?
+    /// Stops each button at `gateButton` on a wide screen.
+    var capsOnWideScreen = false
 
     /// The buttons' titles in reading order: the secondary first.
     var titles: [String] {
@@ -51,12 +86,12 @@ struct PrimaryActionBar: View {
             Button(secondary.title, action: secondary.action)
                 .buttonStyle(SecondaryActionStyle())
                 .disabled(!secondary.isEnabled)
-                .frame(maxWidth: maxButtonWidth)
+                .gateButtonCap(capsOnWideScreen)
         }
         Button(primary.title, action: primary.action)
             .buttonStyle(ProminentActionStyle())
             .disabled(!primary.isEnabled)
-            .frame(maxWidth: maxButtonWidth)
+            .gateButtonCap(capsOnWideScreen)
     }
 
     var body: some View {
@@ -67,9 +102,8 @@ struct PrimaryActionBar: View {
                 HStack(spacing: Spacing.regular) { buttons }
                 VStack(spacing: Spacing.regular) { buttons }
             }
-            // Capped buttons stay centred in the bar.
-            .frame(maxWidth: .infinity)
         }
+        .readsScreenWidth()
     }
 }
 

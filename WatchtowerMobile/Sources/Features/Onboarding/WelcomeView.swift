@@ -102,6 +102,7 @@ struct WelcomeView: View {
                     .padding(.horizontal, Spacing.page)
                     .padding(.vertical, Spacing.large)
             }
+            .readsScreenWidth()
             .navigationDestination(isPresented: $showsSubscription) { RelaySubscriptionView() }
         }
     }
@@ -166,7 +167,7 @@ struct WelcomeView: View {
                 Label(PairingText.scanButton, systemImage: "qrcode.viewfinder")
             }
             .buttonStyle(ProminentActionStyle())
-            .frame(maxWidth: PhoneMetrics.gateButton)
+            .gateButtonCap()
             NavigationLink {
                 MacNotShowingView()
             } label: {
