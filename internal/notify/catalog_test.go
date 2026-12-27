@@ -56,8 +56,8 @@ func TestNotify03_DefaultsMatchPreModuleBehaviour(t *testing.T) {
 
 func TestCatalog_Table(t *testing.T) {
 	kinds := Kinds()
-	if len(kinds) != 23 {
-		t.Fatalf("len(Kinds()) = %d, want 23", len(kinds))
+	if len(kinds) != 24 {
+		t.Fatalf("len(Kinds()) = %d, want 24", len(kinds))
 	}
 	want := Kind{ID: "agent.task_needs_you", Category: "agents", Title: "Task needs you", MacCapable: true, PhoneCapable: true, DefaultMac: true}
 	if got, _ := Lookup(want.ID); got != want {

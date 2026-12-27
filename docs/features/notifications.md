@@ -34,7 +34,7 @@ edits everything, a phone edits the iPhone column and the global rules.
 
 ## Catalog (`internal/notify/catalog.go`)
 
-`notify.Kinds()` is an ordered static registry of 23 kinds; `notify.Categories()` gives the six categories in screen
+`notify.Kinds()` is an ordered static registry of 24 kinds; `notify.Categories()` gives the six categories in screen
 order: `agents` "Agents & Workbench", `meetings` "Meetings", `briefing` "Briefing & Decisions", `automations`
 "Automations", `targets` "Targets", `account` "Account & System". A `Kind` has `ID` (dotted, stable), `Category`,
 `Title`, `Caption`, `MacCapable`, `PhoneCapable`, `DefaultMac`, `DefaultPhone`, `LockedMac` and `HubNative`.
@@ -42,7 +42,7 @@ order: `agents` "Agents & Workbench", `meetings` "Meetings", `briefing` "Briefin
 | Group | Kinds |
 |---|---|
 | Hub-native (on for Mac and iPhone) | `agent.ask`, `agent.permission`, `agent.session_stopped`, `agent.session_failed`; `agent.chat_answer` (iPhone only) |
-| Both devices, Mac on / iPhone off | `agent.target_done`, `agent.task_needs_you`, `agent.action_approval`, `meeting.reminder`, `meeting.transcript`, `meeting.voices_to_label`, `briefing.ready`, `briefing.decision`, `automation.run`, `automation.disabled`, `account.plan_limit` |
+| Both devices, Mac on / iPhone off | `agent.target_done`, `agent.task_needs_you`, `agent.action_approval`, `meeting.reminder`, `meeting.transcript`, `meeting.voices_to_label`, `briefing.ready`, `briefing.decision`, `automation.run`, `automation.disabled`, `automation.not_pushed`, `account.plan_limit` |
 | Locked on the Mac (only Pause silences it), iPhone off | `meeting.still_recording`, `account.purge` |
 | Mac only | `meeting.call_audio_silent`, `targets.extract`, `account.update`, `account.phone_typing`, `account.board_config` |
 

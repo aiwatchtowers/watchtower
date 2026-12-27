@@ -110,6 +110,7 @@ var kinds = []Kind{
 	both("briefing.decision", "briefing", "New decision", ""),
 	both("automation.run", "automations", "Run finished", ""),
 	both("automation.disabled", "automations", "Automation turned off", ""),
+	both("automation.not_pushed", "automations", "Automation not pushed", ""),
 	macOnly("targets.extract", "targets", "Extraction ready or failed", ""),
 	both("account.plan_limit", "account", "Plan limits", ""),
 	locked(both("account.purge", "account", "Data removal after revoked access", "")),
