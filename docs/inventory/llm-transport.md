@@ -9,7 +9,7 @@
 > that would break a guard test or grow a baseline must be raised as a
 > question before touching code.
 
-**Module:** every LLM consumer — `cmd/`, `internal/` outside the adapters, `WatchtowerDesktop/Sources`, `WatchtowerKit/Sources`. Adapters (spec §1): `internal/ai`, `internal/digest`, `internal/harness/<id>` (each harness module by its own directory, never the `internal/harness` core: today `internal/harness/codex` and `internal/harness/ollama`), `internal/agentloop`, `internal/providers` (with the client factory `internal/providers/transport`), `internal/sessionagent` (Swift twin: `WatchtowerDesktop/Sources/WatchtowerCore/SessionAgent/`), `internal/chat/{claude_backend,claude_translate,attachments}.go`, `cmd/transport_wiring.go`, plus `internal/transporttest` (the contract suite's fakes name every transport by design). The Go guard fails on a listed adapter path that does not exist unless it is planned, and on a planned one that now exists (none is planned since A5 created `internal/sessionagent`).
+**Module:** every LLM consumer — `cmd/`, `internal/` outside the adapters, `WatchtowerDesktop/Sources`, `WatchtowerKit/Sources`. Adapters (spec §1): `internal/ai`, `internal/digest`, `internal/harness/<id>` (each harness module by its own directory, never the `internal/harness` core: today `internal/harness/codex` and `internal/harness/ollama`), `internal/agentloop`, `internal/providers` (with the client factory `internal/providers/transport`), `internal/sessionagent` (Swift twin: `WatchtowerDesktop/Sources/WatchtowerCore/SessionAgent/`), `internal/chat/{claude_backend,claude_translate,attachments}.go`, `cmd/transport_wiring.go`, plus `internal/transporttest` (the contract suite's fakes name every transport by design). The Go guard fails on a listed adapter path that does not exist unless it is planned, and on a planned one that now exists (none is planned since A5 created `internal/sessionagent`). LLMTRANSPORT-02 covers `internal/foldertools`, `internal/codewalk`'s strict set (`strict.go`), `internal/mcp/folder.go`, `cmd/mcp_folder.go`, `internal/harness/acpkit/toolserver.go`, and the folder turns of `internal/harness/{opencode,copilot}`.
 **Last full audit:** 2026-11-05
 
 ## LLMTRANSPORT-01 — A consumer decides by capability, never by transport identity
@@ -37,8 +37,31 @@
 
 **Locked since:** 2026-11-05
 
+## LLMTRANSPORT-02 — The folder tools read only listed files inside the one folder and never write to it, and a folder turn with no live tool server at its end fails
+
+**Status:** Enforced
+
+**Observable:** A provider with `read_folder: folder_tools` (OpenCode and GitHub Copilot) reads a folder only through `folder_list`, `folder_search` and `folder_read` of `watchtower mcp --read-folder <folder>`.
+
+- **Only listed files.** The tools show the text files that `codewalk`'s strict set lists in the one folder the server was started on. A hidden build or tool name (`codewalk`'s `hiddenNames`: `.git`, `node_modules`, …), a file git ignores, a path outside the folder, a file of a nested repository or submodule and a credential file of the account (`chatsandbox`'s list: `~/.ssh`, `~/.aws`, …) are not listed, not searched and not read. A credential file that some links lead to is not recognised: the known limits of `docs/features/adding-a-harness.md` ("Reading a folder") say which. A link is not listed; `folder_read` follows one only to a file that is itself listed. The refusal never carries the file's content. There is no fallback: when git cannot answer for a folder in a repository, the tools fail.
+- **Checked again.** A file or folder replaced during a call fails the call, inside the known limits of `docs/features/adding-a-harness.md` ("Reading a folder").
+- **The tools never write to the folder.** The server has these three tools and, with a database, Watchtower's read-only tools. Every other flag of `watchtower mcp` itself (a tool set, a workbench, an automation) is refused by name beside `--read-folder`, so no write tool can come with it. With `--folder-only` there is no database. Otherwise the tools' handle is read-only (`SetReadOnly`) once the database is open; opening applies pending migrations, as for any command. One exception: with `memory.enabled` and `memory.retrieve.recall_compare` on (the second is off by default), `memory_recall` adds a telemetry row to `memory_retrieve_shadow` through a handle of its own. Outside the database the server makes its ready file. The CLI's own file and shell tools stay closed.
+- **Alive at the end of the turn.** At the end of a folder turn, before the agent is closed, the adapter asks `acpkit.ToolServerAlive`. No server that ever started, none alive at that moment, or a check that failed makes the turn fail as `transport`. The check sees that moment only: a server that died and was started again by the CLI passes, since one live server is enough.
+
+**Why locked:** The folder is the owner's code and the reader is a model that follows text it finds. A wider read would send an ignored file, a key or a file of another project to the AI provider; an answer given after the tools were gone reads like a checked one and is a guess.
+
+**Test guards:**
+- `internal/foldertools/folder_test.go::TestFolderTools01_ForbiddenFiles`, `internal/foldertools/folder_test.go::TestFolderTools01_FolderReplaced`, `internal/foldertools/folder_test.go::TestFolderTools01_AccountSecrets`, `internal/foldertools/folder_test.go::TestFolderTools01_CredentialThatIsALink`, `internal/foldertools/git_test.go::TestFolderTools01_GitGone`, `internal/foldertools/list_test.go::TestFolderTools01_UnderIsJudgedByTheList` — what the tools show and refuse.
+- `internal/codewalk/strict_test.go::TestStrictFiles_NoLinksNoHiddenNames`, `internal/codewalk/strict_test.go::TestStrictResolve_NestedRepository` — the list behind them.
+- `cmd/mcp_folder_test.go::TestMCPFolder_RefusesEveryOtherFlag`, `cmd/mcp_folder_test.go::TestMCPFolder_ToolLists` — the server's flags and its tools.
+- `internal/harness/acpkit/toolserver_test.go::TestToolServerAlive`, `internal/harness/opencode/folder_test.go::TestOpencodeFolder_ToolsMustLiveToTheEnd`, `internal/harness/copilot/folder_test.go::TestCopilotFolder_ToolsMustLiveToTheEnd` — the turn that lost its tools fails.
+- `internal/harness/opencode/folder_test.go::TestOpencodeFolder_OnlyOurTools`, `internal/harness/copilot/folder_test.go::TestCopilotFolder_OneServerEntry` — the CLI gets our server and nothing else.
+
+**Locked since:** 2026-12-26
+
 ## Changelog
 
+- 2026-12-26 (folder tools for OpenCode and Copilot, board #3712, spec `docs/superpowers/specs/2026-12-26-harness-read-folder-tools-design.md`): **LLMTRANSPORT-02** added. LLMTRANSPORT-01 unchanged. No guard relaxed.
 - 2026-12-25 (Copilot, #3035): the Swift scan also reads `"copilot"` literals and `.copilot` comparisons and cases, as the Go guard already did; `testLLMTRANSPORT01CatchesANewNameCheck` gains both forms. No baseline entry added, no guard relaxed.
 - 2026-12-25 (OpenCode U1, #3405): the Swift scan also reads `"opencode"` literals and `.opencode` comparisons and cases, as the Go guard already did; `testLLMTRANSPORT01CatchesANewNameCheck` gains both forms. No baseline entry added, no guard relaxed.
 - 2026-12-20 (harness modules phase 0 Task 10, #2977): `HarnessNameGuardTests` (HARNESS-03's Swift half, `docs/inventory/harness.md`) widens the Swift name scan with its own baseline `harness_allow_swift.txt`. `LLMTransportGuardTests` keeps its test names, assertions and `llmtransport_allow_swift.txt` unchanged until the last phase-0 task retires its scanner; its `hits(in:file:)` and `repoHits()` lose `private` so the new guard can check it covers every LLMTRANSPORT-01 hit. No baseline entry added, no guard relaxed.
