@@ -159,7 +159,7 @@ The chat rules on every chat surface teach one more link: `watchtower-nav://inbo
 **What, in one transaction:**
 
 1. Take the moment `T` = now, inside the transaction.
-2. Remember what is stored: one `INSERT … SELECT` per source into `inbox_fresh_seen`.
+2. Remember what is stored: one `INSERT … SELECT` per source into `inbox_fresh_seen`. Calendar events are read and written by Go code in the same transaction, because one function, `freshstart.EventVersion`, makes the version here and in the detector.
 3. Copy the message link of every deleted item into the `track_events` rows that name it.
 4. Delete all `inbox_items` (their `situation_signals` go with them).
 5. Delete all `automation_outputs` of kind `inbox`, done and dismissed ones included, and all `briefings`. Outputs of kind `report` and `briefing` are not Inbox cards and stay.
@@ -179,7 +179,7 @@ Nothing else is touched: not targets, chats, asks, `agent_actions`, reminders, d
 | Slack | besides the watermark, a message must be first stored after `T`. Its `synced_at` is the first storing and is never rewritten. The second of `T` itself counts as before |
 | `backfill-mentions` | skips messages stored at or before `T` and says how many |
 | Gmail, IMAP | a message in `inbox_fresh_seen` is skipped for good. `synced_at` is rewritten when a mail is fetched again, so it cannot be the test. `version` is empty: a mail does not change |
-| Calendar | an event in `inbox_fresh_seen` is skipped while its `version` (`updated_at` and `time_changed_at` together) is the same. An invitation that changes later may appear, as today |
+| Calendar | an event in `inbox_fresh_seen` is skipped while its `version` is the same. The version is made from what the event says: start, end, status, and whether the owner is among the attendees. Start and end are compared as moments, an all-day event by its dates. So a moved, a cancelled and a newly addressed event arrive, and an edited title or an answer does not bring an old invitation back. `updated_at` and `time_changed_at` are not used: the first can change on every ICS export, the second is lost when an event is stored again. If the owner's email is not known at `T`, that part is written as unknown and matches anything |
 | Jira, Linear issues | the same with `version` = `updated_at`. A ticket updated before `T` but synced after it is not in the table, or has another version, so it arrives |
 | Jira, Linear comments | a comment in `inbox_fresh_seen` is skipped for good; `version` is empty. The detectors pick comments by creation time, so editing an old comment makes no item today either |
 | Automation runs that started before `T` | their Inbox cards are dropped at commit; the run ends normally and its journal says why |
@@ -362,7 +362,7 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | P9 | A chat's button only opens the screen | 1 | `NavLink` cases: long text, control characters, other parameters; no write on open |
 | P10 | The fresh start deletes exactly the list | 1 | a database with a row in every table; compare every table before and after |
 | P11 | Whole or nothing, once, retried | 1 | a fault at each statement; a second start after success; process killed before commit |
-| P12 | Old things do not return; unseen ones arrive | 1 | for each of Slack, Gmail, IMAP, Google calendar, CalDAV, ICS, Jira issue, Jira comment, Linear issue, Linear comment: stored before `T` gives nothing, also after a re-sync that rewrites `synced_at`; dated before `T` (and after the watermark) and stored after it gives an item. For calendar events and Jira and Linear issues: changed after `T` gives an item. For comments: an edit after `T` of one stored before it gives nothing. A calendar with no account does not fail the fresh start. One more with a watermark frozen long before `T` |
+| P12 | Old things do not return; unseen ones arrive | 1 | for each of Slack, Gmail, IMAP, Google calendar, CalDAV, ICS, Jira issue, Jira comment, Linear issue, Linear comment: stored before `T` gives nothing, also after a re-sync that rewrites `synced_at`; dated before `T` (and after the watermark) and stored after it gives an item. For Jira and Linear issues: changed after `T` gives an item. For calendar events: moved, cancelled or newly addressed to the owner after `T` gives an item; a new title, a new `updated_at` or the owner's answer gives nothing; an unknown owner email at `T` gives nothing for old events once it is known. For comments: an edit after `T` of one stored before it gives nothing. A calendar with no account does not fail the fresh start. One more with a watermark frozen long before `T` |
 | P13 | A run that started before `T` leaves no card | 1 | run committed after the deletion |
 | P14 | The step waits for the lease | 1 | host holds the lease at start; handback; then it runs once |
 | P15 | Open approvals and target links survive | 1 | approve an action that names a deleted item; open the target's link; an old track event still opens its Slack message |
@@ -380,7 +380,7 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | P27 | The cheat sheet opens without AI | 4 | no provider connected |
 | P28 | At most three lines, each with a reason and a working action | 4 | Go cases: none, many, duplicates, a deleted record; the same fixture on Mac and phone |
 
-| P29 | A record that left the database and came back still counts as old | 1 | delete and store again a mail, a Google event and an ICS event; removing one account deletes only its own rows; a CalDAV row maps to the host's account id |
+| P29 | A record that left the database and came back still counts as old | 1 | delete and store again a mail, a Google event, a Google event whose time was moved before `T`, and an ICS event without LAST-MODIFIED whose DTSTAMP changes on each export; removing one account deletes only its own rows; a CalDAV row maps to the host's account id |
 | P30 | More than 20 rules cannot be saved, and the owner sees why | 1 | draft of 22; the save command refuses 21 |
 
 ## Documents changed with the code
