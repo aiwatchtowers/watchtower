@@ -216,6 +216,38 @@ final class BrowserSessionPanelTests: XCTestCase {
 
     // MARK: - In a split
 
+    /// The keyboard goes back to its lender once the drawer is gone, not under the next drawer.
+    func testALenderUnderAnotherDrawerGetsNoKeyboard() async throws {
+        let page = try await page(fits: true)
+        let (other, _) = try await split(page)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 100), styleMask: [.borderless],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let panes = [NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 100)), NSView(frame: NSRect(x: 200, y: 0, width: 200, height: 100))]
+        for (view, id) in zip(panes, [page.session, other]) {
+            window.contentView?.addSubview(view)
+            page.vm.paneKeyboard.register(view, pane: .session(id), projectID: page.project)
+        }
+        let lender = NSView(frame: NSRect(x: 220, y: 20, width: 50, height: 20))
+        window.contentView?.addSubview(lender)
+        let loan = page.vm.asks.keyboardLoan(projectID: page.project)
+        loan.lender = lender
+
+        // The ask of the lender's session over the first pane, and the first session's browser behind it.
+        _ = try await ask(page, session: other)
+        page.vm.openAskDrawer(try XCTUnwrap(page.vm.asks.openAsks[page.project]?.first))
+        XCTAssertFalse(page.vm.drawerHandsBackKeyboard(projectID: page.project), "the drawer is still there")
+        XCTAssertTrue(loan.lender === lender)
+        page.vm.asks.closeDrawer(projectID: page.project)
+        XCTAssertTrue(page.vm.drawerHandsBackKeyboard(projectID: page.project))
+        XCTAssertTrue(loan.lender === lender, "nothing covers it")
+
+        page.panel.open()
+        XCTAssertTrue(page.vm.drawerHandsBackKeyboard(projectID: page.project))
+        XCTAssertNil(loan.lender, "the browser covers it")
+    }
+
     /// Over the pane with the keyboard it does not come by itself; the chip opens it.
     func testDoesNotOpenOverThePaneWithTheKeyboard() async throws {
         let page = try await page(fits: true)

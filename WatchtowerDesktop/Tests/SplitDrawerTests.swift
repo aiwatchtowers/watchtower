@@ -46,7 +46,7 @@ final class SplitDrawerTests: XCTestCase {
         appState.terminalCenter.makeProcess = { FakeTerminalSession(pid: 0) }
         appState.terminalCenter.transcriptExists = { _ in true }
         appState.workbenchDefaults.removeObject(forKey: WorkspaceLayout.key(workbenchID: project))
-        appState.initWorkbenches(dbPool: pool, cliRunner: nil, notifier: RecordingWorkbenchNotifier(),
+        appState.initWorkbenches(dbPool: pool, cliRunner: FakeCLIRunner(), notifier: RecordingWorkbenchNotifier(),
                                  sessionNotifier: RecordingSessionNotifier())
     }
 
@@ -60,8 +60,11 @@ final class SplitDrawerTests: XCTestCase {
     }
 
     /// The workbench's page with both sessions running and `panes` side by
-    /// side; the keyboard is in `keyboard`'s pane.
-    private func page(_ panes: (WorkspacePane, WorkspacePane), keyboard: WorkspacePane? = nil) async throws -> WorkbenchesViewModel {
+    /// side; the keyboard is in `keyboard`'s pane, or read off the page
+    /// (`readsKeyboard`), as in the app.
+    private func page(
+        _ panes: (WorkspacePane, WorkspacePane), keyboard: WorkspacePane? = nil, readsKeyboard: Bool = false
+    ) async throws -> WorkbenchesViewModel {
         let vm = try XCTUnwrap(appState.workbenchesViewModel)
         await vm.reload()
         vm.selectedWorkbenchID = project
@@ -69,7 +72,7 @@ final class SplitDrawerTests: XCTestCase {
         await vm.showSession(id: a.id)
         set(vm, panes)
         await vm.asks.load(projectID: project)
-        vm.paneHoldsKeyboard = { pane, _ in pane == keyboard }
+        if !readsKeyboard { vm.paneHoldsKeyboard = { pane, _ in pane == keyboard } }
         return vm
     }
 
@@ -182,6 +185,9 @@ final class SplitDrawerTests: XCTestCase {
         await check("Go to…", covering: terminalB) { await vm.goTo(.session(session, workbench: bench)) }
         await check("open beside", covering: terminalB) { await vm.openInSplit(session: session) }
 
+        await check("the Session tab", covering: terminalB) { await vm.showSessionTab(project: bench) }
+        await check("the Files tab", covering: .files) { vm.showFilesPane(projectID: project) }
+
         // It stays closed: the owner put it away.
         vm.sessionPaneMeasured(a.id, projectID: project, fits: true)
         XCTAssertNil(shownAsk(vm))
@@ -232,6 +238,33 @@ final class SplitDrawerTests: XCTestCase {
         XCTAssertTrue(try lit("Session"))
         vm.asks.closeDrawer(projectID: project)
         XCTAssertTrue(try lit("Board"))
+    }
+
+    /// Only a drawer that was open when the owner clicked may close for what he clicked.
+    func testASlowOpenLeavesADrawerThatCameMeanwhile() async throws {
+        let vm = try await page((terminalA, .board))
+        let rows = try XCTUnwrap(vm.terminalSessions[project])
+        func openB(meanwhile: @escaping @MainActor () -> Void) async {
+            set(vm, (terminalA, .board))
+            // Not listed yet: the open reads the list first.
+            vm.terminalSessions[project] = rows.filter { $0.id != b.id }
+            vm.readWorkbenchSessions = { _ in
+                await meanwhile()
+                return rows
+            }
+            await vm.showSession(id: b.id)
+            XCTAssertEqual(vm.layout(projectID: project).visiblePanes, [terminalA, terminalB])
+        }
+        await openB { vm.openNewAsk(projectID: self.project) }
+        XCTAssertNil(shownAsk(vm), "no room was measured: nothing came")
+        vm.asks.setRoomBeside(true, sessionID: a.id)
+        await openB { vm.openNewAsk(projectID: self.project) }
+        XCTAssertEqual(shownAsk(vm), askA)
+        XCTAssertEqual(vm.asks.dismissedAskIDs[project] ?? [], [])
+
+        await openB {}
+        XCTAssertNil(shownAsk(vm), "open before the click, it closes")
+        XCTAssertEqual(vm.asks.dismissedAskIDs[project], [askA])
     }
 
     // MARK: - Failure paths
@@ -301,6 +334,15 @@ final class SplitDrawerTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
     }
 
+    /// `settle`, and what it queued on the main queue: a terminal takes the
+    /// keyboard, and a drawer hands it back, a turn later.
+    private func settleKeyboard() async {
+        for _ in 0..<3 {
+            settle(0.05)
+            await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        }
+    }
+
     private func terminal(_ session: TerminalSession) throws -> NSView {
         try XCTUnwrap(appState.terminalCenter.process(for: session.id)).view
     }
@@ -345,7 +387,7 @@ final class SplitDrawerTests: XCTestCase {
             XCTAssertFalse(hosted.window.firstResponder === views[covered], "the covered terminal lets the keyboard go")
             let covering = try XCTUnwrap([a, b][covered])
             appState.terminalCenter.requestKeyboardFocus(covering.id)
-            settle()
+            await settleKeyboard()
             XCTAssertFalse(hosted.window.firstResponder === views[covered], "and takes none")
         }
         vm.asks.closeDrawer(projectID: project)
@@ -355,10 +397,31 @@ final class SplitDrawerTests: XCTestCase {
         XCTAssertTrue(catchers(in: hosted.window.contentView).isEmpty)
     }
 
+    /// The owner picks the covered session: its terminal gets the keyboard, not the one
+    /// a click in the drawer had taken it from.
+    func testTheAskedSessionGetsTheKeyboardAndNotTheLender() async throws {
+        let vm = try await page((terminalA, terminalB))
+        await vm.showAsk(askA, projectID: project)
+        let hosted = try host(vm, width: 1207)
+        defer { hosted.window.close() }
+        // The sessions panel reports each move of the keyboard, as in the app.
+        let moves = hosted.window.observe(\.firstResponder) { window, _ in
+            MainActor.assumeIsolated { TerminalContainerView.keyboardMoved(in: window) }
+        }
+        defer { moves.invalidate() }
+        await settleKeyboard()
+        hosted.window.makeFirstResponder(nil)
+        vm.asks.keyboardLoan(projectID: project).lender = try terminal(a)
+        await vm.openSessionRow(id: b.id, since: TerminalContainerView.keyboardEventCount)
+        await settleKeyboard()
+        XCTAssertNil(shownAsk(vm))
+        XCTAssertNil(vm.asks.keyboardLoan(projectID: project).lender)
+        XCTAssertTrue(hosted.window.firstResponder === (try terminal(b)))
+    }
+
     /// The keyboard in a pane, told from the real first responder.
     func testThePageKnowsWhichPaneHasTheKeyboard() async throws {
-        let vm = try await page((terminalA, terminalB))
-        vm.paneHoldsKeyboard = { [vm] in vm.paneKeyboard.isIn($0, projectID: $1) }
+        let vm = try await page((terminalA, terminalB), readsKeyboard: true)
         let hosted = try host(vm, width: 1207)
         defer { hosted.window.close() }
         vm.asks.closeDrawer(projectID: project)

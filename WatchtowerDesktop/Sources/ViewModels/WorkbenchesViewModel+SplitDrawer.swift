@@ -50,12 +50,54 @@ extension WorkbenchesViewModel {
         return layout(projectID: projectID).visiblePanes.filter { $0 != covered }
     }
 
-    /// The owner asked for `pane`: a drawer over it closes. The drafts stay,
-    /// and the drawer does not open by itself on the same asks again.
-    func uncover(_ pane: WorkspacePane, projectID: Int64) {
+    /// One thing a drawer shows.
+    enum OpenDrawer: Hashable {
+        case ask(Int64)
+        case closedList(OwnerAsksViewModel.ClosedListKey)
+        case browser(session: Int64)
+    }
+
+    /// What `uncover` may close and how.
+    struct DrawerClosing {
+        /// Open when the owner's action began: a drawer that came while it
+        /// waited stays. nil: the action did not wait.
+        var opened: Set<OpenDrawer>?
+        /// The closed ask's session's asks count as seen; false: they may
+        /// open the drawer by themselves again.
+        var marksSeen = true
+    }
+
+    /// The drawers open now on the sessions of the layout, and the asks'.
+    func openDrawers(projectID: Int64) -> Set<OpenDrawer> {
+        let browsers = layout(projectID: projectID).shownSessionIDs
+            .filter { browserPanel($0, projectID: projectID)?.isOpen == true }
+            .map { OpenDrawer.browser(session: $0) }
+        return Set(browsers + [openAsksDrawer(projectID: projectID)].compactMap(\.self))
+    }
+
+    private func openAsksDrawer(projectID: Int64) -> OpenDrawer? {
+        asks.drawerAsk(projectID: projectID).map { .ask($0.id) }
+            ?? asks.drawerClosedList(projectID: projectID).map { .closedList($0) }
+    }
+
+    /// The owner asked for `pane`: a drawer over it closes, the drafts stay.
+    /// The keyboard goes to what he asked for, not back to what a click in
+    /// the drawer took it from.
+    func uncover(_ pane: WorkspacePane, projectID: Int64, closing: DrawerClosing = .init()) {
         while let drawer = splitDrawer(projectID: projectID), drawer.covered == pane {
-            switch drawer.content {
-            case .asks: asks.putDrawerAway(projectID: projectID)
+            let shown: OpenDrawer? = switch drawer.content {
+            case .asks: openAsksDrawer(projectID: projectID)
+            case let .browser(id): .browser(session: id)
+            }
+            guard let shown, closing.opened?.contains(shown) ?? true else { return }
+            case .ask, .closedList:
+                if closing.marksSeen {
+                    asks.putDrawerAway(projectID: projectID)
+                } else {
+                    asks.hideDrawer(projectID: projectID)
+                }
+            switch shown {
+            asks.keyboardLoan(projectID: projectID).end()
             case let .browser(id): browserPanel(id, projectID: projectID)?.close()
             }
         }
@@ -88,7 +130,7 @@ extension WorkbenchesViewModel {
         let loan = asks.keyboardLoan(projectID: projectID)
         if let covered = coveredPane(projectID: projectID), let lender = loan.lender,
            paneKeyboard.contains(lender, in: covered, projectID: projectID) {
-            loan.lender = nil
+            loan.end()
         }
         return true
     }

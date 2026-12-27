@@ -582,6 +582,9 @@ final class WorkbenchesViewModel {
     /// The switch that opens an ask or a closed list, per workbench: its
     /// session comes on screen for the drawer, so it closes no other drawer.
     @ObservationIgnored var drawerSwitch: [Int64: Int] = [:]
+    /// The drawers open when the latest switch began, per workbench: only
+    /// those close for what it puts on screen, however long it takes.
+    @ObservationIgnored var drawersAtSwitch: [Int64: Set<OpenDrawer>] = [:]
     @ObservationIgnored var switchSerial = 0
     @ObservationIgnored var titleTask: Task<Void, Never>?
     /// Standalone list reads started; only the latest one is applied.
@@ -1235,12 +1238,12 @@ final class WorkbenchesViewModel {
             // The Board itself on screen, as the header's Board tab: no sheet over it.
             closePageScreen(projectID: route.projectID)
             layout.show(.board)
-            uncover(.board, projectID: route.projectID)
+            uncover(.board, projectID: route.projectID, closing: .init(opened: drawersAtSwitch[route.projectID]))
         case .watchman:
             // The project console is gone (#3058): a stored Watchman route
             // lands on the Board with Project setup over it, at Watchman.
             layout.show(.board)
-            uncover(.board, projectID: route.projectID)
+            uncover(.board, projectID: route.projectID, closing: .init(opened: drawersAtSwitch[route.projectID]))
             openProjectSetup(projectID: route.projectID, section: .watchman)
         case .task:
             let projectID = route.projectID
@@ -1340,7 +1343,8 @@ final class WorkbenchesViewModel {
         // In the mode it was last shown in, as a panel click (#711).
         let pane = updated.pane(forSession: id)
         updated.show(pane)
-        setLayout(updated, projectID: projectID, asking: drawerSwitch[projectID] == ticket ? nil : pane)
+        setLayout(updated, projectID: projectID, asking: drawerSwitch[projectID] == ticket ? nil : pane,
+                  closing: .init(opened: drawersAtSwitch[projectID]))
     }
 
     /// The create flow's note for a failed folder install. A symlink the CLI

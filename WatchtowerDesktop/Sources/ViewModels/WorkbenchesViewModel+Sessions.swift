@@ -144,8 +144,13 @@ extension WorkbenchesViewModel {
     }
 
     /// `asking`: the pane the owner's action asks for; a split's drawer over
-    /// it closes (`uncover`). A change the owner did not ask for passes none.
-    func setLayout(_ layout: WorkspaceLayout, projectID: Int64, asking pane: WorkspacePane? = nil) {
+    /// it closes (`uncover`, `closing`). A change the owner did not ask for passes none.
+    func setLayout(
+        _ layout: WorkspaceLayout,
+        projectID: Int64,
+        asking pane: WorkspacePane? = nil,
+        closing: DrawerClosing = .init()
+    ) {
         let layout = withWatchman(layout)
         let old = self.layout(projectID: projectID)
         noteFilesReplacing(old: old, new: layout, projectID: projectID)
@@ -170,7 +175,7 @@ extension WorkbenchesViewModel {
         if let sessionID = asks.drawerClosedList(projectID: projectID)?.sessionID, isGone(sessionID) {
             asks.hideDrawer(projectID: projectID)
         }
-        if let pane { uncover(layout.offered(pane), projectID: projectID) }
+        if let pane { uncover(layout.offered(pane), projectID: projectID, closing: closing) }
         // A session came on screen: its panel section is kept (#480).
         refreshStickySection()
         do {
@@ -1825,8 +1830,11 @@ extension WorkbenchesViewModel {
         if isLatest, placement != .background { closePageScreen(projectID: projectID) }
         let isAsked = isLatest && placement != .background && placement != .inPlace && drawerSwitch[projectID] != ticket
         if isLatest || updated != layout(projectID: projectID) {
-            setLayout(updated, projectID: projectID, asking: isAsked ? updated.pane(forSession: row.id) : nil)
+            setLayout(updated, projectID: projectID, asking: isAsked ? updated.pane(forSession: row.id) : nil,
+                      closing: .init(opened: drawersAtSwitch[projectID]))
         }
+        // Placed again after the launch, it closes nothing the owner opened since.
+        if isAsked { drawersAtSwitch[projectID] = [] }
     }
 
     /// Whether `row` is of a kind this build does not know and was refused:

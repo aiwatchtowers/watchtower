@@ -243,7 +243,8 @@ extension WorkbenchesViewModel {
               terminalSessions[projectID]?.contains(where: { $0.id == sessionID }) == true else { return }
         var updated = layout(projectID: projectID)
         Self.revealTerminal(sessionID, keeping: .board, in: &updated)
-        setLayout(updated, projectID: projectID, asking: .session(sessionID))
+        setLayout(updated, projectID: projectID, asking: .session(sessionID),
+                  closing: .init(opened: drawersAtSwitch[projectID]))
     }
 
     /// A level-2 click on a session — or a pick in the collapsed header's
@@ -658,7 +659,7 @@ extension WorkbenchesViewModel {
         // open could replace it.
         await codeFiles.pullPending(root)
         codeFiles.open(relPath, root: root, preview: preview)
-        showFilesPane(projectID: root.workbenchID)
+        showFilesPane(projectID: root.workbenchID, closing: closing)
     }
 
     /// A path clicked in a session's Workchat (spec 2026-11-24-workchat-polish §2): the file in a preview tab of the
@@ -678,6 +679,7 @@ extension WorkbenchesViewModel {
         pane: WorkspacePane,
         stillValid: @MainActor () async -> Bool = { true },
         stillCurrent: @MainActor () -> Bool = { true }
+        let closing = DrawerClosing(opened: openDrawers(projectID: root.workbenchID))
     ) async -> Bool {
         let projectID = root.workbenchID
         guard layout(projectID: projectID).visiblePanes.contains(pane) else { return false }
@@ -691,9 +693,9 @@ extension WorkbenchesViewModel {
         if updated.isSplit {
             beginSwitch(projectID: projectID)
             updated.openBeside(.files, keeping: pane)
-            setLayout(updated, projectID: projectID, asking: .files)
+            setLayout(updated, projectID: projectID, asking: .files, closing: closing)
         } else {
-            showFilesPane(projectID: projectID)
+            showFilesPane(projectID: projectID, closing: closing)
         }
         if let project = summaries.first(where: { $0.id == projectID })?.project {
             selectFilesRoot(root, project: project)
@@ -703,26 +705,27 @@ extension WorkbenchesViewModel {
 
     /// Open Quickly's ↩ and ⌥↩ (spec §8.1): the file in a preview tab, the
     /// cursor on the target's line (if any) and the keyboard in the editor
+        let closing = DrawerClosing(opened: openDrawers(projectID: projectID))
     /// once it shows. ↩ puts the Files pane on
     /// screen like a FILES click; ⌥↩ (`beside`) puts it beside the pane on
     /// screen, splitting a single pane (`WorkspaceLayout.openBeside`) — the
     /// Files pane alone stays alone (a workbench has one Files pane).
     /// The key Branch review pane takes the pick instead (board #960).
-    func openFile(at target: OpenQuicklyTarget, root: CodeRoot, beside: Bool) async {
+    func openFile(at target: OpenQuicklyTarget, root: CodeRoot, beside: Bool, marksAsksSeen: Bool = true) async {
         let location = CodeNavLocation(path: target.path, line: target.line ?? 0, col: target.col ?? 1)
         if let destination = keyDestination(for: root), destination.show(location, root: root) { return }
         await codeFiles.pullPending(root)
         codeFiles.open(target.path, root: root, preview: true)
         codeFiles.requestReveal(target.path, line: target.line, col: target.col, root: root)
         guard beside else {
-            showFilesPane(projectID: root.workbenchID)
+            showFilesPane(projectID: root.workbenchID, closing: closing)
             return
         }
         var updated = layout(projectID: root.workbenchID)
         let kept = uncoveredPanes(projectID: root.workbenchID).first { $0 != .files }
             ?? updated.visiblePanes.first { $0 != .files } ?? updated.primary
         updated.openBeside(.files, keeping: kept)
-        setLayout(updated, projectID: root.workbenchID, asking: .files)
+        setLayout(updated, projectID: root.workbenchID, asking: .files, closing: closing)
     }
 
     /// A ⌘-clicked `path:line` in a workbench session's terminal (spec
@@ -733,6 +736,7 @@ extension WorkbenchesViewModel {
     /// that session is on screen.
     func openTerminalLink(_ location: TerminalPathLinks.Location, workbenchID: Int64, sessionID: Int64) async {
         guard let project = summaries.first(where: { $0.id == workbenchID })?.project else { return }
+        let closing = DrawerClosing(opened: openDrawers(projectID: root.workbenchID), marksSeen: marksAsksSeen)
         let target = OpenQuicklyTarget(path: location.path, line: location.line, col: location.col)
         await openFile(at: target, root: codeRoot(sessionID: sessionID, project: project), beside: true)
     }
@@ -781,11 +785,11 @@ extension WorkbenchesViewModel {
     }
 
     /// The Files pane on screen, the way the header's Files button puts it.
-    func showFilesPane(projectID: Int64) {
+    func showFilesPane(projectID: Int64, closing: DrawerClosing = .init()) {
         beginSwitch(projectID: projectID)
         var updated = layout(projectID: projectID)
         updated.showWorkbenchView(.files)
-        setLayout(updated, projectID: projectID, asking: .files)
+        setLayout(updated, projectID: projectID, asking: .files, closing: closing)
     }
 
     /// A header view button turned off: closes that pane of a split.

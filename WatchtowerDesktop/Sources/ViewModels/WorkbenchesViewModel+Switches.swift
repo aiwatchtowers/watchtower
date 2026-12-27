@@ -18,7 +18,10 @@ extension WorkbenchesViewModel {
     @discardableResult
     func beginSwitch(projectID: Int64?) -> Int {
         let ticket = takeTicket()
-        if let projectID { latestSwitch[projectID] = ticket }
+        if let projectID {
+            latestSwitch[projectID] = ticket
+            drawersAtSwitch[projectID] = openDrawers(projectID: projectID)
+        }
         return ticket
     }
 
