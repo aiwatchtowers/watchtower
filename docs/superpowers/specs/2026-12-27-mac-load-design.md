@@ -2,7 +2,7 @@
 
 **Status:** waiting for the owner's review
 **Target:** #1437
-**Mockup:** [`docs/design/mockups/mac-load/`](../../design/mockups/mac-load/README.md). Where it and this spec differ, this spec wins
+**Mockup:** [`docs/design/mockups/mac-load/`](../../design/mockups/mac-load/README.md) (approved in ask #1528; [all screens on one page](https://claude.ai/artifact/3SqcskoY6jxNqCdK4is2GG), private to the owner). Where it and this spec differ, this spec wins
 
 ## 1. What and why
 
@@ -121,6 +121,9 @@ File format and names, command and record names, how a year of points is thinned
 - Three keys on the Stream Deck, not one — conversation.
 - Shown on the Mac, the iPhone and the Stream Deck, with history — conversation.
 - Collecting must not load the Mac or affect the app — conversation.
+- The screens as drawn: the tray line, the **This Mac** tab, the phone's section, all four charts on the Mac and on the phone — ask #1528.
+- Deck colours as on the plan keys, RAM by memory pressure — ask #1528.
+- A press on a deck key opens the **This Mac** tab — ask #1528.
 
 ### Proposed by the agent
 
@@ -130,9 +133,6 @@ The owner confirms these in the review of this spec. If one is refused, only the
 |---|---|
 | The switch is off by default | It is on by default, for every user |
 | History: 7 days by minute, a year by hour | Other periods; the files grow or shrink |
-| Deck colours as on the plan keys, RAM by memory pressure | Other thresholds, or RAM by percentage |
-| A press on a deck key opens the **This Mac** tab | A press does nothing |
-| A line in the tray popup, a tab in Usage, a section on the phone's Usage screen (changes to existing screens) | The refused place is left out |
 | The phone refreshes every 5 s over the relay, every 30 s over iCloud | Slower refresh, less traffic; faster costs the Mac more |
 | Load limit: 0.1% of one core with nobody looking, 0.5% with the deck connected (daemon and plugin together) | With a lower limit the deck keys refresh less often than every 2 s |
 | No alerts | A separate feature with its own spec |
