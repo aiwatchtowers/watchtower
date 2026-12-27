@@ -1,7 +1,9 @@
 package handlers
 
 import (
+	"cmp"
 	"context"
+	"log"
 	"strconv"
 	"strings"
 	"time"
@@ -72,7 +74,9 @@ func (h *Handlers) watchmanStart(ctx context.Context, r actions.Request) actions
 			if req.target == nil && req.brief != "" && h.d.NameSession != nil {
 				h.d.NameSession(sessionID, req.brief)
 			}
-			h.awaitHookPlugin(ctx, sessionID)
+			if refusal := h.awaitHookPlugin(ctx, deps, sessionID); refusal != nil {
+				return *refusal
+			}
 			handOver := req.handOver
 			handOver.SessionID = sessionID
 			o = h.handOverSession(ctx, r, deps, handOver)
@@ -83,31 +87,59 @@ func (h *Handlers) watchmanStart(ctx context.Context, r actions.Request) actions
 		})
 }
 
-// watchmanStartPluginWait is how long a start waits for the new session's
-// plugin: past the 20 s its session host gives a covered one, plus the
-// agent's own start.
-const watchmanStartPluginWait = 30 * time.Second
+const (
+	// watchmanStartPluginWait is how long the new session's plugin may stay
+	// silent, from the first look that sees the run's mark: past the 20 s its
+	// session host gives a covered one, plus the agent's own start. A login
+	// profile or a worktree's setup command (`npm install`) runs before the
+	// mark and does not count.
+	watchmanStartPluginWait = 30 * time.Second
+	// watchmanStartPluginCap ends the wait of a run that never marks itself.
+	watchmanStartPluginCap = 30 * time.Minute
+	// watchmanStartPluginPoll is the time between two looks.
+	watchmanStartPluginPoll = 250 * time.Millisecond
 
-// awaitHookPlugin returns once the plugin of ours that runs sessionID's hooks
-// reported, at once for an agent without one, and at the latest after
-// watchmanStartPluginWait. It decides nothing: the hand-over asks again in its
-// own write and refuses a session whose plugin is silent.
-func (h *Handlers) awaitHookPlugin(ctx context.Context, sessionID int64) {
-	wait := h.d.Watchman.pluginWait
-	if wait == 0 {
-		wait = watchmanStartPluginWait
-	}
-	ctx, cancel := context.WithTimeout(ctx, wait)
+	watchmanStartEndedMsg = "The session ended before Watchman could take it"
+)
+
+// awaitHookPlugin waits for the plugin of ours that runs sessionID's hooks to
+// report, not at all for an agent without one. It is nil when the hand-over
+// can go on, also after watchmanStartPluginWait or a Take back: the hand-over
+// asks for both again in its own write and refuses. The refusal is a run that
+// ended meanwhile; a look at the host that failed says nothing.
+func (h *Handlers) awaitHookPlugin(ctx context.Context, deps watchmangoal.Deps, sessionID int64) *actions.Outcome {
+	wait := cmp.Or(h.d.Watchman.pluginWait, watchmanStartPluginWait)
+	ctx, cancel := context.WithTimeout(ctx, watchmanStartPluginCap)
 	defer cancel()
-	t := time.NewTicker(100 * time.Millisecond)
+	t := time.NewTicker(min(wait, watchmanStartPluginPoll))
 	defer t.Stop()
+	var marked time.Time // the first look that saw the run's mark
 	for {
 		if _, silent, err := db.SilentHookPlugin(ctx, h.d.DB, sessionID); err == nil && !silent {
-			return
+			return nil
+		}
+		if deps.InWrite() != nil {
+			return nil
+		}
+		if _, live, err := h.d.Sessions.Live(ctx, sessionID); err == nil && !live {
+			o := failed(reasonSessionNotRunning, watchmanStartEndedMsg)
+			return &o
+		}
+		if marked.IsZero() {
+			// A read that fails starts the clock too: it may never work.
+			mark, err := h.d.DB.SessionRunMark(ctx, sessionID)
+			if err != nil {
+				log.Printf("hub handlers: %s", failureClass("waiting for a started session's plugin", err))
+			}
+			if err != nil || mark != "" {
+				marked = time.Now()
+			}
+		} else if time.Since(marked) >= wait {
+			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return nil
 		case <-t.C:
 		}
 	}

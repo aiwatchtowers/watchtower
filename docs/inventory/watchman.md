@@ -104,7 +104,7 @@ Two modes read the same table: the twin and the backtest are **strict** (every s
 **Added 2026-12-26 (#3675, owner approval ask #3143, additive):** the owner's iPhone also arms through `watchman_start` (a session started with Watchman), with the start grants **and** `permissions`, by the same `HandOver` and origin: no new kind of writer. Guards:
 - `internal/hub/actions/handlers/watchman_start_test.go::TestWatchmanStart_RefusalsStartNothing` (grants and refusals: no session, no arming)
 - `internal/hub/actions/handlers/watchman_start_test.go::TestWatchmanStart_GrantRemovedAfterLaunch`, `::TestWatchmanStart_TakenBackAfterLaunch` (the session runs, nothing is armed)
-- `internal/hub/actions/handlers/watchman_start_test.go::TestWatchmanStart_SilentPluginArmsNothing`, `::TestWatchmanStart_WaitsForThePlugin` (#3542: an OpenCode session is armed only after its plugin reported)
+- `internal/hub/actions/handlers/watchman_start_test.go::TestWatchmanStart_SilentPluginArmsNothing`, `::TestWatchmanStart_WaitsForThePlugin`, `::TestWatchmanStart_PluginWaitEndsEarly` (#3542: an OpenCode session is armed only after its plugin reported)
 - `internal/sessionstart/prepare_test.go::TestWatchmanStartRefusesAnUnguardedAgent` (`ForWatchman`: an agent whose tool calls nothing checks is refused, no session)
 
 **Locked since:** 2026-11-18

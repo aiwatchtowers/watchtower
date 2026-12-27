@@ -30,6 +30,15 @@ type rowPort struct {
 	folder string
 	kind   string // "" = claude
 	ids    []int64
+	// started runs once the row is there and its run is live (nil = none).
+	started func(sid int64)
+}
+
+// end takes session id's run away from the host.
+func (p *rowPort) end(id int64) {
+	p.fakePort.mu.Lock()
+	defer p.fakePort.mu.Unlock()
+	delete(p.live, id)
 }
 
 func (p *rowPort) Start(ctx context.Context, r StartRequest) (StartResult, error) {
@@ -47,6 +56,10 @@ func (p *rowPort) Start(ctx context.Context, r StartRequest) (StartResult, error
 	}
 	id, err := res.LastInsertId()
 	p.ids = append(p.ids, id)
+	if p.started != nil {
+		p.fakePort.start(id)
+		p.started(id)
+	}
 	return StartResult{SessionID: id, State: "starting"}, err
 }
 
@@ -314,6 +327,8 @@ func TestWatchmanStart_LaunchFailureArmsNothing(t *testing.T) {
 		"already started": {ErrStartInProgress, reasonConflict},
 		"agent Watchman cannot take": {&workbenchfolders.Refusal{Code: workbenchfolders.CodeAgentUnguarded, Agent: "newagent",
 			Detail: "Watchman can't start sessions of New"}, reasonNotSupported},
+		"an old terminal host": {&workbenchfolders.Refusal{Code: workbenchfolders.CodeHostOutdated, Agent: "opencode",
+			Detail: "Restart Watchtower's terminal host, then start the session."}, reasonConflict},
 		"other": {errors.New("host: secret text"), reasonWriteFailed},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -360,35 +375,61 @@ func TestWatchmanStart_HandOverConflictKeepsTheSession(t *testing.T) {
 	}
 }
 
-// OpenCode's hooks run in a plugin of ours, which reports some seconds after
-// the launch: the hand-over waits for it.
+// pluginStart makes e start OpenCode, whose hooks run in a plugin of ours, and
+// runs then beside the hand-over once the session's row is there.
+func (e *watchmanStartEnv) pluginStart(wait time.Duration, then func(sid int64)) {
+	e.t.Helper()
+	e.port.kind = "opencode"
+	e.h.d.Watchman.pluginWait = wait
+	done := make(chan struct{})
+	e.t.Cleanup(func() { <-done })
+	e.port.started = func(sid int64) {
+		go func() {
+			defer close(done)
+			then(sid)
+		}()
+	}
+}
+
+// set changes the started session's row from beside the action.
+func (e *watchmanStartEnv) set(sid int64, assign string) {
+	res, err := e.db.Exec(`UPDATE terminal_sessions SET `+assign+` WHERE id = ?`, sid)
+	if err != nil {
+		e.t.Error(err)
+		return
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		e.t.Errorf("%d rows changed, %v", n, err)
+	}
+}
+
+const (
+	runMarked      = `agent_turns = json_object('since', '2026-12-27T00:00:00.000Z')`
+	pluginReported = `hook_plugin_at = '2026-12-27T00:00:01.000Z'`
+)
+
+// The plugin reports some seconds after the launch, and a setup command before
+// the agent may take longer than the wait: only the run's mark starts it.
 func TestWatchmanStart_WaitsForThePlugin(t *testing.T) {
 	e := newWatchmanStartEnv(t)
-	e.port.kind = "opencode"
-	e.h.d.Watchman.pluginWait = time.Minute
-	reported := make(chan error, 1)
-	time.AfterFunc(300*time.Millisecond, func() {
-		_, err := e.db.Exec(`UPDATE terminal_sessions SET hook_plugin_at = '2026-12-27T00:00:00.000Z' WHERE kind = 'opencode'`)
-		reported <- err
+	e.pluginStart(20*time.Millisecond, func(sid int64) {
+		time.Sleep(300 * time.Millisecond) // the setup, longer than the wait
+		e.set(sid, runMarked+`, `+pluginReported)
 	})
 
 	_, out := e.start(nil, e.startOf("Fix the login", 0))
 
-	if err := <-reported; err != nil {
-		t.Fatal(err)
-	}
 	wantOutcome(t, out, wire.StatusApplied, "")
 	if n := e.count(`SELECT COUNT(*) FROM watchman_arming WHERE scope = 'session' AND ref_id = ?`, e.port.ids[0]); n != 1 {
 		t.Fatalf("%d armings, want the session's", n)
 	}
 }
 
-// A plugin that never reports: the session runs on without Watchman, and the
-// answer names both.
+// A plugin that never reports in its run: the session runs on without
+// Watchman, and the answer names both.
 func TestWatchmanStart_SilentPluginArmsNothing(t *testing.T) {
 	e := newWatchmanStartEnv(t)
-	e.port.kind = "opencode"
-	e.h.d.Watchman.pluginWait = 10 * time.Millisecond
+	e.pluginStart(20*time.Millisecond, func(sid int64) { e.set(sid, runMarked) })
 
 	_, out := e.start(nil, e.startOf("Fix the login", 0))
 
@@ -397,6 +438,37 @@ func TestWatchmanStart_SilentPluginArmsNothing(t *testing.T) {
 		t.Fatalf("message %q", out.Message)
 	}
 	e.kept(out)
+}
+
+// What ends the wait for the plugin before its time.
+func TestWatchmanStart_PluginWaitEndsEarly(t *testing.T) {
+	t.Run("the run ended", func(t *testing.T) {
+		e := newWatchmanStartEnv(t)
+		e.pluginStart(time.Hour, func(sid int64) { e.port.end(sid) })
+		_, out := e.start(nil, e.startOf("Fix the login", 0))
+		wantOutcome(t, out, wire.StatusFailed, reasonSessionNotRunning)
+		e.kept(out)
+	})
+	t.Run("taken back", func(t *testing.T) {
+		e := newWatchmanStartEnv(t)
+		e.pluginStart(time.Hour, func(sid int64) { e.h.d.Running.takeBacks.add(sid) })
+		_, out := e.start(nil, e.startOf("Fix the login", 0))
+		wantCode(t, out, "taken_back")
+		e.kept(out)
+	})
+	t.Run("deleted", func(t *testing.T) {
+		e := newWatchmanStartEnv(t)
+		e.pluginStart(time.Hour, func(sid int64) {
+			if _, err := e.db.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, sid); err != nil {
+				t.Error(err)
+			}
+		})
+		_, out := e.start(nil, e.startOf("Fix the login", 0))
+		if out.Status != wire.StatusFailed {
+			t.Fatalf("outcome %+v", out)
+		}
+		e.kept(out)
+	})
 }
 
 func TestWatchmanStart_GrantRemovedAfterLaunch(t *testing.T) {
