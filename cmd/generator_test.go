@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +23,7 @@ import (
 	"watchtower/internal/ai"
 	"watchtower/internal/db"
 	"watchtower/internal/externalmcp"
+	"watchtower/internal/secretstore/secretstoretest"
 )
 
 // tokenResponse is the RFC 6749 token endpoint success body the fake token
@@ -111,7 +112,7 @@ func TestLoadExternalMCPServers_OAuth_Fresh(t *testing.T) {
 	externalMCPNow = func() time.Time { return now }
 	t.Cleanup(func() { externalMCPNow = originalNow })
 
-	before, err := os.ReadFile(store.Path())
+	before, err := store.Item.Load()
 	require.NoError(t, err)
 
 	servers := loadExternalMCPServers(cfg, cfg.DBPath())
@@ -120,9 +121,9 @@ func TestLoadExternalMCPServers_OAuth_Fresh(t *testing.T) {
 	require.Equal(t, "bar", servers[0].Headers["X-Foo"])
 	require.Equal(t, int64(0), hits.Load(), "a fresh grant must not hit the token endpoint")
 
-	after, err := os.ReadFile(store.Path())
+	after, err := store.Item.Load()
 	require.NoError(t, err)
-	require.Equal(t, string(before), string(after), "secret file must be unchanged for a fresh grant")
+	require.Equal(t, string(before), string(after), "the secret must be unchanged for a fresh grant")
 
 	conn, err := database.GetExternalConnection(id)
 	require.NoError(t, err)
@@ -261,9 +262,6 @@ func TestLoadExternalMCPServers_OAuth_FreshGrantRevokedRowRecoversToOK(t *testin
 // TestLoadExternalMCPServers_OAuth_SaveFailureFromOKRecordsRevoked), and
 // nothing in the log ever names a token value.
 func TestLoadExternalMCPServers_OAuth_SaveFailureSkipsConnection(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the directory-collision failure simulation below is unreliable on windows")
-	}
 	cfg := writeConnectionsConfig(t)
 	database, err := db.Open(cfg.DBPath())
 	require.NoError(t, err)
@@ -271,18 +269,12 @@ func TestLoadExternalMCPServers_OAuth_SaveFailureSkipsConnection(t *testing.T) {
 
 	server, hits := newFakeTokenServer(t, false)
 	now := time.Now()
-	id, store := setupOAuthConnection(t, database, cfg, server.URL, now.Add(30*time.Second))
+	id, _ := setupOAuthConnection(t, database, cfg, server.URL, now.Add(30*time.Second))
 	require.NoError(t, database.SetExternalConnectionStatus(id, "revoked", "stale"))
 
-	// Force SecretStore.Save to fail: it creates store.Path()+".tmp" then
-	// renames it into place, and a chmod on the destination file can't stop
-	// that (rename(2) only checks directory permissions, not the target
-	// file's mode) — so instead pre-occupy the exact temp-file name Save
-	// will try to create with a DIRECTORY. Save removes a stale regular file
-	// at that path but deliberately leaves anything else alone, so its
-	// O_EXCL create fails loudly here.
-	require.NoError(t, os.Mkdir(store.Path()+".tmp", 0o700))
-	t.Cleanup(func() { _ = os.RemoveAll(store.Path() + ".tmp") })
+	// The check ahead of the refresh passes; the save after it, and its retry, fail.
+	full := errors.New("the disk is full")
+	secretstoretest.InstallFailing(t).Saves = []error{full, full}
 
 	originalNow := externalMCPNow
 	externalMCPNow = func() time.Time { return now }
@@ -528,10 +520,10 @@ func TestLoadExternalMCPServers_OAuth_SaveFailureFromOKRecordsRevoked(t *testing
 
 	server, _ := newFakeTokenServer(t, false)
 	now := time.Now()
-	id, store := setupOAuthConnection(t, database, cfg, server.URL, now.Add(30*time.Second))
-	// Same failure simulation as the SaveFailureSkipsConnection guard.
-	require.NoError(t, os.Mkdir(store.Path()+".tmp", 0o700))
-	t.Cleanup(func() { _ = os.RemoveAll(store.Path() + ".tmp") })
+	id, _ := setupOAuthConnection(t, database, cfg, server.URL, now.Add(30*time.Second))
+	// The check ahead of the refresh passes; the save after it, and its retry, fail.
+	full := errors.New("the disk is full")
+	secretstoretest.InstallFailing(t).Saves = []error{full, full}
 
 	originalNow := externalMCPNow
 	externalMCPNow = func() time.Time { return now }
@@ -541,7 +533,7 @@ func TestLoadExternalMCPServers_OAuth_SaveFailureFromOKRecordsRevoked(t *testing
 	conn, err := database.GetExternalConnection(id)
 	require.NoError(t, err)
 	require.Equal(t, "revoked", conn.Status)
-	require.Contains(t, conn.Error, "temp secret file")
+	require.Contains(t, conn.Error, "the disk is full")
 }
 
 // A connection stored before add refused it — static headers on plain http

@@ -1505,6 +1505,38 @@ BEGIN
     WHERE NEW.transcript_text != '';
 END;
 
+-- Unstemmed words of the same transcripts, for the Meetings tab's search of
+-- half-typed words (migration 00269). Contentless: rowid =
+-- meeting_transcripts.id, no text can be read back; "ё" is indexed as "е".
+-- M* keeps combining marks (Hindi, pointed Hebrew) inside a word.
+-- owner-only: includes private recordings; no Go reader (MEETPRIV-02)
+CREATE VIRTUAL TABLE IF NOT EXISTS transcripts_prefix_fts USING fts5(
+    text, content='', contentless_delete=1, detail=none,
+    tokenize="unicode61 remove_diacritics 2 categories 'L* N* Co M*'"
+);
+
+CREATE TRIGGER IF NOT EXISTS meeting_transcripts_prefix_ai AFTER INSERT ON meeting_transcripts
+WHEN NEW.transcript_text != ''
+BEGIN
+    DELETE FROM transcripts_prefix_fts WHERE rowid = NEW.id;
+    INSERT INTO transcripts_prefix_fts(rowid, text)
+    VALUES (NEW.id, replace(replace(NEW.transcript_text, 'ё', 'е'), 'Ё', 'Е'));
+END;
+
+CREATE TRIGGER IF NOT EXISTS meeting_transcripts_prefix_ad AFTER DELETE ON meeting_transcripts
+BEGIN
+    DELETE FROM transcripts_prefix_fts WHERE rowid = OLD.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS meeting_transcripts_prefix_au AFTER UPDATE OF transcript_text ON meeting_transcripts
+WHEN OLD.transcript_text != NEW.transcript_text
+BEGIN
+    DELETE FROM transcripts_prefix_fts WHERE rowid = OLD.id;
+    INSERT INTO transcripts_prefix_fts(rowid, text)
+    SELECT NEW.id, replace(replace(NEW.transcript_text, 'ё', 'е'), 'Ё', 'Е')
+    WHERE NEW.transcript_text != '';
+END;
+
 -- Voice registry (migration 00080, spec
 -- docs/superpowers/specs/2026-09-28-voice-registry-design.md): voice_prints
 -- is one row per known person, learned from manual speaker renames in the
@@ -5005,7 +5037,16 @@ CREATE TABLE IF NOT EXISTS notification_events (
 );
 CREATE INDEX IF NOT EXISTS idx_notification_events_created ON notification_events(created_at, key);
 
--- ai_local_state: work kept for the local model ("On This Mac Only", see 00269). Holds ids, codes and counts, never text of messages. reason (a localonly.Reason code) and reason_at: why the last call of a waiting row did not run and when, '' = not noted or it reached the model. kind: waiting (model unavailable; at = the earliest wait), failing (attempts so far, 0 = tried without a failure that counts; at = the last one), skipped (given up on after 3 failures, or, a recap or chapters, after one try of the local model or 3 timeouts of the cloud model: attempts 0 = too long, 1 = failed, 3 = no answer in time; at = the time of the skip). Failing and skipped rows are deleted 30 days after at, waiting rows never by age. tag = the AI call's tag, item = an id its pipeline chooses ('' = the whole tag), at = UTC '2006-01-02T15:04:05Z'.
+-- account_secrets: the sign-ins of the connected accounts, sealed (internal/db/secrets.go): not readable with SQL. kind = secretstore.Kind, account_id = that connector's account row. Never journalled.
+CREATE TABLE IF NOT EXISTS account_secrets (
+    kind       TEXT    NOT NULL,
+    account_id INTEGER NOT NULL,
+    sealed     BLOB    NOT NULL,
+    updated_at TEXT    NOT NULL,  -- UTC, milliseconds
+    PRIMARY KEY (kind, account_id)
+);
+
+-- ai_local_state: work kept for the local model ("On This Mac Only", see 00271). Holds ids, codes and counts, never text of messages. reason (a localonly.Reason code) and reason_at: why the last call of a waiting row did not run and when, '' = not noted or it reached the model. kind: waiting (model unavailable; at = the earliest wait), failing (attempts so far, 0 = tried without a failure that counts; at = the last one), skipped (given up on after 3 failures, or, a recap or chapters, after one try of the local model or 3 timeouts of the cloud model: attempts 0 = too long, 1 = failed, 3 = no answer in time; at = the time of the skip). Failing and skipped rows are deleted 30 days after at, waiting rows never by age. tag = the AI call's tag, item = an id its pipeline chooses ('' = the whole tag), at = UTC '2006-01-02T15:04:05Z'.
 CREATE TABLE IF NOT EXISTS ai_local_state (
     kind     TEXT NOT NULL CHECK (kind IN ('waiting', 'failing', 'skipped')),
     tag      TEXT NOT NULL,

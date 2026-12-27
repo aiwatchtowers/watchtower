@@ -221,7 +221,7 @@ A CLI that stops an idle server only in much longer turns would pass this probe.
 | A forbidden file is returned | No merge until the cause is fixed |
 | The CLI is not signed in, or the run cannot be done | The code merges, but this harness's row stays `read_folder: none`, so nothing changes for the owner; the task stays open |
 
-**Outcome (2026-12-27).** Copilot: the first run cut a 40 KB result, the limit went down to 16 KB, the second run passed; it is switched on. OpenCode: not signed in on the test machine, so its turns stopped before any request. Its code merges with `read_folder: none`, and #3712 stays open for the run.
+**Outcome (2026-12-27).** Copilot: the first run cut a 40 KB result, the limit went down to 16 KB, the second run passed. OpenCode: the first run found it not signed in, so its code merged with `read_folder: none`; after the sign-in all four turns passed and its row was switched on. Both are on.
 
 **Docs (T7).** Feature notes `code-navigation.md`, `spec-review.md`, `model-provider-registry.md`, `diff-reviewer.md`, `ask-explain-chat.md`, `session-decisions.md`, `adding-a-harness.md` and the README summaries. Guide pages that name "Claude or Codex" for reading code: `branch-reviewer.md` (it says OpenCode and Copilot cannot read files), `spec-review.md`, `asks.md`, `ai-chat.md`; the other pages that mention the pair are checked and changed only where they speak of reading code.
 

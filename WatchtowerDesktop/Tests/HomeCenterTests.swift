@@ -664,7 +664,7 @@ final class HomeCenterTests: XCTestCase {
         }
     }
 
-    /// Calendar rows only while the Calendar tab is visible; targets always.
+    /// Calendar rows only while a calendar is connected; targets always.
     func testFeedSourcesFollowTheCalendar() {
         let appState = AppState.isolated()
         let rows: [(ConnectedSources, Set<String>, Set<FeedSource>)] = [

@@ -66,6 +66,14 @@ package enum AutomationQueries {
 
     private static let activeStatuses = "('queued','running','waiting')"
 
+    /// Whether a run of this automation, a dry run included, has not ended.
+    package static func hasActiveRun(_ db: Database, automationID: Int64) throws -> Bool {
+        try Bool.fetchOne(
+            db,
+            sql: "SELECT EXISTS(SELECT 1 FROM automation_runs WHERE automation_id = ? AND status IN \(activeStatuses))",
+            arguments: [automationID]) ?? false
+    }
+
     private static func newestRunPerAutomation(_ db: Database, active: Bool, dryRuns: Bool = true) throws
         -> [Int64: AutomationRun] {
         let filter = (active ? "IN \(activeStatuses)" : "NOT IN \(activeStatuses)")

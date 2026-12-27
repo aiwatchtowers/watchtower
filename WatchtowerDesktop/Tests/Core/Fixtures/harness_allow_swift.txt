@@ -7,9 +7,6 @@
 # never add a line or raise a count. A stale line (fewer hits than listed)
 # fails. The last phase-0 task (Task 11) deletes this file and the guard
 # runs with no allowlist.
-WatchtowerChat/Sources/ChatUI/Composer/Routing/ChatRoutingAccessory.swift | ident builtinsNeedClaudeLine | 1
-WatchtowerChat/Sources/ChatWire/Routing/ChatRoutingStatus.swift | ident builtinsNeedClaude | 2
-WatchtowerChat/Sources/ChatWire/Routing/ChatRoutingStatus.swift | ident builtinsNeedClaudeLine | 1
 WatchtowerDesktop/Sources/App/AppState+CodeViewer.swift | ident onHandToClaude | 1
 WatchtowerDesktop/Sources/DesignKitCatalog/CatalogPages/ComponentPages.swift | literal "Codex" | 2
 WatchtowerDesktop/Sources/Services/CodeQuestionCenter.swift | ident handToClaude | 3
@@ -126,7 +123,6 @@ WatchtowerDesktop/Sources/WatchtowerCore/Services/AIModelCatalog.swift | literal
 WatchtowerDesktop/Sources/WatchtowerCore/Services/AIModelCatalog.swift | literal "ollama" | 1
 WatchtowerDesktop/Sources/WatchtowerCore/Services/Automations/AutomationCardPresentation.swift | literal "claude" | 1
 WatchtowerDesktop/Sources/WatchtowerCore/Services/Automations/AutomationCardPresentation.swift | literal "codex" | 1
-WatchtowerDesktop/Sources/WatchtowerCore/Services/Chat/Embedded/ChatSurfaceSpec.swift | ident builtinsNeedClaude | 1
 WatchtowerDesktop/Sources/WatchtowerCore/Services/Chat/Embedded/ChatSurfaceSpec.swift | ident builtinsNeedClaudeLine | 1
 WatchtowerDesktop/Sources/WatchtowerCore/Services/Chat/Embedded/EmbeddedChatEngine.swift | ident builtinsNeedClaudeLine | 2
 WatchtowerDesktop/Sources/WatchtowerCore/Services/ClaudeTranscript.swift | ident ClaudeTranscript | 1
@@ -165,13 +161,11 @@ WatchtowerKit/Sources/WatchtowerKit/Models/TerminalSessionState.swift | literal 
 WatchtowerKit/Sources/WatchtowerKit/Models/TerminalSessionState.swift | literal "codex_cli" | 1
 WatchtowerKit/Sources/WatchtowerSync/Relay/ActionReason.swift | ident claudeNotFound | 1
 WatchtowerKit/Sources/WatchtowerSync/Relay/ActionReason.swift | ident codexNotFound | 1
-WatchtowerMobile/Sources/App/DemoSeed+Chat.swift | literal "Claude" | 1
-WatchtowerMobile/Sources/App/DemoSeed+Chat.swift | literal "claude" | 1
 WatchtowerMobile/Sources/App/DemoSeed+ChatConversation.swift | literal "claude" | 1
 WatchtowerMobile/Sources/App/DemoSeed+SessionDetail.swift | literal "claude" | 1
 WatchtowerMobile/Sources/App/DemoSeed+Usage.swift | literal "Claude Code" | 1
 WatchtowerMobile/Sources/App/DemoSeed+Usage.swift | literal "Claude" | 1
-WatchtowerMobile/Sources/App/DemoSeed+Usage.swift | literal "Codex" | 2
+WatchtowerMobile/Sources/App/DemoSeed+Usage.swift | literal "Codex" | 1
 WatchtowerMobile/Sources/App/DemoSeed+Usage.swift | literal "claude" | 1
 WatchtowerMobile/Sources/App/DemoSeed+Usage.swift | literal "codex" | 1
 WatchtowerMobile/Sources/App/DemoSeed+Workbench.swift | literal "claude" | 2

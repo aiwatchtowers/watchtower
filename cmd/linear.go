@@ -242,7 +242,7 @@ func enableLinearPhase() error {
 
 // saveLinearTokenLocked saves a freshly consented token under the account's
 // cross-process token lock, together with the client it was issued to
-// (linear_client_<id>.json; client nil deletes it). Both change in one
+// (client nil deletes it). Both change in one
 // critical section, so a daemon refresh — which resolves the client under
 // the same lock — never pairs one grant with the other's client (#1887). A
 // failed token save puts the previous client file back. tieRow, when set,
@@ -299,7 +299,7 @@ func linearLoginOptionsFromFlags(cmd *cobra.Command) linear.LoginOptions {
 	return linear.LoginOptions{SkipBrowserOpen: noOpen, AppReturn: appReturn}
 }
 
-// linearClient builds an API client for the account over its token file;
+// linearClient builds an API client for the account over its saved token;
 // each refresh resolves the account's OAuth client (linearAccountOAuthSource).
 func linearClient(cfg *config.Config, database *db.DB, accountID int64) *linear.Client {
 	client := linear.NewClient(linear.OAuthConfig{}, linear.NewTokenStore(cfg.WorkspaceDir(), accountID))
@@ -640,9 +640,9 @@ type linearAccountJSON struct {
 	CompanySlug string `json:"company_slug"`
 }
 
-// linearAuthKind reads the credential kind from the account's token file:
-// "oauth", "api_key", "" when there is no token file, or "error" when the file
-// exists but cannot be read or parsed, so a corrupt credential never shows as
+// linearAuthKind reads the credential kind from the account's saved token:
+// "oauth", "api_key", "" when there is no saved token, or "error" when it
+// cannot be read or parsed, so a corrupt credential never shows as
 // a blank one.
 func linearAuthKind(workspaceDir string, accountID int64) string {
 	tok, err := linear.NewTokenStore(workspaceDir, accountID).Load()
@@ -747,45 +747,44 @@ func runLinearRemove(cmd *cobra.Command, args []string) error {
 	if _, err := database.GetLinearAccount(id); err != nil {
 		return err
 	}
-	if err := revokeAndDeleteLinearToken(cmd.Context(), linear.NewTokenStore(cfg.WorkspaceDir(), id), cmd.ErrOrStderr()); err != nil {
-		return err
-	}
-	// The company client goes with the token; adding the workspace again
-	// records the client it then signs in with.
-	if err := oauthclient.NewStore(cfg.WorkspaceDir(), linearClientVendor, id).Delete(); err != nil {
-		return fmt.Errorf("deleting the account's Linear client: %w", err)
-	}
-	if err := database.SetLinearAccountRemoved(id); err != nil {
+	if err := removeLinearAccount(cmd.Context(), cfg.WorkspaceDir(), database, id, false, cmd.ErrOrStderr()); err != nil {
 		return err
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Linear account %d removed. Token deleted; synced data kept.\n", id)
 	return nil
 }
 
-// revokeAndDeleteLinearToken revokes (best effort) and deletes the account's
-// token under its cross-process lock, so a daemon refresh in flight cannot
-// write the file back after the delete.
-func revokeAndDeleteLinearToken(ctx context.Context, store *linear.TokenStore, errOut io.Writer) error {
-	lockCtx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	unlock, err := store.Lock(lockCtx)
-	if err != nil {
-		return fmt.Errorf("deleting token: %w", err)
-	}
-	defer unlock()
-	if tok, err := store.Load(); err == nil && tok.IsAPIKey() {
-		fmt.Fprintln(errOut, "Note: a personal API key can't be revoked from here; revoke it in Linear's settings (Settings > Account > Security & access).")
-	} else if err == nil && tok.AccessToken != "" {
-		revokeCtx, cancelRevoke := context.WithTimeout(ctx, 10*time.Second)
-		if err := linearRevoke(revokeCtx, tok.AccessToken); err != nil {
+// removeLinearAccount revokes account id's token (best effort), deletes it and
+// the company client that goes with it (adding the workspace again records the
+// client it then signs in with), then marks the account removed. All of it is
+// under the account's lock, so a daemon refresh in flight cannot save the
+// token again after the delete. strict: strictStop.
+func removeLinearAccount(ctx context.Context, workspaceDir string, database *db.DB, id int64, strict bool, errOut io.Writer) error {
+	store := linear.NewTokenStore(workspaceDir, id)
+	return removeSignIn(ctx, store.Lock, func() error {
+		tok, err := store.Load()
+		if err := strictStop(strict, err); err != nil {
+			return err
+		}
+		if err == nil && tok.IsAPIKey() {
+			fmt.Fprintln(errOut, "Note: a personal API key can't be revoked from here; revoke it in Linear's settings (Settings > Account > Security & access).")
+		} else if err == nil && tok.AccessToken != "" {
+			revokeCtx, cancelRevoke := revokeContext(ctx)
+			if err := linearRevoke(revokeCtx, tok.AccessToken); err != nil {
+				fmt.Fprintf(errOut, "Warning: revoking token: %v\n", err)
+			}
+			cancelRevoke()
+		} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			fmt.Fprintf(errOut, "Warning: revoking token: %v\n", err)
 		}
-		cancelRevoke()
-	}
-	if err := store.Delete(); err != nil {
-		return fmt.Errorf("deleting token: %w", err)
-	}
-	return nil
+		if err := store.Delete(); err != nil {
+			return fmt.Errorf("deleting token: %w", err)
+		}
+		if err := oauthclient.NewStore(workspaceDir, linearClientVendor, id).Delete(); err != nil {
+			return fmt.Errorf("deleting the account's Linear client: %w", err)
+		}
+		return database.SetLinearAccountRemoved(id)
+	})
 }
 
 func runLinearTeams(cmd *cobra.Command, _ []string) error {

@@ -36,14 +36,14 @@ func TestAILocalSet_OnTheAlwaysOnHostIsRefused(t *testing.T) {
 	aiLocalFixture(t, section(false, "slack"))
 	localOllama(t, "OK")
 	onAlwaysOnHost(t)
-	before := fileText(t)
+	before := configText(t)
 	for _, args := range [][]string{{"--enabled=true"}, {"--enabled=false"}, {"--add-source", "email"}, {"--remove-source", "slack"},
 		{"--model", "qwen"}, {"--on-battery=true", "--enabled=true"}, {"--server", "http://localhost:1", "--add-source", "email"},
 		{"--json", "--enabled=true"}} {
 		out, err := runAILocal(t, append([]string{"set"}, args...)...)
 		require.EqualError(t, err, changeItOnYourMac, "%v", args)
 		assert.NotContains(t, out, "aved", "%v", args)
-		assert.Equal(t, before, fileText(t), "%v", args)
+		assert.Equal(t, before, configText(t), "%v", args)
 		assert.NoFileExists(t, flagConfig+".local-only", "%v", args)
 	}
 }
@@ -54,7 +54,7 @@ func TestAILocalSet_OnTheAlwaysOnHostKeepsItsOwnPowerAndServer(t *testing.T) {
 	require.True(t, aiLocalSet(t, "--on-battery=true").Saved)
 	require.True(t, aiLocalSet(t, "--server", "http://localhost:1").Saved)
 	assert.Equal(t, config.LocalOnlyConfig{OnBattery: true, Model: "qwen", Sources: []string{"slack"}}, savedLocalOnly(t))
-	assert.Contains(t, fileText(t), "http://localhost:1")
+	assert.Contains(t, configText(t), "http://localhost:1")
 }
 
 // While the setting is held, --enabled=true would not help here either.

@@ -137,7 +137,7 @@ func runAuthCheckCert(_ *cobra.Command, _ []string) error {
 
 // runAuthLogout is the legacy single-account alias for `slack remove 1`: it
 // disconnects account #1 (the implicit account every single-account install
-// has). Non-destructive, matching the multi-account model — the token file is
+// has). Non-destructive, matching the multi-account model — the saved token is
 // deleted and the row marked removed so it stops syncing, but synced Slack data
 // is kept (use a fresh sync or `slack remove` semantics; a full purge is no
 // longer part of logout). Create-if-absent does NOT apply to logout: with no
@@ -155,19 +155,17 @@ func runAuthLogout(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("listing accounts: %w", err)
 	}
 
-	// Also blank any lingering legacy config token so a re-login starts clean
-	// and the config source can never silently re-grant access.
-	logger := log.New(cmd.ErrOrStderr(), "[slack] ", log.LstdFlags)
-	blankLegacySlackConfigToken(cfg, logger)
-
 	out := cmd.OutOrStdout()
 	if len(accounts) == 0 {
+		// A lingering legacy config token would sign in at the next start.
+		// With an account, its removal clears it.
+		blankLegacySlackConfigToken(cfg, log.New(cmd.ErrOrStderr(), "[slack] ", log.LstdFlags))
 		fmt.Fprintln(out, "No Slack account connected — nothing to disconnect.")
 		return nil
 	}
 
 	id := accounts[0].ID
-	if err := removeSlackAccount(cmd.Context(), cfg, database, id, out, cmd.ErrOrStderr()); err != nil {
+	if err := removeSlackAccount(cmd.Context(), cfg, database, id, false, out, cmd.ErrOrStderr()); err != nil {
 		return fmt.Errorf("removing account: %w", err)
 	}
 
@@ -193,10 +191,10 @@ type authResultInfo struct {
 }
 
 // saveAuthResult persists an OAuth login result onto a slack_accounts row and
-// its per-account token file (slack_token_<id>.json) — NOT into config.yaml.
+// the account's sign-in — NOT into config.yaml.
 // It still writes the workspace scaffolding (active_workspace + sensible
 // defaults) so a fresh install has a resolvable workspace/DB path, but the
-// Slack token itself now lives only in the DB row + token file.
+// Slack token itself now lives only in the account's sign-in.
 //
 // The workspace is the config's existing one when slackLoginWorkspace says a
 // login belongs there; otherwise it is named after the Slack team.

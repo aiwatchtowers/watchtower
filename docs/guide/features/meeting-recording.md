@@ -30,7 +30,7 @@ since: 0.26.0
 <!-- learn
 id: recording-record
 title: Record a meeting
-text: Press **Record** on a Calendar event to capture your mic and the call; **Stop** in the pill ends it.
+text: Press **Record** on an event in **Meetings** to capture your mic and the call; **Stop** ends it.
 area: meetings
 level: basics
 kind: feature
@@ -133,7 +133,7 @@ since: 0.24.0
 action: nav:calendar
 -->
 
-1. Click **Record** on an event (10 minutes before it starts, through its end) or in the list header for a meeting without an event.
+1. Click **Record** on an event (10 minutes before it starts, through its end) or in the tab's header for a meeting without an event.
 2. Click **Stop** in the pill when it ends.
 3. Open the meeting. The recap appears when the pills clear.
 4. For a recording with no event, use **Link to event…** in its header.
@@ -180,14 +180,14 @@ An imported voice only suggests a name until you confirm it. Turn the whole feat
 - **Different people share one "Speaker N":** lower **Diarization threshold** (0.3 to 0.9) in **Settings → Meetings**.
 - **Transcription or recap failed:** the audio is kept. Use **Retry** on the failed pill, **Re-transcribe** under the transcript, or **Generate recap** on the Recap tab.
 - **"Recap is waiting…":** it comes once the local model is back.
-- **The app quit mid-recording:** at the next launch the pill offers **Transcribe recovered recording** (the very end may be missing); or dismiss it.
-- **"Speaker names were updated — regenerate the recap?":** names changed after the recap. Nothing regenerates on its own; click **Regenerate**.
+- **The app quit mid-recording:** at the next launch the pill offers **Transcribe recovered recording** (the end may be missing); or dismiss it.
+- **"Speaker names were updated — regenerate the recap?":** names changed after the recap. To update it, click **Regenerate**.
 
 More: [Recording or transcript problems](../troubleshooting/recording-or-transcript-problems.md).
 
 ## Related
 
-- [Calendar and meeting prep](calendar-and-meeting-prep.md)
+- [Calendar and meeting prep](calendar-and-meeting-prep.md): find a recording.
 - [Private recordings and transcript export](meeting-recording-private-and-export.md)
 - [Voice dictation](voice-dictation.md): type meeting notes by voice.
 

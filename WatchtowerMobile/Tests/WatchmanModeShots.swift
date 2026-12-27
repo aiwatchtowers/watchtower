@@ -122,7 +122,9 @@ extension ScreenshotTourTests {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
-                    WatchmanScreenTitle(session: 10, title: "Session report", since: record.since)
+                    WatchmanTitleMenu(chat: session) {
+                        WatchmanScreenTitle(session: 10, title: "Session report", since: record.since)
+                    }
                 }
             }
         }

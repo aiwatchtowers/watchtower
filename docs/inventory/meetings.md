@@ -81,6 +81,11 @@
 - `WatchtowerDesktop/Tests/MeetingChatSurfaceTests.swift::testMeetPriv02_ChatPromptSkipsTheEventRecapAPrivateRecordingOwns`
 - `WatchtowerDesktop/Tests/Core/MeetingRecapTests.swift::testMeetPriv02_EventPageOffersNoAIActionOnARecapAPrivateRecordingOwns`
 - `WatchtowerDesktop/Tests/Core/MeetingRecapTests.swift::testMeetPriv02_EventRecapGateAtActionTimeFailsClosed`
+- `WatchtowerDesktop/Tests/RecordingSearchFiltersTests.swift::testAskAILine` (the owner's search in recordings: the **Ask AI** line is built from the typed text and the filter labels, and is nil with the Private filter on)
+- `WatchtowerDesktop/Tests/RecordingSearchModelTests.swift::testMeetPriv02AskAILineHoldsOnlyTextAndLabels`
+
+**Owner-only index:** `transcripts_prefix_fts` (migration 00269) holds the words of private recordings too, for the owner's own search in the Meetings tab. No Go reader may use it; Go's keyword search stays `SearchTranscripts`, which filters.
+- `internal/db/meeting_private_test.go::TestMeetPriv02_NoGoReaderOfThePrefixIndex`
 
 **Known limits:** the plain `GetMeetingRecap` does not filter (writers and the owner's CLI need the row) and must never feed a prompt; the same holds for Swift's `MeetingRecapQueries.fetch`/`fetchForRecording` (the owner's Recap tab and event page). A workbench agent with a shell can read the database or the recordings folder directly; the chat system prompt carries `schema.sql` as reference only (no raw-SQL tool is exposed).
 
@@ -151,3 +156,4 @@
 - 2026-10-28 (board #906, verify-round fixes): guards added, none relaxed. MEETPRIV-02's recap upsert keeps only a private owner (a public owner's row follows the writer again, so a pasted recap unlinks it); "+ to notes" re-checks the gate at action time. MEETPRIV-04: a failed knowledge drop after the flag is set exits 0 with `kb_drop_error`, and the Desktop runs the private-turned path on any failed `on` whose row reads private. MEETPRIV-05: an export with no utterance left exits 1 `nothing to export`.
 - 2026-12-13 (AOH Phase 1 Task 13): guard added, none relaxed. MEETPRIV-02 gains the always-on hub's journal as a reader: the journal triggers log no recap of a private recording, and `journal.Pack` re-reads every recap through `RecapNotPrivate` before it ships.
 - 2026-12-24 (On This Mac Only, Task 14; owner ask #1355): MEETPRIV-05 amended narrowly. `transcript export` refuses an AI agent while Meetings is kept on this Mac, or while that setting cannot be read; everyone else exports as before. One guard added, none relaxed.
+- 2026-12-25 (#274): guard added, none relaxed. MEETPRIV-02 names `transcripts_prefix_fts` as owner-only: it includes private recordings and no Go code reads it.

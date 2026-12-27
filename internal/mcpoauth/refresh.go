@@ -16,6 +16,12 @@ const RefreshSkew = 60 * time.Second
 // with: like ErrInvalidGrant, only a new sign-in fixes it.
 var ErrNoRefreshToken = errors.New("mcpoauth: access token expiring with no refresh token available (sign in again)")
 
+// RefreshDue reports whether EnsureFresh would send a refresh request for g at
+// now: the caller first checks that its result can be saved.
+func RefreshDue(g *externalmcp.OAuthGrant, now time.Time) bool {
+	return g != nil && g.RefreshToken != "" && (g.ExpiresAt.IsZero() || g.Expiring(now, RefreshSkew))
+}
+
 // EnsureFresh refreshes g in place when it is expiring (or already expired) and
 // reports whether it changed. A grant without a refresh token that is expiring
 // is ErrNoRefreshToken (sign in again). Returns ErrInvalidGrant when the
@@ -33,19 +39,15 @@ func EnsureFresh(ctx context.Context, g *externalmcp.OAuthGrant, now time.Time) 
 	if g == nil {
 		return false, fmt.Errorf("mcpoauth: EnsureFresh called with a nil grant")
 	}
-	unknownExpiry := g.ExpiresAt.IsZero()
-	if !unknownExpiry && !g.Expiring(now, RefreshSkew) {
-		return false, nil
-	}
-	if g.RefreshToken == "" {
-		if unknownExpiry {
-			// Unknown expiry and nothing to refresh with: hand the token
-			// over unverified rather than blocking the caller. This is the
-			// one case QC-04 cannot make fresh-or-visible — there is no
-			// refresh token to verify against and no expiry to check.
-			return false, nil
+	if !RefreshDue(g, now) {
+		if g.RefreshToken == "" && g.Expiring(now, RefreshSkew) {
+			return false, ErrNoRefreshToken
 		}
-		return false, ErrNoRefreshToken
+		// Fresh, or unknown expiry and nothing to refresh with: that token is
+		// handed over unverified rather than blocking the caller. This is the
+		// one case QC-04 cannot make fresh-or-visible — there is no refresh
+		// token to verify against and no expiry to check.
+		return false, nil
 	}
 
 	tok, err := Refresh(ctx, g.TokenEndpoint, g.ClientID, g.ClientSecret, g.RefreshToken, g.Resource)

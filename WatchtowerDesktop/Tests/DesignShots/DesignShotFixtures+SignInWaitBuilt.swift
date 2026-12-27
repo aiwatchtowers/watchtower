@@ -180,16 +180,22 @@ enum SignInWaitBuiltShots {
     }
 
     /// G4: Calendar with the revoked-calendar alert's legacy sign-in waiting
-    /// at its top. (G3's banner needs Calendar's connected state and sync
-    /// health, which the view reads from the live Google auth service and
-    /// daemon into private state: no shot reaches it.)
+    /// at its top. (G3's banner needs sync health, which the view reads into
+    /// private state after it appears: no shot reaches it.)
     private static func calendarTop() async throws -> AnyView {
         let (vm, manager, _) = try await googleModel()
         let appState = AppState.isolated()
         appState.databaseManager = manager
         appState.googleAccountsViewModel = vm
+        appState.initCalendar(dbPool: manager.dbPool)
+        cancels.append { appState.calendarViewModel?.stopObserving() }
+        appState.initCalendarAccounts(dbPool: manager.dbPool)
+        await appState.calendarAccountsViewModel?.refreshAsync()
+        let flow = GoogleConnectFlow()
+        flow.configure(dbPool: manager.dbPool)
+        await flow.calendar.checkStatusAsync()
         appState.reconnectGoogleCalendar(accountID: nil)
-        return AnyView(CalendarEventsView().environment(appState))
+        return AnyView(CalendarEventsView(google: flow).environment(appState))
     }
 
     /// A1: Connections → Jira with the second site's Re-login waiting on a

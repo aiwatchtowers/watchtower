@@ -47,7 +47,7 @@ type googleAccountJSON struct {
 	SharedGmail bool `json:"shared_gmail"`
 	// OwnProject: the account signs in through a Google project the person
 	// owns (company.IsOwnProject: a personal bundle, or an untied legacy
-	// credentials file) — the Desktop's "Your own Google project" group and
+	// saved client) — the Desktop's "Your own Google project" group and
 	// its AllowOwnGoogleProject lock (#1887 C4).
 	OwnProject bool `json:"own_project"`
 }
@@ -75,11 +75,15 @@ func writeGoogleAccountsJSON(w io.Writer, workspaceDir string, accounts []db.Goo
 	}
 	rows := make([]googleAccountJSON, 0, len(accounts))
 	for _, a := range accounts {
+		hasClient, err := calendar.NewCredentialStore(workspaceDir, a.ID).Exists()
+		if err != nil {
+			return fmt.Errorf("google account %d: %w", a.ID, err)
+		}
 		rows = append(rows, googleAccountJSON{
 			ID: a.ID, Label: a.Label, Email: a.Email, Status: a.Status, Error: a.Error,
 			CalendarEnabled: a.CalendarEnabled, GmailEnabled: a.GmailEnabled,
 			CompanySlug: a.CompanySlug, SharedGmail: googleSharedGmail(workspaceDir, a),
-			OwnProject: company.IsOwnProject(a, entries, calendar.NewCredentialStore(workspaceDir, a.ID).Exists()),
+			OwnProject: company.IsOwnProject(a, entries, hasClient),
 		})
 	}
 	enc := json.NewEncoder(w)

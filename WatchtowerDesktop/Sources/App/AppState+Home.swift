@@ -43,13 +43,11 @@ extension AppState {
             .map(\.0))
     }
 
-    /// The sources Brief of the day may show: calendar rows only while the
-    /// Calendar tab is visible; targets always.
+    /// The sources Brief of the day may show: calendar rows only with a
+    /// connected calendar; targets always.
     var homeFeedSourcesAllowed: Set<FeedSource> {
-        let disabled = featureVisibility.disabledFeatureIDs
         var allowed = Self.homeFeedAlwaysAllowed
-        if SidebarDestination.calendar.isVisible(
-            disabledFeatures: disabled, connected: featureVisibility.connectedSources) {
+        if featureVisibility.connectedSources.calendar {
             allowed.insert(.calendar)
         }
         return allowed

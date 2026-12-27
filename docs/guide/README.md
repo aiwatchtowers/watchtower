@@ -34,7 +34,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [No briefing or day plan today](troubleshooting/no-briefing-or-day-plan.md) — the gates a daily job waits behind, and how to generate one now
 - [The Claude or Codex tool is not found or not signed in](troubleshooting/ai-tool-not-found-or-not-signed-in.md) — Not installed, "isn't signed in", and Check connection
 - [An account needs attention](troubleshooting/account-needs-attention.md) — red dots, Re-login, and which accounts you must remove and add again
-- [Calendar events are missing](troubleshooting/calendar-events-missing.md) — a hidden Calendar tab, sync banners and unselected calendars
+- [Calendar events are missing](troubleshooting/calendar-events-missing.md) — no meetings on the Meetings tab, sync banners and unselected calendars
 - [Recording or transcript problems](troubleshooting/recording-or-transcript-problems.md) — macOS permissions, no call audio, failed transcription and missing recaps
 - [A Workbench session or ask is stuck](troubleshooting/workbench-session-or-ask-stuck.md) — an answer that did not reach the agent, a session with no state
 - [The iPhone is not syncing](troubleshooting/iphone-not-syncing.md) — "<tower> · offline", pairing across builds, codes and iCloud
@@ -131,7 +131,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 
 ## Meetings & calendar
 
-- [Calendar and meeting prep](features/calendar-and-meeting-prep.md) — one timeline of meetings and recordings, plus an AI brief on the people before you join
+- [Calendar and meeting prep](features/calendar-and-meeting-prep.md) — one timeline of meetings and recordings, a search over recordings, plus an AI brief on the people before you join
 - [Meeting recording](features/meeting-recording.md) — record a call locally and get a transcript, recap, action items and named speakers
 - [Private recordings and transcript export](features/meeting-recording-private-and-export.md) — keep a recording away from AI, and copy or save any transcript as a file
 - [Voice dictation](features/voice-dictation.md) — start macOS dictation from a mic in any text field, or capture an idea from anywhere
@@ -153,7 +153,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [iPhone: delete your Relay account](features/iphone-relay-delete.md) — erasing the account from the phone, and cancelling the subscription in Apple's subscriptions
 - [Headless host](features/headless-host.md) — run your workbenches on a Linux box or a Mac without the app, as a service; a host links a phone only over Relay
 - [Menu bar and updates](features/menu-bar-and-updates.md) — what the menu shows, what closing and quitting do, and how updates arrive
-- [Stream Deck](features/stream-deck.md) — see what waits for you on an Elgato Stream Deck XL, answer short asks, approve finished reviews and allow or deny an agent's request with a key press
+- [Stream Deck](features/stream-deck.md) — see what waits for you on an Elgato Stream Deck XL, answer short asks, approve finished reviews, allow or deny an agent's request and run automations with a key press
 - [Notifications](features/notifications.md) — choose where each kind of notification goes, Mac, iPhone or both, with pause, quiet hours and when the iPhone gets them
 - [Claude Code integration](features/claude-code-integration.md) — let your coding agent query Watchtower through a read-only MCP server and three skills, and propose changes to your targets for your Approve
 

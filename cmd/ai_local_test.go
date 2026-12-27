@@ -95,7 +95,7 @@ func savedLocalOnly(t *testing.T) config.LocalOnlyConfig {
 	return cfg.AI.LocalOnly
 }
 
-func fileText(t *testing.T) string {
+func configText(t *testing.T) string {
 	t.Helper()
 	b, err := os.ReadFile(flagConfig)
 	require.NoError(t, err)
@@ -275,25 +275,25 @@ func TestAILocalSet_WritesBothKeysAndKeepsTheRest(t *testing.T) {
 	aiLocalFixture(t, "  provider: claude # mine\n  background_runs: allowed\n")
 	localOllama(t, "OK")
 	require.True(t, aiLocalSet(t, "--enabled=false", "--model", "qwen").Saved)
-	assert.Contains(t, fileText(t), "enabled: false")
-	assert.Contains(t, fileText(t), "sources: []")
+	assert.Contains(t, configText(t), "enabled: false")
+	assert.Contains(t, configText(t), "sources: []")
 	require.True(t, aiLocalSet(t, "--enabled=true").Saved)
 	require.True(t, aiLocalSet(t, "--add-source", "slack").Saved)
 	require.True(t, aiLocalSet(t, "--add-source", "email", "--on-battery=true").Saved)
 	assert.Equal(t, config.LocalOnlyConfig{Enabled: true, Model: "qwen", Sources: []string{"slack", "email"}, OnBattery: true}, savedLocalOnly(t))
-	assert.Contains(t, fileText(t), "provider: claude # mine")
-	assert.Contains(t, fileText(t), "background_runs: allowed")
+	assert.Contains(t, configText(t), "provider: claude # mine")
+	assert.Contains(t, configText(t), "background_runs: allowed")
 }
 
 func TestAILocalSet_RepairsADottedKey(t *testing.T) {
 	_, path := aiLocalFixture(t, section(true, "slack"))
 	localOllama(t, "OK")
-	require.NoError(t, os.WriteFile(path, []byte(fileText(t)+"ai.local_only.enabled: false\n"), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(configText(t)+"ai.local_only.enabled: false\n"), 0o600))
 
-	before := fileText(t)
+	before := configText(t)
 	_, err := runAILocal(t, "set", "--add-source", "email")
 	require.ErrorContains(t, err, "Add --enabled=true to repair them", "the file says both on and off")
-	assert.Equal(t, before, fileText(t))
+	assert.Equal(t, before, configText(t))
 
 	require.True(t, aiLocalSet(t, "--enabled=true").Saved)
 	assert.True(t, savedLocalOnly(t).Covers("slack"))
@@ -324,7 +324,7 @@ func TestAILocalSet_AsksBeforeWaitingWorkGoesToTheCloud(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			d, _ := aiLocalFixture(t, section(true, "slack", "meetings"))
 			tc.wait(t, d)
-			before := fileText(t)
+			before := configText(t)
 			got := aiLocalSet(t, tc.args...)
 			assert.Equal(t, tc.asks, got.NeedsConfirmation)
 			assert.Equal(t, !tc.asks, got.Saved)
@@ -332,14 +332,14 @@ func TestAILocalSet_AsksBeforeWaitingWorkGoesToTheCloud(t *testing.T) {
 				return
 			}
 			assert.Equal(t, 1, got.Waiting)
-			assert.Equal(t, before, fileText(t))
+			assert.Equal(t, before, configText(t))
 
 			_, err := runAILocal(t, append([]string{"set"}, tc.args...)...)
 			require.ErrorContains(t, err, "Waiting work will go to Claude or Codex.")
-			assert.Equal(t, before, fileText(t))
+			assert.Equal(t, before, configText(t))
 
 			assert.True(t, aiLocalSet(t, append(tc.args, "--confirm-waiting", "1")...).Saved)
-			assert.NotEqual(t, before, fileText(t))
+			assert.NotEqual(t, before, configText(t))
 		})
 	}
 }
@@ -373,10 +373,10 @@ func TestAILocalSet_Refusals(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			aiLocalFixture(t, tc.ai)
-			before := fileText(t)
+			before := configText(t)
 			_, err := runAILocal(t, append([]string{"set"}, tc.args...)...)
 			require.ErrorContains(t, err, tc.want)
-			assert.Equal(t, before, fileText(t))
+			assert.Equal(t, before, configText(t))
 		})
 	}
 }
@@ -407,10 +407,10 @@ func TestAILocalSet_ForbiddingPolicyAllowsOnlyOff(t *testing.T) {
 	policytest.Set(t, map[string]any{policy.KeyAllowedAIProviders: []any{"claude"}})
 	for _, args := range [][]string{{"--add-source", "meetings"}, {"--enabled=true"}, {"--on-battery=true"}, {"--model", "x"},
 		{"--server", "http://localhost:1"}, {"--enabled=false", "--model", "x"}} {
-		before := fileText(t)
+		before := configText(t)
 		_, err := runAILocal(t, append([]string{"set"}, args...)...)
 		require.ErrorContains(t, err, "Local AI is turned off by your organization", "%v", args)
-		assert.Equal(t, before, fileText(t))
+		assert.Equal(t, before, configText(t))
 	}
 	require.True(t, aiLocalSet(t, "--remove-source", "email").Saved)
 	require.True(t, aiLocalSet(t, "--enabled=false").Saved)
@@ -419,7 +419,7 @@ func TestAILocalSet_ForbiddingPolicyAllowsOnlyOff(t *testing.T) {
 
 func TestAILocalSet_RefusedUnderAnAgent(t *testing.T) {
 	aiLocalFixture(t, section(true, "slack"))
-	before := fileText(t)
+	before := configText(t)
 	for _, marker := range aiconsent.AgentEnvMarkers {
 		t.Run(marker, func(t *testing.T) {
 			t.Setenv(marker, "1")
@@ -427,7 +427,7 @@ func TestAILocalSet_RefusedUnderAnAgent(t *testing.T) {
 				_, err := runAILocal(t, append([]string{"set"}, args...)...)
 				require.ErrorContains(t, err, marker)
 			}
-			assert.Equal(t, before, fileText(t))
+			assert.Equal(t, before, configText(t))
 		})
 	}
 }

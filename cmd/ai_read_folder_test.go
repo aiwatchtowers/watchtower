@@ -429,7 +429,7 @@ ai:
 
 	code, stdout, stderr := f.run(t, "--read-folder", f.folder, "--events", "v2")
 	assert.NotEqual(t, 0, code, "the refusal is a failed command")
-	assert.Contains(t, stderr, "use Claude, Codex or GitHub Copilot for questions about code")
+	assert.Contains(t, stderr, "use Claude, Codex, OpenCode or GitHub Copilot for questions about code")
 	assert.Zero(t, hits.Load(), "no model call")
 
 	var errEv *chat.Event

@@ -3,6 +3,7 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 
 	"watchtower/internal/calendar"
@@ -35,9 +36,9 @@ var errUnknownCompany = errors.New("no stored company")
 // errNoOAuthClient is a resolver that found no client on any layer.
 var errNoOAuthClient = errors.New("no OAuth client configured")
 
-// Per-account client files (<vendor>_client_<id>.json, internal/oauthclient),
+// Per-account saved clients (internal/oauthclient),
 // named after the account source so company discovery finds them. Google
-// keeps its google_credentials_<id>.json (calendar.CredentialStore, #1887 P4).
+// keeps its own store (calendar.CredentialStore, #1887 P4).
 const (
 	jiraClientVendor    = "jira"
 	linearClientVendor  = "linear"
@@ -273,22 +274,21 @@ func resolveGoogleOAuthConfigForCompany(workspaceDir, slug string) (calendar.Goo
 	return calendar.GoogleOAuthConfig{ClientID: g.ClientID, ClientSecret: g.ClientSecret}, clientSourceCompany, nil
 }
 
-// googleCredentialsFile reads the account's google_credentials_<id>.json —
-// Google's per-account client record (an own project, or the company client
-// the account signed in with) — as accountClient.file. A file without a
-// client id is damaged.
+// googleCredentialsFile reads the account's saved Google client (an own
+// project, or the company client the account signed in with) as
+// accountClient.file. One without a client id is damaged; one that cannot be
+// read is an error, never a fall to another client.
 func googleCredentialsFile(workspaceDir string, accountID int64) func() (oauthclient.Client, bool, error) {
 	return func() (oauthclient.Client, bool, error) {
-		store := calendar.NewCredentialStore(workspaceDir, accountID)
-		if !store.Exists() {
+		creds, err := calendar.NewCredentialStore(workspaceDir, accountID).Load()
+		if errors.Is(err, fs.ErrNotExist) {
 			return oauthclient.Client{}, false, nil
 		}
-		creds, err := store.Load()
 		if err != nil {
-			return oauthclient.Client{}, false, fmt.Errorf("reading google_credentials_%d.json: %w", accountID, err)
+			return oauthclient.Client{}, false, fmt.Errorf("reading the account's Google client: %w", err)
 		}
 		if creds.ClientID == "" {
-			return oauthclient.Client{}, false, fmt.Errorf("google_credentials_%d.json has no client id", accountID)
+			return oauthclient.Client{}, false, errors.New("the account's saved Google client has no client id")
 		}
 		return oauthclient.Client{ClientID: creds.ClientID, ClientSecret: creds.ClientSecret}, true, nil
 	}
@@ -296,7 +296,7 @@ func googleCredentialsFile(workspaceDir string, accountID int64) func() (oauthcl
 
 // resolveGoogleOAuthConfigForAccount is the Google client of an existing
 // account, in the resolver order (accountClient.resolve): its company's
-// bundle → its google_credentials_<id>.json → env → baked.
+// bundle → its saved client → env → baked.
 func resolveGoogleOAuthConfigForAccount(workspaceDir string, account db.GoogleAccount) (calendar.GoogleOAuthConfig, clientSource, error) {
 	c, src, err := accountClient{
 		app: "Google", label: fmt.Sprintf("google account %d", account.ID), slug: account.CompanySlug,
@@ -333,7 +333,7 @@ var errGmailNeedsOwnProject = errors.New("gmail needs your company's or your own
 
 // googleOnSharedClient reports a client that is our shared Google app: the
 // public build's baked id, on whatever layer it arrives (baked, the env, a
-// credentials file or a bundle that names it). A flavoured build's baked
+// saved client or a bundle that names it). A flavoured build's baked
 // client is its company's app, and a development build bakes none.
 func googleOnSharedClient(clientID string) bool {
 	return publicBuild() && calendar.DefaultGoogleClientID != "" && clientID == calendar.DefaultGoogleClientID
@@ -384,7 +384,7 @@ func resolveLinearOAuthConfigForCompany(workspaceDir, slug string) (linear.OAuth
 
 // resolveLinearOAuthConfigForAccount is the Linear client of the account
 // accountID as its row stands now, in the resolver order
-// (accountClient.resolve): its company's bundle → linear_client_<id>.json →
+// (accountClient.resolve): its company's bundle → saved client →
 // env → baked.
 func resolveLinearOAuthConfigForAccount(cfg *config.Config, database *db.DB, accountID int64) (linear.OAuthConfig, clientSource, error) {
 	account, err := database.GetLinearAccount(accountID)
@@ -452,7 +452,7 @@ func resolveMicrosoftOAuthConfigForCompany(workspaceDir, slug string) (imap.Micr
 
 // resolveMicrosoftOAuthConfigForAccount is the Microsoft client of Outlook
 // account accountID as its row stands now, in the resolver order
-// (accountClient.resolve): its company's bundle → outlook_client_<id>.json →
+// (accountClient.resolve): its company's bundle → saved client →
 // env → baked.
 func resolveMicrosoftOAuthConfigForAccount(cfg *config.Config, database *db.DB, accountID int64) (imap.MicrosoftOAuthConfig, error) {
 	account, err := database.GetEmailAccount(accountID)

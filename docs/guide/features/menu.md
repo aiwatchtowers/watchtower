@@ -9,7 +9,7 @@ You want the three tabs you use every day in reach and the rest out of the way. 
 ## How it works
 <!-- learn: none -->
 
-The menu lists Home, Inbox, Targets, Workbench, Automations and Calendar, then two collapsible sections:
+The menu lists Home, Inbox, Targets, Workbench, Automations and Meetings, then two collapsible sections:
 
 - **FOCUS**: Catch Up (briefings, plans, tracks and ideas live in the Inbox's root).
 - **INSIGHTS**: Digests, People, Memory, Statistics.

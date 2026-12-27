@@ -14,6 +14,8 @@ extension DemoSeed.Chat {
         static let vendor: Int64 = 4
         static let meeting: Int64 = 5
 
+        static let billingAnswer = "Colleague B leads it since March; colleague C reviews schema changes."
+        static let risksAnswer = "Two: the SSO deadline and the export API."
         static let roadmapAnswer = """
             #### Q3 roadmap
             - Billing v2 is on track for August.
@@ -153,7 +155,7 @@ extension DemoSeed.Chat {
         static func held(now: Date) -> ChatFeed {
             ChatFeed(conversation: conversation(billing, "Who owns the billing API?"), messages: [
                 message(101, "user", "Who owns the billing API?", now: now),
-                message(102, "assistant", "Colleague B leads it since March; colleague C reviews schema changes.", now: now)
+                message(102, "assistant", billingAnswer, now: now)
             ])
         }
 

@@ -13,6 +13,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/oauthclient"
+	"watchtower/internal/secretstore"
 )
 
 // Syncer fetches calendar events and stores them in the database.
@@ -269,6 +270,9 @@ func (s *Syncer) recordAuthResult(ctx context.Context, err error) {
 	if ctx.Err() != nil {
 		s.logger.Printf("calendar: sync cancelled, leaving auth state untouched: %v", err)
 		return
+	}
+	if errors.Is(err, secretstore.ErrUnavailable) {
+		return // the sign-in may be fine
 	}
 	if errors.Is(err, oauthclient.ErrClientRejected) {
 		// Re-login needed, never revoked: no purge clock (PURGE-01, #1887).
