@@ -41,7 +41,6 @@ struct ChatsTabView: View {
     }
 
     private var center: ChatsCenter { shot?.center ?? env.chats }
-    private var offersNewChat: Bool { Self.offersNewChat(env.navigation, center: center) }
 
     /// The tab in `TabColumns` (iPhone Duo spec §2): the list column is the root in its own stack; the detail is the
     /// Chats stack, whose root is the same list in `.stack` and `.overlay` and the hint in `.columns`. The root is
@@ -81,22 +80,15 @@ struct ChatsTabView: View {
         }
     }
 
-    /// Whether New chat is offered now. One New chat at a time (review rounds 3 and 4): while a New chat's send is on
-    /// its way (`ChatsCenter.isNewChatUnfinished`), only over that chat's own screen, where New chat shows it; with
-    /// any other screen (a saved chat, the list) it is off, so no second composer is built over its draft.
-    static func offersNewChat(_ navigation: AppNavigation, center: ChatsCenter) -> Bool {
-        !center.isNewChatUnfinished || navigation.chatsPath == [ChatRoute.new]
-    }
-
-    /// New chat: a fresh screen (`AppNavigation.open` bumps the generation). While a New chat's send is on its way
-    /// it shows that chat on display (the list overlay steps aside) and does nothing elsewhere (`offersNewChat`).
+    /// New chat: a fresh screen (`AppNavigation.open` bumps the generation). One New chat at a time (review rounds
+    /// 3 and 4): while a New chat's send is on its way (`ChatsCenter.isNewChatUnfinished`) it opens that chat — the
+    /// list overlay steps aside, and over another chat or the list the stack goes back to it under the same
+    /// generation, so its screen key is the one it sent from. A screen built again there holds Send with why
+    /// (`ChatsCenter.hold`, `ChatText.waitingForHub`), so the button is never off without a reason (final review F1).
     static func openNewChat(_ navigation: AppNavigation, center: ChatsCenter) {
-        guard offersNewChat(navigation, center: center) else { return }
-        if center.isNewChatUnfinished {
-            navigation.listOverlay.remove(.chats)
-            return
-        }
-        navigation.open(ChatRoute.new, in: .chats)
+        guard center.isNewChatUnfinished else { return navigation.open(ChatRoute.new, in: .chats) }
+        navigation.listOverlay.remove(.chats)
+        if navigation.chatsPath != [ChatRoute.new] { navigation.chatsPath = [ChatRoute.new] }
     }
 
     private var root: some View {
@@ -152,7 +144,7 @@ struct ChatsTabView: View {
                             if gate.state == .loading {
                                 ChatsLoadingView(line: gate.banner).padding(.horizontal, Spacing.large)
                             } else {
-                                ChatsGateMessage(model: gate, offersNewChat: offersNewChat, act: act)
+                                ChatsGateMessage(model: gate, act: act)
                                     .frame(minHeight: proxy.size.height * Self.messageHeightShare)
                             }
                         }
@@ -381,7 +373,7 @@ struct ChatsTabView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
-                .disabled(!gate.canCreate || !offersNewChat)
+                .disabled(!gate.canCreate)
                 .accessibilityLabel(ChatsGateModel.newChatLabel)
             }
         }

@@ -447,11 +447,32 @@ final class ChatSendTests: XCTestCase {
         XCTAssertEqual(center.drafts.draft(88).notice, "No room on the Mac.", "the reason is on the created chat")
         XCTAssertEqual(center.drafts.draft(88).text, "From A", "with its text (CHAT-01)")
         XCTAssertNil(center.drafts.draft(0).notice, "nothing on the New chat draft")
-        XCTAssertTrue(ChatsTabView.offersNewChat(navigation, center: center))
+        XCTAssertFalse(center.isNewChatUnfinished)
         ChatsTabView.openNewChat(navigation, center: center)
         let (_, next) = center.conversation(.new)
         XCTAssertEqual(next.draft, "", "the next New chat is empty")
         XCTAssertNil(center.drafts.draft(0).notice, "and shows no reason")
+    }
+
+    /// Final review C6: the same refusal as `attachment_missing` leaves the expired-files line on the created chat.
+    func testAMissingFilesRefusalOfALeftNewChatKeepsItsLineOnTheCreatedChat() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let navigation = navigation(center)
+        let (composer, send) = try await newChatWaiting(center, navigation, withFile: false)
+        center.composerAppeared(composer)
+        navigation.open(ChatRoute(id: 7), in: .chats)
+        center.composerDisappeared(composer)
+        composer.leave()
+        center.receiveApplied(applied(1, kind: .chatNew, result: ["conversation_id": .integer(88)]))
+        try await pollBounded({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "turn sent")
+        let turn = try XCTUnwrap(recorder.sent.lastIndex { $0.kind == .chatTurn })
+        var snapshot = center.snapshot
+        snapshot.failures = [RecordingChatSender.actionID(turn + 1): ChatActionFailure(reason: .attachmentMissing, message: "gone")]
+        center.apply(snapshot)
+        let applied = await send.value
+        XCTAssertFalse(applied)
+        XCTAssertEqual(center.drafts.draft(88).notice, TuneChatClient.filesExpiredLine, "the line is on the created chat")
+        XCTAssertNil(center.drafts.draft(0).notice, "nothing on the New chat draft")
     }
 
     /// I2 (review round 5): `ChatUI` gave up on a lost turn; Send again (the same text, so the same key) after a pill
@@ -487,23 +508,28 @@ final class ChatSendTests: XCTestCase {
         XCTAssertTrue(applied)
     }
 
-    /// One New chat at a time (review round 4, N1): with another chat open while a New chat's first send waits for
-    /// `chat_new`, New chat is off — no new screen, no second composer over draft 0 — until the send is saved.
-    func testNewChatIsOffOverAnotherChatUntilTheFirstIsSaved() async throws {
+    /// One New chat at a time (review round 4, N1; final review F1): with another chat open while a New chat's first
+    /// send waits for `chat_new`, New chat takes the owner back to that waiting chat — its own generation, no fresh
+    /// New chat — where a screen built again holds Send and says why; once saved, that chat is the saved one.
+    func testNewChatOverAnotherChatOpensTheWaitingOne() async throws {
         let center = ChatFixture.center(recorder, sleeper: sleeper)
         let navigation = navigation(center)
         let (composer, send) = try await newChatWaiting(center, navigation, withFile: false)
         let key = navigation.chatScreenKey(.new)
         navigation.open(ChatRoute(id: 7), in: .chats)
-        XCTAssertFalse(ChatsTabView.offersNewChat(navigation, center: center))
+        navigation.listOverlay.insert(.chats)
         ChatsTabView.openNewChat(navigation, center: center)
-        XCTAssertEqual(navigation.chatsPath, [ChatRoute(id: 7)], "no New chat screen")
+        XCTAssertEqual(navigation.chatsPath, [ChatRoute.new], "the waiting New chat on display")
         XCTAssertEqual(navigation.chatScreenKey(.new), key, "no fresh New chat built")
+        XCTAssertFalse(navigation.listOverlay.contains(.chats), "the list overlay steps aside for it")
+        XCTAssertEqual(
+            center.hold(.new, nil, composerSending: false, host: .mac), ChatText.waitingForHub(.mac),
+            "a screen built there holds Send and says why")
 
         center.receiveApplied(applied(1, kind: .chatNew, result: ["conversation_id": .integer(88)]))
         try await pollBounded({ composer.conversation.conversationID == 88 }, "saved")
-        XCTAssertEqual(navigation.chatsPath, [ChatRoute(id: 7)], "the chat on display stays")
-        XCTAssertTrue(ChatsTabView.offersNewChat(navigation, center: center), "saved: New chat is back")
+        XCTAssertEqual(navigation.chatsPath, [ChatRoute(id: 88)], "the chat on display is the saved one")
+        XCTAssertFalse(center.isNewChatUnfinished, "saved: New chat opens a fresh one again")
         ChatsTabView.openNewChat(navigation, center: center)
         XCTAssertEqual(navigation.chatsPath, [ChatRoute.new])
         XCTAssertNotEqual(navigation.chatScreenKey(.new), key)
@@ -523,14 +549,14 @@ final class ChatSendTests: XCTestCase {
         navigation.open(ChatRoute(id: 7), in: .chats)
         center.composerDisappeared(composer)
         composer.leave()
-        XCTAssertFalse(ChatsTabView.offersNewChat(navigation, center: center))
+        XCTAssertTrue(center.isNewChatUnfinished)
 
         var snapshot = center.snapshot
         snapshot.failures = [RecordingChatSender.actionID(1): ChatActionFailure(reason: nil, message: "No room on the Mac.")]
         center.apply(snapshot)
         await send.value
         XCTAssertEqual(composer.line, "No room on the Mac.", "the reason on the composer that sent")
-        XCTAssertTrue(ChatsTabView.offersNewChat(navigation, center: center), "refused: New chat is back")
+        XCTAssertFalse(center.isNewChatUnfinished, "refused: New chat opens a fresh one")
         ChatsTabView.openNewChat(navigation, center: center)
         XCTAssertEqual(navigation.chatsPath, [ChatRoute.new])
         let (_, next) = center.conversation(.new)
@@ -563,13 +589,16 @@ final class ChatSendTests: XCTestCase {
             center.hold(.new, nil, composerSending: false, host: .mac), ChatText.waitingForHub(.mac), "a rebuilt screen holds Send"
         )
         navigation.open(ChatRoute(id: 7), in: .chats)
-        XCTAssertFalse(ChatsTabView.offersNewChat(navigation, center: center), "off over another chat")
+        ChatsTabView.openNewChat(navigation, center: center)
+        XCTAssertEqual(navigation.chatsPath, [ChatRoute.new], "over another chat it goes back to the waiting one")
+        XCTAssertEqual(navigation.chatScreenKey(.new), key, "under its own generation")
 
         sleeper.tick()
         let applied = await send.value
         XCTAssertFalse(applied, "given up")
         XCTAssertFalse(center.isNewChatUnfinished)
-        XCTAssertTrue(ChatsTabView.offersNewChat(navigation, center: center), "given up: New chat is back")
+        ChatsTabView.openNewChat(navigation, center: center)
+        XCTAssertNotEqual(navigation.chatScreenKey(.new), key, "given up: New chat opens a fresh one")
         XCTAssertNil(center.hold(.new, nil, composerSending: false, host: .mac))
     }
 

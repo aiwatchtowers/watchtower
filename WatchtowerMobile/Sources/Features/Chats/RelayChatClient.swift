@@ -478,18 +478,22 @@ final class RelayChatClient: ChatClient {
             )))
         case .refused(.attachmentMissing, _):
             center?.drafts.dropSent(files, frozenKey: frozenKey)
+            leaveRefusal(TuneChatClient.filesExpiredLine, for: request)
             return .refused(code: "attachment_missing", message: TuneChatClient.filesExpiredLine)
         case let .refused(reason, message):
-            // A New chat's send refused after its screen was left: the reason waits with its draft, where the text
-            // and files are — draft 0 while `chat_new` itself failed, the created chat's once it was applied.
-            if request.conversationID == 0, center?.hasLiveComposer(sending: request.clientKey) == false {
-                let refusedIn = resolvedConversation(request)
-                center?.drafts.setNotice(message.isEmpty ? ChatSendCoordinator.couldNotSend : message, conversation: refusedIn)
-            }
+            leaveRefusal(message.isEmpty ? ChatSendCoordinator.couldNotSend : message, for: request)
             return Self.refusal(reason, message)
         case .lost:
             throw RelayAnswerLost()
         }
+    }
+
+    /// A New chat's send refused after its screen was left: the reason waits with its draft, where the text and files
+    /// are — draft 0 while `chat_new` itself failed, the created chat's once it was applied. Expired files say so too
+    /// (final review C6).
+    private func leaveRefusal(_ line: String, for request: ChatTurnRequest) {
+        guard request.conversationID == 0, center?.hasLiveComposer(sending: request.clientKey) == false else { return }
+        center?.drafts.setNotice(line, conversation: resolvedConversation(request))
     }
 
     /// The conversation a turn goes to: its own, or for a New chat the one its first try created (`created`), else 0.
