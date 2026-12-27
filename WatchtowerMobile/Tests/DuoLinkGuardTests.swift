@@ -148,6 +148,17 @@ final class DuoLinkGuardTests: XCTestCase {
         }
     }
 
+    /// A list-column screen pushes nothing of its own (iPhone Duo spec §4): a `navigationDestination(item:)` or
+    /// `(isPresented:)` there would push into the list column instead of the detail. Its pushes go on the tab's path.
+    func testListColumnFilesHaveNoLocalPushes() throws {
+        for file in Self.listColumnFiles {
+            let source = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
+            for push in ["navigationDestination(item:", "navigationDestination(isPresented:"] {
+                XCTAssertFalse(source.contains(push), "\(file) sits in a list column: push on the tab's path, not \(push)")
+            }
+        }
+    }
+
     func testEveryFileIsClassified() throws {
         let classified = Set(Self.listColumnFiles + Self.detailOnlyFiles)
         XCTAssertEqual(classified.count, Self.listColumnFiles.count + Self.detailOnlyFiles.count, "a file is in both lists")

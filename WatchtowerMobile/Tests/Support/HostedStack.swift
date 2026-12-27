@@ -123,6 +123,11 @@ extension HostedStack {
         accessibilityStrings(in: root, skippingHidden: true) { $0.accessibilityLabel }
     }
 
+    /// The labels of the elements under `root` that carry the selected trait (a list row the detail shows).
+    static func selectedAccessibilityLabels(in root: UIView) -> [String] {
+        accessibilityStrings(in: root) { $0.accessibilityTraits.contains(.selected) ? $0.accessibilityLabel : nil }
+    }
+
     /// Every accessibility value under `root` (a bar's percent).
     static func accessibilityValues(in root: UIView) -> [String] {
         accessibilityStrings(in: root) { $0.accessibilityValue }
@@ -138,6 +143,17 @@ extension HostedStack {
         accessibilityStrings(in: root) { element in
             element.accessibilityLabel == label ? NSCoder.string(for: element.accessibilityFrame) : nil
         }.first.map { NSCoder.cgRect(for: $0) }
+    }
+
+    /// The screen frame of every labelled element under `root`, with its label.
+    static func labelledFrames(in root: UIView) -> [(label: String, frame: CGRect)] {
+        let separator = "\u{1F}"
+        return accessibilityStrings(in: root) { element in
+            element.accessibilityLabel.flatMap { $0.isEmpty ? nil : NSCoder.string(for: element.accessibilityFrame) + separator + $0 }
+        }.compactMap { line in
+            let parts = line.components(separatedBy: separator)
+            return parts.count == 2 ? (parts[1], NSCoder.cgRect(for: parts[0])) : nil
+        }
     }
 
     /// Every accessibility identifier under `root`.

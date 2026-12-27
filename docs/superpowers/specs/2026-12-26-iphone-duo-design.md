@@ -141,8 +141,11 @@ All writers run on the main actor (`AppNavigation` is `@MainActor`):
 - `AppNavigation.show(destination)`, `show(notice:)`, `show(conversation:)`, `showTowerSettings`, `showRecordings`, `resetInbox`, `resetStacks` (hub switch);
 - the `NavigationStack` bindings — Back, swipe back, a `RouteLink`/`NavigationLink` push — through the tab's path or the Workbench's two computed bindings;
 - `navigation.open(_:in:)` from `RouteLink` and the root pushes in §3;
-- the Workbench close queue (`WorkbenchView.openNextClose`);
+- the Workbench close queue (`closeQueue`, `CloseQueueModifier.openNextClose`), observed in two places: on `WorkbenchView` for its own workbench and on the Workbench tab (`WorkbenchListView`) for the workbench at the bottom of the path, because a `WorkbenchView` covered by a pushed screen gets no updates. Both ask the same `SessionStarter` queue on the main actor; `nextCloseOpen` marks a result handled as it returns it, so the first observer pushes it and the second finds nothing. A push also closes the Workbench's list overlay;
+- the title switcher on a `WorkbenchView` opened on the path: `navigation.open(WorkbenchRoute, in: .workbench)`, which replaces the list column and empties the detail of the workbench switched from;
 - `InboxCardDetailView.swift:270` (append in the detail).
+
+`AppNavigation.columnMode`, which `show()` reads to keep or drop the list column, has one writer: `measuresColumnMode()` above the tab view in `RootTabView`, on screen whichever tab is selected, so a fold on the Apps tab still reaches it. `TabColumns` measures its own width for its layout and writes nothing. `workbenchSegments` (the segment each workbench last showed, in memory only) is written by `WorkbenchView` alone.
 
 There is no asynchronous read-modify-write: each write is one synchronous assignment, so the last write on the main thread wins. A notification tap during a fold writes the path; the new layout reads that path. The Workbench detail binding reads the prefix at set time, so a detail pop that lands after the left column changed cannot bring back the old workbench. A Back pop that SwiftUI delivers after `show()` replaced the path can overwrite it — that is today's behaviour in `.stack` and is not changed.
 
@@ -181,7 +184,7 @@ New `WatchtowerMobile/Tests/DuoLayoutTests.swift`, hosted, each test sets the wi
 | No Back to the hint in `.columns`; Back above the first screen; Back kept in `.stack` and `.overlay` | B3, B4 | `testFirstDetailScreenHasNoBackInColumns`, `testFirstScreenKeepsBackInStack` (402 and 466 wide), `testFirstScreenKeepsBackInOverlay` |
 | "‹" keeps the right column; another workbench replaces it | B4 | `AppNavigationWorkbenchPathTests.testBackToListKeepsDetail`, `testOtherWorkbenchEmptiesDetail` |
 | Every link in a list-column file is a `RouteLink`; every file is classified | B2 | `DuoLinkGuardTests` |
-| After a fold the list shows the opened row | B3, B4 | `testFoldScrollsListToOpenedRow` |
+| After a fold the list shows the opened row | B3, B4 | `testChatsFoldScrollsListToOpenedRow`, `testWorkbenchFoldScrollsListToOpenedRow` |
 | Typed sheets survive a fold — one test per sheet | A3 | `testFoldKeeps…SheetText` for each of the eight: NewTarget, StartSession, Reply, StartForm (opened from Automations and from an Inbox card — both presenters), WatchmanCorrection, WatchmanGoal, ReviewComment, TuneChat |
 | A2 buttons capped, chip spacing | A2 | `testGateButtonsCappedAt951`, `testHeaderChipBelowSafeAreaAt466` |
 | A3 table rows | A3 | `testFoldKeepsChatDraft`, `testFoldKeepsAskDraft`, `testFoldDuringAskSendSendsOnce`, `testFoldKeepsRecorder` |

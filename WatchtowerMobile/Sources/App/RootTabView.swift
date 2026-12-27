@@ -85,6 +85,8 @@ struct RootTabView: View {
 
     var body: some View {
         tabs
+            // The one writer of `AppNavigation.columnMode` (iPhone Duo spec §1): measured whichever tab is selected.
+            .measuresColumnMode()
         // A hub switch rebuilds the tabs, so every tab's stack starts at
         // its root (multi-hub spec §5.6). Only the tabs: the recorder's
         // cover and the REC bar below stay outside it, so the recorder

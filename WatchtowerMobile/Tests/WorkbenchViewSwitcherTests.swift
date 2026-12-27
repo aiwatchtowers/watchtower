@@ -31,7 +31,8 @@ final class WorkbenchViewSwitcherTests: XCTestCase {
         screen.close()
 
         // The second workbench selected: Project Setup… opens its setup, not the first one's.
-        let host = HostedStack(NavigationStack {
+        // Over the tab's path, as the tab draws it: Project setup is pushed there (iPhone Duo spec §4).
+        let host = HostedStack(WorkbenchPathStack(navigation: root.env.navigation) {
             WorkbenchView(
                 replica: root.env.workbenchReplica, writer: root.env.boardWriter, workbenchID: DemoSeed.notesID,
                 inlineSwitcher: true)
@@ -50,5 +51,18 @@ final class WorkbenchViewSwitcherTests: XCTestCase {
         XCTAssertNotNil(root.env.watchmanSettings.models[DemoSeed.notesID], "the page is the selected workbench's")
         XCTAssertNil(root.env.watchmanSettings.models[DemoSeed.acmeID], "not the first workbench's")
         XCTAssertEqual(host.navigationController?.viewControllers.count, 2)
+        XCTAssertEqual(root.env.navigation.workbenchPath, [.setup(workbenchID: DemoSeed.notesID)])
+    }
+}
+
+/// A stack over the Workbench's path with `root` at its bottom and the tab's destinations.
+private struct WorkbenchPathStack<Root: View>: View {
+    @Bindable var navigation: AppNavigation
+    @ViewBuilder let root: Root
+
+    var body: some View {
+        NavigationStack(path: $navigation.workbenchPath) {
+            root.workbenchDestinations()
+        }
     }
 }

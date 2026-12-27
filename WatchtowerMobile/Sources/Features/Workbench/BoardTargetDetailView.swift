@@ -109,8 +109,10 @@ struct BoardTargetDetailView: View {
         .sheet(isPresented: $startingSession) {
             StartSessionSheet(workbenchID: detail.target.workbenchID, target: detail.target, fixed: true) { openSession = SessionRoute(id: $0) }
         }
+        .dismissesOwnPushes { openSession = nil }
         .navigationDestination(item: $openSession) { route in
             SessionScreen(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
+                .detailRoot(isFirst: false)
         }
     }
 

@@ -70,11 +70,13 @@ struct SessionScreenContent: View {
                 }
             }
         }
+        .dismissesOwnPushes { route = nil }
         .navigationDestination(item: $route) { route in
             WatchmanDetailView(
                 model: model, feedback: env.watchmanSessions.feedback, route: route,
                 inChat: model.screen == .watchman ? { self.route = nil } : nil
             ) { self.route = $0 }
+            .detailRoot(isFirst: false)
         }
         .sheet(item: Binding(get: { model.form }, set: { if $0 == nil { model.closeForm() } })) { form in
             WatchmanGoalSheet(model: model, form: form, sessionID: sessionID)

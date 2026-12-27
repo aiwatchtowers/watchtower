@@ -86,6 +86,9 @@ struct WorkchatView: View {
                 ContentUnavailableView("Session not found", systemImage: "terminal", description: Text("It was removed on your tower."))
             }
         }
+        // A readable column on the Duo's inner display (iPhone Duo spec §6); at ≤ 560 pt nothing changes.
+        .frame(maxWidth: PhoneMetrics.readableColumn)
+        .frame(maxWidth: .infinity)
         .background(Color(.systemBackground))
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -94,6 +97,8 @@ struct WorkchatView: View {
                     if let session { liveLine(session) }
                     composer(model.composer)
                 }
+                .frame(maxWidth: PhoneMetrics.readableColumn)
+                .frame(maxWidth: .infinity)
             }
         }
         .toolbar {
@@ -106,21 +111,34 @@ struct WorkchatView: View {
                 if let session { menu(session, targetID: model?.targetID) }
             }
         }
+        // An alert tap shows its screen, not one this chat pushed over it.
+        .dismissesOwnPushes {
+            showsReport = false
+            openTarget = nil
+            openAsk = nil
+            openSubagent = nil
+            openSession = nil
+        }
         .navigationDestination(isPresented: $showsReport) {
             SessionReportView(replica: replica, sessionID: sessionID, store: env.store, requester: env.reportRequests)
+                .detailRoot(isFirst: false)
         }
         .navigationDestination(item: $openTarget) { route in
             BoardTargetDetailView(replica: replica, writer: env.boardWriter, targetID: route.id)
+                .detailRoot(isFirst: false)
         }
         .navigationDestination(item: $openAsk) { route in
             // Back is the way to this session: the form hides its Open session (#1786).
             AskView(replica: replica, drafts: env.askDrafts, answerer: env.askAnswerer, askID: route.id, openedFromSessionID: sessionID)
+                .detailRoot(isFirst: false)
         }
         .navigationDestination(item: $openSubagent) { route in
             SessionChatView(replica: replica, route: route, store: env.store, requester: env.chatRequests)
+                .detailRoot(isFirst: false)
         }
         .navigationDestination(item: $openSession) { route in
             SessionScreen(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
+                .detailRoot(isFirst: false)
         }
         .sheet(isPresented: $showsAgents) {
             if let model {
