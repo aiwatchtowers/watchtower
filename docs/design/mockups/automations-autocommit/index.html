@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Automations commit themselves</title>
+<meta name="claude:search" content="Mockup of the Automations section in Watchtower's Project Setup when a folder keeps its recipes in git. It shows the folder row in six states: all in git, not committed, on another branch, not pushed, refused by a hook, and waiting behind other commits. Laid out as a list of notes beside macOS settings rows.">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#1c1c1e);--ink:light-dark(#1d1d1f,#f2f2f4);--dim:light-dark(#6a6a70,#a0a0a6);--card:light-dark(#f1f1f2,#2a2a2d);--ctl:light-dark(#dedee0,#434347);--on:light-dark(#b9d3f3,#2f5688);--warn:light-dark(#a34f00,#ffb054);--line:light-dark(#dcdce0,#3a3a3e)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;overflow-x:clip}
+main{max-width:1120px;margin:auto;padding:36px 20px 56px}
+h1{font-size:34px;line-height:1.1;margin:0 0 10px}
+.lead{max-width:66ch;margin:0 0 28px;color:var(--dim)}
+section{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,8fr);gap:12px 32px;padding:24px 0;border-top:1px solid var(--line)}
+h2{font-size:19px;line-height:1.25;margin:0 0 6px}
+section p{margin:0;font-size:15px;color:var(--dim)}
+.row{background:var(--card);border-radius:10px;padding:14px 16px;font-size:13px;line-height:1.45;align-self:start}
+.top{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center;font-size:15px;margin-bottom:6px}
+.seg{display:flex;border-radius:7px;background:var(--ctl);padding:2px;font-size:13px;font-weight:500;color:var(--dim)}
+.seg span{padding:3px 10px;border-radius:5px}.seg .on{background:var(--on);color:var(--ink)}
+.row div.c{color:var(--dim)}.row div.w{color:var(--warn)}
+.f{font:13px ui-monospace,Menlo,monospace;color:var(--dim);padding-left:14px;overflow-wrap:anywhere}
+.b{text-align:right;margin-top:8px}.b span{display:inline-block;background:var(--ctl);border-radius:6px;padding:4px 12px;font-weight:500}
+@media(max-width:760px){section{grid-template-columns:minmax(0,1fr)}}
+</style></head><body><main>
+<h1>Automations commit themselves</h1>
+<p class="lead">Project Setup → Workflow → Automations. The picker stays as it is today. In a folder set to In Git, the row gains status lines and one button, shown only when something is left to do. Sample data.</p>
+<div id="list"></div>
+</main><script>{
+const dir='.watchtower/automations/';
+const S=[
+['Everything is in git','Saving, editing or deleting a recipe in the app commits that one file and pushes it. No button.',[],[],''],
+['Recipe added outside the app','An agent or a hand edit put it there, or it was there before this feature. The app does not commit it by itself.',['Not committed:'],['triage.md'],'Commit and Push'],
+['Another branch, a merge or a rebase','The recipe is saved and works. The app never commits to a branch other than the default one. The button returns once the folder is back on main.',['Not committed: this folder is on feature/login, not main.'],['triage.md'],''],
+['Origin moved ahead, or no network','The commit is made and stays on this Mac. The app never pulls, rebases or force-pushes.',['Not pushed: origin/main has newer commits. Pull, then push.'],['triage.md'],'Push'],
+['A repository check said no','The repository\'s own git hooks run, as they do in a terminal. In Watchtower\'s repository the pre-push hook is Leak Check.',['Not pushed: the pre-push hook refused it.','triage.md:12: email address outside the allowlist'],['triage.md'],'Push'],
+['Your own commits are waiting','Pushing the recipe would push your unfinished work too, so the app commits and stops.',['Not pushed: main has 2 other commits that are not pushed. Push them yourself.'],['triage.md'],'']];
+document.getElementById('list').innerHTML=S.map(([h,p,w,f,b])=>`<section><div><h2>${h}</h2><p>${p}</p></div><div class="row"><div class="top">acme-app<div class="seg"><span class="on">In Git</span><span>Only on This Mac</span></div></div><div class="c">New automations are saved here.</div><div class="c">Recipes saved in the app are committed and pushed to main.</div><div class="c">Applies to every checkout of this repository on this Mac, session worktrees included.</div>${w.map(x=>`<div class="w">${x}</div>`).join('')}${f.map(x=>`<div class="f">${dir+x}</div>`).join('')}${b?`<div class="b"><span>${b}</span></div>`:''}</div></section>`).join('');
+}</script></body></html>
