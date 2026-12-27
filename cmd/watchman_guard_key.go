@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"watchtower/internal/db"
 	"watchtower/internal/shellread"
 	"watchtower/internal/watchmanact"
 )
@@ -30,6 +31,12 @@ func guardKey(tool, cwd string, input json.RawMessage) string {
 // mergeGuardKey names the one merge command the owner allowed. The command
 // names its repository itself, so the key holds no folder.
 func mergeGuardKey(command string) string { return watchmanact.MergePassKey(command) }
+
+// mergeCheckKey names Watchman's check of the pull request pr: however the
+// agent writes the merge, one check of it is open. It is never a pass's key.
+func mergeCheckKey(pr *db.GuardPR) string {
+	return guardHash(fmt.Sprintf("merge check\x00%s\x00%s\x00%d", pr.Host, strings.ToLower(pr.Repo), pr.Number))
+}
 
 // ownersPassKeys are the keys an owner's pass for the call may have: its own,
 // and for a command the one of a merge he allowed.

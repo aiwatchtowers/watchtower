@@ -46,8 +46,13 @@ const (
 // workbench is learning, when the attempts are used up or when the stored
 // call cannot be read; otherwise the model's allow or deny. A failed attempt
 // goes back to the queue, the last one and a provider that would not run the
-// call refuse. A stopping worker gives the item back.
+// call refuse. A stopping worker gives the item back. A merge is checked by
+// guardMergeCheck.
 func (j *job) guardCheck(ctx context.Context) {
+	if j.it.MergePR != nil {
+		j.guardMergeCheck(ctx, *j.it.MergePR)
+		return
+	}
 	call, err := ReadGuardCheckedCall(j.it.GuardText)
 	if err != nil {
 		j.guardNotChecked(ctx, guardCallText(j.it.Question), "the stored call could not be read")
@@ -135,21 +140,30 @@ func (j *job) guardNotChecked(ctx context.Context, call, errText string) {
 }
 
 // answerGuard stores the answer, with the owner's item when it is the
-// GuardFailuresToTell-th failure in a row, then types its line. An answer
-// that cannot be stored sends the item back to the queue.
+// GuardFailuresToTell-th failure in a row, then types its line.
 func (j *job) answerGuard(ctx context.Context, call string, allow bool, o db.WatchmanOutcome) {
+	j.endGuard(ctx, allow, guardAnswerLine(allow, call, o.Rationale), func(tx *sql.Tx, now time.Time) (bool, error) {
+		done, err := j.t.d.DB.AnswerGuardCheckTx(tx, j.it.ID, j.lease, allow, o, now)
+		if err != nil || !done {
+			return done, err
+		}
+		return true, j.tellFailingChecksTx(tx, o.Error, now)
+	})
+}
+
+// endGuard ends the check with write, which reports false once the lease is
+// lost, then types line. An end that cannot be stored sends the item back to
+// the queue. allow: the check gave a pass.
+func (j *job) endGuard(ctx context.Context, allow bool, line string, write func(tx *sql.Tx, now time.Time) (bool, error)) {
 	t, now := j.t, j.now()
 	// Before the commit: from then on a stall ping would find it untold.
 	t.guardLines.Store(j.it.ID, true)
 	err := t.d.DB.WithTx(func(tx *sql.Tx) error {
-		done, err := t.d.DB.AnswerGuardCheckTx(tx, j.it.ID, j.lease, allow, o, now)
-		if err != nil {
-			return err
-		}
-		if !done {
+		done, err := write(tx, now)
+		if err == nil && !done {
 			return errLeaseLost
 		}
-		return j.tellFailingChecksTx(tx, o.Error, now)
+		return err
 	})
 	if err != nil {
 		t.guardLines.Delete(j.it.ID)
@@ -164,7 +178,6 @@ func (j *job) answerGuard(ctx context.Context, call string, allow bool, o db.Wat
 		}
 		return
 	}
-	line := guardAnswerLine(allow, call, o.Rationale)
 	delivery, unsure := t.d.Answerer.DeliverLineTracked(ctx, j.it.SessionID, line, t.guardLineStill(j.it, allow), func(delivery string) {
 		t.guardLineEnded(j.it.ID, delivery)
 	})
@@ -259,7 +272,8 @@ func guardCallText(question string) string {
 
 // lostGuardAnswers is what the next stall ping of session id adds: the lines
 // of the answers that never reached it for sure ("" = none). A pass that ran
-// out is given again, once, for GuardPassFor from now. told hears how the ping
+// out is given again, once, for GuardPassFor from now; a merge's is not, the
+// agent runs it again for a new check. told hears how the ping
 // went: typed, the answers are told; in any other case the passes end again as
 // before and the next ping gives them.
 func (t *Twin) lostGuardAnswers(id int64, now time.Time) (text string, told func(delivery string)) {
@@ -275,6 +289,11 @@ func (t *Twin) lostGuardAnswers(id int64, now time.Time) (text string, told func
 		if len(ids) == guardPingAnswers {
 			break
 		}
+		if a.MergePR != nil && a.Allow && !a.PassUntil.After(now) {
+			ids = append(ids, a.ID)
+			text += " " + guardMergeAgainLine(*a.MergePR)
+			continue
+		}
 		if a.Allow && !a.PassUntil.After(now) {
 			ok, err := t.d.DB.MoveGuardPass(a.ID, a.PassUntil, now.Add(GuardPassFor))
 			if err != nil {
@@ -286,7 +305,11 @@ func (t *Twin) lostGuardAnswers(id int64, now time.Time) (text string, told func
 			renewed = append(renewed, a)
 		}
 		ids = append(ids, a.ID)
-		text += " " + guardAnswerLine(a.Allow, guardCallText(a.Question), a.Reason)
+		if a.Allow && a.MergePR != nil {
+			text += " " + guardMergeLine(*a.MergePR)
+		} else {
+			text += " " + guardAnswerLine(a.Allow, guardCallText(a.Question), a.Reason)
+		}
 	}
 	return text, func(delivery string) {
 		if lineTyped(delivery) {

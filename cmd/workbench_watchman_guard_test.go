@@ -528,6 +528,11 @@ func (s blockedGuardStore) WatchmanExtraLimits() ([]db.WatchmanExtraLimit, error
 	return nil, nil
 }
 
+func (s blockedGuardStore) WatchmanAutoMerge(int64) (string, error) {
+	<-s.release
+	return "", errors.New("database is locked")
+}
+
 func (s blockedGuardStore) ParkWatchmanGuard(db.WatchmanItem, time.Time) error {
 	<-s.release
 	return nil
@@ -866,7 +871,7 @@ func TestWatchmanGuard_OpenCodePatchOneRefused(t *testing.T) {
 			in, err := readHookEvent(context.Background(), strings.NewReader(envelope(t, "tool.execute.before", "", c.payload, "cwd", folder)),
 				hookStdinLimit, hookModule(t, "opencode"))
 			require.NoError(t, err)
-			his, err := stillWatchmans(store.reopened(t), id, in)
+			his, err := stillWatchmans(store.reopened(t), id, in, false)
 			require.NoError(t, err)
 			assert.Equal(t, c.want == checkingText(1), his)
 		})

@@ -765,14 +765,18 @@ const WatchmanMergeCallPrefix = "gh pr merge called "
 // Watchman's merge step merged or called the merge on: every merge item
 // carrying the merge-call mark, whatever its state, and every one finished
 // merged with a "PR #<n> into <base>" choice that is not the owner's
-// (WatchmanOwnerMergeRationale). The git learning source leaves them out (WATCHMAN-03).
+// (WatchmanOwnerMergeRationale); and every one the agent merged by Watchman's
+// pass (AllowGuardMergeTx). The git learning source leaves them out (WATCHMAN-03).
 func (db *DB) WatchmanMergedPRNumbers(ctx context.Context, workbenchID, folderID int64) (map[int64]bool, error) {
 	home, err := db.homeFolderOrZero(ctx, workbenchID)
 	if err != nil {
 		return nil, fmt.Errorf("reading the home folder of workbench %d: %w", workbenchID, err)
 	}
-	rows, err := db.QueryContext(ctx, `SELECT wi.choice, wi.error, wi.outcome, wi.rationale FROM watchman_items wi
-		WHERE wi.kind = 'merge' AND wi.workbench_id = :wb AND `+watchmanMergeFolderSQL+` = :folder`,
+	rows, err := db.QueryContext(ctx, `SELECT wi.choice, wi.error, wi.outcome, wi.rationale,
+			CASE WHEN wi.kind = 'guard' AND json_valid(wi.merge_pr) THEN COALESCE(json_extract(wi.merge_pr, '$.number'), 0) ELSE 0 END
+		FROM watchman_items wi
+		WHERE (wi.kind = 'merge' OR (wi.kind = 'guard' AND wi.merge_pr != '' AND wi.pass_by = '`+GuardByWatchman+`' AND wi.pass_used_at IS NOT NULL))
+		  AND wi.workbench_id = :wb AND `+watchmanMergeFolderSQL+` = :folder`,
 		sql.Named("wb", workbenchID), sql.Named("home", home), sql.Named("folder", folderID))
 	if err != nil {
 		return nil, fmt.Errorf("reading Watchman's merges on workbench %d: %w", workbenchID, err)
@@ -781,10 +785,14 @@ func (db *DB) WatchmanMergedPRNumbers(ctx context.Context, workbenchID, folderID
 	out := map[int64]bool{}
 	for rows.Next() {
 		var choice, errText, outcome, rationale string
-		if err := rows.Scan(&choice, &errText, &outcome, &rationale); err != nil {
+		var n int64
+		if err := rows.Scan(&choice, &errText, &outcome, &rationale, &n); err != nil {
 			return nil, err
 		}
-		var n int64
+		if n > 0 {
+			out[n] = true
+			continue
+		}
 		if strings.HasPrefix(errText, WatchmanMergeCallPrefix) {
 			if _, err := fmt.Sscanf(strings.TrimPrefix(errText, WatchmanMergeCallPrefix), "#%d", &n); err == nil && n > 0 {
 				out[n] = true

@@ -1726,13 +1726,13 @@ func (t *Twin) fixAgent(it db.WatchmanItem, r *StartReq) error {
 // stillWanted is the "task still wanted" check before a merge (stillwanted.go).
 
 // deferFor puts the item back for d, its attempt unspent: it waits for the
-// agent, GitHub or CI. While the merge is the owner's, who may take days, a
+// agent, GitHub or CI. While the merge is the owner's, who may take days, or for the agent's own, a
 // pass that got here also clears earlier failures: only failures in a row
 // park it (a merge already called keeps its count).
 func (j *job) deferFor(d time.Duration) {
 	notBefore := j.now().Add(d)
 	owner, err := j.leftToOwner()
-	fresh := err == nil && owner && !isMergeMark(j.it.Error)
+	fresh := err == nil && (owner || j.it.Kind == "guard") && !isMergeMark(j.it.Error)
 	if _, err := j.t.d.DB.DeferWatchmanItem(j.it.ID, j.lease, notBefore, 0, false, fresh, j.it.OwnerMergeAsk, j.now()); err != nil {
 		log.Printf("watchman twin: %v", err)
 		return
