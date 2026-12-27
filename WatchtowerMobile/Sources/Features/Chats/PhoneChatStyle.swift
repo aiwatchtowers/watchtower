@@ -5,7 +5,7 @@ import SwiftUI
 /// chips through this, from the phone's DesignSystem (`Card`, `ChatCardButtonStyle`, the chip on `Fill.card`).
 /// Injected once on the conversation screen and its sheets (`ChatConversationView.style`).
 struct PhoneChatStyle: ChatUIStyle {
-    /// Which chat it draws: the Watchman chat's Send is in Watchman's purple.
+    /// Which chat it draws: the Watchman chat's round button, Send and Stop, is in Watchman's purple.
     enum Look { case chat, watchman }
     var look = Look.chat
 

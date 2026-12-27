@@ -85,7 +85,7 @@ The big AI chat on the iPhone is full of buttons: Copy, Edit, Regenerate, Ask ab
 - The button is round: an arrow for Send, a square for Stop. Its accessibility labels stay "Send" and "Stop", its ids stay `chat.composer.send` and `chat.composer.stop`. Which of the two shows, and when it is off, does not change.
 - The title of the chat opens a menu: the model choices of today's pill, then Project. A new chat picks its project there; a saved chat shows its project as a line that cannot be pressed. While a turn runs the model choices are off.
 - With no model list yet and nothing to choose, the title is plain text.
-- The Watchman chat's title offers the model only. The Inbox Tune chat has no model choice today and gets none.
+- The Watchman chat's title offers the model only. Its own two-line header takes the title's place, so there the same menu hangs on the header. The Inbox Tune chat has no model choice today and gets none.
 - Over the field, a routing line shows only when there is something to know: the reply came from another provider than the one asked for, the provider lacks something, the fallback card, a failed status, a failed **Use preferred**, and today's two warnings: commands and file edits need Claude (`builtinsNeedClaudeLine`), and claude.ai tools are not available on the fallback provider (`nativeToolsNotice`). "Current provider: …" no longer shows when it is the one asked for. With no line the strip takes no height.
 
 ## How it is built
