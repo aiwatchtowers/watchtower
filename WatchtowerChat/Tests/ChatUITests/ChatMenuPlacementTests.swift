@@ -1,4 +1,4 @@
-import CoreGraphics
+import SwiftUI
 import WatchtowerDesign
 import XCTest
 @testable import ChatUI
@@ -8,6 +8,8 @@ final class ChatMenuPlacementTests: XCTestCase {
     private let area = CGRect(x: 0, y: 0, width: 390, height: 700)
     private let menu = CGSize(width: 200, height: 180)
     private let gap = Spacing.compact
+    /// The menu never touches the end of the area.
+    private let edge = Spacing.regular
 
     private func place(_ bubble: CGRect, in area: CGRect? = nil, trailing: Bool = false) -> (bubble: CGRect, menu: CGRect) {
         let area = area ?? self.area
@@ -16,6 +18,7 @@ final class ChatMenuPlacementTests: XCTestCase {
         XCTAssertTrue(area.contains(placed.menu), "\(placed.menu)")
         XCTAssertEqual(placed.menu.size, menu, "the menu is always whole")
         XCTAssertEqual(placed.menu.minY, placed.bubble.maxY + gap)
+        XCTAssertGreaterThanOrEqual(area.maxY - placed.menu.maxY, edge)
         return placed
     }
 
@@ -28,8 +31,8 @@ final class ChatMenuPlacementTests: XCTestCase {
 
     func testPlacementNearBottom() {
         let placed = place(CGRect(x: 16, y: 620, width: 240, height: 60))
-        XCTAssertEqual(placed.bubble, CGRect(x: 16, y: 700 - 180 - gap - 60, width: 240, height: 60))
-        XCTAssertEqual(placed.menu.maxY, 700)
+        XCTAssertEqual(placed.bubble, CGRect(x: 16, y: 700 - edge - 180 - gap - 60, width: 240, height: 60))
+        XCTAssertEqual(placed.menu.maxY, 700 - edge)
     }
 
     func testPlacementNearTop() {
@@ -41,20 +44,20 @@ final class ChatMenuPlacementTests: XCTestCase {
     func testPlacementTallIsCut() {
         let area = CGRect(x: 0, y: 50, width: 390, height: 650)
         let placed = place(CGRect(x: 16, y: -300, width: 340, height: 1_500), in: area)
-        XCTAssertEqual(placed.bubble, CGRect(x: 16, y: 50, width: 340, height: 650 - 180 - gap))
-        XCTAssertEqual(placed.menu.maxY, 700)
+        XCTAssertEqual(placed.bubble, CGRect(x: 16, y: 50, width: 340, height: 650 - edge - 180 - gap))
+        XCTAssertEqual(placed.menu.maxY, 700 - edge)
     }
 
     func testPlacementKeyboardUp() {
         let area = CGRect(x: 0, y: 0, width: 390, height: 350)
         let placed = place(CGRect(x: 16, y: 280, width: 240, height: 60), in: area)
-        XCTAssertEqual(placed.bubble, CGRect(x: 16, y: 350 - 180 - gap - 60, width: 240, height: 60))
+        XCTAssertEqual(placed.bubble, CGRect(x: 16, y: 350 - edge - 180 - gap - 60, width: 240, height: 60))
     }
 
     func testPlacementLandscape() {
         let area = CGRect(x: 0, y: 0, width: 844, height: 300)
         let placed = place(CGRect(x: 60, y: 100, width: 600, height: 240), in: area)
-        XCTAssertEqual(placed.bubble, CGRect(x: 60, y: 0, width: 600, height: 300 - 180 - gap))
+        XCTAssertEqual(placed.bubble, CGRect(x: 60, y: 0, width: 600, height: 300 - edge - 180 - gap))
     }
 
     func testPlacementTrailing() {
@@ -82,13 +85,37 @@ final class ChatMenuPlacementTests: XCTestCase {
         XCTAssertTrue(area.contains(placed.menu))
     }
 
-    /// A menu higher than the free area (the largest text, landscape with the keyboard) is cut to it and scrolls.
+    /// A menu higher than the free area (the largest text, landscape with the keyboard) is cut to it, the gap under it too, and
+    /// scrolls.
     func testPlacementCutsAMenuHigherThanTheArea() {
         let area = CGRect(x: 0, y: 40, width: 844, height: 120)
         let placed = ChatMenuPlacement.place(bubble: CGRect(x: 60, y: 90, width: 600, height: 60), menu: menu, area: area,
                                              trailing: false)
-        XCTAssertEqual(placed.menu, CGRect(x: 60, y: 40, width: 200, height: 120))
+        XCTAssertEqual(placed.menu, CGRect(x: 60, y: 40, width: 200, height: 120 - edge))
         XCTAssertEqual(placed.bubble.height, 0)
         XCTAssertTrue(area.contains(placed.bubble))
+    }
+
+    // MARK: - The end of a cut piece
+
+    private let copy = CGRect(x: 0, y: 0, width: 300, height: 400)
+
+    func testAWholePieceIsNotRounded() {
+        let whole = ChatLiftedShape(isCut: false, isOwner: false, inset: 40).path(in: copy)
+        XCTAssertEqual(whole, Rectangle().path(in: copy))
+    }
+
+    /// The bubble ends before the copy does, on the side away from its own edge.
+    func testACutPieceHasTheBubblesCorners() {
+        for isOwner in [false, true] {
+            let cut = ChatLiftedShape(isCut: true, isOwner: isOwner, inset: 40).path(in: copy)
+            let bubble = CGRect(x: isOwner ? 40 : 0, y: 0, width: 260, height: 400)
+            XCTAssertEqual(cut.boundingRect.minX, bubble.minX, accuracy: 0.5)
+            XCTAssertEqual(cut.boundingRect.maxX, bubble.maxX, accuracy: 0.5)
+            XCTAssertTrue(cut.contains(CGPoint(x: bubble.midX, y: 399)))
+            for x in [bubble.minX + 1, bubble.maxX - 1] {
+                XCTAssertFalse(cut.contains(CGPoint(x: x, y: 399)), "a square corner at \(x)")
+            }
+        }
     }
 }

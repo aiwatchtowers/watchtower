@@ -295,13 +295,15 @@ public struct ChatMessageRow: View {
         ChatMessageMenu.items(message: message, rowActions: rowActions, siblings: message.siblings, isTurnRunning: isTurnRunning)
     }
 
-    /// The piece with this id as the row draws it, for the open menu; nil when the message has no such piece now.
-    func piece(_ id: String, style: any ChatUIStyle) -> AnyView? {
-        if isOwner { return id == Self.ownPieceID ? AnyView(ownerBubble) : nil }
+    /// The piece with this id as the row draws it, for the open menu, and whether it is a bubble or a card; nil when the
+    /// message has no such piece now.
+    func piece(_ id: String, style: any ChatUIStyle) -> (view: AnyView, kind: ChatReplyPiece.Kind)? {
+        if isOwner { return id == Self.ownPieceID ? (AnyView(ownerBubble), .bubble) : nil }
         if let artifact = Self.editedCards(of: message).first(where: { Self.editedPieceID(Self.editedCardID($0)) == id }) {
-            return AnyView(editedCard(artifact))
+            return (AnyView(editedCard(artifact)), .page)
         }
-        return ChatReplyPieces.split(parts, context: context).first { $0.id == id }.map { drawn($0, style: style) }
+        guard let piece = ChatReplyPieces.split(parts, context: context).first(where: { $0.id == id }) else { return nil }
+        return (drawn(piece, style: style), piece.kind)
     }
 
     /// "Version 2 of 2"; nil for a message with one version.

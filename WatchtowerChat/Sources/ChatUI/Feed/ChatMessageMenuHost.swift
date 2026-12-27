@@ -36,8 +36,8 @@ private struct ChatMessageMenuHost: ViewModifier {
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { menu.sizeChanged($0) }
                 .overlay {
                     if let open {
-                        ChatMessageMenuLayer(lifted: open.lifted, piece: open.piece, label: open.label, items: open.items,
-                                             isOwner: open.isOwner, onClose: menu.close, onChoose: choose)
+                        ChatMessageMenuLayer(lifted: open.lifted, piece: open.piece, inset: open.inset, label: open.label,
+                                             items: open.items, isOwner: open.isOwner, onClose: menu.close, onChoose: choose)
                     }
                 }
                 .onChange(of: messages.map(\.id)) { menu.messagesChanged(messages) }
@@ -56,6 +56,7 @@ private struct ChatMessageMenuHost: ViewModifier {
     private struct Open {
         let lifted: ChatMessageMenuModel.Lifted
         let piece: AnyView
+        let inset: CGFloat
         let label: String
         let items: [ChatMessageMenuItem]
         let isOwner: Bool
@@ -65,12 +66,13 @@ private struct ChatMessageMenuHost: ViewModifier {
     private var open: Open? {
         guard let lifted = menu.lifted,
               let row = ChatFeedRows(messages: messages, context: context).messageRow(id: lifted.messageID),
-              let piece = lifted.title.map({ style.replyBubble(AnyView(Text($0))) }) ?? row.piece(lifted.pieceID, style: style)
+              let piece = lifted.title.map({ (view: style.replyBubble(AnyView(Text($0))), kind: .bubble) })
+                ?? row.piece(lifted.pieceID, style: style)
         else { return nil }
         let items = row.menuItems
         guard !items.isEmpty else { return nil }
-        return Open(lifted: lifted, piece: piece, label: lifted.title ?? ChatMessageMenu.copyText(row.message), items: items,
-                    isOwner: row.message.role == "user")
+        return Open(lifted: lifted, piece: piece.view, inset: piece.kind == .bubble ? style.bubbleInset : 0,
+                    label: lifted.title ?? ChatMessageMenu.copyText(row.message), items: items, isOwner: row.message.role == "user")
     }
 
     /// The menu is closed first: what the choice opens (the passage sheet) must not find it there.

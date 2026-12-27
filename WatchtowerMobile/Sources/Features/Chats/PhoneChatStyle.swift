@@ -82,12 +82,12 @@ extension PhoneChatStyle {
     func ownerBubble(_ content: AnyView) -> AnyView {
         AnyView(
             Self.bubble(content.foregroundStyle(.white, .white, .white).tint(.white), fill: ChatBubble.fill(.owner) ?? .accentColor)
-                .padding(.leading, Spacing.hero)
+                .padding(.leading, bubbleInset)
         )
     }
 
     func replyBubble(_ content: AnyView) -> AnyView {
-        AnyView(Self.bubble(HuggingWidth { content }, fill: PhoneSurface.replyBubble).padding(.trailing, Spacing.hero))
+        AnyView(Self.bubble(HuggingWidth { content }, fill: PhoneSurface.replyBubble).padding(.trailing, bubbleInset))
     }
 
     private static func bubble(_ content: some View, fill: Color) -> some View {
@@ -100,6 +100,7 @@ extension PhoneChatStyle {
     /// What the tower did is a quiet line over its answer.
     var stepsFirst: Bool { true }
     var actionsInMenu: Bool { true }
+    var bubbleInset: CGFloat { Spacing.hero }
     var stepsHeaderColor: Color? { PhoneTone.secondary.color }
 
     /// The error's words and buttons without a card of their own: the reply's bubble is around them.

@@ -6,12 +6,18 @@ import WatchtowerDesign
 struct ChatMessageMenuLayer: View {
     let lifted: ChatMessageMenuModel.Lifted
     let piece: AnyView
+    /// The free width in the piece beside its bubble (`ChatUIStyle.bubbleInset`); 0 for a card.
+    let inset: CGFloat
     /// The copy's words for VoiceOver; empty for a message of files alone.
     let label: String
     let items: [ChatMessageMenuItem]
     let isOwner: Bool
     let onClose: () -> Void
     let onChoose: (ChatMessageMenuItem) -> Void
+    /// What is left of a cut piece at its very end, in the mask: enough to see the round corners.
+    private static let fadeEnd = 0.1
+    /// The piece's own height, before any cut.
+    @State private var wholeHeight: CGFloat = 0
 
     var body: some View {
         GeometryReader { geo in
@@ -35,20 +41,51 @@ struct ChatMessageMenuLayer: View {
         .accessibilityIdentifier("chat.menu.layer")
     }
 
-    /// Cut at the bottom when the place is lower than the piece. It is a picture: its buttons and links do nothing, and
-    /// VoiceOver reads it as one text.
+    /// Cut at the bottom when the place is lower than the piece, and then with round corners and a fade. It is a
+    /// picture: its buttons and links do nothing, and VoiceOver reads it as one text.
     private var copy: some View {
         piece
             .environment(\.chatTextSelectable, false)
             .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { wholeHeight = $0 }
             .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
-            .clipped()
+            .mask {
+                GeometryReader { geo in
+                    let isCut = wholeHeight > geo.size.height + 1
+                    ChatLiftedShape(isCut: isCut, isOwner: isOwner, inset: inset)
+                        .fill(isCut ? AnyShapeStyle(Self.fade(height: geo.size.height)) : AnyShapeStyle(.black))
+                }
+            }
             // Without it VoiceOver's frame is the whole of a cut piece, over the menu.
             .contentShape(.accessibility, Rectangle())
             .allowsHitTesting(false)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(label.isEmpty ? "Message" : label)
             .accessibilityIdentifier("chat.menu.lifted")
+    }
+
+    /// The end of a cut piece goes out over its last lines: there is more of it.
+    private static func fade(height: CGFloat) -> LinearGradient {
+        let length = min(Spacing.hero, height / 2)
+        return LinearGradient(stops: [
+            .init(color: .black, location: height > 0 ? 1 - length / height : 1),
+            .init(color: .black.opacity(fadeEnd), location: 1)
+        ], startPoint: .top, endPoint: .bottom)
+    }
+}
+
+/// What shows of the lifted piece: all of it, or, when it is cut, its bubble with round corners. `inset` is the free
+/// width beside the bubble: before an owner's, after a reply's.
+struct ChatLiftedShape: Shape {
+    let isCut: Bool
+    let isOwner: Bool
+    let inset: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        guard isCut else { return Rectangle().path(in: rect) }
+        let bubble = CGRect(x: rect.minX + (isOwner ? inset : 0), y: rect.minY,
+                            width: max(0, rect.width - inset), height: rect.height)
+        return RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous).path(in: bubble)
     }
 }
 

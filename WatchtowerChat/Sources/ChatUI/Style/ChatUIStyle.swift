@@ -40,6 +40,9 @@ public protocol ChatUIStyle {
     /// A message's actions open in a menu on a long press (the phone) and its row shows no buttons. It needs a
     /// `chatMessageMenuHost` around the feed; without one the row keeps its buttons.
     var actionsInMenu: Bool { get }
+    /// The free width beside a bubble, inside `ownerBubble` (before it) and `replyBubble` (after it): the open menu
+    /// rounds the end of a bubble it had to cut.
+    var bubbleInset: CGFloat { get }
     /// The colour of the "Worked · N steps" words (grey on the phone); nil keeps the system's.
     var stepsHeaderColor: Color? { get }
     /// One tool step's line drawn by the app (the Mac's embedded chats name the call from its arguments); nil draws
@@ -179,6 +182,7 @@ extension ChatUIStyle {
 
     public var stepsFirst: Bool { false }
     public var actionsInMenu: Bool { false }
+    public var bubbleInset: CGFloat { 0 }
     public var stepsHeaderColor: Color? { nil }
     public func stepLine(_ step: ChatStepLine, turnRunning: Bool) -> AnyView? { nil }
 
