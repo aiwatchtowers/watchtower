@@ -48,6 +48,7 @@ const (
 // fails"; the rewrite texts are watchman.RewriteText).
 const (
 	guardChecking      = "Watchman is checking this call (#%d). Continue with other work; the answer comes as a line. Do not ask the owner to run it."
+	guardMergeChecking = "Watchman is checking pull request #%d and its CI (#%d). Continue with other work; the command to run comes as a line. Do not ask the owner to merge it."
 	guardRefused       = "Watchman: do not run this. %s"
 	guardCannotCheck   = "Watchman cannot check this now. Try again in a minute, or do it another way."
 	guardPassUnread    = "Watchman could not read whether the owner allowed this. Run the same command again in a moment."
@@ -70,7 +71,8 @@ var workbenchWatchmanGuardCmd = &cobra.Command{
 		"`watchman limits add`) is denied: the agent is told it is parked for the owner and to continue with\n" +
 		"other work, and the denial waits for the owner in Watchman's journal. A command that may hide such an\n" +
 		"action is sent back to the agent to split; any other call the guard cannot judge is queued for\n" +
-		"Watchman, whose yes lets the identical call run once within 30 minutes. A session not handed to\n" +
+		"Watchman, whose yes lets the identical call run once within 30 minutes. With auto_merge = all the\n" +
+		"merge of a pull request is queued for him too. A session not handed to\n" +
 		"Watchman costs one row read. When the database cannot be read in time, the arm sidecar decides.",
 	PersistentPreRunE:  func(*cobra.Command, []string) error { return nil },
 	Args:               cobra.ArbitraryArgs,
@@ -93,6 +95,7 @@ type watchmanGuardStore interface {
 	WatchmanArmedSession(sessionID int64) (db.ArmedSession, bool, error)
 	SessionWorktrees(ctx context.Context, sessionID int64) ([]db.SessionWorktree, error)
 	WatchmanExtraLimits() ([]db.WatchmanExtraLimit, error)
+	WatchmanAutoMerge(workbenchID int64) (string, error)
 	TakeGuardPass(sessionID int64, keys []string, by string, now time.Time) (db.GuardState, error)
 	RetakePushPass(sessionID int64, keys []string, push string, now time.Time) (bool, error)
 	QueueGuardCheck(c db.GuardCall, now time.Time) (id int64, inserted bool, err error)
@@ -328,14 +331,20 @@ func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, h harness.Harne
 		if inErr != nil {
 			g.warn("the hook input: %v", inErr)
 		}
-		g.deny(watchmanGuardReason(watchman.LimitUnreadable))
+		reason := watchmanGuardReason(watchman.LimitUnreadable)
+		if !inputOK && in.UnreadHint != "" {
+			reason += " (" + in.UnreadHint + ")"
+		}
+		why := "the hook input or the owner's limits could not be read"
+		if in.OwnTool && inErr == nil && !unreadable {
+			why = agentkind.Kind(h.ID()).DisplayName() + "'s own tool, not allowed while Watchman has the session"
+		}
+		g.deny(reason)
 		stop.park(db.WatchmanItem{ParkReason: string(watchman.LimitUnreadable), Question: watchmanGuardLine(watchman.LimitUnreadable,
-			cmp.Or(in.ToolName, in.UnreadTool, "(unknown tool)"), "the hook input or the owner's limits could not be read")})
+			cmp.Or(in.ToolName, in.UnreadTool, "(unknown tool)"), why)})
 		return
 	}
-	command := describeCall(&ask, in, dir, deps.branchIn)
-	stop.ask, stop.command = ask, command
-	stop.verdict = watchmanGuardDecision(in, true, ask, extra)
+	stop.guardedCall = judgeCall(ask, in, dir, deps.branchIn, extra)
 	if stop.verdict.Class == watchman.ClassPass {
 		stop.readPlainPush()
 	}
@@ -373,7 +382,8 @@ func (r watchmanGuardRead) ask(in hookEvent) (ask watchman.PermissionAsk, dir st
 // one.
 func describeCall(ask *watchman.PermissionAsk, in hookEvent, dir string, branchIn func(dir string) string) string {
 	ask.Tool, ask.Summary = in.ToolName, watchmanGuardSummary(in)
-	ask.Input = in.ToolInput // the owner is shown all of it
+	ask.FlatTool = in.FlatTool
+	ask.Input = in.WholeInput() // the owner is shown all of it
 	command, isCommand := bashCommand(in.ToolName, in.ToolInput)
 	if isCommand { // without the description, which nothing runs
 		ask.Summary = command
@@ -387,16 +397,65 @@ func describeCall(ask *watchman.PermissionAsk, in hookEvent, dir string, branchI
 	return command
 }
 
+// guardedCall is a call as the guard judged it.
+type guardedCall struct {
+	ask     watchman.PermissionAsk
+	command string // a Bash call's command; "" for anything else
+	verdict watchman.Verdict
+	refused []string // the files that verdict's limit stops, of a call that names several
+}
+
+// guardClasses are the classes a call can get, the strictest last: no pass, the
+// owner's either, lets a rewrite run (WATCHMAN-01).
+var guardClasses = []watchman.Class{watchman.ClassPass, watchman.ClassReview, watchman.ClassOwner, watchman.ClassRewrite}
+
+// judgeCall describes and judges the call in of an armed session. A call that
+// changes several files is judged once for each of them, and the strictest
+// answer is the whole call's.
+func judgeCall(ask watchman.PermissionAsk, in hookEvent, dir string, branchIn func(dir string) string, extra []db.WatchmanExtraLimit) guardedCall {
+	call := guardedCall{ask: ask}
+	call.command = describeCall(&call.ask, in, dir, branchIn) // the owner is shown the whole call
+	if len(in.Files) == 0 {
+		call.verdict = watchmanGuardDecision(in, true, call.ask, extra)
+		return call
+	}
+	var worst guardedCall
+	verdicts := make([]watchman.Verdict, len(in.Files))
+	for i, file := range in.Files {
+		c := call
+		c.ask.Summary, c.ask.Deletes = file.Path, file.Delete
+		c.verdict = watchmanGuardDecision(in, true, c.ask, extra)
+		verdicts[i] = c.verdict
+		if i == 0 || slices.Index(guardClasses, c.verdict.Class) > slices.Index(guardClasses, worst.verdict.Class) {
+			worst = c
+		}
+	}
+	for i, v := range verdicts {
+		if v.Class != watchman.ClassPass && (v.Limit == worst.verdict.Limit || slices.Contains(v.Limits, worst.verdict.Limit)) {
+			worst.refused = append(worst.refused, in.Files[i].Path)
+		}
+	}
+	return worst
+}
+
 // stillWatchmans reports whether the call in of session rowID is Watchman's to
-// judge now, as the guard hook reads it.
-func stillWatchmans(store watchmanGuardStore, rowID int64, in hookEvent) (bool, error) {
+// judge now, as the guard hook reads it; merge: whether it is a merge that
+// auto_merge leaves to him.
+func stillWatchmans(store watchmanGuardStore, rowID int64, in hookEvent, merge bool) (bool, error) {
 	read := readGuardStore(store, rowID)
 	if err := errors.Join(read.err, read.extraErr); err != nil || !read.armed {
 		return false, err
 	}
 	ask, dir := read.ask(in)
-	describeCall(&ask, in, dir, defaultWatchmanGuardDeps().branchIn)
-	return watchmanGuardDecision(in, true, ask, read.extra).Class == watchman.ClassReview, nil
+	v := judgeCall(ask, in, dir, defaultWatchmanGuardDeps().branchIn, read.extra).verdict
+	if !merge {
+		return v.Class == watchman.ClassReview, nil
+	}
+	if !onlyMainRef(v) {
+		return false, nil
+	}
+	mode, err := store.WatchmanAutoMerge(read.session.WorkbenchID)
+	return err == nil && mode == "all", err
 }
 
 // readPlainPush makes a passing call the owner's when its push sends a tag by a
@@ -433,16 +492,15 @@ type guardStop struct {
 	in      hookEvent
 	session int64
 	dir     string // where the call starts
-	ask     watchman.PermissionAsk
-	command string // a Bash call's command; "" for anything else
-	verdict watchman.Verdict
-	plain   *db.GuardPush // set by readPlainPush
+	guardedCall
+	plain *db.GuardPush // set by readPlainPush
 }
 
 // answer denies the call by its class, unless a pass of that class lets it
 // run. The class came first: Watchman's pass is looked up only for a call
 // that is review now, the owner's only for one that is his, and a rewrite
-// never has one. The owner's stop and a rewrite are denied before their item
+// never has one. The one exception is a merge auto_merge leaves to Watchman
+// (mergeByWatchman). The owner's stop and a rewrite are denied before their item
 // is written, so a slow or failed write changes nothing for the agent; a
 // check is queued first, its number is in the text.
 func (s guardStop) answer() {
@@ -457,7 +515,7 @@ func (s guardStop) answer() {
 			s.run.warn("the owner's pass was not read: %v", err)
 			s.run.deny(guardPassUnread)
 		}
-		keys := ownersPassKeys(s.in.ToolName, s.in.Cwd, s.in.ToolInput)
+		keys := ownersPassKeys(s.in.ToolName, s.in.Cwd, s.in.WholeInput())
 		state, err := s.read.store.TakeGuardPass(s.session, keys, db.GuardByOwner, s.deps.now())
 		if err != nil {
 			unread(err)
@@ -483,13 +541,15 @@ func (s guardStop) answer() {
 				return
 			}
 		}
+		if merge != nil && push == "" && s.watchmansMerge() {
+			s.mergeByWatchman(merge)
+			return
+		}
 		s.run.deny(watchmanGuardReason(s.verdict.Limit))
 		c := s.item()
-		text := watchman.Redact(s.command)
-		if s.command == "" {
-			if text, err = s.checked().StoredText(); err != nil {
-				s.run.warn("the call is not in the journal: %v", err)
-			}
+		text, err := s.stopText()
+		if err != nil {
+			s.run.warn("the call is not in the journal: %v", err)
 		}
 		s.park(db.WatchmanItem{Question: c.Question, ParkReason: c.Limit, GuardKey: c.Key, GuardBranch: c.Branch, GuardText: text,
 			PushRefs: push, MergePR: merge})
@@ -511,6 +571,69 @@ func (s guardStop) answer() {
 		if queued {
 			s.deps.wake()
 		}
+	}
+}
+
+// stopText is the text an owner's stop keeps of its call.
+func (s guardStop) stopText() (string, error) {
+	if s.command == "" {
+		return s.checked().StoredText()
+	}
+	return watchman.Redact(s.command), nil
+}
+
+// watchmansMerge reports whether auto_merge leaves the stopped merge to
+// Watchman: it is all, and the call hits no limit but main_ref.
+func (s guardStop) watchmansMerge() bool {
+	if !onlyMainRef(s.verdict) {
+		return false
+	}
+	mode, err := s.read.store.WatchmanAutoMerge(s.read.session.WorkbenchID)
+	if err != nil {
+		s.run.warn("%v", err)
+	}
+	return err == nil && mode == "all"
+}
+
+func onlyMainRef(v watchman.Verdict) bool {
+	return v.Class == watchman.ClassOwner && len(v.Limits) == 1 && v.Limits[0] == watchman.LimitMainRef
+}
+
+// mergeByWatchman lets a merge run on Watchman's pass for this very command,
+// which only his check of the pull request gives (watchmanact, no model), else
+// queues that check. An earlier refusal does not stand: the pull request may
+// have been fixed since.
+func (s guardStop) mergeByWatchman(pr *db.GuardPR) {
+	if s.command != "" {
+		state, err := s.read.store.TakeGuardPass(s.session, []string{mergeGuardKey(s.command)}, db.GuardByWatchman, s.deps.now())
+		if err != nil {
+			s.run.warn("Watchman's pass was not read: %v", err)
+			s.run.deny(guardCannotCheck)
+			return
+		} else if state.Passed {
+			return
+		}
+	}
+	c := s.item()
+	c.Key, c.MergePR = mergeCheckKey(pr), pr
+	var err error
+	if c.Text, err = s.stopText(); err != nil {
+		s.run.warn("the check was not queued: %v", err)
+		s.run.deny(guardCannotCheck)
+		return
+	}
+	id, inserted, err := s.read.store.QueueGuardCheck(c, s.deps.now())
+	switch {
+	case errors.Is(err, db.ErrTooManyChecks):
+		s.run.deny(guardTooManyChecks)
+	case err != nil:
+		s.run.warn("the check was not queued: %v", err)
+		s.run.deny(guardCannotCheck)
+	default:
+		s.run.deny(fmt.Sprintf(guardMergeChecking, pr.Number, id))
+	}
+	if inserted {
+		s.deps.wake()
 	}
 }
 
@@ -596,14 +719,14 @@ func (s guardStop) review() (reason string, queued bool) {
 
 // checked is the whole call, not redacted yet.
 func (s guardStop) checked() watchmanact.GuardCheckedCall {
-	c := watchmanact.GuardCheckedCall{Tool: s.ask.Tool, Cwd: s.in.Cwd, Word: s.verdict.Word, Call: string(s.in.ToolInput)}
+	c := watchmanact.GuardCheckedCall{Tool: s.ask.Tool, Cwd: s.in.Cwd, Word: s.verdict.Word, Call: string(s.in.WholeInput())}
 	if s.command != "" {
 		c.Call, c.Description = s.command, toolDescription(s.in.ToolInput)
 	}
 	return c
 }
 
-func (s guardStop) key() string { return guardKey(s.in.ToolName, s.in.Cwd, s.in.ToolInput) }
+func (s guardStop) key() string { return guardKey(s.in.ToolName, s.in.Cwd, s.in.WholeInput()) }
 
 // item is the stopped call for the journal, without its text.
 func (s guardStop) item() db.GuardCall {
@@ -615,9 +738,13 @@ func (s guardStop) item() db.GuardCall {
 	case folder != "":
 		branch = s.deps.branchIn(folder)
 	}
+	call := watchmanGuardSummary(s.in)
+	if len(s.refused) > 0 {
+		call = strings.Join(s.refused, ", ")
+	}
 	return db.GuardCall{WorkbenchID: s.read.session.WorkbenchID, SessionID: s.session, TargetID: s.read.session.TargetID,
 		Key: s.key(), Branch: branch, Limit: string(s.verdict.Limit),
-		Question: watchmanGuardLine(s.verdict.Limit, s.ask.Tool, watchmanGuardSummary(s.in))}
+		Question: watchmanGuardLine(s.verdict.Limit, s.ask.Tool, call)}
 }
 
 // park journals an owner's stop; without the database there is no journal.

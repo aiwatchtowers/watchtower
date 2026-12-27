@@ -142,18 +142,45 @@ func (r PermissionAsk) ownFolder(p string) bool {
 }
 
 // linkTarget is where absolute path p leads through its links; "" when that
-// is p itself or not known. Network volumes are not looked at.
+// is p itself or not known. A link to a file that is not there leads to the
+// name a write would create. Network volumes are not looked at.
 func linkTarget(p string) string {
 	for _, slow := range []string{"/volumes/", "/network/", "/net/"} {
 		if strings.HasPrefix(strings.ToLower(p), slow) {
 			return ""
 		}
 	}
-	target, ok := resolvePath(p)
-	if !ok || target == p {
+	target := followLinks(p)
+	if target == p {
 		return ""
 	}
 	return target
+}
+
+// followLinks is absolute path p with every link on it replaced by its target,
+// as the system does it; what does not exist is kept as named. "" for links
+// that lead round.
+func followLinks(p string) string {
+	const maxLinks = 40
+	at, left := "/", strings.Split(p, "/")
+	for links := 0; len(left) > 0; {
+		name := left[0]
+		left = left[1:]
+		next := path.Join(at, name) // an empty name, . and .. too: at has no links
+		target, err := os.Readlink(next)
+		if name == "" || name == "." || name == ".." || err != nil {
+			at = next
+			continue
+		}
+		if links++; links > maxLinks {
+			return ""
+		}
+		if path.IsAbs(target) {
+			at = "/"
+		}
+		left = append(strings.Split(target, "/"), left...)
+	}
+	return at
 }
 
 // ownResolved is ownFolder for a path without links: the work folders may

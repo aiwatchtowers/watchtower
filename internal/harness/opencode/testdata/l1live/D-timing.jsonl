@@ -1,0 +1,26 @@
+{"kind": "cold", "hello_s": 0.73, "first_tool_s": 1.78, "load": 43.9, "turn": "done"}
+{"kind": "cold", "hello_s": 0.74, "first_tool_s": 1.79, "load": 41.5, "turn": "done"}
+{"kind": "cold", "hello_s": 1.08, "first_tool_s": 2.08, "load": 41.5, "turn": "done"}
+{"kind": "cold", "hello_s": 0.8, "first_tool_s": 1.84, "load": 39.7, "turn": "done"}
+{"kind": "cold", "hello_s": 0.79, "first_tool_s": 1.84, "load": 39.7, "turn": "done"}
+{"kind": "cold", "hello_s": 0.74, "first_tool_s": 1.79, "load": 37.0, "turn": "done"}
+{"kind": "warm", "hello_s": 0.41, "first_tool_s": 1.43, "load": 37.0, "turn": "done"}
+{"kind": "warm", "hello_s": 0.4, "first_tool_s": 1.45, "load": 34.1, "turn": "done"}
+{"kind": "warm", "hello_s": 0.4, "first_tool_s": 1.47, "load": 34.1, "turn": "done"}
+{"kind": "warm", "hello_s": 0.42, "first_tool_s": 1.52, "load": 34.1, "turn": "done"}
+{"kind": "warm", "hello_s": 0.42, "first_tool_s": 1.48, "load": 31.9, "turn": "done"}
+{"kind": "warm", "hello_s": 0.43, "first_tool_s": 1.47, "load": 31.9, "turn": "done"}
+{"kind": "cold-net", "hello_s": 1.01, "first_tool_s": 1.82, "load": 29.4, "turn": "done"}
+{"kind": "cold-net", "hello_s": 0.9, "first_tool_s": 1.75, "load": 29.4, "turn": "done"}
+{"kind": "cold-net", "hello_s": 0.86, "first_tool_s": 1.72, "load": 27.2, "turn": "done"}
+{"kind": "slow-cpu-cold", "hello_s": 2.13, "first_tool_s": 3.85, "load": 38.9, "turn": "done"}
+{"kind": "slow-cpu-warm", "hello_s": 2.89, "first_tool_s": null, "load": 249.6, "turn": "hung: no model request in 90 s"}
+{"kind": "slow-cpu-warm", "hello_s": 2.21, "first_tool_s": null, "load": 263.1, "turn": "hung: no model request in 90 s"}
+{"kind": "stuck-mcp-cold", "hello_s": 0.8, "first_tool_s": 2.9, "load": 244.4, "turn": "done"}
+{"kind": "stuck-mcp-warm", "hello_s": 0.44, "first_tool_s": 2.51, "load": 225.6, "turn": "done"}
+{"kind": "after-load-warm", "hello_s": 0.57, "first_tool_s": 1.61, "load": 177.4, "turn": "done"}
+{"kind": "after-load-warm", "hello_s": 0.46, "first_tool_s": 1.6, "load": 164.1, "turn": "done"}
+{"kind": "fresh+probe", "hello_s": 0.96, "first_tool_s": 2.02, "load": 164.1, "turn": "done"}
+{"kind": "warm+probe", "hello_s": 0.5, "first_tool_s": 1.51, "load": 151.4, "turn": "done"}
+{"kind": "warm+probe", "hello_s": 0.43, "first_tool_s": 1.48, "load": 151.4, "turn": "done"}
+{"kind": "warm+probe", "hello_s": 0.45, "first_tool_s": 1.52, "load": 151.4, "turn": "done"}

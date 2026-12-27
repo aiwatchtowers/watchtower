@@ -16,11 +16,13 @@ struct AgentAnalyticsPaneView: View {
     let project: Workbench
     /// Whether an ask drawer fits beside the pane, as last measured.
     @State private var drawerFits = false
+    @Environment(\.askDrawerRoom) private var drawerRoom
 
     var body: some View {
         // The tuning session's ask drawer opens here when neither its
         // terminal nor its Workchat pane is on screen to host it.
-        OwnerAskDrawerHost(vm: vm, ask: tuningShown ? vm.tuningDrawerAsk(projectID: project.id) : nil) {
+        OwnerAskDrawerHost(vm: vm, ask: tuningShown ? vm.tuningDrawerAsk(projectID: project.id) : nil,
+                           standsAside: vm.drawsDrawerInSplit(projectID: project.id)) {
             PanelSplit(isPanelShown: tuningShown, width: Self.tuningWidth) {
                 content
             } panel: {
@@ -31,8 +33,8 @@ struct AgentAnalyticsPaneView: View {
         }
         // The room for the tuning session's drawer, so a new ask of it opens
         // by itself as beside a session pane (`openNewAsk`).
-        .onGeometryChange(for: Bool.self, of: {
-            OwnerAskDrawerLayout.fitsBeside(total: $0.size.width)
+        .onGeometryChange(for: Bool.self, of: { [drawerRoom] in
+            drawerRoom.fits(paneWidth: $0.size.width)
         }, action: { fits in
             drawerFits = fits
             vm.tuningPaneMeasured(projectID: project.id, fits: fits)

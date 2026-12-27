@@ -26,6 +26,24 @@ type Event struct {
 	// UnreadTool is the agent's own name of a tool whose call the module
 	// cannot read (ToolName is then empty). It is only shown, never decided on.
 	UnreadTool string `json:"-"`
+	// UnreadHint is another way to do what an unread call wanted, for the
+	// agent that is refused it; "" when the module knows none.
+	UnreadHint string `json:"-"`
+	// OwnTool says of an unread call that it is readable, but calls one of the
+	// agent's own tools that no limit describes: the owner is told so.
+	OwnTool bool `json:"-"`
+	// Files are the files of one call that changes several (OpenCode's
+	// patch): the guard judges each one as a ToolName call with that
+	// file_path. nil for a call whose ToolInput names all it touches.
+	Files []FileChange `json:"-"`
+	// FlatTool is the agent's own name of the tool when ToolName is a
+	// translation: OpenCode's question, or an MCP name that does not say where
+	// the server's ends (acme_notes_post), whose ToolName is a guess. An
+	// owner's limit is matched on both.
+	FlatTool string `json:"-"`
+	// RawInput is the call's input as the agent sent it when ToolInput is
+	// rebuilt from it, unknown fields left out (WholeInput).
+	RawInput json.RawMessage `json:"-"`
 	// ToolGuard: a HookPlugin agent's plugin says its pre-tool guard is
 	// registered in this run. Only such a hook is the plugin's heartbeat
 	// (db.RecordHookPluginHeartbeat); false for every other agent.
@@ -34,6 +52,9 @@ type Event struct {
 	// state of this run can be known any more (db.MarkHookPluginLost). Such a
 	// hook names no Event.
 	StateLost bool `json:"-"`
+	// SentPrompt is the text of a prompt of the user that a HookPlugin agent
+	// took, as the agent logged it (db.ReportHeldPrompt); "" for any other hook.
+	SentPrompt string `json:"-"`
 	// DrawsDialog: the event is of a tool whose dialog the agent draws in the
 	// terminal itself, with no permission hook, so its tool hooks are what says
 	// one may be open (#3700). The module's Normalize says it; only Claude
@@ -175,4 +196,21 @@ func DecodeEvent(raw []byte) (Event, error) {
 		return Event{}, err
 	}
 	return ev, nil
+}
+
+// FileChange is one file of a call that changes several.
+type FileChange struct {
+	Path string
+	// Delete: the file is gone after the call, deleted or moved away. The
+	// guard judges that as an rm of the path, beside the change itself.
+	Delete bool
+}
+
+// WholeInput is all the agent sent for the call: what a one-time pass is for
+// and what the owner is shown.
+func (ev Event) WholeInput() json.RawMessage {
+	if ev.RawInput != nil {
+		return ev.RawInput
+	}
+	return ev.ToolInput
 }

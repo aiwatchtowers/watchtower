@@ -20,8 +20,10 @@ import (
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	_ "watchtower/internal/harness/opencode"
 	"watchtower/internal/logredact"
 	"watchtower/internal/providers"
+	"watchtower/internal/sessionhost"
 	"watchtower/internal/watchman"
 )
 
@@ -323,6 +325,28 @@ func TestTwin_WithdrawnAskDropsItem(t *testing.T) {
 	}
 }
 
+// silentPluginUnarmed: the reasons to stop a session whose plugin stays silent
+// or whose guard is lost hold while it is armed, and end with unarm.
+func silentPluginUnarmed(t *testing.T, unarm func(e *twinEnv)) {
+	t.Helper()
+	e := newTwinEnv(t)
+	_, err := e.db.Exec(`UPDATE terminal_sessions SET kind = 'opencode' WHERE id = ?`, e.session)
+	e.must(err)
+	why := func(lost bool) string {
+		r, err := e.db.PluginRunOf(e.session)
+		e.must(err)
+		return sessionhost.PluginStopReason(r, r.Start, time.Hour, lost)
+	}
+	e.arm()
+	if why(false) != db.PluginSilentStop || why(true) != db.PluginLostStop {
+		t.Fatalf("armed: %q, %q: want both stops", why(false), why(true))
+	}
+	unarm(e)
+	if why(false) != "" || why(true) != "" {
+		t.Fatalf("stops an unarmed session: %q, %q", why(false), why(true))
+	}
+}
+
 func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 	for _, c := range []struct {
 		name        string
@@ -405,6 +429,10 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 		// session, queues no final merge and journals nothing on a target
 		// that is not armed.
 		t.Run(c.name+"/no drive", func(t *testing.T) { driveUnarmed(t, c.unarmDrive) })
+		// The session host's plugin watch (spec
+		// 2026-12-26-opencode-watchman-design §3) stops no unarmed session
+		// whose plugin stays silent, or whose guard is lost.
+		t.Run(c.name+"/unarmed silent session is not stopped", func(t *testing.T) { silentPluginUnarmed(t, c.unarm) })
 		// The permission-evaluate hook answers no permission question of an
 		// unarmed session: neither allows a clean command nor denies and parks
 		// a hard limit's.

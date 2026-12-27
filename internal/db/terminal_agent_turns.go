@@ -53,6 +53,7 @@ type agentTurnsDoc struct {
 	Since          string     `json:"since,omitempty"`
 	Turns          AgentTurns `json:"turns,omitempty"`
 	ApprovalTurnID string     `json:"approval_turn,omitempty"`
+	HeldTyped      string     `json:"held_typed,omitempty"` // MarkHeldPromptTyped
 }
 
 // decodeAgentTurns reads a stored agent_turns value; NULL or a value that

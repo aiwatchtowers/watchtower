@@ -13,8 +13,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness/opencode/opencodetest"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionhost/sessionhosttest"
 	"watchtower/internal/sessionstart"
@@ -367,6 +369,9 @@ func TestWorkbenchSessionStartRefusalJSON(t *testing.T) {
 // agent nothing guards is refused, the agent named, no row written. The
 // same start from an unarmed session is not refused for it.
 func TestWorkbenchSessionStartFromAWatchmanSessionRefusesAnUnguardedAgent(t *testing.T) {
+	// The view of the shipped registry comes back for the last start.
+	restore := agentkind.KeepView()
+	opencodetest.Unguarded(t)
 	database := writeActionsConfig(t)
 	wb, err := database.CreateWorkbench("acme", t.TempDir())
 	require.NoError(t, err)
@@ -391,6 +396,12 @@ func TestWorkbenchSessionStartFromAWatchmanSessionRefusesAnUnguardedAgent(t *tes
 	var n int
 	require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM terminal_sessions`).Scan(&n))
 	assert.Equal(t, 1, n, "only the caller's row")
+
+	view := agentkind.KeepView()
+	restore()
+	out, err = runSession(t, "start", "--workbench", strconv.FormatInt(wb, 10), "--agent", "opencode", "--json")
+	assert.NotContains(t, out, sessionstart.CodeAgentUnguarded, "OpenCode as shipped: %v", err)
+	view()
 
 	_, err = database.Exec(`DELETE FROM watchman_arming`)
 	require.NoError(t, err)

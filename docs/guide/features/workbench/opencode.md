@@ -25,7 +25,7 @@ Differences from Claude Code you may notice:
 - **A failed turn** shows a red **Error: …** state with the kind of error when OpenCode names it. The full text is in the terminal. The next turn clears it.
 - **Messages from other sessions** never wake a stopped OpenCode session.
 - **Idle notices** are not available.
-- **Watchman** does not take OpenCode sessions.
+- **Watchman** takes a session once OpenCode has loaded Watchtower's plugin. If the plugin stays silent or its check stops answering, Watchtower stops the handed-over session and tells you in **Inbox → Watchman**.
 - **Switching conversation** inside OpenCode is not followed by Watchtower.
 
 ## Using it
@@ -44,8 +44,24 @@ action: nav:projects
 2. Run `opencode auth login` and pick your provider there.
 3. In a workbench, hold **+** and choose **New OpenCode session**, or open a target's menu and choose **Work on It with OpenCode**. When OpenCode is the default agent, just click **+** or **Work on It**.
 
+### Hand a session to Watchman
+<!-- learn
+id: opencode-watchman
+title: Hand an OpenCode session to Watchman
+text: Press **Watchman** on the session's strip: it answers the agent's asks and reviews until you take the session back.
+area: development
+level: power
+kind: feature
+since: next
+action: nav:projects
+-->
+
+Press **Watchman** on the session's strip, or hand over its target; see [Watchman](../watchman.md). OpenCode's own permission questions are answered only when the call is plainly allowed or refused. The rest wait for you in the terminal.
+
 ## When it's empty or wrong
 
+- **"OpenCode can't enforce Watchman's limits".** The plugin has not reported since the session started. Exit OpenCode in its terminal, press **Restart**, then hand the session over again. If Watchtower was updated while sessions were running, they still run in the old helper (the message calls it the terminal host), and a restart alone does not help: stop all sessions and terminals and wait a little over a minute, so the old helper quits, then start the session again. See [Updates and quitting](updates-and-quitting.md).
+- **"Stopped: OpenCode did not load Watchtower's plugin…"** in **Inbox → Watchman**. Nothing checked the agent's calls, so the session was stopped. **Restart** it; if it stops again, update OpenCode and Watchtower. Watchman does not go on to the target's next task by itself until a restarted session works or you mark the item done. You can also finish or delete the stopped session, take the target back and hand it over again.
 - **"(not installed)" next to OpenCode.** Watchtower cannot find OpenCode 2. Run `opencode upgrade` if you have an older one. If it is installed in an unusual place, type its path into **OpenCode CLI path**: in **Settings → System → AI** when OpenCode is your preferred provider, otherwise in **Settings → System → Workbench** when it is the **Default Agent**.
 - **Watchtower prints a line in the terminal as the session starts.** It says what could not be applied, for example an `opencode.json` of yours that cannot be read. The session starts without the settings in that file.
 - **Working · not watched.** Watchtower lost the session's events and holds everything it would type. Exit OpenCode in its terminal, then press **Restart**. You can still type in the terminal.

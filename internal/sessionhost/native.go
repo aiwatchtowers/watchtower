@@ -27,6 +27,19 @@ const RunTokenEnv = "WATCHTOWER_RUN_TOKEN"
 // which would make every CLI call in the session choose this host.
 const RunHostSocketEnv = "WATCHTOWER_RUN_HOST_SOCKET"
 
+// RunWatchedEnv is the variable of a run whose plugin the host watches
+// (newPluginWatch). Its value is the run's own token, not a flag: a host built
+// before it strips only the two variables above, so one it passed on from
+// another run would not match the token it made for this run.
+const RunWatchedEnv = "WATCHTOWER_RUN_WATCHED"
+
+// RunWatched reports whether the run with this environment is one its host
+// watches: it stops the run if nothing checks its calls any more.
+func RunWatched(getenv func(string) string) bool {
+	token := getenv(RunTokenEnv)
+	return token != "" && getenv(RunWatchedEnv) == token
+}
+
 // FeatureNativeLine is the HelloOK feature of a host that sends a line
 // through a run's own input channel.
 const FeatureNativeLine = "native_line"
@@ -186,15 +199,20 @@ func newRunToken() string {
 }
 
 // childEnv is a launch's environment with token and this host's socket as its
-// only RunTokenEnv and RunHostSocketEnv: the app may itself have started inside
-// a session, whose values must not pass on. A shell (no token) gets neither.
-func childEnv(env []string, token, hostSocket string) []string {
+// only RunTokenEnv and RunHostSocketEnv, and RunWatchedEnv for a watched run:
+// the app may itself have started inside a session, whose values must not pass
+// on. A shell (no token) gets none.
+func childEnv(env []string, token, hostSocket string, watched bool) []string {
 	// Never nil: exec would make the child inherit the host's environment.
 	out := slices.DeleteFunc(append([]string{}, env...), func(e string) bool {
-		return strings.HasPrefix(e, RunTokenEnv+"=") || strings.HasPrefix(e, RunHostSocketEnv+"=")
+		return strings.HasPrefix(e, RunTokenEnv+"=") || strings.HasPrefix(e, RunHostSocketEnv+"=") ||
+			strings.HasPrefix(e, RunWatchedEnv+"=")
 	})
 	if token != "" {
 		out = append(out, RunTokenEnv+"="+token, RunHostSocketEnv+"="+hostSocket)
+		if watched {
+			out = append(out, RunWatchedEnv+"="+token)
+		}
 	}
 	return out
 }

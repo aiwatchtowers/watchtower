@@ -159,6 +159,9 @@ package enum SessionStatePresentation {
         if issue == "lost" {
             return "Watchtower lost this agent's events, so it can't tell what the agent is doing. Start the session again."
         }
+        if issue == "silent" {
+            return "Watchtower's plugin did not answer, so Watchtower stopped the session. Restart the session."
+        }
         let reason = switch issue {
         case "missing": "Watchtower can't find this session's log."
         case "permission": "Watchtower isn't allowed to read this session's log."

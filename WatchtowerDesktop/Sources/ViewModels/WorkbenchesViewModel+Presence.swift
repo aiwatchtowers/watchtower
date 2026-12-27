@@ -14,14 +14,16 @@ extension WorkbenchesViewModel {
     /// not tell them apart). A closed drawer is no drawer. The tuning
     /// session's Workchat in the Analytics pane's panel counts as that
     /// session's screen, as its Workchat pane would. A page screen over the
-    /// workspace hides every pane: `.other`.
+    /// workspace hides every pane: `.other`. The pane a split's drawer covers
+    /// is out of sight too.
     func ownerPresenceScreen() -> OwnerPresenceCenter.Screen {
         guard selectedStandaloneID == nil, let projectID = selectedWorkbench?.id else { return .other }
         // A page screen (Clean Up, Project setup, Decisions) covers the
         // workspace: the layout's panes stay in the tree but out of sight.
         guard !pageCovered(projectID: projectID) else { return .other }
-        var shown = layout(projectID: projectID).visiblePanes.compactMap(WorkspaceLayout.sessionID(of:))
-        if let tuning = visibleTuningSessionID(projectID: projectID),
+        let panes = uncoveredPanes(projectID: projectID)
+        var shown = panes.compactMap(WorkspaceLayout.sessionID(of:))
+        if panes.contains(.analytics), let tuning = visibleTuningSessionID(projectID: projectID),
            tuningPanelState(projectID: projectID) == .running(tuning) {
             shown.append(tuning)
         }

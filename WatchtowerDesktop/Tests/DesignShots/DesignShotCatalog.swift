@@ -821,6 +821,7 @@ enum DesignShotCatalog {
             + InboxListShotFixtures.shots // The Inbox list and card pane (#2427).
             + AutoCleanupShotFixtures.shots
             + ClosedAsksShotFixtures.shots
+            + SplitDrawerShotFixtures.shots // An ask in the other pane's place (#1435).
             + SpecReviewFailedCommentsShotFixtures.shots // Comments whose write failed (#3642).
             + ReviewQuestionsShotFixtures.shots // Send answer on a review with questions (#1260, spec 2026-12-11 §5.1).
             + TuningSessionShotFixtures.shots // The tuning session panel beside the Analytics pane (#2425).
@@ -927,6 +928,7 @@ enum DesignShotFixtures {
         ProjectPageShotFixtures.cleanUp()
         ReportProblemShotFixtures.cleanUp()
         ClosedAsksShotFixtures.cleanUp()
+        SplitDrawerShotFixtures.cleanUp()
         EditedArtifactShotFixtures.cleanUp()
         ChatArtifactsShotFixtures.cleanUp()
         ChatHelperShotFixtures.cleanUp()
