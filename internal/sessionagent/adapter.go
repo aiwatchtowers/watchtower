@@ -126,7 +126,8 @@ type Row struct {
 	Dir string
 	// Briefed: another session or an automation started the row, so the
 	// first prompt of its conversation is not taken for the owner's, even
-	// when no brief was sent. Only OpenCode's title reader looks at it.
+	// when no brief was sent. Only a module that cannot tell a
+	// launch prompt by its text looks at it.
 	Briefed bool
 }
 

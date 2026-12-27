@@ -38,10 +38,11 @@ func (module) ReplayFailure(recorded []byte) error {
 	return typeFailure(&acpkit.RPCError{Code: line.Error.Code, Message: line.Error.Message, Data: line.Error.Data}, "")
 }
 
-const noSessionRow = "the module has no session row in the transport suite until its launch and feed land"
+const noSessionRow = "the module has no session row in the transport suite yet"
 
 // unsupported are the conformance cells agy cannot pass, with why.
 var unsupported = map[string]string{
+	"feed/seq-gap":                          "agy has no export to fetch a lost record from: its transcript is the only source",
 	"llm/chat/pdf":                          "the agy chat takes no PDF attachment (no pdfs capability)",
 	"llm/chat/quick-connection-tool":        "the tool guard allows the watchtower server alone, so quick connections are not mounted (no quick_connections capability)",
 	"llm/chat/web-search":                   "the agent file leaves agy no web search, and a run that searches all the same is ended (no web_search capability)",
