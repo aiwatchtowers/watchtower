@@ -33,7 +33,9 @@
 5. **`inbox.setup.save` refuses a call that came through the hub** with `CodeUnsupported`: `tower.Spec` has no Mac-only flag, so the handler reads `Origin.Transport`.
 6. **The draft's standard input is JSON**, `{"words": "...", "important": [{"kind": "person", "id": "..."}]}`: the marked guesses must reach the prompt too.
 7. **The fresh start is tried once per daemon process.** After a failure the daemon goes on with the old Inbox and the next start tries again (§1.7). The re-match runs at start and each time the lease comes back.
-8. **A standing trust the owner gave a write tool in target chats still applies in a brainstorm chat.** It is the owner's own setting. The gate covers `watchtower-action` blocks, which the model marks `execute` by itself.
+8. **In a chat whose brainstorm is `open`, a standing trust does not apply.** `Registry.resolveTrust` answers `ask` for such a conversation, so a write tool waits for Approve like a `watchtower-action` block does. The stored trust is not changed and works again after the first accepted proposal.
+9. **The folded card sends 200 rows and more on request** (`FeedRequest.FoldedLimit`), so every folded item can be opened.
+10. **The clearing is announced in every state** (spec §1.5): before it, that it will come and why it failed; after it, that it was done, until the owner closes the line.
 
 ## Review Focus
 
@@ -55,7 +57,7 @@
 | D, help and brief | T17, T18 | at once |
 | last | T20 | after everything |
 
-T3 and T4 may run side by side after T2. T7 also waits for T17 (both edit the Inbox header). T9 waits for T3; T10 for T4 and T9; T10 is the last task of part 1 to merge. T18 and T3 both edit `internal/inboxfeed` and the tower API: whoever merges second runs `make gen-interface` again and never merges generated files by hand.
+T3 and T4 may run side by side after T2. T7 also waits for T17 (both edit the Inbox header). T9 waits for T3. T10 waits for T4, T7, T8 and T9 and is the last task of part 1 to merge. T19 (lane B) also waits for T7 (lane A). T18 and T3 both edit `internal/inboxfeed` and the tower API: whoever merges second runs `make gen-interface` again and never merges generated files by hand.
 
 **On another computer.** Clone, `git fetch`, `git switch feature/quiet-start`, `make hooks` once, then `git worktree add ../qs-tNN -b feature/quiet-start-tNN`. Read this plan, the spec, the design and the `docs/features/` note the task names. The Watchtower board is local to one Mac, so progress is kept in git: **the merge commit into the umbrella is named `quiet start TNN: <title>`**, and `git log --merges feature/quiet-start` shows what is done. Before starting a task, push its empty branch: a branch on the remote means the task is taken. Before merging, fetch and merge the umbrella into the task branch; after merging, push the umbrella. If the push is refused, fetch, merge, run the task's tests again, push. Never force.
 
@@ -251,18 +253,21 @@ Call it also in the held branch of `leaseAllows` and in `AutomationsWriter`, ser
 // api/inbox.go, all optional (omitempty, swift:"zero"); FeedVersion stays 1
 GroupFolded CardGroup = "folded"
 type FeedSetup struct {
-	State      string `json:"state"`
-	FreshStart string `json:"fresh_start"`
-	Waiting    int    `json:"waiting"`
+	State           string `json:"state"`
+	FreshStart      string `json:"fresh_start"`
+	FreshStartAt    int64  `json:"fresh_start_at,omitempty" swift:"zero"`
+	FreshStartError string `json:"fresh_start_error,omitempty" swift:"zero"`
+	Waiting         int    `json:"waiting"`
 }
 // Feed:       Setup *FeedSetup `json:"setup,omitempty"`; Folded int `json:"folded,omitempty"`
 // LegacyItem: Rule string `json:"rule,omitempty"` — the rule's label
+// FeedRequest: FoldedLimit int `json:"folded_limit,omitempty"` — 0 = 200
 
 // internal/db
 func FoldedInboxItemsTx(ctx context.Context, tx *sql.Tx, now time.Time, limit int) ([]OpenInboxItem, error)
 ```
 
-`openInboxClause` gains `AND rule_action != 'fold'`, so its callers follow; ordering becomes `rule_action = 'top'` first, then as today. `internal/inboxfeed/groups.go` puts `folded` after Earlier. The folded card has `Waiting` 0, `Unread` false, no facts that wait, at most 200 rows, newest first; `Feed.Folded` is the full count. `Setup.Waiting` counts what waits, approvals left out. A folder's own list shows the folded card only under the root folder.
+`openInboxClause` gains `AND rule_action != 'fold'`, so its callers follow; ordering becomes `rule_action = 'top'` first, then as today. `internal/inboxfeed/groups.go` puts `folded` after Earlier. The folded card has `Waiting` 0, `Unread` false, no facts that wait, newest first; `Feed.Folded` is the full count. It holds the newest `FeedRequest.FoldedLimit` rows, 200 when the field is 0 or absent. `Setup.Waiting` counts what waits, approvals left out. A folder's own list shows the folded card only under the root folder.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -272,9 +277,10 @@ func TestOpenInboxItems_LeavesFoldedOutBeforeTheLimit(t *testing.T)
 func TestOpenInboxItems_TopFirst(t *testing.T)
 func TestFeed_FoldedCard(t *testing.T)
 // 3 folded: group "folded", last in the feed, Waiting 0, Rule on each row, Folded == 3, folder counts and badge without them
+func TestFeed_FoldedLimit(t *testing.T) // 450 folded: 200 rows by default, 400 with 400, 450 with 600; Folded is 450 each time
 func TestFeed_OldCardHidesFoldedRows(t *testing.T) // body written before the rule: row gone, other rows byte-equal
 func TestFeed_RulesNeverHideAnApproval(t *testing.T) // P5: every kind of rule present; same approvals as without rules
-func TestFeed_SetupFields(t *testing.T) // new, rules, skipped; Waiting is the number of open items
+func TestFeed_SetupFields(t *testing.T) // new, rules, skipped; pending with an error, done with its moment; Waiting is the number of open items
 func TestWaitingFingerprint_FoldedItemStartsNoRun(t *testing.T) // fingerprint unchanged
 func TestListInbox_MarksFolded(t *testing.T)
 func TestAnswerCloseSnoozeOnAFoldedItem(t *testing.T) // each works; the row stays
@@ -422,9 +428,9 @@ func TestInboxSetupDraft_Timeout(t *testing.T) // context deadline from a fake f
 
 **Interfaces — Consumes:** `CardGroup.folded`, `Feed.setup`, `Feed.folded`, `LegacyItem.rule`. **Produces:** `InboxListModel.folded: InboxFoldedGroup?` with `count: Int`, `entries: [InboxListEntry]`.
 
-The group is last, closed by default, titled "Folded by your rules · N". Opened rows show the rule's label as their second line. It is shown under All only, and not while `setup.state` is `new`. Its open state is kept while the window or the app lives. The phone's line while `new`: "Set up the Inbox on your Mac" / "Tell it what matters to you, and it shows here too."
+The group is last, closed by default, titled "Folded by your rules · N". Opened rows show the rule's label as their second line. It is shown under All only, and not while `setup.state` is `new`. Its open state is kept while the window or the app lives. When `Feed.folded` is more than the rows it got, the Mac ends the group with **Show 200 More**, which asks for the feed with `FoldedLimit` raised by 200 (kept while the window lives); the phone ends it with "N more on your Mac". The phone's line while `new`: "Set up the Inbox on your Mac" / "Tell it what matters to you, and it shows here too."
 
-- [ ] **Step 1: Write the failing tests:** `testFoldedGroupIsLastAndClosed`, `testFoldedCardNeverCountsAsWaiting`, `testFeedWithoutNewFieldsDecodes` (setup nil, folded 0, list as before), `testOldClientDrawsFoldedCardAsMessages` (an `.unknown` group normalises to today or earlier with waiting 0), phone `testSetupLineOnlyWhileNew` (approvals and waiting rows above it; gone at `rules` and `skipped`), Kit `testSliceKeepsSetupFields`.
+- [ ] **Step 1: Write the failing tests:** `testFoldedGroupIsLastAndClosed`, `testFoldedCardNeverCountsAsWaiting`, `testShowMoreRaisesTheLimitUntilAllAreShown`, `testNoShowMoreWhenAllAreHere`, phone `testMoreFoldedOnTheMacLine`, `testFeedWithoutNewFieldsDecodes` (setup nil, folded 0, list as before), `testOldClientDrawsFoldedCardAsMessages` (an `.unknown` group normalises to today or earlier with waiting 0), phone `testSetupLineOnlyWhileNew` (approvals and waiting rows above it; gone at `rules` and `skipped`), Kit `testSliceKeepsSetupFields`.
 - [ ] **Step 2:** Run `make interface-test FILTER=Inbox`. Expected: FAIL.
 - [ ] **Step 3:** Implement. **Step 4:** run it again, then `make test-swift FILTER='InboxListPanelTests|InboxListKeysTests|ActionStripAllKindsTests'`, `make kit-test FILTER=Slice`, `make mobile-test MOBILE_FILTER=InboxQuietStartTests`. Expected: PASS.
 - [ ] **Step 5:** Look at it: `make desktop-shots DESKTOP_SHOTS=<dir>` against screen 3, `make mobile-shots` against screen 8. Commit `feat(inbox): folded group and the phone's setup line`.
@@ -484,11 +490,22 @@ func testSkipSavesSkippedAndNoRules() async
 func testNoDataShowsOnlyTheField() async
 func testNewDraftInTuneReplacesTheShownListOnly() async
 func testLearnedRulesRemoveSavesTheRest() async
+func testFreshStartNoticeTable()                  // every row of the table in Step 3, in states new, rules and skipped
+func testSetUpWhilePendingThenCleared() async     // rules saved while pending; done arrives: the line shows, the rules are still there
 func testApprovalsAreAboveTheSetup()              // the setup view's model lists the feed's approvals first
 ```
 
 - [ ] **Step 2:** Run `make test-swift FILTER=InboxSetupViewModelTests`. Expected: FAIL.
-- [ ] **Step 3:** Implement from the design kit; read `docs/design/desktop-style-guide.md` first. "The Inbox starts fresh in this version" and its second line (screen 8) are drawn above the field when `freshStart == "done"` and the state is `new`.
+- [ ] **Step 3:** Implement from the design kit; read `docs/design/desktop-style-guide.md` first. The line about the clearing comes from one pure function, `InboxFreshStartNotice.line(setup: FeedSetup, closedAt: Int64) -> InboxFreshStartNotice?`:
+
+| `fresh_start` | State | Line |
+|---|---|---|
+| `pending`, no error | any | "Watchtower will clear the old Inbox once. What you set up now stays." |
+| `pending`, error | any | the same, and "It did not work last time: <reason>. It tries again when Watchtower starts." |
+| `done`, moment not closed | any | screen 8: "The Inbox starts fresh in this version" and its second line |
+| `none`, or `done` and closed | any | none |
+
+It is drawn above the field while the state is `new` and at the top of the list otherwise. Looks Right and Skip, pressed while it says `done`, close it; in the list it has a close button. `closedAt` is the `fresh_start_at` it was closed for, in UserDefaults. A `pending` line cannot be closed.
 - [ ] **Step 4:** Run `make test-swift FILTER='InboxSetupViewModelTests|InboxLearnedRules|InboxTuningPanel|InboxReadingPane|ComposedTextRedrawTests'` and `make lint-swift`. Expected: PASS.
 - [ ] **Step 5:** Compare shots with screens 1, 2, 9, 10, 11 in light and dark. Commit `feat(inbox): set up from the owner's words`.
 
@@ -556,7 +573,8 @@ func EventAccount(calendarID string, accountID *int64) (source string, account i
 | stored before `T`, synced again after it (`synced_at` rewritten where the source does so) | none |
 | dated before `T` and after the watermark, first stored after `T` | item |
 | the same, with a watermark frozen long before `T` | item |
-| row deleted and stored again after `T` | none |
+| mail, event, issue or comment: row deleted and stored again after `T` | none |
+| Slack message: row deleted and stored again after `T`, dated after the watermark | item (spec §1.7: accepted) |
 | Jira, Linear issue changed after `T` | item |
 | comment stored before `T`, edited after it | none |
 | event moved, cancelled, or the owner added after `T` | item |
@@ -578,7 +596,7 @@ Also `TestEventVersion_SameMomentOtherZone`, `TestEventVersion_AllDayIgnoresZone
 
 ### Task 10: The fresh start
 
-**Depends on:** T4, T7, T9. **Weight:** hard. **Covers:** §1.7, D4, D5, D8, P10–P15, P18 (second half), `INBOX-11`, the `FOLDER-01` exception.
+**Depends on:** T4, T7, T8, T9. **Weight:** hard. **Covers:** §1.7, D4, D5, D8, P10–P15, P18 (second half), `INBOX-11`, the `FOLDER-01` exception.
 
 **Files:**
 - Create: `internal/freshstart/run.go`, `internal/freshstart/run_test.go`, `cmd/fresh_start_test.go`
@@ -605,6 +623,7 @@ func TestFreshStart_DeletesExactlyTheList(t *testing.T)
 // Changed: inbox_items, situation_signals, automation_outputs(kind inbox), briefings, inbox_folder_routes,
 // inbox_folders(owner), inbox_folder_state, inbox_setup, inbox_fresh_seen, track_events.source_permalink,
 // day_plans.briefing_id. inbox_last_processed_ts is equal
+func TestFreshStart_SetupDoneWhilePending(t *testing.T) // P31: inbox_rules, state, words and revision equal before and after; new items follow the rules
 func TestFreshStart_FaultAtEachStatement(t *testing.T) // P11: all tables equal, still pending, error stored; the next Run works
 func TestFreshStart_ErrorCannotBeWritten(t *testing.T) // still pending, no panic
 func TestFreshStart_KilledBeforeCommit(t *testing.T)   // helper process killed inside the transaction; reopened: pending, old rows
@@ -760,11 +779,19 @@ package static func split(_ text: String) -> (title: String, intent: String) // 
 
 **Depends on:** T1, T15. **Weight:** hard. **Covers:** part 3 (instructions), P25.
 
-**Files:** Modify `ViewModels/TargetChatViewModel.swift:422-470,540,561,1037`, `Services/TargetBriefCenter.swift:162`, `WatchtowerCore/Database/Queries/ChatConversationQueries.swift`. Test `TargetChatViewModelTests`, `TargetBriefCenterTests`, `Tests/Core/ChatConversationQueriesTests.swift`.
+**Files:** Modify `internal/tools/registry.go` (`resolveTrust`), `internal/db` (a reader of the mark). Test `internal/tools/registry_brainstorm_test.go`. Modify `ViewModels/TargetChatViewModel.swift:422-470,540,561,1037`, `Services/TargetBriefCenter.swift:162`, `WatchtowerCore/Database/Queries/ChatConversationQueries.swift`. Test `TargetChatViewModelTests`, `TargetBriefCenterTests`, `Tests/Core/ChatConversationQueriesTests.swift`.
 
 **Interfaces — Produces:** `enum BrainstormState: String { case none = "", open, accepted }`; `ChatConversationQueries.setBrainstorm(_ db: Database, conversationID: Int64, _ state: BrainstormState) throws`; `startBrief(target:text:brainstorm: Bool)`; `buildSystemPrompt` gains `brainstorm: Bool`.
 
-The mark is written as `open` in the transaction that creates the conversation, before the first message is sent. In `surfaceActions`, while the state is `open`, no action applies by itself and the card is a proposal. Accepting the first card writes `accepted` in the transaction that marks the card applied; dismissing changes nothing. The transition is one way: a second Brainstorm on the same target sets `open` again.
+The mark is written as `open` in the transaction that creates the conversation, before the first message is sent. In `surfaceActions`, while the state is `open`, no action applies by itself and the card is a proposal. Changes of the mark:
+
+| From | Event | To |
+|---|---|---|
+| `''`, `accepted` | the owner presses Brainstorm on the target | `open` |
+| `open` | the owner accepts the first `watchtower-action` card | `accepted`, in the transaction that marks the card applied |
+| `open` | dismiss, Retry, restart, approving a write tool's card | `open` |
+
+In Go, `resolveTrust` reads the mark by `Binding.ConversationID` right after the `AskFirst` check, so before `DirectApply` and the stored trust: `open` answers `TrustAsk`, and so does a failed read. `func (db *DB) ChatBrainstormOpen(ctx context.Context, conversationID int64) (bool, error)`; conversation 0 is not open. The owner's Approve is not affected.
 
 The new block goes directly before `ChatQuestionsContract.promptBlock`:
 
@@ -777,8 +804,8 @@ of the target with an update_intent action in propose mode. Never apply it
 yourself. Set a due date only if the owner named one.
 ```
 
-- [ ] **Step 1: Write the failing tests:** `testExecuteBecomesAProposalWhileOpen`, `testAfterTheFirstAcceptExecuteAppliesAsToday`, `testDismissKeepsItOpen`, `testMarkSurvivesARestart` (a new view model on the same database: still a proposal), `testRetryAfterAPartialReplyKeepsTheMark`, `testBrainstormBlockIsBeforeTheQuestionsBlock`, `testOrdinaryChatPromptIsUnchanged` (byte-equal), `testBusyChatPutsTheTextInTheBox`, `testFailedMarkSendsNothing` (the write fails: no message goes out and the reason is shown). **Step 2:** `make test-swift FILTER=TargetChatViewModelTests`: FAIL.
-- [ ] **Step 3:** Implement. **Step 4:** `FILTER='TargetChatViewModelTests|TargetBriefCenterTests|ChatConversationQueriesTests|TargetActionExecutorTests'`: PASS, `TGT-BRIEF-01` and `-03` guards unchanged. **Step 5:** commit `feat(targets): brainstorm asks first and only proposes`.
+- [ ] **Step 1: Write the failing tests.** Go: `TestBrainstorm_StandingTrustWaitsForApprove` (trust `execute` on the target surface: pending while `open`, applied after `accepted`, applied in another chat), `TestBrainstorm_MarkUnreadableAsks`, `TestBrainstorm_ApproveStillApplies`. Swift: `testSecondBrainstormOpensItAgain`, `testExecuteBecomesAProposalWhileOpen`, `testAfterTheFirstAcceptExecuteAppliesAsToday`, `testDismissKeepsItOpen`, `testMarkSurvivesARestart` (a new view model on the same database: still a proposal), `testRetryAfterAPartialReplyKeepsTheMark`, `testBrainstormBlockIsBeforeTheQuestionsBlock`, `testOrdinaryChatPromptIsUnchanged` (byte-equal), `testBusyChatPutsTheTextInTheBox`, `testFailedMarkSendsNothing` (the write fails: no message goes out and the reason is shown). **Step 2:** `go test ./internal/tools/ -run Brainstorm` and `make test-swift FILTER=TargetChatViewModelTests`: FAIL.
+- [ ] **Step 3:** Implement. **Step 4:** `go test ./internal/tools/ ./internal/db/` and `FILTER='TargetChatViewModelTests|TargetBriefCenterTests|ChatConversationQueriesTests|TargetActionExecutorTests'`: PASS, `TGT-BRIEF-01` and `-03` guards unchanged. **Step 5:** commit `feat(targets): brainstorm asks first and only proposes`.
 
 ---
 
@@ -853,7 +880,7 @@ JSON names are snake_case. Attention `source_type` that qualify: `inbox`, `targe
 
 **Files:** Create `docs/features/quiet-start.md`. Modify `docs/features/README.md`, `CLAUDE.md` (one line), `docs/features/{inbox-core,inbox-folders,target-brief-chat,feature-manager,first-run,onboarding-v2,in-app-help,always-on-hub}.md`, `docs/guide/features/{inbox,inbox-tune,targets,briefings,home}.md`, the first-run pages in `docs/guide/start/`, the shortcuts in `docs/guide/reference/`, the release notes.
 
-- [ ] **Step 1:** Write the documents after `docs/guide/WRITING.md`; pages stay under 8 KB. The release notes start with: "This version clears your Inbox once, folders included. Targets, chats, automations and synced messages stay." Run `go test ./docs/guide/ ./internal/kb/ ./internal/learn/`. Expected: PASS.
+- [ ] **Step 1:** Write the documents after `docs/guide/WRITING.md`; pages stay under 8 KB. `features/inbox-tune.md` says that a channel entry whose older messages are gone is not folded by a rule that names people. The release notes start with: "This version clears your Inbox once, folders included. Targets, chats, automations and synced messages stay." Run `go test ./docs/guide/ ./internal/kb/ ./internal/learn/`. Expected: PASS.
 - [ ] **Step 2: Rehearse on a copy.** The owner names the database. Make the copy with the **installed** app's tools, into a new workspace folder outside the repo; a repo-built binary opens only that copy, with syncing and model calls off. A database encrypted for the installed app may refuse a repo-built binary (`docs/features/db-encryption.md`): then the rehearsal uses a signed test build, never the live file. Check: the counts per table before and after differ only as `TestFreshStart_DeletesExactlyTheList` allows; the open approvals are the same; the step's duration (write it in the PR; if the write lock is held longer than 5 seconds, tell the owner before the PR); a second start deletes nothing; no old item returns after one detector pass. Only counts and durations go into the report, no content. Ask the owner before deleting the copy.
 - [ ] **Step 3:** Walk through screens 1–12 in the built app on a fresh workspace and on the copy, and on the iPhone simulator.
 - [ ] **Step 4:** Merge `origin/main` into the umbrella, renumber the migration if needed, run the full gate, then the final review of the whole branch (`debate-review`, whose panel has codex in it). Fix until it converges.
@@ -877,3 +904,4 @@ JSON names are snake_case. Attention `source_type` that qualify: `inbox`, `targe
 | P8 | 5 | P18 | 1, 10 | P28 | 18 |
 | P9 | 8 | P19 | 11, 12, 19 | P29 | 1, 9 |
 | P10 | 10 | P20 | 11 | P30 | 4, 5, 7 |
+| P31 | 3, 7, 10 | | | | |

@@ -84,7 +84,7 @@ A pure Go function in a new package `internal/inboxrules`: `Match(rules, item) (
 
 - All non-empty arrays must match; inside an array any value is enough.
 - `projects` compares the source (Jira or Linear) and the key's prefix. Jira and Linear items carry no sender, so a rule naming only a person never matches them.
-- One Slack channel item can hold messages of several people. `top` matches when **any** of its messages matches. `fold` matches only when **all** of them match, so nobody's message is folded because of a neighbour's.
+- One Slack channel item can hold messages of several people. `top` matches when **any** of its messages matches. `fold` matches only when **all** of them match, so nobody's message is folded because of a neighbour's. When older messages of the item are no longer kept, their senders are unknown, and a `fold` rule that names people leaves the item visible.
 - `fold` matches a direct message only when the rule names its sender.
 - `top` beats `fold`. Among equals the lower `position` gives the `rule_key`.
 - Only the triggers in `db.InboxFeedTriggers` are matched. Approvals, `agent_actions` reminders and agent questions are not inbox items and never reach the function. `target_due` rows are inbox items, but they are not in that list and the feed does not draw them, so no rule touches them.
@@ -103,7 +103,7 @@ Two windows saving at once: the save carries the `revision` it was shown. The se
 
 ### 1.4 What reads the result
 
-- **Feed.** `inboxfeed.Build` gives folded items a new group `folded`, after Today and Earlier. Each row carries the rule's label. The feed gains optional fields: `setup {state, fresh_start, waiting}` and `folded` (the count).
+- **Feed.** `inboxfeed.Build` gives folded items a new group `folded`, after Today and Earlier. Each row carries the rule's label. The feed gains optional fields: `setup {state, fresh_start, fresh_start_at, fresh_start_error, waiting}` and `folded` (the count). It carries the newest 200 folded rows; the Mac's **Show 200 More** asks for more, so every one can be opened. The phone shows 200 and says how many more are on the Mac.
 - **Order.** In Waiting for you: approvals, reminders, `top` items, the rest.
 - **"Waiting for me".** `OpenInboxItems` leaves out folded items in SQL, before its limit of 200, and puts `top` first. `WaitingFingerprint` reads through the same function, so a new folded item starts no run and therefore no notification. A card written before a rule changed hides its folded rows when the feed is built.
 - **Counts.** The folder counts, the Mac badge (Go's count) and Home's Waiting for you leave folded items out. Home's Swift query and its Go twin get the same clause, pinned by `open_items.json`.
@@ -113,7 +113,9 @@ Answering, closing or snoozing works on a folded item as on any other. Nothing d
 
 ### 1.5 Screens 1 and 2
 
-While `state = 'new'` the Inbox shows, top to bottom: open approvals (`APPROVAL-01`), the "starts fresh" line when `fresh_start = 'done'`, the field, the guesses, **Set Up Inbox**, and **Just show what waits for me**. The last one carries the number of items already waiting, so the screen does not hide them silently. Detectors, the badge and notifications work as before during this time.
+While `state = 'new'` the Inbox shows, top to bottom: open approvals (`APPROVAL-01`), the line about the clearing, the field, the guesses, **Set Up Inbox**, and **Just show what waits for me**. The last one carries the number of items already waiting, so the screen does not hide them silently. Detectors, the badge and notifications work as before during this time.
+
+**The line about the clearing** is shown in every state, above the field or at the top of the list. The clearing can wait for the host or fail, and the owner may set up the Inbox meanwhile; it must not then empty silently. While `pending`: "Watchtower will clear the old Inbox once. What you set up now stays.", with the last failure's reason when there is one. When `done`: the "starts fresh" line of screen 8, until the owner sets up, skips or closes it. The clearing keeps `inbox_rules` and the setup's state, words and revision.
 
 **Guesses.** A tower read, `inbox.setup.get`, counts the last 14 days in SQL:
 
@@ -176,7 +178,7 @@ Nothing else is touched: not targets, chats, asks, `agent_actions`, reminders, d
 
 | Source | Rule |
 |---|---|
-| Slack | besides the watermark, a message must be first stored after `T`. Its `synced_at` is the first storing and is never rewritten. The second of `T` itself counts as before |
+| Slack | besides the watermark, a message must be first stored after `T`. Its `synced_at` is the first storing and is never rewritten. The second of `T` itself counts as before. A message whose row was removed with its account and fetched again counts as new, but only if it is dated after the watermark: Slack rows are not remembered one by one |
 | `backfill-mentions` | skips messages stored at or before `T` and says how many |
 | Gmail, IMAP | a message in `inbox_fresh_seen` is skipped for good. `synced_at` is rewritten when a mail is fetched again, so it cannot be the test. `version` is empty: a mail does not change |
 | Calendar | an event in `inbox_fresh_seen` is skipped while its `version` is the same. The version is made from what the event says: start, end, status, and whether the owner is among the attendees. Start and end are compared as moments, an all-day event by its dates. So a moved, a cancelled and a newly addressed event arrive, and an edited title or an answer does not bring an old invitation back. `updated_at` and `time_changed_at` are not used: the first can change on every ICS export, the second is lost when an event is stored again. If the owner's email is not known at `T`, that part is written as unknown and matches anything |
@@ -193,7 +195,7 @@ Messages stored but not yet turned into items at `T` are not shown either. That 
 
 | Failure | Result |
 |---|---|
-| Any statement fails, or the disk is full | rolled back; the old Inbox stays; the error is written in its own transaction and to the log; the next daemon start tries again |
+| Any statement fails, or the disk is full | rolled back; the old Inbox stays; the error is written in its own transaction and to the log, and the Inbox shows it (1.5); the next daemon start tries again |
 | The Mac loses power midway | SQLite rolls back; still `pending`; the next start tries again |
 | Power is lost after the commit | `done`; never runs again |
 | The error itself cannot be written | log only; still `pending` |
@@ -259,7 +261,7 @@ The goals start unchosen. Continue works with none chosen and still goes through
 - **Split into several…** is "Extract with AI" with a new name.
 - Shift+Enter is a new line, as now. The iPhone sheet does not change.
 
-**Brainstorm instructions** are their own block, placed before the ready-answers block that must end the prompt. They say: ask at most three questions, one at a time, with ready answers where they fit; stop at "Enough, write it down"; then propose the text; never apply it; set a due date only if the owner named one. The app does not rely on the wording: in a brainstorm chat an `execute` action is shown as a proposal until the owner accepts the first one. The mark is kept with the chat, so a restart does not lose it.
+**Brainstorm instructions** are their own block, placed before the ready-answers block that must end the prompt. They say: ask at most three questions, one at a time, with ready answers where they fit; stop at "Enough, write it down"; then propose the text; never apply it; set a due date only if the owner named one. The app does not rely on the wording: in a brainstorm chat an `execute` action is shown as a proposal until the owner accepts the first one, and until then a write tool the owner had trusted to run without asking waits for Approve too. The mark is kept with the chat, so a restart does not lose it.
 
 | Failure | Result |
 |---|---|
@@ -375,12 +377,13 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | P22 | Suggestions take at most 15% | 2 | layout test on Home and Inbox at the default size |
 | P23 | Goals start empty, Connect is still shown, a second run keeps what is on | 2 | onboarding model and state machine |
 | P24 | Create keeps every character and calls no AI | 3 | one line, many lines, a 300-character first line; a provider that fails the test if called |
-| P25 | Brainstorm creates first and never applies by itself | 3 | an `execute` reply becomes a proposal; restart in between; no provider |
+| P25 | Brainstorm creates first and never applies by itself | 3 | an `execute` reply becomes a proposal; a trusted write tool waits for Approve; restart in between; no provider |
 | P26 | The same "?" on every tab with three questions | 4 | a test over all `SidebarDestination` cases |
 | P27 | The cheat sheet opens without AI | 4 | no provider connected |
 | P28 | At most three lines, each with a reason and a working action | 4 | Go cases: none, many, duplicates, a deleted record; the same fixture on Mac and phone |
 | P29 | A record that left the database and came back still counts as old | 1 | delete and store again a mail, a Google event, a Google event whose time was moved before `T`, and an ICS event without LAST-MODIFIED whose DTSTAMP changes on each export; removing one account deletes only its own rows; a CalDAV row maps to the host's account id |
 | P30 | More than 20 rules cannot be saved, and the owner sees why | 1 | draft of 22; the save command refuses 21 |
+| P31 | The clearing is never silent and keeps what was set up while it waited | 1 | rules saved while `pending`, then the clearing: rules and state equal, the line is shown; a failed one shows its reason |
 
 ## Documents changed with the code
 
