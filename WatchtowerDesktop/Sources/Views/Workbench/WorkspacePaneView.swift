@@ -42,8 +42,7 @@ struct WorkspaceAreaView: View {
     }
 
     private func drawerContent(_ drawer: WorkspaceDrawer) -> some View {
-        var hasAsk = false
-        if case .asks = drawer.content { hasAsk = true }
+        let hasAsk = drawer.content.hasAsk
         let browser = vm.browser(of: drawer, projectID: project.id)
         return OwnerAskDrawerContent(
             vm: vm, ask: hasAsk ? vm.asks.drawerAsk(projectID: project.id) : nil,
@@ -259,9 +258,9 @@ struct WorkspaceSplitView<Pane: View, Drawer: View>: View {
     let expanded: WorkspacePane?
     let fraction: Double
     var coveredSlot: Int?
+    var isDrawerExpanded = false
     /// A drawer came over these panes: what has the keyboard there lets go.
     var onCover: ([WorkspacePane]) -> Void = { _ in }
-    var isDrawerExpanded = false
     let onCommit: (Double) -> Void
     @ViewBuilder let pane: (WorkspacePane) -> Pane
     @ViewBuilder let drawer: () -> Drawer
@@ -307,13 +306,13 @@ struct WorkspaceSplitView<Pane: View, Drawer: View>: View {
                         .offset(x: frames.drawerX)
                 }
             }
+            .coordinateSpace(name: Self.space)
             // By slot: a pane that comes into the covered one never had the
             // keyboard there, a field of the drawer over it may.
             .onChange(of: isSplit ? coveredSlot : nil) { _, slot in
                 guard let slot else { return }
                 onCover(hasRoom(total: width) ? [panes[slot]] : panes)
             }
-            .coordinateSpace(name: Self.space)
         }
         .onDisappear { popCursor() }
     }

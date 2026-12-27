@@ -16,6 +16,11 @@ package struct WorkspaceDrawer: Equatable, Sendable {
             case let .browser(id): id
             }
         }
+
+        /// Asks are in it, alone or beside the session's browser.
+        package var hasAsk: Bool {
+            if case .asks = self { true } else { false }
+        }
     }
 
     package let content: Content

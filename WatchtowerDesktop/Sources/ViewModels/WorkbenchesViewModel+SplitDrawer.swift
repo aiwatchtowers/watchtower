@@ -34,9 +34,7 @@ extension WorkbenchesViewModel {
     }
 
     func isExpanded(_ drawer: WorkspaceDrawer, projectID: Int64) -> Bool {
-        var hasAsk = false
-        if case .asks = drawer.content { hasAsk = true }
-        return OwnerAskDrawerExpansion(asks: asks, browser: browser(of: drawer, projectID: projectID), hasAsk: hasAsk).isExpanded
+        OwnerAskDrawerExpansion(asks: asks, browser: browser(of: drawer, projectID: projectID), hasAsk: drawer.content.hasAsk).isExpanded
     }
 
     /// The pane under the split's drawer.
@@ -90,16 +88,16 @@ extension WorkbenchesViewModel {
             case let .browser(id): .browser(session: id)
             }
             guard let shown, closing.opened?.contains(shown) ?? true else { return }
+            switch shown {
+            case let .browser(id): browserPanel(id, projectID: projectID)?.close()
             case .ask, .closedList:
                 if closing.marksSeen {
                     asks.putDrawerAway(projectID: projectID)
                 } else {
                     asks.hideDrawer(projectID: projectID)
                 }
-            switch shown {
-            asks.keyboardLoan(projectID: projectID).end()
-            case let .browser(id): browserPanel(id, projectID: projectID)?.close()
             }
+            asks.keyboardLoan(projectID: projectID).end()
         }
     }
 
