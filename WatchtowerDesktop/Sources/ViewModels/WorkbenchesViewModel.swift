@@ -1238,12 +1238,12 @@ final class WorkbenchesViewModel {
             // The Board itself on screen, as the header's Board tab: no sheet over it.
             closePageScreen(projectID: route.projectID)
             layout.show(.board)
-            uncover(.board, projectID: route.projectID, closing: .init(opened: drawersAtSwitch[route.projectID]))
+            uncover(.board, projectID: route.projectID, closing: drawersAtSwitch[route.projectID])
         case .watchman:
             // The project console is gone (#3058): a stored Watchman route
             // lands on the Board with Project setup over it, at Watchman.
             layout.show(.board)
-            uncover(.board, projectID: route.projectID, closing: .init(opened: drawersAtSwitch[route.projectID]))
+            uncover(.board, projectID: route.projectID, closing: drawersAtSwitch[route.projectID])
             openProjectSetup(projectID: route.projectID, section: .watchman)
         case .task:
             let projectID = route.projectID
@@ -1344,7 +1344,7 @@ final class WorkbenchesViewModel {
         let pane = updated.pane(forSession: id)
         updated.show(pane)
         setLayout(updated, projectID: projectID, asking: drawerSwitch[projectID] == ticket ? nil : pane,
-                  closing: .init(opened: drawersAtSwitch[projectID]))
+                  closing: drawersAtSwitch[projectID])
     }
 
     /// The create flow's note for a failed folder install. A symlink the CLI

@@ -246,7 +246,7 @@ extension WorkbenchesViewModel {
         var updated = layout(projectID: projectID)
         Self.revealTerminal(sessionID, keeping: .board, in: &updated)
         setLayout(updated, projectID: projectID, asking: .session(sessionID),
-                  closing: .init(opened: drawersAtSwitch[projectID]))
+                  closing: drawersAtSwitch[projectID])
     }
 
     /// A level-2 click on a session — or a pick in the collapsed header's
@@ -679,7 +679,7 @@ extension WorkbenchesViewModel {
     func openFile(_ relPath: String, root: CodeRoot, preview: Bool) async {
         // An edit still unsent in the preview tab keeps it before a preview
         // open could replace it.
-        let closing = DrawerClosing(opened: openDrawers(projectID: root.workbenchID))
+        let closing = openDrawers(projectID: root.workbenchID)
         await codeFiles.pullPending(root)
         codeFiles.open(relPath, root: root, preview: preview)
         showFilesPane(projectID: root.workbenchID, closing: closing)
@@ -705,7 +705,7 @@ extension WorkbenchesViewModel {
     ) async -> Bool {
         let projectID = root.workbenchID
         guard layout(projectID: projectID).visiblePanes.contains(pane) else { return false }
-        let closing = DrawerClosing(opened: openDrawers(projectID: projectID))
+        let closing = openDrawers(projectID: projectID)
         guard await stillValid(), !Task.isCancelled else { return false }
         await codeFiles.pullPending(root)
         // The click's chat left, its pane is off screen or its lookup went stale during the pull: nothing opens,
@@ -733,10 +733,10 @@ extension WorkbenchesViewModel {
     /// screen, splitting a single pane (`WorkspaceLayout.openBeside`) — the
     /// Files pane alone stays alone (a workbench has one Files pane).
     /// The key Branch review pane takes the pick instead (board #960).
-    func openFile(at target: OpenQuicklyTarget, root: CodeRoot, beside: Bool, marksAsksSeen: Bool = true) async {
+    func openFile(at target: OpenQuicklyTarget, root: CodeRoot, beside: Bool) async {
         let location = CodeNavLocation(path: target.path, line: target.line ?? 0, col: target.col ?? 1)
         if let destination = keyDestination(for: root), destination.show(location, root: root) { return }
-        let closing = DrawerClosing(opened: openDrawers(projectID: root.workbenchID), marksSeen: marksAsksSeen)
+        let closing = openDrawers(projectID: root.workbenchID)
         await codeFiles.pullPending(root)
         codeFiles.open(target.path, root: root, preview: true)
         codeFiles.requestReveal(target.path, line: target.line, col: target.col, root: root)
@@ -807,7 +807,7 @@ extension WorkbenchesViewModel {
     }
 
     /// The Files pane on screen, the way the header's Files button puts it.
-    func showFilesPane(projectID: Int64, closing: DrawerClosing = .init()) {
+    func showFilesPane(projectID: Int64, closing: Set<OpenDrawer>? = nil) {
         beginSwitch(projectID: projectID)
         var updated = layout(projectID: projectID)
         updated.showWorkbenchView(.files)

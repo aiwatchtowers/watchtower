@@ -149,7 +149,7 @@ extension WorkbenchesViewModel {
         _ layout: WorkspaceLayout,
         projectID: Int64,
         asking pane: WorkspacePane? = nil,
-        closing: DrawerClosing = .init()
+        closing: Set<OpenDrawer>? = nil
     ) {
         let layout = withWatchman(layout)
         let old = self.layout(projectID: projectID)
@@ -1831,7 +1831,7 @@ extension WorkbenchesViewModel {
         let isAsked = isLatest && placement != .background && placement != .inPlace && drawerSwitch[projectID] != ticket
         if isLatest || updated != layout(projectID: projectID) {
             setLayout(updated, projectID: projectID, asking: isAsked ? updated.pane(forSession: row.id) : nil,
-                      closing: .init(opened: drawersAtSwitch[projectID]))
+                      closing: drawersAtSwitch[projectID])
         }
         // Placed again after the launch, it closes nothing the owner opened since.
         if isAsked { drawersAtSwitch[projectID] = [] }

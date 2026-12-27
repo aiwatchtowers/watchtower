@@ -55,16 +55,6 @@ extension WorkbenchesViewModel {
         case browser(session: Int64)
     }
 
-    /// What `uncover` may close and how.
-    struct DrawerClosing {
-        /// Open when the owner's action began: a drawer that came while it
-        /// waited stays. nil: the action did not wait.
-        var opened: Set<OpenDrawer>?
-        /// The closed ask's session's asks count as seen; false: they may
-        /// open the drawer by themselves again.
-        var marksSeen = true
-    }
-
     /// The drawers open now on the sessions of the layout, and the asks'.
     func openDrawers(projectID: Int64) -> Set<OpenDrawer> {
         let browsers = layout(projectID: projectID).shownSessionIDs
@@ -80,22 +70,18 @@ extension WorkbenchesViewModel {
 
     /// The owner asked for `pane`: a drawer over it closes, the drafts stay.
     /// The keyboard goes to what he asked for, not back to what a click in
-    /// the drawer took it from.
-    func uncover(_ pane: WorkspacePane, projectID: Int64, closing: DrawerClosing = .init()) {
+    /// the drawer took it from. `closing`: the drawers open when an action that
+    /// waited began — one that came meanwhile stays; nil: it did not wait.
+    func uncover(_ pane: WorkspacePane, projectID: Int64, closing: Set<OpenDrawer>? = nil) {
         while let drawer = splitDrawer(projectID: projectID), drawer.covered == pane {
             let shown: OpenDrawer? = switch drawer.content {
             case .asks: openAsksDrawer(projectID: projectID)
             case let .browser(id): .browser(session: id)
             }
-            guard let shown, closing.opened?.contains(shown) ?? true else { return }
+            guard let shown, closing?.contains(shown) ?? true else { return }
             switch shown {
             case let .browser(id): browserPanel(id, projectID: projectID)?.close()
-            case .ask, .closedList:
-                if closing.marksSeen {
-                    asks.putDrawerAway(projectID: projectID)
-                } else {
-                    asks.hideDrawer(projectID: projectID)
-                }
+            case .ask, .closedList: asks.putDrawerAway(projectID: projectID)
             }
             asks.keyboardLoan(projectID: projectID).end()
         }
