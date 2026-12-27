@@ -9,6 +9,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/logredact"
 	"watchtower/internal/sessionagent"
+	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionline"
 )
 
@@ -16,8 +17,7 @@ import (
 const toolGateBusy = 2 * time.Second
 
 // sessionToolGate is the session host's sessionhost.ToolGate over the
-// launch's database: opened per call, as a Return is held rarely and a run
-// exits once.
+// launch's database: one handle per held Return, one per exit.
 type sessionToolGate struct{}
 
 // openToolGateDB opens the existing file only, with no migration (see
@@ -38,15 +38,33 @@ func openToolGateDB(dbPath string) (*db.DB, error) {
 	return d, nil
 }
 
-// Look decides by the rules of the delivery check itself (sessionline.Vouch,
-// MayReturn). A session that is gone takes no Return.
-func (sessionToolGate) Look(ctx context.Context, database string, row int64, runStarted, now time.Time, idleOnly bool) (canSubmit, toolOpen bool, err error) {
+// Open keeps one handle for the whole hold: a look comes every second, and
+// opening an encrypted file derives its key each time.
+func (sessionToolGate) Open(database string, row int64) (sessionhost.ToolHold, error) {
 	d, err := openToolGateDB(database)
 	if err != nil || d == nil {
-		return false, false, err
+		return nil, err // never a typed nil in the interface
 	}
-	defer d.Close()
-	s, r, err := sessionline.Load(ctx, d, row, runStarted, now)
+	return &sessionToolHold{db: d, row: row}, nil
+}
+
+// sessionToolHold is one held Return's sessionhost.ToolHold.
+type sessionToolHold struct {
+	db  *db.DB
+	row int64
+}
+
+func (h *sessionToolHold) CatchUp() error {
+	if err := h.db.ApplyKeptToolChanges(h.row); err != nil {
+		return logredact.Errorf("recording the kept tool calls: %s", logredact.Text(err.Error()))
+	}
+	return nil
+}
+
+// Look decides by the rules of the delivery check itself (sessionline.Vouch,
+// MayReturn). A session that is gone takes no Return.
+func (h *sessionToolHold) Look(ctx context.Context, runStarted, now time.Time, idleOnly bool) (canSubmit, toolOpen bool, err error) {
+	s, r, err := sessionline.Load(ctx, h.db, h.row, runStarted, now)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, false, nil
 	}
@@ -59,6 +77,8 @@ func (sessionToolGate) Look(ctx context.Context, database string, row int64, run
 	}
 	return canSubmit, toolOpen, nil
 }
+
+func (h *sessionToolHold) Close() { _ = h.db.Close() }
 
 // Ended closes every call the exited process left open.
 func (sessionToolGate) Ended(database string, row int64, at time.Time) error {

@@ -16,18 +16,34 @@ type gateLook struct {
 }
 
 // fakeToolGate answers each look the host takes with what the test hands it,
-// so no test waits on a clock.
+// so no test waits on a clock. It is its own hold.
 type fakeToolGate struct {
-	asked chan bool // idleOnly of a look
-	looks chan gateLook
-	ended chan int64
+	asked  chan bool // idleOnly of a look
+	looks  chan gateLook
+	ended  chan int64
+	opens  chan error // what each Open answers; nil when none is waiting
+	closed chan struct{}
 }
 
 func newFakeToolGate() *fakeToolGate {
-	return &fakeToolGate{asked: make(chan bool), looks: make(chan gateLook), ended: make(chan int64, 4)}
+	return &fakeToolGate{asked: make(chan bool), looks: make(chan gateLook), ended: make(chan int64, 4),
+		opens: make(chan error, 4), closed: make(chan struct{}, 4)}
 }
 
-func (g *fakeToolGate) Look(ctx context.Context, _ string, _ int64, _, _ time.Time, idleOnly bool) (bool, bool, error) {
+func (g *fakeToolGate) Open(string, int64) (ToolHold, error) {
+	select {
+	case err := <-g.opens:
+		return nil, err
+	default:
+		return g, nil
+	}
+}
+
+func (g *fakeToolGate) CatchUp() error { return nil }
+
+func (g *fakeToolGate) Close() { g.closed <- struct{}{} }
+
+func (g *fakeToolGate) Look(ctx context.Context, _, _ time.Time, idleOnly bool) (bool, bool, error) {
 	select {
 	case g.asked <- idleOnly:
 	case <-ctx.Done():
@@ -58,7 +74,8 @@ func holdStub(t *testing.T) (*stubSession, *fakeToolGate, <-chan string) {
 	t.Helper()
 	g := newFakeToolGate()
 	done := make(chan string, 4)
-	st := newStub(t, Options{ToolGate: g, holdEvery: time.Millisecond, holdEnded: func(why string) { done <- why }}, "agy", rawEchoAgent)
+	st := newStub(t, Options{ToolGate: g, holdEvery: time.Millisecond, lastLook: time.Minute,
+		holdEnded: func(why string) { done <- why }}, "agy", rawEchoAgent)
 	st.sess.database = "/work/watchtower.db"
 	return st, g, done
 }
@@ -71,6 +88,14 @@ func wantHoldEnd(t *testing.T, done <-chan string, want string) {
 	t.Helper()
 	if got := <-done; got != want {
 		t.Fatalf("the hold ended with %q, want %q", got, want)
+	}
+}
+
+// wantClosedOnce: a hold closes its handle before it is reported over, once.
+func wantClosedOnce(t *testing.T, g *fakeToolGate) {
+	t.Helper()
+	if n := len(g.closed); n != 1 {
+		t.Fatalf("the hold's handle was closed %d times, want 1", n)
 	}
 }
 
@@ -93,8 +118,10 @@ func TestProj12_AgyAnswerHeldWhileToolOpen(t *testing.T) {
 	wantBytes(t, st.written(), nil, "still open, then unread")
 
 	g.answer(gateLook{canSubmit: true})
+	g.answer(gateLook{canSubmit: true}) // once more, right before the write
 	wantHoldEnd(t, done, EventSubmitted)
 	wantBytes(t, st.written(), []byte{0x0D}, "no call open")
+	wantClosedOnce(t, g)
 	if st.sess.promptHoldsText() {
 		t.Fatal("a submitted line left the prompt holding text")
 	}
@@ -111,6 +138,7 @@ func TestProj12_HeldPhoneLineAsksForAnIdleSession(t *testing.T) {
 	}
 	wantHoldEnd(t, done, EventLeftTyped)
 	wantBytes(t, st.written(), paste("phone"), "the gates no longer pass")
+	wantClosedOnce(t, g)
 }
 
 // What the owner does meanwhile cancels the Return: keys reach the line, and
@@ -135,6 +163,7 @@ func TestProj12_HeldReturnDropped(t *testing.T) {
 			g.looks <- gateLook{canSubmit: true}
 			wantHoldEnd(t, done, EventLeftTyped)
 			wantBytes(t, st.written(), nil, "no Return of ours")
+			wantClosedOnce(t, g)
 			if !st.sess.promptHoldsText() {
 				t.Fatal("the line left typed does not hold the prompt")
 			}
@@ -177,8 +206,112 @@ func TestAgyToolWindowClosedByExit(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantHoldEnd(t, done, "")
+	wantClosedOnce(t, g)
 	if row := <-g.ended; row != 7 {
 		t.Fatalf("ended row %d, want 7", row)
 	}
 	<-exited
+}
+
+// A tool call that opened after the look is seen by the one taken right
+// before the write; that look failing or running out of time keeps the hold
+// too, and the owner's keys wait for no longer than it.
+func TestProj12_HeldReturnLooksAgainBeforeTheWrite(t *testing.T) {
+	st, g, done := holdStub(t)
+	wantOutcome(t, st.deliver(st.hub(), st.req("answer"), toolOpenCheck), OutcomeTyped, TypedToolOpen)
+	st.written()
+	g.answer(gateLook{canSubmit: true})
+	g.answer(gateLook{toolOpen: true})
+	g.answer(gateLook{canSubmit: true})
+	g.answer(gateLook{err: errors.New("busy")})
+	<-g.asked // the next tick: both kept the hold
+	wantBytes(t, st.written(), nil, "a call opened since the look, then an unread one")
+	g.looks <- gateLook{canSubmit: true}
+	g.answer(gateLook{}) // the gates no longer pass
+	wantHoldEnd(t, done, EventLeftTyped)
+	wantBytes(t, st.written(), nil, "dropped at the last look")
+}
+
+func TestProj12_LastLookIsBounded(t *testing.T) {
+	g := newFakeToolGate()
+	done := make(chan string, 1)
+	st := newStub(t, Options{ToolGate: g, holdEvery: time.Millisecond, lastLook: time.Millisecond,
+		holdEnded: func(why string) { done <- why }}, "agy", rawEchoAgent)
+	st.sess.database = "/work/watchtower.db"
+	wantOutcome(t, st.deliver(st.hub(), st.req("answer"), toolOpenCheck), OutcomeTyped, TypedToolOpen)
+	st.written()
+	g.answer(gateLook{canSubmit: true})
+	<-g.asked // the last look, or the next tick's when that one had no time to ask
+	st.desktop.typeChunks([]byte("a"))
+	g.answerUntil(done, gateLook{toolOpen: true})
+	wantBytes(t, st.written(), []byte("a"), "the owner's keys went through, no Return of ours")
+}
+
+// answerUntil answers every look with l until the hold is over.
+func (g *fakeToolGate) answerUntil(done <-chan string, l gateLook) {
+	for {
+		select {
+		case <-g.asked:
+		case g.looks <- l:
+		case <-done:
+			return
+		}
+	}
+}
+
+// A database that does not open keeps the Return held; a file older than the
+// column gives it up.
+func TestProj12_HeldReturnWhenTheDatabaseDoesNotOpen(t *testing.T) {
+	st, g, done := holdStub(t)
+	g.opens <- errors.New("locked")
+	wantOutcome(t, st.deliver(st.hub(), st.req("answer"), toolOpenCheck), OutcomeTyped, TypedToolOpen)
+	g.answer(gateLook{canSubmit: true})
+	g.answer(gateLook{canSubmit: true})
+	wantHoldEnd(t, done, EventSubmitted)
+
+	st, g, done = holdStub(t)
+	g.opens <- nil // no hold: the file has no column to read
+	wantOutcome(t, st.deliver(st.hub(), st.req("answer"), toolOpenCheck), OutcomeTyped, TypedToolOpen)
+	wantHoldEnd(t, done, EventLeftTyped)
+}
+
+// The pane and the requester are told that the Return goes by itself, and
+// the pane when it was given up: only then does the owner press it.
+func TestProj12_HeldReturnIsToldAndGivenUp(t *testing.T) {
+	st, g, done := holdStub(t)
+	got := st.deliver(st.hub(), st.req("answer"), toolOpenCheck)
+	if !got.ReturnHeld {
+		t.Fatalf("Delivered = %+v, want return_held", got)
+	}
+	if e := st.nextLeftTyped(); e.ID != got.ID || !e.ReturnHeld {
+		t.Fatalf("event = %+v, want the held Return of %q", e, got.ID)
+	}
+	<-g.asked
+	st.desktop.typeChunks([]byte("a"))
+	st.written()
+	g.looks <- gateLook{toolOpen: true}
+	wantHoldEnd(t, done, EventLeftTyped)
+	if e := st.nextLeftTyped(); e.ID != got.ID || e.ReturnHeld || !e.BesideText {
+		t.Fatalf("event = %+v, want %q given up beside the owner's text", e, got.ID)
+	}
+}
+
+func TestProj12_ToolOpenWithoutAGatePromisesNoReturn(t *testing.T) {
+	st := newStub(t, Options{}, "agy", rawEchoAgent)
+	if got := st.deliver(st.hub(), st.req("x"), toolOpenCheck); got.ReturnHeld {
+		t.Fatalf("Delivered = %+v, want no return_held", got)
+	}
+	if e := st.nextLeftTyped(); e.ReturnHeld {
+		t.Fatalf("event = %+v, want no return_held", e)
+	}
+}
+
+// nextLeftTyped reads the pane's events up to the next EventLeftTyped.
+func (st *stubSession) nextLeftTyped() DeliveryEventMsg {
+	st.t.Helper()
+	for {
+		if e := st.desktop.events(1)[0]; e.Kind == EventLeftTyped {
+			return e
+		}
+	}
 }

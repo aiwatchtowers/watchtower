@@ -106,8 +106,13 @@ type DeliverRequest struct {
 type CheckAnswer struct{ Fresh, CanSubmit, AnswersDialog, ToolOpen bool }
 
 // DeliverResult is the host's answer: Outcome one of the Deliver* values,
-// Reason why the host held it (prompt_has_text).
-type DeliverResult struct{ Outcome, Reason string }
+// Reason why the host held it (prompt_has_text). ReturnHeld, with
+// DeliverTyped: the host presses the line's Return itself when the open tool
+// call ends; the owner presses nothing.
+type DeliverResult struct {
+	Outcome, Reason string
+	ReturnHeld      bool
+}
 
 // LiveRun is one session as session-host's non-attaching list shows it:
 // Run is the launch counter, StartedAt when that launch began (the run start
@@ -241,6 +246,9 @@ type Result struct {
 	Stored    bool
 	Delivery  string
 	SessionID int64
+	// ReturnHeld is DeliverResult's, with DeliveryTyped: as it was when the
+	// line was typed, for the host may still give the Return up.
+	ReturnHeld bool
 }
 
 // answeredAtLayout is owner_asks.answered_at's form.
@@ -300,8 +308,9 @@ func (a *Answerer) Answer(ctx context.Context, r AnswerRequest) (Result, error) 
 	}
 	ask := *r.Ask
 	ask.SessionID = session
-	return Result{Stored: true, SessionID: session.Int64,
-		Delivery: a.deliverAnswer(ctx, &ask, asks.DeliveryLine(r.Ask.ID, r.Ask.Kind, r.Answer))}, nil
+	done := Result{Stored: true, SessionID: session.Int64}
+	done.Delivery = a.deliverAnswer(ctx, &ask, asks.DeliveryLine(r.Ask.ID, r.Ask.Kind, r.Answer), &done.ReturnHeld)
+	return done, nil
 }
 
 // writeMarks upserts the answer's spec review marks (an empty UpdatedAt is
@@ -323,8 +332,9 @@ func writeMarks(tx *sql.Tx, askID int64, marks []db.SpecReviewMark, at string) e
 	return nil
 }
 
-// deliverAnswer types a stored answer's line into its session.
-func (a *Answerer) deliverAnswer(ctx context.Context, ask *db.OwnerAsk, line string) string {
+// deliverAnswer types a stored answer's line into its session; returnHeld is
+// Result.ReturnHeld.
+func (a *Answerer) deliverAnswer(ctx context.Context, ask *db.OwnerAsk, line string, returnHeld *bool) string {
 	// Never typed, held or queued for an automation's ask, whatever session
 	// it names.
 	if ask.AutomationRunID.Valid {
@@ -333,7 +343,7 @@ func (a *Answerer) deliverAnswer(ctx context.Context, ask *db.OwnerAsk, line str
 	if !ask.SessionID.Valid {
 		return DeliveryNoSession
 	}
-	return a.deliver(ctx, heldLine{askID: ask.ID, sessionID: ask.SessionID.Int64, line: line, native: true})
+	return a.deliver(ctx, heldLine{askID: ask.ID, sessionID: ask.SessionID.Int64, line: line, native: true, returnHeld: returnHeld})
 }
 
 // DeliverLine types a line that answers no ask into sessionID, as an
@@ -446,6 +456,9 @@ func (a *Answerer) deliverUnsure(ctx context.Context, line heldLine) (string, bo
 		}
 		return DeliverySubmitted, false
 	case DeliverTyped:
+		if line.returnHeld != nil {
+			*line.returnHeld = res.ReturnHeld
+		}
 		return DeliveryTyped, false
 	case DeliverHeld:
 		// Under AllowNative every hold (native_busy, native_slow, a moved

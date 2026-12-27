@@ -371,7 +371,7 @@ func (h *Handlers) deliverPhoneLine(ctx context.Context, l phoneLine, live LiveR
 		}
 		return o, ""
 	case DeliverTyped:
-		return actions.Outcome{Status: wire.StatusApplied, Delivery: deliveryTyped}, ""
+		return deliveredOutcome(deliveryTyped, res.ReturnHeld), ""
 	case DeliverHeld:
 		if res.Reason == sessionhost.HeldDialog {
 			// A permission prompt opened after the gate read: the host

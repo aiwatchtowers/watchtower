@@ -277,7 +277,7 @@ func (p *Port) Deliver(ctx context.Context, r handlers.DeliverRequest) (handlers
 	if err != nil {
 		return handlers.DeliverResult{}, fmt.Errorf("delivering into session %d: %w", r.SessionID, err)
 	}
-	return handlers.DeliverResult{Outcome: out.Outcome, Reason: out.Reason}, nil
+	return handlers.DeliverResult{Outcome: out.Outcome, Reason: out.Reason, ReturnHeld: out.ReturnHeld}, nil
 }
 
 // dialDelivery dials a connection for one Deliver and registers it, so

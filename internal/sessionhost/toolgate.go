@@ -9,25 +9,41 @@ import (
 // for an open tool call may follow.
 const HoldEvery = time.Second
 
+// LastLook bounds the look right before a held Return is written: the
+// session's input waits meanwhile, the owner's keys included.
+const LastLook = 250 * time.Millisecond
+
 // ToolGate is the database side of the tool calls open in a run
-// (terminal_sessions.agent_open_tools): the look that lets a held Return go
+// (terminal_sessions.agent_open_tools): the hold that lets a held Return go
 // and the write that ends the calls of a process that exited. database is
 // the launch's own (WatchSpec.Database); an error carries no path (FILES-01).
 type ToolGate interface {
-	// Look reads the session again: canSubmit when the Return may go now,
-	// toolOpen when an open tool call is all that keeps it back. idleOnly
-	// asks for an idle session too, as a phone line's own check did.
-	Look(ctx context.Context, database string, row int64, runStarted, now time.Time, idleOnly bool) (canSubmit, toolOpen bool, err error)
+	// Open starts one hold of a Return; nil without an error when database
+	// is older than the column, so nothing can be held on it.
+	Open(database string, row int64) (ToolHold, error)
 	// Ended closes every tool call of row opened before at.
 	Ended(database string, row int64, at time.Time) error
+}
+
+// ToolHold is one held Return's view of its session, over one open handle.
+type ToolHold interface {
+	// CatchUp records the tool calls a hook could not (db.KeepToolChange).
+	// Until it does, Look keeps answering toolOpen.
+	CatchUp() error
+	// Look reads the session again and writes nothing: canSubmit when the
+	// Return may go now, toolOpen when an open tool call is all that keeps
+	// it back. idleOnly asks for an idle session too, as a phone line's own
+	// check did.
+	Look(ctx context.Context, runStarted, now time.Time, idleOnly bool) (canSubmit, toolOpen bool, err error)
+	Close()
 }
 
 // holdReturn keeps the Return of req's line, pasted while a tool call was
 // open, until no call is: it goes when the gates still pass, and is dropped
 // when they do not or when anything reached the prompt meanwhile. The
 // prompt's pendingReturn stays set all along, so every other line is held or
-// only pasted beside. A look that failed changes nothing. It ends with the
-// run.
+// only pasted beside. A database that does not open and a look that failed
+// change nothing. It ends with the run.
 func (s *Server) holdReturn(sess *session, req DeliverReq) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -38,25 +54,61 @@ func (s *Server) holdReturn(sess *session, req DeliverReq) {
 		case <-ctx.Done():
 		}
 	}()
-	end, failed := "", false
-	for end == "" {
+	s.holdOver(s.watchHeld(ctx, sess, req))
+}
+
+// watchHeld is holdReturn's loop; its handle is closed whichever way it ends:
+// EventSubmitted, EventLeftTyped, or "" with the run.
+func (s *Server) watchHeld(ctx context.Context, sess *session, req DeliverReq) string {
+	var hold ToolHold
+	defer func() {
+		if hold != nil {
+			hold.Close()
+		}
+	}()
+	failed := false
+	fail := func(what string, err error) {
+		if !failed {
+			s.opts.Logf("session-host: deliver: session %d: held Return: %s: %v", req.Row, what, err)
+		}
+		failed = true
+	}
+	for {
 		select {
 		case <-ctx.Done():
-			s.holdOver("")
-			return
+			return ""
 		case <-time.After(s.opts.holdEvery):
 		}
-		canSubmit, toolOpen, err := s.opts.ToolGate.Look(ctx, sess.database, req.Row, sess.startedAt, s.opts.Now(), req.HoldIfPromptText)
-		if ctx.Err() != nil {
-			continue
+		if hold == nil {
+			var err error
+			if hold, err = s.opts.ToolGate.Open(sess.database, req.Row); err != nil {
+				hold = nil
+				fail("no database", err)
+			} else if hold == nil {
+				return s.releaseHeld(ctx, sess, req, nil, false, false)
+			}
 		}
-		if err != nil && !failed {
-			s.opts.Logf("session-host: deliver: session %d: held Return not checked: %v", req.Row, err)
+		canSubmit, wait := false, true
+		if hold != nil {
+			caughtUp := hold.CatchUp()
+			var err error
+			if canSubmit, wait, err = hold.Look(ctx, sess.startedAt, s.opts.Now(), req.HoldIfPromptText); ctx.Err() != nil {
+				continue
+			}
+			switch {
+			case err != nil:
+				canSubmit, wait = false, true
+				fail("not checked", err)
+			case caughtUp != nil:
+				fail("tool calls not recorded", caughtUp)
+			default:
+				failed = false
+			}
 		}
-		failed = err != nil
-		end = s.releaseHeld(sess, req, canSubmit, toolOpen || failed)
+		if end := s.releaseHeld(ctx, sess, req, hold, canSubmit, wait); end != "" {
+			return end
+		}
 	}
-	s.holdOver(end)
 }
 
 func (s *Server) holdOver(why string) {
@@ -65,34 +117,63 @@ func (s *Server) holdOver(why string) {
 	}
 }
 
-// releaseHeld is one step of holdReturn after its look: "" keeps the Return
-// held, EventSubmitted wrote it, EventLeftTyped dropped it. The owner's own
-// Return drops it too: it may have answered the prompt the call waits at, so
-// the line still counts as typed.
-func (s *Server) releaseHeld(sess *session, req DeliverReq, canSubmit, wait bool) string {
+// releaseHeld is one step of watchHeld after its look: "" keeps the Return
+// held, EventSubmitted wrote it, EventLeftTyped gave it up and told the pane,
+// whose owner presses it now. The owner's own Return gives it up too: it may
+// have answered the prompt the call waits at, so the line still counts as
+// typed.
+//
+// The look may be old by the time the session's writes are ours, so hold
+// looks once more right before the write, for at most LastLook; no answer
+// keeps the Return held. What is left: a call that opens after that read (the
+// agent has not taken the Return yet), or whose hook has not written it yet.
+func (s *Server) releaseHeld(ctx context.Context, sess *session, req DeliverReq, hold ToolHold, canSubmit, wait bool) string {
 	sess.wmu.Lock()
 	defer sess.wmu.Unlock()
-	sess.mu.Lock()
-	p := &sess.prompt
-	touched := p.ownerReturnInPause || p.draft.holdsText() || p.leftTyped || p.dialog
-	switch {
-	case !touched && wait:
-		sess.mu.Unlock()
-		return ""
-	case touched || !canSubmit || sess.exited || sess.reaped:
-		p.endPause()
-		p.leaveTyped()
-		sess.mu.Unlock()
-		return EventLeftTyped
+	if end := sess.heldVerdict(req.ID, canSubmit, wait); end != EventSubmitted {
+		return end
 	}
-	p.endPause()
-	p.appSubmitted()
+	lctx, cancel := context.WithTimeout(ctx, s.opts.lastLook)
+	canSubmit, wait, err := hold.Look(lctx, sess.startedAt, s.opts.Now(), req.HoldIfPromptText)
+	cancel()
+	if end := sess.heldVerdict(req.ID, canSubmit, wait || err != nil); end != EventSubmitted {
+		return end
+	}
+	sess.mu.Lock()
+	sess.prompt.endPause()
+	sess.prompt.appSubmitted()
 	sess.mu.Unlock()
 	if err := s.writeSubmit(sess); err != nil {
 		return EventLeftTyped // only a closed PTY refuses: the run is over
 	}
 	sess.sendEvent(DeliveryEventMsg{Kind: EventSubmitted, ID: req.ID})
 	return EventSubmitted
+}
+
+// heldVerdict is what a look means for the held Return of line id:
+// EventSubmitted when it may go, "" to keep it held, EventLeftTyped when it
+// is given up, which is done and told here. The caller holds wmu.
+func (s *session) heldVerdict(id string, canSubmit, wait bool) string {
+	s.mu.Lock()
+	p := &s.prompt
+	touched := p.ownerReturnInPause || p.draft.holdsText() || p.leftTyped || p.dialog
+	over := s.exited || s.reaped
+	switch {
+	case !touched && wait:
+		s.mu.Unlock()
+		return ""
+	case !touched && canSubmit && !over:
+		s.mu.Unlock()
+		return EventSubmitted
+	}
+	besideText := p.draft.holdsText()
+	p.endPause()
+	p.leaveTyped()
+	s.mu.Unlock()
+	if !over {
+		s.leftTyped(id, besideText, false)
+	}
+	return EventLeftTyped
 }
 
 // holds reports whether the host can hold a Return for sess: it knows the

@@ -372,7 +372,9 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 			fresh, canSubmit, answersDialog, toolOpen := sessionline.Vouch(row, s, err == nil)
 			agent, _ := agentkind.Parse(row.Kind)
 			mayReturn := sessionline.MayReturn(row, now, sessionagent.CapsOf(string(agent)))
-			canSubmit, toolOpen = canSubmit && mayReturn, toolOpen && mayReturn
+			// The host holds a Return for an open tool call without asking
+			// about the goal again, so a goal's line stays typed instead.
+			canSubmit, toolOpen = canSubmit && mayReturn, toolOpen && mayReturn && !m.GoalTargetID.Valid
 			// The paste's pause: a goal line whose session left the goal
 			// meanwhile stays typed, never submitted.
 			if in, err := d.inGoal(ctx, m); err != nil || !in {

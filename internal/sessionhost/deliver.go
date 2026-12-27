@@ -165,6 +165,10 @@ type DeliveredMsg struct {
 	ID      string `json:"id"`
 	Outcome string `json:"outcome"`
 	Reason  string `json:"reason,omitempty"`
+	// ReturnHeld (with OutcomeTyped): the host keeps the line's Return and
+	// presses it itself when the open tool call ends. Absent from a host that
+	// leaves it to the owner.
+	ReturnHeld bool `json:"return_held,omitempty"`
 }
 
 // DeliveryEventMsg tells the session's attached client what a delivery did,
@@ -179,8 +183,11 @@ type DeliveredMsg struct {
 // host did, whichever of this event and the requester's Delivered comes
 // first. Both are absent from a host before them: the line's `\` is unknown.
 //
-// EventSubmitted carries an ID only for a line told left typed before: its
-// Return was held for an open tool call and went now.
+// ReturnHeld (with EventLeftTyped): the Return is held for an open tool call
+// and the owner presses nothing. It ends with one more event of the same ID:
+// EventSubmitted when it went, or EventLeftTyped without ReturnHeld when the
+// host gave it up and the Return is the owner's; or with the run, with no
+// event. EventSubmitted carries an ID for such a line only.
 type DeliveryEventMsg struct {
 	Row             int64  `json:"row"`
 	Run             string `json:"run"`
@@ -188,6 +195,7 @@ type DeliveryEventMsg struct {
 	BesideText      bool   `json:"beside_text,omitempty"`
 	ID              string `json:"id,omitempty"`
 	EndsInBackslash *bool  `json:"ends_in_backslash,omitempty"`
+	ReturnHeld      bool   `json:"return_held,omitempty"`
 }
 
 // deliver starts a delivery for c. It runs on its own goroutine: its pause
@@ -337,8 +345,8 @@ func (s *Server) recheck(c *conn, id string, replies <-chan DeliverCheckReplyMsg
 
 // afterPause ends the pause and writes the Return only when the run is the
 // same, the re-check is fresh and allows it, no dialog is up and nothing
-// reached the prompt meanwhile; an open tool call hands it to holdReturn. An owner's submitting Return during the
-// pause sent the line, unless the re-check failed or shows a dialog.
+// reached the prompt meanwhile; an open tool call hands it to holdReturn. An
+// owner's submitting Return during the pause sent the line, unless the re-check failed or shows a dialog.
 func (s *Server) afterPause(sess *session, req DeliverReq, reply DeliverCheckReplyMsg) DeliveredMsg {
 	sess.wmu.Lock()
 	defer sess.wmu.Unlock()
@@ -348,9 +356,10 @@ func (s *Server) afterPause(sess *session, req DeliverReq, reply DeliverCheckRep
 	if cur == sess && !sess.exited && !sess.reaped && reply.Fresh && reply.ToolOpen && !reply.AnswersDialog &&
 		!sess.prompt.dialog && !sess.prompt.ownerReturnInPause && !draft && s.holds(sess) {
 		sess.mu.Unlock()
-		sess.leftTyped(req.ID, false, false)
+		noBackslash := false
+		sess.sendEvent(DeliveryEventMsg{Kind: EventLeftTyped, ID: req.ID, EndsInBackslash: &noBackslash, ReturnHeld: true})
 		go s.holdReturn(sess, req)
-		return DeliveredMsg{Outcome: OutcomeTyped, Reason: TypedToolOpen}
+		return DeliveredMsg{Outcome: OutcomeTyped, Reason: TypedToolOpen, ReturnHeld: true}
 	}
 	ownerReturned := sess.prompt.endPause()
 	if cur != sess || sess.exited || sess.reaped {

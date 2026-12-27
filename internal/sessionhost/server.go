@@ -109,6 +109,8 @@ type Options struct {
 	ToolGate ToolGate
 	// holdEvery replaces HoldEvery (tests only).
 	holdEvery time.Duration
+	// lastLook replaces LastLook (tests only).
+	lastLook time.Duration
 	// holdEnded runs once a held Return's wait is over, with the event kind it
 	// ended in, "" for a run that ended (tests only).
 	holdEnded func(why string)
@@ -161,6 +163,9 @@ func NewServer(opts Options) *Server {
 	}
 	if opts.holdEvery <= 0 {
 		opts.holdEvery = HoldEvery
+	}
+	if opts.lastLook <= 0 {
+		opts.lastLook = LastLook
 	}
 	if opts.Logf == nil {
 		opts.Logf = log.Printf
