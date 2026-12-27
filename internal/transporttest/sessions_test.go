@@ -102,6 +102,12 @@ type sessionAgent struct {
 	transcript func(t *testing.T, path, kind string)
 	// agentHome is the agent's home for its adapter's Transcript.
 	agentHome func(e *sessionEnv) string
+	// noPermissionHook: no hook of the agent reports its permission prompt.
+	// Without it the prompt must show as "approval".
+	noPermissionHook bool
+	// toolWindow: the row keeps the agent's open tool calls
+	// (db.OpenTools), read after each hook of stepTool.
+	toolWindow bool
 	// conversationID is the row's agent session id; "" = sessionID.
 	conversationID string
 	// config is what the agent adds to the cell's config.yaml; nil = none.
@@ -161,6 +167,9 @@ type sessionResult struct {
 	SessionIDs []string
 	// OpenTurns is the number of open subagent turns after each step.
 	OpenTurns []int
+	// ToolOpen says whether a tool call was open after each hook of
+	// stepTool (sessionAgent.toolWindow only).
+	ToolOpen []bool
 	// PullErr is the pull signal's error for a step only it reports.
 	PullErr error
 	// WatchIssue is the row's agent_watch_issue after the steps (§3.5);
@@ -760,6 +769,13 @@ func (ag *sessionAgent) play(e *sessionEnv, step sessionStep, res *sessionResult
 	}
 	for _, c := range calls {
 		e.fire(c)
+		if step == stepTool && ag.toolWindow {
+			open, err := e.db.OpenTools(e.row, e.runStarted)
+			if err != nil {
+				e.t.Fatal(err)
+			}
+			res.ToolOpen = append(res.ToolOpen, open)
+		}
 	}
 }
 
@@ -1058,6 +1074,9 @@ var sessionScenarios = []*Scenario{
 	sessionScenario("session-prompt", nil, "", []sessionStep{stepPrompt}, wantStates("working")),
 	sessionScenario("session-tool", []Cap{CapToolState}, "", []sessionStep{stepPrompt, stepTool},
 		func(c *Cell, r *sessionResult) error {
+			if c.A.Session.toolWindow && !slices.Equal(r.ToolOpen, []bool{true, false}) {
+				return fmt.Errorf("open tool call after each hook: %v, want open, then closed", r.ToolOpen)
+			}
 			if c.Supported {
 				return wantStates("working", "working")(c, r)
 			}
@@ -1069,7 +1088,7 @@ var sessionScenarios = []*Scenario{
 		}),
 	sessionScenario("session-permission", []Cap{CapPermissionWait}, "", []sessionStep{stepPrompt, stepPermission},
 		func(c *Cell, r *sessionResult) error {
-			if !c.Supported && !hooksReportPermission(c.A.Name) {
+			if !c.Supported && c.A.Session.noPermissionHook {
 				// The prompt is seen by nobody: the row stays working, and
 				// there is no request to answer.
 				if r.PullErr == nil || !slices.Equal(r.States, []string{"working", "working"}) || r.PendingPermissions != 0 {
@@ -1346,19 +1365,6 @@ var sessionScenarios = []*Scenario{
 			}
 			return nil
 		}),
-}
-
-// hooksReportPermission: a hook of the agent carries its permission prompt, so
-// the prompt must show as "approval". An adapter without a hook table (Copilot
-// installs its own hook file) counts as one that does.
-func hooksReportPermission(name string) bool {
-	a, ok := sessionagent.Of(name)
-	if !ok || len(a.HookSpecs()) == 0 {
-		return true
-	}
-	return slices.ContainsFunc(a.HookSpecs(), func(h sessionagent.HookSpec) bool {
-		return h.Event == "PermissionRequest" || h.Event == "Notification"
-	})
 }
 
 // hooksOnly is the unsupported branch of the transcript-watch rows: an

@@ -138,10 +138,14 @@ var agySession = &sessionAgent{
 			agyCall("PreInvocation", "subagent_turn", 7, map[string]any{"conversationId": foreignSessionID}),
 			agyCall("Stop", "plain_turn", 4, map[string]any{"conversationId": foreignSessionID, "rootConversationId": foreignSessionID}),
 		},
-		// No stepPermission, stepIdle, stepSubagentStart or stepSubagentStop:
-		// agy has no such hook.
+		// No stepPermission or stepIdle: agy has no such hook. No
+		// stepSubagentStart: a subagent's start is a SessionStart under its own
+		// conversation id, which the row ignores. No stepSubagentStop: no
+		// subagent end was captured.
 	},
-	pull: agyPull,
+	noPermissionHook: true,
+	toolWindow:       true,
+	pull:             agyPull,
 	transcriptPath: func(e *sessionEnv) string {
 		return agyTranscriptPath(filepath.Join(agyHome(e), "brain"), sessionID)
 	},
@@ -203,7 +207,9 @@ func installAgyHooks(t *testing.T, dir string, wb int64) map[string][]string {
 
 // agyPull: an interrupted turn fires no hook, so `workbench session-probe`
 // reads its canceled step. The step has no time of its end, so the file's
-// own time counts: it is written here, after the prompt.
+// own time counts: it is written here, after the prompt. It does not run the
+// watch over a lost transcript: sessionhost's TestAgyWatch_MarksALostTranscript
+// covers the mark that leaves.
 func agyPull(t *testing.T, e *sessionEnv, step sessionStep, _ *sessionResult) error {
 	if step != stepInterrupt {
 		return fmt.Errorf("agy: no hook reports %q and no pull signal reads it", step)

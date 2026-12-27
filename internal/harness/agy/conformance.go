@@ -51,9 +51,9 @@ var unsupported = map[string]string{
 	"session/session-compressed-transcript": "agy writes no compressed transcript (no compressed_transcript capability); one found compressed is shown as an unknown format",
 	"session/session-idle-notice":           "no agy hook reports an idle prompt (no idle_signal capability)",
 	"session/session-midturn-line":          "a line is held while agy works: no hook reports a question it asks mid-turn (no midturn_input and no elicitation capability)",
-	"session/session-not-watched":           "a failed turn comes from the Stop hook, not from a transcript watch (no transcript_watch capability); the watch reads interrupts only",
+	"session/session-not-watched":           "the transcript_watch capability means a failed turn read from the transcript, and agy tells it in the Stop hook; the session host still marks a working row whose transcript is missing or unreadable (TestAgyWatch_MarksALostTranscript)",
 	"session/session-permission":            "no agy hook reports its permission prompt, so the row stays working (no permission_wait capability)",
 	"session/session-phone-refusals":        "agy sessions have no permission wait for the phone to refuse (no permission_wait capability)",
-	"session/session-subagents":             "agy has no subagent start or stop hook (no subagent_turns capability); the main Stop says whether anything still runs (fullyIdle)",
-	"session/session-unreadable-rollout":    "a failed turn comes from the Stop hook, not from a transcript watch (no transcript_watch capability); the watch reads interrupts only",
+	"session/session-subagents":             "a subagent's start arrives as a SessionStart under its own conversation id, which the row ignores, and no subagent end was captured (no subagent_turns capability)",
+	"session/session-unreadable-rollout":    "the transcript_watch capability means a failed turn read from the transcript, and agy tells it in the Stop hook; the session host still marks a working row whose transcript is missing or unreadable (TestAgyWatch_MarksALostTranscript)",
 }

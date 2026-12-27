@@ -139,7 +139,7 @@ session/session-foreign-id pass
 session/session-idle-notice unsupported: no agy hook reports an idle prompt (no idle_signal capability)
 session/session-interrupt pass
 session/session-midturn-line unsupported: a line is held while agy works: no hook reports a question it asks mid-turn (no midturn_input and no elicitation capability)
-session/session-not-watched unsupported: a failed turn comes from the Stop hook, not from a transcript watch (no transcript_watch capability); the watch reads interrupts only
+session/session-not-watched unsupported: the transcript_watch capability means a failed turn read from the transcript, and agy tells it in the Stop hook; the session host still marks a working row whose transcript is missing or unreadable (TestAgyWatch_MarksALostTranscript)
 session/session-older-event pass
 session/session-permission unsupported: no agy hook reports its permission prompt, so the row stays working (no permission_wait capability)
 session/session-phone-refusals unsupported: agy sessions have no permission wait for the phone to refuse (no permission_wait capability)
@@ -147,10 +147,10 @@ session/session-prompt pass
 session/session-start-sources pass
 session/session-stop pass
 session/session-subagent-feed pass
-session/session-subagents unsupported: agy has no subagent start or stop hook (no subagent_turns capability); the main Stop says whether anything still runs (fullyIdle)
+session/session-subagents unsupported: a subagent's start arrives as a SessionStart under its own conversation id, which the row ignores, and no subagent end was captured (no subagent_turns capability)
 session/session-tool pass
 session/session-transcript pass
-session/session-unreadable-rollout unsupported: a failed turn comes from the Stop hook, not from a transcript watch (no transcript_watch capability); the watch reads interrupts only
+session/session-unreadable-rollout unsupported: the transcript_watch capability means a failed turn read from the transcript, and agy tells it in the Stop hook; the session host still marks a working row whose transcript is missing or unreadable (TestAgyWatch_MarksALostTranscript)
 setup/auth/not-installed pass
 setup/auth/signed_in pass
 setup/auth/signed_out unsupported: the sign-in state is the exit of `agy login --status`, not a home folder: the suite's binary exits 0, which reads as signed in (TestAgyAuthStatus covers the other exits)

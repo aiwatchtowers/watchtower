@@ -25,8 +25,9 @@ import (
 const agyResumed = "--mode\naccept-edits\n-r\n" + agyConversation
 
 // nextHost runs one more session host and points w at it until the test ends.
-// closeHost ends the host as its process's end does: its terminals hang up, which
-// ends live (an in-process host leaves them open).
+// closeHost ends the host and, as its process's end would, live's process group:
+// an in-process host leaves its terminals open. The group is killed, not hung up,
+// since a stub started under nohup ignores SIGHUP.
 func (w *world) nextHost(name string) (closeHost func(live sessionhost.SessionInfo)) {
 	w.t.Helper()
 	before := w.socket
@@ -52,10 +53,15 @@ func (w *world) nextHost(name string) (closeHost func(live sessionhost.SessionIn
 	return func(live sessionhost.SessionInfo) {
 		w.t.Helper()
 		require.Greater(w.t, live.Pid, 1)
+		// Whatever fails below, the group does not outlive the test.
+		w.t.Cleanup(func() {
+			_ = syscall.Kill(-live.Pid, syscall.SIGKILL)
+			proctest.WaitProcessExit(w.t, live.Pid)
+		})
 		cancel()
 		<-done
 		closed = true
-		require.NoError(w.t, syscall.Kill(-live.Pid, syscall.SIGHUP))
+		require.NoError(w.t, syscall.Kill(-live.Pid, syscall.SIGKILL))
 		proctest.WaitProcessExit(w.t, live.Pid)
 	}
 }
