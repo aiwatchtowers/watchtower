@@ -158,7 +158,7 @@ change beyond its capability row.
    hooks its guard needs are registered, and only in a run its session host
    watches (`sessionhost.RunWatched`; a host without `plugin_watch` sets no
    `WATCHTOWER_RUN_WATCHED`); the state, and the folder the hello names, are recorded without either. The
-   heartbeat is `terminal_sessions.hook_plugin_at` (migration 00266), written
+   heartbeat is `terminal_sessions.hook_plugin_at` (migration 00271), written
    once per run by the first state or stop hook that carries it, so a lost
    hello costs nothing; a working folder heard (`agent_cwd_at`) is no
    heartbeat. Its `Normalize` maps only the tools a

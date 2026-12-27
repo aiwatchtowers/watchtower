@@ -233,7 +233,7 @@ final class HeldPromptQueriesTests: XCTestCase {
         }
     }
 
-    /// A database without 00266: Start fresh, its undo and the deletes work,
+    /// A database without 00271: Start fresh, its undo and the deletes work,
     /// and a prompt that must be held is refused, not lost.
     func testWithoutTheColumn() throws {
         try TestDatabase.create().write { db in

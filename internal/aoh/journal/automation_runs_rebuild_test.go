@@ -16,13 +16,20 @@ import (
 )
 
 // downHarnessRebuilds takes the file from the current version to 261 with the
-// Down of migrations 00262-00265 and of 00266 above them.
+// Down of migrations 00262-00265 and of 00268 (permission_requests' terminal_*
+// columns) and 00271 (terminal_sessions' hook_plugin_at and held_prompt) above
+// them.
 func downHarnessRebuilds(t *testing.T, d *sql.DB) {
 	t.Helper()
 	dir := filepath.Join("..", "..", "db", "migrations")
-	files, err := filepath.Glob(filepath.Join(dir, "0026[2-6]_*.sql"))
+	files, err := filepath.Glob(filepath.Join(dir, "0026[2-5]_*.sql"))
 	require.NoError(t, err)
-	require.Len(t, files, 5)
+	for _, name := range []string{"00268_*.sql", "00271_*.sql"} {
+		above, err := filepath.Glob(filepath.Join(dir, name))
+		require.NoError(t, err)
+		files = append(files, above...)
+	}
+	require.Len(t, files, 6)
 	only := fstest.MapFS{}
 	for _, f := range files {
 		b, err := os.ReadFile(f)

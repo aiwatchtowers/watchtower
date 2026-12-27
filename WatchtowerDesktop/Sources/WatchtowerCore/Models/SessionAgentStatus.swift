@@ -84,6 +84,16 @@ package struct SessionAgentStateRow: Decodable, FetchableRecord, Equatable, Send
     /// its prompt (`typed_not_submitted`, `prompt_cleared_at` NULL; spec
     /// 2026-11-18 §6.6); 0 for a database without them.
     package var promptMessages: Int
+    /// A pending `permission_requests` row of a call that may be drawing a
+    /// dialog of its own in the terminal (migration 00268, #3700): lines
+    /// wait from the call's start, before the state says approval. False for
+    /// a database without the column.
+    package var terminalDialog: Bool
+    /// The request the Workchat's card shows
+    /// (`TerminalSessionQueries.shownRequestClause`): a pending ordinary
+    /// prompt, else the newest dialog past
+    /// `SessionAgentStatus.terminalDialogDelay`. nil with neither.
+    package var shownRequestID: Int64?
     /// `terminal_sessions.start_notice` (migration 00184), which every launch keeps current (`HookNotice`); nil = none,
     /// or a database without the column.
     package var startNotice: String?
@@ -114,8 +124,12 @@ package struct SessionAgentStateRow: Decodable, FetchableRecord, Equatable, Send
         specReviewRound: Int = 0,
         parentSessionID: Int64? = nil,
         promptMessages: Int = 0,
+        terminalDialog: Bool = false,
+        shownRequestID: Int64? = nil,
         startNotice: String? = nil
     ) {
+        self.shownRequestID = shownRequestID
+        self.terminalDialog = terminalDialog
         self.startNotice = startNotice
         self.parentSessionID = parentSessionID
         self.promptMessages = promptMessages
@@ -197,6 +211,8 @@ package struct SessionAgentStateRow: Decodable, FetchableRecord, Equatable, Send
         case specReviewRound = "spec_review_round"
         case parentSessionID = "parent_session_id"
         case promptMessages = "prompt_messages"
+        case terminalDialog = "terminal_dialog"
+        case shownRequestID = "shown_request_id"
         case startNotice = "start_notice"
     }
 }
@@ -228,6 +244,21 @@ package struct SessionAgentStatus: Equatable, Sendable {
     /// An agent's message may still sit typed in the session's prompt
     /// (spec 2026-11-18 §6.6): the row and the pane say so.
     package let messageInPrompt: Bool
+    /// A call of this live session may be drawing a dialog of its own in
+    /// the terminal (`SessionAgentStateRow.terminalDialog`, #3700).
+    package let terminalDialog: Bool
+    /// The request the Workchat's card shows, by its id
+    /// (`SessionAgentStateRow.shownRequestID`). It can move with nothing else
+    /// here changing: a dialog passes the delay by the clock alone, and an
+    /// ordinary prompt is decided beside an open dialog.
+    package let shownRequestID: Int64?
+    /// How long a call that may draw its own dialog runs before it shows, so
+    /// one that returns at once flashes nothing: Go's `terminalDialogDelay`
+    /// (`cmd/workbench_terminal_dialog.go`).
+    package static let terminalDialogDelay: TimeInterval = 3
+    /// Nothing may be typed: a permission prompt is on screen, or a dialog
+    /// of a terminal-only call may be (Go `sessionstate.DialogUp`).
+    package var promptUp: Bool { state.kind == .needsApproval || terminalDialog }
     /// The session's last launch could not put the agent's hooks in (its start notice says so, `HookNotice`): no hook
     /// reports in this run, so its state is not known.
     package let hooksMissing: Bool
@@ -243,8 +274,12 @@ package struct SessionAgentStatus: Equatable, Sendable {
         finishSummary: String = "",
         finishedAt: String? = nil,
         messageInPrompt: Bool = false,
+        terminalDialog: Bool = false,
+        shownRequestID: Int64? = nil,
         hooksMissing: Bool = false
     ) {
+        self.shownRequestID = shownRequestID
+        self.terminalDialog = terminalDialog
         self.hooksMissing = hooksMissing
         self.messageInPrompt = messageInPrompt
         self.sessionID = sessionID
@@ -374,7 +409,7 @@ package struct SessionAgentStatus: Equatable, Sendable {
     /// running, or finished/waiting on an ask/ready to check over a turn
     /// end) — where a hand-off may press Return.
     package var isAtPrompt: Bool {
-        guard state.live, at != nil, !eventsLost else { return false }
+        guard state.live, at != nil, !eventsLost, !terminalDialog else { return false }
         switch state.kind {
         case .stopped, .failed, .finished, .waitingOnAsk, .readyToCheck, .background, .specReview,
              .subSessionsWorking: return true
@@ -462,6 +497,8 @@ package struct SessionAgentStatus: Equatable, Sendable {
                 finishSummary: row.finishSummary,
                 finishedAt: row.finishedAt,
                 messageInPrompt: row.promptMessages > 0,
+                terminalDialog: live && row.terminalDialog,
+                shownRequestID: live ? row.shownRequestID : nil,
                 hooksMissing: HookNotice.saysHooksMissing(row.startNotice ?? "", agent: row.agent?.displayName ?? "")
             )
         }

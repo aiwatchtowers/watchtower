@@ -23,7 +23,7 @@ package enum HeldPromptError: LocalizedError, Equatable {
     }
 }
 
-/// `terminal_sessions.held_prompt` (migration 00266): the first prompt of a
+/// `terminal_sessions.held_prompt` (migration 00271): the first prompt of a
 /// session Watchman covers, which the session host types once the agent's
 /// plugin has marked the run. The Desktop's twin of Go `db/held_prompt.go`,
 /// whose header names every writer; `internal/db/testdata/held_prompt_cases.json`
@@ -35,7 +35,7 @@ package enum HeldPromptError: LocalizedError, Equatable {
 /// - a delete of the row: `reopenLines`, in the delete's transaction.
 ///
 /// Every function runs in its caller's write transaction. On a database
-/// before 00266 no prompt is ever held.
+/// before 00271 no prompt is ever held.
 package enum HeldPromptQueries {
     /// What the row holds; nil when nothing.
     package static func held(_ db: Database, id: Int64) throws -> String? {

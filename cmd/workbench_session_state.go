@@ -255,11 +255,17 @@ func recordHookAgentState(h harness.Harness, stdin io.Reader, stderr io.Writer, 
 		return fmt.Errorf("reading the hook input: %w", err)
 	}
 	state, ok := agentStateFor(in.Event, in.NotificationType)
-	if !ok || in.SessionID == "" || (in.AgentTurnEvent() && !in.RecordsAgentTurn()) || in.SubagentToolStart() ||
-		(in.InterruptedTool() && in.AgentID != "") {
+	if !ok || in.SessionID == "" || (in.AgentTurnEvent() && !in.RecordsAgentTurn()) {
 		return nil
 	}
-	if in.InterruptedTool() {
+	// A subagent's tool start and interrupted tool record nothing, but the
+	// dialog a call of theirs may draw is on the session's screen; its end
+	// clears the approval as any subagent's tool result does.
+	if in.SubagentToolStart() && !in.OpensTerminalDialog() ||
+		in.InterruptedTool() && in.AgentID != "" && !in.EndsTerminalDialog() {
+		return nil
+	}
+	if in.InterruptedTool() && in.AgentID == "" {
 		state = agentStateWaiting
 	}
 	turn, subagentToolRun := toolRunTurnOf(in)
@@ -274,7 +280,12 @@ func recordHookAgentState(h harness.Harness, stdin io.Reader, stderr io.Writer, 
 		return err
 	}
 	defer database.Close()
+	var dialogErr error
+	if in.EndsTerminalDialog() {
+		dialogErr = endTerminalDialog(database, rowID, workbenchID, in, at, turn.lock)
+	}
 	switch {
+	case in.SubagentToolStart(): // only its dialog, below
 	case in.AgentTurnEvent():
 		err = recordAgentTurn(database, rowID, workbenchID, in, at, agentkind.Kind(h.ID()), turn.lock)
 	case subagentToolRun:
@@ -283,7 +294,10 @@ func recordHookAgentState(h harness.Harness, stdin io.Reader, stderr io.Writer, 
 		err = recordAgentEvent(database, rowID, workbenchID, in, agentStateWrite{state: state, at: at, turn: turn})
 	}
 	recordSessionLedger(database, stderr, rowID, workbenchID, h.ID(), in.SessionID, in.Cwd, at, turn.lock)
-	return err
+	if in.OpensTerminalDialog() { // last: it waits terminalDialogDelay
+		dialogErr = openTerminalDialog(database, rowID, workbenchID, in, at, turn.lock)
+	}
+	return errors.Join(dialogErr, err)
 }
 
 // recordSubagentToolRun records a subagent's tool result: a background
@@ -817,12 +831,15 @@ func recordAgentState(database *db.DB, rowID, workbenchID int64, sessionID, stat
 		// What the write keeps: the shells, with the agents ended.
 		turn.background, turn.shells = sql.NullInt64{Int64: 0, Valid: true}, row.BackgroundShells
 	}
+	var runs func(agentID string) bool // the subagents that work on past a Stop
 	if turn.stop && turn.tasks.Present {
 		turns, err := readTerminalAgentTurns(database, row.ID)
 		if err != nil {
 			return err
 		}
-		n, _ := backgroundAgents(turn.tasks, turns, "", subagentParents(turn.stopTranscript))
+		parents := subagentParents(turn.stopTranscript)
+		runs = runningSubagents(turn.tasks, turns, parents)
+		n, _ := backgroundAgents(turn.tasks, turns, "", parents)
 		if shells := backgroundShells(turn.tasks); n > 0 || shells > 0 {
 			turn.background = sql.NullInt64{Int64: n, Valid: true}
 			turn.shells = sql.NullInt64{Int64: shells, Valid: true}
@@ -830,12 +847,24 @@ func recordAgentState(database *db.DB, rowID, workbenchID int64, sessionID, stat
 	}
 	// The state first: under the hook's lock budget it is the write that
 	// must land (board #988); the prompt's clear of the question follows.
-	stateErr := recordAgentStateOver(database, row, workbenchID, sessionID, state, onlyFrom, failure, prompt, at, turn)
+	write := func() error {
+		return recordAgentStateOver(database, row, workbenchID, sessionID, state, onlyFrom, failure, prompt, at, turn)
+	}
+	var turnsErr error
+	if failure != nil { // a StopFailure's input lists no tasks
+		runs, turnsErr = subagentsPastAFailure(database, row.ID)
+	}
+	var stateErr error
+	if endsTurn := state == agentStateWaiting || prompt; endsTurn && !interruptOfEndedTurn(row, turn) {
+		stateErr = overTerminalDialogs(database, row, at, runs, turn.lock, write)
+	} else {
+		stateErr = write()
+	}
 	var clearErr error
 	if prompt {
 		clearErr = clearChatQuestion(database, row, workbenchID, sessionID, at, turn.lock)
 	}
-	return errors.Join(stateErr, clearErr)
+	return errors.Join(turnsErr, stateErr, clearErr)
 }
 
 // recordAgentStateOver is recordAgentState's decision over the row it read:
@@ -892,9 +921,14 @@ func writeAgentState(database *db.DB, row *db.TerminalSession, workbenchID int64
 		return err
 	})
 	if err == nil && !written {
-		// A guard held the write back after the read (a racing hook): the
-		// cwd still goes, under its own guards.
-		return errors.Join(noteErr, recordCwdAlone(database, row.ID, workbenchID, sessionID, turn.cwd, at, turn.lock))
+		// A guard held the write back after the read (a racing hook, or an
+		// open terminal dialog, behind which a tool's result still ends the
+		// ordinary prompts): the cwd still goes, under its own guards.
+		var promptErr error
+		if state == agentStateWorking && !prompt && !turn.notOverApproval && row.AgentState.String == agentStateApproval {
+			promptErr = turn.lock.write(database, func() error { return database.ClosePromptsBehindDialog(row.ID, at) })
+		}
+		return errors.Join(noteErr, promptErr, recordCwdAlone(database, row.ID, workbenchID, sessionID, turn.cwd, at, turn.lock))
 	}
 	if err != nil || !turn.toolRun || row.AgentState.String != agentStateWaiting {
 		return errors.Join(noteErr, err)
@@ -960,14 +994,27 @@ func interruptMovesTurnEnd(row *db.TerminalSession, turn hookTurn) bool {
 	return err == nil && end.Valid && end != row.TurnEnd
 }
 
+// interruptOfEndedTurn: the interrupted call belongs to a turn whose end is
+// already stored, so it says nothing about the turn running now.
+func interruptOfEndedTurn(row *db.TerminalSession, turn hookTurn) bool {
+	return turn.interrupt && callOfEndedTurn(row, turn.transcriptPath, turn.toolUseID)
+}
+
+// callOfEndedTurn: the transcript places the call before the row's stored turn
+// end.
+func callOfEndedTurn(row *db.TerminalSession, transcriptPath, toolUseID string) bool {
+	return row.TurnEnd.Valid && toolCallTurn(transcriptPath, toolUseID, row.TurnEnd.Int64) == toolCallBeforeStop
+}
+
 // turnEndNotMoved is an interrupt whose `waiting` went without a turn end
 // (interruptTurnEnd): reported apart, never a failed state write.
 type turnEndNotMoved struct{ reason string }
 
 func (e turnEndNotMoved) Error() string { return "interrupt: turn end not moved: " + e.reason }
 
-// readTerminalAgentTurns is the Stop's read of the row's agent turns, made
-// only with background_tasks to count against them; a seam for tests.
+// readTerminalAgentTurns is the read of the row's agent turns by a Stop, made
+// only with background_tasks to count against them, and by a StopFailure
+// (subagentsPastAFailure); a seam for tests.
 var readTerminalAgentTurns = (*db.DB).TerminalAgentTurns
 
 // setTerminalAgentState is the state's write; a seam for tests.

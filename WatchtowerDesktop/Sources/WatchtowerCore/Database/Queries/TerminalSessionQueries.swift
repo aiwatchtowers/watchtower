@@ -296,9 +296,12 @@ package enum TerminalSessionQueries {
     /// questions and reviews (#534) and the oldest open ask, with the
     /// workbench name a notice names, and the stamp of the stored working
     /// directory (NULL without migration 00110; the column probe is
-    /// `fetchAgentCwds`', with its `DatabasePool.read` rule). Read-only: Go
-    /// writes these columns.
-    package static func fetchAgentStates(_ db: Database, liveIDs: [Int64]) throws -> [SessionAgentStateRow] {
+    /// `fetchAgentCwds`', with its `DatabasePool.read` rule). `now` decides
+    /// which terminal dialog is old enough to show (`shownRequestID`).
+    /// Read-only: Go writes these columns.
+    package static func fetchAgentStates(
+        _ db: Database, liveIDs: [Int64], now: Date = Date()
+    ) throws -> [SessionAgentStateRow] {
         let marks = liveIDs.isEmpty ? "NULL" : databaseQuestionMarks(count: liveIDs.count)
         let cwdAt = try hasAgentCwd(db) ? "s.agent_cwd_at" : "NULL"
         let watchIssue = try hasColumn(db, "agent_watch_issue") ? "s.agent_watch_issue" : "NULL"
@@ -311,6 +314,14 @@ package enum TerminalSessionQueries {
             (SELECT COUNT(*) FROM session_messages m WHERE m.to_session_id = s.id AND m.state = 'delivered'
              AND m.reason = '\(SessionMessage.typedNotSubmitted)' AND m.prompt_cleared_at IS NULL)
             """ : "0"
+        // A call's dialog is over once its row is closed (#3700).
+        let call = try terminalCallColumn(db)
+        let openDialogs = """
+            FROM permission_requests WHERE terminal_session_id = s.id
+             AND status = 'pending' AND \(call) <> ''
+            """
+        let shownRequest = shownRequestClause(call: call)
+        let shownFrom = SessionAgentStatus.formatStamp(now.addingTimeInterval(-SessionAgentStatus.terminalDialogDelay))
         let open = OwnerAskQueries.notInSpecLoop("a")
         return try SessionAgentStateRow.fetchAll(
             db,
@@ -321,7 +332,8 @@ package enum TerminalSessionQueries {
                        s.chat_question, s.chat_question_at,
                        \(cwdAt) AS agent_cwd_at, \(watchIssue) AS agent_watch_issue,
                        \(parent) AS parent_session_id, \(startNotice) AS start_notice,
-                       \(inPrompt) AS prompt_messages,
+                       \(inPrompt) AS prompt_messages, EXISTS(SELECT 1 \(openDialogs)) AS terminal_dialog,
+                       (SELECT id FROM permission_requests WHERE terminal_session_id = s.id \(shownRequest)) AS shown_request_id,
                        (SELECT COUNT(*) FROM owner_asks a WHERE a.session_id = s.id AND a.status = 'open' AND \(open)) AS open_asks,
                        (SELECT MIN(a.id) FROM owner_asks a WHERE a.session_id = s.id AND a.status = 'open' AND \(open))
                            AS oldest_open_ask_id,
@@ -337,8 +349,28 @@ package enum TerminalSessionQueries {
                   AND ((s.kind IN \(AgentKind.sqlKinds) AND s.project_id IS NOT NULL) OR s.id IN (\(marks)))
                 ORDER BY s.id
                 """,
-            arguments: StatementArguments(liveIDs)
+            arguments: [shownFrom] + StatementArguments(liveIDs)
         )
+    }
+
+    /// The request a session's permission card shows, as the tail of a query
+    /// over `permission_requests` that has picked the session: a pending
+    /// ordinary prompt first, then the newest terminal dialog created by the
+    /// one bound stamp (now less `SessionAgentStatus.terminalDialogDelay`).
+    /// The state poll and the card's read share it, so the card is read again
+    /// whenever it has another request to show. `call` is
+    /// `terminalCallColumn`'s.
+    package static func shownRequestClause(call: String) -> String {
+        """
+        AND status = 'pending' AND (\(call) = '' OR created_at <= ?)
+        ORDER BY \(call) <> '', id DESC LIMIT 1
+        """
+    }
+
+    /// `permission_requests.terminal_call_id` (migration 00268, #3700), or
+    /// `''` on a database without it: every request reads as an ordinary one.
+    package static func terminalCallColumn(_ db: Database) throws -> String {
+        try db.columns(in: "permission_requests").contains { $0.name == "terminal_call_id" } ? "terminal_call_id" : "''"
     }
 
     /// The recorded main-agent working directory of workbench `projectID`'s
@@ -455,10 +487,10 @@ package enum TerminalSessionQueries {
     /// a conversation switch (the row's run goes on); Start fresh hands the
     /// row a conversation no run has opened yet, so the mark goes until
     /// that conversation's first run sets it (`MarkTerminalAgentRun`).
-    /// The plugin's mark (`hook_plugin_at`, migration 00266) goes where the
+    /// The plugin's mark (`hook_plugin_at`, migration 00271) goes where the
     /// column exists: no plugin has reported on the new conversation. The undo
     /// puts it back (`restoreConversation`). A first prompt still held
-    /// (`held_prompt`, 00266) goes as well: it was the old conversation's, and
+    /// (`held_prompt`, 00271) goes as well: it was the old conversation's, and
     /// the host must not type it into the new one. The caller gives the
     /// owner's lines in it back (`HeldPromptQueries.reopenLines`); an open
     /// "not sent" item stays, as when Go drops or replaces such a prompt: it
@@ -529,7 +561,7 @@ package enum TerminalSessionQueries {
     }
 
     /// The row's plugin mark (`hook_plugin_at`), read by Start fresh for its
-    /// undo as `agentTurns` is; nil also before migration 00266.
+    /// undo as `agentTurns` is; nil also before migration 00271.
     package static func hookPluginMark(_ db: Database, id: Int64) throws -> String? {
         guard try hasColumn(db, "hook_plugin_at") else { return nil }
         return try String.fetchOne(

@@ -669,6 +669,12 @@ type AgentOrder struct {
 	// permission dialog and says nothing about it being answered (board
 	// #988, ask #525).
 	NotOverApproval bool
+	// Dialog is the permission_requests row of the terminal dialog (#3700)
+	// this `approval` shows, 0 for every other write. The write lands only
+	// while that row is pending, whatever the stored time: it comes some
+	// seconds after the time it carries (the dialog's own), and the pending
+	// row, not the time order, says the dialog is still open.
+	Dialog int64
 	// OrFromApproval widens onlyFrom to a stored `approval` too, in the
 	// same UPDATE: a pulled abort of an agent whose Esc in the permission
 	// dialog fires no hook (Caps.PullEndsApproval) ends either state, with
@@ -725,7 +731,9 @@ type AgentOrder struct {
 // and keeps the later stored time), with onlyFrom set the stored state is
 // onlyFrom (or `approval` with order.OrFromApproval), with
 // order.NotOverApproval the stored state is not `approval`, and order's turn
-// guard holds. A row whose hooks our plugin runs
+// guard holds; a `working` that is no prompt never replaces
+// `approval` while a terminal dialog of the session is open (terminal_dialogs.go):
+// another tool's result says nothing about it. A row whose hooks our plugin runs
 // (agentkind.Descriptor.HookPlugin) also refuses a write stamped before its
 // last launch: StartHookPluginRun left no stored time to lose to. The
 // background agent count
@@ -832,7 +840,9 @@ func (db *DB) SetTerminalAgentState(id, workbenchID int64, sessionID, state stri
 		       OR (? = 1 AND agent_turn_end IS NOT ?)
 		       OR (? = 'approval' AND COALESCE(`+approvalTurnExpr+`, '') != ?))
 		  AND (agent_state_at IS NULL OR agent_state_at < ? OR agent_state_at NOT GLOB '`+agentStateAtGlob+`'
-		       OR (? = 1 AND agent_state = 'working' AND agent_tool_run = 1))
+		       OR (? = 1 AND agent_state = 'working' AND agent_tool_run = 1) OR ? != 0)
+		  AND (? = 0 OR `+dialogOpenSQL("id = ?")+`)
+		  AND (? != 'working' OR ? = 1 OR agent_state IS NOT 'approval' OR NOT `+dialogOpenSQL("")+`)
 		  AND (? = '' OR agent_state = ? OR (? = 1 AND agent_state = 'approval'))
 		  AND (? = 0 OR agent_state IS NOT 'approval')
 		  AND (? = 0 OR agent_turn_end IS ?)
@@ -846,7 +856,8 @@ func (db *DB) SetTerminalAgentState(id, workbenchID int64, sessionID, state stri
 		state, fromPrompt,
 		order.Cwd, stamp, stamp, order.Cwd, order.Cwd, stamp, stamp, stamp,
 		id, workbenchID, sessionID, state, failed, agentError,
-		state, fromPrompt, state, keepShells, background, shells, turnEnd, order.TurnEnd, state, order.ApprovalTurnID, stamp, stop, onlyFrom, onlyFrom, orFromApproval, notOverApproval, seenTurn, order.SeenTurnEnd, expectedTurn, expectedStateAt, expectedPath, expectedTurn, stamp)
+		state, fromPrompt, state, keepShells, background, shells, turnEnd, order.TurnEnd, state, order.ApprovalTurnID, stamp, stop,
+		order.Dialog, order.Dialog, order.Dialog, state, fromPrompt, onlyFrom, onlyFrom, orFromApproval, notOverApproval, seenTurn, order.SeenTurnEnd, expectedTurn, expectedStateAt, expectedPath, expectedTurn, stamp)
 	if err != nil {
 		return false, fmt.Errorf("setting terminal session %d agent state: %w", id, err)
 	}

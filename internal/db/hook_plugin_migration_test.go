@@ -8,16 +8,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// 00266 adds both columns empty: a folder heard before the upgrade is not
+// 00271 adds both columns empty: a folder heard before the upgrade is not
 // copied into the plugin's mark. A failure between its two ADD COLUMNs leaves
 // the table and the version as they were, and the next open runs it whole.
-func TestMigration00266_AddsTheMarkAndTheHeldPrompt(t *testing.T) {
+func TestMigration00271_AddsTheMarkAndTheHeldPrompt(t *testing.T) {
 	t.Parallel()
 	d, err := Open(filepath.Join(t.TempDir(), "hook-plugin-cycle.db"))
 	require.NoError(t, err)
 	defer d.Close()
 	id := newAgentStateRow(t, d, newTestWorkbench(t, d), "claude", agentStateUUID)
-	require.NoError(t, gooseDownTo(d.DB, "migrations", 265))
+	require.NoError(t, gooseDownTo(d.DB, "migrations", 270))
+	version := func() (v int) {
+		require.NoError(t, d.QueryRow(`SELECT MAX(version_id) FROM goose_db_version WHERE is_applied`).Scan(&v))
+		return v
+	}
+	before := version()
+	require.Less(t, before, 271)
 	cols := columnNames(t, d.DB, "terminal_sessions")
 	assert.False(t, cols["hook_plugin_at"] || cols["held_prompt"], "Down kept a column")
 	_, err = d.Exec(`UPDATE terminal_sessions SET agent_cwd = '/tmp/acme', agent_cwd_at = '2026-12-26T10:00:00.000Z' WHERE id = ?`, id)
@@ -27,9 +33,7 @@ func TestMigration00266_AddsTheMarkAndTheHeldPrompt(t *testing.T) {
 	require.NoError(t, err)
 	require.Error(t, gooseUp(d.DB, "migrations"))
 	assert.False(t, columnNames(t, d.DB, "terminal_sessions")["hook_plugin_at"], "the first ADD COLUMN stayed")
-	var version int
-	require.NoError(t, d.QueryRow(`SELECT MAX(version_id) FROM goose_db_version WHERE is_applied`).Scan(&version))
-	assert.Equal(t, 265, version)
+	assert.Equal(t, before, version())
 
 	_, err = d.Exec(`ALTER TABLE terminal_sessions DROP COLUMN held_prompt`)
 	require.NoError(t, err)
