@@ -28,11 +28,24 @@ GitHub Copilot runs every background feature, Watchtower's tools and images. It 
 Setup checks the Claude, Codex, OpenCode or Copilot tool and keeps **Continue** off until it finds one ([Set up Watchtower](../start/setup.md)). When no provider is picked and only Codex is installed, setup picks Codex for you. If Watchtower cannot find the tool, set its path under **Settings → System → AI** (the field shows "Auto-detect"), then press **Test connection**. The main chat also has a provider and model pill for switching per chat. If your company's profile limits providers, the provider picker in **Settings → System → AI** lists only those; a configured provider it forbids shows "(not allowed)" there, and every AI call fails until you pick another.
 
 ### What OpenCode and GitHub Copilot read in a folder
+<!-- learn
+id: ai-folder-opencode-copilot
+title: Ask about code on OpenCode or Copilot
+text: Select code in **Files** and press ⌘I: the assistant reads the workbench folder, with either provider.
+area: development
+level: power
+kind: feature
+since: next
+action: nav:projects
+-->
 
-With OpenCode or GitHub Copilot, the assistant can read the folder in a question about code, **Not clear?**, **Discuss**, spec review and the **Reviewer** of **Branch review**. It only reads. In these chats it has no tools that write or send, such as creating a target or a Slack message, and no Quick Connections. Ollama reads no folder.
+With OpenCode or GitHub Copilot, the assistant can read the folder in a question about code, **Not clear?**, **Discuss**, spec review and the **Reviewer** of **Branch review**. It only reads.
 
-- **What it sees.** Text files of the folder itself, up to 5 MB each. Files git ignores, build folders such as `node_modules`, and your account's credential files such as those in `~/.ssh` are not shown. A `.env` file that git does not ignore is read like any other file.
-- **A repository inside the folder.** Files of a submodule or of another repository inside the folder are neither listed nor read. This is also so when the folder itself is no repository: in a folder that holds several repositories the assistant sees only the loose files beside them. Bind the workbench to the repository you ask about.
+In these chats it has no tools that write or send, such as creating a target or a Slack message, and no Quick Connections. Ollama reads no folder.
+
+- **What it sees.** Text files of the folder itself, up to 5 MB each. Files git ignores and build folders such as `node_modules` are not shown. A `.env` file that git does not ignore is read like any other file.
+- **Credential files.** Watchtower leaves out your account's credential files, such as those in `~/.ssh`, when it recognizes them. It can miss one that `~/.ssh` or a similar folder only links to.
+- **A repository inside the folder.** Files of a submodule or of another repository inside the folder are neither listed nor read. This is also so when the folder itself is no repository: in a folder that holds several repositories the assistant sees only what is not inside one of them. Bind the workbench to the repository you ask about.
 - **Letter case.** If the workbench is on a folder inside a repository and its name differs from the one git recorded only in capital letters (`src` on disk, `Src` in git), files git already tracks are missing. Give the folder the name git recorded.
 
 ### Use a provider from your opencode.json

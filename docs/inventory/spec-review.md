@@ -53,8 +53,8 @@ the review's folder, `NoMCP`, and the same cap of `specreview.MaxTurns` (40)
 model turns. Its one MCP server is `watchtower mcp --read-folder <folder>
 --folder-only`: three tools that read the folder (LLMTRANSPORT-02), with no
 database and no config behind them. The CLI's own file and shell tools are
-closed. A run whose tools never started or stopped before the end is `failed`,
-never a result; a cancelled run leaves no process. The organization's policy is
+closed. A run whose tools never started, or with no tool server alive at its end, is
+`failed`, never a result (a server that died and was started again passes); a cancelled run leaves no process. The organization's policy is
 asked before any client is built (POLICY-03).
 Guards: `cmd/workbench_spec_review_test.go::TestSpecReview01_FolderToolsRunWritesOnlyItsRow`,
 `cmd/workbench_spec_review_test.go::TestSpecReviewModuleClient`,

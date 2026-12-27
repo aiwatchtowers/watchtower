@@ -55,7 +55,7 @@ Every in-app chat with tools now works like a workbench Claude Code session: it 
 | Conversation deleted during a live turn | the delete waits for the run's flock, the sweep catches a leftover (`TestChatWorkDir_DeleteWaitsForLiveTurn`, `…SweepRemovesOrphans`) |
 | Workbench deleted mid-chat | the binding re-resolves on the next tool call: workbench tools that need an id then ask for an explicit `workbench_id` (`workbench_board` stays callable), the other tools keep working; the next spawn uses the chat's own folder, while a warm child keeps its cwd until then (`TestChatBinding_DeletedWorkbenchFallsBack`) |
 | Action lookup fails after a tool-mode turn | the turn ends `tools_unverified` (not retryable, "The assistant may already have made changes, and Watchtower couldn't check them …") |
-| Provider has no chat gate (codex folder turn) | the turn runs with no tools and says so |
+| Provider has no chat gate (a folder turn on codex, opencode or copilot) | the turn runs as a plain read-folder run, without the chat's write tools and Quick Connections; a routed turn is told so in its prompt (`toolsDroppedNote`) |
 
 | Data | Writers | Race and winner |
 |---|---|---|
