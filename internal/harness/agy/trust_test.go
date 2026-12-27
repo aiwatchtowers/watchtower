@@ -19,7 +19,7 @@ import (
 )
 
 // trustFixture is a temporary HOME with agy's settings, the record's folder
-// and one main folder with one worktree, all with links resolved.
+// and one repository with one worktree, all with links resolved.
 type trustFixture struct {
 	t                *testing.T
 	root             string
@@ -35,10 +35,28 @@ func newTrustFixture(t *testing.T) trustFixture {
 		settings: filepath.Join(root, "home", ".gemini", "antigravity-cli", "settings.json"),
 		record:   filepath.Join(root, "support", "agy-trust.json"),
 		main:     filepath.Join(root, "acme"), wt: filepath.Join(root, "worktrees", "s1")}
-	for _, dir := range []string{filepath.Dir(f.settings), f.main, f.wt} {
-		require.NoError(t, os.MkdirAll(dir, 0o755))
-	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(f.settings), 0o755))
+	f.repository(f.main)
+	f.worktree(f.main, f.wt)
 	return f
+}
+
+// repository makes a git repository with one commit at dir.
+func (f trustFixture) repository(dir string) {
+	f.t.Helper()
+	f.git("init", "-q", dir)
+	f.git("-C", dir, "commit", "-q", "--allow-empty", "-m", "x")
+}
+
+func (f trustFixture) worktree(main, dir string) {
+	f.t.Helper()
+	f.git("-C", main, "worktree", "add", "-q", "--detach", dir)
+}
+
+func (f trustFixture) git(args ...string) {
+	f.t.Helper()
+	out, err := exec.Command("git", append([]string{"-c", "user.name=a", "-c", "user.email=a@example.com"}, args...)...).CombinedOutput()
+	require.NoError(f.t, err, string(out))
 }
 
 func (f trustFixture) copy() error {
@@ -168,14 +186,8 @@ func TestAgyTrustOnlyFromATrustedMain(t *testing.T) {
 // that repository's: a folder cannot claim it by itself.
 func TestAgyTrustForgedWorktreeLink(t *testing.T) {
 	f := newTrustFixture(t)
-	git := func(args ...string) {
-		out, err := exec.Command("git", append([]string{"-c", "user.name=a", "-c", "user.email=a@example.com"}, args...)...).CombinedOutput()
-		require.NoError(t, err, string(out))
-	}
-	git("-C", f.main, "init", "-q")
-	git("-C", f.main, "commit", "-q", "--allow-empty", "-m", "x")
 	realTree := filepath.Join(f.root, "real")
-	git("-C", f.main, "worktree", "add", "-q", realTree)
+	f.worktree(f.main, realTree)
 	put := func(path, text string) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 		require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
@@ -398,6 +410,78 @@ func TestAgyTrustKeepsUnmounted(t *testing.T) {
 	assert.Len(t, f.recorded(), 1)
 }
 
+// A removed worktree's path that something else took before a prune is not
+// covered by the trust of the repository it belonged to.
+func TestAgyTrustGoesWhenItsPathIsReused(t *testing.T) {
+	for name, reuse := range map[string]func(f trustFixture){
+		"another repository": func(f trustFixture) { f.repository(f.wt) },
+		"another repository's worktree": func(f trustFixture) {
+			other := filepath.Join(f.root, "other")
+			f.repository(other)
+			f.worktree(other, f.wt)
+		},
+		"a plain folder": func(f trustFixture) { require.NoError(f.t, os.MkdirAll(f.wt, 0o755)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newTrustFixture(t)
+			f.write(f.main)
+			require.NoError(t, f.copy())
+			f.git("-C", f.main, "worktree", "remove", f.wt)
+			reuse(f)
+			assert.Equal(t, []string{f.wt}, f.prune())
+			assert.Equal(t, settingsText(f.main), f.text())
+			assert.Empty(t, f.recorded())
+		})
+		t.Run(name+", trusted by the owner", func(t *testing.T) {
+			f := newTrustFixture(t)
+			f.write(f.main, f.wt)
+			require.NoError(t, f.copy())
+			f.git("-C", f.main, "worktree", "remove", f.wt)
+			reuse(f)
+			assert.Empty(t, f.prune())
+			assert.Equal(t, settingsText(f.main, f.wt), f.text())
+		})
+	}
+}
+
+// Whether a recorded path is still a worktree is only known while its
+// repository can be read: without it, and when the path itself cannot be
+// looked at, the entry stays.
+func TestAgyTrustKeptWhileTheRepositoryIsUnavailable(t *testing.T) {
+	for name, hide := range map[string]func(f trustFixture){
+		"the repository folder is gone": func(f trustFixture) { require.NoError(f.t, os.Rename(f.main, f.main+"-away")) },
+		"an empty mount point": func(f trustFixture) {
+			require.NoError(f.t, os.Rename(f.main, f.main+"-away"))
+			require.NoError(f.t, os.Mkdir(f.main, 0o755))
+		},
+		"an empty mount point, the worktree gone too": func(f trustFixture) {
+			require.NoError(f.t, os.RemoveAll(f.wt))
+			require.NoError(f.t, os.Rename(f.main, f.main+"-away"))
+			require.NoError(f.t, os.Mkdir(f.main, 0o755))
+		},
+		"the repository cannot be read":    func(f trustFixture) { f.lock(filepath.Join(f.main, ".git")) },
+		"its worktree list cannot be read": func(f trustFixture) { f.lock(filepath.Join(f.main, ".git", "worktrees")) },
+		"the worktree cannot be read":      func(f trustFixture) { f.lock(f.wt) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newTrustFixture(t)
+			f.write(f.main)
+			require.NoError(t, f.copy())
+			hide(f)
+			assert.Empty(t, f.prune())
+			assert.Equal(t, settingsText(f.main, f.wt), f.text())
+			assert.Len(t, f.recorded(), 1)
+		})
+	}
+}
+
+// lock takes every permission off dir until the test ends.
+func (f trustFixture) lock(dir string) {
+	f.t.Helper()
+	require.NoError(f.t, os.Chmod(dir, 0))
+	f.t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+}
+
 func TestAgyTrustRevokedWithMain(t *testing.T) {
 	f := newTrustFixture(t)
 	f.write(f.main)
@@ -413,7 +497,7 @@ func TestAgyTrustTwoWorkspaces(t *testing.T) {
 	f := newTrustFixture(t)
 	f.write(f.main)
 	other := filepath.Join(f.root, "worktrees", "s2")
-	require.NoError(t, os.MkdirAll(other, 0o755))
+	f.worktree(f.main, other)
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
 	for i, wt := range []string{f.wt, other} {

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -144,4 +145,61 @@ func TestAgyPrepareSessionNeverFails(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, env)
 	assert.Equal(t, "{broken", f.text())
+}
+
+// A launch waits for the trust lock once for both of its steps: when it stays
+// held, nothing is written even if it is free a moment later, and the launch
+// goes on.
+func TestAgyPrepareSessionWaitsForTheLockOnce(t *testing.T) {
+	f := newTrustFixture(t)
+	t.Setenv("HOME", filepath.Join(f.root, "home"))
+	support, err := config.AppSupportDir()
+	require.NoError(t, err)
+	f.record = filepath.Join(support, "agy-trust.json")
+	gone := filepath.Join(f.root, "worktrees", "gone")
+	f.write(f.main, gone) // an entry to take back, and one to add
+	require.NoError(t, os.MkdirAll(support, 0o700))
+	require.NoError(t, writeTrustRecord(f.record, []trustEntry{{Path: gone, Main: f.main}}))
+	waits, budgets := 0, []time.Duration(nil)
+	old := trustLockFile
+	t.Cleanup(func() { trustLockFile = old })
+	trustLockFile = func(ctx context.Context, path string) (func(), error) {
+		waits++
+		deadline, _ := ctx.Deadline()
+		budgets = append(budgets, time.Until(deadline))
+		if waits == 1 {
+			return nil, context.DeadlineExceeded
+		}
+		return old(ctx, path)
+	}
+	prepare := func() {
+		env, err := module{}.PrepareSession(context.Background(), harness.PrepareInput{Folder: f.wt, MainFolder: f.main})
+		require.NoError(t, err)
+		assert.Empty(t, env)
+	}
+	prepare()
+	assert.Equal(t, 1, waits)
+	assert.LessOrEqual(t, budgets[0], trustLockWait)
+	assert.Equal(t, settingsText(f.main, gone), f.text())
+	assert.Equal(t, []trustEntry{{gone, f.main}}, f.recorded())
+
+	prepare()
+	assert.Equal(t, 2, waits, "one lock covers the pruning and the copy")
+	assert.Equal(t, settingsText(f.main, f.wt), f.text())
+	assert.Equal(t, []trustEntry{{f.wt, f.main}}, f.recorded())
+}
+
+// A launch with nothing to copy and nothing recorded takes no lock.
+func TestAgyPrepareSessionLocksOnlyWhenThereIsWork(t *testing.T) {
+	f := newTrustFixture(t)
+	t.Setenv("HOME", filepath.Join(f.root, "home"))
+	f.write(f.main)
+	old := trustLockFile
+	t.Cleanup(func() { trustLockFile = old })
+	trustLockFile = func(context.Context, string) (func(), error) {
+		t.Error("the lock was taken")
+		return nil, context.DeadlineExceeded
+	}
+	_, err := module{}.PrepareSession(context.Background(), harness.PrepareInput{Folder: f.main})
+	require.NoError(t, err)
 }

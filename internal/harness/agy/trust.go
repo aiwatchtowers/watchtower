@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"watchtower/internal/devpack"
 	"watchtower/internal/fsutil"
 )
 
@@ -30,6 +31,9 @@ const trustedKey = "trustedWorkspaces"
 // trustLockWait bounds the wait for another Watchtower process; then nothing
 // is written and agy asks. Tests shorten it.
 var trustLockWait = 5 * time.Second
+
+// trustLockFile takes the lock (a seam for a test that counts the waits).
+var trustLockFile = fsutil.LockFile
 
 // beforeTrustRename runs right before settings.json is compared for the last
 // time ahead of its rename (a test seam for a writer that knows no lock).
@@ -50,6 +54,35 @@ func copyTrust(ctx context.Context, settings, record, folder, mainFolder string)
 	if folder == "" || mainFolder == "" {
 		return nil
 	}
+	unlock, err := lockTrust(ctx, record)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return copyLocked(settings, record, folder, mainFolder)
+}
+
+// settleTrust is what a launch does: pruneTrust and then copyTrust under one
+// lock, so a lock that stays held costs one wait and nothing is written.
+func settleTrust(ctx context.Context, settings, record, folder, mainFolder string) error {
+	copies := folder != "" && mainFolder != ""
+	if !copies && neverRecorded(record) {
+		return nil
+	}
+	unlock, err := lockTrust(ctx, record)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	_, err = pruneLocked(settings, record)
+	if copies {
+		err = errors.Join(err, copyLocked(settings, record, folder, mainFolder))
+	}
+	return err
+}
+
+// copyLocked is copyTrust with the lock held.
+func copyLocked(settings, record, folder, mainFolder string) error {
 	folder, err := realPath(folder)
 	if err != nil {
 		return err
@@ -57,11 +90,6 @@ func copyTrust(ctx context.Context, settings, record, folder, mainFolder string)
 	if mainFolder, err = realPath(mainFolder); err != nil {
 		return err
 	}
-	unlock, err := lockTrust(ctx, record)
-	if err != nil {
-		return err
-	}
-	defer unlock()
 	entries, err := readTrustRecord(record)
 	if err != nil {
 		return err
@@ -85,19 +113,30 @@ func copyTrust(ctx context.Context, settings, record, folder, mainFolder string)
 	return err
 }
 
-// pruneTrust takes back the entries copyTrust added whose worktree is gone
-// while its repository is there (both gone is a volume that is not mounted),
-// or whose repository the owner trusts no more. It returns the removed paths.
-// A recorded path that is not trusted leaves the record.
+// pruneTrust takes back the entries copyTrust added whose path is no worktree
+// of their repository any more (noLongerWorktree), or whose repository the
+// owner trusts no more. It returns the removed paths. A recorded path that is
+// not trusted leaves the record.
 func pruneTrust(ctx context.Context, settings, record string) ([]string, error) {
-	if _, err := os.Lstat(record); errors.Is(err, fs.ErrNotExist) {
-		return nil, nil // nothing was ever added
+	if neverRecorded(record) {
+		return nil, nil
 	}
 	unlock, err := lockTrust(ctx, record)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
+	return pruneLocked(settings, record)
+}
+
+// neverRecorded says that there is no record: nothing was ever added.
+func neverRecorded(record string) bool {
+	_, err := os.Lstat(record)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+// pruneLocked is pruneTrust with the lock held.
+func pruneLocked(settings, record string) ([]string, error) {
 	entries, err := readTrustRecord(record)
 	if err != nil || len(entries) == 0 {
 		return nil, err
@@ -109,7 +148,7 @@ func pruneTrust(ctx context.Context, settings, record string) ([]string, error) 
 		for _, e := range entries {
 			switch {
 			case !slices.Contains(list, e.Path):
-			case !slices.Contains(list, e.Main) || pathGone(e.Path) && isDir(e.Main):
+			case !slices.Contains(list, e.Main) || noLongerWorktree(e):
 				removed = append(removed, e.Path)
 			default:
 				kept = append(kept, e)
@@ -132,9 +171,19 @@ func pathGone(path string) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
-func isDir(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.IsDir()
+// noLongerWorktree says that e's path is certainly no worktree of its
+// repository any more: gone, or taken by something else since (another clone
+// at the same path). Known only while the repository can be read: a volume
+// that is not mounted takes the worktree's proof with it.
+func noLongerWorktree(e trustEntry) bool {
+	if _, err := os.ReadDir(filepath.Join(e.Main, ".git")); err != nil {
+		return false
+	}
+	if pathGone(e.Path) {
+		return true
+	}
+	linked, err := devpack.WorktreeOf(e.Path, e.Main)
+	return err == nil && !linked
 }
 
 // realPath is path as agy stores a folder: absolute, links resolved.
@@ -161,7 +210,7 @@ func lockTrust(ctx context.Context, record string) (func(), error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, trustLockWait)
 	defer cancel()
-	unlock, err := fsutil.LockFile(ctx, filepath.Join(dir, "agy-trust.lock"))
+	unlock, err := trustLockFile(ctx, filepath.Join(dir, "agy-trust.lock"))
 	if err != nil {
 		return nil, fmt.Errorf("agy trust: %w", err)
 	}

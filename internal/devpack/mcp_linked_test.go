@@ -378,3 +378,35 @@ func TestMainCheckoutBacklinkThroughASymlinkThenDotDot(t *testing.T) {
 		t.Fatalf("symlink then ..: %q %v", got, linked)
 	}
 }
+
+// WorktreeOf tells a certain "no" from a look that failed.
+func TestWorktreeOf(t *testing.T) {
+	main, wt := linkedWorktree(t)
+	other, otherWT := linkedWorktree(t)
+	for name, c := range map[string]struct {
+		folder, main string
+		want         bool
+	}{
+		"its worktree":                  {wt, main, true},
+		"a folder in its worktree":      {filepath.Join(wt, "pkg", "x"), main, true},
+		"the repository itself":         {main, main, false},
+		"another repository":            {other, main, false},
+		"another repository's worktree": {otherWT, main, false},
+		"no repository":                 {t.TempDir(), main, false},
+	} {
+		if got, err := WorktreeOf(c.folder, c.main); err != nil || got != c.want {
+			t.Errorf("%s: %v %v, want %v", name, got, err, c.want)
+		}
+	}
+	list := filepath.Join(main, ".git", "worktrees")
+	for _, dir := range []string{wt, list} {
+		if err := os.Chmod(dir, 0); err != nil {
+			t.Fatal(err)
+		}
+		got, err := WorktreeOf(wt, main)
+		_ = os.Chmod(dir, 0o755)
+		if err == nil || got {
+			t.Errorf("%s cannot be read: %v %v, want an error", filepath.Base(dir), got, err)
+		}
+	}
+}

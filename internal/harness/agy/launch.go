@@ -32,14 +32,13 @@ func (adapter) LaunchCommand(s sessionagent.Start) sessionagent.LaunchCommand {
 }
 
 // PrepareSession implements harness.SessionPreparer: the trust the owner gave
-// the repository goes to the worktree the session starts in (copyTrust), and
-// entries of worktrees that are gone leave. It never stops a start: without
+// the repository goes to the worktree the session starts in, and entries
+// of worktrees that are gone leave (settleTrust). It never stops a start: without
 // the trust agy asks the owner in its terminal.
 func (module) PrepareSession(ctx context.Context, in harness.PrepareInput) ([]string, error) {
 	settings, record, err := trustFiles()
 	if err == nil {
-		_, pruned := pruneTrust(ctx, settings, record)
-		err = errors.Join(pruned, copyTrust(ctx, settings, record, in.Folder, in.MainFolder))
+		err = settleTrust(ctx, settings, record, in.Folder, in.MainFolder)
 	}
 	if err != nil {
 		log.Printf("agy: session %d: folder trust: %s", in.Row, withoutPaths(err))
